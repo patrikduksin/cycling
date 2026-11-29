@@ -104,12 +104,6 @@ fn settings_secret(call: &Call<'_>, load: bool) -> Option<&'static str> {
     {
         return Some("a Wi-Fi password in the shell's settings");
     }
-    if settings
-        .pairing
-        .is_some_and(|pairing| pairing != redact::PAIRING)
-    {
-        return Some("a phone pairing in the shell's settings");
-    }
     settings
         .bond
         .is_some_and(|bond| bond != redact::BOND)

@@ -7,9 +7,6 @@
 //! - an entropy word the phone access point gives, from which VANA makes
 //!   the session's network name, password and token, is recorded as
 //!   [`ENTROPY`];
-//! - a pairing in saved settings becomes [`PAIRING`], its id as well as its
-//!   key: VANA makes both from the same entropy, so a replay pairs with an
-//!   id the recording never had;
 //! - the phone's bond, as the device hands it and in saved settings,
 //!   becomes [`BOND`], every byte zero: a replay bonds and saves the same
 //!   placeholder the recording holds;
@@ -25,15 +22,10 @@
 //! differs from the recording; every request is answered as it was.
 
 use device_api::connectivity::Text;
-use device_api::server::{Bond, Pairing};
+use device_api::server::Bond;
 
 /// The entropy word a redacting trace records for the access point's.
 pub const ENTROPY: u64 = 0;
-/// A pairing in the settings a redacting trace records.
-pub const PAIRING: Pairing = Pairing {
-    id: [b'x'; 4],
-    key: [b'x'; 32],
-};
 /// The phone's bond a redacting trace records.
 pub const BOND: Bond = Bond([0; Bond::BYTES]);
 /// Each byte of the open session's token, redacted.

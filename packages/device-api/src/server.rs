@@ -65,7 +65,7 @@ pub enum Transport {
     /// TCP: anyone on the access point or the home network.
     #[default]
     Network,
-    /// The paired phone's channel, sealed with the pairing's key.
+    /// The bonded phone's encrypted, authenticated link.
     Bluetooth,
 }
 
@@ -86,28 +86,11 @@ pub enum Listen {
     Off,
     /// TCP on the access point and the home network.
     Network,
-    /// The paired phone's Bluetooth channel and nothing else: every request
-    /// the server presents while it listens here came over that channel,
-    /// sealed with the pairing's key. The link itself does not depend on it:
-    /// the device advertises and holds the link whenever it holds a pairing.
+    /// The bonded phone's Bluetooth channel and nothing else: every request
+    /// the server presents while it listens here came over that encrypted,
+    /// authenticated link. The link itself does not depend on it: the
+    /// device advertises and holds the link whenever it holds a bond.
     Bluetooth,
-}
-
-/// The one phone this device is paired with: the id it advertises, so the
-/// phone tells its own device apart, and the key that seals the link. A new
-/// pairing replaces the old, so the phone before it stops working.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Pairing {
-    pub id: [u8; 4],
-    pub key: [u8; 32],
-}
-
-impl core::fmt::Debug for Pairing {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Pairing")
-            .field("id", &self.id)
-            .finish_non_exhaustive()
-    }
 }
 
 /// The bonded phone's keys as the Bluetooth stack stores them: identity
@@ -198,7 +181,7 @@ pub trait Server {
     /// The response to request `id` is complete.
     #[request(refreshes)]
     fn finish(&mut self, id: u32);
-    /// The link of the pairing the device was handed, while it holds one.
+    /// The phone's link: advertising, pairing, or held by the bonded phone.
     #[take]
     fn link(&mut self) -> PhoneLink;
     /// Hand request `id`, for `/api/traces` or a file in it, to the device,

@@ -44,7 +44,7 @@ pub trait Settings {
     /// temporary display preferences are not persisted along with them.
     #[request]
     fn save_app(&mut self, app: crate::preferences::AppPreferences) -> Result<Record, Error>;
-    /// Replace only the stored Wi-Fi, BLE, BLE profile and pairing settings,
+    /// Replace only the stored Wi-Fi, BLE, BLE profile and phone bond settings,
     /// from `current`.
     #[request(redact)]
     fn save_connectivity(&mut self, current: crate::preferences::Settings)
@@ -126,7 +126,6 @@ impl<B: OwnedFlash> Settings for Store<B> {
         settings.wifi = current.wifi;
         settings.ble = current.ble;
         settings.ble_profile = current.ble_profile;
-        settings.pairing = current.pairing;
         settings.bond = current.bond;
         self.save(settings)
     }

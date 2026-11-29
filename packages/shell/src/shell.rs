@@ -593,16 +593,6 @@ impl<D: Display, I: InputSource, P: Power, B: device_api::storage::OwnedFlash> S
         }
         Ok(())
     }
-    /// Pair with a new phone, in place of the one before, or forget the
-    /// phone with `None`.
-    pub fn save_pairing(&mut self, pairing: Option<device_api::server::Pairing>) -> bool {
-        let previous = core::mem::replace(&mut self.settings.pairing, pairing);
-        let saved = self.save_connectivity();
-        if !saved {
-            self.settings.pairing = previous;
-        }
-        saved
-    }
     /// Persist the bonded phone's Bluetooth keys, or forget them.
     pub fn save_bond(&mut self, bond: Option<device_api::server::Bond>) -> bool {
         let previous = core::mem::replace(&mut self.settings.bond, bond);

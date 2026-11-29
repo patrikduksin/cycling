@@ -45,6 +45,8 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     private var accessory: UUID?
     /// Pair Again removed the accessory: the sheet shows once iOS has removed it.
     private var pickOnRemoval = false
+    private var picking = false
+    private var foreground: NSObjectProtocol?
     private var peripheral: CBPeripheral?
     private var ack: CBCharacteristic?
     private var channel: CBL2CAPChannel?
@@ -84,7 +86,17 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
                 sheet = Sheet { [weak self] event in self?.sheetEvent(event) }
             }
             if sheet == nil { makeCentral() }
+            if sheet != nil, foreground == nil {
+                foreground = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.offerSheet() }
+            }
         }
+    }
+
+    // Unpaired, VANA offers the sheet each time it comes to the front, as
+    // AirPods offer theirs: the rider closes it to decline.
+    private func offerSheet() {
+        guard sheet != nil, accessory == nil, !picking, UserDefaults.standard.string(forKey: Self.peripheralKey) == nil else { return }
+        pick()
     }
 
     // iOS refuses the accessory sheet while a central holds the app-wide Bluetooth
@@ -266,11 +278,16 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
             // `powered` held back what the radio said before the session knew its accessory.
             if let central, let powered = powered(central.state), powered != "on" { emit(["powered": powered]) }
             if accessory != nil { makeCentral() }
-            if accessory == nil, !resting, UserDefaults.standard.string(forKey: Self.peripheralKey) == nil { pick() }
+            offerSheet()
             standBy()
         case .accessoryAdded:
+            rest(false)
             makeCentral()
             standBy()
+        case .pickerDidPresent:
+            picking = true
+        case .pickerDidDismiss:
+            picking = false
         case .accessoryRemoved:
             if pickOnRemoval, accessory == nil { pickOnRemoval = false; pick() }
         default: break
@@ -291,6 +308,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
             emit(["note": "Pair Again: no sheet in this build"])
             return
         }
+        rest(false)
         dropCentral()
         emit(["note": "asking iOS for the sheet"])
         sheet.show { [weak self] error in

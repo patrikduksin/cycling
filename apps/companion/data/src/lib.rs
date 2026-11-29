@@ -163,10 +163,6 @@ impl Vana {
                 Event::Revision(n) if known == Some(*n) => {}
                 Event::PoweredOn => {}
                 Event::Sheet => self.companion.sheet = true,
-                Event::Note(what) => {
-                    self.log.note(self.now_ms, event.said());
-                    self.companion.note = Some(what.clone());
-                }
                 e => self.log.note(self.now_ms, e.said()),
             }
             self.companion.bond = self.companion.bond.on(&event);

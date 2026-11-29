@@ -130,13 +130,19 @@ pub fn set_phone(phone: Phone) {
     });
 }
 
+/// What the driver converges to: a bond the application has not saved yet
+/// stands, and shuts the window until it is saved.
 pub fn phone() -> Phone {
-    with(|e| Phone {
-        bond: e.fresh_bond.or(e.phone.bond),
-        pairable: e.phone.pairable,
+    with(|e| match e.fresh_bond {
+        Some(fresh) => Phone {
+            bond: Some(fresh),
+            pairable: false,
+        },
+        None => e.phone,
     })
 }
 
+/// A new bond, offered to the application until it hands it back.
 pub fn publish_bond(bond: Bond) {
     with(|e| e.fresh_bond = Some(bond));
 }
@@ -1020,5 +1026,33 @@ mod tests {
             assert!(answered.starts_with("HTTP/1.1 200 OK\r\n"), "{answered}");
         });
         assert_eq!(ended, Ended::Closed);
+    }
+
+    #[test]
+    fn a_new_bond_stands_and_shuts_the_window_until_the_application_saves_it() {
+        let _serial = SERIAL.lock();
+        let old = Bond([1; Bond::BYTES]);
+        let new = Bond([2; Bond::BYTES]);
+        let window = Phone {
+            bond: Some(old),
+            pairable: true,
+        };
+        set_phone(window);
+        publish_bond(new);
+        let unsaved = Phone {
+            bond: Some(new),
+            pairable: false,
+        };
+        assert_eq!(phone(), unsaved);
+        set_phone(window);
+        assert_eq!(phone(), unsaved, "still offered: the save failed");
+        assert_eq!(Server.bond(), Some(new));
+        let saved = Phone {
+            bond: Some(new),
+            pairable: false,
+        };
+        set_phone(saved);
+        assert_eq!(phone(), saved);
+        assert_eq!(Server.bond(), None);
     }
 }

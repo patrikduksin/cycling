@@ -83,10 +83,25 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
             if sheet == nil, #available(iOS 18.0, *), Sheet.declared {
                 sheet = Sheet { [weak self] event in self?.sheetEvent(event) }
             }
-            if central == nil {
-                central = CBCentralManager(delegate: self, queue: .main, options: [CBCentralManagerOptionRestoreIdentifierKey: Self.restore])
-            }
+            if sheet == nil { makeCentral() }
         }
+    }
+
+    // iOS refuses the accessory sheet while a central holds the app-wide Bluetooth
+    // permission (ASErrorDomain 550): through the sheet, a central exists only
+    // once the sheet has set up the bike computer.
+    private func makeCentral() {
+        guard central == nil else { return }
+        central = CBCentralManager(delegate: self, queue: .main, options: [CBCentralManagerOptionRestoreIdentifierKey: Self.restore])
+    }
+
+    private func dropCentral() {
+        guard let c = central else { return }
+        if scanning { c.stopScan(); scanning = false }
+        if let p = peripheral, p.state != .disconnected { c.cancelPeripheralConnection(p) }
+        peripheral = nil
+        c.delegate = nil
+        central = nil
     }
 
     func later(_ request: [String: Any], reply: ExactReply) {
@@ -250,9 +265,11 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         case .activated:
             // `powered` held back what the radio said before the session knew its accessory.
             if let central, let powered = powered(central.state), powered != "on" { emit(["powered": powered]) }
+            if accessory != nil { makeCentral() }
             if accessory == nil, !resting, UserDefaults.standard.string(forKey: Self.peripheralKey) == nil { pick() }
             standBy()
         case .accessoryAdded:
+            makeCentral()
             standBy()
         case .accessoryRemoved:
             if pickOnRemoval, accessory == nil { pickOnRemoval = false; pick() }
@@ -274,6 +291,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
             emit(["note": "Pair Again: no sheet in this build"])
             return
         }
+        dropCentral()
         emit(["note": "asking iOS for the sheet"])
         sheet.show { [weak self] error in
             let e = error as NSError?

@@ -29,7 +29,10 @@ fn phone<'a>(runtime: &'a mut Runtime, journal: &'a mut Journal, now: u64) -> Ph
     phone
 }
 
+/// A pass half a second on: VANA reads an idle link with no bond that
+/// often.
 fn pass(phone: &mut Phone, screen: &mut Screen) {
+    phone.now += 500;
     phone.runtime.tick_phone_page(phone.now);
     phone.step();
     phone.runtime.save_pairing(&mut screen.shell);

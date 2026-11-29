@@ -85,6 +85,10 @@ const PASSWORD_GROUPS: usize = 3;
 const GROUP: usize = 4;
 const SSID_PREFIX: &str = "VANA-";
 const SSID_ALPHABET: &[u8] = b"0123456789ABCDEF";
+/// With no bond, an idle link is read this often, so a device no phone
+/// pairs with records little; a phone that starts pairing waits at most
+/// this long for the device's digits.
+const IDLE_LINK_MS: u64 = 500;
 /// A Wi-Fi session without requests ends after this long.
 pub const IDLE_MS: u64 = 10 * 60 * 1000;
 /// What a route refused while the recorder is busy tells the phone to wait.
@@ -295,8 +299,10 @@ pub(super) struct Phone {
     pairing: pairing::Pairings,
     page: page::Flow,
     takeover: page::Takeover,
-    /// The phone's Bluetooth link, as read this pass.
+    /// The phone's Bluetooth link, as last read.
     link: PhoneLink,
+    /// An idle link with no bond is read again from this time on.
+    link_due: u64,
     /// What the phone pulls last changed at this revision
     /// (`Server::announce`): zero at boot, moved by each ride's end.
     revision: u32,
@@ -661,9 +667,17 @@ impl Runtime {
     /// and publish the sync revision to a bonded phone; whether a phone is
     /// bonded.
     fn follow_link(&mut self, server: &mut impl Server, now: u64) -> bool {
-        self.phone.link = server.link();
+        let bonded = self.phone.pairing.standing().is_some();
+        let pairing = matches!(
+            self.phone.link,
+            PhoneLink::Confirming { .. } | PhoneLink::Connected
+        );
+        if bonded || pairing || now >= self.phone.link_due {
+            self.phone.link = server.link();
+            self.phone.link_due = now.saturating_add(IDLE_LINK_MS);
+        }
         self.phone_page_linked(self.phone.link, now);
-        if self.phone.pairing.standing().is_none() {
+        if !bonded {
             return false;
         }
         server.announce(self.phone.revision, self.recorder_busy());

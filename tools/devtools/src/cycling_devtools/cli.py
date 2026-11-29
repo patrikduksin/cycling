@@ -313,7 +313,7 @@ TASKS = [
     ),
     task(
         'ble-security',
-        'Check the phone link refuses unbonded access: ble-security refused | pair [--forget-first] | served',
+        'Check the phone link refuses unbonded access: ble-security refused | pair [--forget-first] | served | notified',
         f'{SYSTEM_PYTHON}connectivity.ble_security',
     ),
     task(

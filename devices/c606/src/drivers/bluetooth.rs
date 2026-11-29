@@ -1107,9 +1107,15 @@ async fn phone_link<'a>(
                 security_level,
                 bond,
             }) => {
+                // Only the bonded phone authenticates: it holds the link,
+                // and it hears the revision whatever it wrote before.
+                let subscribed = security_level.authenticated() && {
+                    exchange::set_link(PhoneLink::Connected);
+                    subscribe_revision(server, connection.raw())
+                };
                 log::info!(target: "ble",
-                    "CYCLING_BLE phone_encrypted level={:?} stored_bond={}",
-                    security_level, bond.is_some()
+                    "CYCLING_BLE phone_encrypted level={:?} stored_bond={} subscribed={}",
+                    security_level, bond.is_some(), subscribed
                 );
             }
             Either4::First(_) => {}
@@ -1143,6 +1149,26 @@ async fn phone_link<'a>(
         *fast_until = Instant::now() + FAST_ADVERTISING;
     }
     Ok(())
+}
+
+/// Subscribe the bonded phone to the revision's notifications. A bonded
+/// client's subscription outlives its links, but the stack keeps it in RAM
+/// only and the bond holds none, so after a reboot the phone, which never
+/// writes it again by itself, would not hear a ride end. False when the
+/// server has no table for the connection.
+fn subscribe_revision(server: &Server<'_>, connection: &Connection<'_, DefaultPacketPool>) -> bool {
+    let Some(cccd) = server.sync.revision.cccd_handle else {
+        return false;
+    };
+    let Some(mut table) = server.get_client_att_table(connection) else {
+        return false;
+    };
+    let notify = 1u16.to_le_bytes();
+    if table.write(cccd, 0, &notify).is_err() {
+        return false;
+    }
+    server.set_client_att_table(connection, &table.view());
+    true
 }
 
 /// The bond's bytes: identity address kind and address, IRK, LTK, level.

@@ -65,7 +65,7 @@ impl Bench {
             "open" if !self.vana.companion.link.ready() => {
                 Outcome::Response(Response { status: 500, headers: Vec::new(), body: b"not connected".to_vec() })
             }
-            "forget" | "close" | "look" => module_reply(json!({ "events": [] })),
+            "events" | "close" => module_reply(json!({ "events": [] })),
             op => panic!("unexpected op {op}"),
         }
     }
@@ -133,11 +133,11 @@ fn forget_asks_the_bike_computer_to_drop_the_bond_then_the_module_forgets_it() {
     let mut bench = Bench::connected();
     let Ok(Answer::Now(v)) = bench.run("unpair", &[], &["HTTP/1.1 204 No Content\r\n\r\n"]) else { panic!() };
     assert_eq!(bench.heard, [json!({ "method": "DELETE", "path": "/api/phone", "body": "", "after_ms": 0 })]);
-    assert_eq!(bench.natives.last().unwrap(), &json!({ "op": "forget" }));
+    assert_eq!(bench.natives.last().unwrap(), &json!({ "op": "events", "do": ["rest"] }));
     let view = bench.vana.view();
     assert_eq!(v, view.to_value());
-    assert!(!view.paired && view.again, "the rider forgets VANA in Settings too");
-    assert_eq!(bench.store.get(BOND), Some("lost"));
+    assert!(!view.paired && view.again && !view.failed, "the rider forgets VANA in Settings too");
+    assert_eq!(bench.store.get(BOND), Some("forgot"));
 }
 
 #[test]
@@ -147,15 +147,18 @@ fn forget_away_from_the_bike_computer_still_forgets_it_here() {
     let Ok(Answer::Now(_)) = bench.run("unpair", &[], &[]) else { panic!() };
     assert!(bench.heard.is_empty());
     let ops: Vec<&Json> = bench.natives.iter().map(|n| &n["op"]).collect();
-    assert_eq!(ops, ["open", "forget"]);
-    assert_eq!(bench.store.get(BOND), Some("lost"));
+    assert_eq!(ops, ["open", "events"]);
+    assert_eq!(bench.natives[1]["do"], json!(["rest"]), "this iPhone lets go all the same");
+    assert_eq!(bench.store.get(BOND), Some("kept"));
+    let view = bench.vana.view();
+    assert_eq!((view.line.as_str(), view.failed), ("The bike computer was not reached and still knows this iPhone. On it, open Phone and tap Forget phone.", true));
 }
 
 #[test]
 fn pair_again_looks_once_more_and_clears_the_refusal() {
     let mut bench = Bench::kept(Some("refused"));
     let Ok(Answer::Now(v)) = bench.run("look", &[], &[]) else { panic!() };
-    assert_eq!(bench.natives, [json!({ "op": "look" })]);
+    assert_eq!(bench.natives, [json!({ "op": "events", "do": ["look"] })]);
     assert_eq!(v, bench.vana.view().to_value());
     assert!(!bench.vana.view().again);
     assert_eq!(bench.store.get(BOND), None, "a launch starts unpaired until iOS bonds");

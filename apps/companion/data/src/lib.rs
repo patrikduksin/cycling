@@ -6,6 +6,7 @@ use serde_json::{json, Value as Json};
 mod device;
 mod diag;
 mod link;
+mod pairing;
 mod pass;
 mod state;
 mod sync;
@@ -16,7 +17,8 @@ mod shapes {
     include!(concat!(env!("OUT_DIR"), "/shapes.rs"));
 }
 use shapes::{ContractValue, Fit, Outcome as Done};
-use state::{Account, Bonding, Companion, Event, Link, Sync};
+use pairing::Bonding;
+use state::{Account, Companion, Event, Link, Sync};
 use std::collections::{HashMap, HashSet};
 use wifi::{Flight, Next, Write};
 
@@ -145,7 +147,7 @@ impl Vana {
         if std::mem::replace(&mut self.secrets_loaded, true) {
             return;
         }
-        self.companion.bond = Bonding::read(store.get(BOND));
+        self.companion.pairing.bond = Bonding::read(store.get(BOND));
         self.companion.cloud = store.get(CLOUD_TOKEN).map(|t| Account(t.to_string()));
     }
 
@@ -162,17 +164,16 @@ impl Vana {
             match &event {
                 Event::Revision(n) if known == Some(*n) => {}
                 Event::PoweredOn => {}
-                Event::Sheet => self.companion.sheet = true,
                 e => self.log.note(self.now_ms, e.said()),
             }
-            self.companion.bond = self.companion.bond.on(&event);
+            self.companion.pairing.on(&event);
             self.companion.link.on(event);
         }
         Ok(r)
     }
 
     fn keep_bond(&mut self, store: &mut Store) {
-        let word = self.companion.bond.kept();
+        let word = self.companion.pairing.bond.kept();
         if !self.secrets_loaded || store.get(BOND) == word {
             return;
         }
@@ -233,18 +234,35 @@ impl Vana {
         }
     }
 
-    /// A request to the Swift module says `fresh` until the module has answered.
-    fn fresh(&self, answer: Result<Answer, DataError>) -> Result<Answer, DataError> {
+    /// A request to the Swift module says `fresh` until the module has
+    /// answered, and carries the pairing's orders, which it carries out first.
+    fn stamp(&mut self, answer: Result<Answer, DataError>) -> Result<Answer, DataError> {
         let Ok(Answer::Later(mut request)) = answer else { return answer };
-        if !self.heard && request.is_native() {
-            if let Ok(Json::Object(mut body)) = serde_json::from_slice::<Json>(&request.body) {
-                if body.contains_key("op") {
+        if !request.is_native() {
+            return Ok(Answer::Later(request));
+        }
+        if let Ok(Json::Object(mut body)) = serde_json::from_slice::<Json>(&request.body) {
+            if body.contains_key("op") {
+                if !self.heard {
                     body.insert("fresh".into(), Json::Bool(true));
-                    request.body = Json::Object(body).to_string().into_bytes();
                 }
+                let orders: Vec<&str> = self.companion.pairing.take_orders().into_iter().map(|op| op.word()).collect();
+                if !orders.is_empty() {
+                    self.log.note(self.now_ms, format!("tell the link: {}", orders.join(", ")));
+                    body.insert("do".into(), json!(orders));
+                }
+                request.body = Json::Object(body).to_string().into_bytes();
             }
         }
         Ok(Answer::Later(request))
+    }
+
+    /// The Device tab once the Swift module has the pairing's orders.
+    fn device_view(&mut self) -> Answer {
+        match self.companion.pairing.has_orders() {
+            true => native(json!({ "op": "events" })),
+            false => Answer::Now(self.view().to_value()),
+        }
     }
 }
 
@@ -258,14 +276,14 @@ impl DataSource for Vana {
         let answer = self.ask(store, source, args);
         self.keep_bond(store);
         self.settle_log(&answer);
-        self.fresh(answer)
+        self.stamp(answer)
     }
 
     fn parse(&mut self, store: &mut Store, source: &str, args: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
         let answer = self.resume(store, source, args, outcome);
         self.keep_bond(store);
         self.settle_log(&answer);
-        self.fresh(answer)
+        self.stamp(answer)
     }
 
     fn app_id(&self) -> &str {
@@ -290,8 +308,8 @@ impl Vana {
                 })
             }
             "look" => {
-                self.companion.bond = Bonding::Unpaired;
-                Ok(native(json!({ "op": "look" })))
+                self.companion.pairing.pair_again();
+                Ok(self.device_view())
             }
             "unpair" => {
                 let mut job = pass::forget();
@@ -427,16 +445,16 @@ impl Vana {
                     self.load(outcome);
                     return Ok(native(json!({ "op": "events" })));
                 }
-                if let Err(why) = self.module_reply(outcome) {
-                    if why == NO_MODULE {
-                        self.companion.link = Link::NoBluetooth(state::Radio::Unsupported);
-                    }
+                match self.module_reply(outcome) {
+                    Ok(_) => return Ok(self.device_view()),
+                    Err(why) if why == NO_MODULE => self.companion.link = Link::NoBluetooth(state::Radio::Unsupported),
+                    Err(_) => {}
                 }
                 self.view().to_value()
             }
             "look" => {
                 self.module_reply(outcome).map_err(DataError::Unavailable)?;
-                self.view().to_value()
+                return Ok(self.device_view());
             }
             "rides" | "today" => {
                 let body = self.body(outcome).map_err(DataError::Unavailable)?;

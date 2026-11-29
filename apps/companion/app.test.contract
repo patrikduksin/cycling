@@ -91,7 +91,7 @@ test "device: a paired app on show runs the pass by itself"
 test "device: Forget This Bike Computer is the last row and asks first"
   tap "tab-device"
   answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
-  answer source unpair with {"paired": false, "again": true, "sheet": false, "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again.", "failed": true, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source unpair with {"paired": false, "again": true, "sheet": false, "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "Forgotten. To pair again, forget VANA in Settings, Bluetooth, then tap Pair Again.", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   clock data
   tap "unpair"
   clock settle
@@ -102,7 +102,7 @@ test "device: Forget This Bike Computer is the last row and asks first"
   clock settle
   tap "unpair-confirm"
   clock data
-  expect state unlinked.line == "The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again."
+  expect state unlinked.line == "Forgotten. To pair again, forget VANA in Settings, Bluetooth, then tap Pair Again."
 
 test "each tab opens its screen"
   tap "tab-activities"

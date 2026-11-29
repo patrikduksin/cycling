@@ -172,8 +172,11 @@ struct Phone {
     drop_after: Option<Vec<&'static str>>,
     /// Requests that said the data module had heard nothing yet.
     fresh: usize,
+    /// The pairing's last order was Rest.
     resting: bool,
+    /// The module pairs through the accessory sheet, and iOS holds an accessory.
     sheet: bool,
+    accessory: bool,
     cloud_gets: u32,
     /// Writes of the manifest.
     manifest_writes: usize,
@@ -206,6 +209,7 @@ impl Phone {
         Phone {
             resting: false,
             sheet: false,
+            accessory: false,
             cloud_gets: 0,
             manifest_writes: 0,
             clock: NOW_MS,
@@ -229,6 +233,14 @@ impl Phone {
             drop_after: None,
             fresh: 0,
         }
+    }
+
+    /// The rider taps Set Up on the accessory sheet.
+    fn set_up(&mut self) -> &mut Phone {
+        self.accessory = true;
+        self.events.push(json!({ "accessory": true }));
+        self.events.push(json!({ "sheet": "closed" }));
+        self
     }
 
     fn near(&mut self) -> &mut Phone {
@@ -281,10 +293,12 @@ impl Phone {
     /// Where the link stands, as the Swift module tells a data module that
     /// has heard nothing from it yet.
     fn standing(&self) -> Vec<Json> {
-        let mut events = vec![json!({ "powered": "on" })];
+        let mut events = vec![json!({ "mode": if self.sheet { "sheet" } else { "scan" } })];
         if self.sheet {
-            events.push(json!({ "sheet": true }));
+            events.push(json!({ "accessory": self.accessory }));
+            events.push(json!({ "foreground": true }));
         }
+        events.push(json!({ "powered": "on" }));
         if self.linked {
             events.push(json!({ "connected": "VANA" }));
             events.push(json!({ "bonded": true }));
@@ -341,6 +355,23 @@ impl Phone {
             self.fresh += 1;
             self.events = self.standing();
         }
+        for order in op["do"].as_array().into_iter().flatten() {
+            self.ops.push(json!({ "op": order }));
+            match order.as_str().unwrap() {
+                "look" => self.resting = false,
+                "rest" => {
+                    self.resting = true;
+                    if self.linked {
+                        self.leave();
+                    }
+                }
+                "remove" if self.accessory => {
+                    self.accessory = false;
+                    self.events.push(json!({ "accessory": false }));
+                }
+                _ => {}
+            }
+        }
         match op["op"].as_str().unwrap() {
             "events" => self.reply(json!({})),
             "exchange" => {
@@ -387,15 +418,6 @@ impl Phone {
                     return failed("not connected");
                 }
                 self.bike.acked = op["revision"].as_u64().map(|n| n as u32);
-                self.reply(json!({}))
-            }
-            "forget" | "look" => {
-                self.ops.push(op.clone());
-                let forget = op["op"] == "forget";
-                if forget && self.linked {
-                    self.leave();
-                }
-                self.resting = forget;
                 self.reply(json!({}))
             }
             _ => {
@@ -1011,12 +1033,12 @@ fn a_screen_that_lets_go_during_a_pass_closes_its_channel() {
 fn the_swift_pipe_adopts_a_peripheral_ios_restored_connected() {
     let swift = include_str!("../../modules/apple/VanaLink.swift");
     let body = |name: &str| swift.split(name).nth(1).unwrap().split("\n    }\n").next().unwrap().to_string();
-    assert!(body("private func standBy()").contains("p.state != .disconnected { return use(p) }"), "a held peripheral is used, not passed over");
+    assert!(body("fileprivate func standBy()").contains("p.state != .disconnected { return use(p) }"), "a held peripheral is used, not passed over");
     assert!(body("private func use(_ p: CBPeripheral)").contains("case .connected: connected(p)"));
     let connected = body("private func connected(_ p: CBPeripheral)");
     assert!(connected.contains(r#"emit(["connected":"#) && connected.contains("discoverServices"));
     assert!(!body("willRestoreState").contains("linked"), "only connected(p) marks the link");
-    assert!(body("didDisconnectPeripheral").contains("if !resting { central.connect(p) }"), "a forgotten bike computer is not reconnected");
+    assert!(body("didDisconnectPeripheral").contains("if looking { central.connect(p) }"), "a rested bike computer is not reconnected");
     assert!(body("func stream(_ s: Stream").contains("closeChannel(Self.peerClosed)"));
     assert_eq!(swift.matches("closeChannel(Self.peerClosed)").count(), 1, "only the device's own close says so");
 }
@@ -1037,20 +1059,47 @@ fn forgetting_the_bike_computer_keeps_the_rides_on_the_phone() {
 }
 
 #[test]
-fn through_the_accessory_sheet_pair_again_sets_the_bike_computer_up() {
+fn through_the_accessory_sheet_vana_offers_it_and_set_up_pairs_with_no_pair_again() {
     let mut phone = Phone::with(two_rides(), vec![(CLOUD_TOKEN.to_string(), b"t0ken".to_vec())]);
     phone.sheet = true;
     let v = phone.device();
-    assert_eq!((v.paired, v.again, v.line.as_str()), (false, true, "Bring the bike computer close and tap Pair Again."));
-    phone.run("look", &[]).unwrap();
+    assert_eq!(phone.op("offer").len(), 1, "opened unpaired, VANA offers the sheet");
+    assert!(phone.op("look").is_empty(), "nothing is set up to look for");
+    assert_eq!((v.paired, v.again, v.line.as_str()), (false, true, "Tap Set Up on the card iOS shows."));
+    phone.set_up();
+    let v = phone.device();
+    assert_eq!(phone.op("look").len(), 1, "set up, it connects by itself");
+    assert_eq!(v.line, "Bring the bike computer close and tap Pair Again.");
     phone.near();
     assert!(phone.pass().paired);
+    phone.relaunch();
+    phone.device();
+    assert_eq!(phone.op("offer").len(), 1, "bonded, a launch offers no sheet");
     phone.run("unpair", &[]).unwrap();
+    assert_eq!((phone.op("rest").len(), phone.op("remove").len()), (1, 1), "iOS removes the accessory and its keys");
+    assert!(!phone.accessory && !phone.linked);
     let v = phone.device();
     assert_eq!((v.paired, v.again, v.sheet), (false, true, true));
-    assert_eq!(v.line, "The bike computer forgot this iPhone. Tap Pair Again to set it up once more.");
+    assert_eq!(v.line, "Forgotten. Tap Pair Again to set the bike computer up once more.");
     phone.relaunch();
-    assert!(phone.device().again, "a launch hears the sheet again");
+    phone.device();
+    assert_eq!(phone.op("offer").len(), 2, "unpaired, each open offers the sheet again");
+}
+
+#[test]
+fn through_the_sheet_pair_again_removes_the_accessory_then_offers_it() {
+    let mut phone = Phone::new(two_rides(), true);
+    (phone.sheet, phone.accessory) = (true, true);
+    phone.near().pass();
+    phone.leave();
+    phone.events.push(json!({ "unbonded": "removed" }));
+    let v = phone.device();
+    assert_eq!(v.line, "The bike computer forgot this iPhone. Tap Pair Again to set it up once more.");
+    assert_eq!(phone.op("rest").len(), 1, "a bond that failed is not connected to again");
+    assert!(phone.op("offer").is_empty(), "iOS still holds the accessory: no sheet by itself");
+    phone.run("look", &[]).unwrap();
+    let ops: Vec<&str> = phone.ops.iter().map(|o| o["op"].as_str().unwrap()).filter(|o| ["rest", "remove", "offer"].contains(o)).collect();
+    assert_eq!(ops, ["rest", "rest", "remove", "offer"], "the sheet shows once iOS removed the accessory");
 }
 
 #[test]
@@ -1262,7 +1311,7 @@ fn the_ack_waits_for_a_full_pass() {
     phone.pass();
     assert!(phone.op("ack").is_empty(), "a pass the channel cut short acknowledges nothing");
     assert!(matches!(phone.vana.companion.link, Link::Connected(_)), "losing the channel keeps the link");
-    assert!(phone.op("forget").is_empty() && phone.op("look").is_empty());
+    assert!(phone.op("rest").is_empty(), "losing the channel lets nothing go");
 }
 
 #[test]
@@ -1317,11 +1366,6 @@ fn a_screen_holds_the_channel_and_letting_go_closes_it() {
 fn the_swift_pipe_keeps_the_link_without_timers() {
     let swift = include_str!("../../modules/apple/VanaLink.swift");
     assert!(!swift.contains("withServices: nil"), "scan for the sync service only");
-    assert_eq!(swift.matches("cancelPeripheralConnection").count(), 4, "only letGo, a failed bond, a restored stranger and dropping the central before the sheet cancel a connection");
-    for name in ["private func letGo()", "private func unbond("] {
-        let body = swift.split(name).nth(1).unwrap().split("\n    }\n").next().unwrap();
-        assert!(body.contains("cancelPeripheralConnection"), "{name}");
-    }
     let disconnect = swift.split("didDisconnectPeripheral").nth(1).unwrap().split("\n    }\n").next().unwrap();
     assert!(disconnect.contains("central.connect(p)"), "a disconnect asks to connect again at once");
     for gone in ["attemptSeconds", "scheduleRetry", "backoff", "raiseSync", "watchdog"] {
@@ -1365,6 +1409,7 @@ fn the_swift_pipe_tells_a_fresh_data_module_where_the_link_stands() {
     let swift = include_str!("../../modules/apple/VanaLink.swift");
     let later = swift.split("final class Link").nth(1).unwrap().split("func later(").nth(1).unwrap().split("switch").next().unwrap();
     assert!(later.contains(r#"request["fresh"] as? Bool == true"#), "before the op runs");
+    assert!(later.split("fresh").nth(1).unwrap().contains(r#"request["do"]"#), "the pairing's orders after the introduction, before the op");
     let introduce = swift.split("private func introduce()").nth(1).unwrap().split("\n    }\n").next().unwrap();
     for said in ["events = []", r#"["powered": powered]"#, r#"["connected":"#, r#"["bonded": true]"#, r#"["revision": revision]"#] {
         assert!(introduce.contains(said), "{said}");

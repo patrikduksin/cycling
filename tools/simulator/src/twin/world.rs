@@ -74,6 +74,8 @@ pub struct Recorded {
     parted: Option<(u64, String)>,
     settings: Option<String>,
     lost: Option<u64>,
+    /// A damaged block cut the loaded segment's records short.
+    cut: bool,
     /// The last record of each request that repeats: what a call the device
     /// left unrecorded gave.
     repeated: BTreeMap<MethodId, Vec<u8>>,
@@ -119,6 +121,7 @@ impl Recorded {
             parted: None,
             settings: None,
             lost: None,
+            cut: false,
             repeated: BTreeMap::new(),
             model: options.model,
             recorded: None,
@@ -231,7 +234,10 @@ impl Recorded {
         loop {
             let before = events.cursor();
             match events.next() {
-                None => break,
+                None => {
+                    self.cut = events.end() == Some(End::Corrupt);
+                    break;
+                }
                 Some(Event::Pass { .. } | Event::Command(_)) => {
                     events = Events::resume(&self.trace, before);
                     break;
@@ -399,6 +405,14 @@ impl Recorded {
     }
 
     fn part(&mut self, kind: Kind, why: String) {
+        // Past the cut, the pass reads or leaves what the damage dropped.
+        let (kind, why) = match kind {
+            Kind::Unrecorded | Kind::LeftOver if self.cut => (
+                Kind::Truncated,
+                format!("the trace is damaged in this pass, the rest does not read: {why}"),
+            ),
+            _ => (kind, why),
+        };
         self.parted.get_or_insert((self.pass.now_ms, why.clone()));
         if matches!(kind, Kind::Unrecorded | Kind::LeftOver | Kind::Panicked) {
             self.report.stopped.get_or_insert(Divergence {

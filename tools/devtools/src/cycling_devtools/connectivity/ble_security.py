@@ -74,11 +74,14 @@ def l2_socket(address, kind, level, psm=0, cid=0):
     peer = SockaddrL2(
         AF_BLUETOOTH, psm, (ctypes.c_ubyte * 6)(*raw), cid, BDADDR_LE_RANDOM if kind == 'random' else BDADDR_LE_PUBLIC
     )
-    sock.settimeout(15)
+    # Blocking while it connects: a socket timeout would make libc's connect
+    # return EINPROGRESS.
+    sock.settimeout(None)
     if libc.connect(sock.fileno(), ctypes.byref(peer), ctypes.sizeof(peer)) != 0:
         code = ctypes.get_errno()
         sock.close()
         raise OSError(code, errno.errorcode.get(code, str(code)))
+    sock.settimeout(15)
     return sock
 
 
@@ -174,14 +177,16 @@ class Agent:
 
     def __init__(self):
         import dbus
+        import dbus.bus
         import dbus.mainloop.glib
         import dbus.service
         from gi.repository import GLib
 
         dbus.mainloop.glib.threads_init()
-        dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
         self.dbus = dbus
-        self.bus = dbus.SystemBus()
+        # A private connection on the GLib loop: the shared one may already
+        # exist without a loop, and an exported agent needs one.
+        self.bus = dbus.bus.BusConnection(dbus.bus.BUS_SYSTEM, mainloop=dbus.mainloop.glib.DBusGMainLoop())
         self.digits = []
         agent = self
 

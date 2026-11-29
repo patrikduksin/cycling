@@ -18,6 +18,7 @@ routes nav
 shape Device
   paired: bool
   again: bool
+  sheet: bool
   connected: bool
   ready: bool
   status: string
@@ -321,7 +322,7 @@ component Companion
                         button commandfor="unpair" command="show-modal" destructive=true testId="unpair"
                           text "Forget This Bike Computer" color="vana.red"
                   dialog id="unpair" role="alertdialog" aria-label="Forget This Bike Computer?"
-                    text "The bike computer forgets this iPhone, and this iPhone stops connecting to it. Then forget VANA in Settings, Bluetooth." testId="unpair-text"
+                    text (device.sheet ? "The bike computer forgets this iPhone, and iOS removes it from this iPhone." : "The bike computer forgets this iPhone, and this iPhone stops connecting to it. Then forget VANA in Settings, Bluetooth.") testId="unpair-text"
                     button press=unpairNow destructive=true commandfor="unpair" command="close" testId="unpair-confirm"
                       text "Forget"
                     button commandfor="unpair" command="close" testId="unpair-cancel"

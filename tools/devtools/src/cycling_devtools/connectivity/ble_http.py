@@ -169,7 +169,7 @@ def sync_devices(manager):
 
 def choose(devices):
     """The first device advertising now or still linked to this machine, or None."""
-    return next((d for d in devices if 'RSSI' in d or bool(d.get('Connected', False))), None)
+    return next((d for d in devices if 'RSSI' in d or d.get('Connected', False)), None)
 
 
 def discover(seconds):

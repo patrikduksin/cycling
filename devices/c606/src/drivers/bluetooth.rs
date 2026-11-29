@@ -1184,20 +1184,11 @@ fn encode_bond(bond: &BondInformation) -> Bond {
 
 fn decode_bond(bond: &Bond) -> BondInformation {
     let bytes = &bond.0;
-    let mut addr = [0; 6];
-    addr.copy_from_slice(&bytes[1..7]);
-    let irk = (bytes[7] == 1)
-        .then(|| {
-            let mut key = [0; 16];
-            key.copy_from_slice(&bytes[8..24]);
-            core::num::NonZeroU128::new(u128::from_le_bytes(key))
-        })
-        .flatten()
+    let irk = core::num::NonZeroU128::new(u128::from_le_bytes(bytes[8..24].try_into().unwrap()))
+        .filter(|_| bytes[7] == 1)
         .map(IdentityResolvingKey);
-    let mut ltk = [0; 16];
-    ltk.copy_from_slice(&bytes[24..40]);
     BondInformation {
-        ltk: LongTermKey(u128::from_le_bytes(ltk)),
+        ltk: LongTermKey(u128::from_le_bytes(bytes[24..40].try_into().unwrap())),
         identity: Identity {
             addr: Address {
                 kind: if bytes[0] == 1 {
@@ -1205,7 +1196,7 @@ fn decode_bond(bond: &Bond) -> BondInformation {
                 } else {
                     AddrKind::PUBLIC
                 },
-                addr: BdAddr::new(addr),
+                addr: BdAddr::new(bytes[1..7].try_into().unwrap()),
             },
             irk,
         },
@@ -1228,11 +1219,7 @@ fn sync_phone(stack: &BleStack<'_>) -> bool {
         return false;
     }
     let plan = stack.with_bond_information(|table| {
-        let mut bonds: heapless::Vec<Bond, BONDS> = heapless::Vec::new();
-        for bond in table {
-            let _ = bonds.push(encode_bond(bond));
-        }
-        bonding::reconcile(bonds, phone.bond)
+        bonding::reconcile(table.iter().map(encode_bond), phone.bond)
     });
     for bond in &plan.remove {
         let removed = stack

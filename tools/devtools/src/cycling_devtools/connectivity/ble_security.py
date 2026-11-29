@@ -36,6 +36,7 @@ from cycling_devtools.connectivity.ble_http import (
     AF_BLUETOOTH,
     BDADDR_LE_PUBLIC,
     BDADDR_LE_RANDOM,
+    BT_SECURITY,
     BTPROTO_L2CAP,
     PSM,
     SOL_BLUETOOTH,
@@ -44,7 +45,6 @@ from cycling_devtools.connectivity.ble_http import (
     discover,
 )
 
-BT_SECURITY = 4
 SECURITY = {'low': 1, 'medium': 2, 'high': 3}
 ATT_CID = 4
 AGENT_PATH = '/computer/cycling/agent'
@@ -288,10 +288,7 @@ def pair(address, kind):
     props = dbus.Interface(bus.get_object('org.bluez', path), 'org.freedesktop.DBus.Properties')
     bonded = bool(props.Get('org.bluez.Device1', 'Bonded')) if 'Bonded' in props.GetAll('org.bluez.Device1') else None
     time.sleep(1)
-    try:
-        target.Disconnect()
-    except dbus.DBusException:
-        pass
+    leave(address)
     return {**result, 'digits': agent.digits, 'bonded': bonded, 'ms': round((time.monotonic() - started) * 1000)}
 
 

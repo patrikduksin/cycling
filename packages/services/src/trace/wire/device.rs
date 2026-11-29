@@ -58,12 +58,7 @@ impl<'a> Wire<'a> for Bond {
         w.bytes(&self.0);
     }
     fn take(r: &mut Reader<'a>) -> Self {
-        let mut bond = Bond([0; Bond::BYTES]);
-        let bytes = r.bytes(Bond::BYTES);
-        if bytes.len() == Bond::BYTES {
-            bond.0.copy_from_slice(bytes);
-        }
-        bond
+        Bond(r.bytes(Bond::BYTES).try_into().unwrap_or([0; Bond::BYTES]))
     }
 }
 

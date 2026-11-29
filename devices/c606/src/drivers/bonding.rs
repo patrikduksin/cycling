@@ -135,7 +135,8 @@ pub enum Outcome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
-    /// No bond and no window, or the radio is suspended.
+    /// No bond, no window and no confirmed pairing, or the radio is
+    /// suspended.
     Unwanted,
     /// The connected phone's bond is no longer the application's.
     Forgotten,
@@ -160,11 +161,15 @@ pub fn converge(
     link: Option<Pairing>,
     now: u64,
 ) -> Step {
-    let plan = match link {
-        Some(Pairing::Confirming { .. }) => Plan::default(),
-        _ => reconcile(table, phone.bond),
+    // Confirmed digits are a promise to the rider: the pairing completes
+    // even if the window shuts before the stack reports its end.
+    let confirming = matches!(link, Some(Pairing::Confirming { .. }));
+    let plan = if confirming {
+        Plan::default()
+    } else {
+        reconcile(table, phone.bond)
     };
-    let wanted = radio_on && (phone.bond.is_some() || phone.pairable);
+    let wanted = radio_on && (phone.bond.is_some() || phone.pairable || confirming);
     let outcome = match link {
         None if wanted => Outcome::Hold,
         None => Outcome::Off,
@@ -364,13 +369,13 @@ mod tests {
         );
         let mid_pairing = converge(
             [bond(NEW)],
-            phone(None, true),
+            phone(None, false),
             true,
             Some(Pairing::Confirming { digits: 7 }),
             1,
         );
         assert_eq!(mid_pairing.plan, Plan::default(), "table untouched");
-        assert_eq!(mid_pairing.outcome, Outcome::Hold);
+        assert_eq!(mid_pairing.outcome, Outcome::Hold, "the shut window keeps the link");
     }
 
     #[test]

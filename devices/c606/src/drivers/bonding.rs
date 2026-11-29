@@ -375,7 +375,11 @@ mod tests {
             1,
         );
         assert_eq!(mid_pairing.plan, Plan::default(), "table untouched");
-        assert_eq!(mid_pairing.outcome, Outcome::Hold, "the shut window keeps the link");
+        assert_eq!(
+            mid_pairing.outcome,
+            Outcome::Hold,
+            "the shut window keeps the link"
+        );
     }
 
     #[test]

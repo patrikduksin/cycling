@@ -1317,7 +1317,7 @@ fn a_screen_holds_the_channel_and_letting_go_closes_it() {
 fn the_swift_pipe_keeps_the_link_without_timers() {
     let swift = include_str!("../../modules/apple/VanaLink.swift");
     assert!(!swift.contains("withServices: nil"), "scan for the sync service only");
-    assert_eq!(swift.matches("cancelPeripheralConnection").count(), 3, "only letGo, a failed bond and a restored stranger cancel a connection");
+    assert_eq!(swift.matches("cancelPeripheralConnection").count(), 4, "only letGo, a failed bond, a restored stranger and dropping the central before the sheet cancel a connection");
     for name in ["private func letGo()", "private func unbond("] {
         let body = swift.split(name).nth(1).unwrap().split("\n    }\n").next().unwrap();
         assert!(body.contains("cancelPeripheralConnection"), "{name}");

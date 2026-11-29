@@ -49,6 +49,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     private var scanning = false
     private var linked = false
     private var bonded = false
+    private var stale: [CBPeripheral] = []
     private var channels = 0
     /// `open` waits for the channel; `ack` for the write's response.
     private var opening: [ExactReply] = [], acking: [ExactReply] = []
@@ -212,13 +213,20 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     /// iOS relaunched the app for the central: take back the device it held.
     /// `standBy` adopts it once the central is powered on.
     func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
-        guard let p = (dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral])?.first else { return }
-        peripheral = p; p.delegate = self
+        for p in dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral] ?? [] {
+            if p.identifier.uuidString == UserDefaults.standard.string(forKey: Self.peripheralKey) {
+                peripheral = p; p.delegate = self
+            } else {
+                stale.append(p)
+            }
+        }
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         guard let powered = Self.said(central.state) else { return }
         if powered == "on" {
+            for p in stale { central.cancelPeripheralConnection(p) }
+            stale = []
             emit(["powered": "on"])
             return standBy()
         }

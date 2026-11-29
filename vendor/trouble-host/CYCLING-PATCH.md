@@ -49,3 +49,11 @@ file, `a_peripheral_that_is_not_pairable_refuses_the_request` and
 `a_peripheral_with_a_display_refuses_just_works`, cover both refusals; the
 `cycling test-trouble-host` task runs the crate's tests with the
 firmware's features so they run.
+
+A fourth change, in `src/attribute.rs`, makes `cccd_permission` set the
+CCCD's read permission as well as its write permission. The
+`#[characteristic(permissions(authenticated))]` macro calls it with the
+characteristic's level, so upstream an unencrypted central could still read
+the sync revision's CCCD and learn whether the bonded phone subscribed. The
+`attribute_server` test
+`an_unencrypted_central_cannot_read_a_protected_cccd` covers the refusal.

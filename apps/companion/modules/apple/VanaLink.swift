@@ -630,7 +630,7 @@ final class SheetDiscovery: Discovery {
         descriptor.supportedOptions = .bluetoothPairingLE
         let picture = Bundle.main.url(forResource: "c606", withExtension: "png", subdirectory: "assets")
             .flatMap { try? Data(contentsOf: $0) }.flatMap { UIImage(data: $0, scale: 3) } ?? UIImage()
-        session.showPicker(for: [ASPickerDisplayItem(name: "Bike Computer", productImage: picture, descriptor: descriptor)]) { [weak self] error in
+        session.showPicker(for: [ASPickerDisplayItem(name: "VANA C606", productImage: picture, descriptor: descriptor)]) { [weak self] error in
             guard let e = error as NSError? else { return }
             self?.link?.emit(["sheet": "failed", "domain": e.domain, "code": e.code])
         }

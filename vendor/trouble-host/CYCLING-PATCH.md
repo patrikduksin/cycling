@@ -64,3 +64,20 @@ characteristic's level, so upstream an unencrypted central could still read
 the sync revision's CCCD and learn whether the bonded phone subscribed. The
 `attribute_server` test
 `an_unencrypted_central_cannot_read_a_protected_cccd` covers the refusal.
+
+A fifth change, in `src/host.rs` and `src/command.rs`, keeps the control
+runner alive across a resolving list sync. Upstream the runner starts the
+sync once advertising, scanning and connecting are all idle, but holds none
+of them while it runs. An advertise that starts meanwhile enables
+advertising, and the controller refuses the sync's next command with
+Command Disallowed (Core Vol 4 Part E 7.8.44). The runner returns that
+error and the stack stops for the rest of the boot. On the C606 the bond
+loaded at boot queues a sync that waits behind the phone's fast
+advertising, and the switch to slow advertising 30 s later started the
+race every time a bonded phone stayed away that long. With the patch
+`poll_cancelled` holds the three commands when it hands out the sync and
+the runner releases them when the sync ends, so an advertise, scan or
+connect requested during the sync waits for it. The `host` test
+`a_command_requested_during_a_resolving_list_sync_waits_for_its_end`
+covers the wait. Upstream `main`, checked 2026-11-29, still runs the sync
+without holding them.

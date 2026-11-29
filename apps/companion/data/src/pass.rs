@@ -202,8 +202,7 @@ impl Vana {
     fn start(&mut self, store: &mut Store, step: &Step) -> Result<Option<Answer>, String> {
         let token = store.get(CLOUD_TOKEN).map(str::to_string);
         Ok(Some(match step {
-            Step::Open if self.session.is_some() => return Ok(None),
-            Step::Open => self.open(store)?,
+            Step::Open => self.open(store, true)?,
             Step::Load if self.manifest.is_some() => return Ok(None),
             Step::Load => storage("fs.readFile", json!({ "path": MANIFEST })),
             // Never write a manifest that was not read first.

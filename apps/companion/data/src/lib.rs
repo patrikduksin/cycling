@@ -202,6 +202,10 @@ impl Vana {
         match self.opening.take() {
             Some(Opening::Channel(pairing)) => {
                 let r = module(outcome)?;
+                if r["kept"] == true && self.session.is_some() {
+                    return Ok(Answer::Now(Done { ok: true, text: "Connected".into() }.to_value()));
+                }
+                self.session = None;
                 let nonce_p: [u8; NONCE] = bytes(&r, "random")?.try_into().map_err(|_| "the Bluetooth module sent no nonce")?;
                 let hello = link::hello(&nonce_p);
                 self.opening = Some(Opening::Hello { pairing, nonce_p, name: text(&r, "name"), ms: r["ms"].as_f64().unwrap_or_default() });
@@ -254,7 +258,7 @@ impl DataSource for Vana {
                 self.session = None;
                 Ok(disconnect())
             }
-            "connect" => self.open(store).map_err(DataError::Unavailable),
+            "connect" => self.open(store, false).map_err(DataError::Unavailable),
             "pass" | "upload" | "syncStatus" | "uploaded" => {
                 let key = job_key(source, args);
                 if source == "syncStatus" {
@@ -333,13 +337,18 @@ impl DataSource for Vana {
 
 impl Vana {
     /// Begin `connect`: the Swift module opens the channel to the paired id.
-    fn open(&mut self, store: &Store) -> Result<Answer, String> {
+    /// With `keep`, the module keeps a channel the session already runs on
+    /// (`kept`); a channel it opened since needs the handshake again.
+    fn open(&mut self, store: &Store, keep: bool) -> Result<Answer, String> {
         let pairing =
             store.get(PAIRING).and_then(|l| Pairing::parse(l).ok()).ok_or("Pair this iPhone with the bike computer first")?;
         let id = pairing.id_hex();
-        self.session = None;
+        let keep = keep && self.session.is_some();
+        if !keep {
+            self.session = None;
+        }
         self.opening = Some(Opening::Channel(pairing));
-        Ok(native(json!({ "op": "connect", "id": id })))
+        Ok(native(json!({ "op": "connect", "id": id, "keep": keep })))
     }
 
     fn settle(&mut self, store: &mut Store, source: &str, args: &[Value], outcome: Outcome) -> Result<Answer, DataError> {

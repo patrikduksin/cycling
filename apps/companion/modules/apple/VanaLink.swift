@@ -112,6 +112,10 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         guard let hex = request["id"] as? String, let id = hexBytes(hex), id.count == 4 else { return reply.fail("no paired id") }
         UserDefaults.standard.set(hex, forKey: Self.idKey)
         connecting?.fail("superseded")
+        // The data module's session runs on this channel: keep it.
+        if channel != nil, !fresh, request["keep"] as? Bool == true, id == wanted {
+            return reply.send(["kept": true])
+        }
         // The standing connect opened a channel nothing has used yet: shake hands on it.
         if channel != nil, fresh, id == wanted {
             fresh = false

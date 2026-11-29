@@ -186,6 +186,7 @@ impl Phone {
 
     fn swift(&mut self, op: &Json) -> Outcome {
         match op["op"].as_str().unwrap() {
+            "connect" if op["keep"] == true => ok(json!({ "kept": true })),
             "connect" => {
                 self.device = Device::new(pairing());
                 ok(json!({ "ok": true, "name": "VANA", "psm": 129, "ms": 300, "random": B64.encode([0xa0; 16]) }))

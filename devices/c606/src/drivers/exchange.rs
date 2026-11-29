@@ -157,11 +157,6 @@ pub fn phone() -> Phone {
     })
 }
 
-/// A bond the driver made that the application has not taken yet.
-pub fn fresh_bond() -> Option<Bond> {
-    with(|e| e.fresh_bond)
-}
-
 /// The Bluetooth driver completed an authenticated bond with a phone.
 pub fn publish_bond(bond: Bond) {
     with(|e| e.fresh_bond = Some(bond));
@@ -258,6 +253,9 @@ impl device_api::server::Server for Server {
             }
             e.traces
         })
+    }
+    fn bond(&mut self) -> Option<Bond> {
+        with(|e| e.fresh_bond)
     }
 }
 

@@ -90,9 +90,8 @@ pub fn encoded(settings: &Settings, redacting: bool) -> [u8; crate::preferences:
     if redacting && let Some(pairing) = &mut settings.pairing {
         *pairing = redact::PAIRING;
     }
-    // The bond's keys never reach a trace; it stays marked present.
     if redacting && let Some(bond) = &mut settings.bond {
-        *bond = device_api::server::Bond([0; device_api::server::Bond::BYTES]);
+        *bond = redact::BOND;
     }
     settings.encode()
 }

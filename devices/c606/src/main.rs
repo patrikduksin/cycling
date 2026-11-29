@@ -627,12 +627,9 @@ fn traced_pass(
         let network_time = firmware_services::network_time::snapshot(now, 0, online);
         trace.network_time(network_time, now);
         let token = sdk.phone_status().map(|status| status.token);
-        // The bond's keys stay outside the recorded world: they never reach
-        // a trace.
+        // Before VANA takes a fresh bond, so one it saved is not offered
+        // again.
         device::drivers::exchange::set_phone(sdk.phone());
-        if let Some(bond) = device::drivers::exchange::fresh_bond() {
-            sdk.bonded(bond);
-        }
         let log = trace.log;
         log.borrow_mut()
             .session_token(token.as_ref().map(|token| token.bytes()));

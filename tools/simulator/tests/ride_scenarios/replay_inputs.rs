@@ -181,15 +181,18 @@ fn a_phone_paired(redacting: bool) -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "#560: the bond reaches VANA outside the recorded world, so the twin cannot replay it"]
 fn a_redacted_phone_bond_replays_faithfully_and_holds_no_key() {
     use shell_simulator::trace::secret::secrets;
     let kept = secrets(&a_phone_paired(false));
-    assert!(
-        kept.iter()
-            .any(|found| found.ends_with("a phone bond in the shell's settings")),
-        "{kept:?}"
-    );
+    for secret in [
+        "a phone bond the device handed",
+        "a phone bond in the shell's settings",
+    ] {
+        assert!(
+            kept.iter().any(|found| found.ends_with(secret)),
+            "{secret}: {kept:?}"
+        );
+    }
     let capture = a_phone_paired(true);
     assert_eq!(secrets(&capture), [] as [&str; 0]);
 

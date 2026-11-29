@@ -89,7 +89,6 @@ fn a_phone_paired_from_the_page(redacting: bool) -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "#560: the bond reaches VANA outside the recorded world, so the twin cannot replay it"]
 fn a_redacted_bond_from_the_page_holds_no_key() {
     use shell_simulator::trace::secret::secrets;
     let capture = a_phone_paired_from_the_page(true);

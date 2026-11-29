@@ -13,7 +13,7 @@ use device_api::position_control;
 use device_api::positioning;
 use device_api::power;
 use device_api::sensors;
-use device_api::server::{AccessPointState, Listen, Method, PhoneLink, Reach, Transport};
+use device_api::server::{AccessPointState, Bond, Listen, Method, PhoneLink, Reach, Transport};
 use device_api::sound;
 use device_api::storage;
 
@@ -50,6 +50,20 @@ impl<'a, T: Wire<'a>> Wire<'a> for Observation<T> {
                 Self::Unavailable
             }
         }
+    }
+}
+
+impl<'a> Wire<'a> for Bond {
+    fn put(&self, w: &mut Writer) {
+        w.bytes(&self.0);
+    }
+    fn take(r: &mut Reader<'a>) -> Self {
+        let mut bond = Bond([0; Bond::BYTES]);
+        let bytes = r.bytes(Bond::BYTES);
+        if bytes.len() == Bond::BYTES {
+            bond.0.copy_from_slice(bytes);
+        }
+        bond
     }
 }
 

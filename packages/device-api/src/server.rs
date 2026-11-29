@@ -113,7 +113,7 @@ impl core::fmt::Debug for Pairing {
 /// The bonded phone's keys as the Bluetooth stack stores them: identity
 /// address and kind, IRK, LTK and security level. Opaque to the
 /// application: the shell persists the bytes and the device's driver
-/// encodes them. Debug redacts them, and they are never traced.
+/// encodes them. Debug redacts them, and a redacting trace zeroes them.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Bond(pub [u8; Bond::BYTES]);
 
@@ -218,6 +218,12 @@ pub trait Server {
     /// taken, since nothing but the status would answer it.
     #[request(refreshes, repeats)]
     fn announce(&mut self, revision: u32, held: bool);
+    /// A bond the device completed with a phone that the application does
+    /// not hold yet. The device offers it until the application hands it
+    /// back as its bond, then never again. A redacting trace records it
+    /// with every byte zero.
+    #[take(redact)]
+    fn bond(&mut self) -> Option<Bond>;
 }
 
 /// Soft access point settings. The password is WPA2-Personal, 8 to 63 bytes.

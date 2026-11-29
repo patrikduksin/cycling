@@ -663,10 +663,13 @@ impl Runtime {
         self.answer(server, ap, store, bulk, now);
     }
 
-    /// Read the phone's link, which a pairing takes over the display from,
-    /// and publish the sync revision to a bonded phone; whether a phone is
-    /// bonded.
+    /// Take a bond the device just made, read the phone's link, which a
+    /// pairing takes over the display from, and publish the sync revision
+    /// to a bonded phone; whether a phone is bonded.
     fn follow_link(&mut self, server: &mut impl Server, now: u64) -> bool {
+        if let Some(bond) = server.bond() {
+            self.bonded(bond);
+        }
         let bonded = self.phone.pairing.standing().is_some();
         let pairing = matches!(
             self.phone.link,

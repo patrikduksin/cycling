@@ -433,14 +433,14 @@ impl Sim {
         self.device.sim_mut().phone_server.confirming = Some(42_917);
     }
 
-    /// The rider confirmed the digits on the iPhone: the device hands VANA
-    /// the bond, as the C606's composition does outside the recorded world,
-    /// and the phone holds the link.
+    /// The rider confirmed the digits on the iPhone: the device offers VANA
+    /// the bond, and the phone holds the link.
     pub fn iphone_bonds(&mut self) {
-        self.device.sdk.bonded(device_api::server::Bond(
+        let server = &mut self.device.sim_mut().phone_server;
+        server.bond = Some(device_api::server::Bond(
             [0xb0; device_api::server::Bond::BYTES],
         ));
-        self.device.sim_mut().phone_server.phone_on = true;
+        server.phone_on = true;
         // A pass serves the bond before the link comes up.
         self.advance(100);
         self.device.sim_mut().phone_server.confirming = None;

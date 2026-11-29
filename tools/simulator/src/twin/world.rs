@@ -23,7 +23,7 @@ use device_api::input::Edge;
 use device_api::journal::Latest;
 use device_api::journal::{Aging, Get, MethodId, Pass, Put, Script, Stored};
 use device_api::observation::Error;
-use device_api::server::{AccessPointConfig, AccessPointRestore, Request, ServerRestore};
+use device_api::server::{AccessPointConfig, AccessPointRestore, Bond, Request, ServerRestore};
 use device_api::storage::Region;
 use firmware_services::storage::Record as Saved;
 use firmware_services::trace::determined::Span;
@@ -848,6 +848,12 @@ impl ServerRestore for Recorded {
             }
             Some(request)
         })
+    }
+
+    /// The bond as recorded: a redacted trace holds it zeroed, which the
+    /// replay saves as the recording saved it.
+    fn bond(&mut self) -> Option<Bond> {
+        self.answered().then(|| self.get())
     }
 }
 

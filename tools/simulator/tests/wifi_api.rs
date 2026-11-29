@@ -173,7 +173,6 @@ fn wifi_routes_need_the_session_token() {
 }
 
 #[test]
-#[ignore = "#560: the bond reaches VANA outside the recorded world, so the twin cannot replay it"]
 fn a_paired_phone_scans_and_joins_over_bluetooth_and_the_trace_replays() {
     let mut sim = phone_near_networks();
     sim.disconnect_phone();

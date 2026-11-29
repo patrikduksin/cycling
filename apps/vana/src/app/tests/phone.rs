@@ -37,6 +37,8 @@ pub(super) struct Transport {
     pub(super) revision: Option<u32>,
     /// A ride held what the phone pulls, as VANA last announced.
     pub(super) held: bool,
+    /// A bond the device just made, until VANA takes it.
+    pub(super) bond: Option<device_api::server::Bond>,
 }
 
 impl Transport {
@@ -115,6 +117,9 @@ impl Server for Transport {
         if self.request.as_ref().is_some_and(|r| r.id == id) {
             self.finished = true;
         }
+    }
+    fn bond(&mut self) -> Option<device_api::server::Bond> {
+        self.bond.take()
     }
     fn answer_traces(&mut self, id: u32) -> bool {
         if self.no_traces {

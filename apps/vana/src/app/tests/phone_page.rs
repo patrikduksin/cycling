@@ -45,11 +45,11 @@ fn paired(phone: &mut Phone) -> String {
 }
 
 /// The device confirms the digits, the phone holds the link bonded and the
-/// device hands VANA the bond, as `main` does each pass.
+/// device offers VANA the bond.
 fn bond(phone: &mut Phone, screen: &mut Screen, bond: Bond) {
     phone.transport.link = CONFIRMING;
     pass(phone, screen);
-    phone.runtime.bonded(bond);
+    phone.transport.bond = Some(bond);
     phone.transport.link = PhoneLink::Connected;
     pass(phone, screen);
 }
@@ -79,7 +79,7 @@ fn unpaired_the_window_is_open_and_the_page_shows_the_digits_then_saves_the_bond
         " paired=none link=confirming digits=042917"
     );
 
-    phone.runtime.bonded(NEW);
+    phone.transport.bond = Some(NEW);
     phone.transport.link = PhoneLink::Connected;
     pass(&mut phone, &mut screen);
     assert_eq!(screen.shell.settings.bond, Some(NEW));

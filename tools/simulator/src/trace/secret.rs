@@ -1,7 +1,8 @@
 //! The secrets a trace can hold. A trace that does not redact records the
 //! password of a `WIFI CONFIG` command, of the request it makes of the radio
-//! and of the settings the shell loads and saves, the phone pairing in those
-//! settings, and the token a phone sends with each request, so a replay
+//! and of the settings the shell loads and saves, the phone's bond as the
+//! device hands it and in those settings, and the token a phone sends with
+//! each request, so a replay
 //! hands VANA what it read. A redacting trace holds none: see
 //! `firmware_services::trace::redact`.
 use crate::trace::timeline::session_clock;
@@ -47,6 +48,10 @@ fn secret(event: &Event<'_>) -> Option<&'static str> {
                 }
                 Some(("Settings", name @ ("load" | "save" | "save_connectivity"))) => {
                     settings_secret(call, name == "load")
+                }
+                Some(("Server", "bond")) => {
+                    let bond = call.decode::<device_api::server::Bond>();
+                    (bond != Some(redact::BOND)).then_some("a phone bond the device handed")
                 }
                 _ => match crate::trace::world::read(call) {
                     Some(World::ServerRequest(Some(request)))
@@ -105,10 +110,9 @@ fn settings_secret(call: &Call<'_>, load: bool) -> Option<&'static str> {
     {
         return Some("a phone pairing in the shell's settings");
     }
-    // A redacting trace keeps the bond marked present with zero keys.
     settings
         .bond
-        .is_some_and(|bond| bond.0 != [0; device_api::server::Bond::BYTES])
+        .is_some_and(|bond| bond != redact::BOND)
         .then_some("a phone bond in the shell's settings")
 }
 

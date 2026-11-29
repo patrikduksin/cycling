@@ -52,13 +52,11 @@ impl Runtime {
         }
     }
 
-    /// The device made a new bond with a phone: save it on the next pass,
-    /// in place of the one before.
-    pub fn bonded(&mut self, bond: Bond) {
-        if self.phone.pairing.standing() != Some(bond) {
-            self.phone.pairing.fresh = Some(bond);
-            self.phone.pairing.forget = false;
-        }
+    /// The device made a new bond with a phone: save it in place of the one
+    /// before.
+    pub(super) fn bonded(&mut self, bond: Bond) {
+        self.phone.pairing.fresh = Some(bond);
+        self.phone.pairing.forget = false;
     }
 
     /// What `PHONE` reports of the pairing: whether a phone is bonded, its

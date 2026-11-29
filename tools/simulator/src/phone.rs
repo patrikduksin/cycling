@@ -20,6 +20,8 @@ pub struct SimServer {
     pub phone_on: bool,
     /// A phone pairing: the device shows these digits while it confirms.
     pub confirming: Option<u32>,
+    /// A bond the phone just made, until VANA takes it.
+    pub bond: Option<device_api::server::Bond>,
     /// The sync revision VANA last announced for the phone.
     pub revision: Option<u32>,
     exchange: Option<Exchange>,
@@ -159,6 +161,9 @@ impl Server for SimServer {
     }
     fn announce(&mut self, revision: u32, _: bool) {
         self.revision = Some(revision);
+    }
+    fn bond(&mut self) -> Option<device_api::server::Bond> {
+        self.bond.take()
     }
     fn link(&mut self) -> PhoneLink {
         if let Some(digits) = self.confirming {

@@ -1,12 +1,11 @@
 import CoreBluetooth
 import Foundation
-import Security
 import UIKit
 
 final class VanaLink: ExactModule {
     private lazy var link = Link(context: context)
     /// The central starts with the module, so a relaunch iOS made for the
-    /// bike computer finds its restored state, and a paired one reconnects.
+    /// bike computer finds its restored state, and a bonded one reconnects.
     required init(context: ExactModuleContext) {
         super.init(context: context)
         link.start()
@@ -17,11 +16,13 @@ final class VanaLink: ExactModule {
 }
 
 /// The pipe between the data module and the bike computer. It holds one
-/// connection, or a pending connect, to the remembered peripheral for as long
-/// as the phone is paired: iOS keeps a pending connect until the device is in
-/// range, and the supervision timeout alone decides that a link went. It
-/// reports what happens as events and does what the data module asks; it
-/// decides nothing about syncing.
+/// connection, or a pending connect, to the remembered peripheral, or scans
+/// for the sync service while it knows none, until the data module says
+/// `forget` or a link fails for want of a bond: iOS keeps a pending connect
+/// until the device is in range, and the supervision timeout alone decides
+/// that a link went. The sync characteristics and the channel need a bond, so
+/// the first read on a new link makes iOS pair. It reports what happens as
+/// events and does what the data module asks; it decides nothing about syncing.
 final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, StreamDelegate {
     private let context: ExactModuleContext
     init(context: ExactModuleContext) { self.context = context }
@@ -35,23 +36,26 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     /// The revision the phone did all it can for, u32 LE, written back.
     static let ackCharacteristic = CBUUID(string: "56414E41-0004-4C69-6E6B-C606C606C606")
     static let restore = "computer.cycling.vana.link"
-    private static let idKey = "vana.link.id", peripheralKey = "vana.link.peripheral"
+    /// Set while the module does not look: after `forget`, or a link the
+    /// bike computer refused, until the data module says `look`.
+    private static let restKey = "vana.link.rest", peripheralKey = "vana.link.peripheral"
     private static let topic = "vana.link"
-    /// Why an exchange failed when the device closed its channel; the data
-    /// module reads it as a refusal of the key at the handshake (lib.rs `PEER_CLOSED`).
+    /// Why an exchange failed when the device closed its channel.
     private static let peerClosed = "closed by the bike computer"
 
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
     private var ack: CBCharacteristic?
     private var channel: CBL2CAPChannel?
-    private var wanted = Data()
+    private var resting = false
     private var psm: Int?
     /// The device's sync revision on this link, as last read or notified.
     private var revision: UInt32?
     private var events: [[String: Any]] = []
     private var scanning = false
     private var linked = false
+    /// A protected read answered on this link: iOS encrypted it under a bond.
+    private var bonded = false
     private var channels = 0
     /// `open` waits for the channel; `ack` for the write's response.
     private var opening: [ExactReply] = [], acking: [ExactReply] = []
@@ -67,19 +71,17 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     /// so the device is never left holding one for a suspended app.
     private var background = UIBackgroundTaskIdentifier.invalid
 
-    /// One write and the frames that answer it: one frame (`frame`), or up to
-    /// the 16-byte frame of an empty plaintext (`end`). Exchanges run one at a
-    /// time in the order they came, each no sooner than `due`.
-    private struct Exchange { let send: Data; let untilEnd: Bool; let due: Date; let timeout: Double; let reply: ExactReply }
+    /// One write and the frames that answer it, up to the empty frame that
+    /// ends a response. Exchanges run one at a time in the order they came,
+    /// each no sooner than `due`.
+    private struct Exchange { let send: Data; let due: Date; let timeout: Double; let reply: ExactReply }
     private var queue: [Exchange] = []
     private var current: Exchange?, currentTimeout: DispatchWorkItem?
     private var outbox: [UInt8] = [], inbox: [UInt8] = [], collected: [UInt8] = []
-    /// Frames the device sent since the channel opened; `at` is the first of the current reply's.
-    private var received = 0, at = 0
 
     func start() {
         DispatchQueue.main.async { [self] in
-            if let hex = UserDefaults.standard.string(forKey: Self.idKey), let id = hexBytes(hex) { wanted = id }
+            resting = UserDefaults.standard.bool(forKey: Self.restKey)
             if central == nil {
                 central = CBCentralManager(delegate: self, queue: .main, options: [CBCentralManagerOptionRestoreIdentifierKey: Self.restore])
             }
@@ -91,10 +93,12 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
             if request["fresh"] as? Bool == true { introduce() }
             switch request["op"] as? String {
             case "events": send(reply, [:])
-            case "pair": pair(request, reply)
+            case "look":
+                rest(false)
+                standBy()
+                send(reply, [:])
             case "forget":
-                UserDefaults.standard.removeObject(forKey: Self.idKey)
-                wanted = Data()
+                rest(true)
                 letGo()
                 send(reply, [:])
             case "open": open(reply)
@@ -122,13 +126,14 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     /// first after launch, or a new one that a dev client's Open Project or
     /// an update of the data module brought while this module and its link
     /// stayed. The events held for the one before go, and it hears where the
-    /// link stands. A channel the one before opened is no use to it without
-    /// that session's keys; its own `open` replaces it.
+    /// link stands. A channel the one before opened is not its own; its own
+    /// `open` replaces it.
     private func introduce() {
         events = []
         if let central, let powered = Self.said(central.state) { emit(["powered": powered]) }
         guard linked, let p = peripheral else { return }
         emit(["connected": p.name ?? "VANA"])
+        if bonded { emit(["bonded": true]) }
         if let revision { emit(["revision": revision]) }
     }
 
@@ -155,17 +160,12 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         context.changed(Self.topic)
     }
 
-    private func pair(_ request: [String: Any], _ reply: ExactReply) {
-        guard let hex = request["id"] as? String, let id = hexBytes(hex), id.count == 4 else { return reply.fail("bad id") }
-        let previous = UserDefaults.standard.string(forKey: Self.idKey)
-        UserDefaults.standard.set(hex, forKey: Self.idKey)
-        if previous != hex { letGo() }
-        wanted = id
-        standBy()
-        send(reply, [:])
+    private func rest(_ on: Bool) {
+        resting = on
+        UserDefaults.standard.set(on, forKey: Self.restKey)
     }
 
-    /// Forget the peripheral: on a new pairing, or none.
+    /// Forget the peripheral: the next look scans for one.
     private func letGo() {
         closeChannel("forgotten")
         if scanning { central?.stopScan(); scanning = false }
@@ -175,22 +175,12 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         disconnected("forgotten")
     }
 
-    private func hexBytes(_ hex: String) -> Data? {
-        var out = Data()
-        var i = hex.startIndex
-        while i < hex.endIndex {
-            guard let j = hex.index(i, offsetBy: 2, limitedBy: hex.endIndex), let b = UInt8(hex[i..<j], radix: 16) else { return nil }
-            out.append(b); i = j
-        }
-        return out
-    }
-
-    /// Hold a connection or a pending connect to the paired device; scan for
-    /// it, by the sync service only, while no peripheral is known. A
+    /// Hold a connection or a pending connect to the remembered device; scan
+    /// for one, by the sync service, while none is known. A
     /// peripheral already connected, as iOS restores one, is adopted as a
     /// fresh connect is: its services found again, the data module told.
     private func standBy() {
-        guard !wanted.isEmpty, let central, central.state == .poweredOn else { return }
+        guard !resting, let central, central.state == .poweredOn else { return }
         if let p = peripheral, p.state != .disconnected { return use(p) }
         if let p = central.retrieveConnectedPeripherals(withServices: [Self.service]).first(where: { $0.identifier.uuidString == UserDefaults.standard.string(forKey: Self.peripheralKey) })
             ?? peripheral ?? remembered() {
@@ -226,6 +216,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     private func disconnected(_ why: String) {
         losses += 1
         noChannel = false
+        bonded = false
         closeChannel("not connected")
         psm = nil; ack = nil; revision = nil
         for reply in opening + acking { reply.fail("not connected") }
@@ -251,11 +242,33 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         emit(["powered": powered])
     }
 
-    /// The paired bike computer puts its id in the sync service's data.
+    /// The scan is for the sync service alone: the first bike computer found is the one.
     func centralManager(_ central: CBCentralManager, didDiscover p: CBPeripheral, advertisementData: [String: Any], rssi: NSNumber) {
-        guard scanning, let data = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data],
-              data.values.contains(where: { $0.range(of: wanted) != nil }) else { return }
+        guard scanning else { return }
         use(p)
+    }
+
+    /// Why a read or the link failed for want of a bond: `removed` when the
+    /// bike computer dropped the keys iOS holds, `refused` when pairing
+    /// failed; nil for any other failure.
+    private static func unbonded(_ error: Error?) -> String? {
+        guard let e = error as NSError? else { return nil }
+        switch (e.domain, e.code) {
+        case (CBErrorDomain, CBError.peerRemovedPairingInformation.rawValue): return "removed"
+        case (CBErrorDomain, CBError.encryptionTimedOut.rawValue),
+             (CBATTErrorDomain, CBATTError.insufficientAuthentication.rawValue),
+             (CBATTErrorDomain, CBATTError.insufficientEncryption.rawValue): return "refused"
+        default: return nil
+        }
+    }
+
+    /// The link failed for want of a bond: say why, and stop asking until the
+    /// data module says `look`, so a bike computer that refuses is not asked
+    /// again and again.
+    private func unbond(_ why: String) {
+        emit(["unbonded": why])
+        rest(true)
+        if let p = peripheral, p.state != .disconnected { central?.cancelPeripheralConnection(p) }
     }
 
     func centralManager(_ central: CBCentralManager, didConnect p: CBPeripheral) {
@@ -265,14 +278,16 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
 
     /// Ask again at once: the pending connect is what finds the device when it comes back.
     func centralManager(_ central: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
-        guard p == peripheral, !wanted.isEmpty else { return }
-        central.connect(p)
+        guard p == peripheral else { return }
+        if let why = Self.unbonded(error) { unbond(why) }
+        if !resting { central.connect(p) }
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
         guard p == peripheral else { return }
+        if let why = Self.unbonded(error) { unbond(why) }
         disconnected(error?.localizedDescription ?? "disconnected")
-        if !wanted.isEmpty { central.connect(p) }
+        if !resting { central.connect(p) }
     }
 
     func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
@@ -303,7 +318,9 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     }
 
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
-        guard let v = c.value else { return }
+        if let why = Self.unbonded(error) { return unbond(why) }
+        guard error == nil, let v = c.value else { return }
+        if !bonded { bonded = true; emit(["bonded": true]) }
         switch c.uuid {
         case Self.psmCharacteristic where v.count >= 2:
             psm = Int(v[0]) | Int(v[1]) << 8
@@ -359,7 +376,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
             for reply in waiting { reply.fail("L2CAP open failed: \(error?.localizedDescription ?? "nil")") }
             return
         }
-        channel = ch; received = 0
+        channel = ch
         for s in [ch.inputStream as Stream, ch.outputStream as Stream] {
             s.delegate = self
             s.schedule(in: .main, forMode: .default)
@@ -369,9 +386,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         if background == .invalid {
             background = UIApplication.shared.beginBackgroundTask(withName: "VANA channel") { [weak self] in self?.closeChannel("the app's background time ended") }
         }
-        var random = [UInt8](repeating: 0, count: 16)
-        _ = SecRandomCopyBytes(kSecRandomDefault, random.count, &random)
-        emit(["opened": psm ?? 0, "channel": channels, "random": Data(random).base64EncodedString()])
+        emit(["opened": psm ?? 0, "channel": channels])
         for reply in waiting { send(reply, [:]) }
     }
 
@@ -380,7 +395,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         guard let send = Data(base64Encoded: request["send"] as? String ?? "") else { return reply.fail("bad frames") }
         let after = (request["after_ms"] as? Double ?? 0) / 1000
         queue.append(Exchange(
-            send: send, untilEnd: request["until"] as? String == "end", due: Date().addingTimeInterval(after),
+            send: send, due: Date().addingTimeInterval(after),
             timeout: (request["timeout_ms"] as? Double ?? 15_000) / 1000, reply: reply))
         nextExchange()
     }
@@ -394,7 +409,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         }
         queue.removeFirst()
         current = exchange
-        outbox = Array(exchange.send); collected = []; at = received
+        outbox = Array(exchange.send); collected = []
         // A late reply would be read as the next one's, so a timeout ends the channel; the link stays.
         let timeout = DispatchWorkItem { [weak self] in self?.closeChannel("timed out") }
         currentTimeout = timeout
@@ -412,7 +427,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         }
     }
 
-    /// Frames are a u16 LE length and that many bytes; each one counts, read or not.
+    /// Frames are a u16 LE length and that many bytes; an empty one ends a response.
     private func receive() {
         guard let input = channel?.inputStream else { return }
         var buffer = [UInt8](repeating: 0, count: 4096)
@@ -426,17 +441,16 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
             guard inbox.count >= 2 + length else { return }
             let frame = inbox[0..<(2 + length)]
             inbox.removeFirst(2 + length)
-            received += 1
-            guard let exchange = current else { continue }
+            guard current != nil else { continue }
             collected.append(contentsOf: frame)
-            if !exchange.untilEnd || length == 16 { finishExchange() }
+            if length == 0 { finishExchange() }
         }
     }
 
     private func finishExchange() {
         currentTimeout?.cancel(); currentTimeout = nil
         let exchange = current; current = nil
-        if let exchange { send(exchange.reply, ["at": at, "frames": Data(collected).base64EncodedString()]) }
+        if let exchange { send(exchange.reply, ["frames": Data(collected).base64EncodedString()]) }
         collected = []
         context.changed(Self.topic)
         nextExchange()

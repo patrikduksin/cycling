@@ -147,7 +147,9 @@ pub enum PhoneLink {
     Advertising,
     /// A phone is pairing: the device shows these six digits while it
     /// confirms them by itself.
-    Confirming { digits: u32 },
+    Confirming {
+        digits: u32,
+    },
     /// A phone holds the link.
     Connected,
     /// The radio could not start; no phone can reach it this boot.

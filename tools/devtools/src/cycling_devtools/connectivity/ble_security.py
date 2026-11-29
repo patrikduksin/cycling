@@ -10,14 +10,16 @@ JSON line:
     cycling ble-security refused    # unencrypted ATT reads/writes and L2CAP open are refused
     cycling ble-security pair       # pair through BlueZ; the agent confirms and prints the digits
     cycling ble-security served     # the same ATT and L2CAP operations succeed encrypted
+    cycling ble-security notified   # encrypted, writing nothing, the revision is notified
     cycling ble-security pair --forget-first   # window closed: a new pairing is refused
 
 `refused` talks raw ATT on a fixed-channel socket, so bluetoothd's GATT client
 cannot raise the link's security on its own; run it while BlueZ holds no bond
 for the device, or the kernel would encrypt with the stored key. Each report
 carries the link's key size: 0 means unencrypted. `served` reads the revision's
-CCCD before it subscribes, which shows whether the subscription outlived the
-device's last reboot.
+CCCD before it subscribes. `notified` writes no CCCD and no ack and waits for
+the device's next reminder of the unacknowledged revision, so after a reboot
+it shows the bonded host hears the revision with no client action.
 """
 
 import argparse
@@ -41,7 +43,6 @@ from cycling_devtools.connectivity.ble_http import (
     bluez,
     discover,
 )
-from cycling_devtools.connectivity.vana_link import load_pairing
 
 BT_SECURITY = 4
 SECURITY = {'low': 1, 'medium': 2, 'high': 3}
@@ -49,6 +50,8 @@ ATT_CID = 4
 AGENT_PATH = '/computer/cycling/agent'
 # The sync characteristics, by the second group of their UUID.
 CHARACTERISTICS = {'0002': 'psm', '0003': 'revision', '0004': 'ack'}
+# The device reminds of an unacknowledged revision 30 s after the link's last event.
+REMINDER_WAIT = 45
 ATT_ERRORS = {0x05: 'insufficient_authentication', 0x0F: 'insufficient_encryption', 0x02: 'read_not_permitted'}
 
 
@@ -162,6 +165,30 @@ def att_checks(address, kind, level, subscribe):
         sock.close()
 
 
+def notified(address, kind):
+    """Hold an encrypted link that writes nothing and wait for the revision's notification."""
+    sock = l2_socket(address, kind, 'high', cid=ATT_CID)
+    try:
+        att = Att(sock)
+        handles = att.characteristics()
+        report = {'key_size': key_size(sock), 'handles': handles}
+        if 'revision' not in handles:
+            return {**report, 'error': 'sync characteristics not found'}
+        report['revision_cccd'] = att.read(handles['revision'] + 1)
+        started = time.monotonic()
+        sock.settimeout(REMINDER_WAIT)
+        pdus = list(att.notified)
+        try:
+            while not any(pdu[0] == 0x1B and struct.unpack_from('<H', pdu, 1)[0] == handles['revision'] for pdu in pdus):
+                pdus.append(sock.recv(512))
+        except TimeoutError:
+            return {**report, 'notified': None}
+        value = next(pdu for pdu in pdus if pdu[0] == 0x1B)[3:]
+        return {**report, 'notified': {'value': value.hex(), 'after_ms': round((time.monotonic() - started) * 1000)}}
+    finally:
+        sock.close()
+
+
 def l2cap_check(address, kind, level):
     try:
         sock = l2_socket(address, kind, level, psm=PSM)
@@ -245,19 +272,23 @@ def pair(address, kind):
     path, _device = device_path(address)
     if path is None:
         return {'paired': False, 'error': 'BlueZ does not know the device; run discovery first'}
-    target = agent.dbus.Interface(agent.bus.get_object('org.bluez', path), 'org.bluez.Device1')
+    # Pair blocks on another connection than the agent's: libdbus does not
+    # write the agent's confirmation while a blocking call polls its own
+    # connection, so BlueZ would wait for it until the device gives up.
+    dbus, bus, _manager = bluez()
+    target = dbus.Interface(bus.get_object('org.bluez', path), 'org.bluez.Device1')
     started = time.monotonic()
     try:
         target.Pair(timeout=40)
         result = {'paired': True}
-    except agent.dbus.DBusException as error:
+    except dbus.DBusException as error:
         result = {'paired': False, 'error': error.get_dbus_name(), 'message': error.get_dbus_message()}
-    props = agent.dbus.Interface(agent.bus.get_object('org.bluez', path), 'org.freedesktop.DBus.Properties')
+    props = dbus.Interface(bus.get_object('org.bluez', path), 'org.freedesktop.DBus.Properties')
     bonded = bool(props.Get('org.bluez.Device1', 'Bonded')) if 'Bonded' in props.GetAll('org.bluez.Device1') else None
     time.sleep(1)
     try:
         target.Disconnect()
-    except agent.dbus.DBusException:
+    except dbus.DBusException:
         pass
     return {**result, 'digits': agent.digits, 'bonded': bonded, 'ms': round((time.monotonic() - started) * 1000)}
 
@@ -275,27 +306,32 @@ def leave(address):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('step', choices=['refused', 'pair', 'served'])
-    parser.add_argument('--address', help='device address; found by its pairing id when left out')
+    parser.add_argument('step', choices=['refused', 'pair', 'served', 'notified'])
+    parser.add_argument('--address', help='device address; the first advertising the sync service when left out')
     parser.add_argument('--address-type', default='random', choices=['random', 'public'])
-    parser.add_argument('--pairing', help="vanaride://pair URL or a file holding one; cycling pair's file by default")
     parser.add_argument('--forget-first', action='store_true', help='remove the device and its keys from BlueZ first')
     args = parser.parse_args()
     if args.address:
         address, kind = args.address, args.address_type
     else:
-        address, kind, _ = discover(20, load_pairing(args.pairing).id)
+        address, kind, _ = discover(20)
     report = {'step': args.step, 'device': address, 'service': SYNC_SERVICE}
     if args.forget_first:
         report['forgot'] = forget(address)
-        address, kind, _ = discover(20, load_pairing(args.pairing).id)
+        address, kind, _ = discover(20)
     if args.step == 'pair':
         report |= pair(address, kind)
         print(json.dumps(report))
         return 0 if report['paired'] != args.forget_first else 1
-    level = 'low' if args.step == 'refused' else 'high'
     leave(address)
     time.sleep(1)
+    if args.step == 'notified':
+        report['att'] = notified(address, kind)
+        leave(address)
+        report['passed'] = report['att'].get('key_size', 0) > 0 and bool(report['att'].get('notified'))
+        print(json.dumps(report))
+        return 0 if report['passed'] else 1
+    level = 'low' if args.step == 'refused' else 'high'
     report['att'] = att_checks(address, kind, level, subscribe=args.step == 'served')
     time.sleep(0.5)
     report['l2cap'] = l2cap_check(address, kind, level)

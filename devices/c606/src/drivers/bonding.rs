@@ -23,7 +23,10 @@ pub enum Event {
     Confirm { digits: u32 },
     /// Pairing finished: whether the link is MITM-authenticated, and the
     /// bond the stack made, if the peer bonds.
-    Complete { authenticated: bool, bond: Option<Bond> },
+    Complete {
+        authenticated: bool,
+        bond: Option<Bond>,
+    },
 }
 
 /// What the driver does with an event.
@@ -112,7 +115,10 @@ mod tests {
             authenticated,
             bond,
         };
-        assert_eq!(decide(true, made(true, Some(bond(1)))), Action::Publish(bond(1)));
+        assert_eq!(
+            decide(true, made(true, Some(bond(1)))),
+            Action::Publish(bond(1))
+        );
         assert_eq!(decide(true, made(false, Some(bond(1)))), Action::Ignore);
         assert_eq!(decide(true, made(true, None)), Action::Ignore);
         assert_eq!(decide(false, made(true, Some(bond(1)))), Action::Ignore);

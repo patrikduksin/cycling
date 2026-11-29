@@ -7,7 +7,7 @@
 //! while the other is still closing; a connection that finds the exchange
 //! busy waits for it.
 use crate::drivers::exchange::{self, Rx, Tx};
-use device_api::server::Listen;
+use device_api::server::{Listen, Transport};
 use embassy_net::Stack;
 use embassy_net::tcp::{TcpReader, TcpSocket, TcpWriter};
 use embassy_time::Duration;
@@ -93,15 +93,16 @@ pub async fn serve(stack: Stack<'static>) {
                 Ok(Some(Parse::Request {
                     request,
                     head: length,
-                })) => match exchange::claim(request, &head[length..used], exchange::Peer::Network)
-                    .await
-                {
-                    // The connection closes, so owed body bytes need no skipping.
-                    Some(claim) => {
-                        let _ = exchange::respond(&mut reader, &mut writer, claim, into, out).await;
+                })) => {
+                    match exchange::claim(request, &head[length..used], Transport::Network).await {
+                        // The connection closes, so owed body bytes need no skipping.
+                        Some(claim) => {
+                            let _ =
+                                exchange::respond(&mut reader, &mut writer, claim, into, out).await;
+                        }
+                        None => exchange::refuse(&mut writer, 503).await,
                     }
-                    None => exchange::refuse(&mut writer, 503).await,
-                },
+                }
                 Ok(Some(Parse::Refuse(status))) => exchange::refuse(&mut writer, status).await,
                 _ => {}
             }

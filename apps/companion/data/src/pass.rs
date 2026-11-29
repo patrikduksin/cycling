@@ -6,7 +6,7 @@
 
 use crate::device;
 use crate::sync::{
-    fit_crc, header, ride_file, ride_name, trace_file, Activities, Manifest, Pushed, Receipt, RideEntry, RideWork, Trace, TraceEntry,
+    fit_crc, header, ride_file, LIST_TIMEOUT_MS, RETRY_MS, ride_name, trace_file, Activities, Manifest, Pushed, Receipt, RideEntry, RideWork, Trace, TraceEntry,
     Traces, Upload, CLOUD, MANIFEST, PIECE,
 };
 use crate::shapes::ContractValue;
@@ -36,6 +36,8 @@ pub enum Step {
     /// How much of the trace the phone holds.
     Stat(Trace),
     Piece { trace: Trace, offset: u64 },
+    /// The device was still sizing the trace (503): ask again after its Retry-After.
+    Retry { trace: Trace, offset: u64 },
     Append { trace: Trace, offset: u64, size: u64, bytes: Vec<u8> },
     /// Start a background fetch for each file the cloud lacks.
     Pending,
@@ -226,10 +228,13 @@ impl Vana {
             }
             Step::PushWorkout { codec, .. } => self.request("PUT", "/api/workouts", codec, 15_000)?,
             Step::PushedName { .. } => self.request("GET", "/api/workouts", &[], 15_000)?,
-            Step::ListTraces => self.request("GET", "/api/traces", &[], 15_000)?,
+            Step::ListTraces => self.request("GET", "/api/traces", &[], LIST_TIMEOUT_MS)?,
             Step::Stat(trace) => storage("fs.stat", json!({ "path": trace_file(&trace.name) })),
             Step::Piece { trace, offset } => {
                 self.request("GET", &format!("/api/traces/{}?offset={offset}&length={PIECE}", trace.name), &[], 60_000)?
+            }
+            Step::Retry { trace, offset } => {
+                self.exchange("GET", &format!("/api/traces/{}?offset={offset}&length={PIECE}", trace.name), &[], RETRY_MS, 60_000)?
             }
             Step::Append { trace, bytes, .. } => storage("fs.appendFile", json!({ "path": trace_file(&trace.name), "bytes": bytes })),
             Step::Upload(upload) => {
@@ -331,7 +336,7 @@ impl Vana {
                 let offset = stat_size(outcome);
                 then.push(Step::Piece { trace, offset });
             }
-            Step::Piece { trace, offset } => {
+            Step::Piece { trace, offset } | Step::Retry { trace, offset } => {
                 let response = self.response(outcome)?;
                 let (head, body) = split(&response);
                 let size = header(&head, "X-Trace-Size").and_then(|s| s.parse().ok()).unwrap_or(trace.size);
@@ -347,6 +352,7 @@ impl Vana {
                         );
                         then.extend([Step::Save, Step::Upload(Upload::Trace(trace.name))]);
                     }
+                    503 => then.push(Step::Retry { trace, offset }),
                     s => return Err(device::refusal(s)),
                 }
             }

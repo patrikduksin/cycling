@@ -14,6 +14,10 @@ pub const MANIFEST: &str = "app:/data/sync.json";
 pub const CLOUD: &str = "https://sync.cycling.computer";
 /// One trace request: about six seconds of the channel.
 pub const PIECE: u64 = 256 * 1024;
+/// The device sizes each closed trace once per boot before it lists it, about a minute for 70 MB.
+pub const LIST_TIMEOUT_MS: u32 = 180_000;
+/// The device's `Retry-After` while it is still sizing a trace.
+pub const RETRY_MS: u32 = 2_000;
 
 #[derive(Serialize, Deserialize, Default, Debug, Clone, PartialEq)]
 pub struct Manifest {

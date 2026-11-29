@@ -43,6 +43,8 @@ struct Bike {
     traces: Vec<Trace>,
     /// Firmware that serves `/api/traces`.
     trace_routes: bool,
+    /// Piece requests answered 503 while the firmware still sizes the trace.
+    sizing: u32,
     workout: Option<Vec<u8>>,
     heard: Vec<String>,
 }
@@ -102,6 +104,10 @@ impl Bike {
                 let list: Vec<Json> =
                     self.traces.iter().map(|t| json!({ "name": t.name, "size": t.bytes.len(), "open": t.open })).collect();
                 reply("200 OK", &[], json!({ "traces": list }).to_string().as_bytes())
+            }
+            ("GET", _) if self.sizing > 0 => {
+                self.sizing -= 1;
+                reply("503 Service Unavailable", &[("Retry-After", "2".into())], b"{\"error\":\"indexing\"}")
             }
             ("GET", trace) => {
                 let name = trace.trim_start_matches("/api/traces/");
@@ -360,6 +366,15 @@ fn a_trace_resumes_from_the_bytes_the_phone_holds_and_the_open_one_waits() {
 
     phone.pass();
     assert_eq!(phone.heard("GET /api/traces/boot-8"), 4, "a whole trace is not read again");
+}
+
+#[test]
+fn a_trace_the_device_is_still_sizing_is_asked_again() {
+    let mut phone = Phone::new(Bike { sizing: 2, ..traces() }, true);
+    phone.pass();
+    assert_eq!(phone.heard("GET /api/traces/boot-8?offset=0"), 3, "{:?}", phone.bike.heard);
+    assert_eq!(phone.files["app:/data/trace-boot-8"], phone.bike.traces[1].bytes);
+    assert!(phone.manifest().traces["boot-8"].complete);
 }
 
 #[test]

@@ -125,8 +125,11 @@ pub const FORGET: &Builtin = &Builtin {
             Node::leaf(TEXT, Say::ForgetPhone as u8, content),
             self::space(space.gap),
             Node::leaf(TEXT, Say::StopsConnecting as u8, content),
+            self::space(space.gap),
+            Node::leaf(TEXT, Say::AlsoForgetVana as u8, content),
+            Node::leaf(TEXT, Say::InIosSettings as u8, content),
         ];
-        stop_screen(&lines, 5, [Item::Keep, Item::ForgetNow])
+        stop_screen(&lines, 8, [Item::Keep, Item::ForgetNow])
     },
     buttons: Buttons {
         act: page(OnPage::Answer(true), Some(Icon::Trash)),

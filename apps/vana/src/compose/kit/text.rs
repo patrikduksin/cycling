@@ -241,6 +241,20 @@ specs! {
             tone: Tone::Sub,
             align: Align::Center,
         },
+        AlsoForgetVana = 198 => Spec {
+            name: "ALSO FORGET VANA",
+            words: Words::Fixed("Also forget VANA"),
+            style: Style::Note,
+            tone: Tone::Sub,
+            align: Align::Center,
+        },
+        InIosSettings = 199 => Spec {
+            name: "IN IOS SETTINGS",
+            words: Words::Fixed("in iOS Settings"),
+            style: Style::Note,
+            tone: Tone::Sub,
+            align: Align::Center,
+        },
     }
 }
 

@@ -6,7 +6,7 @@
 //! screens are deterministic.
 use device_api::server::{
     AccessPoint, AccessPointConfig, AccessPointState, Listen, Method, PhoneLink, Reach, Request,
-    Server,
+    Server, Transport,
 };
 use firmware_services::trace::download::{Downloads, Recording};
 use firmware_services::trace::spool::{Card, File};
@@ -18,6 +18,8 @@ const INBOX: usize = 4096;
 pub struct SimServer {
     pub listening: Listen,
     pub phone_on: bool,
+    /// The sync revision VANA last announced for the phone.
+    pub revision: Option<u32>,
     exchange: Option<Exchange>,
     next_id: u32,
     /// The request handed to the device's trace downloads, which answer
@@ -45,6 +47,10 @@ impl SimServer {
         request.query.push_str(query).expect("a short query");
         request.session.push_str(session).expect("a session token");
         request.body = u32::try_from(body.len()).expect("a body under 4 GB");
+        request.via = match self.listening {
+            Listen::Bluetooth => Transport::Bluetooth,
+            Listen::Off | Listen::Network => Transport::Network,
+        };
         self.exchange = Some(Exchange {
             request,
             body: body.to_vec(),
@@ -108,7 +114,7 @@ impl Server for SimServer {
     fn request(&self) -> Option<Request> {
         self.exchange
             .as_ref()
-            .filter(|e| !e.finished && self.listening != Listen::Off)
+            .filter(|e| !e.finished && self.listening == Listen::from(e.request.via))
             .map(|e| e.request.clone())
     }
     fn read(&mut self, id: u32, out: &mut [u8]) -> usize {
@@ -148,6 +154,9 @@ impl Server for SimServer {
             self.handed = Some(id);
         }
         true
+    }
+    fn announce(&mut self, revision: u32, _: bool) {
+        self.revision = Some(revision);
     }
     fn link(&mut self) -> PhoneLink {
         match (self.listening, self.phone_on) {

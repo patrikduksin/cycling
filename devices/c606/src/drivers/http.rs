@@ -93,7 +93,9 @@ pub async fn serve(stack: Stack<'static>) {
                 Ok(Some(Parse::Request {
                     request,
                     head: length,
-                })) => match exchange::claim(request, &head[length..used], Listen::Network).await {
+                })) => match exchange::claim(request, &head[length..used], exchange::Peer::Network)
+                    .await
+                {
                     // The connection closes, so owed body bytes need no skipping.
                     Some(claim) => {
                         let _ = exchange::respond(&mut reader, &mut writer, claim, into, out).await;

@@ -192,8 +192,8 @@ fn a_paired_phone_scans_and_joins_over_bluetooth_and_the_trace_replays() {
     sim.advance(seconds(3));
     let (status, reply) = sim.command("PHONE");
     assert_eq!(status, "OK");
-    assert!(reply.starts_with("state=open mode=bluetooth"), "{reply}");
-    assert!(reply.ends_with(&format!(" paired={id}")), "{reply}");
+    assert!(reply.starts_with("state=closed"), "no session: {reply}");
+    assert!(reply.contains(&format!(" paired={id} link=")), "{reply}");
     let (status, scan) = request(&mut sim, Method::Post, "/api/wifi/scan", "");
     assert_eq!(status, 202, "{scan}");
     let scanned = settled(&mut sim);

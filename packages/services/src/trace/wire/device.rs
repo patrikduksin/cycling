@@ -13,7 +13,7 @@ use device_api::position_control;
 use device_api::positioning;
 use device_api::power;
 use device_api::sensors;
-use device_api::server::{AccessPointState, Listen, Method, PhoneLink, Reach};
+use device_api::server::{AccessPointState, Listen, Method, PhoneLink, Reach, Transport};
 use device_api::sound;
 use device_api::storage;
 
@@ -81,6 +81,7 @@ codes! {
     device_api::observation::Error { Unsupported = 0, Unavailable = 1, Failed = 2, Invalid = 3 }
     Method { Get = 0, Head = 1, Delete = 2, Put = 3, Post = 4, Options = 5 }
     Listen { Off = 0, Network = 1, Bluetooth = 2 }
+    Transport { Network = 0, Bluetooth = 1 }
     PhoneLink { Off = 0, Advertising = 1, Connected = 2, Failed = 3, Unsupported = 4 }
     sound::State {
         Idle = 0, Queued = 1, Submitted = 2, Elapsed = 3, StopQueued = 4, StopSubmitted = 5,

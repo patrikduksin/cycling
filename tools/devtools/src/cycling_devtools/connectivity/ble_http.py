@@ -2,14 +2,14 @@
 """Send HTTP requests to a paired C606 over its encrypted Bluetooth link, as the phone does.
 
 Pair once with `cycling pair`, which saves the key this tool reads. A paired
-device advertises its sync service whenever it is on and not recording, with
-its pairing id in the scan response's service data; the tool picks the device
+device advertises its sync service whenever it is on and no phone holds its
+link, with its pairing id in the scan response's service data; the tool picks the device
 whose id matches (or takes --address). It opens an LE L2CAP channel on PSM
 0x0081, runs the protocol v2 handshake (vana_link.py) and sends each request
 as sealed frames split into small SDUs, then reads the sealed response frames
 up to the empty one that ends it. Every request goes over the same channel, one
-at a time. Afterwards it drops the link, as a phone that leaves does, which
-ends the device's Bluetooth session (--keep keeps it).
+at a time. Afterwards it drops the link, as a phone that leaves does
+(--keep keeps it).
 
 A request is METHOD PATH, optionally followed by a body: inline text, or
 @FILE for a file's bytes.

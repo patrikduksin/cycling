@@ -307,14 +307,6 @@ impl Runtime {
             _ => return "INVALID",
         }
         let result = match self.phone_status() {
-            Some(status) if status.mode == super::PhoneMode::Bluetooth => write!(
-                output,
-                "state=open mode={} link={} requests={} downloads={}",
-                status.mode.name(),
-                status.link.name(),
-                status.requests,
-                status.downloads
-            ),
             Some(status) => {
                 let url = status.url();
                 write!(

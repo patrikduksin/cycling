@@ -1,6 +1,7 @@
 //! The phone session through `serve_phone`, with an in-memory transport.
 use super::*;
 use crate::app::navigation::To;
+use crate::screens::sheet::PhoneRow;
 use crate::sensors::ant::device_type::HEART_RATE;
 use crate::workout::model::Name;
 use crate::workout::today;
@@ -15,6 +16,8 @@ const HEART_72: [u8; 8] = [0, 0, 0, 0, 0, 0, 1, 72];
 const ROOM: usize = 4096;
 
 /// One request at a time; the test drains what VANA wrote after each step.
+/// It hands VANA its request whatever VANA listens to by then, so VANA's own
+/// checks of where a request came from are what the tests see.
 #[derive(Default)]
 pub(super) struct Transport {
     pub(super) listening: Listen,
@@ -30,6 +33,10 @@ pub(super) struct Transport {
     pub(super) handed: Vec<u32>,
     /// The device keeps no traces to serve.
     pub(super) no_traces: bool,
+    /// The sync revision VANA last announced.
+    pub(super) revision: Option<u32>,
+    /// A ride held what the phone pulls, as VANA last announced.
+    pub(super) held: bool,
 }
 
 impl Transport {
@@ -40,6 +47,11 @@ impl Transport {
         request.path.push_str(path).unwrap();
         request.query.push_str(query).unwrap();
         request.session.push_str(session).unwrap();
+        // Claimed from what VANA listens to now, as the device does.
+        request.via = match self.listening {
+            Listen::Bluetooth => device_api::server::Transport::Bluetooth,
+            Listen::Off | Listen::Network => device_api::server::Transport::Network,
+        };
         self.request = Some(request);
         self.body.clear();
         self.pending.clear();
@@ -69,6 +81,10 @@ impl Server for Transport {
     }
     fn link(&mut self) -> PhoneLink {
         self.link
+    }
+    fn announce(&mut self, revision: u32, held: bool) {
+        self.revision = Some(revision);
+        self.held = held;
     }
     fn read(&mut self, id: u32, out: &mut [u8]) -> usize {
         if self.finished || self.request.as_ref().is_none_or(|r| r.id != id) {
@@ -155,28 +171,30 @@ impl AccessPoint for Radio2 {
 pub(super) fn saved_ride(journal: &mut Journal) -> (Runtime, super::Radio, u64) {
     let mut radio = super::Radio::new();
     let mut runtime = ready_runtime(journal, &mut radio);
+    radio.connected(HEART_RATE, 0);
+    let now = ride_and_save(&mut runtime, journal, &mut radio, 1000);
+    (runtime, radio, now)
+}
+
+/// Ride about nine seconds from `start` with the heart rate strap `radio`
+/// holds and save the ride, as the rider does; when it is saved.
+pub(super) fn ride_and_save(
+    runtime: &mut Runtime,
+    journal: &mut Journal,
+    radio: &mut super::Radio,
+    start: u64,
+) -> u64 {
     runtime
         .navigation
         .go(To::Page(crate::screens::workout::Page::Ride));
-    radio.connected(HEART_RATE, 0);
-    runtime.input_received(press(Role::Act), 1000, 1000, &mut radio);
-    let mut now = 1000;
-    while now < 10_000 {
+    runtime.input_received(press(Role::Act), start, start, radio);
+    let mut now = start;
+    while now < start + 9000 {
         radio.data(HEART_RATE, HEART_72, now);
-        tick(&mut runtime, journal, &mut radio, now);
+        tick(runtime, journal, radio, now);
         now += 250;
     }
-    runtime.input_received(press(Role::Act), now, now, &mut radio);
-    for step in 0..4 {
-        tick(&mut runtime, journal, &mut radio, now + step * 50);
-    }
-    runtime.input_received(press(Role::Back), now + 400, now + 400, &mut radio);
-    runtime.input_received(press(Role::Act), now + 800, now + 800, &mut radio);
-    for step in 0..20 {
-        tick(&mut runtime, journal, &mut radio, now + 800 + step * 100);
-    }
-    assert!(!runtime.recorder_busy());
-    (runtime, radio, now + 3000)
+    finish_ride(runtime, journal, radio, now)
 }
 
 pub(super) struct Phone<'a> {
@@ -484,13 +502,15 @@ struct Upload {
     transport: Transport,
     radio: Radio2,
     files: crate::workout::today::tests::Region,
+    /// The sensors of the ride it saved, for a ride to start.
+    sensors: super::Radio,
     now: u64,
 }
 
 impl Upload {
     fn new() -> Self {
         let mut journal = Journal::erased();
-        let (mut runtime, _, now) = saved_ride(&mut journal);
+        let (mut runtime, sensors, now) = saved_ride(&mut journal);
         attach(&mut runtime);
         attach_course_room(&mut runtime);
         runtime.open_phone(PhoneMode::Home);
@@ -500,6 +520,7 @@ impl Upload {
             transport: Transport::default(),
             radio: Radio2::default(),
             files: crate::workout::today::tests::formatted(),
+            sensors,
             now,
         };
         upload.step();
@@ -517,8 +538,11 @@ impl Upload {
         );
     }
 
+    /// The Wi-Fi session's token; none over Bluetooth.
     fn token(&self) -> String {
-        String::from(self.runtime.phone_status().unwrap().token.text())
+        self.runtime
+            .phone_status()
+            .map_or(String::new(), |status| String::from(status.token.text()))
     }
 
     /// Send `body` in reads of at most `piece` bytes: the status and the
@@ -776,6 +800,64 @@ fn hostile_uploads_never_panic_and_memory_matches_the_card() {
 
 /// A slow upload keeps the session open: body progress counts as activity,
 /// even when the whole upload takes longer than the idle timeout.
+/// A course upload under way when a ride starts stops at once: the ride
+/// follows the stored course, not half of the upload still parsing.
+#[test]
+fn a_ride_that_starts_during_a_course_upload_refuses_it() {
+    let mut phone = Upload::new();
+    phone.runtime.close_phone();
+    phone.step();
+    phone.runtime.follow_pairing(Some(PAIRING));
+    phone.transport.link = PhoneLink::Connected;
+    phone.step();
+    assert_eq!(phone.transport.listening, Listen::Bluetooth);
+    let stored = phone.points();
+    let gpx = loop_gpx("Cerro loop", 300);
+    phone.transport.upload(
+        Method::Put,
+        "/api/course",
+        &phone.token(),
+        gpx.as_bytes(),
+        64,
+    );
+    for _ in 0..3 {
+        phone.step();
+    }
+    assert!(!phone.transport.finished, "still uploading");
+    let start = phone.now;
+    phone
+        .runtime
+        .navigation
+        .go(To::Page(crate::screens::workout::Page::Ride));
+    phone
+        .runtime
+        .input_received(press(Role::Act), start, start, &mut phone.sensors);
+    tick(
+        &mut phone.runtime,
+        &mut phone.journal,
+        &mut phone.sensors,
+        start,
+    );
+    assert!(phone.runtime.recorder_busy());
+    let mut answer = Vec::new();
+    for _ in 0..4 {
+        phone.step();
+        answer.append(&mut phone.transport.pending);
+    }
+    let answer = String::from_utf8(answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 503"), "{answer}");
+    for _ in 0..50 {
+        phone.step();
+        tick(
+            &mut phone.runtime,
+            &mut phone.journal,
+            &mut phone.sensors,
+            phone.now,
+        );
+    }
+    assert_eq!(phone.points(), stored, "the stored course is back");
+}
+
 #[test]
 fn a_slow_upload_is_not_an_idle_session() {
     let mut phone = Upload::new();
@@ -1044,8 +1126,8 @@ const PAIRING: Pairing = Pairing {
     key: [0x5a; 32],
 };
 
-/// The Bluetooth session a paired `runtime` opens; the phone's link is
-/// advertising.
+/// A paired `runtime` serving its phone over Bluetooth, with no session;
+/// the phone's link is advertising, as read from the second pass.
 pub(super) fn over_bluetooth<'a>(
     runtime: &'a mut Runtime,
     journal: &'a mut Journal,
@@ -1064,19 +1146,16 @@ pub(super) fn over_bluetooth<'a>(
         now,
     };
     phone.step();
+    phone.step();
     phone
 }
 
 #[test]
-fn the_iphone_app_reads_over_bluetooth_without_a_token() {
+fn the_iphone_app_reads_over_bluetooth_without_a_session() {
     let mut journal = Journal::erased();
     let (mut runtime, _, now) = saved_ride(&mut journal);
     let mut phone = over_bluetooth(&mut runtime, &mut journal, now);
-    let status = phone.runtime.phone_status().unwrap();
-    assert_eq!(status.mode, PhoneMode::Bluetooth);
-    assert_eq!(status.link, PhoneLink::Advertising);
-    assert!(status.password.text().is_empty() && status.token.text().is_empty());
-    assert_eq!(status.url(), None);
+    assert_eq!(phone.runtime.phone_status(), None, "no session");
     assert_eq!(phone.transport.listening, Listen::Bluetooth);
     assert!(phone.radio.started.is_none(), "no access point");
     assert!(
@@ -1087,25 +1166,34 @@ fn the_iphone_app_reads_over_bluetooth_without_a_token() {
     phone.transport.link = PhoneLink::Connected;
     let (head, body) = phone.get(Method::Get, "/api/status", "", "");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-    assert!(String::from_utf8(body).unwrap().starts_with('{'));
-    assert!(phone.runtime.phone.busy(), "a connected phone is served");
-    let mut listed = String::new();
-    for _ in 0..50 {
-        let (head, body) = phone.get(Method::Get, "/api/activities", "", "");
-        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-        listed = String::from_utf8(body).unwrap();
-        if listed.contains(r#""indexing":false"#) {
-            break;
-        }
-    }
+    let body = String::from_utf8(body).unwrap();
+    assert!(body.contains(r#""mode":"bluetooth""#), "{body}");
+    assert!(
+        !phone.runtime.phone.busy(),
+        "a connected phone between requests is quiet"
+    );
+    let listed = list_activities(&mut phone);
     assert!(listed.contains(r#""heart":true"#), "{listed}");
     let (head, body) = phone.get(Method::Get, "/api/workouts", "", "");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert!(String::from_utf8(body).unwrap().contains(r#""workout":"#));
 }
 
+/// The activity list, once indexing is done.
+fn list_activities(phone: &mut Phone<'_>) -> String {
+    for _ in 0..50 {
+        let (head, body) = phone.get(Method::Get, "/api/activities", "", "");
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let listed = String::from_utf8(body).unwrap();
+        if listed.contains(r#""indexing":false"#) {
+            return listed;
+        }
+    }
+    panic!("indexing never ended");
+}
+
 #[test]
-fn an_unpaired_device_never_opens_a_bluetooth_session() {
+fn an_unpaired_device_never_serves_bluetooth() {
     let mut journal = Journal::erased();
     let (mut runtime, _, now) = saved_ride(&mut journal);
     attach(&mut runtime);
@@ -1121,6 +1209,7 @@ fn an_unpaired_device_never_opens_a_bluetooth_session() {
     }
     assert_eq!(phone.runtime.phone_status(), None);
     assert_eq!(phone.transport.listening, Listen::Off);
+    assert_eq!(phone.transport.revision, None, "no phone to tell");
 }
 
 /// A paired phone's channel is sealed, so it takes writes as the page does.
@@ -1131,7 +1220,6 @@ fn bluetooth_takes_every_write() {
     phone.step();
     phone.runtime.follow_pairing(Some(PAIRING));
     phone.transport.link = PhoneLink::Connected;
-    phone.now += crate::app::phone::REOPEN_MS;
     phone.step();
     assert_eq!(phone.transport.listening, Listen::Bluetooth);
     let (status, body) = phone.put_workout(&workout_bytes("Tempo", 20), 64);
@@ -1144,45 +1232,35 @@ fn bluetooth_takes_every_write() {
     assert_eq!(status, 204);
 }
 
+/// The link is the driver's: VANA serves it whatever the link does, and a
+/// quiet phone is never cut.
 #[test]
-fn a_bluetooth_session_ends_when_the_link_drops_or_idles_and_opens_again() {
+fn bluetooth_is_served_while_paired_whatever_the_link_does() {
     let mut journal = Journal::erased();
     let (mut runtime, _, now) = saved_ride(&mut journal);
     let mut phone = over_bluetooth(&mut runtime, &mut journal, now);
+    for link in [
+        PhoneLink::Connected,
+        PhoneLink::Advertising,
+        PhoneLink::Connected,
+        PhoneLink::Failed,
+        PhoneLink::Connected,
+    ] {
+        phone.transport.link = link;
+        phone.step();
+        assert_eq!(phone.transport.listening, Listen::Bluetooth, "{link:?}");
+    }
     phone.now += crate::app::phone::IDLE_MS + 1;
     phone.step();
-    assert!(phone.runtime.phone_status().is_some());
-    phone.transport.link = PhoneLink::Connected;
-    phone.step();
-    phone.transport.link = PhoneLink::Advertising;
-    phone.step();
-    assert_eq!(phone.runtime.phone_closed(), Some(PhoneClosed::Link));
-    phone.step();
-    assert_eq!(phone.transport.listening, Listen::Off, "the link drops");
-    phone.now += crate::app::phone::REOPEN_MS;
-    phone.step();
-    assert_eq!(phone.transport.listening, Listen::Bluetooth);
-
-    phone.transport.link = PhoneLink::Connected;
-    phone.step();
-    phone.now += crate::app::phone::IDLE_MS + 1;
-    phone.step();
-    assert_eq!(phone.runtime.phone_closed(), Some(PhoneClosed::Idle));
-    assert_eq!(phone.transport.listening, Listen::Off);
-}
-
-#[test]
-fn a_radio_that_cannot_serve_the_phone_ends_bluetooth_for_the_boot() {
-    let mut journal = Journal::erased();
-    let (mut runtime, _, now) = saved_ride(&mut journal);
-    let mut phone = over_bluetooth(&mut runtime, &mut journal, now);
-    phone.transport.link = PhoneLink::Failed;
-    phone.step();
-    assert_eq!(phone.runtime.phone_closed(), Some(PhoneClosed::Radio));
-    phone.now += 10 * crate::app::phone::REOPEN_MS;
-    phone.step();
-    assert_eq!(phone.transport.listening, Listen::Off);
-    assert_eq!(phone.radio.stops, 0, "no access point was started to stop");
+    assert_eq!(
+        phone.transport.listening,
+        Listen::Bluetooth,
+        "a quiet phone is served"
+    );
+    assert_eq!(phone.runtime.phone_closed(), None);
+    let mut reply = String::new();
+    phone.runtime.write_paired(&mut reply).unwrap();
+    assert_eq!(reply, " paired=c6060a01 link=connected");
 }
 
 #[test]
@@ -1197,35 +1275,83 @@ fn the_riders_network_session_takes_over_and_bluetooth_returns_after_it() {
     assert_eq!(phone.transport.listening, Listen::Network);
     phone.runtime.close_phone();
     phone.step();
-    phone.step();
-    phone.now += crate::app::phone::REOPEN_MS;
-    phone.step();
     assert_eq!(phone.transport.listening, Listen::Bluetooth);
+    assert_eq!(phone.radio.stops, 1, "the access point stops");
 }
 
+/// A request is the transport's it came over, whatever VANA listens to by
+/// the pass it is answered: a tokenless Wi-Fi request claimed before the
+/// rider's session closed is not the paired phone's.
 #[test]
-fn a_new_pairing_ends_the_session_of_the_one_before() {
+fn a_wifi_request_answered_as_its_session_closes_still_needs_the_token() {
     let mut journal = Journal::erased();
     let (mut runtime, _, now) = saved_ride(&mut journal);
     let mut phone = over_bluetooth(&mut runtime, &mut journal, now);
+    phone.runtime.open_phone(PhoneMode::Home);
+    phone.step();
+    assert_eq!(phone.transport.listening, Listen::Network);
+    phone
+        .transport
+        .ask(Method::Put, "/api/time", "unix_ms=1793521800250", "");
+    phone.runtime.close_phone();
+    phone.step();
+    phone.step();
+    assert!(
+        !String::from_utf8_lossy(&phone.transport.pending).starts_with("HTTP/1.1 2"),
+        "{}",
+        String::from_utf8_lossy(&phone.transport.pending)
+    );
+    assert_eq!(phone.runtime.take_clock_set(), None, "the clock is not set");
+}
+
+/// The paired phone's sealed request needs no token, also on the pass the
+/// rider's Wi-Fi session opens.
+#[test]
+fn a_bluetooth_request_answered_as_a_session_opens_needs_no_token() {
+    let mut journal = Journal::erased();
+    let (mut runtime, _, now) = saved_ride(&mut journal);
+    let mut phone = over_bluetooth(&mut runtime, &mut journal, now);
+    phone
+        .transport
+        .ask(Method::Put, "/api/time", "unix_ms=1793521800250", "");
+    phone.runtime.open_phone(PhoneMode::Home);
+    phone.step();
+    assert_eq!(phone.transport.listening, Listen::Network);
+    let answer = String::from_utf8_lossy(&phone.transport.pending);
+    assert!(!answer.starts_with("HTTP/1.1 401"), "{answer}");
+}
+
+/// The device hands VANA's pairing to its link at the start of a pass, so
+/// the link read on the pass the pairing changed is still the old phone's.
+#[test]
+fn the_link_read_as_the_pairing_changes_is_the_old_phones() {
+    let mut journal = Journal::erased();
+    let (mut runtime, _, now) = saved_ride(&mut journal);
+    let mut phone = over_bluetooth(&mut runtime, &mut journal, now);
+    phone.transport.link = PhoneLink::Connected;
+    phone.step();
+    assert_eq!(phone.runtime.phone_row(), PhoneRow::Connected);
     phone.runtime.follow_pairing(Some(Pairing {
         id: [1, 2, 3, 4],
         key: [9; 32],
     }));
     phone.step();
-    assert_eq!(phone.runtime.phone_closed(), Some(PhoneClosed::Rider));
-    phone.now += crate::app::phone::REOPEN_MS;
-    phone.step();
+    assert_eq!(
+        phone.runtime.phone_row(),
+        PhoneRow::Paired,
+        "not the new phone"
+    );
     assert_eq!(phone.transport.listening, Listen::Bluetooth);
-    phone.runtime.follow_pairing(None);
     phone.step();
-    phone.now += crate::app::phone::REOPEN_MS;
+    assert_eq!(phone.runtime.phone_row(), PhoneRow::Connected);
+    phone.runtime.follow_pairing(None);
     phone.step();
     assert_eq!(
         phone.transport.listening,
         Listen::Off,
-        "unpaired, no session"
+        "unpaired, nothing is served"
     );
+    assert_eq!(phone.runtime.phone_row(), PhoneRow::NotPaired);
 }
 
 #[test]
@@ -1243,7 +1369,7 @@ fn phone_pair_replies_a_fresh_pairing_url_from_hardware_entropy() {
     assert_eq!(url.len(), prefix.len() + 43);
     let mut paired = String::new();
     phone.runtime.write_paired(&mut paired).unwrap();
-    assert_eq!(paired, " paired=pending");
+    assert_eq!(paired, " paired=pending link=advertising");
     assert_eq!(phone.runtime.pair_command(&mut String::new()), "BUSY");
     phone.step();
     let mut again = String::new();
@@ -1251,36 +1377,83 @@ fn phone_pair_replies_a_fresh_pairing_url_from_hardware_entropy() {
     assert_ne!(again, reply);
 }
 
+/// A ride keeps the phone's link and its service: the phone reads the
+/// status, every other route asks it to come back, the device is told the
+/// ride holds what the phone pulls, and after the ride the new ride is
+/// listed under a new revision.
 #[test]
-fn a_ride_start_ends_a_bluetooth_session() {
+fn a_ride_neither_ends_the_link_nor_the_bluetooth_service() {
     let mut journal = Journal::erased();
-    let mut radio = super::Radio::new();
-    let mut runtime = ready_runtime(&mut journal, &mut radio);
-    attach(&mut runtime);
-    runtime.follow_pairing(Some(PAIRING));
-    let mut transport = Transport {
-        link: PhoneLink::Connected,
-        ..Transport::default()
-    };
-    let mut access_point = Radio2::default();
-    let mut serve = |runtime: &mut Runtime, journal: &mut Journal, now| {
-        runtime.serve_phone(
-            &mut transport,
-            &mut access_point,
-            journal,
-            &mut MustNotWrite,
-            now,
-        );
-        transport.listening
-    };
-    assert_eq!(serve(&mut runtime, &mut journal, 900), Listen::Bluetooth);
-    runtime
+    let (mut runtime, mut radio, now) = saved_ride(&mut journal);
+    let mut phone = over_bluetooth(&mut runtime, &mut journal, now);
+    phone.transport.link = PhoneLink::Connected;
+    let before = list_activities(&mut phone).matches(r#""ride":"#).count();
+    let revision = phone.transport.revision.unwrap();
+    assert!(!phone.transport.held);
+
+    let start = phone.now + 1000;
+    phone
+        .runtime
         .navigation
         .go(To::Page(crate::screens::workout::Page::Ride));
-    runtime.input_received(press(Role::Act), 1000, 1000, &mut radio);
-    for step in 0..8 {
-        tick(&mut runtime, &mut journal, &mut radio, 1000 + step * 250);
+    phone
+        .runtime
+        .input_received(press(Role::Act), start, start, &mut radio);
+    phone.now = start;
+    for _ in 0..8 {
+        phone.now += 250;
+        radio.data(HEART_RATE, HEART_72, phone.now);
+        tick(phone.runtime, phone.journal, &mut radio, phone.now);
+        phone.step();
     }
-    assert_eq!(serve(&mut runtime, &mut journal, 3000), Listen::Off);
-    assert_eq!(runtime.phone_closed(), Some(PhoneClosed::Ride));
+    assert!(phone.runtime.ride.recording());
+    assert_eq!(phone.transport.listening, Listen::Bluetooth);
+    assert_eq!(phone.runtime.phone_closed(), None);
+    assert_eq!(phone.runtime.phone_row(), PhoneRow::Connected);
+    assert!(phone.transport.held, "no reminders during the ride");
+
+    let (head, _) = phone.get(Method::Get, "/api/status", "", "");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    for (method, path) in [
+        (Method::Get, "/api/activities"),
+        (Method::Get, "/api/workouts"),
+        (Method::Put, "/api/workouts"),
+        (Method::Get, "/api/traces"),
+    ] {
+        let (head, body) = phone.get(method, path, "", "");
+        assert!(head.starts_with("HTTP/1.1 503"), "{path}: {head}");
+        assert_eq!(header(&head, "Retry-After"), Some("60"), "{path}");
+        assert_eq!(body, br#"{"error":"ride"}"#, "{path}");
+    }
+
+    let (transport, now) = (std::mem::take(&mut phone.transport), phone.now);
+    let saved = finish_ride(phone.runtime, phone.journal, &mut radio, now);
+    phone.transport = transport;
+    phone.now = saved;
+    phone.step();
+    assert_eq!(phone.transport.listening, Listen::Bluetooth);
+    assert!(!phone.transport.held);
+    assert_eq!(phone.transport.revision, Some(revision + 1));
+    let after = list_activities(&mut phone).matches(r#""ride":"#).count();
+    assert_eq!(after, before + 1, "the new ride is listed");
+}
+
+/// Stop and save the ride under way, as the rider does; when it is saved.
+fn finish_ride(
+    runtime: &mut Runtime,
+    journal: &mut Journal,
+    radio: &mut super::Radio,
+    now: u64,
+) -> u64 {
+    runtime.input_received(press(Role::Act), now, now, radio);
+    for step in 0..4 {
+        tick(runtime, journal, radio, now + step * 50);
+    }
+    runtime.input_received(press(Role::Back), now + 400, now + 400, radio);
+    runtime.input_received(press(Role::Act), now + 800, now + 800, radio);
+    for step in 0..20 {
+        tick(runtime, journal, radio, now + 800 + step * 100);
+    }
+    assert!(!runtime.recorder_busy());
+    now + 3000
 }

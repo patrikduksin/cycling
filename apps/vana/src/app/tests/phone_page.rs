@@ -2,12 +2,13 @@ use super::phone::{Phone, Radio2, Transport, attach, saved_ride};
 use super::presentation::Screen;
 use super::*;
 use crate::app::navigation::To;
+use crate::app::phone::IDLE_MS;
 use crate::app::phone::page::{CODE_TIMEOUT_MS, TICK_MS};
-use crate::app::phone::{IDLE_MS, REOPEN_MS};
 use crate::compose::builtin::ScreenId;
 use crate::compose::input::OnPage;
+use crate::screens::sheet::PhoneRow;
 use crate::screens::workout::Page;
-use device_api::server::{Listen, Pairing, PhoneLink};
+use device_api::server::{Listen, Method, Pairing, PhoneLink};
 use std::string::String;
 
 const OLD: Pairing = Pairing {
@@ -95,7 +96,6 @@ fn back_the_timeout_and_another_page_keep_the_old_pairing_and_its_link_returns()
     let mut phone = phone(&mut runtime, &mut journal, now);
     assert!(screen.shell.save_pairing(Some(OLD)));
     pass(&mut phone, &mut screen);
-    phone.now += REOPEN_MS;
     pass(&mut phone, &mut screen);
     assert_eq!(phone.transport.listening, Listen::Bluetooth);
 
@@ -111,8 +111,15 @@ fn back_the_timeout_and_another_page_keep_the_old_pairing_and_its_link_returns()
         assert_eq!(phone.runtime.screen_id(), ScreenId::PhoneCode, "Pair new");
         let pending = phone.runtime.sealing().unwrap();
         assert_ne!(pending, OLD);
+        // The old phone's link, read as the code's pairing takes over,
+        // completes no handshake with it.
+        phone.transport.link = PhoneLink::Connected;
         pass(&mut phone, &mut screen);
-        assert_eq!(phone.transport.listening, Listen::Off, "the old link drops");
+        assert_eq!(phone.runtime.screen_id(), ScreenId::PhoneCode);
+        assert_eq!(screen.shell.settings.pairing, Some(OLD));
+        phone.transport.link = PhoneLink::Advertising;
+        pass(&mut phone, &mut screen);
+        assert_eq!(phone.transport.listening, Listen::Bluetooth);
         assert!(screen.shell.full_light());
         let left_to = match leave {
             Leave::Back => {
@@ -133,21 +140,50 @@ fn back_the_timeout_and_another_page_keep_the_old_pairing_and_its_link_returns()
         assert!(!screen.shell.full_light(), "the backlight is restored");
         assert_eq!(phone.runtime.sealing(), Some(OLD));
         assert_eq!(screen.shell.settings.pairing, Some(OLD));
-        phone.now += REOPEN_MS;
-        pass(&mut phone, &mut screen);
-        assert_eq!(
-            phone.transport.listening,
-            Listen::Bluetooth,
-            "and reconnects"
-        );
         phone.transport.link = PhoneLink::Connected;
         pass(&mut phone, &mut screen);
+        pass(&mut phone, &mut screen);
+        assert_eq!(
+            phone.runtime.phone_row(),
+            PhoneRow::Connected,
+            "and reconnects"
+        );
         assert_eq!(screen.shell.settings.pairing, Some(OLD));
         phone.transport.link = PhoneLink::Advertising;
         pass(&mut phone, &mut screen);
-        phone.now += REOPEN_MS;
-        pass(&mut phone, &mut screen);
     }
+}
+
+/// "Pair new" changes the sealing before the transport takes the new
+/// pairing, so a Bluetooth request on that pass is the old phone's: VANA
+/// leaves it unanswered.
+#[test]
+fn the_old_phone_s_request_on_the_pass_pair_new_opens_is_not_answered() {
+    let mut journal = Journal::erased();
+    let (mut runtime, _, now) = saved_ride(&mut journal);
+    let mut screen = Screen::saving();
+    let mut phone = phone(&mut runtime, &mut journal, now);
+    assert!(screen.shell.save_pairing(Some(OLD)));
+    pass(&mut phone, &mut screen);
+    pass(&mut phone, &mut screen);
+    assert_eq!(phone.transport.listening, Listen::Bluetooth);
+
+    phone.transport.ask(Method::Get, "/api/status", "", "");
+    phone.runtime.open_phone_page(phone.now);
+    phone.runtime.phone_page_act(OnPage::Pair, phone.now);
+    assert_ne!(phone.runtime.sealing(), Some(OLD), "Pair new");
+    pass(&mut phone, &mut screen);
+    assert!(
+        phone.transport.pending.is_empty(),
+        "the old phone was answered"
+    );
+    assert!(!phone.transport.finished);
+
+    let (head, _) = phone.get(Method::Get, "/api/status", "", "");
+    assert!(
+        head.starts_with("HTTP/1.1 200"),
+        "the next pass serves: {head}"
+    );
 }
 
 #[test]
@@ -157,8 +193,6 @@ fn forget_deletes_the_pairing_and_the_device_stops_advertising() {
     let mut screen = Screen::saving();
     let mut phone = phone(&mut runtime, &mut journal, now);
     assert!(screen.shell.save_pairing(Some(OLD)));
-    pass(&mut phone, &mut screen);
-    phone.now += REOPEN_MS;
     pass(&mut phone, &mut screen);
     phone.runtime.open_phone_page(phone.now);
     phone.runtime.phone_page_act(OnPage::Forget, phone.now);
@@ -196,5 +230,5 @@ fn phone_code_opens_the_code_and_replies_the_url_it_encodes() {
     assert_eq!(phone.runtime.screen_id(), ScreenId::PhoneCode);
     let mut status = String::new();
     phone.runtime.write_paired(&mut status).unwrap();
-    assert_eq!(status, std::format!(" code={id} paired=none"));
+    assert_eq!(status, std::format!(" code={id} paired=none link=off"));
 }

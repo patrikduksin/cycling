@@ -44,7 +44,7 @@ use device_api::journal::MethodId;
 use wire::{Reader, Wire, Writer};
 
 /// The header's first byte.
-pub const VERSION: u8 = 8;
+pub const VERSION: u8 = 9;
 pub const MAX_BLOCK: usize = u16::MAX as usize + FRAME;
 const FRAME: usize = 2 + 4;
 
@@ -116,6 +116,7 @@ pub struct ServerRequest<'a> {
     pub session: &'a str,
     pub gzip: bool,
     pub body: u32,
+    pub via: server::Transport,
 }
 
 impl<'a> From<&'a server::Request> for ServerRequest<'a> {
@@ -128,6 +129,7 @@ impl<'a> From<&'a server::Request> for ServerRequest<'a> {
             session: &request.session,
             gzip: request.gzip,
             body: request.body,
+            via: request.via,
         }
     }
 }
@@ -153,6 +155,7 @@ impl ServerRequest<'_> {
             session: cut(self.session),
             gzip: self.gzip,
             body: self.body,
+            via: self.via,
         }
     }
 }
@@ -426,7 +429,7 @@ wire::codes! {
 wire::record! {
     crate::network_time::Snapshot { unix_seconds, millis, local_minutes, age_ms, status }
     crate::storage::Record { sequence, length }
-    ServerRequest<'a> { id, method, path, query, session, gzip, body }
+    ServerRequest<'a> { id, method, path, query, session, gzip, body, via }
     AntCapabilities<'a> {
         supported_types, connection_capacity, one_peer_per_type, concurrent_scan,
         acknowledged_send, radio_delivery_feedback, burst, max_pending_sends,

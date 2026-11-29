@@ -430,6 +430,7 @@ impl Server for Phone {
     fn link(&mut self) -> device_api::server::PhoneLink {
         device_api::server::PhoneLink::Off
     }
+    fn announce(&mut self, _: u32, _: bool) {}
     fn answer_traces(&mut self, _: u32) -> bool {
         false
     }
@@ -463,6 +464,7 @@ fn phone() -> Phone {
             session: "0123456789abcdef".try_into().unwrap(),
             gzip: false,
             body: 0,
+            via: device_api::server::Transport::Bluetooth,
         }),
     }
 }

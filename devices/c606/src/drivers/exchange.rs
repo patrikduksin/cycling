@@ -10,12 +10,14 @@
 //! Two transports feed it: TCP connections (`http`), one request each, and a
 //! phone's Bluetooth channel (`serve_channel`), request after request, sealed
 //! with the pairing's key (`seal`). The application says which one it listens
-//! to, and a request is claimed only from that one, so a Bluetooth session
-//! never answers the network.
+//! to, and a request is claimed and presented only while it listens to the
+//! request's own transport and, for a channel, while the device still holds
+//! the pairing that sealed it: a Bluetooth session never answers the network,
+//! and a new pairing cuts the phone before it at once.
 use crate::drivers::seal::{Direction, HELLO, Link, TAG};
 use core::cell::{Cell, RefCell};
 use critical_section::Mutex;
-use device_api::server::{Listen, Pairing, PhoneLink, Request};
+use device_api::server::{Listen, Pairing, PhoneLink, Request, Transport};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use firmware_services::http::{Head, Parse, parse};
 
@@ -38,7 +40,8 @@ struct Exchange {
     /// Written by the Bluetooth driver, read by the application; always of
     /// `pairing`, so `Connected` says a phone holding its key is on.
     link: PhoneLink,
-    request: Option<Request>,
+    /// The request claimed, and who it came from.
+    request: Option<(Request, Peer)>,
     next_id: u32,
     /// In external RAM, installed by the first transport.
     buffer: &'static mut [u8],
@@ -51,6 +54,13 @@ struct Exchange {
     traces: bool,
     /// The request handed to the device's trace downloads.
     handed: Option<u32>,
+    /// The sync revision the application announced, offset by `salt`;
+    /// `None` before it announced one.
+    revision: Option<u32>,
+    /// A ride holds what the phone would pull: no reminders.
+    riding: bool,
+    /// Drawn once per boot, so a restart moves the published revision.
+    salt: Option<u32>,
 }
 
 static EXCHANGE: Mutex<RefCell<Exchange>> = Mutex::new(RefCell::new(Exchange {
@@ -66,10 +76,60 @@ static EXCHANGE: Mutex<RefCell<Exchange>> = Mutex::new(RefCell::new(Exchange {
     finished: false,
     traces: false,
     handed: None,
+    revision: None,
+    riding: false,
+    salt: None,
 }));
 
 fn with<R>(f: impl FnOnce(&mut Exchange) -> R) -> R {
     critical_section::with(|cs| f(&mut EXCHANGE.borrow_ref_mut(cs)))
+}
+
+/// Who a request comes from: anyone on the network, or the phone holding
+/// the key of the pairing its channel was sealed with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Peer {
+    Network,
+    Phone(Pairing),
+}
+
+impl Peer {
+    fn via(&self) -> Transport {
+        match self {
+            Self::Network => Transport::Network,
+            Self::Phone(_) => Transport::Bluetooth,
+        }
+    }
+}
+
+impl Exchange {
+    /// Whether the application takes requests from `peer` now.
+    fn hears(&self, peer: &Peer) -> bool {
+        self.listening == Listen::from(peer.via())
+            && match peer {
+                Peer::Network => true,
+                Peer::Phone(pairing) => self.pairing.as_ref() == Some(pairing),
+            }
+    }
+
+    /// The request the application is answering: claimed, not finished,
+    /// and from a peer it still hears.
+    fn live(&self) -> Option<&Request> {
+        let (request, peer) = self.request.as_ref()?;
+        (!self.finished && self.hears(peer)).then_some(request)
+    }
+
+    fn answering(&self, id: u32) -> bool {
+        self.live().is_some_and(|r| r.id == id)
+    }
+
+    /// Request `id` holds the exchange, finished or not, and its peer is
+    /// still heard.
+    fn ours(&self, id: u32) -> bool {
+        self.request
+            .as_ref()
+            .is_some_and(|(r, peer)| r.id == id && self.hears(peer))
+    }
 }
 
 /// Give the exchange its buffers; the first transport to start does, and
@@ -115,6 +175,27 @@ pub fn set_pairing(pairing: &Option<Pairing>) {
     });
 }
 
+/// The sync revision the Bluetooth driver publishes to the phone, once the
+/// application announced one: the application's count of changes, offset
+/// by this boot's salt.
+pub fn revision() -> Option<u32> {
+    with(|e| Some(e.revision?.wrapping_add(e.salt?)))
+}
+
+/// A ride holds what the phone would pull, as the application announced:
+/// telling it again would wake it for nothing but the status.
+pub fn riding() -> bool {
+    with(|e| e.riding)
+}
+
+/// This boot's revision offset, from the radio's random numbers; only the
+/// first takes.
+pub fn salt_revision(salt: u32) {
+    with(|e| {
+        e.salt.get_or_insert(salt);
+    });
+}
+
 /// The Bluetooth driver reports the phone's link.
 pub fn set_link(link: PhoneLink) {
     with(|e| e.link = link);
@@ -130,6 +211,19 @@ fn opened_under(pairing: &Pairing) {
     });
 }
 
+/// Returns at `deadline` when no frame has opened under the pairing's key
+/// on the link since it connected, and never once one did. Whoever holds the
+/// link without proving the key must not keep it, and with it the device's
+/// one phone link, from the paired phone; the phone that proved it keeps a
+/// quiet link for as long as it likes.
+pub(crate) async fn unproven(deadline: Instant) {
+    Timer::at(deadline).await;
+    if with(|e| e.link) != PhoneLink::Connected {
+        return;
+    }
+    core::future::pending().await
+}
+
 /// The application side of the exchange.
 pub struct Server;
 
@@ -138,11 +232,11 @@ impl device_api::server::Server for Server {
         with(|e| e.listening = on);
     }
     fn request(&self) -> Option<Request> {
-        with(|e| e.request.clone().filter(|_| !e.finished))
+        with(|e| e.live().cloned())
     }
     fn read(&mut self, id: u32, out: &mut [u8]) -> usize {
         with(|e| {
-            if e.finished || e.request.as_ref().is_none_or(|r| r.id != id) {
+            if !e.answering(id) {
                 return 0;
             }
             let n = out.len().min(e.held);
@@ -154,7 +248,7 @@ impl device_api::server::Server for Server {
     }
     fn room(&self) -> usize {
         with(|e| {
-            if e.request.is_some() && !e.finished {
+            if e.live().is_some() {
                 e.buffer.len() - e.queued
             } else {
                 0
@@ -163,7 +257,7 @@ impl device_api::server::Server for Server {
     }
     fn write(&mut self, id: u32, bytes: &[u8]) -> usize {
         with(|e| {
-            if e.finished || e.request.as_ref().is_none_or(|r| r.id != id) {
+            if !e.answering(id) {
                 return 0;
             }
             let n = bytes.len().min(e.buffer.len() - e.queued);
@@ -174,7 +268,7 @@ impl device_api::server::Server for Server {
     }
     fn finish(&mut self, id: u32) {
         with(|e| {
-            if e.request.as_ref().is_some_and(|r| r.id == id) {
+            if e.answering(id) {
                 e.finished = true;
             }
         });
@@ -182,9 +276,15 @@ impl device_api::server::Server for Server {
     fn link(&mut self) -> PhoneLink {
         with(|e| e.link)
     }
+    fn announce(&mut self, revision: u32, held: bool) {
+        with(|e| {
+            e.revision = Some(revision);
+            e.riding = held;
+        });
+    }
     fn answer_traces(&mut self, id: u32) -> bool {
         with(|e| {
-            if e.traces && e.request.as_ref().is_some_and(|r| r.id == id) && !e.finished {
+            if e.traces && e.answering(id) {
                 e.handed = Some(id);
             }
             e.traces
@@ -201,10 +301,7 @@ pub fn answer_traces() {
 /// The request the application handed to the device's trace downloads,
 /// while it waits for its answer.
 pub fn handed() -> Option<u32> {
-    with(|e| {
-        e.handed
-            .filter(|id| !e.finished && e.request.as_ref().is_some_and(|r| r.id == *id))
-    })
+    with(|e| e.handed.filter(|id| e.answering(*id)))
 }
 
 /// A peer's bytes in, as a transport receives them.
@@ -251,7 +348,6 @@ pub(crate) async fn refuse(tx: &mut impl Tx, status: u16) {
 /// early, or is cancelled, still releases it.
 pub(crate) struct Claim {
     id: u32,
-    via: Listen,
     /// Body bytes the peer still owes past those read with the head.
     owed: u32,
 }
@@ -260,7 +356,7 @@ impl Drop for Claim {
     fn drop(&mut self) {
         let id = self.id;
         with(|e| {
-            if e.request.as_ref().is_some_and(|r| r.id == id) {
+            if e.request.as_ref().is_some_and(|(r, _)| r.id == id) {
                 e.request = None;
                 e.queued = 0;
                 e.held = 0;
@@ -270,21 +366,22 @@ impl Drop for Claim {
     }
 }
 
-/// Claim the exchange for `request` from `via`, waiting for an earlier one to
-/// finish. `early` holds the bytes read with the head; those past the
+/// Claim the exchange for `request` from `peer`, waiting for an earlier one
+/// to finish. `early` holds the bytes read with the head; those past the
 /// declared body are not this request's. `None` when the application does
-/// not listen to `via` or the wait ran out.
-pub(crate) async fn claim(mut request: Request, early: &[u8], via: Listen) -> Option<Claim> {
+/// not hear `peer` or the wait ran out.
+pub(crate) async fn claim(mut request: Request, early: &[u8], peer: Peer) -> Option<Claim> {
     let deadline = Instant::now() + Duration::from_millis(QUEUE_MS);
     loop {
         let claimed = with(|e| {
-            if e.listening != via || request.body > 0 && e.inbox.is_empty() {
+            if !e.hears(&peer) || request.body > 0 && e.inbox.is_empty() {
                 return Some(None);
             }
             if e.request.is_some() {
                 return None;
             }
             request.id = e.next_id;
+            request.via = peer.via();
             e.next_id = e.next_id.wrapping_add(1).max(1);
             e.queued = 0;
             e.finished = false;
@@ -292,12 +389,9 @@ pub(crate) async fn claim(mut request: Request, early: &[u8], via: Listen) -> Op
             e.inbox[..early.len()].copy_from_slice(early);
             e.held = early.len();
             let owed = request.body - early.len() as u32;
-            e.request = Some(request.clone());
-            Some(Some(Claim {
-                id: request.id,
-                via,
-                owed,
-            }))
+            let id = request.id;
+            e.request = Some((request.clone(), peer));
+            Some(Some(Claim { id, owed }))
         });
         match claimed {
             Some(result) => return result,
@@ -307,10 +401,10 @@ pub(crate) async fn claim(mut request: Request, early: &[u8], via: Listen) -> Op
     }
 }
 
-/// Whether request `id` from `via` still holds the exchange and its
-/// transport is still listened to.
-fn ours(id: u32, via: Listen) -> bool {
-    with(|e| e.listening == via && e.request.as_ref().is_some_and(|r| r.id == id))
+/// Whether request `id` still holds the exchange and its peer is still
+/// heard.
+fn ours(id: u32) -> bool {
+    with(|e| e.ours(id))
 }
 
 /// Serve a claimed request: its body in and its response out, side by side,
@@ -324,13 +418,13 @@ pub(crate) async fn respond(
     into: &mut [u8],
     out: &mut [u8],
 ) -> Option<u32> {
-    let (id, via) = (claim.id, claim.via);
+    let id = claim.id;
     let active = Cell::new(Instant::now());
     let stalled = || active.get().elapsed().as_millis() > STALL_MS;
     let feed = async {
         let mut owed = claim.owed;
         // Until the application finished: the rest is no longer its.
-        while owed > 0 && ours(id, via) && !with(|e| e.finished) {
+        while owed > 0 && ours(id) && !with(|e| e.finished) {
             let room = with(|e| e.inbox.len() - e.held);
             let wanted = (owed as usize).min(room).min(into.len());
             if wanted == 0 {
@@ -348,7 +442,7 @@ pub(crate) async fn respond(
             .ok()??;
             owed -= n as u32;
             with(|e| {
-                if e.request.as_ref().is_some_and(|r| r.id == id) && !e.finished {
+                if e.answering(id) {
                     e.inbox[e.held..e.held + n].copy_from_slice(&into[..n]);
                     e.held += n;
                 }
@@ -359,13 +453,20 @@ pub(crate) async fn respond(
     };
     let drain = async {
         loop {
-            let (n, finished) = with(|e| {
+            // Nothing more reaches a peer no longer heard, not even what
+            // the application already queued.
+            let Some((n, finished)) = with(|e| {
+                if !e.ours(id) {
+                    return None;
+                }
                 let n = e.queued.min(out.len());
                 out[..n].copy_from_slice(&e.buffer[..n]);
                 e.buffer.copy_within(n..e.queued, 0);
                 e.queued -= n;
-                (n, e.finished && e.queued == 0)
-            });
+                Some((n, e.finished && e.queued == 0))
+            }) else {
+                return false;
+            };
             if n > 0 {
                 if !tx.write(&out[..n]).await {
                     return false;
@@ -376,7 +477,7 @@ pub(crate) async fn respond(
             if finished {
                 return tx.end().await;
             }
-            if !ours(id, via) || stalled() {
+            if stalled() {
                 return false;
             }
             Timer::after_millis(2).await;
@@ -495,13 +596,22 @@ struct Sealed<'a, S> {
     tx: S,
     seal: Direction,
     frame: &'a mut [u8],
+    stall: Duration,
+    /// A frame waited `stall` to go: the phone stopped reading.
+    stalled: bool,
 }
 
 impl<S: SendSdu> Sealed<'_, S> {
     async fn send(&mut self, plaintext: usize) -> bool {
         let length = self.seal.seal(&mut self.frame[2..], plaintext);
         self.frame[..2].copy_from_slice(&(length as u16).to_le_bytes());
-        self.tx.send(&self.frame[..2 + length]).await
+        match with_timeout(self.stall, self.tx.send(&self.frame[..2 + length])).await {
+            Ok(sent) => sent,
+            Err(_) => {
+                self.stalled = true;
+                false
+            }
+        }
     }
 }
 
@@ -536,17 +646,24 @@ pub(crate) struct ChannelBuffers<'a> {
 pub(crate) enum Ended {
     /// The phone closed it, or the session or a response ended it.
     Closed,
+    /// The device holds another pairing than the one that sealed it.
+    Unpaired,
     /// No hello in time, or not one.
     Hello,
     /// A frame failed to authenticate: another key, or tampered.
     Refused,
+    /// A frame waited the stall bound for credit: the phone stopped reading.
+    Stalled,
 }
 
 /// Serve a phone's channel: the handshake, then request after request until
-/// it closes, a frame fails to authenticate, the session stops listening on
-/// Bluetooth, or a response cannot complete. `piece` is the largest SDU both
-/// sides take, `pairing` the one whose key seals it and `hello` this side's
-/// random nonce.
+/// it closes, a frame fails to authenticate, the device takes another
+/// pairing, a response cannot complete, or a frame waits `stall` to go.
+/// The handshake and the proof of the key do not wait for the session:
+/// while it listens elsewhere each request gets 503.
+/// A quiet channel is served for as long as it stays open. `piece` is the
+/// largest SDU both sides take, `pairing` the one whose key seals it and
+/// `hello` this side's random nonce.
 pub(crate) async fn serve_channel(
     rx: impl ReceiveSdu,
     mut tx: impl SendSdu,
@@ -554,6 +671,7 @@ pub(crate) async fn serve_channel(
     buffers: ChannelBuffers<'_>,
     pairing: &Pairing,
     hello: [u8; HELLO],
+    stall: Duration,
 ) -> Ended {
     let ChannelBuffers {
         sdu,
@@ -562,8 +680,9 @@ pub(crate) async fn serve_channel(
         into,
         out,
     } = buffers;
-    if listening() != Listen::Bluetooth {
-        return Ended::Closed;
+    let peer = Peer::Phone(*pairing);
+    if with(|e| e.pairing != Some(*pairing)) {
+        return Ended::Unpaired;
     }
     let mut bytes = Bytes {
         rx,
@@ -579,8 +698,10 @@ pub(crate) async fn serve_channel(
     let mut reply = [0; 2 + HELLO];
     reply[..2].copy_from_slice(&(HELLO as u16).to_le_bytes());
     reply[2..].copy_from_slice(&hello);
-    if !tx.send(&reply).await {
-        return Ended::Closed;
+    match with_timeout(stall, tx.send(&reply)).await {
+        Ok(true) => {}
+        Ok(false) => return Ended::Closed,
+        Err(_) => return Ended::Stalled,
     }
     let Link { incoming, outgoing } = Link::new(&pairing.key, &phone, &hello);
     let (sealing, out) = out.split_at_mut(piece.clamp(3 + TAG, out.len() / 2));
@@ -598,10 +719,16 @@ pub(crate) async fn serve_channel(
         tx,
         seal: outgoing,
         frame: sealing,
+        stall,
+        stalled: false,
     };
-    serve_requests(&mut rx, &mut tx, head, into, out).await;
+    serve_requests(&mut rx, &mut tx, peer, head, into, out).await;
     if rx.refused {
         Ended::Refused
+    } else if tx.stalled {
+        Ended::Stalled
+    } else if with(|e| e.pairing != Some(*pairing)) {
+        Ended::Unpaired
     } else {
         Ended::Closed
     }
@@ -610,15 +737,16 @@ pub(crate) async fn serve_channel(
 async fn serve_requests(
     rx: &mut impl Rx,
     tx: &mut impl Tx,
+    peer: Peer,
     head: &mut [u8],
     into: &mut [u8],
     out: &mut [u8],
 ) {
     let mut used = 0;
-    while listening() == Listen::Bluetooth {
+    loop {
         if used == 0 {
-            // Between requests the phone may stay quiet for as long as the
-            // session lasts.
+            // Between requests the phone may stay quiet for as long as it
+            // keeps the channel.
             let Some(n) = rx.read(head).await else {
                 return;
             };
@@ -640,11 +768,13 @@ async fn serve_requests(
         };
         let declared = request.body;
         let body = (used - length).min(declared as usize);
-        let owed = match claim(request, &head[length..length + body], Listen::Bluetooth).await {
+        let owed = match claim(request, &head[length..length + body], peer).await {
             Some(claim) => match respond(rx, tx, claim, into, out).await {
                 Some(owed) => owed,
                 None => return,
             },
+            // The phone before this pairing gets nothing more.
+            None if Some(peer) != pairing().map(Peer::Phone) => return,
             None => {
                 refuse(tx, 503).await;
                 declared - body as u32
@@ -682,6 +812,8 @@ mod tests {
     const DEVICE_HELLO: [u8; HELLO] = [0xd0; HELLO];
     /// Plaintext bytes in each of the phone's frames.
     const PHONE_FRAME: usize = 100;
+    /// The stall bound the tests serve with.
+    const IDLE: Duration = Duration::from_millis(300);
 
     /// The phone's half of the link: what it seals and opens, and how many
     /// frames each way.
@@ -699,6 +831,8 @@ mod tests {
         incoming: VecDeque<Vec<u8>>,
         sent: Vec<Vec<u8>>,
         closed: bool,
+        /// The phone stopped reading: the device's SDUs wait for credit.
+        stuck: bool,
         phone: Option<Phone>,
     }
 
@@ -725,6 +859,9 @@ mod tests {
 
     impl SendSdu for Channel {
         async fn send(&mut self, sdu: &[u8]) -> bool {
+            while self.0.borrow().stuck {
+                Timer::after_millis(1).await;
+            }
             self.0.borrow_mut().sent.push(sdu.to_vec());
             true
         }
@@ -829,6 +966,7 @@ mod tests {
                 continue;
             };
             answered = request.id;
+            assert_eq!(request.via, Transport::Bluetooth);
             let mut body = Vec::new();
             while request.path != "/refuse" && body.len() < request.body as usize {
                 let mut piece = [0; 64];
@@ -876,10 +1014,11 @@ mod tests {
         channel: &Channel,
         piece: usize,
         key: [u8; 32],
+        listen: Listen,
         phone: impl Future<Output = ()>,
     ) -> Ended {
         install(|| Some(leak(BUFFER)), || Some(leak(INBOX)));
-        Server.listen(Listen::Bluetooth);
+        Server.listen(listen);
         set_pairing(&Some(PAIRING));
         set_link(PhoneLink::Advertising);
         let device = serve_channel(
@@ -889,18 +1028,19 @@ mod tests {
             buffers(),
             &PAIRING,
             DEVICE_HELLO,
+            IDLE,
         );
         let phone = async {
             channel.shake_hands(&key).await;
             phone.await;
             channel.0.borrow_mut().closed = true;
         };
-        let embassy_futures::select::Either::First((ended, ())) =
-            embassy_futures::block_on(embassy_futures::select::select(
-                embassy_futures::join::join(device, phone),
-                application(),
-            ))
-        else {
+        let served = embassy_futures::select::select(
+            embassy_futures::join::join(device, phone),
+            application(),
+        );
+        let served = embassy_futures::block_on(with_timeout(Duration::from_secs(10), served));
+        let Ok(embassy_futures::select::Either::First((ended, ()))) = served else {
             unreachable!("the application serves until the channel ends");
         };
         assert!(Server.request().is_none(), "the exchange is free again");
@@ -908,7 +1048,40 @@ mod tests {
     }
 
     fn run(channel: &Channel, piece: usize, phone: impl Future<Output = ()>) -> Ended {
-        run_with(channel, piece, KEY, phone)
+        run_with(channel, piece, KEY, Listen::Bluetooth, phone)
+    }
+
+    /// Serve `channel` while `phone` runs and then leaves it open, as an app
+    /// that went away does; how the channel ended, or `None` when it was
+    /// still served three seconds on.
+    fn serve_left_open(channel: &Channel, phone: impl Future<Output = ()>) -> Option<Ended> {
+        install(|| Some(leak(BUFFER)), || Some(leak(INBOX)));
+        Server.listen(Listen::Bluetooth);
+        set_pairing(&Some(PAIRING));
+        let device = serve_channel(
+            channel.clone(),
+            channel.clone(),
+            64,
+            buffers(),
+            &PAIRING,
+            DEVICE_HELLO,
+            IDLE,
+        );
+        let phone = async {
+            channel.shake_hands(&KEY).await;
+            phone.await;
+            core::future::pending::<()>().await;
+        };
+        use embassy_futures::select::{Either, select};
+        let served = select(device, Timer::after_secs(3));
+        match embassy_futures::block_on(select(
+            served,
+            embassy_futures::join::join(phone, application()),
+        )) {
+            Either::First(Either::First(ended)) => Some(ended),
+            Either::First(Either::Second(())) => None,
+            Either::Second(_) => unreachable!("the phone and the application never end"),
+        }
     }
 
     fn get(path: &str) -> Vec<u8> {
@@ -1019,13 +1192,71 @@ mod tests {
     fn a_phone_with_another_key_is_refused_at_its_first_request() {
         let _serial = SERIAL.lock();
         let channel = Channel::default();
-        let ended = run_with(&channel, 64, [0x4c; 32], async {
+        let ended = run_with(&channel, 64, [0x4c; 32], Listen::Bluetooth, async {
             channel.write(&get("/api/status"), 64);
             Timer::after_millis(50).await;
             assert!(channel.0.borrow().sent.is_empty(), "nothing answered");
             assert_eq!(Server.link(), PhoneLink::Advertising, "not connected");
         });
         assert_eq!(ended, Ended::Refused);
+    }
+
+    #[test]
+    fn a_link_that_never_proves_the_key_is_unproven_at_its_deadline() {
+        let _serial = SERIAL.lock();
+        set_pairing(&Some(PAIRING));
+        set_link(PhoneLink::Advertising);
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let cut = embassy_futures::block_on(embassy_futures::select::select(
+            unproven(deadline),
+            Timer::after_secs(2),
+        ));
+        assert!(matches!(cut, embassy_futures::select::Either::First(())));
+    }
+
+    /// Once the phone proved the key, the deadline never cuts its link,
+    /// however quiet it stays.
+    #[test]
+    fn a_link_whose_phone_proved_the_key_is_never_unproven() {
+        let _serial = SERIAL.lock();
+        let channel = Channel::default();
+        run(&channel, 64, async {
+            let deadline = Instant::now() + Duration::from_millis(200);
+            channel.write(&get("/api/status"), 64);
+            channel.response(64).await;
+            let cut = embassy_futures::select::select(unproven(deadline), Timer::after_secs(1));
+            assert!(matches!(
+                cut.await,
+                embassy_futures::select::Either::Second(())
+            ));
+        });
+    }
+
+    /// A TCP request is the application's only while it listens to the
+    /// network: once it listens to Bluetooth, the request is gone rather
+    /// than answered as the phone's.
+    #[test]
+    fn a_network_request_is_presented_only_while_the_network_is_listened_to() {
+        let _serial = SERIAL.lock();
+        install(|| Some(leak(BUFFER)), || Some(leak(INBOX)));
+        Server.listen(Listen::Network);
+        let request = Request::new(device_api::server::Method::Put);
+        let claim = embassy_futures::block_on(claim(request, &[], Peer::Network)).unwrap();
+        assert_eq!(Server.request().map(|r| r.via), Some(Transport::Network));
+        Server.listen(Listen::Bluetooth);
+        assert_eq!(Server.request(), None);
+        assert_eq!(Server.room(), 0);
+        assert_eq!(Server.write(claim.id, b"HTTP/1.1 204"), 0);
+        drop(claim);
+    }
+
+    #[test]
+    fn a_ride_s_hold_is_what_the_application_announced_last() {
+        let _serial = SERIAL.lock();
+        Server.announce(3, true);
+        assert!(riding());
+        Server.announce(4, false);
+        assert!(!riding());
     }
 
     #[test]
@@ -1067,11 +1298,69 @@ mod tests {
         });
     }
 
+    /// A new pairing cuts the old phone off at once: its request in flight
+    /// is gone from the application, and nothing more is answered to it.
+    #[test]
+    fn a_new_pairing_cuts_the_old_phone_s_channel_at_once() {
+        let _serial = SERIAL.lock();
+        let channel = Channel::default();
+        let ended = run(&channel, 64, async {
+            channel.write(&get("/api/status"), 64);
+            channel.response(64).await;
+            let head = b"PUT /api/workouts HTTP/1.1\r\nContent-Length: 5000\r\n\r\n";
+            channel.write(head, 64);
+            while Server.request().is_none() {
+                Timer::after_millis(1).await;
+            }
+            set_pairing(&Some(Pairing {
+                id: [1, 2, 3, 4],
+                key: [0x11; 32],
+            }));
+            assert_eq!(Server.request(), None, "the old phone's request is gone");
+            channel.write(&std::vec![b'b'; 5000], 64);
+            channel.write(&get("/api/status"), 64);
+            Timer::after_millis(100).await;
+            assert!(channel.0.borrow().sent.is_empty(), "nothing answered");
+        });
+        assert_eq!(ended, Ended::Unpaired);
+    }
+
+    /// A phone between passes may keep its channel quiet as long as it
+    /// likes: silence is normal, and only the phone or the link ends it.
+    #[test]
+    fn a_quiet_channel_stays_served() {
+        let _serial = SERIAL.lock();
+        let channel = Channel::default();
+        let ended = serve_left_open(&channel, async {
+            channel.write(&get("/api/status"), 64);
+            channel.response(64).await;
+        });
+        assert_eq!(ended, None, "a quiet channel was cut");
+    }
+
+    /// The phone stopped reading in the middle of a response, so the
+    /// device's frames wait for credit that never comes.
+    #[test]
+    fn a_channel_whose_phone_stopped_reading_ends() {
+        let _serial = SERIAL.lock();
+        let channel = Channel::default();
+        let ended = serve_left_open(&channel, async {
+            channel.0.borrow_mut().stuck = true;
+            channel.write(&get("/api/status"), 64);
+        });
+        assert_eq!(
+            ended,
+            Some(Ended::Stalled),
+            "the channel outlived the phone that stopped reading"
+        );
+    }
+
     #[test]
     fn a_channel_without_a_hello_is_closed() {
         let _serial = SERIAL.lock();
         install(|| Some(leak(BUFFER)), || Some(leak(INBOX)));
         Server.listen(Listen::Bluetooth);
+        set_pairing(&Some(PAIRING));
         let channel = Channel::default();
         channel.write_raw(&get("/api/status"), 64);
         channel.0.borrow_mut().closed = true;
@@ -1082,26 +1371,30 @@ mod tests {
             buffers(),
             &PAIRING,
             DEVICE_HELLO,
+            IDLE,
         ));
         assert_eq!(ended, Ended::Hello);
         assert!(channel.0.borrow().sent.is_empty());
     }
 
+    /// Proof is about the key, not the session: while the session listens
+    /// on the network the paired phone still shakes hands and proves its
+    /// link, and each request gets 503 until the session listens on
+    /// Bluetooth again.
     #[test]
-    fn a_channel_is_not_served_while_the_session_listens_elsewhere() {
+    fn a_phone_proves_its_link_while_the_session_listens_elsewhere() {
         let _serial = SERIAL.lock();
-        install(|| Some(leak(BUFFER)), || Some(leak(INBOX)));
-        Server.listen(Listen::Network);
         let channel = Channel::default();
-        channel.write_raw(&get("/api/status"), 64);
-        embassy_futures::block_on(serve_channel(
-            channel.clone(),
-            channel.clone(),
-            64,
-            buffers(),
-            &PAIRING,
-            DEVICE_HELLO,
-        ));
-        assert!(channel.0.borrow().sent.is_empty());
+        let ended = run_with(&channel, 64, KEY, Listen::Network, async {
+            channel.write(&get("/api/status"), 64);
+            let refused = channel.response(64).await;
+            assert!(refused.starts_with("HTTP/1.1 503"), "{refused}");
+            assert_eq!(Server.link(), PhoneLink::Connected);
+            Server.listen(Listen::Bluetooth);
+            channel.write(&get("/api/status"), 64);
+            let answered = channel.response(64).await;
+            assert!(answered.starts_with("HTTP/1.1 200 OK\r\n"), "{answered}");
+        });
+        assert_eq!(ended, Ended::Closed);
     }
 }

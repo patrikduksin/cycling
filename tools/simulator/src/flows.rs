@@ -423,8 +423,9 @@ impl Sim {
         self.advance(seconds(1));
     }
 
-    /// A request from the phone that joined, with the session's token as its
-    /// page sends it, answered by the device: the status and the body.
+    /// A request from the phone, with the Wi-Fi session's token as its page
+    /// sends it or none over Bluetooth, answered by the device: the status
+    /// and the body.
     #[track_caller]
     pub fn phone_request(
         &mut self,
@@ -437,8 +438,9 @@ impl Sim {
             .device
             .sdk
             .phone_status()
-            .expect("a phone session")
-            .token;
+            .map_or(device_api::connectivity::Text::empty(), |status| {
+                status.token
+            });
         self.note(
             NoteKind::Device,
             format!("phone {method:?} {path} ({} bytes)", body.len()),

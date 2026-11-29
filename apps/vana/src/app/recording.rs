@@ -85,6 +85,7 @@ impl Runtime {
         self.ride.after_settle(now);
         // The ride saved its workout's record: the next ride is free.
         if finished {
+            self.revise_for_phone();
             let played = self.training.player.is_some();
             self.leave_workout();
             if played && let Err(error) = self.clear_today(bulk) {

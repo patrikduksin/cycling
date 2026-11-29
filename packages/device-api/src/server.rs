@@ -38,6 +38,10 @@ pub struct Request {
     /// Body bytes the client declared, within the transport's cap; zero
     /// without a body.
     pub body: u32,
+    /// What the request came over. The transport sets it, as it sets `id`,
+    /// when it presents the request, and presents it only while the
+    /// application listens there.
+    pub via: Transport,
 }
 
 impl Request {
@@ -50,6 +54,26 @@ impl Request {
             session: heapless::String::new(),
             gzip: false,
             body: 0,
+            via: Transport::Network,
+        }
+    }
+}
+
+/// What a request came over.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Transport {
+    /// TCP: anyone on the access point or the home network.
+    #[default]
+    Network,
+    /// The paired phone's channel, sealed with the pairing's key.
+    Bluetooth,
+}
+
+impl From<Transport> for Listen {
+    fn from(via: Transport) -> Self {
+        match via {
+            Transport::Network => Self::Network,
+            Transport::Bluetooth => Self::Bluetooth,
         }
     }
 }
@@ -62,10 +86,10 @@ pub enum Listen {
     Off,
     /// TCP on the access point and the home network.
     Network,
-    /// A phone's Bluetooth channel and nothing else: every request the server
-    /// presents while it listens here came over that channel, sealed with the
-    /// pairing's key. The device advertises the channel only while it listens
-    /// here and holds a pairing.
+    /// The paired phone's Bluetooth channel and nothing else: every request
+    /// the server presents while it listens here came over that channel,
+    /// sealed with the pairing's key. The link itself does not depend on it:
+    /// the device advertises and holds the link whenever it holds a pairing.
     Bluetooth,
 }
 
@@ -86,11 +110,11 @@ impl core::fmt::Debug for Pairing {
     }
 }
 
-/// The phone's Bluetooth link, while the server listens on Bluetooth.
+/// The paired phone's Bluetooth link.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PhoneLink {
-    /// Not advertising: the server listens elsewhere, or the radio is
-    /// suspended or still starting.
+    /// Not advertising: no pairing, or the radio is suspended or still
+    /// starting.
     #[default]
     Off,
     Advertising,
@@ -141,8 +165,7 @@ pub trait Server {
     /// The response to request `id` is complete.
     #[request(refreshes)]
     fn finish(&mut self, id: u32);
-    /// The phone's Bluetooth link, read only while the application listens
-    /// on Bluetooth.
+    /// The link of the pairing the device was handed, while it holds one.
     #[take]
     fn link(&mut self) -> PhoneLink;
     /// Hand request `id`, for `/api/traces` or a file in it, to the device,
@@ -152,6 +175,16 @@ pub trait Server {
     /// carry them. False when the device keeps no traces.
     #[request(refreshes)]
     fn answer_traces(&mut self, id: u32) -> bool;
+    /// What the paired phone pulls (rides, traces, the workout) last
+    /// changed at `revision`, which counts the changes this boot. The
+    /// device publishes it for the phone to read and be told of while it
+    /// holds the link, offset by a random number of its own each boot, so
+    /// the phone syncs when it moves or the device restarts and stays quiet
+    /// while it does not. While `held`, a ride holds what the phone would
+    /// pull: the device does not remind the phone of a revision it has not
+    /// taken, since nothing but the status would answer it.
+    #[request(refreshes, repeats)]
+    fn announce(&mut self, revision: u32, held: bool);
 }
 
 /// Soft access point settings. The password is WPA2-Personal, 8 to 63 bytes.

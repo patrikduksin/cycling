@@ -4,7 +4,7 @@
 //! while the code is up and is saved only once a phone completes the
 //! handshake with it; BACK, the timeout and leaving the page discard it.
 //! Paired, it shows the paired page with Forget and Pair new.
-use super::{Mode, Runtime};
+use super::Runtime;
 use crate::app::navigation::To;
 use crate::compose::input::OnPage;
 use crate::screens::phone::Shown;
@@ -184,9 +184,7 @@ impl Runtime {
     }
 
     fn phone_connected(&self) -> bool {
-        self.phone.session.as_ref().is_some_and(|session| {
-            session.status.mode == Mode::Bluetooth && session.status.link == PhoneLink::Connected
-        })
+        self.phone.link == PhoneLink::Connected
     }
 
     pub(in crate::app) fn phone_shown(&self) -> Option<Shown<'_>> {
@@ -194,14 +192,12 @@ impl Runtime {
     }
 
     fn phone_flow(&mut self, step: impl FnOnce(&mut Flow) -> Step) -> Step {
-        let before = self.sealing();
         let step = step(&mut self.phone.page);
         match step {
             Step::Commit(pairing) => self.phone.pairing.save(pairing),
             Step::Forget => self.phone.pairing.forget(),
             Step::Stay | Step::Close => {}
         }
-        self.reseal(before);
         step
     }
 

@@ -1,21 +1,30 @@
-//! Phone companion: a session that lets one phone browse and download rides,
-//! and load a course to follow, over the device's own Wi-Fi access point (or
-//! the home network), with no app to install, or over Bluetooth to the VANA
+//! Phone companion: one phone browses and downloads rides, and loads a
+//! course or a workout, over the device's own Wi-Fi access point or the home
+//! network with no app to install, or over Bluetooth from the paired VANA
 //! iPhone app.
 //!
-//! A session has a random WPA2 password and a random token. The phone joins
-//! the access point (QR code 1), opens `http://192.168.4.1/?t=<token>` (QR
-//! code 2) and the page keeps the token as a cookie. Every `/api` request
-//! must carry it. The session ends when the rider leaves the screen, after
-//! `IDLE_MS` without requests, or when a ride starts; then the access point
-//! stops and the station returns to the home network.
+//! A Wi-Fi phone needs a session the rider opens. It has a random WPA2
+//! password and a random token. The phone joins the access point (QR code
+//! 1), opens `http://192.168.4.1/?t=<token>` (QR code 2) and the page keeps
+//! the token as a cookie. Every `/api` request must carry it. The session
+//! ends when the rider leaves the screen, after `IDLE_MS` without requests,
+//! or when a ride starts; then the access point stops and the station
+//! returns to the home network.
 //!
-//! A Bluetooth session has no access point, password or token: the device
-//! opens one itself whenever it is paired with a phone (`pairing`) and no
-//! ride records, and advertises its sync service while it is open. The
-//! phone's channel is sealed with the pairing's key, so every route is
-//! served on it, writes included. The session also ends when the phone's
-//! link drops, and opens again a moment later.
+//! The paired iPhone needs no session. While a pairing seals the link
+//! (`pairing`) and no Wi-Fi session is open, VANA serves Bluetooth requests
+//! as they come, through rides too; the link is the driver's, held until the
+//! phone leaves. The phone's channel is sealed with the pairing's key, so
+//! every route is served on a request that came over it (`Request::via`),
+//! writes included. While the recorder is busy only `/api/status` is
+//! answered; every other route answers 503 `ride` with a `Retry-After`, an
+//! upload under way stops, and the announce says the ride holds what the
+//! phone pulls, so the device does not remind it. VANA announces a sync revision the device publishes to
+//! the phone (`Server::announce`), which moves when a ride ends: that saves
+//! a ride and may clear the workout it played. The device offsets it by a
+//! random number each boot, so a new boot, and the trace the one before
+//! closed, counts as a move too. The phone syncs when it moves; what the
+//! phone itself writes does not move it.
 //!
 //! The device serves the pre-gzipped web client, small JSON and FIT files
 //! streamed from the ride journal through `ride::fit`, two passes per file so
@@ -57,7 +66,8 @@ use core::fmt::Write;
 use device_api::bulk::ReadWrite;
 use device_api::connectivity::Text;
 use device_api::server::{
-    AccessPoint, AccessPointConfig, AccessPointState, Listen, Method, PhoneLink, Request, Server,
+    AccessPoint, AccessPointConfig, AccessPointState, Listen, Method, Pairing, PhoneLink, Request,
+    Server, Transport,
 };
 use firmware_services::files;
 use firmware_services::fit::{Counter, Sink};
@@ -77,11 +87,10 @@ const PASSWORD_GROUPS: usize = 3;
 const GROUP: usize = 4;
 const SSID_PREFIX: &str = "VANA-";
 const SSID_ALPHABET: &[u8] = b"0123456789ABCDEF";
-/// A session without requests ends after this long.
+/// A Wi-Fi session without requests ends after this long.
 pub const IDLE_MS: u64 = 10 * 60 * 1000;
-/// A Bluetooth session opens again no sooner than this after one ended, so
-/// the link it ended drops before the device advertises again.
-pub const REOPEN_MS: u64 = 1_500;
+/// What a route refused while the recorder is busy tells the phone to wait.
+const RIDE_RETRY_S: u32 = 60;
 /// Slots read per service step while indexing or sizing a file.
 const READS_PER_STEP: usize = 48;
 /// Pieces of an upload's body read per service step.
@@ -94,16 +103,13 @@ const HEAD_GAP: usize = 160;
 /// The web client, built by `apps/vana/web/build.py`.
 const INDEX_HTML_GZ: &[u8] = include_bytes!("../../web/dist/index.html.gz");
 
-/// Where the phone reaches the device.
+/// Where a Wi-Fi session's phone reaches the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// The device's own access point, for rides away from home.
     AccessPoint,
     /// The home network the station is on.
     Home,
-    /// The paired VANA iPhone app's sealed Bluetooth channel, which the
-    /// device opens itself.
-    Bluetooth,
 }
 
 impl Mode {
@@ -111,14 +117,6 @@ impl Mode {
         match self {
             Self::AccessPoint => "access_point",
             Self::Home => "home",
-            Self::Bluetooth => "bluetooth",
-        }
-    }
-
-    const fn listen(self) -> Listen {
-        match self {
-            Self::AccessPoint | Self::Home => Listen::Network,
-            Self::Bluetooth => Listen::Bluetooth,
         }
     }
 }
@@ -133,8 +131,6 @@ pub struct Status {
     /// The address to open, once the network is up.
     pub address: Option<[u8; 4]>,
     pub access_point: AccessPointState,
-    /// The phone's Bluetooth link; `Off` outside Bluetooth mode.
-    pub link: PhoneLink,
     pub requests: u32,
     pub downloads: u32,
 }
@@ -171,8 +167,6 @@ pub enum Closed {
     Radio,
     /// Home mode without a home network.
     Offline,
-    /// The phone's Bluetooth link dropped.
-    Link,
 }
 
 impl Closed {
@@ -183,7 +177,6 @@ impl Closed {
             Self::Ride => "ride",
             Self::Radio => "radio",
             Self::Offline => "offline",
-            Self::Link => "link",
         }
     }
 }
@@ -193,6 +186,16 @@ struct Session {
     last_request_ms: u64,
     /// The access point start was accepted.
     started: bool,
+}
+
+/// How a pass's pairing seals the phone's link.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sealing {
+    Unpaired,
+    /// The transport took this pairing at the pass's start.
+    Handed,
+    /// The pairing changed since: the transport takes it at the next pass.
+    Changed,
 }
 
 #[derive(Clone)]
@@ -303,10 +306,14 @@ pub(super) struct Phone {
     /// The phone pairing the shell holds, and a new one waiting to be saved.
     pairing: pairing::Pairings,
     page: page::Flow,
-    /// No Bluetooth session opens before this.
-    reopen_at: u64,
-    /// The radio cannot serve a phone: no Bluetooth session this boot.
-    no_bluetooth: bool,
+    /// The paired phone's Bluetooth link, as read this pass.
+    link: PhoneLink,
+    /// The pairing the device sealed the link with when `link` was read:
+    /// the one `sealing` named on the pass before.
+    handed: Option<Pairing>,
+    /// What the phone pulls last changed at this revision
+    /// (`Server::announce`): zero at boot, moved by each ride's end.
+    revision: u32,
 }
 
 #[cfg(not(target_os = "none"))]
@@ -318,7 +325,6 @@ impl why::State for Phone {
         out.field("ssid", &status.map(|status| status.ssid));
         out.field("address", &status.and_then(|status| status.address));
         out.field("access_point", &status.map(|status| status.access_point));
-        out.field("link", &status.map(|status| status.link));
         out.field("requests", &status.map(|status| status.requests));
         out.field("downloads", &status.map(|status| status.downloads));
         out.field("last_request_ms", &session.map(|s| s.last_request_ms));
@@ -329,19 +335,22 @@ impl why::State for Phone {
         out.field("last_id", &self.last_id);
         out.field("clear", &self.clear);
         out.field("paired", &self.pairing.saved().map(|pairing| pairing.id));
-        out.field("reopen_at", &self.reopen_at);
-        out.field("no_bluetooth", &self.no_bluetooth);
+        out.field("link", &self.link);
+        out.field("revision", &self.revision);
     }
 }
 
 impl Phone {
-    /// A session serves a phone, or the next service step opens or ends
-    /// one. A Bluetooth session waiting for its phone is not busy.
+    /// A Wi-Fi session is open, a response is under way, or the next
+    /// service step opens or ends a session. The paired phone holds its
+    /// link all day and is quiet between passes: only its requests keep the
+    /// pace.
     pub(super) fn busy(&self) -> bool {
-        let serving = self.session.as_ref().is_some_and(|session| {
-            session.status.mode != Mode::Bluetooth || session.status.link == PhoneLink::Connected
-        });
-        serving || self.wanted.is_some() || self.stopping
+        let answering = self
+            .work
+            .as_deref()
+            .is_some_and(|w| !matches!(w.job, Job::Idle));
+        self.session.is_some() || answering || self.wanted.is_some() || self.stopping
     }
 
     fn w(&mut self) -> &mut Work {
@@ -512,13 +521,16 @@ impl Runtime {
         self.phone.closed
     }
 
-    fn end_session(&mut self, why: Closed, now: u64) {
+    /// A ride ended: the phone has a ride to pull, and maybe a workout to
+    /// replace the one it played.
+    pub(super) fn revise_for_phone(&mut self) {
+        self.phone.revision = self.phone.revision.wrapping_add(1);
+        why!("phone.revised", revision = self.phone.revision);
+    }
+
+    fn end_session(&mut self, why: Closed) {
         if let Some(session) = self.phone.session.take() {
             why!("phone.closed", why, started = session.started);
-            if session.status.mode == Mode::Bluetooth {
-                self.phone.reopen_at = now.saturating_add(REOPEN_MS);
-                self.phone.no_bluetooth |= why == Closed::Radio;
-            }
             self.phone.stopping = session.started;
             self.phone.closed = Some(why);
             self.phone.w().job = Job::Idle;
@@ -535,25 +547,19 @@ impl Runtime {
             self.phone.closed = Some(Closed::Ride);
             return;
         }
-        let mut status = Status {
+        let mut ssid = heapless::String::<32>::new();
+        let suffix: Text<4> = random_text(ap, GROUP, SSID_ALPHABET);
+        let _ = write!(ssid, "{SSID_PREFIX}{}", suffix.text());
+        let status = Status {
             mode,
-            ssid: Text::empty(),
-            password: Text::empty(),
-            token: Text::empty(),
+            ssid: Text::new(ssid.as_bytes()).unwrap_or(Text::empty()),
+            password: random_text(ap, PASSWORD_GROUPS * GROUP, PASSWORD_ALPHABET),
+            token: random_text(ap, 16, b"0123456789abcdef"),
             address: None,
             access_point: AccessPointState::Off,
-            link: PhoneLink::Off,
             requests: 0,
             downloads: 0,
         };
-        if mode != Mode::Bluetooth {
-            let mut ssid = heapless::String::<32>::new();
-            let suffix: Text<4> = random_text(ap, GROUP, SSID_ALPHABET);
-            let _ = write!(ssid, "{SSID_PREFIX}{}", suffix.text());
-            status.ssid = Text::new(ssid.as_bytes()).unwrap_or(Text::empty());
-            status.password = random_text(ap, PASSWORD_GROUPS * GROUP, PASSWORD_ALPHABET);
-            status.token = random_text(ap, 16, b"0123456789abcdef");
-        }
         for index in &mut self.phone.w().indexes {
             index.reset();
         }
@@ -567,8 +573,9 @@ impl Runtime {
         log::info!(target: "phone", "VANA_PHONE open mode={}", mode.name());
     }
 
-    /// Run the phone session: open or close it as asked, keep its network,
-    /// index rides and answer the transport's requests in bounded steps.
+    /// Serve the phone: open or close a Wi-Fi session as asked and keep its
+    /// network, or serve the paired phone's Bluetooth link without one; index
+    /// rides and answer the transport's requests in bounded steps.
     pub fn serve_phone(
         &mut self,
         server: &mut impl Server,
@@ -584,26 +591,13 @@ impl Runtime {
         // built once.
         let (store, bulk) = (&mut Touched::new(store), &mut Touched::new(bulk));
         match self.phone.wanted.take() {
-            Some(Some(mode)) => {
-                if self
-                    .phone_status()
-                    .is_some_and(|s| s.mode == Mode::Bluetooth)
-                {
-                    self.end_session(Closed::Rider, now);
-                }
-                self.begin_session(mode, ap, now);
-            }
-            Some(None) => self.end_session(Closed::Rider, now),
+            Some(Some(mode)) => self.begin_session(mode, ap, now),
+            Some(None) => self.end_session(Closed::Rider),
             None => {}
         }
         self.draw_seed(ap);
-        if self.bluetooth_due(now) {
-            self.begin_session(Mode::Bluetooth, ap, now);
-        }
         if let Some(session) = &self.phone.session {
-            let waiting = session.status.mode == Mode::Bluetooth
-                && session.status.link != PhoneLink::Connected;
-            let idle = !waiting && now.saturating_sub(session.last_request_ms) > IDLE_MS;
+            let idle = now.saturating_sub(session.last_request_ms) > IDLE_MS;
             // The page's own Clear rides keeps the session, which reports
             // how it ended.
             let clearing = self.phone.clear.is_some_and(
@@ -615,77 +609,151 @@ impl Runtime {
                     recording = self.ride.recording(),
                     clearing
                 );
-                self.end_session(Closed::Ride, now);
+                self.end_session(Closed::Ride);
             } else if idle {
                 why!(
                     "phone.idle",
                     idle_ms = now.saturating_sub(session.last_request_ms),
                     limit_ms = IDLE_MS
                 );
-                self.end_session(Closed::Idle, now);
+                self.end_session(Closed::Idle);
             }
         }
-        let Some(session) = self.phone.session.as_mut() else {
-            server.listen(Listen::Off);
-            if self.phone.stopping && ap.stop().is_ok() {
-                self.phone.stopping = false;
+        let sealing = self.follow_link(server, now);
+        let serves_bluetooth = sealing != Sealing::Unpaired && self.phone.work.is_some();
+        let listen = match self.phone.session.as_mut() {
+            None => {
+                if !serves_bluetooth {
+                    server.listen(Listen::Off);
+                }
+                if self.phone.stopping && ap.stop().is_ok() {
+                    self.phone.stopping = false;
+                }
+                if !serves_bluetooth {
+                    return;
+                }
+                Listen::Bluetooth
             }
-            return;
+            Some(session) => {
+                let state = ap.state();
+                session.status.access_point = state;
+                let reach = ap.reach();
+                match session.status.mode {
+                    Mode::AccessPoint => {
+                        if !session.started
+                            && ap
+                                .start(AccessPointConfig {
+                                    ssid: session.status.ssid,
+                                    password: session.status.password,
+                                })
+                                .is_ok()
+                        {
+                            session.started = true;
+                        }
+                        session.status.address = reach.access_point;
+                        if session.started && state == AccessPointState::Failed {
+                            return self.end_session(Closed::Radio);
+                        }
+                    }
+                    Mode::Home => {
+                        session.status.address = reach.station;
+                        if reach.station.is_none() {
+                            return self.end_session(Closed::Offline);
+                        }
+                    }
+                }
+                Listen::Network
+            }
         };
-        let state = ap.state();
-        session.status.access_point = state;
-        let reach = ap.reach();
-        match session.status.mode {
-            Mode::AccessPoint => {
-                if !session.started
-                    && ap
-                        .start(AccessPointConfig {
-                            ssid: session.status.ssid,
-                            password: session.status.password,
-                        })
-                        .is_ok()
-                {
-                    session.started = true;
-                }
-                session.status.address = reach.access_point;
-                if session.started && state == AccessPointState::Failed {
-                    self.end_session(Closed::Radio, now);
-                    return;
-                }
-            }
-            Mode::Home => {
-                session.status.address = reach.station;
-                if reach.station.is_none() {
-                    self.end_session(Closed::Offline, now);
-                    return;
-                }
-            }
-            Mode::Bluetooth => {
-                let before = session.status.link;
-                let link = server.link();
-                session.status.link = link;
-                if link != PhoneLink::Connected {
-                    session.last_request_ms = now;
-                }
-                if matches!(link, PhoneLink::Failed | PhoneLink::Unsupported) {
-                    why!("phone.no_bluetooth", link);
-                    self.end_session(Closed::Radio, now);
-                    return;
-                }
-                if before == PhoneLink::Connected && link != PhoneLink::Connected {
-                    why!("phone.link_lost", before, link);
-                    self.end_session(Closed::Link, now);
-                    return;
-                }
-            }
-        }
-        let (mode, link) = (session.status.mode, session.status.link);
-        server.listen(mode.listen());
-        if mode == Mode::Bluetooth {
-            self.phone_page_linked(link, now);
+        server.listen(listen);
+        if self.recorder_busy() {
+            self.hold_for_ride(server);
         }
         self.index_step(store, bulk);
+        // The transport takes a changed sealing at the next pass: until
+        // then a Bluetooth request is the old pairing's phone's.
+        if listen == Listen::Bluetooth && sealing == Sealing::Changed {
+            return;
+        }
         self.answer(server, ap, store, bulk, now);
+    }
+
+    /// Read the paired phone's link and publish the sync revision to it;
+    /// how a pairing seals the link. A link read on the pass the sealing
+    /// changed is still the old pairing's: it counts as off.
+    fn follow_link(&mut self, server: &mut impl Server, now: u64) -> Sealing {
+        let sealing = self.sealing();
+        let handed = core::mem::replace(&mut self.phone.handed, sealing);
+        self.phone.link = match sealing {
+            Some(_) if sealing == handed => server.link(),
+            _ => PhoneLink::Off,
+        };
+        if sealing.is_none() {
+            return Sealing::Unpaired;
+        }
+        server.announce(self.phone.revision, self.recorder_busy());
+        self.phone_page_linked(self.phone.link, now);
+        if sealing == handed {
+            Sealing::Handed
+        } else {
+            Sealing::Changed
+        }
+    }
+
+    /// The recorder is busy: what was indexed no longer lists the journal,
+    /// a ride export stops reading it, and an upload stops before it
+    /// changes what the ride uses (its course, workout, screens or network).
+    fn hold_for_ride(&mut self, server: &mut impl Server) {
+        for index in &mut self.phone.w().indexes {
+            index.reset();
+        }
+        match &self.phone.w().job {
+            Job::Fit { id, job } => {
+                let (id, sizing) = (*id, matches!(job.phase, FitPhase::Sizing { .. }));
+                if sizing {
+                    self.refuse_for_ride(id);
+                } else {
+                    // A truncated body: the length tells the client.
+                    server.finish(id);
+                    self.phone.w().job = Job::Idle;
+                }
+            }
+            Job::Course { id, .. }
+            | Job::Workout { id, .. }
+            | Job::ScreenBody { id, .. }
+            | Job::Wifi { id, .. } => {
+                let id = *id;
+                self.refuse_for_ride(id);
+            }
+            // Reads that send what they hold, and a save already under way.
+            Job::Idle
+            | Job::Text { .. }
+            | Job::Static { .. }
+            | Job::Activities { .. }
+            | Job::ScreenSave { .. }
+            | Job::Listing { .. }
+            | Job::Traces { .. } => {}
+        }
+    }
+
+    /// Answer request `id` that the busy recorder holds off.
+    fn refuse_for_ride(&mut self, id: u32) {
+        let mut retry = heapless::String::<8>::new();
+        let _ = write!(retry, "{RIDE_RETRY_S}");
+        let body = r#"{"error":"ride"}"#;
+        let work = self.phone.w();
+        work.text.clear();
+        let head = Head::new(503)
+            .header("Content-Type", "application/json")
+            .header("Cache-Control", "no-store")
+            .header("Retry-After", retry.as_str())
+            .length(body.len())
+            .finish();
+        if let Some(head) = head {
+            let _ = work.text.extend_from_slice(head.bytes());
+            let _ = work.text.extend_from_slice(body.as_bytes());
+        }
+        work.job = Job::Text { id, at: 0 };
     }
 
     fn index_step(&mut self, store: &mut impl RideStorage, bulk: &mut impl ReadWrite) {
@@ -817,11 +885,8 @@ impl Runtime {
     ) {
         let id = request.id;
         let path = request.path.as_str();
-        let bluetooth = self
-            .phone
-            .session
-            .as_ref()
-            .is_some_and(|session| session.status.mode == Mode::Bluetooth);
+        // The paired phone's channel is sealed with the pairing's key.
+        let bluetooth = request.via == Transport::Bluetooth;
         match (request.method, path) {
             (Method::Get | Method::Head, "/" | "/index.html") => {
                 self.phone.w().text.clear();
@@ -864,6 +929,14 @@ impl Runtime {
                 self.reply(id, 401, Some(r#"{"error":"session"}"#));
             }
             (Method::Get, "/api/status") => self.status_reply(id),
+            // Only the status is read while the recorder is busy.
+            (method, _)
+                if path.starts_with("/api/")
+                    && method != Method::Options
+                    && self.recorder_busy() =>
+            {
+                self.refuse_for_ride(id);
+            }
             (Method::Get, "/api/activities") => {
                 self.phone.w().job = Job::Activities {
                     id,
@@ -1038,7 +1111,7 @@ impl Runtime {
             Maybe(self.readings.live.battery_percent),
             self.preferences.profile.ftp_watts,
             self.preferences.profile.lthr_bpm,
-            session.map_or("none", |s| s.mode.name()),
+            session.map_or("bluetooth", |s| s.mode.name()),
             self.indexing(),
             clear,
         );
@@ -1332,6 +1405,12 @@ impl Runtime {
             self.phone.w().job = Job::Course { id, received, gpx };
             return;
         }
+        if self.recorder_busy() {
+            return self.refuse_for_ride(id);
+        }
+        let Some(track) = self.track.as_deref_mut() else {
+            return self.reply(id, 503, Some(r#"{"error":"memory"}"#));
+        };
         let (course, mut finding) = upload(track);
         let finished = gpx.finish(course, &mut finding);
         let found = finished.ok().and_then(|()| finding.finish(course));
@@ -1434,9 +1513,6 @@ impl Runtime {
 
     fn start_workout(&mut self, request: &Request) {
         let id = request.id;
-        if self.recorder_busy() {
-            return self.reply(id, 409, Some(r#"{"error":"ride"}"#));
-        }
         if request.body == 0 {
             return self.reply(id, 400, Some(r#"{"error":"empty"}"#));
         }
@@ -1462,7 +1538,7 @@ impl Runtime {
             return;
         }
         if self.recorder_busy() {
-            return self.reply(id, 409, Some(r#"{"error":"ride"}"#));
+            return self.refuse_for_ride(id);
         }
         if body as usize > ENCODED_MAX {
             return self.reply(id, 413, Some(r#"{"error":"too_large"}"#));
@@ -1537,9 +1613,6 @@ impl Runtime {
 
     fn delete_workout(&mut self, request: &Request, bulk: &mut impl ReadWrite) {
         let id = request.id;
-        if self.recorder_busy() {
-            return self.reply(id, 409, Some(r#"{"error":"ride"}"#));
-        }
         match self.clear_today(bulk) {
             Ok(true) => {
                 log::info!(target: "phone", "VANA_PHONE workout_deleted");

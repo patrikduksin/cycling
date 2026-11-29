@@ -103,7 +103,7 @@ power::Capabilities: shutdown sleep sleep_timer_ms wake shutdown_wake sleep_wake
 sound::Pattern: id frequency_hz nominal_ms guard_ms
 crate::network_time::Snapshot: unix_seconds millis local_minutes age_ms status
 crate::storage::Record: sequence length
-ServerRequest<'a>: id method path query session gzip body
+ServerRequest<'a>: id method path query session gzip body via
 AntCapabilities<'a>: supported_types connection_capacity one_peer_per_type concurrent_scan acknowledged_send radio_delivery_feedback burst max_pending_sends
 FrameTime: frames mean_us
 Cost: evictions high_water

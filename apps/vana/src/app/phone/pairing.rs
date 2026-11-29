@@ -3,9 +3,9 @@
 //! `vanaride://pair?id=<hex8>&k=<base64url key>`, which the phone opens from
 //! its camera and keeps. The shell saves the pairing with its settings, in
 //! place of the one before, so the phone before stops working: one phone at
-//! a time. While a pairing is saved the device opens the Bluetooth session
-//! itself whenever no ride records; without one it never advertises.
-use super::{Mode, Runtime};
+//! a time. While a pairing is saved VANA serves the phone's Bluetooth
+//! requests, through rides too; without one the device never advertises.
+use super::Runtime;
 use core::fmt::Write;
 use device_api::server::{AccessPoint, Pairing};
 use firmware_services::why;
@@ -109,32 +109,6 @@ impl Runtime {
             .or_else(|| self.phone.pairing.standing())
     }
 
-    /// End a Bluetooth session sealed with another pairing than `before`
-    /// was: its phone holds another key.
-    pub(super) fn reseal(&mut self, before: Option<Pairing>) {
-        let bluetooth = self
-            .phone
-            .session
-            .as_ref()
-            .is_some_and(|session| session.status.mode == Mode::Bluetooth);
-        if bluetooth && self.sealing() != before {
-            self.phone.wanted = Some(None);
-        }
-    }
-
-    pub(super) fn bluetooth_due(&self, now: u64) -> bool {
-        let phone = &self.phone;
-        self.sealing().is_some()
-            && phone.session.is_none()
-            && phone.wanted.is_none()
-            && !phone.stopping
-            && !phone.no_bluetooth
-            && phone.work.is_some()
-            && now >= phone.reopen_at
-            && !self.ride.recording()
-            && !self.recorder_busy()
-    }
-
     /// `PHONE PAIR`: a new pairing, saved on the next pass, and its URL.
     pub(in crate::app) fn pair_command(&mut self, output: &mut impl Write) -> &'static str {
         let Some(pairing) = self.phone.pairing.take_new() else {
@@ -146,20 +120,21 @@ impl Runtime {
 
     /// What `PHONE` reports of the pairing: the code's id while the Phone
     /// page shows one, then the saved id, `pending` while a new one waits for
-    /// its save, or `none`.
+    /// its save, or `none`; then the paired phone's Bluetooth link.
     pub(in crate::app) fn write_paired(&self, output: &mut impl Write) -> core::fmt::Result {
         if let Some(code) = self.phone.page.pending() {
             write!(output, " code=")?;
             write_id(output, code.id)?;
         }
         match (self.phone.pairing.fresh, self.phone.pairing.saved) {
-            (Some(_), _) => write!(output, " paired=pending"),
+            (Some(_), _) => write!(output, " paired=pending")?,
             (None, Some(saved)) => {
                 write!(output, " paired=")?;
-                write_id(output, saved.id)
+                write_id(output, saved.id)?;
             }
-            (None, None) => write!(output, " paired=none"),
+            (None, None) => write!(output, " paired=none")?,
         }
+        write!(output, " link={}", self.phone.link.name())
     }
 
     /// Save a new pairing through the shell, once, and follow the pairing
@@ -172,7 +147,6 @@ impl Runtime {
         P: device_api::power::Power,
         B: device_api::storage::OwnedFlash,
     {
-        let before = self.sealing();
         if let Some(fresh) = self.phone.pairing.fresh.take() {
             let saved = shell.save_pairing(Some(fresh));
             why!("phone.paired", saved);
@@ -184,17 +158,13 @@ impl Runtime {
             log::info!(target: "phone", "VANA_PHONE forgotten saved={saved}");
         }
         self.phone.pairing.saved = shell.settings.pairing;
-        self.reseal(before);
         shell.hold_full_light(self.phone.page.full_light());
     }
 
-    /// Use the pairing the shell holds. A Bluetooth session of another
-    /// pairing ends: its phone no longer opens the link.
+    /// Use the pairing the shell holds.
     #[cfg(test)]
     pub(in crate::app) fn follow_pairing(&mut self, pairing: Option<Pairing>) {
-        let before = self.sealing();
         self.phone.pairing.saved = pairing;
-        self.reseal(before);
     }
 }
 

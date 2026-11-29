@@ -475,13 +475,21 @@ sensor is never connected again until it is chosen on NEARBY.
 
 The terminal's `PHONE START` opens a phone session on VANA's own Wi-Fi
 (`PHONE START HOME` on the home network), and `PHONE STOP` ends it. The
-VANA iPhone app needs no session to be opened: `PHONE PAIR` pairs it, and a
-paired device keeps a Bluetooth session open for it whenever no ride
-records. The
 phone's page lists the rides, downloads them as FIT files and loads a course
 or a workout (see Course and Today's workout). The session also ends
 after 10 minutes without a request from the phone, or when a ride starts. A
 device without Wi-Fi has no phone feature.
+
+The VANA iPhone app needs no session. `PHONE PAIR` or the Phone page pairs
+it, and from then on the device keeps one Bluetooth link with the phone
+whenever it is near, through rides too, and answers its requests as they
+come. While a ride records, the app can read the status only; every other
+request answers 503 `ride` with a `Retry-After`, and the app syncs once the
+ride is saved, which is also when the device next tells it to. A Wi-Fi
+session takes the phone's requests over while it is open. A connection
+that does not prove the pairing's key within 30 seconds is let go, so
+nothing else can hold the link; a new pairing cuts the phone before it at
+once.
 
 On a device that keeps rides in memory
 ([Rides kept in memory](#rides-kept-in-memory)), the page marks each

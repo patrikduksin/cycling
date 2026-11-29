@@ -157,6 +157,7 @@ impl Server for Phone {
     fn link(&mut self) -> PhoneLink {
         PhoneLink::Connected
     }
+    fn announce(&mut self, _: u32, _: bool) {}
     fn answer_traces(&mut self, _: u32) -> bool {
         true
     }

@@ -129,9 +129,24 @@ describe('names', () => {
   })
 })
 
+describe('logs', () => {
+  test('GET reads back the log a phone put', async () => {
+    const path = `/v1/logs/${run}-phone.jsonl`
+    const line = '{"t":1,"what":"pass end: complete; acked 3"}\n'
+    expect((await call('GET', path)).status).toBe(404)
+    expect((await call('PUT', path, { body: line })).status).toBe(201)
+    const read = await call('GET', path)
+    expect(read.status).toBe(200)
+    expect(await read.text()).toBe(line)
+    expect((await call('GET', `/v1/rides/${run}-x.fit`)).status).toBe(405)
+    expect((await call('DELETE', path)).status).toBe(204)
+  })
+})
+
 for (const [kind, extension] of [
   ['rides', '.fit'],
   ['traces', '.trace'],
+  ['logs', '.jsonl'],
 ] as const) {
   describe(kind, () => {
     const path = `/v1/${kind}/${run}-a${extension}`

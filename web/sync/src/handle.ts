@@ -17,6 +17,8 @@ const MiB = 1024 * 1024
 const FILES = {
   rides: { extension: '.fit', maxBytes: 16 * MiB },
   traces: { extension: '.trace', maxBytes: 64 * MiB },
+  // The companion's own log, replaced whole after each sync pass.
+  logs: { extension: '.jsonl', maxBytes: 1 * MiB },
 } as const
 type Kind = keyof typeof FILES
 
@@ -32,7 +34,7 @@ export type Route =
   | { readonly _tag: 'Unknown' }
 
 const isKind = (segment: string | undefined): segment is Kind =>
-  segment === 'rides' || segment === 'traces'
+  segment === 'rides' || segment === 'traces' || segment === 'logs'
 
 export const parseRoute = (path: string): Route => {
   const segments = path.split('/')
@@ -234,12 +236,24 @@ const file = (
           },
         )
       }
+      case 'GET': {
+        if (kind !== 'logs') return notAllowed('HEAD, PUT, DELETE')
+        const current = yield* store.get(key)
+        if (Option.isNone(current)) return error(404, 'not found')
+        return HttpServerResponse.uint8Array(current.value.bytes, {
+          status: 200,
+          contentType: 'application/x-ndjson',
+          headers: { 'cache-control': 'no-store' },
+        })
+      }
       case 'DELETE': {
         yield* store.remove(key)
         return HttpServerResponse.empty({ status: 204 })
       }
       default:
-        return notAllowed('HEAD, PUT, DELETE')
+        return notAllowed(
+          kind === 'logs' ? 'GET, HEAD, PUT, DELETE' : 'HEAD, PUT, DELETE',
+        )
     }
   })
 

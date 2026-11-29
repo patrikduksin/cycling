@@ -5,6 +5,7 @@ use crate::app::navigation::To;
 use crate::app::phone::page::{TICK_MS, WINDOW_MS};
 use crate::compose::builtin::ScreenId;
 use crate::compose::input::OnPage;
+use crate::screens::phone::Shown;
 use crate::screens::sheet::PhoneRow;
 use crate::screens::workout::Page;
 use device_api::server::{Bond, Listen, PhoneLink};
@@ -33,12 +34,14 @@ fn pass(phone: &mut Phone, screen: &mut Screen) {
     phone.now += 500;
     phone.runtime.tick_phone_page(phone.now);
     phone.step();
-    phone.runtime.save_pairing(&mut screen.shell);
+    let takeover = phone.runtime.pairing_takeover().is_some();
+    screen.shell.hold_full_light(takeover);
+    phone.runtime.save_bond(&mut screen.shell);
 }
 
 fn paired(phone: &mut Phone) -> String {
     let mut reply = String::new();
-    phone.runtime.write_paired(&mut reply).unwrap();
+    phone.runtime.write_bond(&mut reply).unwrap();
     reply
 }
 
@@ -196,4 +199,25 @@ fn forget_deletes_the_bond_and_opens_the_window() {
     assert!(phone.runtime.phone().pairable);
     pass(&mut phone, &mut screen);
     assert_eq!(phone.transport.listening, Listen::Off, "nothing is served");
+}
+
+#[test]
+fn foreign_settings_keep_the_window_shut_and_the_page_says_so() {
+    let mut journal = Journal::erased();
+    let (mut runtime, _, now) = saved_ride(&mut journal);
+    let mut screen = Screen::saving();
+    screen.shell.settings_source = firmware_shell::preferences::Source::Foreign;
+    let mut phone = phone(&mut runtime, &mut journal, now);
+    pass(&mut phone, &mut screen);
+    assert!(
+        !phone.runtime.phone().pairable,
+        "no bond would be saved, so none is made"
+    );
+    phone.runtime.open_phone_page(phone.now);
+    assert_eq!(phone.runtime.phone_shown(), Some(Shown::Foreign));
+    assert_eq!(phone.runtime.screen_id(), ScreenId::PhoneWindow);
+    assert_eq!(
+        paired(&mut phone),
+        " paired=none link=advertising settings=foreign"
+    );
 }

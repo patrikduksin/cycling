@@ -66,8 +66,8 @@ use firmware_services::fit::{Counter, Sink};
 use firmware_services::http::{Head, query_value};
 use firmware_services::why;
 
+mod bond;
 pub(in crate::app) mod page;
-mod pairing;
 mod screens;
 mod wifi;
 
@@ -283,7 +283,7 @@ pub(super) struct Phone {
     work: Option<&'static mut Work>,
     /// A network the phone asked to join, kept past the session it may end.
     join: wifi::Join,
-    pairing: pairing::Pairings,
+    pub(super) bonding: bond::Bonding,
     page: page::Flow,
     takeover: page::Takeover,
     link: PhoneLink,
@@ -311,7 +311,7 @@ impl why::State for Phone {
         out.field("stopping", &self.stopping);
         out.field("last_id", &self.last_id);
         out.field("clear", &self.clear);
-        out.field("paired", &self.pairing.standing().is_some());
+        out.field("paired", &self.bonding.standing().is_some());
         out.field("link", &self.link);
         out.field("revision", &self.revision);
     }
@@ -652,7 +652,7 @@ impl Runtime {
         if let Some(bond) = server.bond() {
             self.bonded(bond);
         }
-        let bond = self.phone.pairing.standing();
+        let bond = self.phone.bonding.standing();
         let bonded = bond.is_some();
         let pairing = matches!(
             self.phone.link,

@@ -593,13 +593,11 @@ impl<D: Display, I: InputSource, P: Power, B: device_api::storage::OwnedFlash> S
         }
         Ok(())
     }
+    /// The bond stands from now on, as the radio already holds it; true
+    /// once it is stored too. A failed save leaves `settings_error` set.
     pub fn save_bond(&mut self, bond: Option<device_api::server::Bond>) -> bool {
-        let previous = core::mem::replace(&mut self.settings.bond, bond);
-        let saved = self.save_connectivity();
-        if !saved {
-            self.settings.bond = previous;
-        }
-        saved
+        self.settings.bond = bond;
+        self.save_connectivity()
     }
     /// Persist the application's preferences without saving temporary shell
     /// changes; on success they also become the current settings.

@@ -1540,7 +1540,7 @@ impl Session {
         }
         shell.forget_frame();
         let mut sdk = vana::app::Runtime::new(profile, model.product, model.device);
-        sdk.load_preferences(&shell.settings.app, shell.settings_source);
+        sdk.load_preferences(&shell.settings, shell.settings_source);
         sdk.set_micros_clock(host_micros);
         // The look-ahead and its tile cache, which the device keeps in PSRAM;
         // each boot starts them over, as device memory does.
@@ -2138,7 +2138,7 @@ impl Session {
         }
         match &mut self.devices {
             Devices::Twin(servers) => servers.world.borrow_mut().token = token,
-            Devices::Simulated(_) => {}
+            Devices::Simulated(sim) => sim.phone_server.set_phone(self.sdk.phone()),
         }
         let Trace {
             recorder,

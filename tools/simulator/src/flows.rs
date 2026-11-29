@@ -444,6 +444,11 @@ impl Sim {
             "the iPhone holds the link bonded".to_owned(),
         );
         self.advance(100);
+        assert_eq!(
+            self.device.sim_mut().phone_server.bond,
+            None,
+            "VANA saved the new bond and handed it back"
+        );
     }
 
     #[track_caller]

@@ -11,7 +11,7 @@ use device_api::display::Display;
 use device_api::input::InputSource;
 use device_api::power::Power;
 use device_api::storage::OwnedFlash;
-use firmware_shell::preferences::{AppPreferences, Source};
+use firmware_shell::preferences::{AppPreferences, Settings, Source};
 use firmware_shell::shell::Shell;
 
 const VERSION: u8 = 16;
@@ -479,9 +479,12 @@ impl Preferences {
 }
 
 impl Runtime {
-    /// Adopt the preferences the shell loaded at startup.
-    pub fn load_preferences(&mut self, app: &AppPreferences, settings: Source) {
-        self.preferences = Preferences::load(app.bytes(), settings);
+    /// Adopt the preferences and the phone's bond the shell loaded at
+    /// startup, before the first pass hands the bond to the phone's
+    /// transport.
+    pub fn load_preferences(&mut self, settings: &Settings, source: Source) {
+        self.preferences = Preferences::load(settings.app.bytes(), source);
+        self.phone.bonding.follow(settings.bond, source);
         self.settle_wheel(0);
     }
 
@@ -514,7 +517,7 @@ impl Runtime {
             self.write_preferences(system, now);
         }
         self.save_display(system, now, false);
-        self.save_pairing(system);
+        self.save_bond(system);
     }
 
     /// Apply a backlight edit, and store it once settled or when `flush`.

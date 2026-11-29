@@ -431,7 +431,7 @@ async fn console(
         Some(screens) => sdk.attach_screens(screens),
         None => log::warn!("screens: no PSRAM, every screen shows its built-in"),
     }
-    sdk.load_preferences(&system.settings.app, system.settings_source);
+    sdk.load_preferences(&system.settings, system.settings_source);
     sdk.set_latency_clock(|| embassy_time::Instant::now().as_millis());
     sdk.set_micros_clock(|| embassy_time::Instant::now().as_micros());
     sdk.draw_boot(system);

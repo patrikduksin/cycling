@@ -19,6 +19,8 @@ pub struct SimServer {
     pub listening: Listen,
     pub phone_on: bool,
     pub confirming: Option<u32>,
+    /// A new bond, offered to VANA until it hands it back, as the device's
+    /// exchange does.
     pub bond: Option<device_api::server::Bond>,
     /// The sync revision VANA last announced for the phone.
     pub revision: Option<u32>,
@@ -39,6 +41,14 @@ struct Exchange {
 }
 
 impl SimServer {
+    /// What VANA hands the phone's transport before each pass: the new bond
+    /// is offered until VANA hands it back.
+    pub fn set_phone(&mut self, phone: device_api::server::Phone) {
+        if self.bond.is_some() && self.bond == phone.bond {
+            self.bond = None;
+        }
+    }
+
     /// A phone's request, answered over the next service steps.
     pub fn ask(&mut self, method: Method, path: &str, session: &str, body: &[u8]) {
         self.next_id += 1;
@@ -161,7 +171,7 @@ impl Server for SimServer {
         self.revision = Some(revision);
     }
     fn bond(&mut self) -> Option<device_api::server::Bond> {
-        self.bond.take()
+        self.bond
     }
     fn link(&mut self) -> PhoneLink {
         if let Some(digits) = self.confirming {

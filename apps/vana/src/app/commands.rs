@@ -322,7 +322,7 @@ impl Runtime {
                 self.phone_closed().map_or("none", |closed| closed.name())
             ),
         };
-        if result.and_then(|()| self.write_paired(output)).is_err() {
+        if result.and_then(|()| self.write_bond(output)).is_err() {
             return "OUTPUT";
         }
         if operation.is_some() {

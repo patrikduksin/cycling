@@ -36,7 +36,8 @@
               "@cycling/relay",
               "@cycling/site",
               "@cycling/agent",
-              "@cycling/flasher"
+              "@cycling/flasher",
+              "@cycling/sync"
             ],
             "message": "Leaf packages import only @cycling/protocol (the site also @cycling/flasher); alchemy.run.ts is the one composition root."
           },
@@ -76,7 +77,8 @@
                 "group": [
                   "@cycling/relay",
                   "@cycling/site",
-                  "@cycling/agent"
+                  "@cycling/agent",
+                  "@cycling/sync"
                 ],
                 "message": "The site imports only @cycling/protocol and @cycling/flasher."
               },

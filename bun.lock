@@ -72,6 +72,17 @@
         "vite": "8.3.8",
       },
     },
+    "web/sync": {
+      "name": "@cycling/sync",
+      "dependencies": {
+        "@alchemy.run/cloudflare": "catalog:",
+        "alchemy": "catalog:",
+        "effect": "catalog:",
+      },
+      "devDependencies": {
+        "@cloudflare/workers-types": "5.20261114.1",
+      },
+    },
   },
   "catalog": {
     "@alchemy.run/cloudflare": "2.0.0-beta.87",
@@ -119,6 +130,8 @@
     "@cycling/relay": ["@cycling/relay@workspace:web/relay"],
 
     "@cycling/site": ["@cycling/site@workspace:web/site"],
+
+    "@cycling/sync": ["@cycling/sync@workspace:web/sync"],
 
     "@distilled.cloud/acme": ["@distilled.cloud/acme@1.0.0-rc.20", "", { "dependencies": { "@distilled.cloud/core": "1.0.0-rc.20" }, "peerDependencies": { "effect": "^4.1.2" } }, "sha512-+rLrcJaCJJGOWDmF0cIN47fu6Gjt0QbKV4U5rX5KbYZpSe6qhE6h5ZVo8yfQYIlLkqal7r3Lt/eplDMidqK7pw=="],
 

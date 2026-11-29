@@ -16,7 +16,8 @@ The design and its decisions are in [DESIGN.md](DESIGN.md).
 | `site`              | The visitor page (Foldkit): Web Serial bridge, update mode, WebUSB describe-only |
 | `flasher`           | esptool-js as Effect, and the ROM simulator its tests and the e2e run against    |
 | `agent`             | The bridge `cycling remote` runs: pty, device socket, lease flasher              |
-| `../alchemy.run.ts` | The one Alchemy stack that deploys relay and site                                |
+| `sync`              | Cloudflare Worker and R2 bucket at sync.cycling.computer: rides, traces, workout |
+| `../alchemy.run.ts` | The one Alchemy stack that deploys relay, site and sync                          |
 
 ## Use a visitor's device
 
@@ -93,11 +94,13 @@ first `prod` plan or deploy bootstraps Alchemy's state store on the account
 
 ```console
 mkdir -p .local/bridge && openssl rand -hex 32 > .local/bridge/token && chmod 600 .local/bridge/token
-AGENT_TOKEN=$(cat .local/bridge/token) bun alchemy plan --stage prod
-AGENT_TOKEN=$(cat .local/bridge/token) bun alchemy deploy --stage prod --yes
+mkdir -p .local/sync && openssl rand -hex 32 > .local/sync/token && chmod 600 .local/sync/token
+AGENT_TOKEN=$(cat .local/bridge/token) SYNC_TOKEN=$(cat .local/sync/token) bun alchemy plan --stage prod
+AGENT_TOKEN=$(cat .local/bridge/token) SYNC_TOKEN=$(cat .local/sync/token) bun alchemy deploy --stage prod --yes
 ```
 
 Run these in the main checkout, whose `.local/bridge/token` every worktree
-reads. The token must be at least 32 characters (`rand -hex 32` gives 64);
+reads; `SYNC_TOKEN` is the phone's token for [sync](sync/README.md), and a
+prod deploy without it fails. The token must be at least 32 characters (`rand -hex 32` gives 64);
 with a shorter one the relay refuses every agent and the agent refuses to
 start. An existing `.local/remote/token` moves to `.local/bridge/token`.

@@ -13,6 +13,7 @@ pub struct Companion {
     pub held: bool,
     /// The module pairs through iOS's accessory sheet: Pair Again shows it.
     pub sheet: bool,
+    pub note: Option<String>,
 }
 
 pub struct Account(pub String);
@@ -164,6 +165,8 @@ pub enum Event {
     /// cached from an older firmware.
     Missing(String),
     Sheet,
+    /// What the module saw of the accessory sheet, shown while unpaired.
+    Note(String),
 }
 
 impl Event {
@@ -182,6 +185,7 @@ impl Event {
             Event::Closed(channel) => format!("channel {channel} closed"),
             Event::Missing(what) => format!("the sync service on this iPhone lacks {what}: iOS kept an older layout"),
             Event::Sheet => "pairs through the accessory sheet".into(),
+            Event::Note(what) => format!("sheet: {what}"),
         }
     }
 
@@ -214,6 +218,9 @@ impl Event {
         }
         if v.get("sheet").is_some() {
             return Some(Event::Sheet);
+        }
+        if let Some(what) = v["note"].as_str() {
+            return Some(Event::Note(what.into()));
         }
         if let Some(what) = v["missing"].as_str() {
             return Some(Event::Missing(what.into()));
@@ -266,7 +273,7 @@ impl Link {
                 }
                 Link::Connected(peer)
             }
-            (link, Event::Revision(_) | Event::Opened(_) | Event::Closed(_) | Event::Missing(_) | Event::Bonded | Event::Unbonded(_) | Event::Sheet) => link,
+            (link, Event::Revision(_) | Event::Opened(_) | Event::Closed(_) | Event::Missing(_) | Event::Bonded | Event::Unbonded(_) | Event::Sheet | Event::Note(_)) => link,
         };
     }
 
@@ -306,6 +313,7 @@ pub fn view(c: &Companion, manifest: &Manifest, now_ms: f64, utc_offset_min: i64
         (Link::NoBluetooth(Radio::Off), _) => ("Turn on Bluetooth".into(), false),
         (Link::NoBluetooth(Radio::Unauthorized), _) => ("Allow Bluetooth for VANA in Settings".into(), false),
         (Link::NoBluetooth(Radio::Unsupported), _) => ("Bluetooth needs the iPhone app".into(), false),
+        _ if !paired && c.note.is_some() => (c.note.clone().unwrap_or_default(), false),
         _ if !paired => {
             let (line, failed) = c.bond.line(c.sheet);
             (line.to_string(), failed)

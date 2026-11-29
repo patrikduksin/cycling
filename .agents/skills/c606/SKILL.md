@@ -137,8 +137,8 @@ place of the GPS receiver).
 - GNSS: check transport, parser progress, freshness and recovery. Valid sentences
   without a fix indoors are not a regression by themselves.
 - BLE: `cycling ble-security pair` bonds the host by Numeric Comparison
-  while the device's pairing window is open (while it holds no bond, or on
-  the Phone page's Pair new); a bonded device advertises whenever it is
+  while the device's pairing window is open (while it holds no bond and
+  is not recording; Forget on the Phone page clears the bond); a bonded device advertises whenever it is
   on and not recording, and `cycling ble-http GET /api/status` opens the
   encrypted sync channel from a Linux host and prints each response; it
   drops the link afterwards, which ends the session until the device opens

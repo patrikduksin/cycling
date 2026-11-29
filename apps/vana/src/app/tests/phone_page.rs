@@ -2,7 +2,7 @@ use super::phone::{Phone, Radio2, Transport, attach, saved_ride};
 use super::presentation::Screen;
 use super::*;
 use crate::app::navigation::To;
-use crate::app::phone::page::{TICK_MS, WINDOW_MS};
+use crate::app::phone::page::TICK_MS;
 use crate::compose::builtin::ScreenId;
 use crate::compose::input::OnPage;
 use crate::screens::phone::Shown;
@@ -32,7 +32,7 @@ fn phone<'a>(runtime: &'a mut Runtime, journal: &'a mut Journal, now: u64) -> Ph
 
 fn pass(phone: &mut Phone, screen: &mut Screen) {
     phone.now += 500;
-    phone.runtime.tick_phone_page(phone.now);
+    phone.runtime.tick_phone_page();
     phone.step();
     let takeover = phone.runtime.pairing_takeover().is_some();
     screen.shell.hold_full_light(takeover);
@@ -65,7 +65,7 @@ fn unpaired_the_window_is_open_and_the_page_shows_the_digits_then_saves_the_bond
     );
     assert_eq!(phone.transport.listening, Listen::Off, "nothing is served");
 
-    phone.runtime.open_phone_page(phone.now);
+    phone.runtime.open_phone_page();
     assert_eq!(phone.runtime.navigation.page(), Page::Phone);
     assert_eq!(phone.runtime.screen_id(), ScreenId::PhoneWindow);
 
@@ -126,7 +126,7 @@ fn a_pairing_takes_over_any_screen_and_gives_it_back() {
 }
 
 #[test]
-fn pair_new_opens_the_window_and_back_the_timeout_and_another_page_shut_it() {
+fn bonded_the_window_stays_shut_until_forget() {
     let mut journal = Journal::erased();
     let (mut runtime, _, now) = saved_ride(&mut journal);
     let mut screen = Screen::saving();
@@ -134,51 +134,16 @@ fn pair_new_opens_the_window_and_back_the_timeout_and_another_page_shut_it() {
     bond(&mut phone, &mut screen, OLD);
     phone.now += TICK_MS;
     pass(&mut phone, &mut screen);
-
-    enum Leave {
-        Back,
-        Timeout,
-        ToSensors,
-    }
-    for leave in [Leave::Back, Leave::Timeout, Leave::ToSensors] {
-        phone.runtime.open_phone_page(phone.now);
-        assert_eq!(phone.runtime.screen_id(), ScreenId::PhonePaired);
-        assert!(!phone.runtime.phone().pairable);
-        phone.runtime.phone_page_act(OnPage::Pair, phone.now);
-        assert_eq!(
-            phone.runtime.screen_id(),
-            ScreenId::PhonePairNew,
-            "Pair new"
-        );
-        assert!(phone.runtime.phone().pairable, "the window opens");
-        pass(&mut phone, &mut screen);
-        assert_eq!(
-            phone.transport.listening,
-            Listen::Bluetooth,
-            "the old phone is served"
-        );
-        let left_to = match leave {
-            Leave::Back => {
-                phone.runtime.phone_page_act(OnPage::Back, phone.now);
-                Page::Home
-            }
-            Leave::Timeout => {
-                phone.now += WINDOW_MS;
-                Page::Home
-            }
-            Leave::ToSensors => {
-                phone.runtime.navigation.go(To::Page(Page::Sensors));
-                Page::Sensors
-            }
-        };
-        pass(&mut phone, &mut screen);
-        assert_eq!(phone.runtime.navigation.page(), left_to);
-        assert!(!phone.runtime.phone().pairable, "the window shut");
-        assert_eq!(screen.shell.settings.bond, Some(OLD));
-    }
-
-    phone.runtime.open_phone_page(phone.now);
-    phone.runtime.phone_page_act(OnPage::Pair, phone.now);
+    phone.runtime.open_phone_page();
+    assert_eq!(phone.runtime.screen_id(), ScreenId::PhonePaired);
+    assert!(!phone.runtime.phone().pairable, "a bond shuts the window");
+    phone.runtime.phone_page_act(OnPage::Forget);
+    phone.runtime.phone_page_act(OnPage::Answer(true));
+    pass(&mut phone, &mut screen);
+    assert!(
+        phone.runtime.phone().pairable,
+        "forgotten, the window opens"
+    );
     bond(&mut phone, &mut screen, NEW);
     assert_eq!(screen.shell.settings.bond, Some(NEW), "one phone at a time");
 }
@@ -191,12 +156,10 @@ fn forget_deletes_the_bond_and_opens_the_window() {
     let mut phone = phone(&mut runtime, &mut journal, now);
     assert!(screen.shell.save_bond(Some(OLD)));
     pass(&mut phone, &mut screen);
-    phone.runtime.open_phone_page(phone.now);
-    phone.runtime.phone_page_act(OnPage::Forget, phone.now);
+    phone.runtime.open_phone_page();
+    phone.runtime.phone_page_act(OnPage::Forget);
     assert_eq!(phone.runtime.screen_id(), ScreenId::ForgetPhone);
-    phone
-        .runtime
-        .phone_page_act(OnPage::Answer(true), phone.now);
+    phone.runtime.phone_page_act(OnPage::Answer(true));
     pass(&mut phone, &mut screen);
     assert_eq!(screen.shell.settings.bond, None);
     assert_eq!(phone.runtime.navigation.page(), Page::Home);
@@ -217,7 +180,7 @@ fn foreign_settings_keep_the_window_shut_and_the_page_says_so() {
         !phone.runtime.phone().pairable,
         "no bond would be saved, so none is made"
     );
-    phone.runtime.open_phone_page(phone.now);
+    phone.runtime.open_phone_page();
     assert_eq!(phone.runtime.phone_shown(), Some(Shown::Foreign));
     assert_eq!(phone.runtime.screen_id(), ScreenId::PhoneWindow);
     assert_eq!(

@@ -39,7 +39,7 @@ fn the_rider_pairs_the_iphone_from_the_sheet_and_the_tick_closes_itself() {
     sim.checkpoint("the paired page");
     sim.iphone_on_link(false);
     sim.advance(seconds(1));
-    sim.press(Role::Move);
+    sim.press(Role::Act);
     sim.expect_text("Forget iPhone?");
     sim.press(Role::Act);
     sim.advance(seconds(1));

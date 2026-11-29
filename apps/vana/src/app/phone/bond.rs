@@ -49,15 +49,14 @@ impl Bonding {
 }
 
 impl Runtime {
-    /// What the phone's transport converges to. The window opens only off
-    /// a ride, with settings that save, and with no bond or Pair new open.
+    /// What the phone's transport converges to. The window is open only
+    /// with no bond, off a ride, and with settings that save.
     pub fn phone(&self) -> Phone {
         let bonding = &self.phone.bonding;
         let bond = bonding.standing();
-        let window = bond.is_none() || self.phone.page.pairing_new();
         Phone {
             bond,
-            pairable: window && !self.ride.recording() && !bonding.foreign,
+            pairable: bond.is_none() && !self.ride.recording() && !bonding.foreign,
         }
     }
 

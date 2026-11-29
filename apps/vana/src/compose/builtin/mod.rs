@@ -67,8 +67,6 @@ pub enum ScreenId {
     PhoneDone,
     PhonePaired,
     ForgetPhone,
-    /// The pairing window beside a bond: its phone is let go.
-    PhonePairNew,
 }
 
 /// Which of its screens a page shows where it has more than one: its own,
@@ -118,7 +116,6 @@ impl ScreenId {
         Self::PhoneDone,
         Self::PhonePaired,
         Self::ForgetPhone,
-        Self::PhonePairNew,
     ];
 
     pub const fn of(page: Page, ride: RidePage, paused: bool, asks: Asks) -> Self {
@@ -185,7 +182,6 @@ impl ScreenId {
                 | Self::PhoneDone
                 | Self::PhonePaired
                 | Self::ForgetPhone
-                | Self::PhonePairNew
         )
     }
 
@@ -249,7 +245,6 @@ impl ScreenId {
             Self::PhoneDone => phone::DONE,
             Self::PhonePaired => phone::PAIRED,
             Self::ForgetPhone => phone::FORGET,
-            Self::PhonePairNew => phone::PAIR_NEW,
         }
     }
 }

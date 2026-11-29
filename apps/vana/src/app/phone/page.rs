@@ -7,12 +7,11 @@ use crate::screens::workout::Page;
 use device_api::server::PhoneLink;
 use firmware_services::why;
 
-pub const WINDOW_MS: u64 = 2 * 60 * 1000;
 pub const TICK_MS: u64 = 3_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
-    Window { until: u64 },
+    Window,
     Paired,
     Forget,
 }
@@ -30,18 +29,8 @@ pub(super) struct Flow {
 }
 
 impl Flow {
-    pub(super) fn pairing_new(&self) -> bool {
-        matches!(self.state, Some(State::Window { .. }))
-    }
-
-    fn open(&mut self, paired: bool, now: u64) -> Step {
-        self.state = Some(if paired {
-            State::Paired
-        } else {
-            State::Window {
-                until: now.saturating_add(WINDOW_MS),
-            }
-        });
+    fn open(&mut self, paired: bool) -> Step {
+        self.state = Some(if paired { State::Paired } else { State::Window });
         Step::Stay
     }
 
@@ -50,13 +39,12 @@ impl Flow {
         Step::Close
     }
 
-    fn act(&mut self, act: OnPage, now: u64) -> Step {
+    fn act(&mut self, act: OnPage) -> Step {
         match (self.state, act) {
             (Some(State::Paired), OnPage::Forget) => {
                 self.state = Some(State::Forget);
                 Step::Stay
             }
-            (Some(State::Paired), OnPage::Pair) => self.open(false, now),
             (Some(State::Forget), OnPage::Answer(true)) => {
                 self.state = None;
                 Step::Forget
@@ -70,26 +58,24 @@ impl Flow {
         }
     }
 
-    fn tick(&mut self, now: u64, in_front: bool, confirming: bool) -> Step {
+    fn tick(&mut self, in_front: bool) -> Step {
         match self.state {
             Some(_) if !in_front => self.close(),
-            Some(State::Window { until }) if now >= until && !confirming => self.close(),
             _ => Step::Stay,
         }
     }
 
     fn bonded(&mut self) -> Step {
-        if self.pairing_new() {
+        if self.state == Some(State::Window) {
             return self.close();
         }
         Step::Stay
     }
 
-    fn shown(&self, connected: bool, foreign: bool, bonded: bool) -> Option<Shown> {
+    fn shown(&self, connected: bool, foreign: bool) -> Option<Shown> {
         Some(match self.state? {
-            State::Window { .. } if foreign => Shown::Foreign,
-            State::Window { .. } if bonded => Shown::PairNew,
-            State::Window { .. } => Shown::Window,
+            State::Window if foreign => Shown::Foreign,
+            State::Window => Shown::Window,
             State::Paired => Shown::Paired { connected },
             State::Forget => Shown::Forget,
         })
@@ -145,29 +131,28 @@ impl Takeover {
 }
 
 impl Runtime {
-    pub(in crate::app) fn open_phone_page(&mut self, now: u64) {
+    pub(in crate::app) fn open_phone_page(&mut self) {
         if self.ride.recording() {
             why!("phone.page_while_riding");
             return;
         }
         let paired = self.phone.bonding.standing().is_some();
-        let step = self.phone_flow(|flow| flow.open(paired, now));
+        let step = self.phone_flow(|flow| flow.open(paired));
         self.navigation.go(To::Page(Page::Phone));
         self.phone_step(step);
     }
 
-    pub(in crate::app) fn phone_page_act(&mut self, act: OnPage, now: u64) {
-        let step = self.phone_flow(|flow| flow.act(act, now));
+    pub(in crate::app) fn phone_page_act(&mut self, act: OnPage) {
+        let step = self.phone_flow(|flow| flow.act(act));
         self.phone_step(step);
     }
 
-    pub(in crate::app) fn tick_phone_page(&mut self, now: u64) {
+    pub(in crate::app) fn tick_phone_page(&mut self) {
         let step = if self.ride.recording() && self.phone.page.state.is_some() {
             self.phone_flow(Flow::close)
         } else {
             let in_front = self.navigation.page() == Page::Phone;
-            let confirming = matches!(self.phone.takeover, Takeover::Digits(_));
-            self.phone_flow(|flow| flow.tick(now, in_front, confirming))
+            self.phone_flow(|flow| flow.tick(in_front))
         };
         self.phone_step(step);
     }
@@ -223,11 +208,9 @@ impl Runtime {
 
     pub(in crate::app) fn phone_shown(&self) -> Option<Shown> {
         self.pairing_takeover().or_else(|| {
-            let bonding = &self.phone.bonding;
-            let bonded = bonding.standing().is_some();
             self.phone
                 .page
-                .shown(self.phone_connected(), bonding.foreign(), bonded)
+                .shown(self.phone_connected(), self.phone.bonding.foreign())
         })
     }
 
@@ -258,67 +241,49 @@ mod tests {
 
     fn window() -> Flow {
         let mut flow = Flow::default();
-        assert_eq!(flow.open(false, 0), Step::Stay);
+        assert_eq!(flow.open(false), Step::Stay);
         flow
     }
 
     #[test]
     fn unpaired_it_opens_the_pairing_window() {
         let flow = window();
-        assert!(flow.pairing_new());
-        assert_eq!(flow.shown(false, false, false), Some(Shown::Window));
+        assert_eq!(flow.shown(false, false), Some(Shown::Window));
+        assert_eq!(window().shown(false, true), Some(Shown::Foreign));
     }
 
     #[test]
-    fn back_the_timeout_and_another_page_close_the_window() {
+    fn back_another_page_and_the_bond_close_the_window() {
         let mut flow = window();
-        assert_eq!(flow.act(OnPage::Back, 1), Step::Close);
-        assert!(!flow.pairing_new());
+        assert_eq!(flow.act(OnPage::Back), Step::Close);
+        assert_eq!(flow.shown(false, false), None);
         let mut flow = window();
-        assert_eq!(flow.tick(WINDOW_MS - 1, true, false), Step::Stay);
-        assert_eq!(flow.tick(WINDOW_MS, true, false), Step::Close);
-        assert_eq!(flow.shown(false, false, false), None);
+        assert_eq!(flow.tick(true), Step::Stay);
+        assert_eq!(flow.tick(false), Step::Close);
         let mut flow = window();
-        assert_eq!(flow.tick(1, false, false), Step::Close);
-        assert!(!flow.pairing_new());
-    }
-
-    #[test]
-    fn the_window_outlasts_its_timeout_while_a_phone_confirms() {
-        let mut flow = window();
-        assert_eq!(flow.tick(WINDOW_MS, true, true), Step::Stay);
-        assert!(flow.pairing_new());
         assert_eq!(flow.bonded(), Step::Close, "the bond closes it");
-        assert!(!flow.pairing_new());
+        assert_eq!(flow.shown(false, false), None);
     }
 
     #[test]
-    fn paired_it_opens_on_the_paired_page_with_forget_and_pair_new() {
+    fn paired_it_opens_on_the_paired_page_with_forget() {
         let mut flow = Flow::default();
-        assert_eq!(flow.open(true, 0), Step::Stay);
+        assert_eq!(flow.open(true), Step::Stay);
         assert_eq!(
-            flow.shown(true, false, true),
+            flow.shown(true, false),
             Some(Shown::Paired { connected: true })
         );
-        assert!(!flow.pairing_new(), "the bond stands, the window is shut");
-        assert_eq!(flow.act(OnPage::Forget, 1), Step::Stay);
-        assert_eq!(flow.shown(false, false, true), Some(Shown::Forget));
-        assert_eq!(flow.act(OnPage::Back, 2), Step::Stay, "back to the page");
+        assert_eq!(flow.bonded(), Step::Stay, "no window, nothing to close");
+        assert_eq!(flow.act(OnPage::Forget), Step::Stay);
+        assert_eq!(flow.shown(false, false), Some(Shown::Forget));
+        assert_eq!(flow.act(OnPage::Back), Step::Stay, "back to the page");
         assert_eq!(
-            flow.shown(false, false, true),
+            flow.shown(false, false),
             Some(Shown::Paired { connected: false })
         );
-        flow.act(OnPage::Forget, 3);
-        assert_eq!(flow.act(OnPage::Answer(true), 4), Step::Forget);
-        assert_eq!(flow.shown(false, false, true), None);
-
-        let mut flow = Flow::default();
-        flow.open(true, 0);
-        assert_eq!(flow.bonded(), Step::Stay, "no window, nothing to close");
-        assert_eq!(flow.act(OnPage::Pair, 5), Step::Stay);
-        assert!(flow.pairing_new(), "Pair new opens the window");
-        assert_eq!(flow.shown(false, false, true), Some(Shown::PairNew));
-        assert_eq!(flow.act(OnPage::Back, 6), Step::Close);
+        flow.act(OnPage::Forget);
+        assert_eq!(flow.act(OnPage::Answer(true)), Step::Forget);
+        assert_eq!(flow.shown(false, false), None);
     }
 
     #[test]

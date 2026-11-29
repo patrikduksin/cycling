@@ -481,12 +481,13 @@ after 10 minutes without a request from the phone, or when a ride starts. A
 device without Wi-Fi has no phone feature.
 
 The VANA iPhone app needs no session. It pairs by iOS Bluetooth pairing
-while the device's pairing window is open: while the device holds no bond,
-or on the Phone page's Pair new. The phone and the device show the same six
-digits; the rider confirms them on the phone and the device confirms by
-itself. From then on the device keeps one encrypted Bluetooth link with the
-phone whenever it is near, through rides too, and answers its requests as
-they come. While a ride records, the app can read the status only; every
+while the device's pairing window is open: while the device holds no bond
+and records no ride. To pair another phone, the rider first taps Forget on
+the device's Phone page, or forgets the device in the app. The phone and
+the device show the same six digits; the rider confirms them on the phone
+and the device confirms by itself. From then on the device keeps one
+encrypted Bluetooth link with the phone whenever it is near, through rides
+too, and answers its requests as they come. While a ride records, the app can read the status only; every
 other request answers 503 `ride` with a `Retry-After`, and the app syncs
 once the ride is saved, which is also when the device next tells it to. A
 Wi-Fi session takes the phone's requests over while it is open. Only the

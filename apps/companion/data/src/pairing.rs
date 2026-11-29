@@ -131,10 +131,10 @@ impl Bonding {
             (Bonding::Confirming, true) => ("Tap Confirm Code when iOS asks. The bike computer shows the same code.", false),
             (Bonding::Lost, false) => ("The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again.", true),
             (Bonding::Lost, true) => ("The bike computer forgot this iPhone. Tap Pair Again to set it up once more.", true),
-            (Bonding::Refused, _) => ("The bike computer did not pair. On it, open Phone and tap Pair new, then tap Pair Again.", true),
+            (Bonding::Refused, _) => ("The bike computer did not pair. On it, open Phone and tap Forget, then tap Pair Again.", true),
             (Bonding::Forgotten(Heard::Forgot), false) => ("Forgotten. To pair again, forget VANA in Settings, Bluetooth, then tap Pair Again.", false),
             (Bonding::Forgotten(Heard::Forgot), true) => ("Forgotten. Tap Pair Again to set the bike computer up once more.", false),
-            (Bonding::Forgotten(Heard::Kept), _) => ("The bike computer was not reached and still knows this iPhone. On it, open Phone and tap Forget phone.", true),
+            (Bonding::Forgotten(Heard::Kept), _) => ("The bike computer was not reached and still knows this iPhone. On it, open Phone and tap Forget.", true),
             (Bonding::Bonded, _) => ("", false),
         };
         (line.to_string(), failure)

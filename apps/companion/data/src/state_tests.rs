@@ -148,8 +148,8 @@ fn every_bonding_without_a_bond_as_the_device_tab_says_it() {
     const SCAN: Discovery = Discovery::Scan;
     const SHEET: Discovery = Discovery::Sheet { accessory: false };
     let pairing = "Tap Pair when iOS asks. The bike computer shows the same code.";
-    let kept = "The bike computer was not reached and still knows this iPhone. On it, open Phone and tap Forget phone.";
-    let refused = "The bike computer did not pair. On it, open Phone and tap Pair new, then tap Pair Again.";
+    let kept = "The bike computer was not reached and still knows this iPhone. On it, open Phone and tap Forget.";
+    let refused = "The bike computer did not pair. On it, open Phone and tap Forget, then tap Pair Again.";
     #[rustfmt::skip]
     let want = [
         (Unpaired, SCAN, "Not Paired", "Bring the bike computer close and keep VANA open.", false, false),

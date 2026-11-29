@@ -151,7 +151,7 @@ fn forget_away_from_the_bike_computer_still_forgets_it_here() {
     assert_eq!(bench.natives[1]["do"], json!(["rest"]), "this iPhone lets go all the same");
     assert_eq!(bench.store.get(BOND), Some("kept"));
     let view = bench.vana.view();
-    assert_eq!((view.line.as_str(), view.failed), ("The bike computer was not reached and still knows this iPhone. On it, open Phone and tap Forget phone.", true));
+    assert_eq!((view.line.as_str(), view.failed), ("The bike computer was not reached and still knows this iPhone. On it, open Phone and tap Forget.", true));
 }
 
 #[test]

@@ -1126,7 +1126,7 @@ fn a_new_iphone_pairs_on_the_first_link_and_then_syncs() {
 #[test]
 fn a_link_that_fails_for_its_bond_stops_until_pair_again() {
     let lost = "The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again.";
-    let refused = "The bike computer did not pair. On it, open Phone and tap Pair new, then tap Pair Again.";
+    let refused = "The bike computer did not pair. On it, open Phone and tap Forget, then tap Pair Again.";
     for (why, line) in [("removed", lost), ("refused", refused)] {
         let mut phone = Phone::new(two_rides(), true);
         phone.near().pass();

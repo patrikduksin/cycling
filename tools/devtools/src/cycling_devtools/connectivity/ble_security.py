@@ -179,7 +179,9 @@ def notified(address, kind):
         sock.settimeout(REMINDER_WAIT)
         pdus = list(att.notified)
         try:
-            while not any(pdu[0] == 0x1B and struct.unpack_from('<H', pdu, 1)[0] == handles['revision'] for pdu in pdus):
+            while not any(
+                pdu[0] == 0x1B and struct.unpack_from('<H', pdu, 1)[0] == handles['revision'] for pdu in pdus
+            ):
                 pdus.append(sock.recv(512))
         except TimeoutError:
             return {**report, 'notified': None}

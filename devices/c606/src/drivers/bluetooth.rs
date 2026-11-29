@@ -845,6 +845,20 @@ async fn unwanted() {
     }
 }
 
+/// Follows the application's phone while the device advertises, so the
+/// pairing window and the bond table match what it hands over before a
+/// phone connects (the first passes after boot hand over no bond yet);
+/// returns once the phone link is no longer wanted.
+async fn advertised(stack: &BleStack<'_>) {
+    loop {
+        sync_phone(stack);
+        if !wanted() {
+            return;
+        }
+        Timer::after_millis(200).await;
+    }
+}
+
 /// The application's sync revision once it differs from `published`.
 async fn revised(published: Option<u32>) -> u32 {
     loop {
@@ -969,7 +983,7 @@ async fn phone_link<'a>(
             core::future::pending().await
         }
     };
-    let connection = match select3(advertiser.accept(), unwanted(), slow_down).await {
+    let connection = match select3(advertiser.accept(), advertised(stack), slow_down).await {
         Either3::First(result) => {
             let connection = result.map_err(drop)?;
             connection.set_bondable(true).map_err(drop)?;

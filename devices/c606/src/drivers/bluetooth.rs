@@ -332,8 +332,8 @@ pub async fn start(bt: BT<'static>) {
         Either3::First(Ok(())) => {
             log::info!(target: "ble", "CYCLING_BLE runner_stopped result=ok")
         }
-        Either3::First(Err(_)) => {
-            log::info!(target: "ble", "CYCLING_BLE runner_stopped result=error")
+        Either3::First(Err(error)) => {
+            log::info!(target: "ble", "CYCLING_BLE runner_stopped result=error error={:?}", error)
         }
         Either3::Second(()) | Either3::Third(()) => {
             log::info!(target: "ble", "CYCLING_BLE application_stopped")

@@ -2,9 +2,8 @@
 //! password of a `WIFI CONFIG` command, of the request it makes of the radio
 //! and of the settings the shell loads and saves, the phone's bond as the
 //! device hands it and in those settings, and the token a phone sends with
-//! each request, so a replay
-//! hands VANA what it read. A redacting trace holds none: see
-//! `firmware_services::trace::redact`.
+//! each request, so a replay hands VANA what it read. A redacting trace
+//! holds none: see `firmware_services::trace::redact`.
 use crate::trace::timeline::session_clock;
 use crate::trace::world::World;
 use crate::twin::script::declared;

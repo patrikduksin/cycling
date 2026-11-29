@@ -1214,6 +1214,31 @@ fn an_unpaired_device_never_serves_bluetooth() {
     assert_eq!(phone.transport.revision, None, "no phone to tell");
 }
 
+/// The saved bond alone decides: a bonded device listens on Bluetooth and
+/// tells the phone the sync revision, with no other pairing.
+#[test]
+fn a_bonded_device_serves_bluetooth_and_announces_the_revision() {
+    let mut journal = Journal::erased();
+    let (mut runtime, _, now) = saved_ride(&mut journal);
+    attach(&mut runtime);
+    runtime.follow_bond(Some(BOND));
+    let mut phone = Phone {
+        runtime: &mut runtime,
+        journal: &mut journal,
+        transport: Transport::default(),
+        radio: Radio2::default(),
+        now,
+    };
+    phone.transport.link = PhoneLink::Connected;
+    phone.step();
+    assert_eq!(phone.runtime.phone_status(), None, "no Wi-Fi session");
+    assert_eq!(phone.transport.listening, Listen::Bluetooth);
+    assert!(
+        phone.transport.revision.is_some(),
+        "the phone hears the revision"
+    );
+}
+
 /// The bonded phone's link is encrypted, so it takes writes as the page does.
 #[test]
 fn bluetooth_takes_every_write() {

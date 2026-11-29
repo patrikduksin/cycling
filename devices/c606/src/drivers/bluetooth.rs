@@ -286,6 +286,7 @@ pub async fn start(bt: BT<'static>) {
     let stack = trouble_host::new(controller, &mut resources)
         .set_random_address(Address::random([0x15, 0xc6, 0x06, 0x00, 0x00, 0xc0]))
         .register_l2cap_spsm(SYNC_PSM)
+        .set_io_capabilities(IoCapabilities::DisplayYesNo)
         .build();
     let central = stack.central();
     let peripheral = stack.peripheral();
@@ -962,10 +963,11 @@ async fn phone_link<'a>(
         }
     };
     let connection = match select3(advertiser.accept(), unwanted(pairing), slow_down).await {
-        Either3::First(result) => result
-            .map_err(drop)?
-            .with_attribute_server(server)
-            .map_err(drop)?,
+        Either3::First(result) => {
+            let connection = result.map_err(drop)?;
+            connection.set_bondable(true).map_err(drop)?;
+            connection.with_attribute_server(server).map_err(drop)?
+        }
         // Unwanted, or time to advertise slowly: the next call does.
         Either3::Second(()) | Either3::Third(()) => return Ok(()),
     };

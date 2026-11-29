@@ -1,20 +1,10 @@
-use super::link::tests::pairing;
-use super::link::Session;
-use super::state::{view, Channel, Companion, Event, Link, Peer, Phase, Problem, Radio, Running, Sync, With};
+use super::state::{view, Bonding, Companion, Event, Link, Peer, Phase, Problem, Radio, Running, Sync, Unbond};
 use super::sync::Manifest;
 
 const NOW_MS: f64 = 1_795_500_720_000.0;
 
-fn session() -> Session {
-    Session::open(&pairing(), &[0; 16], &[0; 16])
-}
-
-fn peer(channel: Channel, pass: Option<(Phase, u32, u32)>) -> Link {
+fn peer(channel: Option<u32>, pass: Option<(Phase, u32, u32)>) -> Link {
     Link::Connected(Peer { channel, pass: pass.map(|(step, done, total)| Running { step, done, total }), ..Peer::default() })
-}
-
-fn ready() -> Channel {
-    Channel::Ready { channel: 1, session: session() }
 }
 
 fn links() -> Vec<(&'static str, Link)> {
@@ -23,13 +13,10 @@ fn links() -> Vec<(&'static str, Link)> {
         ("unauthorized", Link::NoBluetooth(Radio::Unauthorized)),
         ("unsupported", Link::NoBluetooth(Radio::Unsupported)),
         ("searching", Link::Searching),
-        ("connected", peer(Channel::Closed, None)),
-        ("channel", peer(Channel::Open { channel: 1, nonce_p: [0; 16] }, None)),
-        ("hello", peer(Channel::Hello { channel: 1, nonce_p: [0; 16], with: With::Saved }, None)),
-        ("clock", peer(Channel::Proving { channel: 1, session: session(), with: With::Saved }, None)),
-        ("ready", peer(ready(), None)),
-        ("rides", peer(ready(), Some((Phase::Rides, 1, 5)))),
-        ("workout", peer(ready(), Some((Phase::Workout, 0, 1)))),
+        ("connected", peer(None, None)),
+        ("ready", peer(Some(1), None)),
+        ("rides", peer(Some(1), Some((Phase::Rides, 1, 5)))),
+        ("workout", peer(Some(1), Some((Phase::Workout, 0, 1)))),
     ]
 }
 
@@ -39,14 +26,11 @@ fn name(link: &Link) -> &'static str {
         Link::NoBluetooth(Radio::Unauthorized) => "unauthorized",
         Link::NoBluetooth(Radio::Unsupported) => "unsupported",
         Link::Searching => "searching",
-        Link::Connected(p) => match (&p.channel, p.pass) {
-            (Channel::Closed, _) => "connected",
-            (Channel::Open { channel: 2, .. }, _) => "channel 2",
-            (Channel::Open { .. }, _) => "channel",
-            (Channel::Hello { .. }, _) => "hello",
-            (Channel::Proving { .. }, _) => "clock",
-            (Channel::Ready { .. }, None) => "ready",
-            (Channel::Ready { .. }, Some(r)) => match r.step {
+        Link::Connected(p) => match (p.channel, p.pass) {
+            (None, _) => "connected",
+            (Some(2), _) => "channel 2",
+            (Some(_), None) => "ready",
+            (Some(_), Some(r)) => match r.step {
                 Phase::Rides => "rides",
                 Phase::Workout => "workout",
             },
@@ -58,32 +42,21 @@ fn name(link: &Link) -> &'static str {
 /// disconnect or the radio ends the link.
 #[test]
 fn every_link_under_every_event() {
-    let events = [
-        Event::PoweredOn,
-        Event::PoweredOff(Radio::Off),
-        Event::Connected,
-        Event::Disconnected,
-        Event::Opened { channel: 1, nonce_p: [0; 16] },
-        Event::Opened { channel: 2, nonce_p: [0; 16] },
-        Event::Closed(1),
-    ];
+    let events = [Event::PoweredOn, Event::PoweredOff(Radio::Off), Event::Connected, Event::Disconnected, Event::Opened(2), Event::Closed(1)];
     #[rustfmt::skip]
-    let want: &[(&str, [&str; 7])] = &[
-        ("off", ["searching", "off", "connected", "off", "off", "off", "off"]),
-        ("unauthorized", ["searching", "off", "connected", "unauthorized", "unauthorized", "unauthorized", "unauthorized"]),
-        ("unsupported", ["searching", "off", "connected", "unsupported", "unsupported", "unsupported", "unsupported"]),
-        ("searching", ["searching", "off", "connected", "searching", "searching", "searching", "searching"]),
-        ("connected", ["connected", "off", "connected", "searching", "channel", "channel 2", "connected"]),
-        ("channel", ["channel", "off", "channel", "searching", "channel", "channel 2", "connected"]),
-        ("hello", ["hello", "off", "hello", "searching", "hello", "channel 2", "connected"]),
-        ("clock", ["clock", "off", "clock", "searching", "clock", "channel 2", "connected"]),
-        ("ready", ["ready", "off", "ready", "searching", "ready", "channel 2", "connected"]),
-        ("rides", ["rides", "off", "rides", "searching", "rides", "channel 2", "connected"]),
-        ("workout", ["workout", "off", "workout", "searching", "workout", "channel 2", "connected"]),
+    let want: &[(&str, [&str; 6])] = &[
+        ("off", ["searching", "off", "connected", "off", "off", "off"]),
+        ("unauthorized", ["searching", "off", "connected", "unauthorized", "unauthorized", "unauthorized"]),
+        ("unsupported", ["searching", "off", "connected", "unsupported", "unsupported", "unsupported"]),
+        ("searching", ["searching", "off", "connected", "searching", "searching", "searching"]),
+        ("connected", ["connected", "off", "connected", "searching", "channel 2", "connected"]),
+        ("ready", ["ready", "off", "ready", "searching", "channel 2", "connected"]),
+        ("rides", ["rides", "off", "rides", "searching", "channel 2", "connected"]),
+        ("workout", ["workout", "off", "workout", "searching", "channel 2", "connected"]),
     ];
     let mut got = Vec::new();
     for (row, _) in links() {
-        let mut out = [""; 7];
+        let mut out = [""; 6];
         for (i, event) in events.iter().enumerate() {
             let mut link = links().into_iter().find(|(n, _)| *n == row).unwrap().1;
             link.on(event.clone());
@@ -92,6 +65,37 @@ fn every_link_under_every_event() {
         got.push((row, out));
     }
     assert_eq!(got, want);
+}
+
+/// iOS pairs on a new link's first protected read; the bike computer
+/// dropping the bond, or refusing to pair, ends it until Pair Again.
+#[test]
+fn every_bonding_under_every_event() {
+    let states = [Bonding::Unpaired, Bonding::Pairing, Bonding::Bonded, Bonding::Lost, Bonding::Refused];
+    let events = [
+        Event::Connected,
+        Event::Bonded,
+        Event::Disconnected,
+        Event::PoweredOff(Radio::Off),
+        Event::Unbonded(Unbond::Removed),
+        Event::Unbonded(Unbond::Refused),
+        Event::Revision(3),
+    ];
+    use Bonding::*;
+    #[rustfmt::skip]
+    let want = [
+        (Unpaired, [Pairing, Bonded, Unpaired, Unpaired, Lost, Refused, Unpaired]),
+        (Pairing, [Pairing, Bonded, Unpaired, Unpaired, Lost, Refused, Pairing]),
+        (Bonded, [Bonded, Bonded, Bonded, Bonded, Lost, Refused, Bonded]),
+        (Lost, [Pairing, Bonded, Lost, Lost, Lost, Refused, Lost]),
+        (Refused, [Pairing, Bonded, Refused, Refused, Lost, Refused, Refused]),
+    ];
+    let got: Vec<_> = states.iter().map(|s| (*s, events.clone().map(|e| s.on(&e)))).collect();
+    assert_eq!(got, want);
+    for s in states {
+        let back = Bonding::read(s.kept());
+        assert_eq!(back, if s == Pairing { Unpaired } else { s }, "a launch reads back {s:?}");
+    }
 }
 
 #[test]
@@ -125,25 +129,23 @@ fn a_pass_ends_with_its_channel() {
 }
 
 fn paired(link: Link, sync: Sync) -> Companion {
-    let mut c = Companion { link, sync, ..Companion::default() };
-    c.pairing.saved = Some(pairing());
-    c
+    Companion { bond: Bonding::Bonded, link, sync, ..Companion::default() }
 }
 
-/// The peripheral's connection alone shows Connected: no handshake gates it.
+/// The peripheral's connection alone shows Connected.
 #[test]
 fn every_link_and_sync_as_the_device_tab_says_it() {
     let syncs = [
         ("never", Sync::Idle { last_ms: None }),
         ("synced", Sync::Idle { last_ms: Some(NOW_MS - 60_000.0) }),
-        ("failed", Sync::Failed { at_ms: NOW_MS, why: Problem::Refused }),
+        ("failed", Sync::Failed { at_ms: NOW_MS, why: Problem::Storage("disk full".into()) }),
     ];
-    let refused = "The bike computer refused this iPhone. Pair it again.";
+    let failure = "This iPhone could not save a file (disk full).";
     for (row, _) in links() {
         for (s, sync) in &syncs {
             let link = links().into_iter().find(|(n, _)| *n == row).unwrap().1;
             let v = view(&paired(link, sync.clone()), &Manifest::default(), NOW_MS, 0);
-            assert!(v.paired && v.id == "c6060001");
+            assert!(v.paired && !v.again);
             let (status, connected) = match row {
                 "off" | "unauthorized" | "unsupported" => ("Bluetooth Off", false),
                 "searching" => ("Not Connected", false),
@@ -157,7 +159,7 @@ fn every_link_and_sync_as_the_device_tab_says_it() {
                 ("rides", _) => "Syncing rides · 2 of 5",
                 ("workout", _) => "Syncing the workout",
                 (_, "synced") => "Synced 06:11",
-                (_, "failed") => refused,
+                (_, "failed") => failure,
                 ("searching", _) => "Looking for your bike computer",
                 _ => "Not synced yet",
             };
@@ -171,14 +173,23 @@ fn every_link_and_sync_as_the_device_tab_says_it() {
     }
 }
 
+/// Each state without a bond says what the rider does next; the two that
+/// stopped the module offer Pair Again.
 #[test]
-fn unpaired_and_pairing() {
-    let v = view(&Companion::default(), &Manifest::default(), NOW_MS, 0);
-    assert_eq!((v.paired, v.status.as_str(), v.line.as_str(), v.id.as_str()), (false, "Not Paired", "Pair with your bike computer", ""));
-    let mut c = Companion::default();
-    c.pairing.pending = Some(super::state::Pending { pairing: pairing(), since_ms: NOW_MS });
-    let v = view(&c, &Manifest::default(), NOW_MS, 0);
-    assert_eq!((v.paired, v.line.as_str(), v.id.as_str()), (true, "Pairing with your bike computer", ""), "no id until the device takes it");
+fn every_bonding_without_a_bond_as_the_device_tab_says_it() {
+    let want = [
+        (Bonding::Unpaired, "Not Paired", "Bring the bike computer close and keep VANA open.", false, false),
+        (Bonding::Pairing, "Pairing", "Tap Pair when iOS asks. The bike computer shows the same code.", false, false),
+        (Bonding::Lost, "Not Paired", "The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again.", true, true),
+        (Bonding::Refused, "Not Paired", "The bike computer did not pair. On it, open Phone and tap Pair new, then tap Pair Again.", true, true),
+    ];
+    for (bond, status, line, failed, again) in want {
+        let c = Companion { bond, link: peer(None, None), ..Companion::default() };
+        let v = view(&c, &Manifest::default(), NOW_MS, 0);
+        assert_eq!((v.paired, v.status.as_str(), v.line.as_str(), v.failed, v.again), (false, status, line, failed, again), "{bond:?}");
+    }
+    let c = Companion { link: Link::NoBluetooth(Radio::Off), ..Companion::default() };
+    assert_eq!(view(&c, &Manifest::default(), NOW_MS, 0).line, "Turn on Bluetooth", "the radio comes first");
 }
 
 #[test]

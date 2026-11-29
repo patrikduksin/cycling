@@ -24,3 +24,11 @@ complete value length, reading a per-client value from the client attribute
 tables, and both handlers stop before an entry whose complete length differs
 from the first entry's or does not fit. The manifest replaces `resolver = "2"`
 with an empty `[workspace]`, so the crate builds outside the cycling workspace.
+
+A second change, in `src/gap.rs`, gives the GATT service its Service Changed
+characteristic (indicate, with its CCCD); upstream adds the service empty.
+Without that characteristic a client may cache the attribute table for good
+(Core Vol 3 Part G 7.1), and iOS does: after a firmware added the sync
+service's revision and ack characteristics, an iPhone that had connected
+before kept discovering only the PSM. `GAP_SERVICE_ATTRIBUTE_COUNT` counts its
+three attributes, and the `gap` test checks the service carries it.

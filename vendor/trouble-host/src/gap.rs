@@ -22,13 +22,14 @@ const DEVICE_NAME_MAX_LENGTH: usize = 22;
 /// ├── APPEARANCE:                   2
 /// └── CENTRAL_ADDRESS_RESOLUTION:   2 (security+central only)
 /// GATT_SERVICE:                   + 1
+/// └── SERVICE_CHANGED:              3 (declaration, value, CCCD)
 ///                                 ---
-///                                 = 6 (or 8 with security+central)
+///                                 = 9 (or 11 with security+central)
 #[cfg(not(feature = "security"))]
-pub const GAP_SERVICE_ATTRIBUTE_COUNT: usize = 6;
+pub const GAP_SERVICE_ATTRIBUTE_COUNT: usize = 9;
 /// The number of attributes added by the GAP and GATT services (with security)
 #[cfg(all(feature = "security", feature = "central"))]
-pub const GAP_SERVICE_ATTRIBUTE_COUNT: usize = 8;
+pub const GAP_SERVICE_ATTRIBUTE_COUNT: usize = 11;
 
 /// Configuration for the GAP Service.
 pub enum GapConfig<'a> {
@@ -84,6 +85,17 @@ impl<'a> GapConfig<'a> {
     }
 }
 
+/// The GATT service with its Service Changed characteristic. Without one a
+/// client may cache the attribute table for good (Core Vol 3 Part G 7.1), and
+/// iOS does: a firmware that adds a characteristic stays hidden from it.
+fn add_gatt_service<'a, M: RawMutex, const MAX: usize>(table: &mut AttributeTable<'a, M, MAX>) {
+    static SERVICE_CHANGED: StaticCell<[u8; 4]> = StaticCell::new();
+    let store = SERVICE_CHANGED.init([0; 4]);
+    let mut gatt_builder = table.add_service(Service::new(service::GATT));
+    gatt_builder.add_characteristic(characteristic::SERVICE_CHANGED, [CharacteristicProp::Indicate], [0u8; 4], store);
+    gatt_builder.build();
+}
+
 impl<'a> PeripheralConfig<'a> {
     /// Add the peripheral GAP config to the attribute table
     fn build<M: RawMutex, const MAX: usize>(self, table: &mut AttributeTable<'a, M, MAX>) -> Result<(), &'static str> {
@@ -100,7 +112,7 @@ impl<'a> PeripheralConfig<'a> {
         gap_builder.add_characteristic_ro(characteristic::CENTRAL_ADDRESS_RESOLUTION, &1u8);
         gap_builder.build();
 
-        table.add_service(Service::new(service::GATT));
+        add_gatt_service(table);
 
         Ok(())
     }
@@ -122,8 +134,25 @@ impl<'a> CentralConfig<'a> {
         gap_builder.add_characteristic_ro(characteristic::CENTRAL_ADDRESS_RESOLUTION, &1u8);
         gap_builder.build();
 
-        table.add_service(Service::new(service::GATT));
+        add_gatt_service(table);
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+
+    use super::*;
+
+    #[test]
+    fn the_gatt_service_says_its_table_can_change() {
+        let mut table: AttributeTable<'static, NoopRawMutex, 16> = AttributeTable::new();
+        GapConfig::default("VANA").build(&mut table).unwrap();
+        assert_eq!(table.len(), GAP_SERVICE_ATTRIBUTE_COUNT);
+        let changed: Uuid = characteristic::SERVICE_CHANGED.into();
+        let value = (1..=table.len() as u16).find(|&h| table.uuid(h) == Some(changed)).expect("a Service Changed value");
+        assert!(table.find_characteristic_by_value_handle::<[u8; 4]>(value).is_ok_and(|c| c.cccd_handle.is_some()), "it indicates");
     }
 }

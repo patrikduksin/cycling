@@ -33,7 +33,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     static let ackCharacteristic = CBUUID(string: "56414E41-0004-4C69-6E6B-C606C606C606")
     static let readUnderBond: Set<CBUUID> = [psmCharacteristic, revisionCharacteristic]
     static let restore = "computer.cycling.vana.link"
-    private static let restKey = "vana.link.rest", peripheralKey = "vana.link.peripheral"
+    private static let restKey = "vana.link.rest", peripheralKey = "vana.link.bonded"
     private static let topic = "vana.link"
     private static let peerClosed = "closed by the bike computer"
 
@@ -186,7 +186,6 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     private func use(_ p: CBPeripheral) {
         if scanning { central?.stopScan(); scanning = false }
         peripheral = p; p.delegate = self
-        UserDefaults.standard.set(p.identifier.uuidString, forKey: Self.peripheralKey)
         switch p.state {
         case .connected: connected(p)
         case .connecting: break
@@ -247,6 +246,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     private func unbond(_ why: String) {
         emit(["unbonded": why])
         rest(true)
+        UserDefaults.standard.removeObject(forKey: Self.peripheralKey)
         if let p = peripheral, p.state != .disconnected { central?.cancelPeripheralConnection(p) }
     }
 
@@ -299,7 +299,11 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
         if let why = Self.unbonded(error) { return unbond(why) }
         guard error == nil, let v = c.value else { return }
-        if !bonded, Self.readUnderBond.contains(c.uuid) { bonded = true; emit(["bonded": true]) }
+        if !bonded, Self.readUnderBond.contains(c.uuid) {
+            bonded = true
+            UserDefaults.standard.set(p.identifier.uuidString, forKey: Self.peripheralKey)
+            emit(["bonded": true])
+        }
         switch c.uuid {
         case Self.psmCharacteristic where v.count >= 2:
             psm = Int(v[0]) | Int(v[1]) << 8

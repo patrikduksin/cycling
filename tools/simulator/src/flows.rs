@@ -416,6 +416,41 @@ impl Sim {
         self.device.sim_mut().phone_server.phone_on = on;
     }
 
+    /// An iPhone pairs: the device shows the digits for `confirming` ms,
+    /// then the phone bonds.
+    pub fn pair_iphone(&mut self, confirming: u64) {
+        self.iphone_confirms();
+        self.advance(confirming);
+        self.iphone_bonds();
+    }
+
+    /// An iPhone starts pairing: the device shows 042917 while it confirms.
+    pub fn iphone_confirms(&mut self) {
+        self.note(
+            crate::sim::NoteKind::Device,
+            "the iPhone pairs, showing 042917".to_owned(),
+        );
+        self.device.sim_mut().phone_server.confirming = Some(42_917);
+    }
+
+    /// The rider confirmed the digits on the iPhone: the device hands VANA
+    /// the bond, as the C606's composition does outside the recorded world,
+    /// and the phone holds the link.
+    pub fn iphone_bonds(&mut self) {
+        self.device.sdk.bonded(device_api::server::Bond(
+            [0xb0; device_api::server::Bond::BYTES],
+        ));
+        self.device.sim_mut().phone_server.phone_on = true;
+        // A pass serves the bond before the link comes up.
+        self.advance(100);
+        self.device.sim_mut().phone_server.confirming = None;
+        self.note(
+            crate::sim::NoteKind::Device,
+            "the iPhone holds the link bonded".to_owned(),
+        );
+        self.advance(100);
+    }
+
     #[track_caller]
     pub fn disconnect_phone(&mut self) {
         let (status, reply) = self.command("PHONE STOP");

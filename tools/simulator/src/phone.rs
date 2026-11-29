@@ -18,6 +18,8 @@ const INBOX: usize = 4096;
 pub struct SimServer {
     pub listening: Listen,
     pub phone_on: bool,
+    /// A phone pairing: the device shows these digits while it confirms.
+    pub confirming: Option<u32>,
     /// The sync revision VANA last announced for the phone.
     pub revision: Option<u32>,
     exchange: Option<Exchange>,
@@ -159,6 +161,9 @@ impl Server for SimServer {
         self.revision = Some(revision);
     }
     fn link(&mut self) -> PhoneLink {
+        if let Some(digits) = self.confirming {
+            return PhoneLink::Confirming { digits };
+        }
         match (self.listening, self.phone_on) {
             (Listen::Bluetooth, true) => PhoneLink::Connected,
             (Listen::Bluetooth, false) => PhoneLink::Advertising,

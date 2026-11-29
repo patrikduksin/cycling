@@ -99,10 +99,17 @@ fn settings_secret(call: &Call<'_>, load: bool) -> Option<&'static str> {
     {
         return Some("a Wi-Fi password in the shell's settings");
     }
-    settings
+    if settings
         .pairing
         .is_some_and(|pairing| pairing != redact::PAIRING)
-        .then_some("a phone pairing in the shell's settings")
+    {
+        return Some("a phone pairing in the shell's settings");
+    }
+    // A redacting trace keeps the bond marked present with zero keys.
+    settings
+        .bond
+        .is_some_and(|bond| bond.0 != [0; device_api::server::Bond::BYTES])
+        .then_some("a phone bond in the shell's settings")
 }
 
 /// `line` as a timeline shows it: a `WIFI CONFIG` keeps its network and

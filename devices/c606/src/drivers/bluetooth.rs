@@ -95,7 +95,7 @@ const BATTERY_STEP: Duration = Duration::from_secs(2);
 /// The sensor, and the phone beside it.
 const CONNECTIONS: usize = 2;
 const CHANNELS: usize = 2;
-const PHONE_NAME: &[u8] = b"VANA";
+const PHONE_NAME: &str = "VANA C606";
 /// The L2CAP PSM the phone opens its channel on, published in `SyncService`.
 const SYNC_PSM: u16 = 0x0081;
 /// The sync service's UUID, little-endian as advertised.
@@ -298,7 +298,7 @@ pub async fn start(bt: BT<'static>) {
     let peripheral = stack.peripheral();
     let mut runner = stack.runner();
     let server = match Server::new_with_config(GapConfig::Peripheral(PeripheralConfig {
-        name: "VANA",
+        name: PHONE_NAME,
         appearance: &appearance::computer::GENERIC_COMPUTER,
     })) {
         Ok(server) => server,
@@ -899,7 +899,7 @@ async fn phone_link<'a>(
     .map_err(drop)?;
     let mut scan_data = [0; 31];
     let scan_len = AdStructure::encode_slice(
-        &[AdStructure::CompleteLocalName(PHONE_NAME)],
+        &[AdStructure::CompleteLocalName(PHONE_NAME.as_bytes())],
         &mut scan_data,
     )
     .map_err(drop)?;

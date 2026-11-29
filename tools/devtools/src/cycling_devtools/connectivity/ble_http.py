@@ -20,44 +20,18 @@ A request is METHOD PATH, optionally followed by a body: inline text, or
 """
 
 import argparse
-import ctypes
 import hashlib
 import json
 import os
-import socket
 import struct
 import sys
 import time
 from pathlib import Path
 
-SYNC_SERVICE = '56414e41-0001-4c69-6e6b-c606c606c606'
-PSM = 0x0081
+from cycling_devtools.connectivity.bluez import PSM, Agent, discover, l2_socket, leave
+
 METHODS = ('GET', 'HEAD', 'PUT', 'POST', 'DELETE', 'OPTIONS')
 PHONE_FRAME = 256
-
-AF_BLUETOOTH = 31
-BTPROTO_L2CAP = 0
-SOL_BLUETOOTH = 274
-BT_RCVMTU = 13
-BT_SECURITY = 4
-BT_SECURITY_HIGH = 3
-BDADDR_LE_PUBLIC = 1
-BDADDR_LE_RANDOM = 2
-
-
-class SockaddrL2(ctypes.Structure):
-    _fields_ = [
-        ('family', ctypes.c_ushort),
-        ('psm', ctypes.c_ushort),
-        ('bdaddr', ctypes.c_ubyte * 6),
-        ('cid', ctypes.c_ushort),
-        ('bdaddr_type', ctypes.c_ubyte),
-    ]
-
-
-def sockaddr(address, kind, psm):
-    raw = bytes(int(part, 16) for part in reversed(address.split(':'))) if address else bytes(6)
-    return SockaddrL2(AF_BLUETOOTH, psm, (ctypes.c_ubyte * 6)(*raw), 0, kind)
 
 
 def request_bytes(method, path, body=b''):
@@ -147,76 +121,12 @@ def split_response(response):
     return lines, body
 
 
-def bluez():
-    import dbus
-
-    bus = dbus.SystemBus()
-    return dbus, bus, dbus.Interface(bus.get_object('org.bluez', '/'), 'org.freedesktop.DBus.ObjectManager')
-
-
-def sync_devices(manager):
-    for path, interfaces in manager.GetManagedObjects().items():
-        device = interfaces.get('org.bluez.Device1')
-        if device and SYNC_SERVICE in [str(uuid).lower() for uuid in device.get('UUIDs', [])]:
-            yield path, device
-
-
-def choose(devices):
-    return next((d for d in devices if 'RSSI' in d or d.get('Connected', False)), None)
-
-
-def discover(seconds):
-    dbus, bus, manager = bluez()
-    objects = manager.GetManagedObjects()
-    adapters = [path for path, interfaces in objects.items() if 'org.bluez.Adapter1' in interfaces]
-    if not adapters:
-        raise SystemExit('no Bluetooth adapter on this machine')
-    adapter = dbus.Interface(bus.get_object('org.bluez', adapters[0]), 'org.bluez.Adapter1')
-    adapter.SetDiscoveryFilter(dbus.Dictionary({'Transport': 'le', 'UUIDs': [SYNC_SERVICE]}, signature='sv'))
-    adapter.StartDiscovery()
-    try:
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            device = choose(device for _, device in sync_devices(manager))
-            if device is not None:
-                return str(device['Address']), str(device.get('AddressType', 'random')), 'service'
-            time.sleep(0.2)
-    finally:
-        adapter.StopDiscovery()
-    raise SystemExit('no device advertises the sync service; is it on, bonded or pairable, and not recording?')
-
-
-def leave(address):
-    """Drop the LE link to `address`, as a phone that leaves does."""
-    dbus, bus, manager = bluez()
-    for path, device in sync_devices(manager):
-        if str(device['Address']) == address and bool(device.get('Connected', False)):
-            dbus.Interface(bus.get_object('org.bluez', path), 'org.bluez.Device1').Disconnect()
-            return True
-    return False
-
-
 def adapters():
     try:
         names = sorted(name for name in os.listdir('/sys/class/bluetooth') if name.startswith('hci'))
     except FileNotFoundError:
         names = []
     print(json.dumps({'adapters': names}))
-
-
-def connect(address, kind, mtu):
-    libc = ctypes.CDLL(None, use_errno=True)
-    sock = socket.socket(AF_BLUETOOTH, socket.SOCK_SEQPACKET, BTPROTO_L2CAP)
-    local = sockaddr(None, BDADDR_LE_PUBLIC, 0)
-    if libc.bind(sock.fileno(), ctypes.byref(local), ctypes.sizeof(local)) != 0:
-        raise OSError(ctypes.get_errno(), 'bind')
-    sock.setsockopt(SOL_BLUETOOTH, BT_RCVMTU, struct.pack('<H', mtu))
-    # The kernel pairs first, through the agent, unless BlueZ holds a bond.
-    sock.setsockopt(SOL_BLUETOOTH, BT_SECURITY, struct.pack('BB', BT_SECURITY_HIGH, 0))
-    peer = sockaddr(address, BDADDR_LE_RANDOM if kind == 'random' else BDADDR_LE_PUBLIC, PSM)
-    if libc.connect(sock.fileno(), ctypes.byref(peer), ctypes.sizeof(peer)) != 0:
-        raise OSError(ctypes.get_errno(), f'connect {address} psm {PSM:#06x}')
-    return sock
 
 
 def main():
@@ -244,11 +154,9 @@ def main():
         address, kind, found = args.address, args.address_type, 'address'
     else:
         address, kind, found = discover(15)
-    from cycling_devtools.connectivity.ble_security import Agent
-
     Agent()
     started = time.monotonic()
-    sock = connect(address, kind, args.mtu)
+    sock = l2_socket(address, kind, 'high', psm=PSM, mtu=args.mtu)
     code = 0
     try:
         sock.settimeout(args.timeout)

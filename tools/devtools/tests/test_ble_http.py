@@ -9,13 +9,13 @@ from argparse import Namespace
 from cycling_devtools.connectivity.ble_http import (
     PHONE_FRAME,
     Channel,
-    choose,
     frame,
     parse_requests,
     request_bytes,
     run_requests,
     take_frame,
 )
+from cycling_devtools.connectivity.bluez import choose
 
 
 class FakeDevice:

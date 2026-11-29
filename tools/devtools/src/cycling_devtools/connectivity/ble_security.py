@@ -23,63 +23,28 @@ it shows the bonded host hears the revision with no client action.
 """
 
 import argparse
-import ctypes
-import errno
 import json
-import socket
 import struct
 import sys
-import threading
 import time
 
-from cycling_devtools.connectivity.ble_http import (
-    AF_BLUETOOTH,
-    BDADDR_LE_PUBLIC,
-    BDADDR_LE_RANDOM,
+from cycling_devtools.connectivity.bluez import (
     BT_SECURITY,
-    BTPROTO_L2CAP,
     PSM,
     SOL_BLUETOOTH,
     SYNC_SERVICE,
+    Agent,
     bluez,
+    device_path,
     discover,
+    l2_socket,
+    leave,
 )
 
-SECURITY = {'low': 1, 'medium': 2, 'high': 3}
 ATT_CID = 4
-AGENT_PATH = '/computer/cycling/agent'
 CHARACTERISTICS = {'0002': 'psm', '0003': 'revision', '0004': 'ack'}
 REMINDER_WAIT = 45
 ATT_ERRORS = {0x05: 'insufficient_authentication', 0x0F: 'insufficient_encryption', 0x02: 'read_not_permitted'}
-
-
-class SockaddrL2(ctypes.Structure):
-    _fields_ = [
-        ('family', ctypes.c_ushort),
-        ('psm', ctypes.c_ushort),
-        ('bdaddr', ctypes.c_ubyte * 6),
-        ('cid', ctypes.c_ushort),
-        ('bdaddr_type', ctypes.c_ubyte),
-    ]
-
-
-def l2_socket(address, kind, level, psm=0, cid=0):
-    libc = ctypes.CDLL(None, use_errno=True)
-    sock = socket.socket(AF_BLUETOOTH, socket.SOCK_SEQPACKET, BTPROTO_L2CAP)
-    local = SockaddrL2(AF_BLUETOOTH, 0, (ctypes.c_ubyte * 6)(), cid, BDADDR_LE_PUBLIC)
-    if libc.bind(sock.fileno(), ctypes.byref(local), ctypes.sizeof(local)) != 0:
-        raise OSError(ctypes.get_errno(), 'bind')
-    sock.setsockopt(SOL_BLUETOOTH, BT_SECURITY, struct.pack('BB', SECURITY[level], 0))
-    raw = bytes(int(part, 16) for part in reversed(address.split(':')))
-    peer = SockaddrL2(
-        AF_BLUETOOTH, psm, (ctypes.c_ubyte * 6)(*raw), cid, BDADDR_LE_RANDOM if kind == 'random' else BDADDR_LE_PUBLIC
-    )
-    if libc.connect(sock.fileno(), ctypes.byref(peer), ctypes.sizeof(peer)) != 0:
-        code = ctypes.get_errno()
-        sock.close()
-        raise OSError(code, errno.errorcode.get(code, str(code)))
-    sock.settimeout(15)
-    return sock
 
 
 def key_size(sock):
@@ -191,61 +156,6 @@ def l2cap_check(address, kind, level):
     return {'level': level, 'opened': True, 'key_size': size}
 
 
-class Agent:
-    def __init__(self):
-        import dbus
-        import dbus.bus
-        import dbus.mainloop.glib
-        import dbus.service
-        from gi.repository import GLib
-
-        dbus.mainloop.glib.threads_init()
-        self.dbus = dbus
-        # A private connection on the GLib loop: the shared one may already
-        # exist without a loop, and an exported agent needs one.
-        self.bus = dbus.bus.BusConnection(dbus.bus.BUS_SYSTEM, mainloop=dbus.mainloop.glib.DBusGMainLoop())
-        self.digits = []
-        agent = self
-
-        class Service(dbus.service.Object):
-            @dbus.service.method('org.bluez.Agent1', in_signature='ou', out_signature='')
-            def RequestConfirmation(self, device, passkey):
-                agent.digits.append(f'{int(passkey):06d}')
-                print(json.dumps({'confirm_digits': f'{int(passkey):06d}'}), flush=True)
-
-            @dbus.service.method('org.bluez.Agent1', in_signature='o', out_signature='')
-            def RequestAuthorization(self, device):
-                pass
-
-            @dbus.service.method('org.bluez.Agent1', in_signature='os', out_signature='')
-            def AuthorizeService(self, device, uuid):
-                pass
-
-            @dbus.service.method('org.bluez.Agent1', in_signature='', out_signature='')
-            def Release(self):
-                pass
-
-            @dbus.service.method('org.bluez.Agent1', in_signature='', out_signature='')
-            def Cancel(self):
-                pass
-
-        self.service = Service(self.bus, AGENT_PATH)
-        manager = dbus.Interface(self.bus.get_object('org.bluez', '/org/bluez'), 'org.bluez.AgentManager1')
-        manager.RegisterAgent(AGENT_PATH, 'DisplayYesNo')
-        manager.RequestDefaultAgent(AGENT_PATH)
-        self.loop = GLib.MainLoop()
-        threading.Thread(target=self.loop.run, daemon=True).start()
-
-
-def device_path(address):
-    _, _bus, manager = bluez()
-    for path, interfaces in manager.GetManagedObjects().items():
-        device = interfaces.get('org.bluez.Device1')
-        if device and str(device['Address']) == address:
-            return path, device
-    return None, None
-
-
 def forget(address):
     dbus, bus, _manager = bluez()
     path, device = device_path(address)
@@ -277,17 +187,6 @@ def pair(address, kind):
     time.sleep(1)
     leave(address)
     return {**result, 'digits': agent.digits, 'bonded': bonded, 'ms': round((time.monotonic() - started) * 1000)}
-
-
-def leave(address):
-    path, _ = device_path(address)
-    if path is None:
-        return
-    dbus, bus, _ = bluez()
-    try:
-        dbus.Interface(bus.get_object('org.bluez', path), 'org.bluez.Device1').Disconnect()
-    except dbus.DBusException:
-        pass
 
 
 def main():

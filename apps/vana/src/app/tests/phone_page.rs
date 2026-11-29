@@ -145,7 +145,11 @@ fn pair_new_opens_the_window_and_back_the_timeout_and_another_page_shut_it() {
         assert_eq!(phone.runtime.screen_id(), ScreenId::PhonePaired);
         assert!(!phone.runtime.phone().pairable);
         phone.runtime.phone_page_act(OnPage::Pair, phone.now);
-        assert_eq!(phone.runtime.screen_id(), ScreenId::PhoneWindow, "Pair new");
+        assert_eq!(
+            phone.runtime.screen_id(),
+            ScreenId::PhonePairNew,
+            "Pair new"
+        );
         assert!(phone.runtime.phone().pairable, "the window opens");
         pass(&mut phone, &mut screen);
         assert_eq!(

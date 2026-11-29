@@ -82,14 +82,20 @@ impl Pairing {
     }
 
     /// The pairing policy: the next state and what the driver does, given
-    /// the window the application holds open.
-    pub fn on(self, event: Event, pairable: bool, now: u64) -> (Self, Action) {
+    /// the bond and the window the application holds.
+    pub fn on(self, event: Event, phone: Phone, now: u64) -> (Self, Action) {
         match (self, event) {
-            (_, Event::Confirm { digits }) if pairable => (
+            (_, Event::Confirm { digits }) if phone.pairable => (
                 Self::Confirming { digits },
                 Action::Confirm { accept: true },
             ),
             (_, Event::Confirm { .. }) => (Self::Refused, Action::Confirm { accept: false }),
+            (
+                Self::Unproven { .. },
+                Event::Encrypted {
+                    bond: Some(bond), ..
+                },
+            ) if let_go(phone) == Some(bond) => (Self::Refused, Action::None),
             (
                 Self::Unproven { .. },
                 Event::Encrypted {
@@ -144,6 +150,16 @@ pub enum End {
     /// Neither encrypted with the bond nor pairing by its deadline.
     Unproven,
     Refused,
+    /// Pair new is open: the bonded phone lets go of the link.
+    LetGo,
+}
+
+/// The bond whose phone lets go of the link while Pair new is open, the
+/// window beside a bond, so that a new phone sees the device advertise. The
+/// bond stays stored until a new one replaces it, and its phone reconnects
+/// once the window shuts.
+fn let_go(phone: Phone) -> Option<Bond> {
+    phone.bond.filter(|_| phone.pairable)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -172,6 +188,7 @@ pub fn converge(
         None => Outcome::Off,
         Some(_) if !wanted => Outcome::End(End::Unwanted),
         Some(Pairing::Bonded(bond)) if plan.remove.contains(&bond) => Outcome::End(End::Forgotten),
+        Some(Pairing::Bonded(bond)) if let_go(phone) == Some(bond) => Outcome::End(End::LetGo),
         Some(Pairing::Unproven { deadline }) if now >= deadline => Outcome::End(End::Unproven),
         Some(Pairing::Refused) => Outcome::End(End::Refused),
         Some(_) => Outcome::Hold,
@@ -285,11 +302,11 @@ mod tests {
     }
 
     /// Feed events to a connection made at 0, as the driver does.
-    fn run(pairable: bool, events: &[Event]) -> (Pairing, heapless::Vec<Action, 8>) {
+    fn run(phone: Phone, events: &[Event]) -> (Pairing, heapless::Vec<Action, 8>) {
         let mut pairing = Pairing::connected(0);
         let mut actions = heapless::Vec::new();
         for event in events {
-            let (next, action) = pairing.on(*event, pairable, 0);
+            let (next, action) = pairing.on(*event, phone, 0);
             pairing = next;
             actions.push(action).unwrap();
         }
@@ -312,11 +329,11 @@ mod tests {
     #[test]
     fn digits_are_confirmed_only_while_the_window_is_open() {
         let confirm = Event::Confirm { digits: 123_456 };
-        let (pairing, actions) = run(true, &[confirm]);
+        let (pairing, actions) = run(phone(None, true), &[confirm]);
         assert_eq!(pairing, Pairing::Confirming { digits: 123_456 });
         assert_eq!(pairing.link(), PhoneLink::Confirming { digits: 123_456 });
         assert_eq!(actions, [Action::Confirm { accept: true }]);
-        let (pairing, actions) = run(false, &[confirm]);
+        let (pairing, actions) = run(phone(Some(bond(OLD)), false), &[confirm]);
         assert_eq!(pairing, Pairing::Refused);
         assert_eq!(actions, [Action::Confirm { accept: false }]);
     }
@@ -347,7 +364,7 @@ mod tests {
         let mut links = heapless::Vec::<PhoneLink, 3>::new();
         let mut last = Action::None;
         for (event, pairable) in steps {
-            (pairing, last) = pairing.on(event, pairable, 0);
+            (pairing, last) = pairing.on(event, phone(Some(bond(OLD)), pairable), 0);
             links.push(pairing.link()).unwrap();
         }
         assert_eq!(
@@ -407,7 +424,7 @@ mod tests {
     #[test]
     fn a_bonded_phone_reconnects_with_its_stored_bond() {
         let (pairing, actions) = run(
-            false,
+            phone(Some(bond(OLD)), false),
             &[Event::Encrypted {
                 authenticated: true,
                 bond: Some(bond(OLD)),
@@ -416,7 +433,7 @@ mod tests {
         assert_eq!(pairing, Pairing::Bonded(bond(OLD)));
         assert_eq!(actions, [Action::Bonded { fresh: None }]);
         let (unauthenticated, _) = run(
-            false,
+            phone(Some(bond(OLD)), false),
             &[Event::Encrypted {
                 authenticated: false,
                 bond: Some(bond(OLD)),
@@ -442,7 +459,7 @@ mod tests {
         assert_eq!(at(connected, PROOF_MS), Outcome::End(End::Unproven));
         let confirming = Pairing::Confirming { digits: 1 };
         assert_eq!(at(confirming, 10 * PROOF_MS), Outcome::Hold);
-        let (failed, _) = confirming.on(Event::Failed, true, 10 * PROOF_MS);
+        let (failed, _) = confirming.on(Event::Failed, phone(None, true), 10 * PROOF_MS);
         assert_eq!(at(failed, 11 * PROOF_MS - 1), Outcome::Hold);
         assert_eq!(at(failed, 11 * PROOF_MS), Outcome::End(End::Unproven));
     }
@@ -450,7 +467,7 @@ mod tests {
     #[test]
     fn a_pairing_without_a_confirm_or_authentication_is_refused() {
         let unconfirmed = run(
-            true,
+            phone(None, true),
             &[Event::Complete {
                 authenticated: true,
                 bond: Some(bond(NEW)),
@@ -458,7 +475,7 @@ mod tests {
         );
         assert_eq!(unconfirmed.0, Pairing::Refused);
         let just_works = run(
-            true,
+            phone(None, true),
             &[
                 Event::Confirm { digits: 1 },
                 Event::Complete {
@@ -478,6 +495,68 @@ mod tests {
         );
         assert_eq!(step.plan.remove.as_slice(), &[bond(NEW)]);
         assert_eq!(step.outcome, Outcome::End(End::Refused));
+    }
+
+    #[test]
+    fn pair_new_ends_the_bonded_phones_link_and_keeps_its_bond() {
+        let step = converge(
+            [bond(OLD)],
+            phone(Some(bond(OLD)), true),
+            true,
+            Some(Pairing::Bonded(bond(OLD))),
+            1,
+        );
+        assert_eq!(step.plan, Plan::default(), "the old bond stays stored");
+        assert_eq!(step.outcome, Outcome::End(End::LetGo));
+    }
+
+    #[test]
+    fn the_bonded_phone_is_refused_while_pair_new_is_open_and_held_once_it_shuts() {
+        let reconnect = [Event::Encrypted {
+            authenticated: true,
+            bond: Some(bond(OLD)),
+        }];
+        let (refused, actions) = run(phone(Some(bond(OLD)), true), &reconnect);
+        assert_eq!(refused, Pairing::Refused);
+        assert_eq!(
+            refused.link(),
+            PhoneLink::Advertising,
+            "never shown connected"
+        );
+        assert_eq!(actions, [Action::None], "not subscribed");
+        let step = converge(
+            [bond(OLD)],
+            phone(Some(bond(OLD)), true),
+            true,
+            Some(refused),
+            1,
+        );
+        assert_eq!(step.plan, Plan::default());
+        assert_eq!(step.outcome, Outcome::End(End::Refused));
+
+        let (held, actions) = run(phone(Some(bond(OLD)), false), &reconnect);
+        assert_eq!(held, Pairing::Bonded(bond(OLD)));
+        assert_eq!(actions, [Action::Bonded { fresh: None }]);
+        let step = converge(
+            [bond(OLD)],
+            phone(Some(bond(OLD)), false),
+            true,
+            Some(held),
+            1,
+        );
+        assert_eq!(step.outcome, Outcome::Hold, "the window shut: held again");
+    }
+
+    #[test]
+    fn the_first_pairing_window_lets_no_phone_go() {
+        let step = converge(
+            [],
+            phone(None, true),
+            true,
+            Some(Pairing::Bonded(bond(NEW))),
+            1,
+        );
+        assert_eq!(step.outcome, Outcome::Hold, "no bond, nothing to let go");
     }
 
     #[test]

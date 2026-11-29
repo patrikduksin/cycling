@@ -293,6 +293,9 @@ fn the_phone_page() {
     walk.both_looks("phone", "paired");
     walk.guide(|sim| sim.press(Role::Move));
     walk.both_looks("phone", "forget");
+    walk.guide(|sim| sim.press(Role::Back));
+    walk.guide(|sim| sim.press(Role::Act));
+    walk.both_looks("phone", "pair-new");
 }
 
 fn riding(world: fn(Model) -> Sim) -> Walk {

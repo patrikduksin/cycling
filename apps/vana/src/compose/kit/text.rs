@@ -271,6 +271,27 @@ specs! {
             tone: Tone::Sub,
             align: Align::Center,
         },
+        CurrentPhone = 200 => Spec {
+            name: "CURRENT PHONE",
+            words: Words::Fixed("Current phone"),
+            style: Style::Note,
+            tone: Tone::Sub,
+            align: Align::Center,
+        },
+        DisconnectedUntil = 201 => Spec {
+            name: "DISCONNECTED UNTIL",
+            words: Words::Fixed("disconnected until"),
+            style: Style::Note,
+            tone: Tone::Sub,
+            align: Align::Center,
+        },
+        YouPairOrCancel = 202 => Spec {
+            name: "YOU PAIR OR CANCEL",
+            words: Words::Fixed("you pair or cancel"),
+            style: Style::Note,
+            tone: Tone::Sub,
+            align: Align::Center,
+        },
     }
 }
 

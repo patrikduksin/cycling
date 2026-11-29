@@ -1093,8 +1093,7 @@ fn subscribe_revision(server: &Server<'_>, connection: &Connection<'_, DefaultPa
 
 /// Apply a pairing event: the next state, published as the phone's link.
 fn pair(pairing: &mut bonding::Pairing, event: bonding::Event) -> bonding::Action {
-    let pairable = exchange::phone().pairable;
-    let (next, action) = pairing.on(event, pairable, Instant::now().as_millis());
+    let (next, action) = pairing.on(event, exchange::phone(), Instant::now().as_millis());
     *pairing = next;
     exchange::set_link(next.link());
     action

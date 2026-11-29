@@ -85,9 +85,10 @@ impl Flow {
         Step::Stay
     }
 
-    fn shown(&self, connected: bool, foreign: bool) -> Option<Shown> {
+    fn shown(&self, connected: bool, foreign: bool, bonded: bool) -> Option<Shown> {
         Some(match self.state? {
             State::Window { .. } if foreign => Shown::Foreign,
+            State::Window { .. } if bonded => Shown::PairNew,
             State::Window { .. } => Shown::Window,
             State::Paired => Shown::Paired { connected },
             State::Forget => Shown::Forget,
@@ -222,8 +223,11 @@ impl Runtime {
 
     pub(in crate::app) fn phone_shown(&self) -> Option<Shown> {
         self.pairing_takeover().or_else(|| {
-            let foreign = self.phone.bonding.foreign();
-            self.phone.page.shown(self.phone_connected(), foreign)
+            let bonding = &self.phone.bonding;
+            let bonded = bonding.standing().is_some();
+            self.phone
+                .page
+                .shown(self.phone_connected(), bonding.foreign(), bonded)
         })
     }
 
@@ -262,7 +266,7 @@ mod tests {
     fn unpaired_it_opens_the_pairing_window() {
         let flow = window();
         assert!(flow.pairing_new());
-        assert_eq!(flow.shown(false, false), Some(Shown::Window));
+        assert_eq!(flow.shown(false, false, false), Some(Shown::Window));
     }
 
     #[test]
@@ -273,7 +277,7 @@ mod tests {
         let mut flow = window();
         assert_eq!(flow.tick(WINDOW_MS - 1, true, false), Step::Stay);
         assert_eq!(flow.tick(WINDOW_MS, true, false), Step::Close);
-        assert_eq!(flow.shown(false, false), None);
+        assert_eq!(flow.shown(false, false, false), None);
         let mut flow = window();
         assert_eq!(flow.tick(1, false, false), Step::Close);
         assert!(!flow.pairing_new());
@@ -293,27 +297,27 @@ mod tests {
         let mut flow = Flow::default();
         assert_eq!(flow.open(true, 0), Step::Stay);
         assert_eq!(
-            flow.shown(true, false),
+            flow.shown(true, false, true),
             Some(Shown::Paired { connected: true })
         );
         assert!(!flow.pairing_new(), "the bond stands, the window is shut");
         assert_eq!(flow.act(OnPage::Forget, 1), Step::Stay);
-        assert_eq!(flow.shown(false, false), Some(Shown::Forget));
+        assert_eq!(flow.shown(false, false, true), Some(Shown::Forget));
         assert_eq!(flow.act(OnPage::Back, 2), Step::Stay, "back to the page");
         assert_eq!(
-            flow.shown(false, false),
+            flow.shown(false, false, true),
             Some(Shown::Paired { connected: false })
         );
         flow.act(OnPage::Forget, 3);
         assert_eq!(flow.act(OnPage::Answer(true), 4), Step::Forget);
-        assert_eq!(flow.shown(false, false), None);
+        assert_eq!(flow.shown(false, false, true), None);
 
         let mut flow = Flow::default();
         flow.open(true, 0);
         assert_eq!(flow.bonded(), Step::Stay, "no window, nothing to close");
         assert_eq!(flow.act(OnPage::Pair, 5), Step::Stay);
         assert!(flow.pairing_new(), "Pair new opens the window");
-        assert_eq!(flow.shown(false, false), Some(Shown::Window));
+        assert_eq!(flow.shown(false, false, true), Some(Shown::PairNew));
         assert_eq!(flow.act(OnPage::Back, 6), Step::Close);
     }
 

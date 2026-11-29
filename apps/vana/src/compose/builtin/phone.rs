@@ -42,6 +42,32 @@ pub const WINDOW: &Builtin = &Builtin {
     },
 };
 
+/// The window beside a bond, which the device lets go of until a new phone
+/// pairs or the window shuts.
+pub const PAIR_NEW: &Builtin = &Builtin {
+    tree: || {
+        let gap = LAYOUT.space.gap;
+        let (content, grow) = (Size::CONTENT, Size::grow(1));
+        [
+            Node::col(11, grow),
+            Node::leaf(SPACE, 0, grow),
+            Node::leaf(SYMBOL, Mark::Phone as u8, content),
+            space(gap),
+            Node::leaf(TEXT, Say::OpenVana as u8, content),
+            space(gap),
+            Node::leaf(TEXT, Say::HoldClose as u8, content),
+            space(gap),
+            Node::leaf(TEXT, Say::CurrentPhone as u8, content),
+            Node::leaf(TEXT, Say::DisconnectedUntil as u8, content),
+            Node::leaf(TEXT, Say::YouPairOrCancel as u8, content),
+            Node::leaf(SPACE, 0, grow),
+        ]
+        .into_iter()
+        .collect()
+    },
+    buttons: WINDOW.buttons,
+};
+
 pub const DIGITS: &Builtin = &Builtin {
     tree: || {
         let gap = LAYOUT.space.gap;

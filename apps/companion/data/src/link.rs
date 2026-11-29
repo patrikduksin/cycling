@@ -220,8 +220,6 @@ pub mod tests {
             Device { pairing, nonce_d: [0xd0; NONCE], session: None, sent: 0 }
         }
 
-        /// One exchange: the phone's bytes in (a hello, or one request's
-        /// frames), the device's frames out.
         pub fn receive(&mut self, bytes: &[u8], mut serve: impl FnMut(&[u8]) -> Vec<u8>) -> Vec<u8> {
             let bodies = frames(bytes).expect("whole frames from the phone");
             let Some((from_phone, to_phone)) = &mut self.session else {
@@ -232,7 +230,8 @@ pub mod tests {
             };
             let mut plain = Vec::new();
             for body in bodies {
-                plain.extend(from_phone.open(from_phone.counter, body).expect("the phone's frame authenticates"));
+                let Some(part) = from_phone.open(from_phone.counter, body) else { return Vec::new() };
+                plain.extend(part);
                 from_phone.counter += 1;
             }
             let mut out = Vec::new();

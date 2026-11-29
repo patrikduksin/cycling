@@ -1,31 +1,71 @@
 import CoreBluetooth
 import Foundation
 import Security
+import UIKit
 
 final class VanaLink: ExactModule {
     private lazy var link = Link(context: context)
-    override func call(_ request: [String: Any]) throws -> [String: Any] { link.status() }
+    /// The central starts with the module, so a relaunch iOS made for the
+    /// bike computer finds its restored state, and a paired one reconnects.
+    required init(context: ExactModuleContext) {
+        super.init(context: context)
+        link.start()
+    }
+    override func call(_ request: [String: Any]) throws -> [String: Any] { [:] }
     override func later(_ request: [String: Any], reply: ExactReply) { link.later(request, reply: reply) }
     override func destroy() { link.close() }
 }
 
-/// A pipe to the paired bike computer: it finds the device whose advertisement
-/// carries the paired id, opens the L2CAP channel and moves frames. The data
-/// module owns the handshake, the encryption and HTTP.
+/// The pipe between the data module and the bike computer. It holds one
+/// connection, or a pending connect, to the remembered peripheral for as long
+/// as the phone is paired: iOS keeps a pending connect until the device is in
+/// range, and the supervision timeout alone decides that a link went. It
+/// reports what happens as events and does what the data module asks; it
+/// decides nothing about syncing.
 final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, StreamDelegate {
     private let context: ExactModuleContext
     init(context: ExactModuleContext) { self.context = context }
 
     static let service = CBUUID(string: "56414E41-0001-4C69-6E6B-C606C606C606")
     static let psmCharacteristic = CBUUID(string: "56414E41-0002-4C69-6E6B-C606C606C606")
+    /// About 3 s of asking again for a PSM a closing channel still holds.
+    static let reopenLimit = 10, reopenAfter = 0.3
+    /// The device's sync revision, u32 LE: read on connect, notified when it moves.
+    static let revisionCharacteristic = CBUUID(string: "56414E41-0003-4C69-6E6B-C606C606C606")
+    /// The revision the phone did all it can for, u32 LE, written back.
+    static let ackCharacteristic = CBUUID(string: "56414E41-0004-4C69-6E6B-C606C606C606")
+    static let restore = "computer.cycling.vana.link"
+    private static let idKey = "vana.link.id", peripheralKey = "vana.link.peripheral"
+    private static let topic = "vana.link"
+    /// Why an exchange failed when the device closed its channel; the data
+    /// module reads it as a refusal of the key at the handshake (lib.rs `PEER_CLOSED`).
+    private static let peerClosed = "closed by the bike computer"
 
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
+    private var ack: CBCharacteristic?
     private var channel: CBL2CAPChannel?
-    private var state = "idle", detail = "", name = "", psm = 0
     private var wanted = Data()
-    private var connecting: ExactReply?, connectStart = Date()
-    private var connectTimeout: DispatchWorkItem?
+    private var psm: Int?
+    /// The device's sync revision on this link, as last read or notified.
+    private var revision: UInt32?
+    private var events: [[String: Any]] = []
+    private var scanning = false
+    private var linked = false
+    private var channels = 0
+    /// `open` waits for the channel; `ack` for the write's response.
+    private var opening: [ExactReply] = [], acking: [ExactReply] = []
+    /// Opens asked again for the waiting `open`: a channel it replaced goes on
+    /// closing below CoreBluetooth, which refuses the PSM until it has gone
+    /// and says nothing when it has.
+    private var reopens = 0
+    /// Links this module has lost: a reopen asked under an earlier one is dropped.
+    private var losses = 0
+    /// This link's sync service has no PSM characteristic: no open can succeed on it.
+    private var noChannel = false
+    /// Run time while a channel is open: iOS ending it closes the channel,
+    /// so the device is never left holding one for a suspended app.
+    private var background = UIBackgroundTaskIdentifier.invalid
 
     /// One write and the frames that answer it: one frame (`frame`), or up to
     /// the 16-byte frame of an empty plaintext (`end`). Exchanges run one at a
@@ -37,46 +77,102 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     /// Frames the device sent since the channel opened; `at` is the first of the current reply's.
     private var received = 0, at = 0
 
-    func status() -> [String: Any] {
-        ["state": state, "detail": detail, "name": name, "psm": psm]
+    func start() {
+        DispatchQueue.main.async { [self] in
+            if let hex = UserDefaults.standard.string(forKey: Self.idKey), let id = hexBytes(hex) { wanted = id }
+            if central == nil {
+                central = CBCentralManager(delegate: self, queue: .main, options: [CBCentralManagerOptionRestoreIdentifierKey: Self.restore])
+            }
+        }
     }
 
     func later(_ request: [String: Any], reply: ExactReply) {
         DispatchQueue.main.async { [self] in
+            if request["fresh"] as? Bool == true { introduce() }
             switch request["op"] as? String {
-            case "status": reply.send(status())
-            case "connect": connect(request, reply)
+            case "events": send(reply, [:])
+            case "pair": pair(request, reply)
+            case "forget":
+                UserDefaults.standard.removeObject(forKey: Self.idKey)
+                wanted = Data()
+                letGo()
+                send(reply, [:])
+            case "open": open(reply)
+            case "close":
+                closeChannel("channel closed")
+                send(reply, [:])
+            case "ack": writeAck(request, reply)
             case "exchange": exchange(request, reply)
-            case "disconnect":
-                closeChannel()
-                if let p = peripheral { central?.cancelPeripheralConnection(p) }
-                set("idle", "")
-                reply.send(["ok": true])
             default: reply.fail("unknown op")
             }
         }
     }
 
-    func close() { closeChannel() }
-
-    private func set(_ s: String, _ d: String) {
-        state = s; detail = d
-        context.changed("vana.link")
+    /// The module is going: its channel ends; the link stays for the next one.
+    func close() {
+        DispatchQueue.main.async { [self] in
+            closeChannel("the module closed")
+            if scanning { central?.stopScan(); scanning = false }
+            peripheral?.delegate = nil
+            central?.delegate = nil
+        }
     }
 
-    private func connect(_ request: [String: Any], _ reply: ExactReply) {
-        guard let id = (request["id"] as? String).flatMap(hexBytes), id.count == 4 else { return reply.fail("no paired id") }
-        connecting?.fail("superseded")
-        connecting = reply; connectStart = Date(); wanted = id
-        closeChannel()
-        let timeout = DispatchWorkItem { [weak self] in self?.failConnect("Bike computer not found. Is it on and not recording?") }
-        connectTimeout?.cancel(); connectTimeout = timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: timeout)
-        if central == nil {
-            central = CBCentralManager(delegate: self, queue: .main)
-        } else {
-            scan()
+    /// A data module that has heard nothing from this one says `fresh`: the
+    /// first after launch, or a new one that a dev client's Open Project or
+    /// an update of the data module brought while this module and its link
+    /// stayed. The events held for the one before go, and it hears where the
+    /// link stands. A channel the one before opened is no use to it without
+    /// that session's keys; its own `open` replaces it.
+    private func introduce() {
+        events = []
+        if let central, let powered = Self.said(central.state) { emit(["powered": powered]) }
+        guard linked, let p = peripheral else { return }
+        emit(["connected": p.name ?? "VANA"])
+        if let revision { emit(["revision": revision]) }
+    }
+
+    private static func said(_ state: CBManagerState) -> String? {
+        switch state {
+        case .poweredOn: "on"
+        case .poweredOff: "off"
+        case .unauthorized: "unauthorized"
+        case .unsupported: "unsupported"
+        default: nil
         }
+    }
+
+    private func send(_ reply: ExactReply, _ fields: [String: Any]) {
+        var body = fields
+        body["events"] = events
+        body["unix_ms"] = Date().timeIntervalSince1970 * 1000
+        events = []
+        reply.send(body)
+    }
+
+    private func emit(_ event: [String: Any]) {
+        events.append(event)
+        context.changed(Self.topic)
+    }
+
+    private func pair(_ request: [String: Any], _ reply: ExactReply) {
+        guard let hex = request["id"] as? String, let id = hexBytes(hex), id.count == 4 else { return reply.fail("bad id") }
+        let previous = UserDefaults.standard.string(forKey: Self.idKey)
+        UserDefaults.standard.set(hex, forKey: Self.idKey)
+        if previous != hex { letGo() }
+        wanted = id
+        standBy()
+        send(reply, [:])
+    }
+
+    /// Forget the peripheral: on a new pairing, or none.
+    private func letGo() {
+        closeChannel("forgotten")
+        if scanning { central?.stopScan(); scanning = false }
+        UserDefaults.standard.removeObject(forKey: Self.peripheralKey)
+        if let p = peripheral, p.state != .disconnected { central?.cancelPeripheralConnection(p) }
+        peripheral = nil
+        disconnected("forgotten")
     }
 
     private func hexBytes(_ hex: String) -> Data? {
@@ -89,98 +185,198 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         return out
     }
 
-    private func scan() {
-        guard let central, central.state == .poweredOn else { return }
-        if let known = central.retrieveConnectedPeripherals(withServices: [Self.service]).first {
-            use(known)
-            return
+    /// Hold a connection or a pending connect to the paired device; scan for
+    /// it, by the sync service only, while no peripheral is known. A
+    /// peripheral already connected, as iOS restores one, is adopted as a
+    /// fresh connect is: its services found again, the data module told.
+    private func standBy() {
+        guard !wanted.isEmpty, let central, central.state == .poweredOn else { return }
+        if let p = peripheral, p.state != .disconnected { return use(p) }
+        if let p = central.retrieveConnectedPeripherals(withServices: [Self.service]).first(where: { $0.identifier.uuidString == UserDefaults.standard.string(forKey: Self.peripheralKey) })
+            ?? peripheral ?? remembered() {
+            return use(p)
         }
-        set("scanning", "")
-        central.scanForPeripherals(withServices: nil)
+        guard !scanning else { return }
+        scanning = true
+        central.scanForPeripherals(withServices: [Self.service])
     }
 
+    private func remembered() -> CBPeripheral? {
+        guard let text = UserDefaults.standard.string(forKey: Self.peripheralKey), let uuid = UUID(uuidString: text) else { return nil }
+        return central?.retrievePeripherals(withIdentifiers: [uuid]).first
+    }
+
+    /// Connect to `p`: iOS holds the request until the device is in range.
     private func use(_ p: CBPeripheral) {
-        central?.stopScan()
+        if scanning { central?.stopScan(); scanning = false }
         peripheral = p; p.delegate = self
-        name = p.name ?? "VANA"
-        set("connecting", name)
-        central?.connect(p)
+        UserDefaults.standard.set(p.identifier.uuidString, forKey: Self.peripheralKey)
+        switch p.state {
+        case .connected: connected(p)
+        case .connecting: break
+        default: central?.connect(p)
+        }
     }
 
-    private func failConnect(_ why: String) {
-        connectTimeout?.cancel()
-        central?.stopScan()
-        set("failed", why)
-        connecting?.fail(why); connecting = nil
+    private func connected(_ p: CBPeripheral) {
+        if !linked { linked = true; emit(["connected": p.name ?? "VANA"]) }
+        p.discoverServices([Self.service])
+    }
+
+    private func disconnected(_ why: String) {
+        losses += 1
+        noChannel = false
+        closeChannel("not connected")
+        psm = nil; ack = nil; revision = nil
+        for reply in opening + acking { reply.fail("not connected") }
+        opening = []; acking = []
+        if linked { linked = false; emit(["disconnected": why]) }
+    }
+
+    /// iOS relaunched the app for the central: take back the device it held.
+    /// `standBy` adopts it once the central is powered on.
+    func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+        guard let p = (dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral])?.first else { return }
+        peripheral = p; p.delegate = self
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        switch central.state {
-        case .poweredOn: if connecting != nil { scan() }
-        case .unauthorized: failConnect("Bluetooth permission denied")
-        case .poweredOff: failConnect("Bluetooth is off")
-        case .unsupported: failConnect("Bluetooth LE unsupported")
-        default: break
+        guard let powered = Self.said(central.state) else { return }
+        if powered == "on" {
+            emit(["powered": "on"])
+            return standBy()
         }
+        scanning = false
+        disconnected("Bluetooth \(powered)")
+        emit(["powered": powered])
     }
 
     /// The paired bike computer puts its id in the sync service's data.
     func centralManager(_ central: CBCentralManager, didDiscover p: CBPeripheral, advertisementData: [String: Any], rssi: NSNumber) {
-        guard connecting != nil, let data = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data],
+        guard scanning, let data = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data],
               data.values.contains(where: { $0.range(of: wanted) != nil }) else { return }
         use(p)
     }
 
     func centralManager(_ central: CBCentralManager, didConnect p: CBPeripheral) {
-        set("discovering", name)
-        p.discoverServices([Self.service])
+        guard p == peripheral else { return }
+        connected(p)
     }
 
+    /// Ask again at once: the pending connect is what finds the device when it comes back.
     func centralManager(_ central: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
-        failConnect("connect failed: \(error?.localizedDescription ?? "unknown")")
+        guard p == peripheral, !wanted.isEmpty else { return }
+        central.connect(p)
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
         guard p == peripheral else { return }
-        closeChannel()
-        if connecting != nil { failConnect("disconnected") } else { set("idle", "disconnected") }
+        disconnected(error?.localizedDescription ?? "disconnected")
+        if !wanted.isEmpty { central.connect(p) }
     }
 
     func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
-        guard let s = p.services?.first(where: { $0.uuid == Self.service }) else { return failConnect("no sync service") }
-        p.discoverCharacteristics([Self.psmCharacteristic], for: s)
+        guard let s = p.services?.first(where: { $0.uuid == Self.service }) else { return }
+        p.discoverCharacteristics([Self.psmCharacteristic, Self.revisionCharacteristic, Self.ackCharacteristic], for: s)
     }
 
     func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor s: CBService, error: Error?) {
-        guard let c = s.characteristics?.first(where: { $0.uuid == Self.psmCharacteristic }) else { return failConnect("no PSM characteristic") }
-        p.readValue(for: c)
+        let found = Set((s.characteristics ?? []).map(\.uuid))
+        let missing = [("psm", Self.psmCharacteristic), ("revision", Self.revisionCharacteristic), ("ack", Self.ackCharacteristic)]
+            .filter { !found.contains($0.1) }.map(\.0)
+        if !missing.isEmpty { emit(["missing": missing.joined(separator: ", ")]) }
+        noChannel = missing.contains("psm")
+        if noChannel {
+            for reply in opening { reply.fail("the bike computer offers no channel") }
+            opening = []
+        }
+        for c in s.characteristics ?? [] {
+            switch c.uuid {
+            case Self.psmCharacteristic: p.readValue(for: c)
+            case Self.revisionCharacteristic:
+                p.readValue(for: c)
+                p.setNotifyValue(true, for: c)
+            case Self.ackCharacteristic: ack = c
+            default: break
+            }
+        }
     }
 
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
-        guard let v = c.value, v.count >= 2 else { return failConnect("bad PSM") }
-        psm = Int(v[0]) | Int(v[1]) << 8
-        set("opening", "PSM \(psm)")
-        p.openL2CAPChannel(CBL2CAPPSM(psm))
+        guard let v = c.value else { return }
+        switch c.uuid {
+        case Self.psmCharacteristic where v.count >= 2:
+            psm = Int(v[0]) | Int(v[1]) << 8
+            if !opening.isEmpty { p.openL2CAPChannel(CBL2CAPPSM(psm!)) }
+        case Self.revisionCharacteristic where v.count >= 4:
+            let revision = UInt32(v[0]) | UInt32(v[1]) << 8 | UInt32(v[2]) << 16 | UInt32(v[3]) << 24
+            self.revision = revision
+            emit(["revision": revision])
+            // The data module's pass decides what the revision asks for, in a
+            // wake of `@exact/background`'s `sync`, which the app's root hears.
+            context.wake("background", "sync", ["vanalink", ["tag": "vanalink", "lastChance": false]],
+                         id: "vanalink \(revision) \(Int(Date().timeIntervalSince1970 * 1000))")
+        default: break
+        }
+    }
+
+    func peripheral(_ p: CBPeripheral, didWriteValueFor c: CBCharacteristic, error: Error?) {
+        guard c.uuid == Self.ackCharacteristic, !acking.isEmpty else { return }
+        let reply = acking.removeFirst()
+        if let error { reply.fail("ack: \(error.localizedDescription)") } else { send(reply, [:]) }
+    }
+
+    private func writeAck(_ request: [String: Any], _ reply: ExactReply) {
+        guard let p = peripheral, p.state == .connected, let ack else { return reply.fail("not connected") }
+        guard let n = (request["revision"] as? NSNumber)?.uint32Value else { return reply.fail("bad revision") }
+        acking.append(reply)
+        p.writeValue(withUnsafeBytes(of: n.littleEndian) { Data($0) }, for: ack, type: .withResponse)
+    }
+
+    /// A fresh channel: one still open is replaced, as the device does.
+    private func open(_ reply: ExactReply) {
+        guard let p = peripheral, p.state == .connected else { return reply.fail("not connected") }
+        if noChannel { return reply.fail("the bike computer offers no channel") }
+        closeChannel("channel replaced")
+        if opening.isEmpty { reopens = 0 }
+        opening.append(reply)
+        if opening.count == 1, let psm { p.openL2CAPChannel(CBL2CAPPSM(psm)) }
     }
 
     func peripheral(_ p: CBPeripheral, didOpen ch: CBL2CAPChannel?, error: Error?) {
-        guard let ch, error == nil else { return failConnect("L2CAP open failed: \(error?.localizedDescription ?? "nil")") }
+        if ch == nil, !opening.isEmpty, p.state == .connected, let psm, reopens < Self.reopenLimit {
+            reopens += 1
+            let link = losses
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.reopenAfter) { [weak self] in
+                guard let self, self.losses == link, !self.opening.isEmpty, let p = self.peripheral, p.state == .connected else { return }
+                p.openL2CAPChannel(CBL2CAPPSM(psm))
+            }
+            return
+        }
+        let waiting = opening
+        opening = []
+        guard let ch, error == nil else {
+            for reply in waiting { reply.fail("L2CAP open failed: \(error?.localizedDescription ?? "nil")") }
+            return
+        }
         channel = ch; received = 0
         for s in [ch.inputStream as Stream, ch.outputStream as Stream] {
             s.delegate = self
             s.schedule(in: .main, forMode: .default)
             s.open()
         }
-        connectTimeout?.cancel()
+        channels += 1
+        if background == .invalid {
+            background = UIApplication.shared.beginBackgroundTask(withName: "VANA channel") { [weak self] in self?.closeChannel("the app's background time ended") }
+        }
         var random = [UInt8](repeating: 0, count: 16)
-        guard SecRandomCopyBytes(kSecRandomDefault, random.count, &random) == errSecSuccess else { return failConnect("no randomness") }
-        let ms = Int(Date().timeIntervalSince(connectStart) * 1000)
-        set("open", "\(name), PSM \(psm), \(ms) ms")
-        connecting?.send(["ok": true, "name": name, "psm": psm, "ms": ms, "random": Data(random).base64EncodedString()]); connecting = nil
+        _ = SecRandomCopyBytes(kSecRandomDefault, random.count, &random)
+        emit(["opened": psm ?? 0, "channel": channels, "random": Data(random).base64EncodedString()])
+        for reply in waiting { send(reply, [:]) }
     }
 
     private func exchange(_ request: [String: Any], _ reply: ExactReply) {
-        guard channel != nil else { return reply.fail("not connected") }
+        guard channel != nil, (request["channel"] as? NSNumber)?.intValue == channels else { return reply.fail("channel closed") }
         guard let send = Data(base64Encoded: request["send"] as? String ?? "") else { return reply.fail("bad frames") }
         let after = (request["after_ms"] as? Double ?? 0) / 1000
         queue.append(Exchange(
@@ -199,8 +395,8 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         queue.removeFirst()
         current = exchange
         outbox = Array(exchange.send); collected = []; at = received
-        // A late reply would be read as the next one's, so a timeout ends the channel.
-        let timeout = DispatchWorkItem { [weak self] in self?.channelClosed("request timed out") }
+        // A late reply would be read as the next one's, so a timeout ends the channel; the link stays.
+        let timeout = DispatchWorkItem { [weak self] in self?.closeChannel("timed out") }
         currentTimeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + exchange.timeout, execute: timeout)
         flush()
@@ -240,8 +436,9 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     private func finishExchange() {
         currentTimeout?.cancel(); currentTimeout = nil
         let exchange = current; current = nil
-        exchange?.reply.send(["at": at, "frames": Data(collected).base64EncodedString(), "unix_ms": Date().timeIntervalSince1970 * 1000])
+        if let exchange { send(exchange.reply, ["at": at, "frames": Data(collected).base64EncodedString()]) }
         collected = []
+        context.changed(Self.topic)
         nextExchange()
     }
 
@@ -252,24 +449,26 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         queue = []; outbox = []; inbox = []; collected = []
     }
 
-    private func channelClosed(_ why: String) {
-        closeChannel()
-        set("failed", why)
-    }
-
-    private func closeChannel() {
-        failExchanges("channel closed")
+    /// End the channel, not the link; exchanges in flight fail with `why`.
+    private func closeChannel(_ why: String) {
+        failExchanges(why)
         if let ch = channel {
             for s in [ch.inputStream as Stream, ch.outputStream as Stream] { s.close(); s.remove(from: .main, forMode: .default) }
+            channel = nil
+            emit(["closed": channels])
         }
-        channel = nil
+        if background != .invalid {
+            UIApplication.shared.endBackgroundTask(background)
+            background = .invalid
+        }
     }
 
     func stream(_ s: Stream, handle event: Stream.Event) {
+        guard let ch = channel, s === ch.inputStream || s === ch.outputStream else { return }
         switch event {
         case .hasBytesAvailable: receive()
         case .hasSpaceAvailable: flush()
-        case .errorOccurred, .endEncountered: channelClosed("channel closed")
+        case .errorOccurred, .endEncountered: closeChannel(Self.peerClosed)
         default: break
         }
     }

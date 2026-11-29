@@ -5,34 +5,99 @@ test "opens on Today; the device tab, not paired"
   expect state nav.tab == "device"
   expect text "pair-how" == "1. On the bike computer, swipe down and tap Phone."
   expect tree has "paste-link"
-  expect tree missing "connect"
+  expect tree missing "status"
   expect tree missing "unpair"
-  expect tree missing "battery"
+  expect tree missing "rides"
 
-test "paired, not connected: Connect and Forget This Bike Computer"
+test "device: unpaired says how to pair"
+  answer source device with {"paired": false, "id": "", "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "Pair with your bike computer", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
   tap "tab-device"
-  answer source pairing with {"paired": true, "id": "c6060001"}
-  answer source unpair with {"ok": true, "text": "Forgot the bike computer"}
-  answer source link with {"state": "idle", "detail": "", "name": "", "psm": 0}
   clock data
-  expect text "state" == "Not Connected"
-  expect tree has "connect"
+  expect text "pair-how" == "1. On the bike computer, swipe down and tap Phone."
+  expect tree has "paste-link"
+  expect tree missing "line"
+  expect tree missing "status"
+  expect tree missing "connect"
+
+test "device: connected and synced, the rows from the manifest"
+  answer source device with {"paired": true, "id": "c6060001", "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  tap "tab-device"
+  clock data
+  expect text "status-text" == "Connected"
+  expect text "line" == "Synced 12:18"
+  expect text "rides" == "14 on phone · all in cloud"
+  expect text "workout" == "Threshold 2×20 on bike"
+  expect tree has "open-wifi"
+  expect tree missing "connect"
+  expect tree missing "disconnect"
   expect tree missing "paste-link"
-  expect text "paired-id" == "Paired with bike computer c6060001."
+
+test "device: syncing shows the step and the count"
+  answer source device with {"paired": true, "id": "c6060001", "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Syncing rides · 2 of 5", "failed": false, "rides": "12 on phone · 2 uploading", "workout": "Threshold 2×20 on bike"}
+  tap "tab-device"
+  clock data
+  expect text "status-text" == "Connected"
+  expect text "line" == "Syncing rides · 2 of 5"
+  expect text "rides" == "12 on phone · 2 uploading"
+
+test "device: looking for the bike computer"
+  answer source device with {"paired": true, "id": "c6060001", "connected": false, "ready": false, "status": "Not Connected", "ink": "-exact-secondary-label", "line": "Looking for your bike computer", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
+  tap "tab-device"
+  clock data
+  expect text "status-text" == "Not Connected"
+  expect text "line" == "Looking for your bike computer"
+  expect tree missing "wifi-summary"
+  expect tree missing "connect"
+
+test "device: out of range keeps the last sync"
+  answer source device with {"paired": true, "id": "c6060001", "connected": false, "ready": false, "status": "Not Connected", "ink": "-exact-secondary-label", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  tap "tab-device"
+  clock data
+  expect text "status-text" == "Not Connected"
+  expect text "line" == "Synced 12:18"
+
+test "device: Bluetooth off"
+  answer source device with {"paired": true, "id": "c6060001", "connected": false, "ready": false, "status": "Bluetooth Off", "ink": "vana.red", "line": "Turn on Bluetooth", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  tap "tab-device"
+  clock data
+  expect text "status-text" == "Bluetooth Off"
+  expect text "line" == "Turn on Bluetooth"
+
+test "device: a failed pass says why in one sentence"
+  answer source device with {"paired": true, "id": "c6060001", "connected": false, "ready": false, "status": "Not Connected", "ink": "-exact-secondary-label", "line": "The bike computer refused this iPhone. Pair it again.", "failed": true, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  tap "tab-device"
+  clock data
+  expect text "line" == "The bike computer refused this iPhone. Pair it again."
+
+test "device: a paired app on show runs the pass by itself"
+  answer source device with {"paired": true, "id": "c6060001", "connected": true, "ready": false, "status": "Connected", "ink": "vana.green", "line": "Not synced yet", "failed": false, "rides": "None yet", "workout": "Threshold 2×20 on bike"}
+  answer source pass with {"paired": true, "id": "c6060001", "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  tap "tab-device"
+  clock data
+  clock +400
+  clock data
+  expect state synced.line == "Synced 12:18"
+
+test "device: Forget This Bike Computer is the last row and asks first"
+  tap "tab-device"
+  answer source device with {"paired": true, "id": "c6060001", "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source unpair with {"ok": true, "text": "Forgot the bike computer"}
+  clock data
   tap "unpair"
   clock settle
+  expect text "unpair-text" == "This iPhone stops connecting to bike computer c6060001 until you pair again."
   tap "unpair-cancel"
   clock settle
   tap "unpair"
   clock settle
   tap "unpair-confirm"
   clock data
-  expect text "paired-id" == "Paired with bike computer c6060001."
+  expect state unlinked.text == "Forgot the bike computer"
 
-test "a pasted pairing link pairs and connects at once"
+test "a pasted pairing link pairs, then the pass runs"
   tap "tab-device"
-  answer source pair with {"ok": true, "text": "Paired"}
-  answer source connect with {"ok": true, "text": "Connected to VANA in 840 ms"}
+  answer source pair with {"ok": true, "text": "Pairing"}
+  answer source pass with {"paired": true, "id": "c6060001", "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   tap "paste-link"
   clock settle
   type "pasted" "vanaride://pair?id=c6060001&k=BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
@@ -40,18 +105,19 @@ test "a pasted pairing link pairs and connects at once"
   tap "paste-confirm"
   clock data
   expect state pasted == ""
-  expect state connected.text == "Connected to VANA in 840 ms"
+  expect state linked.text == "Pairing"
+  expect state synced.line == "Synced 12:18"
 
-test "Pair on the link's screen saves the key and connects at once"
+test "Pair on the link's screen saves the key, then the pass runs"
   at "/pair?id=c6060001&k=BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
-  answer source pair with {"ok": true, "text": "Paired"}
-  answer source connect with {"ok": true, "text": "Connected to VANA in 840 ms"}
+  answer source pair with {"ok": true, "text": "Pairing"}
+  answer source pass with {"paired": true, "id": "c6060001", "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   clock settle
   expect text "pair-id" == "c6060001"
   expect text "pair-note" == "Keep the code on the screen until this finishes. Pairing replaces any bike computer this iPhone used before, and any iPhone the bike computer knew."
   tap "pair-confirm"
   clock data
-  expect state connected.text == "Connected to VANA in 840 ms"
+  expect state synced.line == "Synced 12:18"
 
 test "each tab opens its screen"
   tap "tab-activities"
@@ -60,25 +126,9 @@ test "each tab opens its screen"
   tap "tab-device"
   expect tree has "paste-link"
 
-test "connected: the bike computer and athlete rows"
-  answer source pairing with {"paired": true, "id": "c6060001"}
-  answer source link with {"state": "open", "detail": "VANA, PSM 129, 840 ms", "name": "VANA", "psm": 129}
-  answer source bike with {"battery": "82%", "firmware": "0.4.1", "storage": "38 h of recording left", "ftp": "210 W", "lthr": "176 bpm"}
-  clock data
-  tap "tab-device"
-  expect text "state" == "Connected"
-  expect text "name" == "VANA"
-  expect tree has "disconnect"
-  expect text "battery" == "82%"
-  expect text "firmware" == "0.4.1"
-  expect text "storage" == "38 h of recording left"
-  expect text "ftp" == "210 W"
-  expect text "lthr" == "176 bpm"
-
 test "connected: today's workout and the rides"
   time-zone "Europe/Berlin"
-  answer source pairing with {"paired": true, "id": "c6060001"}
-  answer source link with {"state": "open", "detail": "", "name": "VANA", "psm": 129}
+  answer source device with {"paired": true, "id": "c6060001", "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer source today with {"planned": true, "name": "Sweet spot 3x12", "detail": "45 min · 12 steps"}
   answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit"}, {"id": "i0-16", "title": "Ride 16", "subtitle": "15:05", "power": false, "heart": true, "date": "Unknown", "start": "Unknown", "moving": "15:05", "distance": "Not recorded", "speed": "Not recorded", "recorded": "Heart rate", "file": "vana-ride16.fit"}]}
   tap "tab-activities"
@@ -94,8 +144,7 @@ test "connected: today's workout and the rides"
   expect tree missing "no-rides"
 
 test "connected: no workout and no rides yet"
-  answer source pairing with {"paired": true, "id": "c6060001"}
-  answer source link with {"state": "open", "detail": "", "name": "VANA", "psm": 129}
+  answer source device with {"paired": true, "id": "c6060001", "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer source today with {"planned": false, "name": "No workout today", "detail": ""}
   answer source rides with {"indexing": false, "rides": []}
   tap "tab-activities"
@@ -105,8 +154,7 @@ test "connected: no workout and no rides yet"
   expect text "no-rides" == "No rides yet"
 
 test "a ride pushes its detail, and Share FIT downloads it"
-  answer source pairing with {"paired": true, "id": "c6060001"}
-  answer source link with {"state": "open", "detail": "", "name": "VANA", "psm": 129}
+  answer source device with {"paired": true, "id": "c6060001", "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer source today with {"planned": false, "name": "No workout today", "detail": ""}
   answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit"}]}
   answer source fit with {"path": "app:/cache/rides/vana-2026-11-24-0712-ride17.fit"}
@@ -131,8 +179,7 @@ test "Wi-Fi waits for a connected bike computer"
   expect tree missing "open-wifi"
 
 test "Wi-Fi: the current network and the scan"
-  answer source pairing with {"paired": true, "id": "c6060001"}
-  answer source link with {"state": "open", "detail": "", "name": "VANA", "psm": 129}
+  answer source device with {"paired": true, "id": "c6060001", "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer source wifi with {"configured": true, "ssid": "home", "state": "Connected", "ink": "vana.green", "bars": 3, "signal": "Strong signal", "networks": [{"ssid": "home", "secure": true, "bars": 3, "signal": "Strong signal", "joined": true}, {"ssid": "Neighbour", "secure": true, "bars": 2, "signal": "Fair signal", "joined": false}, {"ssid": "Cafe", "secure": false, "bars": 1, "signal": "Weak signal", "joined": false}]}
   answer source scan with {"ok": true, "text": ""}
   tap "tab-device"
@@ -150,8 +197,7 @@ test "Wi-Fi: the current network and the scan"
   expect tree missing "scanning"
 
 test "Wi-Fi: a wrong password asks again"
-  answer source pairing with {"paired": true, "id": "c6060001"}
-  answer source link with {"state": "open", "detail": "", "name": "VANA", "psm": 129}
+  answer source device with {"paired": true, "id": "c6060001", "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer source wifi with {"configured": true, "ssid": "home", "state": "Connected", "ink": "vana.green", "bars": 3, "signal": "Strong signal", "networks": [{"ssid": "home", "secure": true, "bars": 3, "signal": "Strong signal", "joined": true}, {"ssid": "Neighbour", "secure": true, "bars": 2, "signal": "Fair signal", "joined": false}, {"ssid": "Cafe", "secure": false, "bars": 1, "signal": "Weak signal", "joined": false}]}
   answer source scan with {"ok": true, "text": ""}
   answer source join with {"outcome": "wrong_password", "ssid": "Neighbour", "text": ""}
@@ -175,8 +221,7 @@ test "Wi-Fi: a wrong password asks again"
   clock settle
 
 test "Wi-Fi: joined with no internet says so"
-  answer source pairing with {"paired": true, "id": "c6060001"}
-  answer source link with {"state": "open", "detail": "", "name": "VANA", "psm": 129}
+  answer source device with {"paired": true, "id": "c6060001", "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer source wifi with {"configured": true, "ssid": "home", "state": "Connected", "ink": "vana.green", "bars": 3, "signal": "Strong signal", "networks": [{"ssid": "home", "secure": true, "bars": 3, "signal": "Strong signal", "joined": true}, {"ssid": "Neighbour", "secure": true, "bars": 2, "signal": "Fair signal", "joined": false}, {"ssid": "Cafe", "secure": false, "bars": 1, "signal": "Weak signal", "joined": false}]}
   answer source scan with {"ok": true, "text": ""}
   answer source join with {"outcome": "no_internet", "ssid": "Neighbour", "text": "Joined, no internet"}
@@ -193,8 +238,7 @@ test "Wi-Fi: joined with no internet says so"
   expect text "networks-note" == "Joined, no internet"
 
 test "Wi-Fi: a failed join tells why"
-  answer source pairing with {"paired": true, "id": "c6060001"}
-  answer source link with {"state": "open", "detail": "", "name": "VANA", "psm": 129}
+  answer source device with {"paired": true, "id": "c6060001", "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer source wifi with {"configured": true, "ssid": "home", "state": "Connected", "ink": "vana.green", "bars": 3, "signal": "Strong signal", "networks": [{"ssid": "home", "secure": true, "bars": 3, "signal": "Strong signal", "joined": true}, {"ssid": "Neighbour", "secure": true, "bars": 2, "signal": "Fair signal", "joined": false}, {"ssid": "Cafe", "secure": false, "bars": 1, "signal": "Weak signal", "joined": false}]}
   answer source scan with {"ok": true, "text": ""}
   answer source join with {"outcome": "failed", "ssid": "Neighbour", "text": "Bike computer is busy"}
@@ -213,8 +257,7 @@ test "Wi-Fi: a failed join tells why"
   clock settle
 
 test "Wi-Fi: forget asks first"
-  answer source pairing with {"paired": true, "id": "c6060001"}
-  answer source link with {"state": "open", "detail": "", "name": "VANA", "psm": 129}
+  answer source device with {"paired": true, "id": "c6060001", "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer source wifi with {"configured": true, "ssid": "home", "state": "Connected", "ink": "vana.green", "bars": 3, "signal": "Strong signal", "networks": [{"ssid": "home", "secure": true, "bars": 3, "signal": "Strong signal", "joined": true}, {"ssid": "Neighbour", "secure": true, "bars": 2, "signal": "Fair signal", "joined": false}, {"ssid": "Cafe", "secure": false, "bars": 1, "signal": "Weak signal", "joined": false}]}
   answer source scan with {"ok": true, "text": ""}
   answer source forget with {"ok": true, "text": "Forgot the network"}

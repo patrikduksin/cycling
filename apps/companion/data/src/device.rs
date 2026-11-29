@@ -3,7 +3,7 @@
 //! Swift module hands back each response whole, and this module reads its
 //! status, its body and the JSON in it, then words it for the view.
 
-use crate::shapes::{Bike, Ride, Rides, Today};
+use crate::shapes::{Ride, Rides, Today};
 use serde::Deserialize;
 
 /// An HTTP response the device sent: its status and its body, cut to its
@@ -61,20 +61,6 @@ pub fn saved(head: &str, bytes: u64) -> Result<(), String> {
 }
 
 #[derive(Deserialize)]
-struct Status {
-    firmware: String,
-    battery: Option<f64>,
-    ftp: f64,
-    lthr: f64,
-    media: Vec<Medium>,
-}
-
-#[derive(Deserialize)]
-struct Medium {
-    free_s: f64,
-}
-
-#[derive(Deserialize)]
 struct Activities {
     indexing: bool,
     activities: Vec<Activity>,
@@ -107,27 +93,6 @@ struct Workout {
 
 pub fn json<'a, T: Deserialize<'a>>(body: &'a str) -> Result<T, String> {
     serde_json::from_str(body).map_err(|e| format!("the bike computer's reply did not read: {e}"))
-}
-
-/// `GET /api/status`.
-pub fn bike(body: &str) -> Result<Bike, String> {
-    let s: Status = json(body)?;
-    let free = s.media.iter().map(|m| m.free_s).fold(0.0, f64::max);
-    Ok(Bike {
-        battery: s.battery.map_or("Unknown".into(), |pct| format!("{pct:.0}%")),
-        firmware: s.firmware,
-        storage: recording_left(free as u64),
-        ftp: format!("{:.0} W", s.ftp),
-        lthr: format!("{:.0} bpm", s.lthr),
-    })
-}
-
-fn recording_left(secs: u64) -> String {
-    match secs {
-        0 => "Storage full".into(),
-        s if s < 3600 => format!("{} min of recording left", s / 60),
-        s => format!("{} h of recording left", s / 3600),
-    }
 }
 
 /// `GET /api/activities`, newest first as the device lists them; dates in
@@ -192,17 +157,17 @@ fn duration(secs: u64) -> String {
 }
 
 /// A local time in Unix seconds, as a calendar reads it.
-struct Civil {
-    year: i64,
-    month: u32,
-    day: u32,
+pub(crate) struct Civil {
+    pub year: i64,
+    pub month: u32,
+    pub day: u32,
     weekday: usize,
     secs: i64,
 }
 
 impl Civil {
     /// Howard Hinnant's `civil_from_days`.
-    fn of(local: i64) -> Civil {
+    pub fn of(local: i64) -> Civil {
         let (days, secs) = (local.div_euclid(86_400), local.rem_euclid(86_400));
         let z = days + 719_468;
         let era = z.div_euclid(146_097);
@@ -216,15 +181,15 @@ impl Civil {
         Civil { year, month, day, weekday: days.rem_euclid(7) as usize, secs }
     }
 
-    fn weekday(&self) -> &'static str {
+    pub fn weekday(&self) -> &'static str {
         ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][self.weekday]
     }
 
-    fn month_name(&self) -> &'static str {
+    pub fn month_name(&self) -> &'static str {
         ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][self.month as usize - 1]
     }
 
-    fn clock(&self) -> String {
+    pub fn clock(&self) -> String {
         format!("{:02}:{:02}", self.secs / 3600, self.secs / 60 % 60)
     }
 }

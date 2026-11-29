@@ -8,6 +8,8 @@ use device_api::server::{
     AccessPoint, AccessPointConfig, AccessPointState, Listen, Method, PhoneLink, Reach, Request,
     Server,
 };
+use firmware_services::trace::download::{Downloads, Recording};
+use firmware_services::trace::spool::{Card, File};
 
 /// Body bytes the device's transport holds for the application at a time.
 const INBOX: usize = 4096;
@@ -18,6 +20,10 @@ pub struct SimServer {
     pub phone_on: bool,
     exchange: Option<Exchange>,
     next_id: u32,
+    /// The request handed to the device's trace downloads, which answer
+    /// it as the C606's composition does.
+    handed: Option<u32>,
+    downloads: Option<Box<Downloads>>,
 }
 
 struct Exchange {
@@ -46,6 +52,38 @@ impl SimServer {
             response: Vec::new(),
             finished: false,
         });
+    }
+
+    /// The request handed to the trace downloads, while it waits for its
+    /// answer.
+    fn handed(&self) -> Option<u32> {
+        let current = self.exchange.as_ref().filter(|e| !e.finished)?;
+        self.handed.filter(|id| *id == current.request.id)
+    }
+
+    /// Answer the trace request VANA handed over, from the card read
+    /// unrecorded, as the C606's composition does after its drain.
+    pub(crate) fn serve_traces(
+        &mut self,
+        file: &File,
+        bulk: &crate::bulk::SimBulk,
+        card: Card,
+        now: u64,
+    ) {
+        let mut sector = [0u8; device_api::bulk::SECTOR_SIZE];
+        let handed = self.handed();
+        let mut downloads = self.downloads.take().unwrap_or_default();
+        let recording = Recording::of(file);
+        downloads.serve(
+            self,
+            handed,
+            &mut bulk.host(),
+            recording,
+            card,
+            now,
+            &mut sector,
+        );
+        self.downloads = Some(downloads);
     }
 
     /// The whole response, once the device finished it.
@@ -104,6 +142,12 @@ impl Server for SimServer {
         if let Some(exchange) = self.current(id) {
             exchange.finished = true;
         }
+    }
+    fn answer_traces(&mut self, id: u32) -> bool {
+        if self.current(id).is_some() {
+            self.handed = Some(id);
+        }
+        true
     }
     fn link(&mut self) -> PhoneLink {
         match (self.listening, self.phone_on) {

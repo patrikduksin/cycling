@@ -29,7 +29,10 @@
 //! journal, a FIT file of a ride `app::sync` protects carries an `X-Receipt`;
 //! `POST /api/synced` quotes it with the file's CRC to confirm the ride, and
 //! `DELETE /api/activities` clears the journal. `PUT /api/time?unix_ms=` sets
-//! the device clock from the phone's. Each service step
+//! the device clock from the phone's. `GET /api/traces` and its files go to
+//! the device, which answers them from its stored traces
+//! (`Server::answer_traces`); VANA only authorizes them and keeps the
+//! session while one downloads. Each service step
 //! does a bounded amount of media reads, reads at most `UPLOAD_READS` pieces
 //! of a body and never writes more output than the transport has room for.
 
@@ -272,6 +275,11 @@ enum Job {
     Wifi {
         id: u32,
         asked: wifi::Asked,
+    },
+    /// A trace request the device answers itself, once `handed` over.
+    Traces {
+        id: u32,
+        handed: bool,
     },
 }
 
@@ -756,7 +764,8 @@ impl Runtime {
             | Job::ScreenBody { id, .. }
             | Job::ScreenSave { id }
             | Job::Listing { id, .. }
-            | Job::Wifi { id, .. } => Some(*id),
+            | Job::Wifi { id, .. }
+            | Job::Traces { id, .. } => Some(*id),
         };
         if let Some(id) = job_id
             && current.as_ref().is_none_or(|r| r.id != id)
@@ -876,6 +885,12 @@ impl Runtime {
                 self.route_screens(request);
             }
             _ if path == "/api/wifi" || path.starts_with("/api/wifi/") => self.route_wifi(request),
+            (Method::Get, _) if path == "/api/traces" || path.starts_with("/api/traces/") => {
+                self.phone.w().job = Job::Traces { id, handed: false };
+            }
+            _ if path == "/api/traces" || path.starts_with("/api/traces/") => {
+                self.reply(id, 405, None);
+            }
             (Method::Post, "/api/close") => {
                 self.reply(id, 204, None);
                 self.phone.wanted = Some(None);
@@ -1201,6 +1216,19 @@ impl Runtime {
             Job::ScreenSave { .. } => self.progress_screen_save(),
             Job::Listing { .. } => self.progress_listing(server),
             Job::Wifi { .. } => {}
+            Job::Traces { id, handed } => {
+                let id = *id;
+                if *handed {
+                    // A long download is activity, not an idle session.
+                    if let Some(session) = self.phone.session.as_mut() {
+                        session.last_request_ms = now;
+                    }
+                } else if server.answer_traces(id) {
+                    self.phone.w().job = Job::Traces { id, handed: true };
+                } else {
+                    self.reply(id, 503, Some(r#"{"error":"traces"}"#));
+                }
+            }
         }
     }
 

@@ -698,6 +698,61 @@ fn a_record_lost_after_a_reopen_is_a_hole_even_at_the_end_of_its_chunk() {
 }
 
 #[test]
+fn a_bounded_reader_reads_what_next_reads_and_never_more_than_it_may() {
+    let mut media = formatted(8, 64);
+    let mut s = sector();
+    let mut store = mount(&mut media, &mut s).unwrap();
+    let mut file = store.create(&mut media, &name("a"), None, &mut s).unwrap();
+    for k in 0..70u8 {
+        file.append(&mut store, &mut media, &[k; PAYLOAD], &mut s)
+            .unwrap();
+    }
+    file.append(&mut store, &mut media, &[0xee; 7], &mut s)
+        .unwrap();
+    file.sync(&mut store, &mut media, &mut s).unwrap();
+    // A hole in the full chunk; the last chunk ends after 7 records.
+    media.set(DATA + 9, [0; SECTOR_SIZE]);
+    let expected = events(&mut media, "a");
+    assert!(expected.contains(&"hole 9..10".into()), "{expected:?}");
+    let store = mount(&mut media, &mut s).unwrap();
+    let mut reader = store.reader(&mut media, &name("a"), &mut s).unwrap();
+    let (mut out, mut found, mut calls) = ([0u8; PAYLOAD], Vec::new(), 0);
+    let table = store.head.table() as u64;
+    loop {
+        calls += 1;
+        let (before, mut reads) = (media.reads, 2);
+        let next = reader
+            .next_within(&store, &mut media, &mut out, &mut s, &mut reads)
+            .unwrap();
+        assert!(
+            media.reads - before <= 2 + table,
+            "a call reads 2 records at most"
+        );
+        match next {
+            None => continue,
+            Some(Next::Record(n)) => found.push(std::format!("{:02x}x{n}", out[0])),
+            Some(Next::Hole { from, to }) => found.push(std::format!("hole {from}..{to}")),
+            Some(Next::End) => break,
+        }
+    }
+    assert_eq!(found, expected);
+    assert!(calls > 64, "the end of the last chunk took {calls} calls");
+    for record in 0..140 {
+        let mut sought = store.reader(&mut media, &name("a"), &mut s).unwrap();
+        sought.seek(&store, &mut media, record, &mut s).unwrap();
+        let mut at = store
+            .reader_at(&mut media, &name("a"), record, &mut s)
+            .unwrap();
+        for _ in 0..3 {
+            let (mut a, mut b) = ([0u8; PAYLOAD], [0u8; PAYLOAD]);
+            let read = at.next(&store, &mut media, &mut a, &mut s).unwrap();
+            let want = sought.next(&store, &mut media, &mut b, &mut s).unwrap();
+            assert_eq!((read, a), (want, b), "record {record}");
+        }
+    }
+}
+
+#[test]
 fn an_appender_that_failed_writes_nothing_more() {
     let mut media = formatted(8, 8);
     let mut s = sector();

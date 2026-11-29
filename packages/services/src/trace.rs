@@ -24,6 +24,7 @@ use device_api::observation::Availability;
 use device_api::server::{self, AccessPointState, Method};
 
 pub mod determined;
+pub mod download;
 pub mod log;
 pub mod media;
 pub mod origin;

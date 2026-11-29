@@ -26,6 +26,10 @@ pub(super) struct Transport {
     pub(super) pending: Vec<u8>,
     pub(super) finished: bool,
     next_id: u32,
+    /// Requests handed to the device's own trace downloads.
+    pub(super) handed: Vec<u32>,
+    /// The device keeps no traces to serve.
+    pub(super) no_traces: bool,
 }
 
 impl Transport {
@@ -95,6 +99,13 @@ impl Server for Transport {
         if self.request.as_ref().is_some_and(|r| r.id == id) {
             self.finished = true;
         }
+    }
+    fn answer_traces(&mut self, id: u32) -> bool {
+        if self.no_traces {
+            return false;
+        }
+        self.handed.push(id);
+        true
     }
 }
 
@@ -1035,7 +1046,11 @@ const PAIRING: Pairing = Pairing {
 
 /// The Bluetooth session a paired `runtime` opens; the phone's link is
 /// advertising.
-fn over_bluetooth<'a>(runtime: &'a mut Runtime, journal: &'a mut Journal, now: u64) -> Phone<'a> {
+pub(super) fn over_bluetooth<'a>(
+    runtime: &'a mut Runtime,
+    journal: &'a mut Journal,
+    now: u64,
+) -> Phone<'a> {
     attach(runtime);
     runtime.follow_pairing(Some(PAIRING));
     let mut phone = Phone {

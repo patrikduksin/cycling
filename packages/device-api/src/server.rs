@@ -145,6 +145,13 @@ pub trait Server {
     /// on Bluetooth.
     #[take]
     fn link(&mut self) -> PhoneLink;
+    /// Hand request `id`, for `/api/traces` or a file in it, to the device,
+    /// which answers it in full from its own stored traces: the
+    /// application writes nothing more for it. The traces' bytes never
+    /// pass through the application, so the trace being recorded does not
+    /// carry them. False when the device keeps no traces.
+    #[request(refreshes)]
+    fn answer_traces(&mut self, id: u32) -> bool;
 }
 
 /// Soft access point settings. The password is WPA2-Personal, 8 to 63 bytes.

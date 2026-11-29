@@ -47,6 +47,10 @@ struct Exchange {
     inbox: &'static mut [u8],
     held: usize,
     finished: bool,
+    /// The device answers trace requests: its downloads have their memory.
+    traces: bool,
+    /// The request handed to the device's trace downloads.
+    handed: Option<u32>,
 }
 
 static EXCHANGE: Mutex<RefCell<Exchange>> = Mutex::new(RefCell::new(Exchange {
@@ -60,6 +64,8 @@ static EXCHANGE: Mutex<RefCell<Exchange>> = Mutex::new(RefCell::new(Exchange {
     inbox: &mut [],
     held: 0,
     finished: false,
+    traces: false,
+    handed: None,
 }));
 
 fn with<R>(f: impl FnOnce(&mut Exchange) -> R) -> R {
@@ -176,6 +182,29 @@ impl device_api::server::Server for Server {
     fn link(&mut self) -> PhoneLink {
         with(|e| e.link)
     }
+    fn answer_traces(&mut self, id: u32) -> bool {
+        with(|e| {
+            if e.traces && e.request.as_ref().is_some_and(|r| r.id == id) && !e.finished {
+                e.handed = Some(id);
+            }
+            e.traces
+        })
+    }
+}
+
+/// The device's trace downloads are in place: trace requests are theirs
+/// to answer from now on.
+pub fn answer_traces() {
+    with(|e| e.traces = true);
+}
+
+/// The request the application handed to the device's trace downloads,
+/// while it waits for its answer.
+pub fn handed() -> Option<u32> {
+    with(|e| {
+        e.handed
+            .filter(|id| !e.finished && e.request.as_ref().is_some_and(|r| r.id == *id))
+    })
 }
 
 /// A peer's bytes in, as a transport receives them.

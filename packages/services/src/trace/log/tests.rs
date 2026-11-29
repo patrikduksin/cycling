@@ -430,6 +430,9 @@ impl Server for Phone {
     fn link(&mut self) -> device_api::server::PhoneLink {
         device_api::server::PhoneLink::Off
     }
+    fn answer_traces(&mut self, _: u32) -> bool {
+        false
+    }
 }
 
 impl AccessPoint for Phone {

@@ -321,6 +321,12 @@ impl Drain {
         self.written
     }
 
+    /// The bytes of [`Drain::written`] in records on the card: all but
+    /// the partly filled record the next sync writes.
+    pub fn durable(&self) -> u64 {
+        self.written - (store::PAYLOAD - self.appender.room()) as u64
+    }
+
     /// This pass's share: every [`SYNC_MS`] the recorder's open block goes
     /// to the spool; then the whole records of the header and the spool
     /// `budget` allows; and, in a pass that wrote none, every [`SYNC_MS`]

@@ -261,6 +261,11 @@ TASKS = [
     ),
     task('wifi-setup', 'Save current NetworkManager Wi-Fi credentials privately', f'{DEV}connectivity.wifi setup'),
     task(
+        'traces-wifi',
+        'Download a stored trace over Wi-Fi in pieces as the phone does, with a range, 404 and 416',
+        f'{DEV}connectivity.traces',
+    ),
+    task(
         'screens-wifi',
         'Change the main ride page over Wi-Fi as a phone would, restart, read it back and restore it',
         f'{DEV}connectivity.screens',

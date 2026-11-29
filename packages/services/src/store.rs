@@ -510,6 +510,8 @@ struct Chain {
     count: u32,
     first: (u32, Option<u32>),
     last: u32,
+    /// The chunk at the position asked for, and its records when partial.
+    at: Option<(u32, Option<u32>)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -656,13 +658,15 @@ impl Store {
         Ok(best)
     }
 
+    /// The chunks of the file in `slot`, and the one at `position`.
     fn chain(
         &self,
         media: &mut impl ReadWrite,
         slot: usize,
+        position: u32,
         sector: &mut Sector,
     ) -> Result<Chain, Error> {
-        let (mut count, mut first, mut last) = (0, None, None);
+        let (mut count, mut first, mut last, mut at) = (0, None, None, None);
         self.table(media, sector, |chunk, link| {
             if let Some(link) = link
                 && link.slot == slot
@@ -671,15 +675,21 @@ impl Store {
                 if link.position == 0 {
                     first = Some((chunk, link.partial));
                 }
+                if link.position == position {
+                    at = Some((chunk, link.partial));
+                }
                 if last.is_none_or(|(p, _)| link.position > p) {
                     last = Some((link.position, chunk));
                 }
             }
         })?;
         match (first, last) {
-            (Some(first), Some((position, last))) if position + 1 == count => {
-                Ok(Chain { count, first, last })
-            }
+            (Some(first), Some((position, last))) if position + 1 == count => Ok(Chain {
+                count,
+                first,
+                last,
+                at,
+            }),
             _ => Err(Error::Corrupt),
         }
     }
@@ -896,7 +906,7 @@ impl Store {
         sector: &mut Sector,
     ) -> Result<Appender, Error> {
         let (slot, id) = self.find(media, name, sector)?;
-        let chain = self.chain(media, slot, sector)?;
+        let chain = self.chain(media, slot, 0, sector)?;
         let (chunk, position) = (self.head.chunk, chain.count - 1);
         let mut records = chunk;
         while records > 0 {
@@ -928,9 +938,26 @@ impl Store {
         name: &Name,
         sector: &mut Sector,
     ) -> Result<Reader, Error> {
+        self.reader_at(media, name, 0, sector)
+    }
+
+    /// A reader of `name` from record `record`: [`Store::reader`] and
+    /// [`Reader::seek`] in one, with one read of the chunk table.
+    pub fn reader_at(
+        &self,
+        media: &mut impl ReadWrite,
+        name: &Name,
+        record: u32,
+        sector: &mut Sector,
+    ) -> Result<Reader, Error> {
         let (slot, id) = self.find(media, name, sector)?;
-        let chain = self.chain(media, slot, sector)?;
-        let (chunk, partial) = chain.first;
+        let position = record / self.head.chunk;
+        let chain = self.chain(media, slot, position, sector)?;
+        let (position, index, (chunk, partial)) = match chain.at {
+            Some(at) => (position, record % self.head.chunk, at),
+            // Past the end: `next` finds none.
+            None => (chain.count, 0, chain.first),
+        };
         Ok(Reader {
             store: self.head.id,
             generation: self.head.generation,
@@ -938,9 +965,10 @@ impl Store {
             id,
             chunks: chain.count,
             chunk,
-            end: (chain.count > 1).then(|| partial.unwrap_or(self.head.chunk)),
-            position: 0,
-            index: 0,
+            end: (position + 1 < chain.count).then(|| partial.unwrap_or(self.head.chunk)),
+            position,
+            index,
+            probe: None,
         })
     }
 
@@ -1250,6 +1278,9 @@ pub struct Reader {
     end: Option<u32>,
     position: u32,
     index: u32,
+    /// While record `index` does not read back: the next record of its
+    /// chunk to try, to learn whether `index` was lost or ends the file.
+    probe: Option<u32>,
 }
 
 impl Reader {
@@ -1279,7 +1310,7 @@ impl Reader {
     ) -> Result<(), Error> {
         let (chunk, partial) = store.locate(media, self.slot, position, sector)?;
         self.end = (position + 1 < self.chunks).then(|| partial.unwrap_or(store.head.chunk));
-        (self.chunk, self.position) = (chunk, position);
+        (self.chunk, self.position, self.probe) = (chunk, position, None);
         Ok(())
     }
 
@@ -1301,6 +1332,7 @@ impl Reader {
             self.enter(store, media, position, sector)?;
         }
         self.index = record % store.head.chunk;
+        self.probe = None;
         Ok(())
     }
 
@@ -1313,11 +1345,29 @@ impl Reader {
         out: &mut [u8; PAYLOAD],
         sector: &mut Sector,
     ) -> Result<Next, Error> {
+        let mut reads = usize::MAX;
+        let next = self.next_within(store, media, out, sector, &mut reads)?;
+        Ok(next.unwrap_or(Next::End))
+    }
+
+    /// [`Reader::next`], reading at most `reads` records: `None` when they
+    /// ran out first, and the next call goes on from there. A record that
+    /// does not read back is told from the file's end by trying the rest of
+    /// its chunk, up to 511 reads, so a caller that must stay brief reads
+    /// through this.
+    pub fn next_within(
+        &mut self,
+        store: &Store,
+        media: &mut impl ReadWrite,
+        out: &mut [u8; PAYLOAD],
+        sector: &mut Sector,
+        reads: &mut usize,
+    ) -> Result<Option<Next>, Error> {
         self.check(store)?;
         let chunk = store.head.chunk;
         loop {
             if self.position >= self.chunks {
-                return Ok(Next::End);
+                return Ok(Some(Next::End));
             }
             if self.end.is_some_and(|end| self.index >= end) {
                 self.enter(store, media, self.position + 1, sector)?;
@@ -1325,20 +1375,30 @@ impl Reader {
                 continue;
             }
             if self.index == chunk {
-                return Ok(Next::End);
+                return Ok(Some(Next::End));
             }
+            if *reads == 0 {
+                return Ok(None);
+            }
+            *reads -= 1;
+            // Read again on each call: an appender may have written it since.
             let from = self.record(store);
             let found = store.record(media, self.id, self.chunk, self.index, from, sector)?;
             if let Some(length) = found {
                 out[..length].copy_from_slice(&sector[RECORD_HEADER..RECORD_HEADER + length]);
-                self.index += 1;
-                return Ok(Next::Record(length));
+                (self.index, self.probe) = (self.index + 1, None);
+                return Ok(Some(Next::Record(length)));
             }
             // Records are written once and in order: one that reads back
             // after this one means this one was lost.
+            let mut after = self.probe.unwrap_or(self.index + 1);
             let limit = self.end.unwrap_or(chunk);
-            let mut after = self.index + 1;
             while after < limit {
+                if *reads == 0 {
+                    self.probe = Some(after);
+                    return Ok(None);
+                }
+                *reads -= 1;
                 let number = from + after - self.index;
                 if store
                     .record(media, self.id, self.chunk, after, number, sector)?
@@ -1348,12 +1408,13 @@ impl Reader {
                 }
                 after += 1;
             }
+            self.probe = None;
             if after == limit && self.end.is_none() {
-                return Ok(Next::End);
+                return Ok(Some(Next::End));
             }
             self.index = after;
             let to = self.record(store);
-            return Ok(Next::Hole { from, to });
+            return Ok(Some(Next::Hole { from, to }));
         }
     }
 }

@@ -21,6 +21,7 @@ A request is METHOD PATH, optionally followed by a body: inline text, or
 
 import argparse
 import ctypes
+import hashlib
 import json
 import os
 import socket
@@ -328,6 +329,7 @@ def run_requests(channel, requests, args):
             'status': lines[0],
             'headers': lines[1:],
             'body_bytes': len(body),
+            'body_sha256': hashlib.sha256(body).hexdigest(),
             'ms': round(seconds * 1000),
             'counters': counters(channel),
         }

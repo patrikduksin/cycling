@@ -1,5 +1,6 @@
 //! Headless backend: production parser, shell handlers, journals and SDK runtime.
 use crate::ant::SimulatedAnt;
+use crate::bulk::SimBulk;
 use crate::compare::Tap;
 use crate::devices::Battery;
 use crate::devices::DisplayDevice;
@@ -40,7 +41,7 @@ use firmware_services::trace::media::Volumes;
 use firmware_services::trace::origin::{self, Memory};
 use firmware_services::trace::recorder::{Recorder, Sink};
 use firmware_services::trace::redact;
-use firmware_services::trace::spool::{self, Spool, Staging};
+use firmware_services::trace::spool::{self, Card, Spool, Staging};
 use firmware_services::trace::tail;
 use firmware_services::trace::{Activity, Consumers, Event, Gnss, Health, Vitals};
 use firmware_shell::storage::{Error as StoreError, Loaded, Settings, Store};
@@ -1110,6 +1111,13 @@ fn terminal_read(command: Command) -> Option<&'static str> {
 }
 
 impl Devices {
+    /// The phone's trace request, answered unrecorded after the drain.
+    fn serve_traces(&mut self, file: &spool::File, bulk: &SimBulk, card: Card, now: u64) {
+        if let Devices::Simulated(sim) = self {
+            sim.phone_server.serve_traces(file, bulk, card, now);
+        }
+    }
+
     #[allow(clippy::type_complexity)]
     fn raw<'a>(
         &'a mut self,
@@ -1851,6 +1859,8 @@ impl Session {
             self.trace.blocks().sink_mut().spool = None;
         }
         self.trace.drain(&self.bulk, card, self.now);
+        let file = &self.trace.file;
+        self.devices.serve_traces(file, &self.bulk, card, self.now);
         self.forget_as_recorded();
     }
     /// Whether the card admits work after this pass, as the C606's power

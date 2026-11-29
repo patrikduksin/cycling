@@ -688,15 +688,15 @@ fn traced_pass(
     if sdk.wipes_traces() {
         trace.storage_formatted();
     }
-    trace.drain(
-        world.unrecorded_bulk(),
-        firmware_services::trace::spool::Card::of(
-            !device::capabilities::power::ACCESS.closed(),
-            sdk.recorder_busy(),
-            sdk.shutdown_due(),
-        ),
-        now,
+    let card = firmware_services::trace::spool::Card::of(
+        !device::capabilities::power::ACCESS.closed(),
+        sdk.recorder_busy(),
+        sdk.shutdown_due(),
     );
+    trace.drain(world.unrecorded_bulk(), card, now);
+    // The phone's trace downloads read the card after the drain wrote it,
+    // unrecorded, as the trace's own file is.
+    trace.serve_phone(world.unrecorded_bulk(), card, now);
     stage_ended(Stage::Drain);
     quiet
 }

@@ -25,6 +25,7 @@ use device::drivers::external::Owned;
 use device::drivers::psram;
 use device_api::bulk::ReadWrite;
 use device_api::journal::Latest;
+use firmware_services::trace::download::{Downloads, Recording};
 use firmware_services::trace::log::Log;
 use firmware_services::trace::media::{Memory as Media, Volumes};
 use firmware_services::trace::origin::{self, Found, Memory, Terrain};
@@ -88,6 +89,8 @@ const WARNINGS: usize = 2048;
 const HEADER: usize = 256;
 
 const MEDIA: Media = Media::with_crc(esp_hal::rom::crc::crc32_le);
+/// Placed from flash, not built on the stack.
+const DOWNLOADS: Downloads = Downloads::new();
 
 struct Start {
     boot: u32,
@@ -113,6 +116,8 @@ pub struct Trace {
     /// When the current activity window began, and the frames sent then.
     window_ms: u64,
     frames: u32,
+    /// The phone's downloads of the stored traces; none without PSRAM.
+    downloads: Option<&'static mut Downloads>,
 }
 
 impl Trace {
@@ -131,6 +136,10 @@ impl Trace {
         let mut log = Log::new(recording, media);
         log.redact();
         log.open(memory);
+        let downloads = psram::place(DOWNLOADS);
+        if downloads.is_some() {
+            device::drivers::exchange::answer_traces();
+        }
         Self {
             log: crate::external(|| RefCell::new(log)),
             observed: crate::external(Observed::default),
@@ -144,6 +153,7 @@ impl Trace {
             vitals: Vitals::default(),
             window_ms: 0,
             frames: 0,
+            downloads,
         }
     }
 
@@ -514,6 +524,25 @@ impl Trace {
             log::info!(target: "trace", "recording file={}", drain.name().as_str());
         }
         Self::ended(&mut log, passed);
+    }
+
+    /// Answer the trace request VANA handed the exchange, from the card
+    /// read unrecorded, as `card` allows (`trace::download`). Not inlined,
+    /// so its locals stay out of the console task's frame.
+    #[inline(never)]
+    pub fn serve_phone(&mut self, bulk: &mut impl ReadWrite, card: Card, now: u64) {
+        let Some(downloads) = self.downloads.as_deref_mut() else {
+            return;
+        };
+        downloads.serve(
+            &mut device::drivers::exchange::Server,
+            device::drivers::exchange::handed(),
+            bulk,
+            Recording::of(&self.file),
+            card,
+            now,
+            &mut self.sector,
+        );
     }
 
     /// Append everything the spool holds and sync: before a host takes the

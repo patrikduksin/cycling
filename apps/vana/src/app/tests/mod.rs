@@ -18,6 +18,7 @@ mod invariants;
 mod pace;
 mod phone;
 mod phone_page;
+mod phone_traces;
 mod power;
 mod presentation;
 mod recording;

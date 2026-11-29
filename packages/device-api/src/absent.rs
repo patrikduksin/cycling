@@ -298,6 +298,9 @@ impl Server for Absent {
     fn link(&mut self) -> PhoneLink {
         PhoneLink::Unsupported
     }
+    fn answer_traces(&mut self, _: u32) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

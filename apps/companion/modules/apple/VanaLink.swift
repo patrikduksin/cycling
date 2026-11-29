@@ -5,7 +5,7 @@ import UIKit
 final class VanaLink: ExactModule {
     private lazy var link = Link(context: context)
     /// The central starts with the module, so a relaunch iOS made for the
-    /// bike computer finds its restored state, and a bonded one reconnects.
+    /// bike computer finds its restored state.
     required init(context: ExactModuleContext) {
         super.init(context: context)
         link.start()
@@ -15,14 +15,10 @@ final class VanaLink: ExactModule {
     override func destroy() { link.close() }
 }
 
-/// The pipe between the data module and the bike computer. It holds one
-/// connection, or a pending connect, to the remembered peripheral, or scans
-/// for the sync service while it knows none, until the data module says
-/// `forget` or a link fails for want of a bond: iOS keeps a pending connect
-/// until the device is in range, and the supervision timeout alone decides
-/// that a link went. The sync characteristics and the channel need a bond, so
-/// the first read on a new link makes iOS pair. It reports what happens as
-/// events and does what the data module asks; it decides nothing about syncing.
+/// iOS keeps a pending connect until the device is in range, and the
+/// supervision timeout alone decides that a link went. The sync
+/// characteristics and the channel need a bond, so the first read on a new
+/// link makes iOS pair.
 final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, StreamDelegate {
     private let context: ExactModuleContext
     init(context: ExactModuleContext) { self.context = context }
@@ -36,11 +32,8 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     /// The revision the phone did all it can for, u32 LE, written back.
     static let ackCharacteristic = CBUUID(string: "56414E41-0004-4C69-6E6B-C606C606C606")
     static let restore = "computer.cycling.vana.link"
-    /// Set while the module does not look: after `forget`, or a link the
-    /// bike computer refused, until the data module says `look`.
     private static let restKey = "vana.link.rest", peripheralKey = "vana.link.peripheral"
     private static let topic = "vana.link"
-    /// Why an exchange failed when the device closed its channel.
     private static let peerClosed = "closed by the bike computer"
 
     private var central: CBCentralManager?
@@ -71,9 +64,6 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     /// so the device is never left holding one for a suspended app.
     private var background = UIBackgroundTaskIdentifier.invalid
 
-    /// One write and the frames that answer it, up to the empty frame that
-    /// ends a response. Exchanges run one at a time in the order they came,
-    /// each no sooner than `due`.
     private struct Exchange { let send: Data; let due: Date; let timeout: Double; let reply: ExactReply }
     private var queue: [Exchange] = []
     private var current: Exchange?, currentTimeout: DispatchWorkItem?
@@ -126,8 +116,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     /// first after launch, or a new one that a dev client's Open Project or
     /// an update of the data module brought while this module and its link
     /// stayed. The events held for the one before go, and it hears where the
-    /// link stands. A channel the one before opened is not its own; its own
-    /// `open` replaces it.
+    /// link stands.
     private func introduce() {
         events = []
         if let central, let powered = Self.said(central.state) { emit(["powered": powered]) }
@@ -165,7 +154,6 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         UserDefaults.standard.set(on, forKey: Self.restKey)
     }
 
-    /// Forget the peripheral: the next look scans for one.
     private func letGo() {
         closeChannel("forgotten")
         if scanning { central?.stopScan(); scanning = false }
@@ -175,9 +163,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         disconnected("forgotten")
     }
 
-    /// Hold a connection or a pending connect to the remembered device; scan
-    /// for one, by the sync service, while none is known. A
-    /// peripheral already connected, as iOS restores one, is adopted as a
+    /// A peripheral already connected, as iOS restores one, is adopted as a
     /// fresh connect is: its services found again, the data module told.
     private func standBy() {
         guard !resting, let central, central.state == .poweredOn else { return }
@@ -242,15 +228,11 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         emit(["powered": powered])
     }
 
-    /// The scan is for the sync service alone: the first bike computer found is the one.
     func centralManager(_ central: CBCentralManager, didDiscover p: CBPeripheral, advertisementData: [String: Any], rssi: NSNumber) {
         guard scanning else { return }
         use(p)
     }
 
-    /// Why a read or the link failed for want of a bond: `removed` when the
-    /// bike computer dropped the keys iOS holds, `refused` when pairing
-    /// failed; nil for any other failure.
     private static func unbonded(_ error: Error?) -> String? {
         guard let e = error as NSError? else { return nil }
         switch (e.domain, e.code) {
@@ -262,9 +244,6 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         }
     }
 
-    /// The link failed for want of a bond: say why, and stop asking until the
-    /// data module says `look`, so a bike computer that refuses is not asked
-    /// again and again.
     private func unbond(_ why: String) {
         emit(["unbonded": why])
         rest(true)
@@ -427,7 +406,6 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         }
     }
 
-    /// Frames are a u16 LE length and that many bytes; an empty one ends a response.
     private func receive() {
         guard let input = channel?.inputStream else { return }
         var buffer = [UInt8](repeating: 0, count: 4096)

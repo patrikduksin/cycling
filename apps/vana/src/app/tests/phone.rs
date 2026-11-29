@@ -37,7 +37,6 @@ pub(super) struct Transport {
     pub(super) revision: Option<u32>,
     /// A ride held what the phone pulls, as VANA last announced.
     pub(super) held: bool,
-    /// A bond the device just made, until VANA takes it.
     pub(super) bond: Option<device_api::server::Bond>,
 }
 
@@ -1214,8 +1213,6 @@ fn an_unpaired_device_never_serves_bluetooth() {
     assert_eq!(phone.transport.revision, None, "no phone to tell");
 }
 
-/// The saved bond alone decides: a bonded device listens on Bluetooth and
-/// tells the phone the sync revision, with no other pairing.
 #[test]
 fn a_bonded_device_serves_bluetooth_and_announces_the_revision() {
     let mut journal = Journal::erased();
@@ -1239,7 +1236,6 @@ fn a_bonded_device_serves_bluetooth_and_announces_the_revision() {
     );
 }
 
-/// The bonded phone's link is encrypted, so it takes writes as the page does.
 #[test]
 fn bluetooth_takes_every_write() {
     let mut phone = Upload::new();
@@ -1331,8 +1327,6 @@ fn a_wifi_request_answered_as_its_session_closes_still_needs_the_token() {
     assert_eq!(phone.runtime.take_clock_set(), None, "the clock is not set");
 }
 
-/// The bonded phone's request needs no token, also on the pass the
-/// rider's Wi-Fi session opens.
 #[test]
 fn a_bluetooth_request_answered_as_a_session_opens_needs_no_token() {
     let mut journal = Journal::erased();
@@ -1348,8 +1342,6 @@ fn a_bluetooth_request_answered_as_a_session_opens_needs_no_token() {
     assert!(!answer.starts_with("HTTP/1.1 401"), "{answer}");
 }
 
-/// Forgetting the bond, on the device or from the phone, stops the
-/// Bluetooth service and opens the pairing window.
 #[test]
 fn a_forgotten_bond_is_served_no_more() {
     let mut journal = Journal::erased();
@@ -1373,8 +1365,6 @@ fn a_forgotten_bond_is_served_no_more() {
     assert!(phone.runtime.phone().pairable);
 }
 
-/// `DELETE /api/phone` over the bonded link forgets the bond; the phone
-/// then forgets the device in iOS Settings.
 #[test]
 fn the_phone_forgets_its_bond_over_bluetooth() {
     let mut journal = Journal::erased();
@@ -1396,8 +1386,6 @@ fn the_phone_forgets_its_bond_over_bluetooth() {
     assert_eq!(reply, " paired=none link=connected");
 }
 
-/// Only the bonded phone forgets: a Wi-Fi page with the session's token
-/// cannot.
 #[test]
 fn a_wifi_page_cannot_forget_the_phone() {
     let mut journal = Journal::erased();

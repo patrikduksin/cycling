@@ -593,7 +593,6 @@ impl<D: Display, I: InputSource, P: Power, B: device_api::storage::OwnedFlash> S
         }
         Ok(())
     }
-    /// Persist the bonded phone's Bluetooth keys, or forget them.
     pub fn save_bond(&mut self, bond: Option<device_api::server::Bond>) -> bool {
         let previous = core::mem::replace(&mut self.settings.bond, bond);
         let saved = self.save_connectivity();

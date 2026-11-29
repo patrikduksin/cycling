@@ -148,8 +148,7 @@ impl Runtime {
 
     /// Everything that decides what a touch lands on: the page and its
     /// subview (the ride page, the sensor menu's tiles, detail or replacement
-    /// page), a power sheet, a pairing's takeover, and a dark screen. Any
-    /// change cancels a contact in progress.
+    /// page), a power sheet, and a dark screen. Any change cancels a contact in progress.
     ///
     /// Left out on purpose, because touch never acts on them: Home's cursor
     /// (targets have fixed bounds), the end-ride

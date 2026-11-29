@@ -172,9 +172,7 @@ struct Phone {
     drop_after: Option<usize>,
     /// Requests that said the data module had heard nothing yet.
     fresh: usize,
-    /// The module stopped looking, as `forget` and `look` set it.
     resting: bool,
-    /// The cloud's workout asked for.
     cloud_gets: u32,
     /// Writes of the manifest.
     manifest_writes: usize,
@@ -231,7 +229,6 @@ impl Phone {
         }
     }
 
-    /// The peripheral connects; the module reads its revision under the bond.
     fn near(&mut self) -> &mut Phone {
         self.linked = true;
         self.bike.acked = None;
@@ -384,7 +381,6 @@ impl Phone {
                 self.bike.acked = op["revision"].as_u64().map(|n| n as u32);
                 self.reply(json!({}))
             }
-            // The module lets go of the peripheral and stops looking until `look`.
             "forget" | "look" => {
                 self.ops.push(op.clone());
                 let forget = op["op"] == "forget";
@@ -1033,8 +1029,6 @@ fn forgetting_the_bike_computer_keeps_the_rides_on_the_phone() {
     assert!(phone.device().again, "a launch still says to forget VANA in Settings");
 }
 
-/// iOS pairs on the first protected read of a new link; the pass runs once
-/// the link is encrypted, and the bond outlives the app.
 #[test]
 fn a_new_iphone_pairs_on_the_first_link_and_then_syncs() {
     let mut phone = Phone::with(two_rides(), vec![(CLOUD_TOKEN.to_string(), b"t0ken".to_vec())]);
@@ -1056,9 +1050,6 @@ fn a_new_iphone_pairs_on_the_first_link_and_then_syncs() {
     assert!(phone.device().paired, "the bond outlives the app");
 }
 
-/// The bike computer forgot this iPhone (`peerRemovedPairingInformation`),
-/// or iOS forgot it while the bike computer kept the bond: the module stops,
-/// and Pair Again looks once more.
 #[test]
 fn a_link_that_fails_for_its_bond_stops_until_pair_again() {
     let lost = "The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again.";
@@ -1133,7 +1124,6 @@ fn the_link_shows_connected_before_any_channel() {
     assert!(phone.op("open").is_empty(), "reading the tab opens no channel");
 }
 
-/// Each new link sets the device's clock once, even with nothing to move.
 #[test]
 fn each_new_link_sets_the_clock_once_even_with_nothing_new() {
     let mut phone = Phone::new(two_rides(), true);
@@ -1301,9 +1291,6 @@ fn a_screen_holds_the_channel_and_letting_go_closes_it() {
     assert!(matches!(phone.vana.companion.link, Link::Connected(_)));
 }
 
-/// The Swift module holds the link: it reconnects at once on a disconnect,
-/// scans only for the sync service, and lets the peripheral go only when
-/// forgotten or refused for its bond.
 #[test]
 fn the_swift_pipe_keeps_the_link_without_timers() {
     let swift = include_str!("../../modules/apple/VanaLink.swift");

@@ -1,14 +1,9 @@
-//! The phone's Bluetooth bond, apart from the stack: the device's identity
-//! address, what a pairing event does, and how the stack's bond table
-//! follows the one bond the application holds. Pure, so the host tests it.
-
 use device_api::server::Bond;
 
 /// The device's static random identity address, little-endian as the stack
 /// takes it, from its factory Bluetooth MAC (most significant byte first,
 /// as the eFuse reads). Static random addresses carry `0b11` in their two
-/// top bits; the rest stays the unit's own, so each C606 keeps one
-/// identity across boots and flashes and no two share one.
+/// top bits.
 pub fn identity(mac: [u8; 6]) -> [u8; 6] {
     let mut address = mac;
     address.reverse();
@@ -16,36 +11,25 @@ pub fn identity(mac: [u8; 6]) -> [u8; 6] {
     address
 }
 
-/// A pairing event the stack reports on the phone's connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// Numeric Comparison: both sides show these digits.
-    Confirm { digits: u32 },
-    /// Pairing finished: whether the link is MITM-authenticated, and the
-    /// bond the stack made, if the peer bonds.
+    Confirm {
+        digits: u32,
+    },
     Complete {
         authenticated: bool,
         bond: Option<Bond>,
     },
 }
 
-/// What the driver does with an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Show the digits and confirm them.
     Accept { digits: u32 },
-    /// Refuse: the window is closed.
     Refuse,
-    /// Hand the new bond to the application.
     Publish(Bond),
-    /// Nothing to keep: the link may stay, but no bond is published.
     Ignore,
 }
 
-/// The pairing policy. The stack refuses a pairing request outside the
-/// window and every Just Works pairing (the vendor patch); this is the
-/// second check at the confirm, and the rule that only an authenticated
-/// bond made inside the window reaches the application.
 pub fn decide(pairable: bool, event: Event) -> Action {
     match event {
         Event::Confirm { digits } if pairable => Action::Accept { digits },
@@ -58,8 +42,6 @@ pub fn decide(pairable: bool, event: Event) -> Action {
     }
 }
 
-/// How the stack's table becomes the wanted bond: the entries to remove and
-/// the one to add. Running it on the table it produced plans nothing.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Plan {
     pub remove: heapless::Vec<Bond, 4>,

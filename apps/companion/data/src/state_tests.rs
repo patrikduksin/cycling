@@ -67,8 +67,6 @@ fn every_link_under_every_event() {
     assert_eq!(got, want);
 }
 
-/// iOS pairs on a new link's first protected read; the bike computer
-/// dropping the bond, or refusing to pair, ends it until Pair Again.
 #[test]
 fn every_bonding_under_every_event() {
     let states = [Bonding::Unpaired, Bonding::Pairing, Bonding::Bonded, Bonding::Lost, Bonding::Refused];
@@ -132,7 +130,6 @@ fn paired(link: Link, sync: Sync) -> Companion {
     Companion { bond: Bonding::Bonded, link, sync, ..Companion::default() }
 }
 
-/// The peripheral's connection alone shows Connected.
 #[test]
 fn every_link_and_sync_as_the_device_tab_says_it() {
     let syncs = [
@@ -173,8 +170,6 @@ fn every_link_and_sync_as_the_device_tab_says_it() {
     }
 }
 
-/// Each state without a bond says what the rider does next; the two that
-/// stopped the module offer Pair Again.
 #[test]
 fn every_bonding_without_a_bond_as_the_device_tab_says_it() {
     let want = [

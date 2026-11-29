@@ -25,11 +25,8 @@ pub enum Step {
     Plan,
     /// Ask the Swift module for a fresh channel.
     OpenChannel,
-    /// Set the device's clock from the phone's, once per link.
     Clock,
-    /// Ask the device to drop this iPhone's bond (`DELETE /api/phone`).
     Unbond,
-    /// The module forgets the peripheral and stops looking.
     Forget,
     /// Close the channel unless a screen holds it.
     Release,
@@ -193,8 +190,6 @@ pub fn pass() -> Job {
     Job::new([Step::Load, Step::ReadLog, Step::Events, Step::Plan, Step::Pending, Step::Done])
 }
 
-/// Forget the bike computer: it drops this iPhone's bond if it is near,
-/// and the module forgets it either way.
 pub fn forget() -> Job {
     Job::new([Step::OpenChannel, Step::Unbond, Step::Forget])
 }
@@ -475,10 +470,8 @@ impl Vana {
                 if !self.companion.link.ready() {
                     return Err("no channel came".into());
                 }
-                // The device opens a channel only over the bond.
                 self.job(key).reached = true;
             }
-            // Any reply sets the clock as far as the phone can tell, whatever its status.
             Step::Clock => {
                 self.response(outcome)?;
                 if let Some(peer) = self.companion.link.peer() {
@@ -494,7 +487,6 @@ impl Vana {
                 };
                 self.log.note(self.now_ms, said);
             }
-            // The rider forgets VANA in iOS Settings as well: Lost says so.
             Step::Forget => {
                 let _ = self.module_reply(outcome);
                 self.companion.bond = Bonding::Lost;
@@ -689,7 +681,6 @@ impl Vana {
             Record::Read(m) => (m.acked, m.due(self.now_ms, shown)),
             _ => return,
         };
-        // Without a bond the device opens no channel.
         if self.companion.bond != Bonding::Bonded {
             return;
         }
@@ -855,7 +846,6 @@ fn logged(step: &Step) -> Option<String> {
 }
 
 impl Vana {
-    /// The name the cloud keeps this phone's log under, in its account.
     pub(crate) fn log_name(&self) -> Option<String> {
         self.companion.cloud.as_ref()?;
         Some("phone".into())

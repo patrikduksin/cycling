@@ -11,16 +11,7 @@
 //! or when a ride starts; then the access point stops and the station
 //! returns to the home network.
 //!
-//! The paired iPhone needs no session. While the device holds the phone's
-//! bond (`pairing`) and no Wi-Fi session is open, VANA serves Bluetooth
-//! requests as they come, through rides too; the link is the driver's, held
-//! until the phone leaves. The driver serves only the bonded phone's
-//! encrypted link, so every route is served on a request that came over it
-//! (`Request::via`), writes included, and `DELETE /api/phone` forgets the
-//! bond from the phone. While the recorder is busy only `/api/status` is
-//! answered; every other route answers 503 `ride` with a `Retry-After`, an
-//! upload under way stops, and the announce says the ride holds what the
-//! phone pulls, so the device does not remind it. VANA announces a sync revision the device publishes to
+//! VANA announces a sync revision the device publishes to
 //! the phone (`Server::announce`), which moves when a ride ends: that saves
 //! a ride and may clear the workout it played. The device offsets it by a
 //! random number each boot, so a new boot, and the trace the one before
@@ -85,9 +76,6 @@ const PASSWORD_GROUPS: usize = 3;
 const GROUP: usize = 4;
 const SSID_PREFIX: &str = "VANA-";
 const SSID_ALPHABET: &[u8] = b"0123456789ABCDEF";
-/// With no bond, an idle link is read this often, so a device no phone
-/// pairs with records little; a phone that starts pairing waits at most
-/// this long for the device's digits.
 const IDLE_LINK_MS: u64 = 500;
 /// A Wi-Fi session without requests ends after this long.
 pub const IDLE_MS: u64 = 10 * 60 * 1000;
@@ -295,13 +283,10 @@ pub(super) struct Phone {
     work: Option<&'static mut Work>,
     /// A network the phone asked to join, kept past the session it may end.
     join: wifi::Join,
-    /// The phone's bond the shell holds, and a change waiting to be saved.
     pairing: pairing::Pairings,
     page: page::Flow,
     takeover: page::Takeover,
-    /// The phone's Bluetooth link, as last read.
     link: PhoneLink,
-    /// An idle link with no bond is read again from this time on.
     link_due: u64,
     /// What the phone pulls last changed at this revision
     /// (`Server::announce`): zero at boot, moved by each ride's end.

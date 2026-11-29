@@ -18,9 +18,7 @@ const INBOX: usize = 4096;
 pub struct SimServer {
     pub listening: Listen,
     pub phone_on: bool,
-    /// A phone pairing: the device shows these digits while it confirms.
     pub confirming: Option<u32>,
-    /// A bond the phone just made, until VANA takes it.
     pub bond: Option<device_api::server::Bond>,
     /// The sync revision VANA last announced for the phone.
     pub revision: Option<u32>,

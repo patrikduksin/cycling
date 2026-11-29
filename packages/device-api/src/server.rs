@@ -113,7 +113,6 @@ impl core::fmt::Debug for Bond {
 /// What the application hands the phone's transport every pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Phone {
-    /// The one bonded phone, or none.
     pub bond: Option<Bond>,
     /// The pairing window: no bond, or the rider asked to pair a new phone.
     /// Outside it the device refuses every pairing.
@@ -181,7 +180,6 @@ pub trait Server {
     /// The response to request `id` is complete.
     #[request(refreshes)]
     fn finish(&mut self, id: u32);
-    /// The phone's link: advertising, pairing, or held by the bonded phone.
     #[take]
     fn link(&mut self) -> PhoneLink;
     /// Hand request `id`, for `/api/traces` or a file in it, to the device,

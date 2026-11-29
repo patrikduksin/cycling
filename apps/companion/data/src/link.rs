@@ -1,7 +1,3 @@
-//! The frames on the L2CAP channel to the bike computer (issue #560). iOS
-//! encrypts the link once the two are bonded, and the device opens the
-//! channel only over that bond, so the frames carry plain bytes. Each frame
-//! is a `u16` LE length and that many bytes; an empty frame ends a response.
 
 /// The device takes one frame per 256-byte SDU, so the phone's frames are
 /// no longer either.
@@ -13,7 +9,6 @@ fn frame(body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A request's frames, ready for the channel.
 pub fn request(bytes: &[u8]) -> Vec<u8> {
     bytes.chunks(FRAME - 2).flat_map(frame).collect()
 }
@@ -33,8 +28,6 @@ fn frames(mut bytes: &[u8]) -> Result<Vec<&[u8]>, String> {
     Ok(out)
 }
 
-/// One response: the frames the Swift module read, joined up to the empty
-/// frame that ends it.
 pub fn response(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let mut plain = Vec::new();
     for part in frames(bytes)? {
@@ -50,9 +43,6 @@ pub fn response(bytes: &[u8]) -> Result<Vec<u8>, String> {
 pub mod tests {
     use super::*;
 
-    /// The device's side of the channel, as the firmware frames it: the
-    /// request's frames joined, the response in frames of `piece` bytes and
-    /// the empty frame after them.
     pub fn device(bytes: &[u8], serve: impl FnOnce(&[u8]) -> Vec<u8>) -> Vec<u8> {
         let request: Vec<u8> = frames(bytes).expect("whole frames from the phone").concat();
         let mut out: Vec<u8> = serve(&request).chunks(200).flat_map(frame).collect();

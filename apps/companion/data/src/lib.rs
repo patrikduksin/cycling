@@ -55,7 +55,6 @@ pub(crate) enum Record {
     Read(sync::Manifest),
 }
 
-/// The secret that holds the bond's state, as `Bonding::kept` words it.
 const BOND: &str = "vana.bond";
 /// The secret that holds the cloud's sync token.
 const CLOUD_TOKEN: &str = "vana.cloud";
@@ -64,8 +63,6 @@ const FIT_TIMEOUT_MS: u32 = 120_000;
 const NOT_CONNECTED: &str = "Not connected to the bike computer";
 const TOPIC: &str = "vana.link";
 
-/// Requests leave in the order Rust made them: the channel carries one
-/// request at a time, answered in turn.
 fn native(request: Json) -> Answer {
     let mut request = Request::native(request.to_string().into_bytes());
     request.http = HttpScheduling::Ordered;
@@ -173,7 +170,6 @@ impl Vana {
         Ok(r)
     }
 
-    /// The store keeps the bond's state once it changed; a launch reads it back.
     fn keep_bond(&mut self, store: &mut Store) {
         let word = self.companion.bond.kept();
         if !self.secrets_loaded || store.get(BOND) == word {
@@ -197,7 +193,6 @@ impl Vana {
         state::view(&self.companion, manifest, self.now_ms, self.utc_offset_min)
     }
 
-    /// An HTTP request over the channel, `after_ms` from now.
     fn send(&mut self, method: &str, path: &str, body: &str, after_ms: u32, timeout_ms: u32) -> Result<Answer, DataError> {
         self.exchange(method, path, body.as_bytes(), after_ms, timeout_ms).map_err(DataError::Unavailable)
     }
@@ -218,8 +213,6 @@ impl Vana {
         self.send(write.method(), write.path(), &write.body(), after_ms, 15_000)
     }
 
-    /// The device's response to an exchange. A reply that does not frame
-    /// leaves the channel out of step: the next request opens a fresh one.
     fn response(&mut self, outcome: Outcome) -> Result<Vec<u8>, String> {
         let r = self.module_reply(outcome).inspect_err(|_| self.companion.link.channel_lost())?;
         link::response(&bytes(&r, "frames")?).inspect_err(|_| self.companion.link.channel_lost())
@@ -295,7 +288,6 @@ impl Vana {
                     _ => native(json!({ "op": "events" })),
                 })
             }
-            // Pair Again: the module looks for the bike computer once more.
             "look" => {
                 self.companion.bond = Bonding::Unpaired;
                 Ok(native(json!({ "op": "look" })))

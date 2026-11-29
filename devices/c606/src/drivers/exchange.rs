@@ -6,14 +6,6 @@
 //! request that finds the exchange busy waits for it. Every wait is bounded,
 //! and a peer that stops reading loses its request, which the application
 //! sees as `request()` changing.
-//!
-//! Two transports feed it: TCP connections (`http`), one request each, and
-//! the bonded phone's Bluetooth channel (`serve_channel`), request after
-//! request in length-prefixed frames. The controller encrypts the channel's
-//! link, and the Bluetooth driver opens a channel only on a link the bond
-//! authenticated. The application says which transport it listens to, and a
-//! request is claimed and presented only while it listens to the request's
-//! own: a Bluetooth session never answers the network.
 use core::cell::{Cell, RefCell};
 use critical_section::Mutex;
 use device_api::server::{Bond, Listen, Phone, PhoneLink, Request, Transport};
@@ -32,14 +24,10 @@ pub const HEAD_MS: u64 = 5_000;
 const STALL_MS: u64 = 10_000;
 
 struct Exchange {
-    /// The bond and pairing window the application handed over.
     phone: Phone,
-    /// A bond the driver made, until the application hands it back.
     fresh_bond: Option<Bond>,
     listening: Listen,
-    /// Written by the Bluetooth driver, read by the application.
     link: PhoneLink,
-    /// The request claimed; its `via` says which transport it came over.
     request: Option<Request>,
     next_id: u32,
     /// In external RAM, installed by the first transport.
@@ -89,15 +77,12 @@ fn with<R>(f: impl FnOnce(&mut Exchange) -> R) -> R {
 }
 
 impl Exchange {
-    /// The request claimed, while the application listens to its transport.
     fn heard(&self) -> Option<&Request> {
         self.request
             .as_ref()
             .filter(|r| self.listening == Listen::from(r.via))
     }
 
-    /// The request the application is answering: claimed, heard and not
-    /// finished.
     fn live(&self) -> Option<&Request> {
         self.heard().filter(|_| !self.finished)
     }
@@ -106,7 +91,6 @@ impl Exchange {
         self.live().is_some_and(|r| r.id == id)
     }
 
-    /// Request `id` holds the exchange, finished or not, and is still heard.
     fn holds(&self, id: u32) -> bool {
         self.heard().is_some_and(|r| r.id == id)
     }
@@ -137,8 +121,6 @@ pub fn listening() -> Listen {
     with(|e| e.listening)
 }
 
-/// The device hands over the bond and pairing window, once per pass. A
-/// fresh bond the application now holds is no longer pending.
 pub fn set_phone(phone: Phone) {
     with(|e| {
         if e.fresh_bond.is_some() && e.fresh_bond == phone.bond {
@@ -148,8 +130,6 @@ pub fn set_phone(phone: Phone) {
     });
 }
 
-/// What the Bluetooth driver follows: the application's bond, or the one it
-/// just made while the application has not saved it yet.
 pub fn phone() -> Phone {
     with(|e| Phone {
         bond: e.fresh_bond.or(e.phone.bond),
@@ -157,7 +137,6 @@ pub fn phone() -> Phone {
     })
 }
 
-/// The Bluetooth driver completed an authenticated bond with a phone.
 pub fn publish_bond(bond: Bond) {
     with(|e| e.fresh_bond = Some(bond));
 }
@@ -333,10 +312,8 @@ impl Drop for Claim {
     }
 }
 
-/// Claim the exchange for `request` over `via`, waiting for an earlier one
-/// to finish. `early` holds the bytes read with the head; those past the
-/// declared body are not this request's. `None` when the application does
-/// not listen to `via` or the wait ran out.
+/// `early` holds the bytes read with the head; those past the declared body
+/// are not this request's.
 pub(crate) async fn claim(mut request: Request, early: &[u8], via: Transport) -> Option<Claim> {
     let deadline = Instant::now() + Duration::from_millis(QUEUE_MS);
     loop {
@@ -368,7 +345,6 @@ pub(crate) async fn claim(mut request: Request, early: &[u8], via: Transport) ->
     }
 }
 
-/// Whether request `id` still holds the exchange and is still heard.
 fn holds(id: u32) -> bool {
     with(|e| e.holds(id))
 }
@@ -495,11 +471,8 @@ impl<R: ReceiveSdu> Bytes<'_, R> {
     }
 }
 
-/// The phone's requests: the bytes of its frames, each a `u16` little-endian
-/// length and that many bytes, joined in order.
 struct Unframed<'a, R> {
     bytes: Bytes<'a, R>,
-    /// Bytes of the current frame not read yet.
     left: usize,
 }
 
@@ -532,10 +505,8 @@ async fn skip(rx: &mut impl Rx, mut count: u32, scratch: &mut [u8]) -> Option<()
     Some(())
 }
 
-/// Responses as frames, one per SDU; an empty frame ends a response.
 struct Framed<'a, S> {
     tx: S,
-    /// One SDU: the frame's length, then its bytes.
     frame: &'a mut [u8],
     stall: Duration,
     /// A frame waited `stall` to go: the phone stopped reading.
@@ -696,13 +667,10 @@ mod tests {
     /// Tests share the one exchange.
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// Bytes in each of the phone's frames.
     const PHONE_FRAME: usize = 100;
     /// The stall bound the tests serve with.
     const IDLE: Duration = Duration::from_millis(300);
 
-    /// Both ends of a fake L2CAP channel: SDUs the phone sent that are not
-    /// read yet, and SDUs the device sent.
     #[derive(Default)]
     struct Wire {
         incoming: VecDeque<Vec<u8>>,
@@ -743,7 +711,6 @@ mod tests {
         }
     }
 
-    /// One frame of `bytes`: its `u16` little-endian length, then them.
     fn frame(bytes: &[u8]) -> Vec<u8> {
         let mut framed = (bytes.len() as u16).to_le_bytes().to_vec();
         framed.extend_from_slice(bytes);
@@ -751,8 +718,6 @@ mod tests {
     }
 
     impl Channel {
-        /// The phone frames `bytes` and writes them in SDUs of at most
-        /// `piece`, so a frame may span SDUs and an SDU hold frames.
         fn write(&self, bytes: &[u8], piece: usize) {
             let stream: Vec<u8> = bytes.chunks(PHONE_FRAME).flat_map(frame).collect();
             self.0
@@ -761,8 +726,6 @@ mod tests {
                 .extend(stream.chunks(piece).map(<[u8]>::to_vec));
         }
 
-        /// Wait for the next whole response; panics on an SDU that is not
-        /// one frame of at most `piece` bytes.
         async fn response(&self, piece: usize) -> String {
             loop {
                 if let Some(response) = self.take_response(piece) {
@@ -838,8 +801,6 @@ mod tests {
         }
     }
 
-    /// Serve `channel` with an SDU limit of `piece` while `phone` runs; how
-    /// the channel ended.
     fn run_with(
         channel: &Channel,
         piece: usize,
@@ -941,8 +902,6 @@ mod tests {
         });
     }
 
-    /// Frame boundaries carry no meaning: empty frames and a request head
-    /// cut mid-line between frames read as the one request.
     #[test]
     fn frames_are_joined_whatever_their_lengths() {
         let _serial = SERIAL.lock();
@@ -991,9 +950,6 @@ mod tests {
         drop(claim);
     }
 
-    /// The session leaving Bluetooth cuts the phone's request in flight: it
-    /// is gone from the application, and nothing more is answered on the
-    /// channel.
     #[test]
     fn a_session_that_leaves_bluetooth_cuts_the_phone_s_request() {
         let _serial = SERIAL.lock();
@@ -1055,8 +1011,6 @@ mod tests {
         );
     }
 
-    /// While the session listens on the network each of the phone's
-    /// requests gets 503, until the session listens on Bluetooth again.
     #[test]
     fn a_phone_s_requests_get_503_while_the_session_listens_elsewhere() {
         let _serial = SERIAL.lock();

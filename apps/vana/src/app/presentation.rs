@@ -243,7 +243,6 @@ impl Runtime {
         let course = self.course().is_some();
         let light = self.light();
         let navigation = &self.navigation;
-        // A pairing's digits and tick take over from any page.
         let page = match self.pairing_takeover() {
             Some(_) => Page::Phone,
             None => navigation.page(),

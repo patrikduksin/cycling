@@ -15,33 +15,20 @@ pub struct Companion {
 
 pub struct Account(pub String);
 
-/// Whether iOS and the bike computer share a bond. The first protected read
-/// on a new link makes iOS pair by Numeric Comparison; the bike computer
-/// confirms by itself, and the link is encrypted from then on.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Bonding {
-    /// No bike computer yet: the module looks for one by its sync service.
     #[default]
     Unpaired,
-    /// Connected without a bond: iOS asks the rider to confirm the pairing.
     Pairing,
     Bonded,
-    /// The bike computer dropped this iPhone's keys, from VANA or on its own
-    /// Phone page. iOS keeps its copy until the rider forgets VANA in
-    /// Settings, and the module stops looking until Pair Again.
+    /// iOS keeps its copy until the rider forgets VANA in Settings.
     Lost,
-    /// The bike computer would not pair: iOS forgot it while the bike
-    /// computer kept its bond, or another iPhone holds that bond, and its
-    /// pairing window is closed. The module stops looking until Pair Again.
     Refused,
 }
 
-/// Why Core Bluetooth failed a link for want of a bond.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Unbond {
-    /// `peerRemovedPairingInformation`: the bike computer lost the keys iOS holds.
     Removed,
-    /// Pairing failed or was refused.
     Refused,
 }
 
@@ -58,8 +45,6 @@ impl Bonding {
         }
     }
 
-    /// The word the store keeps across launches; none for the states a
-    /// launch starts over from.
     pub fn kept(self) -> Option<&'static str> {
         match self {
             Bonding::Unpaired | Bonding::Pairing => None,
@@ -78,7 +63,6 @@ impl Bonding {
         }
     }
 
-    /// The Device tab's line while there is no bond, and whether it is a failure.
     fn line(self) -> (&'static str, bool) {
         match self {
             Bonding::Unpaired => ("Bring the bike computer close and keep VANA open.", false),
@@ -114,10 +98,8 @@ pub struct Peer {
     pub revision: Option<u32>,
     /// The revision this phone wrote back on this link.
     pub acked: Option<u32>,
-    /// The L2CAP channel open in this link, by the module's count.
     pub channel: Option<u32>,
     pub pass: Option<Running>,
-    /// The phone set the device's clock on this link.
     pub clocked: bool,
 }
 
@@ -169,7 +151,6 @@ pub enum Event {
     PoweredOff(Radio),
     Connected,
     Disconnected,
-    /// A protected read answered: the link is encrypted under a bond.
     Bonded,
     Unbonded(Unbond),
     Revision(u32),
@@ -240,7 +221,6 @@ impl Link {
         }
     }
 
-    /// The open channel.
     pub fn channel(&self) -> Option<u32> {
         match self {
             Link::Connected(p) => p.channel,

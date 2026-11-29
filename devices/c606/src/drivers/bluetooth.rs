@@ -1,15 +1,5 @@
 //! BLE: one sensor as central (discovery, bounded notification bytes), and
 //! beside it the phone's sync channel as peripheral.
-//!
-//! The phone link advertises the sync service whenever the device holds a
-//! bond or its pairing window is open, and no phone holds the link,
-//! whatever the application listens to. The phone pairs by LE Secure
-//! Connections (Numeric Comparison) inside the window; the bonded phone's
-//! link is encrypted and authenticated by the controller, and only on such
-//! a link does the device accept the L2CAP channel, which
-//! `exchange::serve_channel` serves. It runs on its own connection beside
-//! the sensor's, so opening it costs the rider no sensor. A removed bond
-//! ends the link it authenticated.
 
 use bt_hci::cmd::le::LeSetAdvEnable;
 use bt_hci::cmd::le::LeSetScanEnable;
@@ -126,8 +116,6 @@ const STALL: Duration = Duration::from_secs(20);
 /// How often an unacknowledged revision is told again while no channel is
 /// open and no ride holds what the phone would pull.
 const REMIND: Duration = Duration::from_secs(30);
-/// Bonds the stack holds: the phone's, and a new phone's beside it until
-/// the application saves the new one and the old one goes.
 const BONDS: usize = 2;
 /// A pairing runs on the phone's connection, from its confirm to its end:
 /// the stack holds its bond before it reports the end, so the table is
@@ -303,7 +291,6 @@ pub async fn start(bt: BT<'static>) {
         1,
         BONDS,
     > = HostResources::new();
-    // Read only: the eFuse is never written.
     let mac = esp_hal::efuse::interface_mac_address(esp_hal::efuse::InterfaceMacAddress::Bluetooth);
     let mut factory = [0; 6];
     factory.copy_from_slice(&mac.as_bytes()[..6]);
@@ -829,26 +816,17 @@ where
     true
 }
 
-/// The phone link is wanted: the device holds a bond or its pairing window
-/// is open, and the radio is ready and not suspended. Where the application
-/// takes requests from does not matter: the link stays while it serves
-/// Wi-Fi or a ride.
 fn wanted() -> bool {
     let phone = exchange::phone();
     (phone.bond.is_some() || phone.pairable) && CONTROL.with(|c| c.ready() && !c.suspended())
 }
 
-/// Returns once the phone link is no longer wanted.
 async fn unwanted() {
     while wanted() {
         Timer::after_millis(200).await;
     }
 }
 
-/// Follows the application's phone while the device advertises, so the
-/// pairing window and the bond table match what it hands over before a
-/// phone connects (the first passes after boot hand over no bond yet);
-/// returns once the phone link is no longer wanted.
 async fn advertised(stack: &BleStack<'_>) {
     loop {
         sync_phone(stack);
@@ -930,11 +908,6 @@ async fn peripheral_role(stack: &BleStack<'_>, server: &Server<'_>) {
     }
 }
 
-/// Advertise the sync service as `VANA`, quickly until `fast_until` and
-/// slowly after, then hold one phone's connection and serve its channels
-/// until the link ends or the phone link is unwanted. Only the supervision
-/// timeout, the phone, a removed bond or a suspended radio end it: silence
-/// is its normal state.
 async fn phone_link<'a>(
     stack: &'a BleStack<'_>,
     peripheral: &mut BlePeripheral<'a>,
@@ -1086,7 +1059,6 @@ async fn phone_link<'a>(
                     _ => false,
                 };
                 PAIRING.store(false, Ordering::Relaxed);
-                // A published bond authenticated this link.
                 exchange::set_link(if published {
                     PhoneLink::Connected
                 } else {
@@ -1234,8 +1206,6 @@ fn sync_phone(stack: &BleStack<'_>) -> bool {
     !plan.remove.is_empty()
 }
 
-/// Follows the application's phone while a link is up; returns once a
-/// bond was removed, so its peer is let go.
 async fn bond_removed(stack: &BleStack<'_>) {
     while !sync_phone(stack) {
         Timer::after_millis(200).await;

@@ -26,7 +26,6 @@ use device_api::server::Bond;
 
 /// The entropy word a redacting trace records for the access point's.
 pub const ENTROPY: u64 = 0;
-/// The phone's bond a redacting trace records.
 pub const BOND: Bond = Bond([0; Bond::BYTES]);
 /// Each byte of the open session's token, redacted.
 pub const TOKEN: u8 = b'*';

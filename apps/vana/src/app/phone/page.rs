@@ -1,13 +1,3 @@
-//! The Phone page, which the sheet's Phone row opens, and the pairing
-//! takeover. Unpaired, or after Pair new, the page opens the pairing window
-//! and tells the rider to open VANA on the iPhone close by; BACK, the
-//! timeout and leaving the page close it. Paired, it shows the paired page
-//! with Forget and Pair new.
-//!
-//! Whenever a phone pairs, from any screen, its six digits take over the
-//! display while the device confirms them, then a tick once the bond is
-//! made; the screen the rider was on comes back after it. A bond made from
-//! the page's window closes the page.
 use super::Runtime;
 use crate::app::navigation::To;
 use crate::compose::input::OnPage;
@@ -22,10 +12,7 @@ pub const TICK_MS: u64 = 3_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
-    /// The pairing window is open for a new phone.
-    Window {
-        until: u64,
-    },
+    Window { until: u64 },
     Paired,
     Forget,
 }
@@ -43,7 +30,6 @@ pub(super) struct Flow {
 }
 
 impl Flow {
-    /// The page holds the pairing window open for a new phone.
     pub(super) fn pairing_new(&self) -> bool {
         matches!(self.state, Some(State::Window { .. }))
     }
@@ -84,9 +70,6 @@ impl Flow {
         }
     }
 
-    /// The flow lives only while its page is in front: any other page closes
-    /// it, as BACK does. The window outlasts its timeout while a phone is
-    /// confirming its digits.
     fn tick(&mut self, now: u64, in_front: bool, confirming: bool) -> Step {
         match self.state {
             Some(_) if !in_front => self.close(),
@@ -95,7 +78,6 @@ impl Flow {
         }
     }
 
-    /// A phone bonded: the window it was open for has done its work.
     fn bonded(&mut self) -> Step {
         if self.pairing_new() {
             return self.close();
@@ -112,9 +94,6 @@ impl Flow {
     }
 }
 
-/// What takes over the display while a phone pairs, from any screen. It
-/// follows the link alone: the digits while the device confirms them, the
-/// tick once that link comes up bonded.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Takeover {
     #[default]
@@ -145,7 +124,6 @@ impl Takeover {
         bonded
     }
 
-    /// Any key closes the tick; the digits stay until the pairing ends.
     fn dismiss(&mut self) -> bool {
         let tick = matches!(self, Self::Tick { .. });
         if tick {
@@ -191,7 +169,6 @@ impl Runtime {
         self.phone_step(step);
     }
 
-    /// Follow the pass's link into the takeover.
     pub(super) fn phone_page_linked(&mut self, link: PhoneLink, now: u64) {
         let before = self.phone.takeover;
         let bonded = self.phone.takeover.linked(link, now);
@@ -210,8 +187,6 @@ impl Runtime {
         self.display.redraw();
     }
 
-    /// The phone forgot the bond over its link: clear it, and close the
-    /// page's paired view it leaves stale.
     pub(super) fn phone_forgot(&mut self) {
         why!("phone.forgotten_by_phone");
         self.phone.pairing.forget();
@@ -221,12 +196,10 @@ impl Runtime {
         }
     }
 
-    /// What pairing shows over every screen, if anything.
     pub(in crate::app) fn pairing_takeover(&self) -> Option<Shown> {
         self.phone.takeover.shown()
     }
 
-    /// A key while the takeover shows: the tick closes.
     pub(in crate::app) fn pairing_key(&mut self) {
         if self.phone.takeover.dismiss() {
             self.display.redraw();
@@ -245,7 +218,6 @@ impl Runtime {
         self.phone.link == PhoneLink::Connected
     }
 
-    /// What the Phone page shows: the takeover over it, else its own state.
     pub(in crate::app) fn phone_shown(&self) -> Option<Shown> {
         self.pairing_takeover()
             .or_else(|| self.phone.page.shown(self.phone_connected()))

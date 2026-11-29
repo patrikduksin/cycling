@@ -17,7 +17,6 @@ const fn page(act: OnPage, cue: Option<Icon>) -> Option<Button> {
     })
 }
 
-/// The pairing window: the phone on its disc, and what the rider does.
 pub const WINDOW: &Builtin = &Builtin {
     tree: || {
         let gap = LAYOUT.space.gap;
@@ -43,8 +42,6 @@ pub const WINDOW: &Builtin = &Builtin {
     },
 };
 
-/// A phone is pairing: its six digits, large, over every screen. The
-/// device confirms them by itself, so no key acts.
 pub const DIGITS: &Builtin = &Builtin {
     tree: || {
         let gap = LAYOUT.space.gap;

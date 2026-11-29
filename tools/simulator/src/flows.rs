@@ -416,15 +416,12 @@ impl Sim {
         self.device.sim_mut().phone_server.phone_on = on;
     }
 
-    /// An iPhone pairs: the device shows the digits for `confirming` ms,
-    /// then the phone bonds.
     pub fn pair_iphone(&mut self, confirming: u64) {
         self.iphone_confirms();
         self.advance(confirming);
         self.iphone_bonds();
     }
 
-    /// An iPhone starts pairing: the device shows 042917 while it confirms.
     pub fn iphone_confirms(&mut self) {
         self.note(
             crate::sim::NoteKind::Device,
@@ -433,8 +430,6 @@ impl Sim {
         self.device.sim_mut().phone_server.confirming = Some(42_917);
     }
 
-    /// The rider confirmed the digits on the iPhone: the device offers VANA
-    /// the bond, and the phone holds the link.
     pub fn iphone_bonds(&mut self) {
         let server = &mut self.device.sim_mut().phone_server;
         server.bond = Some(device_api::server::Bond(

@@ -29,8 +29,6 @@ fn phone<'a>(runtime: &'a mut Runtime, journal: &'a mut Journal, now: u64) -> Ph
     phone
 }
 
-/// A pass half a second on: VANA reads an idle link with no bond that
-/// often.
 fn pass(phone: &mut Phone, screen: &mut Screen) {
     phone.now += 500;
     phone.runtime.tick_phone_page(phone.now);
@@ -44,8 +42,6 @@ fn paired(phone: &mut Phone) -> String {
     reply
 }
 
-/// The device confirms the digits, the phone holds the link bonded and the
-/// device offers VANA the bond.
 fn bond(phone: &mut Phone, screen: &mut Screen, bond: Bond) {
     phone.transport.link = CONFIRMING;
     pass(phone, screen);
@@ -100,9 +96,6 @@ fn unpaired_the_window_is_open_and_the_page_shows_the_digits_then_saves_the_bond
     assert_eq!(phone.runtime.phone_row(), PhoneRow::Connected);
 }
 
-/// The digits take over whatever the rider looks at, and the screen comes
-/// back after them: at once when the pairing fails, after the tick, or at
-/// a key, when it bonds.
 #[test]
 fn a_pairing_takes_over_any_screen_and_gives_it_back() {
     let mut journal = Journal::erased();

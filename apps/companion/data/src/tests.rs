@@ -21,8 +21,6 @@ fn heard(plain: &[u8], native: &Json) -> Json {
     json!({ "method": line.next(), "path": line.next(), "body": body, "after_ms": native["after_ms"] })
 }
 
-/// The phone's side under test: the data source, its secrets, and a device
-/// behind the Swift module's pipe.
 struct Bench {
     vana: Vana,
     store: Store,
@@ -32,7 +30,6 @@ struct Bench {
 }
 
 impl Bench {
-    /// A launch whose store keeps the bond's state as `word`.
     fn kept(word: Option<&str>) -> Bench {
         let secrets = word.map(|w| (BOND.to_string(), w.as_bytes().to_vec()));
         let store = Store::new(Vana::default().grants(), secrets);
@@ -45,7 +42,6 @@ impl Bench {
         Bench::kept(Some("bonded"))
     }
 
-    /// Bonded, with the channel open.
     fn connected() -> Bench {
         let mut bench = Bench::bonded();
         bench.vana.companion.link = Link::Connected(Peer { channel: Some(1), ..Peer::default() });
@@ -66,7 +62,6 @@ impl Bench {
                 self.heard.push(heard(&plain, request));
                 module_reply(json!({ "frames": B64.encode(frames), "unix_ms": NOW_MS }))
             }
-            // The link is gone: no channel comes.
             "open" if !self.vana.companion.link.ready() => {
                 Outcome::Response(Response { status: 500, headers: Vec::new(), body: b"not connected".to_vec() })
             }

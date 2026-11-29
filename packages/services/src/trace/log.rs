@@ -639,7 +639,6 @@ where
         self.write(|w| recorded.put(w));
     }
 
-    /// The bond's keys never reach a redacting trace: every byte is zero.
     fn bond(&mut self, value: &Bond) {
         let recorded = match self.redacting {
             Some(_) => redact::BOND,

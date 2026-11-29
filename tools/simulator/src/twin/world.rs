@@ -74,7 +74,6 @@ pub struct Recorded {
     parted: Option<(u64, String)>,
     settings: Option<String>,
     lost: Option<u64>,
-    /// A damaged block cut the loaded segment's records short.
     cut: bool,
     /// The last record of each request that repeats: what a call the device
     /// left unrecorded gave.
@@ -405,7 +404,6 @@ impl Recorded {
     }
 
     fn part(&mut self, kind: Kind, why: String) {
-        // Past the cut, the pass reads or leaves what the damage dropped.
         let (kind, why) = match kind {
             Kind::Unrecorded | Kind::LeftOver if self.cut => (
                 Kind::Truncated,
@@ -850,8 +848,6 @@ impl ServerRestore for Recorded {
         })
     }
 
-    /// The bond as recorded: a redacted trace holds it zeroed, which the
-    /// replay saves as the recording saved it.
     fn bond(&mut self) -> Option<Bond> {
         self.answered().then(|| self.get())
     }

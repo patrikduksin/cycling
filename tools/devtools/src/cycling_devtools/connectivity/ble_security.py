@@ -48,9 +48,7 @@ from cycling_devtools.connectivity.ble_http import (
 SECURITY = {'low': 1, 'medium': 2, 'high': 3}
 ATT_CID = 4
 AGENT_PATH = '/computer/cycling/agent'
-# The sync characteristics, by the second group of their UUID.
 CHARACTERISTICS = {'0002': 'psm', '0003': 'revision', '0004': 'ack'}
-# The device reminds of an unacknowledged revision 30 s after the link's last event.
 REMINDER_WAIT = 45
 ATT_ERRORS = {0x05: 'insufficient_authentication', 0x0F: 'insufficient_encryption', 0x02: 'read_not_permitted'}
 
@@ -66,7 +64,6 @@ class SockaddrL2(ctypes.Structure):
 
 
 def l2_socket(address, kind, level, psm=0, cid=0):
-    """A connected L2CAP socket at `level`: the ATT fixed channel (cid 4) or an LE credit channel on `psm`."""
     libc = ctypes.CDLL(None, use_errno=True)
     sock = socket.socket(AF_BLUETOOTH, socket.SOCK_SEQPACKET, BTPROTO_L2CAP)
     local = SockaddrL2(AF_BLUETOOTH, 0, (ctypes.c_ubyte * 6)(), cid, BDADDR_LE_PUBLIC)
@@ -77,8 +74,6 @@ def l2_socket(address, kind, level, psm=0, cid=0):
     peer = SockaddrL2(
         AF_BLUETOOTH, psm, (ctypes.c_ubyte * 6)(*raw), cid, BDADDR_LE_RANDOM if kind == 'random' else BDADDR_LE_PUBLIC
     )
-    # Blocking while it connects: a socket timeout would make libc's connect
-    # return EINPROGRESS.
     sock.settimeout(None)
     if libc.connect(sock.fileno(), ctypes.byref(peer), ctypes.sizeof(peer)) != 0:
         code = ctypes.get_errno()
@@ -95,8 +90,6 @@ def key_size(sock):
 
 
 class Att:
-    """Requests over a raw ATT bearer, one at a time; notifications are kept aside."""
-
     def __init__(self, sock):
         self.sock = sock
         self.notified = []
@@ -143,7 +136,6 @@ class Att:
 
 
 def att_checks(address, kind, level, subscribe):
-    """Read every sync characteristic, write the ack back unchanged, and read then write the revision's CCCD."""
     sock = l2_socket(address, kind, level, cid=ATT_CID)
     try:
         att = Att(sock)
@@ -166,7 +158,6 @@ def att_checks(address, kind, level, subscribe):
 
 
 def notified(address, kind):
-    """Hold an encrypted link that writes nothing and wait for the revision's notification."""
     sock = l2_socket(address, kind, 'high', cid=ATT_CID)
     try:
         att = Att(sock)
@@ -202,8 +193,6 @@ def l2cap_check(address, kind, level):
 
 
 class Agent:
-    """A BlueZ org.bluez.Agent1 that shows and confirms Numeric Comparison digits by itself."""
-
     def __init__(self):
         import dbus
         import dbus.bus
@@ -259,7 +248,6 @@ def device_path(address):
 
 
 def forget(address):
-    """Remove the device and its keys from BlueZ; True when it knew the device."""
     dbus, bus, _manager = bluez()
     path, device = device_path(address)
     if path is None:

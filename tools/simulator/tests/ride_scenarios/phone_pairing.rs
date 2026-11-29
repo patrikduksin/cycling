@@ -48,8 +48,6 @@ fn the_rider_pairs_the_iphone_from_the_sheet_and_the_tick_closes_itself() {
     assert!(sim.on_home(), "{}", sim.screen().text());
 }
 
-/// A pairing's digits take over the screen the rider is on, which comes
-/// back after the tick.
 #[test]
 fn the_digits_take_over_home_and_give_it_back() {
     let mut sim = rider();

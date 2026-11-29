@@ -33,7 +33,6 @@ from pathlib import Path
 SYNC_SERVICE = '56414e41-0001-4c69-6e6b-c606c606c606'
 PSM = 0x0081
 METHODS = ('GET', 'HEAD', 'PUT', 'POST', 'DELETE', 'OPTIONS')
-# Bytes per phone frame, its length included, as the phone app sends them.
 PHONE_FRAME = 256
 
 AF_BLUETOOTH = 31
@@ -90,7 +89,6 @@ def frame(payload):
 
 
 def take_frame(stream):
-    """The first `u16 LE length` frame of `stream`: (payload, rest), or None while incomplete."""
     if len(stream) < 2:
         return None
     (length,) = struct.unpack_from('<H', stream)
@@ -100,8 +98,6 @@ def take_frame(stream):
 
 
 class Channel:
-    """The sync channel over a SEQPACKET socket. SDU boundaries carry no meaning either way."""
-
     def __init__(self, sock):
         self.sock = sock
         self.stream = bytearray()
@@ -122,7 +118,6 @@ class Channel:
         return payload
 
     def send(self, request, piece):
-        """`request` in frames of at most PHONE_FRAME bytes, written as SDUs of `piece`; the SDU count."""
         step = PHONE_FRAME - 2
         parts = [request[at : at + step] for at in range(0, len(request), step)]
         wire = b''.join(frame(part) for part in parts)
@@ -132,7 +127,6 @@ class Channel:
         return -(-len(wire) // piece)
 
     def response(self):
-        """Frames up to the empty one that ends a response."""
         response = bytearray()
         while part := self.frame():
             response += part
@@ -168,12 +162,10 @@ def sync_devices(manager):
 
 
 def choose(devices):
-    """The first device advertising now or still linked to this machine, or None."""
     return next((d for d in devices if 'RSSI' in d or d.get('Connected', False)), None)
 
 
 def discover(seconds):
-    """(address, address type, how it was found) of the first device advertising the sync service."""
     dbus, bus, manager = bluez()
     objects = manager.GetManagedObjects()
     adapters = [path for path, interfaces in objects.items() if 'org.bluez.Adapter1' in interfaces]
@@ -219,8 +211,7 @@ def connect(address, kind, mtu):
     if libc.bind(sock.fileno(), ctypes.byref(local), ctypes.sizeof(local)) != 0:
         raise OSError(ctypes.get_errno(), 'bind')
     sock.setsockopt(SOL_BLUETOOTH, BT_RCVMTU, struct.pack('<H', mtu))
-    # The device opens its channel only on an encrypted, authenticated link:
-    # the kernel pairs first, through the agent, unless BlueZ holds a bond.
+    # The kernel pairs first, through the agent, unless BlueZ holds a bond.
     sock.setsockopt(SOL_BLUETOOTH, BT_SECURITY, struct.pack('BB', BT_SECURITY_HIGH, 0))
     peer = sockaddr(address, BDADDR_LE_RANDOM if kind == 'random' else BDADDR_LE_PUBLIC, PSM)
     sock.settimeout(None)

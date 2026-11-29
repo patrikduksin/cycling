@@ -287,8 +287,7 @@ impl Runtime {
     /// `PHONE` reports the phone session, whether a phone is bonded and its
     /// link, with the digits while a phone confirms them
     /// (`phone::pairing`); `PHONE START [HOME]` opens a session on the
-    /// access point or the home network; `PHONE STOP` closes it. The replies
-    /// carry the session's password and token: the terminal is the owner's.
+    /// access point or the home network; `PHONE STOP` closes it.
     fn phone_command(
         &mut self,
         operation: Option<&str>,

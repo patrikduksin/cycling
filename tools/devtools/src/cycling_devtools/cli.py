@@ -75,7 +75,6 @@ TASKS = [
     task(
         'test-trouble-host',
         'Vendored BLE host tests; their own workspace and target dir, so they run beside test-rust',
-        # The firmware's features, so the security manager's tests run too.
         'cargo test --manifest-path vendor/trouble-host/Cargo.toml --lib --locked --features security,peripheral,central,gatt',
     ),
     task(

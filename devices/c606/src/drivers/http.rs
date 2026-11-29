@@ -95,7 +95,6 @@ pub async fn serve(stack: Stack<'static>) {
                     head: length,
                 })) => {
                     match exchange::claim(request, &head[length..used], Transport::Network).await {
-                        // The connection closes, so owed body bytes need no skipping.
                         Some(claim) => {
                             let _ =
                                 exchange::respond(&mut reader, &mut writer, claim, into, out).await;

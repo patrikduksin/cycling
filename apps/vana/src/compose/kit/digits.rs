@@ -1,5 +1,3 @@
-//! The six digits a pairing phone shows too, large and centred, so the
-//! rider can compare them with the iPhone's at arm's length.
 use crate::compose::data::Data;
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
@@ -13,7 +11,6 @@ use core::fmt::Write;
 
 pub struct DigitsTile;
 
-/// The widest six digits the face draws.
 const WIDEST: &[u8] = b"888888";
 
 impl Tile for DigitsTile {

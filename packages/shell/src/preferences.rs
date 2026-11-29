@@ -86,7 +86,6 @@ pub struct Settings {
     pub wifi: Option<device_api::connectivity::WifiConfig>,
     pub ble: Option<device_api::ble_transport::Selection>,
     pub ble_profile: u8,
-    /// The bonded phone's Bluetooth keys.
     pub bond: Option<device_api::server::Bond>,
     /// Application preferences, opaque to the shell.
     pub app: AppPreferences,

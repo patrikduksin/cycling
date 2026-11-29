@@ -1,14 +1,11 @@
 use crate::device::Civil;
-use crate::link::{Pairing, Session, NONCE};
 use crate::shapes::Device;
 use crate::sync::{Backoff, Fault, Manifest, RideEntry};
 use serde_json::Value as Json;
 
-pub const CODE_VALID_MS: f64 = 3.0 * 60.0 * 1000.0;
-
 #[derive(Default)]
 pub struct Companion {
-    pub pairing: Pairings,
+    pub bond: Bonding,
     pub link: Link,
     pub sync: Sync,
     pub cloud: Option<Account>,
@@ -16,40 +13,81 @@ pub struct Companion {
     pub held: bool,
 }
 
-#[derive(Default)]
-pub struct Pairings {
-    pub saved: Option<Pairing>,
-    pub pending: Option<Pending>,
-    /// The device refused the saved key twice on one link, so it was
-    /// forgotten and the module stopped looking: only a new pairing helps.
-    pub refused: bool,
+pub struct Account(pub String);
+
+/// Whether iOS and the bike computer share a bond. The first protected read
+/// on a new link makes iOS pair by Numeric Comparison; the bike computer
+/// confirms by itself, and the link is encrypted from then on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Bonding {
+    /// No bike computer yet: the module looks for one by its sync service.
+    #[default]
+    Unpaired,
+    /// Connected without a bond: iOS asks the rider to confirm the pairing.
+    Pairing,
+    Bonded,
+    /// The bike computer dropped this iPhone's keys, from VANA or on its own
+    /// Phone page. iOS keeps its copy until the rider forgets VANA in
+    /// Settings, and the module stops looking until Pair Again.
+    Lost,
+    /// The bike computer would not pair: iOS forgot it while the bike
+    /// computer kept its bond, or another iPhone holds that bond, and its
+    /// pairing window is closed. The module stops looking until Pair Again.
+    Refused,
 }
 
-pub struct Pending {
-    pub pairing: Pairing,
-    pub since_ms: f64,
+/// Why Core Bluetooth failed a link for want of a bond.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unbond {
+    /// `peerRemovedPairingInformation`: the bike computer lost the keys iOS holds.
+    Removed,
+    /// Pairing failed or was refused.
+    Refused,
 }
 
-impl Pairings {
-    pub fn next_handshake(&self) -> Option<(&Pairing, With)> {
-        match (&self.pending, &self.saved) {
-            (Some(p), _) => Some((&p.pairing, With::Pending)),
-            (None, Some(s)) => Some((s, With::Saved)),
-            (None, None) => None,
+impl Bonding {
+    pub fn on(self, event: &Event) -> Bonding {
+        match (self, event) {
+            (_, Event::Bonded) => Bonding::Bonded,
+            (_, Event::Unbonded(Unbond::Removed)) => Bonding::Lost,
+            (_, Event::Unbonded(Unbond::Refused)) => Bonding::Refused,
+            (Bonding::Bonded, _) => Bonding::Bonded,
+            (_, Event::Connected) => Bonding::Pairing,
+            (Bonding::Pairing, Event::Disconnected | Event::PoweredOff(_)) => Bonding::Unpaired,
+            (bonding, _) => bonding,
         }
     }
 
-    pub fn wanted_id(&self) -> Option<String> {
-        self.next_handshake().map(|(p, _)| p.id_hex())
+    /// The word the store keeps across launches; none for the states a
+    /// launch starts over from.
+    pub fn kept(self) -> Option<&'static str> {
+        match self {
+            Bonding::Unpaired | Bonding::Pairing => None,
+            Bonding::Bonded => Some("bonded"),
+            Bonding::Lost => Some("lost"),
+            Bonding::Refused => Some("refused"),
+        }
     }
-}
 
-pub struct Account(pub String);
+    pub fn read(word: Option<&str>) -> Bonding {
+        match word {
+            Some("bonded") => Bonding::Bonded,
+            Some("lost") => Bonding::Lost,
+            Some("refused") => Bonding::Refused,
+            _ => Bonding::Unpaired,
+        }
+    }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum With {
-    Saved,
-    Pending,
+    /// The Device tab's line while there is no bond, and whether it is a failure.
+    fn line(self) -> (&'static str, bool) {
+        match self {
+            Bonding::Unpaired => ("Bring the bike computer close and keep VANA open.", false),
+            Bonding::Pairing => ("Tap Pair when iOS asks. The bike computer shows the same code.", false),
+            Bonding::Lost => ("The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again.", true),
+            Bonding::Refused => ("The bike computer did not pair. On it, open Phone and tap Pair new, then tap Pair Again.", true),
+            Bonding::Bonded => ("", false),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,35 +114,11 @@ pub struct Peer {
     pub revision: Option<u32>,
     /// The revision this phone wrote back on this link.
     pub acked: Option<u32>,
-    pub channel: Channel,
+    /// The L2CAP channel open in this link, by the module's count.
+    pub channel: Option<u32>,
     pub pass: Option<Running>,
-    /// The device closed a channel at its first sealed frame on this link:
-    /// a second such close is a refusal of the key.
-    pub struck: bool,
-    /// A handshake proved the key on this link: the device counts the
-    /// phone as connected only from then.
-    pub proved: bool,
-}
-
-#[derive(Debug, Default)]
-pub enum Channel {
-    #[default]
-    Closed,
-    Open { channel: u32, nonce_p: [u8; NONCE] },
-    Hello { channel: u32, nonce_p: [u8; NONCE], with: With },
-    Proving { channel: u32, session: Session, with: With },
-    Ready { channel: u32, session: Session },
-}
-
-impl Channel {
-    pub fn id(&self) -> Option<u32> {
-        match self {
-            Channel::Closed => None,
-            Channel::Open { channel, .. } | Channel::Hello { channel, .. } | Channel::Proving { channel, .. } | Channel::Ready { channel, .. } => {
-                Some(*channel)
-            }
-        }
-    }
+    /// The phone set the device's clock on this link.
+    pub clocked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -134,8 +148,6 @@ impl Default for Sync {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Problem {
-    Refused,
-    CodeRefused,
     Manifest(String),
     Storage(String),
     Account,
@@ -144,8 +156,6 @@ pub enum Problem {
 impl Problem {
     pub fn sentence(&self) -> String {
         match self {
-            Problem::Refused => "The bike computer refused this iPhone. Pair it again.".into(),
-            Problem::CodeRefused => "The bike computer no longer shows that code. Scan it again.".into(),
             Problem::Manifest(why) => format!("This iPhone could not read its sync record ({why})."),
             Problem::Storage(why) => format!("This iPhone could not save a file ({why})."),
             Problem::Account => "The cloud refused this iPhone. Open the link from cycling.computer again.".into(),
@@ -159,8 +169,11 @@ pub enum Event {
     PoweredOff(Radio),
     Connected,
     Disconnected,
+    /// A protected read answered: the link is encrypted under a bond.
+    Bonded,
+    Unbonded(Unbond),
     Revision(u32),
-    Opened { channel: u32, nonce_p: [u8; NONCE] },
+    Opened(u32),
     Closed(u32),
     /// The sync service iOS found lacks these characteristics: a layout it
     /// cached from an older firmware.
@@ -175,15 +188,17 @@ impl Event {
             Event::PoweredOff(radio) => format!("bluetooth {radio:?}").to_lowercase(),
             Event::Connected => "link connected".into(),
             Event::Disconnected => "link lost".into(),
+            Event::Bonded => "link encrypted".into(),
+            Event::Unbonded(Unbond::Removed) => "the bike computer removed the bond".into(),
+            Event::Unbonded(Unbond::Refused) => "pairing failed".into(),
             Event::Revision(n) => format!("revision {n}"),
-            Event::Opened { channel, .. } => format!("channel {channel} opened"),
+            Event::Opened(channel) => format!("channel {channel} opened"),
             Event::Closed(channel) => format!("channel {channel} closed"),
             Event::Missing(what) => format!("the sync service on this iPhone lacks {what}: iOS kept an older layout"),
         }
     }
 
     pub fn parse(v: &Json) -> Option<Event> {
-        use base64::Engine;
         if let Some(p) = v["powered"].as_str() {
             return Some(match p {
                 "on" => Event::PoweredOn,
@@ -198,12 +213,17 @@ impl Event {
         if v.get("disconnected").is_some() {
             return Some(Event::Disconnected);
         }
+        if v.get("bonded").is_some() {
+            return Some(Event::Bonded);
+        }
+        if let Some(why) = v["unbonded"].as_str() {
+            return Some(Event::Unbonded(if why == "removed" { Unbond::Removed } else { Unbond::Refused }));
+        }
         if let Some(n) = v["revision"].as_u64() {
             return Some(Event::Revision(n as u32));
         }
         if v.get("opened").is_some() {
-            let random = base64::engine::general_purpose::STANDARD.decode(v["random"].as_str()?).ok()?;
-            return Some(Event::Opened { channel: v["channel"].as_u64()? as u32, nonce_p: random.try_into().ok()? });
+            return Some(Event::Opened(v["channel"].as_u64()? as u32));
         }
         if let Some(what) = v["missing"].as_str() {
             return Some(Event::Missing(what.into()));
@@ -220,23 +240,16 @@ impl Link {
         }
     }
 
+    /// The open channel.
     pub fn channel(&self) -> Option<u32> {
         match self {
-            Link::Connected(p) => p.channel.id(),
-            _ => None,
-        }
-    }
-
-    /// The open session, once the handshake proved the pairing.
-    pub fn session(&mut self) -> Option<(u32, &mut Session)> {
-        match self {
-            Link::Connected(Peer { channel: Channel::Ready { channel, session }, .. }) => Some((*channel, session)),
+            Link::Connected(p) => p.channel,
             _ => None,
         }
     }
 
     pub fn ready(&self) -> bool {
-        matches!(self, Link::Connected(Peer { channel: Channel::Ready { .. }, .. }))
+        self.channel().is_some()
     }
 
     pub fn on(&mut self, event: Event) {
@@ -253,24 +266,22 @@ impl Link {
                 peer.revision = Some(n);
                 Link::Connected(peer)
             }
-            (Link::Connected(mut peer), Event::Opened { channel, nonce_p }) => {
-                if peer.channel.id() != Some(channel) {
-                    peer.channel = Channel::Open { channel, nonce_p };
-                }
+            (Link::Connected(mut peer), Event::Opened(channel)) => {
+                peer.channel = Some(channel);
                 Link::Connected(peer)
             }
             (Link::Connected(mut peer), Event::Closed(channel)) => {
-                if peer.channel.id() == Some(channel) {
-                    peer.channel = Channel::Closed;
+                if peer.channel == Some(channel) {
+                    peer.channel = None;
                     peer.pass = None;
                 }
                 Link::Connected(peer)
             }
-            (link, Event::Revision(_) | Event::Opened { .. } | Event::Closed(_) | Event::Missing(_)) => link,
+            (link, Event::Revision(_) | Event::Opened(_) | Event::Closed(_) | Event::Missing(_) | Event::Bonded | Event::Unbonded(_)) => link,
         };
     }
 
-    /// The peripheral went: pairing changed or was forgotten.
+    /// The peripheral went: it was forgotten.
     pub fn lost(&mut self) {
         if !matches!(self, Link::NoBluetooth(_)) {
             *self = Link::Searching;
@@ -280,7 +291,7 @@ impl Link {
     /// The channel broke; the link stays.
     pub fn channel_lost(&mut self) {
         if let Link::Connected(peer) = self {
-            peer.channel = Channel::Closed;
+            peer.channel = None;
             peer.pass = None;
         }
     }
@@ -293,23 +304,25 @@ impl Link {
 }
 
 pub fn view(c: &Companion, manifest: &Manifest, now_ms: f64, utc_offset_min: i64) -> Device {
-    let paired = c.pairing.saved.is_some() || c.pairing.pending.is_some();
-    let (status, ink) = match (&c.link, paired) {
-        (_, false) => ("Not Paired", "-exact-secondary-label"),
-        (Link::NoBluetooth(_), _) => ("Bluetooth Off", "vana.red"),
-        (Link::Searching, _) => ("Not Connected", "-exact-secondary-label"),
-        (Link::Connected(_), _) => ("Connected", "vana.green"),
+    let paired = c.bond == Bonding::Bonded;
+    let (status, ink) = match (&c.link, c.bond) {
+        (_, Bonding::Pairing) => ("Pairing", "vana.amber"),
+        (_, Bonding::Unpaired | Bonding::Lost | Bonding::Refused) => ("Not Paired", "-exact-secondary-label"),
+        (Link::NoBluetooth(_), Bonding::Bonded) => ("Bluetooth Off", "vana.red"),
+        (Link::Searching, Bonding::Bonded) => ("Not Connected", "-exact-secondary-label"),
+        (Link::Connected(_), Bonding::Bonded) => ("Connected", "vana.green"),
     };
     let failure = |why: &Problem| (why.sentence(), true);
     let waiting = manifest.waiting_ride().or(manifest.refused_upload()).map(|b| (wait_line(b, now_ms, utc_offset_min), b.fault != Fault::Cut));
     let (line, failed) = match (&c.link, &c.sync) {
-        _ if !paired && c.pairing.refused => failure(&Problem::Refused),
-        _ if !paired => ("Pair with your bike computer".to_string(), false),
         (Link::NoBluetooth(Radio::Off), _) => ("Turn on Bluetooth".into(), false),
         (Link::NoBluetooth(Radio::Unauthorized), _) => ("Allow Bluetooth for VANA in Settings".into(), false),
         (Link::NoBluetooth(Radio::Unsupported), _) => ("Bluetooth needs the iPhone app".into(), false),
+        _ if !paired => {
+            let (line, failed) = c.bond.line();
+            (line.to_string(), failed)
+        }
         (Link::Connected(Peer { pass: Some(r), .. }), _) => (syncing(r), false),
-        _ if c.pairing.pending.is_some() => ("Pairing with your bike computer".into(), false),
         (_, Sync::Failed { why, .. }) => failure(why),
         _ if manifest.token_refused() && c.cloud.is_some() => failure(&Problem::Account),
         (_, Sync::Idle { .. }) if waiting.is_some() => waiting.unwrap_or_default(),
@@ -319,7 +332,7 @@ pub fn view(c: &Companion, manifest: &Manifest, now_ms: f64, utc_offset_min: i64
     };
     Device {
         paired,
-        id: c.pairing.saved.as_ref().map(Pairing::id_hex).unwrap_or_default(),
+        again: matches!(c.bond, Bonding::Lost | Bonding::Refused),
         connected: matches!(c.link, Link::Connected(_)),
         ready: c.link.ready(),
         status: status.into(),

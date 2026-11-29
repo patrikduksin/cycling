@@ -1,9 +1,8 @@
-use super::link::tests::{pairing, Device};
-use super::link::Pairing;
+use super::link::tests::device;
 use super::shapes::{ContractValue, Device as View};
 use super::state::{Link, Sync};
 use super::sync::{Fault, Manifest, Read, RideEntry, BACKOFF_MS, PASSES_PER_REFUSAL, MANIFEST, MANIFEST_BAD};
-use super::{Vana, CLOUD_TOKEN, PAIRING, PEER_CLOSED};
+use super::{Vana, BOND, CLOUD_TOKEN};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use exact_runner::{Answer, DataError, DataSource, Outcome, Request, Response, Store, Value};
@@ -93,6 +92,7 @@ impl Bike {
             (_, r) if self.riding && r != "/api/status" => reply("503 Service Unavailable", &[("Retry-After", "60".to_string())], b"{\"error\":\"ride\"}"),
             ("PUT", "/api/time") if self.refuse_time => reply("409 Conflict", &[], b"{\"error\":\"busy\"}"),
             ("PUT", "/api/time") => reply("204 No Content", &[], b""),
+            ("DELETE", "/api/phone") => reply("204 No Content", &[], b""),
             ("GET", "/api/activities") => {
                 let indexing = self.indexing > 0;
                 self.indexing = self.indexing.saturating_sub(1);
@@ -152,8 +152,6 @@ impl Bike {
 struct Phone {
     vana: Vana,
     store: Store,
-    keyed: Pairing,
-    device: Device,
     bike: Bike,
     files: HashMap<String, Vec<u8>>,
     refuse: HashMap<String, &'static str>,
@@ -172,20 +170,12 @@ struct Phone {
     opened: u32,
     /// Exchanges until the channel drops.
     drop_after: Option<usize>,
-    tamper: bool,
     /// Requests that said the data module had heard nothing yet.
     fresh: usize,
-    /// The id the module looks for, as `pair` and `forget` set it.
-    looking: Option<String>,
-    /// Handshakes whose first sealed exchange times out on the phone.
-    proof_timeouts: u32,
-    /// Handshakes whose first sealed frame the device closes the channel on.
-    close_proofs: u32,
-    /// Sealed exchanges on the open channel.
-    sealed: u32,
-    /// The cloud's workout asked for, and how often by each handshake.
+    /// The module stopped looking, as `forget` and `look` set it.
+    resting: bool,
+    /// The cloud's workout asked for.
     cloud_gets: u32,
-    cloud_at_proof: Vec<u32>,
     /// Writes of the manifest.
     manifest_writes: usize,
     /// The phone's clock, as the Swift module reads it.
@@ -206,7 +196,7 @@ fn failed(why: &str) -> Outcome {
 
 impl Phone {
     fn new(bike: Bike, token: bool) -> Phone {
-        let mut secrets = vec![(PAIRING.to_string(), pairing().link().into_bytes())];
+        let mut secrets = vec![(BOND.to_string(), b"bonded".to_vec())];
         if token {
             secrets.push((CLOUD_TOKEN.to_string(), b"t0ken".to_vec()));
         }
@@ -214,22 +204,15 @@ impl Phone {
     }
 
     fn with(bike: Bike, secrets: Vec<(String, Vec<u8>)>) -> Phone {
-        let looking = secrets.iter().any(|(k, _)| k == PAIRING).then(|| pairing().id_hex());
         Phone {
-            looking,
-            proof_timeouts: 0,
-            close_proofs: 0,
-            sealed: 0,
+            resting: false,
             cloud_gets: 0,
-            cloud_at_proof: Vec::new(),
             manifest_writes: 0,
             clock: NOW_MS,
             shown: false,
             heard_at_cloud: Vec::new(),
             store: Store::new(Vana::default().grants(), secrets),
             vana: Vana::default(),
-            keyed: pairing(),
-            device: Device::new(pairing()),
             bike,
             files: HashMap::new(),
             refuse: HashMap::new(),
@@ -244,16 +227,16 @@ impl Phone {
             channel: 0,
             opened: 0,
             drop_after: None,
-            tamper: false,
             fresh: 0,
         }
     }
 
-    /// The peripheral connects; the module reads its revision.
+    /// The peripheral connects; the module reads its revision under the bond.
     fn near(&mut self) -> &mut Phone {
         self.linked = true;
         self.bike.acked = None;
         self.events.push(json!({ "connected": "VANA" }));
+        self.events.push(json!({ "bonded": true }));
         self.events.push(json!({ "revision": self.bike.revision }));
         self
     }
@@ -302,6 +285,7 @@ impl Phone {
         let mut events = vec![json!({ "powered": "on" })];
         if self.linked {
             events.push(json!({ "connected": "VANA" }));
+            events.push(json!({ "bonded": true }));
             events.push(json!({ "revision": self.bike.revision }));
         }
         events
@@ -365,40 +349,16 @@ impl Phone {
                 if self.drop_after == Some(0) {
                     return self.drop_channel("the app's background time ended");
                 }
-                if op["until"] == "end" && self.sealed == 0 {
-                    self.cloud_at_proof.push(self.cloud_gets);
-                }
-                if op["until"] == "end" && self.sealed == 0 && self.proof_timeouts > 0 {
-                    self.proof_timeouts -= 1;
-                    return self.drop_channel("timed out");
-                }
-                if op["until"] == "end" && self.sealed == 0 && self.close_proofs > 0 {
-                    self.close_proofs -= 1;
-                    return self.drop_channel(PEER_CLOSED);
-                }
-                if op["until"] == "end" {
-                    self.sealed += 1;
-                }
                 self.drop_after = self.drop_after.map(|n| n - 1);
                 let send = B64.decode(op["send"].as_str().unwrap()).unwrap();
-                let at = if op["until"] == "frame" { 0 } else { self.device.sent + 1 };
                 let bike = &mut self.bike;
                 let served = bike.heard.len();
-                let frames = self.device.receive(&send, |plain| bike.serve(plain));
-                // A frame that does not open: the device closes the channel unanswered.
-                if frames.is_empty() {
-                    return self.drop_channel(PEER_CLOSED);
-                }
+                let frames = device(&send, |plain| bike.serve(plain));
                 let heard = self.bike.heard[served..].last().cloned().unwrap_or_default();
                 if !self.shown && self.bike.too_long.iter().any(|id| heard == format!("GET /api/activities/{id}.fit")) {
                     return self.drop_channel("the app's background time ended");
                 }
-                let mut frames = frames;
-                let handshake = self.bike.heard.last().is_some_and(|h| h.starts_with("PUT /api/time"));
-                if self.tamper && op["until"] == "end" && !handshake {
-                    frames[3] ^= 1;
-                }
-                self.reply(json!({ "at": at, "frames": B64.encode(frames) }))
+                self.reply(json!({ "frames": B64.encode(frames) }))
             }
             "open" => {
                 self.ops.push(op.clone());
@@ -408,9 +368,7 @@ impl Phone {
                 self.close_channel();
                 self.opened += 1;
                 self.channel = self.opened;
-                self.sealed = 0;
-                self.device = Device::new(self.keyed.clone());
-                self.events.push(json!({ "opened": 129, "channel": self.channel, "random": B64.encode([0xa0; 16]) }));
+                self.events.push(json!({ "opened": 129, "channel": self.channel }));
                 self.reply(json!({}))
             }
             "close" => {
@@ -426,14 +384,14 @@ impl Phone {
                 self.bike.acked = op["revision"].as_u64().map(|n| n as u32);
                 self.reply(json!({}))
             }
-            // The module lets go of the peripheral on another id or none.
-            "pair" | "forget" => {
+            // The module lets go of the peripheral and stops looking until `look`.
+            "forget" | "look" => {
                 self.ops.push(op.clone());
-                let id = op["id"].as_str().map(str::to_string);
-                if id != self.looking && self.linked {
+                let forget = op["op"] == "forget";
+                if forget && self.linked {
                     self.leave();
                 }
-                self.looking = id;
+                self.resting = forget;
                 self.reply(json!({}))
             }
             _ => {
@@ -563,11 +521,6 @@ impl Phone {
     }
 }
 
-fn rekeyed(id: &str, byte: u8) -> Pairing {
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    Pairing::parse(&format!("vanaride://pair?id={id}&k={}", URL_SAFE_NO_PAD.encode([byte; 32]))).unwrap()
-}
-
 fn two_rides() -> Bike {
     Bike {
         rides: vec![
@@ -627,8 +580,8 @@ fn the_manifest_outlives_the_app() {
 #[test]
 fn a_receipt_the_channel_lost_is_quoted_on_the_next_pass() {
     let mut phone = Phone::new(two_rides(), true);
-    // The hello, the time, the list, the first FIT file; the receipt never arrives.
-    phone.drop_after = Some(4);
+    // The time, the list, the first FIT file; the receipt never arrives.
+    phone.drop_after = Some(3);
     let v = phone.near().pass();
     assert_eq!((v.status.as_str(), v.line.as_str(), v.failed), ("Connected", "Not synced yet", false), "the link outlives the channel");
     assert!(phone.op("ack").is_empty(), "a pass cut short acknowledges nothing");
@@ -842,62 +795,6 @@ fn a_pass_with_no_channel_only_uploads() {
 }
 
 #[test]
-fn a_reply_that_does_not_authenticate_mid_pass_reconnects_without_forgetting() {
-    let mut phone = Phone::new(two_rides(), true);
-    phone.near().pass();
-    phone.bike.rides.push(ride("f12-18", 18, 1_795_500_800, fit(10, 3)));
-    phone.tamper = true;
-    let v = phone.ride_ends().pass();
-    assert_eq!(phone.op("close").len(), 2, "the torn channel closes");
-    assert_eq!(phone.op("ack").len(), 1, "the pass ended short; only the first one acknowledged");
-    assert!(matches!(phone.vana.companion.link, Link::Connected(_)), "the link stays");
-    assert!(!v.failed);
-    phone.tamper = false;
-    phone.pass();
-    assert_eq!(phone.heard("GET /api/activities/f12-18.fit"), 1, "the next pass picks up where it stopped");
-}
-
-/// The device closes a channel whose first sealed frame does not open. Twice
-/// on one link is a refusal: the dead key is forgotten and the module stops
-/// holding a link the device would cut unproved every 30 s.
-#[test]
-fn a_bike_computer_that_refuses_the_key_twice_is_paired_again_and_not_held() {
-    let mut phone = Phone::new(two_rides(), true);
-    phone.keyed = rekeyed("c6060001", 0xbb);
-    let v = phone.near().pass();
-    assert_eq!(phone.channels(), 2, "a second channel asks before the key counts as refused");
-    assert_eq!(phone.heard("GET"), 0);
-    let refused = "The bike computer refused this iPhone. Pair it again.";
-    assert_eq!((v.paired, v.failed, v.status.as_str(), v.line.as_str()), (false, true, "Not Paired", refused));
-    assert_eq!(phone.store.get(PAIRING), None, "the dead key is forgotten");
-    assert_eq!(phone.op("forget").len(), 1, "the module stops holding the link");
-    assert!(!phone.linked);
-    phone.near().pass();
-    assert_eq!(phone.channels(), 2, "with no pairing nothing is asked of the device");
-    assert_eq!(phone.device().line, refused);
-
-    phone.keyed = pairing();
-    phone.run("pair", &[Value::str(&pairing().link())]).unwrap();
-    let v = phone.near().pass();
-    assert_eq!((v.paired, v.line.as_str(), v.failed), (true, "Synced 06:12", false), "a new pairing clears it");
-}
-
-/// A handshake that timed out, or a link that went under it, says nothing
-/// about the key: the device's reminder brings a pass that proves it.
-#[test]
-fn a_handshake_that_times_out_is_tried_again_not_taken_for_a_refusal() {
-    let mut phone = Phone::new(two_rides(), true);
-    phone.proof_timeouts = 1;
-    let v = phone.near().pass();
-    assert!(v.paired && !v.failed, "{}", v.line);
-    assert!(phone.op("ack").is_empty(), "nothing was taken");
-    assert_eq!(phone.op("forget").len(), 0);
-    phone.remind().pass();
-    assert_eq!(phone.manifest().rides.len(), 2, "the reminder's pass proves the key and syncs");
-    assert_eq!(phone.bike.acked, Some(phone.bike.revision));
-}
-
-#[test]
 fn a_ride_list_taken_while_the_device_indexes_is_not_acked() {
     let mut phone = Phone::new(Bike { indexing: 1, ..two_rides() }, true);
     phone.near().pass();
@@ -1066,17 +963,6 @@ fn another_cloud_account_gets_every_file_and_the_old_accounts_fetches_do_not_cou
     assert!(kept(&phone.manifest(), "ride17-1795500720").1);
 }
 
-#[test]
-fn pairing_the_same_bike_computer_again_keeps_the_link() {
-    let mut phone = Phone::new(two_rides(), true);
-    phone.near().pass();
-    phone.run("pair", &[Value::str(&pairing().link())]).unwrap();
-    assert_eq!(phone.device().status, "Connected", "the module keeps the link it holds");
-    let v = phone.pass();
-    assert_eq!((v.line.as_str(), phone.channels()), ("Synced 06:12", 2), "the pairing is proved on that link");
-    assert_eq!(phone.store.get(PAIRING), Some(pairing().link().as_str()));
-}
-
 /// A screen that shows while a pass ends, past its plan, still gets its channel.
 #[test]
 fn a_screen_that_joins_a_pass_past_its_plan_still_gets_a_channel() {
@@ -1127,54 +1013,9 @@ fn the_swift_pipe_adopts_a_peripheral_ios_restored_connected() {
     let connected = body("private func connected(_ p: CBPeripheral)");
     assert!(connected.contains(r#"emit(["connected":"#) && connected.contains("discoverServices"));
     assert!(!body("willRestoreState").contains("linked"), "only connected(p) marks the link");
-    assert!(body("didDisconnectPeripheral").contains("if !wanted.isEmpty { central.connect(p) }"), "a forgotten pairing is not reconnected");
-    assert!(swift.contains(&format!("peerClosed = \"{PEER_CLOSED}\"")), "the module and the data module name the device's close alike");
+    assert!(body("didDisconnectPeripheral").contains("if !resting { central.connect(p) }"), "a forgotten bike computer is not reconnected");
     assert!(body("func stream(_ s: Stream").contains("closeChannel(Self.peerClosed)"));
     assert_eq!(swift.matches("closeChannel(Self.peerClosed)").count(), 1, "only the device's own close says so");
-}
-
-fn unpaired(bike: Bike) -> Phone {
-    Phone::with(bike, vec![(CLOUD_TOKEN.to_string(), b"t0ken".to_vec())])
-}
-
-#[test]
-fn a_scanned_pairing_is_kept_once_the_device_takes_it_so_both_show_one_id() {
-    let mut phone = unpaired(two_rides());
-    let v = phone.device();
-    assert_eq!((v.paired, v.status.as_str(), v.line.as_str()), (false, "Not Paired", "Pair with your bike computer"));
-    phone.run("pair", &[Value::str(&pairing().link())]).unwrap();
-    assert_eq!(phone.op("pair").last().unwrap()["id"], "c6060001");
-    let v = phone.device();
-    assert_eq!((v.paired, v.id.as_str(), v.line.as_str()), (true, "", "Pairing with your bike computer"));
-    assert_eq!(phone.store.get(PAIRING), None);
-    let v = phone.near().pass();
-    assert_eq!(phone.store.get(PAIRING), Some(pairing().link().as_str()), "kept when the device answered under it");
-    assert_eq!(v.id, "c6060001", "the id the device reports as paired=");
-    assert_eq!(v.line, "Synced 06:12");
-}
-
-#[test]
-fn a_code_the_device_no_longer_shows_falls_back_to_the_kept_pairing() {
-    let mut phone = Phone::new(two_rides(), true);
-    let other = rekeyed("0b0b0b0b", 0xcc);
-    phone.run("pair", &[Value::str(&other.link())]).unwrap();
-    let v = phone.near().pass();
-    assert_eq!(v.line, "The bike computer no longer shows that code. Scan it again.");
-    assert_eq!(v.id, "c6060001");
-    assert_eq!(phone.op("pair").last().unwrap()["id"], "c6060001", "the module looks for the kept pairing again");
-    let v = phone.near().pass();
-    assert_eq!((v.line.as_str(), v.status.as_str()), ("Synced 06:12", "Connected"));
-}
-
-#[test]
-fn a_pending_pairing_expires_with_its_code() {
-    let mut phone = unpaired(Bike::default());
-    phone.device();
-    phone.run("pair", &[Value::str(&pairing().link())]).unwrap();
-    phone.vana.companion.pairing.pending.as_mut().unwrap().since_ms -= super::state::CODE_VALID_MS + 1.0;
-    let v = phone.device();
-    assert!(!v.paired);
-    assert_eq!(phone.op("forget").len(), 1, "the module stops looking for it");
 }
 
 #[test]
@@ -1182,10 +1023,60 @@ fn forgetting_the_bike_computer_keeps_the_rides_on_the_phone() {
     let mut phone = Phone::new(two_rides(), true);
     phone.near().pass();
     phone.run("unpair", &[]).unwrap();
+    assert_eq!(phone.heard("DELETE /api/phone"), 1, "the bike computer drops the bond first");
+    assert!(phone.resting && !phone.linked, "then the module lets the peripheral go and stops looking");
     let v = phone.device();
-    assert!(!v.paired);
+    assert!(!v.paired && v.again);
     assert_eq!(v.rides, "2 on phone · 2 uploading");
     assert_eq!(phone.vana.companion.sync, Sync::Idle { last_ms: None });
+    phone.relaunch();
+    assert!(phone.device().again, "a launch still says to forget VANA in Settings");
+}
+
+/// iOS pairs on the first protected read of a new link; the pass runs once
+/// the link is encrypted, and the bond outlives the app.
+#[test]
+fn a_new_iphone_pairs_on_the_first_link_and_then_syncs() {
+    let mut phone = Phone::with(two_rides(), vec![(CLOUD_TOKEN.to_string(), b"t0ken".to_vec())]);
+    let v = phone.device();
+    assert_eq!((v.paired, v.line.as_str()), (false, "Bring the bike computer close and keep VANA open."));
+    phone.linked = true;
+    phone.events.push(json!({ "connected": "VANA" }));
+    let v = phone.device();
+    assert_eq!((v.paired, v.status.as_str()), (false, "Pairing"));
+    phone.pass();
+    assert!(phone.op("open").is_empty(), "nothing asks the device before the bond");
+    phone.events.push(json!({ "bonded": true }));
+    phone.events.push(json!({ "revision": phone.bike.revision }));
+    let v = phone.pass();
+    assert_eq!((v.paired, v.line.as_str()), (true, "Synced 06:12"));
+    assert_eq!(phone.manifest().rides.len(), 2);
+    assert_eq!(phone.store.get(BOND), Some("bonded"));
+    phone.relaunch();
+    assert!(phone.device().paired, "the bond outlives the app");
+}
+
+/// The bike computer forgot this iPhone (`peerRemovedPairingInformation`),
+/// or iOS forgot it while the bike computer kept the bond: the module stops,
+/// and Pair Again looks once more.
+#[test]
+fn a_link_that_fails_for_its_bond_stops_until_pair_again() {
+    let lost = "The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again.";
+    let refused = "The bike computer did not pair. On it, open Phone and tap Pair new, then tap Pair Again.";
+    for (why, line) in [("removed", lost), ("refused", refused)] {
+        let mut phone = Phone::new(two_rides(), true);
+        phone.near().pass();
+        phone.leave();
+        phone.events.push(json!({ "unbonded": why }));
+        let v = phone.device();
+        assert_eq!((v.paired, v.again, v.failed, v.line.as_str()), (false, true, true, line), "{why}");
+        phone.pass();
+        assert_eq!(phone.channels(), 1, "{why}: nothing asks the device without a bond");
+        phone.run("look", &[]).unwrap();
+        assert!(!phone.resting, "{why}: Pair Again looks once more");
+        phone.near();
+        assert!(phone.pass().paired, "{why}");
+    }
 }
 
 #[test]
@@ -1214,7 +1105,7 @@ fn without_the_swift_module_the_device_tab_answers_and_says_why() {
 }
 
 #[test]
-fn a_device_that_answers_the_clock_with_an_error_still_proves_the_pairing() {
+fn a_device_that_answers_the_clock_with_an_error_still_syncs() {
     let mut phone = Phone::new(two_rides(), true);
     phone.bike.refuse_time = true;
     let v = phone.near().pass();
@@ -1242,10 +1133,9 @@ fn the_link_shows_connected_before_any_channel() {
     assert!(phone.op("open").is_empty(), "reading the tab opens no channel");
 }
 
-/// The device counts the phone as connected only once a sealed frame proves
-/// the key, so each new link gets a handshake even with nothing to move.
+/// Each new link sets the device's clock once, even with nothing to move.
 #[test]
-fn each_new_link_proves_the_key_once_even_with_nothing_new() {
+fn each_new_link_sets_the_clock_once_even_with_nothing_new() {
     let mut phone = Phone::new(two_rides(), true);
     phone.near().pass();
     let lists = phone.heard("GET /api/activities");
@@ -1253,14 +1143,14 @@ fn each_new_link_proves_the_key_once_even_with_nothing_new() {
     phone.near();
     assert_eq!(phone.bike.acked, None, "a new link starts unacknowledged");
     let v = phone.pass();
-    assert_eq!(phone.channels(), 2, "the new link gets a handshake");
+    assert_eq!(phone.channels(), 2, "the new link opens a channel for the clock");
     assert_eq!(phone.heard("PUT /api/time"), 2);
     assert_eq!(phone.heard("GET /api/activities"), lists, "nothing new is asked for");
     assert_eq!(phone.bike.acked, Some(phone.bike.revision), "the device stops reminding");
-    assert_eq!(phone.op("close").len(), 2, "the channel closes after the handshake");
+    assert_eq!(phone.op("close").len(), 2, "the channel closes after the clock");
     assert_eq!(v.line, "Synced 06:12");
     phone.pass();
-    assert_eq!((phone.channels(), phone.op("ack").len()), (2, 2), "one handshake and one ack per link");
+    assert_eq!((phone.channels(), phone.op("ack").len()), (2, 2), "one clock and one ack per link");
 }
 
 /// Drive `source` until the bike computer has heard `heard` requests, then
@@ -1330,13 +1220,13 @@ fn the_log_says_what_each_pass_did_and_reaches_the_cloud() {
         assert!(lines.iter().any(|l| l.contains(want)), "{want} in {lines:?}");
     }
     let sent = &phone.logs[0]["args"]["requests"][0];
-    assert_eq!(sent["url"], "https://sync.cycling.computer/v1/logs/phone-c6060001.jsonl");
+    assert_eq!(sent["url"], "https://sync.cycling.computer/v1/logs/phone.jsonl");
     assert_eq!(sent["bodyFrom"], super::diag::FILE);
     assert_eq!(phone.logs.len(), 1, "the note does not send the log again while it is on its way");
     let kept = String::from_utf8(phone.files[super::diag::FILE].clone()).unwrap();
     assert!(kept.lines().all(|l| serde_json::from_str::<Json>(l).is_ok()));
 
-    phone.settle("uploaded", &[Value::str("log:phone-c6060001"), Value::Bool(true)]);
+    phone.settle("uploaded", &[Value::str("log:phone"), Value::Bool(true)]);
     phone.relaunch();
     phone.settle("pass", &[Value::str("wake")]);
     let lines = phone.vana.log.lines();
@@ -1354,19 +1244,19 @@ fn the_ack_waits_for_a_full_pass() {
     assert_eq!(phone.op("close").len(), 1, "the channel still goes");
 
     phone.bike.indexing = 0;
-    // The hello, the time, the ride list; the second ride's download never comes.
-    phone.drop_after = Some(3);
+    // This link set the clock already: the ride list, then the channel drops under the downloads.
+    phone.drop_after = Some(1);
     phone.pass();
     assert!(phone.op("ack").is_empty(), "a pass the channel cut short acknowledges nothing");
     assert!(matches!(phone.vana.companion.link, Link::Connected(_)), "losing the channel keeps the link");
-    assert!(phone.op("forget").is_empty() && phone.op("pair").is_empty());
+    assert!(phone.op("forget").is_empty() && phone.op("look").is_empty());
 }
 
 #[test]
 fn a_pass_cut_short_resumes_on_the_devices_reminder() {
     let mut phone = Phone::new(two_rides(), false);
-    // The hello, the time, the rides, the first ride and its receipt; the second ride never comes.
-    phone.drop_after = Some(5);
+    // The time, the rides, the first ride and its receipt; the second ride never comes.
+    phone.drop_after = Some(4);
     phone.near().pass();
     assert_eq!(kept(&phone.manifest(), "ride16-1795400000"), (None, false));
     assert!(phone.op("ack").is_empty());
@@ -1413,14 +1303,16 @@ fn a_screen_holds_the_channel_and_letting_go_closes_it() {
 
 /// The Swift module holds the link: it reconnects at once on a disconnect,
 /// scans only for the sync service, and lets the peripheral go only when
-/// forgotten or re-paired.
+/// forgotten or refused for its bond.
 #[test]
 fn the_swift_pipe_keeps_the_link_without_timers() {
     let swift = include_str!("../../modules/apple/VanaLink.swift");
     assert!(!swift.contains("withServices: nil"), "scan for the sync service only");
-    assert_eq!(swift.matches("cancelPeripheralConnection").count(), 1, "only letGo cancels the connection");
-    let let_go = swift.split("private func letGo()").nth(1).unwrap().split("\n    }\n").next().unwrap();
-    assert!(let_go.contains("cancelPeripheralConnection"));
+    assert_eq!(swift.matches("cancelPeripheralConnection").count(), 2, "only letGo and a failed bond cancel the connection");
+    for name in ["private func letGo()", "private func unbond("] {
+        let body = swift.split(name).nth(1).unwrap().split("\n    }\n").next().unwrap();
+        assert!(body.contains("cancelPeripheralConnection"), "{name}");
+    }
     let disconnect = swift.split("didDisconnectPeripheral").nth(1).unwrap().split("\n    }\n").next().unwrap();
     assert!(disconnect.contains("central.connect(p)"), "a disconnect asks to connect again at once");
     for gone in ["attemptSeconds", "scheduleRetry", "backoff", "raiseSync", "watchdog"] {
@@ -1465,24 +1357,10 @@ fn the_swift_pipe_tells_a_fresh_data_module_where_the_link_stands() {
     let later = swift.split("final class Link").nth(1).unwrap().split("func later(").nth(1).unwrap().split("switch").next().unwrap();
     assert!(later.contains(r#"request["fresh"] as? Bool == true"#), "before the op runs");
     let introduce = swift.split("private func introduce()").nth(1).unwrap().split("\n    }\n").next().unwrap();
-    for said in ["events = []", r#"["powered": powered]"#, r#"["connected":"#, r#"["revision": revision]"#] {
+    for said in ["events = []", r#"["powered": powered]"#, r#"["connected":"#, r#"["bonded": true]"#, r#"["revision": revision]"#] {
         assert!(introduce.contains(said), "{said}");
     }
     assert!(!introduce.contains("closeChannel"), "a second fresh request must not close the channel the first opened");
-}
-
-#[test]
-fn a_scanned_pairing_is_proved_even_with_nothing_new() {
-    let mut phone = Phone::new(two_rides(), true);
-    phone.near().pass();
-    let pairing = rekeyed("c6060001", 0xcc);
-    phone.keyed = pairing.clone();
-    phone.run("pair", &[Value::str(&pairing.link())]).unwrap();
-    phone.leave();
-    phone.near().pass();
-    assert_eq!(phone.channels(), 2, "the handshake needs a channel");
-    assert_eq!(phone.store.get(PAIRING), Some(pairing.link().as_str()));
-    assert_eq!(phone.op("close").len(), 2, "and lets it go once proved");
 }
 
 fn log_sends(phone: &Phone) -> usize {
@@ -1508,28 +1386,6 @@ fn a_pass_that_ran_its_plan_acks_while_rides_wait_and_wakes_before_the_backoff_c
 
     phone.later(BACKOFF_MS[0]).pass();
     assert_eq!(phone.heard("GET /api/activities/i0-16.fit"), 2, "the phone's own schedule pulls a due ride, no reminder needed");
-}
-
-#[test]
-fn a_close_at_the_handshake_on_a_link_that_proved_the_key_is_never_a_refusal() {
-    let mut phone = Phone::new(two_rides(), true);
-    phone.near().pass();
-    for _ in 0..2 {
-        phone.later(3_600_000.0);
-        phone.close_proofs = 1;
-        let v = phone.ride_ends().pass();
-        assert!(phone.store.get(PAIRING).is_some(), "a close hours after the last is a first strike again");
-        assert!(!v.failed, "{}", v.line);
-        assert_eq!(phone.bike.acked, Some(phone.bike.revision), "a fresh channel proved the key");
-    }
-
-    phone.close_proofs = 2;
-    let v = phone.ride_ends().pass();
-    assert!(phone.store.get(PAIRING).is_some() && phone.looking.is_some(), "two closes on a proved link cut the pass, not the pairing");
-    assert!(!v.failed, "{}", v.line);
-    assert!(phone.reminds());
-    phone.remind().pass();
-    assert_eq!(phone.bike.acked, Some(phone.bike.revision));
 }
 
 #[test]
@@ -1574,26 +1430,6 @@ fn an_old_accounts_fetch_that_ends_after_a_relaunch_does_not_count_for_the_new_o
 }
 
 #[test]
-fn a_new_link_proves_the_key_before_the_cloud_is_asked_even_during_a_ride() {
-    let mut phone = Phone::new(two_rides(), true);
-    phone.near().pass();
-    assert_eq!(phone.cloud_at_proof, [0], "a hanging cloud cannot eat the device's 30 s to see the key proved");
-
-    let mut phone = Phone::new(two_rides(), true);
-    phone.bike.riding = true;
-    let v = phone.near().pass();
-    assert_eq!(phone.cloud_at_proof, [0]);
-    assert!(matches!(&phone.vana.companion.link, Link::Connected(p) if p.proved), "a ride's 503 still proves the key");
-    assert!(!v.failed, "{}", v.line);
-    assert_eq!(phone.bike.acked, None, "the rides wait for the ride's end");
-    assert_eq!(phone.heard("GET /api/activities/"), 0);
-    phone.bike.riding = false;
-    phone.ride_ends().pass();
-    assert_eq!(phone.manifest().rides.len(), 2);
-    assert_eq!(phone.bike.acked, Some(phone.bike.revision));
-}
-
-#[test]
 fn the_rides_come_and_the_revision_is_acked_whether_or_not_the_cloud_answers() {
     let mut phone = Phone::new(two_rides(), true);
     phone.cloud_status = Some(503);
@@ -1618,7 +1454,7 @@ fn a_wake_sends_the_log_only_once_it_grew_and_at_most_every_few_minutes() {
     let mut phone = Phone::new(two_rides(), true);
     phone.near().pass();
     assert_eq!(log_sends(&phone), 1, "a pass that asked the device something sends the log");
-    phone.settle("uploaded", &[Value::str("log:phone-c6060001"), Value::Bool(true)]);
+    phone.settle("uploaded", &[Value::str("log:phone"), Value::Bool(true)]);
     for _ in 0..4 {
         phone.later(60_000.0).settle("note", &[Value::str("wake vanalink")]);
         phone.pass();

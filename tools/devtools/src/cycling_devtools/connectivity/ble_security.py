@@ -43,7 +43,6 @@ from cycling_devtools.connectivity.ble_http import (
     bluez,
     discover,
 )
-from cycling_devtools.connectivity.vana_link import load_pairing
 
 BT_SECURITY = 4
 SECURITY = {'low': 1, 'medium': 2, 'high': 3}
@@ -308,19 +307,18 @@ def leave(address):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('step', choices=['refused', 'pair', 'served', 'notified'])
-    parser.add_argument('--address', help='device address; found by its pairing id when left out')
+    parser.add_argument('--address', help='device address; the first advertising the sync service when left out')
     parser.add_argument('--address-type', default='random', choices=['random', 'public'])
-    parser.add_argument('--pairing', help="vanaride://pair URL or a file holding one; cycling pair's file by default")
     parser.add_argument('--forget-first', action='store_true', help='remove the device and its keys from BlueZ first')
     args = parser.parse_args()
     if args.address:
         address, kind = args.address, args.address_type
     else:
-        address, kind, _ = discover(20, load_pairing(args.pairing).id)
+        address, kind, _ = discover(20)
     report = {'step': args.step, 'device': address, 'service': SYNC_SERVICE}
     if args.forget_first:
         report['forgot'] = forget(address)
-        address, kind, _ = discover(20, load_pairing(args.pairing).id)
+        address, kind, _ = discover(20)
     if args.step == 'pair':
         report |= pair(address, kind)
         print(json.dumps(report))

@@ -125,8 +125,8 @@ fn fly(source: &str, args: &[Value], replies: &[String]) -> (Vec<Json>, Result<A
 #[test]
 fn connecting_finds_the_paired_id_shakes_hands_and_sets_the_clock() {
     let mut bench = Bench::paired_as(&pairing());
-    let opening = Link { state: "opening".into(), detail: String::new(), name: "VANA".into(), psm: 129.0 };
-    assert_eq!(bench.link("open"), opening.to_value(), "an open channel without a session is not connected");
+    let ready = Link { state: "ready".into(), detail: String::new(), name: "VANA".into(), psm: 129.0 };
+    assert_eq!(bench.link("open"), ready.to_value(), "an open channel without a session waits for the pass");
     let answer = bench.run("connect", &[], &[TIME_SET]);
     assert_eq!(answer, Ok(Answer::Now(Done { ok: true, text: "Connected to VANA in 840 ms".into() }.to_value())));
     assert_eq!(bench.natives[1]["send"], B64.encode([&[16, 0][..], &[0xa0; 16]].concat()), "the hello is nonce_p, framed");

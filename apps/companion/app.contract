@@ -1,4 +1,6 @@
 use EmptyState from "exact:content"
+use sync, SyncEvent from "@exact/background"
+use backgroundfetchsuccess, backgroundfetchfail, BackgroundFetchRegistration from "@exact/background-transfer"
 use Today, DayDetail, WorkoutDetail, FuelDetail, WhyDetail from "./today.contract"
 
 routes nav
@@ -11,6 +13,7 @@ routes nav
     ride "/activities/ride/:id"
   tab device "/device"
     pair "/pair"
+    cloud "/cloud"
     wifi "/device/wifi"
 
 shape Link
@@ -85,6 +88,13 @@ shape Joined
 shape Fit
   path: string
 
+shape SyncStatus
+  last: string
+  waiting: string
+  workout: string
+  problem: string
+  cloud: bool
+
 shape Media
   prefersReducedMotion: bool
 
@@ -110,6 +120,11 @@ component Companion
   mutation joined as shape Joined refreshes wifi then afterJoin
   mutation forgot as shape Outcome refreshes wifi
   mutation fit as shape Fit then shareFit
+  resource syncStatus = syncStatus(time.utcOffset) as shape SyncStatus
+  mutation synced as shape SyncStatus refreshes syncStatus, link
+  mutation uploads as shape SyncStatus refreshes syncStatus
+  mutation uploaded as shape SyncStatus refreshes syncStatus
+  mutation clouded as shape Outcome refreshes syncStatus then afterCloud
   state aimed = ""
   state password = ""
   state problem = ""
@@ -128,6 +143,14 @@ component Companion
 
   task endReplay when replaying
     after(650, replayed)
+
+  // The Swift module raises `sync` as a wake when the channel opens; in
+  // front, the channel coming up starts the pass as well.
+  task syncWhenReady when (link.state == "ready")
+    after(300, syncNow)
+
+  task uploadOnLaunch mount
+    after(3000, uploadNow)
 
   task scanOnAppear when (open and nav.tab == "device" and top(nav).name == "wifi")
     after(1, scanNow)
@@ -151,6 +174,24 @@ component Companion
     nav = push(nav, "/device/wifi")
   action openFuel
     nav = push(nav, "/today/fuel")
+  action syncNow
+    if pairing.paired and not pending(synced)
+      send synced = pass()
+  action woke(tag: string, e: SyncEvent)
+    syncNow()
+  action uploadNow
+    if not pending(uploads)
+      send uploads = upload()
+  action fetched(r: BackgroundFetchRegistration)
+    send uploaded = uploaded(r.id, r.result == "success" and r.records.filter(x => x.status >= 200 and x.status < 300).length == r.records.length)
+  action fetchFailed(r: BackgroundFetchRegistration)
+    send uploaded = uploaded(r.id, false)
+  action keepCloud(token: string)
+    send clouded = cloud(token)
+  action afterCloud
+    if not failed(clouded)
+      nav = go(nav, "/device")
+      uploadNow()
   action connectNow
     send connected = connect()
   action dropNow
@@ -171,6 +212,7 @@ component Companion
   action reloadDevice
     refresh link
     refresh bike
+    syncNow()
   action reloadWorkouts
     refresh today
     refresh rides
@@ -213,6 +255,7 @@ component Companion
 
   view
     main testId="root" navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%"
+      sync=woke backgroundfetchsuccess=fetched backgroundfetchfail=fetchFailed
       display="flex" flex-direction="column"
       column flex=1 min-height=0 position="relative"
         for t in nav.tabs key=t.name
@@ -286,6 +329,21 @@ component Companion
                             text (pending(connected) ? "Connecting…" : "Connect")
                         footer
                           text match failure(connected) { case some(f) => f.message, case none => link.detail } testId="detail"
+                    if pairing.paired
+                      section
+                        header
+                          text "Sync"
+                        row
+                          text "Last Sync" flex=1
+                          text (pending(synced) ? "Syncing…" : syncStatus.last) color="-exact-secondary-label" testId="sync-last"
+                        row
+                          text "Waiting to Upload" flex=1
+                          text syncStatus.waiting color="-exact-secondary-label" testId="sync-waiting"
+                        row
+                          text "Workout on Bike" flex=1
+                          text syncStatus.workout color="-exact-secondary-label" testId="sync-workout"
+                        footer
+                          text match failure(synced) { case some(f) => f.message, case none => syncStatus.problem } testId="sync-problem"
                     if open
                       section
                         header
@@ -347,6 +405,20 @@ component Companion
                     section
                       button press=pairFrom(`vanaride://pair?id=${searchParam(e, "id")}&k=${searchParam(e, "k")}`) testId="pair-confirm"
                         text "Pair"
+                else if e.name == "cloud"
+                  header display="flex" align-items="center" padding="8px 16px"
+                    text "Connect Cloud" role="heading" aria-level=2
+                  list id=`content-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    section
+                      row
+                        text "Rides and traces this iPhone collects from the bike computer upload to this cycling.computer account, and its planned workout goes to the bike." testId="cloud-note"
+                      footer
+                        text "Open only a link from your own account. It replaces any account this iPhone used before."
+                    section
+                      button press=keepCloud(searchParam(e, "token")) disabled=pending(clouded) testId="cloud-confirm"
+                        text "Use This Account"
+                      footer
+                        text match failure(clouded) { case some(f) => f.message, case none => "" } testId="cloud-error"
                 else if e.name == "wifi"
                   header display="flex" align-items="center" padding="8px 16px"
                     text "Wi-Fi" role="heading" aria-level=2

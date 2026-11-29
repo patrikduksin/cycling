@@ -192,17 +192,17 @@ fn duration(secs: u64) -> String {
 }
 
 /// A local time in Unix seconds, as a calendar reads it.
-struct Civil {
-    year: i64,
-    month: u32,
-    day: u32,
+pub(crate) struct Civil {
+    pub year: i64,
+    pub month: u32,
+    pub day: u32,
     weekday: usize,
     secs: i64,
 }
 
 impl Civil {
     /// Howard Hinnant's `civil_from_days`.
-    fn of(local: i64) -> Civil {
+    pub fn of(local: i64) -> Civil {
         let (days, secs) = (local.div_euclid(86_400), local.rem_euclid(86_400));
         let z = days + 719_468;
         let era = z.div_euclid(146_097);
@@ -216,15 +216,15 @@ impl Civil {
         Civil { year, month, day, weekday: days.rem_euclid(7) as usize, secs }
     }
 
-    fn weekday(&self) -> &'static str {
+    pub fn weekday(&self) -> &'static str {
         ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][self.weekday]
     }
 
-    fn month_name(&self) -> &'static str {
+    pub fn month_name(&self) -> &'static str {
         ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][self.month as usize - 1]
     }
 
-    fn clock(&self) -> String {
+    pub fn clock(&self) -> String {
         format!("{:02}:{:02}", self.secs / 3600, self.secs / 60 % 60)
     }
 }

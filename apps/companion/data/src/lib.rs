@@ -6,6 +6,8 @@ use serde_json::{json, Value as Json};
 mod aead;
 mod device;
 mod link;
+mod pass;
+mod sync;
 mod wifi;
 
 #[allow(dead_code, clippy::all)]
@@ -14,7 +16,7 @@ mod shapes {
 }
 use link::{Pairing, Session, NONCE};
 use shapes::{ContractValue, Fit, Link, Outcome as Done, Pairing as Paired};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use wifi::{Flight, Next, Write};
 
 /// The Swift module is a pipe: it finds the paired bike computer, opens the
@@ -30,6 +32,17 @@ pub struct Vana {
     torn: bool,
     /// What a source answers once its channel has closed.
     closing: HashMap<String, Result<Value, String>>,
+    /// What the phone keeps of the bike computer, once read.
+    manifest: Option<sync::Manifest>,
+    /// The sync pass and the upload jobs, by `job_key`.
+    jobs: HashMap<String, pass::Job>,
+    /// Background fetches started since launch, by id.
+    enqueued: HashSet<String>,
+    /// Why the last pass stopped short.
+    problem: String,
+    utc_offset_min: i64,
+    /// The phone's clock as the Swift module last read it.
+    now_ms: f64,
 }
 
 /// How far `connect` is: the channel, the handshake, then the clock.
@@ -41,6 +54,8 @@ enum Opening {
 
 /// The secret that holds the pairing link.
 const PAIRING: &str = "vana.pairing";
+/// The secret that holds the cloud's sync token.
+const CLOUD_TOKEN: &str = "vana.cloud";
 /// A FIT file can be a megabyte at about 40 KB/s.
 const FIT_TIMEOUT_MS: u32 = 120_000;
 const NOT_CONNECTED: &str = "Not connected to the bike computer";
@@ -82,8 +97,16 @@ fn bytes(v: &Json, key: &str) -> Result<Vec<u8>, String> {
     B64.decode(v[key].as_str().unwrap_or_default()).map_err(|_| "the Bluetooth module sent bad bytes".to_string())
 }
 
-fn http_request(method: &str, path: &str, body: &str) -> Vec<u8> {
-    format!("{method} {path} HTTP/1.1\r\nHost: vana\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+fn http_request(method: &str, path: &str, body: &[u8]) -> Vec<u8> {
+    [format!("{method} {path} HTTP/1.1\r\nHost: vana\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes(), body].concat()
+}
+
+/// Which job a source's request belongs to: one per upload, one of each other.
+fn job_key(source: &str, args: &[Value]) -> String {
+    match source {
+        "uploaded" => format!("uploaded:{}", arg(args, 0)),
+        _ => source.into(),
+    }
 }
 
 fn storage(op: &str, args: Json) -> Answer {
@@ -120,7 +143,16 @@ fn offset(args: &[Value]) -> i64 {
 impl Vana {
     /// An HTTP request over the session, `after_ms` from now.
     fn send(&mut self, method: &str, path: &str, body: &str, after_ms: u32, timeout_ms: u32) -> Result<Answer, DataError> {
-        let session = self.session.as_mut().ok_or_else(|| DataError::Unavailable(NOT_CONNECTED.into()))?;
+        self.exchange(method, path, body.as_bytes(), after_ms, timeout_ms).map_err(DataError::Unavailable)
+    }
+
+    /// A request of the sync pass over the session.
+    fn request(&mut self, method: &str, path: &str, body: &[u8], timeout_ms: u32) -> Result<Answer, String> {
+        self.exchange(method, path, body, 0, timeout_ms)
+    }
+
+    fn exchange(&mut self, method: &str, path: &str, body: &[u8], after_ms: u32, timeout_ms: u32) -> Result<Answer, String> {
+        let session = self.session.as_mut().ok_or(NOT_CONNECTED)?;
         let frames = session.request(&http_request(method, path, body));
         Ok(native(json!({
             "op": "exchange", "send": B64.encode(frames), "until": "end", "after_ms": after_ms, "timeout_ms": timeout_ms,
@@ -139,6 +171,7 @@ impl Vana {
     /// the frames the device sent since the channel opened, `nonce_d` first.
     fn response(&mut self, outcome: Outcome) -> Result<Vec<u8>, String> {
         let r = module(outcome)?;
+        self.now_ms = r["unix_ms"].as_f64().unwrap_or(self.now_ms);
         let at = r["at"].as_u64().and_then(|at| at.checked_sub(1)).ok_or("the Bluetooth module lost count of frames")?;
         let frames = bytes(&r, "frames")?;
         let session = self.session.as_mut().ok_or(NOT_CONNECTED)?;
@@ -221,15 +254,32 @@ impl DataSource for Vana {
                 self.session = None;
                 Ok(disconnect())
             }
-            "connect" => {
-                let pairing = store
-                    .get(PAIRING)
-                    .and_then(|l| Pairing::parse(l).ok())
-                    .ok_or_else(|| DataError::Unavailable("Pair this iPhone with the bike computer first".into()))?;
-                let id = pairing.id_hex();
-                self.session = None;
-                self.opening = Some(Opening::Channel(pairing));
-                Ok(native(json!({ "op": "connect", "id": id })))
+            "connect" => self.open(store).map_err(DataError::Unavailable),
+            "pass" | "upload" | "syncStatus" | "uploaded" => {
+                let key = job_key(source, args);
+                if source == "syncStatus" {
+                    self.utc_offset_min = offset(args);
+                }
+                let job = match source {
+                    "pass" => pass::pass(),
+                    "upload" => pass::Job::new([pass::Step::Load, pass::Step::Pending]),
+                    "syncStatus" => pass::Job::new([pass::Step::Load]),
+                    _ => {
+                        let upload = sync::Upload::parse(&arg(args, 0)).ok_or_else(|| DataError::BadArguments(arg(args, 0)))?;
+                        let ok = args.get(1).and_then(Value::as_bool).unwrap_or(false);
+                        pass::Job::new([pass::Step::Load, pass::Step::Mark(upload, ok), pass::Step::Save, pass::Step::Retire(arg(args, 0))])
+                    }
+                };
+                self.jobs.insert(key.clone(), job);
+                self.drive(store, &key)
+            }
+            "cloud" => {
+                let token = arg(args, 0);
+                if token.trim().is_empty() {
+                    return Err(DataError::Unavailable("That link carries no sync token.".into()));
+                }
+                store.set(CLOUD_TOKEN, token.trim()).map_err(|e| DataError::Unavailable(format!("{e:?}")))?;
+                Ok(Answer::Now(Done { ok: true, text: "Rides and traces upload to the cloud".into() }.to_value()))
             }
             "disconnect" => {
                 self.session = None;
@@ -258,7 +308,7 @@ impl DataSource for Vana {
         if let Some(then) = self.closing.remove(source) {
             return then.map(Answer::Now).map_err(DataError::Unavailable);
         }
-        let answer = self.settle(source, args, outcome);
+        let answer = self.settle(store, source, args, outcome);
         if !std::mem::take(&mut self.torn) {
             return answer;
         }
@@ -277,17 +327,30 @@ impl DataSource for Vana {
     }
 
     fn grants(&self) -> &str {
-        "device.bluetooth purpose.bluetooth\nfs.read app:/cache\nfs.write app:/cache\nsecret.keep vana.pairing"
+        "device.bluetooth purpose.bluetooth\ndevice.bluetooth-background\ndevice.background-sync\nfs.read app:/cache\nfs.write app:/cache\nfs.read app:/data\nfs.write app:/data\nnet.fetch https://sync.cycling.computer\nsecret.keep vana.pairing\nsecret.keep vana.cloud"
     }
 }
 
 impl Vana {
-    fn settle(&mut self, source: &str, args: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
+    /// Begin `connect`: the Swift module opens the channel to the paired id.
+    fn open(&mut self, store: &Store) -> Result<Answer, String> {
+        let pairing =
+            store.get(PAIRING).and_then(|l| Pairing::parse(l).ok()).ok_or("Pair this iPhone with the bike computer first")?;
+        let id = pairing.id_hex();
+        self.session = None;
+        self.opening = Some(Opening::Channel(pairing));
+        Ok(native(json!({ "op": "connect", "id": id })))
+    }
+
+    fn settle(&mut self, store: &mut Store, source: &str, args: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
         let value = match source {
+            "pass" | "upload" | "syncStatus" | "uploaded" => return self.step(store, &job_key(source, args), outcome),
             "link" => match module(outcome) {
                 Ok(r) => {
                     let state = match text(&r, "state").as_str() {
                         "open" if self.session.is_some() && self.opening.is_none() => "open".to_string(),
+                        // The module's channel is up and no session runs on it yet.
+                        "open" if self.opening.is_none() && !self.jobs.contains_key("pass") => "ready".into(),
                         "open" => "opening".into(),
                         state @ ("idle" | "failed") => {
                             self.session = None;
@@ -369,3 +432,5 @@ impl Vana {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod sync_tests;

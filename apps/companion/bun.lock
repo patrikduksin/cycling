@@ -1,0 +1,18 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "vana-companion",
+      "dependencies": {
+        "@exact/background": "file:.exact/checkout/packages/background",
+        "@exact/background-transfer": "file:.exact/checkout/packages/background-transfer",
+      },
+    },
+  },
+  "packages": {
+    "@exact/background": ["@exact/background@file:.exact/checkout/packages/background", {}],
+
+    "@exact/background-transfer": ["@exact/background-transfer@file:.exact/checkout/packages/background-transfer", {}],
+  }
+}

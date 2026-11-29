@@ -37,6 +37,9 @@
     }
   ],
   "userInterfaceStyle": "dark",
+  "launch": [
+    "vanawake"
+  ],
   "commands": {
     "dev-client": [
       "bun",

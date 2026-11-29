@@ -42,11 +42,18 @@ before the application could object. With the patch the peripheral refuses
 a pairing request with Pairing Not Supported while it is not pairable
 (`Stack::set_pairable`, true by default, in `src/lib.rs`, kept in
 `SecurityManagerData` and read through `PairingOps::pairable`), and with
-Authentication Requirements when the chosen method would be Just Works
-although its own IO capability can display and confirm digits. Bonded
-peers still encrypt with their stored keys either way. Two tests in that
-file, `a_peripheral_that_is_not_pairable_refuses_the_request` and
-`a_peripheral_with_a_display_refuses_just_works`, cover both refusals; the
+Authentication Requirements when its IO capability can display and confirm
+digits (DisplayYesNo, the firmware's, or KeyboardDisplay) and the chosen
+method is not Numeric Comparison. Just Works, passkey entry in either
+direction and OOB all end there: the SMP reason is the one for a method
+that cannot meet the required authentication, and the rider confirms only
+digits. Other IO capabilities keep upstream method selection. Bonded
+peers still encrypt with their stored keys either way. Tests in that
+file cover each refusal and the method that remains:
+`a_peripheral_that_is_not_pairable_refuses_the_request`,
+`a_peripheral_with_a_display_refuses_just_works`,
+`a_peripheral_with_a_display_refuses_a_passkey_and_oob` and
+`a_peripheral_with_a_display_answers_numeric_comparison`; the
 `cycling test-trouble-host` task runs the crate's tests with the
 firmware's features so they run.
 

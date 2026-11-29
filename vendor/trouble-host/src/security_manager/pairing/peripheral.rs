@@ -523,12 +523,13 @@ impl Pairing {
         }
         pairing_data.pairing_method = choose_pairing_method(pairing_data.peer_features, pairing_data.local_features);
         info!("[smp] Pairing method {:?}", pairing_data.pairing_method);
-        // Cycling patch: a peripheral that can show and confirm digits never
-        // settles for unauthenticated Just Works.
-        if matches!(
-            pairing_data.pairing_method,
-            crate::security_manager::pairing::util::PairingMethod::JustWorks
-        ) && pairing_data.local_features.io_capabilities != IoCapabilities::NoInputNoOutput
+        // Cycling patch: a peripheral that can show and confirm digits pairs
+        // only by Numeric Comparison, never by Just Works, a passkey or OOB.
+        if pairing_data.pairing_method != PairingMethod::NumericComparison
+            && matches!(
+                pairing_data.local_features.io_capabilities,
+                IoCapabilities::DisplayYesNo | IoCapabilities::KeyboardDisplay
+            )
         {
             return Err(Error::Security(Reason::AuthenticationRequirements));
         }
@@ -888,6 +889,63 @@ mod tests {
             ))
         );
         assert!(pairing_ops.sent_packets.is_empty(), "no pairing response");
+    }
+
+    #[test]
+    fn a_peripheral_with_a_display_refuses_a_passkey_and_oob() {
+        // A KeyboardOnly central: passkey entry, the peripheral displays.
+        // A DisplayYesNo central with OOB data: OOB.
+        for request in [[0x02, 0, 0x0d, 16, 0, 0], [0x01, 0x01, 0x0d, 16, 0, 0]] {
+            let mut pairing_ops: TestOps<10> = TestOps::new(0xDEAD);
+            let mut pairing_data = make_default_pairing_data(
+                Address::random([1, 2, 3, 4, 5, 6]),
+                Address::random([7, 8, 9, 10, 11, 12]),
+                IoCapabilities::DisplayYesNo,
+            );
+            let mut rng: ChaCha12Rng = ChaCha12Core::seed_from_u64(1).into();
+            let result = Pairing::new().handle_input::<HeaplessPool, _, _>(
+                Input::Command(Command::PairingRequest, &request),
+                &mut pairing_data,
+                &mut pairing_ops,
+                &mut rng,
+            );
+            assert_eq!(
+                result.err(),
+                Some(crate::Error::Security(
+                    crate::security_manager::types::Reason::AuthenticationRequirements
+                )),
+                "request {request:?}"
+            );
+            assert!(pairing_ops.sent_packets.is_empty(), "no pairing response");
+        }
+    }
+
+    #[test]
+    fn a_peripheral_with_a_display_answers_numeric_comparison() {
+        // DisplayYesNo and KeyboardDisplay centrals, bonding + MITM + SC.
+        for request in [[0x01, 0, 0x0d, 16, 0, 0], [0x04, 0, 0x0d, 16, 0, 0]] {
+            let mut pairing_ops: TestOps<10> = TestOps::new(0xDEAD);
+            let mut pairing_data = make_default_pairing_data(
+                Address::random([1, 2, 3, 4, 5, 6]),
+                Address::random([7, 8, 9, 10, 11, 12]),
+                IoCapabilities::DisplayYesNo,
+            );
+            let mut rng: ChaCha12Rng = ChaCha12Core::seed_from_u64(1).into();
+            Pairing::new()
+                .handle_input::<HeaplessPool, _, _>(
+                    Input::Command(Command::PairingRequest, &request),
+                    &mut pairing_data,
+                    &mut pairing_ops,
+                    &mut rng,
+                )
+                .unwrap();
+            assert_eq!(
+                pairing_data.pairing_method,
+                crate::security_manager::pairing::util::PairingMethod::NumericComparison
+            );
+            assert_eq!(pairing_ops.sent_packets.len(), 1);
+            assert_eq!(pairing_ops.sent_packets[0].command, Command::PairingResponse);
+        }
     }
 
     #[test]

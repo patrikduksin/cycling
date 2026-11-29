@@ -245,19 +245,23 @@ def pair(address, kind):
     path, _device = device_path(address)
     if path is None:
         return {'paired': False, 'error': 'BlueZ does not know the device; run discovery first'}
-    target = agent.dbus.Interface(agent.bus.get_object('org.bluez', path), 'org.bluez.Device1')
+    # Pair blocks on another connection than the agent's: libdbus does not
+    # write the agent's confirmation while a blocking call polls its own
+    # connection, so BlueZ would wait for it until the device gives up.
+    dbus, bus, _manager = bluez()
+    target = dbus.Interface(bus.get_object('org.bluez', path), 'org.bluez.Device1')
     started = time.monotonic()
     try:
         target.Pair(timeout=40)
         result = {'paired': True}
-    except agent.dbus.DBusException as error:
+    except dbus.DBusException as error:
         result = {'paired': False, 'error': error.get_dbus_name(), 'message': error.get_dbus_message()}
-    props = agent.dbus.Interface(agent.bus.get_object('org.bluez', path), 'org.freedesktop.DBus.Properties')
+    props = dbus.Interface(bus.get_object('org.bluez', path), 'org.freedesktop.DBus.Properties')
     bonded = bool(props.Get('org.bluez.Device1', 'Bonded')) if 'Bonded' in props.GetAll('org.bluez.Device1') else None
     time.sleep(1)
     try:
         target.Disconnect()
-    except agent.dbus.DBusException:
+    except dbus.DBusException:
         pass
     return {**result, 'digits': agent.digits, 'bonded': bonded, 'ms': round((time.monotonic() - started) * 1000)}
 

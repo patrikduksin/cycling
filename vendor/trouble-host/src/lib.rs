@@ -873,6 +873,14 @@ impl<'stack, C: Controller, P: PacketPool> Stack<'stack, C, P> {
             .set_io_capabilities(io_capabilities);
     }
 
+    /// Cycling patch: whether a peripheral answers pairing requests. While
+    /// false it refuses each with Pairing Not Supported; bonded peers still
+    /// encrypt with their stored keys. True by default.
+    #[cfg(feature = "security")]
+    pub fn set_pairable(&self, pairable: bool) {
+        self.host.connections.security_manager.set_pairable(pairable);
+    }
+
     /// Enable or disable secure connections only mode.
     ///
     /// When enabled, legacy pairing is rejected even if the `legacy-pairing` feature is compiled in.

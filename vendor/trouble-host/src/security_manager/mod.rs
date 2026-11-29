@@ -111,6 +111,8 @@ struct SecurityManagerData {
     local_address: Option<Address>,
     /// Local Identity Resolving Key (set when privacy is enabled)
     local_irk: Option<IdentityResolvingKey>,
+    /// Cycling patch: whether a peripheral answers pairing requests at all.
+    pairable: bool,
 }
 
 impl SecurityManagerData {
@@ -119,6 +121,7 @@ impl SecurityManagerData {
         Self {
             local_address: None,
             local_irk: None,
+            pairable: true,
         }
     }
 }
@@ -663,6 +666,11 @@ impl<'d> SecurityManager<'d> {
     /// Set the IO capabilities
     pub(crate) fn set_io_capabilities(&self, io_capabilities: IoCapabilities) {
         self.inner.borrow_mut().io_capabilities = io_capabilities;
+    }
+
+    /// Cycling patch: refuse pairing requests while not pairable.
+    pub(crate) fn set_pairable(&self, pairable: bool) {
+        self.inner.borrow_mut().state.pairable = pairable;
     }
 
     /// Enable or disable secure connections only mode.
@@ -1274,6 +1282,10 @@ impl<'sm, 'cm, 'cm2, 'cs, P: PacketPool> PairingOps<P> for PairingOpsImpl<'sm, '
 
     fn oob_available(&self) -> bool {
         self.storage.oob_available
+    }
+
+    fn pairable(&self) -> bool {
+        self.state.pairable
     }
 
     fn secret_key(&self) -> &crypto::SecretKey {

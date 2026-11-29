@@ -479,6 +479,11 @@ impl Pairing {
         ops: &mut OPS,
         pairing_data: &mut PairingData,
     ) -> Result<(), Error> {
+        // Cycling patch: a peripheral outside its pairing window answers no
+        // pairing request, so no central can replace a stored bond.
+        if !ops.pairable() {
+            return Err(Error::Security(Reason::PairingNotSupported));
+        }
         let peer_features = PairingFeatures::decode(payload).map_err(|_| Error::Security(Reason::InvalidParameters))?;
 
         #[cfg(not(feature = "legacy-pairing"))]
@@ -518,6 +523,15 @@ impl Pairing {
         }
         pairing_data.pairing_method = choose_pairing_method(pairing_data.peer_features, pairing_data.local_features);
         info!("[smp] Pairing method {:?}", pairing_data.pairing_method);
+        // Cycling patch: a peripheral that can show and confirm digits never
+        // settles for unauthenticated Just Works.
+        if matches!(
+            pairing_data.pairing_method,
+            crate::security_manager::pairing::util::PairingMethod::JustWorks
+        ) && pairing_data.local_features.io_capabilities != IoCapabilities::NoInputNoOutput
+        {
+            return Err(Error::Security(Reason::AuthenticationRequirements));
+        }
         Ok(())
     }
 
@@ -825,6 +839,55 @@ mod tests {
             timeout_at: Instant::now() + crate::security_manager::constants::TIMEOUT,
             bond_information: None,
         }
+    }
+
+    #[test]
+    fn a_peripheral_that_is_not_pairable_refuses_the_request() {
+        let mut pairing_ops: TestOps<10> = TestOps::new(0xDEAD);
+        pairing_ops.pairable = false;
+        let mut pairing_data = make_default_pairing_data(
+            Address::random([1, 2, 3, 4, 5, 6]),
+            Address::random([7, 8, 9, 10, 11, 12]),
+            IoCapabilities::DisplayYesNo,
+        );
+        let mut rng: ChaCha12Rng = ChaCha12Core::seed_from_u64(1).into();
+        // DisplayYesNo, bonding + MITM + SC: Numeric Comparison if it went on.
+        let result = Pairing::new().handle_input::<HeaplessPool, _, _>(
+            Input::Command(Command::PairingRequest, &[0x01, 0, 0x0d, 16, 0, 0]),
+            &mut pairing_data,
+            &mut pairing_ops,
+            &mut rng,
+        );
+        assert_eq!(
+            result.err(),
+            Some(crate::Error::Security(crate::security_manager::types::Reason::PairingNotSupported))
+        );
+        assert!(pairing_ops.sent_packets.is_empty(), "no pairing response");
+    }
+
+    #[test]
+    fn a_peripheral_with_a_display_refuses_just_works() {
+        let mut pairing_ops: TestOps<10> = TestOps::new(0xDEAD);
+        let mut pairing_data = make_default_pairing_data(
+            Address::random([1, 2, 3, 4, 5, 6]),
+            Address::random([7, 8, 9, 10, 11, 12]),
+            IoCapabilities::DisplayYesNo,
+        );
+        let mut rng: ChaCha12Rng = ChaCha12Core::seed_from_u64(1).into();
+        // A NoInputNoOutput central: Just Works whatever its MITM flag says.
+        let result = Pairing::new().handle_input::<HeaplessPool, _, _>(
+            Input::Command(Command::PairingRequest, &[0x03, 0, 0x0d, 16, 0, 0]),
+            &mut pairing_data,
+            &mut pairing_ops,
+            &mut rng,
+        );
+        assert_eq!(
+            result.err(),
+            Some(crate::Error::Security(
+                crate::security_manager::types::Reason::AuthenticationRequirements
+            ))
+        );
+        assert!(pairing_ops.sent_packets.is_empty(), "no pairing response");
     }
 
     #[test]

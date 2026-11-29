@@ -127,6 +127,7 @@ impl<B: OwnedFlash> Settings for Store<B> {
         settings.ble = current.ble;
         settings.ble_profile = current.ble_profile;
         settings.pairing = current.pairing;
+        settings.bond = current.bond;
         self.save(settings)
     }
 

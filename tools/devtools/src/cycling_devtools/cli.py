@@ -75,7 +75,8 @@ TASKS = [
     task(
         'test-trouble-host',
         'Vendored BLE host tests; their own workspace and target dir, so they run beside test-rust',
-        'cargo test --manifest-path vendor/trouble-host/Cargo.toml --lib --locked',
+        # The firmware's features, so the security manager's tests run too.
+        'cargo test --manifest-path vendor/trouble-host/Cargo.toml --lib --locked --features security,peripheral,central,gatt',
     ),
     task(
         'test-python',
@@ -309,6 +310,11 @@ TASKS = [
         'ble-http',
         'Send HTTP requests over the paired, encrypted Bluetooth link as the phone does: ble-http GET /api/status',
         f'{SYSTEM_PYTHON}connectivity.ble_http',
+    ),
+    task(
+        'ble-security',
+        'Check the phone link refuses unbonded access: ble-security refused | pair [--forget-first] | served',
+        f'{SYSTEM_PYTHON}connectivity.ble_security',
     ),
     task(
         'ble-simulator',

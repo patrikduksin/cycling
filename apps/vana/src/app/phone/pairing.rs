@@ -7,7 +7,7 @@
 //! requests, through rides too; without one the device never advertises.
 use super::Runtime;
 use core::fmt::Write;
-use device_api::server::{AccessPoint, Pairing};
+use device_api::server::{AccessPoint, Bond, Phone, Pairing};
 use firmware_services::why;
 use firmware_shell::shell::Shell;
 
@@ -20,6 +20,10 @@ pub(super) struct Pairings {
     saved: Option<Pairing>,
     fresh: Option<Pairing>,
     forget: bool,
+    /// The bonded phone's keys the shell holds, and a new bond the device
+    /// made, until the shell saved it.
+    bond: Option<Bond>,
+    fresh_bond: Option<Bond>,
     /// Hardware entropy for the next pairing, drawn on a service step since
     /// a command has no entropy source of its own.
     seed: Option<[u8; SEED]>,
@@ -109,6 +113,32 @@ impl Runtime {
             .or_else(|| self.phone.pairing.standing())
     }
 
+    /// What the device's phone transport follows: the bond the shell holds
+    /// (or the new one until it is saved), and the pairing window, open
+    /// while there is no bond or the Phone page shows its code to pair a
+    /// new phone.
+    pub fn phone(&self) -> Phone {
+        let pairing = &self.phone.pairing;
+        let bond = match (pairing.fresh_bond, pairing.forget) {
+            (Some(fresh), _) => Some(fresh),
+            (None, true) => None,
+            (None, false) => pairing.bond,
+        };
+        Phone {
+            bond,
+            pairable: bond.is_none() || self.phone.page.pending().is_some(),
+        }
+    }
+
+    /// The device made a new bond with a phone: save it on the next pass,
+    /// in place of the one before.
+    pub fn bonded(&mut self, bond: Bond) {
+        if self.phone().bond != Some(bond) {
+            self.phone.pairing.fresh_bond = Some(bond);
+            self.phone.pairing.forget = false;
+        }
+    }
+
     /// `PHONE PAIR`: a new pairing, saved on the next pass, and its URL.
     pub(in crate::app) fn pair_command(&mut self, output: &mut impl Write) -> &'static str {
         let Some(pairing) = self.phone.pairing.take_new() else {
@@ -152,12 +182,18 @@ impl Runtime {
             why!("phone.paired", saved);
             log::info!(target: "phone", "VANA_PHONE paired saved={saved}");
         }
+        if let Some(fresh) = self.phone.pairing.fresh_bond.take() {
+            let saved = shell.save_bond(Some(fresh));
+            why!("phone.bonded", saved);
+            log::info!(target: "phone", "VANA_PHONE bonded saved={saved}");
+        }
         if core::mem::take(&mut self.phone.pairing.forget) {
-            let saved = shell.save_pairing(None);
+            let saved = shell.save_pairing(None) & shell.save_bond(None);
             why!("phone.forgotten", saved);
             log::info!(target: "phone", "VANA_PHONE forgotten saved={saved}");
         }
         self.phone.pairing.saved = shell.settings.pairing;
+        self.phone.pairing.bond = shell.settings.bond;
         shell.hold_full_light(self.phone.page.full_light());
     }
 

@@ -17,7 +17,7 @@
 use crate::drivers::seal::{Direction, HELLO, Link, TAG};
 use core::cell::{Cell, RefCell};
 use critical_section::Mutex;
-use device_api::server::{Listen, Pairing, PhoneLink, Request, Transport};
+use device_api::server::{Bond, Listen, Pairing, Phone, PhoneLink, Request, Transport};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use firmware_services::http::{Head, Parse, parse};
 
@@ -35,6 +35,10 @@ const STALL_MS: u64 = 10_000;
 pub const FRAME_MAX: usize = 1024;
 
 struct Exchange {
+    /// The bond and pairing window the application handed over.
+    phone: Phone,
+    /// A bond the driver made, until the application hands it back.
+    fresh_bond: Option<Bond>,
     listening: Listen,
     pairing: Option<Pairing>,
     /// Written by the Bluetooth driver, read by the application; always of
@@ -64,6 +68,11 @@ struct Exchange {
 }
 
 static EXCHANGE: Mutex<RefCell<Exchange>> = Mutex::new(RefCell::new(Exchange {
+    phone: Phone {
+        bond: None,
+        pairable: false,
+    },
+    fresh_bond: None,
     listening: Listen::Off,
     pairing: None,
     link: PhoneLink::Off,
@@ -173,6 +182,36 @@ pub fn set_pairing(pairing: &Option<Pairing>) {
             e.link = PhoneLink::Off;
         }
     });
+}
+
+/// The device hands over the bond and pairing window, once per pass. A
+/// fresh bond the application now holds is no longer pending.
+pub fn set_phone(phone: Phone) {
+    with(|e| {
+        if e.fresh_bond.is_some() && e.fresh_bond == phone.bond {
+            e.fresh_bond = None;
+        }
+        e.phone = phone;
+    });
+}
+
+/// What the Bluetooth driver follows: the application's bond, or the one it
+/// just made while the application has not saved it yet.
+pub fn phone() -> Phone {
+    with(|e| Phone {
+        bond: e.fresh_bond.or(e.phone.bond),
+        pairable: e.phone.pairable,
+    })
+}
+
+/// A bond the driver made that the application has not taken yet.
+pub fn fresh_bond() -> Option<Bond> {
+    with(|e| e.fresh_bond)
+}
+
+/// The Bluetooth driver completed an authenticated bond with a phone.
+pub fn publish_bond(bond: Bond) {
+    with(|e| e.fresh_bond = Some(bond));
 }
 
 /// The sync revision the Bluetooth driver publishes to the phone, once the

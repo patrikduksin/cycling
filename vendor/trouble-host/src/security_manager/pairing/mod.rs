@@ -79,6 +79,8 @@ pub trait PairingOps<P: PacketPool> {
     fn bonding_flag(&self) -> BondingFlag;
     /// Whether OOB data is available for this connection.
     fn oob_available(&self) -> bool;
+    /// Cycling patch: whether a peripheral answers pairing requests.
+    fn pairable(&self) -> bool;
     /// The persistent LESC secret key.
     fn secret_key(&self) -> &crate::security_manager::crypto::SecretKey;
     /// The persistent LESC public key.
@@ -420,6 +422,7 @@ mod tests {
         pub(crate) bond_information: Option<BondInformation>,
         pub(crate) bondable: bool,
         pub(crate) oob_available: bool,
+        pub(crate) pairable: bool,
         pub(crate) secret_key: crate::security_manager::crypto::SecretKey,
         pub(crate) public_key: crate::security_manager::crypto::PublicKey,
     }
@@ -436,6 +439,7 @@ mod tests {
                 bond_information: None,
                 bondable: false,
                 oob_available: false,
+                pairable: true,
                 secret_key,
                 public_key,
             }
@@ -507,6 +511,10 @@ mod tests {
 
         fn oob_available(&self) -> bool {
             self.oob_available
+        }
+
+        fn pairable(&self) -> bool {
+            self.pairable
         }
 
         fn secret_key(&self) -> &crate::security_manager::crypto::SecretKey {

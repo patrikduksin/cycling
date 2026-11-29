@@ -631,6 +631,11 @@ fn traced_pass(
         // pending one while its code is up), outside the recorded world: the
         // key never reaches a trace.
         device::drivers::exchange::set_pairing(&sdk.sealing());
+        // The bond's keys stay outside the recorded world too.
+        device::drivers::exchange::set_phone(sdk.phone());
+        if let Some(bond) = device::drivers::exchange::fresh_bond() {
+            sdk.bonded(bond);
+        }
         let log = trace.log;
         log.borrow_mut()
             .session_token(token.as_ref().map(|token| token.bytes()));

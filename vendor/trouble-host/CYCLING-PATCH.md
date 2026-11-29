@@ -32,3 +32,20 @@ Without that characteristic a client may cache the attribute table for good
 service's revision and ack characteristics, an iPhone that had connected
 before kept discovering only the PSM. `GAP_SERVICE_ATTRIBUTE_COUNT` counts its
 three attributes, and the `gap` test checks the service carries it.
+
+A third change, in `src/security_manager/pairing/peripheral.rs`, closes two
+ways a central could bond with the device without the rider. Upstream a
+peripheral answers every pairing request, and stores the bond before it
+reports `PairingComplete`, replacing any bond with the same identity; a
+central that claims the phone's identity would overwrite the phone's keys
+before the application could object. With the patch the peripheral refuses
+a pairing request with Pairing Not Supported while it is not pairable
+(`Stack::set_pairable`, true by default, in `src/lib.rs`, kept in
+`SecurityManagerData` and read through `PairingOps::pairable`), and with
+Authentication Requirements when the chosen method would be Just Works
+although its own IO capability can display and confirm digits. Bonded
+peers still encrypt with their stored keys either way. Two tests in that
+file, `a_peripheral_that_is_not_pairable_refuses_the_request` and
+`a_peripheral_with_a_display_refuses_just_works`, cover both refusals; the
+`cycling test-trouble-host` task runs the crate's tests with the
+firmware's features so they run.

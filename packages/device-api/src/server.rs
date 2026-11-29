@@ -110,6 +110,33 @@ impl core::fmt::Debug for Pairing {
     }
 }
 
+/// The bonded phone's keys as the Bluetooth stack stores them: identity
+/// address and kind, IRK, LTK and security level. Opaque to the
+/// application: the shell persists the bytes and the device's driver
+/// encodes them. Debug redacts them, and they are never traced.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Bond(pub [u8; Bond::BYTES]);
+
+impl Bond {
+    pub const BYTES: usize = 41;
+}
+
+impl core::fmt::Debug for Bond {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Bond(..)")
+    }
+}
+
+/// What the application hands the phone's transport every pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Phone {
+    /// The one bonded phone, or none.
+    pub bond: Option<Bond>,
+    /// The pairing window: no bond, or the rider asked to pair a new phone.
+    /// Outside it the device refuses every pairing.
+    pub pairable: bool,
+}
+
 /// The paired phone's Bluetooth link.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PhoneLink {
@@ -118,6 +145,9 @@ pub enum PhoneLink {
     #[default]
     Off,
     Advertising,
+    /// A phone is pairing: the device shows these six digits while it
+    /// confirms them by itself.
+    Confirming { digits: u32 },
     /// A phone holds the link.
     Connected,
     /// The radio could not start; no phone can reach it this boot.
@@ -131,6 +161,7 @@ impl PhoneLink {
         match self {
             Self::Off => "off",
             Self::Advertising => "advertising",
+            Self::Confirming { .. } => "confirming",
             Self::Connected => "connected",
             Self::Failed => "failed",
             Self::Unsupported => "unsupported",

@@ -53,6 +53,42 @@ impl<'a, T: Wire<'a>> Wire<'a> for Observation<T> {
     }
 }
 
+impl<'a> Wire<'a> for PhoneLink {
+    fn put(&self, w: &mut Writer) {
+        match self {
+            Self::Off => w.byte(0),
+            Self::Advertising => w.byte(1),
+            Self::Connected => w.byte(2),
+            Self::Failed => w.byte(3),
+            Self::Unsupported => w.byte(4),
+            Self::Confirming { digits } => {
+                w.byte(5);
+                w.varint(u64::from(*digits));
+            }
+        }
+    }
+    fn take(r: &mut Reader<'a>) -> Self {
+        match r.byte() {
+            0 => Self::Off,
+            1 => Self::Advertising,
+            2 => Self::Connected,
+            3 => Self::Failed,
+            4 => Self::Unsupported,
+            5 => match u32::try_from(r.varint()) {
+                Ok(digits) => Self::Confirming { digits },
+                Err(_) => {
+                    r.fail();
+                    Self::Off
+                }
+            },
+            _ => {
+                r.fail();
+                Self::Off
+            }
+        }
+    }
+}
+
 codes! {
     Availability { Unsupported = 0, Initializing = 1, Unconfigured = 2, Ready = 3, Failed = 4 }
     Role { Act = 0, Back = 1, Move = 2 }
@@ -82,7 +118,6 @@ codes! {
     Method { Get = 0, Head = 1, Delete = 2, Put = 3, Post = 4, Options = 5 }
     Listen { Off = 0, Network = 1, Bluetooth = 2 }
     Transport { Network = 0, Bluetooth = 1 }
-    PhoneLink { Off = 0, Advertising = 1, Connected = 2, Failed = 3, Unsupported = 4 }
     sound::State {
         Idle = 0, Queued = 1, Submitted = 2, Elapsed = 3, StopQueued = 4, StopSubmitted = 5,
         Failed = 6,

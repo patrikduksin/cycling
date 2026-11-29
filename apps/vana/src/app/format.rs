@@ -542,6 +542,21 @@ impl Runtime {
                     "STATE"
                 }
             }
+            // The boot offer's Yes, from the console: wipes only the stores
+            // this firmware does not recognise (after a format version bump,
+            // the settings alone), never the rides it can read.
+            "FOREIGN" => match Scope::foreign(&self.storage_health()) {
+                None => "NONE",
+                Some(_) if self.holds_unsynced() => "UNSYNCED",
+                Some(scope) => {
+                    self.format_event(Event::Confirm { scope, clear: None });
+                    if matches!(self.format, Format::Running { .. }) {
+                        "ACCEPTED"
+                    } else {
+                        "STATE"
+                    }
+                }
+            },
             _ => "INVALID",
         }
     }

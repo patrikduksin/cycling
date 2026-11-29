@@ -54,6 +54,8 @@ AF_BLUETOOTH = 31
 BTPROTO_L2CAP = 0
 SOL_BLUETOOTH = 274
 BT_RCVMTU = 13
+BT_SECURITY = 4
+BT_SECURITY_HIGH = 3
 BDADDR_LE_PUBLIC = 1
 BDADDR_LE_RANDOM = 2
 
@@ -252,6 +254,9 @@ def connect(address, kind, mtu):
     if libc.bind(sock.fileno(), ctypes.byref(local), ctypes.sizeof(local)) != 0:
         raise OSError(ctypes.get_errno(), 'bind')
     sock.setsockopt(SOL_BLUETOOTH, BT_RCVMTU, struct.pack('<H', mtu))
+    # The device opens its channel only on an encrypted, authenticated link:
+    # the kernel pairs first, through the agent, unless BlueZ holds a bond.
+    sock.setsockopt(SOL_BLUETOOTH, BT_SECURITY, struct.pack('BB', BT_SECURITY_HIGH, 0))
     peer = sockaddr(address, BDADDR_LE_RANDOM if kind == 'random' else BDADDR_LE_PUBLIC, PSM)
     sock.settimeout(None)
     if libc.connect(sock.fileno(), ctypes.byref(peer), ctypes.sizeof(peer)) != 0:
@@ -289,6 +294,9 @@ def main():
         address, kind, found = args.address, args.address_type, 'address'
     else:
         address, kind, found = discover(15, pairing.id)
+    from cycling_devtools.connectivity.ble_security import Agent
+
+    Agent()
     sock = connect(address, kind, args.mtu)
     code = 0
     try:

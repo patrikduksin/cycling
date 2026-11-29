@@ -168,8 +168,8 @@ struct Phone {
     linked: bool,
     channel: u32,
     opened: u32,
-    /// Exchanges until the channel drops.
-    drop_after: Option<usize>,
+    /// The requests the channel serves, in order, before it drops.
+    drop_after: Option<Vec<&'static str>>,
     /// Requests that said the data module had heard nothing yet.
     fresh: usize,
     resting: bool,
@@ -343,15 +343,18 @@ impl Phone {
                     return failed("channel closed");
                 }
                 // As a wake that ran out of time ends it.
-                if self.drop_after == Some(0) {
+                if self.drop_after.as_ref().is_some_and(Vec::is_empty) {
                     return self.drop_channel("the app's background time ended");
                 }
-                self.drop_after = self.drop_after.map(|n| n - 1);
                 let send = B64.decode(op["send"].as_str().unwrap()).unwrap();
                 let bike = &mut self.bike;
                 let served = bike.heard.len();
                 let frames = device(&send, |plain| bike.serve(plain));
                 let heard = self.bike.heard[served..].last().cloned().unwrap_or_default();
+                if let Some(drop_after) = self.drop_after.as_mut() {
+                    let wanted = drop_after.remove(0);
+                    assert!(heard.starts_with(wanted), "the channel served {heard}, not {wanted}");
+                }
                 if !self.shown && self.bike.too_long.iter().any(|id| heard == format!("GET /api/activities/{id}.fit")) {
                     return self.drop_channel("the app's background time ended");
                 }
@@ -576,8 +579,7 @@ fn the_manifest_outlives_the_app() {
 #[test]
 fn a_receipt_the_channel_lost_is_quoted_on_the_next_pass() {
     let mut phone = Phone::new(two_rides(), true);
-    // The time, the list, the first FIT file; the receipt never arrives.
-    phone.drop_after = Some(3);
+    phone.drop_after = Some(vec!["PUT /api/time", "GET /api/activities", "GET /api/activities/"]);
     let v = phone.near().pass();
     assert_eq!((v.status.as_str(), v.line.as_str(), v.failed), ("Connected", "Not synced yet", false), "the link outlives the channel");
     assert!(phone.op("ack").is_empty(), "a pass cut short acknowledges nothing");
@@ -1234,8 +1236,7 @@ fn the_ack_waits_for_a_full_pass() {
     assert_eq!(phone.op("close").len(), 1, "the channel still goes");
 
     phone.bike.indexing = 0;
-    // This link set the clock already: the ride list, then the channel drops under the downloads.
-    phone.drop_after = Some(1);
+    phone.drop_after = Some(vec!["GET /api/activities"]);
     phone.pass();
     assert!(phone.op("ack").is_empty(), "a pass the channel cut short acknowledges nothing");
     assert!(matches!(phone.vana.companion.link, Link::Connected(_)), "losing the channel keeps the link");
@@ -1245,8 +1246,7 @@ fn the_ack_waits_for_a_full_pass() {
 #[test]
 fn a_pass_cut_short_resumes_on_the_devices_reminder() {
     let mut phone = Phone::new(two_rides(), false);
-    // The time, the rides, the first ride and its receipt; the second ride never comes.
-    phone.drop_after = Some(4);
+    phone.drop_after = Some(vec!["PUT /api/time", "GET /api/activities", "GET /api/activities/", "POST /api/synced"]);
     phone.near().pass();
     assert_eq!(kept(&phone.manifest(), "ride16-1795400000"), (None, false));
     assert!(phone.op("ack").is_empty());

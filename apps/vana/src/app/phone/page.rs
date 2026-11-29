@@ -104,24 +104,25 @@ pub(super) enum Takeover {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Paired;
+
 impl Takeover {
-    /// Follow this pass's link; true once a phone that confirmed its digits
-    /// holds the link.
-    fn linked(&mut self, link: PhoneLink, now: u64) -> bool {
-        let (next, bonded) = match (*self, link) {
-            (_, PhoneLink::Confirming { digits }) => (Self::Digits(digits), false),
+    fn linked(&mut self, link: PhoneLink, now: u64) -> Option<Paired> {
+        let (next, paired) = match (*self, link) {
+            (_, PhoneLink::Confirming { digits }) => (Self::Digits(digits), None),
             (Self::Digits(_), PhoneLink::Connected) => (
                 Self::Tick {
                     until: now.saturating_add(TICK_MS),
                 },
-                true,
+                Some(Paired),
             ),
-            (Self::Digits(_), _) => (Self::Off, false),
-            (Self::Tick { until }, _) if now >= until => (Self::Off, false),
-            (held, _) => (held, false),
+            (Self::Digits(_), _) => (Self::Off, None),
+            (Self::Tick { until }, _) if now >= until => (Self::Off, None),
+            (held, _) => (held, None),
         };
         *self = next;
-        bonded
+        paired
     }
 
     fn dismiss(&mut self) -> bool {
@@ -136,7 +137,7 @@ impl Takeover {
         match self {
             Self::Off => None,
             Self::Digits(digits) => Some(Shown::Digits(digits)),
-            Self::Tick { .. } => Some(Shown::Done),
+            Self::Tick { .. } => Some(Shown::Tick),
         }
     }
 }
@@ -171,14 +172,14 @@ impl Runtime {
 
     pub(super) fn phone_page_linked(&mut self, link: PhoneLink, now: u64) {
         let before = self.phone.takeover;
-        let bonded = self.phone.takeover.linked(link, now);
+        let paired = self.phone.takeover.linked(link, now);
         if before == self.phone.takeover {
             return;
         }
         if before == Takeover::Off {
             self.close_sheet();
         }
-        if bonded {
+        if paired.is_some() {
             why!("phone.paired");
             log::info!(target: "phone", "VANA_PHONE paired");
             let step = self.phone_flow(Flow::bonded);
@@ -310,16 +311,19 @@ mod tests {
     #[test]
     fn the_takeover_shows_the_digits_then_the_tick_once_the_link_comes_up() {
         let mut takeover = Takeover::default();
-        assert!(!takeover.linked(PhoneLink::Advertising, 0));
+        assert_eq!(takeover.linked(PhoneLink::Advertising, 0), None);
         assert_eq!(takeover.shown(), None);
         let confirming = PhoneLink::Confirming { digits: 42_917 };
-        assert!(!takeover.linked(confirming, 1));
+        assert_eq!(takeover.linked(confirming, 1), None);
         assert_eq!(takeover.shown(), Some(Shown::Digits(42_917)));
         assert!(!takeover.dismiss(), "keys leave the digits up");
-        assert!(takeover.linked(PhoneLink::Connected, 10));
-        assert_eq!(takeover.shown(), Some(Shown::Done));
-        assert!(!takeover.linked(PhoneLink::Connected, 10 + TICK_MS - 1));
-        assert_eq!(takeover.shown(), Some(Shown::Done));
+        assert_eq!(takeover.linked(PhoneLink::Connected, 10), Some(Paired));
+        assert_eq!(takeover.shown(), Some(Shown::Tick));
+        assert_eq!(
+            takeover.linked(PhoneLink::Connected, 10 + TICK_MS - 1),
+            None
+        );
+        assert_eq!(takeover.shown(), Some(Shown::Tick));
         takeover.linked(PhoneLink::Connected, 10 + TICK_MS);
         assert_eq!(takeover.shown(), None);
     }
@@ -328,10 +332,11 @@ mod tests {
     fn a_pairing_that_fails_drops_the_digits_and_a_key_closes_the_tick() {
         let mut takeover = Takeover::default();
         takeover.linked(PhoneLink::Confirming { digits: 1 }, 0);
-        assert!(!takeover.linked(PhoneLink::Advertising, 1));
+        assert_eq!(takeover.linked(PhoneLink::Advertising, 1), None);
         assert_eq!(takeover.shown(), None);
-        assert!(
-            !takeover.linked(PhoneLink::Connected, 2),
+        assert_eq!(
+            takeover.linked(PhoneLink::Connected, 2),
+            None,
             "a bonded phone reconnecting is no new pairing"
         );
         takeover.linked(PhoneLink::Confirming { digits: 1 }, 3);

@@ -195,9 +195,7 @@ impl Runtime {
         let key = self.key_at(x, y);
         let takeover = self.pairing_takeover();
         let control = match navigation.page() {
-            // A tap closes the pairing's tick; the digits take none, as the
-            // device confirms them by itself.
-            _ if takeover == Some(Shown::Done) => Some(Control::Key(device_api::input::Role::Act)),
+            _ if takeover == Some(Shown::Tick) => Some(Control::Key(device_api::input::Role::Act)),
             _ if takeover.is_some() => None,
             // The sensor menu takes its taps itself, as it takes its presses.
             Page::Sensors => Some(Control::Menu(point)),

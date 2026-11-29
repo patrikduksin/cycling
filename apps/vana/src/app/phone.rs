@@ -58,8 +58,8 @@ use core::fmt::Write;
 use device_api::bulk::ReadWrite;
 use device_api::connectivity::Text;
 use device_api::server::{
-    AccessPoint, AccessPointConfig, AccessPointState, Listen, Method, PhoneLink, Request, Server,
-    Transport,
+    AccessPoint, AccessPointConfig, AccessPointState, Bond, Listen, Method, PhoneLink, Request,
+    Server, Transport,
 };
 use firmware_services::files;
 use firmware_services::fit::{Counter, Sink};
@@ -595,7 +595,7 @@ impl Runtime {
                 self.end_session(Closed::Idle);
             }
         }
-        let serves_bluetooth = self.follow_link(server, now) && self.phone.work.is_some();
+        let serves_bluetooth = self.follow_link(server, now).is_some() && self.phone.work.is_some();
         let listen = match self.phone.session.as_mut() {
             None => {
                 if !serves_bluetooth {
@@ -648,14 +648,12 @@ impl Runtime {
         self.answer(server, ap, store, bulk, now);
     }
 
-    /// Take a bond the device just made, read the phone's link, which a
-    /// pairing takes over the display from, and publish the sync revision
-    /// to a bonded phone; whether a phone is bonded.
-    fn follow_link(&mut self, server: &mut impl Server, now: u64) -> bool {
+    fn follow_link(&mut self, server: &mut impl Server, now: u64) -> Option<Bond> {
         if let Some(bond) = server.bond() {
             self.bonded(bond);
         }
-        let bonded = self.phone.pairing.standing().is_some();
+        let bond = self.phone.pairing.standing();
+        let bonded = bond.is_some();
         let pairing = matches!(
             self.phone.link,
             PhoneLink::Confirming { .. } | PhoneLink::Connected
@@ -665,11 +663,10 @@ impl Runtime {
             self.phone.link_due = now.saturating_add(IDLE_LINK_MS);
         }
         self.phone_page_linked(self.phone.link, now);
-        if !bonded {
-            return false;
+        if bonded {
+            server.announce(self.phone.revision, self.recorder_busy());
         }
-        server.announce(self.phone.revision, self.recorder_busy());
-        true
+        bond
     }
 
     /// The recorder is busy: what was indexed no longer lists the journal,
@@ -857,8 +854,7 @@ impl Runtime {
     ) {
         let id = request.id;
         let path = request.path.as_str();
-        // The driver serves only the bonded phone's encrypted link.
-        let bluetooth = request.via == Transport::Bluetooth;
+        let bonded_phone = request.via == Transport::Bluetooth;
         match (request.method, path) {
             (Method::Get | Method::Head, "/" | "/index.html") => {
                 self.phone.w().text.clear();
@@ -897,7 +893,7 @@ impl Runtime {
                 };
             }
             (Method::Get, "/favicon.ico") => self.reply(id, 404, None),
-            _ if path.starts_with("/api/") && !bluetooth && !self.authorized(request) => {
+            _ if path.starts_with("/api/") && !bonded_phone && !self.authorized(request) => {
                 self.reply(id, 401, Some(r#"{"error":"session"}"#));
             }
             (Method::Get, "/api/status") => self.status_reply(id),
@@ -925,7 +921,7 @@ impl Runtime {
             (Method::Put | Method::Post, "/api/workouts") => self.start_workout(request),
             (Method::Delete, "/api/workouts") => self.delete_workout(request, bulk),
             (Method::Post, "/api/synced") => self.synced(request),
-            (Method::Delete, "/api/phone") if bluetooth => {
+            (Method::Delete, "/api/phone") if bonded_phone => {
                 self.reply(id, 204, None);
                 self.phone_forgot();
             }

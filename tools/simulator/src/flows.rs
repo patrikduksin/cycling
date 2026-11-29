@@ -9,6 +9,7 @@ pub fn status_field<'a>(status: &'a str, name: &str) -> Option<&'a str> {
         .find_map(|part| part.strip_prefix(name)?.strip_prefix('='))
 }
 
+const ONE_PASS_MS: u64 = 100;
 const WIDGET_RING: (usize, usize) = (40, vana::compose::tiles::home::FACE_UNITS as usize + 9);
 
 impl Sim {
@@ -436,8 +437,7 @@ impl Sim {
             [0xb0; device_api::server::Bond::BYTES],
         ));
         server.phone_on = true;
-        // A pass serves the bond before the link comes up.
-        self.advance(100);
+        self.advance(ONE_PASS_MS);
         self.device.sim_mut().phone_server.confirming = None;
         self.note(
             crate::sim::NoteKind::Device,

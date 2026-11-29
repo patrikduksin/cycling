@@ -984,7 +984,12 @@ async fn phone_link<'a>(
     }
     let ended = loop {
         let tell = async { select(revised(published), unacknowledged(published)).await };
-        let leave = select(unwanted(), bond_removed(stack));
+        let leave = async {
+            match select(unwanted(), bond_removed(stack)).await {
+                Either::First(()) => LinkEnd::Unwanted,
+                Either::Second(()) => LinkEnd::BondRemoved,
+            }
+        };
         match select4(connection.next(), leave, sync.as_mut(), tell).await {
             Either4::Fourth(moved) => {
                 let (revision, why) = match moved {
@@ -1078,27 +1083,24 @@ async fn phone_link<'a>(
                 security_level,
                 bond,
             }) => {
-                // Only the bonded phone authenticates: it holds the link,
-                // and it hears the revision whatever it wrote before.
-                let subscribed = security_level.authenticated() && {
+                let bonded_phone = security_level.authenticated();
+                if bonded_phone {
                     exchange::set_link(PhoneLink::Connected);
-                    subscribe_revision(server, connection.raw())
-                };
+                }
+                let subscribed = bonded_phone && subscribe_revision(server, connection.raw());
                 log::info!(target: "ble",
                     "CYCLING_BLE phone_encrypted level={:?} stored_bond={} subscribed={}",
                     security_level, bond.is_some(), subscribed
                 );
             }
             Either4::First(_) => {}
-            // The bond this link was made with is gone.
-            Either4::Second(Either::Second(())) => {
+            Either4::Second(LinkEnd::BondRemoved) => {
                 log::info!(target: "ble", "CYCLING_BLE phone_bond_removed");
                 connection.raw().disconnect();
                 wait_disconnected(connection.raw()).await;
                 break true;
             }
-            // No bond and no window, or the radio suspends: let the phone go.
-            Either4::Second(Either::First(())) => {
+            Either4::Second(LinkEnd::Unwanted) => {
                 connection.raw().disconnect();
                 wait_disconnected(connection.raw()).await;
                 break false;
@@ -1135,18 +1137,33 @@ fn subscribe_revision(server: &Server<'_>, connection: &Connection<'_, DefaultPa
     true
 }
 
-/// The bond's bytes: identity address kind and address, IRK, LTK, level.
+enum LinkEnd {
+    BondRemoved,
+    Unwanted,
+}
+
+mod bond_at {
+    use core::ops::Range;
+
+    pub(super) const RANDOM_ADDRESS: usize = 0;
+    pub(super) const ADDRESS: Range<usize> = 1..7;
+    pub(super) const HAS_IRK: usize = 7;
+    pub(super) const IRK: Range<usize> = 8..24;
+    pub(super) const LTK: Range<usize> = 24..40;
+    pub(super) const SECURITY_LEVEL: usize = 40;
+}
+
 fn encode_bond(bond: &BondInformation) -> Bond {
     let mut bytes = [0; Bond::BYTES];
     let identity = bond.identity;
-    bytes[0] = u8::from(identity.addr.kind == AddrKind::RANDOM);
-    bytes[1..7].copy_from_slice(identity.addr.addr.raw());
+    bytes[bond_at::RANDOM_ADDRESS] = u8::from(identity.addr.kind == AddrKind::RANDOM);
+    bytes[bond_at::ADDRESS].copy_from_slice(identity.addr.addr.raw());
     if let Some(irk) = identity.irk {
-        bytes[7] = 1;
-        bytes[8..24].copy_from_slice(&irk.0.get().to_le_bytes());
+        bytes[bond_at::HAS_IRK] = 1;
+        bytes[bond_at::IRK].copy_from_slice(&irk.0.get().to_le_bytes());
     }
-    bytes[24..40].copy_from_slice(&bond.ltk.0.to_le_bytes());
-    bytes[40] = match bond.security_level {
+    bytes[bond_at::LTK].copy_from_slice(&bond.ltk.0.to_le_bytes());
+    bytes[bond_at::SECURITY_LEVEL] = match bond.security_level {
         SecurityLevel::NoEncryption => 0,
         SecurityLevel::Encrypted => 1,
         SecurityLevel::EncryptedAuthenticated => 2,
@@ -1156,24 +1173,25 @@ fn encode_bond(bond: &BondInformation) -> Bond {
 
 fn decode_bond(bond: &Bond) -> BondInformation {
     let bytes = &bond.0;
-    let irk = core::num::NonZeroU128::new(u128::from_le_bytes(bytes[8..24].try_into().unwrap()))
-        .filter(|_| bytes[7] == 1)
-        .map(IdentityResolvingKey);
+    let irk =
+        core::num::NonZeroU128::new(u128::from_le_bytes(bytes[bond_at::IRK].try_into().unwrap()))
+            .filter(|_| bytes[bond_at::HAS_IRK] == 1)
+            .map(IdentityResolvingKey);
     BondInformation {
-        ltk: LongTermKey(u128::from_le_bytes(bytes[24..40].try_into().unwrap())),
+        ltk: LongTermKey(u128::from_le_bytes(bytes[bond_at::LTK].try_into().unwrap())),
         identity: Identity {
             addr: Address {
-                kind: if bytes[0] == 1 {
+                kind: if bytes[bond_at::RANDOM_ADDRESS] == 1 {
                     AddrKind::RANDOM
                 } else {
                     AddrKind::PUBLIC
                 },
-                addr: BdAddr::new(bytes[1..7].try_into().unwrap()),
+                addr: BdAddr::new(bytes[bond_at::ADDRESS].try_into().unwrap()),
             },
             irk,
         },
         is_bonded: true,
-        security_level: match bytes[40] {
+        security_level: match bytes[bond_at::SECURITY_LEVEL] {
             2 => SecurityLevel::EncryptedAuthenticated,
             1 => SecurityLevel::Encrypted,
             _ => SecurityLevel::NoEncryption,
@@ -1181,14 +1199,17 @@ fn decode_bond(bond: &Bond) -> BondInformation {
     }
 }
 
-/// Follow the application's phone: open or close the pairing window, and
-/// make the stack's bond table hold exactly its bond (none while a pairing
-/// runs). True when a bond was removed.
-fn sync_phone(stack: &BleStack<'_>) -> bool {
+#[derive(PartialEq, Eq)]
+enum Reconciled {
+    Kept,
+    BondRemoved,
+}
+
+fn sync_phone(stack: &BleStack<'_>) -> Reconciled {
     let phone = exchange::phone();
     stack.set_pairable(phone.pairable);
     if PAIRING.load(Ordering::Relaxed) {
-        return false;
+        return Reconciled::Kept;
     }
     let plan = stack.with_bond_information(|table| {
         bonding::reconcile(table.iter().map(encode_bond), phone.bond)
@@ -1203,11 +1224,15 @@ fn sync_phone(stack: &BleStack<'_>) -> bool {
         let added = stack.add_bond_information(decode_bond(&bond)).is_ok();
         log::info!(target: "ble", "CYCLING_BLE bond_loaded ok={}", added);
     }
-    !plan.remove.is_empty()
+    if plan.remove.is_empty() {
+        Reconciled::Kept
+    } else {
+        Reconciled::BondRemoved
+    }
 }
 
 async fn bond_removed(stack: &BleStack<'_>) {
-    while !sync_phone(stack) {
+    while sync_phone(stack) != Reconciled::BondRemoved {
         Timer::after_millis(200).await;
     }
 }

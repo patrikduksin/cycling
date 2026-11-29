@@ -214,7 +214,6 @@ def connect(address, kind, mtu):
     # The kernel pairs first, through the agent, unless BlueZ holds a bond.
     sock.setsockopt(SOL_BLUETOOTH, BT_SECURITY, struct.pack('BB', BT_SECURITY_HIGH, 0))
     peer = sockaddr(address, BDADDR_LE_RANDOM if kind == 'random' else BDADDR_LE_PUBLIC, PSM)
-    sock.settimeout(None)
     if libc.connect(sock.fileno(), ctypes.byref(peer), ctypes.sizeof(peer)) != 0:
         raise OSError(ctypes.get_errno(), f'connect {address} psm {PSM:#06x}')
     return sock

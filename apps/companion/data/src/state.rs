@@ -261,8 +261,7 @@ impl Link {
         };
     }
 
-    /// The peripheral went: it was forgotten.
-    pub fn lost(&mut self) {
+    pub fn forgotten(&mut self) {
         if !matches!(self, Link::NoBluetooth(_)) {
             *self = Link::Searching;
         }

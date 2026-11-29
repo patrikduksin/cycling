@@ -31,6 +31,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     static let revisionCharacteristic = CBUUID(string: "56414E41-0003-4C69-6E6B-C606C606C606")
     /// The revision the phone did all it can for, u32 LE, written back.
     static let ackCharacteristic = CBUUID(string: "56414E41-0004-4C69-6E6B-C606C606C606")
+    static let readUnderBond: Set<CBUUID> = [psmCharacteristic, revisionCharacteristic]
     static let restore = "computer.cycling.vana.link"
     private static let restKey = "vana.link.rest", peripheralKey = "vana.link.peripheral"
     private static let topic = "vana.link"
@@ -47,7 +48,6 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     private var events: [[String: Any]] = []
     private var scanning = false
     private var linked = false
-    /// A protected read answered on this link: iOS encrypted it under a bond.
     private var bonded = false
     private var channels = 0
     /// `open` waits for the channel; `ack` for the write's response.
@@ -299,7 +299,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
         if let why = Self.unbonded(error) { return unbond(why) }
         guard error == nil, let v = c.value else { return }
-        if !bonded { bonded = true; emit(["bonded": true]) }
+        if !bonded, Self.readUnderBond.contains(c.uuid) { bonded = true; emit(["bonded": true]) }
         switch c.uuid {
         case Self.psmCharacteristic where v.count >= 2:
             psm = Int(v[0]) | Int(v[1]) << 8

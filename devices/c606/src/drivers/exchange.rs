@@ -559,15 +559,10 @@ pub(crate) enum Ended {
     Stalled,
 }
 
-/// Serve the bonded phone's channel, request after request, until it
-/// closes, a response cannot complete, or a frame waits `stall` to go.
-/// While the session listens elsewhere each request gets 503. A quiet
-/// channel is served for as long as it stays open. `piece` is the largest
-/// SDU both sides take.
 pub(crate) async fn serve_channel(
     rx: impl ReceiveSdu,
     tx: impl SendSdu,
-    piece: usize,
+    max_sdu: usize,
     buffers: ChannelBuffers<'_>,
     stall: Duration,
 ) -> Ended {
@@ -586,7 +581,7 @@ pub(crate) async fn serve_channel(
         },
         left: 0,
     };
-    let (frame, out) = out.split_at_mut(piece.clamp(3, out.len() / 2));
+    let (frame, out) = out.split_at_mut(max_sdu.clamp(3, out.len() / 2));
     let mut tx = Framed {
         tx,
         frame,

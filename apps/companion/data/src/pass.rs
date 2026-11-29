@@ -490,7 +490,7 @@ impl Vana {
             Step::Forget => {
                 let _ = self.module_reply(outcome);
                 self.companion.bond = Bonding::Lost;
-                self.companion.link.lost();
+                self.companion.link.forgotten();
                 self.companion.sync = Sync::default();
             }
             Step::Release => {

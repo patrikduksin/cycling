@@ -129,6 +129,7 @@ impl World {
         log: &'a RefCell<WorldLog>,
         observed: &'a crate::trace::Observed,
         started: &'a mut heapless::Vec<u8, 4>,
+        phone: device_api::server::Phone,
     ) -> vana::app::Handles<
         impl device_api::ant::Ant + 'a,
         impl device_api::ble_transport::Ble + 'a,
@@ -144,6 +145,7 @@ impl World {
         let bulk = ReadWriteRecorder::new(&mut self.bulk, log, &observed.bulk);
         let access_point =
             AccessPointRecorder::new(&mut self.access_point, log, &observed.access_point);
+        device::drivers::exchange::set_phone(phone);
         let server = ServerRecorder::new(&mut self.server, log, &observed.server);
         let sound = SoundRecorder::new(&mut self.sound, log, &observed.sound);
         let control = PowerControlRecorder::new(&mut self.power, log, &observed.control);

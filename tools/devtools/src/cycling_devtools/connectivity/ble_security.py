@@ -74,7 +74,6 @@ def l2_socket(address, kind, level, psm=0, cid=0):
     peer = SockaddrL2(
         AF_BLUETOOTH, psm, (ctypes.c_ubyte * 6)(*raw), cid, BDADDR_LE_RANDOM if kind == 'random' else BDADDR_LE_PUBLIC
     )
-    sock.settimeout(None)
     if libc.connect(sock.fileno(), ctypes.byref(peer), ctypes.sizeof(peer)) != 0:
         code = ctypes.get_errno()
         sock.close()

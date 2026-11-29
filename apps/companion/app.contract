@@ -95,11 +95,10 @@ component Companion
   resource device = device(time.utcOffset) as shape Device
   mutation looked as shape Device refreshes device
   mutation unlinked as shape Device refreshes device
-  // A screen asks the device only over an open channel.
-  derive open = device.ready
-  resource rides = rides(time.utcOffset) when open as shape Rides
-  resource today = today() when open as shape Today
-  resource wifi = wifi() when open as shape Wifi
+  derive deviceReady = device.ready
+  resource rides = rides(time.utcOffset) when deviceReady as shape Rides
+  resource today = today() when deviceReady as shape Today
+  resource wifi = wifi() when deviceReady as shape Wifi
   mutation scanned as shape Outcome refreshes wifi
   mutation joined as shape Joined refreshes wifi then afterJoin
   mutation forgot as shape Outcome refreshes wifi
@@ -141,13 +140,13 @@ component Companion
   // The screens that ask the device hold its channel while they show.
   task holdWhileViewing when viewing
     after(1, holdNow)
-  task letGoWhenAway when (open and not viewing)
+  task letGoWhenAway when (deviceReady and not viewing)
     after(5000, letGoNow)
 
   task uploadOnLaunch mount
     after(3000, launched)
 
-  task scanOnAppear when (open and nav.tab == "device" and top(nav).name == "wifi")
+  task scanOnAppear when (deviceReady and nav.tab == "device" and top(nav).name == "wifi")
     after(1, scanNow)
 
   action pick(name: string)
@@ -314,7 +313,7 @@ component Companion
                       section
                         button press=openWifi gap=8 align-items="center" testId="open-wifi"
                           text "Wi-Fi" flex=1
-                          if open
+                          if deviceReady
                             text (wifi.configured ? wifi.ssid : "Off") color="-exact-secondary-label" testId="wifi-summary"
                           image "symbol:forward-chevron"
                       section
@@ -343,7 +342,7 @@ component Companion
                 else if e.name == "wifi"
                   header display="flex" align-items="center" padding="8px 16px"
                     text "Wi-Fi" role="heading" aria-level=2
-                  if not open
+                  if not deviceReady
                     EmptyState(symbol="symbol:sf/wifi", title="Not Connected", message="The bike computer connects when it is near and on. Then put it on Wi-Fi here.")
                   else
                     list id=`content-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
@@ -452,7 +451,7 @@ component Companion
                 else
                   header display="flex" align-items="center" padding="8px 16px"
                     text "Activities" role="heading" aria-level=1 flex=1
-                  if not open
+                  if not deviceReady
                     EmptyState(symbol="symbol:sf/bicycle", title="Not Connected", message="The bike computer connects when it is near and on. Then today's workout and your rides show here.")
                   else
                     list id=`content-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0

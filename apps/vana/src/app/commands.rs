@@ -94,7 +94,7 @@ impl Runtime {
             if named.is_some() || bound.is_some() {
                 return "INVALID";
             }
-            return self.phone_command(operation, argument, now, output);
+            return self.phone_command(operation, argument, output);
         }
         if domain == Some("RADAR") {
             if named.is_some() || argument.is_some() || bound.is_some() {
@@ -284,17 +284,15 @@ impl Runtime {
         "OK"
     }
 
-    /// `PHONE` reports the phone session and pairing; `PHONE START [HOME]`
-    /// opens one on the access point or the home network; `PHONE STOP`
-    /// closes it; `PHONE PAIR` pairs a new phone (`phone::pairing`);
-    /// `PHONE CODE` opens the Phone page's code and replies its URL. The
-    /// replies carry the session's password and token and the pairing's key:
-    /// the terminal is the owner's.
+    /// `PHONE` reports the phone session, whether a phone is bonded and its
+    /// link, with the digits while a phone confirms them
+    /// (`phone::pairing`); `PHONE START [HOME]` opens a session on the
+    /// access point or the home network; `PHONE STOP` closes it. The replies
+    /// carry the session's password and token: the terminal is the owner's.
     fn phone_command(
         &mut self,
         operation: Option<&str>,
         argument: Option<&str>,
-        now: u64,
         output: &mut impl Write,
     ) -> &'static str {
         match (operation, argument) {
@@ -302,8 +300,6 @@ impl Runtime {
             (Some("START"), None) => self.open_phone(super::PhoneMode::AccessPoint),
             (Some("START"), Some("HOME")) => self.open_phone(super::PhoneMode::Home),
             (Some("STOP"), None) => self.close_phone(),
-            (Some("PAIR"), None) => return self.pair_command(output),
-            (Some("CODE"), None) => return self.code_command(now, output),
             _ => return "INVALID",
         }
         let result = match self.phone_status() {

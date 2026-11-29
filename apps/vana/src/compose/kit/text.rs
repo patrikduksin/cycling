@@ -199,19 +199,26 @@ specs! {
             tone: Tone::Sub,
             align: Align::Left,
         },
-        ScanWith = 192 => Spec {
-            name: "SCAN WITH",
-            words: Words::Fixed("Scan with "),
-            style: Style::Label,
+        OpenVana = 192 => Spec {
+            name: "OPEN VANA",
+            words: Words::Fixed("Open VANA on iPhone"),
+            style: Style::Heading,
             tone: Tone::Text,
-            align: Align::Left,
+            align: Align::Center,
         },
-        IphoneCamera = 196 => Spec {
-            name: "IPHONE CAMERA",
-            words: Words::Fixed("iPhone Camera"),
-            style: Style::Label,
-            tone: Tone::Text,
-            align: Align::Left,
+        HoldClose = 196 => Spec {
+            name: "HOLD CLOSE",
+            words: Words::Fixed("Hold it close to pair"),
+            style: Style::Note,
+            tone: Tone::Sub,
+            align: Align::Center,
+        },
+        ConfirmOnIphone = 197 => Spec {
+            name: "CONFIRM ON IPHONE",
+            words: Words::Fixed("Confirm on the iPhone"),
+            style: Style::Note,
+            tone: Tone::Sub,
+            align: Align::Center,
         },
         PhonePaired = 193 => Spec {
             name: "PHONE PAIRED",

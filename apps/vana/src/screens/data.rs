@@ -61,7 +61,7 @@ impl Data for View<'_> {
         self.done()
     }
 
-    fn phone(&self) -> Option<crate::screens::phone::Shown<'_>> {
+    fn phone(&self) -> Option<crate::screens::phone::Shown> {
         self.phone()
     }
     fn road(&self) -> Option<ClimbRoad<'_>> {

@@ -45,7 +45,7 @@ const FAMILIES: &[Family] = &[
     family(40, 48, map_summary::TILES),
     family(48, 56, statics::TILES),
     family(statics::LINE, 64, statics::QUESTIONS),
-    family(phone::CODE, 80, phone::TILES),
+    family(phone::DIGITS, 80, phone::TILES),
     family(80, 96, script::TILES),
     family(96, 104, sensors::TILES),
     family(104, 112, sheet::TILES),

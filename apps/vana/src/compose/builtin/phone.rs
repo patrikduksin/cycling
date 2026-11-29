@@ -6,7 +6,7 @@ use crate::compose::kit::space;
 use crate::compose::kit::symbol::Mark;
 use crate::compose::kit::text::Say;
 use crate::compose::node::{Node, Size};
-use crate::compose::registry::{CODE, FACTS, ITEM, SPACE, SYMBOL, TEXT};
+use crate::compose::registry::{self, FACTS, ITEM, SPACE, SYMBOL, TEXT};
 use crate::screens::cue::Icon;
 use crate::screens::theme::LAYOUT;
 
@@ -17,23 +17,19 @@ const fn page(act: OnPage, cue: Option<Icon>) -> Option<Button> {
     })
 }
 
-pub const CODE_SCREEN: &Builtin = &Builtin {
+/// The pairing window: the phone on its disc, and what the rider does.
+pub const WINDOW: &Builtin = &Builtin {
     tree: || {
-        let space = &LAYOUT.space;
+        let gap = LAYOUT.space.gap;
         let (content, grow) = (Size::CONTENT, Size::grow(1));
         [
-            Node::col(5, grow),
-            self::space(space.top_line),
-            Node::row(3, content),
+            Node::col(7, grow),
             Node::leaf(SPACE, 0, grow),
-            Node::leaf(CODE, 0, content),
-            Node::leaf(SPACE, 0, grow),
-            self::space(space.pad + space.gap),
-            Node::row(4, content),
-            Node::leaf(SPACE, 0, grow),
-            Node::leaf(TEXT, Say::ScanWith as u8, content),
-            Node::leaf(TEXT, Say::IphoneCamera as u8, content),
-            Node::leaf(SPACE, 0, grow),
+            Node::leaf(SYMBOL, Mark::Phone as u8, content),
+            space(gap),
+            Node::leaf(TEXT, Say::OpenVana as u8, content),
+            space(gap),
+            Node::leaf(TEXT, Say::HoldClose as u8, content),
             Node::leaf(SPACE, 0, grow),
         ]
         .into_iter()
@@ -42,6 +38,31 @@ pub const CODE_SCREEN: &Builtin = &Builtin {
     buttons: Buttons {
         act: None,
         back: page(OnPage::Back, None),
+        move_: None,
+        held: None,
+    },
+};
+
+/// A phone is pairing: its six digits, large, over every screen. The
+/// device confirms them by itself, so no key acts.
+pub const DIGITS: &Builtin = &Builtin {
+    tree: || {
+        let gap = LAYOUT.space.gap;
+        let (content, grow) = (Size::CONTENT, Size::grow(1));
+        [
+            Node::col(5, grow),
+            Node::leaf(SPACE, 0, grow),
+            Node::leaf(registry::DIGITS, 0, content),
+            space(gap + gap),
+            Node::leaf(TEXT, Say::ConfirmOnIphone as u8, content),
+            Node::leaf(SPACE, 0, grow),
+        ]
+        .into_iter()
+        .collect()
+    },
+    buttons: Buttons {
+        act: None,
+        back: None,
         move_: None,
         held: None,
     },

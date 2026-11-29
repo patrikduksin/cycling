@@ -276,6 +276,9 @@ impl Runtime {
         if let Some(sheet) = self.power.view() {
             return sheet.screen();
         }
+        if let Some(shown) = self.pairing_takeover() {
+            return shown.screen();
+        }
         let navigation = &self.navigation;
         match ScreenId::of(
             navigation.page(),
@@ -284,9 +287,9 @@ impl Runtime {
             self.asks(),
         ) {
             ScreenId::Sensors => self.menu.screen(),
-            ScreenId::PhoneCode => self
+            ScreenId::PhoneWindow => self
                 .phone_shown()
-                .map_or(ScreenId::PhoneCode, |shown| shown.screen()),
+                .map_or(ScreenId::PhoneWindow, |shown| shown.screen()),
             id => id,
         }
     }
@@ -350,6 +353,10 @@ impl<A: Ant> Owners for Carried<'_, A> {
             if let OnPage::Answer(yes) = act {
                 runtime.answer_power(yes);
             }
+            return;
+        }
+        if runtime.pairing_takeover().is_some() {
+            runtime.pairing_key();
             return;
         }
         match (runtime.navigation.page(), act) {

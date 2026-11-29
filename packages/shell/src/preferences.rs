@@ -549,7 +549,9 @@ pub(crate) mod tests {
         expected[197..238].fill(0x5a);
         expected[238] = 3;
         expected[239..242].copy_from_slice(&[1, 0xd7, 0]);
-        settings.bond = Some(device_api::server::Bond([0x5a; device_api::server::Bond::BYTES]));
+        settings.bond = Some(device_api::server::Bond(
+            [0x5a; device_api::server::Bond::BYTES],
+        ));
         settings.app = AppPreferences::new(&[1, 0xd7, 0]).unwrap();
         assert_eq!(settings.encode(), expected);
         assert_eq!(decode(Some(&expected)), (settings, Source::Current));

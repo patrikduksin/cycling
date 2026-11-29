@@ -181,13 +181,25 @@ struct SyncService {
     /// The application's sync revision (`exchange::revision`), little-endian:
     /// what the phone pulls last changed at it. A subscribed phone is told
     /// each new one, which is what wakes its app to sync.
-    #[characteristic(uuid = "56414e41-0003-4c69-6e6b-c606c606c606", read, notify, permissions(authenticated), value = 0)]
+    #[characteristic(
+        uuid = "56414e41-0003-4c69-6e6b-c606c606c606",
+        read,
+        notify,
+        permissions(authenticated),
+        value = 0
+    )]
     revision: u32,
     /// The revision the phone wrote back once a pass took everything it
     /// stood for, little-endian. Until it matches, the device tells the
     /// revision again every `REMIND` while no channel is open and no ride
     /// holds what the phone would pull.
-    #[characteristic(uuid = "56414e41-0004-4c69-6e6b-c606c606c606", read, write, permissions(authenticated), value = 0)]
+    #[characteristic(
+        uuid = "56414e41-0004-4c69-6e6b-c606c606c606",
+        read,
+        write,
+        permissions(authenticated),
+        value = 0
+    )]
     ack: u32,
 }
 
@@ -1243,7 +1255,9 @@ fn sync_phone(stack: &BleStack<'_>) -> bool {
         bonding::reconcile(bonds, phone.bond)
     });
     for bond in &plan.remove {
-        let removed = stack.remove_bond_information(decode_bond(bond).identity).is_ok();
+        let removed = stack
+            .remove_bond_information(decode_bond(bond).identity)
+            .is_ok();
         log::info!(target: "ble", "CYCLING_BLE bond_removed ok={}", removed);
     }
     if let Some(bond) = plan.add {

@@ -173,15 +173,19 @@ fn every_link_and_sync_as_the_device_tab_says_it() {
 #[test]
 fn every_bonding_without_a_bond_as_the_device_tab_says_it() {
     let want = [
-        (Bonding::Unpaired, "Not Paired", "Bring the bike computer close and keep VANA open.", false, false),
-        (Bonding::Pairing, "Pairing", "Tap Pair when iOS asks. The bike computer shows the same code.", false, false),
-        (Bonding::Lost, "Not Paired", "The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again.", true, true),
-        (Bonding::Refused, "Not Paired", "The bike computer did not pair. On it, open Phone and tap Pair new, then tap Pair Again.", true, true),
+        (Bonding::Unpaired, false, "Not Paired", "Bring the bike computer close and keep VANA open.", false, false),
+        (Bonding::Unpaired, true, "Not Paired", "Bring the bike computer close and tap Pair Again.", false, true),
+        (Bonding::Pairing, false, "Pairing", "Tap Pair when iOS asks. The bike computer shows the same code.", false, false),
+        (Bonding::Pairing, true, "Pairing", "Tap Pair when iOS asks. The bike computer shows the same code.", false, false),
+        (Bonding::Lost, false, "Not Paired", "The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again.", true, true),
+        (Bonding::Lost, true, "Not Paired", "The bike computer forgot this iPhone. Tap Pair Again to set it up once more.", true, true),
+        (Bonding::Refused, false, "Not Paired", "The bike computer did not pair. On it, open Phone and tap Pair new, then tap Pair Again.", true, true),
+        (Bonding::Refused, true, "Not Paired", "The bike computer did not pair. On it, open Phone and tap Pair new, then tap Pair Again.", true, true),
     ];
-    for (bond, status, line, failed, again) in want {
-        let c = Companion { bond, link: peer(None, None), ..Companion::default() };
+    for (bond, sheet, status, line, failed, again) in want {
+        let c = Companion { bond, sheet, link: peer(None, None), ..Companion::default() };
         let v = view(&c, &Manifest::default(), NOW_MS, 0);
-        assert_eq!((v.paired, v.status.as_str(), v.line.as_str(), v.failed, v.again), (false, status, line, failed, again), "{bond:?}");
+        assert_eq!((v.paired, v.status.as_str(), v.line.as_str(), v.failed, v.again, v.sheet), (false, status, line, failed, again, sheet), "{bond:?} sheet {sheet}");
     }
     let c = Companion { link: Link::NoBluetooth(Radio::Off), ..Companion::default() };
     assert_eq!(view(&c, &Manifest::default(), NOW_MS, 0).line, "Turn on Bluetooth", "the radio comes first");

@@ -11,6 +11,8 @@ pub struct Companion {
     pub cloud: Option<Account>,
     /// A screen on show asks the device: its channel stays open between passes.
     pub held: bool,
+    /// The module pairs through iOS's accessory sheet: Pair Again shows it.
+    pub sheet: bool,
 }
 
 pub struct Account(pub String);
@@ -63,13 +65,15 @@ impl Bonding {
         }
     }
 
-    fn line(self) -> (&'static str, bool) {
-        match self {
-            Bonding::Unpaired => ("Bring the bike computer close and keep VANA open.", false),
-            Bonding::Pairing => ("Tap Pair when iOS asks. The bike computer shows the same code.", false),
-            Bonding::Lost => ("The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again.", true),
-            Bonding::Refused => ("The bike computer did not pair. On it, open Phone and tap Pair new, then tap Pair Again.", true),
-            Bonding::Bonded => ("", false),
+    fn line(self, sheet: bool) -> (&'static str, bool) {
+        match (self, sheet) {
+            (Bonding::Unpaired, false) => ("Bring the bike computer close and keep VANA open.", false),
+            (Bonding::Unpaired, true) => ("Bring the bike computer close and tap Pair Again.", false),
+            (Bonding::Pairing, _) => ("Tap Pair when iOS asks. The bike computer shows the same code.", false),
+            (Bonding::Lost, false) => ("The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again.", true),
+            (Bonding::Lost, true) => ("The bike computer forgot this iPhone. Tap Pair Again to set it up once more.", true),
+            (Bonding::Refused, _) => ("The bike computer did not pair. On it, open Phone and tap Pair new, then tap Pair Again.", true),
+            (Bonding::Bonded, _) => ("", false),
         }
     }
 }
@@ -159,6 +163,7 @@ pub enum Event {
     /// The sync service iOS found lacks these characteristics: a layout it
     /// cached from an older firmware.
     Missing(String),
+    Sheet,
 }
 
 impl Event {
@@ -176,6 +181,7 @@ impl Event {
             Event::Opened(channel) => format!("channel {channel} opened"),
             Event::Closed(channel) => format!("channel {channel} closed"),
             Event::Missing(what) => format!("the sync service on this iPhone lacks {what}: iOS kept an older layout"),
+            Event::Sheet => "pairs through the accessory sheet".into(),
         }
     }
 
@@ -205,6 +211,9 @@ impl Event {
         }
         if v.get("opened").is_some() {
             return Some(Event::Opened(v["channel"].as_u64()? as u32));
+        }
+        if v.get("sheet").is_some() {
+            return Some(Event::Sheet);
         }
         if let Some(what) = v["missing"].as_str() {
             return Some(Event::Missing(what.into()));
@@ -257,7 +266,7 @@ impl Link {
                 }
                 Link::Connected(peer)
             }
-            (link, Event::Revision(_) | Event::Opened(_) | Event::Closed(_) | Event::Missing(_) | Event::Bonded | Event::Unbonded(_)) => link,
+            (link, Event::Revision(_) | Event::Opened(_) | Event::Closed(_) | Event::Missing(_) | Event::Bonded | Event::Unbonded(_) | Event::Sheet) => link,
         };
     }
 
@@ -298,7 +307,7 @@ pub fn view(c: &Companion, manifest: &Manifest, now_ms: f64, utc_offset_min: i64
         (Link::NoBluetooth(Radio::Unauthorized), _) => ("Allow Bluetooth for VANA in Settings".into(), false),
         (Link::NoBluetooth(Radio::Unsupported), _) => ("Bluetooth needs the iPhone app".into(), false),
         _ if !paired => {
-            let (line, failed) = c.bond.line();
+            let (line, failed) = c.bond.line(c.sheet);
             (line.to_string(), failed)
         }
         (Link::Connected(Peer { pass: Some(r), .. }), _) => (syncing(r), false),
@@ -311,7 +320,8 @@ pub fn view(c: &Companion, manifest: &Manifest, now_ms: f64, utc_offset_min: i64
     };
     Device {
         paired,
-        again: matches!(c.bond, Bonding::Lost | Bonding::Refused),
+        again: matches!(c.bond, Bonding::Lost | Bonding::Refused) || (c.sheet && c.bond == Bonding::Unpaired),
+        sheet: c.sheet,
         connected: matches!(c.link, Link::Connected(_)),
         ready: c.link.ready(),
         status: status.into(),

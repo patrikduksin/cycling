@@ -1,3 +1,4 @@
+import AccessorySetupKit
 import CoreBluetooth
 import Foundation
 import UIKit
@@ -38,6 +39,12 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     private static let peerClosed = "closed by the bike computer"
 
     private var central: CBCentralManager?
+    /// The `Sheet`, when the bundle declares the accessory sheet (iOS 18).
+    private var sheet: AnyObject?
+    /// The Bluetooth identifier of the bike computer the sheet set up.
+    private var accessory: UUID?
+    /// Pair Again removed the accessory: the sheet shows once iOS has removed it.
+    private var pickOnRemoval = false
     private var peripheral: CBPeripheral?
     private var ack: CBCharacteristic?
     private var channel: CBL2CAPChannel?
@@ -73,6 +80,9 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     func start() {
         DispatchQueue.main.async { [self] in
             resting = UserDefaults.standard.bool(forKey: Self.restKey)
+            if sheet == nil, #available(iOS 18.0, *), Sheet.declared {
+                sheet = Sheet { [weak self] event in self?.sheetEvent(event) }
+            }
             if central == nil {
                 central = CBCentralManager(delegate: self, queue: .main, options: [CBCentralManagerOptionRestoreIdentifierKey: Self.restore])
             }
@@ -86,11 +96,12 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
             case "events": send(reply, [:])
             case "look":
                 rest(false)
-                standBy()
+                if sheet != nil { pairAgain() } else { standBy() }
                 send(reply, [:])
             case "forget":
                 rest(true)
                 letGo()
+                removeAccessory()
                 send(reply, [:])
             case "open": open(reply)
             case "close":
@@ -120,7 +131,8 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     /// link stands.
     private func introduce() {
         events = []
-        if let central, let powered = Self.said(central.state) { emit(["powered": powered]) }
+        if sheet != nil { emit(["sheet": true]) }
+        if let central, let powered = powered(central.state) { emit(["powered": powered]) }
         guard linked, let p = peripheral else { return }
         emit(["connected": p.name ?? "VANA"])
         if bonded { emit(["bonded": true]) }
@@ -135,6 +147,14 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         case .unsupported: "unsupported"
         default: nil
         }
+    }
+
+    /// The radio's state as the data module hears it. Through the sheet, iOS
+    /// keeps the central off until an accessory is set up, which says
+    /// nothing about the radio.
+    private func powered(_ state: CBManagerState) -> String? {
+        guard let said = Self.said(state) else { return nil }
+        return said != "on" && sheet != nil && accessory == nil ? nil : said
     }
 
     private func send(_ reply: ExactReply, _ fields: [String: Any]) {
@@ -170,10 +190,11 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         guard !resting, let central, central.state == .poweredOn else { return }
         if let p = peripheral, p.state != .disconnected { return use(p) }
         if let p = central.retrieveConnectedPeripherals(withServices: [Self.service]).first(where: { $0.identifier.uuidString == UserDefaults.standard.string(forKey: Self.peripheralKey) })
-            ?? peripheral ?? remembered() {
+            ?? peripheral ?? remembered() ?? accessory.flatMap({ central.retrievePeripherals(withIdentifiers: [$0]).first }) {
             return use(p)
         }
-        guard !scanning else { return }
+        // Through the sheet a scan finds only accessories it set up: the sheet looks instead.
+        guard sheet == nil, !scanning else { return }
         scanning = true
         central.scanForPeripherals(withServices: [Self.service])
     }
@@ -210,6 +231,48 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         if linked { linked = false; emit(["disconnected": why]) }
     }
 
+    /// What the accessory session says. Unpaired, with no bike computer
+    /// remembered or set up, the first launch shows the sheet; a set-up
+    /// accessory is connected to as a remembered peripheral is.
+    @available(iOS 18.0, *)
+    private func sheetEvent(_ event: ASAccessoryEvent) {
+        guard let sheet = sheet as? Sheet else { return }
+        accessory = sheet.accessory
+        switch event.eventType {
+        case .activated:
+            // `powered` held back what the radio said before the session knew its accessory.
+            if let central, let powered = powered(central.state), powered != "on" { emit(["powered": powered]) }
+            if accessory == nil, !resting, UserDefaults.standard.string(forKey: Self.peripheralKey) == nil { pick() }
+            standBy()
+        case .accessoryAdded:
+            standBy()
+        case .accessoryRemoved:
+            if pickOnRemoval, accessory == nil { pickOnRemoval = false; pick() }
+        default: break
+        }
+    }
+
+    /// Pair Again through the sheet: an accessory whose bond failed is
+    /// removed, so iOS forgets its keys too, and the sheet shows once it went.
+    private func pairAgain() {
+        guard accessory != nil else { return pick() }
+        letGo()
+        pickOnRemoval = true
+        removeAccessory()
+    }
+
+    private func pick() {
+        guard #available(iOS 18.0, *), let sheet = sheet as? Sheet else { return }
+        sheet.show()
+    }
+
+    /// iOS forgets the accessory the sheet set up, and its bond with it.
+    private func removeAccessory() {
+        guard #available(iOS 18.0, *), let sheet = sheet as? Sheet else { return }
+        accessory = nil
+        sheet.remove()
+    }
+
     /// iOS relaunched the app for the central: take back the device it held.
     /// `standBy` adopts it once the central is powered on.
     func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
@@ -223,7 +286,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        guard let powered = Self.said(central.state) else { return }
+        guard let powered = powered(central.state) else { return }
         if powered == "on" {
             for p in stale { central.cancelPeripheralConnection(p) }
             stale = []
@@ -477,4 +540,42 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         }
     }
 }
+
+/// iOS's accessory sheet: the card with the bike computer's picture and a
+/// Set Up button, which pairs it. The app may show it only when the bundle
+/// declares the sync service under `NSAccessorySetupKitSupports` (the dev
+/// client's `ios-plist.json`); without the keys the picker crashes the app,
+/// so the link scans as before.
+@available(iOS 18.0, *)
+final class Sheet {
+    static var declared: Bool {
+        (Bundle.main.object(forInfoDictionaryKey: "NSAccessorySetupKitSupports") as? [String])?.contains("Bluetooth") == true
+    }
+
+    private let session = ASAccessorySession()
+    init(_ handle: @escaping (ASAccessoryEvent) -> Void) { session.activate(on: .main, eventHandler: handle) }
+
+    var accessory: UUID? { session.accessories.lazy.compactMap(\.bluetoothIdentifier).first }
+
+    func show() {
+        let descriptor = ASDiscoveryDescriptor()
+        descriptor.bluetoothServiceUUID = Link.service
+        descriptor.bluetoothRange = .immediate
+        descriptor.supportedOptions = .bluetoothPairingLE
+        let picture = Bundle.main.url(forResource: "c606", withExtension: "png", subdirectory: "assets")
+            .flatMap { try? Data(contentsOf: $0) }.flatMap { UIImage(data: $0, scale: 3) } ?? UIImage()
+        session.showPicker(for: [ASPickerDisplayItem(name: "VANA", productImage: picture, descriptor: descriptor)]) { error in
+            if let error { NSLog("VanaLink: the accessory sheet failed: \(error)") }
+        }
+    }
+
+    func remove() {
+        for accessory in session.accessories {
+            session.removeAccessory(accessory) { error in
+                if let error { NSLog("VanaLink: removing the accessory failed: \(error)") }
+            }
+        }
+    }
+}
+
 let exactModule: ExactModule.Type = VanaLink.self

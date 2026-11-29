@@ -173,6 +173,7 @@ struct Phone {
     /// Requests that said the data module had heard nothing yet.
     fresh: usize,
     resting: bool,
+    sheet: bool,
     cloud_gets: u32,
     /// Writes of the manifest.
     manifest_writes: usize,
@@ -204,6 +205,7 @@ impl Phone {
     fn with(bike: Bike, secrets: Vec<(String, Vec<u8>)>) -> Phone {
         Phone {
             resting: false,
+            sheet: false,
             cloud_gets: 0,
             manifest_writes: 0,
             clock: NOW_MS,
@@ -280,6 +282,9 @@ impl Phone {
     /// has heard nothing from it yet.
     fn standing(&self) -> Vec<Json> {
         let mut events = vec![json!({ "powered": "on" })];
+        if self.sheet {
+            events.push(json!({ "sheet": true }));
+        }
         if self.linked {
             events.push(json!({ "connected": "VANA" }));
             events.push(json!({ "bonded": true }));
@@ -1032,6 +1037,23 @@ fn forgetting_the_bike_computer_keeps_the_rides_on_the_phone() {
 }
 
 #[test]
+fn through_the_accessory_sheet_pair_again_sets_the_bike_computer_up() {
+    let mut phone = Phone::with(two_rides(), vec![(CLOUD_TOKEN.to_string(), b"t0ken".to_vec())]);
+    phone.sheet = true;
+    let v = phone.device();
+    assert_eq!((v.paired, v.again, v.line.as_str()), (false, true, "Bring the bike computer close and tap Pair Again."));
+    phone.run("look", &[]).unwrap();
+    phone.near();
+    assert!(phone.pass().paired);
+    phone.run("unpair", &[]).unwrap();
+    let v = phone.device();
+    assert_eq!((v.paired, v.again, v.sheet), (false, true, true));
+    assert_eq!(v.line, "The bike computer forgot this iPhone. Tap Pair Again to set it up once more.");
+    phone.relaunch();
+    assert!(phone.device().again, "a launch hears the sheet again");
+}
+
+#[test]
 fn a_new_iphone_pairs_on_the_first_link_and_then_syncs() {
     let mut phone = Phone::with(two_rides(), vec![(CLOUD_TOKEN.to_string(), b"t0ken".to_vec())]);
     let v = phone.device();
@@ -1295,7 +1317,7 @@ fn a_screen_holds_the_channel_and_letting_go_closes_it() {
 fn the_swift_pipe_keeps_the_link_without_timers() {
     let swift = include_str!("../../modules/apple/VanaLink.swift");
     assert!(!swift.contains("withServices: nil"), "scan for the sync service only");
-    assert_eq!(swift.matches("cancelPeripheralConnection").count(), 2, "only letGo and a failed bond cancel the connection");
+    assert_eq!(swift.matches("cancelPeripheralConnection").count(), 3, "only letGo, a failed bond and a restored stranger cancel a connection");
     for name in ["private func letGo()", "private func unbond("] {
         let body = swift.split(name).nth(1).unwrap().split("\n    }\n").next().unwrap();
         assert!(body.contains("cancelPeripheralConnection"), "{name}");

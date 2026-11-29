@@ -144,7 +144,14 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     /// `open` replaces it.
     private func introduce() {
         events = []
-        if sheet != nil { emit(["sheet": true]) }
+        if sheet != nil { emit(["sheet": true]) } else {
+            let declared: Bool
+            if #available(iOS 18.0, *) { declared = Sheet.declared } else { declared = false }
+            emit(["note": "no sheet: iOS \(UIDevice.current.systemVersion), plist keys \(declared ? "present" : "missing")"])
+        }
+        if let sheet = sheet, #available(iOS 18.0, *), let s = sheet as? Sheet {
+            emit(["note": "sheet session: \(s.accessoryCount) accessories, resting \(resting), remembered \(UserDefaults.standard.string(forKey: Self.peripheralKey) != nil)"])
+        }
         if let central, let powered = powered(central.state) { emit(["powered": powered]) }
         guard linked, let p = peripheral else { return }
         emit(["connected": p.name ?? "VANA"])
@@ -254,6 +261,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     private func sheetEvent(_ event: ASAccessoryEvent) {
         guard let sheet = sheet as? Sheet else { return }
         accessory = sheet.accessory
+        emit(["note": "sheet event \(event.eventType.rawValue), \(sheet.accessoryCount) accessories"])
         switch event.eventType {
         case .activated:
             // `powered` held back what the radio said before the session knew its accessory.
@@ -278,8 +286,15 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     }
 
     private func pick() {
-        guard #available(iOS 18.0, *), let sheet = sheet as? Sheet else { return }
-        sheet.show()
+        guard #available(iOS 18.0, *), let sheet = sheet as? Sheet else {
+            emit(["note": "Pair Again: no sheet in this build"])
+            return
+        }
+        emit(["note": "asking iOS for the sheet"])
+        sheet.show { [weak self] error in
+            let e = error as NSError?
+            self?.emit(["note": e.map { "the sheet failed: \($0.domain) \($0.code) \($0.localizedDescription)" } ?? "the sheet closed"])
+        }
     }
 
     /// iOS forgets the accessory the sheet set up, and its bond with it.
@@ -581,7 +596,9 @@ final class Sheet {
 
     var accessory: UUID? { session.accessories.lazy.compactMap(\.bluetoothIdentifier).first }
 
-    func show() {
+    var accessoryCount: Int { session.accessories.count }
+
+    func show(_ done: @escaping (Error?) -> Void) {
         let descriptor = ASDiscoveryDescriptor()
         descriptor.bluetoothServiceUUID = Link.service
         descriptor.bluetoothRange = .immediate
@@ -589,7 +606,7 @@ final class Sheet {
         let picture = Bundle.main.url(forResource: "c606", withExtension: "png", subdirectory: "assets")
             .flatMap { try? Data(contentsOf: $0) }.flatMap { UIImage(data: $0, scale: 3) } ?? UIImage()
         session.showPicker(for: [ASPickerDisplayItem(name: "VANA", productImage: picture, descriptor: descriptor)]) { error in
-            if let error { NSLog("VanaLink: the accessory sheet failed: \(error)") }
+            done(error)
         }
     }
 

@@ -1,81 +1,25 @@
 use crate::device::Civil;
+use crate::pairing::{Bonding, Discovery, Mode, Pairing, SheetFailure};
 use crate::shapes::Device;
 use crate::sync::{Backoff, Fault, Manifest, RideEntry};
 use serde_json::Value as Json;
 
 #[derive(Default)]
 pub struct Companion {
-    pub bond: Bonding,
+    pub pairing: Pairing,
     pub link: Link,
     pub sync: Sync,
     pub cloud: Option<Account>,
     /// A screen on show asks the device: its channel stays open between passes.
     pub held: bool,
-    /// The module pairs through iOS's accessory sheet: Pair Again shows it.
-    pub sheet: bool,
 }
 
 pub struct Account(pub String);
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Bonding {
-    #[default]
-    Unpaired,
-    Pairing,
-    Bonded,
-    /// iOS keeps its copy until the rider forgets VANA in Settings.
-    Lost,
-    Refused,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Unbond {
     Removed,
     Refused,
-}
-
-impl Bonding {
-    pub fn on(self, event: &Event) -> Bonding {
-        match (self, event) {
-            (_, Event::Bonded) => Bonding::Bonded,
-            (_, Event::Unbonded(Unbond::Removed)) => Bonding::Lost,
-            (_, Event::Unbonded(Unbond::Refused)) => Bonding::Refused,
-            (Bonding::Bonded, _) => Bonding::Bonded,
-            (_, Event::Connected) => Bonding::Pairing,
-            (Bonding::Pairing, Event::Disconnected | Event::PoweredOff(_)) => Bonding::Unpaired,
-            (bonding, _) => bonding,
-        }
-    }
-
-    pub fn kept(self) -> Option<&'static str> {
-        match self {
-            Bonding::Unpaired | Bonding::Pairing => None,
-            Bonding::Bonded => Some("bonded"),
-            Bonding::Lost => Some("lost"),
-            Bonding::Refused => Some("refused"),
-        }
-    }
-
-    pub fn read(word: Option<&str>) -> Bonding {
-        match word {
-            Some("bonded") => Bonding::Bonded,
-            Some("lost") => Bonding::Lost,
-            Some("refused") => Bonding::Refused,
-            _ => Bonding::Unpaired,
-        }
-    }
-
-    fn line(self, sheet: bool) -> (&'static str, bool) {
-        match (self, sheet) {
-            (Bonding::Unpaired, false) => ("Bring the bike computer close and keep VANA open.", false),
-            (Bonding::Unpaired, true) => ("Bring the bike computer close and tap Pair Again.", false),
-            (Bonding::Pairing, _) => ("Tap Pair when iOS asks. The bike computer shows the same code.", false),
-            (Bonding::Lost, false) => ("The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again.", true),
-            (Bonding::Lost, true) => ("The bike computer forgot this iPhone. Tap Pair Again to set it up once more.", true),
-            (Bonding::Refused, _) => ("The bike computer did not pair. On it, open Phone and tap Pair new, then tap Pair Again.", true),
-            (Bonding::Bonded, _) => ("", false),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -163,9 +107,14 @@ pub enum Event {
     /// The sync service iOS found lacks these characteristics: a layout it
     /// cached from an older firmware.
     Missing(String),
-    Sheet,
-    /// What the module saw of the accessory sheet, shown while unpaired.
-    Note(String),
+    Mode(Mode),
+    /// Whether iOS holds an accessory the sheet set up.
+    Accessory(bool),
+    /// The app came to the front, through the sheet.
+    Foreground,
+    SheetShown,
+    SheetClosed,
+    SheetFailed(SheetFailure),
 }
 
 impl Event {
@@ -183,8 +132,14 @@ impl Event {
             Event::Opened(channel) => format!("channel {channel} opened"),
             Event::Closed(channel) => format!("channel {channel} closed"),
             Event::Missing(what) => format!("the sync service on this iPhone lacks {what}: iOS kept an older layout"),
-            Event::Sheet => "pairs through the accessory sheet".into(),
-            Event::Note(what) => format!("sheet: {what}"),
+            Event::Mode(Mode::Scan) => "pairs by scanning".into(),
+            Event::Mode(Mode::Sheet) => "pairs through the accessory sheet".into(),
+            Event::Accessory(true) => "iOS holds the accessory".into(),
+            Event::Accessory(false) => "iOS holds no accessory".into(),
+            Event::Foreground => "in front".into(),
+            Event::SheetShown => "the sheet shows".into(),
+            Event::SheetClosed => "the sheet closed".into(),
+            Event::SheetFailed(f) => format!("the sheet failed: {} {}", f.domain, f.code),
         }
     }
 
@@ -215,11 +170,23 @@ impl Event {
         if v.get("opened").is_some() {
             return Some(Event::Opened(v["channel"].as_u64()? as u32));
         }
-        if v.get("sheet").is_some() {
-            return Some(Event::Sheet);
+        if let Some(mode) = v["mode"].as_str() {
+            return Some(Event::Mode(if mode == "sheet" { Mode::Sheet } else { Mode::Scan }));
         }
-        if let Some(what) = v["note"].as_str() {
-            return Some(Event::Note(what.into()));
+        if let Some(held) = v["accessory"].as_bool() {
+            return Some(Event::Accessory(held));
+        }
+        if v.get("foreground").is_some() {
+            return Some(Event::Foreground);
+        }
+        match v["sheet"].as_str() {
+            Some("shown") => return Some(Event::SheetShown),
+            Some("closed") => return Some(Event::SheetClosed),
+            Some("failed") => {
+                let domain = v["domain"].as_str().unwrap_or_default().into();
+                return Some(Event::SheetFailed(SheetFailure { domain, code: v["code"].as_i64().unwrap_or_default() }));
+            }
+            _ => {}
         }
         if let Some(what) = v["missing"].as_str() {
             return Some(Event::Missing(what.into()));
@@ -272,7 +239,21 @@ impl Link {
                 }
                 Link::Connected(peer)
             }
-            (link, Event::Revision(_) | Event::Opened(_) | Event::Closed(_) | Event::Missing(_) | Event::Bonded | Event::Unbonded(_) | Event::Sheet | Event::Note(_)) => link,
+            (
+                link,
+                Event::Revision(_)
+                | Event::Opened(_)
+                | Event::Closed(_)
+                | Event::Missing(_)
+                | Event::Bonded
+                | Event::Unbonded(_)
+                | Event::Mode(_)
+                | Event::Accessory(_)
+                | Event::Foreground
+                | Event::SheetShown
+                | Event::SheetClosed
+                | Event::SheetFailed(_),
+            ) => link,
         };
     }
 
@@ -298,13 +279,13 @@ impl Link {
 }
 
 pub fn view(c: &Companion, manifest: &Manifest, now_ms: f64, utc_offset_min: i64) -> Device {
-    let paired = c.bond == Bonding::Bonded;
-    let (status, ink) = match (&c.link, c.bond) {
-        (_, Bonding::Pairing) => ("Pairing", "vana.amber"),
-        (_, Bonding::Unpaired | Bonding::Lost | Bonding::Refused) => ("Not Paired", "-exact-secondary-label"),
+    let paired = c.pairing.paired();
+    let (status, ink) = match (&c.link, c.pairing.bond) {
+        (_, Bonding::Confirming) => ("Pairing", "vana.amber"),
         (Link::NoBluetooth(_), Bonding::Bonded) => ("Bluetooth Off", "vana.red"),
         (Link::Searching, Bonding::Bonded) => ("Not Connected", "-exact-secondary-label"),
         (Link::Connected(_), Bonding::Bonded) => ("Connected", "vana.green"),
+        _ => ("Not Paired", "-exact-secondary-label"),
     };
     let failure = |why: &Problem| (why.sentence(), true);
     let waiting = manifest.waiting_ride().or(manifest.refused_upload()).map(|b| (wait_line(b, now_ms, utc_offset_min), b.fault != Fault::Cut));
@@ -312,10 +293,7 @@ pub fn view(c: &Companion, manifest: &Manifest, now_ms: f64, utc_offset_min: i64
         (Link::NoBluetooth(Radio::Off), _) => ("Turn on Bluetooth".into(), false),
         (Link::NoBluetooth(Radio::Unauthorized), _) => ("Allow Bluetooth for VANA in Settings".into(), false),
         (Link::NoBluetooth(Radio::Unsupported), _) => ("Bluetooth needs the iPhone app".into(), false),
-        _ if !paired => {
-            let (line, failed) = c.bond.line(c.sheet);
-            (line.to_string(), failed)
-        }
+        _ if !paired => c.pairing.line(),
         (Link::Connected(Peer { pass: Some(r), .. }), _) => (syncing(r), false),
         (_, Sync::Failed { why, .. }) => failure(why),
         _ if manifest.token_refused() && c.cloud.is_some() => failure(&Problem::Account),
@@ -326,8 +304,8 @@ pub fn view(c: &Companion, manifest: &Manifest, now_ms: f64, utc_offset_min: i64
     };
     Device {
         paired,
-        again: matches!(c.bond, Bonding::Lost | Bonding::Refused) || (c.sheet && c.bond == Bonding::Unpaired),
-        sheet: c.sheet,
+        again: c.pairing.again(),
+        sheet: matches!(c.pairing.discovery, Discovery::Sheet { .. }),
         connected: matches!(c.link, Link::Connected(_)),
         ready: c.link.ready(),
         status: status.into(),

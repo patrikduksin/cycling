@@ -1,6 +1,7 @@
 use crate::device;
 use crate::diag::Ship;
-use crate::state::{Bonding, Phase, Problem, Running, Sync};
+use crate::pairing::{Bonding, Heard};
+use crate::state::{Phase, Problem, Running, Sync};
 use crate::sync::{
     fit_crc, header, plain_name, ride_file, Activities, Backoff, Fault, Landing, Pushed, Receipt, Refused, RideEntry, RideWork, Skip, Upload, CLOUD,
     MANIFEST, MANIFEST_BAD, WAITS_PER_REQUEST,
@@ -253,6 +254,11 @@ impl Vana {
         loop {
             let job = self.jobs.get_mut(key).expect("a job runs");
             let Some(step) = job.steps.pop_front() else {
+                // The pairing's orders go before the job answers: nothing else may ask the module soon.
+                if self.companion.pairing.has_orders() {
+                    job.steps.push_back(Step::Events);
+                    continue;
+                }
                 self.jobs.remove(key);
                 return Ok(Answer::Now(self.view().to_value()));
             };
@@ -340,7 +346,8 @@ impl Vana {
             Step::ShipLog(ship) => {
                 let now_ms = self.now_ms;
                 let refused = matches!(&self.record, Record::Read(m) if m.token_refused());
-                let log = self.log_name().map(Upload::Log).filter(|u| !refused && !self.enqueued.contains(&u.id()));
+                // The cloud keeps one log per account, named for the phone.
+                let log = self.companion.cloud.as_ref().map(|_| Upload::Log("phone".into())).filter(|u| !refused && !self.enqueued.contains(&u.id()));
                 if let Some(upload) = log.filter(|_| self.log.ship_due(now_ms, *ship)) {
                     self.log.shipped(now_ms);
                     self.job(key).then([Step::Upload(upload)]);
@@ -367,7 +374,13 @@ impl Vana {
             Step::OpenChannel => native(json!({ "op": "open" })),
             Step::Clock => self.exchange("PUT", &format!("/api/time?unix_ms={}", self.now_ms as u64), &[], 0, 15_000)?,
             Step::Unbond => self.exchange("DELETE", "/api/phone", &[], 0, 15_000)?,
-            Step::Forget => native(json!({ "op": "forget" })),
+            // An unbond the device never heard, as away from it, leaves it holding the bond.
+            Step::Forget => {
+                if !matches!(self.companion.pairing.bond, Bonding::Forgotten(_)) {
+                    self.companion.pairing.forget(Heard::Kept);
+                }
+                native(json!({ "op": "events" }))
+            }
             Step::Release => native(json!({ "op": "close" })),
             Step::Ack(revision) => native(json!({ "op": "ack", "revision": revision })),
             Step::ListRides => self.exchange("GET", "/api/activities", &[], 0, 15_000)?,
@@ -480,16 +493,17 @@ impl Vana {
                 self.job(key).reached = true;
             }
             Step::Unbond => {
-                let said = match self.response(outcome).map(|r| status(&split(&r).0)) {
-                    Ok(200..=299) => "the bike computer forgot this iPhone".into(),
-                    Ok(status) => format!("the bike computer kept this iPhone ({status})"),
-                    Err(why) => format!("the bike computer kept this iPhone ({why})"),
+                let (heard, said) = match self.response(outcome).map(|r| status(&split(&r).0)) {
+                    Ok(200..=299) => (Heard::Forgot, "the bike computer forgot this iPhone".into()),
+                    Ok(status) => (Heard::Kept, format!("the bike computer kept this iPhone ({status})")),
+                    Err(why) => (Heard::Kept, format!("the bike computer kept this iPhone ({why})")),
                 };
                 self.log.note(self.now_ms, said);
+                self.companion.pairing.forget(heard);
             }
+            // Its request carried the forget's orders to the Swift module.
             Step::Forget => {
                 let _ = self.module_reply(outcome);
-                self.companion.bond = Bonding::Lost;
                 self.companion.link.forgotten();
                 self.companion.sync = Sync::default();
             }
@@ -681,7 +695,7 @@ impl Vana {
             Record::Read(m) => (m.acked, m.due(self.now_ms, shown)),
             _ => return,
         };
-        if self.companion.bond != Bonding::Bonded {
+        if !self.companion.pairing.paired() {
             return;
         }
         let Some(peer) = self.companion.link.peer() else { return };
@@ -843,13 +857,6 @@ fn logged(step: &Step) -> Option<String> {
         Step::Upload(u) => format!("upload {}", u.id()),
         _ => return None,
     })
-}
-
-impl Vana {
-    pub(crate) fn log_name(&self) -> Option<String> {
-        self.companion.cloud.as_ref()?;
-        Some("phone".into())
-    }
 }
 
 fn finish_with(job: &mut Job, then: Vec<Step>, stop: Stop) -> Result<(), Stop> {

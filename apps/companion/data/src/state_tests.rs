@@ -1,4 +1,5 @@
-use super::state::{view, Bonding, Companion, Event, Link, Peer, Phase, Problem, Radio, Running, Sync, Unbond};
+use super::pairing::{Bonding, Discovery, Heard, Pairing, SheetFailure};
+use super::state::{view, Companion, Event, Link, Peer, Phase, Problem, Radio, Running, Sync};
 use super::sync::Manifest;
 
 const NOW_MS: f64 = 1_795_500_720_000.0;
@@ -68,35 +69,6 @@ fn every_link_under_every_event() {
 }
 
 #[test]
-fn every_bonding_under_every_event() {
-    let states = [Bonding::Unpaired, Bonding::Pairing, Bonding::Bonded, Bonding::Lost, Bonding::Refused];
-    let events = [
-        Event::Connected,
-        Event::Bonded,
-        Event::Disconnected,
-        Event::PoweredOff(Radio::Off),
-        Event::Unbonded(Unbond::Removed),
-        Event::Unbonded(Unbond::Refused),
-        Event::Revision(3),
-    ];
-    use Bonding::*;
-    #[rustfmt::skip]
-    let want = [
-        (Unpaired, [Pairing, Bonded, Unpaired, Unpaired, Lost, Refused, Unpaired]),
-        (Pairing, [Pairing, Bonded, Unpaired, Unpaired, Lost, Refused, Pairing]),
-        (Bonded, [Bonded, Bonded, Bonded, Bonded, Lost, Refused, Bonded]),
-        (Lost, [Pairing, Bonded, Lost, Lost, Lost, Refused, Lost]),
-        (Refused, [Pairing, Bonded, Refused, Refused, Lost, Refused, Refused]),
-    ];
-    let got: Vec<_> = states.iter().map(|s| (*s, events.clone().map(|e| s.on(&e)))).collect();
-    assert_eq!(got, want);
-    for s in states {
-        let back = Bonding::read(s.kept());
-        assert_eq!(back, if s == Pairing { Unpaired } else { s }, "a launch reads back {s:?}");
-    }
-}
-
-#[test]
 fn a_revision_is_the_connected_peers_and_a_new_link_starts_without_one() {
     let mut link = Link::Searching;
     link.on(Event::Revision(4));
@@ -127,7 +99,7 @@ fn a_pass_ends_with_its_channel() {
 }
 
 fn paired(link: Link, sync: Sync) -> Companion {
-    Companion { bond: Bonding::Bonded, link, sync, ..Companion::default() }
+    Companion { pairing: Pairing::at(Bonding::Bonded, Discovery::Scan), link, sync, ..Companion::default() }
 }
 
 #[test]
@@ -172,21 +144,44 @@ fn every_link_and_sync_as_the_device_tab_says_it() {
 
 #[test]
 fn every_bonding_without_a_bond_as_the_device_tab_says_it() {
+    use Bonding::*;
+    const SCAN: Discovery = Discovery::Scan;
+    const SHEET: Discovery = Discovery::Sheet { accessory: false };
+    let pairing = "Tap Pair when iOS asks. The bike computer shows the same code.";
+    let kept = "The bike computer was not reached and still knows this iPhone. On it, open Phone and tap Forget phone.";
+    let refused = "The bike computer did not pair. On it, open Phone and tap Pair new, then tap Pair Again.";
+    #[rustfmt::skip]
     let want = [
-        (Bonding::Unpaired, false, "Not Paired", "Bring the bike computer close and keep VANA open.", false, false),
-        (Bonding::Unpaired, true, "Not Paired", "Bring the bike computer close and tap Pair Again.", false, true),
-        (Bonding::Pairing, false, "Pairing", "Tap Pair when iOS asks. The bike computer shows the same code.", false, false),
-        (Bonding::Pairing, true, "Pairing", "Tap Pair when iOS asks. The bike computer shows the same code.", false, false),
-        (Bonding::Lost, false, "Not Paired", "The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again.", true, true),
-        (Bonding::Lost, true, "Not Paired", "The bike computer forgot this iPhone. Tap Pair Again to set it up once more.", true, true),
-        (Bonding::Refused, false, "Not Paired", "The bike computer did not pair. On it, open Phone and tap Pair new, then tap Pair Again.", true, true),
-        (Bonding::Refused, true, "Not Paired", "The bike computer did not pair. On it, open Phone and tap Pair new, then tap Pair Again.", true, true),
+        (Unpaired, SCAN, "Not Paired", "Bring the bike computer close and keep VANA open.", false, false),
+        (Unpaired, SHEET, "Not Paired", "Bring the bike computer close and tap Pair Again.", false, true),
+        (Offering, SHEET, "Not Paired", "Tap Set Up on the card iOS shows.", false, true),
+        (Replacing, SHEET, "Not Paired", "iOS is removing the old pairing. The card to set it up comes next.", false, true),
+        (Confirming, SCAN, "Pairing", pairing, false, false),
+        (Confirming, SHEET, "Pairing", "Tap Confirm Code when iOS asks. The bike computer shows the same code.", false, false),
+        (Lost, SCAN, "Not Paired", "The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again.", true, true),
+        (Lost, SHEET, "Not Paired", "The bike computer forgot this iPhone. Tap Pair Again to set it up once more.", true, true),
+        (Refused, SCAN, "Not Paired", refused, true, true),
+        (Refused, SHEET, "Not Paired", refused, true, true),
+        (Forgotten(Heard::Forgot), SCAN, "Not Paired", "Forgotten. To pair again, forget VANA in Settings, Bluetooth, then tap Pair Again.", false, true),
+        (Forgotten(Heard::Forgot), SHEET, "Not Paired", "Forgotten. Tap Pair Again to set the bike computer up once more.", false, true),
+        (Forgotten(Heard::Kept), SCAN, "Not Paired", kept, true, true),
+        (Forgotten(Heard::Kept), SHEET, "Not Paired", kept, true, true),
     ];
-    for (bond, sheet, status, line, failed, again) in want {
-        let c = Companion { bond, sheet, link: peer(None, None), ..Companion::default() };
+    for (bond, discovery, status, line, failed, again) in want {
+        let c = Companion { pairing: Pairing::at(bond, discovery), link: peer(None, None), ..Companion::default() };
         let v = view(&c, &Manifest::default(), NOW_MS, 0);
-        assert_eq!((v.paired, v.status.as_str(), v.line.as_str(), v.failed, v.again, v.sheet), (false, status, line, failed, again, sheet), "{bond:?} sheet {sheet}");
+        let sheet = discovery != SCAN;
+        assert_eq!(
+            (v.paired, v.status.as_str(), v.line.as_str(), v.failed, v.again, v.sheet),
+            (false, status, line, failed, again, sheet),
+            "{bond:?} {discovery:?}"
+        );
     }
+    let failure = SheetFailure { domain: "ASErrorDomain".into(), code: 550 };
+    let mut c = Companion { pairing: Pairing::at(Unpaired, SHEET), ..Companion::default() };
+    c.pairing.sheet_failed = Some(failure);
+    let v = view(&c, &Manifest::default(), NOW_MS, 0);
+    assert_eq!((v.line.as_str(), v.failed, v.again), ("iOS did not show the pairing card (ASErrorDomain 550). Tap Pair Again.", true, true), "the sheet's failure, while unpaired");
     let c = Companion { link: Link::NoBluetooth(Radio::Off), ..Companion::default() };
     assert_eq!(view(&c, &Manifest::default(), NOW_MS, 0).line, "Turn on Bluetooth", "the radio comes first");
 }

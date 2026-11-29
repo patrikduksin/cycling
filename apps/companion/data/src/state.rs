@@ -13,7 +13,6 @@ pub struct Companion {
     pub held: bool,
     /// The module pairs through iOS's accessory sheet: Pair Again shows it.
     pub sheet: bool,
-    pub note: Option<String>,
 }
 
 pub struct Account(pub String);
@@ -337,7 +336,6 @@ pub fn view(c: &Companion, manifest: &Manifest, now_ms: f64, utc_offset_min: i64
         (Link::NoBluetooth(Radio::Off), _) => ("Turn on Bluetooth".into(), false),
         (Link::NoBluetooth(Radio::Unauthorized), _) => ("Allow Bluetooth for VANA in Settings".into(), false),
         (Link::NoBluetooth(Radio::Unsupported), _) => ("Bluetooth needs the iPhone app".into(), false),
-        _ if !paired && c.note.is_some() => (c.note.clone().unwrap_or_default(), false),
         _ if !paired => {
             let (line, failed) = c.bond.line(c.sheet);
             (line.to_string(), failed)

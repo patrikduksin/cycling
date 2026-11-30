@@ -52,6 +52,18 @@ impl ReadWrite for Card {
 }
 
 fn recorded(sectors: &[u64], after: &[Event<'_>]) -> Vec<u8> {
+    recorded_by(
+        |card| {
+            for &at in sectors {
+                let _ = card.owned_read(at, &mut [0; SECTOR_SIZE]);
+            }
+        },
+        after,
+    )
+}
+
+/// The trace of a pass that makes the card accesses `access` makes.
+fn recorded_by(access: impl FnOnce(&mut dyn ReadWrite), after: &[Event<'_>]) -> Vec<u8> {
     let mut file = vec![0u8; 4096];
     let header = trace::Header {
         build: [0; 20],
@@ -69,9 +81,7 @@ fn recorded(sectors: &[u64], after: &[Event<'_>]) -> Vec<u8> {
     let mut card = ReadWriteRecorder::new(Card(card().host()), &log, &observed);
     let volumes = Volumes::read(&mut card, &mut [0; SECTOR_SIZE]);
     log.borrow_mut().volumes(volumes);
-    for &at in sectors {
-        let _ = card.owned_read(at, &mut [0; SECTOR_SIZE]);
-    }
+    access(&mut card);
     let mut log = log.into_inner();
     log.begin_pass(1_010, false);
     for event in after {
@@ -115,6 +125,63 @@ fn a_first_read_gives_the_bytes_the_trace_carries_and_a_later_one_the_same() {
     let report = world.report(&trace);
     let faithful = report.faithful.unwrap();
     assert_eq!(faithful.exclusions, [], "{faithful}");
+}
+
+fn run(world: &mut Recorded, at: u64, sectors: usize) -> Result<Vec<u8>, StorageError> {
+    let mut out = vec![0u8; sectors * SECTOR_SIZE];
+    world.media_read(read_method(), Medium::Bulk, at as u32, &mut out)?;
+    Ok(out)
+}
+
+#[test]
+fn runs_of_sectors_read_and_written_replay_as_recorded() {
+    let written: Vec<u8> = (0..4 * SECTOR_SIZE).map(|i| (i % 251) as u8).collect();
+    let trace = recorded_by(
+        |card| {
+            card.owned_read(PLAIN, &mut [0; 8 * SECTOR_SIZE]).unwrap();
+            card.owned_write(PLAIN + 16, &written).unwrap();
+            card.owned_read(PLAIN + 16, &mut [0; 4 * SECTOR_SIZE])
+                .unwrap();
+        },
+        &[],
+    );
+    let held: Vec<u8> = (0..8).flat_map(|k| card().sector(PLAIN + k)).collect();
+    let mut world = replaying(trace.clone(), None);
+    assert_eq!(run(&mut world, PLAIN, 8), Ok(held.clone()));
+    let write = script::named("ReadWrite", "owned_write").unwrap();
+    let start = (PLAIN + 16) as u32;
+    assert_eq!(
+        world.media_write(write, Medium::Bulk, start, &written),
+        Ok(())
+    );
+    assert_eq!(run(&mut world, PLAIN + 16, 4), Ok(written.clone()));
+    assert_eq!(world.parted(), None);
+    let faithful = world.report(&trace).faithful.unwrap();
+    assert_eq!(faithful.exclusions, [], "{faithful}");
+
+    // A later read of one sector inside a recorded run gets its bytes; a
+    // run past what the trace holds leaves the recorded world.
+    let mut world = replaying(trace, None);
+    run(&mut world, PLAIN, 8).unwrap();
+    let third = &held[3 * SECTOR_SIZE..4 * SECTOR_SIZE];
+    assert_eq!(
+        read(&mut world, PLAIN as u32 + 3),
+        Ok(Ok(third.try_into().unwrap()))
+    );
+    let past = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run(&mut world, PLAIN + 4, 8)
+    }));
+    assert!(past.is_err_and(|panic| panic.is::<Left>()));
+    assert_eq!(
+        world.parted(),
+        Some(
+            format!(
+                "left the recorded world at 00:01.000: unknown media Bulk {}+8",
+                PLAIN + 4
+            )
+            .as_str()
+        )
+    );
 }
 
 #[test]

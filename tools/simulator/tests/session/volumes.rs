@@ -52,7 +52,7 @@ fn a_trace_appended_to_the_store_reads_back_after_a_power_loss() {
     let mut sim = sim.boot();
     sim.init_bulk();
     let (_, volumes) = sim.command("VOLUME STATUS");
-    assert_eq!(field(&volumes, "store"), "5244928+532479");
+    assert_eq!(field(&volumes, "store"), "5244928+2488320");
     assert_eq!(
         sim.command("STORE STATUS"),
         (

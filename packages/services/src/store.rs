@@ -59,29 +59,29 @@
 //! file in it (lowest id) when the store is full. An appender never deletes
 //! its own file; a create may delete the open appender's, which it replaces.
 //!
-//! Limits: the directory holds `CAPACITY` (64) files, whatever the volume
-//! size, and a 65th fails with `Full` unless it rolls over. Outside
+//! Limits: the directory holds `CAPACITY` (120) files, whatever the volume
+//! size, and a 121st fails with `Full` unless it rolls over. Outside
 //! rollover only the host deletes, through the transfer session; there is
 //! no line command for it.
 //!
 //! Every operation does a bounded number of sector operations, whatever the
-//! volume size: with `D = DIR_SECTORS` (8), `T` table sectors (at most
-//! `MAX_TABLE`, 9 on the C606 STORE volume) and `C = CHUNK` (512), a metadata
+//! volume size: with `D = DIR_SECTORS` (15), `T` table sectors (at most
+//! `MAX_TABLE`, 38 on the C606 STORE volume) and `C = CHUNK` (512), a metadata
 //! commit reads at most `D + T + 2` and writes at most `D + T + 2` sectors,
 //! and
 //!
 //! | operation | reads | writes | C606 |
 //! | --- | --- | --- | --- |
 //! | [`mount`] | 2 | 0 | 2 / 0 |
-//! | [`format`] | 2 | `D + T + 2` | 2 / 19 |
-//! | [`Store::list`], [`Store::reader`] | `D + T` | 0 | 17 / 0 |
-//! | [`Store::open_append`] | `D + T + C` | 0 | 529 / 0 |
-//! | [`Store::delete`], [`Store::delete_oldest`] | `2D + T + 2` | `D + T + 2` | 27 / 19 |
-//! | [`Store::create`] | `2D + 2T + 2` | `D + T + 2` | 36 / 19 |
-//! | [`Store::create`] that rolls over | `5D + 4T + 4` | `2D + 2T + 4` | 80 / 38 |
-//! | [`Appender::append`] of up to `PAYLOAD` bytes, [`Appender::sync`] | `3D + 4T + 4` | `2D + 2T + 5` | 64 / 39 |
-//! | [`Reader::next`] | `T + C` | 0 | 521 / 0 |
-//! | [`Reader::seek`] | `T` | 0 | 9 / 0 |
+//! | [`format`] | 2 | `D + T + 2` | 2 / 55 |
+//! | [`Store::list`], [`Store::reader`] | `D + T` | 0 | 53 / 0 |
+//! | [`Store::open_append`] | `D + T + C` | 0 | 565 / 0 |
+//! | [`Store::delete`], [`Store::delete_oldest`] | `2D + T + 2` | `D + T + 2` | 70 / 55 |
+//! | [`Store::create`] | `2D + 2T + 2` | `D + T + 2` | 108 / 55 |
+//! | [`Store::create`] that rolls over | `5D + 4T + 4` | `2D + 2T + 4` | 231 / 110 |
+//! | [`Appender::append`] of up to `PAYLOAD` bytes, [`Appender::sync`] | `3D + 4T + 4` | `2D + 2T + 5` | 201 / 111 |
+//! | [`Reader::next`] | `T + C` | 0 | 550 / 0 |
+//! | [`Reader::seek`] | `T` | 0 | 38 / 0 |
 //!
 //! Appends are 1 write per `PAYLOAD` bytes; the full costs come from linking
 //! a chunk (once per `CHUNK` records), rolling over, and a commit after a cut
@@ -99,25 +99,25 @@ use device_api::bulk::{Error as MediaError, SECTOR_SIZE};
 pub type Sector = [u8; SECTOR_SIZE];
 
 pub const MAGIC: &[u8; 16] = b"CYCLING-STORE\0\0\0";
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 /// Longest name or directory in bytes.
 pub const NAME: usize = 40;
 const ENTRY: usize = 64;
 const PER_SECTOR: usize = SECTOR_SIZE / ENTRY;
-pub const DIR_SECTORS: usize = 8;
+pub const DIR_SECTORS: usize = 15;
 /// Files the store can hold.
 pub const CAPACITY: usize = DIR_SECTORS * PER_SECTOR;
 const LINKS: usize = SECTOR_SIZE / 4;
 /// Table sectors at most, whatever the volume size.
-pub const MAX_TABLE: usize = 16;
-/// Chunks at most: 512 MiB of data; a larger volume leaves the rest unused.
+pub const MAX_TABLE: usize = 40;
+/// Chunks at most: 1.25 GiB of data; a larger volume leaves the rest unused.
 pub const MAX_CHUNKS: usize = MAX_TABLE * LINKS;
 /// Sectors per data chunk: 256 KiB.
 pub const CHUNK: u32 = 512;
 const BODY: usize = DIR_SECTORS + MAX_TABLE;
-pub const COPY_B: u64 = 32;
+pub const COPY_B: u64 = 64;
 /// First data sector.
-pub const DATA: u64 = 64;
+pub const DATA: u64 = 128;
 const CRCS: usize = 64;
 const RECORD: &[u8; 4] = b"CSRD";
 const RECORD_HEADER: usize = 22;
@@ -126,6 +126,7 @@ pub const PAYLOAD: usize = SEAL_AT - RECORD_HEADER;
 
 const _: () = assert!((BODY as u64) < COPY_B && COPY_B + (BODY as u64) < DATA);
 const _: () = assert!(CRCS + 4 * BODY <= SEAL_AT && CAPACITY < u16::MAX as usize);
+const _: () = assert!(BODY <= u64::BITS as usize);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -279,6 +280,8 @@ impl Header {
     }
 }
 
+// Without an allocator there is no boxing; a replica lives for one decode.
+#[allow(clippy::large_enum_variant)]
 enum Replica {
     Ours(Header),
     Foreign,
@@ -732,7 +735,7 @@ impl Store {
     fn commit(
         &mut self,
         media: &mut impl Medium,
-        change: u32,
+        change: u64,
         next_id: u32,
         cursor: u32,
         sector: &mut Sector,
@@ -1022,7 +1025,7 @@ impl Store {
         id: u32,
         sector: &mut Sector,
     ) -> Result<(), Error> {
-        let tables = ((1u32 << self.head.table()) - 1) << DIR_SECTORS;
+        let tables = ((1u64 << self.head.table()) - 1) << DIR_SECTORS;
         let entry_k = slot / PER_SECTOR;
         let (next_id, cursor) = (self.head.next_id, self.head.cursor);
         self.commit(
@@ -1218,7 +1221,7 @@ impl Appender {
             DIR_SECTORS + next as usize / LINKS,
             DIR_SECTORS + last as usize / LINKS,
         );
-        let change = (1 << link_k) | u32::from(partial.is_some()) << last_k;
+        let change = (1 << link_k) | u64::from(partial.is_some()) << last_k;
         let (next_id, cursor) = (store.head.next_id, (next + 1) % store.head.chunks);
         store.commit(media, change, next_id, cursor, sector, |k, s| {
             if k == link_k {

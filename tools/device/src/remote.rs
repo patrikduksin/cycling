@@ -586,16 +586,13 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
                 .into(),
         );
     }
-    if task == "flash" || task == "flash-maintenance" {
+    if task == "flash" {
         let mut build = crate::cargo(root);
         build.args(["dev", "build"]);
         let before = args.len();
         args.retain(|arg| arg != "--release");
         if args.len() != before {
             build.arg("--release");
-        }
-        if task == "flash-maintenance" {
-            build.args(["--variant", "maintenance"]);
         }
         if status(&mut build)? != 0 {
             return Err("the firmware build failed".into());

@@ -12,7 +12,7 @@ use firmware_console::transfer as device;
 use super::*;
 use crate::volumes;
 
-const SECTORS: u64 = 5_777_407;
+const SECTORS: u64 = 7_733_248;
 
 #[derive(Default)]
 struct Card {
@@ -25,7 +25,7 @@ impl ReadWrite for Card {
     }
     fn owned_info(&mut self) -> std::result::Result<OwnedInfo, Error> {
         Ok(OwnedInfo {
-            start_sector: 1_955_841,
+            start_sector: 0,
             sectors: SECTORS,
             sector_size: 512,
         })
@@ -252,4 +252,9 @@ fn an_interrupted_terrain_write_resumes_after_what_verified() {
         device.terrain_writes
     );
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn the_host_pages_store_lists_as_the_device_does() {
+    assert_eq!(volumes::STORE_PAGE, device::STORE_PAGE);
 }

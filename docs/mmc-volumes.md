@@ -1,17 +1,22 @@
 # MMC volumes
 
-The owned MMC region (about 2.75 GiB after the stock FAT32 partition) is split
-into named volumes by a small table. Each volume is a block device of its own,
-so code using one volume cannot reach another one or the table.
+The whole C606 eMMC (7,733,248 sectors, about 3.7 GiB) is split into named
+volumes by a small table at sector 0. Each volume is a block device of its
+own, so code using one volume cannot reach another one or the table.
+
+No stock data remains on the card, and no tool restores it: `cargo dev
+stock` restores the 16 MiB internal flash only. Stock booted after that finds
+no FAT32 on the card; static analysis of stock says it then formats all of
+it, volumes included (never run on hardware).
 
 | Volume | Default size | Owner | Holds |
 | --- | --- | --- | --- |
 | `RIDES` | 1 GiB, about 2,330 h | VANA (`apps/vana-domain/src/ride/bulk.rs`) | The sector log of bulk rides ([ride recording](ride-recording.md)) |
 | `FILES` | 256 MiB | `firmware_services::files` | Up to 128 named files of at most 1 MiB: workouts, workout records, the course, companion settings |
 | `TERRAIN` | 1.25 GiB | `firmware_services::pack` | One opaque pack written by the host and read by the firmware |
-| `STORE` | the rest, about 260 MiB | `firmware_services::store` | Growable append-only files in directories, such as ride traces in `traces/` |
+| `STORE` | the rest, about 1.19 GiB | `firmware_services::store` | Growable append-only files in directories, such as ride traces in `traces/` |
 
-The layout code is `firmware_services::volume`. Relative sectors 0 and 1 hold
+The layout code is `firmware_services::volume`. Sectors 0 and 1 hold
 two CRC-sealed copies of the table, and volumes start on 1 MiB boundaries.
 Readers use the valid copy with the newest generation. A table this firmware
 cannot use (another version, or extents beyond the region) is `foreign` and
@@ -176,8 +181,8 @@ the settings journal's `erase`.
 
 `STORE` holds growable files that are written by appending. A name is a path
 such as `traces/0001`, and a directory is a name prefix such as `traces/`. Two
-copy-on-write metadata copies hold the directory (64 files at most) and a
-table of 256 KiB data chunks. Each data sector is a self-checking record, so
+copy-on-write metadata copies hold the directory (120 files at most) and a
+table of 256 KiB data chunks (1.25 GiB at most). Each data sector is a self-checking record, so
 an append writes no metadata and a power cut loses at most the bytes appended
 since the last sync. When the store is full, an appender given a directory
 deletes the oldest closed file in it (rollover). Otherwise only the host

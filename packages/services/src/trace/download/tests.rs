@@ -12,7 +12,7 @@ use std::string::String;
 use std::vec;
 use std::vec::Vec;
 
-const REGION: u64 = 5_777_407;
+const REGION: u64 = 7_733_248;
 /// What the C606's exchange queues ahead of the phone.
 const ROOM: usize = 4096;
 

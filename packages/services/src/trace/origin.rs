@@ -283,7 +283,7 @@ mod tests {
     fn a_pack_that_does_not_read_is_unreadable_and_not_absent() {
         use crate::testing::Media as Card;
         use crate::{checksum::crc32, pack};
-        let mut card = Card::new(5_777_407);
+        let mut card = Card::new(7_733_248);
         let mut sector = [0u8; device_api::bulk::SECTOR_SIZE];
         let read = |card: &mut Card| {
             let mut sector = [0u8; device_api::bulk::SECTOR_SIZE];

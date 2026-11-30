@@ -11,7 +11,7 @@ bin = "cycling-os"
 flash = { size = "16MB", mode = "dio", freq = "80mhz" }
 app_partition = "ota_1"
 stack_budget = 61440
-variants = { maintenance = "bulk-maintenance", scripted-gnss = "scripted-gnss" }
+variants = { scripted-gnss = "scripted-gnss" }
 
 [partitions]
 table = 0x8000

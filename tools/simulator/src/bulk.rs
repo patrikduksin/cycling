@@ -1,14 +1,13 @@
-//! The C606 owned MMC data region, simulated sparsely. Written sectors outlive
-//! a power loss; never-written sectors return stale bytes, as the partition
-//! reused an old filesystem. Like the device, a failed write leaves the
+//! The C606 eMMC, simulated sparsely. Written sectors outlive a power loss;
+//! never-written sectors return stale bytes. A failed write leaves the
 //! controller failed until the next boot, and every write is verified.
 use crate::storage::StorageFault;
 use device_api::bulk::{Error, OwnedInfo, ReadWrite, SECTOR_SIZE};
 use firmware_services::trace::{Medium, StorageError, StorageOp};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-/// Sectors in the C606 owned data region (the ownership marker excluded).
-pub const C606_SECTORS: u64 = 5_777_407;
+/// Sectors in the C606 eMMC, all of them cycling's.
+pub const C606_SECTORS: u64 = 7_733_248;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Presence {
@@ -315,7 +314,7 @@ impl ReadWrite for SimBulk {
     fn owned_info(&mut self) -> Result<OwnedInfo, Error> {
         self.attempt(StorageOp::Info, 0)?;
         Ok(OwnedInfo {
-            start_sector: 1_955_841,
+            start_sector: 0,
             sectors: self.region.borrow().sectors,
             sector_size: SECTOR_SIZE as u16,
         })

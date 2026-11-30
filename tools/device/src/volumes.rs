@@ -24,6 +24,8 @@ const VERIFY_SECTORS: usize = 256;
 const NAME: usize = 40;
 const ENTRY: usize = 2 + NAME + 12;
 const STORE_ENTRY: usize = NAME + 8;
+/// `STORE_LIST` entries per reply.
+pub(crate) const STORE_PAGE: usize = MAX_PAYLOAD / STORE_ENTRY;
 const STORE_RECORDS: u32 = 16;
 pub const TRACES: &str = "traces/";
 /// The FILES name VANA reads today's workout from (`workout::today::FILE`).
@@ -483,19 +485,27 @@ pub fn files_format<L: Link>(session: &mut Session<L>) -> Result<Value> {
 
 /// Files in `directory` (a prefix ending in `/`, or empty for all) and below, oldest first.
 pub fn store_list<L: Link>(session: &mut Session<L>, directory: &str) -> Result<Vec<Value>> {
-    let answer = session.call(Op::StoreList, 0, 0, directory.as_bytes(), &[])?;
-    let mut entries: Vec<Value> = records(Op::StoreList, &answer.data, answer.count, STORE_ENTRY)?
-        .as_chunks::<STORE_ENTRY>()
-        .0
-        .iter()
-        .map(|entry| {
-            json!({
-                "name": text(&entry[..NAME]),
-                "id": u32_at(entry, NAME),
-                "chunks": u32_at(entry, NAME + 4),
-            })
-        })
-        .collect();
+    let mut entries: Vec<Value> = Vec::new();
+    loop {
+        let skip = entries.len() as u64;
+        let answer = session.call(Op::StoreList, skip, 0, directory.as_bytes(), &[])?;
+        entries.extend(
+            records(Op::StoreList, &answer.data, answer.count, STORE_ENTRY)?
+                .as_chunks::<STORE_ENTRY>()
+                .0
+                .iter()
+                .map(|entry| {
+                    json!({
+                        "name": text(&entry[..NAME]),
+                        "id": u32_at(entry, NAME),
+                        "chunks": u32_at(entry, NAME + 4),
+                    })
+                }),
+        );
+        if (answer.count as usize) < STORE_PAGE {
+            break;
+        }
+    }
     entries.sort_by_key(|entry| entry["id"].as_u64());
     Ok(entries)
 }

@@ -39,8 +39,6 @@ NAMES = 'AB'
 CONSOLE_SECONDS = 25
 BOOT_CAPTURE_SECONDS = 3
 APP_DESC_MAGIC = 0xABCD5432
-MAINTENANCE_MARK = b'+maintenance'
-MAINTENANCE_LOCAL = 'The MMC maintenance image boots only on a local device: run cargo dev flash-maintenance'
 
 
 @dataclass(frozen=True)
@@ -127,15 +125,10 @@ def is_cycling(header, layout):
     )
 
 
-def speaks_maintenance(header, layout):
-    """Whether a cycling image is the bulk-maintenance build, from its stored descriptor version."""
-    return is_cycling(header, layout) and header[0x30:0x50].rstrip(b'\0').endswith(MAINTENANCE_MARK)
-
-
-def silent_image(contents, header, layout):
+def silent_image(contents):
     """What a slot holds when its console answers no INFO, else None."""
     if contents == 'cycling':
-        return 'the maintenance image' if speaks_maintenance(header, layout) else None
+        return None
     return 'stock' if contents == 'stock' else 'firmware that is neither stock nor cycling'
 
 
@@ -530,7 +523,6 @@ def main():
     if args.action == 'flash':
         image = candidate.read_bytes()
         validate_cycling(image, layout)
-        require(not speaks_maintenance(image, layout), MAINTENANCE_LOCAL)
     if args.action == 'stock':
         confirm_restore(args.confirm_restore)
         manifest, backup = verified_backup(layout)
@@ -553,8 +545,7 @@ def main():
     running_header = device.header(running)
     running_contents = describe(running_header, (LOCAL / 'stock.bin').read_bytes(), layout)
     if args.action == 'rollback':
-        image = device.read_image(other)
-        require(not speaks_maintenance(image, layout), MAINTENANCE_LOCAL)
+        device.read_image(other)
         print(f'Slot {NAMES[running]} is selected; returning to the cycling image in slot {NAMES[other]}.', flush=True)
     else:
         target_contents = device.contents(other)
@@ -575,7 +566,7 @@ def main():
         running,
         resolve,
         args.boot_seconds,
-        previous_holds=silent_image(running_contents, running_header, layout),
+        previous_holds=silent_image(running_contents),
     )
 
 

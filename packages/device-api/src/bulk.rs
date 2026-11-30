@@ -1,4 +1,4 @@
-//! Raw read-only media and explicitly marked application-owned block storage.
+//! Raw read-only media and the block storage cycling owns.
 
 use crate::capability::capability;
 
@@ -41,7 +41,7 @@ pub trait Read {
     fn recover(&mut self) -> Result<(), Error>;
 }
 
-/// Relative application data region. Its reservation marker is excluded.
+/// The region the device reads and writes as its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnedInfo {
     pub start_sector: u64,
@@ -57,8 +57,8 @@ impl OwnedInfo {
     }
 }
 
-/// No implicit initialization or formatting. Implementations validate ownership
-/// before writes; completion means programming finished and readback matched.
+/// No implicit initialization or formatting. Completion means programming
+/// finished and readback matched.
 /// A failed write may have changed the sector and must never be retried blindly.
 #[capability(id = 4)]
 pub trait ReadWrite {

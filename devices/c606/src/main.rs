@@ -1,9 +1,6 @@
 #![no_std]
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![no_main]
-// The maintenance image runs only its binary protocol; the console it
-// replaces is still compiled.
-#![cfg_attr(feature = "bulk-maintenance", allow(dead_code, unused_variables))]
 use c606_firmware as device;
 use device::activity::{Stage, stage_ended};
 mod bringup;
@@ -13,22 +10,7 @@ mod trace;
 mod world;
 use esp_backtrace as _;
 use firmware_console::session::Reboot;
-#[cfg(not(feature = "bulk-maintenance"))]
 esp_bootloader_esp_idf::esp_app_desc!();
-// The descriptor version marks the binary maintenance protocol, so host tools
-// pick the right readiness probe from the stored image alone.
-#[cfg(feature = "bulk-maintenance")]
-esp_bootloader_esp_idf::esp_app_desc!(
-    concat!(env!("CARGO_PKG_VERSION"), "+maintenance"),
-    env!("CARGO_PKG_NAME"),
-    esp_bootloader_esp_idf::BUILD_TIME,
-    esp_bootloader_esp_idf::BUILD_DATE,
-    esp_bootloader_esp_idf::ESP_IDF_COMPATIBLE_VERSION,
-    esp_bootloader_esp_idf::MMU_PAGE_SIZE,
-    0,
-    u16::MAX,
-    esp_bootloader_esp_idf::SECURE_VERSION
-);
 
 type FirmwareShell = firmware_shell::shell::Shell<
     device_api::display::DisplayRecorder<
@@ -172,23 +154,6 @@ async fn main(spawner: embassy_executor::Spawner) -> ! {
     system.crash = board.crash;
     system.heap_min_sampled = esp_alloc::HEAP.free();
     let profile = vana_domain::sensors::ble_profile::Profile::from_u8(system.settings.ble_profile);
-    #[cfg(feature = "bulk-maintenance")]
-    {
-        for _ in 0..300 {
-            if device_api::power::PowerControl::status(&board.power_control).ready {
-                break;
-            }
-            embassy_time::Timer::after_millis(10).await;
-        }
-        system.tick(embassy_time::Instant::now().as_millis());
-        system.present();
-        device::activity::spawn(
-            spawner,
-            Task::Maintenance,
-            device::drivers::bulk_maintenance::run(board.terminal, board.bulk).unwrap(),
-        );
-    }
-    #[cfg(not(feature = "bulk-maintenance"))]
     device::activity::spawn(
         spawner,
         Task::Console,

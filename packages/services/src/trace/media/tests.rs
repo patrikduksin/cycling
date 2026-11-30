@@ -152,7 +152,7 @@ fn the_card_is_classed_by_its_volumes() {
 
 #[test]
 fn the_terrain_packs_headers_are_carried_and_its_data_is_not() {
-    let mut card = crate::testing::Media::new(5_777_407);
+    let mut card = crate::testing::Media::new(7_733_248);
     let mut sector = [0u8; device_api::bulk::SECTOR_SIZE];
     assert_eq!(Volumes::read(&mut card, &mut sector), Volumes::default());
     let table = volume::create(&mut card, &mut sector).unwrap();

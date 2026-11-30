@@ -284,7 +284,9 @@ const STORE_INFO: usize = 8 + 8 + 4 * 6;
 /// `STORE_LIST` entry: name 40 (zero padded), file id, chunks.
 const STORE_ENTRY: usize = store::NAME + 8;
 
-const _: () = assert!(store::CAPACITY * STORE_ENTRY <= MAX_PAYLOAD);
+/// `STORE_LIST` entries per reply. The request's `arg` is how many entries to
+/// skip, the ones earlier replies listed.
+pub const STORE_PAGE: usize = MAX_PAYLOAD / STORE_ENTRY;
 
 struct Pull {
     extent: volume::Extent,
@@ -707,8 +709,15 @@ impl Session {
                 let Ok(dir) = store::Dir::new(text) else {
                     return Reply::error(status::INVALID);
                 };
-                let mut length = 0;
+                let (mut skip, mut length) = (request.arg, 0);
                 let listed = pull.store.list(&mut vol, &dir, &mut sector, |e| {
+                    if skip > 0 {
+                        skip -= 1;
+                        return;
+                    }
+                    if length == STORE_PAGE * STORE_ENTRY {
+                        return;
+                    }
                     let entry = &mut out[length..length + STORE_ENTRY];
                     entry.fill(0);
                     entry[..e.name.as_str().len()].copy_from_slice(e.name.as_str().as_bytes());

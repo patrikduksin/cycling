@@ -3,7 +3,7 @@ use crate::checksum::crc32;
 use crate::sector_log::{self, Recovery, Step};
 use crate::testing::{Media, Tear};
 
-const C606: u64 = 5_777_407;
+const C606: u64 = 7_733_248;
 const TAG: &[u8; 16] = b"TEST-LOG-SCHEMA1";
 
 fn sector() -> Sector {
@@ -26,11 +26,18 @@ fn the_default_plan_fits_the_c606_region_in_disjoint_aligned_volumes() {
     let store = table.find(&STORE).unwrap();
     assert_eq!(
         (store.start, store.sectors),
-        (terrain.start + terrain.sectors, 532_479)
+        (terrain.start + terrain.sectors, 2_488_320)
     );
     assert_eq!(table.unallocated(C606), 0);
     // About 2,000 hours of one-record-per-second rides.
     assert!(rides.sectors / 3600 > 580);
+}
+
+#[test]
+fn the_c606_store_can_address_its_whole_volume() {
+    let store = plan(C606).unwrap().find(&STORE).unwrap();
+    let data = store.sectors - crate::store::DATA;
+    assert!(data <= crate::store::MAX_CHUNKS as u64 * u64::from(crate::store::CHUNK));
 }
 
 #[test]

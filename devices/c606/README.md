@@ -21,8 +21,7 @@ variants, partitions, owned flash ranges, panel and buttons. [build.rs](build.rs
 checks it and generates the `fitted` constants the drivers read, and
 `cargo dev devices --check` compares the attached unit's `FITTED` reply with
 the manifest. `cargo dev build` ([tools/xtask](../../tools/xtask/src/firmware.rs))
-builds the firmware, or with `--variant maintenance` the
-MMC maintenance image (see [storage research](research/storage.md)), and writes
+builds the firmware, or with `--variant NAME` one of its variants, and writes
 `.local/cycling.bin` for either application slot; `cargo dev flash` picks the
 slot that is not selected. The partition table it generates beside the image
 matches the device layout; never flash it or a generated bootloader.

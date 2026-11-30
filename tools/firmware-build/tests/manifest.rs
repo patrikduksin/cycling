@@ -69,8 +69,8 @@ fn the_c606_manifest_holds_its_build_and_every_range_is_durable_flash() {
     assert_eq!(device.name(), "c606");
     assert_eq!(device.features(None).unwrap(), "hardware");
     assert_eq!(
-        device.features(Some("maintenance")).unwrap(),
-        "hardware,bulk-maintenance"
+        device.features(Some("scripted-gnss")).unwrap(),
+        "hardware,scripted-gnss"
     );
     refused(
         device.features(Some("nope")),

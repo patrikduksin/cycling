@@ -1263,7 +1263,7 @@ impl Costs {
 
 #[test]
 fn operations_have_the_documented_worst_case_costs() {
-    let (chunks, chunk) = (1039, 4);
+    let (chunks, chunk) = (4859, 4);
     let mut media = Media::new(DATA + chunks * u64::from(chunk));
     let mut costs = Costs::default();
     let mut s = sector();
@@ -1271,7 +1271,7 @@ fn operations_have_the_documented_worst_case_costs() {
         format_chunks(m, 1, chunk, &mut s)
     });
     let table = store.unwrap().head.table() as u64;
-    assert_eq!(table, 9);
+    assert_eq!(table, 38);
     let mut rng = Rng::new(5);
     let traces = Some(dir(TRACES));
     let (mut rolled_on_create, mut rolled_on_append) = (0, 0);
@@ -1394,12 +1394,12 @@ fn operations_have_the_documented_worst_case_costs() {
 }
 
 #[test]
-fn the_c606_store_volume_has_1039_chunks_and_bounded_costs_at_full_chunk_size() {
-    let mut media = Media::new(532_479);
+fn the_c606_store_volume_has_4859_chunks_and_bounded_costs_at_full_chunk_size() {
+    let mut media = Media::new(2_488_320);
     let mut costs = Costs::default();
     let mut s = sector();
     let store = costs.measure(&mut media, Kind::Format, |m| format(m, 1, &mut s).unwrap());
-    assert_eq!((store.chunks(), store.head.table()), (1039, 9));
+    assert_eq!((store.chunks(), store.head.table()), (4859, 38));
     let mut store = costs.measure(&mut media, Kind::Mount, |m| mount(m, &mut s).unwrap());
     let mut file = costs
         .measure(&mut media, Kind::Create, |m| {
@@ -1440,5 +1440,5 @@ fn the_c606_store_volume_has_1039_chunks_and_bounded_costs_at_full_chunk_size() 
     costs.measure(&mut media, Kind::Delete, |m| {
         store.delete(m, &name("traces/00001"), &mut s).unwrap()
     });
-    costs.check(9, CHUNK);
+    costs.check(38, CHUNK);
 }

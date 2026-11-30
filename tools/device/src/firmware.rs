@@ -9,7 +9,7 @@ use crate::layout::{
 };
 use crate::rom::Rom;
 use crate::usb::Port;
-use crate::{Paths, Result, maintenance, nanos};
+use crate::{Paths, Result, nanos};
 
 enum Booted {
     Ready,
@@ -289,18 +289,17 @@ impl Session<'_> {
         let (rom, metadata, identity) = self.connect(true)?;
         let running = metadata.selected(self.layout)?;
         let target = InactiveSlot::of(&metadata, self.layout)?;
-        let (rom, (image, running_contents)) = self.or_reset(rom, |rom| {
+        let (rom, running_contents) = self.or_reset(rom, |rom| {
             let backup = self.baseline(rom, &identity, &metadata)?;
             let running_contents = Contents::of(&self.header(rom, running)?, &backup.stock, self.layout);
-            let image = match image {
+            match image {
                 None => {
-                    let image = self.read_image(rom, target.slot())?;
+                    self.read_image(rom, target.slot())?;
                     println!(
                         "Slot {} is selected; returning to the cycling image in slot {}.",
                         running.name(),
                         target.slot().name()
                     );
-                    image
                 }
                 Some(image) => {
                     let held = Contents::of(&self.header(rom, target.slot())?, &backup.stock, self.layout);
@@ -323,19 +322,11 @@ impl Session<'_> {
                         target.slot().name(),
                         self.layout.owned.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")
                     );
-                    image
                 }
-            };
-            Ok((image, running_contents))
+            }
+            Ok(running_contents)
         })?;
-        self.boot(
-            rom,
-            &metadata,
-            target.slot(),
-            running,
-            &image,
-            running_contents,
-        )?;
+        self.boot(rom, &metadata, target.slot(), running, running_contents)?;
         println!(
             "Ready for work {:.1} s after the task started.",
             started.elapsed().as_secs_f64()
@@ -357,7 +348,6 @@ impl Session<'_> {
         metadata: &Metadata,
         slot: Slot,
         previous: Slot,
-        image: &CyclingImage,
         previous_contents: Contents,
     ) -> Result<()> {
         if let Err(error) = self.select(rom, metadata, slot) {
@@ -368,7 +358,7 @@ impl Session<'_> {
                 previous_contents,
             );
         }
-        let problem = match self.await_boot(slot, image.maintenance) {
+        let problem = match self.await_boot(slot) {
             Ok(Booted::Ready) => return Ok(()),
             Ok(Booted::NotAdmitted(why)) => {
                 return Err(format!(
@@ -382,29 +372,7 @@ impl Session<'_> {
     }
 
     /// Err means the slot did not come up as itself: the caller switches back.
-    fn await_boot(&self, slot: Slot, maintenance: bool) -> std::result::Result<Booted, String> {
-        if maintenance {
-            let deadline = Instant::now() + console::BOOT_SECONDS;
-            let mut last = String::new();
-            while Instant::now() < deadline {
-                match (self.resolve)().and_then(|port| maintenance::info(&port)) {
-                    Ok(bytes) => {
-                        println!(
-                            "Running slot {} per OTA selection (the maintenance image does not report its slot); \
-                             protocol=maintenance medium={bytes} bytes",
-                            slot.name()
-                        );
-                        return Ok(Booted::Ready);
-                    }
-                    Err(error) => last = error,
-                }
-                std::thread::sleep(Duration::from_millis(500));
-            }
-            return Err(format!(
-                "did not answer the maintenance INFO frame within {} s ({last})",
-                console::BOOT_SECONDS.as_secs()
-            ));
-        }
+    fn await_boot(&self, slot: Slot) -> std::result::Result<Booted, String> {
         let log = self.local.join(format!("{}-console.log", nanos()));
         let started = Instant::now();
         let (mut console, info) = console::answer(self.resolve, &log)?;
@@ -456,7 +424,7 @@ impl Session<'_> {
             ));
         }
         let state = match previous_contents {
-            Contents::Cycling { maintenance } => match self.await_boot(previous, maintenance) {
+            Contents::Cycling => match self.await_boot(previous) {
                 Ok(_) => format!("slot {} answers again", previous.name()),
                 Err(error) => format!("its console fails too ({error})"),
             },
@@ -553,7 +521,9 @@ fn confirm_restore(confirmed: bool) -> Result<()> {
         "A full stock restore rewrites the whole flash; pass --confirm-restore",
     )?;
     println!("This rewrites the whole flash with the verified stock backup (eFuses untouched).");
-    print!("Cycling rides and settings on the device are lost. Type RESTORE to continue: ");
+    print!(
+        "Cycling rides and settings are lost, and stock formats the whole MMC. Type RESTORE to continue: "
+    );
     let _ = std::io::Write::flush(&mut std::io::stdout());
     let mut line = String::new();
     let _ = std::io::stdin().lock().read_line(&mut line);

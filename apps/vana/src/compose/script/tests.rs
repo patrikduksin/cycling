@@ -3,7 +3,7 @@ use super::guests::{
     BENCH, CHATTY, COUNTDOWN, CTOR, FILL, FLAT, NULLSLICE, OUTSIDE, RIGHTEDGE, RINGLEFT, RUNAWAY,
     SPIN, TREND, WIDE, WIDTHS,
 };
-use super::host::{CALL, Call, Job, LONGEST, MAX_SECONDS};
+use super::host::{CALL, Call, FIT, Job, LONGEST, MAX_SECONDS, RING};
 use super::{Fault, LIMIT, Refused, STACK, Trap, install};
 use crate::compose::data::{Data, Effort, Metric};
 use crate::compose::input::Controls;
@@ -351,7 +351,7 @@ fn draw_once(
     form: Form,
     look: u32,
     data: &dyn Data,
-) -> (Result<(), Trap>, Canvas, u32) {
+) -> (Result<(), Trap>, Canvas, Work) {
     super::runtime(|floor| {
         // SAFETY: the script table is held for the whole closure.
         let module = unsafe { wamr::Module::load(wasm) }.unwrap();
@@ -361,12 +361,20 @@ fn draw_once(
         let mut args = [look, u32::from(rect.width()), u32::from(rect.height())];
         let mut call = Call::new(&BASE, Job::draw(rect, &form, data, &mut canvas));
         let result = call.run(&mut instance, draw, &mut args);
-        let left = call.work_left();
+        let work = Work {
+            left: call.work_left(),
+            calls: call.calls(),
+        };
         drop(call);
         drop(instance);
-        (result, canvas, left)
+        (result, canvas, work)
     })
     .unwrap()
+}
+
+struct Work {
+    left: u32,
+    calls: u32,
 }
 
 const BOX: Rect16 = Rect16 {
@@ -453,9 +461,9 @@ fn a_draw_that_measures_or_fills_over_and_over_runs_out_of_its_limit() {
         shapes: 0,
         runs: 0,
     };
-    let (result, _, left) = draw_once(WIDTHS, BOX, form, 0, &Ride::default());
+    let (result, _, work) = draw_once(WIDTHS, BOX, form, 0, &Ride::default());
     assert_eq!(result, Err(Trap::Limit));
-    assert!(left < CALL + LONGEST as u32, "{left} left");
+    assert!(work.left < CALL + LONGEST as u32, "{} left", work.left);
     let (result, _, _) = draw_once(FILL, BOX, form, 0, &Ride::default());
     assert_eq!(result, Err(Trap::Limit));
 }
@@ -483,20 +491,34 @@ fn a_draw_that_calls_one_native_over_and_over_runs_out_of_host_work() {
         right: 220,
         bottom: 220,
     };
-    for native in 0..9 {
+    let line = LONGEST as u32;
+    let prices = [
+        CALL + line,
+        CALL,
+        CALL,
+        CALL,
+        CALL,
+        CALL,
+        CALL + RING,
+        CALL + FIT * line,
+        CALL + MAX_SECONDS as u32 + 1,
+    ];
+    for (native, price) in (0..).zip(prices) {
         let ride = Ride {
             power: (0..700).collect(),
             ..Ride::default()
         };
-        let (result, _, left) = draw_once(CHATTY, rect, form, native, &ride);
+        let (result, _, work) = draw_once(CHATTY, rect, form, native, &ride);
         assert_eq!(result, Err(Trap::Limit), "native {native}");
+        assert!(work.left < price, "native {native}: {} left", work.left);
         assert!(
-            left < CALL + MAX_SECONDS as u32 + 1,
-            "native {native}: {left} left"
+            work.calls <= LIMIT / price + 1,
+            "native {native}: {} calls",
+            work.calls
         );
         let reads = ride.reads.get();
         assert!(
-            reads <= 2 * (LIMIT - left),
+            reads <= 2 * (LIMIT - work.left),
             "native {native}: {reads} reads"
         );
     }

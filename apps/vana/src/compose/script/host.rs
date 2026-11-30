@@ -29,10 +29,10 @@ pub(super) const LONGEST: usize = 24;
 pub(super) const CALL: u32 = 16;
 /// What `text` costs a character: `Line::fit` measures each shorter prefix
 /// of a text too wide for its box (a guess; `TEST 32` measures it).
-const FIT: u32 = 12;
+pub(super) const FIT: u32 = 12;
 /// What `ring` costs past the call: its sweep and its reach (a guess;
 /// `TEST 32` measures it).
-const RING: u32 = 32;
+pub(super) const RING: u32 = 32;
 const FACES: [FaceRole; 6] = [
     FaceRole::Caption,
     FaceRole::Body,
@@ -74,6 +74,8 @@ pub(super) struct Call<'a> {
     stop: Option<Trap>,
     /// The host work the call's natives may still do, in instructions.
     work: u32,
+    #[cfg(test)]
+    calls: u32,
     /// A native's panic, raised again once the call is out of WAMR.
     #[cfg(any(test, feature = "invariants"))]
     panic: Option<std::boxed::Box<dyn core::any::Any + Send>>,
@@ -86,6 +88,8 @@ impl<'a> Call<'a> {
             job,
             stop: None,
             work: LIMIT,
+            #[cfg(test)]
+            calls: 0,
             #[cfg(any(test, feature = "invariants"))]
             panic: None,
         }
@@ -118,6 +122,11 @@ impl<'a> Call<'a> {
     #[cfg(test)]
     pub(super) fn work_left(&self) -> u32 {
         self.work
+    }
+
+    #[cfg(test)]
+    pub(super) fn calls(&self) -> u32 {
+        self.calls
     }
 
     /// Take `cost` instructions' worth of host work from the call.
@@ -169,6 +178,10 @@ unsafe fn serve<R: Default>(
         return R::default();
     };
     let native = |call: &mut Call<'_>| {
+        #[cfg(test)]
+        {
+            call.calls += 1;
+        }
         call.charge(CALL)?;
         native(call)
     };

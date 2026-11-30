@@ -29,12 +29,14 @@ use crate::ride::log::Entry;
 use crate::ride::log::Kind;
 use crate::ride::log::LapStart;
 use crate::ride::log::Recovery;
-use crate::ride::log::SAMPLES_PER_BATCH;
 use crate::ride::log::Sample;
 use crate::ride::log::Status;
 use crate::ride::log::Summary;
 use crate::ride::medium::Medium;
+use bounds::{Batch, Slots};
 use firmware_services::why;
+
+mod bounds;
 
 /// `why!` under the owner name the recorder's state shows, so that each
 /// medium's decisions stay apart.
@@ -86,45 +88,103 @@ enum Lifecycle {
         step: usize,
         token: u32,
     },
-    Ready,
-    Saved,
+    /// Its ask is a start.
+    Ready(Inbox),
+    /// Its ask is a start.
+    Saved(Inbox),
     Running {
         ride: OpenRide,
         since: u64,
         next_sample: u64,
+        done: Option<ResultEvent>,
     },
     Stopping {
         ride: OpenRide,
         token: u32,
         stop: Stop,
     },
+    /// Its ask is a resume.
     Paused {
         ride: OpenRide,
+        inbox: Inbox,
     },
     Recovering,
-    Recovered,
+    /// Its ask is a start.
+    Recovered(Inbox),
     Full {
         open: bool,
+        done: Option<ResultEvent>,
     },
     Failed {
         open: bool,
+        done: Option<ResultEvent>,
     },
 }
 
 impl Lifecycle {
     fn ride(&self) -> Option<&OpenRide> {
         match self {
-            Self::Running { ride, .. } | Self::Stopping { ride, .. } | Self::Paused { ride } => {
-                Some(ride)
-            }
+            Self::Running { ride, .. }
+            | Self::Stopping { ride, .. }
+            | Self::Paused { ride, .. } => Some(ride),
             _ => None,
         }
     }
 
     fn ride_mut(&mut self) -> Option<&mut OpenRide> {
         match self {
-            Self::Running { ride, .. } | Self::Stopping { ride, .. } | Self::Paused { ride } => {
-                Some(ride)
+            Self::Running { ride, .. }
+            | Self::Stopping { ride, .. }
+            | Self::Paused { ride, .. } => Some(ride),
+            _ => None,
+        }
+    }
+
+    /// The request waiting for its record: a start, or in `Paused` a resume.
+    fn asked(&self) -> Option<Ask> {
+        match self {
+            Self::Ready(Inbox::Asked(ask))
+            | Self::Saved(Inbox::Asked(ask))
+            | Self::Recovered(Inbox::Asked(ask))
+            | Self::Paused {
+                inbox: Inbox::Asked(ask),
+                ..
+            } => Some(*ask),
+            _ => None,
+        }
+    }
+
+    /// The last operation's completion, until the app takes it.
+    fn done(&self) -> Option<ResultEvent> {
+        match self {
+            Self::Ready(Inbox::Done(done))
+            | Self::Saved(Inbox::Done(done))
+            | Self::Recovered(Inbox::Done(done))
+            | Self::Paused {
+                inbox: Inbox::Done(done),
+                ..
+            } => Some(*done),
+            Self::Running { done, .. } | Self::Full { done, .. } | Self::Failed { done, .. } => {
+                *done
+            }
+            _ => None,
+        }
+    }
+
+    fn take_done(&mut self) -> Option<ResultEvent> {
+        match self {
+            Self::Ready(inbox)
+            | Self::Saved(inbox)
+            | Self::Recovered(inbox)
+            | Self::Paused { inbox, .. } => match *inbox {
+                Inbox::Done(done) => {
+                    *inbox = Inbox::Idle;
+                    Some(done)
+                }
+                Inbox::Idle | Inbox::Asked(_) => None,
+            },
+            Self::Running { done, .. } | Self::Full { done, .. } | Self::Failed { done, .. } => {
+                done.take()
             }
             _ => None,
         }
@@ -167,47 +227,24 @@ impl OpenRide {
     }
 }
 
+/// A journal between operations: idle, one request its lifecycle allows
+/// waiting for its record, or the last operation's completion until the app
+/// takes it.
 #[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 #[cfg_attr(test, derive(Hash, PartialEq))]
 enum Inbox {
     Idle,
-    Pending(Ask),
+    Asked(Ask),
     Done(ResultEvent),
 }
 
 #[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 #[cfg_attr(test, derive(Hash, PartialEq))]
-enum Ask {
-    Start { at: u64, token: u32 },
-    Resume { at: u64, token: u32 },
-}
-
-#[derive(Default)]
-#[cfg_attr(test, derive(Clone, Hash))]
-struct Batch {
-    samples: [Sample; SAMPLES_PER_BATCH],
-    count: usize,
-    laps: Marks,
-}
-
-impl Batch {
-    fn full(&self) -> bool {
-        self.count == self.samples.len()
-    }
-
-    fn stored(&self) -> &[Sample] {
-        &self.samples[..self.count]
-    }
-
-    fn take(&mut self, sample: Sample, active_ms: u64) {
-        let mut sample = sample.without_impossible_battery();
-        sample.active_ms = active_ms;
-        sample.lap = self.laps.pop();
-        self.samples[self.count] = sample;
-        self.count += 1;
-    }
+struct Ask {
+    at: u64,
+    token: u32,
 }
 
 #[derive(Default)]
@@ -289,11 +326,11 @@ enum Outcome {
 pub struct Recorder {
     medium: Medium,
     lifecycle: Lifecycle,
-    inbox: Inbox,
     checkpoint_due: bool,
+    /// The last catalog scanned or rebuilt, but for its head: `slots` keeps
+    /// that.
     catalog: Catalog,
-    /// Slots of the medium, including the reserved terminal slot.
-    slots: Option<usize>,
+    slots: Option<Slots>,
     accumulated_ms: u64,
     batch: Batch,
     counters: Counters,
@@ -303,10 +340,9 @@ pub struct Recorder {
 impl why::State for Recorder {
     fn fields(&self, out: &mut why::Fields<'_>) {
         out.field("lifecycle", &self.lifecycle);
-        out.field("inbox", &self.inbox);
         out.field("checkpoint_due", &self.checkpoint_due);
-        out.field("slots", &self.slots);
-        out.field("next_slot", &self.catalog.next_slot);
+        out.field("slots", &self.slots());
+        out.field("next_slot", &self.next_slot());
         out.field("next_ride_id", &self.catalog.next_ride_id);
         out.field("recovery", &self.catalog.recovery.is_some());
         out.field("accumulated_ms", &self.accumulated_ms);
@@ -327,7 +363,6 @@ impl Recorder {
         Self {
             medium,
             lifecycle: Lifecycle::Scanning,
-            inbox: Inbox::Idle,
             checkpoint_due: false,
             catalog: Catalog::default(),
             slots: None,
@@ -370,8 +405,8 @@ impl Recorder {
             Lifecycle::Corrupt => "corrupt",
             Lifecycle::Preparing { clear: false, .. } => "formatting",
             Lifecycle::Preparing { clear: true, .. } => "clearing",
-            Lifecycle::Ready => "ready",
-            Lifecycle::Saved => "saved",
+            Lifecycle::Ready(_) => "ready",
+            Lifecycle::Saved(_) => "saved",
             Lifecycle::Running { .. } => "running",
             Lifecycle::Stopping {
                 stop: Stop::Pause { .. },
@@ -387,7 +422,7 @@ impl Recorder {
             } => "finishing while paused",
             Lifecycle::Paused { .. } => "paused",
             Lifecycle::Recovering => "recovering",
-            Lifecycle::Recovered => "recovered",
+            Lifecycle::Recovered(_) => "recovered",
             Lifecycle::Full { .. } => "full",
             Lifecycle::Failed { .. } => "failed",
         }
@@ -403,8 +438,8 @@ impl Recorder {
             Lifecycle::Corrupt => Status::Corrupt,
             Lifecycle::Preparing { clear: false, .. } => Status::Formatting,
             Lifecycle::Preparing { clear: true, .. } => Status::Clearing,
-            Lifecycle::Ready => Status::Ready,
-            Lifecycle::Saved => Status::Saved,
+            Lifecycle::Ready(_) => Status::Ready,
+            Lifecycle::Saved(_) => Status::Saved,
             Lifecycle::Running { .. }
             | Lifecycle::Stopping {
                 stop: Stop::Pause { .. } | Stop::Finish { .. },
@@ -415,7 +450,7 @@ impl Recorder {
                 stop: Stop::FinishPaused,
                 ..
             } => Status::Paused,
-            Lifecycle::Recovering | Lifecycle::Recovered => Status::Recovered,
+            Lifecycle::Recovering | Lifecycle::Recovered(_) => Status::Recovered,
             Lifecycle::Full { .. } => Status::Full,
             Lifecycle::Failed { .. } => Status::Error,
         }
@@ -434,7 +469,7 @@ impl Recorder {
     }
 
     pub fn next_slot(&self) -> usize {
-        self.catalog.next_slot
+        self.slots.map_or(0, Slots::next)
     }
 
     pub fn max_write_ms(&self) -> u32 {
@@ -449,20 +484,19 @@ impl Recorder {
             return 0;
         }
         let used = self
-            .catalog
-            .next_slot
+            .next_slot()
             .saturating_sub(usize::from(self.ride_open()));
         crate::ride::reclaim::estimated_seconds_in(self.capacity(), used)
-            .saturating_sub(self.batch.count as u32)
+            .saturating_sub(self.batch.len() as u32)
     }
 
     /// Slots of the medium, including the reserved terminal slot.
     pub fn slots(&self) -> Option<usize> {
-        self.slots
+        self.slots.map(Slots::len)
     }
 
     fn capacity(&self) -> usize {
-        self.slots.unwrap_or(0)
+        self.slots().unwrap_or(0)
     }
 
     /// A ride is open and running or paused on this journal.
@@ -476,12 +510,15 @@ impl Recorder {
     }
 
     fn waiting(&self) -> Option<(Action, u32)> {
-        match (&self.lifecycle, &self.inbox) {
-            (Lifecycle::Stopping { token, stop, .. }, _) => Some((stop.action(), *token)),
-            (_, Inbox::Pending(Ask::Start { token, .. })) => Some((Action::Start, *token)),
-            (_, Inbox::Pending(Ask::Resume { token, .. })) => Some((Action::Resume, *token)),
-            _ => None,
+        if let Lifecycle::Stopping { token, stop, .. } = self.lifecycle {
+            return Some((stop.action(), token));
         }
+        let ask = self.lifecycle.asked()?;
+        let action = match self.lifecycle {
+            Lifecycle::Paused { .. } => Action::Resume,
+            _ => Action::Start,
+        };
+        Some((action, ask.token))
     }
 
     /// Recovered with an interrupted ride whose closing record is still to be
@@ -491,11 +528,9 @@ impl Recorder {
     }
 
     pub fn busy(&self) -> bool {
-        !matches!(self.inbox, Inbox::Idle)
-            || matches!(
-                self.lifecycle,
-                Lifecycle::Stopping { .. } | Lifecycle::Preparing { .. }
-            )
+        self.waiting().is_some()
+            || self.lifecycle.done().is_some()
+            || matches!(self.lifecycle, Lifecycle::Preparing { .. })
     }
 
     pub fn max_erase_ms(&self) -> u32 {
@@ -509,7 +544,7 @@ impl Recorder {
     pub fn ride_open(&self) -> bool {
         match &self.lifecycle {
             Lifecycle::Recovering => true,
-            Lifecycle::Full { open } | Lifecycle::Failed { open } => *open,
+            Lifecycle::Full { open, .. } | Lifecycle::Failed { open, .. } => *open,
             lifecycle => lifecycle.ride().is_some(),
         }
     }
@@ -533,23 +568,27 @@ impl Recorder {
         self.catalog.next_ride_id
     }
 
-    #[cfg(test)]
-    pub(crate) fn catalog(&self) -> &Catalog {
-        &self.catalog
+    pub(crate) fn catalog(&self) -> Catalog {
+        Catalog {
+            next_slot: self.next_slot(),
+            ..self.catalog
+        }
     }
 
     pub fn exportable(&self) -> bool {
-        matches!(self.inbox, Inbox::Idle)
-            && matches!(
-                self.lifecycle,
-                Lifecycle::NeedsInit
-                    | Lifecycle::Foreign
-                    | Lifecycle::Ready
-                    | Lifecycle::Saved
-                    | Lifecycle::Recovered
-                    | Lifecycle::Full { open: false }
-                    | Lifecycle::Corrupt
-            )
+        matches!(
+            self.lifecycle,
+            Lifecycle::NeedsInit
+                | Lifecycle::Foreign
+                | Lifecycle::Ready(Inbox::Idle)
+                | Lifecycle::Saved(Inbox::Idle)
+                | Lifecycle::Recovered(Inbox::Idle)
+                | Lifecycle::Full {
+                    open: false,
+                    done: None
+                }
+                | Lifecycle::Corrupt
+        )
     }
 
     pub fn request(&mut self, action: Action, now: u64, token: u32) -> bool {
@@ -557,24 +596,31 @@ impl Recorder {
             decided!(self, "busy", action, state = self.variant());
             return false;
         }
-        match (action, self.lifecycle) {
-            (Action::Start, Lifecycle::Ready | Lifecycle::Saved | Lifecycle::Recovered)
-                if self.catalog.recovery.is_none() =>
-            {
-                self.inbox = Inbox::Pending(Ask::Start { at: now, token });
-            }
+        let ask = Ask { at: now, token };
+        match (action, &mut self.lifecycle) {
+            (
+                Action::Start,
+                Lifecycle::Ready(inbox) | Lifecycle::Saved(inbox) | Lifecycle::Recovered(inbox),
+            ) if self.catalog.recovery.is_none() => *inbox = Inbox::Asked(ask),
             (Action::Pause, Lifecycle::Running { ride, since, .. }) => {
-                let stop = Stop::Pause { since, at: now };
+                let stop = Stop::Pause {
+                    since: *since,
+                    at: now,
+                };
+                let ride = *ride;
                 self.lifecycle = Lifecycle::Stopping { ride, token, stop };
             }
-            (Action::Resume, Lifecycle::Paused { .. }) => {
-                self.inbox = Inbox::Pending(Ask::Resume { at: now, token });
-            }
+            (Action::Resume, Lifecycle::Paused { inbox, .. }) => *inbox = Inbox::Asked(ask),
             (Action::Finish, Lifecycle::Running { ride, since, .. }) => {
-                let stop = Stop::Finish { since, at: now };
+                let stop = Stop::Finish {
+                    since: *since,
+                    at: now,
+                };
+                let ride = *ride;
                 self.lifecycle = Lifecycle::Stopping { ride, token, stop };
             }
-            (Action::Finish, Lifecycle::Paused { ride }) => {
+            (Action::Finish, Lifecycle::Paused { ride, .. }) => {
+                let ride = *ride;
                 let stop = Stop::FinishPaused;
                 self.lifecycle = Lifecycle::Stopping { ride, token, stop };
             }
@@ -619,7 +665,7 @@ impl Recorder {
             self.ride_open(),
             self.busy(),
             expected_upper,
-            self.catalog.next_slot,
+            self.next_slot(),
         ) {
             return Err(Refused::State);
         }
@@ -639,24 +685,31 @@ impl Recorder {
     /// FORMAT wiped the journal: it holds no rides, and the host Clear
     /// the wipe carried out, if any, completes.
     pub fn wiped(&mut self, clear: Option<u32>) {
-        self.emptied();
-        if let Some(token) = clear {
-            self.inbox = Inbox::Done(ResultEvent {
+        let kept = match self.lifecycle {
+            Lifecycle::Ready(inbox) | Lifecycle::Saved(inbox) | Lifecycle::Recovered(inbox) => {
+                inbox
+            }
+            lifecycle => lifecycle.done().map_or(Inbox::Idle, Inbox::Done),
+        };
+        let cleared = clear.map(|token| {
+            Inbox::Done(ResultEvent {
                 action: None,
                 token,
                 ok: true,
-            });
-        }
+            })
+        });
+        self.emptied(cleared.unwrap_or(kept));
     }
 
-    fn emptied(&mut self) {
+    fn emptied(&mut self, inbox: Inbox) {
         self.catalog = Catalog {
             next_ride_id: 1,
             ..Catalog::default()
         };
+        self.slots = self.slots.map(|slots| Slots::empty(slots.len()));
         self.accumulated_ms = 0;
-        self.batch.count = 0;
-        self.lifecycle = Lifecycle::Ready;
+        self.batch.clear();
+        self.lifecycle = Lifecycle::Ready(inbox);
     }
 
     /// A lap closed: a sample this ride stores, after those of laps already
@@ -668,11 +721,13 @@ impl Recorder {
     }
 
     pub fn take_result(&mut self) -> Option<ResultEvent> {
-        let Inbox::Done(result) = self.inbox else {
-            return None;
-        };
-        self.inbox = Inbox::Idle;
-        Some(result)
+        self.lifecycle.take_done()
+    }
+
+    /// The completion `take_result` would take.
+    #[cfg(test)]
+    pub(crate) fn result(&self) -> Option<ResultEvent> {
+        self.lifecycle.done()
     }
 
     /// A pause or finish was accepted and active time is frozen, though the
@@ -729,13 +784,13 @@ impl Recorder {
                 from = before,
                 to = status,
                 state = self.variant(),
-                slots = self.slots,
-                next_slot = self.catalog.next_slot
+                slots = self.slots(),
+                next_slot = self.next_slot()
             );
             if status == Status::Error {
-                log::error!(target: "sdk.recorder", "media_failed previous={} next_slot={}", before.name(), self.catalog.next_slot);
+                log::error!(target: "sdk.recorder", "media_failed previous={} next_slot={}", before.name(), self.next_slot());
             } else {
-                log::info!(target: "sdk.recorder", "state_changed previous={} current={} next_slot={}", before.name(), status.name(), self.catalog.next_slot);
+                log::info!(target: "sdk.recorder", "state_changed previous={} current={} next_slot={}", before.name(), status.name(), self.next_slot());
             }
         }
     }
@@ -764,9 +819,9 @@ impl Recorder {
             };
             return self.append(now, true, record);
         }
-        match (self.lifecycle, self.inbox) {
-            (Lifecycle::Stopping { ride, stop, .. }, _) => {
-                if self.batch.count != 0 {
+        match self.lifecycle {
+            Lifecycle::Stopping { ride, stop, .. } => {
+                if self.batch.len() != 0 {
                     return self.flush(now, ride.id, ride.sequence);
                 }
                 let (kind, terminal) = match stop {
@@ -781,27 +836,39 @@ impl Recorder {
                 };
                 self.append(now, terminal, record)
             }
-            (_, Inbox::Pending(Ask::Start { token, .. })) => {
-                if crate::ride::reclaim::estimated_seconds_in(
-                    self.capacity(),
-                    self.catalog.next_slot,
-                ) == 0
+            Lifecycle::Paused {
+                ride,
+                inbox: Inbox::Asked(_),
+            } => {
+                let record = Record::Event {
+                    kind: Kind::Resume,
+                    ride: ride.id,
+                    sequence: ride.sequence,
+                    active_ms: self.accumulated_ms,
+                };
+                self.append(now, false, record)
+            }
+            Lifecycle::Ready(Inbox::Asked(Ask { token, .. }))
+            | Lifecycle::Saved(Inbox::Asked(Ask { token, .. }))
+            | Lifecycle::Recovered(Inbox::Asked(Ask { token, .. })) => {
+                if crate::ride::reclaim::estimated_seconds_in(self.capacity(), self.next_slot())
+                    == 0
                 {
                     decided!(
                         self,
                         "no_room_to_start",
                         slots = self.capacity(),
-                        next_slot = self.catalog.next_slot
+                        next_slot = self.next_slot()
                     );
                     // No room for START, one sample batch and the terminal record.
                     self.lifecycle = Lifecycle::Full {
                         open: self.ride_open(),
+                        done: Some(ResultEvent {
+                            action: Some(Action::Start),
+                            token,
+                            ok: false,
+                        }),
                     };
-                    self.inbox = Inbox::Done(ResultEvent {
-                        action: Some(Action::Start),
-                        token,
-                        ok: false,
-                    });
                     return None;
                 }
                 let record = Record::Event {
@@ -812,16 +879,7 @@ impl Recorder {
                 };
                 self.append(now, false, record)
             }
-            (Lifecycle::Paused { ride }, Inbox::Pending(Ask::Resume { .. })) => {
-                let record = Record::Event {
-                    kind: Kind::Resume,
-                    ride: ride.id,
-                    sequence: ride.sequence,
-                    active_ms: self.accumulated_ms,
-                };
-                self.append(now, false, record)
-            }
-            (Lifecycle::Running { ride, .. }, _) if self.batch.full() => {
+            Lifecycle::Running { ride, .. } if self.batch.full() => {
                 self.flush(now, ride.id, ride.sequence)
             }
             _ => None,
@@ -832,10 +890,8 @@ impl Recorder {
         let active_ms = self.active_ms(now);
         match &mut self.lifecycle {
             Lifecycle::Running { next_sample, .. } if now >= *next_sample => {
-                if self.batch.full() {
+                if !self.batch.take(sample, active_ms) {
                     self.counters.dropped = self.counters.dropped.saturating_add(1);
-                } else {
-                    self.batch.take(sample, active_ms);
                 }
                 let missed = (now - *next_sample) / 1_000;
                 self.counters.dropped = self
@@ -848,23 +904,19 @@ impl Recorder {
             Lifecycle::Stopping {
                 stop: Stop::Pause { .. } | Stop::Finish { .. },
                 ..
-            } => {
-                while !self.batch.full() && self.batch.laps.lap_waiting() {
-                    self.batch.take(sample, active_ms);
-                }
-            }
+            } => while self.batch.laps.lap_waiting() && self.batch.take(sample, active_ms) {},
             _ => {}
         }
     }
 
     fn flush(&mut self, now: u64, ride: u32, sequence: u32) -> Option<Effect> {
-        if self.catalog.next_slot >= self.capacity().saturating_sub(1) {
+        if self.next_slot() >= self.capacity().saturating_sub(1) {
             self.freeze(now);
             self.counters.dropped = self
                 .counters
                 .dropped
-                .saturating_add(self.batch.count as u32);
-            self.batch.count = 0;
+                .saturating_add(self.batch.len() as u32);
+            self.batch.clear();
             let record = Record::Event {
                 kind: Kind::Full,
                 ride,
@@ -877,7 +929,7 @@ impl Recorder {
     }
 
     fn append(&mut self, now: u64, terminal: bool, record: Record) -> Option<Effect> {
-        let (slot, slots) = (self.catalog.next_slot, self.capacity());
+        let (slot, slots) = (self.next_slot(), self.capacity());
         if slot >= slots || (!terminal && slot >= slots.saturating_sub(1)) {
             self.settle(Outcome::NoRoom, now);
             return None;
@@ -893,19 +945,23 @@ impl Recorder {
         match outcome {
             Outcome::Scanning | Outcome::Checkpointed(Checkpoint::Written) => {}
             Outcome::Scanned { found, slots } => {
-                self.slots = Some(slots);
+                let next = core::mem::take(&mut self.catalog.next_slot);
+                self.slots = Some(Slots::scanned(slots, next));
                 self.lifecycle = match found {
                     Found::Done { overdue } => {
                         self.checkpoint_due = overdue;
                         if self.catalog.foreign() {
                             Lifecycle::Foreign
-                        } else if self.catalog.next_slot >= slots {
-                            Lifecycle::Full { open: false }
+                        } else if next >= slots {
+                            Lifecycle::Full {
+                                open: false,
+                                done: None,
+                            }
                         } else if let Some(recovery) = self.catalog.recovery {
                             self.accumulated_ms = recovery.active_ms;
                             Lifecycle::Recovering
                         } else {
-                            Lifecycle::Ready
+                            Lifecycle::Ready(Inbox::Idle)
                         }
                     }
                     Found::Uninitialized => Lifecycle::NeedsInit,
@@ -913,7 +969,10 @@ impl Recorder {
                     Found::Unsupported => Lifecycle::Unsupported,
                     Found::Unavailable => Lifecycle::Unavailable,
                     Found::Corrupt => Lifecycle::Corrupt,
-                    Found::Failed => Lifecycle::Failed { open: false },
+                    Found::Failed => Lifecycle::Failed {
+                        open: false,
+                        done: None,
+                    },
                 };
             }
             Outcome::Preparing { elapsed_ms } => {
@@ -928,17 +987,20 @@ impl Recorder {
                     Lifecycle::Preparing { token, .. } => token,
                     _ => 0,
                 };
-                if let Some(slots) = slots {
-                    self.slots = Some(slots);
-                    self.emptied();
-                } else {
-                    self.lifecycle = Lifecycle::Failed { open: false };
-                }
-                self.inbox = Inbox::Done(ResultEvent {
+                let done = ResultEvent {
                     action: None,
                     token,
                     ok: slots.is_some(),
-                });
+                };
+                if let Some(slots) = slots {
+                    self.slots = Some(Slots::empty(slots));
+                    self.emptied(Inbox::Done(done));
+                } else {
+                    self.lifecycle = Lifecycle::Failed {
+                        open: false,
+                        done: Some(done),
+                    };
+                }
             }
             Outcome::Checkpointed(Checkpoint::Failed) => self.stop(now, false),
             Outcome::Appended {
@@ -950,7 +1012,9 @@ impl Recorder {
                 self.counters.max_write_ms = self.counters.max_write_ms.max(elapsed_ms);
                 match append {
                     Append::Verified { checkpoint_due } => {
-                        self.catalog.next_slot += 1;
+                        if let Some(slots) = &mut self.slots {
+                            slots.advance();
+                        }
                         self.catalog.valid_slots = self.catalog.valid_slots.saturating_add(1);
                         self.checkpoint_due |= checkpoint_due;
                         self.committed(record, active_ms);
@@ -970,40 +1034,38 @@ impl Recorder {
             "stopped",
             full,
             state = self.variant(),
-            next_slot = self.catalog.next_slot
+            next_slot = self.next_slot()
         );
         self.freeze(now);
-        let waiting = self.waiting();
-        let open = self.ride_open();
+        let (open, done) = (self.ride_open(), self.stop_result());
         self.lifecycle = if full {
-            Lifecycle::Full { open }
+            Lifecycle::Full { open, done }
         } else {
-            Lifecycle::Failed { open }
+            Lifecycle::Failed { open, done }
         };
-        self.fail(waiting);
     }
 
-    fn fail(&mut self, waiting: Option<(Action, u32)>) {
-        let Some((action, token)) = waiting else {
-            return;
+    /// What the app reads when the journal stops: the waiting operation's
+    /// failure, or the completion it has not taken yet.
+    fn stop_result(&self) -> Option<ResultEvent> {
+        let Some((action, token)) = self.waiting() else {
+            return self.lifecycle.done();
         };
-        self.inbox = Inbox::Done(ResultEvent {
+        Some(ResultEvent {
             action: Some(action),
             token,
             ok: false,
-        });
+        })
     }
 
     fn committed(&mut self, record: Record, active_ms: u64) {
-        let done = |action, token| {
-            Inbox::Done(ResultEvent {
-                action: Some(action),
-                token,
-                ok: true,
-            })
+        let done = |action, token| ResultEvent {
+            action: Some(action),
+            token,
+            ok: true,
         };
-        match (record, self.lifecycle, self.inbox) {
-            (Record::Batch { .. }, ..) => {
+        match (record, self.lifecycle) {
+            (Record::Batch { .. }, _) => {
                 if let Some(ride) = self.lifecycle.ride_mut() {
                     *ride = ride.committed(active_ms);
                     for sample in self.batch.stored() {
@@ -1013,8 +1075,8 @@ impl Recorder {
                 self.counters.written = self
                     .counters
                     .written
-                    .saturating_add(self.batch.count as u32);
-                self.batch.count = 0;
+                    .saturating_add(self.batch.len() as u32);
+                self.batch.clear();
             }
             (
                 Record::Event {
@@ -1022,8 +1084,9 @@ impl Recorder {
                     ride,
                     ..
                 },
-                _,
-                Inbox::Pending(Ask::Start { at, token }),
+                Lifecycle::Ready(Inbox::Asked(Ask { at, token }))
+                | Lifecycle::Saved(Inbox::Asked(Ask { at, token }))
+                | Lifecycle::Recovered(Inbox::Asked(Ask { at, token })),
             ) => {
                 self.accumulated_ms = 0;
                 self.batch.laps = Marks::default();
@@ -1038,53 +1101,54 @@ impl Recorder {
                     },
                     since: at,
                     next_sample: at,
+                    done: Some(done(Action::Start, token)),
                 };
-                self.inbox = done(Action::Start, token);
             }
             (
                 Record::Event { .. },
-                Lifecycle::Paused { ride },
-                Inbox::Pending(Ask::Resume { at, token }),
+                Lifecycle::Paused {
+                    ride,
+                    inbox: Inbox::Asked(Ask { at, token }),
+                },
             ) => {
                 self.lifecycle = Lifecycle::Running {
                     ride: ride.committed(active_ms),
                     since: at,
                     next_sample: at,
+                    done: Some(done(Action::Resume, token)),
                 };
-                self.inbox = done(Action::Resume, token);
             }
             (
                 Record::Event {
                     kind: Kind::Full, ..
                 },
                 lifecycle,
-                _,
             ) => {
-                let waiting = self.waiting();
+                let done = self.stop_result();
                 if let Some(ride) = lifecycle.ride() {
                     self.close(ride.summary, Kind::Full, active_ms, false);
                 }
-                self.lifecycle = Lifecycle::Full { open: false };
-                self.fail(waiting);
+                self.lifecycle = Lifecycle::Full { open: false, done };
             }
-            (Record::Event { .. }, Lifecycle::Stopping { ride, token, stop }, _) => {
+            (Record::Event { .. }, Lifecycle::Stopping { ride, token, stop }) => {
                 self.accumulated_ms = active_ms;
+                let done = Inbox::Done(done(stop.action(), token));
                 match stop {
                     Stop::Pause { .. } => {
                         self.lifecycle = Lifecycle::Paused {
                             ride: ride.committed(active_ms),
+                            inbox: done,
                         };
                     }
                     Stop::Finish { .. } | Stop::FinishPaused => {
                         self.batch.laps = Marks::default();
                         self.close(ride.summary, Kind::Finish, active_ms, false);
                         self.catalog.next_ride_id = ride.id.wrapping_add(1).max(1);
-                        self.lifecycle = Lifecycle::Saved;
+                        self.lifecycle = Lifecycle::Saved(done);
                     }
                 }
-                self.inbox = done(stop.action(), token);
             }
-            (Record::Event { .. }, Lifecycle::Recovering, _) => {
+            (Record::Event { .. }, Lifecycle::Recovering) => {
                 if let Some(recovery) = self.catalog.recovery.take() {
                     self.accumulated_ms = recovery.active_ms;
                     self.close(
@@ -1094,9 +1158,9 @@ impl Recorder {
                         recovery.gap,
                     );
                 }
-                self.lifecycle = Lifecycle::Recovered;
+                self.lifecycle = Lifecycle::Recovered(Inbox::Idle);
             }
-            (Record::Event { kind, .. }, ..) => {
+            (Record::Event { kind, .. }, _) => {
                 unreachable!(
                     "step appends no {kind:?} record in {}",
                     self.status().name()
@@ -1113,7 +1177,7 @@ impl Recorder {
 
     /// The state a scan of everything committed so far would rebuild.
     fn checkpoint_catalog(&self) -> Catalog {
-        let mut catalog = self.catalog;
+        let mut catalog = self.catalog();
         if catalog.recovery.is_none()
             && let Some(ride) = self.lifecycle.ride()
         {

@@ -1,16 +1,12 @@
 use super::medium::{LAST, Volume};
 use super::{Event, Returned, Wipe, World};
-use crate::ride::log::{Kind, SAMPLES_PER_BATCH, Slot, Status, decode, erased};
+use crate::ride::log::{Kind, Slot, Status, decode, erased};
 use crate::ride::recorder::ResultEvent;
 use crate::ride::recorder::invariants::Rule;
 use crate::testing::{Holds, Legal};
 
 pub(super) fn broken(world: &World) -> Option<Rule> {
     Rule::of(&world.state.recorder)
-}
-
-fn lap_waiting(world: &World) -> bool {
-    world.state.recorder.batch.laps.lap_waiting()
 }
 
 fn wrote(before: &World, event: Event, after: &World) -> bool {
@@ -160,30 +156,6 @@ pub(super) const SCAN_ANSWER_PROBES: &[Legal<World, Event>] = &[
         |before, _, after| {
             !(scanned(before, after, Status::Corrupt)
                 && after.state.env.medium.volume == Volume::Corrupt)
-        },
-    ),
-];
-
-fn flushed(before: &World, after: &World) -> bool {
-    after.observed.written_samples == before.observed.written_samples + SAMPLES_PER_BATCH as u32
-}
-
-pub(super) const FULL_BATCH: &[Legal<World, Event>] = &[
-    (
-        "a full batch is flushed while recording",
-        |before, _, after| {
-            !(before.status() == Status::Recording
-                && before.observed.pending_action.is_none()
-                && flushed(before, after))
-        },
-    ),
-    ("a sample is dropped", |before, _, after| {
-        after.observed.dropped_samples <= before.observed.dropped_samples
-    }),
-    (
-        "a stop's lap samples fill the batch with a lap still waiting",
-        |before, _, after| {
-            !(before.observed.stopping && flushed(before, after) && lap_waiting(after))
         },
     ),
 ];

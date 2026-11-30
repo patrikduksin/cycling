@@ -140,8 +140,7 @@ it does not reach. Run any of them at any time; none of them posts anything.
   (`apps/vana/src/ride/course/follow/tests/explore/`). The small searches run
   with the tests. After any change to `apps/vana/src/ride/recorder.rs`, its
   directory or `apps/vana/src/ride/journal.rs`, also run the recorder's
-  ignored wide and full-batch searches. Their `#[ignore]` reasons give their
-  time and memory.
+  ignored wide search. Its `#[ignore]` reason gives its time and memory.
 
   ```sh
   cargo nextest run --locked --no-default-features -p vana --lib --run-ignored only -E 'test(/^ride::recorder::explore::/)'

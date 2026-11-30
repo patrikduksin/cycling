@@ -5,6 +5,7 @@ use crate::ride::log::{
 };
 use core::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::vec;
 use std::vec::Vec;
 
 pub(super) const SLOTS: usize = 6;
@@ -174,7 +175,9 @@ fn ride(records: impl IntoIterator<Item = (Kind, usize)>) -> Vec<Entry> {
         .collect()
 }
 
-pub(super) fn media() -> [(&'static str, Medium); 11] {
+/// The starting media, grouped where their searches meet: an initialize or
+/// a wipe leaves the same empty journal, so each group shares one search.
+pub(super) fn media() -> Vec<Vec<(&'static str, Medium)>> {
     let batch = (Kind::Samples, SAMPLES_PER_BATCH);
     let closed = ride([(Kind::Start, 0), (Kind::Finish, 0)]);
     let interrupted = ride([(Kind::Start, 0), batch]);
@@ -191,21 +194,29 @@ pub(super) fn media() -> [(&'static str, Medium); 11] {
     filled_open.tear();
     let mut foreign_record = Medium::new(Volume::Formatted, &[]);
     Arc::make_mut(&mut foreign_record.slots)[0] = [0; SLOT_SIZE];
-    [
-        ("uninitialized", Medium::new(Volume::Uninitialized, &[])),
-        ("a closed ride", Medium::new(Volume::Formatted, &closed)),
-        (
+    vec![
+        vec![
+            ("uninitialized", Medium::new(Volume::Uninitialized, &[])),
+            ("uncertain", Medium::new(Volume::Uncertain, &closed)),
+            ("corrupt", Medium::new(Volume::Corrupt, &[])),
+        ],
+        vec![("a closed ride", Medium::new(Volume::Formatted, &closed))],
+        vec![(
             "an interrupted ride",
             Medium::new(Volume::Formatted, &interrupted),
-        ),
-        ("full", Medium::new(Volume::Formatted, &filled)),
-        ("full with an interrupted ride", filled_open),
-        ("a foreign record", foreign_record),
-        ("a foreign volume", Medium::new(Volume::Foreign, &[])),
-        ("unsupported", Medium::new(Volume::Unsupported, &[])),
-        ("unavailable", Medium::new(Volume::Unavailable, &[])),
-        ("uncertain", Medium::new(Volume::Uncertain, &closed)),
-        ("corrupt", Medium::new(Volume::Corrupt, &[])),
+        )],
+        vec![
+            ("full", Medium::new(Volume::Formatted, &filled)),
+            ("full with an interrupted ride", filled_open),
+        ],
+        vec![
+            ("a foreign record", foreign_record),
+            ("a foreign volume", Medium::new(Volume::Foreign, &[])),
+        ],
+        vec![
+            ("unsupported", Medium::new(Volume::Unsupported, &[])),
+            ("unavailable", Medium::new(Volume::Unavailable, &[])),
+        ],
     ]
 }
 

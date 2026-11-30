@@ -153,8 +153,8 @@ fn a_broken_recorder_on_either_medium_names_its_medium() {
         );
     }
     assert_eq!(
-        Broken::Recorder(Medium::Bulk, recorder::Rule::BatchOverflow).to_string(),
-        "bulk recorder: sample batch overflows its buffer"
+        Broken::Recorder(Medium::Bulk, recorder::Rule::CheckpointDueWhileFullAndOpen).to_string(),
+        "bulk recorder: a checkpoint is due while full with the ride open"
     );
 }
 

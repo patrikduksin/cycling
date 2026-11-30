@@ -317,7 +317,7 @@ impl Rig {
     fn check(&self) {
         let seed = self.seed;
         let nor = &self.probe.nor;
-        let catalog = *self.recorder.catalog();
+        let catalog = self.recorder.catalog();
         for (index, entry) in &self.probe.acknowledged[self.live_from..] {
             assert_eq!(
                 decode(&nor.slot(*index)),
@@ -617,7 +617,7 @@ fn damaged_slots_anywhere_are_counted_and_never_written_over() {
             steps += 1;
             assert!(steps <= crate::ride::log::SECTORS);
         }
-        let catalog = *rig.recorder.catalog();
+        let catalog = rig.recorder.catalog();
         let occupied = (0..SLOTS)
             .rev()
             .find(|&index| !erased(&before[index * SLOT_SIZE..][..SLOT_SIZE]))
@@ -675,7 +675,7 @@ fn power_cut_during_a_clear_never_revives_a_ride_or_hides_data() {
             );
             rig.probe.nor.torn_erase = false;
             rig.boot();
-            let catalog = *rig.recorder.catalog();
+            let catalog = rig.recorder.catalog();
             assert_eq!(rig.recorder.status(), Status::Ready, "seed {seed}");
             assert_eq!(
                 (catalog.next_slot, catalog.completed, catalog.recovery),
@@ -718,7 +718,7 @@ fn power_cut_during_the_format_wipe_keeps_foreign_data_until_it_finishes() {
             // them leaves a journal that is free to use.
             let nor = &rig.probe.nor;
             let occupied = (0..SLOTS).rev().find(|&index| !erased(&nor.slot(index).0));
-            let catalog = *rig.recorder.catalog();
+            let catalog = rig.recorder.catalog();
             assert_eq!(catalog.next_slot, occupied.map_or(0, |last| last + 1));
             match rig.recorder.status() {
                 Status::Foreign => assert!(occupied.is_some(), "seed {seed}"),

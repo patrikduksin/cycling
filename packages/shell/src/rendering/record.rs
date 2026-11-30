@@ -166,10 +166,9 @@ pub fn keep_glyphs() {
     glyphs::keep();
 }
 
-#[inline(always)]
-pub(crate) fn glyph(_glyph: impl FnOnce() -> Painted) {
-    #[cfg(any(test, feature = "paint-record"))]
-    glyphs::push(_glyph());
+#[cfg(any(test, feature = "paint-record"))]
+pub(crate) fn glyph(glyph: impl FnOnce() -> Painted) {
+    glyphs::push(glyph());
 }
 
 /// The glyphs painted since the last take, in paint order.

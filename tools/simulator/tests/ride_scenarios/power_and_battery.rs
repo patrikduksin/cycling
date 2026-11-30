@@ -332,3 +332,19 @@ fn an_unsaved_brightness_change_is_reported_before_turning_off() {
     sim.power_loss();
     assert_eq!(sim.device.shell.settings.brightness, 70);
 }
+
+#[test]
+fn a_press_during_the_idle_warning_keeps_the_device_on() {
+    use vana::app::{AUTO_OFF_MS, AUTO_OFF_WARNING_MS};
+    let mut sim = Sim::new().boot();
+    sim.set_battery(60, false);
+    sim.advance(AUTO_OFF_MS - AUTO_OFF_WARNING_MS + seconds(2));
+    sim.expect_text("PRESS ANY BUTTON");
+    sim.checkpoint("idle off warning");
+    // The first press may only wake a dimmed screen.
+    sim.press(Role::Move);
+    sim.expect_no_text("PRESS ANY BUTTON");
+    assert!(!sim.is_off());
+    sim.advance(AUTO_OFF_MS + seconds(5));
+    assert!(sim.is_off(), "idle device stayed on");
+}

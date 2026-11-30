@@ -151,15 +151,16 @@ impl TwinMedium {
 
     /// The bytes `from` knows in `range`.
     pub fn copy_from(&mut self, from: &TwinMedium, range: core::ops::Range<u64>, fill: Fill) {
-        for (number, within, _) in spans(range.start, range.end - range.start) {
+        for (number, within, _) in spans(range.start, range.end.saturating_sub(range.start)) {
             let Some(source) = from.pages.get(&number) else {
                 continue;
             };
-            let page = self.page(number);
             for i in within {
-                if let Some(byte) = source.get(i)
-                    && (fill == Fill::Overwrite || page.get(i).is_none())
-                {
+                let Some(byte) = source.get(i) else {
+                    continue;
+                };
+                let page = self.page(number);
+                if fill == Fill::Overwrite || page.get(i).is_none() {
                     page.set(i, byte);
                 }
             }

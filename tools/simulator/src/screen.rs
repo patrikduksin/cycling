@@ -80,19 +80,31 @@ pub struct TextRun {
     pub smooth: bool,
 }
 
-fn solids(face: &'static Face, character: u8) -> &'static [(i32, i32)] {
-    type Solids = HashMap<(usize, u8), &'static [(i32, i32)]>;
-    static SOLIDS: OnceLock<Mutex<Solids>> = OnceLock::new();
-    let mut solids = SOLIDS.get_or_init(Default::default).lock().expect("solids");
+/// A face glyph's fully covered and uncovered box pixels, from its pen
+/// position and line top.
+struct Ink {
+    solid: Vec<(i32, i32)>,
+    clear: Vec<(i32, i32)>,
+}
+
+fn ink(face: &'static Face, character: u8) -> &'static Ink {
+    type Inks = HashMap<(usize, u8), &'static Ink>;
+    static INKS: OnceLock<Mutex<Inks>> = OnceLock::new();
+    let mut inks = INKS.get_or_init(Default::default).lock().expect("inks");
     let key = (std::ptr::from_ref(face) as usize, character);
-    solids.entry(key).or_insert_with(|| {
+    inks.entry(key).or_insert_with(|| {
         let glyph = face.glyph(character);
         let (left, top) = (i32::from(glyph.x), i32::from(glyph.y));
-        let pixels = (0..i32::from(glyph.h))
+        let (solid, clear) = (0..i32::from(glyph.h))
             .flat_map(|y| (0..i32::from(glyph.w)).map(move |x| (left + x, top + y)))
-            .filter(|&(x, y)| face.coverage(character, x, y) == 15)
-            .collect::<Vec<_>>();
-        Box::leak(pixels.into_boxed_slice())
+            .map(|(x, y)| ((x, y), face.coverage(character, x, y)))
+            .filter(|&(_, coverage)| coverage == 0 || coverage == 15)
+            .partition::<Vec<_>, _>(|&(_, coverage)| coverage == 15);
+        let at = |pixels: Vec<((i32, i32), u8)>| pixels.into_iter().map(|(at, _)| at).collect();
+        Box::leak(Box::new(Ink {
+            solid: at(solid),
+            clear: at(clear),
+        }))
     })
 }
 
@@ -135,7 +147,7 @@ impl<'a> Frame<'a> {
     fn shows(&self, glyph: &Drawn) -> bool {
         match glyph.font {
             Font::Dots(scale) => self.shows_every_dot(glyph, scale as i64),
-            Font::Face(face) => self.shows_every_solid(glyph, solids(face, glyph.character)),
+            Font::Face(face) => self.shows_every_solid(glyph, ink(face, glyph.character)),
         }
     }
 
@@ -152,12 +164,16 @@ impl<'a> Frame<'a> {
             })
     }
 
-    fn shows_every_solid(&self, glyph: &Drawn, solids: &[(i32, i32)]) -> bool {
+    /// Every solid pixel in the glyph's colour, and, so a panel filled in that
+    /// colour does not read as text, an uncovered one in another.
+    fn shows_every_solid(&self, glyph: &Drawn, ink: &Ink) -> bool {
         let (x, y) = (glyph.x as i64, glyph.y as i64);
-        !solids.is_empty()
-            && solids
-                .iter()
-                .all(|&(dx, dy)| self.at(x + i64::from(dx), y + i64::from(dy)) == Some(glyph.color))
+        let shown = |&(dx, dy): &(i32, i32)| {
+            self.at(x + i64::from(dx), y + i64::from(dy)) == Some(glyph.color)
+        };
+        !ink.solid.is_empty()
+            && ink.solid.iter().all(shown)
+            && (ink.clear.is_empty() || !ink.clear.iter().all(shown))
     }
 
     fn cell_blank(&self, x: usize, y: usize, s: usize, color: u16) -> bool {

@@ -8,6 +8,7 @@
 mod faces;
 mod faces_0_75;
 
+#[cfg(any(test, feature = "paint-record"))]
 use super::record::Font;
 use super::row::{Look, Row, Shown};
 use super::work;
@@ -534,6 +535,7 @@ impl<const N: usize> Label<N> {
             return;
         }
         let color = row.ink(self.color);
+        #[cfg(any(test, feature = "paint-record"))]
         if y == self.top {
             let line = &self.line;
             for (&start, &character) in line.starts.iter().zip(&line.chars[..usize::from(line.len)])

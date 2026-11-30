@@ -111,10 +111,6 @@ pub fn main_checkout(root: &Path) -> PathBuf {
     .unwrap_or_else(|| root.to_owned())
 }
 
-/// The tree of the working copy, written from a copy of the index so the real
-/// one is never touched. With `paths`, only those are staged: the rest of the
-/// tree keeps what the index holds, and git never walks an untracked directory
-/// outside them.
 fn tree_hash(root: &Path, paths: Option<&[&str]>) -> Result<String, Error> {
     let index = PathBuf::from(git(
         root,

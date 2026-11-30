@@ -43,13 +43,8 @@ pub struct Frame {
     pub hashes: Option<Vec<u64>>,
     pub probe: Option<crate::probe::Probe>,
     pub check_skipped_rows: bool,
-    /// Frames drawn since the last check.
-    unchecked: u32,
+    frames_since_check: u32,
 }
-/// Checking the rows a frame did not send repaints them, and checking each
-/// frame took a third of a long scenario's time, so every this many frames
-/// are checked. A picture whose parts miss a change leaves the stale band
-/// on the panel until it is sent again, so a later check still finds it.
 pub const CHECK_EVERY: u32 = 8;
 impl Frame {
     /// A new frame is on the panel.
@@ -83,7 +78,7 @@ impl DisplayDevice {
             hashes: None,
             probe: None,
             check_skipped_rows: true,
-            unchecked: 0,
+            frames_since_check: 0,
         })))
     }
 }
@@ -139,11 +134,11 @@ impl Display for DisplayDevice {
         if !frame.check_skipped_rows {
             return;
         }
-        frame.unchecked += 1;
-        if frame.unchecked < CHECK_EVERY {
+        frame.frames_since_check += 1;
+        if frame.frames_since_check < CHECK_EVERY {
             return;
         }
-        frame.unchecked = 0;
+        frame.frames_since_check = 0;
         let width = frame.geometry.width;
         let mut painted = vec![0; width];
         for y in rows.runs(frame.geometry.height).flatten() {

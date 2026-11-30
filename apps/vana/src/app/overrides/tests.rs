@@ -357,8 +357,6 @@ fn a_save_after_a_torn_commit_never_reuses_a_revision() {
     torn_then_cut_every_seed(None);
 }
 
-// A second save cut at each of its first five writes keeps one record; one
-// test per write so the sweep runs in parallel.
 #[test]
 fn a_second_save_cut_at_its_first_write_keeps_one_record() {
     torn_then_cut_every_seed(Some(0));

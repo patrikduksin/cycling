@@ -343,7 +343,7 @@ pub fn explore<S: Clone + core::hash::Hash, E: Copy>(
             });
         }
     };
-    let mut seen = HashSet::<u128, core::hash::BuildHasherDefault<Seen>>::default();
+    let mut seen = HashSet::<u128, core::hash::BuildHasherDefault<Prehashed>>::default();
     let mut frontier = VecDeque::new();
     let mut admit = |state: S, from: Step<E>, trail: &mut Vec<Step<E>>, report: &mut Report<E>| {
         if !seen.insert(fingerprint(&state)) {
@@ -394,8 +394,6 @@ pub fn explore<S: Clone + core::hash::Hash, E: Copy>(
     report
 }
 
-/// Two 64-bit folded-multiply lanes, as foldhash mixes, seeded and
-/// multiplied apart. SipHash spent three quarters of a search hashing states.
 struct Fingerprint([u64; 2]);
 
 const LANES: [u64; 2] = [0x243f_6a88_85a3_08d3, 0x1319_8a2e_0370_7344];
@@ -451,11 +449,10 @@ fn fingerprint(state: &impl core::hash::Hash) -> u128 {
     u128::from(a) << 64 | u128::from(b)
 }
 
-/// The set of fingerprints seen: they are hashes already.
 #[derive(Default)]
-struct Seen(u64);
+struct Prehashed(u64);
 
-impl core::hash::Hasher for Seen {
+impl core::hash::Hasher for Prehashed {
     fn write(&mut self, _: &[u8]) {
         unreachable!("only u128 fingerprints are kept")
     }

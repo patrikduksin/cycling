@@ -317,9 +317,7 @@ impl<const N: usize> Line<N> {
 
 impl<const N: usize> Line<N> {
     /// The box `coverage` inks, as `[left, top, right, bottom)` from the
-    /// line's top-left corner, or `None` for blank text. Each glyph reads its
-    /// own pixels where `coverage` would consult it: from its start to the
-    /// start of the glyph after next, inside the line's spill and height.
+    /// line's top-left corner, or `None` for blank text.
     #[cfg(not(target_os = "none"))]
     pub fn ink(&self) -> Option<[usize; 4]> {
         let starts = &self.starts[..usize::from(self.len)];
@@ -332,7 +330,6 @@ impl<const N: usize> Line<N> {
             let reach = starts
                 .get(i + 2)
                 .map_or(end, |&next| usize::from(next).min(end));
-            // Glyph columns `coverage` reads, from the pen start to the reach.
             let ink_x = start as isize + isize::from(glyph.x);
             let columns = (start as isize - ink_x).max(0) as usize
                 ..((reach as isize - ink_x).max(0) as usize).min(usize::from(glyph.w));
@@ -694,11 +691,12 @@ mod tests {
             b"fjord Wy",
             b"1:07:59",
         ];
-        // Each character first, where a glyph that starts left of its pen
-        // is cut, and between neighbours that overhang it.
-        let each: std::vec::Vec<[u8; 4]> = (b' '..=b'~').map(|c| [c, c, b'W', c]).collect();
+        let overhangs: std::vec::Vec<[u8; 4]> = (b' '..=b'~').map(|c| [c, c, b'W', c]).collect();
         for face in FACES.iter().chain(&faces_0_75::FACES) {
-            for text in texts.into_iter().chain(each.iter().map(|text| &text[..])) {
+            for text in texts
+                .into_iter()
+                .chain(overhangs.iter().map(|text| &text[..]))
+            {
                 let line = Line::<24>::new(face, text);
                 let mut want: Option<[usize; 4]> = None;
                 for y in 0..line.height() + 2 {

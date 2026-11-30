@@ -39,7 +39,6 @@ NAMES = 'AB'
 CONSOLE_SECONDS = 25
 BOOT_CAPTURE_SECONDS = 3
 APP_DESC_MAGIC = 0xABCD5432
-# Descriptor version suffix of the MMC maintenance build, which answers no INFO: cargo dev flashes it.
 MAINTENANCE_MARK = b'+maintenance'
 MAINTENANCE_LOCAL = 'The MMC maintenance image boots only on a local device: run cargo dev flash-maintenance'
 
@@ -229,7 +228,6 @@ def restore_plan(current, backup, layout, gap=0x10000):
 
 
 def console_info(resolve, seconds, log):
-    """Fields of the first INFO reply within seconds, else None; read-only, never resets."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         fd = None
@@ -427,10 +425,7 @@ class Device:
         seconds=CONSOLE_SECONDS,
         previous_console=True,
     ):
-        """Select a cycling slot and require its console; otherwise reselect the previous slot.
-
-        previous_console is false when the previous slot answers no INFO: stock or the maintenance image.
-        """
+        """Select a cycling slot and require its console; otherwise reselect the previous slot."""
         try:
             self.select(metadata, slot)
         except RuntimeError as error:

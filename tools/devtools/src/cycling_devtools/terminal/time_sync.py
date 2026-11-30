@@ -1,10 +1,3 @@
-"""Set the C606 clock from this machine's clock after a bridged flash boots, then read it back.
-
-The device takes `TIME SET <unix_seconds>` at a whole second, so the clock
-lands within the USB round trip of this machine's. `cargo dev time-sync` does
-the same for a device here or behind the bridge.
-"""
-
 import math
 import time
 

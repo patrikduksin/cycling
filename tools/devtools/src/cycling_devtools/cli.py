@@ -1,11 +1,3 @@
-"""`cycling`: the tasks of the `cycling remote` USB bridge, which go away with the web rewrite.
-
-Every other device op is `cargo dev <op>`. Behind the bridge (CYCLING_FLASHER set) the
-firmware tasks reach the chip through the visitor's page in this Python; without it
-they run as `cargo dev`. The console tasks are `cargo dev` either way: it opens
-CYCLING_PORT, the bridge's pty, like a local tty.
-"""
-
 import os
 import subprocess
 import sys
@@ -22,7 +14,6 @@ PYTHON = {
         'info|read ADDR SIZE PATH|verify ADDR PATH|reboot on any ESP32, here or through the page',
     ),
 }
-# Each bridged firmware task and the firmware.py action it runs.
 FIRMWARE = {
     'backup': 'backup',
     'flash': 'flash',
@@ -48,7 +39,6 @@ def usage():
 
 
 def take_device(args, env):
-    """--device NAME becomes CYCLING_DEVICE, which firmware.py and cargo dev build read."""
     rest, items = [], iter(args)
     for arg in items:
         if arg == '--device':

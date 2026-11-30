@@ -165,9 +165,6 @@ mod tests {
         assert_eq!(read(&mut region), Ok(Some(THRESHOLD)));
     }
 
-    /// What the phone page's JavaScript and `cargo dev workout-load` both make
-    /// of a workout JSON with an open step, a
-    /// ramp, distances and a repeat group: the device reads it as written.
     #[test]
     fn a_host_encoded_workout_is_stored_and_read_back() {
         const HEX: &str = "565702000f4f5645522022554e4445525322203f0801000058020000013200410000000000010078000000015c00600000000005554e44455201003c000000022c0140010000000002005a00000001280032000000000001020000000006640014003c000000010200000000055a006400000000000301d0070000030100000000000000030196000000043c00460000000000010203386ddb3c";

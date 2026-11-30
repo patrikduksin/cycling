@@ -1,5 +1,3 @@
-// The phone page's own functions, cut out of index.html and run against fakes.
-// apps/vana's `the_phone_page_scripts_pass_their_tests` runs this under cargo t.
 import { describe, expect, test } from 'bun:test'
 
 const html = await Bun.file(new URL('../src/index.html', import.meta.url)).text()
@@ -171,7 +169,6 @@ describe('Ride list', () => {
     }
     const fetch = async (url) => {
       requests.push(`FETCH ${url}`)
-      // A FIT header, a little record data, and the trailer the page checks.
       const data = Uint8Array.from([14, 32, 0, 0, 0, 0, 0, 0, 46, 70, 73, 84, 0, 0, 1, 2, 3, 4])
       const crc = page.fitCrc(data)
       const body = Uint8Array.from([...data, crc & 0xff, crc >> 8])

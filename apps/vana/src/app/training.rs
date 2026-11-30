@@ -7,12 +7,6 @@
 //! timed step beep. While a workout runs, MARK (TopLeft) ends the step,
 //! which also closes the lap.
 //!
-//! Today's workout is one codec file a host puts on the FILES volume
-//! (`cargo dev workout-load`), or the phone page does (`workout::today`). It
-//! is read at boot, on `WORKOUT LOAD` and after the phone changes it, and
-//! read again every `READ_RETRY_MS` while the medium fails it. A
-//! finished ride's workout outcome is saved beside it (`workout::history`).
-//!
 //! Terminal:
 //!
 //! - `WORKOUT LOAD` reads today's workout again and reports it;

@@ -1,7 +1,3 @@
-# The development environments, at the versions flake.lock pins. `default`
-# holds every tool cargo t, cargo ci, cargo dev and bun need, and no Python.
-# `python` adds Python and uv for the hand-run generators (docs/dev-setup.md)
-# and web/'s Python-backed tests, until the web rewrite.
 {
   pkgs,
   lib,
@@ -44,9 +40,6 @@ let
     libxrandr
     libxi
   ];
-  # `cycling`: the tasks of the `cycling remote` USB bridge (web/README.md),
-  # which go away with the web rewrite; tools/devtools/src/cycling_devtools/cli.py
-  # owns them. It brings its own uv and Python, so the shell has neither.
   cycling = pkgs.writeShellScriptBin "cycling" ''
     root=$(git rev-parse --show-toplevel) || exit
     export ${lib.concatStringsSep " " (lib.mapAttrsToList (name: value: "${name}=${value}") uvEnv)}

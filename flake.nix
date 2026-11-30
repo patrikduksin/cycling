@@ -42,7 +42,6 @@
         }
       );
 
-      # Evaluates and builds both environments; `cargo ci` runs the suites.
       checks = forSystems (pkgs: {
         shell = self.devShells.${pkgs.stdenv.hostPlatform.system}.default;
         python-shell = self.devShells.${pkgs.stdenv.hostPlatform.system}.python;

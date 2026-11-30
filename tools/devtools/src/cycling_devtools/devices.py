@@ -1,10 +1,3 @@
-"""The flash layout the bridged firmware tasks read from devices/<name>/device.toml.
-
-`--device <name>` (CYCLING_DEVICE) selects the manifest; it may be left out
-while exactly one exists. tools/firmware-build validates every manifest on each
-build, so this reads only the fields flashing needs.
-"""
-
 import os
 import tomllib
 from dataclasses import dataclass
@@ -43,8 +36,6 @@ class Partition:
 
 @dataclass(frozen=True)
 class Owned:
-    """A flash-backed owned range; memory-backed ones never reach flash."""
-
     region: str
     offset: int
     size: int

@@ -1,5 +1,3 @@
-"""The bridge's task table: which tasks run here and which go to cargo dev."""
-
 import unittest
 from unittest.mock import patch
 

@@ -1525,8 +1525,6 @@ fn finish_ride(
     now + 3000
 }
 
-/// The web client's own scripts (FIT CRC, Clear rides, the ride list) under
-/// bun: web/test/page.test.js cuts them out of web/src/index.html.
 #[test]
 fn the_phone_page_scripts_pass_their_tests() {
     let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web");

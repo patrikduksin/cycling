@@ -13,7 +13,7 @@
 use super::Runtime;
 use super::presentation::Display;
 use crate::screens::workout::Page;
-use device_api::bulk::{Error, OwnedInfo, ReadWrite, SECTOR_SIZE};
+use device_api::bulk::{Error, OwnedInfo, ReadWrite};
 use device_api::display::Display as Panel;
 use device_api::input::InputSource;
 use device_api::power::{Power, State};
@@ -200,11 +200,11 @@ impl<M: ReadWrite + ?Sized> ReadWrite for Touched<'_, M> {
     fn owned_info(&mut self) -> Result<OwnedInfo, Error> {
         self.media.owned_info()
     }
-    fn owned_read(&mut self, sector: u64, output: &mut [u8; SECTOR_SIZE]) -> Result<(), Error> {
+    fn owned_read(&mut self, sector: u64, output: &mut [u8]) -> Result<(), Error> {
         self.touched = true;
         self.media.owned_read(sector, output)
     }
-    fn owned_write(&mut self, sector: u64, input: &[u8; SECTOR_SIZE]) -> Result<(), Error> {
+    fn owned_write(&mut self, sector: u64, input: &[u8]) -> Result<(), Error> {
         self.touched = true;
         self.media.owned_write(sector, input)
     }

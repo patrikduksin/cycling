@@ -37,13 +37,13 @@ impl ReadWrite for Card {
     fn owned_info(&mut self) -> Result<OwnedInfo, CardError> {
         self.0.owned_info()
     }
-    fn owned_read(&mut self, at: u64, out: &mut [u8; SECTOR_SIZE]) -> Result<(), CardError> {
-        if at == BROKEN {
+    fn owned_read(&mut self, at: u64, out: &mut [u8]) -> Result<(), CardError> {
+        if (at..at + (out.len() / SECTOR_SIZE) as u64).contains(&BROKEN) {
             return Err(CardError::Failed);
         }
         self.0.owned_read(at, out)
     }
-    fn owned_write(&mut self, at: u64, bytes: &[u8; SECTOR_SIZE]) -> Result<(), CardError> {
+    fn owned_write(&mut self, at: u64, bytes: &[u8]) -> Result<(), CardError> {
         self.0.owned_write(at, bytes)
     }
     fn entropy(&mut self) -> u64 {

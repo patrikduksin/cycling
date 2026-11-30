@@ -16,7 +16,7 @@
 
 use crate::le::{get_u16, get_u32, get_u64, put_u16, put_u32, put_u64};
 use crate::sealed::{self, Medium, SEAL_AT};
-use device_api::bulk::{Error as MediaError, OwnedInfo, ReadWrite, SECTOR_SIZE};
+use device_api::bulk::{self, Error as MediaError, OwnedInfo, ReadWrite, SECTOR_SIZE};
 
 pub type Sector = [u8; SECTOR_SIZE];
 pub type Name = [u8; 8];
@@ -242,7 +242,7 @@ pub fn read(media: &mut impl Medium, sector: &mut Sector) -> Result<Layout, Erro
     let region = media.sectors()?;
     let mut copies = [Replica::Invalid, Replica::Invalid];
     for (index, copy) in copies.iter_mut().enumerate() {
-        media.read_sector(index as u64, sector)?;
+        media.read_sectors(index as u64, sector)?;
         *copy = decode(sector, region);
     }
     match copies {
@@ -262,7 +262,7 @@ pub fn read(media: &mut impl Medium, sector: &mut Sector) -> Result<Layout, Erro
             };
             let rides = table.find(&RIDES).ok_or(Error::Small)?;
             for copy in 0..2 {
-                media.read_sector(rides.start + copy, sector)?;
+                media.read_sectors(rides.start + copy, sector)?;
                 if crate::sector_log::is_superblock(sector) {
                     return Ok(Layout::Lost);
                 }
@@ -367,11 +367,14 @@ impl<'a, M: ReadWrite> Volume<'a, M> {
         self.extent
     }
 
-    fn address(&self, sector: u64) -> Result<u64, MediaError> {
-        if sector >= self.extent.sectors {
-            return Err(MediaError::Range);
+    /// The address of the run `bytes` holds from `sector`, or `Range` unless
+    /// the whole run lies inside the volume.
+    fn address(&self, sector: u64, bytes: &[u8]) -> Result<u64, MediaError> {
+        let count = bulk::sectors(bytes)?.len() as u64;
+        match sector.checked_add(count) {
+            Some(end) if end <= self.extent.sectors => Ok(self.extent.start + sector),
+            _ => Err(MediaError::Range),
         }
-        Ok(self.extent.start + sector)
     }
 }
 
@@ -388,13 +391,13 @@ impl<M: ReadWrite> ReadWrite for Volume<'_, M> {
         })
     }
 
-    fn owned_read(&mut self, sector: u64, output: &mut Sector) -> Result<(), MediaError> {
-        let address = self.address(sector)?;
+    fn owned_read(&mut self, sector: u64, output: &mut [u8]) -> Result<(), MediaError> {
+        let address = self.address(sector, output)?;
         self.media.owned_read(address, output)
     }
 
-    fn owned_write(&mut self, sector: u64, input: &Sector) -> Result<(), MediaError> {
-        let address = self.address(sector)?;
+    fn owned_write(&mut self, sector: u64, input: &[u8]) -> Result<(), MediaError> {
+        let address = self.address(sector, input)?;
         self.media.owned_write(address, input)
     }
 

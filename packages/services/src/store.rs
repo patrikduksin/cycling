@@ -336,7 +336,7 @@ fn headers(
     let data = media.sectors()?.checked_sub(DATA).ok_or(Error::Range)?;
     let (mut copies, mut damaged) = ([None, None], false);
     for (copy, slot) in copies.iter_mut().enumerate() {
-        media.read_sector(base(copy as u64), sector)?;
+        media.read_sectors(base(copy as u64), sector)?;
         match decode(sector, data) {
             Replica::Ours(head) => *slot = Some(head),
             Replica::Foreign => return Err(Error::Foreign),
@@ -439,10 +439,10 @@ fn format_chunks(
     head.encode(sector);
     sealed::seal(sector);
     sector[..MAGIC.len()].fill(0);
-    media.write_body(base(copy), sector)?;
+    media.write_bodies(base(copy), sector)?;
     sector.fill(0);
     for k in 0..body {
-        media.write_body(base(copy) + 1 + k as u64, sector)?;
+        media.write_bodies(base(copy) + 1 + k as u64, sector)?;
     }
     head.encode(sector);
     media.write_sealed(base(copy), sector)?;
@@ -557,7 +557,7 @@ impl Store {
     }
 
     fn body(&self, media: &mut impl Medium, k: usize, sector: &mut Sector) -> Result<(), Error> {
-        media.read_sector(base(self.copy) + 1 + k as u64, sector)?;
+        media.read_sectors(base(self.copy) + 1 + k as u64, sector)?;
         if crc32(sector) != self.head.crcs[k] {
             return Err(Error::Corrupt);
         }
@@ -721,7 +721,7 @@ impl Store {
         sector: &mut Sector,
     ) -> Result<Option<usize>, Error> {
         let at = DATA + u64::from(chunk) * u64::from(self.head.chunk) + u64::from(index);
-        media.read_sector(at, sector)?;
+        media.read_sectors(at, sector)?;
         let length = usize::from(get_u16(sector, 20));
         let valid = sector[..4] == RECORD[..]
             && get_u64(sector, 4) == self.head.id
@@ -760,7 +760,7 @@ impl Store {
             }
             head.crcs[k] = crc32(sector);
             if holds != Some(head.crcs[k]) {
-                media.write_body(base(target) + 1 + k as u64, sector)?;
+                media.write_bodies(base(target) + 1 + k as u64, sector)?;
             }
         }
         head.generation += 1;

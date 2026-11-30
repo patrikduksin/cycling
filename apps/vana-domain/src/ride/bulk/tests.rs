@@ -1,7 +1,7 @@
 use super::*;
 use crate::ride::log::{SAMPLES_PER_BATCH, Sample, Status};
 use crate::ride::recorder::{Action, Recorder, Refused};
-use device_api::bulk::OwnedInfo;
+use device_api::bulk::{self, OwnedInfo};
 use std::collections::BTreeMap;
 use std::vec::Vec;
 
@@ -67,7 +67,23 @@ impl ReadWrite for Media {
             sector_size: 512,
         })
     }
-    fn owned_read(&mut self, index: u64, output: &mut [u8; 512]) -> Result<(), MediaError> {
+    fn owned_read(&mut self, index: u64, output: &mut [u8]) -> Result<(), MediaError> {
+        for (at, sector) in (index..).zip(bulk::sectors_mut(output)?) {
+            self.read_one(at, sector)?;
+        }
+        Ok(())
+    }
+    /// A run lands one sector after another, so a cut tears any sector of it.
+    fn owned_write(&mut self, index: u64, input: &[u8]) -> Result<(), MediaError> {
+        for (at, sector) in (index..).zip(bulk::sectors(input)?) {
+            self.write_one(at, sector)?;
+        }
+        Ok(())
+    }
+}
+
+impl Media {
+    fn read_one(&mut self, index: u64, output: &mut [u8; 512]) -> Result<(), MediaError> {
         self.owned_info()?;
         if index >= self.sectors {
             return Err(MediaError::Range);
@@ -75,7 +91,7 @@ impl ReadWrite for Media {
         *output = self.get(index);
         Ok(())
     }
-    fn owned_write(&mut self, index: u64, input: &[u8; 512]) -> Result<(), MediaError> {
+    fn write_one(&mut self, index: u64, input: &[u8; 512]) -> Result<(), MediaError> {
         self.owned_info()?;
         if index >= self.sectors {
             return Err(MediaError::Range);

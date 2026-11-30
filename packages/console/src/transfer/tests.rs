@@ -1,6 +1,6 @@
 use super::*;
 use crate::commands::volumes;
-use device_api::bulk::{Error, OwnedInfo, SECTOR_SIZE};
+use device_api::bulk::{self, Error, OwnedInfo, SECTOR_SIZE};
 use firmware_services::checksum::Crc32;
 use std::collections::BTreeMap;
 use std::string::String;
@@ -25,23 +25,29 @@ impl ReadWrite for Media {
             sector_size: 512,
         })
     }
-    fn owned_read(&mut self, sector: u64, output: &mut [u8; SECTOR_SIZE]) -> Result<(), Error> {
-        if sector >= C606 {
+    fn owned_read(&mut self, sector: u64, output: &mut [u8]) -> Result<(), Error> {
+        let run = bulk::sectors_mut(output)?;
+        if sector + run.len() as u64 > C606 {
             return Err(Error::Range);
         }
         self.reads += 1;
-        *output = self
-            .written
-            .get(&sector)
-            .copied()
-            .unwrap_or([0x33; SECTOR_SIZE]);
+        for (sector, output) in (sector..).zip(run) {
+            *output = self
+                .written
+                .get(&sector)
+                .copied()
+                .unwrap_or([0x33; SECTOR_SIZE]);
+        }
         Ok(())
     }
-    fn owned_write(&mut self, sector: u64, input: &[u8; SECTOR_SIZE]) -> Result<(), Error> {
-        if sector >= C606 {
+    fn owned_write(&mut self, sector: u64, input: &[u8]) -> Result<(), Error> {
+        let run = bulk::sectors(input)?;
+        if sector + run.len() as u64 > C606 {
             return Err(Error::Range);
         }
-        self.written.insert(sector, *input);
+        for (sector, input) in (sector..).zip(run) {
+            self.written.insert(sector, *input);
+        }
         Ok(())
     }
 }

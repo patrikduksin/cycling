@@ -131,15 +131,11 @@ impl device_api::bulk::ReadWrite for CardMedia<'_> {
     fn owned_read(
         &mut self,
         sector: u64,
-        output: &mut [u8; device_api::bulk::SECTOR_SIZE],
+        output: &mut [u8],
     ) -> Result<(), device_api::bulk::Error> {
         self.0.owned_read(sector, output)
     }
-    fn owned_write(
-        &mut self,
-        sector: u64,
-        input: &[u8; device_api::bulk::SECTOR_SIZE],
-    ) -> Result<(), device_api::bulk::Error> {
+    fn owned_write(&mut self, sector: u64, input: &[u8]) -> Result<(), device_api::bulk::Error> {
         self.0.owned_write(sector, input)
     }
     fn entropy(&mut self) -> u64 {

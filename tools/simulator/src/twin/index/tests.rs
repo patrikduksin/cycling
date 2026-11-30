@@ -427,18 +427,10 @@ impl ReadWrite for FailingCard {
     fn owned_info(&mut self) -> Result<device_api::bulk::OwnedInfo, device_api::bulk::Error> {
         Err(device_api::bulk::Error::Unsupported)
     }
-    fn owned_read(
-        &mut self,
-        _: u64,
-        _: &mut [u8; SECTOR_SIZE],
-    ) -> Result<(), device_api::bulk::Error> {
+    fn owned_read(&mut self, _: u64, _: &mut [u8]) -> Result<(), device_api::bulk::Error> {
         Err(device_api::bulk::Error::Failed)
     }
-    fn owned_write(
-        &mut self,
-        _: u64,
-        _: &[u8; SECTOR_SIZE],
-    ) -> Result<(), device_api::bulk::Error> {
+    fn owned_write(&mut self, _: u64, _: &[u8]) -> Result<(), device_api::bulk::Error> {
         Err(device_api::bulk::Error::Failed)
     }
     fn entropy(&mut self) -> u64 {

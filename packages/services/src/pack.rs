@@ -152,7 +152,7 @@ fn decode(sector: &Sector) -> Replica {
 fn current(media: &mut impl Medium, sector: &mut Sector) -> Result<Option<(Header, u64)>, Error> {
     let mut best: Option<(Header, u64)> = None;
     for copy in 0..2 {
-        media.read_sector(copy, sector)?;
+        media.read_sectors(copy, sector)?;
         match decode(sector) {
             Replica::Foreign => return Err(Error::Foreign),
             Replica::Invalid => {}
@@ -232,7 +232,7 @@ pub fn restore(
     for (index, chunk) in bytes.chunks(SECTOR_SIZE).enumerate() {
         sector.fill(0);
         sector[..chunk.len()].copy_from_slice(chunk);
-        media.write_body(DATA + index as u64, sector)?;
+        media.write_bodies(DATA + index as u64, sector)?;
     }
     header.encode(sector);
     media.write_sealed(0, sector)?;
@@ -251,7 +251,7 @@ pub fn crc(
     }
     let mut crc = Crc32::new();
     for index in start..start.checked_add(count).ok_or(Error::Range)? {
-        media.read_sector(DATA.checked_add(index).ok_or(Error::Range)?, sector)?;
+        media.read_sectors(DATA.checked_add(index).ok_or(Error::Range)?, sector)?;
         crc = crc.update(sector);
     }
     Ok(crc.finish())
@@ -331,7 +331,7 @@ impl Writer {
         if data[used..].iter().any(|b| *b != 0) {
             return Err(Error::Mismatch);
         }
-        media.write_body(DATA + index, data)?;
+        media.write_bodies(DATA + index, data)?;
         self.accept(data)
     }
 
@@ -351,7 +351,7 @@ impl Writer {
         let mut running = *self;
         let mut padded = true;
         for index in self.cursor..self.cursor + count {
-            media.read_sector(DATA + index, sector)?;
+            media.read_sectors(DATA + index, sector)?;
             whole = whole.update(sector);
             // Bytes past the pack's end that are not zero are not this pack.
             padded = padded && running.accept(sector).is_ok();
@@ -428,7 +428,7 @@ impl Pack {
         let mut done = 0;
         while done < wanted {
             let position = offset + done as u64;
-            media.read_sector(DATA + position / SIZE, sector)?;
+            media.read_sectors(DATA + position / SIZE, sector)?;
             let within = (position % SIZE) as usize;
             let n = (SECTOR_SIZE - within).min(wanted - done);
             output[done..done + n].copy_from_slice(&sector[within..within + n]);
@@ -450,7 +450,7 @@ impl Pack {
         let total = self.header.sectors();
         let end = (state.next + count).min(total);
         for index in state.next..end {
-            media.read_sector(DATA + index, sector)?;
+            media.read_sectors(DATA + index, sector)?;
             let used = (self.len() - index * SIZE).min(SIZE) as usize;
             state.crc = state.crc.update(&sector[..used]);
         }

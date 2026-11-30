@@ -6,7 +6,7 @@
 //! crate's property tests through that crate's `testing` feature.
 
 use crate::ride::log::{Altitude, LapStart, Sample};
-use device_api::bulk::{Error as MediaError, OwnedInfo, ReadWrite, SECTOR_SIZE};
+use device_api::bulk::{self, Error as MediaError, OwnedInfo, ReadWrite, SECTOR_SIZE};
 use firmware_services::{files, volume};
 use std::collections::BTreeMap;
 use terrain::{Ahead, End};
@@ -479,12 +479,16 @@ impl ReadWrite for Region {
             sector_size: SECTOR_SIZE as u16,
         })
     }
-    fn owned_read(&mut self, index: u64, out: &mut [u8; SECTOR_SIZE]) -> Result<(), MediaError> {
-        *out = self.0.get(&index).copied().unwrap_or([0; SECTOR_SIZE]);
+    fn owned_read(&mut self, index: u64, out: &mut [u8]) -> Result<(), MediaError> {
+        for (index, out) in (index..).zip(bulk::sectors_mut(out)?) {
+            *out = self.0.get(&index).copied().unwrap_or([0; SECTOR_SIZE]);
+        }
         Ok(())
     }
-    fn owned_write(&mut self, index: u64, input: &[u8; SECTOR_SIZE]) -> Result<(), MediaError> {
-        self.0.insert(index, *input);
+    fn owned_write(&mut self, index: u64, input: &[u8]) -> Result<(), MediaError> {
+        for (index, input) in (index..).zip(bulk::sectors(input)?) {
+            self.0.insert(index, *input);
+        }
         Ok(())
     }
 }

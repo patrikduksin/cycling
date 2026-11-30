@@ -54,14 +54,15 @@ impl ReadWrite for Stalling {
     fn owned_info(&mut self) -> Result<OwnedInfo, bulk::Error> {
         self.media.owned_info()
     }
-    fn owned_read(&mut self, sector: u64, output: &mut Sector) -> Result<(), bulk::Error> {
-        self.physical += 1;
+    fn owned_read(&mut self, sector: u64, output: &mut [u8]) -> Result<(), bulk::Error> {
+        self.physical += (output.len() / SECTOR_SIZE) as u64;
         self.media.owned_read(sector, output)
     }
-    fn owned_write(&mut self, sector: u64, input: &Sector) -> Result<(), bulk::Error> {
-        self.physical += 2;
+    fn owned_write(&mut self, sector: u64, input: &[u8]) -> Result<(), bulk::Error> {
+        let count = (input.len() / SECTOR_SIZE) as u64;
+        self.physical += 2 * count;
         if sector >= DATA {
-            self.records += 1;
+            self.records += count;
         }
         if core::mem::take(&mut self.stall_due) {
             self.stalled_ms += STALL_MS;

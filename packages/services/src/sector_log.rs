@@ -285,7 +285,7 @@ impl Log {
             return Err(Error::Full);
         }
         let index = self.head;
-        media.read_sector(DATA_START + index, sector)?;
+        media.read_sectors(DATA_START + index, sector)?;
         if record(sector, self.store, index).is_some() {
             return Err(Error::Occupied);
         }
@@ -345,7 +345,7 @@ pub fn read_record<'a>(
     let at = DATA_START
         .checked_add(index)
         .ok_or(Error::Media(device_api::bulk::Error::Range))?;
-    media.read_sector(at, sector)?;
+    media.read_sectors(at, sector)?;
     Ok(record(sector, store, index).map(|header| payload(sector, header)))
 }
 
@@ -370,7 +370,7 @@ pub fn format(
     let capacity = capacity(media.sectors()?)?;
     let mut copies = [Replica::Invalid; 2];
     for (index, copy) in copies.iter_mut().enumerate() {
-        media.read_sector(index as u64, sector)?;
+        media.read_sectors(index as u64, sector)?;
         *copy = super_copy(sector, tag, capacity);
     }
     let previous = match choose(copies) {
@@ -394,7 +394,7 @@ pub fn format(
     // format never overwrites that epoch's newest checkpoint.
     let mut sequence = 0;
     for slot in 0..RING {
-        media.read_sector(RING_START + slot, sector)?;
+        media.read_sectors(RING_START + slot, sector)?;
         if let Some(h) = open(sector, CHECKPOINT) {
             seen[2 + slot as usize] = h.store;
             if previous.is_some_and(|p| h.store == p.store) && h.index % RING == slot {
@@ -402,7 +402,7 @@ pub fn format(
             }
         }
     }
-    media.read_sector(DATA_START, sector)?;
+    media.read_sectors(DATA_START, sector)?;
     if let Some(h) = open(sector, RECORD) {
         seen[2 + RING as usize] = h.store;
     }
@@ -437,7 +437,7 @@ pub fn formatted(
     let capacity = capacity(media.sectors()?)?;
     let mut copies = [Replica::Invalid; 2];
     for (index, copy) in copies.iter_mut().enumerate() {
-        media.read_sector(index as u64, sector)?;
+        media.read_sectors(index as u64, sector)?;
         *copy = super_copy(sector, tag, capacity);
     }
     Ok(choose(copies)?.is_some())
@@ -592,7 +592,7 @@ impl Recovery {
 
     fn read(&mut self, media: &mut impl Medium, at: u64, sector: &mut Sector) -> Result<(), Error> {
         self.reads += 1;
-        media.read_sector(at, sector)?;
+        media.read_sectors(at, sector)?;
         Ok(())
     }
 

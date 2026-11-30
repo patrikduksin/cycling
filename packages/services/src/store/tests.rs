@@ -1,6 +1,6 @@
 use super::*;
 use crate::testing::{Media, Rng, Tear};
-use device_api::bulk::ReadWrite;
+use device_api::bulk::{self, ReadWrite};
 use std::collections::{BTreeMap, BTreeSet};
 use std::string::{String, ToString};
 use std::vec::Vec;
@@ -1009,7 +1009,27 @@ impl ReadWrite for Faulty<'_> {
         self.media.owned_info()
     }
 
-    fn owned_read(&mut self, at: u64, output: &mut Sector) -> Result<(), MediaError> {
+    fn owned_read(&mut self, at: u64, output: &mut [u8]) -> Result<(), MediaError> {
+        for (at, sector) in (at..).zip(bulk::sectors_mut(output)?) {
+            self.read_one(at, sector)?;
+        }
+        Ok(())
+    }
+
+    fn owned_write(&mut self, at: u64, input: &[u8]) -> Result<(), MediaError> {
+        for (at, sector) in (at..).zip(bulk::sectors(input)?) {
+            self.write_one(at, sector)?;
+        }
+        Ok(())
+    }
+
+    fn entropy(&mut self) -> u64 {
+        self.media.entropy()
+    }
+}
+
+impl Faulty<'_> {
+    fn read_one(&mut self, at: u64, output: &mut Sector) -> Result<(), MediaError> {
         match self.held.iter().rev().find(|(held, _)| *held == at) {
             Some((_, bytes)) => {
                 *output = *bytes;
@@ -1019,7 +1039,7 @@ impl ReadWrite for Faulty<'_> {
         }
     }
 
-    fn owned_write(&mut self, at: u64, input: &Sector) -> Result<(), MediaError> {
+    fn write_one(&mut self, at: u64, input: &Sector) -> Result<(), MediaError> {
         let blank = input.iter().all(|b| *b == 0);
         match self.disk {
             Disk::Honest => self.media.owned_write(at, input),
@@ -1044,10 +1064,6 @@ impl ReadWrite for Faulty<'_> {
             Disk::NoInvalidate if is_header(at) && blank => Ok(()),
             Disk::HeaderFirst | Disk::NoInvalidate => self.media.owned_write(at, input),
         }
-    }
-
-    fn entropy(&mut self) -> u64 {
-        self.media.entropy()
     }
 }
 

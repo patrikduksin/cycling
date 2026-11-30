@@ -35,7 +35,7 @@ use crate::http::{Head, query_value};
 use crate::store::{self, Dir, Error, Name, Next, PAYLOAD, Reader, Sector, Store};
 use crate::volume::{self, Layout, Volume};
 use core::fmt::Write;
-use device_api::bulk::{Error as MediaError, OwnedInfo, ReadWrite, SECTOR_SIZE};
+use device_api::bulk::{Error as MediaError, OwnedInfo, ReadWrite};
 use device_api::server::{Method, Request, Server};
 
 /// Files the list names at most.
@@ -115,15 +115,11 @@ impl<M: ReadWrite + ?Sized> ReadWrite for Counted<'_, M> {
     fn owned_info(&mut self) -> Result<OwnedInfo, MediaError> {
         self.media.owned_info()
     }
-    fn owned_read(
-        &mut self,
-        sector: u64,
-        output: &mut [u8; SECTOR_SIZE],
-    ) -> Result<(), MediaError> {
+    fn owned_read(&mut self, sector: u64, output: &mut [u8]) -> Result<(), MediaError> {
         self.reads += 1;
         self.media.owned_read(sector, output)
     }
-    fn owned_write(&mut self, sector: u64, input: &[u8; SECTOR_SIZE]) -> Result<(), MediaError> {
+    fn owned_write(&mut self, sector: u64, input: &[u8]) -> Result<(), MediaError> {
         self.media.owned_write(sector, input)
     }
     fn entropy(&mut self) -> u64 {

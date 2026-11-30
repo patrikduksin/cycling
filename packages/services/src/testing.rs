@@ -3,7 +3,7 @@
 //! property test shares. Built for tests, or with the `testing` feature; never
 //! part of a firmware build.
 
-use device_api::bulk::{Error, OwnedInfo, ReadWrite, SECTOR_SIZE};
+use device_api::bulk::{self, Error, OwnedInfo, ReadWrite, SECTOR_SIZE};
 use std::collections::BTreeMap;
 use std::vec::Vec;
 
@@ -13,9 +13,13 @@ pub type Sector = [u8; SECTOR_SIZE];
 pub struct Media {
     pub sectors: u64,
     pub written: BTreeMap<u64, Sector>,
+    /// Sectors written and read.
     pub writes: u64,
     pub reads: u64,
-    /// Cut power at this write (counted from now); it leaves the sector torn.
+    /// Reads and writes, one per run.
+    pub commands: u64,
+    /// Cut power at this sector write (counted from now); it leaves the
+    /// sector torn.
     pub cut: Option<(u64, Tear)>,
     pub off: bool,
     entropy: u64,
@@ -49,6 +53,7 @@ impl Media {
             written: BTreeMap::new(),
             writes: 0,
             reads: 0,
+            commands: 0,
             cut: None,
             off: false,
             entropy: 0x5eed,
@@ -81,39 +86,22 @@ impl Media {
         self.cut = None;
         self.off = false;
     }
-}
 
-impl ReadWrite for Media {
-    fn owned_info(&mut self) -> Result<OwnedInfo, Error> {
+    /// One command for a run of `count` sectors from `index`.
+    fn command(&mut self, index: u64, count: usize) -> Result<(), Error> {
         if self.off {
             return Err(Error::Unavailable);
         }
-        Ok(OwnedInfo {
-            start_sector: 1000,
-            sectors: self.sectors,
-            sector_size: SECTOR_SIZE as u16,
-        })
+        match index.checked_add(count as u64) {
+            Some(end) if end <= self.sectors => {
+                self.commands += 1;
+                Ok(())
+            }
+            _ => Err(Error::Range),
+        }
     }
 
-    fn owned_read(&mut self, index: u64, output: &mut Sector) -> Result<(), Error> {
-        if self.off {
-            return Err(Error::Unavailable);
-        }
-        if index >= self.sectors {
-            return Err(Error::Range);
-        }
-        self.reads += 1;
-        *output = self.get(index);
-        Ok(())
-    }
-
-    fn owned_write(&mut self, index: u64, input: &Sector) -> Result<(), Error> {
-        if self.off {
-            return Err(Error::Unavailable);
-        }
-        if index >= self.sectors {
-            return Err(Error::Range);
-        }
+    fn write_one(&mut self, index: u64, input: &Sector) -> Result<(), Error> {
         if let Some((at, tear)) = self.cut {
             if at == 0 {
                 let mut sector = self.get(index);
@@ -130,6 +118,40 @@ impl ReadWrite for Media {
         }
         self.writes += 1;
         self.set(index, *input);
+        Ok(())
+    }
+}
+
+impl ReadWrite for Media {
+    fn owned_info(&mut self) -> Result<OwnedInfo, Error> {
+        if self.off {
+            return Err(Error::Unavailable);
+        }
+        Ok(OwnedInfo {
+            start_sector: 1000,
+            sectors: self.sectors,
+            sector_size: SECTOR_SIZE as u16,
+        })
+    }
+
+    fn owned_read(&mut self, index: u64, output: &mut [u8]) -> Result<(), Error> {
+        let run = bulk::sectors_mut(output)?;
+        self.command(index, run.len())?;
+        for (at, sector) in (index..).zip(run) {
+            self.reads += 1;
+            *sector = self.get(at);
+        }
+        Ok(())
+    }
+
+    /// A run lands one sector after another, so a cut tears any sector of it
+    /// and leaves the earlier ones written.
+    fn owned_write(&mut self, index: u64, input: &[u8]) -> Result<(), Error> {
+        let run = bulk::sectors(input)?;
+        self.command(index, run.len())?;
+        for (at, input) in (index..).zip(run) {
+            self.write_one(at, input)?;
+        }
         Ok(())
     }
 

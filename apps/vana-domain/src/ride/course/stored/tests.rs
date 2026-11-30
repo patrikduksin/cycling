@@ -8,7 +8,7 @@ use crate::ride::course::{Builder, Course, key};
 use crate::ride::geo::{east_per_e7, metres};
 use crate::testing::Rng;
 use crate::testing::{Region, formatted, put};
-use device_api::bulk::ReadWrite;
+use device_api::bulk::{self, ReadWrite};
 use device_api::bulk::{Error as MediaError, OwnedInfo};
 use firmware_services::{files, volume};
 use libm::fabsf;
@@ -237,16 +237,20 @@ impl ReadWrite for Cut {
         self.region.owned_info()
     }
 
-    fn owned_read(&mut self, index: u64, out: &mut [u8; SECTOR_SIZE]) -> Result<(), MediaError> {
+    fn owned_read(&mut self, index: u64, out: &mut [u8]) -> Result<(), MediaError> {
         self.region.owned_read(index, out)
     }
 
-    fn owned_write(&mut self, index: u64, input: &[u8; SECTOR_SIZE]) -> Result<(), MediaError> {
-        if self.writes == 0 {
-            return Err(MediaError::Failed);
+    /// A run lands one sector after another, so the cut can fall inside it.
+    fn owned_write(&mut self, index: u64, input: &[u8]) -> Result<(), MediaError> {
+        for (index, input) in (index..).zip(bulk::sectors(input)?) {
+            if self.writes == 0 {
+                return Err(MediaError::Failed);
+            }
+            self.writes -= 1;
+            self.region.owned_write(index, input)?;
         }
-        self.writes -= 1;
-        self.region.owned_write(index, input)
+        Ok(())
     }
 }
 

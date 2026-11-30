@@ -209,10 +209,10 @@ impl device_api::bulk::ReadWrite for MustNotWrite {
     fn owned_info(&mut self) -> Result<device_api::bulk::OwnedInfo, device_api::bulk::Error> {
         Err(device_api::bulk::Error::Unsupported)
     }
-    fn owned_read(&mut self, _: u64, _: &mut [u8; 512]) -> Result<(), device_api::bulk::Error> {
+    fn owned_read(&mut self, _: u64, _: &mut [u8]) -> Result<(), device_api::bulk::Error> {
         Err(device_api::bulk::Error::Unsupported)
     }
-    fn owned_write(&mut self, _: u64, _: &[u8; 512]) -> Result<(), device_api::bulk::Error> {
+    fn owned_write(&mut self, _: u64, _: &[u8]) -> Result<(), device_api::bulk::Error> {
         panic!("no bulk media to write")
     }
 }

@@ -1,12 +1,13 @@
 //! The one way a card store writes its medium.
 //!
-//! A store sees its volume only as a [`Medium`]. It reads any sector, but it
-//! writes only three kinds:
+//! A store sees its volume only as a [`Medium`]. It reads any run of sectors,
+//! but it writes only three kinds:
 //!
 //! - a sealed sector: CRC32 of its first 508 bytes in its last four, set by
 //!   the write itself, so a reader that checks [`whole`] never takes a torn
 //!   header or record for a written one;
-//! - a body sector, whose checksum a sealed sector written after it holds;
+//! - a run of body sectors, whose checksums a sealed sector written after
+//!   them holds;
 //! - zeros, which break the seal of a header so the store reads as never
 //!   formatted.
 //!
@@ -14,10 +15,13 @@
 //! zeroed, so that a cut of the sealed write after it leaves either the whole
 //! header or no magic.
 //!
-//! The design assumes a cut tears at most the sector being written. Every
-//! store therefore commits by one sealed write that holds the checksum of
-//! what came before it, so a cut at any write leaves the store as it was
-//! before that write or after it.
+//! A cut tears the write in progress: a single sector, or any sector of a
+//! body run, with the run's earlier sectors written and its later ones as
+//! they were. Body sectors go before the seal that vouches for them, and the
+//! seal is written last, alone. Every store therefore commits by one sealed
+//! write that holds the checksum of what came before it, so a cut at any
+//! write, a torn body run included, leaves the store as it was before that
+//! write or after it.
 
 use crate::checksum::crc32;
 use crate::le::{get_u32, put_u32};
@@ -40,10 +44,12 @@ pub fn whole(sector: &Sector) -> bool {
 /// no raw write.
 pub trait Medium {
     fn sectors(&mut self) -> Result<u64, Error>;
-    fn read_sector(&mut self, at: u64, output: &mut Sector) -> Result<(), Error>;
+    /// Read the run of whole sectors `output` holds, from `at`.
+    fn read_sectors(&mut self, at: u64, output: &mut [u8]) -> Result<(), Error>;
     fn write_sealed(&mut self, at: u64, sector: &mut Sector) -> Result<(), Error>;
-    /// Write a sector whose checksum a sealed sector written later holds.
-    fn write_body(&mut self, at: u64, sector: &Sector) -> Result<(), Error>;
+    /// Write a run of whole sectors from `at` whose checksums a sealed sector
+    /// written later holds. A cut may tear any sector of the run.
+    fn write_bodies(&mut self, at: u64, sectors: &[u8]) -> Result<(), Error>;
     /// Zero `sector` and write it, breaking whatever seal the target held.
     fn write_zeros(&mut self, at: u64, sector: &mut Sector) -> Result<(), Error>;
     /// Unpredictable bits for naming a new store; see [`ReadWrite::entropy`].
@@ -55,7 +61,7 @@ impl<B: ReadWrite + ?Sized> Medium for B {
         Ok(self.owned_info()?.sectors)
     }
 
-    fn read_sector(&mut self, at: u64, output: &mut Sector) -> Result<(), Error> {
+    fn read_sectors(&mut self, at: u64, output: &mut [u8]) -> Result<(), Error> {
         self.owned_read(at, output)
     }
 
@@ -64,8 +70,8 @@ impl<B: ReadWrite + ?Sized> Medium for B {
         self.owned_write(at, sector)
     }
 
-    fn write_body(&mut self, at: u64, sector: &Sector) -> Result<(), Error> {
-        self.owned_write(at, sector)
+    fn write_bodies(&mut self, at: u64, sectors: &[u8]) -> Result<(), Error> {
+        self.owned_write(at, sectors)
     }
 
     fn write_zeros(&mut self, at: u64, sector: &mut Sector) -> Result<(), Error> {

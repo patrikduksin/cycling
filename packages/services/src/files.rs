@@ -210,7 +210,7 @@ fn headers(media: &mut impl Medium, sector: &mut Sector) -> Result<([Option<Dir>
     let data = sectors.checked_sub(DATA).ok_or(Error::Range)?;
     let mut copies = [None, None];
     for (copy, slot) in copies.iter_mut().enumerate() {
-        media.read_sector(base(copy as u64), sector)?;
+        media.read_sectors(base(copy as u64), sector)?;
         match decode_header(sector, copy as u64, data) {
             Replica::Ours(dir) => *slot = Some(dir),
             Replica::Foreign => return Err(Error::Foreign),
@@ -266,7 +266,7 @@ pub fn format(media: &mut impl Medium, seed: u64, sector: &mut Sector) -> Result
         data,
     };
     for index in 0..DIR_SECTORS as u64 {
-        media.write_body(base(dir.copy) + 1 + index, &empty)?;
+        media.write_bodies(base(dir.copy) + 1 + index, &empty)?;
     }
     write_header(media, &dir, sector)?;
     Ok(dir)
@@ -316,7 +316,7 @@ pub fn restore(
         for (index, chunk) in bytes.chunks(SECTOR_SIZE).enumerate() {
             sector.fill(0);
             sector[..chunk.len()].copy_from_slice(chunk);
-            media.write_body(DATA + start + index as u64, sector)?;
+            media.write_bodies(DATA + start + index as u64, sector)?;
         }
         start += entry.sectors();
         *slot = Some(entry);
@@ -338,7 +338,7 @@ pub fn restore(
             }
         }
         dir.crcs[index] = crc32(sector);
-        media.write_body(1 + index as u64, sector)?;
+        media.write_bodies(1 + index as u64, sector)?;
     }
     write_header(media, &dir, sector)?;
     Ok(dir)
@@ -393,7 +393,7 @@ impl Dir {
         if index >= DIR_SECTORS {
             return Err(Error::Range);
         }
-        media.read_sector(base(self.copy) + 1 + index as u64, sector)?;
+        media.read_sectors(base(self.copy) + 1 + index as u64, sector)?;
         if crc32(sector) != self.crcs[index] {
             return Err(Error::Corrupt);
         }
@@ -473,7 +473,7 @@ impl Dir {
         let mut done = 0;
         while done < wanted {
             let position = u64::from(offset) + done as u64;
-            media.read_sector(DATA + u64::from(entry.start) + position / SIZE, sector)?;
+            media.read_sectors(DATA + u64::from(entry.start) + position / SIZE, sector)?;
             let within = (position % SIZE) as usize;
             let n = (SECTOR_SIZE - within).min(wanted - done);
             output[done..done + n].copy_from_slice(&sector[within..within + n]);
@@ -492,7 +492,7 @@ impl Dir {
         let mut crc = Crc32::new();
         let mut left = u64::from(entry.length);
         for index in 0..entry.sectors() {
-            media.read_sector(DATA + u64::from(entry.start) + index, sector)?;
+            media.read_sectors(DATA + u64::from(entry.start) + index, sector)?;
             let n = left.min(SIZE) as usize;
             crc = crc.update(&sector[..n]);
             left -= n as u64;
@@ -619,9 +619,9 @@ impl Dir {
             }
             next.crcs[index] = crc32(sector);
             let address = base(next.copy) + 1 + index as u64;
-            media.read_sector(address, &mut other)?;
+            media.read_sectors(address, &mut other)?;
             if other != *sector {
-                media.write_body(address, sector)?;
+                media.write_bodies(address, sector)?;
             }
         }
         write_header(media, &next, sector)?;
@@ -692,7 +692,7 @@ impl Writer {
         for (index, chunk) in bytes.chunks(SECTOR_SIZE).enumerate() {
             sector.fill(0);
             sector[..chunk.len()].copy_from_slice(chunk);
-            media.write_body(first + index as u64, &sector)?;
+            media.write_bodies(first + index as u64, &sector)?;
             self.crc = self.crc.update(chunk);
             self.written += chunk.len() as u32;
         }

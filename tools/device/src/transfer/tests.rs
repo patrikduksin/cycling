@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
-use device_api::bulk::{Error, OwnedInfo, ReadWrite, SECTOR_SIZE};
+use device_api::bulk::{self, Error, OwnedInfo, ReadWrite, SECTOR_SIZE};
 use firmware_console::commands::volumes as device_volumes;
 use firmware_console::transfer as device;
 
@@ -26,30 +26,28 @@ impl ReadWrite for Card {
             sector_size: 512,
         })
     }
-    fn owned_read(
-        &mut self,
-        sector: u64,
-        output: &mut [u8; SECTOR_SIZE],
-    ) -> std::result::Result<(), Error> {
-        if sector >= SECTORS {
+    fn owned_read(&mut self, sector: u64, output: &mut [u8]) -> std::result::Result<(), Error> {
+        let run = bulk::sectors_mut(output)?;
+        if sector + run.len() as u64 > SECTORS {
             return Err(Error::Range);
         }
-        *output = self
-            .written
-            .get(&sector)
-            .copied()
-            .unwrap_or([0xff; SECTOR_SIZE]);
+        for (sector, output) in (sector..).zip(run) {
+            *output = self
+                .written
+                .get(&sector)
+                .copied()
+                .unwrap_or([0xff; SECTOR_SIZE]);
+        }
         Ok(())
     }
-    fn owned_write(
-        &mut self,
-        sector: u64,
-        input: &[u8; SECTOR_SIZE],
-    ) -> std::result::Result<(), Error> {
-        if sector >= SECTORS {
+    fn owned_write(&mut self, sector: u64, input: &[u8]) -> std::result::Result<(), Error> {
+        let run = bulk::sectors(input)?;
+        if sector + run.len() as u64 > SECTORS {
             return Err(Error::Range);
         }
-        self.written.insert(sector, *input);
+        for (sector, input) in (sector..).zip(run) {
+            self.written.insert(sector, *input);
+        }
         Ok(())
     }
 }

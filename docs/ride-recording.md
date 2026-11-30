@@ -68,8 +68,8 @@ cargo dev ride-export --from .local/exports/<id> --format fit   # Convert an ear
   session (with normalized power) and the activity. Laps and session carry
   total calories from the power meter's work (kcal ~ kJ), plus the
   heart-rate estimate for the seconds without power once the rider's body is
-  set; invalid without either. The host uses the same encoder as the device (`ride-fit` binary), and `tools/devtools/tests/test_fit_export.py` reads its
-  files with Garmin's FIT SDK and fitdecode.
+  set; invalid without either. The host uses the same encoder as the device (`ride-fit` binary);
+  [its tests](../apps/vana/src/ride/fit/tests.rs) decode what it writes.
 - Samples are dated like GPX: each running stretch from its first UTC sample;
   a stretch without UTC keeps the previous offset, so its pause counts as no
   time. A ride is dated once the receiver reports a dated RMC fix, before or

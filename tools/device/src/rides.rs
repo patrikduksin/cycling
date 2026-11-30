@@ -196,7 +196,7 @@ fn read_owned_sector(console: &mut Console, sector: u64) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-// The ride record layout (`apps/vana/src/ride/log.rs`).
+// The ride record layout (`apps/vana-domain/src/ride/log.rs`).
 
 const LAP_STARTS: [&str; 6] = [
     "ride",

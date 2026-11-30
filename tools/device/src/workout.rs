@@ -14,7 +14,7 @@
 //! most one of `ftp` [low, high] %, `watts`, `heart_zone` 1-5, `lthr` %,
 //! `cadence` rpm or `ramp` {start, step, every}; none is a free ride. `test`
 //! may be `twenty` or `ramp`. The bytes are the workout codec's
-//! (`apps/vana/src/workout/codec.rs`). The file goes onto FILES as
+//! (`apps/vana-domain/src/workout/codec.rs`). The file goes onto FILES as
 //! `workouts/today.vw`, read back, and VANA reads it (`WORKOUT LOAD`).
 
 use serde_json::{Map, Value, json};
@@ -308,6 +308,21 @@ mod tests {
         let body = &data[..data.len() - 4];
         assert_eq!(data[data.len() - 4..], crc32fast::hash(body).to_le_bytes());
         assert_eq!(body[body.len() - 3..], [1, 2, 3]);
+    }
+
+    #[test]
+    fn the_layout_matches_the_device_codec_pin() {
+        // The same workout and bytes as `layout_is_pinned` in apps/vana-domain/src/workout/codec.rs.
+        let data = encode(&json!({"name": "ab", "steps": [{"repeat": 2, "steps": [
+            {"intensity": "work", "minutes": 5, "ftp": [90, 95], "note": "go"}]}]}))
+        .unwrap();
+        let mut body = b"VW\x02\x00\x02AB\x01\x01".to_vec();
+        body.extend_from_slice(&[1, 0, 0x2C, 0x01, 0, 0, 1, 90, 0, 95, 0, 0, 0, 0, 2]);
+        body.extend_from_slice(b"GO");
+        body.extend_from_slice(&[0, 1, 2]);
+        let crc = crc32fast::hash(&body);
+        body.extend_from_slice(&crc.to_le_bytes());
+        assert_eq!(data, body);
     }
 
     #[test]

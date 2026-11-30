@@ -93,12 +93,22 @@ fn fail(message: &str) -> ExitCode {
 }
 
 fn dev(root: &Path, args: &[String]) -> ExitCode {
+    if args
+        .first()
+        .is_none_or(|first| matches!(first.as_str(), "-h" | "--help" | "help"))
+    {
+        println!(
+            "{}\n\nNot yet ported (the Python in tools/devtools):",
+            device::USAGE
+        );
+    }
     let done = match args.split_first() {
         Some((op, rest)) if op == "build" => firmware::build(root, rest, firmware::Verb::Build),
         Some((op, rest)) if op == "check-firmware" => {
             firmware::build(root, rest, firmware::Verb::Check)
         }
         Some((op, rest)) if op == "stack-frames" => firmware::report(root, rest),
+        Some((op, rest)) if let Some(code) = device::run(root, op, rest) => return code,
         _ => {
             let error = command("cycling", root).args(args).exec();
             return fail(&format!(

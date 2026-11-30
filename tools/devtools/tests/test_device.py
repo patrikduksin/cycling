@@ -779,12 +779,12 @@ class SharedUsbLockTests(unittest.TestCase):
 
     def test_firmware_excludes_terminal_mmc_logs_and_releases_after_failure(self):
         from cycling_devtools.device import mmc_maintenance
-        from cycling_devtools.terminal import logs, usb
+        from cycling_devtools.terminal import usb
 
         with tempfile.TemporaryDirectory() as directory, patch.object(usb, 'DEVICE_LOCAL', Path(directory) / '.local'):
 
             def operation():
-                for acquire in (usb.acquire_lock, logs.acquire_lock, mmc_maintenance.acquire_lock):
+                for acquire in (usb.acquire_lock, mmc_maintenance.acquire_lock):
                     with self.assertRaises(BlockingIOError):
                         acquire()
                 raise ValueError('operation failed')

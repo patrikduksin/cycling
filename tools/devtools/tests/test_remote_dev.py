@@ -1,4 +1,3 @@
-import contextlib
 import hashlib
 import io
 import json
@@ -9,7 +8,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cycling_devtools.device import remote
-from cycling_devtools.terminal import backtrace
 from workspace_fixture import init_checkout
 
 IDENTITY = ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false']
@@ -156,72 +154,6 @@ class RemoteTracePullTests(unittest.TestCase):
         code, _, judged, out = self.pull([self.NAME, '--json'], returned=b'other bytes')
         self.assertEqual((code, judged), (2, []))
         self.assertIn('is not the trace the device host pulled', json.loads(out)['error'])
-
-
-class BacktraceTests(unittest.TestCase):
-    def test_code_addresses_are_annotated_and_data_addresses_ignored(self):
-        output = (
-            '0x42001234: vana::ride::step at /src/ride.rs:10\n'
-            ' (inlined by) vana::ride::run at /src/ride.rs:40\n'
-            '0x40379abc: ?? ??:0\n'
-        )
-        log = ['panicked at src/ride.rs:10\n', 'Backtrace: 0x42001234:0x3fc9a000 0x40379abc:0x3fc9a020\n']
-        with patch.object(backtrace, 'addr2line', return_value=Path('addr2line')):
-            with patch.object(backtrace.subprocess, 'run') as run:
-                run.return_value.stdout = output
-                decoded = list(backtrace.decode(log, Path('cycling.elf')))
-        addresses = run.call_args.args[0][-2:]
-        self.assertEqual(addresses, ['0x42001234', '0x40379abc'])
-        self.assertEqual(
-            decoded,
-            [
-                'panicked at src/ride.rs:10',
-                'Backtrace: 0x42001234:0x3fc9a000 0x40379abc:0x3fc9a020',
-                '    0x42001234 vana::ride::step at /src/ride.rs:10',
-                '        (inlined by) vana::ride::run at /src/ride.rs:40',
-            ],
-        )
-
-    def test_a_crash_record_picks_the_elf_it_names_and_checks_its_commit(self):
-        reply = ['{"data": "kind=panic commit=15178ed1119a elf=15178ed1119a-dirty pcs=0x42001234,0x42005678"}\n']
-        with tempfile.TemporaryDirectory() as directory:
-            archive = Path(directory)
-            self.assertEqual(
-                backtrace.choose_elf(reply, archive), (backtrace.ROOT / '.local/cycling.elf', '15178ed1119a')
-            )
-            (archive / '15178ed1119a.elf').write_bytes(b'15178ed1119a')
-            named = archive / '15178ed1119a-dirty.elf'
-            named.write_bytes(b'\0commit 15178ed1119a\0')
-            self.assertEqual(backtrace.choose_elf(reply, archive), (named, '15178ed1119a'))
-            self.assertTrue(backtrace.holds_commit(named, '15178ed1119a'))
-            self.assertFalse(backtrace.holds_commit(named, '0123456789ab'))
-        with patch.object(backtrace, 'addr2line', return_value=Path('addr2line')):
-            with patch.object(backtrace.subprocess, 'run') as run:
-                run.return_value.stdout = ''
-                list(backtrace.decode(reply, Path('cycling.elf')))
-        self.assertEqual(run.call_args.args[0][-2:], ['0x42001234', '0x42005678'])
-
-    def test_a_crash_record_from_a_variant_build_still_finds_its_elf(self):
-        reply = ['{"data": "kind=panic commit=15178ed1119a elf=15178ed1119a-sdk1-h1 pcs=0x42001234"}\n']
-        with tempfile.TemporaryDirectory() as directory:
-            named = Path(directory) / '15178ed1119a-sdk1-h1.elf'
-            named.write_bytes(b'15178ed1119a')
-            self.assertEqual(backtrace.choose_elf(reply, Path(directory)), (named, '15178ed1119a'))
-
-    def test_a_crash_record_from_the_scripted_gnss_build_picks_its_elf_not_the_riders(self):
-        reply = ['{"data": "kind=panic commit=15178ed1119a elf=15178ed1119a-scripted-gnss pcs=0x42001234"}\n']
-        with tempfile.TemporaryDirectory() as directory:
-            (Path(directory) / '15178ed1119a.elf').write_bytes(b'15178ed1119a')
-            named = Path(directory) / '15178ed1119a-scripted-gnss.elf'
-            named.write_bytes(b'15178ed1119a')
-            self.assertEqual(backtrace.choose_elf(reply, Path(directory)), (named, '15178ed1119a'))
-
-    def test_a_crash_record_naming_an_elf_that_was_not_kept_never_takes_another_builds(self):
-        reply = ['{"data": "kind=panic commit=15178ed1119a elf=15178ed1119a-gnss pcs=0x42001234"}\n']
-        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stderr(io.StringIO()):
-            (Path(directory) / '15178ed1119a.elf').write_bytes(b'15178ed1119a')
-            chosen = backtrace.choose_elf(reply, Path(directory))
-        self.assertEqual(chosen, (backtrace.ROOT / '.local/cycling.elf', '15178ed1119a'))
 
 
 if __name__ == '__main__':

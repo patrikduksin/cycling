@@ -86,9 +86,9 @@ Set up the repository as [Set up a machine](docs/dev-setup.md#set-up-a-machine)
 describes, then run:
 
 ```sh
-CYCLING_PORT=/dev/ttyACM0 cycling backup  # one-time full backup (your port may differ)
-cycling flash                             # install cycling
-cycling stock                             # anytime: back to the manufacturer's firmware
+CYCLING_PORT=/dev/ttyACM0 cargo dev backup  # one-time full backup (your port may differ)
+cargo dev flash                             # install cycling
+cargo dev stock                             # anytime: back to the manufacturer's firmware
 ```
 
 Read the [C606 guide](.agents/skills/c606/SKILL.md) before you flash.

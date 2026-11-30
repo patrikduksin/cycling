@@ -672,7 +672,7 @@ def main():
     pull.add_argument(
         '--copy-only',
         action='store_true',
-        help='copy the trace and judge nothing; `cycling device trace pull` judges it where it runs',
+        help='copy the trace and judge nothing; `cargo dev device trace pull` judges it where it runs',
     )
     args = parser.parse_args()
     for path in (getattr(args, 'file', None),):

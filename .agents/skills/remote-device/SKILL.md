@@ -19,30 +19,41 @@ storage and real sensors.
 
 ## Device tasks
 
-`CYCLING_DEVICE_HOST` set means the device is elsewhere. Run every device task
-as `cycling device <task> [args]`; never ssh to the host to run tools there by
-hand.
+`CYCLING_DEVICE_HOST` set means the device is elsewhere. Device ops
+(`backup`, `flash`, `rollback`, `stock`, `terminal`, `logs`, `monitor`,
+`time-sync`, `format`, `device-port` and the rest of `cargo dev`'s list) then
+run on that host by themselves: `cargo dev flash` builds here and flashes
+there. Ops still in Python (`screenshot`, `files`, `store`, rides, workouts,
+`trace pull`) go through `cargo dev device <task> [args]`. Never ssh to the
+host to run tools there by hand. An explicit `--port` or `CYCLING_PORT` runs
+the op on this machine instead.
 
 | Goal | Command |
 | --- | --- |
-| Is the device there? | `cycling device device-port` |
-| One command | `cycling device terminal STATUS` (or `INFO`) |
-| Flash this checkout | `cycling device flash` (builds here, then the host's A/B flash) |
-| Logs | `cycling device logs --seconds 30` |
-| Back to the previous slot | `cycling device rollback` |
-| Pull a ride trace | `cycling device trace pull [FILE] [--json]` (copies there, judges here) |
+| Is the device there? | `cargo dev device-port` |
+| One command | `cargo dev terminal STATUS` (or `INFO`) |
+| Flash this checkout | `cargo dev flash` (builds here, then the host's A/B flash) |
+| Logs | `cargo dev logs --seconds 30`, or `--until REGEX` to stop at a line |
+| Back to the previous slot | `cargo dev rollback` |
+| Pull a ride trace | `cargo dev device trace pull [FILE] [--json]` (copies there, judges here) |
 
-- The host holds the one USB lock. `Another cycling device task is using USB`
-  means another agent has the device: wait and retry, never work around it.
+- One ssh round trip runs an op. The snapshot of this checkout is pushed only
+  when the host lacks it, and one shared ssh connection serves the push, the
+  op and the copy back. A one-shot `INFO` takes about 1.5 s.
+- Every op returns once the device is ready for work and ends by itself:
+  never wrap one in `timeout` or follow it with `sleep`, here or on the host.
+- The host holds the one USB lock. A held lock prints the holder's pid and
+  command, and the op waits up to 180 s for it, then fails: another agent has
+  the device, so never work around it.
 - Evidence (logs, reports, exports) comes back to the same `.local/` path the
   task printed. Read it here.
-- `cycling device trace pull` only copies the trace on the host. Its marks
+- `cargo dev device trace pull` only copies the trace on the host. Its marks
   and faithful check run here, after the copy comes back, against this
   machine's archived builds and TERRAIN packs.
 - `CYCLING_*` task settings travel with the command.
 - `stock`, `stock-select` and `backup` need the owner's
   go-ahead in the task; ask rather than run them.
-- `cycling device flash` is how you leave cycling firmware running after
+- `cargo dev flash` is how you leave cycling firmware running after
   device tests.
 
 ## Crashes
@@ -64,8 +75,8 @@ trace's last blocks are only in PSRAM: the next boot's trace summary says how
 many it salvaged into the trace before (`blocks salvaged into it after the
 crash`), and that trace ends with the pass of the `TEST 12` command.
 
-Decode with `cycling device terminal CRASH | cycling backtrace`, or
-`cycling backtrace <log>` for a captured panic print. `cargo dev build` keeps the
+Decode with `cargo dev terminal CRASH | cargo dev backtrace`, or
+`cargo dev backtrace <log>` for a captured panic print. `cargo dev build` keeps the
 newest 24 builds' ELFs as `.local/elf/<commit>[-dirty].elf` in the
 primary checkout (and the last as `.local/cycling.elf`); the record's `elf=`
 picks its own, and decoding refuses an ELF without the record's commit. Post the decoded frames, not raw addresses,

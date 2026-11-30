@@ -1,6 +1,6 @@
 [workspace]
-members = ["packages/capability", "packages/device-api", "packages/services", "packages/terrain", "packages/wamr", "packages/shell", "packages/console", "apps/vana", "devices/c606", "tools/simulator", "tools/xtask", "tools/firmware-build"]
-default-members = ["packages/capability", "packages/device-api", "packages/services", "packages/terrain", "packages/wamr", "packages/shell", "packages/console", "apps/vana", "tools/simulator", "tools/xtask", "tools/firmware-build"]
+members = ["packages/capability", "packages/device-api", "packages/services", "packages/terrain", "packages/wamr", "packages/shell", "packages/console", "apps/vana", "devices/c606", "tools/simulator", "tools/xtask", "tools/firmware-build", "tools/device"]
+default-members = ["packages/capability", "packages/device-api", "packages/services", "packages/terrain", "packages/wamr", "packages/shell", "packages/console", "apps/vana", "tools/simulator", "tools/xtask", "tools/firmware-build", "tools/device"]
 exclude = ["vendor/trouble-host"]
 resolver = "3"
 

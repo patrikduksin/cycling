@@ -15,7 +15,8 @@ PRs own requirements, decisions and history. Read
 | `packages/services` | Portable mechanisms |
 | `packages/console` | Device command sessions |
 | `tools/simulator` | Host simulation |
-| `tools/devtools` | Host device workflows |
+| `tools/device` | Device operations behind `cargo dev`: backup, A/B flash, console, logs |
+| `tools/devtools` | Host device workflows not yet ported to `tools/device` |
 | `web` | cycling.computer: relay, site and the `cycling remote` USB bridge ([README](web/README.md)) |
 | `flake.nix`, `nix/` | Development environment and tool versions |
 
@@ -38,9 +39,11 @@ Three commands run everything, from the flake dev shell
   tree.
 - `cargo t` and `cargo ci` bound themselves: nextest kills a test stuck
   past 180 s. Never wrap them in `timeout` or poll them with `sleep`.
-- `cargo dev <task>`: device and trace tasks, the same as `cycling <task>`
-  (flash, logs, terminal, trace and the rest; `cycling` alone lists them).
-  They run the Python in `tools/devtools` until they are ported.
+- `cargo dev <op>`: device operations (backup, flash, rollback, stock,
+  terminal, logs and the rest; `cargo dev` alone lists them). Each returns
+  once the device is ready for work and ends by itself: never wrap one in
+  `timeout` or follow it with `sleep`. Ops not yet ported (trace, screenshot,
+  files, store and the rest) run the Python in `tools/devtools`.
 - Verify, review and merge with the [verify skill](.agents/skills/verify/SKILL.md)
   before you open or update a PR. GitHub CI runs only on pushes to main.
 - `cargo dev build` after a VANA edit takes about 45 s, most of it the
@@ -60,23 +63,23 @@ Three commands run everything, from the flake dev shell
 Read the [C606 skill](.agents/skills/c606/SKILL.md) before flashing, serial
 access or device tests. It owns the procedure; these rules always apply:
 
-- Change device firmware only through `cycling backup`, `cycling flash`,
-  `cycling flash-maintenance`, `cycling rollback`, `cycling stock` and
-  `cycling stock-select`.
+- Change device firmware only through `cargo dev backup`, `cargo dev flash`,
+  `cargo dev flash-maintenance`, `cargo dev rollback`, `cargo dev stock` and
+  `cargo dev stock-select`.
 - Stock lives in the verified private backup, not on the device: cycling may
-  occupy both A/B application slots, and `cycling stock` restores the complete
+  occupy both A/B application slots, and `cargo dev stock` restores the complete
   backup. Never touch eFuses. Preserve
   the bootloader and partition table. No vendor filesystem writes outside that
   full restore.
 - A flash keeps settings and rides while their formats are unchanged:
-  `cycling flash` compares the stub's MD5 of the owned reservations before and
+  `cargo dev flash` compares the stub's MD5 of the owned reservations before and
   after the write. Each persisted format has one version byte. A format change
   bumps it and wipes the data. Firmware refuses data with another version as
   foreign and never overwrites it.
 - Serialize all device access. Linked worktrees share the primary checkout's
   `.local` device lock and backup. When `CYCLING_DEVICE_HOST` is set the device
-  is on that machine: reach it only through `cycling device <task>` and the
-  [remote device skill](.agents/skills/remote-device/SKILL.md).
+  is on that machine: `cargo dev <op>` runs there by itself, and the
+  [remote device skill](.agents/skills/remote-device/SKILL.md) owns the rest.
 - Validate changed hardware access or display timing on hardware, and report
   what was actually observed.
 - Leave cycling firmware running on the development device after tests.

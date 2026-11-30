@@ -112,7 +112,7 @@ The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
   any change or untracked file: it checks a commit. It then runs four jobs at
   once, each with its output in `target/ci/<job>.log`:
   - `firmware`: `cargo dev build` with the image in `.local/ci`, so it never
-    replaces the `.local/cycling.bin` that `cycling flash` writes. The build
+    replaces the `.local/cycling.bin` that `cargo dev flash` writes. The build
     fails a main stack region or a frame past its budget.
   - `test`: `cargo t`. The workspace has no doc tests; a check goes in a unit test.
   - `lint`: clippy with `-D warnings` over every target, in
@@ -197,10 +197,14 @@ and `ssh <user>@<tailnet name>` working without prompts. Machines reach each
 other over Tailscale SSH, set up fleet-wide in
 [fleet-nix](https://github.com/patrikduksin/fleet-nix): no keys, no ssh aliases.
 
-`cycling device <task> [args]` snapshots this checkout (uncommitted and
-untracked files included) into a worktree of the host's primary checkout under
-`.local/remote/`, so the host's USB lock, backup and safety checks apply as
-usual. `device flash` builds here and sends only the image to `flash-image`.
-The task's `.local` evidence is copied back to the same paths here. The
+With `CYCLING_DEVICE_HOST` set, each `cargo dev` device op
+([tools/device](../tools/device/src/remote.rs)) snapshots this checkout
+(uncommitted and untracked files included) into a worktree of the host's
+primary checkout under `.local/remote/`, so the host's USB lock, backup and
+safety checks apply as usual. One ssh round trip runs the op: the snapshot is
+pushed only when the host lacks it, `flash` builds here and sends only the
+image to `flash-image` on stdin, and the `.local` evidence the op wrote comes
+back to the same paths here after its output. `cargo dev device <task>` does
+the same for tasks still in Python. The
 [remote device skill](../.agents/skills/remote-device/SKILL.md) owns the
 procedure for agents.

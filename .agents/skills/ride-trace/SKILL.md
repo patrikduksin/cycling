@@ -42,7 +42,7 @@ not read or a tool that did not build, is `{"error": ...}` with exit status 2;
   takes its media from the trace. The pull then judges the trace on this
   machine, in any trace format, with the twin of the build that recorded
   it, rebuilt from the primary checkout's `.local/builds/<build>/`; through
-  `cycling device trace pull` the host only copies it. That twin lists the
+  `cargo dev device trace pull` the host only copies it. That twin lists the
   marks (`marks`, or `{skipped: why}` when it cannot) and replays the
   trace faithfully, cached by trace and build, reading TERRAIN packs from
   `CYCLING_TERRAIN_PACKS` or the primary checkout's `.local/terrain/`. The
@@ -64,7 +64,7 @@ not read or a tool that did not build, is `{"error": ...}` with exit status 2;
   needs a backport of it (`--patch FILE`), and a format before 6 is
   unreadable.
   When `CYCLING_DEVICE_HOST` is set, the device is on another machine:
-  follow the remote device skill; `cycling device trace pull` brings
+  follow the remote device skill; `cargo dev device trace pull` brings
   `.local/` back with the kept pack, so the first pull of a pack copies it
   across. Keep device traces under `.local/` and never commit them: they
   record the rider's location.

@@ -29,7 +29,7 @@ backups and credentials.
 ## Run and test
 
 ```sh
-cycling terminal --help
+cargo dev             # device ops, then the tasks still here
 cycling harness recipes
 cycling fmt      # applies ruff format
 uv run --project tools/devtools --locked pytest -q -n auto tools/devtools

@@ -68,9 +68,9 @@ Home or setup, never over a ride:
   `RIDE CLEAR CONFIRM` answer `FOREIGN` over a foreign ride log, and the next
   boot asks again.
 
-`FORMAT CONFIRM` on the terminal, or `cycling format --confirm`, wipes every
+`FORMAT CONFIRM` on the terminal, or `cargo dev format --confirm`, wipes every
 store, foreign or not; with no card, only the internal journal and the
-settings. `FORMAT`, or `cycling format`, reports
+settings. `FORMAT`, or `cargo dev format`, reports
 each store as `current`, `blank`, `foreign` or `unusable`, in the order the
 wipe takes them: `table`, `rides`, `files`, `records` (the workout
 outcomes VANA writes into FILES), `traces` (STORE), `internal` and
@@ -156,7 +156,7 @@ nothing and fails. A settle leaves both sectors blank or idle.
 The intent journal is the deliberate exception to the rule on foreign data: bytes it cannot read, the
 stock image's or another version's, read as no wipe due, and every boot
 writes over them. `FORMAT CONFIRM` never wipes it, and flash and rollback
-never write it; a full stock restore (`cycling stock --confirm-restore`)
+never write it; a full stock restore (`cargo dev stock --confirm-restore`)
 writes the backup's `0xff` over it.
 
 `apps/vana/src/app/format/cuts.rs` cuts power at every write of a wipe, on
@@ -275,7 +275,7 @@ cycling terrain-write pack.bin --tag CHILE-V1 --verify   # resumes a matching wr
 cycling terrain-verify pack.bin
 cycling files list | put NAME PATH | get NAME PATH | delete NAME | format --confirm
 cycling store list [traces/] | get NAME PATH | delete NAME | format --confirm
-cycling format [--confirm]                    # every store's health; --confirm wipes them all
+cargo dev format [--confirm]                  # every store's health; --confirm wipes them all
 cycling trace pull [FILE]                     # a ride trace, read only
 ```
 

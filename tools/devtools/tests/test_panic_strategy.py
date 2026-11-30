@@ -1,6 +1,3 @@
-"""A replay leaves the recorded world, and reports VANA's panics, by unwinding, so every profile a host tool builds
-with must unwind. Only the firmware's profiles abort, which its no_std target needs."""
-
 import re
 import tomllib
 

@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# The primary checkout on main: after a pull, build the release image and its
-# stack checks in the background, and post commit status `release` on HEAD.
 root=$(git rev-parse --show-toplevel) || exit 0
 primary=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)") || exit 0
 [[ $root == "$primary" && $(git symbolic-ref --short -q HEAD) == main ]] || exit 0

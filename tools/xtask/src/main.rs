@@ -338,9 +338,6 @@ fn ci(root: &Path) -> ExitCode {
     }
 }
 
-/// The release image and its stack checks, which `cargo ci` leaves out, for
-/// a commit already on main: posts commit status `release` on HEAD. The
-/// primary checkout's post-merge hook runs it after each pull.
 fn release_check(root: &Path) -> ExitCode {
     let head = match clean_head() {
         Ok(head) => head,

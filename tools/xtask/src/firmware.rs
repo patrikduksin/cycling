@@ -19,8 +19,6 @@ pub enum Verb {
     Check,
 }
 
-/// Development builds relink in seconds; release builds are the images riders
-/// flash, optimised across crates.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Profile {
     Dev,
@@ -117,12 +115,10 @@ pub fn build(root: &Path, args: &[String], verb: Verb) -> Result<(), String> {
     fs::create_dir_all(root.join(".local")).map_err(|e| e.to_string())?;
     fs::create_dir_all(&image_dir).map_err(|e| format!("{}: {e}", image_dir.display()))?;
     let image = image_dir.join("cycling.bin");
-    // A build its checks refuse must leave no image behind to flash.
-    match fs::remove_file(&image) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            return Err(format!("{}: {error}", image.display()));
-        }
-        _ => {}
+    if let Err(error) = fs::remove_file(&image)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(format!("{}: {error}", image.display()));
     }
     let partitions = image_dir.join("partitions.csv");
     fs::write(&partitions, device.partition_csv()).map_err(|e| e.to_string())?;

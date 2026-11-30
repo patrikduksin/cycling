@@ -272,7 +272,7 @@ impl DisplayCapability for Display<'_> {
     fn format(&self) -> device_api::display::Format {
         device_api::display::Format::Rgb565
     }
-    fn check(&mut self, _row: impl FnMut(usize, &mut [u16])) {}
+    fn check(&mut self, _: Rows, _row: impl FnMut(usize, &mut [u16])) {}
     fn geometry(&self) -> Geometry {
         Geometry {
             width: PANEL_WIDTH,

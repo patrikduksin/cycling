@@ -26,7 +26,7 @@ impl device_api::display::Display for Panel {
     fn format(&self) -> device_api::display::Format {
         device_api::display::Format::Rgb565
     }
-    fn check(&mut self, _row: impl FnMut(usize, &mut [u16])) {}
+    fn check(&mut self, _: device_api::display::Rows, _row: impl FnMut(usize, &mut [u16])) {}
     fn geometry(&self) -> Geometry {
         Geometry {
             width: WIDTH,

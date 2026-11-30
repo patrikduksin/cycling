@@ -445,7 +445,9 @@ impl core::hash::Hasher for Fingerprint {
 fn fingerprint(state: &impl core::hash::Hash) -> u128 {
     let mut hasher = Fingerprint([0x0452_821e_638d_0137, 0xbe54_66cf_34e9_0c6c]);
     state.hash(&mut hasher);
-    let [a, b] = hasher.0.map(|lane| folded(lane, 0x9e37_79b9_7f4a_7c15) ^ lane);
+    let [a, b] = hasher
+        .0
+        .map(|lane| folded(lane, 0x9e37_79b9_7f4a_7c15) ^ lane);
     u128::from(a) << 64 | u128::from(b)
 }
 

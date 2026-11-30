@@ -43,6 +43,12 @@ const EXT_CSD_POWER_CLASS: u8 = 187;
 const EXT_CSD_CARD_TYPE: usize = 196;
 const EXT_CSD_PWR_CL_52_360: usize = 202;
 const EXT_CSD_PWR_CL_26_360: usize = 203;
+/// Identity fields `widen` reads before and after its switches: EXT_CSD_REV,
+/// CSD_STRUCTURE, SEC_COUNT (four bytes) and SEC_FEATURE_SUPPORT.
+const EXT_CSD_REV: usize = 192;
+const EXT_CSD_CSD_STRUCTURE: usize = 194;
+const EXT_CSD_SEC_COUNT: usize = 212;
+const EXT_CSD_SEC_FEATURE_SUPPORT: usize = 231;
 /// CARD_TYPE bit: high-speed SDR up to 52 MHz.
 const CARD_TYPE_HS_52: u8 = 1 << 1;
 const BUS_WIDTH_4_SDR: u8 = 1;
@@ -161,7 +167,8 @@ const ERRORS: [&str; 18] = [
 /// Media failures kept for STATUS. The boot log ring is too small to keep the
 /// line naming the first failure, and a failed medium stays failed until it
 /// recovers, so the root cause must outlive the log. The slowest owned write
-/// since the trace last took it.
+/// since the trace last took it: one whole call, a run of up to [`RUN`]
+/// sectors with its read-back, not one sector.
 pub struct Health {
     first: AtomicU32,
     last: AtomicU32,
@@ -649,7 +656,14 @@ impl Reader<'_> {
             let e = &ext_csd.0;
             let card_type = e[EXT_CSD_CARD_TYPE];
             [
-                e[192], e[194], card_type, e[231], e[212], e[213], e[214], e[215],
+                e[EXT_CSD_REV],
+                e[EXT_CSD_CSD_STRUCTURE],
+                card_type,
+                e[EXT_CSD_SEC_FEATURE_SUPPORT],
+                e[EXT_CSD_SEC_COUNT],
+                e[EXT_CSD_SEC_COUNT + 1],
+                e[EXT_CSD_SEC_COUNT + 2],
+                e[EXT_CSD_SEC_COUNT + 3],
             ]
         };
         let identity = fields(&ext_csd);

@@ -16,11 +16,11 @@
 //! header or no magic.
 //!
 //! A cut tears the write in progress: a single sector, or any sectors of a
-//! body run, in any order. Body sectors go before the seal that vouches for them, and the
-//! seal is written last, alone. Every store therefore commits by one sealed
-//! write that holds the checksum of what came before it, so a cut at any
-//! write, a torn body run included, leaves the store as it was before that
-//! write or after it.
+//! body run, in any order. Body sectors go before the seal that vouches for
+//! them, and the seal is written last, alone. Every store therefore commits
+//! by one sealed write that holds the checksum of what came before it, so a
+//! cut at any write, a torn body run included, leaves the store as it was
+//! before that write or after it.
 
 use crate::checksum::crc32;
 use crate::le::{get_u32, put_u32};

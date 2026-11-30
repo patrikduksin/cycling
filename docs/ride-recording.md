@@ -623,8 +623,10 @@ ride recovered after a power cut has no record.
   drift can still cause one step back of a second after many hours awake.
 - Bulk MMC recording is proven on the host and in the simulator only. Endurance,
   latency on the 40 MHz four-bit bus, power-cut recovery and coexistence with
-  GNSS, display and radios still need hardware validation. The harness `MMC OWNED TEST` writes
-  owned sectors and can damage a bulk store.
+  GNSS, display and radios still need hardware validation. The harness
+  `MMC OWNED TEST` writes owned sectors and can damage a bulk store. `MMC BENCH`
+  rewrites a run with the bytes it holds, so a power cut during it can tear a
+  sector, as with `MMC OWNED TEST`.
 - Gradient is an approximate barometric grade, not calibrated elevation.
 - Altitude is the standard atmosphere, not calibrated to sea level: weather can
   shift absolute altitude by tens of metres, while changes within a ride are

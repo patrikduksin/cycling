@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{Media, Rng, Tear};
+use crate::testing::{Media, Order, Rng, Tear};
 use std::vec::Vec;
 
 fn sector() -> Sector {
@@ -193,10 +193,11 @@ fn power_cuts_never_expose_a_mixed_or_unverified_pack() {
     let old = content(3 * 512 + 9, 10);
     let new = content(4 * 512 + 100, 11);
     let mut rng = Rng::new(12);
-    for at in 0..8 {
+    for (at, order) in (0..8).flat_map(|at| Order::ALL.map(|order| (at, order))) {
         for _ in 0..3 {
             let tear = Tear::pick(&mut rng);
             let mut media = Media::new(64);
+            media.order = order;
             let mut s = sector();
             install(&mut media, &old);
             media.cut = Some((at, tear));
@@ -213,7 +214,7 @@ fn power_cuts_never_expose_a_mixed_or_unverified_pack() {
             match open(&mut media, &mut s) {
                 Ok(_) => {
                     let now = read_all(&mut media);
-                    assert!(now == old || now == new, "at {at} {tear:?}");
+                    assert!(now == old || now == new, "at {at} {tear:?} {order:?}");
                     if finished.is_ok() {
                         assert_eq!(now, new);
                     }
@@ -232,7 +233,7 @@ fn power_cuts_never_expose_a_mixed_or_unverified_pack() {
                     writer.commit(&mut media, &mut s).unwrap();
                     assert_eq!(read_all(&mut media), new);
                 }
-                other => panic!("at {at} {tear:?}: {other:?}"),
+                other => panic!("at {at} {tear:?} {order:?}: {other:?}"),
             }
         }
     }
@@ -285,8 +286,9 @@ fn a_restored_pack_reads_as_the_header_it_was_given() {
 #[test]
 fn a_run_is_one_medium_write_and_a_torn_one_is_written_again_from_its_first_sector() {
     let data = content(20 * 512 - 3, 13);
-    for at in 0..8 {
+    for (at, order) in (0..8).flat_map(|at| Order::ALL.map(|order| (at, order))) {
         let mut media = Media::new(64);
+        media.order = order;
         let mut s = sector();
         let mut writer = begin(&mut media, spec(&data), &mut s).unwrap();
         let before = media.commands;
@@ -297,7 +299,7 @@ fn a_run_is_one_medium_write_and_a_torn_one_is_written_again_from_its_first_sect
             writer.write(&mut media, 8, &run(&data, 8, 8)),
             Err(Error::Media(MediaError::Failed))
         );
-        assert_eq!(writer.cursor(), 8, "cut at {at}");
+        assert_eq!(writer.cursor(), 8, "cut at {at} {order:?}");
         media.reboot();
         assert_eq!(open(&mut media, &mut s), Err(Error::State));
         writer.write(&mut media, 8, &run(&data, 8, 8)).unwrap();

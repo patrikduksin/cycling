@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{Media, Rng, Tear};
+use crate::testing::{Media, Order, Rng, Tear};
 use std::collections::BTreeMap;
 use std::string::{String, ToString};
 use std::vec::Vec;
@@ -328,9 +328,10 @@ fn random_op(rng: &mut Rng) -> Op {
 
 #[test]
 fn every_power_cut_leaves_the_store_before_or_after_the_interrupted_change() {
-    for case in 0..400u64 {
+    for (case, order) in (0..400u64).flat_map(|case| Order::ALL.map(|order| (case, order))) {
         let mut rng = Rng::new((case << 32) | 0x5eed);
         let mut media = Media::new(DATA + 120);
+        media.order = order;
         let mut s = sector();
         format(&mut media, case, &mut s).unwrap();
         let mut model = Model::new();
@@ -362,7 +363,7 @@ fn every_power_cut_leaves_the_store_before_or_after_the_interrupted_change() {
         let found = snapshot(&mut media).unwrap_or_else(|e| panic!("case {case}: {e:?}"));
         assert!(
             found == model || found == after,
-            "case {case} cut at {at}/{total} {tear:?}"
+            "case {case} cut at {at}/{total} {tear:?} {order:?}"
         );
         // The store stays usable after the cut.
         let mut model = found;
@@ -371,7 +372,11 @@ fn every_power_cut_leaves_the_store_before_or_after_the_interrupted_change() {
             if apply(&mut media, &op, rng.next()).is_ok() {
                 model = expect(&model, &op);
             }
-            assert_eq!(snapshot(&mut media).unwrap(), model, "case {case} after");
+            assert_eq!(
+                snapshot(&mut media).unwrap(),
+                model,
+                "case {case} {order:?} after"
+            );
         }
     }
 }

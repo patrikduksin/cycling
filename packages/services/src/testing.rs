@@ -19,6 +19,8 @@ pub struct Media {
     /// Cut power at this sector write (counted from now); it leaves the
     /// sector torn.
     pub cut: Option<(u64, Tear)>,
+    /// The order a run's sectors land in, so a cut tears any of them.
+    pub order: Order,
     pub off: bool,
     entropy: u64,
 }
@@ -44,6 +46,27 @@ impl Tear {
     }
 }
 
+/// The order a multi-sector write lands its sectors in. A card may program
+/// a run in any order, so a cut can leave any subset of it written.
+#[derive(Clone, Copy, Debug)]
+pub enum Order {
+    InOrder,
+    Reverse,
+    OddFirst,
+}
+
+impl Order {
+    pub const ALL: [Self; 3] = [Self::InOrder, Self::Reverse, Self::OddFirst];
+
+    fn sectors(self, count: usize) -> Vec<usize> {
+        match self {
+            Self::InOrder => (0..count).collect(),
+            Self::Reverse => (0..count).rev().collect(),
+            Self::OddFirst => (1..count).step_by(2).chain((0..count).step_by(2)).collect(),
+        }
+    }
+}
+
 impl Media {
     pub fn new(sectors: u64) -> Self {
         Self {
@@ -53,6 +76,7 @@ impl Media {
             reads: 0,
             commands: 0,
             cut: None,
+            order: Order::InOrder,
             off: false,
             entropy: 0x5eed,
         }
@@ -144,8 +168,8 @@ impl ReadWrite for Media {
     fn owned_write(&mut self, index: u64, input: &[u8]) -> Result<(), Error> {
         let run = bulk::sectors(input)?;
         self.command(index, run.len())?;
-        for (at, input) in (index..).zip(run) {
-            self.write_one(at, input)?;
+        for at in self.order.sectors(run.len()) {
+            self.write_one(index + at as u64, &run[at])?;
         }
         Ok(())
     }

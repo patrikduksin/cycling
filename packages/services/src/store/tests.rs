@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{Media, Rng, Tear};
+use crate::testing::{Media, Order, Rng, Tear};
 use device_api::bulk::{self, ReadWrite};
 use std::collections::{BTreeMap, BTreeSet};
 use std::string::{String, ToString};
@@ -443,10 +443,13 @@ fn a_store_changed_by_another_writer_is_stale_until_mounted_again() {
 #[test]
 fn a_commit_another_writer_left_unfinished_does_not_vouch_for_the_next() {
     let mut failures = 0;
-    for fail in 0..(BODY + 2) as u64 {
+    for (fail, order) in
+        (0..(BODY + 2) as u64).flat_map(|fail| Order::ALL.map(|order| (fail, order)))
+    {
         for tear in [Tear::Old, Tear::Prefix(100), Tear::New] {
-            let label = std::format!("host delete failed at write {fail} {tear:?}");
+            let label = std::format!("host delete failed at write {fail} {tear:?} {order:?}");
             let mut media = formatted(16, 2);
+            media.order = order;
             let mut s = sector();
             let mut app = mount(&mut media, &mut s).unwrap();
             for i in 0..=PER_SECTOR {
@@ -1124,9 +1127,18 @@ fn run_ops<M: ReadWrite>(media: &mut M, ops: &[Op]) -> Option<usize> {
         .position(|op| apply(&mut boot, op, &mut open).is_err())
 }
 
-fn cut(ops: &[Op], r: &Reference, at: u64, tear: Tear, outcome: &mut Outcome, disk: Disk) {
-    let label = std::format!("{disk:?} cut at write {at} {tear:?}");
+fn cut(
+    ops: &[Op],
+    r: &Reference,
+    at: u64,
+    tear: Tear,
+    order: Order,
+    outcome: &mut Outcome,
+    disk: Disk,
+) {
+    let label = std::format!("{disk:?} cut at write {at} {tear:?} {order:?}");
     let mut media = formatted(CHUNKS, SMALL_CHUNK);
+    media.order = order;
     media.cut = Some((at, tear));
     let stopped = run_ops(
         &mut Faulty {
@@ -1219,7 +1231,9 @@ fn every_cut(seed: u64, disk: Disk) -> Outcome {
     let mut outcome = Outcome::default();
     for at in 0..total - u64::from(disk == Disk::WriteBack) {
         for tear in [Tear::Old, Tear::Prefix(rng.below(512) as usize), Tear::New] {
-            cut(&ops, &r, at, tear, &mut outcome, disk);
+            for order in Order::ALL {
+                cut(&ops, &r, at, tear, order, &mut outcome, disk);
+            }
         }
     }
     std::println!(

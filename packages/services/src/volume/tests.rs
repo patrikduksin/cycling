@@ -1,7 +1,7 @@
 use super::*;
 use crate::checksum::crc32;
 use crate::sector_log::{self, Recovery, Step};
-use crate::testing::{Media, Tear};
+use crate::testing::{Media, Order, Tear};
 
 const C606: u64 = 7_733_248;
 const TAG: &[u8; 16] = b"TEST-LOG-SCHEMA1";
@@ -66,9 +66,10 @@ fn create_writes_two_sectors_only_over_a_blank_region_and_is_idempotent() {
 
 #[test]
 fn a_cut_while_creating_leaves_a_whole_table_or_the_old_region() {
-    for at in 0..2 {
+    for (at, order) in (0..2).flat_map(|at| Order::ALL.map(|order| (at, order))) {
         for tear in [Tear::Old, Tear::Prefix(100), Tear::Prefix(511), Tear::New] {
             let mut media = Media::new(C606);
+            media.order = order;
             let mut s = sector();
             media.cut = Some((at, tear));
             assert!(create(&mut media, &mut s).is_err());

@@ -26,7 +26,10 @@ fn upload_read(part: &[u8]) -> Event<'_> {
 const READ_US: u64 = 135;
 const WRITE_US: u64 = 670;
 
-const STALL_MS: u64 = (201 * READ_US + 111 * WRITE_US).div_ceil(1_000);
+/// How long the card stalls one write in [`STALL_EVERY_MS`]: a budget for
+/// the card's own worst stall, not a cost derived from the bus speed. The
+/// worst append the C606 measured, on its old one-bit bus, took 125 ms.
+const STALL_MS: u64 = 150;
 const STALL_EVERY_MS: u64 = 30_000;
 
 /// Now and then a write stalls for [`STALL_MS`].

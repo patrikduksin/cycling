@@ -435,7 +435,7 @@ fn ten_hour_ride_is_kept_and_boot_reads_stay_bounded() {
     let reads = device.state.boot_reads();
     assert!(reads <= TABLE + 2 + 8 + 1 + 2 * 32, "{reads} boot reads");
     let scanned = device.full_scan();
-    assert_eq!(*device.recorder.catalog(), scanned);
+    assert_eq!(device.recorder.catalog(), scanned);
     // About 1,111 hours of 1 Hz samples in this million-sector region.
     assert!(device.recorder.remaining_secs() > 1_100 * 3_600);
 }
@@ -459,7 +459,7 @@ fn a_five_hour_ride_cut_by_power_recovers_with_bounded_boot_reads() {
         "{reads} boot reads"
     );
     let scanned = device.full_scan();
-    assert_eq!(*device.recorder.catalog(), scanned);
+    assert_eq!(device.recorder.catalog(), scanned);
     let recovery = device.recorder.catalog().recovery.unwrap();
     assert!(recovery.active_ms >= (5 * 3_600 - 5) * 1000, "{recovery:?}");
 }
@@ -479,7 +479,7 @@ fn power_loss_mid_ride_recovers_the_committed_prefix_within_one_checkpoint() {
         "{reads} boot reads"
     );
     let scanned = device.full_scan();
-    assert_eq!(*device.recorder.catalog(), scanned);
+    assert_eq!(device.recorder.catalog(), scanned);
     assert_eq!(
         device.recorder.catalog().recovery.unwrap().active_ms,
         u64::from(committed - 1) * 1000
@@ -541,7 +541,7 @@ fn power_loss_at_every_write_of_a_ride_keeps_what_was_acknowledged() {
             // Checkpoint plus replay equals a scan of everything committed.
             let scanned = device.full_scan();
             assert_eq!(
-                *device.recorder.catalog(),
+                device.recorder.catalog(),
                 scanned,
                 "write {fail} tear {tear}"
             );
@@ -627,7 +627,7 @@ fn boot_reads_stay_bounded_when_power_is_cut_before_every_checkpoint() {
         );
     }
     let catalog = device.full_scan();
-    assert_eq!(device.recorder.catalog(), &catalog);
+    assert_eq!(device.recorder.catalog(), catalog);
 }
 
 #[test]
@@ -707,7 +707,7 @@ fn an_overdue_checkpoint_is_written_before_the_next_append_after_boot() {
         );
     }
     let catalog = device.full_scan();
-    assert_eq!(device.recorder.catalog(), &catalog);
+    assert_eq!(device.recorder.catalog(), catalog);
 }
 
 #[test]
@@ -841,7 +841,7 @@ fn check(device: &mut Device, seed: u64) {
         "seed {seed}: {status:?}"
     );
     let scanned = device.full_scan();
-    assert_eq!(*device.recorder.catalog(), scanned, "seed {seed}");
+    assert_eq!(device.recorder.catalog(), scanned, "seed {seed}");
     for (index, entry) in device.acknowledged.clone() {
         let mut slot = Slot::default();
         let readable = Bulk::new(&mut device.state, &mut device.media).read_slot(index, &mut slot);

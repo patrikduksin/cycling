@@ -236,6 +236,11 @@ scan, gets one file named for the behavior beside its owner.
   Search both over one environment, compare every observation on every edge,
   and delete the old copy in the same PR once the search closes with no
   difference.
+- Hold a rule in a type before writing it as an invariant. The recorder's
+  `Lifecycle` carries a waiting start only in Ready, Saved and Recovered, a
+  waiting resume only in Paused, and no completion beside an operation; its
+  [`bounds`](../apps/vana/src/ride/recorder/bounds.rs) keep the batch within
+  one record and the head within the medium.
 - Enforce a single writer with privacy: make the fields private to the
   owner's module and give it one writer. The page is the model.
   [`Navigation`](../apps/vana/src/app/navigation.rs) keeps the page and its

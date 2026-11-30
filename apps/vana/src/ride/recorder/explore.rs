@@ -7,23 +7,20 @@
 //! write, and FORMAT's wipe.
 //! `drive` makes one event's calls into the recorder, and `observe` reads it
 //! through public methods only. The rules in `rules` read a `World`: the state
-//! with its `Env`, what the call returned and what `observe` saw. Its two
-//! reads of private state, `broken` and `lap_waiting`, sit at its top.
+//! with its `Env`, what the call returned and what `observe` saw.
 //!
 //! A scan answers `More` before its last answer, as the real journals do, and
 //! two of the starting volumes answer `Foreign` and `Corrupt` with no catalog.
 //! A probe is a rule the search must break, because the edge that breaks it
 //! reaches what the probe names. `rules::SCAN_ANSWER_PROBES` names those three
-//! scan answers. `rules::FULL_BATCH` names a full batch flushed while
-//! recording, a dropped sample, and a stop's lap samples filling the batch
-//! while a lap still waits.
+//! scan answers.
 //!
 //! A FORMAT wipe of the journal is an outside event here. It finishes, fails
 //! with or without the erase, or is cut and finished at the next boot. While
 //! FORMAT holds storage, the search makes only the recorder calls the app
 //! makes.
 use super::{Action, Recorder, Refused, ResultEvent};
-use crate::ride::log::{LapStart, SAMPLES_PER_BATCH, Status};
+use crate::ride::log::{LapStart, Status};
 use crate::testing::{Legal, Report, explore};
 use core::cell::Cell;
 use core::hash::{Hash, Hasher};
@@ -338,21 +335,13 @@ fn drive(recorder: &mut Recorder, env: &mut Env, event: Event) -> Returned {
 struct Observed {
     status: Status,
     result: Option<ResultEvent>,
-    pending_action: Option<Action>,
-    stopping: bool,
-    written_samples: u32,
-    dropped_samples: u32,
     next_slot: usize,
 }
 
 fn observe(recorder: &Recorder) -> Observed {
     Observed {
         status: recorder.status(),
-        result: recorder.clone().take_result(),
-        pending_action: recorder.pending_action(),
-        stopping: recorder.stopping(),
-        written_samples: recorder.written_samples(),
-        dropped_samples: recorder.dropped_samples(),
+        result: recorder.result(),
         next_slot: recorder.next_slot(),
     }
 }
@@ -413,19 +402,25 @@ struct Found {
 }
 
 fn search_all(
-    media: Vec<(&'static str, Medium)>,
+    groups: Vec<Vec<(&'static str, Medium)>>,
     bounds: &'static Bounds,
-    search: impl Fn(World) -> Report<Event> + Sync,
+    search: impl Fn(&[World]) -> Report<Event> + Sync,
     expected_breaks: &[&'static str],
 ) -> Found {
     let started = std::time::Instant::now();
     let reports: Vec<_> = std::thread::scope(|scope| {
-        let searches: Vec<_> = media
+        let searches: Vec<_> = groups
             .into_iter()
-            .map(|(name, medium)| {
+            .map(|group| {
                 let search = &search;
-                let init = World::boot(Env::boot(bounds, medium));
-                scope.spawn(move || (name, init.clone(), search(init)))
+                let (names, inits): (Vec<_>, Vec<_>) = group
+                    .into_iter()
+                    .map(|(name, medium)| (name, World::boot(Env::boot(bounds, medium))))
+                    .unzip();
+                scope.spawn(move || {
+                    let report = search(&inits);
+                    (names, inits, report)
+                })
             })
             .collect();
         searches
@@ -438,15 +433,17 @@ fn search_all(
         expected_breaks: Vec::new(),
     };
     let mut total = 0;
-    for (medium, init, report) in reports {
-        std::eprintln!("{medium}: {} states", report.states);
+    for (names, inits, report) in reports {
+        let group = names.join(", ");
+        std::eprintln!("{group}: {} states", report.states);
         total += report.states;
         assert!(
             report.closed,
-            "{medium}: truncated after {} states",
+            "{group}: truncated after {} states",
             report.states
         );
         for broken in report.broken {
+            let medium = names[broken.init_index];
             if expected_breaks.contains(&broken.rule) {
                 std::eprintln!("{medium}: reached {} after {:?}", broken.rule, broken.path);
                 found.expected_breaks.push(broken.rule);
@@ -455,7 +452,9 @@ fn search_all(
             let end = broken
                 .path
                 .iter()
-                .fold(init.clone(), |world, &event| world.next(event));
+                .fold(inits[broken.init_index].clone(), |world, &event| {
+                    world.next(event)
+                });
             let end = match rules::broken(&end) {
                 Some(rule) => format!("broken: {rule}"),
                 None => format!("{:?}", end.returned),
@@ -469,7 +468,7 @@ fn search_all(
 }
 
 fn keeps_the_rules(
-    media: Vec<(&'static str, Medium)>,
+    groups: Vec<Vec<(&'static str, Medium)>>,
     bounds: &'static Bounds,
     budget: usize,
     expected_breaks: &[Legal<World, Event>],
@@ -481,11 +480,11 @@ fn keeps_the_rules(
         .collect();
     let names: Vec<_> = expected_breaks.iter().map(|(name, _)| *name).collect();
     let found = search_all(
-        media,
+        groups,
         bounds,
-        |world| {
+        |inits| {
             explore(
-                &[world],
+                inits,
                 World::alphabet,
                 World::next,
                 World::name,
@@ -506,13 +505,7 @@ fn keeps_the_rules(
 }
 
 fn keeps_the_rules_from_every_medium(bounds: &'static Bounds, budget: usize) {
-    let reached = keeps_the_rules(
-        medium::media().into(),
-        bounds,
-        budget,
-        rules::SCAN_ANSWER_PROBES,
-    );
-    let mut reached = reached;
+    let mut reached = keeps_the_rules(medium::media(), bounds, budget, rules::SCAN_ANSWER_PROBES);
     reached.sort_unstable();
     reached.dedup();
     let mut variants = Recorder::VARIANTS.to_vec();
@@ -539,18 +532,6 @@ static WIDE: Bounds = Bounds {
     max_clears: 2,
 };
 
-const BATCH_TIMES: &[u64] = &[0, 1_000, 2_000, 3_000];
-const _: () = assert!(BATCH_TIMES.len() == SAMPLES_PER_BATCH);
-const LAPS_OUTNUMBERING_A_STOPS_ROOM: u8 = 2;
-
-static BATCH: Bounds = Bounds {
-    times_ms: BATCH_TIMES,
-    tokens: &[1],
-    answers: &[Answer::Works, Answer::Fails],
-    max_laps: LAPS_OUTNUMBERING_A_STOPS_ROOM,
-    max_clears: 0,
-};
-
 #[test]
 fn every_state_of_the_recorder_keeps_the_rules() {
     keeps_the_rules_from_every_medium(&QUICK, 1_000_000);
@@ -560,17 +541,6 @@ fn every_state_of_the_recorder_keeps_the_rules() {
 #[ignore = "about six minutes on twenty cores, 3.5 GB"]
 fn every_state_of_the_recorder_keeps_the_rules_in_wide_bounds() {
     keeps_the_rules_from_every_medium(&WIDE, 8_000_000);
-}
-
-#[test]
-#[ignore = "about a minute on one core, 1.2 GB"]
-fn every_state_of_the_recorder_with_a_full_batch_keeps_the_rules() {
-    keeps_the_rules(
-        vec![("an empty journal", Medium::new(Volume::Formatted, &[]))],
-        &BATCH,
-        4_000_000,
-        rules::FULL_BATCH,
-    );
 }
 
 #[test]

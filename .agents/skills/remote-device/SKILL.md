@@ -38,15 +38,20 @@ Never ssh to the host to run tools there by hand. An explicit `--port` or
 | Screenshot | `cargo dev screenshot .local/shot.png` (the PNG comes back to the same path) |
 
 - One ssh round trip runs an op. The snapshot of this checkout is pushed only
-  when the host lacks it, and one shared ssh connection serves the push, the
-  op and the copy back. A one-shot `INFO` takes about 1.5 s.
+  when the host lacks it, over one shared ssh connection with the op. The files
+  the op wrote come back over a direct tailnet TCP connection to this machine,
+  opened with a one-time token: Tailscale SSH carries about 15 KB/s back from a
+  far host. A one-shot `INFO` takes about 1.7 s, an 800 KB trace pull about 8 s.
+  A host that cannot connect back says so and leaves the files in its worktree.
 - Every op returns once the device is ready for work and ends by itself:
   never wrap one in `timeout` or follow it with `sleep`, here or on the host.
 - The host holds the one USB lock. A held lock prints the holder's pid and
   command, and the op waits up to 180 s for it, then fails: another agent has
   the device, so never work around it.
 - Evidence (logs, reports, exports) comes back to the same `.local/` path the
-  task printed. Read it here.
+  task printed. Read it here. An output path outside `.local/` (`store get`,
+  `files get`, `screenshot`, `--output`) is written to the host's
+  `.local/remote-output/` and moved here to the path you gave (`saved PATH`).
 - `cargo dev trace pull` only copies the trace on the host. Its marks
   and faithful check run here, after the copy comes back, against this
   machine's archived builds and TERRAIN packs.

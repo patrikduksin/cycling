@@ -275,6 +275,9 @@ primary checkout under `.local/remote/`, so the host's USB lock, backup and
 safety checks apply as usual. One ssh round trip runs the op: the snapshot is
 pushed only when the host lacks it, `flash` builds here and sends only the
 image to `flash-image` on stdin, and the `.local` evidence the op wrote comes
-back to the same paths here after its output. The
+back to the same paths here. It comes back over a direct TCP connection on the
+tailnet, not ssh: Tailscale SSH carries about 15 KB/s from a far host. This
+machine listens on its tailnet address for the op, and the host connects back
+with a one-time token. The
 [remote device skill](../.agents/skills/remote-device/SKILL.md) owns the
 procedure for agents.

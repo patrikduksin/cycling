@@ -1,6 +1,11 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::path::Path;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
@@ -124,6 +129,138 @@ fn status(command: &mut Command) -> Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
+/// This machine's tailnet address: its IPv4 address in Tailscale's 100.64.0.0/10.
+fn tailnet_address() -> Result<Ipv4Addr> {
+    let mut found = None;
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills a list that freeifaddrs releases; each ifa_addr is
+    // null or points at a sockaddr of the family it names.
+    unsafe {
+        if libc::getifaddrs(&mut list) != 0 {
+            return Err(format!("getifaddrs: {}", std::io::Error::last_os_error()));
+        }
+        let mut entry = list;
+        while !entry.is_null() {
+            let addr = (*entry).ifa_addr;
+            if !addr.is_null() && i32::from((*addr).sa_family) == libc::AF_INET {
+                let ip = Ipv4Addr::from(u32::from_be(
+                    (*addr.cast::<libc::sockaddr_in>()).sin_addr.s_addr,
+                ));
+                let [a, b, ..] = ip.octets();
+                if a == 100 && b & 0xc0 == 64 {
+                    found = Some(ip);
+                }
+            }
+            entry = (*entry).ifa_next;
+        }
+        libc::freeifaddrs(list);
+    }
+    found.ok_or_else(|| {
+        "no tailnet (100.64.0.0/10) address here: the device host sends files back over \
+         Tailscale, so connect this machine to the tailnet"
+            .into()
+    })
+}
+
+/// The direct tailnet connection the host sends an op's `.local` files back on.
+/// Tailscale SSH carries about 15 KB/s back from a far host; plain TCP on the
+/// tailnet carries megabytes per second. Only a connection that opens with the
+/// token is read.
+struct Return {
+    address: SocketAddrV4,
+    token: String,
+    connected: Arc<AtomicBool>,
+    receiver: JoinHandle<Result<()>>,
+}
+
+impl Return {
+    fn open(ip: Ipv4Addr, into: &Path) -> Result<Self> {
+        let listener =
+            TcpListener::bind((ip, 0)).map_err(|error| format!("listen on {ip}: {error}"))?;
+        let SocketAddr::V4(address) = listener.local_addr().map_err(|e| e.to_string())? else {
+            unreachable!("bound to an IPv4 address")
+        };
+        let mut random = [0u8; 16];
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut urandom| urandom.read_exact(&mut random))
+            .map_err(|error| format!("/dev/urandom: {error}"))?;
+        let token = hex(&random);
+        let connected = Arc::new(AtomicBool::new(false));
+        let receiver = std::thread::spawn({
+            let (token, into, connected) = (token.clone(), into.to_owned(), connected.clone());
+            move || receive(&listener, &token, &into, &connected)
+        });
+        Ok(Self {
+            address,
+            token,
+            connected,
+            receiver,
+        })
+    }
+
+    /// The host's half, run after the op: send the files `new_files` finds, if
+    /// any. It sends only after the receiver acknowledged the token, so once the
+    /// ssh command has ended, `connected` says whether files are on their way.
+    fn send(&self, new_files: &str, kept: &str) -> String {
+        let (ip, port, token) = (self.address.ip(), self.address.port(), &self.token);
+        format!(
+            "if [ -n \"$({new_files} -print -quit)\" ]; then\n\
+             {{ printf '%s\\n' {token} >&3 && read -r -t 10 ack <&3 && [ \"$ack\" = ok ] \
+             && {new_files} -print0 | tar --null -T - -cf - >&3; }} 3<>/dev/tcp/{ip}/{port} \
+             || {{ printf 'the files did not come back to {ip}:{port}; they stay in %s\\n' {kept} >&2; \
+             [ $code -ne 0 ] || code=1; }}\n\
+             fi\n"
+        )
+    }
+
+    /// The files the host sent, once its script has ended.
+    fn finish(self) -> Result<()> {
+        if !self.connected.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.receiver
+            .join()
+            .unwrap_or_else(|_| Err("the receiver panicked".into()))
+    }
+}
+
+/// Accept connections until one opens with `token`, acknowledge it, and unpack
+/// the tar stream that follows into `into`.
+fn receive(listener: &TcpListener, token: &str, into: &Path, connected: &AtomicBool) -> Result<()> {
+    let expected = format!("{token}\n");
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { continue };
+        let mut offered = vec![0; expected.len()];
+        let opened = stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .and_then(|()| stream.read_exact(&mut offered));
+        if opened.is_err() || offered != expected.as_bytes() {
+            continue;
+        }
+        connected.store(true, Ordering::SeqCst);
+        stream
+            .set_read_timeout(Some(Duration::from_secs(60)))
+            .and_then(|()| stream.write_all(b"ok\n"))
+            .map_err(|error| error.to_string())?;
+        let mut tar = Command::new("tar")
+            .args(["-xf", "-", "-C"])
+            .arg(into)
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("tar: {error}"))?;
+        let copied = std::io::copy(&mut stream, tar.stdin.as_mut().unwrap());
+        drop(tar.stdin.take());
+        let unpacked = tar.wait().map_err(|error| error.to_string())?;
+        copied.map_err(|error| format!("the stream broke: {error}"))?;
+        return if unpacked.success() {
+            Ok(())
+        } else {
+            Err("tar could not unpack it".into())
+        };
+    }
+    Err("the listener closed".into())
+}
+
 struct Plan<'a> {
     host: &'a str,
     checkout: &'a str,
@@ -133,10 +270,11 @@ struct Plan<'a> {
     args: &'a [String],
     send: Option<Vec<u8>>,
     interactive: bool,
+    tailnet: Ipv4Addr,
 }
 
 impl Plan<'_> {
-    fn script(&self, marker: &str) -> String {
+    fn script(&self, marker: &str, back: &Return) -> String {
         let settings: Vec<String> = std::env::vars()
             .filter(|(name, _)| {
                 name.starts_with("CYCLING_") && !LOCAL_ONLY.contains(&name.as_str())
@@ -155,25 +293,21 @@ impl Plan<'_> {
         } else {
             ""
         };
-        let returned = if self.interactive {
-            String::new()
-        } else {
-            let excluded: Vec<String> = NOT_RETURNED
-                .iter()
-                .map(|pattern| format!("! -path '{pattern}'"))
-                .collect();
-            format!(
-                "printf '\\n%s\\n' {marker}\nfind .local -newer .local/.remote-stamp-{marker} -type f {} -print0 \
-                 | tar --null -T - -cf -\n",
-                excluded.join(" ")
-            )
-        };
+        let excluded: Vec<String> = NOT_RETURNED
+            .iter()
+            .map(|pattern| format!("! -path '{pattern}'"))
+            .collect();
+        let new_files = format!(
+            "find .local -newer .local/.remote-stamp-{marker} -type f {}",
+            excluded.join(" ")
+        );
+        let returned = back.send(&new_files, &format!("~/{checkout}/{worktree}/.local"));
         format!(
             "cd ~/{checkout} || exit 1\n\
              git cat-file -e {sha}^{{commit}} 2>/dev/null || {{ printf '%s\\n' {marker}-missing; exit 1; }}\n\
              if [ -d {worktree} ]; then git -C {worktree} checkout -q -f --detach {sha} || exit 1\n\
              else git worktree add -q -f --detach {worktree} {sha} || exit 1; fi\n\
-             cd {worktree} && mkdir -p .local && : > .local/.remote-stamp-{marker} || exit 1\n\
+             cd {worktree} && rm -rf .local/remote-output && mkdir -p .local && : > .local/.remote-stamp-{marker} || exit 1\n\
              {receive}\
              nix develop --command env {} {}{}\n\
              code=$?\n\
@@ -192,12 +326,14 @@ impl Plan<'_> {
 
     fn run(&self, root: &Path, options: &[String]) -> Result<Option<i32>> {
         let marker = format!("cycling-evidence-{:x}", crate::nanos());
+        let back = Return::open(self.tailnet, root)?;
         let mut ssh = Command::new("ssh");
         ssh.args(options);
         if self.interactive {
             ssh.arg("-t");
         }
-        ssh.arg(self.host).arg(self.script(&marker));
+        ssh.arg(self.host)
+            .arg(format!("bash -c {}", quote(&self.script(&marker, &back))));
         if self.send.is_some() {
             ssh.stdin(Stdio::piped());
         }
@@ -210,7 +346,6 @@ impl Plan<'_> {
                 let _ = stdin.write_all(&send);
             });
         }
-        let mut evidence = Vec::new();
         let missing = format!("{marker}-missing");
         let mut lacks_snapshot = false;
         if let Some(stdout) = child.stdout.take() {
@@ -225,12 +360,6 @@ impl Plan<'_> {
                 if line.strip_suffix(b"\n") == Some(missing.as_bytes()) {
                     lacks_snapshot = true;
                 }
-                if line.strip_suffix(b"\n") == Some(marker.as_bytes()) {
-                    reader
-                        .read_to_end(&mut evidence)
-                        .map_err(|error| error.to_string())?;
-                    break;
-                }
                 let _ = out.write_all(&line);
                 let _ = out.flush();
                 line.clear();
@@ -244,38 +373,9 @@ impl Plan<'_> {
         if lacks_snapshot {
             return Ok(None);
         }
-        if self.interactive {
-            let shell = format!("ssh {}", options.join(" "));
-            let returned = status(
-                Command::new("rsync")
-                    .args(["-a", "-e", &shell])
-                    .args(NOT_RETURNED.iter().map(|pattern| {
-                        format!("--exclude=/{}", pattern.trim_start_matches(".local/"))
-                    }))
-                    .arg(format!(
-                        "{}:{}/{}/.local/",
-                        self.host, self.checkout, self.worktree
-                    ))
-                    .arg(format!("{}/", root.join(".local").display())),
-            )?;
-            if returned != 0 {
-                eprintln!("rsync returned {returned}: some evidence may be missing here");
-            }
-        } else if !evidence.is_empty() {
-            let mut tar = Command::new("tar")
-                .args(["-xf", "-", "-C"])
-                .arg(root)
-                .stdin(Stdio::piped())
-                .spawn()
-                .map_err(|error| format!("tar: {error}"))?;
-            tar.stdin
-                .take()
-                .unwrap()
-                .write_all(&evidence)
-                .map_err(|error| error.to_string())?;
-            if !tar.wait().map_err(|error| error.to_string())?.success() {
-                eprintln!("the evidence from {} did not unpack here", self.host);
-            }
+        if let Err(error) = back.finish() {
+            eprintln!("the files from {} did not unpack here: {error}", self.host);
+            return Ok(Some(if code == 0 { 1 } else { code }));
         }
         Ok(Some(code))
     }
@@ -284,9 +384,7 @@ impl Plan<'_> {
 /// The local files an op reads, which travel to the host's `.local/remote-input/`;
 /// their arguments are rewritten to name the copies there.
 fn input_files(task: &str, args: &mut Vec<String>) -> Result<Vec<std::path::PathBuf>> {
-    let positional: Vec<usize> = (0..args.len())
-        .filter(|&at| !args[at].starts_with("--") && (at == 0 || !takes_value(&args[at - 1])))
-        .collect();
+    let positional = positional(args);
     let named: Vec<usize> = match task {
         "workout-load" | "terrain-write" | "terrain-verify" => {
             positional.into_iter().take(1).collect()
@@ -344,6 +442,88 @@ fn input_files(task: &str, args: &mut Vec<String>) -> Result<Vec<std::path::Path
     Ok(files)
 }
 
+/// The paths an op writes, as (where it comes back here, where it was asked
+/// for). The host writes a path in this checkout's `.local/` at the same
+/// relative path, which comes back in place; it writes any other path to its
+/// `.local/remote-output/`, moved to the path asked for once it came back.
+fn output_files(
+    root: &Path,
+    task: &str,
+    args: &mut Vec<String>,
+) -> Result<Vec<(PathBuf, PathBuf)>> {
+    if let Some(at) = args.iter().position(|arg| arg.starts_with("--output=")) {
+        let path = args[at]["--output=".len()..].to_owned();
+        args[at] = "--output".into();
+        args.insert(at + 1, path);
+    }
+    let mut named: Vec<usize> = match (task, args.first().map(String::as_str)) {
+        ("store" | "files", Some("get")) => positional(args).into_iter().skip(2).take(1).collect(),
+        ("screenshot", _) => positional(args).into_iter().take(1).collect(),
+        _ => Vec::new(),
+    };
+    named.extend((1..args.len()).filter(|&at| args[at - 1] == "--output"));
+    let run = crate::nanos();
+    let mut moves = Vec::new();
+    for at in named {
+        let asked =
+            std::path::absolute(&args[at]).map_err(|error| format!("{}: {error}", args[at]))?;
+        let inside = asked
+            .strip_prefix(root)
+            .ok()
+            .map(|inside| inside.to_string_lossy().into_owned())
+            .filter(|inside| {
+                inside.starts_with(".local/")
+                    && !NOT_RETURNED
+                        .iter()
+                        .any(|kept| inside.starts_with(kept.trim_end_matches('*')))
+            });
+        if let Some(inside) = inside {
+            args[at] = inside;
+            continue;
+        }
+        let name = asked
+            .file_name()
+            .ok_or_else(|| format!("{}: names no file", args[at]))?;
+        let written = format!(
+            ".local/remote-output/{run:x}/{}-{}",
+            moves.len(),
+            name.to_string_lossy()
+        );
+        args[at] = written.clone();
+        moves.push((root.join(written), asked));
+    }
+    Ok(moves)
+}
+
+/// Move a returned file or directory to where it was asked for, across file systems too.
+fn move_to(from: &Path, to: &Path) -> Result<()> {
+    let failed = |error: std::io::Error| format!("{} to {}: {error}", from.display(), to.display());
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(failed)?;
+    }
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    if from.is_dir() {
+        std::fs::create_dir_all(to).map_err(failed)?;
+        for entry in std::fs::read_dir(from).map_err(failed)? {
+            let entry = entry.map_err(failed)?;
+            move_to(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        std::fs::remove_dir(from).map_err(failed)
+    } else {
+        std::fs::copy(from, to).map_err(failed)?;
+        std::fs::remove_file(from).map_err(failed)
+    }
+}
+
+/// The indexes of the words that are neither a flag nor a flag's value.
+fn positional(args: &[String]) -> Vec<usize> {
+    (0..args.len())
+        .filter(|&at| !args[at].starts_with("--") && (at == 0 || !takes_value(&args[at - 1])))
+        .collect()
+}
+
 fn takes_value(flag: &str) -> bool {
     matches!(
         flag,
@@ -393,7 +573,9 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
         }
         task = "flash-image".into();
     }
+    let tailnet = tailnet_address()?;
     let inputs = input_files(&task, &mut args)?;
+    let outputs = output_files(root, &task, &mut args)?;
     let send = if !inputs.is_empty() {
         let mut tar = Command::new("tar");
         tar.args(["-cf", "-", "--transform=s|^|remote-input/|"]);
@@ -473,6 +655,7 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
         args: &args,
         send,
         interactive,
+        tailnet,
     };
     let push = || -> Result<()> {
         let shell = format!("ssh {}", options.join(" "));
@@ -505,6 +688,15 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
                 .ok_or("the host still lacks the snapshot after the push")?
         }
     };
+    for (returned, asked) in &outputs {
+        if returned.exists() {
+            move_to(returned, asked)?;
+            eprintln!("saved {}", asked.display());
+        }
+        if let Some(run) = returned.parent() {
+            let _ = std::fs::remove_dir(run);
+        }
+    }
     Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
 }
 
@@ -540,5 +732,59 @@ mod tests {
             ]
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_host_sends_files_back_only_with_the_token() {
+        let dir = std::env::temp_dir().join(format!("remote-return-{}", crate::nanos()));
+        let (host, here) = (dir.join("host"), dir.join("here"));
+        std::fs::create_dir_all(host.join(".local/traces")).unwrap();
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::write(host.join(".local/traces/a.trace"), "ride").unwrap();
+        let back = Return::open(Ipv4Addr::LOCALHOST, &here).unwrap();
+        // A stranger without the token is dropped; the host's stream still lands.
+        std::net::TcpStream::connect(back.address)
+            .unwrap()
+            .write_all(b"0123456789abcdef0123456789abcdef\ntar")
+            .unwrap();
+        let sent = Command::new("bash")
+            .current_dir(&host)
+            .arg("-c")
+            .arg(format!(
+                "code=0\n{}exit $code",
+                back.send("find .local -type f", "the host")
+            ))
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        back.finish().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(here.join(".local/traces/a.trace")).unwrap(),
+            "ride"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_output_outside_local_comes_back_to_the_path_asked_for() {
+        let root = Path::new("/work/cycling");
+        let mut args: Vec<String> = ["get", "traces/a.trace", "/elsewhere/a.trace"]
+            .map(str::to_owned)
+            .into();
+        let moves = output_files(root, "store", &mut args).unwrap();
+        assert!(args[2].starts_with(".local/remote-output/"), "{args:?}");
+        assert_eq!(
+            moves,
+            [(root.join(&args[2]), PathBuf::from("/elsewhere/a.trace"))]
+        );
+        let mut args: Vec<String> = ["/work/cycling/.local/x.png", "--scale", "2"]
+            .map(str::to_owned)
+            .into();
+        assert!(
+            output_files(root, "screenshot", &mut args)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(args[0], ".local/x.png");
     }
 }

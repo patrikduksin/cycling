@@ -45,7 +45,7 @@ works, and the repository provides every other tool.
 Then:
 
 ```sh
-cargo t                             # every Rust test
+cargo t                             # the Rust tests your change can affect
 cargo ci                            # the PR gate: tests, lints and the firmware build
 cargo dev build                     # firmware with the VANA cycling app
 ```

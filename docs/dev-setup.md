@@ -4,7 +4,8 @@ Any x86_64 or aarch64 Linux machine with Nix becomes a cycling development
 machine. [flake.nix](../flake.nix) and its lock own every tool version. Three
 cargo aliases ([.cargo/config.toml](../.cargo/config.toml)) run everything:
 
-- `cargo t`: every Rust test in the workspace through nextest.
+- `cargo t`: the Rust tests the branch can affect, through nextest
+  ([below](#the-pr-gate)); `cargo t --all` runs every test.
 - `cargo ci`: the PR gate ([below](#the-pr-gate)).
 - `cargo dev <task>`: the device and trace tasks. Until they are ported to
   [tools/xtask](../tools/xtask/src/main.rs), it runs `cycling <task>`
@@ -144,13 +145,21 @@ The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
     replaces the `.local/cycling.bin` that `cargo dev flash` writes. The build
     fails a main stack region or a frame past its budget.
   - `test`: `cargo t`. The workspace has no doc tests; a check goes in a unit test.
+    It runs the tests of the packages that own or read a file changed against
+    the merge-base with `origin/main`, and of every package that depends on
+    one (nextest `rdeps()`, dev-dependencies included), plus xtask's boundary
+    tests. A shared path (`Cargo.lock`, a `Cargo.toml`, `tools/xtask` and the
+    rest of `EVERYTHING` in [affected.rs](../tools/xtask/src/affected.rs)) or
+    a path on no list there runs every test. `cargo ci` prints the selection
+    and why; `cargo ci --all` runs everything, as CI on main does. A test
+    fails when a source reads another package's path the lists miss.
   - `lint`: clippy with `-D warnings` over every target, in
     `target/clippy` so it does not wait on the test build's lock, then
     `cargo dev check-format`: rustfmt over the workspace's Rust files that
     differ from where the branch left `origin/main`, which is formatted. On
     main, or when a manifest, rustfmt config or the toolchain changed, it runs
     `cargo fmt --all --check`.
-  - `trouble-host`: the vendored BLE host's tests with
+  - `trouble-host`, only when every test runs: the vendored BLE host's tests with
     `security,peripheral,central,gatt`, which hold its ATT MTU 23 regression.
 - It prints each job's wall time and the total, and the last lines of each
   failed job's log. Then it posts the `ci` commit status on HEAD, success or

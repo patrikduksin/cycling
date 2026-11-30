@@ -11,7 +11,8 @@ run there with its reason. This skill is the one home of the procedure;
 
 While you edit, `cargo t -E 'package(<crate>)'` runs the tests of the crate
 you touch.
-It certifies nothing. `cargo t` and `cargo ci` bound themselves (nextest
+`cargo t` alone runs the tests your changes can affect; `cargo t --all` runs
+every test. It certifies nothing. `cargo t` and `cargo ci` bound themselves (nextest
 kills a test stuck past 180 s): never wrap them in `timeout` or poll them
 with `sleep`.
 

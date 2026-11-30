@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# The primary checkout on main: after a pull, build the release image and its
+# stack checks in the background, and post commit status `release` on HEAD.
+root=$(git rev-parse --show-toplevel) || exit 0
+primary=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)") || exit 0
+[[ $root == "$primary" && $(git symbolic-ref --short -q HEAD) == main ]] || exit 0
+if [[ -z ${CYCLING_ESP_TOOLCHAIN-} ]]; then
+  echo "release check skipped outside the dev shell: run cargo dev release-check" >&2
+  exit 0
+fi
+mkdir -p "$root/.local/release"
+log=$root/.local/release/$(git rev-parse --short=12 HEAD).log
+(cd "$root" && setsid cargo dev release-check >"$log" 2>&1 </dev/null &)
+echo "release check started: $log"

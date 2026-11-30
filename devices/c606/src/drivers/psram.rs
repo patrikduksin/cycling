@@ -328,6 +328,8 @@ pub fn zeroed(len: usize) -> Option<&'static mut [u8]> {
 
 /// `value` moved into external RAM for the program's lifetime. Pass a
 /// constant, so a large value is copied from flash, not built on the stack.
+/// Always inlined: a call would copy the constant onto the caller's stack.
+#[inline(always)]
 pub fn place<T>(value: T) -> Option<&'static mut T> {
     let layout = Layout::new::<T>();
     // SAFETY: callers place non-zero-sized values; the block is never freed.

@@ -182,6 +182,8 @@ pub enum Image {
 pub struct Build {
     /// Built from a checkout with uncommitted changes.
     pub dirty: bool,
+    /// Built with the development profile, not the release one riders flash.
+    pub dev: bool,
     pub image: Image,
 }
 
@@ -192,16 +194,16 @@ impl Build {
             Image::Maintenance => 1,
             Image::ScriptedGnss => 2,
         };
-        self.dirty as u32 | image << 3
+        self.dirty as u32 | image << 3 | (self.dev as u32) << 5
     }
 
     const fn from_bits(bits: u32) -> Option<Self> {
         // Bits 1 and 2 marked VANA and harness builds before every build had
         // both; ignore them so records written by older firmware still read.
-        if bits & !0x1f != 0 {
+        if bits & !0x3f != 0 {
             return None;
         }
-        let image = match bits >> 3 {
+        let image = match bits >> 3 & 0x3 {
             0 => Image::Rider,
             1 => Image::Maintenance,
             2 => Image::ScriptedGnss,
@@ -209,21 +211,34 @@ impl Build {
         };
         Some(Self {
             dirty: bits & 1 != 0,
+            dev: bits & 1 << 5 != 0,
             image,
         })
     }
 
     /// The archived ELF's name after its commit, as `cargo dev build` writes it:
-    /// `-dirty` for uncommitted changes, then `-` and the variant's name.
-    pub const fn suffix(self) -> &'static str {
-        match (self.dirty, self.image) {
-            (false, Image::Rider) => "",
-            (true, Image::Rider) => "-dirty",
-            (false, Image::Maintenance) => "-maintenance",
-            (true, Image::Maintenance) => "-dirty-maintenance",
-            (false, Image::ScriptedGnss) => "-scripted-gnss",
-            (true, Image::ScriptedGnss) => "-dirty-scripted-gnss",
+    /// `-dirty` for uncommitted changes, `-dev` for the development profile,
+    /// then `-` and the variant's name.
+    pub const fn suffix(self) -> Suffix {
+        Suffix(self)
+    }
+}
+
+pub struct Suffix(Build);
+
+impl core::fmt::Display for Suffix {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        if self.0.dirty {
+            f.write_str("-dirty")?;
         }
+        if self.0.dev {
+            f.write_str("-dev")?;
+        }
+        f.write_str(match self.0.image {
+            Image::Rider => "",
+            Image::Maintenance => "-maintenance",
+            Image::ScriptedGnss => "-scripted-gnss",
+        })
     }
 }
 
@@ -448,6 +463,7 @@ mod tests {
             kind: Kind::Panic,
             build: Build {
                 dirty: true,
+                dev: false,
                 image: Image::Rider,
             },
             version: "0.1.0",
@@ -462,17 +478,19 @@ mod tests {
 
     #[test]
     fn each_image_names_the_elf_build_sh_archives_for_it() {
-        for (dirty, image, elf) in [
-            (false, Image::Rider, ""),
-            (true, Image::Maintenance, "-dirty-maintenance"),
-            (false, Image::ScriptedGnss, "-scripted-gnss"),
-            (true, Image::ScriptedGnss, "-dirty-scripted-gnss"),
+        for (dirty, dev, image, elf) in [
+            (false, false, Image::Rider, ""),
+            (false, true, Image::Rider, "-dev"),
+            (true, false, Image::Maintenance, "-dirty-maintenance"),
+            (true, true, Image::Maintenance, "-dirty-dev-maintenance"),
+            (false, false, Image::ScriptedGnss, "-scripted-gnss"),
+            (true, false, Image::ScriptedGnss, "-dirty-scripted-gnss"),
         ] {
-            let build = Build { dirty, image };
+            let build = Build { dirty, dev, image };
             let words = encode(&Panic { build, ..panic() });
             let record = record(&words).expect("valid record");
             assert_eq!(record.build, build);
-            assert_eq!(record.build.suffix(), elf);
+            assert_eq!(std::format!("{}", record.build.suffix()), elf);
         }
     }
 
@@ -481,7 +499,7 @@ mod tests {
         let words = encode(&panic());
         let record = record(&words).expect("valid record");
         assert_eq!(record.kind, Kind::Panic);
-        assert_eq!(record.build.suffix(), "-dirty");
+        assert_eq!(std::format!("{}", record.build.suffix()), "-dirty");
         assert!(record.build.dirty);
         assert!(!record.reported);
         assert_eq!(record.version(), "0.1.0");

@@ -33,7 +33,13 @@ fn main() {
             "cargo dev build hashed VANA features {hashed:?}, but cargo built VANA with {built:?}: name them in tools/xtask/src/firmware.rs"
         );
     }
+    println!("cargo:rerun-if-env-changed=CYCLING_BUILD_DEV");
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("xtensa") {
         println!("cargo:rustc-link-arg-bins=-Tlinkall.x");
+        // Relaxation shortens calls and coalesces literals in the release
+        // image; in a dev relink it costs more than everything else.
+        if std::env::var("CYCLING_BUILD_DEV").as_deref() == Ok("1") {
+            println!("cargo:rustc-link-arg-bins=-Wl,--no-relax");
+        }
     }
 }

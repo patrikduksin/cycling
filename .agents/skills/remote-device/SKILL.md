@@ -53,7 +53,7 @@ Never ssh to the host to run tools there by hand. An explicit `--port` or
 - `CYCLING_*` task settings travel with the command.
 - `stock`, `stock-select` and `backup` need the owner's
   go-ahead in the task; ask rather than run them.
-- `cargo dev flash` is how you leave cycling firmware running after
+- `cargo dev flash` (`--release` before a ride) is how you leave cycling firmware running after
   device tests.
 
 ## Crashes
@@ -77,7 +77,7 @@ crash`), and that trace ends with the pass of the `TEST 12` command.
 
 Decode with `cargo dev terminal CRASH | cargo dev backtrace`, or
 `cargo dev backtrace <log>` for a captured panic print. `cargo dev build` keeps the
-newest 24 builds' ELFs as `.local/elf/<commit>[-dirty].elf` in the
+newest 24 builds' ELFs as `.local/elf/<commit>[-dirty][-dev].elf` in the
 primary checkout (and the last as `.local/cycling.elf`); the record's `elf=`
 picks its own, and decoding refuses an ELF without the record's commit. Post the decoded frames, not raw addresses,
 in the issue or PR. Watchdog and brownout resets leave no record.

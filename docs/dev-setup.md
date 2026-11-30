@@ -82,8 +82,8 @@ pin at once and belongs in its own PR with `cargo ci` results.
   `CARGO_TARGET_DIR` stops every other worktree from reusing those builds.
 - Target dirs stay per worktree, so parallel agents never queue on one cargo
   lock. `CYCLING_FW_TARGET_ROOT` moves the firmware target dirs elsewhere.
-- Firmware always builds release with fat LTO, because the Xtensa runtime
-  assembly needs one codegen unit and LTO.
+- Firmware builds in one of two profiles; see
+  [Dev and release firmware](#dev-and-release-firmware).
 - The firmware compiles with a placeholder commit and build hash, which
   `cargo dev build` writes over in the linked ELF, so a commit that changes
   no firmware input rebuilds nothing.
@@ -96,12 +96,40 @@ pin at once and belongs in its own PR with `cargo ci` results.
   `stack-frames.toml`, then saves the image with espflash. The image, its ELF
   and `stack-frames.md` land in `.local` (`CYCLING_IMAGE_DIR` moves them),
   and each ELF is archived in the primary checkout's `.local/elf`.
-  `cargo dev stack-frames <ELF> --suggest` prints new budgets for a
-  deliberate frame change.
+  `cargo dev stack-frames <ELF> [--release] --suggest` prints new budgets
+  for a deliberate frame change.
 - The tables generated from the manifests (the drivers' `fitted`
   constants, `vana_draw::limits`, the simulator's `models`) and the
   gzipped phone web client are build script outputs in `OUT_DIR`; nothing
   generated is committed.
+
+## Dev and release firmware
+
+| | dev (default) | release (`--release`) |
+| --- | --- | --- |
+| Cargo profile | `firmware-dev`: thin LTO, 16 codegen units, incremental, line tables only, linked without relaxation | `firmware`: fat LTO, one codegen unit, full debug info |
+| Built by | `cargo dev build`, `cargo dev flash`, `cargo ci` | `cargo dev build --release`, `cargo dev flash --release`, the post-merge release check |
+| Relink after a VANA edit | about 10 s at load 8, 11 to 16 s at load 20 | 35 to 75 s, on one core |
+| Frame budgets | `devices/c606/stack-frames-dev.toml` | `devices/c606/stack-frames.toml` |
+| Archived ELF | `.local/elf/<commit>[-dirty]-dev.elf` | `.local/elf/<commit>[-dirty].elf` |
+
+- Ride on a release image: `cargo dev flash --release`. A dev image works on
+  the C606 but is larger, inlines differently and opens deeper frames at
+  boot.
+- Both builds check the main stack region against `[build].stack_budget` and
+  every frame against their own table, and refuse to save an image that
+  fails: a refused build leaves no `cycling.bin` behind to flash.
+- A PR's `cargo ci` builds only the dev image. **A frame or main stack region
+  that only the release image exceeds is caught after merge, not in the
+  PR.** The primary checkout's
+  [post-merge hook](../tools/githooks/post-merge) runs
+  `cargo dev release-check` in the background after each pull of main: it
+  builds the release image with its checks into `.local/release` and posts
+  commit status `release` on that commit, so a red `release` on main names
+  the merge that broke it. Its log is `.local/release/<commit>.log`. Run it by
+  hand on a clean checkout of main the same way.
+- The boot log's `build` line and a crash record's `elf=` say `dev=1` and
+  `-dev`, so a backtrace decodes against the image that crashed.
 
 ## The PR gate
 
@@ -111,7 +139,7 @@ The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
 - `cargo ci` ([tools/xtask](../tools/xtask/src/main.rs)) refuses a tree with
   any change or untracked file: it checks a commit. It then runs four jobs at
   once, each with its output in `target/ci/<job>.log`:
-  - `firmware`: `cargo dev build` with the image in `.local/ci`, so it never
+  - `firmware`: `cargo dev build` (the dev image) with the image in `.local/ci`, so it never
     replaces the `.local/cycling.bin` that `cargo dev flash` writes. The build
     fails a main stack region or a frame past its budget.
   - `test`: `cargo t`. The workspace has no doc tests; a check goes in a unit test.

@@ -362,6 +362,7 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
     let checkout =
         std::env::var("CYCLING_DEVICE_CHECKOUT").unwrap_or_else(|_| "projects/cycling".into());
     let mut task = task.to_owned();
+    let mut args = args.to_vec();
     if task == "build" {
         return Err(
             "run cargo dev flash: it builds here and flashes there; build is not a device task"
@@ -371,6 +372,11 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
     if task == "flash" || task == "flash-maintenance" {
         let mut build = crate::cargo(root);
         build.args(["dev", "build"]);
+        let before = args.len();
+        args.retain(|arg| arg != "--release");
+        if args.len() != before {
+            build.arg("--release");
+        }
         if task == "flash-maintenance" {
             build.args(["--variant", "maintenance"]);
         }
@@ -379,7 +385,6 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
         }
         task = "flash-image".into();
     }
-    let mut args = args.to_vec();
     let inputs = input_files(&task, &mut args)?;
     let send = if !inputs.is_empty() {
         let mut tar = Command::new("tar");

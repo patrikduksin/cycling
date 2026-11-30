@@ -24,9 +24,19 @@ codegen-units = 1
 debug = 2
 overflow-checks = true
 
+# The image riders flash: `cargo dev build --release`.
 [profile.firmware]
 inherits = "release"
 panic = "abort"
+
+# Every other firmware build, `cargo ci`'s among them: a VANA edit relinks in
+# seconds. Without LTO, GNU ld takes longer than this over the unpruned crates.
+[profile.firmware-dev]
+inherits = "firmware"
+lto = "thin"
+codegen-units = 16
+incremental = true
+debug = "line-tables-only"
 
 [profile.tools]
 inherits = "release"

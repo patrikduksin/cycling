@@ -138,7 +138,10 @@ backup is `.local/device/flash.bin` with its `manifest.json`.
 
 ## Firmware build
 
-`cargo dev build` makes the firmware riders flash. VANA and the diagnostic
+`cargo dev build` makes the dev image and `cargo dev build --release` the one
+riders flash ([dev and release firmware](../../../docs/dev-setup.md#dev-and-release-firmware)).
+Before a ride, leave a release image on the device: `cargo dev flash --release`.
+VANA and the diagnostic
 harness are always compiled into it. The `[build].variants` of
 [device.toml](../../../devices/c606/device.toml) add other images through
 `cargo dev build --variant NAME`: `maintenance` (the MMC maintenance image that

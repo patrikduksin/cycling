@@ -1,0 +1,25 @@
+# The development profile's frame budgets (`cargo dev build`, `cargo ci`).
+# stack-frames.toml holds the release image's, and its header says how the
+# rules match. Thin LTO inlines differently, so these differ from it in two
+# frames, both boot-only:
+# - `external` and `Runtime::new` each hold the runtime: thin LTO does not
+#   inline `Runtime::new` across crates, so the value is built in its frame
+#   and copied into `external`'s. Nested, they take about 50 KB of the main
+#   stack once at boot, under a console task poll of about 1.3 KB, and are
+#   gone before the console loop starts.
+# - The console task's closure is inlined into its poll, so its rule is gone.
+# Every other budget is the release one: dev frames sit at or below them.
+
+"cycling_os::external::<*>" = 26418
+"<vana::app::Runtime>::new" = 28389
+"<embassy_executor::raw::util::UninitCell<cycling_os::__console_task::__console_task_inner_function::{closure#0}>>::write_in_place::<*>" = 1056
+"<embassy_executor::raw::TaskStorage<cycling_os::__main::____embassy_main_task::____embassy_main_task_inner_function::{closure#0}>>::poll" = 14502
+"<vana::app::Runtime>::present::<*>" = 12021
+"<vana::app::Runtime>::draw_boot::<*>" = 7712
+"<vana::app::Runtime>::record::<*>" = 5680
+"<vana::screens::workout::View>::new" = 5040
+"vana::screens::workout::fill::<*>" = 8912
+"vana::screens::ride::climb_frame" = 4208
+"<firmware_shell::storage::Store<*> as firmware_shell::storage::Settings>::load" = 5792
+"<embassy_executor::raw::TaskStorage<c606_firmware::drivers::bluetooth::__start_task::__start_task_inner_function::{closure#0}>>::poll" = 7328
+"*" = 5520

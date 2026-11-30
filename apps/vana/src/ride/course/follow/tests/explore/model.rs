@@ -117,7 +117,7 @@ impl Bounds {
             courses: 2,
             new_rides: 1,
             let_goes: 1,
-            max_fixes: Some(8),
+            max_fixes: Some(6),
             starts_following: false,
         }
     }

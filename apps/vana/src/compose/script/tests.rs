@@ -3,7 +3,7 @@ use super::guests::{
     BENCH, CHATTY, COUNTDOWN, CTOR, FILL, FLAT, NULLSLICE, OUTSIDE, RIGHTEDGE, RINGLEFT, RUNAWAY,
     SPIN, TREND, WIDE, WIDTHS,
 };
-use super::host::{Call, Job};
+use super::host::{CALL, Call, FIT, Job, LONGEST, MAX_SECONDS, RING};
 use super::{Fault, LIMIT, Refused, STACK, Trap, install};
 use crate::compose::data::{Data, Effort, Metric};
 use crate::compose::input::Controls;
@@ -15,6 +15,7 @@ use crate::compose::solve::{Rect16, Solved};
 use crate::compose::tile::Form;
 use crate::screens::canvas::{Canvas, Shape};
 use crate::screens::scaled::BASE;
+use core::cell::Cell;
 use firmware_shell::rendering::font::SPILL;
 use std::boxed::Box;
 use std::string::ToString;
@@ -64,6 +65,7 @@ struct Ride {
     elapsed: Option<i32>,
     /// Watts, one a second, newest last.
     power: Vec<i32>,
+    reads: Cell<u32>,
 }
 
 impl Data for Ride {
@@ -78,6 +80,7 @@ impl Data for Ride {
         None
     }
     fn sample(&self, metric: Metric, ago: u16) -> Option<i32> {
+        self.reads.set(self.reads.get() + 1);
         let back = self.power.len().checked_sub(1 + usize::from(ago))?;
         (metric == Metric::Power).then(|| self.power[back])
     }
@@ -342,15 +345,13 @@ fn a_module_that_fills_or_copies_memory_or_a_table_in_one_instruction_is_refused
     assert!(refused.ends_with("unsupported opcode d0"), "{refused}");
 }
 
-/// `wasm`'s `draw` of look `look` into `rect`, outside accept: its result,
-/// what it drew and how long it took.
 fn draw_once(
     wasm: &[u8],
     rect: Rect16,
     form: Form,
     look: u32,
     data: &dyn Data,
-) -> (Result<(), Trap>, Canvas, std::time::Duration) {
+) -> (Result<(), Trap>, Canvas, Work) {
     super::runtime(|floor| {
         // SAFETY: the script table is held for the whole closure.
         let module = unsafe { wamr::Module::load(wasm) }.unwrap();
@@ -358,17 +359,22 @@ fn draw_once(
         let draw = instance.func(c"draw").unwrap();
         let mut canvas = Canvas::EMPTY;
         let mut args = [look, u32::from(rect.width()), u32::from(rect.height())];
-        let start = Instant::now();
-        let result = Call::new(&BASE, Job::draw(rect, &form, data, &mut canvas)).run(
-            &mut instance,
-            draw,
-            &mut args,
-        );
-        let took = start.elapsed();
+        let mut call = Call::new(&BASE, Job::draw(rect, &form, data, &mut canvas));
+        let result = call.run(&mut instance, draw, &mut args);
+        let work = Work {
+            left: call.work_left(),
+            calls: call.calls(),
+        };
+        drop(call);
         drop(instance);
-        (result, canvas, took)
+        (result, canvas, work)
     })
     .unwrap()
+}
+
+struct Work {
+    left: u32,
+    calls: u32,
 }
 
 const BOX: Rect16 = Rect16 {
@@ -443,36 +449,23 @@ fn a_native_reads_at_most_the_characters_a_line_draws() {
             super::host::guest_text(core::ptr::null(), 0),
         )
     };
-    assert_eq!(text.len(), super::host::LONGEST);
+    assert_eq!(text.len(), LONGEST);
     assert!(empty.is_empty());
 }
 
 #[test]
-fn a_draw_that_measures_or_fills_over_and_over_stops_about_as_fast_as_a_spin() {
+fn a_draw_that_measures_or_fills_over_and_over_runs_out_of_its_limit() {
     let form = Form {
         width: 100,
         height: 100,
         shapes: 0,
         runs: 0,
     };
-    let best = |wasm| {
-        (0..5)
-            .map(|_| draw_once(wasm, BOX, form, 0, &Ride::default()))
-            .map(|(result, _, took)| {
-                assert_eq!(result, Err(Trap::Limit));
-                took
-            })
-            .min()
-            .unwrap()
-    };
-    let spin = best(SPIN);
-    for (name, wasm) in [("widths", WIDTHS), ("fill", FILL)] {
-        let took = best(wasm);
-        assert!(
-            took < 3 * spin,
-            "{name}: {took:?} against a spin's {spin:?}"
-        );
-    }
+    let (result, _, work) = draw_once(WIDTHS, BOX, form, 0, &Ride::default());
+    assert_eq!(result, Err(Trap::Limit));
+    assert!(work.left < CALL + LONGEST as u32, "{} left", work.left);
+    let (result, _, _) = draw_once(FILL, BOX, form, 0, &Ride::default());
+    assert_eq!(result, Err(Trap::Limit));
 }
 
 #[test]
@@ -498,26 +491,35 @@ fn a_draw_that_calls_one_native_over_and_over_runs_out_of_host_work() {
         right: 220,
         bottom: 220,
     };
-    let ride = Ride {
-        power: (0..700).collect(),
-        ..Ride::default()
-    };
-    let best = |wasm, native| {
-        (0..5)
-            .map(|_| draw_once(wasm, rect, form, native, &ride))
-            .map(|(result, _, took)| {
-                assert_eq!(result, Err(Trap::Limit), "native {native}");
-                took
-            })
-            .min()
-            .unwrap()
-    };
-    let spin = best(SPIN, 0);
-    for native in 0..9 {
-        let took = best(CHATTY, native);
+    let line = LONGEST as u32;
+    let prices = [
+        CALL + line,
+        CALL,
+        CALL,
+        CALL,
+        CALL,
+        CALL,
+        CALL + RING,
+        CALL + FIT * line,
+        CALL + MAX_SECONDS as u32 + 1,
+    ];
+    for (native, price) in (0..).zip(prices) {
+        let ride = Ride {
+            power: (0..700).collect(),
+            ..Ride::default()
+        };
+        let (result, _, work) = draw_once(CHATTY, rect, form, native, &ride);
+        assert_eq!(result, Err(Trap::Limit), "native {native}");
+        assert!(work.left < price, "native {native}: {} left", work.left);
         assert!(
-            took < 3 * spin,
-            "native {native}: {took:?} against a spin's {spin:?}"
+            work.calls <= LIMIT / price + 1,
+            "native {native}: {} calls",
+            work.calls
+        );
+        let reads = ride.reads.get();
+        assert!(
+            reads <= 2 * (LIMIT - work.left),
+            "native {native}: {reads} reads"
         );
     }
 }

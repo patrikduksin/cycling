@@ -10,7 +10,7 @@ use crate::screens::workout::Page;
 invariants! {
     pub enum Rule of runtime: Runtime {
         PhoneWhileRecording: "phone session open while recording"
-            if runtime.phone_status().is_some() && runtime.recorder_busy(),
+            if runtime.phone_status().is_some() && runtime.ride.recording(),
         TurningOffWhileRecording: "turning-off frame shown while recording"
             if matches!(runtime.power.sheet, Sheet::TurningOff { .. }) && runtime.recorder_busy(),
         ConfirmOffWhileRecording: "turn-off question shown while recording"

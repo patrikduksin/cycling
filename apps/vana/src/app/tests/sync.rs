@@ -565,6 +565,7 @@ fn the_page_clears_synced_rides_without_asking() {
         clear_rides(&mut phone, &token),
         (202, r#"{"clear":"clearing"}"#.into())
     );
+    assert_eq!(phone.runtime.broken(), None);
     assert_ne!(phone.runtime.navigation.page(), Page::LoseRides);
     wipe_stages(phone.runtime, phone.journal, phone.now);
     assert_eq!(clear_state(&mut phone, &token), r#""cleared""#);

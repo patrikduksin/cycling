@@ -63,8 +63,9 @@ pin at once and belongs in its own PR with `cargo ci` results.
   workspace crate, build script, proc macro or test binary of another
   worktree.
 - A new linked worktree starts with the primary checkout's build dirs
-  instead. The dev shell sets `core.hooksPath` to `tools/githooks`, whose
-  `post-checkout` runs [seed](../tools/githooks/seed) after `git worktree
+  instead. The dev shell sets `core.hooksPath` to the primary checkout's
+  `tools/githooks`, an absolute path, so a worktree on an older branch
+  seeds too. Its `post-checkout` runs [seed](../tools/githooks/seed) after `git worktree
   add`. It reflink copies `target/`, `vendor/trouble-host/target/` and
   `.local/firmware` (btrfs or XFS; elsewhere it copies nothing), then gives
   every tracked file and directory whose content matches the primary's

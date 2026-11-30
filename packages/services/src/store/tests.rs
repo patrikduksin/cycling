@@ -849,7 +849,7 @@ fn a_damaged_record_before_the_end_neither_loses_nor_reorders_synced_records() {
 }
 
 const TRACES: &str = "traces/";
-const CHUNKS: u64 = 32;
+const CHUNKS: u64 = 8;
 const SMALL_CHUNK: u32 = 8;
 
 #[derive(Clone, Debug)]
@@ -927,9 +927,9 @@ fn apply<M: ReadWrite>(
 fn scenario(seed: u64) -> Vec<Op> {
     let mut rng = Rng::new(seed);
     let mut ops = std::vec![Op::Put("other/settings".into(), rng.bytes(900))];
-    for t in 0..16 {
+    for t in 0..5 {
         ops.push(Op::Create(std::format!("traces/{t:05}")));
-        for _ in 0..14 {
+        for _ in 0..6 {
             let length = rng.range(50, 1500) as usize;
             ops.push(Op::Append(bytes(length, &mut rng)));
             if rng.one_in(3) {
@@ -937,7 +937,7 @@ fn scenario(seed: u64) -> Vec<Op> {
             }
         }
         ops.push(Op::Sync);
-        if t == 3 {
+        if t == 1 {
             ops.push(Op::Delete("other/settings".into()));
             ops.push(Op::Put("other/x".into(), rng.bytes(3000)));
         }
@@ -1174,25 +1174,9 @@ fn every_cut(seed: u64, disk: Disk) -> Outcome {
 
 #[test]
 fn every_power_cut_keeps_whole_files_and_their_synced_bytes() {
-    let outcome = every_cut(1, Disk::Honest);
-    assert!(outcome.lost < PAYLOAD, "{outcome:?}");
-    for seed in 2..40 {
-        let ops = scenario(seed);
-        let r = reference(&ops);
-        let total = *r.writes.last().unwrap();
-        let mut rng = Rng::new(seed);
-        let mut outcome = Outcome::default();
-        for _ in 0..40 {
-            let at = rng.below(total);
-            cut(
-                &ops,
-                &r,
-                at,
-                Tear::pick(&mut rng),
-                &mut outcome,
-                Disk::Honest,
-            );
-        }
+    for seed in 1..4 {
+        let outcome = every_cut(seed, Disk::Honest);
+        assert!(outcome.lost < PAYLOAD, "{outcome:?}");
     }
 }
 

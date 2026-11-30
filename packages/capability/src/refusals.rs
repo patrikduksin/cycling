@@ -13,8 +13,6 @@ fn expanded(source: &str) -> syn::Result<String> {
     expand(args, item).map(|tokens| tokens.to_string())
 }
 
-/// Each case is a declaration the attribute refuses and the nearest one it
-/// accepts.
 #[test]
 fn the_attribute_refuses_each_malformed_declaration_and_accepts_its_fix() {
     let cases: &[(&str, &str, &str)] = &[
@@ -182,7 +180,8 @@ fn the_attribute_refuses_each_malformed_declaration_and_accepts_its_fix() {
             "An outside capability says why.",
             r#"#[capability(id = 200, outside = "")] trait Lamp { fn read(&mut self) -> Option<u8>; }"#,
             r#"#[capability(id = 200, outside = "a byte pipe")] trait Lamp { fn read(&mut self) -> Option<u8>; }"#,
-        ),    ];
+        ),
+    ];
     for (why, refused, accepted) in cases {
         assert!(expanded(refused).is_err(), "{why}\naccepted: {refused}");
         if let Err(error) = expanded(accepted) {

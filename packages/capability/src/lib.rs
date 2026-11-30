@@ -7,9 +7,9 @@ use syn::{
 };
 
 mod recorder;
-mod replay;
 #[cfg(test)]
 mod refusals;
+mod replay;
 
 const KINDS: &str = "#[observe], #[take], #[request], #[sink], #[media(..)], #[command], #[derived] or #[unrecorded(\"reason\")]";
 const ROLES: &str = "#[clock], #[at], #[out], #[input] or #[len]";

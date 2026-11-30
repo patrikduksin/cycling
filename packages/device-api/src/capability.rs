@@ -8,8 +8,7 @@
 //! emits the trait for `&mut T` and, for a recorded capability, a
 //! `<Trait>Recorder` that records each call into a
 //! [`Journal`](crate::journal::Journal). The attribute refuses a
-//! declaration it cannot record; `packages/capability/src/refusals.rs` lists
-//! each refusal with the declaration it accepts instead.
+//! declaration it cannot record.
 //!
 //! ```text
 //! use device_api::capability::capability;

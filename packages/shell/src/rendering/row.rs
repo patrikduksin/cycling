@@ -15,8 +15,7 @@ use super::work;
 use core::ops::Range;
 
 /// A colour as the display shows it: a palette colour through a look, or
-/// one worked out from such colours. [`Row::span`] takes a palette colour
-/// and [`Row::span_shown`] a `Shown`, so neither passes for the other.
+/// one worked out from such colours.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct Shown(pub u16);

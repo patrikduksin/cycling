@@ -88,8 +88,6 @@ impl Most {
     }
 }
 
-/// Map pages draw their track, course and sign through the light look; the
-/// other screens are drawn from the kit in their theme's own colours.
 macro_rules! paints_through_the_light_look {
     ($($test:ident: $scene:literal,)*) => {$(
         #[test]

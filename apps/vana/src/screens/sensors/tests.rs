@@ -1093,7 +1093,6 @@ fn crowded_sensor_pages_never_overlap_clip_or_drop_anything() {
     }
 }
 
-/// Each crowded page on one panel, the panels taken in turn.
 #[test]
 fn painted_rows_match_the_per_pixel_reference() {
     let pages = crowded();

@@ -35,6 +35,8 @@ Three commands run everything, from the flake dev shell
   Trouble Host tests and the generated-file checks at once, prints each job's wall time, and posts the
   `ci` commit status on HEAD. Push first. It takes under a minute on a warm
   tree.
+- `cargo t` and `cargo ci` bound themselves: nextest kills a test stuck
+  past 180 s. Never wrap them in `timeout` or poll them with `sleep`.
 - `cargo dev <task>`: device and trace tasks, the same as `cycling <task>`
   (flash, logs, terminal, trace and the rest; `cycling` alone lists them).
   They run the Python in `tools/devtools` until they are ported.

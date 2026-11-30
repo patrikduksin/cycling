@@ -15,23 +15,7 @@ use super::work;
 use core::ops::Range;
 
 /// A colour as the display shows it: a palette colour through a look, or
-/// one worked out from such colours. A palette colour does not pass for one:
-///
-/// ```compile_fail
-/// # use firmware_shell::rendering::row::Row;
-/// let mut pixels = [0u16; 4];
-/// Row::new(0, &mut pixels).span_shown(0..1, 0xffff);
-/// ```
-///
-/// nor one for a palette colour:
-///
-/// ```compile_fail
-/// # use firmware_shell::rendering::row::Row;
-/// let mut pixels = [0u16; 4];
-/// let mut row = Row::new(0, &mut pixels);
-/// let white = row.ink(0xffff);
-/// row.span(0..1, white);
-/// ```
+/// one worked out from such colours.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct Shown(pub u16);

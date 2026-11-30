@@ -10,6 +10,7 @@ use super::workout::{Page, View};
 use super::{Device, look};
 use crate::clock::Local;
 use crate::compose::builtin::{Laids, ScreenId};
+use crate::ride::climb::Summary;
 use crate::ride::log::Status;
 use std::string::String;
 use std::vec::Vec;
@@ -67,6 +68,20 @@ const PAGES: &[(&str, &str, Fill)] = &[
     ("ride-climb", "flat", |v| {
         ride(v, RidePage::Climb, Status::Recording);
         v.show_climb(ClimbLent::NONE);
+    }),
+    ("ride-climb", "climbing", |v| {
+        ride(v, RidePage::Climb, Status::Recording);
+        v.show_climb(ClimbLent {
+            climbing: Some(Summary {
+                start_mm: 1_000_000,
+                start_altitude_dm: 6_000,
+                gain_dm: 420,
+                length_mm: 700_000,
+                time_ms: 180_000,
+                steepest_tenths: Some(81),
+            }),
+            ..ClimbLent::NONE
+        });
     }),
     ("ride-workout", "ftp-twenty", |v| {
         ride(v, RidePage::Workout, Status::Recording);

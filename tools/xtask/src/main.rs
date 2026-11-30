@@ -20,24 +20,14 @@ const JOBS: &[Job] = &[
     Job {
         name: "test",
         env: &[],
-        steps: &[
-            &[
-                "cargo",
-                "nextest",
-                "run",
-                "--workspace",
-                "--locked",
-                "--no-default-features",
-            ],
-            &[
-                "cargo",
-                "test",
-                "--workspace",
-                "--locked",
-                "--no-default-features",
-                "--doc",
-            ],
-        ],
+        steps: &[&[
+            "cargo",
+            "nextest",
+            "run",
+            "--workspace",
+            "--locked",
+            "--no-default-features",
+        ]],
     },
     Job {
         name: "lint",

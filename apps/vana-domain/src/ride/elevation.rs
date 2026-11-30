@@ -32,9 +32,15 @@ pub struct Trace {
     generation: u32,
 }
 
+impl Trace {
+    pub const fn new() -> Self {
+        Self::EMPTY
+    }
+}
+
 impl Default for Trace {
     fn default() -> Self {
-        Self::EMPTY
+        Self::new()
     }
 }
 

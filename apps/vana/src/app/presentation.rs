@@ -622,7 +622,7 @@ pub(super) fn arrived_sample(
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 pub(super) struct Readout {
     live: vana_domain::ride::log::Sample,
@@ -632,6 +632,26 @@ pub(super) struct Readout {
     climbing: Option<vana_domain::ride::climb::Summary>,
     training: Option<ride::Training>,
     paused_secs: u32,
+}
+
+impl Readout {
+    pub(super) const fn new() -> Self {
+        Self {
+            live: vana_domain::ride::log::Sample::new(),
+            power_3s_watts: None,
+            totals: vana_domain::ride::totals::Totals::new(),
+            zone_time: vana_domain::ride::zones::ZoneTime::new(),
+            climbing: None,
+            training: None,
+            paused_secs: 0,
+        }
+    }
+}
+
+impl Default for Readout {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -645,10 +665,24 @@ struct Moment {
     climbing: bool,
 }
 
-#[derive(Default)]
 pub(super) struct Shown {
     taken: Option<Moment>,
     readout: Readout,
+}
+
+impl Shown {
+    pub(super) const fn new() -> Self {
+        Self {
+            taken: None,
+            readout: Readout::new(),
+        }
+    }
+}
+
+impl Default for Shown {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 state!(Shown { taken, readout });

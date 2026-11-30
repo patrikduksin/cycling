@@ -266,7 +266,6 @@ enum Job {
     },
 }
 
-#[derive(Default)]
 pub(super) struct Phone {
     session: Option<Session>,
     /// A session to open (`Some(mode)`) or close (`None`), from the screen
@@ -291,6 +290,33 @@ pub(super) struct Phone {
     /// What the phone pulls last changed at this revision
     /// (`Server::announce`): zero at boot, moved by each ride's end.
     revision: u32,
+}
+
+impl Phone {
+    pub(super) const fn new() -> Self {
+        Self {
+            session: None,
+            wanted: None,
+            closed: None,
+            stopping: false,
+            last_id: 0,
+            clear: None,
+            work: None,
+            join: wifi::Join::Idle,
+            bonding: bond::Bonding::new(),
+            page: page::Flow::new(),
+            takeover: page::Takeover::Off,
+            link: PhoneLink::Off,
+            link_due: 0,
+            revision: 0,
+        }
+    }
+}
+
+impl Default for Phone {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[cfg(not(target_os = "none"))]

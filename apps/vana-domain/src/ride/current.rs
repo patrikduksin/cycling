@@ -148,10 +148,25 @@ enum Continuation {
     },
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 struct Scanned {
     internal: Option<origin::Journal>,
     bulk: Option<origin::RideLog>,
+}
+
+impl Scanned {
+    const fn new() -> Self {
+        Self {
+            internal: None,
+            bulk: None,
+        }
+    }
+}
+
+impl Default for Scanned {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Where both ride journals stood when their boot scans ended, before VANA
@@ -163,34 +178,40 @@ pub struct Journals {
     pub bulk: origin::RideLog,
 }
 
-impl Default for Ride {
-    fn default() -> Self {
+impl Ride {
+    pub const fn new() -> Self {
         Self {
             internal: Recorder::new(Medium::Internal),
             bulk: Recorder::new(Medium::Bulk),
-            internal_media: InternalState::default(),
-            bulk_media: BulkState::default(),
+            internal_media: InternalState::new(),
+            bulk_media: BulkState::new(),
             request: Request::Idle,
             request_on: Medium::Internal,
             host: Request::Idle,
             next_token: 1,
-            totals: Totals::default(),
+            totals: Totals::new(),
             counted_ms: 0,
-            laps: Laps::default(),
-            zone_time: ZoneTime::default(),
-            power: PowerTrace::default(),
-            trace: Trace::default(),
-            climbs: Climbs::default(),
+            laps: Laps::new(),
+            zone_time: ZoneTime::new(),
+            power: PowerTrace::new(),
+            trace: Trace::new(),
+            climbs: Climbs::new(),
             settled: None,
             altitude_fresh: false,
-            auto: Auto::default(),
+            auto: Auto::new(),
             continuation: Continuation::None,
             last: None,
             outing: Outing(0),
-            scanned: Scanned::default(),
+            scanned: Scanned::new(),
             volatile_store: None,
             renew_store: false,
         }
+    }
+}
+
+impl Default for Ride {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

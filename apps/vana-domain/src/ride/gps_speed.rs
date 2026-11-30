@@ -53,12 +53,28 @@ pub enum Ground {
     Measured(u32),
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 struct Fix {
     epoch_ms: u32,
     latitude_e7: i32,
     longitude_e7: i32,
+}
+
+impl Fix {
+    const fn new() -> Self {
+        Self {
+            epoch_ms: 0,
+            latitude_e7: 0,
+            longitude_e7: 0,
+        }
+    }
+}
+
+impl Default for Fix {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -69,7 +85,6 @@ struct Latest {
     good: bool,
 }
 
-#[derive(Default)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 pub struct GpsSpeed {
     latest: Option<Latest>,
@@ -81,6 +96,26 @@ pub struct GpsSpeed {
     deltas_len: usize,
     deltas_next: usize,
     doppler: Option<(u32, u32)>,
+}
+
+impl GpsSpeed {
+    pub const fn new() -> Self {
+        Self {
+            latest: None,
+            window: [const { Fix::new() }; WINDOW],
+            window_len: 0,
+            deltas: [0; 3],
+            deltas_len: 0,
+            deltas_next: 0,
+            doppler: None,
+        }
+    }
+}
+
+impl Default for GpsSpeed {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl GpsSpeed {

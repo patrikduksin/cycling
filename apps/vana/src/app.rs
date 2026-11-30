@@ -181,50 +181,71 @@ impl firmware_services::why::State for Runtime {
 }
 
 impl Runtime {
+    /// A runtime for `device`, ready for its first pass.
     pub fn new(
         profile: Profile,
         product: vana_domain::Product,
         device: &'static vana_draw::Device,
     ) -> Self {
+        let mut runtime = Self::unsolved(product, device);
+        runtime.start(profile);
+        runtime
+    }
+
+    /// The runtime before [`Runtime::start`]. A const fn, so a board can
+    /// bind it to a `const` and copy it into memory it owns: no stack frame
+    /// ever holds the runtime, whichever functions the compiler inlines.
+    pub const fn unsolved(
+        product: vana_domain::Product,
+        device: &'static vana_draw::Device,
+    ) -> Self {
         Self {
             product,
-            navigation: navigation::Navigation::default(),
-            phone: phone::Phone::default(),
-            display: presentation::Display::default(),
+            navigation: navigation::Navigation::new(),
+            phone: phone::Phone::new(),
+            display: presentation::Display::Active { next_frame_ms: 0 },
             startup: None,
             menu: Menu::new(),
-            discovery: sensor_links::Discovery::default(),
-            links: sensor_links::Links::default(),
+            discovery: sensor_links::Discovery::new(),
+            links: sensor_links::Links::new(),
             calibration: calibration::Phase::Idle,
             calibrated: None,
-            readings: readings::Readings::default(),
-            sensors: Client::new(profile),
-            ride: vana_domain::ride::current::Ride::default(),
-            sync: sync::Sync::default(),
-            notices: ride_control::Notices::default(),
-            preferences: preferences::Preferences::default(),
-            format: format::Format::default(),
+            readings: readings::Readings::new(),
+            sensors: Client::new(Profile::Unset),
+            ride: vana_domain::ride::current::Ride::new(),
+            sync: sync::Sync::new(),
+            notices: ride_control::Notices::new(),
+            preferences: preferences::Preferences::new(),
+            format: format::Format::Unread,
             card_probe: None,
-            power: power::Power::default(),
-            timing: timing::Timing::default(),
-            training: training::Training::default(),
-            cues: cues::Cues::default(),
-            marks: mark::Marks::default(),
+            power: power::Power::new(),
+            timing: timing::Timing::new(),
+            training: training::Training::new(),
+            cues: cues::Cues::new(),
+            marks: mark::Marks::new(),
             lookahead: None,
-            motion: motion::Motion::default(),
-            shown: presentation::Shown::default(),
-            done: crate::screens::done::Done::default(),
-            alerts: vana_domain::ride::alerts::Alerts::default(),
+            motion: motion::Motion::new(true),
+            shown: presentation::Shown::new(),
+            done: crate::screens::done::Done::DEFAULT,
+            alerts: vana_domain::ride::alerts::Alerts::new(),
             track: None,
             overrides: None,
-            reported: seen::Reported::default(),
+            reported: seen::Reported::new(),
             storage_worked: false,
             micros_clock: None,
             latency_clock: None,
-            composition: composition::Composition::new(device),
+            composition: composition::Composition::UNSOLVED,
             device,
             clock_set: None,
         }
+    }
+
+    /// What [`Runtime::unsolved`] leaves to run time: the saved sensor's
+    /// BLE profile, and the main page laid out for the device. A board that
+    /// copies `unsolved` calls it once, before the first pass.
+    pub fn start(&mut self, profile: Profile) {
+        self.sensors = Client::new(profile);
+        self.composition.solve(self.device);
     }
 
     /// UTC in ms is `unix_ms` at `now`, as a host or the phone says;

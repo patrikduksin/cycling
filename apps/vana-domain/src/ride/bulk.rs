@@ -188,12 +188,12 @@ pub struct BulkState {
     boot_reads: u32,
 }
 
-impl Default for BulkState {
-    fn default() -> Self {
+impl BulkState {
+    pub const fn new() -> Self {
         Self {
             region: Region::Unread,
             rides: None,
-            recovery: Some(LogRecovery::new(TAG, u64::from(CHECKPOINT_RECORDS))),
+            recovery: Some(LogRecovery::new(TAG, CHECKPOINT_RECORDS as u64)),
             scanner: None,
             log: None,
             since_checkpoint: 0,
@@ -201,6 +201,12 @@ impl Default for BulkState {
             sector: [0; 512],
             boot_reads: 0,
         }
+    }
+}
+
+impl Default for BulkState {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

@@ -42,8 +42,8 @@ pub struct PowerLoad {
     power_ms: u64,
 }
 
-impl Default for PowerLoad {
-    fn default() -> Self {
+impl PowerLoad {
+    pub const fn new() -> Self {
         Self {
             window: [0; WINDOW],
             window_len: 0,
@@ -53,6 +53,12 @@ impl Default for PowerLoad {
             np_count: 0,
             power_ms: 0,
         }
+    }
+}
+
+impl Default for PowerLoad {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

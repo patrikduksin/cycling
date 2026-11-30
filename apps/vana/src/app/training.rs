@@ -39,7 +39,6 @@ enum Beep {
     Step,
 }
 
-#[derive(Default)]
 pub(super) struct Training {
     /// Today's workout as FILES held it when last read.
     pub(super) today: Option<Workout>,
@@ -59,6 +58,28 @@ pub(super) struct Training {
     pub(super) player: Option<Player>,
     /// What the player reported during the last steps, for the runtime.
     pub(super) events: Events,
+}
+
+impl Training {
+    pub(super) const fn new() -> Self {
+        Self {
+            today: None,
+            read_error: None,
+            read: false,
+            retry_at: 0,
+            chosen: false,
+            beep: None,
+            last: None,
+            player: None,
+            events: Events::new(),
+        }
+    }
+}
+
+impl Default for Training {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 state!(Training {

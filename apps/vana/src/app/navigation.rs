@@ -81,15 +81,15 @@ state!(Navigation {
     chime,
 });
 
-impl Default for Navigation {
-    fn default() -> Self {
+impl Navigation {
+    pub(super) const fn new() -> Self {
         Self {
             page: Page::Boot,
             ride_page: RidePage::Main,
             last_press: 0,
             first_frame: None,
             last_report: [None; 3],
-            touches: Touches::default(),
+            touches: Touches::new(),
             toast: None,
             announced: Status::Ready,
             paused_since: None,
@@ -98,6 +98,12 @@ impl Default for Navigation {
             pause_wrapped: false,
             chime: None,
         }
+    }
+}
+
+impl Default for Navigation {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

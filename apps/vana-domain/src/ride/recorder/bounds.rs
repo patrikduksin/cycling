@@ -1,11 +1,25 @@
 use crate::ride::laps::Marks;
 use crate::ride::log::{SAMPLES_PER_BATCH, Sample};
 
-#[derive(Default)]
 #[cfg_attr(test, derive(Clone, Hash))]
 pub(super) struct Batch {
     samples: heapless::Vec<Sample, SAMPLES_PER_BATCH>,
     pub(super) laps: Marks,
+}
+
+impl Batch {
+    pub(super) const fn new() -> Self {
+        Self {
+            samples: heapless::Vec::new(),
+            laps: Marks::new(),
+        }
+    }
+}
+
+impl Default for Batch {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Batch {

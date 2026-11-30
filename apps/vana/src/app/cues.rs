@@ -197,9 +197,20 @@ pub(super) struct Played {
 }
 
 /// Navigation cues waiting for the buzzer, one of each kind.
-#[derive(Default)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 struct Waiting([bool; 5]);
+
+impl Waiting {
+    const fn new() -> Self {
+        Self([false; 5])
+    }
+}
+
+impl Default for Waiting {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Waiting {
     fn add(&mut self, cue: Navigation) {
@@ -222,7 +233,6 @@ impl Waiting {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Cues {
     pending: Option<(Cue, u64)>,
     navigation_waiting: Waiting,
@@ -231,6 +241,26 @@ pub(super) struct Cues {
     note: u8,
     of: u8,
     played: Option<Played>,
+}
+
+impl Cues {
+    pub(super) const fn new() -> Self {
+        Self {
+            pending: None,
+            navigation_waiting: Waiting::new(),
+            playing: None,
+            run: Sequence::new(),
+            note: 0,
+            of: 0,
+            played: None,
+        }
+    }
+}
+
+impl Default for Cues {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 state!(Cues {

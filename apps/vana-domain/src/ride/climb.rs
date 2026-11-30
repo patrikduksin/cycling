@@ -95,11 +95,27 @@ impl Steepness {
 }
 
 /// Where the altitude was at a recorded distance and time.
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Point {
     altitude_dm: i32,
     distance_mm: u64,
     time_ms: u64,
+}
+
+impl Point {
+    const fn new() -> Self {
+        Self {
+            altitude_dm: 0,
+            distance_mm: 0,
+            time_ms: 0,
+        }
+    }
+}
+
+impl Default for Point {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Point {
@@ -282,7 +298,7 @@ pub struct ProfileSample {
     pub grade_tenths: i16,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Climbs {
     distance_mm: u64,
     time_ms: u64,
@@ -304,6 +320,30 @@ pub struct Climbs {
     vam: Ring<(i16, u16), { VAM_LEN + 1 }>,
     current: Option<Climb>,
     last: Option<Summary>,
+}
+
+impl Climbs {
+    pub const fn new() -> Self {
+        Self {
+            distance_mm: 0,
+            time_ms: 0,
+            latest: None,
+            next_mm: 0,
+            base_dm: 0,
+            gap: false,
+            profile: Ring::empty(0),
+            window: Ring::empty(Point::new()),
+            vam: Ring::empty((0, 0)),
+            current: None,
+            last: None,
+        }
+    }
+}
+
+impl Default for Climbs {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Climbs {

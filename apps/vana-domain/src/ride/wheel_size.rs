@@ -84,7 +84,6 @@ struct Heading {
     length: u64,
 }
 
-#[derive(Default)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 pub struct Calibrator {
     anchor: Option<Sample>,
@@ -103,6 +102,31 @@ pub struct Calibrator {
     sizes: [u32; KEPT],
     sizes_len: usize,
     sizes_next: usize,
+}
+
+impl Calibrator {
+    pub const fn new() -> Self {
+        Self {
+            anchor: None,
+            last_ms: 0,
+            last_speed_mm_s: None,
+            doppler_mm: None,
+            heading: None,
+            distance_mm: 0,
+            revolutions: 0,
+            segments: 0,
+            dropped: 0,
+            sizes: [0; KEPT],
+            sizes_len: 0,
+            sizes_next: 0,
+        }
+    }
+}
+
+impl Default for Calibrator {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Calibrator {

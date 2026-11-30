@@ -132,9 +132,15 @@ impl Status {
 #[repr(C, align(4))]
 pub struct Sector(pub [u8; SECTOR_SIZE]);
 
+impl Sector {
+    pub const fn new() -> Self {
+        Self([0; SECTOR_SIZE])
+    }
+}
+
 impl Default for Sector {
     fn default() -> Self {
-        Self([0; SECTOR_SIZE])
+        Self::new()
     }
 }
 
@@ -214,7 +220,7 @@ impl LapStart {
 const LAP_BYTE: usize = 37;
 const NO_LAP: u8 = 0xff;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg_attr(not(target_os = "none"), derive(Hash))]
 pub struct Sample {
     pub active_ms: u64,
@@ -229,6 +235,30 @@ pub struct Sample {
     pub altitude: Option<Altitude>,
     /// This sample is the first of a lap; see [`LapStart`].
     pub lap: Option<LapStart>,
+}
+
+impl Sample {
+    pub const fn new() -> Self {
+        Self {
+            active_ms: 0,
+            utc_ms: None,
+            location_e7: None,
+            heart_bpm: None,
+            cadence_tenths: None,
+            battery_percent: None,
+            speed_mm_s: None,
+            power_watts: None,
+            gradient_tenths: None,
+            altitude: None,
+            lap: None,
+        }
+    }
+}
+
+impl Default for Sample {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Sample {
@@ -618,7 +648,7 @@ impl Timeline {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg_attr(not(target_os = "none"), derive(Hash))]
 pub struct Catalog {
     pub next_slot: usize,
@@ -630,6 +660,28 @@ pub struct Catalog {
     pub summaries: [Option<Summary>; HISTORY_CAPACITY],
     pub summary_count: u8,
     pub foreign_slot: bool,
+}
+
+impl Catalog {
+    pub const fn new() -> Self {
+        Self {
+            next_slot: 0,
+            next_ride_id: 0,
+            completed: 0,
+            invalid_slots: 0,
+            valid_slots: 0,
+            recovery: None,
+            summaries: [const { None }; HISTORY_CAPACITY],
+            summary_count: 0,
+            foreign_slot: false,
+        }
+    }
+}
+
+impl Default for Catalog {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Catalog {

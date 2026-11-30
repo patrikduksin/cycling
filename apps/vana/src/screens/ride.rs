@@ -437,10 +437,25 @@ const RANGE_MM: u32 = 200_000;
 /// Where the gliding graphics land: each gliding tile's lit run, and each
 /// radar marker's row and whether it is red. A glide needs a frame only
 /// when this changes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pixels {
     glides: [Option<crate::compose::Rect16>; main::GLIDES],
     markers: [Option<(u16, bool)>; 8],
+}
+
+impl Pixels {
+    pub const fn new() -> Self {
+        Self {
+            glides: [const { None }; main::GLIDES],
+            markers: [const { None }; 8],
+        }
+    }
+}
+
+impl Default for Pixels {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// The glides of `main`, when the main page shows, and of the radar strip.

@@ -155,9 +155,23 @@ enum Contact {
     },
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Touches {
     contact: Contact,
+}
+
+impl Touches {
+    pub const fn new() -> Self {
+        Self {
+            contact: Contact::Idle,
+        }
+    }
+}
+
+impl Default for Touches {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Touches {

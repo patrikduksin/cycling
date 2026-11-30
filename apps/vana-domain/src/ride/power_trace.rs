@@ -23,8 +23,8 @@ pub struct PowerTrace {
     powered: bool,
 }
 
-impl Default for PowerTrace {
-    fn default() -> Self {
+impl PowerTrace {
+    pub const fn new() -> Self {
         Self {
             energy: [0; BUCKETS],
             len: 0,
@@ -33,6 +33,12 @@ impl Default for PowerTrace {
             open_energy: 0,
             powered: false,
         }
+    }
+}
+
+impl Default for PowerTrace {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

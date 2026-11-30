@@ -53,14 +53,29 @@ const KEPT: usize = 12;
 const PAIRS: usize = KEPT * (KEPT - 1) / 2;
 const HOUR_MS: u64 = 3_600_000;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Moment {
     at_ms: u64,
     percent: u8,
 }
 
+impl Moment {
+    const fn new() -> Self {
+        Self {
+            at_ms: 0,
+            percent: 0,
+        }
+    }
+}
+
+impl Default for Moment {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The discharge seen so far.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct BatteryLife {
     moments: [Moment; KEPT],
     len: usize,
@@ -76,6 +91,27 @@ pub struct BatteryLife {
     /// Worse of the window and recent rates, in thousandths of a percent per
     /// hour; zero while unknown.
     rate: u32,
+}
+
+impl BatteryLife {
+    pub const fn new() -> Self {
+        Self {
+            moments: [const { Moment::new() }; KEPT],
+            len: 0,
+            low: None,
+            jump_ms: 0,
+            step: 0,
+            rise_since: None,
+            seen_ms: None,
+            rate: 0,
+        }
+    }
+}
+
+impl Default for BatteryLife {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl BatteryLife {

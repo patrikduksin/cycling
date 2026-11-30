@@ -50,7 +50,6 @@ const HEARD_MS: u64 = 15_000;
 /// short: ANT+ sensors broadcast about four times a second.
 const CHOICE_SCAN_MS: u32 = 3_000;
 
-#[derive(Default)]
 pub(super) struct Discovery {
     pub(super) scan: Scan,
     /// The rider asked for a search that has not started yet.
@@ -59,6 +58,24 @@ pub(super) struct Discovery {
     generation: u32,
     searcher: Searcher,
     choice_due_ms: u64,
+}
+
+impl Discovery {
+    pub(super) const fn new() -> Self {
+        Self {
+            scan: Scan::new(),
+            requested: false,
+            generation: 0,
+            searcher: Searcher::Rider,
+            choice_due_ms: 0,
+        }
+    }
+}
+
+impl Default for Discovery {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 state!(Discovery {
@@ -121,7 +138,7 @@ fn seen(ant: &impl Ant, now: u64) -> scan::Seen {
 }
 
 /// Retry state of one saved sensor or closing channel.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 struct Schedule {
     /// Unsuccessful requests since data last arrived.
@@ -140,6 +157,27 @@ struct Schedule {
     /// When the current connected session was first observed.
     connected_ms: Option<u64>,
     silent_since_ms: u64,
+}
+
+impl Schedule {
+    const fn new() -> Self {
+        Self {
+            failures: 0,
+            closes: 0,
+            busy: 0,
+            due_ms: 0,
+            armed: false,
+            refused: None,
+            connected_ms: None,
+            silent_since_ms: 0,
+        }
+    }
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Schedule {
@@ -219,7 +257,6 @@ struct Heard {
     product: Product,
 }
 
-#[derive(Default)]
 pub(super) struct Links {
     schedules: [Schedule; SAVED_CAPACITY],
     closing: heapless::Vec<Closing, SAVED_CAPACITY>,
@@ -228,6 +265,24 @@ pub(super) struct Links {
     /// Save state last shown on the sensor page.
     shown: Option<Persistence>,
     heard: [Option<Heard>; SAVED_CAPACITY],
+}
+
+impl Links {
+    pub(super) const fn new() -> Self {
+        Self {
+            schedules: [const { Schedule::new() }; SAVED_CAPACITY],
+            closing: heapless::Vec::new(),
+            next: 0,
+            shown: None,
+            heard: [const { None }; SAVED_CAPACITY],
+        }
+    }
+}
+
+impl Default for Links {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 state!(Links {

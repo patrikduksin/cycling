@@ -108,11 +108,26 @@ enum Recommit {
 }
 
 /// Scan progress of the internal journal.
-#[derive(Default)]
 pub struct InternalState {
     scan: Scanning,
     sector: Sector,
     torn: Option<usize>,
+}
+
+impl InternalState {
+    pub const fn new() -> Self {
+        Self {
+            scan: Scanning::NotStarted,
+            sector: Sector::new(),
+            torn: None,
+        }
+    }
+}
+
+impl Default for InternalState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[allow(clippy::large_enum_variant)]

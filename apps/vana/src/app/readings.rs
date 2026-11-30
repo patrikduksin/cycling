@@ -182,12 +182,28 @@ impl BatteryNews {
 /// The battery as the device last reported it, and which warnings this
 /// discharge has given. Warnings fire once as the charge falls through each
 /// level and are given again only after charging.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct BatteryWatch {
     percent: Option<u8>,
     charging: Option<bool>,
     /// The lowest warning level already given since the last charge.
     warned: Option<u8>,
+}
+
+impl BatteryWatch {
+    pub(super) const fn new() -> Self {
+        Self {
+            percent: None,
+            charging: None,
+            warned: None,
+        }
+    }
+}
+
+impl Default for BatteryWatch {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl BatteryWatch {
@@ -235,34 +251,40 @@ impl BatteryWatch {
     }
 }
 
-impl Default for Readings {
-    fn default() -> Self {
+impl Readings {
+    pub(super) const fn new() -> Self {
         Self {
-            live: Sample::default(),
+            live: Sample::new(),
             reported: None,
-            speed: Speed::default(),
-            wheel_size: Calibrator::default(),
+            speed: Speed::new(),
+            wheel_size: Calibrator::new(),
             wheel_epoch: None,
             wheel_news: None,
             wheel_pending: None,
-            wheel_sensors: [None; 2],
-            gps: GpsSpeed::default(),
+            wheel_sensors: [const { None }; 2],
+            gps: GpsSpeed::new(),
             motion: Motion::Lost,
-            odometer: Odometer::default(),
-            gradient: Gradient::default(),
+            odometer: Odometer::new(),
+            gradient: Gradient::new(),
             heart: None,
             power: None,
-            crank: Cadence::default(),
-            combined_crank: Cadence::default(),
-            power_3s: Power3s::default(),
+            crank: Cadence::new(),
+            combined_crank: Cadence::new(),
+            power_3s: Power3s::new(),
             power_3s_watts: None,
             radar: Radar::new(),
-            radar_warning: Warning::default(),
-            epochs: [None; Decoded::ALL.len()],
-            battery: BatteryWatch::default(),
-            battery_life: Default::default(),
+            radar_warning: Warning::new(),
+            epochs: [const { None }; Decoded::ALL.len()],
+            battery: BatteryWatch::new(),
+            battery_life: vana_domain::ride::battery_life::BatteryLife::new(),
             battery_news_ms: None,
         }
+    }
+}
+
+impl Default for Readings {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

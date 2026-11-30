@@ -25,16 +25,17 @@ pub struct TrainingProfile {
 }
 
 impl Default for TrainingProfile {
-    /// FTP 215 W reproduces the fixed power table VANA used before profiles.
     fn default() -> Self {
-        Self {
-            ftp_watts: 215,
-            lthr_bpm: 185,
-        }
+        Self::DEFAULT
     }
 }
 
 impl TrainingProfile {
+    /// FTP 215 W reproduces the fixed power table VANA used before profiles.
+    pub const DEFAULT: Self = Self {
+        ftp_watts: 215,
+        lthr_bpm: 185,
+    };
     pub const FTP_WATTS: core::ops::RangeInclusive<u16> = 50..=600;
     pub const LTHR_BPM: core::ops::RangeInclusive<u16> = 80..=220;
 
@@ -103,10 +104,25 @@ fn percent(base: u16, pct: u32) -> u32 {
 
 /// Recorded time in each power and heart rate zone, under the profile in
 /// force at that second. Seconds without a reading count in no zone.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ZoneTime {
     pub power_ms: [u64; POWER_ZONES],
     pub heart_ms: [u64; HEART_ZONES],
+}
+
+impl ZoneTime {
+    pub const fn new() -> Self {
+        Self {
+            power_ms: [0; POWER_ZONES],
+            heart_ms: [0; HEART_ZONES],
+        }
+    }
+}
+
+impl Default for ZoneTime {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ZoneTime {

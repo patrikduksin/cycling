@@ -218,9 +218,21 @@ impl CscMeasurement {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CrankCadence {
     previous: Option<(u16, u16, u64)>,
+}
+
+impl CrankCadence {
+    pub const fn new() -> Self {
+        Self { previous: None }
+    }
+}
+
+impl Default for CrankCadence {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl CrankCadence {
@@ -248,10 +260,25 @@ impl CrankCadence {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CadenceReading {
     rate: CrankCadence,
     latest: Option<(u16, u64)>,
+}
+
+impl CadenceReading {
+    pub const fn new() -> Self {
+        Self {
+            rate: CrankCadence::new(),
+            latest: None,
+        }
+    }
+}
+
+impl Default for CadenceReading {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl CadenceReading {

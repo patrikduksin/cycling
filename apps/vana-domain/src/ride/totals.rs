@@ -73,11 +73,23 @@ enum Trend {
 }
 
 /// A running mean of a reading, counting only samples that carried one.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 struct Mean {
     sum: u64,
     count: u32,
+}
+
+impl Mean {
+    const fn new() -> Self {
+        Self { sum: 0, count: 0 }
+    }
+}
+
+impl Default for Mean {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Mean {
@@ -91,7 +103,7 @@ impl Mean {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 pub struct Totals {
     distance_mm: u64,
@@ -116,6 +128,35 @@ pub struct Totals {
     trend: Trend,
     ascent_dm: u32,
     descent_dm: u32,
+}
+
+impl Totals {
+    pub const fn new() -> Self {
+        Self {
+            distance_mm: 0,
+            moving_ms: 0,
+            max_speed_mm_s: None,
+            energy_mj: 0,
+            max_power: None,
+            load: PowerLoad::new(),
+            heart: Mean::new(),
+            heart_unpowered: Mean::new(),
+            max_heart: None,
+            cadence: Mean::new(),
+            altitude_dm: None,
+            smoothed: 0,
+            anchor_dm: 0,
+            trend: Trend::Level,
+            ascent_dm: 0,
+            descent_dm: 0,
+        }
+    }
+}
+
+impl Default for Totals {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Totals {

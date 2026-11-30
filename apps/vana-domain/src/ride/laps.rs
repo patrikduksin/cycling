@@ -36,10 +36,24 @@ pub const WAITING: usize = 4;
 /// Lap starts waiting, oldest first, each for a sample of its own. Two laps
 /// can close within one sample period, but not many more, so few wait; past
 /// `WAITING` the newest replaces the last.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(test, derive(Hash))]
 pub struct Marks {
     starts: [Option<LapStart>; WAITING],
+}
+
+impl Marks {
+    pub const fn new() -> Self {
+        Self {
+            starts: [const { None }; WAITING],
+        }
+    }
+}
+
+impl Default for Marks {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Marks {
@@ -112,7 +126,7 @@ impl From<Trigger> for LapStart {
 }
 
 /// What one lap added up; the open lap is one too.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "none"), derive(Hash))]
 pub struct Lap {
     /// One for the first lap of a ride.
@@ -138,10 +152,39 @@ pub struct Lap {
 }
 
 impl Lap {
-    fn numbered(number: u16) -> Self {
+    pub const fn new() -> Self {
+        Self {
+            number: 0,
+            time_ms: 0,
+            distance_mm: 0,
+            moving_ms: 0,
+            energy_mj: 0,
+            power_ms: 0,
+            heart_sum: 0,
+            heart_count: 0,
+            heart_unpowered_sum: 0,
+            heart_unpowered_count: 0,
+            max_speed_mm_s: None,
+            max_power: None,
+            max_heart: None,
+            cadence_tenths_sum: 0,
+            cadence_count: 0,
+            trigger: Trigger::Manual,
+        }
+    }
+}
+
+impl Default for Lap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Lap {
+    const fn numbered(number: u16) -> Self {
         Self {
             number,
-            ..Self::default()
+            ..Self::new()
         }
     }
 
@@ -262,16 +305,22 @@ impl firmware_services::why::State for Laps {
     }
 }
 
-impl Default for Laps {
-    fn default() -> Self {
+impl Laps {
+    pub const fn new() -> Self {
         Self {
             current: Lap::numbered(1),
-            history: [Lap::default(); HISTORY],
+            history: [Lap::new(); HISTORY],
             finished: 0,
             closed_at_ms: None,
             by_distance: true,
-            unmarked: Marks::default(),
+            unmarked: Marks::new(),
         }
+    }
+}
+
+impl Default for Laps {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

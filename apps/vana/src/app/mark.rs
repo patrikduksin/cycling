@@ -70,11 +70,26 @@ pub(super) enum MoveReport {
     Held,
 }
 
-#[derive(Default)]
 pub(super) struct Marks {
     hold: Hold,
     count: u16,
     pub(super) made: Option<Mark>,
+}
+
+impl Marks {
+    pub(super) const fn new() -> Self {
+        Self {
+            hold: Hold::Idle,
+            count: 0,
+            made: None,
+        }
+    }
+}
+
+impl Default for Marks {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 state!(Marks { hold, count, made });

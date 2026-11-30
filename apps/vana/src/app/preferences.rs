@@ -67,12 +67,27 @@ impl Theme {
 
 /// The wheel circumference speed and distance are measured with, and who
 /// chose it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wheel {
     /// The size in mm; none until the rider or the calibration sets one.
     pub mm: Option<u16>,
     /// The rider chose the size: the calibration leaves it alone.
     pub manual: bool,
+}
+
+impl Wheel {
+    pub const fn new() -> Self {
+        Self {
+            mm: None,
+            manual: false,
+        }
+    }
+}
+
+impl Default for Wheel {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Wheel {
@@ -136,19 +151,25 @@ pub struct Options {
     pub mode: DisplayMode,
 }
 
-impl Default for Options {
-    fn default() -> Self {
+impl Options {
+    pub const fn new() -> Self {
         Self {
             auto_pause: true,
             sounds: true,
             auto_lap: AutoLap::Every(5),
             theme: Theme::Night,
             zone: Zone::Chile,
-            wheel: Wheel::default(),
-            rider: Rider::default(),
+            wheel: Wheel::new(),
+            rider: Rider::new(),
             alerts: ALERTS_DEFAULT,
-            mode: DisplayMode::default(),
+            mode: DisplayMode::new(),
         }
+    }
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -307,12 +328,18 @@ pub struct DisplayChoice {
     pub dim_secs: u16,
 }
 
-impl Default for DisplayChoice {
-    fn default() -> Self {
+impl DisplayChoice {
+    pub const fn new() -> Self {
         Self {
             brightness: firmware_shell::preferences::DEFAULT_BRIGHTNESS,
             dim_secs: firmware_shell::preferences::DEFAULT_DIM_TIMEOUT_SECS,
         }
+    }
+}
+
+impl Default for DisplayChoice {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -356,13 +383,13 @@ state!(Preferences {
     edit,
 });
 
-impl Default for Preferences {
-    fn default() -> Self {
+impl Preferences {
+    pub(super) const fn new() -> Self {
         Self {
-            profile: TrainingProfile::default(),
-            sensors: Saved::default(),
-            options: Options::default(),
-            display: DisplayChoice::default(),
+            profile: TrainingProfile::DEFAULT,
+            sensors: Saved::new(),
+            options: Options::new(),
+            display: DisplayChoice::new(),
             display_edit: None,
             stored: Stored::Missing,
             changed_at: None,
@@ -370,6 +397,12 @@ impl Default for Preferences {
             failed: false,
             edit: 0,
         }
+    }
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

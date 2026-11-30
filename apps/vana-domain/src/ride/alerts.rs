@@ -180,7 +180,7 @@ impl Alert {
 }
 
 /// One band limit's debounce.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 struct Limit {
     /// Since when the reading has been outside (or, once fired, back inside).
@@ -189,6 +189,21 @@ struct Limit {
     since: Option<u32>,
     /// When it last fired; `None` while armed.
     fired: Option<u32>,
+}
+
+impl Limit {
+    const fn new() -> Self {
+        Self {
+            since: None,
+            fired: None,
+        }
+    }
+}
+
+impl Default for Limit {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Limit {
@@ -229,7 +244,6 @@ impl Limit {
     }
 }
 
-#[derive(Default)]
 pub struct Alerts {
     limits: [Limit; 5],
     /// The ride time of the last eat and drink reminder (0 at the start).
@@ -245,6 +259,27 @@ pub struct Alerts {
     battery_told: bool,
     /// Since when the battery estimate has been under its threshold.
     battery_short_since: Option<u64>,
+}
+
+impl Alerts {
+    pub const fn new() -> Self {
+        Self {
+            limits: [const { Limit::new() }; 5],
+            fuel_at_ms: 0,
+            active_ms: 0,
+            last: None,
+            seen: false,
+            empty_since: None,
+            battery_told: false,
+            battery_short_since: None,
+        }
+    }
+}
+
+impl Default for Alerts {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 state!(Alerts {

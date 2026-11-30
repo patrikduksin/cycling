@@ -16,13 +16,28 @@ pub(super) enum Change {
 /// The phone's bond. The shell's settings own it; this keeps the settings'
 /// bond as of the last save step, for the screens and the driver's hand-off
 /// before the pass.
-#[derive(Default)]
 pub(in crate::app) struct Bonding {
     saved: Option<Bond>,
     pending: Option<Change>,
     /// The settings are foreign and save nothing until `FORMAT FOREIGN`:
     /// no new phone can pair.
     foreign: bool,
+}
+
+impl Bonding {
+    pub(in crate::app) const fn new() -> Self {
+        Self {
+            saved: None,
+            pending: None,
+            foreign: false,
+        }
+    }
+}
+
+impl Default for Bonding {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Bonding {

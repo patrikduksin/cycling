@@ -164,8 +164,8 @@ state!(Power {
     standby,
 });
 
-impl Default for Power {
-    fn default() -> Self {
+impl Power {
+    pub(super) const fn new() -> Self {
         Self {
             sheet: Sheet::Closed,
             auto: AutoOff::Awake,
@@ -175,8 +175,14 @@ impl Default for Power {
             last_activity_ms: 0,
             anchor_e7: None,
             unsaved_warned: None,
-            standby: Standby::default(),
+            standby: Standby::new(),
         }
+    }
+}
+
+impl Default for Power {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -461,13 +467,29 @@ pub const STANDBY_LIT_MS: u64 = 20_000;
 const STANDBY_FRAME_MS: u64 = 500;
 
 /// Charging standby as VANA draws it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Standby {
     /// When standby began; `None` while VANA runs.
     since: Option<u64>,
     next_frame_ms: u64,
     /// The dark frame after the lit period is on the panel.
     dark: bool,
+}
+
+impl Standby {
+    pub(super) const fn new() -> Self {
+        Self {
+            since: None,
+            next_frame_ms: 0,
+            dark: false,
+        }
+    }
+}
+
+impl Default for Standby {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Runtime {

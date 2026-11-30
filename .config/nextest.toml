@@ -1,0 +1,4 @@
+# A hang guard, not a time budget: the slowest real test took 68 s on a
+# loaded machine, so one still running at 180 s is stuck and is killed.
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 3 }

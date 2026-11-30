@@ -807,7 +807,10 @@ fn a_spur_whose_way_back_comes_back_beside_its_base_says_what_the_course_without
         .filter(|shape| on.iter().any(|way| shape.name.ends_with(way)))
         .collect();
     for way in on {
-        assert!(drifts.iter().any(|shape| shape.name.ends_with(way)), "{way}");
+        assert!(
+            drifts.iter().any(|shape| shape.name.ends_with(way)),
+            "{way}"
+        );
     }
     let (mut failed, checked) = unlike(&drifts, &[3.0, 8.0, 10_000.0]);
     failed.retain(|line| !KNOWN_467.iter().any(|known| line.starts_with(known)));

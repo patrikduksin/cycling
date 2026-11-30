@@ -958,38 +958,37 @@ impl<'d, P: PacketPool> ConnectionManager<'d, P> {
     ) -> Result<(), crate::BleHostError<C::Error>>
     where
         C: crate::ControllerCmdSync<bt_hci::cmd::le::LeLongTermKeyRequestReply>
+            + crate::ControllerCmdSync<bt_hci::cmd::le::LeLongTermKeyRequestNegativeReply>
             + crate::ControllerCmdAsync<bt_hci::cmd::le::LeEnableEncryption>,
     {
-        use bt_hci::cmd::le::{LeEnableEncryption, LeLongTermKeyRequestReply};
+        use bt_hci::cmd::le::{LeEnableEncryption, LeLongTermKeyRequestNegativeReply, LeLongTermKeyRequestReply};
 
         match _event {
             crate::security_manager::SecurityEventData::SendLongTermKey(handle, ediv, rand) => {
                 let identity = self.connection_by_handle(handle).and_then(|x| x.peer_identity);
-                if let Some(identity) = identity {
-                    // Match EDIV/Rand against stored bonds to find the correct LTK.
-                    // During active legacy pairing (STK phase), the STK is stored with EDIV=0, Rand=0.
-                    let bond = self.security_manager.get_peer_bond_information(&identity);
-                    #[cfg(not(feature = "legacy-pairing"))]
-                    let ltk = bond.map(|b| b.ltk);
-                    #[cfg(feature = "legacy-pairing")]
-                    let ltk = bond.and_then(|b| {
-                        if b.ediv == ediv && b.rand == rand {
-                            Some(b.ltk)
-                        } else {
-                            None
-                        }
-                    });
-                    if let Some(ltk) = ltk {
-                        let _ = host
-                            .command(LeLongTermKeyRequestReply::new(handle, ltk.to_le_bytes()))
-                            .await?;
+                // Match EDIV/Rand against stored bonds to find the correct LTK.
+                // During active legacy pairing (STK phase), the STK is stored with EDIV=0, Rand=0.
+                let bond = identity.and_then(|identity| self.security_manager.get_peer_bond_information(&identity));
+                #[cfg(not(feature = "legacy-pairing"))]
+                let ltk = bond.map(|b| b.ltk);
+                #[cfg(feature = "legacy-pairing")]
+                let ltk = bond.and_then(|b| {
+                    if b.ediv == ediv && b.rand == rand {
+                        Some(b.ltk)
                     } else {
-                        warn!("[host] Long term key request reply failed, no long term key");
-                        // Send disconnect event to the controller
-                        self.request_handle_disconnect(handle, DisconnectReason::AuthenticationFailure);
+                        None
                     }
+                });
+                if let Some(ltk) = ltk {
+                    let _ = host
+                        .command(LeLongTermKeyRequestReply::new(handle, ltk.to_le_bytes()))
+                        .await?;
                 } else {
-                    warn!("[host] Long term key request reply failed, unknown peer")
+                    // The negative reply makes the central's encryption fail with PIN or Key
+                    // Missing, which tells it this device no longer holds the bond (Core Vol 3
+                    // Part H 2.4.4.2).
+                    warn!("[host] Long term key request without a long term key, sending the negative reply");
+                    let _ = host.command(LeLongTermKeyRequestNegativeReply::new(handle)).await?;
                 }
             }
             crate::security_manager::SecurityEventData::EnableEncryption(handle, bond_info) => {

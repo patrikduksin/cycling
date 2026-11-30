@@ -1811,10 +1811,17 @@ mod tests {
     use core::pin::pin;
     use core::task::{Context, Poll, Waker};
 
-    use super::{CancelledCommandState, ResolvingListUpdate};
+    use bt_hci::cmd::le::LeLongTermKeyRequestNegativeReply;
+    use bt_hci::cmd::Cmd;
+    use bt_hci::param::{AddrKind, BdAddr, ConnHandle, LeConnRole};
+    use embassy_futures::block_on;
+
+    use super::{CancelledCommandState, InitialState, ResolvingListUpdate};
+    use crate::connection::ConnParams;
     use crate::mock_controller::MockController;
     use crate::prelude::DefaultPacketPool;
-    use crate::HostResources;
+    use crate::security_manager::SecurityEventData;
+    use crate::{Address, HostResources};
 
     #[test]
     fn a_command_requested_during_a_resolving_list_sync_waits_for_its_end() {
@@ -1841,5 +1848,46 @@ mod tests {
         assert!(connect.as_mut().poll(&mut cx).is_ready());
         assert!(advertise.as_mut().poll(&mut cx).is_ready());
         assert!(scan.as_mut().poll(&mut cx).is_ready());
+    }
+
+    #[test]
+    fn a_key_request_the_host_cannot_answer_gets_the_negative_reply() {
+        let mut resources: HostResources<_, DefaultPacketPool, 1, 1> = HostResources::new();
+        let mut stack = crate::new(MockController::new(), &mut resources);
+        let host = stack.host();
+        let _ = host.initialized.init(InitialState { acl_max: 27 });
+        let forgotten = ConnHandle::new(0);
+        let unknown = ConnHandle::new(1);
+        host.connections
+            .connect(
+                forgotten,
+                Address::new(AddrKind::RANDOM, BdAddr::new([0x11, 0x22, 0x33, 0x44, 0x55, 0x66])),
+                LeConnRole::Peripheral,
+                ConnParams::new(),
+            )
+            .unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        let Poll::Ready(connection) = host.connections.poll_accept(LeConnRole::Peripheral, &[], Some(&mut cx)) else {
+            panic!("expected the connection to be accepted");
+        };
+
+        for handle in [forgotten, unknown] {
+            block_on(
+                host.connections
+                    .handle_security_event(host, SecurityEventData::SendLongTermKey(handle, 0, [0; 8])),
+            )
+            .unwrap();
+        }
+
+        assert_eq!(
+            host.controller.sent().as_slice(),
+            [LeLongTermKeyRequestNegativeReply::OPCODE; 2],
+            "the controller refuses both key requests, so each central learns the key is missing"
+        );
+        assert!(
+            host.connections.poll_disconnecting(None).is_pending(),
+            "the host leaves the link to the central"
+        );
+        connection.disconnect();
     }
 }

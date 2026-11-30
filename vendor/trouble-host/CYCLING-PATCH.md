@@ -81,3 +81,22 @@ connect requested during the sync waits for it. The `host` test
 `a_command_requested_during_a_resolving_list_sync_waits_for_its_end`
 covers the wait. Upstream `main`, checked 2026-11-29, still runs the sync
 without holding them.
+
+A sixth change, in `src/connection_manager.rs`, answers a Long Term Key
+request the host has no key for with HCI LE Long Term Key Request Negative
+Reply (Core Vol 4 Part E 7.8.26). Upstream the host disconnects with
+Authentication Failure when it knows the peer but holds no bond for it,
+and sends nothing at all for a connection it does not know, which leaves
+the controller waiting. A disconnect tells the central nothing about the
+keys, so a central that still holds a bond reconnects and tries again: an
+iPhone the C606 forgot did that 337 times in 5.5 minutes, and its app saw
+none of it. With the negative reply the central's encryption fails with
+PIN or Key Missing, which is how a central learns the peripheral removed
+the pairing (Core Vol 3 Part H 2.4.4.2; iOS reports
+`CBError.peerRemovedPairingInformation`). The host leaves the unencrypted
+link to the central and the application; the C606 ends it at its proof
+deadline. `SecurityCmds` in `src/lib.rs` requires the command, which
+bt-hci's `ExternalController` implements like every synchronous command.
+The `host` test
+`a_key_request_the_host_cannot_answer_gets_the_negative_reply` covers
+both requests; `MockController` records the opcodes it executes for it.

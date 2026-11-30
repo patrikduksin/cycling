@@ -41,6 +41,23 @@ pub trait Read {
     fn recover(&mut self) -> Result<(), Error>;
 }
 
+/// The whole sectors of a run buffer, or [`Error::Range`] for an empty one or
+/// one that ends inside a sector.
+pub fn sectors(run: &[u8]) -> Result<&[[u8; SECTOR_SIZE]], Error> {
+    match run.as_chunks() {
+        (sectors, []) if !sectors.is_empty() => Ok(sectors),
+        _ => Err(Error::Range),
+    }
+}
+
+/// [`sectors`] for a buffer a read fills.
+pub fn sectors_mut(run: &mut [u8]) -> Result<&mut [[u8; SECTOR_SIZE]], Error> {
+    match run.as_chunks_mut() {
+        (sectors, []) if !sectors.is_empty() => Ok(sectors),
+        _ => Err(Error::Range),
+    }
+}
+
 /// The region the device reads and writes as its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnedInfo {
@@ -59,23 +76,21 @@ impl OwnedInfo {
 
 /// No implicit initialization or formatting. Completion means programming
 /// finished and readback matched.
-/// A failed write may have changed the sector and must never be retried blindly.
+/// A failed write may have changed any sector of its run and must never be
+/// retried blindly.
+///
+/// Reads and writes move a run of contiguous sectors from `sector`: the
+/// buffer holds one or more whole sectors ([`sectors`]), and a buffer of any
+/// other length is [`Error::Range`]. One run costs the medium one command,
+/// so sequential users pass the longest run they hold.
 #[capability(id = 4)]
 pub trait ReadWrite {
     #[request]
     fn owned_info(&mut self) -> Result<OwnedInfo, Error>;
     #[media(read)]
-    fn owned_read(
-        &mut self,
-        #[at] sector: u64,
-        #[out] output: &mut [u8; SECTOR_SIZE],
-    ) -> Result<(), Error>;
+    fn owned_read(&mut self, #[at] sector: u64, #[out] output: &mut [u8]) -> Result<(), Error>;
     #[media(write)]
-    fn owned_write(
-        &mut self,
-        #[at] sector: u64,
-        #[input] input: &[u8; SECTOR_SIZE],
-    ) -> Result<(), Error>;
+    fn owned_write(&mut self, #[at] sector: u64, #[input] input: &[u8]) -> Result<(), Error>;
     /// Unpredictable bits for naming a new store on this medium, so a
     /// reformat never reuses an identity whose sectors may remain. Boards
     /// without a hardware random source return 0.

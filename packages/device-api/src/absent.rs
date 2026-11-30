@@ -251,10 +251,10 @@ impl bulk::ReadWrite for Absent {
     fn owned_info(&mut self) -> Result<bulk::OwnedInfo, bulk::Error> {
         Err(bulk::Error::Unsupported)
     }
-    fn owned_read(&mut self, _: u64, _: &mut [u8; bulk::SECTOR_SIZE]) -> Result<(), bulk::Error> {
+    fn owned_read(&mut self, _: u64, _: &mut [u8]) -> Result<(), bulk::Error> {
         Err(bulk::Error::Unsupported)
     }
-    fn owned_write(&mut self, _: u64, _: &[u8; bulk::SECTOR_SIZE]) -> Result<(), bulk::Error> {
+    fn owned_write(&mut self, _: u64, _: &[u8]) -> Result<(), bulk::Error> {
         Err(bulk::Error::Unsupported)
     }
     fn entropy(&mut self) -> u64 {

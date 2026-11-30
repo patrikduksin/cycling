@@ -1143,6 +1143,56 @@ fn a_link_that_fails_for_its_bond_stops_until_pair_again() {
     }
 }
 
+/// The bike computer forgot this iPhone while iOS kept its keys: each link
+/// ends before it encrypts, whatever error iOS gives, and the Swift module
+/// says `unbonded: removed` on the second. A wake hears it, as the app may
+/// be in the background: the bond reads as lost and the link rests.
+#[test]
+fn a_bonded_link_the_bike_computer_refuses_reads_as_forgotten_and_rests_from_a_wake() {
+    let mut phone = Phone::new(two_rides(), true);
+    phone.near().pass();
+    let refused = "CBErrorDomain 7: The specified device has disconnected from us. (not encrypted)";
+    phone.close_channel();
+    phone.events.push(json!({ "disconnected": refused }));
+    phone.events.push(json!({ "connected": "VANA" }));
+    phone.events.push(json!({ "unbonded": "removed" }));
+    phone.events.push(json!({ "disconnected": refused }));
+    phone.linked = false;
+    let looks = phone.op("look").len();
+    phone.settle("pass", &[Value::str("wake")]);
+    assert_eq!(phone.op("rest").len(), 1, "the wake's pass tells the link to rest");
+    assert_eq!(phone.store.get(BOND), Some("lost"));
+    let lines = phone.vana.log.lines();
+    assert_eq!(lines.iter().filter(|l| **l == format!("link lost: {refused}")).count(), 2, "each disconnect logs iOS's error: {lines:?}");
+    assert!(lines.contains(&"the bike computer removed the bond".to_string()));
+    let v = phone.device();
+    assert_eq!((v.paired, v.again, v.failed), (false, true, true));
+    assert_eq!(v.line, "The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again.");
+    phone.relaunch();
+    phone.device();
+    assert_eq!(phone.op("rest").len(), 2, "a launch rests again");
+    assert_eq!(phone.op("look").len(), looks, "and never looks by itself");
+}
+
+/// iOS's error for a bike computer that refuses the keys is not one code,
+/// so the Swift module counts links to the bonded peripheral that end with
+/// a read under the bond unanswered, and stops reconnecting once it reports.
+#[test]
+fn the_swift_link_reads_refused_keys_from_links_that_never_encrypt() {
+    let swift = include_str!("../../modules/apple/VanaLink.swift");
+    let body = |name: &str| swift.split(name).nth(1).unwrap().split("\n    }\n").next().unwrap().to_string();
+    let disconnect = body("didDisconnectPeripheral");
+    assert!(disconnect.contains("Self.unbonded(error) ?? keysRefused(p, error)"), "explicit codes first, then the count");
+    assert!(disconnect.find("lost(error)") < disconnect.find("disconnected(said)"), "the reason is read before the link's flags go");
+    let refused = body("private func keysRefused(");
+    for said in ["askedUnderBond, !bonded, !range, kept", "CBError.connectionTimeout", "Self.peripheralKey", "Self.forgottenAfter"] {
+        assert!(refused.contains(said), "{said}");
+    }
+    assert!(body("private func unbond(").contains("looking = false"), "a failed bond is not reconnected until the data module says look");
+    assert!(body("private func disconnected(").contains("askedUnderBond = false"), "each link counts once");
+    assert!(body("didUpdateValueFor c: CBCharacteristic").contains("unencrypted = 0"), "a link that encrypts ends the run");
+}
+
 #[test]
 fn the_device_tab_before_any_sync_writes_nothing() {
     let mut phone = Phone::new(Bike::default(), true);

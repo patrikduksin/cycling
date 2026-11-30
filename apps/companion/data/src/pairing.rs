@@ -253,7 +253,7 @@ impl Pairing {
                     self.bond = Confirming;
                 }
             }
-            Event::Disconnected | Event::PoweredOff(_) => {
+            Event::Disconnected(_) | Event::PoweredOff(_) => {
                 if self.bond == Confirming {
                     self.bond = Unpaired;
                 }
@@ -330,7 +330,7 @@ mod tests {
         let events = [
             Event::Connected,
             Event::Bonded,
-            Event::Disconnected,
+            Event::Disconnected("CBErrorDomain 6: The connection has timed out unexpectedly.".into()),
             Event::PoweredOff(Radio::Off),
             Event::Unbonded(Unbond::Removed),
             Event::Unbonded(Unbond::Refused),

@@ -43,7 +43,7 @@ fn name(link: &Link) -> &'static str {
 /// disconnect or the radio ends the link.
 #[test]
 fn every_link_under_every_event() {
-    let events = [Event::PoweredOn, Event::PoweredOff(Radio::Off), Event::Connected, Event::Disconnected, Event::Opened(2), Event::Closed(1)];
+    let events = [Event::PoweredOn, Event::PoweredOff(Radio::Off), Event::Connected, Event::Disconnected("let go".into()), Event::Opened(2), Event::Closed(1)];
     #[rustfmt::skip]
     let want: &[(&str, [&str; 6])] = &[
         ("off", ["searching", "off", "connected", "off", "off", "off"]),
@@ -76,7 +76,7 @@ fn a_revision_is_the_connected_peers_and_a_new_link_starts_without_one() {
     link.on(Event::Connected);
     link.on(Event::Revision(4));
     assert_eq!(link.peer().unwrap().revision, Some(4));
-    link.on(Event::Disconnected);
+    link.on(Event::Disconnected("let go".into()));
     link.on(Event::Connected);
     assert_eq!(link.peer().unwrap().revision, None, "each link reads the revision again");
 }

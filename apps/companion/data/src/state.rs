@@ -98,7 +98,8 @@ pub enum Event {
     PoweredOn,
     PoweredOff(Radio),
     Connected,
-    Disconnected,
+    /// Why, as the Swift module says it: iOS's error domain, code and words.
+    Disconnected(String),
     Bonded,
     Unbonded(Unbond),
     Revision(u32),
@@ -124,7 +125,7 @@ impl Event {
             Event::PoweredOn => "bluetooth on".into(),
             Event::PoweredOff(radio) => format!("bluetooth {radio:?}").to_lowercase(),
             Event::Connected => "link connected".into(),
-            Event::Disconnected => "link lost".into(),
+            Event::Disconnected(why) => format!("link lost: {why}"),
             Event::Bonded => "link encrypted".into(),
             Event::Unbonded(Unbond::Removed) => "the bike computer removed the bond".into(),
             Event::Unbonded(Unbond::Refused) => "pairing failed".into(),
@@ -155,8 +156,8 @@ impl Event {
         if v.get("connected").is_some() {
             return Some(Event::Connected);
         }
-        if v.get("disconnected").is_some() {
-            return Some(Event::Disconnected);
+        if let Some(why) = v.get("disconnected") {
+            return Some(Event::Disconnected(why.as_str().unwrap_or("no reason given").into()));
         }
         if v.get("bonded").is_some() {
             return Some(Event::Bonded);
@@ -222,8 +223,8 @@ impl Link {
             (link, Event::PoweredOn) => link,
             (Link::Connected(peer), Event::Connected) => Link::Connected(peer),
             (_, Event::Connected) => Link::Connected(Peer::default()),
-            (Link::NoBluetooth(radio), Event::Disconnected) => Link::NoBluetooth(radio),
-            (_, Event::Disconnected) => Link::Searching,
+            (Link::NoBluetooth(radio), Event::Disconnected(_)) => Link::NoBluetooth(radio),
+            (_, Event::Disconnected(_)) => Link::Searching,
             (Link::Connected(mut peer), Event::Revision(n)) => {
                 peer.revision = Some(n);
                 Link::Connected(peer)

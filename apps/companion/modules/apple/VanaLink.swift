@@ -59,6 +59,16 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     private var scanning = false
     private var linked = false
     private var bonded = false
+    /// This link asked for a read that needs the bond.
+    private var askedUnderBond = false
+    /// Links in a row to the bonded bike computer that ended with such a read
+    /// unanswered. iOS encrypts with the keys it holds; a bike computer that
+    /// forgot them ends the link, and iOS's error for that is not one code.
+    private var unencrypted = 0
+    /// One such link can be a reboot or the edge of range; a false forget costs
+    /// the rider a Pair Again. A second, half a second later, is the bike
+    /// computer refusing the keys.
+    static let forgottenAfter = 2
     private var stale: [CBPeripheral] = []
     private var channels = 0
     /// `open` waits for the channel; `ack` for the write's response.
@@ -260,6 +270,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         losses += 1
         noChannel = false
         bonded = false
+        askedUnderBond = false
         closeChannel("not connected")
         psm = nil; ack = nil; revision = nil
         for reply in opening + acking { reply.fail("not connected") }
@@ -308,9 +319,31 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         }
     }
 
-    /// The link failed for its bond. The data module says what comes of it,
-    /// and is woken to hear it, as the app may be in the background.
+    /// A link to the bonded bike computer ended before it encrypted:
+    /// `removed` once `forgottenAfter` did in a row. A supervision timeout is
+    /// range, not a refusal, and counts neither way.
+    private func keysRefused(_ p: CBPeripheral, _ error: Error?) -> String? {
+        let e = error as NSError?
+        let range = e?.domain == CBErrorDomain && e?.code == CBError.connectionTimeout.rawValue
+        let kept = p.identifier.uuidString == UserDefaults.standard.string(forKey: Self.peripheralKey)
+        guard askedUnderBond, !bonded, !range, kept else { return nil }
+        unencrypted += 1
+        return unencrypted >= Self.forgottenAfter ? "removed" : nil
+    }
+
+    /// A disconnect as the data module logs it, so an error not yet known is evidence.
+    private func lost(_ error: Error?) -> String {
+        let said = (error as NSError?).map { "\($0.domain) \($0.code): \($0.localizedDescription)" } ?? "disconnected"
+        return askedUnderBond && !bonded ? "\(said) (not encrypted)" : said
+    }
+
+    /// The link failed for its bond. It stops looking until the data module
+    /// says look: a connect to a bond that failed only fails again, and the
+    /// data module says what comes of it, woken to hear it, as the app may
+    /// be in the background.
     private func unbond(_ why: String) {
+        looking = false
+        unencrypted = 0
         emit(["unbonded": why])
         wake("unbonded \(why)")
     }
@@ -329,8 +362,9 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
         guard p == peripheral else { return }
-        if let why = Self.unbonded(error) { unbond(why) }
-        disconnected(error?.localizedDescription ?? "disconnected")
+        let said = lost(error)
+        if let why = Self.unbonded(error) ?? keysRefused(p, error) { unbond(why) }
+        disconnected(said)
         if looking { central.connect(p) }
     }
 
@@ -351,8 +385,11 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         }
         for c in s.characteristics ?? [] {
             switch c.uuid {
-            case Self.psmCharacteristic: p.readValue(for: c)
+            case Self.psmCharacteristic:
+                askedUnderBond = true
+                p.readValue(for: c)
             case Self.revisionCharacteristic:
+                askedUnderBond = true
                 p.readValue(for: c)
                 p.setNotifyValue(true, for: c)
             case Self.ackCharacteristic: ack = c
@@ -366,6 +403,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         guard error == nil, let v = c.value else { return }
         if !bonded, Self.readUnderBond.contains(c.uuid) {
             bonded = true
+            unencrypted = 0
             UserDefaults.standard.set(p.identifier.uuidString, forKey: Self.peripheralKey)
             emit(["bonded": true])
         }

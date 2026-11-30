@@ -11,12 +11,15 @@ use crate::screens::ride::{RidePage, kilometres};
 use crate::screens::workout::{Page, Text, View};
 use firmware_shell::rendering::font::FaceRole;
 
+mod scale;
+
 const GROUND: core::ops::Range<usize> = {
     let free = ground_rect(&crate::screens::scaled::BASE);
     free.top..free.bottom
 };
 
 /// The map page as its built-in tree lays it out on one panel.
+#[derive(Clone, Copy)]
 struct Laid {
     free: Ground,
     beside_radar: Ground,
@@ -40,6 +43,22 @@ impl Laid {
 }
 
 fn laid(device: &'static crate::screens::Device) -> Laid {
+    std::thread_local! {
+        static SOLVED: core::cell::RefCell<std::vec::Vec<(usize, Laid)>> =
+            const { core::cell::RefCell::new(std::vec::Vec::new()) };
+    }
+    let key = core::ptr::from_ref(device).addr();
+    SOLVED.with_borrow_mut(|solved| match solved.iter().find(|(at, _)| *at == key) {
+        Some(&(_, laid)) => laid,
+        None => {
+            let laid = laid_out(device);
+            solved.push((key, laid));
+            laid
+        }
+    })
+}
+
+fn laid_out(device: &'static crate::screens::Device) -> Laid {
     use crate::compose::Flags;
     use crate::compose::builtin::{Laid as Solved, ScreenId};
     use crate::compose::registry::{MAP, SCALE};
@@ -865,101 +884,6 @@ fn a_distance_under_10_km_leaves_the_longest_bar_beside_it() {
         assert_eq!(bar_width(9_990_000), Some(max), "{:?}", device.scaled);
         let shorter = bar_width(9_999_900_000).unwrap();
         assert!(shorter < max, "{:?}: {shorter}", device.scaled);
-    }
-}
-
-/// Distances of four to seven figures, each in its widest and narrowest
-/// digits, then the shortest of each width.
-fn distances_of_four_to_seven_figures() -> std::vec::Vec<u64> {
-    let mut mm = std::vec::Vec::new();
-    for figures in 4..=7u32 {
-        let first = 10u64.pow(figures - 1);
-        let same = |digit: u64| digit * (10u64.pow(figures) - 1) / 9;
-        let numbers = (1..=9).map(same).chain([first]);
-        for number in numbers {
-            mm.push(number * 100_000);
-            if figures == 4 {
-                mm.push(number * 10_000);
-            }
-        }
-    }
-    mm
-}
-
-#[test]
-fn the_scale_label_shows_whole_beside_every_distance_at_every_reach() {
-    use crate::screens::chrome::layout::text;
-    use firmware_shell::rendering::font::SPILL;
-    const ROUND: [(f32, &str); 3] = [(250.0, "250 M"), (100.0, "100 M"), (50.0, "50 M")];
-    let ride = track_crumbs(&[(0.0, 0.0), (0.0, 800.0)]);
-    let distances = distances_of_four_to_seven_figures();
-    for device in crate::screens::panels::ALL {
-        let (foot, at) = (laid(device).foot, &device.scaled);
-        let (caption, figures) = (at.face(FaceRole::Caption), at.face(FaceRole::Foot20));
-        for ahead_m in 150..=1_000 {
-            let reach = Reach::new(ahead_m, super::roads::Detail::Streets);
-            let per_m = Pose::new(reach, &laid(device).free, 0).px_per_m();
-            let mut frame = std::boxed::Box::new(Frame::default());
-            let mut cache = Cache::new(&mut frame);
-            cache.update_on(
-                &Track {
-                    reach,
-                    ..free(&ride)
-                },
-                device,
-            );
-            for &mm in &distances {
-                let mut view = View::new(Page::Ride, 0, None);
-                view.device = device;
-                view.ride_page = RidePage::Map;
-                view.show_map(cache.filled());
-                view.totals.add(1000, mm, &Default::default(), None);
-                view.compose_main();
-                view.prepare();
-                let mut shown = Text::<12>::new();
-                kilometres(&mut shown, mm);
-                let what = std::format!("{:?} {ahead_m} m ahead, {} km", at.panel, shown.as_str());
-                let distance_left = foot.distance_right - figures.width(shown.as_bytes());
-                let fits = |&(m, label): &(f32, &'static str)| {
-                    let bar = libm::roundf(m * per_m) as usize;
-                    let label_right =
-                        foot.bar.left + bar + foot.gap + caption.width(label.as_bytes());
-                    (bar <= foot.bar.width() && label_right + SPILL + foot.gap <= distance_left)
-                        .then_some((bar, label))
-                };
-                let canvas = view.canvas();
-                let texts: std::vec::Vec<_> = canvas
-                    .runs
-                    .iter()
-                    .filter_map(text)
-                    .filter(|(_, rect)| rect.top >= foot.rect.top)
-                    .collect();
-                let distance = texts.iter().find(|(name, _)| name == shown.as_str());
-                let distance = distance.unwrap_or_else(|| panic!("{what}: {texts:?}")).1;
-                let label = texts
-                    .iter()
-                    .find(|(name, rect)| name != "KM" && rect.right <= distance.left);
-                let bar = canvas
-                    .shapes
-                    .iter()
-                    .map(crate::screens::canvas::Shape::bounds)
-                    .find(|rect| rect.top == foot.bar.top && rect.left == foot.bar.left)
-                    .map(|rect| rect.width());
-                let drawn = label.map(|(name, rect)| (bar, name.as_str(), rect.right));
-                match ROUND.iter().find_map(fits) {
-                    Some((want, name)) => {
-                        let (bar, label, right) =
-                            drawn.unwrap_or_else(|| panic!("{what}: {name} fits, none drawn"));
-                        assert_eq!((bar, label), (Some(want), name), "{what}");
-                        assert!(
-                            right + foot.gap <= distance.left,
-                            "{what}: {label} meets it"
-                        );
-                    }
-                    None => assert_eq!((bar, drawn), (None, None), "{what}: none fits"),
-                }
-            }
-        }
     }
 }
 

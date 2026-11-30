@@ -2,7 +2,7 @@ use super::super::tests::{Said, hairpin, join, line_of, path, ride_with, ring, t
 use super::super::{Kind, PlacedScan, SCAN_STEPS, Side, TURNS, Turn};
 use crate::ride::course::stored::tests::{found, found_along, uploaded};
 use crate::ride::geo::distance;
-use crate::testing::{Share, split_in_eight};
+use crate::testing::across_cores;
 use core::cell::Cell;
 use std::string::{String, ToString};
 use std::vec::Vec;
@@ -712,31 +712,40 @@ fn scanned(line: &[(f32, f32)]) -> (Vec<Turn>, f32) {
 /// Drawn a point every this many metres, or at the corners alone.
 const EVERY_M: [f32; 6] = [1.0, 3.0, 5.0, 8.0, 15.0, 10_000.0];
 
-fn unlike(shapes: Vec<Shape>, every_m: &[f32]) -> (Vec<String>, usize) {
+fn unlike(shapes: &[Shape], every_m: &[f32]) -> (Vec<String>, usize) {
+    let parts = across_cores(shapes, |part| unlike_in(part, every_m));
+    let checked = parts.iter().map(|part| part.1).sum();
+    (parts.into_iter().flat_map(|part| part.0).collect(), checked)
+}
+
+fn unlike_in(shapes: &[Shape], every_m: &[f32]) -> (Vec<String>, usize) {
     let (mut failed, mut checked) = (Vec::new(), 0);
+    let mut reference_turns = std::collections::HashMap::new();
     for shape in shapes {
         for &step in every_m {
             let name = format!("{}, every {step} m", shape.name);
             let Drawn { with, without } = shape.drawn(step);
             let base_m = nearest(&without, shape.returns_to()).0;
             let drawn_m = length(&with) - length(&without);
-            let paths = [
-                (
-                    scanned(&with),
-                    turns_of(&without),
-                    uncut(|| scanned(&with).0),
-                ),
-                (
-                    found_along(&with),
-                    found_along(&without).0,
-                    uncut(|| found_along(&with).0),
-                ),
+            let key: Vec<_> = without
+                .iter()
+                .map(|p| (p.0.to_bits(), p.1.to_bits()))
+                .collect();
+            let [scan_reference, upload_reference] = reference_turns
+                .entry(key)
+                .or_insert_with(|| [turns_of(&without), found_along(&without).0])
+                .clone();
+            type Finds = fn(&[(f32, f32)]) -> (Vec<Turn>, f32);
+            let paths: [(&str, Finds, Vec<Turn>); 2] = [
+                ("scan", scanned, scan_reference),
+                ("upload", found_along, upload_reference),
             ];
-            for (path, ((said, cut_m), reference, uncut)) in ["scan", "upload"].iter().zip(paths) {
+            for (path, finds, reference) in paths {
+                let (said, cut_m) = finds(&with);
                 checked += usize::from(cut_m > 0.0);
                 let right = match cut_m > 0.0 {
                     true => as_without(&said, &reference, base_m, drawn_m),
-                    false => heeded(&said) == heeded(&uncut) && !shape.cut(),
+                    false => heeded(&said) == heeded(&uncut(|| finds(&with).0)) && !shape.cut(),
                 };
                 if !right {
                     failed.push(format!("{name}: {path}, {cut_m} m cut"));
@@ -747,10 +756,9 @@ fn unlike(shapes: Vec<Shape>, every_m: &[f32]) -> (Vec<String>, usize) {
     (failed, checked)
 }
 
-split_in_eight!(a_marked_spur_says_what_the_course_without_it_says);
-fn a_marked_spur_says_what_the_course_without_it_says(mut share: Share) {
-    let shapes = shapes(&[0.0]).into_iter().filter(|_| share.takes());
-    let (failed, checked) = unlike(shapes.collect(), &EVERY_M);
+#[test]
+fn a_marked_spur_says_what_the_course_without_it_says() {
+    let (failed, checked) = unlike(&shapes(&[0.0]), &EVERY_M);
     assert!(
         failed.is_empty(),
         "{} of {checked}:\n{}",
@@ -761,7 +769,7 @@ fn a_marked_spur_says_what_the_course_without_it_says(mut share: Share) {
 
 #[test]
 fn a_spur_before_a_hook_back_towards_the_way_in_says_what_the_course_without_it_says() {
-    let (failed, checked) = unlike(hooks(), &EVERY_M);
+    let (failed, checked) = unlike(&hooks(), &EVERY_M);
     assert!(
         failed.is_empty(),
         "{} of {checked}:\n{}",
@@ -786,14 +794,9 @@ const KNOWN_467: &[&str] = &[
     "a corner at the base, 60 m a V back right back 1.1 m off, left 25 m on, every 10000 m: upload",
 ];
 
-split_in_eight!(
-    a_spur_whose_way_back_comes_back_beside_its_base_says_what_the_course_without_it_says
-);
-fn a_spur_whose_way_back_comes_back_beside_its_base_says_what_the_course_without_it_says(
-    mut share: Share,
-) {
-    let shapes = shapes(&DRIFTS).into_iter().filter(|_| share.takes());
-    let (mut failed, checked) = unlike(shapes.collect(), &EVERY_M);
+#[test]
+fn a_spur_whose_way_back_comes_back_beside_its_base_says_what_the_course_without_it_says() {
+    let (mut failed, checked) = unlike(&shapes(&DRIFTS), &EVERY_M);
     failed.retain(|line| !KNOWN_467.iter().any(|known| line.starts_with(known)));
     assert!(
         failed.is_empty(),
@@ -911,8 +914,19 @@ fn a_spur_off_a_spur_says_what_they_said_uncut() {
 
 mod fuzz;
 
-fn judged_at_random(seeds: impl IntoIterator<Item = u64>) {
-    let judged = fuzz::judge(seeds);
+fn judged_at_random(seeds: core::ops::Range<u64>) {
+    let seeds: Vec<u64> = seeds.collect();
+    let parts = across_cores(&seeds, |part| fuzz::judge(part.iter().copied()));
+    let judged = parts
+        .into_iter()
+        .fold(fuzz::Judged::default(), |mut all, part| {
+            all.failed.extend(part.failed);
+            all.courses += part.courses;
+            all.without += part.without;
+            all.uncut += part.uncut;
+            all.planned += part.planned;
+            all
+        });
     std::println!(
         "{} courses: {} spur stretches said as without them, {} as uncut, {} planned",
         judged.courses,
@@ -928,9 +942,9 @@ fn judged_at_random(seeds: impl IntoIterator<Item = u64>) {
     );
 }
 
-split_in_eight!(spurs_drawn_at_random_say_what_they_say_without_them_or_uncut);
-fn spurs_drawn_at_random_say_what_they_say_without_them_or_uncut(mut share: Share) {
-    judged_at_random((0..2_000).filter(|_| share.takes()));
+#[test]
+fn spurs_drawn_at_random_say_what_they_say_without_them_or_uncut() {
+    judged_at_random(0..2_000);
 }
 
 #[test]

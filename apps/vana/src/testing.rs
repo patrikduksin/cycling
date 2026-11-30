@@ -55,64 +55,22 @@ impl Draw for Rng {
     }
 }
 
-/// One of a sweep's parts, split so nextest runs them on separate cores.
-pub(crate) struct Share {
-    k: usize,
-    seen: usize,
+/// `check` run on `cases` cut into one part per host core, each part on
+/// its own thread. The parts' results, in order.
+pub(crate) fn across_cores<T: Sync, R: Send>(
+    cases: &[T],
+    check: impl Fn(&[T]) -> R + Sync,
+) -> Vec<R> {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let part = cases.len().div_ceil(cores).max(1);
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = cases
+            .chunks(part)
+            .map(|part| scope.spawn(|| check(part)))
+            .collect();
+        parts.into_iter().map(|part| part.join().unwrap()).collect()
+    })
 }
-
-impl Share {
-    pub(crate) const fn new(k: usize) -> Self {
-        assert!(k < 8);
-        Self { k, seen: 0 }
-    }
-
-    pub(crate) fn takes(&mut self) -> bool {
-        self.seen += 1;
-        (self.seen - 1) % 8 == self.k
-    }
-}
-
-macro_rules! split_in_eight {
-    ($sweep:ident) => {
-        mod $sweep {
-            use $crate::testing::Share;
-            #[test]
-            fn share_0() {
-                super::$sweep(Share::new(0));
-            }
-            #[test]
-            fn share_1() {
-                super::$sweep(Share::new(1));
-            }
-            #[test]
-            fn share_2() {
-                super::$sweep(Share::new(2));
-            }
-            #[test]
-            fn share_3() {
-                super::$sweep(Share::new(3));
-            }
-            #[test]
-            fn share_4() {
-                super::$sweep(Share::new(4));
-            }
-            #[test]
-            fn share_5() {
-                super::$sweep(Share::new(5));
-            }
-            #[test]
-            fn share_6() {
-                super::$sweep(Share::new(6));
-            }
-            #[test]
-            fn share_7() {
-                super::$sweep(Share::new(7));
-            }
-        }
-    };
-}
-pub(crate) use split_in_eight;
 
 /// How an interrupted sector erase leaves its sector. NOR erase only sets
 /// bits, and one cut by power leaves cells across the whole sector partly

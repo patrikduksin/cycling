@@ -186,6 +186,7 @@ pub struct Builder {
     /// The newest point given, which ends the course even when too close
     /// to the last one kept.
     last: Option<Point>,
+    holds: usize,
 }
 
 impl Default for Builder {
@@ -200,12 +201,25 @@ impl Builder {
             tolerance: TOLERANCE_M,
             east_per_e7: M_PER_E7,
             last: None,
+            holds: POINTS,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn holding(holds: usize) -> Self {
+        assert!(holds <= POINTS);
+        Self {
+            holds,
+            ..Self::new()
         }
     }
 
     /// Start `course` over.
     pub fn start(&mut self, course: &mut Course, follow: &mut impl Follow) {
-        *self = Self::new();
+        *self = Self {
+            holds: self.holds,
+            ..Self::new()
+        };
         course.clear();
         follow.start();
     }
@@ -239,13 +253,13 @@ impl Builder {
     }
 
     fn keep(&mut self, course: &mut Course, point: Point, follow: &mut impl Follow) {
-        if course.len as usize == POINTS {
+        if course.len as usize == self.holds {
             let (origin, scale) = (course.points[0], self.east_per_e7);
             let at = |p: &Point| metres(origin.into(), (*p).into(), scale);
             let moved = |to, from| follow.moved(to, from);
+            let points = &mut course.points[..self.holds];
             course.len =
-                thin::thin_moving(&mut course.points, POINTS, &mut self.tolerance, at, moved)
-                    as u32;
+                thin::thin_moving(points, self.holds, &mut self.tolerance, at, moved) as u32;
         }
         follow.kept(course.len as usize);
         course.points[course.len as usize] = point;

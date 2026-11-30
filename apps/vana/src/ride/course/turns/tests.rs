@@ -3,7 +3,6 @@ pub(crate) use crate::ride::course::nav::tests::{Said, ride_with};
 use crate::ride::course::tests::{at as point_at, empty};
 use crate::ride::course::{Builder, Course};
 use crate::ride::geo::{east_per_e7, metres};
-use crate::testing::{Share, split_in_eight};
 use std::vec;
 use std::vec::Vec;
 
@@ -442,16 +441,46 @@ fn thousands_of_points_in_one_spot_cost_a_bounded_scan() {
     assert!(calls.get() <= most, "{} reads", calls.get());
 }
 
-/// `line`, then `after` metres straight on from its end, as a course built
-/// from a point every 5 m keeps it: thinned to fit when that is too many.
-fn thinned(line: &[(f32, f32)], after: f32) -> (Vec<(f32, f32)>, f32) {
-    let (course, tolerance) = built(line, after);
-    (line_of(&course), tolerance)
+/// How the device keeps a drawn course.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kept {
+    /// Point for point as drawn; uploaded, built whole.
+    Drawn,
+    /// Run on 1 km and built: points under 5 m apart dropped, none thinned.
+    Built,
+    /// Run on 1 km into a course one point too short for it: thinned once.
+    ThinnedOnce,
+    /// Run on 4 km into a course of 256 points: thinned until thinning it
+    /// again changes nothing, as a course of hundreds of kilometres is.
+    Thinned,
 }
 
-/// The course `thinned` keeps, and the tolerance it was thinned at.
-pub(crate) fn built(line: &[(f32, f32)], after: f32) -> (std::boxed::Box<Course>, f32) {
-    build(&extended(line, after), &mut ())
+pub(crate) const KEPT: [Kept; 4] = [Kept::Drawn, Kept::Built, Kept::ThinnedOnce, Kept::Thinned];
+
+impl Kept {
+    pub(crate) fn uploaded(self, drawn: &[(f32, f32)]) -> Vec<(f32, f32)> {
+        match self {
+            Self::Drawn => drawn.to_vec(),
+            Self::Built | Self::ThinnedOnce => extended(drawn, 1_000.0),
+            Self::Thinned => extended(drawn, 4_000.0),
+        }
+    }
+
+    pub(crate) fn builder(self, full: &[(f32, f32)]) -> Builder {
+        match self {
+            Self::Drawn | Self::Built => Builder::new(),
+            Self::ThinnedOnce => {
+                let whole = build(full, Builder::new(), &mut ()).0.points().len();
+                Builder::holding(whole - 1)
+            }
+            Self::Thinned => Builder::holding(256),
+        }
+    }
+}
+
+pub(crate) fn built(drawn: &[(f32, f32)], kept: Kept) -> std::boxed::Box<Course> {
+    let full = kept.uploaded(drawn);
+    build(&full, kept.builder(&full), &mut ()).0
 }
 
 /// `line`, then `after` metres straight on from its end, a point every 5 m.
@@ -465,14 +494,14 @@ pub(crate) fn extended(line: &[(f32, f32)], after: f32) -> Vec<(f32, f32)> {
     join(&[line.to_vec(), path(&[b, far], 5.0)])
 }
 
-/// The course built from `full`, followed by `follow`, and the tolerance
-/// it was thinned at.
+/// The course `builder` builds from `full`, followed by `follow`, and the
+/// tolerance it was thinned at.
 pub(crate) fn build(
     full: &[(f32, f32)],
+    mut builder: Builder,
     follow: &mut impl crate::ride::course::Follow,
 ) -> (std::boxed::Box<Course>, f32) {
     let mut course = empty();
-    let mut builder = Builder::new();
     builder.start(&mut course, follow);
     for &(east, north) in full {
         builder.push(
@@ -495,27 +524,32 @@ pub(crate) enum Found {
 
 pub(crate) const FOUND: [Found; 2] = [Found::Scanned, Found::Uploaded];
 
-/// What a rider hears on `drawn`, then `after` metres on, uploaded and
-/// kept as `built` keeps it, ridden from its start to `to` metres with a
-/// fix every 7 m. A course `after` 0 m on is scanned as drawn.
-pub(crate) fn heard(drawn: &[(f32, f32)], after: f32, found: Found, to: f32) -> Vec<(u32, Said)> {
+/// What a rider hears on `drawn`, kept as `kept` keeps it, ridden from
+/// its start to `to` metres with a fix every 7 m. A course kept as drawn is
+/// scanned as drawn.
+pub(crate) fn heard(drawn: &[(f32, f32)], kept: Kept, found: Found, to: f32) -> Vec<(u32, Said)> {
     let positions = (0..=(to / 7.0) as usize).map(|k| k as f32 * 7.0);
     match found {
-        Found::Scanned if after > 0.0 => ride_through(&thinned(drawn, after).0, positions),
-        Found::Scanned => ride_through(drawn, positions),
-        Found::Uploaded => {
-            let (_, turns) = crate::ride::course::stored::tests::uploaded(&extended(drawn, after));
-            ride_with(&turns, positions)
-        }
+        Found::Scanned if kept == Kept::Drawn => ride_through(drawn, positions),
+        Found::Scanned => ride_through(&line_of(&built(drawn, kept)), positions),
+        Found::Uploaded => ride_with(&uploaded_as(drawn, kept).1, positions),
     }
 }
 
-fn heard_each(drawn: &[(f32, f32)], after: f32, to: f32) -> [Vec<(u32, Said)>; 2] {
+pub(crate) fn uploaded_as(
+    drawn: &[(f32, f32)],
+    kept: Kept,
+) -> (std::boxed::Box<Course>, Vec<Turn>) {
+    let full = kept.uploaded(drawn);
+    crate::ride::course::stored::tests::uploaded_with(&full, kept.builder(&full))
+}
+
+fn heard_each(drawn: &[(f32, f32)], kept: Kept, to: f32) -> [Vec<(u32, Said)>; 2] {
     let positions = || (0..=(to / 7.0) as usize).map(|k| k as f32 * 7.0);
-    let (course, turns) = crate::ride::course::stored::tests::uploaded(&extended(drawn, after));
-    let scanned = match after > 0.0 {
-        true => ride_through(&line_of(&course), positions()),
-        false => ride_through(drawn, positions()),
+    let (course, turns) = uploaded_as(drawn, kept);
+    let scanned = match kept {
+        Kept::Drawn => ride_through(drawn, positions()),
+        _ => ride_through(&line_of(&course), positions()),
     };
     [scanned, ride_with(&turns, positions())]
 }
@@ -552,58 +586,51 @@ pub(crate) fn judge(said: &[(u32, Said)], degrees: f32) -> Verdict {
     }
 }
 
-split_in_eight!(a_thinned_course_names_its_roundabouts_and_hairpins_rightly_or_not_at_all);
 /// Every exit of a roundabout, and hairpins, on a course thinned to fit:
 /// what is said is right, or nothing is. Turns found at upload name every
 /// hairpin a U-turn.
-fn a_thinned_course_names_its_roundabouts_and_hairpins_rightly_or_not_at_all(mut share: Share) {
+#[test]
+fn a_thinned_course_names_its_roundabouts_and_hairpins_rightly_or_not_at_all() {
     let mut silent = [Vec::new(), Vec::new()];
     let (mut runs, mut u_turns, mut hairpins) = (0, [0; 2], 0);
-    // 0 m on is the course as drawn; after 12 or 150 km it is thinned.
-    for after in [0.0, 12_000.0, 150_000.0] {
+    for kept in KEPT {
         for spacing in [3.0, 5.0, 8.0] {
             for curved in [false, true] {
                 for radius in [15.0, 20.0, 25.0, 30.0, 35.0, 40.0] {
                     for sweep in (3..=22).map(|k| k as f32 * 15.0) {
-                        if !share.takes() {
-                            continue;
-                        }
                         let drawn = match curved {
                             true => curved_ring(radius, sweep, spacing),
                             false => ring(radius, sweep, spacing),
                         };
                         let degrees = swing(0.0, 180.0 - sweep);
                         runs += 1;
-                        for (k, said) in heard_each(&drawn, after, 900.0).iter().enumerate() {
+                        for (k, said) in heard_each(&drawn, kept, 900.0).iter().enumerate() {
                             let found = FOUND[k];
                             let verdict = judge(said, degrees);
                             assert!(
                                 verdict != Verdict::Wrong,
-                                "{found:?}: r{radius} exit {sweep} ({degrees}), {spacing} m, curved {curved}, after {after}: {said:?}"
+                                "{found:?}: r{radius} exit {sweep} ({degrees}), {spacing} m, curved {curved}, {kept:?}: {said:?}"
                             );
                             if verdict == Verdict::Silent && fabsf(degrees) >= 75.0 {
-                                silent[k].push((after, spacing, curved, radius, sweep));
+                                silent[k].push((kept, spacing, curved, radius, sweep));
                             }
                         }
                     }
                 }
             }
-            if after == 0.0 {
+            if kept == Kept::Drawn {
                 continue;
             }
             for radius in [20.0, 25.0, 30.0, 35.0, 40.0] {
-                if !share.takes() {
-                    continue;
-                }
                 hairpins += 1;
-                let each = heard_each(&hairpin(radius, spacing), after, 1_200.0);
+                let each = heard_each(&hairpin(radius, spacing), kept, 1_200.0);
                 for (k, said) in each.iter().enumerate() {
                     let (found, said) = (FOUND[k], kinds(said));
                     let twice = [ahead(LEFT), now(LEFT)];
                     let u_turn = said == [ahead(U_TURN), now(U_TURN)];
                     assert!(
                         u_turn || (said == twice && found == Found::Scanned),
-                        "{found:?}: hairpin r{radius}, {spacing} m, after {after}: {said:?}"
+                        "{found:?}: hairpin r{radius}, {spacing} m, {kept:?}: {said:?}"
                     );
                     u_turns[k] += usize::from(u_turn);
                 }
@@ -715,28 +742,22 @@ fn cue_table() {
             exits.join("; "),
         ));
     }
-    for after in [12_000.0, 150_000.0] {
-        let km = after / 1000.0;
+    for kept in [Kept::ThinnedOnce, Kept::Thinned] {
         for radius in [15.0, 20.0, 30.0, 40.0] {
             let exits = [90.0, 180.0, 270.0].map(|sweep| {
                 words(&ride_to(
-                    &thinned(&ring(radius, sweep, 5.0), after).0,
+                    &line_of(&built(&ring(radius, sweep, 5.0), kept)),
                     900.0,
                 ))
             });
             rows.push((
-                std::format!(
-                    "thinned, {km} km on: roundabout r{radius}: first; straight; third exit"
-                ),
+                std::format!("{kept:?}: roundabout r{radius}: first; straight; third exit"),
                 exits.join("; "),
             ));
         }
         for radius in [20.0, 30.0, 40.0] {
-            let said = ride_to(&thinned(&hairpin(radius, 5.0), after).0, 1_200.0);
-            rows.push((
-                std::format!("thinned, {km} km on: hairpin r{radius}"),
-                words(&said),
-            ));
+            let said = ride_to(&line_of(&built(&hairpin(radius, 5.0), kept)), 1_200.0);
+            rows.push((std::format!("{kept:?}: hairpin r{radius}"), words(&said)));
         }
     }
     for apart in [25.0, 40.0, 60.0] {
@@ -748,9 +769,12 @@ fn cue_table() {
         let lr = [(400.0, false), (400.0 + apart, true)];
         for (name, turns) in [("R L L", &rll[..]), ("L R", &lr[..])] {
             let route = words(&ride_to(&corners(1_000.0, turns), 700.0));
-            let thin = words(&ride_to(&thinned(&corners(5.0, turns), 12_000.0).0, 700.0));
+            let thin = words(&ride_to(
+                &line_of(&built(&corners(5.0, turns), Kept::ThinnedOnce)),
+                700.0,
+            ));
             rows.push((
-                std::format!("{name} {apart} m apart: planner route; thinned, 12 km on"),
+                std::format!("{name} {apart} m apart: planner route; thinned once"),
                 std::format!("{route}; {thin}"),
             ));
         }
@@ -766,7 +790,7 @@ fn cue_table() {
         for right in [true, false] {
             let way = if right { "right" } else { "left" };
             let full = block(5.0, apart, kerb, right);
-            let thin = thinned(&full, 12_000.0).0;
+            let thin = line_of(&built(&full, Kept::ThinnedOnce));
             rows.push((
                 std::format!("block, two {way}s {apart} m apart, kerb {kerb} m: drawn; thinned"),
                 std::format!(
@@ -790,25 +814,24 @@ fn cue_table() {
 #[test]
 #[ignore = "prints the upload table"]
 fn upload_table() {
-    type Row = (std::string::String, Vec<(f32, f32)>, f32, f32);
+    type Row = (std::string::String, Vec<(f32, f32)>, Kept, f32);
     let mut rows: Vec<Row> = Vec::new();
-    for after in [12_000.0, 150_000.0] {
-        let km = after / 1000.0;
+    for kept in [Kept::ThinnedOnce, Kept::Thinned] {
         for radius in [15.0, 20.0, 30.0, 40.0] {
             for sweep in [90.0, 270.0, 330.0] {
                 rows.push((
-                    std::format!("{km} km on: roundabout r{radius}, exit at {sweep} degrees"),
+                    std::format!("{kept:?}: roundabout r{radius}, exit at {sweep} degrees"),
                     ring(radius, sweep, 5.0),
-                    after,
+                    kept,
                     900.0,
                 ));
             }
         }
         for radius in [20.0, 30.0, 40.0] {
             rows.push((
-                std::format!("{km} km on: hairpin r{radius}"),
+                std::format!("{kept:?}: hairpin r{radius}"),
                 hairpin(radius, 5.0),
-                after,
+                kept,
                 1_200.0,
             ));
         }
@@ -819,15 +842,15 @@ fn upload_table() {
                 (400.0 + 2.0 * apart, false),
             ];
             rows.push((
-                std::format!("{km} km on: R, L, L {apart} m apart"),
+                std::format!("{kept:?}: R, L, L {apart} m apart"),
                 corners(5.0, &rll),
-                after,
+                kept,
                 700.0,
             ));
         }
     }
-    for (name, drawn, after, to) in rows {
-        let [scanned, uploaded] = FOUND.map(|found| words(&heard(&drawn, after, found, to)));
+    for (name, drawn, kept, to) in rows {
+        let [scanned, uploaded] = FOUND.map(|found| words(&heard(&drawn, kept, found, to)));
         std::println!("| {name} | {scanned} | {uploaded} |");
     }
 }
@@ -858,27 +881,23 @@ pub(crate) fn block(spacing: f32, apart: f32, kerb: f32, right: bool) -> Vec<(f3
     }
 }
 
-split_in_eight!(a_city_block_is_two_turns_the_way_they_go_and_never_a_u_turn);
-fn a_city_block_is_two_turns_the_way_they_go_and_never_a_u_turn(mut share: Share) {
+#[test]
+fn a_city_block_is_two_turns_the_way_they_go_and_never_a_u_turn() {
     let (mut runs, mut silent) = (0, [0; 2]);
-    // 0 km on is the course as drawn; after 12 or 150 km it is thinned.
-    for after in [0.0, 12_000.0, 150_000.0] {
+    for kept in KEPT {
         for right in [true, false] {
             for spacing in [3.0, 5.0, 8.0] {
                 for kerb in [0.0, 2.0, 4.0, 6.0, 8.0] {
                     for apart in [
                         15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 60.0, 70.0, 80.0,
                     ] {
-                        if !share.takes() {
-                            continue;
-                        }
                         runs += 1;
                         let side = if right { Side::Right } else { Side::Left };
                         let fits = |kind: Kind| match kind {
                             Kind::UTurn => apart <= 25.0,
                             Kind::Turn(s) | Kind::Sharp(s) => s == side,
                         };
-                        let each = heard_each(&block(spacing, apart, kerb, right), after, 700.0);
+                        let each = heard_each(&block(spacing, apart, kerb, right), kept, 700.0);
                         for (k, said) in each.iter().enumerate() {
                             let found = FOUND[k];
                             silent[k] += usize::from(said.is_empty());
@@ -887,7 +906,7 @@ fn a_city_block_is_two_turns_the_way_they_go_and_never_a_u_turn(mut share: Share
                             });
                             assert!(
                                 !wrong,
-                                "{found:?}: {apart} m apart, kerb {kerb}, {spacing} m, right {right}, after {after}: {said:?}"
+                                "{found:?}: {apart} m apart, kerb {kerb}, {spacing} m, right {right}, {kept:?}: {said:?}"
                             );
                         }
                     }
@@ -954,12 +973,12 @@ fn ride_corners(
     for turns in courses {
         for &spacing in spacings {
             let full = bends(spacing, turns);
-            for after in [0.0, 12_000.0, 150_000.0] {
-                for (k, said) in heard_each(&full, after, 800.0).iter().enumerate() {
+            for kept in KEPT {
+                for (k, said) in heard_each(&full, kept, 800.0).iter().enumerate() {
                     let (wrong, silent, runs) = &mut each[k];
                     if !names_next_corners(said, turns) {
                         wrong.push(std::format!(
-                            "{:?}: {turns:?}, {spacing} m, {after} m on: {said:?}",
+                            "{:?}: {turns:?}, {spacing} m, {kept:?}: {said:?}",
                             FOUND[k]
                         ));
                     }
@@ -972,18 +991,15 @@ fn ride_corners(
     each
 }
 
-split_in_eight!(corners_of_either_way_close_together_are_named_the_way_they_go);
 /// Two to four street corners of either way, 15 to 80 m apart, drawn every
 /// 3, 5 or 8 m or only at the corners (a planner's route), as drawn and
 /// thinned: every warning names the next corner's way, or there is none.
-fn corners_of_either_way_close_together_are_named_the_way_they_go(mut share: Share) {
+#[test]
+fn corners_of_either_way_close_together_are_named_the_way_they_go() {
     let mut courses = Vec::new();
     for count in 2..=4usize {
         for ways in 0..1u32 << count {
             for apart in [15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 60.0, 80.0] {
-                if !share.takes() {
-                    continue;
-                }
                 courses.push(
                     (0..count)
                         .map(|k| {
@@ -1059,7 +1075,7 @@ fn scan_time() {
         let way = if rng.below(2) == 0 { 90.0 } else { -90.0 };
         turns.push((400.0 + 1_000.0 * k as f32, way));
     }
-    let (course, tolerance) = built(&bends(5.0, &turns), 0.1);
+    let (course, tolerance) = build(&bends(5.0, &turns), Builder::new(), &mut ());
     let line = line_of(&course);
     let length = length(&line);
     let start = std::time::Instant::now();
@@ -1126,8 +1142,8 @@ fn jittered(full: &[(f32, f32)], noise: f32, seed: u64) -> Vec<(f32, f32)> {
 }
 
 /// Wrong runs and silent runs, of how many, on recorded tracks of corners,
-/// roundabouts and a hairpin up to `noise` metres off, as drawn and 12 km
-/// on, with their turns `found` as each path finds them. A run is wrong
+/// roundabouts and a hairpin up to `noise` metres off, as drawn, built
+/// and thinned once, with their turns `found` as each path finds them. A run is wrong
 /// when a word sends the rider the wrong way: the wrong side, the wrong
 /// corner next, or a U-TURN that is not one.
 fn ride_jittered(noise: f32, found: Found) -> (Vec<std::string::String>, usize, usize) {
@@ -1152,18 +1168,20 @@ fn ride_jittered(noise: f32, found: Found) -> (Vec<std::string::String>, usize, 
     }
     let (mut runs, mut silent, mut wrong) = (0, 0, Vec::new());
     for (k, (drawn, judged)) in shapes.iter().enumerate() {
-        for after in [0.0, 12_000.0] {
+        for kept in [Kept::Drawn, Kept::Built, Kept::ThinnedOnce] {
             for seed in 0..15u64 {
-                let full = jittered(&extended(drawn, after), noise, seed * 100 + k as u64 + 1);
+                let full = jittered(&kept.uploaded(drawn), noise, seed * 100 + k as u64 + 1);
+                let builder = kept.builder(&full);
                 let positions = (0..=(1_200.0 / 7.0) as usize).map(|k| k as f32 * 7.0);
                 let (line, said) = match found {
                     Found::Scanned => {
-                        let line = line_of(&build(&full, &mut ()).0);
+                        let line = line_of(&build(&full, builder, &mut ()).0);
                         let said = ride_through(&line, positions);
                         (line, said)
                     }
                     Found::Uploaded => {
-                        let (course, turns) = crate::ride::course::stored::tests::uploaded(&full);
+                        let (course, turns) =
+                            crate::ride::course::stored::tests::uploaded_with(&full, builder);
                         (line_of(&course), ride_with(&turns, positions))
                     }
                 };
@@ -1194,7 +1212,7 @@ fn ride_jittered(noise: f32, found: Found) -> (Vec<std::string::String>, usize, 
                 };
                 if !right {
                     wrong.push(std::format!(
-                        "{found:?} ±{noise} m, shape {k}, after {after}, seed {seed}: {} {:?}",
+                        "{found:?} ±{noise} m, shape {k}, {kept:?}, seed {seed}: {} {:?}",
                         words(&said),
                         said.iter().map(|s| s.0).collect::<Vec<_>>()
                     ));
@@ -1251,7 +1269,7 @@ fn corners_drawn_every_3_to_4_5_m_are_never_cut() {
                 for apart in [15.0, 20.0, 25.0, 30.0, 40.0, 60.0] {
                     let said = heard(
                         &block(spacing, apart, kerb, right),
-                        0.0,
+                        Kept::Drawn,
                         Found::Uploaded,
                         700.0,
                     );
@@ -1294,7 +1312,7 @@ fn corners_drawn_every_3_to_4_5_m_are_never_cut() {
     }
     for turns in &courses {
         for &spacing in &spacings {
-            let said = heard(&bends(spacing, turns), 0.0, Found::Uploaded, 800.0);
+            let said = heard(&bends(spacing, turns), Kept::Drawn, Found::Uploaded, 800.0);
             // A U-TURN only where the way back is within 21 m of the way out.
             let wide = turns.windows(2).all(|pair| pair[1].0 - pair[0].0 > 21.0);
             let u_turn = said.iter().any(|&(_, warning)| match warning {
@@ -1322,8 +1340,8 @@ fn coarse_ring(radius: f32, sweep: f32, side: f32) -> Vec<(f32, f32)> {
     join(&[vec![(0.0, -300.0), (0.0, -radius)], ring, vec![out, away]])
 }
 
-/// Every exit of a roundabout drawn with sides of 20 to 40 m, as drawn and
-/// 12 km on: a polygon of four sides is a city block's shape, so what is
+/// Every exit of a roundabout drawn with sides of 20 to 40 m, as drawn,
+/// built and thinned once: a polygon of four sides is a city block's shape, so what is
 /// said is right or nothing is.
 #[test]
 fn a_roundabout_drawn_coarsely_never_names_a_wrong_way() {
@@ -1334,12 +1352,12 @@ fn a_roundabout_drawn_coarsely_never_names_a_wrong_way() {
                 for sweep in (3..=22).map(|k| k as f32 * 15.0) {
                     let drawn = coarse_ring(radius, sweep, side);
                     let degrees = swing(0.0, 180.0 - sweep);
-                    for after in [0.0, 12_000.0] {
-                        let said = heard(&drawn, after, found, 900.0);
+                    for kept in [Kept::Drawn, Kept::Built, Kept::ThinnedOnce] {
+                        let said = heard(&drawn, kept, found, 900.0);
                         runs += 1;
                         match judge(&said, degrees) {
                             Verdict::Wrong => wrong.push(std::format!(
-                                "{found:?}: side {side}, r{radius} exit {sweep}, after {after}: {said:?}"
+                                "{found:?}: side {side}, r{radius} exit {sweep}, {kept:?}: {said:?}"
                             )),
                             Verdict::Silent => silent += 1,
                             Verdict::Right => {}

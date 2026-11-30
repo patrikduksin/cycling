@@ -230,24 +230,31 @@ fn stored_turns_move_into_the_frame_of_a_ride_started_far_away() {
 
 #[test]
 fn noisy_fixes_round_a_roundabout_never_give_a_wrong_word() {
-    use crate::ride::course::stored::tests::uploaded;
-    use crate::ride::course::turns::tests::{FOUND, Found, Verdict, built, extended, judge, ring};
+    use crate::ride::course::turns::tests::{
+        FOUND, Found, Kept, Verdict, built, judge, ring, uploaded_as,
+    };
     use crate::ride::course::turns::{TURNS, Turn};
-    use crate::testing::Rng;
+    use crate::testing::{Rng, across_cores};
+    struct Course {
+        name: std::string::String,
+        road: Vec<(f32, f32)>,
+        points: Vec<course::Point>,
+        stored: Option<Vec<Turn>>,
+        degrees: f32,
+    }
+    let (mut courses, mut cases) = (Vec::new(), Vec::new());
     for found in FOUND {
-        let (mut runs, mut silent, mut wrong) = (0, 0, Vec::new());
         for radius in [15.0, 20.0, 30.0, 40.0] {
             for sweep in [90.0, 180.0, 270.0] {
                 let road = ring(radius, sweep, 5.0);
                 let degrees = turns::swing(0.0, 180.0 - sweep);
-                for after in [0.0, 12_000.0] {
-                    let (course, stored): (Vec<course::Point>, _) = match (found, after > 0.0) {
+                for kept in [Kept::Drawn, Kept::Built, Kept::ThinnedOnce] {
+                    let (points, stored): (Vec<course::Point>, _) = match (found, kept) {
                         (Found::Uploaded, _) => {
-                            let (course, turns) = uploaded(&extended(&road, after));
+                            let (course, turns) = uploaded_as(&road, kept);
                             (course.points().to_vec(), Some(turns))
                         }
-                        (Found::Scanned, true) => (built(&road, after).0.points().to_vec(), None),
-                        (Found::Scanned, false) => (
+                        (Found::Scanned, Kept::Drawn) => (
                             road.iter()
                                 .map(|&(east, north)| {
                                     course::tests::at(f64::from(east), f64::from(north))
@@ -255,57 +262,67 @@ fn noisy_fixes_round_a_roundabout_never_give_a_wrong_word() {
                                 .collect(),
                             None,
                         ),
+                        (Found::Scanned, _) => (built(&road, kept).points().to_vec(), None),
                     };
-                    for (noise, step) in [0.0f32, 3.0, 6.0]
-                        .into_iter()
-                        .flat_map(|noise| [5.0f32, 7.0, 9.0].map(|step| (noise, step)))
-                    {
-                        for seed in 0..39 {
-                            let mut rng = Rng::new(seed + 1);
-                            let mut jitter = || {
-                                let span = (2.0 * noise * 1000.0) as u64;
-                                rng.below(span + 1) as f32 / 1000.0 - noise
-                            };
-                            let fixes: Vec<(f32, f32)> = (0..(900.0 / step) as usize)
-                                .map(|k| {
-                                    let (east, north) = along_line(&road, k as f32 * step);
-                                    (east + jitter(), north + jitter())
-                                })
-                                .collect();
-                            let (mut crumbs, mut line) =
-                                (vec![Crumb::default(); 512], vec![Crumb::default(); 2048]);
-                            let mut turns = vec![Turn::default(); TURNS];
-                            let mut rider = Rider::new(&mut crumbs, &mut line, &mut turns);
-                            rider.set_course(&course);
-                            let mut now = 0;
-                            let (warnings, _) = ride_course_stored(
-                                &mut rider,
-                                &course,
-                                stored.as_deref(),
-                                &fixes,
-                                &mut now,
-                            );
-                            let said: Vec<_> = warnings.iter().map(|&w| (0, w)).collect();
-                            runs += 1;
-                            match judge(&said, degrees) {
-                            Verdict::Wrong => wrong.push(std::format!(
-                                "{found:?}: r{radius} exit {sweep} after {after} noise {noise} step {step} seed {seed}: {warnings:?}"
-                            )),
-                            Verdict::Silent if sweep != 180.0 => silent += 1,
-                            Verdict::Silent => {}
-                            Verdict::Right => {}
-                        }
+                    for noise in [0.0f32, 3.0, 6.0] {
+                        let seeds = if noise == 0.0 { 1 } else { 39 };
+                        for step in [5.0f32, 7.0, 9.0] {
+                            cases.extend((0..seeds).map(|seed| (courses.len(), noise, step, seed)));
                         }
                     }
+                    courses.push(Course {
+                        name: std::format!("{found:?}: r{radius} exit {sweep} {kept:?}"),
+                        road: road.clone(),
+                        points,
+                        stored,
+                        degrees,
+                    });
                 }
             }
         }
-        std::println!(
-            "{found:?}: {} of {runs} wrong, {silent} silent at a first or third exit",
-            wrong.len()
-        );
-        assert!(wrong.is_empty(), "{:#?}", &wrong[..wrong.len().min(8)]);
     }
+    let ride = |&(course, noise, step, seed): &(usize, f32, f32, u64)| {
+        let course: &Course = &courses[course];
+        let mut rng = Rng::new(seed + 1);
+        let mut jitter = || {
+            let span = (2.0 * noise * 1000.0) as u64;
+            rng.below(span + 1) as f32 / 1000.0 - noise
+        };
+        let fixes: Vec<(f32, f32)> = (0..(900.0 / step) as usize)
+            .map(|k| {
+                let (east, north) = along_line(&course.road, k as f32 * step);
+                (east + jitter(), north + jitter())
+            })
+            .collect();
+        let (mut crumbs, mut line) = (vec![Crumb::default(); 512], vec![Crumb::default(); 2048]);
+        let mut turns = vec![Turn::default(); TURNS];
+        let mut rider = Rider::new(&mut crumbs, &mut line, &mut turns);
+        rider.set_course(&course.points);
+        let mut now = 0;
+        let (warnings, _) = ride_course_stored(
+            &mut rider,
+            &course.points,
+            course.stored.as_deref(),
+            &fixes,
+            &mut now,
+        );
+        let said: Vec<_> = warnings.iter().map(|&w| (0, w)).collect();
+        match judge(&said, course.degrees) {
+            Verdict::Wrong => Some(std::format!(
+                "{} noise {noise} step {step} seed {seed}: {warnings:?}",
+                course.name
+            )),
+            _ => None,
+        }
+    };
+    let wrong: Vec<_> = across_cores(&cases, |part| {
+        part.iter().filter_map(ride).collect::<Vec<_>>()
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    std::println!("{} of {} wrong", wrong.len(), cases.len());
+    assert!(wrong.is_empty(), "{:#?}", &wrong[..wrong.len().min(8)]);
 }
 
 #[test]

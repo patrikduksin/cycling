@@ -1,3 +1,4 @@
+mod affected;
 mod firmware;
 mod stack_frames;
 
@@ -15,66 +16,88 @@ use std::time::{Duration, Instant};
 /// the cargo lock the test job's build holds.
 const XTASK: &str = "xtask";
 
+const NEXTEST: &[&str] = &[
+    "nextest",
+    "run",
+    "--workspace",
+    "--locked",
+    "--no-default-features",
+];
+
 struct Job {
     name: &'static str,
     env: &'static [(&'static str, &'static str)],
-    steps: &'static [&'static [&'static str]],
+    steps: Vec<Vec<String>>,
 }
 
-const JOBS: &[Job] = &[
-    Job {
-        name: "firmware",
-        env: &[("CYCLING_IMAGE_DIR", ".local/ci")],
-        steps: &[&[XTASK, "dev", "build"]],
-    },
-    Job {
-        name: "test",
-        env: &[],
-        steps: &[&[
-            "cargo",
-            "nextest",
-            "run",
-            "--workspace",
-            "--locked",
-            "--no-default-features",
-        ]],
-    },
-    Job {
-        name: "lint",
-        // clippy has its own target dir so it does not queue on the test build's lock.
-        env: &[("CARGO_TARGET_DIR", "target/clippy")],
-        steps: &[
-            &[
-                "cargo",
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                "--locked",
-                "--no-default-features",
-                "--features",
-                "shell-simulator/live",
-                "--",
-                "-D",
-                "warnings",
+fn step(args: &[&str]) -> Vec<String> {
+    args.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
+/// The nextest run the selection asks for.
+fn nextest(tests: &affected::Tests) -> Vec<String> {
+    let mut args = step(NEXTEST);
+    if let Some(filter) = tests.filter() {
+        args.extend(["-E".to_owned(), filter]);
+    }
+    args
+}
+
+fn jobs(tests: &affected::Tests) -> Vec<Job> {
+    let mut test = step(&["cargo"]);
+    test.extend(nextest(tests));
+    let mut jobs = vec![
+        Job {
+            name: "firmware",
+            env: &[("CYCLING_IMAGE_DIR", ".local/ci")],
+            steps: vec![step(&[XTASK, "dev", "build"])],
+        },
+        Job {
+            name: "test",
+            env: &[],
+            steps: vec![test],
+        },
+        Job {
+            name: "lint",
+            // clippy has its own target dir so it does not queue on the test build's lock.
+            env: &[("CARGO_TARGET_DIR", "target/clippy")],
+            steps: vec![
+                step(&[
+                    "cargo",
+                    "clippy",
+                    "--workspace",
+                    "--all-targets",
+                    "--locked",
+                    "--no-default-features",
+                    "--features",
+                    "shell-simulator/live",
+                    "--",
+                    "-D",
+                    "warnings",
+                ]),
+                step(&[XTASK, "dev", "check-format"]),
             ],
-            &[XTASK, "dev", "check-format"],
-        ],
-    },
-    Job {
-        name: "trouble-host",
-        env: &[],
-        steps: &[&[
-            "cargo",
-            "test",
-            "--manifest-path",
-            "vendor/trouble-host/Cargo.toml",
-            "--lib",
-            "--locked",
-            "--features",
-            "security,peripheral,central,gatt",
-        ]],
-    },
-];
+        },
+    ];
+    // Only a change the selection runs everything for reaches vendor/.
+    if matches!(tests, affected::Tests::All { .. }) {
+        jobs.push(Job {
+            name: "trouble-host",
+            env: &[],
+            steps: vec![step(&[
+                "cargo",
+                "test",
+                "--manifest-path",
+                "vendor/trouble-host/Cargo.toml",
+                "--lib",
+                "--locked",
+                "--features",
+                "security,peripheral,central,gatt",
+            ])],
+        });
+    }
+    jobs
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -83,10 +106,38 @@ fn main() -> ExitCode {
         None => return fail("run inside a checkout of the cycling repository"),
     };
     match args.split_first() {
-        Some((task, [])) if task == "ci" => ci(&root),
+        Some((task, [])) if task == "ci" => ci(&root, affected::select(&root)),
+        Some((task, [all])) if task == "ci" && all == "--all" => ci(&root, every_test()),
+        Some((task, rest)) if task == "t" => t(&root, rest),
         Some((task, rest)) if task == "dev" => dev(&root, rest),
-        _ => fail("usage: cargo ci | cargo dev <task> [args...]"),
+        _ => fail(
+            "usage: cargo t [--all | nextest args...] | cargo ci [--all] | cargo dev <task> [args...]",
+        ),
     }
+}
+
+fn every_test() -> affected::Tests {
+    affected::Tests::All {
+        why: "--all".into(),
+    }
+}
+
+/// `cargo t` runs the tests the checkout's changes can affect, `--all` every
+/// test, and any other arguments go to nextest over the whole workspace.
+fn t(root: &Path, args: &[String]) -> ExitCode {
+    let (tests, rest) = match args {
+        [] => (affected::select(root), args),
+        [all] if all == "--all" => (every_test(), &args[1..]),
+        _ => (every_test(), args),
+    };
+    if rest.is_empty() {
+        eprintln!("cargo t: {}", tests.summary());
+    }
+    let error = command("cargo", root)
+        .args(nextest(&tests))
+        .args(rest)
+        .exec();
+    fail(&format!("cargo did not start: {error}"))
 }
 
 fn fail(message: &str) -> ExitCode {
@@ -252,11 +303,13 @@ fn clean_head() -> Result<String, &'static str> {
     git(&["rev-parse", "HEAD"]).ok_or("no HEAD")
 }
 
-fn ci(root: &Path) -> ExitCode {
+fn ci(root: &Path, tests: affected::Tests) -> ExitCode {
     let head = match clean_head() {
         Ok(head) => head,
         Err(message) => return fail(message),
     };
+    println!("cargo ci tests {}", tests.summary());
+    let jobs = jobs(&tests);
     let logs = root.join("target/ci");
     if let Err(error) = fs::create_dir_all(&logs) {
         return fail(&format!("{}: {error}", logs.display()));
@@ -269,7 +322,7 @@ fn ci(root: &Path) -> ExitCode {
     let xtask = &xtask;
     let started = Instant::now();
     let results: Vec<(&Job, PathBuf, Duration, bool)> = thread::scope(|scope| {
-        let running: Vec<_> = JOBS
+        let running: Vec<_> = jobs
             .iter()
             .map(|job| {
                 let log = logs.join(format!("{}.log", job.name));
@@ -305,6 +358,9 @@ fn ci(root: &Path) -> ExitCode {
     for (job, _, wall, passed) in &results {
         let result = if *passed { "pass" } else { "FAIL" };
         println!("{:<14} {:>6.1}s  {result}", job.name, wall.as_secs_f64());
+    }
+    if !jobs.iter().any(|job| job.name == "trouble-host") {
+        println!("{:<14} {:>7}  vendor/ unchanged", "trouble-host", "-");
     }
     println!("{:<14} {:>6.1}s", "total", total.as_secs_f64());
 
@@ -400,7 +456,7 @@ fn run(root: &Path, job: &Job, log: &Path, xtask: &Path) -> bool {
         let (Ok(stdout), Ok(stderr)) = (out.try_clone(), out.try_clone()) else {
             return false;
         };
-        let program = match step[0] {
+        let program = match step[0].as_str() {
             XTASK => xtask.as_os_str(),
             program => program.as_ref(),
         };

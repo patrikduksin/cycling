@@ -7,17 +7,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::console::{Console, REPLY_SECONDS};
-use crate::usb::{DeviceLock, Port};
-use crate::{Args, Paths, Result, harness, rides, scenario, transfer, volumes, workout};
+use crate::usb::DeviceLock;
+use crate::{Args, Paths, Result, harness, scenario, transfer, volumes, workout};
 
 pub const OPS: &[&str] = &[
-    "volumes",
     "files",
-    "store",
-    "terrain-write",
-    "terrain-verify",
-    "ride-export",
-    "ride-clear",
     "workout-load",
     "screenshot",
     "latency",
@@ -26,16 +20,7 @@ pub const OPS: &[&str] = &[
 ];
 
 pub const USAGE: &str =
-    "  volumes inspect|init       the MMC volume table, terrain pack, FILES and STORE; init writes
-                             the default table over a blank or lost region
-  terrain-write FILE --tag T install a terrain pack, resumable (--verify, --restart, --force)
-  terrain-verify FILE        compare the installed pack with FILE, chunk by chunk on the device
-  files list|put NAME PATH|get NAME PATH|delete NAME|format --confirm
-  store list [DIR/]|get NAME PATH|delete NAME|format --confirm
-  ride-export                the ride prefix as raw, JSON and GPX in .local/exports/<ns>
-                             (--medium bulk, --format fit, --from EXPORT, --start-utc-ms MS)
-  ride-clear EXPORT          clear the journal after the device proves it holds EXPORT
-  workout-load FILE          put a workout JSON on the device as today's workout (--dry-run)
+    "  workout-load FILE          put a workout JSON on the device as today's workout (--dry-run)
   screenshot [PNG]           the next frame sent to the panel (--scale N, --press BUTTON...)
   latency                    press-to-frame time and idle frame rate (--press, --count, --setup)
   harness run [NAME]         a harness scenario (--scenario FILE): input-screen, frames
@@ -58,19 +43,6 @@ fn session<'c, T>(
     Ok(transfer::with(console.transfer()?, work)?.0)
 }
 
-fn reload_today(console: &mut Console, result: &mut Value) -> Result<()> {
-    let reply = console.command("WORKOUT LOAD", REPLY_SECONDS)?;
-    result["today"] = json!(format!("{} {}", reply.status, reply.data).trim_end());
-    Ok(())
-}
-
-fn confirmed(args: &mut Args, what: &str) -> Result<()> {
-    if !args.take_flag("confirm") {
-        return Err(format!("{what} erases every file; pass --confirm"));
-    }
-    Ok(())
-}
-
 fn file_arg(words: &mut std::vec::IntoIter<String>, what: &str) -> Result<String> {
     words.next().ok_or(format!("{what} is missing"))
 }
@@ -82,24 +54,8 @@ pub fn run(
     port: Option<String>,
     device: Option<&str>,
 ) -> Result<ExitCode> {
-    if op == "ride-export"
-        && let Some(source) = args.take_value("from")?
-    {
-        if args.take_value("format")?.as_deref() != Some("fit") {
-            return Err("--from needs --format fit".into());
-        }
-        let start = args
-            .take_value("start-utc-ms")?
-            .map(|ms| {
-                ms.parse()
-                    .map_err(|_| "--start-utc-ms is whole milliseconds")
-            })
-            .transpose()?;
-        args.done()?;
-        let rides = rides::write_fit(&paths.root, Path::new(&source), start, device)?;
-        print(&rides);
-        eprintln!("FIT files are listed in {source}/fit.json");
-        return Ok(ExitCode::SUCCESS);
+    if op == "files" {
+        return crate::tree::run(paths, args, port, device);
     }
     if op == "workout-load" && args.take_flag("dry-run") {
         let mut words = args.rest()?.into_iter();
@@ -113,92 +69,6 @@ pub fn run(
     let lock = DeviceLock::acquire(paths)?;
     let resolve = || lock.port(port.as_deref(), paths);
     match op {
-        "volumes" | "files" | "store" | "terrain-write" | "terrain-verify" => {
-            volume_op(paths, op, args, &resolve)
-        }
-        "ride-export" => {
-            let medium =
-                rides::Medium::parse(&args.take_value("medium")?.unwrap_or("internal".into()))?;
-            let fit = match args.take_value("format")?.as_deref() {
-                None | Some("raw") => false,
-                Some("fit") => true,
-                Some(other) => return Err(format!("--format is raw or fit, not {other}")),
-            };
-            let start = args
-                .take_value("start-utc-ms")?
-                .map(|ms| {
-                    ms.parse()
-                        .map_err(|_| "--start-utc-ms is whole milliseconds")
-                })
-                .transpose()?;
-            let output = match args.take_value("output")? {
-                Some(output) => PathBuf::from(output),
-                None => paths
-                    .root
-                    .join(format!(".local/exports/{}", crate::nanos())),
-            };
-            args.done()?;
-            std::fs::create_dir_all(output.parent().unwrap_or(Path::new(".")))
-                .map_err(|e| e.to_string())?;
-            private_dir(&output)?;
-            let mut console = Console::open(&resolve()?, &output.join("usb.log"))?;
-            let summary = rides::export(&mut console, &output, medium)?;
-            drop(console);
-            if fit {
-                let rides = rides::write_fit(&paths.root, &output, start, device)?;
-                let written = rides.as_array().map_or(0, |rides| {
-                    rides.iter().filter(|ride| !ride["fit"].is_null()).count()
-                });
-                eprintln!(
-                    "{written} FIT files are listed in {}",
-                    output.join("fit.json").display()
-                );
-            }
-            let mut kept = json!({});
-            for key in [
-                "medium",
-                "store_id",
-                "generation",
-                "upper_bound",
-                "status",
-                "raw_sha256",
-                "ride_count",
-            ] {
-                if let Some(value) = summary.get(key) {
-                    kept[key] = value.clone();
-                }
-            }
-            print(&kept);
-            eprintln!(
-                "Rides and their files are listed in {}/manifest.json",
-                shown(&paths.root, &output)
-            );
-            println!("{}", shown(&paths.root, &output));
-            Ok(ExitCode::SUCCESS)
-        }
-        "ride-clear" => {
-            let medium = args
-                .take_value("medium")?
-                .map(|word| rides::Medium::parse(&word))
-                .transpose()?;
-            let mut words = args.rest()?.into_iter();
-            let export = PathBuf::from(file_arg(&mut words, "the export directory")?);
-            let export = rides::ExportOnDisk::read(&export)?;
-            if medium.is_some_and(|medium| medium != export.medium()) {
-                return Err("the export is not of that medium".into());
-            }
-            let (directory, _) = paths.evidence("tests")?;
-            let mut console = Console::open(&resolve()?, &directory.join("usb.log"))?;
-            let verified = rides::verify(&mut console, &export)?;
-            let summary = rides::clear(verified)?;
-            std::fs::write(
-                directory.join("summary.json"),
-                serde_json::to_string_pretty(&summary).unwrap(),
-            )
-            .map_err(|e| e.to_string())?;
-            print(&summary);
-            Ok(ExitCode::SUCCESS)
-        }
         "workout-load" => {
             let mut words = args.rest()?.into_iter();
             let data = workout_bytes(&file_arg(&mut words, "the workout JSON")?)?;
@@ -345,7 +215,7 @@ pub fn run(
 
 /// A path inside the checkout as the checkout names it: evidence made on a
 /// device host comes back to the same place here.
-fn shown(root: &Path, path: &Path) -> String {
+pub(crate) fn shown(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
         .display()
@@ -492,173 +362,4 @@ fn workout_bytes(path: &str) -> Result<Vec<u8>> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let workout: Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
     workout::encode(&workout)
-}
-
-fn volume_op(
-    paths: &Paths,
-    op: &str,
-    mut args: Args,
-    resolve: &dyn Fn() -> Result<Port>,
-) -> Result<ExitCode> {
-    let (op, verb) = match op {
-        "terrain-write" | "terrain-verify" => (op.to_owned(), String::new()),
-        _ => {
-            let mut words = std::mem::take(&mut args.words);
-            if words.is_empty() {
-                return Err(format!("cargo dev {op} needs a verb: see cargo dev help"));
-            }
-            let verb = words.remove(0);
-            args.words = words;
-            if op == "volumes" && matches!(verb.as_str(), "terrain-write" | "terrain-verify") {
-                (verb, String::new())
-            } else {
-                (op.to_owned(), verb)
-            }
-        }
-    };
-    let line = match (op.as_str(), verb.as_str()) {
-        ("volumes", "init") => Some("VOLUME INIT"),
-        ("store", "format") => {
-            confirmed(&mut args, "store format")?;
-            Some("STORE FORMAT CONFIRM")
-        }
-        _ => None,
-    };
-    let terrain = matches!(op.as_str(), "terrain-write" | "terrain-verify");
-    let tag = if op == "terrain-write" {
-        Some(args.take_value("tag")?.ok_or("terrain-write needs --tag")?)
-    } else {
-        None
-    };
-    let (verify, restart, force) = (
-        args.take_flag("verify"),
-        args.take_flag("restart"),
-        args.take_flag("force"),
-    );
-    let format = op == "files" && verb == "format";
-    if format {
-        confirmed(&mut args, "files format")?;
-    }
-    let words = args.rest()?;
-    // Hash a pack before the session opens, so its idle timeout cannot expire meanwhile.
-    let pack = if terrain {
-        let [file] = words.as_slice() else {
-            return Err(format!("{op} takes the pack file"));
-        };
-        let path = PathBuf::from(file);
-        let digest = volumes::digest_file(&path)?;
-        Some((path, digest))
-    } else {
-        None
-    };
-    let (directory, _) = paths.evidence("volumes")?;
-    let mut console = Console::open(&resolve()?, &directory.join("usb.log"))?;
-    if let Some(command) = line {
-        let reply = console.command(command, REPLY_SECONDS)?;
-        if reply.status != "OK" {
-            return Err(format!("{command}: {} {}", reply.status, reply.data));
-        }
-        print(&json!({"status": reply.data}));
-        return Ok(ExitCode::SUCCESS);
-    }
-    let arguments = |count: usize| -> Result<&[String]> {
-        if words.len() == count {
-            Ok(&words)
-        } else {
-            Err(format!("{op} {verb} takes {count} argument(s)"))
-        }
-    };
-    let mut today = false;
-    let mut result = match (op.as_str(), verb.as_str()) {
-        ("volumes", "inspect") => session(&mut console, volumes::inspect)?,
-        ("terrain-write", _) => {
-            let (path, digest) = pack.as_ref().unwrap();
-            let write = volumes::TerrainWrite {
-                path,
-                tag: tag.as_deref().unwrap(),
-                digest,
-                resume: !restart,
-                verify,
-                force,
-            };
-            session(&mut console, |session| {
-                volumes::terrain_write(session, &write)
-            })?
-        }
-        ("terrain-verify", _) => {
-            let (path, digest) = pack.as_ref().unwrap();
-            session(&mut console, |session| {
-                volumes::terrain_verify(session, path, digest)
-            })?
-        }
-        ("files", "list") => session(&mut console, volumes::files_list)?,
-        ("files", "put") => {
-            let [name, path] = arguments(2)? else {
-                unreachable!()
-            };
-            let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-            today = name == volumes::TODAY_WORKOUT;
-            session(&mut console, |session| {
-                volumes::files_put(session, name, &data)
-            })?
-        }
-        ("files", "get") => {
-            let [name, path] = arguments(2)? else {
-                unreachable!()
-            };
-            session(&mut console, |session| {
-                volumes::files_get(session, name, Path::new(path))
-            })?
-        }
-        ("files", "delete") => {
-            let [name] = arguments(1)? else {
-                unreachable!()
-            };
-            today = name == volumes::TODAY_WORKOUT;
-            session(&mut console, |session| volumes::files_delete(session, name))?
-        }
-        ("files", "format") => {
-            today = true;
-            session(&mut console, volumes::files_format)?
-        }
-        ("store", "list") => {
-            let directory = match words.as_slice() {
-                [] => "",
-                [directory] => directory.as_str(),
-                _ => return Err("store list takes at most a directory".into()),
-            };
-            Value::Array(session(&mut console, |session| {
-                volumes::store_list(session, directory)
-            })?)
-        }
-        ("store", "get") => {
-            let [name, path] = arguments(2)? else {
-                unreachable!()
-            };
-            let mut pulled = session(&mut console, |session| {
-                volumes::store_get(session, name, Path::new(path))
-            })?;
-            pulled["path"] = json!(path);
-            pulled
-        }
-        ("store", "delete") => {
-            let [name] = arguments(1)? else {
-                unreachable!()
-            };
-            session(&mut console, |session| volumes::store_delete(session, name))?
-        }
-        _ => {
-            return Err(format!(
-                "cargo dev {op}: no verb {verb}; see cargo dev help"
-            ));
-        }
-    };
-    if today {
-        reload_today(&mut console, &mut result)?;
-    }
-    print(&result);
-    if let Some(problems) = volumes::lost(&result) {
-        return Err(problems);
-    }
-    Ok(ExitCode::SUCCESS)
 }

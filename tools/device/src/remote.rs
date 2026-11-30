@@ -399,23 +399,17 @@ impl Plan<'_> {
 fn input_files(task: &str, args: &mut Vec<String>) -> Result<Vec<std::path::PathBuf>> {
     let positional = positional(args);
     let named: Vec<usize> = match task {
-        "workout-load" | "terrain-write" | "terrain-verify" => {
-            positional.into_iter().take(1).collect()
-        }
-        "volumes"
-            if matches!(
-                args.first().map(String::as_str),
-                Some("terrain-write" | "terrain-verify")
-            ) =>
-        {
-            positional.into_iter().skip(1).take(1).collect()
-        }
+        "workout-load" => positional.into_iter().take(1).collect(),
         "files" if args.first().map(String::as_str) == Some("put") => {
             positional.into_iter().skip(2).take(1).collect()
         }
         _ => Vec::new(),
     };
     let mut flagged: Vec<usize> = Vec::new();
+    if task == "files" {
+        // The export a clear is proved against travels to the host whole.
+        flagged.extend((1..args.len()).filter(|&at| args[at - 1] == "--export"));
+    }
     if task == "harness"
         && let Some(at) = args.iter().position(|arg| arg.starts_with("--scenario="))
     {
@@ -479,7 +473,7 @@ fn output_files(root: &Path, task: &str, args: &mut Vec<String>) -> Result<Vec<R
         args.insert(at + 1, path);
     }
     let mut named: Vec<usize> = match (task, args.first().map(String::as_str)) {
-        ("store" | "files", Some("get")) => positional(args).into_iter().skip(2).take(1).collect(),
+        ("files", Some("get")) => positional(args).into_iter().skip(2).take(1).collect(),
         ("screenshot", _) => positional(args).into_iter().take(1).collect(),
         _ => Vec::new(),
     };
@@ -559,8 +553,7 @@ fn takes_value(flag: &str) -> bool {
         "--tag"
             | "--scenario"
             | "--output"
-            | "--medium"
-            | "--format"
+            | "--export"
             | "--press"
             | "--setup"
             | "--scale"
@@ -765,6 +758,31 @@ mod tests {
     }
 
     #[test]
+    fn a_put_file_and_a_clears_export_travel_to_the_host() {
+        let dir = scratch("remote-files");
+        std::fs::write(dir.join("today.vw"), "w").unwrap();
+        std::fs::create_dir(dir.join("1234")).unwrap();
+        let local = |name: &str| dir.join(name).display().to_string();
+        let mut put: Vec<String> =
+            ["put".into(), "workouts/today.vw".into(), local("today.vw")].into();
+        assert_eq!(input_files("files", &mut put).unwrap().len(), 1);
+        assert_eq!(put[2], ".local/remote-input/today.vw");
+        let mut rm: Vec<String> = [
+            "rm".into(),
+            "rides/".into(),
+            "--export".into(),
+            local("1234"),
+        ]
+        .into();
+        assert_eq!(
+            input_files("files", &mut rm).unwrap(),
+            [dir.join("1234").canonicalize().unwrap()]
+        );
+        assert_eq!(rm, ["rm", "rides/", "--export", ".local/remote-input/1234"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn the_host_sends_only_local_files_back_and_only_with_the_token() {
         let dir = scratch("remote-return");
         let (host, here) = (dir.join("host"), dir.join("here"));
@@ -813,7 +831,7 @@ mod tests {
         let mut args: Vec<String> = ["get", "traces/a.trace", "/elsewhere/a \"b\".trace"]
             .map(str::to_owned)
             .into();
-        let outputs = output_files(root, "store", &mut args).unwrap();
+        let outputs = output_files(root, "files", &mut args).unwrap();
         assert_eq!(
             outputs,
             [RemoteOutput {

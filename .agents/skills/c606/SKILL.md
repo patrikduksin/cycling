@@ -118,16 +118,17 @@ backup is `.local/device/flash.bin` with its `manifest.json`.
 - `cargo dev latency --press BUTTON` times synthetic presses to the end of the
   next frame submission and reports idle frame rate and time.
   It does not observe the panel or physical switches.
-- The MMC: `cargo dev volumes inspect`, `cargo dev files list|get|put|delete`,
-  `cargo dev store list|get|delete` and `cargo dev terrain-write|terrain-verify`
-  run the binary transfer session ([volumes](../../../docs/mmc-volumes.md)),
-  which pauses VANA and ends after 30 s without a request. Each request has a
-  15 s reply deadline. Rides: `cargo dev ride-export` and `cargo dev ride-clear
-  <export>` ([ride recording](../../../docs/ride-recording.md)); a clear runs
-  only after the device proved, on the same console, that it holds exactly
-  that export. `cargo dev workout-load FILE` puts today's workout and has
-  VANA read it; it replaces the workout that was there, so pull that one first
-  (`cargo dev files get workouts/today.vw PATH`) when it matters.
+- The MMC is one tree: `cargo dev files [ls|get|put|rm] [PATH]`
+  ([volumes](../../../docs/mmc-volumes.md#host-tools)). `rides/` is the ride
+  log, `terrain` the terrain pack, `traces/` STORE, and other names FILES.
+  It runs the binary transfer session, which pauses VANA and ends after 30 s
+  without a request. Each request has a 15 s reply deadline. `get rides/`
+  exports the log, and `rm rides/ --export DIR` clears it
+  ([ride recording](../../../docs/ride-recording.md)) only after the device
+  proved, on the same console, that it holds exactly that export.
+  `cargo dev workout-load FILE` puts today's workout and has VANA read it.
+  It replaces the workout that was there, so pull that one first
+  (`cargo dev files get workouts/today.vw`) when it matters.
 - `cargo dev devices --check` compares the unit's `FITTED` reply with its
   manifest.
 - The interactive terminal reads only while awaiting replies. Use

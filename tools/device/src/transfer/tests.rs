@@ -1,5 +1,5 @@
 //! The host client against the firmware's own transfer session, over an
-//! in-memory card: what `cargo dev files`, `store` and `volumes` send is what
+//! in-memory card: what `cargo dev files` sends is what
 //! the device serves.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -125,8 +125,17 @@ impl Link for &mut Device {
 fn a_file_put_reads_back_and_lists() {
     let mut device = Device::new();
     let data: Vec<u8> = (0..9000u32).map(|i| (i * 7) as u8).collect();
+    let mut said = String::new();
+    assert_eq!(
+        device_volumes::execute(
+            device_volumes::Command::FilesFormat,
+            &mut device.card,
+            &mut said
+        ),
+        "OK",
+        "{said}"
+    );
     let ((put, listed, got), _) = with(&mut device, |session| {
-        volumes::files_format(session)?;
         let put = volumes::files_put(session, "workouts/today.vw", &data)?;
         let listed = volumes::files_list(session)?;
         let out = std::env::temp_dir().join(format!("device-files-{}", crate::nanos()));
@@ -166,27 +175,79 @@ fn a_terrain_pack_writes_verifies_and_is_then_already_installed() {
     let path = std::env::temp_dir().join(format!("device-pack-{}", crate::nanos()));
     std::fs::write(&path, &pack).unwrap();
     let digest = volumes::digest_file(&path).unwrap();
-    let write = volumes::TerrainWrite {
+    let mut write = volumes::TerrainWrite {
         path: &path,
-        tag: "TEST-PACK",
+        tag: None,
         digest: &digest,
         resume: true,
         verify: true,
         force: false,
     };
+    let refused = with(&mut device, |session| {
+        volumes::terrain_write(session, &write)
+    });
+    assert!(
+        refused.unwrap_err().contains("--tag"),
+        "a new pack needs its tag"
+    );
+    write.tag = Some("TEST-PACK");
+    device.session = device::Session::default();
     let (written, _) = with(&mut device, |session| {
         volumes::terrain_write(session, &write)
     })
     .unwrap();
     assert_eq!(written["state"], "ready");
     assert_eq!(written["length"], 70_000);
+    let writes = device.terrain_writes;
+    write.tag = None;
     device.session = device::Session::default();
     let (again, _) = with(&mut device, |session| {
         volumes::terrain_write(session, &write)
     })
     .unwrap();
-    assert_eq!(again["state"], "ready");
+    assert_eq!(
+        again["tag"], "TEST-PACK",
+        "the installed pack keeps its tag"
+    );
+    assert_eq!(
+        device.terrain_writes, writes,
+        "the same pack is only verified"
+    );
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn the_ride_log_reads_in_batches_with_invalid_containers_as_zero_slots() {
+    use firmware_services::{sector_log, volume};
+    let mut device = Device::new();
+    let mut sector = [0u8; SECTOR_SIZE];
+    let mut vol = volume::open(&mut device.card, &volume::RIDES, &mut sector).unwrap();
+    let mut log =
+        sector_log::format(&mut vol, b"VANA-RIDES-V1\0\0\0", 7, &[], &mut sector).unwrap();
+    for index in 0..40u8 {
+        log.append(&mut vol, &[index; 256], &mut sector).unwrap();
+    }
+    log.append(&mut vol, &[0xEE; 100], &mut sector).unwrap();
+    let (store, start) = (log.store_id(), vol.extent().start);
+    device
+        .card
+        .written
+        .insert(start + sector_log::DATA_START + 17, [0; SECTOR_SIZE]);
+    let mut slots = Vec::new();
+    with(&mut device, |session| {
+        crate::rides::read_log(session, store, 41, |index, slot, valid| {
+            slots.push((index, slot[0], valid));
+            Ok(())
+        })
+    })
+    .unwrap();
+    assert_eq!(slots.len(), 41);
+    for &(index, first, valid) in &slots {
+        match index {
+            17 | 40 => assert_eq!((first, valid), (0, false), "record {index}"),
+            _ => assert_eq!((first, valid), (index as u8, true), "record {index}"),
+        }
+    }
 }
 
 #[test]
@@ -223,7 +284,7 @@ fn an_interrupted_terrain_write_resumes_after_what_verified() {
     let digest = volumes::digest_file(&path).unwrap();
     let write = volumes::TerrainWrite {
         path: &path,
-        tag: "TEST-PACK",
+        tag: Some("TEST-PACK"),
         digest: &digest,
         resume: true,
         verify: true,

@@ -27,10 +27,17 @@ The record layout and recovery invariants live beside
 ## Export
 
 ```sh
-cargo dev ride-export                          # Writes .local/exports/<id>/ by default; see --help
+cargo dev files ls rides/                      # The MMC log's rides; internal/rides/ for the internal journal
+cargo dev files get rides/ [DIR]               # The whole log into a new DIR, by default .local/exports/<id>/
+cargo dev files get rides/ride-2.gpx [LOCAL]   # One ride's .json, .gpx or .fit
 ```
 
 - Export is read-only and requires a closed, exportable recorder state.
+  `ls rides/` and a one-ride `get` read the whole log too, into a scratch
+  export they delete.
+- The internal journal is read a slot at a time over the line console
+  (`EXPORT SLOT`). The MMC log is read in batches through the transfer
+  session (`RIDES_READ`), about 1,000 slots a second.
 - The host checks every slot's index, length and transport CRC, then rechecks
   metadata, and renames the partial raw file only after the complete prefix
   passes. It also validates record version, commit, CRC, sequence, the fixed
@@ -56,9 +63,12 @@ cargo dev ride-export                          # Writes .local/exports/<id>/ by 
 ### FIT activities
 
 ```sh
-cargo dev ride-export --format fit                        # Also writes ride-<id>.fit, listed in fit.json
-cargo dev ride-export --from .local/exports/<id> --format fit   # Convert an earlier export offline
+cargo dev files get rides/ride-2.fit [LOCAL] [--start-utc-ms MS]       # One ride as FIT
+cargo dev files get rides/ride-2.fit --from .local/exports/<id>       # From an earlier export, offline
+cargo dev files get rides/ --from .local/exports/<id>                 # Every ride's FIT into that export
 ```
+
+`get rides/` writes `ride-<id>.fit` for each ride it can, listed in `fit.json`.
 
 - [ride/fit.rs](../apps/vana-domain/src/ride/fit.rs) turns a ride into a FIT
   activity (cycling): file_id and device_info, which name the device's
@@ -92,9 +102,11 @@ cargo dev ride-export --from .local/exports/<id> --format fit   # Convert an ear
 ## Explicit reclaim
 
 ```sh
-cargo dev ride-clear .local/exports/<export-id>
+cargo dev files rm rides/ --export .local/exports/<export-id>
 ```
 
+- A ride is never removed alone: the log clears as a whole, and only against
+  an export from `get rides/`. `rm rides/ride-N.*` fails and says so.
 - The helper verifies the local export's length and SHA-256, downloads and hashes
   the entire current device prefix, requires identical content, and rechecks
   metadata and the upper-slot bound. It holds the USB lock through verification,
@@ -127,8 +139,9 @@ mechanism is [`sector_log`](../packages/services/src/sector_log.rs) and the
 VANA format is [ride/bulk.rs](../apps/vana-domain/src/ride/bulk.rs).
 
 ```sh
-cargo dev ride-export --medium bulk          # Bulk export; adds store_id, generation, capacity
-cargo dev ride-clear --medium bulk .local/exports/<export-id>
+cargo dev files get rides/                   # Bulk export; adds store_id, generation, capacity
+cargo dev files get internal/rides/          # The internal journal's export
+cargo dev files rm internal/rides/ --export .local/exports/<export-id>
 ```
 
 - Bulk rides live in the RIDES volume of the MMC's volume table (see
@@ -384,7 +397,7 @@ Lap marks:
   rides and two FIT files. The lap open at the move is split across them,
   and the internal part starts with a ride mark, not a lap boundary.
 - Values 6 to 254 are reserved for later marks; this firmware and
-  `ride-export` read them as no mark.
+  `cargo dev files get rides/` read them as no mark.
 
 Clock:
 
@@ -554,7 +567,7 @@ Load today's workout from JSON with `cargo dev workout-load <file>`;
 (`apps/vana-domain/src/workout/codec.rs`) to the MMC's FILES volume as
 `workouts/today.vw` through the volume transfer session, in place of the one
 before. That session checks the CRC on commit and reads the file back; the
-tool then sends `WORKOUT LOAD`. `cargo dev files put workouts/today.vw PATH`
+tool then sends `WORKOUT LOAD`. `cargo dev files put workouts/today.vw LOCAL`
 works too and sends `WORKOUT LOAD` itself. Format FILES once first if `FILES
 STATUS` says it is not formatted.
 

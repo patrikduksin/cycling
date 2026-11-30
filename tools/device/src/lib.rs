@@ -15,6 +15,7 @@ mod rom;
 mod scenario;
 mod terminal;
 mod transfer;
+mod tree;
 mod twin;
 mod upgrade;
 mod usb;
@@ -116,7 +117,7 @@ device ops (cargo dev <op> [--port TTY] [--device NAME]):
                      while it is set)";
 
 pub fn usage() -> String {
-    format!("{USAGE}\n{}\n{}", ops::USAGE, ble::USAGE)
+    format!("{USAGE}\n{}\n{}\n{}", tree::USAGE, ops::USAGE, ble::USAGE)
 }
 
 struct Args {
@@ -264,7 +265,7 @@ pub fn run(root: &Path, op: &str, args: &[String]) -> Option<ExitCode> {
 /// An op that reads no device even while one is elsewhere.
 fn host_only(op: &str, args: &[String]) -> bool {
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
-    (op == "workout-load" && has("--dry-run")) || (op == "ride-export" && has("--from"))
+    (op == "workout-load" && has("--dry-run")) || (op == "files" && has("--from"))
 }
 
 fn names_a_port(args: &[String]) -> bool {

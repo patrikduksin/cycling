@@ -28,7 +28,6 @@ pub enum Op {
     TerrainCommit = 15,
     TerrainCrc = 16,
     FilesStatus = 20,
-    FilesFormat = 21,
     FilesList = 22,
     FilesBegin = 23,
     FilesWrite = 24,
@@ -40,6 +39,7 @@ pub enum Op {
     StoreList = 31,
     StoreRead = 32,
     StoreDelete = 33,
+    RidesRead = 40,
 }
 
 const STATUS: [&str; 15] = [

@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 
 use regex::Regex;
 
@@ -19,10 +20,11 @@ fn is_code(address: u32) -> bool {
     (0x4037_0000..0x403E_0000).contains(&address) || (0x4200_0000..0x4400_0000).contains(&address)
 }
 
+static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"0x(4[0-3][0-9a-fA-F]{6})\b").unwrap());
+
 fn addresses(line: &str) -> Vec<String> {
-    let code = Regex::new(r"0x(4[0-3][0-9a-fA-F]{6})\b").unwrap();
     let mut found: Vec<String> = Vec::new();
-    for capture in code.captures_iter(line) {
+    for capture in CODE.captures_iter(line) {
         let text = capture[1].to_lowercase();
         if u32::from_str_radix(&text, 16).is_ok_and(is_code)
             && !found.contains(&format!("0x{text}"))

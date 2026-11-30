@@ -208,7 +208,7 @@ impl Session<'_> {
     }
 
     fn backup(&self) -> Result<()> {
-        let (rom, metadata, identity) = self.connect(true)?;
+        let (mut rom, metadata, identity) = self.connect(true)?;
         if self.local.join("manifest.json").exists() {
             // Never overwritten: check it against this device instead.
             let (rom, backup) =
@@ -241,7 +241,6 @@ impl Session<'_> {
             );
             return Ok(());
         }
-        let mut rom = rom;
         require(
             metadata.selected(self.layout)? == Slot::A,
             "Boot stock slot A before making the baseline backup",

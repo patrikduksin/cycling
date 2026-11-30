@@ -5,7 +5,7 @@ use super::sync::{Fault, Manifest, Read, RideEntry, BACKOFF_MS, PASSES_PER_REFUS
 use super::{Vana, BOND, CLOUD_TOKEN};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use exact_runner::{Answer, DataError, DataSource, Outcome, Request, Response, Store, Value};
+use exact_runner::{Answer, DataError, DataSource, FailureKind, Outcome, Request, Response, Store, Value};
 
 use serde_json::{json, Value as Json};
 use std::collections::HashMap;
@@ -149,6 +149,12 @@ impl Bike {
 
 /// The phone: the data source, its secrets and files, the Swift module's
 /// pipe to `bike`, and the cloud.
+#[derive(Clone, Copy)]
+enum CloudPut {
+    NoAnswer,
+    Status(u16),
+}
+
 struct Phone {
     vana: Vana,
     store: Store,
@@ -178,6 +184,12 @@ struct Phone {
     sheet: bool,
     accessory: bool,
     cloud_gets: u32,
+    put_answer: CloudPut,
+    puts: Vec<String>,
+    puts_with_channel_open: Vec<bool>,
+    /// How many device requests came before each direct upload.
+    heard_at_put: Vec<usize>,
+    in_cloud: HashMap<String, Vec<u8>>,
     /// Writes of the manifest.
     manifest_writes: usize,
     /// The phone's clock, as the Swift module reads it.
@@ -211,6 +223,11 @@ impl Phone {
             sheet: false,
             accessory: false,
             cloud_gets: 0,
+            put_answer: CloudPut::NoAnswer,
+            puts: Vec::new(),
+            puts_with_channel_open: Vec::new(),
+            heard_at_put: Vec::new(),
+            in_cloud: HashMap::new(),
             manifest_writes: 0,
             clock: NOW_MS,
             shown: false,
@@ -427,9 +444,12 @@ impl Phone {
         }
     }
 
-    fn cloud(&mut self, url: &str, headers: &[(String, String)]) -> Outcome {
-        assert_eq!(url, "https://sync.cycling.computer/v1/workout");
-        assert!(headers.iter().any(|(k, v)| k == "Authorization" && v.starts_with("Bearer ")));
+    fn cloud(&mut self, request: &Request) -> Outcome {
+        assert!(request.headers.iter().any(|(k, v)| k == "Authorization" && v.starts_with("Bearer ")));
+        if request.method == "PUT" {
+            return self.put(request);
+        }
+        assert_eq!(request.url, "https://sync.cycling.computer/v1/workout");
         self.cloud_gets += 1;
         self.heard_at_cloud.push(self.bike.heard.len());
         if let Some(status) = self.cloud_status {
@@ -439,6 +459,21 @@ impl Phone {
             Some((etag, codec)) => Response { status: 200, headers: vec![("ETag".into(), etag.clone())], body: codec.clone() },
             None => Response { status: 204, headers: Vec::new(), body: Vec::new() },
         })
+    }
+
+    fn put(&mut self, request: &Request) -> Outcome {
+        assert!(request.body.is_empty() && request.timeout_ms.is_some());
+        let file = request.body_from.as_ref().expect("a ride goes up from its file");
+        self.puts.push(request.url.clone());
+        self.puts_with_channel_open.push(self.channel != 0);
+        self.heard_at_put.push(self.bike.heard.len());
+        let CloudPut::Status(status) = self.put_answer else {
+            return Outcome::Failed { kind: FailureKind::Network, message: "The network connection was lost.".into() };
+        };
+        if (200..300).contains(&status) {
+            self.in_cloud.insert(request.url.clone(), self.files[file].clone());
+        }
+        Outcome::Response(Response { status, headers: Vec::new(), body: Vec::new() })
     }
 
     fn run(&mut self, source: &str, args: &[Value]) -> Result<Answer, DataError> {
@@ -474,7 +509,7 @@ impl Phone {
                 self.swift(&body)
             }
         } else {
-            self.cloud(&request.url, &request.headers)
+            self.cloud(request)
         }
     }
 
@@ -1276,7 +1311,7 @@ fn abandon(phone: &mut Phone, source: &str, args: &[Value], heard: usize) {
         let outcome = match &request.storage {
             Some(payload) => phone.storage(&payload.clone()),
             None if request.is_native() => phone.swift(&serde_json::from_slice(&request.body).unwrap()),
-            None => phone.cloud(&request.url.clone(), &request.headers.clone()),
+            None => phone.cloud(&request.clone()),
         };
         answer = phone.vana.parse(&mut phone.store, source, args, outcome);
     }
@@ -1667,8 +1702,10 @@ fn a_file_the_cloud_refuses_waits_out_a_backoff_and_a_refused_token_is_said_once
     phone.later(BACKOFF_MS[3]).pass();
     assert_eq!(phone.uploads().len(), 3, "nothing goes up under a token the cloud refused");
     phone.cloud_status = None;
+    let puts = phone.puts.len();
     let Ok(Answer::Now(_)) = phone.run("cloud", &[Value::str("n3w")]) else { panic!("the token is taken") };
     assert_eq!(phone.uploads().len(), 5, "a new token sends every file");
+    assert_eq!(phone.puts.len(), puts, "in the background: the account screen waits for none of them");
     assert_ne!(phone.device().line, TOKEN);
 }
 
@@ -1725,4 +1762,132 @@ fn a_screen_that_joins_a_wake_after_its_plan_brings_the_ride_a_wake_cut_short() 
     let Ok(Answer::Now(_)) = phone.vana.answer(&mut phone.store, "hold", &[Value::Bool(true)]) else { panic!("joins the pass") };
     phone.drive("pass", &wake, answer).unwrap();
     assert_eq!(kept(&phone.manifest(), "ride16-1795400000"), (None, false), "the screen's pass brings it");
+}
+
+const RIDE16: &str = "https://sync.cycling.computer/v1/rides/ride16-1795400000.fit";
+const RIDE17: &str = "https://sync.cycling.computer/v1/rides/ride17-1795500720.fit";
+
+#[test]
+fn a_ride_pulled_in_a_wake_goes_to_the_cloud_in_the_same_wake() {
+    let mut phone = Phone::new(two_rides(), true);
+    phone.put_answer = CloudPut::Status(201);
+    let v = phone.near().pass();
+    assert_eq!(phone.puts, [RIDE16, RIDE17]);
+    assert_eq!(phone.puts_with_channel_open, [true, true], "each goes while the channel still holds the wake");
+    assert_eq!(phone.in_cloud[RIDE16], phone.bike.rides[0].fit);
+    assert_eq!(phone.in_cloud[RIDE17], phone.bike.rides[1].fit);
+    assert_eq!(phone.uploads(), ["ride:0:ride16-1795400000", "ride:0:ride17-1795500720"], "each kept with its background fetch");
+    let retired: Vec<_> = phone.transfers.iter().filter(|t| t["send"] == "retireBackgroundFetch").map(|t| t["args"]["id"].clone()).collect();
+    assert_eq!(retired, ["ride:0:ride16-1795400000", "ride:0:ride17-1795500720"], "and the fetch let go once the ride landed");
+    let m = phone.manifest();
+    assert_eq!((kept(&m, "ride16-1795400000"), kept(&m, "ride17-1795500720")), ((None, true), (None, true)), "saved as uploaded");
+    assert_eq!(v.rides, "2 on phone · all in cloud");
+    assert_eq!(phone.op("ack").last().unwrap()["revision"], phone.bike.revision);
+
+    phone.pass();
+    assert_eq!(phone.puts.len(), 2, "a ride in the cloud is not sent again");
+}
+
+#[test]
+fn a_direct_upload_that_fails_goes_in_the_background_and_the_next_pass_sends_it_directly() {
+    let mut phone = Phone::new(two_rides(), true);
+    let v = phone.near().pass();
+    assert_eq!(phone.puts.len(), 2, "tried at once");
+    assert_eq!(phone.uploads(), ["ride:0:ride16-1795400000", "ride:0:ride17-1795500720"], "then left to the background");
+    assert_eq!(v.rides, "2 on phone · 2 uploading");
+
+    phone.put_answer = CloudPut::Status(201);
+    let v = phone.later(60_000.0).pass();
+    assert_eq!(phone.puts, [RIDE16, RIDE17, RIDE16, RIDE17]);
+    assert_eq!(v.rides, "2 on phone · all in cloud");
+    let retired: Vec<_> = phone.transfers.iter().filter(|t| t["send"] == "retireBackgroundFetch").map(|t| t["args"]["id"].clone()).collect();
+    assert_eq!(retired, ["ride:0:ride16-1795400000", "ride:0:ride17-1795500720"], "the held fetches are let go");
+    assert_eq!(phone.uploads().len(), 2, "and none started again");
+}
+
+#[test]
+fn a_ride_that_lands_both_ways_is_kept_once() {
+    let mut phone = Phone::new(two_rides(), true);
+    phone.near().pass();
+    phone.put_answer = CloudPut::Status(201);
+    phone.run("upload", &[]).unwrap();
+    let v = phone.landed("ride:0:ride16-1795400000", &[200]);
+    let m = phone.manifest();
+    assert_eq!(m.rides.len(), 2);
+    assert_eq!(kept(&m, "ride16-1795400000"), (None, true));
+    assert_eq!(v.rides, "2 on phone · all in cloud");
+    assert_eq!(phone.in_cloud.len(), 2, "one file per ride in the cloud");
+    assert!(m.refused_uploads.is_empty());
+}
+
+#[test]
+fn a_direct_upload_the_cloud_refuses_waits_out_its_backoff_and_lets_its_background_fetch_go() {
+    let mut phone = Phone::new(two_rides(), true);
+    phone.put_answer = CloudPut::Status(413);
+    phone.near().pass();
+    let retired = phone.transfers.iter().filter(|t| t["send"] == "retireBackgroundFetch").count();
+    assert_eq!(retired, 2, "a background fetch would be refused the same way");
+    assert_eq!(phone.manifest().refused_uploads.len(), 2);
+    phone.pass();
+    assert_eq!(phone.puts.len(), 2, "not sent again until its backoff ends");
+}
+
+#[test]
+fn a_direct_upload_the_runner_let_go_is_sent_again_by_the_next_pass() {
+    let mut phone = Phone::new(two_rides(), true);
+    phone.put_answer = CloudPut::Status(201);
+    phone.near();
+    let mut answer = phone.vana.answer(&mut phone.store, "pass", &[Value::str("wake")]);
+    loop {
+        let Ok(Answer::Later(request)) = answer else { panic!("the pass ended before its upload") };
+        if request.method == "PUT" {
+            break;
+        }
+        let outcome = phone.outcome(&request);
+        answer = phone.vana.parse(&mut phone.store, "pass", &[Value::str("wake")], outcome);
+    }
+    assert!(!kept(&phone.manifest(), "ride16-1795400000").1);
+    assert_eq!(phone.uploads(), ["ride:0:ride16-1795400000", "ride:0:ride17-1795500720"], "a wake that ends now leaves each to its background fetch");
+    let v = phone.pass();
+    assert_eq!(phone.puts, [RIDE16, RIDE17], "the one let go goes again");
+    assert_eq!(v.rides, "2 on phone · all in cloud");
+}
+
+#[test]
+fn a_ride_a_wake_cut_short_downloads_before_the_direct_uploads() {
+    let mut bike = two_rides();
+    bike.too_long = vec!["i0-16"];
+    let mut phone = Phone::new(bike, true);
+    phone.near().pass();
+    phone.bike.too_long.clear();
+    let before = phone.puts.len();
+    phone.remind().pass();
+    let pulled = phone.bike.heard.iter().rposition(|h| h == "GET /api/activities/i0-16.fit").expect("pulled");
+    assert!(phone.heard_at_put[before..].iter().all(|&heard| heard > pulled), "the device's work comes first");
+    assert_eq!(phone.puts[before..], [RIDE16, RIDE17]);
+}
+
+#[test]
+fn a_pass_sends_each_upload_directly_once() {
+    let mut bike = two_rides();
+    bike.too_long = vec!["i0-16"];
+    let mut phone = Phone::new(bike, true);
+    phone.near().pass();
+    phone.remind().pass();
+    let wake = [Value::str("wake")];
+    let mut answer = phone.vana.answer(&mut phone.store, "pass", &wake);
+    let before = phone.puts.len();
+    loop {
+        let Ok(Answer::Later(request)) = &answer else { panic!("the pass ended before its log was saved") };
+        if request.storage.as_ref().is_some_and(|p| String::from_utf8_lossy(p).contains(super::diag::FILE)) {
+            break;
+        }
+        let outcome = phone.outcome(&request.clone());
+        answer = phone.vana.parse(&mut phone.store, "pass", &wake, outcome);
+    }
+    phone.shown = true;
+    let Ok(Answer::Now(_)) = phone.vana.answer(&mut phone.store, "hold", &[Value::Bool(true)]) else { panic!("joins the pass") };
+    phone.drive("pass", &wake, answer).unwrap();
+    assert_eq!(kept(&phone.manifest(), "ride16-1795400000"), (None, false), "the screen's pass brings it");
+    assert_eq!(phone.puts[before..], [RIDE17, RIDE16], "the late ride goes directly; the one that failed waits for the next pass");
 }

@@ -35,6 +35,7 @@ pub struct Vana {
     jobs: HashMap<String, pass::Job>,
     /// Background fetches started since launch, by id.
     enqueued: HashSet<String>,
+    puts_in_flight: HashSet<String>,
     utc_offset_min: i64,
     /// The phone's clock as the Swift module last read it.
     now_ms: f64,
@@ -335,6 +336,7 @@ impl Vana {
                 let mut cut = false;
                 for k in orphans {
                     let job = self.jobs.remove(&k).expect("listed");
+                    self.let_go_upload(&job);
                     self.log.note(self.now_ms, format!("{k}: its request was let go at {}; started again", job.at()));
                     if k == "pass" {
                         // Its session's next reply never came: a fresh channel.
@@ -363,7 +365,7 @@ impl Vana {
                     "hold" => pass::Job::new([pass::Step::Release]),
                     "note" => pass::note(),
                     "pass" => pass::pass(),
-                    "upload" => pass::Job::new([pass::Step::Load, pass::Step::Pending]),
+                    "upload" => pass::Job::new([pass::Step::Load, pass::Step::Pending, pass::Step::SendNow]),
                     // An id this build does not know, as an earlier build's trace
                     // upload, is only retired: it comes back at each launch until then.
                     _ if sync::Upload::parse(&arg(args, 0)).is_none() => pass::Job::new([pass::Step::Retire(arg(args, 0))]),

@@ -12,7 +12,9 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use exact_runner::{Answer, DataError, Outcome, Request};
 use serde_json::{json, Value as Json};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+
+const DIRECT_TIMEOUT_MS: u32 = 20_000;
 
 /// One request a job sends, and what its outcome means.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,7 +44,10 @@ pub enum Step {
     PushWorkout { etag: String, codec: Vec<u8>, waits: u32, after_ms: u32 },
     /// Read back the name of the workout just pushed.
     PushedName { etag: String },
-    /// Start a background fetch for each file the cloud lacks.
+    SendNow,
+    /// One ride's upload as a plain request: it lands within the wake, where
+    /// a background fetch iOS treats as discretionary and holds.
+    Put(Upload),
     Pending,
     Upload(Upload),
     /// A background fetch ended.
@@ -122,6 +127,8 @@ pub struct Job {
     moved: bool,
     /// The app is on screen: no wake's time runs out under it.
     pub shown: bool,
+    /// Uploads this job has sent directly once: a second try waits for the next job.
+    tried: HashSet<String>,
 }
 
 impl Job {
@@ -138,6 +145,11 @@ impl Job {
         for step in steps.into_iter().collect::<Vec<_>>().into_iter().rev() {
             self.steps.push_front(step);
         }
+    }
+
+    /// Where the device's work ends: the uploads, the close and the end come after it.
+    fn device_end(&self) -> usize {
+        self.steps.iter().position(|s| matches!(s, Step::Pending | Step::SendNow | Step::Release | Step::Done)).unwrap_or(self.steps.len())
     }
 
     /// A screen's hold joined this job: it ends with the channel open, or
@@ -162,7 +174,7 @@ impl Job {
         if std::mem::replace(&mut self.shown, true) || !cut_waiting || !planned || self.halted {
             return;
         }
-        let at = self.steps.iter().position(|s| matches!(s, Step::Release | Step::Done)).unwrap_or(self.steps.len());
+        let at = self.device_end();
         let release = (!self.steps.contains(&Step::Release)).then_some(Step::Release);
         for step in [Some(Step::OpenChannel), Some(Step::ListRides), release].into_iter().flatten().rev() {
             self.steps.insert(at, step);
@@ -186,9 +198,11 @@ impl Job {
 }
 
 /// The steps of one pass: `Plan` adds the device's, and asks the cloud
-/// once the device's files are pulled.
+/// once the device's files are pulled. Each upload gets its background
+/// fetch before it is sent directly: a wake that ends under the direct
+/// request still leaves the fetch to land it.
 pub fn pass() -> Job {
-    Job::new([Step::Load, Step::ReadLog, Step::Events, Step::Plan, Step::Pending, Step::Done])
+    Job::new([Step::Load, Step::ReadLog, Step::Events, Step::Plan, Step::Pending, Step::SendNow, Step::Release, Step::Done])
 }
 
 pub fn forget() -> Job {
@@ -318,6 +332,14 @@ impl Vana {
                 Record::Unread => return false,
                 read @ Record::Read(_) => self.record = read,
             },
+            Step::SendNow => {
+                let Record::Read(m) = &self.record else { return true };
+                let mut now = m.pending_uploads(self.now_ms);
+                now.retain(|u| !self.puts_in_flight.contains(&u.id()));
+                let job = self.job(key);
+                now.retain(|u| job.tried.insert(u.id()));
+                job.then(now.into_iter().map(Step::Put));
+            }
             Step::Pending => {
                 let Record::Read(m) = &self.record else { return true };
                 let fresh: Vec<Step> = m.pending_uploads(self.now_ms).into_iter().filter(|u| !self.enqueued.contains(&u.id())).map(Step::Upload).collect();
@@ -353,7 +375,8 @@ impl Vana {
                     self.job(key).then([Step::Upload(upload)]);
                 }
             }
-            Step::Upload(_) if self.companion.cloud.is_none() => {}
+            Step::Upload(_) | Step::Put(_) if self.companion.cloud.is_none() => {}
+            Step::Put(upload) if self.puts_in_flight.contains(&upload.id()) => {}
             Step::CloudWorkout if self.companion.cloud.is_none() || self.companion.link.peer().is_none() => {}
             Step::Save if !matches!(self.record, Record::Read(_)) => {}
             Step::ReadLog if self.log.read => {}
@@ -411,6 +434,14 @@ impl Vana {
                 let args = json!({ "id": upload.id(), "title": "VANA sync", "requests": [request] });
                 Answer::Later(Request::native(json!({ "extension": "background-transfer", "send": "backgroundFetch", "args": args }).to_string().into_bytes()))
             }
+            Step::Put(upload) => {
+                let token = self.companion.cloud.as_ref().map_or(String::new(), |a| a.0.clone());
+                self.puts_in_flight.insert(upload.id());
+                let mut put = Request::get(&upload.url()).body_from(upload.file()).timeout(DIRECT_TIMEOUT_MS);
+                put.method = "PUT".into();
+                put.headers.push(("Authorization".into(), format!("Bearer {token}")));
+                Answer::Later(put)
+            }
             Step::Retire(id) => Answer::Later(Request::native(
                 json!({ "extension": "background-transfer", "send": "retireBackgroundFetch", "args": { "id": id } }).to_string().into_bytes(),
             )),
@@ -419,7 +450,7 @@ impl Vana {
                 self.log.unsaved = false;
                 storage("fs.atomicWriteFile", json!({ "path": crate::diag::FILE, "bytes": self.log.bytes() }))
             }
-            Step::Pending | Step::Mark(..) | Step::Rebase | Step::Plan | Step::Done | Step::ShipLog(_) => return Ok(None),
+            Step::SendNow | Step::Pending | Step::Mark(..) | Step::Rebase | Step::Plan | Step::Done | Step::ShipLog(_) => return Ok(None),
         }))
     }
 
@@ -444,7 +475,7 @@ impl Vana {
     fn finish(&mut self, key: &str, step: Step, outcome: Outcome) -> Result<(), Stop> {
         let mut then = Vec::new();
         match step {
-            Step::Pending | Step::Mark(..) | Step::Rebase | Step::Plan | Step::Done | Step::ShipLog(_) => {}
+            Step::SendNow | Step::Pending | Step::Mark(..) | Step::Rebase | Step::Plan | Step::Done | Step::ShipLog(_) => {}
             Step::ReadLog => {
                 let kept = storage_reply(outcome).ok().and_then(|v| B64.decode(v["base64"].as_str()?).ok()).unwrap_or_default();
                 self.log.merge(&kept);
@@ -544,9 +575,9 @@ impl Vana {
                     then.push(Step::Save);
                 }
                 then.extend(work.into_iter().map(Step::Ride));
-                // A ride a wake cut short goes after the ack, last: it holds back nothing else.
+                // A ride a wake cut short goes after the ack, last of the device's work: it holds back nothing else.
                 let job = self.job(key);
-                let at = job.steps.iter().position(|s| matches!(s, Step::Release | Step::Done)).unwrap_or(job.steps.len());
+                let at = job.device_end();
                 for (i, w) in last.into_iter().enumerate() {
                     job.steps.insert(at + i, Step::Ride(w));
                 }
@@ -590,6 +621,12 @@ impl Vana {
                 then.push(Step::Upload(Upload::Ride { name: name.clone(), account }));
                 if let Some(r) = confirm {
                     then.push(Step::Ride(RideWork::Confirm { id, name, receipt: r }));
+                }
+                // A ride a screen's late list brings: sent directly once the device's work is done.
+                let job = self.job(key);
+                if !job.steps.contains(&Step::SendNow) {
+                    let at = job.steps.iter().position(|s| matches!(s, Step::Release | Step::Done)).unwrap_or(job.steps.len());
+                    job.steps.insert(at, Step::SendNow);
                 }
             }
             Step::Ride(RideWork::Confirm { name, .. }) => {
@@ -671,6 +708,27 @@ impl Vana {
                     self.enqueued.remove(&upload.id());
                 }
             }
+            Step::Put(upload) => {
+                let id = upload.id();
+                self.puts_in_flight.remove(&id);
+                let landing = match &outcome {
+                    Outcome::Response(r) => Landing::of((200..300).contains(&r.status), &[f64::from(r.status)]),
+                    _ => Landing::Failed,
+                };
+                match landing {
+                    // Its background fetch, started before it, still lands it.
+                    Landing::Failed => self.log.note(self.now_ms, format!("{id} did not land now: in the background")),
+                    landing => {
+                        let now_ms = self.now_ms;
+                        self.manifest().land(&upload, landing, now_ms);
+                        then.push(Step::Save);
+                        // The cloud has answered: the fetch held for it would only ask again.
+                        if self.enqueued.remove(&id) {
+                            then.push(Step::Retire(id));
+                        }
+                    }
+                }
+            }
             Step::Retire(_) => {}
         }
         self.job(key).then(then);
@@ -718,7 +776,6 @@ impl Vana {
         if let Some(revision) = revision.filter(|r| fresh || peer.acked != Some(*r)) {
             steps.push(Step::Ack(revision));
         }
-        steps.push(Step::Release);
         let job = self.job(key);
         job.reached |= revision.is_some() && !rides;
         job.then(steps);
@@ -813,6 +870,12 @@ impl Vana {
         true
     }
 
+    pub(crate) fn let_go_upload(&mut self, job: &Job) {
+        if let Some(Step::Put(upload)) = &job.wait {
+            self.puts_in_flight.remove(&upload.id());
+        }
+    }
+
     fn refuse_ride(&mut self, name: String, why: String) -> Vec<Step> {
         self.manifest().rides.insert(name, RideEntry::Refused { why });
         self.companion.link.progress(|r| r.done += 1);
@@ -855,6 +918,7 @@ fn logged(step: &Step) -> Option<String> {
         Step::PushWorkout { etag, .. } => format!("push workout {etag}"),
         Step::Release => "close the channel".into(),
         Step::Upload(u) => format!("upload {}", u.id()),
+        Step::Put(u) => format!("upload {} now", u.id()),
         _ => return None,
     })
 }

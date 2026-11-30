@@ -1,4 +1,5 @@
 use super::*;
+use crate::checksum::crc32;
 use crate::sector_log::{self, Recovery, Step};
 use crate::testing::{Media, Tear};
 
@@ -84,8 +85,8 @@ fn tables_this_version_cannot_use_are_foreign_and_never_replaced() {
     let reseal = |offset: usize, value: u8| {
         let mut changed = good;
         changed[offset] = value;
-        let checksum = crc32(&changed[..CRC]);
-        changed[CRC..].copy_from_slice(&checksum.to_le_bytes());
+        let checksum = crc32(&changed[..SEAL_AT]);
+        changed[SEAL_AT..].copy_from_slice(&checksum.to_le_bytes());
         changed
     };
     let unnamed = ENTRIES;
@@ -101,7 +102,7 @@ fn tables_this_version_cannot_use_are_foreign_and_never_replaced() {
         (ENTRIES + ENTRY_RESERVED.start + 2, 1),
         (second_start + 1, 0),
         (third_sectors + 7, 1),
-        (CRC - 1, 1),
+        (SEAL_AT - 1, 1),
     ] {
         media.set(0, reseal(offset, value));
         media.set(1, good);
@@ -118,8 +119,8 @@ fn tables_this_version_cannot_use_are_foreign_and_never_replaced() {
     media.sectors = C606;
     let mut changed = good;
     changed.copy_within(ENTRIES..ENTRIES + 8, ENTRIES + ENTRY);
-    let checksum = crc32(&changed[..CRC]);
-    changed[CRC..].copy_from_slice(&checksum.to_le_bytes());
+    let checksum = crc32(&changed[..SEAL_AT]);
+    changed[SEAL_AT..].copy_from_slice(&checksum.to_le_bytes());
     media.set(0, changed);
     assert_eq!(read(&mut media, &mut s), Err(Error::Foreign));
 }
@@ -131,8 +132,8 @@ fn only_replace_writes_over_a_foreign_table_and_a_cut_leaves_it_foreign() {
     let table = create(&mut media, &mut s).unwrap();
     let mut other = media.get(0);
     other[16] = 1;
-    let checksum = crc32(&other[..CRC]);
-    other[CRC..].copy_from_slice(&checksum.to_le_bytes());
+    let checksum = crc32(&other[..SEAL_AT]);
+    other[SEAL_AT..].copy_from_slice(&checksum.to_le_bytes());
     media.set(0, other);
     media.set(1, other);
     assert_eq!(replace(&mut media, &mut s), Ok(table));
@@ -151,7 +152,7 @@ fn the_newest_generation_wins() {
     table.generation = 2;
     table.volumes[2].as_mut().unwrap().sectors -= ALIGN;
     table.encode(&mut s);
-    media.set(1, s);
+    media.write_sealed(1, &mut s).unwrap();
     assert_eq!(read(&mut media, &mut s), Ok(Layout::Table(table)));
 }
 

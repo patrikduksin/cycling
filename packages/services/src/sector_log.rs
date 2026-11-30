@@ -46,9 +46,9 @@
 //! of the current epoch. A failed write leaves the head unchanged and its
 //! outcome uncertain: stop and recover before writing again.
 
-use crate::checksum::crc32;
 use crate::le::{get_u16, get_u32, get_u64, put_u16, put_u32, put_u64};
-use device_api::bulk::{ReadWrite, SECTOR_SIZE};
+use crate::sealed::{self, Medium};
+use device_api::bulk::SECTOR_SIZE;
 
 pub const HEADER: usize = 32;
 /// Payload bytes available in every record and checkpoint sector.
@@ -62,7 +62,6 @@ const VERSION: u8 = 2;
 const SUPER: u8 = 1;
 const CHECKPOINT: u8 = 2;
 const RECORD: u8 = 3;
-const CRC: usize = SECTOR_SIZE - 4;
 /// Tag, data start and ring size.
 const SUPER_BODY: usize = 28;
 
@@ -99,7 +98,7 @@ struct Header {
     length: usize,
 }
 
-fn seal(
+fn encode(
     sector: &mut Sector,
     kind: u8,
     store: u64,
@@ -119,8 +118,6 @@ fn seal(
     put_u64(sector, 16, index);
     put_u64(sector, 24, aux);
     sector[HEADER..HEADER + payload.len()].copy_from_slice(payload);
-    let checksum = crc32(&sector[..CRC]);
-    put_u32(sector, CRC, checksum);
     Ok(())
 }
 
@@ -130,7 +127,7 @@ fn open(sector: &Sector, kind: u8) -> Option<Header> {
         && sector[4] == kind
         && sector[5] == VERSION
         && length <= PAYLOAD
-        && get_u32(sector, CRC) == crc32(&sector[..CRC]))
+        && sealed::whole(sector))
     .then(|| Header {
         store: get_u64(sector, 8),
         index: get_u64(sector, 16),
@@ -151,7 +148,7 @@ fn record(sector: &Sector, store: u64, index: u64) -> Option<Header> {
 /// Whether `sector` is a sealed superblock of any log, so a region this
 /// mechanism formatted is recognised before something else reuses it.
 pub fn is_superblock(sector: &Sector) -> bool {
-    sector[..4] == MAGIC && sector[4] == SUPER && get_u32(sector, CRC) == crc32(&sector[..CRC])
+    sector[..4] == MAGIC && sector[4] == SUPER && sealed::whole(sector)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,7 +177,7 @@ fn super_copy(sector: &Sector, tag: &[u8; 16], capacity: u64) -> Replica {
     if sector[..4] != MAGIC || sector[4] != SUPER {
         return Replica::Invalid;
     }
-    if get_u32(sector, CRC) != crc32(&sector[..CRC]) {
+    if !sealed::whole(sector) {
         return Replica::Invalid;
     }
     let Some(header) = open(sector, SUPER) else {
@@ -271,7 +268,7 @@ impl Log {
     /// valid record of this epoch, then one write the medium verifies.
     pub fn append(
         &mut self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         payload: &[u8],
         sector: &mut Sector,
     ) -> Result<u64, Error> {
@@ -288,14 +285,14 @@ impl Log {
             return Err(Error::Full);
         }
         let index = self.head;
-        media.owned_read(DATA_START + index, sector)?;
+        media.read_sector(DATA_START + index, sector)?;
         if record(sector, self.store, index).is_some() {
             return Err(Error::Occupied);
         }
         // The checkpoint it follows, so recovery can tell a record written
         // after a newer checkpoint that has since been damaged.
-        seal(sector, RECORD, self.store, index, self.sequence, payload)?;
-        media.owned_write(DATA_START + index, sector)?;
+        encode(sector, RECORD, self.store, index, self.sequence, payload)?;
+        media.write_sealed(DATA_START + index, sector)?;
         self.head += 1;
         Ok(index)
     }
@@ -304,7 +301,7 @@ impl Log {
     /// checkpoint only makes the next recovery start at an older one.
     pub fn checkpoint(
         &mut self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         payload: &[u8],
         sector: &mut Sector,
     ) -> Result<(), Error> {
@@ -312,10 +309,10 @@ impl Log {
             return Err(Error::Corrupt);
         }
         let sequence = self.sequence + 1;
-        seal(sector, CHECKPOINT, self.store, sequence, self.head, payload)?;
+        encode(sector, CHECKPOINT, self.store, sequence, self.head, payload)?;
         // Retrying rewrites the same sequence into the same slot.
         self.unsettled = true;
-        media.owned_write(RING_START + sequence % RING, sector)?;
+        media.write_sealed(RING_START + sequence % RING, sector)?;
         self.sequence = sequence;
         self.unsettled = false;
         Ok(())
@@ -325,7 +322,7 @@ impl Log {
     /// record of this epoch (torn, damaged, foreign or never written).
     pub fn read<'a>(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         index: u64,
         sector: &'a mut Sector,
     ) -> Result<Option<&'a [u8]>, Error> {
@@ -340,7 +337,7 @@ impl Log {
 /// reader that holds no `Log`: `None` when that sector is not a valid
 /// record of the epoch. Reads one sector.
 pub fn read_record<'a>(
-    media: &mut impl ReadWrite,
+    media: &mut impl Medium,
     store: u64,
     index: u64,
     sector: &'a mut Sector,
@@ -348,7 +345,7 @@ pub fn read_record<'a>(
     let at = DATA_START
         .checked_add(index)
         .ok_or(Error::Media(device_api::bulk::Error::Range))?;
-    media.owned_read(at, sector)?;
+    media.read_sector(at, sector)?;
     Ok(record(sector, store, index).map(|header| payload(sector, header)))
 }
 
@@ -361,7 +358,7 @@ pub fn read_record<'a>(
 /// slot; an interruption there leaves the new, empty epoch corrupt.
 /// Writes `RING + 2` sectors.
 pub fn format(
-    media: &mut impl ReadWrite,
+    media: &mut impl Medium,
     tag: &[u8; 16],
     seed: u64,
     initial: &[u8],
@@ -370,10 +367,10 @@ pub fn format(
     if initial.len() > PAYLOAD {
         return Err(Error::Payload);
     }
-    let capacity = capacity(media.owned_info()?.sectors)?;
+    let capacity = capacity(media.sectors()?)?;
     let mut copies = [Replica::Invalid; 2];
     for (index, copy) in copies.iter_mut().enumerate() {
-        media.owned_read(index as u64, sector)?;
+        media.read_sector(index as u64, sector)?;
         *copy = super_copy(sector, tag, capacity);
     }
     let previous = match choose(copies) {
@@ -397,7 +394,7 @@ pub fn format(
     // format never overwrites that epoch's newest checkpoint.
     let mut sequence = 0;
     for slot in 0..RING {
-        media.owned_read(RING_START + slot, sector)?;
+        media.read_sector(RING_START + slot, sector)?;
         if let Some(h) = open(sector, CHECKPOINT) {
             seen[2 + slot as usize] = h.store;
             if previous.is_some_and(|p| h.store == p.store) && h.index % RING == slot {
@@ -405,7 +402,7 @@ pub fn format(
             }
         }
     }
-    media.owned_read(DATA_START, sector)?;
+    media.read_sector(DATA_START, sector)?;
     if let Some(h) = open(sector, RECORD) {
         seen[2 + RING as usize] = h.store;
     }
@@ -423,10 +420,9 @@ pub fn format(
 
 /// Zero both superblocks, whatever they hold, so the region reads as never
 /// formatted. Only this gets past a foreign superblock; [`format`] refuses one.
-pub fn erase(media: &mut impl ReadWrite, sector: &mut Sector) -> Result<(), Error> {
-    sector.fill(0);
+pub fn erase(media: &mut impl Medium, sector: &mut Sector) -> Result<(), Error> {
     for copy in 0..2 {
-        media.owned_write(copy, sector)?;
+        media.write_zeros(copy, sector)?;
     }
     Ok(())
 }
@@ -434,14 +430,14 @@ pub fn erase(media: &mut impl ReadWrite, sector: &mut Sector) -> Result<(), Erro
 /// Whether the superblocks name an epoch of `tag`, from two sector reads and
 /// no recovery: `false` on a region never formatted as a log.
 pub fn formatted(
-    media: &mut impl ReadWrite,
+    media: &mut impl Medium,
     tag: &[u8; 16],
     sector: &mut Sector,
 ) -> Result<bool, Error> {
-    let capacity = capacity(media.owned_info()?.sectors)?;
+    let capacity = capacity(media.sectors()?)?;
     let mut copies = [Replica::Invalid; 2];
     for (index, copy) in copies.iter_mut().enumerate() {
-        media.owned_read(index as u64, sector)?;
+        media.read_sector(index as u64, sector)?;
         *copy = super_copy(sector, tag, capacity);
     }
     Ok(choose(copies)?.is_some())
@@ -451,7 +447,7 @@ pub fn formatted(
 /// region that holds no log: for a host rebuilding the medium a recording
 /// started on. Writes `RING + 2` sectors.
 pub fn restore(
-    media: &mut impl ReadWrite,
+    media: &mut impl Medium,
     tag: &[u8; 16],
     store: u64,
     generation: u64,
@@ -461,7 +457,7 @@ pub fn restore(
     if store == 0 || generation == 0 {
         return Err(Error::Foreign);
     }
-    let capacity = capacity(media.owned_info()?.sectors)?;
+    let capacity = capacity(media.sectors()?)?;
     let epoch = Super {
         store,
         generation,
@@ -473,7 +469,7 @@ pub fn restore(
 /// Write an epoch's first checkpoint, its superblocks and the rest of its
 /// ring, the first checkpoint `RING` past `sequence`.
 fn lay_out(
-    media: &mut impl ReadWrite,
+    media: &mut impl Medium,
     tag: &[u8; 16],
     Super {
         store,
@@ -501,12 +497,12 @@ fn lay_out(
     put_u64(&mut body, 16, DATA_START);
     put_u32(&mut body, 24, RING as u32);
     for copy in [1, 0] {
-        seal(sector, SUPER, store, generation, capacity, &body)?;
-        media.owned_write(copy, sector)?;
+        encode(sector, SUPER, store, generation, capacity, &body)?;
+        media.write_sealed(copy, sector)?;
     }
     for filler in log.sequence - (RING - 1)..log.sequence {
-        seal(sector, CHECKPOINT, store, filler, 0, initial)?;
-        media.owned_write(RING_START + filler % RING, sector)?;
+        encode(sector, CHECKPOINT, store, filler, 0, initial)?;
+        media.write_sealed(RING_START + filler % RING, sector)?;
     }
     Ok(log)
 }
@@ -594,14 +590,9 @@ impl Recovery {
         self.reads
     }
 
-    fn read(
-        &mut self,
-        media: &mut impl ReadWrite,
-        at: u64,
-        sector: &mut Sector,
-    ) -> Result<(), Error> {
+    fn read(&mut self, media: &mut impl Medium, at: u64, sector: &mut Sector) -> Result<(), Error> {
         self.reads += 1;
-        media.owned_read(at, sector)?;
+        media.read_sector(at, sector)?;
         Ok(())
     }
 
@@ -609,7 +600,7 @@ impl Recovery {
     /// recovery stays finished; start a new one to retry.
     pub fn step<'a>(
         &mut self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         sector: &'a mut Sector,
     ) -> Result<Step<'a>, Error> {
         let result = self.advance(media, sector);
@@ -621,12 +612,12 @@ impl Recovery {
 
     fn advance<'a>(
         &mut self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         sector: &'a mut Sector,
     ) -> Result<Step<'a>, Error> {
         match self.phase {
             Phase::Info => {
-                self.capacity = capacity(media.owned_info()?.sectors)?;
+                self.capacity = capacity(media.sectors()?)?;
                 self.phase = Phase::Super(0);
                 Ok(Step::More)
             }

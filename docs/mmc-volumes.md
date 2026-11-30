@@ -21,6 +21,10 @@ identified by the magic in its own header.
 `STORE` is the last volume. New data areas are directories in it, not new
 volumes.
 
+Every store on the card writes its volume only through
+`firmware_services::sealed::Medium`. Its module doc lists the writes a store
+may make and why a cut cannot leave a torn header reading as whole.
+
 ## Creating the table
 
 Only an explicit initialize writes the table: `RIDE BULK INIT`, or
@@ -154,6 +158,12 @@ stock image's or another version's, read as no wipe due, and every boot
 writes over them. `FORMAT CONFIRM` never wipes it, and flash and rollback
 never write it; a full stock restore (`cycling stock --confirm-restore`)
 writes the backup's `0xff` over it.
+
+`apps/vana/src/app/format/cuts.rs` cuts power at every write of a wipe, on
+the card and on the boot flash, then boots and checks that the wipe finished
+and every other store kept its bytes. `tools/simulator/tests/format_cuts.rs`
+cuts once through the whole simulated device, for the trace file a Clear
+keeps.
 
 The code is `apps/vana/src/app/storage.rs` (what each store holds) and
 `apps/vana/src/app/format.rs` (the offer and the wipe), and

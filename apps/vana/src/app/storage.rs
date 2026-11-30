@@ -104,7 +104,7 @@ impl StorageHealth {
     }
 
     #[inline(never)]
-    fn read_card(bulk: &mut impl ReadWrite) -> Self {
+    pub(super) fn read_card(bulk: &mut impl ReadWrite) -> Self {
         let mut sector = [0u8; 512];
         let table = match volume::read(bulk, &mut sector) {
             Ok(Layout::Table(table)) => table,

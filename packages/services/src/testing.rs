@@ -9,6 +9,7 @@ use std::vec::Vec;
 
 pub type Sector = [u8; SECTOR_SIZE];
 
+#[derive(Clone)]
 pub struct Media {
     pub sectors: u64,
     pub written: BTreeMap<u64, Sector>,

@@ -23,7 +23,8 @@
 
 use crate::checksum::{Crc32, crc32};
 use crate::le::{get_u16, get_u32, get_u64, put_u16, put_u32, put_u64};
-use device_api::bulk::{Error as MediaError, ReadWrite, SECTOR_SIZE};
+use crate::sealed::{self, Medium, SEAL_AT};
+use device_api::bulk::{Error as MediaError, SECTOR_SIZE};
 
 pub type Sector = [u8; SECTOR_SIZE];
 
@@ -41,7 +42,6 @@ pub const MAX_FILE: u32 = 1 << 20;
 pub const COPY_B: u64 = 32;
 /// First data sector.
 pub const DATA: u64 = 64;
-const CRC: usize = SECTOR_SIZE - 4;
 const CRCS: usize = 64;
 const SIZE: u64 = SECTOR_SIZE as u64;
 
@@ -177,13 +177,15 @@ enum Replica {
 }
 
 fn decode_header(sector: &Sector, copy: u64, data: u64) -> Replica {
-    if sector[..16] != MAGIC[..] || get_u32(sector, CRC) != crc32(&sector[..CRC]) {
+    if sector[..16] != MAGIC[..] || !sealed::whole(sector) {
         return Replica::Invalid;
     }
     if sector[16..18] != [VERSION, 0]
         || sector[20..24].iter().any(|b| *b != 0)
         || sector[44..CRCS].iter().any(|b| *b != 0)
-        || sector[CRCS + 4 * DIR_SECTORS..CRC].iter().any(|b| *b != 0)
+        || sector[CRCS + 4 * DIR_SECTORS..SEAL_AT]
+            .iter()
+            .any(|b| *b != 0)
         || usize::from(get_u16(sector, 18)) > CAPACITY
     {
         return Replica::Foreign;
@@ -203,15 +205,12 @@ fn decode_header(sector: &Sector, copy: u64, data: u64) -> Replica {
     })
 }
 
-fn headers(
-    media: &mut impl ReadWrite,
-    sector: &mut Sector,
-) -> Result<([Option<Dir>; 2], u64), Error> {
-    let sectors = media.owned_info()?.sectors;
+fn headers(media: &mut impl Medium, sector: &mut Sector) -> Result<([Option<Dir>; 2], u64), Error> {
+    let sectors = media.sectors()?;
     let data = sectors.checked_sub(DATA).ok_or(Error::Range)?;
     let mut copies = [None, None];
     for (copy, slot) in copies.iter_mut().enumerate() {
-        media.owned_read(base(copy as u64), sector)?;
+        media.read_sector(base(copy as u64), sector)?;
         match decode_header(sector, copy as u64, data) {
             Replica::Ours(dir) => *slot = Some(dir),
             Replica::Foreign => return Err(Error::Foreign),
@@ -222,7 +221,7 @@ fn headers(
 }
 
 /// The current directory (two sector reads).
-pub fn mount(media: &mut impl ReadWrite, sector: &mut Sector) -> Result<Dir, Error> {
+pub fn mount(media: &mut impl Medium, sector: &mut Sector) -> Result<Dir, Error> {
     let (copies, _) = headers(media, sector)?;
     copies
         .into_iter()
@@ -242,7 +241,7 @@ fn mix(mut value: u64) -> u64 {
 /// directory into the copy that is not current: a cut leaves the old store.
 /// A foreign directory (another format version) is refused without writing:
 /// formatting one copy would still leave the other blocking every mount.
-pub fn format(media: &mut impl ReadWrite, seed: u64, sector: &mut Sector) -> Result<Dir, Error> {
+pub fn format(media: &mut impl Medium, seed: u64, sector: &mut Sector) -> Result<Dir, Error> {
     let (copies, data) = headers(media, sector)?;
     if data == 0 {
         return Err(Error::Range);
@@ -252,7 +251,7 @@ pub fn format(media: &mut impl ReadWrite, seed: u64, sector: &mut Sector) -> Res
         .flatten()
         .max_by_key(|d| d.generation)
         .copied();
-    let mut id = mix(seed ^ media.entropy());
+    let mut id = mix(seed ^ media.random());
     while id == 0 || copies.iter().flatten().any(|d| d.id == id) {
         id = mix(id);
     }
@@ -267,7 +266,7 @@ pub fn format(media: &mut impl ReadWrite, seed: u64, sector: &mut Sector) -> Res
         data,
     };
     for index in 0..DIR_SECTORS as u64 {
-        media.owned_write(base(dir.copy) + 1 + index, &empty)?;
+        media.write_body(base(dir.copy) + 1 + index, &empty)?;
     }
     write_header(media, &dir, sector)?;
     Ok(dir)
@@ -275,10 +274,9 @@ pub fn format(media: &mut impl ReadWrite, seed: u64, sector: &mut Sector) -> Res
 
 /// Zero both header copies, whatever they hold, so the volume reads as never
 /// formatted. Only this gets past a foreign directory; [`format`] refuses one.
-pub fn erase(media: &mut impl ReadWrite, sector: &mut Sector) -> Result<(), Error> {
-    sector.fill(0);
+pub fn erase(media: &mut impl Medium, sector: &mut Sector) -> Result<(), Error> {
     for copy in 0..2 {
-        media.owned_write(base(copy), sector)?;
+        media.write_zeros(base(copy), sector)?;
     }
     Ok(())
 }
@@ -288,17 +286,13 @@ pub fn erase(media: &mut impl ReadWrite, sector: &mut Sector) -> Result<(), Erro
 /// recording started on. Writes copy A whatever the volume holds; extents
 /// follow one another from the first data sector.
 pub fn restore(
-    media: &mut impl ReadWrite,
+    media: &mut impl Medium,
     id: u64,
     generation: u64,
     files: &[(Name, u32, &[u8])],
     sector: &mut Sector,
 ) -> Result<Dir, Error> {
-    let data = media
-        .owned_info()?
-        .sectors
-        .checked_sub(DATA)
-        .ok_or(Error::Range)?;
+    let data = media.sectors()?.checked_sub(DATA).ok_or(Error::Range)?;
     if files.len() > CAPACITY {
         return Err(Error::Full);
     }
@@ -322,7 +316,7 @@ pub fn restore(
         for (index, chunk) in bytes.chunks(SECTOR_SIZE).enumerate() {
             sector.fill(0);
             sector[..chunk.len()].copy_from_slice(chunk);
-            media.owned_write(DATA + start + index as u64, sector)?;
+            media.write_body(DATA + start + index as u64, sector)?;
         }
         start += entry.sectors();
         *slot = Some(entry);
@@ -344,13 +338,13 @@ pub fn restore(
             }
         }
         dir.crcs[index] = crc32(sector);
-        media.owned_write(1 + index as u64, sector)?;
+        media.write_body(1 + index as u64, sector)?;
     }
     write_header(media, &dir, sector)?;
     Ok(dir)
 }
 
-fn write_header(media: &mut impl ReadWrite, dir: &Dir, sector: &mut Sector) -> Result<(), Error> {
+fn write_header(media: &mut impl Medium, dir: &Dir, sector: &mut Sector) -> Result<(), Error> {
     sector.fill(0);
     sector[..16].copy_from_slice(MAGIC);
     sector[16] = VERSION;
@@ -361,9 +355,7 @@ fn write_header(media: &mut impl ReadWrite, dir: &Dir, sector: &mut Sector) -> R
     for (index, crc) in dir.crcs.iter().enumerate() {
         put_u32(sector, CRCS + 4 * index, *crc);
     }
-    let checksum = crc32(&sector[..CRC]);
-    put_u32(sector, CRC, checksum);
-    media.owned_write(base(dir.copy), sector)?;
+    media.write_sealed(base(dir.copy), sector)?;
     Ok(())
 }
 
@@ -394,14 +386,14 @@ impl Dir {
     /// read, verified against the header.
     pub fn entries(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         index: usize,
         sector: &mut Sector,
     ) -> Result<[Option<Entry>; PER_SECTOR], Error> {
         if index >= DIR_SECTORS {
             return Err(Error::Range);
         }
-        media.owned_read(base(self.copy) + 1 + index as u64, sector)?;
+        media.read_sector(base(self.copy) + 1 + index as u64, sector)?;
         if crc32(sector) != self.crcs[index] {
             return Err(Error::Corrupt);
         }
@@ -421,7 +413,7 @@ impl Dir {
     /// ordered; list a store by visiting every slot.
     pub fn entry(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         index: usize,
         sector: &mut Sector,
     ) -> Result<Option<Entry>, Error> {
@@ -434,7 +426,7 @@ impl Dir {
     /// Visit every file in slot order: up to `DIR_SECTORS` reads.
     pub fn list(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         sector: &mut Sector,
         mut visit: impl FnMut(&Entry),
     ) -> Result<(), Error> {
@@ -448,7 +440,7 @@ impl Dir {
 
     pub fn find(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         name: &Name,
         sector: &mut Sector,
     ) -> Result<Option<Entry>, Error> {
@@ -468,7 +460,7 @@ impl Dir {
     /// Copy bytes of `entry` from `offset`, returning how many.
     pub fn read(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         entry: &Entry,
         offset: u32,
         output: &mut [u8],
@@ -481,7 +473,7 @@ impl Dir {
         let mut done = 0;
         while done < wanted {
             let position = u64::from(offset) + done as u64;
-            media.owned_read(DATA + u64::from(entry.start) + position / SIZE, sector)?;
+            media.read_sector(DATA + u64::from(entry.start) + position / SIZE, sector)?;
             let within = (position % SIZE) as usize;
             let n = (SECTOR_SIZE - within).min(wanted - done);
             output[done..done + n].copy_from_slice(&sector[within..within + n]);
@@ -493,14 +485,14 @@ impl Dir {
     /// Read `entry` completely and compare its CRC.
     pub fn verify(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         entry: &Entry,
         sector: &mut Sector,
     ) -> Result<(), Error> {
         let mut crc = Crc32::new();
         let mut left = u64::from(entry.length);
         for index in 0..entry.sectors() {
-            media.owned_read(DATA + u64::from(entry.start) + index, sector)?;
+            media.read_sector(DATA + u64::from(entry.start) + index, sector)?;
             let n = left.min(SIZE) as usize;
             crc = crc.update(&sector[..n]);
             left -= n as u64;
@@ -516,7 +508,7 @@ impl Dir {
     /// when committed. Allocates sectors no current file uses.
     pub fn begin(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         name: &Name,
         length: u32,
         sector: &mut Sector,
@@ -558,7 +550,7 @@ impl Dir {
     /// Remove `name`. Returns the new directory.
     pub fn delete(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         name: &Name,
         sector: &mut Sector,
     ) -> Result<Dir, Error> {
@@ -570,7 +562,7 @@ impl Dir {
     /// the current directory: a stale snapshot would drop changes made since.
     fn commit(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         name: &Name,
         entry: Option<Entry>,
         cursor: u32,
@@ -627,9 +619,9 @@ impl Dir {
             }
             next.crcs[index] = crc32(sector);
             let address = base(next.copy) + 1 + index as u64;
-            media.owned_read(address, &mut other)?;
+            media.read_sector(address, &mut other)?;
             if other != *sector {
-                media.owned_write(address, sector)?;
+                media.write_body(address, sector)?;
             }
         }
         write_header(media, &next, sector)?;
@@ -684,7 +676,7 @@ impl Writer {
     /// Append `bytes`: whole sectors, except a final chunk that ends the file.
     /// Fails with `Stale`, writing nothing, once another change committed: its
     /// files may now use this writer's sectors.
-    pub fn write(&mut self, media: &mut impl ReadWrite, bytes: &[u8]) -> Result<(), Error> {
+    pub fn write(&mut self, media: &mut impl Medium, bytes: &[u8]) -> Result<(), Error> {
         let end = u64::from(self.written) + bytes.len() as u64;
         if end > u64::from(self.length)
             || (end < u64::from(self.length) && !bytes.len().is_multiple_of(SECTOR_SIZE))
@@ -700,7 +692,7 @@ impl Writer {
         for (index, chunk) in bytes.chunks(SECTOR_SIZE).enumerate() {
             sector.fill(0);
             sector[..chunk.len()].copy_from_slice(chunk);
-            media.owned_write(first + index as u64, &sector)?;
+            media.write_body(first + index as u64, &sector)?;
             self.crc = self.crc.update(chunk);
             self.written += chunk.len() as u32;
         }
@@ -712,7 +704,7 @@ impl Writer {
     /// writer may share it). Fails with `Stale` if the directory changed.
     pub fn commit(
         self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         crc: u32,
         sector: &mut Sector,
     ) -> Result<Entry, Error> {
@@ -749,7 +741,7 @@ impl Writer {
 
 /// Write a whole file held in memory.
 pub fn write(
-    media: &mut impl ReadWrite,
+    media: &mut impl Medium,
     name: &Name,
     bytes: &[u8],
     sector: &mut Sector,
@@ -761,7 +753,7 @@ pub fn write(
 }
 
 /// Remove a file.
-pub fn delete(media: &mut impl ReadWrite, name: &Name, sector: &mut Sector) -> Result<(), Error> {
+pub fn delete(media: &mut impl Medium, name: &Name, sector: &mut Sector) -> Result<(), Error> {
     mount(media, sector)?.delete(media, name, sector)?;
     Ok(())
 }

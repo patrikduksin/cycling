@@ -92,8 +92,9 @@
 
 use crate::checksum::crc32;
 use crate::le::{get_u16, get_u32, get_u64, put_u16, put_u32, put_u64};
+use crate::sealed::{self, Medium, SEAL_AT};
 use core::sync::atomic::{AtomicU32, Ordering};
-use device_api::bulk::{Error as MediaError, ReadWrite, SECTOR_SIZE};
+use device_api::bulk::{Error as MediaError, SECTOR_SIZE};
 
 pub type Sector = [u8; SECTOR_SIZE];
 
@@ -117,15 +118,14 @@ const BODY: usize = DIR_SECTORS + MAX_TABLE;
 pub const COPY_B: u64 = 32;
 /// First data sector.
 pub const DATA: u64 = 64;
-const CRC: usize = SECTOR_SIZE - 4;
 const CRCS: usize = 64;
 const RECORD: &[u8; 4] = b"CSRD";
 const RECORD_HEADER: usize = 22;
 /// Payload bytes in one record sector.
-pub const PAYLOAD: usize = CRC - RECORD_HEADER;
+pub const PAYLOAD: usize = SEAL_AT - RECORD_HEADER;
 
 const _: () = assert!((BODY as u64) < COPY_B && COPY_B + (BODY as u64) < DATA);
-const _: () = assert!(CRCS + 4 * BODY <= CRC && CAPACITY < u16::MAX as usize);
+const _: () = assert!(CRCS + 4 * BODY <= SEAL_AT && CAPACITY < u16::MAX as usize);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -276,8 +276,6 @@ impl Header {
         for (k, crc) in self.crcs[..self.body()].iter().enumerate() {
             put_u32(sector, CRCS + 4 * k, *crc);
         }
-        let checksum = crc32(&sector[..CRC]);
-        put_u32(sector, CRC, checksum);
     }
 }
 
@@ -292,7 +290,7 @@ fn decode(sector: &Sector, data: u64) -> Replica {
     if sector[..16] != MAGIC[..] {
         return Replica::Absent;
     }
-    if get_u32(sector, CRC) != crc32(&sector[..CRC]) {
+    if !sealed::whole(sector) {
         return Replica::Damaged;
     }
     let mut head = Header {
@@ -316,7 +314,9 @@ fn decode(sector: &Sector, data: u64) -> Replica {
         || head.cursor >= head.chunks
         || sector[22..24].iter().any(|b| *b != 0)
         || sector[56..CRCS].iter().any(|b| *b != 0)
-        || sector[CRCS + 4 * head.body()..CRC].iter().any(|b| *b != 0)
+        || sector[CRCS + 4 * head.body()..SEAL_AT]
+            .iter()
+            .any(|b| *b != 0)
     {
         return Replica::Foreign;
     }
@@ -327,17 +327,13 @@ fn decode(sector: &Sector, data: u64) -> Replica {
 }
 
 fn headers(
-    media: &mut impl ReadWrite,
+    media: &mut impl Medium,
     sector: &mut Sector,
 ) -> Result<([Option<Header>; 2], bool), Error> {
-    let data = media
-        .owned_info()?
-        .sectors
-        .checked_sub(DATA)
-        .ok_or(Error::Range)?;
+    let data = media.sectors()?.checked_sub(DATA).ok_or(Error::Range)?;
     let (mut copies, mut damaged) = ([None, None], false);
     for (copy, slot) in copies.iter_mut().enumerate() {
-        media.owned_read(base(copy as u64), sector)?;
+        media.read_sector(base(copy as u64), sector)?;
         match decode(sector, data) {
             Replica::Ours(head) => *slot = Some(head),
             Replica::Foreign => return Err(Error::Foreign),
@@ -349,12 +345,12 @@ fn headers(
 }
 
 /// The current metadata of the store in `media`.
-pub fn mount(media: &mut impl ReadWrite, sector: &mut Sector) -> Result<Store, Error> {
+pub fn mount(media: &mut impl Medium, sector: &mut Sector) -> Result<Store, Error> {
     current(media, sector).map(|(store, _)| store)
 }
 
 fn current(
-    media: &mut impl ReadWrite,
+    media: &mut impl Medium,
     sector: &mut Sector,
 ) -> Result<(Store, Option<[u32; BODY]>), Error> {
     let ([a, b], damaged) = headers(media, sector)?;
@@ -388,28 +384,27 @@ fn mix(mut value: u64) -> u64 {
 /// Start an empty store with `CHUNK`-sector chunks, superseding any store
 /// there. It goes to the copy that is not current, so a cut leaves the old
 /// store; a foreign one is refused without writing.
-pub fn format(media: &mut impl ReadWrite, seed: u64, sector: &mut Sector) -> Result<Store, Error> {
+pub fn format(media: &mut impl Medium, seed: u64, sector: &mut Sector) -> Result<Store, Error> {
     format_chunks(media, seed, CHUNK, sector)
 }
 
 /// Zero both header copies, whatever they hold, so the volume reads as never
 /// formatted. Only this gets past a foreign store; [`format`] refuses one.
-pub fn erase(media: &mut impl ReadWrite, sector: &mut Sector) -> Result<(), Error> {
-    sector.fill(0);
+pub fn erase(media: &mut impl Medium, sector: &mut Sector) -> Result<(), Error> {
     for copy in 0..2 {
-        media.owned_write(base(copy), sector)?;
+        media.write_zeros(base(copy), sector)?;
     }
     Ok(())
 }
 
 fn format_chunks(
-    media: &mut impl ReadWrite,
+    media: &mut impl Medium,
     seed: u64,
     chunk: u32,
     sector: &mut Sector,
 ) -> Result<Store, Error> {
     let (copies, _) = headers(media, sector)?;
-    let data = media.owned_info()?.sectors - DATA;
+    let data = media.sectors()? - DATA;
     let chunks = (data / u64::from(chunk)).min(MAX_CHUNKS as u64) as u32;
     if chunks == 0 {
         return Err(Error::Range);
@@ -418,7 +413,7 @@ fn format_chunks(
         .filter_map(|copy| copies[copy].map(|head| (copy as u64, head.generation)))
         .max_by_key(|(_, generation)| *generation);
     let copy = newest.map_or(0, |(copy, _)| 1 - copy);
-    let mut id = mix(seed ^ media.entropy());
+    let mut id = mix(seed ^ media.random());
     while id == 0 || copies.iter().flatten().any(|head| head.id == id) {
         id = mix(id);
     }
@@ -439,14 +434,15 @@ fn format_chunks(
     let body = head.body();
     head.crcs[..body].fill(crc32(sector));
     head.encode(sector);
+    sealed::seal(sector);
     sector[..MAGIC.len()].fill(0);
-    media.owned_write(base(copy), sector)?;
+    media.write_body(base(copy), sector)?;
     sector.fill(0);
     for k in 0..body {
-        media.owned_write(base(copy) + 1 + k as u64, sector)?;
+        media.write_body(base(copy) + 1 + k as u64, sector)?;
     }
     head.encode(sector);
-    media.owned_write(base(copy), sector)?;
+    media.write_sealed(base(copy), sector)?;
     Ok(Store {
         copy,
         head,
@@ -557,8 +553,8 @@ impl Store {
         token
     }
 
-    fn body(&self, media: &mut impl ReadWrite, k: usize, sector: &mut Sector) -> Result<(), Error> {
-        media.owned_read(base(self.copy) + 1 + k as u64, sector)?;
+    fn body(&self, media: &mut impl Medium, k: usize, sector: &mut Sector) -> Result<(), Error> {
+        media.read_sector(base(self.copy) + 1 + k as u64, sector)?;
         if crc32(sector) != self.head.crcs[k] {
             return Err(Error::Corrupt);
         }
@@ -567,7 +563,7 @@ impl Store {
 
     fn scan(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         sector: &mut Sector,
         mut visit: impl FnMut(usize, Option<(Name, u32)>) -> bool,
     ) -> Result<(), Error> {
@@ -585,7 +581,7 @@ impl Store {
 
     fn find(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         name: &Name,
         sector: &mut Sector,
     ) -> Result<(usize, u32), Error> {
@@ -603,7 +599,7 @@ impl Store {
 
     fn table(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         sector: &mut Sector,
         mut visit: impl FnMut(u32, Option<Link>),
     ) -> Result<(), Error> {
@@ -644,7 +640,7 @@ impl Store {
 
     fn free_chunk(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         sector: &mut Sector,
     ) -> Result<Option<u32>, Error> {
         let (cursor, chunks) = (self.head.cursor, self.head.chunks);
@@ -661,7 +657,7 @@ impl Store {
     /// The chunks of the file in `slot`, and the one at `position`.
     fn chain(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         slot: usize,
         position: u32,
         sector: &mut Sector,
@@ -696,7 +692,7 @@ impl Store {
 
     fn locate(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         slot: usize,
         position: u32,
         sector: &mut Sector,
@@ -714,7 +710,7 @@ impl Store {
 
     fn record(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         id: u32,
         chunk: u32,
         index: u32,
@@ -722,20 +718,20 @@ impl Store {
         sector: &mut Sector,
     ) -> Result<Option<usize>, Error> {
         let at = DATA + u64::from(chunk) * u64::from(self.head.chunk) + u64::from(index);
-        media.owned_read(at, sector)?;
+        media.read_sector(at, sector)?;
         let length = usize::from(get_u16(sector, 20));
         let valid = sector[..4] == RECORD[..]
             && get_u64(sector, 4) == self.head.id
             && get_u32(sector, 12) == id
             && get_u32(sector, 16) == number
             && (1..=PAYLOAD).contains(&length)
-            && get_u32(sector, CRC) == crc32(&sector[..CRC]);
+            && sealed::whole(sector);
         Ok(valid.then_some(length))
     }
 
     fn commit(
         &mut self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         change: u32,
         next_id: u32,
         cursor: u32,
@@ -747,8 +743,7 @@ impl Store {
             return Err(Error::Stale);
         }
         let target = 1 - self.copy;
-        sector.fill(0);
-        media.owned_write(base(target), sector)?;
+        media.write_zeros(base(target), sector)?;
         let mut head = self.head;
         for k in 0..head.body() {
             let changing = change & (1 << k) != 0;
@@ -762,14 +757,14 @@ impl Store {
             }
             head.crcs[k] = crc32(sector);
             if holds != Some(head.crcs[k]) {
-                media.owned_write(base(target) + 1 + k as u64, sector)?;
+                media.write_body(base(target) + 1 + k as u64, sector)?;
             }
         }
         head.generation += 1;
         head.next_id = next_id;
         head.cursor = cursor;
         head.encode(sector);
-        media.owned_write(base(target), sector)?;
+        media.write_sealed(base(target), sector)?;
         self.head = head;
         self.copy = target;
         Ok(())
@@ -778,7 +773,7 @@ impl Store {
     /// Visit the files in `dir` and its subdirectories, in slot order.
     pub fn list(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         dir: &Dir,
         sector: &mut Sector,
         mut visit: impl FnMut(&Entry),
@@ -808,7 +803,7 @@ impl Store {
     #[cfg(feature = "testing")]
     pub fn chunk_starts(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         name: &Name,
         sector: &mut Sector,
         mut visit: impl FnMut(u64),
@@ -827,7 +822,7 @@ impl Store {
     /// deletes the oldest file in that directory.
     pub fn create(
         &mut self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         name: &Name,
         rollover: Option<Dir>,
         sector: &mut Sector,
@@ -900,7 +895,7 @@ impl Store {
     /// last chunk holds no record, the next record starts another chunk.
     pub fn open_append(
         &mut self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         name: &Name,
         rollover: Option<Dir>,
         sector: &mut Sector,
@@ -934,7 +929,7 @@ impl Store {
     /// A reader of `name` from its first record.
     pub fn reader(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         name: &Name,
         sector: &mut Sector,
     ) -> Result<Reader, Error> {
@@ -945,7 +940,7 @@ impl Store {
     /// [`Reader::seek`] in one, with one read of the chunk table.
     pub fn reader_at(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         name: &Name,
         record: u32,
         sector: &mut Sector,
@@ -975,7 +970,7 @@ impl Store {
     /// Delete `name`; an appender writing it fails with `Stale` from now on.
     pub fn delete(
         &mut self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         name: &Name,
         sector: &mut Sector,
     ) -> Result<(), Error> {
@@ -987,7 +982,7 @@ impl Store {
     /// open appender's, and return its name; `None` when there is none.
     pub fn delete_oldest(
         &mut self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         dir: &Dir,
         sector: &mut Sector,
     ) -> Result<Option<Name>, Error> {
@@ -997,7 +992,7 @@ impl Store {
 
     fn remove_oldest(
         &mut self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         dir: &Dir,
         keep: Option<u32>,
         sector: &mut Sector,
@@ -1022,7 +1017,7 @@ impl Store {
 
     fn remove(
         &mut self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         slot: usize,
         id: u32,
         sector: &mut Sector,
@@ -1119,7 +1114,7 @@ impl Appender {
     pub fn append(
         &mut self,
         store: &mut Store,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         mut bytes: &[u8],
         sector: &mut Sector,
     ) -> Result<(), Error> {
@@ -1145,7 +1140,7 @@ impl Appender {
     pub fn sync(
         &mut self,
         store: &mut Store,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         sector: &mut Sector,
     ) -> Result<(), Error> {
         self.check(store)?;
@@ -1158,7 +1153,7 @@ impl Appender {
     fn flush(
         &mut self,
         store: &mut Store,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         sector: &mut Sector,
     ) -> Result<(), Error> {
         let written = self.write(store, media, sector);
@@ -1171,7 +1166,7 @@ impl Appender {
     fn write(
         &mut self,
         store: &mut Store,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         sector: &mut Sector,
     ) -> Result<(), Error> {
         let chunk = store.head.chunk;
@@ -1194,10 +1189,8 @@ impl Appender {
         put_u32(sector, 16, self.position * chunk + index);
         put_u16(sector, 20, self.fill as u16);
         sector[RECORD_HEADER..RECORD_HEADER + self.fill].copy_from_slice(&self.buffer[..self.fill]);
-        let checksum = crc32(&sector[..CRC]);
-        put_u32(sector, CRC, checksum);
         let at = DATA + u64::from(self.chunk) * u64::from(chunk) + u64::from(index);
-        media.owned_write(at, sector)?;
+        media.write_sealed(at, sector)?;
         self.tail = Tail::At(index + 1);
         self.fill = 0;
         Ok(())
@@ -1206,7 +1199,7 @@ impl Appender {
     fn extend(
         &mut self,
         store: &mut Store,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         partial: Option<u32>,
         sector: &mut Sector,
     ) -> Result<(), Error> {
@@ -1304,7 +1297,7 @@ impl Reader {
     fn enter(
         &mut self,
         store: &Store,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         position: u32,
         sector: &mut Sector,
     ) -> Result<(), Error> {
@@ -1318,7 +1311,7 @@ impl Reader {
     pub fn seek(
         &mut self,
         store: &Store,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         record: u32,
         sector: &mut Sector,
     ) -> Result<(), Error> {
@@ -1341,7 +1334,7 @@ impl Reader {
     pub fn next(
         &mut self,
         store: &Store,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         out: &mut [u8; PAYLOAD],
         sector: &mut Sector,
     ) -> Result<Next, Error> {
@@ -1358,7 +1351,7 @@ impl Reader {
     pub fn next_within(
         &mut self,
         store: &Store,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         out: &mut [u8; PAYLOAD],
         sector: &mut Sector,
         reads: &mut usize,

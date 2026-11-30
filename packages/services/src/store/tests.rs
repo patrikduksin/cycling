@@ -1,5 +1,6 @@
 use super::*;
 use crate::testing::{Media, Rng, Tear};
+use device_api::bulk::ReadWrite;
 use std::collections::{BTreeMap, BTreeSet};
 use std::string::{String, ToString};
 use std::vec::Vec;
@@ -597,8 +598,8 @@ fn foreign_and_damaged_metadata_are_reported_and_never_formatted_over() {
     let reseal = |offset: usize, value: u8| {
         let mut changed = good;
         changed[offset] = value;
-        let checksum = crc32(&changed[..CRC]);
-        changed[CRC..].copy_from_slice(&checksum.to_le_bytes());
+        let checksum = crc32(&changed[..SEAL_AT]);
+        changed[SEAL_AT..].copy_from_slice(&checksum.to_le_bytes());
         changed
     };
     for (offset, value) in [

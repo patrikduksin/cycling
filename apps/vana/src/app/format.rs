@@ -4,7 +4,6 @@ use super::intent::{self, Found};
 use super::navigation::To;
 use super::preferences::Stored;
 use super::storage::{Health, StorageHealth, Store};
-use crate::kept::CardRefused;
 use crate::ride::log::Status;
 use crate::ride::medium::Medium;
 use crate::ride::storage::RideStorage;
@@ -15,6 +14,7 @@ use device_api::display::Display;
 use device_api::input::{InputSource, Role};
 use device_api::power::Power;
 use device_api::storage::OwnedFlash;
+use firmware_services::storage::AppStorage;
 use firmware_services::volume::{self, FILES, Layout, RIDES, STORE, TERRAIN, Volume};
 use firmware_services::{files, pack, store};
 use firmware_shell::shell::Shell;
@@ -592,57 +592,73 @@ impl Runtime {
         else {
             return;
         };
-        let event = self.write(stage, scope, resumed, system, bulk, now);
+        match stage {
+            Stage::ForgetInternalRides => self.ride.forget_moved_ride(),
+            Stage::Settings => self.preferences.stored = Stored::Foreign,
+            _ => {}
+        }
+        let event = write(stage, scope, resumed, self.card_access(), system, bulk, now);
         self.format_event(event);
     }
+}
 
-    fn write<D: Display, I: InputSource, P: Power, B: OwnedFlash>(
-        &mut self,
-        stage: Stage,
-        scope: Scope,
-        resumed: bool,
-        system: &mut Shell<D, I, P, B>,
-        bulk: &mut impl ReadWrite,
-        now: u64,
-    ) -> Event {
-        let wrote = match stage {
-            Stage::RecordIntent => {
-                return intent::begin(system.data_storage().intent(), scope)
-                    .map_or(Event::IntentNotRecorded, Event::IntentRecorded);
-            }
-            Stage::SettleIntent | Stage::Abandon => intent::settle(system.data_storage().intent()),
-            Stage::Card(card) => {
-                let seed = now ^ bulk.entropy();
-                wipe(card, bulk, seed).is_some()
-            }
-            Stage::JournalSector(index) => {
-                let store = &mut system.data_storage();
-                let wiped = (!resumed || store.ride_erase_sector(index).is_ok())
-                    && crate::ride::journal::wipe_sector(store, index);
-                if wiped && index + 1 < store.ride_sectors() {
-                    return Event::SectorWiped;
-                }
-                wiped
-            }
-            Stage::ForgetInternalRides => self.forget_internal_rides(bulk).is_ok(),
-            Stage::Settings => {
-                self.preferences.stored = Stored::Foreign;
-                system.erase_settings()
-            }
-        };
-        if wrote {
-            Event::Wrote
-        } else {
-            Event::WriteFailed
-        }
+pub(super) trait BootFlash {
+    type Flash: OwnedFlash;
+    fn reservations(&mut self) -> AppStorage<'_, Self::Flash>;
+    fn erase_settings(&mut self) -> bool;
+}
+
+impl<D: Display, I: InputSource, P: Power, B: OwnedFlash> BootFlash for Shell<D, I, P, B> {
+    type Flash = B;
+    fn reservations(&mut self) -> AppStorage<'_, B> {
+        self.data_storage()
     }
+    fn erase_settings(&mut self) -> bool {
+        Shell::erase_settings(self)
+    }
+}
 
-    fn forget_internal_rides(&mut self, bulk: &mut impl ReadWrite) -> Result<(), CardRefused> {
-        self.ride.forget_moved_ride();
-        match self.card_access() {
-            CardAccess::Out => Ok(()),
-            CardAccess::Writable => crate::ride::settle::reset(Medium::Internal, bulk),
+/// The writes of one stage of the wipe. Every stage converges from any state
+/// a cut in this wipe can leave, so a boot that finds the intent runs them
+/// all again from `Stage::RESUMED`.
+pub(super) fn write(
+    stage: Stage,
+    scope: Scope,
+    resumed: bool,
+    access: CardAccess,
+    boot: &mut impl BootFlash,
+    bulk: &mut impl ReadWrite,
+    now: u64,
+) -> Event {
+    let wrote = match stage {
+        Stage::RecordIntent => {
+            return intent::begin(boot.reservations().intent(), scope)
+                .map_or(Event::IntentNotRecorded, Event::IntentRecorded);
         }
+        Stage::SettleIntent | Stage::Abandon => intent::settle(boot.reservations().intent()),
+        Stage::Card(card) => {
+            let seed = now ^ bulk.entropy();
+            wipe(card, bulk, seed).is_some()
+        }
+        Stage::JournalSector(index) => {
+            let store = &mut boot.reservations();
+            let wiped = (!resumed || store.ride_erase_sector(index).is_ok())
+                && crate::ride::journal::wipe_sector(store, index);
+            if wiped && index + 1 < store.ride_sectors() {
+                return Event::SectorWiped;
+            }
+            wiped
+        }
+        Stage::ForgetInternalRides => match access {
+            CardAccess::Out => true,
+            CardAccess::Writable => crate::ride::settle::reset(Medium::Internal, bulk).is_ok(),
+        },
+        Stage::Settings => boot.erase_settings(),
+    };
+    if wrote {
+        Event::Wrote
+    } else {
+        Event::WriteFailed
     }
 }
 
@@ -705,5 +721,7 @@ fn in_volume<B: ReadWrite>(
     }
 }
 
+#[cfg(test)]
+mod cuts;
 #[cfg(test)]
 mod tests;

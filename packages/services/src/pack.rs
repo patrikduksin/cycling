@@ -17,7 +17,8 @@
 
 use crate::checksum::{Crc32, crc32};
 use crate::le::{get_u32, get_u64, put_u32, put_u64};
-use device_api::bulk::{Error as MediaError, ReadWrite, SECTOR_SIZE};
+use crate::sealed::{self, Medium, SEAL_AT};
+use device_api::bulk::{Error as MediaError, SECTOR_SIZE};
 
 pub type Sector = [u8; SECTOR_SIZE];
 
@@ -27,7 +28,6 @@ pub const VERSION: u8 = 2;
 pub const DATA: u64 = 8;
 /// Sectors one verify call may read.
 pub const MAX_VERIFY: u64 = 256;
-const CRC: usize = SECTOR_SIZE - 4;
 const SIZE: u64 = SECTOR_SIZE as u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,8 +106,6 @@ impl Header {
         sector[48..64].copy_from_slice(&self.spec.tag);
         sector[64..96].copy_from_slice(&self.spec.digest);
         put_u64(sector, 96, self.spec.stamp);
-        let checksum = crc32(&sector[..CRC]);
-        put_u32(sector, CRC, checksum);
     }
 }
 
@@ -118,7 +116,7 @@ enum Replica {
 }
 
 fn decode(sector: &Sector) -> Replica {
-    if sector[..16] != MAGIC[..] || get_u32(sector, CRC) != crc32(&sector[..CRC]) {
+    if sector[..16] != MAGIC[..] || !sealed::whole(sector) {
         return Replica::Invalid;
     }
     let state = match sector[18] {
@@ -129,7 +127,7 @@ fn decode(sector: &Sector) -> Replica {
     if sector[16..18] != [VERSION, 0]
         || sector[19..24].iter().any(|b| *b != 0)
         || sector[44..48].iter().any(|b| *b != 0)
-        || sector[104..CRC].iter().any(|b| *b != 0)
+        || sector[104..SEAL_AT].iter().any(|b| *b != 0)
     {
         return Replica::Foreign;
     }
@@ -151,13 +149,10 @@ fn decode(sector: &Sector) -> Replica {
 }
 
 /// The current header and the copy it is in.
-fn current(
-    media: &mut impl ReadWrite,
-    sector: &mut Sector,
-) -> Result<Option<(Header, u64)>, Error> {
+fn current(media: &mut impl Medium, sector: &mut Sector) -> Result<Option<(Header, u64)>, Error> {
     let mut best: Option<(Header, u64)> = None;
     for copy in 0..2 {
-        media.owned_read(copy, sector)?;
+        media.read_sector(copy, sector)?;
         match decode(sector) {
             Replica::Foreign => return Err(Error::Foreign),
             Replica::Invalid => {}
@@ -177,23 +172,22 @@ pub fn capacity(sectors: u64) -> u64 {
 }
 
 /// The current header, if any pack was begun (two sector reads).
-pub fn status(media: &mut impl ReadWrite, sector: &mut Sector) -> Result<Option<Header>, Error> {
+pub fn status(media: &mut impl Medium, sector: &mut Sector) -> Result<Option<Header>, Error> {
     Ok(current(media, sector)?.map(|(header, _)| header))
 }
 
 /// Zero both header copies, whatever they hold, so the volume reads as never
 /// formatted. Only this gets past a foreign pack; [`begin`] refuses one.
-pub fn erase(media: &mut impl ReadWrite, sector: &mut Sector) -> Result<(), Error> {
-    sector.fill(0);
+pub fn erase(media: &mut impl Medium, sector: &mut Sector) -> Result<(), Error> {
     for copy in 0..2 {
-        media.owned_write(copy, sector)?;
+        media.write_zeros(copy, sector)?;
     }
     Ok(())
 }
 
 /// Write `header` into the copy that is not current and return it.
 fn publish(
-    media: &mut impl ReadWrite,
+    media: &mut impl Medium,
     state: State,
     spec: Spec,
     sector: &mut Sector,
@@ -206,14 +200,14 @@ fn publish(
     };
     let copy = now.map_or(0, |(_, copy)| 1 - copy);
     header.encode(sector);
-    media.owned_write(copy, sector)?;
+    media.write_sealed(copy, sector)?;
     Ok(header)
 }
 
 /// Start replacing the pack. Once this returns, no reader sees a ready pack
 /// until [`Writer::commit`] succeeds. Writes one sector.
-pub fn begin(media: &mut impl ReadWrite, spec: Spec, sector: &mut Sector) -> Result<Writer, Error> {
-    if spec.length > capacity(media.owned_info()?.sectors) {
+pub fn begin(media: &mut impl Medium, spec: Spec, sector: &mut Sector) -> Result<Writer, Error> {
+    if spec.length > capacity(media.sectors()?) {
         return Err(Error::Range);
     }
     let header = publish(media, State::Writing, spec, sector)?;
@@ -224,7 +218,7 @@ pub fn begin(media: &mut impl ReadWrite, spec: Spec, sector: &mut Sector) -> Res
 /// the current pack: for a host rebuilding the medium a recording started
 /// on. The bytes must have the header's length and CRC.
 pub fn restore(
-    media: &mut impl ReadWrite,
+    media: &mut impl Medium,
     header: Header,
     bytes: &[u8],
     sector: &mut Sector,
@@ -232,22 +226,22 @@ pub fn restore(
     if bytes.len() as u64 != header.spec.length || crc32(bytes) != header.spec.crc {
         return Err(Error::Mismatch);
     }
-    if header.spec.length > capacity(media.owned_info()?.sectors) {
+    if header.spec.length > capacity(media.sectors()?) {
         return Err(Error::Range);
     }
     for (index, chunk) in bytes.chunks(SECTOR_SIZE).enumerate() {
         sector.fill(0);
         sector[..chunk.len()].copy_from_slice(chunk);
-        media.owned_write(DATA + index as u64, sector)?;
+        media.write_body(DATA + index as u64, sector)?;
     }
     header.encode(sector);
-    media.owned_write(0, sector)?;
+    media.write_sealed(0, sector)?;
     Ok(())
 }
 
 /// Raw CRC32 of `count` data sectors from `start`, for host readback checks.
 pub fn crc(
-    media: &mut impl ReadWrite,
+    media: &mut impl Medium,
     start: u64,
     count: u64,
     sector: &mut Sector,
@@ -257,7 +251,7 @@ pub fn crc(
     }
     let mut crc = Crc32::new();
     for index in start..start.checked_add(count).ok_or(Error::Range)? {
-        media.owned_read(DATA.checked_add(index).ok_or(Error::Range)?, sector)?;
+        media.read_sector(DATA.checked_add(index).ok_or(Error::Range)?, sector)?;
         crc = crc.update(sector);
     }
     Ok(crc.finish())
@@ -290,7 +284,7 @@ impl Writer {
     }
 
     /// Continue the pack being written, from its first sector.
-    pub fn resume(media: &mut impl ReadWrite, sector: &mut Sector) -> Result<Self, Error> {
+    pub fn resume(media: &mut impl Medium, sector: &mut Sector) -> Result<Self, Error> {
         match current(media, sector)? {
             Some((header, _)) if header.state == State::Writing => Ok(Self::new(header)),
             Some(_) => Err(Error::State),
@@ -326,7 +320,7 @@ impl Writer {
     /// leaves the cursor where it was; write that sector again.
     pub fn write(
         &mut self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         index: u64,
         data: &Sector,
     ) -> Result<(), Error> {
@@ -337,7 +331,7 @@ impl Writer {
         if data[used..].iter().any(|b| *b != 0) {
             return Err(Error::Mismatch);
         }
-        media.owned_write(DATA + index, data)?;
+        media.write_body(DATA + index, data)?;
         self.accept(data)
     }
 
@@ -345,7 +339,7 @@ impl Writer {
     /// if their whole-sector CRC is `expected`.
     pub fn verify(
         &mut self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         count: u64,
         expected: u32,
         sector: &mut Sector,
@@ -357,7 +351,7 @@ impl Writer {
         let mut running = *self;
         let mut padded = true;
         for index in self.cursor..self.cursor + count {
-            media.owned_read(DATA + index, sector)?;
+            media.read_sector(DATA + index, sector)?;
             whole = whole.update(sector);
             // Bytes past the pack's end that are not zero are not this pack.
             padded = padded && running.accept(sector).is_ok();
@@ -372,7 +366,7 @@ impl Writer {
 
     /// Make the pack ready: every sector is in place and its CRC matches. Writes
     /// one sector; on failure the pack stays `Writing`.
-    pub fn commit(self, media: &mut impl ReadWrite, sector: &mut Sector) -> Result<Header, Error> {
+    pub fn commit(self, media: &mut impl Medium, sector: &mut Sector) -> Result<Header, Error> {
         if self.cursor != self.header.sectors() {
             return Err(Error::Range);
         }
@@ -394,7 +388,7 @@ pub struct Pack {
 }
 
 /// The ready pack (two sector reads).
-pub fn open(media: &mut impl ReadWrite, sector: &mut Sector) -> Result<Pack, Error> {
+pub fn open(media: &mut impl Medium, sector: &mut Sector) -> Result<Pack, Error> {
     match current(media, sector)? {
         Some((header, _)) if header.state == State::Ready => Ok(Pack { header }),
         Some(_) => Err(Error::State),
@@ -419,7 +413,7 @@ impl Pack {
     /// at the end of the pack). Reads one sector per 512 bytes spanned.
     pub fn read(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         offset: u64,
         output: &mut [u8],
         sector: &mut Sector,
@@ -434,7 +428,7 @@ impl Pack {
         let mut done = 0;
         while done < wanted {
             let position = offset + done as u64;
-            media.owned_read(DATA + position / SIZE, sector)?;
+            media.read_sector(DATA + position / SIZE, sector)?;
             let within = (position % SIZE) as usize;
             let n = (SECTOR_SIZE - within).min(wanted - done);
             output[done..done + n].copy_from_slice(&sector[within..within + n]);
@@ -448,7 +442,7 @@ impl Pack {
     /// `Some(matched)` after the last one.
     pub fn check(
         &self,
-        media: &mut impl ReadWrite,
+        media: &mut impl Medium,
         state: &mut Check,
         count: u64,
         sector: &mut Sector,
@@ -456,7 +450,7 @@ impl Pack {
         let total = self.header.sectors();
         let end = (state.next + count).min(total);
         for index in state.next..end {
-            media.owned_read(DATA + index, sector)?;
+            media.read_sector(DATA + index, sector)?;
             let used = (self.len() - index * SIZE).min(SIZE) as usize;
             state.crc = state.crc.update(&sector[..used]);
         }

@@ -2,17 +2,14 @@
 
 use device_api::input::Role;
 use device_api::storage::Region;
-use firmware_services::volume::{self, Table};
+use firmware_services::volume;
 use shell_simulator::bulk::Presence;
 use shell_simulator::sim::{Sim, seconds};
-use std::collections::BTreeMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use vana::app::{HOLD_GAP_MS, INTENT_IDLE_RECORD, Store};
+use vana::app::{HOLD_GAP_MS, INTENT_IDLE_RECORD};
 use vana::screens::workout::Page;
 
 pub const ACT: Role = Role::Act;
 pub const BACK: Role = Role::Back;
-pub const MOVE: Role = Role::Move;
 
 pub fn field<'a>(status: &'a str, name: &str) -> &'a str {
     status
@@ -26,46 +23,6 @@ pub fn flash(sim: &mut Sim) -> (Vec<u8>, Vec<u8>) {
         sim.device.media.contents(Region::Configuration),
         sim.device.media.contents(Region::Data),
     )
-}
-
-pub struct Stored {
-    digests: BTreeMap<&'static str, u64>,
-    traces: BTreeMap<String, Vec<u8>>,
-}
-
-pub fn stored(sim: &mut Sim, table: &Table) -> Stored {
-    let mut traces = BTreeMap::new();
-    if let Some(names) = store_names(sim) {
-        for name in names {
-            let bytes = sim.store_file(&name).expect("a trace reads whole");
-            traces.insert(name, bytes);
-        }
-    }
-    let mut held: BTreeMap<_, DefaultHasher> = BTreeMap::new();
-    for (sector, bytes) in sim.device.bulk.image().written {
-        let name = match table
-            .volumes()
-            .find(|v| (v.start..v.start + v.sectors).contains(&sector))
-            .map(|v| v.name)
-        {
-            Some(volume::RIDES) => "rides",
-            Some(volume::FILES) => "files",
-            Some(volume::STORE) => "traces",
-            Some(volume::TERRAIN) => "terrain",
-            _ => "table",
-        };
-        (sector, bytes).hash(held.entry(name).or_default());
-    }
-    let (settings, internal) = flash(sim);
-    settings.hash(held.entry("settings").or_default());
-    internal.hash(held.entry("internal").or_default());
-    Stored {
-        digests: held
-            .into_iter()
-            .map(|(name, h)| (name, h.finish()))
-            .collect(),
-        traces,
-    }
 }
 
 pub fn store_traces(sim: &mut Sim) -> Vec<(String, Vec<u8>)> {
@@ -92,53 +49,6 @@ fn store_names(sim: &mut Sim) -> Option<Vec<String>> {
         })
         .ok()?;
     Some(names)
-}
-
-pub fn held_in(store: Store) -> &'static str {
-    match store {
-        Store::Table => "table",
-        Store::Rides => "rides",
-        Store::Files | Store::Records => "files",
-        Store::Traces => "traces",
-        Store::Internal => "internal",
-        Store::Settings => "settings",
-    }
-}
-
-pub fn wiped_for(store: Store) -> &'static [&'static str] {
-    match store {
-        Store::Table => &["table", "terrain", "rides", "files", "traces"],
-        Store::Rides => &["rides"],
-        Store::Files | Store::Records => &["files"],
-        Store::Traces => &["traces"],
-        Store::Internal => &["internal"],
-        Store::Settings => &["settings"],
-    }
-}
-
-#[track_caller]
-pub fn assert_kept(before: &Stored, after: &Stored, stores: &[Store], what: &str) {
-    let wiped: Vec<&str> = stores
-        .iter()
-        .flat_map(|&store| wiped_for(store))
-        .copied()
-        .collect();
-    for (name, held) in &before.digests {
-        // The device's own trace keeps appending to STORE; its files are compared below.
-        if !wiped.contains(name) && *name != "traces" {
-            assert_eq!(
-                after.digests.get(name),
-                Some(held),
-                "{what}: {name} changed"
-            );
-        }
-    }
-    if !wiped.contains(&"traces") {
-        for (name, bytes) in &before.traces {
-            let kept = after.traces.get(name).is_some_and(|a| a.starts_with(bytes));
-            assert!(kept, "{what}: trace {name} changed");
-        }
-    }
 }
 
 pub fn wait_for_offer(sim: &mut Sim) {
@@ -183,29 +93,6 @@ pub fn health(sim: &mut Sim) -> String {
     let (status, health) = sim.command("FORMAT");
     assert_eq!(status, "OK");
     health
-}
-
-pub fn used_device(name: &str, stores: &[Store]) -> (Sim, Table) {
-    let mut sim = Sim::named(name);
-    sim.discard_recording();
-    sim.fit_bulk(Presence::Ready);
-    sim.format_rides();
-    sim.format_files();
-    sim.format_store();
-    sim.install_terrain(b"CHILE-TERRAIN-V1", &[7; 600]);
-    sim.put_file("workouts/a.vw", b"host file");
-    let table = sim.init_volumes();
-    let mut sim = sim.boot();
-    assert_eq!(sim.command("PROFILE FTP 250").0, "OK");
-    sim.advance(seconds(3));
-    sim.start_ride();
-    sim.ride_at(30.0, 200.0, 140.0, 90.0);
-    sim.advance(seconds(30));
-    sim.stop_ride();
-    sim.done();
-    sim.make_foreign(stores);
-    sim.cut_power();
-    (sim, table)
 }
 
 pub fn device_with_a_ride_on_internal_flash(name: &str) -> (Sim, String) {

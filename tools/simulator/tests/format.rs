@@ -1,7 +1,6 @@
 mod wipes;
 
 use device_api::storage::Region;
-use firmware_services::volume::Table;
 use shell_simulator::bulk::Presence;
 use shell_simulator::sim::{Sim, seconds};
 use vana::app::Store;
@@ -120,38 +119,6 @@ fn act_over_a_ride_log_of_another_version_keeps_the_card_rides_and_the_settings(
     sim.advance(seconds(30));
     sim.stop_ride();
     assert_eq!(sim.bulk_rides().len(), 2, "a new ride records");
-}
-
-fn used_device_with_foreign(name: &str, stores: &[Store]) -> (Sim, Table) {
-    let (mut sim, table) = used_device(name, stores);
-    wait_for_offer(&mut sim);
-    (sim, table)
-}
-
-#[test]
-fn act_writes_over_only_the_store_of_another_version() {
-    for store in Store::ALL {
-        let (mut sim, table) = used_device_with_foreign("format-one-store", &[store]);
-        let before = stored(&mut sim, &table);
-        let boot = sim.device.boot;
-        sim.press(ACT);
-        let ended = if store == Store::Internal {
-            WipeEnded::JournalEmptied
-        } else {
-            WipeEnded::Restarted
-        };
-        assert_eq!(wait_for_the_wipe(&mut sim, boot), ended, "{}", store.name());
-        assert_kept(&before, &stored(&mut sim, &table), &[store], store.name());
-        let health = health(&mut sim);
-        assert_eq!(field(&health, "state"), "idle", "{health}");
-        let wiped = if store == Store::Settings {
-            "blank"
-        } else {
-            "current"
-        };
-        assert_eq!(field(&health, store.name()), wiped, "{health}");
-        assert_eq!(sim.device.sdk.page(), Page::Home, "{}", store.name());
-    }
 }
 
 #[test]

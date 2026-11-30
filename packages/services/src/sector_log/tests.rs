@@ -1,4 +1,5 @@
 use super::*;
+use device_api::bulk::ReadWrite;
 use device_api::bulk::{Error as MediaError, OwnedInfo};
 use std::collections::BTreeMap;
 use std::vec::Vec;
@@ -65,7 +66,8 @@ impl Media {
             };
             let store = mix(index) | 1;
             let offset = index.saturating_sub(DATA_START);
-            seal(&mut sector, kind, store, offset, 0, b"stale").unwrap();
+            encode(&mut sector, kind, store, offset, 0, b"stale").unwrap();
+            sealed::seal(&mut sector);
         }
         sector
     }

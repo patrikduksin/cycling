@@ -440,6 +440,30 @@ fn ten_hour_ride_is_kept_and_boot_reads_stay_bounded() {
     assert!(device.recorder.remaining_secs() > 1_100 * 3_600);
 }
 
+/// A ride longer than the whole internal journal, cut by power mid-ride,
+/// comes back from the card with every second up to its last checkpoint
+/// window, and the boot reads only metadata and that window.
+#[test]
+fn a_five_hour_ride_cut_by_power_recovers_with_bounded_boot_reads() {
+    let mut device = Device::initialized(CAPACITY);
+    assert!(device.act(Action::Start));
+    device.run_until(5 * 3_600_000, 50);
+    assert_eq!(device.recorder.dropped_samples(), 0);
+    let committed = device.recorder.written_samples();
+    assert!(committed >= 5 * 3_600 - 4, "{committed} samples");
+    device.reboot();
+    assert_eq!(device.recorder.status(), Status::Recovered);
+    let reads = device.state.boot_reads();
+    assert!(
+        reads <= TABLE + 2 + 8 + 1 + 2 * CHECKPOINT_RECORDS,
+        "{reads} boot reads"
+    );
+    let scanned = device.full_scan();
+    assert_eq!(*device.recorder.catalog(), scanned);
+    let recovery = device.recorder.catalog().recovery.unwrap();
+    assert!(recovery.active_ms >= (5 * 3_600 - 5) * 1000, "{recovery:?}");
+}
+
 #[test]
 fn power_loss_mid_ride_recovers_the_committed_prefix_within_one_checkpoint() {
     let mut device = Device::initialized(CAPACITY);

@@ -14,8 +14,8 @@
 //! not understand. Only [`replace`] writes over a foreign table. The default
 //! plan ends with `STORE`, which takes the rest of the region.
 
-use crate::checksum::crc32;
 use crate::le::{get_u16, get_u32, get_u64, put_u16, put_u32, put_u64};
+use crate::sealed::{self, Medium, SEAL_AT};
 use device_api::bulk::{Error as MediaError, OwnedInfo, ReadWrite, SECTOR_SIZE};
 
 pub type Sector = [u8; SECTOR_SIZE];
@@ -47,7 +47,6 @@ pub const TERRAIN_SECTORS: u64 = 1280 * MIB;
 /// The least STORE takes: a store's metadata and a few chunks.
 pub const STORE_MIN: u64 = 2 * MIB;
 
-const CRC: usize = SECTOR_SIZE - 4;
 pub const VERSION_AT: usize = 16;
 const COUNT_AT: usize = 18;
 const SECTOR_SIZE_AT: usize = 20;
@@ -148,8 +147,6 @@ impl Table {
             put_u64(entry, ENTRY_START_AT, volume.start);
             put_u64(entry, ENTRY_SECTORS_AT, volume.sectors);
         }
-        let checksum = crc32(&sector[..CRC]);
-        put_u32(sector, CRC, checksum);
     }
 }
 
@@ -185,7 +182,7 @@ enum Replica {
 }
 
 fn decode(sector: &Sector, region: u64) -> Replica {
-    if sector[..16] != MAGIC[..] || get_u32(sector, CRC) != crc32(&sector[..CRC]) {
+    if sector[..16] != MAGIC[..] || !sealed::whole(sector) {
         return Replica::Invalid;
     }
     let count = usize::from(get_u16(sector, COUNT_AT));
@@ -193,7 +190,9 @@ fn decode(sector: &Sector, region: u64) -> Replica {
         || get_u32(sector, SECTOR_SIZE_AT) != SECTOR_SIZE as u32
         || count > MAX_VOLUMES
         || sector[40..ENTRIES].iter().any(|b| *b != 0)
-        || sector[ENTRIES + count * ENTRY..CRC].iter().any(|b| *b != 0)
+        || sector[ENTRIES + count * ENTRY..SEAL_AT]
+            .iter()
+            .any(|b| *b != 0)
     {
         return Replica::Foreign;
     }
@@ -239,11 +238,11 @@ fn decode(sector: &Sector, region: u64) -> Replica {
 }
 
 /// Read both table copies: two sector reads, two more when neither is valid.
-pub fn read(media: &mut impl ReadWrite, sector: &mut Sector) -> Result<Layout, Error> {
-    let region = media.owned_info()?.sectors;
+pub fn read(media: &mut impl Medium, sector: &mut Sector) -> Result<Layout, Error> {
+    let region = media.sectors()?;
     let mut copies = [Replica::Invalid, Replica::Invalid];
     for (index, copy) in copies.iter_mut().enumerate() {
-        media.owned_read(index as u64, sector)?;
+        media.read_sector(index as u64, sector)?;
         *copy = decode(sector, region);
     }
     match copies {
@@ -263,7 +262,7 @@ pub fn read(media: &mut impl ReadWrite, sector: &mut Sector) -> Result<Layout, E
             };
             let rides = table.find(&RIDES).ok_or(Error::Small)?;
             for copy in 0..2 {
-                media.owned_read(rides.start + copy, sector)?;
+                media.read_sector(rides.start + copy, sector)?;
                 if crate::sector_log::is_superblock(sector) {
                     return Ok(Layout::Lost);
                 }
@@ -312,15 +311,15 @@ pub fn plan(sectors: u64) -> Result<Table, Error> {
 /// Write the default table over a blank or lost one and return it. An
 /// existing table is returned unchanged; a foreign one is refused. Writes two
 /// sectors when it creates a table.
-pub fn create(media: &mut impl ReadWrite, sector: &mut Sector) -> Result<Table, Error> {
+pub fn create(media: &mut impl Medium, sector: &mut Sector) -> Result<Table, Error> {
     let layout = read(media, sector)?;
     if let Layout::Table(table) = layout {
         return Ok(table);
     }
-    let table = plan(media.owned_info()?.sectors)?;
+    let table = plan(media.sectors()?)?;
     table.encode(sector);
     for copy in [1, 0] {
-        media.owned_write(copy, sector)?;
+        media.write_sealed(copy, sector)?;
     }
     Ok(table)
 }
@@ -328,11 +327,11 @@ pub fn create(media: &mut impl ReadWrite, sector: &mut Sector) -> Result<Table, 
 /// Write the default table over whatever the table sectors hold, a foreign
 /// table included. Copy 1 goes first: a region that read foreign still does
 /// until copy 0 is written too.
-pub fn replace(media: &mut impl ReadWrite, sector: &mut Sector) -> Result<Table, Error> {
-    let table = plan(media.owned_info()?.sectors)?;
+pub fn replace(media: &mut impl Medium, sector: &mut Sector) -> Result<Table, Error> {
+    let table = plan(media.sectors()?)?;
     table.encode(sector);
     for copy in [1, 0] {
-        media.owned_write(copy, sector)?;
+        media.write_sealed(copy, sector)?;
     }
     Ok(table)
 }

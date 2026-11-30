@@ -240,8 +240,8 @@ fn headers_of_another_version_are_foreign() {
         header = media.get(1);
     }
     header[16] = 9;
-    let checksum = crc32(&header[..CRC]);
-    header[CRC..].copy_from_slice(&checksum.to_le_bytes());
+    let checksum = crc32(&header[..SEAL_AT]);
+    header[SEAL_AT..].copy_from_slice(&checksum.to_le_bytes());
     media.set(0, header);
     assert_eq!(status(&mut media, &mut s), Err(Error::Foreign));
     erase(&mut media, &mut s).unwrap();

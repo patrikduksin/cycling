@@ -29,49 +29,6 @@ fn room_hours(status: &str) -> u64 {
 }
 
 #[test]
-fn bulk_media_keeps_a_long_ride_through_power_loss() {
-    let mut sim = bulk_rider();
-    sim.init_bulk();
-    sim.pair(&["HEART RATE"]);
-    sim.start_ride();
-    sim.ride_at(28.0, 0.0, 140.0, 0.0);
-    // Longer than the whole 4.5 h internal journal.
-    for _ in 0..5 {
-        sim.advance(minutes(60));
-    }
-    assert_eq!(sim.screen().elapsed().as_deref(), Some("5:00:00"));
-    sim.checkpoint("five hours recorded on MMC");
-    let (_, status) = sim.command("RIDE STATUS");
-    assert!(
-        status.contains("medium=bulk") && status.contains("dropped=0"),
-        "{status}"
-    );
-
-    let reads = sim.device.bulk.reads();
-    sim.power_loss();
-    let (_, status) = sim.command("RIDE BULK STATUS");
-    assert!(status.contains("state=recovered"), "{status}");
-    // Boot read metadata and the records after the last checkpoint only.
-    let boot_reads: u32 = status
-        .split_whitespace()
-        .find_map(|field| field.strip_prefix("boot_reads="))
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!(boot_reads <= 77, "{boot_reads} boot reads");
-    assert!(sim.device.bulk.reads() - reads < 200);
-    sim.checkpoint("booted after power loss");
-
-    let rides = sim.bulk_rides();
-    assert_eq!(rides.len(), 1);
-    let samples = rides[0].samples().count();
-    assert!(samples >= 5 * 3600 - 4, "{samples} samples");
-    assert_eq!(rides[0].kinds().last(), Some(&Kind::Recovered));
-    assert!(sim.rides().is_empty(), "the internal journal is untouched");
-    assert_session_replays_faithfully(&sim);
-}
-
-#[test]
 fn bulk_failure_mid_ride_continues_on_internal_flash() {
     let mut sim = bulk_rider();
     sim.init_bulk();

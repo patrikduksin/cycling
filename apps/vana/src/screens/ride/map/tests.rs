@@ -2286,4 +2286,3 @@ fn a_map_whose_edge_moves_repaints_the_row_it_left() {
         "row {left} went from {mapped:#x} to {cleared:#x}, but no band was sent"
     );
 }
-

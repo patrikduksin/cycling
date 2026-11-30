@@ -737,24 +737,17 @@ fn unlike_in(shapes: &[Shape], every_m: &[f32]) -> (Vec<String>, usize) {
                 .entry(key)
                 .or_insert_with(|| [turns_of(&without), found_along(&without).0])
                 .clone();
-            let paths: [(
-                &str,
-                (Vec<Turn>, f32),
-                Vec<Turn>,
-                fn(&[(f32, f32)]) -> Vec<Turn>,
-            ); 2] = [
-                ("scan", scanned(&with), scan_reference, |line| {
-                    scanned(line).0
-                }),
-                ("upload", found_along(&with), upload_reference, |line| {
-                    found_along(line).0
-                }),
+            type Finds = fn(&[(f32, f32)]) -> (Vec<Turn>, f32);
+            let paths: [(&str, Finds, Vec<Turn>); 2] = [
+                ("scan", scanned, scan_reference),
+                ("upload", found_along, upload_reference),
             ];
-            for (path, (said, cut_m), reference, turns) in paths {
+            for (path, finds, reference) in paths {
+                let (said, cut_m) = finds(&with);
                 checked += usize::from(cut_m > 0.0);
                 let right = match cut_m > 0.0 {
                     true => as_without(&said, &reference, base_m, drawn_m),
-                    false => heeded(&said) == heeded(&uncut(|| turns(&with))) && !shape.cut(),
+                    false => heeded(&said) == heeded(&uncut(|| finds(&with).0)) && !shape.cut(),
                 };
                 if !right {
                     failed.push(format!("{name}: {path}, {cut_m} m cut"));

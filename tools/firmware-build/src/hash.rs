@@ -22,7 +22,7 @@ pub enum Scope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Build {
     pub name: String,
-    /// The tree differs from HEAD's.
+    /// What the scope hashed differs from HEAD's.
     pub dirty: bool,
 }
 
@@ -35,12 +35,17 @@ pub fn name_build(
     vana_features: &str,
     toolchain: &str,
 ) -> Result<Build, Error> {
-    let built = tree_hash(root)?;
+    let listed = fs::read_to_string(root.join(BUILD_SOURCES))?;
+    let paths: Vec<&str> = listed.split_whitespace().collect();
+    let built = match scope {
+        Scope::Tree => tree_hash(root, None)?,
+        Scope::Sources => tree_hash(root, Some(&paths))?,
+    };
     let mut lines = Vec::new();
     if scope == Scope::Tree {
         lines.push(format!("tree {built}"));
     }
-    for (path, object) in sources(root, &built)? {
+    for (path, object) in sources(root, &built, &paths)? {
         lines.push(format!("source {path} {object}"));
     }
     lines.push(format!("features {}", feature_names(features)));
@@ -106,7 +111,11 @@ pub fn main_checkout(root: &Path) -> PathBuf {
     .unwrap_or_else(|| root.to_owned())
 }
 
-fn tree_hash(root: &Path) -> Result<String, Error> {
+/// The tree of the working copy, written from a copy of the index so the real
+/// one is never touched. With `paths`, only those are staged: the rest of the
+/// tree keeps what the index holds, and git never walks an untracked directory
+/// outside them.
+fn tree_hash(root: &Path, paths: Option<&[&str]>) -> Result<String, Error> {
     let index = PathBuf::from(git(
         root,
         &["rev-parse", "--path-format=absolute", "--git-path", "index"],
@@ -126,7 +135,28 @@ fn tree_hash(root: &Path) -> Result<String, Error> {
                 .open(&copy)?
                 .set_modified(modified)?;
         }
-        git(root, &["add", "-A"], Some(&copy))?;
+        match paths {
+            None => {
+                git(root, &["add", "-A"], Some(&copy))?;
+            }
+            Some(paths) => {
+                // `add` refuses a pathspec that matches nothing, so a listed path
+                // that is gone from the disk is dropped from the copy instead.
+                let (present, gone): (Vec<&str>, Vec<&str>) =
+                    paths.iter().partition(|path| root.join(path).exists());
+                if !present.is_empty() {
+                    git(
+                        root,
+                        &[&["add", "-A", "--"], &present[..]].concat(),
+                        Some(&copy),
+                    )?;
+                }
+                if !gone.is_empty() {
+                    let rm = ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--"];
+                    git(root, &[&rm[..], &gone[..]].concat(), Some(&copy))?;
+                }
+            }
+        }
         git(root, &["write-tree"], Some(&copy))
     })();
     let _ = fs::remove_dir_all(&scratch);
@@ -143,11 +173,9 @@ fn unique_dir(parent: &Path, prefix: &str) -> Result<PathBuf, Error> {
     Ok(dir)
 }
 
-fn sources(root: &Path, tree: &str) -> Result<Vec<(String, String)>, Error> {
-    let listed = fs::read_to_string(root.join(BUILD_SOURCES))?;
-    let paths: Vec<&str> = listed.split_whitespace().collect();
+fn sources(root: &Path, tree: &str, paths: &[&str]) -> Result<Vec<(String, String)>, Error> {
     let mut args = vec!["ls-tree", tree, "--"];
-    args.extend(&paths);
+    args.extend(paths);
     let out = git(root, &args, None)?;
     let ids: Vec<(&str, &str)> = out
         .lines()
@@ -276,7 +304,9 @@ pub fn built_from(root: &Path, name: &str, revision: &str) -> Result<bool, Error
     let Some(found) = archived(&builds_dir(root), name) else {
         return Ok(false);
     };
-    let mut wanted = sources(root, revision)?;
+    let listed = fs::read_to_string(root.join(BUILD_SOURCES))?;
+    let paths: Vec<&str> = listed.split_whitespace().collect();
+    let mut wanted = sources(root, revision, &paths)?;
     wanted.sort();
     Ok(found.sources == wanted)
 }

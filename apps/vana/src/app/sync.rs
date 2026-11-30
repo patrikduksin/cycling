@@ -23,11 +23,16 @@ pub(crate) struct Protected {
     pub(crate) crc: Option<u16>,
 }
 
-#[derive(Default)]
 pub(super) struct Sync {
     protected: heapless::Vec<Protected, VOLATILE_STARTS>,
     /// The host's CLEAR waiting on LOSE n UNSAVED RIDES?, by its token.
     asked: Option<u32>,
+}
+
+impl Default for Sync {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 state!(Sync { protected, asked });
@@ -44,6 +49,13 @@ pub(super) enum Confirmed {
 }
 
 impl Sync {
+    pub(super) const fn new() -> Self {
+        Self {
+            protected: heapless::Vec::new(),
+            asked: None,
+        }
+    }
+
     pub(super) fn count(&self) -> usize {
         self.protected.len()
     }

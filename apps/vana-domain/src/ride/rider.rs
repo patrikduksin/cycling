@@ -45,14 +45,28 @@ const FEMALE: Fit = Fit {
 /// 10^4 for the scaled fit, 60 s a minute and 4.184 kJ a kilocalorie.
 const SCALED_KJ_PER_KCAL_SECOND: i128 = 2_510_400;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rider {
     weight_kg: u8,
     age_years: u8,
     sex: Option<Sex>,
 }
 
+impl Default for Rider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Rider {
+    pub const fn new() -> Self {
+        Self {
+            weight_kg: 0,
+            age_years: 0,
+            sex: None,
+        }
+    }
+
     pub fn weight_kg(self) -> Option<u8> {
         (self.weight_kg != 0).then_some(self.weight_kg)
     }

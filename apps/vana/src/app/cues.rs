@@ -197,11 +197,14 @@ pub(super) struct Played {
 }
 
 /// Navigation cues waiting for the buzzer, one of each kind.
-#[derive(Default)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 struct Waiting([bool; 5]);
 
 impl Waiting {
+    const fn new() -> Self {
+        Self([false; 5])
+    }
+
     fn add(&mut self, cue: Navigation) {
         self.0[cue as usize] = true;
     }
@@ -222,7 +225,6 @@ impl Waiting {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Cues {
     pending: Option<(Cue, u64)>,
     navigation_waiting: Waiting,
@@ -231,6 +233,12 @@ pub(super) struct Cues {
     note: u8,
     of: u8,
     played: Option<Played>,
+}
+
+impl Default for Cues {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 state!(Cues {
@@ -244,6 +252,18 @@ state!(Cues {
 });
 
 impl Cues {
+    pub(super) const fn new() -> Self {
+        Self {
+            pending: None,
+            navigation_waiting: Waiting::new(),
+            playing: None,
+            run: Sequence::new(),
+            note: 0,
+            of: 0,
+            played: None,
+        }
+    }
+
     /// Sound `cue` soon. A later cue replaces an earlier one, except that
     /// only another alarm replaces a safety alarm, and a navigation cue
     /// waits apart, beside one of each other kind, until no other cue is

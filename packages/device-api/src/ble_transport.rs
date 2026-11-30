@@ -43,7 +43,7 @@ impl core::fmt::Debug for Selection {
             .finish()
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Snapshot {
     pub link: Link,
     pub connections: u32,
@@ -51,6 +51,25 @@ pub struct Snapshot {
     pub notifications: u32,
     pub dropped: u32,
     pub scan_reports: u32,
+}
+
+impl Snapshot {
+    pub const fn new() -> Self {
+        Self {
+            link: Link::Off,
+            connections: 0,
+            disconnections: 0,
+            notifications: 0,
+            dropped: 0,
+            scan_reports: 0,
+        }
+    }
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 /// One complete notification, never truncated. Four packets fit in the producer
 /// queue; later packets are dropped when full. Generation, sequence and drop

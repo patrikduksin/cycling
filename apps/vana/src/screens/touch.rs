@@ -155,12 +155,24 @@ enum Contact {
     },
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Touches {
     contact: Contact,
 }
 
+impl Default for Touches {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Touches {
+    pub const fn new() -> Self {
+        Self {
+            contact: Contact::Idle,
+        }
+    }
+
     /// Feed one input edge seen under `owner`; `hit` names what lies under a
     /// landing finger. Buttons pass by.
     pub fn feed(

@@ -27,10 +27,20 @@ static TABLE: [Policy; 2] = [
     },
 ];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DisplayMode(u8);
 
+impl Default for DisplayMode {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl DisplayMode {
+    pub const fn new() -> Self {
+        Self(0)
+    }
+
     pub fn policy(self) -> &'static Policy {
         &TABLE[usize::from(self.0)]
     }

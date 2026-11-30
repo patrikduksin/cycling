@@ -81,15 +81,15 @@ state!(Navigation {
     chime,
 });
 
-impl Default for Navigation {
-    fn default() -> Self {
+impl Navigation {
+    pub(super) const fn new() -> Self {
         Self {
             page: Page::Boot,
             ride_page: RidePage::Main,
             last_press: 0,
             first_frame: None,
             last_report: [None; 3],
-            touches: Touches::default(),
+            touches: Touches::new(),
             toast: None,
             announced: Status::Ready,
             paused_since: None,
@@ -99,9 +99,7 @@ impl Default for Navigation {
             chime: None,
         }
     }
-}
 
-impl Navigation {
     pub(super) fn go(&mut self, to: To) {
         let (from, ride_from) = (self.page, self.ride_page);
         match to {

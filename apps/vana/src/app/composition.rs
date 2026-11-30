@@ -16,30 +16,30 @@ use firmware_services::why;
 use vana_domain::ride::course::nav::Sign;
 
 pub(super) struct Composition {
-    laids: Laids,
+    laids: Option<Laids>,
 }
 
 impl Composition {
-    pub(super) fn new(device: &vana_draw::Device) -> Self {
-        Self {
-            laids: Laids::new(device, Flags::NONE, &Screens::EMPTY),
-        }
+    pub(super) const UNSOLVED: Self = Self { laids: None };
+
+    pub(super) fn solve(&mut self, device: &vana_draw::Device) {
+        self.laids = Some(Laids::new(device, Flags::NONE, &super::overrides::BUILT_IN));
     }
 
     pub(super) fn laids(&self) -> &Laids {
-        &self.laids
+        self.laids.as_ref().expect("Runtime::start ran")
     }
 
     pub(super) fn main(&self) -> &Laid {
-        self.laids.main()
+        self.laids().main()
     }
 
     pub(super) fn laids_mut(&mut self) -> &mut Laids {
-        &mut self.laids
+        self.laids.as_mut().expect("Runtime::start ran")
     }
 
     pub(super) fn show(&mut self, id: ScreenId, device: &vana_draw::Device, changed: &Screens) {
-        self.laids.show(id, device, changed);
+        self.laids_mut().show(id, device, changed);
     }
 }
 
@@ -67,7 +67,7 @@ impl Runtime {
         let shown = self.screen_id();
         let changed = super::overrides::shown(&self.overrides);
         let sheet = self.sheet_facts(now);
-        let laids = &mut self.composition.laids;
+        let laids = self.composition.laids_mut();
         if laids.update(flags, changed) {
             why!("compose.solve", flags);
         }
@@ -83,7 +83,7 @@ impl Runtime {
         let flags = self.composition.main().flags();
         let shown = self.screen_id();
         let changed = super::overrides::shown(&self.overrides);
-        let laids = &mut self.composition.laids;
+        let laids = self.composition.laids_mut();
         laids.update(flags, changed);
         laids.show(shown, self.device, changed);
     }
@@ -96,7 +96,7 @@ impl Runtime {
         };
         // A press may come before the frame that shows a screen just opened.
         self.compose_shown();
-        let laid = self.composition.laids.get_mut(id)?;
+        let laid = self.composition.laids_mut().get_mut(id)?;
         let mut focus = laid.focus();
         let asked = input::press(role, laid.buttons(), &laid.solved(), &mut focus);
         *laid.focus_mut() = focus;
@@ -108,7 +108,7 @@ impl Runtime {
 
     /// The tile of the built-in shown under `point`, if one acts.
     pub(super) fn composed_hit(&self, point: device_api::input::Point) -> Option<Control> {
-        let laid = self.composition.laids.get(self.screen_id())?;
+        let laid = self.composition.laids().get(self.screen_id())?;
         let (focus, action) = input::hit(laid.buttons(), &laid.solved(), point.x, point.y)?;
         Some(Control::Composed(action, focus))
     }
@@ -130,7 +130,7 @@ impl Runtime {
     /// take it now: a hold that does nothing marks instead.
     pub(super) fn composed_hold(&mut self) -> Option<Action> {
         self.compose_shown();
-        let laid = self.composition.laids.get(self.screen_id())?;
+        let laid = self.composition.laids().get(self.screen_id())?;
         let action = laid.buttons().held?;
         let takes = match action {
             Action::CourseOff => self.following(),
@@ -147,14 +147,14 @@ impl Runtime {
     /// has its kept focus back before anything reads it.
     pub(super) fn shown_focus(&mut self) -> Focus {
         self.compose_shown();
-        let laid = self.composition.laids.get(self.screen_id());
+        let laid = self.composition.laids().get(self.screen_id());
         laid.map_or(Focus::default(), Laid::focus)
     }
 
     /// Which stop of the built-in shown has the focus, from 0 at the first,
     /// as `RIDE STATUS` reports Home's card.
     pub(super) fn focus_index(&self) -> usize {
-        let Some(laid) = self.composition.laids.get(self.screen_id()) else {
+        let Some(laid) = self.composition.laids().get(self.screen_id()) else {
             return 0;
         };
         let solved = laid.solved();
@@ -172,7 +172,7 @@ impl Runtime {
     /// Which stop of the built-in shown starts a free ride, counted as
     /// `focus_index` counts: Home's Ride or "Just ride".
     pub(super) fn free_ride_stop(&self) -> Option<usize> {
-        let laid = self.composition.laids.get(self.screen_id())?;
+        let laid = self.composition.laids().get(self.screen_id())?;
         let nodes = laid.screen().tree().nodes();
         let starts = |placed: &crate::compose::solve::Placed| {
             matches!(
@@ -190,7 +190,7 @@ impl Runtime {
     /// How many stops MOVE walks the focus through on the built-in shown,
     /// the screen's own stop included, so a harness can walk Home to RIDE.
     pub(super) fn focus_stops(&self) -> usize {
-        let Some(laid) = self.composition.laids.get(self.screen_id()) else {
+        let Some(laid) = self.composition.laids().get(self.screen_id()) else {
             return 0;
         };
         let buttons = laid.buttons();
@@ -206,7 +206,7 @@ impl Runtime {
     pub(super) fn focus_stop(&mut self, index: usize) {
         self.compose_shown();
         let id = self.screen_id();
-        if let Some(laid) = self.composition.laids.get_mut(id) {
+        if let Some(laid) = self.composition.laids_mut().get_mut(id) {
             let node = laid.solved().focus_order().nth(index).expect("a stop").node;
             *laid.focus_mut() = Focus::Tile(node);
         }
@@ -217,7 +217,7 @@ impl Runtime {
     pub(super) fn stop_rect(&mut self, index: usize) -> vana_draw::chrome::Rect {
         self.compose_shown();
         let id = self.screen_id();
-        let laid = self.composition.laids.get(id).expect("a built-in shows");
+        let laid = self.composition.laids().get(id).expect("a built-in shows");
         laid.solved()
             .focus_order()
             .nth(index)
@@ -228,7 +228,7 @@ impl Runtime {
 
     pub(super) fn composed_focus(&mut self, focus: Focus) {
         let id = self.screen_id();
-        if let Some(laid) = self.composition.laids.get_mut(id) {
+        if let Some(laid) = self.composition.laids_mut().get_mut(id) {
             *laid.focus_mut() = focus;
         }
     }

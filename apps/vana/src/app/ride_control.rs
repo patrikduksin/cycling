@@ -28,7 +28,6 @@ pub(super) enum RideMessage {
     StorageNotReady,
 }
 
-#[derive(Default)]
 pub(super) struct Notices {
     message: RideMessage,
     /// The last finished lap and when it closed, for the status-row toast.
@@ -47,6 +46,15 @@ state!(Notices {
 });
 
 impl Notices {
+    pub(super) const fn new() -> Self {
+        Self {
+            message: RideMessage::Clear,
+            lap_toast: None,
+            lap_chime: false,
+            auto_toast: None,
+        }
+    }
+
     pub(super) fn message(&self) -> RideMessage {
         self.message
     }

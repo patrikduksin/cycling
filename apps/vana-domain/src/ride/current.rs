@@ -148,10 +148,19 @@ enum Continuation {
     },
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 struct Scanned {
     internal: Option<origin::Journal>,
     bulk: Option<origin::RideLog>,
+}
+
+impl Scanned {
+    const fn new() -> Self {
+        Self {
+            internal: None,
+            bulk: None,
+        }
+    }
 }
 
 /// Where both ride journals stood when their boot scans ended, before VANA
@@ -165,36 +174,40 @@ pub struct Journals {
 
 impl Default for Ride {
     fn default() -> Self {
-        Self {
-            internal: Recorder::new(Medium::Internal),
-            bulk: Recorder::new(Medium::Bulk),
-            internal_media: InternalState::default(),
-            bulk_media: BulkState::default(),
-            request: Request::Idle,
-            request_on: Medium::Internal,
-            host: Request::Idle,
-            next_token: 1,
-            totals: Totals::default(),
-            counted_ms: 0,
-            laps: Laps::default(),
-            zone_time: ZoneTime::default(),
-            power: PowerTrace::default(),
-            trace: Trace::default(),
-            climbs: Climbs::default(),
-            settled: None,
-            altitude_fresh: false,
-            auto: Auto::default(),
-            continuation: Continuation::None,
-            last: None,
-            outing: Outing(0),
-            scanned: Scanned::default(),
-            volatile_store: None,
-            renew_store: false,
-        }
+        Self::new()
     }
 }
 
 impl Ride {
+    pub const fn new() -> Self {
+        Self {
+            internal: Recorder::new(Medium::Internal),
+            bulk: Recorder::new(Medium::Bulk),
+            internal_media: InternalState::new(),
+            bulk_media: BulkState::new(),
+            request: Request::Idle,
+            request_on: Medium::Internal,
+            host: Request::Idle,
+            next_token: 1,
+            totals: Totals::new(),
+            counted_ms: 0,
+            laps: Laps::new(),
+            zone_time: ZoneTime::new(),
+            power: PowerTrace::new(),
+            trace: Trace::new(),
+            climbs: Climbs::NONE,
+            settled: None,
+            altitude_fresh: false,
+            auto: Auto::new(),
+            continuation: Continuation::None,
+            last: None,
+            outing: Outing(0),
+            scanned: Scanned::new(),
+            volatile_store: None,
+            renew_store: false,
+        }
+    }
+
     pub fn internal(&self) -> &Recorder {
         &self.internal
     }

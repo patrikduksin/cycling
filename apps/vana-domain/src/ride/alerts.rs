@@ -180,7 +180,7 @@ impl Alert {
 }
 
 /// One band limit's debounce.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 struct Limit {
     /// Since when the reading has been outside (or, once fired, back inside).
@@ -191,7 +191,20 @@ struct Limit {
     fired: Option<u32>,
 }
 
+impl Default for Limit {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Limit {
+    const fn new() -> Self {
+        Self {
+            since: None,
+            fired: None,
+        }
+    }
+
     /// `outside` is whether the reading breaks this limit now; `None` when
     /// there is no reading, which holds the state as it is.
     fn update(&mut self, now: u64, outside: Option<bool>) -> bool {
@@ -229,7 +242,6 @@ impl Limit {
     }
 }
 
-#[derive(Default)]
 pub struct Alerts {
     limits: [Limit; 5],
     /// The ride time of the last eat and drink reminder (0 at the start).
@@ -247,6 +259,12 @@ pub struct Alerts {
     battery_short_since: Option<u64>,
 }
 
+impl Default for Alerts {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 state!(Alerts {
     limits,
     fuel_at_ms,
@@ -259,6 +277,19 @@ state!(Alerts {
 });
 
 impl Alerts {
+    pub const fn new() -> Self {
+        Self {
+            limits: [const { Limit::new() }; 5],
+            fuel_at_ms: 0,
+            active_ms: 0,
+            last: None,
+            seen: false,
+            empty_since: None,
+            battery_told: false,
+            battery_short_since: None,
+        }
+    }
+
     /// Decide this tick's alert. `active_ms` is the ride's recorded time.
     pub fn update(
         &mut self,

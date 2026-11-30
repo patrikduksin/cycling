@@ -34,11 +34,15 @@ pub struct Trace {
 
 impl Default for Trace {
     fn default() -> Self {
-        Self::EMPTY
+        Self::new()
     }
 }
 
 impl Trace {
+    pub const fn new() -> Self {
+        Self::EMPTY
+    }
+
     /// No altitude yet. A constant, so a page without a ride can borrow it.
     pub const EMPTY: Self = Self {
         points: [Altitude::ZERO; CAPACITY],

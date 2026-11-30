@@ -34,13 +34,24 @@ pub enum Seen<'a> {
     },
 }
 
-#[derive(Default)]
 pub(super) struct Reported {
     page: &'static str,
     toast: Line<24>,
     ride: &'static str,
     second: Option<u64>,
     shown: Line<96>,
+}
+
+impl Reported {
+    pub(super) const fn new() -> Self {
+        Self {
+            page: "",
+            toast: Line::new(),
+            ride: "",
+            second: None,
+            shown: Line::new(),
+        }
+    }
 }
 
 state!(Reported {
@@ -130,12 +141,18 @@ struct Line<const N: usize> {
     len: usize,
 }
 
-impl<const N: usize> Default for Line<N> {
-    fn default() -> Self {
+impl<const N: usize> Line<N> {
+    const fn new() -> Self {
         Self {
             bytes: [0; N],
             len: 0,
         }
+    }
+}
+
+impl<const N: usize> Default for Line<N> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

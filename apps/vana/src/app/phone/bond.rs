@@ -16,7 +16,6 @@ pub(super) enum Change {
 /// The phone's bond. The shell's settings own it; this keeps the settings'
 /// bond as of the last save step, for the screens and the driver's hand-off
 /// before the pass.
-#[derive(Default)]
 pub(in crate::app) struct Bonding {
     saved: Option<Bond>,
     pending: Option<Change>,
@@ -26,6 +25,14 @@ pub(in crate::app) struct Bonding {
 }
 
 impl Bonding {
+    pub(in crate::app) const fn new() -> Self {
+        Self {
+            saved: None,
+            pending: None,
+            foreign: false,
+        }
+    }
+
     pub(super) fn standing(&self) -> Option<Bond> {
         match self.pending {
             Some(Change::Bonded(bond)) => Some(bond),

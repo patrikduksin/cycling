@@ -132,7 +132,6 @@ pub enum Event {
     Answer(Op, Result<Admission, Error>),
 }
 
-#[derive(Default)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 #[cfg_attr(test, derive(Clone, Copy, PartialEq, Eq, Hash))]
 pub struct Scan {
@@ -141,7 +140,21 @@ pub struct Scan {
     pending_start: Option<u64>,
 }
 
+impl Default for Scan {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Scan {
+    pub const fn new() -> Self {
+        Self {
+            phase: Phase::Idle,
+            cancel_deadline: 0,
+            pending_start: None,
+        }
+    }
+
     pub fn active(&self) -> bool {
         self.pending_start.is_some() || self.running()
     }

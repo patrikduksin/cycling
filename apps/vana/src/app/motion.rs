@@ -58,13 +58,24 @@ const fn glide(glides: bool, ms: u32) -> Glide {
 }
 
 /// The readings the main page writes as numbers.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 struct Numbers {
     speed_mm_s: Option<u32>,
     power_watts: Option<u16>,
     heart_bpm: Option<u16>,
     cadence_tenths: Option<u16>,
+}
+
+impl Numbers {
+    const fn new() -> Self {
+        Self {
+            speed_mm_s: None,
+            power_watts: None,
+            heart_bpm: None,
+            cadence_tenths: None,
+        }
+    }
 }
 
 impl From<&Sample> for Numbers {
@@ -79,6 +90,7 @@ impl From<&Sample> for Numbers {
 }
 
 /// One radar slot: the report it last saw and where its marker glides.
+#[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 struct Track {
     glide: Glide,
@@ -89,7 +101,7 @@ struct Track {
 }
 
 impl Track {
-    fn new(glides: bool) -> Self {
+    const fn new(glides: bool) -> Self {
         Self {
             glide: glide(glides, TARGET_MS),
             extrapolates: glides,
@@ -201,16 +213,16 @@ pub(super) struct Visible {
 }
 
 impl Motion {
-    fn new(glides: bool) -> Self {
+    pub(super) const fn new(glides: bool) -> Self {
         Self {
             drawn_ms: 0,
-            numbers: Numbers::default(),
-            pixels: Pixels::default(),
+            numbers: Numbers::new(),
+            pixels: Pixels::new(),
             glides,
             power: glide(glides, READING_MS),
             heart: glide(glides, READING_MS),
-            radar: radar::Status::default(),
-            targets: core::array::from_fn(|_| Track::new(glides)),
+            radar: radar::Status::Unavailable,
+            targets: [Track::new(glides); 8],
         }
     }
 

@@ -225,7 +225,6 @@ struct Ask {
     token: u32,
 }
 
-#[derive(Default)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 #[cfg_attr(test, derive(Clone, Hash))]
 struct Counters {
@@ -233,6 +232,17 @@ struct Counters {
     dropped: u32,
     max_write_ms: u32,
     max_erase_ms: u32,
+}
+
+impl Counters {
+    const fn new() -> Self {
+        Self {
+            written: 0,
+            dropped: 0,
+            max_write_ms: 0,
+            max_erase_ms: 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -336,16 +346,16 @@ impl Default for Recorder {
 }
 
 impl Recorder {
-    pub fn new(medium: Medium) -> Self {
+    pub const fn new(medium: Medium) -> Self {
         Self {
             medium,
             lifecycle: Lifecycle::Scanning,
             checkpoint_due: false,
-            catalog: Catalog::default(),
+            catalog: Catalog::new(),
             slots: None,
             accumulated_ms: 0,
-            batch: Batch::default(),
-            counters: Counters::default(),
+            batch: Batch::new(),
+            counters: Counters::new(),
         }
     }
 

@@ -190,10 +190,16 @@ pub struct BulkState {
 
 impl Default for BulkState {
     fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BulkState {
+    pub const fn new() -> Self {
         Self {
             region: Region::Unread,
             rides: None,
-            recovery: Some(LogRecovery::new(TAG, u64::from(CHECKPOINT_RECORDS))),
+            recovery: Some(LogRecovery::new(TAG, CHECKPOINT_RECORDS as u64)),
             scanner: None,
             log: None,
             since_checkpoint: 0,
@@ -202,9 +208,7 @@ impl Default for BulkState {
             boot_reads: 0,
         }
     }
-}
 
-impl BulkState {
     /// The open epoch, once a scan or initialize found or created it.
     pub fn log(&self) -> Option<&Log> {
         self.log.as_ref()

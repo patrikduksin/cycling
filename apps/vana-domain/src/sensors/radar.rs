@@ -349,14 +349,26 @@ impl Proximity {
 
 /// Beeps for the nearest vehicle: an alarm when one first appears, then a
 /// note that repeats faster and climbs as it closes in.
-#[derive(Default)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 pub struct Warning {
     level: Proximity,
     last_ms: Option<u64>,
 }
 
+impl Default for Warning {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Warning {
+    pub const fn new() -> Self {
+        Self {
+            level: Proximity::Clear,
+            last_ms: None,
+        }
+    }
+
     pub fn update(&mut self, snapshot: Snapshot, now: u64) -> Option<Beep> {
         let before = core::mem::replace(&mut self.level, Proximity::of_snapshot(snapshot));
         let level = self.level;

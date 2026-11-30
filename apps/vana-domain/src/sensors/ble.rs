@@ -51,13 +51,13 @@ state!(Client {
     battery,
 });
 impl Client {
-    pub fn new(profile: Profile) -> Self {
+    pub const fn new(profile: Profile) -> Self {
         Self {
             profile,
             after_connection: None,
-            transport: device_api::ble_transport::Snapshot::default(),
+            transport: device_api::ble_transport::Snapshot::new(),
             heart: None,
-            cadence: CadenceReading::default(),
+            cadence: CadenceReading::new(),
             last_sequence: None,
             dropped: 0,
             invalid: 0,

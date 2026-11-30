@@ -138,7 +138,7 @@ impl Picture {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Done {
     /// The day the ride was saved, while the clock knows it.
     day: Option<Day>,
@@ -153,6 +153,27 @@ pub struct Done {
     start: (i32, i32, i32, i32),
     bars: heapless::Vec<(Rect, u8), BARS>,
     radius: usize,
+}
+
+impl Done {
+    pub const DEFAULT: Self = Self {
+        day: None,
+        kept: Kept::Saving,
+        picture: Picture::Distance,
+        watts: heapless::Vec::new(),
+        placed: None,
+        strokes: heapless::Vec::new(),
+        half: 0.0,
+        start: (0, 0, 0, 0),
+        bars: heapless::Vec::new(),
+        radius: 0,
+    };
+}
+
+impl Default for Done {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 impl core::hash::Hash for Done {

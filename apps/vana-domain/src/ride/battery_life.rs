@@ -53,14 +53,23 @@ const KEPT: usize = 12;
 const PAIRS: usize = KEPT * (KEPT - 1) / 2;
 const HOUR_MS: u64 = 3_600_000;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Moment {
     at_ms: u64,
     percent: u8,
 }
 
+impl Moment {
+    const fn new() -> Self {
+        Self {
+            at_ms: 0,
+            percent: 0,
+        }
+    }
+}
+
 /// The discharge seen so far.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct BatteryLife {
     moments: [Moment; KEPT],
     len: usize,
@@ -78,7 +87,26 @@ pub struct BatteryLife {
     rate: u32,
 }
 
+impl Default for BatteryLife {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl BatteryLife {
+    pub const fn new() -> Self {
+        Self {
+            moments: [const { Moment::new() }; KEPT],
+            len: 0,
+            low: None,
+            jump_ms: 0,
+            step: 0,
+            rise_since: None,
+            seen_ms: None,
+            rate: 0,
+        }
+    }
+
     /// Take a fresh report. `percent` or `charging` unknown, or charging,
     /// forgets what was learned: a discharge is not known to be under way.
     pub fn observe(&mut self, now: u64, percent: Option<u8>, charging: Option<bool>) {

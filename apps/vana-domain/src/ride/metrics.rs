@@ -44,7 +44,7 @@ const MAX_CADENCE_TENTHS: u64 = CrankCadence::MAX_TENTHS as u64;
 
 /// Crank cadence from the revolutions of an ANT+ cadence sensor. The caller
 /// resets it when the channel session restarts.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 pub struct Cadence {
     previous: Option<Revolution>,
@@ -58,7 +58,23 @@ pub struct Cadence {
     received: u64,
 }
 
+impl Default for Cadence {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Cadence {
+    pub const fn new() -> Self {
+        Self {
+            previous: None,
+            tenths: None,
+            turned: false,
+            anchored: false,
+            received: 0,
+        }
+    }
+
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -136,6 +152,12 @@ pub struct Speed {
 
 impl Default for Speed {
     fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Speed {
+    pub const fn new() -> Self {
         Self {
             wheel_mm: WHEEL_MM,
             revolutions: 0,
@@ -148,9 +170,7 @@ impl Default for Speed {
             received: 0,
         }
     }
-}
 
-impl Speed {
     /// Measure with this circumference from now on.
     pub fn set_wheel_mm(&mut self, wheel_mm: u32) {
         self.wheel_mm = wheel_mm;
@@ -258,14 +278,26 @@ pub struct Step {
 }
 
 /// Ride distance, integrated from wheel speed about once per second.
-#[derive(Default)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 pub struct Odometer {
     distance_mm: u64,
     last_step_ms: u64,
 }
 
+impl Default for Odometer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Odometer {
+    pub const fn new() -> Self {
+        Self {
+            distance_mm: 0,
+            last_step_ms: 0,
+        }
+    }
+
     const STEP_MS: u64 = 1000;
     /// Longer gaps, such as a stalled loop, are not extrapolated beyond this.
     const MAX_STEP_MS: u64 = 3000;
@@ -302,14 +334,26 @@ struct PressureBase {
 }
 
 /// Road gradient from barometric pressure change over travelled distance.
-#[derive(Default)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 pub struct Gradient {
     base: Option<PressureBase>,
     tenths: Option<i16>,
 }
 
+impl Default for Gradient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Gradient {
+    pub const fn new() -> Self {
+        Self {
+            base: None,
+            tenths: None,
+        }
+    }
+
     /// Shorter baselines turn pressure noise into implausible grades.
     const MIN_BASELINE_MM: u64 = 30_000;
     /// Below walking pace the distance baseline is meaningless.
@@ -365,7 +409,6 @@ impl Gradient {
 /// The 3 s power a rider reads: the mean of the last reading in each of the
 /// last three seconds, zeros included. A lost meter clears it, so the value
 /// never outlives the readings it averages.
-#[derive(Default)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 pub struct Power3s {
     /// The last reading of each sampled second, and that second.
@@ -373,7 +416,20 @@ pub struct Power3s {
     next: u8,
 }
 
+impl Default for Power3s {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Power3s {
+    pub const fn new() -> Self {
+        Self {
+            slots: [const { None }; 3],
+            next: 0,
+        }
+    }
+
     pub fn update(&mut self, now_ms: u64, watts: Option<u16>) -> Option<u16> {
         let Some(watts) = watts else {
             self.slots = [None; 3];

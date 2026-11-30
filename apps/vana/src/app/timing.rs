@@ -10,7 +10,6 @@ pub(super) const BLE_HEART: u8 = 0;
 /// A BLE cadence sensor. Not an ANT+ device type.
 pub(super) const BLE_CADENCE: u8 = 1;
 
-#[derive(Default)]
 pub(super) struct Timing {
     first_frame: Option<u64>,
     first_ready: Option<u64>,
@@ -28,6 +27,12 @@ pub(super) struct Timing {
     press_pending: Option<u64>,
     press_frame_last: Option<u64>,
     press_frame_max: Option<u64>,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 state!(Timing {
@@ -55,6 +60,25 @@ fn mark(slot: &mut Option<u64>, now: u64, name: &str) {
 }
 
 impl Timing {
+    pub(super) const fn new() -> Self {
+        Self {
+            first_frame: None,
+            first_ready: None,
+            companion: None,
+            storage: None,
+            storage_state: None,
+            gnss_fix: None,
+            sensors: heapless::Vec::new(),
+            sensors_dropped: 0,
+            dropped_kinds: heapless::Vec::new(),
+            ride_press: None,
+            recording: None,
+            press_pending: None,
+            press_frame_last: None,
+            press_frame_max: None,
+        }
+    }
+
     pub(super) fn first_frame(&mut self, now: u64) {
         mark(&mut self.first_frame, now, "first_frame");
     }

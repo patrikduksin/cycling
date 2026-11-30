@@ -103,11 +103,12 @@ pin at once and belongs in its own PR with `cargo ci` results.
   cargo alone: it reads `devices/<name>/device.toml` through
   [tools/firmware-build](../tools/firmware-build/src/lib.rs), names the
   build by its content and archives its listing in `.local/builds`, links,
-  stamps, checks the main stack region and each frame against its profile's
-  frame table, then saves the image with espflash. The image, its ELF
-  and `stack-frames.md` land in `.local` (`CYCLING_IMAGE_DIR` moves them),
+  stamps, checks the main stack region and each frame against
+  `devices/<name>/stack-frames.toml`, then saves the image with espflash.
+  The image, its ELF and `stack-frames.md` land in `.local`
+  (`CYCLING_IMAGE_DIR` moves them),
   and each ELF is archived in the primary checkout's `.local/elf`.
-  `cargo dev stack-frames <ELF> [--release] --suggest` prints new budgets
+  `cargo dev stack-frames <ELF> --suggest` prints new budgets
   for a deliberate frame change.
 - The tables generated from the manifests (the drivers' `fitted`
   constants, `vana_draw::limits`, the simulator's `models`) and the
@@ -121,14 +122,12 @@ pin at once and belongs in its own PR with `cargo ci` results.
 | Cargo profile | `firmware-dev`: thin LTO, 16 codegen units, incremental, line tables only, linked without relaxation | `firmware`: fat LTO, one codegen unit, full debug info |
 | Built by | `cargo dev build`, `cargo dev flash`, `cargo ci` | `cargo dev build --release`, `cargo dev flash --release`, the post-merge release check |
 | Relink after a VANA edit | about 10 s at load 8, 11 to 16 s at load 20 | 35 to 75 s, on one core |
-| Frame budgets | `devices/c606/stack-frames-dev.toml` | `devices/c606/stack-frames.toml` |
 | Archived ELF | `.local/elf/<commit>[-dirty]-dev.elf` | `.local/elf/<commit>[-dirty].elf` |
 
 - Ride on a release image: `cargo dev flash --release`. A dev image works on
-  the C606 but is larger, inlines differently and opens deeper frames at
-  boot.
+  the C606 but is larger and inlines differently.
 - Both builds check the main stack region against `[build].stack_budget` and
-  every frame against their own table, and refuse to save an image that
+  every frame against the one table, and refuse to save an image that
   fails: a refused build leaves no `cycling.bin` behind to flash.
 - A PR's `cargo ci` builds only the dev image. **A frame or main stack region
   that only the release image exceeds is caught after merge, not in the

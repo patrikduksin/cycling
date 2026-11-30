@@ -568,7 +568,7 @@ pub struct Recovery {
 impl Recovery {
     /// Recover the log tagged `tag`, whose writer appends at most `replay`
     /// records after any checkpoint before writing the next.
-    pub fn new(tag: &[u8; 16], replay: u64) -> Self {
+    pub const fn new(tag: &[u8; 16], replay: u64) -> Self {
         Self {
             tag: *tag,
             phase: Phase::Info,

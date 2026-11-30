@@ -32,13 +32,6 @@ impl Profile {
             Profile::Release => "firmware",
         }
     }
-
-    fn budgets(self) -> &'static str {
-        match self {
-            Profile::Dev => "stack-frames-dev.toml",
-            Profile::Release => "stack-frames.toml",
-        }
-    }
 }
 
 struct Options {
@@ -209,7 +202,6 @@ pub fn build(root: &Path, args: &[String], verb: Verb) -> Result<(), String> {
             &device,
             &toolchain,
             &elf,
-            profile,
             &image_dir.join("stack-frames.md"),
         )?;
     }
@@ -321,30 +313,20 @@ fn check_stack_region(device: &Device, toolchain: &Toolchain, elf: &Path) -> Res
 }
 
 struct Assessed {
-    budgets_name: String,
     rules: Vec<stack_frames::Rule>,
     frames: Vec<stack_frames::Frame>,
     notes: Vec<String>,
 }
 
-fn assess(
-    device: &Device,
-    toolchain: &Toolchain,
-    elf: &Path,
-    profile: Profile,
-) -> Result<Assessed, String> {
+const BUDGETS: &str = "stack-frames.toml";
+
+fn assess(device: &Device, toolchain: &Toolchain, elf: &Path) -> Result<Assessed, String> {
     let objdump = toolchain.which(&format!("{}objdump", device.architecture().binutils))?;
-    let budgets = device.root.join(profile.budgets());
-    let budgets_name = budgets
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let rules = stack_frames::load_rules(&budgets)?;
+    let rules = stack_frames::load_rules(&device.root.join(BUDGETS))?;
     let sizes = stack_frames::parse(&stack_frames::disassemble(&objdump, elf)?)?;
     let frames = stack_frames::assess(&sizes, &rules);
-    let notes = stack_frames::warnings(&frames, &rules, &budgets_name);
+    let notes = stack_frames::warnings(&frames, &rules, BUDGETS);
     Ok(Assessed {
-        budgets_name,
         rules,
         frames,
         notes,
@@ -355,19 +337,17 @@ fn check_frames(
     device: &Device,
     toolchain: &Toolchain,
     elf: &Path,
-    profile: Profile,
     report: &Path,
 ) -> Result<(), String> {
     let Assessed {
-        budgets_name,
         rules,
         frames,
         notes,
-    } = assess(device, toolchain, elf, profile)?;
+    } = assess(device, toolchain, elf)?;
     let table = stack_frames::report(&frames, &rules, FRAME_REPORT_TOP, &notes);
     print!("{table}");
     fs::write(report, &table).map_err(|e| e.to_string())?;
-    let failures = stack_frames::failures(&frames, &rules, &budgets_name);
+    let failures = stack_frames::failures(&frames, &rules, BUDGETS);
     if failures.is_empty() {
         return Ok(());
     }
@@ -377,22 +357,15 @@ fn check_frames(
     let elf = fs::canonicalize(elf).unwrap_or_else(|_| elf.to_owned());
     Err(format!(
         "Keep big temporaries out of stack frames, as 40aa736 (#205) did. For a deliberate change, \
-         print this build's table with each budget at its frame + max(1 KiB, 10%):\n  cargo dev stack-frames {}{} --suggest",
+         print this build's table with each budget at its frame + max(1 KiB, 10%):\n  cargo dev stack-frames {} --suggest",
         elf.display(),
-        if profile == Profile::Release {
-            " --release"
-        } else {
-            ""
-        }
     ))
 }
 
 pub fn report(root: &Path, args: &[String]) -> Result<(), String> {
-    let usage =
-        "usage: cargo dev stack-frames <ELF> [--release] [--suggest] [--top N] [--device NAME]";
+    let usage = "usage: cargo dev stack-frames <ELF> [--suggest] [--top N] [--device NAME]";
     let mut elf = None;
     let mut suggest = false;
-    let mut profile = Profile::Dev;
     let mut top = FRAME_REPORT_TOP;
     let mut device = std::env::var("CYCLING_DEVICE")
         .ok()
@@ -401,7 +374,6 @@ pub fn report(root: &Path, args: &[String]) -> Result<(), String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--suggest" => suggest = true,
-            "--release" => profile = Profile::Release,
             "--top" => top = args.next().and_then(|n| n.parse().ok()).ok_or(usage)?,
             "--device" => device = Some(args.next().ok_or(usage)?.clone()),
             path if elf.is_none() && !path.starts_with('-') => elf = Some(PathBuf::from(path)),
@@ -413,12 +385,11 @@ pub fn report(root: &Path, args: &[String]) -> Result<(), String> {
     let device = firmware_build::select(&root.join("devices"), device.as_deref())
         .map_err(|e| e.to_string())?;
     let Assessed {
-        budgets_name,
         rules,
         frames,
         notes,
-    } = assess(&device, &toolchain, &elf, profile)?;
-    eprintln!("Budgets: {budgets_name} (--release picks the release table)");
+    } = assess(&device, &toolchain, &elf)?;
+    eprintln!("Budgets: {BUDGETS}");
     if suggest {
         for note in notes {
             eprintln!("Dropped: {}", note.trim_start_matches("WARNING: "));

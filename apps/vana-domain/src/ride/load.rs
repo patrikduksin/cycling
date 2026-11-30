@@ -44,6 +44,12 @@ pub struct PowerLoad {
 
 impl Default for PowerLoad {
     fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PowerLoad {
+    pub const fn new() -> Self {
         Self {
             window: [0; WINDOW],
             window_len: 0,
@@ -54,9 +60,7 @@ impl Default for PowerLoad {
             power_ms: 0,
         }
     }
-}
 
-impl PowerLoad {
     /// Account one power reading that covers `elapsed_ms`.
     pub fn add(&mut self, elapsed_ms: u64, watts: u16) {
         self.power_ms = self.power_ms.saturating_add(elapsed_ms);

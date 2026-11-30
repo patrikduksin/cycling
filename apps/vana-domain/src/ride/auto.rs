@@ -113,7 +113,6 @@ pub enum Call {
     Remind,
 }
 
-#[derive(Default)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 pub struct Auto {
     /// The ride is paused by automation (or about to be). A manual pause is
@@ -127,7 +126,22 @@ pub struct Auto {
     last_remind: Option<u64>,
 }
 
+impl Default for Auto {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Auto {
+    pub const fn new() -> Self {
+        Self {
+            paused: false,
+            measured_by: None,
+            since: None,
+            last_remind: None,
+        }
+    }
+
     pub fn paused(&self) -> bool {
         self.paused
     }

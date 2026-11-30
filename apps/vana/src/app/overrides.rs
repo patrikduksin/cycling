@@ -49,7 +49,7 @@ pub fn named(name: &str) -> Option<&'static Named> {
 }
 
 /// No screen changed: a static, as a temporary would take its 7 KB of stack.
-static BUILT_IN: Screens = Screens::EMPTY;
+pub(super) static BUILT_IN: Screens = Screens::EMPTY;
 
 /// What a change asks of the record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

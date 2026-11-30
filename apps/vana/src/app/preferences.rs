@@ -67,7 +67,7 @@ impl Theme {
 
 /// The wheel circumference speed and distance are measured with, and who
 /// chose it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wheel {
     /// The size in mm; none until the rider or the calibration sets one.
     pub mm: Option<u16>,
@@ -76,6 +76,13 @@ pub struct Wheel {
 }
 
 impl Wheel {
+    pub const fn new() -> Self {
+        Self {
+            mm: None,
+            manual: false,
+        }
+    }
+
     /// The circumference in force: the one set, else the default.
     pub fn size_mm(self) -> u16 {
         self.mm.unwrap_or(DEFAULT_WHEEL_MM)
@@ -138,21 +145,25 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Options {
+    pub const fn new() -> Self {
         Self {
             auto_pause: true,
             sounds: true,
             auto_lap: AutoLap::Every(5),
             theme: Theme::Night,
             zone: Zone::Chile,
-            wheel: Wheel::default(),
-            rider: Rider::default(),
+            wheel: Wheel::new(),
+            rider: Rider::new(),
             alerts: ALERTS_DEFAULT,
-            mode: DisplayMode::default(),
+            mode: DisplayMode::new(),
         }
     }
-}
 
-impl Options {
     fn encode(self) -> [u8; OPTIONS_LENGTH] {
         let mut flags = 0;
         if self.auto_pause {
@@ -307,8 +318,8 @@ pub struct DisplayChoice {
     pub dim_secs: u16,
 }
 
-impl Default for DisplayChoice {
-    fn default() -> Self {
+impl DisplayChoice {
+    pub const fn new() -> Self {
         Self {
             brightness: firmware_shell::preferences::DEFAULT_BRIGHTNESS,
             dim_secs: firmware_shell::preferences::DEFAULT_DIM_TIMEOUT_SECS,
@@ -358,11 +369,17 @@ state!(Preferences {
 
 impl Default for Preferences {
     fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Preferences {
+    pub(super) const fn new() -> Self {
         Self {
-            profile: TrainingProfile::default(),
-            sensors: Saved::default(),
-            options: Options::default(),
-            display: DisplayChoice::default(),
+            profile: TrainingProfile::DEFAULT,
+            sensors: Saved::new(),
+            options: Options::new(),
+            display: DisplayChoice::new(),
             display_edit: None,
             stored: Stored::Missing,
             changed_at: None,
@@ -371,9 +388,7 @@ impl Default for Preferences {
             edit: 0,
         }
     }
-}
 
-impl Preferences {
     fn load(bytes: &[u8], settings: Source) -> Self {
         let (record, stored) = decode(bytes);
         let stored = if settings == Source::Foreign {

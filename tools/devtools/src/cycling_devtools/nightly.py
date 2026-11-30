@@ -1,16 +1,14 @@
-"""`cycling trace nightly`: tier 2's pull of the day's rides, with no one at the device, then tier 2 itself.
+"""`cycling trace nightly`: the nightly pull of the day's rides, with no one at the device.
 
 When the C606 answers on USB, here or on CYCLING_DEVICE_HOST through `cycling device`, it lists the STORE's
 traces and pulls each one newer than the last it pulled, leaving out the newest, the session the device is
 recording now. Each pull replays faithfully under the build that recorded it (`cycling trace pull`), and the
-new rides replay under this checkout's build with broken() (`cycling corpus`). Then, device or not, it asks
-for tier 2 as `cycling merge` does: `cycling verify --deep` on the newest main, coalesced with a run already
-under way (`deep_tier`). Nothing presses a button.
+new rides replay under this checkout's build with broken() (`cycling corpus`). Nothing presses a button.
 
 A faithfulness divergence, a recording bug, or a broken invariant opens a GitHub issue with the replay's output
 in it, once: the issue body carries a marker per trace and failure, and an open or closed issue with it is
 never filed again. A stop under this build files nothing: a legitimate change to what VANA asks makes every
-ride stop. It exits with 1 when it filed an issue or a tier 2 run it made failed.
+ride stop. It exits with 1 when it filed an issue.
 The state, the last trace pulled, is in the primary checkout's .local/nightly/.
 
 `--install` writes a systemd user timer for 03:00 local time, and its service, under $XDG_CONFIG_HOME
@@ -25,7 +23,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from cycling_devtools import deep_tier, forge, workspace
+from cycling_devtools import forge, workspace
 
 TRACES = 'traces/'
 UNIT = 'cycling-nightly'
@@ -60,14 +58,13 @@ def report(issues, trace, kind, title, detail):
     return issues.file_once(marker(trace, kind), title, body)
 
 
-def nightly(root=workspace.ROOT, *, run=run_json, issues=None, deep=deep_tier.request):
+def nightly(root=workspace.ROOT, *, run=run_json, issues=None):
     issues = issues or forge.Issues()
     status, listed = run(on_device(['cycling', 'store', 'list', TRACES]), root)
     if status == 0 and isinstance(listed, list):
         result = pull(root, run, issues, listed)
     else:
         result = {'skipped': f'the device did not list its traces: {listed.get("error", listed)}'}
-    result['deep'] = [done.json() for done in deep(issues)]
     return result
 
 
@@ -106,7 +103,7 @@ def units(root, nix, host=None):
     primary = workspace.main_checkout(root)
     environment = f'Environment=CYCLING_DEVICE_HOST={host}\n' if host else ''
     service = f"""[Unit]
-Description=cycling nightly: pull the day's rides, check them, then cycling verify --deep
+Description=cycling nightly: pull the day's rides and check them
 
 [Service]
 Type=oneshot
@@ -148,7 +145,7 @@ def main(argv=None):
         return 0
     result = nightly()
     print(json.dumps(result) if args.json else json.dumps(result, indent=2))
-    return 1 if result.get('filed') or any(done['failed'] for done in result['deep']) else 0
+    return 1 if result.get('filed') else 0
 
 
 if __name__ == '__main__':

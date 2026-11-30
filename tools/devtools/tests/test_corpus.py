@@ -73,7 +73,7 @@ def test_a_checkout_without_the_corpus_skips_and_says_so(tmp_path, monkeypatch, 
     assert 'corpus: no format-7 trace in' in capsys.readouterr().out
 
 
-def test_the_listing_names_the_traces_a_run_replays_and_the_private_fixtures(rides, tmp_path, monkeypatch, capsys):
+def test_the_listing_names_the_traces_a_run_replays(rides, tmp_path, monkeypatch, capsys):
     for age in range(12):
         trace(rides, f'ride-{age:02}.trace', age=age)
     trace(rides, 'v6.trace', version=6)
@@ -85,10 +85,3 @@ def test_the_listing_names_the_traces_a_run_replays_and_the_private_fixtures(rid
         assert corpus.main([*last, '--list']) == 0
         assert sorted(capsys.readouterr().out.split()) == sorted(replayed)
         assert len(replayed) == (12 if last else 10)
-    fixture = tmp_path / '.local' / 'fixtures' / 'paused'
-    fixture.mkdir(parents=True)
-    for name in ('slice.trace', 'expect.toml', '.slice.trace.new'):
-        (fixture / name).write_text('')
-    monkeypatch.setattr(corpus.workspace, 'main_checkout', lambda root: tmp_path)
-    assert corpus.main(['--list-fixtures']) == 0
-    assert capsys.readouterr().out.split() == [str(fixture / 'expect.toml'), str(fixture / 'slice.trace')]

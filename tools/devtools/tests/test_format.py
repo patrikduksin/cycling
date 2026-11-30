@@ -1,7 +1,6 @@
 import pytest
 
 from cycling_devtools.device import format as device_format
-from cycling_devtools.harness import base
 
 CURRENT = 'state=idle table=current rides=current internal=current settings=blank'
 
@@ -26,8 +25,8 @@ class ScriptedDevice:
 
 def wipe(monkeypatch, tmp_path, before, after):
     monkeypatch.setattr(device_format, 'UsbConnection', lambda *_: before)
-    monkeypatch.setattr(base, 'reopen', lambda *_: after)
-    monkeypatch.setattr(base.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(device_format, 'reopen', lambda *_: after)
+    monkeypatch.setattr(device_format.time, 'sleep', lambda _: None)
     return device_format.wipe('port', tmp_path)
 
 
@@ -61,7 +60,7 @@ def test_a_wipe_wakes_the_charging_standby_the_restart_ends_in(monkeypatch, tmp_
 
 def test_a_wipe_that_never_settles_times_out(monkeypatch, tmp_path):
     clock = iter(range(0, 10_000, 30))
-    monkeypatch.setattr(base.time, 'monotonic', lambda: next(clock))
+    monkeypatch.setattr(device_format.time, 'monotonic', lambda: next(clock))
     before = ScriptedDevice(('ACCEPTED', ''), *[('OK', 'state=running')] * 10)
     with pytest.raises(TimeoutError, match='format'):
         wipe(monkeypatch, tmp_path, before, ScriptedDevice())

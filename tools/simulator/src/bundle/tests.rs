@@ -239,3 +239,38 @@ fn a_run_that_outlives_its_deadline_is_killed_and_named() {
     assert_eq!(refused, "the nap did not finish within 0.1 s");
     assert!(started.elapsed() < Duration::from_secs(2));
 }
+
+#[test]
+fn an_entry_through_a_symlink_the_bundle_made_is_refused_before_it_is_written() {
+    let repo = repo(None);
+    let listing = "source apps 1\n";
+    let manifest = serde_json::to_vec(&serde_json::json!({
+        "format": FORMAT,
+        "build": firmware_build::listing_name(listing),
+        "listing": listing,
+        "pack": null,
+        "run": {"kind": "replay", "to_ms": 1},
+        "expect": "faithful",
+    }))
+    .unwrap();
+    let bundle = repo.dir.join(".local/escape.bundle");
+    let file = std::fs::File::create(&bundle).unwrap();
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+        file,
+        flate2::Compression::fast(),
+    ));
+    append(&mut tar, MANIFEST, &manifest, 0o644).unwrap();
+    let mut link = tar::Header::new_gnu();
+    link.set_entry_type(tar::EntryType::Symlink);
+    link.set_size(0);
+    link.set_mode(0o777);
+    tar.append_link(&mut link, "tree/a/up", "..").unwrap();
+    append(&mut tar, "tree/a/up/up/escaped", b"outside", 0o644).unwrap();
+    tar.into_inner().unwrap().finish().unwrap();
+    let refused = extract_in(&repo, &bundle).map(|_| ()).unwrap_err();
+    assert_eq!(
+        refused,
+        "tree/a/up/up/escaped goes through the symlink a/up"
+    );
+    assert!(!repo.dir.join(".local/run/escaped").exists());
+}

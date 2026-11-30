@@ -625,12 +625,19 @@ fn extract(
     let manifest = parse_manifest(&text)?;
     let mut cache_key = Sha256::new();
     let mut pack = None;
+    let mut links = std::collections::HashSet::new();
     for member in members {
         let mut member = member.map_err(io(path))?;
         let name = member.path().map_err(io(path))?.into_owned();
         let text = name.to_string_lossy().into_owned();
         if let Some(relative) = text.strip_prefix(TREE) {
             let relative = within_tree(Path::new(relative))?;
+            if let Some(link) = relative.ancestors().find(|part| links.contains(*part)) {
+                return Err(format!(
+                    "{text} goes through the symlink {}",
+                    link.display()
+                ));
+            }
             let at = scratch.join(&relative);
             std::fs::create_dir_all(at.parent().unwrap()).map_err(io(&at))?;
             let mode = member.header().mode().map_err(io(path))?;
@@ -645,12 +652,15 @@ fn extract(
                         return Err(format!("{relative:?} links out of the bundle's tree"));
                     }
                     std::os::unix::fs::symlink(&target, &at).map_err(io(&at))?;
+                    links.insert(relative.clone());
                     ("link", target.to_string_lossy().into_owned(), String::new())
                 }
                 tar::EntryType::Regular => {
                     let mut data = Vec::new();
                     member.read_to_end(&mut data).map_err(io(path))?;
-                    std::fs::write(&at, &data).map_err(io(&at))?;
+                    std::fs::File::create_new(&at)
+                        .and_then(|mut file| std::io::Write::write_all(&mut file, &data))
+                        .map_err(io(&at))?;
                     let mode = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
                     std::fs::set_permissions(
                         &at,

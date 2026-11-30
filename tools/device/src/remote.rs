@@ -318,8 +318,16 @@ fn input_files(task: &str, args: &mut Vec<String>) -> Result<Vec<std::path::Path
     {
         flagged.push(at + 1);
     }
+    if task == "ble-http" {
+        flagged
+            .extend((0..args.len()).filter(|&at| args[at].len() > 1 && args[at].starts_with('@')));
+    }
     let mut files = Vec::new();
     for at in named.into_iter().chain(flagged) {
+        let body = args[at].starts_with('@');
+        if body {
+            args[at].remove(0);
+        }
         let path = Path::new(&args[at])
             .canonicalize()
             .map_err(|error| format!("{}: {error}", args[at]))?;
@@ -330,7 +338,7 @@ fn input_files(task: &str, args: &mut Vec<String>) -> Result<Vec<std::path::Path
         {
             return Err(format!("two input files are named {name}"));
         }
-        args[at] = format!(".local/remote-input/{name}");
+        args[at] = format!("{}.local/remote-input/{name}", if body { "@" } else { "" });
         files.push(path);
     }
     Ok(files)
@@ -498,4 +506,39 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
         }
     };
     Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ble_http_body_file_travels_to_the_host() {
+        let dir = std::env::temp_dir().join(format!("remote-input-{}", crate::nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = dir.join("wifi.json");
+        std::fs::write(&body, "{}").unwrap();
+        let mut args: Vec<String> = [
+            "PUT",
+            "/api/wifi",
+            &format!("@{}", body.display()),
+            "GET",
+            "/api/status",
+        ]
+        .map(str::to_owned)
+        .into();
+        let files = input_files("ble-http", &mut args).unwrap();
+        assert_eq!(files, [body.canonicalize().unwrap()]);
+        assert_eq!(
+            args,
+            [
+                "PUT",
+                "/api/wifi",
+                "@.local/remote-input/wifi.json",
+                "GET",
+                "/api/status"
+            ]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

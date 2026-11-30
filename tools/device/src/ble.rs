@@ -115,20 +115,20 @@ async fn discover(adapter: &Adapter, limit: Duration) -> Result<Peer> {
     found.map_err(|why| format!("{why}; is it on, bonded or pairable, and not recording?"))
 }
 
-async fn leave(adapter: &Adapter, peer: Peer) -> Result<bool> {
+async fn leave(adapter: &Adapter, peer: Peer) -> bool {
     let Ok(device) = adapter.device(peer.address) else {
-        return Ok(false);
+        return false;
     };
     if !device.is_connected().await.unwrap_or(false) || device.disconnect().await.is_err() {
-        return Ok(false);
+        return false;
     }
     within(LEAVE, "the link going down", async {
         while device.is_connected().await.unwrap_or(false) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
-    .await?;
-    Ok(true)
+    .await
+    .is_ok()
 }
 
 /// An LE L2CAP channel to `peer` at security `level`; the kernel pairs
@@ -200,9 +200,8 @@ impl Att {
         pdu: &[u8],
         reply: u8,
     ) -> Result<std::result::Result<Vec<u8>, String>> {
-        self.channel
-            .send(pdu)
-            .await
+        within(ATT_REPLY, "an ATT request's send", self.channel.send(pdu))
+            .await?
             .map_err(|e| format!("ATT: {e}"))?;
         loop {
             let answer = self
@@ -434,7 +433,7 @@ async fn pair(session: &bluer::Session, adapter: &Adapter, peer: Peer) -> Result
         }
     };
     result["bonded"] = json!(bonded(adapter, peer));
-    leave(adapter, peer).await?;
+    leave(adapter, peer).await;
     result["digits"] = json!(*digits.lock().unwrap());
     result["ms"] = json!(started.elapsed().as_millis());
     Ok(result)
@@ -506,7 +505,7 @@ async fn security(mut args: Args) -> Result<ExitCode> {
             ExitCode::FAILURE
         });
     }
-    leave(&adapter, peer).await?;
+    leave(&adapter, peer).await;
     if step == "notified" {
         report["att"] = notified(peer).await?;
     } else {
@@ -516,10 +515,10 @@ async fn security(mut args: Args) -> Result<ExitCode> {
             SecurityLevel::High
         };
         report["att"] = att_checks(peer, level, step == "served").await?;
-        leave(&adapter, peer).await?;
+        leave(&adapter, peer).await;
         report["l2cap"] = l2cap_check(peer, level).await;
     }
-    leave(&adapter, peer).await?;
+    leave(&adapter, peer).await;
     let held = passed(&step, &report);
     report["passed"] = json!(held);
     say(report);
@@ -623,9 +622,8 @@ impl Channel {
         let (frames, pieces) = sdus(request, piece);
         self.sent += frames;
         for sdu in &pieces {
-            self.channel
-                .send(sdu)
-                .await
+            within(self.reply, "the request's send", self.channel.send(sdu))
+                .await?
                 .map_err(|e| format!("send: {e}"))?;
         }
         let started = Instant::now();
@@ -745,7 +743,7 @@ async fn http(mut args: Args) -> Result<ExitCode> {
     }
     drop(channel);
     if !keep {
-        say(json!({ "left": leave(&adapter, peer).await? }));
+        say(json!({ "left": leave(&adapter, peer).await }));
     }
     Ok(code)
 }

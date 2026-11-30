@@ -98,7 +98,7 @@ fn traces(directories: &[PathBuf], format: u8) -> Vec<PathBuf> {
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 stack.push(path);
             } else if path.extension().is_some_and(|ext| ext == "trace")
                 && !path.ends_with("replayed.trace")

@@ -1,0 +1,263 @@
+use std::fs::{self, File};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+struct Job {
+    name: &'static str,
+    env: &'static [(&'static str, &'static str)],
+    steps: &'static [&'static [&'static str]],
+}
+
+const JOBS: &[Job] = &[
+    Job {
+        name: "firmware",
+        env: &[("CYCLING_IMAGE_DIR", ".local/ci")],
+        steps: &[&["bash", "devices/build.sh"]],
+    },
+    Job {
+        name: "test",
+        env: &[],
+        steps: &[
+            &[
+                "cargo",
+                "nextest",
+                "run",
+                "--workspace",
+                "--locked",
+                "--no-default-features",
+            ],
+            &[
+                "cargo",
+                "test",
+                "--workspace",
+                "--locked",
+                "--no-default-features",
+                "--doc",
+            ],
+        ],
+    },
+    Job {
+        name: "lint",
+        // clippy has its own target dir so it does not queue on the test build's lock.
+        env: &[("CARGO_TARGET_DIR", "target/clippy")],
+        steps: &[
+            &[
+                "cargo",
+                "clippy",
+                "--workspace",
+                "--all-targets",
+                "--locked",
+                "--no-default-features",
+                "--features",
+                "shell-simulator/live",
+                "--",
+                "-D",
+                "warnings",
+            ],
+            &["cargo", "fmt", "--all", "--", "--check"],
+        ],
+    },
+    Job {
+        name: "trouble-host",
+        env: &[],
+        steps: &[&[
+            "cargo",
+            "test",
+            "--manifest-path",
+            "vendor/trouble-host/Cargo.toml",
+            "--lib",
+            "--locked",
+            "--features",
+            "security,peripheral,central,gatt",
+        ]],
+    },
+    Job {
+        name: "generated",
+        env: &[],
+        steps: &[
+            &[
+                "uv",
+                "run",
+                "--project",
+                "tools/devtools",
+                "--locked",
+                "python",
+                "-m",
+                "cycling_devtools.devices",
+                "--locked",
+            ],
+            &["uv", "run", "--script", "apps/vana/web/build.py", "--check"],
+        ],
+    },
+];
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let root = match git(&["rev-parse", "--show-toplevel"]) {
+        Some(root) => PathBuf::from(root),
+        None => return fail("run inside a checkout of the cycling repository"),
+    };
+    match args.split_first() {
+        Some((task, [])) if task == "ci" => ci(&root),
+        Some((task, rest)) if task == "dev" => dev(&root, rest),
+        _ => fail("usage: cargo ci | cargo dev <task> [args...]"),
+    }
+}
+
+fn fail(message: &str) -> ExitCode {
+    eprintln!("xtask: {message}");
+    ExitCode::FAILURE
+}
+
+fn dev(root: &Path, args: &[String]) -> ExitCode {
+    let error = command("cycling", root).args(args).exec();
+    fail(&format!(
+        "cycling did not start ({error}): enter the dev shell"
+    ))
+}
+
+fn clean_head() -> Result<String, &'static str> {
+    match git(&["status", "--porcelain", "--untracked-files=normal"]) {
+        Some(status) if status.is_empty() => {}
+        Some(_) => return Err("cargo ci checks a commit: commit or stash every change first"),
+        None => return Err("git status failed"),
+    }
+    git(&["rev-parse", "HEAD"]).ok_or("no HEAD")
+}
+
+fn ci(root: &Path) -> ExitCode {
+    let head = match clean_head() {
+        Ok(head) => head,
+        Err(message) => return fail(message),
+    };
+    let logs = root.join("target/ci");
+    if let Err(error) = fs::create_dir_all(&logs) {
+        return fail(&format!("{}: {error}", logs.display()));
+    }
+    let started = Instant::now();
+    let results: Vec<(&Job, PathBuf, Duration, bool)> = thread::scope(|scope| {
+        let running: Vec<_> = JOBS
+            .iter()
+            .map(|job| {
+                let log = logs.join(format!("{}.log", job.name));
+                scope.spawn(move || {
+                    let began = Instant::now();
+                    let passed = run(root, job, &log);
+                    (job, log, began.elapsed(), passed)
+                })
+            })
+            .collect();
+        running
+            .into_iter()
+            .map(|job| job.join().expect("a job thread panicked"))
+            .collect()
+    });
+    let total = started.elapsed();
+
+    for (job, log, _, passed) in &results {
+        if !passed {
+            let text = fs::read_to_string(log).unwrap_or_default();
+            let tail: Vec<&str> = text.lines().rev().take(60).collect();
+            eprintln!(
+                "--- {} failed; the last lines of {}:",
+                job.name,
+                log.display()
+            );
+            for line in tail.into_iter().rev() {
+                eprintln!("{line}");
+            }
+        }
+    }
+    println!("{:<14} {:>7}  result", "job", "wall");
+    for (job, _, wall, passed) in &results {
+        let result = if *passed { "pass" } else { "FAIL" };
+        println!("{:<14} {:>6.1}s  {result}", job.name, wall.as_secs_f64());
+    }
+    println!("{:<14} {:>6.1}s", "total", total.as_secs_f64());
+
+    if clean_head().as_ref() != Ok(&head) {
+        return fail("the tree changed while the jobs ran: commit, then run cargo ci again");
+    }
+    let passed = results.iter().all(|(_, _, _, passed)| *passed);
+    let (state, description) = if passed {
+        (
+            "success",
+            format!("cargo ci passed in {:.0} s", total.as_secs_f64()),
+        )
+    } else {
+        let failed: Vec<&str> = results
+            .iter()
+            .filter(|(_, _, _, passed)| !passed)
+            .map(|(job, _, _, _)| job.name)
+            .collect();
+        ("failure", format!("cargo ci failed: {}", failed.join(", ")))
+    };
+    let posted = command("gh", root)
+        .args(["api", "--silent", "-X", "POST"])
+        .arg(format!("repos/{{owner}}/{{repo}}/statuses/{head}"))
+        .args(["-f", &format!("state={state}"), "-f", "context=ci"])
+        .args(["-f", &format!("description={description}")])
+        .status()
+        .is_ok_and(|status| status.success());
+    if !posted {
+        eprintln!(
+            "xtask: the ci status was not posted on {head}: push it, then run cargo ci again"
+        );
+    }
+    if passed && posted {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn run(root: &Path, job: &Job, log: &Path) -> bool {
+    let Ok(out) = File::create(log) else {
+        return false;
+    };
+    job.steps.iter().all(|step| {
+        let (Ok(stdout), Ok(stderr)) = (out.try_clone(), out.try_clone()) else {
+            return false;
+        };
+        command(step[0], root)
+            .args(&step[1..])
+            .envs(job.env.iter().copied())
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr)
+            .status()
+            .is_ok_and(|status| status.success())
+    })
+}
+
+/// sccache keys a compile on every `CARGO_*` variable, so a nested build must
+/// not inherit the ones `cargo run` set for this binary.
+fn command(program: &str, root: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.current_dir(root);
+    for (name, _) in std::env::vars() {
+        if name.starts_with("CARGO_PKG_")
+            || matches!(
+                name.as_str(),
+                "CARGO_MANIFEST_DIR"
+                    | "CARGO_MANIFEST_PATH"
+                    | "CARGO_CRATE_NAME"
+                    | "CARGO_BIN_NAME"
+                    | "CARGO_PRIMARY_PACKAGE"
+            )
+        {
+            command.env_remove(name);
+        }
+    }
+    command
+}
+
+fn git(args: &[&str]) -> Option<String> {
+    let out = Command::new("git").args(args).output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}

@@ -8,3 +8,8 @@ build-std = ["core", "alloc"]
 [env]
 # Frames esp-backtrace walks; the panic record keeps up to 24 (device_api::crash::FRAMES).
 ESP_BACKTRACE_CONFIG_BACKTRACE_FRAMES = "24"
+
+[alias]
+t = "nextest run --workspace --locked --no-default-features"
+ci = "run -q -p xtask --locked -- ci"
+dev = "run -q -p xtask --locked -- dev"

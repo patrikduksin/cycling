@@ -203,10 +203,12 @@ back. `cargo dev flash-maintenance` asks the booted image for its INFO frame
 ([maintenance.rs](../../../tools/device/src/maintenance.rs)). The Python
 backup and write client for the protocol, `mmc_maintenance.py`, was removed
 with the Python tooling and is in the git history; `cargo dev volumes` and
-`cargo dev files` read and write the MMC through the normal console.
+`cargo dev files` read and write the MMC through the normal console. Nothing
+replaces its full-MMC backup and raw writes yet: until they are ported, take
+no raw MMC write. The rest of this section records what that client did.
 
-`backup IMAGE` creates a new full MMC image and manifest under ignored `.local/`.
-It marks the backup verified only after a second full device read matches every
+`backup IMAGE` created a new full MMC image and manifest under ignored `.local/`.
+It marked the backup verified only after a second full device read matches every
 byte. Explicit `backup IMAGE --resume` can continue an unverified whole-sector
 prefix after an interrupted read, including sparse zero sectors. It never
 overwrites a verified baseline and still requires full independent verification.
@@ -218,8 +220,8 @@ outside the repository and is read-only input. The exception leaves the backup
 manifest's `verified` flag false; matching copies do not establish independent
 device readback. Without this flag, the independent-read requirement remains.
 
-`verify` compares an existing full image against the medium; `read` captures a
-specified range. `write` requires the exact source SHA256 and a verified full
+`verify` compared an existing full image against the medium; `read` captured a
+specified range. `write` required the exact source SHA256 and a verified full
 backup manifest, or the explicit single-read-copy exception, before arming its range.
 Each sector is read back; timeout or
 disconnect stops the invocation without reconnecting or replaying the mutation.

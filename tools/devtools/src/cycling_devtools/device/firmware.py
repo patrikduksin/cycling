@@ -132,6 +132,13 @@ def speaks_maintenance(header, layout):
     return is_cycling(header, layout) and header[0x30:0x50].rstrip(b'\0').endswith(MAINTENANCE_MARK)
 
 
+def silent_image(contents, header, layout):
+    """What a slot holds when its console answers no INFO, else None."""
+    if contents == 'cycling':
+        return 'the maintenance image' if speaks_maintenance(header, layout) else None
+    return 'stock' if contents == 'stock' else 'firmware that is neither stock nor cycling'
+
+
 def describe(header, stock, layout):
     """What a slot holds, from its first sector: cycling, stock or other."""
     if is_cycling(header, layout):
@@ -423,7 +430,7 @@ class Device:
         previous,
         resolve,
         seconds=CONSOLE_SECONDS,
-        previous_console=True,
+        previous_holds=None,
     ):
         """Select a cycling slot and require its console; otherwise reselect the previous slot."""
         try:
@@ -431,7 +438,7 @@ class Device:
         except RuntimeError as error:
             # The new selection may already be written (for example, the reset
             # left ROM download mode): recover from fresh metadata.
-            self.switch_back(slot, previous, f'failed after selection ({error})', resolve, seconds, previous_console)
+            self.switch_back(slot, previous, f'failed after selection ({error})', resolve, seconds, previous_holds)
         info = console_info(resolve, seconds, LOCAL / f'{time.time_ns()}-console.log')
         reported = None if info is None else info.get('slot')
         if reported == NAMES[slot]:
@@ -443,9 +450,9 @@ class Device:
             if info is None
             else f'was selected but INFO reports slot {reported}'
         )
-        self.switch_back(slot, previous, problem, resolve, seconds, previous_console)
+        self.switch_back(slot, previous, problem, resolve, seconds, previous_holds)
 
-    def switch_back(self, slot, previous, problem, resolve, seconds, previous_console):
+    def switch_back(self, slot, previous, problem, resolve, seconds, previous_holds):
         """Reselect the previous slot from freshly read metadata, then fail with what happened."""
         print(f'Slot {NAMES[slot]} {problem}; switching back to slot {NAMES[previous]}.', flush=True)
         try:
@@ -456,11 +463,11 @@ class Device:
                 f'Slot {NAMES[slot]} {problem}, and switching back to slot {NAMES[previous]} failed: {error}. '
                 f'Reconnect, then run cycling rollback or cycling stock. Logs: {LOCAL}'
             ) from None
-        if previous_console:
+        if previous_holds is None:
             back = console_info(resolve, seconds, LOCAL / f'{time.time_ns()}-console.log')
             state = f'slot {back.get("slot", NAMES[previous])} answers INFO' if back else 'its console is silent too'
         else:
-            state = 'it holds stock; confirm the screen'
+            state = f'it holds {previous_holds}; confirm the screen'
         raise RuntimeError(f'Slot {NAMES[slot]} {problem}. Reselected slot {NAMES[previous]}; {state}. Logs: {LOCAL}')
 
     def restore(self, backup):
@@ -568,7 +575,7 @@ def main():
         running,
         resolve,
         args.boot_seconds,
-        previous_console=running_contents == 'cycling' and not speaks_maintenance(running_header, layout),
+        previous_holds=silent_image(running_contents, running_header, layout),
     )
 
 

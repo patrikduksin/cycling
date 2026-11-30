@@ -21,6 +21,7 @@ FIRMWARE = {
     'rollback': 'rollback',
     'stock': 'stock',
     'stock-select': 'stock-select',
+    'boot-stock': 'stock-select',
 }
 CONSOLE = ('terminal', 'logs', 'monitor', 'time-sync', 'device-port')
 
@@ -56,6 +57,8 @@ def main(argv=None):
         print(usage())
         return 0
     name, args = argv[0], argv[1:]
+    if args[:1] == ['--']:
+        args = args[1:]
     env = dict(os.environ)
     os.chdir(ROOT)
     if name in PYTHON:

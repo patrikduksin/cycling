@@ -1,0 +1,393 @@
+//! `cargo dev <op>` device operations on the C606: backup, A/B flash,
+//! rollback, stock, the console, logs and crash decoding.
+//!
+//! Every op that touches the device holds the one device lock first. With
+//! `CYCLING_DEVICE_HOST` set the device is on that machine, and each device
+//! op runs there (see `remote`).
+
+mod backtrace;
+mod console;
+mod firmware;
+mod layout;
+mod logs;
+mod maintenance;
+mod remote;
+mod rom;
+mod terminal;
+mod usb;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::time::Duration;
+
+type Result<T> = std::result::Result<T, String>;
+
+pub struct Paths {
+    /// This checkout.
+    pub root: PathBuf,
+    /// The primary checkout's `.local`, shared by every linked worktree: the
+    /// device lock and the backup live there.
+    pub device_local: PathBuf,
+}
+
+impl Paths {
+    pub fn of(root: &Path) -> Paths {
+        let common = Command::new("git")
+            .current_dir(root)
+            .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()));
+        let primary = common.as_deref().and_then(Path::parent).unwrap_or(root);
+        Paths {
+            root: root.to_owned(),
+            device_local: primary.join(".local"),
+        }
+    }
+
+    /// A new owner-only directory under this checkout's ignored `.local`.
+    fn evidence(&self, kind: &str) -> Result<(PathBuf, String)> {
+        use std::os::unix::fs::DirBuilderExt;
+        let relative = format!(".local/{kind}/{}", nanos());
+        let path = self.root.join(&relative);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok((path, relative))
+    }
+}
+
+pub fn nanos() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+}
+
+/// `cargo` for a nested call, without the variables `cargo run` set for this
+/// binary (sccache keys a compile on every `CARGO_*` variable).
+pub fn cargo(root: &Path) -> Command {
+    let mut command = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    command.current_dir(root);
+    for (name, _) in std::env::vars() {
+        if name.starts_with("CARGO_PKG_")
+            || matches!(
+                name.as_str(),
+                "CARGO_MANIFEST_DIR"
+                    | "CARGO_MANIFEST_PATH"
+                    | "CARGO_CRATE_NAME"
+                    | "CARGO_BIN_NAME"
+                    | "CARGO_PRIMARY_PACKAGE"
+            )
+        {
+            command.env_remove(name);
+        }
+    }
+    command
+}
+
+pub const USAGE: &str = "\
+device ops (cargo dev <op> [--port TTY] [--device NAME]):
+  backup             one-time full-flash backup into the primary checkout's .local/device;
+                     with a backup there, verify it against the device instead
+  flash              build the firmware, write the slot not running, check every owned
+                     range is unchanged, boot it and return once it admits work
+  flash-maintenance  flash with the MMC maintenance image
+  flash-image        flash .local/cycling.bin (or --image PATH) without building
+  rollback           boot the validated cycling image in the other slot
+  stock              restore the complete verified backup (--confirm-restore skips the prompt)
+  stock-select       boot stock in slot A while it still holds the verified stock image
+  terminal [CMD]     one command, or an interactive session; RESTART returns once ready
+                     (--timeout SECONDS for the reply, default 8)
+  logs               --seconds N, --until REGEX, --command CMD (sent once): JSON records
+                     into .local/logs/<ns>
+  monitor            raw USB output without a reset (--seconds N, default 15)
+  time-sync          set the device clock from this machine's
+  format             what each store holds; --confirm erases rides, settings and files
+  backtrace [LOG]    decode code addresses (stdin when no log) against the image's ELF
+  device-port        the backed-up C606's tty, without opening it
+  device <op> ...    run <op> on CYCLING_DEVICE_HOST (device ops go there by themselves
+                     while it is set)";
+
+/// Parsed flags: `--name value`, `--name=value` and bare words.
+struct Args {
+    words: Vec<String>,
+}
+
+impl Args {
+    fn take_value(&mut self, name: &str) -> Result<Option<String>> {
+        let flag = format!("--{name}");
+        let prefix = format!("--{name}=");
+        if let Some(at) = self.words.iter().position(|word| *word == flag) {
+            if at + 1 >= self.words.len() {
+                return Err(format!("{flag} needs a value"));
+            }
+            let value = self.words.remove(at + 1);
+            self.words.remove(at);
+            return Ok(Some(value));
+        }
+        if let Some(at) = self.words.iter().position(|word| word.starts_with(&prefix)) {
+            return Ok(Some(self.words.remove(at)[prefix.len()..].to_owned()));
+        }
+        Ok(None)
+    }
+
+    fn take_values(&mut self, name: &str) -> Result<Vec<String>> {
+        let mut values = Vec::new();
+        while let Some(value) = self.take_value(name)? {
+            values.push(value);
+        }
+        Ok(values)
+    }
+
+    fn take_flag(&mut self, name: &str) -> bool {
+        let flag = format!("--{name}");
+        let before = self.words.len();
+        self.words.retain(|word| *word != flag);
+        self.words.len() != before
+    }
+
+    fn seconds(&mut self, name: &str) -> Result<Option<Duration>> {
+        self.take_value(name)?
+            .map(|value| {
+                value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|seconds| *seconds > 0.0 && seconds.is_finite())
+                    .map(Duration::from_secs_f64)
+                    .ok_or(format!("--{name} must be a positive number of seconds"))
+            })
+            .transpose()
+    }
+
+    /// The bare words left; any other flag is an error.
+    fn rest(self) -> Result<Vec<String>> {
+        if let Some(flag) = self.words.iter().find(|word| word.starts_with("--")) {
+            return Err(format!("unknown option {flag}"));
+        }
+        Ok(self.words)
+    }
+
+    fn done(self) -> Result<()> {
+        match self.rest()?.first() {
+            Some(word) => Err(format!("unexpected argument {word}")),
+            None => Ok(()),
+        }
+    }
+}
+
+const DEVICE_OPS: &[&str] = &[
+    "backup",
+    "flash",
+    "flash-maintenance",
+    "flash-image",
+    "rollback",
+    "stock",
+    "stock-select",
+    "boot-stock",
+    "terminal",
+    "logs",
+    "monitor",
+    "time-sync",
+    "format",
+];
+
+/// Run `op` if it is a device op; None leaves it to the caller.
+pub fn run(root: &Path, op: &str, args: &[String]) -> Option<ExitCode> {
+    if !DEVICE_OPS.contains(&op) && !matches!(op, "backtrace" | "device-port" | "device") {
+        return None;
+    }
+    let paths = Paths::of(root);
+    let result = if op == "device" {
+        match args.split_first() {
+            Some((task, rest)) => remote::run(&paths, task, rest),
+            None => Err(format!("usage: cargo dev device <op> [args...]\n\n{USAGE}")),
+        }
+    } else if (DEVICE_OPS.contains(&op) || op == "device-port")
+        && remote::host().is_some()
+        && !names_a_port(args)
+    {
+        remote::run(&paths, op, args)
+    } else {
+        local(&paths, op, args)
+    };
+    Some(result.unwrap_or_else(|error| {
+        eprintln!("cargo dev {op}: {error}");
+        ExitCode::FAILURE
+    }))
+}
+
+/// An explicit port (as the browser bridge's `CYCLING_PORT`) is on this machine.
+fn names_a_port(args: &[String]) -> bool {
+    std::env::var("CYCLING_PORT").is_ok_and(|port| !port.is_empty())
+        || args
+            .iter()
+            .any(|arg| arg == "--port" || arg.starts_with("--port="))
+}
+
+fn local(paths: &Paths, op: &str, args: &[String]) -> Result<ExitCode> {
+    let mut args = Args {
+        words: args.to_vec(),
+    };
+    let device = args.take_value("device")?.or_else(|| {
+        std::env::var("CYCLING_DEVICE")
+            .ok()
+            .filter(|name| !name.is_empty())
+    });
+    let port = args.take_value("port")?;
+    let resolve = || usb::select_port(port.as_deref(), paths);
+    match op {
+        "backtrace" => {
+            let elf = args.take_value("elf")?.map(PathBuf::from);
+            let logs: Vec<PathBuf> = args.rest()?.into_iter().map(PathBuf::from).collect();
+            backtrace::run(paths, &logs, elf)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        "device-port" => {
+            args.done()?;
+            println!("{}", usb::select_port(None, paths)?);
+            return Ok(ExitCode::SUCCESS);
+        }
+        _ => {}
+    }
+    let firmware = |action| -> Result<ExitCode> {
+        if std::env::var_os("CYCLING_FLASHER").is_some() {
+            return Err("a browser bridge's page flasher is served by the Python `cycling flash` until the web rewrite".into());
+        }
+        let layout = layout::Layout::selected(&paths.root, device.as_deref())?;
+        let _lock = usb::DeviceLock::acquire(paths)?;
+        firmware::run(paths, &layout, &resolve, action)?;
+        Ok(ExitCode::SUCCESS)
+    };
+    match op {
+        "flash" | "flash-maintenance" => {
+            args.done()?;
+            let mut build = cargo(&paths.root);
+            build.args(["dev", "build"]);
+            if op == "flash-maintenance" {
+                build.args(["--variant", "maintenance"]);
+            }
+            let built = build
+                .status()
+                .map_err(|error| format!("cargo dev build: {error}"))?;
+            if !built.success() {
+                return Err("the firmware build failed".into());
+            }
+            firmware(firmware::Action::Flash(
+                paths.root.join(".local/cycling.bin"),
+            ))
+        }
+        "flash-image" => {
+            let image = args
+                .take_value("image")?
+                .map_or(paths.root.join(".local/cycling.bin"), PathBuf::from);
+            args.done()?;
+            firmware(firmware::Action::Flash(image))
+        }
+        "backup" => {
+            args.done()?;
+            firmware(firmware::Action::Backup)
+        }
+        "rollback" => {
+            args.done()?;
+            firmware(firmware::Action::Rollback)
+        }
+        "stock" => {
+            let confirmed = args.take_flag("confirm-restore");
+            args.done()?;
+            firmware(firmware::Action::Stock { confirmed })
+        }
+        "stock-select" | "boot-stock" => {
+            args.done()?;
+            firmware(firmware::Action::StockSelect)
+        }
+        "terminal" => {
+            let timeout = args.seconds("timeout")?.unwrap_or(console::REPLY_SECONDS);
+            let words = args.rest()?;
+            let command = (!words.is_empty()).then(|| words.join(" "));
+            let (directory, _) = paths.evidence("terminal")?;
+            let _lock = usb::DeviceLock::acquire(paths)?;
+            let exchange = terminal::Exchange {
+                resolve: &resolve,
+                log: &directory.join("usb.log"),
+                timeout,
+            };
+            Ok(if exchange.run(command)? {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+        "logs" => {
+            let seconds = args
+                .seconds("seconds")?
+                .ok_or("logs needs --seconds N: a capture always ends by itself")?;
+            let until = args
+                .take_value("until")?
+                .map(|pattern| {
+                    regex::Regex::new(&pattern).map_err(|error| format!("--until: {error}"))
+                })
+                .transpose()?;
+            let commands = args.take_values("command")?;
+            args.done()?;
+            for command in &commands {
+                console::check_command(command, 99)?;
+            }
+            let (directory, relative) = paths.evidence("logs")?;
+            let _lock = usb::DeviceLock::acquire(paths)?;
+            let port = resolve()?;
+            let until_given = until.is_some();
+            let matched = logs::collect(logs::Capture {
+                port: &port,
+                directory: &directory,
+                seconds,
+                commands: &commands,
+                until,
+            })?;
+            println!("{relative}");
+            match matched {
+                Some(line) => {
+                    eprintln!("matched: {line}");
+                    Ok(ExitCode::SUCCESS)
+                }
+                None if until_given => {
+                    eprintln!("--until matched nothing in {} s", seconds.as_secs_f64());
+                    Ok(ExitCode::FAILURE)
+                }
+                None => Ok(ExitCode::SUCCESS),
+            }
+        }
+        "monitor" => {
+            let seconds = args.seconds("seconds")?.unwrap_or(Duration::from_secs(15));
+            args.done()?;
+            let _lock = usb::DeviceLock::acquire(paths)?;
+            let port = resolve()?;
+            let mut out = std::io::stdout();
+            usb::capture(&port, seconds, |data| {
+                let _ = std::io::Write::write_all(&mut out, data);
+                let _ = std::io::Write::flush(&mut out);
+            })
+            .map_err(|error| format!("{port}: {error}"))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        "time-sync" => {
+            args.done()?;
+            let (directory, _) = paths.evidence("terminal")?;
+            let _lock = usb::DeviceLock::acquire(paths)?;
+            terminal::time_sync(&resolve()?, &directory.join("usb.log"))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        "format" => {
+            let confirm = args.take_flag("confirm");
+            args.done()?;
+            let (directory, _) = paths.evidence("volumes")?;
+            let _lock = usb::DeviceLock::acquire(paths)?;
+            terminal::format(&resolve, &directory.join("usb.log"), confirm)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => unreachable!("{op} is listed in DEVICE_OPS"),
+    }
+}

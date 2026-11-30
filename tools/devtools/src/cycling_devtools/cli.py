@@ -80,27 +80,27 @@ TASKS = [
     task('terrain', 'Build, validate or trace offline terrain packs (docs/terrain.md)', f'{TERRAIN} cycling-terrain'),
     task(
         'backup',
-        'Read and verify a private full-flash backup from stock',
+        'Browser bridge only, else cargo dev backup: Read and verify a private full-flash backup from stock',
         f'{DEV}device.firmware backup',
         takes_device=True,
     ),
     task(
         'flash',
-        'Flash cycling into the inactive A/B slot, boot it, and reselect the old slot if its console stays silent',
+        'Browser bridge only, else cargo dev flash: Flash cycling into the inactive A/B slot, boot it, and reselect the old slot if its console stays silent',
         f'{DEV}device.firmware flash',
         needs=['build'],
         takes_device=True,
     ),
     task(
         'flash-maintenance',
-        'Build the MMC maintenance image and flash it into the inactive slot as flash does',
+        'Browser bridge only, else cargo dev flash-maintenance: Build the MMC maintenance image and flash it into the inactive slot as flash does',
         f'{DEV}device.firmware flash',
         needs=['build-maintenance'],
         takes_device=True,
     ),
     task(
         'flash-image',
-        'Flash the already built .local/cycling.bin like flash does, without building (device hosts receive images)',
+        'Browser bridge only, else cargo dev flash-image: Flash the already built .local/cycling.bin like flash does, without building (device hosts receive images)',
         f'{DEV}device.firmware flash',
         takes_device=True,
     ),
@@ -112,24 +112,29 @@ TASKS = [
     ),
     task(
         'rollback',
-        'Boot the previous cycling image in the other A/B slot after validating it',
+        'Browser bridge only, else cargo dev rollback: Boot the previous cycling image in the other A/B slot after validating it',
         f'{DEV}device.firmware rollback',
         takes_device=True,
     ),
     task(
         'stock',
-        'Restore the complete verified 16 MiB stock backup (confirmation required; cycling rides and settings are lost)',
+        'Browser bridge only, else cargo dev stock: Restore the complete verified 16 MiB stock backup (confirmation required; cycling rides and settings are lost)',
         f'{DEV}device.firmware stock',
         takes_device=True,
     ),
     task(
         'stock-select',
-        'Boot stock in slot A without rewriting flash, while slot A still holds the verified stock image',
+        'Browser bridge only, else cargo dev stock-select: Boot stock in slot A without rewriting flash, while slot A still holds the verified stock image',
         f'{DEV}device.firmware stock-select',
         alias='boot-stock',
         takes_device=True,
     ),
-    task('monitor', 'Read USB logs without resetting the device', f'{DEV}device.firmware monitor', takes_device=True),
+    task(
+        'monitor',
+        'Browser bridge only, else cargo dev monitor: Read USB logs without resetting the device',
+        f'{DEV}device.firmware monitor',
+        takes_device=True,
+    ),
     task(
         'flasher',
         "Ask any ESP32 esptool detects, here or through a visitor's page: flasher info|read ADDR SIZE PATH|verify ADDR PATH|reboot",
@@ -153,7 +158,7 @@ TASKS = [
     ),
     task(
         'time-sync',
-        "Set the device clock from this machine's clock and read it back (flash does this after it boots)",
+        "Browser bridge only, else cargo dev time-sync: Set the device clock from this machine's clock and read it back (flash does this after it boots)",
         f'{DEV}terminal.time_sync',
     ),
     task(
@@ -179,14 +184,14 @@ TASKS = [
     task(
         'logs',
         'Capture private JSON logs without resetting; send optional commands once',
-        f'{DEV}terminal.logs',
+        'cargo dev logs',
     ),
     task(
         'backtrace',
         'Decode code addresses in device logs (files or stdin) against .local/cycling.elf',
-        f'{DEV}terminal.backtrace',
+        'cargo dev backtrace',
     ),
-    task('terminal', 'Run a command or open the interactive no-reset USB terminal', f'{DEV}terminal.cli'),
+    task('terminal', 'Run a command or open the interactive no-reset USB terminal', 'cargo dev terminal'),
     task(
         'fuzz',
         'Random rides, faults and button presses in the twin, each session reproducible from its seed; '
@@ -262,7 +267,7 @@ TASKS = [
     task(
         'format',
         "Report what each of VANA's stores holds; --confirm erases rides, settings and files and restarts the device",
-        f'{DEV}device.format',
+        'cargo dev format',
     ),
     task(
         'store',
@@ -276,7 +281,7 @@ TASKS = [
     ),
     task(
         'device-port',
-        "Resolve the backed-up C606's current USB port without opening it",
+        "Browser bridge only, else cargo dev device-port: Resolve the backed-up C606's current USB port without opening it",
         f'{DEV}device.port',
     ),
 ]

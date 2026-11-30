@@ -14,7 +14,7 @@ The device-safety rules in [AGENTS.md](../../../AGENTS.md) apply. In addition:
 - The visitor owns the device and watches the page. Never write to it. The
   `cycling flash` flows refuse any device but the backed-up C606.
 - Every device command goes through `cycling remote <CODE> -- <command>`.
-  Run bare, `cycling flasher` and `cycling monitor` fall back to a locally
+  Run bare, `cycling flasher` and `cargo dev monitor` fall back to a locally
   attached device, which may be Patrik's C606.
 - Never print the MAC or a serial number. `cycling flasher info` prints
   `device_id` (a keyed hash) in its place; use that as the device's name.
@@ -29,7 +29,7 @@ The device-safety rules in [AGENTS.md](../../../AGENTS.md) apply. In addition:
 Run every command from the repository root; `.local/` below is that
 checkout's.
 
-1. **Join and listen.** `cycling remote <CODE> -- cycling monitor --seconds 10 > .local/survey/<CODE>/console.log`.
+1. **Join and listen.** `cycling remote <CODE> -- cargo dev monitor --seconds 10 > .local/survey/<CODE>/console.log`.
    The bridge prints the device's USB VID:PID on stderr, waits for the
    visitor's port, then the monitor captures what the stock firmware prints
    into the file (create `.local/survey/<CODE>/` first). Send nothing to

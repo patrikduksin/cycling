@@ -373,7 +373,7 @@ fn crash(system: &mut crate::FirmwareShell, out: &mut dyn Write) -> &'static str
         } else {
             record.commit()
         },
-        // The archived ELF's name, for `cycling backtrace`.
+        // The archived ELF's name, for `cargo dev backtrace`.
         record.commit(),
         record.build.suffix(),
         record.uptime_ms,

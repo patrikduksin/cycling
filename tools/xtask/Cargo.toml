@@ -8,6 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+device = { path = "../device" }
 firmware-build = { path = "../firmware-build" }
 
 [dev-dependencies]

@@ -14,19 +14,23 @@ through the [remote device skill](../remote-device/SKILL.md).
 
 | Task | Does |
 | --- | --- |
-| `cycling backup` | One-time full-flash backup into private `.local/device`. Refuses to overwrite an existing backup. |
-| `cycling flash` | Rebuilds the firmware, writes the slot that is not selected, verifies it, checks the stub's MD5 of the ride and settings reservations is unchanged, selects and boots it, and requires its console. |
-| `cycling rollback` | Validates the cycling image in the other slot and boots it. No slot writes. |
-| `cycling stock` | Full restore of the verified 16 MiB backup. Asks for confirmation (`-- --confirm-restore` skips it). |
-| `cycling stock-select` (alias `boot-stock`) | Boots slot A without rewriting flash, only while it still holds the verified stock image. |
-| `cycling flash-maintenance` | `flash` with the MMC maintenance image (`cycling build-maintenance`) instead of the firmware; `cycling flash` returns to the firmware. |
-| `cycling flash-image` | `flash` for an image built elsewhere: writes the existing `.local/cycling.bin` without building. |
-| `cycling monitor` | Reads USB logs without resetting. |
+| `cargo dev backup` | One-time full-flash backup into private `.local/device`. With a backup there, it verifies it against the device instead and never overwrites it. |
+| `cargo dev flash` | Builds the firmware, writes the slot that is not selected, verifies it, checks the stub's MD5 of every `[owned]` range is unchanged, selects and boots it, and returns once its console admits work. |
+| `cargo dev rollback` | Validates the cycling image in the other slot and boots it. No slot writes. |
+| `cargo dev stock` | Full restore of the verified 16 MiB backup. Asks for confirmation (`--confirm-restore` skips it). |
+| `cargo dev stock-select` (alias `boot-stock`) | Boots slot A without rewriting flash, only while it still holds the verified stock image. |
+| `cargo dev flash-maintenance` | `flash` with the MMC maintenance image (`cargo dev build --variant maintenance`) instead of the firmware; `cargo dev flash` returns to the firmware. |
+| `cargo dev flash-image` | `flash` for an image built elsewhere: writes the existing `.local/cycling.bin` (or `--image PATH`) without building. |
+| `cargo dev monitor` | Reads USB output without resetting (`--seconds N`, default 15). |
 
-These tasks run [firmware.py](../../../tools/devtools/src/cycling_devtools/device/firmware.py)
-on the flash geometry of [device.toml](../../../devices/c606/device.toml). It verifies the device and baseline, validates the
-image and ranges, restricts writes to an application slot and OTA selection
-(or, for `stock`, the backup itself), and reads back changes.
+These tasks run [tools/device](../../../tools/device/src/firmware.rs) on the
+flash geometry of [device.toml](../../../devices/c606/device.toml). It verifies
+the device and baseline, validates the image and ranges, and reads back
+changes. The write types in
+[layout.rs](../../../tools/device/src/layout.rs) allow three writes only: a
+validated cycling image into the slot that is not running, below the owned
+ranges; one OTA selection sector; and, for `stock`, a run of the verified
+backup at its own address. Nothing in the tool can write eFuses.
 
 Stock lives in the backup, as [AGENTS.md](../../../AGENTS.md) requires. The
 backup is `.local/device/flash.bin` with its `manifest.json`.
@@ -36,23 +40,29 @@ backup is `.local/device/flash.bin` with its `manifest.json`.
   below them; `device.toml`'s `[owned]` ranges set the cap. `flash` writes the
   slot that is not selected; after a full restore that is slot B, and the next
   flash replaces stock in slot A.
-- After the watchdog reset `flash` and `rollback` wait up to 25 s for the
-  console to answer `INFO`, whose `slot=` field reports the booted slot. Silence
-  or a different slot reselects the previous slot and fails with the reason.
-  The maintenance image (`cycling flash-maintenance`) marks its descriptor version
+- After the watchdog reset, `flash` and `rollback` wait up to 25 s for the
+  console to answer `INFO`, whose `slot=` field reports the booted slot, then
+  until read-only `SETTINGS` stops answering `BUSY starting`. A device in
+  charging standby is woken once with `POWER WAKE`. Silence or a different
+  slot reselects the previous slot and fails with the reason. The maintenance
+  image (`cargo dev flash-maintenance`) marks its descriptor version
   `+maintenance`; for such an image (new, rollback target or previous slot) the
   check uses the maintenance protocol's INFO frame instead (that build has no
   JSON console and needs working MMC). That frame has no slot, so OTA selection
   names the booted slot. A reset
   failure after the selection was written (for example ROM download mode) also
   reselects the previous slot from freshly read metadata.
+- A check that fails in download mode before anything is selected (another
+  device, a changed bootloader or partition table, an invalid image in the
+  other slot) resets the device into the slot it was running, so a refused
+  task leaves the firmware up.
 - `stock` checks every backup hash and the device identity before writing,
   writes only differing sectors (boot metadata last, identical bootloader
   sectors never), reads the whole flash back, and resets. It reads 16 MiB
   twice, so allow about five minutes. Cycling rides and settings are lost. The
   reservations then hold the backup's bytes. The next cycling firmware refuses
   them as foreign, never overwrites them, and offers FORMAT on its screen at
-  boot. `cycling format` reports each store and `cycling format --confirm`
+  boot. `cargo dev format` reports each store and `cargo dev format --confirm`
   wipes them all; there is no other way to bring old rides or settings back
   into use ([volumes](../../../docs/mmc-volumes.md#format)).
 - Never use generic flashing tools or write the backup by hand. The recovered
@@ -61,33 +71,39 @@ backup is `.local/device/flash.bin` with its `manifest.json`.
   discovery relies on its manifest. `backup` refuses when slot A holds cycling:
   on a new host, copy the existing verified backup instead. Keep a separate copy of the backup. Never
   overwrite an existing baseline backup.
-- The helper resets with the watchdog, because an RTS hard reset leaves this
+- The tool resets with the watchdog, because an RTS hard reset leaves this
   device in ROM download mode even with stock selected.
-- Stock can remove the USB port during startup. After reset the helper captures
+- Stock can remove the USB port during startup. After reset the tool captures
   briefly with DTR/RTS released, reports unavailable USB and rejects captured ROM
   download mode. Observe physical startup, and record it separately from
   successful attachment.
 - If an operation is interrupted, download mode can stay active: inspect the
   private logs and reconnect. ROM download mode stays reachable, so rerun the
-  interrupted task, `cycling rollback`, or `cycling stock` for a full restore.
-- Stop `cycling monitor` before opening a no-reset reader.
+  interrupted task, `cargo dev rollback`, or `cargo dev stock` for a full restore.
+- Stop `cargo dev monitor` before opening a no-reset reader.
 
 ## Device access
 
 - Assign one device owner, including across agents. Terminal, collectors,
   exports, tests and flash share the exclusive `.local/usb.lock`; never run
-  simultaneous readers.
+  simultaneous readers. A task that finds the lock held prints the holder's
+  pid and command and waits up to 180 s for it (`CYCLING_LOCK_WAIT=<seconds>`,
+  0 fails at once).
 - Port selection: `--port`, then `CYCLING_PORT`, then the single connected C606
-  matching the backup manifest. `cycling device-port` prints that path without
+  matching the backup manifest. `cargo dev device-port` prints that path without
   opening it. Missing or ambiguous devices fail. Resolve again after flashing,
   reconnecting or renumbering.
 - If permissions require sudo, recheck `sudo -n true`; do not assume an old
   authorization window or change security configuration. Reconnection may
   remove a temporary device ACL.
-- Use CLI `--help` and device `HELP` for current commands and arguments.
+- Use `cargo dev` for the task list and device `HELP` for current commands and arguments.
 - Ordinary terminal and collector opens do not reset, change DTR/RTS or flush input.
 - One pending request is correlated with its reply and sent once. Reconnect never
   replays commands, and a reply from an earlier boot never completes a new request.
+- Every task ends by itself; never wrap one in `timeout` or follow it with
+  `sleep`. `cargo dev terminal CMD` exits when the reply arrives, and fails
+  after 8 s (`--timeout SECONDS`) saying what it waited for. `RESTART`,
+  `TEST 11` and `TEST 12` return once the new boot admits work.
 - `ACCEPTED` means queued; poll completion where the command requires it. A
   timeout after a mutation is uncertain completion, not permission to retry.
 - `cycling screenshot out.png [--scale 2] [--press BUTTON ...]` saves the
@@ -97,21 +113,23 @@ backup is `.local/device/flash.bin` with its `manifest.json`.
 - After boot or `RESTART`, `INFO` answers at once but other work is refused
   with `BUSY starting companion=<phase>` until the companion startup check
   ends (3 s, longer after transport faults). It ran nothing, so ask again;
-  the harness runner, screenshot and cleanup wait for it with read-only
-  `SETTINGS`.
+  the device tasks above already wait for it, as do the harness runner,
+  screenshot and cleanup.
 - `cycling latency --press BUTTON` times synthetic presses to the end of the
   next frame submission and reports idle frame rate and time.
   It does not observe the panel or physical switches.
-- The interactive terminal reads only while awaiting replies. Use `cycling logs`
-  for continuous collection. Keep raw bytes and decoded records under `.local/`.
+- The interactive terminal reads only while awaiting replies. Use
+  `cargo dev logs --seconds N` for continuous collection; `--until REGEX` ends
+  it at the first matching line (exit 1 if none matched), and `--command CMD`
+  sends a command once. Keep raw bytes and decoded records under `.local/`.
 
 ## Firmware build
 
-`cargo dev build` (or `cycling build`) makes the firmware riders flash. VANA and the diagnostic
+`cargo dev build` makes the firmware riders flash. VANA and the diagnostic
 harness are always compiled into it. The `[build].variants` of
 [device.toml](../../../devices/c606/device.toml) add other images through
 `cargo dev build --variant NAME`: `maintenance` (the MMC maintenance image that
-`cycling build-maintenance` and `cycling flash-maintenance` build, with no
+`cargo dev flash-maintenance` builds, with no
 JSON console) and `scripted-gnss` (positioning reads scripted NMEA sentences in
 place of the GPS receiver).
 

@@ -67,7 +67,7 @@ and serialization `0x4204b000`. Vendor disassembly remains private in `.local/`.
 
 ## Console
 
-Use `cycling terminal` with `CYCLING_PORT` set to the current USB port when needed.
+Use `cargo dev terminal` with `CYCLING_PORT` set to the current USB port when needed.
 Commands use decimal identity fields from discovery. Example identities below are
 synthetic.
 

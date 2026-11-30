@@ -372,9 +372,9 @@ STARTUP_STOPPED = {
     'companion=uncertain': 'failed',
 }
 NOT_READY = {
-    'standby': 'device is in charging standby ({}); `cycling terminal POWER WAKE` leaves it',
-    'failed': 'device startup failed ({}); inspect `cycling terminal POWER` and COMPANION',
-    'busy': 'SETTINGS returned BUSY ({}); inspect `cycling terminal POWER`',
+    'standby': 'device is in charging standby ({}); `cargo dev terminal POWER WAKE` leaves it',
+    'failed': 'device startup failed ({}); inspect `cargo dev terminal POWER` and COMPANION',
+    'busy': 'SETTINGS returned BUSY ({}); inspect `cargo dev terminal POWER`',
 }
 
 

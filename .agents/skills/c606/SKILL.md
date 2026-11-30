@@ -107,10 +107,10 @@ backup is `.local/device/flash.bin` with its `manifest.json`.
 
 ## Firmware build
 
-`cycling build` makes the firmware riders flash. VANA and the diagnostic
+`cargo dev build` (or `cycling build`) makes the firmware riders flash. VANA and the diagnostic
 harness are always compiled into it. The `[build].variants` of
 [device.toml](../../../devices/c606/device.toml) add other images through
-`cycling build --variant NAME`: `maintenance` (the MMC maintenance image that
+`cargo dev build --variant NAME`: `maintenance` (the MMC maintenance image that
 `cycling build-maintenance` and `cycling flash-maintenance` build, with no
 JSON console) and `scripted-gnss` (positioning reads scripted NMEA sentences in
 place of the GPS receiver).

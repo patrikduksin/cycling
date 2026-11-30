@@ -195,6 +195,7 @@ dependencies = [
  "esp-rtos",
  "esp-storage",
  "esp32s3 0.37.0",
+ "firmware-build",
  "firmware-console",
  "firmware-services",
  "firmware-shell",
@@ -2488,6 +2489,7 @@ version = "0.1.0"
 dependencies = [
  "device-api",
  "fdeflate",
+ "firmware-build",
  "firmware-console",
  "firmware-services",
  "firmware-shell",
@@ -2882,8 +2884,10 @@ name = "vana"
 version = "0.1.0"
 dependencies = [
  "device-api",
+ "firmware-build",
  "firmware-services",
  "firmware-shell",
+ "flate2",
  "heapless 0.9.3",
  "libm",
  "log",

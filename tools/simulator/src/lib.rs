@@ -11,7 +11,10 @@ pub mod fuzz;
 pub mod gps;
 pub mod live;
 pub mod logs;
-pub mod models;
+/// Every device and test model as a `Model`, from their manifests (build.rs).
+pub mod models {
+    include!(concat!(env!("OUT_DIR"), "/models.rs"));
+}
 pub mod phone;
 pub mod probe;
 pub mod recording;

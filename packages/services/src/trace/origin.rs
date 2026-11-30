@@ -138,7 +138,7 @@ impl<T> Found<T> {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Stamp<'a> {
-    /// The build's content hash in hex, as `cycling_devtools.build_hash` prints it.
+    /// The build's content hash in hex, as `firmware_build::name_build` names it.
     pub build: &'a str,
     /// The device's manifest name.
     pub device: &'a str,
@@ -333,7 +333,7 @@ mod tests {
         assert_eq!(
             build("zcyclingzhashzplaceholderzzzzzzzzzzzzzzz"),
             [0; 20],
-            "devices/build.sh's placeholder, in an image it did not stamp"
+            "cargo dev build's placeholder, in an image it did not stamp"
         );
     }
 }

@@ -65,7 +65,7 @@ many it salvaged into the trace before (`blocks salvaged into it after the
 crash`), and that trace ends with the pass of the `TEST 12` command.
 
 Decode with `cycling device terminal CRASH | cycling backtrace`, or
-`cycling backtrace <log>` for a captured panic print. `build.sh` keeps the
+`cycling backtrace <log>` for a captured panic print. `cargo dev build` keeps the
 newest 24 builds' ELFs as `.local/elf/<commit>[-dirty].elf` in the
 primary checkout (and the last as `.local/cycling.elf`); the record's `elf=`
 picks its own, and decoding refuses an ELF without the record's commit. Post the decoded frames, not raw addresses,

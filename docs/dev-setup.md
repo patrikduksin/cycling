@@ -46,7 +46,7 @@ marketplace and enables it.
 - The Xtensa toolchain ([nix/esp-rust.nix](../nix/esp-rust.nix)): esp-rs Rust
   1.100.0.0 with rust-src and Espressif's xtensa-esp-elf GCC, pinned by upstream
   release digests in place of espup. `CYCLING_ESP_TOOLCHAIN` points at it;
-  `build.sh` puts it first on `PATH` for the firmware build only.
+  `cargo dev build` puts it first on `PATH` for the firmware build only.
 - Python 3.14 for uv (`UV_PYTHON`, downloads off), espflash, sccache, cargo-nextest, ffmpeg,
   gh, rsync and ssh. On NixOS, `LD_LIBRARY_PATH` carries what manylinux wheels
   and the live simulator window load.
@@ -83,9 +83,24 @@ pin at once and belongs in its own PR with `cargo ci` results.
   lock. `CYCLING_FW_TARGET_ROOT` moves the firmware target dirs elsewhere.
 - Firmware always builds release with fat LTO, because the Xtensa runtime
   assembly needs one codegen unit and LTO.
-- The firmware compiles with a placeholder commit, which `build.sh` replaces
-  in the linked ELF, so a commit that changes no firmware input rebuilds
-  nothing.
+- The firmware compiles with a placeholder commit and build hash, which
+  `cargo dev build` writes over in the linked ELF, so a commit that changes
+  no firmware input rebuilds nothing.
+- `cargo dev build [--variant NAME]`
+  ([tools/xtask](../tools/xtask/src/firmware.rs)) builds the firmware with
+  cargo alone: it reads `devices/<name>/device.toml` through
+  [tools/firmware-build](../tools/firmware-build/src/lib.rs), names the
+  build by its content and archives its listing in `.local/builds`, links,
+  stamps, checks the main stack region and each frame against
+  `stack-frames.toml`, then saves the image with espflash. The image, its ELF
+  and `stack-frames.md` land in `.local` (`CYCLING_IMAGE_DIR` moves them),
+  and each ELF is archived in the primary checkout's `.local/elf`.
+  `cargo dev stack-frames <ELF> --suggest` prints new budgets for a
+  deliberate frame change.
+- The tables generated from the manifests (the drivers' `fitted`
+  constants, VANA's `screens::limits`, the simulator's `models`) and the
+  gzipped phone web client are build script outputs in `OUT_DIR`; nothing
+  generated is committed.
 
 ## The PR gate
 
@@ -93,9 +108,9 @@ The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
 `cargo ci` and what comes after it. This section says how it works.
 
 - `cargo ci` ([tools/xtask](../tools/xtask/src/main.rs)) refuses a tree with
-  any change or untracked file: it checks a commit. It then runs five jobs at
+  any change or untracked file: it checks a commit. It then runs four jobs at
   once, each with its output in `target/ci/<job>.log`:
-  - `firmware`: `devices/build.sh` with the image in `.local/ci`, so it never
+  - `firmware`: `cargo dev build` with the image in `.local/ci`, so it never
     replaces the `.local/cycling.bin` that `cycling flash` writes. The build
     fails a main stack region or a frame past its budget.
   - `test`: `cargo t`. The workspace has no doc tests; a check goes in a unit test.
@@ -104,8 +119,6 @@ The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
     `cargo fmt --check`.
   - `trouble-host`: the vendored BLE host's tests with
     `security,peripheral,central,gatt`, which hold its ATT MTU 23 regression.
-  - `generated`: the files generated from each `devices/*/device.toml` and the
-    committed phone web client match their sources.
 - It prints each job's wall time and the total, and the last lines of each
   failed job's log. Then it posts the `ci` commit status on HEAD, success or
   failure, with `gh api`. A commit GitHub has not seen gets no status, and
@@ -114,7 +127,8 @@ The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
   main; `gh pr merge <n> --squash` merges.
 - The boundary rules are tests in `cargo t`
   ([tools/xtask/tests/boundaries.rs](../tools/xtask/tests/boundaries.rs)):
-  dependency directions between packages, no `#[path]` or `include!`, no
+  dependency directions between packages, no `#[path]` or `include!` but the
+  three generated modules' one `OUT_DIR` file each, no
   board name in portable code, the C606 composition's reach, VANA's domain
   layers, the network stack's one waiter, the device-api capability marks,
   the console, laid-out screens, a 2,000-line limit per Rust file, and

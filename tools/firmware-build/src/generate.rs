@@ -57,7 +57,7 @@ fn facts(model: &Model) -> impl Iterator<Item = &(String, bool)> {
         .filter(|(fact, _)| !SENSORS.contains(&fact.as_str()))
 }
 
-/// `devices/<name>/src/fitted.rs`'s constants: what the device's firmware is fitted with.
+/// A device crate's `fitted` module: what its firmware is fitted with.
 pub fn fitted_rs(device: &Device) -> Result<String, Error> {
     let model = &device.model;
     if let Some(range) = model.memory.first() {

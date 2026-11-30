@@ -11,6 +11,9 @@ publish = false
 default = []
 live = ["dep:minifb"]
 
+[build-dependencies]
+firmware-build = { path = "../../tools/firmware-build" }
+
 [dependencies]
 device-api = { path = "../../packages/device-api" }
 firmware-services = { path = "../../packages/services", features = ["testing"] }

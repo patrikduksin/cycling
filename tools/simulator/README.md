@@ -4,7 +4,7 @@ The `shell-simulator` package runs the shared shell and the VANA application
 on a host, composed like firmware, inside a simulated world. It owns its fake
 devices because they serve simulation and test control rather than physical hardware.
 
-Each device it composes is a `Model` in `src/models.rs`, which `cycling devices`
+Each device it composes is a `Model` in `models`, which [build.rs](build.rs)
 generates from every `devices/*/device.toml` and from the test-only models in
 `models/*.toml`. `Sim::new()` is a C606; `Sim::on(models::BARE)` is `bare`,
 240x320 with three buttons and no touch panel, on which a tap panics. A trace

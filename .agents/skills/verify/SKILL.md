@@ -20,8 +20,8 @@ with `sleep`.
    brief forbids subagents stops here and says so in its report; the
    coordinator runs this step on the diff.
 2. Commit, push, and run `cargo ci`. It refuses a dirty tree, runs the
-   firmware build, every Rust test, clippy and rustfmt, the Trouble Host
-   tests and the generated-file checks at once, and posts the `ci` commit status on HEAD. Fix a failure,
+   firmware build, every Rust test, clippy and rustfmt and the Trouble Host
+   tests at once, and posts the `ci` commit status on HEAD. Fix a failure,
    commit, push and run it again; a commit you did not push gets no status.
 3. Open the pull request ready, not draft, and paste the timing table
    `cargo ci` printed into its Verification section.

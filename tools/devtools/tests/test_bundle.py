@@ -41,15 +41,9 @@ def repo(tmp_path):
 
 
 @pytest.fixture
-def build(repo, tmp_path, capsys):
-    rustc = tmp_path / 'rustc'
-    rustc.write_text('#!/bin/sh\necho "rustc 1.100.0"\n')
-    rustc.chmod(0o755)
-
+def build(repo, archive):
     def built(features=''):
-        argv = ['--root', str(repo), 'hash', '--scope', 'tree', '--rustc', str(rustc), '--features', features]
-        assert build_hash.main(argv) == 0
-        return capsys.readouterr().out.split()[0]
+        return archive(repo, features=features)[0]
 
     return built
 
@@ -544,16 +538,13 @@ WORKSPACE = {
 
 
 @pytest.mark.skipif(shutil.which('cargo') is None, reason='cargo is not installed')
-def test_two_builds_rebuilt_back_to_back_each_run_their_own_code(tmp_path, in_shell, capsys):
+def test_two_builds_rebuilt_back_to_back_each_run_their_own_code(tmp_path, in_shell, archive):
     root = tmp_path / 'repo'
     for name, text in WORKSPACE.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(text)
     trace = tmp_path / 'morning.trace'
     trace.write_bytes(b'VANA-TRACE')
-    rustc = tmp_path / 'rustc'
-    rustc.write_text('#!/bin/sh\necho "rustc 1.100.0"\n')
-    rustc.chmod(0o755)
     git(root, 'init', '-q', '-b', 'main')
     bundles = []
     for found in ('one', 'two'):
@@ -562,8 +553,7 @@ def test_two_builds_rebuilt_back_to_back_each_run_their_own_code(tmp_path, in_sh
         subprocess.run(['cargo', 'generate-lockfile', '--offline'], cwd=root, check=True, capture_output=True)
         git(root, 'add', '-A')
         git(root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', found)
-        assert build_hash.main(['--root', str(root), 'hash', '--scope', 'tree', '--rustc', str(rustc)]) == 0
-        name = capsys.readouterr().out.split()[0]
+        name, _ = archive(root)
         run = Fuzz('0x1', False, False)
         bundles.append(bundle.write(root, tmp_path / f'{found}.bundle', trace, name, run, Found('X', 'end', found)))
 

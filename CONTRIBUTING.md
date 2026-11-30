@@ -82,8 +82,8 @@ lives in `devices/<device>`:
 2. Declare the model once in `devices/<device>/device.toml`: its build
    (chip, target, package and binary), flash layout, owned ranges, panel and
    buttons. [devices/c606/device.toml](devices/c606/device.toml) is the
-   example. `cycling devices` checks every manifest and writes the files
-   generated from it; the build, flash and backup tasks read it.
+   example. The build scripts check every manifest and generate the device's
+   tables from it; `cargo dev build`, flash and backup read it.
 3. Implement the capabilities in `packages/device-api` that the shell needs:
    display, input, positioning, radios, storage. Keep wiring, drivers, memory
    limits and task startup inside the device folder.

@@ -17,12 +17,11 @@ inside drivers. Preserve DMA ownership, interrupt behavior, memory placement and
 power sequencing when changing hardware code.
 
 [device.toml](device.toml) declares the C606 once: its build target and
-variants, partitions, owned flash ranges, panel and buttons. `cycling devices`
-checks it and writes [src/fitted.rs](src/fitted.rs), the constants the drivers
-read; `cargo ci` fails while that file is stale, and
+variants, partitions, owned flash ranges, panel and buttons. [build.rs](build.rs)
+checks it and generates the `fitted` constants the drivers read, and
 `cycling devices --check` compares the attached unit's `FITTED` reply with
-the manifest. [devices/build.sh](../build.sh) (run by `cycling build`) builds
-the firmware, or with `--variant maintenance` (`cycling build-maintenance`) the
+the manifest. `cargo dev build` ([tools/xtask](../../tools/xtask/src/firmware.rs))
+builds the firmware, or with `--variant maintenance` (`cycling build-maintenance`) the
 MMC maintenance image (see [storage research](research/storage.md)), and writes
 `.local/cycling.bin` for either application slot; `cycling flash` picks the
 slot that is not selected. The partition table it generates beside the image

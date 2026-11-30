@@ -6,7 +6,7 @@
 A panic prints its message and `0x42xxxxxx` return addresses on the USB
 console, and keeps them in the device's crash record, which `CRASH` reads
 back after the reset. Each line that holds code addresses is followed by what
-they are in the ELF the image came from. build.sh keeps the newest builds'
+they are in the ELF the image came from. cargo dev build keeps the newest builds'
 ELFs in the primary checkout as .local/elf/<commit>[-dirty][-maintenance|-scripted-gnss].elf and
 the last one as .local/cycling.elf. An `elf=` in the input (a CRASH reply)
 picks its own; a `commit=` must match the ELF used, or decoding stops rather

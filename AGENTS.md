@@ -31,8 +31,9 @@ Three commands run everything, from the flake dev shell
   included. Inner loop: `cargo t -E 'package(<crate>)'` after every edit, and the whole
   `cargo t` before you commit.
 - `cargo ci`: the one PR gate. It refuses a dirty tree, then runs the
-  firmware build with its stack budgets, `cargo t`, clippy with rustfmt, the
-  Trouble Host tests and the generated-file checks at once, prints each job's wall time, and posts the
+  firmware build with its stack budgets (`cargo dev build`), `cargo t`,
+  clippy with rustfmt and the Trouble Host tests at once, prints each job's
+  wall time, and posts the
   `ci` commit status on HEAD. Push first. It takes under a minute on a warm
   tree.
 - `cargo t` and `cargo ci` bound themselves: nextest kills a test stuck

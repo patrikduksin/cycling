@@ -1,13 +1,11 @@
-"""Name a build by its content, archive what it was built from in the primary checkout's .local/builds, and relate
-archived builds."""
+"""Relate the builds archived in the primary checkout's .local/builds.
+
+tools/firmware-build names each build by its content and archives its listing there:
+`cargo dev build` for the firmware, the simulator's build script for itself."""
 
 import argparse
 import hashlib
-import os
-import shutil
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
@@ -23,8 +21,7 @@ class Archived(NamedTuple):
 
 
 def cargo_feature_names(features):
-    """Cargo's CARGO_FEATURE_<name> spelling, lowercased, so build.sh's requested list and the build scripts'
-    CARGO_FEATURE_ variables name a feature alike."""
+    """Cargo's CARGO_FEATURE_<name> spelling, lowercased, as the archived listings name features."""
     return sorted({name.strip().lower().replace('-', '_') for name in features} - {''})
 
 
@@ -37,53 +34,12 @@ def sources(root, treeish):
     return {path: ids[path] for path in paths if path in ids}
 
 
-def listing(root, rustc, scope, features, vana_features):
-    built = tree.tree_hash(root)
-    toolchain = subprocess.run([rustc, '-vV'], check=True, capture_output=True, text=True).stdout
-    lines = [f'tree {built}'] if scope == 'tree' else []
-    lines += [f'source {path} {object_id}' for path, object_id in sources(root, built).items()]
-    lines += [
-        f'features {",".join(cargo_feature_names(features))}',
-        f'vana-features {",".join(cargo_feature_names(vana_features))}',
-    ]
-    lines += [f'toolchain {line}' for line in toolchain.splitlines()]
-    return ''.join(f'{line}\n' for line in lines), built
-
-
 def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()[: 2 * HEADER_BUILD_BYTES]
 
 
 def builds_dir(root):
     return workspace.main_checkout(root) / '.local' / 'builds'
-
-
-def publish_once(scratch, archived):
-    try:
-        scratch.rename(archived)
-    except OSError:
-        if not archived.is_dir():
-            raise
-
-
-def archive(root, name, text, built, dirty):
-    builds = builds_dir(root)
-    if (builds / name).is_dir():
-        return
-    commit = tree.git('rev-parse', 'HEAD', cwd=root)
-    builds.mkdir(parents=True, exist_ok=True)
-    scratch = Path(tempfile.mkdtemp(dir=builds, prefix=f'.{name}.'))
-    try:
-        (scratch / 'listing').write_text(text)
-        (scratch / 'commit').write_text(f'{commit}\n')
-        if dirty:
-            patch = subprocess.run(
-                ['git', 'diff', '--binary', commit, built], cwd=root, check=True, capture_output=True
-            ).stdout
-            (scratch / 'diff.patch').write_bytes(patch)
-        publish_once(scratch, builds / name)
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def read(builds, name) -> Archived | None:
@@ -116,11 +72,6 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=workspace.ROOT)
     commands = parser.add_subparsers(dest='command', required=True)
-    named = commands.add_parser('hash', help='print the hash of this tree and whether it differs from HEAD')
-    named.add_argument('--scope', choices=['tree', 'sources'], required=True)
-    named.add_argument('--rustc', default=os.environ.get('RUSTC', 'rustc'))
-    named.add_argument('--features', default='', help='comma-separated, as cargo was given them')
-    named.add_argument('--vana-features', default='', help='comma-separated, as vana was built with them')
     related = commands.add_parser('relate', help='print how two builds relate')
     related.add_argument('a')
     related.add_argument('b')
@@ -131,15 +82,6 @@ def main(argv=None):
     shown.add_argument('build')
     args = parser.parse_args(argv)
     match args.command:
-        case 'hash':
-            text, built = listing(
-                args.root, args.rustc, args.scope, args.features.split(','), args.vana_features.split(',')
-            )
-            name = digest(text)
-            dirty = built != tree.git('rev-parse', 'HEAD^{tree}', cwd=args.root)
-            archive(args.root, name, text, built, dirty)
-            print(name, 'dirty' if dirty else 'clean')
-            return 0
         case 'relate':
             print(relate(builds_dir(args.root), args.a, args.b))
             return 0

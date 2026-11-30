@@ -213,7 +213,7 @@ impl Build {
         })
     }
 
-    /// The archived ELF's name after its commit, as build.sh writes it:
+    /// The archived ELF's name after its commit, as `cargo dev build` writes it:
     /// `-dirty` for uncommitted changes, then `-` and the variant's name.
     pub const fn suffix(self) -> &'static str {
         match (self.dirty, self.image) {

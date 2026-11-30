@@ -1,10 +1,22 @@
-//! Links firmware binaries with the esp-hal linker script.
+//! Writes `fitted.rs` from this device's `device.toml`, and links firmware
+//! binaries with the esp-hal linker script.
 //!
-//! This lives here rather than in `.cargo/config.toml` rustflags: Cargo merges every
-//! config found up the directory tree, so a checkout nested in another (such as an
-//! agent worktree) would pass `-Tlinkall.x` twice and fail to link.
+//! The linker script lives here rather than in `.cargo/config.toml` rustflags:
+//! Cargo merges every config found up the directory tree, so a checkout nested
+//! in another (such as an agent worktree) would pass `-Tlinkall.x` twice and
+//! fail to link.
+use std::path::Path;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=device.toml");
+    let package = std::env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo");
+    let device = firmware_build::parse(&Path::new(&package).join("device.toml"))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let fitted = firmware_build::fitted_rs(&device).unwrap_or_else(|error| panic!("{error}"));
+    let out = std::env::var_os("OUT_DIR").expect("set by cargo");
+    std::fs::write(Path::new(&out).join("fitted.rs"), fitted).expect("OUT_DIR is writable");
+
     println!("cargo:rerun-if-env-changed=CYCLING_VANA_FEATURES");
     if let Ok(hashed) = std::env::var("CYCLING_VANA_FEATURES") {
         let built =
@@ -21,7 +33,7 @@ fn main() {
         assert_eq!(
             names(&hashed),
             names(&built),
-            "build.sh hashed VANA features {hashed:?}, but cargo built VANA with {built:?}: name them in build.sh"
+            "cargo dev build hashed VANA features {hashed:?}, but cargo built VANA with {built:?}: name them in tools/xtask/src/firmware.rs"
         );
     }
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("xtensa") {

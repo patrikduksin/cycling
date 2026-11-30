@@ -67,7 +67,7 @@ checkout's.
      ANT+/BLE, sensor and PMIC part numbers and board names.
    - OTA layout: whether two app slots exist and how large they are, against
      our image size in `.local/cycling.bin`. A port declares its layout in a
-     `devices/<name>/device.toml`, and `cycling devices` accepts it only with
+     `devices/<name>/device.toml`, and the build accepts it only with
      two equal slots `ota_0` and `ota_1`, an `otadata` partition before them,
      and room at the end of one slot for the owned ranges that keep rides and
      settings.
@@ -83,8 +83,9 @@ checkout's.
    - Hardware hints, each marked as inferred from strings.
    - Verdict: can cycling firmware run here, and what a port needs: its
      `device.toml` (see [Adding a device](../../../CONTRIBUTING.md#adding-a-device)),
-     board support, drivers, display and inputs. `cycling devices` refuses a
-     manifest that breaks these rules:
+     board support, drivers, display and inputs. The build
+     ([tools/firmware-build](../../../tools/firmware-build/src/manifest.rs))
+     refuses a manifest that breaks these rules:
      - `[device]` has `name`, `product` and `fit_product`. `product` is 1 to
        15 bytes of printable ASCII: the FIT product name and the device name
        the phone page shows. `fit_product` is the FIT product id, 0 to 65535.

@@ -15,9 +15,9 @@ pub const USAGE: &str =
                              top level; rides/ the MMC ride log, internal/rides/ the internal
                              journal, terrain the TERRAIN pack, any other name FILES or STORE
   files get PATH [LOCAL]     copy a file here (default .local/files/PATH); rides/ copies the log
-                             as raw, JSON, GPX and FIT into a new LOCAL (.local/exports/<ns>);
-                             rides/ride-N.fit takes --start-utc-ms MS, --from EXPORT reads an
-                             earlier export instead of the device
+                             as raw, JSON and GPX into a new LOCAL (.local/exports/<ns>);
+                             rides/ride-N.fit takes --start-utc-ms MS; --from EXPORT reads an
+                             earlier export here, and get rides/ --from EXPORT adds its FIT files
   files put PATH LOCAL       write LOCAL as a FILES name, read back; put terrain FILE writes
                              the pack, resumable (--tag T for a new pack, --verify, --restart,
                              --force)
@@ -490,7 +490,6 @@ impl Files<'_> {
         }
         crate::ops::private_dir(&output)?;
         let summary = rides::export(&mut self.console, &output, medium)?;
-        let fits = rides::write_fit(&self.paths.root, &output, None, self.device)?;
         let mut kept = json!({});
         for key in [
             "medium",
@@ -505,12 +504,9 @@ impl Files<'_> {
                 kept[key] = value.clone();
             }
         }
-        kept["fit_count"] = json!(fits.as_array().map_or(0, |fits| {
-            fits.iter().filter(|fit| fit["fit"].is_string()).count()
-        }));
         kept["path"] = json!(shown(&self.paths.root, &output));
         eprintln!(
-            "Rides and their files are listed in {}/manifest.json and fit.json",
+            "Rides and their files are listed in {}/manifest.json",
             shown(&self.paths.root, &output)
         );
         Ok(kept)

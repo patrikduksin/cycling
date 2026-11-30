@@ -521,7 +521,9 @@ fn confirm_restore(confirmed: bool) -> Result<()> {
         "A full stock restore rewrites the whole flash; pass --confirm-restore",
     )?;
     println!("This rewrites the whole flash with the verified stock backup (eFuses untouched).");
-    print!("Cycling rides and settings on the device are lost. Type RESTORE to continue: ");
+    print!(
+        "Cycling rides and settings are lost, and stock formats the whole MMC. Type RESTORE to continue: "
+    );
     let _ = std::io::Write::flush(&mut std::io::stdout());
     let mut line = String::new();
     let _ = std::io::stdin().lock().read_line(&mut line);

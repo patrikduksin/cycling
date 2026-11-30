@@ -61,8 +61,10 @@ backup is `.local/device/flash.bin` with its `manifest.json`.
   wipes them all; there is no other way to bring old rides or settings back
   into use ([volumes](../../../docs/mmc-volumes.md#format)).
 - `stock` restores the internal flash only. The eMMC holds cycling's volumes
-  from sector 0 and no stock data; stock booted on it finds no FAT32 and
-  formats the whole card, rides, traces and terrain pack included.
+  from sector 0 and no stock data. Stock booted on it finds no FAT32, and
+  static analysis says it then formats the whole card, rides, traces and
+  terrain pack included (never run on hardware). `stock-select` boots stock
+  too, so the same applies.
 - Never use generic flashing tools or write the backup by hand. The recovered
   layout assumes secure boot and flash encryption are disabled.
 - The first backup needs an explicit `--port` or `CYCLING_PORT`, because port

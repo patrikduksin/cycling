@@ -99,8 +99,10 @@ device ops (cargo dev <op> [--port TTY] [--device NAME]):
                      --release flashes the release image riders ride, not the dev build
   flash-image        flash .local/cycling.bin (or --image PATH) without building
   rollback           boot the validated cycling image in the other slot
-  stock              restore the complete verified backup (--confirm-restore skips the prompt)
-  stock-select       boot stock in slot A while it still holds the verified stock image
+  stock              restore the complete verified backup (--confirm-restore skips the prompt);
+                     stock then formats the whole MMC: rides, traces and terrain are lost
+  stock-select       boot stock in slot A while it still holds the verified stock image;
+                     stock then formats the whole MMC
   terminal [CMD]     one command, or an interactive session; RESTART returns once ready
                      (--timeout SECONDS for the reply, default 8)
   logs               --seconds N, --until REGEX, --command CMD (sent once): JSON records

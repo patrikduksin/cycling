@@ -4,9 +4,10 @@ The whole C606 eMMC (7,733,248 sectors, about 3.7 GiB) is split into named
 volumes by a small table at sector 0. Each volume is a block device of its
 own, so code using one volume cannot reach another one or the table.
 
-No stock data remains on the card, and no backup restores it: `cargo dev
+No stock data remains on the card, and no tool restores it: `cargo dev
 stock` restores the 16 MiB internal flash only. Stock booted after that finds
-no FAT32 on the card and formats all of it, volumes included.
+no FAT32 on the card; static analysis of stock says it then formats all of
+it, volumes included (never run on hardware).
 
 | Volume | Default size | Owner | Holds |
 | --- | --- | --- | --- |

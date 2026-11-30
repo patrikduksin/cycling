@@ -124,21 +124,17 @@ fn init() -> Resources {
     let bulk = match sdmmc::open(
         p.SDHOST, p.GPIO13, p.GPIO14, p.GPIO16, p.GPIO17, p.GPIO18, p.GPIO15,
     ) {
-        Ok(reader) => {
+        Ok(mut reader) => {
             use device_api::bulk::Read;
-            let reader = {
-                let mut reader = reader;
-                if let Err(error) = reader.clock(20_000_000) {
-                    println!("CYCLING_SDMMC clock_failed hz=20000000 error={:?}", error);
-                    // A reset in the middle of a card command can leave the
-                    // first switch failing; CMD0 re-initialization clears it.
-                    let started = embassy_time::Instant::now();
-                    let retried = reader.recover().and_then(|()| reader.clock(20_000_000));
-                    sdmmc::HEALTH.recovered(retried.is_ok(), started.elapsed().as_millis());
-                    println!("CYCLING_SDMMC clock_retry ok={}", retried.is_ok());
-                }
-                reader
-            };
+            if let Err(error) = reader.clock(20_000_000) {
+                println!("CYCLING_SDMMC clock_failed hz=20000000 error={:?}", error);
+                // A reset in the middle of a card command can leave the
+                // first switch failing; CMD0 re-initialization clears it.
+                let started = embassy_time::Instant::now();
+                let retried = reader.recover().and_then(|()| reader.clock(20_000_000));
+                sdmmc::HEALTH.recovered(retried.is_ok(), started.elapsed().as_millis());
+                println!("CYCLING_SDMMC clock_retry ok={}", retried.is_ok());
+            }
             let info = reader.info().unwrap_or(device_api::bulk::Info {
                 sectors: 0,
                 sector_size: 512,

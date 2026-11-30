@@ -82,8 +82,9 @@ access or device tests. It owns the procedure; these rules always apply:
   backup of the 16 MiB internal flash. Never touch eFuses. Preserve the
   bootloader and partition table.
 - The whole eMMC belongs to cycling: its volume table is at sector 0, and no
-  backup holds stock's card data. Stock booted after a restore finds no FAT32
-  and formats the whole card.
+  tool restores stock's card data. Stock booted after a restore finds no
+  FAT32; static analysis says it then formats the whole card (never run on
+  hardware).
 - A flash keeps settings and rides while their formats are unchanged:
   `cargo dev flash` compares the stub's MD5 of the owned reservations before and
   after the write. Each persisted format has one version byte. A format change

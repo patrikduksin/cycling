@@ -11,6 +11,12 @@ pub enum Command {
     },
     MmcClock(u32),
     MmcRecover,
+    /// Time reads and same-bytes rewrites of `count` sectors from `sector`,
+    /// one sector a command and then a run a command (the board times them).
+    MmcBench {
+        sector: u64,
+        count: u16,
+    },
     MmcOwned,
     MmcOwnedRead {
         sector: u64,
@@ -73,12 +79,20 @@ pub fn parse(name: &str, words: &mut core::str::SplitAsciiWhitespace<'_>) -> Opt
             },
             Some("CLOCK") => {
                 let hz = words.next()?.parse().ok()?;
-                if !matches!(hz, 400_000 | 4_000_000 | 20_000_000) {
+                if !matches!(hz, 400_000 | 4_000_000 | 20_000_000 | 40_000_000) {
                     return None;
                 }
                 Command::MmcClock(hz)
             }
             Some("RECOVER") => Command::MmcRecover,
+            Some("BENCH") => {
+                let sector = words.next()?.parse().ok()?;
+                let count = words.next()?.parse().ok()?;
+                if !(1..=4096).contains(&count) {
+                    return None;
+                }
+                Command::MmcBench { sector, count }
+            }
             _ => return None,
         },
         "SOUND" => match words.next() {
@@ -244,6 +258,7 @@ pub fn execute(
                 status = media_error(e);
             }
         }
+        Command::MmcBench { .. } => status = "UNSUPPORTED",
         Command::Sound => {
             let s = sound.snapshot();
             let _ = write!(

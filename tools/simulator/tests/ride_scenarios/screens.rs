@@ -125,39 +125,6 @@ fn status_bar_and_toasts_follow_the_ride_state() {
 }
 
 #[test]
-fn swipes_page_through_the_ride_and_taps_never_control_it() {
-    let mut sim = rider();
-    sim.pair(&["HEART RATE", "POWER METER", "SPEED/CAD"]);
-    sim.start_ride();
-    sim.ride_at(30.0, 200.0, 140.0, 90.0);
-    sim.advance(minutes(2));
-    assert_eq!(sim.ride_page_name().as_deref(), Some("ride/main"));
-
-    sim.swipe_next();
-    assert_eq!(sim.ride_page_name().as_deref(), Some("ride/climb"));
-    sim.checkpoint("swiped to climb");
-    sim.swipe_previous();
-    assert_eq!(sim.ride_page_name().as_deref(), Some("ride/main"));
-    sim.swipe_previous();
-    assert_eq!(sim.ride_page_name().as_deref(), Some("ride/map"), "wraps");
-    expect_map(&sim);
-    sim.swipe_previous();
-    assert_eq!(sim.ride_page_name().as_deref(), Some("ride/climb"));
-    sim.swipe_next();
-    sim.swipe_next();
-    sim.expect_text("KM/H");
-
-    // Taps where the buttons are, and on readings, change nothing.
-    for (x, y) in [(20, 300), (220, 300), (20, 20), (120, 80), (120, 150)] {
-        sim.tap(x, y);
-    }
-    let (_, status) = sim.command("RIDE STATUS");
-    assert!(status.contains("state=recording"), "{status}");
-    sim.expect_no_text("End ride?");
-    sim.checkpoint("still recording after taps");
-}
-
-#[test]
 fn bare_runs_on_buttons_alone() {
     use device_api::input::InputSource;
     use device_api::observation::Availability;

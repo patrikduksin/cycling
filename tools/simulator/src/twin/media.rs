@@ -79,44 +79,44 @@ impl TwinMedium {
 
     /// A read the trace carried: `bytes` were at `at`.
     pub fn install(&mut self, at: u64, bytes: &[u8]) {
-        for (offset, byte) in bytes.iter().enumerate() {
-            self.page(at + offset as u64, |page, i| page.set(i, *byte));
+        for (number, within, from) in spans(at, bytes.len() as u64) {
+            let page = self.page(number);
+            for (i, &byte) in within.zip(&bytes[from..]) {
+                page.set(i, byte);
+            }
         }
     }
 
     pub fn read(&self, at: u64, out: &mut [u8]) -> Result<(), Unknown> {
-        for (offset, slot) in out.iter_mut().enumerate() {
-            let address = at + offset as u64;
-            let page = self.pages.get(&(address / PAGE as u64));
-            *slot = page
-                .and_then(|page| page.get((address % PAGE as u64) as usize))
-                .ok_or(Unknown { at: address })?;
+        for (number, within, from) in spans(at, out.len() as u64) {
+            let page = self.pages.get(&number);
+            for (i, slot) in within.zip(&mut out[from..]) {
+                *slot = page.and_then(|page| page.get(i)).ok_or(Unknown {
+                    at: number * PAGE as u64 + i as u64,
+                })?;
+            }
         }
         Ok(())
     }
 
     pub fn mutate(&mut self, at: u64, change: Change<'_>, outcome: Outcome) {
-        if outcome == Outcome::Failed {
-            for address in at..at + change.len() {
-                self.page(address, |page, i| page.unset(i));
-            }
-            return;
-        }
-        match change {
-            Change::Write(bytes) => self.install(at, bytes),
-            Change::Program(bytes) => {
-                for (offset, byte) in bytes.iter().enumerate() {
-                    self.page(at + offset as u64, |page, i| {
+        for (number, within, from) in spans(at, change.len()) {
+            let page = self.page(number);
+            match (outcome, change) {
+                (Outcome::Failed, _) => within.for_each(|i| page.unset(i)),
+                (Outcome::Done, Change::Write(bytes)) => {
+                    for (i, &byte) in within.zip(&bytes[from..]) {
+                        page.set(i, byte);
+                    }
+                }
+                (Outcome::Done, Change::Program(bytes)) => {
+                    for (i, &byte) in within.zip(&bytes[from..]) {
                         if let Some(old) = page.get(i) {
                             page.set(i, old & byte);
                         }
-                    });
+                    }
                 }
-            }
-            Change::Erase { len } => {
-                for address in at..at + len {
-                    self.page(address, |page, i| page.set(i, 0xFF));
-                }
+                (Outcome::Done, Change::Erase { .. }) => within.for_each(|i| page.set(i, 0xFF)),
             }
         }
     }
@@ -140,36 +140,50 @@ impl TwinMedium {
 
     /// The first byte of `bytes` at `at` that this medium knows otherwise.
     pub fn differs(&self, at: u64, bytes: &[u8]) -> Option<u64> {
-        (bytes.iter().enumerate()).find_map(|(offset, byte)| {
-            let address = at + offset as u64;
-            let page = self.pages.get(&(address / PAGE as u64))?;
-            let held = page.get((address % PAGE as u64) as usize)?;
-            (held != *byte).then_some(address)
+        spans(at, bytes.len() as u64).find_map(|(number, within, from)| {
+            let page = self.pages.get(&number)?;
+            within.zip(&bytes[from..]).find_map(|(i, &byte)| {
+                let held = page.get(i)?;
+                (held != byte).then_some(number * PAGE as u64 + i as u64)
+            })
         })
     }
 
     /// The bytes `from` knows in `range`.
     pub fn copy_from(&mut self, from: &TwinMedium, range: core::ops::Range<u64>, fill: Fill) {
-        for address in range {
-            let (page, at) = (address / PAGE as u64, (address % PAGE as u64) as usize);
-            let Some(byte) = from.pages.get(&page).and_then(|page| page.get(at)) else {
+        for (number, within, _) in spans(range.start, range.end.saturating_sub(range.start)) {
+            let Some(source) = from.pages.get(&number) else {
                 continue;
             };
-            self.page(address, |page, i| {
+            for i in within {
+                let Some(byte) = source.get(i) else {
+                    continue;
+                };
+                let page = self.page(number);
                 if fill == Fill::Overwrite || page.get(i).is_none() {
                     page.set(i, byte);
                 }
-            });
+            }
         }
     }
 
-    fn page(&mut self, address: u64, change: impl FnOnce(&mut Page, usize)) {
-        let page = self
-            .pages
-            .entry(address / PAGE as u64)
-            .or_insert(Page::UNKNOWN);
-        change(page, (address % PAGE as u64) as usize);
+    fn page(&mut self, number: u64) -> &mut Page {
+        self.pages.entry(number).or_insert(Page::UNKNOWN)
     }
+}
+
+fn spans(at: u64, len: u64) -> impl Iterator<Item = (u64, core::ops::Range<usize>, usize)> {
+    let (page, end) = (PAGE as u64, at + len);
+    let mut address = at;
+    std::iter::from_fn(move || {
+        (address < end).then(|| {
+            let number = address / page;
+            let within = (address % page) as usize..(end - number * page).min(page) as usize;
+            let from = (address - at) as usize;
+            address = (number + 1) * page;
+            (number, within, from)
+        })
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

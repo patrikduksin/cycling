@@ -42,7 +42,7 @@ fn dot(character: u8, x: usize, y: usize) -> bool {
 }
 
 /// Seven glyph rows; each uses five low bits, with the leftmost dot in bit four.
-pub(crate) fn glyph(character: u8) -> [u8; 7] {
+pub fn glyph(character: u8) -> [u8; 7] {
     match character {
         b':' => [0, 6, 6, 0, 6, 6, 0],
         b'/' => [1, 1, 2, 4, 8, 16, 16],

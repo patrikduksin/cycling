@@ -6,6 +6,11 @@
 //!
 //! A record belongs to the pixel buffer a `Row::new` was given, found by its
 //! address, so reborrowed rows share it without carrying anything.
+//!
+//! With the same feature, `keep_glyphs` also logs every glyph a text paint
+//! places.
+
+use super::font::Face;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
@@ -100,6 +105,79 @@ mod recording {
         });
         found
     }
+}
+
+/// A glyph a text paint placed: the row buffer its line's top row was
+/// painted into, by address, and the column of its cell's left edge there.
+#[derive(Clone, Copy)]
+pub struct Painted {
+    pub row: usize,
+    pub column: usize,
+    pub character: u8,
+    pub font: Font,
+    /// The colour shown, through the row's look.
+    pub color: u16,
+}
+
+#[derive(Clone, Copy)]
+pub enum Font {
+    Face(&'static Face),
+    /// The 5x7 font at this scale.
+    Dots(usize),
+}
+
+#[cfg(any(test, feature = "paint-record"))]
+mod glyphs {
+    use super::Painted;
+    use core::cell::{Cell, RefCell};
+    use std::vec::Vec;
+
+    const KEPT: usize = 1 << 16;
+
+    std::thread_local! {
+        static KEEPING: Cell<bool> = const { Cell::new(false) };
+        static LOG: RefCell<Vec<Painted>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub fn keep() {
+        KEEPING.set(true);
+    }
+
+    pub fn push(glyph: Painted) {
+        if KEEPING.get() {
+            LOG.with_borrow_mut(|log| {
+                if log.len() == KEPT {
+                    log.clear();
+                }
+                log.push(glyph);
+            });
+        }
+    }
+
+    pub fn take() -> Vec<Painted> {
+        LOG.take()
+    }
+}
+
+/// Log the glyphs this thread paints from now on, for `take_glyphs`.
+#[inline(always)]
+pub fn keep_glyphs() {
+    #[cfg(any(test, feature = "paint-record"))]
+    glyphs::keep();
+}
+
+#[cfg(any(test, feature = "paint-record"))]
+pub(crate) fn glyph(glyph: impl FnOnce() -> Painted) {
+    glyphs::push(glyph());
+}
+
+/// The glyphs painted since the last take, in paint order.
+#[cfg(any(test, feature = "std"))]
+pub fn take_glyphs() -> std::vec::Vec<Painted> {
+    #[cfg(any(test, feature = "paint-record"))]
+    return glyphs::take();
+    #[cfg(not(any(test, feature = "paint-record")))]
+    std::vec::Vec::new()
 }
 
 /// Record the rows this thread paints from now on.

@@ -5,7 +5,7 @@ use crate::compare::Tap;
 use crate::devices::Model;
 use crate::recording::{Outcome, Recording};
 use crate::route::Route;
-use crate::screen::{Frame, TextRun};
+use crate::screen::{Drawn, Frame, TextRun};
 use crate::session::Session;
 use crate::world::{Vehicle, World};
 use device_api::input::{Input, Point, Role};
@@ -73,12 +73,18 @@ pub struct Screen {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<u16>,
+    pub glyphs: Vec<Drawn>,
     pub look: Look,
 }
 
 impl Screen {
     pub fn frame(&self) -> Frame<'_> {
-        Frame::new(self.width, self.height, &self.pixels, self.look)
+        Frame {
+            width: self.width,
+            height: self.height,
+            pixels: &self.pixels,
+            glyphs: &self.glyphs,
+        }
     }
 
     pub fn text(&self) -> String {
@@ -603,6 +609,7 @@ impl Sim {
             width: frame.geometry.width,
             height: frame.geometry.height,
             pixels: frame.pixels.clone(),
+            glyphs: frame.glyphs.clone(),
             look: self.look(),
         }
     }

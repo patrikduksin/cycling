@@ -26,7 +26,8 @@ loop's order and serves the terminal backend. The world and its observers:
   field says), and survives a CPU-only `RESTART`; power
   loss restarts it too. Those timings are inferred, not measured on C606.
 - `route.rs` and `gps.rs`: GPX or synthetic routes and a receiver that emits NMEA.
-- `screen.rs`: reads text from the frame buffer with the shared 5x7 font.
+- `screen.rs`: the text a frame shows, from the glyphs the shell's text paints
+  logged (`record::take_glyphs`), each kept while the panel still shows it.
 - `devices.rs`, `storage.rs`: display, input, power, buzzer, battery, and file or
   memory media with injected torn writes; memory media survives a power loss.
 - `rides.rs`: reads recorded rides back with VANA's journal decoder.
@@ -133,10 +134,7 @@ test, written only when running it fails the check. Each prints its sizes
 before and after. `--shrink-budget SECONDS` bounds each shrink (60 by default)
 and `--no-shrink` turns it off. `--seed S` prints the session step by step, `--minutes N`
 runs fresh seeds on several threads and prints coverage of pages by button and
-the skipped guards, and `--fixed` runs a fixed seed set. The `fuzz_planted`
-test proves the fuzzer: behind the `planted-bug`
-feature, VANA's recovery forgets a ride that lost power while paused, and the
-test finds that bug from a seed and finds it again from the same seed.
+the skipped guards, and `--fixed` runs a fixed seed set.
 Every pass also checks VANA's `Runtime::broken()` (`apps/vana/src/app/invariants.rs`),
 so a rule broken in a session panics, and the panic is a finding.
 

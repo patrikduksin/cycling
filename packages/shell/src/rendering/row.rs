@@ -10,6 +10,8 @@
 //! once a call; `span_shown`, `each`, `each_over` and `pixels_mut` write
 //! colours already shown.
 use super::record::{self, Kind};
+#[cfg(any(test, feature = "paint-record"))]
+use super::record::{Font, Painted};
 use super::text::glyph;
 use super::work;
 use core::ops::Range;
@@ -123,6 +125,16 @@ impl<'a> Row<'a> {
     pub fn look(&self) -> Look {
         self.look
     }
+    #[cfg(any(test, feature = "paint-record"))]
+    pub(crate) fn log_glyph(&self, x: usize, character: u8, font: Font, color: Shown) {
+        record::glyph(|| Painted {
+            row: self.pixels.as_ptr() as usize,
+            column: x.wrapping_sub(self.origin),
+            character,
+            font,
+            color: color.0,
+        });
+    }
     /// The colour this row shows for palette colour `color`.
     #[inline]
     pub fn ink(&self, color: u16) -> Shown {
@@ -230,6 +242,14 @@ impl<'a> Row<'a> {
         let color = self.ink(color);
         let line = (self.y - top) / scale;
         let advance = 6 * scale;
+        #[cfg(any(test, feature = "paint-record"))]
+        if self.y == top {
+            for (i, &character) in label.iter().enumerate() {
+                if character != b' ' {
+                    self.log_glyph(left + i * advance, character, Font::Dots(scale), color);
+                }
+            }
+        }
         let end = self.clip().end;
         for (i, &character) in label.iter().enumerate() {
             let start = left + i * advance;

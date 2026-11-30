@@ -262,9 +262,9 @@ fn a_ride_whose_card_fails(sim: &mut Sim) {
     sim.pair(&["HEART RATE", "POWER METER"]);
     sim.ride_at(28.0, 200.0, 140.0, 85.0);
     sim.start_ride();
-    sim.advance(minutes(2));
+    sim.advance(seconds(20));
     sim.fail_bulk(0, 100);
-    sim.advance(minutes(1));
+    sim.advance(seconds(35));
     sim.stop_ride();
 }
 
@@ -289,9 +289,9 @@ fn a_ride_whose_card_goes_missing(sim: &mut Sim) {
     sim.pair(&["HEART RATE", "POWER METER"]);
     sim.ride_at(28.0, 200.0, 140.0, 85.0);
     sim.start_ride();
-    sim.advance(minutes(2));
+    sim.advance(seconds(20));
     sim.fit_bulk(Presence::Missing);
-    sim.advance(minutes(1));
+    sim.advance(seconds(35));
     sim.stop_ride();
 }
 
@@ -439,6 +439,11 @@ fn a_short_ride_with_every_sensor(sim: &mut Sim) {
     sim.stop_ride();
 }
 
+fn swept_with_every_sensor() -> Vec<String> {
+    let recording = mutations::record(equip(hashed().boot()), a_short_ride_with_every_sensor);
+    mutations::kinds(recording.trace)
+}
+
 #[test]
 fn every_sensor_input_mutated_shows_in_its_replay() {
     let recording = mutations::record(equip(hashed().boot()), a_short_ride_with_every_sensor);
@@ -470,6 +475,7 @@ fn every_sensor_input_mutated_shows_in_its_replay() {
             "OwnedFlash::read",
             "OwnedFlash::program",
         ],
+        &[],
     );
     let marked = mutations::with_too_large(recording.trace);
     let caught = mutations::replay(&recording, marked);
@@ -485,7 +491,11 @@ fn a_power_meter_calibrated(sim: &mut Sim) {
 #[test]
 fn every_ant_send_mutated_shows_in_its_replay() {
     let recording = mutations::record(equip(hashed().boot()), a_power_meter_calibrated);
-    mutations::assert_every_mutation_shows(&recording, &["Ant::send_status", "Ant::request"]);
+    mutations::assert_every_mutation_shows(
+        &recording,
+        &["Ant::send_status", "Ant::request"],
+        &swept_with_every_sensor(),
+    );
 }
 
 fn a_course_from_the_phone(sim: &mut Sim) {
@@ -519,6 +529,7 @@ fn every_phone_input_mutated_shows_in_its_replay() {
             "ReadWrite::owned_read",
             "ReadWrite::owned_write",
         ],
+        &swept_with_every_sensor(),
     );
 }
 
@@ -550,11 +561,13 @@ fn every_fault_input_mutated_shows_in_its_replay() {
             "Power::brightness",
             "OwnedFlash::program",
         ],
+        &swept_with_every_sensor(),
     );
 }
 
 #[test]
 fn every_card_fault_mutated_shows_in_its_replay() {
+    let swept = swept_with_every_sensor();
     for scenario in [a_ride_whose_card_fails, a_ride_whose_card_goes_missing] {
         let mut sim = hashed();
         sim.fit_bulk(Presence::Ready);
@@ -562,6 +575,7 @@ fn every_card_fault_mutated_shows_in_its_replay() {
         mutations::assert_every_mutation_shows(
             &recording,
             &["ReadWrite::owned_read", "ReadWrite::owned_write"],
+            &swept,
         );
     }
 }
@@ -576,5 +590,6 @@ fn every_power_input_mutated_shows_in_its_replay() {
             "PowerControl::status",
             "PoweredOff",
         ],
+        &swept_with_every_sensor(),
     );
 }

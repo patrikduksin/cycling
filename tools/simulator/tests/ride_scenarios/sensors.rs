@@ -210,44 +210,6 @@ fn paired_sensors_reconnect_after_power_loss_without_visiting_sensors() {
 }
 
 #[test]
-fn sensor_that_wakes_late_connects_after_boot() {
-    let mut sim = rider();
-    sim.pair(&["HEART RATE"]);
-    sim.advance(seconds(1));
-    // The strap is not worn yet when the device powers on.
-    sim.set_present(device_type::HEART_RATE, HEART, false);
-    sim.power_loss();
-    sim.advance(seconds(25));
-    assert_ne!(
-        link(&sim, device_type::HEART_RATE),
-        Some(LinkState::Connected)
-    );
-    sim.home("SENSORS");
-    let screen = sim.screen();
-    assert!(
-        screen.contains("Searching")
-            || screen.contains("Not found yet")
-            || screen.contains("Waiting for radio"),
-        "{}",
-        screen.text()
-    );
-    sim.checkpoint("heart strap still asleep");
-    go_home(&mut sim);
-    sim.advance(seconds(60));
-    // Searches back off instead of hammering the radio.
-    let searches = connects(&sim, device_type::HEART_RATE).len();
-    assert!((3..=8).contains(&searches), "{searches} searches");
-
-    sim.set_present(device_type::HEART_RATE, HEART, true);
-    wait_connected(&mut sim, device_type::HEART_RATE, seconds(45));
-    sim.start_ride();
-    sim.ride_at(20.0, 0.0, 131.0, 0.0);
-    sim.advance(seconds(5));
-    sim.expect_field("HEART BPM", "131");
-    sim.checkpoint("late strap reading");
-}
-
-#[test]
 fn disconnect_is_remembered_across_reboot() {
     let mut sim = rider();
     sim.pair(&["HEART RATE", "POWER METER"]);

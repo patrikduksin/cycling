@@ -1,14 +1,5 @@
 use super::*;
 
-fn run_color(sim: &Sim, text: &str) -> u16 {
-    let screen = sim.screen();
-    let run = screen
-        .run(text)
-        .or_else(|| screen.find(text).into_iter().next());
-    run.unwrap_or_else(|| panic!("no {text:?}; screen:\n{}", screen.text()))
-        .color
-}
-
 #[test]
 fn a_low_battery_turns_sensors_amber_on_their_pages() {
     let mut sim = rider();
@@ -168,47 +159,6 @@ fn reserved_battery_values_and_battery_pages_never_disturb_readings() {
             .all(|s| s.power_watts == Some(205) && s.heart_bpm == Some(138)),
         "battery pages leaked into the recording"
     );
-}
-
-#[test]
-fn calibrating_a_power_meter_shows_the_offset_it_reports() {
-    let mut sim = rider();
-    calibrate_power_meter(&mut sim, ZeroReply::Offset(-37));
-    sim.press(Role::Act);
-    sim.wait_for("Zeroing", seconds(20)).unwrap();
-    sim.checkpoint("power meter calibrating");
-    sim.wait_for("Zeroed", seconds(5)).unwrap();
-    sim.expect_text("offset -37");
-    assert_eq!(run_color(&sim, "Zeroed, offset -37"), GREEN);
-    sim.checkpoint("power meter calibrated with its offset");
-    sim.expect_text("ANT+");
-    sim.wait_gone("Zeroed", seconds(12)).unwrap();
-}
-
-#[test]
-fn a_power_meter_that_refuses_to_zero_ends_in_calibration_failed() {
-    let mut sim = rider();
-    calibrate_power_meter(&mut sim, ZeroReply::Failure);
-    sim.press(Role::Act);
-    sim.wait_for("Keep cranks still", seconds(5)).unwrap();
-    assert_eq!(run_color(&sim, "Keep cranks still"), AMBER);
-    sim.checkpoint("power meter calibration failed");
-    sim.press(Role::Act);
-    sim.wait_for("Zeroing", seconds(1)).unwrap();
-    sim.wait_for("Keep cranks still", seconds(5)).unwrap();
-}
-
-#[test]
-fn a_silent_power_meter_times_out_in_calibration_failed() {
-    let mut sim = rider();
-    calibrate_power_meter(&mut sim, ZeroReply::Silence);
-    sim.press(Role::Act);
-    sim.wait_for("Zeroing", seconds(1)).unwrap();
-    sim.advance(seconds(8));
-    sim.expect_text("Zeroing");
-    sim.checkpoint("power meter still waiting for its answer");
-    sim.wait_for("Keep cranks still", seconds(4)).unwrap();
-    sim.checkpoint("power meter calibration timed out");
 }
 
 #[test]

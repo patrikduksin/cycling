@@ -6,37 +6,36 @@ fn manual_laps_keep_each_effort() {
 }
 
 #[test]
-fn auto_lap_closes_every_five_kilometres() {
+fn auto_lap_closes_a_lap_every_set_distance() {
     let mut sim = rider();
     sim.pair(&["POWER METER", "SPEED/CAD"]);
+    sim.option("AUTO_LAP", "1");
     sim.start_ride();
     sim.ride_at(30.0, 220.0, 0.0, 90.0);
-    sim.advance(minutes(9) + seconds(50));
+    sim.advance(minutes(1) + seconds(50));
     sim.expect_no_text("LAP 1 ");
-    // 5 km at 30 km/h is ten minutes, plus the seconds sensors take to report.
-    sim.wait_for("LAP 1 10:0", seconds(30)).unwrap();
-    let toast = sim.screen().find("LAP 1 10:").remove(0).text;
-    assert!(
-        toast.starts_with("LAP 1 10:0") && toast.ends_with(" 220W"),
-        "{toast}"
-    );
-    sim.checkpoint("auto lap toast at 5 km");
-    // The wheel reads 29.9 km/h, so each 5 km takes a few seconds over ten minutes.
-    sim.wait_for("LAP 2 10:", minutes(11)).unwrap();
-    let toast = sim.screen().find("LAP 2 10:").remove(0).text;
-    assert!(toast.starts_with("LAP 2 10:0"), "{toast}");
+    sim.wait_for("LAP 1 02:0", seconds(30)).unwrap();
+    let toast = sim.screen().find("LAP 1 02:").remove(0).text;
+    assert!(toast.ends_with(" 220W"), "{toast}");
+    sim.checkpoint("auto lap toast at 1 km");
+    sim.wait_for("LAP 2 02:0", minutes(3)).unwrap();
     sim.advance(seconds(30));
     sim.stop_ride();
     let laps = fit_laps(&mut sim);
     let triggers: Vec<u64> = laps.iter().map(|lap| lap[&24]).collect();
     assert_eq!(triggers, [2, 2, 7]);
     for lap in &laps[..2] {
-        assert_near("lap km", lap[&9] as f64 / 100_000.0, 5.0, 0.05);
+        assert_near("lap km", lap[&9] as f64 / 100_000.0, 1.0, 0.02);
     }
 }
 
-/// A 2 km loop ridden at 30 km/h with AUTO LAP set to START; `jitter_m`
-/// is the receiver's error per axis. Ends riding on the main page.
+const LOOP_M: f64 = 600.0;
+const _: () = assert!(
+    LOOP_M as u64 * 1_000 > vana::ride::laps::AT_START_MIN_MM
+        && LOOP_M as u64 * 3_600 / 30 > vana::ride::laps::AT_START_MIN_MS,
+    "the first pass of the start, at 30 km/h, closes a lap"
+);
+
 fn at_start_rider(jitter_m: f64) -> Sim {
     auto_lap_rider(jitter_m, "START")
 }
@@ -44,7 +43,7 @@ fn at_start_rider(jitter_m: f64) -> Sim {
 fn auto_lap_rider(jitter_m: f64, choice: &str) -> Sim {
     let mut sim = rider();
     sim.pair(&["POWER METER", "SPEED/CAD"]);
-    sim.ride_route(Route::loop_around(Point::new(-33.45, -70.66), 2_000.0, 0.0));
+    sim.ride_route(Route::loop_around(Point::new(-33.45, -70.66), LOOP_M, 0.0));
     if jitter_m > 0.0 {
         sim.set_gps_quality(true, 1.8, jitter_m);
     }
@@ -68,29 +67,16 @@ fn position_laps(sim: &mut Sim) -> usize {
 #[test]
 fn auto_lap_at_start_closes_a_lap_each_time_round_a_loop() {
     let mut sim = at_start_rider(0.0);
-    // Two kilometres at 30 km/h is four minutes; the lap closes about 35 m past
-    // the start, a few seconds on.
-    sim.advance(minutes(3) + seconds(30));
+    sim.advance(seconds(60));
     sim.expect_no_text("LAP 1 ");
-    sim.wait_for("LAP 1 04:", seconds(40)).unwrap();
-    let toast = sim.screen().find("LAP 1 04:").remove(0).text;
+    sim.wait_for("LAP 1 01:", seconds(40)).unwrap();
+    let toast = sim.screen().find("LAP 1 01:").remove(0).text;
     assert!(toast.ends_with(" 220W"), "{toast}");
     sim.checkpoint("lap toast at the start, first loop");
 
-    sim.wait_for("LAP 2 04:", seconds(300)).unwrap();
-    let toast = sim.screen().find("LAP 2 04:").remove(0).text;
-    assert!(
-        toast.starts_with("LAP 2 04:0") || toast.starts_with("LAP 2 04:1"),
-        "{toast}"
-    );
-    sim.checkpoint("lap toast at the start, second loop");
-
-    sim.wait_for("LAP 3 ", seconds(300)).unwrap();
-    let toast = sim.screen().find("LAP 3 ").remove(0).text;
-    assert!(
-        toast.starts_with("LAP 3 03:5") || toast.starts_with("LAP 3 04:0"),
-        "{toast}"
-    );
+    for lap in ["LAP 2 01:1", "LAP 3 01:1"] {
+        sim.wait_for(lap, seconds(90)).unwrap();
+    }
     sim.checkpoint("lap toast at the start, third loop");
     sim.advance(seconds(20));
     sim.stop_ride();
@@ -105,7 +91,7 @@ fn auto_lap_at_start_closes_a_lap_each_time_round_a_loop() {
     assert_eq!(triggers, [3, 3, 3, 7]);
     let distances: Vec<u64> = laps.iter().map(|lap| lap[&9]).collect();
     for centimetres in &distances[..3] {
-        assert!((199_000..=208_000).contains(centimetres), "{distances:?}");
+        assert!((59_000..=68_000).contains(centimetres), "{distances:?}");
     }
     assert_eq!(saved_session(&mut sim)[&26], 4, "FIT laps");
 }
@@ -113,7 +99,7 @@ fn auto_lap_at_start_closes_a_lap_each_time_round_a_loop() {
 #[test]
 fn auto_lap_at_start_counts_each_loop_once_through_gps_jitter() {
     let mut sim = at_start_rider(12.0);
-    sim.advance(minutes(12) + seconds(30));
+    sim.advance(seconds(3 * 72 + 30));
     sim.stop_ride();
     assert_eq!(position_laps(&mut sim), 3);
     assert_eq!(saved_session(&mut sim)[&26], 4, "FIT laps");
@@ -126,14 +112,14 @@ fn auto_lap_at_start_counts_each_loop_once_through_gps_jitter() {
 fn auto_lap_at_start_detection_table() {
     use shell_simulator::route::{distance_m, from_e7};
     use vana::ride::log::LapStart;
-    let start = Route::loop_around(Point::new(-33.45, -70.66), 2_000.0, 0.0).at(0.0);
+    let start = Route::loop_around(Point::new(-33.45, -70.66), LOOP_M, 0.0).at(0.0);
     println!(
         "| GPS jitter per axis | loops ridden | laps detected | lap began this far past the start (m) |"
     );
     println!("| :-- | :-- | :-- | :-- |");
     for jitter in [0.0, 3.0, 8.0, 12.0, 20.0] {
         let mut sim = at_start_rider(jitter);
-        sim.advance(minutes(20) + seconds(30));
+        sim.advance(seconds(5 * 72 + 30));
         sim.stop_ride();
         let rides = sim.rides();
         let off: Vec<f64> = rides[0]
@@ -311,7 +297,7 @@ fn a_lap_just_before_the_finish_is_kept_with_the_ride() {
 fn a_lap_pressed_just_before_the_start_keeps_both_laps() {
     let pass_ms = {
         let mut sim = at_start_rider(0.0);
-        sim.wait_for("LAP 1 04:", minutes(5)).unwrap();
+        sim.wait_for("LAP 1 01:", minutes(2)).unwrap();
         sim.now()
     };
     let mut sim = at_start_rider(0.0);

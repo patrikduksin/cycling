@@ -1,10 +1,6 @@
-//! The recorder's two bounded counts, whose fields only this module writes:
-//! the samples waiting for their batch record, and the next slot to append.
 use crate::ride::laps::Marks;
 use crate::ride::log::{SAMPLES_PER_BATCH, Sample};
 
-/// Samples waiting for one batch record, never more than it holds, and the
-/// lap marks waiting for a sample of their own.
 #[derive(Default)]
 #[cfg_attr(test, derive(Clone, Hash))]
 pub(super) struct Batch {
@@ -29,8 +25,7 @@ impl Batch {
         self.samples.clear();
     }
 
-    /// Store `sample` at `active_ms` with the oldest waiting lap mark; a full
-    /// batch takes nothing and keeps its marks.
+    /// A full batch takes nothing, and keeps its lap marks.
     pub(super) fn take(&mut self, sample: Sample, active_ms: u64) -> bool {
         if self.full() {
             return false;
@@ -43,8 +38,6 @@ impl Batch {
     }
 }
 
-/// The medium's slots, the reserved terminal slot included, and the next
-/// one to append, which is never past them.
 #[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 #[cfg_attr(test, derive(Hash))]
@@ -54,7 +47,6 @@ pub(super) struct Slots {
 }
 
 impl Slots {
-    /// What a scan found; a head past the medium reads as a full medium.
     pub(super) fn scanned(len: usize, next: usize) -> Self {
         Self {
             len,
@@ -74,8 +66,28 @@ impl Slots {
         self.next
     }
 
-    /// The next slot was appended.
     pub(super) fn advance(&mut self) {
         self.next = (self.next + 1).min(self.len);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ride::log::LapStart;
+
+    #[test]
+    fn a_full_batch_takes_no_sample_and_keeps_its_lap_marks() {
+        let mut batch = Batch::default();
+        for at in 0..SAMPLES_PER_BATCH as u64 {
+            assert!(batch.take(Sample::default(), at * 1_000));
+        }
+        batch.laps.push(LapStart::Manual);
+        assert!(!batch.take(Sample::default(), 9_000));
+        assert_eq!(batch.len(), SAMPLES_PER_BATCH);
+        assert!(batch.laps.lap_waiting());
+        batch.clear();
+        assert!(batch.take(Sample::default(), 9_000));
+        assert_eq!(batch.stored()[0].lap, Some(LapStart::Manual));
     }
 }

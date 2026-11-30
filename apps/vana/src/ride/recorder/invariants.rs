@@ -22,7 +22,8 @@ impl Recorder {
     pub(crate) fn outstanding_token(&self) -> Option<u32> {
         match self.lifecycle {
             Lifecycle::Preparing { token, .. } => Some(token),
-            lifecycle => lifecycle
+            _ => self
+                .lifecycle
                 .done()
                 .map(|result| result.token)
                 .or_else(|| self.waiting().map(|(_, token)| token)),

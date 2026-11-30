@@ -175,8 +175,8 @@ fn ride(records: impl IntoIterator<Item = (Kind, usize)>) -> Vec<Entry> {
         .collect()
 }
 
-/// The starting media, grouped where their searches meet: an initialize or
-/// a wipe leaves the same empty journal, so each group shares one search.
+/// The starting media, in groups that each share one search and its seen
+/// states.
 pub(super) fn media() -> Vec<Vec<(&'static str, Medium)>> {
     let batch = (Kind::Samples, SAMPLES_PER_BATCH);
     let closed = ride([(Kind::Start, 0), (Kind::Finish, 0)]);

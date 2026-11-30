@@ -7,17 +7,13 @@
 //! write, and FORMAT's wipe.
 //! `drive` makes one event's calls into the recorder, and `observe` reads it
 //! through public methods only. The rules in `rules` read a `World`: the state
-//! with its `Env`, what the call returned and what `observe` saw. Its one
-//! read of private state, `broken`, sits at its top.
+//! with its `Env`, what the call returned and what `observe` saw.
 //!
 //! A scan answers `More` before its last answer, as the real journals do, and
 //! two of the starting volumes answer `Foreign` and `Corrupt` with no catalog.
 //! A probe is a rule the search must break, because the edge that breaks it
 //! reaches what the probe names. `rules::SCAN_ANSWER_PROBES` names those three
 //! scan answers.
-//!
-//! Media whose searches meet, at the empty journal an initialize or a wipe
-//! leaves, share one search; each group runs on its own thread.
 //!
 //! A FORMAT wipe of the journal is an outside event here. It finishes, fails
 //! with or without the erase, or is cut and finished at the next boot. While
@@ -509,8 +505,7 @@ fn keeps_the_rules(
 }
 
 fn keeps_the_rules_from_every_medium(bounds: &'static Bounds, budget: usize) {
-    let reached = keeps_the_rules(medium::media(), bounds, budget, rules::SCAN_ANSWER_PROBES);
-    let mut reached = reached;
+    let mut reached = keeps_the_rules(medium::media(), bounds, budget, rules::SCAN_ANSWER_PROBES);
     reached.sort_unstable();
     reached.dedup();
     let mut variants = Recorder::VARIANTS.to_vec();

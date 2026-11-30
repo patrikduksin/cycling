@@ -88,9 +88,7 @@ enum Lifecycle {
         step: usize,
         token: u32,
     },
-    /// Its ask is a start.
     Ready(Inbox),
-    /// Its ask is a start.
     Saved(Inbox),
     Running {
         ride: OpenRide,
@@ -103,13 +101,11 @@ enum Lifecycle {
         token: u32,
         stop: Stop,
     },
-    /// Its ask is a resume.
     Paused {
         ride: OpenRide,
         inbox: Inbox,
     },
     Recovering,
-    /// Its ask is a start.
     Recovered(Inbox),
     Full {
         open: bool,
@@ -140,21 +136,6 @@ impl Lifecycle {
         }
     }
 
-    /// The request waiting for its record: a start, or in `Paused` a resume.
-    fn asked(&self) -> Option<Ask> {
-        match self {
-            Self::Ready(Inbox::Asked(ask))
-            | Self::Saved(Inbox::Asked(ask))
-            | Self::Recovered(Inbox::Asked(ask))
-            | Self::Paused {
-                inbox: Inbox::Asked(ask),
-                ..
-            } => Some(*ask),
-            _ => None,
-        }
-    }
-
-    /// The last operation's completion, until the app takes it.
     fn done(&self) -> Option<ResultEvent> {
         match self {
             Self::Ready(Inbox::Done(done))
@@ -227,9 +208,6 @@ impl OpenRide {
     }
 }
 
-/// A journal between operations: idle, one request its lifecycle allows
-/// waiting for its record, or the last operation's completion until the app
-/// takes it.
 #[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 #[cfg_attr(test, derive(Hash, PartialEq))]
@@ -327,8 +305,7 @@ pub struct Recorder {
     medium: Medium,
     lifecycle: Lifecycle,
     checkpoint_due: bool,
-    /// The last catalog scanned or rebuilt, but for its head: `slots` keeps
-    /// that.
+    /// Its `next_slot` is zero; `slots` holds the head.
     catalog: Catalog,
     slots: Option<Slots>,
     accumulated_ms: u64,
@@ -510,15 +487,17 @@ impl Recorder {
     }
 
     fn waiting(&self) -> Option<(Action, u32)> {
-        if let Lifecycle::Stopping { token, stop, .. } = self.lifecycle {
-            return Some((stop.action(), token));
+        match self.lifecycle {
+            Lifecycle::Stopping { token, stop, .. } => Some((stop.action(), token)),
+            Lifecycle::Ready(Inbox::Asked(ask))
+            | Lifecycle::Saved(Inbox::Asked(ask))
+            | Lifecycle::Recovered(Inbox::Asked(ask)) => Some((Action::Start, ask.token)),
+            Lifecycle::Paused {
+                inbox: Inbox::Asked(ask),
+                ..
+            } => Some((Action::Resume, ask.token)),
+            _ => None,
         }
-        let ask = self.lifecycle.asked()?;
-        let action = match self.lifecycle {
-            Lifecycle::Paused { .. } => Action::Resume,
-            _ => Action::Start,
-        };
-        Some((action, ask.token))
     }
 
     /// Recovered with an interrupted ride whose closing record is still to be
@@ -685,20 +664,20 @@ impl Recorder {
     /// FORMAT wiped the journal: it holds no rides, and the host Clear
     /// the wipe carried out, if any, completes.
     pub fn wiped(&mut self, clear: Option<u32>) {
-        let kept = match self.lifecycle {
-            Lifecycle::Ready(inbox) | Lifecycle::Saved(inbox) | Lifecycle::Recovered(inbox) => {
-                inbox
-            }
-            lifecycle => lifecycle.done().map_or(Inbox::Idle, Inbox::Done),
-        };
-        let cleared = clear.map(|token| {
-            Inbox::Done(ResultEvent {
+        let inbox = match clear {
+            Some(token) => Inbox::Done(ResultEvent {
                 action: None,
                 token,
                 ok: true,
-            })
-        });
-        self.emptied(cleared.unwrap_or(kept));
+            }),
+            None => match self.lifecycle {
+                Lifecycle::Ready(inbox) | Lifecycle::Saved(inbox) | Lifecycle::Recovered(inbox) => {
+                    inbox
+                }
+                lifecycle => lifecycle.done().map_or(Inbox::Idle, Inbox::Done),
+            },
+        };
+        self.emptied(inbox);
     }
 
     fn emptied(&mut self, inbox: Inbox) {
@@ -724,7 +703,6 @@ impl Recorder {
         self.lifecycle.take_done()
     }
 
-    /// The completion `take_result` would take.
     #[cfg(test)]
     pub(crate) fn result(&self) -> Option<ResultEvent> {
         self.lifecycle.done()
@@ -1045,8 +1023,6 @@ impl Recorder {
         };
     }
 
-    /// What the app reads when the journal stops: the waiting operation's
-    /// failure, or the completion it has not taken yet.
     fn stop_result(&self) -> Option<ResultEvent> {
         let Some((action, token)) = self.waiting() else {
             return self.lifecycle.done();
@@ -1132,19 +1108,19 @@ impl Recorder {
             }
             (Record::Event { .. }, Lifecycle::Stopping { ride, token, stop }) => {
                 self.accumulated_ms = active_ms;
-                let done = Inbox::Done(done(stop.action(), token));
+                let inbox = Inbox::Done(done(stop.action(), token));
                 match stop {
                     Stop::Pause { .. } => {
                         self.lifecycle = Lifecycle::Paused {
                             ride: ride.committed(active_ms),
-                            inbox: done,
+                            inbox,
                         };
                     }
                     Stop::Finish { .. } | Stop::FinishPaused => {
                         self.batch.laps = Marks::default();
                         self.close(ride.summary, Kind::Finish, active_ms, false);
                         self.catalog.next_ride_id = ride.id.wrapping_add(1).max(1);
-                        self.lifecycle = Lifecycle::Saved(done);
+                        self.lifecycle = Lifecycle::Saved(inbox);
                     }
                 }
             }

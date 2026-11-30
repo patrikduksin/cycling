@@ -1,18 +1,18 @@
 //! The climb page's road: which stretch it is, the readings it gives, and
 //! the profile chart precomputed per frame for `paint_chart`.
 use crate::compose::data::{Data, Metric};
-use crate::ride::climb::{Climbs, PROFILE_LEN, ProfileSample, STEP_MM, Steepness, Summary};
-use crate::ride::climb_ahead::Pinned;
-use crate::screens::chrome::{Rect, Row, ZONES, mix};
-use crate::screens::scaled::Scaled;
-use crate::screens::theme::{LAYOUT, Theme};
-use crate::screens::workout::{Text, View};
+use crate::screens::workout::View;
 use core::fmt::Write;
+use vana_domain::ride::climb::{Climbs, PROFILE_LEN, ProfileSample, STEP_MM, Steepness, Summary};
+use vana_domain::ride::climb_ahead::Pinned;
+use vana_draw::chrome::{Rect, Row, ZONES, mix};
+use vana_draw::scaled::Scaled;
+use vana_draw::text::Text;
+use vana_draw::theme::{LAYOUT, Theme};
 
 /// The most columns the chart has: the whole panel, which a tree may give
 /// it.
-const COLUMNS: usize =
-    crate::screens::scaled::largest!(crate::screens::limits::PANELS, |at| at.panel.width);
+const COLUMNS: usize = super::largest!(vana_draw::limits::PANELS, |at| at.panel.width);
 const _: () = assert!(COLUMNS < NO_RIDER as usize, "a column's index is a u8");
 /// A flat road spans at least 20 m of chart height, so it stays flat.
 pub(super) const MIN_SPAN_DM: i32 = 200;
@@ -240,10 +240,8 @@ struct Bar(u16);
 const TOP_BITS: u32 = 9;
 const NO_TOP: u16 = (1 << TOP_BITS) - 1;
 const BEHIND_BIT: u16 = 1 << (TOP_BITS + 3);
-const _: () = assert!(
-    crate::screens::scaled::largest!(crate::screens::limits::PANELS, |at| at.panel.height)
-        < NO_TOP as usize
-);
+const _: () =
+    assert!(super::largest!(vana_draw::limits::PANELS, |at| at.panel.height) < NO_TOP as usize);
 
 impl Bar {
     const EMPTY: Self = Self(NO_TOP);

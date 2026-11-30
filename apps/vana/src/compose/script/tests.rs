@@ -13,14 +13,14 @@ use crate::compose::registry::{SCRIPT, VALUE};
 use crate::compose::reject::{Place, Reject, Why};
 use crate::compose::solve::{Rect16, Solved};
 use crate::compose::tile::Form;
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::scaled::BASE;
 use core::cell::Cell;
 use firmware_shell::rendering::font::SPILL;
 use std::boxed::Box;
 use std::string::ToString;
 use std::time::Instant;
 use std::vec::Vec;
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::scaled::BASE;
 
 fn no_cues(_: u8) -> Controls {
     Controls::FREE

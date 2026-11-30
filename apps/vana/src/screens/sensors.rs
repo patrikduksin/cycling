@@ -11,7 +11,7 @@ pub use message::{CalibrationNote, MenuMessage};
 pub use shown::{List, Part, Reading, Row, Search, reading, widest};
 pub use slot::{Connection, Selected};
 
-use crate::sensors::ant::device_type;
+use vana_domain::sensors::ant::device_type;
 
 /// What a sensor of one ANT device type is called: in a list's row, and
 /// at the top of its page.

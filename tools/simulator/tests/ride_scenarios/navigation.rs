@@ -69,7 +69,7 @@ fn ride_until_sign(
 }
 
 fn readings_at(sim: &Sim) -> Vec<(u16, usize, usize)> {
-    use vana::screens::chrome::{CADENCE, HEART, POWER, SPEED};
+    use vana_draw::chrome::{CADENCE, HEART, POWER, SPEED};
     sim.screen()
         .frame()
         .read()

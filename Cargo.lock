@@ -243,6 +243,8 @@ dependencies = [
  "static_cell",
  "trouble-host",
  "vana",
+ "vana-domain",
+ "vana-draw",
 ]
 
 [[package]]
@@ -1584,6 +1586,8 @@ dependencies = [
  "serde",
  "serde-json-core",
  "vana",
+ "vana-domain",
+ "vana-draw",
 ]
 
 [[package]]
@@ -2860,6 +2864,8 @@ dependencies = [
  "sha2",
  "terrain",
  "vana",
+ "vana-domain",
+ "vana-draw",
 ]
 
 [[package]]
@@ -3333,7 +3339,6 @@ name = "vana"
 version = "0.1.0"
 dependencies = [
  "device-api",
- "firmware-build",
  "firmware-services",
  "firmware-shell",
  "flate2",
@@ -3341,7 +3346,32 @@ dependencies = [
  "libm",
  "log",
  "terrain",
+ "vana-domain",
+ "vana-draw",
  "wamr",
+]
+
+[[package]]
+name = "vana-domain"
+version = "0.1.0"
+dependencies = [
+ "device-api",
+ "firmware-services",
+ "firmware-shell",
+ "heapless 0.9.3",
+ "libm",
+ "log",
+ "terrain",
+]
+
+[[package]]
+name = "vana-draw"
+version = "0.1.0"
+dependencies = [
+ "device-api",
+ "firmware-build",
+ "firmware-shell",
+ "heapless 0.9.3",
 ]
 
 [[package]]

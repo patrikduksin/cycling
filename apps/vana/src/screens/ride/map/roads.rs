@@ -1,6 +1,6 @@
 use super::pose::{CLOSEST, Pose, Reach};
-use crate::ride::geo::Frame as RideFrame;
 use terrain::{PackId, Road, RoadClass, TileKey};
+use vana_domain::ride::geo::Frame as RideFrame;
 
 pub const TILES: usize = terrain::WANTED;
 pub const POINTS: usize = 8_192;
@@ -51,7 +51,7 @@ impl Detail {
 }
 
 const ROADS_FETCHED_FOR: super::Ground = {
-    let at = crate::screens::scaled::BASE;
+    let at = vana_draw::scaled::BASE;
     super::ground(&at, super::ground_rect(&at))
 };
 

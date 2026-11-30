@@ -1,13 +1,15 @@
 //! The course sign in three forms: a banner across a data page, a badge on
 //! the map and a chip on the main page.
-use super::Device;
-use super::chrome::{self, MUTED, RAISED, Rect, Row, WHITE, blend, paint_rounded_over, rounded};
-use super::icons::{SignForm, SignGlyph, StaticIcon};
 use super::ride::RidePage;
-use super::scaled::{Scaled, Track};
-use crate::ride::course::nav::{Distance, Glyph, Sign, Unit};
 use core::fmt::Write;
 use firmware_shell::rendering::font::{Align, FaceRole, Label, Line};
+use vana_domain::ride::course::nav::{Distance, Glyph, Sign, Unit};
+use vana_draw::Device;
+use vana_draw::chrome::{
+    self, MUTED, RAISED, Rect, Row, WHITE, blend, paint_rounded_over, rounded,
+};
+use vana_draw::icons::{SignForm, SignGlyph, StaticIcon};
+use vana_draw::scaled::{Scaled, Track};
 
 pub const TURN_FILL: u16 = chrome::rgb(0x0a, 0x6f, 0xe0);
 pub const OFF_FILL: u16 = chrome::rgb(0xd6, 0x74, 0x00);

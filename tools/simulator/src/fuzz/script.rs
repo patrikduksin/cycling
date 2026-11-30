@@ -404,7 +404,10 @@ pub fn print(name: &str, calls: &[Call], then: &str) -> String {
         ("Route::", "shell_simulator::route::Route"),
         ("Side::", "shell_simulator::world::{Side, Vehicle}"),
         ("Kept {", "shell_simulator::sim::Kept"),
-        ("TrainingProfile {", "vana::ride::zones::TrainingProfile"),
+        (
+            "TrainingProfile {",
+            "vana_domain::ride::zones::TrainingProfile",
+        ),
     ] {
         if uses(named) {
             let _ = writeln!(out, "    use {import};");

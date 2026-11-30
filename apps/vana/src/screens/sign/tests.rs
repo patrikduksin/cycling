@@ -1,9 +1,10 @@
 use super::*;
-use crate::screens::chrome::{BLACK, Shown};
-use crate::screens::panels::ALL;
+use crate::screens::ride::ClimbLent;
 use crate::screens::workout::{Page, View};
-use crate::screens::{C606, Device, ride::ClimbLent};
 use std::vec::Vec;
+use vana_draw::chrome::{BLACK, Shown};
+use vana_draw::panels::ALL;
+use vana_draw::{C606, Device};
 
 fn turn(glyph: Glyph, metres: u32) -> Sign {
     Sign::Turn {

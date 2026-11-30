@@ -5,7 +5,7 @@ use crate::compose::input::{Action, Button, OnPage};
 use crate::compose::node::{Node, Size};
 use crate::compose::registry::{LINE, SPACE};
 use crate::compose::tiles::line::Say;
-use crate::screens::cue::Icon;
+use vana_draw::cue::Icon;
 
 pub const fn say(say: Say) -> Node {
     Node::leaf(LINE, say as u8, Size::CONTENT)

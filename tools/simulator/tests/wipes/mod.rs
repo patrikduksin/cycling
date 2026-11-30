@@ -124,7 +124,7 @@ pub fn device_with_a_ride_on_internal_flash(name: &str) -> (Sim, String) {
 pub fn device_with_a_full_internal_journal(name: &str) -> (Sim, String) {
     use device_api::storage::OwnedFlash;
     let (mut sim, slots) = device_with_a_ride_on_internal_flash(name);
-    let used = slots.parse::<usize>().unwrap() * vana::ride::log::SLOT_SIZE;
+    let used = slots.parse::<usize>().unwrap() * vana_domain::ride::log::SLOT_SIZE;
     let rest = shell_simulator::storage::DATA_BYTES - used;
     sim.device
         .media
@@ -136,7 +136,7 @@ pub fn device_with_a_full_internal_journal(name: &str) -> (Sim, String) {
     let slots = internal_slots(&mut sim);
     assert_eq!(
         slots,
-        (shell_simulator::storage::DATA_BYTES / vana::ride::log::SLOT_SIZE).to_string(),
+        (shell_simulator::storage::DATA_BYTES / vana_domain::ride::log::SLOT_SIZE).to_string(),
         "every sector holds data"
     );
     (sim, slots)

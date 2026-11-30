@@ -5,14 +5,14 @@
 use super::Runtime;
 use super::cues::Cue;
 use super::navigation::To;
-use crate::ride::auto::{Call, Decision};
-use crate::ride::laps::Lap;
-use crate::ride::log::Status;
-use crate::ride::recorder::Action;
-use crate::screens::chrome::Tone;
 use crate::screens::workout::Page;
 use device_api::input::Role;
 use device_api::input::Role::{Act as ACT, Back as BACK, Move as MOVE};
+use vana_domain::ride::auto::{Call, Decision};
+use vana_domain::ride::laps::Lap;
+use vana_domain::ride::log::Status;
+use vana_domain::ride::recorder::Action;
+use vana_draw::chrome::Tone;
 
 /// A finished lap shows in the status row this long.
 const LAP_TOAST_MS: u64 = 2000;

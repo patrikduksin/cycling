@@ -288,7 +288,9 @@ fn vana_info_lines_count_in_the_trace_hash_and_others_do_not() {
     };
     let none = run(None);
     assert_ne!(none, run(Some("vana::app")));
+    assert_ne!(none, run(Some("vana_domain::ride::recorder")));
     assert_eq!(none, run(Some("firmware_shell::shell")));
+    assert_eq!(none, run(Some("vanadium")));
 }
 
 #[test]

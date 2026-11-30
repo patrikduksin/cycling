@@ -10,9 +10,9 @@ use super::Runtime;
 use super::format::{Event, Scope};
 use super::navigation::To;
 use super::storage::Store;
-use crate::ride::current::VOLATILE_STARTS;
-use crate::ride::medium::Medium;
 use crate::screens::workout::Page;
+use vana_domain::ride::current::VOLATILE_STARTS;
+use vana_domain::ride::medium::Medium;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Protected {

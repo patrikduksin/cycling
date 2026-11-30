@@ -3,7 +3,7 @@
 use super::ride::{ClimbRoad, GAUGE_WIDTH, Mark, Training, gauges};
 use super::workout::{Graphics, View};
 use crate::compose::data::{Count, Data, Effort, Metric, OnGauge, PageData, Shares};
-use crate::ride::zones::TrainingProfile;
+use vana_domain::ride::zones::TrainingProfile;
 
 impl Data for View<'_> {
     fn metric(&self, metric: Metric) -> Option<i32> {
@@ -73,14 +73,14 @@ impl Data for View<'_> {
     }
 
     fn recording(&self) -> bool {
-        self.state == crate::ride::log::Status::Recording
+        self.state == vana_domain::ride::log::Status::Recording
     }
 
-    fn theme(&self) -> &'static super::theme::Theme {
+    fn theme(&self) -> &'static vana_draw::theme::Theme {
         if self.light {
-            &super::theme::LIGHT
+            &vana_draw::theme::LIGHT
         } else {
-            &super::theme::DARK
+            &vana_draw::theme::DARK
         }
     }
 
@@ -141,7 +141,7 @@ impl Data for View<'_> {
     }
 
     fn target(&self, effort: Effort) -> Option<[OnGauge; 2]> {
-        use crate::workout::model::Metric as Asked;
+        use vana_domain::workout::model::Metric as Asked;
         let training = self.training.as_ref().filter(|training| !training.done)?;
         let band = training.now.band?;
         let asked = match band.metric {

@@ -1,11 +1,11 @@
 use super::data::{Data, Reads};
 use super::input::Action;
 use super::solve::{Placed, Rect16};
-use crate::screens::canvas::Canvas;
-use crate::screens::scaled::Scaled;
 use core::fmt;
 use core::marker::PhantomData;
 use firmware_shell::rendering::font::Face;
+use vana_draw::canvas::Canvas;
+use vana_draw::scaled::Scaled;
 
 pub const MAX_FORMS: usize = 6;
 

@@ -1,12 +1,12 @@
 use firmware_shell::rendering::record::{self, Kind};
 use shell_simulator::bench::SCENES;
 use shell_simulator::sim::{Sim, seconds};
-use vana::screens::chrome::{
+use vana::screens::sign::{ARRIVED_FILL, OFF_FILL, TURN_FILL};
+use vana_draw::chrome::{
     ACCENT, AMBER, BLACK, CARD, GREEN, HEART, MUTED, POWER, PRESSED, RAISED, RED, SECONDARY, SPEED,
     TERTIARY, WHITE, ZONES,
 };
-use vana::screens::look::light;
-use vana::screens::sign::{ARRIVED_FILL, OFF_FILL, TURN_FILL};
+use vana_draw::look::light;
 
 fn reach(name: &str) -> Sim {
     let scene = SCENES.iter().find(|scene| scene.name == name).unwrap();

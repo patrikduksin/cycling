@@ -8,10 +8,10 @@
 //! ask for the charger. A vehicle closing from behind sounds the alarm, then a
 //! low, middle or high note by how near it is. The rider can mute cues with
 //! `OPTION SOUNDS`; the radar cues are safety cues and always sound.
-use crate::ride::course::nav::Navigation;
 use device_api::sound::{Pattern, Sound};
 use firmware_services::sound::Sequence;
 use firmware_services::why;
+use vana_domain::ride::course::nav::Navigation;
 
 /// The longest pattern used as the alarm.
 const ALARM_MAX_MS: u16 = 300;
@@ -638,7 +638,7 @@ mod tests {
     }
 
     struct Course {
-        nav: crate::ride::course::nav::Navigator,
+        nav: vana_domain::ride::course::nav::Navigator,
         cues: Cues,
         buzzer: GuardedBuzzer,
         heard: std::vec::Vec<(u64, Cue)>,
@@ -661,8 +661,8 @@ mod tests {
             course
         }
 
-        fn fix(now: u64, off_m: f32, paused: bool) -> crate::ride::course::nav::MatchedFix {
-            crate::ride::course::nav::MatchedFix {
+        fn fix(now: u64, off_m: f32, paused: bool) -> vana_domain::ride::course::nav::MatchedFix {
+            vana_domain::ride::course::nav::MatchedFix {
                 taken_loop_ms: now,
                 along_mm: 100_000,
                 to_end_mm: 10_000_000,
@@ -692,7 +692,7 @@ mod tests {
         }
     }
 
-    use crate::ride::course::nav::{Event, Observed};
+    use vana_domain::ride::course::nav::{Event, Observed};
 
     #[test]
     fn an_off_course_waiting_for_the_buzzer_when_the_ride_pauses_never_sounds() {

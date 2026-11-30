@@ -150,13 +150,13 @@ impl Display for DisplayDevice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Model {
     pub name: &'static str,
-    pub product: vana::Product,
+    pub product: vana_domain::Product,
     pub width: usize,
     pub height: usize,
     pub touch: bool,
     pub buttons: Fixtures,
     /// The panel as VANA lays it out.
-    pub device: &'static vana::screens::Device,
+    pub device: &'static vana_draw::Device,
     pub fitted: Fitted,
     /// Owned regions backed by memory, with their sizes: they never survive
     /// power-off. Every other region is the simulator's durable flash.

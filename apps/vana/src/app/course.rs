@@ -2,27 +2,27 @@
 //! cut off reads the stored course back.
 use super::Runtime;
 use super::cues::Cue;
-use crate::kept;
-use crate::kept::course::{Kept, Seen};
-use crate::ride::breadcrumb::rebuild::Rebuild;
-use crate::ride::breadcrumb::{Breadcrumb, Fix};
-use crate::ride::course::follow::{Follower, Input};
-use crate::ride::course::nav::{Event, Navigation, Sign};
-use crate::ride::course::route_leg::{self, RouteLeg};
-use crate::ride::course::stored::{self, Finder, Finding};
-use crate::ride::course::turns::Turn;
-use crate::ride::course::{self, Course};
-use crate::ride::current::{Outing, Ride};
-use crate::ride::journal::Read;
-use crate::ride::log::{Slot, Status, decode};
-use crate::ride::medium::Medium;
-use crate::screens::chrome::{Toast, Tone};
 pub use crate::screens::ride::MapFrame;
 use crate::screens::ride::map::Ground;
 use crate::screens::ride::{Fetched, FilledMap, MapCache, MapZoom, Track};
 use device_api::bulk::ReadWrite;
+use vana_domain::kept;
+use vana_domain::kept::course::{Kept, Seen};
+use vana_domain::ride::breadcrumb::rebuild::Rebuild;
+use vana_domain::ride::breadcrumb::{Breadcrumb, Fix};
+use vana_domain::ride::course::follow::{Follower, Input};
+use vana_domain::ride::course::nav::{Event, Navigation, Sign};
+use vana_domain::ride::course::route_leg::{self, RouteLeg};
+use vana_domain::ride::course::stored::{self, Finder, Finding};
+use vana_domain::ride::course::turns::Turn;
+use vana_domain::ride::course::{self, Course};
+use vana_domain::ride::current::{Outing, Ride};
+use vana_domain::ride::journal::Read;
+use vana_domain::ride::log::{Slot, Status, decode};
+use vana_domain::ride::medium::Medium;
+use vana_draw::chrome::{Toast, Tone};
 
-pub use crate::ride::breadcrumb::Crumb;
+pub use vana_domain::ride::breadcrumb::Crumb;
 
 /// Points the breadcrumb keeps: 48 KiB, thinned to fit a ride of any length.
 pub const TRACK_CRUMBS: usize = 4096;
@@ -226,7 +226,7 @@ impl Runtime {
 
     pub(super) fn observe_track(
         &mut self,
-        store: &mut impl crate::ride::storage::RideStorage,
+        store: &mut impl vana_domain::ride::storage::RideStorage,
         bulk: &mut impl device_api::bulk::ReadWrite,
         now: u64,
     ) {
@@ -238,7 +238,7 @@ impl Runtime {
 
     fn follow_course(
         &mut self,
-        store: &mut impl crate::ride::storage::RideStorage,
+        store: &mut impl vana_domain::ride::storage::RideStorage,
         bulk: &mut impl device_api::bulk::ReadWrite,
         now: u64,
     ) {
@@ -528,7 +528,7 @@ impl RideTrack {
         ];
         self.follower.handle(Input::Course {
             points: &points,
-            frame: Some(crate::ride::geo::Frame::at((0, 0))),
+            frame: Some(vana_domain::ride::geo::Frame::at((0, 0))),
             read: &mut |_| None,
         });
         for i in 0..9u64 {

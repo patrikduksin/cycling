@@ -12,8 +12,8 @@ use crate::compose::node::{Node, Size};
 use crate::compose::registry::POWER_RING;
 use crate::compose::tiles::line::Say;
 use crate::compose::tiles::power::Ring;
-use crate::screens::cue::Icon;
 use crate::screens::power::Sheet;
+use vana_draw::cue::Icon;
 
 impl ScreenId {
     /// The screen `sheet` shows.

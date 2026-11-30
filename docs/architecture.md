@@ -14,7 +14,9 @@ details into this document.
 
 | Path | Owns |
 | --- | --- |
-| `apps/vana` (`vana`) | Cycling behavior and its presentation: sensor selection and profiles, workout screens, ride state, metrics, recording, recovery, export and app preferences. |
+| `apps/vana` (`vana`) | The cycling application: its `Runtime`, app preferences, tile composition and screens. |
+| `apps/vana-domain` (`vana-domain`) | VANA's domain: ride state, metrics, recording, recovery, export, courses, workouts, sensor selection and profiles, and the files VANA keeps. |
+| `apps/vana-draw` (`vana-draw`) | VANA's drawing primitives: canvas, chrome, themes, icons, key cues, panel scaling and the panels VANA lays out for. |
 | `devices/c606` (`c606-firmware`) | C606 hardware and the firmware assembled for it. Drivers, wiring, HAL resources, interrupts, DMA, memory placement, startup and board quirks live here. Sanitized device research lives in `research/`. Its `device.toml` declares the model's build, flash layout, owned ranges, panel, buttons, product and fitted parts once; its build script generates the drivers' `fitted` constants from it ([tools/firmware-build](../tools/firmware-build/src/manifest.rs)), `cargo dev build` builds from it, and devtools read it for flash. |
 | `packages/device-api` (`device-api`) | Hardware-independent capability contracts and the observations needed to use them. |
 | `packages/shell` (`firmware-shell`) | Foreground presentation, physical-input routing, shared rendering, preferences and inactivity policy. |
@@ -36,26 +38,26 @@ A package earns its boundary by owning behavior, resources or a contract that
 callers can use without learning its internals. File count and line count do not
 decide package boundaries.
 
-Keep VANA's domain logic and screens together while they serve one application.
-Separate their responsibilities inside the package. Extract a domain library when
-a real consumer needs it and the interface is clear. Keep simulated devices with
+VANA is three crates along its layers: `vana-domain` and `vana-draw` at the
+bottom, `vana` above them. Each is checked on its own, so an edit rebuilds only
+the crate it touches and the ones above it. Keep simulated devices with
 the simulator until another consumer needs them. Component drivers can stay
 private to the device that uses them. Screens follow one visual language and
 input model, described in [ui](ui.md).
 
-Inside VANA, the domain lives in `ride/`, `kept/`, `sensors/` and `workout/`.
+VANA's domain is the `vana-domain` crate: `ride/`, `kept/`, `sensors/` and `workout/`.
 `kept/` holds what VANA keeps on FILES beside the ride journals, each file with
 its own record, codec and state machine. `ride/settle.rs` is the save protocol
 and the only code that writes FILES after a recorder result, so a ride's files
-are saved in one order. [`Ride`](../apps/vana/src/ride/current.rs) is the
+are saved in one order. [`Ride`](../apps/vana-domain/src/ride/current.rs) is the
 rider's ride. Its fields are private and every write is a method, so its rules
 live in one file; its module doc gives the order of one recording pass, which
 the trace hash fixes.
-The application layer, `app/`, holds `Runtime` and the glue that turns domain
-state into pages, toasts and redraws; `screens/` draws them. Domain code never imports `crate::app` or
-`crate::screens` and takes what it needs as arguments.
-`tools/xtask/tests/boundaries.rs` enforces this rule in `cargo t`, with no
-exceptions. The ANT search, `sensors/scan.rs`, shows the pure shape: its
+The application layer, `vana`'s `app/`, holds `Runtime` and the glue that turns domain
+state into pages, toasts and redraws; `screens/` draws them with `vana-draw`.
+`vana-domain` depends on neither `vana` nor `vana-draw`, so domain code
+takes what it needs as arguments; `tools/xtask/tests/boundaries.rs` holds each
+crate to its allowed dependencies in `cargo t`. The ANT search, `sensors/scan.rs`, shows the pure shape: its
 `step` reads the radio as a `Seen` value and returns the request to submit,
 and `app/sensor_links.rs` submits it and hands the answer back.
 
@@ -171,7 +173,7 @@ Use typed results and observations; terminal code owns their text formatting.
 Behavior with states, such as the ride screens, a phone session or a sensor
 scan, gets one file named for the behavior beside its owner.
 [Ride control](../apps/vana/src/app/ride_control.rs) and
-[auto-pause](../apps/vana/src/ride/auto.rs) are the models to copy.
+[auto-pause](../apps/vana-domain/src/ride/auto.rs) are the models to copy.
 
 - Use plain enums and `match`, with no crate and no shared trait. Every machine
   here is flat, and a macro would hide its transitions from the compiler's
@@ -190,7 +192,7 @@ scan, gets one file named for the behavior beside its owner.
   of what they touch. An outcome, accepted or refused, comes back to `step` as
   an event.
 - An owner that holds a capability splits its service into `step`, `apply` and
-  `settle`, as [the recorder](../apps/vana/src/ride/recorder.rs) does with its
+  `settle`, as [the recorder](../apps/vana-domain/src/ride/recorder.rs) does with its
   journal.
   - Its state is a `Lifecycle` and an `Inbox`. An operation in progress keeps
     its token in its own variant: a pause or finish in `Stopping`, an
@@ -222,14 +224,14 @@ scan, gets one file named for the behavior beside its owner.
   host sees (page, status, toasts, journal and `RIDE STATUS`), never variants.
   Simulator scenarios stay the acceptance check.
 - Search a machine whose bounded configuration is small with `explore` in
-  [`testing.rs`](../apps/vana/src/testing.rs). It runs the real code breadth
+  [`testing.rs`](../apps/vana-domain/src/testing.rs). It runs the real code breadth
   first from every starting state, checks each named rule on every state and
   edge it reaches, and returns the shortest path to each broken rule. A search
   that closed within its budget claims every reachable state of that
   configuration, up to a fingerprint collision. A truncated search claims
   nothing, so its test fails; shrink the bounds instead. Capacities beyond the
   bounds stay covered by targeted and property tests. The
-  [recorder's search](../apps/vana/src/ride/recorder/explore.rs) is the model
+  [recorder's search](../apps/vana-domain/src/ride/recorder/explore.rs) is the model
   to copy.
 - To rewrite a searched machine, freeze the old copy beside it as a test-only
   module that the search drives and observes on its own, with no shared trait.
@@ -239,7 +241,7 @@ scan, gets one file named for the behavior beside its owner.
 - Hold a rule in a type before writing it as an invariant. The recorder's
   `Lifecycle` carries a waiting start only in Ready, Saved and Recovered, a
   waiting resume only in Paused, and no completion beside an operation; its
-  [`bounds`](../apps/vana/src/ride/recorder/bounds.rs) keep the batch within
+  [`bounds`](../apps/vana-domain/src/ride/recorder/bounds.rs) keep the batch within
   one record and the head within the medium.
 - Enforce a single writer with privacy: make the fields private to the
   owner's module and give it one writer. The page is the model.
@@ -290,7 +292,7 @@ says what a rider sees at each scale step.
   the bottom band, the course sign and the radar strip. Each is a `const fn`
   of the panel's `Scaled` beside the code that paints it (`chrome::status_bar`,
   `chrome::toast_band`, `sign::forms`, `ride::radar_columns`).
-- **Cues come from the buttons.** `screens::Device::of` takes the device's
+- **Cues come from the buttons.** `vana_draw::Device::of` takes the device's
   button fixtures as well as its panel, and `cue::Corners` gives each role the
   corner nearest its button. A screen names the role a cue answers, never a
   corner, so a cue follows its button on any device. Accept refuses a tile

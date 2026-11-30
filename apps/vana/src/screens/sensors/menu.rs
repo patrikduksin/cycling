@@ -2,12 +2,12 @@
 use super::shown::Target;
 use super::slot::{LinkStatus, Selected};
 use super::{CalibrationNote, MenuMessage};
-use crate::screens::theme::{DARK, Tone};
-use crate::sensors::ant::{BatteryStatus, device_type};
-use crate::sensors::saved::SAVED_CAPACITY;
 use device_api::ant::{DISCOVERY_CAPACITY, Discovery, Identity};
 use device_api::input::Role;
 use firmware_shell::input::Input;
+use vana_domain::sensors::ant::{BatteryStatus, device_type};
+use vana_domain::sensors::saved::SAVED_CAPACITY;
+use vana_draw::theme::{DARK, Tone};
 
 const DEBOUNCE_MS: u64 = 350;
 

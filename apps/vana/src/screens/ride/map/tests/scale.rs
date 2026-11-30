@@ -22,14 +22,14 @@ fn distances_of_four_to_seven_figures() -> std::vec::Vec<u64> {
 /// label that fits beside the distance, or none.
 #[test]
 fn the_scale_label_shows_whole_beside_every_distance_at_every_reach() {
-    use crate::screens::chrome::layout::text;
     use firmware_shell::rendering::font::SPILL;
+    use vana_draw::chrome::layout::text;
     const ROUND: [(f32, &str); 3] = [(250.0, "250 M"), (100.0, "100 M"), (50.0, "50 M")];
     const AHEAD_M: core::ops::RangeInclusive<u16> = 150..=1_000;
     let ride = track_crumbs(&[(0.0, 0.0), (0.0, 800.0)]);
     let distances = distances_of_four_to_seven_figures();
     let mut drawn_pairs = 0;
-    for device in crate::screens::panels::ALL {
+    for device in vana_draw::panels::ALL {
         let (foot, at) = (laid(device).foot, &device.scaled);
         let (caption, figures) = (at.face(FaceRole::Caption), at.face(FaceRole::Foot20));
         let shown = |mm: u64| {
@@ -99,7 +99,7 @@ fn the_scale_label_shows_whole_beside_every_distance_at_every_reach() {
                 let bar = canvas
                     .shapes
                     .iter()
-                    .map(crate::screens::canvas::Shape::bounds)
+                    .map(vana_draw::canvas::Shape::bounds)
                     .find(|rect| rect.top == foot.bar.top && rect.left == foot.bar.left)
                     .map(|rect| rect.width());
                 let drawn = label.map(|(name, rect)| (bar, name.as_str(), rect.right));

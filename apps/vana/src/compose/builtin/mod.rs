@@ -7,12 +7,12 @@ use super::node::{Flags, MAX_NODES, Node, What};
 use super::parse::{Screen, Screens};
 use super::registry;
 use super::solve::{MAX_LEAVES, Placed, Rect16, Solved};
-use crate::screens::Device;
-use crate::screens::canvas::Canvas;
-use crate::screens::chrome::Rect;
-use crate::screens::cue::Keys;
 use crate::screens::ride::RidePage;
 use crate::screens::workout::Page;
+use vana_draw::Device;
+use vana_draw::canvas::Canvas;
+use vana_draw::chrome::Rect;
+use vana_draw::cue::Keys;
 
 mod brand;
 mod control_sheet;

@@ -5,13 +5,13 @@ use super::px;
 use crate::compose::data::{Data, Metric, Reads};
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::{ATTENTION_BATTERY, Align, Battery, Gps, LOW_BATTERY, Rect};
-use crate::screens::icons::{StaticIcon, Symbol};
-use crate::screens::scaled::Scaled;
-use crate::screens::theme::{LAYOUT, Theme};
-use crate::screens::workout::Text;
 use core::fmt::Write;
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::{ATTENTION_BATTERY, Align, Battery, Gps, LOW_BATTERY, Rect};
+use vana_draw::icons::{StaticIcon, Symbol};
+use vana_draw::scaled::Scaled;
+use vana_draw::text::Text;
+use vana_draw::theme::{LAYOUT, Theme};
 
 pub struct TopLine;
 
@@ -215,9 +215,9 @@ impl Tile for TopLine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screens::chrome::CHARGE_STEPS;
-    use crate::screens::scaled::BASE;
-    use crate::screens::theme::DARK;
+    use vana_draw::chrome::CHARGE_STEPS;
+    use vana_draw::scaled::BASE;
+    use vana_draw::theme::DARK;
 
     fn drawn(level: Battery) -> (Canvas, usize) {
         let mut out = Canvas::default();

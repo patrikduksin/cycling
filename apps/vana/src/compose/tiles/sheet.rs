@@ -2,12 +2,12 @@ use crate::compose::data::Data;
 use crate::compose::input::{Action, SheetAct};
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::{Align, Rect};
-use crate::screens::icons::{Icon, Sensor, Size, StaticIcon, Symbol};
-use crate::screens::scaled::Scaled;
 use crate::screens::sheet::{PhoneRow, SENSORS};
-use crate::screens::theme::LAYOUT;
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::{Align, Rect};
+use vana_draw::icons::{Icon, Size, StaticIcon, Symbol};
+use vana_draw::scaled::Scaled;
+use vana_draw::theme::LAYOUT;
 
 const BAR_RADIUS: usize = 14;
 const TILE_RADIUS: usize = 18;
@@ -116,7 +116,7 @@ impl Tile for Sensors {
         let middle = (rect.top + rect.bottom) / 2;
         let mut x = rect.left + at.unit(PAD);
         for glance in &facts.sensors {
-            let icon = at.art.sensor(Sensor::of(glance.kind), Size::Small);
+            let icon = at.art.sensor(super::sensor_icon(glance.kind), Size::Small);
             let (ink, dot) = super::home::sensor_colors(theme, glance);
             let drawn = icon_centred(out, icon, (x, middle), ink);
             out.shape(Shape::Disc {

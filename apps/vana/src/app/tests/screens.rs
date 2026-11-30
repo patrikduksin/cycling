@@ -8,11 +8,12 @@ use crate::compose::data::Metric;
 use crate::compose::node::{Node, Size};
 use crate::compose::parse::VERSION;
 use crate::compose::registry::{self, VALUE};
-use crate::testing::{JournalFlash, main_with};
+use crate::testing::main_with;
 use device_api::server::Method;
 use device_api::storage::Region;
 use firmware_services::storage::Journal as ScreensJournal;
 use std::string::String;
+use vana_domain::testing::JournalFlash;
 
 const MAIN: u8 = ScreenId::RideMain.key();
 

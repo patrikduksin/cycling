@@ -6,13 +6,6 @@
 //! journal, so existing tools never act on bulk media by accident.
 use super::Runtime;
 use super::pace::Touched;
-use crate::ride::current::{Op, Request};
-use crate::ride::journal::Read;
-use crate::ride::log::{SLOT_SIZE, Slot, VERSION, transport_checksum};
-use crate::ride::medium::Medium;
-use crate::ride::recorder::{Action, Refused};
-use crate::ride::storage::RideStorage;
-use crate::sensors::ble_profile::Profile;
 use core::fmt::Write;
 use device_api::ble_transport::Selection;
 use device_api::bulk::ReadWrite;
@@ -21,6 +14,13 @@ use device_api::input::InputSource;
 use device_api::power::Power;
 use device_api::storage::OwnedFlash;
 use firmware_shell::shell::Shell;
+use vana_domain::ride::current::{Op, Request};
+use vana_domain::ride::journal::Read;
+use vana_domain::ride::log::{SLOT_SIZE, Slot, VERSION, transport_checksum};
+use vana_domain::ride::medium::Medium;
+use vana_domain::ride::recorder::{Action, Refused};
+use vana_domain::ride::storage::RideStorage;
+use vana_domain::sensors::ble_profile::Profile;
 
 /// Terminal replies older than this report no current sensor reading.
 const SENSOR_REPLY_FRESH_MS: u64 = 3000;
@@ -235,9 +235,10 @@ impl Runtime {
                 } else {
                     profile.lthr_bpm = value;
                 }
-                let Some(profile) =
-                    crate::ride::zones::TrainingProfile::new(profile.ftp_watts, profile.lthr_bpm)
-                else {
+                let Some(profile) = vana_domain::ride::zones::TrainingProfile::new(
+                    profile.ftp_watts,
+                    profile.lthr_bpm,
+                ) else {
                     return "INVALID";
                 };
                 self.preferences.set(profile, now);
@@ -257,7 +258,7 @@ impl Runtime {
                     return "INVALID";
                 };
                 body[index] = byte;
-                let Some(rider) = crate::ride::rider::Rider::decode(body) else {
+                let Some(rider) = vana_domain::ride::rider::Rider::decode(body) else {
                     return "INVALID";
                 };
                 let mut options = self.preferences.options;
@@ -596,7 +597,7 @@ impl Runtime {
             Some((peer, profile)) => {
                 let profile = Profile::from_u8(profile);
                 (
-                    crate::sensors::ble::selection(profile, peer.name.bytes(), peer.address),
+                    vana_domain::sensors::ble::selection(profile, peer.name.bytes(), peer.address),
                     profile,
                 )
             }

@@ -1,10 +1,10 @@
 use crate::compose::data::Data;
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Arg, Form, Forms, Tile, forms};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::WHITE;
-use crate::screens::icons::{Icon as Art, StaticIcon};
-use crate::screens::scaled::Scaled;
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::WHITE;
+use vana_draw::icons::{Icon as Art, StaticIcon};
+use vana_draw::scaled::Scaled;
 
 pub struct Icon;
 

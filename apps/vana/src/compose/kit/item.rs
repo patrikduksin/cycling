@@ -7,12 +7,12 @@ use crate::compose::data::Data;
 use crate::compose::input::{Action, OnPage};
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::Align;
-use crate::screens::icons::{StaticIcon, Symbol};
-use crate::screens::scaled::Scaled;
-use crate::screens::theme::{LAYOUT, Tone};
 use device_api::input::Role;
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::Align;
+use vana_draw::icons::{StaticIcon, Symbol};
+use vana_draw::scaled::Scaled;
+use vana_draw::theme::{LAYOUT, Tone};
 
 pub struct Item;
 

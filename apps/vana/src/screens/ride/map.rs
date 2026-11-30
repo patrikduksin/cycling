@@ -3,24 +3,24 @@ mod pose;
 pub(crate) mod raster;
 mod roads;
 
-use crate::ride::breadcrumb::Crumb;
-use crate::ride::course::follow::Placement;
-use crate::ride::course::nav::{Glyph, Guidance, Sign, Spot};
-use crate::ride::course::route_leg;
-use crate::ride::geo::{Frame as RideFrame, distance};
-use crate::screens::chrome::{
-    ACCENT, AMBER, BLACK, CASING, Look, RIDDEN, Rect, Row, SECONDARY, Shown, WHITE,
-    paint_disc_over, rgb,
-};
-use crate::screens::icons::StaticIcon;
-use crate::screens::limits;
-use crate::screens::look;
-use crate::screens::scaled::Scaled;
 use arrow::{ARROW_OUTLINE_PX, ARROW_SHAFT_HALF_PX, ARROW_STROKES, arrow_shape};
 use pose::{Pose, Projection};
 pub use pose::{Reach, Zoom};
 use raster::{Bar, Class, Cover, Layer, Stroke, Triangle};
 use roads::{Roads, Source};
+use vana_domain::ride::breadcrumb::Crumb;
+use vana_domain::ride::course::follow::Placement;
+use vana_domain::ride::course::nav::{Glyph, Guidance, Sign, Spot};
+use vana_domain::ride::course::route_leg;
+use vana_domain::ride::geo::{Frame as RideFrame, distance};
+use vana_draw::chrome::{
+    ACCENT, AMBER, BLACK, CASING, Look, RIDDEN, Rect, Row, SECONDARY, Shown, WHITE,
+    paint_disc_over, rgb,
+};
+use vana_draw::icons::StaticIcon;
+use vana_draw::limits;
+use vana_draw::look;
+use vana_draw::scaled::Scaled;
 
 type Point = (f32, f32);
 
@@ -56,7 +56,7 @@ pub const BAR_UNITS: u16 = 22;
 pub const FOOT_UNITS: u16 = 30;
 /// The most rows the map's ground has: the whole panel, which a tree may
 /// give it.
-const GROUND_ROWS: usize = crate::screens::scaled::largest!(limits::PANELS, |at| at.panel.height);
+const GROUND_ROWS: usize = super::largest!(limits::PANELS, |at| at.panel.height);
 /// The longest scale bar.
 pub const BAR_MAX_UNITS: usize = 90;
 const PUCK_RINGS_QUARTER_PX: [usize; 2] = [58, 50];
@@ -1015,7 +1015,7 @@ fn puck_top_left(ground: &Ground, (cx, cy): (i32, i32)) -> (usize, usize) {
 
 #[cfg(test)]
 pub(super) fn pixel(frame: &Frame, look: Look, x: usize, y: usize, under: Shown) -> Shown {
-    use crate::screens::chrome::blend;
+    use vana_draw::chrome::blend;
     let Some(ground) = ground_on(frame, y) else {
         return under;
     };
@@ -1069,11 +1069,7 @@ pub(super) fn pixel(frame: &Frame, look: Look, x: usize, y: usize, under: Shown)
             .iter()
             .zip(paints)
             .fold(color, |color, (&radius, &paint)| {
-                over(
-                    color,
-                    paint,
-                    crate::screens::chrome::disc(x, y, cx, cy, radius),
-                )
+                over(color, paint, vana_draw::chrome::disc(x, y, cx, cy, radius))
             })
     };
     if let Some(at) = frame.junction_quarter_px {

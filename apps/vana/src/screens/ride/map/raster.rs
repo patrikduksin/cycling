@@ -1,5 +1,5 @@
-use crate::screens::chrome::{Row, Shown, blend};
-use crate::screens::limits::WIDTH;
+use vana_draw::chrome::{Row, Shown, blend};
+use vana_draw::limits::WIDTH;
 
 pub type Point = (f32, f32);
 

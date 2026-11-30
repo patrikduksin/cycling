@@ -4,16 +4,16 @@ use crate::compose::Flags;
 use crate::compose::builtin::{Laid, ScreenId};
 use crate::compose::registry::{NAV_HEADER, SENSOR_FACTS, SENSOR_LIST, SENSOR_SEARCH};
 use crate::compose::tiles::sensor_list;
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::Rect;
-use crate::screens::cue::{Cue, Icon};
-use crate::screens::theme::{DARK, LIGHT, Tone};
-use crate::screens::{C606, Device, panels};
-use crate::sensors::ant::{Battery, BatteryStatus, device_type};
-use crate::sensors::saved::SAVED_CAPACITY;
 use device_api::ant::{DISCOVERY_CAPACITY, Discovery, Identity};
 use device_api::input::Role;
 use firmware_shell::input::Input;
+use vana_domain::sensors::ant::{Battery, BatteryStatus, device_type};
+use vana_domain::sensors::saved::SAVED_CAPACITY;
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::Rect;
+use vana_draw::cue::{Cue, Icon};
+use vana_draw::theme::{DARK, LIGHT, Tone};
+use vana_draw::{C606, Device, panels};
 
 fn press(button: Role) -> Input {
     Input::Press {
@@ -105,7 +105,7 @@ fn page(menu: &Menu) -> Page {
     menu.diagnostics().page
 }
 
-fn run(menu: &Menu, text: &str) -> Option<crate::screens::canvas::Run> {
+fn run(menu: &Menu, text: &str) -> Option<vana_draw::canvas::Run> {
     canvas(menu).find(text).copied()
 }
 
@@ -180,7 +180,7 @@ fn opening_with_nothing_saved_goes_straight_to_nearby_and_searches() {
     assert_eq!(menu.open(), Some(Action::Scan));
     assert_eq!(page(&menu), Page::Nearby);
     let title = run(&menu, "Nearby").expect("Nearby titles the page");
-    let heading = C606.scaled.face(crate::screens::theme::LAYOUT.face.heading);
+    let heading = C606.scaled.face(vana_draw::theme::LAYOUT.face.heading);
     assert!(core::ptr::eq(title.line.face(), heading));
     assert!(!canvas(&menu).shows("Add sensor"));
     let mut menu = Menu::new();
@@ -366,7 +366,7 @@ fn sensors_added_from_one_search_fold_into_short_rows_then_say_new_on_sensors() 
     );
     assert_eq!(menu.focus(List::Nearby), Some(1), "past the added row");
     assert!(canvas(&menu).shows("Live"));
-    let check = crate::screens::icons::Symbol::CheckDisc;
+    let check = vana_draw::icons::Symbol::CheckDisc;
     let check = C606.scaled.art.symbol(check);
     assert!(canvas(&menu).shapes.iter().any(|shape| matches!(
         shape,
@@ -916,7 +916,7 @@ fn assert_clear_of_cues_on(menu: &Menu, device: &'static Device, what: &str) {
     let texts = canvas
         .runs
         .iter()
-        .filter_map(crate::screens::chrome::layout::text)
+        .filter_map(vana_draw::chrome::layout::text)
         .map(|(_, rect)| rect);
     let boxes: std::vec::Vec<Rect> = texts
         .chain(canvas.shapes.iter().map(Shape::bounds))
@@ -969,7 +969,7 @@ pub(in crate::screens) fn crowded() -> std::vec::Vec<(std::string::String, Menu)
                 millivolts: (slot % 3 != 0).then_some(3_950),
                 identifier: 0,
             }),
-            product: crate::sensors::ant::Product {
+            product: vana_domain::sensors::ant::Product {
                 manufacturer: Some([263, 289, 115][slot % 3]),
                 model: None,
             },

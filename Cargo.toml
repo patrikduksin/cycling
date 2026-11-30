@@ -1,6 +1,6 @@
 [workspace]
-members = ["packages/capability", "packages/device-api", "packages/services", "packages/terrain", "packages/wamr", "packages/shell", "packages/console", "apps/vana", "devices/c606", "tools/simulator", "tools/xtask", "tools/firmware-build", "tools/device"]
-default-members = ["packages/capability", "packages/device-api", "packages/services", "packages/terrain", "packages/wamr", "packages/shell", "packages/console", "apps/vana", "tools/simulator", "tools/xtask", "tools/firmware-build", "tools/device"]
+members = ["packages/capability", "packages/device-api", "packages/services", "packages/terrain", "packages/wamr", "packages/shell", "packages/console", "apps/vana-domain", "apps/vana-draw", "apps/vana", "devices/c606", "tools/simulator", "tools/xtask", "tools/firmware-build", "tools/device"]
+default-members = ["packages/capability", "packages/device-api", "packages/services", "packages/terrain", "packages/wamr", "packages/shell", "packages/console", "apps/vana-domain", "apps/vana-draw", "apps/vana", "tools/simulator", "tools/xtask", "tools/firmware-build", "tools/device"]
 exclude = ["vendor/trouble-host"]
 resolver = "3"
 
@@ -48,6 +48,10 @@ debug = "line-tables-only"
 [profile.dev.package.shell-simulator]
 opt-level = 2
 [profile.dev.package.vana]
+opt-level = 2
+[profile.dev.package.vana-domain]
+opt-level = 2
+[profile.dev.package.vana-draw]
 opt-level = 2
 [profile.dev.package.firmware-shell]
 opt-level = 2

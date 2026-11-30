@@ -1,16 +1,17 @@
 //! The Stats page in both looks.
 use crate::compose::data::Metric;
 use crate::compose::node::Flags;
-use crate::ride::log::{Sample, Status};
-use crate::screens::Device;
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::{Battery, Gps};
-use crate::screens::panels::ALL;
 use crate::screens::ride::RidePage;
-use crate::screens::theme::{DARK, LIGHT, Theme};
-use crate::screens::workout::{Page, Text, View};
+use crate::screens::workout::{Page, View};
 use std::string::String;
 use std::vec::Vec;
+use vana_domain::ride::log::{Sample, Status};
+use vana_draw::Device;
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::{Battery, Gps};
+use vana_draw::panels::ALL;
+use vana_draw::text::Text;
+use vana_draw::theme::{DARK, LIGHT, Theme};
 
 /// One extreme reading of each kind the page shows.
 #[derive(Clone, Copy)]
@@ -123,7 +124,7 @@ fn fills(canvas: &Canvas) -> Vec<u16> {
 
 #[test]
 fn the_page_shows_the_approved_grid_with_its_titles() {
-    let view = view(RIDE, &crate::screens::C606, Flags::NONE, false);
+    let view = view(RIDE, &vana_draw::C606, Flags::NONE, false);
     let canvas = view.canvas();
     for title in [
         "PWR 3S W",
@@ -156,7 +157,7 @@ fn the_page_shows_the_approved_grid_with_its_titles() {
 
 #[test]
 fn power_and_heart_fill_with_their_zones_and_write_in_black() {
-    let view = view(RIDE, &crate::screens::C606, Flags::NONE, false);
+    let view = view(RIDE, &vana_draw::C606, Flags::NONE, false);
     let canvas = view.canvas();
     let profile = &view.profile;
     let power = profile.power_zone(200);
@@ -182,14 +183,14 @@ fn without_a_reading_a_field_has_no_fill_and_shows_a_dash() {
         bpm: None,
         ..RIDE
     };
-    let view = view(empty, &crate::screens::C606, Flags::NONE, false);
+    let view = view(empty, &vana_draw::C606, Flags::NONE, false);
     assert!(fills(view.canvas()).is_empty());
     assert_eq!(color(view.canvas(), "PWR 3S W"), DARK.power);
 }
 
 #[test]
 fn both_looks_draw_one_page_in_their_own_colours() {
-    let device = &crate::screens::C606;
+    let device = &vana_draw::C606;
     let (night, day) = (
         view(RIDE, device, Flags::RADAR, false),
         view(RIDE, device, Flags::RADAR, true),
@@ -223,7 +224,7 @@ fn both_looks_draw_one_page_in_their_own_colours() {
 
 #[test]
 fn the_day_look_paints_white_and_black_untransformed() {
-    let device = &crate::screens::C606;
+    let device = &vana_draw::C606;
     let mut day = view(RIDE, device, Flags::NONE, true);
     let speed = *day.canvas().find("SPD KM/H").unwrap();
     let blank = (speed.left + 4, speed.bottom() + 2);
@@ -236,7 +237,7 @@ fn the_day_look_paints_white_and_black_untransformed() {
 
 #[test]
 fn the_top_line_colours_the_fix_and_the_battery_by_level() {
-    let device = &crate::screens::C606;
+    let device = &vana_draw::C606;
     let mut view = view(RIDE, device, Flags::NONE, false);
     view.battery = Some(Battery::level(14));
     view.gps = Gps::Searching;

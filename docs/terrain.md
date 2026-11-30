@@ -379,7 +379,7 @@ measure the frame time, the extraction and the fill on the device:
 
 ### Climbs ahead
 
-`apps/vana/src/ride/climb_ahead.rs` reruns the ride's own detector, with its
+`apps/vana-domain/src/ride/climb_ahead.rs` reruns the ride's own detector, with its
 thresholds, over the predicted samples. A climb starts at 3% over 200 m and is
 confirmed by 20 m of gain. It ends 10 m below its top, or when the grade over
 200 m falls under 1%. For up to three climbs it records:

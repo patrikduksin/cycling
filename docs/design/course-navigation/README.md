@@ -22,7 +22,7 @@ when, and [UI](../../ui.md#course-sign) how the sign and the
 ## Tokens
 
 The mockups use these values on top of the palette in
-`apps/vana/src/screens/chrome.rs`.
+`apps/vana-draw/src/chrome.rs`.
 
 | Token | Value | Use |
 | --- | --- | --- |

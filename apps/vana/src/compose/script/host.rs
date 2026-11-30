@@ -10,18 +10,18 @@ use super::{LIMIT, Trap};
 use crate::compose::data::{Data, Effort, Metric};
 use crate::compose::solve::Rect16;
 use crate::compose::tile::{Form, Forms};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::{Align, Rect, Ring, TURN};
-use crate::screens::scaled::Scaled;
 use core::ffi::c_void;
 use firmware_shell::rendering::font::{Face, FaceRole, SPILL};
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::{Align, Rect, Ring, TURN};
+use vana_draw::scaled::Scaled;
 
 /// `metric` without a reading.
 const NONE: i32 = i32::MIN;
 /// The longest window `series` draws.
 pub(super) const MAX_SECONDS: i32 = 600;
 /// The most of a guest's text a native reads: what one run holds
-/// ([`on_baseline`](crate::screens::canvas::on_baseline) takes a `Line<24>`).
+/// ([`on_baseline`](vana_draw::canvas::on_baseline) takes a `Line<24>`).
 pub(super) const LONGEST: usize = 24;
 /// What a host call costs before its own work, in instructions: the spike's
 /// graph made 1,400 host calls at about 2.75 µs each on the C606, 14

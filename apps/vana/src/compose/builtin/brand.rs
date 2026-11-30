@@ -34,10 +34,10 @@ mod tests {
     use super::super::{Laid, ScreenId};
     use crate::compose::data::{Data, Effort, Metric, PageData};
     use crate::compose::node::Flags;
-    use crate::screens::brand::DONE;
-    use crate::screens::canvas::Canvas;
-    use crate::screens::chrome::{ACCENT, BLACK, Look, Row, Shown, WHITE};
-    use crate::screens::{Device, panels};
+    use vana_draw::brand::DONE;
+    use vana_draw::canvas::Canvas;
+    use vana_draw::chrome::{ACCENT, BLACK, Look, Row, Shown, WHITE};
+    use vana_draw::{Device, panels};
 
     struct Reveal(u16);
 

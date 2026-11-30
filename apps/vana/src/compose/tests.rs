@@ -9,13 +9,6 @@ use super::registry::{
 use super::reject::{Axis, Misfit, Place, Reject, Why};
 use super::solve::{self, Balance, MAX_RUNS, MAX_SHAPES, Placed, Rect16, Sink, Solved};
 use super::tiles::icon::Glyph;
-use crate::screens::canvas::Canvas;
-use crate::screens::chrome::Rect;
-use crate::screens::cue::Icon;
-use crate::screens::limits::PANELS;
-use crate::screens::scaled::{BASE, Scaled, Track};
-use crate::screens::workout::Text;
-use crate::testing::Rng;
 use core::num::NonZeroU8;
 use device_api::input::Role;
 use firmware_shell::rendering::font::{FaceRole, SPILL};
@@ -24,6 +17,13 @@ use std::format;
 use std::string::ToString;
 use std::vec;
 use std::vec::Vec;
+use vana_domain::testing::Rng;
+use vana_draw::canvas::Canvas;
+use vana_draw::chrome::Rect;
+use vana_draw::cue::Icon;
+use vana_draw::limits::PANELS;
+use vana_draw::scaled::{BASE, Scaled, Track};
+use vana_draw::text::Text;
 
 fn panels() -> Vec<Scaled> {
     PANELS
@@ -957,7 +957,7 @@ fn play_and_back() -> Controls {
         move_: None,
         held: None,
     };
-    Controls::new(buttons, crate::screens::C606.keys)
+    Controls::new(buttons, vana_draw::C606.keys)
 }
 
 #[test]
@@ -1010,7 +1010,7 @@ fn a_tile_is_accepted_clear_of_its_screens_cues_or_refused_at_accept() {
                     );
                     assert!(solve.is_ok());
                     let device = seen.rects[node].unwrap();
-                    let keys = &crate::screens::C606.keys;
+                    let keys = &vana_draw::C606.keys;
                     let clear = cues
                         .shown()
                         .iter()
@@ -1029,7 +1029,7 @@ fn a_tile_is_accepted_clear_of_its_screens_cues_or_refused_at_accept() {
                             !cues
                                 .shown()
                                 .iter()
-                                .any(|cue| cue.covers(drawn_at, &crate::screens::C606)),
+                                .any(|cue| cue.covers(drawn_at, &vana_draw::C606)),
                             "{}({arg}) {width} units wide draws {drawn_at:?} on a tab",
                             kind.name(),
                         );
@@ -1662,7 +1662,7 @@ pub(crate) fn drawn_whole_inside(
     roomy: &Canvas,
     faults: &mut Vec<std::string::String>,
 ) {
-    use crate::screens::chrome::{Look, Shown};
+    use vana_draw::chrome::{Look, Shown};
     let letters = |canvas: &Canvas| -> Vec<u8> {
         canvas
             .runs

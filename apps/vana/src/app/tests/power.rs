@@ -3,12 +3,12 @@ use super::presentation::Screen;
 use super::*;
 use crate::app::navigation::To;
 use crate::app::power::{FAREWELL_MS, Sheet};
-use crate::ride::log::Status;
-use crate::screens::brand::DONE;
 use crate::screens::power::Sheet as View;
 use crate::screens::workout::Page;
-use crate::sensors::ant::device_type::HEART_RATE;
 use device_api::power::{Operation, PowerControl, State, Status as PowerStatus};
+use vana_domain::ride::log::Status;
+use vana_domain::sensors::ant::device_type::HEART_RATE;
+use vana_draw::brand::DONE;
 
 /// Device power control that records requests and answers as told.
 pub(super) struct Switch {
@@ -456,7 +456,7 @@ fn press_to_frame_latency_includes_the_time_spent_drawing() {
 
 #[test]
 fn a_live_radar_keeps_vana_on() {
-    use crate::sensors::ant::device_type::RADAR;
+    use vana_domain::sensors::ant::device_type::RADAR;
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
     let mut screen = Screen::new();
@@ -580,7 +580,7 @@ fn storage_is_ready_when_its_scan_finishes_not_when_vana_first_ticks() {
     let mut now = 100;
     while runtime.ride.internal().status() == Status::Scanning {
         assert!(
-            now < 100 + crate::ride::log::SECTORS as u64 * 10,
+            now < 100 + vana_domain::ride::log::SECTORS as u64 * 10,
             "scan never ended"
         );
         runtime.prepare(&mut journal, &mut MustNotWrite, now);
@@ -675,7 +675,7 @@ fn a_profile_edit_that_cannot_be_saved_is_reported_before_turning_off() {
     let mut runtime = home(&mut journal, &mut radio, &mut screen);
     let mut switch = Switch::new(true);
     // An FTP edit is still settling; this test shell cannot write settings.
-    let edited = crate::ride::zones::TrainingProfile::new(225, 185).unwrap();
+    let edited = vana_domain::ride::zones::TrainingProfile::new(225, 185).unwrap();
     runtime.preferences.set(edited, 1_000);
     runtime.input_received(press(Role::Back), 1_200, 1_200, &mut radio);
     runtime.input_received(press(Role::Act), 1_600, 1_600, &mut radio);
@@ -749,7 +749,7 @@ fn a_ble_cadence_sensor_reports_its_first_live_data() {
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
     let mut runtime = booted(Profile::Cadence);
-    for _ in 0..crate::ride::log::SECTORS {
+    for _ in 0..vana_domain::ride::log::SECTORS {
         tick(&mut runtime, &mut journal, &mut radio, 0);
     }
     let packet = |sequence: u32, ms: u64, data: [u8; 5]| {

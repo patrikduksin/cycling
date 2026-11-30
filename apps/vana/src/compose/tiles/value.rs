@@ -1,11 +1,11 @@
 use crate::compose::data::{Data, Metric};
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Arg, Form, Forms, Tile};
-use crate::screens::canvas::Canvas;
-use crate::screens::chrome::Align;
-use crate::screens::scaled::Scaled;
-use crate::screens::workout::Text;
 use firmware_shell::rendering::font::{FaceRole, SPILL};
+use vana_draw::canvas::Canvas;
+use vana_draw::chrome::Align;
+use vana_draw::scaled::Scaled;
+use vana_draw::text::Text;
 
 pub struct Value;
 

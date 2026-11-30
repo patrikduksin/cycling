@@ -32,7 +32,7 @@ fn live() -> (Runtime, Radio) {
 }
 
 fn sends(radio: &Radio) -> usize {
-    let request = crate::sensors::calibration::request();
+    let request = vana_domain::sensors::calibration::request();
     radio
         .requests
         .iter()
@@ -178,7 +178,7 @@ fn a_request_held_by_a_busy_radio_never_goes_out_once_a_ride_records() {
     let mut journal = Journal::erased();
     let mut runtime = restored(&[power_meter()]);
     let mut radio = Radio::new();
-    for step in 0..crate::ride::log::SECTORS as u64 {
+    for step in 0..vana_domain::ride::log::SECTORS as u64 {
         tick(&mut runtime, &mut journal, &mut radio, step);
     }
     feed(&mut runtime, &mut journal, &mut radio, 1_000, 23_800);

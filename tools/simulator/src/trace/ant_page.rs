@@ -2,7 +2,7 @@
 //! Speed and cadence sensors send revolution counters, so a rate needs the
 //! sensor's packet before; the reader keeps one per sensor.
 //!
-//! Field positions follow VANA's decoders in `apps/vana/src/sensors/ant.rs`
+//! Field positions follow VANA's decoders in `apps/vana-domain/src/sensors/ant.rs`
 //! and `radar.rs`.
 use device_api::ant::Identity;
 use std::collections::HashMap;

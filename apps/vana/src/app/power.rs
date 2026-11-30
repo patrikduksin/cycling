@@ -187,7 +187,7 @@ impl Power {
     pub(super) fn observe(
         &mut self,
         now: u64,
-        sample: &crate::ride::log::Sample,
+        sample: &vana_domain::ride::log::Sample,
         live_sensors: bool,
         power_status: Observation<u8>,
     ) {
@@ -228,7 +228,7 @@ impl Power {
             Sheet::Confirm { unsaved, .. } => Some(View::Confirm { unsaved }),
             Sheet::TurningOff { progress, .. } => Some(View::TurningOff { progress }),
             Sheet::Requested { .. } => Some(View::TurningOff {
-                progress: crate::screens::brand::DONE,
+                progress: vana_draw::brand::DONE,
             }),
             Sheet::Closed => match self.auto {
                 AutoOff::Warning { seconds } => Some(View::Warning { seconds }),
@@ -248,7 +248,7 @@ impl Power {
         {
             let since = *started.get_or_insert(now);
             let elapsed = now.saturating_sub(since).min(FAREWELL_MS);
-            *progress = (elapsed * u64::from(crate::screens::brand::DONE) / FAREWELL_MS) as u16;
+            *progress = (elapsed * u64::from(vana_draw::brand::DONE) / FAREWELL_MS) as u16;
         }
     }
 }
@@ -303,7 +303,7 @@ impl Runtime {
         } = &mut self.power.sheet
         {
             if ok {
-                *drawn |= *progress >= crate::screens::brand::DONE;
+                *drawn |= *progress >= vana_draw::brand::DONE;
             } else {
                 *failed = failed.saturating_add(1);
                 *drawn = *failed >= TURNING_OFF_ATTEMPTS;
@@ -492,7 +492,7 @@ impl Runtime {
         let lit = now.saturating_sub(since) < STANDBY_LIT_MS;
         if !lit {
             if !standby.dark {
-                system.draw_rows(|_, pixels| pixels.fill(crate::screens::chrome::BLACK));
+                system.draw_rows(|_, pixels| pixels.fill(vana_draw::chrome::BLACK));
                 standby.dark = !system.display_error;
             }
             return false;
@@ -513,11 +513,10 @@ impl Runtime {
             )
         });
         let sheet = View::Charging {
-            battery: crate::screens::chrome::Battery {
+            battery: vana_draw::chrome::Battery {
                 percent: percent.unwrap_or(0),
                 charging,
-                phase: (now / STANDBY_FRAME_MS % u64::from(crate::screens::chrome::CHARGE_STEPS))
-                    as u8,
+                phase: (now / STANDBY_FRAME_MS % u64::from(vana_draw::chrome::CHARGE_STEPS)) as u8,
             },
             known: percent.is_some(),
         };
@@ -532,9 +531,9 @@ impl Runtime {
         let canvas = sheet.canvas(laid);
         #[cfg(any(test, feature = "invariants"))]
         View::check_layout(&canvas, self.device);
-        let look = crate::screens::look::look(self.light());
+        let look = vana_draw::look::look(self.light());
         system.draw_rows(|y, pixels| {
-            let row = &mut crate::screens::chrome::Row::new(y, pixels);
+            let row = &mut vana_draw::chrome::Row::new(y, pixels);
             View::paint(&canvas, &[], self.device, &mut row.looked(look));
         });
         true

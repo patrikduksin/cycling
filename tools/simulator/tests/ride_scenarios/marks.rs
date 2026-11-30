@@ -81,7 +81,7 @@ fn holding_move_on_home_marks_and_keeps_the_focus() {
     sim.advance(seconds(3));
     assert!(sim.on_home(), "{}", sim.screen().text());
     let ring = |sim: &Sim| sim.screen().pixels[232 * 240 + 120];
-    let focus = vana::screens::theme::DARK.focus;
+    let focus = vana_draw::theme::DARK.focus;
     assert_eq!(ring(&sim), focus);
     let pressed = sim.device.clock_ms();
     sim.hold(Role::Move, 1600);

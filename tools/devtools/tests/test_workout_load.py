@@ -11,7 +11,7 @@ EXAMPLES = sorted((ROOT / 'tools/devtools/workouts').glob('*.json'))
 
 
 def test_layout_matches_the_device_codec_pin():
-    # The same workout and bytes as `layout_is_pinned` in apps/vana/src/workout/codec.rs.
+    # The same workout and bytes as `layout_is_pinned` in apps/vana-domain/src/workout/codec.rs.
     data = load.encode(
         {
             'name': 'ab',

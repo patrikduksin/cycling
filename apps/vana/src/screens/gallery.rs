@@ -1,19 +1,19 @@
-use super::chrome::{Battery, Gps, Row, Toast, Tone};
 use super::format::{Goes, Shows};
 use super::home::{Home, Strip};
-use super::panels::ALL;
 use super::phone::Shown;
 use super::power::Sheet;
 use super::ride::{ClimbLent, RidePage};
 use super::sensors::Menu;
 use super::workout::{Page, View};
-use super::{Device, look};
 use crate::clock::Local;
 use crate::compose::builtin::{Laids, ScreenId};
-use crate::ride::climb::Summary;
-use crate::ride::log::Status;
 use std::string::String;
 use std::vec::Vec;
+use vana_domain::ride::climb::Summary;
+use vana_domain::ride::log::Status;
+use vana_draw::chrome::{Battery, Gps, Row, Toast, Tone};
+use vana_draw::panels::ALL;
+use vana_draw::{Device, look};
 
 type Fill = fn(&mut View<'static>);
 
@@ -22,11 +22,11 @@ const MORNING: Local = Local(9 * 3600 + 41 * 60);
 const PAGES: &[(&str, &str, Fill)] = &[
     ("brand", "reveal", |v| {
         v.page = Page::Boot;
-        v.reveal = super::brand::DONE / 2;
+        v.reveal = vana_draw::brand::DONE / 2;
     }),
     ("brand", "boot", |v| {
         v.page = Page::Boot;
-        v.reveal = super::brand::DONE;
+        v.reveal = vana_draw::brand::DONE;
     }),
     ("home", "no-sensors", |v| home(v)),
     ("home", "toast", |v| {
@@ -85,8 +85,8 @@ const PAGES: &[(&str, &str, Fill)] = &[
     }),
     ("ride-workout", "ftp-twenty", |v| {
         ride(v, RidePage::Workout, Status::Recording);
-        let player = leak(crate::workout::player::Player::new(
-            crate::workout::fixtures::FTP_TWENTY,
+        let player = leak(vana_domain::workout::player::Player::new(
+            vana_domain::workout::fixtures::FTP_TWENTY,
         ));
         v.training = Some(super::ride::Training::of(player, &v.profile));
         v.compose_main();
@@ -232,7 +232,7 @@ impl Painted {
         Self {
             width: panel.width,
             height: panel.height,
-            below_bar: super::chrome::status_bar(&device.scaled).bottom,
+            below_bar: vana_draw::chrome::status_bar(&device.scaled).bottom,
             pixels: std::vec![0; panel.width * panel.height],
         }
     }

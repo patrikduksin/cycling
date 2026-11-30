@@ -56,7 +56,7 @@ fn next_step(sim: &mut Sim) {
 #[test]
 fn holding_move_on_the_workout_page_extends_the_step_without_a_mark() {
     let mut sim = training_rider();
-    sim.start_workout(&vana::workout::fixtures::VO2_MAX);
+    sim.start_workout(&vana_domain::workout::fixtures::VO2_MAX);
     follow(&mut sim, 60, on_target);
     let left: u64 = sim.workout()["left_s"].parse().unwrap();
     sim.hold(Role::Move, 1_600);
@@ -83,7 +83,7 @@ fn holding_move_on_the_workout_page_extends_the_step_without_a_mark() {
 #[test]
 fn a_structured_workout_runs_its_steps_with_targets_beeps_and_laps() {
     let mut sim = training_rider();
-    sim.start_workout(&vana::workout::fixtures::VO2_MAX);
+    sim.start_workout(&vana_domain::workout::fixtures::VO2_MAX);
     // The workout page leads the ride pages.
     assert_eq!(sim.ride_page_name().as_deref(), Some("ride/workout"));
     sim.expect_text("LEFT");
@@ -169,7 +169,7 @@ fn a_structured_workout_runs_its_steps_with_targets_beeps_and_laps() {
 #[test]
 fn a_thirty_thirty_runs_its_forty_one_steps() {
     let mut sim = training_rider();
-    sim.start_workout(&vana::workout::fixtures::VO2_THIRTY);
+    sim.start_workout(&vana_domain::workout::fixtures::VO2_THIRTY);
     assert_eq!(sim.workout()["step"], "1/41");
     next_step(&mut sim);
     assert_eq!(sim.workout()["step"], "2/41");
@@ -187,7 +187,7 @@ fn a_thirty_thirty_runs_its_forty_one_steps() {
 #[test]
 fn twenty_minute_ftp_test_measures_the_ftp() {
     let mut sim = training_rider();
-    sim.start_workout(&vana::workout::fixtures::FTP_TWENTY);
+    sim.start_workout(&vana_domain::workout::fixtures::FTP_TWENTY);
     // Skip to the twenty minutes with MARK.
     follow(&mut sim, 30, on_target);
     sim.world().power_w = 260.0;
@@ -213,7 +213,7 @@ fn twenty_minute_ftp_test_measures_the_ftp() {
 #[test]
 fn ramp_test_ends_at_failure_and_measures_the_ftp() {
     let mut sim = training_rider();
-    sim.start_workout(&vana::workout::fixtures::FTP_RAMP);
+    sim.start_workout(&vana_domain::workout::fixtures::FTP_RAMP);
     follow(&mut sim, 6 * 60, on_target);
     assert_eq!(
         sim.workout()["step"],
@@ -259,8 +259,8 @@ fn ramp_test_ends_at_failure_and_measures_the_ftp() {
 
 #[test]
 fn a_host_loaded_workout_is_todays_and_rides() {
-    use vana::workout::codec::encode;
-    use vana::workout::model::{Block, Intensity, Length, Step, Target, Workout};
+    use vana_domain::workout::codec::encode;
+    use vana_domain::workout::model::{Block, Intensity, Length, Step, Target, Workout};
     const STEPS: &[Step] = &[
         Step::new(
             Intensity::Warmup,
@@ -301,7 +301,7 @@ fn a_host_loaded_workout_is_todays_and_rides() {
     sim.pair(&["POWER METER", "SPEED/CAD"]);
     let mut damaged = bytes.to_vec();
     damaged[10] ^= 1;
-    sim.put_file(vana::workout::today::FILE, &damaged);
+    sim.put_file(vana_domain::workout::today::FILE, &damaged);
     let (_, today) = sim.command("WORKOUT LOAD");
     assert_eq!(today, "workout=none files=decode");
     assert!(sim.on_home());
@@ -351,7 +351,7 @@ fn a_host_loaded_workout_is_todays_and_rides() {
 #[test]
 fn a_ridden_workout_leaves_files_and_a_free_ride_keeps_it() {
     let mut sim = training_rider();
-    sim.load_workout(&vana::workout::fixtures::FTP_TWENTY);
+    sim.load_workout(&vana_domain::workout::fixtures::FTP_TWENTY);
     sim.home("Just ride");
     sim.wait_for("RECORDING", seconds(2)).unwrap();
     sim.advance(seconds(20));
@@ -359,14 +359,14 @@ fn a_ridden_workout_leaves_files_and_a_free_ride_keeps_it() {
     sim.done();
     assert_eq!(sim.command("WORKOUT LOAD").0, "OK");
     assert_ne!(sim.workout()["workout"], "none", "a free ride keeps it");
-    assert!(sim.file(vana::workout::today::FILE).is_some());
+    assert!(sim.file(vana_domain::workout::today::FILE).is_some());
     sim.expect_text("Today's workout");
 
     sim.press_home_start();
     sim.wait_for("RECORDING", seconds(2)).unwrap();
     sim.advance(seconds(20));
     sim.stop_ride();
-    assert!(sim.file(vana::workout::today::FILE).is_none());
+    assert!(sim.file(vana_domain::workout::today::FILE).is_none());
     sim.done();
     assert_eq!(sim.command("WORKOUT LOAD").0, "OK");
     assert_eq!(sim.workout()["workout"], "none", "ridden, it is gone");

@@ -65,7 +65,7 @@ impl Twin {
     }
 
     /// Today's workout on both, started from Home's card on the guide.
-    fn start_workout(&mut self, workout: &vana::workout::model::Workout) {
+    fn start_workout(&mut self, workout: &vana_domain::workout::model::Workout) {
         self.both(|sim| sim.load_workout(workout));
         self.guide(|sim| {
             sim.press_home_start();
@@ -237,7 +237,7 @@ fn every_ride_page_draws_on_both_test_panels() {
 fn the_workout_page_draws_on_both_test_panels() {
     for model in [WIDE, SMALL] {
         let mut twin = Twin::paired(model, world, &KINDS);
-        twin.start_workout(&vana::workout::fixtures::VO2_MAX);
+        twin.start_workout(&vana_domain::workout::fixtures::VO2_MAX);
         twin.both(|sim| sim.ride_at(30.0, 120.0, 142.0, 90.0));
         twin.advance(seconds(20));
         assert_eq!(twin.guide.ride_page_name().as_deref(), Some("ride/workout"));

@@ -1,19 +1,17 @@
 //! VANA application lifecycle and owned runtime state.
 //! Recording advances independently of presentation and terminal requests.
-use crate::{
-    screens::sensors::Menu,
-    sensors::{ble::Client, ble_profile::Profile},
-};
+use crate::screens::sensors::Menu;
 use device_api::{
     ant::Ant, ble_transport::Ble, input::InputObservation, positioning::Positioning,
     sensors::Snapshot,
 };
+use vana_domain::sensors::{ble::Client, ble_profile::Profile};
 
 mod calibration;
-pub use crate::ride::course::stored::Finder as CourseFinder;
-pub use crate::ride::course::turns::{TURNS as COURSE_TURNS, Turn};
-pub use crate::ride::course::{Course, POINTS as COURSE_POINTS};
 pub use course::{Crumb, MapFrame, MapWork, RideTrack, TRACK_CRUMBS, Timed};
+pub use vana_domain::ride::course::stored::Finder as CourseFinder;
+pub use vana_domain::ride::course::turns::{TURNS as COURSE_TURNS, Turn};
+pub use vana_domain::ride::course::{Course, POINTS as COURSE_POINTS};
 mod commands;
 mod course;
 mod cues;
@@ -50,10 +48,10 @@ mod seen;
 mod sheet;
 mod storage;
 mod sync;
-pub use crate::ride::current::Journals;
 pub use input::HOLD_GAP_MS;
 pub use seen::Seen;
 pub use storage::{Health, StorageHealth, Store};
+pub use vana_domain::ride::current::Journals;
 mod composition;
 mod phone;
 mod sensor_links;
@@ -89,7 +87,7 @@ pub struct Observations<'a, P, I> {
 }
 
 pub struct Runtime {
-    product: crate::Product,
+    product: vana_domain::Product,
     navigation: navigation::Navigation,
     phone: phone::Phone,
     display: presentation::Display,
@@ -103,7 +101,7 @@ pub struct Runtime {
     calibrated: Option<device_api::ant::Identity>,
     readings: readings::Readings,
     sensors: Client,
-    ride: crate::ride::current::Ride,
+    ride: vana_domain::ride::current::Ride,
     sync: sync::Sync,
     notices: ride_control::Notices,
     preferences: preferences::Preferences,
@@ -120,7 +118,7 @@ pub struct Runtime {
     shown: presentation::Shown,
     /// What Ride done shows, from the finish until the next one.
     done: crate::screens::done::Done,
-    alerts: crate::ride::alerts::Alerts,
+    alerts: vana_domain::ride::alerts::Alerts,
     track: Option<&'static mut course::RideTrack>,
     /// The screens the rider changed. Until the device attaches their memory
     /// there are none, and every screen shows its built-in.
@@ -131,7 +129,7 @@ pub struct Runtime {
     micros_clock: Option<fn() -> u64>,
     latency_clock: Option<fn() -> u64>,
     composition: composition::Composition,
-    device: &'static crate::screens::Device,
+    device: &'static vana_draw::Device,
     clock_set: Option<firmware_services::network_time::Anchor>,
 }
 
@@ -185,8 +183,8 @@ impl firmware_services::why::State for Runtime {
 impl Runtime {
     pub fn new(
         profile: Profile,
-        product: crate::Product,
-        device: &'static crate::screens::Device,
+        product: vana_domain::Product,
+        device: &'static vana_draw::Device,
     ) -> Self {
         Self {
             product,
@@ -201,7 +199,7 @@ impl Runtime {
             calibrated: None,
             readings: readings::Readings::default(),
             sensors: Client::new(profile),
-            ride: crate::ride::current::Ride::default(),
+            ride: vana_domain::ride::current::Ride::default(),
             sync: sync::Sync::default(),
             notices: ride_control::Notices::default(),
             preferences: preferences::Preferences::default(),
@@ -216,7 +214,7 @@ impl Runtime {
             motion: motion::Motion::default(),
             shown: presentation::Shown::default(),
             done: crate::screens::done::Done::default(),
-            alerts: crate::ride::alerts::Alerts::default(),
+            alerts: vana_domain::ride::alerts::Alerts::default(),
             track: None,
             overrides: None,
             reported: seen::Reported::default(),
@@ -247,15 +245,16 @@ impl Runtime {
 
     /// The rider's alert choices, from the preferences record; the defaults
     /// if the stored bytes do not decode.
-    pub fn alert_settings(&self) -> crate::ride::alerts::Settings {
-        crate::ride::alerts::Settings::decode(&self.preferences.options.alerts).unwrap_or_default()
+    pub fn alert_settings(&self) -> vana_domain::ride::alerts::Settings {
+        vana_domain::ride::alerts::Settings::decode(&self.preferences.options.alerts)
+            .unwrap_or_default()
     }
 
     /// Use these alert choices and save them once edits settle. Invalid
     /// settings are refused and the current ones kept.
     pub fn set_alert_settings(
         &mut self,
-        settings: crate::ride::alerts::Settings,
+        settings: vana_domain::ride::alerts::Settings,
         now: u64,
     ) -> bool {
         let valid = settings.valid();
@@ -311,11 +310,11 @@ impl Runtime {
     /// and recording wait for `tick`.
     pub fn prepare(
         &mut self,
-        store: &mut impl crate::ride::storage::RideStorage,
+        store: &mut impl vana_domain::ride::storage::RideStorage,
         bulk: &mut impl device_api::bulk::ReadWrite,
         now: u64,
     ) {
-        use crate::ride::log::Status;
+        use vana_domain::ride::log::Status;
         if self.format.stops_own_storage() {
             return;
         }
@@ -327,12 +326,17 @@ impl Runtime {
                 &mut pace::Touched::new(store),
                 &mut pace::Touched::new(bulk),
                 now,
-                crate::ride::log::Sample::default(),
+                vana_domain::ride::log::Sample::default(),
             );
         }
     }
 
-    fn note_milestones(&mut self, now: u64, ant: &impl Ant, sample: &crate::ride::log::Sample) {
+    fn note_milestones(
+        &mut self,
+        now: u64,
+        ant: &impl Ant,
+        sample: &vana_domain::ride::log::Sample,
+    ) {
         use device_api::sensors::Startup;
         if matches!(
             self.startup,
@@ -369,7 +373,7 @@ impl Runtime {
     /// recorders: the internal journal in `store` and the log on `bulk`.
     pub fn tick(
         &mut self,
-        store: &mut impl crate::ride::storage::RideStorage,
+        store: &mut impl vana_domain::ride::storage::RideStorage,
         bulk: &mut impl device_api::bulk::ReadWrite,
         now: u64,
         ant: &mut impl Ant,
@@ -398,8 +402,8 @@ impl Runtime {
             || ble.cadence_tenths.is_some()
             || matches!(
                 self.readings.radar.snapshot(now).status,
-                crate::sensors::radar::Status::Ready
-                    | crate::sensors::radar::Status::ReservedThreat
+                vana_domain::sensors::radar::Status::Ready
+                    | vana_domain::sensors::radar::Status::ReservedThreat
             )
             || ant.channels(now).into_iter().flatten().any(|channel| {
                 channel.link == device_api::ant::LinkState::Connected && !channel.stale

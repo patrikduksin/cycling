@@ -4,9 +4,9 @@ use super::specs;
 use crate::compose::data::Data;
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Forms, Tile};
-use crate::screens::canvas::Canvas;
 use crate::screens::ride::climb::Stretch;
-use crate::screens::scaled::Scaled;
+use vana_draw::canvas::Canvas;
+use vana_draw::scaled::Scaled;
 
 pub struct RoadField;
 

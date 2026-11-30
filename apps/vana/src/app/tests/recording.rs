@@ -1,11 +1,11 @@
 use super::*;
 use crate::app::navigation::To;
-use crate::ride::log::Status;
 use crate::screens::done::Kept;
 use crate::screens::ride::RidePage;
 use crate::screens::workout::Page;
-use crate::sensors::ant::device_type::{HEART_RATE, POWER, SPEED};
 use std::{format, string::String};
+use vana_domain::ride::log::Status;
+use vana_domain::sensors::ant::device_type::{HEART_RATE, POWER, SPEED};
 
 const HEART_72: [u8; 8] = [0, 0, 0, 0, 0, 0, 1, 72];
 /// Power-only page 0x10 with 250 W instantaneous power.
@@ -77,14 +77,14 @@ fn wheel_speed_counts_only_while_its_sensor_is_connected_and_fresh() {
     tick(&mut runtime, &mut journal, &mut radio, 2000);
     assert_eq!(
         runtime.readings.live.speed_mm_s,
-        Some(crate::ride::metrics::WHEEL_MM)
+        Some(vana_domain::ride::metrics::WHEEL_MM)
     );
     // Repeat packets show the wheel has not turned: the speed decays to its bound.
     radio.data(SPEED, wheel(1024, 1), 4900);
     tick(&mut runtime, &mut journal, &mut radio, 4999);
     let decayed = runtime.readings.live.speed_mm_s.unwrap();
     assert!(
-        (1..crate::ride::metrics::WHEEL_MM).contains(&decayed),
+        (1..vana_domain::ride::metrics::WHEEL_MM).contains(&decayed),
         "{decayed}"
     );
     // The transport marks the channel stale before the decoder would.
@@ -121,9 +121,9 @@ fn a_recording_ride_writes_samples_until_finished() {
 
 #[test]
 fn an_update_across_workout_steps_puts_each_part_in_its_steps_lap() {
-    use crate::ride::metrics::Step as Odometer;
-    use crate::workout::model::{Intensity, Length, Step, Target, Workout};
-    use crate::workout::player::{Event, Player};
+    use vana_domain::ride::metrics::Step as Odometer;
+    use vana_domain::workout::model::{Intensity, Length, Step, Target, Workout};
+    use vana_domain::workout::player::{Event, Player};
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
     let mut runtime = ready_runtime(&mut journal, &mut radio);
@@ -151,7 +151,7 @@ fn an_update_across_workout_steps_puts_each_part_in_its_steps_lap() {
             elapsed_ms: 3000,
             distance_mm: 300_000,
         },
-        &crate::ride::log::Sample::default(),
+        &vana_domain::ride::log::Sample::default(),
         None,
         &profile,
         runtime.preferences.options.auto_lap,
@@ -174,8 +174,8 @@ fn an_update_across_workout_steps_puts_each_part_in_its_steps_lap() {
 
 #[test]
 fn a_finished_workout_leaves_the_workout_page_for_the_main_page() {
-    use crate::workout::model::{Intensity, Length, Step, Target, Workout};
-    use crate::workout::player::{Event, Player};
+    use vana_domain::workout::model::{Intensity, Length, Step, Target, Workout};
+    use vana_domain::workout::player::{Event, Player};
     const STEPS: [Step; 1] = [Step::new(Intensity::Work, Length::Open, Target::Free)];
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
@@ -267,7 +267,7 @@ fn ending_a_ride_needs_a_pause_then_an_answer_to_end_ride() {
 
 #[test]
 fn a_lap_is_kept_in_the_journal_and_read_back_by_fit() {
-    use crate::ride::log::{Entry, Kind, LapStart, decode};
+    use vana_domain::ride::log::{Entry, Kind, LapStart, decode};
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
     let mut runtime = ready_runtime(&mut journal, &mut radio);
@@ -305,11 +305,11 @@ fn a_lap_is_kept_in_the_journal_and_read_back_by_fit() {
 
     let mut out = firmware_services::fit::Counter::default();
     let slots = (0..entries.len()).map(|index| journal.slot(index));
-    let plan = crate::ride::fit::write_all(
+    let plan = vana_domain::ride::fit::write_all(
         slots,
         1,
         Default::default(),
-        &crate::testing::PRODUCT,
+        &vana_domain::testing::PRODUCT,
         Some(1_789_000_000_000),
         &mut out,
     )
@@ -419,7 +419,7 @@ fn a_host_finish_while_asking_opens_ride_done_before_the_next_frame() {
 
 #[test]
 fn ending_a_workout_ride_consumes_the_workout_so_the_next_ride_is_free() {
-    use crate::workout::model::{Intensity, Length, Step, Target, Workout};
+    use vana_domain::workout::model::{Intensity, Length, Step, Target, Workout};
     const STEPS: [Step; 1] = [Step::new(Intensity::Work, Length::Open, Target::Free)];
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
@@ -442,11 +442,11 @@ fn ending_a_workout_ride_consumes_the_workout_so_the_next_ride_is_free() {
 
 #[test]
 fn todays_workout_a_failed_read_missed_is_read_once_the_card_answers() {
-    use crate::workout::fixtures::THRESHOLD;
-    use crate::workout::{codec, today};
     use device_api::bulk::{Error, OwnedInfo, ReadWrite, SECTOR_SIZE};
+    use vana_domain::workout::fixtures::THRESHOLD;
+    use vana_domain::workout::{codec, today};
     /// A card that fails every read until it recovers.
-    struct Card(today::tests::Region, bool);
+    struct Card(vana_domain::testing::Region, bool);
     impl ReadWrite for Card {
         fn entropy(&mut self) -> u64 {
             0
@@ -464,8 +464,8 @@ fn todays_workout_a_failed_read_missed_is_read_once_the_card_answers() {
             self.0.owned_write(index, input)
         }
     }
-    let mut region = today::tests::formatted();
-    today::tests::put(&mut region, today::FILE, &codec::encode(&THRESHOLD));
+    let mut region = vana_domain::testing::formatted();
+    vana_domain::testing::put(&mut region, today::FILE, &codec::encode(&THRESHOLD));
     let mut card = Card(region, true);
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
@@ -487,7 +487,7 @@ fn todays_workout_a_failed_read_missed_is_read_once_the_card_answers() {
 
 #[test]
 fn a_workout_ride_saved_while_another_page_shows_is_still_consumed() {
-    use crate::workout::model::{Intensity, Length, Step, Target, Workout};
+    use vana_domain::workout::model::{Intensity, Length, Step, Target, Workout};
     const STEPS: [Step; 1] = [Step::new(Intensity::Work, Length::Open, Target::Free)];
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
@@ -523,7 +523,7 @@ fn a_refused_answer_to_end_ride_returns_to_the_ride_and_says_storage_not_ready()
     ask_to_end(&mut runtime, &mut journal, &mut radio);
     let nobody_waits = 0;
     assert!(runtime.ride.internal_mut().request(
-        crate::ride::recorder::Action::Resume,
+        vana_domain::ride::recorder::Action::Resume,
         2500,
         nobody_waits
     ));
@@ -580,7 +580,7 @@ fn a_failed_finish_read_by_the_host_stays_on_ride_done_and_lets_the_rider_leave(
     assert!(status.ends_with(" pending=0"), "{status}");
     assert!(matches!(
         runtime.ride.request(),
-        crate::ride::current::Request::Completed(result) if !result.ok
+        vana_domain::ride::current::Request::Completed(result) if !result.ok
     ));
     let mut screen = super::presentation::Screen::new();
     assert!(screen.present(&mut runtime, &radio, 5000));
@@ -809,8 +809,8 @@ fn totals_stop_at_an_accepted_finish_while_its_flush_is_pending() {
     // Buttons end only a paused ride; a host finish can land while recording.
     let runtime = delayed_stop(|runtime, _| {
         assert!(runtime.ride.submit(
-            crate::ride::medium::Medium::Internal,
-            crate::ride::recorder::Action::Finish,
+            vana_domain::ride::medium::Medium::Internal,
+            vana_domain::ride::recorder::Action::Finish,
             2100
         ));
     });
@@ -849,7 +849,7 @@ fn climb_on_the_map(runtime: &mut Runtime, foot: f64) {
 fn map_says(runtime: &mut Runtime, generation: u32, road: impl Fn(f64) -> f64) {
     runtime
         .forecast_mut()
-        .update(&crate::ride::climb_ahead::tests::ahead(generation, 5, road));
+        .update(&vana_domain::testing::ahead(generation, 5, road));
     runtime.pin_for_test(true);
 }
 
@@ -1788,8 +1788,8 @@ fn a_ride_moving_to_internal_flash_counts_as_active_work() {
 /// toast for as long as rides go to internal flash.
 #[test]
 fn rides_falling_back_to_internal_flash_carry_a_warning_toast() {
-    use crate::ride::current::Request;
-    use crate::screens::chrome::Tone;
+    use vana_domain::ride::current::Request;
+    use vana_draw::chrome::Tone;
     let mut journal = Journal::erased();
     // Never formatted: rides go to internal flash until it is initialized.
     let mut bulk = FlakyBulk {
@@ -1833,8 +1833,8 @@ fn rides_falling_back_to_internal_flash_carry_a_warning_toast() {
     );
     // The bulk failure that moved a ride is what the fallback names; a
     // failed write on internal flash is never hidden behind it.
-    let failed = Request::Completed(crate::ride::recorder::ResultEvent {
-        action: Some(crate::ride::recorder::Action::Pause),
+    let failed = Request::Completed(vana_domain::ride::recorder::ResultEvent {
+        action: Some(vana_domain::ride::recorder::Action::Pause),
         token: 9,
         ok: false,
     });
@@ -1935,7 +1935,7 @@ fn a_continuation_waits_for_internal_recovery_to_close_the_interrupted_ride() {
 
 #[test]
 fn a_host_action_replaces_the_riders_failure_notice() {
-    use crate::ride::current::Request;
+    use vana_domain::ride::current::Request;
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
     let mut runtime = ready_runtime(&mut journal, &mut radio);
@@ -1944,8 +1944,8 @@ fn a_host_action_replaces_the_riders_failure_notice() {
     settle(&mut runtime, &mut journal, &mut radio, 100);
     host(&mut runtime, &mut journal, 2100, "RIDE STATUS");
     // A rider's write failed on internal flash; the ride page says so.
-    let failed = Request::Completed(crate::ride::recorder::ResultEvent {
-        action: Some(crate::ride::recorder::Action::Pause),
+    let failed = Request::Completed(vana_domain::ride::recorder::ResultEvent {
+        action: Some(vana_domain::ride::recorder::Action::Pause),
         token: 99,
         ok: false,
     });
@@ -1985,7 +1985,7 @@ fn bulk_command(
 
 #[test]
 fn a_failed_host_pause_on_mmc_is_the_hosts_and_the_ride_continues_internally() {
-    use crate::ride::current::Request;
+    use vana_domain::ride::current::Request;
     let mut journal = Journal::erased();
     let mut bulk = FlakyBulk {
         sectors: std::collections::BTreeMap::new(),

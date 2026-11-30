@@ -1,5 +1,5 @@
 //! Page feedback shown on the sensor screen.
-use crate::screens::theme::Tone;
+use vana_draw::theme::Tone;
 
 /// Sensor-page feedback from discovery, startup and rider requests.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

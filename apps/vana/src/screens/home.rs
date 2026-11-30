@@ -1,13 +1,13 @@
-use super::chrome::{Rect, Row};
 use super::sensors::Glance;
-use super::theme::Theme;
-use super::workout::Text;
 use crate::clock::Local;
-use crate::ride::zones::TrainingProfile;
-use crate::workout::model::Name;
-use crate::workout::shape::{PIECES, Piece};
 use core::fmt::Write;
 use heapless::Vec;
+use vana_domain::ride::zones::TrainingProfile;
+use vana_domain::workout::model::Name;
+use vana_domain::workout::shape::{PIECES, Piece};
+use vana_draw::chrome::{Rect, Row};
+use vana_draw::text::Text;
+use vana_draw::theme::Theme;
 
 /// The sensors the widget shows, after the fix.
 pub const SENSORS: usize = 3;

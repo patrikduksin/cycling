@@ -2,8 +2,8 @@ use crate::compose::data::Data;
 use crate::compose::script::{self, SLOTS};
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Arg, Forms, Tile};
-use crate::screens::canvas::Canvas;
-use crate::screens::scaled::Scaled;
+use vana_draw::canvas::Canvas;
+use vana_draw::scaled::Scaled;
 
 /// A tile a WebAssembly module draws: its setting is the slot the module
 /// was installed in (see [`script`]).

@@ -1,6 +1,6 @@
-use crate::ride::log::Status;
 use crate::screens::workout::Page;
 use core::fmt::Write;
+use vana_domain::ride::log::Status;
 
 /// One change the rider can see. Text borrows VANA until the sink returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

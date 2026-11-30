@@ -6,9 +6,9 @@ use super::registry::{GAUGE, ICON, SPACE, UNIT, VALUE, ZONE};
 use super::reject::Reject;
 use super::solve::Solved;
 use super::tiles::icon::Glyph;
-use crate::screens::scaled::Scaled;
 use core::fmt::Write;
 use core::hint::black_box;
+use vana_draw::scaled::Scaled;
 
 const fn tile(component: u8, arg: u8) -> Node {
     Node::leaf(component, arg, Size::CONTENT)

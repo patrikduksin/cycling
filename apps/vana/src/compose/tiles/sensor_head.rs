@@ -5,15 +5,15 @@ use crate::compose::data::Data;
 use crate::compose::kit::px;
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::{Align, Rect};
-use crate::screens::icons::{Icon, Sensor, Size, StaticIcon, Symbol};
-use crate::screens::scaled::Scaled;
 use crate::screens::sensors::{NAMES, Part, Selected, names, reading};
-use crate::screens::theme::{LAYOUT, Theme};
-use crate::screens::workout::Text;
 use core::fmt::Write;
 use firmware_shell::rendering::font::SPILL;
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::{Align, Rect};
+use vana_draw::icons::{Icon, Size, StaticIcon, Symbol};
+use vana_draw::scaled::Scaled;
+use vana_draw::text::Text;
+use vana_draw::theme::{LAYOUT, Theme};
 
 pub struct SensorHead;
 
@@ -45,7 +45,7 @@ fn reading_base(at: &Scaled) -> usize {
 }
 
 fn widest_reading(at: &Scaled) -> usize {
-    use crate::sensors::ant::device_type;
+    use vana_domain::sensors::ant::device_type;
     let (digits, unit) = (at.face(LAYOUT.face.digits_mid), at.face(LAYOUT.face.label));
     let kinds = [
         device_type::POWER,
@@ -93,7 +93,7 @@ fn detail(out: &mut Canvas, at: &Scaled, theme: &Theme, rect: Rect, sensor: Sele
     let (_, state) = sensor.state();
     disc(out, centre, diameter, theme.tone(state));
     disc(out, centre, diameter - 2 * ring, theme.raised);
-    let kind = Sensor::of(sensor.identity.device_type);
+    let kind = super::sensor_icon(sensor.identity.device_type);
     let tile = Rect {
         left: middle - diameter / 2,
         top: rect.top,

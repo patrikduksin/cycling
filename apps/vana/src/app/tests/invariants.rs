@@ -3,12 +3,12 @@ use super::*;
 use crate::app::invariants::Rule;
 use crate::app::navigation::To;
 use crate::app::power::Sheet;
-use crate::ride::log::Status;
-use crate::ride::recorder::Recorder;
-use crate::ride::recorder::invariants as recorder;
 use crate::screens::workout::Page;
-use crate::sensors::ant::device_type::HEART_RATE;
 use std::string::ToString;
+use vana_domain::ride::log::Status;
+use vana_domain::ride::recorder::Recorder;
+use vana_domain::ride::recorder::invariants as recorder;
+use vana_domain::sensors::ant::device_type::HEART_RATE;
 
 fn riding() -> Recorder {
     Recorder::running()
@@ -90,7 +90,7 @@ fn violating(rule: Rule) -> Runtime {
         Rule::DoneWhileRiding => runtime = recording(at_done()),
         Rule::HostTokenOwned => runtime
             .ride
-            .set_host(crate::ride::current::Request::Pending(9)),
+            .set_host(vana_domain::ride::current::Request::Pending(9)),
         Rule::PageWhileWiping => {
             runtime.format = crate::app::format::Format::Running {
                 stage: crate::app::format::Stage::SettleIntent,

@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use vana::ride::log::Kind;
+use vana_domain::ride::log::Kind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum At {

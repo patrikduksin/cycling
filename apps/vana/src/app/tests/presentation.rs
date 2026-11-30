@@ -2,7 +2,6 @@ use super::*;
 use crate::app::navigation::To;
 use crate::screens::sensors::MenuMessage;
 use crate::screens::workout::Page;
-use crate::sensors::ant::device_type::{HEART_RATE, RADAR};
 use device_api::display::Geometry;
 use firmware_shell::rendering::row::Shown;
 use firmware_shell::shell::Shell;
@@ -11,6 +10,7 @@ use std::boxed::Box;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::vec;
+use vana_domain::sensors::ant::device_type::{HEART_RATE, RADAR};
 
 const WIDTH: usize = 240;
 const HEIGHT: usize = 320;
@@ -56,7 +56,7 @@ impl Panel {
     }
     /// The whole frame is `sheet`, pixel for pixel.
     pub(super) fn shows_sheet(&self, sheet: crate::screens::power::Sheet) -> bool {
-        let device = &crate::screens::C606;
+        let device = &vana_draw::C606;
         let laid =
             crate::compose::builtin::Laid::new(sheet.screen(), device, Default::default(), None)
                 .expect("every sheet has a tree");
@@ -64,7 +64,7 @@ impl Panel {
             sheet.canvas(&laid),
             crate::screens::power::Sheet::cues(&laid),
         );
-        let look = crate::screens::chrome::Look::PLAIN;
+        let look = vana_draw::chrome::Look::PLAIN;
         (0..HEIGHT).all(|y| {
             (0..WIDTH).all(|x| {
                 let under = canvas.pixel(look, x, y, Shown(0));
@@ -82,7 +82,7 @@ impl device_api::input::InputSource for Keys {
     fn controls(&self) -> device_api::input::Controls {
         device_api::input::Controls {
             touch: Availability::Unsupported,
-            buttons: crate::screens::limits::C606_BUTTONS,
+            buttons: vana_draw::limits::C606_BUTTONS,
         }
     }
     fn take_edge(&mut self) -> Option<device_api::input::Edge> {
@@ -100,7 +100,8 @@ impl Screen {
     }
 
     pub(super) fn saving() -> Self {
-        let flash = crate::testing::JournalFlash::of(device_api::storage::Region::Configuration);
+        let flash =
+            vana_domain::testing::JournalFlash::of(device_api::storage::Region::Configuration);
         Self::with(Box::leak(Box::new(Store::new(flash))))
     }
 
@@ -199,7 +200,7 @@ fn start_from_home_planned(stop: usize) -> Runtime {
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
     let mut runtime = ready_runtime(&mut journal, &mut radio);
-    runtime.training.today = Some(crate::workout::fixtures::THRESHOLD);
+    runtime.training.today = Some(vana_domain::workout::fixtures::THRESHOLD);
     runtime.navigation.go(To::Page(Page::Home));
     runtime.focus_stop(stop);
     runtime.input_received(press(Role::Act), 2000, 2000, &mut radio);
@@ -214,7 +215,7 @@ fn home_opens_on_today_s_workout_whose_card_starts_it() {
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
     let mut runtime = ready_runtime(&mut journal, &mut radio);
-    runtime.training.today = Some(crate::workout::fixtures::THRESHOLD);
+    runtime.training.today = Some(vana_domain::workout::fixtures::THRESHOLD);
     runtime.navigation.go(To::Page(Page::Home));
     runtime.compose_shown();
     assert_eq!(runtime.focus_index(), 1, "the card, under the widget");
@@ -323,7 +324,7 @@ fn radar_beeps_sound_only_on_the_ride_page() {
 fn an_ant_sensor_stands_for_the_ble_role_in_the_order_the_ride_prefers() {
     use super::super::presentation::ant_stands_for as stands;
     use crate::screens::sensors::Glance;
-    use crate::sensors::ant::device_type::{CADENCE, SPEED, SPEED_CADENCE};
+    use vana_domain::sensors::ant::device_type::{CADENCE, SPEED, SPEED_CADENCE};
     let ant = |kind, live| Glance::ble(kind, live, None);
     for kind in [CADENCE, SPEED_CADENCE] {
         assert!(stands(CADENCE, false, true, &[ant(kind, true)]));

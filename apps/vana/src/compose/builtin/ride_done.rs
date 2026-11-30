@@ -12,8 +12,8 @@ use crate::compose::kit::symbol::Mark;
 use crate::compose::kit::text::Say;
 use crate::compose::node::{Node, Size};
 use crate::compose::registry::{BAR, PICTURE, SPACE, STAT, SYMBOL, TEXT};
-use crate::screens::theme::LAYOUT;
 use device_api::input::Role;
+use vana_draw::theme::LAYOUT;
 
 const fn home(role: Role) -> Option<Button> {
     Some(Button {

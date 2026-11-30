@@ -3,10 +3,10 @@ use super::*;
 use crate::compose::builtin::ScreenId;
 use crate::compose::input::{Action, Go};
 use crate::compose::registry::{DAY_NIGHT, LEVEL, SHEET_SENSORS};
-use crate::ride::log::Status;
-use crate::screens::chrome::Rect;
 use crate::screens::ride::RidePage;
 use crate::screens::workout::Page;
+use vana_domain::ride::log::Status;
+use vana_draw::chrome::Rect;
 
 fn pull(runtime: &mut Runtime, radio: &mut Radio, now: u64) {
     touch(

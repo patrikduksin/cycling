@@ -1,7 +1,7 @@
 use super::plan::Step;
 use crate::rides::Ride;
 use crate::sim::Sim;
-use vana::ride::log::Kind;
+use vana_domain::ride::log::Kind;
 
 pub struct Observation {
     pub at_ms: u64,
@@ -60,8 +60,8 @@ pub fn observe(sim: &mut Sim, card: bool, previous: Option<&Observation>) -> Obs
 }
 
 pub(crate) fn card_rides(sim: &Sim) -> Vec<Ride> {
-    use vana::ride::bulk::{Bulk, BulkState};
-    use vana::ride::journal::{Journal, Read, Scan};
+    use vana_domain::ride::bulk::{Bulk, BulkState};
+    use vana_domain::ride::journal::{Journal, Read, Scan};
     let mut media = (sim.device.replayed_bulk()).unwrap_or_else(|| sim.device.bulk.inspect());
     let mut state = BulkState::default();
     let mut journal = Bulk::new(&mut state, &mut media);
@@ -74,7 +74,7 @@ pub(crate) fn card_rides(sim: &Sim) -> Vec<Ride> {
     };
     let mut bytes = Vec::new();
     for index in 0..catalog.next_slot {
-        let mut slot = vana::ride::log::Slot::default();
+        let mut slot = vana_domain::ride::log::Slot::default();
         if journal.read_slot(index, &mut slot) == Read::Slot {
             bytes.extend_from_slice(&slot.0);
         }
@@ -288,7 +288,7 @@ fn keeps_recording(moment: &Moment) -> Verdict {
     }
     let gained = ride.samples().count().saturating_sub(had);
     let expected = (*ms as usize / 1000 * SAMPLED_PERCENT / 100)
-        .saturating_sub(BATCH_SLACK * vana::ride::log::SAMPLES_PER_BATCH);
+        .saturating_sub(BATCH_SLACK * vana_domain::ride::log::SAMPLES_PER_BATCH);
     if gained < expected {
         return Verdict::Fail(format!(
             "ride {id} gained {gained} samples in {} s of recording",

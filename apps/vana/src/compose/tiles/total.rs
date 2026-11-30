@@ -5,10 +5,10 @@ use crate::compose::data::Metric;
 use crate::compose::solve::Placed;
 use crate::compose::tile::Arg;
 use crate::compose::tile::{Form, Forms, Tile};
-use crate::screens::canvas::Canvas;
-use crate::screens::chrome::Align;
-use crate::screens::scaled::Scaled;
 use firmware_shell::rendering::font::{FaceRole, SPILL};
+use vana_draw::canvas::Canvas;
+use vana_draw::chrome::Align;
+use vana_draw::scaled::Scaled;
 
 pub struct Total;
 
@@ -113,7 +113,7 @@ impl Tile for Total {
             x,
             usize::from(rect.top) + usize::from(caption.fit_height() as u16),
             align,
-            crate::screens::chrome::SECONDARY,
+            vana_draw::chrome::SECONDARY,
         );
         let role = LADDER[usize::from(shown.largest + placed.form)];
         line(

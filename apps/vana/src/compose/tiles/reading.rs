@@ -4,11 +4,11 @@
 use crate::compose::data::{Data, Metric, Reads};
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Arg, Form, Forms, Tile};
-use crate::screens::canvas::Canvas;
-use crate::screens::chrome::{Align, SECONDARY};
-use crate::screens::scaled::Scaled;
-use crate::screens::workout::Text;
 use firmware_shell::rendering::font::{Face, FaceRole, SPILL};
+use vana_draw::canvas::Canvas;
+use vana_draw::chrome::{Align, SECONDARY};
+use vana_draw::scaled::Scaled;
+use vana_draw::text::Text;
 
 pub struct Reading;
 

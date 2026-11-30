@@ -24,7 +24,7 @@ fn the_state_names_every_owner_and_each_field_once() {
     let line = Vec::leak(std::vec![crate::app::Crumb::default(); crate::app::COURSE_POINTS]);
     let turns = Vec::leak(std::vec![crate::app::Turn::default(); crate::app::COURSE_TURNS]);
     let map = Box::leak(Box::new(crate::app::MapFrame::default()));
-    let course = Box::leak(Box::new(crate::ride::course::Course::empty()));
+    let course = Box::leak(Box::new(vana_domain::ride::course::Course::empty()));
     let finder = Box::leak(Box::new(crate::app::CourseFinder::new()));
     let track = crate::app::RideTrack::new(crumbs, line, turns, map, course, finder);
     runtime.attach_track(Box::leak(Box::new(track)));

@@ -42,18 +42,6 @@ use super::commands::NotQueued;
 use super::course::{course_changed, save_turns, upload};
 use super::pace::Touched;
 use super::sync::Confirmed;
-use crate::kept::{self, course::Store};
-use crate::ride::course::gpx;
-use crate::ride::current::Request as Queued;
-use crate::ride::fit::{self, Export, Flow, Plan, Refusal};
-use crate::ride::index::{Activity, Index};
-use crate::ride::journal::Read;
-use crate::ride::log::Slot;
-use crate::ride::medium::Medium;
-use crate::ride::rider::Rider;
-use crate::ride::storage::RideStorage;
-use crate::workout::codec::{DecodeError, ENCODED_MAX};
-use crate::workout::today::{self, LoadError, StoreError};
 use core::fmt::Write;
 use device_api::bulk::ReadWrite;
 use device_api::connectivity::Text;
@@ -65,6 +53,18 @@ use firmware_services::files;
 use firmware_services::fit::{Counter, Sink};
 use firmware_services::http::{Head, query_value};
 use firmware_services::why;
+use vana_domain::kept::{self, course::Store};
+use vana_domain::ride::course::gpx;
+use vana_domain::ride::current::Request as Queued;
+use vana_domain::ride::fit::{self, Export, Flow, Plan, Refusal};
+use vana_domain::ride::index::{Activity, Index};
+use vana_domain::ride::journal::Read;
+use vana_domain::ride::log::Slot;
+use vana_domain::ride::medium::Medium;
+use vana_domain::ride::rider::Rider;
+use vana_domain::ride::storage::RideStorage;
+use vana_domain::workout::codec::{DecodeError, ENCODED_MAX};
+use vana_domain::workout::today::{self, LoadError, StoreError};
 
 mod bond;
 pub(in crate::app) mod page;
@@ -757,7 +757,7 @@ impl Runtime {
 
     /// Whether a medium's rides can be read now, up to which slot.
     fn indexable(&self, medium: Medium) -> Readiness {
-        use crate::ride::log::Status;
+        use vana_domain::ride::log::Status;
         let recorder = self.ride.recorder(medium);
         let known = medium == Medium::Internal || self.ride.bulk_media().log().is_some();
         if known && recorder.exportable() {

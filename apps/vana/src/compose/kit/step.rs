@@ -7,17 +7,17 @@ use crate::compose::data::{Data, Reads};
 use crate::compose::input::Action;
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::{Align, Rect};
 use crate::screens::ride::Training;
 use crate::screens::ride::workout::{clock, km, unit};
-use crate::screens::scaled::Scaled;
-use crate::screens::theme::{LAYOUT, Theme};
-use crate::screens::workout::Text;
-use crate::workout::model::{Intensity, Length, Metric};
-use crate::workout::player::{Left, TestReadout};
 use core::fmt::Write;
 use firmware_shell::rendering::font::{Face, FaceRole};
+use vana_domain::workout::model::{Intensity, Length, Metric};
+use vana_domain::workout::player::{Left, TestReadout};
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::{Align, Rect};
+use vana_draw::scaled::Scaled;
+use vana_draw::text::Text;
+use vana_draw::theme::{LAYOUT, Theme};
 
 pub struct StepTile;
 

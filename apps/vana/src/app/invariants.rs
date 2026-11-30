@@ -1,11 +1,11 @@
 use super::Runtime;
 use super::format::Format;
 use super::power::Sheet;
-use crate::ride::current::Request;
-use crate::ride::medium::Medium;
-use crate::ride::recorder::Action;
-use crate::ride::recorder::invariants as recorder;
 use crate::screens::workout::Page;
+use vana_domain::ride::current::Request;
+use vana_domain::ride::medium::Medium;
+use vana_domain::ride::recorder::Action;
+use vana_domain::ride::recorder::invariants as recorder;
 
 invariants! {
     pub enum Rule of runtime: Runtime {
@@ -36,7 +36,7 @@ invariants! {
                 .is_some_and(|id| !runtime.sync.protects(Medium::Internal, id)),
         VolatileError: "a volatile journal in error"
             if runtime.ride.volatile(Medium::Internal)
-                && runtime.ride.internal().status() == crate::ride::log::Status::Error,
+                && runtime.ride.internal().status() == vana_domain::ride::log::Status::Error,
     }
 }
 

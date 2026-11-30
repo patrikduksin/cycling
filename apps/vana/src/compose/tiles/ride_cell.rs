@@ -4,12 +4,12 @@
 use crate::compose::data::{Data, Metric, Reads};
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Arg, Form, Forms, Tile};
-use crate::screens::canvas::Canvas;
-use crate::screens::chrome::Align;
-use crate::screens::scaled::Scaled;
-use crate::screens::workout::Text;
 use core::fmt::Write;
 use firmware_shell::rendering::font::{Face, FaceRole, SPILL};
+use vana_draw::canvas::Canvas;
+use vana_draw::chrome::Align;
+use vana_draw::scaled::Scaled;
+use vana_draw::text::Text;
 
 pub struct RideCell;
 
@@ -174,7 +174,7 @@ impl Tile for RideCell {
 mod tests {
     use super::*;
     use crate::compose::tile::Tile;
-    use crate::screens::panels::ALL;
+    use vana_draw::panels::ALL;
 
     #[test]
     fn every_cell_value_fits_its_smallest_look() {

@@ -9,17 +9,17 @@
 //! puts the picture's box, and painted a row at a time under the tiles.
 use crate::clock::Day;
 use crate::compose::data::Metric;
-use crate::ride::breadcrumb::Crumb;
-use crate::ride::power_trace::{BARS, PowerTrace};
-use crate::ride::zones::TrainingProfile;
-use crate::screens::canvas::paint_bar;
-use crate::screens::chrome::{Rect, Row, paint_disc_over};
 use crate::screens::ride::map::raster::{Cover, Stroke};
-use crate::screens::scaled::Scaled;
-use crate::screens::theme::Tone;
-use crate::screens::theme::{LAYOUT, Theme};
-use crate::screens::workout::Text;
 use core::fmt::Write;
+use vana_domain::ride::breadcrumb::Crumb;
+use vana_domain::ride::power_trace::{BARS, PowerTrace};
+use vana_domain::ride::zones::TrainingProfile;
+use vana_draw::canvas::paint_bar;
+use vana_draw::chrome::{Rect, Row, paint_disc_over};
+use vana_draw::scaled::Scaled;
+use vana_draw::text::Text;
+use vana_draw::theme::Tone;
+use vana_draw::theme::{LAYOUT, Theme};
 
 const ROUTE_POINTS: usize = 40;
 /// A track that spans less than this, metres, draws no route.

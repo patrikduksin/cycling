@@ -2,7 +2,7 @@ use super::{Builtin, Nodes};
 use crate::compose::input::{Action, Button, Buttons, SheetAct};
 use crate::compose::node::{Node, Size};
 use crate::compose::registry::{DAY_NIGHT, LEVEL, SHEET_PHONE, SHEET_SENSORS, SPACE};
-use crate::screens::cue::Icon;
+use vana_draw::cue::Icon;
 
 pub const BUILTIN: &Builtin = &Builtin {
     tree: || TREE.into_iter().collect::<Nodes>(),

@@ -1,12 +1,12 @@
 use super::cues::Cue;
 use super::presentation::TOAST_MS;
-use crate::ride::log::Status;
-use crate::screens::chrome::{Toast, Tone};
 use crate::screens::ride::RidePage;
 use crate::screens::touch::Touches;
 use crate::screens::workout::{Page, View};
 use device_api::input::Role;
 use firmware_services::why;
+use vana_domain::ride::log::Status;
+use vana_draw::chrome::{Toast, Tone};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Pause {

@@ -1,10 +1,10 @@
 use super::*;
 use crate::app::navigation::To;
 use crate::screens::sensors::MenuMessage;
-use crate::sensors::scan;
 use device_api::ant::{Ant, AntOperation};
 use device_api::input::Role;
 use firmware_shell::input::Input;
+use vana_domain::sensors::scan;
 
 #[test]
 fn workout_scan_keeps_existing_channels_receiving() {

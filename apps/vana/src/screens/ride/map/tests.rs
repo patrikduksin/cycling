@@ -1,20 +1,21 @@
 use super::*;
 use crate::compose::tiles::scale::KM_ROOM;
-use crate::ride::breadcrumb::{Breadcrumb, Reported};
-use crate::ride::course::nav::Distance;
-use crate::ride::course::route_leg::{self, RouteLeg};
-use crate::ride::geo::TURN;
-use crate::screens::C606;
-use crate::screens::canvas::Canvas;
-use crate::screens::chrome::{HEIGHT, WIDTH};
 use crate::screens::ride::{RidePage, kilometres};
-use crate::screens::workout::{Page, Text, View};
+use crate::screens::workout::{Page, View};
 use firmware_shell::rendering::font::FaceRole;
+use vana_domain::ride::breadcrumb::{Breadcrumb, Reported};
+use vana_domain::ride::course::nav::Distance;
+use vana_domain::ride::course::route_leg::{self, RouteLeg};
+use vana_domain::ride::geo::TURN;
+use vana_draw::C606;
+use vana_draw::canvas::Canvas;
+use vana_draw::chrome::{HEIGHT, WIDTH};
+use vana_draw::text::Text;
 
 mod scale;
 
 const GROUND: core::ops::Range<usize> = {
-    let free = ground_rect(&crate::screens::scaled::BASE);
+    let free = ground_rect(&vana_draw::scaled::BASE);
     free.top..free.bottom
 };
 
@@ -42,7 +43,7 @@ impl Laid {
     }
 }
 
-fn laid(device: &'static crate::screens::Device) -> Laid {
+fn laid(device: &'static vana_draw::Device) -> Laid {
     std::thread_local! {
         static SOLVED: core::cell::RefCell<std::vec::Vec<(usize, Laid)>> =
             const { core::cell::RefCell::new(std::vec::Vec::new()) };
@@ -58,7 +59,7 @@ fn laid(device: &'static crate::screens::Device) -> Laid {
     })
 }
 
-fn laid_out(device: &'static crate::screens::Device) -> Laid {
+fn laid_out(device: &'static vana_draw::Device) -> Laid {
     use crate::compose::Flags;
     use crate::compose::builtin::{Laid as Solved, ScreenId};
     use crate::compose::registry::{MAP, SCALE};
@@ -86,14 +87,14 @@ fn laid_out(device: &'static crate::screens::Device) -> Laid {
 }
 
 impl Cache<'_> {
-    fn update_on(&mut self, track: &Track, device: &'static crate::screens::Device) -> bool {
+    fn update_on(&mut self, track: &Track, device: &'static vana_draw::Device) -> bool {
         self.update(track, laid(device).ground(track.radar))
     }
 }
 
 #[test]
 fn the_built_in_places_the_ground_between_the_bar_and_the_foot() {
-    for device in crate::screens::panels::ALL {
+    for device in vana_draw::panels::ALL {
         let laid = laid(device);
         assert_eq!(
             laid.free.drawn,
@@ -378,7 +379,7 @@ fn far_off_course_in_every_direction_three_chevrons_lead_back_clear_of_the_badge
                     RidePage::Map,
                     sign,
                     radar,
-                    &crate::screens::C606,
+                    &vana_draw::C606,
                     None,
                 )
                 .unwrap()
@@ -663,7 +664,7 @@ fn rows_paint_what_the_per_pixel_original_says() {
     ];
     for (n, track) in cases.into_iter().enumerate() {
         for light in [false, true] {
-            let look = crate::screens::look::look(light);
+            let look = vana_draw::look::look(light);
             let frame = filled(&Track { light, ..track });
             for y in 0..HEIGHT {
                 let mut pixels = [0x1234u16; WIDTH];
@@ -729,7 +730,7 @@ fn the_frame_is_refilled_only_when_the_track_changes() {
 
 #[track_caller]
 fn assert_shows(canvas: &Canvas, want: &[&str], what: &str) {
-    use crate::screens::chrome::layout::{assert_shown, text};
+    use vana_draw::chrome::layout::{assert_shown, text};
     let texts: std::vec::Vec<_> = canvas.runs.iter().filter_map(text).collect();
     for (name, rect) in &texts {
         assert!(
@@ -760,11 +761,11 @@ const EVERY_WIDTH_MM: [u64; 5] = [
 
 #[test]
 fn every_state_lays_out_on_every_panel_at_the_longest_bar_beside_every_distance() {
-    use crate::screens::chrome::layout::{assert_shown, text};
+    use vana_draw::chrome::layout::{assert_shown, text};
     let c = follower_course(&MOCKUP_COURSE);
     let start = track_crumbs(&[(0.0, 0.0)]);
     let ride = track_crumbs(&[(0.0, 0.0), (0.0, 800.0)]);
-    for device in crate::screens::panels::ALL {
+    for device in vana_draw::panels::ALL {
         let max = laid(device).foot.bar.width();
         let mut longest: std::vec::Vec<(Reach, &[u8])> = std::vec::Vec::new();
         for ahead_m in 150..=1_000 {
@@ -845,7 +846,7 @@ fn every_state_lays_out_on_every_panel_at_the_longest_bar_beside_every_distance(
 #[test]
 fn a_distance_under_10_km_leaves_the_longest_bar_beside_it() {
     let ride = track_crumbs(&[(0.0, 0.0), (0.0, 800.0)]);
-    for device in crate::screens::panels::ALL {
+    for device in vana_draw::panels::ALL {
         let max = laid(device).foot.bar.width();
         let reach = (150..=1_000)
             .map(|ahead_m| Reach::new(ahead_m, super::roads::Detail::Streets))
@@ -877,7 +878,7 @@ fn a_distance_under_10_km_leaves_the_longest_bar_beside_it() {
             view.canvas()
                 .shapes
                 .iter()
-                .map(crate::screens::canvas::Shape::bounds)
+                .map(vana_draw::canvas::Shape::bounds)
                 .find(|rect| rect.top == foot.top && rect.left == foot.left)
                 .map(|rect| rect.width())
         };
@@ -889,7 +890,7 @@ fn a_distance_under_10_km_leaves_the_longest_bar_beside_it() {
 
 #[test]
 fn beside_a_radar_the_strip_ends_above_the_foot() {
-    for device in crate::screens::panels::ALL {
+    for device in vana_draw::panels::ALL {
         let strip = crate::screens::ride::strip(&device.scaled);
         let last = strip.track_bottom + strip.radius;
         assert!(
@@ -1328,8 +1329,8 @@ impl<'a> Rider<'a> {
     fn reports(&mut self, (east, north): Point) {
         self.now += 1_000;
         let location_e7 = (
-            libm::roundf(north / crate::ride::geo::M_PER_E7) as i32,
-            libm::roundf(east / crate::ride::geo::M_PER_E7) as i32,
+            libm::roundf(north / vana_domain::ride::geo::M_PER_E7) as i32,
+            libm::roundf(east / vana_domain::ride::geo::M_PER_E7) as i32,
         );
         self.breadcrumb.observe(
             Some(Reported {
@@ -1733,12 +1734,12 @@ fn a_course_replaced_by_the_same_one_1_m_east_forgets_the_leg_it_held() {
 
 mod santiago {
     use super::*;
-    use crate::ride::geo::TURN;
     use crate::screens::ride::map::roads::tests::{PLAZA, SANTIAGO, cached, header};
     use std::time::Instant;
     use std::{boxed::Box, println, string::String, vec::Vec};
     use terrain::pack::HEADER_BYTES;
     use terrain::{PAGE_BYTES, TileKey};
+    use vana_domain::ride::geo::TURN;
 
     pub(super) struct Approach {
         pub(super) course: Vec<Crumb>,
@@ -2095,8 +2096,8 @@ mod santiago {
 fn a_map_grown_over_the_whole_panel_paints_on_every_panel() {
     use crate::compose::registry::MAP;
     let c = follower_course(&MOCKUP_COURSE);
-    let look = crate::screens::look::look(false);
-    for device in crate::screens::panels::ALL {
+    let look = vana_draw::look::look(false);
+    for device in vana_draw::panels::ALL {
         let at = &device.scaled;
         let ground = ground(at, crate::screens::ride::largest_box(device, MAP));
         let cases = [

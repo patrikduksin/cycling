@@ -3,15 +3,15 @@
 use crate::compose::data::Data;
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
-use crate::screens::canvas::Canvas;
-use crate::screens::scaled::Scaled;
+use vana_draw::canvas::Canvas;
+use vana_draw::scaled::Scaled;
 
 pub struct StatusBar;
 
 /// The rows the bar paints, as chrome lays it out: the tile keeps exactly
 /// these, so a tile right under it loses none of its rows.
 pub const fn rows(at: &Scaled) -> usize {
-    crate::screens::chrome::status_bar(at).bottom
+    vana_draw::chrome::status_bar(at).bottom
 }
 
 impl Tile for StatusBar {

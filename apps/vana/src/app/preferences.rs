@@ -1,22 +1,22 @@
 use super::Runtime;
 use super::mode::DisplayMode;
 use crate::clock::Zone;
-use crate::kept::RETRY_MS;
-use crate::ride::laps::AutoLap;
-use crate::ride::rider::{self, Rider};
-use crate::ride::wheel_size::PLAUSIBLE_MM;
-use crate::ride::zones::TrainingProfile;
-use crate::sensors::saved::{FIELD_CAPACITY, Saved};
 use device_api::display::Display;
 use device_api::input::InputSource;
 use device_api::power::Power;
 use device_api::storage::OwnedFlash;
 use firmware_shell::preferences::{AppPreferences, Settings, Source};
 use firmware_shell::shell::Shell;
+use vana_domain::kept::RETRY_MS;
+use vana_domain::ride::laps::AutoLap;
+use vana_domain::ride::rider::{self, Rider};
+use vana_domain::ride::wheel_size::PLAUSIBLE_MM;
+use vana_domain::ride::zones::TrainingProfile;
+use vana_domain::sensors::saved::{FIELD_CAPACITY, Saved};
 
 const VERSION: u8 = 16;
 /// The circumference assumed until one is set or learned.
-pub const DEFAULT_WHEEL_MM: u16 = crate::ride::metrics::WHEEL_MM as u16;
+pub const DEFAULT_WHEEL_MM: u16 = vana_domain::ride::metrics::WHEEL_MM as u16;
 const PROFILE_LENGTH: usize = 5;
 const ALERTS_LENGTH: usize = 9;
 const WHEEL_LENGTH: usize = 3;
@@ -40,7 +40,7 @@ const AUTO_LAP_FIRST_UNUSED: u8 = AUTO_LAP_MAX_KM + 1;
 pub const ALERTS_DEFAULT: [u8; ALERTS_LENGTH] = [0, 0, 0, 0, 0, 0, 0, 0, 1];
 
 /// Which look the screens have: Night, the dark palette as painted, or Day,
-/// the same screens with luminance inverted (`screens::look`).
+/// the same screens with luminance inverted (`vana_draw::look`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Theme {
     Day,
@@ -915,7 +915,7 @@ mod tests {
         );
     }
 
-    fn arbitrary_record(rng: &mut crate::testing::Rng) -> Record {
+    fn arbitrary_record(rng: &mut vana_domain::testing::Rng) -> Record {
         let profile =
             TrainingProfile::new(rng.range(50, 600) as u16, rng.range(80, 220) as u16).unwrap();
         let mut sensors = Saved::default();
@@ -961,7 +961,7 @@ mod tests {
     #[test]
     fn damaged_records_are_never_read_as_other_preferences() {
         for seed in 0..3_000 {
-            let mut rng = crate::testing::Rng::new(seed);
+            let mut rng = vana_domain::testing::Rng::new(seed);
             let saved = arbitrary_record(&mut rng);
             let encoded = encode(&saved);
             assert_eq!(decode(&encoded), (saved, Stored::Current), "seed {seed}");

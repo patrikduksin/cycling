@@ -1,10 +1,10 @@
 use crate::compose::data::{Data, Metric};
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
-use crate::screens::canvas::Canvas;
-use crate::screens::chrome::Align;
-use crate::screens::scaled::Scaled;
 use firmware_shell::rendering::font::FaceRole;
+use vana_draw::canvas::Canvas;
+use vana_draw::chrome::Align;
+use vana_draw::scaled::Scaled;
 
 pub struct Caption;
 

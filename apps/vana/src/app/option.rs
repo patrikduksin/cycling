@@ -4,10 +4,10 @@ use super::Runtime;
 use super::mode::DisplayMode;
 use super::preferences::{Options, Theme, Wheel};
 use crate::clock::Zone;
-use crate::ride::alerts::Settings;
-use crate::ride::laps::AutoLap;
-use crate::ride::wheel_size::PLAUSIBLE_MM;
 use core::fmt::Write;
+use vana_domain::ride::alerts::Settings;
+use vana_domain::ride::laps::AutoLap;
+use vana_domain::ride::wheel_size::PLAUSIBLE_MM;
 
 /// The backlight percents `OPTION BRIGHTNESS` takes, in steps of
 /// `BRIGHTNESS_STEP`.

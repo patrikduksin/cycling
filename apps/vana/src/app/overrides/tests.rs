@@ -3,10 +3,11 @@ use crate::compose::bench::MAIN_BYTES;
 use crate::compose::builtin::ScreenId;
 use crate::compose::data::Metric;
 use crate::compose::parse::VERSION;
-use crate::screens::C606;
-use crate::testing::{Cut, JournalFlash, Rng, main_with};
+use crate::testing::main_with;
 use std::boxed::Box;
 use std::vec::Vec;
+use vana_domain::testing::{Cut, JournalFlash, Rng};
+use vana_draw::C606;
 
 const MAIN: u8 = ScreenId::RideMain.key();
 

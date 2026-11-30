@@ -4,9 +4,9 @@
 use crate::compose::builtin::{Laid, ScreenId};
 use crate::compose::node::Flags;
 use crate::compose::registry::{CHIP, STATUS};
-use crate::screens::Device;
-use crate::screens::chrome::Rect;
 use crate::screens::workout::View;
+use vana_draw::Device;
+use vana_draw::chrome::Rect;
 
 pub use crate::compose::builtin::GLIDES;
 
@@ -34,7 +34,7 @@ pub fn flags_of(view: &View) -> Flags {
         .training
         .as_ref()
         .is_some_and(|training| !training.done);
-    let arrived = view.course && view.nav == crate::ride::course::nav::Sign::Arrived;
+    let arrived = view.course && view.nav == vana_domain::ride::course::nav::Sign::Arrived;
     flags(view.course, view.radar_paired, workout, arrived)
 }
 

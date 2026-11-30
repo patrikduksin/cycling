@@ -32,7 +32,6 @@ const EVERYTHING: &[&str] = &[
 const READS: &[(&str, &str)] = &[
     (".agents/skills/ride-trace/SKILL.md", "shell-simulator"),
     ("devices/", "firmware-build"),
-    ("devices/c606/", "device"),
     (
         "docs/design/course-navigation/map-approach.svg",
         "shell-simulator",
@@ -63,7 +62,6 @@ const QUIET: &[&str] = &[
     "docs/",
     "package.json",
     "skills-lock.json",
-    "tools/devtools/",
     "tools/githooks/",
     "tools/terrain/",
     "tsconfig.base.json",

@@ -105,8 +105,8 @@ fn main() -> ExitCode {
         None => return fail("run inside a checkout of the cycling repository"),
     };
     match args.split_first() {
-        Some((task, [])) if task == "ci" => ci(&root, affected::select(&root)),
-        Some((task, [all])) if task == "ci" && all == "--all" => ci(&root, every_test()),
+        Some((task, [])) if task == "ci" => ci(&root, false),
+        Some((task, [all])) if task == "ci" && all == "--all" => ci(&root, true),
         Some((task, rest)) if task == "t" => t(&root, rest),
         Some((task, rest)) if task == "dev" => dev(&root, rest),
         _ => fail(
@@ -127,11 +127,14 @@ fn t(root: &Path, args: &[String]) -> ExitCode {
     let (tests, rest) = match args {
         [] => (affected::select(root), args),
         [all] if all == "--all" => (every_test(), &[][..]),
-        _ => (every_test(), args),
+        _ => (
+            affected::Tests::All {
+                why: "arguments go to nextest over the whole workspace".into(),
+            },
+            args,
+        ),
     };
-    if rest.is_empty() {
-        eprintln!("cargo t: {}", tests.summary());
-    }
+    eprintln!("cargo t: {}", tests.summary());
     let error = command("cargo", root)
         .args(nextest(&tests))
         .args(rest)
@@ -302,10 +305,15 @@ fn clean_head() -> Result<String, &'static str> {
     git(&["rev-parse", "HEAD"]).ok_or("no HEAD")
 }
 
-fn ci(root: &Path, tests: affected::Tests) -> ExitCode {
+fn ci(root: &Path, all: bool) -> ExitCode {
     let head = match clean_head() {
         Ok(head) => head,
         Err(message) => return fail(message),
+    };
+    let tests = if all {
+        every_test()
+    } else {
+        affected::select(root)
     };
     println!("cargo ci tests {}", tests.summary());
     let jobs = jobs(&tests);
@@ -370,7 +378,14 @@ fn ci(root: &Path, tests: affected::Tests) -> ExitCode {
     let (state, description) = if passed {
         (
             "success",
-            format!("cargo ci passed in {:.0} s", total.as_secs_f64()),
+            format!(
+                "cargo ci passed in {:.0} s, {}",
+                total.as_secs_f64(),
+                match tests {
+                    affected::Tests::All { .. } => "every test",
+                    affected::Tests::Affected { .. } => "affected tests",
+                }
+            ),
         )
     } else {
         let failed: Vec<&str> = results

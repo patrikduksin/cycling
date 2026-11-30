@@ -152,7 +152,9 @@ The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
     rest of `EVERYTHING` in [affected.rs](../tools/xtask/src/affected.rs)) or
     a path on no list there runs every test. `cargo ci` prints the selection
     and why; `cargo ci --all` runs everything, as CI on main does. A test
-    fails when a source reads another package's path the lists miss.
+    fails when a source reads another package's path the lists miss. The
+    replay of your private `.local/fixtures` runs only when the selection
+    includes `shell-simulator`: run `cargo t --all` after adding one.
   - `lint`: clippy with `-D warnings` over every target, in
     `target/clippy` so it does not wait on the test build's lock, then
     `cargo dev check-format`: rustfmt over the workspace's Rust files that

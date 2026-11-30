@@ -185,11 +185,18 @@ fn inside(root: &Path, path: &Path) -> Option<PathBuf> {
     folded.starts_with(root).then_some(folded)
 }
 
-/// The part of a literal that can name a path: without a leading `{}` (a
-/// directory formatted in front) or `/`, and up to the next placeholder.
+/// The part of a literal that can name a path: without a leading
+/// placeholder (a directory formatted in front) or `/`, and up to the last
+/// `/` before the next placeholder.
 fn path_part(value: &str) -> &str {
-    let value = value.strip_prefix("{}").unwrap_or(value);
-    let value = value.split('{').next().unwrap_or_default();
+    let value = match value.strip_prefix('{') {
+        Some(rest) => rest.split_once('}').map_or("", |(_, rest)| rest),
+        None => value,
+    };
+    let value = match value.split_once('{') {
+        Some((head, _)) => head.rsplit_once('/').map_or("", |(dir, _)| dir),
+        None => value,
+    };
     value.trim_start_matches('/')
 }
 

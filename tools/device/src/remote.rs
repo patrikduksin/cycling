@@ -27,7 +27,6 @@ const NOT_RETURNED: &[&str] = &[
     ".local/usb.lock",
     ".local/.remote-stamp-*",
 ];
-const MISSING: i32 = 97;
 
 pub fn host() -> Option<String> {
     std::env::var("CYCLING_DEVICE_HOST")
@@ -170,7 +169,7 @@ impl Plan<'_> {
         };
         format!(
             "cd ~/{checkout} || exit 1\n\
-             git cat-file -e {sha}^{{commit}} 2>/dev/null || exit {MISSING}\n\
+             git cat-file -e {sha}^{{commit}} 2>/dev/null || {{ printf '%s\\n' {marker}-missing; exit 1; }}\n\
              if [ -d {worktree} ]; then git -C {worktree} checkout -q -f --detach {sha} || exit 1\n\
              else git worktree add -q -f --detach {worktree} {sha} || exit 1; fi\n\
              cd {worktree} && mkdir -p .local && : > .local/.remote-stamp-{marker} || exit 1\n\
@@ -211,6 +210,8 @@ impl Plan<'_> {
             });
         }
         let mut evidence = Vec::new();
+        let missing = format!("{marker}-missing");
+        let mut lacks_snapshot = false;
         if let Some(stdout) = child.stdout.take() {
             let mut reader = BufReader::new(stdout);
             let mut out = std::io::stdout();
@@ -220,6 +221,9 @@ impl Plan<'_> {
                 .map_err(|error| error.to_string())?
                 > 0
             {
+                if line.strip_suffix(b"\n") == Some(missing.as_bytes()) {
+                    lacks_snapshot = true;
+                }
                 if line.strip_suffix(b"\n") == Some(marker.as_bytes()) {
                     reader
                         .read_to_end(&mut evidence)
@@ -236,7 +240,7 @@ impl Plan<'_> {
             .map_err(|error| error.to_string())?
             .code()
             .unwrap_or(1);
-        if code == MISSING {
+        if lacks_snapshot {
             return Ok(None);
         }
         if self.interactive {
@@ -310,15 +314,37 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
         }
         task = "flash-image".into();
     }
+    let mut args = args.to_vec();
     let send = if task == "flash-image" {
-        let out = Command::new("tar")
-            .arg("-cf")
-            .arg("-")
-            .arg("-C")
-            .arg(root.join(".local"))
-            .args(["cycling.bin", "cycling.elf"])
-            .output()
-            .map_err(|error| format!("tar: {error}"))?;
+        // An --image names a file here: it travels as the host's .local/cycling.bin.
+        let image = match args.iter().position(|arg| arg == "--image") {
+            Some(at) if at + 1 < args.len() => Some(args.drain(at..=at + 1).nth(1).unwrap()),
+            Some(_) => return Err("--image needs a value".into()),
+            None => args
+                .iter()
+                .position(|arg| arg.starts_with("--image="))
+                .map(|at| args.remove(at)["--image=".len()..].to_owned()),
+        };
+        let mut tar = Command::new("tar");
+        tar.args(["-cf", "-"]);
+        match &image {
+            Some(image) => {
+                let image = Path::new(image)
+                    .canonicalize()
+                    .map_err(|error| format!("{image}: {error}"))?;
+                let name = image.file_name().unwrap().to_string_lossy().into_owned();
+                tar.arg("-C")
+                    .arg(image.parent().unwrap())
+                    .arg(format!("--transform=s|^{name}$|cycling.bin|"))
+                    .arg(&name);
+            }
+            None => {
+                tar.arg("-C")
+                    .arg(root.join(".local"))
+                    .args(["cycling.bin", "cycling.elf"]);
+            }
+        }
+        let out = tar.output().map_err(|error| format!("tar: {error}"))?;
         if !out.status.success() {
             return Err(format!(
                 "no image to send: {}",
@@ -349,24 +375,37 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
         worktree: &worktree,
         sha: &sha,
         task: &task,
-        args,
+        args: &args,
         send,
         interactive,
     };
+    let push = || -> Result<()> {
+        let shell = format!("ssh {}", options.join(" "));
+        let pushed = status(
+            Command::new("git")
+                .current_dir(root)
+                .env("GIT_SSH_COMMAND", &shell)
+                .args(["push", "-q", "-f", &format!("{host}:{checkout}")])
+                .arg(format!("{sha}:refs/remote-device/{slot}")),
+        )?;
+        if pushed != 0 {
+            return Err(format!("git push to {host}:{checkout} failed"));
+        }
+        Ok(())
+    };
+    // An interactive run's output goes to the tty, unread here: check for the snapshot first.
+    if interactive {
+        let has = status(Command::new("ssh").args(&options).arg(&host).arg(format!(
+            "cd ~/{checkout} && git cat-file -e {sha}^{{commit}}"
+        )))?;
+        if has != 0 {
+            push()?;
+        }
+    }
     let code = match plan.run(root, &options)? {
         Some(code) => code,
         None => {
-            let shell = format!("ssh {}", options.join(" "));
-            let pushed = status(
-                Command::new("git")
-                    .current_dir(root)
-                    .env("GIT_SSH_COMMAND", &shell)
-                    .args(["push", "-q", "-f", &format!("{host}:{checkout}")])
-                    .arg(format!("{sha}:refs/remote-device/{slot}")),
-            )?;
-            if pushed != 0 {
-                return Err(format!("git push to {host}:{checkout} failed"));
-            }
+            push()?;
             plan.run(root, &options)?
                 .ok_or("the host still lacks the snapshot after the push")?
         }

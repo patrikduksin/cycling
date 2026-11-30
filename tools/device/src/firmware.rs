@@ -11,6 +11,11 @@ use crate::rom::Rom;
 use crate::usb::Port;
 use crate::{Paths, Result, maintenance, nanos};
 
+enum Booted {
+    Ready,
+    NotAdmitted(String),
+}
+
 const BOOT_CAPTURE: Duration = Duration::from_secs(3);
 
 pub enum Action {
@@ -34,7 +39,15 @@ pub fn run(
     action: Action,
 ) -> Result<()> {
     let local = paths.device_local.join("device");
-    std::fs::create_dir_all(&local).map_err(|error| format!("{}: {error}", local.display()))?;
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&local)
+            .and_then(|()| std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o700)))
+            .map_err(|error| format!("{}: {error}", local.display()))?;
+    }
     let session = Session {
         layout,
         local,
@@ -192,7 +205,7 @@ impl Session<'_> {
     }
 
     fn backup(&self) -> Result<()> {
-        let (mut rom, metadata, identity) = self.connect(true)?;
+        let (rom, metadata, identity) = self.connect(true)?;
         if self.local.join("manifest.json").exists() {
             let (rom, backup) =
                 self.or_reset(rom, |rom| self.baseline(rom, &identity, &metadata))?;
@@ -224,35 +237,37 @@ impl Session<'_> {
             );
             return Ok(());
         }
-        require(
-            metadata.selected(self.layout)? == Slot::A,
-            "Boot stock slot A before making the baseline backup",
-        )?;
-        let refusal = format!(
-            "Slot A holds cycling firmware, so it cannot become the stock baseline; copy the existing \
-             verified backup (flash.bin, stock.bin, manifest.json) into {} instead",
-            self.local.display()
-        );
-        require(
-            !is_cycling(&self.header(&mut rom, Slot::A)?, self.layout),
-            &refusal,
-        )?;
-        println!(
-            "Reading the full {} MiB flash. This takes about two minutes.",
-            self.layout.flash_size >> 20
-        );
-        let flash = rom.read(Range {
-            offset: 0,
-            size: self.layout.flash_size,
+        let (rom, (flash, stock_length)) = self.or_reset(rom, |rom| {
+            require(
+                metadata.selected(self.layout)? == Slot::A,
+                "Boot stock slot A before making the baseline backup",
+            )?;
+            let refusal = format!(
+                "Slot A holds cycling firmware, so it cannot become the stock baseline; copy the existing \
+                 verified backup (flash.bin, stock.bin, manifest.json) into {} instead",
+                self.local.display()
+            );
+            require(!is_cycling(&self.header(rom, Slot::A)?, self.layout), &refusal)?;
+            println!(
+                "Reading the full {} MiB flash. This takes about two minutes.",
+                self.layout.flash_size >> 20
+            );
+            let flash = rom.read(Range {
+                offset: 0,
+                size: self.layout.flash_size,
+            })?;
+            require(rom.holds(0, &flash)?, "Device digest mismatch")?;
+            let slot_a = self.layout.slots[0];
+            let stock = &flash[slot_a.offset as usize..slot_a.end() as usize];
+            let stock_length = image_length(stock)?;
+            require(!is_cycling(&stock[..stock_length], self.layout), &refusal)?;
+            Ok((flash, stock_length))
         })?;
-        require(rom.holds(0, &flash)?, "Device digest mismatch")?;
-        let slot_a = self.layout.slots[0];
-        let stock = &flash[slot_a.offset as usize..slot_a.end() as usize];
-        let stock = &stock[..image_length(stock)?];
-        require(!is_cycling(stock, self.layout), &refusal)?;
+        let slot_a = self.layout.slots[0].offset as usize;
+        let stock = &flash[slot_a..slot_a + stock_length];
         let write = |name: &str, data: &[u8]| {
             let path = self.local.join(name);
-            std::fs::write(&path, data).map_err(|error| format!("{}: {error}", path.display()))
+            private_write(&path, data)
         };
         write("flash.bin", &flash)?;
         write("stock.bin", stock)?;
@@ -354,13 +369,20 @@ impl Session<'_> {
             );
         }
         let problem = match self.await_boot(slot, image.maintenance) {
-            Ok(()) => return Ok(()),
+            Ok(Booted::Ready) => return Ok(()),
+            Ok(Booted::NotAdmitted(why)) => {
+                return Err(format!(
+                    "Slot {} booted and stays selected: {why}",
+                    slot.name()
+                ));
+            }
             Err(problem) => problem,
         };
         self.switch_back(slot, previous, &problem, previous_contents)
     }
 
-    fn await_boot(&self, slot: Slot, maintenance: bool) -> std::result::Result<(), String> {
+    /// Err means the slot did not come up as itself: the caller switches back.
+    fn await_boot(&self, slot: Slot, maintenance: bool) -> std::result::Result<Booted, String> {
         if maintenance {
             let deadline = Instant::now() + console::BOOT_SECONDS;
             let mut last = String::new();
@@ -372,7 +394,7 @@ impl Session<'_> {
                              protocol=maintenance medium={bytes} bytes",
                             slot.name()
                         );
-                        return Ok(());
+                        return Ok(Booted::Ready);
                     }
                     Err(error) => last = error,
                 }
@@ -384,22 +406,29 @@ impl Session<'_> {
             ));
         }
         let log = self.local.join(format!("{}-console.log", nanos()));
-        let ready = console::ready(self.resolve, &log)?;
-        let reported = ready.info.get("slot").cloned().unwrap_or_default();
+        let started = Instant::now();
+        let (mut console, info) = console::answer(self.resolve, &log)?;
+        let reported = info.get("slot").cloned().unwrap_or_default();
         if reported != slot.name().to_string() {
             return Err(format!("was selected but INFO reports slot {reported}"));
         }
+        let commit = info.get("commit").map_or("?", String::as_str);
+        if let Err(why) = console::admit(&mut console) {
+            return Ok(Booted::NotAdmitted(format!(
+                "commit={commit} answers INFO, but {why}"
+            )));
+        }
+        drop(console);
         println!(
-            "Running slot {} per INFO; commit={}; ready for work {:.1} s after the reset.",
+            "Running slot {} per INFO; commit={commit}; ready for work {:.1} s after the reset.",
             slot.name(),
-            ready.info.get("commit").map_or("?", String::as_str),
-            ready.waited.as_secs_f64()
+            started.elapsed().as_secs_f64()
         );
         match (self.resolve)().and_then(|port| set_clock(&port, &log)) {
             Ok(time) => println!("Clock set from this machine: {time}"),
             Err(error) => println!("Clock not set ({error}); run cargo dev time-sync"),
         }
-        Ok(())
+        Ok(Booted::Ready)
     }
 
     fn switch_back(
@@ -428,7 +457,7 @@ impl Session<'_> {
         }
         let state = match previous_contents {
             Contents::Cycling { maintenance } => match self.await_boot(previous, maintenance) {
-                Ok(()) => format!("slot {} answers again", previous.name()),
+                Ok(_) => format!("slot {} answers again", previous.name()),
                 Err(error) => format!("its console fails too ({error})"),
             },
             _ => "it holds stock; confirm the screen".into(),
@@ -442,11 +471,13 @@ impl Session<'_> {
     }
 
     fn restore(&self, backup: &Backup) -> Result<()> {
-        let (mut rom, _, identity) = self.connect(false)?;
-        require(
-            identity == backup.identity,
-            "Connected device does not match the backup",
-        )?;
+        let (rom, _, identity) = self.connect(false)?;
+        let (mut rom, ()) = self.or_reset(rom, |_| {
+            require(
+                identity == backup.identity,
+                "Connected device does not match the backup",
+            )
+        })?;
         let whole = Range {
             offset: 0,
             size: self.layout.flash_size,
@@ -492,6 +523,24 @@ impl Session<'_> {
         println!("Stock can remove USB: confirm the screen.");
         Ok(())
     }
+}
+
+/// Backup files hold the owner's flash: readable by the owner only.
+fn private_write(path: &Path, data: &[u8]) -> Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .and_then(|mut file| {
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            file.write_all(data)
+        })
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn confirm_restore(confirmed: bool) -> Result<()> {

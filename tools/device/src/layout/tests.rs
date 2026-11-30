@@ -235,3 +235,19 @@ fn no_write_reaches_an_owned_range_or_outside_its_place() {
         .is_err()
     );
 }
+
+#[test]
+fn a_misspelled_owned_range_fails_the_manifest_instead_of_losing_its_protection() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join("devices/c606/device.toml")).unwrap();
+    let typo = text.replacen("within = \"ota_1\"", "witin = \"ota_1\"", 1);
+    assert_ne!(typo, text);
+    assert!(Layout::parse("c606", &typo).is_err());
+    let gap = text.replacen(
+        "size = 0x2000, within = \"ota_1\"",
+        "size = 0x1000, within = \"ota_1\"",
+        1,
+    );
+    assert_ne!(gap, text);
+    assert!(Layout::parse("c606", &gap).is_err());
+}

@@ -123,15 +123,18 @@ pub fn format(resolve: &dyn Fn() -> Result<Port>, log: &Path, confirm: bool) -> 
         if Instant::now() >= deadline {
             return Err(format!("FORMAT: gave up after 120 s: {last}"));
         }
-        let polled = console.command("FORMAT", REPLY_SECONDS);
-        match polled {
-            Ok(reply) if reply.status == "BUSY" => {
+        // A command cut by the restart lands in the reconnect arm, whichever it was.
+        let polled = console.command("FORMAT", REPLY_SECONDS).and_then(|reply| {
+            if reply.status == "BUSY" {
                 let companion = console.command("COMPANION", REPLY_SECONDS)?;
                 if companion.fields().get("startup").map(String::as_str) == Some("charging") {
                     console.command("POWER WAKE", REPLY_SECONDS)?;
                 }
-                last = format!("BUSY {}", reply.data);
             }
+            Ok(reply)
+        });
+        match polled {
+            Ok(reply) if reply.status == "BUSY" => last = format!("BUSY {}", reply.data),
             Ok(reply) => {
                 let held = stores(&reply)?;
                 let state = held.get("state").cloned().unwrap_or_default();
@@ -158,8 +161,8 @@ pub fn format(resolve: &dyn Fn() -> Result<Port>, log: &Path, confirm: bool) -> 
             }
             Err(error) => {
                 last = error;
-                console = console::ready(resolve, log)
-                    .and_then(|_| Console::open(&resolve()?, log))
+                console = console::answer(resolve, log)
+                    .map(|(console, _)| console)
                     .map_err(|error| format!("FORMAT: the device did not come back: {error}"))?;
             }
         }

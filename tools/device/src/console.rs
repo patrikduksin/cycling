@@ -254,9 +254,22 @@ pub struct Ready {
 /// `resolve` names the port again on each attempt, since a reset can renumber the tty.
 pub fn ready(resolve: &dyn Fn() -> Result<Port>, log: &Path) -> Result<Ready> {
     let started = Instant::now();
-    let answer_by = started + BOOT_SECONDS;
+    let (mut console, info) = answer(resolve, log)?;
+    admit(&mut console)?;
+    Ok(Ready {
+        info,
+        waited: started.elapsed(),
+    })
+}
+
+/// The first boot that answers INFO, within `BOOT_SECONDS`.
+pub fn answer(
+    resolve: &dyn Fn() -> Result<Port>,
+    log: &Path,
+) -> Result<(Console, BTreeMap<String, String>)> {
+    let answer_by = Instant::now() + BOOT_SECONDS;
     let mut last = String::from("no port yet");
-    let (mut console, info) = loop {
+    loop {
         if Instant::now() >= answer_by {
             return Err(format!(
                 "the device did not answer INFO within {} s ({last})",
@@ -269,21 +282,22 @@ pub fn ready(resolve: &dyn Fn() -> Result<Port>, log: &Path) -> Result<Ready> {
             Ok((console, reply))
         });
         match attempt {
-            Ok((console, reply)) if reply.status == "OK" => break (console, reply.fields()),
+            Ok((console, reply)) if reply.status == "OK" => return Ok((console, reply.fields())),
             Ok((_, reply)) => last = format!("INFO answered {} {}", reply.status, reply.data),
             Err(error) => last = error,
         }
         std::thread::sleep(Duration::from_millis(250));
-    };
+    }
+}
+
+/// Wait until read-only SETTINGS stops answering BUSY, within `STARTUP_SECONDS`.
+pub fn admit(console: &mut Console) -> Result<()> {
     let admit_by = Instant::now() + STARTUP_SECONDS;
     let mut woken = false;
     loop {
         let reply = console.command("SETTINGS", REPLY_SECONDS)?;
         if reply.status != "BUSY" {
-            return Ok(Ready {
-                info,
-                waited: started.elapsed(),
-            });
+            return Ok(());
         }
         if reply.data == "power transition" && !woken {
             let wake = console.command("POWER WAKE", REPLY_SECONDS)?;
@@ -295,7 +309,7 @@ pub fn ready(resolve: &dyn Fn() -> Result<Port>, log: &Path) -> Result<Ready> {
         }
         if Instant::now() >= admit_by {
             return Err(format!(
-                "the device answers INFO but still refuses work after {} s: BUSY {}",
+                "it still refuses work after {} s: BUSY {}",
                 STARTUP_SECONDS.as_secs(),
                 reply.data
             ));

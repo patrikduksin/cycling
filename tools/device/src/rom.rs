@@ -44,25 +44,18 @@ impl Rom {
         let mut flasher =
             Flasher::connect(connection, true, true, false, Some(Chip::Esp32s3), None)
                 .map_err(esp)?;
-        if flasher.secure_download_mode() {
-            return Err("The chip is in secure download mode; this procedure needs it off".into());
-        }
-        let security = flasher.security_info().map_err(esp)?;
-        let secure_boot = security.flags & 1 != 0;
-        let encrypted = security.flash_crypt_cnt.count_ones() % 2 == 1;
-        if secure_boot || encrypted {
-            return Err("This procedure requires secure boot and flash encryption disabled".into());
-        }
-        let chip = flasher.chip();
-        let mac = chip.mac_address(flasher.connection()).map_err(esp)?;
-        let identity =
-            usb::normalize_identity(&mac).ok_or("Could not establish device identity")?;
-        let identity = identity
-            .as_bytes()
-            .chunks(2)
-            .map(|pair| std::str::from_utf8(pair).unwrap())
-            .collect::<Vec<_>>()
-            .join(":");
+        let identity = match identify(&mut flasher) {
+            Ok(identity) => identity,
+            Err(error) => {
+                // Refused in download mode: boot the firmware again rather than leave the ROM up.
+                let chip = flasher.chip();
+                let reset = chip.rtc_wdt_reset(flasher.connection());
+                return Err(match reset {
+                    Ok(()) => format!("{error} (the device was reset into its firmware)"),
+                    Err(_) => error,
+                });
+            }
+        };
         Ok((
             Rom {
                 flasher,
@@ -146,6 +139,28 @@ impl Rom {
         }
         attached.then_some(captured)
     }
+}
+
+/// The chip's MAC as `aa:bb:cc:dd:ee:ff`, once it is known to accept unsigned images.
+fn identify(flasher: &mut Flasher) -> Result<String> {
+    if flasher.secure_download_mode() {
+        return Err("The chip is in secure download mode; this procedure needs it off".into());
+    }
+    let security = flasher.security_info().map_err(esp)?;
+    let secure_boot = security.flags & 1 != 0;
+    let encrypted = security.flash_crypt_cnt.count_ones() % 2 == 1;
+    if secure_boot || encrypted {
+        return Err("This procedure requires secure boot and flash encryption disabled".into());
+    }
+    let chip = flasher.chip();
+    let mac = chip.mac_address(flasher.connection()).map_err(esp)?;
+    let identity = usb::normalize_identity(&mac).ok_or("Could not establish device identity")?;
+    Ok(identity
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| std::str::from_utf8(pair).unwrap())
+        .collect::<Vec<_>>()
+        .join(":"))
 }
 
 pub(crate) fn allowed(write: &Write, range: Range, layout: &Layout) -> Result<()> {

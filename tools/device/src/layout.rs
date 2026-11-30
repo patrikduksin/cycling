@@ -97,14 +97,29 @@ struct Row {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FlashRange {
+    offset: u32,
+    size: u32,
+    within: String,
+}
+
+/// Parsed only to refuse misspellings: memory ranges have no flash bytes to guard.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct MemoryRange {
+    memory: String,
+    size: u32,
+}
+
+/// A misspelled key matches neither variant, so a flash range can never
+/// pass as memory and drop out of the checks.
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum Owned {
-    Flash {
-        offset: u32,
-        size: u32,
-        within: String,
-    },
-    Memory {},
+    Flash(FlashRange),
+    Memory(#[allow(dead_code)] MemoryRange),
 }
 
 fn partition_type(kind: &str, subtype: &str) -> Option<(u8, u8)> {
@@ -199,11 +214,11 @@ impl Layout {
 
         let mut owned = Vec::new();
         for (region, range) in &manifest.owned {
-            let Owned::Flash {
+            let Owned::Flash(FlashRange {
                 offset,
                 size,
                 within,
-            } = range
+            }) = range
             else {
                 continue;
             };
@@ -225,6 +240,32 @@ impl Layout {
                 ));
             }
             owned.push((region.clone(), range));
+        }
+        owned.sort_by_key(|(_, range)| range.offset);
+        for pair in owned.windows(2) {
+            if pair[0].1.end() > pair[1].1.offset {
+                return Err(format!(
+                    "owned ranges {} and {} overlap",
+                    pair[0].0, pair[1].0
+                ));
+            }
+        }
+        // The ranges inside a slot must close it back to back, so one span above the image holds them all.
+        for slot in slots {
+            let inside: Vec<Range> = owned
+                .iter()
+                .map(|(_, range)| *range)
+                .filter(|range| slot.offset <= range.offset && range.offset < slot.end())
+                .collect();
+            let closes = inside
+                .windows(2)
+                .all(|pair| pair[0].end() == pair[1].offset)
+                && inside.last().is_none_or(|last| last.end() == slot.end());
+            if !closes {
+                return Err(
+                    "owned ranges in a slot must close it back to back, above the image".into(),
+                );
+            }
         }
         let mut image_cap = slots[0].size;
         for slot in slots {

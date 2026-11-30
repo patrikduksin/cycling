@@ -136,9 +136,10 @@ fn frame_size(name: &str, prologue: &[(&str, &str)]) -> Result<Option<u64>, Stri
     }
     let ops: Vec<&str> = rest.iter().map(|(op, _)| *op).collect();
     let literal = rest.first().and_then(|(_, args)| {
-        let (_, after) = args.split_once('(')?;
-        let (value, _) = after.split_once(" <")?;
-        u64::from_str_radix(value, 16).ok()
+        args.split('(').skip(1).find_map(|after| {
+            let (value, _) = after.split_once(" <")?;
+            u64::from_str_radix(value, 16).ok()
+        })
     });
     match literal {
         Some(literal) if size == LARGE_FRAME_ENTRY && ops == ["l32r", "sub", "movsp"] => {
@@ -383,6 +384,12 @@ Disassembly of section .flash.text:
     #[test]
     fn a_frame_past_the_entry_immediate_adds_its_literal() {
         assert_eq!(parse(LARGE).unwrap()["big"], 32 + 0x9c50);
+    }
+
+    #[test]
+    fn a_label_with_parentheses_before_the_literal_still_names_it() {
+        let tuple = LARGE.replace("<big-0x8>", "<<(u8, u16) as core::fmt::Debug>::fmt+0x40>");
+        assert_eq!(parse(&tuple).unwrap()["big"], 32 + 0x9c50);
     }
 
     #[test]

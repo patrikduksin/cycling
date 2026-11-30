@@ -269,6 +269,24 @@ fn a_manifest_that_breaks_a_rule_is_refused_naming_it() {
     }
 }
 
+/// The simulator's build hash names its sources, and VANA's and the
+/// simulator's build scripts rerun when that list changes: a new device's
+/// manifest joins it.
+#[test]
+fn every_device_manifest_is_a_build_source() {
+    let sources = fs::read_to_string(checkout().join("tools/simulator/build-sources")).unwrap();
+    for entry in fs::read_dir(checkout().join("devices")).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        let manifest = format!("devices/{name}/device.toml");
+        if checkout().join(&manifest).is_file() {
+            assert!(
+                sources.lines().any(|line| line == manifest),
+                "add {manifest} to tools/simulator/build-sources"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_rule_cases_start_from_a_manifest_that_passes() {
     assert_eq!(parse(&manifest_with(|t| t)).unwrap().name(), "c606");

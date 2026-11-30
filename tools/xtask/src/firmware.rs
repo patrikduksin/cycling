@@ -80,10 +80,9 @@ pub fn build(root: &Path, args: &[String], verb: Verb) -> Result<(), String> {
     let variant = options.variant.as_deref();
     let features = device.features(variant).map_err(|e| e.to_string())?;
     let architecture = device.architecture();
-    let target_root = std::env::var_os("CYCLING_FW_TARGET_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join(".local"));
-    let image_dir = root.join(std::env::var_os("CYCLING_IMAGE_DIR").unwrap_or(".local".into()));
+    let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let target_root = root.join(set("CYCLING_FW_TARGET_ROOT").unwrap_or(".local".into()));
+    let image_dir = root.join(set("CYCLING_IMAGE_DIR").unwrap_or(".local".into()));
     fs::create_dir_all(root.join(".local")).map_err(|e| e.to_string())?;
     fs::create_dir_all(&image_dir).map_err(|e| format!("{}: {e}", image_dir.display()))?;
     let partitions = image_dir.join("partitions.csv");

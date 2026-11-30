@@ -83,7 +83,8 @@ lives in `devices/<device>`:
    (chip, target, package and binary), flash layout, owned ranges, panel and
    buttons. [devices/c606/device.toml](devices/c606/device.toml) is the
    example. The build scripts check every manifest and generate the device's
-   tables from it; `cargo dev build`, flash and backup read it.
+   tables from it; `cargo dev build`, flash and backup read it. List the new
+   manifest in `tools/simulator/build-sources`, which a test enforces.
 3. Implement the capabilities in `packages/device-api` that the shell needs:
    display, input, positioning, radios, storage. Keep wiring, drivers, memory
    limits and task startup inside the device folder.

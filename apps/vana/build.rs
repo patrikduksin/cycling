@@ -51,6 +51,10 @@ fn limits(out: &Path) {
     }
     let test_models = checkout.join("tools/simulator/models");
     println!("cargo::rerun-if-changed={}", test_models.display());
+    println!(
+        "cargo::rerun-if-changed={}",
+        checkout.join("tools/simulator/build-sources").display()
+    );
     let models = firmware_build::models(&devices, &test_models).unwrap_or_else(|e| panic!("{e}"));
     std::fs::write(
         out.join("limits.rs"),

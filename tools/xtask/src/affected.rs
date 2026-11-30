@@ -6,7 +6,6 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
-/// The branch a change is measured against.
 const BASE: &str = "origin/main";
 
 /// A change under one of these can reach any build or test: workspace,
@@ -45,7 +44,7 @@ const READS: &[(&str, &str)] = &[
 ];
 
 /// Tracked paths outside every package that no Rust test reads beyond
-/// [`READS`] and the [`ALWAYS`] packages. A path in no list runs everything.
+/// [`READS`] and [`ALWAYS`]. A path in no list runs everything.
 const QUIET: &[&str] = &[
     ".agents/",
     ".claude/",
@@ -96,7 +95,6 @@ pub enum Tests {
 }
 
 impl Tests {
-    /// The nextest filterset, or `None` for every test.
     pub fn filter(&self) -> Option<String> {
         let Self::Affected { packages, .. } = self else {
             return None;
@@ -167,9 +165,8 @@ pub fn select(root: &Path) -> Tests {
     }
 }
 
-/// Every workspace package, from `cargo metadata`.
 pub fn packages(root: &Path) -> Result<Vec<Package>, String> {
-    let out = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+    let out = Command::new("cargo")
         .current_dir(root)
         .args(["metadata", "--format-version", "1", "--no-deps", "--locked"])
         .output()
@@ -230,7 +227,6 @@ pub fn classify<'a>(changed: impl IntoIterator<Item = &'a str>, packages: &[Pack
 
 enum Reach {
     Everything,
-    /// The packages that own or read the path; none for a [`QUIET`] one.
     Packages(Vec<String>),
     Unknown,
 }
@@ -261,7 +257,6 @@ fn reach(path: &str, packages: &[Package]) -> Reach {
     }
 }
 
-/// `prefix` names a directory when it ends in `/`, otherwise one file.
 fn under(path: &str, prefix: &str) -> bool {
     if prefix.ends_with('/') {
         path.starts_with(prefix)

@@ -4,7 +4,9 @@ use std::process::Command;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-use super::{ALWAYS, EVERYTHING, Package, QUIET, READS, Reach, Tests, classify, packages, reach};
+use super::{
+    ALWAYS, EVERYTHING, Package, QUIET, READS, Reach, Tests, classify, packages, reach, under,
+};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -82,12 +84,18 @@ fn dependencies(root: &Path) -> BTreeMap<String, BTreeSet<String>> {
         .collect()
 }
 
-/// A string literal, and whether it names a path relative to its file
-/// (`include_bytes!`, `#[path]`) or to its package, the directory nextest and
-/// cargo run tests and build scripts in.
+/// What a literal path is relative to.
+#[derive(Clone, Copy)]
+enum Base {
+    /// `include_bytes!` and `#[path]`.
+    File,
+    /// The directory cargo and nextest run build scripts and tests in.
+    Package,
+}
+
 struct Literal {
     value: String,
-    from_file: bool,
+    base: Base,
 }
 
 fn string(token: &TokenTree) -> Option<String> {
@@ -131,7 +139,7 @@ fn literals(tokens: TokenStream, out: &mut Vec<Literal>) {
                 if let Some(value) = named.and_then(string) {
                     out.push(Literal {
                         value,
-                        from_file: true,
+                        base: Base::File,
                     });
                 }
                 literals(group.stream(), out);
@@ -140,7 +148,7 @@ fn literals(tokens: TokenStream, out: &mut Vec<Literal>) {
                 if let Some(value) = string(token) {
                     out.push(Literal {
                         value,
-                        from_file: false,
+                        base: Base::Package,
                     });
                 }
             }
@@ -161,7 +169,6 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// `path` with `.` and `..` folded away, or `None` when it climbs out of `root`.
 fn inside(root: &Path, path: &Path) -> Option<PathBuf> {
     let mut folded = PathBuf::new();
     for component in path.components() {
@@ -212,10 +219,9 @@ fn reads(root: &Path, package: &Package) -> Vec<(String, String)> {
             if !value.starts_with("../") {
                 continue;
             }
-            let base = if literal.from_file {
-                file.parent().unwrap()
-            } else {
-                &dir
+            let base = match literal.base {
+                Base::File => file.parent().unwrap(),
+                Base::Package => &dir,
             };
             match inside(root, &base.join(value)) {
                 Some(path) if path == root => from_root = true,
@@ -319,7 +325,7 @@ fn every_list_entry_names_a_tracked_path_and_a_package() {
         .chain(READS.iter().map(|(prefix, _)| prefix));
     for prefix in prefixes {
         assert!(
-            tracked.iter().any(|path| super::under(path, prefix)),
+            tracked.iter().any(|path| under(path, prefix)),
             "{prefix} names no tracked path"
         );
     }

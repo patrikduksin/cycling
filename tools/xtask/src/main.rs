@@ -34,7 +34,6 @@ fn step(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| (*arg).to_owned()).collect()
 }
 
-/// The nextest run the selection asks for.
 fn nextest(tests: &affected::Tests) -> Vec<String> {
     let mut args = step(NEXTEST);
     if let Some(filter) = tests.filter() {
@@ -127,7 +126,7 @@ fn every_test() -> affected::Tests {
 fn t(root: &Path, args: &[String]) -> ExitCode {
     let (tests, rest) = match args {
         [] => (affected::select(root), args),
-        [all] if all == "--all" => (every_test(), &args[1..]),
+        [all] if all == "--all" => (every_test(), &[][..]),
         _ => (every_test(), args),
     };
     if rest.is_empty() {
@@ -359,7 +358,7 @@ fn ci(root: &Path, tests: affected::Tests) -> ExitCode {
         let result = if *passed { "pass" } else { "FAIL" };
         println!("{:<14} {:>6.1}s  {result}", job.name, wall.as_secs_f64());
     }
-    if !jobs.iter().any(|job| job.name == "trouble-host") {
+    if !matches!(tests, affected::Tests::All { .. }) {
         println!("{:<14} {:>7}  vendor/ unchanged", "trouble-host", "-");
     }
     println!("{:<14} {:>6.1}s", "total", total.as_secs_f64());

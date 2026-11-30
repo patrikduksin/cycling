@@ -2,3 +2,20 @@
 # loaded machine, so one still running at 180 s is stuck and is killed.
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 3 }
+
+# nextest starts tests in binary and name order, so a 15 s test that sorts last
+# ended the run 8 s after the other cores went idle. The longest tests start
+# first, then the long binaries; the short ones fill the cores at the end.
+[[profile.default.overrides]]
+filter = '''
+test(=replay_inputs::every_sensor_input_mutated_shows_in_its_replay)
+| test(=ride::recorder::explore::every_state_of_the_recorder_keeps_the_rules)
+| test(=power_and_battery::a_fast_drain_during_a_ride_warns_once_that_the_battery_may_not_last)
+| test(=workouts::a_structured_workout_runs_its_steps_with_targets_beeps_and_laps)
+| test(=app::overrides::tests::a_save_after_a_torn_commit_never_reuses_a_revision_and_a_second_cut_keeps_one_record)
+'''
+priority = 100
+
+[[profile.default.overrides]]
+filter = 'binary(ride_scenarios) | binary(replays) | binary(session) | test(/^ride::(course|recorder)::/)'
+priority = 50

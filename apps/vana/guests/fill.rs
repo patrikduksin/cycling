@@ -13,6 +13,8 @@ pub extern "C" fn draw(form: i32, _width: i32, _height: i32) {
         unsafe { core::ptr::write_bytes(base, i, 60000) };
         let seen = unsafe { core::ptr::read_volatile(base.add(59999)) };
         i = i.wrapping_add(1);
-        if seen == 0xfe && vana::metric(vana::SPEED) == 12345 { break; }
+        if seen == 0xfe && vana::metric(vana::SPEED) == 12345 {
+            break;
+        }
     }
 }

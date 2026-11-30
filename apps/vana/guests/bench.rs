@@ -18,10 +18,18 @@ unsafe extern "C" {
 
 struct Imports;
 impl workload::Host for Imports {
-    fn sample(&mut self, i: i32) -> i32 { unsafe { sample(i) } }
-    fn ring(&mut self, cx: i32, cy: i32, r: i32, f: i32, c: i32) { unsafe { ring(cx, cy, r, f, c) } }
-    fn text(&mut self, d: u32, l: i32, x: i32, y: i32, c: i32) { unsafe { text(d, l, x, y, c) } }
-    fn line_to(&mut self, x: i32, y: i32) { unsafe { line_to(x, y) } }
+    fn sample(&mut self, i: i32) -> i32 {
+        unsafe { sample(i) }
+    }
+    fn ring(&mut self, cx: i32, cy: i32, r: i32, f: i32, c: i32) {
+        unsafe { ring(cx, cy, r, f, c) }
+    }
+    fn text(&mut self, d: u32, l: i32, x: i32, y: i32, c: i32) {
+        unsafe { text(d, l, x, y, c) }
+    }
+    fn line_to(&mut self, x: i32, y: i32) {
+        unsafe { line_to(x, y) }
+    }
 }
 
 #[unsafe(no_mangle)]

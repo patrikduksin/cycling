@@ -11,6 +11,8 @@ pub extern "C" fn draw(_form: i32, _width: i32, _height: i32) {
     let mut sum = 0;
     loop {
         sum += vana::text_width(vana::BODY, text);
-        if sum == 7 { break; }
+        if sum == 7 {
+            break;
+        }
     }
 }

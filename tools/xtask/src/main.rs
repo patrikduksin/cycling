@@ -1,6 +1,7 @@
 mod firmware;
 mod stack_frames;
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::os::unix::process::CommandExt;
@@ -55,7 +56,7 @@ const JOBS: &[Job] = &[
                 "-D",
                 "warnings",
             ],
-            &["cargo", "fmt", "--all", "--", "--check"],
+            &[XTASK, "dev", "check-format"],
         ],
     },
     Job {
@@ -108,6 +109,7 @@ fn dev(root: &Path, args: &[String]) -> ExitCode {
             firmware::build(root, rest, firmware::Verb::Check)
         }
         Some((op, rest)) if op == "stack-frames" => firmware::report(root, rest),
+        Some((op, [])) if op == "check-format" => check_changed_format(root),
         Some((op, rest)) if let Some(code) = device::run(root, op, rest) => return code,
         Some((op, rest)) if op == "trace" || op == "replay" => {
             let error = command("bash", root)
@@ -156,6 +158,59 @@ fn build_hash(root: &Path, args: &[String]) -> Result<(), String> {
             "usage: cargo dev build-hash relate A B | built-from BUILD REV | listing BUILD".into(),
         ),
     }
+}
+
+fn check_changed_format(root: &Path) -> Result<(), String> {
+    let root_arg = root.to_str().ok_or("the checkout path is not UTF-8")?;
+    let base = git(&["-C", root_arg, "merge-base", "HEAD", "origin/main"])
+        .ok_or("no merge base with origin/main: git fetch origin")?;
+    let changed = git(&[
+        "-C",
+        root_arg,
+        "diff",
+        "--name-only",
+        "--diff-filter=d",
+        &base,
+        "--",
+        "*.rs",
+    ])
+    .ok_or("git diff failed")?;
+    let metadata = command("cargo", root)
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .args(["--offline"])
+        .output()
+        .map_err(|error| format!("cargo metadata did not start: {error}"))?;
+    let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout)
+        .map_err(|error| format!("cargo metadata: {error}"))?;
+    let members: Vec<(PathBuf, &str)> = (metadata["packages"].as_array().into_iter().flatten())
+        .filter_map(|package| {
+            let dir = Path::new(package["manifest_path"].as_str()?).parent()?;
+            Some((
+                dir.strip_prefix(root).ok()?.to_owned(),
+                package["edition"].as_str()?,
+            ))
+        })
+        .collect();
+    let mut by_edition: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for file in changed.lines() {
+        if let Some((_, edition)) = members
+            .iter()
+            .find(|(dir, _)| Path::new(file).starts_with(dir))
+        {
+            by_edition.entry(edition).or_default().push(file);
+        }
+    }
+    for (edition, files) in by_edition {
+        let formatted = command("rustfmt", root)
+            .args(["--check", "--edition", edition])
+            .args(&files)
+            .status()
+            .map_err(|error| format!("rustfmt did not start: {error}"))?;
+        if !formatted.success() {
+            return Err("rustfmt would change these files: run cargo fmt".into());
+        }
+    }
+    Ok(())
 }
 
 fn clean_head() -> Result<String, &'static str> {

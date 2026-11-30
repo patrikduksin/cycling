@@ -413,11 +413,12 @@ pub fn report(root: &Path, args: &[String]) -> Result<(), String> {
     let device = firmware_build::select(&root.join("devices"), device.as_deref())
         .map_err(|e| e.to_string())?;
     let Assessed {
+        budgets_name,
         rules,
         frames,
         notes,
-        ..
     } = assess(&device, &toolchain, &elf, profile)?;
+    eprintln!("Budgets: {budgets_name} (--release picks the release table)");
     if suggest {
         for note in notes {
             eprintln!("Dropped: {}", note.trim_start_matches("WARNING: "));

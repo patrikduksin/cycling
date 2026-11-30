@@ -92,8 +92,8 @@ pin at once and belongs in its own PR with `cargo ci` results.
   cargo alone: it reads `devices/<name>/device.toml` through
   [tools/firmware-build](../tools/firmware-build/src/lib.rs), names the
   build by its content and archives its listing in `.local/builds`, links,
-  stamps, checks the main stack region and each frame against
-  `stack-frames.toml`, then saves the image with espflash. The image, its ELF
+  stamps, checks the main stack region and each frame against its profile's
+  frame table, then saves the image with espflash. The image, its ELF
   and `stack-frames.md` land in `.local` (`CYCLING_IMAGE_DIR` moves them),
   and each ELF is archived in the primary checkout's `.local/elf`.
   `cargo dev stack-frames <ELF> [--release] --suggest` prints new budgets
@@ -125,8 +125,9 @@ pin at once and belongs in its own PR with `cargo ci` results.
   [post-merge hook](../tools/githooks/post-merge) runs
   `cargo dev release-check` in the background after each pull of main: it
   builds the release image with its checks into `.local/release` and posts
-  commit status `release` on that commit, so a red `release` on main names
-  the merge that broke it. Its log is `.local/release/<commit>.log`. Run it by
+  commit status `release` on that commit. Checks queue on cargo's lock, and a
+  check whose commit is no longer HEAD when it ends posts nothing, so after a
+  burst of merges only the newest gets a status. Its log is `.local/release/<commit>.log`. Run it by
   hand on a clean checkout of main the same way.
 - The boot log's `build` line and a crash record's `elf=` say `dev=1` and
   `-dev`, so a backtrace decodes against the image that crashed.

@@ -333,8 +333,10 @@ def check_cargo(device, path):
     for feature in (HARDWARE_FEATURE, *device.variants.values()):
         if feature not in features:
             raise ManifestError(f'feature {feature!r} is not declared in {path.name}')
-    if 'dirty' in device.variants:
-        raise ManifestError('a variant may not be named "dirty": archived ELF names use -dirty for unclean builds')
+    if {'dirty', 'dev'} & set(device.variants):
+        raise ManifestError(
+            'a variant may not be named "dirty" or "dev": archived ELF names use -dirty for unclean builds and -dev for dev builds'
+        )
     hal = cargo.get('dependencies', {}).get('esp-hal', {})
     if device.chip not in hal.get('features', []):
         raise ManifestError(f'[build].chip {device.chip!r} is not an esp-hal feature in {path.name}')

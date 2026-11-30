@@ -87,7 +87,7 @@ describes, then run:
 
 ```sh
 CYCLING_PORT=/dev/ttyACM0 cargo dev backup  # one-time full backup (your port may differ)
-cargo dev flash                             # install cycling
+cargo dev flash --release                   # install cycling
 cargo dev stock                             # anytime: back to the manufacturer's firmware
 ```
 

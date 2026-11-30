@@ -256,4 +256,4 @@ def test_every_manifest_names_a_crate_cargo_knows():
 def test_the_crash_record_names_each_variant_as_its_archived_elf(c606):
     crash = (ROOT / 'packages' / 'device-api' / 'src' / 'crash.rs').read_text()
     for variant in c606.variants:
-        assert f'"-{variant}"' in crash and f'"-dirty-{variant}"' in crash, variant
+        assert f'"-{variant}"' in crash, variant

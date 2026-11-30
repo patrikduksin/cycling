@@ -8,5 +8,5 @@ if [[ -z ${CYCLING_ESP_TOOLCHAIN-} ]]; then
 fi
 mkdir -p "$root/.local/release"
 log=$root/.local/release/$(git rev-parse --short=12 HEAD).log
-(cd "$root" && setsid cargo dev release-check >"$log" 2>&1 </dev/null &)
+(cd "$root" && setsid cargo dev release-check) >"$log" 2>&1 </dev/null &
 echo "release check started: $log"

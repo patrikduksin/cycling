@@ -87,7 +87,8 @@ access or device tests. It owns the procedure; these rules always apply:
   [remote device skill](.agents/skills/remote-device/SKILL.md) owns the rest.
 - Validate changed hardware access or display timing on hardware, and report
   what was actually observed.
-- Leave cycling firmware running on the development device after tests.
+- Leave cycling firmware running on the development device after tests: a
+  release image (`cargo dev flash --release`), since Patrik may ride it.
 - Publish code, tools and sanitized findings. Keep vendor firmware, disassembly,
   flash dumps, credentials, identifiers and raw captures in ignored `.local/`.
 

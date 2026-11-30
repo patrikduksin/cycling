@@ -133,7 +133,7 @@ fn init() -> Resources {
                 let started = embassy_time::Instant::now();
                 let retried = reader.recover();
                 sdmmc::HEALTH.recovered(retried.is_ok(), started.elapsed().as_millis());
-                println!("CYCLING_SDMMC clock_retry ok={}", retried.is_ok());
+                println!("CYCLING_SDMMC configure_retry ok={}", retried.is_ok());
             }
             let info = reader.info().unwrap_or(device_api::bulk::Info {
                 sectors: 0,

@@ -32,41 +32,27 @@ loop's order and serves the terminal backend. The world and its observers:
 - `rides.rs`: reads recorded rides back with VANA's journal decoder.
 
 Scenarios live in `tests/ride_scenarios/`, one module per subject; helpers that
-several modules use live in `support.rs`. `cycling sim` runs them with
-`SIM_ARTIFACTS` set: `recording.rs` writes checkpoint
+several modules use live in `support.rs`. With `SIM_ARTIFACTS=<dir>` set
+(`SIM_ARTIFACTS=$PWD/.local/sim/latest cargo t -p shell-simulator --test
+ride_scenarios`), `recording.rs` writes checkpoint
 screenshots (`sim.checkpoint(..)`), a chart of the world, recorded rides as GPX
 and JSON, a timeline and `result.json` for each scenario under
-`.local/sim/latest/<scenario>@<model>/`, including failed ones. `result.json`
+`<dir>/<scenario>@<model>/`, including failed ones. `result.json`
 names the scenario and its model, and the reports key and compare runs by both. `SIM_VIDEO=1` adds a captioned video; encoding it is most
-of a run's time, so only `cycling sim-pr` and `cycling sim-live` set it. Every
+of a run's time, so only `sim-live` sets it. Every
 scenario also stores the frames its video would show in `frames.bin`
 (`recording/tape.rs`), so
 `shell-simulator --video <scenario dir>...` renders that video later without
 running the scenario again. `artifacts/` holds the PNG, GIF, MP4 (through `ffmpeg`)
-and chart encoders. `cycling sim-pr <number>` posts the run inline on a pull
-request through `cycling_devtools.sim.report`: the comment posts at once and its
-media upload in the background, filling it in place; media that fail to upload are
-marked, with gh's errors in `.local/sim/publish/<job>.log`. `cycling sim-compare [--base <ref>]
-[--filter <test name>] [--pr <number>] [--video]` also runs the merge-base with
-the base ref (default `origin/main`, fetched first) in a temporary worktree and
-reports only screens whose pixels changed, Before | After
-(`cycling_devtools.sim.compare`). Both sides run once, without video; scenarios
-new in the PR get a video from their stored frames, and with `--video` the
-scenarios whose screens changed too, on both sides. A complete base run is
-cached by commit, rustc and filter in the primary checkout's
-`.local/sim/screens-cache`, so a later comparison against the same base, from
-any worktree, runs only the current checkout. `cycling sim-compare --fill <commit>`
-caches a commit's run ahead of time, for a merge to call on each new main;
-concurrent misses on one base build it once.
+and chart encoders.
 
-`cycling screens [--base <ref>] [--out <dir>]` shows every screen, not only
-those a scenario happens to check. `tests/screens.rs` walks the C606 through
+`tests/screens.rs` shows every screen, not only those a scenario happens to
+check. It walks the C606 through
 each screen under the variants that change its layout, such as a course, the
 radar, a workout or SAVER mode. SMALL and WIDE take the same presses. With
 `SIM_SCREENS=<dir>`, each cell is written as
 `<dir>/<screen>/<variant>@<w>x<h>.png`, and `UNREACHABLE` lists the screens
-it does not reach. The command runs this checkout's walk here and on the
-merge-base, and caches the base beside sim-compare's, keyed by the walk too.
+it does not reach.
 `shell-simulator --sheet` draws one before | after sheet per screen into
 `.local/sim/screens/sheets`. `index.md` lists changed cells first. The command
 prints the number of changed cells and exits 0 whether or not cells changed.
@@ -101,16 +87,14 @@ errors only, at most 64 a pass. Each comparing scenario writes
 
 Every value is hashed as explicit bytes in the trace's own codes, never as
 Rust `Debug` text, so a rename changes no hash. A passing scenario whose
-hashes cannot be taken or written fails. `cycling sim-compare` runs both sides
-with `SIM_COMPARE=1`, under which the header's build and the `INFO` reply
-name forty zeros, so they match. A side has comparison mode when its run wrote the marker. The header's
-model id is not hashed; a run is keyed by its scenario and model instead. The report
-lists every scenario whose hashes differ from the base, and every scenario
-that wrote no hashes on a side that has comparison mode. It reports and never
-fails: a PR that changes behavior on purpose names the hashes it changes.
+hashes cannot be taken or written fails. Under `SIM_COMPARE=1` the header's
+build and the `INFO` reply name forty zeros, so two builds' runs of a
+scenario match; a run writes a marker when it has this comparison mode. The
+header's model id is not hashed; a run is keyed by its scenario and model
+instead.
 
-`cycling sim-live` opens a window (`src/bin/sim-live.rs`, behind the `live`
-feature) onto `live.rs`: the device powers on beside a rider at 25 km/h on a
+`cargo run -p shell-simulator --features live --bin sim-live` opens a window
+(`src/bin/sim-live.rs`) onto `live.rs`: the device powers on beside a rider at 25 km/h on a
 loop route with GPS and ANT heart-rate, power, speed/cadence and radar sensors
 in range. Time runs in 10 ms steps at real time or faster, with a firmware
 pass each step while the device is busy and every 50 ms on a still page:
@@ -149,15 +133,16 @@ test, written only when running it fails the check. Each prints its sizes
 before and after. `--shrink-budget SECONDS` bounds each shrink (60 by default)
 and `--no-shrink` turns it off. `--seed S` prints the session step by step, `--minutes N`
 runs fresh seeds on several threads and prints coverage of pages by button and
-the skipped guards, and `--fixed` runs the seed set that `cycling verify --deep`
-runs. `cycling fuzz-planted` proves the fuzzer: behind the `planted-bug`
+the skipped guards, and `--fixed` runs a fixed seed set. The `fuzz_planted`
+test proves the fuzzer: behind the `planted-bug`
 feature, VANA's recovery forgets a ride that lost power while paused, and the
 test finds that bug from a seed and finds it again from the same seed.
 Every pass also checks VANA's `Runtime::broken()` (`apps/vana/src/app/invariants.rs`),
 so a rule broken in a session panics, and the panic is a finding.
 
-`cycling simulate` runs the shell alone on two display geometries and `cycling harness-virtual`
-the shared terminal scenarios. Terminal mode (`--terminal`) requires an explicit
+`cargo run -p shell-simulator --bin shell-simulator` runs the shell alone on
+two display geometries, and the harness's virtual backend the shared terminal
+scenarios. Terminal mode (`--terminal`) requires an explicit
 disposable `--state-dir` and prints a `ready` line once booted; the harness builds
 the simulator first and starts its reply timeouts only after that line.
 

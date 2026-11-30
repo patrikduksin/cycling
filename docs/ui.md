@@ -519,8 +519,7 @@ While a course is loaded, one sign tells the rider the next turn, in one of
 three forms; [UX flows](ux-flows.md#course) says when each form shows and
 what it says. Its geometry is the mockups' in
 `docs/design/course-navigation`, laid out from their fractional positions
-at the panel's scale step; `cycling mockup-compare` checks the data-page
-screens against them. Every fill takes white ink, digits and units alike,
+at the panel's scale step. Every fill takes white ink, digits and units alike,
 and the sign paints without the light look, so it is the same in both
 looks. Its digits jump to each new distance: 10 m steps under 1 km, then
 0.1 km, then whole km.
@@ -759,11 +758,6 @@ matched against glyph templates rendered from the same faces. The reader
 tolerates glyphs that touch, as in `TT`. If a new layout makes two labels
 ambiguous, rename one rather than weakening the reader.
 
-`cycling sim` writes screenshots to `.local/sim/latest`; with `SIM_VIDEO=1` it
-writes videos too.
-`cycling sim-compare --pr <n>` renders the same scenarios on main and on a PR,
-side by side; `cycling verify --pr <n>` runs it as its screens lane.
-
-`cycling readme-screenshots` cuts the panel out of the checkpoints shown in the
-README and writes them to `docs/screenshots`. Run it after changing one of those
-screens.
+`SIM_ARTIFACTS=$PWD/.local/sim/latest cargo t -p shell-simulator --test
+ride_scenarios` writes each scenario's screenshots there; with `SIM_VIDEO=1`
+it writes videos too.

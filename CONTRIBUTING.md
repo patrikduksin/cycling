@@ -45,14 +45,12 @@ works, and the repository provides every other tool.
 Then:
 
 ```sh
-cycling test
-cycling check
-cycling simulate                    # run the firmware on your computer
-cycling build                       # firmware with the VANA cycling app
-cycling verify                      # the checks your changed files select
+cargo t                             # every Rust test
+cargo ci                            # the PR gate: tests, lints and the firmware build
+cargo dev build                     # firmware with the VANA cycling app
 ```
 
-`cycling` alone lists every task. You don't need a bike computer to
+`cycling` alone lists the device tasks `cargo dev` runs. You don't need a bike computer to
 contribute: the simulator runs the screens and input on your computer. The
 [verify skill](.agents/skills/verify/SKILL.md) is how a pull request here is
 checked, reviewed and merged.

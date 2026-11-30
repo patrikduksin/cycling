@@ -19,11 +19,11 @@ description: Deliver an authorized cycling repository issue or queue from the li
    evidence only for unchanged paths, and state its revision and limits.
    Report fresh observations separately.
 4. **Verify, review and merge.** Follow the [verify skill](../verify/SKILL.md)
-   from step 1. It runs the gates, the reviews and `cycling merge`.
+   from step 1. It runs `cargo ci`, the review and the merge.
 5. **Close.** Stay within the user's actual authorization: a request to
    implement does not grant device or merge permission for later work. Close
    an issue only when the merged change fulfils it. A partial outcome stays
    open, with the missing evidence or behavior stated on the issue.
 
-Finish with the merged PR links, the verify and review results, the device
+Finish with the merged PR links, the `cargo ci` and review results, the device
 state, and anything you did not do.

@@ -115,17 +115,11 @@ on-device diagnostic recorder and its separate screen have been removed. VANA
 uses the normal workout recorder; raw radar packets are not stored in new rides.
 
 Historical capture slots remain occupied data. The ride scanner and full raw
-export preserve them, including records without a terminal stop marker. To decode
-a previously exported prefix without connecting the device:
-
-```sh
-cycling ant-export .local/ant-decoded --input .local/ride-export/ride-slots.bin
-```
-
-The offline decoder preserves the input range, checks capture commit/CRC records,
-reports invalid slots and sequence gaps, and writes a SHA-256 manifest. Raw
-identities and positions stay in ignored `.local/`. Use `cycling ride-export`
-for a read-only download of the current journal before offline decoding.
+export preserve them, including records without a terminal stop marker. The
+offline decoder for an exported prefix was deleted unused; see
+[ride recording](../../../docs/ride-recording.md#ant-diagnostic-records).
+Raw identities and positions stay in ignored `.local/`. Use `cycling ride-export`
+for a read-only download of the current journal.
 
 ## Multiple sensor types
 

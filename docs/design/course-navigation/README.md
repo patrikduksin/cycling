@@ -48,9 +48,8 @@ from the puck towards the bottom edge, and the route past the junction runs
 up to the status bar. Each map mockup is drawn at one scale, and its
 scenario rides at the speed that gives that scale.
 
-`cycling mockup-compare` compares each mockup with the simulator checkpoint a
-scenario names after it (`.local/sim/latest/<scenario>@c606/NN-ride-turns.png`, run
-`cycling sim` first). Each element's interior must be its token exactly in
+Each mockup was compared with the simulator checkpoint a scenario names after
+it, by a tool since deleted. Each element's interior had to be its token exactly in
 RGB565, a colour's ink may reach at most one pixel past where the mockup draws
 it, and a sign's fill must fill exactly the mockup's box. `<screen>.rules.toml`
 names what a screen draws differently on purpose, each with its reason: the

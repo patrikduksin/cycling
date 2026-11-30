@@ -1,10 +1,17 @@
 # Development machines
 
 Any x86_64 or aarch64 Linux machine with Nix becomes a cycling development
-machine. [flake.nix](../flake.nix) and its lock own every tool version, and the
-dev shell's `cycling` command runs every task
-([cli.py](../tools/devtools/src/cycling_devtools/cli.py); `cycling` alone lists
-them). Agents work on a fast remote machine (fleet-hub) while the C606 stays
+machine. [flake.nix](../flake.nix) and its lock own every tool version. Three
+cargo aliases ([.cargo/config.toml](../.cargo/config.toml)) run everything:
+
+- `cargo t`: every Rust test in the workspace through nextest.
+- `cargo ci`: the PR gate ([below](#the-pr-gate)).
+- `cargo dev <task>`: the device and trace tasks. Until they are ported to
+  [tools/xtask](../tools/xtask/src/main.rs), it runs `cycling <task>`
+  ([cli.py](../tools/devtools/src/cycling_devtools/cli.py); `cycling` alone
+  lists them).
+
+Agents work on a fast remote machine (fleet-hub) while the C606 stays
 plugged into another one; only the image and text cross the network.
 
 ## Set up a machine
@@ -19,7 +26,7 @@ nix develop
 `nix develop` enters the dev shell; `nix develop -c <command>` runs one command
 in it. The first shell downloads about 1 GB (about 4 GB in the Nix store, most
 of it the two Rust toolchains); later ones start in about 2 s.
-`cycling verify --all` once fills the compiler cache. Claude Code sessions
+`cargo ci` once fills the compiler cache. Claude Code sessions
 enter the shell through the [SessionStart hook](../.claude/hooks/dev-shell.sh),
 which also keeps it from Nix garbage collection (`.local/dev-shell`).
 
@@ -45,17 +52,30 @@ marketplace and enables it.
   and the live simulator window load.
 
 `nix flake check` builds the whole environment; `nix flake update` moves every
-pin at once and belongs in its own PR with `cycling verify` results.
+pin at once and belongs in its own PR with `cargo ci` results.
 
 ## Fast builds
 
 - `RUSTC_WRAPPER=sccache` with one cache per machine (`~/.cache/sccache`,
   50 GB), shared by every worktree. Override `SCCACHE_DIR` or
   `SCCACHE_CACHE_SIZE` in the environment. It caches library dependencies
-  only. A new worktree still compiles every workspace crate, build script,
-  proc macro and test binary. It also compiles crates that `include!` a build
-  script's output (serde, esp-hal) and the crates above them, because the
-  worktree's `OUT_DIR` path is part of their key.
+  only: it keys a compile on the working directory, so it never hits for a
+  workspace crate, build script, proc macro or test binary of another
+  worktree.
+- A new linked worktree starts with the primary checkout's build dirs
+  instead. The dev shell sets `core.hooksPath` to `tools/githooks`, whose
+  `post-checkout` runs [seed](../tools/githooks/seed) after `git worktree
+  add`. It reflink copies `target/`, `vendor/trouble-host/target/` and
+  `.local/firmware` (btrfs or XFS; elsewhere it copies nothing), then gives
+  every tracked file and directory whose content matches the primary's
+  working copy the primary's mtime. Files the branch changed keep their
+  checkout mtime, so cargo rebuilds what they feed and nothing else. A unit
+  whose dep-info shows it baked in a path of the primary checkout
+  (`env!("CARGO_MANIFEST_DIR")`, `CARGO_BIN_EXE_*`) loses its fingerprint and
+  builds again, about 12 s for the simulator's tests. Build scripts print
+  `rerun-if-changed` paths relative to their package, so a seeded worktree
+  watches its own files. `tools/githooks/seed SOURCE DEST`
+  seeds from any checkout by hand.
 - sccache keys each compile on the working directory and on every `CARGO_*`
   variable. Pass `--target-dir` to cargo: an exported absolute
   `CARGO_TARGET_DIR` stops every other worktree from reusing those builds.
@@ -67,112 +87,49 @@ pin at once and belongs in its own PR with `cycling verify` results.
   in the linked ELF, so a commit that changes no firmware input rebuilds
   nothing.
 
-## How verify certifies a tree
+## The PR gate
 
 The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
-`cycling verify` and what comes after it. This section says how it works.
+`cargo ci` and what comes after it. This section says how it works.
 
-- It hashes the worktree as it is, untracked files included, and runs the
-  gates in the worktree. After each gate, and once more before it reports, it
-  hashes the tree again and compares every file's change time. If anything
-  differs, an edit that was undone included, it stops the gates that are still
-  running, names the files, and certifies nothing. A run that is interrupted
-  or terminated stops its gates the same way, and `cycling sim-compare` stops
-  the cargo runs it started.
-- `RULES` in `tools/devtools/src/cycling_devtools/lanes.py` maps the paths
-  changed since the merge-base with main to gates, and a path no rule matches
-  selects every gate; `--all` selects them regardless. A workspace crate
-  selects the firmware build when the package of a `devices/*/device.toml`
-  depends on it. The table names the gates the paths did not select.
-- The selected gates run in parallel lanes: the firmware build, the Rust tests
-  then simulate, the Trouble Host tests, the Python tests, the web tests and
-  checks, clippy and rustfmt, the other checks, the screens, and the corpus.
-  The corpus lane, `cycling corpus`, replays the 10 newest real rides of the
-  primary checkout's `.local/ride-trace/` in this build's trace format under
-  the tree's build: it prints each stop, where the build asks something the
-  ride holds no answer for, and fails only on a panic or a broken invariant.
-  A checkout with none skips it and says so. When every
-  lane passes, harness-virtual runs alone. A `tests-passed` file appears in the log
-  directory, `.local/verify/<tree>/`, once every selected test gate passed.
-- The screens lane is `cycling sim-compare --base <merge-base>`: it runs the
-  ride scenarios once, recorded, and compares them with the merge-base's. The
-  test lane's nextest profile (`without-ride-scenarios`, in
-  `.config/nextest.toml`) leaves the scenarios out. `--pr N` posts the table
-  and the changed screens on a PR, with a video of each new scenario, and
-  refuses a tree that is not its commit. `--video` adds before and after
-  videos of changed scenarios.
-- Each gate that passes is recorded for 30 days in the primary checkout's
-  `.local/verify/results`. The key is the tree hash, the toolchain, the gate
-  and its command, and the settings in the environment that change a build
-  (`CYCLING_*`, `CARGO_BUILD_*`, `CARGO_PROFILE_*`, `CARGO_TARGET_*` except
-  `CARGO_TARGET_DIR`, `RUSTFLAGS`, `RUSTDOCFLAGS`, their `CARGO_ENCODED_`
-  forms, and `NEXTEST_PROFILE`). No worktree runs that gate on that tree again
-  (`cached` in the table); `--fresh` runs it anyway.
-- A verify with gates to run takes one of the machine's slots first, one per
-  ten cores (`tools/devtools/src/cycling_devtools/admission.py`), and waits
-  when none is free. Its time in the table includes the wait and names it. It
-  refuses to start with under 20 GB free, and checks again once it has its
-  slot.
-- `--deep` runs tier 2 alone, at nice 19 and without a slot:
-  `cycling corpus --all`, `cycling fuzz --fixed`, `cycling fuzz-planted`, and the course Follower's
-  large `explore` searches (`#[ignore]`d in
-  `apps/vana/src/ride/course/follow/tests/explore/deep.rs`, so tier 1 runs only
-  its small ones).
-- nextest's `slow` group (`.config/nextest.toml`) holds the tests that
-  `cycling quick` leaves out with `-E 'not group(slow)'`: a test over 5 s on
-  its own, and every share of a sweep. `cycling verify` runs them all. Split
-  a long VANA sweep into eight tests with `split_in_eight!`
-  (`apps/vana/src/testing.rs`), so verify runs its shares side by side.
-
-## How a merge lands
-
-- `cycling merge <pr>` takes its turn on a lock in the primary checkout,
-  squashes the PR onto main, and verifies that tree unless it already passed.
-  It moves the PR's branch to the squash, posts the `cycling/verify` status
-  that main requires on it, waits until GitHub shows it as the PR's head, and
-  only then fast-forwards main to it, so GitHub marks the PR merged. If GitHub
-  does not show the head within a minute, or main has moved or refuses the
-  push, it puts the branch back at its head and says so. It deletes the PR's
-  branch once GitHub shows the PR merged.
-- No worktree has the squash checked out, so the merge verifies it in the
-  machine's one merge checkout, `.local/merge/verify` in the primary checkout:
-  a locked worktree with its own target dirs, which `cycling clean` leaves
-  alone. `--prepare` squashes and verifies only, in the same queue.
-- The merge refuses a PR whose base is not main, and one without a review
-  PASS on its current patch. `cycling review patch --pr <n>` prints that
-  patch, `git patch-id --verbatim` of what `gh pr diff` shows: the PR's head
-  against its merge-base with the PR's base. `cycling review record --patch`
-  refuses a verdict on any other. A PASS on a stacked PR therefore covers its
-  own changes only, and it still holds after the parent lands and the PR is
-  rebased onto main, if the rebased diff is the one that was reviewed.
-- After a merge, up to three jobs run in the background at `nice 19`, each
-  only when the merge's changed paths select its gate (a docs or
-  `apps/companion` merge starts none): the screen fill (`screens`) and the
-  slow tier (the web gates) on the merged commit, and a request for tier 2 on
-  the newest main (`test-rust`; see `cycling verify --deep` below), with its log in
-  `.local/merge/deep.log`. `cycling sim-compare --fill` caches its screens
-  as the base of later comparisons, with its log in `.local/merge/fill.log`. The slow tier
-  runs in `.local/merge/slow-tier` of the primary checkout and comments on
-  the merged PR if it fails or cannot run. The slow tier is
-  `cycling test-slow`, every web test with `CYCLING_SLOW=1`: the tests verify
-  leaves out. It builds no Rust. One runs at a time, and a run that finds
-  main past its commit leaves the work to the newer merge's run. With under
-  10 GB free it does not start, and says so on the PR. Its log is
-  `.local/merge/slow-tier.log`.
-- `cycling playbook-audit --session ID` prints a session digest for the
-  auditor brief in `docs/agents/playbook-auditor.md`.
+- `cargo ci` ([tools/xtask](../tools/xtask/src/main.rs)) refuses a tree with
+  any change or untracked file: it checks a commit. It then runs five jobs at
+  once, each with its output in `target/ci/<job>.log`:
+  - `firmware`: `devices/build.sh` with the image in `.local/ci`, so it never
+    replaces the `.local/cycling.bin` that `cycling flash` writes. The build
+    fails a main stack region or a frame past its budget.
+  - `test`: `cargo t`, then the doc tests, which nextest does not run.
+  - `lint`: clippy with `-D warnings` over every target, in
+    `target/clippy` so it does not wait on the test build's lock, then
+    `cargo fmt --check`.
+  - `trouble-host`: the vendored BLE host's tests with
+    `security,peripheral,central,gatt`, which hold its ATT MTU 23 regression.
+  - `generated`: the files generated from each `devices/*/device.toml` and the
+    committed phone web client match their sources.
+- It prints each job's wall time and the total, and the last lines of each
+  failed job's log. Then it posts the `ci` commit status on HEAD, success or
+  failure, with `gh api`. A commit GitHub has not seen gets no status, and
+  `cargo ci` fails saying so: push first.
+- Branch protection on main requires `ci` on a branch that is up to date with
+  main; `gh pr merge <n> --squash` merges.
+- The boundary rules are tests in `cargo t`
+  ([tools/xtask/tests/boundaries.rs](../tools/xtask/tests/boundaries.rs)):
+  dependency directions between packages, no `#[path]` or `include!`, no
+  board name in portable code, the C606 composition's reach, VANA's domain
+  layers, the network stack's one waiter, the device-api capability marks,
+  the console, laid-out screens, a 2,000-line limit per Rust file, and
+  document links and paths that exist. Each file is parsed once with syn.
+- Web (`bun test web`) has no gate until its rewrite; CI on main runs it.
 
 ## Checks you can run on your own work
 
-`cycling verify` certifies a PR. These checks find bugs earlier, or find the
-ones its tier 1 gates do not reach. Run any of them at any time; none of them
-posts anything.
+`cargo ci` certifies a PR. These checks find bugs earlier, or find the ones
+it does not reach. Run any of them at any time; none of them posts anything.
 
-- `cycling quick` runs nextest and clippy on the crates your diff touches,
-  leaving out the `slow` group and the ride scenarios. When a device links one
-  of those crates, it also runs `cycling check-firmware`, a firmware
-  `cargo check`. It takes no slot and certifies nothing. It catches compile
-  errors, lints and failing unit tests. Run it after every edit.
+- `cargo t -E 'package(<crate>)'` runs one crate's tests, and
+  `-E 'test(/name/)'` some of them. The alias always builds the whole
+  workspace with one feature set, so `-p` would only rebuild it another way. `cargo dev check-firmware` is a firmware `cargo check`
+  without the link. Run them after every edit.
 - An `explore` search (`apps/vana/src/testing.rs`) runs a state machine's real
   code breadth first from every starting state within small bounds, checks
   every named rule on every state and edge, and prints the shortest path to
@@ -204,30 +161,19 @@ posts anything.
   storage, power or page flow. A finding prints its seed and the command that
   reproduces it. The [simulator README](../tools/simulator/README.md) gives
   the flags and what each check judges.
-- `cycling verify --deep` runs tier 2: every real ride of the private
-  corpus under the tree's build, the fixed fuzz seeds, the planted-bug
-  proof that the fuzzer still finds a bug, and the Follower's large `explore`
-  searches. It takes no slot, runs at nice 19, and is not a PR gate. Run it
-  when your change touches what it searches: course following, recording and
-  storage, or the fuzzer.
-- Tier 2 also runs on its own after every `cycling merge` and every night
-  at 03:00, from a systemd user timer (`cycling trace nightly --install`).
-  The nightly first pulls the day's rides from the C606 when it answers on
-  USB. It presses no button, and it opens one GitHub issue per ride for a
-  faithfulness divergence or a broken invariant, never for a stop.
-- Each request goes through
-  `tools/devtools/src/cycling_devtools/deep_tier.py`. It fetches main and
-  runs `cycling verify --deep` on the newest main in `.local/merge/deep`, a
-  locked worktree of the primary checkout, never in a working tree. One run
-  holds the lock `.local/nightly/deep.lock` at a time. A request during a
-  run leaves the marker `.local/nightly/deep.pending` and returns, and the
-  run then goes again once on the newest main, however many requests came.
-- `.local/nightly/deep.json` holds the last green commit and the last run.
-  A failure is bisected across the commits since the last green one, with
-  `git bisect run` and the gate that failed alone. It then opens one GitHub
-  issue that names the first bad commit. If that gate fails on the last
-  green commit too, no commit is to blame (often a ride the corpus has
-  gained), and the issue says so.
+- `cycling corpus` replays the 10 newest real rides of the primary
+  checkout's `.local/ride-trace/` under this build (`--all` for every one):
+  it prints each stop, where the build asks something the ride holds no
+  answer for, and fails only on a panic or a broken invariant. The corpus is
+  private, so no gate runs it. Run it after a change to recording, storage
+  or course following.
+- The course Follower's large `explore` searches are `#[ignore]`d in
+  `apps/vana/src/ride/course/follow/tests/explore/deep.rs`; run them with
+  `--run-ignored only` after a change to course following.
+- Every night at 03:00 a systemd user timer (`cycling trace nightly
+  --install`) pulls the day's rides from the C606 when it answers on USB and
+  replays them. It presses no button, and it opens one GitHub issue per ride
+  for a faithfulness divergence or a broken invariant, never for a stop.
 
 ## A device on another machine
 

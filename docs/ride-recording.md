@@ -188,15 +188,10 @@ cycling ride-clear --medium bulk .local/exports/<export-id>
 ## ANT diagnostic records
 
 A journal can hold ANT diagnostic records. They are occupied slots that
-recovery and raw export keep, and firmware does not write them. Decode a full
-raw prefix offline:
-
-```sh
-cycling ant-export .local/ant-decoded --input .local/exports/<export-id>/ride-slots.bin
-```
-
-`--start-slot N` decodes only the tail. The decoder reports invalid ANT records and
-sequence gaps and keeps the selected raw bytes.
+recovery and raw export keep, and firmware does not write them. The offline
+decoder for them was deleted unused; `git show
+a1d9dacbc:tools/devtools/src/cycling_devtools/rides/ant_capture.py` brings it
+back.
 
 Keep raw exports, decoded captures, coordinates, sensor readings and identifiers
 in ignored `.local/`.

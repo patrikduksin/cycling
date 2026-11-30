@@ -24,26 +24,31 @@ meaningful ownership, not file count.
 
 ## Checks
 
-Run tasks through `cycling <task>` and commit `Cargo.lock`. The flake dev
-shell provides every tool and the `cycling` command; see
-[dev-setup](docs/dev-setup.md).
+Three commands run everything, from the flake dev shell
+([dev-setup](docs/dev-setup.md)). Commit `Cargo.lock`.
 
-- Inner loop: run `cycling quick` after every edit.
-  `cycling build` after a VANA edit takes about 45 s, most of it the fat-LTO
-  link, and about 2 s after a commit that changes no firmware input.
+- `cargo t`: every Rust test in the workspace through nextest, boundary rules
+  included. Inner loop: `cargo t -E 'package(<crate>)'` after every edit, and the whole
+  `cargo t` before you commit.
+- `cargo ci`: the one PR gate. It refuses a dirty tree, then runs the
+  firmware build with its stack budgets, `cargo t`, clippy with rustfmt, the
+  Trouble Host tests and the generated-file checks at once, prints each job's wall time, and posts the
+  `ci` commit status on HEAD. Push first. It takes under a minute on a warm
+  tree.
+- `cargo dev <task>`: device and trace tasks, the same as `cycling <task>`
+  (flash, logs, terminal, trace and the rest; `cycling` alone lists them).
+  They run the Python in `tools/devtools` until they are ported.
+- Verify, review and merge with the [verify skill](.agents/skills/verify/SKILL.md)
+  before you open or update a PR. GitHub CI runs only on pushes to main.
+- `cargo dev build` after a VANA edit takes about 45 s, most of it the
+  fat-LTO link, and about 2 s after a commit that changes no firmware input.
   [Checks you can run on your own work](docs/dev-setup.md#checks-you-can-run-on-your-own-work)
   lists the deeper ones and when each is worth its time.
-- Verify, review and merge with the [verify skill](.agents/skills/verify/SKILL.md),
-  before you open or update a PR. GitHub CI runs only on pushes to main, and
-  `cycling merge <n>` merges. When Patrik waives the gates for a PR,
-  `gh pr merge <n> --admin --squash` merges it without verify or review.
-- Firmware changes: `cycling test`, `cycling check` (includes boundary checks
-  and ruff) and `cycling build`.
-- Disk: a worktree that ran `cycling verify` carries about 7 GB of target dirs
-  (`target/`, `vendor/trouble-host/target/`, `.local/firmware`). Run
-  `cycling clean` for a dry-run table of what it would free; `--apply` removes
-  merged, clean, quiet worktrees nobody is working in, and idle build dirs.
-  Verify and sim-compare warn when the disk runs low.
+- Disk: a worktree carries up to 10 GB of target dirs (`target/`,
+  `vendor/trouble-host/target/`, `.local/firmware`). A new worktree starts
+  them as reflink copies of the primary checkout's
+  ([seeding](docs/dev-setup.md#fast-builds)), which share blocks until they
+  are rebuilt. Remove a merged worktree with `git worktree remove`.
 - Preserve the licensed [Trouble Host patch](vendor/trouble-host/CYCLING-PATCH.md)
   and its minimum-MTU (ATT MTU 23) regression coverage.
 
@@ -101,5 +106,5 @@ number of calls times its size.
 - Merge what other streams build on first: a shared kit, and deletions. Then
   fan out, four streams at most. A stream that needs an open PR stacks on its
   branch.
-- New simulator scenarios go in a file per screen. `cycling check-boundaries`
-  holds the large files at their size.
+- New simulator scenarios go in a file per screen. The boundary tests
+  (`tools/xtask/tests/boundaries.rs`) hold the large files at their size.

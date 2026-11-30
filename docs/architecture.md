@@ -54,7 +54,7 @@ the trace hash fixes.
 The application layer, `app/`, holds `Runtime` and the glue that turns domain
 state into pages, toasts and redraws; `screens/` draws them. Domain code never imports `crate::app` or
 `crate::screens` and takes what it needs as arguments.
-`tools/check-boundaries.py` enforces this rule in `cycling check`, with no
+`tools/xtask/tests/boundaries.rs` enforces this rule in `cargo t`, with no
 exceptions. The ANT search, `sensors/scan.rs`, shows the pure shape: its
 `step` reads the radio as a `Seen` value and returns the request to submit,
 and `app/sensor_links.rs` submits it and hands the answer back.
@@ -295,7 +295,7 @@ says what a rider sees at each scale step.
   bound with `scaled::largest!` over `limits::PANELS`, measured on each panel's
   own boxes. Firmware sees only the devices' panels, so its arrays stay the
   size its own panel needs; tests also see the simulator models' panels.
-- **Pixel numbers stay in `compose/`.** `tools/check-boundaries.py` refuses a
+- **Pixel numbers stay in `compose/`.** `tools/xtask/tests/boundaries.rs` refuses a
   numeric `Rect` edge anywhere in VANA outside `apps/vana/src/compose/` (inline
   unit-test modules aside), so no placement bypasses the tree or the scale.
 - **Every frame is checked.** [`screens/check.rs`](../apps/vana/src/screens/check.rs)

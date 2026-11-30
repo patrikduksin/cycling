@@ -37,8 +37,7 @@ annoys you about your current computer, report a bug, or just say hi.
 </table>
 
 These are the firmware's own screens at 2× the C606's 240×320 panel. The
-simulator renders them by running the firmware's UI code against simulated hardware, and
-`cycling readme-screenshots` renders them again after a UI change.
+simulator renders them by running the firmware's UI code against simulated hardware.
 
 ## Supported devices
 

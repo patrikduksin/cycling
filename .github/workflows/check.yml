@@ -1,8 +1,5 @@
 name: check
 
-# PRs are verified locally (test, check, simulate, harness-virtual and the
-# firmware build) with the results posted on the PR. CI runs once per push to
-# main as a backstop, or on demand.
 on:
   push:
     branches: [main]
@@ -14,25 +11,29 @@ concurrency:
 
 permissions:
   contents: read
+  statuses: write
 
 jobs:
-  host:
+  ci:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@v31.11.5
-      - run: nix develop -c cycling test
-      - run: nix develop -c cycling test-slow
-      - run: nix develop -c cycling check
-      - run: nix develop -c cycling simulate
-      - run: nix develop -c cycling harness-virtual
-  firmware:
+      - run: nix develop -c cargo ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+  web:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@v31.11.5
-      - run: nix develop -c cycling build
+      - run: nix develop -c bun install --frozen-lockfile --silent
+      - run: nix develop -c bun test --parallel=8 web
+      - run: CYCLING_SLOW=1 nix develop -c bun test web
+      - run: nix develop -c bun run typecheck
+      - run: nix develop -c bun run lint
+      - run: nix develop -c bun run format:check

@@ -47,7 +47,7 @@ and writes DIR/<seed>/shrunk/. A run with no finding shrinks nothing.
   --minutes N   fresh seeds for N minutes of wall time (the default, 1)
   --seed S      one session, printing each step and the page after it
   --seeds A-B   the seeds A to B
-  --fixed       the fixed seed set tier 2 runs, with --no-corpus
+  --fixed       the fixed seed set, with --no-corpus
   --corpus PATH courses from a .trace file, or every .trace under a
                 directory; missing means none
   --no-corpus   no corpus, even with --corpus

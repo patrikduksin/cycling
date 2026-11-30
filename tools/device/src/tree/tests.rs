@@ -44,11 +44,26 @@ fn each_path_goes_to_the_area_that_holds_it() {
 #[test]
 fn a_verb_an_area_lacks_says_why() {
     let ride = place("rides/ride-1.json").unwrap();
-    assert!(refusal("rm", &ride).contains("--export"));
-    assert!(refusal("put", &Place::Log(Medium::Bulk)).contains("recorder"));
-    assert!(refusal("get", &Place::Terrain).contains("--verify"));
-    assert!(refusal("rm", &Place::Terrain).contains("no delete"));
-    assert!(refusal("get", &Place::Name("traces/".into())).contains("directory"));
+    let why = |verb, place: &Place| refusal(verb, place).unwrap_or_default();
+    assert!(why("rm", &ride).contains("--export"));
+    assert!(why("put", &Place::Log(Medium::Bulk)).contains("recorder"));
+    assert!(why("get", &Place::Terrain).contains("--verify"));
+    assert!(why("rm", &Place::Terrain).contains("no delete"));
+    assert!(why("get", &Place::Name("traces/".into())).contains("directory"));
+    assert!(why("ls", &ride).contains("ls rides/"));
+    let file = Place::Name("workouts/today.vw".into());
+    for (verb, place) in [
+        ("ls", &Place::Root),
+        ("ls", &Place::Name("traces/".into())),
+        ("get", &ride),
+        ("get", &file),
+        ("put", &file),
+        ("rm", &file),
+        ("put", &Place::Terrain),
+        ("rm", &Place::Log(Medium::Internal)),
+    ] {
+        assert_eq!(refusal(verb, place), None, "{verb} {place:?}");
+    }
 }
 
 #[test]

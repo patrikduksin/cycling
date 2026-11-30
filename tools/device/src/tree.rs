@@ -106,10 +106,18 @@ fn place(path: &str) -> Result<Place> {
     Ok(Place::Name(path.to_owned()))
 }
 
-fn refusal(verb: &str, place: &Place) -> String {
-    match (verb, place) {
-        (_, Place::Root) => "the top of the tree is a directory: ls it".into(),
+fn refusal(verb: &str, place: &Place) -> Option<String> {
+    let why = match (verb, place) {
         ("ls", Place::Ride { medium, .. }) => format!("ls {} lists the rides", log_path(*medium)),
+        ("ls", _)
+        | ("get", Place::Log(_) | Place::Ride { .. })
+        | ("put", Place::Terrain)
+        | ("rm", Place::Log(_)) => return None,
+        (_, Place::Name(name)) if name.ends_with('/') => {
+            format!("{verb} takes a file and {name} is a directory: ls it")
+        }
+        ("get" | "put" | "rm", Place::Name(_)) => return None,
+        (_, Place::Root) => "the top of the tree is a directory: ls it".into(),
         ("put", Place::Log(_) | Place::Ride { .. }) => {
             "the ride log is written only by the recorder on the device".into()
         }
@@ -123,11 +131,9 @@ fn refusal(verb: &str, place: &Place) -> String {
         ("rm", Place::Terrain) => {
             "TERRAIN holds one pack and has no delete: put terrain FILE replaces it".into()
         }
-        (_, Place::Name(name)) if name.ends_with('/') => {
-            format!("{verb} takes a file and {name} is a directory: ls it")
-        }
         _ => format!("{verb} has no meaning for this path"),
-    }
+    };
+    Some(why)
 }
 
 #[derive(Default)]
@@ -218,6 +224,9 @@ pub fn run(
         flags.only(&["from", "start-utc-ms"], &usage)?;
         return from_export(paths, &place, from, local, flags.start_utc_ms, device);
     }
+    if let Some(why) = refusal(verb, &place) {
+        return Err(why);
+    }
     let lock = DeviceLock::acquire(paths)?;
     let (evidence, _) = paths.evidence("volumes")?;
     let mut device_files = Files {
@@ -261,7 +270,7 @@ pub fn run(
         ("rm", Place::Log(medium)) => {
             flags.only(&["export"], &usage)?;
             let export = flags.export.ok_or(format!(
-                "rm {0} needs --export DIR, a get {0} the device must first prove it holds exactly",
+                "rm {0} needs --export DIR from get {0}: the device must first prove it holds exactly that export",
                 log_path(medium)
             ))?;
             device_files.clear(medium, &export)?
@@ -270,7 +279,7 @@ pub fn run(
             flags.only(&[], &usage)?;
             device_files.rm_name(&name)?
         }
-        (verb, place) => return Err(refusal(verb, &place)),
+        (verb, place) => unreachable!("{verb} {place:?} is refused before the lock"),
     };
     print(&result);
     if let Some(problems) = volumes::lost(&result) {

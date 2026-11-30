@@ -283,7 +283,7 @@ impl Plan<'_> {
 
 /// The local files an op reads, which travel to the host's `.local/remote-input/`;
 /// their arguments are rewritten to name the copies there.
-fn input_files(task: &str, args: &mut [String]) -> Result<Vec<std::path::PathBuf>> {
+fn input_files(task: &str, args: &mut Vec<String>) -> Result<Vec<std::path::PathBuf>> {
     let positional: Vec<usize> = (0..args.len())
         .filter(|&at| !args[at].starts_with("--") && (at == 0 || !takes_value(&args[at - 1])))
         .collect();
@@ -305,6 +305,13 @@ fn input_files(task: &str, args: &mut [String]) -> Result<Vec<std::path::PathBuf
         _ => Vec::new(),
     };
     let mut flagged: Vec<usize> = Vec::new();
+    if task == "harness"
+        && let Some(at) = args.iter().position(|arg| arg.starts_with("--scenario="))
+    {
+        let file = args[at]["--scenario=".len()..].to_owned();
+        args[at] = "--scenario".into();
+        args.insert(at + 1, file);
+    }
     if task == "harness"
         && let Some(at) = args.iter().position(|arg| arg == "--scenario")
         && at + 1 < args.len()

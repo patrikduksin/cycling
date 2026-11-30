@@ -20,6 +20,10 @@ use crate::layout::hex;
 
 const CAPABILITIES: &str = "tools/simulator/trace-capabilities";
 const HEADER_LEN: usize = 23;
+/// A cold build of the trace tool takes a few minutes; another build holds the lock that long.
+const BUILD_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(900);
+/// A twin's query or faithful replay of one ride.
+const TWIN_SECONDS: std::time::Duration = std::time::Duration::from_secs(600);
 const NO_BUILD: &str = "0000000000000000000000000000000000000000";
 
 pub fn header(path: &Path) -> Result<(u8, String)> {
@@ -131,8 +135,17 @@ fn build(root: &Path, source: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()))?;
     let lock = std::fs::File::create(target.join(".trace-build.lock"))
         .map_err(|e| format!("{}: {e}", target.display()))?;
-    lock.lock()
-        .map_err(|e| format!("the trace build lock: {e}"))?;
+    let waited = std::time::Instant::now();
+    while lock.try_lock().is_err() {
+        if waited.elapsed() > BUILD_LOCK_WAIT {
+            return Err(format!(
+                "another trace tool build held {} for {} s",
+                target.join(".trace-build.lock").display(),
+                BUILD_LOCK_WAIT.as_secs()
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
     eprintln!(
         "building the trace tool of {} (cached afterwards)",
         source.display()
@@ -271,19 +284,60 @@ pub fn for_build(root: &Path, name: &str, needs: Option<&str>) -> Result<PathBuf
 }
 
 fn run_json(binary: &Path, args: &[&str], env: &[(&str, PathBuf)]) -> Value {
-    let out = Command::new(binary)
+    let failed = |why: String| json!({"error": format!("{}: {why}", binary.display())});
+    let child = Command::new(binary)
         .args(args)
         .arg("--json")
         .envs(env.iter().map(|(key, value)| (*key, value)))
         .stdin(Stdio::null())
-        .output();
-    match out {
-        Ok(out) => serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
-            let said = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-            json!({"error": if said.is_empty() { format!("{} printed no JSON", binary.display()) } else { said }})
-        }),
-        Err(error) => json!({"error": format!("{}: {error}", binary.display())}),
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(error) => return failed(error.to_string()),
+    };
+    let mut stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let out = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stdout, &mut text);
+        text
+    });
+    let err = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stderr, &mut text);
+        text
+    });
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() > TWIN_SECONDS => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return failed(format!(
+                    "{} did not answer within {} s",
+                    args[0],
+                    TWIN_SECONDS.as_secs()
+                ));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(error) => return failed(error.to_string()),
+        }
     }
+    let (out, err) = (
+        out.join().unwrap_or_default(),
+        err.join().unwrap_or_default(),
+    );
+    serde_json::from_slice(&out).unwrap_or_else(|_| {
+        let said = String::from_utf8_lossy(&err).trim().to_owned();
+        if said.is_empty() {
+            failed("printed no JSON".into())
+        } else {
+            json!({"error": said})
+        }
+    })
 }
 
 fn terrain_packs(root: &Path) -> PathBuf {

@@ -38,6 +38,23 @@ fn io(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
     move |error| format!("{}: {error}", path.display())
 }
 
+/// A reply's new position, which must move past `from` and stay within `end`.
+fn advanced(op: Op, from: u64, to: u64, end: u64) -> Result<u64> {
+    if to <= from || to > end {
+        return Err(format!(
+            "{op:?} answered position {to} after {from} (end {end}); the device did not move on"
+        ));
+    }
+    Ok(to)
+}
+
+fn records(op: Op, data: &[u8], count: u32, size: usize) -> Result<&[u8]> {
+    data.get(..count as usize * size).ok_or(format!(
+        "{op:?} answered {count} entries in {} bytes",
+        data.len()
+    ))
+}
+
 fn decode_volumes(data: &[u8]) -> Value {
     let layout = match data[0] {
         0 => "blank".to_owned(),
@@ -73,8 +90,11 @@ struct Terrain {
 }
 
 impl Terrain {
-    fn decode(data: &[u8]) -> Terrain {
-        Terrain {
+    fn decode(data: &[u8]) -> Result<Terrain> {
+        if data.len() < 93 {
+            return Err(format!("a terrain status of {} bytes", data.len()));
+        }
+        Ok(Terrain {
             state: match data[0] {
                 0 => "empty",
                 1 => "writing",
@@ -89,7 +109,7 @@ impl Terrain {
             stamp: u64_at(data, 69),
             capacity: u64_at(data, 77),
             cursor: u64_at(data, 85),
-        }
+        })
     }
 
     fn json(&self) -> Value {
@@ -125,7 +145,7 @@ pub fn inspect<L: Link>(session: &mut Session<L>) -> Result<Value> {
     let unready = [Status::UNINITIALIZED, Status::FOREIGN, Status::CORRUPT];
     let terrain = session.call(Op::TerrainStatus, 0, 0, &[], &[Status::FOREIGN])?;
     result["terrain"] = if terrain.status == Status::OK {
-        Terrain::decode(&terrain.data).json()
+        Terrain::decode(&terrain.data)?.json()
     } else {
         json!({"state": terrain.status.name()})
     };
@@ -238,7 +258,7 @@ pub fn terrain_write<L: Link>(session: &mut Session<L>, write: &TerrainWrite) ->
     let tag = tag_bytes(write.tag)?;
     let digest = write.digest;
     let total = digest.length.div_ceil(SECTOR as u64) as usize;
-    let status = Terrain::decode(&session.call(Op::TerrainStatus, 0, 0, &[], &[])?.data);
+    let status = Terrain::decode(&session.call(Op::TerrainStatus, 0, 0, &[], &[])?.data)?;
     // The tag is part of the identity: the same bytes under another format tag are another pack.
     let same = status.state != "empty"
         && status.length == digest.length
@@ -274,10 +294,10 @@ pub fn terrain_write<L: Link>(session: &mut Session<L>, write: &TerrainWrite) ->
                 &expected.to_le_bytes(),
                 &[],
             )?;
-            cursor = answer.arg as usize;
             if answer.count == 0 {
                 break;
             }
+            cursor = advanced(Op::TerrainVerify, cursor as u64, answer.arg, total as u64)? as usize;
             progress("verified", (cursor * SECTOR) as u64, digest.length, started);
         }
         eprintln!("\nresuming at sector {cursor} of {total}");
@@ -295,16 +315,17 @@ pub fn terrain_write<L: Link>(session: &mut Session<L>, write: &TerrainWrite) ->
     while cursor < total {
         let count = step.min(total - cursor);
         let data = sectors_of(&mut file, cursor, count).map_err(io(write.path))?;
-        cursor = session
+        let to = session
             .call(Op::TerrainWrite, cursor as u64, 0, &data, &[])?
-            .arg as usize;
+            .arg;
+        cursor = advanced(Op::TerrainWrite, cursor as u64, to, total as u64)? as usize;
         if cursor.is_multiple_of(2048) || cursor == total {
             let done = ((cursor * SECTOR) as u64).min(digest.length);
             progress("written", done, digest.length, started);
         }
     }
     eprintln!();
-    let result = Terrain::decode(&session.call(Op::TerrainCommit, 0, 0, &[], &[])?.data);
+    let result = Terrain::decode(&session.call(Op::TerrainCommit, 0, 0, &[], &[])?.data)?;
     if write.verify {
         terrain_verify(session, write.path, digest)?;
     }
@@ -317,7 +338,7 @@ pub fn terrain_verify<L: Link>(
     path: &Path,
     digest: &PackDigest,
 ) -> Result<Value> {
-    let status = Terrain::decode(&session.call(Op::TerrainStatus, 0, 0, &[], &[])?.data);
+    let status = Terrain::decode(&session.call(Op::TerrainStatus, 0, 0, &[], &[])?.data)?;
     if status.state != "ready" {
         return Err(format!("the terrain pack is {}", status.state));
     }
@@ -350,9 +371,9 @@ pub fn files_list<L: Link>(session: &mut Session<L>) -> Result<Value> {
     let mut slot = 0u64;
     while slot < 128 {
         let answer = session.call(Op::FilesList, slot, 128, &[], &[])?;
-        slot = answer.arg;
+        slot = advanced(Op::FilesList, slot, answer.arg, 128)?;
         entries.extend(
-            answer.data[..answer.count as usize * ENTRY]
+            records(Op::FilesList, &answer.data, answer.count, ENTRY)?
                 .as_chunks::<ENTRY>()
                 .0
                 .iter()
@@ -377,9 +398,10 @@ pub fn files_put<L: Link>(session: &mut Session<L>, name: &str, data: &[u8]) -> 
     let mut written = 0usize;
     while written < data.len() {
         let end = (written + MAX_PAYLOAD).min(data.len());
-        written = session
+        let to = session
             .call(Op::FilesWrite, written as u64, 0, &data[written..end], &[])?
-            .arg as usize;
+            .arg;
+        written = advanced(Op::FilesWrite, written as u64, to, data.len() as u64)? as usize;
     }
     let mut entry = decode_entry(&session.call(Op::FilesCommit, 0, data_crc, &[], &[])?.data);
     let read = files_read(session, name)?;
@@ -462,7 +484,7 @@ pub fn files_format<L: Link>(session: &mut Session<L>) -> Result<Value> {
 /// Files in `directory` (a prefix ending in `/`, or empty for all) and below, oldest first.
 pub fn store_list<L: Link>(session: &mut Session<L>, directory: &str) -> Result<Vec<Value>> {
     let answer = session.call(Op::StoreList, 0, 0, directory.as_bytes(), &[])?;
-    let mut entries: Vec<Value> = answer.data[..answer.count as usize * STORE_ENTRY]
+    let mut entries: Vec<Value> = records(Op::StoreList, &answer.data, answer.count, STORE_ENTRY)?
         .as_chunks::<STORE_ENTRY>()
         .0
         .iter()
@@ -532,7 +554,7 @@ pub fn store_get<L: Link>(session: &mut Session<L>, name: &str, output: &Path) -
                 break;
             }
             out.write_all(&answer.data).map_err(io(&partial))?;
-            record = answer.arg;
+            record = advanced(Op::StoreRead, record, answer.arg, u64::MAX)?;
             records += u64::from(answer.count);
             length += answer.data.len() as u64;
         }

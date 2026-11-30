@@ -64,6 +64,9 @@ struct Device {
     session: device::Session,
     card: Card,
     replies: VecDeque<u8>,
+    terrain_writes: usize,
+    /// The link drops at this many terrain writes, as a pulled cable does.
+    cut_at: Option<usize>,
 }
 
 impl Device {
@@ -79,6 +82,8 @@ impl Device {
             session: device::Session::default(),
             card,
             replies: VecDeque::new(),
+            terrain_writes: 0,
+            cut_at: None,
         }
     }
 }
@@ -87,6 +92,12 @@ impl Link for &mut Device {
     fn send(&mut self, data: &[u8], _deadline: Instant) -> crate::Result<()> {
         let header: &[u8; HEADER] = data[..HEADER].try_into().unwrap();
         let request = device::request(header).expect("a valid request header");
+        if request.op == device::op::TERRAIN_WRITE {
+            if self.cut_at == Some(self.terrain_writes) {
+                return Err("the link dropped".into());
+            }
+            self.terrain_writes += 1;
+        }
         let payload = &data[HEADER..];
         let mut out = [0u8; MAX_PAYLOAD];
         let reply = self
@@ -201,4 +212,44 @@ fn a_missing_store_file_fails_and_leaves_no_output() {
 fn trace_names_order_by_their_sequence() {
     assert_eq!(volumes::sequence("traces/000042-1a2b3c4d.trace"), "000042");
     assert_eq!(volumes::sequence("000007-ffffffff.trace"), "000007");
+}
+
+#[test]
+fn an_interrupted_terrain_write_resumes_after_what_verified() {
+    let mut device = Device::new();
+    let pack: Vec<u8> = (0..300_000u32).map(|i| (i % 249) as u8).collect();
+    let path = std::env::temp_dir().join(format!("device-resume-{}", crate::nanos()));
+    std::fs::write(&path, &pack).unwrap();
+    let digest = volumes::digest_file(&path).unwrap();
+    let write = volumes::TerrainWrite {
+        path: &path,
+        tag: "TEST-PACK",
+        digest: &digest,
+        resume: true,
+        verify: true,
+        force: false,
+    };
+    device.cut_at = Some(40);
+    assert!(
+        with(&mut device, |session| volumes::terrain_write(
+            session, &write
+        ))
+        .is_err()
+    );
+    let all = pack.len().div_ceil(4096);
+    device.cut_at = None;
+    device.terrain_writes = 0;
+    device.session = device::Session::default();
+    device.replies.clear();
+    let (resumed, _) = with(&mut device, |session| {
+        volumes::terrain_write(session, &write)
+    })
+    .unwrap();
+    assert_eq!(resumed["state"], "ready");
+    assert!(
+        device.terrain_writes < all - 30,
+        "{} of {all} writes again: the verified part is not rewritten",
+        device.terrain_writes
+    );
+    std::fs::remove_file(path).unwrap();
 }

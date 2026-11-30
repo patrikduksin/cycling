@@ -367,15 +367,18 @@ pub fn trace_pull(paths: &Paths, mut args: Args, port: Option<String>) -> Result
     let _ = std::fs::remove_file(&last);
     let copied = if crate::remote::host().is_some()
         && port.is_none()
-        && std::env::var("CYCLING_PORT").is_err()
+        && !std::env::var("CYCLING_PORT").is_ok_and(|port| !port.is_empty())
     {
         let mut remote = vec!["pull".to_owned()];
         remote.extend(name);
         remote.push("--copy-only".into());
-        let _ = crate::remote::run(paths, "trace", &remote)?;
+        let code = crate::remote::run(paths, "trace", &remote)?;
         std::fs::read_to_string(&last)
-            .map_err(|_| "the device host copied no trace back".to_owned())
+            .map_err(|_| {
+                format!("the device host copied no trace back ({code:?}); its error is above")
+            })
             .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
+            .and_then(|pulled| came_back(paths, pulled))
     } else {
         copy_trace(paths, name.as_deref(), port)
     };
@@ -410,6 +413,24 @@ pub fn trace_pull(paths: &Paths, mut args: Args, port: Option<String>) -> Result
     } else {
         ExitCode::SUCCESS
     })
+}
+
+/// The pulled trace here must be the one the host copied: its length and digest.
+fn came_back(paths: &Paths, pulled: Value) -> Result<Value> {
+    let path = paths
+        .root
+        .join(pulled["path"].as_str().ok_or("the pull names no path")?);
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let digest = crate::layout::hex(&<sha2::Sha256 as sha2::Digest>::digest(&bytes));
+    if Some(bytes.len() as u64) != pulled["bytes"].as_u64()
+        || Some(digest.as_str()) != pulled["sha256"].as_str()
+    {
+        return Err(format!(
+            "{} here is not the trace the device host pulled; its copy did not come back",
+            path.display()
+        ));
+    }
+    Ok(pulled)
 }
 
 fn copy_trace(paths: &Paths, name: Option<&str>, port: Option<String>) -> Result<Value> {

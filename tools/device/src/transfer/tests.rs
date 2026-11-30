@@ -1,7 +1,3 @@
-//! The host client against the firmware's own transfer session, over an
-//! in-memory card: what `cargo dev files` sends is what
-//! the device serves.
-
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
@@ -235,19 +231,20 @@ fn the_ride_log_reads_in_batches_with_invalid_containers_as_zero_slots() {
         .insert(start + sector_log::DATA_START + 17, [0; SECTOR_SIZE]);
     let mut slots = Vec::new();
     with(&mut device, |session| {
-        crate::rides::read_log(session, store, 41, |index, slot, valid| {
-            slots.push((index, slot[0], valid));
+        crate::rides::read_log(session, store, 41, |index, slot| {
+            slots.push((index, slot.map(<[u8]>::to_vec)));
             Ok(())
         })
     })
     .unwrap();
     assert_eq!(slots.len(), 41);
-    for &(index, first, valid) in &slots {
+    for (index, slot) in slots {
         match index {
-            17 | 40 => assert_eq!((first, valid), (0, false), "record {index}"),
-            _ => assert_eq!((first, valid), (index as u8, true), "record {index}"),
+            17 | 40 => assert_eq!(slot, None, "record {index}"),
+            _ => assert_eq!(slot, Some(vec![index as u8; 256]), "record {index}"),
         }
     }
+    assert_eq!(crate::rides::RIDES_NONE, device::RIDES_NONE);
 }
 
 #[test]

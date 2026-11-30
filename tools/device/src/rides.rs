@@ -1,13 +1,3 @@
-//! The ride journals behind `rides/` and `internal/rides/` in `cargo dev files`.
-//!
-//! An export reads a journal's immutable slot prefix into `ride-slots.bin`
-//! and decodes it ride by ride into JSON and GPX files and a manifest. The
-//! internal journal is read a slot at a time over the line console
-//! (`EXPORT SLOT n`, each CRC checked). The MMC ride log is read in batches
-//! through the transfer session (`RIDES_READ`): an invalid sector container
-//! is exported as a zero slot, listed in the manifest, and its raw sector
-//! kept for diagnosis.
-//!
 //! A clear first proves the device still holds exactly what a named export
 //! holds: [`VerifiedExport`] is the only way to name the prefix to clear, and
 //! it exists only after the export's files matched its manifest and the
@@ -28,18 +18,16 @@ use crate::transfer::{self, Link, Op, Session, u32_at};
 
 const VERSION: u8 = 2;
 const SLOT_SIZE: usize = 256;
+const ZERO_SLOT: [u8; SLOT_SIZE] = [0; SLOT_SIZE];
 const COMMIT: u32 = 0x434F_4D54;
 const MAX_SLOTS: u64 = 4096;
 /// Bulk record 0 follows the log's superblocks and checkpoints in its volume.
 const BULK_LOG_DATA: u64 = 16;
-/// The length `RIDES_READ` gives a sector with no valid record of the epoch.
-const RIDES_NONE: u16 = u16::MAX;
+pub(crate) const RIDES_NONE: u16 = u16::MAX;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Medium {
-    /// The journal in the internal flash, used while the MMC has no ride log.
     Internal,
-    /// The RIDES volume's log on the MMC.
     Bulk,
 }
 
@@ -145,16 +133,14 @@ fn read_internal_slot(console: &mut Console, index: u64) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-/// Hand `each` every slot of the prefix `info` bounds, in order, with whether
-/// its container held a valid record; an invalid one is a zero slot.
 fn each_slot(
     console: &mut Console,
     info: &Info,
-    mut each: impl FnMut(u64, &[u8], bool) -> Result<()>,
+    mut each: impl FnMut(u64, Option<&[u8]>) -> Result<()>,
 ) -> Result<()> {
     let Some(bulk) = &info.bulk else {
         for index in 0..info.upper_bound {
-            each(index, &read_internal_slot(console, index)?, true)?;
+            each(index, Some(&read_internal_slot(console, index)?))?;
         }
         return Ok(());
     };
@@ -164,15 +150,13 @@ fn each_slot(
     Ok(())
 }
 
-/// The MMC ride log's records `0..upper` of epoch `store`, in batches; a
-/// record that is not one whole slot is an invalid container.
 pub fn read_log<L: Link>(
     session: &mut Session<L>,
     store: u64,
     upper: u64,
-    mut each: impl FnMut(u64, &[u8], bool) -> Result<()>,
+    mut each: impl FnMut(u64, Option<&[u8]>) -> Result<()>,
 ) -> Result<()> {
-    let (zero, mut index) = ([0u8; SLOT_SIZE], 0u64);
+    let mut index = 0u64;
     while index < upper {
         let wanted = u32::try_from(upper - index).unwrap_or(u32::MAX);
         let answer = session.call(Op::RidesRead, index, wanted, &store.to_le_bytes(), &[])?;
@@ -191,7 +175,7 @@ pub fn read_log<L: Link>(
                 .ok_or("a RidesRead reply ended early")?;
             at += 2;
             if length == RIDES_NONE {
-                each(record, &zero, false)?;
+                each(record, None)?;
                 continue;
             }
             let payload = data
@@ -199,9 +183,9 @@ pub fn read_log<L: Link>(
                 .ok_or("a RidesRead reply ended early")?;
             at += payload.len();
             if payload.len() == SLOT_SIZE {
-                each(record, payload, true)?;
+                each(record, Some(payload))?;
             } else {
-                each(record, &zero, false)?;
+                each(record, None)?;
             }
         }
         index = next;
@@ -787,11 +771,12 @@ pub fn export(console: &mut Console, output: &Path, medium: Medium) -> Result<Va
     let mut raw = BufWriter::new(File::create(&partial).map_err(io(&partial))?);
     let mut invalid_containers = Vec::new();
     let started = Instant::now();
-    each_slot(console, &metadata, |index, slot, valid| {
-        if !valid {
+    each_slot(console, &metadata, |index, slot| {
+        if slot.is_none() {
             invalid_containers.push(index);
         }
-        raw.write_all(slot).map_err(io(&partial))?;
+        raw.write_all(slot.unwrap_or(&ZERO_SLOT))
+            .map_err(io(&partial))?;
         if index % 256 == 255 {
             eprint!(
                 "\rslot {}/{} in {:.0} s",
@@ -947,11 +932,11 @@ pub fn verify<'a>(
     let current = info(console, medium)?;
     let mut digest = Sha256::new();
     let mut invalid = Vec::new();
-    each_slot(console, &current, |index, slot, valid| {
-        if !valid {
+    each_slot(console, &current, |index, slot| {
+        if slot.is_none() {
             invalid.push(index);
         }
-        digest.update(slot);
+        digest.update(slot.unwrap_or(&ZERO_SLOT));
         Ok(())
     })?;
     if medium == Medium::Bulk {

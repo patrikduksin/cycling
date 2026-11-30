@@ -249,7 +249,6 @@ fn tag_bytes(tag: &str) -> Result<[u8; 16]> {
 
 pub struct TerrainWrite<'a> {
     pub path: &'a Path,
-    /// None keeps the tag of an installed pack with the same bytes.
     pub tag: Option<&'a str>,
     pub digest: &'a PackDigest,
     pub resume: bool,
@@ -276,7 +275,6 @@ pub fn terrain_write<L: Link>(session: &mut Session<L>, write: &TerrainWrite) ->
         }
     };
     let tag = tag_bytes(tag_text)?;
-    // The tag is part of the identity: the same bytes under another format tag are another pack.
     let same = same_bytes && status.tag == tag_text;
     if same && status.state == "ready" && !write.force {
         eprintln!("terrain pack already installed");

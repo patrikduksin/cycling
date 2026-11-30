@@ -1,21 +1,3 @@
-//! `cargo dev files`: the device's storage as one tree of paths.
-//!
-//! The areas stay apart on the device. Only this host side joins them, and
-//! each path goes to the area that holds it:
-//!
-//! | Path | Area | ls | get | put | rm |
-//! | --- | --- | --- | --- | --- | --- |
-//! | none | all | the volume table, each area and the top level | | | |
-//! | `rides/` | RIDES, the MMC ride log | its rides | the log as an export | | clear, after the device proves it holds `--export DIR` |
-//! | `rides/ride-N.json`, `.gpx`, `.fit` | RIDES | | one ride's file | | |
-//! | `internal/rides/…` | the internal flash journal | as `rides/` | as `rides/` | | as `rides/` |
-//! | `terrain` | TERRAIN | the pack | | write, resumable; `--verify` | |
-//! | any other name | FILES, or STORE when STORE holds it | its entries | a file | FILES only | a file |
-//!
-//! A name is looked up on the device: STORE's directories, such as
-//! `traces/`, hold files the device appends to. FILES holds small files that
-//! are replaced whole, such as `workouts/today.vw` and `rides/b3.workout`.
-
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -59,7 +41,6 @@ impl RideFile {
     }
 }
 
-/// A path in the tree; a name's area is known only once the device answers.
 #[derive(Debug, PartialEq)]
 enum Place {
     Root,
@@ -85,7 +66,6 @@ fn log_path(medium: Medium) -> &'static str {
     }
 }
 
-/// The area a journal is in, as `ls` names it.
 fn area(medium: Medium) -> &'static str {
     match medium {
         Medium::Bulk => "RIDES",
@@ -126,7 +106,6 @@ fn place(path: &str) -> Result<Place> {
     Ok(Place::Name(path.to_owned()))
 }
 
-/// Why `verb` has no meaning at `place`.
 fn refusal(verb: &str, place: &Place) -> String {
     match (verb, place) {
         (_, Place::Root) => "the top of the tree is a directory: ls it".into(),
@@ -151,7 +130,6 @@ fn refusal(verb: &str, place: &Place) -> String {
     }
 }
 
-/// The flags `files` takes; each applies to one verb and place.
 #[derive(Default)]
 struct Flags {
     from: Option<PathBuf>,
@@ -182,7 +160,6 @@ impl Flags {
         })
     }
 
-    /// Refuse a flag that `allowed` does not name.
     fn only(&self, allowed: &[&str], usage: &str) -> Result<()> {
         let given = [
             ("from", self.from.is_some()),
@@ -302,7 +279,6 @@ pub fn run(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Where a get with no local path writes: the device path under `.local/files/`.
 fn default_local(paths: &Paths, path: &str) -> PathBuf {
     paths
         .root
@@ -310,7 +286,6 @@ fn default_local(paths: &Paths, path: &str) -> PathBuf {
         .join(path.trim_start_matches('/'))
 }
 
-/// A get of the ride log or one ride from an export on this machine.
 fn from_export(
     paths: &Paths,
     place: &Place,
@@ -350,7 +325,6 @@ fn from_export(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Copy ride `id`'s `file` from `export` to `local`, converting it to FIT first if asked.
 fn ride_file(
     paths: &Paths,
     export: &Path,
@@ -407,7 +381,6 @@ struct Files<'p> {
     device: Option<&'p str>,
 }
 
-/// Where a name lives on the device.
 enum Held {
     Files,
     Store,
@@ -449,7 +422,6 @@ impl Files<'_> {
         }
     }
 
-    /// The volume table and each area, with the top level of the tree as `entries`.
     fn ls_root(&mut self) -> Result<Value> {
         let (mut result, files, store) = self.session(|session| {
             let inspected = volumes::inspect(session)?;
@@ -471,7 +443,6 @@ impl Files<'_> {
         Ok(result)
     }
 
-    /// The rides of a journal: read whole into a scratch export, then listed.
     fn ls_log(&mut self, medium: Medium) -> Result<Value> {
         let scratch = self.evidence.join("export");
         std::fs::create_dir(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
@@ -506,7 +477,6 @@ impl Files<'_> {
         Ok(Value::Array(entries))
     }
 
-    /// The export lands in `local`, a new directory, and stays there for `rm`.
     fn get_log(&mut self, medium: Medium, local: Option<PathBuf>) -> Result<Value> {
         let output = match local {
             Some(local) => std::path::absolute(&local).map_err(|e| e.to_string())?,
@@ -615,7 +585,6 @@ impl Files<'_> {
     }
 
     fn put_terrain(&mut self, local: &Path, flags: &Flags) -> Result<Value> {
-        // Hash the pack before the session opens, so its idle timeout cannot expire meanwhile.
         let digest = volumes::digest_file(local)?;
         let write = volumes::TerrainWrite {
             path: local,
@@ -640,7 +609,6 @@ impl Files<'_> {
         Ok(result)
     }
 
-    /// Clear the journal once the device proved, on this console, that it holds `export`.
     fn clear(&mut self, medium: Medium, export: &Path) -> Result<Value> {
         let export = rides::ExportOnDisk::read(export)?;
         if export.medium() != medium {
@@ -665,7 +633,6 @@ impl Files<'_> {
     }
 }
 
-/// Every FILES and STORE file; an area that is not ready holds none.
 fn names(session: &mut Session<impl Link>) -> Result<(Vec<Value>, Vec<Value>)> {
     let unready = [Status::UNINITIALIZED, Status::FOREIGN, Status::CORRUPT];
     let ready = |session: &mut Session<_>, op| -> Result<bool> {
@@ -697,8 +664,6 @@ fn entry(path: &str, area: &str, detail: &Value) -> Value {
     entry
 }
 
-/// What `area`'s `list` holds directly under the directory `prefix` (or the
-/// exact name `prefix`): its files, and each subdirectory once with a count.
 fn children(prefix: &str, area: &str, list: &[Value]) -> Vec<Value> {
     let mut entries: Vec<Value> = Vec::new();
     for listed in list {

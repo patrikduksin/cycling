@@ -407,7 +407,6 @@ fn input_files(task: &str, args: &mut Vec<String>) -> Result<Vec<std::path::Path
     };
     let mut flagged: Vec<usize> = Vec::new();
     if task == "files" {
-        // The export a clear is proved against travels to the host whole.
         flagged.extend((1..args.len()).filter(|&at| args[at - 1] == "--export"));
     }
     if task == "harness"

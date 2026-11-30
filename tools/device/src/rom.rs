@@ -1,7 +1,3 @@
-//! The chip's ROM download mode through espflash: bytes in and out, digests,
-//! and the watchdog reset. Every policy (what to read, write or compare)
-//! lives in `firmware`.
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -24,12 +20,9 @@ fn esp(error: impl std::fmt::Display) -> String {
 }
 
 impl Rom {
-    /// Enter download mode on `port` with the USB-JTAG reset and load the stub.
-    /// Returns the ROM and the chip's MAC, `aa:bb:cc:dd:ee:ff`. Refuses a chip
-    /// with secure boot or flash encryption enabled.
-    pub fn enter(port: &str, scratch: &Path) -> Result<(Rom, String)> {
-        let ids = usb::usb_ids(port).ok_or(format!("{port} is not a USB serial port"))?;
-        let serial = serialport::new(port, 115_200)
+    pub fn enter(port: &usb::Port, scratch: &Path) -> Result<(Rom, String)> {
+        let ids = usb::usb_ids(port.path()).ok_or(format!("{port} is not a USB serial port"))?;
+        let serial = serialport::new(port.path(), 115_200)
             .timeout(Duration::from_secs(3))
             .open_native()
             .map_err(|error| format!("{port}: {error}"))?;
@@ -93,14 +86,12 @@ impl Rom {
         Ok(data)
     }
 
-    /// The stub's MD5 of `range`.
     pub fn digest(&mut self, range: Range) -> Result<u128> {
         self.flasher
             .checksum_md5(range.offset, range.size)
             .map_err(esp)
     }
 
-    /// Whether the flash at `address` holds `bytes`, by the stub's MD5.
     pub fn holds(&mut self, address: u32, bytes: &[u8]) -> Result<bool> {
         let local = u128::from_be_bytes(md5::Md5::digest(bytes).into());
         Ok(self.digest(Range {
@@ -109,8 +100,6 @@ impl Rom {
         })? == local)
     }
 
-    /// Write and verify. The range is checked against the layout once more,
-    /// so a `Write` can never reach past what its variant allows.
     pub fn write(&mut self, write: &Write, layout: &Layout) -> Result<()> {
         let address = write.address(layout);
         let bytes = write.bytes();
@@ -129,11 +118,10 @@ impl Rom {
     }
 
     /// The RTC watchdog reset, which boots the selected app (an RTS reset
-    /// leaves this device in ROM download mode). Returns up to `seconds` of
-    /// what the port printed after it, or None if USB never came back.
+    /// leaves this device in ROM download mode).
     pub fn reboot(
         mut self,
-        resolve: &dyn Fn() -> Result<String>,
+        resolve: &dyn Fn() -> Result<usb::Port>,
         seconds: Duration,
     ) -> Option<Vec<u8>> {
         let chip = self.flasher.chip();
@@ -160,8 +148,6 @@ impl Rom {
     }
 }
 
-/// Image writes stay inside their slot below the owned ranges; selection
-/// writes are one otadata sector. Restore runs come only from the verified backup.
 pub(crate) fn allowed(write: &Write, range: Range, layout: &Layout) -> Result<()> {
     let ok = match write {
         Write::Image { slot, .. } => {

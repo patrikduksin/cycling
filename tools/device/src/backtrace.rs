@@ -1,12 +1,3 @@
-//! Decode code addresses in device output into functions, files and lines.
-//!
-//! A panic prints `0x42xxxxxx` return addresses and keeps them in the crash
-//! record `CRASH` reads back. Each line with code addresses is followed by
-//! what they are in the ELF the image came from: the `elf=` the input names
-//! (from the primary checkout's `.local/elf`), else `.local/cycling.elf`. A
-//! `commit=` must be in that ELF, or decoding stops rather than name the
-//! wrong functions.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -35,10 +26,8 @@ fn addresses(line: &str) -> Vec<String> {
     found
 }
 
-/// The ELF the input names, else the last build's; and the commit it must hold.
 fn choose_elf(text: &str, paths: &Paths) -> (PathBuf, Option<String>) {
     let commit = Regex::new(r"\bcommit=([0-9a-f]{7,40})\b").unwrap();
-    // The whole name, so an unknown suffix never shortens to another build's ELF.
     let elf = Regex::new(r"\belf=([0-9a-f]{7,40}(?:-[a-z0-9]+)*)(?:[^\w-]|$)").unwrap();
     let commit = commit.captures(text).map(|found| found[1].to_owned());
     if let Some(named) = elf.captures(text) {

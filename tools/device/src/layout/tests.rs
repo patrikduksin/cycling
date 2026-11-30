@@ -5,7 +5,6 @@ fn c606() -> Layout {
     Layout::selected(&root, Some("c606")).unwrap()
 }
 
-/// A valid ESP32-S3 image whose descriptor names `project` and `version`.
 fn image(layout: &Layout, version: &[u8], payload: usize) -> Vec<u8> {
     let mut segment = vec![0u8; 0x50 + payload];
     segment[0..4].copy_from_slice(&APP_DESC_MAGIC.to_le_bytes());
@@ -28,7 +27,6 @@ fn image(layout: &Layout, version: &[u8], payload: usize) -> Vec<u8> {
     data
 }
 
-/// The partition table sector and otadata, with records for `sequences`.
 fn metadata(layout: &Layout, sequences: [u32; 2]) -> Metadata {
     let mut data = vec![0xFF; layout.metadata.size as usize];
     let mut offset = 0;
@@ -195,7 +193,6 @@ fn no_write_reaches_an_owned_range_or_outside_its_place() {
     assert_eq!(range.offset, 0x760000);
     crate::rom::allowed(&write, range, &layout).unwrap();
 
-    // An image as large as the cap ends exactly where the owned ranges start.
     let edge = Range {
         offset: 0x760000,
         size: layout.image_cap,

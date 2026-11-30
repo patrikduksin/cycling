@@ -1,6 +1,3 @@
-//! Private, reconnecting JSON Lines capture, bounded by time and optionally
-//! ended by the first line that matches a pattern.
-
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write as _;
@@ -10,7 +7,7 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::usb::Tty;
+use crate::usb::{Port, Tty};
 use crate::{Result, nanos};
 
 const MAX_LINE: usize = 4096;
@@ -92,7 +89,6 @@ impl<'a> Decoder<'a> {
             }
         }
         let Ok(mut record) = serde_json::from_slice::<Value>(raw) else {
-            // Panic, ROM and legacy text stay in raw.bin.
             self.host("unstructured", json!({"bytes": raw.len()}));
             return;
         };
@@ -152,15 +148,13 @@ fn private_file(path: &Path) -> Result<File> {
 }
 
 pub struct Capture<'a> {
-    pub port: &'a str,
+    pub port: &'a Port,
     pub directory: &'a Path,
     pub seconds: Duration,
     pub commands: &'a [String],
     pub until: Option<Regex>,
 }
 
-/// Collect into `directory` until `seconds` pass or `until` matches a line.
-/// Commands go once, on the first connection; a reconnect only asks INFO.
 pub fn collect(capture: Capture) -> Result<Option<String>> {
     let directory = capture.directory;
     let mut raw = private_file(&directory.join("raw.bin"))?;
@@ -176,7 +170,7 @@ pub fn collect(capture: Capture) -> Result<Option<String>> {
     );
     decoder.host(
         "session_start",
-        json!({"port": capture.port, "commands": capture.commands}),
+        json!({"port": capture.port.path(), "commands": capture.commands}),
     );
     let deadline = Instant::now() + capture.seconds;
     let mut tty: Option<Tty> = None;
@@ -192,7 +186,6 @@ pub fn collect(capture: Capture) -> Result<Option<String>> {
                     decoder.boundary("connected", json!({}));
                     retry = Duration::from_millis(100);
                     outgoing = b"CMD 0 INFO\n".to_vec();
-                    // Commands run once only: a reconnect never replays a mutation.
                     if first {
                         for (index, command) in capture.commands.iter().enumerate() {
                             outgoing.extend_from_slice(
@@ -227,7 +220,6 @@ pub fn collect(capture: Capture) -> Result<Option<String>> {
         })();
         match step {
             Ok(Some(read)) => {
-                // Disk failures end the capture; they never pass as a serial retry.
                 raw.write_all(&buffer[..read])
                     .map_err(|error| format!("raw.bin: {error}"))?;
                 decoder.feed(&buffer[..read]);

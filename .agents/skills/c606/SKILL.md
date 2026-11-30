@@ -30,7 +30,8 @@ changes. The write types in
 [layout.rs](../../../tools/device/src/layout.rs) allow three writes only: a
 validated cycling image into the slot that is not running, below the owned
 ranges; one OTA selection sector; and, for `stock`, a run of the verified
-backup at its own address. Nothing in the tool can write eFuses.
+backup at its own address. The tool never calls espflash's eFuse writer, and
+a test in `tools/device` fails if any source names it.
 
 Stock lives in the backup, as [AGENTS.md](../../../AGENTS.md) requires. The
 backup is `.local/device/flash.bin` with its `manifest.json`.

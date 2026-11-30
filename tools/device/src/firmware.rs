@@ -1,10 +1,3 @@
-//! Backup, A/B flash, rollback, full stock restore and stock select.
-//!
-//! Stock lives in the verified private backup, not on the device: cycling may
-//! use both application slots, and `stock` restores the complete backup.
-//! Nothing here can touch eFuses (espflash exposes no eFuse write), and a
-//! flash never touches the owned ranges: see `layout::Write`.
-
 use std::io::BufRead as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -15,6 +8,7 @@ use crate::layout::{
     differing_sectors, image_length, image_span, is_cycling, sha256_hex,
 };
 use crate::rom::Rom;
+use crate::usb::Port;
 use crate::{Paths, Result, maintenance, nanos};
 
 const BOOT_CAPTURE: Duration = Duration::from_secs(3);
@@ -30,13 +24,13 @@ pub enum Action {
 struct Session<'a> {
     layout: &'a Layout,
     local: PathBuf,
-    resolve: &'a dyn Fn() -> Result<String>,
+    resolve: &'a dyn Fn() -> Result<Port>,
 }
 
 pub fn run(
     paths: &Paths,
     layout: &Layout,
-    resolve: &dyn Fn() -> Result<String>,
+    resolve: &dyn Fn() -> Result<Port>,
     action: Action,
 ) -> Result<()> {
     let local = paths.device_local.join("device");
@@ -46,7 +40,6 @@ pub fn run(
         local,
         resolve,
     };
-    // Everything checkable offline is checked before the running firmware is interrupted.
     match action {
         Action::Backup => session.backup(),
         Action::Flash(image) => {
@@ -74,8 +67,6 @@ fn require(condition: bool, message: &str) -> Result<()> {
 }
 
 impl Session<'_> {
-    /// Download mode, the device's identity and its boot metadata; `strict`
-    /// also requires the known partition table and a valid OTA selection.
     fn connect(&self, strict: bool) -> Result<(Rom, Metadata, String)> {
         let port = (self.resolve)()?;
         let (rom, identity) = Rom::enter(&port, &self.local)?;
@@ -90,7 +81,6 @@ impl Session<'_> {
         Ok((rom, metadata, identity))
     }
 
-    /// `connect` again after a reset, while the port re-enumerates.
     fn reconnect(&self) -> Result<(Rom, Metadata, String)> {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
@@ -102,9 +92,6 @@ impl Session<'_> {
         }
     }
 
-    /// Run `check` while the chip waits in download mode. If it fails, reset
-    /// into the slot the device was running, so a refused task leaves the
-    /// firmware up instead of the ROM.
     fn or_reset<T>(
         &self,
         mut rom: Rom,
@@ -121,7 +108,6 @@ impl Session<'_> {
         }
     }
 
-    /// Before any slot write: same device, intact backup, unchanged partition table and bootloader.
     fn baseline(&self, rom: &mut Rom, identity: &str, metadata: &Metadata) -> Result<Backup> {
         let backup = Backup::load(&self.local, self.layout)?;
         require(
@@ -147,7 +133,6 @@ impl Session<'_> {
         })
     }
 
-    /// Read only as much of a slot as its image occupies, then require a valid cycling image.
     fn read_image(&self, rom: &mut Rom, slot: Slot) -> Result<CyclingImage> {
         let invalid = |error: String| {
             format!(
@@ -193,7 +178,6 @@ impl Session<'_> {
         )
     }
 
-    /// Write the selection record for `slot`, read the metadata back, reset.
     fn select(&self, mut rom: Rom, metadata: &Metadata, slot: Slot) -> Result<()> {
         let selection = metadata.selection(self.layout, slot)?;
         rom.write(&Write::Selection(&selection), self.layout)?;
@@ -210,7 +194,6 @@ impl Session<'_> {
     fn backup(&self) -> Result<()> {
         let (mut rom, metadata, identity) = self.connect(true)?;
         if self.local.join("manifest.json").exists() {
-            // Never overwritten: check it against this device instead.
             let (rom, backup) =
                 self.or_reset(rom, |rom| self.baseline(rom, &identity, &metadata))?;
             let differing = differing_sectors(
@@ -286,7 +269,6 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// `image` None rolls back to the cycling image already in the other slot.
     fn flash(&self, image: Option<CyclingImage>) -> Result<()> {
         let started = Instant::now();
         let (rom, metadata, identity) = self.connect(true)?;
@@ -354,8 +336,6 @@ impl Session<'_> {
             .collect()
     }
 
-    /// Select `slot` and require its console to answer and admit work;
-    /// otherwise reselect `previous` and fail with what happened.
     fn boot(
         &self,
         rom: Rom,
@@ -366,8 +346,6 @@ impl Session<'_> {
         previous_contents: Contents,
     ) -> Result<()> {
         if let Err(error) = self.select(rom, metadata, slot) {
-            // The new selection may already be written (the reset can leave
-            // ROM download mode): recover from fresh metadata.
             return self.switch_back(
                 slot,
                 previous,
@@ -463,7 +441,6 @@ impl Session<'_> {
         ))
     }
 
-    /// Write the verified backup over every differing sector, then read the whole flash back.
     fn restore(&self, backup: &Backup) -> Result<()> {
         let (mut rom, _, identity) = self.connect(false)?;
         require(
@@ -501,7 +478,6 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// Boot slot A without rewriting it, only while it still holds the verified stock image.
     fn stock_select(&self) -> Result<()> {
         let (rom, metadata, identity) = self.connect(true)?;
         let (rom, ()) = self.or_reset(rom, |rom| {
@@ -535,8 +511,7 @@ fn confirm_restore(confirmed: bool) -> Result<()> {
     require(line.trim() == "RESTORE", "Restore cancelled")
 }
 
-/// Set the device clock from this machine's at a whole second, then read it back.
-pub fn set_clock(port: &str, log: &Path) -> Result<String> {
+pub fn set_clock(port: &Port, log: &Path) -> Result<String> {
     let mut console = Console::open(port, log)?;
     for _ in 0..20 {
         let now = std::time::SystemTime::now()
@@ -551,7 +526,6 @@ pub fn set_clock(port: &str, log: &Path) -> Result<String> {
                     .command("TIME", REPLY_SECONDS)
                     .map(|reply| reply.data);
             }
-            // A fresh boot refuses work until its companion check ends.
             "BUSY" => std::thread::sleep(Duration::from_millis(500)),
             _ => return Err(format!("TIME SET answered {} {}", reply.status, reply.data)),
         }

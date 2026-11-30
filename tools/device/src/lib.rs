@@ -1,10 +1,3 @@
-//! `cargo dev <op>` device operations on the C606: backup, A/B flash,
-//! rollback, stock, the console, logs and crash decoding.
-//!
-//! Every op that touches the device holds the one device lock first. With
-//! `CYCLING_DEVICE_HOST` set the device is on that machine, and each device
-//! op runs there (see `remote`).
-
 mod backtrace;
 mod console;
 mod firmware;
@@ -23,10 +16,7 @@ use std::time::Duration;
 type Result<T> = std::result::Result<T, String>;
 
 pub struct Paths {
-    /// This checkout.
     pub root: PathBuf,
-    /// The primary checkout's `.local`, shared by every linked worktree: the
-    /// device lock and the backup live there.
     pub device_local: PathBuf,
 }
 
@@ -46,7 +36,6 @@ impl Paths {
         }
     }
 
-    /// A new owner-only directory under this checkout's ignored `.local`.
     fn evidence(&self, kind: &str) -> Result<(PathBuf, String)> {
         use std::os::unix::fs::DirBuilderExt;
         let relative = format!(".local/{kind}/{}", nanos());
@@ -112,7 +101,6 @@ device ops (cargo dev <op> [--port TTY] [--device NAME]):
   device <op> ...    run <op> on CYCLING_DEVICE_HOST (device ops go there by themselves
                      while it is set)";
 
-/// Parsed flags: `--name value`, `--name=value` and bare words.
 struct Args {
     words: Vec<String>,
 }
@@ -163,7 +151,6 @@ impl Args {
             .transpose()
     }
 
-    /// The bare words left; any other flag is an error.
     fn rest(self) -> Result<Vec<String>> {
         if let Some(flag) = self.words.iter().find(|word| word.starts_with("--")) {
             return Err(format!("unknown option {flag}"));
@@ -220,7 +207,6 @@ pub fn run(root: &Path, op: &str, args: &[String]) -> Option<ExitCode> {
     }))
 }
 
-/// An explicit port (as the browser bridge's `CYCLING_PORT`) is on this machine.
 fn names_a_port(args: &[String]) -> bool {
     std::env::var("CYCLING_PORT").is_ok_and(|port| !port.is_empty())
         || args
@@ -238,7 +224,6 @@ fn local(paths: &Paths, op: &str, args: &[String]) -> Result<ExitCode> {
             .filter(|name| !name.is_empty())
     });
     let port = args.take_value("port")?;
-    let resolve = || usb::select_port(port.as_deref(), paths);
     match op {
         "backtrace" => {
             let elf = args.take_value("elf")?.map(PathBuf::from);
@@ -258,7 +243,8 @@ fn local(paths: &Paths, op: &str, args: &[String]) -> Result<ExitCode> {
             return Err("a browser bridge's page flasher is served by the Python `cycling flash` until the web rewrite".into());
         }
         let layout = layout::Layout::selected(&paths.root, device.as_deref())?;
-        let _lock = usb::DeviceLock::acquire(paths)?;
+        let lock = usb::DeviceLock::acquire(paths)?;
+        let resolve = || lock.port(port.as_deref(), paths);
         firmware::run(paths, &layout, &resolve, action)?;
         Ok(ExitCode::SUCCESS)
     };
@@ -309,7 +295,8 @@ fn local(paths: &Paths, op: &str, args: &[String]) -> Result<ExitCode> {
             let words = args.rest()?;
             let command = (!words.is_empty()).then(|| words.join(" "));
             let (directory, _) = paths.evidence("terminal")?;
-            let _lock = usb::DeviceLock::acquire(paths)?;
+            let lock = usb::DeviceLock::acquire(paths)?;
+            let resolve = || lock.port(port.as_deref(), paths);
             let exchange = terminal::Exchange {
                 resolve: &resolve,
                 log: &directory.join("usb.log"),
@@ -337,7 +324,8 @@ fn local(paths: &Paths, op: &str, args: &[String]) -> Result<ExitCode> {
                 console::check_command(command, 99)?;
             }
             let (directory, relative) = paths.evidence("logs")?;
-            let _lock = usb::DeviceLock::acquire(paths)?;
+            let lock = usb::DeviceLock::acquire(paths)?;
+            let resolve = || lock.port(port.as_deref(), paths);
             let port = resolve()?;
             let until_given = until.is_some();
             let matched = logs::collect(logs::Capture {
@@ -363,7 +351,8 @@ fn local(paths: &Paths, op: &str, args: &[String]) -> Result<ExitCode> {
         "monitor" => {
             let seconds = args.seconds("seconds")?.unwrap_or(Duration::from_secs(15));
             args.done()?;
-            let _lock = usb::DeviceLock::acquire(paths)?;
+            let lock = usb::DeviceLock::acquire(paths)?;
+            let resolve = || lock.port(port.as_deref(), paths);
             let port = resolve()?;
             let mut out = std::io::stdout();
             usb::capture(&port, seconds, |data| {
@@ -376,7 +365,8 @@ fn local(paths: &Paths, op: &str, args: &[String]) -> Result<ExitCode> {
         "time-sync" => {
             args.done()?;
             let (directory, _) = paths.evidence("terminal")?;
-            let _lock = usb::DeviceLock::acquire(paths)?;
+            let lock = usb::DeviceLock::acquire(paths)?;
+            let resolve = || lock.port(port.as_deref(), paths);
             terminal::time_sync(&resolve()?, &directory.join("usb.log"))?;
             Ok(ExitCode::SUCCESS)
         }
@@ -384,10 +374,34 @@ fn local(paths: &Paths, op: &str, args: &[String]) -> Result<ExitCode> {
             let confirm = args.take_flag("confirm");
             args.done()?;
             let (directory, _) = paths.evidence("volumes")?;
-            let _lock = usb::DeviceLock::acquire(paths)?;
+            let lock = usb::DeviceLock::acquire(paths)?;
+            let resolve = || lock.port(port.as_deref(), paths);
             terminal::format(&resolve, &directory.join("usb.log"), confirm)?;
             Ok(ExitCode::SUCCESS)
         }
         _ => unreachable!("{op} is listed in DEVICE_OPS"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// eFuses are one-time programmable: nothing in this crate may call
+    /// espflash's eFuse writer.
+    #[test]
+    fn no_source_writes_an_efuse() {
+        let writer = ["write", "_efuse"].concat();
+        let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![sources];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    assert!(!text.contains(&writer), "{} names {writer}", path.display());
+                }
+            }
+        }
     }
 }

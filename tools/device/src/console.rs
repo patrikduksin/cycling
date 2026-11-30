@@ -1,8 +1,3 @@
-//! The JSON console: one request, sent once, matched to its own reply.
-//!
-//! A reboot, disconnect or timeout after a mutation leaves its outcome
-//! uncertain; callers inspect state instead of replaying the command.
-
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::hash::{BuildHasher, Hasher};
@@ -13,10 +8,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::Result;
-use crate::usb::Tty;
+use crate::usb::{Port, Tty};
 
-/// Longer than the console's 256-byte line, so the line it ends is rejected
-/// as overlong, together with any partial line the device already held.
 const RESYNC: &[u8] = &[b'#'; 257];
 const RESYNC_REJECTION: &str = "line exceeds 256 bytes";
 const MAX_LINE: usize = 4096;
@@ -40,7 +33,6 @@ impl Reply {
     }
 }
 
-/// The `key=value` tokens of a reply's data; values may be empty.
 pub fn fields(text: &str) -> BTreeMap<String, String> {
     text.split_whitespace()
         .filter_map(|token| token.split_once('='))
@@ -70,8 +62,7 @@ pub struct Console {
 }
 
 impl Console {
-    /// Open without a reset. The caller holds the device lock.
-    pub fn open(port: &str, log: &Path) -> Result<Console> {
+    pub fn open(port: &Port, log: &Path) -> Result<Console> {
         let tty = Tty::open(port).map_err(|error| format!("{port}: {error}"))?;
         let log = File::options()
             .create(true)
@@ -81,7 +72,6 @@ impl Console {
         Ok(Console {
             tty,
             log,
-            // A late reply to an earlier process never matches this one's ids.
             request_id: i64::from(random_u32() & 0x3FFF_FFFF) + 1,
             pending: Vec::new(),
             boot: None,
@@ -93,14 +83,10 @@ impl Console {
         self.request_id + 1
     }
 
-    /// Send once and wait for its reply. The caller decides what an uncertain mutation means.
     pub fn command(&mut self, command: &str, timeout: Duration) -> Result<Reply> {
         check_command(command, self.next_id())?;
         self.request_id += 1;
         let mut request = Vec::new();
-        // A fresh attachment can hold output nobody read and the device a
-        // partial line nobody here wrote: lead the first request with RESYNC;
-        // everything up to its rejection predates it.
         let mut resync = self.resync;
         if resync {
             request.extend_from_slice(RESYNC);
@@ -118,7 +104,6 @@ impl Console {
                     ));
                 }
             }
-            // A re-enumerated tty may exist before it accepts output.
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                 return Err(format!(
                     "USB not writable for {} s; {command} was not submitted",
@@ -176,7 +161,6 @@ impl Console {
     }
 }
 
-/// Commands fit one console line: ASCII, no line breaks, at most 256 bytes framed.
 pub fn check_command(command: &str, id: i64) -> Result<()> {
     let framed = format!("CMD {id} {command}");
     if command.is_empty()
@@ -189,7 +173,6 @@ pub fn check_command(command: &str, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Drop complete lines through the rejection of RESYNC; true once it has been seen.
 pub fn skip_to_resync(pending: &mut Vec<u8>, data: &[u8]) -> bool {
     pending.extend_from_slice(data);
     while let Some(at) = pending.iter().position(|&byte| byte == b'\n') {
@@ -204,7 +187,6 @@ pub fn skip_to_resync(pending: &mut Vec<u8>, data: &[u8]) -> bool {
     false
 }
 
-/// The reply to `expected` once its line is complete.
 pub fn terminal_reply(
     pending: &mut Vec<u8>,
     data: &[u8],
@@ -225,7 +207,6 @@ pub fn terminal_reply(
             continue;
         };
         if reply["type"] == "log" {
-            // The first integer boot token names this attachment's boot.
             if let Some(token) = reply["boot"].as_i64() {
                 if boot.is_some_and(|seen| seen != token) {
                     return Err("device rebooted during the command".into());
@@ -239,8 +220,6 @@ pub fn terminal_reply(
         if reply["type"] != "reply" {
             continue;
         }
-        // The firmware drops the id when a line does not parse; with one
-        // command outstanding, its id-zero rejection belongs to that command.
         let id = reply["id"].as_i64();
         let parse_rejection =
             id == Some(0) && matches!(reply["status"].as_str(), Some("INVALID" | "OVERLONG"));
@@ -264,21 +243,16 @@ pub fn terminal_reply(
     Ok(None)
 }
 
-/// How long a restarted device gets to answer INFO, then to admit work.
 pub const BOOT_SECONDS: Duration = Duration::from_secs(25);
 pub const STARTUP_SECONDS: Duration = Duration::from_secs(30);
 
-/// What `ready` saw: the INFO fields of the boot that answered.
 pub struct Ready {
     pub info: BTreeMap<String, String>,
     pub waited: Duration,
 }
 
-/// Wait until the device answers INFO and admits work: read-only SETTINGS
-/// stops answering `BUSY starting`. A device in charging standby (`BUSY power
-/// transition`) is woken once with `POWER WAKE`. `resolve` names the port again
-/// on each attempt, since a reset can renumber the tty.
-pub fn ready(resolve: &dyn Fn() -> Result<String>, log: &Path) -> Result<Ready> {
+/// `resolve` names the port again on each attempt, since a reset can renumber the tty.
+pub fn ready(resolve: &dyn Fn() -> Result<Port>, log: &Path) -> Result<Ready> {
     let started = Instant::now();
     let answer_by = started + BOOT_SECONDS;
     let mut last = String::from("no port yet");

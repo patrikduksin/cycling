@@ -1,15 +1,3 @@
-//! Run a device task on the machine the C606 is plugged into.
-//!
-//! `CYCLING_DEVICE_HOST` names that machine's ssh alias. This checkout,
-//! uncommitted and untracked files included, is snapshotted as a commit and
-//! checked out in a worktree of the host's primary checkout, so its lock,
-//! backup and safety rules are the ones that guard the device. `flash` and
-//! `flash-maintenance` build here and send only the image.
-//!
-//! One ssh round trip runs a task: the snapshot is pushed only when the host
-//! lacks it, the image travels on stdin, and the `.local` evidence the task
-//! wrote comes back as a tar after its output, to the same paths here.
-
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
@@ -18,7 +6,6 @@ use sha2::{Digest, Sha256};
 
 use crate::{Paths, Result, layout::hex};
 
-/// Settings that describe this machine, not the task.
 const LOCAL_ONLY: &[&str] = &[
     "CYCLING_DEVICE_HOST",
     "CYCLING_DEVICE_CHECKOUT",
@@ -30,7 +17,6 @@ const LOCAL_ONLY: &[&str] = &[
     "CYCLING_REMOTE_DIR",
     "CYCLING_REMOTE_RELAY",
 ];
-/// Build products stay where they were built; the host keeps its own private state.
 const NOT_RETURNED: &[&str] = &[
     ".local/cycling.bin",
     ".local/cycling.elf",
@@ -41,7 +27,6 @@ const NOT_RETURNED: &[&str] = &[
     ".local/usb.lock",
     ".local/.remote-stamp-*",
 ];
-/// The host script's exit status when it lacks the snapshot.
 const MISSING: i32 = 97;
 
 pub fn host() -> Option<String> {
@@ -67,9 +52,6 @@ fn git(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// A commit of the working tree as it is now, untracked files included. The
-/// same tree on the same HEAD makes the same commit, so a host that already
-/// has it needs no push.
 fn snapshot(root: &Path) -> Result<String> {
     let head = git(root, &["rev-parse", "HEAD"], &[])?;
     let index = std::env::temp_dir().join(format!("cycling-device-index-{}", crate::nanos()));
@@ -98,7 +80,6 @@ fn snapshot(root: &Path) -> Result<String> {
     )
 }
 
-/// One shared ssh connection per host: each new handshake costs seconds.
 fn ssh_options() -> Vec<String> {
     let runtime = std::env::var("XDG_RUNTIME_DIR")
         .ok()
@@ -150,9 +131,7 @@ struct Plan<'a> {
     sha: &'a str,
     task: &'a str,
     args: &'a [String],
-    /// A tar of build products to unpack into the worktree's `.local` first.
     send: Option<Vec<u8>>,
-    /// The task talks to a person: a tty, and the evidence comes back by rsync.
     interactive: bool,
 }
 
@@ -203,7 +182,6 @@ impl Plan<'_> {
              exit $code\n",
             settings.join(" "),
             command.join(" "),
-            // The image arrived on stdin; the task itself reads nothing from it.
             if self.send.is_some() {
                 " < /dev/null"
             } else {
@@ -212,7 +190,6 @@ impl Plan<'_> {
         )
     }
 
-    /// Run the script once; Ok(None) when the host lacks the snapshot.
     fn run(&self, root: &Path, options: &[String]) -> Result<Option<i32>> {
         let marker = format!("cycling-evidence-{:x}", crate::nanos());
         let mut ssh = Command::new("ssh");
@@ -229,7 +206,6 @@ impl Plan<'_> {
         }
         let mut child = ssh.spawn().map_err(|error| format!("ssh: {error}"))?;
         if let (Some(mut stdin), Some(send)) = (child.stdin.take(), self.send.clone()) {
-            // A host that lacks the snapshot exits before it reads: ignore a broken pipe.
             std::thread::spawn(move || {
                 let _ = stdin.write_all(&send);
             });
@@ -307,8 +283,6 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
     let checkout =
         std::env::var("CYCLING_DEVICE_CHECKOUT").unwrap_or_else(|_| "projects/cycling".into());
     if task == "trace" {
-        // A trace is copied on the host and judged here, against this
-        // machine's archived builds: the Python remote owns that until D2.
         let code = status(
             Command::new("cycling")
                 .current_dir(root)
@@ -326,7 +300,6 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
         );
     }
     if task == "flash" || task == "flash-maintenance" {
-        // Build here, where the toolchain and caches are; the host only writes the image.
         let mut build = crate::cargo(root);
         build.args(["dev", "build"]);
         if task == "flash-maintenance" {

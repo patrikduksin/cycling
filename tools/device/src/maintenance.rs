@@ -1,10 +1,7 @@
-//! The INFO frame of the bulk-maintenance image's binary protocol: how a
-//! flash knows that image booted, since it has no JSON console.
-
 use std::time::{Duration, Instant};
 
 use crate::Result;
-use crate::usb::Tty;
+use crate::usb::{Port, Tty};
 
 const SECTOR: u64 = 512;
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -60,8 +57,7 @@ fn receive(tty: &Tty, length: usize, deadline: Instant) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Ask the maintenance image for its INFO frame and return the medium size in bytes.
-pub fn info(port: &str) -> Result<u64> {
+pub fn info(port: &Port) -> Result<u64> {
     let tty = Tty::open(port).map_err(|error| format!("{port}: {error}"))?;
     let deadline = Instant::now() + TIMEOUT;
     let sequence = (crate::console::random_u32() & 0x7FFF_FFFE) + 1;
@@ -72,7 +68,6 @@ pub fn info(port: &str) -> Result<u64> {
     }
     head.extend_from_slice(&crc(&head).to_le_bytes());
     send(&tty, &head, deadline)?;
-    // Startup text and old frames may remain in the tty: scan for this response only.
     let mut header = receive(&tty, 32, deadline)?;
     let mut discarded = 0;
     while !(&header[..4] == b"C6RP"

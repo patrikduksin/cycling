@@ -1,6 +1,3 @@
-//! The one device lock, port selection, and the no-reset tty every console
-//! tool shares.
-
 use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -10,18 +7,34 @@ use std::time::{Duration, Instant};
 
 use crate::{Paths, Result};
 
-/// Exclusive use of the device, shared by every checkout of the repository
-/// (the lock lives in the primary checkout's `.local`) and by the Python tools,
-/// which take the same `flock`.
 pub struct DeviceLock {
     _file: File,
 }
 
-/// How long a task waits for another task's hold on the device before it
-/// fails. `CYCLING_LOCK_WAIT=0` fails at once.
+/// A tty to open. Only a held `DeviceLock` names one, so every open of the
+/// device is serialized.
+#[derive(Clone, Debug)]
+pub struct Port(String);
+
+impl Port {
+    pub fn path(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Port {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 const LOCK_WAIT: Duration = Duration::from_secs(180);
 
 impl DeviceLock {
+    pub fn port(&self, explicit: Option<&str>, paths: &Paths) -> Result<Port> {
+        select_port(explicit, paths).map(Port)
+    }
+
     pub fn acquire(paths: &Paths) -> Result<DeviceLock> {
         let wait = std::env::var("CYCLING_LOCK_WAIT")
             .ok()
@@ -72,7 +85,6 @@ impl DeviceLock {
     }
 }
 
-/// The process holding the lock file's flock, from /proc/locks.
 fn holder(path: &Path) -> Option<String> {
     // Match the inode alone: btrfs reports another device number in stat than in /proc/locks.
     let inode = std::fs::metadata(path).ok()?.ino().to_string();
@@ -96,8 +108,6 @@ fn holder(path: &Path) -> Option<String> {
     Some(format!("pid {pid}: {command}"))
 }
 
-/// The tty to use: `--port`, then `CYCLING_PORT`, then the one connected C606
-/// whose USB serial is the backup's identity. Discovery reads sysfs only.
 pub fn select_port(explicit: Option<&str>, paths: &Paths) -> Result<String> {
     if let Some(port) = explicit.filter(|port| !port.is_empty()) {
         return Ok(port.to_owned());
@@ -128,7 +138,6 @@ pub fn normalize_identity(value: &str) -> Option<String> {
         .then_some(normalized)
 }
 
-/// Messages carry no identity or manifest contents.
 pub fn discover(sysfs: &Path, manifest: &Path) -> std::result::Result<PathBuf, &'static str> {
     let text = std::fs::read_to_string(manifest)
         .map_err(|_| "private backup manifest is unavailable or invalid")?;
@@ -154,7 +163,6 @@ pub fn discover(sysfs: &Path, manifest: &Path) -> std::result::Result<PathBuf, &
         else {
             continue;
         };
-        // Stop at the first USB device, never attribute a child to its hub.
         if usb.vendor == 0x303a
             && usb.product == 0x1001
             && usb
@@ -179,7 +187,6 @@ pub struct UsbIds {
     pub serial: Option<String>,
 }
 
-/// The nearest USB device above a sysfs tty node.
 fn usb_device(tty: &Path) -> Option<UsbIds> {
     let read = |dir: &Path, name: &str| std::fs::read_to_string(dir.join(name)).ok();
     tty.ancestors().find_map(|dir| {
@@ -193,7 +200,6 @@ fn usb_device(tty: &Path) -> Option<UsbIds> {
     })
 }
 
-/// The USB ids of a /dev tty, as espflash needs them.
 pub fn usb_ids(port: &str) -> Option<UsbIds> {
     let name = Path::new(port).canonicalize().ok()?;
     let node = Path::new("/sys/class/tty").join(name.file_name()?);
@@ -207,8 +213,8 @@ pub struct Tty {
 }
 
 impl Tty {
-    pub fn open(port: &str) -> io::Result<Tty> {
-        let path = std::ffi::CString::new(port).map_err(|_| ErrorKind::InvalidInput)?;
+    pub fn open(port: &Port) -> io::Result<Tty> {
+        let path = std::ffi::CString::new(port.path()).map_err(|_| ErrorKind::InvalidInput)?;
         // SAFETY: path is a valid C string; the descriptor is owned below.
         let raw = unsafe {
             libc::open(
@@ -241,7 +247,6 @@ impl Tty {
         Ok(tty)
     }
 
-    /// Release DTR and RTS, as a boot capture after a reset needs.
     pub fn release_lines(&self) -> io::Result<()> {
         let lines: libc::c_int = libc::TIOCM_DTR | libc::TIOCM_RTS;
         // SAFETY: TIOCMBIC takes a pointer to an int bit mask.
@@ -251,7 +256,6 @@ impl Tty {
         Ok(())
     }
 
-    /// Wait until readable (or writable) or the timeout passes.
     pub fn wait(&self, writable: bool, timeout: Duration) -> io::Result<bool> {
         let mut poll = libc::pollfd {
             fd: self.fd.as_raw_fd(),
@@ -279,7 +283,6 @@ impl Tty {
         Ok(ready > 0)
     }
 
-    /// Bytes available now; `Ok(None)` when none are, an error once the device is gone.
     pub fn read(&self, buffer: &mut [u8]) -> io::Result<Option<usize>> {
         // SAFETY: buffer is valid for its length.
         let read = unsafe {
@@ -303,7 +306,6 @@ impl Tty {
         }
     }
 
-    /// Bytes accepted now; `Ok(None)` when the tty takes none yet.
     pub fn write(&self, data: &[u8]) -> io::Result<Option<usize>> {
         // SAFETY: data is valid for its length.
         let written = unsafe { libc::write(self.fd.as_raw_fd(), data.as_ptr().cast(), data.len()) };
@@ -319,9 +321,7 @@ impl Tty {
     }
 }
 
-/// Raw bytes for up to `seconds` with DTR and RTS released: what a reset
-/// prints. Whatever arrived before the port went away still counts.
-pub fn capture(port: &str, seconds: Duration, mut out: impl FnMut(&[u8])) -> io::Result<()> {
+pub fn capture(port: &Port, seconds: Duration, mut out: impl FnMut(&[u8])) -> io::Result<()> {
     let tty = Tty::open(port)?;
     // A bridged pty has no modem lines; a real tty must not hold the chip in reset.
     let _ = tty.release_lines();

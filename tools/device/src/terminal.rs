@@ -1,23 +1,19 @@
-//! One-shot and interactive console commands, the device clock, and FORMAT.
-
 use std::io::BufRead as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::console::{self, Console, REPLY_SECONDS, Reply};
+use crate::usb::Port;
 use crate::{Result, firmware};
 
-/// Commands after which the device restarts: the terminal returns once the new boot admits work.
 fn restarts(command: &str) -> bool {
     let words: Vec<&str> = command.split_whitespace().collect();
     matches!(words.as_slice(), ["RESTART"] | ["TEST", "11" | "12"])
 }
 
-/// Read until the device drops off USB or prints a new boot, within `limit`.
 fn await_restart(console: &mut Console, limit: Duration) -> Result<()> {
     let deadline = Instant::now() + limit;
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-        // Any command fails once the boot changes or the port goes away.
         if console
             .command("INFO", left.min(Duration::from_secs(1)))
             .is_err()
@@ -33,7 +29,7 @@ fn await_restart(console: &mut Console, limit: Duration) -> Result<()> {
 }
 
 pub struct Exchange<'a> {
-    pub resolve: &'a dyn Fn() -> Result<String>,
+    pub resolve: &'a dyn Fn() -> Result<Port>,
     pub log: &'a Path,
     pub timeout: Duration,
 }
@@ -45,10 +41,6 @@ impl Exchange<'_> {
         Ok(matches!(reply.status.as_str(), "OK" | "ACCEPTED"))
     }
 
-    /// One command, or with None an interactive session on stdin. A one-shot
-    /// restart returns once the new boot admits work; in a session the next
-    /// line goes at once, so piping `TEST 11` ahead of a command resets the
-    /// device in the middle of it.
     pub fn run(&self, command: Option<String>) -> Result<bool> {
         let mut console = Console::open(&(self.resolve)()?, self.log)?;
         if let Some(command) = command {
@@ -89,17 +81,19 @@ impl Exchange<'_> {
             if command.is_empty() {
                 continue;
             }
+            if let Err(error) = console::check_command(command, console.next_id()) {
+                eprintln!("{error}");
+                continue;
+            }
             if let Err(error) = self.one(&mut console, command) {
                 eprintln!("{error}");
-                if !error.starts_with("commands are") {
-                    console = Console::open(&(self.resolve)()?, self.log)?;
-                }
+                console = Console::open(&(self.resolve)()?, self.log)?;
             }
         }
     }
 }
 
-pub fn time_sync(port: &str, log: &Path) -> Result<()> {
+pub fn time_sync(port: &Port, log: &Path) -> Result<()> {
     let time = firmware::set_clock(port, log)?;
     println!("{}", serde_json::json!({"status": "OK", "data": time}));
     Ok(())
@@ -112,9 +106,7 @@ fn stores(reply: &Reply) -> Result<std::collections::BTreeMap<String, String>> {
     Ok(reply.fields())
 }
 
-/// What each store holds, or with `confirm` the wipe of all of them, which
-/// restarts the device: this returns once the new boot reports every store formatted.
-pub fn format(resolve: &dyn Fn() -> Result<String>, log: &Path, confirm: bool) -> Result<()> {
+pub fn format(resolve: &dyn Fn() -> Result<Port>, log: &Path, confirm: bool) -> Result<()> {
     let mut console = Console::open(&resolve()?, log)?;
     if !confirm {
         let held = stores(&console.command("FORMAT", REPLY_SECONDS)?)?;
@@ -134,7 +126,6 @@ pub fn format(resolve: &dyn Fn() -> Result<String>, log: &Path, confirm: bool) -
         let polled = console.command("FORMAT", REPLY_SECONDS);
         match polled {
             Ok(reply) if reply.status == "BUSY" => {
-                // The reset ends in charging standby on USB, which answers BUSY until woken.
                 let companion = console.command("COMPANION", REPLY_SECONDS)?;
                 if companion.fields().get("startup").map(String::as_str) == Some("charging") {
                     console.command("POWER WAKE", REPLY_SECONDS)?;
@@ -166,7 +157,6 @@ pub fn format(resolve: &dyn Fn() -> Result<String>, log: &Path, confirm: bool) -
                 last = format!("{held:?}");
             }
             Err(error) => {
-                // The wipe restarts the device: open a new session on the new boot.
                 last = error;
                 console = console::ready(resolve, log)
                     .and_then(|_| Console::open(&resolve()?, log))

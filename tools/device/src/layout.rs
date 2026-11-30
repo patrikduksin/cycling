@@ -1,6 +1,3 @@
-//! The flash geometry of a device manifest, and what the bytes in it say: the
-//! partition table, the OTA selection records and the application images.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -12,8 +9,6 @@ use crate::Result;
 
 pub const SECTOR: u32 = 0x1000;
 const APP_DESC_MAGIC: u32 = 0xABCD_5432;
-/// Descriptor version suffix of the bulk-maintenance build, which speaks only
-/// the binary maintenance protocol.
 const MAINTENANCE_MARK: &[u8] = b"+maintenance";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -60,13 +55,9 @@ pub struct Layout {
     project: Vec<u8>,
     pub flash_size: u32,
     pub slots: [Range; 2],
-    /// The largest image either slot holds: below the owned ranges that close slot B.
     pub image_cap: u32,
-    /// Every flash range VANA owns; a flash must leave each byte of them unchanged.
     pub owned: Vec<(String, Range)>,
-    /// The partition table sector through the end of otadata.
     pub metadata: Range,
-    /// otadata's offset inside `metadata`.
     otadata: u32,
     partitions: Vec<(u8, u8, u32, u32)>,
 }
@@ -131,7 +122,6 @@ fn partition_type(kind: &str, subtype: &str) -> Option<(u8, u8)> {
 }
 
 impl Layout {
-    /// The manifest `CYCLING_DEVICE` (or `--device`) names, else the only one there is.
     pub fn selected(root: &Path, name: Option<&str>) -> Result<Layout> {
         let devices = root.join("devices");
         let name = match name {
@@ -267,13 +257,10 @@ impl Layout {
         self.slots[slot.index()]
     }
 
-    /// Everything below the first application slot: the bootloader, partition
-    /// table, otadata and the data partitions.
     pub fn boot_zone(&self) -> u32 {
         self.slots[0].offset
     }
 
-    /// The bootloader region the backup manifest hashes: everything before the partition table.
     pub fn bootloader(&self) -> Range {
         Range {
             offset: 0,
@@ -302,7 +289,6 @@ fn require(condition: bool, message: &str) -> Result<()> {
     }
 }
 
-/// Validate a stock-compatible ESP32-S3 application and return its extent.
 pub fn image_length(data: &[u8]) -> Result<usize> {
     require(
         data.len() >= 24 && data[0] == 0xE9,
@@ -337,7 +323,6 @@ pub fn image_length(data: &[u8]) -> Result<usize> {
     Ok(end + 32)
 }
 
-/// Bytes the image at the start of data occupies, or None until every segment header is present.
 pub fn image_span(data: &[u8]) -> Result<Option<usize>> {
     require(
         data.len() >= 24 && data[0] == 0xE9 && (1..=16).contains(&data[1]),
@@ -353,7 +338,6 @@ pub fn image_span(data: &[u8]) -> Result<Option<usize>> {
     Ok(Some(((offset + 16) & !15) + 32))
 }
 
-/// What a slot's first sector says it holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Contents {
     Cycling { maintenance: bool },
@@ -402,13 +386,10 @@ pub fn is_cycling(header: &[u8], layout: &Layout) -> bool {
         && trimmed(&header[0x50..0x70]) == layout.project
 }
 
-/// Whether a cycling image is the bulk-maintenance build, from its stored descriptor version.
 fn speaks_maintenance(header: &[u8]) -> bool {
     header.len() >= 0x50 && trimmed(&header[0x30..0x50]).ends_with(MAINTENANCE_MARK)
 }
 
-/// A complete cycling application that fits under the owned ranges: the only
-/// image a slot write takes.
 #[derive(Debug)]
 pub struct CyclingImage {
     bytes: Vec<u8>,
@@ -438,11 +419,9 @@ impl CyclingImage {
     }
 }
 
-/// The partition table sector through otadata, as read from the device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Metadata(pub Vec<u8>);
 
-/// One OTA selection record: its sequence and its sector inside otadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Record {
     sequence: u32,
@@ -450,7 +429,6 @@ struct Record {
 }
 
 impl Metadata {
-    /// The table must name the manifest's partitions with valid MD5 and no flags.
     pub fn check_partitions(&self, layout: &Layout) -> Result<()> {
         let data = &self.0;
         let mut entries = Vec::new();
@@ -519,7 +497,6 @@ impl Metadata {
         })
     }
 
-    /// The selection record that boots `slot`, written over the older record.
     pub fn selection(&self, layout: &Layout, slot: Slot) -> Result<Selection> {
         let newest = self.records(layout)?.into_iter().max().unwrap();
         require(
@@ -544,12 +521,10 @@ impl Metadata {
     }
 }
 
-/// An OTA selection sector, planned against the metadata it was read with.
 #[derive(Debug)]
 pub struct Selection {
     address: u32,
     sector: Vec<u8>,
-    /// The whole metadata region once the sector is written.
     pub expected: Metadata,
 }
 
@@ -560,7 +535,6 @@ fn ota_crc(sequence: u32) -> u32 {
     hasher.finalize()
 }
 
-/// The verified private backup: complete, self-consistent and selecting stock.
 pub struct Backup {
     pub identity: String,
     pub flash: Vec<u8>,
@@ -630,9 +604,6 @@ impl Backup {
         &self.bootloader_sha256
     }
 
-    /// Runs of sectors that differ from the backup: the application zone first,
-    /// then the boot zone sector by sector, top-down, the bootloader last.
-    /// Application runs merge across identical gaps of up to 64 KiB.
     pub fn restore_plan<'a>(
         &'a self,
         current: &[u8],
@@ -682,24 +653,17 @@ pub fn differing_sectors(actual: &[u8], expected: &[u8]) -> Vec<u32> {
         .collect()
 }
 
-/// A run of the verified backup to write back byte for byte.
 pub struct RestoreRun<'a> {
     pub range: Range,
     backup: &'a Backup,
 }
 
-/// The only ways bytes reach the chip's flash. Each variant can only be made
-/// from what makes it safe, so no write can name an owned range, the
-/// partition table or the bootloader except a run of the verified backup.
 pub enum Write<'a> {
-    /// A cycling image into the slot the device does not boot.
     Image {
         slot: InactiveSlot,
         image: &'a CyclingImage,
     },
-    /// One OTA selection sector inside otadata.
     Selection(&'a Selection),
-    /// A run of the verified backup at its own address.
     Restore(&'a RestoreRun<'a>),
 }
 
@@ -723,7 +687,6 @@ impl Write<'_> {
     }
 }
 
-/// The application slot the device is not running: the only slot a flash writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InactiveSlot(Slot);
 

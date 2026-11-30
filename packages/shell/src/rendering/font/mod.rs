@@ -315,6 +315,46 @@ impl<const N: usize> Line<N> {
     }
 }
 
+impl<const N: usize> Line<N> {
+    /// The box `coverage` inks, as `[left, top, right, bottom)` from the
+    /// line's top-left corner, or `None` for blank text. Each glyph reads its
+    /// own pixels where `coverage` would consult it: from its start to the
+    /// start of the glyph after next, inside the line's spill and height.
+    #[cfg(not(target_os = "none"))]
+    pub fn ink(&self) -> Option<[usize; 4]> {
+        let starts = &self.starts[..usize::from(self.len)];
+        let end = usize::from(self.width) + SPILL;
+        let height = usize::from(self.face.height);
+        let mut ink: Option<[usize; 4]> = None;
+        for (i, (&start, &character)) in starts.iter().zip(&self.chars).enumerate() {
+            let glyph = self.face.glyph(character);
+            let start = usize::from(start);
+            let reach = starts
+                .get(i + 2)
+                .map_or(end, |&next| usize::from(next).min(end));
+            let stride = usize::from(glyph.w).div_ceil(2);
+            for gy in 0..usize::from(glyph.h) {
+                let y = usize::from(glyph.y) + gy;
+                if y >= height {
+                    break;
+                }
+                let row = usize::from(glyph.offset) + gy * stride;
+                let bits = &self.face.bits[row..row + stride];
+                for gx in 0..usize::from(glyph.w) {
+                    let x = start as isize + isize::from(glyph.x) + gx as isize;
+                    if x < start as isize || x as usize >= reach || nibble(bits, gx) == 0 {
+                        continue;
+                    }
+                    let x = x as usize;
+                    let r = ink.get_or_insert([x, y, x + 1, y + 1]);
+                    *r = [r[0].min(x), r[1].min(y), r[2].max(x + 1), r[3].max(y + 1)];
+                }
+            }
+        }
+        ink
+    }
+}
+
 /// Put a glyph row's coverage from glyph column `skip` on into `out`, one
 /// column per slot; the row packs two columns a byte, the left one in the
 /// high nibble. `put` must leave a slot alone at coverage 0.
@@ -633,6 +673,33 @@ impl<const N: usize> Label<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_s_ink_is_the_box_its_coverage_inks() {
+        let texts: [&[u8]; 6] = [
+            b"",
+            b"   ",
+            b"AVG 250 W",
+            b"Ride\xc2\xb7Jo",
+            b"fjord Wy",
+            b"1:07:59",
+        ];
+        for face in FACES.iter().chain(&faces_0_75::FACES) {
+            for text in texts {
+                let line = Line::<24>::new(face, text);
+                let mut want: Option<[usize; 4]> = None;
+                for y in 0..line.height() + 2 {
+                    for x in 0..line.width() + SPILL + 2 {
+                        if line.coverage(x, y) > 0 {
+                            let r = want.get_or_insert([x, y, x + 1, y + 1]);
+                            *r = [r[0].min(x), r[1].min(y), r[2].max(x + 1), r[3].max(y + 1)];
+                        }
+                    }
+                }
+                assert_eq!(line.ink(), want, "{text:?} at {} px", face.height);
+            }
+        }
+    }
 
     #[test]
     fn digits_share_one_advance_and_every_face_has_its_characters() {

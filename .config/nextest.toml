@@ -6,6 +6,16 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 # nextest starts tests in binary and name order, so a 15 s test that sorts last
 # ended the run 8 s after the other cores went idle. The longest tests start
 # first, then the long binaries; the short ones fill the cores at the end.
+# A test that searches on its own threads holds that many slots, or it starts
+# beside twenty others and ends the run by itself.
+[[profile.default.overrides]]
+filter = 'test(=ride::recorder::explore::every_state_of_the_recorder_keeps_the_rules)'
+threads-required = 6
+
+[[profile.default.overrides]]
+filter = 'test(/mutated_shows_in_its_replay$/)'
+threads-required = 4
+
 [[profile.default.overrides]]
 filter = '''
 test(=replay_inputs::every_sensor_input_mutated_shows_in_its_replay)

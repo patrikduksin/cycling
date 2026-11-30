@@ -241,10 +241,12 @@ fn reads(root: &Path, package: &Package) -> Vec<(String, String)> {
         }
         for literal in &found {
             let value = path_part(&literal.value).trim_end_matches('/');
+            // A bare word such as a profile name ("tools") is not a path.
             if value.is_empty()
                 || value == "."
                 || value.starts_with("..")
                 || value.contains(char::is_whitespace)
+                || !value.contains(['/', '.'])
             {
                 continue;
             }

@@ -17,6 +17,10 @@ LAUNCHER = ROOT / 'tools' / 'simulator' / 'trace.sh'
 
 FAKE_CARGO = """#!/usr/bin/env bash
 set -eu
+if [ "$1 $2 $3" = 'dev build-hash built-from' ]; then
+    [ "$4" = "$(git rev-parse "$5:apps/app.rs")" ]
+    exit
+fi
 command=$1
 while [ "$1" != --manifest-path ]; do shift; done
 manifest=$(dirname "$2")
@@ -51,11 +55,6 @@ exec {shutil.which('install')} "$@"
 """
 
 FAKE_UV = """#!/usr/bin/env bash
-built_from_app_rs_blob() { [ "$1" = "$(git rev-parse "$2:apps/app.rs")" ]; }
-if [ "${*: -3:1}" = built-from ]; then
-    built_from_app_rs_blob "${@: -2}"
-    exit
-fi
 echo "uv $*"
 exit ${UV_EXIT:-0}
 """
@@ -400,21 +399,9 @@ class RoutingTests(LauncherCase):
             done = self.task(*args)
             self.assertEqual((done.returncode, done.stdout.strip()), (0, f'{self.built} {said}'), args)
 
-    def test_pull_goes_to_the_device_tools(self):
-        expected = (
-            f'uv run --project {self.repo}/tools/devtools --locked python -m cycling_devtools.device.volumes trace-pull'
-        )
-        for done in (
-            self.cycling('trace', 'pull', 'a.trace', '--json'),
-            self.cycling('trace', '--', 'pull', 'a.trace', '--json'),
-            self.task('trace', 'pull', 'a.trace', '--json'),
-        ):
-            self.assertEqual((done.returncode, done.stdout.strip()), (0, f'{expected} a.trace --json'))
-
     def test_the_exit_status_comes_through(self):
         self.assertEqual(self.cycling('trace', 'summary', 'x.trace', TRACE_EXIT='2').returncode, 2)
         self.assertEqual(self.task('replay', 'x.trace', TRACE_EXIT='3').returncode, 3)
-        self.assertEqual(self.cycling('trace', 'pull', UV_EXIT='4').returncode, 4)
         refused = self.launch(['bash', 'tools/simulator/trace.sh', 'summary', 'x.trace'])
         self.assertEqual(refused.returncode, 2, 'the launcher names its task first')
 

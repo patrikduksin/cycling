@@ -1,13 +1,22 @@
 mod backtrace;
 mod console;
 mod firmware;
+mod fitted;
+mod harness;
 mod layout;
 mod logs;
 mod maintenance;
+mod ops;
 mod remote;
+mod rides;
 mod rom;
+mod scenario;
 mod terminal;
+mod transfer;
+mod twin;
 mod usb;
+mod volumes;
+mod workout;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -101,6 +110,10 @@ device ops (cargo dev <op> [--port TTY] [--device NAME]):
   device <op> ...    run <op> on CYCLING_DEVICE_HOST (device ops go there by themselves
                      while it is set)";
 
+pub fn usage() -> String {
+    format!("{USAGE}\n{}", ops::USAGE)
+}
+
 struct Args {
     words: Vec<String>,
 }
@@ -184,7 +197,21 @@ const DEVICE_OPS: &[&str] = &[
 
 /// Run `op` if it is a device op; None leaves it to the caller.
 pub fn run(root: &Path, op: &str, args: &[String]) -> Option<ExitCode> {
-    if !DEVICE_OPS.contains(&op) && !matches!(op, "backtrace" | "device-port" | "device") {
+    let device_op = DEVICE_OPS.contains(&op) || ops::OPS.contains(&op);
+    if op == "trace" && args.first().is_some_and(|word| word == "pull") {
+        let paths = Paths::of(root);
+        let mut words = Args {
+            words: args.to_vec(),
+        };
+        let pulled = words
+            .take_value("port")
+            .and_then(|port| ops::trace_pull(&paths, words, port));
+        return Some(pulled.unwrap_or_else(|error| {
+            eprintln!("cargo dev trace pull: {error}");
+            ExitCode::FAILURE
+        }));
+    }
+    if !device_op && !matches!(op, "backtrace" | "device-port" | "device") {
         return None;
     }
     let paths = Paths::of(root);
@@ -193,9 +220,10 @@ pub fn run(root: &Path, op: &str, args: &[String]) -> Option<ExitCode> {
             Some((task, rest)) => remote::run(&paths, task, rest),
             None => Err(format!("usage: cargo dev device <op> [args...]\n\n{USAGE}")),
         }
-    } else if (DEVICE_OPS.contains(&op) || op == "device-port")
+    } else if (device_op || op == "device-port")
         && remote::host().is_some()
         && !names_a_port(args)
+        && !host_only(op, args)
     {
         remote::run(&paths, op, args)
     } else {
@@ -205,6 +233,12 @@ pub fn run(root: &Path, op: &str, args: &[String]) -> Option<ExitCode> {
         eprintln!("cargo dev {op}: {error}");
         ExitCode::FAILURE
     }))
+}
+
+/// An op that reads no device even while one is elsewhere.
+fn host_only(op: &str, args: &[String]) -> bool {
+    let has = |flag: &str| args.iter().any(|arg| arg == flag);
+    (op == "workout-load" && has("--dry-run")) || (op == "ride-export" && has("--from"))
 }
 
 fn names_a_port(args: &[String]) -> bool {
@@ -224,6 +258,9 @@ fn local(paths: &Paths, op: &str, args: &[String]) -> Result<ExitCode> {
             .filter(|name| !name.is_empty())
     });
     let port = args.take_value("port")?;
+    if ops::OPS.contains(&op) {
+        return ops::run(paths, op, args, port, device.as_deref());
+    }
     match op {
         "backtrace" => {
             let elf = args.take_value("elf")?.map(PathBuf::from);

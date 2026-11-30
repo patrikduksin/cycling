@@ -93,7 +93,7 @@ plays the start chime. On the ride pages ACT pauses, MOVE turns the page and
 BACK takes a lap (with a lap toast and the lap chime). The ride pages never
 show cues: the buttons keep fixed roles. Holding MOVE for 1.5 s marks the
 moment in the session trace ([Buttons](#buttons)) and leaves the page as it
-was; `cycling trace pull` lists the marks.
+was; `cargo dev trace pull` lists the marks.
 
 `OPTION AUTO_LAP` takes OFF, a number of kilometres, or START, which
 takes a lap each time the rider rides past where the ride began, for loops
@@ -346,7 +346,7 @@ columns.
 
 ### Today's workout
 
-VANA holds one workout, today's: `cycling workout-load` puts it there over
+VANA holds one workout, today's: `cargo dev workout-load` puts it there over
 USB, or the phone page's Today's workout card does from the same JSON (or a
 `.vw` file made by it). Each replaces the one before. Home's WORKOUT starts a
 ride that plays it; with none loaded it shows NO WORKOUT LOADED and stays on

@@ -24,7 +24,7 @@ text: start there, and open a PNG only to confirm what the text says. Add
 `--json` to any of them, `trace pull` too, for one JSON document to parse
 instead. A failure the tool reports, such as bad arguments, a trace that does
 not read or a tool that did not build, is `{"error": ...}` with exit status 2;
-`cycling trace --help` gives each command's fields.
+`cargo dev trace --help` gives each command's fields.
 
 ## 1. Get the trace
 
@@ -33,8 +33,8 @@ not read or a tool that did not build, is `{"error": ...}` with exit status 2;
   it; regression fixtures live beside them, one directory each (step 5).
 - From the device: the C606 writes each session to
   `traces/<sequence>-<boot>.trace` in the card's STORE volume. Connect it
-  over USB and run `cycling trace pull` for the newest trace, or
-  `cycling trace pull <file>` for another; both copy it to
+  over USB and run `cargo dev trace pull` for the newest trace, or
+  `cargo dev trace pull <file>` for another; both copy it to
   `.local/traces/<file>`. The pull only reads the device, and `timing`
   says how long its transfer session paused VANA and where the device
   spent that time. A device trace needs nothing beside it: it is a world
@@ -55,7 +55,7 @@ not read or a tool that did not build, is `{"error": ...}` with exit status 2;
   output leads with it: fix it first.
   A build reads only its own trace format and refuses any other with
   both formats named; read such a trace with the build that recorded it,
-  or upgrade it: `cycling trace upgrade <trace>...` has the trace tool of
+  or upgrade it: `cargo dev trace upgrade <trace>...` has the trace tool of
   the recording build `trace dump` it and this checkout's `trace undump`
   re-encode it, beside the original as `<stem>.v<format>.trace`. A record
   this build cannot carry, because its value decodes otherwise here, ends
@@ -88,11 +88,11 @@ A replay starts from blank flash at the header's power-on number, with the
 card the trace's volume table describes; every byte VANA reads comes from the
 trace.
 
-Done when `cycling trace summary <trace>` prints a header line, not an error.
+Done when `cargo dev trace summary <trace>` prints a header line, not an error.
 
 ## 2. Read the summary
 
-`cycling trace summary <trace>` opens with the build, then the sensor
+`cargo dev trace summary <trace>` opens with the build, then the sensor
 silences: each sensor's last packet before a pause of over 3 s and its first
 after (`power#1234 silent 03:06.010-03:31.260 (25.2s)`). Then the session as
 spans and events, one line each, in time order: rides with their recording
@@ -107,7 +107,7 @@ the page up and which of the shown readings it draws:
 cause is the input or command in the pass the page changed in, the ride state
 that changed with it (`with ride auto_paused`), a toast, `at power-on`, or
 `by itself`: VANA's own rule, such as the climb page coming up on a climb. A
-press a diagnostic harness made (`cycling screenshot --press`, harness
+press a diagnostic harness made (`cargo dev screenshot --press`, harness
 recipes) reads `after synthetic button BottomLeft code 1`.
 
 Every line opens with two clocks: `03:10.000 ride 02:47` is session time
@@ -128,8 +128,8 @@ explains it:
 
 | The rider said | Query |
 | --- | --- |
-| the rider marked it (MOVE held 1.5 s) | `find <trace> mark`: each mark names when MOVE went down and the page shown before; `cycling trace pull` lists them on stderr after its JSON |
-| a reading showed dashes | `cycling trace find <trace> power=--` (also `hr`, `speed`, `cad`, `dist`, `grade`, `time`; `!=` and `~` work too) |
+| the rider marked it (MOVE held 1.5 s) | `find <trace> mark`: each mark names when MOVE went down and the page shown before; `cargo dev trace pull` lists them on stderr after its JSON |
+| a reading showed dashes | `cargo dev trace find <trace> power=--` (also `hr`, `speed`, `cad`, `dist`, `grade`, `time`; `!=` and `~` work too) |
 | a page did or did not come up | `find <trace> page --where climb` |
 | a message flashed | `find <trace> toast` |
 | the screen changed, a page vanished | `find <trace> page`: each page with its cause; then `find <trace> input` |
@@ -141,7 +141,7 @@ explains it:
 
 A field query answers with stretches (`stretch until 03:32.000 (22.0s)`), the
 others with entries. Then read the window:
-`cycling trace timeline <trace> --from T --to T`. It hides bulky kinds (ANT and
+`cargo dev trace timeline <trace> --from T --to T`. It hides bulky kinds (ANT and
 BLE packets, ANT requests, entropy) and entries that only repeat their source;
 `--kinds all --all` shows everything, `--kinds seen` or `--kinds ant,shown`
 narrows it. `phone`, `power`, `display` and `buzzer` show the phone access
@@ -182,7 +182,7 @@ write a test only for what VANA got wrong.
 
 ## 4. Replay the window
 
-`cycling replay <trace> --from T --to T [--every 1s] [--video]` replays the
+`cargo dev replay <trace> --from T --to T [--every 1s] [--video]` replays the
 session from power-on, records from `--from`, and prints the absolute path of
 each artifact. They land in `.local/replay/<trace name>-<from>/` in the
 checkout you ran it from (`--out DIR` puts them elsewhere); a rerun with the
@@ -202,7 +202,7 @@ any other `--out` is refused, so a mistyped path never loses files. Read them in
   exits 1.
 - `timeline.txt`: what the recording saw in the window, at its own times; the
   PNGs and `video.mp4` carry the same captions.
-- `replayed.trace`: the replay's own trace; `cycling trace timeline` reads it,
+- `replayed.trace`: the replay's own trace; `cargo dev trace timeline` reads it,
   to compare with the recording line by line.
 
 A trace names the build that recorded it (the
@@ -250,16 +250,16 @@ relate <hash> <hash>` prints the same relation.
   recorded bytes, erased where none exist (`Unrecorded`). Every later pass
   is on the branch, and a replay that branched fails.
 
-To ask what one input changes, `cycling replay <trace> --set
+To ask what one input changes, `cargo dev replay <trace> --set
 T:<kind>[#n]=drop|<hex>` replays the trace as recorded and as altered, both
 `changed` with `--model`. The kind is the one `trace timeline` prints, such
 as `ant.request`; a method as a stop names it, such as `Ant::request`,
 also works. The set alters the n-th record of that kind in the first pass at
 or after T that holds it, and the output prints that pass. To ask what a
-change of VANA did, `cycling replay <trace> --against <rev>` replays under
+change of VANA did, `cargo dev replay <trace> --against <rev>` replays under
 this checkout and under `<rev>`; a rev whose sources lack `changed` is
 refused before it builds. Both print where the two replays part, as
-`cycling trace diff <a.trace> <b.trace>` does for any two traces: the first
+`cargo dev trace diff <a.trace> <b.trace>` does for any two traces: the first
 seen entry, the first frame (the panel's digest) and the first world record
 that differ, each at its pass. When either trace replaced the phone page's
 credentials, that page's frames are left out and the diff says how many.
@@ -278,7 +278,7 @@ Done when the screenshot at the moment shows what the rider described, or
 
 ## 5. Ask why
 
-`cycling trace why <trace> --at T` names what decided the moment: which
+`cargo dev trace why <trace> --at T` names what decided the moment: which
 owner chose what the rider saw, by which rule, from which operands, and which
 of its fields changed. It replays the session from power-on to one second
 past T, in the mode `replay` would pick, and prints the mode and verdict
@@ -316,7 +316,7 @@ caps the window's entries, keeping those nearest T; the default 120 holds
 the text near 200 lines and 32 KB. On a two-hour trace (150,000 passes) it
 answers in about 4 s with the cached tool, nearly all of it the replay up to
 the window, as long as `replay` of the same window takes. `--json` gives the
-same entries with their moments, as `cycling trace --help` lists: a field
+same entries with their moments, as `cargo dev trace --help` lists: a field
 that changed in more than three passes is kind `churn`, with `first`, `last`
 and `passes`.
 
@@ -326,7 +326,7 @@ rider saw, and the field that changed it.
 ## 6. Write the regression test
 
 1. Cut a fixture at the moment:
-   `cycling trace cut <trace> --to T --expect <field>=<value> [--name NAME]`.
+   `cargo dev trace cut <trace> --to T --expect <field>=<value> [--name NAME]`.
    A fixture is a directory: `slice.trace`, the trace from power-on to its
    last pass at or before T, and `expect.toml`, what the rider should have
    seen then. `--expect` takes `power!=--`, `power=230`, `page=ride/climb`
@@ -348,7 +348,7 @@ rider saw, and the field that changed it.
    in `tools/simulator/tests/replays/fixtures.rs` runs both and prints how many
    private fixtures it ran. A private fixture that no longer replays to its
    moment, because the build asks otherwise now, is printed, not failed.
-3. Shrink it: `cycling trace shrink <fixture dir> [--budget 60s]` removes
+3. Shrink it: `cargo dev trace shrink <fixture dir> [--budget 60s]` removes
    what the failure does not need while every expectation still fails:
    first the outputs no replay reads (pages, frames, health), then whole
    passes and commands, then single input records. Each step that still
@@ -356,7 +356,7 @@ rider saw, and the field that changed it.
    prints the sizes before and after, and per level whether it ended
    1-minimal.
 4. Turn it into a committed scenario:
-   `cycling trace cut --scenario <fixture dir> --synthetic-course --name NAME`
+   `cargo dev trace cut --scenario <fixture dir> --synthetic-course --name NAME`
    lifts the slice to a fuzz plan (the sensors it heard, presses and holds,
    ride commands, ride values from the ANT pages and GPS speed, dropouts,
    GPS fix changes), runs it in the simulator from power-on, and prints the
@@ -381,7 +381,7 @@ kept the CPU and the radios busy, and a USB power meter on the bench says
 what that costs in each device state.
 
 1. Get the trace of that session (step 1).
-2. Run `cycling trace summary <trace>` and read three blocks:
+2. Run `cargo dev trace summary <trace>` and read three blocks:
    - `activity by device state`: for each state (home idle, riding, paused,
      screen off, charging standby), executor wakeups and timer interrupts a
      second, and the share of the CPU awake in the executor, in the radio
@@ -393,9 +393,9 @@ what that costs in each device state.
      100 ms.
    - `health`: memory, the slowest pass, frame and card write, error
      counters, the spool's fullest point and the signal range.
-3. Read the window: `cycling trace timeline <trace> --kinds activity,health,power,display,ride --from T --to T`.
-   Follow one task with `cycling trace find <trace> activity --where gps`.
-   `cycling trace otlp` exports the same values as metrics, one series per
+3. Read the window: `cargo dev trace timeline <trace> --kinds activity,health,power,display,ride --from T --to T`.
+   Follow one task with `cargo dev trace find <trace> activity --where gps`.
+   `cargo dev trace otlp` exports the same values as metrics, one series per
    task.
 4. Check each number before you blame a task:
    - A task's time includes the interrupts and radio threads that ran during
@@ -436,15 +436,15 @@ wakes it.
 
 ## Reference
 
-- `cycling trace --help` lists every command, kind and option, and the
+- `cargo dev trace --help` lists every command, kind and option, and the
   fields of each `--json` document.
-- `cycling trace` and `cycling replay` run the trace tool built for the
+- `cargo dev trace` and `cargo dev replay` run the trace tool built for the
   checkout's commit, kept in the primary checkout's `.local/tools/trace/`
   for every worktree. The first query after a commit builds it, which takes
   a minute; later ones answer a two-hour trace in under a second. A checkout
   with uncommitted changes to the files that build VANA builds its own tree
   each time, as `cargo run` would.
-- `cycling trace otlp <trace> --out <file>` writes OTLP/JSON (a traces and a
+- `cargo dev trace otlp <trace> --out <file>` writes OTLP/JSON (a traces and a
   metrics request, one per line) for an OpenTelemetry viewer; the collector's
   `otlpjsonfile` receiver reads it.
 - Simulator fixtures come from scenarios in `tools/simulator/tests/replays/trace_tools.rs`;

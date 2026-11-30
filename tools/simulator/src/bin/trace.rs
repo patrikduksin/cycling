@@ -613,16 +613,12 @@ fn relation(recorded: &str, current: &str) -> Result<BuildRelation, String> {
             build: short(current),
         });
     }
-    match shell_simulator::devtools("build_hash", ["relate", recorded, current]) {
-        Ok(out) if out.status.success() => {
-            BuildRelation::parse(&String::from_utf8_lossy(&out.stdout), recorded, current)
-        }
-        Ok(out) => Ok(cannot(&format!(
-            "build_hash relate failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))),
-        Err(why) => Ok(cannot(&why)),
-    }
+    let builds = firmware_build::builds_dir(&std::env::current_dir().map_err(|e| e.to_string())?);
+    BuildRelation::parse(
+        &firmware_build::relate(&builds, recorded, current),
+        recorded,
+        current,
+    )
 }
 
 fn pick_mode(asked: &str, relation: BuildRelation) -> Result<(Mode, String), String> {

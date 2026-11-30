@@ -143,7 +143,7 @@ volume through the volume pack tooling and the device reads it by byte
 offset:
 
 ```sh
-cycling terrain-write .local/terrain/chile.terrain --tag CHILE-TERRAIN-V1 --verify
+cargo dev terrain-write .local/terrain/chile.terrain --tag CHILE-TERRAIN-V1 --verify
 ```
 
 All integers are little-endian.
@@ -368,7 +368,7 @@ measure the frame time, the extraction and the fill on the device:
    then 1.6 km off it, so the map also shows the way back to a junction far
    behind.
 2. Put the fixture course's `course.dat` (the simulator writes it after an
-   upload) on the card with `cycling files put course.dat <path>`, and
+   upload) on the card with `cargo dev files put course.dat <path>`, and
    restart.
 3. Within the hold, `RIDE START` and page to the map.
 4. Read STATUS (`display_frame_*`, `map_fill_max_us`,
@@ -429,7 +429,7 @@ climb page (ux-flows, Climb).
 
 The look-ahead must keep every frame within the 25 ms budget. Measure frame
 time on the device as *Roads for the map* describes, and press-to-frame
-latency with `cycling latency` ([testing harness](testing-harness.md)).
+latency with `cargo dev latency` ([testing harness](testing-harness.md)).
 
 ## Tests
 

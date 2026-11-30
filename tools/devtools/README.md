@@ -5,7 +5,7 @@ execution. Use the `cycling` tasks (`cycling` lists them; [cli.py](src/cycling_d
 defines them). Tools run in this
 package's locked uv environment (`uv run --project tools/devtools --locked`),
 which also provides esptool, pytest and ruff. The Bluetooth tasks
-(`ble-http`, `ble-simulator`) instead use system Python for the
+(`ble-http`, `ble-security`) instead use system Python for the
 distribution's D-Bus and GLib bindings, with the source tree on `PYTHONPATH`.
 
 Device access follows the [C606 skill](../../.agents/skills/c606/SKILL.md);
@@ -15,11 +15,9 @@ Device access follows the [C606 skill](../../.agents/skills/c606/SKILL.md);
 
 | Module | Owns |
 | --- | --- |
-| `device/` | Port discovery, protected flash operations, MMC volumes and maintenance. Flash safety checks stay beside the operation they protect. |
+| `device/` | Port discovery for the browser bridge, its protected flash operations and MMC maintenance. Flash safety checks stay beside the operation they protect. |
 | `terminal/` | No-reset USB access, the device lock, command framing and logs |
-| `rides/` | Export validation, decoding and explicit journal reclamation |
-| `harness/` | Scenarios, real and virtual transports, camera and audio capture |
-| `connectivity/` | Host Wi-Fi setup and Bluetooth test peers |
+| `connectivity/` | Bluetooth link checks (`ble-http`, `ble-security`) |
 | `workspace.py` | Checkout location and the rule that private evidence stays inside ignored `.local/` |
 
 Imports name the owning module; package initializers do not re-export symbols.

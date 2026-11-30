@@ -107,7 +107,7 @@ backup is `.local/device/flash.bin` with its `manifest.json`.
   `TEST 11` and `TEST 12` return once the new boot admits work.
 - `ACCEPTED` means queued; poll completion where the command requires it. A
   timeout after a mutation is uncertain completion, not permission to retry.
-- `cycling screenshot out.png [--scale 2] [--press BUTTON ...]` saves the
+- `cargo dev screenshot out.png [--scale 2] [--press BUTTON ...]` saves the
   next frame submitted to the panel. It is PR proof of rendered
   pixels, not of panel output. A `BUSY power transition` reply after flashing
   means charging standby; `POWER` shows it and `POWER WAKE` leaves it.
@@ -116,9 +116,21 @@ backup is `.local/device/flash.bin` with its `manifest.json`.
   ends (3 s, longer after transport faults). It ran nothing, so ask again;
   the device tasks above already wait for it, as do the harness runner,
   screenshot and cleanup.
-- `cycling latency --press BUTTON` times synthetic presses to the end of the
+- `cargo dev latency --press BUTTON` times synthetic presses to the end of the
   next frame submission and reports idle frame rate and time.
   It does not observe the panel or physical switches.
+- The MMC: `cargo dev volumes inspect`, `cargo dev files list|get|put|delete`,
+  `cargo dev store list|get|delete` and `cargo dev terrain-write|terrain-verify`
+  run the binary transfer session ([volumes](../../../docs/mmc-volumes.md)),
+  which pauses VANA and ends after 30 s without a request. Each request has a
+  15 s reply deadline. Rides: `cargo dev ride-export` and `cargo dev ride-clear
+  <export>` ([ride recording](../../../docs/ride-recording.md)); a clear runs
+  only after the device proved, on the same console, that it holds exactly
+  that export. `cargo dev workout-load FILE` puts today's workout and has
+  VANA read it; it replaces the workout that was there, so pull that one first
+  (`cargo dev files get workouts/today.vw PATH`) when it matters.
+- `cargo dev devices --check` compares the unit's `FITTED` reply with its
+  manifest.
 - The interactive terminal reads only while awaiting replies. Use
   `cargo dev logs --seconds N` for continuous collection; `--until REGEX` ends
   it at the first matching line (exit 1 if none matched), and `--command CMD`
@@ -162,11 +174,9 @@ place of the GPS receiver).
   drops the link afterwards, which ends the session until the device opens
   it again. `cycling ble-security refused|served|notified` checks the link's
   protection. One Linux adapter reuses
-  one link per peer, so it cannot be the phone while it is also the device's
-  `ble-simulator` sensor. A reported MTU is observed, not forced; keep the
-  separate MTU-23 regression.
-  BlueZ tasks use system Python. Stop `cycling ble-simulator` afterward to
-  unregister its advertisement and GATT application.
+  one link per peer, so it cannot be the phone while it is also a sensor
+  fixture for the device. A reported MTU is observed, not forced; keep the
+  separate MTU-23 regression. BlueZ tasks use system Python.
 
 ## What this does not prove
 

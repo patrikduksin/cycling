@@ -204,3 +204,77 @@ pub fn toolchain(rustc: &OsStr) -> Result<String, Error> {
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
+
+/// What an archived build was built from: its sources and VANA's features.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Archived {
+    pub sources: Vec<(String, String)>,
+    pub vana_features: Vec<String>,
+}
+
+/// The primary checkout's `.local/builds`, where every build archives its listing.
+pub fn builds_dir(root: &Path) -> PathBuf {
+    main_checkout(root).join(".local/builds")
+}
+
+/// The archived listing of build `name`, or None when this machine has none.
+pub fn archived(builds: &Path, name: &str) -> Option<Archived> {
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let text = fs::read_to_string(builds.join(name).join("listing")).ok()?;
+    let mut sources = Vec::new();
+    let mut vana_features = Vec::new();
+    for line in text.lines() {
+        match line.split_once(' ') {
+            Some(("source", value)) => {
+                let (path, object) = value.split_once(' ')?;
+                sources.push((path.to_owned(), object.to_owned()));
+            }
+            Some(("vana-features", value)) => {
+                vana_features = value
+                    .split(',')
+                    .filter(|f| !f.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                vana_features.sort();
+            }
+            _ => {}
+        }
+    }
+    sources.sort();
+    (!sources.is_empty()).then_some(Archived {
+        sources,
+        vana_features,
+    })
+}
+
+/// How builds `a` and `b` relate: `same`, `same-sources`, `other`, or why
+/// they cannot be compared here.
+pub fn relate(builds: &Path, a: &str, b: &str) -> String {
+    if a == b {
+        return "same".into();
+    }
+    match (archived(builds, a), archived(builds, b)) {
+        (Some(a), Some(b)) if a == b => "same-sources".into(),
+        (Some(_), Some(_)) => "other".into(),
+        (None, _) => format!(
+            "unknown build {} has no archived sources on this machine",
+            &a[..a.len().min(12)]
+        ),
+        (_, None) => format!(
+            "unknown build {} has no archived sources on this machine",
+            &b[..b.len().min(12)]
+        ),
+    }
+}
+
+/// Whether archived build `name` was built from `revision`'s sources.
+pub fn built_from(root: &Path, name: &str, revision: &str) -> Result<bool, Error> {
+    let Some(found) = archived(&builds_dir(root), name) else {
+        return Ok(false);
+    };
+    let mut wanted = sources(root, revision)?;
+    wanted.sort();
+    Ok(found.sources == wanted)
+}

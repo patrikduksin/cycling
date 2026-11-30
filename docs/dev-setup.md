@@ -184,7 +184,7 @@ it does not reach. Run any of them at any time; none of them posts anything.
 - The course Follower's large `explore` searches are `#[ignore]`d in
   `apps/vana-domain/src/ride/course/follow/tests/explore/deep.rs`; run them with
   `--run-ignored only` after a change to course following.
-- Every night at 03:00 a systemd user timer (`cycling trace nightly
+- Every night at 03:00 a systemd user timer (`cargo dev trace nightly
   --install`) pulls the day's rides from the C606 when it answers on USB and
   replays them. It presses no button, and it opens one GitHub issue per ride
   for a faithfulness divergence or a broken invariant, never for a stop.

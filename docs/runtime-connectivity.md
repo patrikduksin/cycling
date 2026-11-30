@@ -39,8 +39,7 @@ CMD 18 BLE CONNECT
 CMD 19 BLE FORGET
 ```
 
-The Wi-Fi example encodes a test network `Test` with a test password; use
-`cycling wifi-setup` for real credentials.
+The Wi-Fi example encodes a test network `Test` with a test password.
 
 ## Completion and reconnection
 
@@ -77,61 +76,13 @@ The Wi-Fi example encodes a test network `Test` with a test password; use
   vendor storage are untouched. Forget removes the selection from the current
   record, not every historical journal byte.
 
-## Harness validation
+## Validation
 
-`cycling wifi-setup` saves the current authorized NetworkManager profile to
-`.local/wifi/config.json`. The [connectivity generator](../tools/devtools/src/cycling_devtools/harness/connectivity.py)
-writes Wi-Fi and BLE scenarios to `.local/foundation/scenarios/` from the captured
-original idle state in `.local/foundation/original/state.json`, without device access.
-
-```sh
-uv run --project tools/devtools --locked python -m cycling_devtools.harness.connectivity
-cycling harness run --scenario .local/foundation/scenarios/connectivity-wifi.json
-cycling ble-simulator --profile both    # Owned host fixture for the BLE SDK scenario
-cycling harness run --scenario .local/foundation/scenarios/connectivity-ble.json
-```
-
-Device access and port selection follow the [C606 skill](../.agents/skills/c606/SKILL.md).
-Stop the BLE fixture afterward.
-
-| Scenario | Covers |
-| --- | --- |
-| Wi-Fi | Discovery, private provisioning, failed authentication, recovery, restart and forget |
-| BLE | HRS/CSC selection, change, reconnect, notification progress, restart and forget over the real radio |
-
-Typed steps look like `{"op":"wifi","action":"configure","profile":".local/wifi/config.json"}`
-or `{"op":"ble","action":"select","mode":"sim-heart"}`. Other actions are `scan`,
-`connect`, `disconnect` and `forget`. Each step waits for its own
-operation sequence to complete or fail. `"completion":"error"` expects a
-deliberate failure; Wi-Fi `"invalid_password":true` tests recovery without a
-second private file.
-
-Every scenario with these steps must supply `connectivity_restore` with the
-actual original values; cleanup restores them through ordinary commands and
-checks completion. The device does not export stored credentials.
-
-```json
-{
-  "connectivity_restore": {
-    "wifi": {"profile": ".local/wifi/config.json", "connected": true},
-    "ble": {"mode": "authorized-heart", "connected": false}
-  },
-  "steps": [{"op": "wifi", "action": "scan"}]
-}
-```
-
-- A null Wi-Fi profile means originally unconfigured.
-- BLE modes are `none`, `sim-heart`, `sim-csc` or `authorized-heart`; the
-  last reads an explicit private authorization record.
-- The generator accepts only a captured original whose BLE is idle (`link=off`).
-  Its BLE scenario restores by selecting `authorized-heart` from the private
-  authorization record, not connected. Any other original needs a deliberate
-  restoration plan; the generator refuses it.
-
-The virtual backend covers parsing, settings persistence, selection
-changes and notification-generation rejection; radio connect and scan are
-unsupported there. It preserves a pre-existing data file and exercises torn
-configuration updates.
+Drive Wi-Fi and BLE with the commands above through `cargo dev terminal`, one
+command per call; each returns its reply and the `WIFI` and `BLE` status
+commands show completion. Device access and port selection follow the
+[C606 skill](../.agents/skills/c606/SKILL.md). Restore the original
+configuration afterwards: the device does not export stored credentials.
 
 ## What this does not prove
 

@@ -254,7 +254,7 @@ impl Sim {
     }
 
     /// Put `workout` on FILES as today's workout and have VANA read it, as
-    /// `cycling workout-load` does. A board without an MMC gets one, since
+    /// `cargo dev workout-load` does. A board without an MMC gets one, since
     /// FILES lives there.
     #[track_caller]
     pub fn load_workout(&mut self, workout: &vana_domain::workout::model::Workout) {

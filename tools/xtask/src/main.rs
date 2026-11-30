@@ -99,7 +99,7 @@ fn dev(root: &Path, args: &[String]) -> ExitCode {
     {
         println!(
             "{}\n\nNot yet ported (the Python in tools/devtools):",
-            device::USAGE
+            device::usage()
         );
     }
     let done = match args.split_first() {
@@ -109,6 +109,15 @@ fn dev(root: &Path, args: &[String]) -> ExitCode {
         }
         Some((op, rest)) if op == "stack-frames" => firmware::report(root, rest),
         Some((op, rest)) if let Some(code) = device::run(root, op, rest) => return code,
+        Some((op, rest)) if op == "trace" || op == "replay" => {
+            let error = command("bash", root)
+                .arg(root.join("tools/simulator/trace.sh"))
+                .arg(op)
+                .args(rest)
+                .exec();
+            return fail(&format!("trace.sh did not start: {error}"));
+        }
+        Some((op, rest)) if op == "build-hash" => build_hash(root, rest),
         _ => {
             let error = command("cycling", root).args(args).exec();
             return fail(&format!(
@@ -119,6 +128,35 @@ fn dev(root: &Path, args: &[String]) -> ExitCode {
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => fail(&message),
+    }
+}
+
+/// `build-hash relate A B | built-from BUILD REV | listing BUILD`: the
+/// builds archived in the primary checkout's .local/builds.
+fn build_hash(root: &Path, args: &[String]) -> Result<(), String> {
+    let builds = firmware_build::builds_dir(root);
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["relate", a, b] => {
+            println!("{}", firmware_build::relate(&builds, a, b));
+            Ok(())
+        }
+        ["built-from", build, revision] => {
+            // Exit 1 without a word when it was not: trace.sh asks this as a question.
+            if !firmware_build::built_from(root, build, revision).map_err(|e| e.to_string())? {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        ["listing", build] => {
+            let listing = std::fs::read_to_string(builds.join(build).join("listing"))
+                .map_err(|_| format!("build {build} is not archived on this machine"))?;
+            print!("{listing}");
+            Ok(())
+        }
+        _ => Err(
+            "usage: cargo dev build-hash relate A B | built-from BUILD REV | listing BUILD".into(),
+        ),
     }
 }
 

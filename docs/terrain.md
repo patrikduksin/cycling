@@ -143,7 +143,8 @@ volume through the volume pack tooling and the device reads it by byte
 offset:
 
 ```sh
-cargo dev terrain-write .local/terrain/chile.terrain --tag CHILE-TERRAIN-V1 --verify
+cargo dev files put terrain .local/terrain/chile.terrain --tag CHILE-TERRAIN-V1
+cargo dev files put terrain .local/terrain/chile.terrain --verify
 ```
 
 All integers are little-endian.

@@ -27,7 +27,7 @@ const STORE_ENTRY: usize = NAME + 8;
 /// `STORE_LIST` entries per reply.
 pub(crate) const STORE_PAGE: usize = MAX_PAYLOAD / STORE_ENTRY;
 const STORE_RECORDS: u32 = 16;
-pub const TRACES: &str = "traces/";
+pub use firmware_services::trace::spool::TRACES;
 /// The FILES name VANA reads today's workout from (`workout::today::FILE`).
 pub const TODAY_WORKOUT: &str = "workouts/today.vw";
 
@@ -249,29 +249,34 @@ fn tag_bytes(tag: &str) -> Result<[u8; 16]> {
 
 pub struct TerrainWrite<'a> {
     pub path: &'a Path,
-    pub tag: &'a str,
+    pub tag: Option<&'a str>,
     pub digest: &'a PackDigest,
     pub resume: bool,
-    pub verify: bool,
     pub force: bool,
 }
 
 pub fn terrain_write<L: Link>(session: &mut Session<L>, write: &TerrainWrite) -> Result<Value> {
-    let tag = tag_bytes(write.tag)?;
     let digest = write.digest;
     let total = digest.length.div_ceil(SECTOR as u64) as usize;
     let status = Terrain::decode(&session.call(Op::TerrainStatus, 0, 0, &[], &[])?.data)?;
-    // The tag is part of the identity: the same bytes under another format tag are another pack.
-    let same = status.state != "empty"
+    let same_bytes = status.state != "empty"
         && status.length == digest.length
         && status.crc32 == digest.crc32
-        && status.sha256 == digest.sha256
-        && status.tag == write.tag;
+        && status.sha256 == digest.sha256;
+    let tag_text = match write.tag {
+        Some(tag) => tag,
+        None if same_bytes => status.tag.as_str(),
+        None => {
+            return Err(format!(
+                "the installed terrain pack is not {}; --tag names the new one",
+                write.path.display()
+            ));
+        }
+    };
+    let tag = tag_bytes(tag_text)?;
+    let same = same_bytes && status.tag == tag_text;
     if same && status.state == "ready" && !write.force {
         eprintln!("terrain pack already installed");
-        if write.verify {
-            terrain_verify(session, write.path, digest)?;
-        }
         return Ok(status.json());
     }
     if digest.length > status.capacity {
@@ -327,11 +332,7 @@ pub fn terrain_write<L: Link>(session: &mut Session<L>, write: &TerrainWrite) ->
         }
     }
     eprintln!();
-    let result = Terrain::decode(&session.call(Op::TerrainCommit, 0, 0, &[], &[])?.data)?;
-    if write.verify {
-        terrain_verify(session, write.path, digest)?;
-    }
-    Ok(result.json())
+    Ok(Terrain::decode(&session.call(Op::TerrainCommit, 0, 0, &[], &[])?.data)?.json())
 }
 
 /// Compare the ready pack with `path` as device-side CRCs of every chunk.
@@ -474,13 +475,6 @@ fn partial(output: &Path) -> PathBuf {
 pub fn files_delete<L: Link>(session: &mut Session<L>, name: &str) -> Result<Value> {
     session.call(Op::FilesDelete, 0, 0, file_name(name)?, &[])?;
     Ok(json!({"deleted": name}))
-}
-
-pub fn files_format<L: Link>(session: &mut Session<L>) -> Result<Value> {
-    let store =
-        u64::from(crate::console::random_u32()) << 32 | u64::from(crate::console::random_u32());
-    session.call(Op::FilesFormat, store, 0, &[], &[])?;
-    Ok(json!({"formatted": true}))
 }
 
 /// Files in `directory` (a prefix ending in `/`, or empty for all) and below, oldest first.

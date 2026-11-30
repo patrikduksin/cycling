@@ -743,6 +743,7 @@ dependencies = [
  "espflash",
  "firmware-build",
  "firmware-console",
+ "firmware-services",
  "libc",
  "md-5 0.10.6",
  "png",

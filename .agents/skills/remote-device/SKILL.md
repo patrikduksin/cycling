@@ -22,7 +22,8 @@ storage and real sensors.
 `CYCLING_DEVICE_HOST` set means the device is elsewhere. Every device op in
 `cargo dev`'s list then runs on that host by itself: `cargo dev flash` builds
 here and flashes there. The files an op reads (a workout JSON, a `files put`
-source, a terrain pack, a `--scenario`) travel with it to the host's
+source, a terrain pack, the export an `rm rides/ --export` names, a `--scenario`)
+travel with it to the host's
 `.local/remote-input/`. `cargo dev device <op> [args]` runs any other op there.
 Never ssh to the host to run tools there by hand. An explicit `--port` or
 `CYCLING_PORT` runs the op on this machine instead.
@@ -49,8 +50,8 @@ Never ssh to the host to run tools there by hand. An explicit `--port` or
   command, and the op waits up to 180 s for it, then fails: another agent has
   the device, so never work around it.
 - Evidence (logs, reports, exports) comes back to the same `.local/` path the
-  task printed. Read it here. An output path outside `.local/` (`store get`,
-  `files get`, `screenshot`, `--output`) is written to the host's
+  task printed. Read it here. An output path outside `.local/` (`files get`,
+  `screenshot`, `--output`) is written to the host's
   `.local/remote-output/` and moved here to the path you gave (`saved PATH`).
 - `cargo dev trace pull` only copies the trace on the host. Its marks
   and faithful check run here, after the copy comes back, against this

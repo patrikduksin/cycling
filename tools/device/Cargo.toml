@@ -15,6 +15,7 @@ tokio = { version = "1", features = ["rt", "time"] }
 espflash = { version = "4.7.0", default-features = false, features = ["serialport"] }
 crc32fast = "1.5.5"
 firmware-build = { path = "../firmware-build" }
+firmware-services = { path = "../../packages/services" }
 libc = "0.2.191"
 md-5 = "0.10"
 png = "=0.18.1"

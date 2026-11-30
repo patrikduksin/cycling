@@ -1,11 +1,3 @@
-//! Ride export and clear over the line console.
-//!
-//! An export reads the immutable ride-slot prefix (`EXPORT SLOT n`, each CRC
-//! checked) into `ride-slots.bin` and decodes it ride by ride into JSON and GPX
-//! files and a manifest. `--medium bulk` reads the MMC ride log instead: an
-//! invalid sector container is exported as zero slots, listed in the
-//! manifest, and its raw sector kept for diagnosis.
-//!
 //! A clear first proves the device still holds exactly what a named export
 //! holds: [`VerifiedExport`] is the only way to name the prefix to clear, and
 //! it exists only after the export's files matched its manifest and the
@@ -19,16 +11,19 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::Result;
 use crate::console::{Console, REPLY_SECONDS, Reply, fields};
 use crate::layout::hex;
-use crate::{Result, transfer::u32_at};
+use crate::transfer::{self, Link, Op, Session, u32_at};
 
 const VERSION: u8 = 2;
 const SLOT_SIZE: usize = 256;
+const ZERO_SLOT: [u8; SLOT_SIZE] = [0; SLOT_SIZE];
 const COMMIT: u32 = 0x434F_4D54;
 const MAX_SLOTS: u64 = 4096;
 /// Bulk record 0 follows the log's superblocks and checkpoints in its volume.
 const BULK_LOG_DATA: u64 = 16;
+pub(crate) const RIDES_NONE: u16 = u16::MAX;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Medium {
@@ -37,15 +32,7 @@ pub enum Medium {
 }
 
 impl Medium {
-    pub fn parse(word: &str) -> Result<Medium> {
-        match word {
-            "internal" => Ok(Medium::Internal),
-            "bulk" => Ok(Medium::Bulk),
-            _ => Err(format!("--medium is internal or bulk, not {word}")),
-        }
-    }
-
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Medium::Internal => "internal",
             Medium::Bulk => "bulk",
@@ -72,28 +59,35 @@ fn ok(console: &mut Console, command: &str) -> Result<Reply> {
 pub struct Info {
     upper_bound: u64,
     status: String,
-    bulk: Option<(String, u64, u64)>,
+    bulk: Option<Bulk>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Bulk {
+    store: u64,
+    generation: u64,
+    capacity: u64,
 }
 
 impl Info {
-    fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         let mut info = json!({
             "version": VERSION,
             "slot_size": SLOT_SIZE,
             "upper_bound": self.upper_bound,
             "status": self.status,
         });
-        if let Some((store, generation, capacity)) = &self.bulk {
+        if let Some(bulk) = &self.bulk {
             info["medium"] = json!("bulk");
-            info["store_id"] = json!(store);
-            info["generation"] = json!(generation);
-            info["capacity"] = json!(capacity);
+            info["store_id"] = json!(format!("{:016x}", bulk.store));
+            info["generation"] = json!(bulk.generation);
+            info["capacity"] = json!(bulk.capacity);
         }
         info
     }
 }
 
-fn info(console: &mut Console, medium: Medium) -> Result<Info> {
+pub fn info(console: &mut Console, medium: Medium) -> Result<Info> {
     let reply = ok(console, &format!("{} INFO", medium.export()))?;
     let parts: Vec<&str> = reply.data.split_whitespace().collect();
     let expected = if medium == Medium::Bulk { 8 } else { 5 };
@@ -105,14 +99,13 @@ fn info(console: &mut Console, medium: Medium) -> Result<Info> {
     let (version, slot_size, upper) = (number(1)?, number(2)?, number(3)?);
     let bulk = match medium {
         Medium::Internal => None,
-        Medium::Bulk => {
-            u64::from_str_radix(parts[5], 16).map_err(|_| malformed())?;
-            Some((parts[5].to_owned(), number(6)?, number(7)?))
-        }
+        Medium::Bulk => Some(Bulk {
+            store: u64::from_str_radix(parts[5], 16).map_err(|_| malformed())?,
+            generation: number(6)?,
+            capacity: number(7)?,
+        }),
     };
-    let limit = bulk
-        .as_ref()
-        .map_or(MAX_SLOTS, |(_, _, capacity)| *capacity);
+    let limit = bulk.as_ref().map_or(MAX_SLOTS, |bulk| bulk.capacity);
     if version != u64::from(VERSION) || slot_size != SLOT_SIZE as u64 || upper > limit {
         return Err(format!(
             "unsupported or out-of-bounds export info: {}",
@@ -126,11 +119,10 @@ fn info(console: &mut Console, medium: Medium) -> Result<Info> {
     })
 }
 
-fn read_slot(console: &mut Console, medium: Medium, index: u64) -> Result<(Vec<u8>, bool)> {
-    let reply = ok(console, &format!("{} SLOT {index}", medium.export()))?;
+fn read_internal_slot(console: &mut Console, index: u64) -> Result<Vec<u8>> {
+    let reply = ok(console, &format!("EXPORT SLOT {index}"))?;
     let parts: Vec<&str> = reply.data.split_whitespace().collect();
-    let expected = if medium == Medium::Bulk { 5 } else { 4 };
-    if parts.len() != expected || parts[0] != "SLOT" || parts[1] != index.to_string() {
+    if parts.len() != 4 || parts[0] != "SLOT" || parts[1] != index.to_string() {
         return Err(format!("wrong slot response to SLOT {index}"));
     }
     let data = decode_hex(parts[3]).ok_or("malformed slot response")?;
@@ -138,15 +130,67 @@ fn read_slot(console: &mut Console, medium: Medium, index: u64) -> Result<(Vec<u
     if data.len() != SLOT_SIZE || crc32fast::hash(&data) != crc {
         return Err(format!("short or corrupt slot {index}"));
     }
-    let valid = match medium {
-        Medium::Internal => true,
-        Medium::Bulk => match parts[4] {
-            "valid" => true,
-            "invalid" => false,
-            _ => return Err("malformed slot container state".into()),
-        },
+    Ok(data)
+}
+
+fn each_slot(
+    console: &mut Console,
+    info: &Info,
+    mut each: impl FnMut(u64, Option<&[u8]>) -> Result<()>,
+) -> Result<()> {
+    let Some(bulk) = &info.bulk else {
+        for index in 0..info.upper_bound {
+            each(index, Some(&read_internal_slot(console, index)?))?;
+        }
+        return Ok(());
     };
-    Ok((data, valid))
+    transfer::with(console.transfer()?, |session| {
+        read_log(session, bulk.store, info.upper_bound, each)
+    })?;
+    Ok(())
+}
+
+pub fn read_log<L: Link>(
+    session: &mut Session<L>,
+    store: u64,
+    upper: u64,
+    mut each: impl FnMut(u64, Option<&[u8]>) -> Result<()>,
+) -> Result<()> {
+    let mut index = 0u64;
+    while index < upper {
+        let wanted = u32::try_from(upper - index).unwrap_or(u32::MAX);
+        let answer = session.call(Op::RidesRead, index, wanted, &store.to_le_bytes(), &[])?;
+        let next = index + u64::from(answer.count);
+        if answer.count == 0 || answer.arg != next || next > upper {
+            return Err(format!(
+                "RidesRead from {index} answered {} records ending at {}",
+                answer.count, answer.arg
+            ));
+        }
+        let (data, mut at) = (&answer.data, 0usize);
+        for record in index..next {
+            let length = data
+                .get(at..at + 2)
+                .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+                .ok_or("a RidesRead reply ended early")?;
+            at += 2;
+            if length == RIDES_NONE {
+                each(record, None)?;
+                continue;
+            }
+            let payload = data
+                .get(at..at + usize::from(length))
+                .ok_or("a RidesRead reply ended early")?;
+            at += payload.len();
+            if payload.len() == SLOT_SIZE {
+                each(record, Some(payload))?;
+            } else {
+                each(record, None)?;
+            }
+        }
+        index = next;
+    }
+    Ok(())
 }
 
 fn decode_hex(text: &str) -> Option<Vec<u8>> {
@@ -195,8 +239,6 @@ fn read_owned_sector(console: &mut Console, sector: u64) -> Result<Vec<u8>> {
     }
     Ok(data)
 }
-
-// The ride record layout (`apps/vana-domain/src/ride/log.rs`).
 
 const LAP_STARTS: [&str; 6] = [
     "ride",
@@ -729,12 +771,12 @@ pub fn export(console: &mut Console, output: &Path, medium: Medium) -> Result<Va
     let mut raw = BufWriter::new(File::create(&partial).map_err(io(&partial))?);
     let mut invalid_containers = Vec::new();
     let started = Instant::now();
-    for index in 0..metadata.upper_bound {
-        let (slot, valid) = read_slot(console, medium, index)?;
-        if !valid {
+    each_slot(console, &metadata, |index, slot| {
+        if slot.is_none() {
             invalid_containers.push(index);
         }
-        raw.write_all(&slot).map_err(io(&partial))?;
+        raw.write_all(slot.unwrap_or(&ZERO_SLOT))
+            .map_err(io(&partial))?;
         if index % 256 == 255 {
             eprint!(
                 "\rslot {}/{} in {:.0} s",
@@ -743,7 +785,8 @@ pub fn export(console: &mut Console, output: &Path, medium: Medium) -> Result<Va
                 started.elapsed().as_secs_f64()
             );
         }
-    }
+        Ok(())
+    })?;
     raw.flush().map_err(io(&partial))?;
     drop(raw);
     if metadata.upper_bound >= 256 {
@@ -889,13 +932,13 @@ pub fn verify<'a>(
     let current = info(console, medium)?;
     let mut digest = Sha256::new();
     let mut invalid = Vec::new();
-    for index in 0..current.upper_bound {
-        let (slot, valid) = read_slot(console, medium, index)?;
-        if !valid {
+    each_slot(console, &current, |index, slot| {
+        if slot.is_none() {
             invalid.push(index);
         }
-        digest.update(&slot);
-    }
+        digest.update(slot.unwrap_or(&ZERO_SLOT));
+        Ok(())
+    })?;
     if medium == Medium::Bulk {
         let manifest = &export.manifest;
         if !invalid.is_empty() {
@@ -925,9 +968,7 @@ pub fn verify<'a>(
         if json!(invalid) != manifest["invalid_containers"] {
             return Err("the device's invalid sectors do not match the export".into());
         }
-        if current.bulk.as_ref().map(|(store, _, _)| store.as_str())
-            != manifest["store_id"].as_str()
-        {
+        if current.json()["store_id"] != manifest["store_id"] {
             return Err(
                 "the bulk store changed after the export; create and verify a new export".into(),
             );

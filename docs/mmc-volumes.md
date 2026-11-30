@@ -33,7 +33,7 @@ may make and why a cut cannot leave a torn header reading as whole.
 ## Creating the table
 
 Only an explicit initialize writes the table: `RIDE BULK INIT`, or
-`VOLUME INIT` / `cargo dev volumes init`. It writes
+`VOLUME INIT` (`cargo dev terminal VOLUME INIT`). It writes
 two sectors, and then `RIDE BULK INIT` formats the log inside `RIDES`.
 `STORE FORMAT CONFIRM` formats an empty store inside `STORE`.
 
@@ -186,7 +186,7 @@ table of 256 KiB data chunks (1.25 GiB at most). Each data sector is a self-chec
 an append writes no metadata and a power cut loses at most the bytes appended
 since the last sync. When the store is full, an appender given a directory
 deletes the oldest closed file in it (rollover). Otherwise only the host
-deletes a file, with `cargo dev store delete`; there is no line command for it.
+deletes a file, with `cargo dev files rm traces/NAME`; there is no line command for it.
 Every operation does a bounded number of sector operations, whatever the
 volume size. The module documentation in `packages/services/src/store.rs`
 lists them, and the power-cut property test in `store/tests.rs` cuts power at
@@ -206,7 +206,7 @@ A reader reports a lost record as a hole, with its record number, and
 continues after it. Records lost at the end of a file's last chunk, or
 before a reopen read that chunk back, read as the end of that chunk.
 
-`STORE FORMAT CONFIRM` (or `cargo dev store format --confirm`) formats a new
+`STORE FORMAT CONFIRM` (`cargo dev terminal STORE FORMAT CONFIRM`) formats a new
 store and is the owner's way out of a `CORRUPT` one. It erases every file and starts an empty store with a new store id. It never writes over a `FOREIGN` store. It is a line
 command, so it never runs during a transfer session, which keeps the store
 open, and the C606 refuses it with `BUSY` while a ride records or while
@@ -274,15 +274,43 @@ enters on the ordinary terminal. The frames are described in
 `packages/console/src/transfer.rs`. The device pauses the app during the
 session and refuses to start one while a ride is recording.
 
+`cargo dev files` shows the volumes as one tree. The volumes stay apart on
+the card: the host sends each path to the volume that holds it.
+
+| Path | Volume | `ls` | `get` | `put` | `rm` |
+| --- | --- | --- | --- | --- | --- |
+| none | all | the table, each volume and the top level | | | |
+| `rides/` | `RIDES` | the rides | the log, as an export | | clears the log ([ride recording](ride-recording.md#explicit-reclaim)) |
+| `rides/ride-N.json`, `.gpx`, `.fit` | `RIDES` | | one ride's file | | |
+| `internal/rides/` | the internal flash journal | as `rides/` | as `rides/` | | as `rides/` |
+| `terrain` | `TERRAIN` | the pack | | writes the pack; `--verify` only compares | |
+| `traces/` | `STORE` | the files | a file | | a file |
+| any other name | `FILES` | the files | a file | a file | a file |
+
+A verb that has no meaning for a volume fails and says why. `FILES` also
+holds names under `rides/` (`rides/b3.workout`), so `ls rides/` lists them
+beside the rides.
+
 ```sh
-cargo dev volumes inspect                       # table, terrain state, file store
-cargo dev terrain-write pack.bin --tag CHILE-V1 --verify   # resumes a matching writing pack
-cargo dev terrain-verify pack.bin
-cargo dev files list | put NAME PATH | get NAME PATH | delete NAME | format --confirm
-cargo dev store list [traces/] | get NAME PATH | delete NAME | format --confirm
-cargo dev format [--confirm]                  # every store's health; --confirm wipes them all
-cargo dev trace pull [FILE]                     # a ride trace, read only
+cargo dev files                                # the table, each volume and the top level
+cargo dev files ls traces/                     # what a directory holds
+cargo dev files get workouts/today.vw [LOCAL]  # default LOCAL: .local/files/<path>
+cargo dev files put workouts/today.vw LOCAL    # read back, then VANA reloads today's workout
+cargo dev files rm traces/000071-0964a973.trace
+cargo dev files put terrain pack.bin --tag CHILE-V1  # writes the pack; resumes a matching writing pack
+cargo dev files put terrain pack.bin --verify  # read only: compare the ready pack chunk by chunk
+cargo dev format [--confirm]                   # every store's health; --confirm wipes them all
+cargo dev trace pull [FILE]                    # a ride trace, read only
 ```
+
+`put terrain` without `--tag` only accepts the installed pack's bytes and keeps
+its tag. `--verify` writes nothing: it fails unless the pack is `ready` and is
+the same file, and it takes no `--tag`, `--restart` or `--force`. The transfer
+session cannot read the pack back, so `get terrain` fails. `traces/` is
+`STORE`; every other name is `FILES`. `put` refuses a `STORE` name: only the
+device appends to those files. Formatting a single volume is a line command:
+`cargo dev terminal FILES FORMAT CONFIRM`, `STORE FORMAT CONFIRM` or
+`VOLUME INIT`.
 
 `cargo dev trace pull` copies a ride trace into `.local/traces/`. The trace is
 a world log: it holds every byte of media VANA read, so a replay needs
@@ -294,15 +322,15 @@ build is not archived here or its tool cannot list them). With `--json` it print
 only the document, and a failure it reports, bad arguments included, as
 `{"error": ...}` with exit status 2.
 
-`cargo dev store get` pulls a file record by record. The session keeps the
+`cargo dev files get` pulls a STORE file record by record. The session keeps the
 file open between requests, so a pull reads about one sector per 486 bytes,
 and at the end the rest of the file's last chunk (at most 512 sectors). If
-the device lost records of the file, `get` skips them: `PATH` keeps every
+the device lost records of the file, `get` skips them: `LOCAL` keeps every
 record that reads back, and the command names each hole, with its byte
-offset in `PATH`, and exits with status 1. If a sector read fails, `get`
-stops there: `PATH` keeps every record before it, the result marks the pull
+offset in `LOCAL`, and exits with status 1. If a sector read fails, `get`
+stops there: `LOCAL` keeps every record before it, the result marks the pull
 `incomplete`, and the command exits with status 1. A failure before the
-first record leaves `PATH` as it was.
+first record leaves `LOCAL` as it was.
 A delete changes the store while the app is paused. After the session the
 app mounts the store again and compares its generation with the one it held;
 if they differ, it reopens its files.

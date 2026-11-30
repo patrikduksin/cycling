@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::volumes::TRACES;
 use crate::{Args, Result, twin};
 
-const TRACES: &str = "traces/";
 const UNIT: &str = "cycling-nightly";
 const LIST_LIMIT: Duration = Duration::from_secs(120);
 const PULL_LIMIT: Duration = Duration::from_secs(1800);
@@ -95,7 +95,7 @@ fn report(forge: &dyn Forge, trace: &str, kind: &str, title: &str, detail: &Valu
 }
 
 fn nightly(state_path: &Path, dev: Dev, forge: &dyn Forge) -> Result<Value> {
-    let (listed_ok, listed) = dev(&["store", "list", TRACES], LIST_LIMIT);
+    let (listed_ok, listed) = dev(&["files", "ls", TRACES], LIST_LIMIT);
     let Some(listed) = listed.as_array().filter(|_| listed_ok) else {
         let why = listed["error"]
             .as_str()
@@ -108,7 +108,7 @@ fn nightly(state_path: &Path, dev: Dev, forge: &dyn Forge) -> Result<Value> {
         .unwrap_or_else(|| json!({}));
     let mut names: Vec<&str> = listed
         .iter()
-        .filter_map(|entry| entry["name"].as_str())
+        .filter_map(|entry| entry["path"].as_str())
         .collect();
     names.sort_by_key(|name| sequence(name).to_owned());
     names.pop();
@@ -272,9 +272,9 @@ mod tests {
         move |args, _| {
             asked.borrow_mut().push(args.join(" "));
             match args {
-                ["store", "list", _] => (
+                ["files", "ls", _] => (
                     true,
-                    json!([{"name": "traces/0003-c.trace"}, {"name": "traces/0001-a.trace"}, {"name": "traces/0002-b.trace"}]),
+                    json!([{"path": "traces/0003-c.trace"}, {"path": "traces/0001-a.trace"}, {"path": "traces/0002-b.trace"}]),
                 ),
                 ["trace", "pull", name, "--json"] => {
                     let ok = *name != "0002-b.trace";
@@ -320,7 +320,7 @@ mod tests {
         asked.borrow_mut().clear();
         let again = nightly(&state, &device(&asked), &forge).unwrap();
         assert_eq!(again, json!({"pulled": [], "filed": []}));
-        assert_eq!(*asked.borrow(), ["store list traces/"]);
+        assert_eq!(*asked.borrow(), ["files ls traces/"]);
         assert_eq!(forge.0.borrow().len(), 2, "each failure is filed once");
         std::fs::remove_dir_all(&dir).unwrap();
     }

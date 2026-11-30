@@ -1206,7 +1206,7 @@ impl Sim {
         );
     }
 
-    /// Format the FILES store if it has none, as the host's `files format`
+    /// Format the FILES store if it has none, as `cargo dev terminal FILES FORMAT CONFIRM`
     /// would; a formatted one is left as it is.
     pub fn format_files(&mut self) {
         use firmware_services::{files, volume};
@@ -1278,7 +1278,7 @@ impl Sim {
         assert_eq!(status, "OK", "STORE FORMAT CONFIRM: {out}");
     }
 
-    /// A file's bytes from STORE, as the host's `store get` would read
+    /// A file's bytes from STORE, as the host's `files get` would read
     /// them, if it exists and the medium lost none of its records.
     pub fn store_file(&mut self, name: &str) -> Option<Vec<u8>> {
         use firmware_services::{store, volume};

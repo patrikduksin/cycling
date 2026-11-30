@@ -458,7 +458,6 @@ pub(crate) enum Kept {
 pub(crate) const KEPT: [Kept; 4] = [Kept::Drawn, Kept::Built, Kept::ThinnedOnce, Kept::Thinned];
 
 impl Kept {
-    /// `drawn` as uploaded, run on straight from its end.
     pub(crate) fn uploaded(self, drawn: &[(f32, f32)]) -> Vec<(f32, f32)> {
         match self {
             Self::Drawn => drawn.to_vec(),
@@ -467,7 +466,6 @@ impl Kept {
         }
     }
 
-    /// What builds `full`, `drawn` as uploaded, as this keeps it.
     pub(crate) fn builder(self, full: &[(f32, f32)]) -> Builder {
         match self {
             Self::Drawn | Self::Built => Builder::new(),
@@ -480,7 +478,6 @@ impl Kept {
     }
 }
 
-/// `drawn` uploaded and kept as `kept` keeps it.
 pub(crate) fn built(drawn: &[(f32, f32)], kept: Kept) -> std::boxed::Box<Course> {
     let full = kept.uploaded(drawn);
     build(&full, kept.builder(&full), &mut ()).0
@@ -539,7 +536,6 @@ pub(crate) fn heard(drawn: &[(f32, f32)], kept: Kept, found: Found, to: f32) -> 
     }
 }
 
-/// `drawn` uploaded and kept as `kept` keeps it, and its turns.
 pub(crate) fn uploaded_as(
     drawn: &[(f32, f32)],
     kept: Kept,
@@ -548,7 +544,6 @@ pub(crate) fn uploaded_as(
     crate::ride::course::stored::tests::uploaded_with(&full, kept.builder(&full))
 }
 
-/// `heard` by each path a course's turns are found.
 fn heard_each(drawn: &[(f32, f32)], kept: Kept, to: f32) -> [Vec<(u32, Said)>; 2] {
     let positions = || (0..=(to / 7.0) as usize).map(|k| k as f32 * 7.0);
     let (course, turns) = uploaded_as(drawn, kept);

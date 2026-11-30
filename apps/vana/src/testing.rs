@@ -56,8 +56,7 @@ impl Draw for Rng {
 }
 
 /// `check` run on `cases` cut into one part per host core, each part on
-/// its own thread, so a long sweep ends as soon as the rest of the suite.
-/// The parts' results, in order.
+/// its own thread. The parts' results, in order.
 pub(crate) fn across_cores<T: Sync, R: Send>(
     cases: &[T],
     check: impl Fn(&[T]) -> R + Sync,

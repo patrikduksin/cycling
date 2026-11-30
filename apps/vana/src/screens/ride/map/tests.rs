@@ -40,7 +40,6 @@ impl Laid {
     }
 }
 
-/// `laid_out`, solved once per panel.
 fn laid(device: &'static crate::screens::Device) -> Laid {
     std::thread_local! {
         static SOLVED: core::cell::RefCell<std::vec::Vec<(usize, Laid)>> =
@@ -905,9 +904,7 @@ fn distances_of_four_to_seven_figures() -> std::vec::Vec<u64> {
 }
 
 /// Every reach from 150 m to 1 km and every distance shown get the scale
-/// label that fits beside the distance, or none. Each pair is worked out,
-/// and drawn where its label differs from the reach a metre shorter or
-/// longer: there the label comes closest to the distance.
+/// label that fits beside the distance, or none.
 #[test]
 fn the_scale_label_shows_whole_beside_every_distance_at_every_reach() {
     use crate::screens::chrome::layout::text;

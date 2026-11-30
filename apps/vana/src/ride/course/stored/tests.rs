@@ -22,7 +22,6 @@ pub(crate) fn uploaded(full: &[(f32, f32)]) -> (Box<Course>, Vec<Turn>) {
     uploaded_with(full, Builder::new())
 }
 
-/// `uploaded`, the course built by `builder`.
 pub(crate) fn uploaded_with(full: &[(f32, f32)], builder: Builder) -> (Box<Course>, Vec<Turn>) {
     let (course, turns, _) = found_with(full, builder);
     let bytes = file(key(&course), &turns, false);

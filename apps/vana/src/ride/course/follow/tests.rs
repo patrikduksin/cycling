@@ -265,7 +265,6 @@ fn noisy_fixes_round_a_roundabout_never_give_a_wrong_word() {
                         (Found::Scanned, _) => (built(&road, kept).points().to_vec(), None),
                     };
                     for noise in [0.0f32, 3.0, 6.0] {
-                        // Without noise every seed draws the same fixes.
                         let seeds = if noise == 0.0 { 1 } else { 39 };
                         for step in [5.0f32, 7.0, 9.0] {
                             cases.extend((0..seeds).map(|seed| (courses.len(), noise, step, seed)));

@@ -720,9 +720,7 @@ fn unlike(shapes: &[Shape], every_m: &[f32]) -> (Vec<String>, usize) {
 
 fn unlike_in(shapes: &[Shape], every_m: &[f32]) -> (Vec<String>, usize) {
     let (mut failed, mut checked) = (Vec::new(), 0);
-    // Shapes of one way in, base and way on share the course without the
-    // spur, so its turns are found once.
-    let mut references = std::collections::HashMap::new();
+    let mut reference_turns = std::collections::HashMap::new();
     for shape in shapes {
         for &step in every_m {
             let name = format!("{}, every {step} m", shape.name);
@@ -733,7 +731,7 @@ fn unlike_in(shapes: &[Shape], every_m: &[f32]) -> (Vec<String>, usize) {
                 .iter()
                 .map(|p| (p.0.to_bits(), p.1.to_bits()))
                 .collect();
-            let [scan_reference, upload_reference] = references
+            let [scan_reference, upload_reference] = reference_turns
                 .entry(key)
                 .or_insert_with(|| [turns_of(&without), found_along(&without).0])
                 .clone();

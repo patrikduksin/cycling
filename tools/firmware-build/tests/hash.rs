@@ -177,8 +177,11 @@ fn the_simulator_name_never_reads_outside_its_sources() {
     fs::create_dir_all(unreadable.parent().unwrap()).unwrap();
     fs::write(&unreadable, "x").unwrap();
     fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
-    assert_eq!(build(&repo, Scope::Sources, "", "").name, before.name);
-    assert_eq!(git(&repo, &["status", "--porcelain"]), "?? scratch/");
+    let name = build(&repo, Scope::Sources, "", "").name;
+    let status = git(&repo, &["status", "--porcelain"]);
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(name, before.name);
+    assert_eq!(status, "?? scratch/");
 }
 
 #[test]

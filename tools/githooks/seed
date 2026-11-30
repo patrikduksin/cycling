@@ -10,12 +10,17 @@ dest=$(cd "$2" && pwd)
 seeded=0
 for dir in target vendor/trouble-host/target .local/firmware; do
   [[ -d $source/$dir && ! -e $dest/$dir ]] || continue
-  mkdir -p "$(dirname "$dest/$dir")"
-  if cp -a --reflink=always "$source/$dir" "$dest/$dir" 2>/dev/null; then
+  mkdir -p "$dest/$dir"
+  # tmp is test scratch (CARGO_TARGET_TMPDIR), never a build input.
+  entries=()
+  for entry in "$source/$dir"/* "$source/$dir"/.[!.]*; do
+    [[ -e $entry && $entry != "$source/target/tmp" ]] && entries+=("$entry")
+  done
+  if ((${#entries[@]} == 0)) || error=$(cp -a --reflink=always "${entries[@]}" "$dest/$dir/" 2>&1); then
     seeded=1
   else
     rm -rf "$dest/$dir"
-    echo "seed: no reflink copy of $dir on this filesystem; the first build starts cold" >&2
+    echo "seed: copying $dir failed, so the first build starts cold: ${error%%$'\n'*}" >&2
     exit 0
   fi
 done

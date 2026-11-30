@@ -1,6 +1,6 @@
 use super::*;
 use crate::commands::volumes;
-use device_api::bulk::{Error, OwnedInfo, SECTOR_SIZE};
+use device_api::bulk::{self, Error, OwnedInfo, SECTOR_SIZE};
 use firmware_services::checksum::Crc32;
 use std::collections::BTreeMap;
 use std::string::String;
@@ -25,23 +25,29 @@ impl ReadWrite for Media {
             sector_size: 512,
         })
     }
-    fn owned_read(&mut self, sector: u64, output: &mut [u8; SECTOR_SIZE]) -> Result<(), Error> {
-        if sector >= C606 {
+    fn owned_read(&mut self, sector: u64, output: &mut [u8]) -> Result<(), Error> {
+        let run = bulk::sectors_mut(output)?;
+        if sector + run.len() as u64 > C606 {
             return Err(Error::Range);
         }
         self.reads += 1;
-        *output = self
-            .written
-            .get(&sector)
-            .copied()
-            .unwrap_or([0x33; SECTOR_SIZE]);
+        for (sector, output) in (sector..).zip(run) {
+            *output = self
+                .written
+                .get(&sector)
+                .copied()
+                .unwrap_or([0x33; SECTOR_SIZE]);
+        }
         Ok(())
     }
-    fn owned_write(&mut self, sector: u64, input: &[u8; SECTOR_SIZE]) -> Result<(), Error> {
-        if sector >= C606 {
+    fn owned_write(&mut self, sector: u64, input: &[u8]) -> Result<(), Error> {
+        let run = bulk::sectors(input)?;
+        if sector + run.len() as u64 > C606 {
             return Err(Error::Range);
         }
-        self.written.insert(sector, *input);
+        for (sector, input) in (sector..).zip(run) {
+            self.written.insert(sector, *input);
+        }
         Ok(())
     }
 }
@@ -523,8 +529,9 @@ fn store_files_are_listed_pulled_by_record_range_and_deleted() {
     );
 
     let reads = host.media.reads;
-    let (mut pulled, mut at) = (Vec::new(), 0);
+    let (mut pulled, mut at, mut requests) = (Vec::new(), 0, 0);
     loop {
+        requests += 1;
         let (status, next, count, data) = host.call(op::STORE_READ, at, 100, b"traces/0001");
         assert_eq!(status, status::OK);
         if count == 0 {
@@ -539,10 +546,10 @@ fn store_files_are_listed_pulled_by_record_range_and_deleted() {
     let (table, dir) = (38, 1);
     let rest =
         u64::from(firmware_services::store::CHUNK - records % firmware_services::store::CHUNK);
-    let overhead = host.media.reads - reads - u64::from(records);
+    let pull = host.media.reads - reads;
     assert!(
-        overhead <= dir + 3 * table + 2 * rest,
-        "{overhead} reads besides records"
+        pull <= 5 * requests + dir + 3 * table + 2 * rest,
+        "{pull} reads for {records} records in {requests} requests"
     );
 
     let first = firmware_services::store::CHUNK + 5;

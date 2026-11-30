@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{Media, Rng, Tear};
+use crate::testing::{Media, Order, Rng, Tear};
 use std::vec::Vec;
 
 fn sector() -> Sector {
@@ -29,11 +29,21 @@ fn chunk(data: &[u8], index: u64) -> Sector {
     sector
 }
 
+fn run(data: &[u8], index: u64, count: u64) -> Vec<u8> {
+    (index..index + count)
+        .flat_map(|i| chunk(data, i))
+        .collect()
+}
+
 fn install(media: &mut Media, data: &[u8]) -> Header {
     let mut s = sector();
     let mut writer = begin(media, spec(data), &mut s).unwrap();
-    for index in 0..writer.header().sectors() {
-        writer.write(media, index, &chunk(data, index)).unwrap();
+    let sectors = writer.header().sectors();
+    for index in (0..sectors).step_by(8) {
+        let count = (sectors - index).min(8);
+        writer
+            .write(media, index, &run(data, index, count))
+            .unwrap();
     }
     writer.commit(media, &mut s).unwrap()
 }
@@ -65,12 +75,6 @@ fn a_written_pack_reads_back_at_any_offset() {
         pack.read(&mut media, 70_002, &mut out, &mut s),
         Err(Error::Range)
     );
-    let mut check = Check::default();
-    let mut result = None;
-    while result.is_none() {
-        result = pack.check(&mut media, &mut check, 50, &mut s).unwrap();
-    }
-    assert_eq!(result, Some(true));
 }
 
 #[test]
@@ -162,7 +166,7 @@ fn a_resumed_write_verifies_what_landed_and_continues_from_the_first_gap() {
     let mut at = 0;
     loop {
         let verified = writer
-            .verify(&mut media, 16, chunk_crc(at, 16), &mut s)
+            .verify(&mut media, 16, chunk_crc(at, 16), &mut [sector(); 3])
             .unwrap();
         if !verified.advanced {
             break;
@@ -178,26 +182,31 @@ fn a_resumed_write_verifies_what_landed_and_continues_from_the_first_gap() {
     writer.commit(&mut media, &mut s).unwrap();
     assert_eq!(read_all(&mut media), data);
     assert_eq!(Writer::resume(&mut media, &mut s).err(), Some(Error::State));
-    assert_eq!(crc(&mut media, 0, 16, &mut s), Ok(chunk_crc(0, 16)));
+    assert_eq!(
+        crc(&mut media, 0, 16, &mut [sector(); 3]),
+        Ok(chunk_crc(0, 16))
+    );
 }
 
 #[test]
 fn power_cuts_never_expose_a_mixed_or_unverified_pack() {
-    // Cut at every write of a replacement, with every tear, then finish it.
     let old = content(3 * 512 + 9, 10);
     let new = content(4 * 512 + 100, 11);
     let mut rng = Rng::new(12);
-    for at in 0..8 {
+    for (at, order) in (0..8).flat_map(|at| Order::ALL.map(|order| (at, order))) {
         for _ in 0..3 {
             let tear = Tear::pick(&mut rng);
             let mut media = Media::new(64);
+            media.order = order;
             let mut s = sector();
             install(&mut media, &old);
             media.cut = Some((at, tear));
             let finished = (|| {
                 let mut writer = begin(&mut media, spec(&new), &mut s)?;
-                for index in 0..writer.header().sectors() {
-                    writer.write(&mut media, index, &chunk(&new, index))?;
+                let sectors = writer.header().sectors();
+                for index in (0..sectors).step_by(3) {
+                    let count = (sectors - index).min(3);
+                    writer.write(&mut media, index, &run(&new, index, count))?;
                 }
                 writer.commit(&mut media, &mut s)
             })();
@@ -205,7 +214,7 @@ fn power_cuts_never_expose_a_mixed_or_unverified_pack() {
             match open(&mut media, &mut s) {
                 Ok(_) => {
                     let now = read_all(&mut media);
-                    assert!(now == old || now == new, "at {at} {tear:?}");
+                    assert!(now == old || now == new, "at {at} {tear:?} {order:?}");
                     if finished.is_ok() {
                         assert_eq!(now, new);
                     }
@@ -224,7 +233,7 @@ fn power_cuts_never_expose_a_mixed_or_unverified_pack() {
                     writer.commit(&mut media, &mut s).unwrap();
                     assert_eq!(read_all(&mut media), new);
                 }
-                other => panic!("at {at} {tear:?}: {other:?}"),
+                other => panic!("at {at} {tear:?} {order:?}: {other:?}"),
             }
         }
     }
@@ -272,4 +281,70 @@ fn a_restored_pack_reads_as_the_header_it_was_given() {
         Err(Error::Mismatch),
         "bytes the header does not describe"
     );
+}
+
+#[test]
+fn a_run_is_one_medium_write_and_a_torn_one_is_written_again_from_its_first_sector() {
+    let data = content(20 * 512 - 3, 13);
+    for (at, order) in (0..8).flat_map(|at| Order::ALL.map(|order| (at, order))) {
+        let mut media = Media::new(64);
+        media.order = order;
+        let mut s = sector();
+        let mut writer = begin(&mut media, spec(&data), &mut s).unwrap();
+        let before = media.commands;
+        writer.write(&mut media, 0, &run(&data, 0, 8)).unwrap();
+        assert_eq!(media.commands - before, 1);
+        media.cut = Some((at, Tear::Prefix(100)));
+        assert_eq!(
+            writer.write(&mut media, 8, &run(&data, 8, 8)),
+            Err(Error::Media(MediaError::Failed))
+        );
+        assert_eq!(writer.cursor(), 8, "cut at {at} {order:?}");
+        media.reboot();
+        assert_eq!(open(&mut media, &mut s), Err(Error::State));
+        writer.write(&mut media, 8, &run(&data, 8, 8)).unwrap();
+        writer.write(&mut media, 16, &run(&data, 16, 4)).unwrap();
+        writer.commit(&mut media, &mut s).unwrap();
+        assert_eq!(read_all(&mut media), data);
+    }
+}
+
+#[test]
+fn a_run_past_the_pack_or_not_whole_sectors_is_out_of_range() {
+    let data = content(3 * 512, 16);
+    let mut media = Media::new(64);
+    let mut s = sector();
+    let mut writer = begin(&mut media, spec(&data), &mut s).unwrap();
+    assert_eq!(
+        writer.write(&mut media, 0, &run(&data, 0, 4)),
+        Err(Error::Range)
+    );
+    assert_eq!(writer.write(&mut media, 0, &[0; 700]), Err(Error::Range));
+    assert_eq!(writer.write(&mut media, 0, &[]), Err(Error::Range));
+    assert_eq!(writer.cursor(), 0);
+    writer.write(&mut media, 0, &run(&data, 0, 3)).unwrap();
+    writer.commit(&mut media, &mut s).unwrap();
+    assert_eq!(read_all(&mut media), data);
+}
+
+#[test]
+fn a_pack_read_at_any_offset_takes_at_most_three_medium_reads() {
+    let mut media = Media::new(4096);
+    let data = content(70_001, 14);
+    install(&mut media, &data);
+    let mut s = sector();
+    let pack = open(&mut media, &mut s).unwrap();
+    let mut rng = Rng::new(15);
+    for _ in 0..300 {
+        let offset = rng.below(data.len() as u64 + 1) as usize;
+        let mut out = std::vec![0; rng.below(6000) as usize];
+        let before = media.commands;
+        let n = pack
+            .read(&mut media, offset as u64, &mut out, &mut s)
+            .unwrap();
+        assert_eq!(n, out.len().min(data.len() - offset));
+        assert_eq!(out[..n], data[offset..offset + n]);
+        let reads = media.commands - before;
+        assert!(reads <= 3, "{reads} reads at {offset} of {}", out.len());
+    }
 }

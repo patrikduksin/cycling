@@ -164,10 +164,24 @@ Unknown settings content refuses writes rather than initializing over data.
 The card holds a volume table in sectors 0 and 1 and the volumes it names
 ([MMC volumes](../../../docs/mmc-volumes.md)). The bulk ride log (#105) lives in
 the RIDES volume from sector 2,048. Its sectors 0 and 1 are superblocks, 2 to 9
-are the checkpoint ring, and records start at its sector 16. The firmware
-switches the card to 20 MHz at boot and stays one-bit. A read is one CMD17; a
-write is one CMD24, the wait for programming and CMD13 status, and a CMD17
-that compares the sector with what was written.
+are the checkpoint ring, and records start at its sector 16.
+
+## Bus and transfers
+
+At boot the firmware identifies the card one-bit at 400 kHz, then CMD6
+selects POWER_CLASS (the four-bit nibble of PWR_CL_52_360), four-bit SDR
+BUS_WIDTH and HS_TIMING, and the host clock goes to 40 MHz (divider 1 off the
+80 MHz module clock). EXT_CSD and sector 0 read on the new bus must match the
+one-bit reads, or the medium fails until `recover`, which re-identifies the
+card one-bit (CMD0 drops all three settings) and switches again. `MMC` reports
+`clock_hz=40000000 width=4`.
+
+A run of up to eight contiguous sectors is one command: CMD17 or CMD24 for
+one sector, otherwise CMD23 with the count and then CMD18 or CMD25, so the
+card stops by itself and never reads past the run. A write waits for
+programming and CMD13 TRAN, then reads the run back with one command and
+compares it with what was written. The IDMAC moves every run through one
+4 KiB bounce buffer in internal RAM.
 
 The original settings bring-up on 2026-09-11 loaded the same committed record
 after a second protected flash. Later save/restart/restoration and preserved ride

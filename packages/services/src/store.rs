@@ -336,7 +336,7 @@ fn headers(
     let data = media.sectors()?.checked_sub(DATA).ok_or(Error::Range)?;
     let (mut copies, mut damaged) = ([None, None], false);
     for (copy, slot) in copies.iter_mut().enumerate() {
-        media.read_sector(base(copy as u64), sector)?;
+        media.read_sectors(base(copy as u64), sector)?;
         match decode(sector, data) {
             Replica::Ours(head) => *slot = Some(head),
             Replica::Foreign => return Err(Error::Foreign),
@@ -439,10 +439,10 @@ fn format_chunks(
     head.encode(sector);
     sealed::seal(sector);
     sector[..MAGIC.len()].fill(0);
-    media.write_body(base(copy), sector)?;
+    media.write_bodies(base(copy), sector)?;
     sector.fill(0);
     for k in 0..body {
-        media.write_body(base(copy) + 1 + k as u64, sector)?;
+        media.write_bodies(base(copy) + 1 + k as u64, sector)?;
     }
     head.encode(sector);
     media.write_sealed(base(copy), sector)?;
@@ -557,7 +557,7 @@ impl Store {
     }
 
     fn body(&self, media: &mut impl Medium, k: usize, sector: &mut Sector) -> Result<(), Error> {
-        media.read_sector(base(self.copy) + 1 + k as u64, sector)?;
+        media.read_sectors(base(self.copy) + 1 + k as u64, sector)?;
         if crc32(sector) != self.head.crcs[k] {
             return Err(Error::Corrupt);
         }
@@ -720,8 +720,15 @@ impl Store {
         number: u32,
         sector: &mut Sector,
     ) -> Result<Option<usize>, Error> {
-        let at = DATA + u64::from(chunk) * u64::from(self.head.chunk) + u64::from(index);
-        media.read_sector(at, sector)?;
+        media.read_sectors(self.at(chunk, index), sector)?;
+        Ok(self.payload(sector, id, number))
+    }
+
+    fn at(&self, chunk: u32, index: u32) -> u64 {
+        DATA + u64::from(chunk) * u64::from(self.head.chunk) + u64::from(index)
+    }
+
+    fn payload(&self, sector: &Sector, id: u32, number: u32) -> Option<usize> {
         let length = usize::from(get_u16(sector, 20));
         let valid = sector[..4] == RECORD[..]
             && get_u64(sector, 4) == self.head.id
@@ -729,7 +736,7 @@ impl Store {
             && get_u32(sector, 16) == number
             && (1..=PAYLOAD).contains(&length)
             && sealed::whole(sector);
-        Ok(valid.then_some(length))
+        valid.then_some(length)
     }
 
     fn commit(
@@ -760,7 +767,7 @@ impl Store {
             }
             head.crcs[k] = crc32(sector);
             if holds != Some(head.crcs[k]) {
-                media.write_body(base(target) + 1 + k as u64, sector)?;
+                media.write_bodies(base(target) + 1 + k as u64, sector)?;
             }
         }
         head.generation += 1;
@@ -1330,6 +1337,44 @@ impl Reader {
         self.index = record % store.head.chunk;
         self.probe = None;
         Ok(())
+    }
+
+    /// Read the next records of the current chunk, at most `limit` and one
+    /// per whole sector of `out`, and pack their payloads at its start.
+    /// Returns their bytes and count. Stops
+    /// before a record that does not read back and at the chunk's end:
+    /// [`Reader::next`] then tells a hole from the end and moves on.
+    pub fn next_run(
+        &mut self,
+        store: &Store,
+        media: &mut impl Medium,
+        out: &mut [u8],
+        limit: u32,
+    ) -> Result<(usize, u32), Error> {
+        self.check(store)?;
+        let end = self.end.unwrap_or(store.head.chunk);
+        let count = (out.len() / SECTOR_SIZE).min(limit as usize);
+        let count = count.min(end.saturating_sub(self.index) as usize);
+        if self.position >= self.chunks || count == 0 {
+            return Ok((0, 0));
+        }
+        let run = &mut out[..count * SECTOR_SIZE];
+        media.read_sectors(store.at(self.chunk, self.index), run)?;
+        let (first, mut length, mut records) = (self.record(store), 0, 0);
+        for (number, at) in (first..).zip((0..run.len()).step_by(SECTOR_SIZE)) {
+            let found = run[at..]
+                .first_chunk()
+                .and_then(|sector| store.payload(sector, self.id, number));
+            let Some(n) = found else {
+                break;
+            };
+            run.copy_within(at + RECORD_HEADER..at + RECORD_HEADER + n, length);
+            (length, records) = (length + n, records + 1);
+        }
+        if records > 0 {
+            (self.index, self.probe) = (self.index + records, None);
+        }
+        Ok((length, records))
     }
 
     /// Copy the next record's payload to `out`, or report the lost records

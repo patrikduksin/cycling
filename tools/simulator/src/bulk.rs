@@ -2,7 +2,7 @@
 //! never-written sectors return stale bytes. A failed write leaves the
 //! controller failed until the next boot, and every write is verified.
 use crate::storage::StorageFault;
-use device_api::bulk::{Error, OwnedInfo, ReadWrite, SECTOR_SIZE};
+use device_api::bulk::{self, Error, OwnedInfo, ReadWrite, SECTOR_SIZE};
 use firmware_services::trace::{Medium, StorageError, StorageOp};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -19,9 +19,10 @@ pub enum Presence {
     Ready,
 }
 
-/// Fail the write after `after` succeed: `partial` bytes reach the sector,
-/// then the controller stays failed until the next boot. With `power_cut`
-/// the device lost power there, and internal flash fails with it.
+/// Fail the sector write after `after` succeed, counting each sector of a
+/// run: `partial` bytes reach the sector, the run's earlier sectors are
+/// written, and the controller stays failed until the next boot. With
+/// `power_cut` the device lost power there, and internal flash fails with it.
 #[derive(Clone, Copy, Debug)]
 pub struct BulkFault {
     pub after: u32,
@@ -205,18 +206,22 @@ impl SimBulk {
         &self,
         op: StorageOp,
         sector: u64,
+        count: usize,
         result: Result<(), Error>,
     ) -> Result<(), Error> {
         if let Some(tap) = &self.tap {
             let folded = result.map_err(StorageError::from_bulk);
-            tap.storage(Medium::Bulk, op, sector, SECTOR_SIZE as u64, folded);
+            let len = (count * SECTOR_SIZE) as u64;
+            tap.storage(Medium::Bulk, op, sector, len, folded);
         }
         result
     }
 
-    fn attempt(&self, op: StorageOp, sector: u64) -> Result<(), Error> {
-        let answer = self.answer(op, sector).map_err(|fault| fault.error.bulk());
-        self.fold_device_result(op, sector, answer)
+    fn attempt(&self, op: StorageOp, sector: u64, count: usize) -> Result<(), Error> {
+        let answer = self
+            .answer(op, sector, count)
+            .map_err(|fault| fault.error.bulk());
+        self.fold_device_result(op, sector, count, answer)
     }
 
     /// A digest of every sector written, to compare two media.
@@ -257,7 +262,7 @@ impl SimBulk {
             .map_or_else(|| stale(sector), |bytes| **bytes)
     }
 
-    fn answer(&self, op: StorageOp, sector: u64) -> Result<(), StorageFault> {
+    fn answer(&self, op: StorageOp, sector: u64, count: usize) -> Result<(), StorageFault> {
         let mut region = self.region.borrow_mut();
         let attempt = region.attempts;
         if self.actor == Actor::Device {
@@ -281,7 +286,8 @@ impl SimBulk {
         if let Some(fault) = fault {
             return Err(fault);
         }
-        if op != StorageOp::Info && sector >= region.sectors {
+        let end = sector.checked_add(count as u64);
+        if op != StorageOp::Info && end.is_none_or(|end| end > region.sectors) {
             return Err(failure(Error::Range));
         }
         Ok(())
@@ -312,7 +318,7 @@ impl ReadWrite for SimBulk {
         state
     }
     fn owned_info(&mut self) -> Result<OwnedInfo, Error> {
-        self.attempt(StorageOp::Info, 0)?;
+        self.attempt(StorageOp::Info, 0, 0)?;
         Ok(OwnedInfo {
             start_sector: 0,
             sectors: self.region.borrow().sectors,
@@ -320,41 +326,45 @@ impl ReadWrite for SimBulk {
         })
     }
 
-    fn owned_read(&mut self, sector: u64, output: &mut [u8; SECTOR_SIZE]) -> Result<(), Error> {
-        self.attempt(StorageOp::Read, sector)?;
-        *output = self.sector(sector);
-        self.region.borrow_mut().reads += 1;
+    fn owned_read(&mut self, sector: u64, output: &mut [u8]) -> Result<(), Error> {
+        let run = bulk::sectors_mut(output)?;
+        self.attempt(StorageOp::Read, sector, run.len())?;
+        self.region.borrow_mut().reads += run.len() as u64;
+        for (at, output) in (sector..).zip(run) {
+            *output = self.sector(at);
+        }
         Ok(())
     }
 
-    fn owned_write(&mut self, sector: u64, input: &[u8; SECTOR_SIZE]) -> Result<(), Error> {
-        let written = self.write(sector, input);
-        self.fold_device_result(StorageOp::Write, sector, written)
+    fn owned_write(&mut self, sector: u64, input: &[u8]) -> Result<(), Error> {
+        let run = bulk::sectors(input)?;
+        let written = self.write(sector, run);
+        self.fold_device_result(StorageOp::Write, sector, run.len(), written)
     }
 }
 
 impl SimBulk {
-    fn write(&mut self, sector: u64, input: &[u8; SECTOR_SIZE]) -> Result<(), Error> {
-        if let Err(fault) = self.answer(StorageOp::Write, sector) {
-            self.tear(sector, input, fault.landed as usize);
-            return Err(fault.error.bulk());
-        }
-        let mut region = self.region.borrow_mut();
-        if let Some(fault) = region.fault.as_mut() {
-            if fault.after == 0 {
-                let partial = fault.partial.min(SECTOR_SIZE);
-                let power_cut = fault.power_cut;
-                region.lost.set(power_cut);
-                region.fault = None;
-                region.failed = true;
-                drop(region);
-                self.tear(sector, input, partial);
-                return Err(Error::Failed);
+    fn write(&mut self, sector: u64, run: &[[u8; SECTOR_SIZE]]) -> Result<(), Error> {
+        self.answer(StorageOp::Write, sector, run.len())
+            .map_err(|fault| fault.error.bulk())?;
+        for (at, input) in (sector..).zip(run) {
+            let mut region = self.region.borrow_mut();
+            if let Some(fault) = region.fault.as_mut() {
+                if fault.after == 0 {
+                    let partial = fault.partial.min(SECTOR_SIZE);
+                    let power_cut = fault.power_cut;
+                    region.lost.set(power_cut);
+                    region.fault = None;
+                    region.failed = true;
+                    drop(region);
+                    self.tear(at, input, partial);
+                    return Err(Error::Failed);
+                }
+                fault.after -= 1;
             }
-            fault.after -= 1;
+            region.written.insert(at, Box::new(*input));
+            region.writes += 1;
         }
-        region.written.insert(sector, Box::new(*input));
-        region.writes += 1;
         Ok(())
     }
 

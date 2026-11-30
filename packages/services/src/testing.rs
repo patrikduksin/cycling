@@ -3,7 +3,7 @@
 //! property test shares. Built for tests, or with the `testing` feature; never
 //! part of a firmware build.
 
-use device_api::bulk::{Error, OwnedInfo, ReadWrite, SECTOR_SIZE};
+use device_api::bulk::{self, Error, OwnedInfo, ReadWrite, SECTOR_SIZE};
 use std::collections::BTreeMap;
 use std::vec::Vec;
 
@@ -15,8 +15,12 @@ pub struct Media {
     pub written: BTreeMap<u64, Sector>,
     pub writes: u64,
     pub reads: u64,
-    /// Cut power at this write (counted from now); it leaves the sector torn.
+    pub commands: u64,
+    /// Cut power at this sector write (counted from now); it leaves the
+    /// sector torn.
     pub cut: Option<(u64, Tear)>,
+    /// The order a run's sectors land in, so a cut tears any of them.
+    pub order: Order,
     pub off: bool,
     entropy: u64,
 }
@@ -42,6 +46,27 @@ impl Tear {
     }
 }
 
+/// The order a multi-sector write lands its sectors in. A card may program
+/// a run in any order, so a cut can leave any subset of it written.
+#[derive(Clone, Copy, Debug)]
+pub enum Order {
+    InOrder,
+    Reverse,
+    OddFirst,
+}
+
+impl Order {
+    pub const ALL: [Self; 3] = [Self::InOrder, Self::Reverse, Self::OddFirst];
+
+    fn sectors(self, count: usize) -> Vec<usize> {
+        match self {
+            Self::InOrder => (0..count).collect(),
+            Self::Reverse => (0..count).rev().collect(),
+            Self::OddFirst => (1..count).step_by(2).chain((0..count).step_by(2)).collect(),
+        }
+    }
+}
+
 impl Media {
     pub fn new(sectors: u64) -> Self {
         Self {
@@ -49,7 +74,9 @@ impl Media {
             written: BTreeMap::new(),
             writes: 0,
             reads: 0,
+            commands: 0,
             cut: None,
+            order: Order::InOrder,
             off: false,
             entropy: 0x5eed,
         }
@@ -81,39 +108,21 @@ impl Media {
         self.cut = None;
         self.off = false;
     }
-}
 
-impl ReadWrite for Media {
-    fn owned_info(&mut self) -> Result<OwnedInfo, Error> {
+    fn command(&mut self, index: u64, count: usize) -> Result<(), Error> {
         if self.off {
             return Err(Error::Unavailable);
         }
-        Ok(OwnedInfo {
-            start_sector: 1000,
-            sectors: self.sectors,
-            sector_size: SECTOR_SIZE as u16,
-        })
+        match index.checked_add(count as u64) {
+            Some(end) if end <= self.sectors => {
+                self.commands += 1;
+                Ok(())
+            }
+            _ => Err(Error::Range),
+        }
     }
 
-    fn owned_read(&mut self, index: u64, output: &mut Sector) -> Result<(), Error> {
-        if self.off {
-            return Err(Error::Unavailable);
-        }
-        if index >= self.sectors {
-            return Err(Error::Range);
-        }
-        self.reads += 1;
-        *output = self.get(index);
-        Ok(())
-    }
-
-    fn owned_write(&mut self, index: u64, input: &Sector) -> Result<(), Error> {
-        if self.off {
-            return Err(Error::Unavailable);
-        }
-        if index >= self.sectors {
-            return Err(Error::Range);
-        }
+    fn write_one(&mut self, index: u64, input: &Sector) -> Result<(), Error> {
         if let Some((at, tear)) = self.cut {
             if at == 0 {
                 let mut sector = self.get(index);
@@ -130,6 +139,38 @@ impl ReadWrite for Media {
         }
         self.writes += 1;
         self.set(index, *input);
+        Ok(())
+    }
+}
+
+impl ReadWrite for Media {
+    fn owned_info(&mut self) -> Result<OwnedInfo, Error> {
+        if self.off {
+            return Err(Error::Unavailable);
+        }
+        Ok(OwnedInfo {
+            start_sector: 1000,
+            sectors: self.sectors,
+            sector_size: SECTOR_SIZE as u16,
+        })
+    }
+
+    fn owned_read(&mut self, index: u64, output: &mut [u8]) -> Result<(), Error> {
+        let run = bulk::sectors_mut(output)?;
+        self.command(index, run.len())?;
+        for (at, sector) in (index..).zip(run) {
+            self.reads += 1;
+            *sector = self.get(at);
+        }
+        Ok(())
+    }
+
+    fn owned_write(&mut self, index: u64, input: &[u8]) -> Result<(), Error> {
+        let run = bulk::sectors(input)?;
+        self.command(index, run.len())?;
+        for at in self.order.sectors(run.len()) {
+            self.write_one(index + at as u64, &run[at])?;
+        }
         Ok(())
     }
 

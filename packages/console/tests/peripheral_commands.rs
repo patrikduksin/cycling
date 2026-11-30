@@ -168,10 +168,10 @@ impl device_api::bulk::ReadWrite for PartialMedia {
     fn owned_info(&mut self) -> Result<device_api::bulk::OwnedInfo, device_api::bulk::Error> {
         Err(device_api::bulk::Error::Unavailable)
     }
-    fn owned_read(&mut self, _: u64, _: &mut [u8; 512]) -> Result<(), device_api::bulk::Error> {
+    fn owned_read(&mut self, _: u64, _: &mut [u8]) -> Result<(), device_api::bulk::Error> {
         Err(device_api::bulk::Error::Unavailable)
     }
-    fn owned_write(&mut self, _: u64, _: &[u8; 512]) -> Result<(), device_api::bulk::Error> {
+    fn owned_write(&mut self, _: u64, _: &[u8]) -> Result<(), device_api::bulk::Error> {
         Err(device_api::bulk::Error::Unavailable)
     }
 }
@@ -222,31 +222,32 @@ impl device_api::bulk::ReadWrite for OwnedMedia {
     fn owned_read(
         &mut self,
         sector: u64,
-        output: &mut [u8; 512],
+        output: &mut [u8],
     ) -> Result<(), device_api::bulk::Error> {
+        let output = device_api::bulk::sectors_mut(output)?;
         self.reads.push(sector);
         if self.fail_read {
-            output[..123].fill(0xab);
+            output[0][..123].fill(0xab);
             return Err(device_api::bulk::Error::Failed);
         }
-        let index = usize::try_from(sector).map_err(|_| device_api::bulk::Error::Range)?;
-        *output = *self
-            .sectors
-            .get(index)
-            .ok_or(device_api::bulk::Error::Range)?;
+        for (sector, output) in (sector..).zip(output) {
+            let index = usize::try_from(sector).map_err(|_| device_api::bulk::Error::Range)?;
+            *output = *self
+                .sectors
+                .get(index)
+                .ok_or(device_api::bulk::Error::Range)?;
+        }
         Ok(())
     }
-    fn owned_write(
-        &mut self,
-        sector: u64,
-        input: &[u8; 512],
-    ) -> Result<(), device_api::bulk::Error> {
-        self.writes.push((sector, *input));
-        let index = usize::try_from(sector).map_err(|_| device_api::bulk::Error::Range)?;
-        *self
-            .sectors
-            .get_mut(index)
-            .ok_or(device_api::bulk::Error::Range)? = *input;
+    fn owned_write(&mut self, sector: u64, input: &[u8]) -> Result<(), device_api::bulk::Error> {
+        for (sector, input) in (sector..).zip(device_api::bulk::sectors(input)?) {
+            self.writes.push((sector, *input));
+            let index = usize::try_from(sector).map_err(|_| device_api::bulk::Error::Range)?;
+            *self
+                .sectors
+                .get_mut(index)
+                .ok_or(device_api::bulk::Error::Range)? = *input;
+        }
         // Model uncertain completion: bytes changed but verification failed.
         if self.fail_write {
             return Err(device_api::bulk::Error::Failed);

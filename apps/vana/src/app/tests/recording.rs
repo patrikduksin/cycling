@@ -442,7 +442,7 @@ fn ending_a_workout_ride_consumes_the_workout_so_the_next_ride_is_free() {
 
 #[test]
 fn todays_workout_a_failed_read_missed_is_read_once_the_card_answers() {
-    use device_api::bulk::{Error, OwnedInfo, ReadWrite, SECTOR_SIZE};
+    use device_api::bulk::{Error, OwnedInfo, ReadWrite};
     use vana_domain::workout::fixtures::THRESHOLD;
     use vana_domain::workout::{codec, today};
     /// A card that fails every read until it recovers.
@@ -454,13 +454,13 @@ fn todays_workout_a_failed_read_missed_is_read_once_the_card_answers() {
         fn owned_info(&mut self) -> Result<OwnedInfo, Error> {
             self.0.owned_info()
         }
-        fn owned_read(&mut self, index: u64, out: &mut [u8; SECTOR_SIZE]) -> Result<(), Error> {
+        fn owned_read(&mut self, index: u64, out: &mut [u8]) -> Result<(), Error> {
             if self.1 {
                 return Err(Error::Unsupported);
             }
             self.0.owned_read(index, out)
         }
-        fn owned_write(&mut self, index: u64, input: &[u8; SECTOR_SIZE]) -> Result<(), Error> {
+        fn owned_write(&mut self, index: u64, input: &[u8]) -> Result<(), Error> {
             self.0.owned_write(index, input)
         }
     }
@@ -1695,19 +1695,19 @@ impl device_api::bulk::ReadWrite for FlakyBulk {
             sector_size: 512,
         })
     }
-    fn owned_read(
-        &mut self,
-        index: u64,
-        out: &mut [u8; 512],
-    ) -> Result<(), device_api::bulk::Error> {
-        *out = self.sectors.get(&index).copied().unwrap_or([0; 512]);
+    fn owned_read(&mut self, index: u64, out: &mut [u8]) -> Result<(), device_api::bulk::Error> {
+        for (index, out) in (index..).zip(device_api::bulk::sectors_mut(out)?) {
+            *out = self.sectors.get(&index).copied().unwrap_or([0; 512]);
+        }
         Ok(())
     }
-    fn owned_write(&mut self, index: u64, data: &[u8; 512]) -> Result<(), device_api::bulk::Error> {
+    fn owned_write(&mut self, index: u64, data: &[u8]) -> Result<(), device_api::bulk::Error> {
         if self.fail {
             return Err(device_api::bulk::Error::Failed);
         }
-        self.sectors.insert(index, *data);
+        for (index, data) in (index..).zip(device_api::bulk::sectors(data)?) {
+            self.sectors.insert(index, *data);
+        }
         Ok(())
     }
 }

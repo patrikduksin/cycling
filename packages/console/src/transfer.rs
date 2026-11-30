@@ -469,24 +469,16 @@ impl Session {
                 let Some(writer) = self.terrain.as_mut() else {
                     return Reply::error(status::STATE);
                 };
-                if payload.is_empty()
-                    || !payload.len().is_multiple_of(512)
-                    || request.arg != writer.cursor()
-                {
+                if request.arg != writer.cursor() {
                     return Reply::error(status::RANGE);
                 }
-                let (sectors, _) = payload.as_chunks::<512>();
-                for data in sectors {
-                    let index = writer.cursor();
-                    if let Err(e) = writer.write(&mut vol, index, data) {
-                        // The cursor stays at the sector that failed.
-                        return Reply {
-                            arg: writer.cursor(),
-                            ..Reply::error(pack_error(e))
-                        };
-                    }
+                match writer.write(&mut vol, request.arg, payload) {
+                    Ok(()) => Reply::ok(writer.cursor(), 0, 0),
+                    Err(e) => Reply {
+                        arg: writer.cursor(),
+                        ..Reply::error(pack_error(e))
+                    },
                 }
-                Reply::ok(writer.cursor(), 0, 0)
             }
             op::TERRAIN_VERIFY => {
                 let Some(writer) = self.terrain.as_mut() else {
@@ -496,7 +488,8 @@ impl Session {
                     return Reply::error(status::RANGE);
                 }
                 let expected = get_u32(payload, 0);
-                match writer.verify(&mut vol, u64::from(request.count), expected, &mut sector) {
+                let scratch = out.as_chunks_mut().0;
+                match writer.verify(&mut vol, u64::from(request.count), expected, scratch) {
                     Ok(verified) => {
                         put_u32(out, 0, verified.crc);
                         out[4] = u8::from(verified.advanced);
@@ -518,7 +511,8 @@ impl Session {
                 }
             }
             op::TERRAIN_CRC => {
-                match pack::crc(&mut vol, request.arg, u64::from(request.count), &mut sector) {
+                let scratch = out.as_chunks_mut().0;
+                match pack::crc(&mut vol, request.arg, u64::from(request.count), scratch) {
                     Ok(crc) => {
                         put_u32(out, 0, crc);
                         Reply::ok(request.arg, request.count, 4)
@@ -568,7 +562,7 @@ impl Session {
             let Some(writer) = self.file.take() else {
                 return Reply::error(status::STATE);
             };
-            return match writer.commit(&mut vol, request.count, &mut sector) {
+            return match writer.commit(&mut vol, request.count, out.as_chunks_mut().0) {
                 Ok(entry) => {
                     let n = file_entry(0, &entry, out);
                     Reply::ok(0, 0, n)
@@ -760,7 +754,12 @@ impl Session {
                     Ok(reader) => reader,
                     Err(e) => return Reply::error(store_error(e)),
                 };
-                let (mut length, mut records, mut hole) = (0, 0, None);
+                let run = reader.next_run(&pull.store, &mut vol, out, request.count);
+                let (mut length, mut records) = match run {
+                    Ok(run) => run,
+                    Err(e) => return Reply::error(store_error(e)),
+                };
+                let mut hole = None;
                 while records < request.count && length + store::PAYLOAD <= MAX_PAYLOAD {
                     let Ok(record) = (&mut out[length..length + store::PAYLOAD]).try_into() else {
                         break;

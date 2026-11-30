@@ -1,6 +1,6 @@
 use super::*;
-use crate::testing::{Media, Rng, Tear};
-use device_api::bulk::ReadWrite;
+use crate::testing::{Media, Order, Rng, Tear};
+use device_api::bulk::{self, ReadWrite};
 use std::collections::{BTreeMap, BTreeSet};
 use std::string::{String, ToString};
 use std::vec::Vec;
@@ -443,10 +443,13 @@ fn a_store_changed_by_another_writer_is_stale_until_mounted_again() {
 #[test]
 fn a_commit_another_writer_left_unfinished_does_not_vouch_for_the_next() {
     let mut failures = 0;
-    for fail in 0..(BODY + 2) as u64 {
+    for (fail, order) in
+        (0..(BODY + 2) as u64).flat_map(|fail| Order::ALL.map(|order| (fail, order)))
+    {
         for tear in [Tear::Old, Tear::Prefix(100), Tear::New] {
-            let label = std::format!("host delete failed at write {fail} {tear:?}");
+            let label = std::format!("host delete failed at write {fail} {tear:?} {order:?}");
             let mut media = formatted(16, 2);
+            media.order = order;
             let mut s = sector();
             let mut app = mount(&mut media, &mut s).unwrap();
             for i in 0..=PER_SECTOR {
@@ -696,6 +699,49 @@ fn a_record_lost_after_a_reopen_is_a_hole_even_at_the_end_of_its_chunk() {
         .collect();
     expected.extend(["hole 9..10".into(), "eex7".into()]);
     assert_eq!(events(&mut media, "a"), expected);
+}
+
+#[test]
+fn runs_of_records_read_what_next_reads_in_one_medium_read_each() {
+    let mut media = formatted(8, 64);
+    let mut s = sector();
+    let mut store = mount(&mut media, &mut s).unwrap();
+    let mut file = store.create(&mut media, &name("a"), None, &mut s).unwrap();
+    for k in 0..70u8 {
+        file.append(&mut store, &mut media, &[k; PAYLOAD], &mut s)
+            .unwrap();
+    }
+    file.append(&mut store, &mut media, &[0xee; 7], &mut s)
+        .unwrap();
+    file.sync(&mut store, &mut media, &mut s).unwrap();
+    media.set(DATA + 9, [0; SECTOR_SIZE]);
+    let expected = events(&mut media, "a");
+    let store = mount(&mut media, &mut s).unwrap();
+    let mut reader = store.reader(&mut media, &name("a"), &mut s).unwrap();
+    let (mut out, mut found) = ([0u8; 8 * SECTOR_SIZE], Vec::new());
+    loop {
+        let before = media.commands;
+        let (length, records) = reader.next_run(&store, &mut media, &mut out, 5).unwrap();
+        assert!(media.commands - before <= 1, "one read per run");
+        assert!(records <= 5);
+        for at in (0..length).step_by(PAYLOAD) {
+            let n = (length - at).min(PAYLOAD);
+            found.push(std::format!("{:02x}x{n}", out[at]));
+        }
+        if records > 0 {
+            continue;
+        }
+        let mut record = [0u8; PAYLOAD];
+        match reader
+            .next(&store, &mut media, &mut record, &mut s)
+            .unwrap()
+        {
+            Next::Record(n) => found.push(std::format!("{:02x}x{n}", record[0])),
+            Next::Hole { from, to } => found.push(std::format!("hole {from}..{to}")),
+            Next::End => break,
+        }
+    }
+    assert_eq!(found, expected);
 }
 
 #[test]
@@ -1009,7 +1055,27 @@ impl ReadWrite for Faulty<'_> {
         self.media.owned_info()
     }
 
-    fn owned_read(&mut self, at: u64, output: &mut Sector) -> Result<(), MediaError> {
+    fn owned_read(&mut self, at: u64, output: &mut [u8]) -> Result<(), MediaError> {
+        for (at, sector) in (at..).zip(bulk::sectors_mut(output)?) {
+            self.read_one(at, sector)?;
+        }
+        Ok(())
+    }
+
+    fn owned_write(&mut self, at: u64, input: &[u8]) -> Result<(), MediaError> {
+        for (at, sector) in (at..).zip(bulk::sectors(input)?) {
+            self.write_one(at, sector)?;
+        }
+        Ok(())
+    }
+
+    fn entropy(&mut self) -> u64 {
+        self.media.entropy()
+    }
+}
+
+impl Faulty<'_> {
+    fn read_one(&mut self, at: u64, output: &mut Sector) -> Result<(), MediaError> {
         match self.held.iter().rev().find(|(held, _)| *held == at) {
             Some((_, bytes)) => {
                 *output = *bytes;
@@ -1019,7 +1085,7 @@ impl ReadWrite for Faulty<'_> {
         }
     }
 
-    fn owned_write(&mut self, at: u64, input: &Sector) -> Result<(), MediaError> {
+    fn write_one(&mut self, at: u64, input: &Sector) -> Result<(), MediaError> {
         let blank = input.iter().all(|b| *b == 0);
         match self.disk {
             Disk::Honest => self.media.owned_write(at, input),
@@ -1045,10 +1111,6 @@ impl ReadWrite for Faulty<'_> {
             Disk::HeaderFirst | Disk::NoInvalidate => self.media.owned_write(at, input),
         }
     }
-
-    fn entropy(&mut self) -> u64 {
-        self.media.entropy()
-    }
 }
 
 #[derive(Default, Debug)]
@@ -1065,9 +1127,18 @@ fn run_ops<M: ReadWrite>(media: &mut M, ops: &[Op]) -> Option<usize> {
         .position(|op| apply(&mut boot, op, &mut open).is_err())
 }
 
-fn cut(ops: &[Op], r: &Reference, at: u64, tear: Tear, outcome: &mut Outcome, disk: Disk) {
-    let label = std::format!("{disk:?} cut at write {at} {tear:?}");
+fn cut(
+    ops: &[Op],
+    r: &Reference,
+    at: u64,
+    tear: Tear,
+    order: Order,
+    outcome: &mut Outcome,
+    disk: Disk,
+) {
+    let label = std::format!("{disk:?} cut at write {at} {tear:?} {order:?}");
     let mut media = formatted(CHUNKS, SMALL_CHUNK);
+    media.order = order;
     media.cut = Some((at, tear));
     let stopped = run_ops(
         &mut Faulty {
@@ -1160,7 +1231,9 @@ fn every_cut(seed: u64, disk: Disk) -> Outcome {
     let mut outcome = Outcome::default();
     for at in 0..total - u64::from(disk == Disk::WriteBack) {
         for tear in [Tear::Old, Tear::Prefix(rng.below(512) as usize), Tear::New] {
-            cut(&ops, &r, at, tear, &mut outcome, disk);
+            for order in Order::ALL {
+                cut(&ops, &r, at, tear, order, &mut outcome, disk);
+            }
         }
     }
     std::println!(

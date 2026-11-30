@@ -258,6 +258,10 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::FirmwareShell
         mut out: &mut dyn Write,
     ) -> &'static str {
         match command {
+            Command::Peripheral(firmware_console::commands::peripherals::Command::MmcBench {
+                sector,
+                count,
+            }) => mmc_bench(&mut *self.bulk, sector, count, out),
             Command::Peripheral(command) => {
                 use firmware_console::commands::peripherals;
                 let status = peripherals::execute(
@@ -335,6 +339,60 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::FirmwareShell
             _ => "UNSUPPORTED",
         }
     }
+}
+
+/// `MMC BENCH sector count`: microseconds per sector to read, then rewrite
+/// with the bytes just read, one sector a command and a run a command.
+#[inline(never)]
+fn mmc_bench(
+    bulk: &mut device::board::Bulk,
+    sector: u64,
+    count: u16,
+    out: &mut dyn Write,
+) -> &'static str {
+    use device_api::bulk::ReadWrite;
+    const RUN: usize = device::drivers::sdmmc::RUN;
+    let mut run = [0u8; RUN * 512];
+    let runs = u64::from(count).div_ceil(RUN as u64);
+    let mut took = [0u64; 4];
+    for at in (0..runs).map(|k| sector + k * RUN as u64) {
+        let mut timed =
+            |slot: usize, op: &mut dyn FnMut() -> Result<(), device_api::bulk::Error>| {
+                let started = embassy_time::Instant::now();
+                let result = op();
+                took[slot] += started.elapsed().as_micros();
+                result
+            };
+        let result = timed(0, &mut || {
+            for (i, one) in run.chunks_exact_mut(512).enumerate() {
+                bulk.owned_read(at + i as u64, one)?;
+            }
+            Ok(())
+        })
+        .and_then(|()| timed(1, &mut || bulk.owned_read(at, &mut run)))
+        .and_then(|()| {
+            timed(2, &mut || {
+                for (i, one) in run.chunks_exact(512).enumerate() {
+                    bulk.owned_write(at + i as u64, one)?;
+                }
+                Ok(())
+            })
+        })
+        .and_then(|()| timed(3, &mut || bulk.owned_write(at, &run)));
+        if result.is_err() {
+            return "FAILED";
+        }
+    }
+    let sectors = runs * RUN as u64;
+    let _ = write!(
+        out,
+        "sectors={sectors} read_one_us={} read_run_us={} write_one_us={} write_run_us={}",
+        took[0] / sectors,
+        took[1] / sectors,
+        took[2] / sectors,
+        took[3] / sectors
+    );
+    "OK"
 }
 
 /// The panic journal, read past the shell's recorder: `CRASH` and `FITTED`

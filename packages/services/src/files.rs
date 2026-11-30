@@ -210,7 +210,7 @@ fn headers(media: &mut impl Medium, sector: &mut Sector) -> Result<([Option<Dir>
     let data = sectors.checked_sub(DATA).ok_or(Error::Range)?;
     let mut copies = [None, None];
     for (copy, slot) in copies.iter_mut().enumerate() {
-        media.read_sector(base(copy as u64), sector)?;
+        media.read_sectors(base(copy as u64), sector)?;
         match decode_header(sector, copy as u64, data) {
             Replica::Ours(dir) => *slot = Some(dir),
             Replica::Foreign => return Err(Error::Foreign),
@@ -266,7 +266,7 @@ pub fn format(media: &mut impl Medium, seed: u64, sector: &mut Sector) -> Result
         data,
     };
     for index in 0..DIR_SECTORS as u64 {
-        media.write_body(base(dir.copy) + 1 + index, &empty)?;
+        media.write_bodies(base(dir.copy) + 1 + index, &empty)?;
     }
     write_header(media, &dir, sector)?;
     Ok(dir)
@@ -316,7 +316,7 @@ pub fn restore(
         for (index, chunk) in bytes.chunks(SECTOR_SIZE).enumerate() {
             sector.fill(0);
             sector[..chunk.len()].copy_from_slice(chunk);
-            media.write_body(DATA + start + index as u64, sector)?;
+            media.write_bodies(DATA + start + index as u64, sector)?;
         }
         start += entry.sectors();
         *slot = Some(entry);
@@ -338,7 +338,7 @@ pub fn restore(
             }
         }
         dir.crcs[index] = crc32(sector);
-        media.write_body(1 + index as u64, sector)?;
+        media.write_bodies(1 + index as u64, sector)?;
     }
     write_header(media, &dir, sector)?;
     Ok(dir)
@@ -393,7 +393,7 @@ impl Dir {
         if index >= DIR_SECTORS {
             return Err(Error::Range);
         }
-        media.read_sector(base(self.copy) + 1 + index as u64, sector)?;
+        media.read_sectors(base(self.copy) + 1 + index as u64, sector)?;
         if crc32(sector) != self.crcs[index] {
             return Err(Error::Corrupt);
         }
@@ -470,16 +470,9 @@ impl Dir {
             return Err(Error::Range);
         }
         let wanted = output.len().min((entry.length - offset) as usize);
-        let mut done = 0;
-        while done < wanted {
-            let position = u64::from(offset) + done as u64;
-            media.read_sector(DATA + u64::from(entry.start) + position / SIZE, sector)?;
-            let within = (position % SIZE) as usize;
-            let n = (SECTOR_SIZE - within).min(wanted - done);
-            output[done..done + n].copy_from_slice(&sector[within..within + n]);
-            done += n;
-        }
-        Ok(done)
+        let at = DATA + u64::from(entry.start);
+        sealed::read_bytes(media, at, offset.into(), &mut output[..wanted], sector)?;
+        Ok(wanted)
     }
 
     /// Read `entry` completely and compare its CRC.
@@ -487,16 +480,16 @@ impl Dir {
         &self,
         media: &mut impl Medium,
         entry: &Entry,
-        sector: &mut Sector,
+        scratch: &mut [Sector],
     ) -> Result<(), Error> {
         let mut crc = Crc32::new();
         let mut left = u64::from(entry.length);
-        for index in 0..entry.sectors() {
-            media.read_sector(DATA + u64::from(entry.start) + index, sector)?;
+        let at = DATA + u64::from(entry.start);
+        sealed::read_runs(media, at, entry.sectors(), scratch, |sector| {
             let n = left.min(SIZE) as usize;
             crc = crc.update(&sector[..n]);
             left -= n as u64;
-        }
+        })?;
         if crc.finish() == entry.crc {
             Ok(())
         } else {
@@ -619,9 +612,9 @@ impl Dir {
             }
             next.crcs[index] = crc32(sector);
             let address = base(next.copy) + 1 + index as u64;
-            media.read_sector(address, &mut other)?;
+            media.read_sectors(address, &mut other)?;
             if other != *sector {
-                media.write_body(address, sector)?;
+                media.write_bodies(address, sector)?;
             }
         }
         write_header(media, &next, sector)?;
@@ -689,12 +682,18 @@ impl Writer {
             return Err(Error::Stale);
         }
         let first = DATA + u64::from(self.start) + u64::from(self.written) / SIZE;
-        for (index, chunk) in bytes.chunks(SECTOR_SIZE).enumerate() {
+        let (run, last) = bytes.split_at(bytes.len() / SECTOR_SIZE * SECTOR_SIZE);
+        if !run.is_empty() {
+            media.write_bodies(first, run)?;
+            self.crc = self.crc.update(run);
+            self.written += run.len() as u32;
+        }
+        if !last.is_empty() {
             sector.fill(0);
-            sector[..chunk.len()].copy_from_slice(chunk);
-            media.write_body(first + index as u64, &sector)?;
-            self.crc = self.crc.update(chunk);
-            self.written += chunk.len() as u32;
+            sector[..last.len()].copy_from_slice(last);
+            media.write_bodies(first + (run.len() / SECTOR_SIZE) as u64, &sector)?;
+            self.crc = self.crc.update(last);
+            self.written += last.len() as u32;
         }
         Ok(())
     }
@@ -702,19 +701,20 @@ impl Writer {
     /// Publish the file. `crc`, the host's CRC32 of the whole file, must match
     /// the bytes written and the bytes read back from the extent (another open
     /// writer may share it). Fails with `Stale` if the directory changed.
+    /// An empty `scratch` is `Range`.
     pub fn commit(
         self,
         media: &mut impl Medium,
         crc: u32,
-        sector: &mut Sector,
+        scratch: &mut [Sector],
     ) -> Result<Entry, Error> {
-        if self.written != self.length {
+        if self.written != self.length || scratch.is_empty() {
             return Err(Error::Range);
         }
         if self.crc.finish() != crc {
             return Err(Error::Mismatch);
         }
-        let dir = mount(media, sector)?;
+        let dir = mount(media, &mut scratch[0])?;
         if (dir.id, dir.generation) != self.base {
             return Err(Error::Stale);
         }
@@ -727,14 +727,14 @@ impl Writer {
         };
         // Another uncommitted writer from the same directory may have staged
         // its bytes over this extent: publish only what is really there.
-        dir.verify(media, &entry, sector)?;
+        dir.verify(media, &entry, scratch)?;
         let sectors = entry.sectors();
         let cursor = if sectors == 0 {
             dir.cursor
         } else {
             (u64::from(self.start) + sectors) as u32
         };
-        dir.commit(media, &self.name, Some(entry), cursor, sector)?;
+        dir.commit(media, &self.name, Some(entry), cursor, &mut scratch[0])?;
         Ok(entry)
     }
 }
@@ -749,7 +749,7 @@ pub fn write(
     let length = u32::try_from(bytes.len()).map_err(|_| Error::TooLarge)?;
     let mut writer = mount(media, sector)?.begin(media, name, length, sector)?;
     writer.write(media, bytes)?;
-    writer.commit(media, crc32(bytes), sector)
+    writer.commit(media, crc32(bytes), core::slice::from_mut(sector))
 }
 
 /// Remove a file.

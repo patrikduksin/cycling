@@ -1,7 +1,7 @@
 use super::*;
 use crate::checksum::crc32;
 use crate::sector_log::{self, Recovery, Step};
-use crate::testing::{Media, Tear};
+use crate::testing::{Media, Order, Tear};
 
 const C606: u64 = 7_733_248;
 const TAG: &[u8; 16] = b"TEST-LOG-SCHEMA1";
@@ -66,9 +66,10 @@ fn create_writes_two_sectors_only_over_a_blank_region_and_is_idempotent() {
 
 #[test]
 fn a_cut_while_creating_leaves_a_whole_table_or_the_old_region() {
-    for at in 0..2 {
+    for (at, order) in (0..2).flat_map(|at| Order::ALL.map(|order| (at, order))) {
         for tear in [Tear::Old, Tear::Prefix(100), Tear::Prefix(511), Tear::New] {
             let mut media = Media::new(C606);
+            media.order = order;
             let mut s = sector();
             media.cut = Some((at, tear));
             assert!(create(&mut media, &mut s).is_err());
@@ -187,6 +188,39 @@ fn a_volume_is_its_own_device_and_cannot_reach_its_neighbours() {
     assert_eq!(media.get(files.start), [1; SECTOR_SIZE]);
     assert_eq!(media.get(files.start + files.sectors - 1), [2; SECTOR_SIZE]);
     assert_eq!(media.writes, 4);
+}
+
+#[test]
+fn a_run_moves_through_a_volume_only_when_all_of_it_lies_inside() {
+    let mut media = Media::new(C606);
+    let mut s = sector();
+    let table = create(&mut media, &mut s).unwrap();
+    let files = table.find(&FILES).unwrap();
+    let mut volume = Volume::new(&mut media, files);
+    let run: std::vec::Vec<u8> = (0..4 * SECTOR_SIZE)
+        .map(|i| (i / SECTOR_SIZE) as u8 + 1)
+        .collect();
+    let last = files.sectors - 4;
+    volume.owned_write(last, &run).unwrap();
+    let mut back = std::vec![0; run.len()];
+    volume.owned_read(last, &mut back).unwrap();
+    assert_eq!(back, run);
+    let writes = media.writes;
+    let mut volume = Volume::new(&mut media, files);
+    for at in [last + 1, files.sectors, u64::MAX - 1] {
+        assert_eq!(volume.owned_write(at, &run), Err(MediaError::Range));
+        assert_eq!(volume.owned_read(at, &mut back), Err(MediaError::Range));
+    }
+    assert_eq!(volume.owned_write(0, &run[..700]), Err(MediaError::Range));
+    assert_eq!(volume.owned_read(0, &mut []), Err(MediaError::Range));
+    assert_eq!(media.writes, writes, "a refused run writes nothing");
+    for k in 0..4 {
+        assert_eq!(
+            media.get(files.start + last + k),
+            [k as u8 + 1; SECTOR_SIZE]
+        );
+    }
+    assert_ne!(media.get(files.start + files.sectors), [4; SECTOR_SIZE]);
 }
 
 #[test]

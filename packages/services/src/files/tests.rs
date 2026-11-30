@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{Media, Rng, Tear};
+use crate::testing::{Media, Order, Rng, Tear};
 use std::collections::BTreeMap;
 use std::string::{String, ToString};
 use std::vec::Vec;
@@ -27,7 +27,7 @@ fn snapshot(media: &mut Media) -> Result<Model, Error> {
     assert_eq!(entries.len(), dir.len());
     let mut model = Model::new();
     for entry in entries {
-        dir.verify(media, &entry, &mut s)?;
+        dir.verify(media, &entry, &mut [s; 3])?;
         let mut bytes = std::vec![0u8; entry.length as usize];
         assert_eq!(dir.read(media, &entry, 0, &mut bytes, &mut s)?, bytes.len());
         assert_eq!(crc32(&bytes), entry.crc);
@@ -116,16 +116,16 @@ fn limits_are_enforced_before_anything_is_written() {
     assert_eq!(writer.write(&mut media, &[1; 1024]), Err(Error::Range));
     writer.write(&mut media, &[1; 512]).unwrap();
     assert_eq!(
-        writer.commit(&mut media, 0, &mut s).err(),
+        writer.commit(&mut media, 0, &mut [s; 3]).err(),
         Some(Error::Range)
     );
     writer.write(&mut media, &[1; 488]).unwrap();
     assert_eq!(
-        writer.commit(&mut media, 0, &mut s).err(),
+        writer.commit(&mut media, 0, &mut [s; 3]).err(),
         Some(Error::Mismatch)
     );
     writer
-        .commit(&mut media, crc32(&[1; 1000]), &mut s)
+        .commit(&mut media, crc32(&[1; 1000]), &mut [s; 3])
         .unwrap();
     // Every entry used: a new name is refused, replacing still works.
     let mut media = Media::new(DATA + 4096);
@@ -152,7 +152,7 @@ fn a_writer_whose_directory_changed_commits_nothing() {
     // The host writes another file meanwhile, possibly into the same sectors.
     write(&mut media, &name("b"), b"bbbb", &mut s).unwrap();
     assert_eq!(
-        writer.commit(&mut media, crc32(b"aaaa"), &mut s).err(),
+        writer.commit(&mut media, crc32(b"aaaa"), &mut [s; 3]).err(),
         Some(Error::Stale)
     );
     let model = snapshot(&mut media).unwrap();
@@ -193,10 +193,10 @@ fn a_writer_whose_staged_bytes_were_overwritten_never_publishes_them() {
     a.write(&mut media, b"aaaa").unwrap();
     b.write(&mut media, b"bbbb").unwrap();
     assert_eq!(
-        a.commit(&mut media, crc32(b"aaaa"), &mut s).err(),
+        a.commit(&mut media, crc32(b"aaaa"), &mut [s; 3]).err(),
         Some(Error::Mismatch)
     );
-    b.commit(&mut media, crc32(b"bbbb"), &mut s).unwrap();
+    b.commit(&mut media, crc32(b"bbbb"), &mut [s; 3]).unwrap();
     let model = snapshot(&mut media).unwrap();
     assert!(!model.contains_key("a"));
     assert_eq!(model["b"], b"bbbb");
@@ -328,9 +328,10 @@ fn random_op(rng: &mut Rng) -> Op {
 
 #[test]
 fn every_power_cut_leaves_the_store_before_or_after_the_interrupted_change() {
-    for case in 0..400u64 {
+    for (case, order) in (0..400u64).flat_map(|case| Order::ALL.map(|order| (case, order))) {
         let mut rng = Rng::new((case << 32) | 0x5eed);
         let mut media = Media::new(DATA + 120);
+        media.order = order;
         let mut s = sector();
         format(&mut media, case, &mut s).unwrap();
         let mut model = Model::new();
@@ -362,7 +363,7 @@ fn every_power_cut_leaves_the_store_before_or_after_the_interrupted_change() {
         let found = snapshot(&mut media).unwrap_or_else(|e| panic!("case {case}: {e:?}"));
         assert!(
             found == model || found == after,
-            "case {case} cut at {at}/{total} {tear:?}"
+            "case {case} cut at {at}/{total} {tear:?} {order:?}"
         );
         // The store stays usable after the cut.
         let mut model = found;
@@ -371,7 +372,11 @@ fn every_power_cut_leaves_the_store_before_or_after_the_interrupted_change() {
             if apply(&mut media, &op, rng.next()).is_ok() {
                 model = expect(&model, &op);
             }
-            assert_eq!(snapshot(&mut media).unwrap(), model, "case {case} after");
+            assert_eq!(
+                snapshot(&mut media).unwrap(),
+                model,
+                "case {case} {order:?} after"
+            );
         }
     }
 }

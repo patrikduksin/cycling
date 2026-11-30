@@ -20,23 +20,22 @@ fn upload_read(part: &[u8]) -> Event<'_> {
     })
 }
 
-/// The worst append measured on the C606: its microseconds, sector reads and
-/// programs.
-const WORST_APPEND: (u64, u64, u64) = (125_000, 309, 39);
-/// One physical sector operation's share of [`WORST_APPEND`].
-const PHYSICAL_US: u64 = WORST_APPEND.0 / (WORST_APPEND.1 + WORST_APPEND.2);
+/// One sector read, and one sector write with its read-back, as one command
+/// each on the C606's four-bit 40 MHz bus: the slowest average `MMC BENCH`
+/// timed (2026-11-30).
+const READ_US: u64 = 135;
+const WRITE_US: u64 = 670;
 
-/// How long the card stalls one write in [`STALL_EVERY_MS`]: the worst
-/// append, a chunk link that must rewrite every metadata sector.
+/// How long the card stalls one write in [`STALL_EVERY_MS`]: a budget for
+/// the card's own worst stall, not a cost derived from the bus speed. The
+/// worst append the C606 measured, on its old one-bit bus, took 125 ms.
 const STALL_MS: u64 = 150;
 const STALL_EVERY_MS: u64 = 30_000;
 
-/// A store on media that takes time: each pass lasts its 10 ms plus the
-/// time its operations took, during which the recorder records nothing.
 /// Now and then a write stalls for [`STALL_MS`].
 struct Stalling {
     media: Media,
-    physical: u64,
+    busy_us: u64,
     records: u64,
     stalled_ms: u64,
     stall_due: bool,
@@ -44,9 +43,7 @@ struct Stalling {
 
 impl Stalling {
     fn take_ms(&mut self) -> u64 {
-        let ms = self.physical * PHYSICAL_US / 1_000 + core::mem::take(&mut self.stalled_ms);
-        self.physical = 0;
-        ms
+        core::mem::take(&mut self.busy_us) / 1_000 + core::mem::take(&mut self.stalled_ms)
     }
 }
 
@@ -54,14 +51,15 @@ impl ReadWrite for Stalling {
     fn owned_info(&mut self) -> Result<OwnedInfo, bulk::Error> {
         self.media.owned_info()
     }
-    fn owned_read(&mut self, sector: u64, output: &mut Sector) -> Result<(), bulk::Error> {
-        self.physical += 1;
+    fn owned_read(&mut self, sector: u64, output: &mut [u8]) -> Result<(), bulk::Error> {
+        self.busy_us += (output.len() / SECTOR_SIZE) as u64 * READ_US;
         self.media.owned_read(sector, output)
     }
-    fn owned_write(&mut self, sector: u64, input: &Sector) -> Result<(), bulk::Error> {
-        self.physical += 2;
+    fn owned_write(&mut self, sector: u64, input: &[u8]) -> Result<(), bulk::Error> {
+        let count = (input.len() / SECTOR_SIZE) as u64;
+        self.busy_us += count * WRITE_US;
         if sector >= DATA {
-            self.records += 1;
+            self.records += count;
         }
         if core::mem::take(&mut self.stall_due) {
             self.stalled_ms += STALL_MS;
@@ -119,7 +117,7 @@ impl Session {
     fn new(ring: usize) -> Self {
         let mut disk = Stalling {
             media: Media::new(DATA + 32 * u64::from(store::CHUNK)),
-            physical: 0,
+            busy_us: 0,
             records: 0,
             stalled_ms: 0,
             stall_due: false,

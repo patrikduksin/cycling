@@ -312,8 +312,9 @@ pub struct Health {
     /// Companion frames that failed their check, UART errors and lost
     /// input, since power-on.
     pub companion_errors: u32,
-    /// The slowest card write since the record before, and the card's
-    /// recoveries since power-on.
+    /// The slowest card write call since the record before (on the C606 a
+    /// run of up to eight sectors with its read-back, not one sector), and
+    /// the card's recoveries since power-on.
     pub card_write_max_us: Option<u32>,
     pub card_recoveries: Option<u32>,
     /// Bytes the trace's spool holds and can hold; zero without a spool.

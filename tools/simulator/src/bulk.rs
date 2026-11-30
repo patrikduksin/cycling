@@ -20,9 +20,9 @@ pub enum Presence {
 }
 
 /// Fail the sector write after `after` succeed, counting each sector of a
-/// run: `partial` bytes reach the sector, the run's earlier sectors are written,
-/// then the controller stays failed until the next boot. With `power_cut`
-/// the device lost power there, and internal flash fails with it.
+/// run: `partial` bytes reach the sector, the run's earlier sectors are
+/// written, and the controller stays failed until the next boot. With
+/// `power_cut` the device lost power there, and internal flash fails with it.
 #[derive(Clone, Copy, Debug)]
 pub struct BulkFault {
     pub after: u32,

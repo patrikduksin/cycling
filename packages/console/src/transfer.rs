@@ -760,8 +760,7 @@ impl Session {
                 };
                 // The records of one chunk come in one medium read; `next`
                 // goes on past a chunk's end and tells a hole from the end.
-                let fit = (MAX_PAYLOAD / store::PAYLOAD) as u32;
-                let run = reader.next_run(&pull.store, &mut vol, out, request.count.min(fit));
+                let run = reader.next_run(&pull.store, &mut vol, out, request.count);
                 let (mut length, mut records) = match run {
                     Ok(run) => run,
                     Err(e) => return Reply::error(store_error(e)),

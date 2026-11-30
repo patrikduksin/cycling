@@ -326,13 +326,7 @@ impl Session<'_> {
             }
             Ok(running_contents)
         })?;
-        self.boot(
-            rom,
-            &metadata,
-            target.slot(),
-            running,
-            running_contents,
-        )?;
+        self.boot(rom, &metadata, target.slot(), running, running_contents)?;
         println!(
             "Ready for work {:.1} s after the task started.",
             started.elapsed().as_secs_f64()

@@ -487,7 +487,10 @@ fn a_full_store_lists_in_pages() {
     let (status, _, count, _) = host.call(op::STORE_LIST, 0, 0, b"traces/");
     assert_eq!((status, count as usize), (status::OK, page));
     let (status, _, count, list) = host.call(op::STORE_LIST, page as u64, 0, b"traces/");
-    assert_eq!((status, count as usize), (status::OK, store::CAPACITY - page));
+    assert_eq!(
+        (status, count as usize),
+        (status::OK, store::CAPACITY - page)
+    );
     assert_eq!(&list[..11], std::format!("traces/{page:04}").as_bytes());
 }
 

@@ -20,12 +20,11 @@ fn upload_read(part: &[u8]) -> Event<'_> {
     })
 }
 
-/// One C606 MMC operation in physical sector operations: every owned
-/// operation reads the MBR and the ownership marker again, and a write is
-/// read back. The worst append (64 reads, 39 writes) is then 309 reads and
-/// 39 programs, which take 125 ms or more; this charges each physical
-/// operation its share of that.
-const PHYSICAL_US: u64 = 125_000 / (309 + 39);
+/// The worst append measured on the C606: its microseconds, sector reads and
+/// programs.
+const WORST_APPEND: (u64, u64, u64) = (125_000, 309, 39);
+/// One physical sector operation's share of [`WORST_APPEND`].
+const PHYSICAL_US: u64 = WORST_APPEND.0 / (WORST_APPEND.1 + WORST_APPEND.2);
 
 /// How long the card stalls one write in [`STALL_EVERY_MS`]: the worst
 /// append, a chunk link that must rewrite every metadata sector.
@@ -56,11 +55,11 @@ impl ReadWrite for Stalling {
         self.media.owned_info()
     }
     fn owned_read(&mut self, sector: u64, output: &mut Sector) -> Result<(), bulk::Error> {
-        self.physical += 3;
+        self.physical += 1;
         self.media.owned_read(sector, output)
     }
     fn owned_write(&mut self, sector: u64, input: &Sector) -> Result<(), bulk::Error> {
-        self.physical += 4;
+        self.physical += 2;
         if sector >= DATA {
             self.records += 1;
         }
@@ -447,7 +446,7 @@ mod file {
     use super::*;
     use crate::volume::{self, Table, Volume};
 
-    const REGION: u64 = 5_777_407;
+    const REGION: u64 = 7_733_248;
 
     fn table(media: &mut Media, sector: &mut Sector) -> Table {
         match volume::read(media, sector).unwrap() {

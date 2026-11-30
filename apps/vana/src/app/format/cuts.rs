@@ -16,7 +16,7 @@ use std::vec::Vec;
 use vana_domain::testing::{EraseTear, Rng};
 
 const SECTOR: usize = 4096;
-const CARD_SECTORS: u64 = 5_777_407;
+const CARD_SECTORS: u64 = 7_733_248;
 const REGIONS: [(Region, usize); 3] = [
     (Region::Configuration, 2 * SECTOR),
     (Region::Data, 4 * SECTOR),

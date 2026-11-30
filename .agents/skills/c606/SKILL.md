@@ -17,9 +17,8 @@ through the [remote device skill](../remote-device/SKILL.md).
 | `cargo dev backup` | One-time full-flash backup into private `.local/device`. With a backup there, it verifies it against the device instead and never overwrites it. |
 | `cargo dev flash` | Builds the firmware, writes the slot that is not selected, verifies it, checks the stub's MD5 of every `[owned]` range is unchanged, selects and boots it, and returns once its console admits work. |
 | `cargo dev rollback` | Validates the cycling image in the other slot and boots it. No slot writes. |
-| `cargo dev stock` | Full restore of the verified 16 MiB backup. Asks for confirmation (`--confirm-restore` skips it). |
+| `cargo dev stock` | Full restore of the verified 16 MiB backup. The eMMC is not in it. Asks for confirmation (`--confirm-restore` skips it). |
 | `cargo dev stock-select` (alias `boot-stock`) | Boots slot A without rewriting flash, only while it still holds the verified stock image. |
-| `cargo dev flash-maintenance` | `flash` with the MMC maintenance image (`cargo dev build --variant maintenance`) instead of the firmware; `cargo dev flash` returns to the firmware. |
 | `cargo dev flash-image` | `flash` for an image built elsewhere: writes the existing `.local/cycling.bin` (or `--image PATH`) without building. |
 | `cargo dev monitor` | Reads USB output without resetting (`--seconds N`, default 15). |
 
@@ -45,12 +44,7 @@ backup is `.local/device/flash.bin` with its `manifest.json`.
   console to answer `INFO`, whose `slot=` field reports the booted slot, then
   until read-only `SETTINGS` stops answering `BUSY starting`. A device in
   charging standby is woken once with `POWER WAKE`. Silence or a different
-  slot reselects the previous slot and fails with the reason. The maintenance
-  image (`cargo dev flash-maintenance`) marks its descriptor version
-  `+maintenance`; for such an image (new, rollback target or previous slot) the
-  check uses the maintenance protocol's INFO frame instead (that build has no
-  JSON console and needs working MMC). That frame has no slot, so OTA selection
-  names the booted slot. A reset
+  slot reselects the previous slot and fails with the reason. A reset
   failure after the selection was written (for example ROM download mode) also
   reselects the previous slot from freshly read metadata.
 - A check that fails in download mode before anything is selected (another
@@ -66,6 +60,9 @@ backup is `.local/device/flash.bin` with its `manifest.json`.
   boot. `cargo dev format` reports each store and `cargo dev format --confirm`
   wipes them all; there is no other way to bring old rides or settings back
   into use ([volumes](../../../docs/mmc-volumes.md#format)).
+- `stock` restores the internal flash only. The eMMC holds cycling's volumes
+  from sector 0 and no stock data; stock booted on it finds no FAT32 and
+  formats the whole card, rides, traces and terrain pack included.
 - Never use generic flashing tools or write the backup by hand. The recovered
   layout assumes secure boot and flash encryption are disabled.
 - The first backup needs an explicit `--port` or `CYCLING_PORT`, because port
@@ -144,10 +141,8 @@ Before a ride, leave a release image on the device: `cargo dev flash --release`.
 VANA and the diagnostic
 harness are always compiled into it. The `[build].variants` of
 [device.toml](../../../devices/c606/device.toml) add other images through
-`cargo dev build --variant NAME`: `maintenance` (the MMC maintenance image that
-`cargo dev flash-maintenance` builds, with no
-JSON console) and `scripted-gnss` (positioning reads scripted NMEA sentences in
-place of the GPS receiver).
+`cargo dev build --variant NAME`: `scripted-gnss` (positioning reads scripted
+NMEA sentences in place of the GPS receiver).
 
 - Record firmware revision, device timestamps, collection state and traffic
   with results.

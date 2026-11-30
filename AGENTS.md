@@ -76,13 +76,14 @@ Read the [C606 skill](.agents/skills/c606/SKILL.md) before flashing, serial
 access or device tests. It owns the procedure; these rules always apply:
 
 - Change device firmware only through `cargo dev backup`, `cargo dev flash`,
-  `cargo dev flash-maintenance`, `cargo dev rollback`, `cargo dev stock` and
-  `cargo dev stock-select`.
+  `cargo dev rollback`, `cargo dev stock` and `cargo dev stock-select`.
 - Stock lives in the verified private backup, not on the device: cycling may
   occupy both A/B application slots, and `cargo dev stock` restores the complete
-  backup. Never touch eFuses. Preserve
-  the bootloader and partition table. No vendor filesystem writes outside that
-  full restore.
+  backup of the 16 MiB internal flash. Never touch eFuses. Preserve the
+  bootloader and partition table.
+- The whole eMMC belongs to cycling: its volume table is at sector 0, and no
+  backup holds stock's card data. Stock booted after a restore finds no FAT32
+  and formats the whole card.
 - A flash keeps settings and rides while their formats are unchanged:
   `cargo dev flash` compares the stub's MD5 of the owned reservations before and
   after the write. Each persisted format has one version byte. A format change

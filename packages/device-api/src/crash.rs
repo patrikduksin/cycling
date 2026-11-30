@@ -173,7 +173,6 @@ impl Marker {
 pub enum Image {
     #[default]
     Rider,
-    Maintenance,
     ScriptedGnss,
 }
 
@@ -191,7 +190,6 @@ impl Build {
     const fn bits(self) -> u32 {
         let image = match self.image {
             Image::Rider => 0,
-            Image::Maintenance => 1,
             Image::ScriptedGnss => 2,
         };
         self.dirty as u32 | image << 3 | (self.dev as u32) << 5
@@ -205,7 +203,6 @@ impl Build {
         }
         let image = match bits >> 3 & 0x3 {
             0 => Image::Rider,
-            1 => Image::Maintenance,
             2 => Image::ScriptedGnss,
             _ => return None,
         };
@@ -236,7 +233,6 @@ impl core::fmt::Display for Suffix {
         }
         f.write_str(match self.0.image {
             Image::Rider => "",
-            Image::Maintenance => "-maintenance",
             Image::ScriptedGnss => "-scripted-gnss",
         })
     }
@@ -481,8 +477,7 @@ mod tests {
         for (dirty, dev, image, elf) in [
             (false, false, Image::Rider, ""),
             (false, true, Image::Rider, "-dev"),
-            (true, false, Image::Maintenance, "-dirty-maintenance"),
-            (true, true, Image::Maintenance, "-dirty-dev-maintenance"),
+            (true, true, Image::Rider, "-dirty-dev"),
             (false, false, Image::ScriptedGnss, "-scripted-gnss"),
             (true, false, Image::ScriptedGnss, "-dirty-scripted-gnss"),
         ] {

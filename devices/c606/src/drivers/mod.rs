@@ -3,8 +3,6 @@ pub mod ant_protocol;
 pub mod bluetooth;
 pub mod bonding;
 pub mod boot_slot;
-#[cfg(all(feature = "hardware", feature = "bulk-maintenance"))]
-pub mod bulk_maintenance;
 #[cfg(feature = "hardware")]
 pub mod clock_rtc;
 pub mod companion;

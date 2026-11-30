@@ -85,14 +85,7 @@ fn the_c606_manifest_caps_images_below_the_owned_ranges() {
 fn only_a_complete_cycling_image_under_the_cap_is_flashable() {
     let layout = c606();
     let good = image(&layout, b"0.1.0", 100);
-    assert!(
-        !CyclingImage::parse(good.clone(), &layout)
-            .unwrap()
-            .maintenance
-    );
-    let maintenance =
-        CyclingImage::parse(image(&layout, b"0.1.0+maintenance", 100), &layout).unwrap();
-    assert!(maintenance.maintenance);
+    assert!(CyclingImage::parse(good.clone(), &layout).is_ok());
 
     let mut tail = good.clone();
     tail.push(0);

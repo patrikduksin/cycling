@@ -121,19 +121,11 @@ fn init() -> Resources {
         psram.allocator_probe,
         psram.allocator_alignment
     );
-    // Ordinary read-only access. No mount, card register writes or implicit
-    // application namespace: vendor data remains owned by stock.
     let bulk = match sdmmc::open(
         p.SDHOST, p.GPIO13, p.GPIO14, p.GPIO16, p.GPIO17, p.GPIO18, p.GPIO15,
     ) {
         Ok(reader) => {
             use device_api::bulk::Read;
-            // Rides append to the owned region from the main loop. At 400 kHz
-            // each checked append takes about 80 ms; 20 MHz (validated for
-            // owned reads and writes in #108) keeps it to a few milliseconds.
-            // A failed switch leaves the medium failed, and rides fall back
-            // to the internal journal. Maintenance keeps its explicit clock.
-            #[cfg(not(feature = "bulk-maintenance"))]
             let reader = {
                 let mut reader = reader;
                 if let Err(error) = reader.clock(20_000_000) {
@@ -157,7 +149,7 @@ fn init() -> Resources {
                 last_read_us: 0,
             });
             println!(
-                "CYCLING_SDMMC ready mode=read-only sectors={} sector_size={} width={} clock_hz={}",
+                "CYCLING_SDMMC ready sectors={} sector_size={} width={} clock_hz={}",
                 info.sectors, info.sector_size, info.bus_width, info.clock_hz
             );
             Some(reader)
@@ -568,7 +560,6 @@ impl Bulk {
                 let started = embassy_time::Instant::now();
                 self.1 = Some(started);
                 let recovered = reader.recover();
-                #[cfg(not(feature = "bulk-maintenance"))]
                 let recovered = recovered.and_then(|()| reader.clock(20_000_000));
                 sdmmc::HEALTH.recovered(recovered.is_ok(), started.elapsed().as_millis());
                 log::warn!(target: "mmc", "auto recover ok={}", recovered.is_ok());
@@ -577,12 +568,6 @@ impl Bulk {
             }
             other => other,
         }
-    }
-}
-#[cfg(feature = "bulk-maintenance")]
-impl Bulk {
-    pub(super) fn maintenance_reader(self) -> Option<sdmmc::Reader<'static>> {
-        self.0
     }
 }
 impl device_api::bulk::Read for Bulk {

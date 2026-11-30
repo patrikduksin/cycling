@@ -214,7 +214,7 @@ impl device_api::bulk::ReadWrite for OwnedMedia {
     }
     fn owned_info(&mut self) -> Result<device_api::bulk::OwnedInfo, device_api::bulk::Error> {
         Ok(device_api::bulk::OwnedInfo {
-            start_sector: 1_955_841,
+            start_sector: 0,
             sectors: 3,
             sector_size: 512,
         })
@@ -262,7 +262,7 @@ fn owned_status_and_read_use_only_relative_capability() {
     assert_eq!(run(Command::MmcOwned, &mut media, &mut output), "OK");
     assert_eq!(
         output,
-        "start_sector=1955841 sectors=3 sector_size=512 access=read-write-relative"
+        "start_sector=0 sectors=3 sector_size=512 access=read-write-relative"
     );
     assert!(media.reads.is_empty());
     output.clear();

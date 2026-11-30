@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::string::String;
 use std::vec::Vec;
 
-const C606: u64 = 5_777_407;
+const C606: u64 = 7_733_248;
 
 #[derive(Default)]
 struct Media {
@@ -20,7 +20,7 @@ impl ReadWrite for Media {
     }
     fn owned_info(&mut self) -> Result<OwnedInfo, Error> {
         Ok(OwnedInfo {
-            start_sector: 1_955_841,
+            start_sector: 0,
             sectors: C606,
             sector_size: 512,
         })
@@ -305,7 +305,7 @@ fn line_commands_report_volumes_terrain_and_files() {
         volumes::execute(volumes::Command::Status, &mut media, &mut out),
         "OK"
     );
-    assert_eq!(out, "layout=blank sectors=5777407");
+    assert_eq!(out, "layout=blank sectors=7733248");
     out.clear();
     assert_eq!(
         volumes::execute(volumes::Command::Terrain, &mut media, &mut out),
@@ -316,7 +316,7 @@ fn line_commands_report_volumes_terrain_and_files() {
     volumes::execute(volumes::Command::Status, &mut media, &mut out);
     assert_eq!(
         out,
-        "layout=volumes sectors=5777407 generation=1 unallocated=0 rides=2048+2097152 files=2099200+524288 terrain=2623488+2621440 store=5244928+532479"
+        "layout=volumes sectors=7733248 generation=1 unallocated=0 rides=2048+2097152 files=2099200+524288 terrain=2623488+2621440 store=5244928+2488320"
     );
     out.clear();
     volumes::execute(volumes::Command::Terrain, &mut media, &mut out);
@@ -371,7 +371,7 @@ fn line_commands_format_and_report_the_store() {
     );
     assert!(media.written.is_empty());
     volumes::execute(volumes::Command::Init, &mut media, &mut out);
-    assert!(out.ends_with(" store=5244928+532479"), "{out}");
+    assert!(out.ends_with(" store=5244928+2488320"), "{out}");
     out.clear();
     assert_eq!(
         volumes::execute(volumes::Command::Store, &mut media, &mut out),
@@ -387,7 +387,7 @@ fn line_commands_format_and_report_the_store() {
     volumes::execute(volumes::Command::Store, &mut media, &mut out);
     assert!(
         out.starts_with(
-            "state=ready files=0 capacity=64 chunks=1039 free=1039 generation=1 store="
+            "state=ready files=0 capacity=120 chunks=4859 free=4859 generation=1 store="
         ),
         "{out}"
     );
@@ -403,7 +403,7 @@ fn line_commands_format_and_report_the_store() {
     out.clear();
     volumes::execute(volumes::Command::Store, &mut media, &mut out);
     assert!(
-        out.starts_with("state=ready files=10 capacity=64 chunks=1039 free=1029 "),
+        out.starts_with("state=ready files=10 capacity=120 chunks=4859 free=4849 "),
         "{out}"
     );
     out.clear();
@@ -416,8 +416,8 @@ fn line_commands_format_and_report_the_store() {
     for (line, parsed) in [
         ("", Some(volumes::Command::Store)),
         ("LIST", Some(volumes::Command::StoreList(0))),
-        ("LIST 63", Some(volumes::Command::StoreList(63))),
-        ("LIST 64", None),
+        ("LIST 119", Some(volumes::Command::StoreList(119))),
+        ("LIST 120", None),
         ("DELETE traces/1", None),
         ("FORMAT CONFIRM", Some(volumes::Command::StoreFormat)),
         ("FORMAT", None),
@@ -468,6 +468,30 @@ fn record_traces(media: &mut Media, records: u32) -> Vec<u8> {
 }
 
 #[test]
+fn a_full_store_lists_in_pages() {
+    use firmware_services::store::{self, Name};
+    let mut host = Host::new();
+    let mut out = String::new();
+    volumes::execute(volumes::Command::StoreFormat, &mut host.media, &mut out);
+    {
+        let mut sector = [0u8; 512];
+        let mut vol =
+            firmware_services::volume::open(&mut host.media, &volume::STORE, &mut sector).unwrap();
+        let mut mounted = store::mount(&mut vol, &mut sector).unwrap();
+        for i in 0..store::CAPACITY {
+            let name = Name::new(&std::format!("traces/{i:04}")).unwrap();
+            mounted.create(&mut vol, &name, None, &mut sector).unwrap();
+        }
+    }
+    let page = STORE_PAGE;
+    let (status, _, count, _) = host.call(op::STORE_LIST, 0, 0, b"traces/");
+    assert_eq!((status, count as usize), (status::OK, page));
+    let (status, _, count, list) = host.call(op::STORE_LIST, page as u64, 0, b"traces/");
+    assert_eq!((status, count as usize), (status::OK, store::CAPACITY - page));
+    assert_eq!(&list[..11], std::format!("traces/{page:04}").as_bytes());
+}
+
+#[test]
 fn store_files_are_listed_pulled_by_record_range_and_deleted() {
     let mut host = Host::new();
     assert_eq!(
@@ -509,7 +533,7 @@ fn store_files_are_listed_pulled_by_record_range_and_deleted() {
     }
     assert_eq!(at, u64::from(records));
     assert!(pulled == trace, "the pulled trace differs");
-    let (table, dir) = (9, 1);
+    let (table, dir) = (38, 1);
     let rest =
         u64::from(firmware_services::store::CHUNK - records % firmware_services::store::CHUNK);
     let overhead = host.media.reads - reads - u64::from(records);
@@ -613,7 +637,7 @@ fn only_the_owners_store_format_replaces_a_corrupt_store() {
         "OK"
     );
     assert!(
-        out.starts_with("state=ready files=0 capacity=64 chunks=1039 free=1039 generation=1 "),
+        out.starts_with("state=ready files=0 capacity=120 chunks=4859 free=4859 generation=1 "),
         "{out}"
     );
     let mut other = media.written[&start];

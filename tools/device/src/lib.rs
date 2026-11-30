@@ -7,7 +7,6 @@ mod fitted;
 mod harness;
 mod layout;
 mod logs;
-mod maintenance;
 mod nightly;
 mod ops;
 mod remote;
@@ -98,7 +97,6 @@ device ops (cargo dev <op> [--port TTY] [--device NAME]):
   flash              build the firmware, write the slot not running, check every owned
                      range is unchanged, boot it and return once it admits work;
                      --release flashes the release image riders ride, not the dev build
-  flash-maintenance  flash with the MMC maintenance image
   flash-image        flash .local/cycling.bin (or --image PATH) without building
   rollback           boot the validated cycling image in the other slot
   stock              restore the complete verified backup (--confirm-restore skips the prompt)
@@ -187,7 +185,6 @@ impl Args {
 const DEVICE_OPS: &[&str] = &[
     "backup",
     "flash",
-    "flash-maintenance",
     "flash-image",
     "rollback",
     "stock",
@@ -305,7 +302,7 @@ fn local(paths: &Paths, op: &str, args: &[String]) -> Result<ExitCode> {
     }
     let firmware = |action| -> Result<ExitCode> {
         if std::env::var_os("CYCLING_FLASHER").is_some() {
-            return Err("behind the browser bridge, run backup, flash, flash-image, rollback, stock and stock-select as `cycling <op>` until the web rewrite; the maintenance image flashes only on a local device".into());
+            return Err("behind the browser bridge, run backup, flash, flash-image, rollback, stock and stock-select as `cycling <op>` until the web rewrite".into());
         }
         let layout = layout::Layout::selected(&paths.root, device.as_deref())?;
         let lock = usb::DeviceLock::acquire(paths)?;
@@ -314,16 +311,13 @@ fn local(paths: &Paths, op: &str, args: &[String]) -> Result<ExitCode> {
         Ok(ExitCode::SUCCESS)
     };
     match op {
-        "flash" | "flash-maintenance" => {
+        "flash" => {
             let release = args.take_flag("release");
             args.done()?;
             let mut build = cargo(&paths.root);
             build.args(["dev", "build"]);
             if release {
                 build.arg("--release");
-            }
-            if op == "flash-maintenance" {
-                build.args(["--variant", "maintenance"]);
             }
             let built = build
                 .status()

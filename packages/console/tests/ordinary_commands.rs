@@ -9,7 +9,7 @@ use std::string::String;
 use std::vec::Vec;
 
 const SECTOR: usize = 4096;
-const C606_SECTORS: u64 = 5_777_407;
+const C606_SECTORS: u64 = 7_733_248;
 const SECTORS: usize = 64;
 
 struct Panel;

@@ -30,11 +30,10 @@ pub enum Task {
     TimeSync,
     Dhcp,
     Http,
-    Maintenance,
 }
 
 impl Task {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 13] = [
         Self::Main,
         Self::Console,
         Self::Power,
@@ -48,7 +47,6 @@ impl Task {
         Self::TimeSync,
         Self::Dhcp,
         Self::Http,
-        Self::Maintenance,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -66,7 +64,6 @@ impl Task {
             Self::TimeSync => "time",
             Self::Dhcp => "dhcp",
             Self::Http => "http",
-            Self::Maintenance => "maintenance",
         }
     }
 }

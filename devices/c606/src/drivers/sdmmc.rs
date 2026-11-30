@@ -1,5 +1,3 @@
-//! Bounded ESP32-S3 SD/MMC backend with explicit raw maintenance writes.
-//!
 //! The low-level host sequence is adapted from the Apache-2.0 OR MIT licensed
 //! `esp-hal` 1.2.1 SDMMC driver. The project remains pinned to HAL 1.1.2, so
 //! this module uses the already-matched ESP32-S3 PAC directly while retaining
@@ -35,8 +33,6 @@ use esp_hal::time::Duration;
 use esp_hal::time::Instant;
 
 const SLOT: u8 = 1;
-/// Maximum contiguous raw maintenance read (one IDMAC descriptor).
-pub const MAX_READ_SECTORS: usize = 7;
 const COMMAND_TIMEOUT: Duration = Duration::from_millis(150);
 const BUSY_TIMEOUT: Duration = Duration::from_millis(500);
 const INIT_TIMEOUT: Duration = Duration::from_millis(1_200);
@@ -121,13 +117,10 @@ pub enum Stage {
     Clock = 2,
     Read = 3,
     Transfer = 4,
-    Binding = 5,
-    Recover = 6,
+    Recover = 5,
 }
 
-const STAGES: [&str; 7] = [
-    "none", "open", "clock", "read", "transfer", "binding", "recover",
-];
+const STAGES: [&str; 6] = ["none", "open", "clock", "read", "transfer", "recover"];
 const ERRORS: [&str; 18] = [
     "unknown",
     "timeout",
@@ -261,10 +254,6 @@ struct Descriptor {
 #[repr(C, align(4))]
 struct Sector([u8; 512]);
 
-#[cfg(feature = "bulk-maintenance")]
-#[repr(C, align(4))]
-struct Blocks([u8; MAX_READ_SECTORS * 512]);
-
 struct Host<'d> {
     _peripheral: SDHOST<'d>,
 }
@@ -342,16 +331,15 @@ impl<'d> Host<'d> {
     }
 
     fn set_bus_1bit_400khz(&mut self) -> Result<(), Error> {
-        self.set_bus_width(false);
+        self.set_bus_one_bit();
         self.set_clock(100)
     }
 
-    fn set_bus_width(&mut self, four: bool) {
+    fn set_bus_one_bit(&mut self) {
         // SAFETY: only slot 1's bit changes; other slots' bits are written back unchanged.
         registers().ctype().modify(|rd, w| unsafe {
             let width4 = rd.card_width4().bits() & !(1 << SLOT);
-            w.card_width4()
-                .bits(width4 | if four { 1 << SLOT } else { 0 });
+            w.card_width4().bits(width4);
             w.card_width8().bits(rd.card_width8().bits() & !(1 << SLOT))
         });
     }
@@ -469,7 +457,7 @@ impl<'d> Host<'d> {
     }
 
     fn read_sector(&mut self, argument: u32, sector: &mut Sector) -> Result<[u32; 4], Error> {
-        self.data_command(17, argument, &mut sector.0, false)
+        self.data_command(17, argument, sector, false)
     }
 
     fn reset_card(&mut self) -> Result<(), Error> {
@@ -558,15 +546,13 @@ pub fn open<'d>(
     let report = report?;
     Ok(Reader {
         host,
-        pins,
+        _pins: pins,
         report,
         failed: false,
         reads: 0,
         failures: 0,
         last_read_us: 0,
         clock_hz: 400_000,
-        bus_width: 1,
-        owned_binding: None,
     })
 }
 
@@ -574,167 +560,33 @@ pub fn open<'d>(
 /// buffers are stack-allocated internal RAM, never caller-owned external RAM.
 pub struct Reader<'d> {
     host: Host<'d>,
-    /// Owns the routed GPIOs for the media lifetime; dropping it detaches
-    /// them. Also switched between one- and four-bit data lanes.
-    pins: Pins<'d>,
+    _pins: Pins<'d>,
     report: Report,
     failed: bool,
     reads: u32,
     failures: u32,
     last_read_us: u64,
     clock_hz: u32,
-    bus_width: u8,
-    owned_binding: Option<u32>,
 }
 impl Reader<'_> {
-    /// Explicit maintenance-only MMC SDR four-bit mode. CMD6 selects volatile
-    /// POWER_CLASS and BUS_WIDTH; clock rate and persistent settings stay
-    /// unchanged. Failure locks media access until CMD0-based recovery.
-    #[cfg(feature = "bulk-maintenance")]
-    pub fn wide_read_mode(&mut self) -> Result<(), device_api::bulk::Error> {
-        if self.failed {
-            return Err(device_api::bulk::Error::Failed);
-        }
-        if self.report.kind != Kind::Mmc {
-            return Err(device_api::bulk::Error::Unsupported);
-        }
-        if self.bus_width == 4 {
-            return Ok(());
-        }
-        let mut before = Sector([0; 512]);
-        let mut ext_csd = Sector([0; 512]);
-        let result = (|| {
-            self.ready()?;
-            self.host.read_sector(0, &mut before)?;
-            self.host.read_sector_command(8, 0, &mut ext_csd)?;
-            Ok(())
-        })();
-        self.complete(result)?;
-        // ESP-IDF v5.5 sdmmc_init_mmc_read_ext_csd selects the low nibble of
-        // PWR_CL_26_360 for four-bit SDR at <=26MHz and the recovered 3.3V rail.
-        // POWER_CLASS is R/W/E_P: CMD0 resets it, unlike persistent boot settings.
-        let power_class = ext_csd.0[203] & 0x0f;
-        let previous_class = ext_csd.0[187];
-        let identity = [
-            ext_csd.0[192],
-            ext_csd.0[194],
-            ext_csd.0[196],
-            ext_csd.0[231],
-        ];
-        let capacity = u32::from_le_bytes(ext_csd.0[212..216].try_into().unwrap());
-        let result = (|| {
-            if previous_class != power_class {
-                // Set the card-advertised power class before widening the bus,
-                // as sdmmc_init_mmc_bus_width does. It changes no voltage rail.
-                let argument = 0x03bb_0001 | (u32::from(power_class) << 8);
-                check_r1(
-                    self.host
-                        .command(6, argument, ResponseLen::Short, true, true, true)?[0],
-                )?;
-                self.ready()?;
-                self.host.read_sector_command(8, 0, &mut ext_csd)?;
-                if ext_csd.0[187] != power_class {
-                    return Err(Error::Readback);
-                }
-            }
-            // ESP-IDF v5.5 sdmmc_mmc_switch: WRITE_BYTE=3, BUS_WIDTH=183,
-            // four-bit SDR=1, normal command set=1. BUS_WIDTH is write-only,
-            // so validate actual data transport instead of reading that byte.
-            check_r1(
-                self.host
-                    .command(6, 0x03b7_0101, ResponseLen::Short, true, true, true)?[0],
-            )?;
-            self.ready()?;
-            self.pins.connect_four_bit();
-            self.host.set_bus_width(true);
-            self.host.read_sector_command(8, 0, &mut ext_csd)?;
-            if ext_csd.0[187] != power_class
-                || identity
-                    != [
-                        ext_csd.0[192],
-                        ext_csd.0[194],
-                        ext_csd.0[196],
-                        ext_csd.0[231],
-                    ]
-                || capacity != u32::from_le_bytes(ext_csd.0[212..216].try_into().unwrap())
-            {
-                return Err(Error::Readback);
-            }
-            // A sector read exercises every data lane and is compared against
-            // the one-bit read taken immediately before this volatile switch.
-            self.host.read_sector(0, &mut ext_csd)?;
-            if before.0 != ext_csd.0 {
-                return Err(Error::Readback);
-            }
-            self.ready()
-        })();
-        self.complete(result)?;
-        self.bus_width = 4;
-        Ok(())
-    }
-
-    /// Bounded raw read. Callers may use external RAM; only the internal bounce
-    /// buffer is exposed to DMA. No output is copied on an incomplete transfer.
-    #[cfg(feature = "bulk-maintenance")]
-    pub fn read_blocks(
+    fn write_verified(
         &mut self,
-        start: u64,
-        output: &mut [u8],
-    ) -> Result<(), device_api::bulk::Error> {
-        let address = self.range(start, output.len())?;
-        let mut buffer = Blocks([0; MAX_READ_SECTORS * 512]);
-        let started = Instant::now();
-        let index = if output.len() == 512 { 17 } else { 18 };
-        let result = (|| {
-            if index == 18 && start + (output.len() / 512) as u64 == self.report.sectors {
-                // Hardware showed open-ended CMD18 can read beyond the final
-                // address before CMD12 reaches the card. Bound this edge with
-                // CMD17 rather than issuing configuration/count commands.
-                for (i, sector) in buffer.0[..output.len()].chunks_exact_mut(512).enumerate() {
-                    let argument = firmware_services::bulk::address(
-                        start + i as u64,
-                        self.report.sectors,
-                        self.report.high_capacity,
-                    )
-                    .map_err(|_| Error::Protocol(ProtocolError::Capacity))?;
-                    self.host.data_command(17, argument, sector, false)?;
-                }
-            } else {
-                self.host
-                    .data_command(index, address, &mut buffer.0[..output.len()], false)?;
-            }
-            self.ready()
-        })();
-        self.last_read_us = started.elapsed().as_micros();
-        self.complete(result)?;
-        output.copy_from_slice(&buffer.0[..output.len()]);
-        self.reads = self.reads.saturating_add((output.len() / 512) as u32);
-        Ok(())
-    }
-
-    /// Explicit maintenance primitive: one CMD24, programming completion and
-    /// CMD13 status, then byte-for-byte readback. Failure is ambiguous: never
-    /// automatically retry a write. Recovery must precede further media access.
-    #[cfg(feature = "bulk-maintenance")]
-    pub fn write_sector_verified(
-        &mut self,
-        start: u64,
-        input: &[u8; 512],
-    ) -> Result<(), device_api::bulk::Error> {
-        self.write_raw_verified(start, input)
-    }
-
-    fn write_raw_verified(
-        &mut self,
-        start: u64,
+        sector: u64,
         input: &[u8; 512],
     ) -> Result<(), device_api::bulk::Error> {
         super::sdmmc_probe::refuse_writes_while_cached(self.report.cache_enabled)?;
-        let address = self.range(start, 512)?;
+        if self.failed {
+            return Err(device_api::bulk::Error::Failed);
+        }
+        let address = firmware_services::bulk::address(
+            sector,
+            self.report.sectors,
+            self.report.high_capacity,
+        )?;
         let mut buffer = Sector(*input);
         let started = Instant::now();
         let result = (|| {
-            self.host.data_command(24, address, &mut buffer.0, true)?;
+            self.host.data_command(24, address, &mut buffer, true)?;
             self.ready()?;
             self.host.read_sector(address, &mut buffer)?;
             if buffer.0 != *input {
@@ -747,51 +599,12 @@ impl Reader<'_> {
         self.complete(result)
     }
 
-    fn validate_owned(&mut self) -> Result<device_api::bulk::OwnedInfo, device_api::bulk::Error> {
-        use device_api::bulk::Read;
-        let total = self.info()?.sectors;
-        let mut mbr = [0; 512];
-        self.read(0, &mut mbr)?;
-        let layout = firmware_services::bulk::parse_mbr(&mbr, total)?;
-        let mut marker = [0; 512];
-        self.read(layout.custom_start, &mut marker)?;
-        let info = firmware_services::bulk::parse_owned(&mbr, &marker, total)?;
-        let binding = firmware_services::checksum::crc32(&mbr);
-        if self
-            .owned_binding
-            .is_some_and(|previous| previous != binding)
-        {
-            self.failed = true;
-            self.failures = self.failures.saturating_add(1);
-            HEALTH.record(Stage::Binding, Error::Readback);
-            return Err(device_api::bulk::Error::Failed);
-        }
-        self.owned_binding = Some(binding);
-        Ok(info)
-    }
-
-    fn range(&self, start: u64, bytes: usize) -> Result<u32, device_api::bulk::Error> {
-        use device_api::bulk::Error;
-        use firmware_services::bulk::address;
-        if self.failed {
-            return Err(Error::Failed);
-        }
-        if bytes == 0 || !bytes.is_multiple_of(512) || bytes > MAX_READ_SECTORS * 512 {
-            return Err(Error::Range);
-        }
-        let last = start
-            .checked_add((bytes / 512 - 1) as u64)
-            .ok_or(Error::Range)?;
-        address(last, self.report.sectors, self.report.high_capacity)?;
-        address(start, self.report.sectors, self.report.high_capacity)
-    }
-
     fn complete(&mut self, result: Result<(), Error>) -> Result<(), device_api::bulk::Error> {
         result.map_err(|error| {
             self.failed = true;
             self.failures = self.failures.saturating_add(1);
             HEALTH.record(Stage::Transfer, error);
-            log::warn!(target: "mmc", "maintenance transfer failed error={:?}; recover required", error);
+            log::warn!(target: "mmc", "transfer failed error={:?}; recover required", error);
             device_api::bulk::Error::Failed
         })
     }
@@ -828,25 +641,26 @@ impl device_api::bulk::ReadWrite for Reader<'_> {
     }
     fn owned_info(&mut self) -> Result<device_api::bulk::OwnedInfo, device_api::bulk::Error> {
         super::sdmmc_probe::refuse_writes_while_cached(self.report.cache_enabled)?;
-        self.validate_owned()
+        let sectors = device_api::bulk::Read::info(self)?.sectors;
+        Ok(device_api::bulk::OwnedInfo {
+            start_sector: 0,
+            sectors,
+            sector_size: 512,
+        })
     }
     fn owned_read(
         &mut self,
         sector: u64,
         output: &mut [u8; 512],
     ) -> Result<(), device_api::bulk::Error> {
-        let info = self.validate_owned()?;
-        device_api::bulk::Read::read(self, info.address(sector)?, output)
+        device_api::bulk::Read::read(self, sector, output)
     }
     fn owned_write(
         &mut self,
         sector: u64,
         input: &[u8; 512],
     ) -> Result<(), device_api::bulk::Error> {
-        // Re-read both ownership sectors immediately before every write. There
-        // is one host owner and no await between validation and CMD24.
-        let info = self.validate_owned()?;
-        self.write_raw_verified(info.address(sector)?, input)
+        self.write_verified(sector, input)
     }
 }
 
@@ -859,7 +673,7 @@ impl device_api::bulk::Read for Reader<'_> {
             sectors: self.report.sectors,
             sector_size: 512,
             clock_hz: self.clock_hz,
-            bus_width: self.bus_width,
+            bus_width: 1,
             reads: self.reads,
             failures: self.failures,
             last_read_us: self.last_read_us,
@@ -910,9 +724,6 @@ impl device_api::bulk::Read for Reader<'_> {
     }
     fn recover(&mut self) -> Result<(), device_api::bulk::Error> {
         self.failed = true;
-        // CMD0 uses CMD only and resets the card's volatile bus width. Release
-        // extra data outputs even when a previous CMD6 completion was uncertain.
-        self.pins.idle_extra_data();
         let result = (|| {
             self.host.initialize()?;
             self.host.init_clocks()?;
@@ -933,32 +744,12 @@ impl device_api::bulk::Read for Reader<'_> {
         }
         self.report = report;
         self.clock_hz = 400_000;
-        self.bus_width = 1;
         self.failed = false;
         Ok(())
     }
 }
 
 impl Pins<'_> {
-    #[cfg(feature = "bulk-maintenance")]
-    fn connect_four_bit(&mut self) {
-        configure_bidir(
-            &mut self.data1,
-            InputSignal::SDHOST_CDATA_IN_21,
-            OutputSignal::SDHOST_CDATA_OUT_21,
-        );
-        configure_bidir(
-            &mut self.data2,
-            InputSignal::SDHOST_CDATA_IN_22,
-            OutputSignal::SDHOST_CDATA_OUT_22,
-        );
-        configure_bidir(
-            &mut self.data3,
-            InputSignal::SDHOST_CDATA_IN_23,
-            OutputSignal::SDHOST_CDATA_OUT_23,
-        );
-    }
-
     fn idle_extra_data(&mut self) {
         for (pin, input, output) in [
             (
@@ -1168,14 +959,14 @@ impl Host<'_> {
             return self.read_sector(argument, sector);
         }
         // MMC EXT_CSD uses the same single-block data phase with CMD8.
-        self.data_command(index, argument, &mut sector.0, false)
+        self.data_command(index, argument, sector, false)
     }
 
     fn data_command(
         &mut self,
         index: u8,
         argument: u32,
-        buffer: &mut [u8],
+        buffer: &mut Sector,
         write: bool,
     ) -> Result<[u32; 4], Error> {
         let r = registers();
@@ -1195,12 +986,12 @@ impl Host<'_> {
         r.idsts().write(|w| unsafe { w.bits(u32::MAX) });
         // SAFETY: 512-byte blocks, the only size this driver transfers.
         r.blksiz().write(|w| unsafe { w.bits(512) });
-        // SAFETY: callers bound buffer.len() to MAX_READ_SECTORS * 512 bytes.
-        r.bytcnt().write(|w| unsafe { w.bits(buffer.len() as u32) });
+        // SAFETY: one 512-byte sector.
+        r.bytcnt().write(|w| unsafe { w.bits(512) });
         let mut descriptor = Descriptor {
             flags: DESC_OWN | DESC_CHAINED | DESC_FIRST | DESC_LAST,
-            sizes: buffer.len() as u32,
-            buffer: buffer.as_mut_ptr() as u32,
+            sizes: 512,
+            buffer: buffer.0.as_mut_ptr() as u32,
             next: 0,
         };
         compiler_fence(Ordering::SeqCst);

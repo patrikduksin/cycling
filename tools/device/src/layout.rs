@@ -9,7 +9,6 @@ use crate::Result;
 
 pub const SECTOR: u32 = 0x1000;
 const APP_DESC_MAGIC: u32 = 0xABCD_5432;
-const MAINTENANCE_MARK: &[u8] = b"+maintenance";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Slot {
@@ -381,7 +380,7 @@ pub fn image_span(data: &[u8]) -> Result<Option<usize>> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Contents {
-    Cycling { maintenance: bool },
+    Cycling,
     Stock,
     Other,
 }
@@ -389,9 +388,7 @@ pub enum Contents {
 impl Contents {
     pub fn of(header: &[u8], stock: &[u8], layout: &Layout) -> Contents {
         if is_cycling(header, layout) {
-            Contents::Cycling {
-                maintenance: speaks_maintenance(header),
-            }
+            Contents::Cycling
         } else if header.len() >= SECTOR as usize
             && stock.get(..SECTOR as usize) == Some(&header[..SECTOR as usize])
         {
@@ -403,8 +400,7 @@ impl Contents {
 
     pub fn word(self) -> &'static str {
         match self {
-            Contents::Cycling { maintenance: false } => "cycling",
-            Contents::Cycling { maintenance: true } => "cycling maintenance",
+            Contents::Cycling => "cycling",
             Contents::Stock => "stock",
             Contents::Other => "other",
         }
@@ -427,14 +423,9 @@ pub fn is_cycling(header: &[u8], layout: &Layout) -> bool {
         && trimmed(&header[0x50..0x70]) == layout.project
 }
 
-fn speaks_maintenance(header: &[u8]) -> bool {
-    header.len() >= 0x50 && trimmed(&header[0x30..0x50]).ends_with(MAINTENANCE_MARK)
-}
-
 #[derive(Debug)]
 pub struct CyclingImage {
     bytes: Vec<u8>,
-    pub maintenance: bool,
 }
 
 impl CyclingImage {
@@ -451,8 +442,7 @@ impl CyclingImage {
             is_cycling(&bytes, layout),
             "Image is not cycling firmware (application descriptor mismatch)",
         )?;
-        let maintenance = speaks_maintenance(&bytes);
-        Ok(CyclingImage { bytes, maintenance })
+        Ok(CyclingImage { bytes })
     }
 
     pub fn bytes(&self) -> &[u8] {

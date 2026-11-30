@@ -201,9 +201,7 @@ const fn is_one(value: Option<&str>) -> bool {
 const BUILD: device_api::crash::Build = device_api::crash::Build {
     dirty: is_one(option_env!("CYCLING_BUILD_DIRTY")),
     dev: is_one(option_env!("CYCLING_BUILD_DEV")),
-    image: if cfg!(feature = "bulk-maintenance") {
-        device_api::crash::Image::Maintenance
-    } else if cfg!(feature = "scripted-gnss") {
+    image: if cfg!(feature = "scripted-gnss") {
         device_api::crash::Image::ScriptedGnss
     } else {
         device_api::crash::Image::Rider

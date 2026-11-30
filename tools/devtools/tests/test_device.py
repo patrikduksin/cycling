@@ -491,20 +491,8 @@ class AbFlashTests(Workspace):
 
 class ReviewFixTests(Workspace):
     def test_a_silent_previous_slot_is_named_for_what_it_holds(self):
-        maintenance = image(version=b'0.1.0+maintenance')
-        self.assertEqual(device.silent_image('cycling', maintenance, C606), 'the maintenance image')
-        self.assertIsNone(device.silent_image('cycling', image(), C606))
-        self.assertEqual(device.silent_image('stock', stock_image(), C606), 'stock')
-
-    def test_the_maintenance_image_is_left_to_cargo_dev(self):
-        maintenance = image(version=b'0.1.0+maintenance')
-        self.assertTrue(device.speaks_maintenance(maintenance, C606))
-        self.assertFalse(device.speaks_maintenance(image(), C606))
-        self.assertFalse(device.speaks_maintenance(stock_image(), C606))
-        self.candidate(maintenance)
-        with self.assertRaisesRegex(RuntimeError, 'cargo dev flash-maintenance'):
-            self.main('flash')
-        self.assertEqual(self.selected(), 0)
+        self.assertIsNone(device.silent_image('cycling'))
+        self.assertEqual(device.silent_image('stock'), 'stock')
 
     def test_backup_refuses_to_record_cycling_in_slot_a_as_stock(self):
         self.candidate(image())

@@ -62,7 +62,7 @@ impl ReadWrite for Media {
             return Err(MediaError::Failed);
         }
         Ok(OwnedInfo {
-            start_sector: 1_955_841,
+            start_sector: 0,
             sectors: self.sectors,
             sector_size: 512,
         })

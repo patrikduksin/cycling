@@ -94,7 +94,7 @@ impl ReadWrite for Media {
             return Err(MediaError::Unavailable);
         }
         Ok(OwnedInfo {
-            start_sector: 1_955_841,
+            start_sector: 0,
             sectors: self.sectors,
             sector_size: 512,
         })

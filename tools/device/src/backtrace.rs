@@ -168,7 +168,7 @@ mod tests {
         let (elf, commit) = choose_elf("CRASH commit=abc1234 elf=abc1234-dirty uptime=3", &paths);
         assert_eq!(elf, dir.join(".local/elf/abc1234-dirty.elf"));
         assert_eq!(commit.as_deref(), Some("abc1234"));
-        let (elf, _) = choose_elf("elf=abc1234-maintenance", &paths);
+        let (elf, _) = choose_elf("elf=abc1234-scripted-gnss", &paths);
         assert_eq!(elf, dir.join(".local/cycling.elf"));
         std::fs::remove_dir_all(dir).unwrap();
     }

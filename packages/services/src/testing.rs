@@ -13,10 +13,8 @@ pub type Sector = [u8; SECTOR_SIZE];
 pub struct Media {
     pub sectors: u64,
     pub written: BTreeMap<u64, Sector>,
-    /// Sectors written and read.
     pub writes: u64,
     pub reads: u64,
-    /// Reads and writes, one per run.
     pub commands: u64,
     /// Cut power at this sector write (counted from now); it leaves the
     /// sector torn.
@@ -87,7 +85,6 @@ impl Media {
         self.off = false;
     }
 
-    /// One command for a run of `count` sectors from `index`.
     fn command(&mut self, index: u64, count: usize) -> Result<(), Error> {
         if self.off {
             return Err(Error::Unavailable);
@@ -144,8 +141,6 @@ impl ReadWrite for Media {
         Ok(())
     }
 
-    /// A run lands one sector after another, so a cut tears any sector of it
-    /// and leaves the earlier ones written.
     fn owned_write(&mut self, index: u64, input: &[u8]) -> Result<(), Error> {
         let run = bulk::sectors(input)?;
         self.command(index, run.len())?;

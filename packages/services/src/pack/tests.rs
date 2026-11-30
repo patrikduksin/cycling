@@ -29,14 +29,12 @@ fn chunk(data: &[u8], index: u64) -> Sector {
     sector
 }
 
-/// Data sectors `index..index + count` as one run, padded with zeros.
 fn run(data: &[u8], index: u64, count: u64) -> Vec<u8> {
     (index..index + count)
         .flat_map(|i| chunk(data, i))
         .collect()
 }
 
-/// Writes the pack in runs of up to 8 sectors, as the transfer session does.
 fn install(media: &mut Media, data: &[u8]) -> Header {
     let mut s = sector();
     let mut writer = begin(media, spec(data), &mut s).unwrap();
@@ -192,8 +190,6 @@ fn a_resumed_write_verifies_what_landed_and_continues_from_the_first_gap() {
 
 #[test]
 fn power_cuts_never_expose_a_mixed_or_unverified_pack() {
-    // Cut at every sector write of a replacement, with every tear, then
-    // finish it. Data goes out in runs of 3, so cuts land inside runs.
     let old = content(3 * 512 + 9, 10);
     let new = content(4 * 512 + 100, 11);
     let mut rng = Rng::new(12);
@@ -296,7 +292,6 @@ fn a_run_is_one_medium_write_and_a_torn_one_is_written_again_from_its_first_sect
         let before = media.commands;
         writer.write(&mut media, 0, &run(&data, 0, 8)).unwrap();
         assert_eq!(media.commands - before, 1);
-        // The cut tears the run's sector `at` and leaves the earlier ones.
         media.cut = Some((at, Tear::Prefix(100)));
         assert_eq!(
             writer.write(&mut media, 8, &run(&data, 8, 8)),

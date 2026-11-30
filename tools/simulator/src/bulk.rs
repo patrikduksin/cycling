@@ -202,7 +202,6 @@ impl SimBulk {
         Self { tap, ..self }
     }
 
-    /// Taps the result of one command on a run of `count` sectors.
     fn fold_device_result(
         &self,
         op: StorageOp,
@@ -345,8 +344,6 @@ impl ReadWrite for SimBulk {
 }
 
 impl SimBulk {
-    /// The run lands one sector after another, so a fault tears any sector
-    /// of it and leaves the earlier ones written.
     fn write(&mut self, sector: u64, run: &[[u8; SECTOR_SIZE]]) -> Result<(), Error> {
         self.answer(StorageOp::Write, sector, run.len())
             .map_err(|fault| fault.error.bulk())?;

@@ -239,8 +239,7 @@ pub fn restore(
     Ok(())
 }
 
-/// Raw CRC32 of `count` data sectors from `start`, for host readback checks,
-/// read in runs as long as `scratch`.
+/// Raw CRC32 of `count` data sectors from `start`, for host readback checks.
 pub fn crc(
     media: &mut impl Medium,
     start: u64,
@@ -316,9 +315,8 @@ impl Writer {
     }
 
     /// Write the run of data sectors `data` holds from `index`, which must be
-    /// the next one, with one medium write. A failed write may have changed
-    /// any sector of the run and leaves the cursor at `index`; write the run
-    /// again.
+    /// the next one. A failed write may have changed any sector of the run
+    /// and leaves the cursor at `index`; write the run again.
     pub fn write(&mut self, media: &mut impl Medium, index: u64, data: &[u8]) -> Result<(), Error> {
         let run = bulk::sectors(data).map_err(|_| Error::Range)?;
         if index != self.cursor || index + run.len() as u64 > self.header.sectors() {
@@ -333,9 +331,8 @@ impl Writer {
         Ok(())
     }
 
-    /// Read back up to `MAX_VERIFY` sectors from the cursor, in runs as long
-    /// as `scratch`, and move past them if their whole-sector CRC is
-    /// `expected`.
+    /// Read back up to `MAX_VERIFY` sectors from the cursor and move past them
+    /// if their whole-sector CRC is `expected`.
     pub fn verify(
         &mut self,
         media: &mut impl Medium,
@@ -408,8 +405,7 @@ impl Pack {
     }
 
     /// Copy pack bytes from `offset` into `output`, returning how many (fewer
-    /// at the end of the pack), in at most three medium reads
-    /// ([`sealed::read_bytes`]).
+    /// at the end of the pack).
     pub fn read(
         &self,
         media: &mut impl Medium,

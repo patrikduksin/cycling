@@ -34,9 +34,21 @@ use esp_hal::time::Instant;
 use static_cell::ConstStaticCell;
 
 const SLOT: u8 = 1;
-/// Sectors one multi-block command moves: one IDMAC descriptor over the
-/// bounce buffer, and the transfer session's 4 KiB payload.
-const RUN: usize = 8;
+pub const RUN: usize = 8;
+
+/// EXT_CSD byte offsets (JESD84-B51 section 7.4).
+const EXT_CSD_BUS_WIDTH: u8 = 183;
+const EXT_CSD_HS_TIMING: u8 = 185;
+const EXT_CSD_POWER_CLASS: u8 = 187;
+const EXT_CSD_CARD_TYPE: usize = 196;
+const EXT_CSD_PWR_CL_52_360: usize = 202;
+const EXT_CSD_PWR_CL_26_360: usize = 203;
+/// CARD_TYPE bit: high-speed SDR up to 52 MHz.
+const CARD_TYPE_HS_52: u8 = 1 << 1;
+const BUS_WIDTH_4_SDR: u8 = 1;
+/// CMD6 SWITCH: access mode WRITE_BYTE, normal command set.
+const SWITCH_WRITE_BYTE: u32 = 3 << 24;
+const SWITCH_COMMAND_SET_NORMAL: u32 = 1;
 const COMMAND_TIMEOUT: Duration = Duration::from_millis(150);
 const BUSY_TIMEOUT: Duration = Duration::from_millis(500);
 const INIT_TIMEOUT: Duration = Duration::from_millis(1_200);
@@ -472,10 +484,8 @@ impl<'d> Host<'d> {
         self.data_command(17, argument, &mut sector.0, false)
     }
 
-    /// Move `buffer` (whole sectors, at most `RUN`) from or to the card at
-    /// `argument`: CMD17/CMD24 for one sector, otherwise CMD23 with the
-    /// count, then CMD18/CMD25. A counted transfer ends on its own, so no
-    /// CMD12 follows and the card never reads past the run.
+    /// A CMD23-counted CMD18/CMD25 ends on its own, so no CMD12 follows and
+    /// the card never reads past the run.
     fn transfer(&mut self, argument: u32, buffer: &mut [u8], write: bool) -> Result<(), Error> {
         let count = buffer.len() / 512;
         let index = match (count, write) {
@@ -591,11 +601,10 @@ pub fn open<'d>(
 }
 
 /// Host and pin tokens remain owned for the complete media lifetime. All DMA
-/// buffers are stack-allocated internal RAM, never caller-owned external RAM.
+/// buffers are internal RAM (the stack, or `BLOCKS`), never caller-owned
+/// external RAM.
 pub struct Reader<'d> {
     host: Host<'d>,
-    /// Owns the routed GPIOs for the media lifetime; dropping it detaches
-    /// them. Also switched between one- and four-bit data lanes.
     pins: Pins<'d>,
     blocks: &'static mut Blocks,
     report: Report,
@@ -608,12 +617,10 @@ pub struct Reader<'d> {
     high_speed: bool,
 }
 impl Reader<'_> {
-    /// Bring an identified card from one-bit 400 kHz to its working bus: for
-    /// MMC, CMD6 selects POWER_CLASS, four-bit SDR BUS_WIDTH and HS_TIMING,
-    /// then the host runs at 40 MHz; SD stays one-bit at 20 MHz. EXT_CSD and
-    /// sector 0 read on the new bus must match what the one-bit bus read.
-    /// These settings are volatile: CMD0 in `recover` drops them, and
-    /// `recover` configures again. Failure locks media access until then.
+    /// Bring an identified card from one-bit 400 kHz to its working bus: an
+    /// MMC to four bits at 40 MHz, or 20 MHz without high-speed SDR; an SD
+    /// card to one bit at 20 MHz. Failure locks media access until `recover`,
+    /// which configures again.
     pub fn configure(&mut self) -> Result<(), device_api::bulk::Error> {
         if self.failed {
             return Err(device_api::bulk::Error::Failed);
@@ -633,31 +640,40 @@ impl Reader<'_> {
 
     fn widen(&mut self) -> Result<(), Error> {
         let mut before = Sector([0; 512]);
+        let mut after = Sector([0; 512]);
         let mut ext_csd = Sector([0; 512]);
         self.ready()?;
         self.host.read_sector(0, &mut before)?;
         self.host.read_sector_command(8, 0, &mut ext_csd)?;
         let fields = |ext_csd: &Sector| {
             let e = &ext_csd.0;
-            [e[192], e[194], e[196], e[231], e[212], e[213], e[214], e[215]]
+            let card_type = e[EXT_CSD_CARD_TYPE];
+            [
+                e[192], e[194], card_type, e[231], e[212], e[213], e[214], e[215],
+            ]
         };
         let identity = fields(&ext_csd);
-        // CARD_TYPE bit 1: high-speed SDR up to 52 MHz.
-        let high_speed = ext_csd.0[196] & 0b10 != 0;
+        let high_speed = ext_csd.0[EXT_CSD_CARD_TYPE] & CARD_TYPE_HS_52 != 0;
         // ESP-IDF v5.5 sdmmc_init_mmc_read_ext_csd: the low (four-bit) nibble
         // of PWR_CL_52_360 above 26 MHz, of PWR_CL_26_360 at or below it, for
         // the 3.3 V rail. POWER_CLASS is volatile and changes no voltage.
-        let power_class = ext_csd.0[if high_speed { 202 } else { 203 }] & 0x0f;
-        if ext_csd.0[187] != power_class {
-            self.switch(187, power_class)?;
+        let class_byte = if high_speed {
+            EXT_CSD_PWR_CL_52_360
+        } else {
+            EXT_CSD_PWR_CL_26_360
+        };
+        let power_class = ext_csd.0[class_byte] & 0x0f;
+        let power_class_at = usize::from(EXT_CSD_POWER_CLASS);
+        if ext_csd.0[power_class_at] != power_class {
+            self.switch(EXT_CSD_POWER_CLASS, power_class)?;
         }
         // BUS_WIDTH is write-only, so the reads below on four lanes prove it.
-        self.switch(183, 1)?;
+        self.switch(EXT_CSD_BUS_WIDTH, BUS_WIDTH_4_SDR)?;
         self.pins.connect_four_bit();
         self.host.set_bus_width(true);
         self.bus_width = 4;
         if high_speed {
-            self.switch(185, 1)?;
+            self.switch(EXT_CSD_HS_TIMING, 1)?;
             self.host.set_clock(1)?;
             self.clock_hz = 40_000_000;
             self.high_speed = true;
@@ -666,25 +682,24 @@ impl Reader<'_> {
             self.clock_hz = 20_000_000;
         }
         self.host.read_sector_command(8, 0, &mut ext_csd)?;
-        if ext_csd.0[187] != power_class
-            || ext_csd.0[185] != u8::from(high_speed)
+        if ext_csd.0[power_class_at] != power_class
+            || ext_csd.0[usize::from(EXT_CSD_HS_TIMING)] != u8::from(high_speed)
             || fields(&ext_csd) != identity
         {
             return Err(Error::Readback);
         }
-        // Sector 0 crosses every data lane at the new clock; compare it with
-        // the one-bit read taken before the switches.
-        self.host.read_sector(0, &mut ext_csd)?;
-        if ext_csd.0 != before.0 {
+        self.host.read_sector(0, &mut after)?;
+        if after.0 != before.0 {
             return Err(Error::Readback);
         }
         Ok(())
     }
 
-    /// ESP-IDF v5.5 sdmmc_mmc_switch: WRITE_BYTE `value` at EXT_CSD `index`,
-    /// normal command set, then wait until the card is back in TRAN.
     fn switch(&mut self, index: u8, value: u8) -> Result<(), Error> {
-        let argument = 0x0300_0001 | u32::from(index) << 16 | u32::from(value) << 8;
+        let argument = SWITCH_WRITE_BYTE
+            | u32::from(index) << 16
+            | u32::from(value) << 8
+            | SWITCH_COMMAND_SET_NORMAL;
         check_r1(
             self.host
                 .command(6, argument, ResponseLen::Short, true, true, true)?[0],
@@ -692,9 +707,7 @@ impl Reader<'_> {
         self.ready()
     }
 
-    /// The card address of `sector`, after checking that the run of `count`
-    /// sectors from it is on the card.
-    fn run(&self, sector: u64, count: usize) -> Result<u32, device_api::bulk::Error> {
+    fn run_address(&self, sector: u64, count: usize) -> Result<u32, device_api::bulk::Error> {
         if self.failed {
             return Err(device_api::bulk::Error::Failed);
         }
@@ -705,23 +718,26 @@ impl Reader<'_> {
         firmware_services::bulk::address(sector, self.report.sectors, self.report.high_capacity)
     }
 
-    /// Each piece of at most `RUN` sectors of a run from card address
-    /// `address`: its address and its byte range in the caller's buffer.
     fn pieces(
         &self,
         address: u32,
         count: usize,
     ) -> impl Iterator<Item = (u32, core::ops::Range<usize>)> + use<> {
         let step = if self.report.high_capacity { 1 } else { 512 };
-        (0..count).step_by(RUN).map(move |at| {
-            let end = (at + RUN).min(count);
+        // CMD23 is optional on SD cards; every eMMC has it.
+        let longest = match self.report.kind {
+            Kind::Mmc => RUN,
+            Kind::Sd => 1,
+        };
+        (0..count).step_by(longest).map(move |at| {
+            let end = (at + longest).min(count);
             (address + at as u32 * step, at * 512..end * 512)
         })
     }
 
     fn read_run(&mut self, sector: u64, output: &mut [u8]) -> Result<(), device_api::bulk::Error> {
         let count = device_api::bulk::sectors_mut(output)?.len();
-        let address = self.run(sector, count)?;
+        let address = self.run_address(sector, count)?;
         let started = Instant::now();
         let mut result = Ok(());
         for (address, bytes) in self.pieces(address, count) {
@@ -744,12 +760,10 @@ impl Reader<'_> {
         Ok(())
     }
 
-    /// Write each piece of the run, wait for programming and TRAN, then read
-    /// the piece back with one command and compare it with `input`.
     fn write_verified(&mut self, sector: u64, input: &[u8]) -> Result<(), device_api::bulk::Error> {
         super::sdmmc_probe::refuse_writes_while_cached(self.report.cache_enabled)?;
         let count = device_api::bulk::sectors(input)?.len();
-        let address = self.run(sector, count)?;
+        let address = self.run_address(sector, count)?;
         let started = Instant::now();
         let mut result = Ok(());
         for (address, bytes) in self.pieces(address, count) {
@@ -824,7 +838,11 @@ impl device_api::bulk::ReadWrite for Reader<'_> {
             sector_size: 512,
         })
     }
-    fn owned_read(&mut self, sector: u64, output: &mut [u8]) -> Result<(), device_api::bulk::Error> {
+    fn owned_read(
+        &mut self,
+        sector: u64,
+        output: &mut [u8],
+    ) -> Result<(), device_api::bulk::Error> {
         self.read_run(sector, output)
     }
     fn owned_write(&mut self, sector: u64, input: &[u8]) -> Result<(), device_api::bulk::Error> {
@@ -855,7 +873,6 @@ impl device_api::bulk::Read for Reader<'_> {
             400_000 => 100,
             4_000_000 => 10,
             20_000_000 => 2,
-            // Past the 26 MHz legacy limit only on HS_TIMING.
             40_000_000 if self.high_speed => 1,
             _ => return Err(device_api::bulk::Error::Range),
         };
@@ -873,8 +890,7 @@ impl device_api::bulk::Read for Reader<'_> {
     }
     fn recover(&mut self) -> Result<(), device_api::bulk::Error> {
         self.failed = true;
-        // CMD0 uses CMD only and resets the card's volatile bus width. Release
-        // extra data outputs even when a previous CMD6 completion was uncertain.
+        // CMD0 uses CMD only and resets the card's volatile bus width.
         self.pins.idle_extra_data();
         self.bus_width = 1;
         self.high_speed = false;

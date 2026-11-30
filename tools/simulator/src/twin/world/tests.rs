@@ -62,7 +62,6 @@ fn recorded(sectors: &[u64], after: &[Event<'_>]) -> Vec<u8> {
     )
 }
 
-/// The trace of a pass that makes the card accesses `access` makes.
 fn recorded_by(access: impl FnOnce(&mut dyn ReadWrite), after: &[Event<'_>]) -> Vec<u8> {
     let mut file = vec![0u8; 4096];
     let header = trace::Header {
@@ -159,8 +158,6 @@ fn runs_of_sectors_read_and_written_replay_as_recorded() {
     let faithful = world.report(&trace).faithful.unwrap();
     assert_eq!(faithful.exclusions, [], "{faithful}");
 
-    // A later read of one sector inside a recorded run gets its bytes; a
-    // run past what the trace holds leaves the recorded world.
     let mut world = replaying(trace, None);
     run(&mut world, PLAIN, 8).unwrap();
     let third = &held[3 * SECTOR_SIZE..4 * SECTOR_SIZE];

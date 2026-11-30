@@ -73,7 +73,6 @@ impl ReadWrite for Media {
         }
         Ok(())
     }
-    /// A run lands one sector after another, so a cut tears any sector of it.
     fn owned_write(&mut self, index: u64, input: &[u8]) -> Result<(), MediaError> {
         for (at, sector) in (index..).zip(bulk::sectors(input)?) {
             self.write_one(at, sector)?;

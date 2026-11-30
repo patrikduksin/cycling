@@ -241,7 +241,6 @@ impl ReadWrite for Cut {
         self.region.owned_read(index, out)
     }
 
-    /// A run lands one sector after another, so the cut can fall inside it.
     fn owned_write(&mut self, index: u64, input: &[u8]) -> Result<(), MediaError> {
         for (index, input) in (index..).zip(bulk::sectors(input)?) {
             if self.writes == 0 {

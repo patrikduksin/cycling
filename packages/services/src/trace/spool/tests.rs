@@ -22,19 +22,13 @@ fn upload_read(part: &[u8]) -> Event<'_> {
 
 /// One sector read, and one sector write with its read-back, as one command
 /// each on the C606's four-bit 40 MHz bus: the slowest average `MMC BENCH`
-/// timed (2026-11-30). A run of sectors costs less per sector.
+/// timed (2026-11-30).
 const READ_US: u64 = 135;
 const WRITE_US: u64 = 670;
 
-/// How long the card stalls one write in [`STALL_EVERY_MS`]: the worst
-/// append, a chunk link that reads 201 sectors and writes 111 (`store`'s
-/// cost table), at one command a sector.
 const STALL_MS: u64 = (201 * READ_US + 111 * WRITE_US).div_ceil(1_000);
 const STALL_EVERY_MS: u64 = 30_000;
 
-/// A store on media that takes time: each pass lasts its 10 ms plus the
-/// time its sector reads and writes took, during which the recorder records
-/// nothing.
 /// Now and then a write stalls for [`STALL_MS`].
 struct Stalling {
     media: Media,

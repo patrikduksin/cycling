@@ -367,8 +367,6 @@ impl<'a, M: ReadWrite> Volume<'a, M> {
         self.extent
     }
 
-    /// The address of the run `bytes` holds from `sector`, or `Range` unless
-    /// the whole run lies inside the volume.
     fn address(&self, sector: u64, bytes: &[u8]) -> Result<u64, MediaError> {
         let count = bulk::sectors(bytes)?.len() as u64;
         match sector.checked_add(count) {

@@ -11,8 +11,8 @@ pub enum Command {
     },
     MmcClock(u32),
     MmcRecover,
-    /// Time reads and same-bytes rewrites of `count` sectors from `sector`,
-    /// one sector a command and then a run a command (the board times them).
+    /// Time reads and same-bytes rewrites of the runs that cover `count`
+    /// sectors from `sector`, one sector a command and then a run a command.
     MmcBench {
         sector: u64,
         count: u16,

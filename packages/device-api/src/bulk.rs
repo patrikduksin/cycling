@@ -81,8 +81,8 @@ impl OwnedInfo {
 ///
 /// Reads and writes move a run of contiguous sectors from `sector`: the
 /// buffer holds one or more whole sectors ([`sectors`]), and a buffer of any
-/// other length is [`Error::Range`]. One run costs the medium one command,
-/// so sequential users pass the longest run they hold.
+/// other length is [`Error::Range`]. Sequential users pass the longest run
+/// they hold.
 #[capability(id = 4)]
 pub trait ReadWrite {
     #[request]

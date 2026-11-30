@@ -604,7 +604,11 @@ impl device_api::bulk::ReadWrite for Bulk {
     fn owned_info(&mut self) -> Result<device_api::bulk::OwnedInfo, device_api::bulk::Error> {
         self.with_recovery(|reader| reader.owned_info())
     }
-    fn owned_read(&mut self, sector: u64, output: &mut [u8]) -> Result<(), device_api::bulk::Error> {
+    fn owned_read(
+        &mut self,
+        sector: u64,
+        output: &mut [u8],
+    ) -> Result<(), device_api::bulk::Error> {
         self.with_recovery(|reader| reader.owned_read(sector, &mut *output))
     }
     fn owned_write(&mut self, sector: u64, input: &[u8]) -> Result<(), device_api::bulk::Error> {

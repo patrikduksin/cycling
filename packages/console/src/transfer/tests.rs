@@ -546,8 +546,6 @@ fn store_files_are_listed_pulled_by_record_range_and_deleted() {
     let (table, dir) = (38, 1);
     let rest =
         u64::from(firmware_services::store::CHUNK - records % firmware_services::store::CHUNK);
-    // Each request reads its first eight records in one run, and the
-    // shorter records that still fit one at a time.
     let pull = host.media.reads - reads;
     assert!(
         pull <= 5 * requests + dir + 3 * table + 2 * rest,

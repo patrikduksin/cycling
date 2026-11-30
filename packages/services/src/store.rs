@@ -724,13 +724,10 @@ impl Store {
         Ok(self.payload(sector, id, number))
     }
 
-    /// The sector of record `index` in `chunk`.
     fn at(&self, chunk: u32, index: u32) -> u64 {
         DATA + u64::from(chunk) * u64::from(self.head.chunk) + u64::from(index)
     }
 
-    /// The payload length of `sector` when it holds record `number` of file
-    /// `id`, whole.
     fn payload(&self, sector: &Sector, id: u32, number: u32) -> Option<usize> {
         let length = usize::from(get_u16(sector, 20));
         let valid = sector[..4] == RECORD[..]
@@ -1343,8 +1340,8 @@ impl Reader {
     }
 
     /// Read the next records of the current chunk, at most `limit` and one
-    /// per whole sector of `out`, with one medium read into `out`, and pack
-    /// their payloads at its start. Returns their bytes and count. Stops
+    /// per whole sector of `out`, and pack their payloads at its start.
+    /// Returns their bytes and count. Stops
     /// before a record that does not read back and at the chunk's end:
     /// [`Reader::next`] then tells a hole from the end and moves on.
     pub fn next_run(

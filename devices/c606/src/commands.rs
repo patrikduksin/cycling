@@ -341,10 +341,8 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::FirmwareShell
     }
 }
 
-/// `MMC BENCH sector count`: microseconds per sector to read `count` sectors
-/// from `sector` one sector a command, then eight a command, and to rewrite
-/// the bytes just read the same two ways, each write read back as always.
-/// The card's contents do not change.
+/// `MMC BENCH sector count`: microseconds per sector to read, then rewrite
+/// with the bytes just read, one sector a command and a run a command.
 #[inline(never)]
 fn mmc_bench(
     bulk: &mut device::board::Bulk,
@@ -353,16 +351,18 @@ fn mmc_bench(
     out: &mut dyn Write,
 ) -> &'static str {
     use device_api::bulk::ReadWrite;
-    let mut run = [0u8; 8 * 512];
-    let runs = u64::from(count).div_ceil(8);
+    const RUN: usize = device::drivers::sdmmc::RUN;
+    let mut run = [0u8; RUN * 512];
+    let runs = u64::from(count).div_ceil(RUN as u64);
     let mut took = [0u64; 4];
-    for at in (0..runs).map(|k| sector + k * 8) {
-        let mut timed = |slot: usize, op: &mut dyn FnMut() -> Result<(), device_api::bulk::Error>| {
-            let started = embassy_time::Instant::now();
-            let result = op();
-            took[slot] += started.elapsed().as_micros();
-            result
-        };
+    for at in (0..runs).map(|k| sector + k * RUN as u64) {
+        let mut timed =
+            |slot: usize, op: &mut dyn FnMut() -> Result<(), device_api::bulk::Error>| {
+                let started = embassy_time::Instant::now();
+                let result = op();
+                took[slot] += started.elapsed().as_micros();
+                result
+            };
         let result = timed(0, &mut || {
             for (i, one) in run.chunks_exact_mut(512).enumerate() {
                 bulk.owned_read(at + i as u64, one)?;
@@ -383,7 +383,7 @@ fn mmc_bench(
             return "FAILED";
         }
     }
-    let sectors = runs * 8;
+    let sectors = runs * RUN as u64;
     let _ = write!(
         out,
         "sectors={sectors} read_one_us={} read_run_us={} write_one_us={} write_run_us={}",

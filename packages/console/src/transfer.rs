@@ -474,8 +474,6 @@ impl Session {
                 }
                 match writer.write(&mut vol, request.arg, payload) {
                     Ok(()) => Reply::ok(writer.cursor(), 0, 0),
-                    // The cursor stays at the run's first sector: the failed
-                    // write may have changed any sector of it.
                     Err(e) => Reply {
                         arg: writer.cursor(),
                         ..Reply::error(pack_error(e))
@@ -490,7 +488,6 @@ impl Session {
                     return Reply::error(status::RANGE);
                 }
                 let expected = get_u32(payload, 0);
-                // `out` lends its sectors as scratch until the reply is written.
                 let scratch = out.as_chunks_mut().0;
                 match writer.verify(&mut vol, u64::from(request.count), expected, scratch) {
                     Ok(verified) => {
@@ -565,7 +562,6 @@ impl Session {
             let Some(writer) = self.file.take() else {
                 return Reply::error(status::STATE);
             };
-            // `out` lends its sectors as scratch until the reply is written.
             return match writer.commit(&mut vol, request.count, out.as_chunks_mut().0) {
                 Ok(entry) => {
                     let n = file_entry(0, &entry, out);
@@ -758,8 +754,6 @@ impl Session {
                     Ok(reader) => reader,
                     Err(e) => return Reply::error(store_error(e)),
                 };
-                // The records of one chunk come in one medium read; `next`
-                // goes on past a chunk's end and tells a hole from the end.
                 let run = reader.next_run(&pull.store, &mut vol, out, request.count);
                 let (mut length, mut records) = match run {
                     Ok(run) => run,

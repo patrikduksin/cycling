@@ -457,8 +457,7 @@ impl Dir {
         Ok(None)
     }
 
-    /// Copy bytes of `entry` from `offset`, returning how many, in at most
-    /// three medium reads ([`sealed::read_bytes`]).
+    /// Copy bytes of `entry` from `offset`, returning how many.
     pub fn read(
         &self,
         media: &mut impl Medium,
@@ -476,8 +475,7 @@ impl Dir {
         Ok(wanted)
     }
 
-    /// Read `entry` completely, in runs as long as `scratch`, and compare its
-    /// CRC.
+    /// Read `entry` completely and compare its CRC.
     pub fn verify(
         &self,
         media: &mut impl Medium,
@@ -669,7 +667,6 @@ impl Writer {
     }
 
     /// Append `bytes`: whole sectors, except a final chunk that ends the file.
-    /// The whole sectors go out as one run, the final chunk padded after it.
     /// Fails with `Stale`, writing nothing, once another change committed: its
     /// files may now use this writer's sectors.
     pub fn write(&mut self, media: &mut impl Medium, bytes: &[u8]) -> Result<(), Error> {
@@ -704,8 +701,7 @@ impl Writer {
     /// Publish the file. `crc`, the host's CRC32 of the whole file, must match
     /// the bytes written and the bytes read back from the extent (another open
     /// writer may share it). Fails with `Stale` if the directory changed.
-    /// The read back goes in runs as long as `scratch`, whose first sector
-    /// also serves the directory; an empty one is `Range`.
+    /// An empty `scratch` is `Range`.
     pub fn commit(
         self,
         media: &mut impl Medium,

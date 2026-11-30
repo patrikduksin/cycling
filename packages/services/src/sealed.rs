@@ -15,9 +15,8 @@
 //! zeroed, so that a cut of the sealed write after it leaves either the whole
 //! header or no magic.
 //!
-//! A cut tears the write in progress: a single sector, or any sector of a
-//! body run, with the run's earlier sectors written and its later ones as
-//! they were. Body sectors go before the seal that vouches for them, and the
+//! A cut tears the write in progress: a single sector, or any sectors of a
+//! body run, in any order. Body sectors go before the seal that vouches for them, and the
 //! seal is written last, alone. Every store therefore commits by one sealed
 //! write that holds the checksum of what came before it, so a cut at any
 //! write, a torn body run included, leaves the store as it was before that
@@ -44,7 +43,6 @@ pub fn whole(sector: &Sector) -> bool {
 /// no raw write.
 pub trait Medium {
     fn sectors(&mut self) -> Result<u64, Error>;
-    /// Read the run of whole sectors `output` holds, from `at`.
     fn read_sectors(&mut self, at: u64, output: &mut [u8]) -> Result<(), Error>;
     fn write_sealed(&mut self, at: u64, sector: &mut Sector) -> Result<(), Error>;
     /// Write a run of whole sectors from `at` whose checksums a sealed sector

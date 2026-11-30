@@ -3,7 +3,7 @@ use crate::world::Side;
 use device_api::input::Role;
 use std::ops::RangeInclusive;
 
-/// The seeds `cycling fuzz --fixed` runs: synthetic courses only, so every
+/// The seeds `cargo dev fuzz --fixed` runs: synthetic courses only, so every
 /// machine runs the same sessions.
 pub const FIXED: RangeInclusive<u64> = 1..=200;
 

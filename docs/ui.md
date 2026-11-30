@@ -187,7 +187,8 @@ screen writes a caret.
 right. A missing reading shows `--` in the value's face and colour.
 
 The 17 faces are listed in `packages/shell/fonts/generate.py`. To change a
-face, edit that list and run `uv run packages/shell/fonts/generate.py`, which
+face, edit that list and run `uv run packages/shell/fonts/generate.py` in
+`nix develop .#python`, which
 rewrites `packages/shell/src/rendering/font/faces.rs`, then
 `uv run packages/shell/fonts/generate.py --scale 0.75`, which rewrites
 `packages/shell/src/rendering/font/faces_0_75.rs` with every face at the 3/4
@@ -355,7 +356,7 @@ A difference carries its sign: `GREEN` with "+" for a gain, `SECONDARY` with
 
 Sensor icons are drawn on a 24-unit square with round caps and 2.4-unit
 strokes, one SVG each in `apps/vana-draw/icons`. To change one, edit its SVG and
-run `uv run apps/vana-draw/icons/generate.py`, which rewrites
+run `uv run apps/vana-draw/icons/generate.py` in `nix develop .#python`, which rewrites
 `apps/vana-draw/src/icons/art.rs`. The script renders each whole icon at
 every size a screen draws it, 22 px (Home and the sensor lists), 26 px (a
 sensor's page) and 34 px, plus the 18 px refresh and plus marks and the

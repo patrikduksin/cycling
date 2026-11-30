@@ -50,14 +50,14 @@ cargo ci                            # the PR gate: tests, lints and the firmware
 cargo dev build                     # firmware with the VANA cycling app
 ```
 
-`cycling` alone lists the device tasks `cargo dev` runs. You don't need a bike computer to
+`cargo dev` alone lists the device operations. You don't need a bike computer to
 contribute: the simulator runs the screens and input on your computer. The
 [verify skill](.agents/skills/verify/SKILL.md) is how a pull request here is
 checked, reviewed and merged.
 
 Before you connect to or flash a device, read the
 [C606 guide](.agents/skills/c606/SKILL.md). Always take the backup first, and
-only change device firmware through the `cycling` tasks.
+only change device firmware through the `cargo dev` operations.
 
 ## How the code is laid out
 
@@ -69,7 +69,7 @@ only change device firmware through the `cycling` tasks.
 | `packages/shell` | Shared UI policy |
 | `packages/services` | Portable building blocks |
 | `tools/simulator` | Runs the firmware on your computer |
-| `tools/devtools` | The `cycling` command |
+| `tools/device`, `tools/xtask` | `cargo t`, `cargo ci` and `cargo dev` |
 
 More detail lives in [docs/architecture.md](docs/architecture.md).
 

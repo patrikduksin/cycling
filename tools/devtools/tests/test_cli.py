@@ -1,55 +1,65 @@
-"""The cycling task runner: every task resolves, and arguments reach the right step."""
+"""The bridge's task table: which tasks run here and which go to cargo dev."""
 
-import importlib.util
-import re
-import subprocess
-import sys
 import unittest
+from unittest.mock import patch
 
 from cycling_devtools import cli
 
 
-class StartupTests(unittest.TestCase):
-    def test_quick_tasks_load_no_thread_pool(self):
-        loaded = subprocess.run(
-            [sys.executable, '-c', 'import sys, cycling_devtools.cli; print("concurrent.futures" in sys.modules)'],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        self.assertEqual(loaded, 'False')
+class Exec(Exception):
+    pass
 
 
-class TaskTableTests(unittest.TestCase):
-    def test_names_and_aliases_are_unique(self):
-        names = [t.name for t in cli.TASKS] + [t.alias for t in cli.TASKS if t.alias]
-        self.assertEqual(len(names), len(set(names)))
+class DispatchTests(unittest.TestCase):
+    def run_task(self, *argv, flasher=None):
+        calls = []
 
-    def test_needs_name_tasks(self):
-        for task in cli.TASKS:
-            for need in task.needs:
-                self.assertIn(need, cli.BY_NAME, task.name)
+        def record(path, args, env):
+            calls.append((args, env))
+            raise Exec
 
-    def test_every_devtools_module_exists(self):
-        for task in cli.TASKS:
-            for module in re.findall(r'-m (cycling_devtools\.[\w.]+)', ' '.join(task.steps)):
-                self.assertIsNotNone(importlib.util.find_spec(module), f'{task.name}: {module}')
+        environ = {'PATH': '/bin'} | ({'CYCLING_FLASHER': flasher} if flasher else {})
+        with (
+            patch.dict(cli.os.environ, environ, clear=True),
+            patch.object(cli.os, 'chdir'),
+            patch.object(cli.os, 'execve', record),
+            patch.object(cli.os, 'execvpe', record),
+            patch.object(cli.subprocess, 'run') as run,
+        ):
+            run.return_value.returncode = 0
+            with self.assertRaises(Exec):
+                cli.main(list(argv))
+        ((args, env),) = calls
+        return args, env, [call.args[0] for call in run.call_args_list]
 
+    def test_console_tasks_are_cargo_dev_even_behind_the_bridge(self):
+        args, _, _ = self.run_task('terminal', 'INFO', flasher='/tmp/door')
+        self.assertEqual(args, ['cargo', 'dev', 'terminal', 'INFO'])
 
-class ArgumentTests(unittest.TestCase):
-    def echo(self, *steps, args=()):
-        task = cli.Task('t', 'test', steps)
-        argvs = [cli.bash(step, task, list(args), last=i == len(steps) - 1) for i, step in enumerate(steps)]
-        return [subprocess.run(argv, capture_output=True, text=True, check=True).stdout for argv in argvs]
+    def test_firmware_tasks_without_the_page_are_cargo_dev(self):
+        args, _, _ = self.run_task('backup', '--port', '/dev/ttyACM0')
+        self.assertEqual(args, ['cargo', 'dev', 'backup', '--port', '/dev/ttyACM0'])
 
-    def test_arguments_go_to_the_last_step_only(self):
-        self.assertEqual(self.echo('echo first', 'echo last', args=['a b', 'c']), ['first\n', 'last a b c\n'])
+    def test_a_bridged_flash_builds_then_flashes_through_the_page(self):
+        args, env, builds = self.run_task('flash', '--release', '--device', 'c606', flasher='/tmp/door')
+        self.assertEqual(builds, [['cargo', 'dev', 'build', '--release']])
+        self.assertEqual(args[1:], ['-m', 'cycling_devtools.device.firmware', 'flash'])
+        self.assertEqual(env['CYCLING_DEVICE'], 'c606')
 
-    def test_a_step_that_names_its_arguments_gets_no_extra_copy(self):
-        self.assertEqual(self.echo('echo --pr "$1"', args=['7']), ['--pr 7\n'])
+    def test_a_bridged_flash_image_does_not_build(self):
+        args, _, builds = self.run_task('flash-image', flasher='/tmp/door')
+        self.assertEqual(builds, [])
+        self.assertEqual(args[1:], ['-m', 'cycling_devtools.device.firmware', 'flash'])
 
-    def test_unknown_task_lists_the_tasks(self):
-        self.assertEqual(cli.main(['no-such-task']), 2)
+    def test_remote_runs_the_bridge(self):
+        args, _, _ = self.run_task('remote', '7KQM-4XP2', '--', 'cycling', 'backup')
+        self.assertEqual(
+            args[1:], ['-m', 'cycling_devtools.device.browser_bridge', '7KQM-4XP2', '--', 'cycling', 'backup']
+        )
+
+    def test_an_unknown_task_lists_the_tasks(self):
+        with patch.object(cli.os, 'chdir'):
+            self.assertEqual(cli.main(['verify']), 2)
 
 
 if __name__ == '__main__':

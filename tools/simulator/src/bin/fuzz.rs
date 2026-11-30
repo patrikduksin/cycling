@@ -23,9 +23,9 @@ const STDERR_TAIL: usize = 12;
 const SHRINK_BUDGET: Duration = Duration::from_secs(60);
 
 const USAGE: &str = "\
-usage: cycling fuzz [--minutes N | --seed S | --seeds A-B | --fixed]
-                    [--corpus PATH | --no-corpus] [--jobs N] [--out DIR]
-                    [--shrink-budget SECONDS | --no-shrink]
+usage: cargo dev fuzz [--minutes N | --seed S | --seeds A-B | --fixed]
+                      [--corpus PATH | --no-corpus] [--jobs N] [--out DIR]
+                      [--shrink-budget SECONDS | --no-shrink]
 
 Each session draws a plan from its seed: a course (synthetic, or a GPS track
 from a world log under --corpus), sensors, a card, then button presses, rides,

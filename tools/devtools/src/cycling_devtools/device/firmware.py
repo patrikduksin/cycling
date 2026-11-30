@@ -1,4 +1,9 @@
-"""Backup, A/B cycling slots, rollback and full stock restore, on the layout of the device manifest.
+"""Backup, A/B cycling slots, rollback and full stock restore through a visitor's page.
+
+The `cycling remote` bridge runs these with CYCLING_FLASHER set, so the page
+runs esptool-js next to the chip; `cargo dev` serves every local device and
+refuses the page. This goes with the web rewrite.
+
 
 Stock lives in the verified private backup, not on the device: cycling may use
 both application slots, and `stock` restores the complete flash backup. Writes
@@ -20,8 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from cycling_devtools import devices
-from cycling_devtools.device import mmc_maintenance
-from cycling_devtools.device.flasher import EsptoolFlasher, Flasher, monitor
+from cycling_devtools.device.flasher import EsptoolFlasher, Flasher
 from cycling_devtools.device.page_flasher import PageFlasher
 from cycling_devtools.device.port import add_port_argument, select_port, selected_port
 from cycling_devtools.terminal import time_sync
@@ -35,8 +39,9 @@ NAMES = 'AB'
 CONSOLE_SECONDS = 25
 BOOT_CAPTURE_SECONDS = 3
 APP_DESC_MAGIC = 0xABCD5432
-# Descriptor version suffix of bulk-maintenance builds, which speak only the binary maintenance protocol.
+# Descriptor version suffix of the MMC maintenance build, which answers no INFO: cargo dev flashes it.
 MAINTENANCE_MARK = b'+maintenance'
+MAINTENANCE_LOCAL = 'The MMC maintenance image boots only on a local device: run cargo dev flash-maintenance'
 
 
 @dataclass(frozen=True)
@@ -223,12 +228,8 @@ def restore_plan(current, backup, layout, gap=0x10000):
     return [tuple(run) for run in application] + [tuple(run) for run in reversed(boot)]
 
 
-def console_info(resolve, seconds, log, maintenance=False):
-    """Fields of the first readiness reply within seconds, else None; read-only, never resets.
-
-    Ordinary builds answer the JSON terminal's INFO. The bulk-maintenance build
-    speaks only the binary maintenance protocol, so it is asked for its INFO frame.
-    """
+def console_info(resolve, seconds, log):
+    """Fields of the first INFO reply within seconds, else None; read-only, never resets."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         fd = None
@@ -236,10 +237,6 @@ def console_info(resolve, seconds, log, maintenance=False):
             port = resolve()
             fd = open_no_reset(port)
             # The device lock is already held by this process; drive the protocol on this fd directly.
-            if maintenance:
-                connection = mmc_maintenance.Connection(port)
-                connection.fd = fd
-                return {'protocol': 'maintenance', **connection.info()}
             connection = UsbConnection(port, log)
             connection.fd, connection.request_id = fd, secrets.randbelow(1 << 30) + 1
             with open(log, 'ab') as connection.log:
@@ -268,7 +265,7 @@ def set_clock(resolve, log):
             reply = time_sync.sync(connection)
         print(f'Clock set from this machine: {reply["data"]}', flush=True)
     except (OSError, RuntimeError, TimeoutError, ValueError, termios.error) as error:
-        print(f'Clock not set ({error}); run cycling time-sync', flush=True)
+        print(f'Clock not set ({error}); run cargo dev time-sync', flush=True)
     finally:
         if fd is not None:
             os.close(fd)
@@ -429,38 +426,31 @@ class Device:
         resolve,
         seconds=CONSOLE_SECONDS,
         previous_console=True,
-        maintenance=False,
-        previous_maintenance=False,
     ):
         """Select a cycling slot and require its console; otherwise reselect the previous slot.
 
-        maintenance and previous_maintenance pick each image's readiness protocol
-        from its stored descriptor; previous_console is false when the previous slot holds stock.
+        previous_console is false when the previous slot answers no INFO: stock or the maintenance image.
         """
-        previous_probe = previous_maintenance if previous_console else None
         try:
             self.select(metadata, slot)
         except RuntimeError as error:
             # The new selection may already be written (for example, the reset
             # left ROM download mode): recover from fresh metadata.
-            self.switch_back(slot, previous, f'failed after selection ({error})', resolve, seconds, previous_probe)
-        info = console_info(resolve, seconds, LOCAL / f'{time.time_ns()}-console.log', maintenance)
+            self.switch_back(slot, previous, f'failed after selection ({error})', resolve, seconds, previous_console)
+        info = console_info(resolve, seconds, LOCAL / f'{time.time_ns()}-console.log')
         reported = None if info is None else info.get('slot')
-        if info is not None and (reported == NAMES[slot] or (maintenance and reported is None)):
-            detail = ' '.join(f'{key}={info[key]}' for key in ('commit', 'protocol') if key in info)
-            source = 'INFO' if reported else 'OTA selection (the maintenance image does not report its slot)'
-            print(f'Running slot {NAMES[slot]} per {source}; {detail}')
-            if not maintenance:
-                set_clock(resolve, LOCAL / f'{time.time_ns()}-clock.log')
+        if reported == NAMES[slot]:
+            print(f'Running slot {NAMES[slot]} per INFO; commit={info.get("commit")}')
+            set_clock(resolve, LOCAL / f'{time.time_ns()}-clock.log')
             return info
         problem = (
             f'did not answer INFO within {seconds} s'
             if info is None
             else f'was selected but INFO reports slot {reported}'
         )
-        self.switch_back(slot, previous, problem, resolve, seconds, previous_probe)
+        self.switch_back(slot, previous, problem, resolve, seconds, previous_console)
 
-    def switch_back(self, slot, previous, problem, resolve, seconds, previous_probe):
+    def switch_back(self, slot, previous, problem, resolve, seconds, previous_console):
         """Reselect the previous slot from freshly read metadata, then fail with what happened."""
         print(f'Slot {NAMES[slot]} {problem}; switching back to slot {NAMES[previous]}.', flush=True)
         try:
@@ -471,8 +461,8 @@ class Device:
                 f'Slot {NAMES[slot]} {problem}, and switching back to slot {NAMES[previous]} failed: {error}. '
                 f'Reconnect, then run cycling rollback or cycling stock. Logs: {LOCAL}'
             ) from None
-        if previous_probe is not None:
-            back = console_info(resolve, seconds, LOCAL / f'{time.time_ns()}-console.log', previous_probe)
+        if previous_console:
+            back = console_info(resolve, seconds, LOCAL / f'{time.time_ns()}-console.log')
             state = f'slot {back.get("slot", NAMES[previous])} answers INFO' if back else 'its console is silent too'
         else:
             state = 'it holds stock; confirm the screen'
@@ -520,9 +510,8 @@ def confirm_restore(confirmed, stdin=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('action', choices=['backup', 'flash', 'rollback', 'stock', 'stock-select', 'monitor'])
+    parser.add_argument('action', choices=['backup', 'flash', 'rollback', 'stock', 'stock-select'])
     add_port_argument(parser)
-    parser.add_argument('--seconds', type=int, default=15, help='monitor duration')
     parser.add_argument(
         '--boot-seconds', type=int, default=CONSOLE_SECONDS, help='console deadline before reselecting the old slot'
     )
@@ -533,15 +522,13 @@ def main():
     def resolve():
         return select_port(args.port)
 
-    if args.action == 'monitor':
-        monitor(port, args.seconds)
-        return
     layout = Layout.of(devices.selected())
     # Everything checkable offline is checked before interrupting the running firmware.
     candidate = ROOT / '.local/cycling.bin'
     if args.action == 'flash':
         image = candidate.read_bytes()
         validate_cycling(image, layout)
+        require(not speaks_maintenance(image, layout), MAINTENANCE_LOCAL)
     if args.action == 'stock':
         confirm_restore(args.confirm_restore)
         manifest, backup = verified_backup(layout)
@@ -565,6 +552,7 @@ def main():
     running_contents = describe(running_header, (LOCAL / 'stock.bin').read_bytes(), layout)
     if args.action == 'rollback':
         image = device.read_image(other)
+        require(not speaks_maintenance(image, layout), MAINTENANCE_LOCAL)
         print(f'Slot {NAMES[running]} is selected; returning to the cycling image in slot {NAMES[other]}.', flush=True)
     else:
         target_contents = device.contents(other)
@@ -585,10 +573,7 @@ def main():
         running,
         resolve,
         args.boot_seconds,
-        previous_console=running_contents == 'cycling',
-        # Each image's descriptor, not the environment, says which protocol its console speaks.
-        maintenance=speaks_maintenance(image, layout),
-        previous_maintenance=speaks_maintenance(running_header, layout),
+        previous_console=running_contents == 'cycling' and not speaks_maintenance(running_header, layout),
     )
 
 

@@ -1524,3 +1524,21 @@ fn finish_ride(
     assert!(!runtime.recorder_busy());
     now + 3000
 }
+
+/// The web client's own scripts (FIT CRC, Clear rides, the ride list) under
+/// bun: web/test/page.test.js cuts them out of web/src/index.html.
+#[test]
+fn the_phone_page_scripts_pass_their_tests() {
+    let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
+    let run = std::process::Command::new("bun")
+        .args(["test", "test"])
+        .current_dir(&web)
+        .output()
+        .expect("bun runs the page's tests: enter the dev shell");
+    assert!(
+        run.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}

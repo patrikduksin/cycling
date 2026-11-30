@@ -26,8 +26,7 @@ const PHONE_FRAME: usize = 256;
 const METHODS: &[&str] = &["GET", "HEAD", "PUT", "POST", "DELETE", "OPTIONS"];
 const CHARACTERISTICS: &[(&str, &str)] = &[("0002", "psm"), ("0003", "revision"), ("0004", "ack")];
 
-pub const USAGE: &str = "\
-  ble-security STEP          refused | pair [--forget-first] | served | notified: the phone link
+pub const USAGE: &str = "  ble-security STEP          refused | pair [--forget-first] | served | notified: the phone link
                              refuses unbonded access and serves the bonded host (--address A,
                              --address-type random|public)
   ble-http METHOD PATH [BODY|@FILE]...

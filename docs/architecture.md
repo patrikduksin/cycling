@@ -5,8 +5,8 @@ The repository follows the things we build: a cycling application, shared firmwa
 packages, firmware for each device, and development tools. Package boundaries
 express ownership. They should reduce what a caller needs to understand.
 
-This document explains design intent. Code owns concrete interfaces; Cargo, `cycling`
-tasks and CI own build and verification mechanics. GitHub issues and PRs own requirements,
+This document explains design intent. Code owns concrete interfaces; Cargo, `cargo t`,
+`cargo ci`, `cargo dev` and CI own build and verification mechanics. GitHub issues and PRs own requirements,
 decisions and history. Change those authoritative sources instead of copying their
 details into this document.
 
@@ -17,13 +17,15 @@ details into this document.
 | `apps/vana` (`vana`) | The cycling application: its `Runtime`, app preferences, tile composition and screens. |
 | `apps/vana-domain` (`vana-domain`) | VANA's domain: ride state, metrics, recording, recovery, export, courses, workouts, sensor selection and profiles, and the files VANA keeps. |
 | `apps/vana-draw` (`vana-draw`) | VANA's drawing primitives: canvas, chrome, themes, icons, key cues, panel scaling and the panels VANA lays out for. |
-| `devices/c606` (`c606-firmware`) | C606 hardware and the firmware assembled for it. Drivers, wiring, HAL resources, interrupts, DMA, memory placement, startup and board quirks live here. Sanitized device research lives in `research/`. Its `device.toml` declares the model's build, flash layout, owned ranges, panel, buttons, product and fitted parts once; its build script generates the drivers' `fitted` constants from it ([tools/firmware-build](../tools/firmware-build/src/manifest.rs)), `cargo dev build` builds from it, and devtools read it for flash. |
+| `devices/c606` (`c606-firmware`) | C606 hardware and the firmware assembled for it. Drivers, wiring, HAL resources, interrupts, DMA, memory placement, startup and board quirks live here. Sanitized device research lives in `research/`. Its `device.toml` declares the model's build, flash layout, owned ranges, panel, buttons, product and fitted parts once; its build script generates the drivers' `fitted` constants from it ([tools/firmware-build](../tools/firmware-build/src/manifest.rs)), `cargo dev build` builds from it, and `cargo dev` reads it for flash. |
 | `packages/device-api` (`device-api`) | Hardware-independent capability contracts and the observations needed to use them. |
 | `packages/shell` (`firmware-shell`) | Foreground presentation, physical-input routing, shared rendering, preferences and inactivity policy. |
 | `packages/services` (`firmware-services`) | Portable acquisition, transport and persistence mechanisms with no board, presentation or cycling policy. |
 | `packages/console` (`firmware-console`) | Device command sessions, framing, bounded replies and logs, and the ordinary terminal commands the device and the simulator share. |
 | `tools/simulator` (`shell-simulator`) | Host composition and simulated capabilities, including controllable input, time and failures. |
-| `tools/devtools` | Host workflows for backup, flashing, terminal access, exports and test scenarios. |
+| `tools/xtask` | `cargo t`, `cargo ci` and `cargo dev`'s host ops: the firmware build with its stack budgets, the affected-test selection, the boundary tests, traces and fuzzing. |
+| `tools/device` | `cargo dev`'s device ops: backup, A/B flash, rollback, stock, console, logs, files, store, screenshots and the BLE checks, on a local or remote C606. |
+| `tools/devtools` | The Python behind the `cycling remote` USB bridge's page-flashed firmware tasks, until the web rewrite. |
 | `vendor` | Redistributable dependencies that require a maintained local patch, including Trouble Host. |
 | `.local` | Ignored vendor images, dumps, disassembly, credentials, identifiers and raw captures. |
 

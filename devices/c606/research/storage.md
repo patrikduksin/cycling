@@ -69,7 +69,7 @@ GNSS sentences, with no new notification drops, input loss, CRC, UART, DMA or
 parser errors. HRS remained decoded and fresh, and cleanup restored the clock,
 original BLE selection/runtime echo and preferences. The host fixture was stopped.
 
-The host investigator [mmc.py](../../../tools/devtools/src/cycling_devtools/device/mmc.py) validates each sector as
+The host investigator `mmc.py` (removed; it is in the git history) validated each sector as
 two CRC-checked chunks, limits distinct reads to 128, and bounds FAT root traversal.
 It stores findings only in a new ignored `.local/` directory. It does not recurse
 through the vendor tree or issue filesystem writes.
@@ -199,9 +199,11 @@ separate work in [#105](https://github.com/patrikduksin/cycling/issues/105).
 `cargo dev build --variant maintenance` builds a dedicated image whose binary USB protocol
 replaces the normal console. `cargo dev flash-maintenance` builds and installs it
 through the protected flash workflow, and `cargo dev flash` puts the firmware
-back. The host [mmc_maintenance.py](../../../tools/devtools/src/cycling_devtools/device/mmc_maintenance.py)
-uses the shared USB lock and opens without reset. `cycling mmc-maintenance --help`
-and subcommand help own the current CLI syntax.
+back. `cargo dev flash-maintenance` asks the booted image for its INFO frame
+([maintenance.rs](../../../tools/device/src/maintenance.rs)). The Python
+backup and write client for the protocol, `mmc_maintenance.py`, was removed
+with the Python tooling and is in the git history; `cargo dev volumes` and
+`cargo dev files` read and write the MMC through the normal console.
 
 `backup IMAGE` creates a new full MMC image and manifest under ignored `.local/`.
 It marks the backup verified only after a second full device read matches every
@@ -231,13 +233,13 @@ automatically. `recover` uses CMD0 and restores one-bit operation, so widening
 after recovery requires another explicit `wide` command. The operation disarms
 writes, and a failed switch blocks media access until recovery.
 
-The offline [mmc_partition.py](../../../tools/devtools/src/cycling_devtools/device/mmc_partition.py) takes that backup
+The offline `mmc_partition.py` (removed; it is in the git history) took that backup
 manifest and a prepared stock FAT32 image. It validates filesystem geometry and
 produces hashed changed-sector extents in a new private plan directory. Apply the
 stock extents first, the marker next, and the MBR last. It leaves all other sectors
 untouched and performs no device I/O. Review the plan and its CLI help before use.
 
-The [partition executor](../../../tools/devtools/src/cycling_devtools/device/mmc_partition_apply.py) defaults to
+The partition executor `mmc_partition_apply.py` (removed with it) defaulted to
 offline validation with `--plan PLAN`. It checks the fixed C606 layout, authorized
 baseline, target hashes and every extent, including gaps between changed sectors.
 `--execute --journal NEW_PATH` enables one attempt and requires a new private,
@@ -323,7 +325,7 @@ image progress rather than raw USB payload throughput.
 ## Owned application storage
 
 Settings and rides use explicit reservations inside slot B. The operative geometry
-and protected application limit are owned by [firmware.py](../../../tools/devtools/src/cycling_devtools/device/firmware.py)
+and protected application limit are owned by `devices/c606/device.toml`, [tools/device](../../../tools/device/src/layout.rs)
 and [device storage](../../os/src/device/storage.rs), with host boundary tests.
 The stock partition table describes the original slots, not the smaller application
 extent after those reservations.

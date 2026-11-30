@@ -1,21 +1,10 @@
 """Repository paths and the private-evidence rule shared by host tools."""
 
 import functools
-import os
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
-SIMULATOR_BUILD = (
-    'cargo',
-    'build',
-    '-p',
-    'shell-simulator',
-    '--locked',
-    '--no-default-features',
-    '--bin',
-    'shell-simulator',
-)
 
 
 # Asked once: a background job outlives the worktree that started it, and a deleted worktree no
@@ -39,11 +28,6 @@ def main_checkout(root=ROOT):
     except OSError, subprocess.CalledProcessError:
         return root
     return Path(common).parent
-
-
-def terrain_packs(root=ROOT):
-    """The directory of TERRAIN pack files a replay reads, as tools/simulator/trace.sh names it."""
-    return Path(os.environ.get('CYCLING_TERRAIN_PACKS') or main_checkout(root) / '.local' / 'terrain')
 
 
 # Device-wide private state shared by every checkout of this repository.
@@ -77,12 +61,4 @@ def private_path(value):
         ignored = False
     if not ignored:
         raise ValueError('private evidence path must be git-ignored')
-    return path
-
-
-def private_directory(value):
-    """Create a new owner-only directory that satisfies private_path."""
-    path = private_path(value)
-    path.mkdir(parents=True, exist_ok=False, mode=0o700)
-    path.chmod(0o700)
     return path

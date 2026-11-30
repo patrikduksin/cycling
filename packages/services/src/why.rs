@@ -324,7 +324,7 @@ mod collector {
     }
 }
 
-/// An owner's state, field by field, for the deltas a `cycling trace why` window shows.
+/// An owner's state, field by field, for the deltas a `cargo dev trace why` window shows.
 #[cfg(not(target_os = "none"))]
 pub trait State {
     fn fields(&self, out: &mut Fields<'_>);

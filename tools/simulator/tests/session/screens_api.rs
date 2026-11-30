@@ -211,29 +211,3 @@ fn a_main_page_the_phone_saved_is_the_one_the_ride_shows() {
     let replayed = Sim::replay(&capture);
     assert_eq!(first_difference(&capture, &replayed.trace()), None);
 }
-
-/// What `cycling screens-wifi` is tested against: the screens and the
-/// catalogue as a booted device lists them. Write it again with
-/// `SCREENS_API_FIXTURE=write`.
-#[test]
-fn the_phone_client_fixture_is_what_the_device_lists() {
-    let mut sim = Sim::new();
-    sim.discard_recording();
-    let mut sim = sim.boot();
-    sim.connect_phone();
-    let (_, screens) = json(&mut sim, Method::Get, "/api/screens", b"");
-    let (_, catalogue) = json(&mut sim, Method::Get, "/api/screens/catalogue", b"");
-    let listed = serde_json::json!({"screens": screens, "catalogue": catalogue});
-    let text = serde_json::to_string(&listed).unwrap() + "\n";
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../devtools/tests/fixtures/screens_api.json");
-    if std::env::var_os("SCREENS_API_FIXTURE").is_some_and(|value| value == "write") {
-        std::fs::write(&path, &text).unwrap();
-    }
-    let recorded = std::fs::read_to_string(&path).unwrap_or_default();
-    assert!(
-        recorded == text,
-        "{} is not what the device lists; run with SCREENS_API_FIXTURE=write",
-        path.display()
-    );
-}

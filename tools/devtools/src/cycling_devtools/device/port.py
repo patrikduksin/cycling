@@ -7,7 +7,6 @@ opens a port, and it fails instead of choosing a missing or ambiguous device.
 import json
 import os
 import re
-import sys
 from pathlib import Path
 
 from cycling_devtools.workspace import DEVICE_LOCAL
@@ -82,16 +81,3 @@ def selected_port(parser, explicit):
         return select_port(explicit)
     except DiscoveryError as error:
         parser.error(f'device port discovery failed: {error}; pass --port or set CYCLING_PORT')
-
-
-def main():
-    try:
-        print(resolve_port())
-    except DiscoveryError as error:
-        print(f'Device port discovery failed: {error}', file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == '__main__':
-    raise SystemExit(main())

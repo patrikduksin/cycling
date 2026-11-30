@@ -155,7 +155,7 @@ fn a_child_that_dies_is_a_finding_with_a_reproduce_line() {
     assert_eq!(output.status.code(), Some(1), "{all}");
     assert!(stdout.contains("check=\"the process died\""), "{all}");
     assert!(
-        stdout.contains("reproduce: cycling fuzz --seed 0x0000000000000001 --no-corpus"),
+        stdout.contains("reproduce: cargo dev fuzz --seed 0x0000000000000001 --no-corpus"),
         "{all}"
     );
 }

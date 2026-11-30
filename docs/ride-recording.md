@@ -549,7 +549,7 @@ record keeps; the profile's FTP changes only when the rider sets it.
 
 Load today's workout from JSON with `cargo dev workout-load <file>`;
 `--dry-run` prints the file it would put. Examples are in
-`tools/devtools/workouts/` and the format is described in
+`tools/device/workouts/` and the format is described in
 [workout.rs](../tools/device/src/workout.rs). The host writes codec version 2
 (`apps/vana-domain/src/workout/codec.rs`) to the MMC's FILES volume as
 `workouts/today.vw` through the volume transfer session, in place of the one

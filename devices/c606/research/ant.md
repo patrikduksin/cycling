@@ -118,7 +118,7 @@ Historical capture slots remain occupied data. The ride scanner and full raw
 export preserve them, including records without a terminal stop marker. The
 offline decoder for an exported prefix was deleted unused; see
 [ride recording](../../../docs/ride-recording.md#ant-diagnostic-records).
-Raw identities and positions stay in ignored `.local/`. Use `cycling ride-export`
+Raw identities and positions stay in ignored `.local/`. Use `cargo dev ride-export`
 for a read-only download of the current journal.
 
 ## Multiple sensor types

@@ -51,8 +51,8 @@ mod zones_and_profile;
 
 use support::*;
 
-/// The milestones VANA reports for `cycling startup-timing --sim`, which
-/// reads them from `STARTUP_TIMING_OUT`. Simulated timings are modelled.
+/// The milestones VANA reports for `RIDE TIMING`, written to
+/// `STARTUP_TIMING_OUT` when it is set. Simulated timings are modelled.
 #[test]
 fn startup_timing() {
     let mut sim = Sim::new();

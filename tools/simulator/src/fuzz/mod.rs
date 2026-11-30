@@ -90,7 +90,7 @@ pub fn reproduce(seed: u64, course_trace: Option<&Path>) -> String {
         Some(trace) => format!("--corpus {}", shell_word(&trace.to_string_lossy())),
         None => "--no-corpus".to_string(),
     };
-    format!("cycling fuzz --seed {seed:#018x} {course}")
+    format!("cargo dev fuzz --seed {seed:#018x} {course}")
 }
 
 impl fmt::Display for Finding {

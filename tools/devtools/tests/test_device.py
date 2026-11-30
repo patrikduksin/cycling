@@ -108,12 +108,10 @@ class Workspace(unittest.TestCase):
         self.booting = lambda slot: {'slot': device.NAMES[slot], 'commit': 'abc'}
         self.consoles = 0
 
-        self.protocols = []
         self.clocks = 0
 
-        def console(resolve, seconds, log, maintenance=False):
+        def console(resolve, seconds, log):
             self.consoles += 1
-            self.protocols.append(maintenance)
             return self.booting(self.selected())
 
         for target, value in (
@@ -492,39 +490,15 @@ class AbFlashTests(Workspace):
 
 
 class ReviewFixTests(Workspace):
-    def test_maintenance_build_is_probed_with_the_maintenance_protocol(self):
+    def test_the_maintenance_image_is_left_to_cargo_dev(self):
         maintenance = image(version=b'0.1.0+maintenance')
         self.assertTrue(device.speaks_maintenance(maintenance, C606))
         self.assertFalse(device.speaks_maintenance(image(), C606))
         self.assertFalse(device.speaks_maintenance(stock_image(), C606))
         self.candidate(maintenance)
-        self.main('flash')
-        self.assertEqual(self.selected(), 1)
-        self.assertEqual(self.protocols, [True])
-        self.candidate(image())
-        self.main('flash')
-        self.assertEqual(self.protocols, [True, False])
-
-    def test_rollback_probes_the_protocol_of_the_target_image(self):
-        self.candidate(image(version=b'0.1.0+maintenance'))
-        self.main('flash')
-        self.candidate(image())
-        self.main('flash')
-        self.protocols.clear()
-        self.main('rollback')
-        self.assertEqual((self.selected(), self.protocols), (1, [True]))
-        self.main('rollback')
-        self.assertEqual((self.selected(), self.protocols), (0, [True, False]))
-
-    def test_switch_back_probes_the_previous_image_with_its_own_protocol(self):
-        self.candidate(image(version=b'0.1.0+maintenance'))
-        self.main('flash')
-        self.candidate(image())
-        self.protocols.clear()
-        self.booting = lambda slot: None if slot == 0 else {'protocol': 'maintenance'}
-        with self.assertRaisesRegex(RuntimeError, 'Reselected slot B; slot B answers'):
+        with self.assertRaisesRegex(RuntimeError, 'cargo dev flash-maintenance'):
             self.main('flash')
-        self.assertEqual(self.protocols, [False, True])
+        self.assertEqual(self.selected(), 0)
 
     def test_backup_refuses_to_record_cycling_in_slot_a_as_stock(self):
         self.candidate(image())
@@ -733,31 +707,6 @@ class ConsoleTests(unittest.TestCase):
         os.close(slave)
         self.assertEqual(info['slot'], 'B')
 
-    def test_maintenance_probe_reads_the_binary_info_frame(self):
-        from cycling_devtools.device import mmc_maintenance as mmc
-
-        master, slave = pty.openpty()
-        self.addCleanup(os.close, master)
-        port = os.ttyname(slave)
-
-        def firmware():
-            request = b''
-            while len(request) < 32:
-                request += os.read(master, 32 - len(request))
-            sequence = mmc.HEADER.unpack(request)[2]
-            data = struct.pack('<QII', 1000, 512, 7)
-            head = mmc.HEADER.pack(b'C6RP', sequence, 0, 0, 0, 2, mmc.crc(data), 0)
-            os.write(master, b'boot text\r\n' + head[:28] + struct.pack('<I', mmc.crc(head[:28])) + data)
-
-        thread = threading.Thread(target=firmware)
-        thread.start()
-        with tempfile.TemporaryDirectory() as temp:
-            info = device.console_info(lambda: port, 5, Path(temp) / 'console.log', maintenance=True)
-        thread.join()
-        os.close(slave)
-        self.assertEqual(info['protocol'], 'maintenance')
-        self.assertEqual(info['total_sectors'], 1000)
-
     def test_console_info_gives_up_after_its_deadline(self):
         def absent():
             raise OSError('no port')
@@ -777,16 +726,14 @@ class SharedUsbLockTests(unittest.TestCase):
                 operation.assert_not_called()
             self.assertTrue((Path(directory) / '.local/usb.lock').is_file())
 
-    def test_firmware_excludes_terminal_mmc_logs_and_releases_after_failure(self):
-        from cycling_devtools.device import mmc_maintenance
+    def test_firmware_excludes_terminal_and_releases_after_failure(self):
         from cycling_devtools.terminal import usb
 
         with tempfile.TemporaryDirectory() as directory, patch.object(usb, 'DEVICE_LOCAL', Path(directory) / '.local'):
 
             def operation():
-                for acquire in (usb.acquire_lock, mmc_maintenance.acquire_lock):
-                    with self.assertRaises(BlockingIOError):
-                        acquire()
+                with self.assertRaises(BlockingIOError):
+                    usb.acquire_lock()
                 raise ValueError('operation failed')
 
             with patch.object(device, 'main', side_effect=operation):

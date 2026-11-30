@@ -13,7 +13,7 @@
 //!   once known this boot; this session's file always has one.
 //! - `GET /api/traces/<name>?offset=N&length=M` sends bytes `N..` of one,
 //!   at most `M` of them, up to its size when the request came. The bytes
-//!   are what `cycling store get` assembles: every record that reads back,
+//!   are what `cargo dev store get` assembles: every record that reads back,
 //!   in order. `X-Trace-Size` is that size. 404 for no such file, 416 for
 //!   an offset past its end, 503 `{"error":"indexing"}` with `Retry-After`
 //!   while its size is still unknown after [`SIZING_MS`], and 503

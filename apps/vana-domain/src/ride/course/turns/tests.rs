@@ -696,7 +696,7 @@ fn words(said: &[(u32, Said)]) -> std::string::String {
 }
 
 /// The table in the pull request: what each course says, as Markdown rows.
-/// `cargo test -p vana --lib cue_table -- --ignored --nocapture`
+/// `cargo test -p vana-domain --lib cue_table -- --ignored --nocapture`
 #[test]
 #[ignore = "prints the cue table"]
 fn cue_table() {
@@ -810,7 +810,7 @@ fn cue_table() {
 /// of `kerb` metres: 400 m north, across, and 400 m back south beside the
 /// The table in the pull request for turns found at upload: what each
 /// thinned course says with its turns scanned when placed, and found at
-/// upload. `cargo test -p vana --lib --release upload_table -- --ignored --nocapture`
+/// upload. `cargo test -p vana-domain --lib --release upload_table -- --ignored --nocapture`
 #[test]
 #[ignore = "prints the upload table"]
 fn upload_table() {
@@ -1064,7 +1064,7 @@ fn staggered_junctions_and_chicanes_are_named_rightly_or_not_at_all() {
 }
 
 /// How long finding a 300 km course's turns takes, and how many it keeps:
-/// `cargo test --release -p vana --lib scan_time -- --ignored --nocapture`
+/// `cargo test --release -p vana-domain --lib scan_time -- --ignored --nocapture`
 #[test]
 #[ignore = "a measurement"]
 fn scan_time() {

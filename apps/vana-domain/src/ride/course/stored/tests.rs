@@ -461,7 +461,7 @@ fn the_scan_never_reads_past_what_the_ring_keeps() {
 
 /// What finding the turns at upload costs: a 300 km course of a point every
 /// 5 m, built alone and with its turns found, and the file.
-/// `cargo test -p vana --lib --release upload_cost -- --ignored --nocapture`
+/// `cargo test -p vana-domain --lib --release upload_cost -- --ignored --nocapture`
 #[test]
 #[ignore = "a measurement"]
 fn upload_cost() {

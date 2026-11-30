@@ -46,7 +46,8 @@ impl log::Log for Logger {
         };
         let vana = record
             .module_path()
-            .is_some_and(|path| path == "vana" || path.starts_with("vana::"));
+            .and_then(|path| path.split("::").next())
+            .is_some_and(|root| ["vana", "vana_domain", "vana_draw"].contains(&root));
         let text = DEVICE.with(|device| {
             let device = device.borrow();
             let device = device

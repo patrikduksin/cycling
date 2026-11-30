@@ -964,7 +964,7 @@ fn spurs_drawn_at_random_say_what_they_say_without_them_or_uncut() {
 }
 
 #[test]
-#[ignore = "100,000 courses: cargo test -p vana --lib --release spurs_drawn -- --ignored --nocapture"]
+#[ignore = "100,000 courses: cargo test -p vana-domain --lib --release spurs_drawn -- --ignored --nocapture"]
 fn spurs_drawn_at_random_say_what_they_say_without_them_or_uncut_at_length() {
     judged_at_random(0..100_000);
 }

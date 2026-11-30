@@ -96,8 +96,8 @@ sparse.
 
 ## Building a pack
 
-`tools/terrain` is a uv project. It runs as `cycling terrain <command>`
-and keeps downloads and national packs in the ignored `.local/terrain`:
+`tools/terrain` is a hand-run uv project. It runs in `nix develop .#python`
+as `uv run --project tools/terrain --locked cycling-terrain <command>` and keeps downloads and national packs in the ignored `.local/terrain`:
 
 1. **Download.** Get the Geofabrik extract and the GLO-30 tiles that cover
    the bounding box. Ocean tiles (403/404) are remembered as missing.
@@ -134,7 +134,7 @@ The sample pack (`--sample`, Farellones and route G-21, 92 KB) and a G-21
 track are committed under `packages/terrain/tests/data` for tests. So are
 the 3 × 3 tiles around Plaza de Armas (`santiago-centro.terrain`, 180 KB,
 the densest roads a map draws) and a synthetic course along its streets,
-written by `cycling terrain course` (see that folder's README).
+written by `cycling-terrain course` (see that folder's README).
 
 ## Pack format (version 3)
 

@@ -222,7 +222,7 @@ impl Sim {
         self.wait_for("RESUMED", seconds(3)).unwrap();
     }
 
-    /// Set one of VANA's options from the terminal, as the `cycling` CLI
+    /// Set one of VANA's options from the terminal, as `cargo dev terminal`
     /// does: `OPTION NAME VALUE`.
     #[track_caller]
     pub fn option(&mut self, name: &str, value: &str) {

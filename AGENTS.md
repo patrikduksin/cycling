@@ -18,7 +18,8 @@ PRs own requirements, decisions and history. Read
 | `packages/console` | Device command sessions |
 | `tools/simulator` | Host simulation |
 | `tools/device` | Device operations behind `cargo dev`: backup, A/B flash, console, logs |
-| `tools/devtools` | Host device workflows not yet ported to `tools/device` |
+| `tools/xtask` | `cargo t`, `cargo ci` and the host ops of `cargo dev` |
+| `tools/devtools` | Python behind the `cycling remote` USB bridge only, until the web rewrite |
 | `web` | cycling.computer: relay, site and the `cycling remote` USB bridge ([README](web/README.md)) |
 | `flake.nix`, `nix/` | Development environment and tool versions |
 
@@ -43,11 +44,15 @@ Three commands run everything, from the flake dev shell
   tree.
 - `cargo t` and `cargo ci` bound themselves: nextest kills a test stuck
   past 180 s. Never wrap them in `timeout` or poll them with `sleep`.
-- `cargo dev <op>`: device operations (backup, flash, rollback, stock,
-  terminal, logs and the rest; `cargo dev` alone lists them). Each returns
-  once the device is ready for work and ends by itself: never wrap one in
-  `timeout` or follow it with `sleep`. Ops not yet ported (trace, screenshot,
-  files, store and the rest) run the Python in `tools/devtools`.
+- `cargo dev <op>`: device and host operations (backup, flash, rollback,
+  stock, terminal, logs, files, store, screenshot, trace, replay, fuzz and the
+  rest; `cargo dev` alone lists them). Each returns once the device is ready
+  for work and ends by itself: never wrap one in `timeout` or follow it with
+  `sleep`.
+- The dev shell has no Python. `cycling <task>` is only the `cycling remote`
+  USB bridge ([web/README](web/README.md)) and goes away with the web rewrite.
+  The hand-run generators and web's Python-backed tests run in
+  `nix develop .#python` ([dev-setup](docs/dev-setup.md#hand-run-generators)).
 - Verify, review and merge with the [verify skill](.agents/skills/verify/SKILL.md)
   before you open or update a PR. GitHub CI runs only on pushes to main.
 - `cargo dev build` after a VANA edit takes about 10 s on a quiet machine,

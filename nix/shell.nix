@@ -1,5 +1,3 @@
-# The one development environment: every tool a task needs, at the version
-# flake.lock pins, and `cycling`, which runs the tasks.
 {
   pkgs,
   lib,
@@ -23,8 +21,15 @@ let
     hash = "sha256-Lsa7P8QQVWB08UFIidPIsmaXZOtnDxE3C2MzW73Rwtg=";
   };
   python = pkgs.python314;
-  # Libraries that manylinux wheels (numpy, osmium) and the live simulator
-  # window (minifb) load at run time. NixOS has no global /usr/lib for them.
+  uvEnv = {
+    UV_PYTHON = "${python}/bin/python3";
+    UV_PYTHON_DOWNLOADS = "never";
+    # This Python, even where the machine prefers uv-managed ones (fleet-hub
+    # sets only-managed): otherwise every uv run recreates the venv.
+    UV_PYTHON_PREFERENCE = "only-system";
+  };
+  # Libraries the live simulator window (minifb) and manylinux wheels (numpy,
+  # osmium) load at run time. NixOS has no global /usr/lib for them.
   runtimeLibs = with pkgs; [
     stdenv.cc.cc.lib
     zlib
@@ -35,64 +40,70 @@ let
     libxrandr
     libxi
   ];
-  # `cycling <task>` from anywhere in a checkout, in the locked devtools
-  # environment; tools/devtools/src/cycling_devtools/cli.py owns the tasks.
   cycling = pkgs.writeShellScriptBin "cycling" ''
     root=$(git rev-parse --show-toplevel) || exit
-    # Starting Python under load takes most of a second, and agents query
-    # traces constantly.
-    case "''${1:-}" in
-      trace | replay) cd "$root" && exec bash tools/simulator/trace.sh "$@" ;;
-    esac
-    exec uv run --project "$root/tools/devtools" --locked python -m cycling_devtools.cli "$@"
+    export ${lib.concatStringsSep " " (lib.mapAttrsToList (name: value: "${name}=${value}") uvEnv)}
+    unset PYTHONPATH VIRTUAL_ENV
+    exec ${pkgs.uv}/bin/uv run --project "$root/tools/devtools" --locked python -m cycling_devtools.cli "$@"
   '';
+  shell =
+    extra:
+    pkgs.mkShell {
+      packages =
+        with pkgs;
+        [
+          rust
+          cargo-nextest
+          bun
+          cycling
+          espflash
+          sccache
+          ffmpeg-headless
+          pkg-config
+          git
+          gh
+          jq
+          rsync
+          util-linux
+          openssh
+        ]
+        ++ extra.packages;
+
+      env = {
+        # cargo dev build puts this toolchain first only for the firmware build, so host
+        # cargo stays the rust-overlay toolchain above.
+        CYCLING_ESP_TOOLCHAIN = "${esp-rust}";
+        CYCLING_WAMR = "${wamr}";
+        # The firmware build puts the Xtensa rustc first on PATH; guests compile
+        # for wasm32 with this one.
+        CYCLING_WASM_RUSTC = "${rust}/bin/rustc";
+        RUSTC_WRAPPER = "sccache";
+        LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
+      }
+      // extra.env;
+
+      # One sccache per machine, shared by every worktree. Override either value
+      # in the environment.
+      shellHook = ''
+        export SCCACHE_DIR="''${SCCACHE_DIR:-''${XDG_CACHE_HOME:-$HOME/.cache}/sccache}"
+        export SCCACHE_CACHE_SIZE="''${SCCACHE_CACHE_SIZE:-50G}"
+        unset PYTHONPATH
+        if git rev-parse --git-dir >/dev/null 2>&1; then
+          git config core.hooksPath "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/tools/githooks"
+        fi
+      '';
+    };
 in
-pkgs.mkShell {
-  packages = with pkgs; [
-    rust
-    cargo-nextest
-    python
-    uv
-    bun
-    cycling
-    espflash
-    sccache
-    ffmpeg-headless
-    pkg-config
-    git
-    gh
-    jq
-    rsync
-    util-linux
-    openssh
-  ];
-
-  env = {
-    # cargo dev build puts this toolchain first only for the firmware build, so host
-    # cargo stays the rust-overlay toolchain above.
-    CYCLING_ESP_TOOLCHAIN = "${esp-rust}";
-    CYCLING_WAMR = "${wamr}";
-    # The firmware build puts the Xtensa rustc first on PATH; guests compile
-    # for wasm32 with this one.
-    CYCLING_WASM_RUSTC = "${rust}/bin/rustc";
-    UV_PYTHON = "${python}/bin/python3";
-    UV_PYTHON_DOWNLOADS = "never";
-    # This Python, even where the machine prefers uv-managed ones (fleet-hub
-    # sets only-managed): otherwise every uv run recreates the venv, and
-    # parallel lanes delete modules under each other.
-    UV_PYTHON_PREFERENCE = "only-system";
-    RUSTC_WRAPPER = "sccache";
-    LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
+{
+  default = shell {
+    packages = [ ];
+    env = { };
   };
-
-  # One sccache per machine, shared by every worktree. Override either value
-  # in the environment.
-  shellHook = ''
-    export SCCACHE_DIR="''${SCCACHE_DIR:-''${XDG_CACHE_HOME:-$HOME/.cache}/sccache}"
-    export SCCACHE_CACHE_SIZE="''${SCCACHE_CACHE_SIZE:-50G}"
-    unset PYTHONPATH
-    if git rev-parse --git-dir >/dev/null 2>&1; then
-      git config core.hooksPath "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/tools/githooks"
-    fi
-  '';
+  python = shell {
+    packages = [
+      python
+      pkgs.uv
+    ];
+    env = uvEnv;
+  };
 }

@@ -58,8 +58,10 @@ checkout's.
      `EB EB` or `FF FF`. List label, type, subtype, offset, size. If `0x8000`
      holds no entry, search up to the first app image (`E9` at a 64 KiB
      boundary) for an `AA 50` record before calling the table missing.
-   - Each app partition: an image starts with `E9`. Run `python -m esptool
-     image-info` on the extracted image for chip, entry point and segments.
+   - Each app partition: an image starts with `E9`. Run `uv run --project
+     tools/devtools --locked python -m esptool image-info` in
+     `nix develop .#python` on the extracted image for chip, entry point and
+     segments.
      The ESP-IDF app description sits at image offset 32 (magic
      `0xABCD5432`): version at +16, project at +48, time at +80, date at +96,
      IDF version at +112, each a NUL-padded string.

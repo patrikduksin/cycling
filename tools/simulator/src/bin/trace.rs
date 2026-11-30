@@ -1,4 +1,4 @@
-//! `cycling trace` and `cycling replay`: read a ride trace as text, find
+//! `cargo dev trace` and `cargo dev replay`: read a ride trace as text, find
 //! moments in it, export it to OpenTelemetry, replay a window of it with
 //! screenshots, and write a regression test from it.
 use shell_simulator::bundle::{self, Bundle, Bundled, Expect, Run};
@@ -24,8 +24,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-usage: cycling trace <command> <trace> [options] [--json]
-       cycling replay <trace> [options] [--json]
+usage: cargo dev trace <command> <trace> [options] [--json]
+       cargo dev replay <trace> [options] [--json]
 
 Read a ride trace (<name>.trace). It holds everything a replay needs but the
 TERRAIN pack, which the replay finds by the SHA-256 its header names. Times
@@ -263,7 +263,7 @@ fn main() -> ExitCode {
                 }
                 println!("{failed}");
             }
-            eprintln!("cycling trace: {error}");
+            eprintln!("cargo dev trace: {error}");
             ExitCode::from(2)
         }
     }

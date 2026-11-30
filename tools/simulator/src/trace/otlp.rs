@@ -29,7 +29,7 @@ const NO_RECORDED_VALUE: u32 = 1;
 /// A metric's name, unit and how to read its value from one record.
 type Metric<T> = (&'static str, &'static str, fn(&T) -> Option<f64>);
 
-/// `cycling trace otlp`: in text one request per line, in JSON an object
+/// `cargo dev trace otlp`: in text one request per line, in JSON an object
 /// holding both.
 #[derive(Serialize)]
 pub struct Requests {

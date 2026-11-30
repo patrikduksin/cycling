@@ -1,4 +1,4 @@
-//! What each `cycling trace` command prints: one value per command, which
+//! What each `cargo dev trace` command prints: one value per command, which
 //! writes itself as text (`Display`) and as JSON (`Serialize`) from the same
 //! fields, so the two cannot tell different stories.
 use crate::bundle::Bundled;
@@ -446,7 +446,7 @@ impl fmt::Display for Replayed<'_> {
     }
 }
 
-/// `cycling trace diff`: where two traces part.
+/// `cargo dev trace diff`: where two traces part.
 #[derive(Serialize)]
 pub struct Diffed<'a> {
     pub a: &'a str,
@@ -469,7 +469,7 @@ pub struct Resolved {
     pub at: Moment,
 }
 
-/// `cycling replay --set`: the recorded and the altered future, and where
+/// `cargo dev replay --set`: the recorded and the altered future, and where
 /// they part.
 #[derive(Serialize)]
 pub struct Futures<'a> {

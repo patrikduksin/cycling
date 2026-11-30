@@ -51,8 +51,6 @@ mod zones_and_profile;
 
 use support::*;
 
-/// The milestones VANA reports for `cycling startup-timing --sim`, which
-/// reads them from `STARTUP_TIMING_OUT`. Simulated timings are modelled.
 #[test]
 fn startup_timing() {
     let mut sim = Sim::new();
@@ -92,9 +90,6 @@ fn startup_timing() {
             !timing.contains(&format!("{key}=-")),
             "{key} missing: {timing}"
         );
-    }
-    if let Ok(path) = std::env::var("STARTUP_TIMING_OUT") {
-        std::fs::write(path, &timing).expect("timing output is writable");
     }
     sim.stop_ride();
 }

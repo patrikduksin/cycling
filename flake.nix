@@ -33,15 +33,18 @@
         esp-rust = pkgs.callPackage ./nix/esp-rust.nix { };
       });
 
-      devShells = forSystems (pkgs: {
-        default = pkgs.callPackage ./nix/shell.nix {
+      devShells = forSystems (
+        pkgs:
+        import ./nix/shell.nix {
+          inherit pkgs;
+          inherit (pkgs) lib;
           inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) esp-rust;
-        };
-      });
+        }
+      );
 
-      # Evaluates and builds the whole environment; `cargo ci` runs the suites.
       checks = forSystems (pkgs: {
         shell = self.devShells.${pkgs.stdenv.hostPlatform.system}.default;
+        python-shell = self.devShells.${pkgs.stdenv.hostPlatform.system}.python;
       });
 
       formatter = forSystems (pkgs: pkgs.nixfmt);

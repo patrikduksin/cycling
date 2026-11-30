@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 pub const STORE: &str = "CYCLING_TERRAIN_PACKS";
 
 /// The directory of pack files a replay reads TERRAIN from: the one
-/// [`STORE`] names, or where `cycling terrain` builds packs.
+/// [`STORE`] names, or where the terrain builder (`tools/terrain`) writes packs.
 pub fn pack_store() -> PathBuf {
     std::env::var_os(STORE).map_or_else(|| PathBuf::from(".local/terrain"), PathBuf::from)
 }

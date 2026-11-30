@@ -305,7 +305,7 @@ fn local(paths: &Paths, op: &str, args: &[String]) -> Result<ExitCode> {
     }
     let firmware = |action| -> Result<ExitCode> {
         if std::env::var_os("CYCLING_FLASHER").is_some() {
-            return Err("a browser bridge's page flasher is served by the Python `cycling flash` until the web rewrite".into());
+            return Err("behind the browser bridge, run backup, flash, flash-image, rollback, stock and stock-select as `cycling <op>` until the web rewrite; the maintenance image flashes only on a local device".into());
         }
         let layout = layout::Layout::selected(&paths.root, device.as_deref())?;
         let lock = usb::DeviceLock::acquire(paths)?;

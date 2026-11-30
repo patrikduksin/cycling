@@ -1,5 +1,5 @@
 //! Today's workout: one codec file on the FILES volume at [`FILE`], put
-//! there by a host (`cycling workout-load`) or the phone (`PUT
+//! there by a host (`cargo dev workout-load`) or the phone (`PUT
 //! /api/workouts`). Each upload replaces the one before.
 use super::codec::{self, ENCODED_MAX};
 use super::model::Workout;
@@ -165,9 +165,6 @@ mod tests {
         assert_eq!(read(&mut region), Ok(Some(THRESHOLD)));
     }
 
-    /// What the phone page's JavaScript and `cycling workout-load` both make
-    /// of the JSON in `workouts/load.py`'s docstring, with an open step, a
-    /// ramp, distances and a repeat group: the device reads it as written.
     #[test]
     fn a_host_encoded_workout_is_stored_and_read_back() {
         const HEX: &str = "565702000f4f5645522022554e4445525322203f0801000058020000013200410000000000010078000000015c00600000000005554e44455201003c000000022c0140010000000002005a00000001280032000000000001020000000006640014003c000000010200000000055a006400000000000301d0070000030100000000000000030196000000043c00460000000000010203386ddb3c";

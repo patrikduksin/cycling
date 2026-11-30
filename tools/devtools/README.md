@@ -1,40 +1,34 @@
-# Device development tools
+# Bridge tools
 
-This Python package owns host access to firmware, private captures and scenario
-execution. Use the `cycling` tasks (`cycling` lists them; [cli.py](src/cycling_devtools/cli.py)
-defines them). Tools run in this
-package's locked uv environment (`uv run --project tools/devtools --locked`),
-which also provides esptool, pytest and ruff.
+The Python behind the `cycling remote` USB bridge ([web/README](../../web/README.md)),
+which goes away with the web rewrite. Every other device op is `cargo dev`
+([tools/device](../device/src/lib.rs)).
 
-Device access follows the [C606 skill](../../.agents/skills/c606/SKILL.md);
-[device/port.py](src/cycling_devtools/device/port.py) implements its port selection.
-
-## Where behavior lives
+The dev shell's `cycling` command runs [cli.py](src/cycling_devtools/cli.py) in
+this package's locked uv environment and brings its own Python. Behind the
+bridge (`CYCLING_FLASHER` set), `backup`, `flash`, `flash-image`, `rollback`,
+`stock` and `stock-select` reach the chip through the visitor's page: esptool-js
+runs next to the chip, and [page_flasher.py](src/cycling_devtools/device/page_flasher.py)
+asks for each verb. Without the bridge they, and the console tasks, run as
+`cargo dev`. `cycling flasher` reads any ESP32 here or through the page.
 
 | Module | Owns |
 | --- | --- |
-| `device/` | Port discovery for the browser bridge, its protected flash operations and MMC maintenance. Flash safety checks stay beside the operation they protect. |
-| `terminal/` | No-reset USB access, the device lock, command framing and logs |
+| `device/firmware.py` | Backup, A/B flash, rollback and stock restore through the page; the safety checks beside each |
+| `device/flasher.py`, `page_flasher.py` | The Flasher protocol and its esptool and page backends |
+| `device/flasher_cli.py` | `cycling flasher`: info, read, verify and reboot |
+| `device/browser_bridge.py` | `cycling remote`: the relay token, then web/agent under bun |
+| `device/port.py`, `terminal/` | Port selection, the shared device lock, the no-reset console for INFO and the clock |
+| `devices.py` | The flash layout from `devices/<name>/device.toml` |
 | `workspace.py` | Checkout location and the rule that private evidence stays inside ignored `.local/` |
 
-Imports name the owning module; package initializers do not re-export symbols.
-Moving a tool must not change its device lock or the location of existing
-backups and credentials.
-
-## Run and test
+No gate runs the tests. Run them in `nix develop .#python`:
 
 ```sh
-cargo dev             # device ops, then the tasks still here
-cycling harness recipes
-cycling fmt      # applies ruff format
 uv run --project tools/devtools --locked pytest -q -n auto tools/devtools
+uv run --project tools/devtools --locked ruff check tools/devtools
 ```
 
-No gate runs these tests: the tools are being ported to `cargo dev`
-([tools/xtask](../xtask/src/main.rs)), and each port brings its tests with it.
-
-Modules without a task run as
-`uv run --project tools/devtools --locked python -m cycling_devtools.<module>`.
-Tests use fake transports and temporary files and keep coverage for protected
-flash, uncertain writes, backup verification and ride export/reclaim.
-
+web/'s end-to-end runs (`web/agent/test/e2e-page.sh`, and
+`web/relay/test/offline-smoke.sh web/agent/test/e2e-relay.ts`) drive this
+package through a simulated chip and page; run them there too.

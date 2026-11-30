@@ -25,8 +25,8 @@ pub const OPS: &[&str] = &[
     "devices",
 ];
 
-pub const USAGE: &str = "\
-  volumes inspect|init       the MMC volume table, terrain pack, FILES and STORE; init writes
+pub const USAGE: &str =
+    "  volumes inspect|init       the MMC volume table, terrain pack, FILES and STORE; init writes
                              the default table over a blank or lost region
   terrain-write FILE --tag T install a terrain pack, resumable (--verify, --restart, --force)
   terrain-verify FILE        compare the installed pack with FILE, chunk by chunk on the device

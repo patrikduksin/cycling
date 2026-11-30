@@ -1,5 +1,5 @@
 //! A trace decoded into readable entries, each stamped with the session
-//! uptime and the ride's own clock: what every `cycling trace` subcommand
+//! uptime and the ride's own clock: what every `cargo dev trace` subcommand
 //! reads.
 mod reader;
 mod text;

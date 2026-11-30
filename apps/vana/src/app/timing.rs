@@ -1,6 +1,3 @@
-//! Uptime milestones of turning on and riding, for `RIDE TIMING` and the
-//! `cycling startup-timing` harness. Each first occurrence is kept for the
-//! boot; ride-start and press-to-frame figures follow the latest ride.
 use core::fmt::Write;
 
 /// Device types (ANT+ numbers, or the `BLE_*` kinds below) whose first live

@@ -7,10 +7,14 @@ cargo aliases ([.cargo/config.toml](../.cargo/config.toml)) run everything:
 - `cargo t`: the Rust tests the branch can affect, through nextest
   ([below](#the-pr-gate)); `cargo t --all` runs every test.
 - `cargo ci`: the PR gate ([below](#the-pr-gate)).
-- `cargo dev <task>`: the device and trace tasks. Until they are ported to
-  [tools/xtask](../tools/xtask/src/main.rs), it runs `cycling <task>`
-  ([cli.py](../tools/devtools/src/cycling_devtools/cli.py); `cycling` alone
-  lists them).
+- `cargo dev <op>`: the device ops ([tools/device](../tools/device/src/lib.rs))
+  and the host ops: build, trace, replay, fuzz
+  ([tools/xtask](../tools/xtask/src/main.rs)). `cargo dev` alone lists them.
+
+The dev shell has no Python. Two things still use it until they are ported
+or rewritten: the `cycling remote` USB bridge ([web/README](../web/README.md)),
+whose `cycling` command brings its own Python, and the
+[hand-run generators](#hand-run-generators).
 
 Agents work on a fast remote machine (fleet-hub) while the C606 stays
 plugged into another one; only the image and text cross the network.
@@ -48,11 +52,17 @@ marketplace and enables it.
   1.100.0.0 with rust-src and Espressif's xtensa-esp-elf GCC, pinned by upstream
   release digests in place of espup. `CYCLING_ESP_TOOLCHAIN` points at it;
   `cargo dev build` puts it first on `PATH` for the firmware build only.
-- Python 3.14 for uv (`UV_PYTHON`, downloads off), espflash, sccache, cargo-nextest, ffmpeg,
-  gh, rsync and ssh. On NixOS, `LD_LIBRARY_PATH` carries what manylinux wheels
-  and the live simulator window load.
+- bun, espflash, sccache, cargo-nextest, ffmpeg, gh, rsync and ssh. On
+  NixOS, `LD_LIBRARY_PATH` carries what the live simulator window and
+  manylinux wheels load.
+- `cycling`: the tasks of the `cycling remote` USB bridge only
+  ([cli.py](../tools/devtools/src/cycling_devtools/cli.py)), which go away
+  with the web rewrite. Behind the bridge, `backup`, `flash`, `rollback`,
+  `stock` and `stock-select` reach the chip through the visitor's page in
+  Python; every other task, and these without the bridge, run as `cargo dev`.
 
-`nix flake check` builds the whole environment; `nix flake update` moves every
+`nix develop .#python` is the same shell plus Python 3.14 and uv (`UV_PYTHON`,
+downloads off). `nix flake check` builds both environments; `nix flake update` moves every
 pin at once and belongs in its own PR with `cargo ci` results.
 
 ## Fast builds
@@ -177,7 +187,8 @@ The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
   layers, the network stack's one waiter, the device-api capability marks,
   the console, laid-out screens, a 2,000-line limit per Rust file, and
   document links and paths that exist. Each file is parsed once with syn.
-- Web (`bun test web`) has no gate until its rewrite; CI on main runs it.
+- Web (`bun test web`) has no gate until its rewrite; CI on main runs it in
+  `nix develop .#python`, because web/agent's pty tests start `python3`.
 
 ## Checks you can run on your own work
 
@@ -211,10 +222,10 @@ it does not reach. Run any of them at any time; none of them posts anything.
   `invariants` feature and never for a device. The simulator checks them
   after every pass and panics on the first broken one, so every simulator
   test and every fuzz session checks them.
-- `cycling fuzz` runs random sessions in the twin: courses, sensors, button
+- `cargo dev fuzz` runs random sessions in the twin: courses, sensors, button
   presses, power cuts, torn writes and card refusals, judged after each step.
   It catches crashes, lost rides and broken invariants in combinations nobody
-  wrote down. Run `cycling fuzz --minutes N` after a change to recording,
+  wrote down. Run `cargo dev fuzz --minutes N` after a change to recording,
   storage, power or page flow. A finding prints its seed and the command that
   reproduces it. The [simulator README](../tools/simulator/README.md) gives
   the flags and what each check judges.
@@ -233,6 +244,23 @@ it does not reach. Run any of them at any time; none of them posts anything.
   replays them. It presses no button, and it opens one GitHub issue per ride
   for a faithfulness divergence or a broken invariant, never for a stop.
 
+## Hand-run generators
+
+These run by hand when their inputs change, outside every gate, in
+`nix develop .#python`:
+
+| Generator | Writes | Run |
+| --- | --- | --- |
+| [Icons](../apps/vana-draw/icons/generate.py) | `apps/vana-draw/src/icons/art*.rs` | `uv run apps/vana-draw/icons/generate.py` ([ui](ui.md)) |
+| [Fonts](../packages/shell/fonts/generate.py) | `packages/shell/src/rendering/font/faces*.rs` | `uv run packages/shell/fonts/generate.py` ([ui](ui.md)) |
+| [Terrain packs](../tools/terrain/README.md) | `.local/terrain/*.terrain`, test packs | `uv run --project tools/terrain --locked cycling-terrain <command>` ([terrain](terrain.md)) |
+| [Stock unpacker](../devices/c606/research/unpack.py) | `.local/stock` analysis files | `uv run --script devices/c606/research/unpack.py` ([research](../devices/c606/research/README.md)) |
+| [Trouble Host config](../vendor/trouble-host/gen_config.py) | the config features in `vendor/trouble-host/Cargo.toml` and `build.rs` | `python3 vendor/trouble-host/gen_config.py` |
+
+The bridge's own Python tests and the terrain builder's run there too:
+`uv run --project tools/devtools --locked pytest -q tools/devtools` and
+`uv run --project tools/terrain --locked pytest -q tools/terrain`.
+
 ## A device on another machine
 
 The device host needs this repository's primary checkout at
@@ -248,7 +276,6 @@ primary checkout under `.local/remote/`, so the host's USB lock, backup and
 safety checks apply as usual. One ssh round trip runs the op: the snapshot is
 pushed only when the host lacks it, `flash` builds here and sends only the
 image to `flash-image` on stdin, and the `.local` evidence the op wrote comes
-back to the same paths here after its output. `cargo dev device <task>` does
-the same for tasks still in Python. The
+back to the same paths here after its output. The
 [remote device skill](../.agents/skills/remote-device/SKILL.md) owns the
 procedure for agents.

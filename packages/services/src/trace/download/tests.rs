@@ -62,7 +62,6 @@ fn closed(media: &mut Media, sector: &mut Sector, name: &str, bytes: usize, seed
     written
 }
 
-/// What `cycling store get` assembles of `name`.
 fn pulled(media: &mut Media, sector: &mut Sector, name: &str) -> Vec<u8> {
     let extent = store_of(media, sector);
     let mut volume = Volume::new(media, extent);

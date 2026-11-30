@@ -736,9 +736,6 @@ function showCourse(course) {
   if (old) old.replaceWith(card); else $('list').prepend(card);
 }
 
-// The device takes the workout file `cycling workout-load` writes (codec
-// version 1, apps/vana-domain/src/workout/codec.rs); this page builds it from the
-// same JSON, as tools/devtools/src/cycling_devtools/workouts/load.py does.
 const WORKOUT_ERRORS = {
   format: 'This is not a VANA workout. Choose a workout JSON file.',
   damaged: 'This workout file is cut short or damaged.',
@@ -767,9 +764,8 @@ function crc32(bytes) {
   return ~crc >>> 0;
 }
 
-// A number written with a point or an exponent, which load.py reads as a float
-// and refuses wherever it wants a whole number. Browsers that cannot give
-// JSON.parse the source text (no `context`) read every number as written plain.
+// Browsers that cannot give JSON.parse the source text (no `context`) read
+// every number as written plain.
 class Fraction { constructor(value) { this.value = value; } }
 function parseWorkout(text) {
   return JSON.parse(text, (key, value, context) => (typeof value === 'number' && context && /[.eE]/.test(context.source) ? new Fraction(value) : value));

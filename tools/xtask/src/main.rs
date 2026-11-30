@@ -152,10 +152,8 @@ fn dev(root: &Path, args: &[String]) -> ExitCode {
         .first()
         .is_none_or(|first| matches!(first.as_str(), "-h" | "--help" | "help"))
     {
-        println!(
-            "{}\n\nNot yet ported (the Python in tools/devtools):",
-            device::usage()
-        );
+        println!("{}\n{HOST_USAGE}", device::usage());
+        return ExitCode::SUCCESS;
     }
     let done = match args.split_first() {
         Some((op, rest)) if op == "build" => firmware::build(root, rest, firmware::Verb::Build),
@@ -175,18 +173,38 @@ fn dev(root: &Path, args: &[String]) -> ExitCode {
             return fail(&format!("trace.sh did not start: {error}"));
         }
         Some((op, rest)) if op == "build-hash" => build_hash(root, rest),
-        _ => {
-            let error = command("cycling", root).args(args).exec();
-            return fail(&format!(
-                "cycling did not start ({error}): enter the dev shell"
-            ));
+        Some((op, rest)) if op == "fuzz" => {
+            let corpus = device::Paths::of(root).device_local.join("ride-trace");
+            let error = command("cargo", root)
+                .args(["run", "-q", "-p", "shell-simulator", "--locked"])
+                .args(["--no-default-features", "--bin", "fuzz", "--", "--corpus"])
+                .arg(corpus)
+                .args(["--out", ".local/fuzz"])
+                .args(rest)
+                .exec();
+            return fail(&format!("cargo did not start: {error}"));
         }
+        Some((op, _)) => return fail(&format!("unknown op {op}: cargo dev --help lists them")),
+        None => unreachable!("an empty cargo dev prints its usage"),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => fail(&message),
     }
 }
+
+const HOST_USAGE: &str = "\
+Host ops:
+  build              the firmware image into .local (--release, --variant NAME, --device NAME)
+  check-firmware     cargo check of the firmware for its target, without the link
+  stack-frames ELF   the largest stack frames against stack-frames.toml (--suggest, --top N)
+  trace CMD TRACE    read a ride trace: summary, timeline, find, otlp, diff, cut, shrink,
+                     dump, undump, bundle, corpus (--help; skill: ride-trace)
+  replay TRACE       replay a ride trace under this build (--from, --to, --mode, --set)
+  fuzz               random rides, faults and presses in the twin, each session
+                     reproducible from its seed, with the primary checkout's
+                     .local/ride-trace as corpus and findings in .local/fuzz
+                     (--minutes N | --seed S | --seeds A-B | --fixed; --help)";
 
 fn build_hash(root: &Path, args: &[String]) -> Result<(), String> {
     let builds = firmware_build::builds_dir(root);

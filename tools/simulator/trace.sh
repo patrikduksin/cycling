@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `cycling trace` and `cycling replay`: trace.sh trace|replay [--] ARGS.
+# `cargo dev trace` and `cargo dev replay`: trace.sh trace|replay [--] ARGS.
 set -euo pipefail
 
 task=${1:?usage: trace.sh trace|replay [--] args}

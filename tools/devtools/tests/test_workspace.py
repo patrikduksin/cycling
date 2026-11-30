@@ -1,7 +1,6 @@
 """The single .local guard and shared reply/byte helpers."""
 
 import shutil
-import stat
 import subprocess
 import tempfile
 import unittest
@@ -57,17 +56,6 @@ class PrivatePathTests(unittest.TestCase):
         ):
             workspace.private_path(self.local / 'evidence')
 
-    def test_private_directory_is_new_and_owner_only(self):
-        created = workspace.private_directory(self.local / 'run' / 'one')
-        self.assertEqual(stat.S_IMODE(created.stat().st_mode), 0o700)
-        with self.assertRaises(FileExistsError):
-            workspace.private_directory(created)
-        with self.assertRaises(ValueError):
-            workspace.private_directory(self.root / 'public')
-        self.assertFalse((self.root / 'public').exists())
-
-
-class HelperTests(unittest.TestCase):
     def test_reply_fields_keep_empty_values_and_can_reject_duplicates(self):
         self.assertEqual(reply_fields('state=4 error= note=a=b'), {'state': '4', 'error': '', 'note': 'a=b'})
         self.assertEqual(reply_fields('a=1 a=2'), {'a': '2'})

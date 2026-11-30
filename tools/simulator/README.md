@@ -115,7 +115,7 @@ Each session is written as `live_session-<unix time>` under `.local/sim/live`
 when the window closes or on `Esc`; Ctrl-C in the terminal discards it. `sim-live --frames N --screenshot out.png` renders N
 frames at 30 fps without a window.
 
-`cycling fuzz` (`src/fuzz/`, `src/bin/fuzz.rs`) runs random sessions in the
+`cargo dev fuzz` (`src/fuzz/`, `src/bin/fuzz.rs`) runs random sessions in the
 twin. A seed draws a plan blind to the device (`plan.rs`): a course, synthetic
 or the GPS track of a world log under the primary checkout's
 `.local/ride-trace`, the sensors and the card, then steps of button presses,
@@ -129,7 +129,7 @@ and the command that reproduces it, and writes the plan and the world log under
 `.local/fuzz/<seed>`. When the sessions end, the first finding of each check
 shrinks under `.local/fuzz/<seed>/shrunk/` (`src/fuzz/shrink.rs`): its plan to
 the fewest steps that still fail the check, its boot's world log to a fixture
-that `cycling trace shrink` makes smaller, and the shrunk plan as a scenario
+that `cargo dev trace shrink` makes smaller, and the shrunk plan as a scenario
 test, written only when running it fails the check. Each prints its sizes
 before and after. `--shrink-budget SECONDS` bounds each shrink (60 by default)
 and `--no-shrink` turns it off. `--seed S` prints the session step by step, `--minutes N`

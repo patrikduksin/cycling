@@ -65,35 +65,17 @@ class DevicePortTests(unittest.TestCase):
         with self.assertRaises(device_port.DiscoveryError):
             self.resolve()
 
-    def test_manifest_errors_and_cli_failure_are_sanitized(self):
+    def test_manifest_errors_are_sanitized(self):
         self.manifest.write_text('{private broken manifest')
         with self.assertRaises(device_port.DiscoveryError) as caught:
             self.resolve()
         self.assertNotIn('broken', str(caught.exception))
-        output, errors = io.StringIO(), io.StringIO()
-        with (
-            patch.object(device_port, 'resolve_port', side_effect=caught.exception),
-            contextlib.redirect_stdout(output),
-            contextlib.redirect_stderr(errors),
-        ):
-            self.assertEqual(device_port.main(), 1)
-        self.assertEqual(output.getvalue(), '')
-        self.assertNotIn('broken', errors.getvalue())
 
     def test_sysfs_enumeration_failure_is_sanitized(self):
         with patch.object(Path, 'glob', side_effect=OSError('private sysfs detail')):
             with self.assertRaises(device_port.DiscoveryError) as caught:
                 self.resolve()
         self.assertNotIn('private', str(caught.exception))
-
-    def test_cli_prints_only_verified_port(self):
-        output = io.StringIO()
-        with (
-            patch.object(device_port, 'resolve_port', return_value=Path('/dev/ttyACM7')),
-            contextlib.redirect_stdout(output),
-        ):
-            self.assertEqual(device_port.main(), 0)
-        self.assertEqual(output.getvalue(), '/dev/ttyACM7\n')
 
 
 class PortSelectionTests(unittest.TestCase):

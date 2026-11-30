@@ -4,6 +4,7 @@ mod stack_frames;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -231,6 +232,12 @@ fn ci(root: &Path) -> ExitCode {
     if let Err(error) = fs::create_dir_all(&logs) {
         return fail(&format!("{}: {error}", logs.display()));
     }
+    // The test job relinks target/debug/xtask, so the jobs start a copy.
+    let xtask = logs.join("xtask");
+    if let Err(error) = std::env::current_exe().and_then(|exe| fs::copy(exe, &xtask)) {
+        return fail(&format!("{}: {error}", xtask.display()));
+    }
+    let xtask = &xtask;
     let started = Instant::now();
     let results: Vec<(&Job, PathBuf, Duration, bool)> = thread::scope(|scope| {
         let running: Vec<_> = JOBS
@@ -239,7 +246,7 @@ fn ci(root: &Path) -> ExitCode {
                 let log = logs.join(format!("{}.log", job.name));
                 scope.spawn(move || {
                     let began = Instant::now();
-                    let passed = run(root, job, &log);
+                    let passed = run(root, job, &log, xtask);
                     (job, log, began.elapsed(), passed)
                 })
             })
@@ -308,7 +315,7 @@ fn ci(root: &Path) -> ExitCode {
     }
 }
 
-fn run(root: &Path, job: &Job, log: &Path) -> bool {
+fn run(root: &Path, job: &Job, log: &Path, xtask: &Path) -> bool {
     let Ok(out) = File::create(log) else {
         return false;
     };
@@ -317,20 +324,26 @@ fn run(root: &Path, job: &Job, log: &Path) -> bool {
             return false;
         };
         let program = match step[0] {
-            XTASK => std::env::current_exe().map(PathBuf::into_os_string),
-            program => Ok(program.into()),
+            XTASK => xtask.as_os_str(),
+            program => program.as_ref(),
         };
-        let Ok(program) = program else {
-            return false;
-        };
-        command(program, root)
+        let mut log = out.try_clone().ok();
+        match command(program, root)
             .args(&step[1..])
             .envs(job.env.iter().copied())
             .stdin(Stdio::null())
             .stdout(stdout)
             .stderr(stderr)
             .status()
-            .is_ok_and(|status| status.success())
+        {
+            Ok(status) => status.success(),
+            Err(error) => {
+                if let Some(log) = &mut log {
+                    let _ = writeln!(log, "{} did not start: {error}", program.display());
+                }
+                false
+            }
+        }
     })
 }
 

@@ -480,7 +480,7 @@ fn report(root: &Path, result: Result<Value>, evidence: &Path) -> Result<ExitCod
     Ok(code)
 }
 
-fn private_dir(path: &Path) -> Result<()> {
+pub(crate) fn private_dir(path: &Path) -> Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new()
         .mode(0o700)

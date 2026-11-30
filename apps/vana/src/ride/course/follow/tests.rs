@@ -235,24 +235,21 @@ fn noisy_fixes_round_a_roundabout_never_give_a_wrong_word() {
     };
     use crate::ride::course::turns::{TURNS, Turn};
     use crate::testing::{Rng, across_cores};
-    struct Case {
+    struct Course {
         name: std::string::String,
         road: Vec<(f32, f32)>,
-        course: Vec<course::Point>,
+        points: Vec<course::Point>,
         stored: Option<Vec<Turn>>,
         degrees: f32,
-        noise: f32,
-        step: f32,
-        seed: u64,
     }
-    let mut cases = Vec::new();
+    let (mut courses, mut cases) = (Vec::new(), Vec::new());
     for found in FOUND {
         for radius in [15.0, 20.0, 30.0, 40.0] {
             for sweep in [90.0, 180.0, 270.0] {
                 let road = ring(radius, sweep, 5.0);
                 let degrees = turns::swing(0.0, 180.0 - sweep);
                 for kept in [Kept::Drawn, Kept::Built, Kept::ThinnedOnce] {
-                    let (course, stored): (Vec<course::Point>, _) = match (found, kept) {
+                    let (points, stored): (Vec<course::Point>, _) = match (found, kept) {
                         (Found::Uploaded, _) => {
                             let (course, turns) = uploaded_as(&road, kept);
                             (course.points().to_vec(), Some(turns))
@@ -271,53 +268,51 @@ fn noisy_fixes_round_a_roundabout_never_give_a_wrong_word() {
                         // Without noise every seed draws the same fixes.
                         let seeds = if noise == 0.0 { 1 } else { 39 };
                         for step in [5.0f32, 7.0, 9.0] {
-                            for seed in 0..seeds {
-                                cases.push(Case {
-                                    name: std::format!(
-                                        "{found:?}: r{radius} exit {sweep} {kept:?} noise {noise} step {step} seed {seed}"
-                                    ),
-                                    road: road.clone(),
-                                    course: course.clone(),
-                                    stored: stored.clone(),
-                                    degrees,
-                                    noise,
-                                    step,
-                                    seed,
-                                });
-                            }
+                            cases.extend((0..seeds).map(|seed| (courses.len(), noise, step, seed)));
                         }
                     }
+                    courses.push(Course {
+                        name: std::format!("{found:?}: r{radius} exit {sweep} {kept:?}"),
+                        road: road.clone(),
+                        points,
+                        stored,
+                        degrees,
+                    });
                 }
             }
         }
     }
-    let ride = |case: &Case| {
-        let mut rng = Rng::new(case.seed + 1);
+    let ride = |&(course, noise, step, seed): &(usize, f32, f32, u64)| {
+        let course: &Course = &courses[course];
+        let mut rng = Rng::new(seed + 1);
         let mut jitter = || {
-            let span = (2.0 * case.noise * 1000.0) as u64;
-            rng.below(span + 1) as f32 / 1000.0 - case.noise
+            let span = (2.0 * noise * 1000.0) as u64;
+            rng.below(span + 1) as f32 / 1000.0 - noise
         };
-        let fixes: Vec<(f32, f32)> = (0..(900.0 / case.step) as usize)
+        let fixes: Vec<(f32, f32)> = (0..(900.0 / step) as usize)
             .map(|k| {
-                let (east, north) = along_line(&case.road, k as f32 * case.step);
+                let (east, north) = along_line(&course.road, k as f32 * step);
                 (east + jitter(), north + jitter())
             })
             .collect();
         let (mut crumbs, mut line) = (vec![Crumb::default(); 512], vec![Crumb::default(); 2048]);
         let mut turns = vec![Turn::default(); TURNS];
         let mut rider = Rider::new(&mut crumbs, &mut line, &mut turns);
-        rider.set_course(&case.course);
+        rider.set_course(&course.points);
         let mut now = 0;
         let (warnings, _) = ride_course_stored(
             &mut rider,
-            &case.course,
-            case.stored.as_deref(),
+            &course.points,
+            course.stored.as_deref(),
             &fixes,
             &mut now,
         );
         let said: Vec<_> = warnings.iter().map(|&w| (0, w)).collect();
-        match judge(&said, case.degrees) {
-            Verdict::Wrong => Some(std::format!("{}: {warnings:?}", case.name)),
+        match judge(&said, course.degrees) {
+            Verdict::Wrong => Some(std::format!(
+                "{} noise {noise} step {step} seed {seed}: {warnings:?}",
+                course.name
+            )),
             _ => None,
         }
     };

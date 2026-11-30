@@ -14,5 +14,4 @@ serde_json = "=1.0.154"
 
 [dev-dependencies]
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
-serde_json = "=1.0.154"
 syn = { version = "2.0.119", features = ["full", "visit"] }

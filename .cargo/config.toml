@@ -10,6 +10,6 @@ build-std = ["core", "alloc"]
 ESP_BACKTRACE_CONFIG_BACKTRACE_FRAMES = "24"
 
 [alias]
-t = "nextest run --workspace --locked --no-default-features"
+t = "run -q -p xtask --locked -- t"
 ci = "run -q -p xtask --locked -- ci"
 dev = "run -q -p xtask --locked -- dev"

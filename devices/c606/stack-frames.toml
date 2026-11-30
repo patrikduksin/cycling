@@ -1,8 +1,9 @@
 # The largest stack frame, in bytes, each firmware function may open.
 # cargo dev build reads the frames from the ELF's `entry a1, N` prologues, in
-# the dev and the release profile alike, and fails on a frame over its budget. The first rule that matches a
-# demangled name applies; `*` matches any text, and the last rule bounds
-# every frame not named above it. Each budget is the measured frame plus
+# the dev and the release profile alike, and fails on a frame over its
+# budget. The first rule that matches a demangled name applies; `*`
+# matches any text, and the last rule bounds every frame not named above
+# it. Each budget is the measured frame plus
 # max(1 KiB, 10%). A rule that matches nothing prints a warning: inlining
 # can remove a function after unrelated edits. View::prepare and
 # climb_frame sit under every frame VANA prepares, so their budgets are

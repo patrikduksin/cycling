@@ -318,7 +318,6 @@ struct Assessed {
     notes: Vec<String>,
 }
 
-/// The frame budgets, which hold for the dev and the release image alike.
 const BUDGETS: &str = "stack-frames.toml";
 
 fn assess(device: &Device, toolchain: &Toolchain, elf: &Path) -> Result<Assessed, String> {

@@ -421,8 +421,6 @@ async fn console(
 ) {
     let mut terminal = firmware_console::session::Terminal::new(usb);
     let mut next_health = 0;
-    // The compiler builds the runtime and the image carries it, so it is
-    // copied from flash into PSRAM and no stack frame ever holds it.
     const RUNTIME: vana::app::Runtime = vana::app::Runtime::unsolved(PRODUCT, &DEVICE);
     let sdk = device::drivers::psram::place(RUNTIME).expect("PSRAM exhausted");
     sdk.start(profile);

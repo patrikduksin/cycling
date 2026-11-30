@@ -192,9 +192,7 @@ impl Runtime {
         runtime
     }
 
-    /// The runtime before [`Runtime::start`]. A const fn, so a board can
-    /// bind it to a `const` and copy it into memory it owns: no stack frame
-    /// ever holds the runtime, whichever functions the compiler inlines.
+    /// The runtime before [`Runtime::start`].
     pub const fn unsolved(
         product: vana_domain::Product,
         device: &'static vana_draw::Device,

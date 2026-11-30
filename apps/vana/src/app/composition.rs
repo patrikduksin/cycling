@@ -15,8 +15,6 @@ use device_api::input::Role;
 use firmware_services::why;
 use vana_domain::ride::course::nav::Sign;
 
-/// Unsolved until `Runtime::start`: the solver runs only at run time, and
-/// the rest of the runtime is a constant.
 pub(super) struct Composition {
     laids: Option<Laids>,
 }

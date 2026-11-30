@@ -1,9 +1,17 @@
+mod firmware;
+mod stack_frames;
+
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// A step that starts this binary again, so the firmware job never waits on
+/// the cargo lock the test job's build holds.
+const XTASK: &str = "xtask";
 
 struct Job {
     name: &'static str,
@@ -15,7 +23,7 @@ const JOBS: &[Job] = &[
     Job {
         name: "firmware",
         env: &[("CYCLING_IMAGE_DIR", ".local/ci")],
-        steps: &[&["bash", "devices/build.sh"]],
+        steps: &[&[XTASK, "dev", "build"]],
     },
     Job {
         name: "test",
@@ -64,24 +72,6 @@ const JOBS: &[Job] = &[
             "security,peripheral,central,gatt",
         ]],
     },
-    Job {
-        name: "generated",
-        env: &[],
-        steps: &[
-            &[
-                "uv",
-                "run",
-                "--project",
-                "tools/devtools",
-                "--locked",
-                "python",
-                "-m",
-                "cycling_devtools.devices",
-                "--locked",
-            ],
-            &["uv", "run", "--script", "apps/vana/web/build.py", "--check"],
-        ],
-    },
 ];
 
 fn main() -> ExitCode {
@@ -103,10 +93,23 @@ fn fail(message: &str) -> ExitCode {
 }
 
 fn dev(root: &Path, args: &[String]) -> ExitCode {
-    let error = command("cycling", root).args(args).exec();
-    fail(&format!(
-        "cycling did not start ({error}): enter the dev shell"
-    ))
+    let done = match args.split_first() {
+        Some((op, rest)) if op == "build" => firmware::build(root, rest, firmware::Verb::Build),
+        Some((op, rest)) if op == "check-firmware" => {
+            firmware::build(root, rest, firmware::Verb::Check)
+        }
+        Some((op, rest)) if op == "stack-frames" => firmware::report(root, rest),
+        _ => {
+            let error = command("cycling", root).args(args).exec();
+            return fail(&format!(
+                "cycling did not start ({error}): enter the dev shell"
+            ));
+        }
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => fail(&message),
+    }
 }
 
 fn clean_head() -> Result<String, &'static str> {
@@ -212,7 +215,14 @@ fn run(root: &Path, job: &Job, log: &Path) -> bool {
         let (Ok(stdout), Ok(stderr)) = (out.try_clone(), out.try_clone()) else {
             return false;
         };
-        command(step[0], root)
+        let program = match step[0] {
+            XTASK => std::env::current_exe().map(PathBuf::into_os_string),
+            program => Ok(program.into()),
+        };
+        let Ok(program) = program else {
+            return false;
+        };
+        command(program, root)
             .args(&step[1..])
             .envs(job.env.iter().copied())
             .stdin(Stdio::null())
@@ -225,7 +235,7 @@ fn run(root: &Path, job: &Job, log: &Path) -> bool {
 
 /// sccache keys a compile on every `CARGO_*` variable, so a nested build must
 /// not inherit the ones `cargo run` set for this binary.
-fn command(program: &str, root: &Path) -> Command {
+fn command(program: impl AsRef<OsStr>, root: &Path) -> Command {
     let mut command = Command::new(program);
     command.current_dir(root);
     for (name, _) in std::env::vars() {

@@ -1,4 +1,6 @@
+mod against;
 mod backtrace;
+mod ble;
 mod console;
 mod firmware;
 mod fitted;
@@ -6,6 +8,7 @@ mod harness;
 mod layout;
 mod logs;
 mod maintenance;
+mod nightly;
 mod ops;
 mod remote;
 mod rides;
@@ -14,6 +17,7 @@ mod scenario;
 mod terminal;
 mod transfer;
 mod twin;
+mod upgrade;
 mod usb;
 mod volumes;
 mod workout;
@@ -112,7 +116,7 @@ device ops (cargo dev <op> [--port TTY] [--device NAME]):
                      while it is set)";
 
 pub fn usage() -> String {
-    format!("{USAGE}\n{}", ops::USAGE)
+    format!("{USAGE}\n{}\n{}", ops::USAGE, ble::USAGE)
 }
 
 struct Args {
@@ -194,6 +198,8 @@ const DEVICE_OPS: &[&str] = &[
     "monitor",
     "time-sync",
     "format",
+    "ble-http",
+    "ble-security",
 ];
 
 /// Run `op` if it is a device op; None leaves it to the caller.
@@ -210,6 +216,26 @@ pub fn run(root: &Path, op: &str, args: &[String]) -> Option<ExitCode> {
         return Some(pulled.unwrap_or_else(|error| {
             eprintln!("cargo dev trace pull: {error}");
             ExitCode::FAILURE
+        }));
+    }
+    let against = args
+        .iter()
+        .any(|a| a == "--against" || a.starts_with("--against="));
+    let host_op: Option<fn(&Path, Args) -> Result<ExitCode>> =
+        match (op, args.first().map(String::as_str)) {
+            ("trace", Some("upgrade")) => Some(upgrade::run),
+            ("trace", Some("nightly")) => Some(nightly::run),
+            ("replay", _) if against => Some(against::run),
+            _ => None,
+        };
+    if let Some(host_op) = host_op {
+        let words = match op {
+            "trace" => args[1..].to_vec(),
+            _ => args.to_vec(),
+        };
+        return Some(host_op(root, Args { words }).unwrap_or_else(|error| {
+            eprintln!("cargo dev {op}: {error}");
+            ExitCode::from(2)
         }));
     }
     if !device_op && !matches!(op, "backtrace" | "device-port" | "device") {
@@ -263,6 +289,7 @@ fn local(paths: &Paths, op: &str, args: &[String]) -> Result<ExitCode> {
         return ops::run(paths, op, args, port, device.as_deref());
     }
     match op {
+        "ble-http" | "ble-security" => return ble::run(paths, op, args),
         "backtrace" => {
             let elf = args.take_value("elf")?.map(PathBuf::from);
             let logs: Vec<PathBuf> = args.rest()?.into_iter().map(PathBuf::from).collect();

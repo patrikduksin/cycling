@@ -1,7 +1,8 @@
 //! `cycling trace` and `cycling replay`: read a ride trace as text, find
 //! moments in it, export it to OpenTelemetry, replay a window of it with
 //! screenshots, and write a regression test from it.
-use shell_simulator::bundle::{Bundle, Bundled, Expect, Run};
+use shell_simulator::bundle::{self, Bundle, Bundled, Expect, Run};
+use shell_simulator::corpus;
 use shell_simulator::recording::Recording;
 use shell_simulator::replay::{Divergence, Mode, Options as Replaying};
 use shell_simulator::session::LeftAtBoot;
@@ -110,7 +111,7 @@ commands:
       .local/replay/<trace>-<from>/ under the checkout; paths print absolute).
       A faithful replay without --model, by the recording's build or one of
       its sources, that fails also writes failure.bundle there: the trace,
-      that build's sources and the first divergence, one file `cycling bundle
+      that build's sources and the first divergence, one file `trace bundle
       run` reproduces on another machine; the output names it, or why it is
       missing (bundle in JSON: {written} or {failed}). --no-bundle skips it.
       An existing --out is replaced only when a replay or scenario wrote it
@@ -145,8 +146,8 @@ commands:
       defaults to the trace's end.
   replay <trace> --against <rev>
       Replay under this build and under <rev>, changed with --model, and
-      print where the two replays part. cycling replay builds <rev>'s trace
-      tool (tools/devtools/src/cycling_devtools/twin.py) and runs both.
+      print where the two replays part. cargo dev replay builds <rev>'s trace
+      tool (tools/device/src/twin.rs) and runs both.
   diff <a.trace> <b.trace>
       The first seen entry, the first frame (the panel's digest) and the
       first world record where two traces of one session part, each at its
@@ -187,7 +188,7 @@ commands:
       Re-encode a dump, from this build or another, in this build's format.
       A record is carried only when this build decodes the same value under
       the same signature; the first one it cannot carry ends FILE before
-      that record's pass and is reported, and the command exits 1. cycling
+      that record's pass and is reported, and the command exits 1. cargo dev
       trace upgrade runs dump under the trace's own build, then undump.
   shrink <fixture dir> [--budget T]
       Make the fixture's slice as small as it goes while every expectation
@@ -196,6 +197,24 @@ commands:
       still fails rewrites the fixture, so a shrink cut short keeps its best.
       --budget is wall time (default 60s). Prints the sizes before and after
       and, per level, whether it ended 1-minimal: no single unit more can go.
+  bundle <trace> [--out FILE]
+      One file a failure replays from on any machine: the trace, its
+      TERRAIN pack, the source tree of the build that recorded it and what a
+      faithful replay by this build shows, which needs this build to be that
+      build or one of its sources. The default --out is the primary
+      checkout's .local/bundles/<trace>-<build>.bundle. JSON {bundle}.
+  bundle run <file>
+      Rebuild the bundled build's tool from the bundled tree (cached by that
+      tree in .local/bundles/runs), replay the trace or rerun the fuzz seed,
+      and say whether it showed what the bundle expects. JSON {verdict
+      (reproduced or differs), expect, got, build, rebuilt_s, run_s,
+      output}. Exits 1 when it differs.
+  corpus [--last N | --all] [--list]
+      Replay the newest N (default 10) traces of this format in the primary
+      checkout's .local/ride-trace/ and .local/traces/ under this build, as a
+      changed build, four at a time. A stop is printed for the review; a
+      panic or broken invariant exits 1. JSON {corpus, format, replayed},
+      each {trace, verdict (passed, stopped, broken, not replayed), detail}.
   why <trace> --at T [--before T] [--after T] [--owner LIST] [--limit N|all]
          [--deltas all] [--mode auto|faithful|changed] [--model]
       What decided the moment and what changed around it. It replays the
@@ -372,11 +391,36 @@ fn run(args: &[String]) -> Result<Ran, Failed> {
             "json",
             "model",
             "no-bundle",
+            "list",
             "scenario",
             "synthetic-course",
         ],
     )?;
     let json = options.has("json");
+    if command == "corpus" {
+        let last = match (options.has("all"), options.value("last")) {
+            (true, _) => None,
+            (false, Some(last)) => Some(last.parse().map_err(|_| "--last takes a count")?),
+            (false, None) => Some(10),
+        };
+        let tool = std::env::current_exe().map_err(|e| e.to_string())?;
+        let found = corpus::corpus(&tool, last, options.has("list"))?;
+        return Ok(Ran {
+            printed: render(json, &found)?,
+            held: found.held(),
+        });
+    }
+    if command == "bundle" && options.positional.first().is_some_and(|word| word == "run") {
+        let file = options
+            .positional
+            .get(1)
+            .ok_or("bundle run needs a bundle file")?;
+        let ran = bundle::run(Path::new(file))?;
+        return Ok(Ran {
+            printed: render(json, &ran)?,
+            held: ran.verdict == "reproduced",
+        });
+    }
     let path = PathBuf::from(
         options
             .positional
@@ -426,6 +470,31 @@ fn run(args: &[String]) -> Result<Ran, Failed> {
     }
     let trace = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     match command.as_str() {
+        "bundle" => {
+            let timeline = read(&trace)?;
+            if timeline.build.bytes().all(|b| b == b'0') {
+                return Err(format!("{} names no build", path.display()).into());
+            }
+            let pack = card::pack_file(&trace, &card::pack_store())
+                .map_err(|error| format!("the TERRAIN pack: {error}"))?;
+            let tool = std::env::current_exe().map_err(|e| e.to_string())?;
+            let out = options.value("out").map(Path::new);
+            let written = bundle::bundle_trace(
+                &tool,
+                &path,
+                &timeline.build,
+                timeline.end_ms,
+                pack.as_deref(),
+                out,
+            )?;
+            return Ok(Ran {
+                printed: match json {
+                    true => format!("{}\n", serde_json::json!({ "bundle": written })),
+                    false => format!("{}\n", written.display()),
+                },
+                held: true,
+            });
+        }
         "dump" => {
             return Ok(Ran {
                 printed: dump::dump(&trace)?,
@@ -497,8 +566,8 @@ fn run(args: &[String]) -> Result<Ran, Failed> {
             }
         }
         "replay" if options.has("against") => Err(
-            "--against builds the trace tool for another revision, which cycling replay does: \
-             run `cycling replay <trace> --against <rev>`"
+            "--against builds the trace tool for another revision, which cargo dev replay does: \
+             run `cargo dev replay <trace> --against <rev>`"
                 .into(),
         ),
         "replay" if options.has("set") => {
@@ -985,7 +1054,7 @@ fn failure_bundle(
             to_ms: timeline.end_ms,
         },
         expect: Expect::Diverged {
-            kind: first.kind.name(),
+            kind: first.kind.name().into(),
             at_ms: first.at_ms,
             detail: first.detail,
         },

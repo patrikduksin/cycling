@@ -8,6 +8,10 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+bluer = { version = "0.17.4", features = ["bluetoothd", "l2cap"] }
+# Vendored: libdbus builds from source, so no system D-Bus library is needed.
+dbus = { version = "0.9", features = ["vendored"] }
+tokio = { version = "1", features = ["rt", "time"] }
 espflash = { version = "4.7.0", default-features = false, features = ["serialport"] }
 crc32fast = "1.5.5"
 firmware-build = { path = "../firmware-build" }

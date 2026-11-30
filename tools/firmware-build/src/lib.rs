@@ -13,8 +13,8 @@ mod value;
 
 pub use generate::{fitted_rs, limits_rs, models_rs};
 pub use hash::{
-    Archived, Build, Scope, archived, builds_dir, built_from, main_checkout, name_build, relate,
-    toolchain,
+    Archived, Build, Scope, archived, builds_dir, built_from, listing_name, main_checkout,
+    name_build, relate, toolchain,
 };
 pub use manifest::{
     Architecture, Device, Fixture, Model, Owned, Partition, devices, models, parse, parse_rules,

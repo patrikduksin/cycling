@@ -30,30 +30,13 @@ fi
 primary=$(dirname "$common")
 export CYCLING_TERRAIN_PACKS="${CYCLING_TERRAIN_PACKS:-$primary/.local/terrain}"
 
-if [ "${1:-}" = replay ]; then
-    for arg; do
-        if [ "$arg" = --against ]; then
-            exec uv run --project "$root/tools/devtools" --locked \
-                python -m cycling_devtools.twin against "$@"
-        fi
-    done
-fi
+for arg; do
+    case $arg in --against | --against=*) [ "${1:-}" != replay ] || exec cargo dev "$@" ;; esac
+done
 
-if [ "${1:-}" = pull ]; then
-    exec cargo dev trace "$@"
-fi
-
-if [ "${1:-}" = nightly ]; then
-    shift
-    exec uv run --project "$root/tools/devtools" --locked \
-        python -m cycling_devtools.nightly "$@"
-fi
-
-if [ "${1:-}" = upgrade ]; then
-    shift
-    exec uv run --project "$root/tools/devtools" --locked \
-        python -m cycling_devtools.upgrade "$@"
-fi
+case ${1:-} in
+    pull | nightly | upgrade) exec cargo dev trace "$@" ;;
+esac
 
 mapfile -t sources < "$root/tools/simulator/build-sources"
 edited() {

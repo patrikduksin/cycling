@@ -710,10 +710,13 @@ fn replay_guards_its_default_directory_the_same_way() {
 
 #[test]
 fn the_build_names_an_archived_listing_of_its_sources() {
-    let out =
-        shell_simulator::devtools("build_hash", ["listing", env!("CYCLING_BUILD_HASH")]).unwrap();
-    assert!(out.status.success(), "the build is archived: {out:?}");
-    let listing = String::from_utf8(out.stdout).unwrap();
+    let builds = firmware_build::builds_dir(Path::new(env!("CARGO_MANIFEST_DIR")));
+    let listing = std::fs::read_to_string(builds.join(env!("CYCLING_BUILD_HASH")).join("listing"))
+        .expect("the build is archived");
+    assert_eq!(
+        firmware_build::listing_name(&listing),
+        env!("CYCLING_BUILD_HASH")
+    );
     assert!(
         listing.lines().any(|line| line.starts_with("source apps ")),
         "{listing}"
@@ -1780,29 +1783,14 @@ fn a_delta_reads_old_to_new_and_names_a_field_an_owner_stopped_showing() {
     assert_eq!(lines(true).len(), 5, "--deltas all prints every change");
 }
 
-fn path_with_fake_uv(dir: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let bin = dir.join("bin");
-    std::fs::create_dir(&bin).unwrap();
-    let uv = bin.join("uv");
-    std::fs::write(
-        &uv,
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$UV_ASKED\"\n\
-         if [ -n \"$UV_REFUSES\" ]; then echo \"$UV_REFUSES\" >&2; exit 1; fi\n\
-         echo /bundles/failure.bundle\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let git = std::process::Command::new("sh")
-        .args(["-c", "command -v git"])
-        .output()
-        .unwrap();
-    std::os::unix::fs::symlink(
-        String::from_utf8(git.stdout).unwrap().trim(),
-        bin.join("git"),
-    )
-    .unwrap();
-    bin
+fn bundled_manifest(bundle: &Path) -> serde_json::Value {
+    let file = std::fs::File::open(bundle).unwrap();
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    let mut first = archive.entries().unwrap().next().unwrap().unwrap();
+    assert_eq!(first.path().unwrap().as_os_str(), "bundle.json");
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut first, &mut text).unwrap();
+    serde_json::from_str(&text).unwrap()
 }
 
 #[test]
@@ -1814,13 +1802,9 @@ fn a_faithful_replay_by_its_own_build_that_fails_bundles_its_first_divergence_an
     sim.advance(seconds(5));
     let trace = dir.join("own.trace");
     std::fs::write(&trace, one_frame_off(&sim.capture())).unwrap();
-    let bin = path_with_fake_uv(&dir);
-    let asked = dir.join("asked");
-    let replay = |out: &str, more: &[&str], refuses: &str| {
+    let replay = |out: &str, more: &[&str], cwd: &Path| {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_trace"))
-            .env("PATH", &bin)
-            .env("UV_ASKED", &asked)
-            .env("UV_REFUSES", refuses)
+            .current_dir(cwd)
             .args([
                 "replay",
                 path_of(&trace),
@@ -1843,52 +1827,37 @@ fn a_faithful_replay_by_its_own_build_that_fails_bundles_its_first_divergence_an
         );
         serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
     };
-    let parted = replay("parted", &[], "");
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let parted = replay("parted", &[], checkout);
     assert_eq!(parted["mode"], "faithful", "{}", parted["why"]);
     let first = &parted["divergence"]["first"];
     assert_eq!(first["kind"], "Seen");
-    assert_eq!(parted["bundle"]["written"], "/bundles/failure.bundle");
-    let asked: Vec<String> = std::fs::read_to_string(&asked)
-        .unwrap()
-        .lines()
-        .map(str::to_string)
-        .collect();
-    let after = |flag: &str| {
-        let at = asked.iter().position(|arg| arg == flag);
-        at.map(|at| asked[at + 1].clone())
-            .unwrap_or_else(|| panic!("{flag} in {asked:?}"))
-    };
-    assert_eq!(after("-m"), "cycling_devtools.bundle");
-    assert!(asked.iter().any(|arg| arg == "write"), "{asked:?}");
+    let written = dir.join("parted/failure.bundle");
+    assert_eq!(parted["bundle"]["written"], written.display().to_string());
+    let manifest = bundled_manifest(&written);
+    assert_eq!(manifest["build"], env!("CYCLING_BUILD_HASH"));
     assert_eq!(
-        after("--out"),
-        dir.join("parted/failure.bundle").display().to_string()
-    );
-    assert_eq!(after("--trace"), trace.display().to_string());
-    assert_eq!(after("--build"), env!("CYCLING_BUILD_HASH"));
-    let run: serde_json::Value = serde_json::from_str(&after("--run")).unwrap();
-    assert_eq!(run["kind"], "replay");
-    assert_eq!(
-        run["to_ms"], parted["header"]["end_ms"],
+        manifest["run"],
+        serde_json::json!({"kind": "replay", "to_ms": parted["header"]["end_ms"]}),
         "to the trace's end"
     );
-    let expect: serde_json::Value = serde_json::from_str(&after("--expect")).unwrap();
     assert_eq!(
-        expect["diverged"],
+        manifest["expect"]["diverged"],
         serde_json::json!({
             "kind": "Seen",
             "at_ms": first["at"]["session_ms"],
             "detail": first["detail"],
         })
     );
-    assert!(!asked.iter().any(|arg| arg == "--pack"), "no TERRAIN pack");
+    assert!(manifest["pack"].is_null(), "no TERRAIN pack");
 
-    let refused = replay("refused", &[], "build 1d38 is not archived here");
+    let refused = replay("refused", &[], &dir);
     assert_eq!(
-        refused["bundle"]["failed"], "build 1d38 is not archived here",
+        refused["bundle"]["failed"],
+        "run it inside a checkout: a bundle holds the recording build's sources",
         "the replay reports it"
     );
-    assert!(replay("skipped", &["--no-bundle"], "")["bundle"].is_null());
+    assert!(replay("skipped", &["--no-bundle"], checkout)["bundle"].is_null());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

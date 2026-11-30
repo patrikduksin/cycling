@@ -14,9 +14,6 @@ from cycling_devtools.workspace import ROOT
 DEV = 'python -m cycling_devtools.'
 # The terrain pack builder has its own environment (osmium, numpy, tifffile).
 TERRAIN = 'uv run --project tools/terrain --locked'
-# BlueZ tools need the distribution's D-Bus and GLib bindings, which only the
-# system Python provides; they use the source tree instead of the uv environment.
-SYSTEM_PYTHON = 'PYTHONPATH=tools/devtools/src /usr/bin/python3 -m cycling_devtools.'
 TRACE = 'bash tools/simulator/trace.sh'
 FUZZ = 'cargo run -q -p shell-simulator --locked --no-default-features --bin fuzz --'
 PRIMARY_CHECKOUT_RIDE_TRACES = (
@@ -168,12 +165,12 @@ TASKS = [
     task(
         'ble-http',
         'Send HTTP requests over the bonded, encrypted Bluetooth link as the phone does: ble-http GET /api/status',
-        f'{SYSTEM_PYTHON}connectivity.ble_http',
+        'cargo dev ble-http',
     ),
     task(
         'ble-security',
         'Check the phone link refuses unbonded access: ble-security refused | pair [--forget-first] | served | notified',
-        f'{SYSTEM_PYTHON}connectivity.ble_security',
+        'cargo dev ble-security',
     ),
     task(
         'logs',
@@ -196,7 +193,7 @@ TASKS = [
         'corpus',
         "Replay the private corpus's 10 newest real rides (--all for every one) under this build: a stop is "
         'printed for the review, a panic or broken invariant fails',
-        f'{DEV}corpus',
+        'cargo dev trace corpus',
     ),
     task(
         'redraw-probe',
@@ -221,7 +218,7 @@ TASKS = [
         'bundle',
         'One file a failure replays from on any machine: bundle <trace> [--out FILE] packs the trace, its TERRAIN '
         "pack and its build's source tree; bundle run <file> rebuilds that build and says whether it reproduced",
-        f'{DEV}bundle',
+        'cargo dev trace bundle',
     ),
     task(
         'harness',

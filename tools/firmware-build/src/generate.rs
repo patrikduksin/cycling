@@ -1,5 +1,3 @@
-//! The Rust tables build scripts write into `OUT_DIR` from the manifests.
-
 use crate::Error;
 use crate::manifest::{Device, Model, Owned, REGIONS, SENSORS};
 

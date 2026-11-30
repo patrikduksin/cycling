@@ -51,7 +51,6 @@ fn scratch() -> PathBuf {
     dir
 }
 
-/// A repository whose build-sources list `apps` and `Cargo.lock`.
 fn repo() -> PathBuf {
     let root = scratch().join("repo");
     fs::create_dir_all(root.join("apps")).unwrap();

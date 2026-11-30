@@ -1,7 +1,3 @@
-//! What a firmware build derives from the tree: the device manifests
-//! (`devices/<name>/device.toml`), the Rust tables build scripts generate from
-//! them, and the content hash that names a build.
-
 use std::fmt;
 
 macro_rules! refuse {

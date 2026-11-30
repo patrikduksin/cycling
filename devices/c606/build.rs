@@ -1,6 +1,3 @@
-//! Writes `fitted.rs` from this device's `device.toml`, and links firmware
-//! binaries with the esp-hal linker script.
-//!
 //! The linker script lives here rather than in `.cargo/config.toml` rustflags:
 //! Cargo merges every config found up the directory tree, so a checkout nested
 //! in another (such as an agent worktree) would pass `-Tlinkall.x` twice and

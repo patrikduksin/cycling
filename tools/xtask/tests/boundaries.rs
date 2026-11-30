@@ -97,8 +97,6 @@ const TEST_SOURCE_SEAMS: &[(&str, &[&str])] = &[(
         "../src/capabilities/ant.rs",
     ],
 )];
-/// A module whose body a build script generates from the device manifests
-/// (tools/firmware-build): its file may `include!` that one file of `OUT_DIR`.
 const GENERATED_MODULES: &[(&str, &str)] = &[
     ("devices/c606/src/lib.rs", "fitted.rs"),
     ("apps/vana/src/screens/mod.rs", "limits.rs"),

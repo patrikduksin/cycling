@@ -1,6 +1,3 @@
-//! TOML as plain values in file order, and the strict table reads the
-//! manifests use: an unknown or a missing key is an error that names it.
-
 use std::fmt;
 
 use crate::Error;
@@ -73,11 +70,10 @@ fn plain(value: &toml_edit::Value) -> Value {
     }
 }
 
-/// `value` as a table holding every one of `keys`, and of `optional` at most.
 pub(crate) fn table<'a>(
     value: &'a Value,
     place: &str,
-    keys: &[&str],
+    required: &[&str],
     optional: &[&str],
 ) -> Result<&'a Table, Error> {
     let Value::Table(table) = value else {
@@ -86,13 +82,13 @@ pub(crate) fn table<'a>(
     let mut unknown: Vec<&str> = table
         .iter()
         .map(|(key, _)| key.as_str())
-        .filter(|key| !keys.contains(key) && !optional.contains(key))
+        .filter(|key| !required.contains(key) && !optional.contains(key))
         .collect();
     if !unknown.is_empty() {
         unknown.sort_unstable();
         refuse!("{place} has unknown keys: {}", unknown.join(", "));
     }
-    let mut missing: Vec<&str> = keys
+    let mut missing: Vec<&str> = required
         .iter()
         .copied()
         .filter(|key| get(table, key).is_none())
@@ -111,7 +107,6 @@ pub(crate) fn get<'a>(table: &'a Table, key: &str) -> Option<&'a Value> {
         .map(|(_, value)| value)
 }
 
-/// A key [`table`] already proved present.
 pub(crate) fn field<'a>(table: &'a Table, key: &str) -> &'a Value {
     get(table, key).expect("table() checked the key")
 }

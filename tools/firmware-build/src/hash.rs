@@ -1,12 +1,3 @@
-//! Name a build by its content, and archive what it was built from in the
-//! primary checkout's `.local/builds`, where the trace tools relate builds.
-//!
-//! A build's listing names its sources (each path in
-//! `tools/simulator/build-sources` as a git object id), its cargo features,
-//! VANA's features and the rustc that compiled it; a firmware build's listing
-//! also names the whole tree. The build's name is the first
-//! [`NAME_BYTES`] of the listing's SHA-256.
-
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,7 +8,6 @@ use sha2::{Digest, Sha256};
 
 use crate::Error;
 
-/// The trace header keeps 20 bytes of the hash.
 const NAME_BYTES: usize = 20;
 const BUILD_SOURCES: &str = "tools/simulator/build-sources";
 
@@ -31,7 +21,6 @@ pub enum Scope {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Build {
-    /// Hex, [`NAME_BYTES`] long.
     pub name: String,
     /// The tree differs from HEAD's.
     pub dirty: bool,
@@ -113,8 +102,6 @@ pub fn main_checkout(root: &Path) -> PathBuf {
     .unwrap_or_else(|| root.to_owned())
 }
 
-/// The tree object of the working tree, untracked files included, written
-/// through a copy of the index so the checkout's own index is untouched.
 fn tree_hash(root: &Path) -> Result<String, Error> {
     let index = PathBuf::from(git(
         root,
@@ -152,7 +139,6 @@ fn unique_dir(parent: &Path, prefix: &str) -> Result<PathBuf, Error> {
     Ok(dir)
 }
 
-/// Each path `build-sources` lists that the tree holds, with its object id.
 fn sources(root: &Path, tree: &str) -> Result<Vec<(String, String)>, Error> {
     let listed = fs::read_to_string(root.join(BUILD_SOURCES))?;
     let paths: Vec<&str> = listed.split_whitespace().collect();
@@ -176,8 +162,6 @@ fn sources(root: &Path, tree: &str) -> Result<Vec<(String, String)>, Error> {
         .collect())
 }
 
-/// `.local/builds/<name>/` holds the listing, the commit, and for a dirty
-/// tree the patch from that commit. A build already archived stays as it is.
 fn archive(root: &Path, name: &str, listing: &str, built: &str, dirty: bool) -> Result<(), Error> {
     let builds = main_checkout(root).join(".local/builds");
     let archived = builds.join(name);
@@ -200,7 +184,6 @@ fn archive(root: &Path, name: &str, listing: &str, built: &str, dirty: bool) -> 
             }
             fs::write(scratch.join("diff.patch"), patch.stdout)?;
         }
-        // Another build of the same tree may publish first; either copy is the same.
         if fs::rename(&scratch, &archived).is_err() && !archived.is_dir() {
             refuse!("could not archive build {name} in {}", builds.display());
         }

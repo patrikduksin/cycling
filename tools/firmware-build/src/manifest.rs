@@ -1,15 +1,3 @@
-//! Device manifests: `devices/<name>/device.toml` declares a model once, and
-//! the build, VANA's panel limits and the simulator's models derive from it.
-//!
-//! Test-only models in `tools/simulator/models/<name>.toml` declare only
-//! `[device]`, `[panel]`, `[controls]`, `[fitted]` and, optionally,
-//! memory-backed `[owned]` ranges. They feed the simulator's models and
-//! nothing that builds firmware.
-//!
-//! An `[owned]` range is flash-backed (offset, size, within), which survives
-//! power-off, or memory-backed (memory = "psram" or "ram", size), which never
-//! does.
-
 use std::path::{Path, PathBuf};
 
 use crate::Error;
@@ -33,16 +21,13 @@ pub const SENSORS: [&str; 2] = ["barometer", "light"];
 const MEMORIES: [&str; 2] = ["psram", "ram"];
 const ROLES: [&str; 3] = ["act", "back", "move"];
 const MIN_BUTTONS: usize = 3;
-/// `device_api::input::MAX_BUTTONS`.
 const MAX_BUTTONS: usize = 8;
 const MAX_BUTTON_ID: u64 = 255;
 const SIDES: [&str; 4] = ["left", "right", "top", "bottom"];
 const ALONG: u64 = 1000;
-/// The FIT product name is 16 bytes with its terminator.
 const MAX_PRODUCT_BYTES: usize = 15;
 const MAX_FIT_PRODUCT: u64 = 0xFFFF;
 const MAX_NAME: usize = 16;
-/// Names the simulator's sized shell sessions use.
 const RESERVED_NAMES: [&str; 1] = ["virtual"];
 const BASE_PANEL: (u64, u64) = (240, 320);
 const MIN_SCALE_QUARTERS: u64 = 3;
@@ -698,17 +683,13 @@ fn check_memory(model: &Model) -> Result<(), Error> {
     Ok(())
 }
 
-/// Cargo stays the authority for the chip: HAL crate features choose it.
 fn check_cargo(device: &Device, path: &Path) -> Result<(), Error> {
     let cargo = &read(path)?;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let package = get(cargo, "package").and_then(|p| match p {
-        Value::Table(t) => get(t, "name"),
-        _ => None,
-    });
+    let package = lookup(cargo, &["package", "name"]);
     if package != Some(&Value::Str(device.package.clone())) {
         refuse!(
             "[build].package {:?} is not the crate in {name}",
@@ -718,8 +699,8 @@ fn check_cargo(device: &Device, path: &Path) -> Result<(), Error> {
     let bins: Vec<&Value> = match get(cargo, "bin") {
         Some(Value::Array(bins)) => bins
             .iter()
-            .filter_map(|b| match b {
-                Value::Table(t) => get(t, "name"),
+            .filter_map(|bin| match bin {
+                Value::Table(entries) => get(entries, "name"),
                 _ => None,
             })
             .collect(),
@@ -733,7 +714,7 @@ fn check_cargo(device: &Device, path: &Path) -> Result<(), Error> {
         );
     }
     let features: Vec<&str> = match get(cargo, "features") {
-        Some(Value::Table(t)) => t.iter().map(|(k, _)| k.as_str()).collect(),
+        Some(Value::Table(entries)) => entries.iter().map(|(key, _)| key.as_str()).collect(),
         _ => Vec::new(),
     };
     for feature in
@@ -752,17 +733,9 @@ fn check_cargo(device: &Device, path: &Path) -> Result<(), Error> {
             "a variant may not be named \"dirty\": archived ELF names use -dirty for unclean builds"
         );
     }
-    let hal_features = get(cargo, "dependencies")
-        .and_then(|d| match d {
-            Value::Table(t) => get(t, "esp-hal"),
-            _ => None,
-        })
-        .and_then(|hal| match hal {
-            Value::Table(t) => get(t, "features"),
-            _ => None,
-        });
     let chip = Value::Str(device.chip.clone());
-    if !matches!(hal_features, Some(Value::Array(list)) if list.contains(&chip)) {
+    if !matches!(lookup(cargo, &["dependencies", "esp-hal", "features"]), Some(Value::Array(list)) if list.contains(&chip))
+    {
         refuse!(
             "[build].chip {:?} is not an esp-hal feature in {name}",
             device.chip
@@ -782,6 +755,18 @@ fn check_cargo(device: &Device, path: &Path) -> Result<(), Error> {
         );
     }
     Ok(())
+}
+
+fn lookup<'a>(table: &'a Table, path: &[&str]) -> Option<&'a Value> {
+    let (last, parents) = path.split_last()?;
+    let mut current = table;
+    for key in parents {
+        match get(current, key)? {
+            Value::Table(next) => current = next,
+            _ => return None,
+        }
+    }
+    get(current, last)
 }
 
 fn aligned(values: &[u64]) -> bool {

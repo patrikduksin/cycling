@@ -1,20 +1,12 @@
-//! Each firmware function's stack frame against its budget in its device's
-//! `stack-frames.toml`.
-//!
 //! Every windowed-ABI Xtensa function opens with `entry a1, N`, which moves
 //! the stack pointer down by its whole N-byte frame. LLVM caps that immediate
 //! at 32,760 B; a larger frame opens with `entry a1, 32` and subtracts the rest
-//! from a literal before `movsp a1`. The budgets bound single frames only: a
-//! deep chain of small frames can still exhaust the stack, which only STATUS
-//! stack_untouched on the device measures.
+//! from a literal before `movsp a1`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
-/// Inlining shifts frames after unrelated edits, by about 300 B on the
-/// 16-20 KB frames, while the frames worth catching (a page canvas, a boot
-/// View) are kilobytes.
 const MIN_MARGIN: u64 = 1024;
 const LARGE_FRAME_ENTRY: u64 = 32;
 const CATCH_ALL: &str = "*";
@@ -27,7 +19,6 @@ pub struct Rule {
 }
 
 impl Rule {
-    /// `*` matches any text, empty too; everything else matches itself.
     fn matches(&self, name: &str) -> bool {
         let mut parts = self.pattern.split('*');
         let first = parts.next().unwrap_or("");
@@ -52,7 +43,6 @@ impl Rule {
 pub struct Frame {
     pub name: String,
     pub size: u64,
-    /// Index of the first rule that matches the name.
     pub rule: Option<usize>,
 }
 
@@ -66,8 +56,7 @@ fn over(frame: &Frame, rules: &[Rule]) -> bool {
         .is_some_and(|rule| frame.size > rules[rule].budget)
 }
 
-/// `1234567` as `1,234,567`.
-fn grouped(value: u64) -> String {
+fn thousands_separated(value: u64) -> String {
     let digits = value.to_string();
     let mut out = String::new();
     for (index, digit) in digits.chars().enumerate() {
@@ -79,7 +68,6 @@ fn grouped(value: u64) -> String {
     out
 }
 
-/// `<hex> <name>:` opens a function.
 fn label(line: &str) -> Option<&str> {
     let (address, rest) = line.split_once(' ')?;
     if address.is_empty()
@@ -92,7 +80,6 @@ fn label(line: &str) -> Option<&str> {
     rest.strip_prefix('<')?.strip_suffix(">:")
 }
 
-/// `  <hex>:\t<op>\t<args>` is an instruction.
 fn instruction(line: &str) -> Option<(&str, &str)> {
     let line = line.trim_start();
     let (address, rest) = line.split_once(':')?;
@@ -122,8 +109,6 @@ fn number(text: &str) -> Option<u64> {
     }
 }
 
-/// The frame a function's first instructions allocate, or `None` for code
-/// without a windowed entry.
 fn frame_size(name: &str, prologue: &[(&str, &str)]) -> Result<Option<u64>, String> {
     let Some(((op, args), rest)) = prologue.split_first() else {
         return Ok(None);
@@ -165,7 +150,6 @@ fn frame_size(name: &str, prologue: &[(&str, &str)]) -> Result<Option<u64>, Stri
     }
 }
 
-/// Frame size per demangled function name from `objdump -d -C` output.
 pub fn parse(disassembly: &str) -> Result<BTreeMap<String, u64>, String> {
     let mut prologues: Vec<(&str, Vec<(&str, &str)>)> = Vec::new();
     for line in disassembly.lines() {
@@ -188,7 +172,6 @@ pub fn parse(disassembly: &str) -> Result<BTreeMap<String, u64>, String> {
     Ok(sizes)
 }
 
-/// Every frame with its rule, largest first.
 pub fn assess(sizes: &BTreeMap<String, u64>, rules: &[Rule]) -> Vec<Frame> {
     let mut frames: Vec<Frame> = sizes
         .iter()
@@ -225,7 +208,7 @@ pub fn report(frames: &[Frame], rules: &[Rule], top: usize, notes: &[String]) ->
     ];
     for frame in frames.iter().take(top) {
         let rule = frame.rule.map(|index| &rules[index]);
-        let budget = rule.map_or("none".to_owned(), |rule| grouped(rule.budget));
+        let budget = rule.map_or("none".to_owned(), |rule| thousands_separated(rule.budget));
         let named = match rule {
             Some(rule) if rule.pattern != frame.name => format!("`{}`", rule.pattern),
             _ => String::new(),
@@ -234,7 +217,7 @@ pub fn report(frames: &[Frame], rules: &[Rule], top: usize, notes: &[String]) ->
         rows.push(format!(
             "| `{}` | {}{mark} | {budget} | {named} |",
             frame.name,
-            grouped(frame.size)
+            thousands_separated(frame.size)
         ));
     }
     if !notes.is_empty() {
@@ -253,18 +236,14 @@ pub fn failures(frames: &[Frame], rules: &[Rule], budgets: &str) -> Vec<String> 
             format!(
                 "Stack frame over budget: {} is {} B, budget {} B (rule \"{}\" in {budgets}).",
                 frame.name,
-                grouped(frame.size),
-                grouped(rule.budget),
+                thousands_separated(frame.size),
+                thousands_separated(rule.budget),
                 rule.pattern
             )
         })
         .collect()
 }
 
-/// The table with each named budget reset to its largest frame plus its
-/// margin. The catch-all keeps its budget: a frame over it gets its own exact
-/// rule, so no unnamed frame can grow unseen. Rules that match nothing are
-/// dropped.
 pub fn suggest(frames: &[Frame], rules: &[Rule]) -> String {
     let mut lines = Vec::new();
     for (index, rule) in rules.iter().enumerate() {
@@ -315,8 +294,6 @@ pub fn load_rules(budgets: &Path) -> Result<Vec<Rule>, String> {
 mod tests {
     use super::*;
 
-    /// Captured from `xtensa-esp32s3-elf-objdump -d -C --no-show-raw-insn` of
-    /// a release cycling-os ELF, trimmed to each function's first instructions.
     const FIRMWARE: &str = "
 /home/patrik/cycling/.local/elf/e28aae10feb5.elf:     file format elf32-xtensa-le
 
@@ -365,8 +342,6 @@ Disassembly of section .flash.text:
 4037d02b:\tmovi.n\ta12, 50
 ";
 
-    /// A 40,000 B array: past the 32,760 B `entry` immediate, LLVM allocates
-    /// the rest from a literal (captured from a linked probe object).
     const LARGE: &str = "
 00400088 <big>:
   400088:\tentry\ta1, 32
@@ -509,9 +484,9 @@ Disassembly of section .flash.text:
 
     #[test]
     fn thousands_group_in_threes() {
-        assert_eq!(grouped(0), "0");
-        assert_eq!(grouped(999), "999");
-        assert_eq!(grouped(1_000), "1,000");
-        assert_eq!(grouped(1_234_567), "1,234,567");
+        assert_eq!(thousands_separated(0), "0");
+        assert_eq!(thousands_separated(999), "999");
+        assert_eq!(thousands_separated(1_000), "1,000");
+        assert_eq!(thousands_separated(1_234_567), "1,234,567");
     }
 }

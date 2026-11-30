@@ -1,12 +1,3 @@
-//! `cargo dev build`: a device's firmware, its stack checks and its
-//! application image, from its `devices/<name>/device.toml`.
-//!
-//! The image, its ELF and the frame report land in `.local` (or
-//! `CYCLING_IMAGE_DIR`), where flash and backtrace read them; the target dirs
-//! in `.local/firmware*` (or under `CYCLING_FW_TARGET_ROOT`). Each ELF is also
-//! archived in the primary checkout's `.local/elf` under the name a panic
-//! record's `elf=` gives.
-
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,11 +6,10 @@ use firmware_build::{Device, Scope};
 
 use crate::{command, git, stack_frames};
 
-/// The firmware compiles with these, and the linked ELF gets the real commit
-/// and hash written over them, so a commit that changes no firmware input
-/// links nothing.
 const COMMIT_PLACEHOLDER: &str = "zcyclingzcommitzplaceholderzzzzzzzzzzzzzzzzzzzzzzzzz";
 const HASH_PLACEHOLDER: &str = "zcyclingzhashzplaceholderzzzzzzzzzzzzzzz";
+/// VANA builds with none of its own; c606's build script checks cargo built it so.
+const VANA_FEATURES: &str = "";
 const ARCHIVED_ELVES: usize = 24;
 const FRAME_REPORT_TOP: usize = 10;
 
@@ -57,8 +47,6 @@ fn options(args: &[String]) -> Result<Options, String> {
     Ok(found)
 }
 
-/// The dev shell's pinned Xtensa toolchain, which goes first on `PATH` for
-/// the firmware build only.
 struct Toolchain {
     path: OsString,
 }
@@ -76,7 +64,6 @@ impl Toolchain {
         Ok(Toolchain { path })
     }
 
-    /// `program` as the build finds it on its `PATH`.
     fn which(&self, program: &str) -> Result<PathBuf, String> {
         std::env::split_paths(&self.path)
             .map(|dir| dir.join(program))
@@ -113,14 +100,10 @@ pub fn build(root: &Path, args: &[String], verb: Verb) -> Result<(), String> {
         None => toolchain.which("rustc")?,
     };
     let rustc_version = firmware_build::toolchain(rustc.as_os_str()).map_err(|e| e.to_string())?;
-    // VANA builds with no features of its own; c606's build script checks
-    // cargo built it so.
-    let vana_features = "";
     let build =
-        firmware_build::name_build(root, Scope::Tree, &features, vana_features, &rustc_version)
+        firmware_build::name_build(root, Scope::Tree, &features, VANA_FEATURES, &rustc_version)
             .map_err(|e| e.to_string())?;
 
-    // Script tiles' runtime (packages/wamr) is C, built with the chip's GCC.
     let cc_target = device.target.replace('-', "_");
     let verb_name = match verb {
         Verb::Build => "build",
@@ -137,7 +120,7 @@ pub fn build(root: &Path, args: &[String], verb: Verb) -> Result<(), String> {
             format!("AR_{cc_target}"),
             format!("{}ar", architecture.binutils),
         )
-        .env("CYCLING_VANA_FEATURES", vana_features)
+        .env("CYCLING_VANA_FEATURES", VANA_FEATURES)
         .env("CYCLING_BUILD_DIRTY", if build.dirty { "1" } else { "0" })
         .env("CYCLING_BUILD_COMMIT", commit_placeholder)
         .env("CYCLING_BUILD_HASH", HASH_PLACEHOLDER)
@@ -183,7 +166,6 @@ pub fn build(root: &Path, args: &[String], verb: Verb) -> Result<(), String> {
     fs::write(&elf, stamped).map_err(|e| e.to_string())?;
 
     check_stack_region(&device, &toolchain, &elf)?;
-    // The maintenance image runs no VANA frames and has no budgets.
     if variant.is_none() {
         check_frames(
             &device,
@@ -264,11 +246,6 @@ fn stamp(elf: &[u8], stamps: &[(&str, &str)]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// The main stack is the internal DRAM that statics and the heap leave. Each
-/// task and VANA's frame preparation run on it, so growing statics silently
-/// shrinks it until boot overflows the stack guard (#167). Fail the build
-/// first: keep new state out of internal RAM, or measure STATUS
-/// stack_untouched on the device and lower `[build].stack_budget` deliberately.
 fn check_stack_region(device: &Device, toolchain: &Toolchain, elf: &Path) -> Result<(), String> {
     let architecture = device.architecture();
     let nm = toolchain.which(&format!("{}nm", architecture.binutils))?;
@@ -292,38 +269,57 @@ fn check_stack_region(device: &Device, toolchain: &Toolchain, elf: &Path) -> Res
     println!("Main stack region: {bytes} bytes (budget {budget})");
     if bytes < budget {
         return Err(format!(
-            "The main stack region is below its budget: internal DRAM statics grew by {} bytes too many.",
+            "The main stack region is below its budget: internal DRAM statics grew by {} bytes too many. \
+             Keep new state out of internal RAM, or measure STATUS stack_untouched on the device and lower \
+             [build].stack_budget deliberately.",
             budget - bytes
         ));
     }
     Ok(())
 }
 
-/// The region's size says nothing of what one frame takes from it (#205
-/// found a 30 KB console frame). Each heavy frame has a budget in
-/// stack-frames.toml; a frame past its budget fails the build, naming it.
+struct Assessed {
+    budgets_name: String,
+    rules: Vec<stack_frames::Rule>,
+    frames: Vec<stack_frames::Frame>,
+    notes: Vec<String>,
+}
+
+fn assess(device: &Device, toolchain: &Toolchain, elf: &Path) -> Result<Assessed, String> {
+    let objdump = toolchain.which(&format!("{}objdump", device.architecture().binutils))?;
+    let budgets = device.root.join("stack-frames.toml");
+    let budgets_name = budgets
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let rules = stack_frames::load_rules(&budgets)?;
+    let sizes = stack_frames::parse(&stack_frames::disassemble(&objdump, elf)?)?;
+    let frames = stack_frames::assess(&sizes, &rules);
+    let notes = stack_frames::warnings(&frames, &rules, &budgets_name);
+    Ok(Assessed {
+        budgets_name,
+        rules,
+        frames,
+        notes,
+    })
+}
+
 fn check_frames(
     device: &Device,
     toolchain: &Toolchain,
     elf: &Path,
     report: &Path,
 ) -> Result<(), String> {
-    let objdump = toolchain.which(&format!("{}objdump", device.architecture().binutils))?;
-    let budgets = device.root.join("stack-frames.toml");
-    let file = budgets
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let rules = stack_frames::load_rules(&budgets)?;
-    let frames = stack_frames::assess(
-        &stack_frames::parse(&stack_frames::disassemble(&objdump, elf)?)?,
-        &rules,
-    );
-    let notes = stack_frames::warnings(&frames, &rules, &file);
+    let Assessed {
+        budgets_name,
+        rules,
+        frames,
+        notes,
+    } = assess(device, toolchain, elf)?;
     let table = stack_frames::report(&frames, &rules, FRAME_REPORT_TOP, &notes);
     print!("{table}");
     fs::write(report, &table).map_err(|e| e.to_string())?;
-    let failures = stack_frames::failures(&frames, &rules, &file);
+    let failures = stack_frames::failures(&frames, &rules, &budgets_name);
     if failures.is_empty() {
         return Ok(());
     }
@@ -338,7 +334,6 @@ fn check_frames(
     ))
 }
 
-/// `cargo dev stack-frames <ELF> [--suggest] [--top N] [--device NAME]`.
 pub fn report(root: &Path, args: &[String]) -> Result<(), String> {
     let usage = "usage: cargo dev stack-frames <ELF> [--suggest] [--top N] [--device NAME]";
     let mut elf = None;
@@ -361,18 +356,12 @@ pub fn report(root: &Path, args: &[String]) -> Result<(), String> {
     let toolchain = Toolchain::from_env()?;
     let device = firmware_build::select(&root.join("devices"), device.as_deref())
         .map_err(|e| e.to_string())?;
-    let objdump = toolchain.which(&format!("{}objdump", device.architecture().binutils))?;
-    let budgets = device.root.join("stack-frames.toml");
-    let file = budgets
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let rules = stack_frames::load_rules(&budgets)?;
-    let frames = stack_frames::assess(
-        &stack_frames::parse(&stack_frames::disassemble(&objdump, &elf)?)?,
-        &rules,
-    );
-    let notes = stack_frames::warnings(&frames, &rules, &file);
+    let Assessed {
+        rules,
+        frames,
+        notes,
+        ..
+    } = assess(&device, &toolchain, &elf)?;
     if suggest {
         for note in notes {
             eprintln!("Dropped: {}", note.trim_start_matches("WARNING: "));
@@ -384,15 +373,12 @@ pub fn report(root: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Written under a temporary name, then moved, so parallel builds never leave
-/// a torn file; the newest [`ARCHIVED_ELVES`] are kept.
 fn archive_elf(root: &Path, elf: &Path, name: &str) -> Result<(), String> {
     let archive = firmware_build::main_checkout(root).join(".local/elf");
     fs::create_dir_all(&archive).map_err(|e| e.to_string())?;
     let scratch = archive.join(format!(".{name}.elf.{}", std::process::id()));
     fs::copy(elf, &scratch).map_err(|e| e.to_string())?;
     fs::rename(&scratch, archive.join(format!("{name}.elf"))).map_err(|e| e.to_string())?;
-    // Best effort: a concurrent build in another worktree may prune the same files.
     let Ok(entries) = fs::read_dir(&archive) else {
         return Ok(());
     };

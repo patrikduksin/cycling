@@ -37,7 +37,6 @@ fn main() {
     guests();
 }
 
-/// `screens::limits` from every device manifest and simulator test model.
 fn limits(out: &Path) {
     // Relative to this package, so a worktree seeded with another checkout's
     // target dir watches its own files.
@@ -60,12 +59,7 @@ fn limits(out: &Path) {
     .expect("OUT_DIR is writable");
 }
 
-/// The phone web client the device serves: `web/src/index.html` holds the
-/// whole client (markup, style and script inline), so the device answers one
-/// request with one flash-resident file. Fixed level and no timestamp, so the
-/// output is the same on every build.
 fn web_client(out: &Path) {
-    /// The device keeps this in flash; the budget leaves room for the firmware.
     const BUDGET: usize = 200 * 1024;
     let source = Path::new("web/src/index.html");
     println!("cargo::rerun-if-changed={}", source.display());

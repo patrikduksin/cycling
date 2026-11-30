@@ -29,7 +29,6 @@ fn c606() -> String {
     fs::read_to_string(checkout().join("devices/c606/device.toml")).unwrap()
 }
 
-/// The C606 manifest with `change` applied, beside a copy of its Cargo.toml.
 fn manifest_with(change: impl Fn(String) -> String) -> PathBuf {
     let root = scratch().join("c606");
     fs::create_dir_all(&root).unwrap();

@@ -7,11 +7,6 @@ from cycling_devtools import build_hash, tree
 
 @pytest.fixture
 def archive():
-    """Archive a build of `root`'s working tree as tools/firmware-build does, and return its name and state.
-
-    The Rust side's tests (tools/firmware-build/tests/hash.rs) hold the listing's format; this writes the same one
-    for the tools that read archived builds."""
-
     def archived(root, scope='tree', features='', vana='', toolchain='rustc 1.100.0'):
         built = tree.tree_hash(root)
         lines = [f'tree {built}'] if scope == 'tree' else []

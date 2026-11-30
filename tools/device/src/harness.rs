@@ -55,7 +55,6 @@ pub struct Harness<'a> {
 }
 
 impl<'a> Harness<'a> {
-    /// Attach and wait until the device admits work; every request is traced into `evidence`.
     pub fn open(resolve: &'a dyn Fn() -> Result<Port>, evidence: &Path) -> Result<Harness<'a>> {
         let log = evidence.join("usb.log");
         let (console, _) = console::answer(resolve, &log)?;
@@ -211,7 +210,6 @@ impl<'a> Harness<'a> {
         Ok(())
     }
 
-    /// Poll `command` until every field of `condition` holds, within `timeout`.
     pub fn wait(
         &mut self,
         command: &str,
@@ -289,7 +287,6 @@ impl<'a> Harness<'a> {
         )
     }
 
-    /// Capture `count` frames `interval_ms` apart, each as a PNG in `directory`.
     pub fn capture(
         &mut self,
         count: u32,
@@ -360,7 +357,6 @@ impl<'a> Harness<'a> {
         Ok(results)
     }
 
-    /// Reassemble one completed frame from bounded chunks and check its whole-frame CRC.
     fn read_frame(&mut self, frame: u32, size: u32, crc: &str) -> Result<Vec<u8>> {
         let chunk_bytes: u32 = self
             .caps
@@ -381,7 +377,6 @@ impl<'a> Harness<'a> {
         Ok(data)
     }
 
-    /// RESTART, then wait until the new boot admits work and open a new session.
     pub fn restart(&mut self) -> Result<Value> {
         let started = Instant::now();
         if self
@@ -477,7 +472,6 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// RGB565LE pixels as an 8-bit RGB PNG, upscaled by nearest neighbour.
 pub fn png_rgb565(path: &Path, pixels: &[u8], width: u32, height: u32, scale: u32) -> Result<()> {
     if pixels.len() != (width * height * 2) as usize || !(1..=8).contains(&scale) {
         return Err("pixel bytes do not match the geometry".into());
@@ -512,7 +506,6 @@ pub fn png_rgb565(path: &Path, pixels: &[u8], width: u32, height: u32, scale: u3
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The next frame the panel is sent, after `presses`, as a PNG at `output`.
 pub fn screenshot(
     harness: &mut Harness,
     output: &Path,

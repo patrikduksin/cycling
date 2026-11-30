@@ -163,8 +163,6 @@ pub fn inspect<L: Link>(session: &mut Session<L>) -> Result<Value> {
     Ok(result)
 }
 
-/// A pack file's CRC32, SHA-256 and length. Hash before the session opens:
-/// hashing a large pack inside it can outlast the device's idle timeout.
 pub struct PackDigest {
     crc32: u32,
     sha256: [u8; 32],
@@ -592,7 +590,6 @@ pub fn trace_pull<L: Link>(
     Ok(result)
 }
 
-/// What the device could not read back for a pull, in one message, or None.
 pub fn lost(result: &Value) -> Option<String> {
     let mut problems: Vec<String> = result["holes"]
         .as_array()

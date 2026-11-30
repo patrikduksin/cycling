@@ -40,8 +40,7 @@ fn expected(device: &Device) -> Vec<(String, String)> {
     fields
 }
 
-/// A number in the reply as decimal, whatever base it was written in.
-fn normal(value: &str) -> String {
+fn decimal(value: &str) -> String {
     let parsed = match value.strip_prefix("0x") {
         Some(hex) => u64::from_str_radix(hex, 16).ok(),
         None => value.parse().ok(),
@@ -49,7 +48,6 @@ fn normal(value: &str) -> String {
     parsed.map_or_else(|| value.to_owned(), |number| number.to_string())
 }
 
-/// Each way the reply differs from the manifest.
 pub fn compare(device: &Device, reply: &BTreeMap<String, String>) -> Vec<String> {
     let get = |key: &str| reply.get(key).map(String::as_str);
     if get("device") != Some(device.name()) {
@@ -61,7 +59,7 @@ pub fn compare(device: &Device, reply: &BTreeMap<String, String>) -> Vec<String>
     }
     let mut problems = Vec::new();
     for (key, want) in expected(device) {
-        let got = get(&key).map(normal);
+        let got = get(&key).map(decimal);
         if got.as_deref() != Some(want.as_str()) {
             problems.push(format!("{key}: unit {:?}, manifest {want:?}", get(&key)));
         }

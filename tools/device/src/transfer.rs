@@ -60,7 +60,6 @@ const STATUS: [&str; 15] = [
     "hole",
 ];
 
-/// A reply status by its protocol name; unknown codes keep their number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status(u16);
 

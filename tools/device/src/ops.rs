@@ -54,7 +54,6 @@ fn session<'c, T>(
     Ok(transfer::with(console.transfer()?, work)?.0)
 }
 
-/// After a change to today's workout VANA reads it again, as workout-load has it read.
 fn reload_today(console: &mut Console, result: &mut Value) -> Result<()> {
     let reply = console.command("WORKOUT LOAD", REPLY_SECONDS)?;
     result["today"] = json!(format!("{} {}", reply.status, reply.data).trim_end());
@@ -187,7 +186,7 @@ pub fn run(
             let (directory, _) = paths.evidence("tests")?;
             let mut console = Console::open(&resolve()?, &directory.join("usb.log"))?;
             let verified = rides::verify(&mut console, &export)?;
-            let summary = rides::clear(&mut console, verified)?;
+            let summary = rides::clear(verified)?;
             std::fs::write(
                 directory.join("summary.json"),
                 serde_json::to_string_pretty(&summary).unwrap(),

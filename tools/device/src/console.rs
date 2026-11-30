@@ -80,7 +80,6 @@ impl Console {
         })
     }
 
-    /// Hand the transport to the binary transfer session, which `VOLUME TRANSFER` starts.
     pub fn transfer(&mut self) -> Result<UsbLink<'_>> {
         let reply = self.command("VOLUME TRANSFER", REPLY_SECONDS)?;
         if reply.status != "ACCEPTED" {

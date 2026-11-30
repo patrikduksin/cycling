@@ -1,6 +1,5 @@
 use super::*;
 
-/// A slot as `apps/vana/src/ride/log.rs` writes one: kind, ride, sequence, samples.
 type Samples<'a> = &'a [(u64, Option<u64>, Option<(i32, i32)>)];
 
 fn slot(kind: u8, ride: u32, sequence: u32, samples: Samples) -> Vec<u8> {

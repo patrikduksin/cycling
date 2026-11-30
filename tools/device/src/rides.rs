@@ -126,7 +126,6 @@ fn info(console: &mut Console, medium: Medium) -> Result<Info> {
     })
 }
 
-/// One slot, and for bulk whether its sector container was valid.
 fn read_slot(console: &mut Console, medium: Medium, index: u64) -> Result<(Vec<u8>, bool)> {
     let reply = ok(console, &format!("{} SLOT {index}", medium.export()))?;
     let parts: Vec<&str> = reply.data.split_whitespace().collect();
@@ -174,7 +173,6 @@ fn bulk_data_start(console: &mut Console) -> Result<u64> {
     Ok(start + BULK_LOG_DATA)
 }
 
-/// A raw owned MMC sector, in two CRC-checked chunks, for diagnosis.
 fn read_owned_sector(console: &mut Console, sector: u64) -> Result<Vec<u8>> {
     let mut data = Vec::with_capacity(512);
     for offset in [0, 256] {
@@ -585,7 +583,6 @@ fn gpx_time(utc_ms: u64) -> String {
     )
 }
 
-/// The ride's GPX, or why it has none.
 fn gpx(ride: &Ride) -> std::result::Result<String, &'static str> {
     // Year 9999 ends in 253402300800 s: later stamps are outside GPX's xsd:dateTime here.
     let representable = |utc: Option<u64>| utc.is_none_or(|utc| utc < 253_402_300_800_000);
@@ -667,7 +664,6 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
     std::fs::write(path, serde_json::to_string_pretty(value).unwrap() + "\n").map_err(io(path))
 }
 
-/// Decode `raw` ride by ride into JSON and GPX files and `manifest.json`.
 fn write_exports(output: &Path, raw: &Path, header: Value) -> Result<Value> {
     let mut file = File::open(raw).map_err(io(raw))?;
     let mut digest = Sha256::new();
@@ -882,10 +878,13 @@ impl ExportOnDisk {
 /// The device holds exactly the export: the only key to [`clear`].
 pub struct VerifiedExport<'a> {
     export: &'a ExportOnDisk,
+    console: &'a mut Console,
 }
 
-/// Read every slot again on `console` and compare it with `export`.
-pub fn verify<'a>(console: &mut Console, export: &'a ExportOnDisk) -> Result<VerifiedExport<'a>> {
+pub fn verify<'a>(
+    console: &'a mut Console,
+    export: &'a ExportOnDisk,
+) -> Result<VerifiedExport<'a>> {
     let medium = export.medium;
     let current = info(console, medium)?;
     let mut digest = Sha256::new();
@@ -940,12 +939,12 @@ pub fn verify<'a>(console: &mut Console, export: &'a ExportOnDisk) -> Result<Ver
     if hex(&digest.finalize()) != export.raw_sha256 {
         return Err("the device's journal does not match the export".into());
     }
-    Ok(VerifiedExport { export })
+    Ok(VerifiedExport { export, console })
 }
 
 /// Clear the journal `verified` names, on the console that verified it.
-pub fn clear(console: &mut Console, verified: VerifiedExport) -> Result<Value> {
-    let export = verified.export;
+pub fn clear(verified: VerifiedExport) -> Result<Value> {
+    let VerifiedExport { export, console } = verified;
     let (word, status) = match export.medium {
         Medium::Internal => ("", "RIDE INTERNAL STATUS"),
         Medium::Bulk => ("BULK ", "RIDE BULK STATUS"),

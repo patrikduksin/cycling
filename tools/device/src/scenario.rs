@@ -301,7 +301,6 @@ fn step(harness: &mut Harness, step: &Value, index: usize, output: &Path) -> Res
     }
 }
 
-/// Put back the preferences a run may have changed, and check them.
 fn restore(harness: &mut Harness, original: &Fields) -> Result<&'static str> {
     let actual = harness.await_ready()?;
     let get = |fields: &Fields, key: &str| fields.get(key).cloned().unwrap_or_default();

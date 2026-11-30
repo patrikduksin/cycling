@@ -22,7 +22,6 @@ const CAPABILITIES: &str = "tools/simulator/trace-capabilities";
 const HEADER_LEN: usize = 23;
 const NO_BUILD: &str = "0000000000000000000000000000000000000000";
 
-/// The format and build hash a trace's header names.
 pub fn header(path: &Path) -> Result<(u8, String)> {
     let mut head = [0u8; HEADER_LEN];
     std::io::Read::read_exact(

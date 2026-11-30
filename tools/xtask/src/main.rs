@@ -131,8 +131,6 @@ fn dev(root: &Path, args: &[String]) -> ExitCode {
     }
 }
 
-/// `build-hash relate A B | built-from BUILD REV | listing BUILD`: the
-/// builds archived in the primary checkout's .local/builds.
 fn build_hash(root: &Path, args: &[String]) -> Result<(), String> {
     let builds = firmware_build::builds_dir(root);
     let words: Vec<&str> = args.iter().map(String::as_str).collect();

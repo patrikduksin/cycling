@@ -205,14 +205,12 @@ pub fn toolchain(rustc: &OsStr) -> Result<String, Error> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// What an archived build was built from: its sources and VANA's features.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Archived {
     pub sources: Vec<(String, String)>,
     pub vana_features: Vec<String>,
 }
 
-/// The primary checkout's `.local/builds`, where every build archives its listing.
 pub fn builds_dir(root: &Path) -> PathBuf {
     main_checkout(root).join(".local/builds")
 }

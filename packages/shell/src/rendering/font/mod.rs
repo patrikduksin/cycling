@@ -350,7 +350,8 @@ impl<const N: usize> Line<N> {
                 else {
                     continue;
                 };
-                let (left, right) = (ink_x as usize + first, ink_x as usize + last + 1);
+                let left = (ink_x + first as isize) as usize;
+                let right = (ink_x + last as isize) as usize + 1;
                 let r = ink.get_or_insert([left, y, right, y + 1]);
                 *r = [
                     r[0].min(left),
@@ -693,8 +694,11 @@ mod tests {
             b"fjord Wy",
             b"1:07:59",
         ];
+        // Each character first, where a glyph that starts left of its pen
+        // is cut, and between neighbours that overhang it.
+        let each: std::vec::Vec<[u8; 4]> = (b' '..=b'~').map(|c| [c, c, b'W', c]).collect();
         for face in FACES.iter().chain(&faces_0_75::FACES) {
-            for text in texts {
+            for text in texts.into_iter().chain(each.iter().map(|text| &text[..])) {
                 let line = Line::<24>::new(face, text);
                 let mut want: Option<[usize; 4]> = None;
                 for y in 0..line.height() + 2 {

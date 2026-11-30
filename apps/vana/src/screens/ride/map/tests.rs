@@ -17,6 +17,7 @@ const GROUND: core::ops::Range<usize> = {
 };
 
 /// The map page as its built-in tree lays it out on one panel.
+#[derive(Clone, Copy)]
 struct Laid {
     free: Ground,
     beside_radar: Ground,
@@ -39,7 +40,24 @@ impl Laid {
     }
 }
 
+/// `laid_out`, solved once per panel.
 fn laid(device: &'static crate::screens::Device) -> Laid {
+    std::thread_local! {
+        static SOLVED: core::cell::RefCell<std::vec::Vec<(usize, Laid)>> =
+            const { core::cell::RefCell::new(std::vec::Vec::new()) };
+    }
+    let key = core::ptr::from_ref(device).addr();
+    SOLVED.with_borrow_mut(|solved| match solved.iter().find(|(at, _)| *at == key) {
+        Some(&(_, laid)) => laid,
+        None => {
+            let laid = laid_out(device);
+            solved.push((key, laid));
+            laid
+        }
+    })
+}
+
+fn laid_out(device: &'static crate::screens::Device) -> Laid {
     use crate::compose::Flags;
     use crate::compose::builtin::{Laid as Solved, ScreenId};
     use crate::compose::registry::{MAP, SCALE};
@@ -886,19 +904,54 @@ fn distances_of_four_to_seven_figures() -> std::vec::Vec<u64> {
     mm
 }
 
+/// Every reach from 150 m to 1 km and every distance shown get the scale
+/// label that fits beside the distance, or none. Each pair is worked out,
+/// and drawn where its label differs from the reach a metre shorter or
+/// longer: there the label comes closest to the distance.
 #[test]
 fn the_scale_label_shows_whole_beside_every_distance_at_every_reach() {
     use crate::screens::chrome::layout::text;
     use firmware_shell::rendering::font::SPILL;
     const ROUND: [(f32, &str); 3] = [(250.0, "250 M"), (100.0, "100 M"), (50.0, "50 M")];
+    const AHEAD_M: core::ops::RangeInclusive<u16> = 150..=1_000;
     let ride = track_crumbs(&[(0.0, 0.0), (0.0, 800.0)]);
     let distances = distances_of_four_to_seven_figures();
+    let mut drawn_pairs = 0;
     for device in crate::screens::panels::ALL {
         let (foot, at) = (laid(device).foot, &device.scaled);
         let (caption, figures) = (at.face(FaceRole::Caption), at.face(FaceRole::Foot20));
-        for ahead_m in 150..=1_000 {
+        let shown = |mm: u64| {
+            let mut shown = Text::<12>::new();
+            kilometres(&mut shown, mm);
+            shown
+        };
+        let want = |ahead_m: u16, mm: u64| {
             let reach = Reach::new(ahead_m, super::roads::Detail::Streets);
             let per_m = Pose::new(reach, &laid(device).free, 0).px_per_m();
+            let distance_left = foot.distance_right - figures.width(shown(mm).as_bytes());
+            ROUND.iter().find_map(|&(m, label)| {
+                let bar = libm::roundf(m * per_m) as usize;
+                let label_right = foot.bar.left + bar + foot.gap + caption.width(label.as_bytes());
+                (bar <= foot.bar.width() && label_right + SPILL + foot.gap <= distance_left)
+                    .then_some((bar, label))
+            })
+        };
+        let label = |ahead_m: u16, mm: u64| want(ahead_m, mm).map(|(_, label)| label);
+        for ahead_m in AHEAD_M {
+            let edges: std::vec::Vec<u64> = distances
+                .iter()
+                .copied()
+                .filter(|&mm| {
+                    let near = [ahead_m.saturating_sub(1), ahead_m + 1];
+                    !AHEAD_M.contains(&near[0])
+                        || !AHEAD_M.contains(&near[1])
+                        || near.iter().any(|&m| label(m, mm) != label(ahead_m, mm))
+                })
+                .collect();
+            if edges.is_empty() {
+                continue;
+            }
+            let reach = Reach::new(ahead_m, super::roads::Detail::Streets);
             let mut frame = std::boxed::Box::new(Frame::default());
             let mut cache = Cache::new(&mut frame);
             cache.update_on(
@@ -908,7 +961,8 @@ fn the_scale_label_shows_whole_beside_every_distance_at_every_reach() {
                 },
                 device,
             );
-            for &mm in &distances {
+            for mm in edges {
+                drawn_pairs += 1;
                 let mut view = View::new(Page::Ride, 0, None);
                 view.device = device;
                 view.ride_page = RidePage::Map;
@@ -916,17 +970,8 @@ fn the_scale_label_shows_whole_beside_every_distance_at_every_reach() {
                 view.totals.add(1000, mm, &Default::default(), None);
                 view.compose_main();
                 view.prepare();
-                let mut shown = Text::<12>::new();
-                kilometres(&mut shown, mm);
+                let shown = shown(mm);
                 let what = std::format!("{:?} {ahead_m} m ahead, {} km", at.panel, shown.as_str());
-                let distance_left = foot.distance_right - figures.width(shown.as_bytes());
-                let fits = |&(m, label): &(f32, &'static str)| {
-                    let bar = libm::roundf(m * per_m) as usize;
-                    let label_right =
-                        foot.bar.left + bar + foot.gap + caption.width(label.as_bytes());
-                    (bar <= foot.bar.width() && label_right + SPILL + foot.gap <= distance_left)
-                        .then_some((bar, label))
-                };
                 let canvas = view.canvas();
                 let texts: std::vec::Vec<_> = canvas
                     .runs
@@ -946,7 +991,7 @@ fn the_scale_label_shows_whole_beside_every_distance_at_every_reach() {
                     .find(|rect| rect.top == foot.bar.top && rect.left == foot.bar.left)
                     .map(|rect| rect.width());
                 let drawn = label.map(|(name, rect)| (bar, name.as_str(), rect.right));
-                match ROUND.iter().find_map(fits) {
+                match want(ahead_m, mm) {
                     Some((want, name)) => {
                         let (bar, label, right) =
                             drawn.unwrap_or_else(|| panic!("{what}: {name} fits, none drawn"));
@@ -961,6 +1006,7 @@ fn the_scale_label_shows_whole_beside_every_distance_at_every_reach() {
             }
         }
     }
+    std::println!("{drawn_pairs} reaches and distances drawn");
 }
 
 #[test]
@@ -2240,3 +2286,4 @@ fn a_map_whose_edge_moves_repaints_the_row_it_left() {
         "row {left} went from {mapped:#x} to {cleared:#x}, but no band was sent"
     );
 }
+

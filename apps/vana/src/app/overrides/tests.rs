@@ -280,7 +280,7 @@ fn an_unreadable_journal_shows_builtins_and_a_save_made_over_them_is_never_writt
 /// commit word may read either way on every boot until a save programs it
 /// again, so a boot may show either of the first two; never neither.
 fn torn_then_cut(tear_seed: u64, read_seed: u64, cut: Option<u64>) {
-    let what = std::format!("tear {tear_seed} read {read_seed} cut {cut:?}");
+    let what = || std::format!("tear {tear_seed} read {read_seed} cut {cut:?}");
     let (older, torn, third) = (
         main_with(Metric::Power),
         main_with(Metric::Heart),
@@ -300,7 +300,9 @@ fn torn_then_cut(tear_seed: u64, read_seed: u64, cut: Option<u64>) {
     assert_eq!(change(&mut first, &mut flash, set(&torn), 1), Saved::Failed);
     flash.power_on(read_seed);
     let mut second = boot(&mut flash);
-    let revision = second.revision().expect("{what}: the journal reads");
+    let revision = second
+        .revision()
+        .unwrap_or_else(|| panic!("{}: the journal reads", what()));
     flash.cut = cut.map(|at| Cut {
         at: flash.mutations + at,
         seed: tear_seed ^ read_seed,
@@ -309,7 +311,8 @@ fn torn_then_cut(tear_seed: u64, read_seed: u64, cut: Option<u64>) {
     if let Saved::Revision(next) = saved {
         assert!(
             newer(next, revision),
-            "{what}: revision {next} after {revision}"
+            "{}: revision {next} after {revision}",
+            what()
         );
     }
     for boot_seed in 0..4 {
@@ -321,15 +324,17 @@ fn torn_then_cut(tear_seed: u64, read_seed: u64, cut: Option<u64>) {
                 assert_eq!(
                     now.as_deref(),
                     Some(&third[..]),
-                    "{what}: an answered save was lost"
+                    "{}: an answered save was lost",
+                    what()
                 );
-                assert_eq!(booted.revision(), Some(next), "{what}");
+                assert_eq!(booted.revision(), Some(next), "{}", what());
             }
             _ => assert!(
                 [&older, &torn, &third]
                     .iter()
                     .any(|saved| now.as_deref() == Some(&saved[..])),
-                "{what}: a boot shows none of the saves: {now:?}"
+                "{}: a boot shows none of the saves: {now:?}",
+                what()
             ),
         }
     }
@@ -339,15 +344,44 @@ fn newer(candidate: u32, current: u32) -> bool {
     candidate != current && candidate.wrapping_sub(current) < (1 << 31)
 }
 
-#[test]
-fn a_save_after_a_torn_commit_never_reuses_a_revision_and_a_second_cut_keeps_one_record() {
+fn torn_then_cut_every_seed(cut: Option<u64>) {
     for tear_seed in 0..48 {
         for read_seed in 0..16 {
-            for cut in [None, Some(0), Some(1), Some(2), Some(3), Some(4)] {
-                torn_then_cut(tear_seed, read_seed, cut);
-            }
+            torn_then_cut(tear_seed, read_seed, cut);
         }
     }
+}
+
+#[test]
+fn a_save_after_a_torn_commit_never_reuses_a_revision() {
+    torn_then_cut_every_seed(None);
+}
+
+// A second save cut at each of its first five writes keeps one record; one
+// test per write so the sweep runs in parallel.
+#[test]
+fn a_second_save_cut_at_its_first_write_keeps_one_record() {
+    torn_then_cut_every_seed(Some(0));
+}
+
+#[test]
+fn a_second_save_cut_at_its_second_write_keeps_one_record() {
+    torn_then_cut_every_seed(Some(1));
+}
+
+#[test]
+fn a_second_save_cut_at_its_third_write_keeps_one_record() {
+    torn_then_cut_every_seed(Some(2));
+}
+
+#[test]
+fn a_second_save_cut_at_its_fourth_write_keeps_one_record() {
+    torn_then_cut_every_seed(Some(3));
+}
+
+#[test]
+fn a_second_save_cut_at_its_fifth_write_keeps_one_record() {
+    torn_then_cut_every_seed(Some(4));
 }
 
 #[test]

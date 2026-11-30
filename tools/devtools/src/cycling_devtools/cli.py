@@ -54,7 +54,7 @@ TASKS = [
     task(
         'devices',
         "With --check, compare the attached unit's FITTED reply with its devices/*/device.toml",
-        f'{DEV}devices',
+        'cargo dev devices',
         takes_device=True,
     ),
     task(
@@ -107,7 +107,7 @@ TASKS = [
     task(
         'device',
         'Run a device task on CYCLING_DEVICE_HOST, the machine with the C606 (device flash builds here, flashes there)',
-        f'{DEV}device.remote',
+        'cargo dev device',
         takes_device=True,
     ),
     task(
@@ -145,16 +145,15 @@ TASKS = [
         "Use a device plugged into a visitor's browser at cycling.computer as a local port: remote <code> [-- <cmd>]",
         f'{DEV}device.browser_bridge',
     ),
-    task('wifi-setup', 'Save current NetworkManager Wi-Fi credentials privately', f'{DEV}connectivity.wifi setup'),
     task(
         'ride-export',
         'Export the complete read-only ride prefix as private raw, JSON and GPX files',
-        f'{DEV}rides.export',
+        'cargo dev ride-export',
     ),
     task(
         'ride-clear',
         'Clear the owned ride journal after verifying a named complete export',
-        f'{DEV}rides.clear',
+        'cargo dev ride-clear',
     ),
     task(
         'time-sync',
@@ -164,7 +163,7 @@ TASKS = [
     task(
         'workout-load',
         "Put a workout JSON file on the device as today's workout, which Home's WORKOUT starts (--dry-run prints the file)",
-        f'{DEV}workouts.load',
+        'cargo dev workout-load',
     ),
     task(
         'ble-http',
@@ -175,11 +174,6 @@ TASKS = [
         'ble-security',
         'Check the phone link refuses unbonded access: ble-security refused | pair [--forget-first] | served | notified',
         f'{SYSTEM_PYTHON}connectivity.ble_security',
-    ),
-    task(
-        'ble-simulator',
-        'Advertise deterministic HRS and CSC fixtures from this laptop',
-        f'{SYSTEM_PYTHON}connectivity.ble_sensor_sim',
     ),
     task(
         'logs',
@@ -232,37 +226,37 @@ TASKS = [
     task(
         'harness',
         'Run a named or structured C606/virtual harness scenario and return compact JSON',
-        f'{DEV}harness.runner',
+        'cargo dev harness',
     ),
     task(
         'screenshot',
         'Save the next frame pushed to the C606 panel as a PNG; --scale 2, --press BUTTON',
-        f'{DEV}harness.screenshot',
+        'cargo dev screenshot',
     ),
     task(
         'latency',
         'Time button press to finished frame on the C606 and the idle frame rate; --press, --setup',
-        f'{DEV}harness.latency',
+        'cargo dev latency',
     ),
     task(
         'volumes',
-        'Inspect the MMC volume table, terrain pack and file store (inspect|init|terrain-write|terrain-verify|files|store)',
-        f'{DEV}device.volumes',
+        'Inspect the MMC volume table, terrain pack and file store (inspect|init)',
+        'cargo dev volumes',
     ),
     task(
         'terrain-write',
         'Install a terrain pack file into the MMC TERRAIN volume, resumable, with --verify readback',
-        f'{DEV}device.volumes terrain-write',
+        'cargo dev terrain-write',
     ),
     task(
         'terrain-verify',
         'Compare the installed TERRAIN pack with a file, chunk by chunk on the device',
-        f'{DEV}device.volumes terrain-verify',
+        'cargo dev terrain-verify',
     ),
     task(
         'files',
         'List, put, get, delete or format files in the MMC FILES store (list|put name path|get name path|delete name|format --confirm)',
-        f'{DEV}device.volumes files',
+        'cargo dev files',
     ),
     task(
         'format',
@@ -272,7 +266,7 @@ TASKS = [
     task(
         'store',
         'List, get or delete files in the MMC STORE, such as ride traces, or erase it (list [dir/]|get name path|delete name|format --confirm)',
-        f'{DEV}device.volumes store',
+        'cargo dev store',
     ),
     task(
         'mmc-maintenance',

@@ -16,6 +16,7 @@ firmware-build = { path = "../../tools/firmware-build" }
 
 [dependencies]
 device-api = { path = "../../packages/device-api" }
+firmware-build = { path = "../../tools/firmware-build" }
 firmware-services = { path = "../../packages/services", features = ["testing"] }
 firmware-shell = { path = "../../packages/shell", features = ["std", "work-counters"] }
 firmware-console = { path = "../../packages/console" }

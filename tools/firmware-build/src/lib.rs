@@ -12,7 +12,10 @@ mod manifest;
 mod value;
 
 pub use generate::{fitted_rs, limits_rs, models_rs};
-pub use hash::{Build, Scope, main_checkout, name_build, toolchain};
+pub use hash::{
+    Archived, Build, Scope, archived, builds_dir, built_from, main_checkout, name_build, relate,
+    toolchain,
+};
 pub use manifest::{
     Architecture, Device, Fixture, Model, Owned, Partition, devices, models, parse, parse_rules,
     parse_test_model, select,

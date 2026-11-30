@@ -189,20 +189,6 @@ def test_a_build_whose_sources_lack_a_mode_is_refused_before_anything_is_built(r
     assert len(builder.built) == 2
 
 
-def test_the_pull_check_skips_a_build_older_than_the_faithful_mode_without_building_it(repo):
-    from cycling_devtools.device import trace_media
-
-    head = git(repo, 'rev-parse', 'HEAD')
-    archived = repo / '.local' / 'builds' / ('ab' * 20)
-    archived.mkdir(parents=True)
-    (archived / 'commit').write_text(f'{head}\n')
-    trace = repo / 'ride.trace'
-    trace.write_bytes(b'a ride')
-    checked = trace_media.faithful(trace, 'ab' * 20, root=repo)
-    assert checked == {'skipped': f'the trace tool of {head[:12]} has no --mode faithful'}
-    assert not (repo / '.local' / 'tools').exists(), 'nothing was built'
-
-
 def test_against_names_where_the_two_replays_frames_part(repo, tmp_path, monkeypatch, capsys):
     tool = tmp_path / 'trace'
     panel = {'a': 'frame 000000ab', 'b': 'frame 000000cd', 'at_ms': 2000}

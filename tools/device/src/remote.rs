@@ -26,6 +26,7 @@ const NOT_RETURNED: &[&str] = &[
     ".local/sim/*",
     ".local/usb.lock",
     ".local/.remote-stamp-*",
+    ".local/remote-input/*",
 ];
 
 pub fn host() -> Option<String> {
@@ -280,22 +281,86 @@ impl Plan<'_> {
     }
 }
 
+/// The local files an op reads, which travel to the host's `.local/remote-input/`;
+/// their arguments are rewritten to name the copies there.
+fn input_files(task: &str, args: &mut Vec<String>) -> Result<Vec<std::path::PathBuf>> {
+    let positional: Vec<usize> = (0..args.len())
+        .filter(|&at| !args[at].starts_with("--") && (at == 0 || !takes_value(&args[at - 1])))
+        .collect();
+    let named: Vec<usize> = match task {
+        "workout-load" | "terrain-write" | "terrain-verify" => {
+            positional.into_iter().take(1).collect()
+        }
+        "volumes"
+            if matches!(
+                args.first().map(String::as_str),
+                Some("terrain-write" | "terrain-verify")
+            ) =>
+        {
+            positional.into_iter().skip(1).take(1).collect()
+        }
+        "files" if args.first().map(String::as_str) == Some("put") => {
+            positional.into_iter().skip(2).take(1).collect()
+        }
+        _ => Vec::new(),
+    };
+    let mut flagged: Vec<usize> = Vec::new();
+    if task == "harness"
+        && let Some(at) = args.iter().position(|arg| arg.starts_with("--scenario="))
+    {
+        let file = args[at]["--scenario=".len()..].to_owned();
+        args[at] = "--scenario".into();
+        args.insert(at + 1, file);
+    }
+    if task == "harness"
+        && let Some(at) = args.iter().position(|arg| arg == "--scenario")
+        && at + 1 < args.len()
+    {
+        flagged.push(at + 1);
+    }
+    let mut files = Vec::new();
+    for at in named.into_iter().chain(flagged) {
+        let path = Path::new(&args[at])
+            .canonicalize()
+            .map_err(|error| format!("{}: {error}", args[at]))?;
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if files
+            .iter()
+            .any(|file: &std::path::PathBuf| file.file_name() == path.file_name())
+        {
+            return Err(format!("two input files are named {name}"));
+        }
+        args[at] = format!(".local/remote-input/{name}");
+        files.push(path);
+    }
+    Ok(files)
+}
+
+fn takes_value(flag: &str) -> bool {
+    matches!(
+        flag,
+        "--tag"
+            | "--scenario"
+            | "--output"
+            | "--medium"
+            | "--format"
+            | "--press"
+            | "--setup"
+            | "--scale"
+            | "--count"
+            | "--seed"
+            | "--idle-s"
+            | "--settle-ms"
+            | "--start-utc-ms"
+    )
+}
+
 pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
     let host = host()
         .ok_or("CYCLING_DEVICE_HOST is not set: run the task on the machine with the device")?;
     let root = &paths.root;
     let checkout =
         std::env::var("CYCLING_DEVICE_CHECKOUT").unwrap_or_else(|_| "projects/cycling".into());
-    if task == "trace" {
-        let code = status(
-            Command::new("cycling")
-                .current_dir(root)
-                .arg("device")
-                .arg(task)
-                .args(args),
-        )?;
-        return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
-    }
     let mut task = task.to_owned();
     if task == "build" {
         return Err(
@@ -315,7 +380,24 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
         task = "flash-image".into();
     }
     let mut args = args.to_vec();
-    let send = if task == "flash-image" {
+    let inputs = input_files(&task, &mut args)?;
+    let send = if !inputs.is_empty() {
+        let mut tar = Command::new("tar");
+        tar.args(["-cf", "-", "--transform=s|^|remote-input/|"]);
+        for input in &inputs {
+            tar.arg("-C")
+                .arg(input.parent().unwrap())
+                .arg(input.file_name().unwrap());
+        }
+        let out = tar.output().map_err(|error| format!("tar: {error}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "the input files did not pack: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Some(out.stdout)
+    } else if task == "flash-image" {
         // An --image names a file here: it travels as the host's .local/cycling.bin.
         let image = match args.iter().position(|arg| arg == "--image") {
             Some(at) if at + 1 < args.len() => Some(args.drain(at..=at + 1).nth(1).unwrap()),

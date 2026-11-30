@@ -647,9 +647,13 @@ name = "device"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
+ "device-api",
  "espflash",
+ "firmware-build",
+ "firmware-console",
  "libc",
  "md-5 0.10.6",
+ "png",
  "regex",
  "serde",
  "serde_json",

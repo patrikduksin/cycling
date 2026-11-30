@@ -11,7 +11,7 @@ fn restarts(command: &str) -> bool {
     matches!(words.as_slice(), ["RESTART"] | ["TEST", "11" | "12"])
 }
 
-fn await_restart(console: &mut Console, limit: Duration) -> Result<()> {
+pub fn await_restart(console: &mut Console, limit: Duration) -> Result<()> {
     let deadline = Instant::now() + limit;
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
         if console

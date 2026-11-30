@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::Result;
+use crate::transfer::Link;
 use crate::usb::{Port, Tty};
 
 const RESYNC: &[u8] = &[b'#'; 257];
@@ -76,6 +77,23 @@ impl Console {
             pending: Vec::new(),
             boot: None,
             resync: true,
+        })
+    }
+
+    pub fn transfer(&mut self) -> Result<UsbLink<'_>> {
+        let reply = self.command("VOLUME TRANSFER", REPLY_SECONDS)?;
+        if reply.status != "ACCEPTED" {
+            return Err(format!(
+                "VOLUME TRANSFER refused: {} {}",
+                reply.status, reply.data
+            ));
+        }
+        // The line console resumes after END; its first command resynchronizes.
+        self.resync = true;
+        self.pending.clear();
+        Ok(UsbLink {
+            tty: &self.tty,
+            log: &mut self.log,
         })
     }
 
@@ -158,6 +176,56 @@ impl Console {
             "no reply to {command} within {} s; its outcome is uncertain",
             timeout.as_secs()
         ))
+    }
+}
+
+pub struct UsbLink<'a> {
+    tty: &'a Tty,
+    log: &'a mut File,
+}
+
+impl Link for UsbLink<'_> {
+    fn send(&mut self, data: &[u8], deadline: Instant) -> Result<()> {
+        let mut sent = 0;
+        while sent < data.len() {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return Err("USB write timed out; the request outcome is uncertain".into());
+            };
+            match self.tty.write(&data[sent..]) {
+                Ok(Some(written)) => sent += written,
+                Ok(None) => {
+                    let _ = self.tty.wait(true, left.min(Duration::from_millis(200)));
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "USB write failed ({error}); the request outcome is uncertain"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn receive(&mut self, into: &mut Vec<u8>, deadline: Instant) -> Result<bool> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let disconnected =
+            |error| format!("device disconnected ({error}); the request outcome is uncertain");
+        if !self
+            .tty
+            .wait(false, left.min(Duration::from_millis(200)))
+            .map_err(disconnected)?
+        {
+            return Ok(false);
+        }
+        let mut buffer = [0u8; 65536];
+        match self.tty.read(&mut buffer).map_err(disconnected)? {
+            Some(read) => {
+                let _ = self.log.write_all(&buffer[..read]);
+                into.extend_from_slice(&buffer[..read]);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
     }
 }
 

@@ -28,7 +28,7 @@ may make and why a cut cannot leave a torn header reading as whole.
 ## Creating the table
 
 Only an explicit initialize writes the table: `RIDE BULK INIT`, or
-`VOLUME INIT` / `cycling volumes init`. It writes
+`VOLUME INIT` / `cargo dev volumes init`. It writes
 two sectors, and then `RIDE BULK INIT` formats the log inside `RIDES`.
 `STORE FORMAT CONFIRM` formats an empty store inside `STORE`.
 
@@ -181,7 +181,7 @@ table of 256 KiB data chunks. Each data sector is a self-checking record, so
 an append writes no metadata and a power cut loses at most the bytes appended
 since the last sync. When the store is full, an appender given a directory
 deletes the oldest closed file in it (rollover). Otherwise only the host
-deletes a file, with `cycling store delete`; there is no line command for it.
+deletes a file, with `cargo dev store delete`; there is no line command for it.
 Every operation does a bounded number of sector operations, whatever the
 volume size. The module documentation in `packages/services/src/store.rs`
 lists them, and the power-cut property test in `store/tests.rs` cuts power at
@@ -201,7 +201,7 @@ A reader reports a lost record as a hole, with its record number, and
 continues after it. Records lost at the end of a file's last chunk, or
 before a reopen read that chunk back, read as the end of that chunk.
 
-`STORE FORMAT CONFIRM` (or `cycling store format --confirm`) formats a new
+`STORE FORMAT CONFIRM` (or `cargo dev store format --confirm`) formats a new
 store and is the owner's way out of a `CORRUPT` one. It erases every file and starts an empty store with a new store id. It never writes over a `FOREIGN` store. It is a line
 command, so it never runs during a transfer session, which keeps the store
 open, and the C606 refuses it with `BUSY` while a ride records or while
@@ -270,16 +270,16 @@ enters on the ordinary terminal. The frames are described in
 session and refuses to start one while a ride is recording.
 
 ```sh
-cycling volumes inspect                       # table, terrain state, file store
-cycling terrain-write pack.bin --tag CHILE-V1 --verify   # resumes a matching writing pack
-cycling terrain-verify pack.bin
-cycling files list | put NAME PATH | get NAME PATH | delete NAME | format --confirm
-cycling store list [traces/] | get NAME PATH | delete NAME | format --confirm
+cargo dev volumes inspect                       # table, terrain state, file store
+cargo dev terrain-write pack.bin --tag CHILE-V1 --verify   # resumes a matching writing pack
+cargo dev terrain-verify pack.bin
+cargo dev files list | put NAME PATH | get NAME PATH | delete NAME | format --confirm
+cargo dev store list [traces/] | get NAME PATH | delete NAME | format --confirm
 cargo dev format [--confirm]                  # every store's health; --confirm wipes them all
-cycling trace pull [FILE]                     # a ride trace, read only
+cargo dev trace pull [FILE]                     # a ride trace, read only
 ```
 
-`cycling trace pull` copies a ride trace into `.local/traces/`. The trace is
+`cargo dev trace pull` copies a ride trace into `.local/traces/`. The trace is
 a world log: it holds every byte of media VANA read, so a replay needs
 nothing else from the device. The pull only reads. It prints its result as
 one JSON document, then on stderr the moments the rider marked by holding
@@ -289,7 +289,7 @@ build is not archived here or its tool cannot list them). With `--json` it print
 only the document, and a failure it reports, bad arguments included, as
 `{"error": ...}` with exit status 2.
 
-`cycling store get` pulls a file record by record. The session keeps the
+`cargo dev store get` pulls a file record by record. The session keeps the
 file open between requests, so a pull reads about one sector per 486 bytes,
 and at the end the rest of the file's last chunk (at most 512 sectors). If
 the device lost records of the file, `get` skips them: `PATH` keeps every

@@ -39,6 +39,10 @@ if [ "${1:-}" = replay ]; then
     done
 fi
 
+if [ "${1:-}" = pull ]; then
+    exec cargo dev trace "$@"
+fi
+
 if [ "${1:-}" = nightly ]; then
     shift
     exec uv run --project "$root/tools/devtools" --locked \
@@ -49,12 +53,6 @@ if [ "${1:-}" = upgrade ]; then
     shift
     exec uv run --project "$root/tools/devtools" --locked \
         python -m cycling_devtools.upgrade "$@"
-fi
-
-if [ "${1:-}" = pull ]; then
-    shift
-    exec uv run --project "$root/tools/devtools" --locked \
-        python -m cycling_devtools.device.volumes trace-pull "$@"
 fi
 
 mapfile -t sources < "$root/tools/simulator/build-sources"
@@ -95,8 +93,7 @@ build_copy() {
 }
 copy_is_the_commits() {
     [ "$(git -C "$root" rev-parse HEAD)" = "$commit" ] && ! edited \
-        && uv run --project "$root/tools/devtools" --locked python -m cycling_devtools.build_hash \
-            built-from "$("$copy" --build-hash)" "$commit"
+        && cargo dev build-hash built-from "$("$copy" --build-hash)" "$commit" 8>&-
 }
 run_copy() {
     status=0

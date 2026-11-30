@@ -19,14 +19,13 @@ storage and real sensors.
 
 ## Device tasks
 
-`CYCLING_DEVICE_HOST` set means the device is elsewhere. Device ops
-(`backup`, `flash`, `rollback`, `stock`, `terminal`, `logs`, `monitor`,
-`time-sync`, `format`, `device-port` and the rest of `cargo dev`'s list) then
-run on that host by themselves: `cargo dev flash` builds here and flashes
-there. Ops still in Python (`screenshot`, `files`, `store`, rides, workouts,
-`trace pull`) go through `cargo dev device <task> [args]`. Never ssh to the
-host to run tools there by hand. An explicit `--port` or `CYCLING_PORT` runs
-the op on this machine instead.
+`CYCLING_DEVICE_HOST` set means the device is elsewhere. Every device op in
+`cargo dev`'s list then runs on that host by itself: `cargo dev flash` builds
+here and flashes there. The files an op reads (a workout JSON, a `files put`
+source, a terrain pack, a `--scenario`) travel with it to the host's
+`.local/remote-input/`. `cargo dev device <op> [args]` runs any other op there.
+Never ssh to the host to run tools there by hand. An explicit `--port` or
+`CYCLING_PORT` runs the op on this machine instead.
 
 | Goal | Command |
 | --- | --- |
@@ -35,7 +34,8 @@ the op on this machine instead.
 | Flash this checkout | `cargo dev flash` (builds here, then the host's A/B flash) |
 | Logs | `cargo dev logs --seconds 30`, or `--until REGEX` to stop at a line |
 | Back to the previous slot | `cargo dev rollback` |
-| Pull a ride trace | `cargo dev device trace pull [FILE] [--json]` (copies there, judges here) |
+| Pull a ride trace | `cargo dev trace pull [FILE] [--json]` (copies there, judges here) |
+| Screenshot | `cargo dev screenshot .local/shot.png` (the PNG comes back to the same path) |
 
 - One ssh round trip runs an op. The snapshot of this checkout is pushed only
   when the host lacks it, and one shared ssh connection serves the push, the
@@ -47,7 +47,7 @@ the op on this machine instead.
   the device, so never work around it.
 - Evidence (logs, reports, exports) comes back to the same `.local/` path the
   task printed. Read it here.
-- `cargo dev device trace pull` only copies the trace on the host. Its marks
+- `cargo dev trace pull` only copies the trace on the host. Its marks
   and faithful check run here, after the copy comes back, against this
   machine's archived builds and TERRAIN packs.
 - `CYCLING_*` task settings travel with the command.

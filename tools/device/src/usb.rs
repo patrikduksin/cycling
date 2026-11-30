@@ -17,6 +17,11 @@ pub struct DeviceLock {
 pub struct Port(String);
 
 impl Port {
+    #[cfg(test)]
+    pub fn named(path: &str) -> Port {
+        Port(path.to_owned())
+    }
+
     pub fn path(&self) -> &str {
         &self.0
     }

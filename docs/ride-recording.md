@@ -27,7 +27,7 @@ The record layout and recovery invariants live beside
 ## Export
 
 ```sh
-cycling ride-export                          # Writes .local/exports/<id>/ by default; see --help
+cargo dev ride-export                          # Writes .local/exports/<id>/ by default; see --help
 ```
 
 - Export is read-only and requires a closed, exportable recorder state.
@@ -56,8 +56,8 @@ cycling ride-export                          # Writes .local/exports/<id>/ by de
 ### FIT activities
 
 ```sh
-cycling ride-export --format fit                        # Also writes ride-<id>.fit, listed in fit.json
-cycling ride-export --from .local/exports/<id> --format fit   # Convert an earlier export offline
+cargo dev ride-export --format fit                        # Also writes ride-<id>.fit, listed in fit.json
+cargo dev ride-export --from .local/exports/<id> --format fit   # Convert an earlier export offline
 ```
 
 - [ride/fit.rs](../apps/vana-domain/src/ride/fit.rs) turns a ride into a FIT
@@ -68,8 +68,8 @@ cycling ride-export --from .local/exports/<id> --format fit   # Convert an earli
   session (with normalized power) and the activity. Laps and session carry
   total calories from the power meter's work (kcal ~ kJ), plus the
   heart-rate estimate for the seconds without power once the rider's body is
-  set; invalid without either. The host uses the same encoder as the device (`ride-fit` binary), and `tools/devtools/tests/test_fit_export.py` reads its
-  files with Garmin's FIT SDK and fitdecode.
+  set; invalid without either. The host uses the same encoder as the device (`ride-fit` binary);
+  [its tests](../apps/vana-domain/src/ride/fit/tests.rs) decode what it writes.
 - Samples are dated like GPX: each running stretch from its first UTC sample;
   a stretch without UTC keeps the previous offset, so its pause counts as no
   time. A ride is dated once the receiver reports a dated RMC fix, before or
@@ -92,7 +92,7 @@ cycling ride-export --from .local/exports/<id> --format fit   # Convert an earli
 ## Explicit reclaim
 
 ```sh
-cycling ride-clear .local/exports/<export-id>
+cargo dev ride-clear .local/exports/<export-id>
 ```
 
 - The helper verifies the local export's length and SHA-256, downloads and hashes
@@ -127,8 +127,8 @@ mechanism is [`sector_log`](../packages/services/src/sector_log.rs) and the
 VANA format is [ride/bulk.rs](../apps/vana-domain/src/ride/bulk.rs).
 
 ```sh
-cycling ride-export --medium bulk          # Bulk export; adds store_id, generation, capacity
-cycling ride-clear --medium bulk .local/exports/<export-id>
+cargo dev ride-export --medium bulk          # Bulk export; adds store_id, generation, capacity
+cargo dev ride-clear --medium bulk .local/exports/<export-id>
 ```
 
 - Bulk rides live in the RIDES volume of the MMC's volume table (see
@@ -547,15 +547,15 @@ record keeps; the profile's FTP changes only when the rider sets it.
   the step's watts, and the target band, drawn on the gauge, is 95% to 110% of
   them. FTP is 75% of the best full minute.
 
-Load today's workout from JSON with `cycling workout-load <file>`;
+Load today's workout from JSON with `cargo dev workout-load <file>`;
 `--dry-run` prints the file it would put. Examples are in
 `tools/devtools/workouts/` and the format is described in
-`cycling_devtools.workouts.load`. The host writes codec version 2
+[workout.rs](../tools/device/src/workout.rs). The host writes codec version 2
 (`apps/vana-domain/src/workout/codec.rs`) to the MMC's FILES volume as
 `workouts/today.vw` through the volume transfer session, in place of the one
 before. That session checks the CRC on commit and reads the file back; the
-tool then sends `WORKOUT LOAD`. `cycling files put workouts/today.vw PATH`
-works too, followed by `WORKOUT LOAD`. Format FILES once first if `FILES
+tool then sends `WORKOUT LOAD`. `cargo dev files put workouts/today.vw PATH`
+works too and sends `WORKOUT LOAD` itself. Format FILES once first if `FILES
 STATUS` says it is not formatted.
 
 The phone page sets today's workout too (`PUT /api/workouts`, the same codec file as

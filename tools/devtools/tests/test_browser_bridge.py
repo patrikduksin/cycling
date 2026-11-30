@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from cycling_devtools.device import browser_bridge, firmware, flasher, remote
+from cycling_devtools.device import browser_bridge, firmware, flasher
 from cycling_devtools.device.page_flasher import PageFlasher
 
 
@@ -79,19 +79,6 @@ class BackendChoice(unittest.TestCase):
 
     def test_without_a_bridge_esptool_uses_the_selected_port(self):
         self.assertIsInstance(self.chosen({}), flasher.EsptoolFlasher)
-
-
-class Ssh(unittest.TestCase):
-    def test_bridge_settings_never_cross_to_a_device_host(self):
-        environ = {
-            'CYCLING_REMOTE_TOKEN': 'secret',
-            'CYCLING_REMOTE_DIR': '/x',
-            'CYCLING_REMOTE_RELAY': 'ws://localhost',
-            'CYCLING_FLASHER': '/x/device.sock',
-            'CYCLING_FORWARDED': '1',
-        }
-        with patch.dict('os.environ', environ, clear=True):
-            self.assertEqual(remote.task_environment(), {'CYCLING_FORWARDED': '1'})
 
 
 if __name__ == '__main__':

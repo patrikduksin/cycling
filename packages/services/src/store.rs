@@ -280,6 +280,8 @@ impl Header {
     }
 }
 
+// Without an allocator there is no boxing; a replica lives for one decode.
+#[allow(clippy::large_enum_variant)]
 enum Replica {
     Ours(Header),
     Foreign,

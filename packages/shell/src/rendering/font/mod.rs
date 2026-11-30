@@ -332,6 +332,10 @@ impl<const N: usize> Line<N> {
             let reach = starts
                 .get(i + 2)
                 .map_or(end, |&next| usize::from(next).min(end));
+            // Glyph columns `coverage` reads, from the pen start to the reach.
+            let ink_x = start as isize + isize::from(glyph.x);
+            let columns = (start as isize - ink_x).max(0) as usize
+                ..((reach as isize - ink_x).max(0) as usize).min(usize::from(glyph.w));
             let stride = usize::from(glyph.w).div_ceil(2);
             for gy in 0..usize::from(glyph.h) {
                 let y = usize::from(glyph.y) + gy;
@@ -340,15 +344,20 @@ impl<const N: usize> Line<N> {
                 }
                 let row = usize::from(glyph.offset) + gy * stride;
                 let bits = &self.face.bits[row..row + stride];
-                for gx in 0..usize::from(glyph.w) {
-                    let x = start as isize + isize::from(glyph.x) + gx as isize;
-                    if x < start as isize || x as usize >= reach || nibble(bits, gx) == 0 {
-                        continue;
-                    }
-                    let x = x as usize;
-                    let r = ink.get_or_insert([x, y, x + 1, y + 1]);
-                    *r = [r[0].min(x), r[1].min(y), r[2].max(x + 1), r[3].max(y + 1)];
-                }
+                let inked = |gx: &usize| nibble(bits, *gx) != 0;
+                let (Some(first), Some(last)) =
+                    (columns.clone().find(inked), columns.clone().rfind(inked))
+                else {
+                    continue;
+                };
+                let (left, right) = (ink_x as usize + first, ink_x as usize + last + 1);
+                let r = ink.get_or_insert([left, y, right, y + 1]);
+                *r = [
+                    r[0].min(left),
+                    r[1].min(y),
+                    r[2].max(right),
+                    r[3].max(y + 1),
+                ];
             }
         }
         ink

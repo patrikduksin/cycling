@@ -29,14 +29,6 @@ const JOBS: &[Job] = &[
                 "--locked",
                 "--no-default-features",
             ],
-            &[
-                "cargo",
-                "test",
-                "--workspace",
-                "--locked",
-                "--no-default-features",
-                "--doc",
-            ],
         ],
     },
     Job {

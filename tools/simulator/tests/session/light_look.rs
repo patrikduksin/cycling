@@ -7,7 +7,6 @@ use vana::screens::chrome::{
 };
 use vana::screens::look::light;
 use vana::screens::sign::{ARRIVED_FILL, OFF_FILL, TURN_FILL};
-use vana::screens::workout::Page;
 
 fn reach(name: &str) -> Sim {
     let scene = SCENES.iter().find(|scene| scene.name == name).unwrap();
@@ -53,17 +52,6 @@ fn paint(sim: &mut Sim, light: bool) -> Option<Painted> {
     })
 }
 
-/// Screens drawn from the kit in their theme's own colours rather than the
-/// dark colours mapped through the look.
-fn kit_screen(sim: &mut Sim) -> bool {
-    let paused = sim.ride_state() == "paused";
-    matches!(
-        sim.ride_page_name().as_deref(),
-        Some("ride/main" | "ride/climb" | "ride/workout")
-    ) || matches!(sim.device.sdk.page(), Page::EndRide | Page::Done)
-        || sim.device.sdk.page() == Page::Ride && paused
-}
-
 fn channels(pixel: u16) -> [u8; 3] {
     let (r, g, b) = (pixel >> 11, pixel >> 5 & 0x3f, pixel & 0x1f);
     [r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2].map(|c| c as u8)
@@ -100,85 +88,90 @@ impl Most {
     }
 }
 
-#[test]
-fn every_screen_paints_its_colours_through_the_light_look() {
+/// Map pages draw their track, course and sign through the light look; the
+/// other screens are drawn from the kit in their theme's own colours.
+macro_rules! paints_through_the_light_look {
+    ($($test:ident: $scene:literal,)*) => {$(
+        #[test]
+        fn $test() {
+            map_paints_its_colours_through_the_light_look($scene);
+        }
+    )*};
+}
+
+paints_through_the_light_look! {
+    the_map_paints_its_colours_through_the_light_look: "map",
+    a_course_map_paints_its_colours_through_the_light_look: "map course",
+    an_off_course_map_paints_its_colours_through_the_light_look: "map off course",
+    a_dense_map_at_15_kmh_paints_its_colours_through_the_light_look: "map santiago 15 km/h",
+    a_dense_map_at_25_kmh_paints_its_colours_through_the_light_look: "map santiago 25 km/h",
+    a_dense_map_at_50_kmh_paints_its_colours_through_the_light_look: "map santiago 50 km/h",
+    a_dense_map_at_90_kmh_paints_its_colours_through_the_light_look: "map santiago 90 km/h",
+}
+
+fn map_paints_its_colours_through_the_light_look(name: &str) {
     record::start();
-    let mut corpus = [[0u8; 3]; 2];
-    let mut unpainted = Vec::new();
-    for scene in SCENES.iter().filter(|scene| !scene.name.contains("light")) {
-        let name = scene.name;
-        let mut sim = (scene.reach)();
-        if kit_screen(&mut sim) || matches!(sim.vana_page(), "sensors" | "home") {
-            continue;
-        }
-        let Some(shown) = paint(&mut sim, true) else {
-            unpainted.push(name);
-            continue;
-        };
-        let lit = sim.screen();
-        assert_eq!(lit.look.ink(0).0, 0xffff, "{name}: read in the light look");
-        let dark = paint(&mut sim, false).expect("the dark frame at the same instant");
-        let unlit = sim.screen();
-        assert_eq!(unlit.look.ink(0).0, 0, "{name}: read in the dark look");
-        let width = unlit.width;
-        let sign = sign_box(&shown, width, name);
-        let mut most = [Most::default(); 2];
-        for (i, (&was, &now)) in dark.pixels.iter().zip(&shown.pixels).enumerate() {
-            let (x, y) = (i % width, i / width);
-            match shown.kinds[i] {
-                Kind::Mapped => assert_eq!(now, light(was), "{name}: mapped at {x},{y}"),
-                Kind::Fixed => assert_eq!(now, was, "{name}: fixed at {x},{y}"),
-                Kind::Computed if sign.is_some_and(|sign| inside(sign, x, y)) => {}
-                Kind::Computed if solid(&dark.pixels, width, i) => {
-                    let want = light(was);
-                    let rounding = if grey(was) { GREY_ROUNDING_STEPS } else { 0 };
-                    assert!(
-                        max_channel_steps(now, want) <= rounding,
-                        "{name}: solid computed at {x},{y}: {now:#06x} for {want:#06x}"
-                    );
-                }
-                Kind::Computed => {
-                    let (now, want) = (channels(now), channels(light(was)));
-                    let delta = core::array::from_fn(|c| now[c].abs_diff(want[c]));
-                    let (tolerance, most) = if grey(was) {
-                        (GREY_EDGE_TOLERANCE, &mut most[0])
-                    } else {
-                        (COLOUR_EDGE_TOLERANCE, &mut most[1])
-                    };
-                    most.add(delta, (x, y));
-                    let within = (0..3).all(|c| delta[c] <= tolerance[c]);
-                    assert!(within, "{name}: computed at {x},{y}: {now:?} for {want:?}");
-                }
-                Kind::Unwritten => panic!("{name}: nothing painted {x},{y}"),
+    let mut sim = reach(name);
+    assert_eq!(sim.vana_page(), "ride", "{name}");
+    assert_eq!(sim.ride_page_name().as_deref(), Some("ride/map"), "{name}");
+    let shown = paint(&mut sim, true).expect("a light frame");
+    let lit = sim.screen();
+    assert_eq!(lit.look.ink(0).0, 0xffff, "{name}: read in the light look");
+    let dark = paint(&mut sim, false).expect("the dark frame at the same instant");
+    let unlit = sim.screen();
+    assert_eq!(unlit.look.ink(0).0, 0, "{name}: read in the dark look");
+    let width = unlit.width;
+    let sign = sign_box(&shown, width, name);
+    let mut most = [Most::default(); 2];
+    for (i, (&was, &now)) in dark.pixels.iter().zip(&shown.pixels).enumerate() {
+        let (x, y) = (i % width, i / width);
+        match shown.kinds[i] {
+            Kind::Mapped => assert_eq!(now, light(was), "{name}: mapped at {x},{y}"),
+            Kind::Fixed => assert_eq!(now, was, "{name}: fixed at {x},{y}"),
+            Kind::Computed if sign.is_some_and(|sign| inside(sign, x, y)) => {}
+            Kind::Computed if solid(&dark.pixels, width, i) => {
+                let want = light(was);
+                let rounding = if grey(was) { GREY_ROUNDING_STEPS } else { 0 };
+                assert!(
+                    max_channel_steps(now, want) <= rounding,
+                    "{name}: solid computed at {x},{y}: {now:#06x} for {want:#06x}"
+                );
             }
+            Kind::Computed => {
+                let (now, want) = (channels(now), channels(light(was)));
+                let delta = core::array::from_fn(|c| now[c].abs_diff(want[c]));
+                let (tolerance, most) = if grey(was) {
+                    (GREY_EDGE_TOLERANCE, &mut most[0])
+                } else {
+                    (COLOUR_EDGE_TOLERANCE, &mut most[1])
+                };
+                most.add(delta, (x, y));
+                let within = (0..3).all(|c| delta[c] <= tolerance[c]);
+                assert!(within, "{name}: computed at {x},{y}: {now:?} for {want:?}");
+            }
+            Kind::Unwritten => panic!("{name}: nothing painted {x},{y}"),
         }
-        for (screen, corpus) in most.iter().zip(&mut corpus) {
-            *corpus = core::array::from_fn(|c| corpus[c].max(screen.by[c]));
-        }
-        let [grey, colour] = most;
-        println!(
-            "{name}: grey edges within {:?} (most at {:?}), coloured edges within {:?} (most at {:?})",
-            grey.by, grey.at, colour.by, colour.at
-        );
-        let expected: Vec<_> = unlit
-            .frame()
-            .read()
-            .into_iter()
-            .filter(|run| !sign.is_some_and(|sign| inside(sign, run.x, run.y)))
-            .map(|run| (run.text, run.x, run.y, light(run.color)))
-            .collect();
-        let read: Vec<_> = lit
-            .frame()
-            .read()
-            .into_iter()
-            .filter(|run| !sign.is_some_and(|sign| inside(sign, run.x, run.y)))
-            .map(|run| (run.text, run.x, run.y, run.color))
-            .collect();
-        assert_eq!(read, expected, "{name}");
     }
-    assert_eq!(unpainted, ["boot"]);
-    let [grey, colour] = corpus;
-    println!("corpus (r, g, b): grey edges within {grey:?}, coloured edges within {colour:?}");
+    let [grey, colour] = most;
+    println!(
+        "{name}: grey edges within {:?} (most at {:?}), coloured edges within {:?} (most at {:?})",
+        grey.by, grey.at, colour.by, colour.at
+    );
+    let expected: Vec<_> = unlit
+        .frame()
+        .read()
+        .into_iter()
+        .filter(|run| !sign.is_some_and(|sign| inside(sign, run.x, run.y)))
+        .map(|run| (run.text, run.x, run.y, light(run.color)))
+        .collect();
+    let read: Vec<_> = lit
+        .frame()
+        .read()
+        .into_iter()
+        .filter(|run| !sign.is_some_and(|sign| inside(sign, run.x, run.y)))
+        .map(|run| (run.text, run.x, run.y, run.color))
+        .collect();
+    assert_eq!(read, expected, "{name}");
 }
 
 fn solid(pixels: &[u16], width: usize, i: usize) -> bool {

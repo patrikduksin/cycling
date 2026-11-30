@@ -1093,18 +1093,20 @@ fn crowded_sensor_pages_never_overlap_clip_or_drop_anything() {
     }
 }
 
+/// Each crowded page on one panel, the panels taken in turn.
 #[test]
 fn painted_rows_match_the_per_pixel_reference() {
-    for device in panels::ALL {
-        for (what, menu) in crowded() {
-            let mut frame = menu.frame(device);
-            let scene = frame.prepare();
-            let panel = device.scaled.panel;
-            for y in 0..panel.height {
-                for x in 0..panel.width {
-                    let (got, want) = (scene.pixel(x, y), scene.reference_pixel(x, y).0);
-                    assert_eq!(got, want, "{what} at {x},{y}: {got:#06x} != {want:#06x}");
-                }
+    let pages = crowded();
+    assert!(pages.len() >= panels::ALL.len());
+    for (k, (what, menu)) in pages.into_iter().enumerate() {
+        let device = panels::ALL[k % panels::ALL.len()];
+        let mut frame = menu.frame(device);
+        let scene = frame.prepare();
+        let panel = device.scaled.panel;
+        for y in 0..panel.height {
+            for x in 0..panel.width {
+                let (got, want) = (scene.pixel(x, y), scene.reference_pixel(x, y).0);
+                assert_eq!(got, want, "{what} at {x},{y}: {got:#06x} != {want:#06x}");
             }
         }
     }

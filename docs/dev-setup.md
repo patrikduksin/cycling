@@ -98,7 +98,7 @@ The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
   - `firmware`: `devices/build.sh` with the image in `.local/ci`, so it never
     replaces the `.local/cycling.bin` that `cycling flash` writes. The build
     fails a main stack region or a frame past its budget.
-  - `test`: `cargo t`, then the doc tests, which nextest does not run.
+  - `test`: `cargo t`. The workspace has no doc tests; a check goes in a unit test.
   - `lint`: clippy with `-D warnings` over every target, in
     `target/clippy` so it does not wait on the test build's lock, then
     `cargo fmt --check`.

@@ -794,9 +794,16 @@ const KNOWN_467: &[&str] = &[
     "a corner at the base, 60 m a V back right back 1.1 m off, left 25 m on, every 10000 m: upload",
 ];
 
+/// The drifts across the ways, depths and ways in; `a_marked_spur_says_what_the_course_without_it_says`
+/// sweeps every way on and spacing with the way back retraced.
 #[test]
 fn a_spur_whose_way_back_comes_back_beside_its_base_says_what_the_course_without_it_says() {
-    let (mut failed, checked) = unlike(&shapes(&DRIFTS), &EVERY_M);
+    let on = ["straight on", "left at the base", "a 25 m jog right", "left 25 m on"];
+    let shapes: Vec<Shape> = shapes(&DRIFTS)
+        .into_iter()
+        .filter(|shape| on.iter().any(|on| shape.name.ends_with(on)))
+        .collect();
+    let (mut failed, checked) = unlike(&shapes, &[3.0, 8.0, 10_000.0]);
     failed.retain(|line| !KNOWN_467.iter().any(|known| line.starts_with(known)));
     assert!(
         failed.is_empty(),

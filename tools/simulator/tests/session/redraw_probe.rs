@@ -4,12 +4,35 @@ fn case(name: &str) -> &'static shell_simulator::probe::Case {
     CASES.iter().find(|case| case.name == name).unwrap()
 }
 
-#[test]
-fn no_page_submits_a_frame_the_panel_already_shows() {
-    for case in &CASES {
-        let result = run(case, 10);
-        assert_eq!(result.identical(), 0, "{}", case.name);
-    }
+macro_rules! submits_no_frame_the_panel_already_shows {
+    ($($test:ident: $case:literal,)*) => {
+        $(
+            #[test]
+            fn $test() {
+                assert_eq!(run(case($case), 10).identical(), 0);
+            }
+        )*
+
+        #[test]
+        fn every_probe_case_is_checked_for_frames_the_panel_already_shows() {
+            let checked = [$($case),*];
+            let cases: Vec<_> = CASES.iter().map(|case| case.name).collect();
+            assert_eq!(cases, checked);
+        }
+    };
+}
+
+submits_no_frame_the_panel_already_shows! {
+    a_noisy_ride_submits_no_frame_the_panel_already_shows: "ride main, noisy, radar",
+    a_noisy_ride_in_saver_submits_no_frame_the_panel_already_shows: "ride main, noisy, radar, saver",
+    a_steady_ride_submits_no_frame_the_panel_already_shows: "ride main, steady, radar",
+    the_climb_page_submits_no_frame_the_panel_already_shows: "climb",
+    the_workout_page_submits_no_frame_the_panel_already_shows: "workout",
+    the_map_submits_no_frame_the_panel_already_shows: "map",
+    home_submits_no_frame_the_panel_already_shows: "home",
+    home_charging_at_50_submits_no_frame_the_panel_already_shows: "home, charging at 50%",
+    home_charging_at_99_submits_no_frame_the_panel_already_shows: "home, charging at 99%",
+    home_charged_submits_no_frame_the_panel_already_shows: "home, charging at 100%",
 }
 
 #[test]

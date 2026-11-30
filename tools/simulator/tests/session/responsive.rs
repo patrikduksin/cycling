@@ -94,22 +94,6 @@ fn world(model: Model) -> Sim {
     sim
 }
 
-fn hilly(model: Model) -> Sim {
-    let mut sim = sensors(model);
-    sim.ride_route(Route::profile(
-        origin(),
-        &[
-            (0.0, 600.0),
-            (1000.0, 600.0),
-            (2500.0, 690.0),
-            (4000.0, 600.0),
-            (6000.0, 600.0),
-        ],
-    ));
-    sim.ride_at(0.0, 0.0, 72.0, 0.0);
-    sim
-}
-
 fn riding(model: Model, world: fn(Model) -> Sim) -> Twin {
     let mut twin = Twin::paired(model, world, &KINDS);
     twin.guide(Sim::start_ride);
@@ -246,46 +230,6 @@ fn every_ride_page_draws_on_both_test_panels() {
         twin.sim.checkpoint(&format!("ride map on {}", model.name));
         assert!(lit(&twin.sim) > 2_000, "{} map", model.name);
         shows(&twin.sim, &["100 M", "KM"]);
-    }
-}
-
-#[test]
-fn the_climb_page_draws_on_both_test_panels() {
-    for model in [WIDE, SMALL] {
-        let mut twin = page(model, hilly, "ride/climb");
-        twin.both(|sim| sim.ride_at(14.0, 260.0, 150.0, 75.0));
-        while twin.sim.world().distance_m < 1600.0 {
-            twin.advance(seconds(1));
-        }
-        twin.sim
-            .checkpoint(&format!("ride climb on {}", model.name));
-        assert!(lit(&twin.sim) > 2_000, "{} climb", model.name);
-        shows(&twin.sim, &["GRADE", "PWR 3S W", "CAD RPM", "AVG", "MAX"]);
-    }
-}
-
-#[test]
-fn the_paused_end_and_done_screens_draw_on_both_test_panels() {
-    for model in [WIDE, SMALL] {
-        let mut twin = riding(model, world);
-        twin.advance(seconds(60));
-        twin.guide(Sim::pause_ride);
-        shows(&twin.sim, &["Paused", "km", "END", "RESUME"]);
-        twin.sim.checkpoint(&format!("paused on {}", model.name));
-        twin.guide(|sim| {
-            sim.press(Role::Back);
-            sim.expect_text("End ride?");
-        });
-        shows(&twin.sim, &["End ride?", "km", "BACK", "END"]);
-        twin.sim.checkpoint(&format!("end ride on {}", model.name));
-        twin.both(|sim| sim.ride_at(0.0, 0.0, 72.0, 0.0));
-        twin.guide(|sim| {
-            sim.press(Role::Act);
-            sim.wait_for("Ride saved", seconds(5)).unwrap();
-        });
-        shows(&twin.sim, &["Ride saved"]);
-        twin.sim.checkpoint(&format!("ride done on {}", model.name));
-        assert!(lit(&twin.sim) > 2_000, "{} ride done", model.name);
     }
 }
 

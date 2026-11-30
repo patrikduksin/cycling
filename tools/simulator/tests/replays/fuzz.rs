@@ -43,6 +43,7 @@ fn short_fixed_seeds_pass() {
 }
 
 #[test]
+#[ignore = "a long session; recorder::tests::torn_appends_with_no_record_between_them_keep_recording_available guards its bug (#425)"]
 fn seed_0xab_keeps_the_card_ride_through_torn_internal_starts() {
     if let Err(finding) = fuzz::run(&fuzz::draw(0xab), &Corpus::none(), false) {
         panic!("{finding}");

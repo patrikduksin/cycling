@@ -457,7 +457,8 @@ impl Dir {
         Ok(None)
     }
 
-    /// Copy bytes of `entry` from `offset`, returning how many.
+    /// Copy bytes of `entry` from `offset`, returning how many, in at most
+    /// three medium reads ([`sealed::read_bytes`]).
     pub fn read(
         &self,
         media: &mut impl Medium,
@@ -470,33 +471,27 @@ impl Dir {
             return Err(Error::Range);
         }
         let wanted = output.len().min((entry.length - offset) as usize);
-        let mut done = 0;
-        while done < wanted {
-            let position = u64::from(offset) + done as u64;
-            media.read_sectors(DATA + u64::from(entry.start) + position / SIZE, sector)?;
-            let within = (position % SIZE) as usize;
-            let n = (SECTOR_SIZE - within).min(wanted - done);
-            output[done..done + n].copy_from_slice(&sector[within..within + n]);
-            done += n;
-        }
-        Ok(done)
+        let at = DATA + u64::from(entry.start);
+        sealed::read_bytes(media, at, offset.into(), &mut output[..wanted], sector)?;
+        Ok(wanted)
     }
 
-    /// Read `entry` completely and compare its CRC.
+    /// Read `entry` completely, in runs as long as `scratch`, and compare its
+    /// CRC.
     pub fn verify(
         &self,
         media: &mut impl Medium,
         entry: &Entry,
-        sector: &mut Sector,
+        scratch: &mut [Sector],
     ) -> Result<(), Error> {
         let mut crc = Crc32::new();
         let mut left = u64::from(entry.length);
-        for index in 0..entry.sectors() {
-            media.read_sectors(DATA + u64::from(entry.start) + index, sector)?;
+        let at = DATA + u64::from(entry.start);
+        sealed::read_runs(media, at, entry.sectors(), scratch, |sector| {
             let n = left.min(SIZE) as usize;
             crc = crc.update(&sector[..n]);
             left -= n as u64;
-        }
+        })?;
         if crc.finish() == entry.crc {
             Ok(())
         } else {
@@ -674,6 +669,7 @@ impl Writer {
     }
 
     /// Append `bytes`: whole sectors, except a final chunk that ends the file.
+    /// The whole sectors go out as one run, the final chunk padded after it.
     /// Fails with `Stale`, writing nothing, once another change committed: its
     /// files may now use this writer's sectors.
     pub fn write(&mut self, media: &mut impl Medium, bytes: &[u8]) -> Result<(), Error> {
@@ -689,12 +685,18 @@ impl Writer {
             return Err(Error::Stale);
         }
         let first = DATA + u64::from(self.start) + u64::from(self.written) / SIZE;
-        for (index, chunk) in bytes.chunks(SECTOR_SIZE).enumerate() {
+        let (run, last) = bytes.split_at(bytes.len() / SECTOR_SIZE * SECTOR_SIZE);
+        if !run.is_empty() {
+            media.write_bodies(first, run)?;
+            self.crc = self.crc.update(run);
+            self.written += run.len() as u32;
+        }
+        if !last.is_empty() {
             sector.fill(0);
-            sector[..chunk.len()].copy_from_slice(chunk);
-            media.write_bodies(first + index as u64, &sector)?;
-            self.crc = self.crc.update(chunk);
-            self.written += chunk.len() as u32;
+            sector[..last.len()].copy_from_slice(last);
+            media.write_bodies(first + (run.len() / SECTOR_SIZE) as u64, &sector)?;
+            self.crc = self.crc.update(last);
+            self.written += last.len() as u32;
         }
         Ok(())
     }
@@ -702,19 +704,21 @@ impl Writer {
     /// Publish the file. `crc`, the host's CRC32 of the whole file, must match
     /// the bytes written and the bytes read back from the extent (another open
     /// writer may share it). Fails with `Stale` if the directory changed.
+    /// The read back goes in runs as long as `scratch`, whose first sector
+    /// also serves the directory; an empty one is `Range`.
     pub fn commit(
         self,
         media: &mut impl Medium,
         crc: u32,
-        sector: &mut Sector,
+        scratch: &mut [Sector],
     ) -> Result<Entry, Error> {
-        if self.written != self.length {
+        if self.written != self.length || scratch.is_empty() {
             return Err(Error::Range);
         }
         if self.crc.finish() != crc {
             return Err(Error::Mismatch);
         }
-        let dir = mount(media, sector)?;
+        let dir = mount(media, &mut scratch[0])?;
         if (dir.id, dir.generation) != self.base {
             return Err(Error::Stale);
         }
@@ -727,14 +731,14 @@ impl Writer {
         };
         // Another uncommitted writer from the same directory may have staged
         // its bytes over this extent: publish only what is really there.
-        dir.verify(media, &entry, sector)?;
+        dir.verify(media, &entry, scratch)?;
         let sectors = entry.sectors();
         let cursor = if sectors == 0 {
             dir.cursor
         } else {
             (u64::from(self.start) + sectors) as u32
         };
-        dir.commit(media, &self.name, Some(entry), cursor, sector)?;
+        dir.commit(media, &self.name, Some(entry), cursor, &mut scratch[0])?;
         Ok(entry)
     }
 }
@@ -749,7 +753,7 @@ pub fn write(
     let length = u32::try_from(bytes.len()).map_err(|_| Error::TooLarge)?;
     let mut writer = mount(media, sector)?.begin(media, name, length, sector)?;
     writer.write(media, bytes)?;
-    writer.commit(media, crc32(bytes), sector)
+    writer.commit(media, crc32(bytes), core::slice::from_mut(sector))
 }
 
 /// Remove a file.

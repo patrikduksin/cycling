@@ -83,3 +83,56 @@ impl<B: ReadWrite + ?Sized> Medium for B {
         self.entropy()
     }
 }
+
+/// Hand each of `count` sectors from `at` to `each` in order, read in runs
+/// as long as `scratch`. An empty `scratch` is [`Error::Range`].
+pub fn read_runs(
+    media: &mut (impl Medium + ?Sized),
+    at: u64,
+    count: u64,
+    scratch: &mut [Sector],
+    mut each: impl FnMut(&Sector),
+) -> Result<(), Error> {
+    if scratch.is_empty() {
+        return Err(Error::Range);
+    }
+    let mut done = 0;
+    while done < count {
+        let len = (count - done).min(scratch.len() as u64) as usize;
+        let run = &mut scratch[..len];
+        media.read_sectors(at + done, run.as_flattened_mut())?;
+        run.iter().for_each(&mut each);
+        done += len as u64;
+    }
+    Ok(())
+}
+
+/// Copy `output.len()` bytes from byte `offset` of the sectors from `at`.
+/// The whole sectors in the middle go straight into `output` as one run and
+/// `sector` takes a partial first or last one, so a copy costs at most
+/// three medium reads.
+pub fn read_bytes(
+    media: &mut (impl Medium + ?Sized),
+    at: u64,
+    offset: u64,
+    output: &mut [u8],
+    sector: &mut Sector,
+) -> Result<(), Error> {
+    let mut done = 0;
+    while done < output.len() {
+        let position = offset + done as u64;
+        let first = at + position / SECTOR_SIZE as u64;
+        let within = position as usize % SECTOR_SIZE;
+        let whole = (output.len() - done) / SECTOR_SIZE * SECTOR_SIZE;
+        if within == 0 && whole > 0 {
+            media.read_sectors(first, &mut output[done..done + whole])?;
+            done += whole;
+            continue;
+        }
+        media.read_sectors(first, sector)?;
+        let n = (SECTOR_SIZE - within).min(output.len() - done);
+        output[done..done + n].copy_from_slice(&sector[within..within + n]);
+        done += n;
+    }
+    Ok(())
+}

@@ -699,6 +699,49 @@ fn a_record_lost_after_a_reopen_is_a_hole_even_at_the_end_of_its_chunk() {
 }
 
 #[test]
+fn runs_of_records_read_what_next_reads_in_one_medium_read_each() {
+    let mut media = formatted(8, 64);
+    let mut s = sector();
+    let mut store = mount(&mut media, &mut s).unwrap();
+    let mut file = store.create(&mut media, &name("a"), None, &mut s).unwrap();
+    for k in 0..70u8 {
+        file.append(&mut store, &mut media, &[k; PAYLOAD], &mut s)
+            .unwrap();
+    }
+    file.append(&mut store, &mut media, &[0xee; 7], &mut s)
+        .unwrap();
+    file.sync(&mut store, &mut media, &mut s).unwrap();
+    media.set(DATA + 9, [0; SECTOR_SIZE]);
+    let expected = events(&mut media, "a");
+    let store = mount(&mut media, &mut s).unwrap();
+    let mut reader = store.reader(&mut media, &name("a"), &mut s).unwrap();
+    let (mut out, mut found) = ([0u8; 8 * SECTOR_SIZE], Vec::new());
+    loop {
+        let before = media.commands;
+        let (length, records) = reader.next_run(&store, &mut media, &mut out, 5).unwrap();
+        assert!(media.commands - before <= 1, "one read per run");
+        assert!(records <= 5);
+        for at in (0..length).step_by(PAYLOAD) {
+            let n = (length - at).min(PAYLOAD);
+            found.push(std::format!("{:02x}x{n}", out[at]));
+        }
+        if records > 0 {
+            continue;
+        }
+        let mut record = [0u8; PAYLOAD];
+        match reader
+            .next(&store, &mut media, &mut record, &mut s)
+            .unwrap()
+        {
+            Next::Record(n) => found.push(std::format!("{:02x}x{n}", record[0])),
+            Next::Hole { from, to } => found.push(std::format!("hole {from}..{to}")),
+            Next::End => break,
+        }
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
 fn a_bounded_reader_reads_what_next_reads_and_never_more_than_it_may() {
     let mut media = formatted(8, 64);
     let mut s = sector();

@@ -18,7 +18,7 @@
 use crate::checksum::{Crc32, crc32};
 use crate::le::{get_u32, get_u64, put_u32, put_u64};
 use crate::sealed::{self, Medium, SEAL_AT};
-use device_api::bulk::{Error as MediaError, SECTOR_SIZE};
+use device_api::bulk::{self, Error as MediaError, SECTOR_SIZE};
 
 pub type Sector = [u8; SECTOR_SIZE];
 
@@ -239,21 +239,20 @@ pub fn restore(
     Ok(())
 }
 
-/// Raw CRC32 of `count` data sectors from `start`, for host readback checks.
+/// Raw CRC32 of `count` data sectors from `start`, for host readback checks,
+/// read in runs as long as `scratch`.
 pub fn crc(
     media: &mut impl Medium,
     start: u64,
     count: u64,
-    sector: &mut Sector,
+    scratch: &mut [Sector],
 ) -> Result<u32, Error> {
     if count > MAX_VERIFY {
         return Err(Error::Range);
     }
+    let at = DATA.checked_add(start).ok_or(Error::Range)?;
     let mut crc = Crc32::new();
-    for index in start..start.checked_add(count).ok_or(Error::Range)? {
-        media.read_sectors(DATA.checked_add(index).ok_or(Error::Range)?, sector)?;
-        crc = crc.update(sector);
-    }
+    sealed::read_runs(media, at, count, scratch, |sector| crc = crc.update(sector))?;
     Ok(crc.finish())
 }
 
@@ -316,33 +315,33 @@ impl Writer {
         Ok(())
     }
 
-    /// Write data sector `index`, which must be the next one. A failed write
-    /// leaves the cursor where it was; write that sector again.
-    pub fn write(
-        &mut self,
-        media: &mut impl Medium,
-        index: u64,
-        data: &Sector,
-    ) -> Result<(), Error> {
-        if index != self.cursor || index >= self.header.sectors() {
+    /// Write the run of data sectors `data` holds from `index`, which must be
+    /// the next one, with one medium write. A failed write may have changed
+    /// any sector of the run and leaves the cursor at `index`; write the run
+    /// again.
+    pub fn write(&mut self, media: &mut impl Medium, index: u64, data: &[u8]) -> Result<(), Error> {
+        let run = bulk::sectors(data).map_err(|_| Error::Range)?;
+        if index != self.cursor || index + run.len() as u64 > self.header.sectors() {
             return Err(Error::Range);
         }
-        let used = self.bytes(index);
-        if data[used..].iter().any(|b| *b != 0) {
-            return Err(Error::Mismatch);
+        let mut running = *self;
+        for sector in run {
+            running.accept(sector)?;
         }
         media.write_bodies(DATA + index, data)?;
-        self.accept(data)
+        *self = running;
+        Ok(())
     }
 
-    /// Read back up to `MAX_VERIFY` sectors from the cursor and move past them
-    /// if their whole-sector CRC is `expected`.
+    /// Read back up to `MAX_VERIFY` sectors from the cursor, in runs as long
+    /// as `scratch`, and move past them if their whole-sector CRC is
+    /// `expected`.
     pub fn verify(
         &mut self,
         media: &mut impl Medium,
         count: u64,
         expected: u32,
-        sector: &mut Sector,
+        scratch: &mut [Sector],
     ) -> Result<Verified, Error> {
         if count == 0 || count > MAX_VERIFY || self.cursor + count > self.header.sectors() {
             return Err(Error::Range);
@@ -350,12 +349,11 @@ impl Writer {
         let mut whole = Crc32::new();
         let mut running = *self;
         let mut padded = true;
-        for index in self.cursor..self.cursor + count {
-            media.read_sectors(DATA + index, sector)?;
+        sealed::read_runs(media, DATA + self.cursor, count, scratch, |sector| {
             whole = whole.update(sector);
             // Bytes past the pack's end that are not zero are not this pack.
             padded = padded && running.accept(sector).is_ok();
-        }
+        })?;
         let crc = whole.finish();
         let advanced = crc == expected && padded;
         if advanced {
@@ -410,7 +408,8 @@ impl Pack {
     }
 
     /// Copy pack bytes from `offset` into `output`, returning how many (fewer
-    /// at the end of the pack). Reads one sector per 512 bytes spanned.
+    /// at the end of the pack), in at most three medium reads
+    /// ([`sealed::read_bytes`]).
     pub fn read(
         &self,
         media: &mut impl Medium,
@@ -425,45 +424,9 @@ impl Pack {
         let wanted = output
             .len()
             .min((length - offset).min(usize::MAX as u64) as usize);
-        let mut done = 0;
-        while done < wanted {
-            let position = offset + done as u64;
-            media.read_sectors(DATA + position / SIZE, sector)?;
-            let within = (position % SIZE) as usize;
-            let n = (SECTOR_SIZE - within).min(wanted - done);
-            output[done..done + n].copy_from_slice(&sector[within..within + n]);
-            done += n;
-        }
-        Ok(done)
+        sealed::read_bytes(media, DATA, offset, &mut output[..wanted], sector)?;
+        Ok(wanted)
     }
-
-    /// Read the whole pack back and compare its CRC with the header's.
-    /// Bounded by the caller: `count` sectors from `*position`, returning
-    /// `Some(matched)` after the last one.
-    pub fn check(
-        &self,
-        media: &mut impl Medium,
-        state: &mut Check,
-        count: u64,
-        sector: &mut Sector,
-    ) -> Result<Option<bool>, Error> {
-        let total = self.header.sectors();
-        let end = (state.next + count).min(total);
-        for index in state.next..end {
-            media.read_sectors(DATA + index, sector)?;
-            let used = (self.len() - index * SIZE).min(SIZE) as usize;
-            state.crc = state.crc.update(&sector[..used]);
-        }
-        state.next = end;
-        Ok((end == total).then(|| state.crc.finish() == self.header.spec.crc))
-    }
-}
-
-/// Progress of a bounded [`Pack::check`].
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Check {
-    next: u64,
-    crc: Crc32,
 }
 
 #[cfg(test)]

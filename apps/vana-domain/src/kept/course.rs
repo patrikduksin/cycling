@@ -106,7 +106,7 @@ fn write(
     }
     writer.write(&mut store, &held[..filled]).map_err(error)?;
     writer
-        .commit(&mut store, crc.finish(), &mut sector)
+        .commit(&mut store, crc.finish(), core::slice::from_mut(&mut sector))
         .map_err(error)?;
     Ok(())
 }

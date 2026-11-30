@@ -529,8 +529,9 @@ fn store_files_are_listed_pulled_by_record_range_and_deleted() {
     );
 
     let reads = host.media.reads;
-    let (mut pulled, mut at) = (Vec::new(), 0);
+    let (mut pulled, mut at, mut requests) = (Vec::new(), 0, 0);
     loop {
+        requests += 1;
         let (status, next, count, data) = host.call(op::STORE_READ, at, 100, b"traces/0001");
         assert_eq!(status, status::OK);
         if count == 0 {
@@ -545,10 +546,12 @@ fn store_files_are_listed_pulled_by_record_range_and_deleted() {
     let (table, dir) = (38, 1);
     let rest =
         u64::from(firmware_services::store::CHUNK - records % firmware_services::store::CHUNK);
-    let overhead = host.media.reads - reads - u64::from(records);
+    // Each request reads its first eight records in one run, and the
+    // shorter records that still fit one at a time.
+    let pull = host.media.reads - reads;
     assert!(
-        overhead <= dir + 3 * table + 2 * rest,
-        "{overhead} reads besides records"
+        pull <= 5 * requests + dir + 3 * table + 2 * rest,
+        "{pull} reads for {records} records in {requests} requests"
     );
 
     let first = firmware_services::store::CHUNK + 5;

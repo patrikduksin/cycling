@@ -163,8 +163,12 @@ fn build_hash(root: &Path, args: &[String]) -> Result<(), String> {
 
 fn check_changed_format(root: &Path) -> Result<(), String> {
     let root_arg = root.to_str().ok_or("the checkout path is not UTF-8")?;
-    let base = git(&["-C", root_arg, "merge-base", "HEAD", "origin/main"])
-        .ok_or("no merge base with origin/main: git fetch origin")?;
+    let head = git(&["-C", root_arg, "rev-parse", "HEAD"]).ok_or("no HEAD")?;
+    let Some(base) =
+        git(&["-C", root_arg, "merge-base", "HEAD", "origin/main"]).filter(|base| *base != head)
+    else {
+        return check_all_format(root);
+    };
     let changed = git(&[
         "-C",
         root_arg,
@@ -174,8 +178,15 @@ fn check_changed_format(root: &Path) -> Result<(), String> {
         &base,
         "--",
         "*.rs",
+        "*rustfmt.toml",
+        "*Cargo.toml",
+        "flake.lock",
+        "nix",
     ])
     .ok_or("git diff failed")?;
+    if changed.lines().any(|file| !file.ends_with(".rs")) {
+        return check_all_format(root);
+    }
     let metadata = command("cargo", root)
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .args(["--offline"])
@@ -192,6 +203,9 @@ fn check_changed_format(root: &Path) -> Result<(), String> {
             ))
         })
         .collect();
+    if members.is_empty() {
+        return check_all_format(root);
+    }
     let mut by_edition: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for file in changed.lines() {
         if let Some((_, edition)) = members
@@ -212,6 +226,20 @@ fn check_changed_format(root: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What the changed files cannot answer: main itself, and a change to the
+/// formatter, its configuration or an edition.
+fn check_all_format(root: &Path) -> Result<(), String> {
+    let formatted = command("cargo", root)
+        .args(["fmt", "--all", "--", "--check"])
+        .status()
+        .map_err(|error| format!("cargo fmt did not start: {error}"))?;
+    if formatted.success() {
+        Ok(())
+    } else {
+        Err("rustfmt would change these files: run cargo fmt".into())
+    }
 }
 
 fn clean_head() -> Result<String, &'static str> {

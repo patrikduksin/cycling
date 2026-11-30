@@ -638,9 +638,9 @@ fn battery_page(identity: Identity, data: [u8; 8]) -> device_api::ant::Packet {
 
 #[test]
 fn a_battery_report_belongs_to_the_saved_sensor_that_sent_it() {
-    use crate::sensors::ant::{Battery, BatteryStatus};
+    use vana_domain::sensors::ant::{Battery, BatteryStatus};
     let mut links = crate::app::sensor_links::Links::default();
-    let mut saved = crate::sensors::saved::Saved::default();
+    let mut saved = vana_domain::sensors::saved::Saved::default();
     let strap = peer(HEART, 7);
     let other = peer(HEART, 8);
     let meter = peer(POWER, 9);
@@ -673,7 +673,7 @@ fn a_battery_report_belongs_to_the_saved_sensor_that_sent_it() {
 #[test]
 fn a_saved_sensor_names_its_maker_once_its_pages_say() {
     let mut links = crate::app::sensor_links::Links::default();
-    let mut saved = crate::sensors::saved::Saved::default();
+    let mut saved = vana_domain::sensors::saved::Saved::default();
     let meter = peer(POWER, 9);
     saved.add(meter);
     assert_eq!(links.product(0, meter).maker(), None);
@@ -696,9 +696,9 @@ fn a_saved_sensor_names_its_maker_once_its_pages_say() {
 
 #[test]
 fn a_dual_sided_meter_stays_low_while_its_other_battery_reads_good() {
-    use crate::sensors::ant::BatteryStatus;
+    use vana_domain::sensors::ant::BatteryStatus;
     let mut links = crate::app::sensor_links::Links::default();
-    let mut saved = crate::sensors::saved::Saved::default();
+    let mut saved = vana_domain::sensors::saved::Saved::default();
     let meter = peer(POWER, 9);
     saved.add(meter);
     let side = |identifier: u8, status: u8| {
@@ -738,7 +738,7 @@ fn a_dual_sided_meter_stays_low_while_its_other_battery_reads_good() {
 #[test]
 fn a_combined_speed_cadence_sensor_never_reports_a_battery() {
     let mut links = crate::app::sensor_links::Links::default();
-    let mut saved = crate::sensors::saved::Saved::default();
+    let mut saved = vana_domain::sensors::saved::Saved::default();
     let sensor = peer(121, 5);
     saved.add(sensor);
     links.note_page(

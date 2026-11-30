@@ -10,7 +10,7 @@ fn the_light_theme_turns_every_screen_white_and_keeps_its_colours() {
     sim.option("THEME", "DAY");
     sim.next_frame();
     assert_eq!(corner(&sim), WHITE, "Home turns white at once");
-    let theme = vana::screens::theme::LIGHT;
+    let theme = vana_draw::theme::LIGHT;
     assert!(shows(&sim, theme.text), "black text on the white page");
     assert!(shows(&sim, theme.good), "the Ride button's green");
     sim.checkpoint("home in the light theme");

@@ -8,14 +8,14 @@ use super::{px, specs};
 use crate::compose::data::{Data, Effort, Metric, Reads};
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::Align;
-use crate::screens::icons::{StaticIcon, Symbol};
-use crate::screens::scaled::Scaled;
-use crate::screens::theme::{LAYOUT, Tone};
-use crate::screens::workout::Text;
 use core::fmt::Write;
 use firmware_shell::rendering::font::{FaceRole, SPILL};
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::Align;
+use vana_draw::icons::{StaticIcon, Symbol};
+use vana_draw::scaled::Scaled;
+use vana_draw::text::Text;
+use vana_draw::theme::{LAYOUT, Tone};
 
 pub struct FieldTile;
 
@@ -467,7 +467,7 @@ impl Tile for FieldTile {
             Fill::None => (None, None),
             Fill::Zone(effort) => {
                 let zone = data.zone(effort);
-                (zone, zone.and_then(|zone| theme.fill(effort, zone)))
+                (zone, zone.and_then(|zone| theme.fill(effort.zones(), zone)))
             }
             Fill::Steep => (
                 None,

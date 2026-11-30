@@ -7,13 +7,13 @@
 //! observations into events and `Requested` into a send. Nothing is stored.
 use super::Runtime;
 use crate::screens::sensors::CalibrationNote;
-use crate::sensors::ant::device_type;
-use crate::sensors::calibration::{self, Response};
 use device_api::ant::{
     Admission, Ant, AntOperation, Error, Identity, LinkState, OperationId, Packet, SendStage,
     Target,
 };
 use firmware_services::why;
+use vana_domain::sensors::ant::device_type;
+use vana_domain::sensors::calibration::{self, Response};
 
 /// From the radio taking the request to the power meter's answer.
 pub(super) const TIMEOUT_MS: u64 = 10_000;

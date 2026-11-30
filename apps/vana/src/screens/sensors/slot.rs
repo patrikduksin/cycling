@@ -1,10 +1,10 @@
 //! A saved sensor tile: the rider's selection and what VANA last observed
 //! while connecting it automatically.
-use crate::screens::theme::Tone;
-use crate::screens::workout::Text;
-use crate::sensors::ant::{Battery, BatteryStatus, Product};
 use core::fmt::Write;
 use device_api::ant::Identity;
+use vana_domain::sensors::ant::{Battery, BatteryStatus, Product};
+use vana_draw::text::Text;
+use vana_draw::theme::Tone;
 
 /// Observed connection progress of a saved sensor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

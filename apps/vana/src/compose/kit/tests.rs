@@ -5,9 +5,9 @@ use crate::compose::node::{Flags, Node, Size, What};
 use crate::compose::parse::Screen;
 use crate::compose::registry::{FIELD, RULE, tile};
 use crate::compose::solve::Solved;
-use crate::screens::chrome::Rect;
-use crate::screens::scaled::BASE;
 use std::vec::Vec;
+use vana_draw::chrome::Rect;
+use vana_draw::scaled::BASE;
 
 /// A 2 × 3 grid's boxes on the base panel, each with its tile kind.
 fn solved() -> Vec<(u8, Rect)> {

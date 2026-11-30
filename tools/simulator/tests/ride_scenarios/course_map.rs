@@ -1,6 +1,6 @@
 use super::*;
 use device_api::server::Method;
-use vana::screens::chrome::BLACK;
+use vana_draw::chrome::BLACK;
 
 const MOCKUP: &str = include_str!("../../../../docs/design/course-navigation/map-approach.svg");
 const SANTIAGO: &[u8] =
@@ -136,8 +136,8 @@ fn badge(sim: &Sim) -> Vec<String> {
 
 const SANTIAGO_COURSE: &str =
     include_str!("../../../../packages/terrain/tests/data/santiago-centro-course.gpx");
-const MINOR_ROAD: u16 = vana::screens::chrome::rgb(0x2a, 0x2a, 0x2d);
-const MAJOR_ROAD: u16 = vana::screens::chrome::rgb(0x44, 0x44, 0x48);
+const MINOR_ROAD: u16 = vana_draw::chrome::rgb(0x2a, 0x2a, 0x2d);
+const MAJOR_ROAD: u16 = vana_draw::chrome::rgb(0x44, 0x44, 0x48);
 
 #[test]
 fn a_course_through_central_santiago_runs_over_its_streets_on_the_map() {

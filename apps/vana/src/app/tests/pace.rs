@@ -7,11 +7,11 @@ use crate::app::cues::Cue;
 use crate::app::navigation::To;
 use crate::app::pace::{BUSY_REST_MS, STILL_REST_MS};
 use crate::app::presentation::MOTION_FRAME_MS;
-use crate::ride::log::Status;
 use crate::screens::workout::Page;
-use crate::sensors::ant::device_type::{HEART_RATE, POWER};
 use device_api::input::Point;
 use device_api::power::State;
+use vana_domain::ride::log::Status;
+use vana_domain::sensors::ant::device_type::{HEART_RATE, POWER};
 
 const NOW: u64 = 5_000;
 

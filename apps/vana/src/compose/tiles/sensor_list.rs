@@ -2,16 +2,16 @@ use crate::compose::data::Data;
 use crate::compose::kit::px;
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::{Align, Rect};
-use crate::screens::icons::{Icon, Sensor, Size, StaticIcon, Symbol};
-use crate::screens::scaled::Scaled;
 use crate::screens::sensors::{List, Menu, Row, Selected, names, reading, widest};
-use crate::screens::theme::{LAYOUT, Theme, Tone};
-use crate::screens::workout::Text;
 use core::fmt::Write;
 use device_api::ant::Identity;
 use firmware_shell::rendering::font::Face;
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::{Align, Rect};
+use vana_draw::icons::{Icon, Sensor, Size, StaticIcon, Symbol};
+use vana_draw::scaled::Scaled;
+use vana_draw::text::Text;
+use vana_draw::theme::{LAYOUT, Theme, Tone};
 
 pub struct SensorList;
 
@@ -133,7 +133,7 @@ struct Draw<'d> {
 
 impl Draw<'_> {
     fn sensor_icon(&self, out: &mut Canvas, kind: u8, rect: Rect) -> usize {
-        let sensor = Sensor::of(kind);
+        let sensor = super::sensor_icon(kind);
         let icon = self.at.art.sensor(sensor, Size::Small);
         let left = rect.left + px(self.at, LAYOUT.space.gutter);
         icon_at(out, icon, left, rect, self.theme.tone(sensor.tone()));
@@ -329,7 +329,7 @@ impl Draw<'_> {
 }
 
 fn widest_saved(at: &Scaled) -> usize {
-    use crate::sensors::ant::device_type;
+    use vana_domain::sensors::ant::device_type;
     let face = &LAYOUT.face;
     let (label, tag, digits) = (
         at.face(face.label),

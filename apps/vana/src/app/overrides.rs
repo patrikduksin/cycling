@@ -15,10 +15,10 @@ use crate::compose::builtin::{Nodes, ScreenId};
 use crate::compose::input::Controls;
 use crate::compose::parse::RECORD;
 use crate::compose::{self, Edit, Reject, Screen, Screens};
-use crate::screens::Device;
 use device_api::storage::{OwnedFlash, Region};
 use firmware_services::storage::{Error, Journal, Record, SECTOR_COUNT, Tip};
 use firmware_services::why;
+use vana_draw::Device;
 
 /// A screen the phone may change: its name in routes and traces, and the
 /// screen it is, whose key the record names it by.

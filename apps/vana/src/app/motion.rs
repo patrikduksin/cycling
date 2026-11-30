@@ -3,11 +3,11 @@
 //! glide from one sample to the next instead of jumping. Numbers never
 //! glide: a rider glancing down mid-glide could not read one. Recording,
 //! totals and radar alerts use the readings as they arrive.
-use crate::ride::log::Sample;
 use crate::screens::ride::Pixels;
 use crate::screens::workout::Graphics;
-use crate::sensors::radar;
 use firmware_shell::rendering::glide::Glide;
+use vana_domain::ride::log::Sample;
+use vana_domain::sensors::radar;
 
 /// A gauge reaches each new reading in this long, a little under the
 /// ~250 ms between ANT+ samples, so it settles before the next one.
@@ -303,8 +303,8 @@ impl Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::zones::TrainingProfile;
     use crate::screens::ride::pixels;
+    use vana_domain::ride::zones::TrainingProfile;
 
     const ALL: Visible = Visible {
         main: true,
@@ -342,7 +342,7 @@ mod tests {
                     Node::leaf(EFFORT, Effort::Heart.id(), Size::CONTENT),
                 ];
                 let bytes: std::vec::Vec<u8> = nodes.iter().flat_map(|node| node.bytes()).collect();
-                let at = &crate::screens::C606.scaled;
+                let at = &vana_draw::C606.scaled;
                 let screen = crate::compose::Screen::parse(0, &bytes, at, Controls::FREE).unwrap();
                 crate::compose::builtin::Laids::with_main(screen, Flags::NONE)
             });
@@ -350,7 +350,7 @@ mod tests {
             graphics,
             &TrainingProfile::default(),
             Some(GAUGES.main()),
-            &crate::screens::C606,
+            &vana_draw::C606,
         )
     }
 

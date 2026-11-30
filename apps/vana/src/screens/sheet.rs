@@ -1,12 +1,12 @@
-use super::canvas::Canvas;
-use super::chrome::{Rect, Row, Shown, blend, rounded};
-use super::cue::Cue;
-use super::scaled::Scaled;
 use super::sensors::Glance;
-use super::theme::{self, Theme};
 use crate::compose::builtin::Laid;
 use crate::compose::data::{Data, Effort, Metric};
 use crate::compose::registry::SPACE;
+use vana_draw::canvas::Canvas;
+use vana_draw::chrome::{Rect, Row, Shown, blend, rounded};
+use vana_draw::cue::Cue;
+use vana_draw::scaled::Scaled;
+use vana_draw::theme::{self, Theme};
 
 pub const SENSORS: usize = 3;
 
@@ -78,7 +78,7 @@ pub fn prepare(laid: &Laid, facts: &Facts, bottom: usize, canvas: &mut Canvas) {
 }
 
 impl Over<'_> {
-    pub fn paint(&self, row: &mut Row, canvas: &Canvas, device: &super::Device) {
+    pub fn paint(&self, row: &mut Row, canvas: &Canvas, device: &vana_draw::Device) {
         let (y, at) = (row.y(), &device.scaled);
         let width = at.panel.width;
         let plain = &mut row.plain();
@@ -117,13 +117,13 @@ impl Over<'_> {
     #[cfg(test)]
     pub fn pixel(
         &self,
-        look: super::chrome::Look,
+        look: vana_draw::chrome::Look,
         x: usize,
         y: usize,
-        under: super::chrome::Shown,
+        under: vana_draw::chrome::Shown,
         canvas: &Canvas,
-        device: &super::Device,
-    ) -> super::chrome::Shown {
+        device: &vana_draw::Device,
+    ) -> vana_draw::chrome::Shown {
         let at = &device.scaled;
         let mut color = blend(under, Shown(0), SHOWN_UNDER);
         if y < self.bottom {
@@ -143,7 +143,7 @@ impl Over<'_> {
             if coverage > 0 {
                 color = blend(Shown(self.theme.rule), color, coverage);
             }
-            color = canvas.cover_pixel(super::chrome::Look::PLAIN, x, y, color);
+            color = canvas.cover_pixel(vana_draw::chrome::Look::PLAIN, x, y, color);
         }
         for cue in self.cues {
             color = cue.pixel(look, x, y, color, device);
@@ -174,10 +174,10 @@ impl Over<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screens::chrome::Rect;
     use crate::screens::workout::{Page, View};
-    use crate::sensors::ant::device_type;
     use firmware_shell::shell::Picture;
+    use vana_domain::sensors::ant::device_type;
+    use vana_draw::chrome::Rect;
 
     fn facts(light: bool) -> Facts {
         Facts {
@@ -192,7 +192,7 @@ mod tests {
         }
     }
 
-    fn pulled(page: Page, device: &'static super::super::Device, light: bool) -> View<'static> {
+    fn pulled(page: Page, device: &'static vana_draw::Device, light: bool) -> View<'static> {
         let mut view = View::new(page, 0, None);
         view.device = device;
         view.compose_main();
@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn the_sheet_draws_over_any_screen_and_paints_its_reference() {
         crate::screens::check::enable(true);
-        for device in crate::screens::panels::ALL {
+        for device in vana_draw::panels::ALL {
             for (page, light) in [(Page::Home, false), (Page::Ride, true)] {
                 let mut view = pulled(page, device, light);
                 let what = std::format!("{page:?} on {:?}", device.scaled.panel);
@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn the_sheet_s_tiles_fit_the_room_the_screen_leaves_them() {
-        for device in crate::screens::panels::ALL {
+        for device in vana_draw::panels::ALL {
             let view = pulled(Page::Home, device, false);
             let laid = view.laids.and_then(|laids| laids.sheet()).unwrap();
             let mut canvas = Canvas::default();

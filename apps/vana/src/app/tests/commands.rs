@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::navigation::To;
-use crate::ride::log::transport_checksum;
 use std::string::String;
+use vana_domain::ride::log::transport_checksum;
 
 fn run(
     runtime: &mut Runtime,
@@ -211,7 +211,7 @@ fn ride_status_reports_the_page_and_home_selection() {
     );
     assert!(out.contains(" home_cursor=0 "), "{out}");
     // With a workout planned its card comes between: "Just ride" is third.
-    runtime.training.today = Some(crate::workout::fixtures::THRESHOLD);
+    runtime.training.today = Some(vana_domain::workout::fixtures::THRESHOLD);
     runtime.compose_shown();
     out.clear();
     runtime.command(

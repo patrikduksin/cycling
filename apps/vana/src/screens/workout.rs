@@ -1,22 +1,23 @@
 //! VANA workout rendering: the chrome around whichever screen is shown.
-use super::Device;
-use super::canvas::Canvas;
-use super::chrome::{BLACK, Battery, Gps, Look, Mark, Row, StatusBar, Toast};
-#[cfg(test)]
-use super::chrome::{CONTENT, HEIGHT, WIDTH};
-use super::cue::Cue;
 use super::home::Home;
 use super::ride::{self, ClimbFrame, ClimbLent, Marks, RidePage};
 use super::sign;
 use crate::clock::Local;
-use crate::ride::course::nav::Sign;
-use crate::ride::log::{Sample, Status};
-use crate::ride::rider::Rider;
-use crate::ride::totals::Totals;
-use crate::ride::zones::{TrainingProfile, ZoneTime};
-use crate::sensors::radar;
 use core::fmt::Write;
 use core::ops::Range;
+use vana_domain::ride::course::nav::Sign;
+use vana_domain::ride::log::{Sample, Status};
+use vana_domain::ride::rider::Rider;
+use vana_domain::ride::totals::Totals;
+use vana_domain::ride::zones::{TrainingProfile, ZoneTime};
+use vana_domain::sensors::radar;
+use vana_draw::Device;
+use vana_draw::canvas::Canvas;
+use vana_draw::chrome::{BLACK, Battery, Gps, Look, Mark, Row, StatusBar, Toast};
+#[cfg(test)]
+use vana_draw::chrome::{CONTENT, HEIGHT, WIDTH};
+use vana_draw::cue::Cue;
+use vana_draw::text::Text;
 
 /// Below this much recording time left, the ride page warns the rider.
 pub const LOW_STORAGE_S: u32 = 60 * 60;
@@ -135,7 +136,7 @@ pub struct Scene<'v> {
     look: Look,
     /// The look a kit page paints in, unmapped; legacy pages and the
     /// overlays paint through `look`.
-    theme: Option<&'static super::theme::Theme>,
+    theme: Option<&'static vana_draw::theme::Theme>,
     pub(super) bar: Option<&'v StatusBar>,
     /// The rows the main page's tree gives its status bar.
     main_bar: Range<usize>,
@@ -227,7 +228,7 @@ impl firmware_shell::shell::Picture for Scene<'_> {
                 over: self.over,
             },
         );
-        let toast = super::chrome::toast_band(&self.device.scaled);
+        let toast = vana_draw::chrome::toast_band(&self.device.scaled);
         parts.add(self.bar_rows(), &self.bar);
         parts.add(toast.top..toast.bottom, &self.toast);
         if let Some(sign) = &self.sign {
@@ -279,7 +280,7 @@ impl<'v> Scene<'v> {
     }
 
     #[cfg(test)]
-    pub(super) fn theme(&self) -> Option<&'static super::theme::Theme> {
+    pub(super) fn theme(&self) -> Option<&'static vana_draw::theme::Theme> {
         self.theme
     }
 
@@ -329,7 +330,7 @@ impl<'v> Scene<'v> {
     }
 
     #[cfg(test)]
-    pub(super) fn reference_pixel(&self, x: usize, y: usize) -> super::chrome::Shown {
+    pub(super) fn reference_pixel(&self, x: usize, y: usize) -> vana_draw::chrome::Shown {
         let color = self.reference_content(x, y);
         let color = self
             .sign
@@ -343,7 +344,7 @@ impl<'v> Scene<'v> {
     }
 
     #[cfg(test)]
-    fn reference_content(&self, x: usize, y: usize) -> super::chrome::Shown {
+    fn reference_content(&self, x: usize, y: usize) -> vana_draw::chrome::Shown {
         let look = self.look();
         let black = look.ink(BLACK);
         let bar_rows = self.bar_rows();
@@ -362,9 +363,9 @@ impl<'v> Scene<'v> {
                         Painted::Home(strip) => strip.pixel(theme, x, y),
                         _ => None,
                     };
-                    let bg = super::chrome::Shown(theme.bg);
+                    let bg = vana_draw::chrome::Shown(theme.bg);
                     let color = self.canvas().pixel(Look::PLAIN, x, y, bg);
-                    under.map_or(color, super::chrome::Shown)
+                    under.map_or(color, vana_draw::chrome::Shown)
                 }
                 None => self.canvas().pixel(look, x, y, black),
             },
@@ -392,7 +393,7 @@ impl Scene<'_> {
             for cue in self.cues {
                 assert!(
                     !cue.covers(
-                        crate::screens::chrome::status_bar(&self.device.scaled),
+                        vana_draw::chrome::status_bar(&self.device.scaled),
                         self.device
                     ),
                     "the {:?} cue on {:?} is under the status bar",
@@ -418,16 +419,19 @@ impl Scene<'_> {
                 Some(_) => std::vec![
                     (
                         "status bar",
-                        crate::screens::chrome::status_bar(&self.device.scaled)
+                        vana_draw::chrome::status_bar(&self.device.scaled)
                     ),
-                    ("page", crate::screens::chrome::content(&self.device.scaled)),
+                    ("page", vana_draw::chrome::content(&self.device.scaled)),
                 ],
                 None => std::vec![("screen", panel)],
             };
             let page_first = regions.len() - 1;
             let mut breaks = self.breaks_within(regions, page_first);
             let canvas = self.canvas();
-            let inks = canvas.runs.iter().filter_map(super::chrome::layout::text);
+            let inks = canvas
+                .runs
+                .iter()
+                .filter_map(vana_draw::chrome::layout::text);
             let shapes = canvas
                 .shapes
                 .iter()
@@ -452,7 +456,7 @@ impl Scene<'_> {
         let mut regions = std::vec::Vec::new();
         regions.push((
             "status bar",
-            crate::screens::chrome::status_bar(&self.device.scaled),
+            vana_draw::chrome::status_bar(&self.device.scaled),
         ));
         let page_first = regions.len() + usize::from(self.radar.is_some());
         regions.extend(ride::canvas_regions(self, page));
@@ -461,7 +465,7 @@ impl Scene<'_> {
 
     fn breaks_within(
         &self,
-        regions: std::vec::Vec<(&str, super::chrome::Rect)>,
+        regions: std::vec::Vec<(&str, vana_draw::chrome::Rect)>,
         page_first: usize,
     ) -> std::vec::Vec<std::string::String> {
         self.breaks_in(regions, page_first, self.device.scaled.screen())
@@ -469,9 +473,9 @@ impl Scene<'_> {
 
     fn breaks_in(
         &self,
-        regions: std::vec::Vec<(&str, super::chrome::Rect)>,
+        regions: std::vec::Vec<(&str, vana_draw::chrome::Rect)>,
         page_first: usize,
-        bounds: super::chrome::Rect,
+        bounds: vana_draw::chrome::Rect,
     ) -> std::vec::Vec<std::string::String> {
         let targets: std::vec::Vec<_> =
             self.sign.iter().map(|sign| ("sign", sign.rect())).collect();
@@ -480,7 +484,7 @@ impl Scene<'_> {
 
     fn under_cues(
         &self,
-        items: impl Iterator<Item = (std::string::String, super::chrome::Rect)>,
+        items: impl Iterator<Item = (std::string::String, vana_draw::chrome::Rect)>,
     ) -> std::vec::Vec<std::string::String> {
         let mut breaks = std::vec::Vec::new();
         for (name, rect) in items {
@@ -595,7 +599,7 @@ impl<'a> View<'a> {
             let _ = time.push_str("--:--");
         }
         Self {
-            device: &super::C606,
+            device: &vana_draw::C606,
             now_ms: 0,
             sample: Sample::default(),
             power_3s: None,
@@ -703,7 +707,7 @@ impl<'a> View<'a> {
     /// Whether the tree shown keeps the status bar's band for the bar, so
     /// the bar covers none of its tiles.
     fn bar_has_room(&self) -> bool {
-        let bar = crate::screens::chrome::status_bar(&self.device.scaled);
+        let bar = vana_draw::chrome::status_bar(&self.device.scaled);
         let status = self
             .composed()
             .and_then(|laid| laid.box_of(crate::compose::registry::STATUS));
@@ -834,7 +838,7 @@ impl<'a> View<'a> {
         Scene {
             device,
             kind,
-            look: super::look::look(self.light),
+            look: vana_draw::look::look(self.light),
             theme: themed.then(|| crate::compose::data::Data::theme(self)),
             bar: (!sheet && !themed && !self.full_screen()).then_some(&self.bar),
             main_bar: self
@@ -880,7 +884,7 @@ impl<'a> View<'a> {
         };
         let device = self.device;
         self.bar = StatusBar::placed(&self.time, self.gps, self.battery, mark, &device.scaled);
-        if device.scaled != super::scaled::BASE {
+        if device.scaled != vana_draw::scaled::BASE {
             self.toast = self.toast.map(|toast| toast.on(device));
         }
         self.cues = match self.composed() {
@@ -951,45 +955,6 @@ impl<'a> View<'a> {
 /// The button cues a frame shows.
 pub type Cues = heapless::Vec<Cue, 3, u8>;
 
-#[derive(Clone)]
-#[cfg_attr(not(target_os = "none"), derive(Debug))]
-pub struct Text<const N: usize> {
-    bytes: [u8; N],
-    len: usize,
-}
-impl<const N: usize> Default for Text<N> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-impl<const N: usize> Text<N> {
-    pub const fn new() -> Self {
-        Self {
-            bytes: [0; N],
-            len: 0,
-        }
-    }
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes[..self.len]
-    }
-    pub fn as_str(&self) -> &str {
-        core::str::from_utf8(self.as_bytes()).unwrap_or("")
-    }
-    pub fn push_str(&mut self, value: &str) -> core::fmt::Result {
-        self.write_str(value)
-    }
-}
-impl<const N: usize> core::fmt::Write for Text<N> {
-    fn write_str(&mut self, value: &str) -> core::fmt::Result {
-        if self.len + value.len() > N {
-            return Err(core::fmt::Error);
-        }
-        self.bytes[self.len..][..value.len()].copy_from_slice(value.as_bytes());
-        self.len += value.len();
-        Ok(())
-    }
-}
-
 /// Prepare a page's canvas in this frame, not inlined into `View::prepare`:
 /// a canvas is about 4 KB, and inlined, each page's would take its own slot
 /// in one frame under every frame VANA prepares (#167).
@@ -1003,7 +968,7 @@ pub(super) fn fill(view: &mut View, make: impl FnOnce(&View) -> Canvas) {
 mod tests {
     use super::*;
 
-    use crate::screens::chrome::{AMBER, GREEN, RAISED, Rect, STATUS_BAR, TOAST, Tone, WHITE};
+    use vana_draw::chrome::{AMBER, GREEN, RAISED, Rect, STATUS_BAR, TOAST, Tone, WHITE};
 
     #[test]
     #[cfg(debug_assertions)]
@@ -1105,8 +1070,8 @@ mod tests {
 
     #[test]
     fn under_a_banner_only_its_digits_send() {
-        use crate::ride::course::nav::{Distance, Glyph};
         use firmware_shell::shell::Parts;
+        use vana_domain::ride::course::nav::{Distance, Glyph};
         let view = |page, metres: u32, secs| {
             let mut view = View::new(Page::Ride, 0, None);
             view.ride_page = page;
@@ -1145,7 +1110,7 @@ mod tests {
             !ticked.is_empty()
                 && ticked
                     .iter()
-                    .all(|&y| y < usize::from(crate::screens::theme::LAYOUT.space.top_line)),
+                    .all(|&y| y < usize::from(vana_draw::theme::LAYOUT.space.top_line)),
             "only the top line's time sends above the banner: {ticked:?}"
         );
     }
@@ -1163,9 +1128,9 @@ mod tests {
 
     #[test]
     fn a_banner_hides_what_it_partly_covers_and_moves_nothing_else() {
-        use crate::ride::course::nav::{Distance, Glyph};
         use firmware_shell::rendering::font::SPILL;
         use firmware_shell::shell::Parts;
+        use vana_domain::ride::course::nav::{Distance, Glyph};
         let turn = Sign::Turn {
             glyph: Glyph::Left,
             distance: Distance::from_mm(120_000),
@@ -1248,7 +1213,7 @@ mod tests {
 
     #[test]
     fn the_sign_keeps_its_fill_and_white_ink_in_the_light_look() {
-        use crate::ride::course::nav::{Distance, Glyph};
+        use vana_domain::ride::course::nav::{Distance, Glyph};
         let turn = Sign::Turn {
             glyph: Glyph::Left,
             distance: Distance::from_mm(120_000),
@@ -1264,7 +1229,7 @@ mod tests {
             rows(&view)
         };
         let (dark, light) = (page(false), page(true));
-        let rect = sign::on_page(RidePage::Main, turn, false, &crate::screens::C606, None)
+        let rect = sign::on_page(RidePage::Main, turn, false, &vana_draw::C606, None)
             .unwrap()
             .rect();
         let banner = rect.top..rect.bottom;
@@ -1306,7 +1271,7 @@ mod tests {
         let base = ride(&|_| {});
         let band = |view: &mut View| {
             if let Body::Canvas(canvas) = &mut view.body {
-                canvas.shape(super::super::canvas::Shape::Bar {
+                canvas.shape(vana_draw::canvas::Shape::Bar {
                     rect: Rect {
                         left: 100,
                         top: 200,
@@ -1334,8 +1299,8 @@ mod tests {
             ("the workout target band", &band),
             ("button cues", &|view| {
                 view.cues = [
-                    Cue::new(device_api::input::Role::Back, super::super::cue::Icon::Stop),
-                    Cue::new(device_api::input::Role::Act, super::super::cue::Icon::Play),
+                    Cue::new(device_api::input::Role::Back, vana_draw::cue::Icon::Stop),
+                    Cue::new(device_api::input::Role::Act, vana_draw::cue::Icon::Play),
                 ]
                 .into_iter()
                 .collect()
@@ -1365,7 +1330,7 @@ mod tests {
                 .find(|p| Some(p.node) == solved.opening());
             let start = start.unwrap().rect.rect();
             let ring = (start.center_x(), start.top - 4);
-            assert_eq!(view.pixel(ring.0, ring.1), super::super::theme::DARK.focus);
+            assert_eq!(view.pixel(ring.0, ring.1), vana_draw::theme::DARK.focus);
             let widget = solved.focus_order().next().unwrap().rect.rect();
             let above = (widget.center_x(), widget.top - 4);
             assert_eq!(
@@ -1382,8 +1347,8 @@ mod tests {
         use crate::compose::builtin::ScreenId;
         use crate::compose::registry::TODAY;
         use crate::screens::home::{Strip, Today};
-        use crate::workout::fixtures::THRESHOLD;
-        use crate::workout::shape::Shape;
+        use vana_domain::workout::fixtures::THRESHOLD;
+        use vana_domain::workout::shape::Shape;
         let mut view = View::new(Page::Home, 0, Some(Local(1_000_000)));
         view.light = light;
         view.set_home(Home {
@@ -1425,8 +1390,8 @@ mod tests {
 
     #[test]
     fn painted_rows_match_the_per_pixel_reference() {
-        use crate::screens::chrome::Tone;
         use crate::screens::sensors::Glance;
+        use vana_draw::chrome::Tone;
         let sample = Sample {
             speed_mm_s: Some(8333),
             power_watts: Some(262),
@@ -1462,7 +1427,7 @@ mod tests {
             view.prepare();
             assert_paints_reference(&view, "home");
         }
-        use crate::ride::course::nav::{Distance, Glyph};
+        use vana_domain::ride::course::nav::{Distance, Glyph};
         let distance = Distance::from_mm(120_000);
         let signs = [
             (false, Sign::None, false),

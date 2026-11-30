@@ -1,8 +1,8 @@
-use crate::screens::chrome::{Battery, CADENCE, GRADE, Gps, HEART, POWER, SECONDARY, SPEED, WHITE};
 use crate::screens::ride::{self, ClimbRoad as Road, Training};
-use crate::screens::theme::{self, Theme};
-use crate::screens::workout::Text;
 use core::fmt::Write;
+use vana_draw::chrome::{Battery, CADENCE, GRADE, Gps, HEART, POWER, SECONDARY, SPEED, WHITE};
+use vana_draw::text::Text;
+use vana_draw::theme::{self, Theme};
 
 pub trait Data {
     /// The metric's value in its base unit (see [`Metric::write`]), or none
@@ -359,7 +359,7 @@ impl Metric {
     pub(crate) const fn ends(self) -> (i32, i32) {
         match self {
             Self::Speed | Self::AvgSpeed | Self::MaxSpeed => {
-                (0, crate::ride::gps_speed::MAX_SPEED_MM_S as i32)
+                (0, vana_domain::ride::gps_speed::MAX_SPEED_MM_S as i32)
             }
             Self::Power | Self::AvgPower | Self::NormalizedPower | Self::Stress => (0, 9999),
             Self::Heart | Self::AvgHeart | Self::Cadence => (0, 999),
@@ -511,9 +511,9 @@ impl Effort {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screens::panels::ALL;
     use firmware_shell::rendering::font::{Face, FaceRole};
     use std::vec::Vec;
+    use vana_draw::panels::ALL;
 
     /// Every reading across each metric's whole range draws no wider, in
     /// any face a reading takes on any panel, than the widest of the texts

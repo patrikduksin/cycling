@@ -3,15 +3,15 @@ use crate::compose::input::{Action, Go, Plan};
 use crate::compose::kit::top_line::{BATTERY_SHAPES, battery, battery_width, gps_color};
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Arg, Form, Forms, Tile, forms};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::{Align, Gps, Rect, mix};
 use crate::screens::home::{self, Home};
-use crate::screens::icons::{Icon, Sensor, Size, StaticIcon, Symbol};
-use crate::screens::scaled::Scaled;
 use crate::screens::sensors::Glance;
-use crate::screens::theme::{LAYOUT, Theme, Tone};
 use crate::screens::workout::Page;
-use crate::sensors::ant::{BatteryStatus, device_type};
+use vana_domain::sensors::ant::{BatteryStatus, device_type};
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::{Align, Gps, Rect, mix};
+use vana_draw::icons::{Icon, Size, StaticIcon, Symbol};
+use vana_draw::scaled::Scaled;
+use vana_draw::theme::{LAYOUT, Theme, Tone};
 
 const RING_GAP: usize = 2;
 const CARD_RADIUS: usize = 18;
@@ -217,7 +217,7 @@ impl Pill {
 }
 
 fn sensor_icon(kind: u8, at: &Scaled) -> &'static Icon {
-    at.art.sensor(Sensor::of(kind), Size::Small)
+    at.art.sensor(super::sensor_icon(kind), Size::Small)
 }
 
 fn marked(
@@ -423,7 +423,7 @@ impl Tile for TodayCard {
 
     fn forms((): (), at: &Scaled) -> Forms {
         let label = at.face(LAYOUT.face.label);
-        let name = label.fit_width(crate::workout::model::WIDEST_NAME.as_bytes());
+        let name = label.fit_width(vana_domain::workout::model::WIDEST_NAME.as_bytes());
         forms(&[Form {
             width: (at.unit(2 * CARD_PAD + TODAY_DISC + DISC_GAP) + name.min(at.unit(150))) as u16,
             height: at.unit(usize::from(TODAY_UNITS)) as u16,
@@ -586,7 +586,7 @@ impl Tile for Start {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screens::theme::{DARK, LIGHT};
+    use vana_draw::theme::{DARK, LIGHT};
 
     #[test]
     fn a_live_sensor_s_dot_says_how_its_battery_is() {

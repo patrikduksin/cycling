@@ -99,7 +99,7 @@ pin at once and belongs in its own PR with `cargo ci` results.
   `cargo dev stack-frames <ELF> --suggest` prints new budgets for a
   deliberate frame change.
 - The tables generated from the manifests (the drivers' `fitted`
-  constants, VANA's `screens::limits`, the simulator's `models`) and the
+  constants, `vana_draw::limits`, the simulator's `models`) and the
   gzipped phone web client are build script outputs in `OUT_DIR`; nothing
   generated is committed.
 
@@ -145,26 +145,26 @@ it does not reach. Run any of them at any time; none of them posts anything.
   `-E 'test(/name/)'` some of them. The alias always builds the whole
   workspace with one feature set, so `-p` would only rebuild it another way. `cargo dev check-firmware` is a firmware `cargo check`
   without the link. Run them after every edit.
-- An `explore` search (`apps/vana/src/testing.rs`) runs a state machine's real
+- An `explore` search (`apps/vana-domain/src/testing.rs`) runs a state machine's real
   code breadth first from every starting state within small bounds, checks
   every named rule on every state and edge, and prints the shortest path to
   each broken rule. It catches an ordering or an interleaving that no
   hand-written test tried. Three machines have one: the ride recorder
-  (`apps/vana/src/ride/recorder/explore.rs`), the ANT sensor scan
-  (`apps/vana/src/sensors/scan/explore.rs`) and the course Follower
-  (`apps/vana/src/ride/course/follow/tests/explore/`). The small searches run
-  with the tests. After any change to `apps/vana/src/ride/recorder.rs`, its
-  directory or `apps/vana/src/ride/journal.rs`, also run the recorder's
+  (`apps/vana-domain/src/ride/recorder/explore.rs`), the ANT sensor scan
+  (`apps/vana-domain/src/sensors/scan/explore.rs`) and the course Follower
+  (`apps/vana-domain/src/ride/course/follow/tests/explore/`). The small searches run
+  with the tests. After any change to `apps/vana-domain/src/ride/recorder.rs`, its
+  directory or `apps/vana-domain/src/ride/journal.rs`, also run the recorder's
   ignored wide search. Its `#[ignore]` reason gives its time and memory.
 
   ```sh
-  cargo nextest run --locked --no-default-features -p vana --lib --run-ignored only -E 'test(/^ride::recorder::explore::/)'
+  cargo nextest run --locked --no-default-features -p vana-domain --lib --run-ignored only -E 'test(/^ride::recorder::explore::/)'
   ```
 
 - The invariants are rules that must hold after every pass, such as "both
   journals riding" or "ride done shown while riding". VANA states them in
   `apps/vana/src/app/invariants.rs` and
-  `apps/vana/src/ride/recorder/invariants.rs`, compiled for tests and for the
+  `apps/vana-domain/src/ride/recorder/invariants.rs`, compiled for tests and for the
   `invariants` feature and never for a device. The simulator checks them
   after every pass and panics on the first broken one, so every simulator
   test and every fuzz session checks them.
@@ -182,7 +182,7 @@ it does not reach. Run any of them at any time; none of them posts anything.
   private, so no gate runs it. Run it after a change to recording, storage
   or course following.
 - The course Follower's large `explore` searches are `#[ignore]`d in
-  `apps/vana/src/ride/course/follow/tests/explore/deep.rs`; run them with
+  `apps/vana-domain/src/ride/course/follow/tests/explore/deep.rs`; run them with
   `--run-ignored only` after a change to course following.
 - Every night at 03:00 a systemd user timer (`cycling trace nightly
   --install`) pulls the day's rides from the C606 when it answers on USB and

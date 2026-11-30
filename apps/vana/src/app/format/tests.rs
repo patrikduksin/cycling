@@ -1,9 +1,9 @@
 use super::*;
-use crate::ride::log::SECTORS;
 use Format::*;
 use device_api::input::Role::{Act as ACT, Back as BACK, Move as MOVE};
 use std::vec;
 use std::vec::Vec;
+use vana_domain::ride::log::SECTORS;
 
 fn scope(stores: &[Store]) -> Scope {
     Scope::of(stores.iter().copied()).unwrap()

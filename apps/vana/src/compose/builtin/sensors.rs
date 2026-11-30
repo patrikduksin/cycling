@@ -6,9 +6,9 @@ use crate::compose::registry::{
     ITEM, NAV_HEADER, SENSOR_FACTS, SENSOR_HEAD, SENSOR_HINT, SENSOR_LIST, SENSOR_SEARCH, SPACE,
 };
 use crate::compose::tiles::nav_header::Titled;
-use crate::screens::cue::Icon;
 use crate::screens::sensors::{List, Part};
-use crate::screens::theme::LAYOUT;
+use vana_draw::cue::Icon;
+use vana_draw::theme::LAYOUT;
 
 const BACK: Button = Button {
     action: Action::Page(OnPage::Back),

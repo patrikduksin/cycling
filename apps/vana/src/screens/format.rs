@@ -82,13 +82,13 @@ impl Goes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screens::chrome::Rect;
     use crate::screens::workout::{Page, View};
+    use vana_draw::chrome::Rect;
 
     #[test]
     fn every_question_and_the_wait_lay_out_whole() {
         crate::screens::check::enable(true);
-        for device in crate::screens::panels::ALL {
+        for device in vana_draw::panels::ALL {
             let at = &device.scaled;
             let screen = at.screen();
             let clear = Rect {

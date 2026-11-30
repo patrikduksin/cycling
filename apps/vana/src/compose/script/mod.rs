@@ -23,13 +23,13 @@ use super::data::{Data, Effort, Metric, Nothing};
 use super::reject::Why;
 use super::solve::{Placed, Rect16};
 use super::tile::Forms;
-use crate::screens::canvas::Canvas;
-use crate::screens::scaled::Scaled;
 use core::cell::UnsafeCell;
 use core::fmt::{self, Write as _};
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 use host::{Call, Job};
+use vana_draw::canvas::Canvas;
+use vana_draw::scaled::Scaled;
 
 /// One instance's linear memory, which the device gives [`start`].
 pub use wamr::Memory;

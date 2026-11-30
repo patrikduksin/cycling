@@ -1,0 +1,26 @@
+[package]
+name = "vana-domain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = []
+invariants = []
+testing = ["firmware-services/testing"]
+
+[dependencies]
+device-api = { path = "../../packages/device-api" }
+firmware-shell = { path = "../../packages/shell" }
+firmware-services = { path = "../../packages/services" }
+terrain = { path = "../../packages/terrain" }
+heapless.workspace = true
+libm = "0.2.16"
+log = { version = "=0.4.35", default-features = false }
+
+[dev-dependencies]
+firmware-services = { path = "../../packages/services", features = ["testing"] }
+firmware-shell = { path = "../../packages/shell", features = ["tall"] }

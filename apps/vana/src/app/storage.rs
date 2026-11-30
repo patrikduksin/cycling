@@ -1,11 +1,11 @@
 use super::Runtime;
 use super::preferences::Stored;
-use crate::ride::Contents;
-use crate::ride::log::Status;
-use crate::workout::history;
 use device_api::bulk::ReadWrite;
 use firmware_services::volume::{self, FILES, Layout, RIDES, STORE, Table, Volume};
 use firmware_services::{files, store};
+use vana_domain::ride::Contents;
+use vana_domain::ride::log::Status;
+use vana_domain::workout::history;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Health {
@@ -118,44 +118,40 @@ impl StorageHealth {
         };
         let mut health = Self::default();
         for store in Store::ALL {
-            let held = match store {
-                Store::Table => Health::Current,
-                Store::Rides => {
-                    in_volume(
-                        bulk,
-                        &table,
-                        &RIDES,
-                        |rides| match crate::ride::bulk::formatted(rides, &mut sector) {
+            let held =
+                match store {
+                    Store::Table => Health::Current,
+                    Store::Rides => in_volume(bulk, &table, &RIDES, |rides| {
+                        match vana_domain::ride::bulk::formatted(rides, &mut sector) {
                             Ok(true) => Health::Current,
                             Ok(false) => Health::Blank,
                             Err(firmware_services::sector_log::Error::Foreign) => Health::Foreign,
                             Err(_) => Health::Unusable,
-                        },
-                    )
-                }
-                Store::Files => in_volume(bulk, &table, &FILES, |files| {
-                    match files::mount(files, &mut sector) {
-                        Ok(_) => Health::Current,
-                        Err(files::Error::Uninitialized) => Health::Blank,
-                        Err(files::Error::Foreign) => Health::Foreign,
-                        Err(_) => Health::Unusable,
-                    }
-                }),
-                Store::Records => match health.of(Store::Files) {
-                    Health::Current => records(bulk),
-                    Health::Blank => Health::Blank,
-                    _ => Health::Unusable,
-                },
-                Store::Traces => in_volume(bulk, &table, &STORE, |traces| {
-                    match store::mount(traces, &mut sector) {
-                        Ok(_) => Health::Current,
-                        Err(store::Error::Uninitialized) => Health::Blank,
-                        Err(store::Error::Foreign) => Health::Foreign,
-                        Err(_) => Health::Unusable,
-                    }
-                }),
-                Store::Internal | Store::Settings => continue,
-            };
+                        }
+                    }),
+                    Store::Files => in_volume(bulk, &table, &FILES, |files| {
+                        match files::mount(files, &mut sector) {
+                            Ok(_) => Health::Current,
+                            Err(files::Error::Uninitialized) => Health::Blank,
+                            Err(files::Error::Foreign) => Health::Foreign,
+                            Err(_) => Health::Unusable,
+                        }
+                    }),
+                    Store::Records => match health.of(Store::Files) {
+                        Health::Current => records(bulk),
+                        Health::Blank => Health::Blank,
+                        _ => Health::Unusable,
+                    },
+                    Store::Traces => in_volume(bulk, &table, &STORE, |traces| {
+                        match store::mount(traces, &mut sector) {
+                            Ok(_) => Health::Current,
+                            Err(store::Error::Uninitialized) => Health::Blank,
+                            Err(store::Error::Foreign) => Health::Foreign,
+                            Err(_) => Health::Unusable,
+                        }
+                    }),
+                    Store::Internal | Store::Settings => continue,
+                };
             health.set(store, held);
         }
         health

@@ -4,15 +4,15 @@
 use crate::compose::data::{Count, Data};
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Arg, Form, Forms, Tile, forms};
-use crate::screens::brand::{DONE, fade};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::{
-    ACCENT, AMBER, Align, BLACK, GREEN, Rect, Ring as Arc, SECONDARY, TURN, WHITE, mix,
-};
-use crate::screens::scaled::Scaled;
-use crate::screens::workout::Text;
 use core::fmt::Write;
 use firmware_shell::rendering::font::FaceRole::{self, Body, Caption, Hero, Large, Title};
+use vana_draw::brand::{DONE, fade};
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::{
+    ACCENT, AMBER, Align, BLACK, GREEN, Rect, Ring as Arc, SECONDARY, TURN, WHITE, mix,
+};
+use vana_draw::scaled::Scaled;
+use vana_draw::text::Text;
 
 /// The idle warning's ring is full at this many seconds.
 pub const WARNING_SECONDS: i32 = 30;

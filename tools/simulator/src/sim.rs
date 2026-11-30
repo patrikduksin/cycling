@@ -39,7 +39,7 @@ pub const POWER_ON_REPORTS: u32 = 15;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Kept {
-    pub profile: vana::ride::zones::TrainingProfile,
+    pub profile: vana_domain::ride::zones::TrainingProfile,
     pub sensors: Vec<(u8, u16)>,
 }
 
@@ -169,8 +169,8 @@ impl Screen {
 
     /// The status bar's page dots as "2/3": the lit dot and the count.
     pub fn page(&self) -> Option<String> {
-        use vana::screens::chrome::{DOT_SIZE, DOTS_Y, TERTIARY, WHITE};
-        let at = vana::screens::scaled::Scaled::fitting(self.width, self.height);
+        use vana_draw::chrome::{DOT_SIZE, DOTS_Y, TERTIARY, WHITE};
+        let at = vana_draw::scaled::Scaled::fitting(self.width, self.height);
         let y = at.map_or(DOTS_Y, |at| at.unit(DOTS_Y));
         let row = self.pixels.get(y * self.width..(y + 1) * self.width)?;
         let mut dots = Vec::new();
@@ -615,7 +615,7 @@ impl Sim {
     }
 
     fn look(&self) -> Look {
-        vana::screens::look::look(self.device.sdk.light())
+        vana_draw::look::look(self.device.sdk.light())
     }
 
     /// Advance until `needle` is on screen. Returns the waiting time, or the
@@ -1369,7 +1369,7 @@ impl Sim {
                     .expect("the journal programs");
             }
             Store::Records => {
-                let version = vana::workout::history::VERSION + 1;
+                let version = vana_domain::workout::history::VERSION + 1;
                 self.put_file("rides/b1.workout", &[b'V', b'W', b'K', b'O', version, 0]);
             }
             Store::Table => {
@@ -1416,7 +1416,7 @@ impl Sim {
         let mut sector = [0u8; 512];
         let mut bulk = self.device.host_bulk();
         let mut rides = Volume::new(&mut bulk, table.find(&volume::RIDES).expect("RIDES"));
-        vana::ride::bulk::start(&mut rides, 1, &mut sector).expect("the log formats");
+        vana_domain::ride::bulk::start(&mut rides, 1, &mut sector).expect("the log formats");
     }
 
     /// Rides committed to media, decoded by VANA's journal format.

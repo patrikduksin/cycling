@@ -2,13 +2,13 @@
 //! height the target's intensity and its colour the target's zone. Steps
 //! already ridden are dimmed, and a line marks where the ride is now.
 use super::Text;
-use crate::ride::zones::TrainingProfile;
-use crate::screens::chrome::{Rect, Row};
-use crate::screens::theme::{LAYOUT, Theme};
-use crate::workout::model::{Length, Metric, Name, Played, Ramp, Target, Workout};
-use crate::workout::player::{Left, Now, Player};
 use core::fmt::Write;
 use firmware_shell::rendering::font::mix;
+use vana_domain::ride::zones::TrainingProfile;
+use vana_domain::workout::model::{Length, Metric, Name, Played, Ramp, Target, Workout};
+use vana_domain::workout::player::{Left, Now, Player};
+use vana_draw::chrome::{Rect, Row};
+use vana_draw::theme::{LAYOUT, Theme};
 
 /// A workout on the ride screen: before it starts, while it runs and after.
 #[derive(Clone, Copy)]
@@ -43,8 +43,7 @@ impl Training {
 }
 
 /// The widest the chart may be: the whole panel, which a tree may give it.
-const CHART_COLUMNS: usize =
-    crate::screens::scaled::largest!(crate::screens::limits::PANELS, |at| at.panel.width);
+const CHART_COLUMNS: usize = super::largest!(vana_draw::limits::PANELS, |at| at.panel.width);
 /// Untimed steps take this much chart width, as if they lasted this long.
 const OPEN_WEIGHT_S: u32 = 120;
 /// The most intensity the chart's height holds, in percent of threshold.
@@ -79,10 +78,8 @@ const TOP_BITS: u32 = 9;
 /// A column with no bar.
 const EMPTY: u16 = (1 << TOP_BITS) - 1;
 const _: () = assert!(PALETTE <= 1 << (16 - TOP_BITS));
-const _: () = assert!(
-    crate::screens::scaled::largest!(crate::screens::limits::PANELS, |at| at.panel.height)
-        < EMPTY as usize
-);
+const _: () =
+    assert!(super::largest!(vana_draw::limits::PANELS, |at| at.panel.height) < EMPTY as usize);
 
 impl Chart {
     pub const EMPTY: Self = Self {
@@ -355,15 +352,15 @@ mod tests {
     use crate::compose::builtin::ScreenId;
     use crate::compose::kit::chart::plotted;
     use crate::compose::registry::{CHART, STEP};
-    use crate::ride::log::{Sample, Status};
-    use crate::screens::Device;
     use crate::screens::ride::RidePage;
-    use crate::screens::theme::{DARK, LIGHT};
     use crate::screens::workout::{Page, View};
-    use crate::workout::fixtures::{ALL as BUILT_IN, FTP_RAMP, FTP_TWENTY, VO2_MAX};
-    use crate::workout::model::{Block, Intensity, Step};
     use std::string::String;
     use std::vec::Vec;
+    use vana_domain::ride::log::{Sample, Status};
+    use vana_domain::workout::fixtures::{ALL as BUILT_IN, FTP_RAMP, FTP_TWENTY, VO2_MAX};
+    use vana_domain::workout::model::{Block, Intensity, Step};
+    use vana_draw::Device;
+    use vana_draw::theme::{DARK, LIGHT};
 
     /// Show `player` on `view`'s workout page, as the app does.
     fn show(view: &mut View, player: &Player) {
@@ -395,7 +392,7 @@ mod tests {
     }
 
     fn page(player: &Player, watts: Option<u16>) -> View<'static> {
-        page_on(&crate::screens::C606, player, watts, false, false)
+        page_on(&vana_draw::C606, player, watts, false, false)
     }
 
     fn ride(player: &mut Player, seconds: u32, watts: u16) {
@@ -448,13 +445,7 @@ mod tests {
 
     #[test]
     fn light_writes_every_word_black_and_keeps_colour_in_the_band_and_chart() {
-        let view = page_on(
-            &crate::screens::C606,
-            &interval(240),
-            Some(240),
-            false,
-            true,
-        );
+        let view = page_on(&vana_draw::C606, &interval(240), Some(240), false, true);
         let inks = [LIGHT.text, LIGHT.sub, LIGHT.good];
         assert!(
             view.canvas()
@@ -468,7 +459,7 @@ mod tests {
         assert!(
             view.canvas().shapes.iter().any(|shape| matches!(
                 shape,
-                crate::screens::canvas::Shape::Bar { color, .. } if *color == zone
+                vana_draw::canvas::Shape::Bar { color, .. } if *color == zone
             )),
             "the band in Z5"
         );
@@ -479,9 +470,9 @@ mod tests {
     #[test]
     fn beside_a_radar_the_hero_steps_down_one_face_and_a_sprint_one_more() {
         use firmware_shell::rendering::font::FaceRole;
-        let at = &crate::screens::C606.scaled;
+        let at = &vana_draw::C606.scaled;
         let hero_face = |player: &Player, watts: u16, radar: bool| {
-            let view = page_on(&crate::screens::C606, player, Some(watts), radar, false);
+            let view = page_on(&vana_draw::C606, player, Some(watts), radar, false);
             let text = std::format!("{}", view.training.unwrap().now.reading.unwrap());
             core::ptr::from_ref(view.canvas().find(&text).unwrap().line.face())
         };
@@ -496,7 +487,7 @@ mod tests {
     #[test]
     fn ridden_steps_dim_and_a_line_marks_where_the_ride_is() {
         let player = interval(240);
-        let rect = chart_box(&crate::screens::C606);
+        let rect = chart_box(&vana_draw::C606);
         let chart = chart(&player, &TrainingProfile::default(), rect, &DARK);
         let warm_up = 3;
         let dim = mix(DARK.zone(2), DARK.bg, RIDDEN_COVERAGE);
@@ -550,7 +541,7 @@ mod tests {
 
     #[test]
     fn every_built_in_lays_out_at_every_step_with_extreme_readings_on_every_panel() {
-        for device in crate::screens::panels::ALL {
+        for device in vana_draw::panels::ALL {
             for workout in BUILT_IN {
                 let mut player = Player::new(*workout);
                 loop {
@@ -600,7 +591,7 @@ mod tests {
                 Step::new(Intensity::Cooldown, next, Target::Free),
             ];
             let player = Player::new(Workout::new("NEXT", &steps, &[], None));
-            for device in crate::screens::panels::ALL {
+            for device in vana_draw::panels::ALL {
                 let view = page_on(device, &player, Some(200), true, false);
                 let shown = texts(&view);
                 assert!(
@@ -625,7 +616,7 @@ mod tests {
             None,
         );
         assert_eq!(workout.validate(), Ok(()));
-        let rect = chart_box(&crate::screens::C606);
+        let rect = chart_box(&vana_draw::C606);
         let chart = chart(
             &Player::new(workout),
             &TrainingProfile::default(),
@@ -640,7 +631,7 @@ mod tests {
         let far = Step::new(Intensity::Work, Length::Distance(u32::MAX), Target::Free);
         let workout = Workout::new("FAR", &[far; 12], &[], None);
         assert_eq!(workout.validate(), Ok(()));
-        let rect = chart_box(&crate::screens::C606);
+        let rect = chart_box(&vana_draw::C606);
         let chart = chart(
             &Player::new(workout),
             &TrainingProfile::default(),
@@ -653,7 +644,7 @@ mod tests {
     #[test]
     fn in_a_ramp_the_line_moves_through_each_stage() {
         let profile = TrainingProfile::default();
-        let rect = chart_box(&crate::screens::C606);
+        let rect = chart_box(&vana_draw::C606);
         let line_at = |seconds| {
             let mut player = Player::new(FTP_RAMP);
             player.skip();
@@ -674,7 +665,7 @@ mod tests {
         let mut player = Player::new(FTP_RAMP);
         player.skip();
         ride(&mut player, 130, 140);
-        let chart = chart(&player, &profile, chart_box(&crate::screens::C606), &DARK);
+        let chart = chart(&player, &profile, chart_box(&vana_draw::C606), &DARK);
         let mut stairs: Vec<u16> = (chart.line().end..chart.rect.width())
             .map(|c| chart.top(c))
             .take_while(|&top| top != EMPTY)
@@ -689,7 +680,7 @@ mod tests {
 
     #[test]
     fn the_chart_at_the_largest_box_accept_allows_paints_on_every_panel() {
-        for device in crate::screens::panels::ALL {
+        for device in vana_draw::panels::ALL {
             let rect = device.scaled.screen();
             for (index, &workout) in BUILT_IN.iter().enumerate() {
                 let mut player = Player::new(*workout);
@@ -705,7 +696,7 @@ mod tests {
                         "{what}"
                     );
                     for y in rect.top..rect.bottom {
-                        let mut pixels = [theme.bg; crate::screens::chrome::WIDTH];
+                        let mut pixels = [theme.bg; vana_draw::chrome::WIDTH];
                         paint_chart(&chart, &mut Row::new(y, &mut pixels));
                         for (x, &pixel) in pixels.iter().enumerate() {
                             let want = chart_pixel(&chart, x, y).unwrap_or(theme.bg);
@@ -776,7 +767,7 @@ mod tests {
             count: 3,
         };
         let workout = Workout::new("BLOCK", &steps, &[block], None);
-        let rect = chart_box(&crate::screens::C606);
+        let rect = chart_box(&vana_draw::C606);
         let chart = chart(
             &Player::new(workout),
             &TrainingProfile::default(),

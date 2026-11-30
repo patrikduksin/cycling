@@ -5,7 +5,7 @@ use super::question::{answer, block, gap, panel, say};
 use super::{Builtin, Nodes};
 use crate::compose::input::Buttons;
 use crate::compose::tiles::line::Say;
-use crate::screens::cue::Icon;
+use vana_draw::cue::Icon;
 
 pub const BUILTIN: &Builtin = &Builtin {
     tree: || TREE.into_iter().collect::<Nodes>(),
@@ -29,12 +29,12 @@ const TREE: [crate::compose::node::Node; 7] = [
 
 #[cfg(test)]
 mod tests {
-    use crate::screens::chrome::Rect;
     use crate::screens::workout::{Page, View};
+    use vana_draw::chrome::Rect;
 
     #[test]
     fn the_question_counts_the_rides_it_would_lose_on_every_panel() {
-        for device in crate::screens::panels::ALL {
+        for device in vana_draw::panels::ALL {
             for (unsaved, question, line) in [
                 (1, ["LOSE 1 UNSAVED", "RIDE?"], "IT CANNOT COME BACK"),
                 (2, ["LOSE 2 UNSAVED", "RIDES?"], "THEY CANNOT COME BACK"),

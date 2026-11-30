@@ -6,10 +6,10 @@ use super::{band, px, specs};
 use crate::compose::data::{Data, Effort, Metric, Reads, Shares};
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::Rect;
-use crate::screens::scaled::Scaled;
-use crate::screens::theme::{LAYOUT, Tone};
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::Rect;
+use vana_draw::scaled::Scaled;
+use vana_draw::theme::{LAYOUT, Tone};
 
 pub struct Bar;
 

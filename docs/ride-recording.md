@@ -21,8 +21,8 @@ terminal. Use device `HELP` for commands and the
 - Nothing is deleted or reused automatically when storage is full.
 
 The record layout and recovery invariants live beside
-[ride/log.rs](../apps/vana/src/ride/log.rs) and
-[ride/recorder.rs](../apps/vana/src/ride/recorder.rs).
+[ride/log.rs](../apps/vana-domain/src/ride/log.rs) and
+[ride/recorder.rs](../apps/vana-domain/src/ride/recorder.rs).
 
 ## Export
 
@@ -60,7 +60,7 @@ cycling ride-export --format fit                        # Also writes ride-<id>.
 cycling ride-export --from .local/exports/<id> --format fit   # Convert an earlier export offline
 ```
 
-- [ride/fit.rs](../apps/vana/src/ride/fit.rs) turns a ride into a FIT
+- [ride/fit.rs](../apps/vana-domain/src/ride/fit.rs) turns a ride into a FIT
   activity (cycling): file_id and device_info, which name the device's
   manifest `product` and `fit_product`, timer start, stop and resume
   events, one record per sample with time, position, distance, speed, heart
@@ -124,7 +124,7 @@ When the owned MMC partition is present and initialized, rides record
 there instead of internal flash. Each slot sits in its own 512-byte
 sector container, so the export format is the same as for internal flash. The
 mechanism is [`sector_log`](../packages/services/src/sector_log.rs) and the
-VANA format is [ride/bulk.rs](../apps/vana/src/ride/bulk.rs).
+VANA format is [ride/bulk.rs](../apps/vana-domain/src/ride/bulk.rs).
 
 ```sh
 cycling ride-export --medium bulk          # Bulk export; adds store_id, generation, capacity
@@ -462,8 +462,8 @@ time on target.
 
 A course is a planned route the rider loads from the phone page (`PUT
 /api/course` with a GPX file). VANA keeps one, as `course.dat` on the FILES
-volume (stored by [kept/course.rs](../apps/vana/src/kept/course.rs), its bytes
-defined in [ride/course.rs](../apps/vana/src/ride/course.rs)), and reads it back at boot and when the card becomes
+volume (stored by [kept/course.rs](../apps/vana-domain/src/kept/course.rs), its bytes
+defined in [ride/course.rs](../apps/vana-domain/src/ride/course.rs)), and reads it back at boot and when the card becomes
 ready. In memory it is up to 2,048 points in PSRAM beside the breadcrumb. The
 upload streams through `ride::course::gpx`, which takes the first track of
 two points or more (or, without one, the first such route), joins a track's
@@ -551,7 +551,7 @@ Load today's workout from JSON with `cycling workout-load <file>`;
 `--dry-run` prints the file it would put. Examples are in
 `tools/devtools/workouts/` and the format is described in
 `cycling_devtools.workouts.load`. The host writes codec version 2
-(`apps/vana/src/workout/codec.rs`) to the MMC's FILES volume as
+(`apps/vana-domain/src/workout/codec.rs`) to the MMC's FILES volume as
 `workouts/today.vw` through the volume transfer session, in place of the one
 before. That session checks the CRC on commit and reads the file back; the
 tool then sends `WORKOUT LOAD`. `cycling files put workouts/today.vw PATH`
@@ -584,7 +584,7 @@ free ride leaves today's workout planned. The record holds the name,
 test, steps done and skipped, time in, under and over target, the FTP a test
 measured, and the ride's start time. Clearing or initializing a journal
 deletes its records, as its ride ids start over. It is a versioned 70-byte
-record (`apps/vana/src/workout/history.rs`). The newest 32 are kept. A save
+record (`apps/vana-domain/src/workout/history.rs`). The newest 32 are kept. A save
 never replaces or rotates out a file of another version or shape; it is
 refused instead. `WORKOUT HISTORY INTERNAL|BULK id` reports one. A
 ride recovered after a power cut has no record.

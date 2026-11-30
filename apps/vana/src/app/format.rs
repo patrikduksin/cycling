@@ -4,9 +4,6 @@ use super::intent::{self, Found};
 use super::navigation::To;
 use super::preferences::Stored;
 use super::storage::{Health, StorageHealth, Store};
-use crate::ride::log::Status;
-use crate::ride::medium::Medium;
-use crate::ride::storage::RideStorage;
 use crate::screens::format::{Goes, Shows};
 use crate::screens::workout::Page;
 use device_api::bulk::ReadWrite;
@@ -18,6 +15,9 @@ use firmware_services::storage::AppStorage;
 use firmware_services::volume::{self, FILES, Layout, RIDES, STORE, TERRAIN, Volume};
 use firmware_services::{files, pack, store};
 use firmware_shell::shell::Shell;
+use vana_domain::ride::log::Status;
+use vana_domain::ride::medium::Medium;
+use vana_domain::ride::storage::RideStorage;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Format {
@@ -643,7 +643,7 @@ pub(super) fn write(
         Stage::JournalSector(index) => {
             let store = &mut boot.reservations();
             let wiped = (!resumed || store.ride_erase_sector(index).is_ok())
-                && crate::ride::journal::wipe_sector(store, index);
+                && vana_domain::ride::journal::wipe_sector(store, index);
             if wiped && index + 1 < store.ride_sectors() {
                 return Event::SectorWiped;
             }
@@ -651,7 +651,9 @@ pub(super) fn write(
         }
         Stage::ForgetInternalRides => match access {
             CardAccess::Out => true,
-            CardAccess::Writable => crate::ride::settle::reset(Medium::Internal, bulk).is_ok(),
+            CardAccess::Writable => {
+                vana_domain::ride::settle::reset(Medium::Internal, bulk).is_ok()
+            }
         },
         Stage::Settings => boot.erase_settings(),
     };
@@ -671,7 +673,7 @@ fn wipe(card: Card, bulk: &mut impl ReadWrite, seed: u64) -> Option<()> {
         Card::Table => wipe_table(bulk, &mut sector),
         Card::Rides => {
             let rides = &mut volume::open(bulk, &RIDES, &mut sector).ok()?;
-            crate::ride::bulk::wipe(rides, seed, &mut sector).ok()
+            vana_domain::ride::bulk::wipe(rides, seed, &mut sector).ok()
         }
         Card::Files => in_volume(bulk, &FILES, &mut sector, |files, sector| {
             if files::mount(files, sector) == Err(files::Error::Foreign) {

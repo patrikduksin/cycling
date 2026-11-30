@@ -10,8 +10,8 @@ use crate::compose::kit::chart::Plot;
 use crate::compose::kit::step::Step;
 use crate::compose::node::{Flags, Node, Size, When};
 use crate::compose::registry::{BAR, CHART, SPACE, STEP, TOP_LINE};
-use crate::screens::theme::LAYOUT;
 use device_api::input::Role;
+use vana_draw::theme::LAYOUT;
 
 pub const BUILTIN: &Builtin = &Builtin {
     tree: || tree(),

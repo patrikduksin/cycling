@@ -13,10 +13,10 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use vana::Product;
-use vana::ride::fit::{Refusal, write_all};
-use vana::ride::log::{Kind, SLOT_SIZE, Slot, decode};
-use vana::ride::rider::Rider;
+use vana_domain::Product;
+use vana_domain::ride::fit::{Refusal, write_all};
+use vana_domain::ride::log::{Kind, SLOT_SIZE, Slot, decode};
+use vana_domain::ride::rider::Rider;
 
 const USAGE: &str = "usage: ride-fit <ride-slots.bin> <output-dir> --product NAME --fit-product ID [--ride ID] [--start-utc-ms MS]";
 

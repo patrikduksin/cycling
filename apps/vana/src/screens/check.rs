@@ -5,11 +5,11 @@
 //!
 //! The simulator checks every frame; the render benchmarks turn it off so
 //! they time painting alone.
-use super::chrome::Rect;
 use std::cell::Cell;
 use std::format;
 use std::string::String;
 use std::vec::Vec;
+use vana_draw::chrome::Rect;
 
 std::thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(true) };
@@ -100,7 +100,7 @@ pub(super) fn overlaps(inks: &[(String, Rect)]) -> Vec<String> {
 }
 
 pub(super) fn canvas_breaks(
-    canvas: &super::canvas::Canvas,
+    canvas: &vana_draw::canvas::Canvas,
     bounds: Rect,
     regions: &[(&str, Rect)],
     page_first: usize,
@@ -114,7 +114,7 @@ pub(super) fn canvas_breaks(
     let inks: Vec<_> = canvas
         .runs
         .iter()
-        .filter_map(super::chrome::layout::text)
+        .filter_map(vana_draw::chrome::layout::text)
         .collect();
     let shapes = canvas.shapes.iter().map(|shape| {
         let rect = shape.bounds().clipped(bounds);

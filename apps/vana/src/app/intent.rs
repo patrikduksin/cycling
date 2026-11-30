@@ -146,7 +146,7 @@ fn found(read: Option<Scan>) -> Found {
 mod tests {
     use super::*;
     use crate::app::Store;
-    use crate::testing::{Cut, JournalFlash, Rng};
+    use vana_domain::testing::{Cut, JournalFlash, Rng};
 
     fn read(flash: &mut JournalFlash) -> Found {
         found(scan(&mut Journal::new(flash, Region::Intent)))

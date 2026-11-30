@@ -13,11 +13,11 @@ use shell_simulator::sim::{Need, NoteKind, Screen, Sim, minutes, seconds};
 use shell_simulator::trace::timeline::{Kind as Traced, session_clock};
 use shell_simulator::trace::world::{self, World};
 use shell_simulator::world::{Side, Vehicle};
-use vana::ride::fit::Refusal;
-use vana::ride::log::{
+use vana_domain::ride::fit::Refusal;
+use vana_domain::ride::log::{
     Entry, Kind, LapStart, SLOT_SIZE, Sample, Slot, commit_word, decode, encode,
 };
-use vana::screens::chrome::{AMBER, GREEN, RED, SECONDARY, WHITE, ZONES};
+use vana_draw::chrome::{AMBER, GREEN, RED, SECONDARY, WHITE, ZONES};
 
 mod arrival_chime;
 mod auto_pause;

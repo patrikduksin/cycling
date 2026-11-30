@@ -7,8 +7,8 @@ use crate::compose::kit::symbol::Mark;
 use crate::compose::kit::text::Say;
 use crate::compose::node::{Node, Size};
 use crate::compose::registry::{self, FACTS, ITEM, SPACE, SYMBOL, TEXT};
-use crate::screens::cue::Icon;
-use crate::screens::theme::LAYOUT;
+use vana_draw::cue::Icon;
+use vana_draw::theme::LAYOUT;
 
 const fn page(act: OnPage, cue: Option<Icon>) -> Option<Button> {
     Some(Button {

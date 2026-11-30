@@ -2,14 +2,14 @@
 use super::*;
 use crate::app::navigation::To;
 use crate::screens::sheet::PhoneRow;
-use crate::sensors::ant::device_type::HEART_RATE;
-use crate::workout::model::Name;
-use crate::workout::today;
 use device_api::server::{
     AccessPoint, AccessPointConfig, AccessPointState, Bond, Listen, Method, PhoneLink, Reach,
     Request, Server,
 };
 use std::string::String;
+use vana_domain::sensors::ant::device_type::HEART_RATE;
+use vana_domain::workout::model::Name;
+use vana_domain::workout::today;
 
 const HEART_72: [u8; 8] = [0, 0, 0, 0, 0, 0, 1, 72];
 /// Like the device's exchange buffer.
@@ -446,7 +446,7 @@ fn a_session_opened_while_the_journal_scans_lists_its_rides() {
     }
     assert_eq!(
         phone.runtime.ride.internal().status(),
-        crate::ride::log::Status::Scanning
+        vana_domain::ride::log::Status::Scanning
     );
     let token = phone.token();
     let (_, body) = phone.get(Method::Get, "/api/activities", "", &token);
@@ -505,7 +505,7 @@ struct Upload {
     journal: Journal,
     transport: Transport,
     radio: Radio2,
-    files: crate::workout::today::tests::Region,
+    files: vana_domain::testing::Region,
     /// The sensors of the ride it saved, for a ride to start.
     sensors: super::Radio,
     now: u64,
@@ -523,7 +523,7 @@ impl Upload {
             journal,
             transport: Transport::default(),
             radio: Radio2::default(),
-            files: crate::workout::today::tests::formatted(),
+            files: vana_domain::testing::formatted(),
             sensors,
             now,
         };
@@ -587,23 +587,23 @@ impl Upload {
     }
 
     /// Points of the course in memory.
-    fn points(&self) -> Vec<crate::ride::course::Point> {
+    fn points(&self) -> Vec<vana_domain::ride::course::Point> {
         self.runtime
             .course()
             .map_or(Vec::new(), |course| course.points().to_vec())
     }
 
     /// Points of the stored course, read as a restart would.
-    fn stored(&mut self) -> Vec<crate::ride::course::Point> {
-        let mut course = std::boxed::Box::new(crate::ride::course::Course::empty());
-        crate::kept::course::load(&mut self.files, &mut course).unwrap();
+    fn stored(&mut self) -> Vec<vana_domain::ride::course::Point> {
+        let mut course = std::boxed::Box::new(vana_domain::ride::course::Course::empty());
+        vana_domain::kept::course::load(&mut self.files, &mut course).unwrap();
         course.points().to_vec()
     }
 
     /// The turns stored beside the stored course, if its own.
     fn stored_turns(&mut self) -> Option<usize> {
-        use crate::kept::course::{load, load_turns};
-        use crate::ride::course;
+        use vana_domain::kept::course::{load, load_turns};
+        use vana_domain::ride::course;
         let mut course = std::boxed::Box::new(course::Course::empty());
         load(&mut self.files, &mut course).unwrap();
         let mut turns = std::vec![crate::app::Turn::default(); crate::app::COURSE_TURNS];
@@ -618,7 +618,7 @@ fn attach_course_room(runtime: &mut Runtime) {
     let line = Vec::leak(std::vec![crate::app::Crumb::default(); crate::app::COURSE_POINTS]);
     let turns = Vec::leak(std::vec![crate::app::Turn::default(); crate::app::COURSE_TURNS]);
     let map = Box::leak(Box::new(crate::app::MapFrame::default()));
-    let course = Box::leak(Box::new(crate::ride::course::Course::empty()));
+    let course = Box::leak(Box::new(vana_domain::ride::course::Course::empty()));
     let finder = Box::leak(Box::new(crate::app::CourseFinder::new()));
     let track = crate::app::RideTrack::new(crumbs, line, turns, map, course, finder);
     runtime.attach_track(Box::leak(Box::new(track)));
@@ -664,7 +664,7 @@ fn a_phone_loads_a_course_that_is_kept_on_the_card() {
     );
 
     // After a restart the course is read back from the card.
-    let mut runtime = booted(crate::sensors::ble_profile::Profile::HeartRate);
+    let mut runtime = booted(vana_domain::sensors::ble_profile::Profile::HeartRate);
     attach_course_room(&mut runtime);
     runtime.service_course(&mut phone.files, 0);
     let restarted = runtime.course().unwrap().points().to_vec();
@@ -688,7 +688,7 @@ fn a_course_whose_turns_overflow_the_finder_keeps_no_turns_file() {
     };
     let mut points: Vec<(f64, f64)> = (0..=80).map(|k| at(0.0, k as f64 * 5.0)).collect();
     let spots = [(0.0, 400.0), (4.0, 397.0), (-4.0, 397.0)];
-    let stop = 4 * crate::ride::course::stored::RING;
+    let stop = 4 * vana_domain::ride::course::stored::RING;
     points.extend((0..stop).map(|k| at(spots[k % 3].0, spots[k % 3].1)));
     points.extend((1..=80).map(|k| at(k as f64 * 5.0, 400.0)));
     let mut file = String::from("<gpx><trk><name>Stop</name><trkseg>");
@@ -756,7 +756,7 @@ fn the_phone_clears_the_course_from_memory_and_the_card() {
 #[test]
 fn without_a_formatted_card_no_course_is_kept() {
     let mut phone = Upload::new();
-    phone.files = crate::workout::today::tests::Region::default();
+    phone.files = vana_domain::testing::Region::default();
     let gpx = loop_gpx("Nowhere", 40);
     let (status, body) = phone.send(Method::Put, gpx.as_bytes(), 512);
     assert_eq!(status, 503, "{body}");
@@ -770,7 +770,7 @@ fn without_a_formatted_card_no_course_is_kept() {
 /// then holds exactly the stored course.
 #[test]
 fn hostile_uploads_never_panic_and_memory_matches_the_card() {
-    use crate::testing::Rng;
+    use vana_domain::testing::Rng;
     let mut phone = Upload::new();
     let good = loop_gpx("Fuzz", 120).into_bytes();
     let (mut kept, mut refused) = (0, 0);
@@ -892,7 +892,7 @@ fn a_slow_upload_is_not_an_idle_session() {
 }
 
 fn workout_bytes(name: &str, minutes: u16) -> Vec<u8> {
-    use crate::workout::model::{Intensity, Length, Name, Step, Target, Workout};
+    use vana_domain::workout::model::{Intensity, Length, Name, Step, Target, Workout};
     let steps = [
         Step::new(
             Intensity::Warmup,
@@ -907,7 +907,7 @@ fn workout_bytes(name: &str, minutes: u16) -> Vec<u8> {
     ];
     let mut workout = Workout::new("", &steps, &[], None);
     workout.name = Name::new(name);
-    crate::workout::codec::encode(&workout).to_vec()
+    vana_domain::workout::codec::encode(&workout).to_vec()
 }
 
 impl Upload {
@@ -943,7 +943,7 @@ impl Upload {
                 "{}",
                 entry.name.as_str()
             );
-            crate::workout::codec::decode(&bytes)
+            vana_domain::workout::codec::decode(&bytes)
                 .unwrap_or_else(|e| panic!("{} holds {e:?}", entry.name.as_str()));
             names.push(String::from(entry.name.as_str()));
         }
@@ -998,7 +998,7 @@ fn a_worst_case_name_is_whole() {
 #[test]
 fn an_unreadable_file_reports_and_an_upload_replaces_it() {
     let mut phone = Upload::new();
-    crate::workout::today::tests::put(&mut phone.files, today::FILE, b"not a workout");
+    vana_domain::testing::put(&mut phone.files, today::FILE, b"not a workout");
     let (_, body) = phone.request(Method::Get, "/api/workouts", "", b"", 1);
     assert_eq!(body, r#"{"store":"decode","workout":null}"#);
     assert_eq!(phone.put_workout(&workout_bytes("Set", 10), 512).0, 200);
@@ -1039,7 +1039,7 @@ fn a_workout_the_card_cannot_keep_says_why_and_stores_nothing() {
     let (status, _) = phone.put_workout(&workout_bytes("   ", 10), 512);
     assert_eq!(status, 422);
     assert_eq!(phone.stored_workouts(), kept);
-    phone.files = crate::workout::today::tests::Region::default();
+    phone.files = vana_domain::testing::Region::default();
     let (status, reply) = phone.put_workout(&good, 512);
     assert_eq!(
         (status, reply.contains("unavailable")),
@@ -1054,8 +1054,8 @@ fn a_workout_the_card_cannot_keep_says_why_and_stores_nothing() {
 /// under `workouts/` is a whole valid workout, the one the device holds.
 #[test]
 fn hostile_workout_uploads_never_panic_and_leave_only_valid_files() {
-    use crate::testing::Rng;
     use firmware_services::checksum::crc32;
+    use vana_domain::testing::Rng;
     let mut phone = Upload::new();
     let good = workout_bytes("Fuzz", 12);
     let (mut kept, mut refused) = (0, 0);

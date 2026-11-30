@@ -9,10 +9,10 @@ use super::{STACK, guests};
 use crate::compose::data::Data;
 use crate::compose::solve::Rect16;
 use crate::compose::tile::Forms;
-use crate::screens::canvas::Canvas;
-use crate::screens::scaled::Scaled;
 use core::ffi::c_void;
 use core::fmt::Write;
+use vana_draw::canvas::Canvas;
+use vana_draw::scaled::Scaled;
 
 pub const COUNTDOWNS: u32 = 1000;
 pub const SPARKLINES: u32 = 20;

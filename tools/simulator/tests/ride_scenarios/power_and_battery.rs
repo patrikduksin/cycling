@@ -46,7 +46,7 @@ fn turning_off_from_home_asks_first_and_the_top_left_hold_turns_it_back_on() {
 /// turning off unwinds it to black before the device powers down.
 #[test]
 fn the_brand_ring_closes_on_power_on_and_unwinds_on_power_off() {
-    use vana::screens::chrome::ACCENT;
+    use vana_draw::chrome::ACCENT;
     let accent = |sim: &Sim| {
         let screen = sim.screen();
         screen.pixels.iter().filter(|&&p| p == ACCENT).count()

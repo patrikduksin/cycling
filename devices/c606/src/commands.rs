@@ -12,8 +12,8 @@ const TEST_REBOOT: u8 = 11;
 const TEST_REBOOT_UNSYNCED: u8 = 12;
 const TEST_COMPOSE: u8 = 31;
 const TEST_SCRIPTS: u8 = 32;
-const PANEL: vana::screens::scaled::Scaled =
-    vana::screens::scaled::Scaled::of(device::fitted::PANEL_WIDTH, device::fitted::PANEL_HEIGHT);
+const PANEL: vana_draw::scaled::Scaled =
+    vana_draw::scaled::Scaled::of(device::fitted::PANEL_WIDTH, device::fitted::PANEL_HEIGHT);
 
 struct Text {
     bytes: [u8; 1280],

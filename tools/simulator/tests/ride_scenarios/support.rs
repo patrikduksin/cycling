@@ -550,13 +550,13 @@ pub fn map_pixels(sim: &Sim, color: u16) -> usize {
 }
 
 pub fn course_pixels(sim: &Sim) -> usize {
-    map_pixels(sim, vana::screens::chrome::ACCENT)
+    map_pixels(sim, vana_draw::chrome::ACCENT)
 }
 
 #[track_caller]
 pub fn expect_map(sim: &Sim) {
     assert_eq!(sim.ride_page_name().as_deref(), Some("ride/map"));
-    let ground = map_pixels(sim, vana::screens::chrome::rgb(0x10, 0x10, 0x12));
+    let ground = map_pixels(sim, vana_draw::chrome::rgb(0x10, 0x10, 0x12));
     assert!(ground > 30_000, "{ground} px of the map's ground");
 }
 

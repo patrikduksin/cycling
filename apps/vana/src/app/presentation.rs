@@ -5,20 +5,11 @@ use super::ride_control::RideMessage;
 use super::view::{Presented, Shows};
 use crate::compose::builtin::ScreenId;
 use crate::compose::registry::{CHART, TODAY};
-use crate::ride::alerts::{Alert, Cue as AlertSound};
-use crate::ride::current::Request;
-use crate::ride::log::Status;
-use crate::ride::medium::Medium;
-use crate::screens::chrome::{Battery, CHARGE_STEPS, Gps, Row, Toast, Tone};
 use crate::screens::home::{self, Home, Strip, Today};
-use crate::screens::look;
 use crate::screens::power::Sheet as PowerSheet;
 use crate::screens::ride::{self, RidePage};
 use crate::screens::sensors::{GLANCES, Glance, MenuMessage};
-use crate::screens::workout::{LOW_STORAGE_S, Page, Text, View};
-use crate::sensors::ant::device_type;
-use crate::sensors::radar::Beep;
-use crate::workout::shape::Shape;
+use crate::screens::workout::{LOW_STORAGE_S, Page, View};
 use core::fmt::Write;
 use device_api::display::Display as Panel;
 use device_api::gps::FixState;
@@ -30,6 +21,16 @@ use device_api::sound::Sound;
 use device_api::storage::OwnedFlash;
 use firmware_services::why;
 use firmware_shell::shell::{Picture, Shell};
+use vana_domain::ride::alerts::{Alert, Cue as AlertSound};
+use vana_domain::ride::current::Request;
+use vana_domain::ride::log::Status;
+use vana_domain::ride::medium::Medium;
+use vana_domain::sensors::ant::device_type;
+use vana_domain::sensors::radar::Beep;
+use vana_domain::workout::shape::Shape;
+use vana_draw::chrome::{Battery, CHARGE_STEPS, Gps, Row, Toast, Tone};
+use vana_draw::look;
+use vana_draw::text::Text;
 
 /// The brand stays this long after VANA's first frame, then Home opens. The
 /// device keeps the backlight dark until VANA runs, so this is all a rider sees.
@@ -316,7 +317,7 @@ impl Runtime {
             Page::Boot => {
                 let first_frame = navigation.first_frame().unwrap_or(now);
                 let shown = now.saturating_sub(first_frame).min(BRAND_MS);
-                view.reveal = (shown * u64::from(crate::screens::brand::DONE) / BRAND_MS) as u16;
+                view.reveal = (shown * u64::from(vana_draw::brand::DONE) / BRAND_MS) as u16;
             }
             Page::Format => view.format = self.format.shows(),
             Page::LoseRides => view.unsaved = self.sync.count() as u8,
@@ -369,7 +370,7 @@ impl Runtime {
     /// or combined) stands for the role only while the BLE sensor is not
     /// connected. A failed radio has no strap to speak of.
     pub(super) fn glance(&self, now: u64) -> heapless::Vec<Glance, GLANCES> {
-        use crate::sensors::ble_profile::{Link, Profile};
+        use vana_domain::sensors::ble_profile::{Link, Profile};
         let mut glance = self.menu.glance();
         let ble = self.sensors.snapshot(now);
         let kind = match ble.profile {
@@ -594,7 +595,11 @@ impl Runtime {
     }
 
     /// When the readings `shown` or a glide next need a frame.
-    pub(super) fn motion_due(&self, shown: &crate::ride::log::Sample, now: u64) -> Option<u64> {
+    pub(super) fn motion_due(
+        &self,
+        shown: &vana_domain::ride::log::Sample,
+        now: u64,
+    ) -> Option<u64> {
         let profile = self.preferences.profile;
         let visible = self.motion_visible();
         let (main, device) = (visible.main.then(|| self.composition.main()), self.device);
@@ -608,8 +613,10 @@ impl Runtime {
     }
 }
 
-pub(super) fn arrived_sample(readings: &super::readings::Readings) -> crate::ride::log::Sample {
-    crate::ride::log::Sample {
+pub(super) fn arrived_sample(
+    readings: &super::readings::Readings,
+) -> vana_domain::ride::log::Sample {
+    vana_domain::ride::log::Sample {
         power_watts: readings.power_3s_watts,
         ..readings.live
     }
@@ -618,11 +625,11 @@ pub(super) fn arrived_sample(readings: &super::readings::Readings) -> crate::rid
 #[derive(Clone, Copy, Default)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 pub(super) struct Readout {
-    live: crate::ride::log::Sample,
+    live: vana_domain::ride::log::Sample,
     power_3s_watts: Option<u16>,
-    totals: crate::ride::totals::Totals,
-    zone_time: crate::ride::zones::ZoneTime,
-    climbing: Option<crate::ride::climb::Summary>,
+    totals: vana_domain::ride::totals::Totals,
+    zone_time: vana_domain::ride::zones::ZoneTime,
+    climbing: Option<vana_domain::ride::climb::Summary>,
     training: Option<ride::Training>,
     paused_secs: u32,
 }
@@ -656,12 +663,12 @@ impl Shown {
         self.taken = Some(moment);
     }
 
-    pub(super) fn live(&self) -> crate::ride::log::Sample {
+    pub(super) fn live(&self) -> vana_domain::ride::log::Sample {
         self.readout.live
     }
 
-    pub(super) fn sample(&self) -> crate::ride::log::Sample {
-        crate::ride::log::Sample {
+    pub(super) fn sample(&self) -> vana_domain::ride::log::Sample {
+        vana_domain::ride::log::Sample {
             power_watts: self.readout.power_3s_watts,
             ..self.readout.live
         }

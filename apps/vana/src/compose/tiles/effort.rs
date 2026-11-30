@@ -5,12 +5,12 @@ use super::reading::{Shown, line, line_width};
 use crate::compose::data::{Data, Effort as Kind, Metric, OnGauge};
 use crate::compose::solve::{Placed, Rect16};
 use crate::compose::tile::{Arg, Form, Forms, Landed, Tile};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::{Align, Rect, TERTIARY, WHITE, zone_color};
-use crate::screens::scaled::Scaled;
-use crate::screens::workout::Text;
 use core::fmt::Write;
 use firmware_shell::rendering::font::{FaceRole, SPILL};
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::{Align, Rect, TERTIARY, WHITE, zone_color};
+use vana_draw::scaled::Scaled;
+use vana_draw::text::Text;
 
 pub struct Effort;
 

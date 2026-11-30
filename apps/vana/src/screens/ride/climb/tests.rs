@@ -2,12 +2,13 @@ use super::*;
 use crate::compose::builtin::{Laid, ScreenId};
 use crate::compose::kit::profile;
 use crate::compose::registry::{FIELD, ROAD_FIELD, ROAD_PROFILE, RULE, TOP_LINE};
-use crate::ride::climb_ahead::{self, Forecast, tests::ahead};
-use crate::screens::canvas::Shape;
-use crate::screens::theme::{DARK, LIGHT};
 use crate::screens::workout::Page;
 use std::boxed::Box;
 use std::vec::Vec;
+use vana_domain::ride::climb_ahead::{self, Forecast};
+use vana_domain::testing::ahead;
+use vana_draw::canvas::Shape;
+use vana_draw::theme::{DARK, LIGHT};
 
 impl Frame {
     fn tops(&self) -> Vec<Option<usize>> {
@@ -69,7 +70,7 @@ impl Ride {
         self
     }
 
-    fn view_on(self, device: &'static crate::screens::Device, light: bool) -> View<'static> {
+    fn view_on(self, device: &'static vana_draw::Device, light: bool) -> View<'static> {
         let ride: &'static Ride = Box::leak(Box::new(self));
         let mut view = View::new(Page::Ride, 0, None);
         view.device = device;
@@ -88,7 +89,7 @@ impl Ride {
     }
 
     fn view(self) -> View<'static> {
-        self.view_on(&crate::screens::C606, false)
+        self.view_on(&vana_draw::C606, false)
     }
 }
 
@@ -113,7 +114,7 @@ fn assert_paints_reference(view: &mut View) {
     let panel = view.device.scaled.panel;
     let scene = view.prepare();
     for y in 0..panel.height {
-        let mut pixels = [0x5555; crate::screens::chrome::WIDTH];
+        let mut pixels = [0x5555; vana_draw::chrome::WIDTH];
         firmware_shell::shell::Picture::paint(&scene, &mut Row::new(y, &mut pixels));
         for (x, &pixel) in pixels[..panel.width].iter().enumerate() {
             assert_eq!(pixel, scene.reference_pixel(x, y).0, "{x},{y}");
@@ -216,7 +217,7 @@ fn ahead_of_a_mapped_climb_the_chart_runs_from_the_rider_to_its_top() {
 fn grade_fills_with_its_steepness_and_power_and_heart_with_their_zones() {
     for light in [false, true] {
         let theme = if light { &LIGHT } else { &DARK };
-        let mut view = Ride::new().view_on(&crate::screens::C606, light);
+        let mut view = Ride::new().view_on(&vana_draw::C606, light);
         view.sample.gradient_tenths = Some(84);
         view.power_3s = Some(285);
         view.sample.heart_bpm = Some(161);
@@ -239,8 +240,8 @@ fn grade_fills_with_its_steepness_and_power_and_heart_with_their_zones() {
             fills,
             [
                 theme.steep(84).0,
-                theme.fill(effort, power).unwrap().0,
-                theme.fill(pulse, heart).unwrap().0,
+                theme.fill(effort.zones(), power).unwrap().0,
+                theme.fill(pulse.zones(), heart).unwrap().0,
             ]
         );
         assert_eq!(canvas.find("8.4").map(|run| run.color), Some(theme.on_fill));
@@ -259,7 +260,7 @@ fn each_look_colours_the_chart_from_its_own_zones() {
         let mut view = Ride::new()
             .mapped(5, mapped_climb)
             .on(700)
-            .view_on(&crate::screens::C606, light);
+            .view_on(&vana_draw::C606, light);
         view.prepare();
         let frame = chart(&view);
         let ahead = frame.columns() - 2;
@@ -281,14 +282,14 @@ fn each_look_colours_the_chart_from_its_own_zones() {
     }
 }
 
-fn laid(device: &'static crate::screens::Device, radar: bool) -> Laid {
+fn laid(device: &'static vana_draw::Device, radar: bool) -> Laid {
     let flags = crate::screens::ride::main_flags(false, radar, false, false);
     Laid::new(ScreenId::RideClimb, device, flags, None).unwrap()
 }
 
 #[test]
 fn the_fields_keep_their_full_look_and_the_profile_takes_the_rest() {
-    for device in crate::screens::panels::ALL {
+    for device in vana_draw::panels::ALL {
         for radar in [false, true] {
             let laid = laid(device, radar);
             let what = std::format!("radar {radar} on {:?}", device.scaled.panel);
@@ -365,7 +366,7 @@ fn the_chart_paints_as_its_reference_in_the_largest_box_on_every_panel() {
         }),
     ];
     for (what, ride) in cases {
-        for device in crate::screens::panels::ALL {
+        for device in vana_draw::panels::ALL {
             let rect = crate::screens::ride::largest_box(device, ROAD_PROFILE);
             let view = ride().view_on(device, false);
             let chart = profile::chart(rect, &device.scaled);
@@ -382,7 +383,7 @@ fn the_chart_paints_as_its_reference_in_the_largest_box_on_every_panel() {
                 assert!(usize::from(frame.rider) < frame.columns(), "{what}");
             }
             for y in rect.top..rect.bottom {
-                let mut pixels = [DARK.bg; crate::screens::chrome::WIDTH];
+                let mut pixels = [DARK.bg; vana_draw::chrome::WIDTH];
                 paint_chart(&frame, &mut Row::new(y, &mut pixels));
                 for (x, &pixel) in pixels.iter().enumerate() {
                     let want = chart_pixel(&frame, x, y).unwrap_or(DARK.bg);
@@ -470,7 +471,7 @@ fn a_road_slot_asks_for_one_box_on_every_stretch() {
     use crate::compose::kit::road_field::RoadSlot;
     use crate::compose::registry::tile;
     let field = tile(FIELD);
-    for device in crate::screens::panels::ALL {
+    for device in vana_draw::panels::ALL {
         let at = &device.scaled;
         for slot in RoadSlot::ALL {
             let slot = slot.spec();

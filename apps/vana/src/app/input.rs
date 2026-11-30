@@ -7,16 +7,16 @@
 use super::Runtime;
 use super::mark::MoveReport;
 use super::navigation::{Report, To};
-use crate::ride::log::Status;
 use crate::screens::phone::Shown;
 use crate::screens::ride::RidePage;
 use crate::screens::sensors::Action;
 use crate::screens::touch::{Control, Hit, Owner, Pull, Swipe, TouchEvent};
 use crate::screens::workout::Page;
-use crate::sensors::ant::device_type;
 use device_api::ant::Ant;
 use device_api::input::Role;
 use firmware_shell::input::Input;
+use vana_domain::ride::log::Status;
+use vana_domain::sensors::ant::device_type;
 
 const DEBOUNCE_MS: u64 = 350;
 /// Held buttons repeat about every 100 ms; a longer gap means a new press.

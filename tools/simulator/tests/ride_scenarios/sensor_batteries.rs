@@ -21,7 +21,7 @@ fn a_low_battery_turns_sensors_amber_on_their_pages() {
 
     sim.home("SENSORS");
     sim.open_sensor_detail("HEART RATE");
-    let theme = vana::screens::theme::DARK;
+    let theme = vana_draw::theme::DARK;
     assert!(shows(&sim, theme.warn), "the battery glyph fills amber");
     sim.checkpoint("heart rate detail with a low battery");
     sim.press(Role::Back);
@@ -52,7 +52,7 @@ fn connected_strap(sim: &mut Sim, level: Option<u8>) {
 fn a_low_ble_strap_battery_turns_its_dot_amber_on_home() {
     let mut sim = rider();
     connected_strap(&mut sim, Some(80));
-    let theme = vana::screens::theme::DARK;
+    let theme = vana_draw::theme::DARK;
     assert!(sim.on_home(), "screen:\n{}", sim.screen().text());
     assert!(
         widget_shows(&sim, theme.good),
@@ -73,7 +73,7 @@ fn a_low_ble_strap_battery_turns_its_dot_amber_on_home() {
 fn a_critical_ble_strap_battery_is_red_and_the_next_read_clears_it() {
     let mut sim = rider();
     connected_strap(&mut sim, Some(3));
-    let theme = vana::screens::theme::DARK;
+    let theme = vana_draw::theme::DARK;
     assert!(
         widget_shows(&sim, theme.bad),
         "a critical battery's dot is red"
@@ -97,7 +97,7 @@ fn a_critical_ant_battery_is_red_on_home_and_a_fresh_one_clears_it() {
         BatteryReport::new(5, 2_100),
     );
     sim.advance(seconds(12));
-    let theme = vana::screens::theme::DARK;
+    let theme = vana_draw::theme::DARK;
     assert!(sim.on_home(), "screen:\n{}", sim.screen().text());
     assert!(
         widget_shows(&sim, theme.bad),

@@ -1,9 +1,9 @@
 use crate::compose::data::{Data, Effort};
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::{RAISED, Rect};
-use crate::screens::scaled::Scaled;
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::{RAISED, Rect};
+use vana_draw::scaled::Scaled;
 
 pub struct Gauge;
 

@@ -2,17 +2,17 @@
 //! and does between them what only the runtime can, in the order
 //! `ride::current` describes.
 use super::Runtime;
-use crate::ride::log::{Sample, Status};
-use crate::ride::medium::Medium;
-use crate::ride::settle::{self, Saved};
-use crate::ride::storage::RideStorage;
 use device_api::bulk::ReadWrite;
+use vana_domain::ride::log::{Sample, Status};
+use vana_domain::ride::medium::Medium;
+use vana_domain::ride::settle::{self, Saved};
+use vana_domain::ride::storage::RideStorage;
 
 impl Runtime {
     /// Where both ride journals stood when their boot scans ended; `None`
     /// while either still scans. A scan step writes nothing, so this is the
     /// media as they were at power-on.
-    pub fn journals_at_boot(&self) -> Option<crate::ride::current::Journals> {
+    pub fn journals_at_boot(&self) -> Option<vana_domain::ride::current::Journals> {
         self.ride.journals_at_boot()
     }
 

@@ -229,7 +229,7 @@ impl device_api::power::PowerControl for Switch {
     }
 }
 
-const PRODUCT: vana::Product = vana::Product {
+const PRODUCT: vana_domain::Product = vana_domain::Product {
     name: "VANA C606",
     fit_id: 606,
 };
@@ -338,7 +338,7 @@ impl<B: Board<System>> Device<B> {
             0,
         )
         .expect("the panel is ready");
-        let mut sdk = vana::app::Runtime::new(Default::default(), PRODUCT, &vana::screens::C606);
+        let mut sdk = vana::app::Runtime::new(Default::default(), PRODUCT, &vana_draw::C606);
         sdk.service_format(&mut system, &mut card(), 0);
         assert!(!sdk.holds_host_storage(), "the boot read its format intent");
         Self {

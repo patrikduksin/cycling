@@ -9,15 +9,15 @@ use crate::compose::kit::px;
 use crate::compose::kit::top_line::{BATTERY_SHAPES, battery_glyph, battery_glyph_width};
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::{Align, Rect};
-use crate::screens::scaled::Scaled;
 use crate::screens::sensors::{CalibrationNote, Connection, Menu, Part, Selected, widest};
-use crate::screens::theme::{LAYOUT, Theme, Tone};
-use crate::screens::workout::Text;
-use crate::sensors::ant::BatteryStatus;
 use core::fmt::Write;
 use firmware_shell::rendering::font::SPILL;
+use vana_domain::sensors::ant::BatteryStatus;
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::{Align, Rect};
+use vana_draw::scaled::Scaled;
+use vana_draw::text::Text;
+use vana_draw::theme::{LAYOUT, Theme, Tone};
 
 pub struct SensorFacts;
 

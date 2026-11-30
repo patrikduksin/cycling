@@ -4,10 +4,10 @@
 use crate::compose::data::{Data, Effort, Shares};
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::{Align, Rect, TERTIARY, zone_color};
-use crate::screens::scaled::Scaled;
 use firmware_shell::rendering::font::FaceRole;
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::{Align, Rect, TERTIARY, zone_color};
+use vana_draw::scaled::Scaled;
 
 pub struct Zones;
 

@@ -34,7 +34,7 @@ fn map_page_draws_the_ride_track_heading_up_and_keeps_it_when_still() {
 }
 
 fn ridden_track_pixels(sim: &Sim) -> usize {
-    map_pixels(sim, vana::screens::chrome::rgb(0x1f, 0x4a, 0x78))
+    map_pixels(sim, vana_draw::chrome::rgb(0x1f, 0x4a, 0x78))
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn a_restart_keeps_the_track_and_the_start_for_the_next_ride() {
     assert_eq!(rides.len(), 2);
     let laps = rides[1]
         .samples()
-        .filter(|s| s.lap == Some(vana::ride::log::LapStart::Position))
+        .filter(|s| s.lap == Some(vana_domain::ride::log::LapStart::Position))
         .count();
     assert_eq!(laps, 1);
 }
@@ -165,7 +165,7 @@ fn a_ride_that_moves_to_internal_memory_keeps_the_track_and_the_start() {
     assert_eq!(rides.len(), 1);
     let laps = rides[0]
         .samples()
-        .filter(|s| s.lap == Some(vana::ride::log::LapStart::Position))
+        .filter(|s| s.lap == Some(vana_domain::ride::log::LapStart::Position))
         .count();
     assert_eq!(laps, 1);
 }

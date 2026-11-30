@@ -2,8 +2,8 @@
 #[cfg(test)]
 mod tests {
     use crate::compose::data::Shares;
-    use crate::ride::log::Sample;
     use crate::screens::workout::{Page, View};
+    use vana_domain::ride::log::Sample;
 
     #[test]
     fn a_zone_share_is_thousandths_of_the_ride() {

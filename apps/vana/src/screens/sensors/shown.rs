@@ -8,13 +8,13 @@ use crate::compose::data::Metric;
 use crate::compose::registry::{self, ITEM, NAV_HEADER, SENSOR_LIST, SENSOR_SEARCH};
 use crate::compose::tile::Arg;
 use crate::compose::tiles::sensor_list;
-use crate::screens::Device;
-use crate::screens::theme::Tone;
-use crate::screens::workout::Text;
-use crate::sensors::ant::device_type;
 use core::fmt::Write;
 use device_api::ant::Identity;
 use device_api::input::Role;
+use vana_domain::sensors::ant::device_type;
+use vana_draw::Device;
+use vana_draw::text::Text;
+use vana_draw::theme::Tone;
 
 /// What a tap lands on.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

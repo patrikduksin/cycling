@@ -2,13 +2,13 @@ use crate::compose::data::Data;
 use crate::compose::kit::px;
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::Align;
-use crate::screens::scaled::Scaled;
 use crate::screens::sensors::widest;
-use crate::screens::theme::LAYOUT;
-use crate::screens::workout::Text;
 use core::fmt::Write;
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::Align;
+use vana_draw::scaled::Scaled;
+use vana_draw::text::Text;
+use vana_draw::theme::LAYOUT;
 
 pub struct SensorSearch;
 

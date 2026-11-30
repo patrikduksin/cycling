@@ -3,9 +3,9 @@
 use super::Runtime;
 use crate::compose::builtin::ScreenId;
 use crate::compose::registry::PICTURE;
-use crate::ride::log::Status;
 use crate::screens::done::{Done, Kept};
 use crate::screens::workout::Page;
+use vana_domain::ride::log::Status;
 
 impl Runtime {
     pub(super) fn ride_done(&self) -> Done {

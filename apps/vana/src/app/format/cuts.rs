@@ -6,7 +6,6 @@
 
 use super::*;
 use crate::app::storage::{Health, StorageHealth};
-use crate::testing::{EraseTear, Rng};
 use device_api::observation::Availability;
 use device_api::storage::{Geometry, Region};
 use firmware_services::storage::{Journal, RegionAccess};
@@ -14,6 +13,7 @@ use firmware_services::testing::{Media, Tear};
 use firmware_services::volume::Table;
 use std::collections::BTreeMap;
 use std::vec::Vec;
+use vana_domain::testing::{EraseTear, Rng};
 
 const SECTOR: usize = 4096;
 const CARD_SECTORS: u64 = 5_777_407;
@@ -255,7 +255,7 @@ impl Device {
             foreign_table: foreign.contains(&Store::Table),
         };
         let s = &mut [0u8; 512];
-        crate::ride::bulk::start(&mut device.volume(&RIDES), 1, s).unwrap();
+        vana_domain::ride::bulk::start(&mut device.volume(&RIDES), 1, s).unwrap();
         files::format(&mut device.volume(&FILES), 1, s).unwrap();
         let name = files::Name::new("workouts/a.vw").unwrap();
         files::write(&mut device.volume(&FILES), &name, b"host", s).unwrap();
@@ -308,7 +308,7 @@ impl Device {
             Store::Files => reseal(Some(&FILES), [0, 32], 16),
             Store::Traces => reseal(Some(&STORE), [0, 32], 16),
             Store::Records => {
-                let version = crate::workout::history::VERSION + 1;
+                let version = vana_domain::workout::history::VERSION + 1;
                 let name = files::Name::new("rides/b1.workout").unwrap();
                 let record = [b'V', b'W', b'K', b'O', version, 0];
                 files::write(&mut self.volume(&FILES), &name, &record, &mut [0; 512]).unwrap();

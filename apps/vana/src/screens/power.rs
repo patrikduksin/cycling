@@ -1,11 +1,11 @@
 //! Full-screen power sheets: confirm turning off, the idle warning, the
 //! farewell before the device turns off, and the charge shown while the
 //! device rests on USB power with VANA off.
-use super::canvas::Canvas;
-use super::chrome::{BLACK, Battery, Row};
-use super::cue::Cue;
 use crate::compose::builtin::{Laid, ScreenId};
 use crate::compose::data::{Count, Data, Effort, Metric};
+use vana_draw::canvas::Canvas;
+use vana_draw::chrome::{BLACK, Battery, Row};
+use vana_draw::cue::Cue;
 
 /// The idle warning's ring is full at this many seconds.
 pub const WARNING_SECONDS: u64 = crate::compose::tiles::power::WARNING_SECONDS as u64;
@@ -48,7 +48,7 @@ impl Sheet {
 
     /// Paint one row of the sheet from its `canvas`, and the cues of the
     /// buttons that answer it.
-    pub fn paint(canvas: &Canvas, cues: &[Cue], device: &super::Device, row: &mut Row) {
+    pub fn paint(canvas: &Canvas, cues: &[Cue], device: &vana_draw::Device, row: &mut Row) {
         row.fill(BLACK);
         canvas.paint(row);
         for cue in cues {
@@ -89,7 +89,7 @@ impl Data for Sheet {
 impl Sheet {
     /// Fail a sheet whose runs or shapes leave the panel, or whose runs
     /// overlap.
-    pub fn check_layout(canvas: &Canvas, device: &super::Device) {
+    pub fn check_layout(canvas: &Canvas, device: &vana_draw::Device) {
         if !super::check::enabled() {
             return;
         }
@@ -108,12 +108,12 @@ impl Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screens::Device;
-    use crate::screens::brand;
-    use crate::screens::canvas::Shape;
-    use crate::screens::chrome::{AMBER, GREEN, Look, Shown, WHITE, mix};
-    use crate::screens::cue::Icon;
-    use crate::screens::{C606, panels};
+    use vana_draw::Device;
+    use vana_draw::brand;
+    use vana_draw::canvas::Shape;
+    use vana_draw::chrome::{AMBER, GREEN, Look, Shown, WHITE, mix};
+    use vana_draw::cue::Icon;
+    use vana_draw::{C606, panels};
 
     fn laid(sheet: Sheet, device: &Device) -> Laid {
         Laid::new(sheet.screen(), device, Default::default(), None).expect("every sheet has a tree")
@@ -126,7 +126,7 @@ mod tests {
     fn assert_paints_reference(sheet: Sheet, device: &Device) {
         let canvas = canvas(sheet, device);
         let panel = device.scaled.panel;
-        for look in [false, true].map(crate::screens::look::look) {
+        for look in [false, true].map(vana_draw::look::look) {
             for y in 0..panel.height {
                 let mut pixels = std::vec![0x5555; panel.width];
                 Sheet::paint(
@@ -255,7 +255,7 @@ mod tests {
             let confirm = canvas(Sheet::Confirm { unsaved: 0 }, device);
             assert_eq!(confirm.find("TURN OFF").map(|run| run.color), Some(WHITE));
             let ring = confirm.shapes.iter().any(|shape| {
-                matches!(shape, Shape::Ring { ring, color: WHITE, .. } if ring.sweep < crate::screens::chrome::TURN)
+                matches!(shape, Shape::Ring { ring, color: WHITE, .. } if ring.sweep < vana_draw::chrome::TURN)
             });
             let bar = confirm
                 .shapes

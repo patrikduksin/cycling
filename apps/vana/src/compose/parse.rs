@@ -14,8 +14,8 @@ use super::registry::{self, SCRIPT};
 use super::reject::{Place, Reject, Why};
 use super::script::{self, INSTANCES, SLOTS, TILES_A_TREE};
 use super::solve::{self, Balance, Placed, Rect16, Sink, Solved};
-use crate::screens::scaled::Scaled;
 use core::num::NonZeroU8;
+use vana_draw::scaled::Scaled;
 
 pub const VERSION: u8 = 5;
 pub const RECORD: usize = firmware_services::storage::CAPACITY;

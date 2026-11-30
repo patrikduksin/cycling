@@ -21,17 +21,18 @@
 use super::Runtime;
 use super::cues::Cue;
 use super::navigation::To;
-use crate::ride::zones::TrainingProfile;
-use crate::screens::chrome::Tone;
 use crate::screens::ride::{Deck, RidePage, Training as Shown};
-use crate::screens::workout::{Page, Text};
-use crate::workout::history;
-use crate::workout::model::{Length, Name, Played, Workout};
-use crate::workout::player::{Event, Events, Player, Summary};
-use crate::workout::today::{self, LoadError};
+use crate::screens::workout::Page;
 use core::fmt::Write;
 use device_api::bulk::ReadWrite;
 use device_api::input::Role;
+use vana_domain::ride::zones::TrainingProfile;
+use vana_domain::workout::history;
+use vana_domain::workout::model::{Length, Name, Played, Workout};
+use vana_domain::workout::player::{Event, Events, Player, Summary};
+use vana_domain::workout::today::{self, LoadError};
+use vana_draw::chrome::Tone;
+use vana_draw::text::Text;
 
 /// How long after a read the medium failed today's workout is read again.
 const READ_RETRY_MS: u64 = 5_000;
@@ -362,9 +363,9 @@ impl Runtime {
             u8::from(shown.done),
         )?;
         match now.left {
-            crate::workout::player::Left::Secs(s) => write!(output, " left_s={s}")?,
-            crate::workout::player::Left::Metres(m) => write!(output, " left_m={m}")?,
-            crate::workout::player::Left::Open(s) => write!(output, " open_s={s}")?,
+            vana_domain::workout::player::Left::Secs(s) => write!(output, " left_s={s}")?,
+            vana_domain::workout::player::Left::Metres(m) => write!(output, " left_m={m}")?,
+            vana_domain::workout::player::Left::Open(s) => write!(output, " open_s={s}")?,
         }
         if let Some(band) = now.band {
             write!(output, " target={}-{}", band.low, band.high)?;

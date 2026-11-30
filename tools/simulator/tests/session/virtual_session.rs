@@ -261,7 +261,7 @@ fn vana_buttons_pause_resume_and_save_without_overwriting_previous_workout() {
     use device_api::observation::Availability;
     use device_api::positioning::{Positioning, Snapshot};
     use firmware_shell::input::Input;
-    use vana::ride::log::Kind;
+    use vana_domain::ride::log::Kind;
     struct Position(Availability, Option<Snapshot>);
     impl Positioning for Position {
         fn availability(&self) -> Availability {
@@ -332,12 +332,12 @@ fn vana_buttons_pause_resume_and_save_without_overwriting_previous_workout() {
     let info = command(&mut s, "EXPORT INFO");
     assert_eq!(info.0, "OK");
     let upper: usize = info.1.split_whitespace().nth(3).unwrap().parse().unwrap();
-    let prefix = &saved[..upper * vana::ride::log::SLOT_SIZE];
+    let prefix = &saved[..upper * vana_domain::ride::log::SLOT_SIZE];
     let entries: Vec<_> = prefix
-        .as_chunks::<{ vana::ride::log::SLOT_SIZE }>()
+        .as_chunks::<{ vana_domain::ride::log::SLOT_SIZE }>()
         .0
         .iter()
-        .map(|bytes| vana::ride::log::decode(&vana::ride::log::Slot(*bytes)).unwrap())
+        .map(|bytes| vana_domain::ride::log::decode(&vana_domain::ride::log::Slot(*bytes)).unwrap())
         .collect();
     assert_eq!(entries.first().unwrap().kind, Kind::Start);
     assert!(entries.iter().any(|e| e.kind == Kind::Pause));

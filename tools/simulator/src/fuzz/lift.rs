@@ -388,7 +388,7 @@ pub fn lift(slice: &[u8]) -> Result<Lifted, String> {
             ..Riding::default()
         },
         ride_window: None,
-        wheel_circumference_mm: vana::ride::metrics::WHEEL_MM,
+        wheel_circumference_mm: vana_domain::ride::metrics::WHEEL_MM,
         last_wheel_event: None,
         sensors: Vec::new(),
         last_packet: BTreeMap::new(),

@@ -5,12 +5,12 @@ use super::{px, specs};
 use crate::compose::data::{Data, Metric, Reads};
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::{Align, Rect};
 use crate::screens::phone::Shown;
-use crate::screens::scaled::Scaled;
-use crate::screens::theme::{LAYOUT, Theme};
-use crate::screens::workout::Text;
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::{Align, Rect};
+use vana_draw::scaled::Scaled;
+use vana_draw::text::Text;
+use vana_draw::theme::{LAYOUT, Theme};
 
 pub struct Facts;
 

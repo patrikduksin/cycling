@@ -346,7 +346,7 @@ pub(crate) mod scenes {
 
     pub(crate) fn workout_page() -> Sim {
         let mut sim = rider(false);
-        sim.start_workout(&vana::workout::fixtures::VO2_MAX);
+        sim.start_workout(&vana_domain::workout::fixtures::VO2_MAX);
         sim.ride_at(30.0, 120.0, 142.0, 90.0);
         sim.advance(seconds(20));
         assert_eq!(sim.ride_page_name().as_deref(), Some("ride/workout"));

@@ -2,15 +2,15 @@
 //! the capabilities VANA consumes.
 use super::*;
 use crate::app::navigation::To;
-use crate::ride::log::{Commit, REGION_SIZE, SECTOR_SIZE, SECTORS, SLOT_SIZE, Sector, Slot};
-use crate::ride::medium::Medium;
-use crate::ride::storage::RideStorage;
 use device_api::Absent;
 use device_api::ant::{AntOperation, Event, Identity};
 use device_api::input::Role;
 use device_api::observation::{Availability, Observation};
 use firmware_shell::input::Input;
 use std::vec::Vec;
+use vana_domain::ride::log::{Commit, REGION_SIZE, SECTOR_SIZE, SECTORS, SLOT_SIZE, Sector, Slot};
+use vana_domain::ride::medium::Medium;
+use vana_domain::ride::storage::RideStorage;
 
 mod calibration;
 mod commands;
@@ -183,7 +183,7 @@ struct MustNotWrite;
 impl RideStorage for MustNotWrite {
     type Error = ();
     fn ride_geometry(&mut self) -> device_api::storage::Geometry {
-        crate::ride::log::GEOMETRY
+        vana_domain::ride::log::GEOMETRY
     }
     fn ride_read_sector(&mut self, _: usize, _: &mut Sector) -> Result<(), ()> {
         Err(())
@@ -241,7 +241,7 @@ impl RideStorage for Journal {
         device_api::storage::Geometry {
             capacity: self.0.len(),
             durable: self.1,
-            ..crate::ride::log::GEOMETRY
+            ..vana_domain::ride::log::GEOMETRY
         }
     }
     fn ride_read_sector(&mut self, sector: usize, output: &mut Sector) -> Result<(), ()> {
@@ -273,14 +273,14 @@ impl RideStorage for Journal {
 }
 
 impl Runtime {
-    fn toast(&mut self, now: u64) -> Option<crate::screens::chrome::Toast> {
+    fn toast(&mut self, now: u64) -> Option<vana_draw::chrome::Toast> {
         self.navigation.expire_toast(now);
         self.toast_at(now)
     }
 }
 
 fn booted(profile: Profile) -> Runtime {
-    let mut runtime = Runtime::new(profile, crate::testing::PRODUCT, &crate::screens::C606);
+    let mut runtime = Runtime::new(profile, vana_domain::testing::PRODUCT, &vana_draw::C606);
     runtime.format_event(super::format::Event::IntentAtBoot(
         super::intent::Found::Idle,
     ));
@@ -334,7 +334,7 @@ fn advance(runtime: &mut Runtime, radio: &mut Radio, now: u64) {
 
 /// A runtime started with these sensors saved, as after a restart.
 fn restored(peers: &[Identity]) -> Runtime {
-    let mut saved = crate::sensors::saved::Saved::default();
+    let mut saved = vana_domain::sensors::saved::Saved::default();
     for peer in peers {
         assert!(saved.add(*peer).is_some());
     }
@@ -361,7 +361,7 @@ fn ready_runtime(journal: &mut Journal, radio: &mut Radio) -> Runtime {
     }
     assert_eq!(
         runtime.ride.internal().status(),
-        crate::ride::log::Status::Ready
+        vana_domain::ride::log::Status::Ready
     );
     runtime
 }
@@ -417,7 +417,7 @@ fn forget_sensor(runtime: &mut Runtime, radio: &mut Radio, kind: u8, mut now: u6
     runtime.input_received(press(Role::Act), now, now, radio);
     assert_eq!(runtime.menu.diagnostics().page, Page::Detail);
     now += crate::screens::sensors::SETTLE_MS;
-    let trash = if kind == crate::sensors::ant::device_type::POWER {
+    let trash = if kind == vana_domain::sensors::ant::device_type::POWER {
         Role::Move
     } else {
         Role::Act

@@ -32,12 +32,9 @@ use super::presentation::{
 };
 use crate::compose::builtin::ScreenId;
 use crate::compose::registry::MAP;
-use crate::ride::log::{Sample, Status};
-use crate::screens::chrome::{Toast, Tone};
 use crate::screens::power::Sheet as PowerSheet;
 use crate::screens::ride::{Pixels, RidePage, map};
-use crate::screens::workout::{Page, Text};
-use crate::sensors::ant::device_type;
+use crate::screens::workout::Page;
 use core::fmt::Write;
 use device_api::ant::Ant;
 use device_api::display::Display as Panel;
@@ -47,6 +44,10 @@ use device_api::power::Power;
 use device_api::storage::OwnedFlash;
 use firmware_services::why;
 use firmware_shell::shell::{Drawn, Screen, Shell};
+use vana_domain::ride::log::{Sample, Status};
+use vana_domain::sensors::ant::device_type;
+use vana_draw::chrome::{Toast, Tone};
+use vana_draw::text::Text;
 
 #[derive(Clone, Copy)]
 struct Frame {

@@ -3,15 +3,15 @@
 use super::Runtime;
 use super::preferences::Persistence;
 use crate::screens::sensors::{Action, Connection, MenuMessage, Selected};
-use crate::sensors::ant::{Battery, BatteryReports, Product};
-use crate::sensors::saved::{SAVED_CAPACITY, Saved};
-use crate::sensors::scan::{self, Scan, Status};
 use device_api::ant::{
     Admission, Ant, AntOperation, CONNECT_TIMEOUT_MS, DISCOVERY_CAPACITY, Discovery as Found,
     Error, Identity, LinkState, Packet, STALE_MS, ScanState, Snapshot,
 };
 use device_api::observation::Availability;
 use firmware_services::why;
+use vana_domain::sensors::ant::{Battery, BatteryReports, Product};
+use vana_domain::sensors::saved::{SAVED_CAPACITY, Saved};
+use vana_domain::sensors::scan::{self, Scan, Status};
 
 /// Delay before the next search after this many unsuccessful ones; the
 /// transport's own connect timeout comes on top of it.

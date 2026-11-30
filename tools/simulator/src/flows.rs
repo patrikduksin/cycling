@@ -155,9 +155,9 @@ impl Sim {
     }
 
     fn widget_focused(&self) -> bool {
-        use vana::screens::theme::{DARK, LIGHT};
+        use vana_draw::theme::{DARK, LIGHT};
         let screen = self.screen();
-        let at = vana::screens::scaled::Scaled::fitting(screen.width, screen.height);
+        let at = vana_draw::scaled::Scaled::fitting(screen.width, screen.height);
         let unit = |n: usize| at.map_or(n, |at| at.unit(n));
         let (x, y) = (unit(WIDGET_RING.0), unit(WIDGET_RING.1));
         let pixel = screen.pixels[y * screen.width + x];
@@ -257,12 +257,12 @@ impl Sim {
     /// `cycling workout-load` does. A board without an MMC gets one, since
     /// FILES lives there.
     #[track_caller]
-    pub fn load_workout(&mut self, workout: &vana::workout::model::Workout) {
+    pub fn load_workout(&mut self, workout: &vana_domain::workout::model::Workout) {
         if self.device.bulk.presence() == crate::bulk::Presence::Absent {
             self.fit_bulk(crate::bulk::Presence::Ready);
         }
-        let bytes = vana::workout::codec::encode(workout);
-        self.put_file(vana::workout::today::FILE, &bytes);
+        let bytes = vana_domain::workout::codec::encode(workout);
+        self.put_file(vana_domain::workout::today::FILE, &bytes);
         let (status, out) = self.command("WORKOUT LOAD");
         assert_eq!(status, "OK", "WORKOUT LOAD: {out}");
     }
@@ -270,7 +270,7 @@ impl Sim {
     /// Load `workout` as today's, then start it from Home, which opens on
     /// its card.
     #[track_caller]
-    pub fn start_workout(&mut self, workout: &vana::workout::model::Workout) {
+    pub fn start_workout(&mut self, workout: &vana_domain::workout::model::Workout) {
         self.load_workout(workout);
         self.press_home_start();
         self.wait_for("RECORDING", seconds(2)).unwrap();
@@ -528,7 +528,7 @@ fn row_live(screen: &crate::sim::Screen, kind: &str) -> bool {
 /// A sensor row has the focus: the accent ring runs down its card's left
 /// edge, in the margin left of the card's icon.
 fn focused(screen: &crate::sim::Screen, run: &crate::screen::TextRun) -> bool {
-    let accent = vana::screens::chrome::ACCENT;
+    let accent = vana_draw::chrome::ACCENT;
     let accent = screen.look.ink(accent).0;
     let row = (run.y + 8) * screen.width;
     let margin = screen.pixels.get(row..row + screen.width / 12);

@@ -4,11 +4,12 @@ use super::input::HOLD_GAP_MS;
 use super::navigation::{Navigation, Pause, Restore, To};
 use crate::compose::input::Action;
 use crate::compose::input::Focus;
-use crate::screens::chrome::Tone;
 use crate::screens::ride::RidePage;
-use crate::screens::workout::{Page, Text};
+use crate::screens::workout::Page;
 use core::fmt::Write;
 use device_api::ant::Ant;
+use vana_draw::chrome::Tone;
+use vana_draw::text::Text;
 
 const HOLD_MS: u64 = 1_500;
 

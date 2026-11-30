@@ -3,10 +3,10 @@ use crate::recording::{RideSummary, json};
 use crate::route::{Point, from_e7, to_gpx};
 use firmware_services::fit::Counter;
 use std::fmt::Write as _;
-use vana::Product;
-use vana::ride::fit::{self, Plan, Refusal};
-use vana::ride::log::{Entry, Kind, SLOT_SIZE, Sample, Slot, decode};
-use vana::ride::rider::Rider;
+use vana_domain::Product;
+use vana_domain::ride::fit::{self, Plan, Refusal};
+use vana_domain::ride::log::{Entry, Kind, SLOT_SIZE, Sample, Slot, decode};
+use vana_domain::ride::rider::Rider;
 
 pub struct Ride {
     pub id: u32,

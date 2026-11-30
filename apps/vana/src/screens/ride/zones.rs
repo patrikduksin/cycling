@@ -1,8 +1,8 @@
 //! Training-zone colours: the zone chips and gauges on the main page.
 //! Everything is measured in `marks`, once per frame; drawing only compares
 //! coordinates.
-use crate::ride::zones::TrainingProfile;
 use crate::screens::workout::{Graphics, View};
+use vana_domain::ride::zones::TrainingProfile;
 
 /// Pixels in a zone gauge.
 pub(in crate::screens) const GAUGE_WIDTH: usize = 56;

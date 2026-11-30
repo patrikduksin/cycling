@@ -8,10 +8,10 @@
 //! a screen that leaves MOVE free steps the ring with it, wrapping. ACT runs
 //! the current stop. BACK is always the screen's.
 use super::solve::{Placed, Rect16, Solved};
-use crate::screens::cue::{Cue, Icon, Keys};
-use crate::screens::scaled::Scaled;
 use crate::screens::workout::Page;
 use device_api::input::{Role, Side};
+use vana_draw::cue::{Cue, Icon, Keys};
+use vana_draw::scaled::Scaled;
 
 /// What a press or a tap asks for, named by the owner that carries it out.
 /// Each owner judges the request by its own state.
@@ -388,9 +388,9 @@ pub(super) mod tests {
     use crate::compose::registry::{SPACE, TAP};
     use crate::compose::reject::Why;
     use crate::compose::tile::{Arg, Form, Forms, Tile, forms};
-    use crate::screens::canvas::Canvas;
-    use crate::screens::scaled::BASE;
     use std::vec::Vec;
+    use vana_draw::canvas::Canvas;
+    use vana_draw::scaled::BASE;
 
     pub struct Tap;
 
@@ -652,7 +652,7 @@ pub(super) mod tests {
 
     #[test]
     fn cues_show_beside_the_buttons_that_set_an_icon() {
-        let keys = crate::screens::C606.keys;
+        let keys = vana_draw::C606.keys;
         assert!(cues(&Buttons::FREE, keys).shown().is_empty());
         let quiet = Buttons {
             back: Some(HOME),
@@ -679,7 +679,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_act_cue_shows_only_while_focus_is_on_the_screen_stop() {
-        let controls = Controls::new(ACT, crate::screens::C606.keys);
+        let controls = Controls::new(ACT, vana_draw::C606.keys);
         let play = Cue::new(Role::Act, Icon::Play);
         assert_eq!(controls.shown(Focus::Screen).collect::<Vec<_>>(), [play]);
         assert_eq!(controls.shown(Focus::Tile(2)).count(), 0);
@@ -697,7 +697,7 @@ pub(super) mod tests {
                 .iter()
                 .flat_map(|node| node.bytes())
                 .collect();
-            let controls = Controls::new(buttons, crate::screens::C606.keys);
+            let controls = Controls::new(buttons, vana_draw::C606.keys);
             Screen::parse(0, &bytes, &BASE, controls)
                 .err()
                 .map(|reject| reject.why)
@@ -721,7 +721,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_screen_accepted_with_cues_keeps_its_tiles_clear_of_them() {
-        let device = &crate::screens::C606;
+        let device = &vana_draw::C606;
         let controls = Controls::new(ACT, device.keys);
         let nodes = [
             Node::col(2, Size::grow(1)),

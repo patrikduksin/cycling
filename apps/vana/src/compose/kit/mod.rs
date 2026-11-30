@@ -30,8 +30,8 @@ pub mod top_line;
 
 use super::node::{Node, Size};
 use super::registry::{FACTS, FIELD, ITEM, RULE, SPACE, SYMBOL, TEXT};
-use crate::screens::scaled::Scaled;
-use crate::screens::theme::LAYOUT;
+use vana_draw::scaled::Scaled;
+use vana_draw::theme::LAYOUT;
 
 /// A spec table: an enum whose ids are the setting bytes a tree stores,
 /// each mapped to its spec, and the `Arg` that decodes it.

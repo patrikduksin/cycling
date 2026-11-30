@@ -19,7 +19,29 @@ const OWNERS: &[(&str, &str, &[&str])] = &[
     (
         "firmware-console",
         "packages/console",
-        &["device-api", "firmware-services", "firmware-shell", "vana"],
+        &[
+            "device-api",
+            "firmware-services",
+            "firmware-shell",
+            "vana",
+            "vana-domain",
+            "vana-draw",
+        ],
+    ),
+    (
+        "vana-domain",
+        "apps/vana-domain",
+        &[
+            "device-api",
+            "firmware-services",
+            "firmware-shell",
+            "terrain",
+        ],
+    ),
+    (
+        "vana-draw",
+        "apps/vana-draw",
+        &["device-api", "firmware-shell"],
     ),
     (
         "vana",
@@ -29,6 +51,8 @@ const OWNERS: &[(&str, &str, &[&str])] = &[
             "firmware-services",
             "firmware-shell",
             "terrain",
+            "vana-domain",
+            "vana-draw",
             "wamr",
         ],
     ),
@@ -41,6 +65,8 @@ const OWNERS: &[(&str, &str, &[&str])] = &[
             "firmware-shell",
             "firmware-console",
             "vana",
+            "vana-domain",
+            "vana-draw",
             "terrain",
         ],
     ),
@@ -53,6 +79,8 @@ const OWNERS: &[(&str, &str, &[&str])] = &[
             "firmware-shell",
             "firmware-console",
             "vana",
+            "vana-domain",
+            "vana-draw",
             "terrain",
         ],
     ),
@@ -83,6 +111,8 @@ const DEVICE_PARTS: &[&str] = &[
     "firmware_shell",
     "firmware_console",
     "vana",
+    "vana_domain",
+    "vana_draw",
     "shell_simulator",
     "main",
     "commands",
@@ -99,15 +129,9 @@ const TEST_SOURCE_SEAMS: &[(&str, &[&str])] = &[(
 )];
 const GENERATED_MODULES: &[(&str, &str)] = &[
     ("devices/c606/src/lib.rs", "fitted.rs"),
-    ("apps/vana/src/screens/mod.rs", "limits.rs"),
+    ("apps/vana-draw/src/lib.rs", "limits.rs"),
     ("tools/simulator/src/lib.rs", "models.rs"),
 ];
-
-const DOMAIN: &[&str] = &["ride", "kept", "sensors", "workout"];
-const LAYERS: &[&str] = &["app", "screens"];
-const LAYER_RULE: &str = "domain code (ride/, kept/, sensors/, workout/) never reaches crate::app or crate::screens: take what it needs as arguments";
-const ROOT_ALIAS_RULE: &str =
-    "domain code may not alias the crate root: spell crate:: paths in full";
 
 const STACK_STATE_WAITER: (&str, &str) = ("devices/c606/src/drivers/wifi.rs", "network");
 const STACK_STATE_WAITS: &[&str] = &[
@@ -118,7 +142,7 @@ const STACK_STATE_WAITS: &[&str] = &[
 ];
 
 const CAPABILITY_RULE: &str = "a device-api trait declares how each method is recorded: mark it #[capability(id = N)] (packages/device-api/src/capability.rs)";
-const CONSOLE_READERS: &[&str] = &["apps/vana/", "packages/shell/"];
+const VANA: &[&str] = &["apps/vana/", "apps/vana-domain/", "apps/vana-draw/"];
 const CONSOLE_RULE: &str = "device_api::console is the terminal task's byte pipe, outside the recorded world: VANA and the shell reach the console only through commands";
 const ALIAS_RULE: &str =
     "write `device_api::` in full in VANA and the shell: an alias hides a reach to the console";
@@ -521,132 +545,6 @@ fn device_parts(file: &syn::File, _: &str) -> Findings {
     visitor.findings
 }
 
-fn domain_module(path: &str) -> Option<Vec<String>> {
-    let relative = path.strip_prefix("apps/vana/src/")?.strip_suffix(".rs")?;
-    let mut parts: Vec<String> = relative.split('/').map(str::to_owned).collect();
-    if !DOMAIN.contains(&parts.first()?.as_str()) {
-        return None;
-    }
-    if parts.last().is_some_and(|last| last == "mod") {
-        parts.pop();
-    }
-    Some(parts)
-}
-
-struct Layers {
-    module: Vec<String>,
-    findings: Findings,
-}
-
-impl Layers {
-    fn resolve(&self, segments: &[String], plain_is_child: bool) -> Option<Vec<String>> {
-        let mut path: Option<Vec<String>> = None;
-        for (position, name) in segments.iter().enumerate() {
-            let current = path.clone().unwrap_or_else(|| self.module.clone());
-            path = Some(match name.as_str() {
-                "crate" => Vec::new(),
-                "self" => current,
-                "super" => current[..current.len().saturating_sub(1)].to_vec(),
-                _ if position == 0 && !plain_is_child => return None,
-                _ => [current, vec![name.clone()]].concat(),
-            });
-        }
-        path
-    }
-
-    fn judge(&mut self, at: usize, resolved: &[String], alias: Option<&str>, glob: bool) {
-        if let Some(alias) = alias.filter(|_| resolved.is_empty()) {
-            self.findings
-                .push((at, format!("`as {alias}`: {ROOT_ALIAS_RULE}")));
-        } else if glob && resolved.is_empty() {
-            self.findings.push((
-                at,
-                format!(
-                    "a glob of the crate root brings crate::app and crate::screens in; {LAYER_RULE}"
-                ),
-            ));
-        } else if resolved
-            .first()
-            .is_some_and(|first| LAYERS.contains(&first.as_str()))
-        {
-            self.findings
-                .push((at, format!("crate::{}: {LAYER_RULE}", resolved.join("::"))));
-        }
-    }
-}
-
-impl<'ast> Visit<'ast> for Layers {
-    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
-        self.module.push(item.ident.to_string());
-        visit::visit_item_mod(self, item);
-        self.module.pop();
-    }
-
-    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        if item.leading_colon.is_some() {
-            return;
-        }
-        let mut leaves = Vec::new();
-        use_leaves(&item.tree, &mut Vec::new(), &mut leaves);
-        for leaf in leaves {
-            let names: Vec<String> = leaf.segments.iter().map(ToString::to_string).collect();
-            if let Some(resolved) = self.resolve(&names, true) {
-                let named = leaf
-                    .segments
-                    .iter()
-                    .find(|s| !["crate", "self", "super"].iter().any(|root| *s == root));
-                let at = line(
-                    named
-                        .or(leaf.segments.first())
-                        .map_or(item.use_token.span, |s| s.span()),
-                );
-                self.judge(at, &resolved, leaf.alias.as_deref(), leaf.glob);
-            }
-        }
-    }
-
-    fn visit_item_extern_crate(&mut self, item: &'ast syn::ItemExternCrate) {
-        if item.ident == "self"
-            && let Some((_, alias)) = &item.rename
-        {
-            self.judge(
-                line(item.ident.span()),
-                &[],
-                Some(&alias.to_string()),
-                false,
-            );
-        }
-    }
-
-    fn visit_path(&mut self, path: &'ast syn::Path) {
-        if path.leading_colon.is_none() && path.segments.len() > 1 {
-            let names: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
-            if let Some(resolved) = self.resolve(&names, false) {
-                self.judge(line(path.segments[0].ident.span()), &resolved, None, false);
-            }
-        }
-        visit::visit_path(self, path);
-    }
-
-    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        visit::visit_macro(self, mac);
-        visit_macro_arguments(self, mac);
-    }
-}
-
-fn layers(file: &syn::File, path: &str) -> Findings {
-    let Some(module) = domain_module(path) else {
-        return Vec::new();
-    };
-    let mut visitor = Layers {
-        module,
-        findings: Vec::new(),
-    };
-    visitor.visit_file(file);
-    let unique: BTreeSet<_> = visitor.findings.into_iter().collect();
-    unique.into_iter().collect()
-}
-
 #[derive(Default)]
 struct StackWaits<'p> {
     path: &'p str,
@@ -846,6 +744,10 @@ impl<'ast> Visit<'ast> for PixelRects {
     }
 }
 
+fn in_vana(path: &str) -> bool {
+    VANA.iter().any(|crate_dir| path.starts_with(crate_dir))
+}
+
 fn is_test_file(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     parts[..parts.len() - 1].contains(&"tests") || parts.last() == Some(&"tests.rs")
@@ -890,7 +792,6 @@ const RULES: &[(Scope, Check)] = &[
         },
         device_parts,
     ),
-    (|path| domain_module(path).is_some(), layers),
     (|path| path.starts_with("devices/c606/"), stack_waits),
     (
         |path| {
@@ -900,15 +801,11 @@ const RULES: &[(Scope, Check)] = &[
         capabilities,
     ),
     (
-        |path| {
-            CONSOLE_READERS
-                .iter()
-                .any(|reader| path.starts_with(reader))
-        },
+        |path| in_vana(path) || path.starts_with("packages/shell/"),
         console_reach,
     ),
     (
-        |path| path.starts_with("apps/vana/") && !path.starts_with(COMPOSE) && !is_test_file(path),
+        |path| in_vana(path) && !path.starts_with(COMPOSE) && !is_test_file(path),
         pixel_rects,
     ),
 ];
@@ -1122,9 +1019,9 @@ fn routing_refuses_indirection_and_portable_board_names() {
         assert!(!routing(&parsed(source), portable).is_empty(), "{source}");
     }
     let generated = "include!(concat!(env!(\"OUT_DIR\"), \"/limits.rs\"));";
-    assert!(routing(&parsed(generated), "apps/vana/src/screens/mod.rs").is_empty());
+    assert!(routing(&parsed(generated), "apps/vana-draw/src/lib.rs").is_empty());
     let other = "include!(concat!(env!(\"OUT_DIR\"), \"/other.rs\"));";
-    assert!(!routing(&parsed(other), "apps/vana/src/screens/mod.rs").is_empty());
+    assert!(!routing(&parsed(other), "apps/vana-draw/src/lib.rs").is_empty());
     let seam = "devices/c606/tests/ant_power.rs";
     assert!(
         routing(
@@ -1175,72 +1072,6 @@ fn device_drivers_name_no_composition_module() {
     ] {
         assert!(device_parts(&parsed(source), "").is_empty(), "{source}");
     }
-}
-
-#[test]
-fn layer_rule_resolves_paths_from_the_module() {
-    let recorder = "apps/vana/src/ride/recorder.rs";
-    for source in [
-        "use crate::app::Runtime;",
-        "fn f() { let page = crate::screens::workout::Page::Home; }",
-        "use crate::{ride::log, app::Medium};",
-        "use super::super::app::Medium;",
-        "use super::{super::app::Runtime};",
-        "pub(crate) use crate::screens;",
-        "use crate::*;",
-        "use super::super::*;",
-        "fn f() { super::super::app::x(); }",
-        "fn f() { <crate::app::Runtime as Default>::default(); }",
-        "mod inner { use super::super::super::app::Local; }",
-        "fn f() { assert!(crate::app::ready()); }",
-    ] {
-        assert!(!layers(&parsed(source), recorder).is_empty(), "{source}");
-    }
-    for source in [
-        "use crate as root;",
-        "use crate::{self as root};",
-        "use super::super as root;",
-        "extern crate self as root;",
-    ] {
-        let findings = layers(&parsed(source), recorder);
-        assert!(
-            findings
-                .iter()
-                .any(|(_, reason)| reason.contains(ROOT_ALIAS_RULE)),
-            "{source}"
-        );
-    }
-    for source in [
-        "use crate::ride::log::Status;",
-        "use super::journal::Journal;",
-        "use super::app::Local;",
-        "use self::app::Local;",
-        "use app::Local;",
-        "use device_api::app::X;",
-        "fn f() { self.app.x(); }",
-        "fn f() { crate::application::x(); }",
-        "mod app { pub struct Local; } mod inner { mod deeper { use super::super::app::Local; } }",
-    ] {
-        assert!(layers(&parsed(source), recorder).is_empty(), "{source}");
-    }
-    assert_eq!(
-        lines(layers(
-            &parsed("use crate::{\n    ride::log,\n    app::\n        Medium,\n};"),
-            recorder
-        )),
-        [3]
-    );
-    assert!(
-        layers(
-            &parsed("use crate::app::Runtime;"),
-            "apps/vana/src/app/input.rs"
-        )
-        .is_empty()
-    );
-    assert_eq!(
-        domain_module("apps/vana/src/sensors/mod.rs"),
-        Some(vec!["sensors".to_owned()])
-    );
 }
 
 #[test]

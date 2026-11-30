@@ -4,13 +4,13 @@
 use crate::compose::data::{Data, Metric};
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
-use crate::screens::canvas::{Canvas, Shape};
-use crate::screens::chrome::{Align, Rect, SECONDARY, WHITE};
 use crate::screens::ride::kilometres;
 use crate::screens::ride::map::BAR_MAX_UNITS;
-use crate::screens::scaled::Scaled;
-use crate::screens::workout::Text;
 use firmware_shell::rendering::font::{FaceRole, SPILL};
+use vana_draw::canvas::{Canvas, Shape};
+use vana_draw::chrome::{Align, Rect, SECONDARY, WHITE};
+use vana_draw::scaled::Scaled;
+use vana_draw::text::Text;
 
 pub struct Scale;
 

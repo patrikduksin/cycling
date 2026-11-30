@@ -143,9 +143,9 @@ use crate::devices::{Fitted, Model};
 use device_api::input::{Fixture, Fixtures, Role, Side};
 use device_api::sensors::SensorSet;
 use device_api::storage::Region;
-use vana::Product;
-use vana::screens::Device;
-use vana::screens::scaled::Scaled;
+use vana_domain::Product;
+use vana_draw::Device;
+use vana_draw::scaled::Scaled;
 
 ",
     );
@@ -200,7 +200,7 @@ pub fn all() -> &'static [&'static Model] {{
     text
 }
 
-/// VANA's `screens::limits`: the panels firmware and tests lay out for.
+/// `vana_draw::limits`: the panels firmware and tests lay out for.
 pub fn limits_rs(devices: &[Device], models: &[Model]) -> String {
     fn largest<'a>(models: impl Iterator<Item = &'a Model> + Clone) -> (u64, u64) {
         (

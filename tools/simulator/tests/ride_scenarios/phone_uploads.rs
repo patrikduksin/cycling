@@ -51,8 +51,8 @@ fn a_course_loaded_from_the_phone_is_kept_across_a_restart() {
 #[test]
 fn a_workout_added_from_the_phone_is_todays_and_ridden() {
     use device_api::server::Method;
-    use vana::workout::codec::encode;
-    use vana::workout::model::{Block, Intensity, Length, Step, Target, Workout};
+    use vana_domain::workout::codec::encode;
+    use vana_domain::workout::model::{Block, Intensity, Length, Step, Target, Workout};
     const STEPS: &[Step] = &[
         Step::new(
             Intensity::Warmup,
@@ -106,7 +106,7 @@ fn a_workout_added_from_the_phone_is_todays_and_ridden() {
         "{body}"
     );
     let stored = sim
-        .file(vana::workout::today::FILE)
+        .file(vana_domain::workout::today::FILE)
         .expect("the workout file on FILES");
     assert_eq!(stored, &bytes[..]);
     assert_eq!(
@@ -127,12 +127,12 @@ fn a_workout_added_from_the_phone_is_todays_and_ridden() {
     sim.connect_phone();
     let (_, body) = sim.phone_request(Method::Get, "/api/workouts", b"");
     assert!(body.contains(r#""workout":null"#), "{body}");
-    assert_eq!(sim.file(vana::workout::today::FILE), None);
+    assert_eq!(sim.file(vana_domain::workout::today::FILE), None);
     let (status, body) = sim.phone_request(Method::Put, "/api/workouts", &bytes);
     assert_eq!(status, 200, "{body}");
     let (status, _) = sim.phone_request(Method::Delete, "/api/workouts", b"");
     assert_eq!(status, 204);
-    assert_eq!(sim.file(vana::workout::today::FILE), None);
+    assert_eq!(sim.file(vana_domain::workout::today::FILE), None);
     assert!(sim.file("workouts/keep.vw").is_some());
     let (_, today) = sim.command("WORKOUT STATUS");
     assert_eq!(today, "workout=none");

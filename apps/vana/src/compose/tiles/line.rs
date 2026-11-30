@@ -5,14 +5,14 @@
 use crate::compose::data::{Count, Data};
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Arg, Form, Forms, Tile};
-use crate::screens::canvas::Canvas;
-use crate::screens::chrome::{AMBER, Align, GREEN, SECONDARY, WHITE};
 use crate::screens::format::Goes;
-use crate::screens::scaled::Scaled;
-use crate::screens::workout::Text;
 use core::fmt::Write;
 use firmware_shell::rendering::font::FaceRole::{self, Body, Caption, Title};
 use firmware_shell::rendering::font::SPILL;
+use vana_draw::canvas::Canvas;
+use vana_draw::chrome::{AMBER, Align, GREEN, SECONDARY, WHITE};
+use vana_draw::scaled::Scaled;
+use vana_draw::text::Text;
 
 pub struct Line;
 

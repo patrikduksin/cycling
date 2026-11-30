@@ -85,7 +85,7 @@ fn the_ride_lifecycle_walks_from_home_to_ride_done() {
 #[test]
 fn the_ride_after_a_workout_is_a_free_ride() {
     let mut sim = training_rider();
-    sim.start_workout(&vana::workout::fixtures::FTP_TWENTY);
+    sim.start_workout(&vana_domain::workout::fixtures::FTP_TWENTY);
     sim.advance(seconds(20));
     sim.stop_ride();
     assert_eq!(sim.vana_page(), "ride_done");

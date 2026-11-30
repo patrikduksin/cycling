@@ -9,10 +9,10 @@
 //! call does one bounded step. Without a `Terrain` or a ready pack the climb
 //! page keeps its map-free view.
 use super::Runtime;
-use crate::ride::climb_ahead::{self, Forecast, Pinned};
 use device_api::bulk::ReadWrite;
 use firmware_services::pack::{self, Pack};
 use firmware_services::volume::{self, Extent, Sector, TERRAIN, Volume};
+use vana_domain::ride::climb_ahead::{self, Forecast, Pinned};
 
 /// A fix older than this stops the look-ahead (the rider is in a tunnel or
 /// the receiver lost the sky).

@@ -1,14 +1,5 @@
 //! Sensor data intake and the live ride sample built from it.
 use super::{Observations, Runtime};
-use crate::ride::auto::{Motion, Source};
-use crate::ride::breadcrumb::Reported;
-use crate::ride::gps_speed::{GpsSpeed, Ground};
-use crate::ride::log::{Sample, Status};
-use crate::ride::metrics::{Cadence, Gradient, Odometer, Power3s, Speed};
-use crate::ride::wheel_size::{self, Calibrator};
-use crate::sensors::ant::{Crank, Epoch, HeartRate, Power, device_type};
-use crate::sensors::ble_profile::{self, Profile};
-use crate::sensors::radar::{Radar, Warning};
 use device_api::ant::{Ant, CHANNEL_CAPACITY, LinkState, PACKET_CAPACITY, Packet};
 use device_api::ble_transport::Ble;
 use device_api::gps::FixState;
@@ -17,6 +8,15 @@ use device_api::observation::Observation;
 use device_api::positioning::Positioning;
 use firmware_services::network_time;
 use firmware_services::why;
+use vana_domain::ride::auto::{Motion, Source};
+use vana_domain::ride::breadcrumb::Reported;
+use vana_domain::ride::gps_speed::{GpsSpeed, Ground};
+use vana_domain::ride::log::{Sample, Status};
+use vana_domain::ride::metrics::{Cadence, Gradient, Odometer, Power3s, Speed};
+use vana_domain::ride::wheel_size::{self, Calibrator};
+use vana_domain::sensors::ant::{Crank, Epoch, HeartRate, Power, device_type};
+use vana_domain::sensors::ble_profile::{self, Profile};
+use vana_domain::sensors::radar::{Radar, Warning};
 
 /// Decoded readings older than this no longer describe the rider.
 const READING_FRESH_MS: u64 = 3000;
@@ -104,7 +104,7 @@ pub(super) struct Readings {
     epochs: [Option<Epoch>; Decoded::ALL.len()],
     pub(super) battery: BatteryWatch,
     /// Time left at the rate the charge has been falling.
-    pub(super) battery_life: crate::ride::battery_life::BatteryLife,
+    pub(super) battery_life: vana_domain::ride::battery_life::BatteryLife,
     /// When the last battery level toast showed.
     pub(super) battery_news_ms: Option<u64>,
 }
@@ -157,10 +157,10 @@ impl BatteryNews {
         matches!(self, Self::Low(_) | Self::Critical(_))
     }
 
-    pub(super) fn toast(self) -> crate::screens::chrome::Toast {
-        use crate::screens::chrome::{Toast, Tone};
+    pub(super) fn toast(self) -> vana_draw::chrome::Toast {
         use core::fmt::Write;
-        let mut text = crate::screens::workout::Text::<20>::new();
+        use vana_draw::chrome::{Toast, Tone};
+        let mut text = vana_draw::text::Text::<20>::new();
         let tone = match self {
             Self::Charging(percent) => {
                 let _ = write!(text, "CHARGING {percent}%");
@@ -505,7 +505,7 @@ impl Runtime {
         self.sensors.select_profile(profile, previous_connection);
     }
 
-    pub fn radar(&self, now: u64) -> crate::sensors::radar::Snapshot {
+    pub fn radar(&self, now: u64) -> vana_domain::sensors::radar::Snapshot {
         self.readings.radar.snapshot(now)
     }
 

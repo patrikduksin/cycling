@@ -50,6 +50,8 @@ firmware-services = { path = "../../packages/services" }
 firmware-shell = { path = "../../packages/shell" }
 firmware-console = { path = "../../packages/console" }
 vana = { path = "../../apps/vana" }
+vana-domain = { path = "../../apps/vana-domain" }
+vana-draw = { path = "../../apps/vana-draw" }
 
 # Host tests of the phone exchange run its async code on the std time driver.
 [dev-dependencies]

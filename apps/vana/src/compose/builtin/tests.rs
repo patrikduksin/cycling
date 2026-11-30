@@ -1,7 +1,7 @@
 use super::*;
 use crate::compose::input::{Action, Go};
-use crate::screens::panels::ALL;
 use std::vec::Vec;
+use vana_draw::panels::ALL;
 
 fn every_arrangement() -> Vec<Keys> {
     use device_api::input::{Fixture, Fixtures, Role, Side};

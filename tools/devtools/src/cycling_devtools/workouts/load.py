@@ -21,7 +21,7 @@ least), or
 `ftp` [low, high] %, `watts` [low, high], `heart_zone` 1-5, `lthr` [low,
 high] %, `cadence` [low, high] rpm or `ramp` {start, step, every}; none is a
 free ride. `test` may be `twenty` or `ramp`. The encoding is the workout codec
-(`apps/vana/src/workout/codec.rs`).
+(`apps/vana-domain/src/workout/codec.rs`).
 
 The workout becomes today's workout: it goes onto the MMC's FILES volume as
 `workouts/today.vw`, in place of the one before, through the volume transfer

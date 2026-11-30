@@ -4,10 +4,10 @@ use super::{px, specs};
 use crate::compose::data::Data;
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
-use crate::screens::canvas::Canvas;
-use crate::screens::chrome::Rect;
-use crate::screens::scaled::Scaled;
-use crate::screens::theme::LAYOUT;
+use vana_draw::canvas::Canvas;
+use vana_draw::chrome::Rect;
+use vana_draw::scaled::Scaled;
+use vana_draw::theme::LAYOUT;
 
 pub struct Chart;
 

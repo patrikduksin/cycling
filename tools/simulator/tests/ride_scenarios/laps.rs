@@ -31,8 +31,8 @@ fn auto_lap_closes_a_lap_every_set_distance() {
 
 const LOOP_M: f64 = 600.0;
 const _: () = assert!(
-    LOOP_M as u64 * 1_000 > vana::ride::laps::AT_START_MIN_MM
-        && LOOP_M as u64 * 3_600 / 30 > vana::ride::laps::AT_START_MIN_MS,
+    LOOP_M as u64 * 1_000 > vana_domain::ride::laps::AT_START_MIN_MM
+        && LOOP_M as u64 * 3_600 / 30 > vana_domain::ride::laps::AT_START_MIN_MS,
     "the first pass of the start, at 30 km/h, closes a lap"
 );
 
@@ -60,7 +60,7 @@ fn position_laps(sim: &mut Sim) -> usize {
     let rides = sim.rides();
     rides[0]
         .samples()
-        .filter(|s| s.lap == Some(vana::ride::log::LapStart::Position))
+        .filter(|s| s.lap == Some(vana_domain::ride::log::LapStart::Position))
         .count()
 }
 
@@ -111,7 +111,7 @@ fn auto_lap_at_start_counts_each_loop_once_through_gps_jitter() {
 #[ignore = "measurement, run with --ignored --nocapture"]
 fn auto_lap_at_start_detection_table() {
     use shell_simulator::route::{distance_m, from_e7};
-    use vana::ride::log::LapStart;
+    use vana_domain::ride::log::LapStart;
     let start = Route::loop_around(Point::new(-33.45, -70.66), LOOP_M, 0.0).at(0.0);
     println!(
         "| GPS jitter per axis | loops ridden | laps detected | lap began this far past the start (m) |"
@@ -244,7 +244,7 @@ fn laps_are_kept_with_the_ride_in_its_fit_file() {
         }
     }
     let mut fit = Bytes(Vec::new());
-    let plan = vana::ride::fit::write_all(
+    let plan = vana_domain::ride::fit::write_all(
         slots[start..].iter(),
         ride,
         Default::default(),

@@ -387,8 +387,8 @@ fn a_resumed_clear_erases_again_a_sector_its_cut_erase_left_reading_erased() {
     sim.wait_usable();
     assert_eq!(internal_slots(&mut sim), "0", "the wipe finished");
     let erased = sim.device.media.fault.borrow().erased.clone();
-    for sector in 0..vana::ride::log::sectors(shell_simulator::storage::DATA_BYTES) {
-        let offset = sector * vana::ride::log::SECTOR_SIZE;
+    for sector in 0..vana_domain::ride::log::sectors(shell_simulator::storage::DATA_BYTES) {
+        let offset = sector * vana_domain::ride::log::SECTOR_SIZE;
         assert!(
             erased.contains(&(Region::Data, offset)),
             "sector {sector} was erased again"

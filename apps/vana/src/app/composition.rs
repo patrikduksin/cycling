@@ -7,20 +7,20 @@ use super::navigation::To;
 use crate::compose::builtin::{Asks, Laid, Laids, ScreenId};
 use crate::compose::input::{self, Action, Focus, Go, ListAct, OnPage, Owners, Plan, SheetAct};
 use crate::compose::{Flags, Screens};
-use crate::ride::course::nav::Sign;
 use crate::screens::ride::main_flags;
 use crate::screens::touch::Control;
 use crate::screens::workout::Page;
 use device_api::ant::Ant;
 use device_api::input::Role;
 use firmware_services::why;
+use vana_domain::ride::course::nav::Sign;
 
 pub(super) struct Composition {
     laids: Laids,
 }
 
 impl Composition {
-    pub(super) fn new(device: &crate::screens::Device) -> Self {
+    pub(super) fn new(device: &vana_draw::Device) -> Self {
         Self {
             laids: Laids::new(device, Flags::NONE, &Screens::EMPTY),
         }
@@ -38,12 +38,7 @@ impl Composition {
         &mut self.laids
     }
 
-    pub(super) fn show(
-        &mut self,
-        id: ScreenId,
-        device: &crate::screens::Device,
-        changed: &Screens,
-    ) {
+    pub(super) fn show(&mut self, id: ScreenId, device: &vana_draw::Device, changed: &Screens) {
         self.laids.show(id, device, changed);
     }
 }
@@ -140,7 +135,7 @@ impl Runtime {
         let takes = match action {
             Action::CourseOff => self.following(),
             Action::ExtendStep => {
-                self.ride.active().status() == crate::ride::log::Status::Recording
+                self.ride.active().status() == vana_domain::ride::log::Status::Recording
                     && self.step_extendable()
             }
             _ => false,
@@ -219,7 +214,7 @@ impl Runtime {
 
     /// The box of stop `index` of the built-in shown.
     #[cfg(test)]
-    pub(super) fn stop_rect(&mut self, index: usize) -> crate::screens::chrome::Rect {
+    pub(super) fn stop_rect(&mut self, index: usize) -> vana_draw::chrome::Rect {
         self.compose_shown();
         let id = self.screen_id();
         let laid = self.composition.laids.get(id).expect("a built-in shows");
@@ -268,7 +263,7 @@ impl Runtime {
 
     pub(super) fn paused_screen_shown(&self) -> bool {
         self.navigation.page() == crate::screens::workout::Page::Ride
-            && self.ride.active().status() == crate::ride::log::Status::Paused
+            && self.ride.active().status() == vana_domain::ride::log::Status::Paused
             && !self.navigation.pause_hidden()
     }
 

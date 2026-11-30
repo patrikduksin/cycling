@@ -2,12 +2,12 @@ use crate::compose::data::Data;
 use crate::compose::kit::px;
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
-use crate::screens::canvas::Canvas;
-use crate::screens::chrome::Align;
-use crate::screens::scaled::Scaled;
 use crate::screens::sensors::widest;
-use crate::screens::theme::LAYOUT;
 use firmware_shell::rendering::font::SPILL;
+use vana_draw::canvas::Canvas;
+use vana_draw::chrome::Align;
+use vana_draw::scaled::Scaled;
+use vana_draw::theme::LAYOUT;
 
 pub struct SensorHint;
 

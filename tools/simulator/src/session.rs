@@ -1364,15 +1364,13 @@ impl Session {
                 "geometry must be 16..320 wide and 16..512 tall",
             ));
         }
-        let device = vana::screens::scaled::Scaled::fitting(width, height).map_or(
-            &vana::screens::C606,
-            |scaled| {
-                Box::leak(Box::new(vana::screens::Device::of(
+        let device =
+            vana_draw::scaled::Scaled::fitting(width, height).map_or(&vana_draw::C606, |scaled| {
+                Box::leak(Box::new(vana_draw::Device::of(
                     scaled,
                     &crate::models::C606.buttons,
                 )))
-            },
-        );
+            });
         let model = Model {
             name: VIRTUAL,
             width,
@@ -1510,9 +1508,9 @@ impl Session {
         shell.boot_id = boot;
         shell.present();
         let profile = if shell.settings.ble.is_some() {
-            vana::sensors::ble_profile::Profile::from_u8(shell.settings.ble_profile)
+            vana_domain::sensors::ble_profile::Profile::from_u8(shell.settings.ble_profile)
         } else {
-            vana::sensors::ble_profile::Profile::HeartRate
+            vana_domain::sensors::ble_profile::Profile::HeartRate
         };
         {
             use vana::compose::builtin::{Laids, ScreenId};
@@ -1534,7 +1532,7 @@ impl Session {
             shell.draw_rows(|y, pixels| {
                 firmware_shell::shell::Picture::paint(
                     &scene,
-                    &mut vana::screens::chrome::Row::new(y, pixels),
+                    &mut vana_draw::chrome::Row::new(y, pixels),
                 );
             });
         }

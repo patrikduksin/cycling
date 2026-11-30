@@ -1,8 +1,8 @@
 use super::Ground;
 use super::roads::Detail;
-use crate::ride::course::follow::moving;
-use crate::ride::geo::rotation;
 use libm::roundf;
+use vana_domain::ride::course::follow::moving;
+use vana_domain::ride::geo::rotation;
 
 pub type Point = (f32, f32);
 
@@ -161,10 +161,10 @@ impl Projection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::course::follow::MOVING_FROM_MM_S;
-    use crate::ride::geo::TURN;
-    use crate::screens::chrome::Rect;
-    use crate::screens::scaled::BASE;
+    use vana_domain::ride::course::follow::MOVING_FROM_MM_S;
+    use vana_domain::ride::geo::TURN;
+    use vana_draw::chrome::Rect;
+    use vana_draw::scaled::BASE;
 
     const FREE: super::super::Ground =
         super::super::ground(&BASE, super::super::ground_rect(&BASE));

@@ -12,17 +12,18 @@
 //! one is under way, and when the road is clear it returns to the page the
 //! rider was on, unless they changed page during the climb (see
 //! `app::climb_page`).
-use super::Device;
-use super::chrome::{self, Rect};
-use super::icons::SignForm;
-use super::scaled::Scaled;
-use super::workout::{Body, Graphics, Scene, Text, View};
+use super::workout::{Body, Graphics, Scene, View};
 use crate::compose::builtin::ScreenId;
-use crate::ride::laps::Lap;
-use crate::ride::zones::TrainingProfile;
-use crate::sensors::radar::{self, close};
 use core::fmt::Write;
 use firmware_shell::shell::Parts;
+use vana_domain::ride::laps::Lap;
+use vana_domain::ride::zones::TrainingProfile;
+use vana_domain::sensors::radar::{self, close};
+use vana_draw::Device;
+use vana_draw::chrome::{self, Rect};
+use vana_draw::icons::SignForm;
+use vana_draw::scaled::Scaled;
+use vana_draw::text::Text;
 
 pub mod climb;
 mod main;
@@ -40,7 +41,30 @@ pub use map::{
 pub use workout::{Chart as WorkoutChart, Training, chart as workout_chart};
 
 use chrome::{ACCENT, AMBER, POWER, Row};
+
+/// The largest `$size` over the `$panels` VANA can lay out, `$at` naming
+/// each one's `Scaled`: the bound of an array that holds a region of every
+/// panel the build meets. It bounds each panel's own layout, never a scale-1
+/// offset off the largest panel, which a smaller step can outgrow.
+macro_rules! largest {
+    ($panels:expr, |$at:ident| $size:expr) => {{
+        let panels: &[(usize, usize)] = $panels;
+        let mut largest = 0;
+        let mut i = 0;
+        while i < panels.len() {
+            if let Some($at) = vana_draw::scaled::Scaled::fitting(panels[i].0, panels[i].1) {
+                let size = $size;
+                if size > largest {
+                    largest = size;
+                }
+            }
+            i += 1;
+        }
+        largest
+    }};
+}
 pub(super) use chrome::{RED, WHITE};
+pub(crate) use largest;
 
 /// The radar strip and its divider.
 pub(crate) const RADAR_WIDTH: usize = 28;
@@ -661,7 +685,7 @@ pub fn paused_readings() -> heapless::Vec<&'static str, 7> {
 pub(crate) fn shown(
     out: &mut impl Write,
     active_secs: u64,
-    sample: &crate::ride::log::Sample,
+    sample: &vana_domain::ride::log::Sample,
     distance_mm: u64,
 ) -> core::fmt::Result {
     let mut values: [Text<12>; 7] = Default::default();
@@ -693,7 +717,7 @@ pub(crate) fn whole(value: &mut Text<12>, reading: Option<impl core::fmt::Displa
 /// The largest box accept gives tile `component` on `device`'s panel: the
 /// tile alone, grown over the whole screen.
 #[cfg(test)]
-pub(crate) fn largest_box(device: &super::Device, component: u8) -> Rect {
+pub(crate) fn largest_box(device: &vana_draw::Device, component: u8) -> Rect {
     use crate::compose::input::Controls;
     use crate::compose::node::{Flags, Node, Size};
     use crate::compose::parse::Screen;
@@ -724,7 +748,7 @@ mod tests {
     #[test]
     fn the_paused_screen_and_end_ride_are_centred() {
         for id in [ScreenId::RidePaused, ScreenId::RideEnd] {
-            for device in crate::screens::panels::ALL {
+            for device in vana_draw::panels::ALL {
                 let laid = Laid::new(id, device, Flags::NONE, None).unwrap();
                 let leaves = laid.leaves();
                 let above = i32::from(leaves[0].rect.top);
@@ -751,7 +775,7 @@ mod tests {
 
     #[test]
     fn longest_pause_lays_out_whole_between_the_cues() {
-        for device in crate::screens::panels::ALL {
+        for device in vana_draw::panels::ALL {
             for auto in [false, true] {
                 let mut view = View::new(Page::Ride, 0, None);
                 view.device = device;
@@ -759,7 +783,7 @@ mod tests {
                 view.auto_paused = auto;
                 view.paused_secs = 359_999;
                 view.active_secs = 359_999;
-                let sample = crate::ride::log::Sample::default();
+                let sample = vana_domain::ride::log::Sample::default();
                 view.totals.add(1000, 999_999_999, &sample, None);
                 let mut view = prepared(view);
                 let scene = view.prepare();
@@ -775,7 +799,7 @@ mod tests {
                 assert_eq!(canvas.shows("Ride on to resume"), auto, "{what}");
                 assert_eq!(canvas.shows("Auto paused"), auto, "{what}");
                 for run in &canvas.runs {
-                    let rect = crate::screens::chrome::Rect {
+                    let rect = vana_draw::chrome::Rect {
                         left: run.columns().start,
                         top: run.top,
                         right: run.columns().end,
@@ -792,8 +816,8 @@ mod tests {
 
     #[test]
     fn end_ride_puts_back_over_move_and_end_over_act() {
-        use crate::screens::cue::Icon;
         use device_api::input::Role;
+        use vana_draw::cue::Icon;
         let view = View::new(Page::EndRide, 0, None);
         let mut view = prepared(view);
         let scene = view.prepare();
@@ -812,9 +836,9 @@ mod tests {
     /// The readings `page` draws, found by drawing it with every reading
     /// at a value nothing else on the page takes.
     fn drawn(page: Option<RidePage>) -> std::vec::Vec<&'static str> {
-        use crate::ride::log::Sample;
         use crate::screens::workout::Page;
         use std::boxed::Box;
+        use vana_domain::ride::log::Sample;
         let sample = Sample {
             speed_mm_s: Some(10_389),
             power_watts: Some(287),
@@ -831,12 +855,12 @@ mod tests {
         view.sample = sample;
         view.power_3s = sample.power_watts;
         let crumbs = Box::leak(Box::new([
-            crate::ride::breadcrumb::Crumb {
+            vana_domain::ride::breadcrumb::Crumb {
                 east: 0.0,
                 north: 0.0,
                 along: 0.0,
             },
-            crate::ride::breadcrumb::Crumb {
+            vana_domain::ride::breadcrumb::Crumb {
                 east: 400.0,
                 north: 300.0,
                 along: 500.0,
@@ -849,7 +873,7 @@ mod tests {
         };
         let frame = Box::leak(Box::default());
         let mut map = MapCache::new(frame);
-        let at = &crate::screens::scaled::BASE;
+        let at = &vana_draw::scaled::BASE;
         map.update(&track, map::ground(at, map::ground_rect(at)));
         match page {
             Some(RidePage::Climb) => view.show_climb(ClimbLent::NONE),
@@ -888,7 +912,7 @@ mod tests {
     /// Each run's text, then each two neighbouring runs joined, as a grade
     /// and its `%` draw.
     fn runs_and_neighbour_pairs(
-        canvas: &crate::screens::canvas::Canvas,
+        canvas: &vana_draw::canvas::Canvas,
     ) -> std::vec::Vec<std::string::String> {
         let runs: std::vec::Vec<std::string::String> = canvas
             .runs
@@ -950,7 +974,7 @@ mod tests {
                 range_mm,
                 closing_speed_cm_s: 0,
             };
-            let at = &crate::screens::scaled::BASE;
+            let at = &vana_draw::scaled::BASE;
             let strip = &strip(at);
             let bottom = usize::from(target_y(target, strip)) + strip.radius;
             assert!(bottom < chrome::TOAST.top, "{range_mm} mm");

@@ -6,15 +6,15 @@ use super::*;
 use crate::app::format::{Event as Wipe, Format, Stage};
 use crate::app::navigation::To;
 use crate::app::power::{AUTO_OFF_MS, Sheet};
-use crate::ride::current::Request;
-use crate::ride::log::Status;
-use crate::screens::chrome::Tone;
 use crate::screens::done::Kept;
 use crate::screens::power::Sheet as View;
 use crate::screens::workout::Page;
-use crate::sensors::ant::device_type::HEART_RATE;
 use device_api::server::Method;
 use std::string::String;
+use vana_domain::ride::current::Request;
+use vana_domain::ride::log::Status;
+use vana_domain::sensors::ant::device_type::HEART_RATE;
+use vana_draw::chrome::Tone;
 
 const MEMORY_SECTORS: usize = 64;
 const HEART_72: [u8; 8] = [0, 0, 0, 0, 0, 0, 1, 72];
@@ -516,17 +516,17 @@ fn a_continuation_segment_on_a_volatile_journal_is_protected() {
 
 #[test]
 fn a_volatile_boot_forgets_what_files_kept_about_its_ride_ids() {
-    use crate::workout::history::{Record, load, save};
+    use vana_domain::workout::history::{Record, load, save};
     let old = Record {
         journal: Medium::Internal.journal(),
         ride_id: 1,
         started_utc_ms: None,
-        name: crate::workout::model::Name::new("OLD RIDE"),
+        name: vana_domain::workout::model::Name::new("OLD RIDE"),
         test: None,
         summary: Default::default(),
     };
     for (mut journal, forgets) in [(in_memory(), true), (Journal::erased(), false)] {
-        let mut card = crate::workout::today::tests::formatted();
+        let mut card = vana_domain::testing::formatted();
         save(&mut card, &old).unwrap();
         let mut runtime = booted(Profile::HeartRate);
         for now in 0..1_000 {

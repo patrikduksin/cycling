@@ -1,9 +1,9 @@
 use super::*;
 use crate::app::navigation::To;
-use crate::ride::log::Status;
 use crate::screens::ride::RidePage;
 use crate::screens::workout::Page;
 use device_api::input::Point;
+use vana_domain::ride::log::Status;
 
 pub(super) fn touch(runtime: &mut Runtime, radio: &mut Radio, points: &[(u16, u16)], now: u64) {
     for (i, &(x, y)) in points.iter().enumerate() {

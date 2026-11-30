@@ -6,7 +6,7 @@ use super::{Builtin, Nodes};
 use crate::compose::input::Buttons;
 use crate::compose::node::Node;
 use crate::compose::tiles::line::Say;
-use crate::screens::cue::Icon;
+use vana_draw::cue::Icon;
 
 pub const BUILTIN: &Builtin = &Builtin {
     tree: || QUESTION.into_iter().collect::<Nodes>(),

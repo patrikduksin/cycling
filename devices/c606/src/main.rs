@@ -171,7 +171,7 @@ async fn main(spawner: embassy_executor::Spawner) -> ! {
     system.reset = board.reset;
     system.crash = board.crash;
     system.heap_min_sampled = esp_alloc::HEAP.free();
-    let profile = vana::sensors::ble_profile::Profile::from_u8(system.settings.ble_profile);
+    let profile = vana_domain::sensors::ble_profile::Profile::from_u8(system.settings.ble_profile);
     #[cfg(feature = "bulk-maintenance")]
     {
         for _ in 0..300 {
@@ -400,13 +400,13 @@ async fn terrain() -> Option<&'static mut vana::app::Terrain> {
     })
 }
 
-const PRODUCT: vana::Product = vana::Product {
+const PRODUCT: vana_domain::Product = vana_domain::Product {
     name: device::fitted::PRODUCT_NAME,
     fit_id: device::fitted::FIT_PRODUCT,
 };
 
-static DEVICE: vana::screens::Device = vana::screens::Device::of(
-    vana::screens::scaled::Scaled::of(device::fitted::PANEL_WIDTH, device::fitted::PANEL_HEIGHT),
+static DEVICE: vana_draw::Device = vana_draw::Device::of(
+    vana_draw::scaled::Scaled::of(device::fitted::PANEL_WIDTH, device::fitted::PANEL_HEIGHT),
     &device::fitted::BUTTONS,
 );
 
@@ -415,7 +415,7 @@ async fn console(
     usb: device::drivers::usb::Usb,
     system: &'static mut FirmwareShell,
     mut world: world::World,
-    profile: vana::sensors::ble_profile::Profile,
+    profile: vana_domain::sensors::ble_profile::Profile,
     trace: &'static mut trace::Trace,
     working: &'static mut Working,
 ) {
@@ -439,8 +439,8 @@ async fn console(
     start_scripts().await;
     let mut terrain_step_max_us = 0u64;
     let ble_selection = system.settings.ble.and_then(|saved| {
-        vana::sensors::ble::selection(
-            vana::sensors::ble_profile::Profile::from_u8(system.settings.ble_profile),
+        vana_domain::sensors::ble::selection(
+            vana_domain::sensors::ble_profile::Profile::from_u8(system.settings.ble_profile),
             saved.name.bytes(),
             saved.address,
         )

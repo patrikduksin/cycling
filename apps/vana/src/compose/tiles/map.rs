@@ -4,11 +4,11 @@
 use crate::compose::data::Data;
 use crate::compose::solve::Placed;
 use crate::compose::tile::{Form, Forms, Tile, forms};
-use crate::screens::canvas::Canvas;
-use crate::screens::chrome::{Align, WHITE};
 use crate::screens::ride::map::Words;
-use crate::screens::scaled::Scaled;
 use firmware_shell::rendering::font::FaceRole;
+use vana_draw::canvas::Canvas;
+use vana_draw::chrome::{Align, WHITE};
+use vana_draw::scaled::Scaled;
 
 pub struct Map;
 

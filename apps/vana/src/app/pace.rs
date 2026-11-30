@@ -12,16 +12,16 @@
 //! a still rest waits for its end, up to `STILL_REST_MS`.
 use super::Runtime;
 use super::presentation::Display;
-use crate::ride::log::{Commit, Sector, Slot};
-use crate::ride::storage::RideStorage;
 use crate::screens::workout::Page;
-use crate::sensors::ant::device_type;
 use device_api::bulk::{Error, OwnedInfo, ReadWrite, SECTOR_SIZE};
 use device_api::display::Display as Panel;
 use device_api::input::InputSource;
 use device_api::power::{Power, State};
 use device_api::storage::OwnedFlash;
 use firmware_shell::shell::Shell;
+use vana_domain::ride::log::{Commit, Sector, Slot};
+use vana_domain::ride::storage::RideStorage;
+use vana_domain::sensors::ant::device_type;
 
 /// The pace while something needs passes: a finger, a sheet, a host.
 pub const BUSY_REST_MS: u64 = 5;

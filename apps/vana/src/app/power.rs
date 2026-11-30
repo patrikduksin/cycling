@@ -164,12 +164,6 @@ state!(Power {
     standby,
 });
 
-impl Default for Power {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Power {
     pub(super) const fn new() -> Self {
         Self {
@@ -481,12 +475,6 @@ impl Standby {
             next_frame_ms: 0,
             dark: false,
         }
-    }
-}
-
-impl Default for Standby {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

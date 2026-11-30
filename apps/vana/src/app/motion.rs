@@ -78,12 +78,6 @@ impl Numbers {
     }
 }
 
-impl Default for Numbers {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl From<&Sample> for Numbers {
     fn from(sample: &Sample) -> Self {
         Self {

@@ -24,12 +24,6 @@ pub(in crate::app) struct Bonding {
     foreign: bool,
 }
 
-impl Default for Bonding {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Bonding {
     pub(in crate::app) const fn new() -> Self {
         Self {

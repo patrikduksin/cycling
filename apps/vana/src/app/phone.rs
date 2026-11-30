@@ -292,12 +292,6 @@ pub(super) struct Phone {
     revision: u32,
 }
 
-impl Default for Phone {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(not(target_os = "none"))]
 impl why::State for Phone {
     fn fields(&self, out: &mut why::Fields<'_>) {

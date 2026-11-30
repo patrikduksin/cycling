@@ -249,12 +249,6 @@ impl BatteryWatch {
     }
 }
 
-impl Default for Readings {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Readings {
     pub(super) const fn new() -> Self {
         Self {

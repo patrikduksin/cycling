@@ -75,12 +75,6 @@ pub struct Wheel {
     pub manual: bool,
 }
 
-impl Default for Wheel {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Wheel {
     pub const fn new() -> Self {
         Self {
@@ -330,12 +324,6 @@ impl DisplayChoice {
             brightness: firmware_shell::preferences::DEFAULT_BRIGHTNESS,
             dim_secs: firmware_shell::preferences::DEFAULT_DIM_TIMEOUT_SECS,
         }
-    }
-}
-
-impl Default for DisplayChoice {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

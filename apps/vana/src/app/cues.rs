@@ -200,12 +200,6 @@ pub(super) struct Played {
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 struct Waiting([bool; 5]);
 
-impl Default for Waiting {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Waiting {
     const fn new() -> Self {
         Self([false; 5])

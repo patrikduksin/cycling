@@ -80,12 +80,6 @@ struct Mean {
     count: u32,
 }
 
-impl Default for Mean {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Mean {
     const fn new() -> Self {
         Self { sum: 0, count: 0 }

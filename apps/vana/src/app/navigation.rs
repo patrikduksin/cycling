@@ -81,12 +81,6 @@ state!(Navigation {
     chime,
 });
 
-impl Default for Navigation {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Navigation {
     pub(super) const fn new() -> Self {
         Self {

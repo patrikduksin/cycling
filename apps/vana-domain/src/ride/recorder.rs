@@ -245,12 +245,6 @@ impl Counters {
     }
 }
 
-impl Default for Counters {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Effect {
     Scan,

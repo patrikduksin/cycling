@@ -38,12 +38,6 @@ pub(super) struct Notices {
     auto_toast: Option<(&'static str, u64)>,
 }
 
-impl Default for Notices {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 state!(Notices {
     message,
     lap_toast,

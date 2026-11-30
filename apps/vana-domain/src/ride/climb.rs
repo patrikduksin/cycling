@@ -95,28 +95,14 @@ impl Steepness {
 }
 
 /// Where the altitude was at a recorded distance and time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 struct Point {
     altitude_dm: i32,
     distance_mm: u64,
     time_ms: u64,
 }
 
-impl Default for Point {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Point {
-    const fn new() -> Self {
-        Self {
-            altitude_dm: 0,
-            distance_mm: 0,
-            time_ms: 0,
-        }
-    }
-
     const ZERO: Point = Point {
         altitude_dm: 0,
         distance_mm: 0,
@@ -296,7 +282,7 @@ pub struct ProfileSample {
     pub grade_tenths: i16,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Climbs {
     distance_mm: u64,
     time_ms: u64,
@@ -320,29 +306,7 @@ pub struct Climbs {
     last: Option<Summary>,
 }
 
-impl Default for Climbs {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Climbs {
-    pub const fn new() -> Self {
-        Self {
-            distance_mm: 0,
-            time_ms: 0,
-            latest: None,
-            next_mm: 0,
-            base_dm: 0,
-            gap: false,
-            profile: Ring::empty(0),
-            window: Ring::empty(Point::new()),
-            vam: Ring::empty((0, 0)),
-            current: None,
-            last: None,
-        }
-    }
-
     /// No ride yet. A constant, so a page without climbs can borrow it.
     pub const NONE: Self = Self {
         distance_mm: 0,

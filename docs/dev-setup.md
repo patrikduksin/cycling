@@ -104,8 +104,9 @@ pin at once and belongs in its own PR with `cargo ci` results.
   [tools/firmware-build](../tools/firmware-build/src/lib.rs), names the
   build by its content and archives its listing in `.local/builds`, links,
   stamps, checks the main stack region and each frame against
-  `devices/<name>/stack-frames.toml`, then saves the image with espflash. The image, its ELF
-  and `stack-frames.md` land in `.local` (`CYCLING_IMAGE_DIR` moves them),
+  `devices/<name>/stack-frames.toml`, then saves the image with espflash.
+  The image, its ELF and `stack-frames.md` land in `.local`
+  (`CYCLING_IMAGE_DIR` moves them),
   and each ELF is archived in the primary checkout's `.local/elf`.
   `cargo dev stack-frames <ELF> --suggest` prints new budgets
   for a deliberate frame change.

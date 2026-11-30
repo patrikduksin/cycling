@@ -163,12 +163,6 @@ impl Scanned {
     }
 }
 
-impl Default for Scanned {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// Where both ride journals stood when their boot scans ended, before VANA
 /// wrote to either: what a trace records so that a replay can start from
 /// the media as they were at power-on.
@@ -201,7 +195,7 @@ impl Ride {
             zone_time: ZoneTime::new(),
             power: PowerTrace::new(),
             trace: Trace::new(),
-            climbs: Climbs::new(),
+            climbs: Climbs::NONE,
             settled: None,
             altitude_fresh: false,
             auto: Auto::new(),

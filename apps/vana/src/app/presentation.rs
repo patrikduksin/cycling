@@ -59,12 +59,6 @@ pub(super) enum Display {
 
 state!(Display = "display");
 
-impl Default for Display {
-    fn default() -> Self {
-        Self::Active { next_frame_ms: 0 }
-    }
-}
-
 impl Display {
     pub(super) fn is_active(self) -> bool {
         matches!(self, Self::Active { .. })

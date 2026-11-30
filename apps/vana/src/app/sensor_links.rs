@@ -60,12 +60,6 @@ pub(super) struct Discovery {
     choice_due_ms: u64,
 }
 
-impl Default for Discovery {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 state!(Discovery {
     scan,
     requested,

@@ -54,12 +54,6 @@ impl Reported {
     }
 }
 
-impl Default for Reported {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 state!(Reported {
     page,
     toast,

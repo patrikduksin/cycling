@@ -71,12 +71,6 @@ impl Fix {
     }
 }
 
-impl Default for Fix {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 struct Latest {

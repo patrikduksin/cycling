@@ -68,12 +68,6 @@ impl Moment {
     }
 }
 
-impl Default for Moment {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// The discharge seen so far.
 #[derive(Clone, Copy, Debug)]
 pub struct BatteryLife {

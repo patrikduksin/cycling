@@ -60,12 +60,6 @@ pub(super) struct Training {
     pub(super) events: Events,
 }
 
-impl Default for Training {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 state!(Training {
     today,
     read_error,

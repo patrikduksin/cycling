@@ -1,14 +1,25 @@
+use core::cell::RefCell;
 use core::convert::Infallible;
 use core::future::Future;
 
-use bt_hci::cmd::{self, AsyncCmd, SyncCmd};
+use bt_hci::cmd::{self, AsyncCmd, Opcode, SyncCmd};
 use bt_hci::controller::{ControllerCmdAsync, ControllerCmdSync};
+use bt_hci::FromHciBytes;
 
-pub struct MockController {}
+pub struct MockController {
+    sent: RefCell<heapless::Vec<Opcode, 8>>,
+}
 
 impl MockController {
     pub fn new() -> Self {
-        Self {}
+        Self {
+            sent: RefCell::new(heapless::Vec::new()),
+        }
+    }
+
+    /// The opcodes of the synchronous commands executed so far, oldest first.
+    pub fn sent(&self) -> heapless::Vec<Opcode, 8> {
+        self.sent.borrow().clone()
     }
 }
 
@@ -85,7 +96,8 @@ impl bt_hci::controller::Controller for MockController {
 
 impl<C: SyncCmd> ControllerCmdSync<C> for MockController {
     fn exec(&self, cmd: &C) -> impl Future<Output = Result<C::Return, cmd::Error<Self::Error>>> {
-        async { todo!() }
+        self.sent.borrow_mut().push(C::OPCODE).unwrap();
+        async { Ok(C::Return::from_hci_bytes(&[0; 64]).unwrap().0) }
     }
 }
 

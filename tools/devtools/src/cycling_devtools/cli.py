@@ -75,7 +75,7 @@ TASKS = [
     task(
         'test-trouble-host',
         'Vendored BLE host tests; their own workspace and target dir, so they run beside test-rust',
-        'cargo test --manifest-path vendor/trouble-host/Cargo.toml --lib --locked',
+        'cargo test --manifest-path vendor/trouble-host/Cargo.toml --lib --locked --features security,peripheral,central,gatt',
     ),
     task(
         'test-python',
@@ -301,14 +301,14 @@ TASKS = [
         f'{DEV}harness.stress companion .local/tests/companion-stress-$(date +%s)',
     ),
     task(
-        'pair',
-        'Pair a phone: make a new link key over USB, save its URL for ble-http and print it as a QR code (--show)',
-        f'{DEV}connectivity.pair',
+        'ble-http',
+        'Send HTTP requests over the bonded, encrypted Bluetooth link as the phone does: ble-http GET /api/status',
+        f'{SYSTEM_PYTHON}connectivity.ble_http',
     ),
     task(
-        'ble-http',
-        'Send HTTP requests over the paired, encrypted Bluetooth link as the phone does: ble-http GET /api/status',
-        f'{SYSTEM_PYTHON}connectivity.ble_http',
+        'ble-security',
+        'Check the phone link refuses unbonded access: ble-security refused | pair [--forget-first] | served | notified',
+        f'{SYSTEM_PYTHON}connectivity.ble_security',
     ),
     task(
         'ble-simulator',

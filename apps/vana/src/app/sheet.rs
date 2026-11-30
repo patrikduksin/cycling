@@ -82,7 +82,7 @@ impl Runtime {
             SheetAct::Phone if self.ride.recording() => {}
             SheetAct::Phone => {
                 self.close_sheet();
-                self.open_phone_page(now);
+                self.open_phone_page();
             }
         }
     }

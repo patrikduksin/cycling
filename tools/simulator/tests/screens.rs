@@ -271,11 +271,13 @@ fn the_phone_page() {
         sim.advance(500);
         sim.open_phone_page();
     });
-    walk.both_looks("phone", "code");
+    walk.both_looks("phone", "window");
     walk.all(|sim| {
-        sim.iphone_on_link(true);
+        sim.iphone_confirms();
         sim.advance(seconds(1));
     });
+    walk.both_looks("phone", "digits");
+    walk.all(Sim::iphone_bonds);
     walk.both_looks("phone", "paired-tick");
     walk.all(|sim| {
         sim.advance(seconds(4));
@@ -289,7 +291,7 @@ fn the_phone_page() {
         sim.open_phone_page();
     });
     walk.both_looks("phone", "paired");
-    walk.guide(|sim| sim.press(Role::Move));
+    walk.guide(|sim| sim.press(Role::Act));
     walk.both_looks("phone", "forget");
 }
 

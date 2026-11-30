@@ -1,8 +1,7 @@
-use super::link::tests::{pairing, Device};
-use super::link::{hello, Pairing, Session};
+use super::link::tests::device;
 use super::shapes::{ContractValue, Fit, Joined, Network, Outcome as Done, Ride, Rides, Today, Wifi};
-use super::state::{Channel, Link, Peer};
-use super::{Vana, PAIRING};
+use super::state::{Link, Peer};
+use super::{Vana, BOND};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use exact_runner::{Answer, DataError, DataSource, Outcome, Response, Store, Value};
@@ -22,36 +21,30 @@ fn heard(plain: &[u8], native: &Json) -> Json {
     json!({ "method": line.next(), "path": line.next(), "body": body, "after_ms": native["after_ms"] })
 }
 
-/// The phone's side under test: the data source, its secrets, and a device
-/// model behind the Swift module's pipe.
 struct Bench {
     vana: Vana,
     store: Store,
-    device: Device,
     heard: Vec<Json>,
     natives: Vec<Json>,
     saved: Option<Json>,
 }
 
 impl Bench {
-    fn unpaired() -> Bench {
-        let store = Store::new(Vana::default().grants(), []);
+    fn kept(word: Option<&str>) -> Bench {
+        let secrets = word.map(|w| (BOND.to_string(), w.as_bytes().to_vec()));
+        let store = Store::new(Vana::default().grants(), secrets);
         // One the Swift module has answered: sync_tests drives a new one.
         let vana = Vana { heard: true, ..Vana::default() };
-        Bench { vana, store, device: Device::new(pairing()), heard: Vec::new(), natives: Vec::new(), saved: None }
+        Bench { vana, store, heard: Vec::new(), natives: Vec::new(), saved: None }
     }
 
-    fn paired_as(pairing: &Pairing) -> Bench {
-        let store = Store::new(Vana::default().grants(), [(PAIRING.to_string(), pairing.link().into_bytes())]);
-        Bench { store, ..Bench::unpaired() }
+    fn bonded() -> Bench {
+        Bench::kept(Some("bonded"))
     }
 
     fn connected() -> Bench {
-        let mut bench = Bench::paired_as(&pairing());
-        let nonce_p = [0xa0; 16];
-        bench.device.receive(&hello(&nonce_p), |_| unreachable!());
-        let session = Session::open(&pairing(), &nonce_p, &bench.device.nonce_d);
-        bench.vana.companion.link = Link::Connected(Peer { channel: Channel::Ready { channel: 1, session }, ..Peer::default() });
+        let mut bench = Bench::bonded();
+        bench.vana.companion.link = Link::Connected(Peer { channel: Some(1), ..Peer::default() });
         bench
     }
 
@@ -59,24 +52,20 @@ impl Bench {
     fn swift(&mut self, request: &Json, reply: &str) -> Outcome {
         self.natives.push(request.clone());
         match request["op"].as_str().unwrap() {
-            "pair" => {
-                assert_eq!(request["id"], "c6060001");
-                module_reply(json!({ "events": [] }))
-            }
             "exchange" => {
                 let send = B64.decode(request["send"].as_str().unwrap()).unwrap();
-                let at = if request["until"] == "frame" { 0 } else { self.device.sent + 1 };
                 let mut plain = Vec::new();
-                let frames = self.device.receive(&send, |p| {
+                let frames = device(&send, |p| {
                     plain = p.to_vec();
                     reply.as_bytes().to_vec()
                 });
-                if request["until"] == "end" {
-                    self.heard.push(heard(&plain, request));
-                }
-                module_reply(json!({ "at": at, "frames": B64.encode(frames), "unix_ms": NOW_MS }))
+                self.heard.push(heard(&plain, request));
+                module_reply(json!({ "frames": B64.encode(frames), "unix_ms": NOW_MS }))
             }
-            "forget" | "close" => module_reply(json!({ "events": [] })),
+            "open" if !self.vana.companion.link.ready() => {
+                Outcome::Response(Response { status: 500, headers: Vec::new(), body: b"not connected".to_vec() })
+            }
+            "events" | "close" => module_reply(json!({ "events": [] })),
             op => panic!("unexpected op {op}"),
         }
     }
@@ -96,7 +85,7 @@ impl Bench {
                 }
                 None => {
                     let native: Json = serde_json::from_slice(&request.body).unwrap();
-                    let reply = if native["until"] == "end" { replies.next().expect("a reply for each request") } else { &"" };
+                    let reply = if native["op"] == "exchange" { replies.next().expect("a reply for each request") } else { &"" };
                     self.swift(&native, reply)
                 }
             };
@@ -118,58 +107,61 @@ fn fly(source: &str, args: &[Value], replies: &[String]) -> (Vec<Json>, Result<A
 }
 
 #[test]
-fn a_reply_sealed_with_another_key_closes_the_channel() {
+fn a_reply_that_does_not_frame_drops_the_channel_and_the_link_stays() {
     let mut bench = Bench::connected();
     bench.vana.answer(&mut bench.store, "today", &[]).unwrap();
-    let forged = module_reply(json!({ "at": bench.device.sent + 1, "frames": B64.encode([&[32, 0][..], &[0u8; 32]].concat()) }));
-    let Ok(Answer::Later(close)) = bench.vana.parse(&mut bench.store, "today", &[], forged) else { panic!() };
-    let close: Json = serde_json::from_slice(&close.body).unwrap();
-    assert_eq!(close, json!({ "op": "close" }), "a torn session closes its channel; the link stays");
+    let cut = module_reply(json!({ "frames": B64.encode([5, 0, b'H']) }));
+    assert_eq!(bench.vana.parse(&mut bench.store, "today", &[], cut), Err(DataError::Unavailable("the bike computer sent half a frame".into())));
     assert!(bench.vana.companion.link.peer().is_some(), "the peripheral stays connected");
     assert_eq!(
-        bench.vana.parse(&mut bench.store, "today", &[], module_reply(json!({ "events": [] }))),
-        Err(DataError::Unavailable("the bike computer's reply did not authenticate".into()))
+        bench.vana.answer(&mut bench.store, "wifi", &[]),
+        Err(DataError::Unavailable("Not connected to the bike computer".into())),
+        "the channel out of step is not used again"
     );
-    assert!(bench.vana.answer(&mut bench.store, "wifi", &[]).is_err(), "the broken session is not used again");
 }
 
 #[test]
-fn a_join_without_an_encrypted_session_never_sends_the_password() {
-    let mut bench = Bench::paired_as(&pairing());
+fn a_join_without_a_channel_never_sends_the_password() {
+    let mut bench = Bench::bonded();
     let answer = bench.vana.answer(&mut bench.store, "join", &join_args());
     assert_eq!(answer, Err(DataError::Unavailable("Not connected to the bike computer".into())));
     assert!(bench.natives.is_empty());
 }
 
 #[test]
-fn the_password_crosses_the_air_only_sealed() {
+fn forget_asks_the_bike_computer_to_drop_the_bond_then_the_module_forgets_it() {
     let mut bench = Bench::connected();
-    let Ok(Answer::Later(request)) = bench.vana.answer(&mut bench.store, "join", &join_args()) else { panic!() };
-    let native: Json = serde_json::from_slice(&request.body).unwrap();
-    let send = B64.decode(native["send"].as_str().unwrap()).unwrap();
-    assert!(!send.windows(13).any(|w| w == b"correct horse"));
+    let Ok(Answer::Now(v)) = bench.run("unpair", &[], &["HTTP/1.1 204 No Content\r\n\r\n"]) else { panic!() };
+    assert_eq!(bench.heard, [json!({ "method": "DELETE", "path": "/api/phone", "body": "", "after_ms": 0 })]);
+    assert_eq!(bench.natives.last().unwrap(), &json!({ "op": "events", "do": ["rest"] }));
+    let view = bench.vana.view();
+    assert_eq!(v, view.to_value());
+    assert!(!view.paired && view.again && !view.failed, "the rider forgets VANA in Settings too");
+    assert_eq!(bench.store.get(BOND), Some("forgot"));
 }
 
 #[test]
-fn a_scanned_pairing_waits_for_its_handshake_and_forgetting_drops_both() {
-    let mut bench = Bench::unpaired();
-    let link = pairing().link();
-    let answer = bench.run("pair", &[Value::str(&format!(" {link} "))], &[]);
-    assert_eq!(answer, Ok(Answer::Now(Done { ok: true, text: "Pairing".into() }.to_value())));
-    assert_eq!(bench.store.get(PAIRING), None, "kept only once the device proves it holds the same pairing");
-    assert_eq!(bench.natives.last().unwrap(), &json!({ "op": "pair", "id": "c6060001" }), "the module looks for the scanned id");
-
-    let mut bench = Bench::paired_as(&pairing());
-    let answer = bench.run("unpair", &[], &[]);
-    assert_eq!(answer, Ok(Answer::Now(Done { ok: true, text: "Forgot the bike computer".into() }.to_value())));
-    assert_eq!(bench.store.get(PAIRING), None);
-    assert_eq!(bench.natives.last().unwrap(), &json!({ "op": "forget" }));
+fn forget_away_from_the_bike_computer_still_forgets_it_here() {
+    let mut bench = Bench::bonded();
+    bench.vana.companion.link = Link::Connected(Peer::default());
+    let Ok(Answer::Now(_)) = bench.run("unpair", &[], &[]) else { panic!() };
+    assert!(bench.heard.is_empty());
+    let ops: Vec<&Json> = bench.natives.iter().map(|n| &n["op"]).collect();
+    assert_eq!(ops, ["open", "events"]);
+    assert_eq!(bench.natives[1]["do"], json!(["rest"]), "this iPhone lets go all the same");
+    assert_eq!(bench.store.get(BOND), Some("kept"));
+    let view = bench.vana.view();
+    assert_eq!((view.line.as_str(), view.failed), ("The bike computer was not reached and still knows this iPhone. On it, open Phone and tap Forget.", true));
 }
 
 #[test]
-fn a_link_that_is_not_a_pairing_is_refused() {
-    let answer = Bench::unpaired().run("pair", &[Value::str("https://cycling.computer")], &[]);
-    assert_eq!(answer, Err(DataError::Unavailable("That is not a VANA pairing link.".into())));
+fn pair_again_looks_once_more_and_clears_the_refusal() {
+    let mut bench = Bench::kept(Some("refused"));
+    let Ok(Answer::Now(v)) = bench.run("look", &[], &[]) else { panic!() };
+    assert_eq!(bench.natives, [json!({ "op": "events", "do": ["look"] })]);
+    assert_eq!(v, bench.vana.view().to_value());
+    assert!(!bench.vana.view().again);
+    assert_eq!(bench.store.get(BOND), None, "a launch starts unpaired until iOS bonds");
 }
 
 #[test]
@@ -184,9 +176,8 @@ fn a_ride_downloads_to_a_file_for_the_share_sheet() {
     let native: Json = serde_json::from_slice(&request.body).unwrap();
     assert_eq!(native["timeout_ms"], 120_000);
     let send = B64.decode(native["send"].as_str().unwrap()).unwrap();
-    let at = bench.device.sent + 1;
-    let frames = bench.device.receive(&send, |_| response.clone());
-    let reply = module_reply(json!({ "at": at, "frames": B64.encode(frames) }));
+    let frames = device(&send, |_| response.clone());
+    let reply = module_reply(json!({ "frames": B64.encode(frames) }));
     let Ok(Answer::Later(write)) = bench.vana.parse(&mut bench.store, "fit", &args, reply) else { panic!() };
     let write: Json = serde_json::from_slice(write.storage.as_ref().unwrap()).unwrap();
     assert_eq!(write["op"], "fs.writeFile");
@@ -440,7 +431,7 @@ fn a_scan_and_a_forget_finish_when_their_operation_does() {
 }
 
 #[test]
-fn sealed_requests_leave_in_the_order_they_were_sealed() {
+fn requests_leave_in_the_order_they_were_made() {
     let mut bench = Bench::connected();
     for source in ["rides", "today", "wifi"] {
         let Ok(Answer::Later(request)) = bench.vana.answer(&mut bench.store, source, &[]) else { panic!("{source}") };

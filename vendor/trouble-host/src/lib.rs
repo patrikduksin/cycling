@@ -468,6 +468,7 @@ use bt_hci::controller::{ControllerCmdAsync, ControllerCmdSync};
 pub trait SecurityCmds:
     bt_hci::controller::Controller
     + ControllerCmdSync<LeLongTermKeyRequestReply>
+    + ControllerCmdSync<LeLongTermKeyRequestNegativeReply>
     + ControllerCmdAsync<LeEnableEncryption>
     + ControllerCmdSync<LeAddDeviceToResolvingList>
     + ControllerCmdSync<LeRemoveDeviceFromResolvingList>
@@ -483,6 +484,7 @@ pub trait SecurityCmds:
 impl<
         C: bt_hci::controller::Controller
             + ControllerCmdSync<LeLongTermKeyRequestReply>
+            + ControllerCmdSync<LeLongTermKeyRequestNegativeReply>
             + ControllerCmdAsync<LeEnableEncryption>
             + ControllerCmdSync<LeAddDeviceToResolvingList>
             + ControllerCmdSync<LeRemoveDeviceFromResolvingList>
@@ -871,6 +873,14 @@ impl<'stack, C: Controller, P: PacketPool> Stack<'stack, C, P> {
             .connections
             .security_manager
             .set_io_capabilities(io_capabilities);
+    }
+
+    /// Cycling patch: whether a peripheral answers pairing requests. While
+    /// false it refuses each with Pairing Not Supported; bonded peers still
+    /// encrypt with their stored keys. True by default.
+    #[cfg(feature = "security")]
+    pub fn set_pairable(&self, pairable: bool) {
+        self.host.connections.security_manager.set_pairable(pairable);
     }
 
     /// Enable or disable secure connections only mode.

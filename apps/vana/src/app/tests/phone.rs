@@ -6,7 +6,7 @@ use crate::sensors::ant::device_type::HEART_RATE;
 use crate::workout::model::Name;
 use crate::workout::today;
 use device_api::server::{
-    AccessPoint, AccessPointConfig, AccessPointState, Listen, Method, Pairing, PhoneLink, Reach,
+    AccessPoint, AccessPointConfig, AccessPointState, Bond, Listen, Method, PhoneLink, Reach,
     Request, Server,
 };
 use std::string::String;
@@ -37,6 +37,7 @@ pub(super) struct Transport {
     pub(super) revision: Option<u32>,
     /// A ride held what the phone pulls, as VANA last announced.
     pub(super) held: bool,
+    pub(super) bond: Option<device_api::server::Bond>,
 }
 
 impl Transport {
@@ -115,6 +116,9 @@ impl Server for Transport {
         if self.request.as_ref().is_some_and(|r| r.id == id) {
             self.finished = true;
         }
+    }
+    fn bond(&mut self) -> Option<device_api::server::Bond> {
+        self.bond.take()
     }
     fn answer_traces(&mut self, id: u32) -> bool {
         if self.no_traces {
@@ -807,7 +811,7 @@ fn a_ride_that_starts_during_a_course_upload_refuses_it() {
     let mut phone = Upload::new();
     phone.runtime.close_phone();
     phone.step();
-    phone.runtime.follow_pairing(Some(PAIRING));
+    phone.runtime.hold_bond(Some(BOND));
     phone.transport.link = PhoneLink::Connected;
     phone.step();
     assert_eq!(phone.transport.listening, Listen::Bluetooth);
@@ -1121,10 +1125,7 @@ fn holding_move_on_a_map_just_opened_stops_following() {
     }
 }
 
-const PAIRING: Pairing = Pairing {
-    id: [0xc6, 0x06, 0x0a, 0x01],
-    key: [0x5a; 32],
-};
+const BOND: Bond = Bond([0x5a; Bond::BYTES]);
 
 /// A paired `runtime` serving its phone over Bluetooth, with no session;
 /// the phone's link is advertising, as read from the second pass.
@@ -1134,7 +1135,7 @@ pub(super) fn over_bluetooth<'a>(
     now: u64,
 ) -> Phone<'a> {
     attach(runtime);
-    runtime.follow_pairing(Some(PAIRING));
+    runtime.hold_bond(Some(BOND));
     let mut phone = Phone {
         runtime,
         journal,
@@ -1212,13 +1213,35 @@ fn an_unpaired_device_never_serves_bluetooth() {
     assert_eq!(phone.transport.revision, None, "no phone to tell");
 }
 
-/// A paired phone's channel is sealed, so it takes writes as the page does.
+#[test]
+fn a_bonded_device_serves_bluetooth_and_announces_the_revision() {
+    let mut journal = Journal::erased();
+    let (mut runtime, _, now) = saved_ride(&mut journal);
+    attach(&mut runtime);
+    runtime.hold_bond(Some(BOND));
+    let mut phone = Phone {
+        runtime: &mut runtime,
+        journal: &mut journal,
+        transport: Transport::default(),
+        radio: Radio2::default(),
+        now,
+    };
+    phone.transport.link = PhoneLink::Connected;
+    phone.step();
+    assert_eq!(phone.runtime.phone_status(), None, "no Wi-Fi session");
+    assert_eq!(phone.transport.listening, Listen::Bluetooth);
+    assert!(
+        phone.transport.revision.is_some(),
+        "the phone hears the revision"
+    );
+}
+
 #[test]
 fn bluetooth_takes_every_write() {
     let mut phone = Upload::new();
     phone.runtime.close_phone();
     phone.step();
-    phone.runtime.follow_pairing(Some(PAIRING));
+    phone.runtime.hold_bond(Some(BOND));
     phone.transport.link = PhoneLink::Connected;
     phone.step();
     assert_eq!(phone.transport.listening, Listen::Bluetooth);
@@ -1259,8 +1282,8 @@ fn bluetooth_is_served_while_paired_whatever_the_link_does() {
     );
     assert_eq!(phone.runtime.phone_closed(), None);
     let mut reply = String::new();
-    phone.runtime.write_paired(&mut reply).unwrap();
-    assert_eq!(reply, " paired=c6060a01 link=connected");
+    phone.runtime.write_bond(&mut reply).unwrap();
+    assert_eq!(reply, " paired=yes link=connected");
 }
 
 #[test]
@@ -1304,8 +1327,6 @@ fn a_wifi_request_answered_as_its_session_closes_still_needs_the_token() {
     assert_eq!(phone.runtime.take_clock_set(), None, "the clock is not set");
 }
 
-/// The paired phone's sealed request needs no token, also on the pass the
-/// rider's Wi-Fi session opens.
 #[test]
 fn a_bluetooth_request_answered_as_a_session_opens_needs_no_token() {
     let mut journal = Journal::erased();
@@ -1321,30 +1342,19 @@ fn a_bluetooth_request_answered_as_a_session_opens_needs_no_token() {
     assert!(!answer.starts_with("HTTP/1.1 401"), "{answer}");
 }
 
-/// The device hands VANA's pairing to its link at the start of a pass, so
-/// the link read on the pass the pairing changed is still the old phone's.
 #[test]
-fn the_link_read_as_the_pairing_changes_is_the_old_phones() {
+fn a_forgotten_bond_is_served_no_more() {
     let mut journal = Journal::erased();
     let (mut runtime, _, now) = saved_ride(&mut journal);
     let mut phone = over_bluetooth(&mut runtime, &mut journal, now);
     phone.transport.link = PhoneLink::Connected;
     phone.step();
     assert_eq!(phone.runtime.phone_row(), PhoneRow::Connected);
-    phone.runtime.follow_pairing(Some(Pairing {
-        id: [1, 2, 3, 4],
-        key: [9; 32],
-    }));
-    phone.step();
-    assert_eq!(
-        phone.runtime.phone_row(),
-        PhoneRow::Paired,
-        "not the new phone"
+    assert!(
+        !phone.runtime.phone().pairable,
+        "bonded, the window is shut"
     );
-    assert_eq!(phone.transport.listening, Listen::Bluetooth);
-    phone.step();
-    assert_eq!(phone.runtime.phone_row(), PhoneRow::Connected);
-    phone.runtime.follow_pairing(None);
+    phone.runtime.hold_bond(None);
     phone.step();
     assert_eq!(
         phone.transport.listening,
@@ -1352,29 +1362,101 @@ fn the_link_read_as_the_pairing_changes_is_the_old_phones() {
         "unpaired, nothing is served"
     );
     assert_eq!(phone.runtime.phone_row(), PhoneRow::NotPaired);
+    assert!(phone.runtime.phone().pairable);
 }
 
 #[test]
-fn phone_pair_replies_a_fresh_pairing_url_from_hardware_entropy() {
+fn the_phone_forgets_its_bond_over_bluetooth() {
     let mut journal = Journal::erased();
     let (mut runtime, _, now) = saved_ride(&mut journal);
     let mut phone = over_bluetooth(&mut runtime, &mut journal, now);
-    let mut reply = String::new();
-    assert_eq!(phone.runtime.pair_command(&mut reply), "ACCEPTED");
-    let (id, url) = reply.split_once(" url=").unwrap();
-    let id = id.strip_prefix("id=").unwrap();
-    assert_eq!(id.len(), 8);
-    let prefix = std::format!("vanaride://pair?id={id}&k=");
-    assert!(url.starts_with(&prefix), "{url}");
-    assert_eq!(url.len(), prefix.len() + 43);
-    let mut paired = String::new();
-    phone.runtime.write_paired(&mut paired).unwrap();
-    assert_eq!(paired, " paired=pending link=advertising");
-    assert_eq!(phone.runtime.pair_command(&mut String::new()), "BUSY");
+    phone.transport.link = PhoneLink::Connected;
     phone.step();
-    let mut again = String::new();
-    assert_eq!(phone.runtime.pair_command(&mut again), "ACCEPTED");
-    assert_ne!(again, reply);
+    let (head, _) = phone.get(Method::Delete, "/api/phone", "", "");
+    assert!(head.starts_with("HTTP/1.1 204"), "{head}");
+    assert_eq!(
+        phone.runtime.phone(),
+        device_api::server::Phone {
+            bond: None,
+            pairable: true,
+        }
+    );
+    let mut reply = String::new();
+    phone.runtime.write_bond(&mut reply).unwrap();
+    assert_eq!(reply, " paired=none link=connected");
+}
+
+#[test]
+fn a_wifi_page_cannot_forget_the_phone() {
+    let mut journal = Journal::erased();
+    let (mut runtime, _, now) = saved_ride(&mut journal);
+    let mut phone = over_bluetooth(&mut runtime, &mut journal, now);
+    phone.runtime.open_phone(PhoneMode::Home);
+    phone.step();
+    assert_eq!(phone.transport.listening, Listen::Network);
+    let token = phone.token();
+    let (head, _) = phone.get(Method::Delete, "/api/phone", "", &token);
+    assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+    assert_eq!(phone.runtime.phone().bond, Some(BOND));
+}
+
+fn start_ride(phone: &mut Phone, radio: &mut Radio) {
+    let start = phone.now + 1000;
+    phone
+        .runtime
+        .navigation
+        .go(To::Page(crate::screens::workout::Page::Ride));
+    phone
+        .runtime
+        .input_received(press(Role::Act), start, start, radio);
+    phone.now = start;
+    for _ in 0..8 {
+        phone.now += 250;
+        radio.data(HEART_RATE, HEART_72, phone.now);
+        tick(phone.runtime, phone.journal, radio, phone.now);
+        phone.step();
+    }
+    assert!(phone.runtime.ride.recording());
+}
+
+#[test]
+fn an_unpaired_device_opens_no_pairing_window_during_a_ride() {
+    let mut journal = Journal::erased();
+    let (mut runtime, mut radio, now) = saved_ride(&mut journal);
+    let mut phone = over_bluetooth(&mut runtime, &mut journal, now);
+    phone.runtime.hold_bond(None);
+    assert!(
+        phone.runtime.phone().pairable,
+        "unpaired, the window is open"
+    );
+    start_ride(&mut phone, &mut radio);
+    assert_eq!(
+        phone.runtime.phone(),
+        device_api::server::Phone {
+            bond: None,
+            pairable: false,
+        },
+        "no phone pairs, and no digits take over the ride"
+    );
+}
+
+#[test]
+fn the_saved_bond_is_handed_over_before_the_first_pass() {
+    let mut runtime = booted(Profile::HeartRate);
+    runtime.load_preferences(
+        &firmware_shell::preferences::Settings {
+            bond: Some(BOND),
+            ..Default::default()
+        },
+        firmware_shell::preferences::Source::Current,
+    );
+    assert_eq!(
+        runtime.phone(),
+        device_api::server::Phone {
+            bond: Some(BOND),
+            pairable: false,
+        }
+    );
 }
 
 /// A ride keeps the phone's link and its service: the phone reads the
@@ -1391,22 +1473,7 @@ fn a_ride_neither_ends_the_link_nor_the_bluetooth_service() {
     let revision = phone.transport.revision.unwrap();
     assert!(!phone.transport.held);
 
-    let start = phone.now + 1000;
-    phone
-        .runtime
-        .navigation
-        .go(To::Page(crate::screens::workout::Page::Ride));
-    phone
-        .runtime
-        .input_received(press(Role::Act), start, start, &mut radio);
-    phone.now = start;
-    for _ in 0..8 {
-        phone.now += 250;
-        radio.data(HEART_RATE, HEART_72, phone.now);
-        tick(phone.runtime, phone.journal, &mut radio, phone.now);
-        phone.step();
-    }
-    assert!(phone.runtime.ride.recording());
+    start_ride(&mut phone, &mut radio);
     assert_eq!(phone.transport.listening, Listen::Bluetooth);
     assert_eq!(phone.runtime.phone_closed(), None);
     assert_eq!(phone.runtime.phone_row(), PhoneRow::Connected);

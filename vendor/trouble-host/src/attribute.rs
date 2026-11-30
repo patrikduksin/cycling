@@ -1356,16 +1356,18 @@ impl<'r, 'd, T: AsGatt + ?Sized, M: RawMutex, const MAX: usize> CharacteristicBu
         self
     }
 
-    /// Set the write permission for the Client Characteristic Configuration Descriptor for this characteristic
+    /// Set the read and write permission for the Client Characteristic Configuration Descriptor for this characteristic
     ///
     /// Panics if this characteristic does not have a Client Characteristic Configuration Descriptor.
-    pub fn cccd_permission(self, write: PermissionLevel) -> Self {
+    pub fn cccd_permission(self, level: PermissionLevel) -> Self {
         let Some(handle) = self.handle.cccd_handle else {
             panic!("Can't set CCCD permission on characteristics without notify or indicate properties.");
         };
 
-        self.table
-            .with_attribute_mut(handle, |att| att.permissions.write = write);
+        self.table.with_attribute_mut(handle, |att| {
+            att.permissions.read = level;
+            att.permissions.write = level;
+        });
         self
     }
 

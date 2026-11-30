@@ -1,76 +1,37 @@
 #!/usr/bin/python3
-"""Send HTTP requests to a paired C606 over its encrypted Bluetooth link, as the phone does.
+"""Send HTTP requests to the C606 over its bonded, encrypted Bluetooth link, as the phone does.
 
-Pair once with `cycling pair`, which saves the key this tool reads. A paired
-device advertises its sync service whenever it is on and no phone holds its
-link, with its pairing id in the scan response's service data; the tool picks the device
-whose id matches (or takes --address). It opens an LE L2CAP channel on PSM
-0x0081, runs the protocol v2 handshake (vana_link.py) and sends each request
-as sealed frames split into small SDUs, then reads the sealed response frames
-up to the empty one that ends it. Every request goes over the same channel, one
-at a time. Afterwards it drops the link, as a phone that leaves does
-(--keep keeps it).
+The device advertises its sync service whenever it is on, holds a bond or has
+its pairing window open, and no phone holds its link; the tool takes the first
+device advertising it (or --address). It opens an LE L2CAP channel on PSM
+0x0081 at BT_SECURITY_HIGH, so the kernel encrypts with BlueZ's bond or pairs
+first through the agent (`cycling ble-security pair`), and sends each request
+as length-prefixed frames split into small SDUs, then reads the response
+frames up to the empty one that ends it. Every request goes over the same
+channel, one at a time. Afterwards it drops the link, as a phone that leaves
+does (--keep keeps it).
 
 A request is METHOD PATH, optionally followed by a body: inline text, or
 @FILE for a file's bytes.
 
     cycling ble-http GET /api/status GET /api/activities GET /api/workouts
+    cycling ble-http PUT "/api/time?unix_ms=$(date +%s%3N)" GET /api/status
     cycling ble-http POST /api/wifi/scan GET /api/wifi PUT /api/wifi '{"ssid":"x","password":"y"}'
-    cycling ble-http --wrong-key GET /api/status   # the device must close the channel
 """
 
 import argparse
-import ctypes
 import hashlib
 import json
 import os
-import socket
 import struct
 import sys
 import time
 from pathlib import Path
 
-from cycling_devtools.connectivity.vana_link import (
-    NONCE_BYTES,
-    TAG_BYTES,
-    AuthenticationError,
-    Link,
-    Pairing,
-    frame,
-    load_pairing,
-    take_frame,
-)
+from cycling_devtools.connectivity.bluez import PSM, Agent, discover, l2_socket, leave
 
-SYNC_SERVICE = '56414e41-0001-4c69-6e6b-c606c606c606'
-PSM = 0x0081
 METHODS = ('GET', 'HEAD', 'PUT', 'POST', 'DELETE', 'OPTIONS')
-# Ciphertext bytes per phone frame, tag included.
-PHONE_FRAME = 1024
-# Seconds to wait for a device whose service data carries our id before taking one
-# that advertises the sync service with no service data.
-UUID_FALLBACK_S = 4
-
-AF_BLUETOOTH = 31
-BTPROTO_L2CAP = 0
-SOL_BLUETOOTH = 274
-BT_RCVMTU = 13
-BDADDR_LE_PUBLIC = 1
-BDADDR_LE_RANDOM = 2
-
-
-class SockaddrL2(ctypes.Structure):
-    _fields_ = [
-        ('family', ctypes.c_ushort),
-        ('psm', ctypes.c_ushort),
-        ('bdaddr', ctypes.c_ubyte * 6),
-        ('cid', ctypes.c_ushort),
-        ('bdaddr_type', ctypes.c_ubyte),
-    ]
-
-
-def sockaddr(address, kind, psm):
-    raw = bytes(int(part, 16) for part in reversed(address.split(':'))) if address else bytes(6)
-    return SockaddrL2(AF_BLUETOOTH, psm, (ctypes.c_ubyte * 6)(*raw), 0, kind)
+PHONE_FRAME = 256
 
 
 def request_bytes(method, path, body=b''):
@@ -97,26 +58,26 @@ def parse_requests(words):
     return requests
 
 
+def frame(payload):
+    return struct.pack('<H', len(payload)) + payload
+
+
+def take_frame(stream):
+    if len(stream) < 2:
+        return None
+    (length,) = struct.unpack_from('<H', stream)
+    if len(stream) < 2 + length:
+        return None
+    return bytes(stream[2 : 2 + length]), bytes(stream[2 + length :])
+
+
 class Channel:
-    """An open v2 session over a SEQPACKET socket. SDU boundaries carry no meaning either way."""
-
-    def __init__(self, sock, link):
+    def __init__(self, sock):
         self.sock = sock
-        self.link = link
         self.stream = bytearray()
+        self.frames = {'sent': 0, 'received': 0}
 
-    @classmethod
-    def handshake(cls, sock, key, nonce_p=None):
-        nonce_p = nonce_p or os.urandom(NONCE_BYTES)
-        sock.send(frame(nonce_p))
-        channel = cls(sock, None)
-        nonce_d = channel.raw_frame()
-        if len(nonce_d) != NONCE_BYTES:
-            raise ConnectionError(f'device answered the hello with {len(nonce_d)} bytes, not {NONCE_BYTES}')
-        channel.link = Link.derive(key, nonce_p, nonce_d)
-        return channel
-
-    def raw_frame(self):
+    def frame(self):
         while (taken := take_frame(self.stream)) is None:
             try:
                 part = self.sock.recv(4096)
@@ -127,21 +88,22 @@ class Channel:
             self.stream += part
         payload, rest = taken
         self.stream = bytearray(rest)
+        self.frames['received'] += 1
         return payload
 
-    def send(self, plaintext, piece):
-        """Seal `plaintext` into frames of at most PHONE_FRAME bytes and write them as SDUs; the SDU count."""
-        step = PHONE_FRAME - TAG_BYTES
-        wire = b''.join(self.link.send.seal(plaintext[at : at + step]) for at in range(0, len(plaintext), step))
+    def send(self, request, piece):
+        step = PHONE_FRAME - 2
+        parts = [request[at : at + step] for at in range(0, len(request), step)]
+        wire = b''.join(frame(part) for part in parts)
+        self.frames['sent'] += len(parts)
         for at in range(0, len(wire), piece):
             self.sock.send(wire[at : at + piece])
         return -(-len(wire) // piece)
 
     def response(self):
-        """Plaintext frames up to the empty one that ends a response."""
         response = bytearray()
-        while plaintext := self.link.receive.open(self.raw_frame()):
-            response += plaintext
+        while part := self.frame():
+            response += part
         return bytes(response)
 
     def exchange(self, request, piece):
@@ -159,84 +121,6 @@ def split_response(response):
     return lines, body
 
 
-def bluez():
-    import dbus
-
-    bus = dbus.SystemBus()
-    return dbus, bus, dbus.Interface(bus.get_object('org.bluez', '/'), 'org.freedesktop.DBus.ObjectManager')
-
-
-def sync_devices(manager):
-    for path, interfaces in manager.GetManagedObjects().items():
-        device = interfaces.get('org.bluez.Device1')
-        if device and SYNC_SERVICE in [str(uuid).lower() for uuid in device.get('UUIDs', [])]:
-            yield path, device
-
-
-def service_id(device):
-    """The id bytes in a device's sync service data, or None when BlueZ has seen none."""
-    for uuid, value in device.get('ServiceData', {}).items():
-        if str(uuid).lower() == SYNC_SERVICE:
-            return bytes(int(byte) for byte in value)
-    return None
-
-
-def choose(devices, device_id):
-    """(device matching the pairing id, first device without service data); either may be None."""
-    match = fallback = None
-    for device in devices:
-        # Advertising now, or still linked to this machine.
-        if 'RSSI' not in device and not bool(device.get('Connected', False)):
-            continue
-        seen = service_id(device)
-        if seen == device_id and match is None:
-            match = device
-        elif seen is None and fallback is None:
-            fallback = device
-    return match, fallback
-
-
-def discover(seconds, device_id):
-    """(address, address type, how it was found) of the device advertising `device_id`."""
-    dbus, bus, manager = bluez()
-    objects = manager.GetManagedObjects()
-    adapters = [path for path, interfaces in objects.items() if 'org.bluez.Adapter1' in interfaces]
-    if not adapters:
-        raise SystemExit('no Bluetooth adapter on this machine')
-    adapter = dbus.Interface(bus.get_object('org.bluez', adapters[0]), 'org.bluez.Adapter1')
-    adapter.SetDiscoveryFilter(dbus.Dictionary({'Transport': 'le', 'UUIDs': [SYNC_SERVICE]}, signature='sv'))
-    adapter.StartDiscovery()
-    try:
-        deadline = time.monotonic() + seconds
-        fallback_since = None
-        while time.monotonic() < deadline:
-            match, fallback = choose((device for _, device in sync_devices(manager)), device_id)
-            if match is not None:
-                return str(match['Address']), str(match.get('AddressType', 'random')), 'id'
-            if fallback is not None:
-                fallback_since = fallback_since or time.monotonic()
-                if time.monotonic() - fallback_since >= UUID_FALLBACK_S:
-                    return (
-                        str(fallback['Address']),
-                        str(fallback.get('AddressType', 'random')),
-                        'uuid (no service data seen)',
-                    )
-            time.sleep(0.2)
-    finally:
-        adapter.StopDiscovery()
-    raise SystemExit(f'no device advertises pairing id {device_id.hex()}; is it on, paired and not recording?')
-
-
-def leave(address):
-    """Drop the LE link to `address`, as a phone that leaves does."""
-    dbus, bus, manager = bluez()
-    for path, device in sync_devices(manager):
-        if str(device['Address']) == address and bool(device.get('Connected', False)):
-            dbus.Interface(bus.get_object('org.bluez', path), 'org.bluez.Device1').Disconnect()
-            return True
-    return False
-
-
 def adapters():
     try:
         names = sorted(name for name in os.listdir('/sys/class/bluetooth') if name.startswith('hci'))
@@ -245,26 +129,10 @@ def adapters():
     print(json.dumps({'adapters': names}))
 
 
-def connect(address, kind, mtu):
-    libc = ctypes.CDLL(None, use_errno=True)
-    sock = socket.socket(AF_BLUETOOTH, socket.SOCK_SEQPACKET, BTPROTO_L2CAP)
-    local = sockaddr(None, BDADDR_LE_PUBLIC, 0)
-    if libc.bind(sock.fileno(), ctypes.byref(local), ctypes.sizeof(local)) != 0:
-        raise OSError(ctypes.get_errno(), 'bind')
-    sock.setsockopt(SOL_BLUETOOTH, BT_RCVMTU, struct.pack('<H', mtu))
-    peer = sockaddr(address, BDADDR_LE_RANDOM if kind == 'random' else BDADDR_LE_PUBLIC, PSM)
-    sock.settimeout(None)
-    if libc.connect(sock.fileno(), ctypes.byref(peer), ctypes.sizeof(peer)) != 0:
-        raise OSError(ctypes.get_errno(), f'connect {address} psm {PSM:#06x}')
-    return sock
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('requests', nargs='*', help='METHOD PATH [BODY|@FILE] groups, sent in order over one channel')
-    parser.add_argument('--pairing', help="vanaride://pair URL or a file holding one; cycling pair's file by default")
-    parser.add_argument('--wrong-key', action='store_true', help='replace the key with random bytes (refusal proof)')
-    parser.add_argument('--address', help='device address; found by its pairing id when left out')
+    parser.add_argument('--address', help='device address; the first advertising the sync service when left out')
     parser.add_argument('--address-type', default='random', choices=['random', 'public'])
     parser.add_argument('--piece', type=int, default=48, help='bytes per request SDU (splits frames on purpose)')
     parser.add_argument('--mtu', type=int, default=512, help='SDU size this side accepts')
@@ -278,30 +146,23 @@ def main():
         return 0
     try:
         requests = parse_requests(args.requests)
-        pairing = load_pairing(args.pairing)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     if not requests:
         parser.error('give METHOD PATH pairs, such as GET /api/status')
-    if args.wrong_key:
-        pairing = Pairing(pairing.id, os.urandom(len(pairing.key)))
     if args.address:
         address, kind, found = args.address, args.address_type, 'address'
     else:
-        address, kind, found = discover(15, pairing.id)
-    sock = connect(address, kind, args.mtu)
+        address, kind, found = discover(15)
+    Agent()
+    started = time.monotonic()
+    sock = l2_socket(address, kind, 'high', psm=PSM, mtu=args.mtu)
     code = 0
     try:
         sock.settimeout(args.timeout)
-        report = {'device': address, 'found_by': found, 'id': pairing.id_hex, 'wrong_key': args.wrong_key}
-        started = time.monotonic()
-        try:
-            channel = Channel.handshake(sock, pairing.key)
-        except (ConnectionError, TimeoutError) as error:
-            print(json.dumps({**report, 'error': f'handshake: {error}'}))
-            return 1
-        print(json.dumps({**report, 'handshake_ms': round((time.monotonic() - started) * 1000)}))
-        code = run_requests(channel, requests, args)
+        connected_ms = round((time.monotonic() - started) * 1000)
+        print(json.dumps({'device': address, 'found_by': found, 'connect_ms': connected_ms}))
+        code = run_requests(Channel(sock), requests, args)
     finally:
         sock.close()
         if not args.keep:
@@ -317,11 +178,8 @@ def run_requests(channel, requests, args):
             report['request_body_bytes'] = len(body)
         try:
             response, sdus, seconds = channel.exchange(request_bytes(method, path, body), args.piece)
-        except AuthenticationError as error:
-            print(json.dumps({**report, 'error': f'response {error}', 'counters': counters(channel)}))
-            return 1
         except (ConnectionError, TimeoutError) as error:
-            print(json.dumps({**report, 'error': str(error), 'counters': counters(channel)}))
+            print(json.dumps({**report, 'error': str(error), 'frames': channel.frames}))
             return 1
         lines, body = split_response(response)
         report |= {
@@ -331,17 +189,12 @@ def run_requests(channel, requests, args):
             'body_bytes': len(body),
             'body_sha256': hashlib.sha256(body).hexdigest(),
             'ms': round(seconds * 1000),
-            'counters': counters(channel),
+            'frames': dict(channel.frames),
         }
         if args.body or len(body) <= 600:
             report['body'] = body.decode('utf-8', 'replace')
         print(json.dumps(report))
     return 0
-
-
-def counters(channel):
-    """Frames sealed so far in each direction: phone to device, device to phone."""
-    return {'pd': channel.link.send.counter, 'dp': channel.link.receive.counter}
 
 
 if __name__ == '__main__':

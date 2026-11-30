@@ -63,7 +63,7 @@ pub trait Data {
     fn done(&self) -> Option<&crate::screens::done::Done> {
         None
     }
-    fn phone(&self) -> Option<crate::screens::phone::Shown<'_>> {
+    fn phone(&self) -> Option<crate::screens::phone::Shown> {
         None
     }
     /// The swipe-down sheet's brightness, look and sensors, while it shows.

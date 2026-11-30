@@ -65,7 +65,7 @@ pub enum Transport {
     /// TCP: anyone on the access point or the home network.
     #[default]
     Network,
-    /// The paired phone's channel, sealed with the pairing's key.
+    /// The bonded phone's encrypted, authenticated link.
     Bluetooth,
 }
 
@@ -86,28 +86,37 @@ pub enum Listen {
     Off,
     /// TCP on the access point and the home network.
     Network,
-    /// The paired phone's Bluetooth channel and nothing else: every request
-    /// the server presents while it listens here came over that channel,
-    /// sealed with the pairing's key. The link itself does not depend on it:
-    /// the device advertises and holds the link whenever it holds a pairing.
+    /// The bonded phone's Bluetooth channel and nothing else: every request
+    /// the server presents while it listens here came over that encrypted,
+    /// authenticated link. The link itself does not depend on it: the
+    /// device advertises and holds the link whenever it holds a bond.
     Bluetooth,
 }
 
-/// The one phone this device is paired with: the id it advertises, so the
-/// phone tells its own device apart, and the key that seals the link. A new
-/// pairing replaces the old, so the phone before it stops working.
+/// The bonded phone's keys as the Bluetooth stack stores them: identity
+/// address and kind, IRK, LTK and security level. Opaque to the
+/// application: the shell persists the bytes and the device's driver
+/// encodes them. Debug redacts them, and a redacting trace zeroes them.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Pairing {
-    pub id: [u8; 4],
-    pub key: [u8; 32],
+pub struct Bond(pub [u8; Bond::BYTES]);
+
+impl Bond {
+    pub const BYTES: usize = 41;
 }
 
-impl core::fmt::Debug for Pairing {
+impl core::fmt::Debug for Bond {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Pairing")
-            .field("id", &self.id)
-            .finish_non_exhaustive()
+        f.write_str("Bond(..)")
     }
+}
+
+/// What the application hands the phone's transport every pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Phone {
+    pub bond: Option<Bond>,
+    /// The pairing window: no bond, or the rider asked to pair a new phone.
+    /// Outside it the device refuses every pairing.
+    pub pairable: bool,
 }
 
 /// The paired phone's Bluetooth link.
@@ -118,6 +127,11 @@ pub enum PhoneLink {
     #[default]
     Off,
     Advertising,
+    /// A phone is pairing: the device shows these six digits while it
+    /// confirms them by itself.
+    Confirming {
+        digits: u32,
+    },
     /// A phone holds the link.
     Connected,
     /// The radio could not start; no phone can reach it this boot.
@@ -131,6 +145,7 @@ impl PhoneLink {
         match self {
             Self::Off => "off",
             Self::Advertising => "advertising",
+            Self::Confirming { .. } => "confirming",
             Self::Connected => "connected",
             Self::Failed => "failed",
             Self::Unsupported => "unsupported",
@@ -165,7 +180,6 @@ pub trait Server {
     /// The response to request `id` is complete.
     #[request(refreshes)]
     fn finish(&mut self, id: u32);
-    /// The link of the pairing the device was handed, while it holds one.
     #[take]
     fn link(&mut self) -> PhoneLink;
     /// Hand request `id`, for `/api/traces` or a file in it, to the device,
@@ -185,6 +199,12 @@ pub trait Server {
     /// taken, since nothing but the status would answer it.
     #[request(refreshes, repeats)]
     fn announce(&mut self, revision: u32, held: bool);
+    /// A bond the device completed with a phone that the application does
+    /// not hold yet. The device offers it until the application hands it
+    /// back as its bond, then never again. A redacting trace records it
+    /// with every byte zero.
+    #[take(redact)]
+    fn bond(&mut self) -> Option<Bond>;
 }
 
 /// Soft access point settings. The password is WPA2-Personal, 8 to 63 bytes.

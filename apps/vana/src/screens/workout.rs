@@ -99,7 +99,7 @@ pub(super) enum Extra<'a> {
     /// The sensor pages.
     Sensors(&'a super::sensors::Menu),
     Done(&'a super::done::Done),
-    Phone(super::phone::Shown<'a>),
+    Phone(super::phone::Shown),
 }
 
 /// `$name` is the variant's field, or none when `$pat` is another variant.
@@ -124,7 +124,7 @@ impl<'a> Extra<'a> {
         home -> &Home = Self::Home(home) => home;
         sensors -> &'a super::sensors::Menu = Self::Sensors(menu) => *menu;
         done -> &'a super::done::Done = Self::Done(done) => *done;
-        phone -> super::phone::Shown<'a> = Self::Phone(shown) => *shown;
+        phone -> super::phone::Shown = Self::Phone(shown) => *shown;
     }
 }
 
@@ -162,7 +162,6 @@ enum Painted<'v> {
     Home(&'v super::home::Strip),
     Map(Option<&'v ride::FilledMap<'v>>),
     Done(&'v super::done::Done),
-    Code(&'v firmware_services::qr::Code, super::chrome::Rect),
 }
 
 impl<'v> Painted<'v> {
@@ -260,9 +259,6 @@ impl<'v> Scene<'v> {
                     done.paint(&mut row.plain(), theme);
                 }
                 self.paint_canvas(row);
-                if let Painted::Code(code, card) = self.painted {
-                    super::phone::paint(code, card, &mut row.plain());
-                }
                 if let (Painted::Home(strip), Some(theme)) = (self.painted, self.theme) {
                     strip.paint(theme, &mut row.plain());
                 }
@@ -686,11 +682,11 @@ impl<'a> View<'a> {
         self.extra.done()
     }
 
-    pub fn show_phone(&mut self, shown: super::phone::Shown<'a>) {
+    pub fn show_phone(&mut self, shown: super::phone::Shown) {
         self.extra = Extra::Phone(shown);
     }
 
-    pub(super) fn phone(&self) -> Option<super::phone::Shown<'a>> {
+    pub(super) fn phone(&self) -> Option<super::phone::Shown> {
         self.extra.phone()
     }
 
@@ -846,12 +842,7 @@ impl<'a> View<'a> {
                 .and_then(ride::main_status_bar)
                 .map_or(0..0, |bar| bar.top..bar.bottom),
             body: &self.body,
-            painted: match (self.extra.phone(), self.composed()) {
-                (Some(super::phone::Shown::Code(code)), Some(laid)) => laid
-                    .box_of(crate::compose::registry::CODE)
-                    .map_or(Painted::None, |card| Painted::Code(code, card)),
-                _ => self.extra.painted(),
-            },
+            painted: self.extra.painted(),
             radar,
             cues: if over.is_some() { &[] } else { &self.cues },
             toast: self.toast.as_ref().filter(|_| !sheet),

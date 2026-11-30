@@ -9,6 +9,7 @@ pub fn status_field<'a>(status: &'a str, name: &str) -> Option<&'a str> {
         .find_map(|part| part.strip_prefix(name)?.strip_prefix('='))
 }
 
+const ONE_PASS_MS: u64 = 100;
 const WIDGET_RING: (usize, usize) = (40, vana::compose::tiles::home::FACE_UNITS as usize + 9);
 
 impl Sim {
@@ -414,6 +415,40 @@ impl Sim {
             format!("the iPhone {what} the link"),
         );
         self.device.sim_mut().phone_server.phone_on = on;
+    }
+
+    pub fn pair_iphone(&mut self, confirming: u64) {
+        self.iphone_confirms();
+        self.advance(confirming);
+        self.iphone_bonds();
+    }
+
+    pub fn iphone_confirms(&mut self) {
+        self.note(
+            crate::sim::NoteKind::Device,
+            "the iPhone pairs, showing 042917".to_owned(),
+        );
+        self.device.sim_mut().phone_server.confirming = Some(42_917);
+    }
+
+    pub fn iphone_bonds(&mut self) {
+        let server = &mut self.device.sim_mut().phone_server;
+        server.bond = Some(device_api::server::Bond(
+            [0xb0; device_api::server::Bond::BYTES],
+        ));
+        server.phone_on = true;
+        self.advance(ONE_PASS_MS);
+        self.device.sim_mut().phone_server.confirming = None;
+        self.note(
+            crate::sim::NoteKind::Device,
+            "the iPhone holds the link bonded".to_owned(),
+        );
+        self.advance(100);
+        assert_eq!(
+            self.device.sim_mut().phone_server.bond,
+            None,
+            "VANA saved the new bond and handed it back"
+        );
     }
 
     #[track_caller]

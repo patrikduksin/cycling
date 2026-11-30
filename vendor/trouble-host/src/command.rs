@@ -79,6 +79,12 @@ impl<CTX: Clone + Copy> CommandState<CTX> {
         })
     }
 
+    /// Hold an idle command for the controller's own use: a request waits
+    /// until `canceled` releases it.
+    pub fn hold(&self) {
+        self.with_inner(|inner| inner.state = State::Active)
+    }
+
     /// Request that any pending command be canceled
     pub fn cancel(&self, ctx: CTX) {
         self.with_inner(|inner| {

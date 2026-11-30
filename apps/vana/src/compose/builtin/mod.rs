@@ -62,7 +62,8 @@ pub enum ScreenId {
     RideDone,
     /// Home with a workout planned for today.
     HomeToday,
-    PhoneCode,
+    PhoneWindow,
+    PhoneDigits,
     PhoneDone,
     PhonePaired,
     ForgetPhone,
@@ -110,7 +111,8 @@ impl ScreenId {
         Self::ControlSheet,
         Self::RideDone,
         Self::HomeToday,
-        Self::PhoneCode,
+        Self::PhoneWindow,
+        Self::PhoneDigits,
         Self::PhoneDone,
         Self::PhonePaired,
         Self::ForgetPhone,
@@ -134,7 +136,7 @@ impl ScreenId {
             Page::EndRide => Self::RideEnd,
             Page::Done => Self::RideDone,
             Page::LoseRides => Self::LoseRides,
-            Page::Phone => Self::PhoneCode,
+            Page::Phone => Self::PhoneWindow,
         }
     }
 
@@ -175,7 +177,8 @@ impl ScreenId {
                 | Self::RideDone
                 | Self::Home
                 | Self::HomeToday
-                | Self::PhoneCode
+                | Self::PhoneWindow
+                | Self::PhoneDigits
                 | Self::PhoneDone
                 | Self::PhonePaired
                 | Self::ForgetPhone
@@ -237,7 +240,8 @@ impl ScreenId {
 
             Self::RideDone => ride_done::BUILTIN,
             Self::HomeToday => home::TODAY,
-            Self::PhoneCode => phone::CODE_SCREEN,
+            Self::PhoneWindow => phone::WINDOW,
+            Self::PhoneDigits => phone::DIGITS,
             Self::PhoneDone => phone::DONE,
             Self::PhonePaired => phone::PAIRED,
             Self::ForgetPhone => phone::FORGET,

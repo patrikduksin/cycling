@@ -93,13 +93,6 @@ specs! {
             solid: true,
             action: Action::Page(OnPage::Answer(true)),
         },
-        PairNew = 192 => Spec {
-            label: "PAIR NEW",
-            symbol: None,
-            tone: Tone::Info,
-            solid: true,
-            action: Action::Page(OnPage::Pair),
-        },
     }
 }
 

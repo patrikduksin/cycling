@@ -81,14 +81,14 @@ impl Wire<'_> for AppPreferences {
 }
 
 /// The settings record as the shell persists it, its Wi-Fi password and
-/// pairing replaced when `redacting`.
+/// phone bond replaced when `redacting`.
 pub fn encoded(settings: &Settings, redacting: bool) -> [u8; crate::preferences::LENGTH] {
     let mut settings = *settings;
     if redacting && let Some(wifi) = &mut settings.wifi {
         wifi.password = redact::wifi_password(wifi.password);
     }
-    if redacting && let Some(pairing) = &mut settings.pairing {
-        *pairing = redact::PAIRING;
+    if redacting && let Some(bond) = &mut settings.bond {
+        *bond = redact::BOND;
     }
     settings.encode()
 }

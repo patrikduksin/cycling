@@ -158,6 +158,9 @@ impl Server for Phone {
         PhoneLink::Connected
     }
     fn announce(&mut self, _: u32, _: bool) {}
+    fn bond(&mut self) -> Option<device_api::server::Bond> {
+        None
+    }
     fn answer_traces(&mut self, _: u32) -> bool {
         true
     }

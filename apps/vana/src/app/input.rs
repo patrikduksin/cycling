@@ -8,6 +8,7 @@ use super::Runtime;
 use super::mark::MoveReport;
 use super::navigation::{Report, To};
 use crate::ride::log::Status;
+use crate::screens::phone::Shown;
 use crate::screens::ride::RidePage;
 use crate::screens::sensors::Action;
 use crate::screens::touch::{Control, Hit, Owner, Pull, Swipe, TouchEvent};
@@ -175,7 +176,10 @@ impl Runtime {
         let sheet = u32::from(self.power.view().is_some());
         let dark = u32::from(!self.display.is_active());
         let pulled = u32::from(self.sheet_open());
-        Owner(page | subview << 4 | sheet << 12 | dark << 13 | pulled << 14)
+        let pairing = self
+            .pairing_takeover()
+            .map_or(0, |shown| shown.screen() as u32 + 1);
+        Owner(page | subview << 4 | sheet << 12 | dark << 13 | pulled << 14 | pairing << 15)
     }
 
     /// What lies under a finger landing at `point`: the control a tap
@@ -189,15 +193,15 @@ impl Runtime {
         let paused_screen = self.paused_screen_shown();
         let composed = self.composed_hit(point);
         let key = self.key_at(x, y);
+        let takeover = self.pairing_takeover();
         let control = match navigation.page() {
+            _ if takeover == Some(Shown::Tick) => Some(Control::Key(device_api::input::Role::Act)),
+            _ if takeover.is_some() => None,
             // The sensor menu takes its taps itself, as it takes its presses.
             Page::Sensors => Some(Control::Menu(point)),
             _ if composed.is_some() => composed,
             _ if key.is_some() => key,
             Page::Done => Some(Control::Key(device_api::input::Role::Act)),
-            Page::Phone if self.screen_id() == crate::compose::builtin::ScreenId::PhoneDone => {
-                Some(Control::Key(device_api::input::Role::Act))
-            }
             Page::Ride if paused_screen => None,
             // The course sign floats over every ride page, a region of the
             // screen rather than a tile of its tree.
@@ -213,8 +217,8 @@ impl Runtime {
         };
         Hit {
             control,
-            swipes: navigation.page() == Page::Ride,
-            pull: self.pulls_down(y).then_some(Pull::Down),
+            swipes: navigation.page() == Page::Ride && takeover.is_none(),
+            pull: (self.pulls_down(y) && takeover.is_none()).then_some(Pull::Down),
         }
     }
 

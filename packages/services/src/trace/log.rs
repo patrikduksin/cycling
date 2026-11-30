@@ -14,7 +14,7 @@ use core::ops::DerefMut;
 use device_api::connectivity::{Text, WifiConfig, WifiOperation, WifiRedact};
 use device_api::journal::{Journal, Media, MethodId, Pass, Put};
 use device_api::observation::Error;
-use device_api::server::{AccessPointConfig, AccessPointRedact, Request, ServerRedact};
+use device_api::server::{AccessPointConfig, AccessPointRedact, Bond, Request, ServerRedact};
 use device_api::storage::Region;
 
 /// A button or touch report: its block is sealed as soon as it is
@@ -636,6 +636,14 @@ where
             }
             recorded
         });
+        self.write(|w| recorded.put(w));
+    }
+
+    fn bond(&mut self, value: &Bond) {
+        let recorded = match self.redacting {
+            Some(_) => redact::BOND,
+            None => *value,
+        };
         self.write(|w| recorded.put(w));
     }
 }

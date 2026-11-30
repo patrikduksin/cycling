@@ -102,7 +102,6 @@ pub enum OnPage {
     Forget,
     /// Search for sensors again.
     Search,
-    Pair,
 }
 
 /// The owners an action reaches.

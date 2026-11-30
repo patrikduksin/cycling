@@ -431,7 +431,7 @@ async fn console(
         Some(screens) => sdk.attach_screens(screens),
         None => log::warn!("screens: no PSRAM, every screen shows its built-in"),
     }
-    sdk.load_preferences(&system.settings.app, system.settings_source);
+    sdk.load_preferences(&system.settings, system.settings_source);
     sdk.set_latency_clock(|| embassy_time::Instant::now().as_millis());
     sdk.set_micros_clock(|| embassy_time::Instant::now().as_micros());
     sdk.draw_boot(system);
@@ -627,14 +627,10 @@ fn traced_pass(
         let network_time = firmware_services::network_time::snapshot(now, 0, online);
         trace.network_time(network_time, now);
         let token = sdk.phone_status().map(|status| status.token);
-        // The phone's channel is sealed with the pairing VANA names (the
-        // pending one while its code is up), outside the recorded world: the
-        // key never reaches a trace.
-        device::drivers::exchange::set_pairing(&sdk.sealing());
         let log = trace.log;
         log.borrow_mut()
             .session_token(token.as_ref().map(|token| token.bytes()));
-        let handles = world.handles(log, trace.observed, &mut trace.started);
+        let handles = world.handles(log, trace.observed, &mut trace.started, sdk.phone());
         stage_ended(Stage::Observe);
         let mut started = embassy_time::Instant::MIN;
         vana::app::pass(

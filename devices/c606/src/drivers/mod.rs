@@ -1,6 +1,7 @@
 pub mod ant_protocol;
 #[cfg(feature = "hardware")]
 pub mod bluetooth;
+pub mod bonding;
 pub mod boot_slot;
 #[cfg(all(feature = "hardware", feature = "bulk-maintenance"))]
 pub mod bulk_maintenance;
@@ -31,8 +32,6 @@ pub mod radio_control;
 #[cfg(feature = "hardware")]
 pub mod sdmmc;
 pub mod sdmmc_probe;
-#[cfg(any(feature = "hardware", test))]
-pub mod seal;
 #[cfg(feature = "hardware")]
 pub mod sleep;
 pub mod sound_protocol;

@@ -173,26 +173,26 @@ fn a_phone_paired(redacting: bool) -> Vec<u8> {
     }
     let mut sim = sim.boot();
     sim.advance(seconds(1));
-    let (status, out) = sim.command("PHONE PAIR");
-    assert_eq!(status, "ACCEPTED", "{out}");
+    sim.pair_iphone(seconds(1));
     sim.advance(seconds(1));
     let (_, phone) = sim.command("PHONE");
-    assert!(
-        !phone.contains("paired=pending"),
-        "the pairing saved: {phone}"
-    );
+    assert!(phone.contains(" paired=yes "), "the bond saved: {phone}");
     sim.capture()
 }
 
 #[test]
-fn a_redacted_phone_pairing_replays_faithfully_and_holds_no_key() {
+fn a_redacted_phone_bond_replays_faithfully_and_holds_no_key() {
     use shell_simulator::trace::secret::secrets;
     let kept = secrets(&a_phone_paired(false));
-    assert!(
-        kept.iter()
-            .any(|found| found.ends_with("a phone pairing in the shell's settings")),
-        "{kept:?}"
-    );
+    for secret in [
+        "a phone bond the device handed",
+        "a phone bond in the shell's settings",
+    ] {
+        assert!(
+            kept.iter().any(|found| found.ends_with(secret)),
+            "{secret}: {kept:?}"
+        );
+    }
     let capture = a_phone_paired(true);
     assert_eq!(secrets(&capture), [] as [&str; 0]);
 

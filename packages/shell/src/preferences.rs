@@ -8,7 +8,7 @@ pub const DEFAULT_TIMEZONE_MINUTES: i16 = 0;
 pub const DEBOUNCE_MS: u64 = 1_000;
 pub const RETRY_MS: u64 = 5_000;
 const PREFIX: &[u8] = b"cycling";
-const VERSION: u8 = 8;
+const VERSION: u8 = 10;
 pub const LENGTH: usize = layout::APP + APP_CAPACITY;
 /// Bytes reserved for the application's own versioned preference record.
 pub const APP_CAPACITY: usize = 96;
@@ -36,10 +36,9 @@ mod layout {
     pub const BLE_ADDRESS: usize = BLE_ADDRESS_KIND + 1;
     pub const BLE_SERVICE: usize = BLE_ADDRESS + 6;
     pub const BLE_CHARACTERISTIC: usize = BLE_SERVICE + 2;
-    pub const PAIRED: usize = BLE_CHARACTERISTIC + 2;
-    pub const PAIRING_ID: usize = PAIRED + 1;
-    pub const PAIRING_KEY: usize = PAIRING_ID + 4;
-    pub const APP_LEN: usize = PAIRING_KEY + 32;
+    pub const BONDED: usize = BLE_CHARACTERISTIC + 2;
+    pub const BOND: usize = BONDED + 1;
+    pub const APP_LEN: usize = BOND + device_api::server::Bond::BYTES;
     pub const APP: usize = APP_LEN + 1;
 }
 
@@ -87,8 +86,7 @@ pub struct Settings {
     pub wifi: Option<device_api::connectivity::WifiConfig>,
     pub ble: Option<device_api::ble_transport::Selection>,
     pub ble_profile: u8,
-    /// The phone this device is paired with.
-    pub pairing: Option<device_api::server::Pairing>,
+    pub bond: Option<device_api::server::Bond>,
     /// Application preferences, opaque to the shell.
     pub app: AppPreferences,
 }
@@ -103,7 +101,7 @@ impl Default for Settings {
             wifi: None,
             ble: None,
             ble_profile: 0,
-            pairing: None,
+            bond: None,
             app: AppPreferences::EMPTY,
         }
     }
@@ -142,7 +140,7 @@ impl Settings {
                 wifi: None,
                 ble: None,
                 ble_profile: 0,
-                pairing: None,
+                bond: None,
                 app: AppPreferences::EMPTY,
             })
     }
@@ -158,7 +156,7 @@ impl Settings {
             settings.wifi = self.wifi;
             settings.ble = self.ble;
             settings.ble_profile = self.ble_profile;
-            settings.pairing = self.pairing;
+            settings.bond = self.bond;
             settings.app = self.app;
             settings
         })
@@ -175,7 +173,7 @@ impl Settings {
             settings.wifi = self.wifi;
             settings.ble = self.ble;
             settings.ble_profile = self.ble_profile;
-            settings.pairing = self.pairing;
+            settings.bond = self.bond;
             settings.app = self.app;
             settings
         })
@@ -192,7 +190,7 @@ impl Settings {
             settings.wifi = self.wifi;
             settings.ble = self.ble;
             settings.ble_profile = self.ble_profile;
-            settings.pairing = self.pairing;
+            settings.bond = self.bond;
             settings.app = self.app;
             settings
         })
@@ -223,10 +221,9 @@ impl Settings {
             put_u16(&mut output, BLE_SERVICE, ble.service);
             put_u16(&mut output, BLE_CHARACTERISTIC, ble.characteristic);
         }
-        if let Some(pairing) = self.pairing {
-            output[PAIRED] = 1;
-            output[PAIRING_ID..PAIRING_KEY].copy_from_slice(&pairing.id);
-            output[PAIRING_KEY..APP_LEN].copy_from_slice(&pairing.key);
+        if let Some(bond) = self.bond {
+            output[BONDED] = 1;
+            output[BOND..APP_LEN].copy_from_slice(&bond.0);
         }
         put_text(&mut output, APP_LEN, self.app.bytes());
         output
@@ -301,7 +298,7 @@ fn decode_current(payload: &[u8]) -> Option<Settings> {
     }
     match payload[BLE] {
         0 => {
-            if payload[BLE_PROFILE..PAIRED].iter().any(|b| *b != 0) {
+            if payload[BLE_PROFILE..BONDED].iter().any(|b| *b != 0) {
                 return None;
             }
         }
@@ -328,18 +325,12 @@ fn decode_current(payload: &[u8]) -> Option<Settings> {
         }
         _ => return None,
     }
-    settings.pairing = match payload[PAIRED] {
-        0 if payload[PAIRING_ID..APP_LEN].iter().all(|b| *b == 0) => None,
+    settings.bond = match payload[BONDED] {
+        0 if payload[BOND..APP_LEN].iter().all(|b| *b == 0) => None,
         1 => {
-            let mut pairing = device_api::server::Pairing {
-                id: [0; 4],
-                key: [0; 32],
-            };
-            pairing
-                .id
-                .copy_from_slice(&payload[PAIRING_ID..PAIRING_KEY]);
-            pairing.key.copy_from_slice(&payload[PAIRING_KEY..APP_LEN]);
-            Some(pairing)
+            let mut bond = device_api::server::Bond([0; device_api::server::Bond::BYTES]);
+            bond.0.copy_from_slice(&payload[BOND..APP_LEN]);
+            Some(bond)
         }
         _ => return None,
     };
@@ -454,10 +445,9 @@ pub(crate) mod tests {
             characteristic: 0x2a37,
         });
         settings.ble_profile = 1;
-        settings.pairing = Some(device_api::server::Pairing {
-            id: [0xa1, 0, 0, 0x7f],
-            key: [0x5c; 32],
-        });
+        settings.bond = Some(device_api::server::Bond(
+            [0x5c; device_api::server::Bond::BYTES],
+        ));
         assert_eq!(
             decode(Some(&settings.encode())),
             (settings, Source::Current)
@@ -470,7 +460,7 @@ pub(crate) mod tests {
             assert_eq!(updated.wifi, settings.wifi);
             assert_eq!(updated.ble, settings.ble);
             assert_eq!(updated.ble_profile, 1);
-            assert_eq!(updated.pairing, settings.pairing);
+            assert_eq!(updated.bond, settings.bond);
             assert_eq!(decode(Some(&updated.encode())).0, updated);
         }
     }
@@ -478,7 +468,7 @@ pub(crate) mod tests {
     #[test]
     fn corrupt_connectivity_lengths_and_reserved_bytes_are_preserved_as_foreign() {
         let current = Settings::default().encode();
-        for index in [15, 16, 49, 113, 114, 115, 148, 158, 159, 160, 195, 196, 292] {
+        for index in [15, 16, 49, 113, 114, 115, 148, 158, 159, 160, 200, 201, 297] {
             let mut payload = current;
             payload[index] = 255;
             assert_eq!(decode(Some(&payload)).1, Source::Foreign);
@@ -497,12 +487,8 @@ pub(crate) mod tests {
             characteristic: 0x2a37,
         });
         settings.ble_profile = 3;
-        settings.pairing = Some(device_api::server::Pairing {
-            id: [0xde, 0xad, 0xbe, 0xef],
-            key: [0x42; 32],
-        });
-        let mut expected = [0u8; 293];
-        expected[..8].copy_from_slice(b"cycling\x08");
+        let mut expected = [0u8; 298];
+        expected[..8].copy_from_slice(b"cycling\x0a");
         expected[8] = 77;
         expected[9..11].copy_from_slice(&[2, 1]);
         expected[11] = 12;
@@ -521,10 +507,12 @@ pub(crate) mod tests {
         expected[155..157].copy_from_slice(&[0x0d, 0x18]);
         expected[157..159].copy_from_slice(&[0x37, 0x2a]);
         expected[159] = 1;
-        expected[160..164].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
-        expected[164..196].fill(0x42);
-        expected[196] = 3;
-        expected[197..200].copy_from_slice(&[1, 0xd7, 0]);
+        expected[160..201].fill(0x5a);
+        expected[201] = 3;
+        expected[202..205].copy_from_slice(&[1, 0xd7, 0]);
+        settings.bond = Some(device_api::server::Bond(
+            [0x5a; device_api::server::Bond::BYTES],
+        ));
         settings.app = AppPreferences::new(&[1, 0xd7, 0]).unwrap();
         assert_eq!(settings.encode(), expected);
         assert_eq!(decode(Some(&expected)), (settings, Source::Current));
@@ -535,9 +523,9 @@ pub(crate) mod tests {
             (118, 1),
             (148, 2),
             (159, 2),
-            (196, 97),
-            (200, 1),
-            (292, 1),
+            (201, 97),
+            (205, 1),
+            (297, 1),
         ] {
             let mut payload = expected;
             payload[index] = value;
@@ -555,11 +543,11 @@ pub(crate) mod tests {
         unnamed[148] = 0;
         unnamed[149..155].fill(0);
         assert_eq!(decode(Some(&unnamed)).1, Source::Foreign);
-        let mut unpaired = expected;
-        unpaired[159] = 0;
-        assert_eq!(decode(Some(&unpaired)).1, Source::Foreign);
-        unpaired[160..196].fill(0);
-        assert_eq!(decode(Some(&unpaired)).0.pairing, None);
+        let mut unbonded = expected;
+        unbonded[159] = 0;
+        assert_eq!(decode(Some(&unbonded)).1, Source::Foreign);
+        unbonded[160..201].fill(0);
+        assert_eq!(decode(Some(&unbonded)).0.bond, None);
     }
 
     #[test]
@@ -646,10 +634,9 @@ pub(crate) mod tests {
         }
         settings.app = AppPreferences::new(&text(rng, APP_CAPACITY as u64)).unwrap();
         if rng.below(2) == 0 {
-            settings.pairing = Some(device_api::server::Pairing {
-                id: [rng.below(256) as u8; 4],
-                key: [rng.below(256) as u8; 32],
-            });
+            settings.bond = Some(device_api::server::Bond(
+                [rng.below(256) as u8; device_api::server::Bond::BYTES],
+            ));
         }
         settings
     }

@@ -12,13 +12,13 @@ routes nav
   tab activities "/activities"
     ride "/activities/ride/:id"
   tab device "/device"
-    pair "/pair"
     cloud "/cloud"
     wifi "/device/wifi"
 
 shape Device
   paired: bool
-  id: string
+  again: bool
+  sheet: bool
   connected: bool
   ready: bool
   status: string
@@ -94,13 +94,12 @@ fn barInk(bars: number): string = bars >= 3 ? "-exact-label" : bars == 2 ? "-exa
 component Companion
   resource time = exactTime() as shape Time
   resource device = device(time.utcOffset) as shape Device
-  mutation linked as shape Outcome refreshes device then afterLinked
-  mutation unlinked as shape Outcome refreshes device
-  // A screen asks the device only over a channel whose handshake is done.
-  derive open = device.ready
-  resource rides = rides(time.utcOffset) when open as shape Rides
-  resource today = today() when open as shape Today
-  resource wifi = wifi() when open as shape Wifi
+  mutation looked as shape Device refreshes device
+  mutation unlinked as shape Device refreshes device
+  derive deviceReady = device.ready
+  resource rides = rides(time.utcOffset) when deviceReady as shape Rides
+  resource today = today() when deviceReady as shape Today
+  resource wifi = wifi() when deviceReady as shape Wifi
   mutation scanned as shape Outcome refreshes wifi
   mutation joined as shape Joined refreshes wifi then afterJoin
   mutation forgot as shape Outcome refreshes wifi
@@ -116,7 +115,6 @@ component Companion
   state password = ""
   state problem = ""
   state sharing = ""
-  state pasted = ""
   // The Today demo: a pull replays the day.
   state replays = 0
   state replaying = false
@@ -143,13 +141,13 @@ component Companion
   // The screens that ask the device hold its channel while they show.
   task holdWhileViewing when viewing
     after(1, holdNow)
-  task letGoWhenAway when (open and not viewing)
+  task letGoWhenAway when (deviceReady and not viewing)
     after(5000, letGoNow)
 
   task uploadOnLaunch mount
     after(3000, launched)
 
-  task scanOnAppear when (open and nav.tab == "device" and top(nav).name == "wifi")
+  task scanOnAppear when (deviceReady and nav.tab == "device" and top(nav).name == "wifi")
     after(1, scanNow)
 
   action pick(name: string)
@@ -205,17 +203,9 @@ component Companion
     if not failed(clouded)
       nav = go(nav, "/device")
       uploadNow()
-  action editPasted(v: string)
-    pasted = v
-  action pairPasted
-    send linked = pair(pasted)
-    pasted = ""
-  action pairFrom(link: string)
-    send linked = pair(link)
-    nav = go(nav, "/device")
-  action afterLinked
-    if not failed(linked)
-      syncNow()
+  action pairAgain
+    if not pending(looked)
+      send looked = look()
   action unpairNow
     send unlinked = unpair()
   action reloadDevice
@@ -302,29 +292,18 @@ component Companion
                     text "VANA" role="heading" aria-level=1 flex=1
                   list id=`content-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                     refresh=reloadDevice refreshing=pending(synced)
-                    if not device.paired
+                    section
+                      row gap=12 align-items="center" role="status" aria-label=device.status testId="status"
+                        text "Bike Computer" flex=1 min-width="5rem"
+                        column width=8 height=8 border-radius=4 background-color=device.ink
+                        text device.status color="-exact-secondary-label" testId="status-text"
+                      footer
+                        text device.line color=(device.failed ? "vana.red" : "-exact-secondary-label") testId="line"
+                    if device.again
                       section
-                        header
-                          text "Pair Bike Computer"
-                        row
-                          text "1. On the bike computer, swipe down and tap Phone." testId="pair-how"
-                        row
-                          text "2. Point the iPhone Camera at the code."
-                        row
-                          text "3. Tap the VANA link."
-                      section
-                        button commandfor="paste" command="show-modal" disabled=pending(linked) testId="paste-link"
-                          text "Paste Link" font-size="0.8125rem"
-                        footer
-                          text match failure(linked) { case some(f) => f.message, case none => "" } testId="pair-error"
-                    else
-                      section
-                        row gap=12 align-items="center" role="status" aria-label=device.status testId="status"
-                          text "Bike Computer" flex=1 min-width="5rem"
-                          column width=8 height=8 border-radius=4 background-color=device.ink
-                          text device.status color="-exact-secondary-label" testId="status-text"
-                        footer
-                          text device.line color=(device.failed ? "vana.red" : "-exact-secondary-label") testId="line"
+                        button press=pairAgain disabled=pending(looked) testId="pair-again"
+                          text "Pair Again"
+                    if device.paired
                       section
                         row gap=12
                           text "Rides" flex=1 min-width="5rem"
@@ -335,38 +314,18 @@ component Companion
                       section
                         button press=openWifi gap=8 align-items="center" testId="open-wifi"
                           text "Wi-Fi" flex=1
-                          if open
+                          if deviceReady
                             text (wifi.configured ? wifi.ssid : "Off") color="-exact-secondary-label" testId="wifi-summary"
                           image "symbol:forward-chevron"
                       section
                         button commandfor="unpair" command="show-modal" destructive=true testId="unpair"
                           text "Forget This Bike Computer" color="vana.red"
-                  dialog id="paste" role="alertdialog" aria-label="Paste Pairing Link"
-                    text "Paste a vanaride:// pairing link."
-                    input type="url" value=pasted input=editPasted placeholder="vanaride://pair?…" aria-label="Pairing link" testId="pasted"
-                    button press=pairPasted disabled=(pasted == "") commandfor="paste" command="close" testId="paste-confirm"
-                      text "Pair"
-                    button commandfor="paste" command="close" testId="paste-cancel"
-                      text "Cancel"
                   dialog id="unpair" role="alertdialog" aria-label="Forget This Bike Computer?"
-                    text (device.id == "" ? "This iPhone stops connecting to it until you pair again." : `This iPhone stops connecting to bike computer ${device.id} until you pair again.`) testId="unpair-text"
+                    text (device.sheet ? "The bike computer forgets this iPhone, and iOS removes it from this iPhone." : "The bike computer forgets this iPhone, and this iPhone stops connecting to it. Then forget VANA in Settings, Bluetooth.") testId="unpair-text"
                     button press=unpairNow destructive=true commandfor="unpair" command="close" testId="unpair-confirm"
                       text "Forget"
                     button commandfor="unpair" command="close" testId="unpair-cancel"
                       text "Cancel"
-                else if e.name == "pair"
-                  header display="flex" align-items="center" padding="8px 16px"
-                    text "Pair Bike Computer" role="heading" aria-level=2
-                  list id=`content-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
-                    section
-                      row
-                        text "Bike Computer" flex=1
-                        text searchParam(e, "id") color="-exact-secondary-label" testId="pair-id"
-                      footer
-                        text "Keep the code on the screen until this finishes. Pairing replaces any bike computer this iPhone used before, and any iPhone the bike computer knew." testId="pair-note"
-                    section
-                      button press=pairFrom(`vanaride://pair?id=${searchParam(e, "id")}&k=${searchParam(e, "k")}`) testId="pair-confirm"
-                        text "Pair"
                 else if e.name == "cloud"
                   header display="flex" align-items="center" padding="8px 16px"
                     text "Connect Cloud" role="heading" aria-level=2
@@ -384,7 +343,7 @@ component Companion
                 else if e.name == "wifi"
                   header display="flex" align-items="center" padding="8px 16px"
                     text "Wi-Fi" role="heading" aria-level=2
-                  if not open
+                  if not deviceReady
                     EmptyState(symbol="symbol:sf/wifi", title="Not Connected", message="The bike computer connects when it is near and on. Then put it on Wi-Fi here.")
                   else
                     list id=`content-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
@@ -493,7 +452,7 @@ component Companion
                 else
                   header display="flex" align-items="center" padding="8px 16px"
                     text "Activities" role="heading" aria-level=1 flex=1
-                  if not open
+                  if not deviceReady
                     EmptyState(symbol="symbol:sf/bicycle", title="Not Connected", message="The bike computer connects when it is near and on. Then today's workout and your rides show here.")
                   else
                     list id=`content-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0

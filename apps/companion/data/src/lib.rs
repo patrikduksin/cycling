@@ -3,10 +3,10 @@ use base64::Engine;
 use exact_runner::{Answer, DataError, DataSource, HttpScheduling, Outcome, Request, Store, Value};
 use serde_json::{json, Value as Json};
 
-mod aead;
 mod device;
 mod diag;
 mod link;
+mod pairing;
 mod pass;
 mod state;
 mod sync;
@@ -16,9 +16,9 @@ mod wifi;
 mod shapes {
     include!(concat!(env!("OUT_DIR"), "/shapes.rs"));
 }
-use link::Pairing;
 use shapes::{ContractValue, Fit, Outcome as Done};
-use state::{Account, Companion, Event, Link, Pending, Sync};
+use pairing::Bonding;
+use state::{Account, Companion, Event, Link, Sync};
 use std::collections::{HashMap, HashSet};
 use wifi::{Flight, Next, Write};
 
@@ -27,10 +27,6 @@ pub struct Vana {
     companion: Companion,
     secrets_loaded: bool,
     flights: HashMap<String, Flight>,
-    /// A reply failed to authenticate: the channel closes before the source answers.
-    torn: bool,
-    /// What a source answers once its channel has closed.
-    closing: HashMap<String, Result<Value, String>>,
     record: Record,
     /// The last write of the manifest failed: the record in hand may not be
     /// the one on disk, so no receipt goes out until a write succeeds.
@@ -61,20 +57,14 @@ pub(crate) enum Record {
     Read(sync::Manifest),
 }
 
-/// The secret that holds the pairing link.
-const PAIRING: &str = "vana.pairing";
+const BOND: &str = "vana.bond";
 /// The secret that holds the cloud's sync token.
 const CLOUD_TOKEN: &str = "vana.cloud";
 /// A FIT file can be a megabyte at about 40 KB/s.
 const FIT_TIMEOUT_MS: u32 = 120_000;
 const NOT_CONNECTED: &str = "Not connected to the bike computer";
-/// Why the Swift module failed an exchange whose channel the device closed;
-/// VanaLink.swift `peerClosed` says the same.
-const PEER_CLOSED: &str = "closed by the bike computer";
 const TOPIC: &str = "vana.link";
 
-/// Requests leave in the order Rust sealed them: the device refuses a frame
-/// whose counter is not the next one.
 fn native(request: Json) -> Answer {
     let mut request = Request::native(request.to_string().into_bytes());
     request.http = HttpScheduling::Ordered;
@@ -157,7 +147,7 @@ impl Vana {
         if std::mem::replace(&mut self.secrets_loaded, true) {
             return;
         }
-        self.companion.pairing.saved = store.get(PAIRING).and_then(|l| Pairing::parse(l).ok());
+        self.companion.pairing.bond = Bonding::read(store.get(BOND));
         self.companion.cloud = store.get(CLOUD_TOKEN).map(|t| Account(t.to_string()));
     }
 
@@ -176,9 +166,24 @@ impl Vana {
                 Event::PoweredOn => {}
                 e => self.log.note(self.now_ms, e.said()),
             }
+            self.companion.pairing.on(&event);
             self.companion.link.on(event);
         }
         Ok(r)
+    }
+
+    fn keep_bond(&mut self, store: &mut Store) {
+        let word = self.companion.pairing.bond.kept();
+        if !self.secrets_loaded || store.get(BOND) == word {
+            return;
+        }
+        let kept = match word {
+            Some(word) => store.set(BOND, word),
+            None => store.forget(BOND),
+        };
+        if let Err(e) = kept {
+            self.log.note(self.now_ms, format!("the bond's state was not kept: {e:?}"));
+        }
     }
 
     fn view(&self) -> shapes::Device {
@@ -190,24 +195,15 @@ impl Vana {
         state::view(&self.companion, manifest, self.now_ms, self.utc_offset_min)
     }
 
-    fn expire_pending(&mut self) -> bool {
-        let stale = self.companion.pairing.pending.as_ref().is_some_and(|p| self.now_ms - p.since_ms > state::CODE_VALID_MS);
-        if stale {
-            self.companion.pairing.pending = None;
-        }
-        stale
-    }
-
-    /// An HTTP request over the session, `after_ms` from now.
     fn send(&mut self, method: &str, path: &str, body: &str, after_ms: u32, timeout_ms: u32) -> Result<Answer, DataError> {
         self.exchange(method, path, body.as_bytes(), after_ms, timeout_ms).map_err(DataError::Unavailable)
     }
 
     fn exchange(&mut self, method: &str, path: &str, body: &[u8], after_ms: u32, timeout_ms: u32) -> Result<Answer, String> {
-        let Some((channel, session)) = self.companion.link.session() else { return Err(NOT_CONNECTED.into()) };
-        let frames = session.request(&http_request(method, path, body));
+        let Some(channel) = self.companion.link.channel() else { return Err(NOT_CONNECTED.into()) };
+        let frames = link::request(&http_request(method, path, body));
         Ok(native(json!({
-            "op": "exchange", "channel": channel, "send": B64.encode(frames), "until": "end", "after_ms": after_ms, "timeout_ms": timeout_ms,
+            "op": "exchange", "channel": channel, "send": B64.encode(frames), "after_ms": after_ms, "timeout_ms": timeout_ms,
         })))
     }
 
@@ -219,17 +215,9 @@ impl Vana {
         self.send(write.method(), write.path(), &write.body(), after_ms, 15_000)
     }
 
-    /// The device's response to an exchange, opened. The Swift module counts
-    /// the frames the device sent since the channel opened, `nonce_d` first.
     fn response(&mut self, outcome: Outcome) -> Result<Vec<u8>, String> {
         let r = self.module_reply(outcome).inspect_err(|_| self.companion.link.channel_lost())?;
-        let at = r["at"].as_u64().and_then(|at| at.checked_sub(1)).ok_or("the Bluetooth module lost count of frames")?;
-        let frames = bytes(&r, "frames")?;
-        let Some((_, session)) = self.companion.link.session() else { return Err(NOT_CONNECTED.into()) };
-        session.response(at, &frames).inspect_err(|_| {
-            self.companion.link.channel_lost();
-            self.torn = true;
-        })
+        link::response(&bytes(&r, "frames")?).inspect_err(|_| self.companion.link.channel_lost())
     }
 
     fn raw(&mut self, outcome: Outcome) -> Result<String, String> {
@@ -246,25 +234,35 @@ impl Vana {
         }
     }
 
-    /// A request to the Swift module says `fresh` until the module has answered.
-    fn fresh(&self, answer: Result<Answer, DataError>) -> Result<Answer, DataError> {
+    /// A request to the Swift module says `fresh` until the module has
+    /// answered, and carries the pairing's orders, which it carries out first.
+    fn stamp(&mut self, answer: Result<Answer, DataError>) -> Result<Answer, DataError> {
         let Ok(Answer::Later(mut request)) = answer else { return answer };
-        if !self.heard && request.is_native() {
-            if let Ok(Json::Object(mut body)) = serde_json::from_slice::<Json>(&request.body) {
-                if body.contains_key("op") {
+        if !request.is_native() {
+            return Ok(Answer::Later(request));
+        }
+        if let Ok(Json::Object(mut body)) = serde_json::from_slice::<Json>(&request.body) {
+            if body.contains_key("op") {
+                if !self.heard {
                     body.insert("fresh".into(), Json::Bool(true));
-                    request.body = Json::Object(body).to_string().into_bytes();
                 }
+                let orders: Vec<&str> = self.companion.pairing.take_orders().into_iter().map(|op| op.word()).collect();
+                if !orders.is_empty() {
+                    self.log.note(self.now_ms, format!("tell the link: {}", orders.join(", ")));
+                    body.insert("do".into(), json!(orders));
+                }
+                request.body = Json::Object(body).to_string().into_bytes();
             }
         }
         Ok(Answer::Later(request))
     }
 
-    /// Answer `source` with `then` once the channel has closed: a broken
-    /// session is not used again.
-    fn close(&mut self, source: &str, then: Result<Value, String>) -> Answer {
-        self.closing.insert(source.into(), then);
-        native(json!({ "op": "close" }))
+    /// The Device tab once the Swift module has the pairing's orders.
+    fn device_view(&mut self) -> Answer {
+        match self.companion.pairing.has_orders() {
+            true => native(json!({ "op": "events" })),
+            false => Answer::Now(self.view().to_value()),
+        }
     }
 }
 
@@ -276,14 +274,16 @@ impl DataSource for Vana {
     fn answer(&mut self, store: &mut Store, source: &str, args: &[Value]) -> Result<Answer, DataError> {
         self.log.called();
         let answer = self.ask(store, source, args);
+        self.keep_bond(store);
         self.settle_log(&answer);
-        self.fresh(answer)
+        self.stamp(answer)
     }
 
     fn parse(&mut self, store: &mut Store, source: &str, args: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
         let answer = self.resume(store, source, args, outcome);
+        self.keep_bond(store);
         self.settle_log(&answer);
-        self.fresh(answer)
+        self.stamp(answer)
     }
 
     fn app_id(&self) -> &str {
@@ -291,7 +291,7 @@ impl DataSource for Vana {
     }
 
     fn grants(&self) -> &str {
-        "device.bluetooth purpose.bluetooth\ndevice.bluetooth-background\ndevice.background-sync\ndevice.periodic-background-sync\nfs.read app:/cache\nfs.write app:/cache\nfs.read app:/data\nfs.write app:/data\nnet.fetch https://sync.cycling.computer\nsecret.keep vana.pairing\nsecret.keep vana.cloud"
+        "device.bluetooth purpose.bluetooth\ndevice.bluetooth-background\ndevice.background-sync\ndevice.periodic-background-sync\nfs.read app:/cache\nfs.write app:/cache\nfs.read app:/data\nfs.write app:/data\nnet.fetch https://sync.cycling.computer\nsecret.keep vana.bond\nsecret.keep vana.cloud"
     }
 }
 
@@ -307,30 +307,16 @@ impl Vana {
                     _ => native(json!({ "op": "events" })),
                 })
             }
-            "pair" => {
-                let pairing = Pairing::parse(&arg(args, 0)).map_err(DataError::Unavailable)?;
-                let id = pairing.id_hex();
-                // The module keeps the link to the bike computer it already
-                // looks for; the new key still needs its own handshake.
-                if self.companion.pairing.wanted_id().as_ref() == Some(&id) {
-                    if let Some(peer) = self.companion.link.peer() {
-                        peer.proved = false;
-                        peer.struck = false;
-                    }
-                    self.companion.link.channel_lost();
-                } else {
-                    self.companion.link.lost();
-                }
-                self.companion.pairing.pending = Some(Pending { pairing, since_ms: self.now_ms });
-                self.companion.pairing.refused = false;
-                Ok(native(json!({ "op": "pair", "id": id })))
+            "look" => {
+                self.companion.pairing.pair_again();
+                Ok(self.device_view())
             }
             "unpair" => {
-                store.forget(PAIRING).map_err(|e| DataError::Unavailable(format!("{e:?}")))?;
-                self.companion.pairing = Default::default();
-                self.companion.link.lost();
-                self.companion.sync = Sync::default();
-                Ok(native(json!({ "op": "forget" })))
+                let mut job = pass::forget();
+                job.source = source.into();
+                job.since_ms = self.now_ms;
+                self.jobs.insert(source.into(), job);
+                self.drive(source)
             }
             "pass" | "hold" | "upload" | "uploaded" | "note" => {
                 let key = job_key(source, args);
@@ -376,7 +362,6 @@ impl Vana {
                     "hold" if self.companion.held || replaced => pass::pass(),
                     "hold" => pass::Job::new([pass::Step::Release]),
                     "note" => pass::note(),
-                    "pass" if self.expire_pending() => pass::Job::new([pass::Step::LookFor, pass::Step::Load, pass::Step::Pending]),
                     "pass" => pass::pass(),
                     "upload" => pass::Job::new([pass::Step::Load, pass::Step::Pending]),
                     // An id this build does not know, as an earlier build's trace
@@ -441,28 +426,13 @@ impl Vana {
     }
 
     fn resume(&mut self, store: &mut Store, source: &str, args: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
-        if let Some(then) = self.closing.remove(source) {
-            let _ = self.module_reply(outcome);
-            return then.map(Answer::Now).map_err(DataError::Unavailable);
-        }
-        if matches!(source, "pass" | "hold" | "upload" | "uploaded" | "note") {
-            return self.step(store, &job_key(source, args), outcome);
+        if matches!(source, "pass" | "hold" | "upload" | "uploaded" | "note" | "unpair") {
+            return self.step(&job_key(source, args), outcome);
         }
         if source == "cloud" {
-            return self.step(store, "cloud", outcome).map(cloud_settled);
+            return self.step("cloud", outcome).map(cloud_settled);
         }
-        let answer = self.settle(store, source, args, outcome);
-        if !std::mem::take(&mut self.torn) {
-            return answer;
-        }
-        Ok(self.close(
-            source,
-            match answer {
-                Ok(Answer::Now(value)) => Ok(value),
-                Err(DataError::Unavailable(why)) => Err(why),
-                _ => Err("the link broke".into()),
-            },
-        ))
+        self.settle(store, source, args, outcome)
     }
 
     fn settle(&mut self, store: &mut Store, source: &str, args: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
@@ -475,27 +445,16 @@ impl Vana {
                     self.load(outcome);
                     return Ok(native(json!({ "op": "events" })));
                 }
-                if let Err(why) = self.module_reply(outcome) {
-                    if why == NO_MODULE {
-                        self.companion.link = Link::NoBluetooth(state::Radio::Unsupported);
-                    }
-                }
-                if self.expire_pending() {
-                    let aim = match self.companion.pairing.wanted_id() {
-                        Some(id) => json!({ "op": "pair", "id": id }),
-                        None => json!({ "op": "forget" }),
-                    };
-                    return Ok(native(aim));
+                match self.module_reply(outcome) {
+                    Ok(_) => return Ok(self.device_view()),
+                    Err(why) if why == NO_MODULE => self.companion.link = Link::NoBluetooth(state::Radio::Unsupported),
+                    Err(_) => {}
                 }
                 self.view().to_value()
             }
-            "pair" | "unpair" => {
+            "look" => {
                 self.module_reply(outcome).map_err(DataError::Unavailable)?;
-                if let Some(p) = &mut self.companion.pairing.pending {
-                    p.since_ms = self.now_ms;
-                }
-                let text = if source == "pair" { "Pairing" } else { "Forgot the bike computer" };
-                Done { ok: true, text: text.into() }.to_value()
+                return Ok(self.device_view());
             }
             "rides" | "today" => {
                 let body = self.body(outcome).map_err(DataError::Unavailable)?;

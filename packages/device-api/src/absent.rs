@@ -302,6 +302,9 @@ impl Server for Absent {
     fn answer_traces(&mut self, _: u32) -> bool {
         false
     }
+    fn bond(&mut self) -> Option<crate::server::Bond> {
+        None
+    }
 }
 
 #[cfg(test)]

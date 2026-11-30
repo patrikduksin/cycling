@@ -11,15 +11,7 @@
 //! or when a ride starts; then the access point stops and the station
 //! returns to the home network.
 //!
-//! The paired iPhone needs no session. While a pairing seals the link
-//! (`pairing`) and no Wi-Fi session is open, VANA serves Bluetooth requests
-//! as they come, through rides too; the link is the driver's, held until the
-//! phone leaves. The phone's channel is sealed with the pairing's key, so
-//! every route is served on a request that came over it (`Request::via`),
-//! writes included. While the recorder is busy only `/api/status` is
-//! answered; every other route answers 503 `ride` with a `Retry-After`, an
-//! upload under way stops, and the announce says the ride holds what the
-//! phone pulls, so the device does not remind it. VANA announces a sync revision the device publishes to
+//! VANA announces a sync revision the device publishes to
 //! the phone (`Server::announce`), which moves when a ride ends: that saves
 //! a ride and may clear the workout it played. The device offsets it by a
 //! random number each boot, so a new boot, and the trace the one before
@@ -66,7 +58,7 @@ use core::fmt::Write;
 use device_api::bulk::ReadWrite;
 use device_api::connectivity::Text;
 use device_api::server::{
-    AccessPoint, AccessPointConfig, AccessPointState, Listen, Method, Pairing, PhoneLink, Request,
+    AccessPoint, AccessPointConfig, AccessPointState, Bond, Listen, Method, PhoneLink, Request,
     Server, Transport,
 };
 use firmware_services::files;
@@ -74,19 +66,17 @@ use firmware_services::fit::{Counter, Sink};
 use firmware_services::http::{Head, query_value};
 use firmware_services::why;
 
+mod bond;
 pub(in crate::app) mod page;
-mod pairing;
 mod screens;
 mod wifi;
-
-#[cfg(test)]
-pub(in crate::app) use pairing::url as pairing_url;
 
 const PASSWORD_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const PASSWORD_GROUPS: usize = 3;
 const GROUP: usize = 4;
 const SSID_PREFIX: &str = "VANA-";
 const SSID_ALPHABET: &[u8] = b"0123456789ABCDEF";
+const IDLE_LINK_MS: u64 = 500;
 /// A Wi-Fi session without requests ends after this long.
 pub const IDLE_MS: u64 = 10 * 60 * 1000;
 /// What a route refused while the recorder is busy tells the phone to wait.
@@ -186,16 +176,6 @@ struct Session {
     last_request_ms: u64,
     /// The access point start was accepted.
     started: bool,
-}
-
-/// How a pass's pairing seals the phone's link.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Sealing {
-    Unpaired,
-    /// The transport took this pairing at the pass's start.
-    Handed,
-    /// The pairing changed since: the transport takes it at the next pass.
-    Changed,
 }
 
 #[derive(Clone)]
@@ -303,14 +283,11 @@ pub(super) struct Phone {
     work: Option<&'static mut Work>,
     /// A network the phone asked to join, kept past the session it may end.
     join: wifi::Join,
-    /// The phone pairing the shell holds, and a new one waiting to be saved.
-    pairing: pairing::Pairings,
+    pub(super) bonding: bond::Bonding,
     page: page::Flow,
-    /// The paired phone's Bluetooth link, as read this pass.
+    takeover: page::Takeover,
     link: PhoneLink,
-    /// The pairing the device sealed the link with when `link` was read:
-    /// the one `sealing` named on the pass before.
-    handed: Option<Pairing>,
+    link_due: u64,
     /// What the phone pulls last changed at this revision
     /// (`Server::announce`): zero at boot, moved by each ride's end.
     revision: u32,
@@ -334,7 +311,7 @@ impl why::State for Phone {
         out.field("stopping", &self.stopping);
         out.field("last_id", &self.last_id);
         out.field("clear", &self.clear);
-        out.field("paired", &self.pairing.saved().map(|pairing| pairing.id));
+        out.field("paired", &self.bonding.standing().is_some());
         out.field("link", &self.link);
         out.field("revision", &self.revision);
     }
@@ -595,7 +572,6 @@ impl Runtime {
             Some(None) => self.end_session(Closed::Rider),
             None => {}
         }
-        self.draw_seed(ap);
         if let Some(session) = &self.phone.session {
             let idle = now.saturating_sub(session.last_request_ms) > IDLE_MS;
             // The page's own Clear rides keeps the session, which reports
@@ -619,8 +595,7 @@ impl Runtime {
                 self.end_session(Closed::Idle);
             }
         }
-        let sealing = self.follow_link(server, now);
-        let serves_bluetooth = sealing != Sealing::Unpaired && self.phone.work.is_some();
+        let serves_bluetooth = self.follow_link(server, now).is_some() && self.phone.work.is_some();
         let listen = match self.phone.session.as_mut() {
             None => {
                 if !serves_bluetooth {
@@ -670,34 +645,28 @@ impl Runtime {
             self.hold_for_ride(server);
         }
         self.index_step(store, bulk);
-        // The transport takes a changed sealing at the next pass: until
-        // then a Bluetooth request is the old pairing's phone's.
-        if listen == Listen::Bluetooth && sealing == Sealing::Changed {
-            return;
-        }
         self.answer(server, ap, store, bulk, now);
     }
 
-    /// Read the paired phone's link and publish the sync revision to it;
-    /// how a pairing seals the link. A link read on the pass the sealing
-    /// changed is still the old pairing's: it counts as off.
-    fn follow_link(&mut self, server: &mut impl Server, now: u64) -> Sealing {
-        let sealing = self.sealing();
-        let handed = core::mem::replace(&mut self.phone.handed, sealing);
-        self.phone.link = match sealing {
-            Some(_) if sealing == handed => server.link(),
-            _ => PhoneLink::Off,
-        };
-        if sealing.is_none() {
-            return Sealing::Unpaired;
+    fn follow_link(&mut self, server: &mut impl Server, now: u64) -> Option<Bond> {
+        if let Some(bond) = server.bond() {
+            self.bonded(bond);
         }
-        server.announce(self.phone.revision, self.recorder_busy());
+        let bond = self.phone.bonding.standing();
+        let bonded = bond.is_some();
+        let pairing = matches!(
+            self.phone.link,
+            PhoneLink::Confirming { .. } | PhoneLink::Connected
+        );
+        if bonded || pairing || now >= self.phone.link_due {
+            self.phone.link = server.link();
+            self.phone.link_due = now.saturating_add(IDLE_LINK_MS);
+        }
         self.phone_page_linked(self.phone.link, now);
-        if sealing == handed {
-            Sealing::Handed
-        } else {
-            Sealing::Changed
+        if bonded {
+            server.announce(self.phone.revision, self.recorder_busy());
         }
+        bond
     }
 
     /// The recorder is busy: what was indexed no longer lists the journal,
@@ -885,8 +854,7 @@ impl Runtime {
     ) {
         let id = request.id;
         let path = request.path.as_str();
-        // The paired phone's channel is sealed with the pairing's key.
-        let bluetooth = request.via == Transport::Bluetooth;
+        let bonded_phone = request.via == Transport::Bluetooth;
         match (request.method, path) {
             (Method::Get | Method::Head, "/" | "/index.html") => {
                 self.phone.w().text.clear();
@@ -925,7 +893,7 @@ impl Runtime {
                 };
             }
             (Method::Get, "/favicon.ico") => self.reply(id, 404, None),
-            _ if path.starts_with("/api/") && !bluetooth && !self.authorized(request) => {
+            _ if path.starts_with("/api/") && !bonded_phone && !self.authorized(request) => {
                 self.reply(id, 401, Some(r#"{"error":"session"}"#));
             }
             (Method::Get, "/api/status") => self.status_reply(id),
@@ -953,6 +921,10 @@ impl Runtime {
             (Method::Put | Method::Post, "/api/workouts") => self.start_workout(request),
             (Method::Delete, "/api/workouts") => self.delete_workout(request, bulk),
             (Method::Post, "/api/synced") => self.synced(request),
+            (Method::Delete, "/api/phone") if bonded_phone => {
+                self.reply(id, 204, None);
+                self.phone_forgot();
+            }
             (Method::Put | Method::Post, "/api/time") => self.set_time(request, now),
             _ if path == "/api/screens" || path.starts_with("/api/screens/") => {
                 self.route_screens(request);

@@ -176,24 +176,12 @@ fn wifi_routes_need_the_session_token() {
 fn a_paired_phone_scans_and_joins_over_bluetooth_and_the_trace_replays() {
     let mut sim = phone_near_networks();
     sim.disconnect_phone();
-    let (status, reply) = sim.command("PHONE PAIR");
-    assert_eq!(status, "ACCEPTED", "PHONE PAIR: {reply}");
-    let id = reply
-        .strip_prefix("id=")
-        .unwrap()
-        .split(' ')
-        .next()
-        .unwrap()
-        .to_owned();
-    assert!(
-        reply.contains(&format!("url=vanaride://pair?id={id}&k=")),
-        "{reply}"
-    );
+    sim.pair_iphone(seconds(1));
     sim.advance(seconds(3));
     let (status, reply) = sim.command("PHONE");
     assert_eq!(status, "OK");
     assert!(reply.starts_with("state=closed"), "no session: {reply}");
-    assert!(reply.contains(&format!(" paired={id} link=")), "{reply}");
+    assert!(reply.contains(" paired=yes link=connected"), "{reply}");
     let (status, scan) = request(&mut sim, Method::Post, "/api/wifi/scan", "");
     assert_eq!(status, 202, "{scan}");
     let scanned = settled(&mut sim);

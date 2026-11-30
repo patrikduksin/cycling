@@ -243,10 +243,14 @@ impl Runtime {
         let course = self.course().is_some();
         let light = self.light();
         let navigation = &self.navigation;
-        let page = navigation.page();
+        let page = match self.pairing_takeover() {
+            Some(_) => Page::Phone,
+            None => navigation.page(),
+        };
         let zone = self.preferences.options.zone;
         let local = self.shown.live().utc_ms.map(|ms| zone.local(ms / 1000));
         let mut view = navigation.view(local);
+        view.page = page;
         view.device = self.device;
         view.now_ms = now;
         view.active_secs = self.ride.active_ms(now) / 1000;

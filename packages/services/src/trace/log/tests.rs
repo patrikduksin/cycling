@@ -434,7 +434,13 @@ impl Server for Phone {
     fn answer_traces(&mut self, _: u32) -> bool {
         false
     }
+    fn bond(&mut self) -> Option<device_api::server::Bond> {
+        Some(BOND)
+    }
 }
+
+const BOND: device_api::server::Bond =
+    device_api::server::Bond([0xb0; device_api::server::Bond::BYTES]);
 
 impl AccessPoint for Phone {
     fn start(&mut self, _: AccessPointConfig) -> Result<(), Error> {
@@ -477,7 +483,8 @@ fn a_redacting_log_replaces_the_secrets_and_keeps_what_vana_gets() {
             log.borrow_mut().redact();
             log.borrow_mut().session_token(Some(b"0123456789abcdef"));
         }
-        let server = ServerRecorder::new(phone(), &log, Box::default());
+        let mut server = ServerRecorder::new(phone(), &log, Box::default());
+        assert_eq!(server.bond(), Some(BOND));
         let mut access_point = AccessPointRecorder::new(phone(), &log, Box::default());
         assert_eq!(
             server.request().unwrap().session.as_str(),
@@ -494,12 +501,16 @@ fn a_redacting_log_replaces_the_secrets_and_keeps_what_vana_gets() {
                     Some(std::format!("{} {}", request.session, request.query))
                 }
                 (14, 4) => Some(std::format!("{:x}", call.decode::<u64>().unwrap())),
+                (15, 9) => {
+                    let bond = call.decode::<device_api::server::Bond>().unwrap();
+                    Some(std::format!("{:x}", bond.0[0]))
+                }
                 _ => None,
             }
         });
         let expected = match redacting {
-            true => ["**************** t=****************", "0"],
-            false => ["0123456789abcdef t=0123456789abcdef", "feedf00d"],
+            true => ["0", "**************** t=****************", "0"],
+            false => ["b0", "0123456789abcdef t=0123456789abcdef", "feedf00d"],
         };
         assert_eq!(secrets, expected);
     }

@@ -944,6 +944,52 @@ mod tests {
     }
 
     #[test]
+    fn an_unencrypted_central_cannot_read_a_protected_cccd() {
+        let mut table: AttributeTable<'_, NoopRawMutex, 8> = AttributeTable::new();
+        let cccd = {
+            let mut service = table.add_service(Service {
+                uuid: Uuid::new_long([0x41; 16]),
+            });
+            service
+                .add_characteristic_small(
+                    Uuid::new_long([0x42; 16]),
+                    [CharacteristicProp::Read, CharacteristicProp::Notify],
+                    0u32,
+                )
+                .read_permission(PermissionLevel::AuthenticationRequired)
+                .cccd_permission(PermissionLevel::AuthenticationRequired)
+                .build()
+                .cccd_handle
+                .unwrap()
+        };
+        let server = AttributeServer::<_, DefaultPacketPool, 8, 3>::new(table);
+        let manager = setup();
+        assert!(manager.poll_accept(LeConnRole::Peripheral, &[], None).is_pending());
+        unwrap!(manager.connect(
+            ConnHandle::new(0),
+            Address::new(AddrKind::RANDOM, BdAddr::new(ADDR_1)),
+            LeConnRole::Peripheral,
+            ConnParams::new(),
+        ));
+        let Poll::Ready(connection) = manager.poll_accept(LeConnRole::Peripheral, &[], None) else {
+            panic!("connection not accepted");
+        };
+
+        let mut response = [0u8; 23];
+        let len = server.handle_read_req(&connection, &mut response, cccd).unwrap();
+        assert_eq!(
+            &response[..len],
+            &[
+                att::ATT_ERROR_RSP,
+                att::ATT_READ_REQ,
+                cccd as u8,
+                (cccd >> 8) as u8,
+                AttErrorCode::INSUFFICIENT_AUTHENTICATION.to_u8()
+            ]
+        );
+    }
+
+    #[test]
     fn mtu23_mixed_services_do_not_emit_a_truncated_uuid() {
         let mut table: AttributeTable<'_, NoopRawMutex, 8> = AttributeTable::new();
         table.add_service(Service {

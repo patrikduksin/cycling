@@ -1,16 +1,16 @@
 use crate::device;
-use crate::link::{self, Session, NONCE};
 use crate::diag::Ship;
-use crate::state::{Channel, Phase, Problem, Running, Sync, With};
+use crate::pairing::{Bonding, Heard};
+use crate::state::{Phase, Problem, Running, Sync};
 use crate::sync::{
     fit_crc, header, plain_name, ride_file, Activities, Backoff, Fault, Landing, Pushed, Receipt, Refused, RideEntry, RideWork, Skip, Upload, CLOUD,
     MANIFEST, MANIFEST_BAD, WAITS_PER_REQUEST,
 };
 use crate::shapes::ContractValue;
-use crate::{native, Record, Vana, FIT_TIMEOUT_MS, PAIRING, PEER_CLOSED};
+use crate::{native, Record, Vana, FIT_TIMEOUT_MS};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use exact_runner::{Answer, DataError, Outcome, Request, Store};
+use exact_runner::{Answer, DataError, Outcome, Request};
 use serde_json::{json, Value as Json};
 use std::collections::VecDeque;
 
@@ -21,24 +21,19 @@ pub enum Step {
     KeepBad(Vec<u8>),
     Save,
     Events,
-    /// A link that has not proved the key does so first: the device cuts
-    /// it unproved after 30 s, so nothing else, not even the cloud, goes first.
-    Greet,
     /// Decide from the revision, the cloud's workout and the screens what
     /// this pass asks of the device.
     Plan,
     /// Ask the Swift module for a fresh channel.
     OpenChannel,
-    Hello,
-    Prove,
-    /// Close the channel, whoever holds it.
-    Close,
+    Clock,
+    Unbond,
+    Forget,
     /// Close the channel unless a screen holds it.
     Release,
     /// Tell the device the phone did all it can for this revision now:
     /// written unless the pass was cut short.
     Ack(u32),
-    LookFor,
     ListRides,
     Ride(RideWork),
     /// The FIT file is downloaded; keep it.
@@ -68,8 +63,8 @@ impl Step {
         matches!(
             self,
             Step::OpenChannel
-                | Step::Hello
-                | Step::Prove
+                | Step::Clock
+                | Step::Unbond
                 | Step::Ack(_)
                 | Step::ListRides
                 | Step::Ride(_)
@@ -193,7 +188,11 @@ impl Job {
 /// The steps of one pass: `Plan` adds the device's, and asks the cloud
 /// once the device's files are pulled.
 pub fn pass() -> Job {
-    Job::new([Step::Load, Step::ReadLog, Step::Events, Step::Greet, Step::Plan, Step::Pending, Step::Done])
+    Job::new([Step::Load, Step::ReadLog, Step::Events, Step::Plan, Step::Pending, Step::Done])
+}
+
+pub fn forget() -> Job {
+    Job::new([Step::OpenChannel, Step::Unbond, Step::Forget])
 }
 
 /// A wake's note: the log is kept, and sent once it has grown. The
@@ -255,6 +254,11 @@ impl Vana {
         loop {
             let job = self.jobs.get_mut(key).expect("a job runs");
             let Some(step) = job.steps.pop_front() else {
+                // The pairing's orders go before the job answers: nothing else may ask the module soon.
+                if self.companion.pairing.has_orders() {
+                    job.steps.push_back(Step::Events);
+                    continue;
+                }
                 self.jobs.remove(key);
                 return Ok(Answer::Now(self.view().to_value()));
             };
@@ -278,19 +282,14 @@ impl Vana {
     }
 
     /// The outcome of `key`'s request in flight.
-    pub(crate) fn step(&mut self, store: &mut Store, key: &str, outcome: Outcome) -> Result<Answer, DataError> {
+    pub(crate) fn step(&mut self, key: &str, outcome: Outcome) -> Result<Answer, DataError> {
         let Some(step) = self.jobs.get_mut(key).and_then(|j| j.wait.take()) else {
             return Err(DataError::Unavailable("the sync lost its place".into()));
         };
-        let result = self.finish(store, key, step, outcome);
-        let torn = std::mem::take(&mut self.torn);
+        let result = self.finish(key, step, outcome);
         let job = self.jobs.get_mut(key).expect("a job runs");
         if let Err(stop) = result {
             job.stop(stop);
-        }
-        if torn {
-            job.stop(Stop::Lost("a reply did not authenticate".into()));
-            job.then([Step::Close]);
         }
         self.drive(key)
     }
@@ -335,12 +334,6 @@ impl Vana {
                     m.forget_uploads();
                 }
             }
-            Step::Greet => {
-                let unproved = self.companion.pairing.next_handshake().is_some() && self.companion.link.peer().is_some_and(|p| !p.proved);
-                if unproved && !self.job(key).halted {
-                    self.job(key).then([Step::OpenChannel]);
-                }
-            }
             Step::Plan => self.plan(key),
             Step::OpenChannel if self.companion.link.ready() => self.job(key).reached = true,
             Step::Release if self.companion.held || self.companion.link.channel().is_none() => {}
@@ -353,7 +346,8 @@ impl Vana {
             Step::ShipLog(ship) => {
                 let now_ms = self.now_ms;
                 let refused = matches!(&self.record, Record::Read(m) if m.token_refused());
-                let log = self.log_name().map(Upload::Log).filter(|u| !refused && !self.enqueued.contains(&u.id()));
+                // The cloud keeps one log per account, named for the phone.
+                let log = self.companion.cloud.as_ref().map(|_| Upload::Log("phone".into())).filter(|u| !refused && !self.enqueued.contains(&u.id()));
                 if let Some(upload) = log.filter(|_| self.log.ship_due(now_ms, *ship)) {
                     self.log.shipped(now_ms);
                     self.job(key).then([Step::Upload(upload)]);
@@ -378,29 +372,17 @@ impl Vana {
             Step::Save => storage("fs.atomicWriteFile", json!({ "path": MANIFEST, "bytes": self.manifest().bytes() })),
             Step::Events => native(json!({ "op": "events" })),
             Step::OpenChannel => native(json!({ "op": "open" })),
-            Step::Hello => {
-                let with = self.companion.pairing.next_handshake().ok_or("no pairing")?.1;
-                let peer = self.companion.link.peer().ok_or("the link went before the handshake")?;
-                let Channel::Open { channel, nonce_p } = peer.channel else {
-                    return Err("the channel closed before the handshake".into());
-                };
-                peer.channel = Channel::Hello { channel, nonce_p, with };
-                native(json!({ "op": "exchange", "channel": channel, "send": B64.encode(link::hello(&nonce_p)), "until": "frame", "timeout_ms": 5000 }))
+            Step::Clock => self.exchange("PUT", &format!("/api/time?unix_ms={}", self.now_ms as u64), &[], 0, 15_000)?,
+            Step::Unbond => self.exchange("DELETE", "/api/phone", &[], 0, 15_000)?,
+            // An unbond the device never heard, as away from it, leaves it holding the bond.
+            Step::Forget => {
+                if !matches!(self.companion.pairing.bond, Bonding::Forgotten(_)) {
+                    self.companion.pairing.forget(Heard::Kept);
+                }
+                native(json!({ "op": "events" }))
             }
-            Step::Prove => {
-                let Some(Channel::Proving { channel, session, .. }) = self.companion.link.peer().map(|p| &mut p.channel) else {
-                    return Err("the channel closed during the handshake".into());
-                };
-                let now = self.now_ms as u64;
-                let frames = session.request(&crate::http_request("PUT", &format!("/api/time?unix_ms={now}"), b""));
-                native(json!({ "op": "exchange", "channel": *channel, "send": B64.encode(frames), "until": "end", "timeout_ms": 15_000 }))
-            }
-            Step::Close | Step::Release => native(json!({ "op": "close" })),
+            Step::Release => native(json!({ "op": "close" })),
             Step::Ack(revision) => native(json!({ "op": "ack", "revision": revision })),
-            Step::LookFor => match self.companion.pairing.wanted_id() {
-                Some(id) => native(json!({ "op": "pair", "id": id })),
-                None => native(json!({ "op": "forget" })),
-            },
             Step::ListRides => self.exchange("GET", "/api/activities", &[], 0, 15_000)?,
             Step::Ride(RideWork::Pull { ride, .. }) => self.exchange("GET", &format!("/api/activities/{}.fit", ride.id), &[], 0, FIT_TIMEOUT_MS)?,
             Step::Ride(RideWork::Confirm { id, receipt: r, .. }) => {
@@ -437,7 +419,7 @@ impl Vana {
                 self.log.unsaved = false;
                 storage("fs.atomicWriteFile", json!({ "path": crate::diag::FILE, "bytes": self.log.bytes() }))
             }
-            Step::Pending | Step::Mark(..) | Step::Rebase | Step::Greet | Step::Plan | Step::Done | Step::ShipLog(_) => return Ok(None),
+            Step::Pending | Step::Mark(..) | Step::Rebase | Step::Plan | Step::Done | Step::ShipLog(_) => return Ok(None),
         }))
     }
 
@@ -459,10 +441,10 @@ impl Vana {
     }
 
     /// What `step`'s outcome changes, and the steps it adds.
-    fn finish(&mut self, store: &mut Store, key: &str, step: Step, outcome: Outcome) -> Result<(), Stop> {
+    fn finish(&mut self, key: &str, step: Step, outcome: Outcome) -> Result<(), Stop> {
         let mut then = Vec::new();
         match step {
-            Step::Pending | Step::Mark(..) | Step::Rebase | Step::Greet | Step::Plan | Step::Done | Step::ShipLog(_) => {}
+            Step::Pending | Step::Mark(..) | Step::Rebase | Step::Plan | Step::Done | Step::ShipLog(_) => {}
             Step::ReadLog => {
                 let kept = storage_reply(outcome).ok().and_then(|v| B64.decode(v["base64"].as_str()?).ok()).unwrap_or_default();
                 self.log.merge(&kept);
@@ -498,97 +480,36 @@ impl Vana {
             }
             Step::OpenChannel => {
                 self.module_reply(outcome)?;
-                match self.companion.link.peer().map(|p| &p.channel) {
-                    Some(Channel::Open { .. }) if self.companion.pairing.next_handshake().is_some() => then.push(Step::Hello),
-                    _ => return Err("no channel came".into()),
+                if !self.companion.link.ready() {
+                    return Err("no channel came".into());
                 }
+                self.job(key).reached = true;
             }
-            Step::Hello => {
-                let r = self.module_reply(outcome).inspect_err(|_| self.companion.link.channel_lost())?;
-                let peer = self.companion.link.peer().ok_or("the link went during the handshake")?;
-                let Channel::Hello { channel, nonce_p, with } = std::mem::take(&mut peer.channel) else {
-                    return Err("the channel closed during the handshake".into());
-                };
-                let frames = crate::bytes(&r, "frames")?;
-                let nonce_d: [u8; NONCE] =
-                    link::frames(&frames)?.first().and_then(|f| (*f).try_into().ok()).ok_or("the bike computer did not answer the handshake")?;
-                let pairing = match with {
-                    With::Pending => &self.companion.pairing.pending.as_ref().ok_or("the pairing was forgotten")?.pairing,
-                    With::Saved => self.companion.pairing.saved.as_ref().ok_or("the pairing was forgotten")?,
-                };
-                let session = Session::open(pairing, &nonce_p, &nonce_d);
+            Step::Clock => {
+                self.response(outcome)?;
                 if let Some(peer) = self.companion.link.peer() {
-                    peer.channel = Channel::Proving { channel, session, with };
+                    peer.clocked = true;
                 }
-                then.push(Step::Prove);
+                self.job(key).reached = true;
             }
-            Step::Prove => {
-                let proved_here = self.companion.link.peer().is_some_and(|p| p.proved);
-                let proved = self.prove(outcome);
-                self.torn = false;
-                let peer = self.companion.link.peer().ok_or("the link went during the handshake")?;
-                let Channel::Proving { channel, session, with } = std::mem::take(&mut peer.channel) else {
-                    return Err("the channel closed during the handshake".into());
+            Step::Unbond => {
+                let (heard, said) = match self.response(outcome).map(|r| status(&split(&r).0)) {
+                    Ok(200..=299) => (Heard::Forgot, "the bike computer forgot this iPhone".into()),
+                    Ok(status) => (Heard::Kept, format!("the bike computer kept this iPhone ({status})")),
+                    Err(why) => (Heard::Kept, format!("the bike computer kept this iPhone ({why})")),
                 };
-                match (proved, with) {
-                    // The channel or the link failed, not the key: the next pass proves it.
-                    (Err(Proof::Lost(why)), _) => {
-                        self.companion.link.channel_lost();
-                        return Err(Stop::Lost(why));
-                    }
-                    // The device closes a channel whose first sealed frame does
-                    // not open. Once could be the link going under it: a fresh
-                    // channel asks again.
-                    (Err(Proof::Refused), _) if !self.companion.link.peer().is_some_and(|p| std::mem::replace(&mut p.struck, true)) => {
-                        self.companion.link.channel_lost();
-                        then.extend([Step::Close, Step::OpenChannel]);
-                    }
-                    // A key this link has proved is never refused by a close:
-                    // the channel went under it, and the next pass proves it.
-                    (Err(Proof::Refused), _) if proved_here => {
-                        self.companion.link.channel_lost();
-                        self.job(key).then([Step::Close]);
-                        return Err(Stop::Lost("the bike computer closed the handshake twice".into()));
-                    }
-                    (Ok(()), _) => {
-                        if with == With::Pending {
-                            let pending = self.companion.pairing.pending.take().expect("a pending pairing");
-                            store.set(PAIRING, &pending.pairing.link()).map_err(|e| Stop::Problem(Problem::Storage(format!("{e:?}"))))?;
-                            self.companion.pairing.saved = Some(pending.pairing);
-                        }
-                        if let Some(peer) = self.companion.link.peer() {
-                            peer.channel = Channel::Ready { channel, session };
-                            peer.proved = true;
-                            peer.struck = false;
-                        }
-                        self.job(key).reached = true;
-                    }
-                    // The key is dead: forget it, and the module stops holding a
-                    // link the device cuts unproved, until a new pairing.
-                    (Err(Proof::Refused), With::Saved) => {
-                        store.forget(PAIRING).map_err(|e| Stop::Problem(Problem::Storage(format!("{e:?}"))))?;
-                        self.companion.pairing.saved = None;
-                        self.companion.pairing.refused = true;
-                        self.companion.link.lost();
-                        self.job(key).steps.retain(|s| !s.needs_device());
-                        then.extend([Step::Close, Step::LookFor]);
-                        return finish_with(self.job(key), then, Stop::Problem(Problem::Refused));
-                    }
-                    (Err(Proof::Refused), With::Pending) => {
-                        self.companion.pairing.pending = None;
-                        self.companion.sync = Sync::Failed { at_ms: self.now_ms, why: Problem::CodeRefused };
-                        self.job(key).steps.retain(|s| !s.needs_device());
-                        then.extend([Step::Close, Step::LookFor]);
-                        return finish_with(self.job(key), then, Stop::Problem(Problem::CodeRefused));
-                    }
-                }
+                self.log.note(self.now_ms, said);
+                self.companion.pairing.forget(heard);
             }
-            Step::Close | Step::Release => {
+            // Its request carried the forget's orders to the Swift module.
+            Step::Forget => {
+                let _ = self.module_reply(outcome);
+                self.companion.link.forgotten();
+                self.companion.sync = Sync::default();
+            }
+            Step::Release => {
                 let _ = self.module_reply(outcome);
                 self.companion.link.channel_lost();
-            }
-            Step::LookFor => {
-                let _ = self.module_reply(outcome);
             }
             Step::Ack(revision) => {
                 self.module_reply(outcome)?;
@@ -768,15 +689,13 @@ impl Vana {
         if self.job(key).halted {
             return;
         }
-        // A scanned pairing is kept only once a handshake proves it.
-        let held = self.companion.held || self.companion.pairing.pending.is_some();
+        let held = self.companion.held;
         let shown = self.job(key).shown;
         let (acked, due) = match &self.record {
             Record::Read(m) => (m.acked, m.due(self.now_ms, shown)),
             _ => return,
         };
-        // Without a key there is no handshake, and nothing to ask the device.
-        if self.companion.pairing.next_handshake().is_none() {
+        if !self.companion.pairing.paired() {
             return;
         }
         let Some(peer) = self.companion.link.peer() else { return };
@@ -784,8 +703,12 @@ impl Vana {
         let fresh = revision.is_some() && revision != acked;
         let rides = fresh || (revision.is_some() && due);
         let mut steps = Vec::new();
-        if held || rides || !peer.proved {
+        let clock = !peer.clocked;
+        if held || rides || clock {
             steps.push(Step::OpenChannel);
+            if clock {
+                steps.push(Step::Clock);
+            }
             if rides {
                 steps.push(Step::ListRides);
                 peer.pass = Some(Running { step: Phase::Rides, done: 0, total: 0 });
@@ -849,19 +772,6 @@ impl Vana {
             None => {}
         }
         self.job(key).then(then);
-    }
-
-    /// Any authenticated reply proves the pairing, whatever its status. Only
-    /// the device closing the channel on it, or a reply that does not open,
-    /// refuses it; a timeout or a lost link proves nothing either way.
-    fn prove(&mut self, outcome: Outcome) -> Result<(), Proof> {
-        let r = self.module_reply(outcome).map_err(|why| if why == PEER_CLOSED { Proof::Refused } else { Proof::Lost(why) })?;
-        let at = r["at"].as_u64().and_then(|at| at.checked_sub(1)).ok_or(Proof::Lost("the Bluetooth module lost count of frames".into()))?;
-        let frames = crate::bytes(&r, "frames").map_err(Proof::Lost)?;
-        let Some(Channel::Proving { session, .. }) = self.companion.link.peer().map(|p| &mut p.channel) else {
-            return Err(Proof::Lost("the channel closed during the handshake".into()));
-        };
-        session.response(at, &frames).map(drop).map_err(|_| Proof::Refused)
     }
 
     /// A ride that failed on the way waits out its backoff, never given up:
@@ -935,29 +845,18 @@ impl Vana {
 fn logged(step: &Step) -> Option<String> {
     Some(match step {
         Step::OpenChannel => "open a channel".into(),
-        Step::Hello => "handshake".into(),
+        Step::Clock => "set the clock".into(),
+        Step::Unbond => "unbond".into(),
+        Step::Forget => "forget the bike computer".into(),
         Step::Ack(r) => format!("ack {r}"),
         Step::ListRides => "list rides".into(),
         Step::Ride(RideWork::Pull { ride, .. }) => format!("pull ride {}", ride.id),
         Step::CloudWorkout => "ask the cloud for the workout".into(),
         Step::PushWorkout { etag, .. } => format!("push workout {etag}"),
-        Step::Close | Step::Release => "close the channel".into(),
+        Step::Release => "close the channel".into(),
         Step::Upload(u) => format!("upload {}", u.id()),
         _ => return None,
     })
-}
-
-impl Vana {
-    /// The name the cloud keeps this phone's log under: its pairing's id.
-    pub(crate) fn log_name(&self) -> Option<String> {
-        self.companion.cloud.as_ref()?;
-        Some(format!("phone-{}", self.companion.pairing.wanted_id().unwrap_or_else(|| "unpaired".into())))
-    }
-}
-
-enum Proof {
-    Refused,
-    Lost(String),
 }
 
 fn finish_with(job: &mut Job, then: Vec<Step>, stop: Stop) -> Result<(), Stop> {

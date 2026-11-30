@@ -1,15 +1,5 @@
 //! BLE: one sensor as central (discovery, bounded notification bytes), and
 //! beside it the phone's sync channel as peripheral.
-//!
-//! The phone link advertises the sync service whenever the device holds a
-//! pairing and no phone holds the link, whatever the application listens
-//! to; the scan response carries the pairing's id, so the phone tells
-//! its own device apart. The phone reads the L2CAP PSM from the service and
-//! opens a channel that `exchange::serve_channel` seals and serves. It runs
-//! on its own connection beside the sensor's, so opening it costs the rider
-//! no sensor. A new pairing ends the link the old one made, and a connection
-//! that proves no key within `PROOF` is let go, so a stranger cannot hold the
-//! one phone link.
 
 use bt_hci::cmd::le::LeSetAdvEnable;
 use bt_hci::cmd::le::LeSetScanEnable;
@@ -37,6 +27,7 @@ use esp_radio::ble::controller::BleConnector;
 use firmware_services::connectivity::Reconnect;
 use trouble_host::prelude::*;
 
+use crate::drivers::bonding;
 use crate::drivers::exchange;
 use crate::drivers::radio_control::DISCOVERIES;
 use crate::drivers::radio_control::Shared;
@@ -53,7 +44,7 @@ use device_api::connectivity::Text;
 use device_api::observation::Availability;
 use device_api::observation::Error;
 use device_api::power::PeripheralState;
-use device_api::server::{Pairing, PhoneLink};
+use device_api::server::{Bond, PhoneLink};
 
 type BleController = ExternalController<BleConnector<'static>, 10>;
 type BleStack<'s> = Stack<'s, BleController, DefaultPacketPool>;
@@ -104,7 +95,7 @@ const BATTERY_STEP: Duration = Duration::from_secs(2);
 /// The sensor, and the phone beside it.
 const CONNECTIONS: usize = 2;
 const CHANNELS: usize = 2;
-const PHONE_NAME: &[u8] = b"VANA";
+const PHONE_NAME: &str = "Bike Computer";
 /// The L2CAP PSM the phone opens its channel on, published in `SyncService`.
 const SYNC_PSM: u16 = 0x0081;
 /// The sync service's UUID, little-endian as advertised.
@@ -125,21 +116,15 @@ const STALL: Duration = Duration::from_secs(20);
 /// How often an unacknowledged revision is told again while no channel is
 /// open and no ride holds what the phone would pull.
 const REMIND: Duration = Duration::from_secs(30);
-/// A connection must open a channel and a frame under the pairing's key
-/// within this long, or it is let go. Not a liveness timer: a proved link
-/// stays however quiet it is.
-const PROOF: Duration = Duration::from_secs(30);
 /// The revision the phone last wrote back as fully synced, this link.
 static ACKED: Mutex<RefCell<Option<u32>>> = Mutex::new(RefCell::new(None));
 /// A channel of the phone's is open.
 static CHANNEL_OPEN: AtomicBool = AtomicBool::new(false);
 /// Channel memory in external RAM: an SDU (at least the channel MTU, which
-/// the packet pool caps), one of the phone's sealed frames, a request head,
-/// and body and response pieces.
+/// the packet pool caps), a request head, and body and response pieces.
 const SDU: usize = 256;
 const PIECE: usize = 512;
-const CHANNEL_MEMORY: usize =
-    SDU + exchange::FRAME_MAX + firmware_services::http::MAX_HEAD + PIECE + PIECE + SDU;
+const CHANNEL_MEMORY: usize = SDU + firmware_services::http::MAX_HEAD + PIECE + PIECE + SDU;
 /// The peripheral role holds no advertiser and no connection.
 static ROLE_QUIET: AtomicBool = AtomicBool::new(true);
 static SCAN_REPORTS: AtomicU32 = AtomicU32::new(0);
@@ -168,18 +153,30 @@ struct Server {
 #[gatt_service(uuid = "56414e41-0001-4c69-6e6b-c606c606c606")]
 struct SyncService {
     /// The L2CAP PSM the phone connects its byte stream to.
-    #[characteristic(uuid = "56414e41-0002-4c69-6e6b-c606c606c606", read, value = SYNC_PSM)]
+    #[characteristic(uuid = "56414e41-0002-4c69-6e6b-c606c606c606", read, permissions(authenticated), value = SYNC_PSM)]
     psm: u16,
     /// The application's sync revision (`exchange::revision`), little-endian:
     /// what the phone pulls last changed at it. A subscribed phone is told
     /// each new one, which is what wakes its app to sync.
-    #[characteristic(uuid = "56414e41-0003-4c69-6e6b-c606c606c606", read, notify, value = 0)]
+    #[characteristic(
+        uuid = "56414e41-0003-4c69-6e6b-c606c606c606",
+        read,
+        notify,
+        permissions(authenticated),
+        value = 0
+    )]
     revision: u32,
     /// The revision the phone wrote back once a pass took everything it
     /// stood for, little-endian. Until it matches, the device tells the
     /// revision again every `REMIND` while no channel is open and no ride
     /// holds what the phone would pull.
-    #[characteristic(uuid = "56414e41-0004-4c69-6e6b-c606c606c606", read, write, value = 0)]
+    #[characteristic(
+        uuid = "56414e41-0004-4c69-6e6b-c606c606c606",
+        read,
+        write,
+        permissions(authenticated),
+        value = 0
+    )]
     ack: u32,
 }
 
@@ -281,17 +278,27 @@ pub async fn start(bt: BT<'static>) {
         }
     };
     let controller: BleController = ExternalController::new(connector);
-    let mut resources: HostResources<BleController, DefaultPacketPool, CONNECTIONS, CHANNELS> =
-        HostResources::new();
+    let mut resources: HostResources<
+        BleController,
+        DefaultPacketPool,
+        CONNECTIONS,
+        CHANNELS,
+        1,
+        { bonding::BONDS },
+    > = HostResources::new();
+    let mac = esp_hal::efuse::interface_mac_address(esp_hal::efuse::InterfaceMacAddress::Bluetooth);
+    let mut factory = [0; 6];
+    factory.copy_from_slice(&mac.as_bytes()[..6]);
     let stack = trouble_host::new(controller, &mut resources)
-        .set_random_address(Address::random([0x15, 0xc6, 0x06, 0x00, 0x00, 0xc0]))
+        .set_random_address(Address::random(bonding::identity(factory)))
         .register_l2cap_spsm(SYNC_PSM)
+        .set_io_capabilities(IoCapabilities::DisplayYesNo)
         .build();
     let central = stack.central();
     let peripheral = stack.peripheral();
     let mut runner = stack.runner();
     let server = match Server::new_with_config(GapConfig::Peripheral(PeripheralConfig {
-        name: "VANA",
+        name: PHONE_NAME,
         appearance: &appearance::computer::GENERIC_COMPUTER,
     })) {
         Ok(server) => server,
@@ -325,8 +332,8 @@ pub async fn start(bt: BT<'static>) {
         Either3::First(Ok(())) => {
             log::info!(target: "ble", "CYCLING_BLE runner_stopped result=ok")
         }
-        Either3::First(Err(_)) => {
-            log::info!(target: "ble", "CYCLING_BLE runner_stopped result=error")
+        Either3::First(Err(error)) => {
+            log::info!(target: "ble", "CYCLING_BLE runner_stopped result=error error={:?}", error)
         }
         Either3::Second(()) | Either3::Third(()) => {
             log::info!(target: "ble", "CYCLING_BLE application_stopped")
@@ -804,20 +811,6 @@ where
     true
 }
 
-/// The pairing the phone link is wanted for: the device holds one and the
-/// radio is ready and not suspended. Where the application takes requests
-/// from does not matter: the link stays while it serves Wi-Fi or a ride.
-fn wanted() -> Option<Pairing> {
-    exchange::pairing().filter(|_| CONTROL.with(|c| c.ready() && !c.suspended()))
-}
-
-/// Returns once the phone link is no longer wanted for `pairing`.
-async fn unwanted(pairing: Pairing) {
-    while wanted() == Some(pairing) {
-        Timer::after_millis(200).await;
-    }
-}
-
 /// The application's sync revision once it differs from `published`.
 async fn revised(published: Option<u32>) -> u32 {
     loop {
@@ -861,29 +854,21 @@ async fn peripheral_role(stack: &BleStack<'_>, server: &Server<'_>) {
     // Boot, and each disconnect, start the fast advertising.
     let mut fast_until = Instant::now() + FAST_ADVERTISING;
     loop {
-        let Some(pairing) = wanted() else {
+        if converge(stack, None) == bonding::Outcome::Off {
             exchange::set_link(PhoneLink::Off);
             ROLE_QUIET.store(true, Ordering::Relaxed);
             Timer::after_millis(200).await;
             continue;
-        };
+        }
         ROLE_QUIET.store(false, Ordering::Relaxed);
         let result = match memory.as_deref_mut() {
             Some(memory) => {
-                phone_link(
-                    stack,
-                    &mut peripheral,
-                    server,
-                    memory,
-                    pairing,
-                    &mut fast_until,
-                )
-                .await
+                phone_link(stack, &mut peripheral, server, memory, &mut fast_until).await
             }
             None => {
                 log::warn!(target: "ble", "CYCLING_BLE phone no external RAM for the channel");
                 exchange::set_link(PhoneLink::Failed);
-                unwanted(pairing).await;
+                converged(stack, None).await;
                 Ok(())
             }
         };
@@ -896,18 +881,11 @@ async fn peripheral_role(stack: &BleStack<'_>, server: &Server<'_>) {
     }
 }
 
-/// Advertise the sync service as `VANA` with the pairing's id, quickly
-/// until `fast_until` and slowly after, then hold one phone's connection
-/// and serve its channels until the link ends or the phone link is
-/// unwanted for `pairing`. Only the supervision timeout, the phone, a new
-/// pairing, a suspended radio or a central that proves no key within
-/// `PROOF` end it: silence is its normal state.
 async fn phone_link<'a>(
     stack: &'a BleStack<'_>,
     peripheral: &mut BlePeripheral<'a>,
     server: &Server<'_>,
     memory: &mut [u8],
-    pairing: Pairing,
     fast_until: &mut Instant,
 ) -> Result<(), ()> {
     let mut adv_data = [0; 31];
@@ -919,19 +897,9 @@ async fn phone_link<'a>(
         &mut adv_data,
     )
     .map_err(drop)?;
-    // Service data for a 128-bit UUID: the sync service, then the id.
-    let mut service_data = [0; 20];
-    service_data[..16].copy_from_slice(&SYNC_SERVICE_LE);
-    service_data[16..].copy_from_slice(&pairing.id);
     let mut scan_data = [0; 31];
     let scan_len = AdStructure::encode_slice(
-        &[
-            AdStructure::CompleteLocalName(PHONE_NAME),
-            AdStructure::Unknown {
-                ty: 0x21,
-                data: &service_data,
-            },
-        ],
+        &[AdStructure::CompleteLocalName(PHONE_NAME.as_bytes())],
         &mut scan_data,
     )
     .map_err(drop)?;
@@ -961,18 +929,15 @@ async fn phone_link<'a>(
             core::future::pending().await
         }
     };
-    let connection = match select3(advertiser.accept(), unwanted(pairing), slow_down).await {
-        Either3::First(result) => result
-            .map_err(drop)?
-            .with_attribute_server(server)
-            .map_err(drop)?,
+    let connection = match select3(advertiser.accept(), converged(stack, None), slow_down).await {
+        Either3::First(result) => {
+            let connection = result.map_err(drop)?;
+            connection.set_bondable(true).map_err(drop)?;
+            connection.with_attribute_server(server).map_err(drop)?
+        }
         // Unwanted, or time to advertise slowly: the next call does.
-        Either3::Second(()) | Either3::Third(()) => return Ok(()),
+        Either3::Second(_) | Either3::Third(()) => return Ok(()),
     };
-    // Connected once the phone's first frame opens under the key
-    // (`exchange::serve_channel`): a phone without it never is, and is let
-    // go at the deadline.
-    let deadline = Instant::now() + PROOF;
     // What the phone reads before it subscribes; a notification carries
     // each later one.
     let mut published = exchange::revision();
@@ -986,13 +951,14 @@ async fn phone_link<'a>(
     let listener = L2capChannel::listen(stack, connection.raw());
     // One future for the channels' whole life, polled beside the GATT loop
     // and never restarted: dropping it mid-send would cut a response short.
-    let mut sync = core::pin::pin!(serve_sync(stack, &listener, memory, &pairing));
+    let mut sync = core::pin::pin!(serve_sync(stack, &listener, memory));
     if let Some(revision) = published {
         let _ = server.set(&server.sync.revision, &revision);
     }
+    let mut pairing = bonding::Pairing::connected(Instant::now().as_millis());
     let ended = loop {
         let tell = async { select(revised(published), unacknowledged(published)).await };
-        let leave = select(unwanted(pairing), exchange::unproven(deadline));
+        let leave = converged(stack, Some(pairing));
         match select4(connection.next(), leave, sync.as_mut(), tell).await {
             Either4::Fourth(moved) => {
                 let (revision, why) = match moved {
@@ -1030,19 +996,69 @@ async fn phone_link<'a>(
             Either4::First(GattConnectionEvent::RequestConnectionParams(request)) => {
                 let _ = request.accept(None, stack).await;
             }
-            Either4::First(_) => {}
-            // A new pairing, or the radio suspends: let the phone go.
-            Either4::Second(Either::First(())) => {
-                connection.raw().disconnect();
-                wait_disconnected(connection.raw()).await;
-                break false;
+            Either4::First(GattConnectionEvent::PassKeyConfirm(key)) => {
+                let event = bonding::Event::Confirm {
+                    digits: key.value(),
+                };
+                let accepted = match pair(&mut pairing, event) {
+                    bonding::Action::Confirm { accept: true } => {
+                        connection.raw().pass_key_confirm().is_ok()
+                    }
+                    _ => {
+                        let _ = connection.raw().pass_key_cancel();
+                        false
+                    }
+                };
+                log::info!(target: "ble",
+                    "CYCLING_BLE phone_confirm digits={:06} accepted={}",
+                    key.value(), accepted
+                );
             }
-            // No key proved in time: free the link for the paired phone.
-            Either4::Second(Either::Second(())) => {
-                log::info!(target: "ble", "CYCLING_BLE phone_unproven after_s={}", PROOF.as_secs());
+            Either4::First(GattConnectionEvent::PairingComplete {
+                security_level,
+                bond,
+            }) => {
+                let event = bonding::Event::Complete {
+                    authenticated: security_level.authenticated(),
+                    bond: bond.as_ref().map(stored),
+                };
+                let action = pair(&mut pairing, event);
+                let fresh = matches!(action, bonding::Action::Bonded { fresh: Some(_) });
+                let subscribed = hold(server, connection.raw(), action);
+                log::info!(target: "ble",
+                    "CYCLING_BLE phone_paired level={:?} bonded={} published={} subscribed={}",
+                    security_level, bond.is_some(), fresh, subscribed
+                );
+            }
+            Either4::First(GattConnectionEvent::PairingFailed(error)) => {
+                pair(&mut pairing, bonding::Event::Failed);
+                log::info!(target: "ble", "CYCLING_BLE phone_pairing_failed error={:?}", error);
+            }
+            Either4::First(GattConnectionEvent::Encrypted {
+                security_level,
+                bond,
+            }) => {
+                let event = bonding::Event::Encrypted {
+                    authenticated: security_level.authenticated(),
+                    bond: bond.as_ref().map(stored),
+                };
+                let action = pair(&mut pairing, event);
+                let subscribed = hold(server, connection.raw(), action);
+                log::info!(target: "ble",
+                    "CYCLING_BLE phone_encrypted level={:?} stored_bond={} subscribed={}",
+                    security_level, bond.is_some(), subscribed
+                );
+            }
+            Either4::First(_) => {}
+            Either4::Second(outcome) => {
+                let end = match outcome {
+                    bonding::Outcome::End(end) => end,
+                    bonding::Outcome::Off | bonding::Outcome::Hold => bonding::End::Unwanted,
+                };
+                log::info!(target: "ble", "CYCLING_BLE phone_link_end why={:?}", end);
                 connection.raw().disconnect();
                 wait_disconnected(connection.raw()).await;
-                break true;
+                break end != bonding::End::Unwanted;
             }
             Either4::Third(never) => match never {},
         }
@@ -1053,6 +1069,127 @@ async fn phone_link<'a>(
         *fast_until = Instant::now() + FAST_ADVERTISING;
     }
     Ok(())
+}
+
+/// Subscribe the bonded phone to the revision's notifications. A bonded
+/// client's subscription outlives its links, but the stack keeps it in RAM
+/// only and the bond holds none, so after a reboot the phone, which never
+/// writes it again by itself, would not hear a ride end. False when the
+/// server has no table for the connection.
+fn subscribe_revision(server: &Server<'_>, connection: &Connection<'_, DefaultPacketPool>) -> bool {
+    let Some(cccd) = server.sync.revision.cccd_handle else {
+        return false;
+    };
+    let Some(mut table) = server.get_client_att_table(connection) else {
+        return false;
+    };
+    let notify = 1u16.to_le_bytes();
+    if table.write(cccd, 0, &notify).is_err() {
+        return false;
+    }
+    server.set_client_att_table(connection, &table.view());
+    true
+}
+
+/// Apply a pairing event: the next state, published as the phone's link.
+fn pair(pairing: &mut bonding::Pairing, event: bonding::Event) -> bonding::Action {
+    let (next, action) = pairing.on(event, exchange::phone(), Instant::now().as_millis());
+    *pairing = next;
+    exchange::set_link(next.link());
+    action
+}
+
+/// The phone holds the link: publish a bond it just made, and subscribe it
+/// to the revision. False unless subscribed.
+fn hold(
+    server: &Server<'_>,
+    connection: &Connection<'_, DefaultPacketPool>,
+    action: bonding::Action,
+) -> bool {
+    let bonding::Action::Bonded { fresh } = action else {
+        return false;
+    };
+    if let Some(bond) = fresh {
+        exchange::publish_bond(bond);
+    }
+    subscribe_revision(server, connection)
+}
+
+/// One converge step: hand the stack the window, converge its bond table
+/// to the application's bond, and say whether the phone's link (`link`,
+/// none until a phone connects) goes on.
+fn converge(stack: &BleStack<'_>, link: Option<bonding::Pairing>) -> bonding::Outcome {
+    let phone = exchange::phone();
+    stack.set_pairable(phone.pairable);
+    let radio_on = CONTROL.with(|c| c.ready() && !c.suspended());
+    let now = Instant::now().as_millis();
+    let step = stack.with_bond_information(|table| {
+        bonding::converge(table.iter().map(stored), phone, radio_on, link, now)
+    });
+    for bond in &step.plan.remove {
+        let removed = stack
+            .remove_bond_information(information(bond).identity)
+            .is_ok();
+        log::info!(target: "ble", "CYCLING_BLE bond_removed ok={}", removed);
+    }
+    if let Some(bond) = step.plan.add {
+        let added = stack.add_bond_information(information(&bond)).is_ok();
+        log::info!(target: "ble", "CYCLING_BLE bond_loaded ok={}", added);
+    }
+    step.outcome
+}
+
+/// The first converge outcome other than `Hold`, a step every 200 ms.
+async fn converged(stack: &BleStack<'_>, link: Option<bonding::Pairing>) -> bonding::Outcome {
+    loop {
+        let outcome = converge(stack, link);
+        if outcome != bonding::Outcome::Hold {
+            return outcome;
+        }
+        Timer::after_millis(200).await;
+    }
+}
+
+fn stored(bond: &BondInformation) -> Bond {
+    let identity = bond.identity;
+    let mut address = [0; 6];
+    address.copy_from_slice(identity.addr.addr.raw());
+    bonding::Keys {
+        random_address: identity.addr.kind == AddrKind::RANDOM,
+        address,
+        irk: identity.irk.map(|irk| irk.0),
+        ltk: bond.ltk.0,
+        level: match bond.security_level {
+            SecurityLevel::NoEncryption => bonding::Level::Unencrypted,
+            SecurityLevel::Encrypted => bonding::Level::Encrypted,
+            SecurityLevel::EncryptedAuthenticated => bonding::Level::Authenticated,
+        },
+    }
+    .bond()
+}
+
+fn information(bond: &Bond) -> BondInformation {
+    let keys = bonding::Keys::of(bond);
+    BondInformation {
+        ltk: LongTermKey(keys.ltk),
+        identity: Identity {
+            addr: Address {
+                kind: if keys.random_address {
+                    AddrKind::RANDOM
+                } else {
+                    AddrKind::PUBLIC
+                },
+                addr: BdAddr::new(keys.address),
+            },
+            irk: keys.irk.map(IdentityResolvingKey),
+        },
+        is_bonded: true,
+        security_level: match keys.level {
+            bonding::Level::Authenticated => SecurityLevel::EncryptedAuthenticated,
+            bonding::Level::Encrypted => SecurityLevel::Encrypted,
+            bonding::Level::Unencrypted => SecurityLevel::NoEncryption,
+        },
+    }
 }
 
 /// Link settings an iPhone grants (Apple's accessory guidelines): idle
@@ -1147,7 +1284,6 @@ async fn serve_sync<'a>(
     stack: &'a BleStack<'_>,
     listener: &L2capChannelListener<'a, BleController, DefaultPacketPool>,
     memory: &mut [u8],
-    pairing: &Pairing,
 ) -> core::convert::Infallible {
     let connection = listener.connection();
     let mut replacing = None;
@@ -1170,6 +1306,16 @@ async fn serve_sync<'a>(
                 }
             },
         };
+        let authenticated = connection
+            .security_level()
+            .is_ok_and(|level| level.authenticated());
+        if !authenticated {
+            log::info!(target: "ble", "CYCLING_BLE sync_refused unauthenticated");
+            let _ = pending
+                .reject(stack, LeCreditConnResultCode::InsufficientAuthentication)
+                .await;
+            continue;
+        }
         let channel = match pending.accept(stack, &L2capChannelConfig::default()).await {
             Ok(channel) => channel,
             Err(_) => {
@@ -1189,27 +1335,18 @@ async fn serve_sync<'a>(
         );
         let (writer, reader) = channel.split();
         let (sdu, rest) = memory.split_at_mut(SDU);
-        let (frame, rest) = rest.split_at_mut(exchange::FRAME_MAX);
         let (head, rest) = rest.split_at_mut(firmware_services::http::MAX_HEAD);
         let (into, out) = rest.split_at_mut(PIECE);
-        let rng = esp_hal::rng::Rng::new();
-        let mut hello = [0; crate::drivers::seal::HELLO];
-        for word in hello.chunks_mut(4) {
-            word.copy_from_slice(&rng.random().to_le_bytes());
-        }
         let mut serve = core::pin::pin!(exchange::serve_channel(
             Incoming { reader, stack },
             Outgoing { writer, stack },
             piece,
             exchange::ChannelBuffers {
                 sdu,
-                frame,
                 head,
                 into,
                 out,
             },
-            pairing,
-            hello,
             STALL,
         ));
         let ended = match select(serve.as_mut(), listener.next()).await {

@@ -116,6 +116,8 @@ pub fn pass<D, I, P, B, Pos, In, A, Bl, Bu, Ap, Sv, So, Pc, W>(
     app.serve_wifi(&mut server, &mut wifi, shell, now);
     app.serve_screens(shell.data_storage().screens());
     at(Point::Phone, shell);
+    // The pairing digits and tick take over the display at full light.
+    shell.hold_full_light(app.pairing_takeover().is_some());
     app.frame(shell, now, &ant, position);
     at(Point::VanaPresent, shell);
     app.save_preferences(shell, now);

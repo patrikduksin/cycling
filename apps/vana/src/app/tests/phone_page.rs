@@ -2,19 +2,18 @@ use super::phone::{Phone, Radio2, Transport, attach, saved_ride};
 use super::presentation::Screen;
 use super::*;
 use crate::app::navigation::To;
-use crate::app::phone::IDLE_MS;
-use crate::app::phone::page::{CODE_TIMEOUT_MS, TICK_MS};
+use crate::app::phone::page::TICK_MS;
 use crate::compose::builtin::ScreenId;
 use crate::compose::input::OnPage;
+use crate::screens::phone::Shown;
 use crate::screens::sheet::PhoneRow;
 use crate::screens::workout::Page;
-use device_api::server::{Listen, Method, Pairing, PhoneLink};
+use device_api::server::{Bond, Listen, PhoneLink};
 use std::string::String;
 
-const OLD: Pairing = Pairing {
-    id: [0xc6, 0x06, 0x0a, 0x01],
-    key: [0x5a; 32],
-};
+const OLD: Bond = Bond([0x5a; Bond::BYTES]);
+const NEW: Bond = Bond([0xa5; Bond::BYTES]);
+const CONFIRMING: PhoneLink = PhoneLink::Confirming { digits: 42_917 };
 
 fn phone<'a>(runtime: &'a mut Runtime, journal: &'a mut Journal, now: u64) -> Phone<'a> {
     attach(runtime);
@@ -32,203 +31,160 @@ fn phone<'a>(runtime: &'a mut Runtime, journal: &'a mut Journal, now: u64) -> Ph
 }
 
 fn pass(phone: &mut Phone, screen: &mut Screen) {
-    phone.runtime.tick_phone_page(phone.now);
+    phone.now += 500;
+    phone.runtime.tick_phone_page();
     phone.step();
-    phone.runtime.save_pairing(&mut screen.shell);
+    let takeover = phone.runtime.pairing_takeover().is_some();
+    screen.shell.hold_full_light(takeover);
+    phone.runtime.save_bond(&mut screen.shell);
+}
+
+fn paired(phone: &mut Phone) -> String {
+    let mut reply = String::new();
+    phone.runtime.write_bond(&mut reply).unwrap();
+    reply
+}
+
+fn bond(phone: &mut Phone, screen: &mut Screen, bond: Bond) {
+    phone.transport.link = CONFIRMING;
+    pass(phone, screen);
+    phone.transport.bond = Some(bond);
+    phone.transport.link = PhoneLink::Connected;
+    pass(phone, screen);
 }
 
 #[test]
-fn unpaired_the_code_s_pairing_seals_the_link_and_a_completed_handshake_saves_it() {
+fn unpaired_the_window_is_open_and_the_page_shows_the_digits_then_saves_the_bond() {
     let mut journal = Journal::erased();
     let (mut runtime, _, now) = saved_ride(&mut journal);
     let mut screen = Screen::saving();
     let mut phone = phone(&mut runtime, &mut journal, now);
-    assert_eq!(
-        phone.runtime.sealing(),
-        None,
-        "unpaired, nothing advertises"
+    assert!(
+        phone.runtime.phone().pairable,
+        "no bond, the window is open"
     );
-    assert_eq!(phone.transport.listening, Listen::Off);
+    assert_eq!(phone.transport.listening, Listen::Off, "nothing is served");
 
-    phone.runtime.open_phone_page(phone.now);
+    phone.runtime.open_phone_page();
     assert_eq!(phone.runtime.navigation.page(), Page::Phone);
-    assert_eq!(phone.runtime.screen_id(), ScreenId::PhoneCode);
-    let pending = phone
-        .runtime
-        .sealing()
-        .expect("the code's pairing seals the link");
-    pass(&mut phone, &mut screen);
-    assert_eq!(
-        phone.transport.listening,
-        Listen::Bluetooth,
-        "it advertises the code's id"
-    );
-    assert_eq!(screen.shell.settings.pairing, None, "nothing is saved yet");
-    assert!(screen.shell.full_light(), "the code is up at full light");
+    assert_eq!(phone.runtime.screen_id(), ScreenId::PhoneWindow);
 
+    phone.transport.link = CONFIRMING;
+    pass(&mut phone, &mut screen);
+    assert_eq!(phone.runtime.screen_id(), ScreenId::PhoneDigits);
+    assert!(screen.shell.full_light(), "the digits show at full light");
+    assert_eq!(
+        paired(&mut phone),
+        " paired=none link=confirming digits=042917"
+    );
+
+    phone.transport.bond = Some(NEW);
     phone.transport.link = PhoneLink::Connected;
     pass(&mut phone, &mut screen);
+    assert_eq!(screen.shell.settings.bond, Some(NEW));
     assert_eq!(phone.runtime.screen_id(), ScreenId::PhoneDone);
-    assert_eq!(screen.shell.settings.pairing, Some(pending));
-    assert_eq!(phone.runtime.sealing(), Some(pending));
-    assert_eq!(
-        phone.runtime.phone_closed(),
-        None,
-        "the phone that paired stays on"
-    );
-    assert!(!screen.shell.full_light());
-
-    phone.now += TICK_MS;
-    pass(&mut phone, &mut screen);
     assert_eq!(
         phone.runtime.navigation.page(),
         Page::Home,
-        "the tick closes itself"
+        "the page closed"
     );
+    assert!(!phone.runtime.phone().pairable, "bonded, the window shuts");
+    assert_eq!(paired(&mut phone), " paired=yes link=connected");
+
+    phone.now += TICK_MS;
+    pass(&mut phone, &mut screen);
+    assert_eq!(phone.runtime.screen_id(), ScreenId::Home, "the tick closes");
+    assert!(!screen.shell.full_light());
     assert_eq!(phone.transport.listening, Listen::Bluetooth);
+    assert_eq!(phone.runtime.phone_row(), PhoneRow::Connected);
 }
 
 #[test]
-fn back_the_timeout_and_another_page_keep_the_old_pairing_and_its_link_returns() {
+fn a_pairing_takes_over_any_screen_and_gives_it_back() {
     let mut journal = Journal::erased();
     let (mut runtime, _, now) = saved_ride(&mut journal);
     let mut screen = Screen::saving();
     let mut phone = phone(&mut runtime, &mut journal, now);
-    assert!(screen.shell.save_pairing(Some(OLD)));
-    pass(&mut phone, &mut screen);
-    pass(&mut phone, &mut screen);
-    assert_eq!(phone.transport.listening, Listen::Bluetooth);
+    phone.runtime.navigation.go(To::Page(Page::Sensors));
+    let sensors = phone.runtime.screen_id();
 
-    enum Leave {
-        Back,
-        Timeout,
-        ToSensors,
-    }
-    for leave in [Leave::Back, Leave::Timeout, Leave::ToSensors] {
-        phone.runtime.open_phone_page(phone.now);
-        assert_eq!(phone.runtime.screen_id(), ScreenId::PhonePaired);
-        phone.runtime.phone_page_act(OnPage::Pair, phone.now);
-        assert_eq!(phone.runtime.screen_id(), ScreenId::PhoneCode, "Pair new");
-        let pending = phone.runtime.sealing().unwrap();
-        assert_ne!(pending, OLD);
-        // The old phone's link, read as the code's pairing takes over,
-        // completes no handshake with it.
-        phone.transport.link = PhoneLink::Connected;
-        pass(&mut phone, &mut screen);
-        assert_eq!(phone.runtime.screen_id(), ScreenId::PhoneCode);
-        assert_eq!(screen.shell.settings.pairing, Some(OLD));
-        phone.transport.link = PhoneLink::Advertising;
-        pass(&mut phone, &mut screen);
-        assert_eq!(phone.transport.listening, Listen::Bluetooth);
-        assert!(screen.shell.full_light());
-        let left_to = match leave {
-            Leave::Back => {
-                phone.runtime.phone_page_act(OnPage::Back, phone.now);
-                Page::Home
-            }
-            Leave::Timeout => {
-                phone.now += CODE_TIMEOUT_MS;
-                Page::Home
-            }
-            Leave::ToSensors => {
-                phone.runtime.navigation.go(To::Page(Page::Sensors));
-                Page::Sensors
-            }
-        };
-        pass(&mut phone, &mut screen);
-        assert_eq!(phone.runtime.navigation.page(), left_to);
-        assert!(!screen.shell.full_light(), "the backlight is restored");
-        assert_eq!(phone.runtime.sealing(), Some(OLD));
-        assert_eq!(screen.shell.settings.pairing, Some(OLD));
-        phone.transport.link = PhoneLink::Connected;
-        pass(&mut phone, &mut screen);
-        pass(&mut phone, &mut screen);
-        assert_eq!(
-            phone.runtime.phone_row(),
-            PhoneRow::Connected,
-            "and reconnects"
-        );
-        assert_eq!(screen.shell.settings.pairing, Some(OLD));
-        phone.transport.link = PhoneLink::Advertising;
-        pass(&mut phone, &mut screen);
-    }
+    phone.transport.link = CONFIRMING;
+    pass(&mut phone, &mut screen);
+    assert_eq!(phone.runtime.screen_id(), ScreenId::PhoneDigits);
+    assert_eq!(phone.runtime.navigation.page(), Page::Sensors);
+    phone.transport.link = PhoneLink::Advertising;
+    pass(&mut phone, &mut screen);
+    assert_eq!(phone.runtime.screen_id(), sensors, "the pairing failed");
+    assert_eq!(screen.shell.settings.bond, None);
+
+    bond(&mut phone, &mut screen, NEW);
+    assert_eq!(phone.runtime.screen_id(), ScreenId::PhoneDone);
+    assert_eq!(phone.runtime.navigation.page(), Page::Sensors);
+    phone.runtime.pairing_key();
+    assert_eq!(phone.runtime.screen_id(), sensors, "a key closes the tick");
+    assert_eq!(screen.shell.settings.bond, Some(NEW));
 }
 
-/// "Pair new" changes the sealing before the transport takes the new
-/// pairing, so a Bluetooth request on that pass is the old phone's: VANA
-/// leaves it unanswered.
 #[test]
-fn the_old_phone_s_request_on_the_pass_pair_new_opens_is_not_answered() {
+fn bonded_the_window_stays_shut_until_forget() {
     let mut journal = Journal::erased();
     let (mut runtime, _, now) = saved_ride(&mut journal);
     let mut screen = Screen::saving();
     let mut phone = phone(&mut runtime, &mut journal, now);
-    assert!(screen.shell.save_pairing(Some(OLD)));
+    bond(&mut phone, &mut screen, OLD);
+    phone.now += TICK_MS;
     pass(&mut phone, &mut screen);
-    pass(&mut phone, &mut screen);
-    assert_eq!(phone.transport.listening, Listen::Bluetooth);
-
-    phone.transport.ask(Method::Get, "/api/status", "", "");
-    phone.runtime.open_phone_page(phone.now);
-    phone.runtime.phone_page_act(OnPage::Pair, phone.now);
-    assert_ne!(phone.runtime.sealing(), Some(OLD), "Pair new");
+    phone.runtime.open_phone_page();
+    assert_eq!(phone.runtime.screen_id(), ScreenId::PhonePaired);
+    assert!(!phone.runtime.phone().pairable, "a bond shuts the window");
+    phone.runtime.phone_page_act(OnPage::Forget);
+    phone.runtime.phone_page_act(OnPage::Answer(true));
     pass(&mut phone, &mut screen);
     assert!(
-        phone.transport.pending.is_empty(),
-        "the old phone was answered"
+        phone.runtime.phone().pairable,
+        "forgotten, the window opens"
     );
-    assert!(!phone.transport.finished);
-
-    let (head, _) = phone.get(Method::Get, "/api/status", "", "");
-    assert!(
-        head.starts_with("HTTP/1.1 200"),
-        "the next pass serves: {head}"
-    );
+    bond(&mut phone, &mut screen, NEW);
+    assert_eq!(screen.shell.settings.bond, Some(NEW), "one phone at a time");
 }
 
 #[test]
-fn forget_deletes_the_pairing_and_the_device_stops_advertising() {
+fn forget_deletes_the_bond_and_opens_the_window() {
     let mut journal = Journal::erased();
     let (mut runtime, _, now) = saved_ride(&mut journal);
     let mut screen = Screen::saving();
     let mut phone = phone(&mut runtime, &mut journal, now);
-    assert!(screen.shell.save_pairing(Some(OLD)));
+    assert!(screen.shell.save_bond(Some(OLD)));
     pass(&mut phone, &mut screen);
-    phone.runtime.open_phone_page(phone.now);
-    phone.runtime.phone_page_act(OnPage::Forget, phone.now);
+    phone.runtime.open_phone_page();
+    phone.runtime.phone_page_act(OnPage::Forget);
     assert_eq!(phone.runtime.screen_id(), ScreenId::ForgetPhone);
-    phone
-        .runtime
-        .phone_page_act(OnPage::Answer(true), phone.now);
+    phone.runtime.phone_page_act(OnPage::Answer(true));
     pass(&mut phone, &mut screen);
-    assert_eq!(screen.shell.settings.pairing, None);
-    assert_eq!(phone.runtime.sealing(), None);
+    assert_eq!(screen.shell.settings.bond, None);
     assert_eq!(phone.runtime.navigation.page(), Page::Home);
-    phone.now += IDLE_MS;
+    assert!(phone.runtime.phone().pairable);
     pass(&mut phone, &mut screen);
-    assert_eq!(phone.transport.listening, Listen::Off, "nothing advertises");
+    assert_eq!(phone.transport.listening, Listen::Off, "nothing is served");
 }
 
 #[test]
-fn phone_code_opens_the_code_and_replies_the_url_it_encodes() {
+fn foreign_settings_keep_the_window_shut_and_the_page_says_so() {
     let mut journal = Journal::erased();
     let (mut runtime, _, now) = saved_ride(&mut journal);
-    let phone = phone(&mut runtime, &mut journal, now);
-    let mut reply = String::new();
-    assert_eq!(
-        phone.runtime.code_command(phone.now, &mut reply),
-        "ACCEPTED"
+    let mut screen = Screen::saving();
+    screen.shell.settings_source = firmware_shell::preferences::Source::Foreign;
+    let mut phone = phone(&mut runtime, &mut journal, now);
+    pass(&mut phone, &mut screen);
+    assert!(
+        !phone.runtime.phone().pairable,
+        "no bond would be saved, so none is made"
     );
-    let pending = phone.runtime.sealing().unwrap();
-    let id: String = pending
-        .id
-        .iter()
-        .map(|byte| std::format!("{byte:02x}"))
-        .collect();
-    let url = crate::app::phone::pairing_url(&pending);
-    assert_eq!(reply, std::format!("id={id} url={url}"));
-    assert_eq!(phone.runtime.screen_id(), ScreenId::PhoneCode);
-    let mut status = String::new();
-    phone.runtime.write_paired(&mut status).unwrap();
-    assert_eq!(status, std::format!(" code={id} paired=none link=off"));
+    phone.runtime.open_phone_page();
+    assert_eq!(phone.runtime.phone_shown(), Some(Shown::Foreign));
+    assert_eq!(phone.runtime.screen_id(), ScreenId::PhoneWindow);
+    assert_eq!(
+        paired(&mut phone),
+        " paired=none link=advertising settings=foreign"
+    );
 }

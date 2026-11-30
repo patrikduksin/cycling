@@ -344,7 +344,10 @@ fn restored(peers: &[Identity]) -> Runtime {
     });
     let mut runtime = booted(Profile::HeartRate);
     runtime.load_preferences(
-        &firmware_shell::preferences::AppPreferences::new(&record).unwrap(),
+        &firmware_shell::preferences::Settings {
+            app: firmware_shell::preferences::AppPreferences::new(&record).unwrap(),
+            ..Default::default()
+        },
         firmware_shell::preferences::Source::Current,
     );
     runtime

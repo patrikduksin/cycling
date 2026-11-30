@@ -593,15 +593,11 @@ impl<D: Display, I: InputSource, P: Power, B: device_api::storage::OwnedFlash> S
         }
         Ok(())
     }
-    /// Pair with a new phone, in place of the one before, or forget the
-    /// phone with `None`.
-    pub fn save_pairing(&mut self, pairing: Option<device_api::server::Pairing>) -> bool {
-        let previous = core::mem::replace(&mut self.settings.pairing, pairing);
-        let saved = self.save_connectivity();
-        if !saved {
-            self.settings.pairing = previous;
-        }
-        saved
+    /// The bond stands from now on, as the radio already holds it; true
+    /// once it is stored too. A failed save leaves `settings_error` set.
+    pub fn save_bond(&mut self, bond: Option<device_api::server::Bond>) -> bool {
+        self.settings.bond = bond;
+        self.save_connectivity()
     }
     /// Persist the application's preferences without saving temporary shell
     /// changes; on success they also become the current settings.

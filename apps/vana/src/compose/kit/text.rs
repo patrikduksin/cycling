@@ -25,6 +25,9 @@ pub enum Words {
     Before(&'static str, Metric),
     /// The first while the ride is auto-paused, else the second.
     Paused(&'static Words, &'static Words),
+    /// The first while foreign settings keep the phone from pairing, else
+    /// the second.
+    Foreign(&'static Words, &'static Words),
     /// Ride done's day, or "Indoor" beside its power bars.
     Day,
     /// Ride done's title: whether the ride is saved.
@@ -52,6 +55,11 @@ impl Words {
             }
             Self::Paused(auto, manual) => {
                 let words = if data.auto_paused() { auto } else { manual };
+                words.write(data, out);
+            }
+            Self::Foreign(foreign, window) => {
+                let foreign_shown = data.phone() == Some(crate::screens::phone::Shown::Foreign);
+                let words = if foreign_shown { foreign } else { window };
                 words.write(data, out);
             }
             Self::Day => match data.done() {
@@ -86,6 +94,7 @@ impl Words {
             Self::Metric(metric) => numbers(metric),
             Self::Before(words, metric) => face.width(words.as_bytes()) + numbers(metric),
             Self::Paused(auto, manual) => auto.widest(face).max(manual.widest(face)),
+            Self::Foreign(foreign, window) => foreign.widest(face).max(window.widest(face)),
             Self::Day => {
                 let widest = |names: &[&str]| {
                     names
@@ -109,6 +118,7 @@ impl Words {
         match *self {
             Self::Metric(metric) | Self::Before(_, metric) => Some(metric),
             Self::Paused(_, manual) => manual.metric(),
+            Self::Foreign(_, window) => window.metric(),
             Self::Fixed(_) | Self::Day | Self::Kept => None,
         }
     }
@@ -199,19 +209,32 @@ specs! {
             tone: Tone::Sub,
             align: Align::Left,
         },
-        ScanWith = 192 => Spec {
-            name: "SCAN WITH",
-            words: Words::Fixed("Scan with "),
-            style: Style::Label,
+        OpenVana = 192 => Spec {
+            name: "OPEN VANA",
+            words: Words::Foreign(
+                &Words::Fixed("Can't pair now"),
+                &Words::Fixed("Open VANA on iPhone"),
+            ),
+            style: Style::Heading,
             tone: Tone::Text,
-            align: Align::Left,
+            align: Align::Center,
         },
-        IphoneCamera = 196 => Spec {
-            name: "IPHONE CAMERA",
-            words: Words::Fixed("iPhone Camera"),
-            style: Style::Label,
-            tone: Tone::Text,
-            align: Align::Left,
+        HoldClose = 196 => Spec {
+            name: "HOLD CLOSE",
+            words: Words::Foreign(
+                &Words::Fixed("Run FORMAT FOREIGN"),
+                &Words::Fixed("Hold it close to pair"),
+            ),
+            style: Style::Note,
+            tone: Tone::Sub,
+            align: Align::Center,
+        },
+        ConfirmOnIphone = 197 => Spec {
+            name: "CONFIRM ON IPHONE",
+            words: Words::Fixed("Confirm on the iPhone"),
+            style: Style::Note,
+            tone: Tone::Sub,
+            align: Align::Center,
         },
         PhonePaired = 193 => Spec {
             name: "PHONE PAIRED",
@@ -230,6 +253,20 @@ specs! {
         StopsConnecting = 195 => Spec {
             name: "STOPS CONNECTING",
             words: Words::Fixed("It stops connecting"),
+            style: Style::Note,
+            tone: Tone::Sub,
+            align: Align::Center,
+        },
+        AlsoForgetVana = 198 => Spec {
+            name: "ALSO FORGET VANA",
+            words: Words::Fixed("Also forget VANA"),
+            style: Style::Note,
+            tone: Tone::Sub,
+            align: Align::Center,
+        },
+        InIosSettings = 199 => Spec {
+            name: "IN IOS SETTINGS",
+            words: Words::Fixed("in iOS Settings"),
             style: Style::Note,
             tone: Tone::Sub,
             align: Align::Center,

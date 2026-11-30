@@ -1,9 +1,8 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
+use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -129,12 +128,14 @@ fn status(command: &mut Command) -> Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
-/// This machine's tailnet address: its IPv4 address in Tailscale's 100.64.0.0/10.
+const TAILNET_INTERFACE: &str = "tailscale0";
+
 fn tailnet_address() -> Result<Ipv4Addr> {
     let mut found = None;
     let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: getifaddrs fills a list that freeifaddrs releases; each ifa_addr is
-    // null or points at a sockaddr of the family it names.
+    // SAFETY: getifaddrs fills a list that freeifaddrs releases; each ifa_name is
+    // a C string and each ifa_addr is null or points at a sockaddr of the family
+    // it names.
     unsafe {
         if libc::getifaddrs(&mut list) != 0 {
             return Err(format!("getifaddrs: {}", std::io::Error::last_os_error()));
@@ -142,38 +143,41 @@ fn tailnet_address() -> Result<Ipv4Addr> {
         let mut entry = list;
         while !entry.is_null() {
             let addr = (*entry).ifa_addr;
-            if !addr.is_null() && i32::from((*addr).sa_family) == libc::AF_INET {
-                let ip = Ipv4Addr::from(u32::from_be(
+            let name = std::ffi::CStr::from_ptr((*entry).ifa_name);
+            if name.to_bytes() == TAILNET_INTERFACE.as_bytes()
+                && !addr.is_null()
+                && i32::from((*addr).sa_family) == libc::AF_INET
+            {
+                found = Some(Ipv4Addr::from(u32::from_be(
                     (*addr.cast::<libc::sockaddr_in>()).sin_addr.s_addr,
-                ));
-                let [a, b, ..] = ip.octets();
-                if a == 100 && b & 0xc0 == 64 {
-                    found = Some(ip);
-                }
+                )));
             }
             entry = (*entry).ifa_next;
         }
         libc::freeifaddrs(list);
     }
     found.ok_or_else(|| {
-        "no tailnet (100.64.0.0/10) address here: the device host sends files back over \
-         Tailscale, so connect this machine to the tailnet"
-            .into()
+        format!(
+            "no IPv4 address on {TAILNET_INTERFACE}: the device host sends files back over \
+             Tailscale, so connect this machine to the tailnet"
+        )
     })
 }
 
-/// The direct tailnet connection the host sends an op's `.local` files back on.
-/// Tailscale SSH carries about 15 KB/s back from a far host; plain TCP on the
-/// tailnet carries megabytes per second. Only a connection that opens with the
-/// token is read.
-struct Return {
-    address: SocketAddrV4,
-    token: String,
-    connected: Arc<AtomicBool>,
-    receiver: JoinHandle<Result<()>>,
+#[derive(Debug, PartialEq)]
+enum Returned {
+    Unpacked,
+    NothingCame,
 }
 
-impl Return {
+struct FileReturn {
+    address: SocketAddrV4,
+    token: String,
+    listener: TcpListener,
+    receiver: JoinHandle<Result<Returned>>,
+}
+
+impl FileReturn {
     fn open(ip: Ipv4Addr, into: &Path) -> Result<Self> {
         let listener =
             TcpListener::bind((ip, 0)).map_err(|error| format!("listen on {ip}: {error}"))?;
@@ -185,51 +189,50 @@ impl Return {
             .and_then(|mut urandom| urandom.read_exact(&mut random))
             .map_err(|error| format!("/dev/urandom: {error}"))?;
         let token = hex(&random);
-        let connected = Arc::new(AtomicBool::new(false));
+        let accepting = listener.try_clone().map_err(|e| e.to_string())?;
         let receiver = std::thread::spawn({
-            let (token, into, connected) = (token.clone(), into.to_owned(), connected.clone());
-            move || receive(&listener, &token, &into, &connected)
+            let (token, into) = (token.clone(), into.to_owned());
+            move || receive(&accepting, &token, &into)
         });
         Ok(Self {
             address,
             token,
-            connected,
+            listener,
             receiver,
         })
     }
 
-    /// The host's half, run after the op: send the files `new_files` finds, if
-    /// any. It sends only after the receiver acknowledged the token, so once the
-    /// ssh command has ended, `connected` says whether files are on their way.
-    fn send(&self, new_files: &str, kept: &str) -> String {
+    fn host_script(&self, new_files: &str, kept: &str) -> String {
         let (ip, port, token) = (self.address.ip(), self.address.port(), &self.token);
         format!(
             "if [ -n \"$({new_files} -print -quit)\" ]; then\n\
+             if timeout 10 bash -c ': </dev/tcp/{ip}/{port}'; then\n\
              {{ printf '%s\\n' {token} >&3 && read -r -t 10 ack <&3 && [ \"$ack\" = ok ] \
-             && {new_files} -print0 | tar --null -T - -cf - >&3; }} 3<>/dev/tcp/{ip}/{port} \
+             && {new_files} -print0 | tar --null -T - -cf - >&3; }} 3<>/dev/tcp/{ip}/{port}\n\
+             else [ $? -ne 124 ] || printf 'no answer from {ip}:{port} in 10 s\\n' >&2; false; fi \
              || {{ printf 'the files did not come back to {ip}:{port}; they stay in %s\\n' {kept} >&2; \
              [ $code -ne 0 ] || code=1; }}\n\
              fi\n"
         )
     }
 
-    /// The files the host sent, once its script has ended.
-    fn finish(self) -> Result<()> {
-        if !self.connected.load(Ordering::SeqCst) {
-            return Ok(());
-        }
+    fn finish(self) -> Result<Returned> {
+        // SAFETY: shutdown only changes the state of a socket this struct owns.
+        // On a listening socket it wakes the receiver's accept with an error;
+        // a connection it already accepted is not touched.
+        unsafe { libc::shutdown(self.listener.as_raw_fd(), libc::SHUT_RDWR) };
         self.receiver
             .join()
             .unwrap_or_else(|_| Err("the receiver panicked".into()))
     }
 }
 
-/// Accept connections until one opens with `token`, acknowledge it, and unpack
-/// the tar stream that follows into `into`.
-fn receive(listener: &TcpListener, token: &str, into: &Path, connected: &AtomicBool) -> Result<()> {
+fn receive(listener: &TcpListener, token: &str, into: &Path) -> Result<Returned> {
     let expected = format!("{token}\n");
     for stream in listener.incoming() {
-        let Ok(mut stream) = stream else { continue };
+        let Ok(mut stream) = stream else {
+            return Ok(Returned::NothingCame);
+        };
         let mut offered = vec![0; expected.len()];
         let opened = stream
             .set_read_timeout(Some(Duration::from_secs(10)))
@@ -237,7 +240,6 @@ fn receive(listener: &TcpListener, token: &str, into: &Path, connected: &AtomicB
         if opened.is_err() || offered != expected.as_bytes() {
             continue;
         }
-        connected.store(true, Ordering::SeqCst);
         stream
             .set_read_timeout(Some(Duration::from_secs(60)))
             .and_then(|()| stream.write_all(b"ok\n"))
@@ -245,6 +247,7 @@ fn receive(listener: &TcpListener, token: &str, into: &Path, connected: &AtomicB
         let mut tar = Command::new("tar")
             .args(["-xf", "-", "-C"])
             .arg(into)
+            .arg(".local")
             .stdin(Stdio::piped())
             .spawn()
             .map_err(|error| format!("tar: {error}"))?;
@@ -253,12 +256,12 @@ fn receive(listener: &TcpListener, token: &str, into: &Path, connected: &AtomicB
         let unpacked = tar.wait().map_err(|error| error.to_string())?;
         copied.map_err(|error| format!("the stream broke: {error}"))?;
         return if unpacked.success() {
-            Ok(())
+            Ok(Returned::Unpacked)
         } else {
             Err("tar could not unpack it".into())
         };
     }
-    Err("the listener closed".into())
+    Ok(Returned::NothingCame)
 }
 
 struct Plan<'a> {
@@ -271,10 +274,11 @@ struct Plan<'a> {
     send: Option<Vec<u8>>,
     interactive: bool,
     tailnet: Ipv4Addr,
+    outputs: &'a [RemoteOutput],
 }
 
 impl Plan<'_> {
-    fn script(&self, marker: &str, back: &Return) -> String {
+    fn script(&self, marker: &str, back: &FileReturn) -> String {
         let settings: Vec<String> = std::env::vars()
             .filter(|(name, _)| {
                 name.starts_with("CYCLING_") && !LOCAL_ONLY.contains(&name.as_str())
@@ -301,13 +305,13 @@ impl Plan<'_> {
             "find .local -newer .local/.remote-stamp-{marker} -type f {}",
             excluded.join(" ")
         );
-        let returned = back.send(&new_files, &format!("~/{checkout}/{worktree}/.local"));
+        let returned = back.host_script(&new_files, &format!("~/{checkout}/{worktree}/.local"));
         format!(
             "cd ~/{checkout} || exit 1\n\
              git cat-file -e {sha}^{{commit}} 2>/dev/null || {{ printf '%s\\n' {marker}-missing; exit 1; }}\n\
              if [ -d {worktree} ]; then git -C {worktree} checkout -q -f --detach {sha} || exit 1\n\
              else git worktree add -q -f --detach {worktree} {sha} || exit 1; fi\n\
-             cd {worktree} && rm -rf .local/remote-output && mkdir -p .local && : > .local/.remote-stamp-{marker} || exit 1\n\
+             cd {worktree} && rm -rf .local/remote-output && mkdir -p .local/remote-output && : > .local/.remote-stamp-{marker} || exit 1\n\
              {receive}\
              nix develop --command env {} {}{}\n\
              code=$?\n\
@@ -326,7 +330,7 @@ impl Plan<'_> {
 
     fn run(&self, root: &Path, options: &[String]) -> Result<Option<i32>> {
         let marker = format!("cycling-evidence-{:x}", crate::nanos());
-        let back = Return::open(self.tailnet, root)?;
+        let back = FileReturn::open(self.tailnet, root)?;
         let mut ssh = Command::new("ssh");
         ssh.args(options);
         if self.interactive {
@@ -360,7 +364,15 @@ impl Plan<'_> {
                 if line.strip_suffix(b"\n") == Some(missing.as_bytes()) {
                     lacks_snapshot = true;
                 }
-                let _ = out.write_all(&line);
+                let _ = match std::str::from_utf8(&line) {
+                    Ok(text) => out.write_all(
+                        self.outputs
+                            .iter()
+                            .fold(text.to_owned(), |text, output| output.show_asked(&text))
+                            .as_bytes(),
+                    ),
+                    Err(_) => out.write_all(&line),
+                };
                 let _ = out.flush();
                 line.clear();
             }
@@ -370,10 +382,11 @@ impl Plan<'_> {
             .map_err(|error| error.to_string())?
             .code()
             .unwrap_or(1);
+        let returned = back.finish();
         if lacks_snapshot {
             return Ok(None);
         }
-        if let Err(error) = back.finish() {
+        if let Err(error) = returned {
             eprintln!("the files from {} did not unpack here: {error}", self.host);
             return Ok(Some(if code == 0 { 1 } else { code }));
         }
@@ -442,15 +455,24 @@ fn input_files(task: &str, args: &mut Vec<String>) -> Result<Vec<std::path::Path
     Ok(files)
 }
 
-/// The paths an op writes, as (where it comes back here, where it was asked
-/// for). The host writes a path in this checkout's `.local/` at the same
-/// relative path, which comes back in place; it writes any other path to its
-/// `.local/remote-output/`, moved to the path asked for once it came back.
-fn output_files(
-    root: &Path,
-    task: &str,
-    args: &mut Vec<String>,
-) -> Result<Vec<(PathBuf, PathBuf)>> {
+#[derive(Debug, PartialEq)]
+struct RemoteOutput {
+    written: String,
+    asked: PathBuf,
+}
+
+impl RemoteOutput {
+    fn show_asked(&self, json: &str) -> String {
+        let escaped = |path: &str| serde_json::Value::from(path).to_string();
+        let (written, asked) = (
+            escaped(&self.written),
+            escaped(&self.asked.to_string_lossy()),
+        );
+        json.replace(&written[1..written.len() - 1], &asked[1..asked.len() - 1])
+    }
+}
+
+fn output_files(root: &Path, task: &str, args: &mut Vec<String>) -> Result<Vec<RemoteOutput>> {
     if let Some(at) = args.iter().position(|arg| arg.starts_with("--output=")) {
         let path = args[at]["--output=".len()..].to_owned();
         args[at] = "--output".into();
@@ -463,7 +485,7 @@ fn output_files(
     };
     named.extend((1..args.len()).filter(|&at| args[at - 1] == "--output"));
     let run = crate::nanos();
-    let mut moves = Vec::new();
+    let mut outputs = Vec::new();
     for at in named {
         let asked =
             std::path::absolute(&args[at]).map_err(|error| format!("{}: {error}", args[at]))?;
@@ -481,22 +503,30 @@ fn output_files(
             args[at] = inside;
             continue;
         }
+        refuse_directory(&asked)?;
         let name = asked
             .file_name()
             .ok_or_else(|| format!("{}: names no file", args[at]))?;
         let written = format!(
-            ".local/remote-output/{run:x}/{}-{}",
-            moves.len(),
+            ".local/remote-output/{run:x}-{}-{}",
+            outputs.len(),
             name.to_string_lossy()
         );
         args[at] = written.clone();
-        moves.push((root.join(written), asked));
+        outputs.push(RemoteOutput { written, asked });
     }
-    Ok(moves)
+    Ok(outputs)
 }
 
-/// Move a returned file or directory to where it was asked for, across file systems too.
+fn refuse_directory(path: &Path) -> Result<()> {
+    if path.is_dir() {
+        return Err(format!("{}: a directory is already there", path.display()));
+    }
+    Ok(())
+}
+
 fn move_to(from: &Path, to: &Path) -> Result<()> {
+    refuse_directory(to)?;
     let failed = |error: std::io::Error| format!("{} to {}: {error}", from.display(), to.display());
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).map_err(failed)?;
@@ -517,7 +547,6 @@ fn move_to(from: &Path, to: &Path) -> Result<()> {
     }
 }
 
-/// The indexes of the words that are neither a flag nor a flag's value.
 fn positional(args: &[String]) -> Vec<usize> {
     (0..args.len())
         .filter(|&at| !args[at].starts_with("--") && (at == 0 || !takes_value(&args[at - 1])))
@@ -656,6 +685,7 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
         send,
         interactive,
         tailnet,
+        outputs: &outputs,
     };
     let push = || -> Result<()> {
         let shell = format!("ssh {}", options.join(" "));
@@ -688,13 +718,11 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
                 .ok_or("the host still lacks the snapshot after the push")?
         }
     };
-    for (returned, asked) in &outputs {
+    for output in &outputs {
+        let returned = root.join(&output.written);
         if returned.exists() {
-            move_to(returned, asked)?;
-            eprintln!("saved {}", asked.display());
-        }
-        if let Some(run) = returned.parent() {
-            let _ = std::fs::remove_dir(run);
+            move_to(&returned, &output.asked)?;
+            eprintln!("saved {}", output.asked.display());
         }
     }
     Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
@@ -704,10 +732,15 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
 mod tests {
     use super::*;
 
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", crate::nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn a_ble_http_body_file_travels_to_the_host() {
-        let dir = std::env::temp_dir().join(format!("remote-input-{}", crate::nanos()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = scratch("remote-input");
         let body = dir.join("wifi.json");
         std::fs::write(&body, "{}").unwrap();
         let mut args: Vec<String> = [
@@ -735,14 +768,15 @@ mod tests {
     }
 
     #[test]
-    fn the_host_sends_files_back_only_with_the_token() {
-        let dir = std::env::temp_dir().join(format!("remote-return-{}", crate::nanos()));
+    fn the_host_sends_only_local_files_back_and_only_with_the_token() {
+        let dir = scratch("remote-return");
         let (host, here) = (dir.join("host"), dir.join("here"));
         std::fs::create_dir_all(host.join(".local/traces")).unwrap();
+        std::fs::create_dir_all(host.join(".cargo")).unwrap();
         std::fs::create_dir_all(&here).unwrap();
         std::fs::write(host.join(".local/traces/a.trace"), "ride").unwrap();
-        let back = Return::open(Ipv4Addr::LOCALHOST, &here).unwrap();
-        // A stranger without the token is dropped; the host's stream still lands.
+        std::fs::write(host.join(".cargo/config.toml"), "[build]").unwrap();
+        let back = FileReturn::open(Ipv4Addr::LOCALHOST, &here).unwrap();
         std::net::TcpStream::connect(back.address)
             .unwrap()
             .write_all(b"0123456789abcdef0123456789abcdef\ntar")
@@ -752,30 +786,48 @@ mod tests {
             .arg("-c")
             .arg(format!(
                 "code=0\n{}exit $code",
-                back.send("find .local -type f", "the host")
+                back.host_script("find .local .cargo -type f", "the host")
             ))
             .status()
             .unwrap();
         assert!(sent.success());
-        back.finish().unwrap();
+        assert_eq!(back.finish(), Ok(Returned::Unpacked));
         assert_eq!(
             std::fs::read_to_string(here.join(".local/traces/a.trace")).unwrap(),
             "ride"
         );
+        assert!(!here.join(".cargo").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_listener_stops_when_the_host_sent_nothing() {
+        let dir = scratch("remote-return-none");
+        let back = FileReturn::open(Ipv4Addr::LOCALHOST, &dir).unwrap();
+        let address = back.address;
+        assert_eq!(back.finish(), Ok(Returned::NothingCame));
+        assert!(std::net::TcpStream::connect(address).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn an_output_outside_local_comes_back_to_the_path_asked_for() {
         let root = Path::new("/work/cycling");
-        let mut args: Vec<String> = ["get", "traces/a.trace", "/elsewhere/a.trace"]
+        let mut args: Vec<String> = ["get", "traces/a.trace", "/elsewhere/a \"b\".trace"]
             .map(str::to_owned)
             .into();
-        let moves = output_files(root, "store", &mut args).unwrap();
-        assert!(args[2].starts_with(".local/remote-output/"), "{args:?}");
+        let outputs = output_files(root, "store", &mut args).unwrap();
         assert_eq!(
-            moves,
-            [(root.join(&args[2]), PathBuf::from("/elsewhere/a.trace"))]
+            outputs,
+            [RemoteOutput {
+                written: args[2].clone(),
+                asked: PathBuf::from("/elsewhere/a \"b\".trace"),
+            }]
+        );
+        let printed = serde_json::json!({"path": args[2]}).to_string();
+        assert_eq!(
+            outputs[0].show_asked(&printed),
+            r#"{"path":"/elsewhere/a \"b\".trace"}"#
         );
         let mut args: Vec<String> = ["/work/cycling/.local/x.png", "--scale", "2"]
             .map(str::to_owned)
@@ -786,5 +838,30 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(args[0], ".local/x.png");
+    }
+
+    #[test]
+    fn a_harness_output_directory_can_be_made_on_the_host() {
+        let host = scratch("remote-output-dir");
+        let mut args: Vec<String> = ["run", "frames", "--output", "/elsewhere/run1"]
+            .map(str::to_owned)
+            .into();
+        let outputs = output_files(Path::new("/work/cycling"), "harness", &mut args).unwrap();
+        std::fs::create_dir_all(host.join(".local/remote-output")).unwrap();
+        crate::ops::private_dir(&host.join(&outputs[0].written)).unwrap();
+        std::fs::remove_dir_all(&host).unwrap();
+    }
+
+    #[test]
+    fn an_output_never_lands_in_an_existing_directory() {
+        let dir = scratch("remote-move");
+        std::fs::write(dir.join("returned"), "frame").unwrap();
+        std::fs::create_dir(dir.join("asked")).unwrap();
+        assert!(move_to(&dir.join("returned"), &dir.join("asked")).is_err());
+        assert!(!dir.join("asked/returned").exists());
+        let mut args: Vec<String> = ["out.png"].map(str::to_owned).into();
+        args[0] = dir.join("asked").display().to_string();
+        assert!(output_files(Path::new("/work/cycling"), "screenshot", &mut args).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

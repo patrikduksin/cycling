@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[dependencies]
+firmware-build = { path = "../firmware-build" }
+
 [dev-dependencies]
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 serde_json = "=1.0.154"

@@ -6,3 +6,5 @@ patches
 .cargo
 Cargo.toml
 Cargo.lock
+tools/firmware-build
+devices/c606/device.toml

@@ -68,7 +68,7 @@ pkgs.mkShell {
   ];
 
   env = {
-    # build.sh puts this toolchain first only for the firmware build, so host
+    # cargo dev build puts this toolchain first only for the firmware build, so host
     # cargo stays the rust-overlay toolchain above.
     CYCLING_ESP_TOOLCHAIN = "${esp-rust}";
     CYCLING_WAMR = "${wamr}";

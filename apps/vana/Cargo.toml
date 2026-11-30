@@ -16,6 +16,10 @@ default = []
 invariants = ["firmware-shell/tall"]
 testing = []
 
+[build-dependencies]
+firmware-build = { path = "../../tools/firmware-build" }
+flate2 = "1.1.11"
+
 [dependencies]
 device-api = { path = "../../packages/device-api" }
 firmware-shell = { path = "../../packages/shell" }

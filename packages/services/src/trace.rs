@@ -51,7 +51,7 @@ const FRAME: usize = 2 + 4;
 /// What a replay needs before the first pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header<'a> {
-    /// The recording build's content hash (`cycling_devtools.build_hash`),
+    /// The recording build's content hash (`firmware_build::name_build`),
     /// zero when unknown.
     pub build: [u8; 20],
     /// The manifest name of the device that recorded it, such as `c606`.
@@ -1067,7 +1067,7 @@ impl core::fmt::Display for Error {
     }
 }
 
-/// Keep in step with `NAME` in `cycling devices`.
+/// Keep in step with `check_name` in tools/firmware-build.
 fn is_manifest_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes.next().is_some_and(|b| b.is_ascii_lowercase())

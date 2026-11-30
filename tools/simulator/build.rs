@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use firmware_build::Scope;
+
 const BUILD_SOURCES: &str = include_str!("build-sources");
 
 fn features() -> String {
@@ -24,15 +26,6 @@ fn main() {
             checkout.join(source).display()
         );
     }
-    for script in ["build_hash.py", "tree.py"] {
-        println!(
-            "cargo::rerun-if-changed={}",
-            checkout
-                .join("tools/devtools/src/cycling_devtools")
-                .join(script)
-                .display()
-        );
-    }
     let exclude = Command::new("git")
         .arg("-C")
         .arg(&root)
@@ -49,28 +42,31 @@ fn main() {
     if exclude.is_file() {
         println!("cargo::rerun-if-changed={}", exclude.display());
     }
+    models(checkout);
     let vana = std::env::var("DEP_VANA_FEATURES").expect("vana's build script names its features");
-    let out = Command::new("uv")
-        .arg("run")
-        .arg("--project")
-        .arg(root.join("tools/devtools"))
-        .args(["--locked", "python", "-m", "cycling_devtools.build_hash"])
-        .arg("--root")
-        .arg(&root)
-        .args(["hash", "--scope", "sources", "--features", &features()])
-        .args(["--vana-features", &vana])
-        .output()
-        .expect("uv runs: build in the dev shell (docs/dev-setup.md)");
-    assert!(
-        out.status.success(),
-        "cycling_devtools.build_hash failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let printed = String::from_utf8(out.stdout).expect("build_hash prints hex");
-    let hash = printed
-        .split_whitespace()
-        .next()
-        .expect("build_hash prints the hash first");
-    println!("cargo::rustc-env=CYCLING_BUILD_HASH={hash}");
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let build = firmware_build::toolchain(&rustc)
+        .and_then(|toolchain| {
+            firmware_build::name_build(&root, Scope::Sources, &features(), &vana, &toolchain)
+        })
+        .unwrap_or_else(|e| panic!("naming the simulator build: {e}"));
+    println!("cargo::rustc-env=CYCLING_BUILD_HASH={}", build.name);
     println!("cargo::rustc-env=CYCLING_VANA_FEATURES={vana}");
+}
+
+/// `models` from every device manifest and test model.
+fn models(checkout: &Path) {
+    let devices =
+        firmware_build::devices(&checkout.join("devices")).unwrap_or_else(|e| panic!("{e}"));
+    for device in &devices {
+        println!(
+            "cargo::rerun-if-changed={}",
+            device.root.join("device.toml").display()
+        );
+    }
+    let models = firmware_build::models(&devices, &checkout.join("tools/simulator/models"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("set by cargo"));
+    std::fs::write(out.join("models.rs"), firmware_build::models_rs(&models))
+        .expect("OUT_DIR is writable");
 }

@@ -1,6 +1,7 @@
 """A replay leaves the recorded world, and reports VANA's panics, by unwinding, so every profile a host tool builds
 with must unwind. Only the firmware's profile aborts, which its no_std target needs."""
 
+import re
 import tomllib
 
 from cycling_devtools.twin import Tool
@@ -25,7 +26,7 @@ def test_every_profile_a_host_tool_builds_with_unwinds():
 
 def test_the_firmware_builds_with_the_one_profile_that_aborts():
     assert strategy('firmware') == 'abort'
-    assert '--profile firmware' in (ROOT / 'devices/build.sh').read_text()
+    assert re.search(r'"--profile",\s*"firmware"', (ROOT / 'tools/xtask/src/firmware.rs').read_text())
 
 
 def test_the_trace_tool_ships_in_a_profile_that_unwinds():

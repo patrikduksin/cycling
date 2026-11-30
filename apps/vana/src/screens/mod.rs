@@ -11,7 +11,11 @@ pub mod format;
 mod gallery;
 pub mod home;
 pub mod icons;
-pub mod limits;
+/// The panels firmware and tests lay out for, from every device and test
+/// model manifest (build.rs).
+pub mod limits {
+    include!(concat!(env!("OUT_DIR"), "/limits.rs"));
+}
 pub mod look;
 pub mod phone;
 pub mod power;

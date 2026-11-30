@@ -97,6 +97,11 @@ const TEST_SOURCE_SEAMS: &[(&str, &[&str])] = &[(
         "../src/capabilities/ant.rs",
     ],
 )];
+const GENERATED_MODULES: &[(&str, &str)] = &[
+    ("devices/c606/src/lib.rs", "fitted.rs"),
+    ("apps/vana/src/screens/mod.rs", "limits.rs"),
+    ("tools/simulator/src/lib.rs", "models.rs"),
+];
 
 const DOMAIN: &[&str] = &["ride", "kept", "sensors", "workout"];
 const LAYERS: &[&str] = &["app", "screens"];
@@ -294,6 +299,7 @@ fn packages_depend_only_in_the_allowed_directions() {
 struct Routing<'p> {
     portable: bool,
     allowed_paths: &'p [&'p str],
+    generated: Option<&'p str>,
     findings: Findings,
 }
 
@@ -331,7 +337,7 @@ impl<'ast> Visit<'ast> for Routing<'_> {
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        if mac.path.is_ident("include") {
+        if mac.path.is_ident("include") && !self.includes_generated(&mac.tokens) {
             self.findings.push((
                 line(mac.bang_token.span),
                 "source indirection: use ordinary package modules".into(),
@@ -349,6 +355,12 @@ impl<'ast> Visit<'ast> for Routing<'_> {
 }
 
 impl Routing<'_> {
+    fn includes_generated(&self, tokens: &TokenStream) -> bool {
+        self.generated.is_some_and(|name| {
+            tokens.to_string().replace(' ', "") == format!("concat!(env!(\"OUT_DIR\"),\"/{name}\")")
+        })
+    }
+
     /// A macro's body is tokens to syn, so `macro_rules!` and macro arguments
     /// are read as tokens: `include!`, `cfg!` and `#[...]` attributes.
     fn macro_tokens(&mut self, tokens: TokenStream) {
@@ -436,6 +448,10 @@ fn routing(file: &syn::File, path: &str) -> Findings {
             .iter()
             .find(|(seam, _)| *seam == path)
             .map_or(&[], |(_, allowed)| allowed),
+        generated: GENERATED_MODULES
+            .iter()
+            .find(|(module, _)| *module == path)
+            .map(|(_, name)| *name),
         findings: Vec::new(),
     };
     visitor.visit_file(file);
@@ -1105,6 +1121,10 @@ fn routing_refuses_indirection_and_portable_board_names() {
     ] {
         assert!(!routing(&parsed(source), portable).is_empty(), "{source}");
     }
+    let generated = "include!(concat!(env!(\"OUT_DIR\"), \"/limits.rs\"));";
+    assert!(routing(&parsed(generated), "apps/vana/src/screens/mod.rs").is_empty());
+    let other = "include!(concat!(env!(\"OUT_DIR\"), \"/other.rs\"));";
+    assert!(!routing(&parsed(other), "apps/vana/src/screens/mod.rs").is_empty());
     let seam = "devices/c606/tests/ant_power.rs";
     assert!(
         routing(

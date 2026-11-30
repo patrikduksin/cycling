@@ -144,8 +144,8 @@ rules at a scale step:
 - Touch is hit-tested in panel pixels against the same boxes the screen
   drew.
 - A device names its panel in its `device.toml` under `devices/`, and
-  `cycling devices` regenerates the list of panels a build lays out for,
-  `apps/vana/src/screens/limits.rs`.
+  VANA's build script generates the list of panels a build lays out for,
+  `screens::limits`.
 
 ## Type scale
 
@@ -304,8 +304,8 @@ Each button in a device's `device.toml` names the side of the panel it sits
 beside (`edge`: left, right, top or bottom) and how far along that side
 (`at`, in thousandths from the side's top or left end). A cue takes the
 corner at the nearer end of its button's side. A cue beside the middle of a
-side is not designed yet, so `cycling devices` refuses a button with a role
-in the middle third of its side (`at` 334 to 666). On the C606, BACK's cue
+side is not designed yet, so a button with a role belongs outside the middle
+third of its side (`at` 334 to 666). On the C606, BACK's cue
 sits top left, MOVE's bottom left and ACT's bottom right. A device on which
 two roles' buttons are nearest the same corner does not build.
 

@@ -90,8 +90,8 @@ const UPLOAD_PIECE: usize = 512;
 const TEXT: usize = 1280;
 /// Room kept for a response's head before its body is written.
 const HEAD_GAP: usize = 160;
-/// The web client, built by `apps/vana/web/build.py`.
-const INDEX_HTML_GZ: &[u8] = include_bytes!("../../web/dist/index.html.gz");
+/// The web client, `web/src/index.html` gzipped by build.rs.
+const INDEX_HTML_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/index.html.gz"));
 
 /// Where a Wi-Fi session's phone reaches the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

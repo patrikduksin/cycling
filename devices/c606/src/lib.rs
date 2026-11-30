@@ -9,7 +9,10 @@ pub mod board;
 #[cfg(feature = "hardware")]
 pub mod capabilities;
 pub mod drivers;
-pub mod fitted;
+/// What this device is fitted with, from its `device.toml` (build.rs).
+pub mod fitted {
+    include!(concat!(env!("OUT_DIR"), "/fitted.rs"));
+}
 #[cfg(any(feature = "scripted-gnss", test))]
 mod scripted;
 #[cfg(feature = "hardware")]

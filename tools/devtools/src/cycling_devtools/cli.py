@@ -42,26 +42,25 @@ TASKS = [
     task(
         'build',
         "Build a device's firmware and its application image; --variant NAME adds a [build].variants image",
-        'bash devices/build.sh',
+        'cargo dev build',
         takes_device=True,
     ),
     task(
         'build-maintenance',
         'Build the MMC maintenance image (binary USB protocol, no console) into .local/cycling.bin',
-        'bash devices/build.sh --variant maintenance',
+        'cargo dev build --variant maintenance',
         takes_device=True,
     ),
     task(
         'devices',
-        'Check every devices/*/device.toml and write the files generated from it; --locked fails on stale ones, '
-        "--check compares the attached unit's FITTED reply with its manifest",
+        "With --check, compare the attached unit's FITTED reply with its devices/*/device.toml",
         f'{DEV}devices',
         takes_device=True,
     ),
     task(
         'stack-frames',
         "Report a firmware ELF's largest stack frames against its device's stack-frames.toml; --suggest prints new budgets",
-        f'{DEV}stack_frames',
+        'cargo dev stack-frames',
         takes_device=True,
     ),
     task(
@@ -76,12 +75,9 @@ TASKS = [
     task(
         'check-firmware',
         "cargo check of a device's firmware for its target, without the link",
-        'bash devices/build.sh check',
+        'cargo dev check-firmware',
     ),
     task('terrain', 'Build, validate or trace offline terrain packs (docs/terrain.md)', f'{TERRAIN} cycling-terrain'),
-    task(
-        'web', 'Build the phone web client the device serves (apps/vana/web)', 'uv run --script apps/vana/web/build.py'
-    ),
     task(
         'backup',
         'Read and verify a private full-flash backup from stock',

@@ -1,7 +1,4 @@
-import hashlib
-import os
 import subprocess
-import time
 
 import pytest
 
@@ -33,20 +30,9 @@ def repo(tmp_path):
 
 
 @pytest.fixture
-def rustc(tmp_path):
-    path = tmp_path / 'rustc'
-    path.write_text('#!/bin/sh\necho "rustc ${RUSTC_RELEASE:-1.100.0}"\n')
-    path.chmod(0o755)
-    return path
-
-
-@pytest.fixture
-def build(repo, rustc, capsys):
+def build(repo, archive):
     def built(root=repo, scope='tree', features='', vana=''):
-        argv = ['--root', str(root), 'hash', '--scope', scope, '--rustc', str(rustc)]
-        assert build_hash.main([*argv, '--features', features, '--vana-features', vana]) == 0
-        name, state = capsys.readouterr().out.split()
-        return name, state
+        return archive(root, scope, features, vana)
 
     return built
 
@@ -58,91 +44,6 @@ def cli(repo, capsys):
         return status, capsys.readouterr().out.strip()
 
     return run
-
-
-def test_the_hash_is_twenty_bytes_of_its_archived_listing(repo, build):
-    name, state = build(features='testing', vana='invariants')
-    archived = repo / '.local' / 'builds' / name
-    listing = (archived / 'listing').read_text()
-    assert len(bytes.fromhex(name)) == build_hash.HEADER_BUILD_BYTES
-    assert hashlib.sha256(listing.encode()).hexdigest()[:40] == name
-    assert listing.splitlines() == [
-        f'tree {git(repo, "rev-parse", "HEAD^{tree}")}',
-        f'source apps {git(repo, "rev-parse", "HEAD:apps")}',
-        f'source Cargo.lock {git(repo, "rev-parse", "HEAD:Cargo.lock")}',
-        'features testing',
-        'vana-features invariants',
-        'toolchain rustc 1.100.0',
-    ]
-    assert (archived / 'commit').read_text().strip() == git(repo, 'rev-parse', 'HEAD')
-    assert state == 'clean'
-    assert not (archived / 'diff.patch').exists()
-
-
-def test_identical_trees_name_the_same_build_and_an_ignored_file_changes_nothing(repo, build, tmp_path):
-    first = build()
-    other = tmp_path / 'other'
-    git(repo, 'worktree', 'add', '-q', '--detach', str(other))
-    assert build(other) == first
-    (repo / 'apps' / 'scratch.tmp').write_text('ignored')
-    assert build() == first
-
-
-@pytest.mark.parametrize(
-    'change',
-    [
-        lambda repo, env: (repo / 'apps' / 'new.rs').write_text('untracked\n'),
-        lambda repo, env: (repo / 'apps' / 'app.rs').write_text('fn main() { edited }\n'),
-        lambda repo, env: (repo / 'Cargo.lock').write_text('version = 5\n'),
-        lambda repo, env: (repo / 'notes.md').write_text('edited\n'),
-        lambda repo, env: env.setenv('RUSTC_RELEASE', '1.101.0'),
-    ],
-    ids=['untracked file', 'tracked edit', 'Cargo.lock', 'outside the sources', 'toolchain'],
-)
-def test_each_input_moves_the_firmware_hash(repo, build, monkeypatch, change):
-    before, _ = build()
-    change(repo, monkeypatch)
-    assert build()[0] != before
-
-
-def test_the_simulator_hash_moves_with_its_sources_only(repo, build):
-    before, _ = build(scope='sources')
-    (repo / 'notes.md').write_text('edited\n')
-    assert build(scope='sources') == (before, 'dirty')
-    (repo / 'apps' / 'added.rs').write_text('new\n')
-    assert build(scope='sources')[0] != before
-
-
-def test_features_move_the_hash_however_cargo_spells_them(build):
-    none, _ = build()
-    gnss, _ = build(features='scripted-gnss,bulk')
-    assert gnss != none
-    assert build(features='BULK,scripted_gnss')[0] == gnss
-    assert build(vana='planted_bug')[0] not in (none, gnss)
-
-
-def test_a_dirty_build_archives_the_patch_that_rebuilds_its_tree(repo, build, tmp_path):
-    (repo / 'apps' / 'app.rs').write_text('fn main() { edited }\n')
-    (repo / 'apps' / 'new.rs').write_text('untracked\n')
-    name, state = build()
-    assert state == 'dirty'
-    archived = repo / '.local' / 'builds' / name
-    rebuilt = tmp_path / 'rebuilt'
-    git(repo, 'worktree', 'add', '-q', '--detach', str(rebuilt), (archived / 'commit').read_text().strip())
-    git(rebuilt, 'apply', '--binary', str(archived / 'diff.patch'))
-    assert (rebuilt / 'apps' / 'new.rs').read_text() == 'untracked\n'
-    assert build(rebuilt) == (name, 'dirty')
-
-
-def test_dirty_is_this_tree_against_head_whatever_the_archive_holds(repo, build):
-    first = git(repo, 'rev-parse', 'HEAD')
-    (repo / 'apps' / 'app.rs').write_text('fn main() { edited }\n')
-    name, state = build()
-    assert state == 'dirty'
-    commit(repo, 'edited')
-    assert build() == (name, 'clean'), 'committed since'
-    git(repo, 'reset', '-q', '--soft', first)
-    assert build() == (name, 'dirty'), 'the archive of the clean build has no patch'
 
 
 def test_relate_names_the_firmware_and_simulator_builds_of_one_tree_same_sources(build, cli):
@@ -189,12 +90,3 @@ def test_listing_prints_what_a_build_archived(repo, build, cli):
     name, _ = build()
     assert cli('listing', name) == (0, (repo / '.local' / 'builds' / name / 'listing').read_text().strip())
     assert cli('listing', 'f' * 40)[0] == 1
-
-
-def test_archiving_keeps_every_build(repo, build):
-    builds = repo / '.local' / 'builds'
-    first = build(features='a')[0]
-    long_ago = time.time() - 365 * 86400
-    os.utime(builds / first, (long_ago, long_ago))
-    second = build(features='b')[0]
-    assert sorted(p.name for p in builds.iterdir()) == sorted([first, second])

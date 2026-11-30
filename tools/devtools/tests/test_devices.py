@@ -1,5 +1,3 @@
-import re
-import shlex
 import shutil
 import tomllib
 
@@ -16,32 +14,6 @@ def c606():
     return devices.parse(C606 / 'device.toml')
 
 
-def test_build_facts_equal_the_literals_build_sh_held(c606):
-    env = dict(line.split('=', 1) for line in devices.build_env(c606, None).splitlines())
-    assert {key: shlex.split(value)[0] for key, value in env.items() if value} | {'variant': ''} == {
-        'device': 'c606',
-        'device_dir': 'devices/c606',
-        'package': 'c606-firmware',
-        'bin': 'cycling-os',
-        'target': 'xtensa-esp32s3-none-elf',
-        'chip': 'esp32s3',
-        'features': 'hardware',
-        'variant': '',
-        'flash_size': '16mb',
-        'flash_mode': 'dio',
-        'flash_freq': '80mhz',
-        'app_partition': 'ota_1',
-        'stack_budget': '61440',
-        'nm': 'xtensa-esp32s3-elf-nm',
-        'stack_start_symbol': '_stack_start_cpu0',
-        'stack_end_symbol': '_stack_end_cpu0',
-    }
-    assert c606.features('maintenance') == 'hardware,bulk-maintenance'
-    assert c606.features('scripted-gnss') == 'hardware,scripted-gnss'
-    with pytest.raises(devices.ManifestError, match='no build variant'):
-        c606.features('gnss')
-
-
 def test_partitions_equal_the_table_and_layout_firmware_py_held(c606):
     assert [(p.name, *p.entry) for p in c606.partitions] == [
         ('nvs', 1, 2, 0x9000, 0x4000),
@@ -51,14 +23,6 @@ def test_partitions_equal_the_table_and_layout_firmware_py_held(c606):
         ('ota_0', 0, 0x10, 0x20000, 0x73A000),
         ('ota_1', 0, 0x11, 0x760000, 0x73A000),
     ]
-    assert c606.partition_csv().splitlines()[1:] == [
-        'nvs,data,nvs,0x9000,0x4000,',
-        'otadata,data,ota,0xd000,0x2000,',
-        'phy_init,data,phy,0xf000,0x1000,',
-        'coredump,data,coredump,0x10000,0x10000,',
-        'ota_0,app,ota_0,0x20000,0x73a000,',
-        'ota_1,app,ota_1,0x760000,0x73a000,',
-    ]
     assert c606.flash_size == 0x1000000
     assert c606.image_cap == 0x73A000 - 0x2000 - 0x100000 - 0x2000
     assert c606.owned_tail == (0xD96000, 0x104000)
@@ -67,71 +31,6 @@ def test_partitions_equal_the_table_and_layout_firmware_py_held(c606):
 B0 = '{ id = 0, role = "back", edge = "left", at = 250 }'
 B1 = '{ id = 1, role = "move", edge = "bottom", at = 217 }'
 B2 = '{ id = 2, role = "act", edge = "bottom", at = 783 }'
-
-
-def test_fitted_rs_holds_the_driver_literals_it_replaced(c606):
-    text = devices.fitted_rs(c606)
-    assert 'pub const PANEL_WIDTH: usize = 240;' in text
-    assert 'pub const PANEL_HEIGHT: usize = 320;' in text
-    assert 'pub const PRODUCT_NAME: &str = "VANA C606";' in text
-    assert 'pub const FIT_PRODUCT: u16 = 606;' in text
-    fixtures = re.findall(
-        r'Fixture \{\s*id: (\d+),\s*role: (Some\(Role::\w+\)|None),\s*edge: Side::(\w+),\s*at: (\d+),\s*\}', text
-    )
-    assert fixtures == [
-        ('0', 'Some(Role::Back)', 'Left', '250'),
-        ('1', 'Some(Role::Move)', 'Bottom', '217'),
-        ('2', 'Some(Role::Act)', 'Bottom', '783'),
-    ]
-    for fact in ('GPS', 'ANT', 'BLE', 'WIFI', 'SOUND', 'SHUTDOWN', 'CARD'):
-        assert f'pub const {fact}: bool = true;' in text
-    assert re.search(r'pub const SENSORS: SensorSet = SensorSet \{\s*barometer: true,\s*light: true,\s*\};', text)
-    arms = dict(re.findall(r'Region::(\w+) => \((0x[0-9a-f]+, 0x[0-9a-f]+)\)', text))
-    assert {region: tuple(int(v, 16) for v in pair.split(', ')) for region, pair in arms.items()} == {
-        'Configuration': (0x00E9_8000, 2 * 4096),
-        'Data': (0x00D9_8000, 0x10_0000),
-        'Crash': (0x0001_E000, 2 * 4096),
-        'Intent': (0x0001_C000, 2 * 4096),
-        'Screens': (0x00D9_6000, 2 * 4096),
-    }
-
-
-def test_checked_in_output_is_what_the_manifest_generates(c606):
-    for path, text in devices.generated(c606).items():
-        assert path.read_text() == text, f'{path} is stale: run cycling devices'
-
-
-def test_models_rs_holds_every_device_and_test_model():
-    assert devices.MODELS_RS.read_text() == devices.models_rs(devices.models([devices.parse(C606 / 'device.toml')]))
-    found = {model.name: model for model in devices.models([devices.parse(C606 / 'device.toml')])}
-    assert found['c606'] == devices.parse(C606 / 'device.toml').model
-    bare = found['bare']
-    assert (bare.width, bare.height, bare.touch) == (240, 320, False)
-    assert [b.role for b in bare.buttons] == ['back', 'move', 'act']
-    assert (bare.product, bare.fit_product) == ('VANA BARE', 0)
-    assert [part for part, fitted in bare.fitted.items() if not fitted] == ['wifi', 'barometer']
-
-
-def test_the_volatile_model_backs_its_data_with_memory_that_is_never_durable():
-    found = {model.name: model for model in devices.models([devices.parse(C606 / 'device.toml')])}
-    volatile = found['volatile']
-    assert volatile.memory == (
-        devices.Memory('data', 'psram', 0x40000),
-        devices.Memory('configuration', 'ram', 0x2000),
-    )
-    assert not any(r.durable for r in volatile.memory)
-    assert volatile.fitted['wifi']
-    assert found['c606'].memory == ()
-    generated = devices.models_rs(list(found.values()))
-    assert 'memory: &[(Region::Data, 0x40000), (Region::Configuration, 0x2000)]' in generated
-
-
-def test_every_c606_range_is_flash_and_durable(c606):
-    assert all(r.durable for r in c606.owned)
-    assert re.search(
-        r'pub const fn durable\(region: Region\) -> bool \{\s*match region \{(\s*Region::\w+ => true,){4}',
-        devices.fitted_rs(c606),
-    )
 
 
 SCREENS = 'screens = { offset = 0xD96000, size = 0x2000, within = "ota_1" }'
@@ -152,60 +51,12 @@ def test_a_memory_backed_range_skips_partition_containment_and_the_image_cap(tmp
     )
     assert device.model.memory == (devices.Memory('data', 'psram', 0x40000),)
     assert device.image_cap == 0x73A000 - 0x2000 - 0x2000
-    with pytest.raises(devices.ManifestError, match='no driver that backs it yet'):
-        devices.fitted_rs(device)
 
 
-def test_a_role_less_button_generates_none_and_answers_its_bare_id(tmp_path):
+def test_a_role_less_button_answers_its_bare_id(tmp_path):
     extra = f'  {B2},\n  {{ id = 9, edge = "bottom", at = 500 }},\n'
     device = devices.parse(manifest_with(tmp_path, lambda t: t.replace(f'  {B2},\n', extra)))
-    assert re.search(
-        r'Fixture \{\s*id: 9,\s*role: None,\s*edge: Side::Bottom,\s*at: 500,\s*\}', devices.fitted_rs(device)
-    )
     assert devices.expected_fitted(device)['buttons'] == '0:back,1:move,2:act,9'
-
-
-VOLATILE_DATA = '\n[owned]\ndata = { memory = "psram", size = 0x40000 }\n'
-
-
-def model_with(tmp_path, change, name='bare'):
-    path = tmp_path / f'{name}.toml'
-    path.write_text(change((devices.TEST_MODELS / 'bare.toml').read_text()))
-    return path
-
-
-@pytest.mark.parametrize(
-    ('change', 'name', 'rule'),
-    [
-        (lambda t: t, 'other', 'match its file name'),
-        (lambda t: t.replace('[panel]', '[build]\nchip = "esp32s3"\n\n[panel]'), 'bare', 'unknown keys'),
-        (lambda t: t.replace(f'  {B2},\n', ''), 'bare', 'at least 3 buttons'),
-        (lambda t: t.replace('width = 240', 'width = 170'), 'bare', '3/4 scale'),
-        (lambda t: t.replace('name = "bare"', 'name = "Bare"'), 'Bare', 'must match'),
-        (lambda t: t.replace('name = "bare"', 'name = "virtual"'), 'virtual', 'reserved'),
-        (lambda t: t.replace('light = true\n', ''), 'bare', r'\[fitted\] is missing: light'),
-        (lambda t: t.replace('product = "VANA BARE"', 'product = "VANA BARE TOO LONG"'), 'bare', '1 to 15 bytes'),
-        (lambda t: t.replace('wifi = true', 'wifi = false') + VOLATILE_DATA, 'bare', 'needs Wi-Fi'),
-        (lambda t: t + '\n[owned]\ndata = { offset = 0x0, size = 0x1000, within = "ota_1" }\n', 'bare', 'no flash'),
-        (lambda t: t + VOLATILE_DATA.replace('"psram"', '"sram"'), 'bare', 'psram" or "ram'),
-        (lambda t: t + VOLATILE_DATA.replace('0x40000', '0x40800'), 'bare', 'whole 0x1000-byte erase sectors'),
-        (lambda t: t + '\n[owned]\nspare = { memory = "ram", size = 0x1000 }\n', 'bare', 'unknown keys: spare'),
-    ],
-)
-def test_a_test_model_that_breaks_a_rule_is_refused_naming_it(tmp_path, change, name, rule):
-    with pytest.raises(devices.ManifestError, match=rule):
-        devices.parse_test_model(model_with(tmp_path, change, name))
-
-
-def test_the_test_model_cases_start_from_a_model_that_passes(tmp_path):
-    assert devices.parse_test_model(model_with(tmp_path, lambda t: t)).name == 'bare'
-
-
-def test_a_test_model_may_not_take_a_device_name(tmp_path, monkeypatch):
-    model_with(tmp_path, lambda t: t.replace('name = "bare"', 'name = "c606"'), 'c606')
-    monkeypatch.setattr(devices, 'TEST_MODELS', tmp_path)
-    with pytest.raises(devices.ManifestError, match=r'share a name: c606$'):
-        devices.models([devices.parse(C606 / 'device.toml')])
 
 
 def more_buttons(count):
@@ -406,13 +257,3 @@ def test_the_crash_record_names_each_variant_as_its_archived_elf(c606):
     crash = (ROOT / 'packages' / 'device-api' / 'src' / 'crash.rs').read_text()
     for variant in c606.variants:
         assert f'"-{variant}"' in crash and f'"-dirty-{variant}"' in crash, variant
-
-
-def test_a_build_refuses_generated_files_the_manifest_no_longer_matches(tmp_path, capsys):
-    path = manifest_with(tmp_path, lambda t: t)
-    device = devices.parse(path)
-    (device.root / 'src').mkdir()
-    (device.root / 'src' / 'fitted.rs').write_text(devices.fitted_rs(device).replace('0xd98000', '0xd99000'))
-    assert devices.stale(device) == [device.root / 'src' / 'fitted.rs']
-    (device.root / 'src' / 'fitted.rs').write_text(devices.fitted_rs(device))
-    assert devices.stale(device) == []

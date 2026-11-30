@@ -1,0 +1,12 @@
+[package]
+name = "firmware-build"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+sha2 = "0.11.1"
+toml_edit = { version = "0.25.19", default-features = false, features = ["parse"] }

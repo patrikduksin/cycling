@@ -622,8 +622,8 @@ ride recovered after a power cut has no record.
   buffered sentences drain within half a second cannot step it back. Uptime
   drift can still cause one step back of a second after many hours awake.
 - Bulk MMC recording is proven on the host and in the simulator only. Endurance,
-  latency at 20 MHz, power-cut recovery and coexistence with GNSS, display and
-  radios still need hardware validation. The harness `MMC OWNED TEST` writes
+  latency on the 40 MHz four-bit bus, power-cut recovery and coexistence with
+  GNSS, display and radios still need hardware validation. The harness `MMC OWNED TEST` writes
   owned sectors and can damage a bulk store.
 - Gradient is an approximate barometric grade, not calibrated elevation.
 - Altitude is the standard atmosphere, not calibrated to sea level: weather can

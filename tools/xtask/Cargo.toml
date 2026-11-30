@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 device = { path = "../device" }
 firmware-build = { path = "../firmware-build" }
+serde_json = "=1.0.154"
 
 [dev-dependencies]
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }

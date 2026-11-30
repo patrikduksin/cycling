@@ -19,7 +19,11 @@ pub extern "C" fn forms() {
 pub extern "C" fn draw(form: i32, width: i32, height: i32) {
     let face = if form == 0 { vana::LARGE } else { vana::BODY };
     let elapsed = vana::metric(vana::ELAPSED);
-    let seconds = if elapsed == vana::NONE { 0 } else { elapsed % 3600 };
+    let seconds = if elapsed == vana::NONE {
+        0
+    } else {
+        elapsed % 3600
+    };
     let frac = ((seconds as i64) << 16) / 3600;
     let stroke = vana::unit(2).max(1);
     let radius = width.min(height) / 2 - stroke;

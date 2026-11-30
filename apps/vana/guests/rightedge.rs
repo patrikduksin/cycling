@@ -7,5 +7,11 @@ pub extern "C" fn forms() {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn draw(_form: i32, _width: i32, _height: i32) {
-    vana::text(vana::BODY, b"1", vana::text_height(vana::BODY), vana::RIGHT, 0xffff);
+    vana::text(
+        vana::BODY,
+        b"1",
+        vana::text_height(vana::BODY),
+        vana::RIGHT,
+        0xffff,
+    );
 }

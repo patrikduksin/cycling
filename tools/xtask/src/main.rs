@@ -1,8 +1,10 @@
 mod firmware;
 mod stack_frames;
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -55,7 +57,7 @@ const JOBS: &[Job] = &[
                 "-D",
                 "warnings",
             ],
-            &["cargo", "fmt", "--all", "--", "--check"],
+            &[XTASK, "dev", "check-format"],
         ],
     },
     Job {
@@ -108,6 +110,7 @@ fn dev(root: &Path, args: &[String]) -> ExitCode {
             firmware::build(root, rest, firmware::Verb::Check)
         }
         Some((op, rest)) if op == "stack-frames" => firmware::report(root, rest),
+        Some((op, [])) if op == "check-format" => check_changed_format(root),
         Some((op, rest)) if let Some(code) = device::run(root, op, rest) => return code,
         Some((op, rest)) if op == "trace" || op == "replay" => {
             let error = command("bash", root)
@@ -158,6 +161,87 @@ fn build_hash(root: &Path, args: &[String]) -> Result<(), String> {
     }
 }
 
+fn check_changed_format(root: &Path) -> Result<(), String> {
+    let root_arg = root.to_str().ok_or("the checkout path is not UTF-8")?;
+    let head = git(&["-C", root_arg, "rev-parse", "HEAD"]).ok_or("no HEAD")?;
+    let Some(base) =
+        git(&["-C", root_arg, "merge-base", "HEAD", "origin/main"]).filter(|base| *base != head)
+    else {
+        return check_all_format(root);
+    };
+    let changed = git(&[
+        "-C",
+        root_arg,
+        "diff",
+        "--name-only",
+        "--diff-filter=d",
+        &base,
+        "--",
+        "*.rs",
+        "*rustfmt.toml",
+        "*Cargo.toml",
+        "flake.lock",
+        "nix",
+    ])
+    .ok_or("git diff failed")?;
+    if changed.lines().any(|file| !file.ends_with(".rs")) {
+        return check_all_format(root);
+    }
+    let metadata = command("cargo", root)
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .args(["--offline"])
+        .output()
+        .map_err(|error| format!("cargo metadata did not start: {error}"))?;
+    let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout)
+        .map_err(|error| format!("cargo metadata: {error}"))?;
+    let members: Vec<(PathBuf, &str)> = (metadata["packages"].as_array().into_iter().flatten())
+        .filter_map(|package| {
+            let dir = Path::new(package["manifest_path"].as_str()?).parent()?;
+            Some((
+                dir.strip_prefix(root).ok()?.to_owned(),
+                package["edition"].as_str()?,
+            ))
+        })
+        .collect();
+    if members.is_empty() {
+        return check_all_format(root);
+    }
+    let mut by_edition: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for file in changed.lines() {
+        if let Some((_, edition)) = members
+            .iter()
+            .find(|(dir, _)| Path::new(file).starts_with(dir))
+        {
+            by_edition.entry(edition).or_default().push(file);
+        }
+    }
+    for (edition, files) in by_edition {
+        let formatted = command("rustfmt", root)
+            .args(["--check", "--edition", edition])
+            .args(&files)
+            .status()
+            .map_err(|error| format!("rustfmt did not start: {error}"))?;
+        if !formatted.success() {
+            return Err("rustfmt would change these files: run cargo fmt".into());
+        }
+    }
+    Ok(())
+}
+
+/// What the changed files cannot answer: main itself, and a change to the
+/// formatter, its configuration or an edition.
+fn check_all_format(root: &Path) -> Result<(), String> {
+    let formatted = command("cargo", root)
+        .args(["fmt", "--all", "--", "--check"])
+        .status()
+        .map_err(|error| format!("cargo fmt did not start: {error}"))?;
+    if formatted.success() {
+        Ok(())
+    } else {
+        Err("rustfmt would change these files: run cargo fmt".into())
+    }
+}
+
 fn clean_head() -> Result<String, &'static str> {
     match git(&["status", "--porcelain", "--untracked-files=normal"]) {
         Some(status) if status.is_empty() => {}
@@ -176,6 +260,12 @@ fn ci(root: &Path) -> ExitCode {
     if let Err(error) = fs::create_dir_all(&logs) {
         return fail(&format!("{}: {error}", logs.display()));
     }
+    // The test job relinks target/debug/xtask, so the jobs start a copy.
+    let xtask = logs.join("xtask");
+    if let Err(error) = std::env::current_exe().and_then(|exe| fs::copy(exe, &xtask)) {
+        return fail(&format!("{}: {error}", xtask.display()));
+    }
+    let xtask = &xtask;
     let started = Instant::now();
     let results: Vec<(&Job, PathBuf, Duration, bool)> = thread::scope(|scope| {
         let running: Vec<_> = JOBS
@@ -184,7 +274,7 @@ fn ci(root: &Path) -> ExitCode {
                 let log = logs.join(format!("{}.log", job.name));
                 scope.spawn(move || {
                     let began = Instant::now();
-                    let passed = run(root, job, &log);
+                    let passed = run(root, job, &log, xtask);
                     (job, log, began.elapsed(), passed)
                 })
             })
@@ -253,7 +343,7 @@ fn ci(root: &Path) -> ExitCode {
     }
 }
 
-fn run(root: &Path, job: &Job, log: &Path) -> bool {
+fn run(root: &Path, job: &Job, log: &Path, xtask: &Path) -> bool {
     let Ok(out) = File::create(log) else {
         return false;
     };
@@ -262,20 +352,26 @@ fn run(root: &Path, job: &Job, log: &Path) -> bool {
             return false;
         };
         let program = match step[0] {
-            XTASK => std::env::current_exe().map(PathBuf::into_os_string),
-            program => Ok(program.into()),
+            XTASK => xtask.as_os_str(),
+            program => program.as_ref(),
         };
-        let Ok(program) = program else {
-            return false;
-        };
-        command(program, root)
+        let mut log = out.try_clone().ok();
+        match command(program, root)
             .args(&step[1..])
             .envs(job.env.iter().copied())
             .stdin(Stdio::null())
             .stdout(stdout)
             .stderr(stderr)
             .status()
-            .is_ok_and(|status| status.success())
+        {
+            Ok(status) => status.success(),
+            Err(error) => {
+                if let Some(log) = &mut log {
+                    let _ = writeln!(log, "{} did not start: {error}", program.display());
+                }
+                false
+            }
+        }
     })
 }
 

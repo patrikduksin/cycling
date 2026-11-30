@@ -176,6 +176,27 @@ fn shown(frames: &[u64]) -> Vec<u64> {
     shown
 }
 
+const REPLAY_THREADS: usize = 4;
+
+fn replay_in_parallel(recording: &Recording, jobs: &[(&String, Mutation, Vec<u8>)]) -> Vec<Caught> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(REPLAY_THREADS));
+    let share = jobs.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let shares: Vec<_> = (jobs.chunks(share))
+            .map(|share| {
+                scope.spawn(move || {
+                    (share.iter())
+                        .map(|(_, _, trace)| replay(recording, trace.clone()))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        (shares.into_iter())
+            .flat_map(|share| share.join().expect("a replay panicked"))
+            .collect()
+    })
+}
+
 /// Dropping a record can produce a valid trace of a different world, so compare replayed inputs
 /// and outputs as well as divergence reports. Check the unmutated trace first to validate the
 /// oracle.
@@ -195,20 +216,19 @@ pub fn assert_every_mutation_shows(
         absent.is_empty(),
         "the trace holds no {absent:?}: {kinds:?}"
     );
-    let (mut missed, mut silent) = (Vec::new(), Vec::new());
     let left = |kind: &&String| holds.contains(&kind.as_str()) || !swept_elsewhere.contains(kind);
-    for kind in kinds.iter().filter(left) {
-        for how in [Mutation::Drop, Mutation::Alter] {
-            let Some(trace) = mutated(recording.trace, kind, how) else {
-                continue;
-            };
-            let caught = replay(recording, trace);
-            if caught.frames && caught.report.is_none() {
-                silent.push((kind, how));
-            }
-            if !caught.any() {
-                missed.push((kind, how));
-            }
+    let jobs: Vec<(&String, Mutation, Vec<u8>)> = (kinds.iter().filter(left))
+        .flat_map(|kind| [Mutation::Drop, Mutation::Alter].map(|how| (kind, how)))
+        .filter_map(|(kind, how)| Some((kind, how, mutated(recording.trace, kind, how)?)))
+        .collect();
+    let caught = replay_in_parallel(recording, &jobs);
+    let (mut missed, mut silent) = (Vec::new(), Vec::new());
+    for ((kind, how, _), caught) in jobs.iter().zip(&caught) {
+        if caught.frames && caught.report.is_none() {
+            silent.push((kind, how));
+        }
+        if !caught.any() {
+            missed.push((kind, how));
         }
     }
     assert!(missed.is_empty(), "mutations that did not show: {missed:?}");

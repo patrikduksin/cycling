@@ -41,7 +41,16 @@ mod raw {
         pub fn bar(left: i32, top: i32, width: i32, height: i32, color: i32);
         pub fn ring(cx: i32, cy: i32, radius: i32, width: i32, frac_q16: i32, color: i32);
         pub fn text(face: i32, text: *const u8, len: usize, base: i32, align: i32, color: i32);
-        pub fn series(metric: i32, seconds: i32, bars: i32, left: i32, top: i32, width: i32, height: i32, color: i32);
+        pub fn series(
+            metric: i32,
+            seconds: i32,
+            bars: i32,
+            left: i32,
+            top: i32,
+            width: i32,
+            height: i32,
+            color: i32,
+        );
     }
 }
 
@@ -74,7 +83,16 @@ pub fn text(face: i32, text: &[u8], base: i32, align: i32, color: i32) {
 }
 /// The last `seconds` of `metric` as `bars` bars across the given box, from
 /// the window's lowest reading to its highest.
-pub fn series(metric: i32, seconds: i32, bars: i32, left: i32, top: i32, width: i32, height: i32, color: i32) {
+pub fn series(
+    metric: i32,
+    seconds: i32,
+    bars: i32,
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+    color: i32,
+) {
     unsafe { raw::series(metric, seconds, bars, left, top, width, height, color) }
 }
 

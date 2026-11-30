@@ -117,7 +117,10 @@ The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
   - `test`: `cargo t`. The workspace has no doc tests; a check goes in a unit test.
   - `lint`: clippy with `-D warnings` over every target, in
     `target/clippy` so it does not wait on the test build's lock, then
-    `cargo fmt --check`.
+    `cargo dev check-format`: rustfmt over the workspace's Rust files that
+    differ from where the branch left `origin/main`, which is formatted. On
+    main, or when a manifest, rustfmt config or the toolchain changed, it runs
+    `cargo fmt --all --check`.
   - `trouble-host`: the vendored BLE host's tests with
     `security,peripheral,central,gatt`, which hold its ATT MTU 23 regression.
 - It prints each job's wall time and the total, and the last lines of each

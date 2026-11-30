@@ -36,7 +36,7 @@ fn print(value: &Value) {
     println!("{}", serde_json::to_string_pretty(value).unwrap());
 }
 
-fn session<'c, T>(
+pub(crate) fn session<'c, T>(
     console: &'c mut Console,
     work: impl FnOnce(&mut transfer::Session<crate::console::UsbLink<'c>>) -> Result<T>,
 ) -> Result<T> {

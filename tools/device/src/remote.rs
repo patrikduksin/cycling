@@ -397,6 +397,11 @@ impl Plan<'_> {
 /// The local files an op reads, which travel to the host's `.local/remote-input/`;
 /// their arguments are rewritten to name the copies there.
 fn input_files(task: &str, args: &mut Vec<String>) -> Result<Vec<std::path::PathBuf>> {
+    match task {
+        "files" => split_value(args, "--export"),
+        "harness" => split_value(args, "--scenario"),
+        _ => {}
+    }
     let positional = positional(args);
     let named: Vec<usize> = match task {
         "workout-load" => positional.into_iter().take(1).collect(),
@@ -408,13 +413,6 @@ fn input_files(task: &str, args: &mut Vec<String>) -> Result<Vec<std::path::Path
     let mut flagged: Vec<usize> = Vec::new();
     if task == "files" {
         flagged.extend((1..args.len()).filter(|&at| args[at - 1] == "--export"));
-    }
-    if task == "harness"
-        && let Some(at) = args.iter().position(|arg| arg.starts_with("--scenario="))
-    {
-        let file = args[at]["--scenario=".len()..].to_owned();
-        args[at] = "--scenario".into();
-        args.insert(at + 1, file);
     }
     if task == "harness"
         && let Some(at) = args.iter().position(|arg| arg == "--scenario")
@@ -466,11 +464,7 @@ impl RemoteOutput {
 }
 
 fn output_files(root: &Path, task: &str, args: &mut Vec<String>) -> Result<Vec<RemoteOutput>> {
-    if let Some(at) = args.iter().position(|arg| arg.starts_with("--output=")) {
-        let path = args[at]["--output=".len()..].to_owned();
-        args[at] = "--output".into();
-        args.insert(at + 1, path);
-    }
+    split_value(args, "--output");
     let mut named: Vec<usize> = match (task, args.first().map(String::as_str)) {
         ("files", Some("get")) => positional(args).into_iter().skip(2).take(1).collect(),
         ("screenshot", _) => positional(args).into_iter().take(1).collect(),
@@ -537,6 +531,16 @@ fn move_to(from: &Path, to: &Path) -> Result<()> {
     } else {
         std::fs::copy(from, to).map_err(failed)?;
         std::fs::remove_file(from).map_err(failed)
+    }
+}
+
+/// Rewrite `FLAG=VALUE` as `FLAG VALUE`, so the value is a word of its own.
+fn split_value(args: &mut Vec<String>, flag: &str) {
+    let prefix = format!("{flag}=");
+    while let Some(at) = args.iter().position(|arg| arg.starts_with(&prefix)) {
+        let value = args[at][prefix.len()..].to_owned();
+        args[at] = flag.to_owned();
+        args.insert(at + 1, value);
     }
 }
 
@@ -778,6 +782,14 @@ mod tests {
             [dir.join("1234").canonicalize().unwrap()]
         );
         assert_eq!(rm, ["rm", "rides/", "--export", ".local/remote-input/1234"]);
+        let mut joined: Vec<String> = [
+            "rm".into(),
+            "rides/".into(),
+            format!("--export={}", local("1234")),
+        ]
+        .into();
+        assert_eq!(input_files("files", &mut joined).unwrap().len(), 1);
+        assert_eq!(joined, rm);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

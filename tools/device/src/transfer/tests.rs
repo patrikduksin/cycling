@@ -176,7 +176,6 @@ fn a_terrain_pack_writes_verifies_and_is_then_already_installed() {
         tag: None,
         digest: &digest,
         resume: true,
-        verify: true,
         force: false,
     };
     let refused = with(&mut device, |session| {
@@ -284,7 +283,6 @@ fn an_interrupted_terrain_write_resumes_after_what_verified() {
         tag: Some("TEST-PACK"),
         digest: &digest,
         resume: true,
-        verify: true,
         force: false,
     };
     device.cut_at = Some(40);
@@ -293,6 +291,25 @@ fn an_interrupted_terrain_write_resumes_after_what_verified() {
             session, &write
         ))
         .is_err()
+    );
+    device.cut_at = None;
+    device.terrain_writes = 0;
+    device.session = device::Session::default();
+    device.replies.clear();
+    let verified = with(&mut device, |session| {
+        volumes::terrain_verify(session, &path, &digest)
+    });
+    assert!(
+        verified.unwrap_err().contains("writing"),
+        "verify refuses a pack still being written"
+    );
+    assert_eq!(device.terrain_writes, 0, "verify writes nothing");
+    device.session = device::Session::default();
+    device.replies.clear();
+    let (status, _) = with(&mut device, volumes::inspect).unwrap();
+    assert_eq!(
+        status["terrain"]["state"], "writing",
+        "verify resumes nothing"
     );
     let all = pack.len().div_ceil(4096);
     device.cut_at = None;
@@ -315,4 +332,20 @@ fn an_interrupted_terrain_write_resumes_after_what_verified() {
 #[test]
 fn the_host_pages_store_lists_as_the_device_does() {
     assert_eq!(volumes::STORE_PAGE, device::STORE_PAGE);
+}
+
+#[test]
+fn a_store_that_is_not_ready_fails_its_listing() {
+    let mut device = Device::new();
+    let (inspected, _) = with(&mut device, volumes::inspect).unwrap();
+    assert_ne!(inspected["store"]["status"], "ok", "{inspected}");
+    device.session = device::Session::default();
+    device.replies.clear();
+    assert!(
+        with(&mut device, |session| volumes::store_list(
+            session,
+            volumes::TRACES
+        ))
+        .is_err()
+    );
 }

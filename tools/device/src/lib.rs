@@ -252,7 +252,19 @@ pub fn run(root: &Path, op: &str, args: &[String]) -> Option<ExitCode> {
         && !names_a_port(args)
         && !host_only(op, args)
     {
-        remote::run(&paths, op, args)
+        match (op == "files")
+            .then(|| tree::fit_through_host(root, args))
+            .flatten()
+        {
+            Some((export, fit)) => remote::run(&paths, op, &export).and_then(|code| {
+                if code == ExitCode::SUCCESS {
+                    local(&paths, op, &fit)
+                } else {
+                    Ok(code)
+                }
+            }),
+            None => remote::run(&paths, op, args),
+        }
     } else {
         local(&paths, op, args)
     };
@@ -264,8 +276,10 @@ pub fn run(root: &Path, op: &str, args: &[String]) -> Option<ExitCode> {
 
 /// An op that reads no device even while one is elsewhere.
 fn host_only(op: &str, args: &[String]) -> bool {
-    let has = |flag: &str| args.iter().any(|arg| arg == flag);
-    (op == "workout-load" && has("--dry-run")) || (op == "files" && has("--from"))
+    let from = args
+        .iter()
+        .any(|arg| arg == "--from" || arg.starts_with("--from="));
+    (op == "workout-load" && args.iter().any(|arg| arg == "--dry-run")) || (op == "files" && from)
 }
 
 fn names_a_port(args: &[String]) -> bool {
@@ -451,6 +465,15 @@ fn local(paths: &Paths, op: &str, args: &[String]) -> Result<ExitCode> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_export_read_stays_here_in_either_spelling() {
+        use super::host_only;
+        let words = |line: &str| -> Vec<String> { line.split(' ').map(str::to_owned).collect() };
+        assert!(host_only("files", &words("get rides/ --from e")));
+        assert!(host_only("files", &words("get rides/ride-1.fit --from=e")));
+        assert!(!host_only("files", &words("get rides/ride-1.fit")));
+    }
+
     /// eFuses are one-time programmable: nothing in this crate may call
     /// espflash's eFuse writer.
     #[test]

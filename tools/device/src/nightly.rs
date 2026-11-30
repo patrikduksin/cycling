@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::volumes::TRACES;
 use crate::{Args, Result, twin};
 
-const TRACES: &str = "traces/";
 const UNIT: &str = "cycling-nightly";
 const LIST_LIMIT: Duration = Duration::from_secs(120);
 const PULL_LIMIT: Duration = Duration::from_secs(1800);

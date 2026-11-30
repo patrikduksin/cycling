@@ -1,28 +1,49 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use firmware_services::trace::spool::TRACES;
 use serde_json::{Value, json};
 
 use crate::console::{Console, REPLY_SECONDS};
-use crate::ops::shown;
+use crate::ops::{self, shown};
 use crate::rides::{self, Medium};
-use crate::transfer::{self, Link, Op, Session, Status};
+use crate::transfer::{Link, Op, Session, Status};
 use crate::usb::DeviceLock;
 use crate::{Args, Paths, Result, volumes};
 
 pub const USAGE: &str =
     "  files [ls] [PATH]          the device's storage as one tree: no PATH lists the areas and the
                              top level; rides/ the MMC ride log, internal/rides/ the internal
-                             journal, terrain the TERRAIN pack, any other name FILES or STORE
+                             journal, terrain the TERRAIN pack, traces/ STORE, any other name FILES
   files get PATH [LOCAL]     copy a file here (default .local/files/PATH); rides/ copies the log
                              as raw, JSON and GPX into a new LOCAL (.local/exports/<ns>);
                              rides/ride-N.fit takes --start-utc-ms MS; --from EXPORT reads an
                              earlier export here, and get rides/ --from EXPORT adds its FIT files
   files put PATH LOCAL       write LOCAL as a FILES name, read back; put terrain FILE writes
-                             the pack, resumable (--tag T for a new pack, --verify, --restart,
-                             --force)
+                             the pack, resumable (--tag T for a new pack, --restart, --force);
+                             put terrain FILE --verify compares it and writes nothing
   files rm PATH              delete a FILES or STORE file; rm rides/ --export DIR clears the
                              log once the device proves it holds exactly that export";
+
+/// STORE's fixed directories. The device appends to their files; the host
+/// only lists, reads and deletes them. Every other name is a FILES name.
+const STORE_DIRS: [&str; 1] = [TRACES];
+
+fn in_store(name: &str) -> bool {
+    STORE_DIRS
+        .iter()
+        .any(|dir| name.starts_with(dir) || dir.strip_suffix('/') == Some(name))
+}
+
+const LOGS: [Medium; 2] = [Medium::Bulk, Medium::Internal];
+
+/// A ride log's directory in the tree and the area a listing names it by.
+fn log(medium: Medium) -> (&'static str, &'static str) {
+    match medium {
+        Medium::Bulk => ("rides/", "RIDES"),
+        Medium::Internal => ("internal/rides/", "INTERNAL"),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RideFile {
@@ -31,13 +52,21 @@ enum RideFile {
     Fit,
 }
 
-impl RideFile {
-    fn extension(self) -> &'static str {
-        match self {
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ride {
+    medium: Medium,
+    id: u32,
+    file: RideFile,
+}
+
+impl Ride {
+    fn path(self) -> String {
+        let extension = match self.file {
             RideFile::Json => "json",
             RideFile::Gpx => "gpx",
             RideFile::Fit => "fit",
-        }
+        };
+        format!("{}ride-{}.{extension}", log(self.medium).0, self.id)
     }
 }
 
@@ -46,31 +75,8 @@ enum Place {
     Root,
     Terrain,
     Log(Medium),
-    Ride {
-        medium: Medium,
-        id: u32,
-        file: RideFile,
-    },
+    Ride(Ride),
     Name(String),
-}
-
-const LOGS: [(&str, Medium); 2] = [
-    ("rides", Medium::Bulk),
-    ("internal/rides", Medium::Internal),
-];
-
-fn log_path(medium: Medium) -> &'static str {
-    match medium {
-        Medium::Bulk => "rides/",
-        Medium::Internal => "internal/rides/",
-    }
-}
-
-fn area(medium: Medium) -> &'static str {
-    match medium {
-        Medium::Bulk => "RIDES",
-        Medium::Internal => "INTERNAL",
-    }
 }
 
 fn place(path: &str) -> Result<Place> {
@@ -81,8 +87,8 @@ fn place(path: &str) -> Result<Place> {
     if path == "terrain" {
         return Ok(Place::Terrain);
     }
-    for (prefix, medium) in LOGS {
-        let Some(rest) = path.strip_prefix(prefix) else {
+    for medium in LOGS {
+        let Some(rest) = path.strip_prefix(log(medium).0.trim_end_matches('/')) else {
             continue;
         };
         if rest.is_empty() || rest == "/" {
@@ -91,49 +97,83 @@ fn place(path: &str) -> Result<Place> {
         let Some(ride) = rest.strip_prefix("/ride-") else {
             continue;
         };
+        let not_a_ride = || format!("a ride is ride-N.json, .gpx or .fit: {path}");
         let (id, extension) = ride.split_once('.').unwrap_or((ride, ""));
-        let id = id
-            .parse()
-            .map_err(|_| format!("a ride is ride-N.json, .gpx or .fit: {path}"))?;
+        let id = id.parse().map_err(|_| not_a_ride())?;
         let file = match extension {
             "json" => RideFile::Json,
             "gpx" => RideFile::Gpx,
             "fit" => RideFile::Fit,
-            _ => return Err(format!("a ride is ride-N.json, .gpx or .fit: {path}")),
+            _ => return Err(not_a_ride()),
         };
-        return Ok(Place::Ride { medium, id, file });
+        return Ok(Place::Ride(Ride { medium, id, file }));
     }
     Ok(Place::Name(path.to_owned()))
 }
 
-fn refusal(verb: &str, place: &Place) -> Option<String> {
-    let why = match (verb, place) {
-        ("ls", Place::Ride { medium, .. }) => format!("ls {} lists the rides", log_path(*medium)),
-        ("ls", _)
-        | ("get", Place::Log(_) | Place::Ride { .. })
-        | ("put", Place::Terrain)
-        | ("rm", Place::Log(_)) => return None,
-        (_, Place::Name(name)) if name.ends_with('/') => {
-            format!("{verb} takes a file and {name} is a directory: ls it")
-        }
-        ("get" | "put" | "rm", Place::Name(_)) => return None,
-        (_, Place::Root) => "the top of the tree is a directory: ls it".into(),
-        ("put", Place::Log(_) | Place::Ride { .. }) => {
-            "the ride log is written only by the recorder on the device".into()
-        }
-        ("rm", Place::Ride { medium, .. }) => format!(
-            "the ride log clears only as a whole: rm {0} --export DIR, with DIR from get {0}",
-            log_path(*medium)
-        ),
-        ("get", Place::Terrain) => "the transfer session cannot read the terrain pack back: \
-             put terrain FILE --verify compares it with FILE on the device"
-            .into(),
-        ("rm", Place::Terrain) => {
-            "TERRAIN holds one pack and has no delete: put terrain FILE replaces it".into()
-        }
-        _ => format!("{verb} has no meaning for this path"),
-    };
-    Some(why)
+/// What one `files` command does, parsed and checked before the device opens.
+#[derive(Debug, PartialEq)]
+enum Action {
+    /// Reads only an earlier export on this machine.
+    Here(Here),
+    Device(OnDevice),
+}
+
+#[derive(Debug, PartialEq)]
+enum Here {
+    /// `get <log>/ --from EXPORT`: every ride's FIT, into the export.
+    Fit {
+        medium: Medium,
+        export: PathBuf,
+        start_utc_ms: Option<u64>,
+    },
+    Ride {
+        ride: Ride,
+        export: PathBuf,
+        local: PathBuf,
+        start_utc_ms: Option<u64>,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+enum OnDevice {
+    LsRoot,
+    LsTerrain,
+    LsLog(Medium),
+    LsName(String),
+    GetLog {
+        medium: Medium,
+        local: Option<PathBuf>,
+    },
+    GetRide {
+        ride: Ride,
+        local: PathBuf,
+        start_utc_ms: Option<u64>,
+    },
+    GetName {
+        name: String,
+        local: PathBuf,
+    },
+    PutTerrain {
+        local: PathBuf,
+        tag: Option<String>,
+        restart: bool,
+        force: bool,
+    },
+    VerifyTerrain {
+        local: PathBuf,
+    },
+    PutName {
+        name: String,
+        local: PathBuf,
+    },
+    Clear {
+        medium: Medium,
+        export: PathBuf,
+    },
+    RmName {
+        name: String,
+    },
 }
 
 #[derive(Default)]
@@ -186,100 +226,225 @@ impl Flags {
     }
 }
 
-fn print(value: &Value) {
-    println!("{}", serde_json::to_string_pretty(value).unwrap());
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Verb {
+    Ls,
+    Get,
+    Put,
+    Rm,
 }
 
-pub fn run(
-    paths: &Paths,
-    mut args: Args,
-    port: Option<String>,
-    device: Option<&str>,
-) -> Result<ExitCode> {
+fn action(root: &Path, mut args: Args) -> Result<Action> {
     let flags = Flags::take(&mut args)?;
     let words = args.rest()?;
     let (verb, rest) = match words.split_first() {
         None => ("ls", &[][..]),
         Some((verb, rest)) => (verb.as_str(), rest),
     };
-    if !matches!(verb, "ls" | "get" | "put" | "rm") {
-        return Err(format!("the verbs are ls, get, put and rm, not {verb}"));
-    }
+    let word = verb;
+    let verb = match verb {
+        "ls" => Verb::Ls,
+        "get" => Verb::Get,
+        "put" => Verb::Put,
+        "rm" => Verb::Rm,
+        _ => return Err(format!("the verbs are ls, get, put and rm, not {verb}")),
+    };
     let (path, local) = match rest {
         [] => ("", None),
         [path] => (path.as_str(), None),
-        [path, local] => (path.as_str(), Some(PathBuf::from(local))),
+        [path, local] if matches!(verb, Verb::Get | Verb::Put) => {
+            (path.as_str(), Some(PathBuf::from(local)))
+        }
+        [_, _] => return Err(format!("{word} takes one path")),
         _ => {
             return Err(format!(
-                "{verb} takes a device path and at most one local path"
+                "{word} takes a device path and at most one local path"
             ));
         }
     };
-    let place = place(path)?;
-    let usage = format!("{verb} {path}");
-    if local.is_some() && matches!(verb, "ls" | "rm") {
-        return Err(format!("{verb} takes one path"));
-    }
-    if let (Some(from), "get", Place::Log(_) | Place::Ride { .. }) = (&flags.from, verb, &place) {
-        flags.only(&["from", "start-utc-ms"], &usage)?;
-        return from_export(paths, &place, from, local, flags.start_utc_ms, device);
-    }
-    if let Some(why) = refusal(verb, &place) {
-        return Err(why);
-    }
-    let lock = DeviceLock::acquire(paths)?;
-    let (evidence, _) = paths.evidence("volumes")?;
-    let mut device_files = Files {
-        paths,
-        console: Console::open(
-            &lock.port(port.as_deref(), paths)?,
-            &evidence.join("usb.log"),
-        )?,
-        evidence,
-        device,
-    };
-    let result = match (verb, place) {
-        ("ls", place) if !matches!(place, Place::Ride { .. }) => {
-            flags.only(&[], &usage)?;
-            device_files.ls(&place)?
+    let usage = format!("{word} {path}");
+    let only = |allowed: &[&str]| flags.only(allowed, &usage);
+    let default_local = |path: &str| root.join(".local/files").join(path);
+    let device = match (verb, place(path)?) {
+        (Verb::Ls, Place::Ride(ride)) => {
+            return Err(format!("ls {} lists the rides", log(ride.medium).0));
         }
-        ("get", Place::Log(medium)) => {
-            flags.only(&[], &usage)?;
-            device_files.get_log(medium, local)?
+        (Verb::Ls, Place::Root) => only(&[]).map(|()| OnDevice::LsRoot)?,
+        (Verb::Ls, Place::Terrain) => only(&[]).map(|()| OnDevice::LsTerrain)?,
+        (Verb::Ls, Place::Log(medium)) => only(&[]).map(|()| OnDevice::LsLog(medium))?,
+        (Verb::Ls, Place::Name(name)) => only(&[]).map(|()| OnDevice::LsName(name))?,
+        (Verb::Get | Verb::Put | Verb::Rm, Place::Root) => {
+            return Err("the top of the tree is a directory: ls it".into());
         }
-        ("get", Place::Ride { medium, id, file }) => {
-            flags.only(&["start-utc-ms"], &usage)?;
-            let local = local.unwrap_or_else(|| default_local(paths, path));
-            device_files.get_ride(medium, id, file, &local, flags.start_utc_ms)?
+        (_, Place::Name(name)) if name.ends_with('/') => {
+            return Err(format!(
+                "{word} takes a file and {name} is a directory: ls it"
+            ));
         }
-        ("get", Place::Name(name)) if !name.ends_with('/') => {
-            flags.only(&[], &usage)?;
-            let local = local.unwrap_or_else(|| default_local(paths, &name));
-            device_files.get_name(&name, &local)?
+        (Verb::Get, Place::Log(medium)) => match flags.from.clone() {
+            Some(export) => {
+                only(&["from", "start-utc-ms"])?;
+                if local.is_some() {
+                    return Err(format!(
+                        "get {} --from EXPORT writes the FIT files into EXPORT",
+                        log(medium).0
+                    ));
+                }
+                return Ok(Action::Here(Here::Fit {
+                    medium,
+                    export,
+                    start_utc_ms: flags.start_utc_ms,
+                }));
+            }
+            None => {
+                only(&[])?;
+                OnDevice::GetLog { medium, local }
+            }
+        },
+        (Verb::Get, Place::Ride(ride)) => {
+            only(&["from", "start-utc-ms"])?;
+            let local = local.unwrap_or_else(|| default_local(&ride.path()));
+            let start_utc_ms = flags.start_utc_ms;
+            match flags.from.clone() {
+                Some(export) => {
+                    return Ok(Action::Here(Here::Ride {
+                        ride,
+                        export,
+                        local,
+                        start_utc_ms,
+                    }));
+                }
+                None => OnDevice::GetRide {
+                    ride,
+                    local,
+                    start_utc_ms,
+                },
+            }
         }
-        ("put", Place::Terrain) => {
-            flags.only(&["tag", "verify", "restart", "force"], &usage)?;
+        (Verb::Get, Place::Name(name)) => {
+            only(&[])?;
+            let local = local.unwrap_or_else(|| default_local(&name));
+            OnDevice::GetName { name, local }
+        }
+        (Verb::Get, Place::Terrain) => {
+            return Err("the transfer session cannot read the terrain pack back: \
+                 put terrain FILE --verify compares it with FILE on the device"
+                .into());
+        }
+        (Verb::Put, Place::Terrain) => {
             let local = local.ok_or("put terrain takes the pack file")?;
-            device_files.put_terrain(&local, &flags)?
+            if flags.verify {
+                only(&["verify"]).map_err(|why| {
+                    format!(
+                        "{why}: --verify writes nothing, and a write is put terrain FILE --tag T"
+                    )
+                })?;
+                OnDevice::VerifyTerrain { local }
+            } else {
+                only(&["tag", "restart", "force"])?;
+                OnDevice::PutTerrain {
+                    local,
+                    tag: flags.tag.clone(),
+                    restart: flags.restart,
+                    force: flags.force,
+                }
+            }
         }
-        ("put", Place::Name(name)) if !name.ends_with('/') => {
-            flags.only(&[], &usage)?;
+        (Verb::Put, Place::Log(_) | Place::Ride(_)) => {
+            return Err("the ride log is written only by the recorder on the device".into());
+        }
+        (Verb::Put, Place::Name(name)) => {
+            only(&[])?;
+            if in_store(&name) {
+                return Err(format!(
+                    "{name} is in STORE: the device appends to its files, and the host only reads and deletes them"
+                ));
+            }
             let local = local.ok_or(format!("put {name} takes the local file to write"))?;
-            device_files.put_name(&name, &local)?
+            OnDevice::PutName { name, local }
         }
-        ("rm", Place::Log(medium)) => {
-            flags.only(&["export"], &usage)?;
-            let export = flags.export.ok_or(format!(
+        (Verb::Rm, Place::Log(medium)) => {
+            only(&["export"])?;
+            let export = flags.export.clone().ok_or(format!(
                 "rm {0} needs --export DIR from get {0}: the device must first prove it holds exactly that export",
-                log_path(medium)
+                log(medium).0
             ))?;
-            device_files.clear(medium, &export)?
+            OnDevice::Clear { medium, export }
         }
-        ("rm", Place::Name(name)) if !name.ends_with('/') => {
-            flags.only(&[], &usage)?;
-            device_files.rm_name(&name)?
+        (Verb::Rm, Place::Ride(ride)) => {
+            return Err(format!(
+                "the ride log clears only as a whole: rm {0} --export DIR, with DIR from get {0}",
+                log(ride.medium).0
+            ));
         }
-        (verb, place) => unreachable!("{verb} {place:?} is refused before the lock"),
+        (Verb::Rm, Place::Terrain) => {
+            return Err(
+                "TERRAIN holds one pack and has no delete: put terrain FILE replaces it".into(),
+            );
+        }
+        (Verb::Rm, Place::Name(name)) => {
+            only(&[])?;
+            OnDevice::RmName { name }
+        }
+    };
+    Ok(Action::Device(device))
+}
+
+/// A FIT `get` through the device host: the host only exports the log, and
+/// this machine, which can build the converter, makes the FIT from it. The
+/// first argument list is the host's export, the second the local FIT run.
+pub fn fit_through_host(root: &Path, args: &[String]) -> Option<(Vec<String>, Vec<String>)> {
+    let mut parsed = Args {
+        words: args.to_vec(),
+    };
+    parsed.take_value("device").ok()?;
+    parsed.take_value("port").ok()?;
+    let Ok(Action::Device(OnDevice::GetRide {
+        ride: Ride {
+            medium,
+            file: RideFile::Fit,
+            ..
+        },
+        ..
+    })) = action(root, parsed)
+    else {
+        return None;
+    };
+    let export = root
+        .join(format!(".local/exports/{}", crate::nanos()))
+        .display()
+        .to_string();
+    let mut fit = args.to_vec();
+    fit.extend(["--from".to_owned(), export.clone()]);
+    Some((vec!["get".into(), log(medium).0.into(), export], fit))
+}
+
+fn print(value: &Value) {
+    println!("{}", serde_json::to_string_pretty(value).unwrap());
+}
+
+pub fn run(
+    paths: &Paths,
+    args: Args,
+    port: Option<String>,
+    device: Option<&str>,
+) -> Result<ExitCode> {
+    let result = match action(&paths.root, args)? {
+        Action::Here(here) => from_export(paths, here, device)?,
+        Action::Device(action) => {
+            let lock = DeviceLock::acquire(paths)?;
+            let (evidence, _) = paths.evidence("volumes")?;
+            let mut files = Files {
+                paths,
+                console: Console::open(
+                    &lock.port(port.as_deref(), paths)?,
+                    &evidence.join("usb.log"),
+                )?,
+                evidence,
+                device,
+            };
+            files.run(action)?
+        }
     };
     print(&result);
     if let Some(problems) = volumes::lost(&result) {
@@ -288,77 +453,69 @@ pub fn run(
     Ok(ExitCode::SUCCESS)
 }
 
-fn default_local(paths: &Paths, path: &str) -> PathBuf {
-    paths
-        .root
-        .join(".local/files")
-        .join(path.trim_start_matches('/'))
+/// Check that `export` is an export of `medium`'s log.
+fn export_of(export: &Path, medium: Medium) -> Result<()> {
+    let held = rides::ExportOnDisk::read(export)?.medium();
+    if held != medium {
+        return Err(format!(
+            "{} is an export of the {} journal, not {}",
+            export.display(),
+            held.name(),
+            log(medium).0
+        ));
+    }
+    Ok(())
 }
 
-fn from_export(
-    paths: &Paths,
-    place: &Place,
-    export: &Path,
-    local: Option<PathBuf>,
-    start_utc_ms: Option<u64>,
-    device: Option<&str>,
-) -> Result<ExitCode> {
-    match *place {
-        Place::Log(_) => {
-            if local.is_some() {
-                return Err("get rides/ --from EXPORT writes the FIT files into EXPORT".into());
-            }
-            print(&rides::write_fit(
-                &paths.root,
-                export,
-                start_utc_ms,
-                device,
-            )?);
+fn from_export(paths: &Paths, here: Here, device: Option<&str>) -> Result<Value> {
+    match here {
+        Here::Fit {
+            medium,
+            export,
+            start_utc_ms,
+        } => {
+            export_of(&export, medium)?;
+            let fits = rides::write_fit(&paths.root, &export, start_utc_ms, device)?;
             eprintln!("FIT files are listed in {}/fit.json", export.display());
+            Ok(fits)
         }
-        Place::Ride { medium, id, file } => {
-            let path = format!("{}ride-{id}.{}", log_path(medium), file.extension());
-            let local = local.unwrap_or_else(|| default_local(paths, &path));
-            print(&ride_file(
-                paths,
-                export,
-                id,
-                file,
-                &local,
-                start_utc_ms,
-                device,
-            )?);
+        Here::Ride {
+            ride,
+            export,
+            local,
+            start_utc_ms,
+        } => {
+            export_of(&export, ride.medium)?;
+            ride_file(paths, &export, ride, &local, start_utc_ms, device)
         }
-        _ => unreachable!("only a ride place reads an export"),
     }
-    Ok(ExitCode::SUCCESS)
 }
 
 fn ride_file(
     paths: &Paths,
     export: &Path,
-    id: u32,
-    file: RideFile,
+    ride: Ride,
     local: &Path,
     start_utc_ms: Option<u64>,
     device: Option<&str>,
 ) -> Result<Value> {
+    let id = ride.id;
     let manifest: Value = serde_json::from_str(
         &std::fs::read_to_string(export.join("manifest.json"))
             .map_err(|e| format!("{}: {e}", export.display()))?,
     )
     .map_err(|e| e.to_string())?;
-    let ride = manifest["rides"]
+    let listed = manifest["rides"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|ride| ride["ride_id"] == id)
+        .find(|listed| listed["ride_id"] == id)
         .ok_or(format!("the journal holds no ride {id}"))?;
-    let name = match file {
+    let name = match ride.file {
         RideFile::Json => format!("ride-{id}.json"),
-        RideFile::Gpx => ride["gpx"].as_str().map(str::to_owned).ok_or(format!(
+        RideFile::Gpx => listed["gpx"].as_str().map(str::to_owned).ok_or(format!(
             "ride {id} has no GPX: {}",
-            ride["gpx_error"].as_str().unwrap_or("none was written")
+            listed["gpx_error"].as_str().unwrap_or("none was written")
         ))?,
         RideFile::Fit => {
             let fits = rides::write_fit(&paths.root, export, start_utc_ms, device)?;
@@ -378,7 +535,7 @@ fn ride_file(
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
     std::fs::copy(export.join(&name), local).map_err(|e| format!("{name}: {e}"))?;
-    let mut result = ride.clone();
+    let mut result = listed.clone();
     result["path"] = json!(shown(&paths.root, local));
     Ok(result)
 }
@@ -390,60 +547,100 @@ struct Files<'p> {
     device: Option<&'p str>,
 }
 
-enum Held {
-    Files,
-    Store,
-}
-
 impl Files<'_> {
-    fn session<'c, T>(
-        &'c mut self,
-        work: impl FnOnce(&mut Session<crate::console::UsbLink<'c>>) -> Result<T>,
-    ) -> Result<T> {
-        Ok(transfer::with(self.console.transfer()?, work)?.0)
-    }
-
-    fn ls(&mut self, place: &Place) -> Result<Value> {
-        match place {
-            Place::Root => self.ls_root(),
-            Place::Terrain => {
-                let inspected = self.session(volumes::inspect)?;
+    fn run(&mut self, action: OnDevice) -> Result<Value> {
+        match action {
+            OnDevice::LsRoot => self.ls_root(),
+            OnDevice::LsTerrain => {
+                let inspected = ops::session(&mut self.console, volumes::inspect)?;
                 Ok(json!([entry("terrain", "TERRAIN", &inspected["terrain"])]))
             }
-            Place::Log(medium) => self.ls_log(*medium),
-            Place::Name(name) => {
-                let (files, store) = self.session(names)?;
-                let listed = |name: &str| {
-                    let mut entries = children(name, "FILES", &files);
-                    entries.extend(children(name, "STORE", &store));
-                    entries
-                };
-                let mut entries = listed(name);
-                if entries.is_empty() && !name.ends_with('/') {
-                    entries = listed(&format!("{name}/"));
-                }
-                if entries.is_empty() && !name.ends_with('/') {
-                    return Err(format!("nothing on the device is named {name}"));
-                }
-                Ok(Value::Array(entries))
+            OnDevice::LsLog(medium) => self.ls_log(medium),
+            OnDevice::LsName(name) => self.ls_name(&name),
+            OnDevice::GetLog { medium, local } => self.get_log(medium, local),
+            OnDevice::GetRide {
+                ride,
+                local,
+                start_utc_ms,
+            } => self.get_ride(ride, &local, start_utc_ms),
+            OnDevice::GetName { name, local } => {
+                let mut result = ops::session(&mut self.console, |session| {
+                    if in_store(&name) {
+                        volumes::store_get(session, &name, &local)
+                    } else {
+                        volumes::files_get(session, &name, &local)
+                    }
+                })?;
+                result["path"] = json!(shown(&self.paths.root, &local));
+                Ok(result)
             }
-            Place::Ride { .. } => unreachable!("ls of a ride is refused"),
+            OnDevice::PutTerrain {
+                local,
+                tag,
+                restart,
+                force,
+            } => {
+                let digest = volumes::digest_file(&local)?;
+                let write = volumes::TerrainWrite {
+                    path: &local,
+                    tag: tag.as_deref(),
+                    digest: &digest,
+                    resume: !restart,
+                    force,
+                };
+                ops::session(&mut self.console, |session| {
+                    volumes::terrain_write(session, &write)
+                })
+            }
+            OnDevice::VerifyTerrain { local } => {
+                let digest = volumes::digest_file(&local)?;
+                ops::session(&mut self.console, |session| {
+                    volumes::terrain_verify(session, &local, &digest)
+                })
+            }
+            OnDevice::PutName { name, local } => {
+                let data =
+                    std::fs::read(&local).map_err(|e| format!("{}: {e}", local.display()))?;
+                let mut result = ops::session(&mut self.console, |session| {
+                    volumes::files_put(session, &name, &data)
+                })?;
+                self.reload_today(&name, &mut result)?;
+                Ok(result)
+            }
+            OnDevice::Clear { medium, export } => self.clear(medium, &export),
+            OnDevice::RmName { name } => {
+                let mut result = ops::session(&mut self.console, |session| {
+                    if in_store(&name) {
+                        volumes::store_delete(session, &name)
+                    } else {
+                        volumes::files_delete(session, &name)
+                    }
+                })?;
+                self.reload_today(&name, &mut result)?;
+                Ok(result)
+            }
         }
     }
 
     fn ls_root(&mut self) -> Result<Value> {
-        let (mut result, files, store) = self.session(|session| {
+        let (mut result, files, store) = ops::session(&mut self.console, |session| {
             let inspected = volumes::inspect(session)?;
-            let (files, store) = names(session)?;
+            let files = files_if_ready(session)?;
+            let store = if ready(session, Op::StoreStatus)? {
+                volumes::store_list(session, "")?
+            } else {
+                Vec::new()
+            };
             Ok((inspected, files, store))
         })?;
         let mut entries = Vec::new();
-        for (path, medium) in LOGS {
+        for medium in LOGS {
             let journal = match rides::info(&mut self.console, medium) {
                 Ok(info) => info.json(),
                 Err(error) => json!({"status": error}),
             };
-            entries.push(entry(&format!("{path}/"), area(medium), &journal));
+            let (path, area) = log(medium);
+            entries.push(entry(path, area, &journal));
         }
         entries.push(entry("terrain", "TERRAIN", &result["terrain"]));
         entries.extend(children("", "FILES", &files));
@@ -452,26 +649,48 @@ impl Files<'_> {
         Ok(result)
     }
 
+    /// A STORE or FILES name: an uninitialized, foreign or corrupt volume fails the listing.
+    fn ls_name(&mut self, name: &str) -> Result<Value> {
+        let (area, held) = if in_store(name) {
+            (
+                "STORE",
+                ops::session(&mut self.console, |session| {
+                    volumes::store_list(session, "")
+                })?,
+            )
+        } else {
+            ("FILES", ops::session(&mut self.console, files_listed)?)
+        };
+        let mut entries = children(name, area, &held);
+        if entries.is_empty() && !name.ends_with('/') {
+            entries = children(&format!("{name}/"), area, &held);
+            if entries.is_empty() {
+                return Err(format!("{area} holds nothing named {name}"));
+            }
+        }
+        Ok(Value::Array(entries))
+    }
+
     fn ls_log(&mut self, medium: Medium) -> Result<Value> {
         let scratch = self.evidence.join("export");
         std::fs::create_dir(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
         let summary = rides::export(&mut self.console, &scratch, medium);
         let _ = std::fs::remove_dir_all(&scratch);
-        let log = log_path(medium);
+        let (path, area) = log(medium);
         let mut entries: Vec<Value> = summary?["rides"]
             .as_array()
             .into_iter()
             .flatten()
             .map(|ride| {
                 let id = &ride["ride_id"];
-                let mut files = vec![format!("{log}ride-{id}.json")];
+                let mut files = vec![format!("{path}ride-{id}.json")];
                 if ride["gpx"].is_string() {
-                    files.push(format!("{log}ride-{id}.gpx"));
+                    files.push(format!("{path}ride-{id}.gpx"));
                 }
-                files.push(format!("{log}ride-{id}.fit"));
+                files.push(format!("{path}ride-{id}.fit"));
                 let mut listed = ride.clone();
-                listed["path"] = json!(format!("{log}ride-{id}"));
-                listed["area"] = json!(area(medium));
+                listed["path"] = json!(format!("{path}ride-{id}"));
+                listed["area"] = json!(area);
                 listed["files"] = json!(files);
                 if let Some(object) = listed.as_object_mut() {
                     object.remove("gpx");
@@ -480,8 +699,8 @@ impl Files<'_> {
             })
             .collect();
         if medium == Medium::Bulk {
-            let (files, _) = self.session(names)?;
-            entries.extend(children(log, "FILES", &files));
+            let files = ops::session(&mut self.console, files_if_ready)?;
+            entries.extend(children(path, "FILES", &files));
         }
         Ok(Value::Array(entries))
     }
@@ -497,7 +716,7 @@ impl Files<'_> {
         if let Some(parent) = output.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        crate::ops::private_dir(&output)?;
+        ops::private_dir(&output)?;
         let summary = rides::export(&mut self.console, &output, medium)?;
         let mut kept = json!({});
         for key in [
@@ -521,108 +740,18 @@ impl Files<'_> {
         Ok(kept)
     }
 
-    fn get_ride(
-        &mut self,
-        medium: Medium,
-        id: u32,
-        file: RideFile,
-        local: &Path,
-        start_utc_ms: Option<u64>,
-    ) -> Result<Value> {
+    fn get_ride(&mut self, ride: Ride, local: &Path, start_utc_ms: Option<u64>) -> Result<Value> {
         let scratch = self.evidence.join("export");
         std::fs::create_dir(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
-        let got = rides::export(&mut self.console, &scratch, medium).and_then(|_| {
-            ride_file(
-                self.paths,
-                &scratch,
-                id,
-                file,
-                local,
-                start_utc_ms,
-                self.device,
-            )
-        });
+        let got = rides::export(&mut self.console, &scratch, ride.medium)
+            .and_then(|_| ride_file(self.paths, &scratch, ride, local, start_utc_ms, self.device));
         let _ = std::fs::remove_dir_all(&scratch);
         got
     }
 
-    fn held(session: &mut Session<impl Link>, name: &str) -> Result<Option<Held>> {
-        let (files, store) = names(session)?;
-        let has = |list: &[Value]| list.iter().any(|entry| entry["name"] == name);
-        Ok(if has(&files) {
-            Some(Held::Files)
-        } else if has(&store) {
-            Some(Held::Store)
-        } else {
-            None
-        })
-    }
-
-    fn get_name(&mut self, name: &str, local: &Path) -> Result<Value> {
-        let mut result = self.session(|session| match Files::held(session, name)? {
-            Some(Held::Files) => volumes::files_get(session, name, local),
-            Some(Held::Store) => volumes::store_get(session, name, local),
-            None => Err(format!("nothing on the device is named {name}")),
-        })?;
-        result["path"] = json!(shown(&self.paths.root, local));
-        Ok(result)
-    }
-
-    fn put_name(&mut self, name: &str, local: &Path) -> Result<Value> {
-        let data = std::fs::read(local).map_err(|e| format!("{}: {e}", local.display()))?;
-        let mut result = self.session(|session| {
-            let (_, store) = names(session)?;
-            let top = name.split_once('/').map_or(name, |(top, _)| top);
-            if store.iter().any(|entry| {
-                let held = entry["name"].as_str().unwrap_or("");
-                held == name || held.starts_with(&format!("{top}/"))
-            }) {
-                return Err(format!(
-                    "STORE holds {top}: the device appends to its files, and the host only reads and deletes them"
-                ));
-            }
-            volumes::files_put(session, name, &data)
-        })?;
-        if name == volumes::TODAY_WORKOUT {
-            self.reload_today(&mut result)?;
-        }
-        Ok(result)
-    }
-
-    fn put_terrain(&mut self, local: &Path, flags: &Flags) -> Result<Value> {
-        let digest = volumes::digest_file(local)?;
-        let write = volumes::TerrainWrite {
-            path: local,
-            tag: flags.tag.as_deref(),
-            digest: &digest,
-            resume: !flags.restart,
-            verify: flags.verify,
-            force: flags.force,
-        };
-        self.session(|session| volumes::terrain_write(session, &write))
-    }
-
-    fn rm_name(&mut self, name: &str) -> Result<Value> {
-        let mut result = self.session(|session| match Files::held(session, name)? {
-            Some(Held::Files) => volumes::files_delete(session, name),
-            Some(Held::Store) => volumes::store_delete(session, name),
-            None => Err(format!("nothing on the device is named {name}")),
-        })?;
-        if name == volumes::TODAY_WORKOUT {
-            self.reload_today(&mut result)?;
-        }
-        Ok(result)
-    }
-
     fn clear(&mut self, medium: Medium, export: &Path) -> Result<Value> {
+        export_of(export, medium)?;
         let export = rides::ExportOnDisk::read(export)?;
-        if export.medium() != medium {
-            return Err(format!(
-                "that export is of the {} journal, not {}",
-                export.medium().name(),
-                log_path(medium)
-            ));
-        }
         let verified = rides::verify(&mut self.console, &export)?;
         let summary = rides::clear(verified)?;
         let kept = self.evidence.join("summary.json");
@@ -631,32 +760,37 @@ impl Files<'_> {
         Ok(summary)
     }
 
-    fn reload_today(&mut self, result: &mut Value) -> Result<()> {
+    /// VANA reloads today's workout after its file changes.
+    fn reload_today(&mut self, name: &str, result: &mut Value) -> Result<()> {
+        if name != volumes::TODAY_WORKOUT {
+            return Ok(());
+        }
         let reply = self.console.command("WORKOUT LOAD", REPLY_SECONDS)?;
         result["today"] = json!(format!("{} {}", reply.status, reply.data).trim_end());
         Ok(())
     }
 }
 
-fn names(session: &mut Session<impl Link>) -> Result<(Vec<Value>, Vec<Value>)> {
+fn ready(session: &mut Session<impl Link>, op: Op) -> Result<bool> {
     let unready = [Status::UNINITIALIZED, Status::FOREIGN, Status::CORRUPT];
-    let ready = |session: &mut Session<_>, op| -> Result<bool> {
-        Ok(session.call(op, 0, 0, &[], &unready)?.status == Status::OK)
-    };
-    let files = if ready(session, Op::FilesStatus)? {
-        match volumes::files_list(session)? {
-            Value::Array(files) => files,
-            _ => Vec::new(),
-        }
+    Ok(session.call(op, 0, 0, &[], &unready)?.status == Status::OK)
+}
+
+fn files_listed(session: &mut Session<impl Link>) -> Result<Vec<Value>> {
+    match volumes::files_list(session)? {
+        Value::Array(files) => Ok(files),
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// FILES' names, or none while FILES is not ready: for listings that show
+/// FILES beside another area.
+fn files_if_ready(session: &mut Session<impl Link>) -> Result<Vec<Value>> {
+    if ready(session, Op::FilesStatus)? {
+        files_listed(session)
     } else {
-        Vec::new()
-    };
-    let store = if ready(session, Op::StoreStatus)? {
-        volumes::store_list(session, "")?
-    } else {
-        Vec::new()
-    };
-    Ok((files, store))
+        Ok(Vec::new())
+    }
 }
 
 fn entry(path: &str, area: &str, detail: &Value) -> Value {

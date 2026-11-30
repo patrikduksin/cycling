@@ -68,10 +68,11 @@ cargo dev files get rides/ride-2.fit --from .local/exports/<id>       # From an 
 cargo dev files get rides/ --from .local/exports/<id>                 # Every ride's FIT into that export
 ```
 
-FIT is made on this machine from an export: `get rides/ --from EXPORT` writes
-`ride-<id>.fit` for each ride it can, listed in `fit.json`. Through
-`CYCLING_DEVICE_HOST`, a FIT `get` without `--from` builds the converter on
-the device host.
+FIT is always made on this machine, from an export: `get rides/ --from EXPORT`
+writes `ride-<id>.fit` for each ride it can, listed in `fit.json`. Through
+`CYCLING_DEVICE_HOST`, a FIT `get` without `--from` has the device host export
+the log into `.local/exports/<ns>`, which comes back here, then converts it
+here as `--from` that export.
 
 - [ride/fit.rs](../apps/vana-domain/src/ride/fit.rs) turns a ride into a FIT
   activity (cycling): file_id and device_info, which name the device's

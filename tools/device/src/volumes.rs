@@ -27,7 +27,7 @@ const STORE_ENTRY: usize = NAME + 8;
 /// `STORE_LIST` entries per reply.
 pub(crate) const STORE_PAGE: usize = MAX_PAYLOAD / STORE_ENTRY;
 const STORE_RECORDS: u32 = 16;
-pub const TRACES: &str = "traces/";
+pub use firmware_services::trace::spool::TRACES;
 /// The FILES name VANA reads today's workout from (`workout::today::FILE`).
 pub const TODAY_WORKOUT: &str = "workouts/today.vw";
 
@@ -252,7 +252,6 @@ pub struct TerrainWrite<'a> {
     pub tag: Option<&'a str>,
     pub digest: &'a PackDigest,
     pub resume: bool,
-    pub verify: bool,
     pub force: bool,
 }
 
@@ -278,9 +277,6 @@ pub fn terrain_write<L: Link>(session: &mut Session<L>, write: &TerrainWrite) ->
     let same = same_bytes && status.tag == tag_text;
     if same && status.state == "ready" && !write.force {
         eprintln!("terrain pack already installed");
-        if write.verify {
-            terrain_verify(session, write.path, digest)?;
-        }
         return Ok(status.json());
     }
     if digest.length > status.capacity {
@@ -336,11 +332,7 @@ pub fn terrain_write<L: Link>(session: &mut Session<L>, write: &TerrainWrite) ->
         }
     }
     eprintln!();
-    let result = Terrain::decode(&session.call(Op::TerrainCommit, 0, 0, &[], &[])?.data)?;
-    if write.verify {
-        terrain_verify(session, write.path, digest)?;
-    }
-    Ok(result.json())
+    Ok(Terrain::decode(&session.call(Op::TerrainCommit, 0, 0, &[], &[])?.data)?.json())
 }
 
 /// Compare the ready pack with `path` as device-side CRCs of every chunk.

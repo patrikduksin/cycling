@@ -1206,7 +1206,7 @@ impl Sim {
         );
     }
 
-    /// Format the FILES store if it has none, as the host's `files format`
+    /// Format the FILES store if it has none, as `cargo dev terminal FILES FORMAT CONFIRM`
     /// would; a formatted one is left as it is.
     pub fn format_files(&mut self) {
         use firmware_services::{files, volume};

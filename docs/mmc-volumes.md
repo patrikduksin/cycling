@@ -283,8 +283,8 @@ the card: the host sends each path to the volume that holds it.
 | `rides/` | `RIDES` | the rides | the log, as an export | | clears the log ([ride recording](ride-recording.md#explicit-reclaim)) |
 | `rides/ride-N.json`, `.gpx`, `.fit` | `RIDES` | | one ride's file | | |
 | `internal/rides/` | the internal flash journal | as `rides/` | as `rides/` | | as `rides/` |
-| `terrain` | `TERRAIN` | the pack | | writes the pack | |
-| `traces/` and other `STORE` directories | `STORE` | the files | a file | | a file |
+| `terrain` | `TERRAIN` | the pack | | writes the pack; `--verify` only compares | |
+| `traces/` | `STORE` | the files | a file | | a file |
 | any other name | `FILES` | the files | a file | a file | a file |
 
 A verb that has no meaning for a volume fails and says why. `FILES` also
@@ -297,16 +297,18 @@ cargo dev files ls traces/                     # what a directory holds
 cargo dev files get workouts/today.vw [LOCAL]  # default LOCAL: .local/files/<path>
 cargo dev files put workouts/today.vw LOCAL    # read back, then VANA reloads today's workout
 cargo dev files rm traces/000071-0964a973.trace
-cargo dev files put terrain pack.bin --tag CHILE-V1 --verify   # resumes a matching writing pack
-cargo dev files put terrain pack.bin --verify  # the same pack: compare it chunk by chunk, write nothing
+cargo dev files put terrain pack.bin --tag CHILE-V1  # writes the pack; resumes a matching writing pack
+cargo dev files put terrain pack.bin --verify  # read only: compare the ready pack chunk by chunk
 cargo dev format [--confirm]                   # every store's health; --confirm wipes them all
 cargo dev trace pull [FILE]                    # a ride trace, read only
 ```
 
 `put terrain` without `--tag` only accepts the installed pack's bytes and keeps
-its tag. The transfer session cannot read the pack back, so `get terrain`
-fails. `put` refuses a name in a `STORE` directory: only the device appends
-to those files. Formatting a single volume is a line command:
+its tag. `--verify` writes nothing: it fails unless the pack is `ready` and is
+the same file, and it takes no `--tag`, `--restart` or `--force`. The transfer
+session cannot read the pack back, so `get terrain` fails. `traces/` is
+`STORE`; every other name is `FILES`. `put` refuses a `STORE` name: only the
+device appends to those files. Formatting a single volume is a line command:
 `cargo dev terminal FILES FORMAT CONFIRM`, `STORE FORMAT CONFIRM` or
 `VOLUME INIT`.
 

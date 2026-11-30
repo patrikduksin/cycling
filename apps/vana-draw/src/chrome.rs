@@ -1322,25 +1322,13 @@ pub mod layout {
 
     /// The box a label inks, or `None` for blank text.
     pub(crate) fn ink<const N: usize>(label: &Label<N>) -> Option<Rect> {
-        let mut ink: Option<Rect> = None;
-        for y in label.top..label.bottom() {
-            for x in label.columns() {
-                if label.line.coverage(x - label.left, y - label.top) == 0 {
-                    continue;
-                }
-                let r = ink.get_or_insert(Rect {
-                    left: x,
-                    top: y,
-                    right: x + 1,
-                    bottom: y + 1,
-                });
-                r.left = r.left.min(x);
-                r.top = r.top.min(y);
-                r.right = r.right.max(x + 1);
-                r.bottom = r.bottom.max(y + 1);
-            }
-        }
-        ink
+        let [left, top, right, bottom] = label.line.ink()?;
+        Some(Rect {
+            left: label.left + left,
+            top: label.top + top,
+            right: label.left + right,
+            bottom: label.top + bottom,
+        })
     }
 
     /// A named item for `assert_apart_at`: a label's ink, or nothing if blank.

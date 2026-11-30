@@ -315,6 +315,53 @@ impl<const N: usize> Line<N> {
     }
 }
 
+impl<const N: usize> Line<N> {
+    /// The box `coverage` inks, as `[left, top, right, bottom)` from the
+    /// line's top-left corner, or `None` for blank text.
+    #[cfg(not(target_os = "none"))]
+    pub fn ink(&self) -> Option<[usize; 4]> {
+        let starts = &self.starts[..usize::from(self.len)];
+        let end = usize::from(self.width) + SPILL;
+        let height = usize::from(self.face.height);
+        let mut ink: Option<[usize; 4]> = None;
+        for (i, (&start, &character)) in starts.iter().zip(&self.chars).enumerate() {
+            let glyph = self.face.glyph(character);
+            let start = usize::from(start);
+            let reach = starts
+                .get(i + 2)
+                .map_or(end, |&next| usize::from(next).min(end));
+            let ink_x = start as isize + isize::from(glyph.x);
+            let columns = (start as isize - ink_x).max(0) as usize
+                ..((reach as isize - ink_x).max(0) as usize).min(usize::from(glyph.w));
+            let stride = usize::from(glyph.w).div_ceil(2);
+            for gy in 0..usize::from(glyph.h) {
+                let y = usize::from(glyph.y) + gy;
+                if y >= height {
+                    break;
+                }
+                let row = usize::from(glyph.offset) + gy * stride;
+                let bits = &self.face.bits[row..row + stride];
+                let inked = |gx: &usize| nibble(bits, *gx) != 0;
+                let (Some(first), Some(last)) =
+                    (columns.clone().find(inked), columns.clone().rfind(inked))
+                else {
+                    continue;
+                };
+                let left = (ink_x + first as isize) as usize;
+                let right = (ink_x + last as isize) as usize + 1;
+                let r = ink.get_or_insert([left, y, right, y + 1]);
+                *r = [
+                    r[0].min(left),
+                    r[1].min(y),
+                    r[2].max(right),
+                    r[3].max(y + 1),
+                ];
+            }
+        }
+        ink
+    }
+}
+
 /// Put a glyph row's coverage from glyph column `skip` on into `out`, one
 /// column per slot; the row packs two columns a byte, the left one in the
 /// high nibble. `put` must leave a slot alone at coverage 0.
@@ -633,6 +680,37 @@ impl<const N: usize> Label<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_s_ink_is_the_box_its_coverage_inks() {
+        let texts: [&[u8]; 6] = [
+            b"",
+            b"   ",
+            b"AVG 250 W",
+            b"Ride\xc2\xb7Jo",
+            b"fjord Wy",
+            b"1:07:59",
+        ];
+        let overhangs: std::vec::Vec<[u8; 4]> = (b' '..=b'~').map(|c| [c, c, b'W', c]).collect();
+        for face in FACES.iter().chain(&faces_0_75::FACES) {
+            for text in texts
+                .into_iter()
+                .chain(overhangs.iter().map(|text| &text[..]))
+            {
+                let line = Line::<24>::new(face, text);
+                let mut want: Option<[usize; 4]> = None;
+                for y in 0..line.height() + 2 {
+                    for x in 0..line.width() + SPILL + 2 {
+                        if line.coverage(x, y) > 0 {
+                            let r = want.get_or_insert([x, y, x + 1, y + 1]);
+                            *r = [r[0].min(x), r[1].min(y), r[2].max(x + 1), r[3].max(y + 1)];
+                        }
+                    }
+                }
+                assert_eq!(line.ink(), want, "{text:?} at {} px", face.height);
+            }
+        }
+    }
 
     #[test]
     fn digits_share_one_advance_and_every_face_has_its_characters() {

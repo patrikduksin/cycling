@@ -651,8 +651,9 @@ impl<D: Display, I: InputSource, P: Power, B: device_api::storage::OwnedFlash> S
             self.shown = Some(parts);
             Drawn::Sent
         };
+        let kept = Rows(Rows::all(height).0 & !rows.0);
         self.display
-            .check(|y, pixels| picture.paint(&mut Row::new(y, pixels)));
+            .check(kept, |y, pixels| picture.paint(&mut Row::new(y, pixels)));
         drawn
     }
     /// The next `draw` sends its picture whole, whatever the panel showed.

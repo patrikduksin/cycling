@@ -343,7 +343,7 @@ pub fn explore<S: Clone + core::hash::Hash, E: Copy>(
             });
         }
     };
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::<u128, core::hash::BuildHasherDefault<Prehashed>>::default();
     let mut frontier = VecDeque::new();
     let mut admit = |state: S, from: Step<E>, trail: &mut Vec<Step<E>>, report: &mut Report<E>| {
         if !seen.insert(fingerprint(&state)) {
@@ -394,23 +394,74 @@ pub fn explore<S: Clone + core::hash::Hash, E: Copy>(
     report
 }
 
-fn fingerprint(state: &impl core::hash::Hash) -> u128 {
-    use core::hash::Hasher;
-    struct Twin(std::hash::DefaultHasher, std::hash::DefaultHasher);
-    impl Hasher for Twin {
-        fn write(&mut self, bytes: &[u8]) {
-            self.0.write(bytes);
-            self.1.write(bytes);
-        }
-        fn finish(&self) -> u64 {
-            self.0.finish()
+struct Fingerprint([u64; 2]);
+
+const LANES: [u64; 2] = [0x243f_6a88_85a3_08d3, 0x1319_8a2e_0370_7344];
+
+fn folded(x: u64, k: u64) -> u64 {
+    let product = u128::from(x) * u128::from(k);
+    product as u64 ^ (product >> 64) as u64
+}
+
+impl Fingerprint {
+    fn mix(&mut self, word: u64) {
+        for (lane, k) in self.0.iter_mut().zip(LANES) {
+            *lane = folded(*lane ^ word, k);
         }
     }
-    let mut salted = std::hash::DefaultHasher::new();
-    salted.write_u64(0x5eed);
-    let mut twin = Twin(std::hash::DefaultHasher::new(), salted);
-    state.hash(&mut twin);
-    u128::from(twin.0.finish()) << 64 | u128::from(twin.1.finish())
+}
+
+impl core::hash::Hasher for Fingerprint {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.mix(u64::from_le_bytes(word));
+        }
+        self.mix(bytes.len() as u64);
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.mix(n.into());
+    }
+    fn write_u16(&mut self, n: u16) {
+        self.mix(n.into());
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.mix(n.into());
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.mix(n);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.mix(n as u64);
+    }
+    fn finish(&self) -> u64 {
+        self.0[0]
+    }
+}
+
+fn fingerprint(state: &impl core::hash::Hash) -> u128 {
+    let mut hasher = Fingerprint([0x0452_821e_638d_0137, 0xbe54_66cf_34e9_0c6c]);
+    state.hash(&mut hasher);
+    let [a, b] = hasher
+        .0
+        .map(|lane| folded(lane, 0x9e37_79b9_7f4a_7c15) ^ lane);
+    u128::from(a) << 64 | u128::from(b)
+}
+
+#[derive(Default)]
+struct Prehashed(u64);
+
+impl core::hash::Hasher for Prehashed {
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("only u128 fingerprints are kept")
+    }
+    fn write_u128(&mut self, n: u128) {
+        self.0 = n as u64;
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 
 /// A sparse owned region that starts blank.

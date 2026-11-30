@@ -98,11 +98,12 @@ pub trait Display {
     /// rows keep what the panel showed.
     #[sink]
     fn submit(&mut self, rows: Rows, row: impl FnMut(usize, &mut [u16])) -> Result<(), Error>;
-    /// Called with the frame the shell believes the panel shows, every row
-    /// in turn. A display that keeps its pixels, such as a simulator, can
-    /// check that they match; a panel has nothing to compare.
+    /// Called after each frame with the rows the shell did not send, as it
+    /// believes the panel still shows them. A display that keeps its pixels,
+    /// such as a simulator, can check that they match; a panel has nothing
+    /// to compare.
     #[unrecorded("a simulator's self-check; a panel ignores it")]
-    fn check(&mut self, row: impl FnMut(usize, &mut [u16]));
+    fn check(&mut self, rows: Rows, row: impl FnMut(usize, &mut [u16]));
 }
 
 #[cfg(test)]

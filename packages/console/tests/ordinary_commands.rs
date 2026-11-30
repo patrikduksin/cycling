@@ -36,7 +36,7 @@ impl device_api::display::Display for Panel {
         }
         Ok(())
     }
-    fn check(&mut self, _: impl FnMut(usize, &mut [u16])) {}
+    fn check(&mut self, _: device_api::display::Rows, _: impl FnMut(usize, &mut [u16])) {}
 }
 
 struct Keys;

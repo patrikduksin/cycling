@@ -159,9 +159,26 @@ fn the_simulator_name_moves_with_its_sources_only() {
     fs::write(repo.join("notes.md"), "edited\n").unwrap();
     let outside = build(&repo, Scope::Sources, "", "");
     assert_eq!(outside.name, before.name);
-    assert!(outside.dirty);
+    assert!(!outside.dirty);
     fs::write(repo.join("apps/added.rs"), "new\n").unwrap();
-    assert_ne!(build(&repo, Scope::Sources, "", "").name, before.name);
+    let added = build(&repo, Scope::Sources, "", "");
+    assert_ne!(added.name, before.name);
+    assert!(added.dirty);
+    fs::remove_file(repo.join("Cargo.lock")).unwrap();
+    assert_ne!(build(&repo, Scope::Sources, "", "").name, added.name);
+}
+
+#[test]
+fn the_simulator_name_never_reads_outside_its_sources() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = repo();
+    let before = build(&repo, Scope::Sources, "", "");
+    let unreadable = repo.join("scratch/locked.bin");
+    fs::create_dir_all(unreadable.parent().unwrap()).unwrap();
+    fs::write(&unreadable, "x").unwrap();
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(build(&repo, Scope::Sources, "", "").name, before.name);
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "?? scratch/");
 }
 
 #[test]

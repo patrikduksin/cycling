@@ -43,7 +43,9 @@ pub struct Frame {
     pub hashes: Option<Vec<u64>>,
     pub probe: Option<crate::probe::Probe>,
     pub check_skipped_rows: bool,
+    frames_since_check: u32,
 }
+pub const CHECK_EVERY: u32 = 8;
 impl Frame {
     /// A new frame is on the panel.
     pub fn shown(&mut self, rows: usize, work: &Work) {
@@ -76,6 +78,7 @@ impl DisplayDevice {
             hashes: None,
             probe: None,
             check_skipped_rows: true,
+            frames_since_check: 0,
         })))
     }
 }
@@ -126,13 +129,20 @@ impl Display for DisplayDevice {
         frame.shown(rows.count(height), &work);
         Ok(())
     }
-    fn check(&mut self, mut row: impl FnMut(usize, &mut [u16])) {
-        let frame = self.0.borrow();
+    fn check(&mut self, rows: Rows, mut row: impl FnMut(usize, &mut [u16])) {
+        let mut frame = self.0.borrow_mut();
         if !frame.check_skipped_rows {
             return;
         }
-        let mut painted = vec![0; frame.geometry.width];
-        for (y, shown) in frame.pixels.chunks_exact(painted.len()).enumerate() {
+        frame.frames_since_check += 1;
+        if frame.frames_since_check < CHECK_EVERY {
+            return;
+        }
+        frame.frames_since_check = 0;
+        let width = frame.geometry.width;
+        let mut painted = vec![0; width];
+        for y in rows.runs(frame.geometry.height).flatten() {
+            let shown = &frame.pixels[y * width..(y + 1) * width];
             row(y, &mut painted);
             if shown == painted {
                 continue;

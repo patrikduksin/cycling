@@ -494,6 +494,8 @@ mod tests {
             hashes_color: false,
         };
         assert_eq!(shell.draw(&lying(1), 0), Drawn::Sent);
-        shell.draw(&lying(2), 10);
+        for frame in 1..=u64::from(shell_simulator::devices::CHECK_EVERY) {
+            shell.draw(&lying(2), frame * 10);
+        }
     }
 }

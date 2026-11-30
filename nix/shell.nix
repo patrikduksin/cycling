@@ -92,7 +92,7 @@ pkgs.mkShell {
     export SCCACHE_CACHE_SIZE="''${SCCACHE_CACHE_SIZE:-50G}"
     unset PYTHONPATH
     if git rev-parse --git-dir >/dev/null 2>&1; then
-      git config core.hooksPath tools/githooks
+      git config core.hooksPath "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/tools/githooks"
     fi
   '';
 }

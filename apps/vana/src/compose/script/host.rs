@@ -115,6 +115,12 @@ impl<'a> Call<'a> {
         })
     }
 
+    /// The host work the call's natives may still do.
+    #[cfg(test)]
+    pub(super) fn work_left(&self) -> u32 {
+        self.work
+    }
+
     /// Take `cost` instructions' worth of host work from the call.
     fn charge(&mut self, cost: u32) -> Result<(), Trap> {
         self.work = self.work.checked_sub(cost).ok_or(Trap::Limit)?;

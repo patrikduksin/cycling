@@ -39,7 +39,7 @@ pub fn requested() -> bool {
 }
 
 /// The build a trace header and `INFO` name. Comparison mode names forty
-/// zeros, so both sides of `cycling sim-compare` name one build.
+/// zeros.
 pub fn build_hash() -> &'static str {
     if requested() {
         "0000000000000000000000000000000000000000"

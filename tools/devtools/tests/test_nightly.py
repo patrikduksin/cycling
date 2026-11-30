@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from cycling_devtools import deep_tier, forge, nightly
+from cycling_devtools import forge, nightly
 
 
 class Issues(forge.Issues):
@@ -50,7 +50,7 @@ def state(tmp_path, monkeypatch):
 
 
 def run(device, issues):
-    return nightly.nightly(run=device, issues=issues, deep=lambda issues: [])
+    return nightly.nightly(run=device, issues=issues)
 
 
 def test_it_pulls_each_trace_newer_than_the_last_but_the_one_recording_now(state):
@@ -61,7 +61,7 @@ def test_it_pulls_each_trace_newer_than_the_last_but_the_one_recording_now(state
     assert [p['trace'] for p in result['pulled']] == ['traces/000011-bb.trace']
     assert json.loads(state.read_text()) == {'last': 'traces/000011-bb.trace'}
     assert not any(device.remote), 'without CYCLING_DEVICE_HOST the C606 is on this machine'
-    assert result == {**result, 'filed': [], 'deep': []}
+    assert result == {**result, 'filed': []}
     assert run(Device(['000011-bb.trace', '000012-cc.trace']), Issues())['pulled'] == []
 
 
@@ -93,36 +93,21 @@ def test_a_divergence_or_a_broken_ride_files_one_issue_and_a_stop_files_none(sta
     assert again['filed'] == [] and len(issues.created) == 2, 'the markers keep each issue to one'
 
 
-def test_no_device_skips_the_pull_and_still_asks_for_tier_2(state):
-    issues = Issues()
-    asked = []
-
-    def deep(given):
-        asked.append(given)
-        return [deep_tier.Run('abc', deep_tier.GateFailed('fuzz'), 'def')]
-
-    result = nightly.nightly(run=Device(None), issues=issues, deep=deep)
+def test_no_device_skips_the_pull(state):
+    result = run(Device(None), Issues())
     assert result['skipped'].startswith('the device did not list its traces')
-    assert result['deep'] == [{'commit': 'abc', 'failed': 'fuzz', 'first_bad': 'def'}]
-    assert asked == [issues] and not state.exists()
-
-
-GREEN = {'commit': 'abc', 'failed': None, 'first_bad': None}
-RED = {'commit': 'abc', 'failed': 'fuzz', 'first_bad': None}
+    assert not state.exists()
 
 
 @pytest.mark.parametrize(
     ('result', 'status'),
     [
-        ({'pulled': [], 'filed': [], 'deep': [GREEN]}, 0),
-        ({'pulled': [], 'filed': [], 'deep': []}, 0),
-        ({'pulled': [], 'filed': ['t broken'], 'deep': [GREEN]}, 1),
-        ({'pulled': [], 'filed': [], 'deep': [GREEN, RED]}, 1),
-        ({'skipped': 'the device did not list its traces: no device on USB', 'deep': [RED]}, 1),
-        ({'skipped': 'the device did not list its traces: no device on USB', 'deep': []}, 0),
+        ({'pulled': [], 'filed': []}, 0),
+        ({'pulled': [], 'filed': ['t broken']}, 1),
+        ({'skipped': 'the device did not list its traces: no device on USB'}, 0),
     ],
 )
-def test_the_exit_status_fails_on_a_filed_issue_or_a_failed_tier_2_run(monkeypatch, result, status):
+def test_the_exit_status_fails_on_a_filed_issue(monkeypatch, result, status):
     monkeypatch.setattr(nightly, 'nightly', lambda: result)
     assert nightly.main(['--json']) == status
 

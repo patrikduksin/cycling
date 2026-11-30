@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const BUILD_SOURCES: &str = include_str!("build-sources");
@@ -15,17 +15,20 @@ fn features() -> String {
 fn main() {
     let root =
         PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo")).join("../..");
-    for source in BUILD_SOURCES.lines() {
-        println!("cargo::rerun-if-changed={}", root.join(source).display());
+    // Relative to this package, so a worktree seeded with another checkout's
+    // target dir watches its own files.
+    let checkout = Path::new("../..");
+    for source in BUILD_SOURCES.lines().chain([".gitignore"]) {
+        println!(
+            "cargo::rerun-if-changed={}",
+            checkout.join(source).display()
+        );
     }
-    println!(
-        "cargo::rerun-if-changed={}",
-        root.join(".gitignore").display()
-    );
     for script in ["build_hash.py", "tree.py"] {
         println!(
             "cargo::rerun-if-changed={}",
-            root.join("tools/devtools/src/cycling_devtools")
+            checkout
+                .join("tools/devtools/src/cycling_devtools")
                 .join(script)
                 .display()
         );

@@ -15,4 +15,4 @@ out of this package. A contract must describe completion, unavailable data and
 loss where they affect a caller. Do not hide these conditions behind a successful
 request submission.
 
-This crate is `no_std`. Run `cycling test` for the workspace's host checks.
+This crate is `no_std`. Run `cargo t` for the workspace's host checks.

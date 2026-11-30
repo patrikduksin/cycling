@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+[[ $1 == 0000000000000000000000000000000000000000 && $3 == 1 ]] || exit 0
+root=$(git rev-parse --show-toplevel) || exit 0
+primary=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)") || exit 0
+[[ $root != "$primary" ]] || exit 0
+"$root/tools/githooks/seed" "$primary" "$root" || echo "seed failed; the first build starts cold" >&2
+exit 0

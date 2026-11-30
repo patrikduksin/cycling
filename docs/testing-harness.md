@@ -9,7 +9,6 @@ cycling harness recipes                      # List recipes and their steps
 cycling harness run input-screen             # Real device; --port is optional
 cycling harness run shared --backend virtual
 cycling harness run virtual-sdk --backend virtual
-cycling harness-virtual                         # shared, virtual-foundation and virtual-sdk
 ```
 
 For a single picture of the panel, use `cycling screenshot`. It saves the next
@@ -44,26 +43,6 @@ focus on Home; top-left there opens Turn off.
 cycling latency --count 20                         # On Home
 cycling latency --press bottom-left --count 21     # During a ride: steps through the pages
 ```
-
-`cycling startup-timing` measures how fast VANA turns on and starts riding. VANA
-keeps the device uptime of each first milestone per boot (first frame, Home,
-companion, ride storage, GNSS fix, each sensor's first live data, ride-start
-press and confirmed recording, press-to-frame latency) and reports them with
-`RIDE TIMING`, so nothing is lost before USB attaches. Uptime starts at the
-main-CPU reset, not at the top-left press.
-
-```sh
-cycling startup-timing --sim                 # Simulator scenario `startup_timing`; modelled timings
-cycling startup-timing                          # Prompts to turn the C606 on, then polls it
-cycling startup-timing --restart --ride      # Main-CPU restart; then start, pause and save a short ride
-```
-
-The table and evidence go to `.local/timing/`. `--ride` records one short ride;
-`--gnss` also waits for a fix. `--ride` and `--restart`
-refuse while a ride is open. `--ride` presses only from Home, checks `RIDE STATUS`
-(`page`, `state`) after every press, and fails unless the ride ends saved.
-`cycling startup-timing --summarize .local/timing/<run>...` prints the median
-and nearest-rank p90 of each milestone and step over repeated runs.
 
 | Recipe | Checks |
 | --- | --- |
@@ -237,8 +216,9 @@ sources. A scenario's `captures` list selects at most one `camera` and one
 The virtual backend uses production parsing, shared shell handlers and the SDK
 runtime with deterministic time and file-backed test media locked against
 concurrent access. It covers restart persistence, torn writes and production
-export rules. `cycling test` and CI run these regressions and both original
-shell geometries.
+export rules. No gate runs these scenarios; run them by hand
+(`cycling harness run shared --backend virtual`) after a change to the
+harness protocol.
 
 ## What this does not prove
 

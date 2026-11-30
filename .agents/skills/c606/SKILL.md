@@ -123,14 +123,13 @@ place of the GPS receiver).
 
 ## Test rules
 
-- Settings mutation tests (for example `cycling persistence-test`) snapshot and
-  restore original preferences. Report a failed restoration for inspection; do
+- Settings mutation tests snapshot and restore original preferences. Report a failed restoration for inspection; do
   not retry an ambiguous save blindly.
 - Preserve existing rides. Never run mutation tests against a ride that must stay
   active. Reclaim only explicitly identified disposable data, after the export
   verification in [ride recording](../../../docs/ride-recording.md).
-- Transport starvation (`cycling e2e --transport-recovery`) requires VANA idle
-  on Home with no ride recording; it refuses otherwise. It sends a six-second executor stall once;
+- A transport starvation test requires VANA idle on Home with no ride
+  recording, and refuses otherwise. It sends a six-second executor stall once;
   allow more than six seconds for acknowledgment. The reply timestamp precedes the
   stall, so judge recovery from later POSITION/INPUT timestamps. Loss is expected
   only when the test establishes it and then observes resumed parser/companion progress.

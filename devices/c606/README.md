@@ -19,7 +19,7 @@ power sequencing when changing hardware code.
 [device.toml](device.toml) declares the C606 once: its build target and
 variants, partitions, owned flash ranges, panel and buttons. `cycling devices`
 checks it and writes [src/fitted.rs](src/fitted.rs), the constants the drivers
-read; `cycling check` fails while that file is stale, and
+read; `cargo ci` fails while that file is stale, and
 `cycling devices --check` compares the attached unit's `FITTED` reply with
 the manifest. [devices/build.sh](../build.sh) (run by `cycling build`) builds
 the firmware, or with `--variant maintenance` (`cycling build-maintenance`) the

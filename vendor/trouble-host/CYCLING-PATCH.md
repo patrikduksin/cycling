@@ -54,7 +54,7 @@ file cover each refusal and the method that remains:
 `a_peripheral_with_a_display_refuses_just_works`,
 `a_peripheral_with_a_display_refuses_a_passkey_and_oob` and
 `a_peripheral_with_a_display_answers_numeric_comparison`; the
-`cycling test-trouble-host` task runs the crate's tests with the
+`trouble-host` job of `cargo ci` runs the crate's tests with the
 firmware's features so they run.
 
 A fourth change, in `src/attribute.rs`, makes `cccd_permission` set the

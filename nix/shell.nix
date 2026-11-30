@@ -46,12 +46,6 @@ let
     esac
     exec uv run --project "$root/tools/devtools" --locked python -m cycling_devtools.cli "$@"
   '';
-  gatedGh = pkgs.writeShellScriptBin "gh" ''
-    if root=$(git rev-parse --show-toplevel 2>/dev/null) && [ -x "$root/tools/pr-gates.sh" ]; then
-      "$root/tools/pr-gates.sh" "$@" || exit
-    fi
-    exec ${pkgs.gh}/bin/gh "$@"
-  '';
 in
 pkgs.mkShell {
   packages = with pkgs; [
@@ -66,7 +60,7 @@ pkgs.mkShell {
     ffmpeg-headless
     pkg-config
     git
-    gatedGh
+    gh
     jq
     rsync
     util-linux
@@ -97,5 +91,8 @@ pkgs.mkShell {
     export SCCACHE_DIR="''${SCCACHE_DIR:-''${XDG_CACHE_HOME:-$HOME/.cache}/sccache}"
     export SCCACHE_CACHE_SIZE="''${SCCACHE_CACHE_SIZE:-50G}"
     unset PYTHONPATH
+    if git rev-parse --git-dir >/dev/null 2>&1; then
+      git config core.hooksPath tools/githooks
+    fi
   '';
 }

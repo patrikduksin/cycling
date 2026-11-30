@@ -31,6 +31,6 @@ settings version. Public settings and diagnostic fields
 remain integration points; prefer operations that keep their invariants with the
 shell when changing those interfaces.
 
-Run `cycling test` for host checks. The simulator exercises the same shell with
+Run `cargo t` for host checks. The simulator exercises the same shell with
 multiple display sizes, scripted input and storage failures. It cannot validate
 physical display timing or power transitions.

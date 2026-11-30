@@ -14,13 +14,66 @@ import contextlib
 import json
 import time
 
-from cycling_devtools.device.port import add_port_argument, selected_port
-from cycling_devtools.harness.base import poll_across_resets
+from cycling_devtools.device.port import DiscoveryError, add_port_argument, select_port, selected_port
 from cycling_devtools.terminal.usb import UsbConnection, reply_fields
 from cycling_devtools.workspace import ROOT, private_path
 
 RESTART_S = 120
 BEFORE_RESTART = ('running', 'done')
+
+
+def reopen(port, directory, label, deadline=20):
+    """Retry only opening a new read-only session, never replay a prior command.
+
+    Without an explicit `port`, every attempt discovers the C606 again: a power
+    cycle can renumber its tty.
+    """
+    stop = time.monotonic() + deadline
+    attempt = 0
+    while True:
+        attempt += 1
+        entered = False
+        try:
+            connection = UsbConnection(select_port(port), directory / f'{label}-{attempt}.bin')
+            connection.__enter__()
+            entered = True
+            reply = connection.terminal_command('INFO')
+            if reply.get('id') == 0 and reply['status'] == 'INVALID':
+                # After a reset the device rejects the line the reset cut off, and
+                # that id-0 reply answers the first request. INFO only reads.
+                reply = connection.terminal_command('INFO')
+            if reply['status'] != 'OK':
+                raise AssertionError(f'terminal rejected request: {reply["status"]}')
+            return connection
+        except OSError, RuntimeError, TimeoutError, DiscoveryError:
+            if entered:
+                connection.__exit__(None, None, None)
+            if time.monotonic() >= stop:
+                raise
+            time.sleep(0.25)
+
+
+def poll_across_resets(connection, port, directory, label, seconds, probe):
+    """Poll until `probe` is done, reconnecting whenever the C606 resets and the session drops.
+
+    `probe` returns (done, observation). Gives up `seconds` after the start
+    with the last observation.
+    """
+    deadline = time.monotonic() + seconds
+    attempt = 0
+    last = None
+    while True:
+        try:
+            done, last = probe(connection)
+            if done:
+                return connection, last
+        except OSError, RuntimeError, TimeoutError:
+            connection.__exit__(None, None, None)
+            attempt += 1
+            connection = reopen(port, directory, f'{label}-{attempt}', max(deadline - time.monotonic(), 0))
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f'{label}: gave up after {seconds} s: {last}')
+        time.sleep(0.5)
 
 
 def stores(reply):

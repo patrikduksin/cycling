@@ -15,12 +15,11 @@ Device access follows the [C606 skill](../../.agents/skills/c606/SKILL.md);
 
 | Module | Owns |
 | --- | --- |
-| `device/` | Port discovery, protected flash operations, MMC inspection and maintenance. Flash safety checks stay beside the operation they protect. |
+| `device/` | Port discovery, protected flash operations, MMC volumes and maintenance. Flash safety checks stay beside the operation they protect. |
 | `terminal/` | No-reset USB access, the device lock, command framing and logs |
 | `rides/` | Export validation, decoding and explicit journal reclamation |
-| `harness/` | Scenarios, real and virtual transports, camera and audio capture, acquisition regression checks |
+| `harness/` | Scenarios, real and virtual transports, camera and audio capture |
 | `connectivity/` | Host Wi-Fi setup and Bluetooth test peers |
-| `clean.py` | `cycling clean`: the dry-run plan and removal of merged worktrees and idle build dirs, and the low-disk warning verify and sim-compare print |
 | `workspace.py` | Checkout location and the rule that private evidence stays inside ignored `.local/` |
 
 Imports name the owning module; package initializers do not re-export symbols.
@@ -32,10 +31,12 @@ backups and credentials.
 ```sh
 cycling terminal --help
 cycling harness recipes
-cycling test     # includes pytest
-cycling check    # includes ruff format --check and ruff check
 cycling fmt      # applies ruff format
+uv run --project tools/devtools --locked pytest -q -n auto tools/devtools
 ```
+
+No gate runs these tests: the tools are being ported to `cargo dev`
+([tools/xtask](../xtask/src/main.rs)), and each port brings its tests with it.
 
 Modules without a task run as
 `uv run --project tools/devtools --locked python -m cycling_devtools.<module>`.

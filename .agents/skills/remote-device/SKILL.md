@@ -12,9 +12,8 @@ explains the mechanism.
 
 ## Simulator first
 
-Most behavior needs no hardware. Reproduce in a host test, `cycling sim`
-(report and screenshots in `.local/sim/latest`) or `cycling harness-virtual`
-first; `cycling verify --pr N` attaches before and after screens. Go to
+Most behavior needs no hardware. Reproduce in a host test or a simulator
+ride scenario first. Go to
 the device for what the simulator cannot show: drivers, timing, radio, power,
 storage and real sensors.
 
@@ -30,7 +29,6 @@ hand.
 | One command | `cycling device terminal STATUS` (or `INFO`) |
 | Flash this checkout | `cycling device flash` (builds here, then the host's A/B flash) |
 | Logs | `cycling device logs --seconds 30` |
-| Base, persistence, crash tests | `cycling device e2e`, `persistence-test`, `crash-test` |
 | Back to the previous slot | `cycling device rollback` |
 | Pull a ride trace | `cycling device trace pull [FILE] [--json]` (copies there, judges here) |
 
@@ -58,8 +56,6 @@ The next boot also copies it to flash, so it stays until the next panic or
 `CRASH CLEAR`, even after the device is switched off; no logs need to have
 been running at the time. `source=rtc` means RTC memory still held it,
 `source=flash` that a power-off cleared RTC memory and the flash copy answered.
-`cycling device crash-test --power-off` adds a power cycle to the crash
-test (on USB the C606 comes back in charging standby; off USB, switch it on).
 
 `TEST 11` and `TEST 12` both reset with a controlled panic about a second
 after `ACCEPTED` (pipe one ahead of a command to reset in the middle of it).

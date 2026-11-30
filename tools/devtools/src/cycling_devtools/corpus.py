@@ -6,9 +6,7 @@ cannot be recorded again, so a stop, where this build asks something the ride ho
 the review to account for and never fails. A panic or a broken invariant fails. A checkout without the corpus
 skips and says so.
 
-Tier 1 replays the 10 newest (`--last 10`); tier 2 (`cycling verify --deep`) replays them all. `--list` prints
-the traces it would replay, and `--list-fixtures` the files of the private fixtures `cycling test-rust` replays:
-`cycling verify` keys a cached pass on their contents.
+It replays the 10 newest (`--last 10`), or all of them with `--all`. `--list` prints the traces it would replay.
 """
 
 import argparse
@@ -80,11 +78,6 @@ def chosen(root, last):
     return found if last is None else found[:last]
 
 
-def private_fixtures(root):
-    fixtures = workspace.main_checkout(root) / '.local' / 'fixtures'
-    return sorted(path for path in fixtures.glob('*/*') if path.name in ('slice.trace', 'expect.toml'))
-
-
 def run(root=workspace.ROOT, last=10, replay=replay_json, jobs=4):
     target = upgrade.current_format(root)
     directories = corpus(root)
@@ -107,14 +100,11 @@ def main(argv=None):
     which.add_argument('--last', type=int, default=10)
     which.add_argument('--all', action='store_true')
     parser.add_argument('--json', action='store_true')
-    listing = parser.add_mutually_exclusive_group()
-    listing.add_argument('--list', action='store_true', help='print the traces it would replay, and replay none')
-    listing.add_argument('--list-fixtures', action='store_true', help="print the private fixtures' files")
+    parser.add_argument('--list', action='store_true', help='print the traces it would replay, and replay none')
     args = parser.parse_args(argv)
     last = None if args.all else args.last
-    if args.list or args.list_fixtures:
-        listed = private_fixtures(workspace.ROOT) if args.list_fixtures else chosen(workspace.ROOT, last)
-        print(*listed, sep='\n')
+    if args.list:
+        print(*chosen(workspace.ROOT, last), sep='\n')
         return 0
     directories, target, results = run(last=last, replay=replay_json)
     broken = [result for result in results if result.verdict == 'broken']

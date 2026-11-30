@@ -98,6 +98,12 @@ pub struct GpsSpeed {
     doppler: Option<(u32, u32)>,
 }
 
+impl Default for GpsSpeed {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl GpsSpeed {
     pub const fn new() -> Self {
         Self {
@@ -110,15 +116,7 @@ impl GpsSpeed {
             doppler: None,
         }
     }
-}
 
-impl Default for GpsSpeed {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl GpsSpeed {
     /// Take the receiver's snapshot.
     pub fn observe(&mut self, now: u64, gps: Option<&Snapshot>) {
         let fix = gps

@@ -27,12 +27,6 @@ pub(super) struct Flow {
     state: Option<State>,
 }
 
-impl Flow {
-    pub(super) const fn new() -> Self {
-        Self { state: None }
-    }
-}
-
 impl Default for Flow {
     fn default() -> Self {
         Self::new()
@@ -40,6 +34,10 @@ impl Default for Flow {
 }
 
 impl Flow {
+    pub(super) const fn new() -> Self {
+        Self { state: None }
+    }
+
     fn open(&mut self, paired: bool) -> Step {
         self.state = Some(if paired { State::Paired } else { State::Window });
         Step::Stay

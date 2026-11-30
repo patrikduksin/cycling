@@ -32,12 +32,6 @@ pub struct Trace {
     generation: u32,
 }
 
-impl Trace {
-    pub const fn new() -> Self {
-        Self::EMPTY
-    }
-}
-
 impl Default for Trace {
     fn default() -> Self {
         Self::new()
@@ -45,6 +39,10 @@ impl Default for Trace {
 }
 
 impl Trace {
+    pub const fn new() -> Self {
+        Self::EMPTY
+    }
+
     /// No altitude yet. A constant, so a page without a ride can borrow it.
     pub const EMPTY: Self = Self {
         points: [Altitude::ZERO; CAPACITY],

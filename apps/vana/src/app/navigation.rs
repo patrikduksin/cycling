@@ -81,6 +81,12 @@ state!(Navigation {
     chime,
 });
 
+impl Default for Navigation {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Navigation {
     pub(super) const fn new() -> Self {
         Self {
@@ -99,15 +105,7 @@ impl Navigation {
             chime: None,
         }
     }
-}
 
-impl Default for Navigation {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Navigation {
     pub(super) fn go(&mut self, to: To) {
         let (from, ride_from) = (self.page, self.ride_page);
         match to {

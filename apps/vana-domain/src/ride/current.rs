@@ -178,6 +178,12 @@ pub struct Journals {
     pub bulk: origin::RideLog,
 }
 
+impl Default for Ride {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Ride {
     pub const fn new() -> Self {
         Self {
@@ -207,15 +213,7 @@ impl Ride {
             renew_store: false,
         }
     }
-}
 
-impl Default for Ride {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Ride {
     pub fn internal(&self) -> &Recorder {
         &self.internal
     }

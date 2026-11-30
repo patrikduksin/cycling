@@ -200,12 +200,6 @@ pub(super) struct Played {
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 struct Waiting([bool; 5]);
 
-impl Waiting {
-    const fn new() -> Self {
-        Self([false; 5])
-    }
-}
-
 impl Default for Waiting {
     fn default() -> Self {
         Self::new()
@@ -213,6 +207,10 @@ impl Default for Waiting {
 }
 
 impl Waiting {
+    const fn new() -> Self {
+        Self([false; 5])
+    }
+
     fn add(&mut self, cue: Navigation) {
         self.0[cue as usize] = true;
     }
@@ -243,20 +241,6 @@ pub(super) struct Cues {
     played: Option<Played>,
 }
 
-impl Cues {
-    pub(super) const fn new() -> Self {
-        Self {
-            pending: None,
-            navigation_waiting: Waiting::new(),
-            playing: None,
-            run: Sequence::new(),
-            note: 0,
-            of: 0,
-            played: None,
-        }
-    }
-}
-
 impl Default for Cues {
     fn default() -> Self {
         Self::new()
@@ -274,6 +258,18 @@ state!(Cues {
 });
 
 impl Cues {
+    pub(super) const fn new() -> Self {
+        Self {
+            pending: None,
+            navigation_waiting: Waiting::new(),
+            playing: None,
+            run: Sequence::new(),
+            note: 0,
+            of: 0,
+            played: None,
+        }
+    }
+
     /// Sound `cue` soon. A later cue replaces an earlier one, except that
     /// only another alarm replaces a safety alarm, and a navigation cue
     /// waits apart, beside one of each other kind, until no other cue is

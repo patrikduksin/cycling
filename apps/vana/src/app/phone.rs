@@ -292,27 +292,6 @@ pub(super) struct Phone {
     revision: u32,
 }
 
-impl Phone {
-    pub(super) const fn new() -> Self {
-        Self {
-            session: None,
-            wanted: None,
-            closed: None,
-            stopping: false,
-            last_id: 0,
-            clear: None,
-            work: None,
-            join: wifi::Join::Idle,
-            bonding: bond::Bonding::new(),
-            page: page::Flow::new(),
-            takeover: page::Takeover::Off,
-            link: PhoneLink::Off,
-            link_due: 0,
-            revision: 0,
-        }
-    }
-}
-
 impl Default for Phone {
     fn default() -> Self {
         Self::new()
@@ -344,6 +323,25 @@ impl why::State for Phone {
 }
 
 impl Phone {
+    pub(super) const fn new() -> Self {
+        Self {
+            session: None,
+            wanted: None,
+            closed: None,
+            stopping: false,
+            last_id: 0,
+            clear: None,
+            work: None,
+            join: wifi::Join::Idle,
+            bonding: bond::Bonding::new(),
+            page: page::Flow::new(),
+            takeover: page::Takeover::Off,
+            link: PhoneLink::Off,
+            link_due: 0,
+            revision: 0,
+        }
+    }
+
     /// A Wi-Fi session is open, a response is under way, or the next
     /// service step opens or ends a session. The paired phone holds its
     /// link all day and is quiet between passes: only its requests keep the

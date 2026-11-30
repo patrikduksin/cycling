@@ -60,22 +60,6 @@ pub(super) struct Training {
     pub(super) events: Events,
 }
 
-impl Training {
-    pub(super) const fn new() -> Self {
-        Self {
-            today: None,
-            read_error: None,
-            read: false,
-            retry_at: 0,
-            chosen: false,
-            beep: None,
-            last: None,
-            player: None,
-            events: Events::new(),
-        }
-    }
-}
-
 impl Default for Training {
     fn default() -> Self {
         Self::new()
@@ -95,6 +79,20 @@ state!(Training {
 });
 
 impl Training {
+    pub(super) const fn new() -> Self {
+        Self {
+            today: None,
+            read_error: None,
+            read: false,
+            retry_at: 0,
+            chosen: false,
+            beep: None,
+            last: None,
+            player: None,
+            events: Events::new(),
+        }
+    }
+
     fn beep(&mut self, beep: Beep, now: u64) {
         // A step beep outranks a countdown beep in the same moment.
         if self.beep.is_some_and(|(queued, _)| queued == Beep::Step) && beep == Beep::Count {

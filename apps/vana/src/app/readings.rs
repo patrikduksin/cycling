@@ -190,6 +190,12 @@ pub(super) struct BatteryWatch {
     warned: Option<u8>,
 }
 
+impl Default for BatteryWatch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl BatteryWatch {
     pub(super) const fn new() -> Self {
         Self {
@@ -198,15 +204,7 @@ impl BatteryWatch {
             warned: None,
         }
     }
-}
 
-impl Default for BatteryWatch {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl BatteryWatch {
     /// USB power is connected: stock reads companion power status zero as
     /// charging.
     pub(super) fn charging(&self) -> bool {
@@ -251,6 +249,12 @@ impl BatteryWatch {
     }
 }
 
+impl Default for Readings {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Readings {
     pub(super) const fn new() -> Self {
         Self {
@@ -280,15 +284,7 @@ impl Readings {
             battery_news_ms: None,
         }
     }
-}
 
-impl Default for Readings {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Readings {
     fn restart(&mut self, decoded: Decoded) {
         match decoded {
             Decoded::Radar => self.radar.reset(),

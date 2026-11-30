@@ -23,6 +23,12 @@ pub struct PowerTrace {
     powered: bool,
 }
 
+impl Default for PowerTrace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PowerTrace {
     pub const fn new() -> Self {
         Self {
@@ -34,15 +40,7 @@ impl PowerTrace {
             powered: false,
         }
     }
-}
 
-impl Default for PowerTrace {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl PowerTrace {
     pub fn add(&mut self, mut elapsed_ms: u64, watts: Option<u16>) {
         self.powered |= watts.is_some();
         let watts = u64::from(watts.unwrap_or(0));

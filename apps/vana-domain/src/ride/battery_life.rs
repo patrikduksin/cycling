@@ -93,6 +93,12 @@ pub struct BatteryLife {
     rate: u32,
 }
 
+impl Default for BatteryLife {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl BatteryLife {
     pub const fn new() -> Self {
         Self {
@@ -106,15 +112,7 @@ impl BatteryLife {
             rate: 0,
         }
     }
-}
 
-impl Default for BatteryLife {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl BatteryLife {
     /// Take a fresh report. `percent` or `charging` unknown, or charging,
     /// forgets what was learned: a discharge is not known to be under way.
     pub fn observe(&mut self, now: u64, percent: Option<u8>, charging: Option<bool>) {

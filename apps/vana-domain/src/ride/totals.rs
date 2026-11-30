@@ -80,12 +80,6 @@ struct Mean {
     count: u32,
 }
 
-impl Mean {
-    const fn new() -> Self {
-        Self { sum: 0, count: 0 }
-    }
-}
-
 impl Default for Mean {
     fn default() -> Self {
         Self::new()
@@ -93,6 +87,10 @@ impl Default for Mean {
 }
 
 impl Mean {
+    const fn new() -> Self {
+        Self { sum: 0, count: 0 }
+    }
+
     fn add(&mut self, value: u64) {
         self.sum = self.sum.saturating_add(value);
         self.count = self.count.saturating_add(1);
@@ -130,6 +128,12 @@ pub struct Totals {
     descent_dm: u32,
 }
 
+impl Default for Totals {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Totals {
     pub const fn new() -> Self {
         Self {
@@ -151,15 +155,7 @@ impl Totals {
             descent_dm: 0,
         }
     }
-}
 
-impl Default for Totals {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Totals {
     /// Account one recorded step of `elapsed_ms` that covered `distance_mm`.
     pub fn add(
         &mut self,

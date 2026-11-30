@@ -29,15 +29,6 @@ pub(super) struct Sync {
     asked: Option<u32>,
 }
 
-impl Sync {
-    pub(super) const fn new() -> Self {
-        Self {
-            protected: heapless::Vec::new(),
-            asked: None,
-        }
-    }
-}
-
 impl Default for Sync {
     fn default() -> Self {
         Self::new()
@@ -58,6 +49,13 @@ pub(super) enum Confirmed {
 }
 
 impl Sync {
+    pub(super) const fn new() -> Self {
+        Self {
+            protected: heapless::Vec::new(),
+            asked: None,
+        }
+    }
+
     pub(super) fn count(&self) -> usize {
         self.protected.len()
     }

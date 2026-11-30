@@ -140,6 +140,12 @@ pub struct Scan {
     pending_start: Option<u64>,
 }
 
+impl Default for Scan {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Scan {
     pub const fn new() -> Self {
         Self {
@@ -148,15 +154,7 @@ impl Scan {
             pending_start: None,
         }
     }
-}
 
-impl Default for Scan {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Scan {
     pub fn active(&self) -> bool {
         self.pending_start.is_some() || self.running()
     }

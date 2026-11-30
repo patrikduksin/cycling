@@ -13,12 +13,6 @@ pub struct Unreadable;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Saved([Option<(Identity, u8)>; SAVED_CAPACITY]);
 
-impl Saved {
-    pub const fn new() -> Self {
-        Self([const { None }; SAVED_CAPACITY])
-    }
-}
-
 impl Default for Saved {
     fn default() -> Self {
         Self::new()
@@ -31,6 +25,10 @@ const fn explicit(peer: Identity) -> bool {
 }
 
 impl Saved {
+    pub const fn new() -> Self {
+        Self([const { None }; SAVED_CAPACITY])
+    }
+
     pub fn get(&self, slot: usize) -> Option<Identity> {
         self.0.get(slot).copied().flatten().map(|(peer, _)| peer)
     }

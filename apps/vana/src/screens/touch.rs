@@ -160,14 +160,6 @@ pub struct Touches {
     contact: Contact,
 }
 
-impl Touches {
-    pub const fn new() -> Self {
-        Self {
-            contact: Contact::Idle,
-        }
-    }
-}
-
 impl Default for Touches {
     fn default() -> Self {
         Self::new()
@@ -175,6 +167,12 @@ impl Default for Touches {
 }
 
 impl Touches {
+    pub const fn new() -> Self {
+        Self {
+            contact: Contact::Idle,
+        }
+    }
+
     /// Feed one input edge seen under `owner`; `hit` names what lies under a
     /// landing finger. Buttons pass by.
     pub fn feed(

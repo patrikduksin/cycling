@@ -237,6 +237,12 @@ pub struct Sample {
     pub lap: Option<LapStart>,
 }
 
+impl Default for Sample {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Sample {
     pub const fn new() -> Self {
         Self {
@@ -253,15 +259,7 @@ impl Sample {
             lap: None,
         }
     }
-}
 
-impl Default for Sample {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Sample {
     /// This sample without a battery reading above 100 %, which a slot cannot hold.
     pub fn without_impossible_battery(mut self) -> Self {
         self.battery_percent = self.battery_percent.filter(|percent| *percent <= 100);
@@ -662,6 +660,12 @@ pub struct Catalog {
     pub foreign_slot: bool,
 }
 
+impl Default for Catalog {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Catalog {
     pub const fn new() -> Self {
         Self {
@@ -676,15 +680,7 @@ impl Catalog {
             foreign_slot: false,
         }
     }
-}
 
-impl Default for Catalog {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Catalog {
     pub fn foreign(&self) -> bool {
         self.valid_slots == 0 && self.foreign_slot
     }

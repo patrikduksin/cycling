@@ -670,15 +670,6 @@ pub(super) struct Shown {
     readout: Readout,
 }
 
-impl Shown {
-    pub(super) const fn new() -> Self {
-        Self {
-            taken: None,
-            readout: Readout::new(),
-        }
-    }
-}
-
 impl Default for Shown {
     fn default() -> Self {
         Self::new()
@@ -688,6 +679,13 @@ impl Default for Shown {
 state!(Shown { taken, readout });
 
 impl Shown {
+    pub(super) const fn new() -> Self {
+        Self {
+            taken: None,
+            readout: Readout::new(),
+        }
+    }
+
     fn stale(&self, numbers: super::mode::Numbers, moment: Moment) -> bool {
         numbers == super::mode::Numbers::OnArrival || self.taken != Some(moment)
     }

@@ -42,14 +42,6 @@ pub struct Marks {
     starts: [Option<LapStart>; WAITING],
 }
 
-impl Marks {
-    pub const fn new() -> Self {
-        Self {
-            starts: [const { None }; WAITING],
-        }
-    }
-}
-
 impl Default for Marks {
     fn default() -> Self {
         Self::new()
@@ -57,6 +49,12 @@ impl Default for Marks {
 }
 
 impl Marks {
+    pub const fn new() -> Self {
+        Self {
+            starts: [const { None }; WAITING],
+        }
+    }
+
     pub fn push(&mut self, start: LapStart) {
         let free = self.starts.iter().position(Option::is_none);
         self.starts[free.unwrap_or(WAITING - 1)] = Some(start);
@@ -151,6 +149,12 @@ pub struct Lap {
     pub trigger: Trigger,
 }
 
+impl Default for Lap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Lap {
     pub const fn new() -> Self {
         Self {
@@ -172,15 +176,7 @@ impl Lap {
             trigger: Trigger::Manual,
         }
     }
-}
 
-impl Default for Lap {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Lap {
     const fn numbered(number: u16) -> Self {
         Self {
             number,
@@ -305,6 +301,12 @@ impl firmware_services::why::State for Laps {
     }
 }
 
+impl Default for Laps {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Laps {
     pub const fn new() -> Self {
         Self {
@@ -316,15 +318,7 @@ impl Laps {
             unmarked: Marks::new(),
         }
     }
-}
 
-impl Default for Laps {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Laps {
     /// Account one recorded step; returns the lap it closed automatically.
     pub fn add(
         &mut self,

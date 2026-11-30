@@ -355,15 +355,6 @@ pub struct Warning {
     last_ms: Option<u64>,
 }
 
-impl Warning {
-    pub const fn new() -> Self {
-        Self {
-            level: Proximity::Clear,
-            last_ms: None,
-        }
-    }
-}
-
 impl Default for Warning {
     fn default() -> Self {
         Self::new()
@@ -371,6 +362,13 @@ impl Default for Warning {
 }
 
 impl Warning {
+    pub const fn new() -> Self {
+        Self {
+            level: Proximity::Clear,
+            last_ms: None,
+        }
+    }
+
     pub fn update(&mut self, snapshot: Snapshot, now: u64) -> Option<Beep> {
         let before = core::mem::replace(&mut self.level, Proximity::of_snapshot(snapshot));
         let level = self.level;

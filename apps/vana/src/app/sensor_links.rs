@@ -60,18 +60,6 @@ pub(super) struct Discovery {
     choice_due_ms: u64,
 }
 
-impl Discovery {
-    pub(super) const fn new() -> Self {
-        Self {
-            scan: Scan::new(),
-            requested: false,
-            generation: 0,
-            searcher: Searcher::Rider,
-            choice_due_ms: 0,
-        }
-    }
-}
-
 impl Default for Discovery {
     fn default() -> Self {
         Self::new()
@@ -96,6 +84,16 @@ enum Searcher {
 }
 
 impl Discovery {
+    pub(super) const fn new() -> Self {
+        Self {
+            scan: Scan::new(),
+            requested: false,
+            generation: 0,
+            searcher: Searcher::Rider,
+            choice_due_ms: 0,
+        }
+    }
+
     /// A search the rider asked for starts or runs; its results arrive a
     /// few packets a pass.
     pub(super) fn searching(&self) -> bool {
@@ -159,6 +157,12 @@ struct Schedule {
     silent_since_ms: u64,
 }
 
+impl Default for Schedule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Schedule {
     const fn new() -> Self {
         Self {
@@ -172,15 +176,7 @@ impl Schedule {
             silent_since_ms: 0,
         }
     }
-}
 
-impl Default for Schedule {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Schedule {
     fn arm(&mut self, need: Need, now: u64) {
         if !self.armed {
             self.armed = true;
@@ -267,18 +263,6 @@ pub(super) struct Links {
     heard: [Option<Heard>; SAVED_CAPACITY],
 }
 
-impl Links {
-    pub(super) const fn new() -> Self {
-        Self {
-            schedules: [const { Schedule::new() }; SAVED_CAPACITY],
-            closing: heapless::Vec::new(),
-            next: 0,
-            shown: None,
-            heard: [const { None }; SAVED_CAPACITY],
-        }
-    }
-}
-
 impl Default for Links {
     fn default() -> Self {
         Self::new()
@@ -302,6 +286,16 @@ fn channel_of(channels: &[Option<Snapshot>], kind: u8) -> Option<Snapshot> {
 }
 
 impl Links {
+    pub(super) const fn new() -> Self {
+        Self {
+            schedules: [const { Schedule::new() }; SAVED_CAPACITY],
+            closing: heapless::Vec::new(),
+            next: 0,
+            shown: None,
+            heard: [const { None }; SAVED_CAPACITY],
+        }
+    }
+
     pub(super) fn note_page(&mut self, saved: &Saved, packet: &Packet) {
         let peer = packet.identity;
         let Some(slot) = saved.slot_of(peer) else {

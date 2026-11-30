@@ -75,15 +75,6 @@ pub struct Wheel {
     pub manual: bool,
 }
 
-impl Wheel {
-    pub const fn new() -> Self {
-        Self {
-            mm: None,
-            manual: false,
-        }
-    }
-}
-
 impl Default for Wheel {
     fn default() -> Self {
         Self::new()
@@ -91,6 +82,13 @@ impl Default for Wheel {
 }
 
 impl Wheel {
+    pub const fn new() -> Self {
+        Self {
+            mm: None,
+            manual: false,
+        }
+    }
+
     /// The circumference in force: the one set, else the default.
     pub fn size_mm(self) -> u16 {
         self.mm.unwrap_or(DEFAULT_WHEEL_MM)
@@ -151,6 +149,12 @@ pub struct Options {
     pub mode: DisplayMode,
 }
 
+impl Default for Options {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Options {
     pub const fn new() -> Self {
         Self {
@@ -165,15 +169,7 @@ impl Options {
             mode: DisplayMode::new(),
         }
     }
-}
 
-impl Default for Options {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Options {
     fn encode(self) -> [u8; OPTIONS_LENGTH] {
         let mut flags = 0;
         if self.auto_pause {
@@ -383,6 +379,12 @@ state!(Preferences {
     edit,
 });
 
+impl Default for Preferences {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Preferences {
     pub(super) const fn new() -> Self {
         Self {
@@ -398,15 +400,7 @@ impl Preferences {
             edit: 0,
         }
     }
-}
 
-impl Default for Preferences {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Preferences {
     fn load(bytes: &[u8], settings: Source) -> Self {
         let (record, stored) = decode(bytes);
         let stored = if settings == Source::Foreign {

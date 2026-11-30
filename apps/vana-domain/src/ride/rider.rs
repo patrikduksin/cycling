@@ -52,6 +52,12 @@ pub struct Rider {
     sex: Option<Sex>,
 }
 
+impl Default for Rider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Rider {
     pub const fn new() -> Self {
         Self {
@@ -60,15 +66,7 @@ impl Rider {
             sex: None,
         }
     }
-}
 
-impl Default for Rider {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Rider {
     pub fn weight_kg(self) -> Option<u8> {
         (self.weight_kg != 0).then_some(self.weight_kg)
     }

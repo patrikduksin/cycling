@@ -223,12 +223,6 @@ pub struct CrankCadence {
     previous: Option<(u16, u16, u64)>,
 }
 
-impl CrankCadence {
-    pub const fn new() -> Self {
-        Self { previous: None }
-    }
-}
-
 impl Default for CrankCadence {
     fn default() -> Self {
         Self::new()
@@ -236,6 +230,10 @@ impl Default for CrankCadence {
 }
 
 impl CrankCadence {
+    pub const fn new() -> Self {
+        Self { previous: None }
+    }
+
     pub const MAX_TENTHS: u32 = 2_500;
 
     /// Returns tenths of an RPM. Duplicate times and gaps over ten seconds have no rate.
@@ -266,15 +264,6 @@ pub struct CadenceReading {
     latest: Option<(u16, u64)>,
 }
 
-impl CadenceReading {
-    pub const fn new() -> Self {
-        Self {
-            rate: CrankCadence::new(),
-            latest: None,
-        }
-    }
-}
-
 impl Default for CadenceReading {
     fn default() -> Self {
         Self::new()
@@ -282,6 +271,13 @@ impl Default for CadenceReading {
 }
 
 impl CadenceReading {
+    pub const fn new() -> Self {
+        Self {
+            rate: CrankCadence::new(),
+            latest: None,
+        }
+    }
+
     pub fn update(&mut self, revolutions: u16, event_time: u16, received_ms: u64) -> Option<u16> {
         let value = self.rate.update(revolutions, event_time, received_ms)? as u16;
         self.latest = Some((value, received_ms));

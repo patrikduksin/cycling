@@ -188,6 +188,12 @@ pub struct BulkState {
     boot_reads: u32,
 }
 
+impl Default for BulkState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl BulkState {
     pub const fn new() -> Self {
         Self {
@@ -202,15 +208,7 @@ impl BulkState {
             boot_reads: 0,
         }
     }
-}
 
-impl Default for BulkState {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl BulkState {
     /// The open epoch, once a scan or initialize found or created it.
     pub fn log(&self) -> Option<&Log> {
         self.log.as_ref()

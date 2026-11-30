@@ -126,6 +126,12 @@ pub struct Auto {
     last_remind: Option<u64>,
 }
 
+impl Default for Auto {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Auto {
     pub const fn new() -> Self {
         Self {
@@ -135,15 +141,7 @@ impl Auto {
             last_remind: None,
         }
     }
-}
 
-impl Default for Auto {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Auto {
     pub fn paused(&self) -> bool {
         self.paused
     }

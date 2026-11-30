@@ -24,6 +24,12 @@ pub(in crate::app) struct Bonding {
     foreign: bool,
 }
 
+impl Default for Bonding {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Bonding {
     pub(in crate::app) const fn new() -> Self {
         Self {
@@ -32,15 +38,7 @@ impl Bonding {
             foreign: false,
         }
     }
-}
 
-impl Default for Bonding {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Bonding {
     pub(super) fn standing(&self) -> Option<Bond> {
         match self.pending {
             Some(Change::Bonded(bond)) => Some(bond),

@@ -104,6 +104,12 @@ pub struct Calibrator {
     sizes_next: usize,
 }
 
+impl Default for Calibrator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Calibrator {
     pub const fn new() -> Self {
         Self {
@@ -121,15 +127,7 @@ impl Calibrator {
             sizes_next: 0,
         }
     }
-}
 
-impl Default for Calibrator {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Calibrator {
     /// Offer the latest fix, or `None` when comparing now is unsafe.
     pub fn observe(&mut self, sample: Option<Sample>) {
         let Some(sample) = sample else {

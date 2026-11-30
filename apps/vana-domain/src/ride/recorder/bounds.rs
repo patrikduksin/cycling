@@ -7,15 +7,6 @@ pub(super) struct Batch {
     pub(super) laps: Marks,
 }
 
-impl Batch {
-    pub(super) const fn new() -> Self {
-        Self {
-            samples: heapless::Vec::new(),
-            laps: Marks::new(),
-        }
-    }
-}
-
 impl Default for Batch {
     fn default() -> Self {
         Self::new()
@@ -23,6 +14,13 @@ impl Default for Batch {
 }
 
 impl Batch {
+    pub(super) const fn new() -> Self {
+        Self {
+            samples: heapless::Vec::new(),
+            laps: Marks::new(),
+        }
+    }
+
     pub(super) fn full(&self) -> bool {
         self.samples.is_full()
     }

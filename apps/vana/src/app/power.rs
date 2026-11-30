@@ -164,6 +164,12 @@ state!(Power {
     standby,
 });
 
+impl Default for Power {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Power {
     pub(super) const fn new() -> Self {
         Self {
@@ -178,15 +184,7 @@ impl Power {
             standby: Standby::new(),
         }
     }
-}
 
-impl Default for Power {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Power {
     /// Note sensor data, GPS movement and USB power from this tick's sample.
     /// `live_sensors` is fresh data the sample omits: BLE outside a ride, ANT
     /// radar and any connected ANT channel still receiving.

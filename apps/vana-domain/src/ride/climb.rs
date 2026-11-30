@@ -102,6 +102,12 @@ struct Point {
     time_ms: u64,
 }
 
+impl Default for Point {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Point {
     const fn new() -> Self {
         Self {
@@ -110,15 +116,7 @@ impl Point {
             time_ms: 0,
         }
     }
-}
 
-impl Default for Point {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Point {
     const ZERO: Point = Point {
         altitude_dm: 0,
         distance_mm: 0,
@@ -322,6 +320,12 @@ pub struct Climbs {
     last: Option<Summary>,
 }
 
+impl Default for Climbs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Climbs {
     pub const fn new() -> Self {
         Self {
@@ -338,15 +342,7 @@ impl Climbs {
             last: None,
         }
     }
-}
 
-impl Default for Climbs {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Climbs {
     /// No ride yet. A constant, so a page without climbs can borrow it.
     pub const NONE: Self = Self {
         distance_mm: 0,

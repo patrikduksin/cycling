@@ -110,15 +110,6 @@ pub struct ZoneTime {
     pub heart_ms: [u64; HEART_ZONES],
 }
 
-impl ZoneTime {
-    pub const fn new() -> Self {
-        Self {
-            power_ms: [0; POWER_ZONES],
-            heart_ms: [0; HEART_ZONES],
-        }
-    }
-}
-
 impl Default for ZoneTime {
     fn default() -> Self {
         Self::new()
@@ -126,6 +117,13 @@ impl Default for ZoneTime {
 }
 
 impl ZoneTime {
+    pub const fn new() -> Self {
+        Self {
+            power_ms: [0; POWER_ZONES],
+            heart_ms: [0; HEART_ZONES],
+        }
+    }
+
     pub fn add(&mut self, elapsed_ms: u64, sample: &Sample, profile: &TrainingProfile) {
         if let Some(watts) = sample.power_watts {
             let zone = &mut self.power_ms[usize::from(profile.power_zone(watts) - 1)];

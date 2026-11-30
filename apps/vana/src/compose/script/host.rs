@@ -19,14 +19,14 @@ use firmware_shell::rendering::font::{Face, FaceRole, SPILL};
 /// `metric` without a reading.
 const NONE: i32 = i32::MIN;
 /// The longest window `series` draws.
-const MAX_SECONDS: i32 = 600;
+pub(super) const MAX_SECONDS: i32 = 600;
 /// The most of a guest's text a native reads: what one run holds
 /// ([`on_baseline`](crate::screens::canvas::on_baseline) takes a `Line<24>`).
 pub(super) const LONGEST: usize = 24;
 /// What a host call costs before its own work, in instructions: the spike's
 /// graph made 1,400 host calls at about 2.75 µs each on the C606, 14
 /// instructions' worth (#496).
-const CALL: u32 = 16;
+pub(super) const CALL: u32 = 16;
 /// What `text` costs a character: `Line::fit` measures each shorter prefix
 /// of a text too wide for its box (a guess; `TEST 32` measures it).
 const FIT: u32 = 12;
@@ -115,7 +115,6 @@ impl<'a> Call<'a> {
         })
     }
 
-    /// The host work the call's natives may still do.
     #[cfg(test)]
     pub(super) fn work_left(&self) -> u32 {
         self.work

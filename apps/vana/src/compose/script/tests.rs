@@ -3,7 +3,7 @@ use super::guests::{
     BENCH, CHATTY, COUNTDOWN, CTOR, FILL, FLAT, NULLSLICE, OUTSIDE, RIGHTEDGE, RINGLEFT, RUNAWAY,
     SPIN, TREND, WIDE, WIDTHS,
 };
-use super::host::{Call, Job};
+use super::host::{CALL, Call, Job, LONGEST, MAX_SECONDS};
 use super::{Fault, LIMIT, Refused, STACK, Trap, install};
 use crate::compose::data::{Data, Effort, Metric};
 use crate::compose::input::Controls;
@@ -65,7 +65,6 @@ struct Ride {
     elapsed: Option<i32>,
     /// Watts, one a second, newest last.
     power: Vec<i32>,
-    /// The seconds of `power` read so far.
     reads: Cell<u32>,
 }
 
@@ -346,8 +345,6 @@ fn a_module_that_fills_or_copies_memory_or_a_table_in_one_instruction_is_refused
     assert!(refused.ends_with("unsupported opcode d0"), "{refused}");
 }
 
-/// `wasm`'s `draw` of look `look` into `rect`, outside accept: its result,
-/// what it drew and the host work it left.
 fn draw_once(
     wasm: &[u8],
     rect: Rect16,
@@ -444,7 +441,7 @@ fn a_native_reads_at_most_the_characters_a_line_draws() {
             super::host::guest_text(core::ptr::null(), 0),
         )
     };
-    assert_eq!(text.len(), super::host::LONGEST);
+    assert_eq!(text.len(), LONGEST);
     assert!(empty.is_empty());
 }
 
@@ -456,11 +453,9 @@ fn a_draw_that_measures_or_fills_over_and_over_runs_out_of_its_limit() {
         shapes: 0,
         runs: 0,
     };
-    // A measure charges at most a line's worth of its 60,000 bytes.
     let (result, _, left) = draw_once(WIDTHS, BOX, form, 0, &Ride::default());
     assert_eq!(result, Err(Trap::Limit));
-    assert!(left < 16 + super::host::LONGEST as u32, "{left} left");
-    // A fill is a store per few bytes: install refuses memory.fill.
+    assert!(left < CALL + LONGEST as u32, "{left} left");
     let (result, _, _) = draw_once(FILL, BOX, form, 0, &Ride::default());
     assert_eq!(result, Err(Trap::Limit));
 }
@@ -495,9 +490,10 @@ fn a_draw_that_calls_one_native_over_and_over_runs_out_of_host_work() {
         };
         let (result, _, left) = draw_once(CHATTY, rect, form, native, &ride);
         assert_eq!(result, Err(Trap::Limit), "native {native}");
-        // The dearest call, a 600-second series, costs 617.
-        assert!(left < 617, "native {native}: {left} left");
-        // A series reads each second twice, for one instruction's worth.
+        assert!(
+            left < CALL + MAX_SECONDS as u32 + 1,
+            "native {native}: {left} left"
+        );
         let reads = ride.reads.get();
         assert!(
             reads <= 2 * (LIMIT - left),

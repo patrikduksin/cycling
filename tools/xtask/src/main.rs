@@ -93,8 +93,14 @@ fn fail(message: &str) -> ExitCode {
 }
 
 fn dev(root: &Path, args: &[String]) -> ExitCode {
-    if args.first().is_none_or(|first| matches!(first.as_str(), "-h" | "--help" | "help")) {
-        println!("{}\n\nNot yet ported (the Python in tools/devtools):", device::USAGE);
+    if args
+        .first()
+        .is_none_or(|first| matches!(first.as_str(), "-h" | "--help" | "help"))
+    {
+        println!(
+            "{}\n\nNot yet ported (the Python in tools/devtools):",
+            device::USAGE
+        );
     }
     let done = match args.split_first() {
         Some((op, rest)) if op == "build" => firmware::build(root, rest, firmware::Verb::Build),

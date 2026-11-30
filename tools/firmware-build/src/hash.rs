@@ -47,10 +47,14 @@ pub fn name_build(
     lines.push(format!("vana-features {}", feature_names(vana_features)));
     lines.extend(toolchain.lines().map(|line| format!("toolchain {line}")));
     let listing: String = lines.iter().map(|line| format!("{line}\n")).collect();
-    let name = hex(&Sha256::digest(listing.as_bytes())[..NAME_BYTES]);
+    let name = listing_name(&listing);
     let dirty = built != git(root, &["rev-parse", "HEAD^{tree}"], None)?;
     archive(root, &name, &listing, &built, dirty)?;
     Ok(Build { name, dirty })
+}
+
+pub fn listing_name(listing: &str) -> String {
+    hex(&Sha256::digest(listing.as_bytes())[..NAME_BYTES])
 }
 
 /// Cargo's `CARGO_FEATURE_<name>` spelling, lowercased and sorted, so a list

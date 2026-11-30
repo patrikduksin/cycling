@@ -4,9 +4,7 @@ This Python package owns host access to firmware, private captures and scenario
 execution. Use the `cycling` tasks (`cycling` lists them; [cli.py](src/cycling_devtools/cli.py)
 defines them). Tools run in this
 package's locked uv environment (`uv run --project tools/devtools --locked`),
-which also provides esptool, pytest and ruff. The Bluetooth tasks
-(`ble-http`, `ble-security`) instead use system Python for the
-distribution's D-Bus and GLib bindings, with the source tree on `PYTHONPATH`.
+which also provides esptool, pytest and ruff.
 
 Device access follows the [C606 skill](../../.agents/skills/c606/SKILL.md);
 [device/port.py](src/cycling_devtools/device/port.py) implements its port selection.
@@ -17,7 +15,6 @@ Device access follows the [C606 skill](../../.agents/skills/c606/SKILL.md);
 | --- | --- |
 | `device/` | Port discovery for the browser bridge, its protected flash operations and MMC maintenance. Flash safety checks stay beside the operation they protect. |
 | `terminal/` | No-reset USB access, the device lock, command framing and logs |
-| `connectivity/` | Bluetooth link checks (`ble-http`, `ble-security`) |
 | `workspace.py` | Checkout location and the rule that private evidence stays inside ignored `.local/` |
 
 Imports name the owning module; package initializers do not re-export symbols.

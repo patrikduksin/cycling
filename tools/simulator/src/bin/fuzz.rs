@@ -35,7 +35,7 @@ read the device; a panic is a finding too, and so is a crash that ends a
 session's process. A finding prints the seed and the command that reproduces
 it, and writes the plan, the world log of its boot and the corpus trace it
 rode under --out DIR/<seed>, with finding.bundle: the finding as one file
-`cycling bundle run` reproduces on another machine.
+`cargo dev trace bundle run` reproduces on another machine.
 
 Once the sessions end, the first finding of each check shrinks, all side
 by side: its plan to as few steps as still fail the check, then its boot's
@@ -670,7 +670,7 @@ fn found(mut finding: Finding, plan: &Plan, out: Option<&Path>) -> String {
             debug_assertions: cfg!(debug_assertions),
         },
         expect: Expect::Found {
-            check: finding.check,
+            check: finding.check.into(),
             at: finding.at.to_string(),
             detail: finding.detail.split('\n').next().unwrap_or_default().into(),
         },

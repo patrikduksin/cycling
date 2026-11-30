@@ -40,6 +40,7 @@ const READS: &[(&str, &str)] = &[
     ("tools/simulator/build-sources", "firmware-build"),
     ("tools/simulator/models/", "firmware-build"),
     ("tools/simulator/tests/traces/", "firmware-services"),
+    ("tools/simulator/trace.sh", "device"),
 ];
 
 /// Tracked paths outside every package that no Rust test reads beyond

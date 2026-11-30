@@ -41,7 +41,11 @@ pub const USAGE: &str = "\
   harness run [NAME]         a harness scenario (--scenario FILE): input-screen, frames
   devices --check            compare the unit's FITTED reply with its devices/*/device.toml
   trace pull [FILE]          copy the newest (or a named) trace into .local/traces/ and judge it
-                             under the build that recorded it (--json, --copy-only)";
+                             under the build that recorded it (--json, --copy-only)
+  trace nightly              pull each new ride, judge it, replay it under this build and file
+                             an issue once per failure (--install: a 03:00 systemd user timer)
+  trace upgrade TRACE...     re-encode traces in this checkout's format (--patch BACKPORT)
+  replay TRACE --against REV replay under this checkout and under REV and say where they part";
 
 fn print(value: &Value) {
     println!("{}", serde_json::to_string_pretty(value).unwrap());

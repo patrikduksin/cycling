@@ -52,6 +52,22 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// A detached worktree of `commit` at `place` whose files all carry fresh
+/// mtimes: the seed hook would give them the primary checkout's, and cargo
+/// would then take units the shared target dir holds from another commit as
+/// this build's.
+fn add_worktree_with_fresh_mtimes(root: &Path, place: &str, commit: &str) -> Result<String> {
+    let add = [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "worktree",
+        "add",
+        "--detach",
+        "--quiet",
+    ];
+    git(root, &[&add[..], &[place, commit]].concat())
+}
+
 fn apply(directory: &Path, patch: &[u8], only: Option<&str>) -> Result<()> {
     let mut command = Command::new("git");
     command
@@ -190,9 +206,12 @@ fn build(root: &Path, source: &Path) -> Result<PathBuf> {
     Ok(copy)
 }
 
-/// The trace tool of archived build `name`: its commit with its patch, when
-/// that build's sources list the replay mode `needs`.
-pub fn for_build(root: &Path, name: &str, needs: Option<&str>) -> Result<PathBuf> {
+pub fn for_build(
+    root: &Path,
+    name: &str,
+    needs: Option<&str>,
+    backport: Option<&[u8]>,
+) -> Result<PathBuf> {
     let archived = firmware_build::builds_dir(root).join(name);
     let commit = std::fs::read_to_string(archived.join("commit")).map_err(|_| {
         format!(
@@ -200,15 +219,23 @@ pub fn for_build(root: &Path, name: &str, needs: Option<&str>) -> Result<PathBuf
             &name[..name.len().min(12)]
         )
     })?;
+    let mut patch = std::fs::read(archived.join("diff.patch")).ok();
+    if let Some(backport) = backport {
+        patch.get_or_insert_default().extend_from_slice(backport);
+    }
+    for_commit(root, commit.trim(), patch, needs)
+}
+
+pub fn for_commit(
+    root: &Path,
+    rev: &str,
+    patch: Option<Vec<u8>>,
+    needs: Option<&str>,
+) -> Result<PathBuf> {
     let commit = git(
         root,
-        &[
-            "rev-parse",
-            "--verify",
-            &format!("{}^{{commit}}", commit.trim()),
-        ],
+        &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
     )?;
-    let patch = std::fs::read(archived.join("diff.patch")).ok();
     if let Some(needs) = needs
         && !capabilities(root, &commit, patch.as_deref())?
             .iter()
@@ -250,22 +277,12 @@ pub fn for_build(root: &Path, name: &str, needs: Option<&str>) -> Result<PathBuf
     let place = scratch_dir(root, "twin")?;
     std::fs::remove_dir(&place).map_err(|e| e.to_string())?;
     let place_text = place.display().to_string();
-    let built = git(
-        root,
-        &[
-            "worktree",
-            "add",
-            "--detach",
-            "--quiet",
-            &place_text,
-            &commit,
-        ],
-    )
-    .and_then(|_| match &patch {
-        Some(patch) => apply(&place, patch, None),
-        None => Ok(()),
-    })
-    .and_then(|()| build(root, &place));
+    let built = add_worktree_with_fresh_mtimes(root, &place_text, &commit)
+        .and_then(|_| match &patch {
+            Some(patch) => apply(&place, patch, None),
+            None => Ok(()),
+        })
+        .and_then(|()| build(root, &place));
     let _ = git(root, &["worktree", "remove", "--force", &place_text]);
     let _ = std::fs::remove_dir_all(&place);
     let _ = git(root, &["worktree", "prune"]);
@@ -283,61 +300,69 @@ pub fn for_build(root: &Path, name: &str, needs: Option<&str>) -> Result<PathBuf
     Ok(kept)
 }
 
-fn run_json(binary: &Path, args: &[&str], env: &[(&str, PathBuf)]) -> Value {
-    let failed = |why: String| json!({"error": format!("{}: {why}", binary.display())});
-    let child = Command::new(binary)
-        .args(args)
-        .arg("--json")
-        .envs(env.iter().map(|(key, value)| (*key, value)))
+pub fn finished(
+    mut command: Command,
+    limit: std::time::Duration,
+    what: &str,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match child {
-        Ok(child) => child,
-        Err(error) => return failed(error.to_string()),
+        .spawn()
+        .map_err(|error| format!("{what} did not start: {error}"))?;
+    let drain = |mut pipe: Box<dyn std::io::Read + Send>| {
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = pipe.read_to_end(&mut text);
+            text
+        })
     };
-    let mut stdout = child.stdout.take().unwrap();
-    let mut stderr = child.stderr.take().unwrap();
-    let out = std::thread::spawn(move || {
-        let mut text = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stdout, &mut text);
-        text
-    });
-    let err = std::thread::spawn(move || {
-        let mut text = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stderr, &mut text);
-        text
-    });
+    let out = drain(Box::new(child.stdout.take().unwrap()));
+    let err = drain(Box::new(child.stderr.take().unwrap()));
     let started = std::time::Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() > TWIN_SECONDS => {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() > limit => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return failed(format!(
-                    "{} did not answer within {} s",
-                    args[0],
-                    TWIN_SECONDS.as_secs()
+                return Err(format!(
+                    "{what} did not finish within {} s",
+                    limit.as_secs()
                 ));
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
-            Err(error) => return failed(error.to_string()),
+            Err(error) => return Err(format!("{what}: {error}")),
         }
-    }
-    let (out, err) = (
+    };
+    Ok((
+        status,
         out.join().unwrap_or_default(),
         err.join().unwrap_or_default(),
-    );
-    serde_json::from_slice(&out).unwrap_or_else(|_| {
-        let said = String::from_utf8_lossy(&err).trim().to_owned();
-        if said.is_empty() {
-            failed("printed no JSON".into())
-        } else {
-            json!({"error": said})
-        }
-    })
+    ))
+}
+
+pub fn json_of(mut command: Command, what: &str) -> Value {
+    command.arg("--json");
+    match finished(command, TWIN_SECONDS, what) {
+        Err(error) => json!({ "error": error }),
+        Ok((_, out, err)) => serde_json::from_slice(&out).unwrap_or_else(|_| {
+            let said = String::from_utf8_lossy(&err).trim().to_owned();
+            match said.is_empty() {
+                true => json!({ "error": format!("{what} printed no JSON") }),
+                false => json!({ "error": said }),
+            }
+        }),
+    }
+}
+
+fn run_json(binary: &Path, args: &[&str], env: &[(&str, PathBuf)]) -> Value {
+    let mut command = Command::new(binary);
+    command
+        .args(args)
+        .envs(env.iter().map(|(key, value)| (*key, value)));
+    json_of(command, &format!("{} {}", binary.display(), args[0]))
 }
 
 fn terrain_packs(root: &Path) -> PathBuf {
@@ -348,7 +373,7 @@ fn terrain_packs(root: &Path) -> PathBuf {
 
 /// The marks in `trace`, listed by the trace tool of the build that recorded it, or {skipped: why}.
 fn marks(root: &Path, trace: &Path, build: &str) -> Value {
-    let binary = match for_build(root, build, None) {
+    let binary = match for_build(root, build, None, None) {
         Ok(binary) => binary,
         Err(why) => return json!({"skipped": why}),
     };
@@ -385,7 +410,7 @@ fn faithful(root: &Path, trace: &Path, build: &str) -> Result<Value> {
     {
         return Ok(verdict);
     }
-    let binary = match for_build(root, build, Some("faithful")) {
+    let binary = match for_build(root, build, Some("faithful"), None) {
         Ok(binary) => binary,
         Err(why) => return Ok(json!({"skipped": why})),
     };

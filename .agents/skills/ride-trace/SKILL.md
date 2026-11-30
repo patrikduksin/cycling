@@ -229,8 +229,7 @@ The mode is only the verdict. The default, `--mode auto`, picks `faithful`
 when this build recorded the trace, or when the two archived builds name the
 same sources and VANA features, as a device build and a simulator build of
 one tree do. Otherwise it picks `changed`. The `mode` line says which and
-why; `uv run --project tools/devtools python -m cycling_devtools.build_hash
-relate <hash> <hash>` prints the same relation.
+why; `cargo dev build-hash relate <hash> <hash>` prints the same relation.
 
 - `faithful` expects the build that recorded the trace. Anything it records
   otherwise than the trace did, a world record or a panel digest, is a

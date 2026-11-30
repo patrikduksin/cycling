@@ -218,8 +218,9 @@ it does not reach. Run any of them at any time; none of them posts anything.
   storage, power or page flow. A finding prints its seed and the command that
   reproduces it. The [simulator README](../tools/simulator/README.md) gives
   the flags and what each check judges.
-- `cycling corpus` replays the 10 newest real rides of the primary
-  checkout's `.local/ride-trace/` under this build (`--all` for every one):
+- `cargo dev trace corpus` replays the 10 newest real rides of the primary
+  checkout's `.local/ride-trace/` and `.local/traces/` under this build
+  (`--all` for every one, `--list` to name them):
   it prints each stop, where the build asks something the ride holds no
   answer for, and fails only on a panic or a broken invariant. The corpus is
   private, so no gate runs it. Run it after a change to recording, storage

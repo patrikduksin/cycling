@@ -169,17 +169,19 @@ place of the GPS receiver).
   only when the test establishes it and then observes resumed parser/companion progress.
 - GNSS: check transport, parser progress, freshness and recovery. Valid sentences
   without a fix indoors are not a regression by themselves.
-- BLE: `cycling ble-security pair` bonds the host by Numeric Comparison
+- BLE: `cargo dev ble-security pair` bonds the host by Numeric Comparison
   while the device's pairing window is open (while it holds no bond and
   is not recording; Forget on the Phone page clears the bond); a bonded device advertises whenever it is
-  on and not recording, and `cycling ble-http GET /api/status` opens the
+  on and not recording, and `cargo dev ble-http GET /api/status` opens the
   encrypted sync channel from a Linux host and prints each response; it
   drops the link afterwards, which ends the session until the device opens
-  it again. `cycling ble-security refused|served|notified` checks the link's
+  it again. `cargo dev ble-security refused|served|notified` checks the link's
   protection. One Linux adapter reuses
   one link per peer, so it cannot be the phone while it is also a sensor
   fixture for the device. A reported MTU is observed, not forced; keep the
-  separate MTU-23 regression. BlueZ tasks use system Python.
+  separate MTU-23 regression. Both run on the machine whose adapter reaches
+  the device (the device host while `CYCLING_DEVICE_HOST` is set), hold the
+  device lock, and print one JSON line per step.
 
 ## What this does not prove
 

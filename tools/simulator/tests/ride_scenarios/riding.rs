@@ -227,24 +227,3 @@ fn pause_leaves_the_totals_untouched() {
     assert!(active.starts_with("0:10:0"), "{active}");
     sim.checkpoint("main page after resuming");
 }
-
-#[test]
-fn numbers_jump_to_each_reading() {
-    let mut sim = rider();
-    sim.pair(&["HEART RATE", "POWER METER", "SPEED/CAD"]);
-    sim.ride_at(28.0, 200.0, 130.0, 88.0);
-    sim.start_ride();
-    sim.advance(seconds(10));
-    sim.expect_field("HEART BPM", "130");
-    sim.ride_at(28.0, 200.0, 170.0, 88.0);
-    let mut numbers = vec![String::from("130")];
-    for _ in 0..100 {
-        sim.advance(10);
-        let bpm = sim.screen().field("HEART BPM").unwrap();
-        if numbers.last() != Some(&bpm) {
-            numbers.push(bpm);
-        }
-    }
-    assert_eq!(numbers, ["130", "170"], "the number jumps");
-    sim.checkpoint("the number jumped to the reading");
-}

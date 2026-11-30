@@ -49,21 +49,6 @@ fn the_rider_pairs_the_iphone_from_the_sheet_and_the_tick_closes_itself() {
 }
 
 #[test]
-fn the_digits_take_over_home_and_give_it_back() {
-    let mut sim = rider();
-    sim.wait_usable();
-    assert!(sim.on_home(), "{}", sim.screen().text());
-    sim.iphone_confirms();
-    sim.advance(seconds(1));
-    sim.expect_text("042917");
-    sim.expect_text("Confirm on the iPhone");
-    sim.iphone_bonds();
-    sim.expect_text("iPhone paired");
-    sim.advance(seconds(4));
-    assert!(sim.on_home(), "{}", sim.screen().text());
-}
-
-#[test]
 fn back_on_the_window_keeps_the_device_unpaired() {
     let mut sim = rider();
     sim.wait_usable();

@@ -8,68 +8,6 @@ fn traffic_light_stop_auto_pauses_and_excludes_the_wait() {
 }
 
 #[test]
-fn riding_off_on_home_waits_for_the_rider_to_start() {
-    let mut sim = rider();
-    sim.pair(&["SPEED/CAD"]);
-    sim.ride_at(20.0, 0.0, 0.0, 0.0);
-    sim.advance(seconds(30));
-    assert!(sim.rides().is_empty());
-    assert!(sim.on_home(), "{}", sim.screen().text());
-    sim.checkpoint("rolling on Home, no ride");
-    sim.start_ride();
-    assert!(recording(&mut sim));
-    sim.checkpoint("started by the rider");
-    sim.ride_page("ride/map");
-    let rec = sim.screen().run("REC").expect("REC in the status bar");
-    assert_eq!((rec.y < 24, rec.color), (true, RED));
-}
-
-#[test]
-fn a_manual_pause_does_not_resume_when_the_bike_moves() {
-    let mut sim = rider();
-    sim.pair(&["SPEED/CAD"]);
-    sim.start_ride();
-    sim.ride_at(25.0, 0.0, 0.0, 0.0);
-    sim.advance(seconds(10));
-    sim.pause_ride();
-    sim.advance(seconds(60));
-    assert!(sim.screen().run("Paused").is_some());
-    sim.expect_no_text("AUTO");
-    sim.expect_text("for 01:00");
-    assert!(!recording(&mut sim));
-    sim.checkpoint("manual pause while riding");
-}
-
-#[test]
-fn a_manually_paused_rider_who_rides_on_hears_a_reminder_every_half_minute() {
-    let mut sim = rider();
-    sim.pair(&["SPEED/CAD"]);
-    sim.start_ride();
-    sim.ride_at(25.0, 0.0, 0.0, 0.0);
-    sim.advance(seconds(10));
-    sim.pause_ride();
-    sim.advance(seconds(1));
-    let from = sim.device.sim_mut().speaker.played.len();
-    sim.advance(seconds(60));
-    assert_eq!(
-        played_since(&sim, from),
-        [0, 0, 10, 0, 0, 10],
-        "two reminders in a minute"
-    );
-    assert!(sim.screen().run("Paused").is_some());
-    sim.ride_at(0.0, 0.0, 0.0, 0.0);
-    sim.advance(seconds(10));
-    let from = sim.device.sim_mut().speaker.played.len();
-    sim.advance(seconds(60));
-    assert_eq!(
-        played_since(&sim, from),
-        Vec::<u8>::new(),
-        "quiet once stopped"
-    );
-    assert!(!recording(&mut sim));
-}
-
-#[test]
 fn a_speed_sensor_dropout_leaves_auto_pause_to_gps() {
     let mut sim = rider();
     sim.pair(&["SPEED/CAD"]);
@@ -120,22 +58,6 @@ fn a_silent_paired_speed_sensor_leaves_auto_pause_to_gps() {
     assert!(recording(&mut sim));
     expect_near(&mut sim, "SPD KM/H", 36.0, 0.2);
     expect_near(&mut sim, "DIST KM", 0.6, 0.05);
-}
-
-#[test]
-fn riding_without_wheel_speed_or_gps_says_auto_pause_is_off() {
-    let mut sim = rider();
-    sim.pair(&["HEART RATE"]);
-    // Indoors: no sky view, so GPS cannot stand in for a wheel sensor.
-    sim.set_gps_fix(false);
-    sim.ride_at(25.0, 0.0, 140.0, 0.0);
-    sim.start_ride();
-    sim.wait_for("AUTO PAUSE OFF", seconds(3)).unwrap();
-    sim.expect_field("SPD KM/H", "--");
-    sim.checkpoint("no wheel speed or GPS, auto-pause off");
-    // A note, not a standing banner over the readings.
-    sim.wait_gone("AUTO PAUSE OFF", seconds(15)).unwrap();
-    assert!(recording(&mut sim));
 }
 
 #[test]

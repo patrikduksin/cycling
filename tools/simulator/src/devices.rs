@@ -33,6 +33,7 @@ pub struct Frame {
     /// feature once the painting thread called `record::start`; empty
     /// otherwise.
     pub kinds: Vec<Kind>,
+    pub glyphs: Vec<crate::screen::Drawn>,
     pub submissions: u32,
     pub fail_next: bool,
     pub refusals: Refusals,
@@ -62,10 +63,12 @@ fn hash(pixels: &[u16]) -> u64 {
 }
 impl DisplayDevice {
     pub fn new(width: usize, height: usize) -> Self {
+        record::keep_glyphs();
         Self(Rc::new(RefCell::new(Frame {
             geometry: Geometry { width, height },
             pixels: vec![0; width * height],
             kinds: Vec::new(),
+            glyphs: Vec::new(),
             submissions: 0,
             fail_next: false,
             refusals: Refusals::default(),
@@ -98,8 +101,11 @@ impl Display for DisplayDevice {
         }
         let counted = frame.probe.is_some();
         let Frame { pixels, kinds, .. } = &mut *frame;
+        let mut repainted = vec![false; height];
+        let _painted_elsewhere = record::take_glyphs();
         let mut paint = || {
             for y in rows.runs(height).flatten() {
+                repainted[y] = true;
                 let shown = &mut pixels[y * width..(y + 1) * width];
                 record::open(shown);
                 row(y, shown);
@@ -115,6 +121,8 @@ impl Display for DisplayDevice {
             paint();
             Work::default()
         };
+        let placed = crate::screen::on_panel(record::take_glyphs(), &frame.pixels, width);
+        crate::screen::replace_repainted(&mut frame.glyphs, &repainted, placed);
         frame.shown(rows.count(height), &work);
         Ok(())
     }

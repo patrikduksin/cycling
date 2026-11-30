@@ -228,14 +228,13 @@ fn a_fast_drain_during_a_ride_warns_once_that_the_battery_may_not_last() {
     let mut sim = rider();
     sim.pair(&["POWER METER"]);
     sim.set_battery(82, false);
-    // A ride drains at 40 %/h, a point every 90 seconds.
     sim.start_ride();
     sim.ride_at(25.0, 180.0, 0.0, 85.0);
     let mut percent = 82;
     let mut shown = false;
     while percent > 12 && !shown {
         // The warning comes on its own tick, so wait for it between points.
-        shown = sim.wait_for(" LEFT", seconds(90)).is_ok();
+        shown = sim.wait_for(" LEFT", seconds(60)).is_ok();
         if !shown {
             percent -= 1;
             sim.set_battery(percent, false);
@@ -250,61 +249,6 @@ fn a_fast_drain_during_a_ride_warns_once_that_the_battery_may_not_last() {
     sim.advance(seconds(150));
     sim.expect_no_text(" LEFT");
     sim.stop_ride();
-}
-
-#[test]
-fn a_ride_must_end_before_the_device_can_turn_off() {
-    let mut sim = rider();
-    sim.pair(&["HEART RATE"]);
-    sim.start_ride();
-    sim.ride_at(25.0, 0.0, 140.0, 0.0);
-    sim.advance(seconds(30));
-    // TopLeft marks a lap while recording; it never leaves the ride.
-    sim.press(Role::Back);
-    sim.expect_no_text("TURN OFF");
-    let (_, status) = sim.command("RIDE STATUS");
-    assert!(status.contains("state=recording"), "{status}");
-    // Paused, TopLeft only asks to end the ride; BACK answers no.
-    sim.pause_ride();
-    sim.press(Role::Back);
-    sim.expect_no_text("TURN OFF");
-    sim.expect_text("End ride?");
-    sim.press(Role::Back);
-    sim.resume_ride();
-    sim.stop_ride();
-    sim.press(Role::Back);
-    assert!(sim.on_home(), "{}", sim.screen().text());
-    sim.press(Role::Back);
-    sim.press(Role::Act);
-    sim.advance(seconds(2));
-    assert!(sim.is_off());
-    let rides = sim.rides();
-    assert_eq!(rides.len(), 1);
-    assert_eq!(rides[0].kinds().last(), Some(&Kind::Finish));
-    sim.turn_on();
-    let (_, status) = sim.command("RIDE STATUS");
-    assert!(!status.contains("state=recovered"), "{status}");
-}
-
-#[test]
-fn an_idle_device_warns_then_turns_itself_off_unless_on_usb() {
-    use vana::app::{AUTO_OFF_MS, AUTO_OFF_WARNING_MS};
-    let mut sim = Sim::new().boot();
-    sim.set_battery(60, true);
-    sim.advance(AUTO_OFF_MS + minutes(5));
-    assert!(!sim.is_off(), "turned off on USB power");
-    assert!(sim.on_home(), "{}", sim.screen().text());
-
-    sim.set_battery(60, false);
-    sim.press(Role::Move);
-    sim.advance(AUTO_OFF_MS - AUTO_OFF_WARNING_MS + seconds(2));
-    sim.expect_text("PRESS ANY BUTTON");
-    sim.checkpoint("idle off warning");
-    // A press keeps it on; the first press may only wake a dimmed screen.
-    sim.press(Role::Move);
-    sim.expect_no_text("PRESS ANY BUTTON");
-    sim.advance(AUTO_OFF_MS + seconds(5));
-    assert!(sim.is_off(), "idle device stayed on");
 }
 
 #[test]

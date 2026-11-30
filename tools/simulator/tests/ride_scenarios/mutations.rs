@@ -180,7 +180,11 @@ fn shown(frames: &[u64]) -> Vec<u64> {
 /// and outputs as well as divergence reports. Check the unmutated trace first to validate the
 /// oracle.
 #[track_caller]
-pub fn assert_every_mutation_shows(recording: &Recording, holds: &[&str]) {
+pub fn assert_every_mutation_shows(
+    recording: &Recording,
+    holds: &[&str],
+    swept_elsewhere: &[String],
+) {
     let clean = replay(recording, recording.trace.to_vec());
     assert!(!clean.any(), "the unmutated trace replays clean: {clean:?}");
     let kinds = kinds(recording.trace);
@@ -192,7 +196,8 @@ pub fn assert_every_mutation_shows(recording: &Recording, holds: &[&str]) {
         "the trace holds no {absent:?}: {kinds:?}"
     );
     let (mut missed, mut silent) = (Vec::new(), Vec::new());
-    for kind in &kinds {
+    let left = |kind: &&String| holds.contains(&kind.as_str()) || !swept_elsewhere.contains(kind);
+    for kind in kinds.iter().filter(left) {
         for how in [Mutation::Drop, Mutation::Alter] {
             let Some(trace) = mutated(recording.trace, kind, how) else {
                 continue;

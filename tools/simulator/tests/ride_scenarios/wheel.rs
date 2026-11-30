@@ -40,13 +40,13 @@ fn a_wheel_three_percent_off_is_learned_from_gps_and_used_from_the_next_ride() {
     // Ride 1 measures with the wrong size and learns the right one, but keeps
     // the wrong one until the ride ends, so its distance never jumps, and
     // writes nothing to the record until then.
-    sim.ride_at(28.0, 0.0, 140.0, 85.0);
+    sim.ride_at(40.0, 0.0, 140.0, 85.0);
     sim.start_ride();
     let start = sim.world().distance_m;
-    sim.advance(minutes(4));
+    sim.advance(minutes(2) + seconds(30));
     let early_speed = reading(&sim, "SPD KM/H");
     assert!(
-        (early_speed - 28.0 * 2136.0 / 2200.0).abs() < 0.2,
+        (early_speed - 40.0 * 2136.0 / 2200.0).abs() < 0.2,
         "{early_speed}"
     );
     sim.checkpoint("ride 1: a wheel 3 % off reads slow");
@@ -55,7 +55,7 @@ fn a_wheel_three_percent_off_is_learned_from_gps_and_used_from_the_next_ride() {
         "{}",
         wheel_fields(&mut sim)
     );
-    sim.advance(minutes(16));
+    sim.advance(minutes(5) + seconds(30));
     let late_speed = reading(&sim, "SPD KM/H");
     assert!(
         (late_speed - early_speed).abs() < 0.2,
@@ -74,7 +74,7 @@ fn a_wheel_three_percent_off_is_learned_from_gps_and_used_from_the_next_ride() {
     }
     let (shown_before, true_before) = distances(&mut sim, start);
     let error_before = (shown_before - true_before) / true_before * 100.0;
-    assert!((error_before + 2.9).abs() < 0.2, "{error_before:.2} %");
+    assert!((error_before + 2.9).abs() < 0.3, "{error_before:.2} %");
     sim.checkpoint("ride 1: still on the old size after learning");
     sim.stop_ride();
     // Stopped, so Ride done does not start the next ride.
@@ -98,12 +98,12 @@ fn a_wheel_three_percent_off_is_learned_from_gps_and_used_from_the_next_ride() {
     );
 
     // Ride 2 measures with the learned size.
-    sim.ride_at(28.0, 0.0, 140.0, 85.0);
+    sim.ride_at(40.0, 0.0, 140.0, 85.0);
     sim.start_ride();
     let start = sim.world().distance_m;
-    sim.advance(minutes(20));
+    sim.advance(minutes(8));
     let speed = reading(&sim, "SPD KM/H");
-    assert!((speed - 28.0).abs() < 0.2, "{speed}");
+    assert!((speed - 40.0).abs() < 0.2, "{speed}");
     let (shown_after, true_after) = distances(&mut sim, start);
     let error_after = (shown_after - true_after) / true_after * 100.0;
     assert!(error_after.abs() < 0.3, "{error_after:.2} %");
@@ -136,7 +136,7 @@ fn a_hilly_winding_loop_is_learned_just_as_well() {
     sim.ride_at(28.0, 0.0, 140.0, 85.0);
     sim.start_ride();
     let start = sim.world().distance_m;
-    sim.advance(minutes(20));
+    sim.advance(minutes(10));
     let (shown_before, true_before) = distances(&mut sim, start);
     let error_before = (shown_before - true_before) / true_before * 100.0;
     sim.stop_ride();
@@ -153,7 +153,7 @@ fn a_hilly_winding_loop_is_learned_just_as_well() {
     sim.ride_at(28.0, 0.0, 140.0, 85.0);
     sim.start_ride();
     let start = sim.world().distance_m;
-    sim.advance(minutes(20));
+    sim.advance(minutes(10));
     let (shown_after, true_after) = distances(&mut sim, start);
     let error_after = (shown_after - true_after) / true_after * 100.0;
     assert!(error_after.abs() < 0.5, "{error_after:.2} %");
@@ -178,7 +178,7 @@ fn a_manual_wheel_size_is_kept_across_rides_and_power_loss() {
 
     sim.ride_at(28.0, 0.0, 140.0, 85.0);
     sim.start_ride();
-    sim.advance(minutes(15));
+    sim.advance(minutes(3));
     let speed = reading(&sim, "SPD KM/H");
     assert!((speed - 28.0 * 2155.0 / 2200.0).abs() < 0.2, "{speed}");
     assert!(

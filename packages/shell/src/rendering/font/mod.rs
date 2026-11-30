@@ -8,6 +8,7 @@
 mod faces;
 mod faces_0_75;
 
+use super::record::Font;
 use super::row::{Look, Row, Shown};
 use super::work;
 use core::ops::Range;
@@ -533,6 +534,16 @@ impl<const N: usize> Label<N> {
             return;
         }
         let color = row.ink(self.color);
+        if y == self.top {
+            let line = &self.line;
+            for (&start, &character) in line.starts.iter().zip(&line.chars[..usize::from(line.len)])
+            {
+                if character != b' ' {
+                    let font = Font::Face(line.face);
+                    row.log_glyph(self.left + usize::from(start), character, font, color);
+                }
+            }
+        }
         // Columns from here on count from the label's left edge.
         let left = self.left;
         let (from, to) = (clip.start.saturating_sub(left), end - left);

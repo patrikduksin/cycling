@@ -366,8 +366,9 @@ rider saw, and the field that changed it.
    test rides the recorded track and is private; with it, a flat course of
    the same length at a made-up place. Read the remaining inputs before
    committing it: `--json` gives `left_out`, what the lift left out, and
-   `private`. `--out tools/simulator/tests/lifted_scenarios/NAME.rs` writes
-   the file; add `mod NAME;` to `main.rs` beside it.
+   `private`. A committed fixture is replayed by the `replays` test; paste
+   the printed test into a `tools/simulator/tests/ride_scenarios/` file only
+   for a fixture that must stay private.
 5. Fix VANA; the fixture and the scenario go green.
 
 Done when the fixture or scenario is red before the fix and green after it.

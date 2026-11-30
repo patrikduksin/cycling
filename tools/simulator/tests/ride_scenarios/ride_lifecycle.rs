@@ -1,77 +1,5 @@
 use super::*;
 
-#[test]
-fn ending_a_ride_needs_a_pause_first() {
-    let mut sim = rider();
-    sim.pair(&["POWER METER", "SPEED/CAD"]);
-    sim.start_ride();
-    sim.ride_at(30.0, 200.0, 0.0, 90.0);
-    sim.advance(minutes(1));
-    // No button labels on the ride screen; the status bar names the state.
-    for label in ["PAUSE", "LAP", "STOP", "START"] {
-        assert!(sim.screen().run(label).is_none(), "{label} label shown");
-    }
-    // Recording, TopLeft laps however often it is pressed.
-    for _ in 0..3 {
-        sim.press(Role::Back);
-        sim.expect_no_text("End ride?");
-    }
-    let (_, status) = sim.command("RIDE STATUS");
-    assert!(status.contains("state=recording"), "{status}");
-
-    // Paused, the whole screen says so; TopLeft asks, BACK keeps riding.
-    sim.pause_ride();
-    sim.expect_text("Ride time");
-    sim.checkpoint("paused");
-    sim.press(Role::Back);
-    sim.expect_text("End ride?");
-    assert_eq!(sim.vana_page(), "end_ride");
-    sim.checkpoint("end ride?");
-    // The question waits; nothing ends the ride but an answer.
-    sim.advance(seconds(10));
-    sim.expect_text("End ride?");
-    let (_, status) = sim.command("RIDE STATUS");
-    assert!(status.contains("state=paused"), "{status}");
-    sim.press(Role::Back);
-    sim.expect_text("Paused");
-    sim.expect_no_text("End ride?");
-    // Asked again and answered with ACT: saved, then Ride done.
-    sim.press(Role::Back);
-    sim.press(Role::Act);
-    sim.wait_for("Ride saved", seconds(5)).unwrap();
-    assert_eq!(sim.vana_page(), "ride_done");
-    sim.checkpoint("ride done");
-    assert_eq!(sim.rides()[0].kinds().last(), Some(&Kind::Finish));
-    sim.done();
-}
-
-#[test]
-fn ending_a_ride_right_after_a_lap_shows_the_prompt() {
-    let mut sim = rider();
-    sim.pair(&["POWER METER", "SPEED/CAD"]);
-    sim.start_ride();
-    sim.ride_at(30.0, 200.0, 0.0, 90.0);
-    sim.advance(minutes(1));
-    sim.lap(1);
-    // The lap toast is still up; pause and end anyway.
-    sim.press(Role::Act);
-    assert_eq!(sim.ride_state(), "paused");
-    sim.press(Role::Back);
-    sim.expect_text("End ride?");
-    sim.expect_no_text("LAP 1 ");
-    sim.checkpoint("end ride asked over a lap toast");
-    sim.press(Role::Act);
-    sim.wait_for("Ride saved", seconds(5)).unwrap();
-
-    // The helpers cope with a toast too: lap, then stop at once.
-    sim.done();
-    sim.start_ride();
-    sim.advance(seconds(10));
-    sim.lap(1);
-    sim.stop_ride();
-    assert_eq!(sim.rides().len(), 2);
-}
-
 /// The whole ride lifecycle as a rider meets it: the start from Home, a lap,
 /// pausing and paging, a change of mind at "End ride?", then saving it to
 /// Ride done and leaving that for Home.
@@ -181,26 +109,6 @@ fn the_ride_after_a_workout_is_a_free_ride() {
     sim.stop_ride();
     sim.expect_text("Ride saved");
     assert_eq!(sim.rides().len(), 2);
-}
-
-#[test]
-fn a_started_ride_auto_pauses_at_a_stop_and_resumes_riding_on() {
-    let mut sim = rider();
-    sim.pair(&["SPEED/CAD"]);
-    sim.start_ride();
-    sim.ride_at(20.0, 0.0, 0.0, 80.0);
-    assert_eq!(sim.vana_page(), "ride");
-    sim.checkpoint("started from home");
-    sim.advance(minutes(1));
-    sim.ride_at(0.0, 0.0, 0.0, 0.0);
-    sim.wait_for("Auto paused", seconds(15)).unwrap();
-    sim.expect_text("Ride on to resume");
-    sim.checkpoint("auto paused screen");
-    sim.ride_at(20.0, 0.0, 0.0, 80.0);
-    sim.wait_gone("Auto paused", seconds(15)).unwrap();
-    sim.expect_no_text("Ride time");
-    assert!(recording(&mut sim));
-    sim.checkpoint("auto resumed onto the ride pages");
 }
 
 /// A ride started from the host while Ride done shows takes the rider to

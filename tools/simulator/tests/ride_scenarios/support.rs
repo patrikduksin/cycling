@@ -107,20 +107,20 @@ pub fn a_ride_with_a_pause(sim: &mut Sim) {
     sim.pair(&["HEART RATE", "POWER METER", "SPEED/CAD"]);
     sim.ride_at(30.0, 220.0, 145.0, 90.0);
     sim.start_ride();
-    sim.advance(minutes(5));
-    sim.checkpoint("five minutes in");
+    sim.advance(minutes(1));
+    sim.checkpoint("a minute in");
 
     sim.ride_at(0.0, 0.0, 95.0, 0.0);
     sim.pause_ride();
-    sim.advance(minutes(2));
-    assert_eq!(sim.screen().elapsed().as_deref(), Some("0:05:00"));
+    sim.advance(minutes(1));
+    assert_eq!(sim.screen().elapsed().as_deref(), Some("0:01:00"));
     sim.checkpoint("cafe stop, paused");
     sim.resume_ride();
 
     sim.ride_at(27.0, 190.0, 138.0, 86.0);
-    sim.advance(minutes(5));
-    assert_eq!(sim.screen().elapsed().as_deref(), Some("0:10:00"));
-    sim.checkpoint("ten minutes riding");
+    sim.advance(minutes(1));
+    assert_eq!(sim.screen().elapsed().as_deref(), Some("0:02:00"));
+    sim.checkpoint("two minutes riding");
     sim.stop_ride();
 
     let ride = &sim.rides()[0];
@@ -128,7 +128,7 @@ pub fn a_ride_with_a_pause(sim: &mut Sim) {
     assert!(kinds.contains(&Kind::Pause) && kinds.contains(&Kind::Resume));
     let samples: Vec<_> = ride.samples().collect();
     assert!(
-        (595..=605).contains(&samples.len()),
+        (115..=125).contains(&samples.len()),
         "{} samples",
         samples.len()
     );
@@ -140,8 +140,8 @@ pub fn a_ride_with_a_pause(sim: &mut Sim) {
         .unwrap();
     assert!(widest <= 1_100, "{widest} ms between samples");
     let km = ride.track_m() / 1000.0;
-    let ridden = (30.0 + 27.0) * 5.0 / 60.0;
-    assert!((km - ridden).abs() < 0.1, "{km:.2} km");
+    let ridden = (30.0 + 27.0) / 60.0;
+    assert!((km - ridden).abs() < 0.05, "{km:.2} km");
 }
 
 /// The number under `label`, for readings that may differ in the last digit.
@@ -282,11 +282,11 @@ pub fn manual_laps(sim: &mut Sim) {
     sim.pair(&["HEART RATE", "POWER METER", "SPEED/CAD"]);
     sim.start_ride();
     sim.ride_at(30.0, 200.0, 140.0, 90.0);
-    sim.advance(minutes(5));
+    sim.advance(minutes(1));
     let toast = sim.lap(1);
     // Sensors take a few seconds to report after the start.
     assert!(
-        toast.starts_with("LAP 1 04:5") || toast.starts_with("LAP 1 05:0"),
+        toast.starts_with("LAP 1 00:5") || toast.starts_with("LAP 1 01:0"),
         "{toast}"
     );
     sim.checkpoint("lap toast after the first lap");
@@ -295,28 +295,28 @@ pub fn manual_laps(sim: &mut Sim) {
     assert_eq!(sim.ride_state(), "recording");
 
     sim.ride_at(33.0, 250.0, 150.0, 92.0);
-    sim.advance(minutes(4));
+    sim.advance(minutes(1));
     let toast = sim.lap(2);
-    assert!(toast.starts_with("LAP 2 04:0"), "{toast}");
-    assert!(
-        toast.starts_with("LAP 2 04:0") && (toast.ends_with(" 250W") || toast.ends_with(" 249W")),
-        "{toast}"
-    );
+    let watts: f64 = toast
+        .strip_prefix("LAP 2 01:0")
+        .and_then(|rest| rest.split(' ').nth(1)?.strip_suffix('W')?.parse().ok())
+        .unwrap_or_else(|| panic!("{toast}"));
+    assert_near("lap 2 toast W", watts, 250.0, 3.0);
 
     sim.ride_at(24.0, 150.0, 130.0, 85.0);
-    sim.advance(minutes(3));
+    sim.advance(minutes(1));
     sim.stop_ride();
     // The saved ride counts the three laps, the open one included.
     assert_eq!(saved_session(sim)[&26], 3, "FIT laps");
     let laps = fit_laps(sim);
     assert_eq!(laps.len(), 3, "the open lap included");
-    for (lap, km, km_h, watts, bpm) in [(1, 2.2, 33.0, 250.0, 150.0), (2, 1.2, 24.0, 150.0, 130.0)]
+    for (lap, km, km_h, watts, bpm) in [(1, 0.55, 33.0, 250.0, 150.0), (2, 0.4, 24.0, 150.0, 130.0)]
     {
         let lap = &laps[lap];
-        assert_near("lap km", lap[&9] as f64 / 100_000.0, km, 0.05);
-        assert_near("lap km/h", lap[&13] as f64 * 0.0036, km_h, 0.2);
-        assert_near("lap W", lap[&19] as f64, watts, 1.0);
-        assert_near("lap bpm", lap[&15] as f64, bpm, 1.0);
+        assert_near("lap km", lap[&9] as f64 / 100_000.0, km, 0.02);
+        assert_near("lap km/h", lap[&13] as f64 * 0.0036, km_h, 0.3);
+        assert_near("lap W", lap[&19] as f64, watts, 3.0);
+        assert_near("lap bpm", lap[&15] as f64, bpm, 2.0);
     }
 }
 

@@ -2,9 +2,9 @@ use super::*;
 use crate::kept::course::{delete, load, load_turns, save as save_course, save_turns};
 use crate::ride::course::tests::{at as point_at, road};
 use crate::ride::course::turns::tests::{
-    arc, bends, block, build, curved_ring, extended, hairpin, join, path, ring,
+    KEPT, arc, bends, block, build, curved_ring, extended, hairpin, join, path, ring,
 };
-use crate::ride::course::{Course, key};
+use crate::ride::course::{Builder, Course, key};
 use crate::ride::geo::{east_per_e7, metres};
 use crate::testing::Rng;
 use crate::workout::today::tests::{Region, formatted, put};
@@ -19,7 +19,12 @@ use std::vec::Vec;
 /// `full`, metres east and north of a start, uploaded: the course kept,
 /// and its turns as stored and read back.
 pub(crate) fn uploaded(full: &[(f32, f32)]) -> (Box<Course>, Vec<Turn>) {
-    let (course, turns, _) = found(full);
+    uploaded_with(full, Builder::new())
+}
+
+/// `uploaded`, the course built by `builder`.
+pub(crate) fn uploaded_with(full: &[(f32, f32)], builder: Builder) -> (Box<Course>, Vec<Turn>) {
+    let (course, turns, _) = found_with(full, builder);
     let bytes = file(key(&course), &turns, false);
     let mut back = vec![Turn::default(); TURNS];
     let stored = decoded(&bytes, &mut back).expect("the turns decode");
@@ -30,13 +35,17 @@ pub(crate) fn uploaded(full: &[(f32, f32)]) -> (Box<Course>, Vec<Turn>) {
 
 /// `full` uploaded, its turns as found, before they are stored.
 pub(crate) fn found(full: &[(f32, f32)]) -> (Box<Course>, Vec<Turn>, Found) {
+    found_with(full, Builder::new())
+}
+
+fn found_with(full: &[(f32, f32)], builder: Builder) -> (Box<Course>, Vec<Turn>, Found) {
     let mut finder = Box::new(Finder::new());
     let mut turns = vec![Turn::default(); TURNS];
     let mut finding = Finding {
         finder: &mut finder,
         turns: &mut turns,
     };
-    let (course, _) = build(full, &mut finding);
+    let (course, _) = build(full, builder, &mut finding);
     let found = finding.finish(&course).expect("turns found");
     turns.truncate(found.count);
     (course, turns, found)
@@ -51,7 +60,7 @@ pub(crate) fn found_along(full: &[(f32, f32)]) -> (Vec<Turn>, f32) {
         finder: &mut finder,
         turns: &mut turns,
     };
-    build(full, &mut finding);
+    build(full, Builder::new(), &mut finding);
     let count = finding.scan_to_end().expect("turns found");
     turns.truncate(count);
     (turns, finder.spurs_m())
@@ -78,8 +87,9 @@ fn records(turns: &[Turn]) -> Vec<[u8; RECORD]> {
 }
 
 /// Courses the gates ride: roundabouts, hairpins, city blocks and mixed
-/// corners, as drawn and with 12 or 150 km after them.
-fn gate_courses() -> Vec<Vec<(f32, f32)>> {
+/// corners, each as uploaded for every way a course is kept, with what
+/// builds it.
+fn gate_courses() -> Vec<(Vec<(f32, f32)>, Builder)> {
     let mut drawn = Vec::new();
     for spacing in [3.0, 5.0, 8.0] {
         for radius in [15.0, 25.0, 40.0] {
@@ -103,8 +113,10 @@ fn gate_courses() -> Vec<Vec<(f32, f32)>> {
     }
     let mut courses = Vec::new();
     for line in &drawn {
-        for after in [0.0, 12_000.0, 150_000.0] {
-            courses.push(extended(line, after));
+        for kept in KEPT {
+            let full = kept.uploaded(line);
+            let builder = kept.builder(&full);
+            courses.push((full, builder));
         }
     }
     courses
@@ -166,14 +178,14 @@ fn projected(line: &[(f32, f32)], p: (f32, f32), near: f32, window: f32) -> (f32
 #[test]
 fn a_turn_stored_along_the_kept_course_is_where_it_is_on_the_full_track() {
     let (mut errors, mut offs) = (Vec::new(), Vec::new());
-    for full in gate_courses() {
+    for (full, builder) in gate_courses() {
         let mut finder = Box::new(Finder::new());
         let mut turns = vec![Turn::default(); TURNS];
         let mut finding = Finding {
             finder: &mut finder,
             turns: &mut turns,
         };
-        let (course, _) = build(&full, &mut finding);
+        let (course, _) = build(&full, builder, &mut finding);
         let count = finding.scan_to_end().unwrap();
         let on_full = finding.turns[..count].to_vec();
         let found = finding.finish(&course).unwrap();
@@ -425,8 +437,8 @@ fn a_course_of_more_turns_than_the_list_holds_keeps_the_first() {
 #[test]
 fn the_scan_never_reads_past_what_the_ring_keeps() {
     let mut most = 0;
-    for full in gate_courses() {
-        most = most.max(found(&full).2.reach);
+    for (full, builder) in gate_courses() {
+        most = most.max(found_with(&full, builder).2.reach);
     }
     let winding = framed(&road(60.0, 2.0, 5));
     most = most.max(found(&winding).2.reach);
@@ -442,7 +454,7 @@ fn the_scan_never_reads_past_what_the_ring_keeps() {
         finder: &mut finder,
         turns: &mut list,
     };
-    let (course, _) = build(&circles, &mut finding);
+    let (course, _) = build(&circles, Builder::new(), &mut finding);
     let circled = finding.finish(&course);
     std::println!("circling: {circled:?}");
     assert!(circled.is_none_or(|found| found.reach < RING));
@@ -528,7 +540,7 @@ fn a_track_the_ring_cannot_hold_is_scanned_when_placed() {
         finder: &mut finder,
         turns: &mut list,
     };
-    let (course, _) = build(&track, &mut finding);
+    let (course, _) = build(&track, Builder::new(), &mut finding);
     assert_eq!(finding.finish(&course), None);
     let mut region = formatted();
     save_course(&mut region, &course).unwrap();

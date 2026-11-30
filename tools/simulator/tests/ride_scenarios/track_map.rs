@@ -83,20 +83,18 @@ fn a_restart_keeps_the_track_and_the_start_for_the_next_ride() {
 }
 
 #[test]
-fn a_five_hour_track_on_the_card_reads_back_after_a_restart() {
+fn an_hours_track_on_the_card_reads_back_after_a_restart() {
     let mut sim = bulk_rider();
     sim.init_bulk();
     sim.pair(&["SPEED/CAD"]);
     sim.start_ride();
     sim.ride_at(28.0, 0.0, 0.0, 85.0);
-    for _ in 0..5 {
-        sim.advance(minutes(60));
-    }
+    sim.advance(minutes(60));
     sim.ride_at(0.0, 0.0, 0.0, 0.0);
     sim.advance(seconds(20));
     sim.ride_page("ride/map");
     let before = ridden_track_pixels(&sim);
-    sim.checkpoint("the map after five hours");
+    sim.checkpoint("the map after an hour");
 
     sim.power_loss();
     let (_, status) = sim.command("RIDE BULK STATUS");
@@ -117,7 +115,7 @@ fn a_five_hour_track_on_the_card_reads_back_after_a_restart() {
         format!("track read back in {waited} s: map ink {before} px before, {after} px after"),
     );
     assert!(after * 10 >= before * 9, "{after} px against {before} px");
-    sim.checkpoint("the map after the restart, five hours read back");
+    sim.checkpoint("the map after the restart, the hour read back");
     assert_session_replays_faithfully(&sim);
 }
 

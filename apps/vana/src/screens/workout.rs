@@ -902,7 +902,7 @@ impl<'a> View<'a> {
         self.laids?.get(self.screen_id())
     }
 
-    fn screen_id(&self) -> crate::compose::builtin::ScreenId {
+    pub(crate) fn screen_id(&self) -> crate::compose::builtin::ScreenId {
         let id = crate::compose::builtin::ScreenId::of(
             self.page,
             self.ride_page,

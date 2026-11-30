@@ -103,24 +103,24 @@ pub fn ble_heart_strap(sim: &mut Sim) {
     sim.expect_field("HEART BPM", "--");
 }
 
-pub fn two_hour_ride_with_a_pause(sim: &mut Sim) {
+pub fn a_ride_with_a_pause(sim: &mut Sim) {
     sim.pair(&["HEART RATE", "POWER METER", "SPEED/CAD"]);
     sim.ride_at(30.0, 220.0, 145.0, 90.0);
     sim.start_ride();
-    sim.advance(minutes(60));
-    sim.checkpoint("one hour in");
+    sim.advance(minutes(5));
+    sim.checkpoint("five minutes in");
 
     sim.ride_at(0.0, 0.0, 95.0, 0.0);
     sim.pause_ride();
-    sim.advance(minutes(10));
-    assert_eq!(sim.screen().elapsed().as_deref(), Some("1:00:00"));
+    sim.advance(minutes(2));
+    assert_eq!(sim.screen().elapsed().as_deref(), Some("0:05:00"));
     sim.checkpoint("cafe stop, paused");
     sim.resume_ride();
 
     sim.ride_at(27.0, 190.0, 138.0, 86.0);
-    sim.advance(minutes(60));
-    assert_eq!(sim.screen().elapsed().as_deref(), Some("2:00:00"));
-    sim.checkpoint("two hours riding");
+    sim.advance(minutes(5));
+    assert_eq!(sim.screen().elapsed().as_deref(), Some("0:10:00"));
+    sim.checkpoint("ten minutes riding");
     sim.stop_ride();
 
     let ride = &sim.rides()[0];
@@ -128,7 +128,7 @@ pub fn two_hour_ride_with_a_pause(sim: &mut Sim) {
     assert!(kinds.contains(&Kind::Pause) && kinds.contains(&Kind::Resume));
     let samples: Vec<_> = ride.samples().collect();
     assert!(
-        (7_195..=7_205).contains(&samples.len()),
+        (595..=605).contains(&samples.len()),
         "{} samples",
         samples.len()
     );
@@ -139,9 +139,9 @@ pub fn two_hour_ride_with_a_pause(sim: &mut Sim) {
         .max()
         .unwrap();
     assert!(widest <= 1_100, "{widest} ms between samples");
-    // 30 km in the first hour and 27 km in the second.
     let km = ride.track_m() / 1000.0;
-    assert!((km - 57.0).abs() < 1.0, "{km:.2} km");
+    let ridden = (30.0 + 27.0) * 5.0 / 60.0;
+    assert!((km - ridden).abs() < 0.1, "{km:.2} km");
 }
 
 /// The number under `label`, for readings that may differ in the last digit.

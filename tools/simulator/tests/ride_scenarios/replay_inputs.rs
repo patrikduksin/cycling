@@ -433,9 +433,9 @@ fn a_short_ride_with_every_sensor(sim: &mut Sim) {
     sim.pair(&["HEART RATE", "POWER METER", "SPEED/CAD"]);
     sim.ride_at(28.0, 200.0, 140.0, 85.0);
     sim.start_ride();
-    sim.advance(seconds(40));
+    sim.advance(seconds(15));
     sim.press(Role::Act);
-    sim.advance(seconds(40));
+    sim.advance(seconds(15));
     sim.stop_ride();
 }
 

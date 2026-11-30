@@ -7,6 +7,8 @@ pub mod cue;
 pub(crate) mod data;
 pub mod done;
 pub mod format;
+#[cfg(test)]
+mod gallery;
 pub mod home;
 pub mod icons;
 pub mod limits;

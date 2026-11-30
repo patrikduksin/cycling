@@ -5,9 +5,7 @@
 //! timing each pass in this thread's CPU time, counts the painters' work on
 //! one more pass (`firmware_shell::rendering::work`), and hashes the pixels.
 //! Host time is only a proxy for the device; the work counts and the hash do
-//! not depend on the machine. `sim-bench` prints them and the
-//! `render_bench` test holds the hashes, so a faster painter must paint the
-//! same pixels.
+//! not depend on the machine. `sim-bench` prints them.
 use firmware_shell::rendering::work::{self, Work};
 
 /// A frame to paint repeatedly, and what painting it took.

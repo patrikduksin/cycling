@@ -345,7 +345,7 @@ rider saw, and the field that changed it.
    `.local/fixtures/<name>/`, which is never committed: it records where
    the rider rode. `--name` is one plain name, and a private fixture's
    `--out` is refused unless git ignores it there. `every_fixture_replays_to_what_the_rider_should_have_seen`
-   in `tools/simulator/tests/fixtures.rs` runs both and prints how many
+   in `tools/simulator/tests/replays/fixtures.rs` runs both and prints how many
    private fixtures it ran. A private fixture that no longer replays to its
    moment, because the build asks otherwise now, is printed, not failed.
 3. Shrink it: `cycling trace shrink <fixture dir> [--budget 60s]` removes
@@ -446,6 +446,6 @@ wakes it.
 - `cycling trace otlp <trace> --out <file>` writes OTLP/JSON (a traces and a
   metrics request, one per line) for an OpenTelemetry viewer; the collector's
   `otlpjsonfile` receiver reads it.
-- Simulator fixtures come from scenarios in `tools/simulator/tests/trace_tools.rs`;
+- Simulator fixtures come from scenarios in `tools/simulator/tests/replays/trace_tools.rs`;
   refresh them after VANA changes what it reads or shows:
-  `cargo test -p shell-simulator --test trace_tools -- --ignored`.
+  `cargo test -p shell-simulator --test replays trace_tools -- --ignored`.

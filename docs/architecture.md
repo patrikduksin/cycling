@@ -301,7 +301,7 @@ says what a rider sees at each scale step.
 - **Every frame is checked.** [`screens/check.rs`](../apps/vana/src/screens/check.rs)
   runs on every frame in tests and the simulator: boxes lie inside the
   panel, each run and shape stays inside the region it was laid out in, and
-  runs do not overlap. `tools/simulator/tests/responsive.rs` walks every screen
+  runs do not overlap. `tools/simulator/tests/session/responsive.rs` walks every screen
   on the `wide` and `small` test models beside a C606.
 
 The shell keeps `draw_canvas`, which fits a small canvas to the panel, for its

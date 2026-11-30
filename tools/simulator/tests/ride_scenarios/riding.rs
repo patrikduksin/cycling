@@ -124,8 +124,8 @@ fn heart_rate_band_and_eat_and_drink_alerts_sound_and_show() {
 }
 
 #[test]
-fn pause_excludes_time_and_two_hour_ride_keeps_every_sample() {
-    two_hour_ride_with_a_pause(&mut rider());
+fn pause_excludes_time_and_a_ride_keeps_every_sample() {
+    a_ride_with_a_pause(&mut rider());
 }
 
 #[test]

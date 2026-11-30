@@ -1164,8 +1164,6 @@ fn apply(
             let found = match scan {
                 Scan::More => return Outcome::Scanning,
                 Scan::Done(catalog) => {
-                    #[cfg(feature = "planted-bug")]
-                    let catalog = forget_paused_recovery(catalog, journal);
                     recorder.catalog = catalog;
                     Found::Done {
                         overdue: journal.checkpoint_overdue(),
@@ -1228,18 +1226,6 @@ fn apply(
             }
         }
     }
-}
-
-#[cfg(feature = "planted-bug")]
-fn forget_paused_recovery(mut catalog: Catalog, journal: &mut impl Journal) -> Catalog {
-    let mut last = crate::ride::log::Slot::default();
-    let paused = catalog.next_slot > 0
-        && journal.read_slot(catalog.next_slot - 1, &mut last) == crate::ride::journal::Read::Slot
-        && crate::ride::log::decode(&last).is_some_and(|e| e.kind == Kind::Pause);
-    if paused {
-        catalog.recovery = None;
-    }
-    catalog
 }
 
 #[cfg(any(test, feature = "invariants"))]

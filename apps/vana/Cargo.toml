@@ -13,8 +13,6 @@ links = "vana"
 
 [features]
 default = []
-planted-bug = []
-planted-reading-bug = []
 invariants = ["firmware-shell/tall"]
 testing = []
 

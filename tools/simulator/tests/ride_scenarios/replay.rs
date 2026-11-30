@@ -53,8 +53,8 @@ fn a_command_runs_after_its_pass_as_on_the_c606() {
 }
 
 #[test]
-fn a_two_hour_ride_with_a_pause_replays_exactly() {
-    assert_replays_exactly(equip(hashed().boot()), two_hour_ride_with_a_pause, false);
+fn a_ride_with_a_pause_replays_exactly() {
+    assert_replays_exactly(equip(hashed().boot()), a_ride_with_a_pause, false);
 }
 
 #[test]

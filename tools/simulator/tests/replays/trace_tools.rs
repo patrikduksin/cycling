@@ -840,7 +840,7 @@ fn the_ride_clock_reads_what_the_rider_saw_after_the_card_fails() {
 #[test]
 fn the_build_stamp_and_replay_watch_every_checkout_path_cargo_builds_from() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let sources: Vec<&str> = include_str!("../build-sources").lines().collect();
+    let sources: Vec<&str> = include_str!("../../build-sources").lines().collect();
     let covered = |path: &str| {
         sources
             .iter()

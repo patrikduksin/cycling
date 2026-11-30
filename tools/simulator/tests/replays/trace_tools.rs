@@ -1621,7 +1621,7 @@ fn a_window_of_one_pass_shows_what_that_pass_changed() {
     ]);
     for delta in [
         "\n00:19.410 ride 00:00  Δ navigation.page  Home -> Ride\n",
-        "\n00:19.410 ride 00:00  Δ recorder_internal.lifecycle  Ready -> Running { ",
+        "\n00:19.410 ride 00:00  Δ recorder_internal.lifecycle  Ready(Idle) -> Running { ",
     ] {
         assert!(why.contains(delta), "{delta:?} missing: {why}");
     }

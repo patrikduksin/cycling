@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# seed SOURCE DEST
+# Every tracked file whose content is the same in both checkouts takes SOURCE's
+# mtime, and so does every directory whose tracked files all do; the rest keep
+# their checkout mtime, newer than anything built, so cargo rebuilds what they feed.
+set -euo pipefail
+source=$(cd "$1" && pwd)
+dest=$(cd "$2" && pwd)
+
+seeded=0
+for dir in target vendor/trouble-host/target .local/firmware; do
+  [[ -d $source/$dir && ! -e $dest/$dir ]] || continue
+  mkdir -p "$(dirname "$dest/$dir")"
+  if cp -a --reflink=always "$source/$dir" "$dest/$dir" 2>/dev/null; then
+    seeded=1
+  else
+    rm -rf "$dest/$dir"
+    echo "seed: no reflink copy of $dir on this filesystem; the first build starts cold" >&2
+    exit 0
+  fi
+done
+((seeded)) || exit 0
+
+equal_files() {
+  comm -z -23 \
+    <(comm -z -12 <(git -C "$source" ls-files -s -z | sort -z) <(git -C "$dest" ls-files -s -z | sort -z) |
+      cut -z -f2 | sort -z) \
+    <({ git -C "$source" diff -z --name-only; git -C "$dest" diff -z --name-only; } | sort -z -u)
+}
+
+declare -A equal=() changed=()
+while IFS= read -r -d '' path; do equal[$path]=1; done < <(equal_files)
+while IFS= read -r -d '' path; do
+  [[ -z ${equal[$path]-} ]] || continue
+  while [[ $path == */* ]]; do
+    path=${path%/*}
+    changed[$path]=1
+  done
+done < <(git -C "$source" ls-files -z; git -C "$dest" ls-files -z)
+declare -A same=()
+for path in "${!equal[@]}"; do
+  same[$path]=1
+  while [[ $path == */* ]]; do
+    path=${path%/*}
+    [[ -n ${changed[$path]-} ]] || same[$path]=1
+  done
+done
+
+cd "$dest"
+for path in "${!same[@]}"; do
+  touch -h -r "$source/$path" -- "$path"
+done
+# A copy made while SOURCE builds can hold outputs newer than this checkout.
+{
+  git ls-files -z | while IFS= read -r -d '' path; do
+    [[ -n ${same[$path]-} ]] || printf '%s\0' "$path"
+  done
+  for path in "${!changed[@]}"; do printf '%s\0' "$path"; done
+} | xargs -0 -r touch -h --
+
+# A unit whose dep-info names SOURCE baked a path into its output, such as
+# env!("CARGO_MANIFEST_DIR") or CARGO_BIN_EXE_*, and cargo does not track
+# those: without its fingerprint it builds again. OUT_DIR is left out: what a
+# unit reads from it is compiled in, and the copy holds the same files.
+stale=0
+while IFS= read -r -d '' info; do
+  grep '^# env-dep:' "$info" | grep -v '^# env-dep:OUT_DIR=' | grep -qF "=$source" || continue
+  case $info in
+    */out/*.d) rm -rf "${info%/out/*}/fingerprint" ;;
+    */deps/*.d) rm -rf "${info%/deps/*}/.fingerprint/$(basename "$info" .d)" ;;
+    *) continue ;;
+  esac
+  stale=$((stale + 1))
+done < <(grep -rlZF --include='*.d' -e "=$source" target vendor/trouble-host/target .local/firmware 2>/dev/null)
+echo "seed: build dirs, ${#same[@]} unchanged paths and $stale units to rebuild from $source" >&2

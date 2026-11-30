@@ -726,6 +726,7 @@ impl firmware_console::commands::Board<VirtualShell> for Twin<'_> {
             board: VIRTUAL,
             slot: "unknown",
             commit: crate::compare::build_hash(),
+            dev: false,
         }
     }
     fn status(&self, _: &mut dyn std::fmt::Write) {}

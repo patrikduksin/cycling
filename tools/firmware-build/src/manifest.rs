@@ -727,10 +727,10 @@ fn check_cargo(device: &Device, path: &Path) -> Result<(), Error> {
     if device
         .variants
         .iter()
-        .any(|(variant, _)| variant == "dirty")
+        .any(|(variant, _)| variant == "dirty" || variant == "dev")
     {
         refuse!(
-            "a variant may not be named \"dirty\": archived ELF names use -dirty for unclean builds"
+            "a variant may not be named \"dirty\" or \"dev\": archived ELF names use -dirty for unclean builds and -dev for dev builds"
         );
     }
     let chip = Value::Str(device.chip.clone());

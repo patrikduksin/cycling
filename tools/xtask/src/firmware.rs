@@ -19,9 +19,32 @@ pub enum Verb {
     Check,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    Dev,
+    Release,
+}
+
+impl Profile {
+    fn cargo(self) -> &'static str {
+        match self {
+            Profile::Dev => "firmware-dev",
+            Profile::Release => "firmware",
+        }
+    }
+
+    fn budgets(self) -> &'static str {
+        match self {
+            Profile::Dev => "stack-frames-dev.toml",
+            Profile::Release => "stack-frames.toml",
+        }
+    }
+}
+
 struct Options {
     device: Option<String>,
     variant: Option<String>,
+    profile: Profile,
 }
 
 fn options(args: &[String]) -> Result<Options, String> {
@@ -30,15 +53,20 @@ fn options(args: &[String]) -> Result<Options, String> {
             .ok()
             .filter(|d| !d.is_empty()),
         variant: None,
+        profile: Profile::Dev,
     };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let slot = match arg.as_str() {
             "--device" => &mut found.device,
             "--variant" => &mut found.variant,
+            "--release" => {
+                found.profile = Profile::Release;
+                continue;
+            }
             _ => {
                 return Err(format!(
-                    "unknown argument {arg}: usage: cargo dev build [--device NAME] [--variant NAME]"
+                    "unknown argument {arg}: usage: cargo dev build [--release] [--device NAME] [--variant NAME]"
                 ));
             }
         };
@@ -74,6 +102,7 @@ impl Toolchain {
 
 pub fn build(root: &Path, args: &[String], verb: Verb) -> Result<(), String> {
     let options = options(args)?;
+    let profile = options.profile;
     let toolchain = Toolchain::from_env()?;
     let device = firmware_build::select(&root.join("devices"), options.device.as_deref())
         .map_err(|e| e.to_string())?;
@@ -85,6 +114,12 @@ pub fn build(root: &Path, args: &[String], verb: Verb) -> Result<(), String> {
     let image_dir = root.join(set("CYCLING_IMAGE_DIR").unwrap_or(".local".into()));
     fs::create_dir_all(root.join(".local")).map_err(|e| e.to_string())?;
     fs::create_dir_all(&image_dir).map_err(|e| format!("{}: {e}", image_dir.display()))?;
+    let image = image_dir.join("cycling.bin");
+    if let Err(error) = fs::remove_file(&image)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(format!("{}: {error}", image.display()));
+    }
     let partitions = image_dir.join("partitions.csv");
     fs::write(&partitions, device.partition_csv()).map_err(|e| e.to_string())?;
     let firmware_target = target_root.join(match variant {
@@ -121,6 +156,10 @@ pub fn build(root: &Path, args: &[String], verb: Verb) -> Result<(), String> {
         )
         .env("CYCLING_VANA_FEATURES", VANA_FEATURES)
         .env("CYCLING_BUILD_DIRTY", if build.dirty { "1" } else { "0" })
+        .env(
+            "CYCLING_BUILD_DEV",
+            if profile == Profile::Dev { "1" } else { "0" },
+        )
         .env("CYCLING_BUILD_COMMIT", commit_placeholder)
         .env("CYCLING_BUILD_HASH", HASH_PLACEHOLDER)
         // sccache keys every rustc call on all CARGO_* variables: an exported
@@ -135,7 +174,7 @@ pub fn build(root: &Path, args: &[String], verb: Verb) -> Result<(), String> {
             "--bin",
             &device.bin,
             "--profile",
-            "firmware",
+            profile.cargo(),
             "--locked",
         ])
         .args([
@@ -152,7 +191,7 @@ pub fn build(root: &Path, args: &[String], verb: Verb) -> Result<(), String> {
 
     let linked = firmware_target
         .join(&device.target)
-        .join("firmware")
+        .join(profile.cargo())
         .join(&device.bin);
     let elf = image_dir.join("cycling.elf");
     let stamped = stamp(
@@ -170,6 +209,7 @@ pub fn build(root: &Path, args: &[String], verb: Verb) -> Result<(), String> {
             &device,
             &toolchain,
             &elf,
+            profile,
             &image_dir.join("stack-frames.md"),
         )?;
     }
@@ -188,12 +228,15 @@ pub fn build(root: &Path, args: &[String], verb: Verb) -> Result<(), String> {
         .arg(&partitions)
         .args(["--target-app-partition", &device.app_partition])
         .arg(&elf)
-        .arg(image_dir.join("cycling.bin"));
+        .arg(&image);
     run(&mut espflash)?;
 
     let mut name = commit;
     if build.dirty {
         name += "-dirty";
+    }
+    if profile == Profile::Dev {
+        name += "-dev";
     }
     if let Some(variant) = variant {
         name += &format!("-{variant}");
@@ -284,9 +327,14 @@ struct Assessed {
     notes: Vec<String>,
 }
 
-fn assess(device: &Device, toolchain: &Toolchain, elf: &Path) -> Result<Assessed, String> {
+fn assess(
+    device: &Device,
+    toolchain: &Toolchain,
+    elf: &Path,
+    profile: Profile,
+) -> Result<Assessed, String> {
     let objdump = toolchain.which(&format!("{}objdump", device.architecture().binutils))?;
-    let budgets = device.root.join("stack-frames.toml");
+    let budgets = device.root.join(profile.budgets());
     let budgets_name = budgets
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -307,6 +355,7 @@ fn check_frames(
     device: &Device,
     toolchain: &Toolchain,
     elf: &Path,
+    profile: Profile,
     report: &Path,
 ) -> Result<(), String> {
     let Assessed {
@@ -314,7 +363,7 @@ fn check_frames(
         rules,
         frames,
         notes,
-    } = assess(device, toolchain, elf)?;
+    } = assess(device, toolchain, elf, profile)?;
     let table = stack_frames::report(&frames, &rules, FRAME_REPORT_TOP, &notes);
     print!("{table}");
     fs::write(report, &table).map_err(|e| e.to_string())?;
@@ -328,15 +377,22 @@ fn check_frames(
     let elf = fs::canonicalize(elf).unwrap_or_else(|_| elf.to_owned());
     Err(format!(
         "Keep big temporaries out of stack frames, as 40aa736 (#205) did. For a deliberate change, \
-         print this build's table with each budget at its frame + max(1 KiB, 10%):\n  cargo dev stack-frames {} --suggest",
-        elf.display()
+         print this build's table with each budget at its frame + max(1 KiB, 10%):\n  cargo dev stack-frames {}{} --suggest",
+        elf.display(),
+        if profile == Profile::Release {
+            " --release"
+        } else {
+            ""
+        }
     ))
 }
 
 pub fn report(root: &Path, args: &[String]) -> Result<(), String> {
-    let usage = "usage: cargo dev stack-frames <ELF> [--suggest] [--top N] [--device NAME]";
+    let usage =
+        "usage: cargo dev stack-frames <ELF> [--release] [--suggest] [--top N] [--device NAME]";
     let mut elf = None;
     let mut suggest = false;
+    let mut profile = Profile::Dev;
     let mut top = FRAME_REPORT_TOP;
     let mut device = std::env::var("CYCLING_DEVICE")
         .ok()
@@ -345,6 +401,7 @@ pub fn report(root: &Path, args: &[String]) -> Result<(), String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--suggest" => suggest = true,
+            "--release" => profile = Profile::Release,
             "--top" => top = args.next().and_then(|n| n.parse().ok()).ok_or(usage)?,
             "--device" => device = Some(args.next().ok_or(usage)?.clone()),
             path if elf.is_none() && !path.starts_with('-') => elf = Some(PathBuf::from(path)),
@@ -356,11 +413,12 @@ pub fn report(root: &Path, args: &[String]) -> Result<(), String> {
     let device = firmware_build::select(&root.join("devices"), device.as_deref())
         .map_err(|e| e.to_string())?;
     let Assessed {
+        budgets_name,
         rules,
         frames,
         notes,
-        ..
-    } = assess(&device, &toolchain, &elf)?;
+    } = assess(&device, &toolchain, &elf, profile)?;
+    eprintln!("Budgets: {budgets_name} (--release picks the release table)");
     if suggest {
         for note in notes {
             eprintln!("Dropped: {}", note.trim_start_matches("WARNING: "));

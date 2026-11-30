@@ -48,8 +48,11 @@ Three commands run everything, from the flake dev shell
   files, store and the rest) run the Python in `tools/devtools`.
 - Verify, review and merge with the [verify skill](.agents/skills/verify/SKILL.md)
   before you open or update a PR. GitHub CI runs only on pushes to main.
-- `cargo dev build` after a VANA edit takes about 45 s, most of it the
-  fat-LTO link, and about 2 s after a commit that changes no firmware input.
+- `cargo dev build` after a VANA edit takes about 10 s on a quiet machine,
+  and about 2 s after a commit that changes no firmware input. It builds the
+  dev image; `--release` builds the one riders flash (35 to 75 s), and only
+  the post-merge release check proves its stack budgets
+  ([dev-setup](docs/dev-setup.md#dev-and-release-firmware)).
   [Checks you can run on your own work](docs/dev-setup.md#checks-you-can-run-on-your-own-work)
   lists the deeper ones and when each is worth its time.
 - Disk: a worktree carries up to 10 GB of target dirs (`target/`,
@@ -84,7 +87,8 @@ access or device tests. It owns the procedure; these rules always apply:
   [remote device skill](.agents/skills/remote-device/SKILL.md) owns the rest.
 - Validate changed hardware access or display timing on hardware, and report
   what was actually observed.
-- Leave cycling firmware running on the development device after tests.
+- Leave cycling firmware running on the development device after tests: a
+  release image (`cargo dev flash --release`), since Patrik may ride it.
 - Publish code, tools and sanitized findings. Keep vendor firmware, disassembly,
   flash dumps, credentials, identifiers and raw captures in ignored `.local/`.
 

@@ -32,6 +32,8 @@ pub struct Identity {
     /// Application slot that booted: `A`, `B` or `unknown`.
     pub slot: &'static str,
     pub commit: &'static str,
+    /// Built with the development profile, not the release one riders flash.
+    pub dev: bool,
 }
 
 pub trait Card {
@@ -179,10 +181,12 @@ pub fn execute<D: Display, I: InputSource, P: Power, F: OwnedFlash, B: Board<She
                 board,
                 slot,
                 commit,
+                dev,
             } = board.identity(recording);
+            let dev = u8::from(dev);
             let _ = write!(
                 out,
-                "board={board} slot={slot} commit={commit} logging=INFO recording={recording} protocol=1 max_line=256 log_slots=8 log_bytes=384"
+                "board={board} slot={slot} commit={commit} dev={dev} logging=INFO recording={recording} protocol=1 max_line=256 log_slots=8 log_bytes=384"
             );
         }
         Command::Status => {

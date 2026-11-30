@@ -92,7 +92,8 @@ device ops (cargo dev <op> [--port TTY] [--device NAME]):
   backup             one-time full-flash backup into the primary checkout's .local/device;
                      with a backup there, verify it against the device instead
   flash              build the firmware, write the slot not running, check every owned
-                     range is unchanged, boot it and return once it admits work
+                     range is unchanged, boot it and return once it admits work;
+                     --release flashes the release image riders ride, not the dev build
   flash-maintenance  flash with the MMC maintenance image
   flash-image        flash .local/cycling.bin (or --image PATH) without building
   rollback           boot the validated cycling image in the other slot
@@ -287,9 +288,13 @@ fn local(paths: &Paths, op: &str, args: &[String]) -> Result<ExitCode> {
     };
     match op {
         "flash" | "flash-maintenance" => {
+            let release = args.take_flag("release");
             args.done()?;
             let mut build = cargo(&paths.root);
             build.args(["dev", "build"]);
+            if release {
+                build.arg("--release");
+            }
             if op == "flash-maintenance" {
                 build.args(["--variant", "maintenance"]);
             }

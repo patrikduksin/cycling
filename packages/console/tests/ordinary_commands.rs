@@ -277,6 +277,7 @@ macro_rules! board {
                     board: $board,
                     slot: $slot,
                     commit: "unknown",
+                    dev: false,
                 }
             }
             fn status(&self, out: &mut dyn core::fmt::Write) {

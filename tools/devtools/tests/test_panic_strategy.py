@@ -1,6 +1,3 @@
-"""A replay leaves the recorded world, and reports VANA's panics, by unwinding, so every profile a host tool builds
-with must unwind. Only the firmware's profile aborts, which its no_std target needs."""
-
 import re
 import tomllib
 
@@ -19,14 +16,19 @@ def strategy(name):
     return 'unwind' if parent is None else strategy(parent)
 
 
+FIRMWARE = {'firmware', 'firmware-dev'}
+
+
 def test_every_profile_a_host_tool_builds_with_unwinds():
-    for name in {'dev', 'release', 'test', 'bench', *PROFILES} - {'firmware'}:
+    for name in {'dev', 'release', 'test', 'bench', *PROFILES} - FIRMWARE:
         assert strategy(name) == 'unwind', f'[profile.{name}] aborts, so a replay that leaves the recorded world dies'
 
 
-def test_the_firmware_builds_with_the_one_profile_that_aborts():
-    assert strategy('firmware') == 'abort'
-    assert re.search(r'"--profile",\s*"firmware"', (ROOT / 'tools/xtask/src/firmware.rs').read_text())
+def test_the_firmware_builds_with_the_profiles_that_abort():
+    source = (ROOT / 'tools/xtask/src/firmware.rs').read_text()
+    for name in FIRMWARE:
+        assert strategy(name) == 'abort'
+        assert re.search(rf'=> "{name}"', source)
 
 
 def test_the_trace_tool_ships_in_a_profile_that_unwinds():

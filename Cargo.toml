@@ -28,6 +28,14 @@ overflow-checks = true
 inherits = "release"
 panic = "abort"
 
+# Without LTO, GNU ld links the unpruned crates slower than thin LTO does.
+[profile.firmware-dev]
+inherits = "firmware"
+lto = "thin"
+codegen-units = 16
+incremental = true
+debug = "line-tables-only"
+
 [profile.tools]
 inherits = "release"
 opt-level = 3

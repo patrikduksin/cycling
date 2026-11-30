@@ -111,6 +111,7 @@ fn dev(root: &Path, args: &[String]) -> ExitCode {
         }
         Some((op, rest)) if op == "stack-frames" => firmware::report(root, rest),
         Some((op, [])) if op == "check-format" => check_changed_format(root),
+        Some((op, [])) if op == "release-check" => return release_check(root),
         Some((op, rest)) if let Some(code) = device::run(root, op, rest) => return code,
         Some((op, rest)) if op == "trace" || op == "replay" => {
             let error = command("bash", root)
@@ -324,13 +325,7 @@ fn ci(root: &Path) -> ExitCode {
             .collect();
         ("failure", format!("cargo ci failed: {}", failed.join(", ")))
     };
-    let posted = command("gh", root)
-        .args(["api", "--silent", "-X", "POST"])
-        .arg(format!("repos/{{owner}}/{{repo}}/statuses/{head}"))
-        .args(["-f", &format!("state={state}"), "-f", "context=ci"])
-        .args(["-f", &format!("description={description}")])
-        .status()
-        .is_ok_and(|status| status.success());
+    let posted = post_status(root, &head, "ci", state, &description);
     if !posted {
         eprintln!(
             "xtask: the ci status was not posted on {head}: push it, then run cargo ci again"
@@ -341,6 +336,60 @@ fn ci(root: &Path) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+fn release_check(root: &Path) -> ExitCode {
+    let head = match clean_head() {
+        Ok(head) => head,
+        Err(message) => return fail(message),
+    };
+    let started = Instant::now();
+    let built = std::env::current_exe().is_ok_and(|xtask| {
+        command(xtask, root)
+            .args(["dev", "build", "--release"])
+            .env("CYCLING_IMAGE_DIR", ".local/release")
+            .stdin(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    });
+    if clean_head().as_ref() != Ok(&head) {
+        return fail("the tree changed while the release image built: run it again");
+    }
+    let wall = started.elapsed().as_secs_f64();
+    let (state, description) = if built {
+        (
+            "success",
+            format!("release image and stack checks passed in {wall:.0} s"),
+        )
+    } else {
+        (
+            "failure",
+            "release image or its stack checks failed: cargo dev build --release".to_owned(),
+        )
+    };
+    if !post_status(root, &head, "release", state, &description) {
+        return fail(&format!("the release status was not posted on {head}"));
+    }
+    if built {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn post_status(root: &Path, head: &str, context: &str, state: &str, description: &str) -> bool {
+    command("gh", root)
+        .args(["api", "--silent", "-X", "POST"])
+        .arg(format!("repos/{{owner}}/{{repo}}/statuses/{head}"))
+        .args([
+            "-f",
+            &format!("state={state}"),
+            "-f",
+            &format!("context={context}"),
+        ])
+        .args(["-f", &format!("description={description}")])
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 fn run(root: &Path, job: &Job, log: &Path, xtask: &Path) -> bool {

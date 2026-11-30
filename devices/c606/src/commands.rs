@@ -220,6 +220,7 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::FirmwareShell
             board: self.diagnostics.board(),
             slot: self.diagnostics.slot(),
             commit: option_env!("CYCLING_BUILD_COMMIT").unwrap_or("unknown"),
+            dev: matches!(option_env!("CYCLING_BUILD_DEV"), Some("1")),
         }
     }
     fn status(&self, mut out: &mut dyn Write) {

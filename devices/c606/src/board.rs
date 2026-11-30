@@ -126,12 +126,12 @@ fn init() -> Resources {
     ) {
         Ok(mut reader) => {
             use device_api::bulk::Read;
-            if let Err(error) = reader.clock(20_000_000) {
-                println!("CYCLING_SDMMC clock_failed hz=20000000 error={:?}", error);
+            if let Err(error) = reader.configure() {
+                println!("CYCLING_SDMMC configure_failed error={:?}", error);
                 // A reset in the middle of a card command can leave the
                 // first switch failing; CMD0 re-initialization clears it.
                 let started = embassy_time::Instant::now();
-                let retried = reader.recover().and_then(|()| reader.clock(20_000_000));
+                let retried = reader.recover();
                 sdmmc::HEALTH.recovered(retried.is_ok(), started.elapsed().as_millis());
                 println!("CYCLING_SDMMC clock_retry ok={}", retried.is_ok());
             }
@@ -556,7 +556,6 @@ impl Bulk {
                 let started = embassy_time::Instant::now();
                 self.1 = Some(started);
                 let recovered = reader.recover();
-                let recovered = recovered.and_then(|()| reader.clock(20_000_000));
                 sdmmc::HEALTH.recovered(recovered.is_ok(), started.elapsed().as_millis());
                 log::warn!(target: "mmc", "auto recover ok={}", recovered.is_ok());
                 recovered?;
@@ -605,18 +604,10 @@ impl device_api::bulk::ReadWrite for Bulk {
     fn owned_info(&mut self) -> Result<device_api::bulk::OwnedInfo, device_api::bulk::Error> {
         self.with_recovery(|reader| reader.owned_info())
     }
-    fn owned_read(
-        &mut self,
-        sector: u64,
-        output: &mut [u8; 512],
-    ) -> Result<(), device_api::bulk::Error> {
-        self.with_recovery(|reader| reader.owned_read(sector, output))
+    fn owned_read(&mut self, sector: u64, output: &mut [u8]) -> Result<(), device_api::bulk::Error> {
+        self.with_recovery(|reader| reader.owned_read(sector, &mut *output))
     }
-    fn owned_write(
-        &mut self,
-        sector: u64,
-        input: &[u8; 512],
-    ) -> Result<(), device_api::bulk::Error> {
+    fn owned_write(&mut self, sector: u64, input: &[u8]) -> Result<(), device_api::bulk::Error> {
         self.with_recovery(|reader| reader.owned_write(sector, input))
     }
 }

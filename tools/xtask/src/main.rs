@@ -1,5 +1,6 @@
 mod affected;
 mod firmware;
+mod ram_only;
 mod stack_frames;
 
 use std::collections::BTreeMap;

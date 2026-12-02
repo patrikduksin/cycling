@@ -237,7 +237,7 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     let core = crate::cores::Core::current();
     match HOOK_ENTERED.compare_exchange(NOBODY, core as u8, Ordering::AcqRel, Ordering::Acquire) {
         Ok(_) => {}
-        Err(first) if first == core as u8 => esp_hal::system::software_reset(),
+        Err(first) if first == core as u8 => crate::cores::reset_after_panic(),
         Err(_) => loop {
             core::hint::spin_loop();
         },
@@ -297,7 +297,7 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     // SAFETY: the ROM routine writes every dirty line back and returns; no
     // task, interrupt or other core touches PSRAM from here to the reset.
     unsafe { Cache_WriteBack_All() };
-    esp_hal::system::software_reset()
+    crate::cores::reset_after_panic()
 }
 
 unsafe extern "C" {

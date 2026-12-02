@@ -271,6 +271,17 @@ mod device {
         }
     }
 
+    /// Reset the chip from the panic handler. The stall fields sit in the RTC
+    /// domain, which a software reset keeps: a radio core stalled by a
+    /// panicking app core would never boot again. So the other core runs
+    /// again for the few cycles before the reset takes it.
+    pub fn reset_after_panic() -> ! {
+        if STARTED.load(Ordering::Acquire) {
+            cpu_control().unpark_core(Core::current().other().cpu());
+        }
+        esp_hal::system::software_reset()
+    }
+
     /// By claimant core: parks taken since boot and the slowest answer in µs.
     pub fn park_stats() -> [(u32, u32); 2] {
         Core::ALL.map(|core| {

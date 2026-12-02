@@ -159,6 +159,26 @@ async fn config_up(stack: Stack<'static>) {
     changes.get_and(|_| stack.is_config_up()).await;
 }
 
+/// The station's IPv4 address, big-endian, while its configuration is up;
+/// zero, never a station's address, while it is down. Only `network`
+/// writes it.
+static STATION_ADDRESS: AtomicU32 = AtomicU32::new(0);
+
+fn publish_address(stack: Stack<'static>) {
+    let address = stack
+        .config_v4()
+        .map_or(0, |config| u32::from_be_bytes(config.address.address().octets()));
+    STATION_ADDRESS.store(address, Ordering::Release);
+}
+
+/// The station's IPv4 address while its configuration is up.
+pub fn station_address() -> Option<[u8; 4]> {
+    match STATION_ADDRESS.load(Ordering::Acquire) {
+        0 => None,
+        address => Some(address.to_be_bytes()),
+    }
+}
+
 async fn config_down(stack: Stack<'static>) {
     let mut changes = STATION_CONFIG
         .receiver()
@@ -778,8 +798,17 @@ async fn network(mut runner: Runner<'static, Interface>, stack: Stack<'static>) 
         let changes = STATION_CONFIG.sender();
         loop {
             stack.wait_config_up().await;
+            publish_address(stack);
             changes.send(());
-            stack.wait_config_down().await;
+            // The stack wakes this wait on every configuration it applies,
+            // a renewed lease's new address included.
+            let mut down = core::pin::pin!(stack.wait_config_down());
+            core::future::poll_fn(|context| {
+                publish_address(stack);
+                down.as_mut().poll(context)
+            })
+            .await;
+            publish_address(stack);
             changes.send(());
         }
     };

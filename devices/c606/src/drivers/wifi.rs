@@ -808,7 +808,6 @@ async fn network(mut runner: Runner<'static, Interface>, stack: Stack<'static>) 
                 down.as_mut().poll(context)
             })
             .await;
-            publish_address(stack);
             changes.send(());
         }
     };

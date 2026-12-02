@@ -116,10 +116,10 @@ impl Cycles {
         const MASK: u32 = (1 << FOLD_BITS) - 1;
         self.high.fetch_add(cycles >> FOLD_BITS, Relaxed);
         let mut carry = 0;
-        let _ = self.low.try_update(Relaxed, Relaxed, |low| {
+        self.low.update(Relaxed, Relaxed, |low| {
             let sum = low + (cycles & MASK);
             carry = sum >> FOLD_BITS;
-            Some(sum & MASK)
+            sum & MASK
         });
         self.high.fetch_add(carry, Relaxed);
     }

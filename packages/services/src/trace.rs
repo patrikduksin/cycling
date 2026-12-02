@@ -380,8 +380,11 @@ pub struct CoreTime {
     pub ticks: Option<u32>,
 }
 
+/// Each core's name, in the order [`Activity::cores`] holds them.
+pub const CORE_NAMES: [&str; 2] = ["radio", "app"];
+
 impl CoreTime {
-    /// A core not started has no wakes and no time.
+    /// Whether the core counted anything this window.
     pub fn ran(&self) -> bool {
         self.wakes > 0
             || [self.main_us, self.radio_us, self.idle_us]

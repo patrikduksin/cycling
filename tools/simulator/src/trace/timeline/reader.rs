@@ -1110,11 +1110,11 @@ fn window(window: &Window) -> String {
         duration(span_ms),
     );
     let mut cores = Vec::new();
-    for (name, core) in ["radio core", "app core"].into_iter().zip(&a.cores) {
+    for (name, core) in trace::CORE_NAMES.into_iter().zip(&a.cores) {
         if !core.ran() {
             continue;
         }
-        let mut part = format!("{name} {} wakeups", per_s(core.wakes));
+        let mut part = format!("{name} core {} wakeups", per_s(core.wakes));
         if let Some(ticks) = core.ticks {
             let _ = write!(part, ", {} ticks", per_s(ticks));
         }

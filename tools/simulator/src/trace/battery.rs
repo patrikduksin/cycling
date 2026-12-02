@@ -9,7 +9,7 @@ use crate::trace::timeline::{
     Timeline, Window, bytes, duration, micros, millis, percent, rate, session_clock,
 };
 use device_api::power::State as Power;
-use firmware_services::trace::Health;
+use firmware_services::trace::{self, Health};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -79,7 +79,6 @@ fn states(timeline: &Timeline) -> Vec<State> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Totals {
     ms: u64,
-    /// The radio core, then the app core.
     cores: [CoreTotal; 2],
     hooks: Option<u64>,
     tasks: BTreeMap<String, TaskTotal>,
@@ -89,6 +88,8 @@ struct Totals {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct CoreTotal {
+    /// Whether the core ran in any of the windows.
+    ran: bool,
     wakes: u64,
     cpu: Option<Cpu>,
 }
@@ -100,8 +101,6 @@ struct Cpu {
     idle: u64,
     ticks: u64,
 }
-
-const CORES: [&str; 2] = ["radio core", "app core"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct TaskTotal {
@@ -120,6 +119,7 @@ impl Totals {
     fn new(cpu: bool) -> Self {
         Self {
             cores: [CoreTotal {
+                ran: false,
                 wakes: 0,
                 cpu: cpu.then(Cpu::default),
             }; 2],
@@ -132,6 +132,7 @@ impl Totals {
         let a = &window.activity;
         self.ms += u64::from(a.window_ms);
         for (total, core) in self.cores.iter_mut().zip(&a.cores) {
+            total.ran |= core.ran();
             total.wakes += u64::from(core.wakes);
             total.cpu = total.cpu.and_then(|cpu| {
                 Some(Cpu {
@@ -238,15 +239,13 @@ fn activity(timeline: &Timeline, out: &mut String) {
         }
     );
     for (state, totals) in &by_state {
-        let mut parts: Vec<String> = CORES
+        let mut parts: Vec<String> = trace::CORE_NAMES
             .iter()
             .zip(&totals.cores)
-            .filter(|(_, core)| {
-                core.wakes > 0 || core.cpu.is_some_and(|cpu| cpu.idle + cpu.awake > 0)
-            })
+            .filter(|(_, core)| core.ran)
             .map(|(name, core)| {
                 let mut text = format!(
-                    "{name} {} executor wakeups",
+                    "{name} core {} executor wakeups",
                     rate(totals.per_second(core.wakes))
                 );
                 if let Some(cpu) = core.cpu {
@@ -338,12 +337,12 @@ fn flags(timeline: &Timeline) -> Vec<String> {
                 ));
             }
         }
-        for (name, core) in CORES.iter().zip(&dark.cores) {
+        for (name, core) in trace::CORE_NAMES.iter().zip(&dark.cores) {
             if let Some(cpu) = core.cpu
                 && dark.share(cpu.radio) >= DARK_CPU
             {
                 flags.push(format!(
-                    "radio drivers take {} of the {name} while the screen is dark",
+                    "radio drivers take {} of the {name} core while the screen is dark",
                     percent(dark.share(cpu.radio))
                 ));
             }

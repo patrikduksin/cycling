@@ -910,7 +910,10 @@ const RULES: &[(Scope, Check)] = &[
     ),
     (|path| path.starts_with("devices/c606/"), stack_waits),
     (|path| path.starts_with("devices/c606/src/"), core_owners),
-    (|path| path == APP, app_interrupts),
+    (
+        |path| path == APP || path.starts_with("devices/c606/src/app/"),
+        app_interrupts,
+    ),
     (
         |path| {
             path.starts_with("packages/device-api/src/")

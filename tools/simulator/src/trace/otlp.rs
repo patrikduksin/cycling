@@ -212,9 +212,10 @@ pub fn export(timeline: &Timeline, story: &Story) -> Requests {
             .activity
             .iter()
             .flat_map(|w| {
-                ["radio", "app"]
+                trace::CORE_NAMES
                     .into_iter()
                     .zip(&w.activity.cores)
+                    .filter(|(_, time)| time.ran())
                     .filter_map(|(core, time)| {
                         Some(number(nanos(w.end_ms), read(w, time)?, &[("core", core)]))
                     })

@@ -74,8 +74,8 @@ commands:
       input, command, ride state or toast in its pass, else by itself) and
       the shown readings it draws (shows=). Then, from the device's activity
       and health records, where the CPU time went per device state (home
-      idle, riding, paused, screen off, charging standby): executor wakeups,
-      timer ticks, CPU awake, radio drivers and idle, and each task's
+      idle, riding, paused, screen off, charging standby): for each core,
+      executor wakeups, timer ticks, CPU awake, radio drivers and idle; each task's
       wakeups a second and CPU share; battery flags (a task that keeps
       waking or burning CPU while the screen is dark, a falling heap, an
       error counter that rose, stalled passes); and the health trends.

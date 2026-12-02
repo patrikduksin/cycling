@@ -79,11 +79,18 @@ fn states(timeline: &Timeline) -> Vec<State> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Totals {
     ms: u64,
-    wakes: u64,
-    cpu: Option<Cpu>,
+    /// The radio core, then the app core.
+    cores: [CoreTotal; 2],
+    hooks: Option<u64>,
     tasks: BTreeMap<String, TaskTotal>,
     /// The main-loop pass's stages, in the order the device recorded them.
     stages: Vec<(String, StageTotal)>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CoreTotal {
+    wakes: u64,
+    cpu: Option<Cpu>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -91,9 +98,10 @@ struct Cpu {
     awake: u64,
     radio: u64,
     idle: u64,
-    hooks: u64,
     ticks: u64,
 }
+
+const CORES: [&str; 2] = ["radio core", "app core"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct TaskTotal {
@@ -111,7 +119,11 @@ struct StageTotal {
 impl Totals {
     fn new(cpu: bool) -> Self {
         Self {
-            cpu: cpu.then(Cpu::default),
+            cores: [CoreTotal {
+                wakes: 0,
+                cpu: cpu.then(Cpu::default),
+            }; 2],
+            hooks: cpu.then_some(0),
             ..Self::default()
         }
     }
@@ -119,17 +131,21 @@ impl Totals {
     fn add(&mut self, window: &Window) {
         let a = &window.activity;
         self.ms += u64::from(a.window_ms);
-        self.wakes += u64::from(a.wakes);
-        self.cpu = self.cpu.and_then(|cpu| {
-            Some(Cpu {
-                awake: cpu.awake + u64::from(a.awake_us?),
-                radio: cpu.radio + u64::from(a.radio_us?),
-                idle: cpu.idle + u64::from(a.idle_us?),
-                hooks: cpu.hooks + u64::from(a.hooks_us.unwrap_or(0)),
-                ticks: cpu.ticks + u64::from(a.ticks.unwrap_or(0)),
-            })
-        });
-        let cpu = self.cpu.is_some();
+        for (total, core) in self.cores.iter_mut().zip(&a.cores) {
+            total.wakes += u64::from(core.wakes);
+            total.cpu = total.cpu.and_then(|cpu| {
+                Some(Cpu {
+                    awake: cpu.awake + u64::from(core.awake_us?),
+                    radio: cpu.radio + u64::from(core.radio_us?),
+                    idle: cpu.idle + u64::from(core.idle_us?),
+                    ticks: cpu.ticks + u64::from(core.ticks.unwrap_or(0)),
+                })
+            });
+        }
+        self.hooks = self
+            .hooks
+            .map(|hooks| hooks + u64::from(a.hooks_us.unwrap_or(0)));
+        let cpu = self.hooks.is_some();
         for task in &window.tasks {
             let total = self.tasks.entry(task.name.clone()).or_insert(TaskTotal {
                 polls: 0,
@@ -203,7 +219,7 @@ fn activity(timeline: &Timeline, out: &mut String) {
     let cpu = timeline
         .activity
         .iter()
-        .all(|window| window.activity.awake_us.is_some());
+        .all(|window| window.activity.cores[0].awake_us.is_some());
     let mut by_state: BTreeMap<State, Totals> = BTreeMap::new();
     for (window, state) in timeline.activity.iter().zip(states(timeline)) {
         by_state
@@ -222,24 +238,38 @@ fn activity(timeline: &Timeline, out: &mut String) {
         }
     );
     for (state, totals) in &by_state {
-        let mut line = format!(
-            "  {} for {}: {} executor wakeups",
+        let mut parts: Vec<String> = CORES
+            .iter()
+            .zip(&totals.cores)
+            .filter(|(_, core)| core.wakes > 0 || core.cpu.is_some_and(|cpu| cpu.idle + cpu.awake > 0))
+            .map(|(name, core)| {
+                let mut text = format!(
+                    "{name} {} executor wakeups",
+                    rate(totals.per_second(core.wakes))
+                );
+                if let Some(cpu) = core.cpu {
+                    let _ = write!(
+                        text,
+                        ", {} timer ticks, executor awake {}, radio drivers {}, idle {}",
+                        rate(totals.per_second(cpu.ticks)),
+                        percent(totals.share(cpu.awake)),
+                        percent(totals.share(cpu.radio)),
+                        percent(totals.share(cpu.idle)),
+                    );
+                }
+                text
+            })
+            .collect();
+        if let Some(hooks) = totals.hooks {
+            parts.push(format!("counting {}", percent(totals.share(hooks))));
+        }
+        let _ = writeln!(
+            out,
+            "  {} for {}: {}",
             state.name(),
             duration(totals.ms),
-            rate(totals.per_second(totals.wakes)),
+            parts.join("; ")
         );
-        if let Some(cpu) = totals.cpu {
-            let _ = write!(
-                line,
-                ", {} timer ticks; executor awake {}, radio drivers {}, idle {}, counting {}",
-                rate(totals.per_second(cpu.ticks)),
-                percent(totals.share(cpu.awake)),
-                percent(totals.share(cpu.radio)),
-                percent(totals.share(cpu.idle)),
-                percent(totals.share(cpu.hooks)),
-            );
-        }
-        let _ = writeln!(out, "{line}");
     }
     let mut names: Vec<&String> = by_state.values().flat_map(|t| t.tasks.keys()).collect();
     names.sort();
@@ -287,7 +317,7 @@ fn flags(timeline: &Timeline) -> Vec<String> {
     let cpu = timeline
         .activity
         .iter()
-        .all(|window| window.activity.awake_us.is_some());
+        .all(|window| window.activity.cores[0].awake_us.is_some());
     let mut dark = Totals::new(cpu);
     for window in &timeline.activity {
         if window.activity.consumers.backlight == 0 {
@@ -306,13 +336,15 @@ fn flags(timeline: &Timeline) -> Vec<String> {
                 ));
             }
         }
-        if let Some(cpu) = dark.cpu
-            && dark.share(cpu.radio) >= DARK_CPU
-        {
-            flags.push(format!(
-                "radio drivers take {} while the screen is dark",
-                percent(dark.share(cpu.radio))
-            ));
+        for (name, core) in CORES.iter().zip(&dark.cores) {
+            if let Some(cpu) = core.cpu
+                && dark.share(cpu.radio) >= DARK_CPU
+            {
+                flags.push(format!(
+                    "radio drivers take {} of the {name} while the screen is dark",
+                    percent(dark.share(cpu.radio))
+                ));
+            }
         }
     }
     let heap: Vec<(u64, u32)> = timeline
@@ -562,7 +594,7 @@ mod tests {
     use super::*;
     use crate::trace::timeline::read;
     use firmware_services::trace::recorder::{Record, Recorder, Sink};
-    use firmware_services::trace::{self, Activity, Consumers, Event, FrameTime, Header};
+    use firmware_services::trace::{self, Activity, Consumers, CoreTime, Event, FrameTime, Header};
 
     struct Blocks(Vec<u8>);
 
@@ -602,13 +634,26 @@ mod tests {
             Event::Activity(Activity {
                 simulated: false,
                 window_ms: 5_000,
-                wakes: 1_200,
-                awake_us: Some(100_000),
-                main_us: Some(110_000),
-                radio_us: Some(25_000),
-                idle_us: Some(4_850_000),
-                switches: Some(2_500),
-                ticks: Some(1_300),
+                cores: [
+                    CoreTime {
+                        wakes: 1_200,
+                        awake_us: Some(100_000),
+                        main_us: Some(110_000),
+                        radio_us: Some(25_000),
+                        idle_us: Some(4_850_000),
+                        switches: Some(2_500),
+                        ticks: Some(1_300),
+                    },
+                    CoreTime {
+                        awake_us: Some(0),
+                        main_us: Some(0),
+                        radio_us: Some(0),
+                        idle_us: Some(0),
+                        switches: Some(0),
+                        ticks: Some(0),
+                        ..CoreTime::default()
+                    },
+                ],
                 hooks_us: Some(1_000),
                 consumers: Consumers {
                     cpu_mhz: Some(240),
@@ -663,8 +708,8 @@ mod tests {
         let summary = summary(&timeline);
         assert!(
             summary.contains(
-                "  home idle for 10.0s: 240/s executor wakeups, 260/s timer ticks; \
-                 executor awake 2.0%, radio drivers 0.5%, idle 97.0%, counting 0.0%"
+                "  home idle for 10.0s: radio core 240/s executor wakeups, 260/s timer ticks, \
+                 executor awake 2.0%, radio drivers 0.5%, idle 97.0%; counting 0.0%"
             ),
             "{summary}"
         );

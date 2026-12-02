@@ -44,7 +44,7 @@ use device_api::journal::MethodId;
 use wire::{Reader, Wire, Writer};
 
 /// The header's first byte.
-pub const VERSION: u8 = 9;
+pub const VERSION: u8 = 10;
 pub const MAX_BLOCK: usize = u16::MAX as usize + FRAME;
 const FRAME: usize = 2 + 4;
 
@@ -355,7 +355,19 @@ pub struct Activity {
     /// CPU times.
     pub simulated: bool,
     pub window_ms: u32,
-    /// Times the executor woke to poll its tasks, and how long it ran then.
+    /// Each core's time: the radio core, then the app core. The simulator
+    /// writes its passes as the app core's wakes.
+    pub cores: [CoreTime; 2],
+    /// What counting all this cost, estimated from the hooks' calls.
+    pub hooks_us: Option<u32>,
+    pub consumers: Consumers,
+}
+
+/// One core's time in an [`Activity`] window; a core not started has none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CoreTime {
+    /// Times the core's executor woke to poll its tasks, and how long it
+    /// ran then.
     pub wakes: u32,
     pub awake_us: Option<u32>,
     /// The RTOS thread the executor runs in, the radio drivers' threads,
@@ -366,9 +378,13 @@ pub struct Activity {
     /// RTOS thread switches and timer interrupts.
     pub switches: Option<u32>,
     pub ticks: Option<u32>,
-    /// What counting all this cost, estimated from the hooks' calls.
-    pub hooks_us: Option<u32>,
-    pub consumers: Consumers,
+}
+
+impl CoreTime {
+    /// A core not started has no wakes and no time.
+    pub fn ran(&self) -> bool {
+        self.wakes > 0 || [self.main_us, self.radio_us, self.idle_us].iter().flatten().any(|&us| us > 0)
+    }
 }
 
 /// What draws power, as it stood when an [`Activity`] window ended.
@@ -446,10 +462,8 @@ wire::record! {
         cpu_mhz, backlight, frames, gnss, wifi, access_point, ble, ant, ant_scanning,
         ant_channels, slept_ms,
     }
-    Activity {
-        simulated, window_ms, wakes, awake_us, main_us, radio_us, idle_us, switches, ticks,
-        hooks_us, consumers,
-    }
+    CoreTime { wakes, awake_us, main_us, radio_us, idle_us, switches, ticks }
+    Activity { simulated, window_ms, cores, hooks_us, consumers }
 }
 
 /// What one call of a capability method gave VANA.

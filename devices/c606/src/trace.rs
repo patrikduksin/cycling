@@ -33,7 +33,7 @@ use firmware_services::trace::recorder::Recorder;
 use firmware_services::trace::spool::{self, Card, File, Spool};
 use firmware_services::trace::tail;
 use firmware_services::trace::{
-    Activity, Consumers, Event, FrameTime, Gnss, Health, Vitals, redact,
+    Activity, Consumers, CoreTime, Event, FrameTime, Gnss, Health, Vitals, redact,
 };
 
 type Bytes = &'static mut [u8];
@@ -385,13 +385,15 @@ impl Trace {
         let activity = Activity {
             simulated: false,
             window_ms: u32::try_from(window_ms).unwrap_or(u32::MAX),
-            wakes: taken.wakes,
-            awake_us: Some(taken.awake_us),
-            main_us: Some(taken.main_us),
-            radio_us: Some(taken.radio_us),
-            idle_us: Some(taken.idle_us),
-            switches: Some(taken.switches),
-            ticks: Some(taken.ticks),
+            cores: taken.each_ref().map(|core| CoreTime {
+                wakes: core.wakes,
+                awake_us: Some(core.awake_us),
+                main_us: Some(core.main_us),
+                radio_us: Some(core.radio_us),
+                idle_us: Some(core.idle_us),
+                switches: Some(core.switches),
+                ticks: Some(core.ticks),
+            }),
             hooks_us: Some(hooks_us),
             consumers: Consumers {
                 cpu_mhz: u16::try_from(esp_hal::clock::cpu_clock().as_mhz()).ok(),
@@ -413,7 +415,7 @@ impl Trace {
         }
         log.record(&Event::Health(health));
         log.record(&Event::Activity(activity));
-        for task in taken.tasks.iter().flatten() {
+        for task in taken.iter().flat_map(|core| core.tasks.iter().flatten()) {
             log.record(&Event::Task {
                 name: task.task.map_or("task", device::activity::Task::name),
                 polls: task.polls,

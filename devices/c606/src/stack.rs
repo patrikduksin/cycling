@@ -67,7 +67,7 @@ impl Region {
     pub fn paint(self) {
         let here = 0u32;
         let high = self.free_top(addr_of!(here) as usize);
-        crate::cores::masked(|| self.fill(high));
+        esp_hal::xtensa_lx::interrupt::free(|| self.fill(high));
     }
 
     /// Bytes at the bottom of the stack that nothing has written since
@@ -98,7 +98,7 @@ impl Region {
         let here = 0u32;
         let here = addr_of!(here) as usize;
         let high = self.free_top(here);
-        crate::cores::masked(|| {
+        esp_hal::xtensa_lx::interrupt::free(|| {
             self.fill(high);
             run();
         });

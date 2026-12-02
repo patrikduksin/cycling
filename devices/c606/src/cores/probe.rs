@@ -1,7 +1,6 @@
 //! The app core's one task while it runs nothing else: it idles, or
 //! stresses the cross-core protocols on request (`TEST 40` to `TEST 44`).
 
-use core::cell::Cell;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -30,7 +29,6 @@ impl Mode {
 static MODE: AtomicU8 = AtomicU8::new(Mode::Idle as u8);
 static CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static LOOPS: AtomicU32 = AtomicU32::new(0);
-static SECTIONS: critical_section::Mutex<Cell<u32>> = critical_section::Mutex::new(Cell::new(0));
 
 pub fn set(mode: Mode) {
     MODE.store(mode as u8, Relaxed);
@@ -69,10 +67,7 @@ pub async fn run() {
 async fn stress(park: bool) {
     embassy_time::Timer::after_millis(1).await;
     let loops = LOOPS.fetch_add(1, Relaxed);
-    critical_section::with(|cs| {
-        let sections = SECTIONS.borrow(cs);
-        sections.set(sections.get().wrapping_add(1));
-    });
+    critical_section::with(|_| {});
     let block = alloc::boxed::Box::new([loops as u8; 48]);
     core::hint::black_box(&block);
     drop(block);
@@ -95,18 +90,14 @@ pub fn hold_parked() {
     drop(parked);
 }
 
-/// One line: the mode, the loops run, each core's parks and slowest answer,
-/// the holds that found the other core stalled in hardware, and the app
-/// stack's untouched bytes.
 pub fn report(out: &mut dyn Write) {
     let [(radio_parks, radio_answer_us), (app_parks, app_answer_us)] = super::park_stats();
     let _ = write!(
         out,
-        "mode={:?} started={} loops={} parks_by_radio={radio_parks} answer_max_us_by_radio={radio_answer_us} parks_by_app={app_parks} answer_max_us_by_app={app_answer_us} stalled_holds={} app_stack_untouched={}",
+        "mode={:?} started={} loops={} parks_by_radio={radio_parks} answer_max_us_by_radio={radio_answer_us} parks_by_app={app_parks} answer_max_us_by_app={app_answer_us} stalled_holds={}",
         mode(),
         super::started(),
         LOOPS.load(Relaxed),
         STALLED_HOLDS.load(Relaxed),
-        super::app_stack().map_or(0, crate::stack::Region::untouched),
     );
 }

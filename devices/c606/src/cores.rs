@@ -9,7 +9,7 @@
 //! holds none. It masks every interrupt on its core (`INTENABLE` 0), says
 //! so in `ANSWERED` and spins on `RELEASE`, reading only DRAM
 //! atomics, so it fetches nothing through the flash cache while a flash write
-//! has it off. Dropping [`Parked`] releases it. Nothing is written to the
+//! has it off. Nothing is written to the
 //! hardware stall fields, which sit in the RTC domain and survive every reset
 //! but a power-on, brownout or RTC watchdog one: a parked core never strands
 //! the chip. Only a panic stalls a core in hardware, and only one that does
@@ -159,13 +159,6 @@ mod device {
         crate::stack::Region::of(bottom + START_CLOSURE, APP_STACK - START_CLOSURE)
     }
 
-    /// Run `f` with this core's interrupts masked. The other core runs on;
-    /// this is not a lock.
-    #[inline(always)]
-    pub fn masked<R>(f: impl FnOnce() -> R) -> R {
-        interrupt::free(f)
-    }
-
     /// The other core, spinning in RAM where it held no lock; it runs again on
     /// drop. `!Send`: the core that parked it releases it.
     #[must_use]
@@ -178,15 +171,11 @@ mod device {
     /// scheduler lock, running only RAM code that touches only internal RAM,
     /// with its interrupts masked. Safe across a flash write, light sleep and
     /// esp-hal's private peripheral lock. Call holding none: the other core
-    /// may be spinning for
-    /// a lock the caller holds, masked, and never answer. Before the app core
-    /// starts there is nothing to stop. Panics when the other core does not
-    /// answer within 1 s, naming it.
+    /// may be spinning for a lock the caller holds, masked, and never answer.
     pub fn park() -> Parked {
         let me = Core::current();
-        assert_eq!(
-            interrupt::get_level(),
-            0,
+        assert!(
+            interrupt::get_level() == 0 && interrupt::get_mask() != 0,
             "park on the {me:?} core with interrupts masked"
         );
         let other = me.other();
@@ -196,12 +185,21 @@ mod device {
                 _core: PhantomData,
             };
         }
+        assert_ne!(
+            OWNER.load(Ordering::Acquire),
+            me as u8,
+            "nested park on the {me:?} core"
+        );
         // Losing means the other core is parking this one; this core's
         // interrupts are open, so it answers while it waits.
+        let began = cycles();
         while OWNER
             .compare_exchange(NOBODY, me as u8, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
+            if cycles().wrapping_sub(began) >= ANSWER_DEADLINE {
+                panic!("the {me:?} core could not claim a park within 1 s");
+            }
             spin_loop();
         }
         raise(other);
@@ -248,8 +246,7 @@ mod device {
 
     /// For the panic handler, with this core's interrupts masked: ask the
     /// other core to answer and wait 1 ms. One that answers spins in RAM for
-    /// good; only one that does not is stalled in hardware, the one stall
-    /// left in the firmware.
+    /// good; only one that does not is stalled in hardware.
     pub fn stop_other_for_panic() -> Stopped {
         if !STARTED.load(Ordering::Acquire) {
             return Stopped::Alone;

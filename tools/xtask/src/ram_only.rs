@@ -70,12 +70,11 @@ fn reaches(disassembly: &str, cached: &[(u64, u64)]) -> Vec<String> {
             let (address, instruction) = line.split_once(":\t")?;
             u64::from_str_radix(address.trim(), 16).ok()?;
             let mnemonic = instruction.split_whitespace().next()?;
-            let named = instruction
+            let mut named = instruction
                 .split(|c: char| !c.is_ascii_hexdigit())
                 .filter(|word| word.len() == 8)
                 .filter_map(|word| u64::from_str_radix(word, 16).ok());
-            let reaches =
-                mnemonic.starts_with("call") || named.into_iter().any(|a| inside(a, cached));
+            let reaches = mnemonic.starts_with("call") || named.any(|a| inside(a, cached));
             reaches.then(|| instruction.trim().to_owned())
         })
         .collect()
@@ -116,8 +115,7 @@ mod tests {
 40378f2f:\tretw.n
 ";
 
-    /// The same handler raising its run level through esp-hal, which
-    /// compiled to a call into flash.
+    /// A handler that calls into flash.
     const CALLS_FLASH: &str = "\
 40378ef0 <answer_radio>:
 40378ef0:\tentry\ta1, 32

@@ -112,6 +112,7 @@ pub const PANEL_HEIGHT: usize = {height};
 pub const BUTTONS: Fixtures = {buttons};
 {facts}pub const SENSORS: SensorSet = {sensors};
 pub const REGIONS: &[(&str, Region)] = &[{regions}];
+pub const APP_STACK: usize = {app_stack};
 
 pub const fn owned(region: Region) -> (u32, usize) {{
     match region {{
@@ -131,6 +132,7 @@ pub const fn durable(region: Region) -> bool {{
         buttons = fixtures(model),
         sensors = sensors(model),
         regions = regions.join(", "),
+        app_stack = device.app_stack,
     ))
 }
 

@@ -89,7 +89,7 @@ impl device_api::storage::OwnedFlash for SharedFlash {
 #[esp_rtos::main]
 async fn main(spawner: embassy_executor::Spawner) -> ! {
     use device::activity::Task;
-    device::stack::paint();
+    device::stack::Region::main().paint();
     device::activity::name_current(Task::Main).await;
     let board = device::board::start(spawner).await;
     device::drivers::clock_rtc::restore(embassy_time::Instant::now().as_millis());
@@ -693,7 +693,7 @@ async fn start_scripts() {
         log::warn!("scripts: no PSRAM for the runtime");
         return;
     }
-    let floor = core::ptr::NonNull::new(device::stack::floor(SCRIPT_STACK_GUARD) as *mut u8);
+    let floor = core::ptr::NonNull::new(device::stack::Region::main().floor(SCRIPT_STACK_GUARD) as *mut u8);
     // SAFETY: both blocks are zeroed, aligned for what they hold, never
     // freed, and referenced nowhere else; this is the only start.
     let started = unsafe {

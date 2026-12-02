@@ -125,7 +125,8 @@ impl OwnedFlash for Backend<'_> {
         // longer than the GPS ring holds with this core's interrupts masked.
         let sector = FlashStorage::SECTOR_SIZE;
         for at in (address..address + length as u32).step_by(sector as usize) {
-            crate::cores::masked(|| self.flash.erase(at, at + sector)).map_err(AccessError::Device)?;
+            crate::cores::masked(|| self.flash.erase(at, at + sector))
+                .map_err(AccessError::Device)?;
         }
         Ok(())
     }

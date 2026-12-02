@@ -118,15 +118,12 @@ mod device {
         let bottom = stack.bottom() as usize;
         app_region(bottom).paint();
         APP_STACK_BOTTOM.store(bottom, Ordering::Relaxed);
-        SoftwareInterrupt::new(start.answer_radio).set_interrupt_handler(InterruptHandler::new(
-            answer_radio,
-            Priority::Priority3,
-        ));
+        SoftwareInterrupt::new(start.answer_radio)
+            .set_interrupt_handler(InterruptHandler::new(answer_radio, Priority::Priority3));
         let answer_app_interrupt = start.answer_app;
         esp_rtos::start_second_core(start.cpu, start.schedule, stack, move || {
-            SoftwareInterrupt::new(answer_app_interrupt).set_interrupt_handler(
-                InterruptHandler::new(answer_app, Priority::Priority3),
-            );
+            SoftwareInterrupt::new(answer_app_interrupt)
+                .set_interrupt_handler(InterruptHandler::new(answer_app, Priority::Priority3));
             STARTED.store(true, Ordering::Release);
             static EXECUTOR: static_cell::StaticCell<esp_rtos::embassy::Executor> =
                 static_cell::StaticCell::new();

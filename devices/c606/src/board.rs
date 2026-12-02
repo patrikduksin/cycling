@@ -54,6 +54,7 @@ struct Resources {
     /// Held here only to keep ownership until `start` leaks it for the device
     /// lifetime; no code reads or toggles it.
     pub lcd_read_strobe: Output<'static>,
+    pub cores: crate::cores::Start,
 }
 
 /// Claim the board once. A second call is rejected by esp_hal's singleton guard.
@@ -101,10 +102,10 @@ fn init() -> Resources {
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 64 * 1024);
     // Internal DRAM left after statics and this heap is the main stack, where
     // every task polls and VANA prepares its frames. With Wi-Fi online the
-    // heap's sampled peak use is about 87 KB of these 144 KB (#167); 16 KB
-    // more stack gives frames room. cargo dev build fails when statics squeeze the
-    // stack below its budget.
-    esp_alloc::heap_allocator!(size: 80 * 1024);
+    // heap's sampled peak use is about 87 KB of these 128 KB (#167). The
+    // other 16 KB are the app core's stack (`cores::start_app`). cargo dev
+    // build fails when statics squeeze the stack below its budget.
+    esp_alloc::heap_allocator!(size: 64 * 1024);
     let crashed = reset == device_api::crash::Reset::Watchdog
         || (reset == device_api::crash::Reset::Software
             && matches!(crash, device_api::crash::Marker::Valid(_)));
@@ -249,6 +250,12 @@ fn init() -> Resources {
         gps_receiver,
         backlight,
         lcd_read_strobe,
+        cores: crate::cores::Start {
+            cpu: p.CPU_CTRL,
+            schedule: p.FROM_CPU_INTR1,
+            answer_radio: p.FROM_CPU_INTR2,
+            answer_app: p.FROM_CPU_INTR3,
+        },
     }
 }
 
@@ -372,7 +379,9 @@ const _: fn() = || {
     fn assert_send<T: Send>() {}
     assert_send::<Parts>();
 };
-pub async fn start(spawner: embassy_executor::Spawner) -> Parts {
+/// Claim the board and start acquisition on this core. The crash copy to
+/// flash is done by the time this returns, so the app core may start.
+pub async fn start(spawner: embassy_executor::Spawner) -> (Parts, crate::cores::Start) {
     let board = init();
     use crate::activity::{Task, spawn};
     spawn(
@@ -427,7 +436,7 @@ pub async fn start(spawner: embassy_executor::Spawner) -> Parts {
     // Output has no drop glue, but forgetting keeps that true if the HAL adds one.
     #[allow(clippy::forget_non_drop)]
     core::mem::forget(board.lcd_read_strobe);
-    Parts {
+    let parts = Parts {
         display: board.screen,
         input: Input,
         input_observation: Input,
@@ -447,7 +456,8 @@ pub async fn start(spawner: embassy_executor::Spawner) -> Parts {
         terminal: crate::drivers::usb::Usb::new(board.usb),
         reset: board.reset,
         crash: board.crash,
-    }
+    };
+    (parts, board.cores)
 }
 
 impl device_api::input::InputObservation for Input {

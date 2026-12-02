@@ -1313,9 +1313,11 @@ fn read_report(
 /// Read-modify-write the SDIO host clock/reset bits in SYSTEM.
 ///
 /// PERIP_CLK_EN1/PERIP_RST_EN1 are shared with peripherals esp-hal gates under
-/// its own interrupt-disabling lock. Holding a critical section keeps that code
-/// (and any interrupt) from interleaving with these updates on this core.
+/// its own private lock, which this code cannot take. The other core is parked
+/// where it holds no lock, so it is not inside that lock either, and the
+/// critical section keeps this core's code and interrupts out.
 fn sdio_host_gate(update: impl FnOnce(&esp32s3::system::RegisterBlock)) {
+    let _parked = crate::cores::park();
     critical_section::with(|_| {
         // SAFETY: SYSTEM is a fixed register block. The caller changes only the
         // SDIO host bits, and the critical section serializes the

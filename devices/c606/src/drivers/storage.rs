@@ -1,5 +1,11 @@
 //! Sole physical flash owner. Reservations are fixed, never caller-selected.
 //! No access to stock, boot metadata, eFuses or the vendor filesystem is exposed.
+//!
+//! A write or erase stalls the other core for each ROM call (esp-storage's
+//! auto-park) and masks this core's interrupts across the whole call. The
+//! stall can land while the other core holds the scheduler, heap or critical
+//! section lock; an interrupt taken here before the unpark would spin on it
+//! forever. Masked, the writer takes no lock until the other core runs again.
 
 use device_api::storage::AccessError;
 use device_api::storage::Geometry;
@@ -17,7 +23,7 @@ pub struct Backend<'d> {
 impl<'d> Backend<'d> {
     pub fn new(flash: esp_hal::peripherals::FLASH<'d>) -> Self {
         Self {
-            flash: FlashStorage::new(flash),
+            flash: FlashStorage::new(flash).multicore_auto_park(),
         }
     }
     fn address(
@@ -107,9 +113,7 @@ impl OwnedFlash for Backend<'_> {
             bytes.len(),
             FlashStorage::WRITE_SIZE,
         )?;
-        self.flash
-            .write_nor(address, bytes)
-            .map_err(AccessError::Device)
+        crate::cores::masked(|| self.flash.write_nor(address, bytes)).map_err(AccessError::Device)
     }
     fn erase(&mut self, region: Region, offset: usize, length: usize) -> Result<(), Error> {
         let _access = crate::capabilities::power::ACCESS
@@ -117,8 +121,12 @@ impl OwnedFlash for Backend<'_> {
             .map_err(|_| AccessError::Unavailable)?;
         let (base, capacity) = Self::region(region);
         let address = Self::address(base, capacity, offset, length, FlashStorage::ERASE_SIZE)?;
-        self.flash
-            .erase(address, address + length as u32)
-            .map_err(AccessError::Device)
+        // Sector by sector: esp-storage erases aligned 64 KiB as one block,
+        // longer than the GPS ring holds with this core's interrupts masked.
+        let sector = FlashStorage::SECTOR_SIZE;
+        for at in (address..address + length as u32).step_by(sector as usize) {
+            crate::cores::masked(|| self.flash.erase(at, at + sector)).map_err(AccessError::Device)?;
+        }
+        Ok(())
     }
 }

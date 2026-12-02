@@ -2,6 +2,8 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 #[cfg(test)]
 extern crate std;
+#[cfg(feature = "hardware")]
+extern crate alloc;
 #[cfg(any(feature = "hardware", test))]
 pub mod activity;
 #[cfg(feature = "hardware")]

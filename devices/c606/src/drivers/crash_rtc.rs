@@ -21,6 +21,9 @@ use esp_hal::rtc_cntl::SocResetReason;
 use firmware_services::crash_log;
 use firmware_services::storage::RegionAccess;
 
+/// SAFETY: either core, because a panic writes it holding the global
+/// critical section, which one core holds at a time; boot's `take` and
+/// `CRASH CLEAR` reach it on core 0, the only core that runs.
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
 static mut PANIC_RECORD: [u32; device_api::crash::WORDS] = [0; device_api::crash::WORDS];
 

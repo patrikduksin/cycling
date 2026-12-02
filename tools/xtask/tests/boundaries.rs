@@ -102,6 +102,7 @@ const COMPOSERS: &[&str] = &["c606-firmware", "shell-simulator"];
 
 const DEVICE_COMPOSITION: &[&str] = &[
     "devices/c606/src/main.rs",
+    "devices/c606/src/app.rs",
     "devices/c606/src/commands.rs",
     "devices/c606/src/logging.rs",
     "devices/c606/src/trace.rs",
@@ -140,6 +141,12 @@ const STACK_STATE_WAITS: &[&str] = &[
     "wait_link_up",
     "wait_link_down",
 ];
+
+const CORE_OWNERS: &[&str] = &["core 0", "core 1", "either core, because"];
+const CORE_RULE: &str = "the device crate's statics are reached from two cores: open the doc comment of a `static mut`, `unsafe impl Send` or `unsafe impl Sync` with `SAFETY:` and the core that owns it (`core 0`, `core 1`, or `either core, because …`)";
+const APP: &str = "devices/c606/src/app.rs";
+const APP_INTERRUPTS: &[&str] = &["into_async", "set_interrupt_handler"];
+const APP_RULE: &str = "the app core takes no peripheral interrupt: every driver it owns is blocking. Bind interrupts in board.rs, on the radio core";
 
 const CAPABILITY_RULE: &str = "a device-api trait declares how each method is recorded: mark it #[capability(id = N)] (packages/device-api/src/capability.rs)";
 const VANA: &[&str] = &["apps/vana/", "apps/vana-domain/", "apps/vana-draw/"];
@@ -611,6 +618,102 @@ fn stack_waits(file: &syn::File, path: &str) -> Findings {
 }
 
 #[derive(Default)]
+struct CoreOwners {
+    findings: Findings,
+}
+
+impl CoreOwners {
+    fn judge(&mut self, attributes: &[syn::Attribute], span: Span, what: &str) {
+        let doc: Vec<String> = attributes
+            .iter()
+            .filter_map(|attribute| match &attribute.meta {
+                syn::Meta::NameValue(pair) if pair.path.is_ident("doc") => match &pair.value {
+                    syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Str(text),
+                        ..
+                    }) => Some(text.value()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let doc = doc.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+        let owned = doc.split_once("SAFETY:").is_some_and(|(_, owner)| {
+            CORE_OWNERS
+                .iter()
+                .any(|core| owner.trim_start().starts_with(core))
+        });
+        if !owned {
+            self.findings.push((line(span), format!("{what}: {CORE_RULE}")));
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for CoreOwners {
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        if let syn::StaticMutability::Mut(_) = item.mutability {
+            self.judge(&item.attrs, item.ident.span(), &format!("static mut {}", item.ident));
+        }
+        visit::visit_item_static(self, item);
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        if let (Some(unsafety), Some((_, path, _))) = (item.unsafety, &item.trait_)
+            && let Some(last) = path.segments.last()
+            && (last.ident == "Send" || last.ident == "Sync")
+        {
+            self.judge(&item.attrs, unsafety.span, &format!("unsafe impl {}", last.ident));
+        }
+        visit::visit_item_impl(self, item);
+    }
+}
+
+fn core_owners(file: &syn::File, _: &str) -> Findings {
+    let mut visitor = CoreOwners::default();
+    visitor.visit_file(file);
+    visitor.findings
+}
+
+#[derive(Default)]
+struct AppInterrupts {
+    findings: Findings,
+}
+
+impl AppInterrupts {
+    fn judge(&mut self, name: &syn::Ident) {
+        if APP_INTERRUPTS.iter().any(|binds| name == binds) {
+            self.findings
+                .push((line(name.span()), format!("{name} in {APP}: {APP_RULE}")));
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for AppInterrupts {
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        self.judge(&call.method);
+        visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        if let Some(last) = path.path.segments.last() {
+            self.judge(&last.ident);
+        }
+        visit::visit_expr_path(self, path);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        visit::visit_macro(self, mac);
+        visit_macro_arguments(self, mac);
+    }
+}
+
+fn app_interrupts(file: &syn::File, _: &str) -> Findings {
+    let mut visitor = AppInterrupts::default();
+    visitor.visit_file(file);
+    visitor.findings
+}
+
+#[derive(Default)]
 struct Capabilities {
     findings: Findings,
 }
@@ -793,6 +896,8 @@ const RULES: &[(Scope, Check)] = &[
         device_parts,
     ),
     (|path| path.starts_with("devices/c606/"), stack_waits),
+    (|path| path.starts_with("devices/c606/src/"), core_owners),
+    (|path| path == APP, app_interrupts),
     (
         |path| {
             path.starts_with("packages/device-api/src/")
@@ -1096,6 +1201,26 @@ fn stack_waits_belong_to_the_network_task() {
             "{helper}"
         );
     }
+}
+
+#[test]
+fn shared_statics_name_the_core_that_owns_them() {
+    let flagged = "static mut A: u32 = 0;\n/// SAFETY: the pass owns it.\nstatic mut B: u32 = 0;\nstruct C;\n// SAFETY: core 0 only.\nunsafe impl Send for C {}\nunsafe impl core::marker::Sync for C {}\nfn f() {\n    static mut D: u8 = 0;\n}\n";
+    assert_eq!(lines(core_owners(&parsed(flagged), "")), [1, 3, 6, 7, 9]);
+    for owned in [
+        "/// Kept across resets.\n/// SAFETY: core 0: boot and the pass reach it.\nstatic mut A: u32 = 0;",
+        "/// SAFETY: core 1, the pass's.\nunsafe impl Send for C {}",
+        "/// SAFETY: either core,\n/// because a lock guards it.\nunsafe impl Sync for C {}",
+        "static A: u32 = 0;\nunsafe impl Trusted for C {}\nimpl Send for C {}",
+    ] {
+        assert!(core_owners(&parsed(owned), "").is_empty(), "{owned}");
+    }
+}
+
+#[test]
+fn the_app_core_binds_no_interrupt() {
+    let app = "fn run(uart: Uart) {\n    let uart = uart.into_async();\n    Uart::set_interrupt_handler(&mut uart, on_byte);\n    log::info!(\"{}\", f.into_async());\n    uart.write(b\"into_async\");\n}\n";
+    assert_eq!(lines(app_interrupts(&parsed(app), APP)), [2, 3, 4]);
 }
 
 #[test]

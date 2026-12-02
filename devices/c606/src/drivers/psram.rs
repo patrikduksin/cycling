@@ -50,6 +50,9 @@ static KEPT_SPAN: critical_section::Mutex<RefCell<Option<Kept>>> =
 
 /// Where the trace's spool ring and open block lie: their offsets and
 /// lengths in PSRAM, then a check over them.
+///
+/// SAFETY: core 0: boot's `init` reads it, and the trace writes it from
+/// the pass, which runs there.
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
 static mut KEPT: [u32; 5] = [0; 5];
 const KEPT_SEAL: u32 = 0x5452_4b31;

@@ -67,7 +67,8 @@ Never ssh to the host to run tools there by hand. An explicit `--port` or
 `STATUS` reports `reset=` and `crash=` after a panic; `CYCLING_RESET` in the
 boot log says why the device restarted. A panic also keeps a record in RTC
 memory that outlives its reset: `CRASH` reads it back with the build commit
-and archived ELF name, uptime, file and line, the start of the message and up
+and archived ELF name, uptime, the core that panicked (`core=0` radio, `core=1` app),
+file and line, the start of the message and up
 to 24 return addresses, and `this_boot=true` when it caused this boot's reset.
 The next boot also copies it to flash, so it stays until the next panic or
 `CRASH CLEAR`, even after the device is switched off; no logs need to have

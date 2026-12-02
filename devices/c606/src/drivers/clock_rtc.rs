@@ -14,6 +14,8 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use esp_hal::rtc_cntl::SocResetReason;
 use firmware_services::network_time::{self, Clock, RETAINED_WORDS, Retained};
 
+/// SAFETY: either core, because boot's `restore` reaches it on core 0
+/// before the app core starts, and from then on only the pass's `keep`.
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
 static mut RETAINED: [u32; RETAINED_WORDS] = [0; RETAINED_WORDS];
 

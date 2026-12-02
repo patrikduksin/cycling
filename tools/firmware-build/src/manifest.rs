@@ -148,6 +148,8 @@ pub struct Device {
     pub flash_freq: String,
     pub app_partition: String,
     pub stack_budget: u64,
+    /// Bytes of the app core's stack, a static in internal RAM.
+    pub app_stack: u64,
     /// Variant name and the cargo feature it adds, in manifest order.
     pub variants: Vec<(String, String)>,
     pub partition_table: u64,
@@ -392,6 +394,7 @@ fn build(raw: &Value, root: &Path) -> Result<Device, Error> {
             "flash",
             "app_partition",
             "stack_budget",
+            "app_stack",
         ],
         &["variants"],
     )?;
@@ -457,6 +460,7 @@ fn build(raw: &Value, root: &Path) -> Result<Device, Error> {
         flash_freq: string(field(flash, "freq"), "[build].flash.freq")?,
         app_partition: string(field(spec, "app_partition"), "[build].app_partition")?,
         stack_budget: uint(field(spec, "stack_budget"), "[build].stack_budget")?,
+        app_stack: uint(field(spec, "app_stack"), "[build].app_stack")?,
         variants,
         partition_table: uint(field(layout, "table"), "[partitions].table")?,
         partitions,

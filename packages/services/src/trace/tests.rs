@@ -109,13 +109,26 @@ fn sample() -> Vec<Event<'static>> {
         Event::Activity(Activity {
             simulated: false,
             window_ms: 5_004,
-            wakes: 1_210,
-            awake_us: Some(212_000),
-            main_us: Some(230_000),
-            radio_us: Some(41_000),
-            idle_us: Some(4_700_000),
-            switches: Some(2_400),
-            ticks: Some(1_300),
+            cores: [
+                CoreTime {
+                    wakes: 1_210,
+                    awake_us: Some(212_000),
+                    main_us: Some(230_000),
+                    radio_us: Some(41_000),
+                    idle_us: Some(4_700_000),
+                    switches: Some(2_400),
+                    ticks: Some(1_300),
+                },
+                CoreTime {
+                    wakes: 3,
+                    awake_us: Some(1_000),
+                    main_us: Some(1_200),
+                    radio_us: Some(0),
+                    idle_us: Some(4_990_000),
+                    switches: Some(6),
+                    ticks: Some(0),
+                },
+            ],
             hooks_us: Some(900),
             consumers: Consumers {
                 cpu_mhz: Some(240),

@@ -43,7 +43,7 @@ use firmware_services::trace::recorder::{Recorder, Sink};
 use firmware_services::trace::redact;
 use firmware_services::trace::spool::{self, Card, Spool, Staging};
 use firmware_services::trace::tail;
-use firmware_services::trace::{Activity, Consumers, Event, Gnss, Health, Vitals};
+use firmware_services::trace::{Activity, Consumers, CoreTime, Event, Gnss, Health, Vitals};
 use firmware_shell::storage::{Error as StoreError, Loaded, Settings, Store};
 use std::cell::RefCell;
 use std::cell::RefMut;
@@ -1946,7 +1946,13 @@ impl Session {
         let activity = Activity {
             simulated: true,
             window_ms: u32::try_from(now - window.start_ms).unwrap_or(u32::MAX),
-            wakes: window.passes,
+            cores: [
+                CoreTime::default(),
+                CoreTime {
+                    wakes: window.passes,
+                    ..CoreTime::default()
+                },
+            ],
             consumers: Consumers {
                 backlight: self.power.0.borrow().brightness,
                 frames: frames.wrapping_sub(window.frames),

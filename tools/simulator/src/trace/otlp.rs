@@ -10,7 +10,7 @@
 use crate::recording::json;
 use crate::trace::story::Story;
 use crate::trace::timeline::{Kind, Timeline, Window, field};
-use firmware_services::trace::{self, Health};
+use firmware_services::trace::{self, CoreTime, Health};
 use serde::Serialize;
 use serde_json::value::RawValue;
 use std::fmt;
@@ -183,21 +183,43 @@ pub fn export(timeline: &Timeline, story: &Story) -> Requests {
             .collect();
         metrics.push(gauge(&format!("vana.health.{name}"), unit, &points));
     }
-    let activity: [Metric<Window>; 6] = [
-        ("wakeups", "1/s", |w| Some(per_second(w, w.activity.wakes))),
-        ("ticks", "1/s", |w| Some(per_second(w, w.activity.ticks?))),
-        ("awake", "1", |w| share(w, w.activity.awake_us)),
-        ("radio", "1", |w| share(w, w.activity.radio_us)),
-        ("idle", "1", |w| share(w, w.activity.idle_us)),
-        ("backlight", "%", |w| {
-            Some(f64::from(w.activity.consumers.backlight))
-        }),
+    let backlight: Vec<String> = timeline
+        .activity
+        .iter()
+        .map(|w| {
+            number(
+                nanos(w.end_ms),
+                f64::from(w.activity.consumers.backlight),
+                &[],
+            )
+        })
+        .collect();
+    metrics.push(gauge("vana.activity.backlight", "%", &backlight));
+    type CoreMetric = (
+        &'static str,
+        &'static str,
+        fn(&Window, &CoreTime) -> Option<f64>,
+    );
+    let per_core: [CoreMetric; 5] = [
+        ("wakeups", "1/s", |w, c| Some(per_second(w, c.wakes))),
+        ("ticks", "1/s", |w, c| Some(per_second(w, c.ticks?))),
+        ("awake", "1", |w, c| share(w, c.awake_us)),
+        ("radio", "1", |w, c| share(w, c.radio_us)),
+        ("idle", "1", |w, c| share(w, c.idle_us)),
     ];
-    for (name, unit, read) in activity {
+    for (name, unit, read) in per_core {
         let points: Vec<String> = timeline
             .activity
             .iter()
-            .filter_map(|w| Some(number(nanos(w.end_ms), read(w)?, &[])))
+            .flat_map(|w| {
+                trace::CORE_NAMES
+                    .into_iter()
+                    .zip(&w.activity.cores)
+                    .filter(|(_, time)| time.ran())
+                    .filter_map(|(core, time)| {
+                        Some(number(nanos(w.end_ms), read(w, time)?, &[("core", core)]))
+                    })
+            })
             .collect();
         metrics.push(gauge(&format!("vana.activity.{name}"), unit, &points));
     }

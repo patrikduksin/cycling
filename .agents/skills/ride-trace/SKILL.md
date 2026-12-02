@@ -382,13 +382,14 @@ what that costs in each device state.
 1. Get the trace of that session (step 1).
 2. Run `cargo dev trace summary <trace>` and read three blocks:
    - `activity by device state`: for each state (home idle, riding, paused,
-     screen off, charging standby), executor wakeups and timer interrupts a
-     second, and the share of the CPU awake in the executor, in the radio
-     drivers and idle (the CPU waiting for an interrupt). Then one line per
+     screen off, charging standby) and each core that ran (`radio core`,
+     `app core`), executor wakeups and timer interrupts a second, and the
+     share of that core awake in the executor, in the radio drivers and idle
+     (the core waiting for an interrupt). Then one line per
      task: `task gps: home idle 100/s 0.4%, screen off 100/s 0.3%`.
    - `battery flags`: a task that wakes 10 times a second or more, or takes
      1% of the CPU or more, while the screen is dark; the radio drivers over
-     1% while dark; a falling heap; an error counter that rose; passes over
+     1% of a core while dark; a falling heap; an error counter that rose; passes over
      100 ms.
    - `health`: memory, the slowest pass, frame and card write, error
      counters, the spool's fullest point and the signal range.

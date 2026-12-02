@@ -5,12 +5,14 @@
 //! trace's activity record every few seconds. A poll's time includes every
 //! interrupt taken and every higher-priority thread run during it.
 //!
-//! The executor's hooks run in its thread and the scheduler's in its
-//! interrupt, on the one core the RTOS runs, so each counter has one writer
-//! at a time: a hook loads and stores, and taking the scheduler's counters
-//! masks interrupts. The scheduler's hooks stay in flash: it raises them at
-//! interrupt priority 1, which a flash operation's critical section masks
-//! while the cache is off.
+//! Each core counts in a block of its own. The executor's hooks run in its
+//! thread and the scheduler's in its interrupt, so a block has one writer
+//! at a time, its own core. A hook adds with `fetch_add` and a take swaps,
+//! so the reader may run on either core; only the owning core closes the
+//! running thread's time, since each core has its own cycle counter. The
+//! scheduler's hooks stay in flash: it raises them at interrupt priority 1,
+//! which a flash operation's critical section masks while the cache is off.
+use crate::cores::Core;
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
 
 /// The tasks composition spawns, by their names in the trace.
@@ -66,6 +68,25 @@ impl Task {
             Self::Http => "http",
         }
     }
+
+    /// The core the task runs on; [`spawn`] refuses any other.
+    pub const fn core(self) -> Core {
+        match self {
+            Self::Main
+            | Self::Console
+            | Self::Power
+            | Self::Positioning
+            | Self::Io
+            | Self::Bluetooth
+            | Self::WifiConnection
+            | Self::WifiStation
+            | Self::WifiAccessPoint
+            | Self::WifiVerify
+            | Self::TimeSync
+            | Self::Dhcp
+            | Self::Http => Core::Radio,
+        }
+    }
 }
 
 /// Tasks counted apart; one spawned beyond them counts in none.
@@ -89,15 +110,18 @@ impl Cycles {
         }
     }
 
+    /// A take between the two halves moves a carry to the next window
+    /// but never loses it.
     fn add(&self, cycles: u32) {
-        let total = u64::from(self.low.load(Relaxed)) + u64::from(cycles);
-        let high = self
-            .high
-            .load(Relaxed)
-            .wrapping_add((total >> FOLD_BITS) as u32);
-        self.high.store(high, Relaxed);
-        self.low
-            .store((total & ((1 << FOLD_BITS) - 1)) as u32, Relaxed);
+        const MASK: u32 = (1 << FOLD_BITS) - 1;
+        self.high.fetch_add(cycles >> FOLD_BITS, Relaxed);
+        let mut carry = 0;
+        self.low.update(Relaxed, Relaxed, |low| {
+            let sum = low + (cycles & MASK);
+            carry = sum >> FOLD_BITS;
+            sum & MASK
+        });
+        self.high.fetch_add(carry, Relaxed);
     }
 
     fn take(&self) -> u64 {
@@ -220,8 +244,7 @@ impl Counters {
     }
 
     fn poll_start(&self, now: u32) {
-        self.wakes
-            .store(self.wakes.load(Relaxed).wrapping_add(1), Relaxed);
+        self.wakes.fetch_add(1, Relaxed);
         self.woke_at.store(now, Relaxed);
     }
 
@@ -236,8 +259,7 @@ impl Counters {
             .position(|slot| slot.id.load(Relaxed) == id)
             .unwrap_or(SLOTS);
         if let Some(slot) = self.slots.get(index) {
-            slot.polls
-                .store(slot.polls.load(Relaxed).wrapping_add(1), Relaxed);
+            slot.polls.fetch_add(1, Relaxed);
         }
         self.polled.store(index as u32, Relaxed);
         self.poll_began.store(now, Relaxed);
@@ -279,8 +301,7 @@ impl Counters {
             Thread::Radio
         };
         self.switch(next, now);
-        self.switches
-            .store(self.switches.load(Relaxed).wrapping_add(1), Relaxed);
+        self.switches.fetch_add(1, Relaxed);
     }
 
     fn thread_end(&self, now: u32) {
@@ -292,15 +313,13 @@ impl Counters {
     }
 
     fn tick(&self) {
-        self.ticks
-            .store(self.ticks.load(Relaxed).wrapping_add(1), Relaxed);
+        self.ticks.fetch_add(1, Relaxed);
     }
 
-    /// Everything counted since the last take, at `now` in cycles of a
-    /// CPU at `mhz`; the thread running now is counted up to `now`. On the
-    /// device the scheduler's interrupt must not run meanwhile.
-    fn take(&self, now: u32, mhz: u32) -> Taken {
-        let us = |cycles: u64| u32::try_from(cycles / u64::from(mhz.max(1))).unwrap_or(u32::MAX);
+    /// Count the thread running now up to `now`, in this core's cycles.
+    /// Only the owning core calls it, with its scheduler's interrupt
+    /// masked.
+    fn close(&self, now: u32) {
         self.switch(
             match self.thread.load(Relaxed) {
                 t if t == Thread::Idle as u8 => Thread::Idle,
@@ -310,6 +329,11 @@ impl Counters {
             },
             now,
         );
+    }
+
+    /// Everything counted since the last take, in µs of a CPU at `mhz`.
+    fn take(&self, mhz: u32) -> Taken {
+        let us = |cycles: u64| u32::try_from(cycles / u64::from(mhz.max(1))).unwrap_or(u32::MAX);
         let mut taken = Taken {
             wakes: self.wakes.swap(0, Relaxed),
             awake_us: us(self.awake.take()),
@@ -474,8 +498,7 @@ impl Stages {
     fn end(&self, stage: Stage, now: u32) {
         let took = now.wrapping_sub(self.marked.swap(now, Relaxed));
         let slot = &self.slots[stage as usize];
-        slot.runs
-            .store(slot.runs.load(Relaxed).wrapping_add(1), Relaxed);
+        slot.runs.fetch_add(1, Relaxed);
         slot.busy.add(took);
         slot.max.fetch_max(took, Relaxed);
     }
@@ -503,23 +526,37 @@ pub use device::*;
 #[cfg(feature = "hardware")]
 mod device {
     use super::{Counters, Stage, StageTime, Stages, Taken, Task};
+    use crate::cores::Core;
     use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
     use esp_hal::xtensa_lx::timer::get_cycle_count as cycles;
 
-    static COUNTERS: Counters = Counters::new();
+    /// One block per core, by [`Core`].
+    static COUNTERS: [Counters; 2] = [const { Counters::new() }; 2];
     static STAGES: Stages = Stages::new();
     /// What one counting hook costs, in cycles, as [`calibrate`] measured.
     static HOOK_CYCLES: AtomicU32 = AtomicU32::new(0);
     static PASS_BEGAN_US: AtomicU32 = AtomicU32::new(0);
     static PASS_MAX_US: AtomicU32 = AtomicU32::new(0);
 
-    /// Spawn `token` as `task`, under that name in the trace.
+    fn counters() -> &'static Counters {
+        &COUNTERS[Core::current() as usize]
+    }
+
+    /// Spawn `token` as `task`, under that name in the trace, on the core
+    /// [`Task::core`] places it.
     pub fn spawn<S>(
         spawner: embassy_executor::Spawner,
         task: Task,
         token: embassy_executor::SpawnToken<S>,
     ) {
-        COUNTERS.name(token.id(), task);
+        let core = Core::current();
+        assert!(
+            core == task.core(),
+            "{} spawned on the {core:?} core, placed on the {:?} core",
+            task.name(),
+            task.core()
+        );
+        counters().name(token.id(), task);
         spawner.spawn(token);
     }
 
@@ -529,15 +566,20 @@ mod device {
             core::task::Poll::Ready(embassy_executor::raw::task_from_waker(context.waker()).id())
         })
         .await;
-        COUNTERS.name(id, task);
+        counters().name(id, task);
     }
 
-    /// The counters since the last take, and what counting them cost.
-    pub fn take() -> (Taken, u32) {
+    /// Each core's counters since the last take, by [`Core`], and what
+    /// counting them cost. The other core's running thread counts in its
+    /// next window.
+    pub fn take() -> ([Taken; 2], u32) {
         let mhz = esp_hal::clock::cpu_clock().as_mhz();
-        let taken = critical_section::with(|_| COUNTERS.take(cycles(), mhz));
-        let hooks_us =
-            u64::from(taken.calls) * u64::from(HOOK_CYCLES.load(Relaxed)) / u64::from(mhz.max(1));
+        let taken = critical_section::with(|_| {
+            counters().close(cycles());
+            Core::ALL.map(|core| COUNTERS[core as usize].take(mhz))
+        });
+        let calls: u64 = taken.iter().map(|core| u64::from(core.calls)).sum();
+        let hooks_us = calls * u64::from(HOOK_CYCLES.load(Relaxed)) / u64::from(mhz.max(1));
         (taken, u32::try_from(hooks_us).unwrap_or(u32::MAX))
     }
 
@@ -599,17 +641,17 @@ mod device {
 
     #[unsafe(no_mangle)]
     fn _embassy_trace_poll_start(_executor: u32) {
-        COUNTERS.poll_start(cycles());
+        counters().poll_start(cycles());
     }
 
     #[unsafe(no_mangle)]
     fn _embassy_trace_executor_idle(_executor: u32) {
-        COUNTERS.executor_idle(cycles());
+        counters().executor_idle(cycles());
     }
 
     #[unsafe(no_mangle)]
     fn _embassy_trace_task_new(_executor: u32, task: u32) {
-        COUNTERS.task_new(task);
+        counters().task_new(task);
     }
 
     #[unsafe(no_mangle)]
@@ -617,12 +659,12 @@ mod device {
 
     #[unsafe(no_mangle)]
     fn _embassy_trace_task_exec_begin(_executor: u32, task: u32) {
-        COUNTERS.exec_begin(task, cycles());
+        counters().exec_begin(task, cycles());
     }
 
     #[unsafe(no_mangle)]
     fn _embassy_trace_task_exec_end(_executor: u32, _task: u32) {
-        COUNTERS.exec_end(cycles());
+        counters().exec_end(cycles());
     }
 
     #[unsafe(no_mangle)]
@@ -632,25 +674,25 @@ mod device {
 
     impl rtos_trace::RtosTrace for Scheduler {
         fn start() {
-            COUNTERS.scheduler_start(cycles());
+            counters().scheduler_start(cycles());
         }
         fn stop() {}
         fn task_new(id: u32) {
-            COUNTERS.thread_new(id);
+            counters().thread_new(id);
         }
         fn task_send_info(_: u32, _: rtos_trace::TaskInfo) {}
         fn task_new_stackless(_: u32, _: &'static str, _: u32) {}
         fn task_terminate(_: u32) {}
         fn task_exec_begin(id: u32) {
-            COUNTERS.thread_begin(id, cycles());
+            counters().thread_begin(id, cycles());
         }
         fn task_exec_end() {
-            COUNTERS.thread_end(cycles());
+            counters().thread_end(cycles());
         }
         fn task_ready_begin(_: u32) {}
         fn task_ready_end(_: u32) {}
         fn system_idle() {
-            COUNTERS.idle(cycles());
+            counters().idle(cycles());
         }
         fn isr_enter() {}
         fn isr_exit() {}
@@ -659,7 +701,7 @@ mod device {
         fn marker(_: u32) {}
         fn marker_begin(id: u32) {
             if id == esp_rtos::TraceEvents::TimerTickHandler as u32 {
-                COUNTERS.tick();
+                counters().tick();
             }
         }
         fn marker_end(_: u32) {}
@@ -689,7 +731,7 @@ mod tests {
         counters.exec_begin(0x100, 240_000);
         counters.exec_end(242_400);
         counters.executor_idle(242_400);
-        let taken = counters.take(480_000, MHZ);
+        let taken = counters.take(MHZ);
         assert_eq!((taken.wakes, taken.awake_us), (2, 22));
         assert_eq!(
             taken.tasks[0],
@@ -707,7 +749,7 @@ mod tests {
                 busy_us: 1
             })
         );
-        let again = counters.take(480_000, MHZ);
+        let again = counters.take(MHZ);
         assert_eq!(again.tasks, [None; SLOTS], "a take starts the next window");
     }
 
@@ -758,7 +800,8 @@ mod tests {
         counters.idle(5_040);
         counters.tick();
         counters.thread_begin(0xa, 240_000);
-        let taken = counters.take(264_000, MHZ);
+        counters.close(264_000);
+        let taken = counters.take(MHZ);
         assert_eq!(
             (taken.main_us, taken.radio_us, taken.idle_us),
             (10 + 100, 9, 979)
@@ -775,7 +818,7 @@ mod tests {
             counters.exec_begin(1, at);
             counters.exec_end(at.wrapping_add(0x8000_0000));
         }
-        let taken = counters.take(0, MHZ);
+        let taken = counters.take(MHZ);
         assert_eq!(
             taken.tasks[0].map(|task| task.busy_us),
             Some((10 * 0x8000_0000u64 / u64::from(MHZ)) as u32)
@@ -790,7 +833,7 @@ mod tests {
         }
         counters.exec_begin(SLOTS as u32 + 1, 0);
         counters.exec_end(240);
-        let taken = counters.take(240, MHZ);
+        let taken = counters.take(MHZ);
         assert!(taken.tasks.iter().all(Option::is_none), "{taken:?}");
     }
 }

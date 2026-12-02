@@ -367,6 +367,11 @@ pub struct Parts {
     pub reset: device_api::crash::Reset,
     pub crash: device_api::crash::Marker,
 }
+/// `Parts` moves to the app core whole, so every handle in it is `Send`.
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<Parts>();
+};
 pub async fn start(spawner: embassy_executor::Spawner) -> Parts {
     let board = init();
     use crate::activity::{Task, spawn};
@@ -413,7 +418,6 @@ pub async fn start(spawner: embassy_executor::Spawner) -> Parts {
             );
         }
     }
-    let stack = stacks.map(|stacks| stacks.station);
     spawn(
         spawner,
         Task::Bluetooth,
@@ -431,7 +435,9 @@ pub async fn start(spawner: embassy_executor::Spawner) -> Parts {
         ble: Ble,
         positioning: Positioning,
         server: crate::drivers::exchange::Server,
-        access_point: AccessPoint { started: stack },
+        access_point: AccessPoint {
+            started: stacks.is_some(),
+        },
         power: Power,
         power_control: Power,
         sensors: Sensors,
@@ -479,27 +485,27 @@ impl device_api::ble_transport::Ble for Ble {
 pub use crate::capabilities::ant::Ant;
 /// The soft access point for the phone companion, and where its server is reached.
 pub struct AccessPoint {
-    started: Option<embassy_net::Stack<'static>>,
+    started: bool,
 }
 impl device_api::server::AccessPoint for AccessPoint {
     fn start(
         &mut self,
         config: device_api::server::AccessPointConfig,
     ) -> Result<(), device_api::observation::Error> {
-        if self.started.is_none() {
+        if !self.started {
             return Err(device_api::observation::Error::Failed);
         }
         let _access = crate::capabilities::power::ACCESS.enter()?;
         crate::drivers::wifi::access_point_request(Some(config))
     }
     fn stop(&mut self) -> Result<(), device_api::observation::Error> {
-        if self.started.is_none() {
+        if !self.started {
             return Ok(());
         }
         crate::drivers::wifi::access_point_request(None)
     }
     fn state(&self) -> device_api::server::AccessPointState {
-        if self.started.is_none() {
+        if !self.started {
             return device_api::server::AccessPointState::Failed;
         }
         crate::drivers::wifi::access_point_state()
@@ -510,11 +516,9 @@ impl device_api::server::AccessPoint for AccessPoint {
             device_api::server::AccessPointState::Up { .. }
         )
         .then_some(crate::drivers::wifi::AP_ADDRESS);
-        let station = self
-            .started
-            .filter(|_| crate::drivers::wifi::online())
-            .and_then(|stack| stack.config_v4())
-            .map(|config| config.address.address().octets());
+        let station = (self.started && crate::drivers::wifi::online())
+            .then(crate::drivers::wifi::station_address)
+            .flatten();
         device_api::server::Reach {
             access_point,
             station,

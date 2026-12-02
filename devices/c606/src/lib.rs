@@ -8,6 +8,8 @@ pub mod activity;
 pub mod board;
 #[cfg(feature = "hardware")]
 pub mod capabilities;
+#[cfg(any(feature = "hardware", test))]
+pub mod cores;
 pub mod drivers;
 /// What this device is fitted with, from its `device.toml` (build.rs).
 pub mod fitted {

@@ -228,7 +228,7 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::FirmwareShell
         let _ = write!(
             out,
             " display_frame_us={frame_us} display_wait_us={wait_us} display_frame_max_us={frame_max_us} stack_untouched={} ",
-            crate::device::stack::untouched()
+            crate::device::stack::Region::main().untouched()
         );
         let _ = crate::device::drivers::sdmmc::HEALTH.write(&mut out);
         let logs = crate::logging::stats();
@@ -329,7 +329,7 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::FirmwareShell
                         &PANEL,
                         &data,
                         &now,
-                        &device::stack::depth,
+                        &|run: &mut dyn FnMut()| device::stack::Region::main().depth(run),
                         out,
                     );
                     "OK"
@@ -420,7 +420,7 @@ fn crash(system: &mut crate::FirmwareShell, out: &mut dyn Write) -> &'static str
     let (record, source) = record;
     let _ = write!(
         out,
-        "kind={} this_boot={} source={} version={} commit={} elf={}{} uptime_ms={} location={}:{} frames={} pcs=",
+        "kind={} this_boot={} source={} version={} commit={} elf={}{} uptime_ms={} core={} location={}:{} frames={} pcs=",
         record.kind.name(),
         // Boot marks the record reported, so ask what this boot's
         // reset was blamed on.
@@ -436,6 +436,7 @@ fn crash(system: &mut crate::FirmwareShell, out: &mut dyn Write) -> &'static str
         record.commit(),
         record.build.suffix(),
         record.uptime_ms,
+        record.core,
         record.file(),
         record.line,
         record.pcs().len(),

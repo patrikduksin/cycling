@@ -109,7 +109,8 @@ FrameTime: frames mean_us
 Cost: evictions high_water
 Health: simulated heap_free heap_min psram_free frame_max_us pass_max_us gps_sentences gps_overflows gps_uart_errors companion_errors card_write_max_us card_recoveries spool_used spool_size wifi wifi_rssi ble_rssi
 Consumers: cpu_mhz backlight frames gnss wifi access_point ble ant ant_scanning ant_channels slept_ms
-Activity: simulated window_ms wakes awake_us main_us radio_us idle_us switches ticks hooks_us consumers";
+CoreTime: wakes awake_us main_us radio_us idle_us switches ticks
+Activity: simulated window_ms cores hooks_us consumers";
     assert_eq!(
         fields.join("\n"),
         pinned,

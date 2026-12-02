@@ -1105,30 +1105,38 @@ fn window(window: &Window) -> String {
     let share = |us: u32| percent(f64::from(us) / (span_ms * 1000) as f64);
     let per_s = |count: u32| rate(f64::from(count) * 1000.0 / span_ms as f64);
     let mut text = format!(
-        "{}{}: {} wakeups",
+        "{}{}:",
         if a.simulated { "simulated " } else { "" },
         duration(span_ms),
-        per_s(a.wakes),
     );
-    if let Some(ticks) = a.ticks {
-        let _ = write!(text, ", {} ticks", per_s(ticks));
+    let mut cores = Vec::new();
+    for (name, core) in trace::CORE_NAMES.into_iter().zip(&a.cores) {
+        if !core.ran() {
+            continue;
+        }
+        let mut part = format!("{name} core {} wakeups", per_s(core.wakes));
+        if let Some(ticks) = core.ticks {
+            let _ = write!(part, ", {} ticks", per_s(ticks));
+        }
+        if let Some(switches) = core.switches {
+            let _ = write!(part, ", {} switches", per_s(switches));
+        }
+        for (name, us) in [
+            ("awake", core.awake_us),
+            ("main", core.main_us),
+            ("radio", core.radio_us),
+            ("idle", core.idle_us),
+        ] {
+            if let Some(us) = us {
+                let _ = write!(part, ", {name} {}", share(us));
+            }
+        }
+        cores.push(part);
     }
-    if let Some(switches) = a.switches {
-        let _ = write!(text, ", {} switches", per_s(switches));
+    if let Some(hooks) = a.hooks_us {
+        cores.push(format!("counting {}", share(hooks)));
     }
-    let cpu: Vec<String> = [
-        ("awake", a.awake_us),
-        ("main", a.main_us),
-        ("radio", a.radio_us),
-        ("idle", a.idle_us),
-        ("counting", a.hooks_us),
-    ]
-    .into_iter()
-    .filter_map(|(name, us)| Some(format!("{name} {}", share(us?))))
-    .collect();
-    if !cpu.is_empty() {
-        let _ = write!(text, ", {}", cpu.join(", "));
-    }
+    let _ = write!(text, " {}", cores.join("; "));
     let tasks: Vec<String> = window
         .tasks
         .iter()

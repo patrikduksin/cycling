@@ -19,6 +19,31 @@ fn esp(error: impl std::fmt::Display) -> String {
     format!("espflash: {error}")
 }
 
+/// espflash's own seven reset-and-sync attempts give up well inside this;
+/// past it the connect is blocked on a chip that never reached the ROM.
+const CONNECT_DEADLINE: Duration = Duration::from_secs(60);
+
+/// Run `connect` on its own thread and give up after `deadline`. A connect
+/// blocked for good keeps its thread and the port until this process exits.
+fn within<T: Send + 'static>(
+    deadline: Duration,
+    connect: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(connect()));
+    match receiver.recv_timeout(deadline) {
+        Ok(connected) => connected,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(format!(
+            "the device did not enter ROM download mode within {} s of a USB reset: a stalled \
+             CPU never reaches the ROM, and only a power cycle clears the stall",
+            deadline.as_secs()
+        )),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err("the ROM connect thread panicked".into())
+        }
+    }
+}
+
 impl Rom {
     pub fn enter(port: &usb::Port, scratch: &Path) -> Result<(Rom, String)> {
         let ids = usb::usb_ids(port.path()).ok_or(format!("{port} is not a USB serial port"))?;
@@ -41,9 +66,9 @@ impl Rom {
             ResetBeforeOperation::UsbReset,
             115_200,
         );
-        let mut flasher =
-            Flasher::connect(connection, true, true, false, Some(Chip::Esp32s3), None)
-                .map_err(esp)?;
+        let mut flasher = within(CONNECT_DEADLINE, move || {
+            Flasher::connect(connection, true, true, false, Some(Chip::Esp32s3), None).map_err(esp)
+        })?;
         let identity = match identify(&mut flasher) {
             Ok(identity) => identity,
             Err(error) => {
@@ -189,5 +214,35 @@ pub(crate) fn allowed(write: &Write, range: Range, layout: &Layout) -> Result<()
             range.offset
         )),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::within;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_connect_that_never_returns_fails_at_its_deadline_naming_a_power_cycle() {
+        let began = Instant::now();
+        let error = within(Duration::from_millis(50), || -> crate::Result<()> {
+            std::thread::sleep(Duration::from_secs(5));
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(began.elapsed() < Duration::from_secs(2));
+        assert!(error.contains("ROM download mode within 0 s"), "{error}");
+        assert!(error.contains("power cycle"), "{error}");
+    }
+
+    #[test]
+    fn a_connect_that_answers_returns_its_result() {
+        assert_eq!(within(Duration::from_secs(5), || Ok(7)), Ok(7));
+        assert_eq!(
+            within(Duration::from_secs(5), || -> crate::Result<()> {
+                Err("refused".into())
+            }),
+            Err("refused".into())
+        );
     }
 }

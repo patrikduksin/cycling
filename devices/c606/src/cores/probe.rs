@@ -18,7 +18,8 @@ pub enum Mode {
     /// Stress, and parks the radio core for 1 ms every 50 loops, checking
     /// that the park leaves its stall fields clear.
     Park,
-    /// Panics on the app core.
+    /// Stresses for a second, so the command's reply leaves first, then
+    /// panics on the app core.
     Panic,
 }
 
@@ -51,22 +52,32 @@ pub async fn run() {
                 )
                 .await;
             }
-            mode @ (Mode::Stress | Mode::Park) => {
-                embassy_time::Timer::after_millis(1).await;
-                let loops = LOOPS.fetch_add(1, Relaxed);
-                critical_section::with(|cs| {
-                    let sections = SECTIONS.borrow(cs);
-                    sections.set(sections.get().wrapping_add(1));
-                });
-                let block = alloc::boxed::Box::new([loops as u8; 48]);
-                core::hint::black_box(&block);
-                drop(block);
-                if mode == Mode::Park && loops % 50 == 0 {
-                    hold_parked();
+            mode @ (Mode::Stress | Mode::Park) => stress(mode == Mode::Park).await,
+            Mode::Panic => {
+                let until = embassy_time::Instant::now() + embassy_time::Duration::from_secs(1);
+                while embassy_time::Instant::now() < until {
+                    stress(false).await;
                 }
+                crate::drivers::crash_rtc::controlled_panic()
             }
-            Mode::Panic => crate::drivers::crash_rtc::controlled_panic(),
         }
+    }
+}
+
+/// One loop through the scheduler, the critical section and the heap; with
+/// `park`, every 50th parks the radio core for 1 ms.
+async fn stress(park: bool) {
+    embassy_time::Timer::after_millis(1).await;
+    let loops = LOOPS.fetch_add(1, Relaxed);
+    critical_section::with(|cs| {
+        let sections = SECTIONS.borrow(cs);
+        sections.set(sections.get().wrapping_add(1));
+    });
+    let block = alloc::boxed::Box::new([loops as u8; 48]);
+    core::hint::black_box(&block);
+    drop(block);
+    if park && loops % 50 == 0 {
+        hold_parked();
     }
 }
 

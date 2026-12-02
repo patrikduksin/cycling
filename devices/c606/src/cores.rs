@@ -279,6 +279,19 @@ mod device {
         esp_hal::system::software_reset()
     }
 
+    /// Clear both cores' stall fields, first thing at boot on the radio core.
+    /// A reset that keeps the RTC domain keeps them: a stalled app core would
+    /// only wait for `start_app`, but a stalled radio core never runs this,
+    /// so a core reset while the app core holds it parked (a timer-group
+    /// watchdog, a USB reset from the host) still strands the chip until a
+    /// power-on, brownout or RTC watchdog reset. Panics release it first
+    /// ([`reset_after_panic`]).
+    pub fn clear_stalls() {
+        let mut control = cpu_control();
+        control.unpark_core(Cpu::AppCpu);
+        control.unpark_core(Cpu::ProCpu);
+    }
+
     /// By claimant core: parks taken since boot and the slowest answer in µs.
     pub fn park_stats() -> [(u32, u32); 2] {
         Core::ALL.map(|core| {

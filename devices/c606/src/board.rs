@@ -63,6 +63,7 @@ fn init() -> Resources {
     // Rendering is CPU-bound (#167): 240 MHz takes a Home frame from about
     // 15 to 10 ms. Peripheral clocks come from APB and do not change.
     let p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::_240MHz));
+    crate::cores::clear_stalls();
     crate::drivers::sleep::initialize(p.LPWR, p.RTC_TIMER);
     let reset = crash_rtc::reset();
     let mut storage = crate::drivers::storage::Backend::new(p.FLASH);

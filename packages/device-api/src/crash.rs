@@ -21,7 +21,7 @@
 //! | 10..20 | the file path's last 40 bytes, from a `/` when cut |
 //! | 20..52 | the message's first 128 bytes, control characters as spaces |
 //! | 52..76 | up to `FRAMES` return addresses |
-//! | 76 | zero |
+//! | 76 | the panicking core's id |
 //! | 77 | checksum of words 0..77 |
 //! | 78 | `REPORTED` once a boot has seen the record, else 0 |
 //! | 79 | `COMMITTED`, written last |
@@ -35,7 +35,7 @@ const VERSION_BYTES: usize = 8;
 const COMMIT_BYTES: usize = 12;
 
 const MAGIC: u32 = 0x4352_5348;
-const SCHEMA: u32 = 2;
+const SCHEMA: u32 = 3;
 pub const COMMITTED: u32 = 0xc06c_a55a;
 pub const REPORTED: u32 = 0x5345_454e;
 
@@ -48,7 +48,7 @@ const LENGTHS: usize = 9;
 const FILE: usize = 10;
 const MESSAGE: usize = 20;
 const PCS: usize = 52;
-const RESERVED: usize = PCS + FRAMES;
+const CORE: usize = PCS + FRAMES;
 const CHECKSUM: usize = 77;
 /// The word boot sets once it has reported the record.
 pub const SEEN: usize = 78;
@@ -57,7 +57,7 @@ pub const VALID: usize = 79;
 
 const _: () = assert!(FILE + FILE_BYTES / 4 == MESSAGE);
 const _: () = assert!(MESSAGE + MESSAGE_BYTES / 4 == PCS);
-const _: () = assert!(RESERVED < CHECKSUM && SEEN < VALID && VALID == WORDS - 1);
+const _: () = assert!(CORE < CHECKSUM && SEEN < VALID && VALID == WORDS - 1);
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Reset {
@@ -246,6 +246,8 @@ pub struct Panic<'a> {
     pub version: &'a str,
     pub commit: &'a str,
     pub uptime_ms: u32,
+    /// The id of the core that panicked.
+    pub core: u8,
     pub file: &'a str,
     pub line: u32,
     pub message: &'a [u8],
@@ -260,6 +262,7 @@ pub struct Record {
     /// A boot has already reported this record: it is not this boot's cause.
     pub reported: bool,
     pub uptime_ms: u32,
+    pub core: u8,
     pub line: u32,
     version: [u8; VERSION_BYTES],
     version_len: u8,
@@ -361,6 +364,7 @@ pub fn encode(panic: &Panic) -> [u32; WORDS] {
     pack(&mut words[COMMIT..UPTIME], commit);
     words[UPTIME] = panic.uptime_ms;
     words[LINE] = panic.line;
+    words[CORE] = u32::from(panic.core);
     words[LENGTHS] = file.len() as u32
         | ((message.len() as u32) << 8)
         | ((pcs.len() as u32) << 16)
@@ -382,7 +386,8 @@ pub fn record(words: &[u32; WORDS]) -> Option<Record> {
     if words[VALID] != COMMITTED
         || words[0] != MAGIC
         || words[HEADER] & 0xff != SCHEMA
-        || words[RESERVED..CHECKSUM].iter().any(|word| *word != 0)
+        || words[CORE] > u32::from(u8::MAX)
+        || words[CORE + 1..CHECKSUM].iter().any(|word| *word != 0)
         || !matches!(words[SEEN], 0 | REPORTED)
         || checksum(&words[..CHECKSUM]) != words[CHECKSUM]
     {
@@ -415,6 +420,7 @@ pub fn record(words: &[u32; WORDS]) -> Option<Record> {
         build,
         reported: words[SEEN] == REPORTED,
         uptime_ms: words[UPTIME],
+        core: words[CORE] as u8,
         line: words[LINE],
         version: unpack(&words[VERSION..COMMIT]),
         version_len: version_len as u8,
@@ -465,6 +471,7 @@ mod tests {
             version: "0.1.0",
             commit: "15178ed1119a",
             uptime_ms: 3_600_123,
+            core: 1,
             file: "apps/vana/src/screens/ride/overflowing/map.rs",
             line: 217,
             message: b"attempt to subtract with overflow",
@@ -500,6 +507,7 @@ mod tests {
         assert_eq!(record.version(), "0.1.0");
         assert_eq!(record.commit(), "15178ed1119a");
         assert_eq!(record.uptime_ms, 3_600_123);
+        assert_eq!(record.core, 1);
         assert_eq!(record.file(), "src/screens/ride/overflowing/map.rs");
         assert_eq!(record.line, 217);
         assert_eq!(record.message(), "attempt to subtract with overflow");

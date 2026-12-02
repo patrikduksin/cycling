@@ -420,7 +420,7 @@ fn crash(system: &mut crate::FirmwareShell, out: &mut dyn Write) -> &'static str
     let (record, source) = record;
     let _ = write!(
         out,
-        "kind={} this_boot={} source={} version={} commit={} elf={}{} uptime_ms={} location={}:{} frames={} pcs=",
+        "kind={} this_boot={} source={} version={} commit={} elf={}{} uptime_ms={} core={} location={}:{} frames={} pcs=",
         record.kind.name(),
         // Boot marks the record reported, so ask what this boot's
         // reset was blamed on.
@@ -436,6 +436,7 @@ fn crash(system: &mut crate::FirmwareShell, out: &mut dyn Write) -> &'static str
         record.commit(),
         record.build.suffix(),
         record.uptime_ms,
+        record.core,
         record.file(),
         record.line,
         record.pcs().len(),

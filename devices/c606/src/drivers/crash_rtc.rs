@@ -247,6 +247,7 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
         uptime_ms: esp_hal::time::Instant::now()
             .duration_since_epoch()
             .as_millis() as u32,
+        core: crate::cores::Core::current() as u8,
         file,
         line,
         message: &[],

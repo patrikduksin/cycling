@@ -15,7 +15,8 @@ pub enum Mode {
     /// Loops on a 1 ms timer through the critical section and the heap, so
     /// the core is often inside the scheduler, the section and the heap lock.
     Stress,
-    /// Stress, and parks the radio core for 1 ms every 50 loops.
+    /// Stress, and parks the radio core for 1 ms every 50 loops, checking
+    /// that the park leaves its stall fields clear.
     Park,
     /// Panics on the app core.
     Panic,
@@ -69,23 +70,32 @@ pub async fn run() {
     }
 }
 
+/// Holds whose other core read as stalled in hardware; a park never stalls,
+/// so anything but 0 is a regression.
+static STALLED_HOLDS: AtomicU32 = AtomicU32::new(0);
+
 /// Park the other core and hold it 1 ms.
 pub fn hold_parked() {
     let parked = super::park();
+    if super::stalled(super::Core::current().other()) {
+        STALLED_HOLDS.fetch_add(1, Relaxed);
+    }
     esp_hal::delay::Delay::new().delay_micros(1000);
     drop(parked);
 }
 
 /// One line: the mode, the loops run, each core's parks and slowest answer,
-/// and the app stack's untouched bytes.
+/// the holds that found the other core stalled in hardware, and the app
+/// stack's untouched bytes.
 pub fn report(out: &mut dyn Write) {
     let [(radio_parks, radio_answer_us), (app_parks, app_answer_us)] = super::park_stats();
     let _ = write!(
         out,
-        "mode={:?} started={} loops={} parks_by_radio={radio_parks} answer_max_us_by_radio={radio_answer_us} parks_by_app={app_parks} answer_max_us_by_app={app_answer_us} app_stack_untouched={}",
+        "mode={:?} started={} loops={} parks_by_radio={radio_parks} answer_max_us_by_radio={radio_answer_us} parks_by_app={app_parks} answer_max_us_by_app={app_answer_us} stalled_holds={} app_stack_untouched={}",
         mode(),
         super::started(),
         LOOPS.load(Relaxed),
+        STALLED_HOLDS.load(Relaxed),
         super::app_stack().map_or(0, crate::stack::Region::untouched),
     );
 }

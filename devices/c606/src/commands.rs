@@ -18,7 +18,9 @@ const TEST_PROBE_IDLE: u8 = 40;
 const TEST_PROBE_STRESS: u8 = 41;
 const TEST_PROBE_PARK: u8 = 42;
 const TEST_PROBE_PANIC: u8 = 43;
-/// The radio core parks the app core for 1 ms.
+/// The radio core parks the app core for 1 ms. Each probe reply counts the
+/// holds that found the other core stalled in hardware (`stalled_holds`),
+/// which a park never does.
 const TEST_PARK_APP: u8 = 44;
 const PANEL: vana_draw::scaled::Scaled =
     vana_draw::scaled::Scaled::of(device::fitted::PANEL_WIDTH, device::fitted::PANEL_HEIGHT);

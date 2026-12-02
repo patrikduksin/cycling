@@ -1,15 +1,19 @@
 //! The chip's two cores and what each runs: the radio core owns the radios,
 //! acquisition and every hardware interrupt; the app core runs the pass.
 //!
-//! [`park`] stops the other core where it holds no lock. The claimant raises
-//! the other core's answer interrupt (`FROM_CPU_INTR2` answers on the radio
-//! core, `FROM_CPU_INTR3` on the app core). Its handler runs from RAM at
-//! priority 3, below the level every lock masks to (critical section, heap
-//! and scheduler all mask to 5), so it runs only while its core holds none.
-//! It says so in `ANSWERED` and spins on `RELEASE`, reading only DRAM
-//! atomics; the claimant then stalls it in hardware. Dropping [`Parked`]
-//! undoes both. A panic uses the same answer with `PANICKING` set and never
-//! releases.
+//! [`park`] holds the other core where it holds no lock, in software only.
+//! The claimant raises the other core's answer interrupt (`FROM_CPU_INTR2`
+//! answers on the radio core, `FROM_CPU_INTR3` on the app core). Its handler
+//! runs from RAM at priority 3, below the level every lock masks to (critical
+//! section, heap and scheduler all mask to 5), so it runs only while its core
+//! holds none. It masks every interrupt on its core (`INTENABLE` 0), says
+//! so in `ANSWERED` and spins on `RELEASE`, reading only DRAM
+//! atomics, so it fetches nothing through the flash cache while a flash write
+//! has it off. Dropping [`Parked`] releases it. Nothing is written to the
+//! hardware stall fields, which sit in the RTC domain and survive every reset
+//! but a power-on, brownout or RTC watchdog one: a parked core never strands
+//! the chip. Only a panic stalls a core in hardware, and only one that does
+//! not answer; it lets it go again before the reset.
 
 #[cfg(feature = "hardware")]
 pub mod probe;
@@ -162,16 +166,19 @@ mod device {
         interrupt::free(f)
     }
 
-    /// The other core, stopped where it held no lock; it runs again on drop.
-    /// `!Send`: the core that parked it releases it.
+    /// The other core, spinning in RAM where it held no lock; it runs again on
+    /// drop. `!Send`: the core that parked it releases it.
     #[must_use]
     pub struct Parked {
         other: Option<Core>,
         _core: PhantomData<*const ()>,
     }
 
-    /// Stop the other core where it holds no critical section, heap or
-    /// scheduler lock. Call holding none: the other core may be spinning for
+    /// Hold the other core where it holds no critical section, heap or
+    /// scheduler lock, running only RAM code that touches only internal RAM,
+    /// with its interrupts masked. Safe across a flash write, light sleep and
+    /// esp-hal's private peripheral lock. Call holding none: the other core
+    /// may be spinning for
     /// a lock the caller holds, masked, and never answer. Before the app core
     /// starts there is nothing to stop. Panics when the other core does not
     /// answer within 1 s, naming it.
@@ -207,9 +214,6 @@ mod device {
         }
         ANSWER_MAX[me as usize].fetch_max(cycles().wrapping_sub(began), Ordering::Relaxed);
         PARKS[me as usize].fetch_add(1, Ordering::Relaxed);
-        // SAFETY: the other core spins in its answer handler from RAM and
-        // holds no lock, so stalling it there blocks nothing this core takes.
-        unsafe { cpu_control().park_core(other.cpu()) };
         Parked {
             other: Some(other),
             _core: PhantomData,
@@ -221,7 +225,6 @@ mod device {
             let Some(other) = self.other else {
                 return;
             };
-            cpu_control().unpark_core(other.cpu());
             RELEASE[other as usize].store(true, Ordering::Release);
             while ANSWERED[other as usize].load(Ordering::Acquire) {
                 spin_loop();
@@ -233,17 +236,20 @@ mod device {
     /// How a panicking core left the other one.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Stopped {
-        /// It answered, so it held no lock, and is stalled.
+        /// It answered, so it held no lock, and spins in its answer handler
+        /// until the reset.
         Answered,
-        /// It did not answer within 1 ms and is stalled wherever it was.
+        /// It did not answer within 1 ms and is stalled in hardware wherever
+        /// it was, until [`reset_after_panic`] lets it go.
         Frozen,
         /// The app core never started.
         Alone,
     }
 
     /// For the panic handler, with this core's interrupts masked: ask the
-    /// other core to answer, wait 1 ms, stall it either way. It never runs
-    /// again.
+    /// other core to answer and wait 1 ms. One that answers spins in RAM for
+    /// good; only one that does not is stalled in hardware, the one stall
+    /// left in the firmware.
     pub fn stop_other_for_panic() -> Stopped {
         if !STARTED.load(Ordering::Acquire) {
             return Stopped::Alone;
@@ -257,20 +263,18 @@ mod device {
         {
             spin_loop();
         }
-        let answered = ANSWERED[other as usize].load(Ordering::Acquire);
-        // SAFETY: the reset that ends the panic is the only thing that runs
-        // after this; a frozen core may hold a lock, which nothing takes.
-        unsafe { cpu_control().park_core(other.cpu()) };
-        if answered {
-            Stopped::Answered
-        } else {
-            Stopped::Frozen
+        if ANSWERED[other as usize].load(Ordering::Acquire) {
+            return Stopped::Answered;
         }
+        // SAFETY: the panic handler, then the reset, is all that runs after
+        // this; a frozen core may hold a lock, which neither takes.
+        unsafe { cpu_control().park_core(other.cpu()) };
+        Stopped::Frozen
     }
 
     /// Reset the chip from the panic handler. The stall fields sit in the RTC
     /// domain, which a software reset keeps: a radio core stalled by a
-    /// panicking app core would never boot again. So the other core runs
+    /// panicking app core would never boot again. So a frozen core runs
     /// again for the few cycles before the reset takes it.
     pub fn reset_after_panic() -> ! {
         if STARTED.load(Ordering::Acquire) {
@@ -282,10 +286,10 @@ mod device {
     /// Clear both cores' stall fields, first thing at boot on the radio core.
     /// A reset that keeps the RTC domain keeps them: a stalled app core would
     /// only wait for `start_app`, but a stalled radio core never runs this,
-    /// so a core reset while the app core holds it parked (a timer-group
-    /// watchdog, a USB reset from the host) still strands the chip until a
-    /// power-on, brownout or RTC watchdog reset. Panics release it first
-    /// ([`reset_after_panic`]).
+    /// so a core reset inside a panic that froze it (a USB reset from the
+    /// host, a timer-group watchdog) still strands the chip until a power-on,
+    /// brownout or RTC watchdog reset. The panic's own reset releases it
+    /// first ([`reset_after_panic`]).
     pub fn clear_stalls() {
         let mut control = cpu_control();
         control.unpark_core(Cpu::AppCpu);
@@ -306,9 +310,15 @@ mod device {
         STARTED.load(Ordering::Acquire)
     }
 
+    /// Whether the hardware holds `core`: its stall fields, which only a
+    /// panic sets, or before `start_app` the app core's run stall.
+    pub fn stalled(core: Core) -> bool {
+        !esp_hal::system::is_running(core.cpu())
+    }
+
     fn cpu_control() -> CpuControl<'static> {
-        // SAFETY: `start_app` consumed the token; parking only writes the
-        // stall fields of the other core, as esp-storage's auto-park does.
+        // SAFETY: `start_app` consumed the token; the panic path and boot
+        // write only the cores' stall fields.
         CpuControl::new(unsafe { CPU_CTRL::steal() })
     }
 
@@ -335,11 +345,19 @@ mod device {
         answer(Core::App);
     }
 
+    /// Inlined into the two `#[ram]` handlers, so the whole answer runs from
+    /// RAM and reads only the DRAM atomics above: nothing in it fetches
+    /// through the flash cache, which a flash write on the claimant turns
+    /// off. It clears this core's `INTENABLE`, so no interrupt of any level
+    /// (peripheral, timer, software, the other core's request) runs on it
+    /// until the release. `xsr intenable` inlines; esp-hal's run-level change
+    /// would be a call into flash.
     #[inline(always)]
     fn answer(me: Core) {
         system()
             .cpu_intr_from_cpu(me.answer_interrupt())
             .write(|w| w.cpu_intr().clear_bit());
+        let enabled = interrupt::disable();
         let me = me as usize;
         ANSWERED[me].store(true, Ordering::Release);
         while !RELEASE[me].load(Ordering::Acquire) || PANICKING.load(Ordering::Acquire) {
@@ -347,5 +365,7 @@ mod device {
         }
         RELEASE[me].store(false, Ordering::Relaxed);
         ANSWERED[me].store(false, Ordering::Release);
+        // SAFETY: restores this core's own mask, from the `disable` above.
+        unsafe { interrupt::set_mask(enabled) };
     }
 }

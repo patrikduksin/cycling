@@ -225,9 +225,9 @@ const BUILD: device_api::crash::Build = device_api::crash::Build {
 /// The first core in handles the panic; the same core again resets at once,
 /// and the other core spins until it is stalled. The handler masks only this
 /// core's interrupts and takes no lock: the other core may be frozen holding
-/// one. It asks the other core to answer and stalls it either way, and
-/// prints only when that core answered (so holds no lock esp-println takes)
-/// or never started.
+/// one. It asks the other core to answer, stalls it in hardware only when it
+/// does not, and prints only when that core answered (so holds no lock
+/// esp-println takes) or never started.
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     use core::fmt::Write as _;

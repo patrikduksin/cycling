@@ -383,7 +383,11 @@ pub struct CoreTime {
 impl CoreTime {
     /// A core not started has no wakes and no time.
     pub fn ran(&self) -> bool {
-        self.wakes > 0 || [self.main_us, self.radio_us, self.idle_us].iter().flatten().any(|&us| us > 0)
+        self.wakes > 0
+            || [self.main_us, self.radio_us, self.idle_us]
+                .iter()
+                .flatten()
+                .any(|&us| us > 0)
     }
 }
 

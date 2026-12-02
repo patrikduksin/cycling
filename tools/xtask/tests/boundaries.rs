@@ -637,14 +637,19 @@ impl CoreOwners {
                 _ => None,
             })
             .collect();
-        let doc = doc.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+        let doc = doc
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         let owned = doc.split_once("SAFETY:").is_some_and(|(_, owner)| {
             CORE_OWNERS
                 .iter()
                 .any(|core| owner.trim_start().starts_with(core))
         });
         if !owned {
-            self.findings.push((line(span), format!("{what}: {CORE_RULE}")));
+            self.findings
+                .push((line(span), format!("{what}: {CORE_RULE}")));
         }
     }
 }
@@ -652,7 +657,11 @@ impl CoreOwners {
 impl<'ast> Visit<'ast> for CoreOwners {
     fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
         if let syn::StaticMutability::Mut(_) = item.mutability {
-            self.judge(&item.attrs, item.ident.span(), &format!("static mut {}", item.ident));
+            self.judge(
+                &item.attrs,
+                item.ident.span(),
+                &format!("static mut {}", item.ident),
+            );
         }
         visit::visit_item_static(self, item);
     }
@@ -662,7 +671,11 @@ impl<'ast> Visit<'ast> for CoreOwners {
             && let Some(last) = path.segments.last()
             && (last.ident == "Send" || last.ident == "Sync")
         {
-            self.judge(&item.attrs, unsafety.span, &format!("unsafe impl {}", last.ident));
+            self.judge(
+                &item.attrs,
+                unsafety.span,
+                &format!("unsafe impl {}", last.ident),
+            );
         }
         visit::visit_item_impl(self, item);
     }

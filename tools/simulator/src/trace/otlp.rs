@@ -186,10 +186,20 @@ pub fn export(timeline: &Timeline, story: &Story) -> Requests {
     let backlight: Vec<String> = timeline
         .activity
         .iter()
-        .map(|w| number(nanos(w.end_ms), f64::from(w.activity.consumers.backlight), &[]))
+        .map(|w| {
+            number(
+                nanos(w.end_ms),
+                f64::from(w.activity.consumers.backlight),
+                &[],
+            )
+        })
         .collect();
     metrics.push(gauge("vana.activity.backlight", "%", &backlight));
-    type CoreMetric = (&'static str, &'static str, fn(&Window, &CoreTime) -> Option<f64>);
+    type CoreMetric = (
+        &'static str,
+        &'static str,
+        fn(&Window, &CoreTime) -> Option<f64>,
+    );
     let per_core: [CoreMetric; 5] = [
         ("wakeups", "1/s", |w, c| Some(per_second(w, c.wakes))),
         ("ticks", "1/s", |w, c| Some(per_second(w, c.ticks?))),

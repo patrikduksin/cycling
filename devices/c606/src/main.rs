@@ -693,7 +693,8 @@ async fn start_scripts() {
         log::warn!("scripts: no PSRAM for the runtime");
         return;
     }
-    let floor = core::ptr::NonNull::new(device::stack::Region::main().floor(SCRIPT_STACK_GUARD) as *mut u8);
+    let floor =
+        core::ptr::NonNull::new(device::stack::Region::main().floor(SCRIPT_STACK_GUARD) as *mut u8);
     // SAFETY: both blocks are zeroed, aligned for what they hold, never
     // freed, and referenced nowhere else; this is the only start.
     let started = unsafe {

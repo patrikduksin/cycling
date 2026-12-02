@@ -241,7 +241,9 @@ fn activity(timeline: &Timeline, out: &mut String) {
         let mut parts: Vec<String> = CORES
             .iter()
             .zip(&totals.cores)
-            .filter(|(_, core)| core.wakes > 0 || core.cpu.is_some_and(|cpu| cpu.idle + cpu.awake > 0))
+            .filter(|(_, core)| {
+                core.wakes > 0 || core.cpu.is_some_and(|cpu| cpu.idle + cpu.awake > 0)
+            })
             .map(|(name, core)| {
                 let mut text = format!(
                     "{name} {} executor wakeups",

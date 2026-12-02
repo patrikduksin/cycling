@@ -165,9 +165,9 @@ async fn config_up(stack: Stack<'static>) {
 static STATION_ADDRESS: AtomicU32 = AtomicU32::new(0);
 
 fn publish_address(stack: Stack<'static>) {
-    let address = stack
-        .config_v4()
-        .map_or(0, |config| u32::from_be_bytes(config.address.address().octets()));
+    let address = stack.config_v4().map_or(0, |config| {
+        u32::from_be_bytes(config.address.address().octets())
+    });
     STATION_ADDRESS.store(address, Ordering::Release);
 }
 

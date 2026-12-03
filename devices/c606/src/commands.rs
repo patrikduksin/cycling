@@ -28,6 +28,8 @@ const TEST_HANG_PASS: u8 = 46;
 const TEST_HANG_PASS_MASKED: u8 = 47;
 /// As 45, while the radio core holds the app core parked.
 const TEST_HANG_PARKED: u8 = 50;
+/// Hunt: print the app core's park-deadline record.
+const TEST_PARK_STUCK: u8 = 51;
 const PANEL: vana_draw::scaled::Scaled =
     vana_draw::scaled::Scaled::of(device::fitted::PANEL_WIDTH, device::fitted::PANEL_HEIGHT);
 
@@ -324,6 +326,10 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::app::Firmware
                         Mode::HangParked
                     });
                     "ACCEPTED"
+                }
+                TEST_PARK_STUCK => {
+                    device::cores::stuck::report(out);
+                    "OK"
                 }
                 TEST_HANG_PASS | TEST_HANG_PASS_MASKED => {
                     device::cores::watch::hang_after_reply(now, n == TEST_HANG_PASS_MASKED);

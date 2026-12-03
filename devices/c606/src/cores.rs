@@ -19,6 +19,8 @@
 pub mod probe;
 #[cfg(feature = "hardware")]
 pub mod watch;
+#[cfg(feature = "hardware")]
+pub mod stuck;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -116,6 +118,11 @@ mod device {
     /// How long a core that just held the park leaves the other core running
     /// before it parks it again: its pending interrupts and its thread run.
     const TURN_GAP: u32 = CPU_MHZ * 50;
+    /// Hunt: by claimant core, the park call site (line, file pointer) and
+    /// where it is: 1 claiming, 2 raised, 3 held, 4 releasing, 0 released.
+    static PARK_LINE: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+    static PARK_FILE: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+    static PHASE: [AtomicU8; 2] = [const { AtomicU8::new(0) }; 2];
 
     impl Core {
         const fn cpu(self) -> Cpu {
@@ -198,6 +205,7 @@ mod device {
     /// with its interrupts masked. Safe across a flash write, light sleep and
     /// esp-hal's private peripheral lock. Call holding none: the other core
     /// may be spinning for a lock the caller holds, masked, and never answer.
+    #[track_caller]
     pub fn park() -> Parked {
         let me = Core::current();
         assert!(
@@ -222,6 +230,10 @@ mod device {
         // interrupts are open, so it answers while it waits. The deadline
         // counts only time in which no answer ended: `now` is read before
         // `ANSWERS`, and the snapshot before `began`.
+        let caller = core::panic::Location::caller();
+        PARK_LINE[me as usize].store(caller.line(), Ordering::Relaxed);
+        PARK_FILE[me as usize].store(caller.file().as_ptr() as u32, Ordering::Relaxed);
+        PHASE[me as usize].store(1, Ordering::Relaxed);
         WANTS[me as usize].store(true, Ordering::Release);
         let mut answered = ANSWERS[me as usize].load(Ordering::Relaxed);
         let mut began = cycles();
@@ -242,6 +254,7 @@ mod device {
         }
         LAST.store(me as u8, Ordering::Relaxed);
         WANTS[me as usize].store(false, Ordering::Relaxed);
+        PHASE[me as usize].store(2, Ordering::Relaxed);
         raise(other);
         let began = cycles();
         while !ANSWERED[other as usize].load(Ordering::Acquire) {
@@ -251,6 +264,7 @@ mod device {
             spin_loop();
         }
         let held_at = cycles();
+        PHASE[me as usize].store(3, Ordering::Relaxed);
         ANSWER_MAX[me as usize].fetch_max(held_at.wrapping_sub(began), Ordering::Relaxed);
         PARKS[me as usize].fetch_add(1, Ordering::Relaxed);
         Parked {
@@ -278,6 +292,7 @@ mod device {
             let Some(other) = self.other else {
                 return;
             };
+            PHASE[other.other() as usize].store(4, Ordering::Relaxed);
             RELEASE[other as usize].store(true, Ordering::Release);
             while ANSWERED[other as usize].load(Ordering::Acquire) {
                 spin_loop();
@@ -291,6 +306,7 @@ mod device {
             );
             RELEASED_AT[me].store(now, Ordering::Relaxed);
             OWNER.store(NOBODY, Ordering::Release);
+            PHASE[me].store(0, Ordering::Relaxed);
         }
     }
 
@@ -407,6 +423,35 @@ mod device {
         let _ = request.read();
     }
 
+    /// Hunt: the park words for `stuck::keep`. 0: OWNER | LAST << 8 | flags
+    /// << 16 (bit 0/1 WANTS, 2/3 ANSWERED, 4/5 RELEASE, 6 PANICKING); 1/2:
+    /// core 0's park line and file; 3/4: core 1's; 5: PHASE 0 | PHASE 1 <<
+    /// 8; 6: core 0's parks; 7: core 1's answers.
+    #[inline(always)]
+    fn park_state() -> [u32; 8] {
+        let flag = |on: bool, bit: u32| u32::from(on) << bit;
+        let flags = flag(WANTS[0].load(Ordering::Relaxed), 0)
+            | flag(WANTS[1].load(Ordering::Relaxed), 1)
+            | flag(ANSWERED[0].load(Ordering::Relaxed), 2)
+            | flag(ANSWERED[1].load(Ordering::Relaxed), 3)
+            | flag(RELEASE[0].load(Ordering::Relaxed), 4)
+            | flag(RELEASE[1].load(Ordering::Relaxed), 5)
+            | flag(PANICKING.load(Ordering::Relaxed), 6);
+        [
+            u32::from(OWNER.load(Ordering::Relaxed))
+                | u32::from(LAST.load(Ordering::Relaxed)) << 8
+                | flags << 16,
+            PARK_LINE[0].load(Ordering::Relaxed),
+            PARK_FILE[0].load(Ordering::Relaxed),
+            PARK_LINE[1].load(Ordering::Relaxed),
+            PARK_FILE[1].load(Ordering::Relaxed),
+            u32::from(PHASE[0].load(Ordering::Relaxed))
+                | u32::from(PHASE[1].load(Ordering::Relaxed)) << 8,
+            PARKS[0].load(Ordering::Relaxed),
+            ANSWERS[1].load(Ordering::Relaxed),
+        ]
+    }
+
     #[esp_hal::ram]
     extern "C" fn answer_radio() {
         answer(Core::Radio);
@@ -431,8 +476,15 @@ mod device {
             .write(|w| w.cpu_intr().clear_bit());
         let enabled = interrupt::disable();
         let me = me as usize;
+        let began = cycles();
         ANSWERED[me].store(true, Ordering::Release);
         while !RELEASE[me].load(Ordering::Acquire) || PANICKING.load(Ordering::Acquire) {
+            if me == Core::App as usize
+                && !PANICKING.load(Ordering::Acquire)
+                && cycles().wrapping_sub(began) >= ANSWER_DEADLINE
+            {
+                super::stuck::keep(park_state());
+            }
             spin_loop();
         }
         RELEASE[me].store(false, Ordering::Relaxed);

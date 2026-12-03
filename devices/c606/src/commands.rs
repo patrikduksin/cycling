@@ -19,6 +19,9 @@ const TEST_PROBE_PARK: u8 = 42;
 const TEST_PROBE_PANIC: u8 = 43;
 /// The radio core parks the app core for 1 ms.
 const TEST_PARK_APP: u8 = 44;
+/// Masks interrupts and spins a second after the reply, so the boot
+/// watchdog resets the chip (`drivers::boot_watch`).
+const TEST_HANG: u8 = 45;
 const PANEL: vana_draw::scaled::Scaled =
     vana_draw::scaled::Scaled::of(device::fitted::PANEL_WIDTH, device::fitted::PANEL_HEIGHT);
 
@@ -238,6 +241,11 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::FirmwareShell
             crate::device::stack::Region::main().untouched(),
             crate::device::cores::app_stack().map_or(0, device::stack::Region::untouched)
         );
+        let _ = write!(
+            out,
+            "last_boot={} ",
+            crate::device::drivers::boot_watch::previous()
+        );
         let _ = crate::device::drivers::sdmmc::HEALTH.write(&mut out);
         let logs = crate::logging::stats();
         let _ = write!(
@@ -301,6 +309,10 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::FirmwareShell
                 }
             }
             Command::Test(n) => match n {
+                TEST_HANG => {
+                    crate::device::drivers::boot_watch::hang_after_reply(now);
+                    "ACCEPTED"
+                }
                 0..=4 => {
                     self.diagnostics.set_fault(n);
                     "ACCEPTED"

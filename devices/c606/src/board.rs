@@ -4,6 +4,7 @@
 //! assigns LCD DMA_CH0, GNSS UHCI0/DMA_CH1, and companion UART2 interrupts once.
 //! MMC remains opt-in read-only; D1-D3 are reserved candidates, not verified lanes.
 
+use crate::drivers::boot_watch::{self, Boot};
 use crate::drivers::companion_uart;
 use crate::drivers::crash_rtc;
 use crate::drivers::display;
@@ -63,15 +64,22 @@ fn init() -> Resources {
     // Rendering is CPU-bound (#167): 240 MHz takes a Home frame from about
     // 15 to 10 ms. Peripheral clocks come from APB and do not change.
     let p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::_240MHz));
+    boot_watch::arm();
     crate::cores::clear_stalls();
     crate::drivers::sleep::initialize(p.LPWR, p.RTC_TIMER);
     let reset = crash_rtc::reset();
+    boot_watch::boot(Boot::Crash);
     let mut storage = crate::drivers::storage::Backend::new(p.FLASH);
     let mut crash_flash = RegionAccess::new(&mut storage, Region::Crash);
     let crash = crash_rtc::take(&mut crash_flash);
     println!(
         "CYCLING_BOOT version={} board=magene-c606",
         env!("CARGO_PKG_VERSION")
+    );
+    let (strikes, watching) = boot_watch::strikes();
+    println!(
+        "CYCLING_BOOT_WATCH last={} strikes={strikes} watching={watching}",
+        boot_watch::previous()
     );
     match crash {
         device_api::crash::Marker::Valid(report) => println!(
@@ -110,6 +118,7 @@ fn init() -> Resources {
     let crashed = reset == device_api::crash::Reset::Watchdog
         || (reset == device_api::crash::Reset::Software
             && matches!(crash, device_api::crash::Marker::Valid(_)));
+    boot_watch::boot(Boot::Psram);
     let psram = psram::init(p.PSRAM, crashed);
     println!(
         "CYCLING_PSRAM ready mode=quad ram_mhz=40 capacity={} tested={} kept={} passes={} internal_before={} internal_after={} external_free={} allocator_probe={} allocator_alignment={}",
@@ -123,6 +132,7 @@ fn init() -> Resources {
         psram.allocator_probe,
         psram.allocator_alignment
     );
+    boot_watch::boot(Boot::Sdmmc);
     let bulk = match sdmmc::open(
         p.SDHOST, p.GPIO13, p.GPIO14, p.GPIO16, p.GPIO17, p.GPIO18, p.GPIO15,
     ) {
@@ -158,6 +168,7 @@ fn init() -> Resources {
             None
         }
     };
+    boot_watch::boot(Boot::Board);
     let timg0 = esp_hal::timer::timg::TimerGroup::new(p.TIMG0);
     esp_rtos::start(timg0.timer0, p.FROM_CPU_INTR0);
     let lcd_read_strobe = Output::new(p.GPIO39, Level::High, OutputConfig::default());
@@ -384,6 +395,7 @@ const _: fn() = || {
 /// flash is done by the time this returns, so the app core may start.
 pub async fn start(spawner: embassy_executor::Spawner) -> (Parts, crate::cores::Start) {
     let board = init();
+    boot_watch::boot(Boot::Tasks);
     use crate::activity::{Task, spawn};
     spawn(
         spawner,

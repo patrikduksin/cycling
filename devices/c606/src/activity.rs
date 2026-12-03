@@ -413,7 +413,7 @@ pub enum Stage {
 }
 
 impl Stage {
-    const ALL: [Self; 17] = [
+    pub const ALL: [Self; 17] = [
         Self::Bringup,
         Self::Inputs,
         Self::Standby,
@@ -625,11 +625,13 @@ mod device {
     pub fn pass_began() {
         PASS_BEGAN_US.store(now_us(), Relaxed);
         STAGES.begin(cycles());
+        crate::drivers::boot_watch::pass_began();
     }
 
     /// The pass's `stage` ends here; it began where the one before ended.
     pub fn stage_ended(stage: Stage) {
         STAGES.end(stage, cycles());
+        crate::drivers::boot_watch::stage_ended(stage);
     }
 
     /// Each stage that ran since the last take.

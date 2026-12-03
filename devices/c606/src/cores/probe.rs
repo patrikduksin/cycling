@@ -30,6 +30,12 @@ impl Mode {
 static MODE: AtomicU8 = AtomicU8::new(Mode::Idle as u8);
 static CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static LOOPS: AtomicU32 = AtomicU32::new(0);
+static ON_RADIO: Signal<CriticalSectionRawMutex, fn()> = Signal::new();
+
+/// Run `job` once on the radio core, from this task while it idles.
+pub fn on_radio(job: fn()) {
+    ON_RADIO.signal(job);
+}
 
 pub fn set(mode: Mode) {
     MODE.store(mode as u8, Relaxed);
@@ -45,11 +51,16 @@ pub async fn run() {
     loop {
         match mode() {
             Mode::Idle => {
-                let _ = embassy_futures::select::select(
-                    CHANGED.wait(),
-                    embassy_time::Timer::after_secs(1),
-                )
-                .await;
+                if let embassy_futures::select::Either3::Second(job) =
+                    embassy_futures::select::select3(
+                        CHANGED.wait(),
+                        ON_RADIO.wait(),
+                        embassy_time::Timer::after_secs(1),
+                    )
+                    .await
+                {
+                    job();
+                }
             }
             mode @ (Mode::Stress | Mode::Park) => stress(mode == Mode::Park).await,
             Mode::Panic => {

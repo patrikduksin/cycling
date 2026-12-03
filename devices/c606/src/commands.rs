@@ -26,6 +26,8 @@ const TEST_HANG: u8 = 45;
 /// (46) or masked (47), so the stuck-pass watch (`cores::watch`) resets.
 const TEST_HANG_PASS: u8 = 46;
 const TEST_HANG_PASS_MASKED: u8 = 47;
+/// `TEST 31` on the radio core, logged.
+const TEST_COMPOSE_RADIO: u8 = 48;
 const PANEL: vana_draw::scaled::Scaled =
     vana_draw::scaled::Scaled::of(device::fitted::PANEL_WIDTH, device::fitted::PANEL_HEIGHT);
 
@@ -315,6 +317,15 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::app::Firmware
             Command::Test(n) => match n {
                 TEST_HANG => {
                     crate::device::drivers::boot_watch::hang_after_reply(now);
+                    "ACCEPTED"
+                }
+                TEST_COMPOSE_RADIO => {
+                    device::cores::probe::on_radio(|| {
+                        let now = || embassy_time::Instant::now().as_micros();
+                        let mut text = Text::new();
+                        vana::compose::bench::report(&PANEL, &now, &mut text);
+                        log::info!(target: "diagnostic", "radio core {}", text.as_str());
+                    });
                     "ACCEPTED"
                 }
                 TEST_HANG_PASS | TEST_HANG_PASS_MASKED => {

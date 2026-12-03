@@ -13,6 +13,10 @@ the device then found: a stalled core that survived a reset. The TLA+ model in
 README lists the properties, the findings, what is left out and which code
 line each model action stands for.
 
+A hold masks the held core's scheduler, so nothing in esp-rtos that only the
+held core can retire may keep the timer armed meanwhile; for time slices the
+fork commit `de7e7d80` guarantees it (`patches/esp-hal.md`).
+
 ## Does this change need it
 
 Run the check when the diff touches any file named in
@@ -22,7 +26,7 @@ when a change adds a `park()` caller, a thread that calls `park`, or a lock
 that masks below level 5.
 
 ```sh
-git diff --stat 682e37500 -- devices/c606/src/cores.rs devices/c606/src/cores \
+git diff --stat b1dcee776 -- devices/c606/src/cores.rs devices/c606/src/cores \
   devices/c606/src/drivers/crash_rtc.rs devices/c606/src/drivers/storage.rs \
   devices/c606/src/drivers/sdmmc.rs devices/c606/src/drivers/sleep.rs \
   devices/c606/src/drivers/boot_watch.rs \
@@ -30,7 +34,7 @@ git diff --stat 682e37500 -- devices/c606/src/cores.rs devices/c606/src/cores \
   devices/c606/src/main.rs Cargo.toml devices/c606/Cargo.toml
 ```
 
-`682e37500` is the sync commit: the last commit at which the model was
+`b1dcee776` is the sync commit: the last commit at which the model was
 confirmed to describe the code. Anything in that diff that changes behaviour
 needs the model reviewed, not only rerun.
 
@@ -73,7 +77,7 @@ Replay the path against the code, one action per step, using the README's
   crate source before deciding. The sources are in
   `~/.cargo/registry/src/*/esp-rtos-0.4.0`, `esp-sync-0.3.0` and
   `esp-storage-0.10.0`, and esp-hal is at
-  `~/.cargo/git/checkouts/esp-hal-*/31065eb`. Tighten the action, cite
+  `~/.cargo/git/checkouts/esp-hal-*/de7e7d8`. Tighten the action, cite
   the source line in a comment, and rerun with `--mutants`. Every mutant must
   still be `FOUND`.
 - A liveness failure whose loop needs one core to do something infinitely
@@ -100,8 +104,8 @@ Replay the path against the code, one action per step, using the README's
 | cores.rs `start_app`, `park`, `Parked::drop`, `stop_other_for_panic`, `reset_after_panic`, `clear_stalls`, `answer` | every action |
 | crash_rtc.rs `panic` | `Panic*`, `Stop*` |
 | boot_watch.rs `reset_chip_within`, `disarm`; esp-hal `Rwdt`, `esp_hal::init` | `StopArm`, `PanicDisarm`, `WatchdogReset`, `Reboot` |
-| storage.rs `program`, `erase`; power.rs light sleep; sdmmc.rs `sdio_host_gate`; probe.rs `hold_parked` | `CallPark`, `EndHold` |
+| storage.rs `read`, `program`, `erase`; power.rs light sleep; sdmmc.rs `sdio_host_gate`; probe.rs `holding` | `CallPark`, `EndHold` |
 | board.rs `init` (clear, crash copy); main.rs `start_app` call | boot actions |
-| esp-rtos 0.4.0 `start_second_core`; esp-hal 31065eb `start_app_core`, `park_core`; esp-sync 0.3.0 `rsil 5` | `StartCore`, `WaitSched`, `AppScheduler`, `StopFreeze`, lock actions |
+| esp-rtos 0.4.0 `start_second_core`; esp-hal de7e7d8 `start_app_core`, `park_core`; esp-sync 0.3.0 `rsil 5` | `StartCore`, `WaitSched`, `AppScheduler`, `StopFreeze`, lock actions |
 
-Sync commit: `682e37500` (PR 593 on main).
+Sync commit: `b1dcee776` (PR 595).

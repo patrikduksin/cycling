@@ -1,16 +1,17 @@
 # esp-hal fork
 
 Cargo's root `[patch.crates-io]` takes `esp-hal`, `xtensa-lx-rt` and `esp-rtos` from
-[this pinned fork commit](https://github.com/patrikduksin/esp-hal/commit/31065ebc40fbb1735e6bcff1fe60648fefb0dda3)
+[this pinned fork commit](https://github.com/patrikduksin/esp-hal/commit/de7e7d808687f5a3375d20d08a93a286f6ed02ae)
 on branch `cycling/pin-every-task`. The branch is the esp-hal
 1.2.2 release (upstream tag `esp-hal-v1.2.2`, commit `915465df59aee91b627fe538f0b442e56c7f4fc9`)
-plus four commits:
+plus five commits:
 
 1. the bounded light sleep below (`22a9b7da`, the tip of `c606-light-sleep-esp-hal-v1.2.2`);
 2. a cherry-pick of upstream esp-rs/esp-hal#6497 (`8a70d09f`), for rustc 1.99 and later;
 3. registry dependencies in `xtensa-lx-rt/Cargo.toml`;
 4. every esp-rtos task pinned to a core, with registry dependencies in
-   `esp-rtos/Cargo.toml` (`31065ebc`).
+   `esp-rtos/Cargo.toml` (`31065ebc`);
+5. an expired time slice retired once its core is told (`de7e7d80`).
 
 The fork keeps the upstream MIT/Apache-2.0 licenses. Its `xtensa-lx-rt` is
 the crates.io 0.23.0 release, which esp-hal 1.2.2 depends on, plus #6497.
@@ -76,6 +77,27 @@ a task without affinity to the core that creates it, so no task ever changes
 cores. Keep the commit until upstream esp-rtos stops migrating tasks or keeps
 the switching core off the old stack; it is also why the app core runs only
 its own main task.
+
+## An expired time slice never holds the alarm
+
+esp-rtos 0.4.0's `timer_tick_handler` (`esp-rtos/src/timer/mod.rs`) triggers
+the scheduler on a core whose time slice ran out, then re-arms the alarm for
+the earliest due time, which still includes that slice. Only the core's own
+scheduler run sets a new slice. While the radio core holds the app core parked,
+the app core's interrupts are masked and its scheduler cannot run, so the alarm
+stays armed in the past and the radio core loops in the tick handler, never
+returning to the thread that holds the park (PR 595). The handler now sets the
+core's slice target to `u64::MAX` right after triggering it. The trigger is a
+latched interrupt (`SW_INTERRUPT` on the same core, `FROM_CPU_INTR` on the
+other), and `run_scheduler` always ends by setting the core's next slice, so a
+core that can run loses nothing. This holds on single-core chips too, where the
+trigger is always the same-core yield.
+
+The app core's main thread also runs alone at priority 1
+(`devices/c606/src/cores.rs`), so it never gets a slice in the first place;
+the fork commit is what makes a slice on a parked core harmless if one ever
+does come due. Keep the commit until upstream esp-rtos stops counting a
+delivered slice in its next alarm.
 
 ## Caller obligations and limits
 

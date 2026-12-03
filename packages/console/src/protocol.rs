@@ -24,6 +24,7 @@ pub enum Command {
     Domain {
         bytes: [u8; 128],
         length: usize,
+        unbounded: bool,
     },
     Ant,
     AntScan(u8),
@@ -81,6 +82,21 @@ pub enum Command {
 }
 
 impl Command {
+    /// The command may run past the firmware's stuck-pass watch, so it runs
+    /// unwatched.
+    pub fn unbounded(self) -> bool {
+        use crate::commands::{peripherals, volumes};
+        match self {
+            Self::Domain { unbounded, .. } => unbounded,
+            Self::Volume(command) => matches!(
+                command,
+                volumes::Command::StoreFormat | volumes::Command::FilesFormat
+            ),
+            Self::Peripheral(command) => matches!(command, peripherals::Command::MmcBench { .. }),
+            _ => false,
+        }
+    }
+
     pub fn is_ant(self) -> bool {
         matches!(
             self,
@@ -192,6 +208,7 @@ pub fn parse(bytes: &[u8]) -> Result<Request, Error> {
             Command::Domain {
                 bytes,
                 length: text.len(),
+                unbounded: verb == "FORMAT",
             }
         }
         "ANT" => match words.next() {

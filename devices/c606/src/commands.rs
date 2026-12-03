@@ -17,11 +17,11 @@ const TEST_PROBE_IDLE: u8 = 40;
 const TEST_PROBE_STRESS: u8 = 41;
 const TEST_PROBE_PARK: u8 = 42;
 const TEST_PROBE_PANIC: u8 = 43;
-/// The radio core parks the app core for 1 ms.
-const TEST_PARK_APP: u8 = 44;
-/// Masks interrupts and spins a second after the reply, so the boot
-/// watchdog resets the chip (`drivers::boot_watch`).
+const TEST_PARK_RADIO: u8 = 44;
 const TEST_HANG: u8 = 45;
+const TEST_HANG_PASS: u8 = 46;
+const TEST_HANG_PASS_MASKED: u8 = 47;
+const TEST_HANG_PARKED: u8 = 50;
 const PANEL: vana_draw::scaled::Scaled =
     vana_draw::scaled::Scaled::of(device::fitted::PANEL_WIDTH, device::fitted::PANEL_HEIGHT);
 
@@ -63,7 +63,7 @@ pub trait Diagnostics {
 pub fn execute<C: device_api::console::Console>(
     terminal: &mut Terminal<C>,
     request: Request,
-    system: &mut crate::FirmwareShell,
+    system: &mut crate::app::FirmwareShell,
     now: u64,
     world: &mut crate::world::World,
     diagnostics: &impl Diagnostics,
@@ -204,7 +204,7 @@ impl Card for TracedCard<'_> {
     }
 }
 
-impl<C: device_api::console::Console, G: Diagnostics> Board<crate::FirmwareShell>
+impl<C: device_api::console::Console, G: Diagnostics> Board<crate::app::FirmwareShell>
     for Composition<'_, C, G>
 {
     const HARDWARE: &'static str = ",MMC,SOUND,GNSS,PRESSURE,MOTION,COMPANION,FITTED,TEST";
@@ -243,8 +243,9 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::FirmwareShell
         );
         let _ = write!(
             out,
-            "last_boot={} ",
-            crate::device::drivers::boot_watch::previous()
+            "last_boot={} run_resets={} ",
+            crate::device::drivers::boot_watch::previous(),
+            crate::device::drivers::boot_watch::run_resets()
         );
         let _ = crate::device::drivers::sdmmc::HEALTH.write(&mut out);
         let logs = crate::logging::stats();
@@ -268,7 +269,7 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::FirmwareShell
     }
     fn hardware(
         &mut self,
-        system: &mut crate::FirmwareShell,
+        system: &mut crate::app::FirmwareShell,
         command: Command,
         now: u64,
         mut out: &mut dyn Write,
@@ -309,8 +310,17 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::FirmwareShell
                 }
             }
             Command::Test(n) => match n {
-                TEST_HANG => {
-                    crate::device::drivers::boot_watch::hang_after_reply(now);
+                TEST_HANG | TEST_HANG_PARKED => {
+                    use device::cores::probe::{Mode, set};
+                    set(if n == TEST_HANG {
+                        Mode::Hang
+                    } else {
+                        Mode::HangParked
+                    });
+                    "ACCEPTED"
+                }
+                TEST_HANG_PASS | TEST_HANG_PASS_MASKED => {
+                    device::cores::watch::hang_after_reply(now, n == TEST_HANG_PASS_MASKED);
                     "ACCEPTED"
                 }
                 0..=4 => {
@@ -353,7 +363,7 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::FirmwareShell
                     device::cores::probe::report(out);
                     "ACCEPTED"
                 }
-                TEST_PARK_APP => {
+                TEST_PARK_RADIO => {
                     device::cores::probe::hold_parked();
                     device::cores::probe::report(out);
                     "OK"
@@ -365,7 +375,11 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::FirmwareShell
                         &PANEL,
                         &data,
                         &now,
-                        &|run: &mut dyn FnMut()| device::stack::Region::main().depth(run),
+                        &|run: &mut dyn FnMut()| {
+                            device::cores::app_stack()
+                                .expect("the console runs on the app core")
+                                .depth(run)
+                        },
                         out,
                     );
                     "OK"
@@ -435,15 +449,15 @@ fn mmc_bench(
 /// answer on this device only, so a replay asks its world for none of what
 /// they read.
 fn crash_journal(
-    system: &mut crate::FirmwareShell,
-) -> firmware_services::storage::RegionAccess<'_, crate::SharedFlash> {
+    system: &mut crate::app::FirmwareShell,
+) -> firmware_services::storage::RegionAccess<'_, crate::app::SharedFlash> {
     firmware_services::storage::RegionAccess::new(
         system.flash().unrecorded_mut(),
         device_api::storage::Region::Crash,
     )
 }
 
-fn crash(system: &mut crate::FirmwareShell, out: &mut dyn Write) -> &'static str {
+fn crash(system: &mut crate::app::FirmwareShell, out: &mut dyn Write) -> &'static str {
     let record = match crate::device::drivers::crash_rtc::last(&mut crash_journal(system)) {
         Err(device_api::storage::AccessError::Unavailable) => return "UNAVAILABLE",
         Err(_) => return "FAILED",
@@ -677,7 +691,7 @@ pub async fn transfer(
     }
 }
 
-fn fitted(system: &mut crate::FirmwareShell, output: &mut dyn Write) {
+fn fitted(system: &mut crate::app::FirmwareShell, output: &mut dyn Write) {
     use device_api::input::{InputSource as _, Role};
     use device_api::observation::Availability;
     use device_api::power::{PowerControl, Support};

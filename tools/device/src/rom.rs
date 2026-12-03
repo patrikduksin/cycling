@@ -69,7 +69,7 @@ impl Rom {
         let mut flasher = within(CONNECT_DEADLINE, move || {
             Flasher::connect(connection, true, true, false, Some(Chip::Esp32s3), None).map_err(esp)
         })?;
-        let identity = match identify(&mut flasher) {
+        let identity = match disable_watchdog(&mut flasher).and_then(|()| identify(&mut flasher)) {
             Ok(identity) => identity,
             Err(error) => {
                 // Refused in download mode: boot the firmware again rather than leave the ROM up.
@@ -164,6 +164,22 @@ impl Rom {
         }
         attached.then_some(captured)
     }
+}
+
+/// The USB reset keeps the RTC domain, so the firmware's run watchdog still
+/// counts in the ROM (seen enabled there on the C606) and would cut a long
+/// read. espflash's stub happens to turn it off on load; this does not lean on it.
+fn disable_watchdog(flasher: &mut Flasher) -> Result<()> {
+    const WRITE_KEY: u32 = 0x50D8_3AA1;
+    let chip = flasher.chip();
+    let (Some(protect), Some(config0)) = (chip.wdt_wprotect(), chip.wdt_config0()) else {
+        return Err(format!("espflash names no RTC watchdog for {chip}"));
+    };
+    let connection = flasher.connection();
+    for (address, value) in [(protect, WRITE_KEY), (config0, 0), (protect, 0)] {
+        connection.write_reg(address, value, None).map_err(esp)?;
+    }
+    Ok(())
 }
 
 /// The chip's MAC as `aa:bb:cc:dd:ee:ff`, once it is known to accept unsigned images.

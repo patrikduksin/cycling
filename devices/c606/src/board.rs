@@ -78,8 +78,9 @@ fn init() -> Resources {
     );
     let (strikes, watching) = boot_watch::strikes();
     println!(
-        "CYCLING_BOOT_WATCH last={} strikes={strikes} watching={watching}",
-        boot_watch::previous()
+        "CYCLING_BOOT_WATCH last={} strikes={strikes} watching={watching} run_resets={}",
+        boot_watch::previous(),
+        boot_watch::run_resets()
     );
     match crash {
         device_api::crash::Marker::Valid(report) => println!(
@@ -109,12 +110,11 @@ fn init() -> Resources {
         );
     }
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 64 * 1024);
-    // Internal DRAM left after statics and this heap is the main stack, where
-    // every task polls and VANA prepares its frames. With Wi-Fi online the
-    // heap's sampled peak use is about 87 KB of these 128 KB (#167). The
-    // other 16 KB are the app core's stack (`cores::start_app`). cargo dev
-    // build fails when statics squeeze the stack below its budget.
-    esp_alloc::heap_allocator!(size: 64 * 1024);
+    // Internal DRAM left after statics and this heap is core 0's stack, where
+    // acquisition's tasks poll. The app core's stack, where VANA prepares
+    // its frames, is one of those statics (`fitted::APP_STACK`). cargo dev
+    // build fails when statics squeeze core 0's stack below its budget.
+    esp_alloc::heap_allocator!(size: 72 * 1024);
     let crashed = reset == device_api::crash::Reset::Watchdog
         || (reset == device_api::crash::Reset::Software
             && matches!(crash, device_api::crash::Marker::Valid(_)));
@@ -582,7 +582,9 @@ impl Bulk {
             Err(Error::Failed) if self.1.is_none_or(|last| last.elapsed() >= AUTO_RECOVER_GAP) => {
                 let started = embassy_time::Instant::now();
                 self.1 = Some(started);
+                let unwatched = crate::activity::unwatch();
                 let recovered = reader.recover();
+                drop(unwatched);
                 sdmmc::HEALTH.recovered(recovered.is_ok(), started.elapsed().as_millis());
                 log::warn!(target: "mmc", "auto recover ok={}", recovered.is_ok());
                 recovered?;
@@ -615,6 +617,7 @@ impl device_api::bulk::Read for Bulk {
         let _access = crate::capabilities::power::ACCESS
             .enter()
             .map_err(|_| device_api::bulk::Error::Unavailable)?;
+        let _unwatched = crate::activity::unwatch();
         self.0
             .as_mut()
             .ok_or(device_api::bulk::Error::Unavailable)?

@@ -141,8 +141,8 @@ impl Trace {
             device::drivers::exchange::answer_traces();
         }
         Self {
-            log: crate::external(|| RefCell::new(log)),
-            observed: crate::external(Observed::default),
+            log: crate::app::external(|| RefCell::new(log)),
+            observed: crate::app::external(Observed::default),
             network_time: Latest::default(),
             status: device_api::power::Status::IDLE,
             started: heapless::Vec::new(),

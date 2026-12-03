@@ -1,4 +1,4 @@
-//! The boot watchdog and the boot's stage marker.
+//! The RTC watchdog: the boot watch with its stage marker, then the run watch.
 //!
 //! From `esp_hal::init` to the end of the first pass after startup, the RTC
 //! watchdog resets the chip when no stage is reached for [`TIMEOUT`]. A boot
@@ -10,11 +10,17 @@
 //! A boot that this watchdog ended counts a strike; after [`STRIKES`] in a
 //! row the next boot runs unwatched, so a boot that is slow rather than hung
 //! costs a few restarts, never a restart loop.
+//!
+//! The run watch's reset is a system reset: the ROM prints the radio core's
+//! `Saved PC` to an open reader. The watchdog pauses in light sleep.
 
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{
+    AtomicBool, AtomicU32,
+    Ordering::{Acquire, Relaxed, Release},
+};
 
-use esp_hal::rtc_cntl::{Rtc, Rwdt, RwdtStage};
+use esp_hal::rtc_cntl::{Rtc, Rwdt, RwdtStage, RwdtStageAction};
 use esp_hal::time::{Duration, Instant};
 
 use crate::activity::Stage;
@@ -22,16 +28,24 @@ use crate::activity::Stage;
 /// No stage of a legitimate boot comes near it; see `slowest_ms` in the log
 /// line `done` writes.
 const TIMEOUT: Duration = Duration::from_secs(10);
+pub const RUN_FEED_SECONDS: u64 = 1;
+pub const RUN_TIMEOUT_SECONDS: u64 = 15;
+const RADIO_SILENT_US: u32 = 3 * RUN_FEED_SECONDS as u32 * 1_000_000;
+const RUN_STEADY_SECONDS: u32 = 300;
 const MAGIC: u32 = 0xB007_0000;
 const MAGIC_MASK: u32 = 0xFFFF_0000;
 const DONE: u32 = 0x8000;
 const STRIKE_SHIFT: u32 = 8;
 const STRIKE_MASK: u32 = 0x0F00;
 const STRIKES: u32 = 3;
+const RUN_STRIKE_SHIFT: u32 = 12;
+const RUN_STRIKE_MASK: u32 = 0x7000;
 const PASS_BEGAN: u32 = 0x20;
 const STAGE_ENDED: u32 = 0x40;
 
-/// SAFETY: core 0: written only by its boot and its console task.
+/// SAFETY: either core, because one writes at a time: core 0's boot before
+/// the app core starts, then core 1's passes until the boot is done, then
+/// only core 0 ([`feed_run`] and [`hang`]).
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
 static mut MARK: u32 = 0;
 
@@ -39,11 +53,15 @@ static mut MARK: u32 = 0;
 static ARMED: AtomicBool = AtomicBool::new(false);
 static WATCHING: AtomicBool = AtomicBool::new(false);
 static STRIKE: AtomicU32 = AtomicU32::new(0);
+static RUN_STRIKE: AtomicU32 = AtomicU32::new(0);
+static RADIO_US: AtomicU32 = AtomicU32::new(0);
+static RUN_UP_SECONDS: AtomicU32 = AtomicU32::new(0);
 static PREVIOUS: AtomicU32 = AtomicU32::new(0);
 static LAST_US: AtomicU32 = AtomicU32::new(0);
 static SLOWEST_US: AtomicU32 = AtomicU32::new(0);
 static SLOWEST_IN: AtomicU32 = AtomicU32::new(0);
-static HANG_AT_MS: AtomicU32 = AtomicU32::new(u32::MAX);
+static BOOT_DONE: AtomicBool = AtomicBool::new(false);
+static RUN_ARMED: AtomicBool = AtomicBool::new(false);
 
 /// Boot steps, each marked as it begins.
 #[derive(Clone, Copy)]
@@ -59,7 +77,6 @@ pub enum Boot {
     Memory,
     Shell,
     Console,
-    /// `TEST 45`'s deliberate hang.
     Hang,
 }
 
@@ -79,7 +96,8 @@ impl core::fmt::Display for Mark {
             return f.write_str("none");
         }
         if self.0 & DONE != 0 {
-            return f.write_str("complete");
+            let hung = code == Boot::Hang as u32;
+            return f.write_str(if hung { "hang" } else { "run" });
         }
         match code {
             PASS_BEGAN => f.write_str("pass_began"),
@@ -107,14 +125,22 @@ pub fn arm() {
     // SAFETY: MARK is a plain RTC-fast word; nothing else runs yet.
     let previous = unsafe { read_volatile(addr_of!(MARK)) };
     PREVIOUS.store(previous, Relaxed);
-    let struck = previous & (MAGIC_MASK | DONE) == MAGIC
+    let watchdog = previous & MAGIC_MASK == MAGIC
         && super::crash_rtc::reset() == device_api::crash::Reset::Watchdog;
-    let strike = if struck {
+    let done = previous & DONE != 0;
+    let strike = if watchdog && !done {
         ((previous & STRIKE_MASK) >> STRIKE_SHIFT) + 1
     } else {
         0
     };
     STRIKE.store(strike.min(STRIKE_MASK >> STRIKE_SHIFT), Relaxed);
+    let run_strike = (previous & RUN_STRIKE_MASK) >> RUN_STRIKE_SHIFT;
+    let run_strike = match (watchdog, done) {
+        (true, true) => run_strike + 1,
+        (true, false) => run_strike,
+        (false, _) => 0,
+    };
+    RUN_STRIKE.store(run_strike.min(RUN_STRIKE_MASK >> RUN_STRIKE_SHIFT), Relaxed);
     LAST_US.store(micros(), Relaxed);
     ARMED.store(true, Relaxed);
     if strike < STRIKES {
@@ -126,6 +152,12 @@ pub fn arm() {
 /// Strikes so far and whether this boot is watched, for the boot log.
 pub fn strikes() -> (u32, bool) {
     (STRIKE.load(Relaxed), WATCHING.load(Relaxed))
+}
+
+/// Run watchdog resets in a row before this boot; from [`STRIKES`] on, this
+/// run goes unwatched.
+pub fn run_resets() -> u32 {
+    RUN_STRIKE.load(Relaxed)
 }
 
 fn watch() {
@@ -159,21 +191,17 @@ pub fn stage_ended(stage: Stage) {
     }
 }
 
-/// A main-loop pass ended. The first one after startup disarms the
-/// watchdog; `TEST 45`'s hang starts here once it is due.
+/// A main-loop pass ended. The first one after startup ends the boot and
+/// hands the watchdog to the run watch.
 pub fn pass_ended(now_ms: u64, starting: bool) {
-    if now_ms >= u64::from(HANG_AT_MS.load(Relaxed)) {
-        hang();
-    }
     if starting || !ARMED.swap(false, Relaxed) {
         return;
     }
-    if WATCHING.swap(false, Relaxed) {
-        rwdt().disable();
-    }
+    WATCHING.store(false, Relaxed);
     let slowest = Mark(MAGIC | SLOWEST_IN.load(Relaxed));
     // SAFETY: as in `write`.
-    unsafe { write_volatile(addr_of_mut!(MARK), MAGIC | DONE) };
+    unsafe { write_volatile(addr_of_mut!(MARK), MAGIC | DONE | run_bits()) };
+    BOOT_DONE.store(true, Release);
     log::info!(target: "boot",
         "watch done_ms={now_ms} slowest_ms={} slowest={slowest} last_boot={} strikes={}",
         SLOWEST_US.load(Relaxed) / 1000,
@@ -182,10 +210,37 @@ pub fn pass_ended(now_ms: u64, starting: bool) {
     );
 }
 
-/// `TEST 45`: a second from now, mask interrupts and spin until the
-/// watchdog resets the chip.
-pub fn hang_after_reply(now_ms: u64) {
-    HANG_AT_MS.store(now_ms as u32 + 1000, Relaxed);
+/// Only the radio core calls it, every [`RUN_FEED_SECONDS`].
+pub fn feed_run() {
+    RADIO_US.store(micros(), Relaxed);
+    if !BOOT_DONE.load(Acquire) {
+        return;
+    }
+    let mut run = rwdt();
+    let first = !RUN_ARMED.swap(true, Relaxed);
+    if RUN_STRIKE.load(Relaxed) >= STRIKES {
+        if first {
+            run.disable();
+        }
+    } else {
+        run.feed();
+        if first {
+            run.enable();
+            run.set_timeout(RwdtStage::Stage0, Duration::from_secs(RUN_TIMEOUT_SECONDS));
+            run.set_stage_action(RwdtStage::Stage0, RwdtStageAction::ResetCore);
+            run.feed();
+        }
+    }
+    let up = RUN_UP_SECONDS.fetch_add(RUN_FEED_SECONDS as u32, Relaxed);
+    if up < RUN_STEADY_SECONDS && up + RUN_FEED_SECONDS as u32 >= RUN_STEADY_SECONDS {
+        // SAFETY: as in `write`; after the boot only core 0 writes.
+        unsafe {
+            write_volatile(
+                addr_of_mut!(MARK),
+                read_volatile(addr_of!(MARK)) & !RUN_STRIKE_MASK,
+            )
+        };
+    }
 }
 
 /// The panic handler is about to hard-stall the other core, whose stall
@@ -204,10 +259,14 @@ pub fn disarm() {
     rwdt().disable();
 }
 
-fn hang() -> ! {
-    watch();
-    ARMED.store(true, Relaxed);
-    write(Boot::Hang as u32);
+pub fn hang() -> ! {
+    if BOOT_DONE.load(Acquire) {
+        // SAFETY: as in `write`; after the boot only core 0 writes.
+        unsafe {
+            let run = read_volatile(addr_of!(MARK)) & RUN_STRIKE_MASK;
+            write_volatile(addr_of_mut!(MARK), MAGIC | DONE | run | Boot::Hang as u32)
+        };
+    }
     let _ = esp_hal::xtensa_lx::interrupt::disable();
     loop {
         core::hint::spin_loop();
@@ -222,17 +281,29 @@ fn write(code: u32) {
         // SAFETY: as below.
         SLOWEST_IN.store(unsafe { read_volatile(addr_of!(MARK)) } & 0xFF, Relaxed);
     }
-    // SAFETY: MARK is a plain RTC-fast word, written only on the radio core,
-    // by boot before the console task starts and then by the console task.
+    // SAFETY: MARK is a plain RTC-fast word with one writer at a time (see
+    // its declaration).
     unsafe {
         write_volatile(
             addr_of_mut!(MARK),
-            MAGIC | STRIKE.load(Relaxed) << STRIKE_SHIFT | code,
+            MAGIC | STRIKE.load(Relaxed) << STRIKE_SHIFT | run_bits() | code,
         )
     };
-    if WATCHING.load(Relaxed) {
+    if WATCHING.load(Relaxed) && radio_alive(now) {
         rwdt().feed();
     }
+}
+
+fn run_bits() -> u32 {
+    RUN_STRIKE.load(Relaxed) << RUN_STRIKE_SHIFT
+}
+
+fn radio_alive(now: u32) -> bool {
+    if esp_hal::system::Cpu::current() == esp_hal::system::Cpu::ProCpu {
+        RADIO_US.store(now, Relaxed);
+        return true;
+    }
+    now.wrapping_sub(RADIO_US.load(Relaxed)) < RADIO_SILENT_US
 }
 
 /// Wraps after 71 minutes; only gaps between marks of one boot are read.

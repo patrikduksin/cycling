@@ -17,6 +17,8 @@
 
 #[cfg(feature = "hardware")]
 pub mod probe;
+#[cfg(feature = "hardware")]
+pub mod watch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -71,7 +73,7 @@ mod device {
 
     /// The app core's stack, in internal RAM: a flash write runs with the
     /// cache off, and PSRAM is behind it.
-    const APP_STACK: usize = 16 * 1024;
+    const APP_STACK: usize = crate::fitted::APP_STACK;
     /// `board::init` runs both cores at this clock; waits count its cycles,
     /// which need no lock to read.
     const CPU_MHZ: u32 = 240;
@@ -80,6 +82,9 @@ mod device {
     /// The panic handler records, prints and resets well within this.
     const PANIC_RESET_WITHIN: esp_hal::time::Duration = esp_hal::time::Duration::from_secs(3);
     const NOBODY: u8 = u8::MAX;
+    /// The app core's one thread. The radio core's main thread runs at 0 and
+    /// its radio threads at 2 and above.
+    const APP_PRIORITY: usize = 1;
 
     /// The app core runs and binds its answer interrupt.
     static STARTED: AtomicBool = AtomicBool::new(false);
@@ -101,6 +106,12 @@ mod device {
     /// By claimant core: parks taken, and the slowest answer in cycles.
     static PARKS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
     static ANSWER_MAX: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+    static HOLD_MAX_CYCLES: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+    static PARKED_US: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+    static LAST: AtomicU8 = AtomicU8::new(NOBODY);
+    static WANTS: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+    static RELEASED_AT: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+    const TURN_GAP: u32 = CPU_MHZ * 50;
 
     impl Core {
         const fn cpu(self) -> Cpu {
@@ -119,7 +130,7 @@ mod device {
         }
     }
 
-    /// Run `app` on the app core with its own executor, on a 16 KiB stack
+    /// Run `app` on the app core with its own executor, on `fitted::APP_STACK`
     /// painted for its high-water mark, after binding each core's answer
     /// interrupt on that core. Returns once the app core answers parks.
     pub fn start_app(start: Start, app: impl FnOnce(embassy_executor::Spawner) + Send + 'static) {
@@ -135,6 +146,10 @@ mod device {
         let answer_app_interrupt = start.answer_app;
         LAUNCHED.store(true, Ordering::Release);
         esp_rtos::start_second_core(start.cpu, start.schedule, stack, move || {
+            // Alone at its priority, so this core never needs a time slice.
+            // The esp-rtos fork retires a due slice on a parked core
+            // (patches/esp-hal.md), so one would be harmless anyway.
+            esp_rtos::CurrentThreadHandle::get().set_priority(APP_PRIORITY);
             SoftwareInterrupt::new(answer_app_interrupt)
                 .set_interrupt_handler(InterruptHandler::new(answer_app, Priority::Priority3));
             STARTED.store(true, Ordering::Release);
@@ -173,6 +188,8 @@ mod device {
     #[must_use]
     pub struct Parked {
         other: Option<Core>,
+        raised_at: u32,
+        held_at: u32,
         _core: PhantomData<*const ()>,
     }
 
@@ -191,6 +208,8 @@ mod device {
         if !STARTED.load(Ordering::Acquire) {
             return Parked {
                 other: None,
+                raised_at: 0,
+                held_at: 0,
                 _core: PhantomData,
             };
         }
@@ -200,23 +219,29 @@ mod device {
             "nested park on the {me:?} core"
         );
         // Losing means the other core is parking this one; this core's
-        // interrupts are open, so it answers while it waits.
-        let mut began = cycles();
+        // interrupts are open, so it answers while it waits. The deadline
+        // counts only time in which no answer ended: `now` is read before
+        // `ANSWERS`, and the snapshot before `began`.
+        WANTS[me as usize].store(true, Ordering::Release);
         let mut answered = ANSWERS[me as usize].load(Ordering::Relaxed);
-        while OWNER
-            .compare_exchange(NOBODY, me as u8, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
+        let mut began = cycles();
+        while !(my_turn(me)
+            && OWNER
+                .compare_exchange(NOBODY, me as u8, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok())
         {
-            let now = ANSWERS[me as usize].load(Ordering::Relaxed);
-            if now != answered {
-                answered = now;
+            let now = cycles();
+            let seen = ANSWERS[me as usize].load(Ordering::Relaxed);
+            if seen != answered {
+                answered = seen;
                 began = cycles();
-            }
-            if cycles().wrapping_sub(began) >= ANSWER_DEADLINE {
+            } else if now.wrapping_sub(began) >= ANSWER_DEADLINE {
                 panic!("the {me:?} core could not claim a park within 1 s");
             }
             spin_loop();
         }
+        LAST.store(me as u8, Ordering::Relaxed);
+        WANTS[me as usize].store(false, Ordering::Relaxed);
         raise(other);
         let began = cycles();
         while !ANSWERED[other as usize].load(Ordering::Acquire) {
@@ -225,12 +250,27 @@ mod device {
             }
             spin_loop();
         }
-        ANSWER_MAX[me as usize].fetch_max(cycles().wrapping_sub(began), Ordering::Relaxed);
+        let held_at = cycles();
+        ANSWER_MAX[me as usize].fetch_max(held_at.wrapping_sub(began), Ordering::Relaxed);
         PARKS[me as usize].fetch_add(1, Ordering::Relaxed);
         Parked {
             other: Some(other),
+            raised_at: began,
+            held_at,
             _core: PhantomData,
         }
+    }
+
+    /// The turn rule: a core that claimed the last park claims again only
+    /// once the other core is not waiting for one and has run `TURN_GAP`
+    /// since the release. Neither core can win every claim, and back-to-back
+    /// parks (a sector-by-sector erase, page programs) leave the other core
+    /// time for its interrupts and its thread between them.
+    fn my_turn(me: Core) -> bool {
+        LAST.load(Ordering::Relaxed) != me as u8
+            || (!WANTS[me.other() as usize].load(Ordering::Acquire)
+                && cycles().wrapping_sub(RELEASED_AT[me as usize].load(Ordering::Relaxed))
+                    >= TURN_GAP)
     }
 
     impl Drop for Parked {
@@ -242,6 +282,14 @@ mod device {
             while ANSWERED[other as usize].load(Ordering::Acquire) {
                 spin_loop();
             }
+            let me = other.other() as usize;
+            let now = cycles();
+            HOLD_MAX_CYCLES[me].fetch_max(now.wrapping_sub(self.held_at), Ordering::Relaxed);
+            PARKED_US[me].fetch_add(
+                now.wrapping_sub(self.raised_at) / CPU_MHZ,
+                Ordering::Relaxed,
+            );
+            RELEASED_AT[me].store(now, Ordering::Relaxed);
             OWNER.store(NOBODY, Ordering::Release);
         }
     }
@@ -310,13 +358,23 @@ mod device {
         control.unpark_core(Cpu::ProCpu);
     }
 
-    /// By claimant core: parks taken since boot and the slowest answer in µs.
-    pub fn park_stats() -> [(u32, u32); 2] {
-        Core::ALL.map(|core| {
-            (
-                PARKS[core as usize].load(Ordering::Relaxed),
-                ANSWER_MAX[core as usize].load(Ordering::Relaxed) / CPU_MHZ,
-            )
+    /// One claimant core's parks since boot.
+    pub struct ParkStats {
+        pub parks: u32,
+        /// The slowest answer, in µs.
+        pub answer_max_us: u32,
+        /// The longest hold, from the answer to the release, in µs.
+        pub hold_max_us: u32,
+        /// The other core's time parked, summed, in µs.
+        pub parked_us: u32,
+    }
+
+    pub fn park_stats() -> [ParkStats; 2] {
+        Core::ALL.map(|core| ParkStats {
+            parks: PARKS[core as usize].load(Ordering::Relaxed),
+            answer_max_us: ANSWER_MAX[core as usize].load(Ordering::Relaxed) / CPU_MHZ,
+            hold_max_us: HOLD_MAX_CYCLES[core as usize].load(Ordering::Relaxed) / CPU_MHZ,
+            parked_us: PARKED_US[core as usize].load(Ordering::Relaxed),
         })
     }
 

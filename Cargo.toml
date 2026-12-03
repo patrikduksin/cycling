@@ -46,9 +46,9 @@ debug = "line-tables-only"
 [patch.crates-io]
 trouble-host = { path = "vendor/trouble-host" }
 
-esp-hal = { git = "https://github.com/patrikduksin/esp-hal.git", rev = "31065ebc40fbb1735e6bcff1fe60648fefb0dda3" }
-xtensa-lx-rt = { git = "https://github.com/patrikduksin/esp-hal.git", rev = "31065ebc40fbb1735e6bcff1fe60648fefb0dda3" }
-esp-rtos = { git = "https://github.com/patrikduksin/esp-hal.git", rev = "31065ebc40fbb1735e6bcff1fe60648fefb0dda3" }
+esp-hal = { git = "https://github.com/patrikduksin/esp-hal.git", rev = "de7e7d808687f5a3375d20d08a93a286f6ed02ae" }
+xtensa-lx-rt = { git = "https://github.com/patrikduksin/esp-hal.git", rev = "de7e7d808687f5a3375d20d08a93a286f6ed02ae" }
+esp-rtos = { git = "https://github.com/patrikduksin/esp-hal.git", rev = "de7e7d808687f5a3375d20d08a93a286f6ed02ae" }
 
 [profile.dev]
 debug = "line-tables-only"

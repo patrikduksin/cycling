@@ -17,6 +17,10 @@ use esp_hal::time::Instant;
 
 const SLEEP_SECONDS: u64 = 10;
 const ENTRY_DEADLINE_SECONDS: u64 = 12;
+const _: () = {
+    use super::boot_watch::{RUN_FEED_SECONDS, RUN_TIMEOUT_SECONDS};
+    assert!(ENTRY_DEADLINE_SECONDS + RUN_FEED_SECONDS + 1 <= RUN_TIMEOUT_SECONDS);
+};
 
 struct Sleeper {
     low_power: LowPower<'static>,

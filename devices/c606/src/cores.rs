@@ -17,6 +17,8 @@
 
 #[cfg(feature = "hardware")]
 pub mod probe;
+#[cfg(feature = "hardware")]
+pub mod watch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

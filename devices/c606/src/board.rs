@@ -582,7 +582,9 @@ impl Bulk {
             Err(Error::Failed) if self.1.is_none_or(|last| last.elapsed() >= AUTO_RECOVER_GAP) => {
                 let started = embassy_time::Instant::now();
                 self.1 = Some(started);
+                let unwatched = crate::activity::unwatch();
                 let recovered = reader.recover();
+                drop(unwatched);
                 sdmmc::HEALTH.recovered(recovered.is_ok(), started.elapsed().as_millis());
                 log::warn!(target: "mmc", "auto recover ok={}", recovered.is_ok());
                 recovered?;
@@ -615,6 +617,7 @@ impl device_api::bulk::Read for Bulk {
         let _access = crate::capabilities::power::ACCESS
             .enter()
             .map_err(|_| device_api::bulk::Error::Unavailable)?;
+        let _unwatched = crate::activity::unwatch();
         self.0
             .as_mut()
             .ok_or(device_api::bulk::Error::Unavailable)?

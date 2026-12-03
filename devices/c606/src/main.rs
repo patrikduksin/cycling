@@ -26,6 +26,7 @@ async fn main(spawner: embassy_executor::Spawner) -> ! {
     logging::metadata(false);
     device::activity::calibrate();
     device::activity::spawn(spawner, Task::Probe, device::cores::probe::run().unwrap());
+    device::activity::spawn(spawner, Task::Watch, device::cores::watch::run().unwrap());
     boot_watch::boot(Boot::Cores);
     device::cores::start_app(cores, move |app| {
         device::activity::spawn(app, Task::Console, app::console(board, boot).unwrap())

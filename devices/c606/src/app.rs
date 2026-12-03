@@ -446,8 +446,10 @@ pub(crate) async fn console(board: device::board::Parts, boot: u32) {
             trace.before_host(world.unrecorded_bulk(), now);
             // The ACCEPTED reply went out; the host now speaks binary frames.
             let handover_us = handing.elapsed().as_micros();
+            let unwatched = device::activity::unwatch();
             commands::transfer(terminal.transport(), world.unrecorded_bulk(), handover_us).await;
             terminal.end_transfer();
+            drop(unwatched);
             device::activity::pass_began();
             let after = embassy_time::Instant::now().as_millis();
             if trace.after_host(world.unrecorded_bulk(), true, after) {
@@ -471,6 +473,9 @@ pub(crate) async fn console(board: device::board::Parts, boot: u32) {
             // gate reads, as the simulator records them.
             trace.command(terminal.line());
             trace.status = world.power(trace);
+            // FORMAT erases whole areas; no pass limit bounds it.
+            let unwatched = terminal.line().split(|&b| b == b' ').any(|word| word == b"FORMAT")
+                .then(device::activity::unwatch);
             commands::execute(
                 &mut terminal,
                 request,
@@ -481,6 +486,7 @@ pub(crate) async fn console(board: device::board::Parts, boot: u32) {
                 sdk,
                 trace,
             );
+            drop(unwatched);
             stage_ended(Stage::Command);
         }
         if now >= next_health {

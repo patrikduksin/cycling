@@ -34,10 +34,12 @@ pub enum Task {
     Http,
     /// The radio core's diagnostic (`cores::probe`).
     Probe,
+    /// The radio core's stuck-pass watch (`cores::watch`).
+    Watch,
 }
 
 impl Task {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Main,
         Self::Console,
         Self::Power,
@@ -52,6 +54,7 @@ impl Task {
         Self::Dhcp,
         Self::Http,
         Self::Probe,
+        Self::Watch,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -70,6 +73,7 @@ impl Task {
             Self::Dhcp => "dhcp",
             Self::Http => "http",
             Self::Probe => "probe",
+            Self::Watch => "watch",
         }
     }
 
@@ -78,6 +82,7 @@ impl Task {
         match self {
             Self::Main
             | Self::Probe
+            | Self::Watch
             | Self::Power
             | Self::Positioning
             | Self::Io
@@ -539,7 +544,7 @@ pub use device::*;
 mod device {
     use super::{Counters, Stage, StageTime, Stages, Taken, Task};
     use crate::cores::Core;
-    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
     use esp_hal::xtensa_lx::timer::get_cycle_count as cycles;
 
     /// One block per core, by [`Core`].
@@ -621,8 +626,16 @@ mod device {
         counters.exec_end(cycles());
     }
 
+    /// Passes begun since boot, and whether the stuck-pass watch
+    /// (`cores::watch`) bounds the app core now: true from a pass's start to
+    /// its end, false while it awaits between passes or runs unwatched work.
+    static PASSES: AtomicU32 = AtomicU32::new(0);
+    static WATCHED: AtomicBool = AtomicBool::new(false);
+
     /// A main-loop pass begins; one that awaits restarts after the await.
     pub fn pass_began() {
+        PASSES.fetch_add(1, Relaxed);
+        WATCHED.store(true, Relaxed);
         PASS_BEGAN_US.store(now_us(), Relaxed);
         STAGES.begin(cycles());
         crate::drivers::boot_watch::pass_began();
@@ -642,6 +655,31 @@ mod device {
     pub fn pass_ended() {
         let took = now_us().wrapping_sub(PASS_BEGAN_US.load(Relaxed));
         PASS_MAX_US.fetch_max(took, Relaxed);
+        WATCHED.store(false, Relaxed);
+    }
+
+    /// For the stuck-pass watch: passes begun, and whether one is watched.
+    pub fn pass_watch() -> (u32, bool) {
+        (PASSES.load(Relaxed), WATCHED.load(Relaxed))
+    }
+
+    /// Work whose length no limit bounds: a host transfer session, FORMAT,
+    /// an MMC card recovery. The watch skips it; dropping the guard counts
+    /// as progress and watches the pass again.
+    #[must_use]
+    pub struct Unwatched(bool);
+
+    pub fn unwatch() -> Unwatched {
+        Unwatched(WATCHED.swap(false, Relaxed))
+    }
+
+    impl Drop for Unwatched {
+        fn drop(&mut self) {
+            if self.0 {
+                PASSES.fetch_add(1, Relaxed);
+                WATCHED.store(true, Relaxed);
+            }
+        }
     }
 
     /// The slowest pass since the last take.

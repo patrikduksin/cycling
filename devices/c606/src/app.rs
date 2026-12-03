@@ -474,7 +474,10 @@ pub(crate) async fn console(board: device::board::Parts, boot: u32) {
             trace.command(terminal.line());
             trace.status = world.power(trace);
             // FORMAT erases whole areas; no pass limit bounds it.
-            let unwatched = terminal.line().split(|&b| b == b' ').any(|word| word == b"FORMAT")
+            let unwatched = terminal
+                .line()
+                .split(|&b| b == b' ')
+                .any(|word| word == b"FORMAT")
                 .then(device::activity::unwatch);
             commands::execute(
                 &mut terminal,

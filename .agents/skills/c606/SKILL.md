@@ -104,6 +104,19 @@ backup is `.local/device/flash.bin` with its `manifest.json`.
   `sleep`. `cargo dev terminal CMD` exits when the reply arrives, and fails
   after 8 s (`--timeout SECONDS`) saying what it waited for. `RESTART`,
   `TEST 11`, `TEST 12` and `TEST 43` return once the new boot admits work.
+- `TEST n` diagnostics (`devices/c606/src/commands.rs`):
+  - `0`-`4`: set the Wi-Fi probe fault; 1 fails DNS, 2 fails the request, 0 clears.
+  - `10`: logs 64 warnings at once, to saturate the log path.
+  - `11`: panic reboot after syncing the trace; `12` skips the sync.
+  - `20`: stalls the app executor for 6 s.
+  - `31`: tile compose bench; `32`: script bench with the app stack depth.
+  - `40`-`43`: radio-core probe: idle, stress, stress with a 1 ms park every
+    50 loops, or a second of stress then a panic; each prints the probe report.
+  - `44`: parks the app core for 1 ms once and prints the probe report.
+  - `45`: the radio core masks interrupts and spins; `50` does it while holding
+    the app core parked. Both hang the chip until the 15 s run watchdog resets it.
+  - `46`: the app pass spins 2 s after the reply; `47` spins with interrupts
+    masked. The radio core's watch panics after 10 s without an app pass.
 - `ACCEPTED` means queued; poll completion where the command requires it. A
   timeout after a mutation is uncertain completion, not permission to retry.
 - `cargo dev screenshot out.png [--scale 2] [--press BUTTON ...]` saves the

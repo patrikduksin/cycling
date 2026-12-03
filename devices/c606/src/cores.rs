@@ -146,11 +146,9 @@ mod device {
         let answer_app_interrupt = start.answer_app;
         LAUNCHED.store(true, Ordering::Release);
         esp_rtos::start_second_core(start.cpu, start.schedule, stack, move || {
-            // Alone at its priority, so esp-rtos never gives it a time slice.
-            // A slice comes due only while this core's scheduler runs, and a
-            // park held by the radio core stops it: the radio core's timer
-            // tick then fires back to back and never returns to the thread
-            // that holds the park.
+            // Alone at its priority, so this core never needs a time slice.
+            // The esp-rtos fork retires a due slice on a parked core
+            // (patches/esp-hal.md), so one would be harmless anyway.
             esp_rtos::CurrentThreadHandle::get().set_priority(APP_PRIORITY);
             SoftwareInterrupt::new(answer_app_interrupt)
                 .set_interrupt_handler(InterruptHandler::new(answer_app, Priority::Priority3));

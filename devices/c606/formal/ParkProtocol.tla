@@ -151,7 +151,7 @@ Free(c) ==
     /\ Live(c) /\ isr[c] = "none" /\ ph[c] = "none"
     /\ lk[c] = "none" /\ ~AnswerDue(c)
 
-\* LAUNCHED, stored just before esp_rtos::start_second_core (cores.rs:136):
+\* LAUNCHED, stored just before esp_rtos::start_second_core (start_app):
 \* the app core may be running code from here on. It is true exactly from
 \* the Launch step to the next reboot, so the model derives it.
 Launched == th[0] = "startCore" \/ th[1] # "off"
@@ -160,7 +160,7 @@ Goto(c, pc) == th' = [th EXCEPT ![c] = pc]
 
 \* Boot on the radio core: board::init, then main ---------------------------
 
-\* board.rs:68 cores::clear_stalls (cores.rs:307-311)
+\* board::init calls cores::clear_stalls
 ClearStalls ==
     /\ Runs(0) /\ th[0] = "clear"
     /\ stall' = [c \in Cores |-> FALSE]
@@ -170,7 +170,7 @@ ClearStalls ==
                    sched1, parks, panics, resets, boots, sys, fresh, spanned,
                    rwdt, last, want, gap>>
 
-\* main.rs:97 start_app: cores.rs:133-134 bind answer_radio on the radio core
+\* main calls start_app, which binds answer_radio on the radio core
 BindRadio ==
     /\ Runs(0) /\ th[0] = "pre"
     /\ bound' = [bound EXCEPT ![0] = TRUE]
@@ -180,7 +180,7 @@ BindRadio ==
                    sched1, parks, panics, resets, boots, sys, fresh, spanned,
                    rwdt, last, want, gap>>
 
-\* cores.rs:136 LAUNCHED.store(true, Release); see Launched.
+\* start_app: LAUNCHED.store(true, Release); see Launched.
 Launch ==
     /\ Runs(0) /\ th[0] = "launch"
     /\ Goto(0, "startCore")
@@ -189,7 +189,7 @@ Launch ==
                    stopped, sched1, parks, panics, resets, boots, sys, fresh,
                    spanned, rwdt, last, want, gap>>
 
-\* cores.rs:137 esp_rtos::start_second_core -> esp-hal start_app_core:
+\* start_app: esp_rtos::start_second_core -> esp-hal start_app_core:
 \* start_core1, then unpark_core(AppCpu) (multi_core.rs). The app core runs.
 StartCore ==
     /\ Runs(0) /\ th[0] = "startCore"
@@ -209,7 +209,7 @@ WaitSched ==
                    stopped, sched1, parks, panics, resets, boots, sys, fresh,
                    spanned, rwdt, last, want, gap>>
 
-\* cores.rs:145-152 wait for STARTED (1 s, then panic)
+\* start_app: wait for STARTED (1 s, then panic)
 WaitStarted ==
     /\ Runs(0) /\ th[0] = "waitStarted" /\ started
     /\ Goto(0, "idle")
@@ -230,7 +230,7 @@ AppScheduler ==
                    stopped, parks, panics, resets, boots, sys, fresh, spanned,
                    rwdt, last, want, gap>>
 
-\* cores.rs:138-139 bind answer_app on the app core
+\* start_app (app core closure): bind answer_app on the app core
 BindApp ==
     /\ Runs(1) /\ th[1] = "c1bind"
     /\ bound' = [bound EXCEPT ![1] = TRUE]
@@ -240,7 +240,7 @@ BindApp ==
                    sched1, parks, panics, resets, boots, sys, fresh, spanned,
                    rwdt, last, want, gap>>
 
-\* cores.rs:140 STARTED.store(true, Release)
+\* start_app (app core closure): STARTED.store(true, Release)
 SetStarted ==
     /\ Runs(1) /\ th[1] = "c1start"
     /\ started' = TRUE
@@ -296,7 +296,7 @@ CallParkNested(c) ==
 
 \* park() --------------------------------------------------------------------
 
-\* cores.rs:186-201: assert unmasked, then STARTED, then assert not nested.
+\* park: assert unmasked, then STARTED, then assert not nested.
 \* A failing assert is a panic (the panic handler starts at "mask").
 ParkAssert(c) ==
     /\ Runs(c) /\ th[c] = "assert"
@@ -427,7 +427,7 @@ ClaimCheck(c) ==
                    stopped, sched1, parks, panics, resets, boots, sys, fresh,
                    spanned, rwdt, last, want, gap>>
 
-\* cores.rs:220, 346-350: raise the other core's FROM_CPU_INTR, read back.
+\* park: raise the other core's FROM_CPU_INTR, read back.
 Raise(c) ==
     /\ Runs(c) /\ th[c] = "raise"
     /\ request' = [request EXCEPT ![Other(c)] = TRUE]
@@ -437,7 +437,7 @@ Raise(c) ==
                    sched1, parks, panics, resets, boots, sys, fresh, spanned,
                    rwdt, last, want, gap>>
 
-\* cores.rs:221-227: wait for ANSWERED[other] (Acquire); deadline is a panic.
+\* park: wait for ANSWERED[other] (Acquire); deadline is a panic.
 GotAnswer(c) ==
     /\ Runs(c) /\ th[c] = "waitAns" /\ answered[Other(c)]
     /\ Goto(c, "hold")
@@ -458,8 +458,8 @@ EndHold(c) ==
                    stopped, sched1, parks, panics, resets, boots, sys, fresh,
                    spanned, rwdt, last, want, gap>>
 
-\* cores.rs:191-196: STARTED was false, Parked { other: None }; its drop is
-\* a no-op (cores.rs:238-240).
+\* park: STARTED was false, Parked { other: None }; its drop is
+\* a no-op (Parked::drop).
 EndHoldAlone(c) ==
     /\ Runs(c) /\ th[c] = "holdAlone"
     /\ Goto(c, ret[c])
@@ -472,7 +472,7 @@ EndHoldAlone(c) ==
 
 \* Parked::drop -------------------------------------------------------------
 
-\* cores.rs:241 RELEASE[other].store(true, Release)
+\* Parked::drop: RELEASE[other].store(true, Release)
 DropRelease(c) ==
     /\ Runs(c) /\ th[c] = "dropRel"
     /\ release' = [release EXCEPT ![Other(c)] = TRUE]
@@ -482,7 +482,7 @@ DropRelease(c) ==
                    sched1, parks, panics, resets, boots, sys, fresh, spanned,
                    rwdt, last, want, gap>>
 
-\* cores.rs:242-244 wait until ANSWERED[other] is false (no deadline)
+\* Parked::drop: wait until ANSWERED[other] is false (no deadline)
 DropWait(c) ==
     /\ Runs(c) /\ th[c] = "dropWait" /\ ~answered[Other(c)]
     /\ Goto(c, "dropOwner")
@@ -504,7 +504,7 @@ DropOwner(c) ==
                    resets, boots, sys, fresh, spanned, rwdt, last, want>>
     /\ gap' = [gap EXCEPT ![c] = FALSE]
 
-\* The answer handler, cores.rs:352-385 --------------------------------------
+\* The answer handler, answer -----------------------------------------------
 
 \* Interrupt entry at level 3 (the vector and esp-hal's dispatch, from RAM).
 TakeAnswer(c) ==
@@ -517,7 +517,7 @@ TakeAnswer(c) ==
 
 HandlerStep(c, from) == Live(c) /\ isr[c] = from
 
-\* cores.rs:371-374 clear the request, then INTENABLE = 0
+\* answer: clear the request, then INTENABLE = 0
 AnswerClear(c) ==
     /\ HandlerStep(c, "clear")
     /\ request' = [request EXCEPT ![c] = FALSE]
@@ -527,7 +527,7 @@ AnswerClear(c) ==
                    stall, lockHolder, lk, th, ret, mis, ph, stopped, sched1,
                    parks, panics, resets, boots, sys, fresh, spanned, rwdt, last, want, gap>>
 
-\* cores.rs:376 ANSWERED[me].store(true, Release)
+\* answer: ANSWERED[me].store(true, Release)
 AnswerStore(c) ==
     /\ HandlerStep(c, "store")
     /\ answered' = [answered EXCEPT ![c] = TRUE]
@@ -537,7 +537,7 @@ AnswerStore(c) ==
                    sched1, parks, panics, resets, boots, sys, fresh, spanned,
                    rwdt, last, want, gap>>
 
-\* cores.rs:377-379 spin while !RELEASE[me] || PANICKING
+\* answer: spin while !RELEASE[me] || PANICKING
 AnswerLeave(c) ==
     /\ HandlerStep(c, "spin") /\ release[c] /\ ~panicking
     /\ isr' = [isr EXCEPT ![c] = "clrRel"]
@@ -546,7 +546,7 @@ AnswerLeave(c) ==
                    stopped, sched1, parks, panics, resets, boots, sys, fresh,
                    spanned, rwdt, last, want, gap>>
 
-\* cores.rs:380 RELEASE[me].store(false, Relaxed)
+\* answer: RELEASE[me].store(false, Relaxed)
 AnswerClearRelease(c) ==
     /\ HandlerStep(c, "clrRel")
     /\ release' = [release EXCEPT ![c] = FALSE]
@@ -556,7 +556,7 @@ AnswerClearRelease(c) ==
                    sched1, parks, panics, resets, boots, sys, fresh, spanned,
                    rwdt, last, want, gap>>
 
-\* cores.rs:381 ANSWERS[me].fetch_add(1, Relaxed): the hold is over. If the
+\* answer: ANSWERS[me].fetch_add(1, Relaxed): the hold is over. If the
 \* thread was in its claim loop, the deadline it started spans that hold;
 \* the loop's next ANSWERS read sees it only if the read has not run yet.
 AnswerBump(c) ==
@@ -570,7 +570,7 @@ AnswerBump(c) ==
                    bound, stall, inten, lockHolder, lk, th, ret, mis, ph,
                    stopped, sched1, parks, panics, resets, boots, sys, rwdt, last, want, gap>>
 
-\* cores.rs:382 ANSWERED[me].store(false, Release)
+\* answer: ANSWERED[me].store(false, Release)
 AnswerClearAnswered(c) ==
     /\ HandlerStep(c, "clrAns")
     /\ answered' = [answered EXCEPT ![c] = FALSE]
@@ -580,7 +580,7 @@ AnswerClearAnswered(c) ==
                    sched1, parks, panics, resets, boots, sys, fresh, spanned,
                    rwdt, last, want, gap>>
 
-\* cores.rs:384 restore INTENABLE, return from the interrupt
+\* answer: restore INTENABLE, return from the interrupt
 AnswerRestore(c) ==
     /\ HandlerStep(c, "restore")
     /\ inten' = [inten EXCEPT ![c] = TRUE]
@@ -669,7 +669,7 @@ NestedPanic(c) ==
                    stopped, sched1, parks, resets, boots, sys, fresh, spanned,
                    rwdt, last, want, gap>>
 
-\* cores.rs:266-268 LAUNCHED false: the app core never ran.
+\* stop_other_for_panic: LAUNCHED false: the app core never ran.
 StopCheckLaunched(c) ==
     /\ PanicStep(c, "stop")
     /\ ph' = [ph EXCEPT ![c] = IF Launched THEN "stopSet" ELSE "print"]
@@ -680,7 +680,7 @@ StopCheckLaunched(c) ==
                    sched1, parks, panics, resets, boots, sys, fresh, spanned,
                    rwdt, last, want, gap>>
 
-\* cores.rs:270 PANICKING.store(true, Release)
+\* stop_other_for_panic: PANICKING.store(true, Release)
 StopSetPanicking(c) ==
     /\ PanicStep(c, "stopSet")
     /\ panicking' = TRUE
@@ -690,7 +690,7 @@ StopSetPanicking(c) ==
                    sched1, parks, panics, resets, boots, sys, fresh, spanned,
                    rwdt, last, want, gap>>
 
-\* cores.rs:271 raise(other)
+\* stop_other_for_panic: raise(other)
 StopRaise(c) ==
     /\ PanicStep(c, "stopRaise")
     /\ request' = [request EXCEPT ![Other(c)] = TRUE]
@@ -700,7 +700,7 @@ StopRaise(c) ==
                    sched1, parks, panics, resets, boots, sys, fresh, spanned,
                    rwdt, last, want, gap>>
 
-\* cores.rs:272-280 the other answered within 1 ms
+\* stop_other_for_panic: the other answered within 1 ms
 StopAnswered(c) ==
     /\ PanicStep(c, "stopWait") /\ answered[Other(c)]
     /\ stopped' = [stopped EXCEPT ![c] = "Answered"]
@@ -710,7 +710,7 @@ StopAnswered(c) ==
                    sched1, parks, panics, resets, boots, sys, fresh, spanned,
                    rwdt, last, want, gap>>
 
-\* cores.rs:278-280 the 1 ms elapsed: re-read ANSWERED.
+\* stop_other_for_panic: the 1 ms elapsed: re-read ANSWERED.
 StopTimeout(c) ==
     /\ PanicStep(c, "stopWait")
     /\ IF answered[Other(c)]

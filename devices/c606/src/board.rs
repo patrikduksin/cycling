@@ -111,10 +111,10 @@ fn init() -> Resources {
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 64 * 1024);
     // Internal DRAM left after statics and this heap is core 0's stack, where
     // acquisition's tasks poll. VANA prepares its frames on the app core's
-    // stack, a static of `fitted::APP_STACK`, which these 120 KB make room
+    // stack, a static of `fitted::APP_STACK`, which these 116 KB make room
     // for. cargo dev build fails when statics squeeze core 0's stack below
     // its budget.
-    esp_alloc::heap_allocator!(size: 56 * 1024);
+    esp_alloc::heap_allocator!(size: 52 * 1024);
     let crashed = reset == device_api::crash::Reset::Watchdog
         || (reset == device_api::crash::Reset::Software
             && matches!(crash, device_api::crash::Marker::Valid(_)));

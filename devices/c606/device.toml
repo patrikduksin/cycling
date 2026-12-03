@@ -10,7 +10,7 @@ package = "c606-firmware"
 bin = "cycling-os"
 flash = { size = "16MB", mode = "dio", freq = "80mhz" }
 app_partition = "ota_1"
-stack_budget = 23552
+stack_budget = 27648
 app_stack = 65536
 variants = { scripted-gnss = "scripted-gnss" }
 # The park answer handlers spin while the other core writes flash.

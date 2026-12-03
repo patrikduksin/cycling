@@ -1,0 +1,69 @@
+cores.rs|static STARTED: AtomicBool = AtomicBool::new(false);
+cores.rs|static LAUNCHED: AtomicBool = AtomicBool::new(false);
+cores.rs|static ANSWERS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+cores.rs|static OWNER: AtomicU8 = AtomicU8::new(NOBODY);
+cores.rs|static PANICKING: AtomicBool = AtomicBool::new(false);
+cores.rs|.set_interrupt_handler(InterruptHandler::new(answer_radio, Priority::Priority3));
+cores.rs|LAUNCHED.store(true, Ordering::Release);
+cores.rs|esp_rtos::start_second_core(start.cpu, start.schedule, stack, move || {
+cores.rs|.set_interrupt_handler(InterruptHandler::new(answer_app, Priority::Priority3));
+cores.rs|STARTED.store(true, Ordering::Release);
+cores.rs|while !STARTED.load(Ordering::Acquire) {
+cores.rs|interrupt::get_level() == 0 && interrupt::get_mask() != 0,
+cores.rs|if !STARTED.load(Ordering::Acquire) {
+cores.rs|OWNER.load(Ordering::Acquire),
+cores.rs|WANTS[me as usize].store(true, Ordering::Release);
+cores.rs|let mut answered = ANSWERS[me as usize].load(Ordering::Relaxed);
+cores.rs|let mut began = cycles();
+cores.rs|while !(my_turn(me)
+cores.rs|.compare_exchange(NOBODY, me as u8, Ordering::Acquire, Ordering::Relaxed)
+cores.rs|let now = cycles();
+cores.rs|let seen = ANSWERS[me as usize].load(Ordering::Relaxed);
+cores.rs|began = cycles();
+cores.rs|} else if now.wrapping_sub(began) >= ANSWER_DEADLINE {
+cores.rs|LAST.store(me as u8, Ordering::Relaxed);
+cores.rs|WANTS[me as usize].store(false, Ordering::Relaxed);
+cores.rs|LAST.load(Ordering::Relaxed) != me as u8
+cores.rs|(!WANTS[me.other() as usize].load(Ordering::Acquire)
+cores.rs|>= TURN_GAP)
+cores.rs|raise(other);
+cores.rs|while !ANSWERED[other as usize].load(Ordering::Acquire) {
+cores.rs|RELEASE[other as usize].store(true, Ordering::Release);
+cores.rs|while ANSWERED[other as usize].load(Ordering::Acquire) {
+cores.rs|RELEASED_AT[me].store(now, Ordering::Relaxed);
+cores.rs|OWNER.store(NOBODY, Ordering::Release);
+cores.rs|if !LAUNCHED.load(Ordering::Acquire) {
+cores.rs|PANICKING.store(true, Ordering::Release);
+cores.rs|&& cycles().wrapping_sub(began) < PANIC_ANSWER_WAIT
+cores.rs|crate::drivers::boot_watch::reset_chip_within(PANIC_RESET_WITHIN);
+cores.rs|unsafe { cpu_control().park_core(other.cpu()) };
+cores.rs|if LAUNCHED.load(Ordering::Acquire) {
+cores.rs|cpu_control().unpark_core(Core::current().other().cpu());
+cores.rs|crate::drivers::boot_watch::disarm();
+cores.rs|esp_hal::system::software_reset()
+cores.rs|control.unpark_core(Cpu::AppCpu);
+cores.rs|control.unpark_core(Cpu::ProCpu);
+cores.rs|.write(|w| w.cpu_intr().clear_bit());
+cores.rs|let enabled = interrupt::disable();
+cores.rs|ANSWERED[me].store(true, Ordering::Release);
+cores.rs|while !RELEASE[me].load(Ordering::Acquire) || PANICKING.load(Ordering::Acquire) {
+cores.rs|RELEASE[me].store(false, Ordering::Relaxed);
+cores.rs|ANSWERS[me].fetch_add(1, Ordering::Relaxed);
+cores.rs|ANSWERED[me].store(false, Ordering::Release);
+cores.rs|unsafe { interrupt::set_mask(enabled) };
+drivers/crash_rtc.rs|let _ = esp_hal::xtensa_lx::interrupt::disable();
+drivers/crash_rtc.rs|match HOOK_ENTERED.compare_exchange(NOBODY, core as u8, Ordering::AcqRel, Ordering::Acquire) {
+drivers/crash_rtc.rs|Err(first) if first == core as u8 => crate::cores::reset_after_panic(),
+drivers/crash_rtc.rs|let other = crate::cores::stop_other_for_panic();
+drivers/crash_rtc.rs|if other != crate::cores::Stopped::Frozen {
+drivers/crash_rtc.rs|crate::cores::reset_after_panic()
+drivers/storage.rs|let _parked = crate::cores::park();
+drivers/sdmmc.rs|let _parked = crate::cores::park();
+capabilities/power.rs|let parked = crate::cores::park();
+board.rs|let p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::_240MHz));
+board.rs|crate::cores::clear_stalls();
+board.rs|let crash = crash_rtc::take(&mut crash_flash);
+cores/probe.rs|let parked = super::park();
+drivers/boot_watch.rs|pub fn reset_chip_within(within: Duration) {
+drivers/boot_watch.rs|watchdog.enable();
+drivers/boot_watch.rs|pub fn disarm() {

@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Model-check the two-core park protocol; see README.md in this folder.
+#   devices/c606/formal/check            checks, findings, drift   (~2 min)
+#   devices/c606/formal/check --mutants  also break the model ten ways; each must fail
+# SPEC=path/to/ParkProtocol.tla checks another copy of the model.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../../.." && pwd)
+src=$repo/devices/c606/src
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+failed=0
+
+# TLC from the nixpkgs this repository's flake.lock pins.
+tlc() { nix shell --inputs-from "$repo" nixpkgs#tlaplus -c tlc "$@"; }
+
+# run SPEC CFG WORKERS -> prints the output file
+run() {
+    local name; name=$(basename "$2" .cfg)-$RANDOM
+    mkdir -p "$work/$name"
+    cp "$1" "$work/$name/ParkProtocol.tla"
+    cp "$2" "$work/$name/model.cfg"
+    (cd "$work/$name" && tlc -workers "$3" -metadir meta -config model.cfg \
+        ParkProtocol.tla >out 2>&1) || true
+    echo "$work/$name/out"
+}
+
+summary() { grep -Eo '[0-9,]+ distinct states found' "$1" | tail -1; }
+trace() { grep -Eo '^(State [0-9]+|Back to state [0-9]+): <[A-Za-z]+' "$1" | sed 's/: </ /' | paste -sd' ' -; }
+
+expect_pass() { # label cfg [spec]
+    local out start=$SECONDS
+    out=$(run "${3:-$here/ParkProtocol.tla}" "$2" auto)
+    if grep -q "No error has been found" "$out"; then
+        echo "PASS  $1: $(summary "$out"), $((SECONDS - start)) s"
+    else
+        echo "FAIL  $1: $(grep -m1 '^Error' "$out" || tail -3 "$out")"
+        echo "      $(trace "$out")"
+        failed=1
+    fi
+}
+
+expect_violation() { # label cfg pattern [spec]
+    local out start=$SECONDS
+    out=$(run "${4:-$here/ParkProtocol.tla}" "$2" 1)
+    if grep -q "$3" "$out"; then
+        echo "FOUND $1: $3, $((SECONDS - start)) s"
+        echo "      $(trace "$out")"
+    else
+        echo "GONE  $1: expected \"$3\"; $(grep -m1 -E '^Error|No error' "$out")"
+        failed=1
+    fi
+}
+
+# Drift: every statement the model's actions stand for must still be in
+# the code, word for word. A miss means the model may describe old code.
+drift() {
+    local file text
+    while IFS='|' read -r file text; do
+        [ -z "$file" ] && continue
+        if ! grep -qF -- "$text" "$src/$file"; then
+            echo "DRIFT $file no longer has: $text"
+            failed=1
+        fi
+    done <"$here/anchors"
+    [ "$failed" = 0 ] && echo "PASS  drift: every anchor in anchors is in the code"
+}
+
+drift
+expect_pass "live (no faults: mutual exclusion, no hang, parks return, boot ends)" "$here/live.cfg"
+expect_pass "misuse (masked or nested park panics)" "$here/misuse.cfg"
+expect_pass "faults (panics anywhere, both directions, reboot, no hang, prints finish)" "$here/faults.cfg"
+expect_pass "panics (faults: every panic reaches a reset)" "$here/panics.cfg"
+expect_pass "resets (a reset from outside, even mid-panic, never strands)" "$here/resets.cfg"
+expect_pass "repeat (unbounded parks both ways: no claimant starves, boot ends)" "$here/repeat.cfg"
+
+if [ "${1:-}" = "--mutants" ]; then
+    mutant() { # label sed-expression cfg pattern
+        local spec="$work/mutant-$1.tla"
+        sed "$2" "$here/ParkProtocol.tla" >"$spec"
+        if cmp -s "$spec" "$here/ParkProtocol.tla"; then
+            echo "FAIL  mutant $1: the edit no longer applies"; failed=1; return
+        fi
+        expect_violation "mutant $1" "$3" "$4" "$spec"
+    }
+    mutant answer-inside-lock 's|    /\\ lk\[c\] = "none" /\\ isr\[c\] = "none" /\\ ph\[c\] = "none"|    /\\ isr[c] = "none" /\\ ph[c] = "none"|' \
+        "$here/live.cfg" "is violated"
+    mutant drop-does-not-wait 's|th\[c\] = "dropWait" /\\ ~answered\[Other(c)\]|th[c] = "dropWait"|' \
+        "$here/live.cfg" "is violated"
+    mutant claim-without-cas 's|th\[c\] = "cas" /\\ owner = Nobody|th[c] = "cas"|' \
+        "$here/live.cfg" "Invariant MutualExclusion is violated"
+    mutant reset-without-unpark 's|THEN \[stall EXCEPT !\[Other(c)\] = FALSE\] ELSE stall|THEN stall ELSE stall|' \
+        "$here/faults.cfg" "is violated"
+    mutant claim-no-restart 's|    /\\ IF fresh\[c\]$|    /\\ IF FALSE|' \
+        "$here/live.cfg" "Invariant ClaimWaitSpansNoHold is violated"
+    mutant answers-before-time 's|^AfterLose == "claimTime"|AfterLose == "claimRead"|; s|^AfterTime == "claimRead"|AfterTime == "claimCheck"|; s|^AfterRead == "claimCheck"|AfterRead == "claimTime"|' \
+        "$here/live.cfg" "Invariant ClaimWaitSpansNoHold is violated"
+    mutant turn-ignores-waiter 's|    \\/ ~want\[Other(c)\] /\\ isr|    \\/ isr|' \
+        "$here/repeat.cfg" "Temporal properties were violated"
+    mutant turn-without-gap 's|    \\/ ~want\[Other(c)\] /\\ isr\[Other(c)\] = "none"|    \\/ ~want[Other(c)]|' \
+        "$here/repeat.cfg" "Temporal properties were violated"
+    mutant stall-unarmed 's|    /\\ rwdt'"'"' = TRUE|    /\\ rwdt'"'"' = rwdt|' \
+        "$here/resets.cfg" "Invariant NeverStranded is violated"
+    sed 's/Asserts = TRUE/Asserts = FALSE/' "$here/misuse.cfg" >"$work/no-asserts.cfg"
+    expect_violation "mutant no-asserts" "$work/no-asserts.cfg" "Temporal properties were violated"
+fi
+exit "$failed"

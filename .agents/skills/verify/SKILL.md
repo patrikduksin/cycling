@@ -13,8 +13,8 @@ While you edit, `cargo t -E 'package(<crate>)'` runs the tests of the crate
 you touch.
 `cargo t` alone runs the tests your changes can affect; `cargo t --all` runs
 every test. It certifies nothing. `cargo t` and `cargo ci` bound themselves (nextest
-kills a test stuck past 180 s): never wrap them in `timeout` or poll them
-with `sleep`.
+kills a test stuck past 180 s), so they need no `timeout` around them and no
+`sleep` loop to poll them.
 
 1. Run `/deslop` on the diff against `main` (the `pstack:deslop` skill), then
    `/no-comments` (the `pstack:no-comments` skill) on opus. An agent whose

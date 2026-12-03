@@ -95,7 +95,8 @@ impl core::fmt::Display for Mark {
             return f.write_str("none");
         }
         if self.0 & DONE != 0 {
-            return f.write_str("run");
+            let hung = code == Boot::Hang as u32;
+            return f.write_str(if hung { "hang" } else { "run" });
         }
         match code {
             PASS_BEGAN => f.write_str("pass_began"),
@@ -227,9 +228,11 @@ pub fn disarm() {
 }
 
 /// `TEST 45` and `TEST 50`: mark the hang, then mask interrupts and spin on
-/// the radio core until the run watchdog resets the chip.
+/// the radio core until the run watchdog resets the chip. The mark keeps
+/// `DONE`, so the next boot counts no strike: the boot is not what hung.
 pub fn hang() -> ! {
-    write(Boot::Hang as u32);
+    // SAFETY: as in `write`.
+    unsafe { write_volatile(addr_of_mut!(MARK), MAGIC | DONE | Boot::Hang as u32) };
     let _ = esp_hal::xtensa_lx::interrupt::disable();
     loop {
         core::hint::spin_loop();

@@ -105,6 +105,9 @@ mod device {
     static ANSWER_MAX: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
     /// By claimant core: the longest it held the other core, in cycles.
     static HOLD_MAX: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+    /// By claimant core: the other core's time parked, from the ask to the
+    /// release, summed in µs.
+    static PARKED_US: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
     /// The turn: the core that claimed the last park, or `NOBODY`; by core,
     /// it is in its claim loop; by claimant core, when it last released.
     static LAST: AtomicU8 = AtomicU8::new(NOBODY);
@@ -185,6 +188,7 @@ mod device {
     #[must_use]
     pub struct Parked {
         other: Option<Core>,
+        raised_at: u32,
         held_at: u32,
         _core: PhantomData<*const ()>,
     }
@@ -204,6 +208,7 @@ mod device {
         if !STARTED.load(Ordering::Acquire) {
             return Parked {
                 other: None,
+                raised_at: 0,
                 held_at: 0,
                 _core: PhantomData,
             };
@@ -250,6 +255,7 @@ mod device {
         PARKS[me as usize].fetch_add(1, Ordering::Relaxed);
         Parked {
             other: Some(other),
+            raised_at: began,
             held_at,
             _core: PhantomData,
         }
@@ -279,6 +285,10 @@ mod device {
             let me = other.other() as usize;
             let now = cycles();
             HOLD_MAX[me].fetch_max(now.wrapping_sub(self.held_at), Ordering::Relaxed);
+            PARKED_US[me].fetch_add(
+                now.wrapping_sub(self.raised_at) / CPU_MHZ,
+                Ordering::Relaxed,
+            );
             RELEASED_AT[me].store(now, Ordering::Relaxed);
             OWNER.store(NOBODY, Ordering::Release);
         }
@@ -355,6 +365,8 @@ mod device {
         pub answer_max_us: u32,
         /// The longest hold, from the answer to the release, in µs.
         pub hold_max_us: u32,
+        /// The other core's time parked, summed, in µs.
+        pub parked_us: u32,
     }
 
     pub fn park_stats() -> [ParkStats; 2] {
@@ -362,6 +374,7 @@ mod device {
             parks: PARKS[core as usize].load(Ordering::Relaxed),
             answer_max_us: ANSWER_MAX[core as usize].load(Ordering::Relaxed) / CPU_MHZ,
             hold_max_us: HOLD_MAX[core as usize].load(Ordering::Relaxed) / CPU_MHZ,
+            parked_us: PARKED_US[core as usize].load(Ordering::Relaxed),
         })
     }
 

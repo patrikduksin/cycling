@@ -522,6 +522,7 @@ pub(crate) async fn console(board: device::board::Parts, boot: u32) {
             }
             stage_ended(Stage::Log);
         }
+        device::cores::watch::hang_if_due(now);
         device::activity::pass_ended();
         boot_watch::pass_ended(
             now,

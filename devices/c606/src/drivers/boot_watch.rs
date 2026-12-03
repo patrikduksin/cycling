@@ -200,6 +200,15 @@ pub fn reset_chip_within(within: Duration) {
     watchdog.feed();
 }
 
+/// `TEST 46` and `TEST 47`: the stuck-pass watch should catch the hang;
+/// if it does not, the watchdog resets the chip after `within` and the next
+/// boot names the hang.
+pub fn backstop(within: Duration) {
+    reset_chip_within(within);
+    ARMED.store(true, Relaxed);
+    write(Boot::Hang as u32);
+}
+
 /// The stall is cleared; the panic's own software reset follows.
 pub fn disarm() {
     rwdt().disable();

@@ -22,6 +22,10 @@ const TEST_PARK_RADIO: u8 = 44;
 /// Masks interrupts and spins a second after the reply, so the boot
 /// watchdog resets the chip (`drivers::boot_watch`).
 const TEST_HANG: u8 = 45;
+/// Hang the app pass a second after the reply, spinning with interrupts on
+/// (46) or masked (47), so the stuck-pass watch (`cores::watch`) resets.
+const TEST_HANG_PASS: u8 = 46;
+const TEST_HANG_PASS_MASKED: u8 = 47;
 const PANEL: vana_draw::scaled::Scaled =
     vana_draw::scaled::Scaled::of(device::fitted::PANEL_WIDTH, device::fitted::PANEL_HEIGHT);
 
@@ -311,6 +315,10 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::app::Firmware
             Command::Test(n) => match n {
                 TEST_HANG => {
                     crate::device::drivers::boot_watch::hang_after_reply(now);
+                    "ACCEPTED"
+                }
+                TEST_HANG_PASS | TEST_HANG_PASS_MASKED => {
+                    device::cores::watch::hang_after_reply(now, n == TEST_HANG_PASS_MASKED);
                     "ACCEPTED"
                 }
                 0..=4 => {

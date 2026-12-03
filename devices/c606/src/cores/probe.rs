@@ -95,16 +95,19 @@ pub fn report(out: &mut dyn Write) {
     let [radio, app] = super::park_stats();
     let _ = write!(
         out,
-        "mode={:?} started={} loops={} parks_by_radio={} answer_max_us_by_radio={} hold_max_us_by_radio={} parks_by_app={} answer_max_us_by_app={} hold_max_us_by_app={} stalled_holds={}",
+        "mode={:?} started={} loops={} parks_by_radio={} answer_max_us_by_radio={} hold_max_us_by_radio={} parked_us_by_radio={} parks_by_app={} answer_max_us_by_app={} hold_max_us_by_app={} parked_us_by_app={} passes={} stalled_holds={}",
         mode(),
         super::started(),
         LOOPS.load(Relaxed),
         radio.parks,
         radio.answer_max_us,
         radio.hold_max_us,
+        radio.parked_us,
         app.parks,
         app.answer_max_us,
         app.hold_max_us,
+        app.parked_us,
+        crate::activity::pass_watch().0,
         STALLED_HOLDS.load(Relaxed),
     );
 }

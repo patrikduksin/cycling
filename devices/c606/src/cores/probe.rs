@@ -1,6 +1,6 @@
 //! A diagnostic task on the radio core: it idles, or stresses the
-//! cross-core protocols on request (`TEST 40` to `TEST 43`) while the app
-//! core runs the console.
+//! cross-core protocols on request (`TEST 40` to `TEST 43`), or hangs the
+//! radio core (`TEST 45`, `TEST 50`) while the app core runs the console.
 
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
@@ -21,21 +21,26 @@ pub enum Mode {
     /// Stresses for a second, so the command's reply leaves first, then
     /// panics on the radio core.
     Panic,
+    /// Masks interrupts and spins, which only the run watchdog ends.
+    Hang,
+    /// Hang while holding the app core parked.
+    HangParked,
 }
 
 impl Mode {
-    const ALL: [Self; 4] = [Self::Idle, Self::Stress, Self::Park, Self::Panic];
+    const ALL: [Self; 6] = [
+        Self::Idle,
+        Self::Stress,
+        Self::Park,
+        Self::Panic,
+        Self::Hang,
+        Self::HangParked,
+    ];
 }
 
 static MODE: AtomicU8 = AtomicU8::new(Mode::Idle as u8);
 static CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static LOOPS: AtomicU32 = AtomicU32::new(0);
-static ON_RADIO: Signal<CriticalSectionRawMutex, fn()> = Signal::new();
-
-/// Run `job` once on the radio core, from this task while it idles.
-pub fn on_radio(job: fn()) {
-    ON_RADIO.signal(job);
-}
 
 pub fn set(mode: Mode) {
     MODE.store(mode as u8, Relaxed);
@@ -51,16 +56,11 @@ pub async fn run() {
     loop {
         match mode() {
             Mode::Idle => {
-                if let embassy_futures::select::Either3::Second(job) =
-                    embassy_futures::select::select3(
-                        CHANGED.wait(),
-                        ON_RADIO.wait(),
-                        embassy_time::Timer::after_secs(1),
-                    )
-                    .await
-                {
-                    job();
-                }
+                let _ = embassy_futures::select::select(
+                    CHANGED.wait(),
+                    embassy_time::Timer::after_secs(1),
+                )
+                .await;
             }
             mode @ (Mode::Stress | Mode::Park) => stress(mode == Mode::Park).await,
             Mode::Panic => {
@@ -70,6 +70,8 @@ pub async fn run() {
                 }
                 crate::drivers::crash_rtc::controlled_panic()
             }
+            Mode::Hang => crate::drivers::boot_watch::hang(),
+            Mode::HangParked => holding(|| crate::drivers::boot_watch::hang()),
         }
     }
 }
@@ -94,11 +96,15 @@ static STALLED_HOLDS: AtomicU32 = AtomicU32::new(0);
 
 /// Park the other core and hold it 1 ms.
 pub fn hold_parked() {
+    holding(|| esp_hal::delay::Delay::new().delay_micros(1000));
+}
+
+fn holding(held: impl FnOnce()) {
     let parked = super::park();
     if super::stalled(super::Core::current().other()) {
         STALLED_HOLDS.fetch_add(1, Relaxed);
     }
-    esp_hal::delay::Delay::new().delay_micros(1000);
+    held();
     drop(parked);
 }
 

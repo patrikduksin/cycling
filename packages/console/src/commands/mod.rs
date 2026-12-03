@@ -150,7 +150,7 @@ pub fn execute<D: Display, I: InputSource, P: Power, F: OwnedFlash, B: Board<She
         | Command::Crash
         | Command::CrashClear
         | Command::Test(_) => return board.hardware(system, command, now, out),
-        Command::Domain { bytes, length } => {
+        Command::Domain { bytes, length, .. } => {
             return sdk.command(
                 core::str::from_utf8(&bytes[..length]).unwrap_or(""),
                 &mut system.data_storage(),

@@ -112,8 +112,8 @@ pub fn keep(now_ms: u64) {
     }
     .encode();
     let target = addr_of_mut!(RETAINED).cast::<u32>();
-    // SAFETY: every offset is below RETAINED_WORDS; the main task is the only
-    // writer.
+    // SAFETY: every offset is below RETAINED_WORDS; the pass on the app core
+    // is the only writer.
     unsafe {
         write_volatile(target.add(RETAINED_WORDS - 1), 0);
         for (index, word) in words[..RETAINED_WORDS - 1].iter().enumerate() {

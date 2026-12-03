@@ -73,7 +73,6 @@ board.rs|crate::cores::clear_stalls();
 board.rs|let crash = crash_rtc::take(&mut crash_flash);
 cores/probe.rs|let parked = super::park();
 drivers/boot_watch.rs|watchdog.enable();
-drivers/boot_watch.rs|rwdt().disable();
 drivers/boot_watch.rs|pub fn reset_chip_within(within: Duration) {
 drivers/boot_watch.rs|watchdog.enable();
 drivers/boot_watch.rs|pub fn disarm() {

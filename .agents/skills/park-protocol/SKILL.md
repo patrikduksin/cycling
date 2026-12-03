@@ -100,7 +100,7 @@ Replay the path against the code, one action per step, using the README's
 | cores.rs `start_app`, `park`, `Parked::drop`, `stop_other_for_panic`, `reset_after_panic`, `clear_stalls`, `answer` | every action |
 | crash_rtc.rs `panic` | `Panic*`, `Stop*` |
 | boot_watch.rs `reset_chip_within`, `disarm`; esp-hal `Rwdt`, `esp_hal::init` | `StopArm`, `PanicDisarm`, `WatchdogReset`, `Reboot` |
-| storage.rs `read`, `program`, `erase`; power.rs light sleep; sdmmc.rs `sdio_host_gate`; probe.rs `hold_parked` | `CallPark`, `EndHold` |
+| storage.rs `read`, `program`, `erase`; power.rs light sleep; sdmmc.rs `sdio_host_gate`; probe.rs `holding` | `CallPark`, `EndHold` |
 | board.rs `init` (clear, crash copy); main.rs `start_app` call | boot actions |
 | esp-rtos 0.4.0 `start_second_core`; esp-hal 31065eb `start_app_core`, `park_core`; esp-sync 0.3.0 `rsil 5` | `StartCore`, `WaitSched`, `AppScheduler`, `StopFreeze`, lock actions |
 

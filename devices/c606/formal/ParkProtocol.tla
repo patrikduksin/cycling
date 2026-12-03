@@ -26,7 +26,8 @@
 (*   S3 has no data cache, so no weaker outcome is reachable.              *)
 (* - The RTC watchdog, once armed, may fire at any moment until disarmed;  *)
 (*   its stage 0 is a system reset that also resets the RTC domain, so it  *)
-(*   clears the stall fields (esp-hal rtc_cntl Rwdt::set_enabled).         *)
+(*   clears the stall fields (esp-hal rtc_cntl Rwdt::set_enabled). The run *)
+(*   watch's reset keeps them, so it is an ExternalReset.                  *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -251,10 +252,10 @@ SetStarted ==
 
 \* Callers -------------------------------------------------------------------
 \* Radio core, before start_app: the crash copy (board.rs:74) and any other
-\* write; after it: settings writes, light sleep (power.rs:349), the SD clock
-\* gate (sdmmc.rs:1320) and the probe. App core: the probe (probe.rs:85) and,
-\* in PR 3, every flash write. Each call parks once (storage.rs:120, one per
-\* sector at storage.rs:136).
+\* write; after it: light sleep (power.rs:349), the SD clock gate
+\* (sdmmc.rs:1320) and the probe (probe.rs:103). App core: every flash read
+\* and write, and TEST 44 (probe.rs:103). Each call parks once (one per 4 KiB
+\* read, page or sector at storage.rs:85, 109, 129).
 CanCall(c) ==
     /\ th[c] \in Rest
     /\ (c = 1 => AppParks)
@@ -445,9 +446,10 @@ GotAnswer(c) ==
                    stopped, sched1, parks, panics, resets, boots, sys, fresh,
                    spanned, rwdt, last, want, gap>>
 
-\* The caller's section: write_nor / one sector erase (storage.rs:120-123,
-\* 136-139), sleep::enter (power.rs:349-354), the SDIO gate (sdmmc.rs:1320-
-\* 1327). Its own locks are lock sections; then Parked drops.
+\* The caller's section: read_nor / write_nor / one sector erase
+\* (storage.rs:85-86, 109-112, 129-132), sleep::enter (power.rs:349-354), the
+\* SDIO gate (sdmmc.rs:1320-1327). Its own locks are lock sections; then
+\* Parked drops.
 EndHold(c) ==
     /\ Runs(c) /\ th[c] = "hold"
     /\ Goto(c, "dropRel")
@@ -721,8 +723,8 @@ StopTimeout(c) ==
                    sched1, parks, panics, resets, boots, sys, fresh, spanned,
                    rwdt, last, want, gap>>
 
-\* cores.rs:281 boot_watch::reset_chip_within(3 s): arm the RTC watchdog
-\* (boot_watch.rs:195-200) before the stall.
+\* cores.rs:329 boot_watch::reset_chip_within(3 s): arm the RTC watchdog
+\* (boot_watch.rs:217-222) before the stall.
 StopArm(c) ==
     /\ PanicStep(c, "arm")
     /\ rwdt' = TRUE
@@ -732,7 +734,7 @@ StopArm(c) ==
                    stopped, sched1, parks, panics, resets, boots, sys, fresh,
                    spanned, last, want, gap>>
 
-\* cores.rs:284 park_core(other): set its stall fields.
+\* cores.rs:332 park_core(other): set its stall fields.
 StopFreeze(c) ==
     /\ PanicStep(c, "freeze")
     /\ stall' = [stall EXCEPT ![Other(c)] = TRUE]
@@ -753,7 +755,7 @@ PanicPrint(c) ==
                    stopped, sched1, parks, panics, resets, boots, sys, fresh,
                    spanned, rwdt, last, want, gap>>
 
-\* cores.rs:293-294 reset_after_panic: unpark the other core if LAUNCHED
+\* cores.rs:341-342 reset_after_panic: unpark the other core if LAUNCHED
 PanicUnpark(c) ==
     /\ PanicStep(c, "unpark")
     /\ stall' = IF Launched
@@ -764,7 +766,7 @@ PanicUnpark(c) ==
                    sched1, parks, panics, resets, boots, sys, fresh, spanned,
                    rwdt, last, want, gap>>
 
-\* cores.rs:295 boot_watch::disarm() (boot_watch.rs:203-205)
+\* cores.rs:343 boot_watch::disarm() (boot_watch.rs:225-227)
 PanicDisarm(c) ==
     /\ PanicStep(c, "disarm")
     /\ rwdt' = FALSE
@@ -774,7 +776,7 @@ PanicDisarm(c) ==
                    stopped, sched1, parks, panics, resets, boots, sys, fresh,
                    spanned, last, want, gap>>
 
-\* cores.rs:297 software_reset (RTC_SW_SYS_RESET keeps the RTC domain)
+\* cores.rs:345 software_reset (RTC_SW_SYS_RESET keeps the RTC domain)
 PanicReset(c) ==
     /\ PanicStep(c, "reset")
     /\ sys' = "reset"

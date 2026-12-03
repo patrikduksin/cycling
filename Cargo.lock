@@ -1712,6 +1712,7 @@ dependencies = [
 name = "firmware-services"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "device-api",
  "heapless 0.9.3",
 ]

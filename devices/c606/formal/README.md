@@ -156,9 +156,10 @@ scheduler internals.
   answering a claim, during boot, a second panic on the other core, and a
   nested panic in the handler. A deadline panic is one of these. The 1 ms
   panic wait can expire at any time.
-- Callers: flash reads, each page program and each sector erase (storage.rs `read`, `program`, `erase`), light
+- Callers: each 4 KiB of a flash read, each page program and each sector
+  erase (storage.rs `read`, `program`, `erase`), light
   sleep (power.rs:349), the SD clock gate (sdmmc.rs:1320), the probe
-  (probe.rs:85), and the crash copy before `start_app` (board.rs:74). Each
+  (probe.rs:103), and the crash copy before `start_app` (board.rs:74). Each
   core parks in both directions, which covers PR 3's writer on the app core.
 
 ## What is left out
@@ -172,19 +173,17 @@ scheduler internals.
 - Task placement: the model assumes every esp-rtos task stays pinned to the
   core that created it, so a `park` caller never migrates onto the core it
   parks.
-- The boot watch's own use of the RTC watchdog. `boot_watch::arm` (10 s)
-  only adds a reset. But the first main-loop pass after startup disables the
-  watchdog (`pass_ended`, boot_watch.rs:171-173, called from main.rs:533),
-  and nothing serialises that with the panic path: an app-core panic whose
-  arm (cores.rs:281) lands just before the radio core's disable, while the
-  radio core still runs, leaves the radio core frozen (cores.rs:284) with the
-  watchdog off. esp-hal's `Rwdt` takes no lock, so the disable's
-  write-protect relock can also cut into the arm's register writes. Only a
-  reset from outside before the panic's own reset would then strand the chip.
-  It is believed unreachable in practice: the disable runs once per boot, the
-  panic must come during that one pass and find the radio core not answering
-  for 1 ms, the arm-to-freeze window is a few instructions, and the outside
-  reset must land in the milliseconds before the panic resets the chip.
+- The boot and run watches' own use of the RTC watchdog. `boot_watch::arm`
+  (10 s) only adds a reset. After the boot, the radio core's run watch arms
+  it with a system reset (15 s, `boot_watch::feed_run`) and feeds it once a
+  second. That reset leaves the stall fields, so the model counts it as a
+  reset from outside (`ExternalReset`, `resets.cfg`). Nothing serialises the
+  run watch with the panic path: esp-hal's `Rwdt` takes no lock, so a feed's
+  write-protect relock can cut into an app-core panic's arm (cores.rs:329),
+  and the run watch's first call can turn the armed RTC reset back into a
+  system reset. Either needs a radio core that is still running yet has not
+  answered the panic for 1 ms, inside the few instructions of the arm, and
+  then a radio core frozen (cores.rs:332) that only an RTC reset frees.
 - esp-rtos scheduler internals, higher interrupt levels (4 to 7), the debug
   watchpoint, and whether the answer path is in RAM.
 - `ACCESS` gating between sleep and flash (power.rs). The model lets every
@@ -221,7 +220,7 @@ panic and an outside reset are never forced.
 | `WaitStarted` | cores.rs:145-152 |
 | `AppScheduler` | esp-rtos lib.rs:564-575 |
 | `BindApp`, `SetStarted` | cores.rs:138-139, 140 |
-| `CallPark` | storage.rs:120, 136; power.rs:349; sdmmc.rs:1320; probe.rs:85 |
+| `CallPark` | storage.rs:85, 109, 129; power.rs:349; sdmmc.rs:1320; probe.rs:103 |
 | `CallParkMasked`, `CallParkNested` | misuse only |
 | `ParkAssert` | cores.rs:186-201 |
 | `ClaimSnap`, `ClaimBegin` | park: `WANTS[me].store(true)` and the `ANSWERS` snapshot; `let mut began = cycles();` |
@@ -242,10 +241,10 @@ panic and an outside reset are never forced.
 | `PanicMask`, `PanicHook` | crash_rtc.rs:233, 235-240 |
 | `StopCheckLaunched`, `StopSetPanicking`, `StopRaise` | cores.rs:266-268, 270, 271 |
 | `StopAnswered`, `StopTimeout` | cores.rs:272-280 |
-| `StopArm`, `StopFreeze` | cores.rs:281 (boot_watch.rs:195-200), 284 |
+| `StopArm`, `StopFreeze` | cores.rs:329 (boot_watch.rs:217-222), 332 |
 | `PanicPrint` | crash_rtc.rs:243-296 |
-| `PanicUnpark`, `PanicDisarm`, `PanicReset` | cores.rs:293-294, 295 (boot_watch.rs:203-205), 297 |
-| `ExternalReset`, `WatchdogReset` | USB or timer-group reset; the RTC watchdog's system reset |
+| `PanicUnpark`, `PanicDisarm`, `PanicReset` | cores.rs:342, 343 (boot_watch.rs:225-227), 345 |
+| `ExternalReset`, `WatchdogReset` | USB or timer-group reset, or the run watch's system reset (`boot_watch::feed_run`); the RTC watchdog's RTC reset |
 | `Reboot` | ROM boot of the radio core; `esp_hal::init` disarms the RTC watchdog (board.rs:66) |
 
 ## The park, as a statechart

@@ -391,13 +391,19 @@ fn held() -> Option<Anchor> {
     }
 }
 
+/// Writers run on both cores (the radio core's SNTP and sleep, the app
+/// core's receiver and set time): each reads the anchor and stores the next
+/// inside one critical section, so neither loses or tears the other's.
+fn write(update: impl FnOnce(Option<Anchor>) -> Option<Anchor>) {
+    critical_section::with(|_| {
+        if let Some(next) = update(held()) {
+            store(next);
+        }
+    });
+}
+
 pub fn offer(time: Anchor) {
-    let current = held();
-    if let Some(next) = offered(current, time)
-        && Some(next) != current
-    {
-        store(next);
-    }
+    write(|current| offered(current, time).filter(|next| Some(*next) != current));
     if time.source == Source::Sntp {
         SYNCING.store(false, Ordering::Relaxed);
     }
@@ -405,26 +411,24 @@ pub fn offer(time: Anchor) {
 
 /// The anchor a reset kept in RTC memory, before any source has spoken.
 pub fn resume(anchor: Anchor) {
-    if held().is_none() {
-        store(anchor);
-    }
+    write(|current| current.is_none().then_some(anchor));
 }
 
 /// Carry the anchor across a device interval that stopped monotonic time:
 /// the RTC kept counting, so UTC moves on by the time uptime missed. Call
 /// once before readmitting consumers.
 pub fn sleep_elapsed(rtc_elapsed_us: u64, uptime_elapsed_us: u64) {
-    let Some(anchor) = held() else {
-        return;
-    };
     let missed_ms = rtc_elapsed_us.saturating_sub(uptime_elapsed_us) / 1_000;
-    if missed_ms > 0 {
-        store(Anchor {
+    if missed_ms == 0 {
+        return;
+    }
+    write(|current| {
+        current.map(|anchor| Anchor {
             unix_ms: anchor.unix_ms.saturating_add(missed_ms),
             age_ms: anchor.age_ms.saturating_add(missed_ms),
             ..anchor
-        });
-    }
+        })
+    });
 }
 
 pub fn snapshot(now_ms: u64, timezone_minutes: i16, online: bool) -> Snapshot {
@@ -630,6 +634,29 @@ mod tests {
         assert_eq!(clock.millis, 750);
         assert_eq!(clock.age_ms, Some(9_500));
         assert_eq!(clock.status, Status::Fresh);
+    }
+
+    #[test]
+    fn writers_on_two_cores_lose_no_update() {
+        const EACH: u64 = 100_000;
+        let _guard = CLOCK_TEST.lock().unwrap();
+        offer(Anchor::new(Source::Sntp, 100_000, 5_000));
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    start.wait();
+                    for _ in 0..EACH {
+                        sleep_elapsed(1_000, 0);
+                    }
+                });
+            }
+        });
+        let Clock::Anchored(anchor) = clock() else {
+            panic!("the anchor is gone");
+        };
+        assert_eq!(anchor.unix_ms, 100_000 + 2 * EACH);
+        assert_eq!(anchor.age_ms, 2 * EACH);
     }
 
     #[test]

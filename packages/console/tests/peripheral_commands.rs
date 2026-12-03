@@ -520,3 +520,30 @@ fn gnss_diag_prints_each_excerpt_in_hex() {
         assert_eq!((result, output.as_str()), (status, reply));
     }
 }
+
+#[test]
+fn only_formats_and_the_mmc_bench_run_past_the_stuck_pass_watch() {
+    let unbounded = |line: &str| {
+        firmware_console::protocol::parse(format!("CMD 1 {line}").as_bytes())
+            .unwrap()
+            .command
+            .unbounded()
+    };
+    for line in [
+        "FORMAT CONFIRM",
+        "STORE FORMAT CONFIRM",
+        "FILES FORMAT CONFIRM",
+        "MMC BENCH 0 4096",
+    ] {
+        assert!(unbounded(line), "{line}");
+    }
+    for line in [
+        "INFO",
+        "SAVE",
+        "MMC READ 0 0 16",
+        "FILES DELETE FORMAT",
+        "TEST 31",
+    ] {
+        assert!(!unbounded(line), "{line}");
+    }
+}

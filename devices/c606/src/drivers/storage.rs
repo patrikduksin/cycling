@@ -1,8 +1,8 @@
 //! Sole physical flash owner. Reservations are fixed, never caller-selected.
 //! No access to stock, boot metadata, eFuses or the vendor filesystem is exposed.
 //!
-//! Each read, each page program and each sector erase holds the other core
-//! in RAM (`cores::park`) around the call. A read is held too: the ROM read
+//! Each 4 KiB of a read, each page program and each sector erase holds the
+//! other core in RAM (`cores::park`) around the call. A read is held too: the ROM read
 //! drives SPI1 on the bus the other core's cache fetches through, and
 //! esp-storage holds nothing for it. esp-storage masks this core's interrupts
 //! to level 5 around each ROM call, the only time the flash cache is off; the
@@ -19,6 +19,8 @@ use esp_storage::FlashStorageError;
 pub type Error = AccessError<FlashStorageError>;
 /// The flash chip's program page.
 const PAGE: u32 = 256;
+/// About 0.2 ms of reading at the flash's 80 MHz DIO, under a page program.
+const READ_CHUNK: u32 = 4096;
 
 pub struct Backend<'d> {
     flash: FlashStorage<'d>,
@@ -73,40 +75,17 @@ impl OwnedFlash for Backend<'_> {
             .map_err(|_| AccessError::Unavailable)?;
         let (base, capacity) = Self::region(region);
         let address = Self::address(base, capacity, offset, output.len(), 1)?;
-        let _parked = crate::cores::park();
-        // Adapt arbitrary byte reads to the physical four-byte read granularity.
-        // Every aligned word remains inside this sector-aligned reservation.
-        let mut address = address;
-        let mut output = output;
-        if output.is_empty() {
-            return Ok(());
-        }
-        #[repr(align(4))]
-        struct Word([u8; 4]);
-        let mut word = Word([0; 4]);
-        let head = address as usize % 4;
-        if head != 0 {
-            self.flash
-                .read_nor(address - head as u32, &mut word.0)
-                .map_err(AccessError::Device)?;
-            let count = output.len().min(4 - head);
-            output[..count].copy_from_slice(&word.0[head..head + count]);
-            address += count as u32;
-            output = &mut output[count..];
-        }
-        let middle = output.len() / 4 * 4;
-        if middle != 0 {
-            self.flash
-                .read_nor(address, &mut output[..middle])
-                .map_err(AccessError::Device)?;
-            address += middle as u32;
-            output = &mut output[middle..];
-        }
-        if !output.is_empty() {
-            self.flash
-                .read_nor(address, &mut word.0)
-                .map_err(AccessError::Device)?;
-            output.copy_from_slice(&word.0[..output.len()]);
+        // A chunk at a time, so a read holds the other core no longer than
+        // a page program does.
+        let mut at = address;
+        let mut rest = output;
+        while !rest.is_empty() {
+            let chunk = (READ_CHUNK - at % READ_CHUNK).min(rest.len() as u32) as usize;
+            let (now, later) = rest.split_at_mut(chunk);
+            let _parked = crate::cores::park();
+            self.read_words(at, now)?;
+            at += chunk as u32;
+            rest = later;
         }
         Ok(())
     }
@@ -151,6 +130,41 @@ impl OwnedFlash for Backend<'_> {
             self.flash
                 .erase(at, at + sector)
                 .map_err(AccessError::Device)?;
+        }
+        Ok(())
+    }
+}
+
+impl Backend<'_> {
+    /// Adapt arbitrary byte reads to the physical four-byte read granularity.
+    /// Every aligned word remains inside the sector-aligned reservation.
+    fn read_words(&mut self, mut address: u32, mut output: &mut [u8]) -> Result<(), Error> {
+        #[repr(align(4))]
+        struct Word([u8; 4]);
+        let mut word = Word([0; 4]);
+        let head = address as usize % 4;
+        if head != 0 {
+            self.flash
+                .read_nor(address - head as u32, &mut word.0)
+                .map_err(AccessError::Device)?;
+            let count = output.len().min(4 - head);
+            output[..count].copy_from_slice(&word.0[head..head + count]);
+            address += count as u32;
+            output = &mut output[count..];
+        }
+        let middle = output.len() / 4 * 4;
+        if middle != 0 {
+            self.flash
+                .read_nor(address, &mut output[..middle])
+                .map_err(AccessError::Device)?;
+            address += middle as u32;
+            output = &mut output[middle..];
+        }
+        if !output.is_empty() {
+            self.flash
+                .read_nor(address, &mut word.0)
+                .map_err(AccessError::Device)?;
+            output.copy_from_slice(&word.0[..output.len()]);
         }
         Ok(())
     }

@@ -19,18 +19,15 @@ const TEST_PROBE_PARK: u8 = 42;
 const TEST_PROBE_PANIC: u8 = 43;
 /// The console, on the app core, parks the radio core for 1 ms.
 const TEST_PARK_RADIO: u8 = 44;
-/// Masks interrupts and spins a second after the reply, so the boot
-/// watchdog resets the chip (`drivers::boot_watch`).
+/// The radio core masks interrupts and spins, so the run watchdog resets
+/// the chip (`drivers::boot_watch`).
 const TEST_HANG: u8 = 45;
-/// Hang the app pass a second after the reply, spinning with interrupts on
+/// Hang the app pass once the reply is out, spinning with interrupts on
 /// (46) or masked (47), so the stuck-pass watch (`cores::watch`) resets.
 const TEST_HANG_PASS: u8 = 46;
 const TEST_HANG_PASS_MASKED: u8 = 47;
-/// `TEST 31` on the radio core, logged.
-const TEST_COMPOSE_RADIO: u8 = 48;
-/// `TEST 31` with the radio core parked, so it fetches nothing through the
-/// shared cache meanwhile. Holds the radio core about 1.2 s.
-const TEST_COMPOSE_ALONE: u8 = 49;
+/// As 45, while the radio core holds the app core parked.
+const TEST_HANG_PARKED: u8 = 50;
 const PANEL: vana_draw::scaled::Scaled =
     vana_draw::scaled::Scaled::of(device::fitted::PANEL_WIDTH, device::fitted::PANEL_HEIGHT);
 
@@ -318,23 +315,12 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::app::Firmware
                 }
             }
             Command::Test(n) => match n {
-                TEST_HANG => {
-                    crate::device::drivers::boot_watch::hang_after_reply(now);
-                    "ACCEPTED"
-                }
-                TEST_COMPOSE_ALONE => {
-                    let now = || embassy_time::Instant::now().as_micros();
-                    let parked = device::cores::park();
-                    vana::compose::bench::report(&PANEL, &now, out);
-                    drop(parked);
-                    "OK"
-                }
-                TEST_COMPOSE_RADIO => {
-                    device::cores::probe::on_radio(|| {
-                        let now = || embassy_time::Instant::now().as_micros();
-                        let mut text = Text::new();
-                        vana::compose::bench::report(&PANEL, &now, &mut text);
-                        log::info!(target: "diagnostic", "radio core {}", text.as_str());
+                TEST_HANG | TEST_HANG_PARKED => {
+                    use device::cores::probe::{Mode, set};
+                    set(if n == TEST_HANG {
+                        Mode::Hang
+                    } else {
+                        Mode::HangParked
                     });
                     "ACCEPTED"
                 }

@@ -627,8 +627,8 @@ mod device {
     }
 
     /// Passes begun since boot, and whether the stuck-pass watch
-    /// (`cores::watch`) bounds the app core now: true from a pass's start to
-    /// its end, false while it awaits between passes or runs unwatched work.
+    /// (`cores::watch`) bounds the app core now: from the first pass on,
+    /// rests between passes included, except while it runs unwatched work.
     static PASSES: AtomicU32 = AtomicU32::new(0);
     static WATCHED: AtomicBool = AtomicBool::new(false);
 
@@ -655,7 +655,6 @@ mod device {
     pub fn pass_ended() {
         let took = now_us().wrapping_sub(PASS_BEGAN_US.load(Relaxed));
         PASS_MAX_US.fetch_max(took, Relaxed);
-        WATCHED.store(false, Relaxed);
     }
 
     /// For the stuck-pass watch: passes begun, and whether one is watched.
@@ -663,9 +662,9 @@ mod device {
         (PASSES.load(Relaxed), WATCHED.load(Relaxed))
     }
 
-    /// Work whose length no limit bounds: a host transfer session, FORMAT,
-    /// an MMC card recovery. The watch skips it; dropping the guard counts
-    /// as progress and watches the pass again.
+    /// Work whose length no limit bounds: a host transfer session, a command
+    /// that declares itself unbounded, an MMC card recovery. The watch skips
+    /// it; dropping the guard counts as progress and watches the pass again.
     #[must_use]
     pub struct Unwatched(bool);
 

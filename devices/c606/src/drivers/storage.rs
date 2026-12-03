@@ -1,8 +1,10 @@
 //! Sole physical flash owner. Reservations are fixed, never caller-selected.
 //! No access to stock, boot metadata, eFuses or the vendor filesystem is exposed.
 //!
-//! Each program and each sector erase holds the other core in RAM
-//! (`cores::park`) around the call. esp-storage masks this core's interrupts
+//! Each read, each page program and each sector erase holds the other core
+//! in RAM (`cores::park`) around the call. A read is held too: the ROM read
+//! drives SPI1 on the bus the other core's cache fetches through, and
+//! esp-storage holds nothing for it. esp-storage masks this core's interrupts
 //! to level 5 around each ROM call, the only time the flash cache is off; the
 //! parked core holds no lock, so between ROM calls this core's interrupts may
 //! run and take any lock.
@@ -15,6 +17,8 @@ use esp_storage::FlashStorage;
 use esp_storage::FlashStorageError;
 
 pub type Error = AccessError<FlashStorageError>;
+/// The flash chip's program page.
+const PAGE: u32 = 256;
 
 pub struct Backend<'d> {
     flash: FlashStorage<'d>,
@@ -23,7 +27,7 @@ pub struct Backend<'d> {
 impl<'d> Backend<'d> {
     pub fn new(flash: esp_hal::peripherals::FLASH<'d>) -> Self {
         Self {
-            // SAFETY: every program and erase below holds `cores::park`,
+            // SAFETY: every read, program and erase below holds `cores::park`,
             // which keeps the other core in a RAM handler that reads only
             // DRAM, with its interrupts masked, for the whole call: it
             // fetches nothing from flash while a write has the cache off.
@@ -69,6 +73,7 @@ impl OwnedFlash for Backend<'_> {
             .map_err(|_| AccessError::Unavailable)?;
         let (base, capacity) = Self::region(region);
         let address = Self::address(base, capacity, offset, output.len(), 1)?;
+        let _parked = crate::cores::park();
         // Adapt arbitrary byte reads to the physical four-byte read granularity.
         // Every aligned word remains inside this sector-aligned reservation.
         let mut address = address;
@@ -117,10 +122,19 @@ impl OwnedFlash for Backend<'_> {
             bytes.len(),
             FlashStorage::WRITE_SIZE,
         )?;
-        let _parked = crate::cores::park();
-        self.flash
-            .write_nor(address, bytes)
-            .map_err(AccessError::Device)
+        // Page by page: a page program is the longest the other core waits.
+        let mut at = address;
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let page = (PAGE - at % PAGE).min(rest.len() as u32) as usize;
+            let _parked = crate::cores::park();
+            self.flash
+                .write_nor(at, &rest[..page])
+                .map_err(AccessError::Device)?;
+            at += page as u32;
+            rest = &rest[page..];
+        }
+        Ok(())
     }
     fn erase(&mut self, region: Region, offset: usize, length: usize) -> Result<(), Error> {
         let _access = crate::capabilities::power::ACCESS

@@ -1,5 +1,6 @@
-//! The app core's one task while it runs nothing else: it idles, or
-//! stresses the cross-core protocols on request (`TEST 40` to `TEST 44`).
+//! A diagnostic task on the radio core: it idles, or stresses the
+//! cross-core protocols on request (`TEST 40` to `TEST 43`) while the app
+//! core runs the console.
 
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
@@ -14,11 +15,11 @@ pub enum Mode {
     /// Loops on a 1 ms timer through the critical section and the heap, so
     /// the core is often inside the scheduler, the section and the heap lock.
     Stress,
-    /// Stress, and parks the radio core for 1 ms every 50 loops, checking
+    /// Stress, and parks the app core for 1 ms every 50 loops, checking
     /// that the park leaves its stall fields clear.
     Park,
     /// Stresses for a second, so the command's reply leaves first, then
-    /// panics on the app core.
+    /// panics on the radio core.
     Panic,
 }
 

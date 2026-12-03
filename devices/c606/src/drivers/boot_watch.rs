@@ -31,7 +31,8 @@ const STRIKES: u32 = 3;
 const PASS_BEGAN: u32 = 0x20;
 const STAGE_ENDED: u32 = 0x40;
 
-/// SAFETY: core 0: written only by its boot and its console task.
+/// SAFETY: either core, because core 0's boot writes it before the app core
+/// starts, and from then on only the console on core 1.
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
 static mut MARK: u32 = 0;
 

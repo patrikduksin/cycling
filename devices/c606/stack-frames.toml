@@ -14,8 +14,6 @@
 # The console task's body: its own frame in release, merged into its poll in
 # dev. The glob also covers helpers whose types name that closure.
 "*cycling_os::app::__console_task::__console_task_inner_function::{closure#0}*" = 9088
-# Composition before the console's loop, on the app stack; gone before the
-# first pass.
 "cycling_os::app::compose" = 13940
 "<vana::app::Runtime>::present::<*>" = 12021
 "<vana::app::Runtime>::draw_boot::<*>" = 7712

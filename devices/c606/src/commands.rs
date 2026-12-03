@@ -17,16 +17,10 @@ const TEST_PROBE_IDLE: u8 = 40;
 const TEST_PROBE_STRESS: u8 = 41;
 const TEST_PROBE_PARK: u8 = 42;
 const TEST_PROBE_PANIC: u8 = 43;
-/// The console, on the app core, parks the radio core for 1 ms.
 const TEST_PARK_RADIO: u8 = 44;
-/// The radio core masks interrupts and spins, so the run watchdog resets
-/// the chip (`drivers::boot_watch`).
 const TEST_HANG: u8 = 45;
-/// Hang the app pass once the reply is out, spinning with interrupts on
-/// (46) or masked (47), so the stuck-pass watch (`cores::watch`) resets.
 const TEST_HANG_PASS: u8 = 46;
 const TEST_HANG_PASS_MASKED: u8 = 47;
-/// As 45, while the radio core holds the app core parked.
 const TEST_HANG_PARKED: u8 = 50;
 const PANEL: vana_draw::scaled::Scaled =
     vana_draw::scaled::Scaled::of(device::fitted::PANEL_WIDTH, device::fitted::PANEL_HEIGHT);

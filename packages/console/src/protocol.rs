@@ -24,7 +24,6 @@ pub enum Command {
     Domain {
         bytes: [u8; 128],
         length: usize,
-        /// `FORMAT`, which erases whole areas.
         unbounded: bool,
     },
     Ant,
@@ -83,9 +82,8 @@ pub enum Command {
 }
 
 impl Command {
-    /// The command may run past the firmware's stuck-pass watch (10 s), so
-    /// it runs unwatched: a format erases a whole area, and `MMC BENCH` walks
-    /// as many sectors as the host asks.
+    /// The command may run past the firmware's stuck-pass watch, so it runs
+    /// unwatched.
     pub fn unbounded(self) -> bool {
         use crate::commands::{peripherals, volumes};
         match self {

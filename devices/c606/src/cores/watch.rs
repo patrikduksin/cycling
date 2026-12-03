@@ -1,17 +1,5 @@
-//! The stuck-pass watch. The app core runs the pass and the USB console, so
-//! an app core stuck in a loop leaves the host no reply and no log. Once a
-//! second the radio core feeds the run watchdog (`boot_watch::feed_run`) and
-//! checks that the app core began a new pass since the last check. After
-//! `LIMIT` checks without one, it reads the app core's program counter from
-//! the debug assist block and panics with it: the panic stops the app core,
-//! prints, keeps a crash record that `CRASH` shows after the reset, and
-//! resets the chip.
-//!
-//! The rest between passes is watched, so a wake that never comes counts as
-//! a hang. Work the limit does not bound runs unwatched (`activity::unwatch`):
-//! a host transfer session, a command that declares itself unbounded and an
-//! MMC card recovery. Light sleep stops both cores, so it costs at most one
-//! check.
+//! Light sleep stops both cores, so a sleep costs at most one of the `LIMIT`
+//! checks.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
@@ -41,25 +29,20 @@ pub async fn run() {
     }
 }
 
-/// `TEST 46` and `TEST 47`: from this uptime second on, the pass spins in
-/// [`hang`] with interrupts on (46) or masked (47).
 static HANG_AT_S: AtomicU32 = AtomicU32::new(u32::MAX);
 static HANG_MASKED: AtomicBool = AtomicBool::new(false);
 
-/// One to two seconds after the reply leaves.
 pub fn hang_after_reply(now_ms: u64, masked: bool) {
     HANG_MASKED.store(masked, Relaxed);
     HANG_AT_S.store(seconds(now_ms) + 2, Relaxed);
 }
 
-/// Inside the pass, so the watch bounds the hang.
 pub fn hang_if_due(now_ms: u64) {
     if seconds(now_ms) >= HANG_AT_S.load(Relaxed) {
         hang(HANG_MASKED.load(Relaxed));
     }
 }
 
-/// Wraps after 136 years.
 fn seconds(ms: u64) -> u32 {
     (ms / 1000) as u32
 }

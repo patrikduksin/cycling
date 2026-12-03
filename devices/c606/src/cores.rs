@@ -106,18 +106,11 @@ mod device {
     /// By claimant core: parks taken, and the slowest answer in cycles.
     static PARKS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
     static ANSWER_MAX: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
-    /// By claimant core: the longest it held the other core, in cycles.
-    static HOLD_MAX: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
-    /// By claimant core: the other core's time parked, from the ask to the
-    /// release, summed in µs.
+    static HOLD_MAX_CYCLES: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
     static PARKED_US: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
-    /// The turn: the core that claimed the last park, or `NOBODY`; by core,
-    /// it is in its claim loop; by claimant core, when it last released.
     static LAST: AtomicU8 = AtomicU8::new(NOBODY);
     static WANTS: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
     static RELEASED_AT: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
-    /// How long a core that just held the park leaves the other core running
-    /// before it parks it again: its pending interrupts and its thread run.
     const TURN_GAP: u32 = CPU_MHZ * 50;
 
     impl Core {
@@ -293,7 +286,7 @@ mod device {
             }
             let me = other.other() as usize;
             let now = cycles();
-            HOLD_MAX[me].fetch_max(now.wrapping_sub(self.held_at), Ordering::Relaxed);
+            HOLD_MAX_CYCLES[me].fetch_max(now.wrapping_sub(self.held_at), Ordering::Relaxed);
             PARKED_US[me].fetch_add(
                 now.wrapping_sub(self.raised_at) / CPU_MHZ,
                 Ordering::Relaxed,
@@ -367,7 +360,7 @@ mod device {
         control.unpark_core(Cpu::ProCpu);
     }
 
-    /// By claimant core: parks taken since boot.
+    /// One claimant core's parks since boot.
     pub struct ParkStats {
         pub parks: u32,
         /// The slowest answer, in µs.
@@ -382,7 +375,7 @@ mod device {
         Core::ALL.map(|core| ParkStats {
             parks: PARKS[core as usize].load(Ordering::Relaxed),
             answer_max_us: ANSWER_MAX[core as usize].load(Ordering::Relaxed) / CPU_MHZ,
-            hold_max_us: HOLD_MAX[core as usize].load(Ordering::Relaxed) / CPU_MHZ,
+            hold_max_us: HOLD_MAX_CYCLES[core as usize].load(Ordering::Relaxed) / CPU_MHZ,
             parked_us: PARKED_US[core as usize].load(Ordering::Relaxed),
         })
     }

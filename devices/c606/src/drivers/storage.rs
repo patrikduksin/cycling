@@ -2,12 +2,12 @@
 //! No access to stock, boot metadata, eFuses or the vendor filesystem is exposed.
 //!
 //! Each 4 KiB of a read, each page program and each sector erase holds the
-//! other core in RAM (`cores::park`) around the call. A read is held too: the ROM read
-//! drives SPI1 on the bus the other core's cache fetches through, and
-//! esp-storage holds nothing for it. esp-storage masks this core's interrupts
-//! to level 5 around each ROM call, the only time the flash cache is off; the
-//! parked core holds no lock, so between ROM calls this core's interrupts may
-//! run and take any lock.
+//! other core in RAM (`cores::park`) around the call. A read is held too:
+//! the ROM read drives SPI1 on the bus the other core's cache fetches
+//! through, and esp-storage holds nothing for it. esp-storage masks this
+//! core's interrupts to level 5 around each ROM call, the only time the flash
+//! cache is off; the parked core holds no lock, so between ROM calls this
+//! core's interrupts may run and take any lock.
 
 use device_api::storage::AccessError;
 use device_api::storage::Geometry;
@@ -75,8 +75,6 @@ impl OwnedFlash for Backend<'_> {
             .map_err(|_| AccessError::Unavailable)?;
         let (base, capacity) = Self::region(region);
         let address = Self::address(base, capacity, offset, output.len(), 1)?;
-        // A chunk at a time, so a read holds the other core no longer than
-        // a page program does.
         let mut at = address;
         let mut rest = output;
         while !rest.is_empty() {

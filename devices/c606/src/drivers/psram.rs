@@ -261,8 +261,8 @@ fn write_kept(words: [u32; 4], seal: u32) {
     let target = addr_of_mut!(KEPT).cast::<u32>();
     // SAFETY: every offset is below 5, inside KEPT. One writer at a time:
     // the radio core at boot, then the trace on the app core when it
-    // allocates or gives back its spool; the seal is cleared first and written last, so a reset
-    // mid-write leaves no valid record.
+    // allocates or gives back its spool; the seal is cleared first and
+    // written last, so a reset mid-write leaves no valid record.
     unsafe {
         ptr::write_volatile(target.add(4), 0);
         for (index, word) in words.iter().enumerate() {

@@ -723,8 +723,8 @@ StopTimeout(c) ==
                    sched1, parks, panics, resets, boots, sys, fresh, spanned,
                    rwdt, last, want, gap>>
 
-\* cores.rs:329 boot_watch::reset_chip_within(3 s): arm the RTC watchdog
-\* (boot_watch.rs:217-222) before the stall.
+\* cores.rs stop_other_for_panic: boot_watch::reset_chip_within(3 s) arms
+\* the RTC watchdog before the stall.
 StopArm(c) ==
     /\ PanicStep(c, "arm")
     /\ rwdt' = TRUE
@@ -734,7 +734,7 @@ StopArm(c) ==
                    stopped, sched1, parks, panics, resets, boots, sys, fresh,
                    spanned, last, want, gap>>
 
-\* cores.rs:332 park_core(other): set its stall fields.
+\* cores.rs stop_other_for_panic: park_core(other) sets its stall fields.
 StopFreeze(c) ==
     /\ PanicStep(c, "freeze")
     /\ stall' = [stall EXCEPT ![Other(c)] = TRUE]
@@ -755,7 +755,7 @@ PanicPrint(c) ==
                    stopped, sched1, parks, panics, resets, boots, sys, fresh,
                    spanned, rwdt, last, want, gap>>
 
-\* cores.rs:341-342 reset_after_panic: unpark the other core if LAUNCHED
+\* cores.rs reset_after_panic: unpark the other core if LAUNCHED
 PanicUnpark(c) ==
     /\ PanicStep(c, "unpark")
     /\ stall' = IF Launched
@@ -766,7 +766,7 @@ PanicUnpark(c) ==
                    sched1, parks, panics, resets, boots, sys, fresh, spanned,
                    rwdt, last, want, gap>>
 
-\* cores.rs:343 boot_watch::disarm() (boot_watch.rs:225-227)
+\* cores.rs reset_after_panic: boot_watch::disarm()
 PanicDisarm(c) ==
     /\ PanicStep(c, "disarm")
     /\ rwdt' = FALSE
@@ -776,7 +776,8 @@ PanicDisarm(c) ==
                    stopped, sched1, parks, panics, resets, boots, sys, fresh,
                    spanned, last, want, gap>>
 
-\* cores.rs:345 software_reset (RTC_SW_SYS_RESET keeps the RTC domain)
+\* cores.rs reset_after_panic: software_reset (RTC_SW_SYS_RESET keeps the
+\* RTC domain)
 PanicReset(c) ==
     /\ PanicStep(c, "reset")
     /\ sys' = "reset"

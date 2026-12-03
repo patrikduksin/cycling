@@ -11,21 +11,8 @@
 //! row the next boot runs unwatched, so a boot that is slow rather than hung
 //! costs a few restarts, never a restart loop.
 //!
-//! The app core marks most boot stages, so a mark feeds the watchdog only
-//! while the radio core shows life: its own marks, or a tick of
-//! `cores::watch` within [`RADIO_SILENT_US`]. A radio core that hangs before
-//! the boot is done then resets the chip too.
-//!
-//! After the boot the watchdog stays armed for the run, fed once a second by
-//! `cores::watch` on the radio core ([`feed_run`]). A radio core that stops,
-//! masked or holding the app core parked, resets the chip after
-//! [`RUN_TIMEOUT_SECONDS`] with a system reset: the ROM prints the radio
-//! core's `Saved PC` to an open reader, and the next boot reports
-//! `reset=watchdog` with `last_boot=run`. The watchdog pauses in light sleep.
-//!
-//! Run resets in a row are counted like strikes (STATUS `run_resets=`):
-//! after [`STRIKES`] the next run goes unwatched. A run that stays up for
-//! [`RUN_STEADY_SECONDS`], or any other kind of reset, clears the count.
+//! The run watch's reset is a system reset: the ROM prints the radio core's
+//! `Saved PC` to an open reader. The watchdog pauses in light sleep.
 
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 use core::sync::atomic::{
@@ -41,13 +28,9 @@ use crate::activity::Stage;
 /// No stage of a legitimate boot comes near it; see `slowest_ms` in the log
 /// line `done` writes.
 const TIMEOUT: Duration = Duration::from_secs(10);
-/// `cores::watch` feeds the run watch this often.
 pub const RUN_FEED_SECONDS: u64 = 1;
-/// Fifteen of the run watch's feeds.
 pub const RUN_TIMEOUT_SECONDS: u64 = 15;
-/// Three of `cores::watch`'s ticks.
-const RADIO_SILENT_US: u32 = 3_000_000;
-/// Run seconds that clear the run resets.
+const RADIO_SILENT_US: u32 = 3 * RUN_FEED_SECONDS as u32 * 1_000_000;
 const RUN_STEADY_SECONDS: u32 = 300;
 const MAGIC: u32 = 0xB007_0000;
 const MAGIC_MASK: u32 = 0xFFFF_0000;
@@ -71,15 +54,13 @@ static ARMED: AtomicBool = AtomicBool::new(false);
 static WATCHING: AtomicBool = AtomicBool::new(false);
 static STRIKE: AtomicU32 = AtomicU32::new(0);
 static RUN_STRIKE: AtomicU32 = AtomicU32::new(0);
-/// When the radio core last showed life, in [`micros`].
 static RADIO_US: AtomicU32 = AtomicU32::new(0);
 static RUN_UP_SECONDS: AtomicU32 = AtomicU32::new(0);
 static PREVIOUS: AtomicU32 = AtomicU32::new(0);
 static LAST_US: AtomicU32 = AtomicU32::new(0);
 static SLOWEST_US: AtomicU32 = AtomicU32::new(0);
 static SLOWEST_IN: AtomicU32 = AtomicU32::new(0);
-/// The boot is done: the next [`feed_run`] arms the run watch.
-static RUNNING: AtomicBool = AtomicBool::new(false);
+static BOOT_DONE: AtomicBool = AtomicBool::new(false);
 static RUN_ARMED: AtomicBool = AtomicBool::new(false);
 
 /// Boot steps, each marked as it begins.
@@ -96,7 +77,6 @@ pub enum Boot {
     Memory,
     Shell,
     Console,
-    /// `TEST 45` and `TEST 50`'s deliberate hang.
     Hang,
 }
 
@@ -221,7 +201,7 @@ pub fn pass_ended(now_ms: u64, starting: bool) {
     let slowest = Mark(MAGIC | SLOWEST_IN.load(Relaxed));
     // SAFETY: as in `write`.
     unsafe { write_volatile(addr_of_mut!(MARK), MAGIC | DONE | run_bits()) };
-    RUNNING.store(true, Release);
+    BOOT_DONE.store(true, Release);
     log::info!(target: "boot",
         "watch done_ms={now_ms} slowest_ms={} slowest={slowest} last_boot={} strikes={}",
         SLOWEST_US.load(Relaxed) / 1000,
@@ -230,13 +210,10 @@ pub fn pass_ended(now_ms: u64, starting: bool) {
     );
 }
 
-/// Marks the radio core alive. Once the boot is done, arm the watchdog for
-/// the run on the first call (or turn it off after [`STRIKES`] run resets)
-/// and feed it on every call. Only the radio core calls it, every
-/// [`RUN_FEED_SECONDS`].
+/// Only the radio core calls it, every [`RUN_FEED_SECONDS`].
 pub fn feed_run() {
     RADIO_US.store(micros(), Relaxed);
-    if !RUNNING.load(Acquire) {
+    if !BOOT_DONE.load(Acquire) {
         return;
     }
     let mut run = rwdt();
@@ -282,12 +259,8 @@ pub fn disarm() {
     rwdt().disable();
 }
 
-/// `TEST 45` and `TEST 50`: mark the hang, then mask interrupts and spin on
-/// the radio core until the run watchdog resets the chip. The mark keeps
-/// `DONE`, so the next boot counts a run reset, not a strike. Before the
-/// boot is done the app core keeps marking, and the boot watch resets.
 pub fn hang() -> ! {
-    if RUNNING.load(Acquire) {
+    if BOOT_DONE.load(Acquire) {
         // SAFETY: as in `write`; after the boot only core 0 writes.
         unsafe {
             let run = read_volatile(addr_of!(MARK)) & RUN_STRIKE_MASK;
@@ -325,8 +298,6 @@ fn run_bits() -> u32 {
     RUN_STRIKE.load(Relaxed) << RUN_STRIKE_SHIFT
 }
 
-/// The radio core marks itself alive; the app core's marks feed only while
-/// it ticked within [`RADIO_SILENT_US`].
 fn radio_alive(now: u32) -> bool {
     if esp_hal::system::Cpu::current() == esp_hal::system::Cpu::ProCpu {
         RADIO_US.store(now, Relaxed);

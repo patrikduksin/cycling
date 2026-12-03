@@ -12,8 +12,6 @@ use device::drivers::boot_watch::{self, Boot};
 use esp_backtrace as _;
 esp_bootloader_esp_idf::esp_app_desc!();
 
-/// Core 0: the board, the radios, acquisition and every interrupt. The app
-/// core takes the rest of the board and runs the console (`app`).
 #[esp_rtos::main]
 async fn main(spawner: embassy_executor::Spawner) -> ! {
     use device::activity::Task;

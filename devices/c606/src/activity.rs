@@ -32,9 +32,7 @@ pub enum Task {
     TimeSync,
     Dhcp,
     Http,
-    /// The radio core's diagnostic (`cores::probe`).
     Probe,
-    /// The radio core's stuck-pass watch (`cores::watch`).
     Watch,
 }
 
@@ -626,9 +624,6 @@ mod device {
         counters.exec_end(cycles());
     }
 
-    /// Passes begun since boot, and whether the stuck-pass watch
-    /// (`cores::watch`) bounds the app core now: from the first pass on,
-    /// rests between passes included, except while it runs unwatched work.
     static PASSES: AtomicU32 = AtomicU32::new(0);
     static WATCHED: AtomicBool = AtomicBool::new(false);
 
@@ -662,9 +657,8 @@ mod device {
         (PASSES.load(Relaxed), WATCHED.load(Relaxed))
     }
 
-    /// Work whose length no limit bounds: a host transfer session, a command
-    /// that declares itself unbounded, an MMC card recovery. The watch skips
-    /// it; dropping the guard counts as progress and watches the pass again.
+    /// The stuck-pass watch skips the pass until the guard drops, which
+    /// counts as progress.
     #[must_use]
     pub struct Unwatched(bool);
 

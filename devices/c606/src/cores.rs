@@ -82,6 +82,9 @@ mod device {
     /// The panic handler records, prints and resets well within this.
     const PANIC_RESET_WITHIN: esp_hal::time::Duration = esp_hal::time::Duration::from_secs(3);
     const NOBODY: u8 = u8::MAX;
+    /// The app core's one thread. The radio core's main thread runs at 0 and
+    /// its radio threads at 2 and above.
+    const APP_PRIORITY: usize = 1;
 
     /// The app core runs and binds its answer interrupt.
     static STARTED: AtomicBool = AtomicBool::new(false);
@@ -150,6 +153,12 @@ mod device {
         let answer_app_interrupt = start.answer_app;
         LAUNCHED.store(true, Ordering::Release);
         esp_rtos::start_second_core(start.cpu, start.schedule, stack, move || {
+            // Alone at its priority, so esp-rtos never gives it a time slice.
+            // A slice comes due only while this core's scheduler runs, and a
+            // park held by the radio core stops it: the radio core's timer
+            // tick then fires back to back and never returns to the thread
+            // that holds the park.
+            esp_rtos::CurrentThreadHandle::get().set_priority(APP_PRIORITY);
             SoftwareInterrupt::new(answer_app_interrupt)
                 .set_interrupt_handler(InterruptHandler::new(answer_app, Priority::Priority3));
             STARTED.store(true, Ordering::Release);

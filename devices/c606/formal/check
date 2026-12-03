@@ -88,13 +88,15 @@ drift_self_test() {
         else echo "FOUND drift $1"; fi
     }
     regress claim-restart "sed -i '/^ *began = cycles();\$/d' cores.rs"
-    regress claim-deadline "sed -zi 's/\\n *if cycles()\\.wrapping_sub(began) >= ANSWER_DEADLINE {\\n[^\\n]*could not claim[^\\n]*\\n *}//' cores.rs"
+    regress claim-deadline "sed -i '/^ *} else if now.wrapping_sub(began) >= ANSWER_DEADLINE {\$/d' cores.rs"
     regress park-raise "sed -i '0,/^ *raise(other);\$/{//d}' cores.rs"
     regress program-park "sed -i '0,/cores::park();/{//d}' drivers/storage.rs"
     regress launched-late "sed -i '/LAUNCHED.store(true/{h;d};/start_second_core/,/^        });\$/{/^        });\$/G}' cores.rs"
     regress disarm-first "sed -i '/unpark_core(Core::current/{h;d};/boot_watch::disarm()/G' cores.rs"
     regress answered-first "sed -i '/ANSWERS\\[me\\].fetch_add/{h;d};/ANSWERED\\[me\\].store(false/G' cores.rs"
     regress new-caller "echo 'fn f() { let _p = crate::cores::park(); }' >drivers/extra.rs"
+    regress turn-waiter "sed -i '/WANTS\\[me as usize\\].store(true/d' cores.rs"
+    regress turn-release "sed -i '/RELEASED_AT\\[me\\].store(now/d' cores.rs"
 }
 
 if drift; then echo "PASS  drift: every anchor, in order, and $PARK_CALLS park() call sites"; else failed=1; fi
@@ -104,9 +106,8 @@ expect_pass "misuse (masked or nested park panics)" "$here/misuse.cfg"
 expect_pass "faults (panics anywhere, both directions, reboot, no hang, prints finish)" "$here/faults.cfg"
 expect_pass "panics (faults: every panic reaches a reset)" "$here/panics.cfg"
 expect_pass "resets (a reset from outside, even mid-panic, never strands)" "$here/resets.cfg"
-expect_violation "claim-spans-hold" "$here/findings/claim-spans-hold.cfg" "Invariant ClaimWaitSpansNoHold is violated"
-expect_violation "claim-starves" "$here/findings/claim-starves.cfg" "Temporal properties were violated"
-expect_violation "back-to-back" "$here/findings/back-to-back.cfg" "Temporal properties were violated"
+expect_pass "repeat (unbounded parks both ways: every claim wins, no deadline counts a hold)" "$here/repeat.cfg"
+expect_pass "spacing (unbounded parks: the parked core runs between parks, boot ends)" "$here/spacing.cfg"
 
 if [ "${1:-}" = "--mutants" ]; then
     mutant() { # label sed-expression cfg pattern
@@ -121,12 +122,22 @@ if [ "${1:-}" = "--mutants" ]; then
         "$here/live.cfg" "Invariant AnsweredMeansParked is violated"
     mutant drop-does-not-wait 's|th\[c\] = "dropWait" /\\ ~answered\[Other(c)\]|th[c] = "dropWait"|' \
         "$here/live.cfg" "Invariant ParkedWhileHeld is violated"
-    mutant claim-without-cas 's|th\[c\] = "claim" /\\ owner = Nobody|th[c] = "claim"|' \
+    mutant claim-without-cas 's|th\[c\] = "cas" /\\ owner = Nobody|th[c] = "cas"|' \
         "$here/live.cfg" "Invariant MutualExclusion is violated"
     mutant reset-without-unpark 's|THEN \[stall EXCEPT !\[Other(c)\] = FALSE\] ELSE stall|THEN stall ELSE stall|' \
         "$here/faults.cfg" "Invariant NoResetWhileStalled is violated"
-    mutant claim-no-restart 's|spanned'"'"' = IF fresh\[c\] THEN \[spanned EXCEPT !\[c\] = "no"\] ELSE spanned|spanned'"'"' = spanned|' \
-        "$here/live.cfg" "Invariant ClaimRestartSeesHold is violated"
+    mutant launched-is-started 's|^Launched == th\[0\] = "startCore" \\/ th\[1\] # "off"|Launched == started|' \
+        "$here/faults.cfg" "Invariant NoResetWhileStalled is violated"
+    mutant stop-without-raise '/^StopRaise(c) ==/,/^$/s|request'"'"' = \[request EXCEPT !\[Other(c)\] = TRUE\]|request'"'"' = request|' \
+        "$here/faults.cfg" "Invariant FreezeAfterAsking is violated"
+    mutant claim-no-restart 's|    /\\ IF fresh\[c\]$|    /\\ IF FALSE|' \
+        "$here/live.cfg" "Invariant ClaimWaitSpansNoHold is violated"
+    mutant answers-before-time 's|^AfterLose == "claimTime"|AfterLose == "claimRead"|; s|^AfterTime == "claimRead"|AfterTime == "claimCheck"|; s|^AfterRead == "claimCheck"|AfterRead == "claimTime"|' \
+        "$here/live.cfg" "Invariant ClaimWaitSpansNoHold is violated"
+    mutant turn-ignores-waiter 's|    \\/ ~want\[Other(c)\] /\\ gap\[c\]|    \\/ gap[c]|' \
+        "$here/repeat.cfg" "Temporal properties were violated"
+    mutant turn-without-gap 's|    \\/ ~want\[Other(c)\] /\\ gap\[c\]|    \\/ ~want[Other(c)]|' \
+        "$here/spacing.cfg" "Temporal properties were violated"
     mutant stall-unarmed 's|    /\\ rwdt'"'"' = TRUE|    /\\ rwdt'"'"' = rwdt|' \
         "$here/resets.cfg" "Invariant NeverStranded is violated"
     sed 's/Asserts = TRUE/Asserts = FALSE/' "$here/misuse.cfg" >"$work/no-asserts.cfg"

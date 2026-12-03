@@ -92,13 +92,19 @@ pub fn hold_parked() {
 }
 
 pub fn report(out: &mut dyn Write) {
-    let [(radio_parks, radio_answer_us), (app_parks, app_answer_us)] = super::park_stats();
+    let [radio, app] = super::park_stats();
     let _ = write!(
         out,
-        "mode={:?} started={} loops={} parks_by_radio={radio_parks} answer_max_us_by_radio={radio_answer_us} parks_by_app={app_parks} answer_max_us_by_app={app_answer_us} stalled_holds={}",
+        "mode={:?} started={} loops={} parks_by_radio={} answer_max_us_by_radio={} hold_max_us_by_radio={} parks_by_app={} answer_max_us_by_app={} hold_max_us_by_app={} stalled_holds={}",
         mode(),
         super::started(),
         LOOPS.load(Relaxed),
+        radio.parks,
+        radio.answer_max_us,
+        radio.hold_max_us,
+        app.parks,
+        app.answer_max_us,
+        app.hold_max_us,
         STALLED_HOLDS.load(Relaxed),
     );
 }

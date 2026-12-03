@@ -12,8 +12,8 @@ bounds below.
 
 ```sh
 devices/c606/formal/check            # about 4 min
-devices/c606/formal/check --mutants  # about 4 min; also breaks the model seven ways, the code eight
-devices/c606/formal/check --drift    # seconds; drift only, and the eight code breaks
+devices/c606/formal/check --mutants  # about 4 min; also breaks the model eleven ways, the code ten
+devices/c606/formal/check --drift    # seconds; drift only, and the ten code breaks
 ```
 
 The script takes TLC from the nixpkgs that `flake.lock` pins
@@ -24,9 +24,9 @@ the last three. `DRIFT` means the code no longer matches [`anchors`](anchors):
 each anchor is a whole line of its file, a file's anchors must match its lines
 in order, one line each, and a text anchored n times must occur exactly n
 times. So a deleted, duplicated or reordered statement fails, and so does a
-`park()` call site added or removed anywhere under `src` (five are pinned).
-`--drift` proves it: it breaks a scratch copy of `src` eight ways (the claim
-loop's restart and deadline, park's raise, a park in `program`, `LAUNCHED`
+`park()` call site added or removed anywhere under `src` (six are pinned).
+`--drift` proves it: it breaks a scratch copy of `src` ten ways (the claim
+loop's restart and deadline, the turn's `WANTS` and `RELEASED_AT` stores, park's raise, a park in `program`, `LAUNCHED`
 stored after `start_second_core`, `disarm` before the unpark, `ANSWERED`
 cleared before the `ANSWERS` bump, a new `park()` caller), and each must fail.
 
@@ -40,15 +40,15 @@ cleared before the `ANSWERS` bump, a new `park()` caller), and each must fail.
 | 1 | After a panic found the other core answered, it stays in its handler (`OtherStaysStopped`) | the other core runs on during the panic | PASS |
 | 2 | No fault: whenever anything is mid-way, a protocol step is enabled (`NoSilentHang`) | a silent hang | PASS |
 | 2 | With panics: no silent hang, every print can finish (`NoSilentHang`, `PanicPrintNeverBlocks`) | a silent hang after a panic | PASS |
-| 3 | Every `park()` returns, every parked core resumes, boot ends (`ParkReturns`, `ParkedResumes`, `BootFinishes`) | a stuck caller | PASS with finite parks; FOUND `claim-starves`, `back-to-back` without |
+| 3 | Every `park()` returns, every parked core resumes, boot ends (`ParkReturns`, `ParkedResumes`, `BootFinishes`) | a stuck caller | PASS, with unbounded parks from both cores too (`repeat.cfg`, no timing assumption); `BootFinishes` under unbounded parks assumes TURN_GAP outlasts the handler exit (`spacing.cfg`) |
 | 3 | Every panic reaches a reset (`PanicResets`) | no reboot | PASS |
-| 3 | A hold that ends before the claim loop reads `ANSWERS` restarts its deadline (`ClaimRestartSeesHold`) | a spurious "could not claim" panic | PASS |
-| 3 | No claim deadline check counts the other core's whole hold (`ClaimWaitSpansNoHold`) | a spurious "could not claim" panic | FOUND `claim-spans-hold` |
+| 3 | No claim deadline check counts a hold of the other core (`ClaimWaitSpansNoHold`) | a spurious "could not claim" panic | PASS |
+| 4 | A panic freezes the other core only after raising its answer request (`FreezeAfterAsking`) | a core frozen mid-way through a flash fetch or a lock | PASS |
 | 4 | No software reset with a stall field set; the chip never ends stalled, even after a reset from outside (`NoResetWhileStalled`, `NeverStranded`) | the chip stays dead until a power cycle | PASS |
 | 5 | A park called masked or nested ends in a panic (`MisuseCaught`) | a hang on a misuse | PASS |
 | 6 | A park that parks nothing happens only while the app core runs no code (`AloneMeansAlone`) | a flash write while the app core runs from flash | PASS |
 
-Each property was seen to fail. `check --mutants` breaks the model seven
+Each property was seen to fail. `check --mutants` breaks the model eleven
 ways, and each must fail the named property, not just any:
 
 | Mutant | Removes | Fails |
@@ -57,15 +57,18 @@ ways, and each must fail the named property, not just any:
 | `drop-does-not-wait` | the drop's wait for `ANSWERED` | `ParkedWhileHeld` |
 | `answer-inside-lock` | the rule that the level-3 answer cannot preempt a level-5 lock | `AnsweredMeansParked` |
 | `reset-without-unpark` | the unpark before the panic's software reset | `NoResetWhileStalled`: a radio-core panic between `Launch` and `StartCore` resets with the app core stalled |
-| `claim-no-restart` | the `ANSWERS` restart in the claim loop | `ClaimRestartSeesHold` |
+| `launched-is-started` | `LAUNCHED`: the panic path tests `STARTED` instead | `NoResetWhileStalled` |
+| `stop-without-raise` | the panic's raise of the other core's answer request | `FreezeAfterAsking` |
+| `claim-no-restart` | the `ANSWERS` restart in the claim loop | `ClaimWaitSpansNoHold` |
+| `answers-before-time` | the loop's order: `ANSWERS` read before the cycle counter | `ClaimWaitSpansNoHold` |
+| `turn-ignores-waiter` | the turn rule's test of `WANTS[other]` | `ParkReturns` (`repeat.cfg`): a claimant starves with its deadline restarted by every hold |
+| `turn-without-gap` | the turn rule's `TURN_GAP` | `BootFinishes` (`spacing.cfg`): back-to-back parks |
 | `stall-unarmed` | the RTC watchdog armed before the stall | `NeverStranded`, with a reset from outside |
 | `no-asserts` | park's two asserts | `MisuseCaught` (TLC names no temporal property; `misuse.cfg` checks only this one) |
 
 ## Findings
 
-The script reproduces each open one as `FOUND`. Paths are TLC's shortest.
-The model describes the code at `682e37500` (PR 593), which fixed two of the
-first five findings and narrowed a third.
+Paths are TLC's shortest. No finding is open.
 
 Fixed, now checked as properties:
 
@@ -87,51 +90,32 @@ Fixed, now checked as properties:
   the unpark (cores.rs:294-295), and `esp_hal::init` disarms it at boot.
   `resets.cfg` checks `NeverStranded` with an outside reset at any step.
 
-Open:
+Fixed by the turn rule and the claim loop's order (PR 595), now checked as
+properties:
 
-**claim-spans-hold: narrowed by `ANSWERS`, not closed.** The loser of the
-compare-exchange answers from inside its claim loop (cores.rs:206-219). The
-answer handler now bumps `ANSWERS[me]` on its way out (cores.rs:381), and the
-loop restarts `began` when it reads a new value (cores.rs:210-214).
-`ClaimRestartSeesHold` passes: any hold that ends before the loop's next read
-restarts the deadline. Two windows remain where a deadline check misses an
-answer:
-1. Between `let now = ANSWERS[...].load` (cores.rs:210) and the deadline's
-   `cycles()` read (cores.rs:215). That check counts the whole hold. The next
-   iteration sees the bump, but the check before it has already run.
-2. Between `let mut began = cycles()` (cores.rs:204) and the snapshot
-   `let mut answered = ANSWERS[...].load` (cores.rs:205). The snapshot
-   includes the bump, so no later read restarts `began`.
-
-Path for the first: both cores call park; the app core wins and raises; the
-radio core loses, reads `ANSWERS`, and takes the answer before its deadline
-check. A hold longer than 1 s of the radio core's cycle counter then makes it
-panic with "could not claim a park within 1 s". The longest hold is light
-sleep (power.rs:349-354); whether the counter runs while the chip sleeps is
-not checked here.
-Each window is a few instructions wide, so the hazard is much smaller than
-before. Fix: take the snapshot before `began`, and in the loop read
-`cycles()` before `ANSWERS`, checking the deadline against that earlier
-reading only when `ANSWERS` has not moved (not model-checked).
-
-**claim-starves: nothing orders two claimants.** With unbounded parks, a core
-can lose every compare-exchange. The winner drops (cores.rs:245) and claims
-again before the loser, still leaving its handler, retries. The 1 s deadline
-then turns this into a spurious panic. A sector-by-sector erase
-(storage.rs:135-140) is that kind of claimer. Whether the hardware takes this
-path depends on cycle counts the model does not have. PR 3 fixes it.
-TLC's shortest path here is a lock loop on the claimant's own core, which
-weak fairness on the claim also allows; the two-claimant race is another
-path to the same failure.
-
-**back-to-back: back-to-back parks give the parked core no instruction.** The
-answer request is level-triggered. If the next park's raise lands before the
-parked core's handler returns, the core re-enters the handler on `rfi`. Its
-thread and its own interrupts wait out the whole run of parks. storage.rs:131-
-133 says "the other core runs between sectors", but nothing guarantees it. In
-PR 593 the parked core is the idle app core, so no harm. In PR 3 it is the
-radio core during a multi-sector erase, and its UART interrupts wait too. The
-8 KiB GPS ring fills in about 89 ms. PR 3 fixes it.
+- **silent-starve (the PR 595 silence, asked of TLC directly).** On the code
+  before the turn rule, with both cores parking without end, a claimant can
+  lose every compare-exchange and never panic. The other core drops `OWNER`
+  and claims again while the claimant is still leaving its answer handler or
+  between its loop's reads. Each hold the claimant answers bumps
+  `ANSWERS[me]`, and its loop restarts `began` on the bump, so the 1 s
+  deadline never runs out. TLC finds this for either core in about 40 steps,
+  under strong fairness on the claim. A loop that stops seeing restarts does
+  panic; only a starved loop that the winner keeps parking is silent.
+- **claim-starves.** The turn rule (`my_turn`) closes it: the core that
+  claimed the last park claims again only once the other core is not in its
+  claim loop (`WANTS`). `repeat.cfg` proves every claim wins with unbounded
+  parks from both cores and lock sections on both, with no timing
+  assumption.
+- **claim-spans-hold.** The snapshot of `ANSWERS` now comes before `began`,
+  and the loop reads `now = cycles()` before `ANSWERS` and checks the
+  deadline against `now` only when `ANSWERS` has not moved. No check counts a
+  hold (`ClaimWaitSpansNoHold`, in `live.cfg` and `repeat.cfg`).
+- **back-to-back.** A core that claimed the last park waits `TURN_GAP`
+  (50 us) after its release before it claims again. `spacing.cfg` proves the
+  parked core's thread then steps between parks, assuming 50 us outlasts the
+  exit from the answer handler (a few instructions at level 3). Safety does
+  not rest on it: every other config lets the gap pass at any moment.
 
 **Observation.** The model never needs `|| PANICKING` (cores.rs:377). A
 handler that leaves during a panic re-enters at once, because the panic's
@@ -179,7 +163,8 @@ scheduler internals.
 
 - Time. Deadlines are panics that may happen at any moment, so a pass says
   nothing about whether 1 s, 1 ms or the watchdog's 3 s is long enough.
-  `claim-spans-hold` stands in for the one timing hazard the model can see.
+  `TurnGap` is time too: it may pass at any moment, except in `spacing.cfg`,
+  which assumes it outlasts the parked core's exit from its handler.
 - What a section does: the flash ROM call, the sleep and the SD gate are one
   step each, plus any lock sections.
 - Task placement: the model assumes every esp-rtos task stays pinned to the
@@ -207,16 +192,19 @@ scheduler internals.
 
 | Config | Bounds | States | Time |
 | --- | --- | --- | --- |
-| `live.cfg` | no faults, 3 parks per core, 1 boot, `SpecStrongClaim` | 30,097 | 52 s |
+| `live.cfg` | no faults, 3 parks per core, 1 boot | 30,097 | 52 s |
 | `misuse.cfg` | 1 masked or nested park per core | 4,754 | 3 s |
 | `faults.cfg` | 2 panics per boot, 2 boots, 2 parks per core per boot | 2,270,064 | 18 s |
 | `panics.cfg` | as faults, 1 park per core, liveness of panics | 481,374 | 137 s |
 | `resets.cfg` | 1 panic, 1 outside reset, 2 boots, 1 park per core | 374,266 | 4 s |
-| `findings/*.cfg` | one finding each, one worker for the shortest path | small | 1 to 3 s each |
+| `repeat.cfg` | no faults, unbounded parks from both cores, 1 boot | REPEAT_STATES | REPEAT_TIME |
+| `spacing.cfg` | as repeat, TURN_GAP outlasts the handler exit | SPACING_STATES | SPACING_TIME |
 
 `Spec` gives thread and lock steps strong fairness: interrupts may run
-between any two steps, but not forever. The claim has weak fairness in `Spec`
-and strong fairness in `SpecStrongClaim`. Calling park, starting a lock, a
+between any two steps, but not forever. The fairness covers the claim loop as a
+whole, not winning the compare-exchange: the other core may claim first
+whenever its own steps allow, so only the turn rule keeps a claimant from
+starving. Time (`TurnGap`) has weak fairness. Calling park, starting a lock, a
 panic and an outside reset are never forced.
 
 ## Action to code
@@ -234,13 +222,15 @@ panic and an outside reset are never forced.
 | `CallPark` | storage.rs:120, 136; power.rs:349; sdmmc.rs:1320; probe.rs:85 |
 | `CallParkMasked`, `CallParkNested` | misuse only |
 | `ParkAssert` | cores.rs:186-201 |
-| `ClaimBegin`, `ClaimSnap` | cores.rs:204, 205 |
-| `Claim`, `ClaimLose` | cores.rs:206-208, the compare-exchange won or lost |
-| `ClaimRead`, `ClaimCheck` | cores.rs:210-214, 215-218 |
+| `ClaimSnap`, `ClaimBegin` | park: `WANTS[me].store(true)` and the `ANSWERS` snapshot; `let mut began = cycles();` |
+| `ClaimTurn` | `my_turn(me)`: `LAST`, `WANTS[other]`, `RELEASED_AT[me]` against `TURN_GAP` |
+| `Claim`, `ClaimLose` | the compare-exchange won (then `LAST`, `WANTS[me]` false) or lost |
+| `ClaimTime`, `ClaimRead`, `ClaimCheck` | `let now = cycles();`, `let seen = ANSWERS[me]...` (restart on a move), `now.wrapping_sub(began) >= ANSWER_DEADLINE` |
+| `TurnGap` | `TURN_GAP` (50 us of cycles) passes after a release |
 | `Raise` | cores.rs:220, 346-350 |
 | `GotAnswer` | cores.rs:221-227 |
 | `EndHold`, `EndHoldAlone` | the section ends; cores.rs:191-196 for `Parked { other: None }` |
-| `DropRelease`, `DropWait`, `DropOwner` | cores.rs:241, 242-244, 245 |
+| `DropRelease`, `DropWait`, `DropOwner` | Parked::drop: `RELEASE` store, the wait for `ANSWERED`, `RELEASED_AT` and `OWNER` stores |
 | `TakeAnswer` | level-3 entry into `answer_radio` / `answer_app`, cores.rs:352-360 |
 | `AnswerClear`, `AnswerStore` | cores.rs:371-374, 376 |
 | `AnswerLeave`, `AnswerClearRelease`, `AnswerBump` | cores.rs:377-379, 380, 381 |

@@ -279,4 +279,4 @@ stateDiagram-v2
 
 The [park-protocol skill](../../../.agents/skills/park-protocol/SKILL.md) says
 when to rerun this check and how to update the model. The model was last
-confirmed against the code at commit `6f1d84785` (PR 595).
+confirmed against the code at commit `b1dcee776` (PR 595).

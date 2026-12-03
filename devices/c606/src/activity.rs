@@ -32,7 +32,7 @@ pub enum Task {
     TimeSync,
     Dhcp,
     Http,
-    /// The app core's diagnostic (`cores::probe`).
+    /// The radio core's diagnostic (`cores::probe`).
     Probe,
 }
 
@@ -77,7 +77,7 @@ impl Task {
     pub const fn core(self) -> Core {
         match self {
             Self::Main
-            | Self::Console
+            | Self::Probe
             | Self::Power
             | Self::Positioning
             | Self::Io
@@ -89,7 +89,7 @@ impl Task {
             | Self::TimeSync
             | Self::Dhcp
             | Self::Http => Core::Radio,
-            Self::Probe => Core::App,
+            Self::Console => Core::App,
         }
     }
 }

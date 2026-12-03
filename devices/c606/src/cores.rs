@@ -71,7 +71,7 @@ mod device {
 
     /// The app core's stack, in internal RAM: a flash write runs with the
     /// cache off, and PSRAM is behind it.
-    const APP_STACK: usize = 16 * 1024;
+    const APP_STACK: usize = crate::fitted::APP_STACK;
     /// `board::init` runs both cores at this clock; waits count its cycles,
     /// which need no lock to read.
     const CPU_MHZ: u32 = 240;
@@ -119,7 +119,7 @@ mod device {
         }
     }
 
-    /// Run `app` on the app core with its own executor, on a 16 KiB stack
+    /// Run `app` on the app core with its own executor, on `fitted::APP_STACK`
     /// painted for its high-water mark, after binding each core's answer
     /// interrupt on that core. Returns once the app core answers parks.
     pub fn start_app(start: Start, app: impl FnOnce(embassy_executor::Spawner) + Send + 'static) {

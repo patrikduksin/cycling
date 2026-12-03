@@ -106,7 +106,7 @@ expect_pass "misuse (masked or nested park panics)" "$here/misuse.cfg"
 expect_pass "faults (panics anywhere, both directions, reboot, no hang, prints finish)" "$here/faults.cfg"
 expect_pass "panics (faults: every panic reaches a reset)" "$here/panics.cfg"
 expect_pass "resets (a reset from outside, even mid-panic, never strands)" "$here/resets.cfg"
-expect_pass "repeat (unbounded parks both ways: every claim wins, no deadline counts a hold)" "$here/repeat.cfg"
+expect_pass "repeat (unbounded parks both ways: a claimant in its loop wins, no deadline counts a hold)" "$here/repeat.cfg"
 expect_pass "spacing (unbounded parks: the parked core runs between parks, boot ends)" "$here/spacing.cfg"
 
 if [ "${1:-}" = "--mutants" ]; then
@@ -127,7 +127,7 @@ if [ "${1:-}" = "--mutants" ]; then
     mutant reset-without-unpark 's|THEN \[stall EXCEPT !\[Other(c)\] = FALSE\] ELSE stall|THEN stall ELSE stall|' \
         "$here/faults.cfg" "Invariant NoResetWhileStalled is violated"
     mutant launched-is-started 's|^Launched == th\[0\] = "startCore" \\/ th\[1\] # "off"|Launched == started|' \
-        "$here/faults.cfg" "Invariant NoResetWhileStalled is violated"
+        "$here/faults.cfg" "Invariant PanicPrintNeverBlocks is violated"
     mutant stop-without-raise '/^StopRaise(c) ==/,/^$/s|request'"'"' = \[request EXCEPT !\[Other(c)\] = TRUE\]|request'"'"' = request|' \
         "$here/faults.cfg" "Invariant FreezeAfterAsking is violated"
     mutant claim-no-restart 's|    /\\ IF fresh\[c\]$|    /\\ IF FALSE|' \

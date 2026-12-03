@@ -1009,6 +1009,14 @@ ParkReturns ==
     \A c \in Cores :
         th[c] \in InPark ~> (th[c] \in Rest \/ ph[c] # "none" \/ sys # "run")
 
+\* 3. A core in its claim loop that has said so (`WANTS`) wins the claim:
+\*    the turn rule. Before `WANTS`, only time keeps the other core from
+\*    parking it back to back (`spacing.cfg`).
+WantsWin ==
+    \A c \in Cores :
+        want[c] ~> (th[c] \in {"raise", "waitAns"} \cup Holding \/ ph[c] # "none"
+                    \/ sys # "run")
+
 \* 3. Every parked core resumes, unless a panic keeps it.
 ParkedResumes ==
     \A c \in Cores :

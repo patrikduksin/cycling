@@ -11,8 +11,8 @@ bounds below.
 ## Run
 
 ```sh
-devices/c606/formal/check            # about 4 min
-devices/c606/formal/check --mutants  # about 4 min; also breaks the model eleven ways, the code ten
+devices/c606/formal/check            # about 6 min
+devices/c606/formal/check --mutants  # about 9 min; also breaks the model eleven ways, the code ten
 devices/c606/formal/check --drift    # seconds; drift only, and the ten code breaks
 ```
 
@@ -40,7 +40,8 @@ cleared before the `ANSWERS` bump, a new `park()` caller), and each must fail.
 | 1 | After a panic found the other core answered, it stays in its handler (`OtherStaysStopped`) | the other core runs on during the panic | PASS |
 | 2 | No fault: whenever anything is mid-way, a protocol step is enabled (`NoSilentHang`) | a silent hang | PASS |
 | 2 | With panics: no silent hang, every print can finish (`NoSilentHang`, `PanicPrintNeverBlocks`) | a silent hang after a panic | PASS |
-| 3 | Every `park()` returns, every parked core resumes, boot ends (`ParkReturns`, `ParkedResumes`, `BootFinishes`) | a stuck caller | PASS, with unbounded parks from both cores too (`repeat.cfg`, no timing assumption); `BootFinishes` under unbounded parks assumes TURN_GAP outlasts the handler exit (`spacing.cfg`) |
+| 3 | Every `park()` returns, every parked core resumes, boot ends (`ParkReturns`, `ParkedResumes`, `BootFinishes`) | a stuck caller | PASS with finite parks; with unbounded parks from both cores, PASS assuming TURN_GAP outlasts the handler exit (`spacing.cfg`) |
+| 3 | A claimant in its claim loop (`WANTS` set) wins the claim, with unbounded parks from both cores (`WantsWin`) | a core that never claims and, its deadline restarted by every hold, never panics | PASS, no timing assumption (`repeat.cfg`) |
 | 3 | Every panic reaches a reset (`PanicResets`) | no reboot | PASS |
 | 3 | No claim deadline check counts a hold of the other core (`ClaimWaitSpansNoHold`) | a spurious "could not claim" panic | PASS |
 | 4 | A panic freezes the other core only after raising its answer request (`FreezeAfterAsking`) | a core frozen mid-way through a flash fetch or a lock | PASS |
@@ -57,11 +58,11 @@ ways, and each must fail the named property, not just any:
 | `drop-does-not-wait` | the drop's wait for `ANSWERED` | `ParkedWhileHeld` |
 | `answer-inside-lock` | the rule that the level-3 answer cannot preempt a level-5 lock | `AnsweredMeansParked` |
 | `reset-without-unpark` | the unpark before the panic's software reset | `NoResetWhileStalled`: a radio-core panic between `Launch` and `StartCore` resets with the app core stalled |
-| `launched-is-started` | `LAUNCHED`: the panic path tests `STARTED` instead | `NoResetWhileStalled` |
+| `launched-is-started` | `LAUNCHED`: the panic path tests `STARTED` instead | `PanicPrintNeverBlocks` (the alone-print hang) |
 | `stop-without-raise` | the panic's raise of the other core's answer request | `FreezeAfterAsking` |
 | `claim-no-restart` | the `ANSWERS` restart in the claim loop | `ClaimWaitSpansNoHold` |
 | `answers-before-time` | the loop's order: `ANSWERS` read before the cycle counter | `ClaimWaitSpansNoHold` |
-| `turn-ignores-waiter` | the turn rule's test of `WANTS[other]` | `ParkReturns` (`repeat.cfg`): a claimant starves with its deadline restarted by every hold |
+| `turn-ignores-waiter` | the turn rule's test of `WANTS[other]` | `WantsWin` (`repeat.cfg`): a claimant starves with its deadline restarted by every hold |
 | `turn-without-gap` | the turn rule's `TURN_GAP` | `BootFinishes` (`spacing.cfg`): back-to-back parks |
 | `stall-unarmed` | the RTC watchdog armed before the stall | `NeverStranded`, with a reset from outside |
 | `no-asserts` | park's two asserts | `MisuseCaught` (TLC names no temporal property; `misuse.cfg` checks only this one) |
@@ -104,9 +105,10 @@ properties:
   panic; only a starved loop that the winner keeps parking is silent.
 - **claim-starves.** The turn rule (`my_turn`) closes it: the core that
   claimed the last park claims again only once the other core is not in its
-  claim loop (`WANTS`). `repeat.cfg` proves every claim wins with unbounded
-  parks from both cores and lock sections on both, with no timing
-  assumption.
+  claim loop (`WANTS`). `repeat.cfg` proves a claimant in its loop wins
+  with unbounded parks from both cores and lock sections on both, with no
+  timing assumption. Between `park()` and `WANTS`, only TURN_GAP keeps the
+  other core from parking it back to back (`spacing.cfg`).
 - **claim-spans-hold.** The snapshot of `ANSWERS` now comes before `began`,
   and the loop reads `now = cycles()` before `ANSWERS` and checks the
   deadline against `now` only when `ANSWERS` has not moved. No check counts a
@@ -154,7 +156,7 @@ scheduler internals.
   answering a claim, during boot, a second panic on the other core, and a
   nested panic in the handler. A deadline panic is one of these. The 1 ms
   panic wait can expire at any time.
-- Callers: flash program and each sector erase (storage.rs:120, 136), light
+- Callers: flash reads, each page program and each sector erase (storage.rs `read`, `program`, `erase`), light
   sleep (power.rs:349), the SD clock gate (sdmmc.rs:1320), the probe
   (probe.rs:85), and the crash copy before `start_app` (board.rs:74). Each
   core parks in both directions, which covers PR 3's writer on the app core.
@@ -192,13 +194,13 @@ scheduler internals.
 
 | Config | Bounds | States | Time |
 | --- | --- | --- | --- |
-| `live.cfg` | no faults, 3 parks per core, 1 boot | 30,097 | 52 s |
-| `misuse.cfg` | 1 masked or nested park per core | 4,754 | 3 s |
-| `faults.cfg` | 2 panics per boot, 2 boots, 2 parks per core per boot | 2,270,064 | 18 s |
-| `panics.cfg` | as faults, 1 park per core, liveness of panics | 481,374 | 137 s |
-| `resets.cfg` | 1 panic, 1 outside reset, 2 boots, 1 park per core | 374,266 | 4 s |
-| `repeat.cfg` | no faults, unbounded parks from both cores, 1 boot | REPEAT_STATES | REPEAT_TIME |
-| `spacing.cfg` | as repeat, TURN_GAP outlasts the handler exit | SPACING_STATES | SPACING_TIME |
+| `live.cfg` | no faults, 3 parks per core, 1 boot | 115,580 | 54 s |
+| `misuse.cfg` | 1 masked or nested park per core | 6,371 | 2 s |
+| `faults.cfg` | 2 panics per boot, 2 boots, 2 parks per core per boot | 8,176,908 | 60 s |
+| `panics.cfg` | as faults, 1 park per core, liveness of panics | 734,108 | 208 s |
+| `resets.cfg` | 1 panic, 1 outside reset, 2 boots, 1 park per core | 569,111 | 4 s |
+| `repeat.cfg` | no faults, unbounded parks from both cores, 1 boot | 21,113 | 20 s |
+| `spacing.cfg` | as repeat, TURN_GAP outlasts the handler exit | 19,976 | 10 s |
 
 `Spec` gives thread and lock steps strong fairness: interrupts may run
 between any two steps, but not forever. The fairness covers the claim loop as a
@@ -278,4 +280,4 @@ stateDiagram-v2
 
 The [park-protocol skill](../../../.agents/skills/park-protocol/SKILL.md) says
 when to rerun this check and how to update the model. The model was last
-confirmed against the code at commit `682e37500`.
+confirmed against the code at commit `6f1d84785` (PR 595).

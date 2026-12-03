@@ -22,7 +22,7 @@ when a change adds a `park()` caller, a thread that calls `park`, or a lock
 that masks below level 5.
 
 ```sh
-git diff --stat 682e37500 -- devices/c606/src/cores.rs devices/c606/src/cores \
+git diff --stat 6f1d84785 -- devices/c606/src/cores.rs devices/c606/src/cores \
   devices/c606/src/drivers/crash_rtc.rs devices/c606/src/drivers/storage.rs \
   devices/c606/src/drivers/sdmmc.rs devices/c606/src/drivers/sleep.rs \
   devices/c606/src/drivers/boot_watch.rs \
@@ -30,7 +30,7 @@ git diff --stat 682e37500 -- devices/c606/src/cores.rs devices/c606/src/cores \
   devices/c606/src/main.rs Cargo.toml devices/c606/Cargo.toml
 ```
 
-`682e37500` is the sync commit: the last commit at which the model was
+`6f1d84785` is the sync commit: the last commit at which the model was
 confirmed to describe the code. Anything in that diff that changes behaviour
 needs the model reviewed, not only rerun.
 
@@ -100,8 +100,8 @@ Replay the path against the code, one action per step, using the README's
 | cores.rs `start_app`, `park`, `Parked::drop`, `stop_other_for_panic`, `reset_after_panic`, `clear_stalls`, `answer` | every action |
 | crash_rtc.rs `panic` | `Panic*`, `Stop*` |
 | boot_watch.rs `reset_chip_within`, `disarm`; esp-hal `Rwdt`, `esp_hal::init` | `StopArm`, `PanicDisarm`, `WatchdogReset`, `Reboot` |
-| storage.rs `program`, `erase`; power.rs light sleep; sdmmc.rs `sdio_host_gate`; probe.rs `hold_parked` | `CallPark`, `EndHold` |
+| storage.rs `read`, `program`, `erase`; power.rs light sleep; sdmmc.rs `sdio_host_gate`; probe.rs `hold_parked` | `CallPark`, `EndHold` |
 | board.rs `init` (clear, crash copy); main.rs `start_app` call | boot actions |
 | esp-rtos 0.4.0 `start_second_core`; esp-hal 31065eb `start_app_core`, `park_core`; esp-sync 0.3.0 `rsil 5` | `StartCore`, `WaitSched`, `AppScheduler`, `StopFreeze`, lock actions |
 
-Sync commit: `682e37500` (PR 593 on main).
+Sync commit: `6f1d84785` (PR 595).

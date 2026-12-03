@@ -28,6 +28,9 @@ const TEST_HANG_PASS: u8 = 46;
 const TEST_HANG_PASS_MASKED: u8 = 47;
 /// `TEST 31` on the radio core, logged.
 const TEST_COMPOSE_RADIO: u8 = 48;
+/// `TEST 31` with the radio core parked, so it fetches nothing through the
+/// shared cache meanwhile.
+const TEST_COMPOSE_ALONE: u8 = 49;
 const PANEL: vana_draw::scaled::Scaled =
     vana_draw::scaled::Scaled::of(device::fitted::PANEL_WIDTH, device::fitted::PANEL_HEIGHT);
 
@@ -318,6 +321,13 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::app::Firmware
                 TEST_HANG => {
                     crate::device::drivers::boot_watch::hang_after_reply(now);
                     "ACCEPTED"
+                }
+                TEST_COMPOSE_ALONE => {
+                    let now = || embassy_time::Instant::now().as_micros();
+                    let parked = device::cores::park();
+                    vana::compose::bench::report(&PANEL, &now, out);
+                    drop(parked);
+                    "OK"
                 }
                 TEST_COMPOSE_RADIO => {
                     device::cores::probe::on_radio(|| {

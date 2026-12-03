@@ -56,7 +56,7 @@ expect_violation() { # label cfg pattern [spec]
 # Drift: each anchor is a whole line of its file, trimmed. A file's anchors
 # match its lines in order, one line each, so a text anchored n times must
 # occur exactly n times. A miss means the model may describe old code.
-PARK_CALLS=5 # park() call sites under src; each is a CallPark in the model
+PARK_CALLS=6 # park() call sites under src; each is a CallPark in the model
 drift() { # [src dir], status 1 on drift
     local dir=${1:-$src} file calls bad=0
     for file in $(cut -d'|' -f1 "$here/anchors" | sort -u); do

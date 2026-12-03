@@ -55,6 +55,7 @@ drivers/crash_rtc.rs|if other != crate::cores::Stopped::Frozen {
 drivers/crash_rtc.rs|crate::cores::reset_after_panic()
 drivers/storage.rs|let _parked = crate::cores::park();
 drivers/storage.rs|let _parked = crate::cores::park();
+drivers/storage.rs|let _parked = crate::cores::park();
 drivers/sdmmc.rs|let _parked = crate::cores::park();
 capabilities/power.rs|let parked = crate::cores::park();
 board.rs|let p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::_240MHz));

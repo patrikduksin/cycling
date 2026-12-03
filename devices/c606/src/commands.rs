@@ -12,6 +12,16 @@ const TEST_REBOOT: u8 = 11;
 const TEST_REBOOT_UNSYNCED: u8 = 12;
 const TEST_COMPOSE: u8 = 31;
 const TEST_SCRIPTS: u8 = 32;
+/// Sets `cores::probe::Mode`.
+const TEST_PROBE_IDLE: u8 = 40;
+const TEST_PROBE_STRESS: u8 = 41;
+const TEST_PROBE_PARK: u8 = 42;
+const TEST_PROBE_PANIC: u8 = 43;
+/// The radio core parks the app core for 1 ms.
+const TEST_PARK_APP: u8 = 44;
+/// Masks interrupts and spins a second after the reply, so the boot
+/// watchdog resets the chip (`drivers::boot_watch`).
+const TEST_HANG: u8 = 45;
 const PANEL: vana_draw::scaled::Scaled =
     vana_draw::scaled::Scaled::of(device::fitted::PANEL_WIDTH, device::fitted::PANEL_HEIGHT);
 
@@ -227,8 +237,14 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::FirmwareShell
         let (frame_us, wait_us, frame_max_us) = crate::device::drivers::display::TIMING.snapshot();
         let _ = write!(
             out,
-            " display_frame_us={frame_us} display_wait_us={wait_us} display_frame_max_us={frame_max_us} stack_untouched={} ",
-            crate::device::stack::Region::main().untouched()
+            " display_frame_us={frame_us} display_wait_us={wait_us} display_frame_max_us={frame_max_us} stack_untouched={} app_stack_untouched={} ",
+            crate::device::stack::Region::main().untouched(),
+            crate::device::cores::app_stack().map_or(0, device::stack::Region::untouched)
+        );
+        let _ = write!(
+            out,
+            "last_boot={} ",
+            crate::device::drivers::boot_watch::previous()
         );
         let _ = crate::device::drivers::sdmmc::HEALTH.write(&mut out);
         let logs = crate::logging::stats();
@@ -293,6 +309,10 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::FirmwareShell
                 }
             }
             Command::Test(n) => match n {
+                TEST_HANG => {
+                    crate::device::drivers::boot_watch::hang_after_reply(now);
+                    "ACCEPTED"
+                }
                 0..=4 => {
                     self.diagnostics.set_fault(n);
                     "ACCEPTED"
@@ -320,6 +340,22 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::FirmwareShell
                 TEST_COMPOSE => {
                     let now = || embassy_time::Instant::now().as_micros();
                     vana::compose::bench::report(&PANEL, &now, out);
+                    "OK"
+                }
+                TEST_PROBE_IDLE..=TEST_PROBE_PANIC => {
+                    use device::cores::probe::{Mode, set};
+                    set(match n {
+                        TEST_PROBE_IDLE => Mode::Idle,
+                        TEST_PROBE_STRESS => Mode::Stress,
+                        TEST_PROBE_PARK => Mode::Park,
+                        _ => Mode::Panic,
+                    });
+                    device::cores::probe::report(out);
+                    "ACCEPTED"
+                }
+                TEST_PARK_APP => {
+                    device::cores::probe::hold_parked();
+                    device::cores::probe::report(out);
                     "OK"
                 }
                 TEST_SCRIPTS => {

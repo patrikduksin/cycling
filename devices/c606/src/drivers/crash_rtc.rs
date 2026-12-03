@@ -11,6 +11,7 @@ use core::ptr::addr_of_mut;
 use core::ptr::read_volatile;
 use core::ptr::write_volatile;
 use core::sync::atomic::AtomicBool;
+use core::sync::atomic::AtomicU8;
 use core::sync::atomic::Ordering;
 
 use device_api::crash::Kind;
@@ -21,15 +22,17 @@ use esp_hal::rtc_cntl::SocResetReason;
 use firmware_services::crash_log;
 use firmware_services::storage::RegionAccess;
 
-/// SAFETY: either core, because a panic writes it holding the global
-/// critical section, which one core holds at a time; boot's `take` and
-/// `CRASH CLEAR` reach it on core 0, the only core that runs.
+/// SAFETY: either core, because the panic handler writes it only on the core
+/// that entered first (`HOOK_ENTERED`); boot's `take` runs before the app
+/// core starts, and `CRASH CLEAR` runs on the console's core with no panic in
+/// progress.
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
 static mut PANIC_RECORD: [u32; device_api::crash::WORDS] = [0; device_api::crash::WORDS];
 
 static CONTROLLED: AtomicBool = AtomicBool::new(false);
-/// Set by the first panic; a panic inside the handler resets at once.
-static HOOK_ENTERED: AtomicBool = AtomicBool::new(false);
+const NOBODY: u8 = u8::MAX;
+/// The core whose panic the handler serves; a panic inside it resets at once.
+static HOOK_ENTERED: AtomicU8 = AtomicU8::new(NOBODY);
 
 fn read() -> [u32; device_api::crash::WORDS] {
     let mut words = [0; device_api::crash::WORDS];
@@ -218,15 +221,25 @@ const BUILD: device_api::crash::Build = device_api::crash::Build {
 /// a panic while formatting the message (or a stack overflow that formatting
 /// runs into) still leaves where it happened. A panic inside the handler
 /// resets at once.
+///
+/// The first core in handles the panic; the same core again resets at once and
+/// the other spins. It takes no lock, since the other core may be frozen
+/// holding one, and prints only when that core is not `Frozen`.
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     use core::fmt::Write as _;
-    // No task switch or interrupt handler runs from here to the reset.
-    // SAFETY: the matching release never runs; the reset ends the section.
-    let _ = unsafe { critical_section::acquire() };
-    if HOOK_ENTERED.swap(true, Ordering::AcqRel) {
-        esp_hal::system::software_reset()
+    // No task switch or interrupt handler runs on this core from here to
+    // the reset.
+    let _ = esp_hal::xtensa_lx::interrupt::disable();
+    let core = crate::cores::Core::current();
+    match HOOK_ENTERED.compare_exchange(NOBODY, core as u8, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => {}
+        Err(first) if first == core as u8 => crate::cores::reset_after_panic(),
+        Err(_) => loop {
+            core::hint::spin_loop();
+        },
     }
+    let other = crate::cores::stop_other_for_panic();
     let backtrace = esp_backtrace::Backtrace::capture();
     let mut pcs = [0u32; device_api::crash::FRAMES];
     let mut frames = 0;
@@ -250,7 +263,7 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
         uptime_ms: esp_hal::time::Instant::now()
             .duration_since_epoch()
             .as_millis() as u32,
-        core: crate::cores::Core::current() as u8,
+        core: core as u8,
         file,
         line,
         message: &[],
@@ -264,22 +277,24 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     let _ = write!(message, "{}", info.message());
     panic.message = &message.bytes[..message.len];
     store(&device_api::crash::encode(&panic));
-    esp_println::println!("");
-    esp_println::println!("====================== PANIC ======================");
-    esp_println::println!("{}", info);
-    esp_println::println!("");
-    esp_println::println!("Backtrace:");
-    esp_println::println!("");
-    for pc in &pcs[..frames] {
-        esp_println::println!("0x{:x}", pc);
+    if other != crate::cores::Stopped::Frozen {
+        esp_println::println!("");
+        esp_println::println!("====================== PANIC ======================");
+        esp_println::println!("{}", info);
+        esp_println::println!("");
+        esp_println::println!("Backtrace:");
+        esp_println::println!("");
+        for pc in &pcs[..frames] {
+            esp_println::println!("0x{:x}", pc);
+        }
     }
     // The trace's spool sits in PSRAM behind the data cache, and the reset
     // drops what the cache has not written back; the next boot salvages
     // what PSRAM holds (`drivers::psram`).
     // SAFETY: the ROM routine writes every dirty line back and returns; no
-    // task or interrupt touches PSRAM from here to the reset.
+    // task, interrupt or other core touches PSRAM from here to the reset.
     unsafe { Cache_WriteBack_All() };
-    esp_hal::system::software_reset()
+    crate::cores::reset_after_panic()
 }
 
 unsafe extern "C" {

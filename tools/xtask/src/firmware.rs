@@ -197,6 +197,14 @@ pub fn build(root: &Path, args: &[String], verb: Verb) -> Result<(), String> {
     fs::write(&elf, stamped).map_err(|e| e.to_string())?;
 
     check_stack_region(&device, &toolchain, &elf)?;
+    let binutils = device.architecture().binutils;
+    crate::ram_only::check(
+        &toolchain.which(&format!("{binutils}nm"))?,
+        &toolchain.which(&format!("{binutils}objdump"))?,
+        &elf,
+        &device.ram_only,
+        device.architecture().cached,
+    )?;
     if variant.is_none() {
         check_frames(
             &device,

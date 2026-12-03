@@ -103,7 +103,7 @@ backup is `.local/device/flash.bin` with its `manifest.json`.
 - Every task ends by itself; never wrap one in `timeout` or follow it with
   `sleep`. `cargo dev terminal CMD` exits when the reply arrives, and fails
   after 8 s (`--timeout SECONDS`) saying what it waited for. `RESTART`,
-  `TEST 11` and `TEST 12` return once the new boot admits work.
+  `TEST 11`, `TEST 12` and `TEST 43` return once the new boot admits work.
 - `ACCEPTED` means queued; poll completion where the command requires it. A
   timeout after a mutation is uncertain completion, not permission to retry.
 - `cargo dev screenshot out.png [--scale 2] [--press BUTTON ...]` saves the

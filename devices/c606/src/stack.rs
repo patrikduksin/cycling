@@ -32,6 +32,14 @@ impl Region {
         }
     }
 
+    /// A stack of `bytes` from `bottom` up, such as the app core's.
+    pub fn of(bottom: usize, bytes: usize) -> Self {
+        Self {
+            low: bottom + GUARD_BYTES,
+            high: bottom + bytes,
+        }
+    }
+
     /// The top of the free words: below the caller's frame when it runs on
     /// this stack, else the whole stack.
     fn free_top(self, here: usize) -> usize {
@@ -59,7 +67,7 @@ impl Region {
     pub fn paint(self) {
         let here = 0u32;
         let high = self.free_top(addr_of!(here) as usize);
-        critical_section::with(|_| self.fill(high));
+        esp_hal::xtensa_lx::interrupt::free(|| self.fill(high));
     }
 
     /// Bytes at the bottom of the stack that nothing has written since
@@ -81,15 +89,16 @@ impl Region {
     }
 
     /// The bytes of this stack, the caller's, that `run` takes below this
-    /// frame. The free stack is painted and `run` runs with interrupts off,
-    /// so nothing else writes it; STATUS's `stack_untouched` counts from
-    /// this repaint on.
+    /// frame. The free stack is painted and `run` runs with this core's
+    /// interrupts masked, so nothing else writes it; the other core never
+    /// runs on this stack and is not held. STATUS's `stack_untouched` counts
+    /// from this repaint on.
     #[inline(never)]
     pub fn depth(self, run: &mut dyn FnMut()) -> usize {
         let here = 0u32;
         let here = addr_of!(here) as usize;
         let high = self.free_top(here);
-        critical_section::with(|_| {
+        esp_hal::xtensa_lx::interrupt::free(|| {
             self.fill(high);
             run();
         });

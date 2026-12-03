@@ -13,6 +13,11 @@ app_partition = "ota_1"
 stack_budget = 61440
 app_stack = 65536
 variants = { scripted-gnss = "scripted-gnss" }
+# The park answer handlers spin while the other core writes flash.
+ram_only = [
+    "c606_firmware::cores::device::answer_radio",
+    "c606_firmware::cores::device::answer_app",
+]
 
 [partitions]
 table = 0x8000

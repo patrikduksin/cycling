@@ -1,8 +1,8 @@
 //! Bounded ESP32-S3 light sleep with RTC evidence and retained volatile memory.
 //!
-//! Call only after device work and DMA have quiesced. The C606 starts one CPU;
-//! the critical section below prevents that CPU's scheduler and interrupt tasks
-//! from touching peripherals during entry. This is not a second-core parking API.
+//! Call only after device work and DMA have quiesced, with the other core
+//! parked (`cores::park`). The critical section below keeps this core's
+//! scheduler and interrupt tasks from touching peripherals during entry.
 //! Callers must invalidate acquisition stamps across the receive gap. Compare
 //! RTC and uptime intervals rather than assuming which retained clocks advance.
 use core::cell::RefCell;

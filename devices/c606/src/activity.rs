@@ -32,10 +32,12 @@ pub enum Task {
     TimeSync,
     Dhcp,
     Http,
+    /// The app core's diagnostic (`cores::probe`).
+    Probe,
 }
 
 impl Task {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Main,
         Self::Console,
         Self::Power,
@@ -49,6 +51,7 @@ impl Task {
         Self::TimeSync,
         Self::Dhcp,
         Self::Http,
+        Self::Probe,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -66,6 +69,7 @@ impl Task {
             Self::TimeSync => "time",
             Self::Dhcp => "dhcp",
             Self::Http => "http",
+            Self::Probe => "probe",
         }
     }
 
@@ -85,6 +89,7 @@ impl Task {
             | Self::TimeSync
             | Self::Dhcp
             | Self::Http => Core::Radio,
+            Self::Probe => Core::App,
         }
     }
 }
@@ -168,7 +173,10 @@ struct Counters {
     wakes: AtomicU32,
     woke_at: AtomicU32,
     awake: Cycles,
-    /// The thread the executor runs in: the first the scheduler made.
+    /// The thread the executor runs in: the first the scheduler made on
+    /// this core. Each core's scheduler makes its main thread on that core
+    /// before any other (esp-rtos `allocate_main_task`), and a thread counts
+    /// on the core that makes it.
     main: AtomicU32,
     thread: AtomicU8,
     switched_at: AtomicU32,
@@ -288,9 +296,13 @@ impl Counters {
         self.switched_at.store(now, Relaxed);
     }
 
-    fn thread_new(&self, id: u32) {
+    /// The first thread made on this core is its executor's; the core's
+    /// clock starts with it, since only the first core's scheduler reports
+    /// its start.
+    fn thread_new(&self, id: u32, now: u32) {
         if self.main.load(Relaxed) == 0 {
             self.main.store(id, Relaxed);
+            self.switched_at.store(now, Relaxed);
         }
     }
 
@@ -401,7 +413,7 @@ pub enum Stage {
 }
 
 impl Stage {
-    const ALL: [Self; 17] = [
+    pub const ALL: [Self; 17] = [
         Self::Bringup,
         Self::Inputs,
         Self::Standby,
@@ -613,11 +625,13 @@ mod device {
     pub fn pass_began() {
         PASS_BEGAN_US.store(now_us(), Relaxed);
         STAGES.begin(cycles());
+        crate::drivers::boot_watch::pass_began();
     }
 
     /// The pass's `stage` ends here; it began where the one before ended.
     pub fn stage_ended(stage: Stage) {
         STAGES.end(stage, cycles());
+        crate::drivers::boot_watch::stage_ended(stage);
     }
 
     /// Each stage that ran since the last take.
@@ -678,7 +692,7 @@ mod device {
         }
         fn stop() {}
         fn task_new(id: u32) {
-            counters().thread_new(id);
+            counters().thread_new(id, cycles());
         }
         fn task_send_info(_: u32, _: rtos_trace::TaskInfo) {}
         fn task_new_stackless(_: u32, _: &'static str, _: u32) {}
@@ -792,8 +806,8 @@ mod tests {
     fn each_thread_switch_closes_the_time_of_the_one_before() {
         let counters = Counters::new();
         counters.scheduler_start(0);
-        counters.thread_new(0xa);
-        counters.thread_new(0xb);
+        counters.thread_new(0xa, 0);
+        counters.thread_new(0xb, 120);
         counters.thread_end(2_400);
         counters.thread_begin(0xb, 2_640);
         counters.thread_end(4_800);
@@ -807,6 +821,20 @@ mod tests {
             (10 + 100, 9, 979)
         );
         assert_eq!((taken.switches, taken.ticks), (2, 1));
+    }
+
+    #[test]
+    fn a_core_started_late_counts_its_first_thread_as_main_from_its_making() {
+        let counters = Counters::new();
+        counters.thread_new(0xc, 1_000);
+        counters.idle(25_000);
+        counters.thread_begin(0xd, 49_000);
+        counters.close(73_000);
+        let taken = counters.take(MHZ);
+        assert_eq!(
+            (taken.main_us, taken.idle_us, taken.radio_us),
+            (100, 100, 100)
+        );
     }
 
     #[test]

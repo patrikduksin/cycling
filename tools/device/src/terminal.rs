@@ -8,7 +8,7 @@ use crate::{Result, firmware};
 
 fn restarts(command: &str) -> bool {
     let words: Vec<&str> = command.split_whitespace().collect();
-    matches!(words.as_slice(), ["RESTART"] | ["TEST", "11" | "12"])
+    matches!(words.as_slice(), ["RESTART"] | ["TEST", "11" | "12" | "43"])
 }
 
 pub fn await_restart(console: &mut Console, limit: Duration) -> Result<()> {

@@ -45,6 +45,9 @@ pub struct Architecture {
     pub binutils: &'static str,
     pub stack_start: &'static str,
     pub stack_end: &'static str,
+    /// Address windows read through the flash and PSRAM cache, which a
+    /// flash write turns off.
+    pub cached: &'static [(u64, u64)],
 }
 
 const ARCHITECTURES: [Architecture; 1] = [Architecture {
@@ -52,6 +55,7 @@ const ARCHITECTURES: [Architecture; 1] = [Architecture {
     binutils: "xtensa-esp32s3-elf-",
     stack_start: "_stack_start_cpu0",
     stack_end: "_stack_end_cpu0",
+    cached: &[(0x3C00_0000, 0x3E00_0000), (0x4200_0000, 0x4400_0000)],
 }];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +154,9 @@ pub struct Device {
     pub stack_budget: u64,
     /// Bytes of the app core's stack, a static in internal RAM.
     pub app_stack: u64,
+    /// Functions that must run with the flash cache off: in RAM, calling
+    /// nothing, reaching no cached address.
+    pub ram_only: Vec<String>,
     /// Variant name and the cargo feature it adds, in manifest order.
     pub variants: Vec<(String, String)>,
     pub partition_table: u64,
@@ -396,7 +403,7 @@ fn build(raw: &Value, root: &Path) -> Result<Device, Error> {
             "stack_budget",
             "app_stack",
         ],
-        &["variants"],
+        &["variants", "ram_only"],
     )?;
     let flash = table(
         field(spec, "flash"),
@@ -461,6 +468,13 @@ fn build(raw: &Value, root: &Path) -> Result<Device, Error> {
         app_partition: string(field(spec, "app_partition"), "[build].app_partition")?,
         stack_budget: uint(field(spec, "stack_budget"), "[build].stack_budget")?,
         app_stack: uint(field(spec, "app_stack"), "[build].app_stack")?,
+        ram_only: match get(spec, "ram_only") {
+            None => Vec::new(),
+            Some(names) => array(names, "[build].ram_only")?
+                .iter()
+                .map(|name| string(name, "[build].ram_only entry"))
+                .collect::<Result<_, _>>()?,
+        },
         variants,
         partition_table: uint(field(layout, "table"), "[partitions].table")?,
         partitions,

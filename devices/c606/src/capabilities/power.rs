@@ -346,10 +346,12 @@ fn prepare(work: &mut Work, light: &mut Backlight, now: u64) {
         super::io::sleep_boundary(now);
         TRANSITION.lock(|t| t.borrow_mut().sleeping(now));
         log::info!(target: "power", "sleep entering timer_seconds=10 companion=running");
+        let parked = crate::cores::park();
         let observed = crate::drivers::sleep::enter(|| {
             // Discard the intentional UART gap before pending interrupts run.
             super::io::sleep_boundary(Instant::now().as_millis());
         });
+        drop(parked);
         if let Ok(observed) = observed {
             firmware_services::network_time::sleep_elapsed(
                 observed.rtc_elapsed_us,

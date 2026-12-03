@@ -4,6 +4,7 @@
 //! assigns LCD DMA_CH0, GNSS UHCI0/DMA_CH1, and companion UART2 interrupts once.
 //! MMC remains opt-in read-only; D1-D3 are reserved candidates, not verified lanes.
 
+use crate::drivers::boot_watch::{self, Boot};
 use crate::drivers::companion_uart;
 use crate::drivers::crash_rtc;
 use crate::drivers::display;
@@ -54,6 +55,7 @@ struct Resources {
     /// Held here only to keep ownership until `start` leaks it for the device
     /// lifetime; no code reads or toggles it.
     pub lcd_read_strobe: Output<'static>,
+    pub cores: crate::cores::Start,
 }
 
 /// Claim the board once. A second call is rejected by esp_hal's singleton guard.
@@ -62,14 +64,22 @@ fn init() -> Resources {
     // Rendering is CPU-bound (#167): 240 MHz takes a Home frame from about
     // 15 to 10 ms. Peripheral clocks come from APB and do not change.
     let p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::_240MHz));
+    boot_watch::arm();
+    crate::cores::clear_stalls();
     crate::drivers::sleep::initialize(p.LPWR, p.RTC_TIMER);
     let reset = crash_rtc::reset();
+    boot_watch::boot(Boot::Crash);
     let mut storage = crate::drivers::storage::Backend::new(p.FLASH);
     let mut crash_flash = RegionAccess::new(&mut storage, Region::Crash);
     let crash = crash_rtc::take(&mut crash_flash);
     println!(
         "CYCLING_BOOT version={} board=magene-c606",
         env!("CARGO_PKG_VERSION")
+    );
+    let (strikes, watching) = boot_watch::strikes();
+    println!(
+        "CYCLING_BOOT_WATCH last={} strikes={strikes} watching={watching}",
+        boot_watch::previous()
     );
     match crash {
         device_api::crash::Marker::Valid(report) => println!(
@@ -101,13 +111,14 @@ fn init() -> Resources {
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 64 * 1024);
     // Internal DRAM left after statics and this heap is the main stack, where
     // every task polls and VANA prepares its frames. With Wi-Fi online the
-    // heap's sampled peak use is about 87 KB of these 144 KB (#167); 16 KB
-    // more stack gives frames room. cargo dev build fails when statics squeeze the
-    // stack below its budget.
-    esp_alloc::heap_allocator!(size: 80 * 1024);
+    // heap's sampled peak use is about 87 KB of these 128 KB (#167). The
+    // other 16 KB are the app core's stack (`cores::start_app`). cargo dev
+    // build fails when statics squeeze the stack below its budget.
+    esp_alloc::heap_allocator!(size: 64 * 1024);
     let crashed = reset == device_api::crash::Reset::Watchdog
         || (reset == device_api::crash::Reset::Software
             && matches!(crash, device_api::crash::Marker::Valid(_)));
+    boot_watch::boot(Boot::Psram);
     let psram = psram::init(p.PSRAM, crashed);
     println!(
         "CYCLING_PSRAM ready mode=quad ram_mhz=40 capacity={} tested={} kept={} passes={} internal_before={} internal_after={} external_free={} allocator_probe={} allocator_alignment={}",
@@ -121,6 +132,7 @@ fn init() -> Resources {
         psram.allocator_probe,
         psram.allocator_alignment
     );
+    boot_watch::boot(Boot::Sdmmc);
     let bulk = match sdmmc::open(
         p.SDHOST, p.GPIO13, p.GPIO14, p.GPIO16, p.GPIO17, p.GPIO18, p.GPIO15,
     ) {
@@ -156,6 +168,7 @@ fn init() -> Resources {
             None
         }
     };
+    boot_watch::boot(Boot::Board);
     let timg0 = esp_hal::timer::timg::TimerGroup::new(p.TIMG0);
     esp_rtos::start(timg0.timer0, p.FROM_CPU_INTR0);
     let lcd_read_strobe = Output::new(p.GPIO39, Level::High, OutputConfig::default());
@@ -249,6 +262,12 @@ fn init() -> Resources {
         gps_receiver,
         backlight,
         lcd_read_strobe,
+        cores: crate::cores::Start {
+            cpu: p.CPU_CTRL,
+            schedule: p.FROM_CPU_INTR1,
+            answer_radio: p.FROM_CPU_INTR2,
+            answer_app: p.FROM_CPU_INTR3,
+        },
     }
 }
 
@@ -372,8 +391,11 @@ const _: fn() = || {
     fn assert_send<T: Send>() {}
     assert_send::<Parts>();
 };
-pub async fn start(spawner: embassy_executor::Spawner) -> Parts {
+/// Claim the board and start acquisition on this core. The crash copy to
+/// flash is done by the time this returns, so the app core may start.
+pub async fn start(spawner: embassy_executor::Spawner) -> (Parts, crate::cores::Start) {
     let board = init();
+    boot_watch::boot(Boot::Tasks);
     use crate::activity::{Task, spawn};
     spawn(
         spawner,
@@ -427,7 +449,7 @@ pub async fn start(spawner: embassy_executor::Spawner) -> Parts {
     // Output has no drop glue, but forgetting keeps that true if the HAL adds one.
     #[allow(clippy::forget_non_drop)]
     core::mem::forget(board.lcd_read_strobe);
-    Parts {
+    let parts = Parts {
         display: board.screen,
         input: Input,
         input_observation: Input,
@@ -447,7 +469,8 @@ pub async fn start(spawner: embassy_executor::Spawner) -> Parts {
         terminal: crate::drivers::usb::Usb::new(board.usb),
         reset: board.reset,
         crash: board.crash,
-    }
+    };
+    (parts, board.cores)
 }
 
 impl device_api::input::InputObservation for Input {

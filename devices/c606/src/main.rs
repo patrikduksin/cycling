@@ -3,6 +3,7 @@
 #![no_main]
 use c606_firmware as device;
 use device::activity::{Stage, stage_ended};
+use device::drivers::boot_watch::{self, Boot};
 mod bringup;
 mod commands;
 mod logging;
@@ -91,7 +92,11 @@ async fn main(spawner: embassy_executor::Spawner) -> ! {
     use device::activity::Task;
     device::stack::Region::main().paint();
     device::activity::name_current(Task::Main).await;
-    let board = device::board::start(spawner).await;
+    let (board, cores) = device::board::start(spawner).await;
+    boot_watch::boot(Boot::Cores);
+    device::cores::start_app(cores, |app| {
+        device::activity::spawn(app, Task::Probe, device::cores::probe::run().unwrap())
+    });
     device::drivers::clock_rtc::restore(embassy_time::Instant::now().as_millis());
     let boot = esp_hal::rng::Rng::new().random();
     logging::init(boot);
@@ -107,6 +112,7 @@ async fn main(spawner: embassy_executor::Spawner) -> ! {
     // VANA's working memory comes before the trace, which opens by saying
     // what of it there is, and the trace before the shell, so that it
     // holds the settings the shell loads, with their secrets replaced.
+    boot_watch::boot(Boot::Memory);
     let working = working_memory().await;
     let trace = external(|| trace::Trace::start(boot, working.memory()));
     // Passed by value, the shell would sit in internal RAM three times:
@@ -117,6 +123,7 @@ async fn main(spawner: embassy_executor::Spawner) -> ! {
         core::cell::RefCell<device::drivers::storage::Backend<'static>>,
     > = static_cell::StaticCell::new();
     static SETTINGS: static_cell::StaticCell<ShellSettings> = static_cell::StaticCell::new();
+    boot_watch::boot(Boot::Shell);
     let system = SHELL.init_with(|| {
         let (log, observed) = (trace.log, trace.observed);
         let flash = &*FLASH.init(core::cell::RefCell::new(board.storage));
@@ -384,6 +391,7 @@ async fn console(
     trace: &'static mut trace::Trace,
     working: &'static mut Working,
 ) {
+    boot_watch::boot(Boot::Console);
     let mut terminal = firmware_console::session::Terminal::new(usb);
     let mut next_health = 0;
     const RUNTIME: vana::app::Runtime = vana::app::Runtime::unsolved(PRODUCT, &DEVICE);
@@ -522,6 +530,10 @@ async fn console(
             stage_ended(Stage::Log);
         }
         device::activity::pass_ended();
+        boot_watch::pass_ended(
+            now,
+            trace.status.state == device_api::power::State::Initializing,
+        );
         let rest_ms = sdk.pass_rest_ms(
             system,
             trace.status.state,

@@ -4,6 +4,8 @@ pub mod bluetooth;
 pub mod bonding;
 pub mod boot_slot;
 #[cfg(feature = "hardware")]
+pub mod boot_watch;
+#[cfg(feature = "hardware")]
 pub mod clock_rtc;
 pub mod companion;
 pub mod companion_sensors;

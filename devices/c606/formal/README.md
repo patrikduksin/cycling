@@ -51,6 +51,12 @@ and park's two asserts (`MisuseCaught` fails).
 
 The script reproduces each one as `FOUND`. Paths are TLC's shortest.
 
+PR 593 merged fixes for three of them, and the model still describes the code
+before them: `LAUNCHED` for alone-print (the code now matches `fixed.cfg`),
+the RWDT armed before the hard stall for usb-reset-strands, and the `ANSWERS`
+counter that restarts the claim deadline for claim-spans-hold. Line numbers
+below are from before those fixes.
+
 **alone-print: a double panic during boot can hang silently.**
 `stop_other_for_panic` (cores.rs:251) and `reset_after_panic` (cores.rs:277)
 treat `STARTED` false as "the app core is not running". `STARTED` is stored at

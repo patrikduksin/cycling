@@ -18,7 +18,7 @@ cores.rs|OWNER.store(NOBODY, Ordering::Release);
 cores.rs|PANICKING.store(true, Ordering::Release);
 cores.rs|&& cycles().wrapping_sub(began) < PANIC_ANSWER_WAIT
 cores.rs|unsafe { cpu_control().park_core(other.cpu()) };
-cores.rs|if STARTED.load(Ordering::Acquire) {
+cores.rs|if LAUNCHED.load(Ordering::Acquire) {
 cores.rs|cpu_control().unpark_core(Core::current().other().cpu());
 cores.rs|esp_hal::system::software_reset()
 cores.rs|control.unpark_core(Cpu::AppCpu);

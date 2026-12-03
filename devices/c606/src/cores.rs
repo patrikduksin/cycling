@@ -77,10 +77,18 @@ mod device {
     const CPU_MHZ: u32 = 240;
     const ANSWER_DEADLINE: u32 = CPU_MHZ * 1_000_000;
     const PANIC_ANSWER_WAIT: u32 = CPU_MHZ * 1_000;
+    /// The panic handler records, prints and resets well within this.
+    const PANIC_RESET_WITHIN: esp_hal::time::Duration = esp_hal::time::Duration::from_secs(3);
     const NOBODY: u8 = u8::MAX;
 
     /// The app core runs and binds its answer interrupt.
     static STARTED: AtomicBool = AtomicBool::new(false);
+    /// Set just before the app core is launched: from then on it may run,
+    /// even before it sets `STARTED`, so a panic must stop and release it.
+    static LAUNCHED: AtomicBool = AtomicBool::new(false);
+    /// Each core's answers to a park, so a core waiting to claim one restarts
+    /// its deadline after the other core held it parked.
+    static ANSWERS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
     /// The core holding the park, or `NOBODY`.
     static OWNER: AtomicU8 = AtomicU8::new(NOBODY);
     /// By core: it spins in its answer handler.
@@ -125,6 +133,7 @@ mod device {
         SoftwareInterrupt::new(start.answer_radio)
             .set_interrupt_handler(InterruptHandler::new(answer_radio, Priority::Priority3));
         let answer_app_interrupt = start.answer_app;
+        LAUNCHED.store(true, Ordering::Release);
         esp_rtos::start_second_core(start.cpu, start.schedule, stack, move || {
             SoftwareInterrupt::new(answer_app_interrupt)
                 .set_interrupt_handler(InterruptHandler::new(answer_app, Priority::Priority3));
@@ -192,11 +201,17 @@ mod device {
         );
         // Losing means the other core is parking this one; this core's
         // interrupts are open, so it answers while it waits.
-        let began = cycles();
+        let mut began = cycles();
+        let mut answered = ANSWERS[me as usize].load(Ordering::Relaxed);
         while OWNER
             .compare_exchange(NOBODY, me as u8, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
+            let now = ANSWERS[me as usize].load(Ordering::Relaxed);
+            if now != answered {
+                answered = now;
+                began = cycles();
+            }
             if cycles().wrapping_sub(began) >= ANSWER_DEADLINE {
                 panic!("the {me:?} core could not claim a park within 1 s");
             }
@@ -248,7 +263,7 @@ mod device {
     /// other core to answer and wait 1 ms. One that answers spins in RAM for
     /// good; only one that does not is stalled in hardware.
     pub fn stop_other_for_panic() -> Stopped {
-        if !STARTED.load(Ordering::Acquire) {
+        if !LAUNCHED.load(Ordering::Acquire) {
             return Stopped::Alone;
         }
         let other = Core::current().other();
@@ -263,6 +278,7 @@ mod device {
         if ANSWERED[other as usize].load(Ordering::Acquire) {
             return Stopped::Answered;
         }
+        crate::drivers::boot_watch::reset_chip_within(PANIC_RESET_WITHIN);
         // SAFETY: the panic handler, then the reset, is all that runs after
         // this; a frozen core may hold a lock, which neither takes.
         unsafe { cpu_control().park_core(other.cpu()) };
@@ -274,8 +290,9 @@ mod device {
     /// panicking app core would never boot again. So a frozen core runs
     /// again for the few cycles before the reset takes it.
     pub fn reset_after_panic() -> ! {
-        if STARTED.load(Ordering::Acquire) {
+        if LAUNCHED.load(Ordering::Acquire) {
             cpu_control().unpark_core(Core::current().other().cpu());
+            crate::drivers::boot_watch::disarm();
         }
         esp_hal::system::software_reset()
     }
@@ -361,6 +378,7 @@ mod device {
             spin_loop();
         }
         RELEASE[me].store(false, Ordering::Relaxed);
+        ANSWERS[me].fetch_add(1, Ordering::Relaxed);
         ANSWERED[me].store(false, Ordering::Release);
         // SAFETY: restores this core's own mask, from the `disable` above.
         unsafe { interrupt::set_mask(enabled) };

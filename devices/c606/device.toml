@@ -11,7 +11,11 @@ bin = "cycling-os"
 flash = { size = "16MB", mode = "dio", freq = "80mhz" }
 app_partition = "ota_1"
 stack_budget = 27648
-app_stack = 65536
+# The app core's peak is 31.5 KB, at boot (`app::compose`); passes on the
+# ride pages, a save, a trace pull and the script bench reach 26.4 KB.
+# 44 KiB leaves about 12 KB: frame budgets' slack, the panic handler and
+# nested interrupts at the peak, and screens no ride drove (workout).
+app_stack = 45056
 variants = { scripted-gnss = "scripted-gnss" }
 # The park answer handlers spin while the other core writes flash.
 ram_only = [

@@ -43,6 +43,10 @@ static CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static LOOPS: AtomicU32 = AtomicU32::new(0);
 
 pub fn set(mode: Mode) {
+    super::DEADLINE_ARMED.store(
+        matches!(mode, Mode::Park | Mode::HangParked),
+        Relaxed,
+    );
     MODE.store(mode as u8, Relaxed);
     CHANGED.signal(());
 }

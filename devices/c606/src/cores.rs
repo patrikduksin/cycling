@@ -123,6 +123,9 @@ mod device {
     static PARK_LINE: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
     static PARK_FILE: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
     static PHASE: [AtomicU8; 2] = [const { AtomicU8::new(0) }; 2];
+    /// Hunt: the deadline runs only while the probe parks (`TEST 42`, `TEST 50`);
+    /// a light sleep holds the app core parked for longer than 1 s.
+    pub static DEADLINE_ARMED: AtomicBool = AtomicBool::new(false);
 
     impl Core {
         const fn cpu(self) -> Cpu {
@@ -480,6 +483,7 @@ mod device {
         ANSWERED[me].store(true, Ordering::Release);
         while !RELEASE[me].load(Ordering::Acquire) || PANICKING.load(Ordering::Acquire) {
             if me == Core::App as usize
+                && DEADLINE_ARMED.load(Ordering::Relaxed)
                 && !PANICKING.load(Ordering::Acquire)
                 && cycles().wrapping_sub(began) >= ANSWER_DEADLINE
             {

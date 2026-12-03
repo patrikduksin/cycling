@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Model-check the two-core park protocol; see README.md in this folder.
 #   devices/c606/formal/check            checks, findings, drift   (~2 min)
-#   devices/c606/formal/check --mutants  also break the model five ways; each must fail
+#   devices/c606/formal/check --mutants  also break the model seven ways; each must fail
 # SPEC=path/to/ParkProtocol.tla checks another copy of the model.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -69,10 +69,9 @@ drift() {
 drift
 expect_pass "live (no faults: mutual exclusion, no hang, parks return, boot ends)" "$here/live.cfg"
 expect_pass "misuse (masked or nested park panics)" "$here/misuse.cfg"
-expect_pass "faults (panics anywhere, both directions, reboot)" "$here/faults.cfg"
-expect_pass "fixed (faults with the alone-print fix: no hang, panics reset)" "$here/fixed.cfg"
-expect_violation "alone-print" "$here/findings/alone-print.cfg" "Invariant PanicPrintNeverBlocks is violated"
-expect_violation "usb-reset-strands" "$here/findings/usb-reset-strands.cfg" "Invariant NeverStranded is violated"
+expect_pass "faults (panics anywhere, both directions, reboot, no hang, prints finish)" "$here/faults.cfg"
+expect_pass "panics (faults: every panic reaches a reset)" "$here/panics.cfg"
+expect_pass "resets (a reset from outside, even mid-panic, never strands)" "$here/resets.cfg"
 expect_violation "claim-spans-hold" "$here/findings/claim-spans-hold.cfg" "Invariant ClaimWaitSpansNoHold is violated"
 expect_violation "claim-starves" "$here/findings/claim-starves.cfg" "Temporal properties were violated"
 expect_violation "back-to-back" "$here/findings/back-to-back.cfg" "Temporal properties were violated"
@@ -94,6 +93,10 @@ if [ "${1:-}" = "--mutants" ]; then
         "$here/live.cfg" "Invariant MutualExclusion is violated"
     mutant reset-without-unpark 's|THEN \[stall EXCEPT !\[Other(c)\] = FALSE\] ELSE stall|THEN stall ELSE stall|' \
         "$here/faults.cfg" "is violated"
+    mutant claim-no-restart 's|spanned'"'"' = IF fresh\[c\] THEN \[spanned EXCEPT !\[c\] = "no"\] ELSE spanned|spanned'"'"' = spanned|' \
+        "$here/live.cfg" "Invariant ClaimRestartSeesHold is violated"
+    mutant stall-unarmed 's|    /\\ rwdt'"'"' = TRUE|    /\\ rwdt'"'"' = rwdt|' \
+        "$here/resets.cfg" "Invariant NeverStranded is violated"
     sed 's/Asserts = TRUE/Asserts = FALSE/' "$here/misuse.cfg" >"$work/no-asserts.cfg"
     expect_violation "mutant no-asserts" "$work/no-asserts.cfg" "Temporal properties were violated"
 fi

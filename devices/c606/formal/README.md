@@ -12,8 +12,8 @@ them.
 ## Run
 
 ```sh
-devices/c606/formal/check            # about 70 s
-devices/c606/formal/check --mutants  # about 2 min; also breaks the model five ways
+devices/c606/formal/check            # about 3 min
+devices/c606/formal/check --mutants  # about 4 min; also breaks the model seven ways
 ```
 
 The script takes TLC from the nixpkgs that `flake.lock` pins
@@ -32,11 +32,12 @@ the last three. `DRIFT` means a code statement that a model action stands for
 | 1 | `ANSWERED` means "in the handler, holding no lock" (`AnsweredMeansParked`) | the panic handler prints into a lock the other core holds | PASS |
 | 1 | After a panic found the other core answered, it stays in its handler (`OtherStaysStopped`) | the other core runs on during the panic | PASS |
 | 2 | No fault: whenever anything is mid-way, a protocol step is enabled (`NoSilentHang`) | a silent hang | PASS |
-| 2 | With panics: no silent hang, every print can finish (`NoSilentHang`, `PanicPrintNeverBlocks`) | a silent hang after a panic | FOUND `alone-print` |
+| 2 | With panics: no silent hang, every print can finish (`NoSilentHang`, `PanicPrintNeverBlocks`) | a silent hang after a panic | PASS |
 | 3 | Every `park()` returns, every parked core resumes, boot ends (`ParkReturns`, `ParkedResumes`, `BootFinishes`) | a stuck caller | PASS with finite parks; FOUND `claim-starves`, `back-to-back` without |
-| 3 | Every panic reaches a reset (`PanicResets`) | no reboot | PASS with the `alone-print` fix only |
-| 3 | A claim wait never spans the other core's hold (`ClaimWaitSpansNoHold`) | a spurious "could not claim" panic | FOUND `claim-spans-hold` |
-| 4 | No software reset with a stall field set (`NoResetWhileStalled`, `NeverStranded`) | the chip stays dead until a power cycle | PASS; FOUND `usb-reset-strands` for a reset from outside |
+| 3 | Every panic reaches a reset (`PanicResets`) | no reboot | PASS |
+| 3 | A hold that ends before the claim loop reads `ANSWERS` restarts its deadline (`ClaimRestartSeesHold`) | a spurious "could not claim" panic | PASS |
+| 3 | No claim deadline check counts the other core's whole hold (`ClaimWaitSpansNoHold`) | a spurious "could not claim" panic | FOUND `claim-spans-hold` |
+| 4 | No software reset with a stall field set; the chip never ends stalled, even after a reset from outside (`NoResetWhileStalled`, `NeverStranded`) | the chip stays dead until a power cycle | PASS |
 | 5 | A park called masked or nested ends in a panic (`MisuseCaught`) | a hang on a misuse | PASS |
 | 6 | A park that parks nothing happens only while the app core runs no code (`AloneMeansAlone`) | a flash write while the app core runs from flash | PASS |
 
@@ -45,81 +46,70 @@ compare-exchange (`MutualExclusion` fails), the drop's wait for `ANSWERED`
 (`ParkedWhileHeld` fails), the rule that the level-3 answer cannot preempt a
 level-5 lock (`ParkedWhileHeld` fails), the unpark before the reset
 (`NeverStranded` fails, which is the stranding bug the device found in PR 593),
-and park's two asserts (`MisuseCaught` fails).
+the ANSWERS restart in the claim loop (`ClaimRestartSeesHold` fails), the
+RTC watchdog armed before the stall (`NeverStranded` fails with a reset from
+outside), and park's two asserts (`MisuseCaught` fails).
 
 ## Findings
 
-The script reproduces each one as `FOUND`. Paths are TLC's shortest.
+The script reproduces each open one as `FOUND`. Paths are TLC's shortest.
+The model describes the code at `682e37500` (PR 593), which fixed two of the
+first five findings and narrowed a third.
 
-PR 593 merged fixes for three of them, and the model still describes the code
-before them: `LAUNCHED` for alone-print (the code now matches `fixed.cfg`),
-the RWDT armed before the hard stall for usb-reset-strands, and the `ANSWERS`
-counter that restarts the claim deadline for claim-spans-hold. Line numbers
-below are from before those fixes.
+Fixed, now checked as properties:
 
-**alone-print: a double panic during boot can hang silently.**
-`stop_other_for_panic` (cores.rs:251) and `reset_after_panic` (cores.rs:277)
-treat `STARTED` false as "the app core is not running". `STARTED` is stored at
-cores.rs:131, after the app core has run esp-rtos's scheduler setup and bound
-its handler. From `start_second_core` (cores.rs:128) until then, the app core
-runs code that neither function stops. Path:
-1. Boot clears the stalls, binds the radio answer and starts the app core.
-2. On the radio core, still in `start_app`, code takes the critical section.
-3. It panics inside it.
-4. The app core panics in its scheduler setup.
-5. The app core wins `HOOK_ENTERED`. The radio core loses it and spins at
-   crash_rtc.rs:238-240, still holding the critical section.
-6. The app core's `stop_other_for_panic` sees `STARTED` false and returns
-   `Alone`.
-7. Its `println` (crash_rtc.rs:281) waits forever for the critical section.
+- **alone-print (fixed by `LAUNCHED`).** A double panic during boot could hang
+  silently: `stop_other_for_panic` and `reset_after_panic` tested `STARTED`,
+  which the app core stores only after esp-rtos's scheduler setup. Both now
+  test `LAUNCHED` (cores.rs:266, 293), stored just before
+  `start_second_core` (cores.rs:136). An app core launched but not yet
+  answering is stalled, skipped by the print and released before the reset.
+  `faults.cfg` checks `PanicPrintNeverBlocks` and `NoSilentHang`, and
+  `panics.cfg` checks `PanicResets`.
+- **usb-reset-strands (fixed by the RTC watchdog).** A reset from outside
+  (the USB host, a timer-group watchdog) while a panic had the radio core
+  stalled kept the RTC stall fields, so the radio core never booted.
+  `stop_other_for_panic` now arms the RTC watchdog for 3 s
+  (`boot_watch::reset_chip_within`, cores.rs:281) before `park_core`
+  (cores.rs:284). Its system reset also resets the RTC domain, and a core
+  reset from outside does not disarm it. `reset_after_panic` disarms it after
+  the unpark (cores.rs:294-295), and `esp_hal::init` disarms it at boot.
+  `resets.cfg` checks `NeverStranded` with an outside reset at any step.
 
-The mirror path also exists: the radio core panics in that window, through
-the 1 s deadlines at cores.rs:138 or esp-rtos lib.rs:508-517, while the app
-core panics inside a lock. Both need two panics, and the crash record is
-stored before the print. Fix: store a new `LAUNCHED` flag (Release) just
-before cores.rs:128, and test it in place of `STARTED` at cores.rs:251 and
-cores.rs:277. An app core launched without a bound handler does not answer,
-so the radio core stalls it, skips the print and releases it before the reset.
-`fixed.cfg` models this fix (`FixAlone`). It passes everything, including
-`PanicResets`.
+Open:
 
-**usb-reset-strands: the documented window.** A panic on the app core stalls
-the radio core (cores.rs:268), then runs the rest of the handler (backtrace,
-two stores, `Cache_WriteBack_All`, crash_rtc.rs:242-296) before the unpark
-(cores.rs:278). A reset from outside in that span, from the USB host or a
-timer-group watchdog, keeps the RTC stall fields. The radio core then never
-boots. This is the only reset with a stall set. A stalled app core is
-harmless, because `clear_stalls` (board.rs:66) releases it, and so does
-esp-hal's `start_app_core`. Path: the app core panics, the radio core does not
-answer within 1 ms (it is masked), the app core stalls it, and the host
-resets. To recover instead of stranding, arm the RTC watchdog with a
-full-chip reset just before `park_core` (cores.rs:268). That reset also clears
-the stall fields, and a USB core reset does not disarm it. Disarm it at boot
-next to `clear_stalls`.
+**claim-spans-hold: narrowed by `ANSWERS`, not closed.** The loser of the
+compare-exchange answers from inside its claim loop (cores.rs:206-219). The
+answer handler now bumps `ANSWERS[me]` on its way out (cores.rs:381), and the
+loop restarts `began` when it reads a new value (cores.rs:210-214).
+`ClaimRestartSeesHold` passes: any hold that ends before the loop's next read
+restarts the deadline. Two windows remain where a deadline check misses an
+answer:
+1. Between `let now = ANSWERS[...].load` (cores.rs:210) and the deadline's
+   `cycles()` read (cores.rs:215). That check counts the whole hold. The next
+   iteration sees the bump, but the check before it has already run.
+2. Between `let mut began = cycles()` (cores.rs:204) and the snapshot
+   `let mut answered = ANSWERS[...].load` (cores.rs:205). The snapshot
+   includes the bump, so no later read restarts `began`.
 
-**claim-spans-hold: the claim deadline counts time spent parked.** The loser
-of the compare-exchange answers from inside its claim loop
-(cores.rs:196-204), as designed. Its 1 s deadline, started at cores.rs:195,
-keeps counting through the winner's whole hold. Path: both cores call park;
-the app core wins and raises; the radio core, in its claim loop, takes the
-answer. A hold longer than 1 s of the loser's cycles then makes the loser
-panic with "could not claim a park within 1 s", although nothing is wrong.
-The only hold near 1 s is light sleep (power.rs:349-354, 10 to 12 s). The CPU
-clock is probably gated while it sleeps (inferred, not measured), so the
-risky cases are a slow entry, a rejection or a timeout. It is reachable today
-with `TEST 42` during `POWER SLEEP`. Fix: restart `began` when the core
-returns from its own answer handler. For example, the handler bumps a
-per-core counter at cores.rs:363, and the loop compares it.
+Path for the first: both cores call park; the app core wins and raises; the
+radio core loses, reads `ANSWERS`, and takes the answer before its deadline
+check. A hold longer than 1 s then makes it panic with "could not claim a
+park within 1 s". The only hold near 1 s is light sleep (power.rs:349-354).
+Each window is a few instructions wide, so the hazard is much smaller than
+before. Fix: take the snapshot before `began`, and in the loop read
+`cycles()` before `ANSWERS`, checking the deadline against that earlier
+reading only when `ANSWERS` has not moved (not model-checked).
 
 **claim-starves: nothing orders two claimants.** With unbounded parks, a core
-can lose every compare-exchange. The winner drops (cores.rs:230) and claims
+can lose every compare-exchange. The winner drops (cores.rs:245) and claims
 again before the loser, still leaving its handler, retries. The 1 s deadline
 then turns this into a spurious panic. A sector-by-sector erase
 (storage.rs:135-140) is that kind of claimer. Whether the hardware takes this
-path depends on cycle counts the model does not have. Fix if it shows up: a
-turn flag (Peterson's algorithm). Set `WANTS[me]` before the loop at
-cores.rs:195 and clear it after the win. A core that held the last park waits
-while `WANTS[other]` is set.
+path depends on cycle counts the model does not have. PR 3 fixes it.
+TLC's shortest path here is a lock loop on the claimant's own core, which
+weak fairness on the claim also allows; the two-claimant race is another
+path to the same failure.
 
 **back-to-back: back-to-back parks give the parked core no instruction.** The
 answer request is level-triggered. If the next park's raise lands before the
@@ -128,13 +118,11 @@ thread and its own interrupts wait out the whole run of parks. storage.rs:131-
 133 says "the other core runs between sectors", but nothing guarantees it. In
 PR 593 the parked core is the idle app core, so no harm. In PR 3 it is the
 radio core during a multi-sector erase, and its UART interrupts wait too. The
-8 KiB GPS ring fills in about 89 ms. Fix: measure first (count radio-core
-interrupts during a 16-sector erase). If they starve, leave a gap of some tens
-of µs between sectors in storage.rs:135-140.
+8 KiB GPS ring fills in about 89 ms. PR 3 fixes it.
 
-**Observation.** The model never needs `|| PANICKING` (cores.rs:360). A
+**Observation.** The model never needs `|| PANICKING` (cores.rs:377). A
 handler that leaves during a panic re-enters at once, because the panic's
-raise (cores.rs:256) is still pending when it restores `INTENABLE`. It costs
+raise (cores.rs:271) is still pending when it restores `INTENABLE`. It costs
 nothing to keep.
 
 **The release boot hang (PR 593, finding 1) is not explained by the protocol.**
@@ -158,29 +146,35 @@ scheduler internals.
   taken before anything else), the RTC stall fields, and software and external
   resets, which keep the stall fields. Then a reboot: the radio core boots
   unless it is stalled, and RAM is reset.
-- The atomics, with real names: `STARTED`, `OWNER`, `ANSWERED`, `RELEASE`,
-  `PANICKING`, `HOOK_ENTERED`. They are sequentially consistent here. Every
-  flag that a decision reads uses Acquire and Release, and internal SRAM on
-  the S3 has no data cache.
+- The atomics, with real names: `STARTED`, `LAUNCHED`, `OWNER`, `ANSWERED`,
+  `RELEASE`, `PANICKING`, `HOOK_ENTERED`, and `ANSWERS` as "moved since the
+  claim loop last read it" (exact until the u32 wraps). They are sequentially
+  consistent here. Every flag that a decision reads uses Acquire and Release,
+  and internal SRAM on the S3 has no data cache.
+- The RTC watchdog as armed or not. Armed, it may fire at any moment, and
+  its reset clears the stall fields.
 - Panics on either core at any step: in a lock, while holding, waiting for or
   answering a claim, during boot, a second panic on the other core, and a
   nested panic in the handler. A deadline panic is one of these. The 1 ms
   panic wait can expire at any time.
 - Callers: flash program and each sector erase (storage.rs:120, 136), light
   sleep (power.rs:349), the SD clock gate (sdmmc.rs:1320), the probe
-  (probe.rs:85), and the crash copy before `start_app` (board.rs:71). Each
+  (probe.rs:85), and the crash copy before `start_app` (board.rs:74). Each
   core parks in both directions, which covers PR 3's writer on the app core.
 
 ## What is left out
 
 - Time. Deadlines are panics that may happen at any moment, so a pass says
-  nothing about whether 1 s or 1 ms is long enough. `claim-spans-hold` stands
-  in for the one timing hazard the model can see.
+  nothing about whether 1 s, 1 ms or the watchdog's 3 s is long enough.
+  `claim-spans-hold` stands in for the one timing hazard the model can see.
 - What a section does: the flash ROM call, the sleep and the SD gate are one
   step each, plus any lock sections.
-- Threads other than each core's main thread calling `park`. Today only the
-  pinned main threads do (esp-rtos pins both, task/mod.rs:619). A park from an
-  unpinned thread could migrate onto the core it parks.
+- Task placement: the model assumes every esp-rtos task stays pinned to the
+  core that created it, so a `park` caller never migrates onto the core it
+  parks.
+- The boot watch's own RTC watchdog (`boot_watch::arm`, 10 s). Leaving out a
+  reset that only adds recovery makes `NeverStranded` harder to pass, not
+  easier.
 - esp-rtos scheduler internals, higher interrupt levels (4 to 7), the debug
   watchpoint, and whether the answer path is in RAM.
 - `ACCESS` gating between sleep and flash (power.rs). The model lets every
@@ -190,10 +184,11 @@ scheduler internals.
 
 | Config | Bounds | States | Time |
 | --- | --- | --- | --- |
-| `live.cfg` | no faults, 3 parks per core, 1 boot, `SpecStrongClaim` | 9,490 | 6 s |
-| `misuse.cfg` | 1 masked or nested park per core | 2,278 | 2 s |
-| `faults.cfg` | 2 panics per boot, 2 boots, 2 parks per core per boot | 401,898 | 5 s |
-| `fixed.cfg` | as faults with the fix, 1 park, liveness of panics | 122,962 | 35 s |
+| `live.cfg` | no faults, 3 parks per core, 1 boot, `SpecStrongClaim` | 30,097 | 31 s |
+| `misuse.cfg` | 1 masked or nested park per core | 4,754 | 2 s |
+| `faults.cfg` | 2 panics per boot, 2 boots, 2 parks per core per boot | 2,270,064 | 16 s |
+| `panics.cfg` | as faults, 1 park per core, liveness of panics | 481,374 | 123 s |
+| `resets.cfg` | 1 panic, 1 outside reset, 2 boots, 1 park per core | 374,266 | 3 s |
 | `findings/*.cfg` | one finding each, one worker for the shortest path | small | 1 to 3 s each |
 
 `Spec` gives thread and lock steps strong fairness: interrupts may run
@@ -205,32 +200,38 @@ panic and an outside reset are never forced.
 
 | Action | Code |
 | --- | --- |
-| `ClearStalls` | board.rs:66 `clear_stalls`, cores.rs:290-294 |
-| `BindRadio` | cores.rs:125-126 |
-| `StartCore` | cores.rs:128 `start_second_core`; esp-hal `start_app_core` unparks the app core |
+| `ClearStalls` | board.rs:68 `clear_stalls`, cores.rs:307-311 |
+| `BindRadio` | main.rs:97 `start_app`; cores.rs:133-134 |
+| `Launch` | cores.rs:136 `LAUNCHED.store` |
+| `StartCore` | cores.rs:137 `start_second_core`; esp-hal `start_app_core` unparks the app core |
 | `WaitSched` | esp-rtos 0.4.0 lib.rs:505-517 |
-| `WaitStarted` | cores.rs:136-143 |
+| `WaitStarted` | cores.rs:145-152 |
 | `AppScheduler` | esp-rtos lib.rs:564-575 |
-| `BindApp`, `SetStarted` | cores.rs:129-130, 131 |
+| `BindApp`, `SetStarted` | cores.rs:138-139, 140 |
 | `CallPark` | storage.rs:120, 136; power.rs:349; sdmmc.rs:1320; probe.rs:85 |
 | `CallParkMasked`, `CallParkNested` | misuse only |
-| `ParkAssert` | cores.rs:177-192 |
-| `Claim` | cores.rs:195-204 |
-| `Raise` | cores.rs:205, 329-333 |
-| `GotAnswer` | cores.rs:206-212 |
-| `EndHold`, `EndHoldAlone` | the section ends; cores.rs:182-187 for `Parked { other: None }` |
-| `DropRelease`, `DropWait`, `DropOwner` | cores.rs:226, 227-229, 230 |
-| `TakeAnswer` | level-3 entry into `answer_radio` / `answer_app`, cores.rs:335-343 |
-| `AnswerClear`, `AnswerStore` | cores.rs:354-357, 359 |
-| `AnswerLeave`, `AnswerClearRelease`, `AnswerClearAnswered`, `AnswerRestore` | cores.rs:360-362, 363, 364, 366 |
+| `ParkAssert` | cores.rs:186-201 |
+| `ClaimBegin`, `ClaimSnap` | cores.rs:204, 205 |
+| `Claim`, `ClaimLose` | cores.rs:206-208, the compare-exchange won or lost |
+| `ClaimRead`, `ClaimCheck` | cores.rs:210-214, 215-218 |
+| `Raise` | cores.rs:220, 346-350 |
+| `GotAnswer` | cores.rs:221-227 |
+| `EndHold`, `EndHoldAlone` | the section ends; cores.rs:191-196 for `Parked { other: None }` |
+| `DropRelease`, `DropWait`, `DropOwner` | cores.rs:241, 242-244, 245 |
+| `TakeAnswer` | level-3 entry into `answer_radio` / `answer_app`, cores.rs:352-360 |
+| `AnswerClear`, `AnswerStore` | cores.rs:371-374, 376 |
+| `AnswerLeave`, `AnswerClearRelease`, `AnswerBump` | cores.rs:377-379, 380, 381 |
+| `AnswerClearAnswered`, `AnswerRestore` | cores.rs:382, 384 |
 | `LockEnter`, `LockGet`, `LockExit` | any `critical_section::with`, heap, scheduler, esp-storage lock |
 | `Panic`, `NestedPanic` | any panic; crash_rtc.rs:237 for a nested one |
-| `PanicMask`, `PanicHook` | crash_rtc.rs:232, 235-240 |
-| `StopCheckStarted`, `StopSetPanicking`, `StopRaise` | cores.rs:251-253, 255, 256 |
-| `StopAnswered`, `StopTimeout` | cores.rs:258-264, 263-269 |
-| `PanicPrint` | crash_rtc.rs:242-295 |
-| `PanicUnpark`, `PanicReset` | cores.rs:277-279, 280 |
-| `ExternalReset`, `Reboot` | USB or watchdog reset; ROM boot of the radio core |
+| `PanicMask`, `PanicHook` | crash_rtc.rs:233, 235-240 |
+| `StopCheckLaunched`, `StopSetPanicking`, `StopRaise` | cores.rs:266-268, 270, 271 |
+| `StopAnswered`, `StopTimeout` | cores.rs:272-280 |
+| `StopArm`, `StopFreeze` | cores.rs:281 (boot_watch.rs:195-200), 284 |
+| `PanicPrint` | crash_rtc.rs:243-296 |
+| `PanicUnpark`, `PanicDisarm`, `PanicReset` | cores.rs:293-294, 295 (boot_watch.rs:203-205), 297 |
+| `ExternalReset`, `WatchdogReset` | USB or timer-group reset; the RTC watchdog's system reset |
+| `Reboot` | ROM boot of the radio core; `esp_hal::init` disarms the RTC watchdog (board.rs:66) |
 
 ## The park, as a statechart
 
@@ -241,8 +242,8 @@ stateDiagram-v2
         [*] --> Idle
         Idle --> Assert: park()
         Assert --> HoldAlone: STARTED false
-        Assert --> Claim: STARTED true
-        Claim --> Claim: CAS lost (answers if raised)
+        Assert --> Claim: STARTED true, began, snapshot ANSWERS
+        Claim --> Claim: CAS lost (answers if raised), restart began if ANSWERS moved
         Claim --> Raise: CAS won, OWNER = me
         Raise --> WaitAnswer
         WaitAnswer --> Hold: ANSWERED[other]
@@ -256,7 +257,7 @@ stateDiagram-v2
         Running --> Clear: request raised, unmasked, no lock
         Clear --> Spin: INTENABLE = 0, ANSWERED = true
         Spin --> Leave: RELEASE and not PANICKING
-        Leave --> Running: RELEASE = false, ANSWERED = false, restore
+        Leave --> Running: RELEASE = false, ANSWERS += 1, ANSWERED = false, restore
     }
 ```
 
@@ -264,4 +265,4 @@ stateDiagram-v2
 
 The [park-protocol skill](../../../.agents/skills/park-protocol/SKILL.md) says
 when to rerun this check and how to update the model. The model was last
-confirmed against the code at commit `1e5d228b2`.
+confirmed against the code at commit `682e37500`.

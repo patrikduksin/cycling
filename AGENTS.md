@@ -43,12 +43,18 @@ Three commands run everything, from the flake dev shell
   `ci` commit status on HEAD. Push first. It takes under a minute on a warm
   tree.
 - `cargo t` and `cargo ci` bound themselves: nextest kills a test stuck
-  past 180 s. Never wrap them in `timeout` or poll them with `sleep`.
+  past 180 s, so they need no `timeout` around them and no `sleep` loop to
+  poll them.
 - `cargo dev <op>`: device and host operations (backup, flash, rollback,
   stock, terminal, logs, files, store, screenshot, trace, replay, fuzz and the
   rest; `cargo dev` alone lists them). Each returns once the device is ready
-  for work and ends by itself: never wrap one in `timeout` or follow it with
-  `sleep`.
+  for work and ends by itself, so it needs no `timeout` around it and no
+  `sleep` after it.
+- The tools are built to answer the moment they can, so an agent never has
+  to wait or poll. `timeout` and `sleep` are not banned: use them when
+  they are the right instrument. When you reach for one to work around a
+  cycling tool that is slow, hangs or returns too early, that is a defect in
+  the tool: fix the tool, or report it.
 - The dev shell has no Python. `cycling <task>` is only the `cycling remote`
   USB bridge ([web/README](web/README.md)) and goes away with the web rewrite.
   The hand-run generators and web's Python-backed tests run in

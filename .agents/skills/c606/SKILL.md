@@ -100,8 +100,8 @@ backup is `.local/device/flash.bin` with its `manifest.json`.
 - Ordinary terminal and collector opens do not reset, change DTR/RTS or flush input.
 - One pending request is correlated with its reply and sent once. Reconnect never
   replays commands, and a reply from an earlier boot never completes a new request.
-- Every task ends by itself; never wrap one in `timeout` or follow it with
-  `sleep`. `cargo dev terminal CMD` exits when the reply arrives, and fails
+- Every task ends by itself, so it needs no `timeout` around it and no
+  `sleep` after it; needing one means the tool has a defect to fix. `cargo dev terminal CMD` exits when the reply arrives, and fails
   after 8 s (`--timeout SECONDS`) saying what it waited for. `RESTART`,
   `TEST 11`, `TEST 12` and `TEST 43` return once the new boot admits work.
 - `TEST n` diagnostics (`devices/c606/src/commands.rs`):

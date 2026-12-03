@@ -44,8 +44,8 @@ Never ssh to the host to run tools there by hand. An explicit `--port` or
   opened with a one-time token: Tailscale SSH carries about 15 KB/s back from a
   far host. A one-shot `INFO` takes about 1.7 s, an 800 KB trace pull about 8 s.
   A host that cannot connect back says so and leaves the files in its worktree.
-- Every op returns once the device is ready for work and ends by itself:
-  never wrap one in `timeout` or follow it with `sleep`, here or on the host.
+- Every op returns once the device is ready for work and ends by itself, so
+  it needs no `timeout` around it and no `sleep` after it, here or on the host.
 - The host holds the one USB lock. A held lock prints the holder's pid and
   command, and the op waits up to 180 s for it, then fails: another agent has
   the device, so never work around it.

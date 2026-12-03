@@ -175,13 +175,13 @@ scheduler internals.
   parks.
 - The boot and run watches' own use of the RTC watchdog. `boot_watch::arm`
   (10 s) only adds a reset. After the boot, the radio core's run watch arms
-  it with a system reset (15 s, `boot_watch::feed_run`) and feeds it once a
-  second. That reset leaves the stall fields, so the model counts it as a
+  it with a system reset (15 s, `boot_watch::feed_run`; off after three run
+  resets in a row) and feeds it once a second. That reset leaves the stall fields, so the model counts it as a
   reset from outside (`ExternalReset`, `resets.cfg`). Nothing serialises the
   run watch with the panic path: esp-hal's `Rwdt` takes no lock, so a feed's
   write-protect relock can cut into an app-core panic's arm (cores.rs:329),
   and the run watch's first call can turn the armed RTC reset back into a
-  system reset. Either needs a radio core that is still running yet has not
+  system reset, or off. Either needs a radio core that is still running yet has not
   answered the panic for 1 ms, inside the few instructions of the arm, and
   then a radio core frozen (cores.rs:332) that only an RTC reset frees.
 - esp-rtos scheduler internals, higher interrupt levels (4 to 7), the debug

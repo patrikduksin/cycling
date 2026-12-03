@@ -78,8 +78,9 @@ fn init() -> Resources {
     );
     let (strikes, watching) = boot_watch::strikes();
     println!(
-        "CYCLING_BOOT_WATCH last={} strikes={strikes} watching={watching}",
-        boot_watch::previous()
+        "CYCLING_BOOT_WATCH last={} strikes={strikes} watching={watching} run_resets={}",
+        boot_watch::previous(),
+        boot_watch::run_resets()
     );
     match crash {
         device_api::crash::Marker::Valid(report) => println!(

@@ -249,8 +249,9 @@ impl<C: device_api::console::Console, G: Diagnostics> Board<crate::app::Firmware
         );
         let _ = write!(
             out,
-            "last_boot={} ",
-            crate::device::drivers::boot_watch::previous()
+            "last_boot={} run_resets={} ",
+            crate::device::drivers::boot_watch::previous(),
+            crate::device::drivers::boot_watch::run_resets()
         );
         let _ = crate::device::drivers::sdmmc::HEALTH.write(&mut out);
         let logs = crate::logging::stats();

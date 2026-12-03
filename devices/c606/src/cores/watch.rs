@@ -22,7 +22,7 @@ pub async fn run() {
     let mut seen = 0;
     let mut still = 0;
     loop {
-        embassy_time::Timer::after_secs(1).await;
+        embassy_time::Timer::after_secs(crate::drivers::boot_watch::RUN_FEED_SECONDS).await;
         crate::drivers::boot_watch::feed_run();
         let (passes, watched) = crate::activity::pass_watch();
         if !watched || passes != seen {

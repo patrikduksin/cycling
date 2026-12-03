@@ -29,7 +29,7 @@ const TEST_HANG_PASS_MASKED: u8 = 47;
 /// `TEST 31` on the radio core, logged.
 const TEST_COMPOSE_RADIO: u8 = 48;
 /// `TEST 31` with the radio core parked, so it fetches nothing through the
-/// shared cache meanwhile.
+/// shared cache meanwhile. Holds the radio core about 1.2 s.
 const TEST_COMPOSE_ALONE: u8 = 49;
 const PANEL: vana_draw::scaled::Scaled =
     vana_draw::scaled::Scaled::of(device::fitted::PANEL_WIDTH, device::fitted::PANEL_HEIGHT);

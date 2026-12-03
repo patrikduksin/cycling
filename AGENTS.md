@@ -108,6 +108,8 @@ access or device tests. It owns the procedure; these rules always apply:
 - Autonomous issue or queue delivery: [deliver](.agents/skills/deliver/SKILL.md).
 - A rider's account of a ride problem, a battery that drains too fast, or a
   `.trace` file: [ride-trace](.agents/skills/ride-trace/SKILL.md).
+- A change to `cores.rs`, the panic handler, a `park()` caller or the boot
+  order: model-check it with [park-protocol](.agents/skills/park-protocol/SKILL.md).
 
 ## Spending tokens
 

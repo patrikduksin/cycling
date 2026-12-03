@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Model-check the two-core park protocol; see README.md in this folder.
+#   devices/c606/formal/check            checks, findings, drift  (about 4 min)
+#   devices/c606/formal/check --mutants  also break the model seven ways and the
+#                                        code eight ways; each must fail (about 4 min)
+#   devices/c606/formal/check --drift    drift and its eight code breaks only (seconds)
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../../.." && pwd)
+src=$repo/devices/c606/src
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+failed=0
+
+# TLC from the nixpkgs this repository's flake.lock pins.
+tlc() { nix shell --inputs-from "$repo" nixpkgs#tlaplus -c tlc "$@"; }
+
+# run SPEC CFG WORKERS -> prints the output file
+run() {
+    local name; name=$(basename "$2" .cfg)-$RANDOM
+    mkdir -p "$work/$name"
+    cp "$1" "$work/$name/ParkProtocol.tla"
+    cp "$2" "$work/$name/model.cfg"
+    (cd "$work/$name" && tlc -workers "$3" -metadir meta -config model.cfg \
+        ParkProtocol.tla >out 2>&1) || true
+    echo "$work/$name/out"
+}
+
+summary() { grep -Eo '[0-9,]+ distinct states found' "$1" | tail -1; }
+trace() { grep -Eo '^(State [0-9]+|Back to state [0-9]+): <[A-Za-z]+' "$1" | sed 's/: </ /' | paste -sd' ' -; }
+
+expect_pass() { # label cfg [spec]
+    local out start=$SECONDS
+    out=$(run "${3:-$here/ParkProtocol.tla}" "$2" auto)
+    if grep -q "No error has been found" "$out"; then
+        echo "PASS  $1: $(summary "$out"), $((SECONDS - start)) s"
+    else
+        echo "FAIL  $1: $(grep -m1 '^Error' "$out" || tail -3 "$out")"
+        echo "      $(trace "$out")"
+        failed=1
+    fi
+}
+
+expect_violation() { # label cfg pattern [spec]
+    local out start=$SECONDS
+    out=$(run "${4:-$here/ParkProtocol.tla}" "$2" 1)
+    if grep -q "$3" "$out"; then
+        echo "FOUND $1: $3, $((SECONDS - start)) s"
+        echo "      $(trace "$out")"
+    else
+        echo "GONE  $1: expected \"$3\"; $(grep -m1 -E '^Error|No error' "$out")"
+        failed=1
+    fi
+}
+
+# Drift: each anchor is a whole line of its file, trimmed. A file's anchors
+# match its lines in order, one line each, so a text anchored n times must
+# occur exactly n times. A miss means the model may describe old code.
+PARK_CALLS=5 # park() call sites under src; each is a CallPark in the model
+drift() { # [src dir], status 1 on drift
+    local dir=${1:-$src} file calls bad=0
+    for file in $(cut -d'|' -f1 "$here/anchors" | sort -u); do
+        awk -v want="$file" '
+            NR == FNR { if (index($0, want "|") == 1) { t = substr($0, length(want) + 2); a[++n] = t; need[t]++ }; next }
+            { l = $0; gsub(/^[ \t]+|[ \t]+$/, "", l); have[l]++; if (i < n && l == a[i + 1]) i++ }
+            END {
+                for (t in need) if (have[t] != need[t]) { printf "DRIFT %s has %d, anchors %d: %s\n", want, have[t], need[t], t; bad = 1 }
+                if (!bad && i < n) { printf "DRIFT %s out of order at: %s\n", want, a[i + 1]; bad = 1 }
+                exit bad
+            }' "$here/anchors" "$dir/$file" || bad=1
+    done
+    calls=$(grep -rE '(^|[^_A-Za-z0-9])park\(\)' "$dir" | grep -vc 'fn park()' || true)
+    if [ "$calls" != "$PARK_CALLS" ]; then
+        echo "DRIFT src has $calls park() call sites, the model $PARK_CALLS"; bad=1
+    fi
+    return "$bad"
+}
+
+# Each regression of the code the model stands for must fail drift.
+drift_self_test() {
+    regress() { # label command, run in a scratch copy of src
+        rm -rf "$work/src"; cp -r "$src" "$work/src"
+        (cd "$work/src" && eval "$2")
+        if diff -rq "$src" "$work/src" >/dev/null; then
+            echo "FAIL  drift $1: the edit no longer applies"; failed=1
+        elif drift "$work/src" >/dev/null; then
+            echo "FAIL  drift misses $1"; failed=1
+        else echo "FOUND drift $1"; fi
+    }
+    regress claim-restart "sed -i '/^ *began = cycles();\$/d' cores.rs"
+    regress claim-deadline "sed -zi 's/\\n *if cycles()\\.wrapping_sub(began) >= ANSWER_DEADLINE {\\n[^\\n]*could not claim[^\\n]*\\n *}//' cores.rs"
+    regress park-raise "sed -i '0,/^ *raise(other);\$/{//d}' cores.rs"
+    regress program-park "sed -i '0,/cores::park();/{//d}' drivers/storage.rs"
+    regress launched-late "sed -i '/LAUNCHED.store(true/{h;d};/start_second_core/,/^        });\$/{/^        });\$/G}' cores.rs"
+    regress disarm-first "sed -i '/unpark_core(Core::current/{h;d};/boot_watch::disarm()/G' cores.rs"
+    regress answered-first "sed -i '/ANSWERS\\[me\\].fetch_add/{h;d};/ANSWERED\\[me\\].store(false/G' cores.rs"
+    regress new-caller "echo 'fn f() { let _p = crate::cores::park(); }' >drivers/extra.rs"
+}
+
+if drift; then echo "PASS  drift: every anchor, in order, and $PARK_CALLS park() call sites"; else failed=1; fi
+if [ "${1:-}" = "--drift" ]; then drift_self_test; exit "$failed"; fi
+expect_pass "live (no faults: mutual exclusion, no hang, parks return, boot ends)" "$here/live.cfg"
+expect_pass "misuse (masked or nested park panics)" "$here/misuse.cfg"
+expect_pass "faults (panics anywhere, both directions, reboot, no hang, prints finish)" "$here/faults.cfg"
+expect_pass "panics (faults: every panic reaches a reset)" "$here/panics.cfg"
+expect_pass "resets (a reset from outside, even mid-panic, never strands)" "$here/resets.cfg"
+expect_violation "claim-spans-hold" "$here/findings/claim-spans-hold.cfg" "Invariant ClaimWaitSpansNoHold is violated"
+expect_violation "claim-starves" "$here/findings/claim-starves.cfg" "Temporal properties were violated"
+expect_violation "back-to-back" "$here/findings/back-to-back.cfg" "Temporal properties were violated"
+
+if [ "${1:-}" = "--mutants" ]; then
+    mutant() { # label sed-expression cfg pattern
+        local spec="$work/mutant-$1.tla"
+        sed "$2" "$here/ParkProtocol.tla" >"$spec"
+        if cmp -s "$spec" "$here/ParkProtocol.tla"; then
+            echo "FAIL  mutant $1: the edit no longer applies"; failed=1; return
+        fi
+        expect_violation "mutant $1" "$3" "$4" "$spec"
+    }
+    mutant answer-inside-lock 's|    /\\ lk\[c\] = "none" /\\ isr\[c\] = "none" /\\ ph\[c\] = "none"|    /\\ isr[c] = "none" /\\ ph[c] = "none"|' \
+        "$here/live.cfg" "Invariant AnsweredMeansParked is violated"
+    mutant drop-does-not-wait 's|th\[c\] = "dropWait" /\\ ~answered\[Other(c)\]|th[c] = "dropWait"|' \
+        "$here/live.cfg" "Invariant ParkedWhileHeld is violated"
+    mutant claim-without-cas 's|th\[c\] = "claim" /\\ owner = Nobody|th[c] = "claim"|' \
+        "$here/live.cfg" "Invariant MutualExclusion is violated"
+    mutant reset-without-unpark 's|THEN \[stall EXCEPT !\[Other(c)\] = FALSE\] ELSE stall|THEN stall ELSE stall|' \
+        "$here/faults.cfg" "Invariant NoResetWhileStalled is violated"
+    mutant claim-no-restart 's|spanned'"'"' = IF fresh\[c\] THEN \[spanned EXCEPT !\[c\] = "no"\] ELSE spanned|spanned'"'"' = spanned|' \
+        "$here/live.cfg" "Invariant ClaimRestartSeesHold is violated"
+    mutant stall-unarmed 's|    /\\ rwdt'"'"' = TRUE|    /\\ rwdt'"'"' = rwdt|' \
+        "$here/resets.cfg" "Invariant NeverStranded is violated"
+    sed 's/Asserts = TRUE/Asserts = FALSE/' "$here/misuse.cfg" >"$work/no-asserts.cfg"
+    # misuse.cfg checks one property, MisuseCaught; TLC names no temporal one.
+    expect_violation "mutant no-asserts" "$work/no-asserts.cfg" "Temporal properties were violated"
+    drift_self_test
+fi
+exit "$failed"

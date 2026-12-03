@@ -6,22 +6,29 @@ handlers, `stop_other_for_panic`, `reset_after_panic`, the boot clear and
 `start_app`. It also models every caller, the panic handler in
 [`crash_rtc.rs`](../src/drivers/crash_rtc.rs), and the ESP32-S3 behaviour the
 protocol relies on. TLC checks every interleaving of the two cores within the
-bounds below. A test checks the orders someone thought of. TLC checks all of
-them.
+bounds below.
 
 ## Run
 
 ```sh
-devices/c606/formal/check            # about 3 min
-devices/c606/formal/check --mutants  # about 4 min; also breaks the model seven ways
+devices/c606/formal/check            # about 4 min
+devices/c606/formal/check --mutants  # about 4 min; also breaks the model seven ways, the code eight
+devices/c606/formal/check --drift    # seconds; drift only, and the eight code breaks
 ```
 
 The script takes TLC from the nixpkgs that `flake.lock` pins
 (`nix shell --inputs-from . nixpkgs#tlaplus`), so `cargo ci` does not change.
 It prints `PASS`, `FOUND` (an expected finding still reproduces), `FAIL`,
 `GONE` (a finding no longer reproduces) or `DRIFT`, and exits non-zero on
-the last three. `DRIFT` means a code statement that a model action stands for
-([`anchors`](anchors)) is no longer in the code word for word.
+the last three. `DRIFT` means the code no longer matches [`anchors`](anchors):
+each anchor is a whole line of its file, a file's anchors must match its lines
+in order, one line each, and a text anchored n times must occur exactly n
+times. So a deleted, duplicated or reordered statement fails, and so does a
+`park()` call site added or removed anywhere under `src` (five are pinned).
+`--drift` proves it: it breaks a scratch copy of `src` eight ways (the claim
+loop's restart and deadline, park's raise, a park in `program`, `LAUNCHED`
+stored after `start_second_core`, `disarm` before the unpark, `ANSWERED`
+cleared before the `ANSWERS` bump, a new `park()` caller), and each must fail.
 
 ## Properties
 
@@ -41,14 +48,18 @@ the last three. `DRIFT` means a code statement that a model action stands for
 | 5 | A park called masked or nested ends in a panic (`MisuseCaught`) | a hang on a misuse | PASS |
 | 6 | A park that parks nothing happens only while the app core runs no code (`AloneMeansAlone`) | a flash write while the app core runs from flash | PASS |
 
-Each property was seen to fail: `check --mutants` removes the claim's
-compare-exchange (`MutualExclusion` fails), the drop's wait for `ANSWERED`
-(`ParkedWhileHeld` fails), the rule that the level-3 answer cannot preempt a
-level-5 lock (`ParkedWhileHeld` fails), the unpark before the reset
-(`NeverStranded` fails, which is the stranding bug the device found in PR 593),
-the ANSWERS restart in the claim loop (`ClaimRestartSeesHold` fails), the
-RTC watchdog armed before the stall (`NeverStranded` fails with a reset from
-outside), and park's two asserts (`MisuseCaught` fails).
+Each property was seen to fail. `check --mutants` breaks the model seven
+ways, and each must fail the named property, not just any:
+
+| Mutant | Removes | Fails |
+| --- | --- | --- |
+| `claim-without-cas` | the claim's compare-exchange | `MutualExclusion` |
+| `drop-does-not-wait` | the drop's wait for `ANSWERED` | `ParkedWhileHeld` |
+| `answer-inside-lock` | the rule that the level-3 answer cannot preempt a level-5 lock | `AnsweredMeansParked` |
+| `reset-without-unpark` | the unpark before the panic's software reset | `NoResetWhileStalled`: a radio-core panic between `Launch` and `StartCore` resets with the app core stalled |
+| `claim-no-restart` | the `ANSWERS` restart in the claim loop | `ClaimRestartSeesHold` |
+| `stall-unarmed` | the RTC watchdog armed before the stall | `NeverStranded`, with a reset from outside |
+| `no-asserts` | park's two asserts | `MisuseCaught` (TLC names no temporal property; `misuse.cfg` checks only this one) |
 
 ## Findings
 
@@ -94,8 +105,10 @@ answer:
 
 Path for the first: both cores call park; the app core wins and raises; the
 radio core loses, reads `ANSWERS`, and takes the answer before its deadline
-check. A hold longer than 1 s then makes it panic with "could not claim a
-park within 1 s". The only hold near 1 s is light sleep (power.rs:349-354).
+check. A hold longer than 1 s of the radio core's cycle counter then makes it
+panic with "could not claim a park within 1 s". The longest hold is light
+sleep (power.rs:349-354); whether the counter runs while the chip sleeps is
+not checked here.
 Each window is a few instructions wide, so the hazard is much smaller than
 before. Fix: take the snapshot before `began`, and in the loop read
 `cycles()` before `ANSWERS`, checking the deadline against that earlier
@@ -172,9 +185,19 @@ scheduler internals.
 - Task placement: the model assumes every esp-rtos task stays pinned to the
   core that created it, so a `park` caller never migrates onto the core it
   parks.
-- The boot watch's own RTC watchdog (`boot_watch::arm`, 10 s). Leaving out a
-  reset that only adds recovery makes `NeverStranded` harder to pass, not
-  easier.
+- The boot watch's own use of the RTC watchdog. `boot_watch::arm` (10 s)
+  only adds a reset. But the first main-loop pass after startup disables the
+  watchdog (`pass_ended`, boot_watch.rs:171-173, called from main.rs:533),
+  and nothing serialises that with the panic path: an app-core panic whose
+  arm (cores.rs:281) lands just before the radio core's disable, while the
+  radio core still runs, leaves the radio core frozen (cores.rs:284) with the
+  watchdog off. esp-hal's `Rwdt` takes no lock, so the disable's
+  write-protect relock can also cut into the arm's register writes. Only a
+  reset from outside before the panic's own reset would then strand the chip.
+  It is believed unreachable in practice: the disable runs once per boot, the
+  panic must come during that one pass and find the radio core not answering
+  for 1 ms, the arm-to-freeze window is a few instructions, and the outside
+  reset must land in the milliseconds before the panic resets the chip.
 - esp-rtos scheduler internals, higher interrupt levels (4 to 7), the debug
   watchpoint, and whether the answer path is in RAM.
 - `ACCESS` gating between sleep and flash (power.rs). The model lets every
@@ -184,11 +207,11 @@ scheduler internals.
 
 | Config | Bounds | States | Time |
 | --- | --- | --- | --- |
-| `live.cfg` | no faults, 3 parks per core, 1 boot, `SpecStrongClaim` | 30,097 | 31 s |
-| `misuse.cfg` | 1 masked or nested park per core | 4,754 | 2 s |
-| `faults.cfg` | 2 panics per boot, 2 boots, 2 parks per core per boot | 2,270,064 | 16 s |
-| `panics.cfg` | as faults, 1 park per core, liveness of panics | 481,374 | 123 s |
-| `resets.cfg` | 1 panic, 1 outside reset, 2 boots, 1 park per core | 374,266 | 3 s |
+| `live.cfg` | no faults, 3 parks per core, 1 boot, `SpecStrongClaim` | 30,097 | 52 s |
+| `misuse.cfg` | 1 masked or nested park per core | 4,754 | 3 s |
+| `faults.cfg` | 2 panics per boot, 2 boots, 2 parks per core per boot | 2,270,064 | 18 s |
+| `panics.cfg` | as faults, 1 park per core, liveness of panics | 481,374 | 137 s |
+| `resets.cfg` | 1 panic, 1 outside reset, 2 boots, 1 park per core | 374,266 | 4 s |
 | `findings/*.cfg` | one finding each, one worker for the shortest path | small | 1 to 3 s each |
 
 `Spec` gives thread and lock steps strong fairness: interrupts may run

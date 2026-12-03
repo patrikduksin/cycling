@@ -25,6 +25,7 @@ that masks below level 5.
 git diff --stat 682e37500 -- devices/c606/src/cores.rs devices/c606/src/cores \
   devices/c606/src/drivers/crash_rtc.rs devices/c606/src/drivers/storage.rs \
   devices/c606/src/drivers/sdmmc.rs devices/c606/src/drivers/sleep.rs \
+  devices/c606/src/drivers/boot_watch.rs \
   devices/c606/src/capabilities/power.rs devices/c606/src/board.rs \
   devices/c606/src/main.rs Cargo.toml devices/c606/Cargo.toml
 ```
@@ -36,8 +37,9 @@ needs the model reviewed, not only rerun.
 ## Run
 
 ```sh
-devices/c606/formal/check            # about 70 s
-devices/c606/formal/check --mutants  # about 2 min; each mutant must be FOUND
+devices/c606/formal/check            # about 4 min
+devices/c606/formal/check --mutants  # about 4 min; each mutant must be FOUND
+devices/c606/formal/check --drift    # seconds; drift and its eight code breaks
 ```
 
 The script needs `nix` and pins TLC through this repository's `flake.lock`.
@@ -83,8 +85,10 @@ Replay the path against the code, one action per step, using the README's
 1. Edit the action or actions that stand for the changed code. Keep one
    indivisible step of code (one atomic access, one register write, one
    interrupt entry) as one action, and keep the code's names.
-2. Update `anchors` with the new statements word for word, and the README's
-   "Action to code" table with the new lines.
+2. Update `anchors` with the new statements, each a whole trimmed line, in
+   the file's line order, once per occurrence, and `PARK_CALLS` in `check`
+   when the `park()` call sites change. Update the README's "Action to code"
+   table with the new lines.
 3. Run `check --mutants`. A new property gets a mutant that breaks it.
 4. Move the sync commit in this file and in the README to the commit you
    checked, but only after the model describes the code at that commit.

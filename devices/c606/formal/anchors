@@ -8,6 +8,7 @@ cores.rs|LAUNCHED.store(true, Ordering::Release);
 cores.rs|esp_rtos::start_second_core(start.cpu, start.schedule, stack, move || {
 cores.rs|.set_interrupt_handler(InterruptHandler::new(answer_app, Priority::Priority3));
 cores.rs|STARTED.store(true, Ordering::Release);
+cores.rs|let began = cycles();
 cores.rs|while !STARTED.load(Ordering::Acquire) {
 cores.rs|interrupt::get_level() == 0 && interrupt::get_mask() != 0,
 cores.rs|if !STARTED.load(Ordering::Acquire) {
@@ -19,12 +20,16 @@ cores.rs|let now = ANSWERS[me as usize].load(Ordering::Relaxed);
 cores.rs|began = cycles();
 cores.rs|if cycles().wrapping_sub(began) >= ANSWER_DEADLINE {
 cores.rs|raise(other);
+cores.rs|let began = cycles();
 cores.rs|while !ANSWERED[other as usize].load(Ordering::Acquire) {
+cores.rs|if cycles().wrapping_sub(began) >= ANSWER_DEADLINE {
 cores.rs|RELEASE[other as usize].store(true, Ordering::Release);
 cores.rs|while ANSWERED[other as usize].load(Ordering::Acquire) {
 cores.rs|OWNER.store(NOBODY, Ordering::Release);
 cores.rs|if !LAUNCHED.load(Ordering::Acquire) {
 cores.rs|PANICKING.store(true, Ordering::Release);
+cores.rs|raise(other);
+cores.rs|let began = cycles();
 cores.rs|&& cycles().wrapping_sub(began) < PANIC_ANSWER_WAIT
 cores.rs|crate::drivers::boot_watch::reset_chip_within(PANIC_RESET_WITHIN);
 cores.rs|unsafe { cpu_control().park_core(other.cpu()) };
@@ -49,12 +54,16 @@ drivers/crash_rtc.rs|let other = crate::cores::stop_other_for_panic();
 drivers/crash_rtc.rs|if other != crate::cores::Stopped::Frozen {
 drivers/crash_rtc.rs|crate::cores::reset_after_panic()
 drivers/storage.rs|let _parked = crate::cores::park();
+drivers/storage.rs|let _parked = crate::cores::park();
 drivers/sdmmc.rs|let _parked = crate::cores::park();
 capabilities/power.rs|let parked = crate::cores::park();
 board.rs|let p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::_240MHz));
 board.rs|crate::cores::clear_stalls();
 board.rs|let crash = crash_rtc::take(&mut crash_flash);
 cores/probe.rs|let parked = super::park();
+drivers/boot_watch.rs|watchdog.enable();
+drivers/boot_watch.rs|rwdt().disable();
 drivers/boot_watch.rs|pub fn reset_chip_within(within: Duration) {
 drivers/boot_watch.rs|watchdog.enable();
 drivers/boot_watch.rs|pub fn disarm() {
+drivers/boot_watch.rs|rwdt().disable();

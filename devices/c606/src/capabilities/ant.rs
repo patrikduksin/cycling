@@ -90,6 +90,30 @@ impl ScanOwnership {
     }
 }
 
+/// What discovery is told. A scan that finished locally without a scan-end
+/// report leaves ownership uncertain, so power quiescence still fails closed.
+/// Discovery may start again: the commanded window and its stop grace have
+/// passed. A failed write or a transport loss leaves the channel state
+/// uncertain, and that still requires a companion restart.
+fn present_scan(
+    ownership: ScanOwnership,
+    mut snapshot: ScanSnapshot,
+    scanning: bool,
+) -> ScanSnapshot {
+    use device_api::ant::ScanState;
+    match ownership {
+        ScanOwnership::Uncertain if snapshot.state != ScanState::Idle || scanning => {
+            snapshot.state = ScanState::Uncertain;
+        }
+        ScanOwnership::Idle => {}
+        _ if snapshot.state == ScanState::Idle => {
+            snapshot.state = ScanState::Stopping;
+        }
+        _ => {}
+    }
+    snapshot
+}
+
 pub fn power_status() -> PeripheralState {
     SHARED.lock(|s| s.borrow().power)
 }
@@ -483,13 +507,7 @@ impl device_api::ant::Ant for Ant {
     fn scan(&self) -> ScanSnapshot {
         SHARED.lock(|s| {
             let s = s.borrow();
-            let mut snapshot = s.state.scan();
-            if matches!(s.scan, ScanOwnership::Uncertain) {
-                snapshot.state = device_api::ant::ScanState::Uncertain;
-            } else if !s.scan.idle() && snapshot.state == device_api::ant::ScanState::Idle {
-                snapshot.state = device_api::ant::ScanState::Stopping;
-            }
-            snapshot
+            present_scan(s.scan, s.state.scan(), s.state.scanning())
         })
     }
     fn channels(&self, now: u64) -> [Option<Snapshot>; device_api::ant::CHANNEL_CAPACITY] {
@@ -672,5 +690,43 @@ mod power_tests {
         assert!(s.pending.is_none());
         s.progress_power(11_000);
         assert!(s.pending.is_none());
+    }
+
+    fn shown(state: device_api::ant::ScanState) -> ScanSnapshot {
+        ScanSnapshot {
+            state,
+            generation: 1,
+            discovery_overflows: 0,
+        }
+    }
+
+    #[test]
+    fn a_finished_scan_without_scan_end_can_be_started_again() {
+        let reported = present_scan(
+            ScanOwnership::Uncertain,
+            shown(device_api::ant::ScanState::Idle),
+            false,
+        );
+        assert_eq!(reported.state, device_api::ant::ScanState::Idle);
+    }
+
+    #[test]
+    fn a_failed_scan_stays_uncertain_until_the_companion_restarts() {
+        let reported = present_scan(
+            ScanOwnership::Uncertain,
+            shown(device_api::ant::ScanState::Uncertain),
+            false,
+        );
+        assert_eq!(reported.state, device_api::ant::ScanState::Uncertain);
+    }
+
+    #[test]
+    fn an_open_scan_that_idled_locally_still_reports_stopping() {
+        let reported = present_scan(
+            ScanOwnership::Active(1_000),
+            shown(device_api::ant::ScanState::Idle),
+            false,
+        );
+        assert_eq!(reported.state, device_api::ant::ScanState::Stopping);
     }
 }

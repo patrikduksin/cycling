@@ -64,10 +64,7 @@ impl Startup {
     }
 
     pub fn ant_allowed(&self) -> bool {
-        matches!(
-            self.status,
-            Phase::AlreadyRunning | Phase::RunningDegraded | Phase::Ready
-        )
+        service_ready(self.status)
     }
 
     /// Whether transport faults were counted since the current observation
@@ -286,4 +283,15 @@ impl Startup {
         }
         false
     }
+}
+
+/// A companion that is already running. `RunningDegraded` counts: motion or
+/// radio traffic was seen, but not every sensor advanced. Shutdown and a
+/// charging wake both accept it. Waiting for `Ready` on a unit whose pressure
+/// page never arrives leaves the panel dark after turn-off.
+pub fn service_ready(phase: Phase) -> bool {
+    matches!(
+        phase,
+        Phase::Ready | Phase::AlreadyRunning | Phase::RunningDegraded
+    )
 }

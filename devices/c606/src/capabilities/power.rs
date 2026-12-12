@@ -103,10 +103,7 @@ pub fn capabilities() -> Capabilities {
 pub fn status() -> Status {
     let mut status = TRANSITION.lock(|t| t.borrow().status());
     if status.state == State::Idle
-        && !matches!(
-            super::sensors::startup_phase(),
-            Startup::Ready | Startup::AlreadyRunning | Startup::RunningDegraded
-        )
+        && !crate::drivers::companion_startup::service_ready(super::sensors::startup_phase())
     {
         status.state = State::Initializing;
         status.ready = false;
@@ -129,14 +126,10 @@ pub fn request_after(operation: Operation, delay_ms: u32, now: u64) -> Result<()
         super::sensors::power_request_wake()?;
         return TRANSITION.lock(|t| t.borrow_mut().wake(now));
     }
-    // `RunningDegraded` is a companion that is already running: motion or
-    // radio traffic was seen, but not every sensor advanced. Shutdown sends
-    // the power-off frame, not the startup acknowledgment, so refusing it
-    // leaves the device on battery with no way to restart a lost scan.
-    if !matches!(
-        super::sensors::startup_status(),
-        Startup::Ready | Startup::AlreadyRunning | Startup::RunningDegraded
-    ) {
+    // Shutdown sends the power-off frame, not the startup acknowledgment.
+    // Refusing a degraded companion leaves the device on battery with no way
+    // to restart a lost scan.
+    if !crate::drivers::companion_startup::service_ready(super::sensors::startup_status()) {
         return Err(Error::Unavailable);
     }
     TRANSITION.lock(|t| {
@@ -425,10 +418,7 @@ fn recover(work: &mut Work, light: &mut Backlight, now: u64) {
             crate::drivers::power_transition::sensors_after(super::sensors::snapshot(now), at)
         })
         && (!work.charging
-            || matches!(
-                super::sensors::startup_phase(),
-                Startup::Ready | Startup::AlreadyRunning
-            ))
+            || crate::drivers::companion_startup::service_ready(super::sensors::startup_phase()))
     {
         TRANSITION.lock(|t| t.borrow_mut().recovered());
         super::io::power_boundary(now);

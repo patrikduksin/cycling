@@ -92,9 +92,8 @@ impl ScanOwnership {
 
 /// What discovery is told. A scan that finished locally without a scan-end
 /// report leaves ownership uncertain, so power quiescence still fails closed.
-/// Discovery may start again: the commanded window and its stop grace have
-/// passed. A failed write or a transport loss leaves the channel state
-/// uncertain, and that still requires a companion restart.
+/// Discovery may start again once the local window is idle. A failed write
+/// leaves the channel state uncertain until the companion restarts.
 fn present_scan(
     ownership: ScanOwnership,
     mut snapshot: ScanSnapshot,
@@ -105,13 +104,27 @@ fn present_scan(
         ScanOwnership::Uncertain if snapshot.state != ScanState::Idle || scanning => {
             snapshot.state = ScanState::Uncertain;
         }
-        ScanOwnership::Idle => {}
+        ScanOwnership::Uncertain | ScanOwnership::Idle => {}
         _ if snapshot.state == ScanState::Idle => {
             snapshot.state = ScanState::Stopping;
         }
         _ => {}
     }
     snapshot
+}
+
+/// A commanded scan window that closed locally, with the channel idle.
+/// Power ownership stays uncertain; discovery and connect may use the radio.
+fn window_closed(
+    scan: ScanOwnership,
+    scanning: bool,
+    state: device_api::ant::ScanState,
+    operation: &Operation,
+) -> bool {
+    matches!(scan, ScanOwnership::Uncertain)
+        && !scanning
+        && state == device_api::ant::ScanState::Idle
+        && matches!(operation, Operation::Scan(_) | Operation::Connect(_))
 }
 
 pub fn power_status() -> PeripheralState {
@@ -296,6 +309,7 @@ pub fn take_packet() -> Option<Packet> {
 }
 
 pub use device_api::ant::AntOperation as Operation;
+
 pub fn request(operation: Operation, now: u64) -> Result<Admission, AntError> {
     if matches!(
         operation,
@@ -308,6 +322,16 @@ pub fn request(operation: Operation, now: u64) -> Result<Admission, AntError> {
         let mut s = s.borrow_mut();
         s.scan.tick(now);
         s.release_settled_send();
+        // A scan that ended locally without a scan-end report leaves ownership
+        // uncertain for power quiescence. Discovery and connect may proceed:
+        // the commanded window is closed and the channel is idle. A failed
+        // write leaves the channel state uncertain and stays refused.
+        let finished_without_end = window_closed(
+            s.scan,
+            s.state.scanning(),
+            s.state.scan().state,
+            &operation,
+        );
         if s.power != PeripheralState::Running
             || s.pending.is_some()
             || s.state.send_pending()
@@ -315,6 +339,7 @@ pub fn request(operation: Operation, now: u64) -> Result<Admission, AntError> {
                 operation,
                 Operation::Scan(_) | Operation::Connect(_) | Operation::Send { .. }
             ) && !s.scan.idle()
+                && !finished_without_end
         {
             return Err(AntError::Busy);
         }
@@ -728,5 +753,40 @@ mod power_tests {
             false,
         );
         assert_eq!(reported.state, device_api::ant::ScanState::Stopping);
+    }
+
+    #[test]
+    fn a_closed_window_admits_another_scan_and_a_connect() {
+        let idle = device_api::ant::ScanState::Idle;
+        assert!(window_closed(
+            ScanOwnership::Uncertain,
+            false,
+            idle,
+            &Operation::Scan(5_000),
+        ));
+        assert!(window_closed(
+            ScanOwnership::Uncertain,
+            false,
+            idle,
+            &Operation::Connect(PEER),
+        ));
+        assert!(!window_closed(
+            ScanOwnership::Uncertain,
+            false,
+            device_api::ant::ScanState::Uncertain,
+            &Operation::Scan(5_000),
+        ));
+        assert!(!window_closed(
+            ScanOwnership::Uncertain,
+            true,
+            idle,
+            &Operation::Scan(5_000),
+        ));
+        assert!(!window_closed(
+            ScanOwnership::Active(1_000),
+            false,
+            idle,
+            &Operation::Scan(5_000),
+        ));
     }
 }

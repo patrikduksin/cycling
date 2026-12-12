@@ -129,9 +129,13 @@ pub fn request_after(operation: Operation, delay_ms: u32, now: u64) -> Result<()
         super::sensors::power_request_wake()?;
         return TRANSITION.lock(|t| t.borrow_mut().wake(now));
     }
+    // `RunningDegraded` is a companion that is already running: motion or
+    // radio traffic was seen, but not every sensor advanced. Shutdown sends
+    // the power-off frame, not the startup acknowledgment, so refusing it
+    // leaves the device on battery with no way to restart a lost scan.
     if !matches!(
         super::sensors::startup_status(),
-        Startup::Ready | Startup::AlreadyRunning
+        Startup::Ready | Startup::AlreadyRunning | Startup::RunningDegraded
     ) {
         return Err(Error::Unavailable);
     }

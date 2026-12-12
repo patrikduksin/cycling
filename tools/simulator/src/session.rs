@@ -758,9 +758,12 @@ fn observe_startup(switch: &mut PowerSwitch, now: u64, startup: Startup) {
     switch.recover();
     switch.startup_ready = matches!(
         startup,
-        Startup::Ready | Startup::AlreadyRunning | Startup::Unsupported
+        Startup::Ready
+            | Startup::AlreadyRunning
+            | Startup::RunningDegraded
+            | Startup::Unsupported
     );
-    switch.startup_running = switch.startup_ready || startup == Startup::RunningDegraded;
+    switch.startup_running = switch.startup_ready;
 }
 
 /// The shell's settings journal. The shell holds it `'static`, as on the

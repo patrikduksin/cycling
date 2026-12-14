@@ -269,7 +269,11 @@ impl Vana {
 
 impl DataSource for Vana {
     fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::DeferredAtBake { message: format!("{source} asks the phone"), warning: false })
+        Err(DataError::DeferredAtBake {
+            message: format!("{source} asks the phone"),
+            warning: false,
+            fact: false,
+        })
     }
 
     fn answer(&mut self, store: &mut Store, source: &str, args: &[Value]) -> Result<Answer, DataError> {

@@ -498,3 +498,19 @@ fn charging_standby_does_not_automatically_return_to_normal_operation() {
     assert!(!startup.wake(empty, true, 0, false));
     assert_eq!(startup.status(), Startup::Charging);
 }
+
+#[test]
+fn a_degraded_companion_can_shut_down_and_wake_while_charging() {
+    for phase in [Startup::Ready, Startup::AlreadyRunning, Startup::RunningDegraded] {
+        assert!(startup::service_ready(phase), "{phase:?}");
+    }
+    for phase in [
+        Startup::Charging,
+        Startup::Probing,
+        Startup::Unavailable,
+        Startup::Waiting,
+        Startup::PowerTransition,
+    ] {
+        assert!(!startup::service_ready(phase), "{phase:?}");
+    }
+}

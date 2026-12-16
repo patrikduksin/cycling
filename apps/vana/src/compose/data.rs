@@ -70,6 +70,10 @@ pub trait Data {
     fn profile_page(&self) -> Option<crate::screens::profile::Shown> {
         None
     }
+    /// What the RIDES page shows, while it shows.
+    fn rides_page(&self) -> Option<&crate::screens::rides::Shown> {
+        None
+    }
     /// The swipe-down sheet's brightness, look and sensors, while it shows.
     fn sheet(&self) -> Option<&crate::screens::sheet::Facts> {
         None

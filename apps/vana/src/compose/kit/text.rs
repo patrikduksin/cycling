@@ -171,6 +171,27 @@ specs! {
             tone: Tone::Text,
             align: Align::Left,
         },
+        DeleteRide = 1 => Spec {
+            name: "DELETE RIDE",
+            words: Words::Fixed("Delete ride?"),
+            style: Style::Heading,
+            tone: Tone::Text,
+            align: Align::Center,
+        },
+        HidesIt = 2 => Spec {
+            name: "HIDES IT",
+            words: Words::Fixed("Hides it here"),
+            style: Style::Note,
+            tone: Tone::Sub,
+            align: Align::Center,
+        },
+        FromPhone = 3 => Spec {
+            name: "FROM PHONE",
+            words: Words::Fixed("and from the phone"),
+            style: Style::Note,
+            tone: Tone::Sub,
+            align: Align::Center,
+        },
         Paused = 64 => Spec {
             name: "PAUSED",
             words: Words::Paused(&Words::Fixed("Auto paused"), &Words::Fixed("Paused")),

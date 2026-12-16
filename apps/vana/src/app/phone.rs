@@ -29,7 +29,9 @@
 //! reports today's workout and `DELETE` removes it. On a volatile internal
 //! journal, a FIT file of a ride `app::sync` protects carries an `X-Receipt`;
 //! `POST /api/synced` quotes it with the file's CRC to confirm the ride, and
-//! `DELETE /api/activities` clears the journal. `PUT /api/time?unix_ms=` sets
+//! `DELETE /api/activities` clears the journal. A ride deleted on the RIDES
+//! page (`kept::hidden`) is in neither `GET /api/activities` nor its FIT
+//! download, though the journal keeps it. `PUT /api/time?unix_ms=` sets
 //! the device clock from the phone's. `GET /api/traces` and its files go to
 //! the device, which answers them from its stored traces
 //! (`Server::answer_traces`); VANA only authorizes them and keeps the
@@ -53,6 +55,7 @@ use firmware_services::files;
 use firmware_services::fit::{Counter, Sink};
 use firmware_services::http::{Head, query_value};
 use firmware_services::why;
+use vana_domain::kept::hidden::{Hidden, Key};
 use vana_domain::kept::{self, course::Store};
 use vana_domain::ride::course::gpx;
 use vana_domain::ride::current::Request as Queued;
@@ -68,6 +71,7 @@ use vana_domain::workout::today::{self, LoadError, StoreError};
 
 mod bond;
 pub(in crate::app) mod page;
+pub(in crate::app) mod rides;
 mod screens;
 mod wifi;
 
@@ -357,6 +361,12 @@ impl Phone {
 /// costs no task stack, such as external RAM.
 pub struct Work {
     indexes: [Index; 2],
+    /// The rides deleted on the device, which no listing shows.
+    hidden: Hidden,
+    /// A ride the RIDES page asked to hide, for the next service step, and
+    /// how the last hide ended.
+    hiding: Option<Key>,
+    hid: Option<rides::Hid>,
     job: Job,
     /// A response, and while a workout uploads, its bytes so far: the
     /// response is queued only once they are used. Every byte here is copied
@@ -368,6 +378,9 @@ impl Work {
     pub const fn new() -> Self {
         Self {
             indexes: [Index::new(), Index::new()],
+            hidden: Hidden::new(),
+            hiding: None,
+            hid: None,
             job: Job::Idle,
             text: heapless::Vec::new(),
         }
@@ -558,6 +571,7 @@ impl Runtime {
         for index in &mut self.phone.w().indexes {
             index.reset();
         }
+        self.phone.w().hidden.reread();
         self.phone.closed = None;
         self.phone.session = Some(Session {
             status,
@@ -585,6 +599,7 @@ impl Runtime {
         // Wrapped as `tick` wraps them, so the storage code both reach is
         // built once.
         let (store, bulk) = (&mut Touched::new(store), &mut Touched::new(bulk));
+        self.hide_asked(bulk, now);
         match self.phone.wanted.take() {
             Some(Some(mode)) => self.begin_session(mode, ap, now),
             Some(None) => self.end_session(Closed::Rider),
@@ -623,7 +638,7 @@ impl Runtime {
                     self.phone.stopping = false;
                 }
                 if !serves_bluetooth {
-                    return;
+                    return self.index_for_page(store, bulk, now);
                 }
                 Listen::Bluetooth
             }
@@ -662,7 +677,7 @@ impl Runtime {
         if self.recorder_busy() {
             self.hold_for_ride(server);
         }
-        self.index_step(store, bulk);
+        self.index_shown(store, bulk, now);
         self.answer(server, ap, store, bulk, now);
     }
 
@@ -743,7 +758,11 @@ impl Runtime {
         work.job = Job::Text { id, at: 0 };
     }
 
-    fn index_step(&mut self, store: &mut impl RideStorage, bulk: &mut impl ReadWrite) {
+    fn index_step(&mut self, store: &mut impl RideStorage, bulk: &mut impl ReadWrite, now: u64) {
+        if !self.recorder_busy() {
+            let ready = self.ride.bulk().status().usable();
+            self.phone.w().hidden.service(ready, bulk, now);
+        }
         let mut budget = READS_PER_STEP;
         for (index, medium) in MEDIA.into_iter().enumerate() {
             let limit = match self.indexable(medium) {
@@ -792,11 +811,12 @@ impl Runtime {
         }
     }
 
+    /// Rides are still being listed, or the hidden ones read.
     fn indexing(&self) -> bool {
-        self.phone
-            .work
-            .as_deref()
-            .is_some_and(|work| work.indexes.iter().any(|index| !index.done()))
+        self.phone.work.as_deref().is_some_and(|work| {
+            work.indexes.iter().any(|index| !index.done())
+                || work.hidden.store() == kept::hidden::Store::Unread
+        })
     }
 
     fn answer(
@@ -1083,8 +1103,16 @@ impl Runtime {
 
     /// The internal journal was emptied: list it again from its start.
     pub(super) fn relist_internal(&mut self) {
+        self.relist(Medium::Internal);
+    }
+
+    /// `medium`'s journal was emptied: list it again from its start, and
+    /// read again the hidden rides, which forgot its own.
+    pub(super) fn relist(&mut self, medium: Medium) {
         if let Some(work) = self.phone.work.as_deref_mut() {
-            work.indexes[0].reset();
+            let index = MEDIA.iter().position(|m| *m == medium).unwrap_or(0);
+            work.indexes[index].reset();
+            work.hidden.reread();
         }
     }
 
@@ -1196,9 +1224,11 @@ impl Runtime {
         receipt: Option<u32>,
     ) {
         let index = MEDIA.iter().position(|m| *m == medium).unwrap_or(0);
-        let Some(ride) = self.phone.w().indexes[index]
+        let work = self.phone.w();
+        let Some(ride) = work.indexes[index]
             .find(start_slot, ride_id)
             .copied()
+            .filter(|ride| !work.hidden.hides(&Key::of(medium, ride)))
         else {
             let pending = !self.phone.w().indexes[index].done();
             return self.reply(
@@ -1643,6 +1673,10 @@ impl Runtime {
                 break;
             };
             let Some(ride) = heads[medium] else { break };
+            if self.phone.w().hidden.hides(&Key::of(MEDIA[medium], &ride)) {
+                sent[medium] += 1;
+                continue;
+            }
             let unsaved = self.sync.protects(MEDIA[medium], ride.ride_id);
             let json = Self::activity_json(MEDIA[medium], &ride, first, unsaved);
             if server.room() < json.len() {

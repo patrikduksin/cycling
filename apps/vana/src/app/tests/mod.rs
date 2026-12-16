@@ -24,6 +24,7 @@ mod power;
 mod presentation;
 mod profile_page;
 mod recording;
+mod rides_page;
 mod saved_sensors;
 mod screens;
 mod sensor_links;

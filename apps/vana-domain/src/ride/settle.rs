@@ -34,6 +34,9 @@ pub fn reset(medium: Medium, bulk: &mut impl ReadWrite) -> Result<(), CardRefuse
         crate::kept::refusal(error)
     });
     why!("settle.reset", medium, history);
+    if let Err(error) = crate::kept::hidden::forget(bulk, medium.journal()) {
+        log::warn!(target: "sdk.hidden", "forget_failed error={error:?}");
+    }
     history
 }
 

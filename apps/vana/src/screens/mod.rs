@@ -10,6 +10,7 @@ pub mod phone;
 pub mod power;
 pub mod profile;
 pub mod ride;
+pub mod rides;
 pub mod sensors;
 pub mod sheet;
 pub mod sign;

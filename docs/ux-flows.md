@@ -483,9 +483,9 @@ Home ── MOVE to PROFILE, ACT ──> PROFILE ── ACT on a field ──> e
   └────────────────────────────────┘         └──── BACK ────────┤ MOVE: down a step
 ```
 
-PROFILE sits under Ride on Home, or beside "Just ride" with a workout
-planned; Home still opens on its start, and MOVE from Ride reaches PROFILE
-first. The page lists AGE, WEIGHT and FTP over the seven power zones as watt
+PROFILE sits under Ride on Home beside RIDES, or beside "Just ride" over
+RIDES with a workout planned; Home still opens on its start, and MOVE from
+Ride reaches PROFILE first, then RIDES. The page lists AGE, WEIGHT and FTP over the seven power zones as watt
 ranges with their names (Z1 RECOVERY 0-118 W to Z7 ANAEROBIC 259+ W at FTP
 215), then the heart rates: MAX HR and LTHR once an age is set, LTHR alone
 before. MOVE walks the fields and wraps, ACT or a tap edits the focused one,
@@ -499,6 +499,38 @@ Each step is saved as the terminal's `PROFILE` saves it, so it survives
 turning off at once, and the zones follow it on the page and on the ride.
 An age set here also sets LTHR from it (see
 [training profile](ride-recording.md)).
+
+## Rides
+
+```text
+Home ── MOVE to RIDES, ACT ──> RIDES ── ACT on a ride ──> the ride ── ACT ──> DELETE RIDE?
+  ^                              │ BACK  ^                  │ BACK     ACT: hide it, back to RIDES
+  └──────────────────────────────┘       └──────────────────┘          BACK: the ride
+```
+
+RIDES sits beside PROFILE under Ride on Home, or under PROFILE beside "Just
+ride" with a workout planned. MOVE from Ride reaches PROFILE, then RIDES. It
+opens from Home only, so never during a ride. It lists the rides the journals
+keep, on the card and in internal flash, newest first: each row has the
+start in the device's zone (Tue 15 Dec 9:30, or No date for a ride with
+no clock) over its ride time and distance (1:02:03  24.30 km). Four rows
+show at once, and the heading counts the focused one (2 of 9) when there are
+more. MOVE walks the rows, scrolls and wraps; ACT or a tap opens the focused
+ride; BACK returns Home. It says Reading rides while the journals are read,
+and No rides yet when they hold none.
+
+A ride shows its start over its time, distance, climb, average power, NP
+and average heart rate, with -- for what it did not record. BACK returns to
+RIDES on it. ACT (trash cue) asks DELETE RIDE? over HIDES IT HERE AND FROM
+THE PHONE: ACT hides it and returns to RIDES without it, BACK keeps it. A
+hidden ride leaves this list and the phone's list of rides for good, a
+power-off included, but stays in the journal until the journal is cleared
+(see [ride recording](ride-recording.md#explicit-reclaim)). The trash is
+absent, and the page says SYNC IT TO DELETE IT, on a ride kept in memory
+that the phone has not saved (see [Rides kept in memory](#rides-kept-in-memory)).
+DELETE needs the memory card's FILES store: without it, or when the write
+fails, the ride stays and a toast says NOT DELETED. A ride cannot be hidden
+while one records (NOT WHILE RIDING).
 
 ## Connect phone
 

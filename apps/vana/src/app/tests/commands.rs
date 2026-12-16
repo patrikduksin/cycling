@@ -186,13 +186,14 @@ fn ride_status_reports_the_page_and_home_selection() {
         runtime.command("RIDE STATUS", &mut journal, &mut MustNotWrite, 0, &mut out),
         "OK"
     );
-    // The status widget, Ride, then PROFILE under it; Home opens on Ride.
+    // The status widget, Ride, then PROFILE and RIDES under it; Home opens
+    // on Ride.
     assert!(
-        out.contains(" page=home home_cursor=1 home_stops=3 home_ride=1 pending=0"),
+        out.contains(" page=home home_cursor=1 home_stops=4 home_ride=1 pending=0"),
         "{out}"
     );
     // MOVE past the last of Home's stops comes back to the first.
-    runtime.focus_stop(2);
+    runtime.focus_stop(3);
     runtime.input_received(
         Input::Press {
             role: Role::Move,
@@ -212,7 +213,7 @@ fn ride_status_reports_the_page_and_home_selection() {
     );
     assert!(out.contains(" home_cursor=0 "), "{out}");
     // With a workout planned its card comes between: "Just ride" is third,
-    // and PROFILE beside it last.
+    // and PROFILE and RIDES beside it last.
     runtime.training.today = Some(vana_domain::workout::fixtures::THRESHOLD);
     runtime.compose_shown();
     out.clear();
@@ -223,7 +224,7 @@ fn ride_status_reports_the_page_and_home_selection() {
         500,
         &mut out,
     );
-    assert!(out.contains(" home_stops=4 home_ride=2"), "{out}");
+    assert!(out.contains(" home_stops=5 home_ride=2"), "{out}");
     let mut screen = super::presentation::Screen::new();
     runtime.power(&mut screen.shell, &mut super::power::Switch::new(true), 0);
     // A power sheet covers Home: a harness must not press through it.

@@ -84,12 +84,13 @@ zone 4 fill in black ink with a play disc, the name, `Today's workout ·
 1:04` and a strip of its steps, each as wide as it is long, as tall as it is
 hard and in its power zone's colour. "Just ride" sits under it. With nothing
 planned, one big Ride button. Under the start sits the row of links to the
-rider's pages, PROFILE so far (`home::Link`, id 36): a card-coloured pill
-the row's width, or with a workout planned the word alone beside "Just
-ride", since that screen has no room under it and no shape left for a pill,
-in `focus` while it has the focus. Home opens on the card or on Ride every
-time, with a ring 2 px outside it; MOVE steps to "Just ride", then PROFILE,
-then the widget, and ACT or a tap runs what has the focus. The card starts
+rider's pages, PROFILE and RIDES (`home::Link`, id 36): card-coloured pills
+sharing the row's width, or with a workout planned the words alone, one over
+the other, beside "Just ride", since that screen has no room under it and no
+shape left for a pill, in `focus` while one has the focus. Home opens on the
+card or on Ride every time, with a ring 2 px outside it; MOVE steps to "Just
+ride", then PROFILE, then RIDES, then the widget, and ACT or a tap runs what
+has the focus. The card starts
 the workout, and Ride and "Just ride" start a ride with none, though one
 stays planned.
 There is no Ready page and no fix to wait for. Rolling off on Home starts
@@ -102,6 +103,16 @@ card: each zone's colour as a bar on the card's left edge, `Z4 SWEET SPOT`
 left and `188-202 W` right in `tag`, then the heart rates in `sub`. MOVE
 rings a field. The field being edited fills with `info` in `on_tone` ink,
 and the + and - cues stand beside ACT and MOVE.
+
+RIDES (`compose/builtin/rides.rs`, tiles in `compose/tiles/rides.rs`, ids
+44–46, rows in `screens/rides.rs`) has its heading with `2 of 9` right in
+`sub` when the rides pass its four rows, then a card per ride: the start in
+`LABEL` over the time and distance in `sub`, ringed in `focus` on the
+focused one. Reading rides or No rides yet stand in the first row's place.
+A ride has its start as the heading over one card of six rows, the name left
+in `note` and the value right in `LABEL`, like PROFILE's fields; the trash
+cue stands beside ACT. DELETE RIDE? is the shared question layout: heading,
+two lines of `note`, the red trash beside ACT and back beside BACK.
 
 The swipe-down sheet (`compose/tiles/sheet.rs`) paints its card in the
 look's own colours over the dimmed screen. It shows the brightness bar, lit

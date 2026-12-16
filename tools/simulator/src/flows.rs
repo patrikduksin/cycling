@@ -189,26 +189,38 @@ impl Sim {
         }
     }
 
-    /// From Home, MOVE to PROFILE, the last of its stops, and open it.
+    /// From Home, MOVE to PROFILE, the stop before RIDES, and open it.
     #[track_caller]
     pub fn open_profile_page(&mut self) {
+        self.open_home_link(2, "profile");
+    }
+
+    /// From Home, MOVE to RIDES, the last of its stops, and open it.
+    #[track_caller]
+    pub fn open_rides_page(&mut self) {
+        self.open_home_link(1, "rides");
+    }
+
+    /// Open the Home link `from_end` stops from the end of its focus ring.
+    #[track_caller]
+    fn open_home_link(&mut self, from_end: usize, page: &str) {
         assert!(self.on_home(), "{}", self.screen().text());
         for _ in 0..crate::sim::HOME_STOPS + 2 {
             let (_, status) = self.command("RIDE STATUS");
             let field = |name| status_field(&status, name)?.parse::<usize>().ok();
-            let last = field("home_stops").and_then(|stops| stops.checked_sub(1));
-            if last.is_some() && field("home_cursor") == last {
+            let stop = field("home_stops").and_then(|stops| stops.checked_sub(from_end));
+            if stop.is_some() && field("home_cursor") == stop {
                 self.press(Role::Act);
                 if self.on_home() {
                     self.press(Role::Act);
                 }
-                assert_eq!(self.vana_page(), "profile", "{}", self.screen().text());
+                assert_eq!(self.vana_page(), page, "{}", self.screen().text());
                 return;
             }
             self.press(Role::Move);
         }
         panic!(
-            "PROFILE never takes the focus; screen:\n{}",
+            "{page} never takes the focus; screen:\n{}",
             self.screen().text()
         );
     }

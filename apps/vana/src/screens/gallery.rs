@@ -3,6 +3,7 @@ use super::home::{Home, Strip};
 use super::phone::Shown;
 use super::power::Sheet;
 use super::ride::{ClimbLent, RidePage};
+use super::rides::At;
 use super::sensors::Menu;
 use super::workout::{Page, View};
 use crate::clock::Local;
@@ -148,7 +149,39 @@ const PAGES: &[(&str, &str, Fill)] = &[
         v.rider = vana_domain::ride::rider::Rider::decode([72, 41, 0]).unwrap_or_default();
         profile(v, Some(super::profile::Field::Ftp));
     }),
+    ("rides", "empty", |v| rides(v, At::List, 0)),
+    ("rides", "list", |v| rides(v, At::List, 9)),
+    ("rides", "ride", |v| rides(v, At::Ride, 9)),
+    ("rides", "unsaved", |v| rides(v, At::Ride, 1)),
+    ("rides", "delete", |v| rides(v, At::Asking, 9)),
 ];
+
+/// The RIDES page at `at` over `count` rides, the second focused; a single
+/// ride is one the phone has not confirmed.
+fn rides(view: &mut View<'static>, at: At, count: usize) {
+    use super::rides::{Facts, ROWS, Shown};
+    let ride = |n: usize| Facts {
+        start: Some(1_797_292_800 + 9 * 3600 - n as u64 * 86_400),
+        active_s: 3_723 + n as u32 * 600,
+        distance_m: Some(24_300 + n as u32 * 1_000),
+        ascent_m: n.is_multiple_of(2).then_some(312),
+        avg_power: Some(201),
+        normalized_power: Some(214),
+        avg_heart_bpm: (!n.is_multiple_of(3)).then_some(141),
+        unsaved: count == 1,
+    };
+    let focus = 1.min(count.saturating_sub(1));
+    view.page = Page::Rides;
+    view.show_rides(leak(Shown {
+        at,
+        rows: (0..count.min(ROWS)).map(ride).collect(),
+        first: 0,
+        focus,
+        count,
+        reading: false,
+        ride: ride(focus),
+    }));
+}
 
 const GOES: &[(&str, Goes)] = &[
     ("rides-and-settings", Goes::RidesAndSettings),

@@ -39,6 +39,7 @@ mod radar;
 mod replay;
 mod replay_inputs;
 mod ride_lifecycle;
+mod rides_page;
 mod riding;
 mod saver_mode;
 mod screens;

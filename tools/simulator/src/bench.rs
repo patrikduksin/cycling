@@ -443,8 +443,9 @@ pub(crate) mod scenes {
         sim.init_bulk();
         sim.format_files();
         sim.install_terrain(b"CHILE-TERRAIN-V1", SANTIAGO);
-        // The map's zoom in these scenes depends on when the ride starts.
-        sim.advance(seconds(11));
+        // The map's zoom in these scenes depends on when the ride starts,
+        // and pairing below MOVEs round all of Home's stops first.
+        sim.advance(seconds(11) - crate::sim::PRESS_GAP_MS);
         sim.connect_phone();
         let course = gpx_every_ten_metres(
             origin,

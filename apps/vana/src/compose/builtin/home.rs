@@ -1,6 +1,6 @@
 //! Home, a watch face that starts the ride: one big Ride button, or with a
-//! workout planned for today its card over "Just ride" (`TODAY`), and a
-//! link to PROFILE after the start.
+//! workout planned for today its card over "Just ride" (`TODAY`), and
+//! links to PROFILE and RIDES after the start.
 use super::{Builtin, Nodes};
 use crate::compose::input::{Action, Button, Buttons, Go};
 use crate::compose::node::{Node, Size};
@@ -23,7 +23,7 @@ const BUTTONS: Buttons = Buttons {
 pub const BUILTIN: &Builtin = &Builtin {
     tree: || {
         let units = Size::units;
-        let [row, profile] = links(units(LINK_UNITS));
+        let [row, profile, gap, rides] = links(units(LINK_UNITS));
         home(&[
             Node::col(5, Size::grow(1)),
             space(Size::grow(1)),
@@ -31,6 +31,8 @@ pub const BUILTIN: &Builtin = &Builtin {
             space(units(BETWEEN)),
             row,
             profile,
+            gap,
+            rides,
             space(units(FOOT)),
         ])
     },
@@ -38,7 +40,7 @@ pub const BUILTIN: &Builtin = &Builtin {
 };
 
 /// Home with a workout planned for today. No row is left under "Just
-/// ride", so the link sits beside it, and no shape for its pill.
+/// ride", so the links stack beside it, without the shapes for their pills.
 pub const TODAY: &Builtin = &Builtin {
     tree: || {
         let units = Size::units;
@@ -50,7 +52,9 @@ pub const TODAY: &Builtin = &Builtin {
             Node::row(3, units(JUST_RIDE_UNITS)),
             Node::leaf(START, Begin::JustRide as u8, Size::grow(1)),
             space(units(BETWEEN)),
+            Node::col(2, Size::CONTENT),
             Node::leaf(LINK, link(Opens::Profile, true), Size::CONTENT),
+            Node::leaf(LINK, link(Opens::Rides, true), Size::CONTENT),
             space(units(FOOT)),
         ])
     },
@@ -58,10 +62,12 @@ pub const TODAY: &Builtin = &Builtin {
 };
 
 /// The row of links to the rider's pages under Ride, each an equal share.
-const fn links(size: Size) -> [Node; 2] {
+const fn links(size: Size) -> [Node; 4] {
     [
-        Node::row(1, size),
+        Node::row(3, size),
         Node::leaf(LINK, link(Opens::Profile, false), Size::grow(1)),
+        space(Size::units(BETWEEN)),
+        Node::leaf(LINK, link(Opens::Rides, false), Size::grow(1)),
     ]
 }
 

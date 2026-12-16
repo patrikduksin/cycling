@@ -70,7 +70,8 @@ fn pace(seen: &Seen) -> Pace {
         | Page::LoseRides
         | Page::Done
         | Page::Phone
-        | Page::Profile => true,
+        | Page::Profile
+        | Page::Rides => true,
         Page::Boot | Page::Format => false,
     };
     if still && !seen.busy {
@@ -147,6 +148,7 @@ impl Runtime {
             || self.power.view().is_some()
             || self.cues.busy()
             || self.phone.busy()
+            || self.navigation.page() == Page::Rides && self.rides_reading()
             || self.discovery.searching()
             || system.frame_wanted(now)
             || self.storage_worked

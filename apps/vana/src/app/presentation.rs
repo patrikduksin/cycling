@@ -329,6 +329,7 @@ impl Runtime {
                 }
             }
             Page::Profile => view.show_profile(self.profile_editing),
+            Page::Rides => view.show_rides(&self.rides_shown),
         }
         if page == Page::Ride && view.ride_page == RidePage::Climb {
             // Borrowed from the ride and the look-ahead's own block, not copied.

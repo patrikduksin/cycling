@@ -45,6 +45,7 @@ mod profile_page;
 mod readings;
 mod recording;
 mod ride_control;
+mod rides_page;
 mod seen;
 mod sheet;
 mod storage;
@@ -134,6 +135,9 @@ pub struct Runtime {
     clock_set: Option<firmware_services::network_time::Anchor>,
     /// The PROFILE field being edited, while one is.
     profile_editing: Option<crate::screens::profile::Field>,
+    /// Where the rider is on the RIDES page, and what it shows this frame.
+    rides_page: rides_page::RidesPage,
+    rides_shown: crate::screens::rides::Shown,
 }
 
 #[cfg(not(target_os = "none"))]
@@ -240,6 +244,8 @@ impl Runtime {
             device,
             clock_set: None,
             profile_editing: None,
+            rides_page: rides_page::RidesPage::NEW,
+            rides_shown: crate::screens::rides::Shown::EMPTY,
         }
     }
 

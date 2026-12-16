@@ -60,6 +60,7 @@ impl Runtime {
             // The reset has reported its outcome already; a card that
             // refuses keeps the old records, as a card that is out does.
             let _ = settle::reset(medium, bulk);
+            self.relist(medium);
         }
         if self.ride.open_pass(&serviced, now, &sample) {
             self.notices.clear_lap_toast();

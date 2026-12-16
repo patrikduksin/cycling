@@ -258,6 +258,7 @@ impl Runtime {
         match page {
             Page::Sensors => self.open_sensors(ant, now),
             Page::Profile => self.open_profile_page(),
+            Page::Rides => self.open_rides_page(),
             page => self.navigation.go(To::Page(page)),
         }
     }
@@ -287,6 +288,7 @@ impl Runtime {
                 .phone_shown()
                 .map_or(ScreenId::PhoneWindow, |shown| shown.screen()),
             ScreenId::ProfileView => self.profile_shown().screen(),
+            ScreenId::RidesList => self.rides_screen(),
             id => id,
         }
     }
@@ -362,12 +364,17 @@ impl<A: Ant> Owners for Carried<'_, A> {
             (Page::Boot, OnPage::Back) => runtime.navigation.go(To::Page(runtime.first_page())),
             (Page::Phone, act) if !held => runtime.phone_page_act(act),
             (Page::Profile, act) if !held => runtime.profile_page_act(act, self.now),
+            (Page::Rides, act) if !held => runtime.rides_page_act(act, self.now),
             _ => why!("compose.unowned", act),
         }
     }
 
     fn list(&mut self, act: ListAct) {
-        why!("compose.unowned", act);
+        let runtime = &mut *self.runtime;
+        match runtime.navigation.page() {
+            Page::Rides if !self.held => runtime.rides_list_act(act),
+            _ => why!("compose.unowned", act),
+        }
     }
 
     fn sheet(&mut self, act: SheetAct) {

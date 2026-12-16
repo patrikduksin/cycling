@@ -39,6 +39,8 @@ pub enum Page {
     Phone,
     /// The rider's age, weight and FTP, and the zones they give.
     Profile,
+    /// The kept rides, one of them, and the question that deletes it.
+    Rides,
 }
 
 impl Page {
@@ -54,6 +56,7 @@ impl Page {
             Self::LoseRides => "lose_rides",
             Self::Phone => "phone",
             Self::Profile => "profile",
+            Self::Rides => "rides",
         }
     }
 }
@@ -106,6 +109,8 @@ pub(super) enum Extra<'a> {
     Phone(super::phone::Shown),
     /// The profile field being edited, if any.
     Profile(Option<super::profile::Field>),
+    /// The RIDES page, refreshed by the runtime before the frame.
+    Rides(&'a super::rides::Shown),
 }
 
 /// `$name` is the variant's field, or none when `$pat` is another variant.
@@ -132,6 +137,7 @@ impl<'a> Extra<'a> {
         done -> &'a super::done::Done = Self::Done(done) => *done;
         phone -> super::phone::Shown = Self::Phone(shown) => *shown;
         profile_editing -> Option<super::profile::Field> = Self::Profile(editing) => *editing;
+        rides -> &'a super::rides::Shown = Self::Rides(shown) => *shown;
     }
 }
 
@@ -187,7 +193,7 @@ impl Extra<'_> {
             Self::Workout(chart) => Painted::Workout(chart),
             Self::Map(map) => Painted::Map(map.as_ref()),
             Self::Home(home) => Painted::Home(&home.strip),
-            Self::Sensors(_) | Self::Phone(_) | Self::Profile(_) => Painted::None,
+            Self::Sensors(_) | Self::Phone(_) | Self::Profile(_) | Self::Rides(_) => Painted::None,
             Self::Done(done) => Painted::Done(done),
         }
     }
@@ -711,6 +717,16 @@ impl<'a> View<'a> {
         Some(super::profile::Shown::of(self.profile, self.rider, editing))
     }
 
+    /// Show the RIDES page as `shown` has it.
+    pub fn show_rides(&mut self, shown: &'a super::rides::Shown) {
+        self.extra = Extra::Rides(shown);
+    }
+
+    /// What the RIDES page shows, while it shows.
+    pub(super) fn rides_page(&self) -> Option<&'a super::rides::Shown> {
+        self.extra.rides()
+    }
+
     /// Show the sensor page `menu` is on.
     pub fn show_sensors(&mut self, menu: &'a super::sensors::Menu) {
         self.extra = Extra::Sensors(menu);
@@ -817,7 +833,8 @@ impl<'a> View<'a> {
             | Page::Done
             | Page::LoseRides
             | Page::Phone
-            | Page::Profile => true,
+            | Page::Profile
+            | Page::Rides => true,
             Page::Sensors => !self.bar_has_room(),
             _ => self.paused_screen_shown(),
         }
@@ -934,8 +951,9 @@ impl<'a> View<'a> {
         match (self.sensor_pages(), self.phone()) {
             (Some(menu), _) if id == crate::compose::builtin::ScreenId::Sensors => menu.screen(),
             (_, Some(shown)) if self.page == Page::Phone => shown.screen(),
-            _ => match self.profile_page() {
-                Some(shown) if self.page == Page::Profile => shown.screen(),
+            _ => match (self.profile_page(), self.rides_page()) {
+                (Some(shown), _) if self.page == Page::Profile => shown.screen(),
+                (_, Some(shown)) if self.page == Page::Rides => shown.screen(),
                 _ => id,
             },
         }

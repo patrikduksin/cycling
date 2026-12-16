@@ -599,7 +599,7 @@ impl Runtime {
         // Wrapped as `tick` wraps them, so the storage code both reach is
         // built once.
         let (store, bulk) = (&mut Touched::new(store), &mut Touched::new(bulk));
-        self.hide_asked(bulk, now);
+        self.hide_asked(store, bulk, now);
         match self.phone.wanted.take() {
             Some(Some(mode)) => self.begin_session(mode, ap, now),
             Some(None) => self.end_session(Closed::Rider),
@@ -761,7 +761,7 @@ impl Runtime {
     fn index_step(&mut self, store: &mut impl RideStorage, bulk: &mut impl ReadWrite, now: u64) {
         if !self.recorder_busy() {
             let ready = self.ride.bulk().status().usable();
-            self.phone.w().hidden.service(ready, bulk, now);
+            self.phone.w().hidden.service(ready, bulk, store, now);
         }
         let mut budget = READS_PER_STEP;
         for (index, medium) in MEDIA.into_iter().enumerate() {
@@ -814,8 +814,7 @@ impl Runtime {
     /// Rides are still being listed, or the hidden ones read.
     fn indexing(&self) -> bool {
         self.phone.work.as_deref().is_some_and(|work| {
-            work.indexes.iter().any(|index| !index.done())
-                || work.hidden.store() == kept::hidden::Store::Unread
+            work.indexes.iter().any(|index| !index.done()) || work.hidden.reading()
         })
     }
 

@@ -59,7 +59,7 @@ impl Runtime {
         for medium in serviced.reset.into_iter().flatten() {
             // The reset has reported its outcome already; a card that
             // refuses keeps the old records, as a card that is out does.
-            let _ = settle::reset(medium, bulk);
+            let _ = settle::reset(medium, bulk, store.hidden_region());
             self.relist(medium);
         }
         if self.ride.open_pass(&serviced, now, &sample) {

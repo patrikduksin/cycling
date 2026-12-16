@@ -197,6 +197,10 @@ impl<M: RideStorage + ?Sized> RideStorage for Touched<'_, M> {
         self.touched = true;
         self.media.ride_commit_slot(slot, commit)
     }
+    fn hidden_region(&mut self) -> impl OwnedFlash + '_ {
+        self.touched = true;
+        self.media.hidden_region()
+    }
 }
 
 impl<M: ReadWrite + ?Sized> ReadWrite for Touched<'_, M> {

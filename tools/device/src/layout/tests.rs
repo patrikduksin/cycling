@@ -77,7 +77,7 @@ fn the_c606_manifest_caps_images_below_the_owned_ranges() {
             size: 0xF000 - 0x8000
         }
     );
-    assert_eq!(layout.owned.len(), 5);
+    assert_eq!(layout.owned.len(), 6);
     assert_eq!(layout.flash_size, 16 << 20);
 }
 

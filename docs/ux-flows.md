@@ -528,8 +528,9 @@ power-off included, but stays in the journal until the journal is cleared
 (see [ride recording](ride-recording.md#explicit-reclaim)). The trash is
 absent, and the page says SYNC IT TO DELETE IT, on a ride kept in memory
 that the phone has not saved (see [Rides kept in memory](#rides-kept-in-memory)).
-DELETE needs the memory card's FILES store: without it, or when the write
-fails, the ride stays and a toast says NOT DELETED. A ride cannot be hidden
+A ride on the internal journal is hidden in internal flash, card or not; a
+ride on the memory card needs its FILES store. Without it, or when the
+write fails, the ride stays and a toast says NOT DELETED. A ride cannot be hidden
 while one records (NOT WHILE RIDING).
 
 ## Connect phone

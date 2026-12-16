@@ -1,7 +1,10 @@
 //! The rides the rider deleted on the device, which the RIDES page and the
 //! phone's listing leave out. Their records stay in the journal until it is
-//! cleared; only this list of keys is written. One file on FILES,
-//! `hidden-rides.dat`, beside the course.
+//! cleared; only this list of keys is written, each journal's keys beside
+//! its rides: the bulk log's in one file on FILES, `hidden-rides.dat`,
+//! beside the course, and the internal journal's in internal flash
+//! ([`internal`]), so a device without a card keeps them. Where a key lives
+//! never depends on the card.
 //!
 //! Persisted, little-endian:
 //!
@@ -20,14 +23,20 @@
 //! read or written over, and nothing more can be hidden while it stays. A
 //! file of this version that does not decode is damaged: it hides nothing,
 //! and the next hide replaces it. Ride ids start over when a journal is
-//! cleared, and [`forget`] then drops that journal's keys.
+//! cleared, and [`forget`] (or [`internal::forget`]) then drops that
+//! journal's keys. The file keeps bulk keys only; internal keys an earlier
+//! build left in it are read as none and dropped by the next save.
 use super::{RETRY_MS, StoreError};
 use crate::ride::index::Activity;
+use crate::ride::storage::RideStorage;
 use crate::ride::{another_version, medium::Medium};
 use device_api::bulk::{ReadWrite, SECTOR_SIZE};
 use firmware_services::checksum::crc32;
 use firmware_services::le::{get_u32, put_u32};
+use firmware_services::storage::Tip;
 use firmware_services::{files, volume};
+
+pub mod internal;
 
 const FILE: &str = "hidden-rides.dat";
 pub const VERSION: u8 = 1;
@@ -222,19 +231,20 @@ pub fn forget(media: &mut impl ReadWrite, journal: u8) -> Result<(), StoreError>
     save(media, &kept)
 }
 
-/// What the file held when it was last read or written.
+/// What one journal's store held when it was last read or written.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Store {
     /// Not read yet, or to be read again.
     #[default]
     Unread,
-    /// The keys in memory are the stored ones, or there is no file.
+    /// The keys in memory are the stored ones, or there is no record.
     Kept,
-    /// No card, no FILES volume or no formatted file store.
+    /// No card, no FILES volume or no formatted file store; or a device
+    /// with no region for the internal journal's.
     Unavailable,
-    /// A file of this version that does not decode: it hides nothing.
+    /// A record of this version that does not decode: it hides nothing.
     Damaged,
-    /// A file of another version: it hides nothing and stays.
+    /// A record of another version: it hides nothing and stays.
     Foreign,
 }
 
@@ -250,42 +260,36 @@ impl Store {
     }
 }
 
-/// The hidden rides in memory, read from the file and written through it.
+/// One journal's hidden rides in memory, as its store last gave them.
 #[derive(Clone, Debug, Default)]
-pub struct Hidden {
+struct Kept {
     keys: Keys,
     store: Store,
     retry_at: u64,
-    /// The bulk medium was usable at the last service.
-    card_ready: bool,
 }
 
-impl Hidden {
-    pub const fn new() -> Self {
+impl Kept {
+    const fn new() -> Self {
         Self {
             keys: Keys::new(),
             store: Store::Unread,
             retry_at: 0,
-            card_ready: false,
         }
     }
 
-    pub fn store(&self) -> Store {
-        self.store
-    }
-
-    /// Read the file again at the next service: something else, such as a
-    /// clear, may have changed it.
-    pub fn reread(&mut self) {
+    fn reread(&mut self) {
         self.store = Store::Unread;
         self.retry_at = 0;
     }
 
-    pub fn hides(&self, key: &Key) -> bool {
-        self.keys.contains(key)
+    fn due(&self, now: u64) -> bool {
+        self.store == Store::Unread && now >= self.retry_at
     }
 
     fn took(&mut self, result: Result<Keys, StoreError>, now: u64) {
+        if let Err(error) = result {
+            log::warn!(target: "sdk.hidden", "load_failed error={error:?}");
+        }
         self.keys.clear();
         self.store = match result {
             Ok(keys) => {
@@ -302,54 +306,157 @@ impl Hidden {
         };
     }
 
-    /// Read the file while it is unread, or once the card that was not
-    /// ready is; `ready` says whether it is now. Whether it read.
-    pub fn service(&mut self, ready: bool, media: &mut impl ReadWrite, now: u64) -> bool {
-        if ready && !self.card_ready && self.store == Store::Unavailable {
-            self.store = Store::Unread;
+    /// Whether a save may replace what the store holds.
+    fn writable(&self) -> Result<(), StoreError> {
+        match self.store {
+            Store::Kept | Store::Damaged => Ok(()),
+            Store::Foreign => Err(StoreError::Foreign),
+            Store::Unread => Err(StoreError::Media),
+            Store::Unavailable => Err(StoreError::Unavailable),
         }
-        self.card_ready = ready;
-        if self.store != Store::Unread || now < self.retry_at {
-            return false;
-        }
-        let result = load(media);
-        if let Err(error) = result {
-            log::warn!(target: "sdk.hidden", "load_failed error={error:?}");
-        }
-        self.took(result, now);
-        true
     }
 
-    /// Hide `key`, saved before it counts. A full list makes room by
-    /// dropping the oldest key `listed` no longer finds, else the oldest.
-    pub fn hide(
-        &mut self,
-        key: Key,
-        listed: impl Fn(&Key) -> bool,
-        media: &mut impl ReadWrite,
-        now: u64,
-    ) -> Result<(), StoreError> {
-        if self.hides(&key) {
-            return Ok(());
-        }
-        if matches!(self.store, Store::Unread | Store::Unavailable) {
-            self.took(load(media), now);
-        }
-        match self.store {
-            Store::Kept | Store::Damaged => {}
-            Store::Foreign => return Err(StoreError::Foreign),
-            Store::Unread => return Err(StoreError::Media),
-            Store::Unavailable => return Err(StoreError::Unavailable),
-        }
+    /// The keys with `key` added. A full list makes room by dropping the
+    /// oldest key `listed` no longer finds, else the oldest.
+    fn with(&self, key: Key, listed: impl Fn(&Key) -> bool) -> Keys {
         let mut keys = self.keys.clone();
         if keys.is_full() {
             let at = keys.iter().position(|key| !listed(key)).unwrap_or(0);
             keys.remove(at);
         }
         let _ = keys.push(key);
-        save(media, &keys)?;
+        keys
+    }
+
+    fn saved(&mut self, keys: Keys) {
         self.keys = keys;
         self.store = Store::Kept;
+    }
+}
+
+/// The hidden rides in memory, read from each journal's store and written
+/// through it: the internal journal's from internal flash, the bulk log's
+/// from the card's file.
+#[derive(Clone, Debug, Default)]
+pub struct Hidden {
+    internal: Kept,
+    /// The scan of the internal region the next save follows.
+    tip: Option<Tip>,
+    bulk: Kept,
+    /// The bulk medium was usable at the last service.
+    card_ready: bool,
+}
+
+impl Hidden {
+    pub const fn new() -> Self {
+        Self {
+            internal: Kept::new(),
+            tip: None,
+            bulk: Kept::new(),
+            card_ready: false,
+        }
+    }
+
+    /// What the store of `journal` (`b'i'` or `b'b'`) held when last read.
+    pub fn store(&self, journal: u8) -> Store {
+        self.kept(journal).store
+    }
+
+    /// A store is still to be read.
+    pub fn reading(&self) -> bool {
+        self.internal.store == Store::Unread || self.bulk.store == Store::Unread
+    }
+
+    /// Read both stores again at the next service: something else, such
+    /// as a clear, may have changed them.
+    pub fn reread(&mut self) {
+        self.internal.reread();
+        self.bulk.reread();
+    }
+
+    pub fn hides(&self, key: &Key) -> bool {
+        self.kept(key.journal).keys.contains(key)
+    }
+
+    fn kept(&self, journal: u8) -> &Kept {
+        match journal {
+            b'i' => &self.internal,
+            _ => &self.bulk,
+        }
+    }
+
+    fn load_internal(&mut self, store: &mut impl RideStorage, now: u64) {
+        let (tip, result) = internal::load(store.hidden_region());
+        self.tip = tip;
+        self.internal.took(result, now);
+    }
+
+    fn load_bulk(&mut self, media: &mut impl ReadWrite, now: u64) {
+        let result = load(media).map(|mut keys| {
+            keys.retain(|key| key.journal == b'b');
+            keys
+        });
+        self.bulk.took(result, now);
+    }
+
+    /// Read each store while it is unread, and the card's once the card
+    /// that was not ready is; `ready` says whether it is now. Whether it
+    /// read.
+    pub fn service(
+        &mut self,
+        ready: bool,
+        media: &mut impl ReadWrite,
+        store: &mut impl RideStorage,
+        now: u64,
+    ) -> bool {
+        if ready && !self.card_ready && self.bulk.store == Store::Unavailable {
+            self.bulk.store = Store::Unread;
+        }
+        self.card_ready = ready;
+        let mut read = false;
+        if self.internal.due(now) {
+            self.load_internal(store, now);
+            read = true;
+        }
+        if self.bulk.due(now) {
+            self.load_bulk(media, now);
+            read = true;
+        }
+        read
+    }
+
+    /// Hide `key`, saved in its journal's store before it counts. A full
+    /// list makes room by dropping the oldest key of that journal `listed`
+    /// no longer finds, else its oldest.
+    pub fn hide(
+        &mut self,
+        key: Key,
+        listed: impl Fn(&Key) -> bool,
+        media: &mut impl ReadWrite,
+        store: &mut impl RideStorage,
+        now: u64,
+    ) -> Result<(), StoreError> {
+        if self.hides(&key) {
+            return Ok(());
+        }
+        if key.journal == b'i' {
+            if matches!(self.internal.store, Store::Unread | Store::Unavailable) {
+                self.load_internal(store, now);
+            }
+            self.internal.writable()?;
+            let keys = self.internal.with(key, listed);
+            let tip = self.tip.ok_or(StoreError::Media)?;
+            self.tip = Some(internal::save(store.hidden_region(), tip, &keys)?);
+            self.internal.saved(keys);
+            return Ok(());
+        }
+        if matches!(self.bulk.store, Store::Unread | Store::Unavailable) {
+            self.load_bulk(media, now);
+        }
+        self.bulk.writable()?;
+        let keys = self.bulk.with(key, listed);
+        save(media, &keys)?;
+        self.bulk.saved(keys);
         Ok(())
     }
 }
@@ -357,7 +464,8 @@ impl Hidden {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{formatted, put};
+    use crate::testing::{JournalFlash, formatted, put};
+    use firmware_services::storage::AppStorage;
 
     fn key(ride_id: u32) -> Key {
         Key {
@@ -402,65 +510,176 @@ mod tests {
         assert_eq!(decode(&other), Err(StoreError::Foreign));
     }
 
+    fn internal(ride_id: u32) -> Key {
+        Key {
+            journal: b'i',
+            ..key(ride_id)
+        }
+    }
+
+    /// The internal region of a device with no other reservation.
+    fn region() -> JournalFlash {
+        JournalFlash::of(device_api::storage::Region::Hidden)
+    }
+
     #[test]
     fn the_list_holds_its_capacity_and_drops_a_ride_no_longer_listed_first() {
         let mut card = formatted();
+        let mut flash = region();
+        let store = &mut AppStorage::new(&mut flash);
         let mut hidden = Hidden::new();
-        assert!(hidden.service(true, &mut card, 0));
-        assert_eq!(hidden.store(), Store::Kept);
+        assert!(hidden.service(true, &mut card, store, 0));
+        assert_eq!(hidden.store(b'b'), Store::Kept);
         for ride in 1..=CAPACITY as u32 {
-            hidden.hide(key(ride), |_| true, &mut card, 0).unwrap();
+            hidden
+                .hide(key(ride), |_| true, &mut card, store, 0)
+                .unwrap();
         }
         assert_eq!(load(&mut card).unwrap().len(), CAPACITY);
         let max = bytes(&load(&mut card).unwrap()).len();
         assert_eq!(max, MAX_SIZE);
         // Ride 5 has left the list: it makes room first.
         hidden
-            .hide(key(40), |key| key.ride_id != 5, &mut card, 0)
+            .hide(key(40), |key| key.ride_id != 5, &mut card, store, 0)
             .unwrap();
         assert!(!hidden.hides(&key(5)) && hidden.hides(&key(1)) && hidden.hides(&key(40)));
         // Every ride still listed: the oldest goes.
-        hidden.hide(key(41), |_| true, &mut card, 0).unwrap();
+        hidden.hide(key(41), |_| true, &mut card, store, 0).unwrap();
         assert!(!hidden.hides(&key(1)) && hidden.hides(&key(41)));
         assert_eq!(load(&mut card).unwrap().len(), CAPACITY);
+        // The internal journal's list is its own, and as long.
+        for ride in 1..=CAPACITY as u32 + 1 {
+            hidden
+                .hide(internal(ride), |_| true, &mut card, store, 0)
+                .unwrap();
+        }
+        assert!(!hidden.hides(&internal(1)) && hidden.hides(&internal(33)));
+        assert!(hidden.hides(&key(41)), "the card's list is untouched");
+        assert_eq!(
+            internal::load(store.hidden_region()).1.unwrap().len(),
+            CAPACITY
+        );
     }
 
     #[test]
-    fn hidden_rides_survive_a_reopen_and_a_clear_forgets_its_journal() {
+    fn each_journal_keeps_its_keys_beside_its_rides_and_a_clear_forgets_its_own() {
         let mut card = formatted();
-        let internal = Key {
-            journal: b'i',
-            ..key(7)
-        };
+        let mut flash = region();
         let mut hidden = Hidden::new();
-        hidden.hide(key(3), |_| true, &mut card, 0).unwrap();
-        hidden.hide(internal, |_| true, &mut card, 0).unwrap();
+        let store = &mut AppStorage::new(&mut flash);
+        hidden.hide(key(3), |_| true, &mut card, store, 0).unwrap();
+        hidden
+            .hide(internal(7), |_| true, &mut card, store, 0)
+            .unwrap();
+        assert_eq!(load(&mut card).unwrap().as_slice(), &[key(3)]);
+        assert_eq!(
+            internal::load(store.hidden_region()).1.unwrap().as_slice(),
+            &[internal(7)]
+        );
         let mut reopened = Hidden::new();
-        reopened.service(true, &mut card, 0);
-        assert!(reopened.hides(&key(3)) && reopened.hides(&internal));
-        assert!(!reopened.hides(&key(4)));
+        reopened.service(true, &mut card, store, 0);
+        assert!(reopened.hides(&key(3)) && reopened.hides(&internal(7)));
+        assert!(!reopened.hides(&key(4)) && !reopened.hides(&internal(3)));
         forget(&mut card, b'b').unwrap();
-        assert_eq!(load(&mut card).unwrap().as_slice(), &[internal]);
-        forget(&mut card, b'i').unwrap();
         assert!(load(&mut card).unwrap().is_empty());
+        internal::forget(store.hidden_region()).unwrap();
+        reopened.reread();
+        reopened.service(true, &mut card, store, 0);
+        assert!(!reopened.hides(&key(3)) && !reopened.hides(&internal(7)));
         let mut sector = [0; SECTOR_SIZE];
-        let mut store = volume::open(&mut card, &volume::FILES, &mut sector).unwrap();
-        let dir = files::mount(&mut store, &mut sector).unwrap();
-        assert_eq!(dir.find(&mut store, &name(), &mut sector), Ok(None));
+        let mut files = volume::open(&mut card, &volume::FILES, &mut sector).unwrap();
+        let dir = files::mount(&mut files, &mut sector).unwrap();
+        assert_eq!(dir.find(&mut files, &name(), &mut sector), Ok(None));
+    }
+
+    #[test]
+    fn without_a_card_the_internal_journal_still_hides() {
+        let mut blank = crate::testing::Region::default();
+        let mut flash = region();
+        let mut hidden = Hidden::new();
+        let store = &mut AppStorage::new(&mut flash);
+        hidden.service(false, &mut blank, store, 0);
+        assert_eq!(
+            (hidden.store(b'i'), hidden.store(b'b')),
+            (Store::Kept, Store::Unavailable)
+        );
+        hidden
+            .hide(internal(2), |_| true, &mut blank, store, 0)
+            .unwrap();
+        assert_eq!(
+            hidden.hide(key(2), |_| true, &mut blank, store, 0),
+            Err(StoreError::Unavailable)
+        );
+        let mut reopened = Hidden::new();
+        reopened.service(false, &mut blank, store, 0);
+        assert!(reopened.hides(&internal(2)) && !reopened.hides(&key(2)));
+    }
+
+    #[test]
+    fn internal_keys_an_earlier_build_left_on_the_card_hide_nothing() {
+        let mut card = formatted();
+        put(&mut card, FILE, &bytes(&[internal(4), key(5)]));
+        let mut flash = region();
+        let store = &mut AppStorage::new(&mut flash);
+        let mut hidden = Hidden::new();
+        hidden.service(true, &mut card, store, 0);
+        assert!(!hidden.hides(&internal(4)) && hidden.hides(&key(5)));
+        hidden.hide(key(6), |_| true, &mut card, store, 0).unwrap();
+        assert_eq!(load(&mut card).unwrap().as_slice(), &[key(5), key(6)]);
+    }
+
+    #[test]
+    fn a_foreign_region_refuses_internal_hides_and_is_kept() {
+        let mut card = formatted();
+        let mut flash = region();
+        let mut other = [0; MAX_SIZE];
+        let n = encode(&[internal(1)], &mut other);
+        other[4] = VERSION + 1;
+        firmware_services::storage::Journal::new(&mut flash, device_api::storage::Region::Hidden)
+            .save(&other[..n])
+            .unwrap();
+        let before = flash.bytes.clone();
+        let store = &mut AppStorage::new(&mut flash);
+        let mut hidden = Hidden::new();
+        hidden.service(true, &mut card, store, 0);
+        assert_eq!(hidden.store(b'i'), Store::Foreign);
+        assert!(!hidden.hides(&internal(1)));
+        assert_eq!(
+            hidden.hide(internal(2), |_| true, &mut card, store, 0),
+            Err(StoreError::Foreign)
+        );
+        hidden.hide(key(2), |_| true, &mut card, store, 0).unwrap();
+        assert_eq!(flash.bytes, before, "never written over");
+    }
+
+    #[test]
+    fn without_the_region_internal_hides_are_refused() {
+        let mut card = formatted();
+        let mut absent = device_api::Absent;
+        let store = &mut AppStorage::new(&mut absent);
+        let mut hidden = Hidden::new();
+        hidden.service(true, &mut card, store, 0);
+        assert_eq!(hidden.store(b'i'), Store::Unavailable);
+        assert_eq!(
+            hidden.hide(internal(1), |_| true, &mut card, store, 0),
+            Err(StoreError::Unavailable)
+        );
     }
 
     #[test]
     fn a_foreign_file_is_refused_and_kept() {
         let mut card = formatted();
+        let mut flash = region();
+        let store = &mut AppStorage::new(&mut flash);
         let mut foreign = bytes(&[key(1)]);
         foreign[4] = VERSION + 1;
         put(&mut card, FILE, &foreign);
         let mut hidden = Hidden::new();
-        hidden.service(true, &mut card, 0);
-        assert_eq!(hidden.store(), Store::Foreign);
+        hidden.service(true, &mut card, store, 0);
+        assert_eq!(hidden.store(b'b'), Store::Foreign);
         assert!(!hidden.hides(&key(1)));
         assert_eq!(
-            hidden.hide(key(2), |_| true, &mut card, 0),
+            hidden.hide(key(2), |_| true, &mut card, store, 0),
             Err(StoreError::Foreign)
         );
         assert_eq!(save(&mut card, &[key(2)]), Err(StoreError::Foreign));
@@ -471,30 +690,37 @@ mod tests {
     #[test]
     fn a_damaged_file_hides_nothing_and_the_next_hide_replaces_it() {
         let mut card = formatted();
+        let mut flash = region();
+        let store = &mut AppStorage::new(&mut flash);
         let mut damaged = bytes(&[key(1)]);
         damaged[10] ^= 1;
         put(&mut card, FILE, &damaged);
         let mut hidden = Hidden::new();
-        hidden.service(true, &mut card, 0);
-        assert_eq!(hidden.store(), Store::Damaged);
+        hidden.service(true, &mut card, store, 0);
+        assert_eq!(hidden.store(b'b'), Store::Damaged);
         assert_eq!(forget(&mut card, b'b'), Ok(()));
-        hidden.hide(key(2), |_| true, &mut card, 0).unwrap();
+        hidden.hide(key(2), |_| true, &mut card, store, 0).unwrap();
         assert_eq!(load(&mut card).unwrap().as_slice(), &[key(2)]);
     }
 
     #[test]
-    fn without_a_file_store_nothing_is_hidden_until_the_card_is_ready() {
+    fn without_a_file_store_no_bulk_ride_is_hidden_until_the_card_is_ready() {
         let mut blank = crate::testing::Region::default();
+        let mut flash = region();
+        let store = &mut AppStorage::new(&mut flash);
         let mut hidden = Hidden::new();
-        hidden.service(false, &mut blank, 0);
-        assert_eq!(hidden.store(), Store::Unavailable);
+        hidden.service(false, &mut blank, store, 0);
+        assert_eq!(hidden.store(b'b'), Store::Unavailable);
         assert_eq!(
-            hidden.hide(key(1), |_| true, &mut blank, 0),
+            hidden.hide(key(1), |_| true, &mut blank, store, 0),
             Err(StoreError::Unavailable)
         );
         let mut card = formatted();
-        assert!(!hidden.service(false, &mut card, 0), "still not ready");
-        assert!(hidden.service(true, &mut card, 0), "read once it is");
-        assert_eq!(hidden.store(), Store::Kept);
+        assert!(
+            !hidden.service(false, &mut card, store, 0),
+            "still not ready"
+        );
+        assert!(hidden.service(true, &mut card, store, 0), "read once it is");
+        assert_eq!(hidden.store(b'b'), Store::Kept);
     }
 }

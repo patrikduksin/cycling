@@ -4,6 +4,7 @@ use crate::ride::log::Summary;
 use crate::ride::medium::Medium;
 use crate::workout::player::Player;
 use device_api::bulk::ReadWrite;
+use device_api::storage::OwnedFlash;
 use firmware_services::why;
 
 #[derive(Clone, Copy)]
@@ -26,9 +27,19 @@ pub fn settle(ends: [Option<Saved<'_>>; 2], bulk: &mut impl ReadWrite) {
     }
 }
 
+/// Forget what is kept of `medium`'s rides, as its ride ids start over: its
+/// records on FILES, and the internal journal's hidden rides in `hidden`.
+/// Only the card's refusal fails it.
 /// `#[inline(never)]` keeps the FILES buffers out of the callers' frames.
 #[inline(never)]
-pub fn reset(medium: Medium, bulk: &mut impl ReadWrite) -> Result<(), CardRefused> {
+pub fn reset(
+    medium: Medium,
+    bulk: &mut impl ReadWrite,
+    hidden: impl OwnedFlash,
+) -> Result<(), CardRefused> {
+    if medium == Medium::Internal {
+        forget_internal(hidden);
+    }
     let history = crate::workout::history::forget(bulk, medium.journal()).or_else(|error| {
         log::warn!(target: "sdk.workout", "history_forget_failed error={}", error.name());
         crate::kept::refusal(error)
@@ -38,6 +49,14 @@ pub fn reset(medium: Medium, bulk: &mut impl ReadWrite) -> Result<(), CardRefuse
         log::warn!(target: "sdk.hidden", "forget_failed error={error:?}");
     }
     history
+}
+
+/// Forget the internal journal's hidden rides, which internal flash keeps
+/// whether or not there is a card.
+pub fn forget_internal(hidden: impl OwnedFlash) {
+    if let Err(error) = crate::kept::hidden::internal::forget(hidden) {
+        log::warn!(target: "sdk.hidden", "forget_failed journal=i error={error:?}");
+    }
 }
 
 fn save(ride: &Saved<'_>, bulk: &mut impl ReadWrite) {

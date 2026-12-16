@@ -132,16 +132,23 @@ cargo dev files rm rides/ --export .local/exports/<export-id>
   accepts, still erases through the recorder, with no intent.
 - DELETE on the device's RIDES page ([UX flows](ux-flows.md#rides)) removes
   nothing: it hides the ride, and its records stay in the journal until the
-  journal clears. The hidden set is `hidden-rides.dat` in the card's FILES
-  store ([kept/hidden.rs](../apps/vana-domain/src/kept/hidden.rs)), a
-  record of its own with its own version byte: magic `VHID`, version 1, the
-  key length (13), a count, then up to 32 keys and a CRC. A key names a ride
-  by journal, ride id, START slot and start second, so a clear's new rides
-  never match an old key. A full set gives up the oldest key whose ride is
-  no longer listed, else the oldest. A Clear forgets its journal's keys with
-  its other FILES records. A damaged file hides nothing and the next DELETE
-  replaces it; a file of another version is never read or written, and
-  DELETE then answers NOT DELETED. Hidden rides leave `/api/activities`,
+  journal clears. Each journal's hidden set sits beside its rides
+  ([kept/hidden.rs](../apps/vana-domain/src/kept/hidden.rs)), a record of
+  its own with its own version byte: magic `VHID`, version 1, the key length
+  (13), a count, then up to 32 keys and a CRC. The bulk journal's is
+  `hidden-rides.dat` in the card's FILES store. The internal journal's is
+  the newest record of a two-sector journal in the internal flash's
+  `hidden` reservation (`0x1A000`, 8 KiB, in the coredump partition's
+  unused part), so DELETE works without a card or with one never
+  initialized. A key names a ride by journal, ride id, START slot and start
+  second, so a clear's new rides never match an old key. A full set gives up
+  the oldest key whose ride is no longer listed, else the oldest. A Clear
+  forgets its journal's keys, the internal journal's whether or not a card
+  is in. A damaged file or region hides nothing and the next DELETE replaces
+  it; one of another version is never read or written, and DELETE then
+  answers NOT DELETED. The set in memory changes only after its write
+  succeeds. Internal keys an earlier build left in the card's file hide
+  nothing. Hidden rides leave `/api/activities`,
   their FIT download answers 404, and the device's RIDES list skips them.
   The host's `get rides/` still exports them: the export is the journal.
 - After a bulk Clear's failure or timeout, restart, wait for scanning, inspect

@@ -97,7 +97,12 @@ impl Runtime {
     }
 
     /// Write the hide the page asked for, saved before it counts.
-    pub(super) fn hide_asked(&mut self, bulk: &mut impl ReadWrite, now: u64) {
+    pub(super) fn hide_asked(
+        &mut self,
+        store: &mut impl RideStorage,
+        bulk: &mut impl ReadWrite,
+        now: u64,
+    ) {
         let Some(work) = self.phone.work.as_deref_mut() else {
             return;
         };
@@ -113,7 +118,7 @@ impl Runtime {
                 .zip(indexes.iter())
                 .any(|(medium, index)| index.rides().any(|ride| Key::of(medium, ride) == *key))
         };
-        let result = hidden.hide(key, listed, bulk, now);
+        let result = hidden.hide(key, listed, bulk, store, now);
         why!(
             "rides.hide",
             ride = key.ride_id,

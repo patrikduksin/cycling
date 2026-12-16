@@ -238,14 +238,25 @@ fn a_deleted_ride_leaves_the_list_and_the_phone_and_stays_hidden_after_a_reboot(
     assert_eq!(rebooted.shown().count, 1, "still hidden after a power-off");
     assert_eq!(rebooted.phone_lists(), [1]);
     assert_eq!(
-        vana_domain::kept::hidden::load(&mut rebooted.files)
-            .unwrap()
-            .iter()
-            .map(|key| key.ride_id)
-            .collect::<Vec<_>>(),
+        hidden_ids(&mut rebooted.journal),
         [2],
         "kept by ride, not by place"
     );
+    assert_eq!(
+        vana_domain::kept::hidden::load(&mut rebooted.files).map(|keys| keys.len()),
+        Ok(0),
+        "an internal ride is kept beside its records, not on the card"
+    );
+}
+
+/// The ride ids the internal flash keeps hidden.
+fn hidden_ids(journal: &mut Journal) -> Vec<u32> {
+    vana_domain::kept::hidden::internal::load(&mut journal.2)
+        .1
+        .unwrap()
+        .iter()
+        .map(|key| key.ride_id)
+        .collect()
 }
 
 #[test]
@@ -311,15 +322,66 @@ fn a_tap_on_a_row_opens_its_ride() {
     assert_eq!(rider.shown().focus, 1);
 }
 
-#[test]
-fn without_a_card_the_ride_is_not_deleted() {
-    let mut rider = Bench::two_rides();
-    rider.files = Region::default();
+/// The newest ride deleted from RIDES: ACT opens it, ACT asks, ACT confirms.
+fn delete_newest(rider: &mut Bench) {
     rider.open_from_home();
     rider.press(Role::Act);
     rider.press(Role::Act);
     rider.press(Role::Act);
     rider.serve();
+}
+
+#[test]
+fn without_a_card_a_deleted_ride_stays_hidden_after_a_reboot() {
+    let mut rider = Bench::two_rides();
+    rider.files = Region::default();
+    delete_newest(&mut rider);
+    assert_eq!(rider.shown().count, 1, "the newest ride is gone");
+    assert_eq!(rider.toast(), None, "it was saved");
+    assert_eq!(rider.phone_lists(), [1]);
+    assert_eq!(hidden_ids(&mut rider.journal), [2]);
+
+    let mut rebooted = rider.reboot();
+    rebooted.open_from_home();
+    assert_eq!(rebooted.shown().count, 1, "still hidden after a power-off");
+    assert_eq!(rebooted.phone_lists(), [1]);
+    assert!(
+        vana_domain::kept::hidden::load(&mut rebooted.files).is_err(),
+        "the card is still blank"
+    );
+}
+
+#[test]
+fn a_journal_clear_forgets_the_rides_it_hid() {
+    let mut rider = Bench::two_rides();
+    rider.files = Region::default();
+    delete_newest(&mut rider);
+    assert_eq!(hidden_ids(&mut rider.journal), [2]);
+    let _ = vana_domain::ride::settle::reset(
+        vana_domain::ride::medium::Medium::Internal,
+        &mut rider.files,
+        &mut rider.journal.2,
+    );
+    assert_eq!(
+        hidden_ids(&mut rider.journal),
+        [0; 0],
+        "even without a card"
+    );
+}
+
+#[test]
+fn a_region_another_build_wrote_is_kept_and_the_ride_is_not_deleted() {
+    let mut rider = Bench::two_rides();
+    firmware_services::storage::Journal::new(
+        &mut rider.journal.2,
+        device_api::storage::Region::Hidden,
+    )
+    .save(b"VHID\x02")
+    .unwrap();
+    let before = rider.journal.2.bytes.clone();
+    delete_newest(&mut rider);
     assert_eq!(rider.shown().count, 2, "the ride is back in the list");
     assert_eq!(rider.toast().as_deref(), Some("NOT DELETED"));
+    assert_eq!(rider.phone_lists(), [2, 1]);
+    assert_eq!(rider.journal.2.bytes, before, "never written over");
 }

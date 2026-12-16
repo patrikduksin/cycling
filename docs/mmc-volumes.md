@@ -164,6 +164,16 @@ writes over them. `FORMAT CONFIRM` never wipes it, and flash and rollback
 never write it; a full stock restore (`cargo dev stock --confirm-restore`)
 writes the backup's `0xff` over it.
 
+Below the intent journal, at `0x1A000`, two more sectors of the coredump
+partition's unused part keep the rides deleted from the internal journal
+(the `hidden` reservation, see [ride recording](ride-recording.md)), so
+DELETE works on a card without a FILES store. It follows the ordinary rule:
+erased reads as nothing hidden, and bytes of another version are never
+written over. `FORMAT CONFIRM` forgets its keys with the internal journal's
+rides, card or not; flash and rollback never write it, `cargo dev flash`
+checks its MD5 with the other owned ranges, and a stock restore writes the
+backup's `0xff` over it.
+
 `apps/vana/src/app/format/cuts.rs` cuts power at every write of a wipe, on
 the card and on the boot flash, then boots and checks that the wipe finished
 and every other store kept its bytes. `tools/simulator/tests/format_cuts.rs`

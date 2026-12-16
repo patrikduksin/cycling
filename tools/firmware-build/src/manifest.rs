@@ -5,7 +5,14 @@ use crate::value::{Table, Value, array, field, get, parse_document, string, tabl
 
 pub const ERASE_SECTOR: u64 = 0x1000;
 pub const HARDWARE_FEATURE: &str = "hardware";
-pub const REGIONS: [&str; 5] = ["configuration", "data", "crash", "intent", "screens"];
+pub const REGIONS: [&str; 6] = [
+    "configuration",
+    "data",
+    "crash",
+    "intent",
+    "screens",
+    "hidden",
+];
 pub const FITTED: [&str; 9] = [
     "gps",
     "ant",

@@ -219,16 +219,21 @@ impl device_api::bulk::ReadWrite for MustNotWrite {
     }
 }
 
-/// An in-memory ride reservation with NOR semantics: programming clears bits.
-struct Journal(Vec<u8>, bool);
+/// An in-memory ride reservation with NOR semantics: programming clears bits,
+/// and beside it the region that keeps the rides the rider deleted.
+struct Journal(Vec<u8>, bool, vana_domain::testing::JournalFlash);
 impl Journal {
     fn erased() -> Self {
-        Self(std::vec![0xff; REGION_SIZE], true)
+        Self(std::vec![0xff; REGION_SIZE], true, hidden_region())
     }
     /// A memory-backed reservation of `sectors` sectors, which a power-off
     /// loses.
     fn volatile(sectors: usize) -> Self {
-        Self(std::vec![0xff; sectors * SECTOR_SIZE], false)
+        Self(
+            std::vec![0xff; sectors * SECTOR_SIZE],
+            false,
+            hidden_region(),
+        )
     }
     fn slot(&self, index: usize) -> Slot {
         let mut slot = Slot::default();
@@ -272,6 +277,13 @@ impl RideStorage for Journal {
         self.0[end - commit.0.len()..end].copy_from_slice(&commit.0);
         Ok(())
     }
+    fn hidden_region(&mut self) -> impl device_api::storage::OwnedFlash + '_ {
+        &mut self.2
+    }
+}
+
+fn hidden_region() -> vana_domain::testing::JournalFlash {
+    vana_domain::testing::JournalFlash::of(device_api::storage::Region::Hidden)
 }
 
 impl Runtime {

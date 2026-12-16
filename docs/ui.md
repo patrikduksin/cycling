@@ -713,7 +713,7 @@ alerts use readings as they arrive. The mechanism is
 | --- | --- | --- |
 | Power on | VANA shows on the first lit frame; an `ACCENT` ring closes clockwise round it from 12 o'clock and LABS fades in. Home opens when it ends. | 400 ms, the brand's own time, so Home opens no later |
 | Turn off | The ring's tail chases its head round until it is gone, while the wordmark and TURNING OFF fade to black. VANA asks the device to turn off once the black frame is on the panel. | 480 ms |
-| Idle warning | An `AMBER` ring round the seconds empties with them. | 30 s |
+| Idle warning | An `AMBER` ring round the seconds empties with them. | 10 s |
 | Charging while off | A `GREEN` ring shows the charge with its percentage inside, and a 50% green arc climbs from the charge to full as the status bar's icon does. CHARGED at 100%. The screen goes dark after 20 s; holding top left starts VANA as always. | 20 s |
 
 ## Sounds

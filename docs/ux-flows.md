@@ -406,7 +406,8 @@ ride is protected:
   one, in place of RIDES ARE SAVED, and shows no ACT corner. Every button
   closes the sheet, and the device stays on.
 - The idle timer never turns the device off. It refuses with no message,
-  because Home already says NOT SAVED.
+  because Home already says NOT SAVED. An idle open ride is still ended and
+  saved, and the device stays on with Ride done shown.
 
 A ride counts as saved once the phone page confirms it, and the ride then
 shows as on any other device. The rider loses a protected ride only by

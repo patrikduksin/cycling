@@ -21,6 +21,7 @@ mod home;
 mod lose_rides;
 mod phone;
 mod power;
+mod profile;
 mod question;
 mod ride_climb;
 mod ride_done;
@@ -67,6 +68,9 @@ pub enum ScreenId {
     PhoneDone,
     PhonePaired,
     ForgetPhone,
+    ProfileView,
+    /// PROFILE while a field is edited.
+    ProfileEdit,
 }
 
 /// Which of its screens a page shows where it has more than one: its own,
@@ -116,6 +120,8 @@ impl ScreenId {
         Self::PhoneDone,
         Self::PhonePaired,
         Self::ForgetPhone,
+        Self::ProfileView,
+        Self::ProfileEdit,
     ];
 
     pub const fn of(page: Page, ride: RidePage, paused: bool, asks: Asks) -> Self {
@@ -137,6 +143,7 @@ impl ScreenId {
             Page::Done => Self::RideDone,
             Page::LoseRides => Self::LoseRides,
             Page::Phone => Self::PhoneWindow,
+            Page::Profile => Self::ProfileView,
         }
     }
 
@@ -182,6 +189,8 @@ impl ScreenId {
                 | Self::PhoneDone
                 | Self::PhonePaired
                 | Self::ForgetPhone
+                | Self::ProfileView
+                | Self::ProfileEdit
         )
     }
 
@@ -245,6 +254,8 @@ impl ScreenId {
             Self::PhoneDone => phone::DONE,
             Self::PhonePaired => phone::PAIRED,
             Self::ForgetPhone => phone::FORGET,
+            Self::ProfileView => profile::VIEW,
+            Self::ProfileEdit => profile::EDIT,
         }
     }
 }

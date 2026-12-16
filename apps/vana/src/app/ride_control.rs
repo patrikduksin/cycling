@@ -327,7 +327,8 @@ fn serviced(page: Page, seen: Seen, before: Status) -> Step {
         | Page::EndRide
         | Page::LoseRides
         | Page::Done
-        | Page::Phone => None,
+        | Page::Phone
+        | Page::Profile => None,
     };
     Step {
         go,

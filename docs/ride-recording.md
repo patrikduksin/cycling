@@ -427,8 +427,10 @@ Training profile:
   percentage of LTHR (Z2 from 81 %, then 90, 94 and 100 %). Boundaries round to
   the nearest watt or beat.
 - The defaults are FTP 215 W and LTHR 185 bpm. The PROFILE page on Home sets
-  age, weight and FTP; entering an age sets LTHR to 90 % of 220 minus age, which
-  `PROFILE LTHR` can still override.
+  age, weight and FTP a step at a time, each step saved as `PROFILE` saves it
+  (see [UX flows](ux-flows.md#profile)). An age set there also sets LTHR to
+  90 % of 220 minus age, which `PROFILE LTHR` can still override; the
+  terminal's `PROFILE AGE` leaves LTHR as it is.
 - The main page's power, and the power zone, are the 3 s average: the mean of
   the last reading in each of the last three seconds, zeros included, cleared
   when the meter goes quiet. [UI](ui.md#charts) draws the zone gauges and the

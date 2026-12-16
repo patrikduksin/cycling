@@ -189,6 +189,30 @@ impl Sim {
         }
     }
 
+    /// From Home, MOVE to PROFILE, the last of its stops, and open it.
+    #[track_caller]
+    pub fn open_profile_page(&mut self) {
+        assert!(self.on_home(), "{}", self.screen().text());
+        for _ in 0..crate::sim::HOME_STOPS + 2 {
+            let (_, status) = self.command("RIDE STATUS");
+            let field = |name| status_field(&status, name)?.parse::<usize>().ok();
+            let last = field("home_stops").and_then(|stops| stops.checked_sub(1));
+            if last.is_some() && field("home_cursor") == last {
+                self.press(Role::Act);
+                if self.on_home() {
+                    self.press(Role::Act);
+                }
+                assert_eq!(self.vana_page(), "profile", "{}", self.screen().text());
+                return;
+            }
+            self.press(Role::Move);
+        }
+        panic!(
+            "PROFILE never takes the focus; screen:\n{}",
+            self.screen().text()
+        );
+    }
+
     pub fn start_ride(&mut self) {
         self.press_home_start();
         self.wait_for("RECORDING", seconds(2)).unwrap();

@@ -80,7 +80,7 @@ fn holding_move_on_home_marks_and_keeps_the_focus() {
     let mut sim = rider();
     sim.advance(seconds(3));
     assert!(sim.on_home(), "{}", sim.screen().text());
-    let ring = |sim: &Sim| sim.screen().pixels[232 * 240 + 120];
+    let ring = |sim: &Sim| sim.screen().pixels[197 * 240 + 120];
     let focus = vana_draw::theme::DARK.focus;
     assert_eq!(ring(&sim), focus);
     let pressed = sim.device.clock_ms();

@@ -143,6 +143,11 @@ const PAGES: &[(&str, &str, Fill)] = &[
         phone(v, Shown::Paired { connected: true });
     }),
     ("phone", "forget", |v| phone(v, Shown::Forget)),
+    ("profile", "unset", |v| profile(v, None)),
+    ("profile", "editing-ftp", |v| {
+        v.rider = vana_domain::ride::rider::Rider::decode([72, 41, 0]).unwrap_or_default();
+        profile(v, Some(super::profile::Field::Ftp));
+    }),
 ];
 
 const GOES: &[(&str, Goes)] = &[
@@ -205,6 +210,11 @@ fn ride(view: &mut View<'static>, page: RidePage, state: Status) {
 fn phone(view: &mut View<'static>, shown: Shown) {
     view.page = Page::Phone;
     view.show_phone(shown);
+}
+
+fn profile(view: &mut View<'static>, editing: Option<super::profile::Field>) {
+    view.page = Page::Profile;
+    view.show_profile(editing);
 }
 
 fn fresh(device: &'static Device, light: bool) -> View<'static> {

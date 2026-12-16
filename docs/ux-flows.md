@@ -475,6 +475,31 @@ name and number; ACT forgets it and returns to SENSORS, BACK returns to its
 page. MOVE does nothing on these pages but a power meter's. A forgotten
 sensor is never connected again until it is chosen on NEARBY.
 
+## Profile
+
+```text
+Home ── MOVE to PROFILE, ACT ──> PROFILE ── ACT on a field ──> editing it
+  ^                                │ BACK    ^                  │ ACT: up a step
+  └────────────────────────────────┘         └──── BACK ────────┤ MOVE: down a step
+```
+
+PROFILE sits under Ride on Home, or beside "Just ride" with a workout
+planned; Home still opens on its start, and MOVE from Ride reaches PROFILE
+first. The page lists AGE, WEIGHT and FTP over the seven power zones as watt
+ranges with their names (Z1 RECOVERY 0-118 W to Z7 ANAEROBIC 259+ W at FTP
+215), then the heart rates: MAX HR and LTHR once an age is set, LTHR alone
+before. MOVE walks the fields and wraps, ACT or a tap edits the focused one,
+and BACK returns Home. While a field is edited it fills blue, ACT steps it up
+(+) and MOVE down (-), and BACK ends the edit. Age steps by a year from 10 to
+99, weight by a kilogram from 30 to 200 and FTP by 5 W from 50 to 600; an
+unset age starts at 35 and an unset weight at 75 kg. A value stops at its
+ends.
+
+Each step is saved as the terminal's `PROFILE` saves it, so it survives
+turning off at once, and the zones follow it on the page and on the ride.
+An age set here also sets LTHR from it (see
+[training profile](ride-recording.md)).
+
 ## Connect phone
 
 The terminal's `PHONE START` opens a phone session on VANA's own Wi-Fi
@@ -535,11 +560,11 @@ shortcut for navigation only; [UI](ui.md#input) gives the gestures.
 | BottomLeft (MOVE) | Focus the next card; held 1.5 s: mark the moment (MARK n) | Focus the next row (wraps); on a power meter's page, ask FORGET SENSOR? | Next page (wraps); while paused, the paused screen is one of the pages (a manual pause, or an automatic one without a course, opens on it; an automatic pause on a course opens on the ride page); held 1.5 s: mark the moment (MARK n), except on the workout page during a running step, where it extends the step (+1 MIN, +0.5 KM), and on the map while following a course, where it stops following (COURSE OFF) |
 | TopLeft (BACK / MARK) | Turn off, after the TURN OFF sheet confirms, on a device that can turn off | Back a page: SENSORS, then where Sensors opened from | LAP while recording, which during a workout also ends the step (next step); asks END RIDE? while paused; on the NEW FTP sheet, keep the old FTP |
 
-| Button | End ride? | Ride saved |
-| --- | --- | --- |
-| BottomRight (ACT) | End and save it | Home |
-| BottomLeft (MOVE) | Keep the ride, paused | Home |
-| TopLeft (BACK) | Keep the ride, paused | Home |
+| Button | End ride? | Ride saved | Profile | Profile, editing a field |
+| --- | --- | --- | --- | --- |
+| BottomRight (ACT) | End and save it | Home | Edit the focused field | Up a step |
+| BottomLeft (MOVE) | Keep the ride, paused | Home | Focus the next field (wraps) | Down a step |
+| TopLeft (BACK) | Keep the ride, paused | Home | Home | End the edit |
 
 The rider's mark writes the moment into the session trace, so whoever reads
 the trace later starts where the rider noticed something. MOVE held for 1.5 s

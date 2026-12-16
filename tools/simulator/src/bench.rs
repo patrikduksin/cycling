@@ -470,7 +470,8 @@ pub(crate) mod scenes {
         }
         sim.ride_page("ride/map");
         sim.advance(seconds(2));
-        sim.expect_text(scale);
+        // The map widens to its reach once the tiles at that detail are in.
+        sim.wait_for(scale, seconds(15)).unwrap();
         sim
     }
 

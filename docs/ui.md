@@ -83,12 +83,25 @@ is at the bottom. With a workout planned for today, its card comes first: a
 zone 4 fill in black ink with a play disc, the name, `Today's workout ·
 1:04` and a strip of its steps, each as wide as it is long, as tall as it is
 hard and in its power zone's colour. "Just ride" sits under it. With nothing
-planned, one big Ride button. Home opens on the card or on Ride every time,
-with a ring 2 px outside it; MOVE steps to "Just ride" and then the widget,
-and ACT or a tap runs what has the focus. The card starts the workout, and
-Ride and "Just ride" start a ride with none, though one stays planned.
+planned, one big Ride button. Under the start sits the row of links to the
+rider's pages, PROFILE so far (`home::Link`, id 36): a card-coloured pill
+the row's width, or with a workout planned the word alone beside "Just
+ride", since that screen has no room under it and no shape left for a pill,
+in `focus` while it has the focus. Home opens on the card or on Ride every
+time, with a ring 2 px outside it; MOVE steps to "Just ride", then PROFILE,
+then the widget, and ACT or a tap runs what has the focus. The card starts
+the workout, and Ride and "Just ride" start a ride with none, though one
+stays planned.
 There is no Ready page and no fix to wait for. Rolling off on Home starts
 nothing. BACK asks to turn off, and a refused turn-off shows as a toast.
+
+PROFILE (`compose/builtin/profile.rs`, tiles in `compose/tiles/profile.rs`,
+ids 37–38) has its heading, a row for each of AGE, WEIGHT and FTP with the
+name left in `note` and `sub` and the value right in `LABEL`, and the zones
+card: each zone's colour as a bar on the card's left edge, `Z4 SWEET SPOT`
+left and `188-202 W` right in `tag`, then the heart rates in `sub`. MOVE
+rings a field. The field being edited fills with `info` in `on_tone` ink,
+and the + and - cues stand beside ACT and MOVE.
 
 The swipe-down sheet (`compose/tiles/sheet.rs`) paints its card in the
 look's own colours over the dimmed screen. It shows the brightness bar, lit

@@ -8,6 +8,7 @@ mod gallery;
 pub mod home;
 pub mod phone;
 pub mod power;
+pub mod profile;
 pub mod ride;
 pub mod sensors;
 pub mod sheet;

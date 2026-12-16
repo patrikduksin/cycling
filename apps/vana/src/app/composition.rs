@@ -257,6 +257,7 @@ impl Runtime {
     fn open(&mut self, page: Page, ant: &mut impl Ant, now: u64) {
         match page {
             Page::Sensors => self.open_sensors(ant, now),
+            Page::Profile => self.open_profile_page(),
             page => self.navigation.go(To::Page(page)),
         }
     }
@@ -285,6 +286,7 @@ impl Runtime {
             ScreenId::PhoneWindow => self
                 .phone_shown()
                 .map_or(ScreenId::PhoneWindow, |shown| shown.screen()),
+            ScreenId::ProfileView => self.profile_shown().screen(),
             id => id,
         }
     }
@@ -359,6 +361,7 @@ impl<A: Ant> Owners for Carried<'_, A> {
             (Page::LoseRides, OnPage::Answer(yes)) if !held => runtime.lose_rides_input(yes),
             (Page::Boot, OnPage::Back) => runtime.navigation.go(To::Page(runtime.first_page())),
             (Page::Phone, act) if !held => runtime.phone_page_act(act),
+            (Page::Profile, act) if !held => runtime.profile_page_act(act, self.now),
             _ => why!("compose.unowned", act),
         }
     }

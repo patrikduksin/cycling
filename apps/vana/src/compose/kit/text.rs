@@ -164,6 +164,13 @@ specs! {
     /// A line of text. Ids: home and sheet 0–63, pause, end and done
     /// 64–127, sensors 128–191, phone 192–255.
     pub enum Say: Spec {
+        Profile = 0 => Spec {
+            name: "PROFILE",
+            words: Words::Fixed("PROFILE"),
+            style: Style::Heading,
+            tone: Tone::Text,
+            align: Align::Left,
+        },
         Paused = 64 => Spec {
             name: "PAUSED",
             words: Words::Paused(&Words::Fixed("Auto paused"), &Words::Fixed("Paused")),

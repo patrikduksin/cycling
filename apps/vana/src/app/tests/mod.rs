@@ -22,6 +22,7 @@ mod phone_revision;
 mod phone_traces;
 mod power;
 mod presentation;
+mod profile_page;
 mod recording;
 mod saved_sensors;
 mod screens;

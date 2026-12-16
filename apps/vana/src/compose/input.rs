@@ -102,6 +102,9 @@ pub enum OnPage {
     Forget,
     /// Search for sensors again.
     Search,
+    /// One step up or down of the value being edited.
+    More,
+    Less,
 }
 
 /// The owners an action reaches.

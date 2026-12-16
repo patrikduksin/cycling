@@ -34,6 +34,7 @@ mod navigation;
 mod phone_pairing;
 mod phone_uploads;
 mod power_and_battery;
+mod profile_page;
 mod radar;
 mod replay;
 mod replay_inputs;

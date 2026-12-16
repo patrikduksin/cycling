@@ -729,7 +729,7 @@ fn a_cloud_that_refuses_the_token_says_so() {
     phone.cloud_status = Some(401);
     let v = phone.near().pass();
     assert!(v.failed);
-    assert_eq!(v.line, "The cloud refused this iPhone. Open the link from cycling.computer again.");
+    assert_eq!(v.line, "The cloud refused this phone. Open the link from cycling.computer again.");
     phone.cloud_status = Some(503);
     let v = phone.pass();
     assert_eq!((v.line.as_str(), v.failed), ("Synced 06:12", false), "an unreachable cloud is no failure; the next pass asks again");
@@ -820,7 +820,7 @@ fn a_manifest_that_cannot_be_read_is_never_overwritten() {
     assert_eq!(phone.files[MANIFEST], b"{\"rides\":{}}");
     assert_eq!(phone.heard("GET /api/activities"), 0, "nothing is pulled that could not be recorded");
     assert!(v.failed);
-    assert_eq!(v.line, "This iPhone could not read its sync record (EACCES).");
+    assert_eq!(v.line, "This phone could not read its sync record (EACCES).");
     assert!(!phone.reminds(), "the phone can do nothing more for the revision: the device stops waking it");
     let writes = |p: &Phone| p.files.get(MANIFEST).cloned();
     let before = writes(&phone);
@@ -905,7 +905,7 @@ fn a_ride_the_phone_cannot_save_waits_out_a_backoff_across_a_relaunch_and_is_nev
     phone.refuse.insert(fit.into(), "ENOSPC");
     let v = phone.near().pass();
     assert!(v.failed);
-    assert_eq!(v.line, "This iPhone could not save a file (ENOSPC).");
+    assert_eq!(v.line, "This phone could not save a file (ENOSPC).");
     assert_eq!(kept(&phone.manifest(), "ride17-1795500720"), (None, false), "the next ride still comes");
     assert_eq!(phone.bike.acked, Some(phone.bike.revision), "the plan ran: a full phone does not wake every 30 s");
     assert!(!phone.reminds());
@@ -920,7 +920,7 @@ fn a_ride_the_phone_cannot_save_waits_out_a_backoff_across_a_relaunch_and_is_nev
         if i == 2 {
             phone.relaunch();
             let v = phone.remind().pass();
-            assert_eq!((v.line.as_str(), v.failed), ("This iPhone could not save a ride (ENOSPC). Trying again at 06:24.", true), "the relaunch still says why");
+            assert_eq!((v.line.as_str(), v.failed), ("This phone could not save a ride (ENOSPC). Trying again at 06:24.", true), "the relaunch still says why");
             assert_eq!(v.rides, "1 on phone · 1 uploading · 1 waiting");
         }
         assert_eq!(phone.heard("GET /api/activities/i0-16.fit"), pulls, "not before its backoff ends");
@@ -1100,7 +1100,7 @@ fn through_the_accessory_sheet_vana_offers_it_and_set_up_pairs_with_no_pair_agai
     let v = phone.device();
     assert_eq!(phone.op("offer").len(), 1, "opened unpaired, VANA offers the sheet");
     assert!(phone.op("look").is_empty(), "nothing is set up to look for");
-    assert_eq!((v.paired, v.again, v.line.as_str()), (false, true, "Tap Set Up on the card iOS shows."));
+    assert_eq!((v.paired, v.again, v.line.as_str()), (false, true, "Tap Set Up on the card your phone shows."));
     phone.set_up();
     let v = phone.device();
     assert_eq!(phone.op("look").len(), 1, "set up, it connects by itself");
@@ -1129,7 +1129,7 @@ fn through_the_sheet_pair_again_removes_the_accessory_then_offers_it() {
     phone.leave();
     phone.events.push(json!({ "unbonded": "removed" }));
     let v = phone.device();
-    assert_eq!(v.line, "The bike computer forgot this iPhone. Tap Pair Again to set it up once more.");
+    assert_eq!(v.line, "The bike computer forgot this phone. Tap Pair Again to set it up once more.");
     assert_eq!(phone.op("rest").len(), 1, "a bond that failed is not connected to again");
     assert!(phone.op("offer").is_empty(), "iOS still holds the accessory: no sheet by itself");
     phone.run("look", &[]).unwrap();
@@ -1160,7 +1160,7 @@ fn a_new_iphone_pairs_on_the_first_link_and_then_syncs() {
 
 #[test]
 fn a_link_that_fails_for_its_bond_stops_until_pair_again() {
-    let lost = "The bike computer forgot this iPhone. In Settings, Bluetooth, forget Bike Computer, then tap Pair Again.";
+    let lost = "The bike computer forgot this phone. In your phone’s Bluetooth settings, forget Bike Computer, then tap Pair Again.";
     let refused = "The bike computer did not pair. On it, open Phone and tap Forget, then tap Pair Again.";
     for (why, line) in [("removed", lost), ("refused", refused)] {
         let mut phone = Phone::new(two_rides(), true);
@@ -1202,7 +1202,7 @@ fn a_bonded_link_the_bike_computer_refuses_reads_as_forgotten_and_rests_from_a_w
     assert!(lines.contains(&"the bike computer removed the bond".to_string()));
     let v = phone.device();
     assert_eq!((v.paired, v.again, v.failed), (false, true, true));
-    assert_eq!(v.line, "The bike computer forgot this iPhone. In Settings, Bluetooth, forget Bike Computer, then tap Pair Again.");
+    assert_eq!(v.line, "The bike computer forgot this phone. In your phone’s Bluetooth settings, forget Bike Computer, then tap Pair Again.");
     phone.relaunch();
     phone.device();
     assert_eq!(phone.op("rest").len(), 2, "a launch rests again");
@@ -1250,7 +1250,7 @@ fn without_the_swift_module_the_device_tab_answers_and_says_why() {
         panic!("a failed module call ends the ask")
     };
     assert_eq!(v, phone.vana.view().to_value());
-    assert_eq!(phone.vana.view().line, "Bluetooth needs the iPhone app");
+    assert_eq!(phone.vana.view().line, "Bluetooth needs the VANA phone app");
 }
 
 #[test]
@@ -1692,7 +1692,7 @@ fn a_file_the_cloud_refuses_waits_out_a_backoff_and_a_refused_token_is_said_once
     phone.later(BACKOFF_MS[0]).pass();
     assert_eq!(phone.uploads().len(), 3, "it is sent again once its wait ends");
 
-    const TOKEN: &str = "The cloud refused this iPhone. Open the link from cycling.computer again.";
+    const TOKEN: &str = "The cloud refused this phone. Open the link from cycling.computer again.";
     let v = phone.landed("ride:0:ride17-1795500720", &[401]);
     assert_eq!((v.line.as_str(), v.failed), (TOKEN, true));
     phone.landed("ride:0:ride16-1795400000", &[401]);

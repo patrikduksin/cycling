@@ -525,9 +525,9 @@ impl Vana {
             }
             Step::Unbond => {
                 let (heard, said) = match self.response(outcome).map(|r| status(&split(&r).0)) {
-                    Ok(200..=299) => (Heard::Forgot, "the bike computer forgot this iPhone".into()),
-                    Ok(status) => (Heard::Kept, format!("the bike computer kept this iPhone ({status})")),
-                    Err(why) => (Heard::Kept, format!("the bike computer kept this iPhone ({why})")),
+                    Ok(200..=299) => (Heard::Forgot, "the bike computer forgot this phone".into()),
+                    Ok(status) => (Heard::Kept, format!("the bike computer kept this phone ({status})")),
+                    Err(why) => (Heard::Kept, format!("the bike computer kept this phone ({why})")),
                 };
                 self.log.note(self.now_ms, said);
                 self.companion.pairing.forget(heard);

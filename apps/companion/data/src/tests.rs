@@ -1,5 +1,5 @@
 use super::link::tests::device;
-use super::shapes::{ContractValue, Fit, Joined, Network, Outcome as Done, Ride, Rides, Today, Wifi};
+use super::shapes::{ContractValue, Fit, Joined, Network, Outcome as Done, Profile, Ride, Rides, Today, Wifi};
 use super::state::{Link, Peer};
 use super::{Vana, BOND};
 use base64::engine::general_purpose::STANDARD as B64;
@@ -151,7 +151,7 @@ fn forget_away_from_the_bike_computer_still_forgets_it_here() {
     assert_eq!(bench.natives[1]["do"], json!(["rest"]), "this iPhone lets go all the same");
     assert_eq!(bench.store.get(BOND), Some("kept"));
     let view = bench.vana.view();
-    assert_eq!((view.line.as_str(), view.failed), ("The bike computer was not reached and still knows this iPhone. On it, open Phone and tap Forget.", true));
+    assert_eq!((view.line.as_str(), view.failed), ("The bike computer was not reached and still knows this phone. On it, open Phone and tap Forget.", true));
 }
 
 #[test]
@@ -202,7 +202,7 @@ fn ok(json: &str) -> String {
 fn rides_are_dated_in_the_phones_zone_newest_first() {
     // The activity list streams with no Content-Length: the zero frame ends it.
     let raw = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n".to_string()
-        + r#"{"indexing":false,"activities":[{"id":"f12-17","ride":17,"medium":"files","start":1795500720,"duration_s":6130,"distance_m":48312,"samples":6130,"gps":true,"power":true,"heart":false,"end":"stopped","unsaved":false},{"id":"i0-16","ride":16,"medium":"internal","start":null,"duration_s":905,"distance_m":null,"samples":905,"gps":false,"power":false,"heart":true,"end":"open","unsaved":true}]}"#;
+        + r#"{"indexing":false,"activities":[{"id":"f12-17","ride":17,"medium":"files","start":1795500720,"duration_s":6130,"distance_m":48312,"samples":6130,"gps":true,"power":true,"heart":false,"end":"stopped","unsaved":false,"avg_power":212,"np":231,"avg_hr":null,"ascent_m":412},{"id":"i0-16","ride":16,"medium":"internal","start":null,"duration_s":905,"distance_m":null,"samples":905,"gps":false,"power":false,"heart":true,"end":"open","unsaved":true}]}"#;
     let rides = Rides {
         indexing: false,
         rides: vec![
@@ -217,6 +217,10 @@ fn rides_are_dated_in_the_phones_zone_newest_first() {
                 moving: "1:42:10".into(),
                 distance: "48.3 km".into(),
                 speed: "28.4 km/h".into(),
+                average_power: "212 W".into(),
+                normalized_power: "231 W".into(),
+                average_heart: "—".into(),
+                climb: "412 m".into(),
                 recorded: "GPS, Power".into(),
                 file: "vana-2026-11-24-0712-ride17.fit".into(),
             },
@@ -231,6 +235,10 @@ fn rides_are_dated_in_the_phones_zone_newest_first() {
                 moving: "15:05".into(),
                 distance: "Not recorded".into(),
                 speed: "Not recorded".into(),
+                average_power: "—".into(),
+                normalized_power: "—".into(),
+                average_heart: "—".into(),
+                climb: "—".into(),
                 recorded: "Heart rate".into(),
                 file: "vana-ride16.fit".into(),
             },
@@ -258,6 +266,10 @@ fn a_ride_across_midnight_in_utc_takes_the_local_day() {
         moving: "0:59".into(),
         distance: "0.0 km".into(),
         speed: "0.0 km/h".into(),
+        average_power: "—".into(),
+        normalized_power: "—".into(),
+        average_heart: "—".into(),
+        climb: "—".into(),
         recorded: "Time only".into(),
         file: "vana-2026-11-24-1720-ride2.fit".into(),
     };
@@ -285,6 +297,107 @@ fn a_refusal_or_broken_reply_fails_the_resource() {
     bench.vana.answer(&mut bench.store, "today", &[]).unwrap();
     let channel_closed = Outcome::Response(Response { status: 500, headers: Vec::new(), body: b"channel closed".to_vec() });
     assert_eq!(bench.vana.parse(&mut bench.store, "today", &[], channel_closed), Err(DataError::Unavailable("channel closed".into())));
+}
+
+#[test]
+fn a_ride_shows_its_power_heart_rate_and_climb() {
+    let raw = ok(
+        r#"{"indexing":false,"activities":[{"id":"f3-4","ride":4,"medium":"files","start":null,"duration_s":3600,"distance_m":30000,"samples":3600,"gps":true,"power":true,"heart":true,"end":"stopped","unsaved":false,"avg_power":187,"np":204,"avg_hr":151,"ascent_m":0}]}"#,
+    );
+    let Ok(Answer::Now(v)) = ask("rides", &[Value::Number(0.0)], &raw) else { panic!() };
+    let rides = Rides::from_value(&v).unwrap();
+    let r = &rides.rides[0];
+    let shown = [r.average_power.as_str(), r.normalized_power.as_str(), r.average_heart.as_str(), r.climb.as_str()];
+    assert_eq!(shown, ["187 W", "204 W", "151 bpm", "0 m"]);
+}
+
+fn reply(status: &str, json: &str) -> String {
+    format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{json}", json.len())
+}
+
+#[test]
+fn delete_hides_the_ride_on_the_bike_computer() {
+    let mut bench = Bench::connected();
+    let answer = bench.run("hide", &[Value::str("f12-17")], &[&reply("202 Accepted", r#"{"hidden":"f12-17"}"#)]);
+    assert_eq!(bench.heard, [json!({ "method": "DELETE", "path": "/api/activities/f12-17", "body": "", "after_ms": 0 })]);
+    assert_eq!(answer, Ok(Answer::Now(Done { ok: true, text: "Deleted the ride".into() }.to_value())));
+}
+
+#[test]
+fn a_refused_delete_says_why() {
+    let id = [Value::str("f12-17")];
+    let cases = [
+        (reply("404 Not Found", r#"{"error":"activity"}"#), "The bike computer no longer has this ride."),
+        (reply("405 Method Not Allowed", ""), "This bike computer's firmware can't delete rides"),
+        (reply("409 Conflict", r#"{"error":"busy"}"#), "The bike computer is still deleting another ride. Try again in a moment."),
+        (reply("409 Conflict", r#"{"error":"ride"}"#), "The bike computer is recording a ride. Delete this one after the ride."),
+        (reply("409 Conflict", r#"{"error":"unsaved"}"#), "This ride hasn't synced yet. Sync it, then delete it."),
+        (reply("503 Service Unavailable", r#"{"error":"indexing"}"#), "The bike computer is still looking for rides. Try again in a moment."),
+        (reply("500 Internal Server Error", ""), "the bike computer answered 500"),
+    ];
+    for (raw, why) in cases {
+        assert_eq!(ask("hide", &id, &raw), Err(DataError::Unavailable(why.into())), "{raw}");
+    }
+}
+
+const PROFILE: &str = r#"{"age":41,"weight_kg":72,"ftp":215,"lthr":159,"max_hr":179}"#;
+
+#[test]
+fn the_profile_reads_and_unset_fields_stay_empty() {
+    let want = Profile {
+        known: true,
+        age: "41".into(),
+        weight: "72".into(),
+        ftp: "215".into(),
+        lthr: "159 bpm".into(),
+        max_hr: "179 bpm".into(),
+    };
+    let mut bench = Bench::connected();
+    assert_eq!(bench.run("profile", &[], &[&ok(PROFILE)]), Ok(Answer::Now(want.to_value())));
+    assert_eq!(bench.heard, [json!({ "method": "GET", "path": "/api/profile", "body": "", "after_ms": 0 })]);
+
+    let unset = ok(r#"{"age":null,"weight_kg":null,"ftp":215,"lthr":159,"max_hr":null}"#);
+    let Ok(Answer::Now(v)) = ask("profile", &[], &unset) else { panic!() };
+    let p = Profile::from_value(&v).unwrap();
+    assert_eq!((p.age.as_str(), p.weight.as_str(), p.ftp.as_str(), p.max_hr.as_str()), ("", "", "215", "—"));
+}
+
+#[test]
+fn an_older_firmware_has_no_profile_and_does_not_fail() {
+    let Ok(Answer::Now(v)) = ask("profile", &[], &reply("404 Not Found", r#"{"error":"route"}"#)) else { panic!() };
+    assert!(!Profile::from_value(&v).unwrap().known);
+}
+
+#[test]
+fn save_puts_only_the_filled_fields_in_the_query() {
+    let mut bench = Bench::connected();
+    let args = [Value::str("42"), Value::str(""), Value::str(" 230 ")];
+    let saved = r#"{"age":42,"weight_kg":72,"ftp":230,"lthr":159,"max_hr":178}"#;
+    let Ok(Answer::Now(v)) = bench.run("setProfile", &args, &[&ok(saved)]) else { panic!() };
+    assert_eq!(bench.heard, [json!({ "method": "PUT", "path": "/api/profile?age=42&ftp=230", "body": "", "after_ms": 0 })]);
+    let p = Profile::from_value(&v).unwrap();
+    assert_eq!((p.age.as_str(), p.ftp.as_str(), p.max_hr.as_str()), ("42", "230", "178 bpm"));
+
+    let mut bench = Bench::connected();
+    bench.run("setProfile", &[Value::str("41"), Value::str("72"), Value::str("215")], &[&ok(PROFILE)]).unwrap();
+    assert_eq!(bench.heard[0]["path"], "/api/profile?age=41&weight_kg=72&ftp=215");
+}
+
+#[test]
+fn a_refused_profile_says_why_and_nothing_is_sent_for_nothing() {
+    let args = [Value::str("9"), Value::str(""), Value::str("")];
+    let refused = reply("400 Bad Request", r#"{"error":"profile"}"#);
+    let why = "Age must be 10 to 99, weight 30 to 200 kg and FTP 50 to 600 W.";
+    assert_eq!(ask("setProfile", &args, &refused), Err(DataError::Unavailable(why.into())));
+    let old = reply("404 Not Found", "");
+    assert_eq!(ask("setProfile", &args, &old), Err(DataError::Unavailable("Update the bike computer to edit the profile here.".into())));
+
+    let mut bench = Bench::connected();
+    let empty = [Value::str(""), Value::str(" "), Value::str("")];
+    assert_eq!(bench.vana.answer(&mut bench.store, "setProfile", &empty), Err(DataError::Unavailable("Nothing to save.".into())));
+    let typo = [Value::str("4o"), Value::str(""), Value::str("")];
+    assert_eq!(bench.vana.answer(&mut bench.store, "setProfile", &typo), Err(DataError::Unavailable("Enter whole numbers.".into())));
+    assert!(bench.natives.is_empty());
 }
 
 #[test]
@@ -433,7 +546,7 @@ fn a_scan_and_a_forget_finish_when_their_operation_does() {
 #[test]
 fn requests_leave_in_the_order_they_were_made() {
     let mut bench = Bench::connected();
-    for source in ["rides", "today", "wifi"] {
+    for source in ["rides", "today", "wifi", "profile"] {
         let Ok(Answer::Later(request)) = bench.vana.answer(&mut bench.store, source, &[]) else { panic!("{source}") };
         assert_eq!(request.http, exact_runner::HttpScheduling::Ordered, "{source}");
     }

@@ -85,7 +85,7 @@ fn module(outcome: Outcome) -> Result<Json, String> {
     }
 }
 
-const NO_MODULE: &str = "Bluetooth needs the iPhone app";
+const NO_MODULE: &str = "Bluetooth needs the VANA phone app";
 
 fn bytes(v: &Json, key: &str) -> Result<Vec<u8>, String> {
     B64.decode(v[key].as_str().unwrap_or_default()).map_err(|_| "the Bluetooth module sent bad bytes".to_string())
@@ -427,6 +427,12 @@ impl Vana {
                 Ok(first)
             }
             "fit" => self.send("GET", &format!("/api/activities/{}.fit", arg(args, 0)), "", 0, FIT_TIMEOUT_MS),
+            "hide" => self.send("DELETE", &format!("/api/activities/{}", arg(args, 0)), "", 0, 15_000),
+            "profile" => self.get("/api/profile"),
+            "setProfile" => {
+                let path = device::profile_path(&arg(args, 0), &arg(args, 1), &arg(args, 2)).map_err(DataError::Unavailable)?;
+                self.send("PUT", &path, "", 0, 15_000)
+            }
             _ => Err(DataError::UnknownSource(source.into())),
         }
     }
@@ -471,6 +477,12 @@ impl Vana {
                 read.map_err(DataError::Unavailable)?
             }
             "wifi" => self.body(outcome).and_then(|body| wifi::wifi(&body)).map_err(DataError::Unavailable)?.to_value(),
+            "hide" => {
+                self.raw(outcome).and_then(|raw| device::hidden(&raw)).map_err(DataError::Unavailable)?;
+                Done { ok: true, text: "Deleted the ride".into() }.to_value()
+            }
+            "profile" => self.raw(outcome).and_then(|raw| device::profile(&raw)).map_err(DataError::Unavailable)?.to_value(),
+            "setProfile" => self.raw(outcome).and_then(|raw| device::saved_profile(&raw)).map_err(DataError::Unavailable)?.to_value(),
             "scan" | "join" | "forget" => {
                 let mut flight = self.flights.remove(source).ok_or_else(|| DataError::Unavailable("the Wi-Fi request was lost".into()))?;
                 let next = match self.raw(outcome) {

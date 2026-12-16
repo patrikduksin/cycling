@@ -86,9 +86,9 @@ pub enum Problem {
 impl Problem {
     pub fn sentence(&self) -> String {
         match self {
-            Problem::Manifest(why) => format!("This iPhone could not read its sync record ({why})."),
-            Problem::Storage(why) => format!("This iPhone could not save a file ({why})."),
-            Problem::Account => "The cloud refused this iPhone. Open the link from cycling.computer again.".into(),
+            Problem::Manifest(why) => format!("This phone could not read its sync record ({why})."),
+            Problem::Storage(why) => format!("This phone could not save a file ({why})."),
+            Problem::Account => "The cloud refused this phone. Open the link from cycling.computer again.".into(),
         }
     }
 }
@@ -132,7 +132,7 @@ impl Event {
             Event::Revision(n) => format!("revision {n}"),
             Event::Opened(channel) => format!("channel {channel} opened"),
             Event::Closed(channel) => format!("channel {channel} closed"),
-            Event::Missing(what) => format!("the sync service on this iPhone lacks {what}: iOS kept an older layout"),
+            Event::Missing(what) => format!("the sync service on this phone lacks {what}: iOS kept an older layout"),
             Event::Mode(Mode::Scan) => "pairs by scanning".into(),
             Event::Mode(Mode::Sheet) => "pairs through the accessory sheet".into(),
             Event::Accessory(true) => "iOS holds the accessory".into(),
@@ -293,7 +293,7 @@ pub fn view(c: &Companion, manifest: &Manifest, now_ms: f64, utc_offset_min: i64
     let (line, failed) = match (&c.link, &c.sync) {
         (Link::NoBluetooth(Radio::Off), _) => ("Turn on Bluetooth".into(), false),
         (Link::NoBluetooth(Radio::Unauthorized), _) => ("Allow Bluetooth for VANA in Settings".into(), false),
-        (Link::NoBluetooth(Radio::Unsupported), _) => ("Bluetooth needs the iPhone app".into(), false),
+        (Link::NoBluetooth(Radio::Unsupported), _) => ("Bluetooth needs the VANA phone app".into(), false),
         _ if !paired => c.pairing.line(),
         (Link::Connected(Peer { pass: Some(r), .. }), _) => (syncing(r), false),
         (_, Sync::Failed { why, .. }) => failure(why),
@@ -322,7 +322,7 @@ pub fn view(c: &Companion, manifest: &Manifest, now_ms: f64, utc_offset_min: i64
 fn wait_line(b: &Backoff, now_ms: f64, utc_offset_min: i64) -> String {
     let why = &b.why;
     let sentence = match b.fault {
-        Fault::Storage => format!("This iPhone could not save a ride ({why})."),
+        Fault::Storage => format!("This phone could not save a ride ({why})."),
         Fault::Download => format!("A ride did not download in full ({why})."),
         Fault::Device => format!("The bike computer could not send a ride ({why})."),
         Fault::Receipt => format!("The bike computer did not confirm a ride ({why})."),

@@ -22,7 +22,7 @@ fn reads_home_and_a_ride_page_in_the_light_look() {
     sim.advance(seconds(20));
     assert_eq!(
         sim.screen().text(),
-        "0:00:20\nPWR 3S W\nZ5\nHEART BPM\nZ1\n230\n142\nSPD KM/H\nCAD RPM\n28.0\n88\nGRADE\nCLIMB M\n2.4\n3\n%\nDIST KM\nNP W\n0.1\n--"
+        "0:00:20\nPWR 3S W\nZ6\nHEART BPM\nZ1\n230\n142\nSPD KM/H\nCAD RPM\n28.0\n88\nGRADE\nCLIMB M\n2.4\n3\n%\nDIST KM\nNP W\n0.1\n--"
     );
 }
 

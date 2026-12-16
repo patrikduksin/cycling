@@ -421,11 +421,14 @@ saved. MANUAL keeps the size the rider set.
 
 Training profile:
 
-- Power zones are Coggan's seven zones as a percentage of FTP (Z1 up to 55 %,
-  then 75, 90, 105, 120 and 150 %); heart rate zones are Friel's five as a
+- Power zones are TrainerRoad's seven as a percentage of FTP: Recovery up to
+  55 %, Endurance to 75, Tempo to 87, Sweet Spot to 94, Threshold to 105,
+  VO2 Max to 120 and Anaerobic above. Heart rate zones are Friel's five as a
   percentage of LTHR (Z2 from 81 %, then 90, 94 and 100 %). Boundaries round to
   the nearest watt or beat.
-- The defaults are FTP 215 W and LTHR 185 bpm.
+- The defaults are FTP 215 W and LTHR 185 bpm. The PROFILE page on Home sets
+  age, weight and FTP; entering an age sets LTHR to 90 % of 220 minus age, which
+  `PROFILE LTHR` can still override.
 - The main page's power, and the power zone, are the 3 s average: the mean of
   the last reading in each of the last three seconds, zeros included, cleared
   when the meter goes quiet. [UI](ui.md#charts) draws the zone gauges and the

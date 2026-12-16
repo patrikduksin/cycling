@@ -455,13 +455,14 @@ mod tests {
             "{:?}",
             texts(&view)
         );
-        let zone = LIGHT.zone(5);
+        // 106-120 % of FTP is VO2 Max, Z6.
+        let zone = LIGHT.zone(6);
         assert!(
             view.canvas().shapes.iter().any(|shape| matches!(
                 shape,
                 vana_draw::canvas::Shape::Bar { color, .. } if *color == zone
             )),
-            "the band in Z5"
+            "the band in Z6"
         );
         let chart = view.chart();
         assert!((0..chart.rect.width()).any(|c| chart.top(c) != EMPTY && chart.color(c) == zone));
@@ -495,7 +496,7 @@ mod tests {
         let now = chart.line().start;
         assert_eq!(
             chart.color(now + 3),
-            DARK.zone(5),
+            DARK.zone(6),
             "the interval on now is lit"
         );
         let last = rect.width() - 3;

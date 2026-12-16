@@ -89,6 +89,8 @@ pub(super) struct Readings {
     gps: GpsSpeed,
     /// What the speed sources said at the last sample, for auto-pause.
     pub(super) motion: Motion,
+    /// The last sample's cadence was at least `auto::PEDALING_RPM`.
+    pub(super) pedaling: bool,
     pub(super) odometer: Odometer,
     gradient: Gradient,
     pub(super) heart: Option<Timed<HeartRate>>,
@@ -262,6 +264,7 @@ impl Readings {
             wheel_sensors: [const { None }; 2],
             gps: GpsSpeed::new(),
             motion: Motion::Lost,
+            pedaling: false,
             odometer: Odometer::new(),
             gradient: Gradient::new(),
             heart: None,
@@ -656,6 +659,9 @@ impl Runtime {
             altitude: None,
             lap: None,
         };
+        readings.pedaling = sample
+            .cadence_tenths
+            .is_some_and(|tenths| tenths >= vana_domain::ride::auto::PEDALING_RPM * 10);
         if let Some(step) = step {
             let profile = self.preferences.profile;
             // The climb page reads the climb under way; `follow_road` looks.

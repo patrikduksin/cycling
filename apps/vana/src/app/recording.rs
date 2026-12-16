@@ -36,8 +36,12 @@ impl Runtime {
             return;
         }
         let motion = self.readings.motion;
-        let automatic = self.preferences.options.auto_pause;
-        if let Some(call) = self.ride.auto_update(now, motion, automatic) {
+        let pedaling = self.readings.pedaling;
+        // END RIDE? holds the pause as AUTO PAUSE off would: riding on only
+        // reminds, so the ride never resumes under the question.
+        let asking = self.navigation.page() == crate::screens::workout::Page::EndRide;
+        let automatic = self.preferences.options.auto_pause && !asking;
+        if let Some(call) = self.ride.auto_update(now, motion, pedaling, automatic) {
             self.ride_auto(call, now);
         }
     }

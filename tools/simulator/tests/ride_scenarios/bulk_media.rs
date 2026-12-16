@@ -162,6 +162,8 @@ fn bulk_failure_on_resume_continues_the_ride_on_internal_flash() {
 fn bulk_failure_while_pausing_continues_paused_on_internal_flash() {
     let mut sim = bulk_rider();
     sim.init_bulk();
+    // With AUTO PAUSE on, riding on would resume the pause.
+    assert_eq!(sim.command("OPTION AUTO_PAUSE OFF").0, "OK");
     sim.pair(&["HEART RATE"]);
     sim.start_ride();
     sim.ride_at(28.0, 0.0, 140.0, 0.0);

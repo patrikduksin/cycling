@@ -654,6 +654,8 @@ fn totals_count_recorded_seconds_survive_pause_and_restart_with_a_new_ride() {
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
     let mut runtime = ready_runtime(&mut journal, &mut radio);
+    // Pedaling on would resume the manual pause.
+    runtime.preferences.options.auto_pause = false;
     on_ride_page(&mut runtime);
     radio.connected(POWER, 0);
     let ride = |runtime: &mut Runtime, journal: &mut Journal, radio: &mut Radio, from, until| {
@@ -712,6 +714,8 @@ fn laps_split_the_recorded_seconds_and_restart_with_a_new_ride() {
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
     let mut runtime = ready_runtime(&mut journal, &mut radio);
+    // Pedaling on would resume the manual pause.
+    runtime.preferences.options.auto_pause = false;
     on_ride_page(&mut runtime);
     radio.connected(POWER, 0);
     let ride = |runtime: &mut Runtime, journal: &mut Journal, radio: &mut Radio, from, until| {
@@ -1026,7 +1030,7 @@ fn a_stop_auto_pauses_and_riding_on_auto_resumes() {
 }
 
 #[test]
-fn a_manual_pause_stays_paused_while_the_bike_moves() {
+fn a_manual_pause_resumes_once_the_bike_rides_on() {
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
     let mut runtime = ready_runtime(&mut journal, &mut radio);
@@ -1049,15 +1053,29 @@ fn a_manual_pause_stays_paused_while_the_bike_moves() {
         true,
     );
     runtime.input_received(press(Role::Act), at, at, &mut radio);
-    roll(
+    at = roll(
         (&mut runtime, &mut journal, &mut radio),
         &mut wheel,
         at,
-        60,
+        8,
         true,
     );
     assert_eq!(runtime.ride.internal().status(), Status::Paused);
     assert!(!runtime.ride.auto().paused());
+    for _ in 0..5 {
+        if runtime.ride.internal().status() == Status::Recording {
+            break;
+        }
+        at = roll(
+            (&mut runtime, &mut journal, &mut radio),
+            &mut wheel,
+            at,
+            1,
+            true,
+        );
+    }
+    assert_eq!(runtime.ride.internal().status(), Status::Recording);
+    assert_eq!(runtime.notices.auto_toast(at), "AUTO RESUME");
 }
 
 fn manually_paused(
@@ -1077,11 +1095,12 @@ fn manually_paused(
 }
 
 #[test]
-fn a_manual_pause_reminds_a_rider_who_rides_on_until_they_resume() {
+fn with_auto_pause_off_a_manual_pause_reminds_a_rider_who_rides_on_until_they_resume() {
     const REMINDER: [u8; 3] = [0, 0, 10];
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
     let mut runtime = ready_runtime(&mut journal, &mut radio);
+    runtime.preferences.options.auto_pause = false;
     let mut wheel = Wheel { time: 0, count: 0 };
     let mut speaker = Speaker::default();
     let paused = manually_paused(
@@ -1231,6 +1250,7 @@ fn muted_cues_keep_the_reminder_quiet() {
     let mut radio = Radio::new();
     let mut runtime = ready_runtime(&mut journal, &mut radio);
     runtime.preferences.options.sounds = false;
+    runtime.preferences.options.auto_pause = false;
     let mut wheel = Wheel { time: 0, count: 0 };
     let mut speaker = Speaker::default();
     let paused = manually_paused(

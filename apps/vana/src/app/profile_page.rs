@@ -1,7 +1,9 @@
 //! The PROFILE page, where the rider sets age, weight and FTP on the device.
 //! MOVE walks the fields and ACT edits the focused one; while it edits, ACT
 //! steps it up, MOVE down and BACK is done. Each step is saved as the
-//! terminal's `PROFILE` saves it, and an age sets LTHR from it.
+//! terminal's `PROFILE` saves it, and an age sets LTHR from it. ACT on the
+//! PHONE row opens the phone page, so a rider whose touch panel fails can
+//! still reach Forget and pair again.
 use super::Runtime;
 use super::navigation::To;
 use crate::compose::input::OnPage;
@@ -15,6 +17,10 @@ impl Runtime {
     pub(super) fn open_profile_page(&mut self) {
         self.profile_editing = None;
         self.navigation.go(To::Page(Page::Profile));
+        // Shown, it would restore the focus it closed on (PHONE, back from
+        // the phone page): it opens on AGE.
+        self.compose_shown();
+        self.composed_focus(crate::compose::input::Focus::default());
     }
 
     pub(super) fn profile_page_act(&mut self, act: OnPage, now: u64) {
@@ -22,6 +28,10 @@ impl Runtime {
             Step::Stay => why!("profile.unowned", act),
             Step::Edit(editing) => self.profile_editing = editing,
             Step::Set(field, value) => self.set_profile(field, value, now),
+            Step::Phone => {
+                self.profile_editing = None;
+                self.open_phone_page();
+            }
             Step::Leave => {
                 self.profile_editing = None;
                 self.navigation.go(To::Home);
@@ -37,6 +47,7 @@ impl Runtime {
             preferences.options.rider,
             self.profile_editing,
         )
+        .with_phone(self.phone_row())
     }
 
     /// Save `field` as `value` through the preferences, as `PROFILE` does.
@@ -52,6 +63,7 @@ impl Runtime {
                 body[1] = byte;
                 profile.lthr_bpm = lthr_from_age(byte);
             }
+            Field::Phone => return,
         }
         if let Some(rider) = Rider::decode(body) {
             let mut options = self.preferences.options;
@@ -71,15 +83,19 @@ enum Step {
     /// Edit this field, or none: back to walking them.
     Edit(Option<Field>),
     Set(Field, u16),
+    /// Open the phone page.
+    Phone,
     /// Back where the page opened from.
     Leave,
 }
 
 fn step(editing: Option<Field>, shown: Shown, act: OnPage) -> Step {
     match (editing, act) {
-        (None, OnPage::Item(at)) => Field::ALL
-            .get(usize::from(at))
-            .map_or(Step::Stay, |field| Step::Edit(Some(*field))),
+        (None, OnPage::Item(at)) => match Field::ALL.get(usize::from(at)) {
+            Some(Field::Phone) => Step::Phone,
+            Some(field) => Step::Edit(Some(*field)),
+            None => Step::Stay,
+        },
         (None, OnPage::Back) => Step::Leave,
         (Some(_), OnPage::Back) => Step::Edit(None),
         (Some(field), OnPage::More | OnPage::Less) => {
@@ -103,7 +119,8 @@ mod tests {
         for (editing, shown, act, want) in [
             (None, shown, OnPage::Item(0), Step::Edit(age)),
             (None, shown, OnPage::Item(2), Step::Edit(ftp)),
-            (None, shown, OnPage::Item(3), Step::Stay),
+            (None, shown, OnPage::Item(3), Step::Phone),
+            (None, shown, OnPage::Item(4), Step::Stay),
             (None, shown, OnPage::Back, Step::Leave),
             (None, shown, OnPage::More, Step::Stay),
             (None, shown, OnPage::Less, Step::Stay),

@@ -107,8 +107,8 @@ pub(super) enum Extra<'a> {
     Sensors(&'a super::sensors::Menu),
     Done(&'a super::done::Done),
     Phone(super::phone::Shown),
-    /// The profile field being edited, if any.
-    Profile(Option<super::profile::Field>),
+    /// The profile field being edited, if any, and the phone's row.
+    Profile(Option<super::profile::Field>, super::sheet::PhoneRow),
     /// The RIDES page, refreshed by the runtime before the frame.
     Rides(&'a super::rides::Shown),
 }
@@ -136,7 +136,7 @@ impl<'a> Extra<'a> {
         sensors -> &'a super::sensors::Menu = Self::Sensors(menu) => *menu;
         done -> &'a super::done::Done = Self::Done(done) => *done;
         phone -> super::phone::Shown = Self::Phone(shown) => *shown;
-        profile_editing -> Option<super::profile::Field> = Self::Profile(editing) => *editing;
+        profile_editing -> (Option<super::profile::Field>, super::sheet::PhoneRow) = Self::Profile(editing, phone) => (*editing, *phone);
         rides -> &'a super::rides::Shown = Self::Rides(shown) => *shown;
     }
 }
@@ -193,7 +193,7 @@ impl Extra<'_> {
             Self::Workout(chart) => Painted::Workout(chart),
             Self::Map(map) => Painted::Map(map.as_ref()),
             Self::Home(home) => Painted::Home(&home.strip),
-            Self::Sensors(_) | Self::Phone(_) | Self::Profile(_) | Self::Rides(_) => Painted::None,
+            Self::Sensors(_) | Self::Phone(_) | Self::Profile(..) | Self::Rides(_) => Painted::None,
             Self::Done(done) => Painted::Done(done),
         }
     }
@@ -707,14 +707,18 @@ impl<'a> View<'a> {
     }
 
     /// Show the PROFILE page, editing `editing` if any.
-    pub fn show_profile(&mut self, editing: Option<super::profile::Field>) {
-        self.extra = Extra::Profile(editing);
+    pub fn show_profile(
+        &mut self,
+        editing: Option<super::profile::Field>,
+        phone: super::sheet::PhoneRow,
+    ) {
+        self.extra = Extra::Profile(editing, phone);
     }
 
     /// What the PROFILE page shows, while it shows.
     pub(super) fn profile_page(&self) -> Option<super::profile::Shown> {
-        let editing = self.extra.profile_editing()?;
-        Some(super::profile::Shown::of(self.profile, self.rider, editing))
+        let (editing, phone) = self.extra.profile_editing()?;
+        Some(super::profile::Shown::of(self.profile, self.rider, editing).with_phone(phone))
     }
 
     /// Show the RIDES page as `shown` has it.

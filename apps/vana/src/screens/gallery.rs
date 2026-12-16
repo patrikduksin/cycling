@@ -247,7 +247,7 @@ fn phone(view: &mut View<'static>, shown: Shown) {
 
 fn profile(view: &mut View<'static>, editing: Option<super::profile::Field>) {
     view.page = Page::Profile;
-    view.show_profile(editing);
+    view.show_profile(editing, crate::screens::sheet::PhoneRow::Paired);
 }
 
 fn fresh(device: &'static Device, light: bool) -> View<'static> {

@@ -328,7 +328,7 @@ impl Runtime {
                     view.show_phone(shown);
                 }
             }
-            Page::Profile => view.show_profile(self.profile_editing),
+            Page::Profile => view.show_profile(self.profile_editing, self.phone_row()),
             Page::Rides => view.show_rides(&self.rides_shown),
         }
         if page == Page::Ride && view.ride_page == RidePage::Climb {

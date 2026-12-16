@@ -48,6 +48,47 @@ fn the_rider_pairs_the_iphone_from_the_sheet_and_the_tick_closes_itself() {
     assert!(sim.on_home(), "{}", sim.screen().text());
 }
 
+/// A C606 whose touch panel fails never opens the swipe-down sheet: PROFILE's
+/// PHONE row reaches the paired page, Forget and a new pairing by buttons.
+#[test]
+fn profile_s_phone_row_forgets_and_pairs_again_with_buttons_alone() {
+    let mut sim = rider();
+    paired_from_the_page(&mut sim);
+    sim.advance(seconds(4));
+    assert!(sim.on_home(), "{}", sim.screen().text());
+
+    sim.open_profile_page();
+    sim.expect_text("PHONE");
+    sim.expect_text("CONNECTED");
+    for _ in 0..3 {
+        sim.press(Role::Move);
+    }
+    sim.checkpoint("PROFILE with the phone row focused");
+    sim.press(Role::Act);
+    sim.expect_text("Connected");
+    sim.press(Role::Act);
+    sim.expect_text("Forget iPhone?");
+    sim.press(Role::Act);
+    sim.advance(seconds(1));
+    let (_, phone) = sim.command("PHONE");
+    assert_eq!(status_field(&phone, "paired"), "none", "{phone}");
+    assert!(sim.on_home(), "{}", sim.screen().text());
+
+    sim.open_profile_page();
+    sim.expect_text("NOT PAIRED");
+    for _ in 0..3 {
+        sim.press(Role::Move);
+    }
+    sim.press(Role::Act);
+    sim.expect_text("Open VANA on iPhone");
+    sim.iphone_confirms();
+    sim.advance(seconds(1));
+    sim.iphone_bonds();
+    sim.wait_for("iPhone paired", seconds(5)).unwrap();
+    let (_, phone) = sim.command("PHONE");
+    assert_eq!(status_field(&phone, "paired"), "yes", "{phone}");
+}
+
 #[test]
 fn back_on_the_window_keeps_the_device_unpaired() {
     let mut sim = rider();

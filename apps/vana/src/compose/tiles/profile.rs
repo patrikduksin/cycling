@@ -13,11 +13,11 @@ use vana_draw::scaled::Scaled;
 use vana_draw::text::Text;
 use vana_draw::theme::LAYOUT;
 
-pub const FIELD_UNITS: u8 = 32;
-pub const ZONE_UNITS: u8 = 17;
+pub const FIELD_UNITS: u8 = 26;
+pub const ZONE_UNITS: u8 = 16;
 const SWATCH: u8 = 4;
 const SWATCH_UNITS: u8 = 11;
-const WIDEST_VALUE: &[u8] = b"200 KG";
+const WIDEST_VALUE: &[u8] = b"NOT PAIRED";
 const WIDEST_WATTS: &[u8] = b"000-000 W";
 const WIDEST_HEART: &[u8] = b"MAX HR 210  LTHR 220";
 
@@ -274,8 +274,8 @@ mod tests {
                 assert_eq!(Row::decode(row.encode()), Some(row));
             }
         }
-        assert_eq!(Row::decode(3), None);
         assert_eq!(Row::decode(8), None);
+        assert_eq!(Row::decode(u8::MAX), None);
     }
 
     #[test]

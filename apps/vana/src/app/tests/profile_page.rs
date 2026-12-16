@@ -76,6 +76,19 @@ fn move_from_ride_reaches_profile_and_back_returns_home() {
 }
 
 #[test]
+fn profile_opens_on_age_again_whichever_row_it_closed_on() {
+    let mut rider = Bench::new();
+    rider.open_from_home();
+    for _ in 0..3 {
+        rider.press(Role::Move);
+    }
+    assert_eq!(rider.runtime.focus_index(), 3, "PHONE");
+    rider.press(Role::Back);
+    rider.open_from_home();
+    assert_eq!(rider.runtime.focus_index(), 0, "AGE");
+}
+
+#[test]
 fn move_walks_the_fields_and_act_edits_each_until_back() {
     let mut rider = Bench::new();
     rider.open_from_home();
@@ -128,8 +141,13 @@ fn a_value_stops_at_its_range() {
     assert_eq!(rider.profile().ftp_watts, 50);
     rider.press(Role::Back);
     rider.press(Role::Move);
+    rider.press(Role::Move);
     rider.press(Role::Act);
-    assert_eq!(rider.editing(), Some(Field::Age), "MOVE came round");
+    assert_eq!(
+        rider.editing(),
+        Some(Field::Age),
+        "MOVE came round past PHONE"
+    );
     for _ in 0..70 {
         rider.press(Role::Act);
     }

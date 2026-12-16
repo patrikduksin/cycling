@@ -485,11 +485,14 @@ Home ── MOVE to PROFILE, ACT ──> PROFILE ── ACT on a field ──> e
 
 PROFILE sits under Ride on Home beside RIDES, or beside "Just ride" over
 RIDES with a workout planned; Home still opens on its start, and MOVE from
-Ride reaches PROFILE first, then RIDES. The page lists AGE, WEIGHT and FTP over the seven power zones as watt
+Ride reaches PROFILE first, then RIDES. The page lists AGE, WEIGHT, FTP and
+PHONE (NOT PAIRED, PAIRED or CONNECTED) over the seven power zones as watt
 ranges with their names (Z1 RECOVERY 0-118 W to Z7 ANAEROBIC 259+ W at FTP
 215), then the heart rates: MAX HR and LTHR once an age is set, LTHR alone
-before. MOVE walks the fields and wraps, ACT or a tap edits the focused one,
-and BACK returns Home. While a field is edited it fills blue, ACT steps it up
+before. It opens on AGE. MOVE walks the fields and wraps, ACT or a tap edits
+the focused one, and BACK returns Home. ACT on PHONE opens the Phone page, as
+the control sheet's Phone row does, so a device whose touch panel fails can
+still forget its phone and pair again with the buttons alone. While a field is edited it fills blue, ACT steps it up
 (+) and MOVE down (-), and BACK ends the edit. Age steps by a year from 10 to
 99, weight by a kilogram from 30 to 200 and FTP by 5 W from 50 to 600; an
 unset age starts at 35 and an unset weight at 75 kg. A value stops at its
@@ -545,7 +548,8 @@ device without Wi-Fi has no phone feature.
 The VANA iPhone app needs no session. It pairs by iOS Bluetooth pairing
 while the device's pairing window is open: while the device holds no bond
 and records no ride. To pair another phone, the rider first taps Forget on
-the device's Phone page, or forgets the device in the app. The phone and
+the device's Phone page (from the control sheet or PROFILE's PHONE row), or
+forgets the device in the app. The phone and
 the device show the same six digits; the rider confirms them on the phone
 and the device confirms by itself. From then on the device keeps one
 encrypted Bluetooth link with the phone whenever it is near, through rides

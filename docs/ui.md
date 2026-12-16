@@ -97,8 +97,9 @@ There is no Ready page and no fix to wait for. Rolling off on Home starts
 nothing. BACK asks to turn off, and a refused turn-off shows as a toast.
 
 PROFILE (`compose/builtin/profile.rs`, tiles in `compose/tiles/profile.rs`,
-ids 37–38) has its heading, a row for each of AGE, WEIGHT and FTP with the
-name left in `note` and `sub` and the value right in `LABEL`, and the zones
+ids 37–38) has its heading, a row for each of AGE, WEIGHT, FTP and PHONE with
+the name left in `note` and `sub` and the value right in `LABEL` (PHONE's is
+the phone's state), and the zones
 card: each zone's colour as a bar on the card's left edge, `Z4 SWEET SPOT`
 left and `188-202 W` right in `tag`, then the heart rates in `sub`. MOVE
 rings a field. The field being edited fills with `info` in `on_tone` ink,

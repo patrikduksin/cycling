@@ -1,6 +1,7 @@
 //! PROFILE: the rider's age, weight and FTP over the power zones they give.
 //! MOVE walks the fields and ACT edits the focused one; while it edits, ACT
-//! steps it up, MOVE down and BACK is done.
+//! steps it up, MOVE down and BACK is done. ACT on PHONE opens the phone
+//! page.
 use super::{Builtin, Nodes};
 use crate::compose::input::{Action, Button, Buttons, OnPage};
 use crate::compose::kit::text::Say;
@@ -12,7 +13,7 @@ use crate::screens::profile::Field;
 use vana_draw::cue::Icon;
 
 const SIDE: u8 = 4;
-const LEAD: u8 = 10;
+const LEAD: u8 = 6;
 const GAP: u8 = 6;
 const BETWEEN: u8 = 4;
 
@@ -53,7 +54,7 @@ fn tree(edits: bool) -> Nodes {
     [
         Node::row(3, Size::grow(1)),
         space(units(SIDE)),
-        Node::col(11, Size::grow(1)),
+        Node::col(13, Size::grow(1)),
         space(units(LEAD)),
         Node::leaf(TEXT, Say::Profile as u8, content),
         space(units(GAP)),
@@ -62,6 +63,8 @@ fn tree(edits: bool) -> Nodes {
         field(Field::Weight),
         space(units(BETWEEN)),
         field(Field::Ftp),
+        space(units(BETWEEN)),
+        field(Field::Phone),
         space(units(GAP)),
         Node::leaf(PROFILE_ZONES, 0, content),
         space(Size::grow(1)),

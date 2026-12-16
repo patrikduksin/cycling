@@ -26,7 +26,8 @@ fn a_profile_set_on_the_device_shows_its_zones_and_survives_turning_off() {
     sim.checkpoint("FTP 280 and its zones");
     sim.press(Role::Back);
 
-    // MOVE comes round to AGE. An unset age starts at 35.
+    // MOVE comes round past PHONE to AGE. An unset age starts at 35.
+    sim.press(Role::Move);
     sim.press(Role::Move);
     sim.press(Role::Act);
     for _ in 0..7 {

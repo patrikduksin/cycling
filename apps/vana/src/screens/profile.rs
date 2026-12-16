@@ -1,6 +1,9 @@
 //! What the PROFILE page shows: the rider's age, weight and FTP, the field
-//! being edited, and the power zones and heart rates they give.
+//! being edited, the power zones and heart rates they give, and whether a
+//! phone is paired: its row opens the phone page, whose Forget unpairs it
+//! with buttons alone.
 use crate::compose::builtin::ScreenId;
+use crate::screens::sheet::PhoneRow;
 use core::fmt::Write;
 use vana_domain::ride::rider::{AGE_YEARS, Rider, WEIGHT_KG};
 use vana_domain::ride::zones::{
@@ -13,16 +16,19 @@ pub enum Field {
     Age,
     Weight,
     Ftp,
+    /// Not edited here: ACT opens the phone page.
+    Phone,
 }
 
 impl Field {
-    pub const ALL: [Self; 3] = [Self::Age, Self::Weight, Self::Ftp];
+    pub const ALL: [Self; 4] = [Self::Age, Self::Weight, Self::Ftp, Self::Phone];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Age => "AGE",
             Self::Weight => "WEIGHT",
             Self::Ftp => "FTP",
+            Self::Phone => "PHONE",
         }
     }
 
@@ -31,6 +37,7 @@ impl Field {
             Self::Age => "",
             Self::Weight => " KG",
             Self::Ftp => " W",
+            Self::Phone => "",
         }
     }
 
@@ -44,6 +51,7 @@ impl Field {
                 *TrainingProfile::FTP_WATTS.end(),
                 5,
             ),
+            Self::Phone => (0, 0, 1),
         }
     }
 
@@ -53,6 +61,7 @@ impl Field {
             Self::Age => 35,
             Self::Weight => 75,
             Self::Ftp => TrainingProfile::DEFAULT.ftp_watts,
+            Self::Phone => 0,
         }
     }
 
@@ -79,6 +88,7 @@ pub struct Shown {
     pub ftp: u16,
     pub lthr: u16,
     pub editing: Option<Field>,
+    pub phone: PhoneRow,
 }
 
 impl Shown {
@@ -89,7 +99,13 @@ impl Shown {
             ftp: profile.ftp_watts,
             lthr: profile.lthr_bpm,
             editing,
+            phone: PhoneRow::NotPaired,
         }
+    }
+
+    pub const fn with_phone(mut self, phone: PhoneRow) -> Self {
+        self.phone = phone;
+        self
     }
 
     pub const fn screen(self) -> ScreenId {
@@ -104,11 +120,20 @@ impl Shown {
             Field::Age => self.age.map(u16::from),
             Field::Weight => self.weight.map(u16::from),
             Field::Ftp => Some(self.ftp),
+            Field::Phone => None,
         }
     }
 
     /// The field's value with its unit, `--` while unset.
     pub fn write(self, field: Field, out: &mut Text<12>) {
+        if field == Field::Phone {
+            let _ = out.push_str(match self.phone {
+                PhoneRow::NotPaired => "NOT PAIRED",
+                PhoneRow::Paired => "PAIRED",
+                PhoneRow::Connected => "CONNECTED",
+            });
+            return;
+        }
         let _ = match self.value(field) {
             Some(value) => write!(out, "{value}{}", field.unit()),
             None => out.push_str("--"),

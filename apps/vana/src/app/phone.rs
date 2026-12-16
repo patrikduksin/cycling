@@ -996,10 +996,7 @@ impl Runtime {
                         let start = query_value(&request.query, "start")
                             .and_then(|v| v.parse::<u64>().ok())
                             .and_then(|s| s.checked_mul(1000));
-                        let receipt = self
-                            .sync
-                            .protects(target.0, target.2)
-                            .then(|| ap.entropy());
+                        let receipt = self.sync.protects(target.0, target.2).then(|| ap.entropy());
                         self.start_fit(id, target, start, receipt);
                     }
                     (Method::Delete, Some(target)) if fit.is_none() => {

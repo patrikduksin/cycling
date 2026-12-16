@@ -51,7 +51,7 @@ impl Runtime {
     }
 
     /// Save `field` as `value` through the preferences, as `PROFILE` does.
-    fn set_profile(&mut self, field: Field, value: u16, now: u64) {
+    pub(super) fn set_profile(&mut self, field: Field, value: u16, now: u64) {
         why!("profile.set", field, value);
         let mut profile = self.preferences.profile;
         let mut body = self.preferences.options.rider.encode();

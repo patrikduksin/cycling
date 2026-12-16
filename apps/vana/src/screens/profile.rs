@@ -55,6 +55,12 @@ impl Field {
         }
     }
 
+    /// `value` is within the field's range.
+    pub fn holds(self, value: u16) -> bool {
+        let (low, high, _) = self.range();
+        (low..=high).contains(&value)
+    }
+
     /// Where a field the rider never set starts.
     const fn first(self) -> u16 {
         match self {
@@ -158,10 +164,15 @@ impl Shown {
         (tag, POWER_ZONE_NAMES[zone.min(POWER_ZONES - 1)], watts)
     }
 
+    /// The age-predicted maximum heart rate, once the age is set.
+    pub fn max_heart(self) -> Option<u16> {
+        self.age.map(max_heart_from_age)
+    }
+
     /// `MAX HR 179  LTHR 161` once the age is set, else the LTHR alone.
     pub fn heart(self, out: &mut Text<24>) {
-        if let Some(age) = self.age {
-            let _ = write!(out, "MAX HR {}  ", max_heart_from_age(age));
+        if let Some(max) = self.max_heart() {
+            let _ = write!(out, "MAX HR {max}  ");
         }
         let _ = write!(out, "LTHR {}", self.lthr);
     }

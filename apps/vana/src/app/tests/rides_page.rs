@@ -1,6 +1,7 @@
 //! RIDES from Home: the rides the journal keeps, newest first, one ride's
 //! numbers, and DELETE RIDE?, which hides the ride here and from the
-//! phone's listing for good while its records stay in the journal.
+//! phone's listing for good while its records stay in the journal; and the
+//! phone's own delete, which hides a ride the same way.
 use super::phone::{Radio2, Transport, attach, ride_and_save, saved_ride};
 use super::*;
 use crate::compose::builtin::ScreenId;
@@ -8,6 +9,7 @@ use crate::screens::rides::{At, Shown};
 use crate::screens::workout::Page;
 use device_api::server::{Bond, Method, PhoneLink};
 use std::string::String;
+use vana_domain::kept::hidden::Key;
 use vana_domain::testing::Region;
 
 const BOND: Bond = Bond([0x3c; Bond::BYTES]);
@@ -140,6 +142,16 @@ impl Bench {
 
     fn get_with(&mut self, path: &str, query: &str) -> String {
         self.transport.ask(Method::Get, path, query, "");
+        self.response(path)
+    }
+
+    fn delete(&mut self, path: &str) -> String {
+        self.transport.ask(Method::Delete, path, "", "");
+        self.response(path)
+    }
+
+    /// The whole response to the request the transport holds.
+    fn response(&mut self, path: &str) -> String {
         let mut response = Vec::new();
         for _ in 0..2000 {
             self.serve();
@@ -384,4 +396,111 @@ fn a_region_another_build_wrote_is_kept_and_the_ride_is_not_deleted() {
     assert_eq!(rider.toast().as_deref(), Some("NOT DELETED"));
     assert_eq!(rider.phone_lists(), [2, 1]);
     assert_eq!(rider.journal.2.bytes, before, "never written over");
+}
+
+/// The `id` of each ride `/api/activities` lists, in order.
+fn listed_ids(rider: &mut Bench) -> Vec<String> {
+    rider.phone_lists();
+    rider
+        .get("/api/activities")
+        .split(r#""id":""#)
+        .skip(1)
+        .map(|rest| String::from(&rest[..rest.find('"').unwrap()]))
+        .collect()
+}
+
+#[test]
+fn each_listed_ride_carries_its_averages_and_climb() {
+    let mut rider = Bench::two_rides();
+    rider.phone_lists();
+    let listing = rider.get("/api/activities");
+    let rides = listing.matches(
+        r#""heart":true,"avg_power":null,"np":null,"avg_hr":72,"ascent_m":null,"end":"saved","#,
+    );
+    assert_eq!(rides.count(), 2, "{listing}");
+}
+
+#[test]
+fn the_phone_deletes_a_ride_which_leaves_its_listing_and_the_page() {
+    let mut rider = Bench::two_rides();
+    let ids = listed_ids(&mut rider);
+    let path = std::format!("/api/activities/{}", ids[0]);
+    let response = rider.delete(&path);
+    assert!(response.starts_with("HTTP/1.1 202"), "{response}");
+    let hidden = std::format!(r#"{{"hidden":"{}"}}"#, ids[0]);
+    assert!(response.ends_with(&hidden), "{response}");
+    rider.serve();
+    assert_eq!(
+        hidden_ids(&mut rider.journal),
+        [2],
+        "written at the next service step"
+    );
+    assert_eq!(rider.phone_lists(), [1]);
+    let fit = rider.get_with(&std::format!("{path}.fit"), START);
+    assert!(fit.starts_with("HTTP/1.1 404"), "{fit}");
+    let again = rider.delete(&path);
+    assert!(again.starts_with("HTTP/1.1 404"), "{again}");
+    rider.open_from_home();
+    assert_eq!(rider.shown().count, 1, "gone from RIDES too");
+}
+
+#[test]
+fn the_phone_cannot_delete_a_ride_the_device_does_not_keep() {
+    let mut rider = Bench::two_rides();
+    rider.phone_lists();
+    for path in [
+        "/api/activities/i999-7",
+        "/api/activities/i0-9",
+        "/api/activities/nope",
+    ] {
+        let response = rider.delete(path);
+        assert!(response.starts_with("HTTP/1.1 404"), "{path}: {response}");
+        assert!(response.ends_with(r#"{"error":"activity"}"#), "{response}");
+    }
+    assert_eq!(rider.phone_lists(), [2, 1]);
+}
+
+#[test]
+fn a_phone_delete_while_another_hide_waits_is_refused() {
+    let mut rider = Bench::two_rides();
+    rider.phone_lists();
+    let listed: Vec<_> = rider.runtime.listed_rides().unwrap().collect();
+    let (medium, newest) = listed[0];
+    let (older_medium, older) = listed[1];
+    assert!(rider.runtime.ask_hide(Key::of(older_medium, &older)));
+    // A service step writes a waiting hide before it routes the next
+    // request, so the route is called between the two.
+    rider
+        .transport
+        .ask(Method::Delete, "/api/activities/newest", "", "");
+    let id = rider.transport.request.as_ref().unwrap().id;
+    rider
+        .runtime
+        .hide_ride(id, (medium, newest.start_slot, newest.ride_id));
+    let response = rider.response("DELETE");
+    assert!(response.starts_with("HTTP/1.1 409"), "{response}");
+    assert!(response.ends_with(r#"{"error":"busy"}"#), "{response}");
+    assert_eq!(
+        rider.phone_lists(),
+        [2],
+        "the waiting hide is written, the refused one is not"
+    );
+}
+
+#[test]
+fn the_phone_cannot_delete_a_ride_it_has_not_confirmed() {
+    let mut journal = Journal::volatile(SECTORS);
+    let (runtime, sensors, now) = saved_ride(&mut journal);
+    let mut rider = Bench::of(
+        runtime,
+        journal,
+        vana_domain::testing::formatted(),
+        sensors,
+        now,
+    );
+    let ids = listed_ids(&mut rider);
+    let response = rider.delete(&std::format!("/api/activities/{}", ids[0]));
+    assert!(response.starts_with("HTTP/1.1 409"), "{response}");
+    assert!(response.ends_with(r#"{"error":"unsaved"}"#), "{response}");
+    assert_eq!(rider.phone_lists(), [1]);
 }

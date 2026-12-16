@@ -3,7 +3,7 @@ use super::*;
 fn paired_from_the_page(sim: &mut Sim) {
     sim.wait_usable();
     sim.open_phone_page();
-    sim.expect_text("Open VANA on iPhone");
+    sim.expect_text("Open VANA on phone");
     let (status, phone) = sim.command("PHONE");
     assert_eq!(status, "OK", "{phone}");
     assert_eq!(status_field(&phone, "paired"), "none", "nothing bonded yet");
@@ -14,7 +14,7 @@ fn paired_from_the_page(sim: &mut Sim) {
     assert_eq!(status_field(&phone, "link"), "confirming", "{phone}");
     assert_eq!(status_field(&phone, "digits"), "042917", "{phone}");
     sim.iphone_bonds();
-    sim.wait_for("iPhone paired", seconds(5)).unwrap();
+    sim.wait_for("Phone paired", seconds(5)).unwrap();
     let (_, phone) = sim.command("PHONE");
     assert_eq!(status_field(&phone, "paired"), "yes", "{phone}");
 }
@@ -29,7 +29,7 @@ fn the_rider_pairs_the_iphone_from_the_sheet_and_the_tick_closes_itself() {
     sim.advance(seconds(1));
     sim.checkpoint("the pairing digits");
     sim.iphone_bonds();
-    sim.wait_for("iPhone paired", seconds(5)).unwrap();
+    sim.wait_for("Phone paired", seconds(5)).unwrap();
     sim.checkpoint("iphone paired");
     sim.advance(seconds(4));
     assert!(sim.on_home(), "{}", sim.screen().text());
@@ -40,7 +40,7 @@ fn the_rider_pairs_the_iphone_from_the_sheet_and_the_tick_closes_itself() {
     sim.iphone_on_link(false);
     sim.advance(seconds(1));
     sim.press(Role::Act);
-    sim.expect_text("Forget iPhone?");
+    sim.expect_text("Forget phone?");
     sim.press(Role::Act);
     sim.advance(seconds(1));
     let (_, phone) = sim.command("PHONE");
@@ -67,7 +67,7 @@ fn profile_s_phone_row_forgets_and_pairs_again_with_buttons_alone() {
     sim.press(Role::Act);
     sim.expect_text("Connected");
     sim.press(Role::Act);
-    sim.expect_text("Forget iPhone?");
+    sim.expect_text("Forget phone?");
     sim.press(Role::Act);
     sim.advance(seconds(1));
     let (_, phone) = sim.command("PHONE");
@@ -80,11 +80,11 @@ fn profile_s_phone_row_forgets_and_pairs_again_with_buttons_alone() {
         sim.press(Role::Move);
     }
     sim.press(Role::Act);
-    sim.expect_text("Open VANA on iPhone");
+    sim.expect_text("Open VANA on phone");
     sim.iphone_confirms();
     sim.advance(seconds(1));
     sim.iphone_bonds();
-    sim.wait_for("iPhone paired", seconds(5)).unwrap();
+    sim.wait_for("Phone paired", seconds(5)).unwrap();
     let (_, phone) = sim.command("PHONE");
     assert_eq!(status_field(&phone, "paired"), "yes", "{phone}");
 }
@@ -94,7 +94,7 @@ fn back_on_the_window_keeps_the_device_unpaired() {
     let mut sim = rider();
     sim.wait_usable();
     sim.open_phone_page();
-    sim.expect_text("Open VANA on iPhone");
+    sim.expect_text("Open VANA on phone");
     sim.press(Role::Back);
     sim.advance(seconds(1));
     assert!(sim.on_home(), "{}", sim.screen().text());

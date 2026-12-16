@@ -7,6 +7,7 @@ use device_api::server::{
     Request, Server,
 };
 use std::string::String;
+use vana_domain::ride::zones::{TrainingProfile, lthr_from_age};
 use vana_domain::sensors::ant::device_type::HEART_RATE;
 use vana_domain::workout::model::Name;
 use vana_domain::workout::today;
@@ -1539,4 +1540,65 @@ fn the_phone_page_scripts_pass_their_tests() {
         String::from_utf8_lossy(&run.stdout),
         String::from_utf8_lossy(&run.stderr)
     );
+}
+
+/// `/api/profile`'s status and body.
+fn profile(phone: &mut Phone<'_>, method: Method, query: &str) -> (u16, String) {
+    let (head, body) = phone.get(method, "/api/profile", query, "");
+    let status = head[9..12].parse().unwrap();
+    (status, String::from_utf8(body).unwrap())
+}
+
+#[test]
+fn the_phone_reads_and_sets_the_rider_s_profile_as_the_page_does() {
+    let mut journal = Journal::erased();
+    let mut radio = super::Radio::new();
+    let mut runtime = ready_runtime(&mut journal, &mut radio);
+    let mut phone = over_bluetooth(&mut runtime, &mut journal, 1_000);
+    phone.transport.link = PhoneLink::Connected;
+    let unset = r#"{"age":null,"weight_kg":null,"ftp":215,"lthr":185,"max_hr":null}"#;
+    assert_eq!(profile(&mut phone, Method::Get, ""), (200, unset.into()));
+
+    let set = r#"{"age":41,"weight_kg":72,"ftp":280,"lthr":161,"max_hr":179}"#;
+    let asked = "age=41&weight_kg=72&ftp=280";
+    assert_eq!(profile(&mut phone, Method::Put, asked), (200, set.into()));
+    assert_eq!(profile(&mut phone, Method::Get, ""), (200, set.into()));
+    let rider = phone.runtime.preferences.options.rider;
+    assert_eq!((rider.age_years(), rider.weight_kg()), (Some(41), Some(72)));
+    assert_eq!(
+        phone.runtime.preferences.profile,
+        TrainingProfile::new(280, lthr_from_age(41)).unwrap()
+    );
+
+    let (status, body) = profile(&mut phone, Method::Post, "ftp=300");
+    assert_eq!(status, 200);
+    assert_eq!(body, set.replace("280", "300"), "the rest is kept");
+}
+
+#[test]
+fn a_profile_value_out_of_range_changes_nothing() {
+    let mut journal = Journal::erased();
+    let mut radio = super::Radio::new();
+    let mut runtime = ready_runtime(&mut journal, &mut radio);
+    let mut phone = over_bluetooth(&mut runtime, &mut journal, 1_000);
+    phone.transport.link = PhoneLink::Connected;
+    let (_, before) = profile(&mut phone, Method::Put, "age=41&weight_kg=72&ftp=280");
+    for query in [
+        "",
+        "sex=m",
+        "age=9",
+        "age=100",
+        "age=",
+        "weight_kg=29",
+        "weight_kg=201",
+        "ftp=49",
+        "ftp=601",
+        "ftp=fast",
+        "age=50&ftp=9000",
+        "ftp=250&weight_kg=-1",
+    ] {
+        let refused = (400, String::from(r#"{"error":"profile"}"#));
+        assert_eq!(profile(&mut phone, Method::Put, query), refused, "{query}");
+    }
+    assert_eq!(profile(&mut phone, Method::Get, ""), (200, before));
 }

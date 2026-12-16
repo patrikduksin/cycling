@@ -1,9 +1,11 @@
 //! What the RIDES page reads from the phone's indexes: the rides both
 //! journals keep, newest first, without the hidden ones, and the hide it
-//! asks for, which the next service step writes.
-use super::{MEDIA, Readiness, Work, newer};
+//! or the phone's `DELETE /api/activities/<id>` asks for, which the next
+//! service step writes.
+use super::{MEDIA, Readiness, Work, medium_letter, newer};
 use crate::app::Runtime;
 use crate::screens::workout::Page;
+use core::fmt::Write;
 use device_api::bulk::ReadWrite;
 use firmware_services::why;
 use vana_domain::kept::StoreError;
@@ -31,8 +33,7 @@ impl Iterator for Listed<'_> {
             let medium = newer(heads.map(|ride| ride.map(|r| r.start_utc_ms)))?;
             let ride = heads[medium]?;
             self.taken[medium] += 1;
-            let key = Key::of(MEDIA[medium], &ride);
-            if !self.work.hidden.hides(&key) && self.work.hiding != Some(key) {
+            if !self.work.hides(&Key::of(MEDIA[medium], &ride)) {
                 return Some((MEDIA[medium], ride));
             }
         }
@@ -89,6 +90,49 @@ impl Runtime {
         work.hiding = Some(key);
         work.hid = None;
         true
+    }
+
+    /// Hide a ride the phone deleted, as the RIDES page's DELETE RIDE?
+    /// does: the next service step writes it.
+    pub(in crate::app) fn hide_ride(
+        &mut self,
+        id: u32,
+        (medium, start_slot, ride_id): (Medium, usize, u32),
+    ) {
+        let index = MEDIA.iter().position(|m| *m == medium).unwrap_or(0);
+        let work = self.phone.w();
+        let Some(key) = work.indexes[index]
+            .find(start_slot, ride_id)
+            .map(|ride| Key::of(medium, ride))
+        else {
+            return self.missing_ride(id, index);
+        };
+        if work.hides(&key) {
+            return self.reply(id, 404, Some(r#"{"error":"activity"}"#));
+        }
+        if self.sync.protects(medium, ride_id) {
+            return self.reply(id, 409, Some(r#"{"error":"unsaved"}"#));
+        }
+        if !self.ask_hide(key) {
+            return self.reply(id, 409, Some(r#"{"error":"busy"}"#));
+        }
+        log::info!(target: "phone", "VANA_PHONE hide ride={ride_id}");
+        let mut json = heapless::String::<48>::new();
+        let _ = write!(
+            json,
+            r#"{{"hidden":"{}{start_slot}-{ride_id}"}}"#,
+            medium_letter(medium)
+        );
+        self.reply(id, 202, Some(json.as_str()));
+    }
+
+    /// No such ride in `MEDIA[index]`'s list: not yet, while it is read.
+    pub(super) fn missing_ride(&mut self, id: u32, index: usize) {
+        if self.phone.w().indexes[index].done() {
+            self.reply(id, 404, Some(r#"{"error":"activity"}"#));
+        } else {
+            self.reply(id, 503, Some(r#"{"error":"indexing"}"#));
+        }
     }
 
     /// How the last hide ended, once: the page reads it.

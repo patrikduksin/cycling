@@ -545,7 +545,7 @@ or a workout (see Course and Today's workout). The session also ends
 after 10 minutes without a request from the phone, or when a ride starts. A
 device without Wi-Fi has no phone feature.
 
-The VANA iPhone app needs no session. It pairs by iOS Bluetooth pairing
+The VANA phone app needs no session. It pairs by the phone's Bluetooth pairing
 while the device's pairing window is open: while the device holds no bond
 and records no ride. To pair another phone, the rider first taps Forget on
 the device's Phone page (from the control sheet or PROFILE's PHONE row), or

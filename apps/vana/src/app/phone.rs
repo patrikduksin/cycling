@@ -1,7 +1,7 @@
 //! Phone companion: one phone browses and downloads rides, and loads a
 //! course or a workout, over the device's own Wi-Fi access point or the home
 //! network with no app to install, or over Bluetooth from the paired VANA
-//! iPhone app.
+//! phone app.
 //!
 //! A Wi-Fi phone needs a session the rider opens. It has a random WPA2
 //! password and a random token. The phone joins the access point (QR code
@@ -30,9 +30,11 @@
 //! journal, a FIT file of a ride `app::sync` protects carries an `X-Receipt`;
 //! `POST /api/synced` quotes it with the file's CRC to confirm the ride, and
 //! `DELETE /api/activities` clears the journal. A ride deleted on the RIDES
-//! page (`kept::hidden`) is in neither `GET /api/activities` nor its FIT
-//! download, though the journal keeps it. `PUT /api/time?unix_ms=` sets
-//! the device clock from the phone's. `GET /api/traces` and its files go to
+//! page or with `DELETE /api/activities/<id>` (`kept::hidden`) is in neither
+//! `GET /api/activities` nor its FIT download, though the journal keeps it.
+//! `PUT /api/time?unix_ms=` sets the device clock from the phone's, and `GET`
+//! and `PUT /api/profile` read and set the rider's age, weight and FTP as
+//! the PROFILE page does. `GET /api/traces` and its files go to
 //! the device, which answers them from its stored traces
 //! (`Server::answer_traces`); VANA only authorizes them and keeps the
 //! session while one downloads. Each service step
@@ -71,6 +73,7 @@ use vana_domain::workout::today::{self, LoadError, StoreError};
 
 mod bond;
 pub(in crate::app) mod page;
+mod profile;
 pub(in crate::app) mod rides;
 mod screens;
 mod wifi;
@@ -384,6 +387,11 @@ impl Work {
             job: Job::Idle,
             text: heapless::Vec::new(),
         }
+    }
+
+    /// The ride is hidden, or waits to be.
+    fn hides(&self, key: &Key) -> bool {
+        self.hidden.hides(key) || self.hiding == Some(*key)
     }
 }
 
@@ -963,6 +971,8 @@ impl Runtime {
                 self.phone_forgot();
             }
             (Method::Put | Method::Post, "/api/time") => self.set_time(request, now),
+            (Method::Get, "/api/profile") => self.profile_reply(id),
+            (Method::Put | Method::Post, "/api/profile") => self.set_rider(request, now),
             _ if path == "/api/screens" || path.starts_with("/api/screens/") => {
                 self.route_screens(request);
             }
@@ -992,13 +1002,9 @@ impl Runtime {
                             .then(|| ap.entropy());
                         self.start_fit(id, target, start, receipt);
                     }
-                    (Method::Delete, Some(_)) => self.reply(
-                        id,
-                        405,
-                        Some(
-                            r#"{"error":"append_only","detail":"rides are kept until an export is verified and the whole journal is cleared"}"#,
-                        ),
-                    ),
+                    (Method::Delete, Some(target)) if fit.is_none() => {
+                        self.hide_ride(id, target);
+                    }
                     _ => self.reply(id, 405, None),
                 }
             }
@@ -1191,11 +1197,11 @@ impl Runtime {
         ride: &Activity,
         first: bool,
         unsaved: bool,
-    ) -> heapless::String<320> {
+    ) -> heapless::String<330> {
         let mut json = heapless::String::new();
         let _ = write!(
             json,
-            r#"{}{{"id":"{}{}-{}","ride":{},"medium":"{}","start":{},"duration_s":{},"distance_m":{},"samples":{},"gps":{},"power":{},"heart":{},"end":"{}","unsaved":{}}}"#,
+            r#"{}{{"id":"{}{}-{}","ride":{},"medium":"{}","start":{},"duration_s":{},"distance_m":{},"samples":{},"gps":{},"power":{},"heart":{},"avg_power":{},"np":{},"avg_hr":{},"ascent_m":{},"end":"{}","unsaved":{}}}"#,
             if first { "" } else { "," },
             medium_letter(medium),
             ride.start_slot,
@@ -1209,6 +1215,10 @@ impl Runtime {
             ride.with_position > 0,
             ride.with_power > 0,
             ride.with_heart > 0,
+            Maybe(ride.avg_power),
+            Maybe(ride.normalized_power),
+            Maybe(ride.avg_heart_bpm),
+            Maybe(ride.ascent_dm.map(|dm| dm / 10)),
             ride.end.map_or("open", |end| end.name()),
             unsaved,
         );
@@ -1227,18 +1237,9 @@ impl Runtime {
         let Some(ride) = work.indexes[index]
             .find(start_slot, ride_id)
             .copied()
-            .filter(|ride| !work.hidden.hides(&Key::of(medium, ride)))
+            .filter(|ride| !work.hides(&Key::of(medium, ride)))
         else {
-            let pending = !self.phone.w().indexes[index].done();
-            return self.reply(
-                id,
-                if pending { 503 } else { 404 },
-                Some(if pending {
-                    r#"{"error":"indexing"}"#
-                } else {
-                    r#"{"error":"activity"}"#
-                }),
-            );
+            return self.missing_ride(id, index);
         };
         let rider = self.preferences.options.rider;
         let mut counter = Counter::default();
@@ -1672,7 +1673,7 @@ impl Runtime {
                 break;
             };
             let Some(ride) = heads[medium] else { break };
-            if self.phone.w().hidden.hides(&Key::of(MEDIA[medium], &ride)) {
+            if self.phone.w().hides(&Key::of(MEDIA[medium], &ride)) {
                 sent[medium] += 1;
                 continue;
             }

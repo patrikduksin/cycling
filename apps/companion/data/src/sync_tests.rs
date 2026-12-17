@@ -1891,3 +1891,10 @@ fn a_pass_sends_each_upload_directly_once() {
     assert_eq!(kept(&phone.manifest(), "ride16-1795400000"), (None, false), "the screen's pass brings it");
     assert_eq!(phone.puts[before..], [RIDE17, RIDE16], "the late ride goes directly; the one that failed waits for the next pass");
 }
+
+#[test]
+fn a_sync_record_not_yet_written_is_missing_in_either_platform_s_words() {
+    assert!(crate::pass::missing("ENOENT"));
+    assert!(crate::pass::missing("filesystem: No such file or directory (os error 2)"));
+    assert!(!crate::pass::missing("filesystem: Permission denied (os error 13)"));
+}

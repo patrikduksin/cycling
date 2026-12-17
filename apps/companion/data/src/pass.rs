@@ -240,8 +240,9 @@ fn already_fetching(why: &str) -> bool {
     why.contains("TypeError") || why.contains("InvalidStateError")
 }
 
-fn missing(why: &str) -> bool {
-    why.contains("ENOENT")
+/// iOS says `ENOENT`; Android's filesystem says `No such file or directory (os error 2)`.
+pub(crate) fn missing(why: &str) -> bool {
+    why.contains("ENOENT") || why.contains("No such file or directory") || why.contains("os error 2)")
 }
 
 /// The head and the body of a response the device sent.

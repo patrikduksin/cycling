@@ -80,8 +80,18 @@ fn arg(args: &[Value], i: usize) -> String {
 fn module(outcome: Outcome) -> Result<Json, String> {
     match outcome {
         Outcome::Response(r) if r.status == 200 => serde_json::from_slice(&r.body).map_err(|e| e.to_string()),
-        Outcome::Response(r) => Err(String::from_utf8_lossy(&r.body).trim().to_string()),
+        Outcome::Response(r) => Err(refusal(&r.body)),
         _ => Err(NO_MODULE.into()),
+    }
+}
+
+/// Why the module failed a call. The Swift module's failure is its words;
+/// the Kotlin module's arrives as `{"error": "Error", "message": words}`.
+fn refusal(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body).trim().to_string();
+    match serde_json::from_str::<Json>(&text) {
+        Ok(v) => v["message"].as_str().map_or(text, str::to_string),
+        Err(_) => text,
     }
 }
 

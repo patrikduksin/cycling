@@ -297,6 +297,10 @@ fn a_refusal_or_broken_reply_fails_the_resource() {
     bench.vana.answer(&mut bench.store, "today", &[]).unwrap();
     let channel_closed = Outcome::Response(Response { status: 500, headers: Vec::new(), body: b"channel closed".to_vec() });
     assert_eq!(bench.vana.parse(&mut bench.store, "today", &[], channel_closed), Err(DataError::Unavailable("channel closed".into())));
+    let mut bench = Bench::connected();
+    bench.vana.answer(&mut bench.store, "today", &[]).unwrap();
+    let kotlin = Outcome::module_refusal("Error", Some("channel closed"));
+    assert_eq!(bench.vana.parse(&mut bench.store, "today", &[], kotlin), Err(DataError::Unavailable("channel closed".into())), "the Android module's failure says the same words");
 }
 
 #[test]

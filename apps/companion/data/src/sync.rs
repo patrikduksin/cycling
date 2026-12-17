@@ -274,6 +274,12 @@ pub fn ride_name(ride: &Listed) -> String {
     }
 }
 
+/// A kept name's start and ride number, as `ride_name` made it.
+fn order(name: &str) -> (Option<i64>, u32) {
+    let (number, rest) = name.strip_prefix("ride").and_then(|n| n.split_once('-')).unwrap_or_default();
+    (rest.parse().ok(), number.parse().unwrap_or_default())
+}
+
 pub enum Read {
     Read(Manifest),
     Bad(Vec<u8>),
@@ -298,6 +304,31 @@ impl Manifest {
             (false, Some(RideEntry::Kept { .. })) => bare,
             _ => name,
         }
+    }
+
+    /// The rides kept on the phone, as (name, the device's id), oldest first:
+    /// by start, a ride kept before the device knew its start first.
+    fn kept(&self) -> Vec<(&str, &str)> {
+        let mut kept: Vec<(&str, &str)> = self
+            .rides
+            .iter()
+            .filter_map(|(name, r)| match r {
+                RideEntry::Kept { id, .. } => Some((name.as_str(), id.as_str())),
+                _ => None,
+            })
+            .collect();
+        kept.sort_by_key(|(name, _)| order(name));
+        kept
+    }
+
+    /// The newest ride kept on the phone.
+    pub fn newest_kept(&self) -> Option<(&str, &str)> {
+        self.kept().pop()
+    }
+
+    /// The name of the newest ride kept under the device's `id`.
+    pub fn kept_as(&self, id: &str) -> Option<&str> {
+        self.kept().into_iter().rev().find(|(_, i)| *i == id).map(|(name, _)| name)
     }
 
     /// The work `listed` asks for at `now_ms`, and the pulls a wake cut

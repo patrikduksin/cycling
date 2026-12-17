@@ -131,12 +131,12 @@ fn ride(r: Activity, utc_offset_min: i64) -> Ride {
     let recorded: Vec<&str> =
         [(r.gps, "GPS"), (r.power, "Power"), (r.heart, "Heart rate")].into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
     Ride {
-        title: local.as_ref().map_or(format!("Ride {}", r.ride), |c| format!("{} {} {}, {}", c.weekday(), c.day, c.month_name(), c.clock())),
+        title: local.as_ref().map_or(format!("Ride {}", r.ride), Civil::title),
         subtitle: match &distance {
             Some(km) => format!("{} · {km}", duration(r.duration_s)),
             None => duration(r.duration_s),
         },
-        date: local.as_ref().map_or("Unknown".into(), |c| format!("{} {} {} {}", c.weekday(), c.day, c.month_name(), c.year)),
+        date: local.as_ref().map_or("Unknown".into(), Civil::date),
         start: local.as_ref().map_or("Unknown".into(), Civil::clock),
         moving: duration(r.duration_s),
         distance: distance.unwrap_or_else(|| "Not recorded".into()),
@@ -157,7 +157,7 @@ fn ride(r: Activity, utc_offset_min: i64) -> Ride {
 }
 
 /// A whole number and its unit, or a dash for one the ride did not measure.
-fn measured(value: Option<f64>, unit: &str) -> String {
+pub(crate) fn measured(value: Option<f64>, unit: &str) -> String {
     value.map_or("—".into(), |v| format!("{v:.0} {unit}"))
 }
 
@@ -277,7 +277,7 @@ pub fn today(body: &str) -> Result<Today, String> {
     })
 }
 
-fn duration(secs: u64) -> String {
+pub(crate) fn duration(secs: u64) -> String {
     let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
@@ -317,5 +317,15 @@ impl Civil {
 
     pub fn clock(&self) -> String {
         format!("{:02}:{:02}", self.secs / 3600, self.secs / 60 % 60)
+    }
+
+    /// A ride's title: `Tue 24 Nov, 07:12`.
+    pub fn title(&self) -> String {
+        format!("{} {} {}, {}", self.weekday(), self.day, self.month_name(), self.clock())
+    }
+
+    /// `Tue 24 Nov 2026`.
+    pub fn date(&self) -> String {
+        format!("{} {} {} {}", self.weekday(), self.day, self.month_name(), self.year)
     }
 }

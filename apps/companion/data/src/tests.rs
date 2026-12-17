@@ -1,7 +1,10 @@
+use super::fit::decode;
 use super::link::tests::device;
 use super::shapes::{ContractValue, Fit, Joined, Network, Outcome as Done, Profile, Ride, Rides, Today, Wifi};
 use super::state::{Link, Peer};
-use super::{Vana, BOND};
+use super::track;
+use super::track_tests::vana_ride;
+use super::{Record, Vana, BOND};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use exact_runner::{Answer, DataError, DataSource, Outcome, Response, Store, Value};
@@ -554,4 +557,104 @@ fn requests_leave_in_the_order_they_were_made() {
         let Ok(Answer::Later(request)) = bench.vana.answer(&mut bench.store, source, &[]) else { panic!("{source}") };
         assert_eq!(request.http, exact_runner::HttpScheduling::Ordered, "{source}");
     }
+}
+
+fn storage_op(answer: Result<Answer, DataError>) -> Json {
+    let Ok(Answer::Later(request)) = answer else { panic!("a storage request, not {answer:?}") };
+    serde_json::from_slice(request.storage.as_ref().expect("a storage request")).unwrap()
+}
+
+fn file(bytes: &[u8]) -> Outcome {
+    Outcome::Storage(json!({ "base64": B64.encode(bytes) }).to_string().into_bytes())
+}
+
+fn kept_rides() -> Json {
+    json!({ "rides": {
+        "ride5-f1-5": { "state": "kept", "id": "f1-5", "confirm": null, "uploaded": true },
+        "ride16-1795400000": { "state": "kept", "id": "f9-16", "confirm": null, "uploaded": true },
+        "ride17-1795500720": { "state": "kept", "id": "f12-17", "confirm": { "receipt": 3, "crc": 7 }, "uploaded": false },
+        "ride18-1795600000": { "state": "waiting", "fault": "device", "why": "busy", "attempts": 1, "next_ms": 0 }
+    } })
+}
+
+fn charted(id: &str, fit: &[u8], utc_offset_min: i64) -> Value {
+    track::Ride::of(&decode(fit).unwrap()).track(id, utc_offset_min).to_value()
+}
+
+#[test]
+fn latest_charts_the_newest_ride_kept_on_the_phone_and_reads_its_file_once() {
+    let mut bench = Bench::bonded();
+    let args = [Value::Number(60.0)];
+    let read = storage_op(bench.vana.answer(&mut bench.store, "latest", &args));
+    assert_eq!(read, json!({ "version": 1, "op": "fs.readFile", "args": { "path": "app:/data/sync.json" } }));
+    let manifest = file(kept_rides().to_string().as_bytes());
+    let read = storage_op(bench.vana.parse(&mut bench.store, "latest", &args, manifest));
+    assert_eq!(read["args"]["path"], "app:/data/ride-ride17-1795500720.fit", "the newest start, not a waiting ride");
+    let fit = vana_ride(false, true);
+    let want = charted("f12-17", &fit, 60);
+    assert_eq!(bench.vana.parse(&mut bench.store, "latest", &args, file(&fit)), Ok(Answer::Now(want.clone())));
+    assert_eq!(bench.vana.answer(&mut bench.store, "latest", &args), Ok(Answer::Now(want)), "asked again after a pass, the same file is not read again");
+}
+
+#[test]
+fn latest_with_no_ride_on_the_phone_says_so() {
+    let mut bench = Bench::bonded();
+    storage_op(bench.vana.answer(&mut bench.store, "latest", &[Value::Number(0.0)]));
+    let missing = Outcome::Storage(json!({ "error": "ENOENT" }).to_string().into_bytes());
+    let Ok(Answer::Now(v)) = bench.vana.parse(&mut bench.store, "latest", &[Value::Number(0.0)], missing) else { panic!() };
+    assert_eq!(v, track::none().to_value());
+    assert!(!track::none().found);
+}
+
+#[test]
+fn a_ride_kept_on_the_phone_charts_from_its_file() {
+    let mut bench = Bench::bonded();
+    bench.vana.record = Record::Read(serde_json::from_value(kept_rides()).unwrap());
+    let args = [Value::str("f9-16"), Value::Number(0.0)];
+    let read = storage_op(bench.vana.answer(&mut bench.store, "track", &args));
+    assert_eq!(read["args"]["path"], "app:/data/ride-ride16-1795400000.fit");
+    let fit = vana_ride(true, true);
+    assert_eq!(bench.vana.parse(&mut bench.store, "track", &args, file(&fit)), Ok(Answer::Now(charted("f9-16", &fit, 0))));
+}
+
+#[test]
+fn a_ride_not_on_the_phone_yet_charts_from_the_bike_computer() {
+    let mut bench = Bench::connected();
+    bench.vana.record = Record::Read(serde_json::from_value(kept_rides()).unwrap());
+    let args = [Value::str("f20-20"), Value::Number(0.0)];
+    let Ok(Answer::Later(request)) = bench.vana.answer(&mut bench.store, "track", &args) else { panic!() };
+    let native: Json = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(native["timeout_ms"], 120_000);
+    let fit = vana_ride(false, false);
+    let response = [format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", fit.len()).as_bytes(), &fit].concat();
+    let mut path = String::new();
+    let frames = device(&B64.decode(native["send"].as_str().unwrap()).unwrap(), |plain| {
+        path = String::from_utf8_lossy(plain).split(' ').nth(1).unwrap().to_string();
+        response.clone()
+    });
+    assert_eq!(path, "/api/activities/f20-20.fit");
+    let reply = module_reply(json!({ "frames": B64.encode(frames) }));
+    assert_eq!(bench.vana.parse(&mut bench.store, "track", &args, reply), Ok(Answer::Now(charted("f20-20", &fit, 0))));
+}
+
+#[test]
+fn a_kept_ride_whose_file_is_gone_asks_the_bike_computer_and_away_from_it_says_why() {
+    let mut bench = Bench::bonded();
+    bench.vana.record = Record::Read(serde_json::from_value(kept_rides()).unwrap());
+    let args = [Value::str("f9-16"), Value::Number(0.0)];
+    storage_op(bench.vana.answer(&mut bench.store, "track", &args));
+    let gone = Outcome::Storage(json!({ "error": "No such file or directory (os error 2)" }).to_string().into_bytes());
+    assert_eq!(bench.vana.parse(&mut bench.store, "track", &args, gone), Err(DataError::Unavailable("Not connected to the bike computer".into())));
+}
+
+#[test]
+fn a_ride_file_that_does_not_read_is_an_error() {
+    let mut bench = Bench::bonded();
+    bench.vana.record = Record::Read(serde_json::from_value(kept_rides()).unwrap());
+    let args = [Value::Number(0.0)];
+    storage_op(bench.vana.answer(&mut bench.store, "latest", &args));
+    assert_eq!(
+        bench.vana.parse(&mut bench.store, "latest", &args, file(b"garbage")),
+        Err(DataError::Unavailable("The ride's file did not read (the ride's file is not a FIT file).".into()))
+    );
 }

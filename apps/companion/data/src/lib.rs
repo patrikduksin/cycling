@@ -5,11 +5,13 @@ use serde_json::{json, Value as Json};
 
 mod device;
 mod diag;
+mod fit;
 mod link;
 mod pairing;
 mod pass;
 mod state;
 mod sync;
+mod track;
 mod wifi;
 
 #[allow(dead_code, clippy::all)]
@@ -45,6 +47,19 @@ pub struct Vana {
     /// client's Open Project, an update of the data module), and its events
     /// are changes, so a new one has to be told where the link stands.
     heard: bool,
+    /// What `latest` and `track` wait on, by source.
+    charting: HashMap<String, Charting>,
+    /// The ride file the charts last read, by name, and what it holds.
+    charted: Option<(String, track::Ride)>,
+}
+
+/// A chart source's request in flight.
+enum Charting {
+    Manifest,
+    /// The ride's file on the phone, and the device's id for it.
+    File { name: String, id: String },
+    /// The ride's file from the device, not on the phone yet.
+    Device(String),
 }
 
 #[derive(Default)]
@@ -151,6 +166,11 @@ fn cloud_settled(answer: Answer) -> Answer {
 
 fn offset(args: &[Value]) -> i64 {
     args.first().and_then(Value::as_number).unwrap_or_default() as i64
+}
+
+/// `latest(utcOffset)` and `track(id, utcOffset)`.
+fn chart_offset(source: &str, args: &[Value]) -> i64 {
+    offset(if source == "track" { args.get(1..).unwrap_or_default() } else { args })
 }
 
 impl Vana {
@@ -266,6 +286,81 @@ impl Vana {
             }
         }
         Ok(Answer::Later(request))
+    }
+
+    /// A file the device sent whole: its body, once its head says all of it came.
+    fn download(&mut self, outcome: Outcome) -> Result<Vec<u8>, String> {
+        let response = self.response(outcome)?;
+        let split = response.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4);
+        let (head, body) = response.split_at(split.unwrap_or(response.len()));
+        let head = String::from_utf8_lossy(head);
+        match split {
+            Some(_) => device::saved(&head, body.len() as u64),
+            None => device::body(&head).and(Err("the bike computer sent no file".into())),
+        }?;
+        Ok(body.to_vec())
+    }
+
+    /// `latest`'s or `track`'s next request once the manifest is read: the
+    /// ride's file on the phone, else, for `track`, the device's.
+    fn chart(&mut self, source: &str, args: &[Value]) -> Result<Answer, DataError> {
+        let utc_offset_min = chart_offset(source, args);
+        let wanted = (source == "track").then(|| arg(args, 0));
+        let empty = sync::Manifest::default();
+        let manifest = match &self.record {
+            Record::Read(m) => m,
+            _ => &empty,
+        };
+        let kept = match &wanted {
+            None => manifest.newest_kept().map(|(name, id)| (name.to_string(), id.to_string())),
+            Some(id) => manifest.kept_as(id).map(|name| (name.to_string(), id.clone())),
+        };
+        match (kept, wanted) {
+            (None, None) => Ok(Answer::Now(track::none().to_value())),
+            (None, Some(id)) => self.fetch_chart(source, id),
+            (Some((name, id)), _) => match &self.charted {
+                Some((charted, ride)) if *charted == name => Ok(Answer::Now(ride.track(&id, utc_offset_min).to_value())),
+                _ => {
+                    let read = pass::storage("fs.readFile", json!({ "path": sync::ride_file(&name) }));
+                    self.charting.insert(source.into(), Charting::File { name, id });
+                    Ok(read)
+                }
+            },
+        }
+    }
+
+    fn fetch_chart(&mut self, source: &str, id: String) -> Result<Answer, DataError> {
+        let get = self.send("GET", &format!("/api/activities/{id}.fit"), "", 0, FIT_TIMEOUT_MS)?;
+        self.charting.insert(source.into(), Charting::Device(id));
+        Ok(get)
+    }
+
+    fn charted(&mut self, source: &str, args: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
+        let utc_offset_min = chart_offset(source, args);
+        let unreadable = |why: String| DataError::Unavailable(format!("The ride's file did not read ({why})."));
+        match self.charting.remove(source) {
+            Some(Charting::Manifest) => {
+                self.load(outcome);
+                self.chart(source, args)
+            }
+            Some(Charting::File { name, id }) => match pass::storage_reply(outcome) {
+                Ok(v) => {
+                    let bytes = B64.decode(v["base64"].as_str().unwrap_or_default()).map_err(|e| unreadable(e.to_string()))?;
+                    let ride = track::Ride::of(&fit::decode(&bytes).map_err(unreadable)?);
+                    let view = ride.track(&id, utc_offset_min);
+                    self.charted = Some((name, ride));
+                    Ok(Answer::Now(view.to_value()))
+                }
+                Err(why) if pass::missing(&why) && source == "track" => self.fetch_chart(source, id),
+                Err(why) => Err(unreadable(why)),
+            },
+            Some(Charting::Device(id)) => {
+                let body = self.download(outcome).map_err(DataError::Unavailable)?;
+                let ride = track::Ride::of(&fit::decode(&body).map_err(unreadable)?);
+                Ok(Answer::Now(ride.track(&id, utc_offset_min).to_value()))
+            }
+            None => Err(DataError::Unavailable("the ride's charts lost their request".into())),
+        }
     }
 
     /// The Device tab once the Swift module has the pairing's orders.
@@ -437,6 +532,14 @@ impl Vana {
                 Ok(first)
             }
             "fit" => self.send("GET", &format!("/api/activities/{}.fit", arg(args, 0)), "", 0, FIT_TIMEOUT_MS),
+            "latest" | "track" if matches!(self.record, Record::Unread) => {
+                self.charting.insert(source.into(), Charting::Manifest);
+                Ok(pass::storage("fs.readFile", json!({ "path": sync::MANIFEST })))
+            }
+            "latest" | "track" => {
+                self.charting.remove(source);
+                self.chart(source, args)
+            }
             "hide" => self.send("DELETE", &format!("/api/activities/{}", arg(args, 0)), "", 0, 15_000),
             "profile" => self.get("/api/profile"),
             "setProfile" => {
@@ -517,17 +620,10 @@ impl Vana {
                     stored(outcome).map_err(|e| DataError::Unavailable(format!("could not save the file: {e}")))?;
                     return Ok(Answer::Now(Fit { path }.to_value()));
                 }
-                let response = self.response(outcome).map_err(DataError::Unavailable)?;
-                let split = response.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4);
-                let (head, body) = response.split_at(split.unwrap_or(response.len()));
-                let head = String::from_utf8_lossy(head);
-                match split {
-                    Some(_) => device::saved(&head, body.len() as u64),
-                    None => device::body(&head).and(Err("the bike computer sent no file".into())),
-                }
-                .map_err(DataError::Unavailable)?;
+                let body = self.download(outcome).map_err(DataError::Unavailable)?;
                 return Ok(pass::storage("fs.writeFile", json!({ "path": path, "bytes": body })));
             }
+            "latest" | "track" => return self.charted(source, args, outcome),
             _ => return Err(DataError::UnknownSource(source.into())),
         };
         Ok(Answer::Now(value))
@@ -540,3 +636,5 @@ mod tests;
 mod state_tests;
 #[cfg(test)]
 mod sync_tests;
+#[cfg(test)]
+mod track_tests;

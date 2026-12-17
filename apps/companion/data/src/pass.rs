@@ -219,7 +219,7 @@ pub fn storage(op: &str, args: Json) -> Answer {
     Answer::Later(Request::storage(json!({ "version": 1, "op": op, "args": args }).to_string().into_bytes()))
 }
 
-fn storage_reply(outcome: Outcome) -> Result<Json, String> {
+pub(crate) fn storage_reply(outcome: Outcome) -> Result<Json, String> {
     match outcome {
         Outcome::Storage(bytes) => {
             let v: Json = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;

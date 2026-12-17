@@ -1,7 +1,7 @@
 use EmptyState from "exact:content"
 use sync, periodicsync, registerPeriodicSync, SyncEvent from "@exact/background"
 use backgroundfetchsuccess, backgroundfetchfail, BackgroundFetchRegistration from "@exact/background-transfer"
-use Today, DayDetail, WorkoutDetail, FuelDetail, WhyDetail from "./today.contract"
+use Today, DayDetail, WorkoutDetail, FuelDetail, WhyDetail, RideGraph, RouteMap, Track from "./today.contract"
 
 routes nav
   tab today "/"
@@ -124,8 +124,13 @@ component Companion
   mutation hid as shape Outcome refreshes rides then afterHide
   resource profile = profile() when deviceReady as shape Profile
   mutation savedProfile as shape Profile refreshes profile
-  mutation synced as shape Device refreshes device
-  mutation held as shape Device refreshes device
+  // The newest ride on the phone, read again after each pass.
+  resource latest = latest(time.utcOffset) as shape Track
+  // The ride on screen's charts: from its file on the phone, else from the bike computer.
+  derive rideShown = top(nav).params.id
+  resource track = track(rideShown, time.utcOffset) when rideShown != "" as shape Track
+  mutation synced as shape Device refreshes device, latest
+  mutation held as shape Device refreshes device, latest
   mutation uploads as shape Device refreshes device
   // Each background fetch's end is its own call: a newer send must not drop an older one's.
   mutation uploaded as shape Device queue refreshes device
@@ -183,10 +188,9 @@ component Companion
     replays = replays + 1
   action openDay
     nav = push(nav, "/today/day")
-  action openWorkout
-    nav = push(nav, "/today/workout")
-  action openWhy
-    nav = push(nav, "/today/why")
+  action openLatest
+    if latest.found
+      nav = push(nav, path("ride", latest.id))
   action openWifi
     nav = push(nav, "/device/wifi")
   action openFuel
@@ -300,7 +304,7 @@ component Companion
                     text "Thursday, 26 Nov" role="heading" aria-level=1 flex=1 testId="today-date"
                   scroll id=`content-${e.id}` flex=1 min-height=0 refresh=replay refreshing=replaying testId="today-view"
                     for k in [replays] key=k
-                      Today(still=still, openDay=openDay, openWorkout=openWorkout, openFuel=openFuel, openWhy=openWhy)
+                      Today(still=still, latest=latest, looking=pending(latest), openDay=openDay, openLatest=openLatest, openFuel=openFuel)
                 else if e.name == "day"
                   header display="flex" align-items="center" padding="8px 16px"
                     text "Your Day" role="heading" aria-level=2
@@ -428,11 +432,48 @@ component Companion
                               image "symbol:sf/wifi" color="-exact-tertiary-label" font="-exact-body" aria-label=n.signal
                         footer
                           text wifiNote testId="networks-note"
+                else if e.name == "ride" and rides.rides.filter(x => x.id == e.params.id).length == 0
+                  // Opened from Today away from the bike computer: what the ride's file says.
+                  header display="flex" align-items="center" padding="8px 16px"
+                    text (track.id == e.params.id ? track.title : "Ride") role="heading" aria-level=2
+                  list id=`content-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    section
+                      RideCharts(id=e.params.id, track=track, loading=pending(track), problem=message(failure(track)), still=still)
+                    if track.found and track.id == e.params.id
+                      section
+                        row
+                          text "Date" flex=1
+                          text track.date color="-exact-secondary-label" testId="ride-date"
+                        row
+                          text "Start" flex=1
+                          text track.start color="-exact-secondary-label" testId="ride-start"
+                        row
+                          text "Moving Time" flex=1
+                          text track.moving color="-exact-secondary-label" testId="ride-moving"
+                        row
+                          text "Distance" flex=1
+                          text track.distance color="-exact-secondary-label" testId="ride-distance"
+                        row
+                          text "Average Power" flex=1
+                          text track.averagePower color="-exact-secondary-label" testId="ride-average-power"
+                        row
+                          text "Normalized Power" flex=1
+                          text track.normalizedPower color="-exact-secondary-label" testId="ride-normalized-power"
+                        row
+                          text "Average Heart Rate" flex=1
+                          text track.averageHeart color="-exact-secondary-label" testId="ride-average-heart"
+                        row
+                          text "Climb" flex=1
+                          text track.climb color="-exact-secondary-label" testId="ride-climb"
+                        footer
+                          text "Share or delete the ride when the bike computer is connected." testId="ride-offline"
                 else if e.name == "ride"
                   for r in rides.rides.filter(x => x.id == e.params.id) key=r.id
                     header display="flex" align-items="center" padding="8px 16px"
                       text r.title role="heading" aria-level=2
                     list id=`content-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                      section
+                        RideCharts(id=r.id, track=track, loading=pending(track), problem=message(failure(track)), still=still)
                       section
                         row
                           text "Date" flex=1
@@ -565,6 +606,30 @@ component Companion
           text "Forget"
         button commandfor="forget" command="close" testId="forget-cancel"
           text "Cancel"
+
+// A ride's power and heart rate over time, and its route when it has GPS.
+component RideCharts
+  props
+    id: string
+    track: Track
+    loading: bool
+    problem: string
+    still: bool
+  view
+    column gap=16 padding="8px 0px" testId="ride-charts"
+      if track.found and track.id == id
+        if track.power or track.heart
+          RideGraph(track=track, still=still, tall=true)
+        else
+          text "No power or heart rate recorded" color="-exact-secondary-label" testId="ride-charts-note"
+        if track.route
+          RouteMap(track=track)
+      else if loading
+        row gap=8 align-items="center"
+          progress aria-label="Loading"
+          text "Reading the ride…" color="-exact-secondary-label"
+      else
+        text (problem != "" ? problem : "No charts for this ride yet") color="-exact-secondary-label" testId="ride-charts-note"
 
 // The rider's numbers the bike computer's zones come from; made anew each time the device's change.
 component RiderProfile

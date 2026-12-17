@@ -1,7 +1,39 @@
-// Today: a demo of the companion's daily view. Every number is mocked and fixed:
-// the rider is the athlete profile (FTP 210 W, 66 kg), the clock reads 08:12 on
-// Thursday 26 November, yesterday was a 2 h 10 endurance ride, tonight is
-// threshold work.
+// Today: a demo of the companion's daily view. The latest ride is the newest one
+// on the phone; every other number is mocked and fixed: the rider is the athlete
+// profile (FTP 210 W, 66 kg), the clock reads 08:12 on Thursday 26 November,
+// yesterday was a 2 h 10 endurance ride, tonight is threshold work.
+
+// A ride's headline numbers and charts, read from its FIT file. `found` is false
+// when the phone has no ride yet. The power and heart paths are in a 1000 × 100
+// box; the route's path is in `routeBox`, whose longer side is 1000.
+shape Track
+  found: bool
+  id: string
+  title: string
+  subtitle: string
+  date: string
+  start: string
+  moving: string
+  distance: string
+  averagePower: string
+  normalizedPower: string
+  averageHeart: string
+  climb: string
+  power: bool
+  powerLine: string
+  powerArea: string
+  powerMax: string
+  powerAverageY: number
+  heart: bool
+  heartLine: string
+  heartMax: string
+  route: bool
+  routeLine: string
+  routeBox: string
+  startX: number
+  startY: number
+  endX: number
+  endY: number
 
 shape Step
   at: number
@@ -113,6 +145,45 @@ component WorkoutGraph
             text (f == 0 ? "40 g" : "25 g") font="-exact-caption2" font-weight=600 color="vana.white" font-variant-numeric="tabular-nums"
         text "1:15" font="-exact-caption2" color="vana.secondary" position="absolute" right=0 top=3 font-variant-numeric="tabular-nums"
 
+// A ride's power over time, filled, its average dashed, and its heart rate over it.
+component RideGraph
+  props
+    track: Track
+    still: bool
+    tall: bool
+  view
+    column gap=6
+      svg width="100%" height=(tall ? 150 : 104) viewBox="0 0 1000 100" preserveAspectRatio="none" testId="ride-graph"
+        aria-label=`Power${track.power ? `, up to ${track.powerMax}` : " not recorded"}; heart rate${track.heart ? `, up to ${track.heartMax}` : " not recorded"}`
+        line x1=0 y1=99.5 x2=1000 y2=99.5 stroke="vana.raised" stroke-width=1 vector-effect="non-scaling-stroke"
+        if track.power
+          path d=track.powerArea fill="vana.power" fill-opacity=0.16 animation=motion(still, "fade 600ms ease-out both")
+          path d=track.powerLine fill="none" stroke="vana.power" stroke-width=2 stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"
+          line x1=0 y1=track.powerAverageY x2=1000 y2=track.powerAverageY stroke="vana.white" stroke-opacity=0.45 stroke-width=1 stroke-dasharray="4 4" vector-effect="non-scaling-stroke"
+        if track.heart
+          path d=track.heartLine fill="none" stroke="vana.heart" stroke-width=2 stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"
+            animation=motion(still, "fade 600ms ease-out 150ms both")
+      row gap=12 align-items="center"
+        if track.power
+          row gap=5 align-items="center" testId="graph-power"
+            view width=8 height=8 border-radius=4 background-color="vana.power"
+            text `Power · max ${track.powerMax}` font="-exact-caption2" color="vana.secondary" font-variant-numeric="tabular-nums" testId="graph-power-max"
+        if track.heart
+          row gap=5 align-items="center" testId="graph-heart"
+            view width=8 height=8 border-radius=4 background-color="vana.heart"
+            text `Heart rate · max ${track.heartMax}` font="-exact-caption2" color="vana.secondary" font-variant-numeric="tabular-nums" testId="graph-heart-max"
+
+// A ride's route on its own, with no map under it: green where it started, over
+// red where it ended, as a loop ends where it began.
+component RouteMap
+  props
+    track: Track
+  view
+    svg width="100%" height=210 viewBox=track.routeBox preserveAspectRatio="xMidYMid meet" aria-label="The ride's route" testId="ride-route"
+      path d=track.routeLine fill="none" stroke="vana.accent" stroke-width=3 stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"
+      circle cx=track.endX cy=track.endY r=18 fill="vana.red" stroke="vana.white" stroke-width=2 vector-effect="non-scaling-stroke"
+      circle cx=track.startX cy=track.startY r=18 fill="vana.green" stroke="vana.white" stroke-width=2 vector-effect="non-scaling-stroke"
+
 // Tonight's session is already on the bike computer: the phone puts it there
 // whenever VANA is in reach, so there is nothing to press.
 component SyncChip
@@ -150,15 +221,16 @@ component Eyebrow
       image symbol font="-exact-footnote" color=ink
       text label font="-exact-footnote" font-weight=600 color=ink letter-spacing=0.6
 
-// The morning screen, top to bottom: the next thing to do, tonight's workout,
-// and the day's fuel. Each opens its own screen; the reasons are one tap away.
+// The morning screen, top to bottom: the next thing to do, the latest ride,
+// and the day's fuel. Each opens its own screen.
 component Today
   props
     still: bool
+    latest: Track
+    looking: bool
     openDay: action
-    openWorkout: action
+    openLatest: action
     openFuel: action
-    openWhy: action
   view
     column gap=28 padding="8px 16px 40px"
       // Up next: the day's current step; the card opens the whole day.
@@ -183,29 +255,33 @@ component Today
                 view flex=1 height=4 border-radius=2 background-color=(i == 0 ? "vana.green" : i == 1 ? "vana.accent" : "vana.raised")
                   transform-origin="left center" animation=motion(still, `fill 420ms cubic-bezier(0.22, 1, 0.36, 1) ${160 + i * 40}ms both`)
 
-      // Tonight's workout: what and when; the card opens its details.
+      // The newest ride on the phone: its numbers and its power; the card opens the ride.
       column gap=10
-        SectionTitle(label="Tonight's Ride", note="")
-        column border-radius=28 padding="20px 18px 18px" gap=16 background-color="vana.card" testId="call"
-          background-image="radial-gradient(130% 80% at 0% 0%, rgba(255,214,10,0.18) 0%, rgba(255,214,10,0) 70%)"
-          button press=openWorkout appearance="none" testId="open-workout" aria-label="Threshold 2 × 20 at 17:30, workout details"
+        SectionTitle(label="Latest Ride", note="")
+        if latest.found
+          button press=openLatest appearance="none" testId="open-latest" aria-label=`Latest ride, ${latest.title}: ${latest.subtitle}. Open the ride`
+            animation=motion(still, "rise 480ms cubic-bezier(0.22, 1, 0.36, 1) 60ms both")
             :active
               -exact-press-scale = 0.98
-            column gap=16 width="100%" align-items="stretch" text-align="start"
-              column gap=4 animation=motion(still, "rise 480ms cubic-bezier(0.22, 1, 0.36, 1) 60ms both")
-                text "Threshold 2 × 20" font-size=34 font-weight=800 letter-spacing=-1 line-height=1.15 color="vana.white" testId="workout-title"
-                text "Starts 17:30 · 1 h 15" font="-exact-body" color="vana.white" opacity=0.85 font-variant-numeric="tabular-nums" testId="workout-when"
-              WorkoutGraph(still=still, tall=false, delay=200)
-          // The reasons, folded into one line.
-          button press=openWhy appearance="none" testId="open-why" aria-label="Why this workout"
-            :active
-              -exact-press-scale = 0.98
-            row gap=10 align-items="center" padding="12px 14px" border-radius=16 background-color="vana.raisedWash" width="100%" box-sizing="border-box"
-              image "symbol:sf/checkmark.seal.fill" font="-exact-body" color="vana.green"
-              column flex=1 min-width=0 gap=1 align-items="flex-start" text-align="start"
-                text "Why this workout" font="-exact-subheadline" font-weight=600 color="vana.white"
-                text "Recovered · HRV ↑ 6 ms · slept 7 h 42" font="-exact-footnote" color="vana.secondary"
-              image "symbol:forward-chevron" font="-exact-footnote" color="vana.secondary"
+            column border-radius=28 padding="20px 18px 18px" gap=16 background-color="vana.card" width="100%" box-sizing="border-box" align-items="stretch" text-align="start" testId="latest"
+              background-image="radial-gradient(130% 80% at 0% 0%, rgba(255,214,10,0.18) 0%, rgba(255,214,10,0) 70%)"
+              row gap=8 align-items="flex-start"
+                column flex=1 min-width=0 gap=4
+                  text latest.title font-size=28 font-weight=800 letter-spacing=-0.8 line-height=1.15 color="vana.white" testId="latest-title"
+                  text latest.subtitle font="-exact-body" color="vana.white" opacity=0.85 font-variant-numeric="tabular-nums" testId="latest-subtitle"
+                image "symbol:forward-chevron" font="-exact-footnote" color="vana.secondary" padding-top=8
+              RideGraph(track=latest, still=still, tall=false)
+              row gap=8
+                Stat(value=latest.averagePower, label="Avg power")
+                Stat(value=latest.normalizedPower, label="NP")
+                Stat(value=latest.averageHeart, label="Avg heart rate")
+        else
+          row gap=12 align-items="center" padding="16px 18px" border-radius=24 background-color="vana.card" testId="latest-empty"
+            column width=40 height=40 border-radius=20 align-items="center" justify-content="center" background-color="vana.raised" flex-shrink=0
+              image "symbol:chart" font="-exact-body" color="vana.secondary"
+            column flex=1 min-width=0 gap=1
+              text (looking ? "Looking for rides…" : "No rides yet") font="-exact-headline" color="vana.white" testId="latest-empty-title"
+              text "Your newest ride shows here once the phone has synced it from the bike computer." font="-exact-footnote" color="vana.secondary"
 
       // The day's fuel: carbs across the day against the ride, and the macros so far.
       column gap=10

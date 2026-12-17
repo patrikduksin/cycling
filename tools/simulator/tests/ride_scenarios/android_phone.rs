@@ -54,6 +54,30 @@ fn the_phone_deletes_a_ride_and_sets_the_profile_the_device_shows() {
     sim.checkpoint("PROFILE with the phone's FTP, weight and age");
 }
 
+/// The phone's sync sends its offset with the time: Home reads the phone's
+/// local time instead of Santiago's, and keeps it through a restart.
+#[test]
+fn the_phones_offset_sets_the_time_home_reads() {
+    let mut sim = rider();
+    sim.set_gps_clock(16 * 3600, (21, 12, 26));
+    paired(&mut sim);
+    sim.advance(seconds(4));
+    assert!(sim.on_home(), "{}", sim.screen().text());
+    sim.expect_text("1:00");
+    sim.expect_no_text("11:0");
+    let unix_ms = unix_seconds(*b"211226", *b"160000").unwrap() as u64 * 1000;
+    let asked = format!("/api/time?unix_ms={unix_ms}&offset_min=-300");
+    let (status, body) = sim.phone_request(Method::Put, &asked, b"");
+    assert_eq!(status, 204, "{body}");
+    sim.advance(seconds(1));
+    sim.expect_text("11:0");
+    sim.checkpoint("home at 16:00 UTC in the phone's UTC-5");
+    sim.advance(seconds(3));
+    sim.crash();
+    sim.wait_usable();
+    sim.expect_text("11:0");
+}
+
 /// From the phone page, the phone confirms the digits and holds the bond.
 fn paired(sim: &mut Sim) {
     sim.wait_usable();

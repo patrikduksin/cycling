@@ -428,6 +428,13 @@ Clock:
 
 - `OPTION ZONE` sets the displayed clock, Chile's summer time rule by
   default (`clock::Zone`); recorded UTC is unmodified.
+- The phone app's sync sets the clock and the zone:
+  `PUT /api/time?unix_ms=<ms>&offset_min=<minutes east of UTC>`. The device
+  keeps the offset as a fixed zone in the preference record, written only
+  when it changes, so summer time and travel follow at the next sync.
+  `offset_min` must be whole quarter hours from UTC-12 to UTC+14, or the
+  request answers 400 `{"error":"offset_min"}` and sets neither; a request
+  without it sets only the clock.
 - The clock comes from Wi-Fi SNTP since boot, else the GNSS receiver's dated
   fixes (carried on through a lost fix); GNSS time of day is a display
   fallback.

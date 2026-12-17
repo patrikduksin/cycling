@@ -19,6 +19,7 @@ mod pace;
 mod phone;
 mod phone_page;
 mod phone_revision;
+mod phone_time;
 mod phone_traces;
 mod power;
 mod presentation;

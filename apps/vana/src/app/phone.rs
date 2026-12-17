@@ -32,7 +32,8 @@
 //! `DELETE /api/activities` clears the journal. A ride deleted on the RIDES
 //! page or with `DELETE /api/activities/<id>` (`kept::hidden`) is in neither
 //! `GET /api/activities` nor its FIT download, though the journal keeps it.
-//! `PUT /api/time?unix_ms=` sets the device clock from the phone's, and `GET`
+//! `PUT /api/time?unix_ms=` sets the device clock from the phone's, and
+//! `&offset_min=`, minutes east of UTC, the zone it shows; `GET`
 //! and `PUT /api/profile` read and set the rider's age, weight and FTP as
 //! the PROFILE page does. `GET /api/traces` and its files go to
 //! the device, which answers them from its stored traces
@@ -46,6 +47,7 @@ use super::commands::NotQueued;
 use super::course::{course_changed, save_turns, upload};
 use super::pace::Touched;
 use super::sync::Confirmed;
+use crate::clock::Zone;
 use core::fmt::Write;
 use device_api::bulk::ReadWrite;
 use device_api::connectivity::Text;
@@ -1010,13 +1012,29 @@ impl Runtime {
         }
     }
 
+    /// The clock, and with `offset_min` the zone: the phone's offset kept
+    /// all year until the next sync brings another.
     fn set_time(&mut self, request: &Request, now: u64) {
-        let unix_ms = query_value(&request.query, "unix_ms").and_then(|v| v.parse::<u64>().ok());
-        if unix_ms.is_some_and(|unix_ms| self.set_clock(unix_ms, now)) {
-            self.reply(request.id, 204, None);
-        } else {
-            self.reply(request.id, 400, Some(r#"{"error":"unix_ms"}"#));
+        let query = request.query.as_str();
+        let unix_ms = query_value(query, "unix_ms").and_then(|v| v.parse::<u64>().ok());
+        let zone =
+            query_value(query, "offset_min").map(|v| v.parse().ok().and_then(Zone::east_min));
+        if zone == Some(None) {
+            return self.reply(request.id, 400, Some(r#"{"error":"offset_min"}"#));
         }
+        if !unix_ms.is_some_and(|unix_ms| self.set_clock(unix_ms, now)) {
+            return self.reply(request.id, 400, Some(r#"{"error":"unix_ms"}"#));
+        }
+        if let Some(Some(zone)) = zone
+            && zone != self.preferences.options.zone
+        {
+            log::info!(target: "phone", "VANA_PHONE zone={zone:?}");
+            let mut options = self.preferences.options;
+            options.zone = zone;
+            self.set_options(options, now);
+            self.display.redraw();
+        }
+        self.reply(request.id, 204, None);
     }
 
     /// The phone holds a whole copy of a protected ride: `activity` names

@@ -298,13 +298,16 @@ fn prepare(work: &mut Work, light: &mut Backlight, now: u64) {
         ),
     ];
     let shutdown = !work.charging && status().operation == Some(Operation::Shutdown);
-    for (index, (result, failure)) in requests.into_iter().enumerate() {
+    let mut forgone = work.forgone.iter_mut();
+    for (result, failure) in requests {
+        let radio = forgone.next();
         if result.is_err() {
-            if shutdown && index < work.forgone.len() {
-                work.forgone[index] = true;
-            } else {
-                abort(failure, now);
-                return;
+            match radio {
+                Some(slot) if shutdown => *slot = true,
+                _ => {
+                    abort(failure, now);
+                    return;
+                }
             }
         }
     }
@@ -321,9 +324,9 @@ fn prepare(work: &mut Work, light: &mut Backlight, now: u64) {
         ),
         (work.ant, super::ant::power_status(), Failure::Ant),
     ];
-    for (index, &(started, state, failure)) in radios.iter().enumerate() {
+    for (&(started, state, failure), forgone) in radios.iter().zip(&mut work.forgone) {
         if shutdown && state == PeripheralState::Failed {
-            work.forgone[index] = true;
+            *forgone = true;
         } else if started && state == PeripheralState::Failed {
             abort(failure, now);
             return;

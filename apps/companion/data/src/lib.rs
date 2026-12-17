@@ -41,6 +41,9 @@ pub struct Vana {
     utc_offset_min: i64,
     /// The phone's clock as the Swift module last read it.
     now_ms: f64,
+    /// The phone's zone, minutes east of UTC, as the module last read it;
+    /// none from a module too old to tell it.
+    phone_offset_min: Option<i64>,
     log: diag::Log,
     /// The Swift module has answered this data module. Until it has, each
     /// request says `fresh`: the module outlives a data module (a dev
@@ -189,6 +192,9 @@ impl Vana {
         if let Some(now_ms) = r["unix_ms"].as_f64() {
             self.now_ms = now_ms;
             self.log.clock(now_ms);
+        }
+        if let Some(offset) = r["utc_offset_min"].as_f64() {
+            self.phone_offset_min = Some(offset as i64);
         }
         for event in r["events"].as_array().into_iter().flatten().filter_map(Event::parse) {
             let known = self.companion.link.peer().and_then(|p| p.revision);

@@ -55,6 +55,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -347,7 +348,9 @@ class Link(private val context: ExactModuleContext) {
 
     private fun send(reply: ExactReply, fields: JSONObject = JSONObject()) {
         fields.put("events", JSONArray(events.toList()))
-        fields.put("unix_ms", System.currentTimeMillis().toDouble())
+        val now = System.currentTimeMillis()
+        fields.put("unix_ms", now.toDouble())
+        fields.put("utc_offset_min", TimeZone.getDefault().getOffset(now) / 60_000)
         events.clear()
         reply.send(fields)
     }

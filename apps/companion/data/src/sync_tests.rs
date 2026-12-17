@@ -194,6 +194,8 @@ struct Phone {
     manifest_writes: usize,
     /// The phone's clock, as the Swift module reads it.
     clock: f64,
+    /// The phone's zone, minutes east of UTC; none from an older module.
+    offset_min: Option<i64>,
     /// The app is on screen: no wake's time runs out.
     shown: bool,
     /// How much the bike had heard each time the cloud was asked.
@@ -230,6 +232,7 @@ impl Phone {
             in_cloud: HashMap::new(),
             manifest_writes: 0,
             clock: NOW_MS,
+            offset_min: Some(-300),
             shown: false,
             heard_at_cloud: Vec::new(),
             store: Store::new(Vana::default().grants(), secrets),
@@ -358,6 +361,9 @@ impl Phone {
     fn reply(&mut self, mut v: Json) -> Outcome {
         v["events"] = Json::Array(std::mem::take(&mut self.events));
         v["unix_ms"] = json!(self.clock);
+        if let Some(m) = self.offset_min {
+            v["utc_offset_min"] = json!(m);
+        }
         ok(v)
     }
 
@@ -625,6 +631,25 @@ fn a_pass_keeps_each_ride_once_confirms_its_receipt_and_uploads_it() {
     assert_eq!(phone.heard("GET /api/activities/"), 2, "each FIT file once");
     assert_eq!(phone.heard("PUT /api/time"), 1, "the second pass runs on the session the first opened");
     assert_eq!(phone.uploads().len(), 2, "a fetch on its way is not started again");
+}
+
+/// The clock carries the phone's zone, which VANA then shows; an older
+/// module that does not tell it, or a zone VANA cannot keep, sends the time
+/// alone, as before.
+#[test]
+fn the_clock_carries_the_phones_zone_when_the_module_tells_it() {
+    let clocks = |offset_min: Option<i64>| {
+        let mut phone = Phone::new(two_rides(), true);
+        phone.offset_min = offset_min;
+        phone.near().pass();
+        phone.bike.heard.iter().filter(|h| h.starts_with("PUT /api/time")).cloned().collect::<Vec<_>>()
+    };
+    let time = format!("PUT /api/time?unix_ms={}", NOW_MS as u64);
+    assert_eq!(clocks(Some(-300)), [format!("{time}&offset_min=-300")]);
+    assert_eq!(clocks(Some(345)), [format!("{time}&offset_min=345")]);
+    assert_eq!(clocks(None), [time.clone()]);
+    assert_eq!(clocks(Some(-310)), [time.clone()]);
+    assert_eq!(clocks(Some(900)), [time]);
 }
 
 #[test]

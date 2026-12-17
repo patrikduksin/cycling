@@ -541,6 +541,81 @@ pub const SHUTDOWN_PREPARE_MS: u64 = 500;
 /// ready again: about a second on the C606, wake request to completed
 /// recovery (`devices/c606/research/foundation-research.md`).
 pub const WAKE_MS: u64 = 1_000;
+/// How long the C606 waits for a wake's recovery before it gives up and
+/// restarts its main CPU (`RECOVER_MS` in `drivers/power_transition.rs`).
+pub const RECOVER_MS: u64 = 30_000;
+/// How long C606's startup check waits after an operating reason for every
+/// sensor to advance (`READY_WAIT_MS` in `drivers/companion_startup.rs`).
+pub const READY_WAIT_MS: u64 = 10_000;
+
+/// How this unit's companion differs from the one the model assumes.
+/// Hardware, so a reboot keeps it.
+#[derive(Clone, Copy, Debug)]
+pub struct Companion {
+    /// It sends the pressure page. Some C606 companions never do: the
+    /// startup check then admits them degraded when its wait ends.
+    pub pressure_page: bool,
+    /// After a wake it shows the startup check nothing, so the wake's
+    /// recovery fails and the device restarts its main CPU.
+    pub wake_stalls: bool,
+}
+impl Default for Companion {
+    fn default() -> Self {
+        Self {
+            pressure_page: true,
+            wake_stalls: false,
+        }
+    }
+}
+impl Companion {
+    /// From power-on until the startup check decides.
+    pub fn boot_ms(&self) -> u64 {
+        if self.pressure_page {
+            crate::session::COMPANION_BOOT_MS
+        } else {
+            crate::session::RESTART_PROBE_MS + READY_WAIT_MS
+        }
+    }
+    /// From a wake's operating reason until the startup check decides.
+    pub fn wake_ms(&self) -> u64 {
+        if self.pressure_page && !self.wake_stalls {
+            WAKE_MS
+        } else {
+            READY_WAIT_MS
+        }
+    }
+    /// What the startup check decides once the companion has started.
+    pub fn started(&self, waking: bool) -> device_api::sensors::Startup {
+        use device_api::sensors::Startup;
+        if waking && self.wake_stalls {
+            Startup::TimedOut
+        } else if self.pressure_page {
+            Startup::Ready
+        } else {
+            Startup::RunningDegraded
+        }
+    }
+}
+
+/// The companion started and runs, degraded or not.
+pub fn running(startup: device_api::sensors::Startup) -> bool {
+    use device_api::sensors::Startup;
+    matches!(
+        startup,
+        Startup::Ready | Startup::AlreadyRunning | Startup::RunningDegraded
+    )
+}
+
+/// What a main-CPU restart's probe finds of a companion that kept running.
+/// One whose wait timed out still sends motion, so it runs degraded.
+pub fn restarted(startup: device_api::sensors::Startup) -> device_api::sensors::Startup {
+    use device_api::sensors::Startup;
+    match startup {
+        Startup::Ready => Startup::AlreadyRunning,
+        Startup::TimedOut => Startup::RunningDegraded,
+        other => other,
+    }
+}
 
 /// Coordinated power control as C606 composition sees it
 /// (`devices/c606/src/capabilities/power.rs`): work is not ready while the
@@ -603,15 +678,31 @@ impl PowerSwitch {
         }
     }
 
-    /// A wake's recovery ends [`WAKE_MS`] after it began, and work is ready.
+    /// A wake's recovery ends once [`WAKE_MS`] passed and the companion
+    /// started, and work is ready; [`RECOVER_MS`] without it fails the wake.
     pub fn recover(&mut self) {
-        if self.status.state == device_api::power::State::Recovering
-            && self.now >= self.status.at_ms + WAKE_MS
-        {
+        if self.status.state != device_api::power::State::Recovering {
+            return;
+        }
+        if self.now >= self.status.at_ms + WAKE_MS && self.startup_ready {
             self.status.state = device_api::power::State::Completed;
             self.status.at_ms = self.now;
             self.status.ready = true;
+        } else if self.now >= self.status.at_ms + RECOVER_MS {
+            self.status.state = device_api::power::State::Failed;
+            self.status.failure = Some(device_api::power::Failure::Recovery);
         }
+    }
+
+    /// A wake is restoring work.
+    pub fn waking(&self) -> bool {
+        self.status.state == device_api::power::State::Recovering
+    }
+
+    /// A wake that could not recover: the C606 restarts its main CPU.
+    pub fn unrecovered_wake(&self) -> bool {
+        self.status.state == device_api::power::State::Failed
+            && self.status.operation == Some(device_api::power::Operation::Wake)
     }
 
     /// When an accepted shutdown has finished preparing and the device is off.

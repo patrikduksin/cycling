@@ -755,7 +755,6 @@ impl firmware_console::commands::Board<VirtualShell> for Twin<'_> {
 
 fn observe_startup(switch: &mut PowerSwitch, now: u64, startup: Startup) {
     switch.now = now;
-    switch.recover();
     switch.startup_ready = matches!(
         startup,
         Startup::Ready
@@ -764,6 +763,7 @@ fn observe_startup(switch: &mut PowerSwitch, now: u64, startup: Startup) {
             | Startup::Unsupported
     );
     switch.startup_running = switch.startup_ready;
+    switch.recover();
 }
 
 /// The shell's settings journal. The shell holds it `'static`, as on the
@@ -870,6 +870,7 @@ pub struct Simulated {
     pub restart_probe_ms: u64,
     /// Uptime at which this boot's restart probe ends, and the phase then.
     restart_probe: Option<(u64, Startup)>,
+    pub companion: crate::devices::Companion,
     /// Coordinated shutdown and work readiness, as composition reads them.
     pub switch: PowerSwitch,
     barometer: Option<(u64, u32)>,
@@ -888,6 +889,7 @@ fn absent() -> &'static mut Absent {
 impl Simulated {
     fn carry_into(&mut self, next: &mut Simulated, power: bool, uptime: u64) {
         next.world = core::mem::take(&mut self.world);
+        next.companion = self.companion;
         next.wifi.around = core::mem::take(&mut self.wifi.around);
         // RTC memory keeps the clock through a reset, not a power loss; the
         // next boot's uptime starts at zero.
@@ -902,18 +904,12 @@ impl Simulated {
         core::mem::swap(&mut next.ant, &mut self.ant);
         if power {
             next.ant.power_cycled();
-            if self.companion_boot_ms.is_some()
-                || matches!(self.startup, Startup::Ready | Startup::AlreadyRunning)
-            {
+            if self.companion_boot_ms.is_some() || crate::devices::running(self.startup) {
                 next.companion_starting(ready);
             }
         } else {
             next.ant.host_restarted();
-            next.startup = if self.startup == Startup::Ready {
-                Startup::AlreadyRunning
-            } else {
-                self.startup
-            };
+            next.startup = crate::devices::restarted(self.startup);
             // A CPU reset does not stop a companion that is still booting;
             // the new uptime starts at zero, so carry what is left.
             next.companion_boot_ms = self
@@ -953,6 +949,7 @@ impl Simulated {
             companion_boot_ms: None,
             restart_probe_ms: 0,
             restart_probe: None,
+            companion: Default::default(),
             switch: PowerSwitch {
                 shutdown: fitted.shutdown,
                 ..PowerSwitch::default()
@@ -968,7 +965,7 @@ impl Simulated {
     fn companion_starting(&mut self, ant: Availability) {
         self.startup = Startup::Probing;
         self.ant.availability = Availability::Initializing;
-        self.companion_boot_ms = Some((COMPANION_BOOT_MS, ant));
+        self.companion_boot_ms = Some((self.companion.boot_ms(), ant));
     }
 
     fn companion_charging(&mut self) {
@@ -983,7 +980,7 @@ impl Simulated {
         self.switch.wake();
         let ant = self.ant.availability;
         self.ant.availability = Availability::Initializing;
-        self.companion_boot_ms = Some((now + crate::devices::WAKE_MS, ant));
+        self.companion_boot_ms = Some((now + self.companion.wake_ms(), ant));
     }
 
     fn ant_ready_availability(&self) -> Availability {
@@ -998,7 +995,7 @@ impl Simulated {
             && now >= at
         {
             self.companion_boot_ms = None;
-            self.startup = Startup::Ready;
+            self.startup = self.companion.started(self.switch.waking());
             self.ant.availability = ant;
         }
         if let Some((at, phase)) = self.restart_probe
@@ -1028,7 +1025,8 @@ impl Simulated {
 
     fn physical(&mut self, now: u64) -> device_api::sensors::Snapshot {
         let slot = now - now % ASSUMED_BAROMETER_MS;
-        self.barometer = match (self.world.pressure_centi_pa(), self.barometer) {
+        let sent = self.world.pressure_centi_pa().filter(|_| self.companion.pressure_page);
+        self.barometer = match (sent, self.barometer) {
             (None, _) => None,
             (Some(_), Some((at, pressure))) if at == slot => Some((at, pressure)),
             (Some(pressure), _) => Some((slot, pressure)),
@@ -2329,7 +2327,7 @@ impl Session {
             }
             self.now += core::mem::take(&mut self.unseen_ms);
             self.tick();
-            if self.sdk.restart_due() {
+            if self.sdk.restart_due() || self.sim().switch.unrecovered_wake() {
                 self.restart().expect("the media reopens");
             }
             if self.off && self.sim().battery.charging {

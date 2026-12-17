@@ -159,6 +159,11 @@ struct Work {
     restore_failed: bool,
     uart: Option<(u32, u32)>,
     sleep_boundary: Option<u64>,
+    /// The pressure page was reporting when sleep began.
+    pressure: bool,
+    /// Wi-Fi, BLE and ANT whose quiescence failed during a shutdown. The
+    /// power-off frame removes them anyway; aborting would keep the device on.
+    forgone: [bool; 3],
 }
 fn begin(started: &mut bool, request: impl FnOnce() -> Result<(), Error>) -> Result<(), Error> {
     if !*started {
@@ -197,7 +202,10 @@ pub async fn run(channel: Channel<'static, LowSpeed>) {
             TRANSITION.lock(|t| t.borrow_mut().begin_charging(now));
         }
         if work.charging
-            && matches!(status().state, State::Charging | State::Quiescing)
+            && matches!(
+                status().state,
+                State::Charging | State::Quiescing | State::Failed
+            )
             && matches!(super::sensors::startup_reason(), Some(5 | 6))
         {
             // The companion itself owns this physical button transition. Do not
@@ -238,6 +246,14 @@ pub async fn run(channel: Channel<'static, LowSpeed>) {
                 log::warn!(target: "power", "recovery failed; turning off anyway");
                 let _ = backlight(&mut light, true);
                 submit_shutdown(now);
+            }
+            State::Failed | State::Uncertain
+                if TRANSITION.lock(|t| t.borrow().unrecovered_wake()) && ACCESS.drained() =>
+            {
+                log::warn!(target: "power", "recovery failed; restarting");
+                // Let the warning reach the console first.
+                Timer::after_millis(100).await;
+                esp_hal::system::software_reset();
             }
             _ => {}
         }
@@ -282,10 +298,15 @@ fn prepare(work: &mut Work, light: &mut Backlight, now: u64) {
             Failure::Sound,
         ),
     ];
-    for (result, failure) in requests {
+    let shutdown = !work.charging && status().operation == Some(Operation::Shutdown);
+    for (index, (result, failure)) in requests.into_iter().enumerate() {
         if result.is_err() {
-            abort(failure, now);
-            return;
+            if shutdown && index < work.forgone.len() {
+                forgo(work, index, failure);
+            } else {
+                abort(failure, now);
+                return;
+            }
         }
     }
     let radios = [
@@ -301,8 +322,10 @@ fn prepare(work: &mut Work, light: &mut Backlight, now: u64) {
         ),
         (work.ant, super::ant::power_status(), Failure::Ant),
     ];
-    for &(started, state, failure) in &radios {
-        if started && state == PeripheralState::Failed {
+    for (index, &(started, state, failure)) in radios.iter().enumerate() {
+        if shutdown && state == PeripheralState::Failed {
+            forgo(work, index, failure);
+        } else if started && state == PeripheralState::Failed {
             abort(failure, now);
             return;
         }
@@ -319,7 +342,10 @@ fn prepare(work: &mut Work, light: &mut Backlight, now: u64) {
     }
     if !radios
         .iter()
-        .all(|(started, state, _)| *started && *state == PeripheralState::Quiescent)
+        .zip(work.forgone)
+        .all(|((started, state, _), forgone)| {
+            forgone || (*started && *state == PeripheralState::Quiescent)
+        })
         || !work.gnss
         || gnss.state != device_api::position_control::State::SilenceObserved
         || !work.sound
@@ -340,6 +366,10 @@ fn prepare(work: &mut Work, light: &mut Backlight, now: u64) {
         return;
     }
     if status().operation == Some(Operation::Sleep) {
+        work.pressure = matches!(
+            super::sensors::snapshot(now).pressure,
+            device_api::observation::Observation::Fresh { .. }
+        );
         super::io::sleep_boundary(now);
         TRANSITION.lock(|t| t.borrow_mut().sleeping(now));
         log::info!(target: "power", "sleep entering timer_seconds=10 companion=running");
@@ -376,6 +406,13 @@ fn prepare(work: &mut Work, light: &mut Backlight, now: u64) {
         return;
     }
     submit_shutdown(now);
+}
+
+fn forgo(work: &mut Work, index: usize, failure: Failure) {
+    if !work.forgone[index] {
+        work.forgone[index] = true;
+        log::warn!(target: "power", "shutdown goes on without {:?} quiescence", failure);
+    }
 }
 
 fn submit_shutdown(now: u64) {
@@ -415,7 +452,11 @@ fn recover(work: &mut Work, light: &mut Backlight, now: u64) {
         TRANSITION.lock(|t| t.borrow_mut().recovery_failed());
     } else if recovery == PeripheralState::Running
         && work.sleep_boundary.is_none_or(|at| {
-            crate::drivers::power_transition::sensors_after(super::sensors::snapshot(now), at)
+            crate::drivers::power_transition::sensors_after(
+                super::sensors::snapshot(now),
+                at,
+                work.pressure,
+            )
         })
         && (!work.charging
             || crate::drivers::companion_startup::service_ready(super::sensors::startup_phase()))

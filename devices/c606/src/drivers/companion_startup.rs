@@ -17,6 +17,8 @@ const PROBE_WINDOW_MS: u64 = 3000;
 /// Windows observed again, each twice as long, after a transport fault
 /// before the companion is reported unavailable.
 const PROBE_RETRIES: u8 = 3;
+/// How long an operating reason waits for every sensor to advance.
+pub const READY_WAIT_MS: u64 = 10_000;
 
 pub struct Startup {
     status: Phase,
@@ -24,6 +26,8 @@ pub struct Startup {
     first: Option<[u64; 3]>,
     reason: Option<u8>,
     activity: bool,
+    /// A sensor sample arrived after the operating reason began the wait.
+    sampled: bool,
     /// A transport fault was counted during the current probe window.
     transport_lost: bool,
     /// Transport fault count when the current observation began; only
@@ -48,6 +52,7 @@ impl Startup {
             first: None,
             reason: None,
             activity: false,
+            sampled: false,
             transport_lost: false,
             faults_at: None,
             retries: 0,
@@ -210,9 +215,16 @@ impl Startup {
         self.reason
     }
 
+    /// A companion that sent samples after its operating reason runs, even
+    /// when one sensor never advanced: some units never send the pressure
+    /// page. Only a companion that showed nothing times out.
     fn expire(&mut self, now: u64) {
-        if self.status == Phase::Waiting && now.saturating_sub(self.started_ms) >= 10_000 {
-            self.status = Phase::TimedOut;
+        if self.status == Phase::Waiting && now.saturating_sub(self.started_ms) >= READY_WAIT_MS {
+            self.status = if self.sampled {
+                Phase::RunningDegraded
+            } else {
+                Phase::TimedOut
+            };
         }
     }
 
@@ -236,6 +248,7 @@ impl Startup {
         }
         self.reason = Some(*reason);
         self.first = None;
+        self.sampled = false;
         if *reason == 4 {
             self.status = Phase::Charging;
         } else {
@@ -251,6 +264,12 @@ impl Startup {
         if self.status != Phase::Waiting || !matches!(self.reason, Some(5 | 6)) {
             return;
         }
+        let after = |at: Option<u64>| at.is_some_and(|at| at > self.started_ms && at <= now);
+        self.sampled |= after(fresh_at(sample.pressure))
+            || sample
+                .motion
+                .into_iter()
+                .any(|value| after(fresh_at(value)));
         if self.advancing(sample, now) {
             self.status = Phase::Ready;
         }
@@ -282,6 +301,13 @@ impl Startup {
             _ => {}
         }
         false
+    }
+}
+
+fn fresh_at<T>(value: Observation<T>) -> Option<u64> {
+    match value {
+        Observation::Fresh { received_ms, .. } => Some(received_ms),
+        _ => None,
     }
 }
 

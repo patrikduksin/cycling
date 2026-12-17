@@ -94,10 +94,87 @@ fn missing_or_stale_sensors_expire_without_a_false_success() {
     stale.pressure = Observation::Stale { value, received_ms };
     startup.observe(stale, 3200);
     startup.observe(sample(13100), 13100);
-    assert_eq!(startup.status(), Startup::TimedOut);
+    // It sent samples, so it runs, but never as ready.
+    assert_eq!(startup.status(), Startup::RunningDegraded);
     startup.submitted(Ok(16), 13101);
     startup.observe(sample(13102), 13102);
+    assert_eq!(startup.status(), Startup::RunningDegraded);
+}
+
+fn without_pressure(at: u64) -> Snapshot {
+    Snapshot {
+        pressure: Observation::Unavailable,
+        ..sample(at)
+    }
+}
+
+#[test]
+fn a_wake_without_the_pressure_page_runs_degraded_when_the_wait_ends() {
+    // Observed on a C606: motion streams fresh, the pressure page never sent.
+    let empty = State::default().snapshot(0, 5000);
+    let mut startup = charging_startup();
+    report(&mut startup, 5, 60_000);
+    for now in (60_100..60_000 + startup::READY_WAIT_MS).step_by(100) {
+        startup.observe(without_pressure(now), now);
+        assert_eq!(startup.status(), Startup::Waiting, "{now}");
+        assert!(!startup.ant_allowed());
+    }
+    startup.observe(without_pressure(70_000), 70_000);
+    assert_eq!(startup.status(), Startup::RunningDegraded);
+    assert!(startup::service_ready(startup.status()));
+    assert!(startup.ant_allowed());
+    assert!(!startup.wake(empty, true, 0, false));
+    // One motion stream alone is enough to show a running companion.
+    let mut startup = charging_startup();
+    report(&mut startup, 6, 60_000);
+    let mut one = without_pressure(60_500);
+    one.motion[1] = Observation::Unavailable;
+    startup.observe(one, 60_500);
+    startup.observe(empty, 70_000);
+    assert_eq!(startup.status(), Startup::RunningDegraded);
+}
+
+#[test]
+fn a_silent_companion_still_times_out_after_its_operating_reason() {
+    let empty = State::default().snapshot(0, 5000);
+    for old in [false, true] {
+        let mut startup = charging_startup();
+        report(&mut startup, 5, 60_000);
+        // Samples from before the reason, or none at all, show nothing new.
+        let seen = if old { sample(59_900) } else { empty };
+        for now in (60_000..70_000).step_by(100) {
+            startup.observe(seen, now);
+        }
+        startup.observe(seen, 70_000);
+        assert_eq!(startup.status(), Startup::TimedOut, "old={old}");
+        assert!(!startup::service_ready(startup.status()));
+        startup.observe(sample(70_100), 70_100);
+        assert_eq!(startup.status(), Startup::TimedOut);
+    }
+}
+
+#[test]
+fn samples_without_an_operating_reason_do_not_run_the_companion() {
+    let empty = State::default().snapshot(0, 5000);
+    let mut startup = charging_startup();
+    startup.request_wake().unwrap();
+    assert!(startup.wake(empty, true, 0, false));
+    startup.wake_submitted(Ok(16), 3500);
+    for now in (3600..13_500).step_by(100) {
+        startup.observe(without_pressure(now), now);
+    }
+    startup.observe(without_pressure(13_500), 13_500);
     assert_eq!(startup.status(), Startup::TimedOut);
+}
+
+#[test]
+fn every_sensor_advancing_is_still_ready_before_the_wait_ends() {
+    let mut startup = charging_startup();
+    report(&mut startup, 5, 60_000);
+    startup.observe(without_pressure(60_100), 60_100);
+    startup.observe(sample(60_200), 60_200);
+    startup.observe(sample(60_300), 60_300);
+    assert_eq!(startup.status(), Startup::Ready);
 }
 
 #[test]

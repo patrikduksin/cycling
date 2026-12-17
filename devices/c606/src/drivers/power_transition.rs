@@ -93,8 +93,12 @@ impl Transition {
     }
     /// A physical operating-reason report can precede the end of charging
     /// preparation. Preserve accepted work and switch to its restoring path.
+    /// The rider's press also wakes a standby whose preparation failed,
+    /// which otherwise stays closed with nothing to leave it.
     pub fn physical_wake(&mut self, now: u64) {
-        if self.status.state == State::Quiescing && self.status.operation.is_none() {
+        if matches!(self.status.state, State::Quiescing | State::Failed)
+            && self.status.operation.is_none()
+        {
             self.status.state = State::Charging;
         }
         let _ = self.wake(now);
@@ -186,6 +190,18 @@ impl Transition {
             && self.status.operation == Some(Operation::Shutdown)
             && self.status.failure == Some(Failure::Recovery)
     }
+    /// A wake or sleep that could not recover keeps admission closed, so
+    /// no button, request or deadline leaves it. The owner restarts the
+    /// main CPU instead, as the console's `RESTART` does: the companion keeps
+    /// running and the next boot's startup check admits it afresh.
+    pub fn unrecovered_wake(&self) -> bool {
+        !self.status.ready
+            && matches!(
+                self.status.operation,
+                Some(Operation::Wake | Operation::Sleep)
+            )
+            && matches!(self.status.state, State::Failed | State::Uncertain)
+    }
     pub fn tick(&mut self, now: u64) {
         let elapsed = now.saturating_sub(self.status.at_ms);
         match self.status.state {
@@ -263,12 +279,16 @@ pub fn shutdown_frame() -> [u8; 16] {
     crate::drivers::companion::command(16, [0xe2, 2, 0, 0, 0, 0, 0, 0])
 }
 
-pub fn sensors_after(sample: device_api::sensors::Snapshot, boundary: u64) -> bool {
+/// `pressure` is whether the pressure page was reporting before the
+/// boundary: some companions never send it, and the boundary drops every
+/// sample, so only a stream that was there must come back.
+pub fn sensors_after(sample: device_api::sensors::Snapshot, boundary: u64, pressure: bool) -> bool {
     use device_api::observation::Observation;
     fn after<T>(sample: Observation<T>, boundary: u64) -> bool {
         matches!(sample, Observation::Fresh { received_ms, .. } if received_ms > boundary)
     }
-    after(sample.pressure, boundary) && sample.motion.into_iter().all(|s| after(s, boundary))
+    (!pressure || after(sample.pressure, boundary))
+        && sample.motion.into_iter().all(|s| after(s, boundary))
 }
 
 pub fn recovery_status(

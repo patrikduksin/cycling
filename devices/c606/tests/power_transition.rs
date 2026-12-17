@@ -507,7 +507,7 @@ fn sleep_recovery_without_the_pressure_page_still_needs_motion() {
         100,
         false
     ));
-    // A companion whose pressure page was reporting must send it again.
+    // A companion that sends the pressure page must send it again.
     assert!(!transition::sensors_after(
         sensors.snapshot(101, 5000),
         100,

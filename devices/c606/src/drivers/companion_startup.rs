@@ -25,9 +25,9 @@ pub struct Startup {
     started_ms: u64,
     first: Option<[u64; 3]>,
     reason: Option<u8>,
+    /// Sensor or radio traffic while probing or charging; once an operating
+    /// reason starts the wait, sensor pages since that reason.
     activity: bool,
-    /// A sensor sample arrived after the operating reason began the wait.
-    sampled: bool,
     /// A transport fault was counted during the current probe window.
     transport_lost: bool,
     /// Transport fault count when the current observation began; only
@@ -52,7 +52,6 @@ impl Startup {
             first: None,
             reason: None,
             activity: false,
-            sampled: false,
             transport_lost: false,
             faults_at: None,
             retries: 0,
@@ -215,12 +214,12 @@ impl Startup {
         self.reason
     }
 
-    /// A companion that sent samples after its operating reason runs, even
-    /// when one sensor never advanced: some units never send the pressure
-    /// page. Only a companion that showed nothing times out.
+    /// A companion that sent sensor pages after its operating reason runs,
+    /// even when one sensor never advanced: some units never send the
+    /// pressure page. Only a companion that showed nothing times out.
     fn expire(&mut self, now: u64) {
         if self.status == Phase::Waiting && now.saturating_sub(self.started_ms) >= READY_WAIT_MS {
-            self.status = if self.sampled {
+            self.status = if self.activity && matches!(self.reason, Some(5 | 6)) {
                 Phase::RunningDegraded
             } else {
                 Phase::TimedOut
@@ -231,10 +230,10 @@ impl Startup {
     /// The caller validates the frame class and CRC. Charging acknowledgment
     /// does not start acquisition; a later manual-on report may do so.
     pub fn report(&mut self, group: u8, payload: &[u8], now: u64) {
+        self.expire(now);
         if group == 16 && matches!(payload, [0xf1, 1..=3, ..]) {
             self.activity = true;
         }
-        self.expire(now);
         if !matches!(self.status, Phase::Waiting | Phase::Charging) || group != 16 {
             return;
         }
@@ -248,12 +247,12 @@ impl Startup {
         }
         self.reason = Some(*reason);
         self.first = None;
-        self.sampled = false;
         if *reason == 4 {
             self.status = Phase::Charging;
         } else {
             self.status = Phase::Waiting;
             self.started_ms = now;
+            self.activity = false;
         }
     }
 
@@ -264,12 +263,6 @@ impl Startup {
         if self.status != Phase::Waiting || !matches!(self.reason, Some(5 | 6)) {
             return;
         }
-        let after = |at: Option<u64>| at.is_some_and(|at| at > self.started_ms && at <= now);
-        self.sampled |= after(fresh_at(sample.pressure))
-            || sample
-                .motion
-                .into_iter()
-                .any(|value| after(fresh_at(value)));
         if self.advancing(sample, now) {
             self.status = Phase::Ready;
         }
@@ -301,13 +294,6 @@ impl Startup {
             _ => {}
         }
         false
-    }
-}
-
-fn fresh_at<T>(value: Observation<T>) -> Option<u64> {
-    match value {
-        Observation::Fresh { received_ms, .. } => Some(received_ms),
-        _ => None,
     }
 }
 

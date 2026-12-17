@@ -279,9 +279,9 @@ pub fn shutdown_frame() -> [u8; 16] {
     crate::drivers::companion::command(16, [0xe2, 2, 0, 0, 0, 0, 0, 0])
 }
 
-/// `pressure` is whether the pressure page was reporting before the
-/// boundary: some companions never send it, and the boundary drops every
-/// sample, so only a stream that was there must come back.
+/// `pressure` is whether this companion sends the pressure page: some never
+/// do, and the boundary drops every sample, so only a stream it sends must
+/// come back.
 pub fn sensors_after(sample: device_api::sensors::Snapshot, boundary: u64, pressure: bool) -> bool {
     use device_api::observation::Observation;
     fn after<T>(sample: Observation<T>, boundary: u64) -> bool {

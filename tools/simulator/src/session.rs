@@ -1025,7 +1025,10 @@ impl Simulated {
 
     fn physical(&mut self, now: u64) -> device_api::sensors::Snapshot {
         let slot = now - now % ASSUMED_BAROMETER_MS;
-        let sent = self.world.pressure_centi_pa().filter(|_| self.companion.pressure_page);
+        let sent = self
+            .world
+            .pressure_centi_pa()
+            .filter(|_| self.companion.pressure_page);
         self.barometer = match (sent, self.barometer) {
             (None, _) => None,
             (Some(_), Some((at, pressure))) if at == slot => Some((at, pressure)),

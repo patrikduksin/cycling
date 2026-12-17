@@ -757,10 +757,7 @@ fn observe_startup(switch: &mut PowerSwitch, now: u64, startup: Startup) {
     switch.now = now;
     switch.startup_ready = matches!(
         startup,
-        Startup::Ready
-            | Startup::AlreadyRunning
-            | Startup::RunningDegraded
-            | Startup::Unsupported
+        Startup::Ready | Startup::AlreadyRunning | Startup::RunningDegraded | Startup::Unsupported
     );
     switch.startup_running = switch.startup_ready;
     switch.recover();

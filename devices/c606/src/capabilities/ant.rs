@@ -326,12 +326,8 @@ pub fn request(operation: Operation, now: u64) -> Result<Admission, AntError> {
         // uncertain for power quiescence. Discovery and connect may proceed:
         // the commanded window is closed and the channel is idle. A failed
         // write leaves the channel state uncertain and stays refused.
-        let finished_without_end = window_closed(
-            s.scan,
-            s.state.scanning(),
-            s.state.scan().state,
-            &operation,
-        );
+        let finished_without_end =
+            window_closed(s.scan, s.state.scanning(), s.state.scan().state, &operation);
         if s.power != PeripheralState::Running
             || s.pending.is_some()
             || s.state.send_pending()

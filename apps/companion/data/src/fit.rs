@@ -133,8 +133,8 @@ pub fn decode(bytes: &[u8]) -> Result<Activity, String> {
         let Some(body) = cursor.take(size) else { break };
         let mut ts = compressed.and_then(|offset| {
             let last = last_ts?;
-            let rolled = (last & !0x1f) + offset;
-            Some(if offset < last & 0x1f { rolled + 0x20 } else { rolled })
+            let rolled = (last & !0x1f).wrapping_add(offset);
+            Some(if offset < last & 0x1f { rolled.wrapping_add(0x20) } else { rolled })
         });
         let mut record = Record::default();
         let mut session = Session::default();

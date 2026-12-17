@@ -344,6 +344,13 @@ impl Vana {
     fn charted(&mut self, source: &str, args: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
         let utc_offset_min = chart_offset(source, args);
         let unreadable = |why: String| DataError::Unavailable(format!("The ride's file did not read ({why})."));
+        let theirs = match self.charting.get(source) {
+            Some(Charting::File { id, .. } | Charting::Device(id)) => source != "track" || *id == arg(args, 0),
+            _ => true,
+        };
+        if !theirs {
+            return Err(DataError::Unavailable("a newer ride's charts replaced this request".into()));
+        }
         match self.charting.remove(source) {
             Some(Charting::Manifest) => {
                 self.load(outcome);

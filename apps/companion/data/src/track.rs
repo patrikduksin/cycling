@@ -157,7 +157,7 @@ impl Ride {
         let (route, route_size) = route(records);
         Ride {
             start: session.start.or(first_ts).map(unix),
-            moving_s: session.timer_ms.map(|ms| u64::from(ms) / 1000).or_else(|| Some(u64::from(last_ts? - first_ts?))),
+            moving_s: session.timer_ms.map(|ms| u64::from(ms) / 1000).or_else(|| Some(u64::from(last_ts?.checked_sub(first_ts?)?))),
             distance_m: session.distance_cm.or_else(|| records.iter().rev().find_map(|r| r.distance_cm)).map(|cm| f64::from(cm) / 100.0),
             avg_power: session.avg_power.map(f64::from).or_else(|| mean(power.iter().copied())),
             normalized_power: session.normalized_power.map(f64::from).or_else(|| normalized(&power)),

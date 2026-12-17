@@ -658,3 +658,27 @@ fn a_ride_file_that_does_not_read_is_an_error() {
         Err(DataError::Unavailable("The ride's file did not read (the ride's file is not a FIT file).".into()))
     );
 }
+
+#[test]
+fn a_reply_for_a_ride_another_track_replaced_leaves_the_newer_request_in_place() {
+    let mut bench = Bench::bonded();
+    bench.vana.record = Record::Read(serde_json::from_value(kept_rides()).unwrap());
+    let first = [Value::str("f9-16"), Value::Number(0.0)];
+    let second = [Value::str("f1-5"), Value::Number(0.0)];
+    storage_op(bench.vana.answer(&mut bench.store, "track", &first));
+    storage_op(bench.vana.answer(&mut bench.store, "track", &second));
+    let older = vana_ride(true, true);
+    assert_eq!(
+        bench.vana.parse(&mut bench.store, "track", &first, file(&older)),
+        Err(DataError::Unavailable("a newer ride's charts replaced this request".into()))
+    );
+    let newer = vana_ride(false, true);
+    assert_eq!(bench.vana.parse(&mut bench.store, "track", &second, file(&newer)), Ok(Answer::Now(charted("f1-5", &newer, 0))));
+}
+
+#[test]
+fn a_ride_cut_short_whose_clock_stepped_back_has_no_moving_time() {
+    let record = |ts| crate::fit::Record { ts: Some(ts), ..Default::default() };
+    let activity = crate::fit::Activity { records: vec![record(1_000), record(400)], session: None };
+    assert_eq!(track::Ride::of(&activity).moving_s, None);
+}

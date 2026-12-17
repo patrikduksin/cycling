@@ -263,6 +263,8 @@ class Link(private val context: ExactModuleContext) {
             closed = true
             closeChannel("the module closed")
             dropGatt()
+            for (reply in opening + acking) reply.fail("the module closed")
+            opening.clear(); acking.clear()
             if (started && !inert) {
                 try { app.unregisterReceiver(receiver) } catch (_: IllegalArgumentException) {}
                 (app as? Application)?.unregisterActivityLifecycleCallbacks(lifecycle)
@@ -509,7 +511,7 @@ class Link(private val context: ExactModuleContext) {
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-            main.post { if (g === gatt) servicesFound(g) }
+            main.post { if (g === gatt) servicesFound(g, status) }
         }
 
         override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
@@ -567,8 +569,15 @@ class Link(private val context: ExactModuleContext) {
         if (looking) main.postDelayed({ standBy() }, CONNECT_AGAIN_MS)
     }
 
-    private fun servicesFound(g: BluetoothGatt) {
-        val s = g.getService(service) ?: return
+    private fun servicesFound(g: BluetoothGatt, status: Int) {
+        val s = g.getService(service).takeIf { status == BluetoothGatt.GATT_SUCCESS }
+        if (s == null) {
+            // A failed discovery leaves the link up with nothing to read: drop it so the pending connect finds the device again.
+            for (reply in opening) reply.fail("the bike computer's services were not found")
+            opening.clear()
+            g.disconnect()
+            return
+        }
         val uuids = s.characteristics.map { it.uuid }.toSet()
         val missing = listOf("psm" to psmCharacteristic, "revision" to revisionCharacteristic, "ack" to ackCharacteristic)
             .filter { it.second !in uuids }.map { it.first }
@@ -719,6 +728,7 @@ class Link(private val context: ExactModuleContext) {
                 socket = null
             } catch (e: SecurityException) {
                 error = e.message ?: e.javaClass.simpleName
+                try { socket?.close() } catch (_: IOException) {}
                 socket = null
             }
             val opened = socket

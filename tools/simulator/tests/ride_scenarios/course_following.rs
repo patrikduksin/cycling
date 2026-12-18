@@ -432,7 +432,10 @@ fn the_map_comes_back_on_the_leg_it_would_show_had_it_been_watched() {
     rides.leave();
     rides.ride_to(2_250.0);
     rides.come_back("past the course's end");
-    assert_eq!(map_badge(&rides.away), ["ARRIVED"]);
+    assert!(
+        map_badge(&rides.away).is_empty(),
+        "the arrival badge shows for 5 s, then is gone"
+    );
 }
 
 #[test]

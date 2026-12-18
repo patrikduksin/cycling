@@ -192,13 +192,19 @@ impl Sim {
     /// From Home, MOVE to PROFILE, the stop before RIDES, and open it.
     #[track_caller]
     pub fn open_profile_page(&mut self) {
-        self.open_home_link(2, "profile");
+        self.open_home_link(3, "profile");
     }
 
-    /// From Home, MOVE to RIDES, the last of its stops, and open it.
+    /// From Home, MOVE to RIDES, the last but one of its stops, and open it.
     #[track_caller]
     pub fn open_rides_page(&mut self) {
-        self.open_home_link(1, "rides");
+        self.open_home_link(2, "rides");
+    }
+
+    /// From Home, MOVE to ROUTES, the last of its stops, and open it.
+    #[track_caller]
+    pub fn open_routes_page(&mut self) {
+        self.open_home_link(1, "routes");
     }
 
     /// Open the Home link `from_end` stops from the end of its focus ring.

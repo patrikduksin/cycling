@@ -94,6 +94,17 @@ shape Profile
   lthr: string
   maxHr: string
 
+// The Strava account on this phone. `busy`: uploads or polls the app on screen moves on.
+shape Strava
+  available: bool
+  connected: bool
+  athlete: string
+  status: string
+  problem: string
+  busy: bool
+  // The ids of the rides on Strava, as the Activities list shows them.
+  rides: string[]
+
 shape Media
   prefersReducedMotion: bool
 
@@ -108,6 +119,7 @@ fn message(f: option<Failure>): string = match f { case some(x) => x.message, ca
 // `Friday, 18 Dec`, as the phone's calendar reads the day.
 fn dayLabel(at: number, offset: number): string = `${formatDate(at, offset, "weekday")}, ${dayOfMonth(formatDate(at, offset, "iso"))} ${formatDate(at, offset, "month-short")}`
 fn dayOfMonth(iso: string): string = iso.slice(8, 9) == "0" ? iso.slice(9) : iso.slice(8)
+fn onStrava(s: Strava, id: string): bool = s.rides.filter(x => x == id).length > 0
 
 component Companion
   resource time = exactTime() as shape Time
@@ -131,13 +143,17 @@ component Companion
   // The ride on screen's charts: from its file on the phone, else from the bike computer.
   derive rideShown = top(nav).params.id
   resource track = track(rideShown, time.utcOffset) when rideShown != "" as shape Track
-  mutation synced as shape Device refreshes device, latest
+  mutation synced as shape Device refreshes device, latest, strava
   mutation held as shape Device refreshes device, latest
   mutation uploads as shape Device refreshes device
   // Each background fetch's end is its own call: a newer send must not drop an older one's.
   mutation uploaded as shape Device queue refreshes device
   mutation noted as shape Device
   mutation clouded as shape Outcome refreshes device then afterCloud
+  resource strava = strava() as shape Strava
+  mutation stravaLinked as shape Outcome refreshes strava then afterStrava
+  mutation stravaUnlinked as shape Outcome refreshes strava
+  mutation stravaSynced as shape Device refreshes strava
   state aimed = ""
   state password = ""
   state problem = ""
@@ -183,6 +199,10 @@ component Companion
   task uploadOnLaunch mount
     after(3000, launched)
 
+  // A pass uploads a few rides to Strava; on screen, the rest and their polls follow.
+  task stravaWhileShown when (shown and strava.busy)
+    every(5000, stravaNow)
+
   task scanOnAppear when (deviceReady and nav.tab == "device" and top(nav).name == "wifi")
     after(1, scanNow)
 
@@ -222,9 +242,23 @@ component Companion
   action launched
     registerPeriodicSync(tag="workout", minInterval=900000)
     uploadNow()
+    stravaNow()
   action uploadNow
     if not pending(uploads)
       send uploads = upload()
+  action stravaNow
+    if strava.connected and not pending(stravaSynced)
+      send stravaSynced = stravaSync()
+  action connectStrava
+    send stravaLinked = stravaConnect()
+  action cancelStrava
+    stravaLinked = none
+  action afterStrava
+    if not failed(stravaLinked)
+      send stravaSynced = stravaSync()
+  action disconnectStrava
+    if not pending(stravaUnlinked)
+      send stravaUnlinked = stravaDisconnect()
   // The statuses tell a refusal (4xx), which waits out a backoff, from a fault.
   action fetched(r: BackgroundFetchRegistration)
     send uploaded = uploaded(r.id, r.result == "success" and r.records.filter(x => x.status >= 200 and x.status < 300).length == r.records.length, r.records.map(x => x.status))
@@ -352,9 +386,12 @@ component Companion
                               text "Rider Profile"
                             footer
                               text match failure(profile) { case some(f) => f.message, case none => "Update the bike computer to edit the profile here." } testId="profile-note"
+                      StravaSection(strava=strava, linking=pending(stravaLinked), unlinking=pending(stravaUnlinked), problem=message(failure(stravaLinked)), connect=connectStrava, cancel=cancelStrava, disconnect=disconnectStrava)
                       section
                         button commandfor="unpair" command="show-modal" destructive=true testId="unpair"
                           text "Unpair Phone" color="vana.red"
+                    else
+                      StravaSection(strava=strava, linking=pending(stravaLinked), unlinking=pending(stravaUnlinked), problem=message(failure(stravaLinked)), connect=connectStrava, cancel=cancelStrava, disconnect=disconnectStrava)
                 else if e.name == "cloud"
                   header display="flex" align-items="center" padding="8px 16px"
                     text "Connect Cloud" role="heading" aria-level=2
@@ -454,6 +491,10 @@ component Companion
                           text track.climb color="-exact-secondary-label" testId="ride-climb"
                         footer
                           text (rides.rides.filter(x => x.id == e.params.id).length == 0 ? "Share or delete the ride when the bike computer is connected." : "") testId="ride-offline"
+                    if onStrava(strava, e.params.id)
+                      section
+                        row
+                          text "On Strava" flex=1 testId="ride-on-strava"
                     for r in rides.rides.filter(x => x.id == e.params.id) key=r.id
                       section
                         row
@@ -516,6 +557,10 @@ component Companion
                         row
                           text "Recorded" flex=1
                           text r.recorded color="-exact-secondary-label" testId="ride-recorded"
+                      if onStrava(strava, r.id)
+                        section
+                          row
+                            text "On Strava" flex=1 testId="ride-on-strava"
                       section
                         if pending(fit) and sharing == r.id
                           button disabled=true testId="share-fit"
@@ -568,6 +613,8 @@ component Companion
                               image "symbol:sf/bolt.fill" color="vana.power" font="-exact-footnote" aria-label="Power" testId=`ride-${r.id}-power`
                             if r.heart
                               image "symbol:heart-fill" color="vana.heart" font="-exact-footnote" aria-label="Heart rate" testId=`ride-${r.id}-heart`
+                            if onStrava(strava, r.id)
+                              text "Strava" font="-exact-footnote" color="vana.strava" aria-label="On Strava" testId=`ride-${r.id}-strava`
                             image "symbol:forward-chevron"
                         footer
                           text match failure(rides) { case some(f) => f.message, case none => (not deviceReady ? "The bike computer is not connected. These rides are on this phone." : rides.indexing and rides.rides.length > 0 ? "Still looking for older rides." : "") } testId="rides-error"
@@ -642,6 +689,44 @@ component RideCharts
           text "Reading the ride…" color="-exact-secondary-label"
       else
         text (problem != "" ? problem : "No charts for this ride yet") color="-exact-secondary-label" testId="ride-charts-note"
+
+// The Strava account rides upload to after each sync.
+component StravaSection
+  props
+    strava: Strava
+    linking: bool
+    unlinking: bool
+    problem: string
+    connect: action
+    cancel: action
+    disconnect: action
+  view
+    section testId="strava"
+      header
+        text "Strava"
+      if not strava.available
+        row
+          text "Strava unavailable in this build" color="-exact-secondary-label" testId="strava-unavailable"
+      else if strava.connected
+        row gap=12
+          text "Account" flex=1 min-width="5rem"
+          text strava.athlete color="-exact-secondary-label" text-align="end" testId="strava-athlete"
+        row gap=12
+          text "Rides" flex=1 min-width="5rem"
+          text strava.status color="-exact-secondary-label" text-align="end" testId="strava-status"
+        button press=disconnect destructive=true disabled=unlinking testId="strava-disconnect"
+          text "Disconnect" color="vana.red"
+      else if linking
+        row gap=8 align-items="center" testId="strava-waiting"
+          progress aria-label="Waiting for Strava"
+          text "Waiting for Strava…" flex=1 color="-exact-secondary-label"
+        button press=cancel testId="strava-cancel"
+          text "Cancel"
+      else
+        button press=connect testId="strava-connect"
+          text "Connect Strava" color="vana.strava"
+      footer
+        text (problem != "" ? problem : strava.problem != "" ? strava.problem : strava.available and not strava.connected ? "Each ride this phone collects uploads to your Strava account." : "") testId="strava-note"
 
 // The rider's numbers the bike computer's zones come from; made anew each time the device's change.
 component RiderProfile

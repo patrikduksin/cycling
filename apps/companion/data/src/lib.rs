@@ -10,6 +10,8 @@ mod link;
 mod pairing;
 mod pass;
 mod state;
+mod strava;
+mod strava_pass;
 mod sync;
 mod track;
 mod wifi;
@@ -61,6 +63,9 @@ pub struct Vana {
     /// `fit` reads a phone-only ride's file before it writes the copy to share.
     fit_reading: bool,
     hiding: Option<Hiding>,
+    strava: strava::Link,
+    /// Strava's reads and polls some job waits on, so another job leaves them be.
+    strava_in_flight: HashSet<String>,
 }
 
 /// Where a delete stands: it hides the ride on the device, then forgets
@@ -129,6 +134,7 @@ fn refusal(body: &[u8]) -> String {
 }
 
 const NO_MODULE: &str = "Bluetooth needs the VANA phone app";
+const STRAVA_UNAVAILABLE: &str = "Strava is unavailable in this build.";
 const GONE: &str = "This phone no longer has the ride's file.";
 
 fn deleted() -> Value {
@@ -148,6 +154,7 @@ fn job_key(source: &str, args: &[Value]) -> String {
     match source {
         "uploaded" => format!("uploaded:{}", arg(args, 0)),
         "hold" | "pass" => "pass".into(),
+        "stravaSync" => "strava".into(),
         _ => source.into(),
     }
 }
@@ -203,6 +210,77 @@ impl Vana {
         }
         self.companion.pairing.bond = Bonding::read(store.get(BOND));
         self.companion.cloud = store.get(CLOUD_TOKEN).map(|t| Account(t.to_string()));
+        self.strava.tokens = strava::Tokens::read(store.get(strava::SECRET));
+    }
+
+    fn keep_strava(&mut self, store: &mut Store) {
+        let word = self.strava.tokens.as_ref().map(strava::Tokens::word);
+        if !self.secrets_loaded || store.get(strava::SECRET) == word.as_deref() {
+            return;
+        }
+        let kept = match &word {
+            Some(word) => store.set(strava::SECRET, word),
+            None => store.forget(strava::SECRET),
+        };
+        if let Err(e) = kept {
+            self.log.note(self.now_ms, format!("the Strava tokens were not kept: {e:?}"));
+        }
+    }
+
+    fn strava_view(&self) -> shapes::Strava {
+        let empty = sync::Manifest::default();
+        let m = match &self.record {
+            Record::Read(m) => m,
+            _ => &empty,
+        };
+        let kept = m.kept_names();
+        let tokens = self.strava.tokens.as_ref().filter(|_| self.strava.app.is_some());
+        let book = tokens.map(|t| {
+            let mut book = m.strava.clone();
+            book.for_athlete(t.athlete);
+            book
+        });
+        shapes::Strava {
+            available: self.strava.app.is_some(),
+            connected: tokens.is_some(),
+            athlete: tokens.map(|t| if t.name.is_empty() { format!("Athlete {}", t.athlete) } else { t.name.clone() }).unwrap_or_default(),
+            status: book.as_ref().map(|b| b.status(&kept, self.now_ms)).unwrap_or_default(),
+            problem: self.strava.problem.clone().unwrap_or_default(),
+            busy: book.as_ref().is_some_and(|b| b.busy(&kept, self.now_ms)),
+            rides: m.on_strava(),
+        }
+    }
+
+    /// `stravaConnect`'s next request: the code for tokens, once the browser's callback came.
+    fn strava_signed_in(&mut self, outcome: Outcome) -> Result<Answer, DataError> {
+        let unavailable = |why: String| DataError::Unavailable(why);
+        let app = self.strava.app.clone().ok_or_else(|| unavailable(STRAVA_UNAVAILABLE.into()))?;
+        match self.strava.signing_in.take() {
+            Some(strava::SignIn::Browser(state)) => {
+                let url = match outcome {
+                    Outcome::Response(r) if r.status == 200 => String::from_utf8_lossy(&r.body).into_owned(),
+                    Outcome::Response(r) if r.status == 499 => return Err(unavailable("Strava was not connected.".into())),
+                    Outcome::Response(r) => return Err(unavailable(format!("Strava's sign-in did not open ({}).", String::from_utf8_lossy(&r.body).trim()))),
+                    Outcome::Failed { message, .. } => return Err(unavailable(format!("Strava's sign-in did not open ({message})."))),
+                    _ => return Err(unavailable("Strava's sign-in did not open.".into())),
+                };
+                let code = strava::callback(&url, &state).map_err(unavailable)?;
+                self.strava.signing_in = Some(strava::SignIn::Token);
+                Ok(strava_pass::post_form(&format!("{}/oauth/token", strava::API), app.exchange(&code)))
+            }
+            Some(strava::SignIn::Token) => match outcome {
+                Outcome::Response(r) if r.status == 200 => {
+                    let tokens = strava::Tokens::grant(&r.body, None).map_err(unavailable)?;
+                    let text = format!("Connected to Strava as {}", tokens.name);
+                    self.strava.tokens = Some(tokens);
+                    self.strava.problem = None;
+                    Ok(Answer::Now(Done { ok: true, text }.to_value()))
+                }
+                Outcome::Response(r) => Err(unavailable(format!("Strava refused the sign-in ({}). Connect again.", r.status))),
+                _ => Err(unavailable("Strava could not be reached. Connect again.".into())),
+            },
+            _ => Err(unavailable("the Strava sign-in lost its place".into())),
+        }
     }
 
     fn module_reply(&mut self, outcome: Outcome) -> Result<Json, String> {
@@ -488,6 +566,7 @@ impl DataSource for Vana {
         self.log.called();
         let answer = self.ask(store, source, args);
         self.keep_bond(store);
+        self.keep_strava(store);
         self.settle_log(&answer);
         self.stamp(answer)
     }
@@ -495,6 +574,7 @@ impl DataSource for Vana {
     fn parse(&mut self, store: &mut Store, source: &str, args: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
         let answer = self.resume(store, source, args, outcome);
         self.keep_bond(store);
+        self.keep_strava(store);
         self.settle_log(&answer);
         self.stamp(answer)
     }
@@ -504,7 +584,7 @@ impl DataSource for Vana {
     }
 
     fn grants(&self) -> &str {
-        "device.bluetooth purpose.bluetooth\ndevice.bluetooth-background\ndevice.background-sync\ndevice.periodic-background-sync\nfs.read app:/cache\nfs.write app:/cache\nfs.read app:/data\nfs.write app:/data\nnet.fetch https://sync.cycling.computer\nsecret.keep vana.bond\nsecret.keep vana.cloud"
+        "device.bluetooth purpose.bluetooth\ndevice.bluetooth-background\ndevice.background-sync\ndevice.periodic-background-sync\nfs.read app:/cache\nfs.write app:/cache\nfs.read app:/data\nfs.write app:/data\nnet.fetch https://sync.cycling.computer\nsecret.keep vana.bond\nsecret.keep vana.cloud\nnet.fetch https://www.strava.com\nauth.session https://www.strava.com\nauth.callback vana://localhost\nsecret.keep vana.strava"
     }
 }
 
@@ -531,10 +611,13 @@ impl Vana {
                 self.jobs.insert(source.into(), job);
                 self.drive(source)
             }
-            "pass" | "hold" | "upload" | "uploaded" | "note" => {
+            "pass" | "hold" | "upload" | "uploaded" | "note" | "stravaSync" => {
                 let key = job_key(source, args);
                 let why = args.iter().map(|a| a.as_str().map_or_else(|| format!("{a:?}"), str::to_string)).collect::<Vec<_>>().join(" ");
-                self.log.note(self.now_ms, format!("{source} {why}").trim_end().to_string());
+                // The screen moves Strava's work on every few seconds: not each a line.
+                if source != "stravaSync" {
+                    self.log.note(self.now_ms, format!("{source} {why}").trim_end().to_string());
+                }
                 if source == "hold" {
                     self.companion.held = args.first().and_then(Value::as_bool).unwrap_or(false);
                 }
@@ -577,6 +660,7 @@ impl Vana {
                     "hold" => pass::Job::new([pass::Step::Release]),
                     "note" => pass::note(),
                     "pass" => pass::pass(),
+                    "stravaSync" => pass::strava(),
                     "upload" => pass::Job::new([pass::Step::Load, pass::Step::Pending, pass::Step::SendNow]),
                     // An id this build does not know, as an earlier build's trace
                     // upload, is only retired: it comes back at each launch until then.
@@ -668,6 +752,36 @@ impl Vana {
                 self.hiding = Some(Hiding::Device(id));
                 Ok(hide)
             }
+            "strava" if matches!(self.record, Record::Unread) => {
+                Ok(pass::storage("fs.readFile", json!({ "path": sync::MANIFEST })))
+            }
+            "strava" => Ok(Answer::Now(self.strava_view().to_value())),
+            "stravaConnect" => {
+                let app = self.strava.app.clone().ok_or_else(|| DataError::Unavailable(STRAVA_UNAVAILABLE.into()))?;
+                self.strava.count += 1;
+                let state = strava::fresh_state(self.now_ms, self.strava.count);
+                self.strava.signing_in = Some(strava::SignIn::Browser(state.clone()));
+                self.strava.problem = None;
+                let session = exact_runner::auth::Session {
+                    url: app.authorize_url(&state),
+                    callback: strava::CALLBACK.into(),
+                    state,
+                    logout: false,
+                    prepared: None,
+                    ephemeral: false,
+                    message: None,
+                };
+                Ok(Answer::Later(Request::auth(session.to_json().into_bytes())))
+            }
+            // Strava is told to forget VANA, and the phone forgets the tokens whatever it answers.
+            "stravaDisconnect" => match self.strava.tokens.clone() {
+                Some(tokens) => {
+                    self.strava.signing_in = Some(strava::SignIn::Deauthorize);
+                    let body = format!("access_token={}", tokens.access);
+                    Ok(strava_pass::post_form(&format!("{}/oauth/deauthorize", strava::API), body))
+                }
+                None => Ok(Answer::Now(Done { ok: true, text: "Strava disconnected".into() }.to_value())),
+            },
             "profile" => self.get("/api/profile"),
             "setProfile" => {
                 let path = device::profile_path(&arg(args, 0), &arg(args, 1), &arg(args, 2)).map_err(DataError::Unavailable)?;
@@ -678,8 +792,25 @@ impl Vana {
     }
 
     fn resume(&mut self, store: &mut Store, source: &str, args: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
-        if matches!(source, "pass" | "hold" | "upload" | "uploaded" | "note" | "unpair") {
+        if matches!(source, "pass" | "hold" | "upload" | "uploaded" | "note" | "unpair" | "stravaSync") {
             return self.step(&job_key(source, args), outcome);
+        }
+        match source {
+            "strava" => {
+                self.load(outcome);
+                return Ok(Answer::Now(self.strava_view().to_value()));
+            }
+            "stravaConnect" => return self.strava_signed_in(outcome),
+            "stravaDisconnect" => {
+                if let Outcome::Response(r) = &outcome {
+                    self.log.note(self.now_ms, format!("strava: deauthorize answered {}", r.status));
+                }
+                self.strava.signing_in = None;
+                self.strava.tokens = None;
+                self.strava.problem = None;
+                return Ok(Answer::Now(Done { ok: true, text: "Strava disconnected".into() }.to_value()));
+            }
+            _ => {}
         }
         if source == "cloud" {
             return self.step("cloud", outcome).map(cloud_settled);

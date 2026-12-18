@@ -524,3 +524,82 @@ test "an indoor ride's detail draws power and heart rate, and no route"
   expect tree has "ride-graph"
   expect text "graph-power-max" == "Power · max 260 W"
   expect tree missing "ride-route"
+
+test "device: a build without Strava's credentials says Strava is unavailable"
+  answer source strava with {"available": false, "connected": false, "athlete": "", "status": "", "problem": "", "busy": false, "rides": []}
+  tap "tab-device"
+  clock data
+  expect text "strava-unavailable" == "Strava unavailable in this build"
+  expect tree missing "strava-connect"
+  expect tree missing "strava-disconnect"
+
+test "device: Connect Strava waits for the browser, and connects"
+  answer source strava with {"available": true, "connected": false, "athlete": "", "status": "", "problem": "", "busy": false, "rides": []}
+  answer source stravaConnect with {"ok": true, "text": "Connected to Strava as Patrik V"}
+  tap "tab-device"
+  clock data
+  expect text "strava-connect" == "Connect Strava"
+  expect text "strava-note" == "Each ride this phone collects uploads to your Strava account."
+  expect tree missing "strava-unavailable"
+  tap "strava-connect"
+  clock data
+  expect state stravaLinked.text == "Connected to Strava as Patrik V"
+
+test "device: a Strava sign-in that fails says why under Connect Strava"
+  answer source strava with {"available": true, "connected": false, "athlete": "", "status": "", "problem": "", "busy": false, "rides": []}
+  fail source stravaConnect "VANA needs to upload activities and read private ones. Connect again and allow both."
+  tap "tab-device"
+  clock data
+  tap "strava-connect"
+  clock data
+  expect text "strava-note" == "VANA needs to upload activities and read private ones. Connect again and allow both."
+  expect tree has "strava-connect"
+
+test "device: a connected Strava shows the athlete, the uploads and Disconnect"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source strava with {"available": true, "connected": true, "athlete": "Patrik V", "status": "3 rides on Strava, 1 uploading", "problem": "", "busy": false, "rides": []}
+  answer source stravaDisconnect with {"ok": true, "text": "Strava disconnected"}
+  tap "tab-device"
+  clock data
+  expect text "strava-athlete" == "Patrik V"
+  expect text "strava-status" == "3 rides on Strava, 1 uploading"
+  expect text "strava-disconnect" == "Disconnect"
+  expect text "unpair" == "Unpair Phone"
+  expect tree missing "strava-connect"
+  tap "strava-disconnect"
+  clock data
+  expect state stravaUnlinked.text == "Strava disconnected"
+
+test "device: a connection Strava ended asks to connect again"
+  answer source strava with {"available": true, "connected": false, "athlete": "", "status": "", "problem": "Strava ended the connection. Connect again.", "busy": false, "rides": []}
+  tap "tab-device"
+  clock data
+  expect text "strava-note" == "Strava ended the connection. Connect again."
+  expect tree has "strava-connect"
+
+test "a ride on Strava says so in the list and on its page"
+  time-zone "Europe/Berlin"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source strava with {"available": true, "connected": true, "athlete": "Patrik V", "status": "1 ride on Strava", "problem": "", "busy": false, "rides": ["f12-17"]}
+  answer source track with {"found": true, "id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km · 412 m climb", "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "power": true, "powerLine": "M0 60.0 L1000 55.0", "powerArea": "M0 100 L0 60.0 L1000 55.0 L1000 100 Z", "powerMax": "412 W", "powerAverageY": 52.0, "heart": false, "heartLine": "", "heartMax": "", "route": true, "routeLine": "M0 500 L1000 500", "routeBox": "-40 -40 1080 580", "startX": 0, "startY": 500, "endX": 1000, "endY": 500}
+  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit", "phone": false}, {"id": "i0-16", "title": "Ride 16", "subtitle": "15:05", "power": false, "heart": true, "date": "Unknown", "start": "Unknown", "moving": "15:05", "distance": "Not recorded", "speed": "Not recorded", "averagePower": "—", "normalizedPower": "—", "averageHeart": "—", "climb": "—", "recorded": "Heart rate", "file": "vana-ride16.fit", "phone": false}]}
+  tap "tab-activities"
+  clock data
+  expect text "ride-f12-17-strava" == "Strava"
+  expect tree missing "ride-i0-16-strava"
+  tap "ride-f12-17"
+  clock data
+  expect text "ride-on-strava" == "On Strava"
+
+test "a ride kept only on the phone shows On Strava beside On phone"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Connected", "ink": "-exact-secondary-label", "line": "Looking for your bike computer", "failed": false, "rides": "14 on phone · all in cloud", "workout": "None from the cloud"}
+  answer source strava with {"available": true, "connected": true, "athlete": "Patrik V", "status": "1 ride on Strava", "problem": "", "busy": false, "rides": ["phone-ride14-1795300000"]}
+  answer source track with {"found": true, "id": "phone-ride14-1795300000", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km · 412 m climb", "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "power": true, "powerLine": "M0 60.0 L1000 55.0", "powerArea": "M0 100 L0 60.0 L1000 55.0 L1000 100 Z", "powerMax": "412 W", "powerAverageY": 52.0, "heart": false, "heartLine": "", "heartMax": "", "route": true, "routeLine": "M0 500 L1000 500", "routeBox": "-40 -40 1080 580", "startX": 0, "startY": 500, "endX": 1000, "endY": 500}
+  answer source rides with {"indexing": false, "rides": [{"id": "phone-ride14-1795300000", "title": "Sun 22 Nov, 00:46", "subtitle": "On phone", "power": false, "heart": false, "date": "Sun 22 Nov 2026", "start": "00:46", "moving": "—", "distance": "—", "speed": "—", "averagePower": "—", "normalizedPower": "—", "averageHeart": "—", "climb": "—", "recorded": "—", "file": "vana-2026-11-22-0046-ride14.fit", "phone": true}]}
+  tap "tab-activities"
+  clock data
+  expect text "ride-phone-ride14-1795300000-strava" == "Strava"
+  tap "ride-phone-ride14-1795300000"
+  clock data
+  expect text "ride-on-strava" == "On Strava"
+  expect text "ride-on-phone" == "On phone"

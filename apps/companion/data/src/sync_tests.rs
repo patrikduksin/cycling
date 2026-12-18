@@ -159,6 +159,7 @@ struct Phone {
     vana: Vana,
     store: Store,
     bike: Bike,
+    strava: strava::Strava,
     files: HashMap<String, Vec<u8>>,
     refuse: HashMap<String, &'static str>,
     /// The cloud's workout: its ETag and its codec bytes.
@@ -238,6 +239,7 @@ impl Phone {
             store: Store::new(Vana::default().grants(), secrets),
             vana: Vana::default(),
             bike,
+            strava: strava::Strava::default(),
             files: HashMap::new(),
             refuse: HashMap::new(),
             cloud_workout: None,
@@ -497,7 +499,9 @@ impl Phone {
     }
 
     fn outcome(&mut self, request: &Request) -> Outcome {
-        if let Some(payload) = &request.storage {
+        if request.is_auth() || request.url.starts_with(crate::strava::API) {
+            self.strava.serve(request, self.clock)
+        } else if let Some(payload) = &request.storage {
             self.storage(payload)
         } else if request.is_native() {
             let body: Json = serde_json::from_slice(&request.body).unwrap();
@@ -1965,3 +1969,6 @@ fn a_sync_record_not_yet_written_is_missing_in_either_platform_s_words() {
     assert!(crate::pass::missing("filesystem: No such file or directory (os error 2)"));
     assert!(!crate::pass::missing("filesystem: Permission denied (os error 13)"));
 }
+
+#[path = "strava_tests.rs"]
+mod strava;

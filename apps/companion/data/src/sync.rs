@@ -49,6 +49,9 @@ pub struct Manifest {
     /// Files the cloud refused (4xx), by path: each is sent again once its wait ends.
     #[serde(default)]
     pub refused_uploads: BTreeMap<String, Backoff>,
+    /// What went up to Strava.
+    #[serde(default)]
+    pub strava: Box<crate::strava::Book>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -338,6 +341,26 @@ impl Manifest {
     /// The newest ride kept on the phone.
     pub fn newest_kept(&self) -> Option<(&str, &str)> {
         self.kept().pop()
+    }
+
+    /// The names of the rides kept on the phone, newest first.
+    pub fn kept_names(&self) -> Vec<&str> {
+        self.kept().into_iter().rev().map(|(name, _)| name).collect()
+    }
+
+    /// The ids the rides on Strava show under: each one's phone-only id,
+    /// and the device's id when the newest ride kept under it is on Strava.
+    pub fn on_strava(&self) -> Vec<String> {
+        let mut newest: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut ids = Vec::new();
+        for (name, id) in self.kept() {
+            newest.insert(id, name);
+            if self.strava.on_strava(name) {
+                ids.push(phone_id(name));
+            }
+        }
+        ids.extend(newest.into_iter().filter(|(_, name)| self.strava.on_strava(name)).map(|(id, _)| id.to_string()));
+        ids
     }
 
     /// The name of the newest ride kept under the device's `id`, or the one

@@ -8,10 +8,10 @@ use super::scaled::{BASE, Scale, Scaled};
 use crate::text::Text;
 use core::num::NonZeroU8;
 use core::ops::Range;
-use firmware_shell::rendering::font::FaceRole;
 pub use firmware_shell::rendering::font::{Align, Label, Line, blend, mix};
 #[cfg(test)]
 pub use firmware_shell::rendering::font::{BODY, CAPTION, HERO, LARGE, TITLE, VALUE};
+use firmware_shell::rendering::font::{Face, FaceRole};
 pub use firmware_shell::rendering::row::{Look, Row, Shown};
 
 #[cfg(any(test, feature = "testing"))]
@@ -1191,16 +1191,55 @@ const TOAST_PADDING: usize = 12 + 6 + 14;
 /// A short message in a pill floating over the bottom of the content, with
 /// an optional second line in `TAG` under it. The owner decides how long it
 /// lives; above its band it costs one comparison.
-#[derive(Clone, Copy, Hash)]
-#[cfg_attr(not(target_os = "none"), derive(Debug))]
+#[derive(Clone, Copy)]
 pub struct Toast {
     label: Label<20>,
-    detail: Option<Label<20>>,
     pill: Rect,
+    /// The second line's face, if the toast has one.
+    detail_face: Option<&'static Face>,
+    /// The second line's text, zero-padded. It is laid out where it is
+    /// painted: a laid `Label` would grow every frame's `View` by 80 bytes.
+    detail: [u8; 20],
+    /// Rows from the title's top to the second line's.
+    detail_drop: u8,
     pub tone: Tone,
     dot_size: Option<NonZeroU8>,
     inset: u8,
-    dot_row: u16,
+}
+
+// `View` holds a toast on the main stack every frame (`screens/workout.rs`).
+const _: () = assert!(
+    core::mem::size_of::<Toast>()
+        <= if cfg!(target_pointer_width = "32") {
+            124
+        } else {
+            160
+        }
+);
+
+impl core::hash::Hash for Toast {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.label.hash(state);
+        self.pill.hash(state);
+        self.detail_face.map(|face| face as *const Face).hash(state);
+        self.detail.hash(state);
+        self.detail_drop.hash(state);
+        self.tone.hash(state);
+        self.dot_size.hash(state);
+        self.inset.hash(state);
+    }
+}
+
+#[cfg(not(target_os = "none"))]
+impl core::fmt::Debug for Toast {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Toast")
+            .field("label", &self.label)
+            .field("detail", &self.detail_label())
+            .field("pill", &self.pill)
+            .field("tone", &self.tone)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Toast {
@@ -1224,7 +1263,7 @@ impl Toast {
         let (body, tag) = (at.face(FaceRole::Body), at.face(FaceRole::Tag));
         let width = at.panel.width;
         let (inset, dot, padding) = (at.unit(12), at.unit(TOAST_DOT), at.unit(TOAST_PADDING));
-        let fitted = |face: &'static firmware_shell::rendering::font::Face, bytes: &[u8]| {
+        let fitted = |face: &'static Face, bytes: &[u8]| {
             let mut len = bytes.len().min(20);
             while len > 0 && face.width(&bytes[..len]) + 2 * inset > width - 4 {
                 len -= 1;
@@ -1268,20 +1307,22 @@ impl Toast {
                 None => inset,
             };
         let label = Label::new(line, left, cap_top - body.top as usize, Align::Left, WHITE);
-        let detail_top = cap_top + body.cap as usize + at.unit(TOAST_LINE_GAP) - tag.top as usize;
-        let detail = detail.map(|line| Label::new(line, left, detail_top, Align::Left, WHITE));
-        let dot_row = match detail {
-            None => top + height / 2,
-            Some(_) => cap_top + body.cap as usize / 2,
-        };
+        let mut text = [0; 20];
+        let detail_face = detail.map(|line| {
+            text[..line.text().len()].copy_from_slice(line.text());
+            tag
+        });
+        let drop =
+            body.top as usize + body.cap as usize + at.unit(TOAST_LINE_GAP) - tag.top as usize;
         Self {
             label,
-            detail,
             pill,
+            detail_face,
+            detail: text,
+            detail_drop: drop as u8,
             tone,
             dot_size,
             inset: inset as u8,
-            dot_row: dot_row as u16,
         }
     }
 
@@ -1291,14 +1332,28 @@ impl Toast {
 
     /// The second line, if the toast has one.
     pub fn detail(&self) -> Option<&[u8]> {
-        self.detail.as_ref().map(|label| label.line.text())
+        self.detail_face?;
+        let len = self.detail.iter().position(|&byte| byte == 0);
+        Some(&self.detail[..len.unwrap_or(self.detail.len())])
+    }
+
+    fn detail_label(&self) -> Option<Label<20>> {
+        let line = Line::<20>::new(self.detail_face?, self.detail()?);
+        let top = self.label.top + usize::from(self.detail_drop);
+        Some(Label::new(line, self.label.left, top, Align::Left, WHITE))
     }
 
     fn dot_quarter_px(&self, size: NonZeroU8) -> (i32, i32, i32) {
         let radius = 2 * i32::from(size.get());
         let cx = 4 * (self.pill.left + usize::from(self.inset)) as i32 + radius;
-        let cy = 4 * i32::from(self.dot_row);
-        (cx, cy, radius)
+        let row = match self.detail_face {
+            None => self.pill.top + self.pill.height() / 2,
+            Some(_) => {
+                let body = self.label.line.face();
+                self.label.top + body.top as usize + body.cap as usize / 2
+            }
+        };
+        (cx, 4 * row as i32, radius)
     }
 
     /// Paint the pill over the row: its edge per pixel, the tone dot, then
@@ -1325,7 +1380,7 @@ impl Toast {
             );
         }
         self.label.paint(row);
-        if let Some(detail) = &self.detail {
+        if let Some(detail) = self.detail_label() {
             detail.paint(row);
         }
     }
@@ -1351,10 +1406,10 @@ impl Toast {
         if dot > 0 {
             return Some(blend(look.ink(self.tone.color()), raised, dot));
         }
-        let text = self.label.pixel(look, x, y, raised).or_else(|| {
-            let detail = self.detail.as_ref()?;
-            detail.pixel(look, x, y, raised)
-        });
+        let text = self
+            .label
+            .pixel(look, x, y, raised)
+            .or_else(|| self.detail_label()?.pixel(look, x, y, raised));
         Some(text.unwrap_or(raised))
     }
 }
@@ -1714,7 +1769,7 @@ mod tests {
             assert!(pill.top >= band.top && pill.bottom <= band.bottom, "{what}");
             let (title, under) = (
                 layout::ink(&toast.label).unwrap(),
-                layout::ink(toast.detail.as_ref().unwrap()).unwrap(),
+                layout::ink(&toast.detail_label().unwrap()).unwrap(),
             );
             assert!(title.bottom < under.top, "{what}: {title:?} over {under:?}");
             assert!(title.top > pill.top && under.bottom < pill.bottom, "{what}");

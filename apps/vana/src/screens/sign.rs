@@ -4,6 +4,7 @@ use super::ride::RidePage;
 use core::fmt::Write;
 use firmware_shell::rendering::font::{Align, FaceRole, Label, Line};
 use vana_domain::ride::course::nav::{Distance, Glyph, Sign, Unit};
+use vana_domain::ride::course::start::STEPS;
 use vana_draw::Device;
 use vana_draw::chrome::{
     self, MUTED, RAISED, Rect, Row, WHITE, blend, paint_rounded_over, rounded,
@@ -16,6 +17,7 @@ pub const OFF_FILL: u16 = chrome::rgb(0xd6, 0x74, 0x00);
 pub const ARRIVED_FILL: u16 = chrome::rgb(0x1b, 0x9a, 0x45);
 
 const UNIT_GAP: f32 = 4.0;
+const TO_START: &[u8] = b"TO START";
 const INK_TO_EDGE: f32 = 8.25;
 
 pub(crate) const fn baseline_under_mockup(mockup: usize) -> usize {
@@ -201,13 +203,17 @@ pub fn chip_width(at: &Scaled) -> usize {
 }
 
 /// The form `page` shows `sign` in: a banner on the data pages, the chip
-/// only on main, and on the map the badge, at rest too.
+/// only on main, and on the map the badge, at rest too. The arrival shows
+/// only as the badge, as ROUTE COMPLETE names it on every page, and the way
+/// to the start only as the chip, as the map draws its own.
 pub fn form(page: RidePage, sign: Sign) -> Option<SignForm> {
     match (page, sign) {
         (_, Sign::None) => None,
+        (RidePage::Map, Sign::ToStart { .. }) => None,
         (RidePage::Map, _) => Some(SignForm::Badge),
-        (RidePage::Main, Sign::Chip { .. }) => Some(SignForm::Chip),
-        (RidePage::Climb, Sign::Chip { .. }) => None,
+        (RidePage::Main, Sign::Chip { .. } | Sign::ToStart { .. }) => Some(SignForm::Chip),
+        (RidePage::Climb, Sign::Chip { .. } | Sign::ToStart { .. }) => None,
+        (RidePage::Main | RidePage::Climb, Sign::Arrived) => None,
         (RidePage::Main | RidePage::Climb, _) => Some(SignForm::Banner),
         (RidePage::Workout, _) => None,
     }
@@ -235,8 +241,11 @@ pub struct Placed {
     spot: Spot,
     right: usize,
     fill: u16,
-    glyph: StaticIcon,
+    glyph: Option<StaticIcon>,
     glyph_at: (usize, usize),
+    /// In place of the glyph, an arrow this many `start::STEPS`ths of a
+    /// turn clockwise from straight up.
+    pointer: Option<u8>,
     lines: heapless::Vec<Label<9>, 3>,
 }
 
@@ -262,8 +271,12 @@ impl Pen<'_> {
 }
 
 /// Lay `sign` out as a banner or a badge on `device`; none for a sign that
-/// form does not draw, or for the chip, which `place_chip` lays out.
+/// form does not draw, for the way to a start, which only a chip shows, or
+/// for the chip, which `place_chip` lays out.
 pub fn place(sign: Sign, form: SignForm, radar: bool, device: &Device) -> Option<Placed> {
+    if matches!(sign, Sign::ToStart { .. }) {
+        return None;
+    }
     let forms = forms(&device.scaled, radar);
     match form {
         SignForm::Banner => lay(sign, form, forms.banner, &device.scaled),
@@ -293,10 +306,24 @@ fn lay(sign: Sign, form: SignForm, spot: Spot, at: &Scaled) -> Option<Placed> {
     let text_left = pen.x(mockup.text_left);
     let mut lines = heapless::Vec::new();
     let (fill, glyph, ink) = match (sign, &mockup.notices) {
+        (Sign::ToStart { distance, .. }, _) => {
+            let base = pen.y(mockup.baseline);
+            let words = push(
+                &mut lines,
+                &pen,
+                FaceRole::Caption,
+                TO_START,
+                text_left,
+                base,
+                MUTED,
+            ) + pen.size(UNIT_GAP * 2.0);
+            let ink = distance_line(&mut lines, &pen, mockup, distance, words, base);
+            (TURN_FILL, None, ink)
+        }
         (Sign::Chip { glyph, distance }, _) | (Sign::Turn { glyph, distance }, Some(_)) => {
             let base = pen.y(mockup.baseline);
             let ink = distance_line(&mut lines, &pen, mockup, distance, text_left, base);
-            (TURN_FILL, art(glyph), ink)
+            (TURN_FILL, Some(art(glyph)), ink)
         }
         (Sign::OffCourse { back }, Some(notices)) => {
             let base = pen.y(notices.back);
@@ -310,7 +337,7 @@ fn lay(sign: Sign, form: SignForm, spot: Spot, at: &Scaled) -> Option<Placed> {
                 pen.y(notices.turn_back_line),
                 WHITE,
             );
-            (OFF_FILL, SignGlyph::Back, ink.max(words))
+            (OFF_FILL, Some(SignGlyph::Back), ink.max(words))
         }
         (Sign::Arrived, Some(notices)) => {
             let (face, base) = notices.arrived;
@@ -323,14 +350,14 @@ fn lay(sign: Sign, form: SignForm, spot: Spot, at: &Scaled) -> Option<Placed> {
                 pen.y(base),
                 WHITE,
             );
-            (ARRIVED_FILL, SignGlyph::Flag, ink)
+            (ARRIVED_FILL, Some(SignGlyph::Flag), ink)
         }
         (Sign::TurnAround, Some(notices)) => {
             let TwoLines { face, upper, lower } = notices.turn_around;
             let (upper, lower) = (pen.y(upper), pen.y(lower));
             let turn = push(&mut lines, &pen, face, b"TURN", text_left, upper, WHITE);
             let around = push(&mut lines, &pen, face, b"AROUND", text_left, lower, WHITE);
-            (OFF_FILL, art(Glyph::UTurn), turn.max(around))
+            (OFF_FILL, Some(art(Glyph::UTurn)), turn.max(around))
         }
         (Sign::None, _) | (_, None) => return None,
     };
@@ -338,17 +365,23 @@ fn lay(sign: Sign, form: SignForm, spot: Spot, at: &Scaled) -> Option<Placed> {
         SignForm::Banner => spot.fill.right,
         SignForm::Badge | SignForm::Chip => round(ink + pen.size(INK_TO_EDGE)),
     };
-    let art = at.art.sign(glyph, form);
+    let art = glyph.map(|glyph| at.art.sign(glyph, form));
     Some(Placed {
         form,
         spot,
         right,
         fill,
-        glyph: StaticIcon(&art.icon),
-        glyph_at: (
-            spot.origin + usize::from(art.left),
-            spot.fill.top + usize::from(art.top),
-        ),
+        glyph: art.map(|art| StaticIcon(&art.icon)),
+        glyph_at: art.map_or((0, 0), |art| {
+            (
+                spot.origin + usize::from(art.left),
+                spot.fill.top + usize::from(art.top),
+            )
+        }),
+        pointer: match sign {
+            Sign::ToStart { towards, .. } => Some(towards),
+            _ => None,
+        },
         lines,
     })
 }
@@ -431,8 +464,17 @@ impl Placed {
             paint_block(row, bounds, radius, RAISED);
         }
         paint_block(row, fill, radius, self.fill);
-        self.glyph
-            .paint(row, self.glyph_at.0, self.glyph_at.1, WHITE);
+        if let Some(glyph) = self.glyph {
+            glyph.paint(row, self.glyph_at.0, self.glyph_at.1, WHITE);
+        }
+        if let Some(towards) = self.pointer {
+            let (white, arrow) = (row.ink(WHITE), Arrow::new(towards, fill));
+            row.each_over(fill.left..fill.right, |x, under| {
+                arrow
+                    .cover(x, y)
+                    .map(|coverage| blend(white, under, coverage))
+            });
+        }
         for label in &self.lines {
             label.paint(row);
         }
@@ -454,10 +496,17 @@ impl Placed {
             color = blend(ink(self.fill), color, rounded(fill, radius, x, y));
         }
         let (left, top) = self.glyph_at;
-        color = self
-            .glyph
-            .pixel(x, y, left, top, ink(WHITE), color)
-            .unwrap_or(color);
+        if let Some(glyph) = self.glyph {
+            color = glyph
+                .pixel(x, y, left, top, ink(WHITE), color)
+                .unwrap_or(color);
+        }
+        if let Some(coverage) = self
+            .pointer
+            .and_then(|towards| Arrow::new(towards, fill).cover(x, y))
+        {
+            color = blend(ink(WHITE), color, coverage);
+        }
         for label in &self.lines {
             color = label
                 .pixel(chrome::Look::PLAIN, x, y, color)
@@ -502,3 +551,49 @@ fn paint_block(row: &mut Row, rect: Rect, radius: usize, color: u16) {
 
 #[cfg(test)]
 mod tests;
+
+/// The way-to-start arrow in a sign's square: a shaft and a head pointing
+/// `towards` in `start::STEPS`ths of a turn clockwise from straight up.
+struct Arrow {
+    centre: (f32, f32),
+    along: (f32, f32),
+    side: f32,
+}
+
+impl Arrow {
+    fn new(towards: u8, square: Rect) -> Self {
+        let turn = f32::from(towards) / f32::from(STEPS);
+        let angle = turn * 2.0 * core::f32::consts::PI;
+        Self {
+            centre: (
+                (square.left + square.right) as f32 / 2.0,
+                (square.top + square.bottom) as f32 / 2.0,
+            ),
+            along: (libm::sinf(angle), -libm::cosf(angle)),
+            side: square.height() as f32,
+        }
+    }
+
+    /// The arrow's coverage of pixel `(x, y)`, 1 to 15, or none outside it.
+    fn cover(&self, x: usize, y: usize) -> Option<u8> {
+        let (px, py) = (
+            x as f32 + 0.5 - self.centre.0,
+            y as f32 + 0.5 - self.centre.1,
+        );
+        let (ax, ay) = self.along;
+        // Across and along the arrow, from its centre.
+        let (u, v) = (px * -ay + py * ax, px * ax + py * ay);
+        let s = self.side;
+        let (tail, base, tip) = (-0.32 * s, 0.02 * s, 0.36 * s);
+        let (shaft, head) = (0.075 * s, 0.24 * s);
+        let past = (tail - v).max(v - base).max(0.0);
+        let shaft = shaft + 0.5 - libm::sqrtf(past * past + u * u);
+        // The head: inside its base and both slanted sides.
+        let slope = head / (tip - base);
+        let norm = libm::sqrtf(1.0 + slope * slope);
+        let sides = ((tip - v) * slope - u.abs()) / norm;
+        let head = (v - base).min(sides) + 0.5;
+        let coverage = shaft.max(head).min(1.0);
+        (coverage > 0.0).then(|| (coverage * 15.0).max(1.0) as u8)
+    }
+}

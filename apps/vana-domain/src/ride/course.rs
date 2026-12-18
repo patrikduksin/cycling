@@ -43,6 +43,7 @@ pub mod follow;
 pub mod gpx;
 pub mod nav;
 pub mod route_leg;
+pub mod start;
 pub mod stored;
 pub mod turns;
 
@@ -413,6 +414,47 @@ pub fn summarize<E>(
     summary.length_m = total as u32;
     summary.key = key;
     Ok(summary)
+}
+
+/// The shape of a file of `length` bytes read through `read`, in up to
+/// `out.len()` of its points spread along it, start and end included, for
+/// a course drawn small without holding all its points; how many it wrote.
+/// While `out` is full every other point goes, and points are kept half as
+/// often after.
+pub fn outline<E>(
+    length: u32,
+    mut read: impl FnMut(u32, &mut [u8]) -> Result<(), E>,
+    out: &mut [Point],
+) -> Result<usize, DecodeError<E>> {
+    let room = out.len().saturating_sub(1);
+    if room < 2 {
+        return Ok(0);
+    }
+    let (mut kept, mut every, mut last) = (0usize, 1usize, None);
+    let mut name = [0; NAME];
+    decode_points(length, &mut read, &mut name, |index, point| {
+        last = Some(point);
+        if !index.is_multiple_of(every) {
+            return;
+        }
+        if kept == room {
+            for at in 0..room / 2 {
+                out[at] = out[2 * at];
+            }
+            kept = room / 2;
+            every *= 2;
+            if !index.is_multiple_of(every) {
+                return;
+            }
+        }
+        out[kept] = point;
+        kept += 1;
+    })?;
+    if let Some(end) = last.filter(|end| kept == 0 || out[kept - 1] != *end) {
+        out[kept] = end;
+        kept += 1;
+    }
+    Ok(kept)
 }
 
 fn decode_into<E>(

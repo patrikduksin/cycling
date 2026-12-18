@@ -71,7 +71,8 @@ fn pace(seen: &Seen) -> Pace {
         | Page::Done
         | Page::Phone
         | Page::Profile
-        | Page::Rides => true,
+        | Page::Rides
+        | Page::Routes => true,
         Page::Boot | Page::Format => false,
     };
     if still && !seen.busy {

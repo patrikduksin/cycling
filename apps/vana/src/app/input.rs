@@ -172,7 +172,7 @@ impl Runtime {
             | Page::EndRide
             | Page::Done
             | Page::LoseRides => 0,
-            Page::Phone | Page::Profile | Page::Rides => self.screen_id() as u32,
+            Page::Phone | Page::Profile | Page::Rides | Page::Routes => self.screen_id() as u32,
         };
         let sheet = u32::from(self.power.view().is_some());
         let dark = u32::from(!self.display.is_active());

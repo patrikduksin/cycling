@@ -31,6 +31,7 @@ mod ride_map;
 mod ride_paused;
 mod ride_workout;
 mod rides;
+mod routes;
 mod sensors;
 #[cfg(test)]
 mod tests;
@@ -78,6 +79,9 @@ pub enum ScreenId {
     /// A ride the phone has not confirmed, which cannot be deleted.
     RideUnsaved,
     RideDelete,
+    /// ROUTES: the courses kept, and one of them.
+    RoutesList,
+    RouteDetail,
 }
 
 /// Which of its screens a page shows where it has more than one: its own,
@@ -133,6 +137,8 @@ impl ScreenId {
         Self::RideDetail,
         Self::RideUnsaved,
         Self::RideDelete,
+        Self::RoutesList,
+        Self::RouteDetail,
     ];
 
     pub const fn of(page: Page, ride: RidePage, paused: bool, asks: Asks) -> Self {
@@ -156,6 +162,7 @@ impl ScreenId {
             Page::Phone => Self::PhoneWindow,
             Page::Profile => Self::ProfileView,
             Page::Rides => Self::RidesList,
+            Page::Routes => Self::RoutesList,
         }
     }
 
@@ -207,6 +214,8 @@ impl ScreenId {
                 | Self::RideDetail
                 | Self::RideUnsaved
                 | Self::RideDelete
+                | Self::RoutesList
+                | Self::RouteDetail
         )
     }
 
@@ -276,6 +285,8 @@ impl ScreenId {
             Self::RideDetail => rides::DETAIL,
             Self::RideUnsaved => rides::UNSAVED,
             Self::RideDelete => rides::DELETE,
+            Self::RoutesList => routes::LIST,
+            Self::RouteDetail => routes::DETAIL,
         }
     }
 }

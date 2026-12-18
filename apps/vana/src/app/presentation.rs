@@ -22,6 +22,7 @@ use device_api::storage::OwnedFlash;
 use firmware_services::why;
 use firmware_shell::shell::{Picture, Shell};
 use vana_domain::ride::alerts::{Alert, Cue as AlertSound};
+use vana_domain::ride::course::nav::Sign;
 use vana_domain::ride::current::Request;
 use vana_domain::ride::log::Status;
 use vana_domain::ride::medium::Medium;
@@ -259,7 +260,10 @@ impl Runtime {
         view.radar_paired = radar_paired;
         view.auto_paused = self.ride.auto().paused();
         view.ride_page = navigation.ride_page();
-        view.nav = super::course::sign_of(&self.track, now);
+        view.nav = match super::course::sign_of(&self.track, now) {
+            Sign::None => super::course::to_start_of(&self.track).map_or(Sign::None, Sign::from),
+            sign => sign,
+        };
         view.course = course;
         view.laids = Some(self.composition.laids());
         let readout = self.shown.readout();
@@ -333,6 +337,7 @@ impl Runtime {
             }
             Page::Profile => view.show_profile(self.profile_editing, self.phone_row()),
             Page::Rides => view.show_rides(&self.rides_shown),
+            Page::Routes => view.show_routes(&self.routes_shown),
         }
         if page == Page::Ride && view.ride_page == RidePage::Climb {
             // Borrowed from the ride and the look-ahead's own block, not copied.
@@ -438,6 +443,13 @@ impl Runtime {
         {
             why!("toast.confirmation", shown = shown(&toast), until);
             return Some(toast);
+        }
+        if let Some(note) = self.route_note.as_ref()
+            && navigation.page() == Page::Ride
+            && let Some(text) = super::course::complete_note(note, now)
+        {
+            why!("toast.route_complete", text = text.as_str());
+            return Some(Toast::new(text.as_str(), Tone::Good));
         }
         if let Some(notice) = self.power.notice(now)
             && navigation.page() == Page::Home

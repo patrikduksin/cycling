@@ -14,6 +14,7 @@ use vana_domain::ride::breadcrumb::{Breadcrumb, Fix};
 use vana_domain::ride::course::follow::{Follower, Input};
 use vana_domain::ride::course::nav::{Event, Navigation, Sign};
 use vana_domain::ride::course::route_leg::{self, RouteLeg};
+use vana_domain::ride::course::start::{self, ToStart};
 use vana_domain::ride::course::stored::{self, Finder, Finding};
 use vana_domain::ride::course::turns::Turn;
 use vana_domain::ride::course::{self, Course};
@@ -111,6 +112,8 @@ pub struct RideTrack {
     resume: Resume,
     pub(super) work: MapWork,
     pub(super) since_attached: MapWork,
+    /// The ride's active time when following the course began this ride.
+    followed_from_ms: Option<u64>,
 }
 
 #[cfg(not(target_os = "none"))]
@@ -153,6 +156,7 @@ impl RideTrack {
             resume: Resume::None,
             work: MapWork::default(),
             since_attached: MapWork::default(),
+            followed_from_ms: None,
         }
     }
 
@@ -274,6 +278,7 @@ impl Runtime {
         if riding && outing != state.outing {
             state.breadcrumb.reset();
             state.follower.handle(Input::NewRide);
+            state.followed_from_ms = None;
             state.zoom = MapZoom::default();
             state.resume = match state.resume {
                 Resume::Waiting { medium, ride_id } if medium == self.ride.shown() => {
@@ -357,6 +362,25 @@ impl Runtime {
         let Some(event) = event else {
             return;
         };
+        let active_ms = self.ride.active_ms(now);
+        match event {
+            Event::Following => state.followed_from_ms = Some(active_ms),
+            Event::Arrived => {
+                let secs = state
+                    .followed_from_ms
+                    .map_or(0, |from| active_ms.saturating_sub(from) / 1000);
+                let distance_m = self
+                    .courses()
+                    .and_then(Library::active)
+                    .map_or(0, |entry| entry.distance_m);
+                self.route_note = Some(RouteNote {
+                    at: now,
+                    distance_m,
+                    secs: u32::try_from(secs).unwrap_or(u32::MAX),
+                });
+            }
+            _ => {}
+        }
         if event == Event::Following {
             let toast = Toast::new("FOLLOWING COURSE", Tone::Good);
             self.navigation.show(toast, NUDGE_MS, now);
@@ -495,6 +519,7 @@ pub(super) fn refresh_map(
     light: bool,
     clock: Option<fn() -> u64>,
 ) {
+    let to_start = to_start_of(track);
     let Some(state) = track.as_deref_mut() else {
         return;
     };
@@ -511,6 +536,7 @@ pub(super) fn refresh_map(
         leg: state.route_leg.end(),
         guidance: state.follower.shown(now).guidance,
         left_m: state.follower.to_end_m(),
+        to_start: to_start.is_some(),
         reach: state.zoom.reach(),
         radar,
         light,
@@ -546,6 +572,53 @@ pub(super) fn sign_of(track: &Option<&'static mut RideTrack>, now: u64) -> Sign 
     track
         .as_deref()
         .map_or(Sign::None, |state| state.follower.shown(now).sign)
+}
+
+/// The way to the course's start while it may still be joined and is not
+/// followed, from the rider's last fix, once that is over `start::NEAR_M`
+/// from it.
+pub(super) fn to_start_of(track: &Option<&'static mut RideTrack>) -> Option<ToStart> {
+    let state = track.as_deref()?;
+    if !state.follower.joinable() || state.follower.following() {
+        return None;
+    }
+    let first = state.follower.course().last()?;
+    let here = state.breadcrumb.position()?;
+    start::to_start(here, state.breadcrumb.heading(), (first.east, first.north))
+}
+
+/// A course ended: when, its length and the ride time from following it to
+/// its end, which ROUTE COMPLETE names for `COMPLETE_NOTE_MS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RouteNote {
+    pub at: u64,
+    pub distance_m: u32,
+    pub secs: u32,
+}
+
+/// How long ROUTE COMPLETE shows: its words, then the course's length and
+/// time, half each, as a toast is one short line.
+pub(super) const COMPLETE_NOTE_MS: u64 = 5_000;
+
+/// What ROUTE COMPLETE says at `now`, or nothing once it is over.
+pub(super) fn complete_note(note: &RouteNote, now: u64) -> Option<heapless::String<20>> {
+    use core::fmt::Write;
+    let since = now.checked_sub(note.at)?;
+    let mut text = heapless::String::new();
+    if since < COMPLETE_NOTE_MS / 2 {
+        let _ = text.push_str("ROUTE COMPLETE");
+    } else if since < COMPLETE_NOTE_MS {
+        let tenths = note.distance_m.saturating_add(50) / 100;
+        let (h, m, s) = (note.secs / 3600, note.secs / 60 % 60, note.secs % 60);
+        let _ = write!(text, "{}.{} KM ", tenths / 10, tenths % 10);
+        let _ = match h {
+            0 => write!(text, "{m}:{s:02}"),
+            h => write!(text, "{h}:{m:02}:{s:02}"),
+        };
+    } else {
+        return None;
+    }
+    Some(text)
 }
 
 pub(super) fn course_placed(track: &Option<&'static mut RideTrack>) -> bool {

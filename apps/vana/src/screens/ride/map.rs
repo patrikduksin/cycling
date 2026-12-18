@@ -129,6 +129,9 @@ pub struct Track<'a> {
     /// The leg of the course held before following, by its end's index.
     pub leg: Option<usize>,
     pub guidance: Option<Guidance>,
+    /// Away from the course's start before joining it: chevrons lead to
+    /// the start, ringed once it is on the map.
+    pub to_start: bool,
     /// Metres left to the course's end, while following it.
     pub left_m: Option<u32>,
     pub reach: Reach,
@@ -154,6 +157,7 @@ pub struct Key {
     sign: Option<Sign>,
     turn: Option<u32>,
     junction: Option<u32>,
+    to_start: bool,
     left_m: Option<u32>,
     reach: Reach,
     radar: bool,
@@ -178,6 +182,7 @@ impl Track<'_> {
             sign: self.guidance.map(|g| g.sign),
             turn: self.turn_on_course().map(|(spot, _)| spot.along_mm),
             junction: self.junction().map(|j| j.along_mm),
+            to_start: self.to_start,
             left_m: self.left_m,
             reach: self.reach,
             radar: self.radar,
@@ -199,6 +204,15 @@ impl Track<'_> {
         self.guidance
             .and_then(|g| g.junction)
             .filter(|_| self.following())
+    }
+
+    /// Where the chevrons lead: back to the junction off course, or to the
+    /// start before joining.
+    fn pointed(&self) -> Option<Point> {
+        let start = self.course.last().filter(|_| self.to_start);
+        self.junction()
+            .map(|junction| junction.at)
+            .or(start.map(|first| (first.east, first.north)))
     }
 
     fn turn_on_course(&self) -> Option<(Spot, Glyph)> {
@@ -726,8 +740,8 @@ fn draw(frame: &mut Frame, track: &Track, ground: &Ground, centre: Point, pose: 
         arrow(frame, &at, track, place, at.at(turn.at));
     }
     let rider = (f32::from(pose.rider.0), f32::from(pose.rider.1));
-    if let Some(junction) = track.junction() {
-        let junction = at.at(junction.at);
+    if let Some(junction) = track.pointed() {
+        let junction = at.at(junction);
         let reach = ground.junction_clear() + 1.0;
         frame.junction_quarter_px =
             visible(drawn, junction, junction, reach).then(|| quarter(junction));

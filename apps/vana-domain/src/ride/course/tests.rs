@@ -364,3 +364,64 @@ fn a_long_course_stays_on_the_road() {
         assert!(worst <= limit, "{name}: {worst:.0} m off the road");
     }
 }
+
+#[test]
+fn an_outline_spreads_its_points_along_the_course_and_keeps_both_ends() {
+    let course = built(square(800.0, 3.0));
+    let points = course.points();
+    assert!(points.len() > 64, "{}", points.len());
+    let bytes = file(&course);
+    let read = |offset: u32, out: &mut [u8]| {
+        let start = offset as usize;
+        out.copy_from_slice(bytes.get(start..start + out.len()).ok_or(())?);
+        Ok::<(), ()>(())
+    };
+    let mut out = [Point::default(); 64];
+    let kept = outline(bytes.len() as u32, read, &mut out).unwrap();
+    assert!((32..=64).contains(&kept), "{kept}");
+    assert_eq!(out[0], points[0]);
+    assert_eq!(out[kept - 1], *points.last().unwrap());
+    // Every point kept is the course's, in order.
+    let mut from = 0;
+    for point in &out[..kept] {
+        from += points[from..]
+            .iter()
+            .position(|p| p == point)
+            .expect("a course point");
+    }
+    // A short course is kept whole.
+    let short = built([(0.0, 0.0), (0.0, 300.0), (300.0, 300.0)].map(|(e, n)| at(e, n)));
+    let bytes = file(&short);
+    let read = |offset: u32, out: &mut [u8]| {
+        let start = offset as usize;
+        out.copy_from_slice(bytes.get(start..start + out.len()).ok_or(())?);
+        Ok::<(), ()>(())
+    };
+    let kept = outline(bytes.len() as u32, read, &mut out).unwrap();
+    assert_eq!(&out[..kept], short.points());
+    // Kept on FILES, it reads the same.
+    let mut region = formatted();
+    save(&mut region, LEGACY, &course).unwrap();
+    let mut stored = [Point::default(); 64];
+    let read = crate::kept::course::outline(&mut region, LEGACY, &mut stored).unwrap();
+    assert_eq!(read, Some(kept_of(&course, 64)));
+    assert_eq!(
+        crate::kept::course::outline(&mut formatted(), LEGACY, &mut stored),
+        Ok(None)
+    );
+}
+
+fn kept_of(course: &Course, room: usize) -> usize {
+    let bytes = file(course);
+    let mut out = std::vec![Point::default(); room];
+    outline(
+        bytes.len() as u32,
+        |offset: u32, out: &mut [u8]| {
+            let start = offset as usize;
+            out.copy_from_slice(&bytes[start..start + out.len()]);
+            Ok::<(), ()>(())
+        },
+        &mut out,
+    )
+    .unwrap()
+}

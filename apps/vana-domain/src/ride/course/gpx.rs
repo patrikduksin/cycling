@@ -4,8 +4,10 @@
 //!
 //! It is not an XML parser. It knows tags, attributes, comments, CDATA and
 //! declarations well enough to find `trk` and `rte` elements, their `trkpt`
-//! or `rtept` points with `lat` and `lon` attributes, and the first `name`
-//! outside a point. Every other element is skipped. A track's segments join
+//! or `rtept` points with `lat` and `lon` attributes and their `ele`, and the
+//! first `name` outside a point. Every other element is skipped. The
+//! elevations of the track or route kept give its ascent (`Gpx::ascent_m`),
+//! with a rise counted only once it passes 5 m, so GPS noise adds nothing. A track's segments join
 //! into one course. A track replaces a route already read once it has two
 //! points. Its state is a few dozen bytes whatever the input: tag and
 //! attribute names longer than any it looks for are kept only as "long", and
@@ -205,6 +207,122 @@ impl Decimal {
     }
 }
 
+/// A point's elevation in metres, read a byte at a time into decimetres.
+/// Anything but a plain decimal of up to five whole digits reads as none,
+/// and the point then adds nothing to the ascent.
+#[derive(Clone, Copy, Debug)]
+struct Elevation {
+    negative: bool,
+    started: bool,
+    ended: bool,
+    point: bool,
+    digits: u8,
+    whole: i32,
+    tenths: Option<u8>,
+    invalid: bool,
+}
+
+impl Elevation {
+    const fn new() -> Self {
+        Self {
+            negative: false,
+            started: false,
+            ended: false,
+            point: false,
+            digits: 0,
+            whole: 0,
+            tenths: None,
+            invalid: false,
+        }
+    }
+
+    fn push(&mut self, byte: u8) {
+        match byte {
+            _ if self.invalid => {}
+            b' ' | b'\t' | b'\r' | b'\n' => self.ended |= self.started,
+            _ if self.ended => self.invalid = true,
+            b'-' | b'+' if !self.started => {
+                self.negative = byte == b'-';
+                self.started = true;
+            }
+            b'.' if !self.point => {
+                self.point = true;
+                self.started = true;
+            }
+            b'0'..=b'9' => {
+                let digit = byte - b'0';
+                self.started = true;
+                self.digits = self.digits.saturating_add(1);
+                if self.point {
+                    self.tenths.get_or_insert(digit);
+                } else if self.whole > 9_999 {
+                    self.invalid = true;
+                } else {
+                    self.whole = self.whole * 10 + i32::from(digit);
+                }
+            }
+            _ => self.invalid = true,
+        }
+    }
+
+    fn decimetres(&self) -> Option<i32> {
+        if self.invalid || self.digits == 0 {
+            return None;
+        }
+        let value = self.whole * 10 + i32::from(self.tenths.unwrap_or(0));
+        Some(if self.negative { -value } else { value })
+    }
+}
+
+/// A rise counts once it is this many decimetres above the lowest point
+/// since the last fall of as much, so elevation noise adds no ascent.
+const HYSTERESIS_DM: i32 = 50;
+
+/// The ascent along a track or route's elevations: once a rise passes
+/// `HYSTERESIS_DM`, it and every new high after it count, until a fall of
+/// as much.
+#[derive(Clone, Copy, Debug)]
+struct Climb {
+    /// The highest elevation while climbing, else the lowest.
+    anchor: Option<i32>,
+    climbing: bool,
+    ascent_dm: u32,
+}
+
+impl Climb {
+    const fn new() -> Self {
+        Self {
+            anchor: None,
+            climbing: false,
+            ascent_dm: 0,
+        }
+    }
+
+    fn add(&mut self, dm: i32) {
+        let Some(anchor) = self.anchor else {
+            self.anchor = Some(dm);
+            return;
+        };
+        let rise = dm - anchor;
+        let counts = match self.climbing {
+            true => rise > 0,
+            false => rise >= HYSTERESIS_DM,
+        };
+        if counts {
+            self.ascent_dm = self.ascent_dm.saturating_add(rise as u32);
+            self.climbing = true;
+            self.anchor = Some(dm);
+        } else if (self.climbing && -rise >= HYSTERESIS_DM) || (!self.climbing && rise < 0) {
+            self.climbing = false;
+            self.anchor = Some(dm);
+        }
+    }
+
+    fn metres(&self) -> u32 {
+        self.ascent_dm.saturating_add(5) / 10
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Gpx {
     state: State,
@@ -228,6 +346,14 @@ pub struct Gpx {
     builder: Builder,
     /// A track's first point, while a route read before it is kept.
     first: Option<Point>,
+    /// Inside a point of the track or route being read.
+    counted: bool,
+    /// Inside such a point's `ele`.
+    elevating: bool,
+    elevation: Elevation,
+    /// The ascent of the track or route being read, and of the one kept.
+    climb: Climb,
+    kept_climb: Climb,
 }
 
 impl Default for Gpx {
@@ -255,7 +381,22 @@ impl Gpx {
             refused: None,
             builder: Builder::new(),
             first: None,
+            counted: false,
+            elevating: false,
+            elevation: Elevation::new(),
+            climb: Climb::new(),
+            kept_climb: Climb::new(),
         }
+    }
+
+    /// Metres climbed along the course's elevations, once the file is
+    /// finished; 0 when its points have none.
+    pub fn ascent_m(&self) -> u32 {
+        match self.route {
+            Route::Inside { points: 2.., .. } => self.climb,
+            _ => self.kept_climb,
+        }
+        .metres()
     }
 
     /// Start reading a file into `course`, which is emptied; `follow`
@@ -308,6 +449,9 @@ impl Gpx {
                     State::Open
                 } else {
                     self.name_byte(byte);
+                    if self.elevating {
+                        self.elevation.push(byte);
+                    }
                     State::Text
                 }
             }
@@ -469,12 +613,25 @@ impl Gpx {
                     },
                 ) if (tag == b"trk") == track => {
                     self.route = match (points, route_kept) {
-                        (2.., _) => Route::Kept { track },
+                        (2.., _) => {
+                            self.kept_climb = self.climb;
+                            Route::Kept { track }
+                        }
                         (0 | 1, true) => Route::Kept { track: false },
                         _ => Route::Looking,
                     };
                 }
-                (b"trkpt" | b"rtept" | b"wpt", _) => self.in_point = false,
+                (b"trkpt" | b"rtept" | b"wpt", _) => {
+                    self.in_point = false;
+                    self.counted = false;
+                    self.elevating = false;
+                }
+                (b"ele", _) if self.elevating => {
+                    self.elevating = false;
+                    if let Some(dm) = self.elevation.decimetres() {
+                        self.climb.add(dm);
+                    }
+                }
                 (b"name", _) if self.naming => {
                     self.naming = false;
                     self.named = self.name.len > 0;
@@ -490,6 +647,7 @@ impl Gpx {
                     points: 0,
                     route_kept: self.route == Route::Kept { track: false },
                 };
+                self.climb = Climb::new();
             }
             (
                 b"trkpt" | b"rtept",
@@ -528,8 +686,13 @@ impl Gpx {
                     (Some(point), ..) => self.builder.push(course, point, follow),
                 }
                 self.in_point = !empty;
+                self.counted = !empty;
             }
             (b"trkpt" | b"rtept" | b"wpt", _) => self.in_point = !empty,
+            (b"ele", _) if self.counted && !empty => {
+                self.elevating = true;
+                self.elevation = Elevation::new();
+            }
             (b"name", _) if !self.in_point && !self.named && !empty => {
                 self.naming = true;
                 self.name = Word::new();

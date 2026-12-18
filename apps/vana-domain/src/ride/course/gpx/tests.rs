@@ -293,3 +293,114 @@ fn the_first_track_of_two_points_wins_and_a_route_stands_in_without_one() {
         assert_eq!(course.points().len(), 2, "{gpx}");
     }
 }
+
+/// The ascent of `points` elevations along a track, as `ele` text.
+fn ascent(elevations: &[&str]) -> u32 {
+    let mut gpx = String::from("<gpx><trk><trkseg>");
+    for (k, ele) in elevations.iter().enumerate() {
+        gpx.push_str(&format!(
+            "<trkpt lat=\"1.{k:04}\" lon=\"1\"><ele>{ele}</ele></trkpt>"
+        ));
+    }
+    gpx.push_str("</trkseg></trk></gpx>");
+    let mut course = empty();
+    let mut reader = Gpx::new();
+    reader.start(&mut course, &mut ());
+    reader.feed(gpx.as_bytes(), &mut course, &mut ());
+    assert_eq!(reader.finish(&mut course, &mut ()), Ok(()), "{gpx}");
+    reader.ascent_m()
+}
+
+#[test]
+fn the_ascent_counts_rises_past_the_noise() {
+    assert_eq!(ascent(&["100", "110", "120.5"]), 21);
+    // Noise of a few metres either way adds nothing.
+    let noise: Vec<String> = (0..200)
+        .map(|k| format!("{}", 300 + [0, 2, -1, 2, -2][k % 5]))
+        .collect();
+    let noise: Vec<&str> = noise.iter().map(String::as_str).collect();
+    assert_eq!(ascent(&noise), 0);
+    // A climb of 100 m under the same noise counts about 100.
+    let climb: Vec<String> = (0..200)
+        .map(|k| {
+            format!(
+                "{:.1}",
+                300.0 + k as f64 * 0.5 + [0., 2., -1., 2., -2.][k % 5]
+            )
+        })
+        .collect();
+    let climb: Vec<&str> = climb.iter().map(String::as_str).collect();
+    let metres = ascent(&climb);
+    assert!((99..=106).contains(&metres), "{metres}");
+    // Two climbs with a real descent between count both.
+    assert_eq!(ascent(&["0", "50", "10", "60"]), 100);
+    // A dip smaller than the noise does not restart the climb.
+    assert_eq!(ascent(&["0", "20", "17", "30"]), 30);
+    // Below sea level, and with what is not a number left out.
+    assert_eq!(ascent(&["-20", "abc", "-10", "1e3", "-4.5"]), 16);
+    // No elevations: nothing climbed.
+    let mut course = empty();
+    let mut reader = Gpx::new();
+    reader.start(&mut course, &mut ());
+    reader.feed(b"<gpx><trk><trkseg><trkpt lat=\"1\" lon=\"1\"/><trkpt lat=\"1.01\" lon=\"1\"/></trkseg></trk></gpx>", &mut course, &mut ());
+    assert_eq!(reader.finish(&mut course, &mut ()), Ok(()));
+    assert_eq!(reader.ascent_m(), 0);
+}
+
+#[test]
+fn the_ascent_is_the_kept_track_or_routes() {
+    let point = |tag: &str, lat: &str, ele: &str| {
+        format!("<{tag} lat=\"{lat}\" lon=\"1\"><ele>{ele}</ele><name>x</name></{tag}>")
+    };
+    let cases = [
+        // A route, then a track that replaces it.
+        (
+            format!(
+                "<gpx><rte>{}{}</rte><trk><trkseg>{}{}</trkseg></trk></gpx>",
+                point("rtept", "1", "0"),
+                point("rtept", "1.01", "500"),
+                point("trkpt", "2", "100"),
+                point("trkpt", "2.01", "130"),
+            ),
+            30,
+        ),
+        // A route, then a track of one point: the route stays.
+        (
+            format!(
+                "<gpx><rte>{}{}</rte><trk><trkseg>{}</trkseg></trk></gpx>",
+                point("rtept", "1", "0"),
+                point("rtept", "1.01", "500"),
+                point("trkpt", "2", "900"),
+            ),
+            500,
+        ),
+        // Waypoints climb nothing.
+        (
+            format!(
+                "<gpx>{}<trk><trkseg>{}{}</trkseg></trk>{}</gpx>",
+                point("wpt", "1", "0"),
+                point("trkpt", "2", "100"),
+                point("trkpt", "2.01", "110"),
+                point("wpt", "1", "900"),
+            ),
+            10,
+        ),
+        // A file cut off inside its track.
+        (
+            format!(
+                "<gpx><trk><trkseg>{}{}",
+                point("trkpt", "2", "100"),
+                point("trkpt", "2.01", "140"),
+            ),
+            40,
+        ),
+    ];
+    for (gpx, want) in cases {
+        let mut course = empty();
+        let mut reader = Gpx::new();
+        reader.start(&mut course, &mut ());
+        reader.feed(gpx.as_bytes(), &mut course, &mut ());
+        assert_eq!(reader.finish(&mut course, &mut ()), Ok(()), "{gpx}");
+        assert_eq!(reader.ascent_m(), want, "{gpx}");
+    }
+}

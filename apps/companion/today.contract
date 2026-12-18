@@ -1,7 +1,7 @@
-// Today: a demo of the companion's daily view. The latest ride is the newest one
-// on the phone; every other number is mocked and fixed: the rider is the athlete
-// profile (FTP 210 W, 66 kg), the clock reads 08:12 on Thursday 26 November,
-// yesterday was a 2 h 10 endurance ride, tonight is threshold work.
+// Today: the companion's daily view. The latest ride is the newest one on the
+// phone. The workout and recovery screens are a demo, their numbers mocked and
+// fixed: the rider is the athlete profile (FTP 210 W, 66 kg), yesterday was a
+// 2 h 10 endurance ride, tonight is threshold work.
 
 // A ride's headline numbers and charts, read from its FIT file. `found` is false
 // when the phone has no ride yet. The power and heart paths are in a 1000 × 100
@@ -46,38 +46,12 @@ shape Stage
   min: number
   level: number
 
-shape Meal
-  id: string
-  at: number
-  time: string
-  name: string
-  detail: string
-  carbs: number
-  protein: number
-  kind: string
-
 shape Block
   id: string
   name: string
   detail: string
   watts: string
   zone: number
-
-shape Item
-  id: string
-  time: string
-  title: string
-  detail: string
-  symbol: string
-  ink: string
-
-shape Macro
-  id: string
-  name: string
-  eaten: number
-  target: number
-  unit: string
-  ink: string
 
 // The curve of body charge from 07:00 yesterday to now, in a 352 × 120 box
 // (the line starts at x 0 and ends at x 340, y 30). Generated from hourly values.
@@ -90,12 +64,6 @@ fn sleep(): Stage[] = [Stage(at=0, min=14, level=2), Stage(at=14, min=38, level=
 
 fn hrvWeek(): number[] = [52, 55, 49, 57, 54, 58, 61]
 fn restWeek(): number[] = [50, 49, 51, 49, 48, 49, 47]
-
-fn meals(): Meal[] = [Meal(id="breakfast", at=90, time="07:30", name="Breakfast", detail="Oats, banana, honey, Greek yoghurt", carbs=95, protein=25, kind="done"), Meal(id="lunch", at=390, time="12:30", name="Lunch", detail="Rice, chicken, roast vegetables", carbs=100, protein=40, kind="next"), Meal(id="pre", at=540, time="15:00", name="Before the ride", detail="Bagel with jam. Low fibre, low fat", carbs=70, protein=10, kind="later"), Meal(id="ride", at=690, time="17:30", name="On the bike", detail="One 750 ml bottle and one gel", carbs=65, protein=0, kind="ride"), Meal(id="recovery", at=770, time="18:50", name="Recovery", detail="500 ml chocolate milk, within 30 min", carbs=50, protein=18, kind="later"), Meal(id="dinner", at=870, time="20:30", name="Dinner", detail="Pasta, salmon, greens", carbs=95, protein=35, kind="later")]
-
-fn dayItems(): Item[] = [Item(id="breakfast", time="07:30", title="Breakfast", detail="Oats, banana, honey, yoghurt", symbol="symbol:sf/sun.horizon.fill", ink="vana.power"), Item(id="lunch", time="12:30", title="Lunch, carbs first", detail="Rice, chicken, vegetables. 100 g carbs", symbol="symbol:sf/fork.knife", ink="vana.power"), Item(id="snack", time="15:00", title="Bagel with jam", detail="Last fibre and fat until after the ride", symbol="symbol:sf/carrot.fill", ink="vana.power"), Item(id="ride", time="17:30", title="Threshold 2 × 20", detail="Bottle from the start, gel at 0:42", symbol="symbol:sf/bicycle", ink="vana.green"), Item(id="recover", time="18:50", title="Chocolate milk", detail="500 ml within 30 minutes", symbol="symbol:sf/drop.fill", ink="vana.heart"), Item(id="dinner", time="20:30", title="Pasta and salmon", detail="Refill for tomorrow", symbol="symbol:sf/fork.knife", ink="vana.power"), Item(id="sleep", time="22:30", title="Lights out", detail="Aim for 8 h. Tomorrow is a rest day", symbol="symbol:sf/moon.stars.fill", ink="vana.sleep")]
-
-fn macros(): Macro[] = [Macro(id="carbs", name="Carbs", eaten=95, target=475, unit="g", ink="vana.power"), Macro(id="protein", name="Protein", eaten=25, target=128, unit="g", ink="vana.heart"), Macro(id="fat", name="Fat", eaten=14, target=68, unit="g", ink="vana.speed")]
 
 fn blocks(): Block[] = [Block(id="warm", name="Warm-up", detail="12 min, building", watts="105–150 W", zone=2), Block(id="openers", name="Openers", detail="3 × 1 min, 1 min easy", watts="231 W", zone=5), Block(id="settle", name="Settle", detail="3 min easy", watts="116 W", zone=1), Block(id="t1", name="Threshold", detail="20 min, cadence 85–95", watts="204 W", zone=4), Block(id="float", name="Recover", detail="5 min, take the gel", watts="116 W", zone=1), Block(id="t2", name="Threshold", detail="20 min, hold the same power", watts="204 W", zone=4), Block(id="cool", name="Cool-down", detail="10 min", watts="105 W", zone=1)]
 
@@ -114,8 +82,6 @@ keyframes rise
   from opacity=0 translate="0px 10px"
 keyframes grow
   from scale="1 0"
-keyframes fill
-  from scale="0 1"
 keyframes pop
   0% opacity=0 scale=0.2
   60% opacity=1 scale=1.3
@@ -221,46 +187,21 @@ component Eyebrow
       image symbol font="-exact-footnote" color=ink
       text label font="-exact-footnote" font-weight=600 color=ink letter-spacing=0.6
 
-// The morning screen, top to bottom: the next thing to do, the latest ride,
-// and the day's fuel. Each opens its own screen.
+// The morning screen: the latest ride, which opens its own screen.
 component Today
   props
     still: bool
     latest: Track
     looking: bool
-    openDay: action
     openLatest: action
-    openFuel: action
   view
     column gap=28 padding="8px 16px 40px"
-      // Up next: the day's current step; the card opens the whole day.
-      column gap=10
-        SectionTitle(label="Up Next", note="Now 08:12")
-        button press=openDay appearance="none" testId="open-day" aria-label="Up next at 12:30: lunch, carbs first. Open the day"
-          animation=motion(still, "rise 480ms cubic-bezier(0.22, 1, 0.36, 1) both")
-          :active
-            -exact-press-scale = 0.98
-          column gap=12 padding="16px 18px" border-radius=24 background-color="vana.card" width="100%" box-sizing="border-box" align-items="stretch" text-align="start"
-            row gap=12 align-items="center"
-              column width=40 height=40 border-radius=20 align-items="center" justify-content="center" background-color="vana.accentWash" flex-shrink=0
-                image "symbol:sf/fork.knife" font="-exact-body" color="vana.accent"
-              column flex=1 min-width=0 gap=1
-                text "12:30" font="-exact-subheadline" font-weight=600 color="vana.accent" font-variant-numeric="tabular-nums"
-                text "Lunch, carbs first" font="-exact-headline" color="vana.white" testId="next-title"
-                text "Rice, chicken, vegetables. 100 g carbs" font="-exact-footnote" color="vana.secondary"
-              image "symbol:forward-chevron" font="-exact-footnote" color="vana.secondary"
-            // Where the day stands: one segment per step, done, next, later.
-            row gap=4 aria-hidden="true"
-              for it, i in dayItems() key=it.id
-                view flex=1 height=4 border-radius=2 background-color=(i == 0 ? "vana.green" : i == 1 ? "vana.accent" : "vana.raised")
-                  transform-origin="left center" animation=motion(still, `fill 420ms cubic-bezier(0.22, 1, 0.36, 1) ${160 + i * 40}ms both`)
-
       // The newest ride on the phone: its numbers and its power; the card opens the ride.
       column gap=10
         SectionTitle(label="Latest Ride", note="")
         if latest.found
           button press=openLatest appearance="none" testId="open-latest" aria-label=`Latest ride, ${latest.title}: ${latest.subtitle}. Open the ride`
-            animation=motion(still, "rise 480ms cubic-bezier(0.22, 1, 0.36, 1) 60ms both")
+            animation=motion(still, "rise 480ms cubic-bezier(0.22, 1, 0.36, 1) both")
             :active
               -exact-press-scale = 0.98
             column border-radius=28 padding="20px 18px 18px" gap=16 background-color="vana.card" width="100%" box-sizing="border-box" align-items="stretch" text-align="start" testId="latest"
@@ -282,72 +223,6 @@ component Today
             column flex=1 min-width=0 gap=1
               text (looking ? "Looking for rides…" : "No rides yet") font="-exact-headline" color="vana.white" testId="latest-empty-title"
               text "Your newest ride shows here once the phone has synced it from the bike computer." font="-exact-footnote" color="vana.secondary"
-
-      // The day's fuel: carbs across the day against the ride, and the macros so far.
-      column gap=10
-        SectionTitle(label="Fuel", note="3,020 kcal")
-        button press=openFuel appearance="none" testId="open-fuel" aria-label="Fuel today: 475 grams of carbs, 3,020 kilocalories"
-          animation=motion(still, "rise 480ms cubic-bezier(0.22, 1, 0.36, 1) 120ms both")
-          :active
-            -exact-press-scale = 0.98
-          column gap=16 padding="18px 18px 16px" border-radius=28 background-color="vana.card" width="100%" box-sizing="border-box" align-items="stretch" text-align="start"
-            row align-items="center" gap=8
-              column flex=1 min-width=0 gap=1
-                text "Load carbs before the ride" font="-exact-headline" color="vana.white"
-                text "Most of today's carbs are in by 15:00" font="-exact-footnote" color="vana.secondary"
-              image "symbol:forward-chevron" font="-exact-footnote" color="vana.secondary"
-            column gap=6
-              svg width="100%" height=96 viewBox="0 0 960 100" preserveAspectRatio="none" aria-hidden="true"
-                rect x=690 y=0 width=75 height=100 rx=8 fill="vana.power" fill-opacity=0.12
-                line x1=0 y1=99 x2=960 y2=99 stroke="vana.raised" stroke-width=1 vector-effect="non-scaling-stroke"
-                for m in meals() key=m.id
-                  rect x=(m.at - 18) y=(100 - m.carbs * 0.9) width=36 height=(m.carbs * 0.9) rx=6
-                    fill=(m.kind == "ride" ? "vana.amber" : "vana.power")
-                    transform-box="fill-box" transform-origin="center bottom"
-                    animation=motion(still, `grow 520ms cubic-bezier(0.22, 1, 0.36, 1) ${220 + m.at / 3}ms both`)
-                line x1=132 y1=0 x2=132 y2=100 stroke="vana.white" stroke-width=1.5 stroke-dasharray="3 3" vector-effect="non-scaling-stroke"
-              row position="relative" height=14
-                for h in [0, 4, 8, 12, 16] key=h
-                  text (h == 0 ? "06" : h == 4 ? "10" : h == 8 ? "14" : h == 12 ? "18" : "22") font="-exact-caption2" color="vana.secondary" position="absolute" left=`${h * 100 / 16}%` translate=(h == 0 ? "0px 0px" : h == 16 ? "-100% 0px" : "-50% 0px") font-variant-numeric="tabular-nums"
-                text "Now" font="-exact-caption2" font-weight=600 color="vana.white" position="absolute" left="13.75%" translate="-50% 0px"
-            row gap=14
-              for m in macros() key=m.id
-                column flex=1 min-width=0 gap=5
-                  text m.name font="-exact-caption1" color="vana.secondary"
-                  text `${m.target} ${m.unit}` font="-exact-headline" color="vana.white" font-variant-numeric="tabular-nums"
-                  view height=4 border-radius=2 background-color="vana.raised" overflow="hidden"
-                    view height=4 width=share(m.eaten, m.target) border-radius=2 background-color=m.ink transform-origin="left center"
-                      animation=motion(still, "fill 600ms cubic-bezier(0.22, 1, 0.36, 1) 400ms both")
-                  text `${m.eaten} eaten` font="-exact-caption2" color="vana.secondary" font-variant-numeric="tabular-nums"
-
-// The whole day in order, as the clock runs: done, next, and what comes later.
-component DayDetail
-  props
-    still: bool
-  view
-    column gap=8 padding="4px 16px 40px"
-      row align-items="baseline" padding="0px 4px"
-        text "Breakfast done · lunch next" font="-exact-footnote" color="vana.secondary" flex=1
-        text "Now 08:12" font="-exact-footnote" color="vana.secondary" font-variant-numeric="tabular-nums"
-      column border-radius=24 background-color="vana.card" padding="6px 0px" testId="day"
-        for it, i in dayItems() key=it.id
-          column animation=motion(still, `rise 420ms cubic-bezier(0.22, 1, 0.36, 1) ${60 + i * 40}ms both`) testId=`item-${it.id}` aria-label=`${it.time} ${it.title}, ${it.id == "breakfast" ? "done" : it.id == "lunch" ? "next" : "later"}`
-            row gap=12 align-items="center" padding="10px 10px" margin="0px 6px" border-radius=16 width="calc(100% - 12px)" box-sizing="border-box" text-align="start"
-              background-color=(it.id == "lunch" ? "vana.accentWash" : "transparent") transition="background-color 300ms ease-out"
-              column width=30 height=30 align-items="center" justify-content="center" flex-shrink=0
-                if it.id == "breakfast"
-                  column width=22 height=22 border-radius=11 align-items="center" justify-content="center" background-color="vana.greenWash"
-                    image "symbol:checkmark" font="-exact-caption2" font-weight=700 color="vana.green"
-                else if it.id == "lunch"
-                  view width=12 height=12 border-radius=6 background-color="vana.accent" box-shadow="0px 0px 0px 5px rgba(10,132,255,0.25)"
-                else
-                  view width=8 height=8 border-radius=4 background-color="vana.unlit"
-              column flex=1 min-width=0 gap=1 opacity=(it.id == "breakfast" ? 0.75 : 1) transition="opacity 200ms ease-out"
-                row gap=6 align-items="center"
-                  image it.symbol font="-exact-footnote" color=it.ink
-                  text it.title font="-exact-body" font-weight=600 color="vana.white"
-                text it.detail font="-exact-footnote" color="vana.secondary"
-              text it.time font="-exact-subheadline" font-weight=(it.id == "lunch" ? 700 : 500) color=(it.id == "lunch" ? "vana.white" : "vana.secondary") font-variant-numeric="tabular-nums"
 
 // The reasons behind the call: the night against yesterday's ride, and three signals.
 component WhyDetail
@@ -493,57 +368,3 @@ component WorkoutDetail
           text "Ready on the bike computer" font="-exact-subheadline" font-weight=600 color="vana.white"
           text "Turn VANA on and press Start. Targets and fuel reminders come up on their own." font="-exact-footnote" color="vana.secondary"
         SyncChip()
-
-component FuelDetail
-  props
-    still: bool
-  view
-    column gap=16 padding="4px 16px 40px"
-      column background-color="vana.card" border-radius=24 padding=18 gap=16
-        row align-items="baseline" gap=6
-          text "3,020" font-size=44 font-weight=700 letter-spacing=-1 color="vana.white" font-variant-numeric="tabular-nums"
-          text "kcal today" font="-exact-subheadline" color="vana.secondary"
-        // Where the day's energy comes from, as one bar.
-        row height=12 border-radius=6 overflow="hidden" gap=3
-          view flex=1900 background-color="vana.power" transform-origin="left center" animation=motion(still, "fill 700ms cubic-bezier(0.22, 1, 0.36, 1) 100ms both")
-          view flex=512 background-color="vana.heart" transform-origin="left center" animation=motion(still, "fill 700ms cubic-bezier(0.22, 1, 0.36, 1) 170ms both")
-          view flex=612 background-color="vana.speed" transform-origin="left center" animation=motion(still, "fill 700ms cubic-bezier(0.22, 1, 0.36, 1) 230ms both")
-        row gap=8
-          Stat(value="475 g", label="Carbs · 7.2 g/kg")
-          Stat(value="128 g", label="Protein · 1.9 g/kg")
-          Stat(value="68 g", label="Fat · 1.0 g/kg")
-      row gap=12 align-items="flex-start" padding=16 border-radius=20 background-color="vana.card"
-        image "symbol:sparkles" font="-exact-headline" color="vana.z7"
-        column flex=1 gap=4
-          text "Why so many carbs" font="-exact-headline" color="vana.white"
-          text "Threshold work burns mostly glycogen. Eat most of the carbs before 17:30 and keep fibre and fat low after 15:00, so nothing sits in your stomach on the bike." font="-exact-subheadline" color="vana.secondary"
-      column gap=8
-        text "THE DAY" font="-exact-footnote" font-weight=600 letter-spacing=0.6 color="vana.secondary" padding="0px 4px"
-        column border-radius=20 background-color="vana.card" padding="8px 0px"
-          for m, i in meals() key=m.id
-            row gap=12 padding="8px 16px" align-items="stretch" testId=`meal-${m.id}`
-              animation=motion(still, `rise 420ms cubic-bezier(0.22, 1, 0.36, 1) ${80 + i * 45}ms both`)
-              text m.time font="-exact-subheadline" font-weight=600 color=(m.kind == "done" ? "vana.secondary" : "vana.white") font-variant-numeric="tabular-nums" width=46 padding-top=8
-              column align-items="center" width=28
-                if m.kind == "done"
-                  column width=28 height=28 border-radius=14 align-items="center" justify-content="center" background-color="vana.greenWash"
-                    image "symbol:checkmark" font="-exact-caption1" color="vana.green"
-                else if m.kind == "ride"
-                  column width=28 height=28 border-radius=14 align-items="center" justify-content="center" background-color="vana.power"
-                    image "symbol:sf/bicycle" font="-exact-caption1" color="vana.ground"
-                else if m.kind == "next"
-                  column width=28 height=28 box-sizing="border-box" border-radius=14 align-items="center" justify-content="center" border-width=2 border-style="solid" border-color="vana.accent"
-                    view width=10 height=10 border-radius=5 background-color="vana.accent"
-                else
-                  column width=28 height=28 box-sizing="border-box" border-radius=14 align-items="center" justify-content="center" border-width=2 border-style="solid" border-color="vana.raised"
-                if i < 5
-                  view width=2 flex=1 min-height=12 margin-top=4 border-radius=1 background-color="vana.raised"
-              column flex=1 min-width=0 gap=3 padding-bottom=10 padding-top=4
-                text m.name font="-exact-body" font-weight=600 color=(m.kind == "done" ? "vana.secondary" : "vana.white")
-                text m.detail font="-exact-footnote" color="vana.secondary"
-                row gap=6 padding-top=4
-                  row padding="2px 8px" border-radius=999 background-color="vana.raised"
-                    text `${m.carbs} g carbs` font="-exact-caption1" font-weight=600 color="vana.power" font-variant-numeric="tabular-nums"
-                  if m.protein > 0
-                    row padding="2px 8px" border-radius=999 background-color="vana.raised"
-                      text `${m.protein} g protein` font="-exact-caption1" font-weight=600 color="vana.heart" font-variant-numeric="tabular-nums"

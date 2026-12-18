@@ -418,20 +418,17 @@ test "Wi-Fi: forget asks first"
   clock data
   expect text "current-error" == ""
 
-test "Today: up next opens the day, and fuel one tap away"
+test "Today shows the latest ride and no made-up day plan or fuel"
+  answer source latest with {"found": true, "id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km · 412 m climb", "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "148 bpm", "climb": "412 m", "power": true, "powerLine": "M0 60.0 L500 40.0 L1000 55.0", "powerArea": "M0 100 L0 60.0 L500 40.0 L1000 55.0 L1000 100 Z", "powerMax": "412 W", "powerAverageY": 52.0, "heart": true, "heartLine": "M0 80.0 L500 50.0 L1000 30.0", "heartMax": "171 bpm", "route": true, "routeLine": "M0 500 L500 0 L1000 500", "routeBox": "-40 -40 1080 580", "startX": 0, "startY": 500, "endX": 1000, "endY": 500}
+  clock data
   expect text "today-date" == "Thursday, 26 Nov"
   expect tree missing "workout-title"
   expect tree missing "open-why"
-  expect text "next-title" == "Lunch, carbs first"
-  expect tree missing "item-lunch"
-  tap "open-day"
-  clock settle
-  expect tree has "item-lunch"
-  back
-  clock settle
-  tap "open-fuel"
-  clock settle
-  expect tree has "meal-lunch"
+  expect tree missing "open-day"
+  expect tree missing "next-title"
+  expect tree missing "open-fuel"
+  expect tree has "open-latest"
+  expect text "latest-title" == "Tue 24 Nov, 07:12"
 
 test "Today with no ride on the phone yet says so, with nothing made up"
   answer source latest with {"found": false, "id": "", "title": "", "subtitle": "", "date": "", "start": "", "moving": "", "distance": "", "averagePower": "", "normalizedPower": "", "averageHeart": "", "climb": "", "power": false, "powerLine": "", "powerArea": "", "powerMax": "", "powerAverageY": 100, "heart": false, "heartLine": "", "heartMax": "", "route": false, "routeLine": "", "routeBox": "", "startX": 0, "startY": 0, "endX": 0, "endY": 0}

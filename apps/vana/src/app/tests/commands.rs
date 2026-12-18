@@ -186,14 +186,14 @@ fn ride_status_reports_the_page_and_home_selection() {
         runtime.command("RIDE STATUS", &mut journal, &mut MustNotWrite, 0, &mut out),
         "OK"
     );
-    // The status widget, Ride, then PROFILE and RIDES under it; Home opens
+    // The status widget, Ride, then PROFILE, RIDES and ROUTES under it; Home opens
     // on Ride.
     assert!(
-        out.contains(" page=home home_cursor=1 home_stops=4 home_ride=1 pending=0"),
+        out.contains(" page=home home_cursor=1 home_stops=5 home_ride=1 pending=0"),
         "{out}"
     );
     // MOVE past the last of Home's stops comes back to the first.
-    runtime.focus_stop(3);
+    runtime.focus_stop(4);
     runtime.input_received(
         Input::Press {
             role: Role::Move,
@@ -224,7 +224,7 @@ fn ride_status_reports_the_page_and_home_selection() {
         500,
         &mut out,
     );
-    assert!(out.contains(" home_stops=5 home_ride=2"), "{out}");
+    assert!(out.contains(" home_stops=6 home_ride=2"), "{out}");
     let mut screen = super::presentation::Screen::new();
     runtime.power(&mut screen.shell, &mut super::power::Switch::new(true), 0);
     // A power sheet covers Home: a harness must not press through it.

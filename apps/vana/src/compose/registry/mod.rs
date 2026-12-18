@@ -11,6 +11,7 @@ mod profile;
 mod ride;
 mod rides;
 mod road;
+mod routes;
 mod script;
 mod sensors;
 mod sheet;
@@ -19,7 +20,7 @@ mod statics;
 #[allow(unused_imports)]
 pub use {
     kit::*, map_summary::*, phone::*, primitive::*, profile::*, ride::*, rides::*, road::*,
-    script::*, sensors::*, sheet::*, statics::*,
+    routes::*, script::*, sensors::*, sheet::*, statics::*,
 };
 
 /// A family's block of ids and its tiles, the first at the block's start.
@@ -49,7 +50,8 @@ const FAMILIES: &[Family] = &[
     family(rides::RIDES_HEAD, 48, rides::TILES),
     family(48, 56, statics::TILES),
     family(statics::LINE, 64, statics::QUESTIONS),
-    family(phone::DIGITS, 80, phone::TILES),
+    family(phone::DIGITS, routes::ROUTES_HEAD, phone::TILES),
+    family(routes::ROUTES_HEAD, 80, routes::TILES),
     family(80, 96, script::TILES),
     family(96, 104, sensors::TILES),
     family(104, 112, sheet::TILES),

@@ -4,7 +4,7 @@
 use super::StoreError;
 use crate::ride::course::stored::{self, Stored};
 use crate::ride::course::turns::Turn;
-use crate::ride::course::{Course, DecodeError, Summary, decode, encode, summarize};
+use crate::ride::course::{Course, DecodeError, Point, Summary, decode, encode, summarize};
 use device_api::bulk::{ReadWrite, SECTOR_SIZE};
 use firmware_services::checksum::Crc32;
 use firmware_services::{files, volume};
@@ -121,6 +121,20 @@ pub fn load(
 pub fn summary(media: &mut impl ReadWrite, files: Files) -> Result<Option<Summary>, StoreError> {
     read_file(media, &files.course(), |length, read| {
         summarize(length, read)
+    })?
+    .map(decoded)
+    .transpose()
+}
+
+/// The shape of the course in `files` in up to `out.len()` of its points
+/// (`course::outline`); `None` when there is none.
+pub fn outline(
+    media: &mut impl ReadWrite,
+    files: Files,
+    out: &mut [Point],
+) -> Result<Option<usize>, StoreError> {
+    read_file(media, &files.course(), |length, read| {
+        crate::ride::course::outline(length, read, &mut *out)
     })?
     .map(decoded)
     .transpose()

@@ -1,6 +1,6 @@
 //! Home, a watch face that starts the ride: one big Ride button, or with a
 //! workout planned for today its card over "Just ride" (`TODAY`), and
-//! links to PROFILE and RIDES after the start.
+//! links to PROFILE, RIDES and ROUTES after the start.
 use super::{Builtin, Nodes};
 use crate::compose::input::{Action, Button, Buttons, Go};
 use crate::compose::node::{Node, Size};
@@ -23,7 +23,7 @@ const BUTTONS: Buttons = Buttons {
 pub const BUILTIN: &Builtin = &Builtin {
     tree: || {
         let units = Size::units;
-        let [row, profile, gap, rides] = links(units(LINK_UNITS));
+        let [row, profile, gap, rides, gap_2, routes] = links(units(LINK_UNITS));
         home(&[
             Node::col(5, Size::grow(1)),
             space(Size::grow(1)),
@@ -33,6 +33,8 @@ pub const BUILTIN: &Builtin = &Builtin {
             profile,
             gap,
             rides,
+            gap_2,
+            routes,
             space(units(FOOT)),
         ])
     },
@@ -52,9 +54,10 @@ pub const TODAY: &Builtin = &Builtin {
             Node::row(3, units(JUST_RIDE_UNITS)),
             Node::leaf(START, Begin::JustRide as u8, Size::grow(1)),
             space(units(BETWEEN)),
-            Node::col(2, Size::CONTENT),
+            Node::col(3, Size::CONTENT),
             Node::leaf(LINK, link(Opens::Profile, true), Size::CONTENT),
             Node::leaf(LINK, link(Opens::Rides, true), Size::CONTENT),
+            Node::leaf(LINK, link(Opens::Routes, true), Size::CONTENT),
             space(units(FOOT)),
         ])
     },
@@ -62,12 +65,14 @@ pub const TODAY: &Builtin = &Builtin {
 };
 
 /// The row of links to the rider's pages under Ride, each an equal share.
-const fn links(size: Size) -> [Node; 4] {
+const fn links(size: Size) -> [Node; 6] {
     [
-        Node::row(3, size),
+        Node::row(5, size),
         Node::leaf(LINK, link(Opens::Profile, false), Size::grow(1)),
         space(Size::units(BETWEEN)),
         Node::leaf(LINK, link(Opens::Rides, false), Size::grow(1)),
+        space(Size::units(BETWEEN)),
+        Node::leaf(LINK, link(Opens::Routes, false), Size::grow(1)),
     ]
 }
 

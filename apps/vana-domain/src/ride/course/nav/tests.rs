@@ -453,7 +453,7 @@ fn the_way_back_leads_to_a_missed_turn_only_within_60_m_of_where_the_rider_left(
 }
 
 #[test]
-fn arriving_sounds_once_due_for_10_s_and_shows_for_60_s() {
+fn arriving_sounds_once_due_for_10_s_and_shows_for_5_s() {
     let turns = [corner(1000.0, RIGHT)];
     let mut rider = Rider::new(&turns, None);
     rider.ride(0.0, 990.0, 5.0);
@@ -463,8 +463,8 @@ fn arriving_sounds_once_due_for_10_s_and_shows_for_60_s() {
     assert_eq!(rider.step(arrived), None);
     for (now_ms, sign) in [
         (100_000, Sign::Arrived),
-        (159_999, Sign::Arrived),
-        (160_000, Sign::None),
+        (104_999, Sign::Arrived),
+        (105_000, Sign::None),
     ] {
         assert_eq!(rider.nav.sign(&turns, now_ms), sign, "{now_ms}");
     }

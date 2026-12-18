@@ -13,6 +13,7 @@ pub mod profile;
 pub mod reading;
 pub mod ride_cell;
 pub mod rides;
+pub mod routes;
 pub mod scale;
 pub mod script;
 pub mod sensor_facts;

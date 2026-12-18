@@ -153,6 +153,37 @@ fn ride(r: Activity, utc_offset_min: i64) -> Ride {
         id: r.id,
         power: r.power,
         heart: r.heart,
+        phone: false,
+    }
+}
+
+/// A ride kept only on the phone, by the name it is kept under: its
+/// numbers and charts come from its file, on the ride's page.
+pub fn phone_ride(name: &str, utc_offset_min: i64) -> Ride {
+    let (start, number) = crate::sync::order(name);
+    let local = start.map(|s| Civil::of(s + utc_offset_min * 60));
+    let unknown = || "—".to_string();
+    Ride {
+        id: crate::sync::phone_id(name),
+        title: local.as_ref().map_or(format!("Ride {number}"), Civil::title),
+        subtitle: "On phone".into(),
+        power: false,
+        heart: false,
+        date: local.as_ref().map_or("Unknown".into(), Civil::date),
+        start: local.as_ref().map_or("Unknown".into(), Civil::clock),
+        moving: unknown(),
+        distance: unknown(),
+        speed: unknown(),
+        average_power: unknown(),
+        normalized_power: unknown(),
+        average_heart: unknown(),
+        climb: unknown(),
+        recorded: unknown(),
+        file: match &local {
+            Some(c) => format!("vana-{:04}-{:02}-{:02}-{}-ride{number}.fit", c.year, c.month, c.day, c.clock().replace(':', "")),
+            None => format!("vana-ride{number}.fit"),
+        },
+        phone: true,
     }
 }
 

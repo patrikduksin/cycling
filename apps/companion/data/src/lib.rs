@@ -54,6 +54,21 @@ pub struct Vana {
     charting: HashMap<String, Charting>,
     /// The ride file the charts last read, by name, and what it holds.
     charted: Option<(String, track::Ride)>,
+    /// The device's last list of rides: each id and the name it is kept
+    /// under, and whether the list was complete.
+    listed: HashMap<String, String>,
+    listed_whole: bool,
+    /// `fit` reads a phone-only ride's file before it writes the copy to share.
+    fit_reading: bool,
+    hiding: Option<Hiding>,
+}
+
+/// Where a delete stands: it hides the ride on the device, then forgets
+/// the phone's copy, then removes its file.
+enum Hiding {
+    Device(String),
+    Manifest { name: String, entry: sync::RideEntry },
+    File(String),
 }
 
 /// A chart source's request in flight.
@@ -114,6 +129,11 @@ fn refusal(body: &[u8]) -> String {
 }
 
 const NO_MODULE: &str = "Bluetooth needs the VANA phone app";
+const GONE: &str = "This phone no longer has the ride's file.";
+
+fn deleted() -> Value {
+    Done { ok: true, text: "Deleted the ride".into() }.to_value()
+}
 
 fn bytes(v: &Json, key: &str) -> Result<Vec<u8>, String> {
     B64.decode(v[key].as_str().unwrap_or_default()).map_err(|_| "the Bluetooth module sent bad bytes".to_string())
@@ -318,11 +338,15 @@ impl Vana {
             _ => &empty,
         };
         let kept = match &wanted {
-            None => manifest.newest_kept().map(|(name, id)| (name.to_string(), id.to_string())),
+            None => manifest.newest_kept().map(|(name, id)| {
+                let gone = self.listed_whole && !self.listed.values().any(|listed| listed == name);
+                (name.to_string(), if gone { sync::phone_id(name) } else { id.to_string() })
+            }),
             Some(id) => manifest.kept_as(id).map(|name| (name.to_string(), id.clone())),
         };
         match (kept, wanted) {
             (None, None) => Ok(Answer::Now(track::none().to_value())),
+            (None, Some(id)) if sync::phone_name(&id).is_some() => Err(DataError::Unavailable(GONE.into())),
             (None, Some(id)) => self.fetch_chart(source, id),
             (Some((name, id)), _) => match &self.charted {
                 Some((charted, ride)) if *charted == name => Ok(Answer::Now(ride.track(&id, utc_offset_min).to_value())),
@@ -364,6 +388,7 @@ impl Vana {
                     self.charted = Some((name, ride));
                     Ok(Answer::Now(view.to_value()))
                 }
+                Err(why) if pass::missing(&why) && sync::phone_name(&id).is_some() => Err(DataError::Unavailable(GONE.into())),
                 Err(why) if pass::missing(&why) && source == "track" => self.fetch_chart(source, id),
                 Err(why) => Err(unreadable(why)),
             },
@@ -373,6 +398,71 @@ impl Vana {
                 Ok(Answer::Now(ride.track(&id, utc_offset_min).to_value()))
             }
             None => Err(DataError::Unavailable("the ride's charts lost their request".into())),
+        }
+    }
+
+    /// The device's rides and, in date order among them, the rides kept
+    /// only on the phone. `listed` is the device's list as the pass reads
+    /// it, in the order of `rides`.
+    fn with_phone_rides(&self, rides: shapes::Rides, listed: &[sync::Listed], utc_offset_min: i64) -> shapes::Rides {
+        let Record::Read(m) = &self.record else { return rides };
+        let mut device = rides.rides.into_iter().zip(listed.iter().map(|l| l.start)).peekable();
+        let mut all = Vec::new();
+        for name in m.phone_only(listed) {
+            let start = sync::order(name).0;
+            while let Some((ride, _)) = device.next_if(|(_, listed)| match (listed, start) {
+                (Some(listed), Some(start)) => *listed >= start,
+                _ => true,
+            }) {
+                all.push(ride);
+            }
+            all.push(device::phone_ride(name, utc_offset_min));
+        }
+        all.extend(device.map(|(ride, _)| ride));
+        shapes::Rides { indexing: rides.indexing, rides: all }
+    }
+
+    /// Forget the phone's copy of the ride kept under `name`: the manifest
+    /// without it first, then its file, so a failed write keeps both.
+    fn forget_copy(&mut self, name: String) -> Result<Answer, DataError> {
+        let Record::Read(m) = &mut self.record else {
+            return Err(DataError::Unavailable("This phone is still reading its rides. Try again in a moment.".into()));
+        };
+        let Some(entry) = m.forget_kept(&name) else { return Ok(Answer::Now(deleted())) };
+        let bytes = m.bytes();
+        self.hiding = Some(Hiding::Manifest { name, entry });
+        Ok(pass::storage("fs.atomicWriteFile", json!({ "path": sync::MANIFEST, "bytes": bytes })))
+    }
+
+    fn hid(&mut self, outcome: Outcome) -> Result<Answer, DataError> {
+        match self.hiding.take() {
+            Some(Hiding::Device(id)) => {
+                self.raw(outcome).and_then(|raw| device::hidden(&raw)).map_err(DataError::Unavailable)?;
+                match self.listed.get(&id).cloned() {
+                    Some(name) => self.forget_copy(name),
+                    None => Ok(Answer::Now(deleted())),
+                }
+            }
+            Some(Hiding::Manifest { name, entry }) => match pass::storage_reply(outcome) {
+                Ok(_) => {
+                    self.manifest_unsaved = false;
+                    self.hiding = Some(Hiding::File(name.clone()));
+                    Ok(pass::storage("fs.rm", json!({ "path": sync::ride_file(&name) })))
+                }
+                Err(why) => {
+                    if let Record::Read(m) = &mut self.record {
+                        m.rides.entry(name).or_insert(entry);
+                    }
+                    Err(DataError::Unavailable(format!("This phone could not delete the ride ({why}).")))
+                }
+            },
+            Some(Hiding::File(name)) => {
+                if let Err(why) = pass::storage_reply(outcome).map(|_| ()).or_else(|why| if pass::missing(&why) { Ok(()) } else { Err(why) }) {
+                    self.log.note(self.now_ms, format!("{name}'s file stays: {why}"));
+                }
+                Ok(Answer::Now(deleted()))
+            }
+            None => Err(DataError::Unavailable("the delete lost its request".into())),
         }
     }
 
@@ -531,7 +621,14 @@ impl Vana {
                 self.jobs.insert("cloud".into(), job);
                 self.drive("cloud").map(cloud_settled)
             }
-            "rides" => self.get("/api/activities"),
+            // `rides(utcOffset, ready)`: away from the device, the rides on the phone.
+            "rides" => match self.companion.link.channel() {
+                Some(_) if args.get(1).and_then(Value::as_bool) != Some(false) => self.get("/api/activities"),
+                _ => {
+                    let none = shapes::Rides { indexing: false, rides: Vec::new() };
+                    Ok(Answer::Now(self.with_phone_rides(none, &[], offset(args)).to_value()))
+                }
+            },
             "today" => self.get("/api/workouts"),
             "wifi" => self.get("/api/wifi"),
             "scan" | "join" | "forget" => {
@@ -544,7 +641,15 @@ impl Vana {
                 self.flights.insert(source.into(), Flight::new(write));
                 Ok(first)
             }
-            "fit" => self.send("GET", &format!("/api/activities/{}.fit", arg(args, 0)), "", 0, FIT_TIMEOUT_MS),
+            "fit" => {
+                let id = arg(args, 0);
+                let on_phone = sync::phone_name(&id).map(sync::ride_file);
+                self.fit_reading = on_phone.is_some();
+                match on_phone {
+                    Some(path) => Ok(pass::storage("fs.readFile", json!({ "path": path }))),
+                    None => self.send("GET", &format!("/api/activities/{id}.fit"), "", 0, FIT_TIMEOUT_MS),
+                }
+            }
             "latest" | "track" if matches!(self.record, Record::Unread) => {
                 self.charting.insert(source.into(), Charting::Manifest);
                 Ok(pass::storage("fs.readFile", json!({ "path": sync::MANIFEST })))
@@ -553,7 +658,16 @@ impl Vana {
                 self.charting.remove(source);
                 self.chart(source, args)
             }
-            "hide" => self.send("DELETE", &format!("/api/activities/{}", arg(args, 0)), "", 0, 15_000),
+            // A delete removes the ride wherever it is: the device hides it, the phone forgets its copy.
+            "hide" => {
+                let id = arg(args, 0);
+                if let Some(name) = sync::phone_name(&id) {
+                    return self.forget_copy(name.to_string());
+                }
+                let hide = self.send("DELETE", &format!("/api/activities/{id}"), "", 0, 15_000)?;
+                self.hiding = Some(Hiding::Device(id));
+                Ok(hide)
+            }
             "profile" => self.get("/api/profile"),
             "setProfile" => {
                 let path = device::profile_path(&arg(args, 0), &arg(args, 1), &arg(args, 2)).map_err(DataError::Unavailable)?;
@@ -594,19 +708,29 @@ impl Vana {
                 self.module_reply(outcome).map_err(DataError::Unavailable)?;
                 return Ok(self.device_view());
             }
-            "rides" | "today" => {
+            "rides" => {
                 let body = self.body(outcome).map_err(DataError::Unavailable)?;
-                let read = match source {
-                    "rides" => device::rides(&body, offset(args)).map(|v| v.to_value()),
-                    _ => device::today(&body).map(|v| v.to_value()),
-                };
-                read.map_err(DataError::Unavailable)?
+                let rides = device::rides(&body, offset(args)).map_err(DataError::Unavailable)?;
+                let listed = serde_json::from_str::<sync::Activities>(&body).map(|a| a.activities).unwrap_or_default();
+                self.listed = listed
+                    .iter()
+                    .map(|l| {
+                        let name = match &self.record {
+                            Record::Read(m) => m.name_of(l),
+                            _ => sync::ride_name(l),
+                        };
+                        (l.id.clone(), name)
+                    })
+                    .collect();
+                self.listed_whole = !rides.indexing;
+                self.with_phone_rides(rides, &listed, offset(args)).to_value()
+            }
+            "today" => {
+                let body = self.body(outcome).map_err(DataError::Unavailable)?;
+                device::today(&body).map_err(DataError::Unavailable)?.to_value()
             }
             "wifi" => self.body(outcome).and_then(|body| wifi::wifi(&body)).map_err(DataError::Unavailable)?.to_value(),
-            "hide" => {
-                self.raw(outcome).and_then(|raw| device::hidden(&raw)).map_err(DataError::Unavailable)?;
-                Done { ok: true, text: "Deleted the ride".into() }.to_value()
-            }
+            "hide" => return self.hid(outcome),
             "profile" => self.raw(outcome).and_then(|raw| device::profile(&raw)).map_err(DataError::Unavailable)?.to_value(),
             "setProfile" => self.raw(outcome).and_then(|raw| device::saved_profile(&raw)).map_err(DataError::Unavailable)?.to_value(),
             "scan" | "join" | "forget" => {
@@ -629,6 +753,12 @@ impl Vana {
             }
             "fit" => {
                 let path = format!("app:/cache/{}", arg(args, 1));
+                if std::mem::take(&mut self.fit_reading) {
+                    let unreadable = |why: String| DataError::Unavailable(format!("The ride's file did not read ({why})."));
+                    let v = pass::storage_reply(outcome).map_err(unreadable)?;
+                    let bytes = B64.decode(v["base64"].as_str().unwrap_or_default()).map_err(|e| unreadable(e.to_string()))?;
+                    return Ok(pass::storage("fs.writeFile", json!({ "path": path, "bytes": bytes })));
+                }
                 if matches!(outcome, Outcome::Storage(_) | Outcome::Failed { .. }) {
                     stored(outcome).map_err(|e| DataError::Unavailable(format!("could not save the file: {e}")))?;
                     return Ok(Answer::Now(Fit { path }.to_value()));

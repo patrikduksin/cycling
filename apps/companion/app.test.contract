@@ -117,7 +117,7 @@ test "connected: today's workout and the rides"
   time-zone "Europe/Berlin"
   answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer source today with {"planned": true, "name": "Sweet spot 3x12", "detail": "45 min · 12 steps"}
-  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit"}, {"id": "i0-16", "title": "Ride 16", "subtitle": "15:05", "power": false, "heart": true, "date": "Unknown", "start": "Unknown", "moving": "15:05", "distance": "Not recorded", "speed": "Not recorded", "averagePower": "—", "normalizedPower": "—", "averageHeart": "—", "climb": "—", "recorded": "Heart rate", "file": "vana-ride16.fit"}]}
+  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit", "phone": false}, {"id": "i0-16", "title": "Ride 16", "subtitle": "15:05", "power": false, "heart": true, "date": "Unknown", "start": "Unknown", "moving": "15:05", "distance": "Not recorded", "speed": "Not recorded", "averagePower": "—", "normalizedPower": "—", "averageHeart": "—", "climb": "—", "recorded": "Heart rate", "file": "vana-ride16.fit", "phone": false}]}
   tap "tab-activities"
   clock data
   expect text "today-name" == "Sweet spot 3x12"
@@ -143,7 +143,7 @@ test "connected: no workout and no rides yet"
 test "a ride pushes its detail, and Share FIT downloads it"
   answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer source today with {"planned": false, "name": "No workout today", "detail": ""}
-  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit"}]}
+  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit", "phone": false}]}
   answer source fit with {"path": "app:/cache/rides/vana-2026-11-24-0712-ride17.fit"}
   answer source track with {"found": true, "id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km · 412 m climb", "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "power": true, "powerLine": "M0 60.0 L1000 55.0", "powerArea": "M0 100 L0 60.0 L1000 55.0 L1000 100 Z", "powerMax": "412 W", "powerAverageY": 52.0, "heart": false, "heartLine": "", "heartMax": "", "route": true, "routeLine": "M0 500 L1000 500", "routeBox": "-40 -40 1080 580", "startX": 0, "startY": 500, "endX": 1000, "endY": 500}
   tap "tab-activities"
@@ -164,7 +164,7 @@ test "a ride pushes its detail, and Share FIT downloads it"
 test "a ride shows its power, heart rate and climb; Delete Ride asks first, then goes back"
   answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer source today with {"planned": false, "name": "No workout today", "detail": ""}
-  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit"}]}
+  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit", "phone": false}]}
   answer source hide with {"ok": true, "text": "Deleted the ride"}
   answer source track with {"found": true, "id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km · 412 m climb", "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "power": true, "powerLine": "M0 60.0 L1000 55.0", "powerArea": "M0 100 L0 60.0 L1000 55.0 L1000 100 Z", "powerMax": "412 W", "powerAverageY": 52.0, "heart": false, "heartLine": "", "heartMax": "", "route": true, "routeLine": "M0 500 L1000 500", "routeBox": "-40 -40 1080 580", "startX": 0, "startY": 500, "endX": 1000, "endY": 500}
   tap "tab-activities"
@@ -178,7 +178,7 @@ test "a ride shows its power, heart rate and climb; Delete Ride asks first, then
   expect text "delete-error" == ""
   tap "delete-ride"
   clock settle
-  expect text "hide-text" == "The ride disappears from the bike computer and from sync. Its data stays on the bike computer until the bike computer is cleared."
+  expect text "hide-text" == "The ride is deleted from this phone and disappears from the bike computer. Its data stays on the bike computer until the bike computer is cleared."
   tap "hide-cancel"
   clock settle
   expect tree has "delete-ride"
@@ -194,7 +194,7 @@ test "a ride shows its power, heart rate and climb; Delete Ride asks first, then
 test "a delete the bike computer refuses stays on the ride and says why"
   answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer source today with {"planned": false, "name": "No workout today", "detail": ""}
-  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "—", "normalizedPower": "—", "averageHeart": "—", "climb": "—", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit"}]}
+  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "—", "normalizedPower": "—", "averageHeart": "—", "climb": "—", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit", "phone": false}]}
   fail source hide "This bike computer's firmware can't delete rides"
   fail source track "The ride's file did not read (the ride's file is not a FIT file)."
   tap "tab-activities"
@@ -212,6 +212,47 @@ test "a delete the bike computer refuses stays on the ride and says why"
   clock settle
   expect tree has "delete-ride"
   expect text "delete-error" == "This bike computer's firmware can't delete rides"
+
+test "a ride kept only on the phone is listed with the device's, opens from its file, shares and deletes"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source today with {"planned": false, "name": "No workout today", "detail": ""}
+  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit", "phone": false}, {"id": "phone-ride14-1795300000", "title": "Sun 22 Nov, 00:46", "subtitle": "On phone", "power": false, "heart": false, "date": "Sun 22 Nov 2026", "start": "00:46", "moving": "—", "distance": "—", "speed": "—", "averagePower": "—", "normalizedPower": "—", "averageHeart": "—", "climb": "—", "recorded": "—", "file": "vana-2026-11-22-0046-ride14.fit", "phone": true}]}
+  answer source track with {"found": true, "id": "phone-ride14-1795300000", "title": "Sun 22 Nov, 00:46", "subtitle": "58:00 · 21.4 km", "date": "Sun 22 Nov 2026", "start": "00:46", "moving": "58:00", "distance": "21.4 km", "averagePower": "188 W", "normalizedPower": "199 W", "averageHeart": "141 bpm", "climb": "120 m", "power": true, "powerLine": "M0 60.0 L1000 55.0", "powerArea": "M0 100 L0 60.0 L1000 55.0 L1000 100 Z", "powerMax": "301 W", "powerAverageY": 52.0, "heart": false, "heartLine": "", "heartMax": "", "route": false, "routeLine": "", "routeBox": "", "startX": 0, "startY": 0, "endX": 0, "endY": 0}
+  answer source fit with {"path": "app:/cache/vana-2026-11-22-0046-ride14.fit"}
+  answer source hide with {"ok": true, "text": "Deleted the ride"}
+  tap "tab-activities"
+  clock data
+  expect text "ride-f12-17-title" == "Tue 24 Nov, 07:12"
+  expect text "ride-phone-ride14-1795300000-title" == "Sun 22 Nov, 00:46"
+  expect text "ride-phone-ride14-1795300000-subtitle" == "On phone"
+  tap "ride-phone-ride14-1795300000"
+  clock settle
+  clock data
+  expect text "ride-on-phone" == "On phone"
+  expect text "ride-moving" == "58:00"
+  expect text "ride-average-power" == "188 W"
+  expect tree has "ride-graph"
+  expect text "ride-offline" == ""
+  tap "share-fit"
+  clock data
+  expect state fitPath == "app:/cache/vana-2026-11-22-0046-ride14.fit"
+  tap "delete-ride"
+  clock settle
+  expect text "hide-text" == "The ride is deleted from this phone and disappears from the bike computer. Its data stays on the bike computer until the bike computer is cleared."
+  tap "hide-confirm"
+  clock data
+  clock settle
+  expect state hid.text == "Deleted the ride"
+  expect tree missing "delete-ride"
+
+test "away from the bike computer, Activities lists the rides on the phone"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Connected", "ink": "-exact-secondary-label", "line": "Looking for your bike computer", "failed": false, "rides": "14 on phone · all in cloud", "workout": "None from the cloud"}
+  answer source rides with {"indexing": false, "rides": [{"id": "phone-ride14-1795300000", "title": "Sun 22 Nov, 00:46", "subtitle": "On phone", "power": false, "heart": false, "date": "Sun 22 Nov 2026", "start": "00:46", "moving": "—", "distance": "—", "speed": "—", "averagePower": "—", "normalizedPower": "—", "averageHeart": "—", "climb": "—", "recorded": "—", "file": "vana-2026-11-22-0046-ride14.fit", "phone": true}]}
+  tap "tab-activities"
+  clock data
+  expect text "ride-phone-ride14-1795300000-subtitle" == "On phone"
+  expect text "rides-error" == "The bike computer is not connected. These rides are on this phone."
+  expect tree missing "today"
 
 test "device: the rider profile edits age, weight and FTP within range, then saves"
   answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
@@ -429,7 +470,7 @@ test "Today shows the newest ride on the phone and opens it, away from the bike 
 test "a GPS ride's detail draws its power, heart rate and route"
   answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer source today with {"planned": false, "name": "No workout today", "detail": ""}
-  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": true, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "148 bpm", "climb": "412 m", "recorded": "GPS, Power, Heart rate", "file": "vana-2026-11-24-0712-ride17.fit"}]}
+  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": true, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "148 bpm", "climb": "412 m", "recorded": "GPS, Power, Heart rate", "file": "vana-2026-11-24-0712-ride17.fit", "phone": false}]}
   answer source track with {"found": true, "id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km · 412 m climb", "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "148 bpm", "climb": "412 m", "power": true, "powerLine": "M0 60.0 L500 40.0 L1000 55.0", "powerArea": "M0 100 L0 60.0 L500 40.0 L1000 55.0 L1000 100 Z", "powerMax": "412 W", "powerAverageY": 52.0, "heart": true, "heartLine": "M0 80.0 L500 50.0 L1000 30.0", "heartMax": "171 bpm", "route": true, "routeLine": "M0 500 L500 0 L1000 500", "routeBox": "-40 -40 1080 580", "startX": 0, "startY": 500, "endX": 1000, "endY": 500}
   tap "tab-activities"
   clock data
@@ -448,7 +489,7 @@ test "a GPS ride's detail draws its power, heart rate and route"
 test "an indoor ride's detail draws power and heart rate, and no route"
   answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer source today with {"planned": false, "name": "No workout today", "detail": ""}
-  answer source rides with {"indexing": false, "rides": [{"id": "i0-16", "title": "Mon 23 Nov, 18:02", "subtitle": "45:00", "power": true, "heart": true, "date": "Mon 23 Nov 2026", "start": "18:02", "moving": "45:00", "distance": "Not recorded", "speed": "Not recorded", "averagePower": "198 W", "normalizedPower": "205 W", "averageHeart": "139 bpm", "climb": "—", "recorded": "Power, Heart rate", "file": "vana-2026-11-23-1802-ride16.fit"}]}
+  answer source rides with {"indexing": false, "rides": [{"id": "i0-16", "title": "Mon 23 Nov, 18:02", "subtitle": "45:00", "power": true, "heart": true, "date": "Mon 23 Nov 2026", "start": "18:02", "moving": "45:00", "distance": "Not recorded", "speed": "Not recorded", "averagePower": "198 W", "normalizedPower": "205 W", "averageHeart": "139 bpm", "climb": "—", "recorded": "Power, Heart rate", "file": "vana-2026-11-23-1802-ride16.fit", "phone": false}]}
   answer source track with {"found": true, "id": "i0-16", "title": "Mon 23 Nov, 18:02", "subtitle": "45:00", "date": "Mon 23 Nov 2026", "start": "18:02", "moving": "45:00", "distance": "Not recorded", "averagePower": "198 W", "normalizedPower": "205 W", "averageHeart": "139 bpm", "climb": "—", "power": true, "powerLine": "M0 50.0 L1000 45.0", "powerArea": "M0 100 L0 50.0 L1000 45.0 L1000 100 Z", "powerMax": "260 W", "powerAverageY": 48.0, "heart": true, "heartLine": "M0 70.0 L1000 40.0", "heartMax": "158 bpm", "route": false, "routeLine": "", "routeBox": "", "startX": 0, "startY": 0, "endX": 0, "endY": 0}
   tap "tab-activities"
   clock data

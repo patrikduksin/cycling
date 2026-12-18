@@ -53,6 +53,8 @@ shape Ride
   climb: string
   recorded: string
   file: string
+  // Kept only on the phone: its numbers and charts come from its file.
+  phone: bool
 
 shape Rides
   indexing: bool
@@ -114,7 +116,8 @@ component Companion
   mutation looked as shape Device refreshes device
   mutation unlinked as shape Device refreshes device
   derive deviceReady = device.ready
-  resource rides = rides(time.utcOffset) when deviceReady as shape Rides
+  // The device's rides and the rides kept only on the phone; away from the device, those alone.
+  resource rides = rides(time.utcOffset, deviceReady) as shape Rides
   resource today = today() when deviceReady as shape Today
   resource wifi = wifi() when deviceReady as shape Wifi
   mutation scanned as shape Outcome refreshes wifi
@@ -432,8 +435,8 @@ component Companion
                               image "symbol:sf/wifi" color="-exact-tertiary-label" font="-exact-body" aria-label=n.signal
                         footer
                           text wifiNote testId="networks-note"
-                else if e.name == "ride" and rides.rides.filter(x => x.id == e.params.id).length == 0
-                  // Opened from Today away from the bike computer: what the ride's file says.
+                else if e.name == "ride" and rides.rides.filter(x => x.id == e.params.id and not x.phone).length == 0
+                  // A ride kept only on the phone, or opened from Today away from the bike computer: what the ride's file says.
                   header display="flex" align-items="center" padding="8px 16px"
                     text (track.id == e.params.id ? track.title : "Ride") role="heading" aria-level=2
                   list id=`content-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
@@ -466,7 +469,31 @@ component Companion
                           text "Climb" flex=1
                           text track.climb color="-exact-secondary-label" testId="ride-climb"
                         footer
-                          text "Share or delete the ride when the bike computer is connected." testId="ride-offline"
+                          text (rides.rides.filter(x => x.id == e.params.id).length == 0 ? "Share or delete the ride when the bike computer is connected." : "") testId="ride-offline"
+                    for r in rides.rides.filter(x => x.id == e.params.id) key=r.id
+                      section
+                        row
+                          text "On phone" flex=1 testId="ride-on-phone"
+                        footer
+                          text "The bike computer keeps its newest three rides. This phone keeps the rest."
+                      section
+                        if pending(fit) and sharing == r.id
+                          button disabled=true testId="share-fit"
+                            row gap=8 align-items="center"
+                              progress aria-label="Reading"
+                              text "Reading FIT…"
+                        else
+                          button press=shareRide(r.id, r.file) disabled=pending(fit) testId="share-fit"
+                            row gap=8 align-items="center"
+                              image "symbol:share"
+                              text "Share FIT"
+                        footer
+                          text match failure(fit) { case some(f) => f.message, case none => "" } testId="share-error"
+                      section
+                        button press=askHide(r.id) destructive=true disabled=pending(hid) testId="delete-ride"
+                          text "Delete Ride" color="vana.red"
+                        footer
+                          text (hiding == r.id ? message(failure(hid)) : "") testId="delete-error"
                 else if e.name == "ride"
                   for r in rides.rides.filter(x => x.id == e.params.id) key=r.id
                     header display="flex" align-items="center" padding="8px 16px"
@@ -526,21 +553,22 @@ component Companion
                 else
                   header display="flex" align-items="center" padding="8px 16px"
                     text "Activities" role="heading" aria-level=1 flex=1
-                  if not deviceReady
+                  if not deviceReady and rides.rides.length == 0
                     EmptyState(symbol="symbol:sf/bicycle", title="Not Connected", message="The bike computer connects when it is near and on. Then today's workout and your rides show here.")
                   else
                     list id=`content-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                       refresh=reloadWorkouts refreshing=(pending(today) or pending(rides))
-                      section
-                        header
-                          text "Today"
-                        row testId="today"
-                          column flex=1 min-width=0 gap=2
-                            text today.name color=(today.planned ? "-exact-label" : "-exact-secondary-label") testId="today-name"
-                            if today.detail != ""
-                              text today.detail font="-exact-subheadline" color="-exact-secondary-label" testId="today-detail"
-                        footer
-                          text match failure(today) { case some(f) => f.message, case none => "" } testId="today-error"
+                      if deviceReady
+                        section
+                          header
+                            text "Today"
+                          row testId="today"
+                            column flex=1 min-width=0 gap=2
+                              text today.name color=(today.planned ? "-exact-label" : "-exact-secondary-label") testId="today-name"
+                              if today.detail != ""
+                                text today.detail font="-exact-subheadline" color="-exact-secondary-label" testId="today-detail"
+                          footer
+                            text match failure(today) { case some(f) => f.message, case none => "" } testId="today-error"
                       section
                         header
                           text "Rides"
@@ -558,7 +586,7 @@ component Companion
                               image "symbol:heart-fill" color="vana.heart" font="-exact-footnote" aria-label="Heart rate" testId=`ride-${r.id}-heart`
                             image "symbol:forward-chevron"
                         footer
-                          text match failure(rides) { case some(f) => f.message, case none => (rides.indexing and rides.rides.length > 0 ? "Still looking for older rides." : "") } testId="rides-error"
+                          text match failure(rides) { case some(f) => f.message, case none => (not deviceReady ? "The bike computer is not connected. These rides are on this phone." : rides.indexing and rides.rides.length > 0 ? "Still looking for older rides." : "") } testId="rides-error"
       row role="tablist" testId="tabs"
         button role="tab" aria-controls="panel-today" aria-selected=(nav.tab == "today") press=pick("today")
           testId="tab-today" flex=1
@@ -579,7 +607,7 @@ component Companion
         button commandfor="unpair" command="close" testId="unpair-cancel"
           text "Cancel"
       dialog id="hide" role="alertdialog" aria-label="Delete This Ride?"
-        text "The ride disappears from the bike computer and from sync. Its data stays on the bike computer until the bike computer is cleared." testId="hide-text"
+        text "The ride is deleted from this phone and disappears from the bike computer. Its data stays on the bike computer until the bike computer is cleared." testId="hide-text"
         button press=hideNow destructive=true commandfor="hide" command="close" testId="hide-confirm"
           text "Delete"
         button commandfor="hide" command="close" testId="hide-cancel"

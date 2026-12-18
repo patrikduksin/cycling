@@ -1,7 +1,7 @@
 use super::link::tests::device;
 use super::shapes::{ContractValue, Device as View};
 use super::state::{Link, Sync};
-use super::sync::{Fault, Manifest, Read, RideEntry, BACKOFF_MS, PASSES_PER_REFUSAL, MANIFEST, MANIFEST_BAD};
+use super::sync::{phone_id, phone_name, Fault, Listed, Manifest, Read, RideEntry, BACKOFF_MS, PASSES_PER_REFUSAL, MANIFEST, MANIFEST_BAD};
 use super::{Vana, BOND, CLOUD_TOKEN};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
@@ -688,6 +688,48 @@ fn a_ride_id_reused_after_a_journal_clear_is_still_pulled() {
     assert_eq!(phone.heard("GET /api/activities/i0-1.fit"), 2);
     assert_eq!(phone.files["app:/data/ride-ride1-1795480000.fit"], phone.bike.rides[0].fit);
     assert_eq!(phone.manifest().rides.len(), 2, "both rides are kept");
+}
+
+/// The device keeps its newest three card rides once the phone confirmed
+/// them: a ride it stops listing stays kept here and is never asked for.
+#[test]
+fn a_ride_the_device_no_longer_lists_after_its_receipt_stays_on_the_phone() {
+    let card = |id, n: u32, start, receipt| Ride { receipt: Some(receipt), ..ride(id, n, start, fit(100 + n as usize, n as u16)) };
+    let rides = vec![
+        card("b0-1", 1, 1_795_100_000, 11),
+        card("b0-2", 2, 1_795_200_000, 12),
+        card("b0-3", 3, 1_795_300_000, 13),
+        card("b0-4", 4, 1_795_400_000, 14),
+    ];
+    let mut phone = Phone::new(Bike { rides, ..Bike::default() }, true);
+    phone.near().pass();
+    assert_eq!(phone.heard("POST /api/synced"), 4, "each card ride confirmed by its receipt");
+    phone.bike.rides.remove(0);
+    phone.ride_ends().pass();
+    let m = phone.manifest();
+    assert_eq!(kept(&m, "ride1-1795100000").0, None);
+    assert_eq!(phone.heard("GET /api/activities/b0-1.fit"), 1, "never asked for again");
+    assert_eq!(phone.files["app:/data/ride-ride1-1795100000.fit"], fit(101, 1));
+    let listed: Vec<Listed> = phone.bike.rides.iter().map(|r| Listed { id: r.id.into(), ride: r.ride, start: r.start }).collect();
+    assert_eq!(m.phone_only(&listed), ["ride1-1795100000"]);
+    assert_eq!(m.kept_as(&phone_id("ride1-1795100000")), Some("ride1-1795100000"));
+    assert_eq!(m.kept_as("b0-1"), Some("ride1-1795100000"));
+}
+
+#[test]
+fn a_phone_only_id_names_only_a_plain_kept_name_and_forgetting_keeps_the_rest() {
+    assert_eq!(phone_name(&phone_id("ride5-1795100000")), Some("ride5-1795100000"));
+    assert_eq!(phone_name("b0-5"), None, "a device id");
+    assert_eq!(phone_name("phone-../sync.json"), None);
+    let mut m: Manifest = serde_json::from_value(json!({ "rides": {
+        "ride5-1795100000": { "state": "kept", "id": "b0-5", "confirm": null, "uploaded": true },
+        "ride6-1795200000": { "state": "waiting", "fault": "device", "why": "busy", "attempts": 1, "next_ms": 0 }
+    } }))
+    .unwrap();
+    assert_eq!(m.forget_kept("ride6-1795200000"), None, "only a kept ride");
+    assert!(matches!(m.forget_kept("ride5-1795100000"), Some(RideEntry::Kept { .. })));
+    assert_eq!(m.rides.len(), 1);
+    assert!(m.phone_only(&[]).is_empty());
 }
 
 #[test]

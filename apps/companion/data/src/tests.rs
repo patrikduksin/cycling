@@ -226,6 +226,7 @@ fn rides_are_dated_in_the_phones_zone_newest_first() {
                 climb: "412 m".into(),
                 recorded: "GPS, Power".into(),
                 file: "vana-2026-11-24-0712-ride17.fit".into(),
+                phone: false,
             },
             Ride {
                 id: "i0-16".into(),
@@ -244,6 +245,7 @@ fn rides_are_dated_in_the_phones_zone_newest_first() {
                 climb: "—".into(),
                 recorded: "Heart rate".into(),
                 file: "vana-ride16.fit".into(),
+                phone: false,
             },
         ],
     };
@@ -275,6 +277,7 @@ fn a_ride_across_midnight_in_utc_takes_the_local_day() {
         climb: "—".into(),
         recorded: "Time only".into(),
         file: "vana-2026-11-24-1720-ride2.fit".into(),
+        phone: false,
     };
     assert_eq!(v, Rides { indexing: true, rides: vec![ride] }.to_value());
 }
@@ -681,4 +684,133 @@ fn a_ride_cut_short_whose_clock_stepped_back_has_no_moving_time() {
     let record = |ts| crate::fit::Record { ts: Some(ts), ..Default::default() };
     let activity = crate::fit::Activity { records: vec![record(1_000), record(400)], session: None };
     assert_eq!(track::Ride::of(&activity).moving_s, None);
+}
+
+/// The device lists ride 17, which the phone keeps too; the phone also
+/// keeps rides 16 and 5, which the device no longer lists.
+const LISTS_17: &str = r#"{"indexing":false,"activities":[{"id":"f12-17","ride":17,"medium":"bulk","start":1795500720,"duration_s":6130,"distance_m":48312,"gps":true,"power":true,"heart":false,"end":"stopped","unsaved":false}]}"#;
+
+fn ids(answer: Result<Answer, DataError>) -> Vec<String> {
+    let Ok(Answer::Now(v)) = answer else { panic!("{answer:?}") };
+    Rides::from_value(&v).unwrap().rides.into_iter().map(|r| r.id).collect()
+}
+
+fn with_kept(mut bench: Bench) -> Bench {
+    bench.vana.record = Record::Read(serde_json::from_value(kept_rides()).unwrap());
+    bench
+}
+
+#[test]
+fn activities_lists_the_devices_rides_and_the_rides_only_the_phone_keeps_newest_first() {
+    let mut bench = with_kept(Bench::connected());
+    let answer = bench.run("rides", &[Value::Number(60.0), Value::Bool(true)], &[&ok(LISTS_17)]);
+    let Ok(Answer::Now(v)) = &answer else { panic!("{answer:?}") };
+    let rides = Rides::from_value(v).unwrap();
+    let shown: Vec<(&str, &str, bool)> = rides.rides.iter().map(|r| (r.id.as_str(), r.subtitle.as_str(), r.phone)).collect();
+    assert_eq!(
+        shown,
+        [
+            ("f12-17", "1:42:10 · 48.3 km", false),
+            ("phone-ride16-1795400000", "On phone", true),
+            ("phone-ride5-f1-5", "On phone", true),
+        ],
+        "ride 17 once, from the device; a phone ride without a start last"
+    );
+    assert_eq!(rides.rides[1].title, "Mon 23 Nov, 03:13");
+    assert_eq!(rides.rides[1].file, "vana-2026-11-23-0313-ride16.fit");
+    assert_eq!(rides.rides[2].title, "Ride 5");
+    assert_eq!(bench.heard.len(), 1, "one list, no ride asked for");
+}
+
+#[test]
+fn away_from_the_bike_computer_activities_lists_the_rides_on_the_phone_and_asks_nothing() {
+    let mut bench = with_kept(Bench::bonded());
+    let away = ids(bench.run("rides", &[Value::Number(0.0), Value::Bool(false)], &[]));
+    assert_eq!(away, ["phone-ride17-1795500720", "phone-ride16-1795400000", "phone-ride5-f1-5"]);
+    let mut bench = with_kept(Bench::connected());
+    assert_eq!(ids(bench.run("rides", &[Value::Number(0.0), Value::Bool(false)], &[])).len(), 3, "a device not ready yet");
+    assert!(bench.heard.is_empty());
+}
+
+#[test]
+fn a_phone_only_ride_charts_and_shares_from_its_file_and_never_asks_the_bike_computer() {
+    let mut bench = with_kept(Bench::connected());
+    let id = "phone-ride16-1795400000";
+    let args = [Value::str(id), Value::Number(0.0)];
+    let read = storage_op(bench.vana.answer(&mut bench.store, "track", &args));
+    assert_eq!(read["args"]["path"], "app:/data/ride-ride16-1795400000.fit");
+    let fit = vana_ride(true, true);
+    assert_eq!(bench.vana.parse(&mut bench.store, "track", &args, file(&fit)), Ok(Answer::Now(charted(id, &fit, 0))));
+
+    let share = [Value::str(id), Value::str("vana-2026-11-23-0233-ride16.fit")];
+    let read = storage_op(bench.vana.answer(&mut bench.store, "fit", &share));
+    assert_eq!(read, json!({ "version": 1, "op": "fs.readFile", "args": { "path": "app:/data/ride-ride16-1795400000.fit" } }));
+    let write = storage_op(bench.vana.parse(&mut bench.store, "fit", &share, file(&fit)));
+    assert_eq!(write["op"], "fs.writeFile");
+    assert_eq!(write["args"]["path"], "app:/cache/vana-2026-11-23-0233-ride16.fit");
+    assert_eq!(serde_json::from_value::<Vec<u8>>(write["args"]["bytes"].clone()).unwrap(), fit);
+    let want = Fit { path: "app:/cache/vana-2026-11-23-0233-ride16.fit".into() };
+    assert_eq!(bench.vana.parse(&mut bench.store, "fit", &share, Outcome::Storage(b"null".to_vec())), Ok(Answer::Now(want.to_value())));
+
+    let gone = [Value::str("phone-ride99-1795000000"), Value::Number(0.0)];
+    assert_eq!(bench.vana.answer(&mut bench.store, "track", &gone), Err(DataError::Unavailable("This phone no longer has the ride's file.".into())));
+    let lost = [Value::str("phone-ride5-f1-5"), Value::Number(0.0)];
+    storage_op(bench.vana.answer(&mut bench.store, "track", &lost));
+    let missing = Outcome::Storage(json!({ "error": "ENOENT" }).to_string().into_bytes());
+    assert_eq!(bench.vana.parse(&mut bench.store, "track", &lost, missing), Err(DataError::Unavailable("This phone no longer has the ride's file.".into())));
+    assert!(bench.heard.is_empty(), "the bike computer is never asked: {:?}", bench.heard);
+}
+
+#[test]
+fn deleting_a_phone_only_ride_forgets_it_then_removes_its_file() {
+    let mut bench = with_kept(Bench::connected());
+    let id = [Value::str("phone-ride16-1795400000")];
+    let write = storage_op(bench.vana.answer(&mut bench.store, "hide", &id));
+    assert_eq!(write["op"], "fs.atomicWriteFile");
+    assert_eq!(write["args"]["path"], "app:/data/sync.json");
+    let bytes: Vec<u8> = serde_json::from_value(write["args"]["bytes"].clone()).unwrap();
+    let written: Json = serde_json::from_slice(&bytes).unwrap();
+    assert!(written["rides"].get("ride16-1795400000").is_none() && written["rides"].get("ride17-1795500720").is_some(), "{written}");
+    let rm = storage_op(bench.vana.parse(&mut bench.store, "hide", &id, Outcome::Storage(b"null".to_vec())));
+    assert_eq!(rm, json!({ "version": 1, "op": "fs.rm", "args": { "path": "app:/data/ride-ride16-1795400000.fit" } }));
+    assert_eq!(bench.vana.parse(&mut bench.store, "hide", &id, Outcome::Storage(b"null".to_vec())), Ok(Answer::Now(Done { ok: true, text: "Deleted the ride".into() }.to_value())));
+    assert!(bench.heard.is_empty());
+    let Record::Read(m) = &bench.vana.record else { panic!() };
+    assert!(!m.rides.contains_key("ride16-1795400000"));
+}
+
+#[test]
+fn a_delete_whose_manifest_write_fails_keeps_the_ride() {
+    let mut bench = with_kept(Bench::bonded());
+    let id = [Value::str("phone-ride16-1795400000")];
+    storage_op(bench.vana.answer(&mut bench.store, "hide", &id));
+    let full = Outcome::Storage(json!({ "error": "ENOSPC" }).to_string().into_bytes());
+    assert_eq!(bench.vana.parse(&mut bench.store, "hide", &id, full), Err(DataError::Unavailable("This phone could not delete the ride (ENOSPC).".into())));
+    let Record::Read(m) = &bench.vana.record else { panic!() };
+    assert_eq!(m.kept_as("f9-16"), Some("ride16-1795400000"), "still kept, its file untouched");
+}
+
+#[test]
+fn deleting_a_device_ride_hides_it_there_and_removes_the_phones_copy() {
+    let mut bench = with_kept(Bench::connected());
+    bench.run("rides", &[Value::Number(0.0), Value::Bool(true)], &[&ok(LISTS_17)]).unwrap();
+    let answer = bench.run("hide", &[Value::str("f12-17")], &[&reply("202 Accepted", r#"{"hidden":"f12-17"}"#)]);
+    assert_eq!(answer, Ok(Answer::Now(Done { ok: true, text: "Deleted the ride".into() }.to_value())));
+    assert_eq!(bench.heard[1]["path"], "/api/activities/f12-17");
+    assert_eq!(bench.saved.as_ref().unwrap()["op"], "fs.rm");
+    assert_eq!(bench.saved.as_ref().unwrap()["args"]["path"], "app:/data/ride-ride17-1795500720.fit");
+    let Record::Read(m) = &bench.vana.record else { panic!() };
+    assert_eq!(m.kept_as("f12-17"), None);
+}
+
+#[test]
+fn today_opens_the_newest_ride_as_phone_only_once_the_device_no_longer_lists_it() {
+    let mut bench = with_kept(Bench::connected());
+    let none = r#"{"indexing":false,"activities":[]}"#;
+    bench.run("rides", &[Value::Number(0.0), Value::Bool(true)], &[&ok(none)]).unwrap();
+    let args = [Value::Number(0.0)];
+    storage_op(bench.vana.answer(&mut bench.store, "latest", &args));
+    let fit = vana_ride(false, true);
+    let want = charted("phone-ride17-1795500720", &fit, 0);
+    assert_eq!(bench.vana.parse(&mut bench.store, "latest", &args, file(&fit)), Ok(Answer::Now(want)));
 }

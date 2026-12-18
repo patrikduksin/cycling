@@ -1,5 +1,7 @@
 use super::*;
-use crate::kept::course::{delete, load, load_turns, save as save_course, save_turns};
+use crate::kept::course::{Files, delete, load, load_turns, save as save_course, save_turns};
+
+const LEGACY: Files = Files::LEGACY;
 use crate::ride::course::tests::{at as point_at, road};
 use crate::ride::course::turns::tests::{
     KEPT, arc, bends, block, build, curved_ring, extended, hairpin, join, path, ring,
@@ -257,9 +259,9 @@ impl ReadWrite for Cut {
 /// they are stored and its own.
 fn reread(region: &mut Region) -> (Box<Course>, Option<Vec<[u8; RECORD]>>) {
     let mut course = Box::new(Course::empty());
-    load(region, &mut course).unwrap();
+    load(region, LEGACY, &mut course).unwrap();
     let mut turns = vec![Turn::default(); TURNS];
-    let stored = load_turns(region, key(&course), &mut turns).unwrap();
+    let stored = load_turns(region, LEGACY, key(&course), &mut turns).unwrap();
     (course, stored.map(|stored| records(&turns[..stored.count])))
 }
 
@@ -271,16 +273,16 @@ fn a_cut_at_any_write_never_gives_a_course_another_courses_turns() {
     let (old, old_turns) = uploaded(&extended(&ring(20.0, 270.0, 5.0), 12_000.0));
     let (new, new_turns) = uploaded(&extended(&hairpin(30.0, 5.0), 3_000.0));
     let mut region = formatted();
-    save_course(&mut region, &old).unwrap();
-    save_turns(&mut region, key(&old), &old_turns, false).unwrap();
+    save_course(&mut region, LEGACY, &old).unwrap();
+    save_turns(&mut region, LEGACY, key(&old), &old_turns, false).unwrap();
     let mut seen = std::collections::BTreeSet::new();
     for writes in 0.. {
         let mut media = Cut {
             region: region.clone(),
             writes,
         };
-        let done = save_course(&mut media, &new).is_ok()
-            && save_turns(&mut media, key(&new), &new_turns, false).is_ok();
+        let done = save_course(&mut media, LEGACY, &new).is_ok()
+            && save_turns(&mut media, LEGACY, key(&new), &new_turns, false).is_ok();
         let (course, turns) = reread(&mut media.region);
         let is_new = course.points() == new.points();
         assert!(is_new || course.points() == old.points(), "{writes} writes");
@@ -319,16 +321,16 @@ fn turns_file(region: &mut Region) -> Option<files::Entry> {
 fn a_course_without_its_own_turns_reads_none() {
     let (first, first_turns) = uploaded(&extended(&ring(20.0, 270.0, 5.0), 12_000.0));
     let mut region = formatted();
-    save_course(&mut region, &first).unwrap();
+    save_course(&mut region, LEGACY, &first).unwrap();
     assert_eq!(reread(&mut region).1, None);
-    save_turns(&mut region, key(&first), &first_turns, false).unwrap();
+    save_turns(&mut region, LEGACY, key(&first), &first_turns, false).unwrap();
     assert_eq!(reread(&mut region).1, Some(records(&first_turns)));
     let (second, _) = uploaded(&extended(&hairpin(30.0, 5.0), 3_000.0));
-    save_course(&mut region, &second).unwrap();
+    save_course(&mut region, LEGACY, &second).unwrap();
     assert_eq!(reread(&mut region).1, None);
-    delete(&mut region).unwrap();
+    delete(&mut region, LEGACY).unwrap();
     assert_eq!(turns_file(&mut region), None);
-    delete(&mut region).unwrap();
+    delete(&mut region, LEGACY).unwrap();
 }
 
 #[test]
@@ -342,7 +344,7 @@ fn a_damaged_turns_file_reads_none() {
         damaged[at] ^= 0x10;
         let mut region = formatted();
         put(&mut region, "course-turns.dat", &damaged);
-        let read = load_turns(&mut region, key(&course), &mut list);
+        let read = load_turns(&mut region, LEGACY, key(&course), &mut list);
         assert_eq!(read, Ok(None), "byte {at}");
     }
     for length in [0, 1, HEADER, bytes.len() - 1] {
@@ -545,7 +547,7 @@ fn a_track_the_ring_cannot_hold_is_scanned_when_placed() {
     let (course, _) = build(&track, Builder::new(), &mut finding);
     assert_eq!(finding.finish(&course), None);
     let mut region = formatted();
-    save_course(&mut region, &course).unwrap();
+    save_course(&mut region, LEGACY, &course).unwrap();
     assert_eq!(reread(&mut region).1, None);
     let line = framed(course.points());
     let scanned = crate::ride::course::turns::tests::turns_of(&line);

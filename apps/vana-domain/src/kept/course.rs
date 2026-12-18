@@ -1,15 +1,52 @@
-use super::{RETRY_MS, StoreError};
+//! The files one kept course is in: its points (`ride::course`) and the
+//! turns found as it uploaded (`ride::course::stored`), each written in one
+//! atomic commit. [`super::library`] decides which course is in which files.
+use super::StoreError;
 use crate::ride::course::stored::{self, Stored};
 use crate::ride::course::turns::Turn;
-use crate::ride::course::{Course, DecodeError, decode, encode};
+use crate::ride::course::{Course, DecodeError, Summary, decode, encode, summarize};
 use device_api::bulk::{ReadWrite, SECTOR_SIZE};
 use firmware_services::checksum::Crc32;
 use firmware_services::{files, volume};
 
-const FILE: &str = "course.dat";
-const TURNS_FILE: &str = "course-turns.dat";
+/// The files of one course: slot 0 is `course.dat` and `course-turns.dat`,
+/// where VANA kept its one course before the library; slot `n` is
+/// `course-n.dat` and `course-n-turns.dat`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Files(u8);
 
-fn error(error: files::Error) -> StoreError {
+impl Files {
+    /// The single course's files, which the library reads but never writes.
+    pub const LEGACY: Self = Self(0);
+
+    pub const fn slot(slot: u8) -> Self {
+        Self(slot)
+    }
+
+    pub const fn number(self) -> u8 {
+        self.0
+    }
+
+    fn course(self) -> files::Name {
+        self.name("")
+    }
+
+    fn turns(self) -> files::Name {
+        self.name("-turns")
+    }
+
+    fn name(self, suffix: &str) -> files::Name {
+        use core::fmt::Write;
+        let mut text = heapless::String::<{ files::NAME }>::new();
+        let _ = match self.0 {
+            0 => write!(text, "course{suffix}.dat"),
+            n => write!(text, "course-{n}{suffix}.dat"),
+        };
+        files::Name::new(&text).expect("a valid file name")
+    }
+}
+
+pub(super) fn error(error: files::Error) -> StoreError {
     use device_api::bulk::Error as Media;
     match error {
         files::Error::Media(Media::Failed) | files::Error::Stale => StoreError::Media,
@@ -19,7 +56,7 @@ fn error(error: files::Error) -> StoreError {
     }
 }
 
-fn open<'a, M: ReadWrite>(
+pub(super) fn open<'a, M: ReadWrite>(
     media: &'a mut M,
     sector: &mut files::Sector,
 ) -> Result<volume::Volume<'a, M>, StoreError> {
@@ -29,20 +66,20 @@ fn open<'a, M: ReadWrite>(
     })
 }
 
-fn name() -> files::Name {
-    files::Name::new(FILE).expect("a valid file name")
-}
-
-/// The stored course into `course`; empty when the store has none.
-pub fn load(media: &mut impl ReadWrite, course: &mut Course) -> Result<(), StoreError> {
-    course.clear();
+/// Hand the file `name`, of its length, to `decode` with a reader of it;
+/// `None` without the file.
+fn read_file<T>(
+    media: &mut impl ReadWrite,
+    name: &files::Name,
+    decode: impl FnOnce(u32, &mut dyn FnMut(u32, &mut [u8]) -> Result<(), files::Error>) -> T,
+) -> Result<Option<T>, StoreError> {
     let mut sector = [0; SECTOR_SIZE];
     let mut store = open(media, &mut sector)?;
     let dir = files::mount(&mut store, &mut sector).map_err(error)?;
-    let Some(entry) = dir.find(&mut store, &name(), &mut sector).map_err(error)? else {
-        return Ok(());
+    let Some(entry) = dir.find(&mut store, name, &mut sector).map_err(error)? else {
+        return Ok(None);
     };
-    let read = |offset: u32, out: &mut [u8]| -> Result<(), files::Error> {
+    let mut read = |offset: u32, out: &mut [u8]| -> Result<(), files::Error> {
         let mut sector = [0; SECTOR_SIZE];
         let n = dir.read(&mut store, &entry, offset, out, &mut sector)?;
         if n == out.len() {
@@ -51,8 +88,12 @@ pub fn load(media: &mut impl ReadWrite, course: &mut Course) -> Result<(), Store
             Err(files::Error::Range)
         }
     };
-    match decode(entry.length, read, course) {
-        Ok(()) => Ok(()),
+    Ok(Some(decode(entry.length, &mut read)))
+}
+
+fn decoded<T>(result: Result<T, DecodeError<files::Error>>) -> Result<T, StoreError> {
+    match result {
+        Ok(value) => Ok(value),
         Err(DecodeError::Read(files::Error::Range)) | Err(DecodeError::Damaged) => {
             Err(StoreError::Damaged)
         }
@@ -60,15 +101,40 @@ pub fn load(media: &mut impl ReadWrite, course: &mut Course) -> Result<(), Store
     }
 }
 
-/// Store `course`, replacing the file there in one atomic commit. A store
-/// the host has not formatted is not formatted here.
-pub fn save(media: &mut impl ReadWrite, course: &Course) -> Result<(), StoreError> {
-    write(media, &name(), |put| encode(course, put))
+/// The course in `files` into `course`; empty when there is none.
+pub fn load(
+    media: &mut impl ReadWrite,
+    files: Files,
+    course: &mut Course,
+) -> Result<(), StoreError> {
+    course.clear();
+    match read_file(media, &files.course(), |length, read| {
+        decode(length, read, &mut *course)
+    })? {
+        None => Ok(()),
+        Some(result) => decoded(result),
+    }
+}
+
+/// What a library lists of the course in `files`, read without holding its
+/// points; `None` when there is none.
+pub fn summary(media: &mut impl ReadWrite, files: Files) -> Result<Option<Summary>, StoreError> {
+    read_file(media, &files.course(), |length, read| {
+        summarize(length, read)
+    })?
+    .map(decoded)
+    .transpose()
+}
+
+/// Store `course` in `files`, replacing the file there in one atomic
+/// commit. A store the host has not formatted is not formatted here.
+pub fn save(media: &mut impl ReadWrite, files: Files, course: &Course) -> Result<(), StoreError> {
+    write(media, &files.course(), |put| encode(course, put))
 }
 
 /// Write the file `encode` gives, twice: once for its length and CRC, then
 /// to the store.
-fn write(
+pub(super) fn write(
     media: &mut impl ReadWrite,
     name: &files::Name,
     encode: impl Fn(&mut dyn FnMut(&[u8])),
@@ -111,166 +177,58 @@ fn write(
     Ok(())
 }
 
-fn turns_name() -> files::Name {
-    files::Name::new(TURNS_FILE).expect("a valid file name")
-}
-
-/// The turns stored for the course `key` into `turns`: how many, or `None`
-/// when there are none of this course's that decode.
+/// The turns stored in `files` for the course `key` into `turns`: how
+/// many, or `None` when there are none of this course's that decode.
 pub fn load_turns(
     media: &mut impl ReadWrite,
+    files: Files,
     key: u32,
     turns: &mut [Turn],
 ) -> Result<Option<Stored>, StoreError> {
-    let mut sector = [0; SECTOR_SIZE];
-    let mut store = open(media, &mut sector)?;
-    let dir = files::mount(&mut store, &mut sector).map_err(error)?;
-    let Some(entry) = dir
-        .find(&mut store, &turns_name(), &mut sector)
-        .map_err(error)?
-    else {
-        return Ok(None);
-    };
-    let read = |offset: u32, out: &mut [u8]| -> Result<(), files::Error> {
-        let mut sector = [0; SECTOR_SIZE];
-        let n = dir.read(&mut store, &entry, offset, out, &mut sector)?;
-        if n == out.len() {
-            Ok(())
-        } else {
-            Err(files::Error::Range)
-        }
-    };
-    match stored::decode(entry.length, read, turns) {
-        Ok(stored) => Ok(stored.filter(|stored| stored.key == key)),
-        Err(files::Error::Range) => Ok(None),
-        Err(failed) => Err(error(failed)),
+    let read = read_file(media, &files.turns(), |length, read| {
+        stored::decode(length, read, turns)
+    })?;
+    match read {
+        None | Some(Err(files::Error::Range)) => Ok(None),
+        Some(Ok(stored)) => Ok(stored.filter(|stored| stored.key == key)),
+        Some(Err(failed)) => Err(error(failed)),
     }
 }
 
-/// Store `turns` of the course `key`, replacing the file there in one
-/// atomic commit.
+/// Store `turns` of the course `key` in `files`, replacing the file there
+/// in one atomic commit.
 pub fn save_turns(
     media: &mut impl ReadWrite,
+    files: Files,
     key: u32,
     turns: &[Turn],
     full: bool,
 ) -> Result<(), StoreError> {
-    write(media, &turns_name(), |put| {
+    write(media, &files.turns(), |put| {
         stored::encode(key, turns, full, put)
     })
 }
 
-/// Remove the stored turns.
-pub fn delete_turns(media: &mut impl ReadWrite) -> Result<(), StoreError> {
-    remove(media, &turns_name())
+/// Remove the turns stored in `files`.
+pub fn delete_turns(media: &mut impl ReadWrite, files: Files) -> Result<(), StoreError> {
+    remove(media, &files.turns())
 }
 
-/// Remove the course, and then the turns stored beside it. A cut between
-/// leaves turns that name no course.
-pub fn delete(media: &mut impl ReadWrite) -> Result<(), StoreError> {
-    remove(media, &name())?;
-    if let Err(error) = delete_turns(media) {
+/// Remove the course in `files`, and then the turns stored beside it. A
+/// cut between leaves turns that name no course.
+pub fn delete(media: &mut impl ReadWrite, files: Files) -> Result<(), StoreError> {
+    remove(media, &files.course())?;
+    if let Err(error) = delete_turns(media, files) {
         log::warn!(target: "sdk.course", "turns_not_deleted error={error:?}");
     }
     Ok(())
 }
 
-fn remove(media: &mut impl ReadWrite, name: &files::Name) -> Result<(), StoreError> {
+pub(super) fn remove(media: &mut impl ReadWrite, name: &files::Name) -> Result<(), StoreError> {
     let mut sector = [0; SECTOR_SIZE];
     let mut store = open(media, &mut sector)?;
     match files::delete(&mut store, name, &mut sector) {
         Ok(()) | Err(files::Error::NotFound) => Ok(()),
         Err(failed) => Err(error(failed)),
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Store {
-    /// Not read yet, or the course in memory is not the stored one.
-    #[default]
-    Unread,
-    /// The course in memory is the stored one, or there is none.
-    Kept,
-    /// No card, no FILES volume or no formatted file store.
-    Unavailable,
-    /// A file is there that does not decode; it stays until replaced.
-    Damaged,
-}
-
-impl Store {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Unread => "reading",
-            Self::Kept => "kept",
-            Self::Unavailable => "unavailable",
-            Self::Damaged => "damaged",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Kept {
-    pub store: Store,
-    retry_at: u64,
-    /// The bulk medium was usable at the last service.
-    card_ready: bool,
-}
-
-state!(Kept {
-    store,
-    retry_at,
-    card_ready,
-});
-
-#[derive(Clone, Copy, Debug)]
-pub struct Seen {
-    /// The bulk medium is usable.
-    pub ready: bool,
-    pub uploading: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Out {
-    pub read: bool,
-}
-
-impl Kept {
-    /// The result of reading or writing the stored course.
-    fn took(&mut self, result: Result<(), StoreError>, now: u64) {
-        self.store = match result {
-            Ok(()) => Store::Kept,
-            Err(StoreError::Media) => {
-                self.retry_at = now.saturating_add(RETRY_MS);
-                Store::Unread
-            }
-            Err(StoreError::Damaged) => Store::Damaged,
-            // The course never reads `Foreign`.
-            Err(StoreError::Unavailable | StoreError::Full | StoreError::Foreign) => {
-                Store::Unavailable
-            }
-        };
-    }
-
-    pub fn service(
-        &mut self,
-        seen: Seen,
-        media: &mut impl ReadWrite,
-        course: &mut Course,
-        now: u64,
-    ) -> Out {
-        let Seen { ready, uploading } = seen;
-        if ready && !self.card_ready && self.store == Store::Unavailable {
-            self.store = Store::Unread;
-        }
-        self.card_ready = ready;
-        if self.store != Store::Unread || uploading || now < self.retry_at {
-            return Out::default();
-        }
-        let result = load(media, course);
-        if let Err(error) = result {
-            log::warn!(target: "sdk.course", "load_failed error={error:?}");
-        }
-        self.took(result, now);
-        Out { read: true }
     }
 }

@@ -573,11 +573,31 @@ time on target.
 
 ### Course
 
-A course is a planned route the rider loads from the phone page (`PUT
-/api/course` with a GPX file). VANA keeps one, as `course.dat` on the FILES
-volume (stored by [kept/course.rs](../apps/vana-domain/src/kept/course.rs), its bytes
-defined in [ride/course.rs](../apps/vana-domain/src/ride/course.rs)), and reads it back at boot and when the card becomes
-ready. In memory it is up to 2,048 points in PSRAM beside the breadcrumb. The
+A course is a planned route the rider loads from the phone (a GPX file).
+VANA keeps a library of up to five on the FILES volume
+([kept/library.rs](../apps/vana-domain/src/kept/library.rs)), each in files
+of its own ([kept/course.rs](../apps/vana-domain/src/kept/course.rs), its
+bytes defined in [ride/course.rs](../apps/vana-domain/src/ride/course.rs)),
+and one of them, the active course, is the course loaded. VANA reads the
+library and the active course back at boot and when the card becomes ready.
+In memory the loaded course is up to 2,048 points in PSRAM beside the
+breadcrumb; the library is its small index.
+
+| Route | Answer |
+| --- | --- |
+| `GET /api/courses` | 200 `{"store","max":5,"courses":[...]}`, each `{"id","name","distance_m","ascent_m","source","active","start_lat","start_lon"}`, oldest first |
+| `PUT /api/courses?name=<n>[&source=<s>][&replace=<id>]` | 201 and the new entry, not active unless it replaces the active course; 409 `{"error":"library_full","max":5}` when five are kept and no `replace`; 404 for an unknown `replace`; 400 for an unknown `source` (`gpx`, `strava-route`, `strava-segment`) |
+| `DELETE /api/courses/<id>` | 204, or 404; removing the active course leaves none loaded |
+| `GET /api/course` | the loaded (active) course, for the device's page |
+| `PUT /api/course` | adds the course and makes it active, in place of the active course when five are kept (the oldest without one) |
+| `DELETE /api/course` | removes the active course |
+
+A course's name is the file's first `<name>` outside a point (its
+metadata's, track's or route's), else the upload's `name`, else
+`COURSE <id>`, kept to 24 characters. Its ascent comes from the kept track's
+or route's `<ele>` values, a rise counted only once it passes 5 m so GPS
+noise adds nothing, and is 0 without elevations. A full FILES store answers
+507 `{"error":"full"}`. The
 upload streams through `ride::course::gpx`, which takes the first track of
 two points or more (or, without one, the first such route), joins a track's
 segments and refuses the whole file when a
@@ -586,12 +606,32 @@ remain. Points closer than 5 m to the last one kept are dropped, and a full
 list is thinned in place, keeping a point wherever dropping it would move the
 line more than a tolerance (4 m, doubled only when a pass frees too little), so
 a course of any length fits and keeps its shape: a 200 km winding road stays
-within 26 m of the road. The upload replaces
-the file in one atomic commit only once the whole body has read as a course;
-an upload that fails, or that the phone cuts off, leaves the stored course,
-which VANA then reads back. Body bytes count as activity, so a slow upload
-does not end the phone session as idle. `DELETE /api/course` removes it. Without a card, a
+within 26 m of the road. The upload joins
+the library only once the whole body has read as a course;
+an upload that fails, or that the phone cuts off, leaves the library as it
+was, and VANA reads the active course back. Body bytes count as activity, so a slow upload
+does not end the phone session as idle. Without a card, a
 FILES volume or a formatted store, no course is kept.
+
+Each course is in a slot: `course-<n>.dat` and `course-<n>-turns.dat`, `n`
+from 1 to 6, one more slot than courses, so a new course is always written
+to a slot no entry uses. `courses.dat` lists the entries and the active one
+(its bytes are in the module doc of `kept/library.rs`, version 1). A change
+writes the course, then its turns, then the index in its own atomic commit,
+and only then removes the files of a course the index no longer lists, so a
+power cut at any write leaves the library before or after the change, with
+at most files no entry names, which the next course in that slot replaces.
+Each entry holds its course's key, so a slot's file that is not its own
+reads as damaged. A card from before the library has its one course in
+`course.dat` and `course-turns.dat` and no `courses.dat`: that course is the
+library's one entry, active, read in place; the index the first change
+writes lists it there, and only an index that no longer lists it removes
+the files. A `courses.dat` of another version is foreign: no course loads
+and nothing is written over it. One of this version that does not decode
+lists nothing until a new course replaces it.
+
+The terminal's `COURSE` lists the library and `COURSE SELECT <id>|NONE`
+makes a course the loaded one, as the device's ROUTES page will.
 
 | Bytes | Field |
 | --- | --- |
@@ -619,9 +659,9 @@ its neighbours swings by a metre or more at most of them. Each turn is found
 in metres along the full track and moved onto the course as kept, in
 proportion between the kept points either side; the gates' turns land within
 3 m of where the full track's point projects onto the kept course. The turns
-are written as `course-turns.dat` once `course.dat` is committed, and removed
-with it. The file store commits one file at a time, so the turns name their
-course by its key: the CRC that ends `course.dat`. Turns left by a cut
+are written to the slot's turns file once its course file is committed, and
+removed with it. The file store commits one file at a time, so the turns name
+their course by its key: the CRC that ends the course's file. Turns left by a cut
 between the two writes are not that course's. A course without its own turns, or with a turns file that does
 not decode, has them found by scanning the course as kept when it is placed;
 so does a course whose scan at upload needed more than the 512
@@ -640,7 +680,7 @@ after the end of the last stored one.
 | 5 | header length, 16 |
 | 6 | turn length, 12 |
 | 7 | flags: 1, the course has more turns than are stored; other bits zero |
-| 8..12 | the course's key: the CRC that ends `course.dat` |
+| 8..12 | the course's key: the CRC that ends the course's file |
 | 12..14 | turns `n`, up to 1024 (u16) |
 | 14..16 | zero |
 | 16.. | `n` turns of 12 bytes, in order along the course: from and to in millimetres along the course as kept (u32 each), kind (0 none, 1 left, 2 right, 3 sharp left, 4 sharp right, 5 U-turn), flags (1 two corners, 2 cornered), two zero bytes |

@@ -20,9 +20,28 @@
 //!
 //! The device serves the pre-gzipped web client, small JSON and FIT files
 //! streamed from the ride journal through `ride::fit`, two passes per file so
-//! `Content-Length` is exact. It takes two uploads. A GPX course, `PUT
-//! /api/course`, is read as it streams in through `ride::course::gpx` into
-//! the course beside the breadcrumb and then stored on FILES. A workout, `PUT
+//! `Content-Length` is exact. It takes two uploads. A GPX course is read as
+//! it streams in through `ride::course::gpx` into the course beside the
+//! breadcrumb, with its turns and ascent, and then joins the library of up
+//! to five courses on FILES (`kept::library`):
+//!
+//! - `GET /api/courses` lists them: `{"store":..,"max":5,"courses":[..]}`,
+//!   each `{"id","name","distance_m","ascent_m","source","active",
+//!   "start_lat","start_lon"}`, oldest first.
+//! - `PUT /api/courses?name=<n>[&source=gpx|strava-route|strava-segment]
+//!   [&replace=<id>]` adds one, not active, unless it replaces the active
+//!   one: 201 and its entry. The file's own `<name>` wins over `name`. A
+//!   full library without `replace` answers 409
+//!   `{"error":"library_full","max":5}`; an unknown `replace` 404; a bad
+//!   query 400; a full FILES store 507.
+//! - `DELETE /api/courses/<id>`: 204, or 404 for no such course; the
+//!   active course leaves no course loaded.
+//! - `/api/course` is the device page's one course, the active one: `GET`
+//!   reports it, `PUT` adds a course and makes it active, in place of the
+//!   active one when the library is full (the oldest without one), and
+//!   `DELETE` removes the active course.
+//!
+//! A workout, `PUT
 //! /api/workouts`, is one codec file (`workout::codec`): at most
 //! `ENCODED_MAX` bytes gathered in `Work`, then decoded, validated and stored
 //! as today's workout by `workout::today`, in place of the one before. `GET`
@@ -46,7 +65,6 @@
 
 use super::Runtime;
 use super::commands::NotQueued;
-use super::course::{course_changed, save_turns, upload};
 use super::pace::Touched;
 use super::sync::{CardExport, Confirmed};
 use crate::clock::Zone;
@@ -63,7 +81,6 @@ use firmware_services::http::{Head, query_value};
 use firmware_services::why;
 use vana_domain::kept::hidden::{Hidden, Key};
 use vana_domain::kept::on_phone::OnPhone;
-use vana_domain::kept::{self, course::Store};
 use vana_domain::ride::course::gpx;
 use vana_domain::ride::current::Request as Queued;
 use vana_domain::ride::fit::{self, Export, Flow, Plan, Refusal};
@@ -77,6 +94,8 @@ use vana_domain::workout::codec::{DecodeError, ENCODED_MAX};
 use vana_domain::workout::today::{self, LoadError, StoreError};
 
 mod bond;
+mod courses;
+use courses::Adding;
 pub(in crate::app) mod page;
 mod profile;
 mod retire;
@@ -244,6 +263,7 @@ enum Job {
         id: u32,
         received: u32,
         gpx: gpx::Gpx,
+        adding: Adding,
     },
     /// A workout gathering in `Work::workout`: `received` of the request's
     /// body bytes, which are kept only up to `ENCODED_MAX`.
@@ -987,8 +1007,24 @@ impl Runtime {
             }
             (Method::Delete, "/api/activities") => self.clear_rides(id),
             (Method::Get, "/api/course") => self.course_reply(id),
-            (Method::Put | Method::Post, "/api/course") => self.start_course(request, bulk),
+            (Method::Put | Method::Post, "/api/course") => {
+                self.start_course(request, bulk, Adding::loaded());
+            }
             (Method::Delete, "/api/course") => self.clear_course(id, bulk),
+            (Method::Get, "/api/courses") => self.courses_reply(id, bulk),
+            (Method::Put | Method::Post, "/api/courses") => match Adding::of(&request.query) {
+                Some(adding) => self.start_course(request, bulk, adding),
+                None => self.reply(id, 400, Some(r#"{"error":"query"}"#)),
+            },
+            (Method::Delete, _) if path.starts_with("/api/courses/") => {
+                match path["/api/courses/".len()..].parse::<u32>() {
+                    Ok(course) => self.remove_course(id, course, bulk),
+                    Err(_) => self.reply(id, 404, Some(r#"{"error":"course"}"#)),
+                }
+            }
+            _ if path == "/api/courses" || path.starts_with("/api/courses/") => {
+                self.reply(id, 405, None);
+            }
             (Method::Get, "/api/workouts") => self.workouts_reply(id, bulk),
             (Method::Put | Method::Post, "/api/workouts") => self.start_workout(request),
             (Method::Delete, "/api/workouts") => self.delete_workout(request, bulk),
@@ -1372,168 +1408,6 @@ impl Runtime {
             .work
             .as_deref()
             .is_some_and(|work| matches!(work.job, Job::Course { .. }))
-    }
-
-    fn course_reply(&mut self, id: u32) {
-        let mut json = heapless::String::<128>::new();
-        match self.track.as_deref() {
-            None => {
-                let _ = json.push_str(r#"{"store":"unavailable","loaded":false}"#);
-            }
-            Some(track) if track.course.is_empty() => {
-                let _ = write!(
-                    json,
-                    r#"{{"store":"{}","loaded":false}}"#,
-                    track.kept.store.name()
-                );
-            }
-            Some(track) => {
-                // A course name holds no character JSON escapes.
-                let _ = write!(
-                    json,
-                    r#"{{"store":"{}","loaded":true,"name":"{}","points":{},"distance_m":{}}}"#,
-                    track.kept.store.name(),
-                    track.course.name(),
-                    track.course.points().len(),
-                    track.course.length_m(),
-                );
-            }
-        }
-        self.reply(id, 200, Some(json.as_str()));
-    }
-
-    fn start_course(&mut self, request: &Request, bulk: &mut impl ReadWrite) {
-        let id = request.id;
-        if request.body == 0 {
-            return self.reply(id, 400, Some(r#"{"error":"empty"}"#));
-        }
-        let Some(track) = self.track.as_deref_mut() else {
-            return self.reply(id, 503, Some(r#"{"error":"memory"}"#));
-        };
-        // Until the upload is stored the course in memory is not the stored
-        // one; if it fails, the stored one is read back.
-        track.kept.store = Store::Unread;
-        track.course.clear();
-        course_changed(track, bulk);
-        let mut gpx = gpx::Gpx::new();
-        let (course, mut finding) = upload(track);
-        gpx.start(course, &mut finding);
-        log::info!(target: "phone", "VANA_PHONE course_upload bytes={}", request.body);
-        self.phone.w().job = Job::Course {
-            id,
-            received: 0,
-            gpx,
-        };
-    }
-
-    fn progress_course(&mut self, server: &mut impl Server, bulk: &mut impl ReadWrite, now: u64) {
-        let Job::Course {
-            id,
-            mut received,
-            mut gpx,
-        } = core::mem::replace(&mut self.phone.w().job, Job::Idle)
-        else {
-            return;
-        };
-        let Some(track) = self.track.as_deref_mut() else {
-            return self.reply(id, 503, Some(r#"{"error":"memory"}"#));
-        };
-        let Some(body) = server.request().filter(|r| r.id == id).map(|r| r.body) else {
-            return;
-        };
-        let before = received;
-        // A refused file is still read to its end, so the phone gets the
-        // answer rather than a connection cut while it sends.
-        {
-            let mut piece = [0u8; UPLOAD_PIECE];
-            let (course, mut finding) = upload(track);
-            for _ in 0..UPLOAD_READS {
-                let wanted = (body - received).min(UPLOAD_PIECE as u32) as usize;
-                let n = server.read(id, &mut piece[..wanted]);
-                if n == 0 {
-                    break;
-                }
-                received += n as u32;
-                gpx.feed(&piece[..n], course, &mut finding);
-            }
-        }
-        // A long upload is activity, not an idle session.
-        if received > before
-            && let Some(session) = self.phone.session.as_mut()
-        {
-            session.last_request_ms = now;
-        }
-        if received < body {
-            self.phone.w().job = Job::Course { id, received, gpx };
-            return;
-        }
-        if self.recorder_busy() {
-            return self.refuse_for_ride(id);
-        }
-        let Some(track) = self.track.as_deref_mut() else {
-            return self.reply(id, 503, Some(r#"{"error":"memory"}"#));
-        };
-        let (course, mut finding) = upload(track);
-        let finished = gpx.finish(course, &mut finding);
-        let found = finished.ok().and_then(|()| finding.finish(course));
-        if let Err(refusal) = finished {
-            log::warn!(target: "phone", "VANA_PHONE course_refused reason={refusal:?}");
-            return self.reply(
-                id,
-                422,
-                Some(match refusal {
-                    gpx::Refusal::Coordinates => r#"{"error":"coordinates","detail":"a point of the track has no real latitude and longitude"}"#,
-                    gpx::Refusal::Empty => r#"{"error":"no_route","detail":"the file has no track or route of two points or more"}"#,
-                }),
-            );
-        }
-        match kept::course::save(bulk, track.course) {
-            Ok(()) => {
-                track.kept.store = Store::Kept;
-                save_turns(track, bulk, found);
-                course_changed(track, bulk);
-                log::info!(
-                    target: "phone",
-                    "VANA_PHONE course_saved points={} distance_m={}",
-                    track.course.points().len(),
-                    track.course.length_m()
-                );
-                self.display.redraw();
-                self.course_reply(id);
-            }
-            Err(error) => {
-                log::warn!(target: "phone", "VANA_PHONE course_not_saved error={error:?}");
-                let (status, json) = match error {
-                    kept::StoreError::Full => (507, r#"{"error":"full"}"#),
-                    kept::StoreError::Media => (503, r#"{"error":"storage"}"#),
-                    _ => (
-                        503,
-                        r#"{"error":"unavailable","detail":"no formatted memory card to keep a course on"}"#,
-                    ),
-                };
-                self.reply(id, status, Some(json));
-            }
-        }
-    }
-
-    fn clear_course(&mut self, id: u32, bulk: &mut impl ReadWrite) {
-        let Some(track) = self.track.as_deref_mut() else {
-            return self.reply(id, 503, Some(r#"{"error":"memory"}"#));
-        };
-        match kept::course::delete(bulk) {
-            Ok(()) => {
-                track.course.clear();
-                track.kept.store = Store::Kept;
-                course_changed(track, bulk);
-                log::info!(target: "phone", "VANA_PHONE course_cleared");
-                self.display.redraw();
-                self.reply(id, 204, None);
-            }
-            Err(error) => {
-                log::warn!(target: "phone", "VANA_PHONE course_not_cleared error={error:?}");
-                self.reply(id, 503, Some(r#"{"error":"storage"}"#));
-            }
-        }
     }
 
     /// Today's workout, read from FILES now.

@@ -89,7 +89,10 @@ even when it zeroed.
 ### Recording
 
 Starting switches straight to the ride pages, shows a RECORDING toast and
-plays the start chime. On the ride pages ACT pauses, MOVE turns the page and
+plays the start chime. While the memory card cannot take rides, RECORDING
+INT follows for 5 s, and each pause and resume names it again for 5 s
+([UI](ui.md#status-bar-and-toasts)); the rest of the ride is quiet about it.
+On the ride pages ACT pauses, MOVE turns the page and
 BACK takes a lap (with a lap toast and the lap chime). The ride pages never
 show cues: the buttons keep fixed roles. Holding MOVE for 1.5 s marks the
 moment in the session trace ([Buttons](#buttons)) and leaves the page as it

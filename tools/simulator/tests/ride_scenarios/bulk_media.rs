@@ -46,9 +46,9 @@ fn bulk_failure_mid_ride_continues_on_internal_flash() {
 
     // The next MMC write tears and the controller stays failed.
     sim.fail_bulk(0, 100);
-    sim.advance(seconds(10));
-    sim.wait_for("RECORDING INT", seconds(5)).unwrap();
+    sim.wait_for("RECORDING INT", seconds(15)).unwrap();
     sim.checkpoint("MMC failed: the ride continues on internal flash");
+    sim.advance(seconds(10));
     let (_, status) = sim.command("RIDE STATUS");
     assert!(
         status.contains("medium=internal")
@@ -86,7 +86,10 @@ fn missing_bulk_media_is_shown_and_rides_record_internally() {
     sim.start_ride();
     sim.wait_for("RECORDING INT", seconds(5)).unwrap();
     sim.checkpoint("MMC missing: recording on internal flash");
+    // Named for 5 s, then the rest of the ride is quiet about it.
+    sim.wait_gone("RECORDING INT", seconds(6)).unwrap();
     sim.advance(seconds(20));
+    sim.expect_no_text("INT");
     sim.stop_ride();
     assert_eq!(sim.rides().len(), 1);
     let (_, status) = sim.command("RIDE BULK STATUS");
@@ -140,12 +143,16 @@ fn bulk_failure_on_resume_continues_the_ride_on_internal_flash() {
     sim.start_ride();
     sim.ride_at(28.0, 0.0, 140.0, 0.0);
     sim.advance(minutes(5));
+    // Standing still, so riding on does not resume the pause by itself.
+    sim.ride_at(0.0, 0.0, 140.0, 0.0);
     sim.pause_ride();
     // Nothing is written while paused; the RESUME record is the first to fail.
     sim.fail_bulk(0, 0);
     sim.advance(seconds(30));
+    sim.expect_text("Paused");
+    sim.ride_at(28.0, 0.0, 140.0, 0.0);
     sim.press(Role::Act);
-    sim.wait_for("RECORDING INT", seconds(3)).unwrap();
+    sim.wait_for("RECORDING INT", seconds(5)).unwrap();
     sim.checkpoint("MMC failed on resume: the ride continues on internal flash");
     sim.advance(minutes(2));
     let (_, status) = sim.command("RIDE STATUS");

@@ -524,11 +524,18 @@ Only one toast shows at a time. From highest priority to lowest:
    FULL, WRITE FAILED, STORAGE NOT READY. A storage write failure is never
    hidden: the only one item 5 may replace is the bulk failure that moved
    the ride to internal flash. Any later failure shows here.
-5. Sticky low storage: under one hour left, the toast shows `REC 42M LEFT`.
+5. Sticky low storage: under one hour left, the toast shows `REC 42M LEFT`,
+   then NOT SAVED for a ride the phone has not confirmed; neither times out.
    Otherwise, while bulk media cannot take rides and the ride page shows an
-   internal ride, a `Warn` toast names it: READY INT, RECORDING INT, PAUSED
-   INT, AUTO PAUSED INT, SAVED INT or RECOVERED INT. After a recovery, RIDE
-   RECOVERED stays until recording resumes.
+   internal ride, a `Warn` toast names it. During a ride it shows for 5 s
+   once the RECORDING or RESUMED confirmation is gone, after a start, an
+   auto or manual resume, a move to internal flash mid-ride, and as a pause
+   begins: RECORDING INT, PAUSED INT or AUTO PAUSED INT. Then it is gone
+   until the ride next changes; the status line of a whole ride is no place
+   for news that only changes at those moments. Outside a ride, READY INT,
+   SAVED INT or RECOVERED INT stays, since nothing else on the page says
+   where the next ride goes. After a recovery, RIDE RECOVERED stays until
+   recording resumes.
 6. Auto-pause: AUTO PAUSED stays while the rider looks at ride pages during
    an automatic pause (the paused screen names it itself; [UX
    flows](ux-flows.md#paused) says which screen a pause opens on). A

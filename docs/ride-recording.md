@@ -207,7 +207,8 @@ cargo dev files rm internal/rides/ --export .local/exports/<export-id>
   before those writes is recovered as that cut.
 - Rides record to internal flash when the MMC is missing (`NOMEDIA`),
   unformatted, corrupt, failed or without room for another ride. The ride
-  page then shows an amber toast such as `READY INT` or `RECORDING INT`, and `RIDE STATUS`
+  page then shows an amber toast such as `READY INT`, or `RECORDING INT` for
+  5 s as the ride starts, pauses, resumes or moves ([UI](ui.md#status-bar-and-toasts)), and `RIDE STATUS`
   reports `fallback=1`. A ride that just filled the MMC still shows as `SAVED`
   until the next one starts. If MMC writes fail during a ride, including on
   pause or resume, the ride continues on internal flash as a new ride with its

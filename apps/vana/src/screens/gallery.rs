@@ -185,16 +185,7 @@ fn routes(view: &mut View<'static>, at: super::routes::At, count: usize) {
             )
         })
         .collect();
-    let mut outline = Outline::EMPTY;
-    let rect = vana_draw::chrome::Rect {
-        left: 12,
-        top: 120,
-        right: 168,
-        bottom: 200,
-    };
-    outline.lay(&points, Some((475_900_000, 84_800_000)), rect);
-    view.page = Page::Routes;
-    view.show_routes(leak(Shown {
+    let shown = |outline| Shown {
         at,
         rows: (0..count).map(route).collect(),
         focus: 1.min(count.saturating_sub(1)),
@@ -204,7 +195,18 @@ fn routes(view: &mut View<'static>, at: super::routes::At, count: usize) {
             towards: "NE",
         },
         outline,
-    }));
+    };
+    view.page = Page::Routes;
+    view.show_routes(leak(shown(Outline::EMPTY)));
+    view.compose_main();
+    let rect = view
+        .composed()
+        .and_then(|laid| laid.box_of(crate::compose::registry::ROUTE_MAP));
+    let mut outline = Outline::EMPTY;
+    if let Some(rect) = rect {
+        outline.lay(&points, Some((475_900_000, 84_800_000)), rect);
+    }
+    view.show_routes(leak(shown(outline)));
 }
 
 /// The RIDES page at `at` over `count` rides, the second focused; a single

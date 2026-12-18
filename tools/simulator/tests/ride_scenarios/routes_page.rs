@@ -107,7 +107,7 @@ fn riding_a_route_points_to_its_start_until_it_is_joined() {
 }
 
 /// The end of a library course is a short ROUTE COMPLETE note with the
-/// course's distance and time, and the ride records on.
+/// course's distance and time under it, and the ride records on.
 #[test]
 fn the_end_of_a_route_is_a_short_note_and_the_ride_records_on() {
     let course = gpx_through("short", &[(0.0, 0.0), (0.0, 800.0)]);
@@ -119,15 +119,16 @@ fn the_end_of_a_route_is_a_short_note_and_the_ride_records_on() {
     sim.start_ride();
     ride_until_shown(&mut sim, "FOLLOWING COURSE", 150.0);
     ride_until_shown(&mut sim, "ROUTE COMPLETE", 1_000.0);
-    sim.checkpoint("ROUTE COMPLETE");
-    sim.advance(2_600);
     let text = sim.screen().text();
     assert!(
-        text.contains("0.8 KM"),
-        "the course's distance and time:\n{text}"
+        text.contains("0.8 KM · "),
+        "the course's distance and time under the words:\n{text}"
     );
-    sim.checkpoint("the route's distance and time");
-    sim.advance(3_000);
+    sim.checkpoint("ROUTE COMPLETE");
+    sim.advance(4_000);
+    assert!(sim.screen().contains("ROUTE COMPLETE"), "for 5 s");
+    assert!(sim.screen().contains("0.8 KM · "), "both lines");
+    sim.advance(1_100);
     let text = sim.screen().text();
     assert!(
         !text.contains("ROUTE COMPLETE") && !text.contains("0.8 KM") && !text.contains("ARRIVED"),

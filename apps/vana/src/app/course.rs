@@ -369,10 +369,13 @@ impl Runtime {
                 let secs = state
                     .followed_from_ms
                     .map_or(0, |from| active_ms.saturating_sub(from) / 1000);
+                let course_m = state.course.length_m();
                 let distance_m = self
                     .courses()
                     .and_then(Library::active)
-                    .map_or(0, |entry| entry.distance_m);
+                    .map(|entry| entry.distance_m)
+                    .filter(|&m| m > 0)
+                    .or(Some(course_m).filter(|&m| m > 0));
                 self.route_note = Some(RouteNote {
                     at: now,
                     distance_m,
@@ -587,37 +590,37 @@ pub(super) fn to_start_of(track: &Option<&'static mut RideTrack>) -> Option<ToSt
     start::to_start(here, state.breadcrumb.heading(), (first.east, first.north))
 }
 
-/// A course ended: when, its length and the ride time from following it to
-/// its end, which ROUTE COMPLETE names for `COMPLETE_NOTE_MS`.
+/// A course ended: when, its length if known and the ride time from
+/// following it to its end, which ROUTE COMPLETE names for
+/// `COMPLETE_NOTE_MS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RouteNote {
     pub at: u64,
-    pub distance_m: u32,
+    pub distance_m: Option<u32>,
     pub secs: u32,
 }
 
-/// How long ROUTE COMPLETE shows: its words, then the course's length and
-/// time, half each, as a toast is one short line.
+/// How long ROUTE COMPLETE shows, with the course's length and time under it.
 pub(super) const COMPLETE_NOTE_MS: u64 = 5_000;
 
-/// What ROUTE COMPLETE says at `now`, or nothing once it is over.
+/// The line under ROUTE COMPLETE at `now`, `5.3 KM · 12:04`, or the time
+/// alone for a course of unknown length; nothing once the note is over.
 pub(super) fn complete_note(note: &RouteNote, now: u64) -> Option<heapless::String<20>> {
     use core::fmt::Write;
     let since = now.checked_sub(note.at)?;
-    let mut text = heapless::String::new();
-    if since < COMPLETE_NOTE_MS / 2 {
-        let _ = text.push_str("ROUTE COMPLETE");
-    } else if since < COMPLETE_NOTE_MS {
-        let tenths = note.distance_m.saturating_add(50) / 100;
-        let (h, m, s) = (note.secs / 3600, note.secs / 60 % 60, note.secs % 60);
-        let _ = write!(text, "{}.{} KM ", tenths / 10, tenths % 10);
-        let _ = match h {
-            0 => write!(text, "{m}:{s:02}"),
-            h => write!(text, "{h}:{m:02}:{s:02}"),
-        };
-    } else {
+    if since >= COMPLETE_NOTE_MS {
         return None;
     }
+    let mut text = heapless::String::new();
+    if let Some(distance_m) = note.distance_m {
+        let tenths = distance_m.saturating_add(50) / 100;
+        let _ = write!(text, "{}.{} KM · ", tenths / 10, tenths % 10);
+    }
+    let (h, m, s) = (note.secs / 3600, note.secs / 60 % 60, note.secs % 60);
+    let _ = match h {
+        0 => write!(text, "{m}:{s:02}"),
+        h => write!(text, "{h}:{m:02}:{s:02}"),
+    };
     Some(text)
 }
 

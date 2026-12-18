@@ -1179,71 +1179,109 @@ impl Tone {
 }
 
 const TOAST_HEIGHT: usize = 30;
+/// A toast with a second line still ends inside the band, so it never hides
+/// a radar target.
+const TOAST_TWO_LINE_HEIGHT: usize = 37;
+/// From the title's baseline to the second line's capitals.
+const TOAST_LINE_GAP: usize = 4;
 const TOAST_DOT: usize = 8;
 /// Pill padding: before the dot, between dot and text, after the text.
 const TOAST_PADDING: usize = 12 + 6 + 14;
 
-/// A short message in a pill floating over the bottom of the content. The
-/// owner decides how long it lives; above its band it costs one comparison.
+/// A short message in a pill floating over the bottom of the content, with
+/// an optional second line in `TAG` under it. The owner decides how long it
+/// lives; above its band it costs one comparison.
 #[derive(Clone, Copy, Hash)]
 #[cfg_attr(not(target_os = "none"), derive(Debug))]
 pub struct Toast {
     label: Label<20>,
+    detail: Option<Label<20>>,
     pill: Rect,
     pub tone: Tone,
     dot_size: Option<NonZeroU8>,
     inset: u8,
+    dot_row: u16,
 }
 
 impl Toast {
     /// Text that does not fit the screen is cut.
     pub fn new(message: &str, tone: Tone) -> Self {
-        Self::placed(message.as_bytes(), tone, &super::C606)
+        Self::placed(message.as_bytes(), &[], tone, &super::C606)
+    }
+
+    /// `message` over `detail`, such as a course's length and time.
+    pub fn with_detail(message: &str, detail: &str, tone: Tone) -> Self {
+        Self::placed(message.as_bytes(), detail.as_bytes(), tone, &super::C606)
     }
 
     /// The same toast laid out on `device`'s panel.
     pub fn on(&self, device: &Device) -> Self {
-        Self::placed(self.text(), self.tone, device)
+        Self::placed(self.text(), self.detail().unwrap_or(&[]), self.tone, device)
     }
 
-    fn placed(bytes: &[u8], tone: Tone, device: &Device) -> Self {
+    fn placed(bytes: &[u8], detail: &[u8], tone: Tone, device: &Device) -> Self {
         let at = &device.scaled;
-        let body = at.face(FaceRole::Body);
+        let (body, tag) = (at.face(FaceRole::Body), at.face(FaceRole::Tag));
         let width = at.panel.width;
         let (inset, dot, padding) = (at.unit(12), at.unit(TOAST_DOT), at.unit(TOAST_PADDING));
-        let mut len = bytes.len().min(20);
-        while len > 0 && body.width(&bytes[..len]) + 2 * inset > width - 4 {
-            len -= 1;
-        }
-        let line = Line::<20>::new(body, &bytes[..len]);
-        let dot_size = (line.width() + dot + padding <= width - 4)
+        let fitted = |face: &'static firmware_shell::rendering::font::Face, bytes: &[u8]| {
+            let mut len = bytes.len().min(20);
+            while len > 0 && face.width(&bytes[..len]) + 2 * inset > width - 4 {
+                len -= 1;
+            }
+            Line::<20>::new(face, &bytes[..len])
+        };
+        let line = fitted(body, bytes);
+        let detail = (!detail.is_empty()).then(|| fitted(tag, detail));
+        let widest = detail
+            .as_ref()
+            .map_or(line.width(), |detail| detail.width().max(line.width()));
+        let dot_size = (widest + dot + padding <= width - 4)
             .then(|| NonZeroU8::new(dot as u8))
             .flatten();
         let pill_width = match dot_size {
-            Some(_) => line.width() + dot + padding,
-            None => line.width() + 2 * inset,
+            Some(_) => widest + dot + padding,
+            None => widest + 2 * inset,
         };
-        let height = at.unit(TOAST_HEIGHT);
-        let top = at.panel.height - at.unit(8) - height;
+        let (top, height, cap_top) = match detail {
+            None => {
+                let height = at.unit(TOAST_HEIGHT);
+                let top = at.panel.height - at.unit(8) - height;
+                (top, height, top + height / 2 - body.cap as usize / 2)
+            }
+            Some(_) => {
+                let height = at.unit(TOAST_TWO_LINE_HEIGHT);
+                let top = toast_band(at).top + at.unit(2);
+                let ink = body.cap as usize + at.unit(TOAST_LINE_GAP) + tag.cap as usize;
+                (top, height, top + (height - ink) / 2)
+            }
+        };
         let pill = Rect {
             left: (width - pill_width) / 2,
             top,
             right: (width - pill_width) / 2 + pill_width,
             bottom: top + height,
         };
-        let text_top = top + height / 2 - body.top as usize - body.cap as usize / 2;
         let left = pill.left
             + match dot_size {
                 Some(_) => inset + dot + at.unit(6),
                 None => inset,
             };
-        let label = Label::new(line, left, text_top, Align::Left, WHITE);
+        let label = Label::new(line, left, cap_top - body.top as usize, Align::Left, WHITE);
+        let detail_top = cap_top + body.cap as usize + at.unit(TOAST_LINE_GAP) - tag.top as usize;
+        let detail = detail.map(|line| Label::new(line, left, detail_top, Align::Left, WHITE));
+        let dot_row = match detail {
+            None => top + height / 2,
+            Some(_) => cap_top + body.cap as usize / 2,
+        };
         Self {
             label,
+            detail,
             pill,
             tone,
             dot_size,
             inset: inset as u8,
+            dot_row: dot_row as u16,
         }
     }
 
@@ -1251,10 +1289,15 @@ impl Toast {
         self.label.line.text()
     }
 
+    /// The second line, if the toast has one.
+    pub fn detail(&self) -> Option<&[u8]> {
+        self.detail.as_ref().map(|label| label.line.text())
+    }
+
     fn dot_quarter_px(&self, size: NonZeroU8) -> (i32, i32, i32) {
         let radius = 2 * i32::from(size.get());
         let cx = 4 * (self.pill.left + usize::from(self.inset)) as i32 + radius;
-        let cy = 4 * (self.pill.top + self.pill.height() / 2) as i32;
+        let cy = 4 * i32::from(self.dot_row);
         (cx, cy, radius)
     }
 
@@ -1282,6 +1325,9 @@ impl Toast {
             );
         }
         self.label.paint(row);
+        if let Some(detail) = &self.detail {
+            detail.paint(row);
+        }
     }
 
     /// The toast's pixel as `look` shows it, or none where content shows
@@ -1305,7 +1351,11 @@ impl Toast {
         if dot > 0 {
             return Some(blend(look.ink(self.tone.color()), raised, dot));
         }
-        Some(self.label.pixel(look, x, y, raised).unwrap_or(raised))
+        let text = self.label.pixel(look, x, y, raised).or_else(|| {
+            let detail = self.detail.as_ref()?;
+            detail.pixel(look, x, y, raised)
+        });
+        Some(text.unwrap_or(raised))
     }
 }
 
@@ -1647,6 +1697,41 @@ mod tests {
                 assert!(pill.top >= band.top && pill.bottom <= band.bottom, "{what}");
             }
         }
+    }
+
+    #[test]
+    fn a_second_line_sits_under_the_title_inside_the_band_on_every_panel() {
+        for device in crate::panels::ALL {
+            let at = &device.scaled;
+            let (band, width) = (toast_band(at), at.panel.width);
+            let detail = "999.9 KM · 99:59:59";
+            let toast = Toast::with_detail("ROUTE COMPLETE", detail, Tone::Good).on(device);
+            let what = std::format!("on {:?}", at.panel);
+            assert_eq!(toast.text(), b"ROUTE COMPLETE", "{what}");
+            assert_eq!(toast.detail(), Some(detail.as_bytes()), "{what}");
+            let pill = toast.pill;
+            assert!(pill.left > 0 && pill.right < width, "{what}: {pill:?}");
+            assert!(pill.top >= band.top && pill.bottom <= band.bottom, "{what}");
+            let (title, under) = (
+                layout::ink(&toast.label).unwrap(),
+                layout::ink(toast.detail.as_ref().unwrap()).unwrap(),
+            );
+            assert!(title.bottom < under.top, "{what}: {title:?} over {under:?}");
+            assert!(title.top > pill.top && under.bottom < pill.bottom, "{what}");
+            let (_, cy, _) = toast.dot_quarter_px(toast.dot_size.unwrap());
+            let cy = (cy / 4) as usize;
+            assert!(
+                title.top <= cy && cy < title.bottom,
+                "{what}: the dot beside the title"
+            );
+        }
+        let one = Toast::new("ROUTE COMPLETE", Tone::Good);
+        assert_eq!(one.detail(), None);
+        assert_eq!(
+            (one.pill.top, one.pill.bottom),
+            (282, 312),
+            "one line is unchanged"
+        );
     }
 
     #[test]

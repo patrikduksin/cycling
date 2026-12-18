@@ -363,9 +363,11 @@ shorter on a course ride than without one.
   it turns the banner amber with the U-turn arrow and TURN over AROUND, on
   main and climb, and as the map's badge. It sounds nothing.
 - **Arrived.** At the end the arrival chime sounds and a toast says ROUTE
-  COMPLETE for 2.5 s, then the course's distance and the time taken on it
-  since following began (`42.1 KM 1:32:10`) for 2.5 s, on every ride page.
-  The readings stay live and the ride records on;
+  COMPLETE for 5 s, on every ride page, with a second line under it: the
+  course's length to 0.1 km and the time taken on it since following began,
+  `5.3 KM · 12:04` (m:ss under an hour, `0:42` under a minute, h:mm:ss
+  from an hour). A course of unknown length shows the time alone. The
+  readings stay live and the ride records on;
   the map's badge is green for those 5 s, then the sign is gone.
 
 Tapping the banner or the chip opens the map page. With a radar paired

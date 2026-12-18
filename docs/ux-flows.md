@@ -539,6 +539,12 @@ ride on the memory card needs its FILES store. Without it, or when the
 write fails, the ride stays and a toast says NOT DELETED. A ride cannot be hidden
 while one records (NOT WHILE RIDING).
 
+Once the phone has saved a card ride and three newer card rides are listed,
+the ride leaves RIDES and the device's list for the phone; the phone app
+keeps showing it, marked On phone. The newest three card rides always stay,
+and so does every ride the phone has not saved (see
+[ride recording](ride-recording.md#rides-kept-on-the-phone)).
+
 ## Connect phone
 
 The terminal's `PHONE START` opens a phone session on VANA's own Wi-Fi

@@ -504,6 +504,19 @@ impl Sim {
         path: &str,
         body: &[u8],
     ) -> (u16, String) {
+        let (status, _, body) = self.phone_exchange(method, path, body);
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// [`Self::phone_request`] with the response's head and its body's
+    /// bytes, as a FIT download needs them.
+    #[track_caller]
+    pub fn phone_exchange(
+        &mut self,
+        method: device_api::server::Method,
+        path: &str,
+        body: &[u8],
+    ) -> (u16, String, Vec<u8>) {
         self.need(crate::sim::Need::Wifi);
         let token = self
             .device
@@ -522,14 +535,18 @@ impl Sim {
             .ask(method, path, token.text(), body);
         for _ in 0..600 {
             if let Some(response) = self.device.sim_mut().phone_server.response() {
-                let text = String::from_utf8_lossy(response).into_owned();
-                let status = text
+                let end = response.windows(4).position(|w| w == b"\r\n\r\n");
+                let (head, body) = match end {
+                    Some(at) => (&response[..at], &response[at + 4..]),
+                    None => (response, &[][..]),
+                };
+                let head = String::from_utf8_lossy(head).into_owned();
+                let status = head
                     .split(' ')
                     .nth(1)
                     .and_then(|code| code.parse().ok())
-                    .unwrap_or_else(|| panic!("no status in {text:?}"));
-                let body = text.split_once("\r\n\r\n").map_or("", |(_, body)| body);
-                return (status, body.to_string());
+                    .unwrap_or_else(|| panic!("no status in {head:?}"));
+                return (status, head, body.to_vec());
             }
             self.advance(100);
         }

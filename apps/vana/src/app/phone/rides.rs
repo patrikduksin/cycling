@@ -1,8 +1,9 @@
 //! What the RIDES page reads from the phone's indexes: the rides both
-//! journals keep, newest first, without the hidden ones, and the hide it
-//! or the phone's `DELETE /api/activities/<id>` asks for, which the next
-//! service step writes.
-use super::{MEDIA, Readiness, Work, medium_letter, newer};
+//! journals keep, newest first, without the hidden ones nor the card rides
+//! the phone holds that newer ones pushed out (`kept::on_phone`), and the
+//! hide it or the phone's `DELETE /api/activities/<id>` asks for, which the
+//! next service step writes.
+use super::{CardLog, MEDIA, Readiness, Work, medium_letter, newer};
 use crate::app::Runtime;
 use crate::screens::workout::Page;
 use core::fmt::Write;
@@ -15,9 +16,10 @@ use vana_domain::ride::medium::Medium;
 use vana_domain::ride::storage::RideStorage;
 
 /// The rides the indexes list, newest first as `/api/activities` lists
-/// them, without the hidden ones nor the one being hidden.
+/// them, without the hidden ones, the one being hidden nor the retired.
 pub(in crate::app) struct Listed<'a> {
     work: &'a Work,
+    card: CardLog,
     taken: [usize; 2],
 }
 
@@ -33,7 +35,7 @@ impl Iterator for Listed<'_> {
             let medium = newer(heads.map(|ride| ride.map(|r| r.start_utc_ms)))?;
             let ride = heads[medium]?;
             self.taken[medium] += 1;
-            if !self.work.hides(&Key::of(MEDIA[medium], &ride)) {
+            if !self.work.gone(MEDIA[medium], &ride, self.card) {
                 return Some((MEDIA[medium], ride));
             }
         }
@@ -53,6 +55,7 @@ impl Runtime {
         let work = self.phone.work.as_deref()?;
         Some(Listed {
             work,
+            card: self.card_log(),
             taken: [0; 2],
         })
     }
@@ -100,16 +103,15 @@ impl Runtime {
         (medium, start_slot, ride_id): (Medium, usize, u32),
     ) {
         let index = MEDIA.iter().position(|m| *m == medium).unwrap_or(0);
+        let card = self.card_log();
         let work = self.phone.w();
-        let Some(key) = work.indexes[index]
-            .find(start_slot, ride_id)
-            .map(|ride| Key::of(medium, ride))
-        else {
+        let Some(ride) = work.indexes[index].find(start_slot, ride_id).copied() else {
             return self.missing_ride(id, index);
         };
-        if work.hides(&key) {
+        if work.gone(medium, &ride, card) {
             return self.reply(id, 404, Some(r#"{"error":"activity"}"#));
         }
+        let key = Key::of(medium, &ride);
         if self.sync.protects(medium, ride_id) {
             return self.reply(id, 409, Some(r#"{"error":"unsaved"}"#));
         }
@@ -178,6 +180,7 @@ impl Runtime {
         });
         if result.is_ok() {
             self.revise_for_phone();
+            self.note_retired();
         }
         self.display.redraw();
     }

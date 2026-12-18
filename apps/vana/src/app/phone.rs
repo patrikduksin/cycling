@@ -26,9 +26,11 @@
 //! /api/workouts`, is one codec file (`workout::codec`): at most
 //! `ENCODED_MAX` bytes gathered in `Work`, then decoded, validated and stored
 //! as today's workout by `workout::today`, in place of the one before. `GET`
-//! reports today's workout and `DELETE` removes it. On a volatile internal
-//! journal, a FIT file of a ride `app::sync` protects carries an `X-Receipt`;
-//! `POST /api/synced` quotes it with the file's CRC to confirm the ride, and
+//! reports today's workout and `DELETE` removes it. A FIT file of a card
+//! ride, or of a ride `app::sync` protects on a volatile internal journal,
+//! carries an `X-Receipt`; `POST /api/synced` quotes it with the file's CRC
+//! to confirm the ride. A confirmed card ride leaves the lists once newer
+//! card rides are kept (`kept::on_phone`). On a volatile internal journal
 //! `DELETE /api/activities` clears the journal. A ride deleted on the RIDES
 //! page or with `DELETE /api/activities/<id>` (`kept::hidden`) is in neither
 //! `GET /api/activities` nor its FIT download, though the journal keeps it.
@@ -46,7 +48,7 @@ use super::Runtime;
 use super::commands::NotQueued;
 use super::course::{course_changed, save_turns, upload};
 use super::pace::Touched;
-use super::sync::Confirmed;
+use super::sync::{CardExport, Confirmed};
 use crate::clock::Zone;
 use core::fmt::Write;
 use device_api::bulk::ReadWrite;
@@ -60,6 +62,7 @@ use firmware_services::fit::{Counter, Sink};
 use firmware_services::http::{Head, query_value};
 use firmware_services::why;
 use vana_domain::kept::hidden::{Hidden, Key};
+use vana_domain::kept::on_phone::OnPhone;
 use vana_domain::kept::{self, course::Store};
 use vana_domain::ride::course::gpx;
 use vana_domain::ride::current::Request as Queued;
@@ -76,6 +79,9 @@ use vana_domain::workout::today::{self, LoadError, StoreError};
 mod bond;
 pub(in crate::app) mod page;
 mod profile;
+mod retire;
+pub(in crate::app) use retire::CardLog;
+use retire::Retired;
 pub(in crate::app) mod rides;
 mod screens;
 mod wifi;
@@ -372,6 +378,10 @@ pub struct Work {
     /// how the last hide ended.
     hiding: Option<Key>,
     hid: Option<rides::Hid>,
+    /// The card rides the phone holds, which leave the lists once newer
+    /// ones are kept (`kept::on_phone`), and those the log named leaving.
+    on_phone: OnPhone,
+    retired: Retired,
     job: Job,
     /// A response, and while a workout uploads, its bytes so far: the
     /// response is queued only once they are used. Every byte here is copied
@@ -386,6 +396,8 @@ impl Work {
             hidden: Hidden::new(),
             hiding: None,
             hid: None,
+            on_phone: OnPhone::new(),
+            retired: Retired::new(),
             job: Job::Idle,
             text: heapless::Vec::new(),
         }
@@ -582,6 +594,7 @@ impl Runtime {
             index.reset();
         }
         self.phone.w().hidden.reread();
+        self.phone.w().on_phone.reread();
         self.phone.closed = None;
         self.phone.session = Some(Session {
             status,
@@ -769,10 +782,22 @@ impl Runtime {
     }
 
     fn index_step(&mut self, store: &mut impl RideStorage, bulk: &mut impl ReadWrite, now: u64) {
+        let mut read = false;
         if !self.recorder_busy() {
             let ready = self.ride.bulk().status().usable();
-            self.phone.w().hidden.service(ready, bulk, store, now);
+            let work = self.phone.w();
+            read |= work.hidden.service(ready, bulk, store, now);
+            read |= work.on_phone.service(ready, bulk, now);
         }
+        let card_listed = self.phone.w().indexes[1].done();
+        self.index_slots(store, bulk);
+        if read || card_listed != self.phone.w().indexes[1].done() || !self.phone.w().retired.primed
+        {
+            self.note_retired();
+        }
+    }
+
+    fn index_slots(&mut self, store: &mut impl RideStorage, bulk: &mut impl ReadWrite) {
         let mut budget = READS_PER_STEP;
         for (index, medium) in MEDIA.into_iter().enumerate() {
             let limit = match self.indexable(medium) {
@@ -967,7 +992,7 @@ impl Runtime {
             (Method::Get, "/api/workouts") => self.workouts_reply(id, bulk),
             (Method::Put | Method::Post, "/api/workouts") => self.start_workout(request),
             (Method::Delete, "/api/workouts") => self.delete_workout(request, bulk),
-            (Method::Post, "/api/synced") => self.synced(request),
+            (Method::Post, "/api/synced") => self.synced(request, bulk, now),
             (Method::Delete, "/api/phone") if bonded_phone => {
                 self.reply(id, 204, None);
                 self.phone_forgot();
@@ -998,7 +1023,9 @@ impl Runtime {
                         let start = query_value(&request.query, "start")
                             .and_then(|v| v.parse::<u64>().ok())
                             .and_then(|s| s.checked_mul(1000));
-                        let receipt = self.sync.protects(target.0, target.2).then(|| ap.entropy());
+                        let receipted =
+                            target.0 == Medium::Bulk || self.sync.protects(target.0, target.2);
+                        let receipt = receipted.then(|| ap.entropy());
                         self.start_fit(id, target, start, receipt);
                     }
                     (Method::Delete, Some(target)) if fit.is_none() => {
@@ -1037,9 +1064,10 @@ impl Runtime {
         self.reply(request.id, 204, None);
     }
 
-    /// The phone holds a whole copy of a protected ride: `activity` names
-    /// it, `receipt` its newest export and `crc` that file's CRC trailer.
-    fn synced(&mut self, request: &Request) {
+    /// The phone holds a whole copy of a protected ride or a card ride:
+    /// `activity` names it, `receipt` its newest export and `crc` that
+    /// file's CRC trailer.
+    fn synced(&mut self, request: &Request, bulk: &mut impl ReadWrite, now: u64) {
         let id = request.id;
         let query = request.query.as_str();
         let number = |key| query_value(query, key).and_then(|v| v.parse::<u32>().ok());
@@ -1047,15 +1075,13 @@ impl Runtime {
             .and_then(parse_id)
             .zip(number("receipt"))
             .zip(number("crc").and_then(|crc| u16::try_from(crc).ok()));
-        let Some((((medium, _, ride_id), receipt), crc)) = ack else {
+        let Some((((medium, start_slot, ride_id), receipt), crc)) = ack else {
             return self.reply(id, 400, Some(r#"{"error":"acknowledgment"}"#));
         };
-        let confirmed = if medium == Medium::Internal {
-            self.sync.confirm(ride_id, receipt, crc)
-        } else {
-            Confirmed::Unknown
-        };
-        match confirmed {
+        if medium == Medium::Bulk {
+            return self.synced_card(id, (start_slot, ride_id), (receipt, crc), bulk, now);
+        }
+        match self.sync.confirm(ride_id, receipt, crc) {
             Confirmed::Synced => {
                 log::info!(target: "phone", "VANA_PHONE synced ride={ride_id}");
                 self.display.redraw();
@@ -1248,11 +1274,12 @@ impl Runtime {
         receipt: Option<u32>,
     ) {
         let index = MEDIA.iter().position(|m| *m == medium).unwrap_or(0);
+        let card = self.card_log();
         let work = self.phone.w();
         let Some(ride) = work.indexes[index]
             .find(start_slot, ride_id)
             .copied()
-            .filter(|ride| !work.hides(&Key::of(medium, ride)))
+            .filter(|ride| !work.gone(medium, ride, card))
         else {
             return self.missing_ride(id, index);
         };
@@ -1673,6 +1700,7 @@ impl Runtime {
         if !self.send_text(server, id) {
             return;
         }
+        let card = self.card_log();
         // Merge both journals newest first: each journal's rides are in
         // recording order, and the later start goes first. Undated rides
         // sort as oldest; on a tie the bulk ride goes first.
@@ -1688,7 +1716,7 @@ impl Runtime {
                 break;
             };
             let Some(ride) = heads[medium] else { break };
-            if self.phone.w().hides(&Key::of(MEDIA[medium], &ride)) {
+            if self.phone.w().gone(MEDIA[medium], &ride, card) {
                 sent[medium] += 1;
                 continue;
             }
@@ -1822,8 +1850,21 @@ impl Runtime {
                     };
                     let written = export.clone().finish(&mut out);
                     server.finish(id);
-                    if let Some(receipt) = job.receipt {
-                        self.sync.exported(job.ride_id, receipt, written.crc);
+                    let log = self.card_log().log();
+                    match (job.receipt, job.medium, log) {
+                        (Some(receipt), Medium::Internal, _) => {
+                            self.sync.exported(job.ride_id, receipt, written.crc);
+                        }
+                        (Some(receipt), Medium::Bulk, Some(log)) => {
+                            self.sync.exported_card(CardExport {
+                                log,
+                                start_slot: job.start_slot,
+                                id: job.ride_id,
+                                receipt,
+                                crc: written.crc,
+                            });
+                        }
+                        _ => {}
                     }
                     if let Some(session) = self.phone.session.as_mut() {
                         session.status.downloads += 1;

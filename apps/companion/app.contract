@@ -1,12 +1,10 @@
 use EmptyState from "exact:content"
 use sync, periodicsync, registerPeriodicSync, SyncEvent from "@exact/background"
 use backgroundfetchsuccess, backgroundfetchfail, BackgroundFetchRegistration from "@exact/background-transfer"
-use Today, WorkoutDetail, WhyDetail, RideGraph, RouteMap, Track from "./today.contract"
+use Today, RideGraph, RouteMap, Track from "./today.contract"
 
 routes nav
   tab today "/"
-    workout "/today/workout"
-    why "/today/why"
   tab activities "/activities"
     ride "/activities/ride/:id"
   tab device "/device"
@@ -107,6 +105,9 @@ fn barInk(bars: number): string = bars >= 3 ? "-exact-label" : bars == 2 ? "-exa
 fn fits(s: string, lo: number, hi: number): bool = s.trim() == "" or (match parseNumber(s) { case some(n) => n >= lo and n <= hi and round(n) == n, case none => false })
 fn edited(s: string, was: string): bool = s.trim() != "" and s.trim() != was
 fn message(f: option<Failure>): string = match f { case some(x) => x.message, case none => "" }
+// `Friday, 18 Dec`, as the phone's calendar reads the day.
+fn dayLabel(at: number, offset: number): string = `${formatDate(at, offset, "weekday")}, ${dayOfMonth(formatDate(at, offset, "iso"))} ${formatDate(at, offset, "month-short")}`
+fn dayOfMonth(iso: string): string = iso.slice(8, 9) == "0" ? iso.slice(9) : iso.slice(8)
 
 component Companion
   resource time = exactTime() as shape Time
@@ -145,6 +146,8 @@ component Companion
   // Today: a pull replays the screen's entrance.
   state replays = 0
   state replaying = false
+  // Today's date turns over at midnight: the clock is read on show and each minute after.
+  state now = 0
   resource media = exactViewport() as shape Media
   derive still = media.prefersReducedMotion
   resource page = exactPage() as shape Page
@@ -159,6 +162,11 @@ component Companion
 
   task endReplay when replaying
     after(650, replayed)
+
+  task clockOnShow when shown
+    after(1, tick)
+  task clockWhileShown when shown
+    every(60000, tick)
 
   // The Swift module raises `sync` as a wake for each revision the device
   // tells; coming to the front runs the pass too, which opens a channel only
@@ -187,6 +195,8 @@ component Companion
   action replayed
     replaying = false
     replays = replays + 1
+  action tick
+    now = performanceNow()
   action openLatest
     if latest.found
       nav = push(nav, path("ride", latest.id))
@@ -298,20 +308,10 @@ component Companion
                 display="flex" flex-direction="column"
                 if e.name == "today"
                   header display="flex" align-items="center" padding="8px 16px"
-                    text "Thursday, 26 Nov" role="heading" aria-level=1 flex=1 testId="today-date"
+                    text dayLabel(time.epochAtZero + now, time.utcOffset) role="heading" aria-level=1 flex=1 testId="today-date"
                   scroll id=`content-${e.id}` flex=1 min-height=0 refresh=replay refreshing=replaying testId="today-view"
                     for k in [replays] key=k
                       Today(still=still, latest=latest, looking=pending(latest), openLatest=openLatest)
-                else if e.name == "workout"
-                  header display="flex" align-items="center" padding="8px 16px"
-                    text "Threshold 2 × 20" role="heading" aria-level=2
-                  scroll id=`content-${e.id}` flex=1 min-height=0
-                    WorkoutDetail(still=still)
-                else if e.name == "why"
-                  header display="flex" align-items="center" padding="8px 16px"
-                    text "Why this workout" role="heading" aria-level=2
-                  scroll id=`content-${e.id}` flex=1 min-height=0
-                    WhyDetail(still=still)
                 else if e.name == "device"
                   header display="flex" align-items="center" padding="8px 16px"
                     text "VANA" role="heading" aria-level=1 flex=1

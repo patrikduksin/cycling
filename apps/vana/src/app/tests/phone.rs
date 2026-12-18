@@ -501,19 +501,19 @@ fn a_session_does_not_open_during_a_ride() {
 
 /// A phone session with a memory card whose FILES store is formatted, and
 /// room for a course.
-struct Upload {
-    runtime: Runtime,
-    journal: Journal,
+pub(super) struct Upload {
+    pub(super) runtime: Runtime,
+    pub(super) journal: Journal,
     transport: Transport,
     radio: Radio2,
-    files: vana_domain::testing::Region,
+    pub(super) files: vana_domain::testing::Region,
     /// The sensors of the ride it saved, for a ride to start.
-    sensors: super::Radio,
-    now: u64,
+    pub(super) sensors: super::Radio,
+    pub(super) now: u64,
 }
 
 impl Upload {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut journal = Journal::erased();
         let (mut runtime, sensors, now) = saved_ride(&mut journal);
         attach(&mut runtime);
@@ -552,11 +552,11 @@ impl Upload {
 
     /// Send `body` in reads of at most `piece` bytes: the status and the
     /// response body.
-    fn send(&mut self, method: Method, body: &[u8], piece: usize) -> (u16, String) {
+    pub(super) fn send(&mut self, method: Method, body: &[u8], piece: usize) -> (u16, String) {
         self.request(method, "/api/course", "", body, piece)
     }
 
-    fn request(
+    pub(super) fn request(
         &mut self,
         method: Method,
         path: &str,
@@ -588,7 +588,7 @@ impl Upload {
     }
 
     /// Points of the course in memory.
-    fn points(&self) -> Vec<vana_domain::ride::course::Point> {
+    pub(super) fn points(&self) -> Vec<vana_domain::ride::course::Point> {
         self.runtime
             .course()
             .map_or(Vec::new(), |course| course.points().to_vec())
@@ -640,7 +640,7 @@ fn attach_course_room(runtime: &mut Runtime) {
 }
 
 /// A GPX loop of `points` fixes, about 10 m apart, about Santiago.
-fn loop_gpx(name: &str, points: usize) -> String {
+pub(super) fn loop_gpx(name: &str, points: usize) -> String {
     let mut gpx = std::format!(
         "<?xml version=\"1.0\"?>\n<gpx version=\"1.1\"><trk><name>{name}</name><trkseg>\n"
     );

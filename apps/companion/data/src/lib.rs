@@ -9,6 +9,7 @@ mod fit;
 mod link;
 mod pairing;
 mod pass;
+mod routes;
 mod state;
 mod strava;
 mod strava_pass;
@@ -63,6 +64,7 @@ pub struct Vana {
     /// `fit` reads a phone-only ride's file before it writes the copy to share.
     fit_reading: bool,
     hiding: Option<Hiding>,
+    adding: Option<routes::Adding>,
     strava: strava::Link,
     /// Strava's reads and polls some job waits on, so another job leaves them be.
     strava_in_flight: HashSet<String>,
@@ -585,7 +587,7 @@ impl DataSource for Vana {
     }
 
     fn grants(&self) -> &str {
-        "device.bluetooth purpose.bluetooth\ndevice.bluetooth-background\ndevice.background-sync\ndevice.periodic-background-sync\nfs.read app:/cache\nfs.write app:/cache\nfs.read app:/data\nfs.write app:/data\nnet.fetch https://sync.cycling.computer\nsecret.keep vana.bond\nsecret.keep vana.cloud\nnet.fetch https://www.strava.com\nauth.session https://www.strava.com\nauth.callback vana://localhost\nsecret.keep vana.strava"
+        "device.bluetooth purpose.bluetooth\ndevice.bluetooth-background\ndevice.background-sync\ndevice.periodic-background-sync\nfs.read app:/cache\nfs.write app:/cache\nfs.read app:/tmp/picked\nfs.read app:/data\nfs.write app:/data\nnet.fetch https://sync.cycling.computer\nsecret.keep vana.bond\nsecret.keep vana.cloud\nnet.fetch https://www.strava.com\nauth.session https://www.strava.com\nauth.callback vana://localhost\nsecret.keep vana.strava"
     }
 }
 
@@ -789,6 +791,8 @@ impl Vana {
                 let path = device::profile_path(&arg(args, 0), &arg(args, 1), &arg(args, 2)).map_err(DataError::Unavailable)?;
                 self.send("PUT", &path, "", 0, 15_000)
             }
+            "routes" | "dropRoute" => self.ask_routes(source, args),
+            "addRoute" => self.add_route(args),
             _ => Err(DataError::UnknownSource(source.into())),
         }
     }
@@ -900,6 +904,8 @@ impl Vana {
                 return Ok(pass::storage("fs.writeFile", json!({ "path": path, "bytes": body })));
             }
             "latest" | "track" => return self.charted(source, args, outcome),
+            "routes" | "dropRoute" => return self.routes_answered(source, outcome),
+            "addRoute" => return self.route_added(outcome),
             _ => return Err(DataError::UnknownSource(source.into())),
         };
         Ok(Answer::Now(value))
@@ -908,6 +914,8 @@ impl Vana {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod routes_tests;
 #[cfg(test)]
 mod state_tests;
 #[cfg(test)]

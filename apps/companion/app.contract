@@ -10,6 +10,7 @@ routes nav
   tab device "/device"
     cloud "/cloud"
     wifi "/device/wifi"
+    library "/device/routes"
 
 shape Device
   paired: bool
@@ -94,6 +95,31 @@ shape Profile
   lthr: string
   maxHr: string
 
+// A route the bike computer keeps: `source` is "GPX", "Strava route" or "Strava segment".
+shape Route
+  id: number
+  name: string
+  distance: string
+  ascent: string
+  source: string
+  active: bool
+
+// The bike computer's routes, oldest first. `known` is false on a firmware without them;
+// `ready` once its card's list read, else `note` says why; `summary` is "2 of 5".
+shape Routes
+  known: bool
+  ready: bool
+  full: bool
+  summary: string
+  note: string
+  routes: Route[]
+
+// An Add GPX: kept, or `full` to choose a route to replace.
+shape RouteAdd
+  ok: bool
+  full: bool
+  text: string
+
 // The Strava account on this phone. `busy`: uploads or polls the app on screen moves on.
 shape Strava
   available: bool
@@ -120,6 +146,10 @@ fn message(f: option<Failure>): string = match f { case some(x) => x.message, ca
 fn dayLabel(at: number, offset: number): string = `${formatDate(at, offset, "weekday")}, ${dayOfMonth(formatDate(at, offset, "iso"))} ${formatDate(at, offset, "month-short")}`
 fn dayOfMonth(iso: string): string = iso.slice(8, 9) == "0" ? iso.slice(9) : iso.slice(8)
 fn onStrava(s: Strava, id: string): bool = s.rides.filter(x => x == id).length > 0
+fn firstPath(files: Picked[]): string = match files.at(0) { case some(f) => f.path, case none => "" }
+fn firstName(files: Picked[]): string = match files.at(0) { case some(f) => f.name, case none => "" }
+fn askedToReplace(a: option<RouteAdd>): bool = match a { case some(x) => x.full, case none => false }
+fn routeAdded(a: option<RouteAdd>): string = match a { case some(x) => x.ok ? x.text : "", case none => "" }
 
 component Companion
   resource time = exactTime() as shape Time
@@ -138,12 +168,16 @@ component Companion
   mutation hid as shape Outcome refreshes rides then afterHide
   resource profile = profile() when deviceReady as shape Profile
   mutation savedProfile as shape Profile refreshes profile
+  // The routes on the bike computer; a GPX file the rider picks goes up to it.
+  resource courses = routes() when deviceReady as shape Routes
+  mutation addedRoute as shape RouteAdd refreshes courses then afterAdd
+  mutation droppedRoute as shape Outcome refreshes courses
   // The newest ride on the phone, read again after each pass.
   resource latest = latest(time.utcOffset) as shape Track
   // The ride on screen's charts: from its file on the phone, else from the bike computer.
   derive rideShown = top(nav).params.id
   resource track = track(rideShown, time.utcOffset) when rideShown != "" as shape Track
-  mutation synced as shape Device refreshes device, latest, strava
+  mutation synced as shape Device refreshes device, latest, strava then afterSync
   mutation held as shape Device refreshes device, latest
   mutation uploads as shape Device refreshes device
   // Each background fetch's end is its own call: a newer send must not drop an older one's.
@@ -159,6 +193,12 @@ component Companion
   state problem = ""
   state sharing = ""
   state hiding = ""
+  // The GPX file picked, kept to send again in place of the route the rider chooses.
+  state gpxPath = ""
+  state gpxName = ""
+  state replacing = 0
+  state dropping = 0
+  state dropName = ""
   // Today: a pull replays the screen's entrance.
   state replays = 0
   state replaying = false
@@ -174,6 +214,8 @@ component Companion
   derive joinOutcome = match joined { case some(j) => j.outcome, case none => "" }
   derive joinText = match joined { case some(j) => j.text, case none => "" }
   derive fitPath = match fit { case some(f) => f.path, case none => "" }
+  derive onRoutes = nav.tab == "device" and top(nav).name == "library"
+  derive routesNote = match failure(addedRoute) { case some(f) => f.message, case none => match failure(droppedRoute) { case some(f) => f.message, case none => match failure(courses) { case some(f) => f.message, case none => routeAdded(addedRoute) } } }
   derive wifiNote = match failure(scanned) { case some(f) => f.message, case none => match failure(joined) { case some(f) => f.message, case none => joinOutcome == "no_internet" and not pending(joined) ? joinText : "2.4 GHz networks only" } }
 
   task endReplay when replaying
@@ -205,6 +247,8 @@ component Companion
 
   task scanOnAppear when (deviceReady and nav.tab == "device" and top(nav).name == "wifi")
     after(1, scanNow)
+  task routesOnAppear when (deviceReady and onRoutes)
+    after(1, reloadRoutes)
 
   action pick(name: string)
     nav = select(nav, name)
@@ -329,6 +373,44 @@ component Companion
   action saveProfile(age: string, weight: string, ftp: string)
     if not pending(savedProfile)
       send savedProfile = setProfile(age, weight, ftp)
+  // The bike computer may have loaded another route since: the open Routes screen reads them again.
+  action afterSync
+    if deviceReady and onRoutes
+      refresh courses
+  action openRoutes
+    nav = push(nav, "/device/routes")
+  action reloadRoutes
+    refresh courses
+  action addGpx
+    droppedRoute = none
+    showPicker("gpx")
+  action pickedGpx(files: Picked[])
+    if files.length > 0
+      sendGpx(firstPath(files), firstName(files))
+  // A library the list says is full asks which route to replace before the file goes up.
+  action sendGpx(path: string, name: string)
+    gpxPath = path
+    gpxName = name
+    replacing = 0
+    if courses.full
+      showModal("replace")
+    else if not pending(addedRoute)
+      send addedRoute = addRoute(path, name, 0)
+  action afterAdd
+    if askedToReplace(addedRoute)
+      showModal("replace")
+  action replaceWith(id: number)
+    replacing = id
+    if not pending(addedRoute)
+      send addedRoute = addRoute(gpxPath, gpxName, id)
+  action askDrop(id: number, name: string)
+    dropping = id
+    dropName = name
+    showModal("drop-route")
+  action dropNow
+    addedRoute = none
+    if dropping > 0 and not pending(droppedRoute)
+      send droppedRoute = dropRoute(dropping)
 
   view
     main testId="root" navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%"
@@ -375,6 +457,11 @@ component Companion
                           text "Wi-Fi" flex=1
                           if deviceReady
                             text (wifi.configured ? wifi.ssid : "Off") color="-exact-secondary-label" testId="wifi-summary"
+                          image "symbol:forward-chevron"
+                        button press=openRoutes gap=8 align-items="center" testId="open-routes"
+                          text "Routes" flex=1
+                          if deviceReady and courses.known
+                            text courses.summary color="-exact-secondary-label" testId="routes-summary"
                           image "symbol:forward-chevron"
                       if deviceReady
                         if profile.known
@@ -456,6 +543,45 @@ component Companion
                               image "symbol:sf/wifi" color="-exact-tertiary-label" font="-exact-body" aria-label=n.signal
                         footer
                           text wifiNote testId="networks-note"
+                else if e.name == "library"
+                  header display="flex" align-items="center" padding="8px 16px"
+                    text "Routes" role="heading" aria-level=2
+                  if not deviceReady
+                    EmptyState(symbol="symbol:location", title="Not Connected", message="Connect to VANA to manage routes.")
+                  else
+                    list id=`content-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                      refresh=reloadRoutes refreshing=pending(courses)
+                      section testId="routes"
+                        header
+                          text "On the Bike Computer"
+                        if courses.routes.length == 0 and current(courses)
+                          row
+                            text (courses.note != "" ? courses.note : "No routes yet") color="-exact-secondary-label" testId="no-routes"
+                        for r in courses.routes key=`${r.id}`
+                          row gap=8 align-items="center" testId=`route-${r.id}`
+                            column flex=1 min-width=0 gap=2
+                              text r.name testId=`route-${r.id}-name`
+                              text `${r.distance} · ${r.ascent} climb · ${r.source}` font="-exact-subheadline" color="-exact-secondary-label" testId=`route-${r.id}-detail`
+                            if r.active
+                              text "Loaded" font="-exact-footnote" color="vana.accent" testId=`route-${r.id}-active`
+                            button press=askDrop(r.id, r.name) disabled=(pending(droppedRoute) or pending(addedRoute)) aria-label=`Delete ${r.name}` testId=`route-${r.id}-delete`
+                              image "symbol:delete" color="vana.red"
+                        footer
+                          text (not courses.known ? "" : courses.routes.length > 0 and courses.note != "" ? courses.note : courses.summary) testId="routes-count"
+                      if courses.known
+                        section
+                          if pending(addedRoute)
+                            button disabled=true testId="add-gpx"
+                              row gap=8 align-items="center"
+                                progress aria-label="Sending"
+                                text "Sending to the bike computer…"
+                          else
+                            button press=addGpx disabled=pending(droppedRoute) testId="add-gpx"
+                              row gap=8 align-items="center"
+                                image "symbol:add"
+                                text "Add GPX"
+                          footer
+                            text routesNote testId="routes-note"
                 else if e.name == "ride" and rides.rides.filter(x => x.id == e.params.id and not x.phone).length == 0
                   // A ride kept only on the phone, or opened from Today away from the bike computer: what the ride's file says.
                   header display="flex" align-items="center" padding="8px 16px"
@@ -642,6 +768,19 @@ component Companion
         button press=hideNow destructive=true commandfor="hide" command="close" testId="hide-confirm"
           text "Delete"
         button commandfor="hide" command="close" testId="hide-cancel"
+          text "Cancel"
+      input type="file" id="gpx" display="none" change=pickedGpx aria-label="GPX file"
+      dialog id="replace" role="alertdialog" aria-label="The bike computer keeps 5 routes. Replace which one?"
+        for r in courses.routes key=`${r.id}`
+          button press=replaceWith(r.id) commandfor="replace" command="close" testId=`replace-${r.id}`
+            text r.name
+        button commandfor="replace" command="close" testId="replace-cancel"
+          text "Cancel"
+      dialog id="drop-route" role="alertdialog" aria-label=`Delete “${dropName}”?`
+        text "The route is deleted from the bike computer." testId="drop-route-text"
+        button press=dropNow destructive=true commandfor="drop-route" command="close" testId="drop-route-confirm"
+          text "Delete"
+        button commandfor="drop-route" command="close" testId="drop-route-cancel"
           text "Cancel"
       dialog id="join" role="alertdialog" aria-label=`Enter the password for “${aimed}”` close=dropPassword
         input type="password" value=password input=editPassword placeholder="Password" aria-label="Password" testId="password"

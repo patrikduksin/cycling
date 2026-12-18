@@ -24,12 +24,14 @@ fn heard(plain: &[u8], native: &Json) -> Json {
     json!({ "method": line.next(), "path": line.next(), "body": body, "after_ms": native["after_ms"] })
 }
 
-struct Bench {
-    vana: Vana,
-    store: Store,
-    heard: Vec<Json>,
-    natives: Vec<Json>,
+pub(super) struct Bench {
+    pub(super) vana: Vana,
+    pub(super) store: Store,
+    pub(super) heard: Vec<Json>,
+    pub(super) natives: Vec<Json>,
     saved: Option<Json>,
+    /// What `fs.readFile` reads, by path; any other storage request answers `null`.
+    pub(super) files: Vec<(String, Vec<u8>)>,
 }
 
 impl Bench {
@@ -38,14 +40,14 @@ impl Bench {
         let store = Store::new(Vana::default().grants(), secrets);
         // One the Swift module has answered: sync_tests drives a new one.
         let vana = Vana { heard: true, ..Vana::default() };
-        Bench { vana, store, heard: Vec::new(), natives: Vec::new(), saved: None }
+        Bench { vana, store, heard: Vec::new(), natives: Vec::new(), saved: None, files: Vec::new() }
     }
 
-    fn bonded() -> Bench {
+    pub(super) fn bonded() -> Bench {
         Bench::kept(Some("bonded"))
     }
 
-    fn connected() -> Bench {
+    pub(super) fn connected() -> Bench {
         let mut bench = Bench::bonded();
         bench.vana.companion.link = Link::Connected(Peer { channel: Some(1), ..Peer::default() });
         bench
@@ -74,7 +76,7 @@ impl Bench {
     }
 
     /// Answer `source`, playing one device reply per HTTP request, until it answers now.
-    fn run(&mut self, source: &str, args: &[Value], replies: &[&str]) -> Result<Answer, DataError> {
+    pub(super) fn run(&mut self, source: &str, args: &[Value], replies: &[&str]) -> Result<Answer, DataError> {
         let mut answer = self.vana.answer(&mut self.store, source, args);
         let mut replies = replies.iter();
         loop {
@@ -83,8 +85,11 @@ impl Bench {
             };
             let outcome = match &request.storage {
                 Some(payload) => {
-                    self.saved = Some(serde_json::from_slice(payload).unwrap());
-                    Outcome::Storage(b"null".to_vec())
+                    let saved: Json = serde_json::from_slice(payload).unwrap();
+                    let read = self.files.iter().find(|(path, _)| saved["op"] == "fs.readFile" && saved["args"]["path"] == path.as_str());
+                    let outcome = read.map_or_else(|| Outcome::Storage(b"null".to_vec()), |(_, bytes)| file(bytes));
+                    self.saved = Some(saved);
+                    outcome
                 }
                 None => {
                     let native: Json = serde_json::from_slice(&request.body).unwrap();
@@ -197,7 +202,7 @@ fn a_short_download_is_not_saved() {
     assert_eq!(Bench::connected().run("fit", &args, &[short]), Err(DataError::Unavailable("the download was cut short".into())));
 }
 
-fn ok(json: &str) -> String {
+pub(super) fn ok(json: &str) -> String {
     format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{json}", json.len())
 }
 
@@ -321,7 +326,7 @@ fn a_ride_shows_its_power_heart_rate_and_climb() {
     assert_eq!(shown, ["187 W", "204 W", "151 bpm", "0 m"]);
 }
 
-fn reply(status: &str, json: &str) -> String {
+pub(super) fn reply(status: &str, json: &str) -> String {
     format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{json}", json.len())
 }
 

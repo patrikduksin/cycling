@@ -603,3 +603,167 @@ test "a ride kept only on the phone shows On Strava beside On phone"
   clock data
   expect text "ride-on-strava" == "On Strava"
   expect text "ride-on-phone" == "On phone"
+
+test "routes: the Device tab says how many of five, and an empty list says so"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source routes with {"known": true, "ready": true, "full": false, "summary": "0 of 5", "note": "", "routes": []}
+  tap "tab-device"
+  clock data
+  expect text "routes-summary" == "0 of 5"
+  tap "open-routes"
+  clock settle
+  clock data
+  expect text "no-routes" == "No routes yet"
+  expect text "routes-count" == "0 of 5"
+  expect enabled "add-gpx"
+  expect text "routes-note" == ""
+
+test "routes: each shows its distance, climb and source, and which is loaded"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source routes with {"known": true, "ready": true, "full": false, "summary": "2 of 5", "note": "", "routes": [{"id": 1, "name": "HILL LOOP", "distance": "42.1 km", "ascent": "610 m", "source": "GPX", "active": true}, {"id": 3, "name": "KOM", "distance": "2.5 km", "ascent": "181 m", "source": "Strava segment", "active": false}]}
+  tap "tab-device"
+  clock data
+  expect text "routes-summary" == "2 of 5"
+  tap "open-routes"
+  clock settle
+  clock data
+  expect text "route-1-name" == "HILL LOOP"
+  expect text "route-1-detail" == "42.1 km · 610 m climb · GPX"
+  expect text "route-1-active" == "Loaded"
+  expect text "route-3-detail" == "2.5 km · 181 m climb · Strava segment"
+  expect tree missing "route-3-active"
+  expect tree missing "no-routes"
+  expect text "routes-count" == "2 of 5"
+
+test "routes: Add GPX sends the picked file under its name and says so"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source routes with {"known": true, "ready": true, "full": false, "summary": "0 of 5", "note": "", "routes": []}
+  answer source addRoute with {"ok": true, "full": false, "text": "Added HILL LOOP"}
+  tap "tab-device"
+  clock data
+  tap "open-routes"
+  clock settle
+  clock data
+  tap "add-gpx"
+  pick "gpx" "fixtures/hill-loop.gpx"
+  clock data
+  expect state gpxName == "hill-loop.gpx"
+  expect state replacing == 0
+  expect state addedRoute.text == "Added HILL LOOP"
+  expect text "routes-note" == "Added HILL LOOP"
+
+test "routes: a full bike computer asks which route to replace, then sends the file in its place"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source routes with {"known": true, "ready": true, "full": false, "summary": "2 of 5", "note": "", "routes": [{"id": 1, "name": "HILL LOOP", "distance": "42.1 km", "ascent": "610 m", "source": "GPX", "active": true}, {"id": 3, "name": "KOM", "distance": "2.5 km", "ascent": "181 m", "source": "Strava segment", "active": false}]}
+  answer source addRoute with {"ok": false, "full": true, "text": "The bike computer is full. Choose a route to replace."}
+  tap "tab-device"
+  clock data
+  tap "open-routes"
+  clock settle
+  clock data
+  tap "add-gpx"
+  pick "gpx" "fixtures/hill-loop.gpx"
+  clock data
+  clock settle
+  expect text "replace-1" == "HILL LOOP"
+  expect text "replace-3" == "KOM"
+  answer source addRoute with {"ok": true, "full": false, "text": "Added HILL LOOP"}
+  tap "replace-3"
+  clock data
+  clock settle
+  expect state replacing == 3
+  expect state addedRoute.text == "Added HILL LOOP"
+  expect text "routes-note" == "Added HILL LOOP"
+
+test "routes: a list already full asks first, and Cancel sends nothing"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source routes with {"known": true, "ready": true, "full": true, "summary": "5 of 5", "note": "", "routes": [{"id": 1, "name": "R1", "distance": "1.0 km", "ascent": "0 m", "source": "GPX", "active": false}, {"id": 2, "name": "R2", "distance": "1.0 km", "ascent": "0 m", "source": "GPX", "active": false}, {"id": 3, "name": "R3", "distance": "1.0 km", "ascent": "0 m", "source": "GPX", "active": true}, {"id": 4, "name": "R4", "distance": "1.0 km", "ascent": "0 m", "source": "Strava route", "active": false}, {"id": 5, "name": "R5", "distance": "1.0 km", "ascent": "0 m", "source": "GPX", "active": false}]}
+  answer source addRoute with {"ok": true, "full": false, "text": "Added HILL LOOP"}
+  tap "tab-device"
+  clock data
+  expect text "routes-summary" == "5 of 5"
+  tap "open-routes"
+  clock settle
+  clock data
+  tap "add-gpx"
+  pick "gpx" "fixtures/hill-loop.gpx"
+  clock settle
+  expect text "replace-5" == "R5"
+  tap "replace-cancel"
+  clock data
+  clock settle
+  expect state replacing == 0
+  expect text "routes-note" == ""
+
+test "routes: Delete asks first, then deletes the route"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source routes with {"known": true, "ready": true, "full": false, "summary": "2 of 5", "note": "", "routes": [{"id": 1, "name": "HILL LOOP", "distance": "42.1 km", "ascent": "610 m", "source": "GPX", "active": true}, {"id": 3, "name": "KOM", "distance": "2.5 km", "ascent": "181 m", "source": "Strava segment", "active": false}]}
+  answer source dropRoute with {"ok": true, "text": "Deleted the route"}
+  tap "tab-device"
+  clock data
+  tap "open-routes"
+  clock settle
+  clock data
+  tap "route-3-delete"
+  clock settle
+  expect text "drop-route-text" == "The route is deleted from the bike computer."
+  expect state dropName == "KOM"
+  tap "drop-route-cancel"
+  clock settle
+  expect state droppedRoute == none
+  tap "route-3-delete"
+  clock settle
+  tap "drop-route-confirm"
+  clock data
+  expect state dropping == 3
+  expect state droppedRoute.text == "Deleted the route"
+  expect text "routes-note" == ""
+
+test "routes: a file the bike computer can't use, a full card and a refused delete say why"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source routes with {"known": true, "ready": true, "full": false, "summary": "1 of 5", "note": "", "routes": [{"id": 1, "name": "HILL LOOP", "distance": "42.1 km", "ascent": "610 m", "source": "GPX", "active": true}]}
+  fail source addRoute "This file has no track the bike computer can follow."
+  fail source dropRoute "The bike computer is recording a ride. Manage routes after the ride."
+  tap "tab-device"
+  clock data
+  tap "open-routes"
+  clock settle
+  clock data
+  tap "add-gpx"
+  pick "gpx" "fixtures/hill-loop.gpx"
+  clock data
+  expect text "routes-note" == "This file has no track the bike computer can follow."
+  fail source addRoute "The bike computer's card is full."
+  tap "add-gpx"
+  pick "gpx" "fixtures/hill-loop.gpx"
+  clock data
+  expect text "routes-note" == "The bike computer's card is full."
+  tap "route-1-delete"
+  clock settle
+  tap "drop-route-confirm"
+  clock data
+  expect text "routes-note" == "The bike computer is recording a ride. Manage routes after the ride."
+  expect tree has "route-1"
+
+test "routes: away from the bike computer, connect to manage them"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Connected", "ink": "-exact-secondary-label", "line": "Looking for your bike computer", "failed": false, "rides": "14 on phone · all in cloud", "workout": "None from the cloud"}
+  tap "tab-device"
+  clock data
+  expect tree missing "routes-summary"
+  tap "open-routes"
+  clock settle
+  expect state onRoutes == true
+  expect tree missing "add-gpx"
+  expect tree missing "routes"
+
+test "routes: an older bike computer says to update it"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source routes with {"known": false, "ready": false, "full": false, "summary": "", "note": "Update the bike computer to manage routes here.", "routes": []}
+  tap "tab-device"
+  clock data
+  expect tree missing "routes-summary"
+  tap "open-routes"
+  clock settle
+  clock data
+  expect text "no-routes" == "Update the bike computer to manage routes here."
+  expect tree missing "add-gpx"

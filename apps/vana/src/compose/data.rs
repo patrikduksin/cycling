@@ -205,10 +205,12 @@ pub enum Metric {
     ToTop,
     /// Metres of height left to the top of the map's climb.
     UpToGo,
+    /// Revolutions a minute while pedalling.
+    AvgCadence,
 }
 
 impl Metric {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Cadence,
         Self::Distance,
         Self::NormalizedPower,
@@ -233,6 +235,7 @@ impl Metric {
         Self::ClimbGain,
         Self::ToTop,
         Self::UpToGo,
+        Self::AvgCadence,
     ];
 
     pub const fn from_id(id: u8) -> Option<Self> {
@@ -274,6 +277,7 @@ impl Metric {
             Self::ClimbGain => "CLIMB ELEV",
             Self::ToTop => "DIST TO TOP",
             Self::UpToGo => "ELEV TO TOP",
+            Self::AvgCadence => "AVG CADENCE",
         }
     }
 
@@ -286,11 +290,12 @@ impl Metric {
             Self::AvgSpeed => "AVG KM/H",
             Self::AvgPower => "AVG W",
             Self::AvgHeart => "AVG BPM",
+            Self::AvgCadence => "AVG RPM",
             _ => self.name(),
         }
     }
 
-    /// The unit written beside the value. The three averages share one,
+    /// The unit written beside the value. The averages share one,
     /// and their colour says which reading it is: the half-width slot has
     /// no room for more.
     pub const fn unit(self) -> &'static str {
@@ -298,7 +303,7 @@ impl Metric {
             Self::Cadence => "RPM",
             Self::Distance => "KM",
             Self::NormalizedPower => "NP",
-            Self::AvgPower | Self::AvgHeart | Self::AvgSpeed => "AVG",
+            Self::AvgPower | Self::AvgHeart | Self::AvgSpeed | Self::AvgCadence => "AVG",
             Self::Kcal => "KCAL",
             Self::Work => "KJ",
             Self::Ascent | Self::Altitude | Self::ClimbGain | Self::UpToGo => "M",
@@ -323,7 +328,7 @@ impl Metric {
 
     pub const fn color(self) -> u16 {
         match self {
-            Self::Cadence => CADENCE,
+            Self::Cadence | Self::AvgCadence => CADENCE,
             Self::Distance
             | Self::Kcal
             | Self::Work
@@ -370,7 +375,7 @@ impl Metric {
                 (0, vana_domain::ride::gps_speed::MAX_SPEED_MM_S as i32)
             }
             Self::Power | Self::AvgPower | Self::NormalizedPower | Self::Stress => (0, 9999),
-            Self::Heart | Self::AvgHeart | Self::Cadence => (0, 999),
+            Self::Heart | Self::AvgHeart | Self::Cadence | Self::AvgCadence => (0, 999),
             Self::Distance => (0, 9_999_900),
             Self::ClimbDistance | Self::ToTop => (0, 999_900),
             Self::Altitude => (-999, 9999),
@@ -439,6 +444,7 @@ impl Metric {
             | Self::NormalizedPower
             | Self::AvgPower
             | Self::AvgHeart
+            | Self::AvgCadence
             | Self::Work
             | Self::Ascent
             | Self::Power

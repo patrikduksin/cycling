@@ -1,9 +1,11 @@
 //! A ride-grid field: a capital title that carries the unit, with an
 //! optional symbol before it and the zone tag (`Z4`) at its right, over a
 //! big number at the bottom left. A `%` sits on the number's baseline at
-//! two-thirds its size. A field filled by its zone or steepness writes in
-//! the fill's ink. Its looks keep room for its slot, the widest number it
-//! shows at full size; a wider one takes the smaller digits.
+//! two-thirds its size. A reading with a ride average shows it right under
+//! the title's row at the right, `AVG 28.4` in the title's face. A field
+//! filled by its zone or steepness writes in the fill's ink. Its looks keep
+//! room for its slot, the widest number it shows at full size, and for the
+//! widest average; a wider number takes the smaller digits.
 use super::{px, specs};
 use crate::compose::data::{Data, Effort, Metric, Reads};
 use crate::compose::solve::Placed;
@@ -62,6 +64,8 @@ pub struct Spec {
     /// The widest number the field shows in the full-size digits.
     pub slot: &'static str,
     pub ladder: Ladder,
+    /// The ride's average of the reading, shown in the corner.
+    pub avg: Option<Metric>,
 }
 
 impl Spec {
@@ -107,6 +111,7 @@ specs! {
             fill: Fill::Zone(Effort::Power),
             slot: "888",
             ladder: Ladder::Large,
+            avg: Some(Metric::AvgPower),
         },
         Heart = 1 => Spec {
             title: "HEART BPM",
@@ -117,6 +122,7 @@ specs! {
             fill: Fill::Zone(Effort::Heart),
             slot: "188",
             ladder: Ladder::Large,
+            avg: Some(Metric::AvgHeart),
         },
         Spd = 2 => Spec {
             title: "SPD KM/H",
@@ -127,6 +133,7 @@ specs! {
             fill: Fill::None,
             slot: "88.8",
             ladder: Ladder::Large,
+            avg: Some(Metric::AvgSpeed),
         },
         Cad = 3 => Spec {
             title: "CAD RPM",
@@ -137,6 +144,7 @@ specs! {
             fill: Fill::None,
             slot: "188",
             ladder: Ladder::Large,
+            avg: Some(Metric::AvgCadence),
         },
         Grade = 4 => Spec {
             title: "GRADE",
@@ -147,6 +155,7 @@ specs! {
             fill: Fill::None,
             slot: "8.8%",
             ladder: Ladder::Large,
+            avg: None,
         },
         Climb = 5 => Spec {
             title: "CLIMB M",
@@ -157,6 +166,7 @@ specs! {
             fill: Fill::None,
             slot: "888",
             ladder: Ladder::Large,
+            avg: None,
         },
         Dist = 6 => Spec {
             title: "DIST KM",
@@ -167,6 +177,7 @@ specs! {
             fill: Fill::None,
             slot: "88.8",
             ladder: Ladder::Large,
+            avg: None,
         },
         Np = 7 => Spec {
             title: "NP W",
@@ -177,6 +188,7 @@ specs! {
             fill: Fill::None,
             slot: "888",
             ladder: Ladder::Large,
+            avg: None,
         },
         ClimbGrade = 32 => Spec {
             title: "GRADE",
@@ -187,6 +199,7 @@ specs! {
             fill: Fill::Steep,
             slot: "8.8%",
             ladder: Ladder::Medium,
+            avg: None,
         },
         ClimbPwr = 33 => Spec {
             title: "PWR 3S W",
@@ -197,6 +210,7 @@ specs! {
             fill: Fill::Zone(Effort::Power),
             slot: "888",
             ladder: Ladder::Medium,
+            avg: Some(Metric::AvgPower),
         },
         ClimbHeart = 34 => Spec {
             title: "HEART BPM",
@@ -207,6 +221,7 @@ specs! {
             fill: Fill::Zone(Effort::Heart),
             slot: "188",
             ladder: Ladder::Medium,
+            avg: Some(Metric::AvgHeart),
         },
         ClimbCad = 35 => Spec {
             title: "CAD RPM",
@@ -217,6 +232,7 @@ specs! {
             fill: Fill::None,
             slot: "188",
             ladder: Ladder::Medium,
+            avg: Some(Metric::AvgCadence),
         },
         Altitude = 36 => Spec {
             title: "ALTITUDE M",
@@ -227,6 +243,7 @@ specs! {
             fill: Fill::None,
             slot: "8888",
             ladder: Ladder::Medium,
+            avg: None,
         },
         Ascent = 37 => Spec {
             title: "ASCENT M",
@@ -237,6 +254,7 @@ specs! {
             fill: Fill::None,
             slot: "8888",
             ladder: Ladder::Medium,
+            avg: None,
         },
         ClimbDist = 38 => Spec {
             title: "LENGTH KM",
@@ -247,6 +265,7 @@ specs! {
             fill: Fill::None,
             slot: "88.8",
             ladder: Ladder::Medium,
+            avg: None,
         },
         ClimbElev = 39 => Spec {
             title: "HEIGHT M",
@@ -257,6 +276,7 @@ specs! {
             fill: Fill::None,
             slot: "8888",
             ladder: Ladder::Medium,
+            avg: None,
         },
         ToTop = 40 => Spec {
             title: "TO TOP KM",
@@ -267,6 +287,7 @@ specs! {
             fill: Fill::None,
             slot: "88.8",
             ladder: Ladder::Medium,
+            avg: None,
         },
         UpToGo = 41 => Spec {
             title: "TO TOP M",
@@ -277,6 +298,7 @@ specs! {
             fill: Fill::None,
             slot: "8888",
             ladder: Ladder::Medium,
+            avg: None,
         },
     }
 }
@@ -341,11 +363,21 @@ impl Ladder {
     /// The width every field of the ladder asks for, so fields that share
     /// a row or a column share it evenly and a grid's rules line up.
     fn width(self, at: &Scaled) -> usize {
+        self.most(|spec| size(spec, LEAST, at).0)
+    }
+
+    /// The height every field of the ladder asks for, with or without an
+    /// average, so the rows of a grid share its room evenly.
+    fn height(self, at: &Scaled) -> usize {
+        self.most(|spec| size(spec, self.asks(), at).1)
+    }
+
+    fn most(self, measure: impl Fn(&Spec) -> usize) -> usize {
         Field::ALL
             .iter()
             .map(|field| field.spec())
             .filter(|spec| spec.ladder == self)
-            .map(|spec| size(spec, LEAST, at).0)
+            .map(measure)
             .max()
             .unwrap_or(0)
     }
@@ -364,6 +396,53 @@ fn split(text: &[u8]) -> (&[u8], bool) {
         Some((b'%', number)) => (number, true),
         _ => (text, false),
     }
+}
+
+/// An average as the corner shows it: `AVG 28.4`, `AVG --` before the ride
+/// has one.
+fn avg_text(metric: Metric, value: Option<i32>) -> Text<16> {
+    let mut number = Text::<12>::new();
+    metric.write(value, &mut number);
+    let mut text = Text::new();
+    let _ = write!(text, "AVG {}", number.as_str());
+    text
+}
+
+/// The columns the widest average of `spec` takes, if it shows one.
+fn avg_width(spec: &Spec, at: &Scaled) -> usize {
+    let Some(metric) = spec.avg else {
+        return 0;
+    };
+    let face = at.face(LAYOUT.face.tag);
+    let (low, high) = metric.ends();
+    [None, Some(low), Some(high), metric.turn()]
+        .into_iter()
+        .map(|value| face.fit_width(avg_text(metric, value).as_bytes()))
+        .max()
+        .unwrap_or(0)
+}
+
+/// The rows a field keeps clear above and below its average at least.
+const AVG_CLEAR: usize = 1;
+
+/// The baseline of the average between the title's baseline and the top
+/// of the digits' capitals: `SPILL` under the title, closer only where the
+/// box leaves less.
+fn avg_base(title_base: usize, digits_top: usize, at: &Scaled) -> usize {
+    let cap = usize::from(at.face(LAYOUT.face.tag).cap);
+    let clear = (digits_top.saturating_sub(title_base + cap) / 2).min(SPILL);
+    title_base + clear + cap
+}
+
+/// The rows a look of `spec` adds so its average clears the title above
+/// and the digits' capitals below.
+fn avg_room(spec: &Spec, look: Look, at: &Scaled) -> usize {
+    if spec.avg.is_none() {
+        return 0;
+    }
+    let cap = usize::from(at.face(LAYOUT.face.tag).cap);
+    let above_digits = px(at, LAYOUT.space.gap) + usize::from(at.face(look.digits).top);
+    (2 * AVG_CLEAR + cap).saturating_sub(above_digits)
 }
 
 /// The columns left of the words, and right of them.
@@ -421,10 +500,13 @@ fn size(spec: &Spec, look: Look, at: &Scaled) -> (usize, usize) {
     let space = &LAYOUT.space;
     let digits = at.face(look.digits);
     let (left, right) = insets(look, at);
-    let inner = title_width(spec, look, at).max(number_width(spec, look, at));
+    let inner = title_width(spec, look, at)
+        .max(number_width(spec, look, at))
+        .max(avg_width(spec, at));
     let height = 2 * px(at, space.pad)
         + at.face(LAYOUT.face.tag).fit_height()
         + px(at, space.gap)
+        + avg_room(spec, look, at)
         + digits.fit_height();
     (left + inner + right, height)
 }
@@ -442,9 +524,12 @@ impl Tile for FieldTile {
         let shown = |shows: bool| u8::from(shows);
         forms(&[Form {
             width: spec.ladder.width(at) as u16,
-            height: size(spec, spec.ladder.asks(), at).1 as u16,
+            height: spec.ladder.height(at) as u16,
             shapes: shown(!matches!(spec.fill, Fill::None)) + shown(spec.symbol.is_some()),
-            runs: 2 + shown(matches!(spec.fill, Fill::Zone(_))) + shown(spec.percent()),
+            runs: 2
+                + shown(matches!(spec.fill, Fill::Zone(_)))
+                + shown(spec.percent())
+                + shown(spec.avg.is_some()),
         }])
     }
 
@@ -539,6 +624,20 @@ impl Tile for FieldTile {
             Align::Left,
             ink,
         );
+        if let Some(metric) = spec.avg {
+            let text = avg_text(metric, data.metric(metric));
+            let digits_top =
+                rect.bottom - px(at, space.pad) - usize::from(at.face(look.digits).cap);
+            out.fit(
+                &[tag_face],
+                text.as_bytes(),
+                right - left,
+                right,
+                avg_base(base, digits_top, at),
+                Align::Right,
+                if filled.is_some() { ink } else { theme.sub },
+            );
+        }
         number(
             spec,
             look,

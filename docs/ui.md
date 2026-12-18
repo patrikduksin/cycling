@@ -48,7 +48,14 @@ below). Other screens follow the rules in the rest of this document.
   steepness with black ink, and a `%` at two-thirds size on the baseline.
   Beside a radar a field drops its symbol, then its wide margins, before
   its digits shrink; with tight margins a zone tag that does not fit
-  beside the title stands right of the number, on its baseline. `road field` is a field that follows the road: a
+  beside the title stands right of the number, on its baseline. A speed,
+  power, heart or cadence field shows the ride's average in its top-right
+  corner, `AVG 28.4` in `TAG` and `sub` (the fill's black ink on a zone
+  fill), right-aligned with the zone tag under the title row and clear of
+  the digits' capitals; `AVG --` until the ride has one. Every field of a
+  ladder asks for the room of the average, so a grid's rows stay even, and
+  a look is chosen by its box, so the average never resizes the reading.
+  `road field` is a field that follows the road: a
   different field on the flat, on a climb and on a course's climb. `road
   profile` is a three-column summary over the climb chart. `top line` shows the recording dot and
   time, the satellite coloured by the fix and the battery glyph: a 19 × 10
@@ -199,7 +206,8 @@ The kit has its own faces. `NOTE` (700, 15 px), `LABEL` (800, 17 px) and
 `HEADING` (800, 21 px) hold printable ASCII, lowercase included, for
 sentence-case subtitles and list labels, list values and button labels, and
 a phone-style screen's title. `TAG` (800, 13 px, capitals) is for ride-page
-field titles, zone tags and the top line's battery. `DIGITS_40`, `DIGITS_26`
+field titles, zone tags, a field's ride average (in `sub`, so it never
+competes with the reading) and the top line's battery. `DIGITS_40`, `DIGITS_26`
 and `DIGITS_17` (700) hold the value characters for ride-grid digits, the %
 beside them and mid-size values, and the top line's elapsed time. A face
 without lowercase draws a lowercase letter as its capital. `TAG`, `NOTE`,
@@ -570,15 +578,14 @@ past its furthest ink, both in the mockups' fractional pixels; tests lock the
 widths the mockups draw. With a radar paired the banner starts at x 28 and its
 contents move 14 px right, as a data page's body does.
 
-The main page is a tree of tiles (`screens/ride/main.rs`, #496): the status
-bar, elapsed time in `VALUE` with grade in `CAPTION`, the chip on a course,
-speed, power and heart rate in `LARGE` with their gauges, and the lower line
-in `VALUE`. Its middle column grows no tile, so the room left over becomes
-even gaps above, between and below the rows. Speed takes `HERO` where it fits
-and no course is loaded, `LARGE` on a course. Without a radar the tree spans
-the whole panel; beside one it re-tiles right of the strip. A reading's look
-is measured on the widest text it can show, so a number never changes size
-mid-ride; a lower-line reading that does not fit `VALUE` takes `BODY`. On a
+The main page, Stats, is a tree of tiles (`compose/builtin/ride_main.rs`):
+the top line, then an even grid of `field`s two wide: PWR 3S W and HEART BPM
+filled with their zones, SPD KM/H and CAD RPM, GRADE and CLIMB M, DIST KM and
+NP W. Power, heart, speed and cadence carry their ride averages in the
+corner (`AVG 200`, `AVG 28.4`); grade, climb, distance and NP do not. Without a
+radar the grid spans the whole panel; beside one it re-tiles right of the
+strip. A field's look is measured on the widest text it and its average can
+show, so a number never changes size mid-ride. On a
 course the time and the chip sit above the banner's bottom edge, which a test
 holds on every panel. When main shows the ride's totals after arriving, the
 banner's room replaces the time; the captions are `TOTAL_11`, distance

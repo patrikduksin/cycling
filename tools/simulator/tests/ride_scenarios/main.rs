@@ -40,6 +40,7 @@ mod profile_page;
 mod radar;
 mod replay;
 mod replay_inputs;
+mod ride_averages;
 mod ride_lifecycle;
 mod rides_page;
 mod riding;

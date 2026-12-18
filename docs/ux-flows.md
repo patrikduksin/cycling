@@ -98,6 +98,16 @@ show cues: the buttons keep fixed roles. Holding MOVE for 1.5 s marks the
 moment in the session trace ([Buttons](#buttons)) and leaves the page as it
 was; `cargo dev trace pull` lists the marks.
 
+Wherever a ride page shows speed, power, heart rate or cadence (Stats, and
+power, heart and cadence on CLIMB), the field's corner shows the ride's
+average, `AVG --` until there is one. The averages count only recorded
+time, so manual and auto pauses never move them. Speed is distance over
+moving time, so a stop does not lower it. Power counts zeros: coasting and
+stops while recording pull it down. Heart rate averages every recorded
+reading. Cadence leaves out zeros, so it is the cadence while pedalling, as
+the ride summary and the FIT session give it. The workout page's step
+reading has no average: it is checked against the step's target.
+
 `OPTION AUTO_LAP` takes OFF, a number of kilometres, or START, which
 takes a lap each time the rider rides past where the ride began, for loops
 and repeats. It shows the same lap toast. The start is where the rider first

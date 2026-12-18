@@ -767,3 +767,185 @@ test "routes: an older bike computer says to update it"
   clock data
   expect text "no-routes" == "Update the bike computer to manage routes here."
   expect tree missing "add-gpx"
+
+test "strava routes: without a Strava connection, one line points to Connect Strava"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source routes with {"known": true, "ready": true, "full": false, "summary": "0 of 5", "note": "", "routes": []}
+  answer source strava with {"available": true, "connected": false, "athlete": "", "status": "", "problem": "", "busy": false, "rides": []}
+  tap "tab-device"
+  clock data
+  tap "open-routes"
+  clock settle
+  clock data
+  expect text "strava-hint-text" == "Connect Strava on the Device tab to send your starred routes and segments here."
+  expect tree missing "strava-routes"
+  expect tree missing "strava-segments"
+  expect state stravaRead == none
+
+test "strava routes: the starred routes and segments, with distance, climb, grade and PR"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source routes with {"known": true, "ready": true, "full": false, "summary": "0 of 5", "note": "", "routes": []}
+  answer source strava with {"available": true, "connected": true, "athlete": "Patrik V", "status": "3 rides on Strava", "problem": "", "busy": false, "rides": []}
+  answer source stravaLibrary with {"fetched": true, "routes": [{"id": "3344556677889900112", "name": "Col du Pin", "kept": "COL DU PIN", "detail": "42.1 km · 612 m climb", "pr": ""}], "segments": [{"id": "229781", "name": "Hawk Hill", "kept": "HAWK HILL", "detail": "2.5 km · 7.4% average", "pr": "PR 4:05"}, {"id": "4411", "name": "Café Sprint", "kept": "CAF SPRINT", "detail": "0.8 km · 3.1% average", "pr": ""}]}
+  tap "tab-device"
+  clock data
+  tap "open-routes"
+  clock settle
+  clock data
+  expect text "strava-route-3344556677889900112-name" == "Col du Pin"
+  expect text "strava-route-3344556677889900112-detail" == "42.1 km · 612 m climb"
+  expect text "strava-segment-229781-name" == "Hawk Hill"
+  expect text "strava-segment-229781-detail" == "2.5 km · 7.4% average · PR 4:05"
+  expect text "strava-segment-4411-detail" == "0.8 km · 3.1% average"
+  expect text "strava-segment-4411-send" == "Send"
+  expect enabled "strava-route-3344556677889900112-send"
+  expect tree missing "strava-unread"
+  expect tree missing "strava-hint"
+  expect text "strava-note-routes" == ""
+  expect state stravaRead == none
+
+test "strava routes: nothing starred says where to star them"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source routes with {"known": true, "ready": true, "full": false, "summary": "0 of 5", "note": "", "routes": []}
+  answer source strava with {"available": true, "connected": true, "athlete": "Patrik V", "status": "3 rides on Strava", "problem": "", "busy": false, "rides": []}
+  answer source stravaLibrary with {"fetched": true, "routes": [], "segments": []}
+  tap "tab-device"
+  clock data
+  tap "open-routes"
+  clock settle
+  clock data
+  expect text "strava-routes-empty" == "No starred routes. Star a route on strava.com or in the Strava app, then pull down here."
+  expect text "strava-segments-empty" == "No starred segments. Star a segment on strava.com or in the Strava app, then pull down here."
+  expect tree missing "strava-unread"
+
+test "strava routes: the first open with nothing read reads Strava once"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source routes with {"known": true, "ready": true, "full": false, "summary": "0 of 5", "note": "", "routes": []}
+  answer source strava with {"available": true, "connected": true, "athlete": "Patrik V", "status": "3 rides on Strava", "problem": "", "busy": false, "rides": []}
+  answer source stravaLibrary with {"fetched": false, "routes": [], "segments": []}
+  answer source stravaRefresh with {"fetched": true, "routes": [{"id": "3344556677889900112", "name": "Col du Pin", "kept": "COL DU PIN", "detail": "42.1 km · 612 m climb", "pr": ""}], "segments": []}
+  tap "tab-device"
+  clock data
+  expect state stravaRead == none
+  tap "open-routes"
+  clock settle
+  clock data
+  expect state stravaRead.fetched == true
+  expect state stravaRead.routes.length == 1
+
+test "strava routes: a first read that fails says why and waits for a pull"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source routes with {"known": true, "ready": true, "full": false, "summary": "0 of 5", "note": "", "routes": []}
+  answer source strava with {"available": true, "connected": true, "athlete": "Patrik V", "status": "3 rides on Strava", "problem": "", "busy": false, "rides": []}
+  answer source stravaLibrary with {"fetched": false, "routes": [], "segments": []}
+  fail source stravaRefresh "Strava is busy, try again in a few minutes."
+  tap "tab-device"
+  clock data
+  tap "open-routes"
+  clock settle
+  clock data
+  expect text "strava-unread" == "Pull down to read your starred routes and segments from Strava."
+  expect text "strava-note-routes" == "Strava is busy, try again in a few minutes."
+
+test "strava routes: a route already on VANA says so instead of Send"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source routes with {"known": true, "ready": true, "full": false, "summary": "2 of 5", "note": "", "routes": [{"id": 2, "name": "COL DU PIN", "distance": "42.1 km", "ascent": "612 m", "source": "Strava route", "active": false}, {"id": 3, "name": "HAWK HILL", "distance": "2.5 km", "ascent": "181 m", "source": "GPX", "active": false}]}
+  answer source strava with {"available": true, "connected": true, "athlete": "Patrik V", "status": "3 rides on Strava", "problem": "", "busy": false, "rides": []}
+  answer source stravaLibrary with {"fetched": true, "routes": [{"id": "3344556677889900112", "name": "Col du Pin", "kept": "COL DU PIN", "detail": "42.1 km · 612 m climb", "pr": ""}], "segments": [{"id": "229781", "name": "Hawk Hill", "kept": "HAWK HILL", "detail": "2.5 km · 7.4% average", "pr": ""}]}
+  tap "tab-device"
+  clock data
+  tap "open-routes"
+  clock settle
+  clock data
+  expect text "strava-route-3344556677889900112-on" == "On VANA"
+  expect tree missing "strava-route-3344556677889900112-send"
+  expect tree has "strava-segment-229781-send"
+  expect tree missing "strava-segment-229781-on"
+
+test "strava routes: Send sends the segment to the bike computer and says so"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source routes with {"known": true, "ready": true, "full": false, "summary": "0 of 5", "note": "", "routes": []}
+  answer source strava with {"available": true, "connected": true, "athlete": "Patrik V", "status": "3 rides on Strava", "problem": "", "busy": false, "rides": []}
+  answer source stravaLibrary with {"fetched": true, "routes": [], "segments": [{"id": "229781", "name": "Hawk Hill", "kept": "HAWK HILL", "detail": "2.5 km · 7.4% average", "pr": ""}]}
+  answer source stravaSend with {"ok": true, "full": false, "text": "Added HAWK HILL"}
+  tap "tab-device"
+  clock data
+  tap "open-routes"
+  clock settle
+  clock data
+  tap "strava-segment-229781-send"
+  answer source routes with {"known": true, "ready": true, "full": false, "summary": "1 of 5", "note": "", "routes": [{"id": 1, "name": "HAWK HILL", "distance": "2.5 km", "ascent": "181 m", "source": "Strava segment", "active": false}]}
+  clock data
+  expect state sendKind == "segment"
+  expect state sendId == "229781"
+  expect state stravaSent.text == "Added HAWK HILL"
+  expect text "strava-note-routes" == "Added HAWK HILL"
+  expect text "strava-segment-229781-on" == "On VANA"
+  expect text "routes-count" == "1 of 5"
+
+test "strava routes: a full bike computer asks which route to replace, then sends the route in its place"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source routes with {"known": true, "ready": true, "full": false, "summary": "2 of 5", "note": "", "routes": [{"id": 1, "name": "HILL LOOP", "distance": "42.1 km", "ascent": "610 m", "source": "GPX", "active": true}, {"id": 3, "name": "KOM", "distance": "2.5 km", "ascent": "181 m", "source": "Strava segment", "active": false}]}
+  answer source strava with {"available": true, "connected": true, "athlete": "Patrik V", "status": "3 rides on Strava", "problem": "", "busy": false, "rides": []}
+  answer source stravaLibrary with {"fetched": true, "routes": [{"id": "3344556677889900112", "name": "Col du Pin", "kept": "COL DU PIN", "detail": "42.1 km · 612 m climb", "pr": ""}], "segments": []}
+  answer source stravaSend with {"ok": false, "full": true, "text": "The bike computer is full. Choose a route to replace."}
+  tap "tab-device"
+  clock data
+  tap "open-routes"
+  clock settle
+  clock data
+  tap "strava-route-3344556677889900112-send"
+  clock data
+  clock settle
+  expect text "replace-3" == "KOM"
+  expect text "strava-note-routes" == ""
+  answer source stravaSend with {"ok": true, "full": false, "text": "Added COL DU PIN"}
+  tap "replace-3"
+  clock data
+  clock settle
+  expect state replacing == 3
+  expect state sendKind == "route"
+  expect state stravaSent.text == "Added COL DU PIN"
+  expect state addedRoute == none
+  expect text "strava-note-routes" == "Added COL DU PIN"
+
+test "strava routes: a send Strava or the bike computer refuses says why"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source routes with {"known": true, "ready": true, "full": false, "summary": "0 of 5", "note": "", "routes": []}
+  answer source strava with {"available": true, "connected": true, "athlete": "Patrik V", "status": "3 rides on Strava", "problem": "", "busy": false, "rides": []}
+  answer source stravaLibrary with {"fetched": true, "routes": [{"id": "3344556677889900112", "name": "Col du Pin", "kept": "COL DU PIN", "detail": "42.1 km · 612 m climb", "pr": ""}], "segments": [{"id": "229781", "name": "Hawk Hill", "kept": "HAWK HILL", "detail": "2.5 km · 7.4% average", "pr": ""}]}
+  fail source stravaSend "Strava is busy, try again in a few minutes."
+  tap "tab-device"
+  clock data
+  tap "open-routes"
+  clock settle
+  clock data
+  tap "strava-route-3344556677889900112-send"
+  clock data
+  expect text "strava-note-routes" == "Strava is busy, try again in a few minutes."
+  fail source stravaSend "Strava has no path for this segment."
+  tap "strava-segment-229781-send"
+  clock data
+  expect text "strava-note-routes" == "Strava has no path for this segment."
+  fail source stravaSend "The bike computer is recording a ride. Manage routes after the ride."
+  tap "strava-segment-229781-send"
+  clock data
+  expect text "strava-note-routes" == "The bike computer is recording a ride. Manage routes after the ride."
+  expect tree has "strava-segment-229781-send"
+
+test "strava routes: away from the bike computer the lists stay and Send waits for VANA"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Connected", "ink": "-exact-secondary-label", "line": "Looking for your bike computer", "failed": false, "rides": "14 on phone · all in cloud", "workout": "None from the cloud"}
+  answer source strava with {"available": true, "connected": true, "athlete": "Patrik V", "status": "3 rides on Strava", "problem": "", "busy": false, "rides": []}
+  answer source stravaLibrary with {"fetched": true, "routes": [{"id": "3344556677889900112", "name": "Col du Pin", "kept": "COL DU PIN", "detail": "42.1 km · 612 m climb", "pr": ""}], "segments": []}
+  tap "tab-device"
+  clock data
+  tap "open-routes"
+  clock settle
+  clock data
+  expect text "routes-away-note" == "Connect to VANA to manage routes."
+  expect tree missing "routes"
+  expect tree missing "add-gpx"
+  expect text "strava-route-3344556677889900112-name" == "Col du Pin"
+  expect disabled "strava-route-3344556677889900112-send"
+  expect tree missing "strava-route-3344556677889900112-on"
+  expect text "strava-note-routes" == "Connect to VANA to send routes."

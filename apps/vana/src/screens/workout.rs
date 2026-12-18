@@ -46,21 +46,23 @@ pub enum Page {
 }
 
 impl Page {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Boot => "boot",
-            Self::Format => "format",
-            Self::Home => "home",
-            Self::Sensors => "sensors",
-            Self::Ride => "ride",
-            Self::EndRide => "end_ride",
-            Self::Done => "ride_done",
-            Self::LoseRides => "lose_rides",
-            Self::Phone => "phone",
-            Self::Profile => "profile",
-            Self::Rides => "rides",
-            Self::Routes => "routes",
-        }
+    pub fn name(self) -> &'static str {
+        // A match is a switch table, which the C606 keeps in internal RAM.
+        static NAMES: [&str; 12] = [
+            "boot",
+            "format",
+            "home",
+            "sensors",
+            "ride",
+            "end_ride",
+            "ride_done",
+            "lose_rides",
+            "phone",
+            "profile",
+            "rides",
+            "routes",
+        ];
+        NAMES[self as usize]
     }
 }
 

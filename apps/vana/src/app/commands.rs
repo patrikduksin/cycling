@@ -351,7 +351,7 @@ impl Runtime {
         now: u64,
         output: &mut impl Write,
     ) -> &'static str {
-        use vana_domain::kept::{StoreError, library::Refusal};
+        use vana_domain::kept::library::Refusal;
         match (operation, argument) {
             (None, None) => {}
             (Some("SELECT"), Some(id)) => {
@@ -368,8 +368,12 @@ impl Runtime {
                 return match self.select_course(bulk, id, now) {
                     Ok(()) => "ACCEPTED",
                     Err(Refusal::Unknown | Refusal::Full) => "INVALID",
-                    Err(Refusal::Store(StoreError::Foreign)) => "FOREIGN",
-                    Err(Refusal::Store(_)) => "STATE",
+                    Err(Refusal::Store(error)) => {
+                        // By StoreError. A match is a switch table, which the
+                        // C606 keeps in internal RAM.
+                        static ANSWERS: [&str; 5] = ["STATE", "STATE", "STATE", "FOREIGN", "STATE"];
+                        ANSWERS[error as usize]
+                    }
                 };
             }
             _ => return "INVALID",

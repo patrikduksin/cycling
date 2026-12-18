@@ -89,12 +89,10 @@ pub enum Source {
 impl Source {
     const ALL: [Self; 3] = [Self::Gpx, Self::StravaRoute, Self::StravaSegment];
 
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Gpx => "gpx",
-            Self::StravaRoute => "strava-route",
-            Self::StravaSegment => "strava-segment",
-        }
+    pub fn name(self) -> &'static str {
+        // A match is a switch table, which the C606 keeps in internal RAM.
+        static NAMES: [&str; 3] = ["gpx", "strava-route", "strava-segment"];
+        NAMES[self as usize]
     }
 
     pub fn parse(text: &str) -> Option<Self> {
@@ -558,14 +556,10 @@ pub enum Store {
 }
 
 impl Store {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Unread => "reading",
-            Self::Kept => "kept",
-            Self::Unavailable => "unavailable",
-            Self::Damaged => "damaged",
-            Self::Foreign => "foreign",
-        }
+    pub fn name(self) -> &'static str {
+        // A match is a switch table, which the C606 keeps in internal RAM.
+        static NAMES: [&str; 5] = ["reading", "kept", "unavailable", "damaged", "foreign"];
+        NAMES[self as usize]
     }
 }
 

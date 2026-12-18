@@ -1,6 +1,8 @@
 use super::*;
 use crate::kept::StoreError;
-use crate::kept::course::{delete, load, save};
+use crate::kept::course::{Files, delete, load, save};
+
+const LEGACY: Files = Files::LEGACY;
 use crate::ride::thin::off_segment;
 use crate::testing::Rng;
 use crate::testing::{Region, formatted, put};
@@ -221,21 +223,21 @@ fn the_course_is_kept_on_files_beside_what_is_there() {
     put(&mut region, "workouts/a.vw", b"nor this");
     let mut course = built(square(800.0, 3.0));
     course.set_name(b"Morning loop");
-    save(&mut region, &course).unwrap();
+    save(&mut region, LEGACY, &course).unwrap();
     let mut back = empty();
-    load(&mut region, &mut back).unwrap();
+    load(&mut region, LEGACY, &mut back).unwrap();
     assert!(same(&course, &back));
     // Replaced in one commit, and the other files are as they were.
     let other = built(square(200.0, 10.0));
-    save(&mut region, &other).unwrap();
-    load(&mut region, &mut back).unwrap();
+    save(&mut region, LEGACY, &other).unwrap();
+    load(&mut region, LEGACY, &mut back).unwrap();
     assert!(same(&other, &back));
     assert_eq!(read(&mut region, "bests.dat"), b"not touched");
     assert_eq!(read(&mut region, "workouts/a.vw"), b"nor this");
-    delete(&mut region).unwrap();
-    load(&mut region, &mut back).unwrap();
+    delete(&mut region, LEGACY).unwrap();
+    load(&mut region, LEGACY, &mut back).unwrap();
     assert!(back.is_empty());
-    delete(&mut region).unwrap();
+    delete(&mut region, LEGACY).unwrap();
     assert_eq!(read(&mut region, "bests.dat"), b"not touched");
 }
 
@@ -247,11 +249,20 @@ fn a_damaged_file_or_a_missing_store_says_so() {
     bytes[HEADER + 3] ^= 0x40;
     put(&mut region, "course.dat", &bytes);
     let mut back = built(square(100.0, 10.0));
-    assert_eq!(load(&mut region, &mut back), Err(StoreError::Damaged));
+    assert_eq!(
+        load(&mut region, LEGACY, &mut back),
+        Err(StoreError::Damaged)
+    );
     assert!(back.is_empty(), "a damaged file loads nothing");
     let mut blank = Region::default();
-    assert_eq!(load(&mut blank, &mut back), Err(StoreError::Unavailable));
-    assert_eq!(save(&mut blank, &course), Err(StoreError::Unavailable));
+    assert_eq!(
+        load(&mut blank, LEGACY, &mut back),
+        Err(StoreError::Unavailable)
+    );
+    assert_eq!(
+        save(&mut blank, LEGACY, &course),
+        Err(StoreError::Unavailable)
+    );
 }
 
 fn read(region: &mut Region, name: &str) -> Vec<u8> {

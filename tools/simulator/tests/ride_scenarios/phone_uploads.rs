@@ -1,8 +1,8 @@
 use super::*;
 
-/// A course loaded from the phone page is kept on the memory card beside
-/// the files already there, read back after a restart, and cleared from the
-/// page.
+/// A course loaded from the phone page joins the library on the memory card
+/// beside the files already there, is read back after a restart, and is
+/// cleared from the page.
 #[test]
 fn a_course_loaded_from_the_phone_is_kept_across_a_restart() {
     use device_api::server::Method;
@@ -16,10 +16,14 @@ fn a_course_loaded_from_the_phone_is_kept_across_a_restart() {
     let (status, body) = sim.phone_request(Method::Put, "/api/course", gpx.as_bytes());
     assert_eq!(status, 200, "{body}");
     assert!(body.contains(r#""name":"BEND LOOP""#), "{body}");
-    let stored = sim.file("course.dat").expect("course.dat on FILES");
+    let stored = sim
+        .file("course-1.dat")
+        .expect("the course in its slot on FILES");
     assert_eq!(&stored[..5], b"VCRS\x02");
-    let turns = sim.file("course-turns.dat").expect("its turns beside it");
+    let turns = sim.file("course-1-turns.dat").expect("its turns beside it");
     assert_eq!(&turns[..5], b"VTRN\x02");
+    let index = sim.file("courses.dat").expect("the library's index");
+    assert_eq!(&index[..5], b"VCLB\x01");
     assert_eq!(
         &turns[8..12],
         &stored[stored.len() - 4..],
@@ -37,12 +41,40 @@ fn a_course_loaded_from_the_phone_is_kept_across_a_restart() {
         body.contains(r#""loaded":true"#) && body.contains("BEND LOOP"),
         "{body}"
     );
+    let (_, body) = sim.phone_request(Method::Get, "/api/courses", b"");
+    assert!(
+        body.contains(r#""id":1,"name":"BEND LOOP""#) && body.contains(r#""active":true"#),
+        "{body}"
+    );
     let (status, _) = sim.phone_request(Method::Delete, "/api/course", b"");
     assert_eq!(status, 204);
-    assert!(sim.file("course.dat").is_none());
-    assert!(sim.file("course-turns.dat").is_none());
+    assert!(sim.file("course-1.dat").is_none());
+    assert!(sim.file("course-1-turns.dat").is_none());
     let (_, body) = sim.phone_request(Method::Get, "/api/course", b"");
     assert!(body.contains(r#""loaded":false"#), "{body}");
+    let (_, body) = sim.phone_request(Method::Get, "/api/courses", b"");
+    assert!(body.ends_with(r#""courses":[]}"#), "{body}");
+
+    // A card from firmware before the library: its one course, in
+    // `course.dat`, is listed, loaded and left where it is.
+    let mut sim = Sim::new();
+    sim.fit_bulk(Presence::Ready);
+    let mut sim = equip(sim.boot());
+    sim.init_bulk();
+    sim.put_file("course.dat", &stored);
+    sim.power_loss();
+    sim.connect_phone();
+    let (_, body) = sim.phone_request(Method::Get, "/api/course", b"");
+    assert!(
+        body.contains(r#""loaded":true,"id":1,"name":"BEND LOOP""#),
+        "{body}"
+    );
+    let added = bend_loop_gpx().replace("bend loop", "second");
+    let (status, body) = sim.phone_request(Method::Put, "/api/courses", added.as_bytes());
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(sim.file("course.dat").as_deref(), Some(&stored[..]));
+    let (_, body) = sim.phone_request(Method::Get, "/api/courses", b"");
+    assert!(body.contains(r#""id":2,"name":"SECOND""#), "{body}");
 }
 
 /// A workout added from the phone page is stored beside the files already

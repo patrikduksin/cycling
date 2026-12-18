@@ -3,9 +3,10 @@
 //! A course is up to `POINTS` points in 1e-7 degrees, start first, and a
 //! short name. It lives beside the breadcrumb (PSRAM on the device), never on
 //! a stack; all zero bytes are an empty course, so composition may hand over
-//! zeroed memory. One course is kept, on the FILES volume as `course.dat`, and
-//! loading another replaces it. Where there is no formatted FILES store, no
-//! course is kept: formatting is the host's decision.
+//! zeroed memory. Up to five are kept on the FILES volume, each in a file of
+//! its own, and one of them is the course loaded ([`crate::kept::library`]).
+//! Where there is no formatted FILES store, no course is kept: formatting is
+//! the host's decision.
 //!
 //! A course of any length fits. While it is built, a point closer than
 //! `MIN_STEP_M` to the last one kept adds nothing, and a full list is thinned
@@ -174,7 +175,7 @@ impl Course {
     }
 }
 
-fn name_byte(byte: u8) -> bool {
+pub(crate) fn name_byte(byte: u8) -> bool {
     byte.is_ascii_uppercase() || byte.is_ascii_digit() || b" -._'".contains(&byte)
 }
 
@@ -359,11 +360,85 @@ pub enum DecodeError<E> {
     Damaged,
 }
 
+/// What a library lists of a course without holding its points: its name,
+/// start, length and the key its turns name it by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Summary {
+    pub name: [u8; NAME],
+    pub name_len: u8,
+    pub start: Point,
+    pub length_m: u32,
+    pub key: u32,
+}
+
+impl Summary {
+    pub fn of(course: &Course) -> Self {
+        let mut name = [0; NAME];
+        name[..course.name_len as usize].copy_from_slice(course.name().as_bytes());
+        Self {
+            name,
+            name_len: course.name_len as u8,
+            start: course.points().first().copied().unwrap_or_default(),
+            length_m: course.length_m(),
+            key: key(course),
+        }
+    }
+}
+
+/// The summary of a file of `length` bytes read through `read`, a sector
+/// at a time, as `decode` would read it into a course.
+pub fn summarize<E>(
+    length: u32,
+    mut read: impl FnMut(u32, &mut [u8]) -> Result<(), E>,
+) -> Result<Summary, DecodeError<E>> {
+    let mut summary = Summary {
+        name: [0; NAME],
+        name_len: 0,
+        start: Point::default(),
+        length_m: 0,
+        key: 0,
+    };
+    let (mut last, mut scale, mut total) = (Point::default(), M_PER_E7, 0.0f32);
+    let (name_len, key) = decode_points(length, &mut read, &mut summary.name, |index, point| {
+        if index == 0 {
+            summary.start = point;
+            scale = east_per_e7(point.lat_e7);
+        } else {
+            let (east, north) = metres(last.into(), point.into(), scale);
+            total += sqrtf(east * east + north * north);
+        }
+        last = point;
+    })?;
+    summary.name_len = name_len;
+    summary.length_m = total as u32;
+    summary.key = key;
+    Ok(summary)
+}
+
 fn decode_into<E>(
     length: u32,
     read: &mut impl FnMut(u32, &mut [u8]) -> Result<(), E>,
     course: &mut Course,
 ) -> Result<(), DecodeError<E>> {
+    let points = &mut course.points;
+    let mut count = 0;
+    let (name_len, _) = decode_points(length, read, &mut course.name, |index, point| {
+        points[index] = point;
+        count = index + 1;
+    })?;
+    course.name_len = u32::from(name_len);
+    course.len = count as u32;
+    Ok(())
+}
+
+/// Read a course file's name into `name` and hand each point to `point`
+/// in order; the name's length and the file's CRC once all of it checks.
+fn decode_points<E>(
+    length: u32,
+    read: &mut impl FnMut(u32, &mut [u8]) -> Result<(), E>,
+    name_out: &mut [u8; NAME],
+    mut point: impl FnMut(usize, Point),
+) -> Result<(u8, u32), DecodeError<E>> {
     let mut head = [0u8; HEADER];
     if (length as usize) < HEADER + 4 {
         return Err(DecodeError::Damaged);
@@ -386,8 +461,7 @@ fn decode_into<E>(
     if !name.iter().all(|&b| name_byte(b)) {
         return Err(DecodeError::Damaged);
     }
-    course.name[..name.len()].copy_from_slice(name);
-    course.name_len = u32::from(name_len);
+    name_out[..name.len()].copy_from_slice(name);
     let mut chunk = [0u8; SECTOR_SIZE];
     let per = SECTOR_SIZE / POINT;
     let mut index = 0;
@@ -396,22 +470,19 @@ fn decode_into<E>(
         let bytes = &mut chunk[..n * POINT];
         read((HEADER + index * POINT) as u32, bytes).map_err(DecodeError::Read)?;
         crc = crc.update(bytes);
-        for (slot, bytes) in course.points[index..index + n]
-            .iter_mut()
-            .zip(bytes.as_chunks::<POINT>().0)
-        {
+        for (k, bytes) in bytes.as_chunks::<POINT>().0.iter().enumerate() {
             let (lat, lon) = (get_u32(bytes, 0) as i32, get_u32(bytes, 4) as i32);
-            *slot = Point::new(lat, lon).ok_or(DecodeError::Damaged)?;
+            point(index + k, Point::new(lat, lon).ok_or(DecodeError::Damaged)?);
         }
         index += n;
     }
     let mut sum = [0u8; 4];
     read(length - 4, &mut sum).map_err(DecodeError::Read)?;
-    if crc.finish().to_le_bytes() != sum {
+    let crc = crc.finish();
+    if crc.to_le_bytes() != sum {
         return Err(DecodeError::Damaged);
     }
-    course.len = count as u32;
-    Ok(())
+    Ok((name_len, crc))
 }
 
 #[cfg(test)]

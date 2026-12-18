@@ -241,9 +241,15 @@ following the course; a tap does nothing, so rain or a glove cannot.
 
 ### Course
 
-The phone page loads a course: a GPX track or route, up to 4 MB, which VANA
-keeps on its memory card until the next one replaces it or the page clears
-it. Riding along the course in its direction, within 25 m of it for a few
+VANA keeps a library of up to five courses on its memory card, each a GPX
+track or route of up to 4 MB, with its name, distance, ascent and start. One
+of them is the course loaded, which everything below follows; selecting
+another loads it, and removing the loaded one leaves none. The phone adds
+and removes courses; adding a sixth, it asks which one to replace. The
+device's own phone page loads one course: it joins the library as the
+loaded course, in place of the loaded one when five are kept, and clearing
+it on the page removes it from the library. A course kept before the
+library is its first course, loaded as before. Riding along the course in its direction, within 25 m of it for a few
 fixes, follows it: FOLLOWING COURSE and the rising cue.
 Crossing it, or riding it the wrong way, follows nothing, and a course far
 from the ride says nothing. Riding the wrong way within 25 m of it for three

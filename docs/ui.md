@@ -464,7 +464,7 @@ A screen's boxes come from its tree. The chrome over them, at scale 1:
 | --- | --- | --- |
 | `chrome::status_bar` | 0–21 | Ride mark (red dot and REC, or amber bars and PAUSED), page dots, then GPS, battery and clock on the right. No divider. A tree with a status tile places the bar itself. |
 | `chrome::content` | 24–319 | Below the bar and the black under it. |
-| `chrome::toast_band` | 280–319 | The toast pill sits at 282–311. Trees keep their least important reading, or nothing, here. |
+| `chrome::toast_band` | 280–319 | The toast pill sits at 282–311, a two-line one at 282–318. Trees keep their least important reading, or nothing, here. |
 
 The screen margin is 10 px. Text inside a card is inset 16 px. Cards are 8 px
 apart.
@@ -507,7 +507,11 @@ item that does not fit is left out. Items never overlap. While recording,
 every combination fits.
 
 Messages appear as toasts: a `RAISED` pill with a tone dot and `BODY` text,
-centred over the bottom of the content.
+centred over the bottom of the content. A toast may carry a second line in
+`TAG` under its words, 4 px below them, with the dot beside the words: the
+pill grows to 37 px and still ends inside the band, so it covers nothing a
+one-line toast does not. Only ROUTE COMPLETE has one, its course's length
+and time (`5.3 KM · 12:04`); `BODY` has no middle dot, `TAG` does.
 
 | Tone | Dot | Used for |
 | --- | --- | --- |
@@ -605,8 +609,9 @@ show, so a number never changes size mid-ride. On a
 course the chip's row sits under the top line and the grid shares the rest.
 Main no longer shows the ride's totals on arriving: the screen format keeps
 the ARRIVED flag and the `total` tile for screens the phone sends, but VANA
-never raises it, and ROUTE COMPLETE is a toast instead. A toast may cover
-the lower line for a moment.
+never raises it, and ROUTE COMPLETE is a toast instead, with the course's
+length and time on its second line. A toast may cover the lower line for a
+moment.
 
 ## Charts
 

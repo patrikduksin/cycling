@@ -8,6 +8,7 @@ use crate::compose::builtin::ScreenId;
 use crate::screens::routes::{At, Shown, Start};
 use crate::screens::workout::Page;
 use device_api::server::Method;
+use vana_draw::chrome::{Toast, Tone};
 
 impl Upload {
     /// Keep `name` in the library as the phone adds it, from `source`.
@@ -154,27 +155,47 @@ fn without_routes_the_list_says_so_and_nothing_opens() {
 }
 
 #[test]
-fn route_complete_shows_its_words_then_the_distance_and_time_for_5_s() {
+fn route_complete_names_the_distance_and_time_under_its_words_for_5_s() {
     let note = RouteNote {
         at: 10_000,
-        distance_m: 42_149,
+        distance_m: Some(42_149),
         secs: 5_530,
     };
-    let said = |now| complete_note(&note, now).map(|text| std::string::String::from(text.as_str()));
-    assert_eq!(said(9_999), None, "not before the end");
-    assert_eq!(said(10_000).as_deref(), Some("ROUTE COMPLETE"));
-    assert_eq!(said(12_499).as_deref(), Some("ROUTE COMPLETE"));
-    assert_eq!(said(12_500).as_deref(), Some("42.1 KM 1:32:10"));
-    assert_eq!(said(14_999).as_deref(), Some("42.1 KM 1:32:10"));
-    assert_eq!(said(15_000), None, "gone after 5 s");
-    let short = RouteNote {
-        secs: 754,
-        distance_m: 750,
-        ..note
+    let said = |note: &RouteNote, now| {
+        complete_note(note, now).map(|text| std::string::String::from(text.as_str()))
     };
+    assert_eq!(said(&note, 9_999), None, "not before the end");
+    assert_eq!(said(&note, 10_000).as_deref(), Some("42.1 KM · 1:32:10"));
     assert_eq!(
-        complete_note(&short, 13_000).as_deref(),
-        Some("0.8 KM 12:34"),
-        "minutes and seconds under an hour"
+        said(&note, 14_999).as_deref(),
+        Some("42.1 KM · 1:32:10"),
+        "h:mm:ss over an hour, for the whole 5 s"
     );
+    assert_eq!(said(&note, 15_000), None, "gone after 5 s");
+    for (distance_m, secs, line, what) in [
+        (Some(5_270), 724, "5.3 KM · 12:04", "m:ss under an hour"),
+        (Some(750), 42, "0.8 KM · 0:42", "under a minute"),
+        (Some(800), 3_600, "0.8 KM · 1:00:00", "an hour exactly"),
+        (None, 724, "12:04", "the time alone without a known length"),
+        (
+            Some(999_949),
+            359_999,
+            "999.9 KM · 99:59:59",
+            "the widest fits",
+        ),
+    ] {
+        let note = RouteNote {
+            distance_m,
+            secs,
+            ..note
+        };
+        assert_eq!(said(&note, 12_000).as_deref(), Some(line), "{what}");
+    }
+}
+
+#[test]
+fn route_complete_is_one_toast_with_its_words_over_the_distance_and_time() {
+    let toast = Toast::with_detail("ROUTE COMPLETE", "5.3 KM · 12:04", Tone::Good);
+    assert_eq!(toast.text(), b"ROUTE COMPLETE");
+    assert_eq!(toast.detail(), Some("5.3 KM · 12:04".as_bytes()));
 }

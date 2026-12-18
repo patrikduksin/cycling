@@ -446,10 +446,14 @@ impl Runtime {
         }
         if let Some(note) = self.route_note.as_ref()
             && navigation.page() == Page::Ride
-            && let Some(text) = super::course::complete_note(note, now)
+            && let Some(detail) = super::course::complete_note(note, now)
         {
-            why!("toast.route_complete", text = text.as_str());
-            return Some(Toast::new(text.as_str(), Tone::Good));
+            why!("toast.route_complete", detail = detail.as_str());
+            return Some(Toast::with_detail(
+                "ROUTE COMPLETE",
+                detail.as_str(),
+                Tone::Good,
+            ));
         }
         if let Some(notice) = self.power.notice(now)
             && navigation.page() == Page::Home

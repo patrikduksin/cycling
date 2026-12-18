@@ -17,7 +17,6 @@ pub const OFF_FILL: u16 = chrome::rgb(0xd6, 0x74, 0x00);
 pub const ARRIVED_FILL: u16 = chrome::rgb(0x1b, 0x9a, 0x45);
 
 const UNIT_GAP: f32 = 4.0;
-const TO_START: &[u8] = b"TO START";
 const INK_TO_EDGE: f32 = 8.25;
 
 pub(crate) const fn baseline_under_mockup(mockup: usize) -> usize {
@@ -308,16 +307,7 @@ fn lay(sign: Sign, form: SignForm, spot: Spot, at: &Scaled) -> Option<Placed> {
     let (fill, glyph, ink) = match (sign, &mockup.notices) {
         (Sign::ToStart { distance, .. }, _) => {
             let base = pen.y(mockup.baseline);
-            let words = push(
-                &mut lines,
-                &pen,
-                FaceRole::Caption,
-                TO_START,
-                text_left,
-                base,
-                MUTED,
-            ) + pen.size(UNIT_GAP * 2.0);
-            let ink = distance_line(&mut lines, &pen, mockup, distance, words, base);
+            let ink = distance_line(&mut lines, &pen, mockup, distance, text_left, base);
             (TURN_FILL, None, ink)
         }
         (Sign::Chip { glyph, distance }, _) | (Sign::Turn { glyph, distance }, Some(_)) => {

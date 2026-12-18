@@ -301,16 +301,21 @@ fn the_way_to_a_start_is_a_chip_whose_words_and_arrow_stay_inside_it() {
     };
     for device in ALL {
         assert!(place(sign, SignForm::Banner, false, device).is_none());
-        let panel = device.scaled.panel;
+        let at = &device.scaled;
         let chip = Rect {
-            left: 0,
-            top: device.scaled.unit(22),
-            right: panel.width,
-            bottom: device.scaled.unit(104),
+            left: at.unit(8),
+            top: at.unit(22),
+            right: at.unit(8) + chip_width(at),
+            bottom: at.unit(22) + at.unit(crate::compose::tiles::chip::CHIP_UNITS),
         };
         let placed = place_chip(sign, chip, device).expect("a chip");
         let bounds = placed.rect();
         assert!(placed.glyph.is_none() && placed.pointer == Some(5));
+        assert!(
+            contains(chip, bounds),
+            "{bounds:?} leaves the chip's box {chip:?} on {:?}",
+            device.scaled
+        );
         for label in &placed.lines {
             let ink = Rect {
                 left: label.left,

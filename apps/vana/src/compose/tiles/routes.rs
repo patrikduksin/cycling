@@ -19,7 +19,7 @@ const TITLE: &[u8] = b"Routes";
 const WIDEST_COUNT: &[u8] = b"5/5";
 const WIDEST_TAG: &[u8] = b"STRAVA";
 const EMPTY: &[u8] = b"No routes yet";
-const HOW: &[u8] = b"Add them in the phone app";
+const HOW: &[u8] = b"Add from the phone app";
 
 /// "Routes", and how many are kept of five.
 pub struct Head;

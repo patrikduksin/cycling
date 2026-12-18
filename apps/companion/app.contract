@@ -166,6 +166,8 @@ fn firstPath(files: Picked[]): string = match files.at(0) { case some(f) => f.pa
 fn firstName(files: Picked[]): string = match files.at(0) { case some(f) => f.name, case none => "" }
 fn askedToReplace(a: option<RouteAdd>): bool = match a { case some(x) => x.full, case none => false }
 fn routeAdded(a: option<RouteAdd>): string = match a { case some(x) => x.ok ? x.text : "", case none => "" }
+// The bike computer keeps a route under this name from this source ("Strava route", "Strava segment").
+fn onBike(c: Routes, kept: string, source: string): bool = kept != "" and c.routes.filter(x => x.name == kept and x.source == source).length > 0
 
 component Companion
   resource time = exactTime() as shape Time
@@ -204,6 +206,10 @@ component Companion
   mutation stravaLinked as shape Outcome refreshes strava then afterStrava
   mutation stravaUnlinked as shape Outcome refreshes strava
   mutation stravaSynced as shape Device refreshes strava
+  // Starred routes and segments as this phone keeps them; only a pull on the Routes screen reads Strava again.
+  resource stravaLibrary = stravaLibrary() when strava.connected as shape StravaLibrary
+  mutation stravaRead as shape StravaLibrary refreshes stravaLibrary
+  mutation stravaSent as shape RouteAdd refreshes courses, stravaLibrary then afterStravaSend
   state aimed = ""
   state password = ""
   state problem = ""
@@ -213,6 +219,10 @@ component Companion
   state gpxPath = ""
   state gpxName = ""
   state replacing = 0
+  // The Strava route or segment being sent: "route" or "segment", "" for the picked GPX file.
+  state sendKind = ""
+  state sendId = ""
+  state sendName = ""
   state dropping = 0
   state dropName = ""
   // Today: a pull replays the screen's entrance.
@@ -232,6 +242,7 @@ component Companion
   derive fitPath = match fit { case some(f) => f.path, case none => "" }
   derive onRoutes = nav.tab == "device" and top(nav).name == "library"
   derive routesNote = match failure(addedRoute) { case some(f) => f.message, case none => match failure(droppedRoute) { case some(f) => f.message, case none => match failure(courses) { case some(f) => f.message, case none => routeAdded(addedRoute) } } }
+  derive stravaNote = match failure(stravaSent) { case some(f) => f.message, case none => match failure(stravaRead) { case some(f) => f.message, case none => match failure(stravaLibrary) { case some(f) => f.message, case none => not deviceReady ? "Connect to VANA to send routes." : routeAdded(stravaSent) } } }
   derive wifiNote = match failure(scanned) { case some(f) => f.message, case none => match failure(joined) { case some(f) => f.message, case none => joinOutcome == "no_internet" and not pending(joined) ? joinText : "2.4 GHz networks only" } }
 
   task endReplay when replaying
@@ -264,7 +275,10 @@ component Companion
   task scanOnAppear when (deviceReady and nav.tab == "device" and top(nav).name == "wifi")
     after(1, scanNow)
   task routesOnAppear when (deviceReady and onRoutes)
-    after(1, reloadRoutes)
+    after(1, refreshCourses)
+  // The first time the Routes screen opens on a Strava connection with nothing read yet.
+  task stravaFirstRead when (onRoutes and strava.connected and current(stravaLibrary) and not stravaLibrary.fetched)
+    after(1, firstRead)
 
   action pick(name: string)
     nav = select(nav, name)
@@ -395,8 +409,19 @@ component Companion
       refresh courses
   action openRoutes
     nav = push(nav, "/device/routes")
+  action refreshCourses
+    refresh courses
+  // A pull reads the bike computer's routes and, with Strava connected, the starred lists.
   action reloadRoutes
     refresh courses
+    readStrava()
+  action readStrava
+    if strava.connected and not pending(stravaRead)
+      send stravaRead = stravaRefresh()
+  // A first read that failed waits for the rider's pull.
+  action firstRead
+    if not failed(stravaRead)
+      readStrava()
   action addGpx
     droppedRoute = none
     showPicker("gpx")
@@ -407,6 +432,7 @@ component Companion
   action sendGpx(path: string, name: string)
     gpxPath = path
     gpxName = name
+    sendKind = ""
     replacing = 0
     if courses.full
       showModal("replace")
@@ -415,9 +441,24 @@ component Companion
   action afterAdd
     if askedToReplace(addedRoute)
       showModal("replace")
+  action sendStrava(kind: string, id: string, name: string)
+    sendKind = kind
+    sendId = id
+    sendName = name
+    replacing = 0
+    if courses.full
+      showModal("replace")
+    else if not pending(stravaSent)
+      send stravaSent = stravaSend(kind, id, name, 0)
+  action afterStravaSend
+    if askedToReplace(stravaSent)
+      showModal("replace")
   action replaceWith(id: number)
     replacing = id
-    if not pending(addedRoute)
+    if sendKind != ""
+      if not pending(stravaSent)
+        send stravaSent = stravaSend(sendKind, sendId, sendName, id)
+    else if not pending(addedRoute)
       send addedRoute = addRoute(gpxPath, gpxName, id)
   action askDrop(id: number, name: string)
     dropping = id
@@ -562,42 +603,75 @@ component Companion
                 else if e.name == "library"
                   header display="flex" align-items="center" padding="8px 16px"
                     text "Routes" role="heading" aria-level=2
-                  if not deviceReady
+                  if not deviceReady and not strava.connected
                     EmptyState(symbol="symbol:location", title="Not Connected", message="Connect to VANA to manage routes.")
                   else
                     list id=`content-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
-                      refresh=reloadRoutes refreshing=pending(courses)
-                      section testId="routes"
-                        header
-                          text "On the Bike Computer"
-                        if courses.routes.length == 0 and current(courses)
+                      refresh=reloadRoutes refreshing=(pending(courses) or pending(stravaRead))
+                      if not deviceReady
+                        section testId="routes-away"
+                          header
+                            text "On the Bike Computer"
                           row
-                            text (courses.note != "" ? courses.note : "No routes yet") color="-exact-secondary-label" testId="no-routes"
-                        for r in courses.routes key=`${r.id}`
-                          row gap=8 align-items="center" testId=`route-${r.id}`
-                            column flex=1 min-width=0 gap=2
-                              text r.name testId=`route-${r.id}-name`
-                              text `${r.distance} · ${r.ascent} climb · ${r.source}` font="-exact-subheadline" color="-exact-secondary-label" testId=`route-${r.id}-detail`
-                            if r.active
-                              text "Loaded" font="-exact-footnote" color="vana.accent" testId=`route-${r.id}-active`
-                            button press=askDrop(r.id, r.name) disabled=(pending(droppedRoute) or pending(addedRoute)) aria-label=`Delete ${r.name}` testId=`route-${r.id}-delete`
-                              image "symbol:delete" color="vana.red"
-                        footer
-                          text (not courses.known ? "" : courses.routes.length > 0 and courses.note != "" ? courses.note : courses.summary) testId="routes-count"
-                      if courses.known
-                        section
-                          if pending(addedRoute)
-                            button disabled=true testId="add-gpx"
-                              row gap=8 align-items="center"
-                                progress aria-label="Sending"
-                                text "Sending to the bike computer…"
-                          else
-                            button press=addGpx disabled=pending(droppedRoute) testId="add-gpx"
-                              row gap=8 align-items="center"
-                                image "symbol:add"
-                                text "Add GPX"
+                            text "Connect to VANA to manage routes." color="-exact-secondary-label" testId="routes-away-note"
+                      else
+                        section testId="routes"
+                          header
+                            text "On the Bike Computer"
+                          if courses.routes.length == 0 and current(courses)
+                            row
+                              text (courses.note != "" ? courses.note : "No routes yet") color="-exact-secondary-label" testId="no-routes"
+                          for r in courses.routes key=`${r.id}`
+                            row gap=8 align-items="center" testId=`route-${r.id}`
+                              column flex=1 min-width=0 gap=2
+                                text r.name testId=`route-${r.id}-name`
+                                text `${r.distance} · ${r.ascent} climb · ${r.source}` font="-exact-subheadline" color="-exact-secondary-label" testId=`route-${r.id}-detail`
+                              if r.active
+                                text "Loaded" font="-exact-footnote" color="vana.accent" testId=`route-${r.id}-active`
+                              button press=askDrop(r.id, r.name) disabled=(pending(droppedRoute) or pending(addedRoute)) aria-label=`Delete ${r.name}` testId=`route-${r.id}-delete`
+                                image "symbol:delete" color="vana.red"
                           footer
-                            text routesNote testId="routes-note"
+                            text (not courses.known ? "" : courses.routes.length > 0 and courses.note != "" ? courses.note : courses.summary) testId="routes-count"
+                        if courses.known
+                          section
+                            if pending(addedRoute)
+                              button disabled=true testId="add-gpx"
+                                row gap=8 align-items="center"
+                                  progress aria-label="Sending"
+                                  text "Sending to the bike computer…"
+                            else
+                              button press=addGpx disabled=pending(droppedRoute) testId="add-gpx"
+                                row gap=8 align-items="center"
+                                  image "symbol:add"
+                                  text "Add GPX"
+                            footer
+                              text routesNote testId="routes-note"
+                      if strava.connected
+                        section testId="strava-routes"
+                          header
+                            text "Starred Routes on Strava"
+                          if not stravaLibrary.fetched
+                            row
+                              text (pending(stravaRead) ? "Reading Strava…" : "Pull down to read your starred routes and segments from Strava.") color="-exact-secondary-label" testId="strava-unread"
+                          else if stravaLibrary.routes.length == 0
+                            row
+                              text "No starred routes. Star a route on strava.com or in the Strava app, then pull down here." color="-exact-secondary-label" testId="strava-routes-empty"
+                          for s in stravaLibrary.routes key=s.id
+                            StravaRow(item=s, kind="route", there=(deviceReady and onBike(courses, s.kept, "Strava route")), sending=(pending(stravaSent) and sendId == s.id), disabled=(not deviceReady or pending(stravaSent) or pending(addedRoute) or pending(droppedRoute)), send=sendStrava)
+                        section testId="strava-segments"
+                          header
+                            text "Starred Segments on Strava"
+                          if stravaLibrary.fetched and stravaLibrary.segments.length == 0
+                            row
+                              text "No starred segments. Star a segment on strava.com or in the Strava app, then pull down here." color="-exact-secondary-label" testId="strava-segments-empty"
+                          for s in stravaLibrary.segments key=s.id
+                            StravaRow(item=s, kind="segment", there=(deviceReady and onBike(courses, s.kept, "Strava segment")), sending=(pending(stravaSent) and sendId == s.id), disabled=(not deviceReady or pending(stravaSent) or pending(addedRoute) or pending(droppedRoute)), send=sendStrava)
+                          footer
+                            text stravaNote testId="strava-note-routes"
+                      else if strava.available
+                        section testId="strava-hint"
+                          row
+                            text "Connect Strava on the Device tab to send your starred routes and segments here." color="-exact-secondary-label" testId="strava-hint-text"
                 else if e.name == "ride" and rides.rides.filter(x => x.id == e.params.id and not x.phone).length == 0
                   // A ride kept only on the phone, or opened from Today away from the bike computer: what the ride's file says.
                   header display="flex" align-items="center" padding="8px 16px"
@@ -882,6 +956,28 @@ component StravaSection
           text "Connect Strava" color="vana.strava"
       footer
         text (problem != "" ? problem : strava.problem != "" ? strava.problem : strava.available and not strava.connected ? "Each ride this phone collects uploads to your Strava account." : "") testId="strava-note"
+
+// A starred route or segment on Strava, with Send, or On VANA once the bike computer keeps it.
+component StravaRow
+  props
+    item: StravaItem
+    kind: string
+    there: bool
+    sending: bool
+    disabled: bool
+    send: action
+  view
+    row gap=8 align-items="center" testId=`strava-${kind}-${item.id}`
+      column flex=1 min-width=0 gap=2
+        text item.name testId=`strava-${kind}-${item.id}-name`
+        text (item.pr != "" ? `${item.detail} · ${item.pr}` : item.detail) font="-exact-subheadline" color="-exact-secondary-label" testId=`strava-${kind}-${item.id}-detail`
+      if there
+        text "On VANA" font="-exact-footnote" color="vana.accent" testId=`strava-${kind}-${item.id}-on`
+      else if sending
+        progress aria-label="Sending" testId=`strava-${kind}-${item.id}-sending`
+      else
+        button press=send(kind, item.id, item.name) disabled=disabled aria-label=`Send ${item.name} to VANA` testId=`strava-${kind}-${item.id}-send`
+          text "Send" color="vana.strava"
 
 // The rider's numbers the bike computer's zones come from; made anew each time the device's change.
 component RiderProfile

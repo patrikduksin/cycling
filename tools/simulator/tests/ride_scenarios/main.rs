@@ -44,6 +44,7 @@ mod ride_averages;
 mod ride_lifecycle;
 mod rides_page;
 mod riding;
+mod routes_page;
 mod saver_mode;
 mod screens;
 mod sensor_batteries;

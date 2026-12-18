@@ -13,7 +13,7 @@ use serde_json::json;
 
 const UPLOAD_TIMEOUT_MS: u32 = 60_000;
 const TIMEOUT_MS: u32 = 15_000;
-const ENDED: &str = "Strava ended the connection. Connect again.";
+pub(crate) const ENDED: &str = "Strava ended the connection. Connect again.";
 
 pub(crate) fn post_form(url: &str, body: String) -> Answer {
     let mut post = Request::get(url).timeout(TIMEOUT_MS);
@@ -55,6 +55,7 @@ impl Vana {
         }
         let tried: std::collections::HashSet<String> = job.tried.union(&self.strava_in_flight).cloned().collect();
         let step = match m.strava.next(&m.kept_names(), &tried, now_ms) {
+            Some(Work::Poll { .. }) if !m.strava.can_read(now_ms) => return,
             Some(Work::Poll { sha, upload }) => Step::StravaPoll { sha, upload },
             Some(Work::Read(name)) => Step::StravaRead(name),
             None => return,
@@ -88,7 +89,10 @@ impl Vana {
             _ => return None,
         };
         if let Record::Read(m) = &mut self.record {
-            m.strava.spend(now_ms);
+            match step {
+                Step::StravaPoll { .. } => m.strava.spend_read(now_ms),
+                _ => m.strava.spend(now_ms),
+            }
         }
         Some(Answer::Later(answer))
     }
@@ -176,7 +180,7 @@ impl Vana {
         }
     }
 
-    fn strava_end(&mut self, why: &str) {
+    pub(crate) fn strava_end(&mut self, why: &str) {
         self.log.note(self.now_ms, format!("strava: {why}"));
         self.strava.ended(why);
     }

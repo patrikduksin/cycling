@@ -131,6 +131,22 @@ shape Strava
   // The ids of the rides on Strava, as the Activities list shows them.
   rides: string[]
 
+// A starred route or segment on Strava. `kept` is its name as the bike computer keeps it
+// (capitals, at most 24 characters); `detail` is "42.1 km · 610 m climb" or "2.5 km · 7.4% average";
+// `pr` is "PR 12:34" once Strava named it.
+shape StravaItem
+  id: string
+  name: string
+  kept: string
+  detail: string
+  pr: string
+
+// Starred routes and segments as this phone last read them; `fetched` once a refresh read them.
+shape StravaLibrary
+  fetched: bool
+  routes: StravaItem[]
+  segments: StravaItem[]
+
 shape Media
   prefersReducedMotion: bool
 

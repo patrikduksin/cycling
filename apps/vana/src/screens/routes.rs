@@ -42,12 +42,10 @@ impl Tag {
         }
     }
 
-    pub const fn words(self) -> &'static str {
-        match self {
-            Self::Gpx => "GPX",
-            Self::Strava => "STRAVA",
-            Self::Segment => "SEG",
-        }
+    pub fn words(self) -> &'static str {
+        // A match is a switch table, which the C606 keeps in internal RAM.
+        static WORDS: [&str; 3] = ["GPX", "STRAVA", "SEG"];
+        WORDS[self as usize]
     }
 }
 

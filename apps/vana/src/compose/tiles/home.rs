@@ -613,12 +613,10 @@ pub const PLAIN_LINK_UNITS: u8 = JUST_RIDE_UNITS / 3;
 const LINK_PAD: usize = 4;
 
 impl Opens {
-    const fn words(self) -> &'static [u8] {
-        match self {
-            Self::Profile => b"PROFILE",
-            Self::Rides => b"RIDES",
-            Self::Routes => b"ROUTES",
-        }
+    fn words(self) -> &'static [u8] {
+        // A match is a switch table, which the C606 keeps in internal RAM.
+        static WORDS: [&[u8]; 3] = [b"PROFILE", b"RIDES", b"ROUTES"];
+        WORDS[self as usize]
     }
 
     const fn page(self) -> Page {

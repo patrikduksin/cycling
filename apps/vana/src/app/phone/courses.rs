@@ -325,22 +325,31 @@ impl Runtime {
     }
 
     fn refuse_course(&mut self, id: u32, refusal: library::Refusal) {
-        use kept::StoreError;
         use library::Refusal;
-        let (status, json) = match refusal {
-            Refusal::Full => (409, LIBRARY_FULL),
-            Refusal::Unknown => (404, r#"{"error":"course"}"#),
-            Refusal::Store(StoreError::Full) => (507, r#"{"error":"full"}"#),
-            Refusal::Store(StoreError::Media) => (503, r#"{"error":"storage"}"#),
-            Refusal::Store(StoreError::Foreign) => (
+        const UNAVAILABLE: (u16, &str) = (
+            503,
+            r#"{"error":"unavailable","detail":"no formatted memory card to keep a course on"}"#,
+        );
+        // By StoreError, then Full and Unknown. A match is a switch table,
+        // which the C606 keeps in internal RAM.
+        static REPLIES: [(u16, &str); 7] = [
+            UNAVAILABLE,
+            (503, r#"{"error":"storage"}"#),
+            UNAVAILABLE,
+            (
                 503,
                 r#"{"error":"foreign","detail":"the memory card's course list is of another firmware version"}"#,
             ),
-            Refusal::Store(StoreError::Damaged | StoreError::Unavailable) => (
-                503,
-                r#"{"error":"unavailable","detail":"no formatted memory card to keep a course on"}"#,
-            ),
+            (507, r#"{"error":"full"}"#),
+            (409, LIBRARY_FULL),
+            (404, r#"{"error":"course"}"#),
+        ];
+        let row = match refusal {
+            Refusal::Store(error) => error as usize,
+            Refusal::Full => 5,
+            Refusal::Unknown => 6,
         };
+        let (status, json) = REPLIES[row];
         self.reply(id, status, Some(json));
     }
 

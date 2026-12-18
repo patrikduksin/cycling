@@ -144,8 +144,13 @@ pub fn sendable(gpx: &[u8]) -> Result<(), String> {
     }
 }
 
-/// `PUT /api/courses`'s path: `name` percent-encoded, and the route it replaces.
+/// `PUT /api/courses`'s path for a picked file: `name` percent-encoded, and the route it replaces.
 pub fn upload_path(name: &str, replace: Option<u32>) -> String {
+    course_path(name, "gpx", replace)
+}
+
+/// `PUT /api/courses`'s path for a route from `source` (`gpx`, `strava-route`, `strava-segment`).
+pub fn course_path(name: &str, source: &str, replace: Option<u32>) -> String {
     let mut path = String::from("/api/courses?name=");
     for b in name.bytes() {
         match b {
@@ -153,7 +158,8 @@ pub fn upload_path(name: &str, replace: Option<u32>) -> String {
             b => path.push_str(&format!("%{b:02X}")),
         }
     }
-    path.push_str("&source=gpx");
+    path.push_str("&source=");
+    path.push_str(source);
     if let Some(id) = replace {
         path.push_str(&format!("&replace={id}"));
     }

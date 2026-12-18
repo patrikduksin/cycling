@@ -32,6 +32,10 @@ const QUARTER_MS: f64 = 900_000.0;
 const DAY_MS: f64 = 86_400_000.0;
 const QUARTER_BUDGET: u32 = 180;
 const DAY_BUDGET: u32 = 1800;
+/// Reads (GETs) have their own limits inside those, 100 a quarter hour and
+/// 1000 a day.
+const READ_QUARTER_BUDGET: u32 = 90;
+const READ_DAY_BUDGET: u32 = 900;
 /// A request Strava did not answer, or answered with its own fault, is not
 /// asked again before this, doubling with each failure up to the cap.
 const RETRY_FIRST_MS: f64 = 30_000.0;
@@ -327,6 +331,11 @@ pub struct Spent {
     in_quarter: u32,
     day: u64,
     in_day: u32,
+    /// The reads among them, in the same windows.
+    #[serde(default)]
+    reads_in_quarter: u32,
+    #[serde(default)]
+    reads_in_day: u32,
 }
 
 /// The next request Strava's work makes.
@@ -466,12 +475,33 @@ impl Book {
         self.limited_until_ms <= now_ms && in_quarter < QUARTER_BUDGET && in_day < DAY_BUDGET
     }
 
+    /// Whether a read may go out at `now_ms`, within both budgets.
+    pub fn can_read(&self, now_ms: f64) -> bool {
+        let (quarter, day) = windows(now_ms);
+        let in_quarter = if self.spent.quarter == quarter { self.spent.reads_in_quarter } else { 0 };
+        let in_day = if self.spent.day == day { self.spent.reads_in_day } else { 0 };
+        self.can_spend(now_ms) && in_quarter < READ_QUARTER_BUDGET && in_day < READ_DAY_BUDGET
+    }
+
     /// One request to Strava's API goes out.
     pub fn spend(&mut self, now_ms: f64) {
+        self.count(now_ms, false);
+    }
+
+    /// One read (a GET) goes out.
+    pub fn spend_read(&mut self, now_ms: f64) {
+        self.count(now_ms, true);
+    }
+
+    fn count(&mut self, now_ms: f64, read: bool) {
         let (quarter, day) = windows(now_ms);
         let s = &mut self.spent;
-        s.in_quarter = if s.quarter == quarter { s.in_quarter + 1 } else { 1 };
-        s.in_day = if s.day == day { s.in_day + 1 } else { 1 };
+        let (same_quarter, same_day) = (s.quarter == quarter, s.day == day);
+        s.in_quarter = if same_quarter { s.in_quarter + 1 } else { 1 };
+        s.in_day = if same_day { s.in_day + 1 } else { 1 };
+        let read = u32::from(read);
+        s.reads_in_quarter = if same_quarter { s.reads_in_quarter + read } else { read };
+        s.reads_in_day = if same_day { s.reads_in_day + read } else { read };
         (s.quarter, s.day) = (quarter, day);
     }
 

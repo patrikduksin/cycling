@@ -13,6 +13,7 @@ mod routes;
 mod state;
 mod strava;
 mod strava_pass;
+mod strava_routes;
 mod sync;
 mod track;
 mod wifi;
@@ -68,6 +69,8 @@ pub struct Vana {
     strava: strava::Link,
     /// Strava's reads and polls some job waits on, so another job leaves them be.
     strava_in_flight: HashSet<String>,
+    /// Starred routes and segments, and their sends to the bike computer.
+    shelf: strava_routes::Shelf,
 }
 
 /// Where a delete stands: it hides the ride on the device, then forgets
@@ -793,6 +796,7 @@ impl Vana {
             }
             "routes" | "dropRoute" => self.ask_routes(source, args),
             "addRoute" => self.add_route(args),
+            "stravaLibrary" | "stravaRefresh" | "stravaSend" => self.ask_strava_routes(source, args),
             _ => Err(DataError::UnknownSource(source.into())),
         }
     }
@@ -807,6 +811,7 @@ impl Vana {
                 return Ok(Answer::Now(self.strava_view().to_value()));
             }
             "stravaConnect" => return self.strava_signed_in(outcome),
+            "stravaLibrary" | "stravaRefresh" | "stravaSend" => return self.strava_routes_landed(source, outcome),
             "stravaDisconnect" => {
                 if let Outcome::Response(r) = &outcome {
                     self.log.note(self.now_ms, format!("strava: deauthorize answered {}", r.status));
@@ -918,6 +923,8 @@ mod tests;
 mod routes_tests;
 #[cfg(test)]
 mod state_tests;
+#[cfg(test)]
+mod strava_routes_tests;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]

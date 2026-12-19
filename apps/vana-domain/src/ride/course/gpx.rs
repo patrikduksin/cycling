@@ -7,7 +7,9 @@
 //! or `rtept` points with `lat` and `lon` attributes and their `ele`, and the
 //! first `name` outside a point. Every other element is skipped. The
 //! elevations of the track or route kept give its ascent (`Gpx::ascent_m`),
-//! with a rise counted only once it passes 5 m, so GPS noise adds nothing. A track's segments join
+//! with a rise counted only once it passes 5 m, so GPS noise adds nothing,
+//! and each reaches the `Follow` after its point (`Follow::elevation`), so
+//! a segment keeps its profile. A track's segments join
 //! into one course. A track replaces a route already read once it has two
 //! points. Its state is a few dozen bytes whatever the input: tag and
 //! attribute names longer than any it looks for are kept only as "long", and
@@ -630,6 +632,7 @@ impl Gpx {
                     self.elevating = false;
                     if let Some(dm) = self.elevation.decimetres() {
                         self.climb.add(dm);
+                        follow.elevation(dm);
                     }
                 }
                 (b"name", _) if self.naming => {

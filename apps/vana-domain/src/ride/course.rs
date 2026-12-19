@@ -142,19 +142,8 @@ impl Course {
     /// Take a name, keeping what a course name may hold, in capitals, with
     /// single spaces.
     pub fn set_name(&mut self, text: &[u8]) {
-        self.name_len = 0;
-        for &byte in text {
-            let byte = byte.to_ascii_uppercase();
-            let after_space = self.name_len == 0 || self.name[self.name_len as usize - 1] == b' ';
-            if (after_space && byte == b' ') || !name_byte(byte) || self.name_len as usize == NAME {
-                continue;
-            }
-            self.name[self.name_len as usize] = byte;
-            self.name_len += 1;
-        }
-        while self.name_len > 0 && self.name[self.name_len as usize - 1] == b' ' {
-            self.name_len -= 1;
-        }
+        let len = named(text, &mut self.name);
+        self.name_len = len as u32;
     }
 
     /// Metres along the course, start to end.
@@ -178,6 +167,25 @@ impl Course {
 
 pub(crate) fn name_byte(byte: u8) -> bool {
     byte.is_ascii_uppercase() || byte.is_ascii_digit() || b" -._'".contains(&byte)
+}
+
+/// `text` as a course name into `name`, keeping what a course name may
+/// hold, in capitals, with single spaces: its length.
+pub(crate) fn named(text: &[u8], name: &mut [u8; NAME]) -> usize {
+    let mut len = 0;
+    for &byte in text {
+        let byte = byte.to_ascii_uppercase();
+        let after_space = len == 0 || name[len - 1] == b' ';
+        if (after_space && byte == b' ') || !name_byte(byte) || len == NAME {
+            continue;
+        }
+        name[len] = byte;
+        len += 1;
+    }
+    while len > 0 && name[len - 1] == b' ' {
+        len -= 1;
+    }
+    len
 }
 
 /// Builds a course from points as they stream in, of any count.
@@ -280,6 +288,9 @@ pub trait Follow {
     fn kept(&mut self, _index: usize) {}
     /// Thinning moved the kept point at `from` to `to`.
     fn moved(&mut self, _to: usize, _from: usize) {}
+    /// The newest point given has this elevation, in decimetres; it comes
+    /// after the point, and not at all for a point without one.
+    fn elevation(&mut self, _dm: i32) {}
 }
 
 /// Nothing follows.

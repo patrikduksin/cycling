@@ -162,6 +162,10 @@ impl Runtime {
         if self.recorder_busy() {
             return self.navigation.toast("NOT WHILE RIDING", Tone::Warn, now);
         }
+        // The upload builds its course where the loaded one is.
+        if self.phone_uploading() {
+            return self.navigation.toast("PHONE UPLOADING", Tone::Warn, now);
+        }
         let selected = self.select_course(media, Some(id), now);
         why!("routes.ride", id, selected);
         if selected.is_err() {

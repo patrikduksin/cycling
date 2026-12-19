@@ -532,7 +532,7 @@ impl Upload {
         upload
     }
 
-    fn step(&mut self) {
+    pub(super) fn step(&mut self) {
         self.now += 20;
         self.runtime.serve_phone(
             &mut self.transport,
@@ -564,11 +564,29 @@ impl Upload {
         body: &[u8],
         piece: usize,
     ) -> (u16, String) {
+        self.begin(method, path, query, body, piece);
+        self.answer()
+    }
+
+    /// Start sending a request, as `request` does, without serving it.
+    pub(super) fn begin(
+        &mut self,
+        method: Method,
+        path: &str,
+        query: &str,
+        body: &[u8],
+        piece: usize,
+    ) {
         let token = self.token();
         self.transport.upload(method, path, &token, body, piece);
         if let Some(request) = self.transport.request.as_mut() {
             request.query.push_str(query).unwrap();
         }
+    }
+
+    /// Serve the request in flight to its end: the status and the response
+    /// body.
+    pub(super) fn answer(&mut self) -> (u16, String) {
         let mut response = Vec::new();
         for _ in 0..200_000 {
             self.step();
@@ -1130,6 +1148,51 @@ fn a_ride_that_starts_during_a_course_upload_refuses_it() {
         );
     }
     assert_eq!(phone.points(), stored, "the stored course is back");
+}
+
+/// A course sent while a ride records is read to its end and refused, and
+/// the course the ride follows stays in memory.
+#[test]
+fn a_course_sent_during_a_ride_is_refused_and_the_ride_keeps_its_course() {
+    let mut phone = Upload::new();
+    let first = loop_gpx("First", 50);
+    assert_eq!(phone.send(Method::Put, first.as_bytes(), 512).0, 200);
+    phone.runtime.close_phone();
+    phone.step();
+    phone.runtime.hold_bond(Some(BOND));
+    phone.transport.link = PhoneLink::Connected;
+    phone.step();
+    let start = phone.now;
+    phone
+        .runtime
+        .navigation
+        .go(To::Page(crate::screens::workout::Page::Ride));
+    phone
+        .runtime
+        .input_received(press(Role::Act), start, start, &mut phone.sensors);
+    tick(
+        &mut phone.runtime,
+        &mut phone.journal,
+        &mut phone.sensors,
+        start,
+    );
+    assert!(phone.runtime.recorder_busy());
+    let stored = phone.points();
+    assert_eq!(stored.len(), 50);
+    let second = loop_gpx("Second", 300);
+    for path in ["/api/course", "/api/courses"] {
+        let (status, body) = phone.request(Method::Put, path, "", second.as_bytes(), 64);
+        assert_eq!(
+            (status, body.as_str()),
+            (503, r#"{"error":"ride"}"#),
+            "{path}"
+        );
+        assert!(
+            phone.transport.body.is_empty(),
+            "{path}: the whole file was read"
+        );
+        assert_eq!(phone.points(), stored, "{path}: the ride's course stays");
+    }
 }
 
 #[test]

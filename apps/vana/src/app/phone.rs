@@ -299,6 +299,12 @@ enum Job {
         id: u32,
         handed: bool,
     },
+    /// A body the busy recorder refuses: `received` of it read and dropped,
+    /// then answered 503.
+    Drain {
+        id: u32,
+        received: u32,
+    },
 }
 
 pub(super) struct Phone {
@@ -777,8 +783,40 @@ impl Runtime {
             | Job::Activities { .. }
             | Job::ScreenSave { .. }
             | Job::Listing { .. }
-            | Job::Traces { .. } => {}
+            | Job::Traces { .. }
+            | Job::Drain { .. } => {}
         }
+    }
+
+    /// Refuse `request` for the busy recorder once its body, if any, is
+    /// read: the phone gets the answer rather than a connection cut while
+    /// it sends.
+    pub(super) fn refuse_body_for_ride(&mut self, request: &Request) {
+        match request.body {
+            0 => self.refuse_for_ride(request.id),
+            _ => {
+                self.phone.w().job = Job::Drain {
+                    id: request.id,
+                    received: 0,
+                }
+            }
+        }
+    }
+
+    fn progress_drain(&mut self, server: &mut impl Server, now: u64) {
+        let Job::Drain { id, received } = core::mem::replace(&mut self.phone.w().job, Job::Idle)
+        else {
+            return;
+        };
+        let Some(body) = server.request().filter(|r| r.id == id).map(|r| r.body) else {
+            return;
+        };
+        let received = self.read_body(server, id, received, body, now, false);
+        if received < body {
+            self.phone.w().job = Job::Drain { id, received };
+            return;
+        }
+        self.refuse_for_ride(id);
     }
 
     /// Answer request `id` that the busy recorder holds off.
@@ -894,7 +932,8 @@ impl Runtime {
             | Job::ScreenSave { id }
             | Job::Listing { id, .. }
             | Job::Wifi { id, .. }
-            | Job::Traces { id, .. } => Some(*id),
+            | Job::Traces { id, .. }
+            | Job::Drain { id, .. } => Some(*id),
         };
         if let Some(id) = job_id
             && current.as_ref().is_none_or(|r| r.id != id)
@@ -995,7 +1034,7 @@ impl Runtime {
                     && method != Method::Options
                     && self.recorder_busy() =>
             {
-                self.refuse_for_ride(id);
+                self.refuse_body_for_ride(request);
             }
             (Method::Get, "/api/activities") => {
                 self.phone.w().job = Job::Activities {
@@ -1386,6 +1425,7 @@ impl Runtime {
             Job::ScreenBody { .. } => self.progress_screen_body(server, now),
             Job::ScreenSave { .. } => self.progress_screen_save(),
             Job::Listing { .. } => self.progress_listing(server),
+            Job::Drain { .. } => self.progress_drain(server, now),
             Job::Wifi { .. } => {}
             Job::Traces { id, handed } => {
                 let id = *id;
@@ -1524,9 +1564,22 @@ impl Runtime {
         &mut self,
         server: &mut impl Server,
         id: u32,
+        received: u32,
+        body: u32,
+        now: u64,
+    ) -> u32 {
+        self.read_body(server, id, received, body, now, true)
+    }
+
+    /// Read more of request `id`'s body, onto `text` when `keep`.
+    fn read_body(
+        &mut self,
+        server: &mut impl Server,
+        id: u32,
         mut received: u32,
         body: u32,
         now: u64,
+        keep: bool,
     ) -> u32 {
         let before = received;
         let mut piece = [0u8; UPLOAD_PIECE];
@@ -1537,7 +1590,9 @@ impl Runtime {
                 break;
             }
             received += n as u32;
-            let _ = self.phone.w().text.extend_from_slice(&piece[..n]);
+            if keep {
+                let _ = self.phone.w().text.extend_from_slice(&piece[..n]);
+            }
         }
         if received > before
             && let Some(session) = self.phone.session.as_mut()

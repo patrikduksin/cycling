@@ -138,6 +138,55 @@ fn ride_loads_the_route_and_starts_a_ride_on_main() {
     assert!(rider.runtime.recorder_busy(), "a ride records");
 }
 
+/// The upload builds its course where the loaded one is: neither ROUTES
+/// nor the console's `COURSE SELECT` loads another meanwhile.
+#[test]
+fn no_route_loads_while_the_phone_uploads_one() {
+    let mut rider = Upload::new();
+    rider.add("Lakeside", 40, "gpx");
+    rider.add("Cerro", 50, "gpx");
+    let active = rider.active();
+    let third = loop_gpx("Third", 300);
+    rider.begin(Method::Put, "/api/courses", "", third.as_bytes(), 64);
+    for _ in 0..3 {
+        rider.step();
+    }
+    assert!(rider.runtime.phone_uploading());
+
+    rider.open_routes();
+    rider.press(Role::Move);
+    rider.press(Role::Act);
+    rider.press(Role::Act);
+    rider.tick();
+    let toast = rider.runtime.toast(rider.now).expect("a toast");
+    assert_eq!(toast.text(), b"PHONE UPLOADING");
+    assert_eq!(rider.active(), active, "the loaded course stays");
+    assert_eq!(rider.runtime.navigation.page(), Page::Routes);
+    assert!(!rider.runtime.recorder_busy(), "no ride starts");
+
+    let mut out = std::string::String::new();
+    let now = rider.now;
+    let reply = rider.runtime.command(
+        "COURSE SELECT 1",
+        &mut rider.journal,
+        &mut rider.files,
+        now,
+        &mut out,
+    );
+    assert_eq!(reply, "BUSY");
+    assert_eq!(rider.active(), active);
+
+    let (status, body) = rider.answer();
+    assert_eq!(status, 201, "{body}");
+    assert!(body.contains(r#""name":"THIRD""#), "{body}");
+    assert!(!rider.runtime.phone_uploading());
+    rider.now += 5_000;
+    rider.press(Role::Act);
+    rider.tick();
+    assert_eq!(rider.active(), Some(2), "once it is kept, the route rides");
+    assert_eq!(rider.points().len(), 50);
+}
+
 #[test]
 fn without_routes_the_list_says_so_and_nothing_opens() {
     let mut rider = Upload::new();

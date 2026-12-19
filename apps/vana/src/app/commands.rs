@@ -342,7 +342,8 @@ impl Runtime {
     /// `COURSE` lists the kept courses: the active id (0 for none), then
     /// each as `id:slot:distance_m:ascent_m:source:NAME`, names with `_`
     /// for spaces. `COURSE SELECT <id>|NONE` makes it the loaded course,
-    /// as the device's ROUTES page will.
+    /// as the device's ROUTES page will; BUSY while a ride records or the
+    /// phone uploads a course.
     fn course_command(
         &mut self,
         operation: Option<&str>,
@@ -362,7 +363,7 @@ impl Runtime {
                         Err(_) => return "INVALID",
                     },
                 };
-                if self.recorder_busy() {
+                if self.recorder_busy() || self.phone_uploading() {
                     return "BUSY";
                 }
                 return match self.select_course(bulk, id, now) {

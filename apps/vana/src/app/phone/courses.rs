@@ -194,6 +194,10 @@ impl Runtime {
         if request.body == 0 {
             return self.reply(id, 400, Some(r#"{"error":"empty"}"#));
         }
+        // A ride follows the course in memory: an upload must not empty it.
+        if self.recorder_busy() {
+            return self.refuse_body_for_ride(request);
+        }
         let Some(track) = self.track.as_deref_mut() else {
             return self.reply(id, 503, Some(r#"{"error":"memory"}"#));
         };

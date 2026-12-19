@@ -1,7 +1,7 @@
 //! Strava: one account on the phone, and each ride the phone keeps uploaded
 //! to it once. The app's id and secret are built into the rider's own APK
-//! (`STRAVA_CLIENT_ID`, `STRAVA_CLIENT_SECRET`); a build without them has
-//! no Strava. The tokens are a secret beside the cloud's; what went up is
+//! (`STRAVA_CLIENT_ID`, `STRAVA_CLIENT_SECRET`); a build without them, and
+//! every build that is not Android, has no Strava. The tokens are a secret beside the cloud's; what went up is
 //! the sync manifest's `strava` book, keyed by the FIT file's SHA-256, which
 //! is also the upload's `external_id`, so Strava itself refuses a second
 //! copy. A pass ends with Strava's work: a token refresh when one is due,
@@ -45,8 +45,14 @@ pub struct App {
 }
 
 impl App {
+    /// Only an Android build carries the credentials: the web app and the dev
+    /// server serve their code to anyone who asks for it.
     pub fn built() -> Option<App> {
-        match (option_env!("STRAVA_CLIENT_ID"), option_env!("STRAVA_CLIENT_SECRET")) {
+        #[cfg(target_os = "android")]
+        let built = (option_env!("STRAVA_CLIENT_ID"), option_env!("STRAVA_CLIENT_SECRET"));
+        #[cfg(not(target_os = "android"))]
+        let built: (Option<&str>, Option<&str>) = (None, None);
+        match built {
             (Some(id), Some(secret)) if !id.trim().is_empty() && !secret.trim().is_empty() => {
                 Some(App { id: id.trim().into(), secret: secret.trim().into() })
             }

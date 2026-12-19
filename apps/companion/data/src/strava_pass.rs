@@ -55,7 +55,6 @@ impl Vana {
         }
         let tried: std::collections::HashSet<String> = job.tried.union(&self.strava_in_flight).cloned().collect();
         let step = match m.strava.next(&m.kept_names(), &tried, now_ms) {
-            Some(Work::Poll { .. }) if !m.strava.can_read(now_ms) => return,
             Some(Work::Poll { sha, upload }) => Step::StravaPoll { sha, upload },
             Some(Work::Read(name)) => Step::StravaRead(name),
             None => return,

@@ -457,6 +457,28 @@ fn an_offline_phone_uploads_with_the_next_sync() {
 }
 
 #[test]
+fn a_spent_read_budget_holds_the_polls_but_not_the_uploads() {
+    let mut phone = Phone::with_strava(Some(tokens(NOW_S + SIX_HOURS)));
+    phone.vana.strava.app = None;
+    phone.near().pass();
+    let mut m = phone.manifest();
+    m.strava.for_athlete(tokens(NOW_S).athlete);
+    while m.strava.can_read(NOW_MS) {
+        m.strava.spend_read(NOW_MS);
+    }
+    m.strava.rides.insert("sha-polled".into(), Entry::Uploading { upload: 77, polls: 0, wait: None });
+    phone.files.insert(crate::sync::MANIFEST.into(), m.bytes());
+    phone.relaunch();
+    phone.vana.strava.app = Some(app());
+    phone.ride_ends().pass();
+    assert_eq!(phone.strava.count("POST /api/v3/uploads"), 2, "the rides go up");
+    assert_eq!(phone.strava.count("GET /api/v3/uploads/"), 0, "no poll past the read budget");
+    let book = phone.book();
+    assert!(matches!(book.rides["sha-polled"], Entry::Uploading { upload: 77, .. }));
+    assert!(!phone.strava_view().busy, "the polls wait for the budget: nothing for the screen");
+}
+
+#[test]
 fn rides_strava_does_not_answer_back_off_and_the_screen_stops_asking() {
     let mut phone = Phone::with_strava(Some(tokens(NOW_S + SIX_HOURS)));
     phone.strava.offline = true;

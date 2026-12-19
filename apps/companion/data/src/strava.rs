@@ -399,7 +399,9 @@ impl Book {
     /// What to ask next, of the rides kept under `kept` (newest first),
     /// leaving out what this run `tried`: polls first, then the rides.
     pub fn next(&self, kept: &[&str], tried: &HashSet<String>, now_ms: f64) -> Option<Work> {
-        let poll = self.rides.iter().find_map(|(sha, e)| match e {
+        // A poll is a read: with the read budget spent, uploads still go.
+        let reads = self.can_read(now_ms);
+        let poll = self.rides.iter().filter(|_| reads).find_map(|(sha, e)| match e {
             Entry::Uploading { upload, wait, .. } if waited(wait, now_ms) && !tried.contains(&poll_key(sha)) => {
                 Some(Work::Poll { sha: sha.clone(), upload: *upload })
             }
@@ -417,7 +419,8 @@ impl Book {
     /// The app on screen has polls or uploads to move on now, not only
     /// rides waiting out a backoff.
     pub fn busy(&self, kept: &[&str], now_ms: f64) -> bool {
-        let polling = self.rides.values().any(|e| matches!(e, Entry::Uploading { polls, wait, .. } if *polls < POLLS && waited(wait, now_ms)));
+        let polling = self.can_read(now_ms)
+            && self.rides.values().any(|e| matches!(e, Entry::Uploading { polls, wait, .. } if *polls < POLLS && waited(wait, now_ms)));
         (polling || kept.iter().any(|name| self.pending(name, now_ms))) && self.can_spend(now_ms)
     }
 
@@ -477,10 +480,27 @@ impl Book {
 
     /// Whether a read may go out at `now_ms`, within both budgets.
     pub fn can_read(&self, now_ms: f64) -> bool {
+        self.reads_left(now_ms) > 0
+    }
+
+    /// The reads that may still go out at `now_ms`, within both budgets.
+    pub fn reads_left(&self, now_ms: f64) -> u32 {
+        if !self.can_spend(now_ms) {
+            return 0;
+        }
         let (quarter, day) = windows(now_ms);
-        let in_quarter = if self.spent.quarter == quarter { self.spent.reads_in_quarter } else { 0 };
-        let in_day = if self.spent.day == day { self.spent.reads_in_day } else { 0 };
-        self.can_spend(now_ms) && in_quarter < READ_QUARTER_BUDGET && in_day < READ_DAY_BUDGET
+        let s = &self.spent;
+        let (q, d) = (s.quarter == quarter, s.day == day);
+        let left = |same: bool, budget: u32, spent: u32| budget.saturating_sub(if same { spent } else { 0 });
+        [
+            left(q, READ_QUARTER_BUDGET, s.reads_in_quarter),
+            left(d, READ_DAY_BUDGET, s.reads_in_day),
+            left(q, QUARTER_BUDGET, s.in_quarter),
+            left(d, DAY_BUDGET, s.in_day),
+        ]
+        .into_iter()
+        .min()
+        .unwrap_or(0)
     }
 
     /// One request to Strava's API goes out.

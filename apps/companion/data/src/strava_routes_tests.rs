@@ -112,7 +112,12 @@ impl Strava {
         let route = path.split('?').next().unwrap();
         let found = |v: Option<Json>| v.map_or_else(|| json(404, json!({ "message": "Record Not Found" })), |v| json(200, v));
         match route.strip_prefix("/api/v3/").unwrap().split('/').collect::<Vec<_>>().as_slice() {
-            ["athletes", "7", "routes"] => json(200, Json::Array(self.routes.clone())),
+            ["athletes", "7", "routes"] => {
+                let query = path.split_once('?').map_or("", |(_, q)| q);
+                let number = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(&format!("{k}="))?.parse::<usize>().ok());
+                let (page, per_page) = (number("page").unwrap_or(1), number("per_page").unwrap_or(30));
+                json(200, Json::Array(self.routes.iter().skip((page - 1) * per_page).take(per_page).cloned().collect()))
+            }
             ["segments", "starred"] => json(200, Json::Array(self.starred.clone())),
             ["segments", id] => found(self.details.get(*id).cloned()),
             ["segments", id, "streams"] => found(self.streams.get(*id).cloned()),
@@ -297,6 +302,46 @@ fn nothing_starred_reads_as_empty_lists_not_as_never_read() {
     desk.strava.starred.clear();
     let read = desk.library("stravaRefresh");
     assert!(read.fetched && read.routes.is_empty() && read.segments.is_empty());
+}
+
+/// `n` routes, every hundredth starred.
+fn many_routes(n: usize) -> Vec<Json> {
+    (0..n).map(|i| route(&format!("r{i}"), &format!("Route {i}"), i % 100 == 0)).collect()
+}
+
+fn route_pages(desk: &Desk) -> Vec<String> {
+    let pages = desk.strava.heard.iter().filter_map(|h| h.strip_prefix("GET /api/v3/athletes/7/routes?page="));
+    pages.map(|p| p.split('&').next().unwrap().to_string()).collect()
+}
+
+#[test]
+fn starred_routes_are_read_from_each_page_until_a_short_one() {
+    let mut desk = Desk::connected();
+    desk.strava.routes = many_routes(450);
+    let read = desk.library("stravaRefresh");
+    let ids: Vec<&str> = read.routes.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["r0", "r100", "r200", "r300", "r400"]);
+    assert_eq!(route_pages(&desk), ["1", "2", "3"]);
+    assert_eq!(desk.strava.count("GET /api/v3/segments/starred"), 1);
+}
+
+#[test]
+fn the_route_pages_stop_at_five_and_where_the_read_budget_ends() {
+    let mut desk = Desk::connected();
+    desk.strava.routes = many_routes(1500);
+    let read = desk.library("stravaRefresh");
+    assert_eq!(route_pages(&desk), ["1", "2", "3", "4", "5"]);
+    assert_eq!(read.routes.len(), 10, "the starred of the first thousand");
+
+    for _ in 0..80 {
+        desk.book().spend_read(NOW_MS);
+    }
+    desk.strava.heard.clear();
+    let read = desk.library("stravaRefresh");
+    assert_eq!(route_pages(&desk), ["1", "2", "3"], "four reads left: three pages and the segments");
+    assert_eq!(desk.strava.count("GET /api/v3/segments/starred"), 1);
+    assert_eq!((read.routes.len(), read.segments.len()), (6, 2));
+    assert!(!desk.book().can_read(NOW_MS));
 }
 
 #[test]
@@ -498,8 +543,9 @@ fn streams_read_keyed_by_type_or_as_a_list_and_altitude_is_optional() {
 #[test]
 fn the_lists_read_strava_s_shapes() {
     let routes = json!([{ "id": 12, "name": "  ", "distance": 1000.0, "elevation_gain": 3.0, "starred": true }, { "id": 13, "name": "x" }]);
-    let read = starred_routes(routes.to_string().as_bytes()).unwrap();
+    let (read, held) = starred_routes(routes.to_string().as_bytes()).unwrap();
     assert_eq!((read.len(), read[0].id.as_str(), read[0].name.as_str()), (1, "12", "Route"));
+    assert_eq!(held, 2, "the page's routes, starred or not");
     let segments = json!([{ "id": 1, "name": "A", "pr_time": 61 }, { "name": "no id" }]);
     let read = starred_segments(segments.to_string().as_bytes()).unwrap();
     assert_eq!((read.len(), read[0].pr_s, read[0].start), (1, Some(61), None));

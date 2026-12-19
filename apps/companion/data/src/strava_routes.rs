@@ -3,7 +3,8 @@
 //! Strava only when the rider pulls to refresh the Routes screen, or the
 //! first time it opens with none. A route goes up as Strava's own GPX, a
 //! segment as a GPX drawn from its streams. Every Strava request here is a
-//! read within the book's read budget: a refresh is two, a send one or two.
+//! read within the book's read budget: a refresh is two, or up to six for a
+//! rider with many routes, a send one or two.
 //! A segment's details are fetched once, the first time it is sent, and kept
 //! for the segment prompts to come.
 
@@ -26,6 +27,9 @@ const CACHE_VERSION: u8 = 1;
 /// The most starred segments the phone lists.
 pub const MOST_SEGMENTS: usize = 100;
 const PER_PAGE: u32 = 200;
+/// Pages of the athlete's routes a refresh reads for the starred ones,
+/// while each comes back full and the read budget lasts.
+const ROUTE_PAGES: u32 = 5;
 const TIMEOUT_MS: u32 = 15_000;
 const GPX_TIMEOUT_MS: u32 = 30_000;
 /// Bytes of a course name the bike computer keeps (`vana_domain::ride::course::NAME`).
@@ -182,11 +186,12 @@ fn list(body: &[u8], what: &str) -> Result<Vec<Json>, String> {
     serde_json::from_slice(body).map_err(|_| format!("Strava's {what} didn't read."))
 }
 
-/// `GET /athletes/{id}/routes`: the starred ones.
-pub fn starred_routes(body: &[u8]) -> Result<Vec<StarredRoute>, String> {
+/// A page of `GET /athletes/{id}/routes`: the starred ones, and how many
+/// routes the page held.
+pub fn starred_routes(body: &[u8]) -> Result<(Vec<StarredRoute>, usize), String> {
     let routes = list(body, "routes")?;
     let starred = routes.iter().filter(|r| r["starred"].as_bool() == Some(true));
-    Ok(starred
+    let starred = starred
         .filter_map(|r| {
             Some(StarredRoute {
                 id: id_of(r)?,
@@ -195,7 +200,8 @@ pub fn starred_routes(body: &[u8]) -> Result<Vec<StarredRoute>, String> {
                 elevation_gain_m: number(&r["elevation_gain"]),
             })
         })
-        .collect())
+        .collect();
+    Ok((starred, routes.len()))
 }
 
 /// `GET /segments/starred`: the first hundred.
@@ -311,7 +317,8 @@ impl Kind {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Call {
-    Routes,
+    /// The athlete's routes, this page of them.
+    Routes(u32),
     Segments,
     Detail,
     Streams,
@@ -403,7 +410,7 @@ impl Vana {
             "stravaLibrary" => Run::new(Want::View, [Step::Cache]),
             "stravaRefresh" => {
                 self.strava_tokens().ok_or_else(|| unavailable(NO_STRAVA))?;
-                Run::new(Want::Refresh, [Step::Manifest, Step::Cache, Step::Get(Call::Routes), Step::Get(Call::Segments), Step::Save])
+                Run::new(Want::Refresh, [Step::Manifest, Step::Cache, Step::Get(Call::Routes(1)), Step::Get(Call::Segments), Step::Save])
             }
             _ => {
                 let kind = if arg(args, 0) == "segment" { Kind::Segment } else { Kind::Route };
@@ -505,7 +512,7 @@ impl Vana {
                     return Err(unavailable(BUSY));
                 }
                 let path = match call {
-                    Call::Routes => format!("/api/v3/athletes/{athlete}/routes?page=1&per_page={PER_PAGE}"),
+                    Call::Routes(page) => format!("/api/v3/athletes/{athlete}/routes?page={page}&per_page={PER_PAGE}"),
                     Call::Segments => format!("/api/v3/segments/starred?page=1&per_page={PER_PAGE}"),
                     Call::Detail => format!("/api/v3/segments/{segment}"),
                     Call::Streams => format!("/api/v3/segments/{segment}/streams?keys=latlng,altitude,distance&key_by_type=true"),
@@ -623,8 +630,15 @@ impl Vana {
             Want::Send { kind, id, name, .. } => (*kind, id.clone(), name.clone()),
             _ => (Kind::Route, String::new(), String::new()),
         };
+        let mut more = None;
         match call {
-            Call::Routes => run.routes = Some(starred_routes(body).map_err(unavailable)?),
+            Call::Routes(page) => {
+                let (starred, held) = starred_routes(body).map_err(unavailable)?;
+                run.routes.get_or_insert_with(Vec::new).extend(starred);
+                if held >= PER_PAGE as usize && page < ROUTE_PAGES {
+                    more = Some(page + 1);
+                }
+            }
             Call::Segments => {
                 let segments = starred_segments(body).map_err(unavailable)?;
                 if cache.athlete != athlete {
@@ -657,6 +671,15 @@ impl Vana {
                     _ => {}
                 }
                 self.shelf.gpx = Some((key(kind, &id), body.to_vec()));
+            }
+        }
+        // The next page only while the segments' read still fits after it.
+        if let Some(page) = more {
+            let now_ms = self.now_ms;
+            if self.book().reads_left(now_ms) >= 2 {
+                self.shelf.runs.get_mut(source).expect("a run").steps.push_front(Step::Get(Call::Routes(page)));
+            } else {
+                self.log.note(now_ms, format!("the starred routes stop at page {}: Strava's read budget", page - 1));
             }
         }
         Ok(())

@@ -96,9 +96,12 @@ specs! {
     }
 }
 
-fn shared_width(at: &Scaled) -> usize {
-    let widest = Button::ALL.iter().map(|button| {
-        let (symbol, label) = group(button.spec(), at);
+/// The width every button takes, so a pair of them lines up: the widest
+/// of these and of `more`.
+pub(crate) fn shared_width(at: &Scaled, more: &[&Spec]) -> usize {
+    let specs = Button::ALL.iter().map(|button| button.spec());
+    let widest = specs.chain(more.iter().copied()).map(|spec| {
+        let (symbol, label) = group(spec, at);
         symbol + label
     });
     2 * px(at, LAYOUT.space.pad) + widest.max().unwrap_or(0)
@@ -115,15 +118,24 @@ fn group(spec: &Spec, at: &Scaled) -> (usize, usize) {
     )
 }
 
-fn draw(
-    button: Button,
+/// One button's look: two shapes and its symbol, one run.
+pub(crate) fn form(spec: &Spec, width: usize, at: &Scaled) -> Form {
+    Form {
+        width: width as u16,
+        height: px(at, LAYOUT.space.button) as u16,
+        shapes: 2 + spec.symbol.is_some() as u8,
+        runs: 1,
+    }
+}
+
+pub(crate) fn draw(
+    spec: &Spec,
     placed: &Placed,
     at: &Scaled,
     data: &dyn Data,
     focused: bool,
     out: &mut Canvas,
 ) {
-    let spec = button.spec();
     let theme = data.theme();
     let rect = placed.rect.rect();
     let radius = px(at, LAYOUT.radius.button);
@@ -185,21 +197,15 @@ impl Tile for Item {
     const NAME: &'static str = "item";
 
     fn forms(button: Button, at: &Scaled) -> Forms {
-        let spec = button.spec();
-        forms(&[Form {
-            width: shared_width(at) as u16,
-            height: px(at, LAYOUT.space.button) as u16,
-            shapes: 2 + spec.symbol.is_some() as u8,
-            runs: 1,
-        }])
+        forms(&[form(button.spec(), shared_width(at, &[]), at)])
     }
 
     fn prepare(button: Button, placed: &Placed, at: &Scaled, data: &dyn Data, out: &mut Canvas) {
-        draw(button, placed, at, data, false, out);
+        draw(button.spec(), placed, at, data, false, out);
     }
 
     fn focused(button: Button, placed: &Placed, at: &Scaled, data: &dyn Data, out: &mut Canvas) {
-        draw(button, placed, at, data, true, out);
+        draw(button.spec(), placed, at, data, true, out);
     }
 
     fn action(button: Button) -> Option<Action> {

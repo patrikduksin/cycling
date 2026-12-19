@@ -88,52 +88,62 @@ specs! {
     }
 }
 
+/// The symbol's look: its ink, or the disc under it.
+pub(crate) fn form(spec: &Spec, at: &Scaled) -> Form {
+    let ink = at.art.symbol(spec.symbol).ink(0, 0);
+    let (width, height) = match spec.disc {
+        Some(disc) => (px(at, disc) + 2 * DISC_EDGE, px(at, disc) + 2 * DISC_EDGE),
+        None => (ink.width(), ink.height()),
+    };
+    Form {
+        width: width as u16,
+        height: height as u16,
+        shapes: 1 + spec.disc.is_some() as u8,
+        runs: 0,
+    }
+}
+
 impl Tile for SymbolTile {
     type Arg = Mark;
     const NAME: &'static str = "symbol";
 
     fn forms(mark: Mark, at: &Scaled) -> Forms {
-        let spec = mark.spec();
-        let ink = at.art.symbol(spec.symbol).ink(0, 0);
-        let (width, height) = match spec.disc {
-            Some(disc) => (px(at, disc) + 2 * DISC_EDGE, px(at, disc) + 2 * DISC_EDGE),
-            None => (ink.width(), ink.height()),
-        };
-        forms(&[Form {
-            width: width as u16,
-            height: height as u16,
-            shapes: 1 + spec.disc.is_some() as u8,
-            runs: 0,
-        }])
+        forms(&[form(mark.spec(), at)])
     }
 
     fn prepare(mark: Mark, placed: &Placed, at: &Scaled, data: &dyn Data, out: &mut Canvas) {
-        let (spec, theme) = (mark.spec(), data.theme());
+        let spec = mark.spec();
         let saved = data.done().map(|done| done.kept()) == Some(Kept::Saved);
         if spec.saved_only && !saved {
             return;
         }
-        let icon = at.art.symbol(spec.symbol);
-        let ink = icon.ink(0, 0);
-        let rect = placed.rect.rect();
-        let (cx, cy) = (rect.left + rect.right, rect.top + rect.bottom);
-        let color = match spec.disc {
-            Some(disc) => {
-                out.shape(Shape::Disc {
-                    cx: 2 * cx as i32,
-                    cy: 2 * cy as i32,
-                    radius: 2 * px(at, disc) as i32,
-                    color: theme.tone(spec.tone),
-                });
-                theme.on_tone
-            }
-            None => theme.tone(spec.tone),
-        };
-        out.shape(Shape::Icon {
-            icon: StaticIcon(icon),
-            left: (cx - ink.width()) / 2 - ink.left,
-            top: (cy - ink.height()) / 2 - ink.top,
-            color,
-        });
+        draw(spec, placed, at, data, out);
     }
+}
+
+/// Draw `spec` centred in its box: in its tone, or white on a disc of it.
+pub(crate) fn draw(spec: &Spec, placed: &Placed, at: &Scaled, data: &dyn Data, out: &mut Canvas) {
+    let theme = data.theme();
+    let icon = at.art.symbol(spec.symbol);
+    let ink = icon.ink(0, 0);
+    let rect = placed.rect.rect();
+    let (cx, cy) = (rect.left + rect.right, rect.top + rect.bottom);
+    let color = match spec.disc {
+        Some(disc) => {
+            out.shape(Shape::Disc {
+                cx: 2 * cx as i32,
+                cy: 2 * cy as i32,
+                radius: 2 * px(at, disc) as i32,
+                color: theme.tone(spec.tone),
+            });
+            theme.on_tone
+        }
+        None => theme.tone(spec.tone),
+    };
+    out.shape(Shape::Icon {
+        icon: StaticIcon(icon),
+        left: (cx - ink.width()) / 2 - ink.left,
+        top: (cy - ink.height()) / 2 - ink.top,
+        color,
+    });
 }

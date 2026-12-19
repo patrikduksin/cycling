@@ -39,6 +39,7 @@
 use crate::ride::course::follow::project;
 use crate::ride::course::{NAME, Point, named};
 use crate::ride::geo::{Frame, TURN, distance, rotation};
+use core::borrow::Borrow;
 
 pub mod path;
 pub use path::{NO_ELEVATION, PATH, PathPoint, Upload};
@@ -430,10 +431,10 @@ impl Engine {
     }
 
     /// Take a fix, with the kept `segments` and the attempt's `path`.
-    pub fn observe(
+    pub fn observe<S: Borrow<Summary>>(
         &mut self,
         fix: Fix,
-        segments: &[Summary],
+        segments: &[S],
         frame: &Frame,
         path: &[Placed],
         tally: Tally,
@@ -442,7 +443,7 @@ impl Engine {
         let gone = |segment: u8, id: u64| {
             segments
                 .get(usize::from(segment))
-                .is_none_or(|s| s.id != id)
+                .is_none_or(|s| s.borrow().id != id)
         };
         match self.state {
             State::Idle | State::Finished(_) | State::Abandoned { .. } => {
@@ -455,7 +456,7 @@ impl Engine {
                 None
             }
             State::Offered(mut offer) => {
-                let summary = &segments[usize::from(offer.segment)];
+                let summary = segments[usize::from(offer.segment)].borrow();
                 match watch(&mut offer, &last, &fix, summary, frame, tally) {
                     Watch::Gone => {
                         self.hide(offer.segment);
@@ -469,7 +470,7 @@ impl Engine {
                 }
             }
             State::Armed(mut offer) => {
-                let summary = &segments[usize::from(offer.segment)];
+                let summary = segments[usize::from(offer.segment)].borrow();
                 let watched = watch(&mut offer, &last, &fix, summary, frame, tally);
                 match (watched, offer.crossed) {
                     (_, Some(crossed)) => {
@@ -512,10 +513,17 @@ impl Engine {
     }
 
     /// The segment to offer at `fix`, if one qualifies: the longest.
-    fn offer(&self, fix: &Fix, last: &Fix, segments: &[Summary], frame: &Frame) -> Option<Offer> {
+    fn offer<S: Borrow<Summary>>(
+        &self,
+        fix: &Fix,
+        last: &Fix,
+        segments: &[S],
+        frame: &Frame,
+    ) -> Option<Offer> {
         let heading = fix.heading.filter(|_| fix.moving)?;
         let mut best: Option<(usize, f32)> = None;
         for (k, segment) in segments.iter().enumerate() {
+            let segment = segment.borrow();
             if self.hides(k) || angle_off(heading, segment.bearing) > HEADING_OFF {
                 continue;
             }
@@ -524,14 +532,14 @@ impl Engine {
             if near > OFFER_M || near > distance(last.at, start) - CLOSER_M {
                 continue;
             }
-            if best.is_none_or(|(b, _)| segment.distance_m > segments[b].distance_m) {
+            if best.is_none_or(|(b, _)| segment.distance_m > segments[b].borrow().distance_m) {
                 best = Some((k, near));
             }
         }
         let (k, near) = best?;
         Some(Offer {
             segment: k as u8,
-            id: segments[k].id,
+            id: segments[k].borrow().id,
             closest_m: near,
             crossed: None,
         })

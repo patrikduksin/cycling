@@ -90,7 +90,7 @@ impl Head {
     }
 
     /// The record's whole length.
-    pub fn len(&self) -> usize {
+    pub fn bytes(&self) -> usize {
         record_len(self.points)
     }
 }

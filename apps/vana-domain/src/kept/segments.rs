@@ -350,7 +350,7 @@ fn write_pack(
             let Some(head) = Head::decode(&bytes).filter(|_| n == RECORD_HEAD) else {
                 break;
             };
-            let len = head.len() as u32;
+            let len = head.bytes() as u32;
             if at + len > file.length {
                 break;
             }
@@ -539,7 +539,7 @@ pub fn load(
             .map_err(error)?;
         let record = Head::decode(&bytes).ok_or(StoreError::Damaged)?;
         if record.id != entry.summary.id || record.key != entry.key {
-            at += record.len() as u32;
+            at += record.bytes() as u32;
             continue;
         }
         if record.points > out.len() {
@@ -555,7 +555,12 @@ pub fn load(
             dir.read(&mut store, &file, offset, bytes, &mut sector)
                 .map_err(error)?;
             crc = crc.update(bytes);
-            for (k, point) in bytes.chunks_exact(path::POINT_BYTES).enumerate() {
+            for (k, point) in bytes
+                .as_chunks::<{ path::POINT_BYTES }>()
+                .0
+                .iter()
+                .enumerate()
+            {
                 let point = PathPoint::decode(point).ok_or(StoreError::Damaged)?;
                 out[done + k] = Placed::of(frame, &point);
             }
@@ -640,6 +645,12 @@ impl Kept {
             Store::Unread => Err(StoreError::Media),
             Store::Unavailable => Err(StoreError::Unavailable),
         }
+    }
+}
+
+impl core::borrow::Borrow<Summary> for Entry {
+    fn borrow(&self) -> &Summary {
+        &self.summary
     }
 }
 

@@ -180,7 +180,7 @@ fn a_full_store_refuses_a_new_id_and_stays_within_its_files() {
             "{name} {length}"
         );
     }
-    assert!(MAX_PACK < 34 * 1024 && MAX_INDEX < 7 * 1024);
+    const { assert!(MAX_PACK < 34 * 1024 && MAX_INDEX < 7 * 1024) };
 }
 
 /// A medium whose writes stop, all of them, after `left`.

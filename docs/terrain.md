@@ -368,9 +368,10 @@ measure the frame time, the extraction and the fill on the device:
    shows TURN AROUND while the ride joins, turns there, rides the course,
    then 1.6 km off it, so the map also shows the way back to a junction far
    behind.
-2. Put the fixture course's `course.dat` (the simulator writes it after an
-   upload) on the card with `cargo dev files put course.dat <path>`, and
-   restart.
+2. Put the fixture course's file (the simulator writes it as
+   `course-1.dat` after an upload) on a card without `courses.dat` with
+   `cargo dev files put course.dat <path>`, and restart: without a library
+   index VANA loads `course.dat` as its one course.
 3. Within the hold, `RIDE START` and page to the map.
 4. Read STATUS (`display_frame_*`, `map_fill_max_us`,
    `map_extract_max_us`, `map_cuts`), end the ride, and pull the trace: its health

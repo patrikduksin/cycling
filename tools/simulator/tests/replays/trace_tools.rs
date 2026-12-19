@@ -464,8 +464,6 @@ fn each_note_names_the_cue_vana_played_it_for() {
             "pattern 0: lap",
             "pattern 10: pause (1 of 2)",
             "pattern 0: pause (2 of 2)",
-            "pattern 0: still paused (1 of 3)",
-            "pattern 0: still paused (2 of 3)",
             "pattern 21: saved (1 of 3)",
         ]
     );
@@ -502,8 +500,8 @@ fn power_shows_dashes_while_the_meter_is_out() {
     };
     let mut sim = Sim::replaying(&capture, changed, None).unwrap();
     assert!(
-        sim.replay_until(202660),
-        "the trace reaches 03:22.660 ride 03:00"
+        sim.replay_until(203260),
+        "the trace reaches 03:23.260 ride 03:00"
     );
     let seen = sim.seen();
     use shell_simulator::trace::timeline::field;
@@ -517,7 +515,7 @@ fn power_shows_dashes_while_the_meter_is_out() {
         Some("recording")
     );
     let shown = seen.shown.map(|(_, shown)| shown).unwrap_or_default();
-    assert_eq!(field(&shown, "speed"), Some("30.0"));
+    assert_eq!(field(&shown, "speed"), Some("29.9"));
     assert_eq!(field(&shown, "power"), Some("--"));
     assert_eq!(
         sim.screen().field("PWR 3S W").as_deref(),
@@ -1070,7 +1068,7 @@ fn activity_and_health_are_found_by_kind_and_exported_per_task() {
         &timeline,
         &Query::parse("activity"),
         (0, u64::MAX),
-        Some("console 100/s"),
+        Some("ant ready 1 linked"),
     );
     assert!(found.len() >= 2, "{found:?}");
     let health = find(&timeline, &Query::parse("health"), (0, u64::MAX), None);
@@ -1514,17 +1512,17 @@ fn trace_text(args: &[&str]) -> String {
 #[test]
 fn trace_why_prints_the_windows_decisions_and_those_in_force_at_the_moment() {
     let laps = fixture("laps-and-a-menu");
-    let why = trace_text(&["why", path_of(&laps), "--at", "1:00.3"]);
+    let why = trace_text(&["why", path_of(&laps), "--at", "1:00.9"]);
     let (window, in_force) = why
-        .split_once("in force at 01:00.300:\n")
+        .split_once("in force at 01:00.900:\n")
         .unwrap_or_else(|| panic!("an in-force section: {why}"));
     assert!(window.contains("mode changed: "), "{why}");
     assert!(
-        window.contains("decisions and deltas from 00:50.300 to 01:01.300"),
+        window.contains("decisions and deltas from 00:50.900 to 01:01.900"),
         "the default window is 10s before and 1s after: {why}"
     );
     assert!(
-        window.contains("\n00:59.810 ride 00:40  toast.lap  lap=1 time_ms=39900\n"),
+        window.contains("\n01:00.410 ride 00:40  toast.lap  lap=1 time_ms=40300\n"),
         "{why}"
     );
     assert!(
@@ -1532,7 +1530,7 @@ fn trace_why_prints_the_windows_decisions_and_those_in_force_at_the_moment() {
         "before the window: {why}"
     );
     assert!(
-        in_force.contains("  00:19.410 ride 00:00  page  from=Home to=Ride\n"),
+        in_force.contains("  00:20.010 ride 00:00  page  from=Home to=Ride\n"),
         "a decision made long before is still in force: {in_force}"
     );
     let toasts: Vec<&str> = in_force
@@ -1546,14 +1544,14 @@ fn trace_why_prints_the_windows_decisions_and_those_in_force_at_the_moment() {
         "each tag once, an owner's latest last: {in_force}"
     );
 
-    let doc = trace_json(&["why", path_of(&laps), "--at", "1:00.3", "--owner", "toast"]);
+    let doc = trace_json(&["why", path_of(&laps), "--at", "1:00.9", "--owner", "toast"]);
     assert_eq!(
         (
             doc["at_ms"].as_u64(),
             doc["from_ms"].as_u64(),
             doc["to_ms"].as_u64()
         ),
-        (Some(60_300), Some(50_300), Some(61_300))
+        (Some(60_900), Some(50_900), Some(61_900))
     );
     assert_eq!(doc["mode"], "changed");
     assert!(
@@ -1563,10 +1561,10 @@ fn trace_why_prints_the_windows_decisions_and_those_in_force_at_the_moment() {
     assert_eq!(
         doc["entries"],
         serde_json::json!([{
-            "at": {"session_ms": 59_810, "ride_ms": 40_400},
+            "at": {"session_ms": 60_410, "ride_ms": 40_400},
             "kind": "decision",
             "tag": "toast.lap",
-            "operands": {"lap": "1", "time_ms": "39900"},
+            "operands": {"lap": "1", "time_ms": "40300"},
         }]),
         "--owner toast leaves out the cue's decisions"
     );
@@ -1580,21 +1578,21 @@ fn trace_why_prints_the_windows_decisions_and_those_in_force_at_the_moment() {
         "why",
         path_of(&laps),
         "--at",
-        "1:00.3",
+        "1:00.9",
         "--owner",
         "toast,cue",
         "--limit",
         "1",
     ]);
     assert!(
-        limited.contains("2 entries farther from 01:00.300 left out; --limit all shows them"),
+        limited.contains("2 entries farther from 01:00.900 left out; --limit all shows them"),
         "{limited}"
     );
     let limited = trace_json(&[
         "why",
         path_of(&laps),
         "--at",
-        "1:00.3",
+        "1:00.9",
         "--owner",
         "toast,cue",
         "--limit",
@@ -1616,15 +1614,15 @@ fn a_window_of_one_pass_shows_what_that_pass_changed() {
         "why",
         path_of(&laps),
         "--at",
-        "19.410s",
+        "20.010s",
         "--before",
         "0s",
         "--after",
         "0s",
     ]);
     for delta in [
-        "\n00:19.410 ride 00:00  Δ navigation.page  Home -> Ride\n",
-        "\n00:19.410 ride 00:00  Δ recorder_internal.lifecycle  Ready(Idle) -> Running { ",
+        "\n00:20.010 ride 00:00  Δ navigation.page  Home -> Ride\n",
+        "\n00:20.010 ride 00:00  Δ recorder_internal.lifecycle  Ready(Idle) -> Running { ",
     ] {
         assert!(why.contains(delta), "{delta:?} missing: {why}");
     }
@@ -1633,9 +1631,9 @@ fn a_window_of_one_pass_shows_what_that_pass_changed() {
 #[test]
 fn decisions_in_force_from_one_pass_keep_the_order_the_owner_made_them() {
     let laps = fixture("laps-and-a-menu");
-    let why = trace_text(&["why", path_of(&laps), "--at", "19.410s"]);
+    let why = trace_text(&["why", path_of(&laps), "--at", "20.010s"]);
     let (_, in_force) = why
-        .split_once("in force at 00:19.410:\n")
+        .split_once("in force at 00:20.010:\n")
         .unwrap_or_else(|| panic!("an in-force section: {why}"));
     let ride: Vec<&str> = in_force
         .lines()
@@ -1652,13 +1650,13 @@ fn decisions_in_force_from_one_pass_keep_the_order_the_owner_made_them() {
 #[test]
 fn each_recorder_decides_under_its_own_owner_and_stays_in_force_beside_the_other() {
     let laps = fixture("laps-and-a-menu");
-    let why = trace_text(&["why", path_of(&laps), "--at", "19.410s"]);
+    let why = trace_text(&["why", path_of(&laps), "--at", "20.010s"]);
     let (_, in_force) = why
-        .split_once("in force at 00:19.410:\n")
+        .split_once("in force at 00:20.010:\n")
         .unwrap_or_else(|| panic!("an in-force section: {why}"));
     for decided in [
         "  00:00.010 ride --:--  recorder_bulk.status  from=Scanning to=Unsupported ",
-        "  00:19.410 ride 00:00  recorder_internal.status  from=Ready to=Recording ",
+        "  00:20.010 ride 00:00  recorder_internal.status  from=Ready to=Recording ",
     ] {
         assert!(
             in_force.contains(decided),
@@ -1669,7 +1667,7 @@ fn each_recorder_decides_under_its_own_owner_and_stays_in_force_beside_the_other
         "why",
         path_of(&laps),
         "--at",
-        "19.410s",
+        "20.010s",
         "--owner",
         "recorder_bulk",
     ]);

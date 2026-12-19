@@ -19,6 +19,7 @@ pub mod display;
 #[cfg(any(feature = "hardware", test))]
 pub mod exchange;
 pub mod external;
+pub mod focaltech;
 #[cfg(feature = "hardware")]
 pub mod gps_uart;
 pub mod hold_reboot;

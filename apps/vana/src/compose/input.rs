@@ -45,9 +45,9 @@ pub enum Plan {
 
 impl Action {
     /// Accept lets it go without a key path: the sheet opens only to a
-    /// finger.
+    /// finger, and a tap on a list's row is what MOVE and ACT do in steps.
     pub const fn touch_only(self) -> bool {
-        matches!(self, Self::Sheet(_))
+        matches!(self, Self::Sheet(_) | Self::List(ListAct::Tap(_)))
     }
 }
 
@@ -102,6 +102,9 @@ pub enum OnPage {
     Forget,
     /// Search for sensors again.
     Search,
+    /// One step up or down of the value being edited.
+    More,
+    Less,
 }
 
 /// The owners an action reaches.

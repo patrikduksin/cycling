@@ -370,6 +370,17 @@ fn vana_buttons_pause_resume_and_save_without_overwriting_previous_workout() {
 }
 
 #[test]
+fn a_degraded_companion_can_turn_off() {
+    use device_api::sensors::Startup;
+    let mut s = Session::device(shell_simulator::models::C606).unwrap();
+    s.step(COMPANION_BOOT_MS + 500);
+    s.sim_mut().startup = Startup::RunningDegraded;
+    s.advance(1_000).unwrap();
+    let (status, body) = command(&mut s, "POWER SHUTDOWN");
+    assert_eq!(status, "ACCEPTED", "{body}");
+}
+
+#[test]
 fn power_cycle_of_a_running_device_brings_the_companion_back_ready() {
     use device_api::observation::Availability;
     use device_api::sensors::Startup;

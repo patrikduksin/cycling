@@ -40,7 +40,7 @@ def test_a_memory_backed_range_is_left_out_of_the_image_cap(tmp_path):
         )
     )
     device = devices.parse(path)
-    assert [r.region for r in device.flash] == ['screens', 'configuration', 'crash', 'intent']
+    assert [r.region for r in device.flash] == ['screens', 'configuration', 'crash', 'intent', 'hidden']
     assert device.image_cap == 0x73A000 - 0x2000 - 0x2000
 
 

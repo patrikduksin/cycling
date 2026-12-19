@@ -31,7 +31,7 @@ const DENSE_S: u32 = 25;
 const BEEP_MM: u32 = 30_000;
 const REWIND_MM: u32 = 30_000;
 const MISSED_MM: u32 = 60_000;
-pub(crate) const ARRIVED_MS: u64 = 60_000;
+pub(crate) const ARRIVED_MS: u64 = 5_000;
 /// The arrival chime shares recording's start notes, so heard later than
 /// this behind an alarm it would read as a recording event: it is dropped.
 pub(crate) const ARRIVED_CHIME_MS: u64 = 10_000;
@@ -194,6 +194,9 @@ pub enum Sign {
     Arrived,
     /// Not yet following, and riding against the course beside it (amber).
     TurnAround,
+    /// Not yet following, and away from the course's start: which way and
+    /// how far to it, set by the ride, not by following.
+    ToStart { towards: u8, distance: Distance },
 }
 
 const _: () = assert!(core::mem::size_of::<Sign>() == 4, "View has no spare bytes");

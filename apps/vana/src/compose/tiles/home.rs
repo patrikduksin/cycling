@@ -6,6 +6,7 @@ use crate::compose::tile::{Arg, Form, Forms, Tile, forms};
 use crate::screens::home::{self, Home};
 use crate::screens::sensors::Glance;
 use crate::screens::workout::Page;
+use firmware_shell::rendering::font::SPILL;
 use vana_domain::sensors::ant::{BatteryStatus, device_type};
 use vana_draw::canvas::{Canvas, Shape};
 use vana_draw::chrome::{Align, Gps, Rect, mix};
@@ -460,7 +461,7 @@ pub enum Begin {
 }
 
 pub const RIDE_UNITS: u8 = 74;
-pub const JUST_RIDE_UNITS: u8 = 48;
+pub const JUST_RIDE_UNITS: u8 = 56;
 
 impl Begin {
     const fn units(self) -> usize {
@@ -580,6 +581,160 @@ impl Tile for Start {
 
     fn opens(begin: Begin) -> bool {
         begin == Begin::Ride
+    }
+}
+
+/// A small pill under the start that opens one of the rider's pages, or
+/// where the screen has no shapes left, its word alone, in the focus colour
+/// while it has the focus. ACT or a tap opens it.
+pub struct Link;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkTo {
+    pub opens: Opens,
+    /// The word without its pill.
+    pub plain: bool,
+}
+
+impl LinkTo {
+    pub const PLAIN: u8 = 0x10;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opens {
+    Profile,
+    Rides,
+    Routes,
+}
+
+pub const LINK_UNITS: u8 = 28;
+/// A plain link's height: three stack beside "Just ride".
+pub const PLAIN_LINK_UNITS: u8 = JUST_RIDE_UNITS / 3;
+const LINK_PAD: usize = 4;
+
+impl Opens {
+    fn words(self) -> &'static [u8] {
+        // A match is a switch table, which the C606 keeps in internal RAM.
+        static WORDS: [&[u8]; 3] = [b"PROFILE", b"RIDES", b"ROUTES"];
+        WORDS[self as usize]
+    }
+
+    const fn page(self) -> Page {
+        match self {
+            Self::Profile => Page::Profile,
+            Self::Rides => Page::Rides,
+            Self::Routes => Page::Routes,
+        }
+    }
+}
+
+impl Arg for LinkTo {
+    fn decode(raw: u8) -> Option<Self> {
+        let opens = match raw & !Self::PLAIN {
+            0 => Opens::Profile,
+            1 => Opens::Rides,
+            2 => Opens::Routes,
+            _ => return None,
+        };
+        Some(Self {
+            opens,
+            plain: raw & Self::PLAIN != 0,
+        })
+    }
+
+    fn encode(self) -> u8 {
+        self.opens as u8 | if self.plain { Self::PLAIN } else { 0 }
+    }
+
+    fn label(self) -> &'static str {
+        match (self.opens, self.plain) {
+            (Opens::Profile, false) => "PROFILE",
+            (Opens::Profile, true) => "PROFILE PLAIN",
+            (Opens::Rides, false) => "RIDES",
+            (Opens::Rides, true) => "RIDES PLAIN",
+            (Opens::Routes, false) => "ROUTES",
+            (Opens::Routes, true) => "ROUTES PLAIN",
+        }
+    }
+}
+
+fn link(
+    to: LinkTo,
+    placed: &Placed,
+    at: &Scaled,
+    data: &dyn Data,
+    focused: bool,
+    out: &mut Canvas,
+) {
+    let theme = data.theme();
+    let pill = placed.rect.rect();
+    let ink = if to.plain {
+        if focused { theme.focus } else { theme.sub }
+    } else {
+        let radius = (pill.height() / 2).min(at.unit(CARD_RADIUS));
+        if focused {
+            let width = at.unit(usize::from(LAYOUT.space.ring));
+            out.shape(Shape::Panel {
+                rect: Rect {
+                    left: pill.left.saturating_sub(width),
+                    top: pill.top.saturating_sub(width),
+                    right: pill.right + width,
+                    bottom: pill.bottom + width,
+                },
+                radius: radius + width,
+                color: theme.focus,
+            });
+        }
+        out.shape(Shape::Panel {
+            rect: pill,
+            radius,
+            color: theme.card,
+        });
+        theme.text
+    };
+    let note = at.face(LAYOUT.face.note);
+    let base = (pill.top + pill.bottom) / 2 + usize::from(note.cap) / 2;
+    let x = pill.left + pill.width().saturating_sub(SPILL) / 2;
+    out.fit(
+        &[note],
+        to.opens.words(),
+        pill.width(),
+        x,
+        base,
+        Align::Center,
+        ink,
+    );
+}
+
+impl Tile for Link {
+    type Arg = LinkTo;
+    const NAME: &'static str = "link";
+
+    fn forms(to: LinkTo, at: &Scaled) -> Forms {
+        let words = at.face(LAYOUT.face.note).fit_width(to.opens.words());
+        let (pad, shapes, units) = if to.plain {
+            (0, 0, PLAIN_LINK_UNITS)
+        } else {
+            (LINK_PAD, 2, LINK_UNITS)
+        };
+        forms(&[Form {
+            width: (2 * at.unit(pad) + words) as u16,
+            height: at.unit(usize::from(units)) as u16,
+            shapes,
+            runs: 1,
+        }])
+    }
+
+    fn prepare(to: LinkTo, placed: &Placed, at: &Scaled, data: &dyn Data, out: &mut Canvas) {
+        link(to, placed, at, data, false, out);
+    }
+
+    fn focused(to: LinkTo, placed: &Placed, at: &Scaled, data: &dyn Data, out: &mut Canvas) {
+        link(to, placed, at, data, true, out);
+    }
+
+    fn action(to: LinkTo) -> Option<Action> {
+        Some(Action::Go(Go::Open(to.opens.page())))
     }
 }
 

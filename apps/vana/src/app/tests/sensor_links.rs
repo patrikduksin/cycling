@@ -369,15 +369,7 @@ fn opening_sensors_with_nothing_saved_opens_nearby_and_searches() {
     runtime
         .navigation
         .go(To::Page(crate::screens::workout::Page::Home));
-    runtime.input_received(
-        Input::Press {
-            role: Role::Move,
-            code: 1,
-        },
-        1000,
-        1000,
-        &mut radio,
-    );
+    runtime.focus_stop(0);
     runtime.input_received(
         Input::Press {
             role: Role::Act,
@@ -426,7 +418,7 @@ fn reentry_waits_for_stop_and_busy_scan_start_retries_without_another_press() {
         role: button,
         code: 1,
     };
-    runtime.input_received(press(Role::Move), 1000, 1000, &mut radio);
+    runtime.focus_stop(0);
     runtime.input_received(press(Role::Act), 1400, 1400, &mut radio);
     runtime.input_received(press(Role::Back), 1800, 1800, &mut radio);
     runtime.input_received(press(Role::Act), 2200, 2200, &mut radio);
@@ -726,7 +718,7 @@ fn entry_waits_for_an_admitted_connection_before_starting_discovery() {
         role: button,
         code: 1,
     };
-    runtime.input_received(press(Role::Move), 1000, 1000, &mut radio);
+    runtime.focus_stop(0);
     runtime.input_received(press(Role::Act), 1400, 1400, &mut radio);
     assert!(
         radio.requests.is_empty(),

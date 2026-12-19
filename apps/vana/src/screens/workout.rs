@@ -37,21 +37,32 @@ pub enum Page {
     /// not confirmed every ride of a volatile journal.
     LoseRides,
     Phone,
+    /// The rider's age, weight and FTP, and the zones they give.
+    Profile,
+    /// The kept rides, one of them, and the question that deletes it.
+    Rides,
+    /// The courses kept, and one of them to ride.
+    Routes,
 }
 
 impl Page {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Boot => "boot",
-            Self::Format => "format",
-            Self::Home => "home",
-            Self::Sensors => "sensors",
-            Self::Ride => "ride",
-            Self::EndRide => "end_ride",
-            Self::Done => "ride_done",
-            Self::LoseRides => "lose_rides",
-            Self::Phone => "phone",
-        }
+    pub fn name(self) -> &'static str {
+        // A match is a switch table, which the C606 keeps in internal RAM.
+        static NAMES: [&str; 12] = [
+            "boot",
+            "format",
+            "home",
+            "sensors",
+            "ride",
+            "end_ride",
+            "ride_done",
+            "lose_rides",
+            "phone",
+            "profile",
+            "rides",
+            "routes",
+        ];
+        NAMES[self as usize]
     }
 }
 
@@ -101,6 +112,12 @@ pub(super) enum Extra<'a> {
     Sensors(&'a super::sensors::Menu),
     Done(&'a super::done::Done),
     Phone(super::phone::Shown),
+    /// The profile field being edited, if any, and the phone's row.
+    Profile(Option<super::profile::Field>, super::sheet::PhoneRow),
+    /// The RIDES page, refreshed by the runtime before the frame.
+    Rides(&'a super::rides::Shown),
+    /// The ROUTES page, refreshed by the runtime before the frame.
+    Routes(&'a super::routes::Shown),
 }
 
 /// `$name` is the variant's field, or none when `$pat` is another variant.
@@ -126,6 +143,9 @@ impl<'a> Extra<'a> {
         sensors -> &'a super::sensors::Menu = Self::Sensors(menu) => *menu;
         done -> &'a super::done::Done = Self::Done(done) => *done;
         phone -> super::phone::Shown = Self::Phone(shown) => *shown;
+        profile_editing -> (Option<super::profile::Field>, super::sheet::PhoneRow) = Self::Profile(editing, phone) => (*editing, *phone);
+        rides -> &'a super::rides::Shown = Self::Rides(shown) => *shown;
+        routes -> &'a super::routes::Shown = Self::Routes(shown) => *shown;
     }
 }
 
@@ -163,6 +183,7 @@ enum Painted<'v> {
     Home(&'v super::home::Strip),
     Map(Option<&'v ride::FilledMap<'v>>),
     Done(&'v super::done::Done),
+    Route(&'v super::routes::Outline),
 }
 
 impl<'v> Painted<'v> {
@@ -181,7 +202,11 @@ impl Extra<'_> {
             Self::Workout(chart) => Painted::Workout(chart),
             Self::Map(map) => Painted::Map(map.as_ref()),
             Self::Home(home) => Painted::Home(&home.strip),
-            Self::Sensors(_) | Self::Phone(_) => Painted::None,
+            Self::Sensors(_) | Self::Phone(_) | Self::Profile(..) | Self::Rides(_) => Painted::None,
+            Self::Routes(shown) => match shown.at {
+                super::routes::At::Route => Painted::Route(&shown.outline),
+                super::routes::At::List => Painted::None,
+            },
             Self::Done(done) => Painted::Done(done),
         }
     }
@@ -262,6 +287,9 @@ impl<'v> Scene<'v> {
                 self.paint_canvas(row);
                 if let (Painted::Home(strip), Some(theme)) = (self.painted, self.theme) {
                     strip.paint(theme, &mut row.plain());
+                }
+                if let (Painted::Route(outline), Some(theme)) = (self.painted, self.theme) {
+                    outline.paint(theme, &mut row.plain());
                 }
             }
             Kind::Ride(page) => ride::paint(self, page, row),
@@ -365,6 +393,12 @@ impl<'v> Scene<'v> {
                     };
                     let bg = vana_draw::chrome::Shown(theme.bg);
                     let color = self.canvas().pixel(Look::PLAIN, x, y, bg);
+                    let color = match self.painted {
+                        Painted::Route(outline) => {
+                            outline.pixel(theme, x, y, color).unwrap_or(color)
+                        }
+                        _ => color,
+                    };
                     under.map_or(color, vana_draw::chrome::Shown)
                 }
                 None => self.canvas().pixel(look, x, y, black),
@@ -694,6 +728,41 @@ impl<'a> View<'a> {
         self.extra.phone()
     }
 
+    /// Show the PROFILE page, editing `editing` if any.
+    pub fn show_profile(
+        &mut self,
+        editing: Option<super::profile::Field>,
+        phone: super::sheet::PhoneRow,
+    ) {
+        self.extra = Extra::Profile(editing, phone);
+    }
+
+    /// What the PROFILE page shows, while it shows.
+    pub(super) fn profile_page(&self) -> Option<super::profile::Shown> {
+        let (editing, phone) = self.extra.profile_editing()?;
+        Some(super::profile::Shown::of(self.profile, self.rider, editing).with_phone(phone))
+    }
+
+    /// Show the RIDES page as `shown` has it.
+    pub fn show_rides(&mut self, shown: &'a super::rides::Shown) {
+        self.extra = Extra::Rides(shown);
+    }
+
+    /// What the RIDES page shows, while it shows.
+    pub(super) fn rides_page(&self) -> Option<&'a super::rides::Shown> {
+        self.extra.rides()
+    }
+
+    /// Show the ROUTES page as `shown` has it.
+    pub fn show_routes(&mut self, shown: &'a super::routes::Shown) {
+        self.extra = Extra::Routes(shown);
+    }
+
+    /// What the ROUTES page shows, while it shows.
+    pub(super) fn routes_page(&self) -> Option<&'a super::routes::Shown> {
+        self.extra.routes()
+    }
+
     /// Show the sensor page `menu` is on.
     pub fn show_sensors(&mut self, menu: &'a super::sensors::Menu) {
         self.extra = Extra::Sensors(menu);
@@ -799,7 +868,10 @@ impl<'a> View<'a> {
             | Page::EndRide
             | Page::Done
             | Page::LoseRides
-            | Page::Phone => true,
+            | Page::Phone
+            | Page::Profile
+            | Page::Rides
+            | Page::Routes => true,
             Page::Sensors => !self.bar_has_room(),
             _ => self.paused_screen_shown(),
         }
@@ -916,7 +988,14 @@ impl<'a> View<'a> {
         match (self.sensor_pages(), self.phone()) {
             (Some(menu), _) if id == crate::compose::builtin::ScreenId::Sensors => menu.screen(),
             (_, Some(shown)) if self.page == Page::Phone => shown.screen(),
-            _ => id,
+            _ => match (self.profile_page(), self.rides_page()) {
+                (Some(shown), _) if self.page == Page::Profile => shown.screen(),
+                (_, Some(shown)) if self.page == Page::Rides => shown.screen(),
+                _ => match self.routes_page() {
+                    Some(shown) if self.page == Page::Routes => shown.screen(),
+                    _ => id,
+                },
+            },
         }
     }
 

@@ -460,8 +460,8 @@ impl<B: OwnedFlash> OwnedFlash for RegionAccess<'_, B> {
 }
 
 /// The application's reservations under one borrow: its ride journal,
-/// outside it the intent that records a wipe of its stores in progress, and
-/// the rider's screens.
+/// outside it the intent that records a wipe of its stores in progress, the
+/// rider's screens, and the journal's rides the rider deleted.
 pub struct AppStorage<'a, B> {
     backend: &'a mut B,
 }
@@ -477,6 +477,9 @@ impl<'a, B: OwnedFlash> AppStorage<'a, B> {
     }
     pub fn screens(&mut self) -> RegionAccess<'_, B> {
         RegionAccess::new(self.backend, Region::Screens)
+    }
+    pub fn hidden(&mut self) -> RegionAccess<'_, B> {
+        RegionAccess::new(self.backend, Region::Hidden)
     }
 }
 

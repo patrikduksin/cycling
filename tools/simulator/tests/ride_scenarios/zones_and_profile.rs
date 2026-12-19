@@ -40,15 +40,16 @@ fn zone_chips_take_the_colour_of_each_power_zone() {
     let mut sim = rider();
     sim.pair(&["HEART RATE", "POWER METER", "SPEED/CAD"]);
     sim.start_ride();
-    // Default profile: FTP 215 W, LTHR 185 bpm.
+    // Default profile: FTP 215 W, LTHR 185 bpm. TrainerRoad's zones top out
+    // at 118, 161, 187 (Sweet Spot from 188), 202, 226 and 258 W.
     for (watts, bpm, power, heart) in [
         (100.0, 120.0, ("Z1", ZONE_GREY), ("Z1", ZONE_GREY)),
         (150.0, 155.0, ("Z2", ZONE_BLUE), ("Z2", ZONE_BLUE)),
         (180.0, 170.0, ("Z3", ZONE_GREEN), ("Z3", ZONE_GREEN)),
-        (210.0, 178.0, ("Z4", ZONE_YELLOW), ("Z4", ZONE_YELLOW)),
-        (245.0, 188.0, ("Z5", ZONE_ORANGE), ("Z5", ZONE_ORANGE)),
-        (300.0, 190.0, ("Z6", ZONE_RED), ("Z5", ZONE_ORANGE)),
-        (450.0, 192.0, ("Z7", ZONE_PURPLE), ("Z5", ZONE_ORANGE)),
+        (195.0, 178.0, ("Z4", ZONE_YELLOW), ("Z4", ZONE_YELLOW)),
+        (215.0, 188.0, ("Z5", ZONE_ORANGE), ("Z5", ZONE_ORANGE)),
+        (245.0, 190.0, ("Z6", ZONE_RED), ("Z5", ZONE_ORANGE)),
+        (300.0, 192.0, ("Z7", ZONE_PURPLE), ("Z5", ZONE_ORANGE)),
     ] {
         sim.ride_at(30.0, watts, bpm, 90.0);
         sim.advance(seconds(5));
@@ -73,7 +74,7 @@ fn raising_ftp_moves_the_same_watts_down_a_zone() {
     sim.start_ride();
     sim.ride_at(30.0, 250.0, 0.0, 90.0);
     sim.advance(seconds(10));
-    expect_chip(&mut sim, false, "Z5", ZONE_ORANGE);
+    expect_chip(&mut sim, false, "Z6", ZONE_RED);
     sim.checkpoint("250 W at FTP 215");
     sim.stop_ride();
     go_home(&mut sim);
@@ -83,7 +84,7 @@ fn raising_ftp_moves_the_same_watts_down_a_zone() {
     sim.start_ride();
     sim.advance(seconds(10));
     sim.expect_field("PWR 3S W", "250");
-    expect_chip(&mut sim, false, "Z4", ZONE_YELLOW);
+    expect_chip(&mut sim, false, "Z5", ZONE_ORANGE);
     sim.checkpoint("250 W at FTP 250");
 }
 

@@ -17,12 +17,16 @@ const PROBE_WINDOW_MS: u64 = 3000;
 /// Windows observed again, each twice as long, after a transport fault
 /// before the companion is reported unavailable.
 const PROBE_RETRIES: u8 = 3;
+/// How long an operating reason waits for every sensor to advance.
+pub const READY_WAIT_MS: u64 = 10_000;
 
 pub struct Startup {
     status: Phase,
     started_ms: u64,
     first: Option<[u64; 3]>,
     reason: Option<u8>,
+    /// Sensor or radio traffic while probing or charging; once an operating
+    /// reason starts the wait, sensor pages since that reason.
     activity: bool,
     /// A transport fault was counted during the current probe window.
     transport_lost: bool,
@@ -64,10 +68,7 @@ impl Startup {
     }
 
     pub fn ant_allowed(&self) -> bool {
-        matches!(
-            self.status,
-            Phase::AlreadyRunning | Phase::RunningDegraded | Phase::Ready
-        )
+        service_ready(self.status)
     }
 
     /// Whether transport faults were counted since the current observation
@@ -213,19 +214,26 @@ impl Startup {
         self.reason
     }
 
+    /// A companion that sent sensor pages after its operating reason runs,
+    /// even when one sensor never advanced: some units never send the
+    /// pressure page. Only a companion that showed nothing times out.
     fn expire(&mut self, now: u64) {
-        if self.status == Phase::Waiting && now.saturating_sub(self.started_ms) >= 10_000 {
-            self.status = Phase::TimedOut;
+        if self.status == Phase::Waiting && now.saturating_sub(self.started_ms) >= READY_WAIT_MS {
+            self.status = if self.activity && matches!(self.reason, Some(5 | 6)) {
+                Phase::RunningDegraded
+            } else {
+                Phase::TimedOut
+            };
         }
     }
 
     /// The caller validates the frame class and CRC. Charging acknowledgment
     /// does not start acquisition; a later manual-on report may do so.
     pub fn report(&mut self, group: u8, payload: &[u8], now: u64) {
+        self.expire(now);
         if group == 16 && matches!(payload, [0xf1, 1..=3, ..]) {
             self.activity = true;
         }
-        self.expire(now);
         if !matches!(self.status, Phase::Waiting | Phase::Charging) || group != 16 {
             return;
         }
@@ -244,6 +252,7 @@ impl Startup {
         } else {
             self.status = Phase::Waiting;
             self.started_ms = now;
+            self.activity = false;
         }
     }
 
@@ -286,4 +295,15 @@ impl Startup {
         }
         false
     }
+}
+
+/// A companion that is already running. `RunningDegraded` counts: motion or
+/// radio traffic was seen, but not every sensor advanced. Shutdown and a
+/// charging wake both accept it. Waiting for `Ready` on a unit whose pressure
+/// page never arrives leaves the panel dark after turn-off.
+pub fn service_ready(phase: Phase) -> bool {
+    matches!(
+        phase,
+        Phase::Ready | Phase::AlreadyRunning | Phase::RunningDegraded
+    )
 }

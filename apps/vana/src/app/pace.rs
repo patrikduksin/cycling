@@ -69,7 +69,10 @@ fn pace(seen: &Seen) -> Pace {
         | Page::EndRide
         | Page::LoseRides
         | Page::Done
-        | Page::Phone => true,
+        | Page::Phone
+        | Page::Profile
+        | Page::Rides
+        | Page::Routes => true,
         Page::Boot | Page::Format => false,
     };
     if still && !seen.busy {
@@ -146,6 +149,7 @@ impl Runtime {
             || self.power.view().is_some()
             || self.cues.busy()
             || self.phone.busy()
+            || self.navigation.page() == Page::Rides && self.rides_reading()
             || self.discovery.searching()
             || system.frame_wanted(now)
             || self.storage_worked
@@ -193,6 +197,10 @@ impl<M: RideStorage + ?Sized> RideStorage for Touched<'_, M> {
     fn ride_commit_slot(&mut self, slot: usize, commit: &Commit) -> Result<(), M::Error> {
         self.touched = true;
         self.media.ride_commit_slot(slot, commit)
+    }
+    fn hidden_region(&mut self) -> impl OwnedFlash + '_ {
+        self.touched = true;
+        self.media.hidden_region()
     }
 }
 

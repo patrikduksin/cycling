@@ -13,7 +13,7 @@
 | Wi-Fi | ESP32-S3 integrated 2.4 GHz radio | Rust WPA2 association, DHCP, DNS, public HTTP and reconnect verified |
 | BLE | ESP32-S3 integrated radio; stock ESP-IDF driver paths | Echo/reconnect verified, including forced MTU 23; see PR #71 |
 | Companion | Official N22 update identifies `NRF52810_APP`; Nordic/ANT implementation | Update identified; chip readback pending |
-| Touch | I2C0, SDA21, SCL12; `0x5a`, packed coordinates at `0xd000` | Rust touch and visual alignment confirmed; exact part ID pending |
+| Touch | I2C0, SDA21, SCL12; `0x38` FocalTech-style identity first, else `0x5a` packed coordinates at `0xd000` | `0x5a`: Rust touch and visual alignment confirmed. `0x38`: identity read on a China-market unit (#600); point decode and orientation pending. Exact part IDs pending |
 | Buttons / power | UART2 RX41 at 115200; all three short-click IDs mapped | Three buttons and brightness shortcuts physically confirmed; power control pending |
 | Battery / charge | Companion streams voltage, percentage and power status | Percentage and USB power transition physically confirmed; calibration pending |
 | Sound | Four finite companion patterns and stop | Actual tones and shortened playback recorded; fixed level, timing limits in foundation-research.md |
@@ -127,9 +127,27 @@ also warns that ESP32-S3 atomic operations do not work correctly in PSRAM.
 
 ## Touch and backlight
 
-The connected unit acknowledges `0x5a` on I2C0 at 100 kHz. Register `0xd045`
+The development unit acknowledges `0x5a` on I2C0 at 100 kHz. Register `0xd045`
 returns four bytes `04 00 00 01`. The recovered `0x38` probes receive address
 NACKs. These observations establish the working address, not an exact part ID.
+
+A China-market unit (#600) is the other way around: it never answers `0x5a`,
+and read-only reads of stock's `0x38` probe registers returned `a8` `11`
+(the FocalTech vendor id), `00` `00` (normal mode), `a6` `09` (firmware) and
+`af` `01`. The firmware now follows stock's order: it reads those four
+registers once at startup and probes `0x5a` only when `0x38` fails. A `0x38`
+controller is then polled with one five-byte read from register `0x02`, in the
+public FocalTech FT6x36 layout: the low nibble of `TD_STATUS` is the point
+count, then XH, XL, YH, YL, with the event flag in XH bits 7:6 and the touch
+id in YH bits 7:4. One point maps to the panel unchanged; no points or a
+lift-up event is a release; two points, a no-event flag, id `f` and points
+outside 240×320 are rejected, as the `0x5a` decoder rejects them. Nothing is
+written to `0x38`: no handshake, mode switch or firmware load. Stock's `0x38`
+point decode, interrupt and reset pins are not recovered, so the identity
+mapping is a candidate until taps at the corners and the center land where
+the finger was; each change of report kind logs the raw point bytes for that
+check. Startup prints `CYCLING_TOUCH controller=…` with the vendor and
+firmware ids, or `controller=none`, which polls `0x5a` as before.
 
 Stock's routine at `0x4202b850` reads seven bytes from `0xd000` and acknowledges
 with `d0 00 ab`. Coordinates use byte 1 and the high nibble of byte 3 for X,

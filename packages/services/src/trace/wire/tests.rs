@@ -357,6 +357,7 @@ fn flash_regions_round_trip_and_bulk_is_no_region() {
         storage::Region::Crash,
         storage::Region::Intent,
         storage::Region::Screens,
+        storage::Region::Hidden,
     ] {
         same(region);
     }

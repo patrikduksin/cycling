@@ -110,8 +110,10 @@ fn a_ride_on_new_bulk_media(sim: &mut Sim) {
     sim.ride_at(28.0, 200.0, 140.0, 85.0);
     sim.advance(minutes(1));
     sim.pause_ride();
+    sim.ride_at(0.0, 0.0, 140.0, 0.0);
     sim.advance(seconds(20));
     sim.resume_ride();
+    sim.ride_at(28.0, 200.0, 140.0, 85.0);
     sim.advance(minutes(1));
     sim.stop_ride();
 }

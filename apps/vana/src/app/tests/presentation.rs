@@ -156,7 +156,7 @@ fn frames_follow_page_cadence_and_stop_once_suspended() {
     runtime.suspend_display();
     assert!(!runtime.input_active());
     runtime.input_received(press(Role::Move), 9000, 9000, &mut radio);
-    assert_eq!(runtime.focus_index(), 0, "input is ignored while suspended");
+    assert_eq!(runtime.focus_index(), 2, "input is ignored while suspended");
     assert!(!screen.present(&mut runtime, &radio, 9000));
     assert!(!screen.present(&mut runtime, &radio, 20_000));
 }
@@ -168,7 +168,7 @@ fn a_new_startup_status_draws_at_once_where_it_shows() {
     let mut radio = Radio::new();
     assert!(screen.present(&mut runtime, &radio, 3000));
     assert!(screen.present(&mut runtime, &radio, 3400));
-    runtime.input_received(press(Role::Move), 4000, 4000, &mut radio);
+    runtime.focus_stop(0);
     runtime.input_received(press(Role::Act), 4400, 4400, &mut radio);
     assert!(screen.present(&mut runtime, &radio, 4400));
     assert!(runtime.navigation.page() == Page::Sensors);

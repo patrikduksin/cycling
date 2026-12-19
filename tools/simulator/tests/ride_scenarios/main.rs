@@ -19,6 +19,7 @@ use vana_domain::ride::log::{
 };
 use vana_draw::chrome::{AMBER, GREEN, RED, SECONDARY, WHITE, ZONES};
 
+mod android_phone;
 mod arrival_chime;
 mod auto_pause;
 mod bulk_media;
@@ -31,13 +32,19 @@ mod marks;
 mod mutations;
 mod navigation;
 mod phone_pairing;
+mod phone_retention;
 mod phone_uploads;
 mod power_and_battery;
+mod pressureless_companion;
+mod profile_page;
 mod radar;
 mod replay;
 mod replay_inputs;
+mod ride_averages;
 mod ride_lifecycle;
+mod rides_page;
 mod riding;
+mod routes_page;
 mod saver_mode;
 mod screens;
 mod sensor_batteries;

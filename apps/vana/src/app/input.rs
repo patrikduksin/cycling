@@ -34,6 +34,7 @@ impl Runtime {
     /// splits a hold nor hides latency. Ride data keeps the handling time.
     pub fn input_received(&mut self, input: Input, received_ms: u64, now: u64, ant: &mut impl Ant) {
         let received = received_ms.min(now);
+        self.power.last_input_ms = received;
         // Every touch edge reaches the arbiter first, whatever owns input,
         // so a sheet or a dark screen can never leave it mid-contact. A
         // contact only completes on the screen it began on.
@@ -171,7 +172,7 @@ impl Runtime {
             | Page::EndRide
             | Page::Done
             | Page::LoseRides => 0,
-            Page::Phone => self.screen_id() as u32,
+            Page::Phone | Page::Profile | Page::Rides | Page::Routes => self.screen_id() as u32,
         };
         let sheet = u32::from(self.power.view().is_some());
         let dark = u32::from(!self.display.is_active());

@@ -14,8 +14,9 @@ use firmware_shell::rendering::row::Look;
 use std::fmt::Write as _;
 use vana::app::Store;
 
-/// The most focus stops Home has: the widget, today's card and Just ride.
-pub const HOME_STOPS: usize = 3;
+/// The most focus stops Home has: the widget, today's card, Just ride,
+/// PROFILE and RIDES.
+pub const HOME_STOPS: usize = 6;
 /// Power-on never takes longer than this to open Home in the simulator.
 const BOOT_TIMEOUT_MS: u64 = 15_000;
 /// Firmware passes between a press and the next one VANA accepts (debounce is 350 ms).

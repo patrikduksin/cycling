@@ -1,7 +1,10 @@
+use super::fit::decode;
 use super::link::tests::device;
-use super::shapes::{ContractValue, Fit, Joined, Network, Outcome as Done, Ride, Rides, Today, Wifi};
+use super::shapes::{ContractValue, Fit, Joined, Network, Outcome as Done, Profile, Ride, Rides, Today, Wifi};
 use super::state::{Link, Peer};
-use super::{Vana, BOND};
+use super::track;
+use super::track_tests::vana_ride;
+use super::{Record, Vana, BOND};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use exact_runner::{Answer, DataError, DataSource, Outcome, Response, Store, Value};
@@ -21,12 +24,14 @@ fn heard(plain: &[u8], native: &Json) -> Json {
     json!({ "method": line.next(), "path": line.next(), "body": body, "after_ms": native["after_ms"] })
 }
 
-struct Bench {
-    vana: Vana,
-    store: Store,
-    heard: Vec<Json>,
-    natives: Vec<Json>,
+pub(super) struct Bench {
+    pub(super) vana: Vana,
+    pub(super) store: Store,
+    pub(super) heard: Vec<Json>,
+    pub(super) natives: Vec<Json>,
     saved: Option<Json>,
+    /// What `fs.readFile` reads, by path; any other storage request answers `null`.
+    pub(super) files: Vec<(String, Vec<u8>)>,
 }
 
 impl Bench {
@@ -35,14 +40,14 @@ impl Bench {
         let store = Store::new(Vana::default().grants(), secrets);
         // One the Swift module has answered: sync_tests drives a new one.
         let vana = Vana { heard: true, ..Vana::default() };
-        Bench { vana, store, heard: Vec::new(), natives: Vec::new(), saved: None }
+        Bench { vana, store, heard: Vec::new(), natives: Vec::new(), saved: None, files: Vec::new() }
     }
 
-    fn bonded() -> Bench {
+    pub(super) fn bonded() -> Bench {
         Bench::kept(Some("bonded"))
     }
 
-    fn connected() -> Bench {
+    pub(super) fn connected() -> Bench {
         let mut bench = Bench::bonded();
         bench.vana.companion.link = Link::Connected(Peer { channel: Some(1), ..Peer::default() });
         bench
@@ -71,7 +76,7 @@ impl Bench {
     }
 
     /// Answer `source`, playing one device reply per HTTP request, until it answers now.
-    fn run(&mut self, source: &str, args: &[Value], replies: &[&str]) -> Result<Answer, DataError> {
+    pub(super) fn run(&mut self, source: &str, args: &[Value], replies: &[&str]) -> Result<Answer, DataError> {
         let mut answer = self.vana.answer(&mut self.store, source, args);
         let mut replies = replies.iter();
         loop {
@@ -80,8 +85,11 @@ impl Bench {
             };
             let outcome = match &request.storage {
                 Some(payload) => {
-                    self.saved = Some(serde_json::from_slice(payload).unwrap());
-                    Outcome::Storage(b"null".to_vec())
+                    let saved: Json = serde_json::from_slice(payload).unwrap();
+                    let read = self.files.iter().find(|(path, _)| saved["op"] == "fs.readFile" && saved["args"]["path"] == path.as_str());
+                    let outcome = read.map_or_else(|| Outcome::Storage(b"null".to_vec()), |(_, bytes)| file(bytes));
+                    self.saved = Some(saved);
+                    outcome
                 }
                 None => {
                     let native: Json = serde_json::from_slice(&request.body).unwrap();
@@ -151,7 +159,7 @@ fn forget_away_from_the_bike_computer_still_forgets_it_here() {
     assert_eq!(bench.natives[1]["do"], json!(["rest"]), "this iPhone lets go all the same");
     assert_eq!(bench.store.get(BOND), Some("kept"));
     let view = bench.vana.view();
-    assert_eq!((view.line.as_str(), view.failed), ("The bike computer was not reached and still knows this iPhone. On it, open Phone and tap Forget.", true));
+    assert_eq!((view.line.as_str(), view.failed), ("The bike computer was not reached and still knows this phone. On it, open Phone and tap Forget.", true));
 }
 
 #[test]
@@ -194,7 +202,7 @@ fn a_short_download_is_not_saved() {
     assert_eq!(Bench::connected().run("fit", &args, &[short]), Err(DataError::Unavailable("the download was cut short".into())));
 }
 
-fn ok(json: &str) -> String {
+pub(super) fn ok(json: &str) -> String {
     format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{json}", json.len())
 }
 
@@ -202,7 +210,7 @@ fn ok(json: &str) -> String {
 fn rides_are_dated_in_the_phones_zone_newest_first() {
     // The activity list streams with no Content-Length: the zero frame ends it.
     let raw = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n".to_string()
-        + r#"{"indexing":false,"activities":[{"id":"f12-17","ride":17,"medium":"files","start":1795500720,"duration_s":6130,"distance_m":48312,"samples":6130,"gps":true,"power":true,"heart":false,"end":"stopped","unsaved":false},{"id":"i0-16","ride":16,"medium":"internal","start":null,"duration_s":905,"distance_m":null,"samples":905,"gps":false,"power":false,"heart":true,"end":"open","unsaved":true}]}"#;
+        + r#"{"indexing":false,"activities":[{"id":"f12-17","ride":17,"medium":"files","start":1795500720,"duration_s":6130,"distance_m":48312,"samples":6130,"gps":true,"power":true,"heart":false,"end":"stopped","unsaved":false,"avg_power":212,"np":231,"avg_hr":null,"ascent_m":412},{"id":"i0-16","ride":16,"medium":"internal","start":null,"duration_s":905,"distance_m":null,"samples":905,"gps":false,"power":false,"heart":true,"end":"open","unsaved":true}]}"#;
     let rides = Rides {
         indexing: false,
         rides: vec![
@@ -217,8 +225,13 @@ fn rides_are_dated_in_the_phones_zone_newest_first() {
                 moving: "1:42:10".into(),
                 distance: "48.3 km".into(),
                 speed: "28.4 km/h".into(),
+                average_power: "212 W".into(),
+                normalized_power: "231 W".into(),
+                average_heart: "—".into(),
+                climb: "412 m".into(),
                 recorded: "GPS, Power".into(),
                 file: "vana-2026-11-24-0712-ride17.fit".into(),
+                phone: false,
             },
             Ride {
                 id: "i0-16".into(),
@@ -231,8 +244,13 @@ fn rides_are_dated_in_the_phones_zone_newest_first() {
                 moving: "15:05".into(),
                 distance: "Not recorded".into(),
                 speed: "Not recorded".into(),
+                average_power: "—".into(),
+                normalized_power: "—".into(),
+                average_heart: "—".into(),
+                climb: "—".into(),
                 recorded: "Heart rate".into(),
                 file: "vana-ride16.fit".into(),
+                phone: false,
             },
         ],
     };
@@ -258,8 +276,13 @@ fn a_ride_across_midnight_in_utc_takes_the_local_day() {
         moving: "0:59".into(),
         distance: "0.0 km".into(),
         speed: "0.0 km/h".into(),
+        average_power: "—".into(),
+        normalized_power: "—".into(),
+        average_heart: "—".into(),
+        climb: "—".into(),
         recorded: "Time only".into(),
         file: "vana-2026-11-24-1720-ride2.fit".into(),
+        phone: false,
     };
     assert_eq!(v, Rides { indexing: true, rides: vec![ride] }.to_value());
 }
@@ -285,6 +308,111 @@ fn a_refusal_or_broken_reply_fails_the_resource() {
     bench.vana.answer(&mut bench.store, "today", &[]).unwrap();
     let channel_closed = Outcome::Response(Response { status: 500, headers: Vec::new(), body: b"channel closed".to_vec() });
     assert_eq!(bench.vana.parse(&mut bench.store, "today", &[], channel_closed), Err(DataError::Unavailable("channel closed".into())));
+    let mut bench = Bench::connected();
+    bench.vana.answer(&mut bench.store, "today", &[]).unwrap();
+    let kotlin = Outcome::module_refusal("Error", Some("channel closed"));
+    assert_eq!(bench.vana.parse(&mut bench.store, "today", &[], kotlin), Err(DataError::Unavailable("channel closed".into())), "the Android module's failure says the same words");
+}
+
+#[test]
+fn a_ride_shows_its_power_heart_rate_and_climb() {
+    let raw = ok(
+        r#"{"indexing":false,"activities":[{"id":"f3-4","ride":4,"medium":"files","start":null,"duration_s":3600,"distance_m":30000,"samples":3600,"gps":true,"power":true,"heart":true,"end":"stopped","unsaved":false,"avg_power":187,"np":204,"avg_hr":151,"ascent_m":0}]}"#,
+    );
+    let Ok(Answer::Now(v)) = ask("rides", &[Value::Number(0.0)], &raw) else { panic!() };
+    let rides = Rides::from_value(&v).unwrap();
+    let r = &rides.rides[0];
+    let shown = [r.average_power.as_str(), r.normalized_power.as_str(), r.average_heart.as_str(), r.climb.as_str()];
+    assert_eq!(shown, ["187 W", "204 W", "151 bpm", "0 m"]);
+}
+
+pub(super) fn reply(status: &str, json: &str) -> String {
+    format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{json}", json.len())
+}
+
+#[test]
+fn delete_hides_the_ride_on_the_bike_computer() {
+    let mut bench = Bench::connected();
+    let answer = bench.run("hide", &[Value::str("f12-17")], &[&reply("202 Accepted", r#"{"hidden":"f12-17"}"#)]);
+    assert_eq!(bench.heard, [json!({ "method": "DELETE", "path": "/api/activities/f12-17", "body": "", "after_ms": 0 })]);
+    assert_eq!(answer, Ok(Answer::Now(Done { ok: true, text: "Deleted the ride".into() }.to_value())));
+}
+
+#[test]
+fn a_refused_delete_says_why() {
+    let id = [Value::str("f12-17")];
+    let cases = [
+        (reply("404 Not Found", r#"{"error":"activity"}"#), "The bike computer no longer has this ride."),
+        (reply("405 Method Not Allowed", ""), "This bike computer's firmware can't delete rides"),
+        (reply("409 Conflict", r#"{"error":"busy"}"#), "The bike computer is still deleting another ride. Try again in a moment."),
+        (reply("409 Conflict", r#"{"error":"ride"}"#), "The bike computer is recording a ride. Delete this one after the ride."),
+        (reply("409 Conflict", r#"{"error":"unsaved"}"#), "This ride hasn't synced yet. Sync it, then delete it."),
+        (reply("503 Service Unavailable", r#"{"error":"indexing"}"#), "The bike computer is still looking for rides. Try again in a moment."),
+        (reply("500 Internal Server Error", ""), "the bike computer answered 500"),
+    ];
+    for (raw, why) in cases {
+        assert_eq!(ask("hide", &id, &raw), Err(DataError::Unavailable(why.into())), "{raw}");
+    }
+}
+
+const PROFILE: &str = r#"{"age":41,"weight_kg":72,"ftp":215,"lthr":159,"max_hr":179}"#;
+
+#[test]
+fn the_profile_reads_and_unset_fields_stay_empty() {
+    let want = Profile {
+        known: true,
+        age: "41".into(),
+        weight: "72".into(),
+        ftp: "215".into(),
+        lthr: "159 bpm".into(),
+        max_hr: "179 bpm".into(),
+    };
+    let mut bench = Bench::connected();
+    assert_eq!(bench.run("profile", &[], &[&ok(PROFILE)]), Ok(Answer::Now(want.to_value())));
+    assert_eq!(bench.heard, [json!({ "method": "GET", "path": "/api/profile", "body": "", "after_ms": 0 })]);
+
+    let unset = ok(r#"{"age":null,"weight_kg":null,"ftp":215,"lthr":159,"max_hr":null}"#);
+    let Ok(Answer::Now(v)) = ask("profile", &[], &unset) else { panic!() };
+    let p = Profile::from_value(&v).unwrap();
+    assert_eq!((p.age.as_str(), p.weight.as_str(), p.ftp.as_str(), p.max_hr.as_str()), ("", "", "215", "—"));
+}
+
+#[test]
+fn an_older_firmware_has_no_profile_and_does_not_fail() {
+    let Ok(Answer::Now(v)) = ask("profile", &[], &reply("404 Not Found", r#"{"error":"route"}"#)) else { panic!() };
+    assert!(!Profile::from_value(&v).unwrap().known);
+}
+
+#[test]
+fn save_puts_only_the_filled_fields_in_the_query() {
+    let mut bench = Bench::connected();
+    let args = [Value::str("42"), Value::str(""), Value::str(" 230 ")];
+    let saved = r#"{"age":42,"weight_kg":72,"ftp":230,"lthr":159,"max_hr":178}"#;
+    let Ok(Answer::Now(v)) = bench.run("setProfile", &args, &[&ok(saved)]) else { panic!() };
+    assert_eq!(bench.heard, [json!({ "method": "PUT", "path": "/api/profile?age=42&ftp=230", "body": "", "after_ms": 0 })]);
+    let p = Profile::from_value(&v).unwrap();
+    assert_eq!((p.age.as_str(), p.ftp.as_str(), p.max_hr.as_str()), ("42", "230", "178 bpm"));
+
+    let mut bench = Bench::connected();
+    bench.run("setProfile", &[Value::str("41"), Value::str("72"), Value::str("215")], &[&ok(PROFILE)]).unwrap();
+    assert_eq!(bench.heard[0]["path"], "/api/profile?age=41&weight_kg=72&ftp=215");
+}
+
+#[test]
+fn a_refused_profile_says_why_and_nothing_is_sent_for_nothing() {
+    let args = [Value::str("9"), Value::str(""), Value::str("")];
+    let refused = reply("400 Bad Request", r#"{"error":"profile"}"#);
+    let why = "Age must be 10 to 99, weight 30 to 200 kg and FTP 50 to 600 W.";
+    assert_eq!(ask("setProfile", &args, &refused), Err(DataError::Unavailable(why.into())));
+    let old = reply("404 Not Found", "");
+    assert_eq!(ask("setProfile", &args, &old), Err(DataError::Unavailable("Update the bike computer to edit the profile here.".into())));
+
+    let mut bench = Bench::connected();
+    let empty = [Value::str(""), Value::str(" "), Value::str("")];
+    assert_eq!(bench.vana.answer(&mut bench.store, "setProfile", &empty), Err(DataError::Unavailable("Nothing to save.".into())));
+    let typo = [Value::str("4o"), Value::str(""), Value::str("")];
+    assert_eq!(bench.vana.answer(&mut bench.store, "setProfile", &typo), Err(DataError::Unavailable("Enter whole numbers.".into())));
+    assert!(bench.natives.is_empty());
 }
 
 #[test]
@@ -433,8 +561,261 @@ fn a_scan_and_a_forget_finish_when_their_operation_does() {
 #[test]
 fn requests_leave_in_the_order_they_were_made() {
     let mut bench = Bench::connected();
-    for source in ["rides", "today", "wifi"] {
+    for source in ["rides", "today", "wifi", "profile"] {
         let Ok(Answer::Later(request)) = bench.vana.answer(&mut bench.store, source, &[]) else { panic!("{source}") };
         assert_eq!(request.http, exact_runner::HttpScheduling::Ordered, "{source}");
     }
+}
+
+fn storage_op(answer: Result<Answer, DataError>) -> Json {
+    let Ok(Answer::Later(request)) = answer else { panic!("a storage request, not {answer:?}") };
+    serde_json::from_slice(request.storage.as_ref().expect("a storage request")).unwrap()
+}
+
+fn file(bytes: &[u8]) -> Outcome {
+    Outcome::Storage(json!({ "base64": B64.encode(bytes) }).to_string().into_bytes())
+}
+
+fn kept_rides() -> Json {
+    json!({ "rides": {
+        "ride5-f1-5": { "state": "kept", "id": "f1-5", "confirm": null, "uploaded": true },
+        "ride16-1795400000": { "state": "kept", "id": "f9-16", "confirm": null, "uploaded": true },
+        "ride17-1795500720": { "state": "kept", "id": "f12-17", "confirm": { "receipt": 3, "crc": 7 }, "uploaded": false },
+        "ride18-1795600000": { "state": "waiting", "fault": "device", "why": "busy", "attempts": 1, "next_ms": 0 }
+    } })
+}
+
+fn charted(id: &str, fit: &[u8], utc_offset_min: i64) -> Value {
+    track::Ride::of(&decode(fit).unwrap()).track(id, utc_offset_min).to_value()
+}
+
+#[test]
+fn latest_charts_the_newest_ride_kept_on_the_phone_and_reads_its_file_once() {
+    let mut bench = Bench::bonded();
+    let args = [Value::Number(60.0)];
+    let read = storage_op(bench.vana.answer(&mut bench.store, "latest", &args));
+    assert_eq!(read, json!({ "version": 1, "op": "fs.readFile", "args": { "path": "app:/data/sync.json" } }));
+    let manifest = file(kept_rides().to_string().as_bytes());
+    let read = storage_op(bench.vana.parse(&mut bench.store, "latest", &args, manifest));
+    assert_eq!(read["args"]["path"], "app:/data/ride-ride17-1795500720.fit", "the newest start, not a waiting ride");
+    let fit = vana_ride(false, true);
+    let want = charted("f12-17", &fit, 60);
+    assert_eq!(bench.vana.parse(&mut bench.store, "latest", &args, file(&fit)), Ok(Answer::Now(want.clone())));
+    assert_eq!(bench.vana.answer(&mut bench.store, "latest", &args), Ok(Answer::Now(want)), "asked again after a pass, the same file is not read again");
+}
+
+#[test]
+fn latest_with_no_ride_on_the_phone_says_so() {
+    let mut bench = Bench::bonded();
+    storage_op(bench.vana.answer(&mut bench.store, "latest", &[Value::Number(0.0)]));
+    let missing = Outcome::Storage(json!({ "error": "ENOENT" }).to_string().into_bytes());
+    let Ok(Answer::Now(v)) = bench.vana.parse(&mut bench.store, "latest", &[Value::Number(0.0)], missing) else { panic!() };
+    assert_eq!(v, track::none().to_value());
+    assert!(!track::none().found);
+}
+
+#[test]
+fn a_ride_kept_on_the_phone_charts_from_its_file() {
+    let mut bench = Bench::bonded();
+    bench.vana.record = Record::Read(serde_json::from_value(kept_rides()).unwrap());
+    let args = [Value::str("f9-16"), Value::Number(0.0)];
+    let read = storage_op(bench.vana.answer(&mut bench.store, "track", &args));
+    assert_eq!(read["args"]["path"], "app:/data/ride-ride16-1795400000.fit");
+    let fit = vana_ride(true, true);
+    assert_eq!(bench.vana.parse(&mut bench.store, "track", &args, file(&fit)), Ok(Answer::Now(charted("f9-16", &fit, 0))));
+}
+
+#[test]
+fn a_ride_not_on_the_phone_yet_charts_from_the_bike_computer() {
+    let mut bench = Bench::connected();
+    bench.vana.record = Record::Read(serde_json::from_value(kept_rides()).unwrap());
+    let args = [Value::str("f20-20"), Value::Number(0.0)];
+    let Ok(Answer::Later(request)) = bench.vana.answer(&mut bench.store, "track", &args) else { panic!() };
+    let native: Json = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(native["timeout_ms"], 120_000);
+    let fit = vana_ride(false, false);
+    let response = [format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", fit.len()).as_bytes(), &fit].concat();
+    let mut path = String::new();
+    let frames = device(&B64.decode(native["send"].as_str().unwrap()).unwrap(), |plain| {
+        path = String::from_utf8_lossy(plain).split(' ').nth(1).unwrap().to_string();
+        response.clone()
+    });
+    assert_eq!(path, "/api/activities/f20-20.fit");
+    let reply = module_reply(json!({ "frames": B64.encode(frames) }));
+    assert_eq!(bench.vana.parse(&mut bench.store, "track", &args, reply), Ok(Answer::Now(charted("f20-20", &fit, 0))));
+}
+
+#[test]
+fn a_kept_ride_whose_file_is_gone_asks_the_bike_computer_and_away_from_it_says_why() {
+    let mut bench = Bench::bonded();
+    bench.vana.record = Record::Read(serde_json::from_value(kept_rides()).unwrap());
+    let args = [Value::str("f9-16"), Value::Number(0.0)];
+    storage_op(bench.vana.answer(&mut bench.store, "track", &args));
+    let gone = Outcome::Storage(json!({ "error": "No such file or directory (os error 2)" }).to_string().into_bytes());
+    assert_eq!(bench.vana.parse(&mut bench.store, "track", &args, gone), Err(DataError::Unavailable("Not connected to the bike computer".into())));
+}
+
+#[test]
+fn a_ride_file_that_does_not_read_is_an_error() {
+    let mut bench = Bench::bonded();
+    bench.vana.record = Record::Read(serde_json::from_value(kept_rides()).unwrap());
+    let args = [Value::Number(0.0)];
+    storage_op(bench.vana.answer(&mut bench.store, "latest", &args));
+    assert_eq!(
+        bench.vana.parse(&mut bench.store, "latest", &args, file(b"garbage")),
+        Err(DataError::Unavailable("The ride's file did not read (the ride's file is not a FIT file).".into()))
+    );
+}
+
+#[test]
+fn a_reply_for_a_ride_another_track_replaced_leaves_the_newer_request_in_place() {
+    let mut bench = Bench::bonded();
+    bench.vana.record = Record::Read(serde_json::from_value(kept_rides()).unwrap());
+    let first = [Value::str("f9-16"), Value::Number(0.0)];
+    let second = [Value::str("f1-5"), Value::Number(0.0)];
+    storage_op(bench.vana.answer(&mut bench.store, "track", &first));
+    storage_op(bench.vana.answer(&mut bench.store, "track", &second));
+    let older = vana_ride(true, true);
+    assert_eq!(
+        bench.vana.parse(&mut bench.store, "track", &first, file(&older)),
+        Err(DataError::Unavailable("a newer ride's charts replaced this request".into()))
+    );
+    let newer = vana_ride(false, true);
+    assert_eq!(bench.vana.parse(&mut bench.store, "track", &second, file(&newer)), Ok(Answer::Now(charted("f1-5", &newer, 0))));
+}
+
+#[test]
+fn a_ride_cut_short_whose_clock_stepped_back_has_no_moving_time() {
+    let record = |ts| crate::fit::Record { ts: Some(ts), ..Default::default() };
+    let activity = crate::fit::Activity { records: vec![record(1_000), record(400)], session: None };
+    assert_eq!(track::Ride::of(&activity).moving_s, None);
+}
+
+/// The device lists ride 17, which the phone keeps too; the phone also
+/// keeps rides 16 and 5, which the device no longer lists.
+const LISTS_17: &str = r#"{"indexing":false,"activities":[{"id":"f12-17","ride":17,"medium":"bulk","start":1795500720,"duration_s":6130,"distance_m":48312,"gps":true,"power":true,"heart":false,"end":"stopped","unsaved":false}]}"#;
+
+fn ids(answer: Result<Answer, DataError>) -> Vec<String> {
+    let Ok(Answer::Now(v)) = answer else { panic!("{answer:?}") };
+    Rides::from_value(&v).unwrap().rides.into_iter().map(|r| r.id).collect()
+}
+
+fn with_kept(mut bench: Bench) -> Bench {
+    bench.vana.record = Record::Read(serde_json::from_value(kept_rides()).unwrap());
+    bench
+}
+
+#[test]
+fn activities_lists_the_devices_rides_and_the_rides_only_the_phone_keeps_newest_first() {
+    let mut bench = with_kept(Bench::connected());
+    let answer = bench.run("rides", &[Value::Number(60.0), Value::Bool(true)], &[&ok(LISTS_17)]);
+    let Ok(Answer::Now(v)) = &answer else { panic!("{answer:?}") };
+    let rides = Rides::from_value(v).unwrap();
+    let shown: Vec<(&str, &str, bool)> = rides.rides.iter().map(|r| (r.id.as_str(), r.subtitle.as_str(), r.phone)).collect();
+    assert_eq!(
+        shown,
+        [
+            ("f12-17", "1:42:10 · 48.3 km", false),
+            ("phone-ride16-1795400000", "On phone", true),
+            ("phone-ride5-f1-5", "On phone", true),
+        ],
+        "ride 17 once, from the device; a phone ride without a start last"
+    );
+    assert_eq!(rides.rides[1].title, "Mon 23 Nov, 03:13");
+    assert_eq!(rides.rides[1].file, "vana-2026-11-23-0313-ride16.fit");
+    assert_eq!(rides.rides[2].title, "Ride 5");
+    assert_eq!(bench.heard.len(), 1, "one list, no ride asked for");
+}
+
+#[test]
+fn away_from_the_bike_computer_activities_lists_the_rides_on_the_phone_and_asks_nothing() {
+    let mut bench = with_kept(Bench::bonded());
+    let away = ids(bench.run("rides", &[Value::Number(0.0), Value::Bool(false)], &[]));
+    assert_eq!(away, ["phone-ride17-1795500720", "phone-ride16-1795400000", "phone-ride5-f1-5"]);
+    let mut bench = with_kept(Bench::connected());
+    assert_eq!(ids(bench.run("rides", &[Value::Number(0.0), Value::Bool(false)], &[])).len(), 3, "a device not ready yet");
+    assert!(bench.heard.is_empty());
+}
+
+#[test]
+fn a_phone_only_ride_charts_and_shares_from_its_file_and_never_asks_the_bike_computer() {
+    let mut bench = with_kept(Bench::connected());
+    let id = "phone-ride16-1795400000";
+    let args = [Value::str(id), Value::Number(0.0)];
+    let read = storage_op(bench.vana.answer(&mut bench.store, "track", &args));
+    assert_eq!(read["args"]["path"], "app:/data/ride-ride16-1795400000.fit");
+    let fit = vana_ride(true, true);
+    assert_eq!(bench.vana.parse(&mut bench.store, "track", &args, file(&fit)), Ok(Answer::Now(charted(id, &fit, 0))));
+
+    let share = [Value::str(id), Value::str("vana-2026-11-23-0233-ride16.fit")];
+    let read = storage_op(bench.vana.answer(&mut bench.store, "fit", &share));
+    assert_eq!(read, json!({ "version": 1, "op": "fs.readFile", "args": { "path": "app:/data/ride-ride16-1795400000.fit" } }));
+    let write = storage_op(bench.vana.parse(&mut bench.store, "fit", &share, file(&fit)));
+    assert_eq!(write["op"], "fs.writeFile");
+    assert_eq!(write["args"]["path"], "app:/cache/vana-2026-11-23-0233-ride16.fit");
+    assert_eq!(serde_json::from_value::<Vec<u8>>(write["args"]["bytes"].clone()).unwrap(), fit);
+    let want = Fit { path: "app:/cache/vana-2026-11-23-0233-ride16.fit".into() };
+    assert_eq!(bench.vana.parse(&mut bench.store, "fit", &share, Outcome::Storage(b"null".to_vec())), Ok(Answer::Now(want.to_value())));
+
+    let gone = [Value::str("phone-ride99-1795000000"), Value::Number(0.0)];
+    assert_eq!(bench.vana.answer(&mut bench.store, "track", &gone), Err(DataError::Unavailable("This phone no longer has the ride's file.".into())));
+    let lost = [Value::str("phone-ride5-f1-5"), Value::Number(0.0)];
+    storage_op(bench.vana.answer(&mut bench.store, "track", &lost));
+    let missing = Outcome::Storage(json!({ "error": "ENOENT" }).to_string().into_bytes());
+    assert_eq!(bench.vana.parse(&mut bench.store, "track", &lost, missing), Err(DataError::Unavailable("This phone no longer has the ride's file.".into())));
+    assert!(bench.heard.is_empty(), "the bike computer is never asked: {:?}", bench.heard);
+}
+
+#[test]
+fn deleting_a_phone_only_ride_forgets_it_then_removes_its_file() {
+    let mut bench = with_kept(Bench::connected());
+    let id = [Value::str("phone-ride16-1795400000")];
+    let write = storage_op(bench.vana.answer(&mut bench.store, "hide", &id));
+    assert_eq!(write["op"], "fs.atomicWriteFile");
+    assert_eq!(write["args"]["path"], "app:/data/sync.json");
+    let bytes: Vec<u8> = serde_json::from_value(write["args"]["bytes"].clone()).unwrap();
+    let written: Json = serde_json::from_slice(&bytes).unwrap();
+    assert!(written["rides"].get("ride16-1795400000").is_none() && written["rides"].get("ride17-1795500720").is_some(), "{written}");
+    let rm = storage_op(bench.vana.parse(&mut bench.store, "hide", &id, Outcome::Storage(b"null".to_vec())));
+    assert_eq!(rm, json!({ "version": 1, "op": "fs.rm", "args": { "path": "app:/data/ride-ride16-1795400000.fit" } }));
+    assert_eq!(bench.vana.parse(&mut bench.store, "hide", &id, Outcome::Storage(b"null".to_vec())), Ok(Answer::Now(Done { ok: true, text: "Deleted the ride".into() }.to_value())));
+    assert!(bench.heard.is_empty());
+    let Record::Read(m) = &bench.vana.record else { panic!() };
+    assert!(!m.rides.contains_key("ride16-1795400000"));
+}
+
+#[test]
+fn a_delete_whose_manifest_write_fails_keeps_the_ride() {
+    let mut bench = with_kept(Bench::bonded());
+    let id = [Value::str("phone-ride16-1795400000")];
+    storage_op(bench.vana.answer(&mut bench.store, "hide", &id));
+    let full = Outcome::Storage(json!({ "error": "ENOSPC" }).to_string().into_bytes());
+    assert_eq!(bench.vana.parse(&mut bench.store, "hide", &id, full), Err(DataError::Unavailable("This phone could not delete the ride (ENOSPC).".into())));
+    let Record::Read(m) = &bench.vana.record else { panic!() };
+    assert_eq!(m.kept_as("f9-16"), Some("ride16-1795400000"), "still kept, its file untouched");
+}
+
+#[test]
+fn deleting_a_device_ride_hides_it_there_and_removes_the_phones_copy() {
+    let mut bench = with_kept(Bench::connected());
+    bench.run("rides", &[Value::Number(0.0), Value::Bool(true)], &[&ok(LISTS_17)]).unwrap();
+    let answer = bench.run("hide", &[Value::str("f12-17")], &[&reply("202 Accepted", r#"{"hidden":"f12-17"}"#)]);
+    assert_eq!(answer, Ok(Answer::Now(Done { ok: true, text: "Deleted the ride".into() }.to_value())));
+    assert_eq!(bench.heard[1]["path"], "/api/activities/f12-17");
+    assert_eq!(bench.saved.as_ref().unwrap()["op"], "fs.rm");
+    assert_eq!(bench.saved.as_ref().unwrap()["args"]["path"], "app:/data/ride-ride17-1795500720.fit");
+    let Record::Read(m) = &bench.vana.record else { panic!() };
+    assert_eq!(m.kept_as("f12-17"), None);
+}
+
+#[test]
+fn today_opens_the_newest_ride_as_phone_only_once_the_device_no_longer_lists_it() {
+    let mut bench = with_kept(Bench::connected());
+    let none = r#"{"indexing":false,"activities":[]}"#;
+    bench.run("rides", &[Value::Number(0.0), Value::Bool(true)], &[&ok(none)]).unwrap();
+    let args = [Value::Number(0.0)];
+    storage_op(bench.vana.answer(&mut bench.store, "latest", &args));
+    let fit = vana_ride(false, true);
+    let want = charted("phone-ride17-1795500720", &fit, 0);
+    assert_eq!(bench.vana.parse(&mut bench.store, "latest", &args, file(&fit)), Ok(Answer::Now(want)));
 }

@@ -7,6 +7,7 @@ use device_api::server::{
     Request, Server,
 };
 use std::string::String;
+use vana_domain::ride::zones::{TrainingProfile, lthr_from_age};
 use vana_domain::sensors::ant::device_type::HEART_RATE;
 use vana_domain::workout::model::Name;
 use vana_domain::workout::today;
@@ -500,19 +501,19 @@ fn a_session_does_not_open_during_a_ride() {
 
 /// A phone session with a memory card whose FILES store is formatted, and
 /// room for a course.
-struct Upload {
-    runtime: Runtime,
-    journal: Journal,
+pub(super) struct Upload {
+    pub(super) runtime: Runtime,
+    pub(super) journal: Journal,
     transport: Transport,
     radio: Radio2,
-    files: vana_domain::testing::Region,
+    pub(super) files: vana_domain::testing::Region,
     /// The sensors of the ride it saved, for a ride to start.
-    sensors: super::Radio,
-    now: u64,
+    pub(super) sensors: super::Radio,
+    pub(super) now: u64,
 }
 
 impl Upload {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut journal = Journal::erased();
         let (mut runtime, sensors, now) = saved_ride(&mut journal);
         attach(&mut runtime);
@@ -531,7 +532,7 @@ impl Upload {
         upload
     }
 
-    fn step(&mut self) {
+    pub(super) fn step(&mut self) {
         self.now += 20;
         self.runtime.serve_phone(
             &mut self.transport,
@@ -551,11 +552,11 @@ impl Upload {
 
     /// Send `body` in reads of at most `piece` bytes: the status and the
     /// response body.
-    fn send(&mut self, method: Method, body: &[u8], piece: usize) -> (u16, String) {
+    pub(super) fn send(&mut self, method: Method, body: &[u8], piece: usize) -> (u16, String) {
         self.request(method, "/api/course", "", body, piece)
     }
 
-    fn request(
+    pub(super) fn request(
         &mut self,
         method: Method,
         path: &str,
@@ -563,11 +564,29 @@ impl Upload {
         body: &[u8],
         piece: usize,
     ) -> (u16, String) {
+        self.begin(method, path, query, body, piece);
+        self.answer()
+    }
+
+    /// Start sending a request, as `request` does, without serving it.
+    pub(super) fn begin(
+        &mut self,
+        method: Method,
+        path: &str,
+        query: &str,
+        body: &[u8],
+        piece: usize,
+    ) {
         let token = self.token();
         self.transport.upload(method, path, &token, body, piece);
         if let Some(request) = self.transport.request.as_mut() {
             request.query.push_str(query).unwrap();
         }
+    }
+
+    /// Serve the request in flight to its end: the status and the response
+    /// body.
+    pub(super) fn answer(&mut self) -> (u16, String) {
         let mut response = Vec::new();
         for _ in 0..200_000 {
             self.step();
@@ -587,28 +606,42 @@ impl Upload {
     }
 
     /// Points of the course in memory.
-    fn points(&self) -> Vec<vana_domain::ride::course::Point> {
+    pub(super) fn points(&self) -> Vec<vana_domain::ride::course::Point> {
         self.runtime
             .course()
             .map_or(Vec::new(), |course| course.points().to_vec())
     }
 
-    /// Points of the stored course, read as a restart would.
+    /// The files of the library's active course on the card.
+    fn active_files(&mut self) -> Option<vana_domain::kept::course::Files> {
+        let library = vana_domain::kept::library::read(&mut self.files).unwrap();
+        library.active().map(|entry| entry.files)
+    }
+
+    /// Points of the active course, read as a restart would.
     fn stored(&mut self) -> Vec<vana_domain::ride::course::Point> {
         let mut course = std::boxed::Box::new(vana_domain::ride::course::Course::empty());
-        vana_domain::kept::course::load(&mut self.files, &mut course).unwrap();
+        if let Some(files) = self.active_files() {
+            vana_domain::kept::course::load(&mut self.files, files, &mut course).unwrap();
+        }
         course.points().to_vec()
     }
 
-    /// The turns stored beside the stored course, if its own.
+    /// The turns stored beside the active course, if its own.
     fn stored_turns(&mut self) -> Option<usize> {
         use vana_domain::kept::course::{load, load_turns};
         use vana_domain::ride::course;
+        let files = self.active_files()?;
         let mut course = std::boxed::Box::new(course::Course::empty());
-        load(&mut self.files, &mut course).unwrap();
+        load(&mut self.files, files, &mut course).unwrap();
         let mut turns = std::vec![crate::app::Turn::default(); crate::app::COURSE_TURNS];
-        let found = load_turns(&mut self.files, course::key(&course), &mut turns).unwrap();
+        let found = load_turns(&mut self.files, files, course::key(&course), &mut turns).unwrap();
         found.map(|found| found.count)
+    }
+
+    /// `GET /api/courses`.
+    fn courses(&mut self) -> String {
+        self.request(Method::Get, "/api/courses", "", b"", 1).1
     }
 }
 
@@ -625,7 +658,7 @@ fn attach_course_room(runtime: &mut Runtime) {
 }
 
 /// A GPX loop of `points` fixes, about 10 m apart, about Santiago.
-fn loop_gpx(name: &str, points: usize) -> String {
+pub(super) fn loop_gpx(name: &str, points: usize) -> String {
     let mut gpx = std::format!(
         "<?xml version=\"1.0\"?>\n<gpx version=\"1.1\"><trk><name>{name}</name><trkseg>\n"
     );
@@ -765,6 +798,261 @@ fn without_a_formatted_card_no_course_is_kept() {
     assert!(phone.points().is_empty());
 }
 
+/// Where `needle` first is in `text`, which must hold it.
+fn at(text: &str, needle: &str) -> usize {
+    text.find(needle)
+        .unwrap_or_else(|| panic!("{needle} not in {text}"))
+}
+
+#[test]
+fn the_phone_keeps_a_library_of_up_to_five_courses() {
+    let mut phone = Upload::new();
+    assert_eq!(phone.courses(), r#"{"store":"kept","max":5,"courses":[]}"#);
+    // A file that names no course takes the upload's name.
+    let unnamed = loop_gpx("", 50);
+    let (status, body) = phone.request(
+        Method::Put,
+        "/api/courses",
+        "name=Morning+ride%21%20%C3%A9",
+        unnamed.as_bytes(),
+        97,
+    );
+    assert_eq!(status, 201, "{body}");
+    assert!(
+        body.starts_with(r#"{"id":1,"name":"MORNING RIDE","distance_m":"#),
+        "{body}"
+    );
+    assert!(
+        body.ends_with(
+            r#","ascent_m":0,"source":"gpx","active":false,"start_lat":-33.4500000,"start_lon":-70.6550000}"#
+        ),
+        "{body}"
+    );
+    assert!(phone.points().is_empty(), "added, not loaded");
+    // The file's own name wins; a source is kept.
+    for (k, source) in ["gpx", "strava-route", "strava-segment", "gpx"]
+        .iter()
+        .enumerate()
+    {
+        let gpx = loop_gpx(&std::format!("Loop {k}"), 40 + k);
+        let query = std::format!("name=ignored&source={source}");
+        let (status, body) =
+            phone.request(Method::Put, "/api/courses", &query, gpx.as_bytes(), 512);
+        assert_eq!(status, 201, "{body}");
+        assert!(
+            body.contains(&std::format!(r#""name":"LOOP {k}""#)),
+            "{body}"
+        );
+        assert!(
+            body.contains(&std::format!(r#""source":"{source}""#)),
+            "{body}"
+        );
+    }
+    let listed = phone.courses();
+    assert_eq!(listed.matches(r#""id":"#).count(), 5, "{listed}");
+
+    // A sixth is refused until the phone says which to replace.
+    let sixth = loop_gpx("Sixth", 60);
+    let (status, body) = phone.request(Method::Put, "/api/courses", "", sixth.as_bytes(), 512);
+    assert_eq!(
+        (status, body.as_str()),
+        (409, r#"{"error":"library_full","max":5}"#)
+    );
+    assert_eq!(phone.courses(), listed, "a refusal changes nothing");
+    let (status, body) = phone.request(
+        Method::Put,
+        "/api/courses",
+        "replace=99",
+        sixth.as_bytes(),
+        512,
+    );
+    assert_eq!((status, body.as_str()), (404, r#"{"error":"course"}"#));
+    for query in ["source=strava", "replace=two"] {
+        let (status, _) = phone.request(Method::Put, "/api/courses", query, sixth.as_bytes(), 512);
+        assert_eq!(status, 400, "{query}");
+    }
+    let (status, body) = phone.request(
+        Method::Put,
+        "/api/courses",
+        "replace=2",
+        sixth.as_bytes(),
+        512,
+    );
+    assert_eq!(status, 201, "{body}");
+    assert!(body.starts_with(r#"{"id":6,"name":"SIXTH""#), "{body}");
+    let listed = phone.courses();
+    assert!(at(&listed, r#""id":1,"#) < at(&listed, r#""id":6,"#));
+    assert!(at(&listed, r#""id":6,"#) < at(&listed, r#""id":3,"#));
+    assert!(!listed.contains(r#""id":2,"#), "{listed}");
+
+    // Deleting by id.
+    let delete = |phone: &mut Upload, path: &str| phone.request(Method::Delete, path, "", b"", 1);
+    assert_eq!(delete(&mut phone, "/api/courses/3").0, 204);
+    assert_eq!(
+        delete(&mut phone, "/api/courses/3"),
+        (404, String::from(r#"{"error":"course"}"#))
+    );
+    assert_eq!(delete(&mut phone, "/api/courses/three").0, 404);
+    assert_eq!(phone.courses().matches(r#""id":"#).count(), 4);
+    assert_eq!(
+        phone.request(Method::Get, "/api/courses/1", "", b"", 1).0,
+        405
+    );
+}
+
+/// The device's own page loads one course: it joins the library as the
+/// active course, in place of the active one when the library is full.
+#[test]
+fn the_device_page_course_is_the_active_one_in_the_library() {
+    let mut phone = Upload::new();
+    let first = loop_gpx("Page", 50);
+    let (status, body) = phone.send(Method::Put, first.as_bytes(), 512);
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body.contains(r#""loaded":true,"id":1,"name":"PAGE""#),
+        "{body}"
+    );
+    let page_points = phone.points();
+    assert_eq!(page_points.len(), 50);
+    assert!(phone.courses().contains(r#""name":"PAGE","distance_m""#));
+    assert!(phone.courses().contains(r#""active":true"#));
+    for k in 0..4 {
+        let gpx = loop_gpx(&std::format!("Phone {k}"), 30 + k);
+        assert_eq!(
+            phone
+                .request(Method::Put, "/api/courses", "", gpx.as_bytes(), 512)
+                .0,
+            201
+        );
+    }
+    assert_eq!(
+        phone.points(),
+        page_points,
+        "the active course stays loaded"
+    );
+
+    // Full: the page's next course replaces the active one.
+    let second = loop_gpx("Second page", 70);
+    let (status, body) = phone.send(Method::Put, second.as_bytes(), 512);
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains(r#""id":6,"name":"SECOND PAGE""#), "{body}");
+    assert_eq!(phone.points().len(), 70);
+    assert_eq!(phone.stored(), phone.points());
+    let listed = phone.courses();
+    assert_eq!(listed.matches(r#""id":"#).count(), 5, "{listed}");
+    assert!(!listed.contains(r#""name":"PAGE""#), "{listed}");
+
+    // Clearing on the page removes the active course from the library.
+    assert_eq!(phone.send(Method::Delete, b"", 1).0, 204);
+    assert!(phone.points().is_empty());
+    assert!(phone.course().contains(r#""loaded":false"#));
+    let listed = phone.courses();
+    assert_eq!(listed.matches(r#""id":"#).count(), 4, "{listed}");
+    assert!(!listed.contains(r#""active":true"#), "{listed}");
+
+    // Full with none active: the oldest goes.
+    let gpx = loop_gpx("Fifth", 33);
+    assert_eq!(
+        phone
+            .request(Method::Put, "/api/courses", "", gpx.as_bytes(), 512)
+            .0,
+        201
+    );
+    let (status, _) = phone.send(Method::Put, first.as_bytes(), 512);
+    assert_eq!(status, 200);
+    let listed = phone.courses();
+    assert!(!listed.contains(r#""name":"PHONE 0""#), "{listed}");
+    assert!(listed.contains(r#""name":"PAGE""#), "{listed}");
+}
+
+/// What the device's ROUTES page will do: select a kept course, which is
+/// then the course loaded and followed, and survives a restart.
+#[test]
+fn selecting_a_kept_course_loads_it() {
+    let mut phone = Upload::new();
+    for (name, points) in [("One", 40), ("Two", 60)] {
+        let gpx = loop_gpx(name, points);
+        assert_eq!(
+            phone
+                .request(Method::Put, "/api/courses", "", gpx.as_bytes(), 512)
+                .0,
+            201
+        );
+    }
+    phone.runtime.service_course(&mut phone.files, phone.now);
+    assert!(phone.points().is_empty());
+    let mut out = String::new();
+    let now = phone.now;
+    let reply = phone.runtime.command(
+        "COURSE SELECT 2",
+        &mut phone.journal,
+        &mut phone.files,
+        now,
+        &mut out,
+    );
+    assert_eq!(reply, "ACCEPTED");
+    assert_eq!(phone.points().len(), 60);
+    let mut out = String::new();
+    let reply = phone.runtime.command(
+        "COURSE",
+        &mut phone.journal,
+        &mut phone.files,
+        now,
+        &mut out,
+    );
+    assert_eq!(reply, "OK");
+    assert!(out.starts_with("store=kept active=2 courses=1:1:"), "{out}");
+    assert!(out.ends_with(":0:gpx:TWO"), "{out}");
+    let mut out = String::new();
+    for (words, want) in [
+        ("COURSE SELECT 9", "INVALID"),
+        ("COURSE SELECT x", "INVALID"),
+    ] {
+        let reply =
+            phone
+                .runtime
+                .command(words, &mut phone.journal, &mut phone.files, now, &mut out);
+        assert_eq!(reply, want, "{words}");
+    }
+
+    // After a restart the selected course is read back.
+    let mut runtime = booted(vana_domain::sensors::ble_profile::Profile::HeartRate);
+    attach_course_room(&mut runtime);
+    runtime.service_course(&mut phone.files, 0);
+    assert_eq!(runtime.course().unwrap().points().len(), 60);
+    assert_eq!(runtime.courses().unwrap().active().unwrap().id, 2);
+
+    phone
+        .runtime
+        .select_course(&mut phone.files, None, now)
+        .unwrap();
+    assert!(phone.points().is_empty());
+    assert!(phone.course().contains(r#""loaded":false"#));
+}
+
+/// A course VANA kept before the library is listed and loaded as it was.
+#[test]
+fn the_course_kept_before_the_library_is_listed_and_loaded() {
+    use vana_domain::kept::course::{Files, save};
+    let mut phone = Upload::new();
+    let mut gpx = vana_domain::ride::course::gpx::Gpx::new();
+    let mut old = std::boxed::Box::new(vana_domain::ride::course::Course::empty());
+    gpx.start(&mut old, &mut ());
+    gpx.feed(loop_gpx("Kept before", 80).as_bytes(), &mut old, &mut ());
+    gpx.finish(&mut old, &mut ()).unwrap();
+    save(&mut phone.files, Files::LEGACY, &old).unwrap();
+    let mut runtime = booted(vana_domain::sensors::ble_profile::Profile::HeartRate);
+    attach_course_room(&mut runtime);
+    runtime.service_course(&mut phone.files, 0);
+    assert_eq!(runtime.course().unwrap().points(), old.points());
+    let listed = phone.courses();
+    assert!(
+        listed.contains(r#""id":1,"name":"KEPT BEFORE","#),
+        "{listed}"
+    );
+    assert!(listed.contains(r#""active":true"#), "{listed}");
+}
+
 /// Hostile uploads: damaged GPX and random bytes, read in pieces of any
 /// size. Nothing panics, every answer is a status the page knows, and memory
 /// then holds exactly the stored course.
@@ -860,6 +1148,51 @@ fn a_ride_that_starts_during_a_course_upload_refuses_it() {
         );
     }
     assert_eq!(phone.points(), stored, "the stored course is back");
+}
+
+/// A course sent while a ride records is read to its end and refused, and
+/// the course the ride follows stays in memory.
+#[test]
+fn a_course_sent_during_a_ride_is_refused_and_the_ride_keeps_its_course() {
+    let mut phone = Upload::new();
+    let first = loop_gpx("First", 50);
+    assert_eq!(phone.send(Method::Put, first.as_bytes(), 512).0, 200);
+    phone.runtime.close_phone();
+    phone.step();
+    phone.runtime.hold_bond(Some(BOND));
+    phone.transport.link = PhoneLink::Connected;
+    phone.step();
+    let start = phone.now;
+    phone
+        .runtime
+        .navigation
+        .go(To::Page(crate::screens::workout::Page::Ride));
+    phone
+        .runtime
+        .input_received(press(Role::Act), start, start, &mut phone.sensors);
+    tick(
+        &mut phone.runtime,
+        &mut phone.journal,
+        &mut phone.sensors,
+        start,
+    );
+    assert!(phone.runtime.recorder_busy());
+    let stored = phone.points();
+    assert_eq!(stored.len(), 50);
+    let second = loop_gpx("Second", 300);
+    for path in ["/api/course", "/api/courses"] {
+        let (status, body) = phone.request(Method::Put, path, "", second.as_bytes(), 64);
+        assert_eq!(
+            (status, body.as_str()),
+            (503, r#"{"error":"ride"}"#),
+            "{path}"
+        );
+        assert!(
+            phone.transport.body.is_empty(),
+            "{path}: the whole file was read"
+        );
+        assert_eq!(phone.points(), stored, "{path}: the ride's course stays");
+    }
 }
 
 #[test]
@@ -1539,4 +1872,65 @@ fn the_phone_page_scripts_pass_their_tests() {
         String::from_utf8_lossy(&run.stdout),
         String::from_utf8_lossy(&run.stderr)
     );
+}
+
+/// `/api/profile`'s status and body.
+fn profile(phone: &mut Phone<'_>, method: Method, query: &str) -> (u16, String) {
+    let (head, body) = phone.get(method, "/api/profile", query, "");
+    let status = head[9..12].parse().unwrap();
+    (status, String::from_utf8(body).unwrap())
+}
+
+#[test]
+fn the_phone_reads_and_sets_the_rider_s_profile_as_the_page_does() {
+    let mut journal = Journal::erased();
+    let mut radio = super::Radio::new();
+    let mut runtime = ready_runtime(&mut journal, &mut radio);
+    let mut phone = over_bluetooth(&mut runtime, &mut journal, 1_000);
+    phone.transport.link = PhoneLink::Connected;
+    let unset = r#"{"age":null,"weight_kg":null,"ftp":215,"lthr":185,"max_hr":null}"#;
+    assert_eq!(profile(&mut phone, Method::Get, ""), (200, unset.into()));
+
+    let set = r#"{"age":41,"weight_kg":72,"ftp":280,"lthr":161,"max_hr":179}"#;
+    let asked = "age=41&weight_kg=72&ftp=280";
+    assert_eq!(profile(&mut phone, Method::Put, asked), (200, set.into()));
+    assert_eq!(profile(&mut phone, Method::Get, ""), (200, set.into()));
+    let rider = phone.runtime.preferences.options.rider;
+    assert_eq!((rider.age_years(), rider.weight_kg()), (Some(41), Some(72)));
+    assert_eq!(
+        phone.runtime.preferences.profile,
+        TrainingProfile::new(280, lthr_from_age(41)).unwrap()
+    );
+
+    let (status, body) = profile(&mut phone, Method::Post, "ftp=300");
+    assert_eq!(status, 200);
+    assert_eq!(body, set.replace("280", "300"), "the rest is kept");
+}
+
+#[test]
+fn a_profile_value_out_of_range_changes_nothing() {
+    let mut journal = Journal::erased();
+    let mut radio = super::Radio::new();
+    let mut runtime = ready_runtime(&mut journal, &mut radio);
+    let mut phone = over_bluetooth(&mut runtime, &mut journal, 1_000);
+    phone.transport.link = PhoneLink::Connected;
+    let (_, before) = profile(&mut phone, Method::Put, "age=41&weight_kg=72&ftp=280");
+    for query in [
+        "",
+        "sex=m",
+        "age=9",
+        "age=100",
+        "age=",
+        "weight_kg=29",
+        "weight_kg=201",
+        "ftp=49",
+        "ftp=601",
+        "ftp=fast",
+        "age=50&ftp=9000",
+        "ftp=250&weight_kg=-1",
+    ] {
+        let refused = (400, String::from(r#"{"error":"profile"}"#));
+        assert_eq!(profile(&mut phone, Method::Put, query), refused, "{query}");
+    }
+    assert_eq!(profile(&mut phone, Method::Get, ""), (200, before));
 }

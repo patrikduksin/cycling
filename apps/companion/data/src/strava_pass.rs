@@ -37,7 +37,7 @@ impl Vana {
     pub(crate) fn strava_next(&mut self, key: &str) {
         let now_ms = self.now_ms;
         let (Some(_), Some(tokens)) = (&self.strava.app, &self.strava.tokens) else { return };
-        let (athlete, due) = (tokens.athlete, tokens.due(now_ms));
+        let (athlete, due, held) = (tokens.athlete, tokens.due(now_ms), self.strava.refresh_held(now_ms));
         let (Some(job), Record::Read(m)) = (self.jobs.get_mut(key), &mut self.record) else { return };
         if job.strava_stop {
             return;
@@ -45,7 +45,7 @@ impl Vana {
         m.strava.for_athlete(athlete);
         if due {
             // Refreshed once this run and still due: the clock is off, or Strava is.
-            if job.tried.insert(REFRESH_KEY.into()) {
+            if !held && job.tried.insert(REFRESH_KEY.into()) {
                 job.then([Step::StravaRefresh, Step::StravaNext]);
             }
             return;
@@ -101,13 +101,16 @@ impl Vana {
         match step {
             Step::StravaRefresh => match outcome {
                 Outcome::Response(r) if r.status == 200 => match Tokens::grant(&r.body, self.strava.tokens.as_ref()) {
-                    Ok(tokens) => self.strava.tokens = Some(tokens),
-                    Err(why) => self.strava_stop(key, why),
+                    Ok(tokens) => {
+                        self.strava.tokens = Some(tokens);
+                        self.strava.refresh_wait = None;
+                    }
+                    Err(why) => self.strava_unrefreshed(key, why),
                 },
                 Outcome::Response(r) if matches!(r.status, 400 | 401 | 403) => self.strava_end(ENDED),
-                Outcome::Response(r) => self.strava_stop(key, format!("the Strava token was not refreshed ({})", r.status)),
-                Outcome::Failed { message, .. } => self.strava_stop(key, format!("the Strava token was not refreshed ({message})")),
-                _ => self.strava_stop(key, "the Strava token was not refreshed".into()),
+                Outcome::Response(r) => self.strava_unrefreshed(key, format!("the Strava token was not refreshed ({})", r.status)),
+                Outcome::Failed { message, .. } => self.strava_unrefreshed(key, format!("the Strava token was not refreshed ({message})")),
+                _ => self.strava_unrefreshed(key, "the Strava token was not refreshed".into()),
             },
             Step::StravaRead(name) => {
                 let fit = storage_reply(outcome).and_then(|v| B64.decode(v["base64"].as_str().unwrap_or_default()).map_err(|e| e.to_string()));
@@ -118,6 +121,11 @@ impl Vana {
                             then.push(Step::StravaUpload { name, sha, fit });
                             return then;
                         }
+                        then.push(Step::Save);
+                    }
+                    (Err(why), Record::Read(m)) if missing(&why) => {
+                        m.strava.gone(&name);
+                        self.log.note(now_ms, format!("{name} has no file on this phone: not for Strava"));
                         then.push(Step::Save);
                     }
                     (Err(why), _) if missing(&why) => {}
@@ -151,7 +159,13 @@ impl Vana {
                         self.strava_stop(key, "Strava's request limit: the rest waits".into());
                         then.push(Step::Save);
                     }
-                    Reply::Retry(why) => self.strava_stop(key, format!("Strava did not answer: {why}")),
+                    Reply::Retry(why) => {
+                        self.strava_stop(key, format!("Strava did not answer: {why}"));
+                        if let Record::Read(m) = &mut self.record {
+                            m.strava.land(&sha, &Reply::Retry(why), now_ms);
+                        }
+                        then.push(Step::Save);
+                    }
                     reply => {
                         if let Record::Read(m) = &mut self.record {
                             m.strava.land(&sha, &reply, now_ms);
@@ -174,6 +188,12 @@ impl Vana {
         if let Some(job) = self.jobs.get_mut(key) {
             job.strava_stop = true;
         }
+    }
+
+    /// A refresh that got no answer: the next waits out a growing backoff.
+    fn strava_unrefreshed(&mut self, key: &str, why: String) {
+        self.strava.refresh_wait = Some(strava::retry(self.strava.refresh_wait.as_ref(), why.clone(), self.now_ms));
+        self.strava_stop(key, why);
     }
 
     fn strava_end(&mut self, why: &str) {

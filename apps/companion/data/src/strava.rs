@@ -12,7 +12,7 @@ use crate::sync::{Backoff, Fault};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub const API: &str = "https://www.strava.com";
 /// Strava admits it for the app's callback domain, `localhost`.
@@ -32,6 +32,10 @@ const QUARTER_MS: f64 = 900_000.0;
 const DAY_MS: f64 = 86_400_000.0;
 const QUARTER_BUDGET: u32 = 180;
 const DAY_BUDGET: u32 = 1800;
+/// A request Strava did not answer, or answered with its own fault, is not
+/// asked again before this, doubling with each failure up to the cap.
+const RETRY_FIRST_MS: f64 = 30_000.0;
+const RETRY_CAP_MS: f64 = 900_000.0;
 
 /// The app's credentials, as this build was given them.
 #[derive(Clone, Debug, PartialEq)]
@@ -112,19 +116,16 @@ fn param(url: &str, key: &str) -> Option<String> {
     })
 }
 
-/// A `state` no one else can guess: the OS's hash keys, the clock and a count.
-pub fn fresh_state(now_ms: f64, count: u32) -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut digest = Sha256::new();
-    for _ in 0..2 {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u64(now_ms.to_bits());
-        h.write_u32(count);
-        digest.update(h.finish().to_le_bytes());
-    }
-    digest.update(now_ms.to_bits().to_le_bytes());
-    digest.update(count.to_le_bytes());
-    hex(&digest.finalize())[..32].to_string()
+/// A `state` no one else can guess, from the host's random bytes.
+pub fn fresh_state(random: &[u8; 16]) -> String {
+    hex(random)
+}
+
+/// The wait after a request that got no answer, or a 5xx, once `previous` was waited out.
+pub fn retry(previous: Option<&Backoff>, why: String, now_ms: f64) -> Backoff {
+    let attempts = previous.map_or(1, |b| b.attempts + 1);
+    let wait = (RETRY_FIRST_MS * 2f64.powi(attempts.min(16) as i32 - 1)).min(RETRY_CAP_MS);
+    Backoff { fault: Fault::Cloud, why, attempts, next_ms: now_ms + wait }
 }
 
 /// The code Strava's callback carries, once its `state` is this sign-in's
@@ -249,7 +250,7 @@ pub enum Reply {
     Limited,
     /// Strava refused it for now (a 4xx): it waits out a backoff.
     Later(String),
-    /// No answer, or Strava's own fault: tried with the next run.
+    /// No answer, or Strava's own fault: asked again after a growing wait.
     Retry(String),
 }
 
@@ -301,7 +302,13 @@ pub fn duplicate_of(error: &str) -> Option<Option<u64>> {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Entry {
-    Uploading { upload: u64, polls: u32 },
+    /// Its poll waits out `wait` after one got no answer.
+    Uploading {
+        upload: u64,
+        polls: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait: Option<Backoff>,
+    },
     Done { activity: Option<u64> },
     Waiting(Backoff),
     Refused { why: String },
@@ -335,6 +342,9 @@ pub struct Book {
     /// Each kept ride's SHA-256, by its kept name, once read.
     #[serde(default)]
     pub names: BTreeMap<String, String>,
+    /// Kept rides whose file this phone no longer has: never read again.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub gone: BTreeSet<String>,
     #[serde(default)]
     pub spent: Spent,
     /// After a 429, nothing goes to Strava before this phone time.
@@ -361,6 +371,9 @@ impl Book {
 
     /// A kept ride that still has to go up at `now_ms`.
     fn pending(&self, name: &str, now_ms: f64) -> bool {
+        if self.gone.contains(name) {
+            return false;
+        }
         match self.entry(name) {
             None => true,
             Some(Entry::Waiting(b)) => b.due(now_ms),
@@ -372,7 +385,9 @@ impl Book {
     /// leaving out what this run `tried`: polls first, then the rides.
     pub fn next(&self, kept: &[&str], tried: &HashSet<String>, now_ms: f64) -> Option<Work> {
         let poll = self.rides.iter().find_map(|(sha, e)| match e {
-            Entry::Uploading { upload, .. } if !tried.contains(&poll_key(sha)) => Some(Work::Poll { sha: sha.clone(), upload: *upload }),
+            Entry::Uploading { upload, wait, .. } if waited(wait, now_ms) && !tried.contains(&poll_key(sha)) => {
+                Some(Work::Poll { sha: sha.clone(), upload: *upload })
+            }
             _ => None,
         });
         if poll.is_some() {
@@ -384,9 +399,10 @@ impl Book {
         kept.iter().find(|name| !tried.contains(&read_key(name)) && self.pending(name, now_ms)).map(|name| Work::Read(name.to_string()))
     }
 
-    /// The app on screen has polls or uploads to move on.
+    /// The app on screen has polls or uploads to move on now, not only
+    /// rides waiting out a backoff.
     pub fn busy(&self, kept: &[&str], now_ms: f64) -> bool {
-        let polling = self.rides.values().any(|e| matches!(e, Entry::Uploading { polls, .. } if *polls < POLLS));
+        let polling = self.rides.values().any(|e| matches!(e, Entry::Uploading { polls, wait, .. } if *polls < POLLS && waited(wait, now_ms)));
         (polling || kept.iter().any(|name| self.pending(name, now_ms))) && self.can_spend(now_ms)
     }
 
@@ -396,17 +412,29 @@ impl Book {
         self.pending(name, now_ms)
     }
 
+    /// The ride kept under `name` has no file on this phone.
+    pub fn gone(&mut self, name: &str) {
+        self.gone.insert(name.into());
+    }
+
     pub fn land(&mut self, sha: &str, reply: &Reply, now_ms: f64) {
         let previous = self.rides.get(sha);
         let entry = match reply {
             Reply::Done(activity) => Entry::Done { activity: *activity },
             Reply::Processing(upload) => {
                 let polls = match previous {
-                    Some(Entry::Uploading { upload: u, polls }) if u == upload => polls + 1,
+                    Some(Entry::Uploading { upload: u, polls, .. }) if u == upload => polls + 1,
                     _ => 0,
                 };
-                Entry::Uploading { upload: *upload, polls }
+                Entry::Uploading { upload: *upload, polls, wait: None }
             }
+            Reply::Retry(why) => match previous {
+                Some(Entry::Uploading { upload, polls, wait }) => {
+                    Entry::Uploading { upload: *upload, polls: *polls, wait: Some(retry(wait.as_ref(), why.clone(), now_ms)) }
+                }
+                Some(Entry::Waiting(b)) => Entry::Waiting(retry(Some(b), why.clone(), now_ms)),
+                _ => Entry::Waiting(retry(None, why.clone(), now_ms)),
+            },
             Reply::Refused(why) => Entry::Refused { why: why.clone() },
             Reply::Later(why) => {
                 let previous = match previous {
@@ -415,7 +443,7 @@ impl Book {
                 };
                 Entry::Waiting(Backoff::after(previous, Fault::Cloud, why.clone(), now_ms))
             }
-            Reply::Unauthorized | Reply::Forbidden | Reply::Limited | Reply::Retry(_) => return,
+            Reply::Unauthorized | Reply::Forbidden | Reply::Limited => return,
         };
         self.rides.insert(sha.into(), entry);
     }
@@ -477,6 +505,10 @@ pub fn poll_key(sha: &str) -> String {
 
 pub const REFRESH_KEY: &str = "strava:refresh";
 
+fn waited(wait: &Option<Backoff>, now_ms: f64) -> bool {
+    wait.as_ref().is_none_or(|b| b.due(now_ms))
+}
+
 fn windows(now_ms: f64) -> (u64, u64) {
     ((now_ms / QUARTER_MS) as u64, (now_ms / DAY_MS) as u64)
 }
@@ -489,12 +521,13 @@ pub struct Link {
     pub tokens: Option<Tokens>,
     pub signing_in: Option<SignIn>,
     pub problem: Option<String>,
-    pub count: u32,
+    /// A token refresh that got no answer: the next waits this out.
+    pub refresh_wait: Option<Backoff>,
 }
 
 impl Default for Link {
     fn default() -> Link {
-        Link { app: App::built(), tokens: None, signing_in: None, problem: None, count: 0 }
+        Link { app: App::built(), tokens: None, signing_in: None, problem: None, refresh_wait: None }
     }
 }
 
@@ -512,6 +545,13 @@ impl Link {
     /// Strava ended the connection: the tokens go, and the section says why.
     pub fn ended(&mut self, why: &str) {
         self.tokens = None;
+        self.refresh_wait = None;
         self.problem = Some(why.into());
+    }
+
+    /// The token is due and its last refresh got no answer: nothing goes to
+    /// Strava until that wait ends.
+    pub fn refresh_held(&self, now_ms: f64) -> bool {
+        self.tokens.as_ref().is_some_and(|t| t.due(now_ms)) && !waited(&self.refresh_wait, now_ms)
     }
 }

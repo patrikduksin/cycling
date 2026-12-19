@@ -246,7 +246,7 @@ impl Vana {
             athlete: tokens.map(|t| if t.name.is_empty() { format!("Athlete {}", t.athlete) } else { t.name.clone() }).unwrap_or_default(),
             status: book.as_ref().map(|b| b.status(&kept, self.now_ms)).unwrap_or_default(),
             problem: self.strava.problem.clone().unwrap_or_default(),
-            busy: book.as_ref().is_some_and(|b| b.busy(&kept, self.now_ms)),
+            busy: book.as_ref().is_some_and(|b| b.busy(&kept, self.now_ms)) && !self.strava.refresh_held(self.now_ms),
             rides: m.on_strava(),
         }
     }
@@ -274,6 +274,7 @@ impl Vana {
                     let text = format!("Connected to Strava as {}", tokens.name);
                     self.strava.tokens = Some(tokens);
                     self.strava.problem = None;
+                    self.strava.refresh_wait = None;
                     Ok(Answer::Now(Done { ok: true, text }.to_value()))
                 }
                 Outcome::Response(r) => Err(unavailable(format!("Strava refused the sign-in ({}). Connect again.", r.status))),
@@ -758,8 +759,9 @@ impl Vana {
             "strava" => Ok(Answer::Now(self.strava_view().to_value())),
             "stravaConnect" => {
                 let app = self.strava.app.clone().ok_or_else(|| DataError::Unavailable(STRAVA_UNAVAILABLE.into()))?;
-                self.strava.count += 1;
-                let state = strava::fresh_state(self.now_ms, self.strava.count);
+                let mut random = [0u8; 16];
+                exact_data::crypto::random_bytes(store, &mut random)?;
+                let state = strava::fresh_state(&random);
                 self.strava.signing_in = Some(strava::SignIn::Browser(state.clone()));
                 self.strava.problem = None;
                 let session = exact_runner::auth::Session {

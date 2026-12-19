@@ -171,8 +171,45 @@ fn the_authorize_url_asks_for_uploads_and_private_reads_back_at_vana_localhost()
         "https://www.strava.com/oauth/mobile/authorize?client_id=4242&redirect_uri=vana%3A%2F%2Flocalhost&response_type=code&approval_prompt=auto&scope=read,read_all,activity:write&state=st4te"
     );
     assert_eq!(CALLBACK, "vana://localhost");
-    assert_ne!(strava::fresh_state(NOW_MS, 1), strava::fresh_state(NOW_MS, 2));
-    assert_eq!(strava::fresh_state(NOW_MS, 1).len(), 32);
+    assert_eq!(strava::fresh_state(&[0xab; 16]), "ab".repeat(16));
+}
+
+#[test]
+fn each_sign_in_s_state_is_drawn_from_the_host() {
+    let mut phone = Phone::with_strava(None);
+    phone.run("stravaConnect", &[]).unwrap();
+    phone.run("stravaConnect", &[]).unwrap();
+    let states: Vec<&str> = phone.strava.sessions.iter().map(|s| s.state.as_str()).collect();
+    assert_eq!(states.len(), 2);
+    assert!(states.iter().all(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())), "{states:?}");
+    assert_ne!(states[0], states[1]);
+}
+
+#[test]
+fn a_request_strava_did_not_answer_waits_from_30_s_doubling_to_15_min() {
+    let mut b = strava::retry(None, "offline".into(), NOW_MS);
+    let mut waits = vec![b.next_ms - NOW_MS];
+    for _ in 0..6 {
+        b = strava::retry(Some(&b), "offline".into(), NOW_MS);
+        waits.push(b.next_ms - NOW_MS);
+    }
+    assert_eq!(waits, [30_000.0, 60_000.0, 120_000.0, 240_000.0, 480_000.0, 900_000.0, 900_000.0]);
+}
+
+#[test]
+fn a_poll_with_no_answer_waits_its_backoff_and_the_screen_rests_meanwhile() {
+    let mut book = Book::default();
+    book.for_athlete(7);
+    book.read("c", "sha-c", NOW_MS);
+    book.land("sha-c", &Reply::Processing(1), NOW_MS);
+    book.land("sha-c", &Reply::Retry("offline".into()), NOW_MS);
+    assert!(matches!(book.rides["sha-c"], Entry::Uploading { upload: 1, polls: 0, wait: Some(_) }));
+    assert_eq!(book.next(&["c"], &HashSet::new(), NOW_MS + 5_000.0), None);
+    assert!(!book.busy(&["c"], NOW_MS + 5_000.0));
+    assert_eq!(book.next(&["c"], &HashSet::new(), NOW_MS + 30_000.0), Some(Work::Poll { sha: "sha-c".into(), upload: 1 }));
+    assert!(book.busy(&["c"], NOW_MS + 30_000.0));
+    book.land("sha-c", &Reply::Processing(1), NOW_MS + 30_000.0);
+    assert!(matches!(book.rides["sha-c"], Entry::Uploading { polls: 1, wait: None, .. }), "an answer ends the wait");
 }
 
 #[test]
@@ -411,10 +448,72 @@ fn an_offline_phone_uploads_with_the_next_sync() {
     let v = phone.near().pass();
     assert!(!v.failed, "Strava's trouble is not the bike computer's");
     assert_eq!(phone.strava.count("POST /api/v3/uploads"), 1, "one try, then the pass ends");
-    assert!(phone.book().rides.is_empty());
+    assert!(matches!(phone.book().rides.values().next(), Some(Entry::Waiting(_))));
     phone.strava.offline = false;
     phone.run("stravaSync", &[]).unwrap();
+    assert_eq!(phone.strava_view().status, "1 ride on Strava, 1 to upload", "the ride that failed waits its backoff");
+    phone.later(30_000.0).run("stravaSync", &[]).unwrap();
     assert_eq!(phone.strava_view().status, "2 rides on Strava");
+}
+
+#[test]
+fn rides_strava_does_not_answer_back_off_and_the_screen_stops_asking() {
+    let mut phone = Phone::with_strava(Some(tokens(NOW_S + SIX_HOURS)));
+    phone.strava.offline = true;
+    phone.near().pass();
+    assert!(phone.strava_view().busy, "the other ride is still to try");
+    phone.run("stravaSync", &[]).unwrap();
+    assert_eq!(phone.strava.count("POST /api/v3/uploads"), 2);
+    assert!(!phone.strava_view().busy, "both wait out a backoff: the screen's task rests");
+    for _ in 0..5 {
+        phone.later(5_000.0).run("stravaSync", &[]).unwrap();
+    }
+    assert_eq!(phone.strava.count("POST /api/v3/uploads"), 2, "nothing in the first 30 s");
+    phone.later(5_000.0).device();
+    assert!(phone.strava_view().busy);
+    phone.run("stravaSync", &[]).unwrap();
+    phone.run("stravaSync", &[]).unwrap();
+    assert_eq!(phone.strava.count("POST /api/v3/uploads"), 4);
+    assert!(!phone.strava_view().busy);
+    phone.later(30_000.0).run("stravaSync", &[]).unwrap();
+    assert_eq!(phone.strava.count("POST /api/v3/uploads"), 4, "the second wait is a minute");
+    phone.strava.offline = false;
+    phone.later(30_000.0).run("stravaSync", &[]).unwrap();
+    phone.run("stravaSync", &[]).unwrap();
+    assert_eq!(phone.strava_view().status, "2 rides on Strava");
+}
+
+#[test]
+fn a_refresh_with_no_answer_waits_its_backoff_before_the_next() {
+    let mut phone = Phone::with_strava(Some(tokens(NOW_S + 60)));
+    phone.strava.offline = true;
+    phone.near().pass();
+    assert_eq!(phone.strava.count("POST /oauth/token"), 1);
+    assert!(!phone.strava_view().busy, "nothing to do until the refresh may go again");
+    phone.later(5_000.0).run("stravaSync", &[]).unwrap();
+    assert_eq!(phone.strava.count("POST /oauth/token"), 1);
+    phone.strava.offline = false;
+    phone.later(25_000.0).device();
+    assert!(phone.strava_view().busy);
+    phone.run("stravaSync", &[]).unwrap();
+    assert_eq!(phone.strava.count("POST /oauth/token"), 2);
+    assert_eq!(phone.stored_tokens().map(|t| t.refresh), Some("r2".into()));
+}
+
+#[test]
+fn a_ride_whose_file_is_gone_is_never_read_again() {
+    let mut phone = Phone::with_strava(None);
+    phone.near().pass();
+    phone.files.remove(&crate::sync::ride_file(RIDE16));
+    phone.run("stravaConnect", &[]).unwrap();
+    phone.run("stravaSync", &[]).unwrap();
+    let book = phone.book();
+    assert!(book.on_strava(RIDE17));
+    assert_eq!(book.gone, [RIDE16.to_string()].into());
+    assert!(book.next(&[RIDE16, RIDE17], &HashSet::new(), NOW_MS).is_none());
+    let v = phone.strava_view();
+    assert_eq!(v.status, "1 ride on Strava");
+    assert!(!v.busy, "nothing left to move on");
 }
 
 #[test]

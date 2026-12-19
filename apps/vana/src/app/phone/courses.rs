@@ -14,7 +14,7 @@ use vana_domain::kept::library::{self, Entry, Library, New, Replace, Source, Sto
 use vana_domain::ride::course::gpx;
 
 /// Bytes of an upload's `?name=` kept, decoded; the course keeps fewer.
-const QUERY_NAME: usize = 48;
+pub(super) const QUERY_NAME: usize = 48;
 
 /// How an uploaded course joins the library, and how the upload answers.
 #[derive(Clone, Copy)]
@@ -54,35 +54,43 @@ impl Adding {
             Some(id) => Replace::Course(id.parse().ok()?),
             None => Replace::Nothing,
         };
-        let mut adding = Self {
+        let (name, name_len) = query_name(query);
+        Some(Self {
             source,
             replace,
             activate: false,
             loaded: false,
-            ..Self::loaded()
-        };
-        let mut bytes = query_value(query, "name").unwrap_or("").bytes();
-        while let Some(byte) = bytes.next()
-            && usize::from(adding.name_len) < QUERY_NAME
-        {
-            let byte = match byte {
-                b'+' => b' ',
-                b'%' => {
-                    let hex = |byte: Option<u8>| (byte? as char).to_digit(16);
-                    let (high, low) = (hex(bytes.next()), hex(bytes.next()));
-                    high.zip(low).map_or(b'?', |(h, l)| (h * 16 + l) as u8)
-                }
-                byte => byte,
-            };
-            adding.name[usize::from(adding.name_len)] = byte;
-            adding.name_len += 1;
-        }
-        Some(adding)
+            name,
+            name_len,
+        })
     }
 
     fn name(&self) -> &[u8] {
         &self.name[..usize::from(self.name_len)]
     }
+}
+
+/// The `?name=` of `query`, URL-decoded, up to `QUERY_NAME` bytes, and how
+/// many.
+pub(super) fn query_name(query: &str) -> ([u8; QUERY_NAME], u8) {
+    let (mut name, mut len) = ([0; QUERY_NAME], 0u8);
+    let mut bytes = query_value(query, "name").unwrap_or("").bytes();
+    while let Some(byte) = bytes.next()
+        && usize::from(len) < QUERY_NAME
+    {
+        let byte = match byte {
+            b'+' => b' ',
+            b'%' => {
+                let hex = |byte: Option<u8>| (byte? as char).to_digit(16);
+                let (high, low) = (hex(bytes.next()), hex(bytes.next()));
+                high.zip(low).map_or(b'?', |(h, l)| (h * 16 + l) as u8)
+            }
+            byte => byte,
+        };
+        name[usize::from(len)] = byte;
+        len += 1;
+    }
+    (name, len)
 }
 
 /// A full library refuses a course that replaces none.

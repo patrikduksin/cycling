@@ -742,6 +742,48 @@ never replaces or rotates out a file of another version or shape; it is
 refused instead. `WORKOUT HISTORY INTERNAL|BULK id` reports one. A
 ride recovered after a power cut has no record.
 
+### Segments
+
+VANA keeps up to 100 starred Strava segments on the FILES volume
+([kept/segments.rs](../apps/vana-domain/src/kept/segments.rs)) and times
+them live while a ride records
+([ride/segment.rs](../apps/vana-domain/src/ride/segment.rs), whose module
+doc owns the offer, start, attempt and finish rules). At boot and when the
+card becomes ready VANA reads only the small index; the path of a segment
+loads into PSRAM when the rider accepts it.
+
+| Route | Answer |
+| --- | --- |
+| `GET /api/segments` | 200 `{"store","max":100,"segments":[...]}`, each `{"id","name","distance_m","pr_ms","crc"}`, oldest first: `id` a decimal string, `pr_ms` null when unknown, `crc` the lowercase hex CRC32 of the GPX body as received; `store` is `kept`, or why none is listed (`reading`, `unavailable`, `damaged`, `foreign`) |
+| `PUT /api/segments/<strava id>?name=<n>[&pr_ms=<ms>]` | GPX body: 201 and the entry, in place of a segment of that id; 409 `{"error":"segments_full","max":100}` for a new id when 100 are kept; 422 for no track or route of two points; 400 for a bad id or query or an empty body; 507 for a full FILES store; 503 without a card, memory or a working card, and 503 `{"error":"ride"}` while a ride records |
+| `DELETE /api/segments/<id>` | 204, or 404 `{"error":"segment"}` |
+
+A segment's name is the query's `name`, else the file's, else
+`SEGMENT <id>`, kept to 24 characters as a course's is. The upload streams
+through `ride::course::gpx` into a room of its own, keeping each point's
+`<ele>`, and is thinned to at most 256 points, each with its distance along
+and elevation (points without one take their neighbours' by distance).
+
+`segments.dat` is the index: magic `VSGI`, version 1, then 68-byte entries
+(Strava id, the path's key, its pack, the name, the first bearing, distance,
+PR, the GPX CRC32 and the start and end points) and a CRC32 trailer, at most
+6,812 bytes. The paths are in packs `segments-1.dat` to `segments-13.dat`,
+magic `VSGP`, version 1, at most 8 records of up to 4,112 bytes each (at
+most 32,904 bytes a pack), each record keyed by the CRC32 of its bytes. A
+change writes one pack whole, the emptiest, with the records the index
+lists there and the new one, then the index in its own atomic commit, so a
+power cut leaves the store before or after the change; a record no entry
+names is dropped when its pack is next written, and a removal writes only
+the index. 14 files at most, of the volume's 128. A store of another
+version is foreign: nothing is listed and nothing is written over it.
+
+The terminal's `SEGMENT` reports the store and the engine's state
+(`idle`, `offered`, `armed`, `active` with the elapsed time, distance along
+and to go, the time against the PR's pace and the grade, `finished` with the
+elapsed time, distance and the difference from the PR, or `abandoned`).
+`SEGMENT ACCEPT` and `SEGMENT DISCARD` answer an offer as the device's
+buttons will.
+
 ## What this does not prove
 
 - A sudden power loss or reset can lose the uncommitted batch of up to four samples.

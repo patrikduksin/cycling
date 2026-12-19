@@ -41,6 +41,12 @@
 //!   active one when the library is full (the oldest without one), and
 //!   `DELETE` removes the active course.
 //!
+//! Starred Strava segments for live timing, up to 100, are a store of their
+//! own (`kept::segments`, `phone::segments`): `GET /api/segments` lists
+//! them, `PUT /api/segments/<strava id>?name=&pr_ms=` adds one from a GPX
+//! body in place of the one of that id, and `DELETE /api/segments/<id>`
+//! removes one.
+//!
 //! A workout, `PUT
 //! /api/workouts`, is one codec file (`workout::codec`): at most
 //! `ENCODED_MAX` bytes gathered in `Work`, then decoded, validated and stored
@@ -103,6 +109,7 @@ pub(in crate::app) use retire::CardLog;
 use retire::Retired;
 pub(in crate::app) mod rides;
 mod screens;
+mod segments;
 mod wifi;
 
 const PASSWORD_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -264,6 +271,21 @@ enum Job {
         received: u32,
         gpx: gpx::Gpx,
         adding: Adding,
+    },
+    /// A segment streaming in: `received` of the request's body bytes and
+    /// their CRC.
+    Segment {
+        id: u32,
+        received: u32,
+        gpx: gpx::Gpx,
+        crc: firmware_services::checksum::Crc32,
+        adding: segments::Adding,
+    },
+    /// The segment list: the head is sent, then entries from `next`.
+    Segments {
+        id: u32,
+        next: u8,
+        first: bool,
     },
     /// A workout gathering in `Work::workout`: `received` of the request's
     /// body bytes, which are kept only up to `ENCODED_MAX`.
@@ -764,6 +786,7 @@ impl Runtime {
                 }
             }
             Job::Course { id, .. }
+            | Job::Segment { id, .. }
             | Job::Workout { id, .. }
             | Job::ScreenBody { id, .. }
             | Job::Wifi { id, .. } => {
@@ -777,6 +800,7 @@ impl Runtime {
             | Job::Activities { .. }
             | Job::ScreenSave { .. }
             | Job::Listing { .. }
+            | Job::Segments { .. }
             | Job::Traces { .. } => {}
         }
     }
@@ -889,6 +913,8 @@ impl Runtime {
             | Job::Activities { id, .. }
             | Job::Fit { id, .. }
             | Job::Course { id, .. }
+            | Job::Segment { id, .. }
+            | Job::Segments { id, .. }
             | Job::Workout { id, .. }
             | Job::ScreenBody { id, .. }
             | Job::ScreenSave { id }
@@ -1023,6 +1049,16 @@ impl Runtime {
                 }
             }
             _ if path == "/api/courses" || path.starts_with("/api/courses/") => {
+                self.reply(id, 405, None);
+            }
+            (Method::Get, "/api/segments") => self.segments_reply(id, bulk, now),
+            (Method::Put | Method::Post, _) if path.starts_with("/api/segments/") => {
+                self.start_segment(request);
+            }
+            (Method::Delete, _) if path.starts_with("/api/segments/") => {
+                self.remove_segment(request, bulk, now);
+            }
+            _ if path == "/api/segments" || path.starts_with("/api/segments/") => {
                 self.reply(id, 405, None);
             }
             (Method::Get, "/api/workouts") => self.workouts_reply(id, bulk),
@@ -1382,6 +1418,8 @@ impl Runtime {
             Job::Activities { .. } => self.progress_activities(server),
             Job::Fit { .. } => self.progress_fit(server, store, bulk),
             Job::Course { .. } => self.progress_course(server, bulk, now),
+            Job::Segment { .. } => self.progress_segment(server, bulk, now),
+            Job::Segments { .. } => self.progress_segments(server),
             Job::Workout { .. } => self.progress_workout(server, bulk, now),
             Job::ScreenBody { .. } => self.progress_screen_body(server, now),
             Job::ScreenSave { .. } => self.progress_screen_save(),

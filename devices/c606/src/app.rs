@@ -187,12 +187,44 @@ fn ride_track() -> Option<&'static mut vana::app::RideTrack> {
     Some(track)
 }
 
+/// The kept segments' index (7 KiB), a segment upload's course and path as
+/// it streams in (48 KiB) and the path of the segment being ridden (4 KiB),
+/// in PSRAM. Without PSRAM VANA keeps no segments: `None` then.
+fn segments() -> Option<&'static mut vana::app::SegmentWork> {
+    use vana::app::{SegmentRoom, SegmentWork};
+    let room = zeroed_external(core::alloc::Layout::new::<SegmentRoom>());
+    if room.is_null() {
+        log::warn!("segments: no PSRAM for their room");
+        return None;
+    }
+    // SAFETY: the block holds a `SegmentRoom` at its alignment, all zero
+    // bytes, which is a valid `SegmentRoom`. It is never deallocated and
+    // this is its only reference.
+    let room = unsafe { &mut *room.cast::<SegmentRoom>() };
+    let state = core::alloc::Layout::new::<SegmentWork>();
+    // SAFETY: `SegmentWork` has a non-zero size; the block is never freed.
+    let work = unsafe { device::drivers::psram::allocate_external(state) }.cast::<SegmentWork>();
+    if work.is_null() {
+        log::warn!("segments: no PSRAM for their state");
+        return None;
+    }
+    // SAFETY: the allocator returned a block with `SegmentWork`'s size and
+    // alignment. It is initialized by this write, never deallocated, and
+    // this is its only reference.
+    let work = unsafe {
+        work.write(SegmentWork::new(room));
+        &mut *work
+    };
+    Some(work)
+}
+
 /// The working memory VANA runs on, in PSRAM. Without a block VANA does
 /// without its feature: the trace says which it has.
 struct Working {
     terrain: Option<&'static mut vana::app::Terrain>,
     track: Option<&'static mut vana::app::RideTrack>,
     phone: Option<&'static mut vana::app::PhoneWork>,
+    segments: Option<&'static mut vana::app::SegmentWork>,
 }
 
 impl Working {
@@ -201,6 +233,7 @@ impl Working {
             terrain: self.terrain.is_some(),
             track: self.track.is_some(),
             phone: self.phone.is_some(),
+            segments: self.segments.is_some(),
         }
     }
 
@@ -214,6 +247,9 @@ impl Working {
         if let Some(work) = self.phone.take() {
             sdk.attach_phone(work);
         }
+        if let Some(work) = self.segments.take() {
+            sdk.attach_segments(work);
+        }
     }
 }
 
@@ -226,10 +262,12 @@ fn working_memory() -> &'static mut Working {
     // SAFETY: a new `PhoneWork` is plain data: indexes, keys and buffers,
     // with no `Drop`, no cells and nothing it owns.
     let phone = unsafe { device::drivers::psram::place_copy(&PHONE_WORK) };
+    let segments = segments();
     external(|| Working {
         terrain,
         track,
         phone,
+        segments,
     })
 }
 

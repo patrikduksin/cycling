@@ -19,10 +19,14 @@ use vana_domain::ride::course::stored::{self, Finder, Finding};
 use vana_domain::ride::course::turns::Turn;
 use vana_domain::ride::course::{self, Course};
 use vana_domain::ride::current::{Outing, Ride};
+use vana_domain::ride::geo::Frame;
 use vana_domain::ride::journal::Read;
 use vana_domain::ride::log::{Slot, Status, decode};
 use vana_domain::ride::medium::Medium;
 use vana_draw::chrome::{Toast, Tone};
+
+/// The ride's frame, then its last fix: where, when taken and the heading.
+pub(super) type LastFix = (Frame, (f32, f32), u64, Option<u16>);
 
 pub use vana_domain::ride::breadcrumb::Crumb;
 
@@ -178,6 +182,14 @@ impl RideTrack {
                 work.cuts = work.cuts.saturating_add(1);
             }
         }
+    }
+
+    /// The ride's frame and its last fix, for live segments.
+    pub(super) fn last_fix(&self) -> Option<LastFix> {
+        let frame = self.breadcrumb.frame()?;
+        let at = self.breadcrumb.position()?;
+        let taken = self.breadcrumb.position_taken_ms()?;
+        Some((frame, at, taken, self.breadcrumb.heading()))
     }
 
     fn timed(

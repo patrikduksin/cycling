@@ -1563,6 +1563,10 @@ impl Session {
             ));
             sdk.attach_track(Box::leak(track));
         }
+        if memory.segments {
+            let room = Box::leak(Box::new(vana::app::SegmentRoom::new()));
+            sdk.attach_segments(Box::leak(Box::new(vana::app::SegmentWork::new(room))));
+        }
         let trace = Trace::new(
             Start {
                 device: model.name,

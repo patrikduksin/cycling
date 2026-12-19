@@ -8,12 +8,14 @@ use device_api::bulk::{Error as MediaError, ReadWrite};
 
 /// The working memory composition gave VANA at power-on. Without each
 /// block VANA does without its feature: no terrain cache is NO MAP on the
-/// climb page, no breadcrumb is NO TRACK and no course.
+/// climb page, no breadcrumb is NO TRACK and no course, and no segments'
+/// room keeps no segments. A trace from before a block reads it as absent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
     pub terrain: bool,
     pub track: bool,
     pub phone: bool,
+    pub segments: bool,
 }
 
 impl Memory {
@@ -21,6 +23,7 @@ impl Memory {
         terrain: true,
         track: true,
         phone: true,
+        segments: true,
     };
 }
 
@@ -203,7 +206,7 @@ pub fn generations(bulk: &mut impl ReadWrite, sector: &mut volume::Sector) -> Ge
 
 impl Wire<'_> for Memory {
     fn put(&self, w: &mut Writer) {
-        let bits = [self.terrain, self.track, self.phone];
+        let bits = [self.terrain, self.track, self.phone, self.segments];
         let byte = bits
             .iter()
             .enumerate()
@@ -217,6 +220,7 @@ impl Wire<'_> for Memory {
             terrain: bit(0),
             track: bit(1),
             phone: bit(2),
+            segments: bit(3),
         }
     }
 }

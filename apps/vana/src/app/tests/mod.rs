@@ -21,6 +21,7 @@ mod phone;
 mod phone_page;
 mod phone_retention;
 mod phone_revision;
+mod phone_segments;
 mod phone_time;
 mod phone_traces;
 mod power;

@@ -47,6 +47,7 @@ mod riding;
 mod routes_page;
 mod saver_mode;
 mod screens;
+mod segments;
 mod sensor_batteries;
 mod sensors;
 mod storage;

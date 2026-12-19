@@ -48,6 +48,8 @@ mod ride_control;
 mod rides_page;
 mod routes_page;
 mod seen;
+mod segments;
+pub use segments::{SegmentRoom, SegmentWork};
 mod sheet;
 mod storage;
 mod sync;
@@ -123,6 +125,8 @@ pub struct Runtime {
     done: crate::screens::done::Done,
     alerts: vana_domain::ride::alerts::Alerts,
     track: Option<&'static mut course::RideTrack>,
+    /// The segments kept and the live one; without their block none is.
+    segments: Option<&'static mut segments::SegmentWork>,
     /// The screens the rider changed. Until the device attaches their memory
     /// there are none, and every screen shows its built-in.
     overrides: Option<&'static mut overrides::Overrides>,
@@ -188,6 +192,9 @@ impl firmware_services::why::State for Runtime {
         if let Some(track) = &self.track {
             out.owner("track", &**track);
         }
+        if let Some(segments) = &self.segments {
+            out.owner("segments", &**segments);
+        }
         out.owner("reported", &self.reported);
         out.owner("composition", &self.composition);
         out.field("profile_editing", &self.profile_editing);
@@ -241,6 +248,7 @@ impl Runtime {
             done: crate::screens::done::Done::DEFAULT,
             alerts: vana_domain::ride::alerts::Alerts::new(),
             track: None,
+            segments: None,
             overrides: None,
             reported: seen::Reported::new(),
             storage_worked: false,
@@ -486,8 +494,10 @@ impl Runtime {
         self.record(store, bulk, now, sample);
         self.service_workouts(bulk, now);
         self.service_course(bulk, now);
+        self.service_segments(bulk, now);
         self.service_routes(bulk, now);
         self.observe_track(store, bulk, now);
+        self.observe_segments(now);
         self.storage_worked = store.touched || bulk.touched;
     }
 }

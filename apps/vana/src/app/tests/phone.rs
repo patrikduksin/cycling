@@ -504,7 +504,7 @@ fn a_session_does_not_open_during_a_ride() {
 pub(super) struct Upload {
     pub(super) runtime: Runtime,
     pub(super) journal: Journal,
-    transport: Transport,
+    pub(super) transport: Transport,
     radio: Radio2,
     pub(super) files: vana_domain::testing::Region,
     /// The sensors of the ride it saved, for a ride to start.
@@ -532,7 +532,7 @@ impl Upload {
         upload
     }
 
-    fn step(&mut self) {
+    pub(super) fn step(&mut self) {
         self.now += 20;
         self.runtime.serve_phone(
             &mut self.transport,
@@ -1395,7 +1395,7 @@ fn holding_move_on_a_map_just_opened_stops_following() {
     }
 }
 
-const BOND: Bond = Bond([0x5a; Bond::BYTES]);
+pub(super) const BOND: Bond = Bond([0x5a; Bond::BYTES]);
 
 /// A paired `runtime` serving its phone over Bluetooth, with no session;
 /// the phone's link is advertising, as read from the second pass.

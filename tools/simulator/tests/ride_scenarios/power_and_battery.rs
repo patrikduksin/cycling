@@ -333,6 +333,33 @@ fn an_unsaved_brightness_change_is_reported_before_turning_off() {
     assert_eq!(sim.device.shell.settings.brightness, 70);
 }
 
+/// A ride left recording or paused for ten idle minutes: the warning, then
+/// VANA ends and saves the ride, and only then turns off.
+#[test]
+fn an_idle_ride_is_saved_before_the_device_turns_off() {
+    use vana::app::{AUTO_OFF_MS, AUTO_OFF_WARNING_MS};
+    for paused in [false, true] {
+        let mut sim = Sim::new().boot();
+        sim.set_battery(60, false);
+        sim.start_ride();
+        if paused {
+            sim.pause_ride();
+        }
+        sim.advance(AUTO_OFF_MS - AUTO_OFF_WARNING_MS + seconds(2));
+        sim.expect_text("PRESS ANY BUTTON");
+        assert!(!sim.is_off());
+        sim.checkpoint("idle ride: off warning");
+        sim.advance(AUTO_OFF_WARNING_MS + seconds(10));
+        assert!(
+            sim.is_off(),
+            "idle ride kept the device on, paused={paused}"
+        );
+        sim.turn_on();
+        let (_, status) = sim.command("RIDE STATUS");
+        assert!(status.contains(" rides=1 "), "paused={paused}: {status}");
+    }
+}
+
 #[test]
 fn a_press_during_the_idle_warning_keeps_the_device_on() {
     use vana::app::{AUTO_OFF_MS, AUTO_OFF_WARNING_MS};

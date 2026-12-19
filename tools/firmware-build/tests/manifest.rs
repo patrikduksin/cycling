@@ -235,9 +235,9 @@ fn a_manifest_that_breaks_a_rule_is_refused_naming_it() {
             Box::new(|t: String| {
                 t.replace("within = \"ota_1\"", "within = \"coredump\"")
                     .replace("0xD98000", "0x10000")
-                    .replace("0xD96000", "0x18000")
-                    .replace("0xE98000", "0x1A000")
-                    .replace("size = 0x100000", "size = 0x8000")
+                    .replace("0xD96000", "0x16000")
+                    .replace("0xE98000", "0x18000")
+                    .replace("size = 0x100000", "size = 0x6000")
             }),
             "exactly one application slot",
         ),

@@ -3,6 +3,7 @@ use super::home::{Home, Strip};
 use super::phone::Shown;
 use super::power::Sheet;
 use super::ride::{ClimbLent, RidePage};
+use super::rides::At;
 use super::sensors::Menu;
 use super::workout::{Page, View};
 use crate::clock::Local;
@@ -143,7 +144,97 @@ const PAGES: &[(&str, &str, Fill)] = &[
         phone(v, Shown::Paired { connected: true });
     }),
     ("phone", "forget", |v| phone(v, Shown::Forget)),
+    ("profile", "unset", |v| profile(v, None)),
+    ("profile", "editing-ftp", |v| {
+        v.rider = vana_domain::ride::rider::Rider::decode([72, 41, 0]).unwrap_or_default();
+        profile(v, Some(super::profile::Field::Ftp));
+    }),
+    ("rides", "empty", |v| rides(v, At::List, 0)),
+    ("rides", "list", |v| rides(v, At::List, 9)),
+    ("rides", "ride", |v| rides(v, At::Ride, 9)),
+    ("rides", "unsaved", |v| rides(v, At::Ride, 1)),
+    ("rides", "delete", |v| rides(v, At::Asking, 9)),
+    ("routes", "empty", |v| routes(v, super::routes::At::List, 0)),
+    ("routes", "three", |v| routes(v, super::routes::At::List, 3)),
+    ("routes", "full", |v| routes(v, super::routes::At::List, 5)),
+    ("routes", "route", |v| {
+        routes(v, super::routes::At::Route, 3)
+    }),
 ];
+
+/// The ROUTES page at `at` over `count` routes, the second loaded and
+/// opened, its outline a loop north-east of a rider 2 km away.
+fn routes(view: &mut View<'static>, at: super::routes::At, count: usize) {
+    use super::routes::{Facts, Outline, Shown, Start, Tag};
+    use vana_domain::ride::course::Point;
+    let route = |n: usize| {
+        let mut facts = Facts::EMPTY;
+        facts.distance_m = 42_100 + n as u32 * 7_300;
+        facts.ascent_m = 512 - n as u32 * 90;
+        facts.tag = [Tag::Gpx, Tag::Strava, Tag::Segment][n % 3];
+        facts.active = n == 1;
+        facts.set_name(["Morning loop", "Col de la Croix-de-Fer", "Lakeside"][n % 3]);
+        facts
+    };
+    let points: std::vec::Vec<Point> = (0..24)
+        .filter_map(|n| {
+            let turn = n as f32 / 24.0 * core::f32::consts::TAU;
+            Point::new(
+                476_000_000 + (libm::sinf(turn) * 150_000.0) as i32,
+                85_000_000 + (libm::cosf(turn) * 250_000.0) as i32,
+            )
+        })
+        .collect();
+    let shown = |outline| Shown {
+        at,
+        rows: (0..count).map(route).collect(),
+        focus: 1.min(count.saturating_sub(1)),
+        route: route(1),
+        start: Start::Away {
+            metres: 2_300,
+            towards: "NE",
+        },
+        outline,
+    };
+    view.page = Page::Routes;
+    view.show_routes(leak(shown(Outline::EMPTY)));
+    view.compose_main();
+    let rect = view
+        .composed()
+        .and_then(|laid| laid.box_of(crate::compose::registry::ROUTE_MAP));
+    let mut outline = Outline::EMPTY;
+    if let Some(rect) = rect {
+        outline.lay(&points, Some((475_900_000, 84_800_000)), rect);
+    }
+    view.show_routes(leak(shown(outline)));
+}
+
+/// The RIDES page at `at` over `count` rides, the second focused; a single
+/// ride is one the phone has not confirmed.
+fn rides(view: &mut View<'static>, at: At, count: usize) {
+    use super::rides::{Facts, ROWS, Shown};
+    let ride = |n: usize| Facts {
+        start: Some(1_797_292_800 + 9 * 3600 - n as u64 * 86_400),
+        active_s: 3_723 + n as u32 * 600,
+        distance_m: Some(24_300 + n as u32 * 1_000),
+        ascent_m: n.is_multiple_of(2).then_some(312),
+        avg_power: Some(201),
+        normalized_power: Some(214),
+        avg_heart_bpm: (!n.is_multiple_of(3)).then_some(141),
+        unsaved: count == 1,
+    };
+    let focus = 1.min(count.saturating_sub(1));
+    view.page = Page::Rides;
+    view.show_rides(leak(Shown {
+        at,
+        rows: (0..count.min(ROWS)).map(ride).collect(),
+        first: 0,
+        focus,
+        count,
+        reading: false,
+        ride: ride(focus),
+    }));
+}
 
 const GOES: &[(&str, Goes)] = &[
     ("rides-and-settings", Goes::RidesAndSettings),
@@ -205,6 +296,11 @@ fn ride(view: &mut View<'static>, page: RidePage, state: Status) {
 fn phone(view: &mut View<'static>, shown: Shown) {
     view.page = Page::Phone;
     view.show_phone(shown);
+}
+
+fn profile(view: &mut View<'static>, editing: Option<super::profile::Field>) {
+    view.page = Page::Profile;
+    view.show_profile(editing, crate::screens::sheet::PhoneRow::Paired);
 }
 
 fn fresh(device: &'static Device, light: bool) -> View<'static> {

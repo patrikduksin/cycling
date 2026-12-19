@@ -1,5 +1,6 @@
-//! An upload empties the course while it streams in, so one that fails or is
-//! cut off reads the stored course back.
+//! The loaded course is the library's active one (`kept::library`). An
+//! upload empties it while it streams in, so one that fails, is cut off or
+//! is not made active reads the active course back.
 use super::Runtime;
 use super::cues::Cue;
 pub use crate::screens::ride::MapFrame;
@@ -7,12 +8,13 @@ use crate::screens::ride::map::Ground;
 use crate::screens::ride::{Fetched, FilledMap, MapCache, MapZoom, Track};
 use device_api::bulk::ReadWrite;
 use vana_domain::kept;
-use vana_domain::kept::course::{Kept, Seen};
+use vana_domain::kept::library::{Entry, Kept, Library, New, Refusal, Seen};
 use vana_domain::ride::breadcrumb::rebuild::Rebuild;
 use vana_domain::ride::breadcrumb::{Breadcrumb, Fix};
 use vana_domain::ride::course::follow::{Follower, Input};
 use vana_domain::ride::course::nav::{Event, Navigation, Sign};
 use vana_domain::ride::course::route_leg::{self, RouteLeg};
+use vana_domain::ride::course::start::{self, ToStart};
 use vana_domain::ride::course::stored::{self, Finder, Finding};
 use vana_domain::ride::course::turns::Turn;
 use vana_domain::ride::course::{self, Course};
@@ -110,6 +112,8 @@ pub struct RideTrack {
     resume: Resume,
     pub(super) work: MapWork,
     pub(super) since_attached: MapWork,
+    /// The ride's active time when following the course began this ride.
+    followed_from_ms: Option<u64>,
 }
 
 #[cfg(not(target_os = "none"))]
@@ -152,6 +156,7 @@ impl RideTrack {
             resume: Resume::None,
             work: MapWork::default(),
             since_attached: MapWork::default(),
+            followed_from_ms: None,
         }
     }
 
@@ -219,6 +224,29 @@ impl Runtime {
             .filter(|course| !course.is_empty())
     }
 
+    /// The courses kept and which one is active, as last read or changed;
+    /// none without room for a course in memory.
+    pub fn courses(&self) -> Option<&Library> {
+        self.track.as_deref().map(|track| track.kept.library())
+    }
+
+    /// Make the kept course `id`, or none, the loaded course, which a ride
+    /// follows from then on.
+    pub fn select_course(
+        &mut self,
+        media: &mut impl ReadWrite,
+        id: Option<u32>,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        let Some(track) = self.track.as_deref_mut() else {
+            return Err(Refusal::Store(kept::StoreError::Unavailable));
+        };
+        let result = track.kept.select(media, track.course, id, now);
+        course_changed(track, media);
+        self.display.redraw();
+        result
+    }
+
     /// Without a track the map says NO TRACK and no course loads.
     pub fn attach_track(&mut self, track: &'static mut RideTrack) {
         self.track = Some(track);
@@ -250,6 +278,7 @@ impl Runtime {
         if riding && outing != state.outing {
             state.breadcrumb.reset();
             state.follower.handle(Input::NewRide);
+            state.followed_from_ms = None;
             state.zoom = MapZoom::default();
             state.resume = match state.resume {
                 Resume::Waiting { medium, ride_id } if medium == self.ride.shown() => {
@@ -333,6 +362,28 @@ impl Runtime {
         let Some(event) = event else {
             return;
         };
+        let active_ms = self.ride.active_ms(now);
+        match event {
+            Event::Following => state.followed_from_ms = Some(active_ms),
+            Event::Arrived => {
+                let secs = state
+                    .followed_from_ms
+                    .map_or(0, |from| active_ms.saturating_sub(from) / 1000);
+                let course_m = state.course.length_m();
+                let distance_m = self
+                    .courses()
+                    .and_then(Library::active)
+                    .map(|entry| entry.distance_m)
+                    .filter(|&m| m > 0)
+                    .or(Some(course_m).filter(|&m| m > 0));
+                self.route_note = Some(RouteNote {
+                    at: now,
+                    distance_m,
+                    secs: u32::try_from(secs).unwrap_or(u32::MAX),
+                });
+            }
+            _ => {}
+        }
         if event == Event::Following {
             let toast = Toast::new("FOLLOWING COURSE", Tone::Good);
             self.navigation.show(toast, NUDGE_MS, now);
@@ -370,8 +421,10 @@ impl Runtime {
 /// found by the scan when none of its own are there.
 pub(super) fn course_changed(track: &mut RideTrack, media: &mut impl ReadWrite) {
     let course = &*track.course;
-    let mut read =
-        |turns: &mut [Turn]| match kept::course::load_turns(media, course::key(course), turns) {
+    let files = track.kept.active_files();
+    let mut read = |turns: &mut [Turn]| {
+        let files = files?;
+        match kept::course::load_turns(media, files, course::key(course), turns) {
             Ok(Some(stored)) => {
                 log::info!(
                     target: "sdk.course",
@@ -389,7 +442,8 @@ pub(super) fn course_changed(track: &mut RideTrack, media: &mut impl ReadWrite) 
                 log::warn!(target: "sdk.course", "turns_not_read error={error:?}");
                 None
             }
-        };
+        }
+    };
     track.follower.handle(Input::Course {
         points: course.points(),
         frame: track.breadcrumb.frame(),
@@ -403,31 +457,44 @@ fn place_course(track: &mut RideTrack, media: &mut impl ReadWrite) {
     }
 }
 
-/// Store the turns `found` while the course uploaded beside it, or,
-/// with none to trust, remove what is there.
-pub(super) fn save_turns(
+/// Add the course uploaded into memory to the library, with the turns
+/// `found` as it uploaded (none to trust stores none). Made active, it is
+/// the loaded course; otherwise the active course is read back.
+pub(super) fn keep_upload(
     track: &mut RideTrack,
     media: &mut impl ReadWrite,
     found: Option<stored::Found>,
-) {
-    let key = course::key(track.course);
-    let result = match found {
-        Some(found) => {
-            log::info!(
-                target: "phone",
-                "VANA_PHONE course_turns count={} full={} reach={}",
-                found.count,
-                found.full,
-                found.reach
-            );
-            let turns = &track.follower.upload_room()[..found.count];
-            kept::course::save_turns(media, key, turns, found.full)
-        }
-        None => kept::course::delete_turns(media),
-    };
-    if let Err(error) = result {
-        log::warn!(target: "phone", "VANA_PHONE course_turns_not_saved error={error:?}");
+    new: New,
+    now: u64,
+) -> Result<Entry, Refusal> {
+    let turns = found.map(|found| {
+        log::info!(
+            target: "phone",
+            "VANA_PHONE course_turns count={} full={} reach={}",
+            found.count,
+            found.full,
+            found.reach
+        );
+        (&track.follower.upload_room()[..found.count], found.full)
+    });
+    let entry = track.kept.add(media, track.course, turns, new, now)?;
+    course_changed(track, media);
+    Ok(entry)
+}
+
+/// Remove the kept course `id`; removing the active one leaves no course
+/// loaded.
+pub(super) fn remove_kept(
+    track: &mut RideTrack,
+    media: &mut impl ReadWrite,
+    id: u32,
+) -> Result<Entry, Refusal> {
+    let loaded = !track.course.is_empty();
+    let entry = track.kept.remove(media, track.course, id)?;
+    if loaded && track.course.is_empty() {
+        course_changed(track, media);
     }
+    Ok(entry)
 }
 
 /// The course to build from an upload, and what finds its turns into
@@ -455,6 +522,7 @@ pub(super) fn refresh_map(
     light: bool,
     clock: Option<fn() -> u64>,
 ) {
+    let to_start = to_start_of(track);
     let Some(state) = track.as_deref_mut() else {
         return;
     };
@@ -471,6 +539,7 @@ pub(super) fn refresh_map(
         leg: state.route_leg.end(),
         guidance: state.follower.shown(now).guidance,
         left_m: state.follower.to_end_m(),
+        to_start: to_start.is_some(),
         reach: state.zoom.reach(),
         radar,
         light,
@@ -506,6 +575,53 @@ pub(super) fn sign_of(track: &Option<&'static mut RideTrack>, now: u64) -> Sign 
     track
         .as_deref()
         .map_or(Sign::None, |state| state.follower.shown(now).sign)
+}
+
+/// The way to the course's start while it may still be joined and is not
+/// followed, from the rider's last fix, once that is over `start::NEAR_M`
+/// from it.
+pub(super) fn to_start_of(track: &Option<&'static mut RideTrack>) -> Option<ToStart> {
+    let state = track.as_deref()?;
+    if !state.follower.joinable() || state.follower.following() {
+        return None;
+    }
+    let first = state.follower.course().last()?;
+    let here = state.breadcrumb.position()?;
+    start::to_start(here, state.breadcrumb.heading(), (first.east, first.north))
+}
+
+/// A course ended: when, its length if known and the ride time from
+/// following it to its end, which ROUTE COMPLETE names for
+/// `COMPLETE_NOTE_MS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RouteNote {
+    pub at: u64,
+    pub distance_m: Option<u32>,
+    pub secs: u32,
+}
+
+/// How long ROUTE COMPLETE shows, with the course's length and time under it.
+pub(super) const COMPLETE_NOTE_MS: u64 = 5_000;
+
+/// The line under ROUTE COMPLETE at `now`, `5.3 KM · 12:04`, or the time
+/// alone for a course of unknown length; nothing once the note is over.
+pub(super) fn complete_note(note: &RouteNote, now: u64) -> Option<heapless::String<20>> {
+    use core::fmt::Write;
+    let since = now.checked_sub(note.at)?;
+    if since >= COMPLETE_NOTE_MS {
+        return None;
+    }
+    let mut text = heapless::String::new();
+    if let Some(distance_m) = note.distance_m {
+        let tenths = distance_m.saturating_add(50) / 100;
+        let _ = write!(text, "{}.{} KM · ", tenths / 10, tenths % 10);
+    }
+    let (h, m, s) = (note.secs / 3600, note.secs / 60 % 60, note.secs % 60);
+    let _ = match h {
+        0 => write!(text, "{m}:{s:02}"),
+        h => write!(text, "{h}:{m:02}:{s:02}"),
+    };
+    Some(text)
 }
 
 pub(super) fn course_placed(track: &Option<&'static mut RideTrack>) -> bool {

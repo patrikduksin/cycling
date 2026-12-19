@@ -3,7 +3,7 @@
 //! Swift module hands back each response whole, and this module reads its
 //! status, its body and the JSON in it, then words it for the view.
 
-use crate::shapes::{Ride, Rides, Today};
+use crate::shapes::{Profile, Ride, Rides, Today};
 use serde::Deserialize;
 
 /// An HTTP response the device sent: its status and its body, cut to its
@@ -44,10 +44,24 @@ fn success(raw: &str) -> Result<Reply<'_>, String> {
 
 /// The body of a 2xx response, or why there is none.
 pub fn body(raw: &str) -> Result<&str, String> {
-    let r = success(raw)?;
-    match r.length {
-        Some(n) => r.body.get(..n).ok_or_else(|| "the bike computer's reply was cut short".into()),
-        None => Ok(r.body),
+    success(raw)?.whole()
+}
+
+impl<'a> Reply<'a> {
+    pub(crate) fn whole(&self) -> Result<&'a str, String> {
+        match self.length {
+            Some(n) => self.body.get(..n).ok_or_else(|| "the bike computer's reply was cut short".into()),
+            None => Ok(self.body),
+        }
+    }
+
+    /// The `error` word of a refusal's JSON body, or `""`.
+    pub(crate) fn error(&self) -> String {
+        #[derive(Deserialize)]
+        struct Refused {
+            error: String,
+        }
+        self.whole().ok().and_then(|b| serde_json::from_str::<Refused>(b).ok()).map(|r| r.error).unwrap_or_default()
     }
 }
 
@@ -76,6 +90,15 @@ struct Activity {
     gps: bool,
     power: bool,
     heart: bool,
+    // An older firmware sends none of these.
+    #[serde(default)]
+    avg_power: Option<f64>,
+    #[serde(default)]
+    np: Option<f64>,
+    #[serde(default)]
+    avg_hr: Option<f64>,
+    #[serde(default)]
+    ascent_m: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -108,16 +131,20 @@ fn ride(r: Activity, utc_offset_min: i64) -> Ride {
     let recorded: Vec<&str> =
         [(r.gps, "GPS"), (r.power, "Power"), (r.heart, "Heart rate")].into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
     Ride {
-        title: local.as_ref().map_or(format!("Ride {}", r.ride), |c| format!("{} {} {}, {}", c.weekday(), c.day, c.month_name(), c.clock())),
+        title: local.as_ref().map_or(format!("Ride {}", r.ride), Civil::title),
         subtitle: match &distance {
             Some(km) => format!("{} · {km}", duration(r.duration_s)),
             None => duration(r.duration_s),
         },
-        date: local.as_ref().map_or("Unknown".into(), |c| format!("{} {} {} {}", c.weekday(), c.day, c.month_name(), c.year)),
+        date: local.as_ref().map_or("Unknown".into(), Civil::date),
         start: local.as_ref().map_or("Unknown".into(), Civil::clock),
         moving: duration(r.duration_s),
         distance: distance.unwrap_or_else(|| "Not recorded".into()),
         speed: average_speed(r.distance_m, r.duration_s).unwrap_or_else(|| "Not recorded".into()),
+        average_power: measured(r.avg_power, "W"),
+        normalized_power: measured(r.np, "W"),
+        average_heart: measured(r.avg_hr, "bpm"),
+        climb: measured(r.ascent_m, "m"),
         recorded: if recorded.is_empty() { "Time only".into() } else { recorded.join(", ") },
         file: match &local {
             Some(c) => format!("vana-{:04}-{:02}-{:02}-{}-ride{}.fit", c.year, c.month, c.day, c.clock().replace(':', ""), r.ride),
@@ -126,7 +153,137 @@ fn ride(r: Activity, utc_offset_min: i64) -> Ride {
         id: r.id,
         power: r.power,
         heart: r.heart,
+        phone: false,
     }
+}
+
+/// A ride kept only on the phone, by the name it is kept under: its
+/// numbers and charts come from its file, on the ride's page.
+pub fn phone_ride(name: &str, utc_offset_min: i64) -> Ride {
+    let (start, number) = crate::sync::order(name);
+    let local = start.map(|s| Civil::of(s + utc_offset_min * 60));
+    let unknown = || "—".to_string();
+    Ride {
+        id: crate::sync::phone_id(name),
+        title: local.as_ref().map_or(format!("Ride {number}"), Civil::title),
+        subtitle: "On phone".into(),
+        power: false,
+        heart: false,
+        date: local.as_ref().map_or("Unknown".into(), Civil::date),
+        start: local.as_ref().map_or("Unknown".into(), Civil::clock),
+        moving: unknown(),
+        distance: unknown(),
+        speed: unknown(),
+        average_power: unknown(),
+        normalized_power: unknown(),
+        average_heart: unknown(),
+        climb: unknown(),
+        recorded: unknown(),
+        file: match &local {
+            Some(c) => format!("vana-{:04}-{:02}-{:02}-{}-ride{number}.fit", c.year, c.month, c.day, c.clock().replace(':', "")),
+            None => format!("vana-ride{number}.fit"),
+        },
+        phone: true,
+    }
+}
+
+/// A whole number and its unit, or a dash for one the ride did not measure.
+pub(crate) fn measured(value: Option<f64>, unit: &str) -> String {
+    value.map_or("—".into(), |v| format!("{v:.0} {unit}"))
+}
+
+/// `DELETE /api/activities/{id}`: the device hid the ride, or why not.
+pub fn hidden(raw: &str) -> Result<(), String> {
+    let r = response(raw)?;
+    if (200..300).contains(&r.status) {
+        return Ok(());
+    }
+    Err(match (r.status, r.error().as_str()) {
+        (404, _) => "The bike computer no longer has this ride.".into(),
+        (405, _) => "This bike computer's firmware can't delete rides".into(),
+        (409, "busy") => "The bike computer is still deleting another ride. Try again in a moment.".into(),
+        (409, "ride") => "The bike computer is recording a ride. Delete this one after the ride.".into(),
+        (409, "unsaved") => "This ride hasn't synced yet. Sync it, then delete it.".into(),
+        (503, _) => "The bike computer is still looking for rides. Try again in a moment.".into(),
+        (s, _) => refusal(s),
+    })
+}
+
+#[derive(Deserialize)]
+struct Rider {
+    #[serde(default)]
+    age: Option<f64>,
+    #[serde(default)]
+    weight_kg: Option<f64>,
+    #[serde(default)]
+    ftp: Option<f64>,
+    #[serde(default)]
+    lthr: Option<f64>,
+    #[serde(default)]
+    max_hr: Option<f64>,
+}
+
+const OLD_PROFILE: &str = "Update the bike computer to edit the profile here.";
+
+fn number(v: Option<f64>) -> String {
+    v.map_or_else(String::new, |v| if v.fract() == 0.0 { format!("{v:.0}") } else { v.to_string() })
+}
+
+fn rider(body: &str) -> Result<Profile, String> {
+    let p: Rider = json(body)?;
+    Ok(Profile {
+        known: true,
+        age: number(p.age),
+        weight: number(p.weight_kg),
+        ftp: number(p.ftp),
+        lthr: measured(p.lthr, "bpm"),
+        max_hr: measured(p.max_hr, "bpm"),
+    })
+}
+
+/// `GET /api/profile`; a firmware without the route has no profile to show.
+pub fn profile(raw: &str) -> Result<Profile, String> {
+    let r = response(raw)?;
+    match r.status {
+        404 | 405 => Ok(Profile {
+            known: false,
+            age: String::new(),
+            weight: String::new(),
+            ftp: String::new(),
+            lthr: "—".into(),
+            max_hr: "—".into(),
+        }),
+        200..=299 => rider(r.whole()?),
+        s => Err(refusal(s)),
+    }
+}
+
+/// `PUT /api/profile`'s reply: the profile as the device kept it.
+pub fn saved_profile(raw: &str) -> Result<Profile, String> {
+    let r = response(raw)?;
+    match r.status {
+        200..=299 => rider(r.whole()?),
+        400 => Err("Age must be 10 to 99, weight 30 to 200 kg and FTP 50 to 600 W.".into()),
+        404 | 405 => Err(OLD_PROFILE.into()),
+        s => Err(refusal(s)),
+    }
+}
+
+/// The `PUT /api/profile` path for the fields the rider filled in; an empty one stays as it is.
+pub fn profile_path(age: &str, weight: &str, ftp: &str) -> Result<String, String> {
+    let mut query = Vec::new();
+    for (name, value) in [("age", age), ("weight_kg", weight), ("ftp", ftp)] {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        let n: u32 = value.parse().map_err(|_| "Enter whole numbers.".to_string())?;
+        query.push(format!("{name}={n}"));
+    }
+    if query.is_empty() {
+        return Err("Nothing to save.".into());
+    }
+    Ok(format!("/api/profile?{}", query.join("&")))
 }
 
 /// Distance over moving time, in km/h.
@@ -151,7 +308,7 @@ pub fn today(body: &str) -> Result<Today, String> {
     })
 }
 
-fn duration(secs: u64) -> String {
+pub(crate) fn duration(secs: u64) -> String {
     let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
@@ -191,5 +348,15 @@ impl Civil {
 
     pub fn clock(&self) -> String {
         format!("{:02}:{:02}", self.secs / 3600, self.secs / 60 % 60)
+    }
+
+    /// A ride's title: `Tue 24 Nov, 07:12`.
+    pub fn title(&self) -> String {
+        format!("{} {} {}, {}", self.weekday(), self.day, self.month_name(), self.clock())
+    }
+
+    /// `Tue 24 Nov 2026`.
+    pub fn date(&self) -> String {
+        format!("{} {} {} {}", self.weekday(), self.day, self.month_name(), self.year)
     }
 }

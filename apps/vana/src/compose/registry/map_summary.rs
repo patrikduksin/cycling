@@ -1,4 +1,4 @@
-//! Ids 40–47: the map page's tiles.
+//! Ids 40–43: the map page's tiles.
 use crate::compose::tile::{Component, Erased};
 use crate::compose::tiles::{map, scale};
 

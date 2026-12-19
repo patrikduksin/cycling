@@ -19,6 +19,7 @@ impl Data for View<'_> {
             Metric::AvgPower => totals.avg_power().map(i32::from),
             Metric::AvgHeart => totals.avg_heart_bpm().map(i32::from),
             Metric::AvgSpeed => totals.avg_speed_mm_s().map(|mm_s| int(u64::from(mm_s))),
+            Metric::AvgCadence => totals.avg_cadence_rpm().map(i32::from),
             Metric::Kcal => totals.kcal_for(self.rider).map(|kcal| int(u64::from(kcal))),
             Metric::Work => totals.work_kj().map(|kj| int(u64::from(kj))),
             Metric::Ascent => Some(int(u64::from((totals.ascent_dm() + 5) / 10))),
@@ -63,6 +64,18 @@ impl Data for View<'_> {
 
     fn phone(&self) -> Option<crate::screens::phone::Shown> {
         self.phone()
+    }
+
+    fn profile_page(&self) -> Option<crate::screens::profile::Shown> {
+        self.profile_page()
+    }
+
+    fn rides_page(&self) -> Option<&crate::screens::rides::Shown> {
+        self.rides_page()
+    }
+
+    fn routes_page(&self) -> Option<&crate::screens::routes::Shown> {
+        self.routes_page()
     }
     fn road(&self) -> Option<ClimbRoad<'_>> {
         super::ride::climb::road(self)

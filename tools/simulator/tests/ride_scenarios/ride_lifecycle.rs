@@ -27,8 +27,10 @@ fn the_ride_lifecycle_walks_from_home_to_ride_done() {
     sim.checkpoint("lap");
     sim.advance(minutes(1));
 
-    // Pause fills the screen and counts the pause.
+    // Pause fills the screen and counts the pause. The rider stops: riding on
+    // would resume it.
     sim.pause_ride();
+    sim.ride_at(0.0, 0.0, 140.0, 0.0);
     sim.advance(seconds(12));
     sim.expect_text("Paused");
     sim.expect_text("for 00:12");
@@ -60,6 +62,7 @@ fn the_ride_lifecycle_walks_from_home_to_ride_done() {
         chimes + 1,
         "resume chime"
     );
+    sim.ride_at(30.0, 220.0, 140.0, 90.0);
     sim.advance(minutes(1));
 
     // Now end it: Ride done, and the saved ride keeps its totals.

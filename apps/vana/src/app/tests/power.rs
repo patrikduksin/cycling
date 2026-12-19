@@ -138,7 +138,9 @@ fn idle_policy_needs_quiet_input_and_sensors_and_no_ride_or_usb() {
     assert_eq!(auto_off(idle(warn_at - 1, AUTO_OFF_MS)), AutoOff::Awake);
     assert_eq!(
         auto_off(idle(warn_at, AUTO_OFF_MS)),
-        AutoOff::Warning { seconds: 30 }
+        AutoOff::Warning {
+            seconds: AUTO_OFF_WARNING_MS / 1000
+        }
     );
     assert_eq!(
         auto_off(idle(AUTO_OFF_MS - 1, AUTO_OFF_MS)),
@@ -285,12 +287,94 @@ fn turning_off_is_out_of_reach_while_a_ride_is_open() {
     // Even asked directly, the sheet refuses an open ride.
     runtime.open_power_sheet(4_500);
     assert_eq!(runtime.power.sheet, Sheet::Closed);
-    // An idle open ride never turns off either.
+}
+
+/// Ten idle minutes into a recording or paused ride: the warning, then the
+/// ride is ended and saved, and only then does VANA turn off.
+#[test]
+fn an_idle_open_ride_is_saved_before_vana_turns_off() {
+    for paused in [false, true] {
+        let mut journal = Journal::erased();
+        let mut radio = Radio::new();
+        let mut screen = Screen::new();
+        let mut runtime = home(&mut journal, &mut radio, &mut screen);
+        let mut switch = Switch::new(true);
+        runtime.navigation.go(To::Page(Page::Ride));
+        runtime.input_received(press(Role::Act), 1_000, 1_000, &mut radio);
+        for step in 0..20 {
+            tick(&mut runtime, &mut journal, &mut radio, 1_000 + step * 100);
+        }
+        if paused {
+            runtime.input_received(press(Role::Act), 3_000, 3_000, &mut radio);
+            for step in 0..4 {
+                tick(&mut runtime, &mut journal, &mut radio, 3_000 + step * 50);
+            }
+        }
+        let open = if paused {
+            Status::Paused
+        } else {
+            Status::Recording
+        };
+        assert_eq!(runtime.ride.internal().status(), open);
+
+        let last = if paused { 3_000 } else { 1_000 };
+        let due = last + AUTO_OFF_MS;
+        let warn = due - AUTO_OFF_WARNING_MS;
+        tick(&mut runtime, &mut journal, &mut radio, warn);
+        pass(&mut runtime, &mut screen, &radio, &mut switch, warn);
+        assert_eq!(
+            runtime.power.auto,
+            AutoOff::Warning {
+                seconds: AUTO_OFF_WARNING_MS / 1000
+            },
+            "paused={paused}"
+        );
+        assert_eq!(runtime.ride.internal().status(), open, "only a warning");
+
+        tick(&mut runtime, &mut journal, &mut radio, due);
+        pass(&mut runtime, &mut screen, &radio, &mut switch, due);
+        assert!(runtime.power.ending.is_some(), "paused={paused}");
+        assert!(switch.requests.is_empty(), "not before the ride is saved");
+        let mut now = due;
+        while runtime.recorder_busy() && now < due + 5_000 {
+            now += 100;
+            tick(&mut runtime, &mut journal, &mut radio, now);
+            pass(&mut runtime, &mut screen, &radio, &mut switch, now);
+        }
+        assert_eq!(runtime.ride.internal().status(), Status::Saved);
+        assert_eq!(runtime.ride.internal().completed(), 1);
+        for at in [now + 10, now + 10 + FAREWELL_MS, now + 20 + FAREWELL_MS] {
+            pass(&mut runtime, &mut screen, &radio, &mut switch, at);
+        }
+        assert_eq!(switch.requests, [Operation::Shutdown], "paused={paused}");
+    }
+}
+
+#[test]
+fn a_press_after_an_idle_ride_was_saved_keeps_vana_on() {
+    let mut journal = Journal::erased();
+    let mut radio = Radio::new();
     let mut screen = Screen::new();
+    let mut runtime = home(&mut journal, &mut radio, &mut screen);
     let mut switch = Switch::new(true);
-    runtime.power(&mut screen.shell, &mut switch, AUTO_OFF_MS * 2);
-    assert_eq!(runtime.power.auto, AutoOff::Awake);
-    assert!(switch.requests.is_empty());
+    let due = 1_000 + AUTO_OFF_MS;
+    runtime.navigation.go(To::Page(Page::Ride));
+    runtime.input_received(press(Role::Act), 1_000, 1_000, &mut radio);
+    for step in 0..20 {
+        tick(&mut runtime, &mut journal, &mut radio, 1_000 + step * 100);
+    }
+    tick(&mut runtime, &mut journal, &mut radio, due);
+    pass(&mut runtime, &mut screen, &radio, &mut switch, due);
+    assert!(runtime.power.ending.is_some());
+    runtime.input_received(press(Role::Move), due + 50, due + 50, &mut radio);
+    for step in 1..50 {
+        let now = due + step * 100;
+        tick(&mut runtime, &mut journal, &mut radio, now);
+        pass(&mut runtime, &mut screen, &radio, &mut switch, now);
+    }
+    assert_eq!(runtime.ride.internal().status(), Status::Saved);
+    assert!(runtime.power.ending.is_none());
+    assert!(switch.requests.is_empty(), "the rider is back");
 }
 
 #[test]
@@ -333,7 +417,12 @@ fn an_unanswered_sheet_closes_and_an_idle_device_warns_then_turns_off() {
     let warn = AUTO_OFF_MS - AUTO_OFF_WARNING_MS;
     tick(&mut runtime, &mut journal, &mut radio, warn);
     pass(&mut runtime, &mut screen, &radio, &mut switch, warn);
-    assert_eq!(runtime.power.auto, AutoOff::Warning { seconds: 30 });
+    assert_eq!(
+        runtime.power.auto,
+        AutoOff::Warning {
+            seconds: AUTO_OFF_WARNING_MS / 1000
+        }
+    );
     assert!(screen.panel.pixel(0, 0) == 0 && switch.requests.is_empty());
     pass(&mut runtime, &mut screen, &radio, &mut switch, AUTO_OFF_MS);
     pass(
@@ -429,7 +518,12 @@ fn unplugging_usb_starts_a_full_idle_period_with_its_warning() {
     assert_eq!(runtime.power.auto, AutoOff::Awake);
     let warn = unplugged + AUTO_OFF_MS - AUTO_OFF_WARNING_MS;
     pass(&mut runtime, &mut screen, &radio, &mut switch, warn);
-    assert_eq!(runtime.power.auto, AutoOff::Warning { seconds: 30 });
+    assert_eq!(
+        runtime.power.auto,
+        AutoOff::Warning {
+            seconds: AUTO_OFF_WARNING_MS / 1000
+        }
+    );
     assert!(switch.requests.is_empty());
 }
 

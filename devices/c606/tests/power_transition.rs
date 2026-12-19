@@ -452,16 +452,173 @@ fn sleep_recovery_requires_each_sensor_to_advance_after_the_boundary() {
     sensors.receive(16, &pressure, 100);
     sensors.receive(16, &motion(1), 100);
     sensors.receive(16, &motion(2), 100);
-    assert!(!transition::sensors_after(sensors.snapshot(100, 5000), 100));
+    assert!(!transition::sensors_after(
+        sensors.snapshot(100, 5000),
+        100,
+        true
+    ));
     sensors.receive(16, &pressure, 101);
     sensors.receive(16, &motion(1), 101);
-    assert!(!transition::sensors_after(sensors.snapshot(101, 5000), 100));
+    assert!(!transition::sensors_after(
+        sensors.snapshot(101, 5000),
+        100,
+        true
+    ));
     sensors.receive(16, &motion(2), 101);
-    assert!(transition::sensors_after(sensors.snapshot(101, 5000), 100));
+    assert!(transition::sensors_after(
+        sensors.snapshot(101, 5000),
+        100,
+        true
+    ));
     assert!(!transition::sensors_after(
         sensors.snapshot(6000, 5000),
-        100
+        100,
+        true
     ));
     sensors.loss();
-    assert!(!transition::sensors_after(sensors.snapshot(101, 5000), 100));
+    assert!(!transition::sensors_after(
+        sensors.snapshot(101, 5000),
+        100,
+        true
+    ));
+}
+
+#[test]
+fn sleep_recovery_without_the_pressure_page_still_needs_motion() {
+    let mut sensors = c606_firmware::drivers::companion_sensors::State::default();
+    let motion = |kind| [0xf1, kind, 0, 0, 0, 0, 0, 0];
+    let pressure = [0xf1, 3, 0, 0, 0x80, 0x96, 0x98, 0];
+    // The boundary dropped every sample; this companion never sends pressure.
+    sensors.loss();
+    assert!(!transition::sensors_after(
+        sensors.snapshot(101, 5000),
+        100,
+        false
+    ));
+    sensors.receive(16, &motion(1), 101);
+    assert!(!transition::sensors_after(
+        sensors.snapshot(101, 5000),
+        100,
+        false
+    ));
+    sensors.receive(16, &motion(2), 101);
+    assert!(transition::sensors_after(
+        sensors.snapshot(101, 5000),
+        100,
+        false
+    ));
+    // A companion that sends the pressure page must send it again.
+    assert!(!transition::sensors_after(
+        sensors.snapshot(101, 5000),
+        100,
+        true
+    ));
+    sensors.receive(16, &pressure, 102);
+    assert!(transition::sensors_after(
+        sensors.snapshot(102, 5000),
+        100,
+        true
+    ));
+    // Motion from before the boundary never counts.
+    let mut old = c606_firmware::drivers::companion_sensors::State::default();
+    old.receive(16, &motion(1), 100);
+    old.receive(16, &motion(2), 100);
+    assert!(!transition::sensors_after(
+        old.snapshot(101, 5000),
+        100,
+        false
+    ));
+}
+
+#[test]
+fn a_wake_or_sleep_that_cannot_recover_restarts_the_main_cpu() {
+    let mut t = Transition::new();
+    t.begin_charging(0);
+    t.charging(1);
+    t.wake(2).unwrap();
+    assert!(!t.unrecovered_wake());
+    t.tick(2 + transition::RECOVER_MS);
+    assert_eq!(t.status().state, State::Failed);
+    assert!(t.unrecovered_wake());
+    assert!(!t.unrecovered_shutdown());
+
+    for uncertain in [false, true] {
+        let mut t = Transition::new();
+        t.request(Operation::Sleep, 0).unwrap();
+        t.quiescing(1);
+        t.sleeping(2);
+        if uncertain {
+            t.sleep_uncertain(3);
+        } else {
+            t.sleep_returned(true, 3);
+            assert!(!t.unrecovered_wake());
+            t.recovery_failed();
+        }
+        assert!(t.unrecovered_wake(), "uncertain={uncertain}");
+    }
+
+    // A recovered wake, a recovered sleep that failed, and every shutdown
+    // outcome are not restarted.
+    let mut t = Transition::new();
+    t.begin_charging(0);
+    t.charging(1);
+    t.wake(2).unwrap();
+    t.recovered();
+    assert!(!t.unrecovered_wake());
+    let mut t = Transition::new();
+    t.request(Operation::Sleep, 0).unwrap();
+    t.quiescing(1);
+    t.sleeping(2);
+    t.sleep_returned(false, 3);
+    t.recovered();
+    assert_eq!(t.status().state, State::Failed);
+    assert!(t.status().ready);
+    assert!(!t.unrecovered_wake());
+    for fail in [false, true] {
+        let mut t = Transition::new();
+        t.request(Operation::Shutdown, 0).unwrap();
+        t.quiescing(1);
+        if fail {
+            t.abort(Failure::Ant, 2);
+            t.recovery_failed();
+        } else {
+            t.submitted(Ok(()), 2);
+            t.tick(2 + transition::OBSERVE_MS);
+            assert_eq!(t.status().state, State::Uncertain);
+        }
+        assert!(!t.unrecovered_wake(), "fail={fail}");
+    }
+    // Neither does charging standby that failed to prepare.
+    let mut t = Transition::new();
+    t.begin_charging(0);
+    t.abort(Failure::Sound, 1);
+    t.standby_failed();
+    assert!(!t.unrecovered_wake());
+}
+
+#[test]
+fn the_power_button_wakes_a_standby_whose_preparation_failed() {
+    let mut t = Transition::new();
+    t.begin_charging(0);
+    t.abort(Failure::Ant, 1);
+    t.standby_failed();
+    assert_eq!(t.status().state, State::Failed);
+    // Only the rider's press, never a request, starts the wake.
+    assert_eq!(t.request(Operation::Wake, 2), Err(Error::Unavailable));
+    t.physical_wake(3);
+    assert_eq!(t.status().operation, Some(Operation::Wake));
+    assert_eq!(t.status().state, State::Recovering);
+    assert_eq!(t.status().failure, None);
+    t.recovered();
+    assert_eq!(t.status().state, State::Completed);
+    assert!(t.status().ready);
+    // A failed wake is not woken again; the owner restarts instead.
+    let mut t = Transition::new();
+    t.begin_charging(0);
+    t.charging(1);
+    t.wake(2).unwrap();
+    t.recovery_failed();
+    let failed = t.status();
+    t.physical_wake(3);
+    assert_eq!(t.status(), failed);
 }

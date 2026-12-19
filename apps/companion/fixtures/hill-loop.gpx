@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="cycling tests" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk>
+    <name>Hill Loop</name>
+    <trkseg>
+      <trkpt lat="50.0810" lon="14.4280"><ele>210</ele></trkpt>
+      <trkpt lat="50.0850" lon="14.4350"><ele>245</ele></trkpt>
+      <trkpt lat="50.0810" lon="14.4280"><ele>210</ele></trkpt>
+    </trkseg>
+  </trk>
+</gpx>

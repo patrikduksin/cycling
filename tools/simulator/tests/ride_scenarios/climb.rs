@@ -132,7 +132,7 @@ fn climb_page_measures_a_six_percent_climb_over_the_top() {
     expect_near(&mut sim, "ALTITUDE M", 600.0, 2.0);
     sim.expect_field("ASCENT M", "0");
     expect_grade(&mut sim, 0.0, 0.5);
-    sim.expect_text("180");
+    sim.expect_field("PWR 3S W", "180");
     sim.checkpoint("climb page on the flat");
 
     // Up at 14 km/h. 20 m of gain confirms the climb about 330 m in.
@@ -150,7 +150,7 @@ fn climb_page_measures_a_six_percent_climb_over_the_top() {
     expect_grade(&mut sim, 6.0, 0.5);
     expect_near(&mut sim, "HEIGHT M", 45.0, 4.0);
     expect_near(&mut sim, "LENGTH KM", 0.75, 0.1);
-    sim.expect_text("260");
+    sim.expect_field("PWR 3S W", "260");
     sim.checkpoint("climb page mid-climb");
 
     ride_to(&mut sim, 2510.0);

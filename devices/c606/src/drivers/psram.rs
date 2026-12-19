@@ -347,6 +347,30 @@ pub fn place<T>(value: T) -> Option<&'static mut T> {
     })
 }
 
+/// A copy of `initial` in external RAM for the program's lifetime, copied
+/// straight from flash: `place` of a large constant can still build it on
+/// the caller's stack first.
+///
+/// # Safety
+///
+/// A bitwise copy of `initial` must be a valid, independent `T`: plain data
+/// with no `Drop`, no interior mutability and nothing it owns uniquely.
+pub unsafe fn place_copy<T: Sync>(initial: &'static T) -> Option<&'static mut T> {
+    let layout = Layout::new::<T>();
+    // SAFETY: callers place non-zero-sized values; the block is never freed.
+    let pointer = unsafe { allocate_external(layout) }.cast::<T>();
+    if pointer.is_null() {
+        return None;
+    }
+    // SAFETY: the block is aligned and sized for one `T` and does not
+    // overlap `initial`; the caller vouches that the copy is a valid `T`.
+    // It is never freed and only referenced through this exclusive borrow.
+    Some(unsafe {
+        core::ptr::copy_nonoverlapping(initial, pointer, 1);
+        &mut *pointer
+    })
+}
+
 pub fn external_free() -> usize {
     EXTERNAL_HEAP.free_caps(MemoryCapability::External.into())
 }

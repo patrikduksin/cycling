@@ -2,8 +2,9 @@
 //! the hand-over to the device's coordinated shutdown.
 //!
 //! The device owns hardware sequencing (`PowerControl`), the shell owns the
-//! input inactivity clock, and VANA owns when turning off is safe: never while
-//! a ride is recording, paused or has a pending write.
+//! input inactivity clock, and VANA owns when turning off is safe: never
+//! while a ride write is pending. The rider cannot turn off with a ride open;
+//! when idle, VANA ends and saves that ride first, then turns off.
 use super::Runtime;
 use crate::screens::power::Sheet as View;
 use device_api::observation::Observation;
@@ -12,9 +13,11 @@ use firmware_services::why;
 use firmware_shell::shell::Shell;
 
 /// No input, sensor data, movement or USB power for this long turns VANA off.
-pub const AUTO_OFF_MS: u64 = 15 * 60_000;
+pub const AUTO_OFF_MS: u64 = 10 * 60_000;
 /// The idle sheet warns this long before turning off; any button keeps VANA on.
-pub const AUTO_OFF_WARNING_MS: u64 = 30_000;
+pub const AUTO_OFF_WARNING_MS: u64 = 10_000;
+/// An idle ride that will not save within this long keeps VANA on.
+const ENDING_TIMEOUT_MS: u64 = 30_000;
 /// An unanswered "Turn off?" sheet closes by itself.
 const CONFIRM_TIMEOUT_MS: u64 = 8_000;
 /// How long a refused or failed turn-off stays on Home.
@@ -100,7 +103,9 @@ pub enum AutoOff {
 /// Everything the idle policy needs, gathered by its caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Idle {
-    /// A ride is recording or paused, or a ride write is pending.
+    /// A ride write is pending, storage is formatting or clearing, or rides
+    /// in memory await the phone. An open ride alone is not busy: it is
+    /// ended and saved before VANA turns off.
     pub busy: bool,
     pub usb_powered: bool,
     /// Since the last button, touch or reported activity (shell clock).
@@ -119,7 +124,7 @@ pub(super) fn moved(here: (i32, i32), anchor: (i32, i32)) -> bool {
     latitude + longitude > i64::from(MOVED_E7)
 }
 
-/// Turn off only an idle, unplugged device with no ride to protect.
+/// Turn off only an idle, unplugged device with no write to protect.
 pub fn auto_off(idle: Idle) -> AutoOff {
     if idle.busy || idle.usb_powered {
         return AutoOff::Awake;
@@ -149,6 +154,11 @@ pub(super) struct Power {
     /// The unsaved edit the rider was told about; turning off again discards
     /// that edit only. A later edit is reported again.
     unsaved_warned: Option<u32>,
+    /// Since when VANA has been ending an idle ride to turn off.
+    pub(super) ending: Option<u64>,
+    /// The rider's last button or touch. The ride page keeps the shell's
+    /// input clock fresh to stay lit, so an open ride's idle time reads this.
+    pub(super) last_input_ms: u64,
     pub(super) standby: Standby,
 }
 
@@ -161,6 +171,8 @@ state!(Power {
     last_activity_ms,
     anchor_e7,
     unsaved_warned,
+    ending,
+    last_input_ms,
     standby,
 });
 
@@ -175,6 +187,8 @@ impl Power {
             last_activity_ms: 0,
             anchor_e7: None,
             unsaved_warned: None,
+            ending: None,
+            last_input_ms: 0,
             standby: Standby::new(),
         }
     }
@@ -196,9 +210,9 @@ impl Power {
         );
         let sensing = live_sensors
             || sample.speed_mm_s.is_some_and(|v| v > 0)
-            || sample.power_watts.is_some()
+            || sample.power_watts.is_some_and(|w| w > 0)
             || sample.heart_bpm.is_some()
-            || sample.cadence_tenths.is_some();
+            || sample.cadence_tenths.is_some_and(|c| c > 0);
         let moved = match (sample.location_e7, self.anchor_e7) {
             (Some(here), Some(anchor)) => moved(here, anchor),
             (Some(_), None) => true,
@@ -347,6 +361,9 @@ impl Runtime {
         let busy = self.recorder_busy();
         // Auto-off refuses silently: NOT SAVED on Home says why.
         let keeps_ram = busy || self.holds_unsynced();
+        // An open ride alone does not keep an idle VANA on: it is ended first.
+        let riding = self.ride.open();
+        let idle_busy = self.ride.pending() || self.holds_unsynced() || (busy && !riding);
         let before = self.power.view();
         if self.preferences.unsaved_edit().is_none() {
             self.power.unsaved_warned = None;
@@ -374,11 +391,20 @@ impl Runtime {
             );
             self.power.sheet = Sheet::Closed;
         }
-        self.power.auto = if self.power.sheet == Sheet::Closed && self.power.shutdown {
+        let since_input = now.saturating_sub(self.power.last_input_ms);
+        let input_idle_ms = if riding {
+            since_input
+        } else {
+            system.inactive_ms(now)
+        };
+        self.power.auto = if self.power.sheet == Sheet::Closed
+            && self.power.shutdown
+            && self.power.ending.is_none()
+        {
             auto_off(Idle {
-                busy: keeps_ram,
+                busy: idle_busy,
                 usb_powered: self.power.usb_powered,
-                input_idle_ms: system.inactive_ms(now),
+                input_idle_ms,
                 quiet_ms: now.saturating_sub(self.power.last_activity_ms),
             })
         } else {
@@ -388,14 +414,34 @@ impl Runtime {
             why!(
                 "power.auto_off",
                 auto = self.power.auto,
-                input_idle_ms = system.inactive_ms(now),
+                input_idle_ms,
+                riding,
                 quiet_ms = now.saturating_sub(self.power.last_activity_ms),
                 auto_off_ms = AUTO_OFF_MS
             );
         }
         if self.power.auto == AutoOff::Due {
-            self.power.sheet = TURNING_OFF;
             self.power.auto = AutoOff::Awake;
+            if !riding {
+                self.power.sheet = TURNING_OFF;
+            } else if self.end_idle_ride(now) {
+                why!("power.ending_idle_ride");
+                self.power.ending = Some(now);
+            }
+        }
+        if let Some(since) = self.power.ending {
+            // A press since the ride was ended keeps VANA on, Ride done shown.
+            let pressed = self.power.last_input_ms > since;
+            let late = now.saturating_sub(since) >= ENDING_TIMEOUT_MS;
+            if pressed || late {
+                why!("power.ending_abandoned", pressed, late);
+                self.power.ending = None;
+            } else if !self.recorder_busy() {
+                self.power.ending = None;
+                if !self.holds_unsynced() {
+                    self.power.sheet = TURNING_OFF;
+                }
+            }
         }
         if keeps_ram && matches!(self.power.sheet, Sheet::TurningOff { .. }) {
             why!("power.keeps_ram", busy, unsynced = self.holds_unsynced());

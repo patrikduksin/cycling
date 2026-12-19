@@ -212,10 +212,10 @@ fn init() -> Resources {
     .unwrap()
     .with_sda(p.GPIO21)
     .with_scl(p.GPIO12);
-    let probe = touch::probe(&mut touch_bus);
-    let touch = touch::Touch::new(touch_bus);
-    println!("CYCLING_TOUCH probe={:02x?}", probe);
-    let touch_available = probe.is_ok();
+    let controller = touch::probe(&mut touch_bus);
+    let touch = touch::Touch::new(touch_bus, controller);
+    println!("CYCLING_TOUCH {}", controller);
+    let touch_available = controller != crate::drivers::input::Controller::None;
 
     match companion_uart::init(p.UART2, p.GPIO41, p.GPIO42) {
         Ok(16) => println!("CYCLING_GPS companion_open=sent source=stock_candidate"),

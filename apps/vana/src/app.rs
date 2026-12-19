@@ -41,9 +41,12 @@ pub use preferences::{
     encode as encode_preferences,
 };
 mod presentation;
+mod profile_page;
 mod readings;
 mod recording;
 mod ride_control;
+mod rides_page;
+mod routes_page;
 mod seen;
 mod sheet;
 mod storage;
@@ -131,6 +134,16 @@ pub struct Runtime {
     composition: composition::Composition,
     device: &'static vana_draw::Device,
     clock_set: Option<firmware_services::network_time::Anchor>,
+    /// The PROFILE field being edited, while one is.
+    profile_editing: Option<crate::screens::profile::Field>,
+    /// Where the rider is on the RIDES page, and what it shows this frame.
+    rides_page: rides_page::RidesPage,
+    rides_shown: crate::screens::rides::Shown,
+    /// Where the rider is on the ROUTES page, and what it shows this frame.
+    routes_page: routes_page::RoutesPage,
+    routes_shown: crate::screens::routes::Shown,
+    /// ROUTE COMPLETE, while a course just ended names it.
+    route_note: Option<course::RouteNote>,
 }
 
 #[cfg(not(target_os = "none"))]
@@ -177,6 +190,7 @@ impl firmware_services::why::State for Runtime {
         }
         out.owner("reported", &self.reported);
         out.owner("composition", &self.composition);
+        out.field("profile_editing", &self.profile_editing);
     }
 }
 
@@ -235,6 +249,12 @@ impl Runtime {
             composition: composition::Composition::UNSOLVED,
             device,
             clock_set: None,
+            profile_editing: None,
+            rides_page: rides_page::RidesPage::NEW,
+            rides_shown: crate::screens::rides::Shown::EMPTY,
+            routes_page: routes_page::RoutesPage::NEW,
+            routes_shown: crate::screens::routes::Shown::EMPTY,
+            route_note: None,
         }
     }
 
@@ -466,6 +486,7 @@ impl Runtime {
         self.record(store, bulk, now, sample);
         self.service_workouts(bulk, now);
         self.service_course(bulk, now);
+        self.service_routes(bulk, now);
         self.observe_track(store, bulk, now);
         self.storage_worked = store.touched || bulk.touched;
     }

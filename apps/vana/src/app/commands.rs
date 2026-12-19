@@ -96,6 +96,12 @@ impl Runtime {
             }
             return self.phone_command(operation, argument, output);
         }
+        if domain == Some("COURSE") {
+            if named.is_some() || bound.is_some() {
+                return "INVALID";
+            }
+            return self.course_command(operation, argument, bulk, now, output);
+        }
         if domain == Some("RADAR") {
             if named.is_some() || argument.is_some() || bound.is_some() {
                 return "INVALID";
@@ -330,6 +336,78 @@ impl Runtime {
             "ACCEPTED"
         } else {
             "OK"
+        }
+    }
+
+    /// `COURSE` lists the kept courses: the active id (0 for none), then
+    /// each as `id:slot:distance_m:ascent_m:source:NAME`, names with `_`
+    /// for spaces. `COURSE SELECT <id>|NONE` makes it the loaded course,
+    /// as the device's ROUTES page will; BUSY while a ride records or the
+    /// phone uploads a course.
+    fn course_command(
+        &mut self,
+        operation: Option<&str>,
+        argument: Option<&str>,
+        bulk: &mut impl ReadWrite,
+        now: u64,
+        output: &mut impl Write,
+    ) -> &'static str {
+        use vana_domain::kept::library::Refusal;
+        match (operation, argument) {
+            (None, None) => {}
+            (Some("SELECT"), Some(id)) => {
+                let id = match id {
+                    "NONE" => None,
+                    id => match id.parse::<u32>() {
+                        Ok(id) => Some(id),
+                        Err(_) => return "INVALID",
+                    },
+                };
+                if self.recorder_busy() || self.phone_uploading() {
+                    return "BUSY";
+                }
+                return match self.select_course(bulk, id, now) {
+                    Ok(()) => "ACCEPTED",
+                    Err(Refusal::Unknown | Refusal::Full) => "INVALID",
+                    Err(Refusal::Store(error)) => {
+                        // By StoreError. A match is a switch table, which the
+                        // C606 keeps in internal RAM.
+                        static ANSWERS: [&str; 5] = ["STATE", "STATE", "STATE", "FOREIGN", "STATE"];
+                        ANSWERS[error as usize]
+                    }
+                };
+            }
+            _ => return "INVALID",
+        }
+        let Some(library) = self.courses() else {
+            return "STATE";
+        };
+        let store = self
+            .track
+            .as_deref()
+            .map_or("none", |t| t.kept.store.name());
+        let active = library.active().map_or(0, |entry| entry.id);
+        let mut result = write!(output, "store={store} active={active} courses=");
+        for (k, entry) in library.entries().iter().enumerate() {
+            let comma = if k > 0 { "," } else { "" };
+            result = result.and_then(|()| {
+                write!(
+                    output,
+                    "{comma}{}:{}:{}:{}:{}:",
+                    entry.id,
+                    entry.files.number(),
+                    entry.distance_m,
+                    entry.ascent_m,
+                    entry.source.name()
+                )
+            });
+            for c in entry.name().chars() {
+                result = result.and_then(|()| output.write_char(if c == ' ' { '_' } else { c }));
+            }
+        }
+        match result {
+            Ok(()) => "OK",
+            Err(_) => "OUTPUT",
         }
     }
 

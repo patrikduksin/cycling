@@ -220,10 +220,12 @@ impl Working {
 fn working_memory() -> &'static mut Working {
     let terrain = terrain();
     let track = ride_track();
-    // The phone session's indexes and response state are copied from a
-    // constant, so they cost no task stack.
-    const PHONE_WORK: vana::app::PhoneWork = vana::app::PhoneWork::new();
-    let phone = device::drivers::psram::place(PHONE_WORK);
+    // The phone session's indexes and response state are copied from flash,
+    // so they cost no task stack.
+    static PHONE_WORK: vana::app::PhoneWork = vana::app::PhoneWork::new();
+    // SAFETY: a new `PhoneWork` is plain data: indexes, keys and buffers,
+    // with no `Drop`, no cells and nothing it owns.
+    let phone = unsafe { device::drivers::psram::place_copy(&PHONE_WORK) };
     external(|| Working {
         terrain,
         track,

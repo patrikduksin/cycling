@@ -1,14 +1,10 @@
 use EmptyState from "exact:content"
 use sync, periodicsync, registerPeriodicSync, SyncEvent from "@exact/background"
 use backgroundfetchsuccess, backgroundfetchfail, BackgroundFetchRegistration from "@exact/background-transfer"
-use Today, DayDetail, WorkoutDetail, FuelDetail, WhyDetail from "./today.contract"
+use Today, RideGraph, RouteMap, Track from "./today.contract"
 
 routes nav
   tab today "/"
-    day "/today/day"
-    workout "/today/workout"
-    fuel "/today/fuel"
-    why "/today/why"
   tab activities "/activities"
     ride "/activities/ride/:id"
   tab device "/device"
@@ -47,8 +43,14 @@ shape Ride
   moving: string
   distance: string
   speed: string
+  averagePower: string
+  normalizedPower: string
+  averageHeart: string
+  climb: string
   recorded: string
   file: string
+  // Kept only on the phone: its numbers and charts come from its file.
+  phone: bool
 
 shape Rides
   indexing: bool
@@ -83,6 +85,15 @@ shape Joined
 shape Fit
   path: string
 
+// `known` is false on a firmware without the profile route; empty fields are unset.
+shape Profile
+  known: bool
+  age: string
+  weight: string
+  ftp: string
+  lthr: string
+  maxHr: string
+
 shape Media
   prefersReducedMotion: bool
 
@@ -90,6 +101,13 @@ shape Page
   visibilityState: string
 
 fn barInk(bars: number): string = bars >= 3 ? "-exact-label" : bars == 2 ? "-exact-secondary-label" : "vana.unlit"
+// An empty field keeps the device's value; a filled one is a whole number in range.
+fn fits(s: string, lo: number, hi: number): bool = s.trim() == "" or (match parseNumber(s) { case some(n) => n >= lo and n <= hi and round(n) == n, case none => false })
+fn edited(s: string, was: string): bool = s.trim() != "" and s.trim() != was
+fn message(f: option<Failure>): string = match f { case some(x) => x.message, case none => "" }
+// `Friday, 18 Dec`, as the phone's calendar reads the day.
+fn dayLabel(at: number, offset: number): string = `${formatDate(at, offset, "weekday")}, ${dayOfMonth(formatDate(at, offset, "iso"))} ${formatDate(at, offset, "month-short")}`
+fn dayOfMonth(iso: string): string = iso.slice(8, 9) == "0" ? iso.slice(9) : iso.slice(8)
 
 component Companion
   resource time = exactTime() as shape Time
@@ -97,15 +115,24 @@ component Companion
   mutation looked as shape Device refreshes device
   mutation unlinked as shape Device refreshes device
   derive deviceReady = device.ready
-  resource rides = rides(time.utcOffset) when deviceReady as shape Rides
+  // The device's rides and the rides kept only on the phone; away from the device, those alone.
+  resource rides = rides(time.utcOffset, deviceReady) as shape Rides
   resource today = today() when deviceReady as shape Today
   resource wifi = wifi() when deviceReady as shape Wifi
   mutation scanned as shape Outcome refreshes wifi
   mutation joined as shape Joined refreshes wifi then afterJoin
   mutation forgot as shape Outcome refreshes wifi
   mutation fit as shape Fit then shareFit
-  mutation synced as shape Device refreshes device
-  mutation held as shape Device refreshes device
+  mutation hid as shape Outcome refreshes rides then afterHide
+  resource profile = profile() when deviceReady as shape Profile
+  mutation savedProfile as shape Profile refreshes profile
+  // The newest ride on the phone, read again after each pass.
+  resource latest = latest(time.utcOffset) as shape Track
+  // The ride on screen's charts: from its file on the phone, else from the bike computer.
+  derive rideShown = top(nav).params.id
+  resource track = track(rideShown, time.utcOffset) when rideShown != "" as shape Track
+  mutation synced as shape Device refreshes device, latest
+  mutation held as shape Device refreshes device, latest
   mutation uploads as shape Device refreshes device
   // Each background fetch's end is its own call: a newer send must not drop an older one's.
   mutation uploaded as shape Device queue refreshes device
@@ -115,14 +142,18 @@ component Companion
   state password = ""
   state problem = ""
   state sharing = ""
-  // The Today demo: a pull replays the day.
+  state hiding = ""
+  // Today: a pull replays the screen's entrance.
   state replays = 0
   state replaying = false
+  // Today's date turns over at midnight: the clock is read on show and each minute after.
+  state now = 0
   resource media = exactViewport() as shape Media
   derive still = media.prefersReducedMotion
   resource page = exactPage() as shape Page
   derive shown = page.visibilityState == "visible"
-  derive viewing = shown and device.connected and (nav.tab == "today" or nav.tab == "activities" or top(nav).name == "wifi")
+  // The Device tab holds the channel too: its profile is edited and saved there.
+  derive viewing = shown and device.connected and (nav.tab == "today" or nav.tab == "activities" or nav.tab == "device")
   derive busy = pending(scanned) or pending(joined) or pending(forgot)
   derive joinOutcome = match joined { case some(j) => j.outcome, case none => "" }
   derive joinText = match joined { case some(j) => j.text, case none => "" }
@@ -131,6 +162,11 @@ component Companion
 
   task endReplay when replaying
     after(650, replayed)
+
+  task clockOnShow when shown
+    after(1, tick)
+  task clockWhileShown when shown
+    every(60000, tick)
 
   // The Swift module raises `sync` as a wake for each revision the device
   // tells; coming to the front runs the pass too, which opens a channel only
@@ -159,16 +195,13 @@ component Companion
   action replayed
     replaying = false
     replays = replays + 1
-  action openDay
-    nav = push(nav, "/today/day")
-  action openWorkout
-    nav = push(nav, "/today/workout")
-  action openWhy
-    nav = push(nav, "/today/why")
+  action tick
+    now = performanceNow()
+  action openLatest
+    if latest.found
+      nav = push(nav, path("ride", latest.id))
   action openWifi
     nav = push(nav, "/device/wifi")
-  action openFuel
-    nav = push(nav, "/today/fuel")
   action syncNow
     syncFor("app")
   // `why` goes to the phone's log, which the cloud keeps.
@@ -250,6 +283,18 @@ component Companion
   action shareFit
     if fitPath != ""
       share(files=[fitPath])
+  action askHide(id: string)
+    hiding = id
+    showModal("hide")
+  action hideNow
+    if hiding != "" and not pending(hid)
+      send hid = hide(hiding)
+  action afterHide
+    if not failed(hid) and top(nav).name == "ride"
+      nav = back(nav)
+  action saveProfile(age: string, weight: string, ftp: string)
+    if not pending(savedProfile)
+      send savedProfile = setProfile(age, weight, ftp)
 
   view
     main testId="root" navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%"
@@ -263,30 +308,10 @@ component Companion
                 display="flex" flex-direction="column"
                 if e.name == "today"
                   header display="flex" align-items="center" padding="8px 16px"
-                    text "Thursday, 26 Nov" role="heading" aria-level=1 flex=1 testId="today-date"
+                    text dayLabel(time.epochAtZero + now, time.utcOffset) role="heading" aria-level=1 flex=1 testId="today-date"
                   scroll id=`content-${e.id}` flex=1 min-height=0 refresh=replay refreshing=replaying testId="today-view"
                     for k in [replays] key=k
-                      Today(still=still, openDay=openDay, openWorkout=openWorkout, openFuel=openFuel, openWhy=openWhy)
-                else if e.name == "day"
-                  header display="flex" align-items="center" padding="8px 16px"
-                    text "Your Day" role="heading" aria-level=2
-                  scroll id=`content-${e.id}` flex=1 min-height=0
-                    DayDetail(still=still)
-                else if e.name == "workout"
-                  header display="flex" align-items="center" padding="8px 16px"
-                    text "Threshold 2 × 20" role="heading" aria-level=2
-                  scroll id=`content-${e.id}` flex=1 min-height=0
-                    WorkoutDetail(still=still)
-                else if e.name == "fuel"
-                  header display="flex" align-items="center" padding="8px 16px"
-                    text "Fuel" role="heading" aria-level=2
-                  scroll id=`content-${e.id}` flex=1 min-height=0
-                    FuelDetail(still=still)
-                else if e.name == "why"
-                  header display="flex" align-items="center" padding="8px 16px"
-                    text "Why this workout" role="heading" aria-level=2
-                  scroll id=`content-${e.id}` flex=1 min-height=0
-                    WhyDetail(still=still)
+                      Today(still=still, latest=latest, looking=pending(latest), openLatest=openLatest)
                 else if e.name == "device"
                   header display="flex" align-items="center" padding="8px 16px"
                     text "VANA" role="heading" aria-level=1 flex=1
@@ -317,24 +342,28 @@ component Companion
                           if deviceReady
                             text (wifi.configured ? wifi.ssid : "Off") color="-exact-secondary-label" testId="wifi-summary"
                           image "symbol:forward-chevron"
+                      if deviceReady
+                        if profile.known
+                          for p in [profile] key=`${p.age}/${p.weight}/${p.ftp}`
+                            RiderProfile(profile=p, saving=pending(savedProfile), problem=message(failure(savedProfile)), save=saveProfile)
+                        else if current(profile) or failed(profile)
+                          section testId="profile"
+                            header
+                              text "Rider Profile"
+                            footer
+                              text match failure(profile) { case some(f) => f.message, case none => "Update the bike computer to edit the profile here." } testId="profile-note"
                       section
                         button commandfor="unpair" command="show-modal" destructive=true testId="unpair"
-                          text "Forget This Bike Computer" color="vana.red"
-                  dialog id="unpair" role="alertdialog" aria-label="Forget This Bike Computer?"
-                    text (device.sheet ? "The bike computer forgets this iPhone, and iOS removes it from this iPhone." : "The bike computer forgets this iPhone, and this iPhone stops connecting to it. Then forget VANA in Settings, Bluetooth.") testId="unpair-text"
-                    button press=unpairNow destructive=true commandfor="unpair" command="close" testId="unpair-confirm"
-                      text "Forget"
-                    button commandfor="unpair" command="close" testId="unpair-cancel"
-                      text "Cancel"
+                          text "Unpair Phone" color="vana.red"
                 else if e.name == "cloud"
                   header display="flex" align-items="center" padding="8px 16px"
                     text "Connect Cloud" role="heading" aria-level=2
                   list id=`content-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                     section
                       row
-                        text "Rides this iPhone collects from the bike computer upload to this cycling.computer account, and its planned workout goes to the bike." testId="cloud-note"
+                        text "Rides this phone collects from the bike computer upload to this cycling.computer account, and its planned workout goes to the bike." testId="cloud-note"
                       footer
-                        text "Open only a link from your own account. It replaces any account this iPhone used before."
+                        text "Open only a link from your own account. It replaces any account this phone used before."
                     section
                       button press=keepCloud(searchParam(e, "token")) disabled=pending(clouded) testId="cloud-confirm"
                         text "Use This Account"
@@ -390,33 +419,72 @@ component Companion
                               image "symbol:sf/wifi" color="-exact-tertiary-label" font="-exact-body" aria-label=n.signal
                         footer
                           text wifiNote testId="networks-note"
-                  dialog id="join" role="alertdialog" aria-label=`Enter the password for “${aimed}”` close=dropPassword
-                    input type="password" value=password input=editPassword placeholder="Password" aria-label="Password" testId="password"
-                    button press=joinNow disabled=(password.length < 8) commandfor="join" command="close" testId="join-confirm"
-                      text "Join"
-                    button commandfor="join" command="close" testId="join-cancel"
-                      text "Cancel"
-                  dialog id="wrong" role="alertdialog" aria-label="Wrong Password"
-                    text `The password for “${aimed}” is incorrect.` testId="wrong-text"
-                    button press=tryAgain commandfor="wrong" command="close" testId="wrong-retry"
-                      text "Try Again"
-                    button commandfor="wrong" command="close" testId="wrong-cancel"
-                      text "Cancel"
-                  dialog id="problem" role="alertdialog" aria-label="Couldn’t Join Network"
-                    text problem testId="problem"
-                    button commandfor="problem" command="close" testId="problem-ok"
-                      text "OK"
-                  dialog id="forget" role="alertdialog" aria-label=`Forget “${wifi.ssid}”?`
-                    text "The bike computer will stop joining this network."
-                    button press=forgetNow destructive=true commandfor="forget" command="close" testId="forget-confirm"
-                      text "Forget"
-                    button commandfor="forget" command="close" testId="forget-cancel"
-                      text "Cancel"
+                else if e.name == "ride" and rides.rides.filter(x => x.id == e.params.id and not x.phone).length == 0
+                  // A ride kept only on the phone, or opened from Today away from the bike computer: what the ride's file says.
+                  header display="flex" align-items="center" padding="8px 16px"
+                    text (track.id == e.params.id ? track.title : "Ride") role="heading" aria-level=2
+                  list id=`content-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                    section
+                      RideCharts(id=e.params.id, track=track, loading=pending(track), problem=message(failure(track)), still=still)
+                    if track.found and track.id == e.params.id
+                      section
+                        row
+                          text "Date" flex=1
+                          text track.date color="-exact-secondary-label" testId="ride-date"
+                        row
+                          text "Start" flex=1
+                          text track.start color="-exact-secondary-label" testId="ride-start"
+                        row
+                          text "Moving Time" flex=1
+                          text track.moving color="-exact-secondary-label" testId="ride-moving"
+                        row
+                          text "Distance" flex=1
+                          text track.distance color="-exact-secondary-label" testId="ride-distance"
+                        row
+                          text "Average Power" flex=1
+                          text track.averagePower color="-exact-secondary-label" testId="ride-average-power"
+                        row
+                          text "Normalized Power" flex=1
+                          text track.normalizedPower color="-exact-secondary-label" testId="ride-normalized-power"
+                        row
+                          text "Average Heart Rate" flex=1
+                          text track.averageHeart color="-exact-secondary-label" testId="ride-average-heart"
+                        row
+                          text "Climb" flex=1
+                          text track.climb color="-exact-secondary-label" testId="ride-climb"
+                        footer
+                          text (rides.rides.filter(x => x.id == e.params.id).length == 0 ? "Share or delete the ride when the bike computer is connected." : "") testId="ride-offline"
+                    for r in rides.rides.filter(x => x.id == e.params.id) key=r.id
+                      section
+                        row
+                          text "On phone" flex=1 testId="ride-on-phone"
+                        footer
+                          text "The bike computer keeps its newest three rides. This phone keeps the rest."
+                      section
+                        if pending(fit) and sharing == r.id
+                          button disabled=true testId="share-fit"
+                            row gap=8 align-items="center"
+                              progress aria-label="Reading"
+                              text "Reading FIT…"
+                        else
+                          button press=shareRide(r.id, r.file) disabled=pending(fit) testId="share-fit"
+                            row gap=8 align-items="center"
+                              image "symbol:share"
+                              text "Share FIT"
+                        footer
+                          text match failure(fit) { case some(f) => f.message, case none => "" } testId="share-error"
+                      section
+                        button press=askHide(r.id) destructive=true disabled=pending(hid) testId="delete-ride"
+                          text "Delete Ride" color="vana.red"
+                        footer
+                          text (hiding == r.id ? message(failure(hid)) : "") testId="delete-error"
                 else if e.name == "ride"
                   for r in rides.rides.filter(x => x.id == e.params.id) key=r.id
                     header display="flex" align-items="center" padding="8px 16px"
                       text r.title role="heading" aria-level=2
                     list id=`content-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+                      section
+                        RideCharts(id=r.id, track=track, loading=pending(track), problem=message(failure(track)), still=still)
                       section
                         row
                           text "Date" flex=1
@@ -434,6 +502,18 @@ component Companion
                           text "Average Speed" flex=1
                           text r.speed color="-exact-secondary-label" testId="ride-speed"
                         row
+                          text "Average Power" flex=1
+                          text r.averagePower color="-exact-secondary-label" testId="ride-average-power"
+                        row
+                          text "Normalized Power" flex=1
+                          text r.normalizedPower color="-exact-secondary-label" testId="ride-normalized-power"
+                        row
+                          text "Average Heart Rate" flex=1
+                          text r.averageHeart color="-exact-secondary-label" testId="ride-average-heart"
+                        row
+                          text "Climb" flex=1
+                          text r.climb color="-exact-secondary-label" testId="ride-climb"
+                        row
                           text "Recorded" flex=1
                           text r.recorded color="-exact-secondary-label" testId="ride-recorded"
                       section
@@ -449,24 +529,30 @@ component Companion
                               text "Share FIT"
                         footer
                           text match failure(fit) { case some(f) => f.message, case none => "" } testId="share-error"
+                      section
+                        button press=askHide(r.id) destructive=true disabled=pending(hid) testId="delete-ride"
+                          text "Delete Ride" color="vana.red"
+                        footer
+                          text (hiding == r.id ? message(failure(hid)) : "") testId="delete-error"
                 else
                   header display="flex" align-items="center" padding="8px 16px"
                     text "Activities" role="heading" aria-level=1 flex=1
-                  if not deviceReady
+                  if not deviceReady and rides.rides.length == 0
                     EmptyState(symbol="symbol:sf/bicycle", title="Not Connected", message="The bike computer connects when it is near and on. Then today's workout and your rides show here.")
                   else
                     list id=`content-${e.id}` appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
                       refresh=reloadWorkouts refreshing=(pending(today) or pending(rides))
-                      section
-                        header
-                          text "Today"
-                        row testId="today"
-                          column flex=1 min-width=0 gap=2
-                            text today.name color=(today.planned ? "-exact-label" : "-exact-secondary-label") testId="today-name"
-                            if today.detail != ""
-                              text today.detail font="-exact-subheadline" color="-exact-secondary-label" testId="today-detail"
-                        footer
-                          text match failure(today) { case some(f) => f.message, case none => "" } testId="today-error"
+                      if deviceReady
+                        section
+                          header
+                            text "Today"
+                          row testId="today"
+                            column flex=1 min-width=0 gap=2
+                              text today.name color=(today.planned ? "-exact-label" : "-exact-secondary-label") testId="today-name"
+                              if today.detail != ""
+                                text today.detail font="-exact-subheadline" color="-exact-secondary-label" testId="today-detail"
+                          footer
+                            text match failure(today) { case some(f) => f.message, case none => "" } testId="today-error"
                       section
                         header
                           text "Rides"
@@ -484,7 +570,7 @@ component Companion
                               image "symbol:heart-fill" color="vana.heart" font="-exact-footnote" aria-label="Heart rate" testId=`ride-${r.id}-heart`
                             image "symbol:forward-chevron"
                         footer
-                          text match failure(rides) { case some(f) => f.message, case none => (rides.indexing and rides.rides.length > 0 ? "Still looking for older rides." : "") } testId="rides-error"
+                          text match failure(rides) { case some(f) => f.message, case none => (not deviceReady ? "The bike computer is not connected. These rides are on this phone." : rides.indexing and rides.rides.length > 0 ? "Still looking for older rides." : "") } testId="rides-error"
       row role="tablist" testId="tabs"
         button role="tab" aria-controls="panel-today" aria-selected=(nav.tab == "today") press=pick("today")
           testId="tab-today" flex=1
@@ -498,3 +584,106 @@ component Companion
           testId="tab-device" flex=1
           image "symbol:sf/iphone.gen1"
           text "Device"
+      dialog id="unpair" role="alertdialog" aria-label="Unpair This Phone?"
+        text (device.sheet ? "The bike computer forgets this phone, and this phone removes the bike computer from its paired devices." : "The bike computer forgets this phone, and this phone stops connecting to it. Then forget VANA in your phone’s Bluetooth settings.") testId="unpair-text"
+        button press=unpairNow destructive=true commandfor="unpair" command="close" testId="unpair-confirm"
+          text "Unpair"
+        button commandfor="unpair" command="close" testId="unpair-cancel"
+          text "Cancel"
+      dialog id="hide" role="alertdialog" aria-label="Delete This Ride?"
+        text "The ride is deleted from this phone and disappears from the bike computer. Its data stays on the bike computer until the bike computer is cleared." testId="hide-text"
+        button press=hideNow destructive=true commandfor="hide" command="close" testId="hide-confirm"
+          text "Delete"
+        button commandfor="hide" command="close" testId="hide-cancel"
+          text "Cancel"
+      dialog id="join" role="alertdialog" aria-label=`Enter the password for “${aimed}”` close=dropPassword
+        input type="password" value=password input=editPassword placeholder="Password" aria-label="Password" testId="password"
+        button press=joinNow disabled=(password.length < 8) commandfor="join" command="close" testId="join-confirm"
+          text "Join"
+        button commandfor="join" command="close" testId="join-cancel"
+          text "Cancel"
+      dialog id="wrong" role="alertdialog" aria-label="Wrong Password"
+        text `The password for “${aimed}” is incorrect.` testId="wrong-text"
+        button press=tryAgain commandfor="wrong" command="close" testId="wrong-retry"
+          text "Try Again"
+        button commandfor="wrong" command="close" testId="wrong-cancel"
+          text "Cancel"
+      dialog id="problem" role="alertdialog" aria-label="Couldn’t Join Network"
+        text problem testId="problem"
+        button commandfor="problem" command="close" testId="problem-ok"
+          text "OK"
+      dialog id="forget" role="alertdialog" aria-label=`Forget “${wifi.ssid}”?`
+        text "The bike computer will stop joining this network."
+        button press=forgetNow destructive=true commandfor="forget" command="close" testId="forget-confirm"
+          text "Forget"
+        button commandfor="forget" command="close" testId="forget-cancel"
+          text "Cancel"
+
+// A ride's power and heart rate over time, and its route when it has GPS.
+component RideCharts
+  props
+    id: string
+    track: Track
+    loading: bool
+    problem: string
+    still: bool
+  view
+    column gap=16 padding="8px 0px" testId="ride-charts"
+      if track.found and track.id == id
+        if track.power or track.heart
+          RideGraph(track=track, still=still, tall=true)
+        else
+          text "No power or heart rate recorded" color="-exact-secondary-label" testId="ride-charts-note"
+        if track.route
+          RouteMap(track=track)
+      else if loading
+        row gap=8 align-items="center"
+          progress aria-label="Loading"
+          text "Reading the ride…" color="-exact-secondary-label"
+      else
+        text (problem != "" ? problem : "No charts for this ride yet") color="-exact-secondary-label" testId="ride-charts-note"
+
+// The rider's numbers the bike computer's zones come from; made anew each time the device's change.
+component RiderProfile
+  props
+    profile: Profile
+    saving: bool
+    problem: string
+    save: action
+  state age = profile.age
+  state weight = profile.weight
+  state ftp = profile.ftp
+  derive valid = fits(age, 10, 99) and fits(weight, 30, 200) and fits(ftp, 50, 600)
+  derive changed = edited(age, profile.age) or edited(weight, profile.weight) or edited(ftp, profile.ftp)
+  action editAge(v: string)
+    age = v
+  action editWeight(v: string)
+    weight = v
+  action editFtp(v: string)
+    ftp = v
+  view
+    section testId="profile"
+      header
+        text "Rider Profile"
+      row gap=12 align-items="center"
+        text "Age" flex=1 min-width="5rem"
+        input type="number" min=10 max=99 step=1 value=age input=editAge placeholder="—" aria-label="Age"
+          aria-invalid=(not fits(age, 10, 99)) text-align="end" flex=1 min-width=0 testId="profile-age"
+      row gap=12 align-items="center"
+        text "Weight (kg)" flex=1 min-width="5rem"
+        input type="number" min=30 max=200 step=1 value=weight input=editWeight placeholder="—" aria-label="Weight in kilograms"
+          aria-invalid=(not fits(weight, 30, 200)) text-align="end" flex=1 min-width=0 testId="profile-weight"
+      row gap=12 align-items="center"
+        text "FTP (W)" flex=1 min-width="5rem"
+        input type="number" min=50 max=600 step=1 value=ftp input=editFtp placeholder="—" aria-label="FTP in watts"
+          aria-invalid=(not fits(ftp, 50, 600)) text-align="end" flex=1 min-width=0 testId="profile-ftp"
+      row gap=12
+        text "LTHR" flex=1 min-width="5rem"
+        text profile.lthr color="-exact-secondary-label" text-align="end" testId="profile-lthr"
+      row gap=12
+        text "Max HR" flex=1 min-width="5rem"
+        text profile.maxHr color="-exact-secondary-label" text-align="end" testId="profile-max-hr"
+      button press=save(age.trim(), weight.trim(), ftp.trim()) disabled=(saving or not valid or not changed) testId="profile-save"
+        text "Save"
+      footer
+        text (valid ? problem : "Age is 10 to 99, weight 30 to 200 kg and FTP 50 to 600 W.") testId="profile-note"

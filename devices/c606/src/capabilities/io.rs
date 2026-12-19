@@ -139,7 +139,7 @@ pub async fn run(mut touch: crate::drivers::touch::Touch<'static>, touch_availab
     let mut last_rx = Instant::now().as_millis();
     let mut contact = TouchContact::default();
     let mut hold = crate::drivers::hold_reboot::Hold::default();
-    log::info!(target: "input", "acquisition started poll_ms=10 edges=16");
+    log::info!(target: "input", "acquisition started poll_ms=10 edges=16 touch {}", touch.controller());
     loop {
         let now = Instant::now().as_millis();
         if SLEEP_BOUNDARY.swap(false, Ordering::AcqRel) {

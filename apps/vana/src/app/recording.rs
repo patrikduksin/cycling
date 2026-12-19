@@ -36,8 +36,12 @@ impl Runtime {
             return;
         }
         let motion = self.readings.motion;
-        let automatic = self.preferences.options.auto_pause;
-        if let Some(call) = self.ride.auto_update(now, motion, automatic) {
+        let pedaling = self.readings.pedaling;
+        // END RIDE? holds the pause as AUTO PAUSE off would: riding on only
+        // reminds, so the ride never resumes under the question.
+        let asking = self.navigation.page() == crate::screens::workout::Page::EndRide;
+        let automatic = self.preferences.options.auto_pause && !asking;
+        if let Some(call) = self.ride.auto_update(now, motion, pedaling, automatic) {
             self.ride_auto(call, now);
         }
     }
@@ -55,7 +59,8 @@ impl Runtime {
         for medium in serviced.reset.into_iter().flatten() {
             // The reset has reported its outcome already; a card that
             // refuses keeps the old records, as a card that is out does.
-            let _ = settle::reset(medium, bulk);
+            let _ = settle::reset(medium, bulk, store.hidden_region());
+            self.relist(medium);
         }
         if self.ride.open_pass(&serviced, now, &sample) {
             self.notices.clear_lap_toast();

@@ -274,6 +274,26 @@ pub fn ride_name(ride: &Listed) -> String {
     }
 }
 
+/// What a ride kept only on the phone is shown under: its kept name behind
+/// this prefix, which no id the device makes starts with, so the device is
+/// never asked for it.
+const ON_PHONE: &str = "phone-";
+
+pub fn phone_id(name: &str) -> String {
+    format!("{ON_PHONE}{name}")
+}
+
+/// The kept name a phone-only ride's id names.
+pub fn phone_name(id: &str) -> Option<&str> {
+    id.strip_prefix(ON_PHONE).filter(|name| plain_name(name))
+}
+
+/// A kept name's start and ride number, as `ride_name` made it.
+pub(crate) fn order(name: &str) -> (Option<i64>, u32) {
+    let (number, rest) = name.strip_prefix("ride").and_then(|n| n.split_once('-')).unwrap_or_default();
+    (rest.parse().ok(), number.parse().unwrap_or_default())
+}
+
 pub enum Read {
     Read(Manifest),
     Bad(Vec<u8>),
@@ -297,6 +317,52 @@ impl Manifest {
         match (self.rides.contains_key(&name), self.rides.get(&bare)) {
             (false, Some(RideEntry::Kept { .. })) => bare,
             _ => name,
+        }
+    }
+
+    /// The rides kept on the phone, as (name, the device's id), oldest first:
+    /// by start, a ride kept before the device knew its start first.
+    fn kept(&self) -> Vec<(&str, &str)> {
+        let mut kept: Vec<(&str, &str)> = self
+            .rides
+            .iter()
+            .filter_map(|(name, r)| match r {
+                RideEntry::Kept { id, .. } => Some((name.as_str(), id.as_str())),
+                _ => None,
+            })
+            .collect();
+        kept.sort_by_key(|(name, _)| order(name));
+        kept
+    }
+
+    /// The newest ride kept on the phone.
+    pub fn newest_kept(&self) -> Option<(&str, &str)> {
+        self.kept().pop()
+    }
+
+    /// The name of the newest ride kept under the device's `id`, or the one
+    /// a phone-only ride's id names.
+    pub fn kept_as(&self, id: &str) -> Option<&str> {
+        if let Some(name) = phone_name(id) {
+            return self.kept().into_iter().find(|(kept, _)| *kept == name).map(|(name, _)| name);
+        }
+        self.kept().into_iter().rev().find(|(_, i)| *i == id).map(|(name, _)| name)
+    }
+
+    /// The names of the rides kept on the phone that `listed`, the device's
+    /// list, does not have, newest first.
+    pub fn phone_only(&self, listed: &[Listed]) -> Vec<&str> {
+        let on_device: std::collections::HashSet<String> = listed.iter().map(|l| self.name_of(l)).collect();
+        let mut names: Vec<&str> = self.kept().into_iter().map(|(name, _)| name).filter(|name| !on_device.contains(*name)).collect();
+        names.reverse();
+        names
+    }
+
+    /// Forget the ride kept under `name`, and what it was.
+    pub fn forget_kept(&mut self, name: &str) -> Option<RideEntry> {
+        match self.rides.get(name) {
+            Some(RideEntry::Kept { .. }) => self.rides.remove(name),
+            _ => None,
         }
     }
 

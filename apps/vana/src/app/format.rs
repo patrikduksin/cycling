@@ -649,12 +649,19 @@ pub(super) fn write(
             }
             wiped
         }
-        Stage::ForgetInternalRides => match access {
-            CardAccess::Out => true,
-            CardAccess::Writable => {
-                vana_domain::ride::settle::reset(Medium::Internal, bulk).is_ok()
+        Stage::ForgetInternalRides => {
+            let mut reservations = boot.reservations();
+            match access {
+                CardAccess::Out => {
+                    vana_domain::ride::settle::forget_internal(reservations.hidden());
+                    true
+                }
+                CardAccess::Writable => {
+                    vana_domain::ride::settle::reset(Medium::Internal, bulk, reservations.hidden())
+                        .is_ok()
+                }
             }
-        },
+        }
         Stage::Settings => boot.erase_settings(),
     };
     if wrote {

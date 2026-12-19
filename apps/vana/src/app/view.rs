@@ -99,6 +99,7 @@ impl Runtime {
                 self.compose(radar_paired, now);
                 self.refresh_map(radar_paired, now);
                 self.refresh_done();
+                self.refresh_rides(now);
             }
             Shows::Sheet(sheet) => self.composition.show(
                 sheet.screen(),
@@ -133,7 +134,7 @@ impl Runtime {
         );
     }
 
-    fn announce_ride(&mut self, now: u64) {
+    pub(super) fn announce_ride(&mut self, now: u64) {
         if self.power.view().is_some() || self.navigation.page() == Page::Boot {
             return;
         }
@@ -142,6 +143,8 @@ impl Runtime {
         let unsynced = self.shown_ride_unsynced();
         self.navigation
             .announce(self.ride.active().status(), pages_over_pause, unsynced, now);
+        let falling_back = self.falling_back();
+        self.navigation.note_fallback(falling_back, now);
     }
 
     #[inline(never)]

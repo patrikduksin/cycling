@@ -1,12 +1,53 @@
-//! Single-finger reports used by the C606's stock 0x5a touch driver.
+//! Single-finger touch reports, the 0x5a controller's wire format, and which
+//! controller a board answers with.
 use device_api::input::Point;
 use firmware_services::input::Poll;
+
+use crate::drivers::focaltech::Identity;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Report {
     Press(Point),
     Release,
     Invalid,
+}
+
+/// The touch controller the startup probe found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Controller {
+    /// Answered at `0x38`.
+    FocalTech(Identity),
+    /// Answered at `0x5a` register `d045` with these four bytes.
+    Legacy([u8; 4]),
+    /// Neither answered. Polls stay on `0x5a`, as before `0x38` was probed.
+    None,
+}
+
+/// Stock's order: `0x38` first, and `0x5a` only when `0x38` fails.
+pub fn select<E>(
+    focaltech: Result<[u8; 4], E>,
+    legacy: impl FnOnce() -> Result<[u8; 4], E>,
+) -> Controller {
+    if let Ok(values) = focaltech {
+        return Controller::FocalTech(Identity::from_probe(values));
+    }
+    legacy().map_or(Controller::None, Controller::Legacy)
+}
+
+impl core::fmt::Display for Controller {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::FocalTech(id) => write!(
+                f,
+                "controller=focaltech address=0x38 vendor={:#04x} mode={:#04x} firmware={:#04x}",
+                id.vendor, id.mode, id.firmware
+            ),
+            Self::Legacy(probe) => {
+                write!(f, "controller=legacy address=0x5a probe={probe:02x?}")
+            }
+            Self::None => f.write_str("controller=none"),
+        }
+    }
 }
 
 /// Seven bytes from D000. Reject malformed, multi-finger and out-of-panel reports.
@@ -42,6 +83,7 @@ impl From<Report> for Poll {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::string::ToString;
 
     #[test]
     fn decodes_packed_coordinates_and_release() {
@@ -65,5 +107,42 @@ mod tests {
         ] {
             assert_eq!(decode(data), Report::Invalid);
         }
+    }
+
+    #[test]
+    fn probe_prefers_0x38_and_skips_0x5a_when_it_answers() {
+        let controller = select::<()>(Ok([0x11, 0x00, 0x09, 0x01]), || {
+            panic!("0x5a probed after 0x38 answered")
+        });
+        assert_eq!(
+            controller,
+            Controller::FocalTech(Identity {
+                vendor: 0x11,
+                mode: 0x00,
+                firmware: 0x09,
+                af: 0x01,
+            })
+        );
+        assert_eq!(
+            controller.to_string(),
+            "controller=focaltech address=0x38 vendor=0x11 mode=0x00 firmware=0x09"
+        );
+    }
+
+    #[test]
+    fn probe_falls_back_to_0x5a_when_0x38_naks() {
+        let controller = select(Err(()), || Ok([0x04, 0x00, 0x00, 0x01]));
+        assert_eq!(controller, Controller::Legacy([0x04, 0x00, 0x00, 0x01]));
+        assert_eq!(
+            controller.to_string(),
+            "controller=legacy address=0x5a probe=[04, 00, 00, 01]"
+        );
+    }
+
+    #[test]
+    fn probe_finds_nothing_when_both_fail() {
+        let controller = select(Err(()), || Err(()));
+        assert_eq!(controller, Controller::None);
+        assert_eq!(controller.to_string(), "controller=none");
     }
 }

@@ -89,11 +89,24 @@ even when it zeroed.
 ### Recording
 
 Starting switches straight to the ride pages, shows a RECORDING toast and
-plays the start chime. On the ride pages ACT pauses, MOVE turns the page and
+plays the start chime. While the memory card cannot take rides, RECORDING
+INT follows for 5 s, and each pause and resume names it again for 5 s
+([UI](ui.md#status-bar-and-toasts)); the rest of the ride is quiet about it.
+On the ride pages ACT pauses, MOVE turns the page and
 BACK takes a lap (with a lap toast and the lap chime). The ride pages never
 show cues: the buttons keep fixed roles. Holding MOVE for 1.5 s marks the
 moment in the session trace ([Buttons](#buttons)) and leaves the page as it
 was; `cargo dev trace pull` lists the marks.
+
+Wherever a ride page shows speed, power, heart rate or cadence (Stats, and
+power, heart and cadence on CLIMB), the field's corner shows the ride's
+average, `AVG --` until there is one. The averages count only recorded
+time, so manual and auto pauses never move them. Speed is distance over
+moving time, so a stop does not lower it. Power counts zeros: coasting and
+stops while recording pull it down. Heart rate averages every recorded
+reading. Cadence leaves out zeros, so it is the cadence while pedalling, as
+the ride summary and the FIT session give it. The workout page's step
+reading has no average: it is checked against the step's target.
 
 `OPTION AUTO_LAP` takes OFF, a number of kilometres, or START, which
 takes a lap each time the rider rides past where the ride began, for loops
@@ -362,12 +375,15 @@ A pause, by ACT or by auto-pause, fills the screen: two amber bars, PAUSED or
 AUTO PAUSED, how long the pause has lasted, the ride time and the distance.
 The pause chime plays once. An automatic pause adds RIDE ON TO RESUME, and
 rolling on resumes it with AUTO RESUME. ACT resumes either pause (RESUMED
-toast and the start chime). Riding on after a pause by ACT never resumes the ride, but VANA
-plays a rising three-note reminder once the bike has held riding speed (6 km/h
-on a wheel sensor, 10 km/h on GPS) for a few seconds, then at most once every 30 s
-of that pause while the rider keeps riding, however often they stop and go. It
-stops when the rider presses ACT. It sounds on any page, follows the SOUNDS setting
-and plays with AUTO PAUSE off too, since every pause is then the rider's.
+toast and the start chime). A pause by ACT resumes with AUTO RESUME once the
+rider has ridden on for 10 s without a break: riding speed (6 km/h on a wheel
+sensor, 10 km/h on GPS) or pedaling at 30 rpm or more, so a trainer with no
+ground speed resumes too. The 10 s let the bike roll to a stop after the
+press. With AUTO PAUSE off every pause is the rider's and never resumes by
+itself: VANA plays a rising three-note reminder once the bike has held riding
+speed for a few seconds, then at most once every 30 s of that pause while the
+rider keeps riding, however often they stop and go. It stops when the rider
+presses ACT, sounds on any page and follows the SOUNDS setting.
 
 A swipe shows the ride pages from the page the rider was on, with PAUSED in
 the status bar; paging past the last page comes back to the paused screen.
@@ -403,7 +419,8 @@ ride is protected:
   one, in place of RIDES ARE SAVED, and shows no ACT corner. Every button
   closes the sheet, and the device stays on.
 - The idle timer never turns the device off. It refuses with no message,
-  because Home already says NOT SAVED.
+  because Home already says NOT SAVED. An idle open ride is still ended and
+  saved, and the device stays on with Ride done shown.
 
 A ride counts as saved once the phone page confirms it, and the ride then
 shows as on any other device. The rider loses a protected ride only by
@@ -471,6 +488,73 @@ name and number; ACT forgets it and returns to SENSORS, BACK returns to its
 page. MOVE does nothing on these pages but a power meter's. A forgotten
 sensor is never connected again until it is chosen on NEARBY.
 
+## Profile
+
+```text
+Home ── MOVE to PROFILE, ACT ──> PROFILE ── ACT on a field ──> editing it
+  ^                                │ BACK    ^                  │ ACT: up a step
+  └────────────────────────────────┘         └──── BACK ────────┤ MOVE: down a step
+```
+
+PROFILE sits under Ride on Home beside RIDES, or beside "Just ride" over
+RIDES with a workout planned; Home still opens on its start, and MOVE from
+Ride reaches PROFILE first, then RIDES. The page lists AGE, WEIGHT, FTP and
+PHONE (NOT PAIRED, PAIRED or CONNECTED) over the seven power zones as watt
+ranges with their names (Z1 RECOVERY 0-118 W to Z7 ANAEROBIC 259+ W at FTP
+215), then the heart rates: MAX HR and LTHR once an age is set, LTHR alone
+before. It opens on AGE. MOVE walks the fields and wraps, ACT or a tap edits
+the focused one, and BACK returns Home. ACT on PHONE opens the Phone page, as
+the control sheet's Phone row does, so a device whose touch panel fails can
+still forget its phone and pair again with the buttons alone. While a field is edited it fills blue, ACT steps it up
+(+) and MOVE down (-), and BACK ends the edit. Age steps by a year from 10 to
+99, weight by a kilogram from 30 to 200 and FTP by 5 W from 50 to 600; an
+unset age starts at 35 and an unset weight at 75 kg. A value stops at its
+ends.
+
+Each step is saved as the terminal's `PROFILE` saves it, so it survives
+turning off at once, and the zones follow it on the page and on the ride.
+An age set here also sets LTHR from it (see
+[training profile](ride-recording.md)).
+
+## Rides
+
+```text
+Home ── MOVE to RIDES, ACT ──> RIDES ── ACT on a ride ──> the ride ── ACT ──> DELETE RIDE?
+  ^                              │ BACK  ^                  │ BACK     ACT: hide it, back to RIDES
+  └──────────────────────────────┘       └──────────────────┘          BACK: the ride
+```
+
+RIDES sits beside PROFILE under Ride on Home, or under PROFILE beside "Just
+ride" with a workout planned. MOVE from Ride reaches PROFILE, then RIDES. It
+opens from Home only, so never during a ride. It lists the rides the journals
+keep, on the card and in internal flash, newest first: each row has the
+start in the device's zone (Tue 15 Dec 9:30, or No date for a ride with
+no clock) over its ride time and distance (1:02:03  24.30 km). Four rows
+show at once, and the heading counts the focused one (2 of 9) when there are
+more. MOVE walks the rows, scrolls and wraps; ACT or a tap opens the focused
+ride; BACK returns Home. It says Reading rides while the journals are read,
+and No rides yet when they hold none.
+
+A ride shows its start over its time, distance, climb, average power, NP
+and average heart rate, with -- for what it did not record. BACK returns to
+RIDES on it. ACT (trash cue) asks DELETE RIDE? over HIDES IT HERE AND FROM
+THE PHONE: ACT hides it and returns to RIDES without it, BACK keeps it. A
+hidden ride leaves this list and the phone's list of rides for good, a
+power-off included, but stays in the journal until the journal is cleared
+(see [ride recording](ride-recording.md#explicit-reclaim)). The trash is
+absent, and the page says SYNC IT TO DELETE IT, on a ride kept in memory
+that the phone has not saved (see [Rides kept in memory](#rides-kept-in-memory)).
+A ride on the internal journal is hidden in internal flash, card or not; a
+ride on the memory card needs its FILES store. Without it, or when the
+write fails, the ride stays and a toast says NOT DELETED. A ride cannot be hidden
+while one records (NOT WHILE RIDING).
+
+Once the phone has saved a card ride and three newer card rides are listed,
+the ride leaves RIDES and the device's list for the phone; the phone app
+keeps showing it, marked On phone. The newest three card rides always stay,
+and so does every ride the phone has not saved (see
+[ride recording](ride-recording.md#rides-kept-on-the-phone)).
+
 ## Connect phone
 
 The terminal's `PHONE START` opens a phone session on VANA's own Wi-Fi
@@ -480,10 +564,11 @@ or a workout (see Course and Today's workout). The session also ends
 after 10 minutes without a request from the phone, or when a ride starts. A
 device without Wi-Fi has no phone feature.
 
-The VANA iPhone app needs no session. It pairs by iOS Bluetooth pairing
+The VANA phone app needs no session. It pairs by the phone's Bluetooth pairing
 while the device's pairing window is open: while the device holds no bond
 and records no ride. To pair another phone, the rider first taps Forget on
-the device's Phone page, or forgets the device in the app. The phone and
+the device's Phone page (from the control sheet or PROFILE's PHONE row), or
+forgets the device in the app. The phone and
 the device show the same six digits; the rider confirms them on the phone
 and the device confirms by itself. From then on the device keeps one
 encrypted Bluetooth link with the phone whenever it is near, through rides
@@ -531,11 +616,11 @@ shortcut for navigation only; [UI](ui.md#input) gives the gestures.
 | BottomLeft (MOVE) | Focus the next card; held 1.5 s: mark the moment (MARK n) | Focus the next row (wraps); on a power meter's page, ask FORGET SENSOR? | Next page (wraps); while paused, the paused screen is one of the pages (a manual pause, or an automatic one without a course, opens on it; an automatic pause on a course opens on the ride page); held 1.5 s: mark the moment (MARK n), except on the workout page during a running step, where it extends the step (+1 MIN, +0.5 KM), and on the map while following a course, where it stops following (COURSE OFF) |
 | TopLeft (BACK / MARK) | Turn off, after the TURN OFF sheet confirms, on a device that can turn off | Back a page: SENSORS, then where Sensors opened from | LAP while recording, which during a workout also ends the step (next step); asks END RIDE? while paused; on the NEW FTP sheet, keep the old FTP |
 
-| Button | End ride? | Ride saved |
-| --- | --- | --- |
-| BottomRight (ACT) | End and save it | Home |
-| BottomLeft (MOVE) | Keep the ride, paused | Home |
-| TopLeft (BACK) | Keep the ride, paused | Home |
+| Button | End ride? | Ride saved | Profile | Profile, editing a field |
+| --- | --- | --- | --- | --- |
+| BottomRight (ACT) | End and save it | Home | Edit the focused field | Up a step |
+| BottomLeft (MOVE) | Keep the ride, paused | Home | Focus the next field (wraps) | Down a step |
+| TopLeft (BACK) | Keep the ride, paused | Home | Home | End the edit |
 
 The rider's mark writes the moment into the session trace, so whoever reads
 the trace later starts where the rider noticed something. MOVE held for 1.5 s

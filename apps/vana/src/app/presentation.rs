@@ -48,6 +48,9 @@ pub(super) const BATTERY_TOAST_MS: u64 = 4000;
 const BATTERY_NEWS_GAP_MS: u64 = 30_000;
 /// How long a ride without wheel speed notes that auto-pause is off.
 const NO_SPEED_NOTE_MS: u64 = 8000;
+/// How long a ride's start, pause or resume names rides falling back to
+/// internal flash.
+pub(super) const FALLBACK_NOTE_MS: u64 = 5000;
 
 /// Foreground drawing. Once the terminal takes over the panel it stays suspended.
 #[derive(Clone, Copy)]
@@ -328,6 +331,8 @@ impl Runtime {
                     view.show_phone(shown);
                 }
             }
+            Page::Profile => view.show_profile(self.profile_editing, self.phone_row()),
+            Page::Rides => view.show_rides(&self.rides_shown),
         }
         if page == Page::Ride && view.ride_page == RidePage::Climb {
             // Borrowed from the ride and the look-ahead's own block, not copied.
@@ -459,7 +464,7 @@ impl Runtime {
                 "STORAGE NOT READY"
             }
             (_, status) => {
-                if let Some(toast) = self.storage_toast(status) {
+                if let Some(toast) = self.storage_toast(status, now) {
                     why!("toast.storage", status, shown = shown(&toast));
                     return Some(toast);
                 }
@@ -475,45 +480,27 @@ impl Runtime {
         Some(Toast::new(problem, Tone::Alert))
     }
 
-    /// Recording time left, once it is under `LOW_STORAGE_S`; else rides
-    /// the phone has not confirmed; else rides falling back to internal
-    /// flash because bulk media cannot take them; else a recovered ride.
-    fn storage_toast(&self, status: Status) -> Option<Toast> {
-        let label = match status {
-            Status::Recording => "REC",
-            Status::Paused => "PAUSED",
-            Status::Ready | Status::Saved | Status::Recovered => "STORAGE",
-            _ => return None,
-        };
+    fn storage_toast(&self, status: Status, now: u64) -> Option<Toast> {
         // Room for the open ride, or for the next one wherever it will go.
         let next = self.ride.recorder(self.ride.medium());
         let left = next.status().usable().then(|| next.remaining_secs());
-        if let Some(left) = left.filter(|left| *left < LOW_STORAGE_S) {
-            let mut text = Text::<20>::new();
-            let _ = write!(text, "{label} {}M LEFT", left / 60);
-            return Some(Toast::new(text.as_str(), Tone::Warn));
-        }
-        if self.holds_unsynced() {
-            return Some(Toast::new("NOT SAVED", Tone::Warn));
-        }
-        if self.falling_back() {
-            let text = match status {
-                Status::Recording => "RECORDING INT",
-                Status::Paused if self.ride.auto().paused() => "AUTO PAUSED INT",
-                Status::Paused => "PAUSED INT",
-                Status::Saved => "SAVED INT",
-                Status::Recovered => "RECOVERED INT",
-                _ => "READY INT",
-            };
-            return Some(Toast::new(text, Tone::Warn));
-        }
-        // Until the next start, the ride page names a ride kept after power loss.
-        (status == Status::Recovered).then(|| Toast::new("RIDE RECOVERED", Tone::Info))
+        let fallback = match self.navigation.fallback_since() {
+            _ if !self.falling_back() => Fallback::No,
+            Some(since) if now.saturating_sub(since) >= FALLBACK_NOTE_MS => Fallback::Told,
+            _ => Fallback::Fresh,
+        };
+        storage_note(
+            status,
+            left,
+            self.holds_unsynced(),
+            fallback,
+            self.ride.auto().paused(),
+        )
     }
 
     /// Rides go to internal flash because bulk media cannot take them, and
     /// the ride page shows an internal ride.
-    fn falling_back(&self) -> bool {
+    pub(super) fn falling_back(&self) -> bool {
         self.ride.fallback() && self.ride.shown() == Medium::Internal
     }
 
@@ -536,6 +523,59 @@ impl Runtime {
         };
         Some(Toast::new(text, Tone::Info))
     }
+}
+
+/// How far the ride page has named rides falling back to internal flash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Fallback {
+    /// Rides go where the rider expects.
+    No,
+    /// Rides just started to fall back, or the ride started, paused or
+    /// resumed while they do.
+    Fresh,
+    /// The ride's fallback was named for `FALLBACK_NOTE_MS` already.
+    Told,
+}
+
+/// Recording time left (`left_s`), once it is under `LOW_STORAGE_S`; else
+/// rides the phone has not confirmed; else rides falling back to internal
+/// flash, for `FALLBACK_NOTE_MS` after a ride starts, pauses or resumes and
+/// for as long as no ride is open; else a recovered ride.
+pub(super) fn storage_note(
+    status: Status,
+    left_s: Option<u32>,
+    unsynced: bool,
+    fallback: Fallback,
+    auto_paused: bool,
+) -> Option<Toast> {
+    let label = match status {
+        Status::Recording => "REC",
+        Status::Paused => "PAUSED",
+        Status::Ready | Status::Saved | Status::Recovered => "STORAGE",
+        _ => return None,
+    };
+    if let Some(left) = left_s.filter(|left| *left < LOW_STORAGE_S) {
+        let mut text = Text::<20>::new();
+        let _ = write!(text, "{label} {}M LEFT", left / 60);
+        return Some(Toast::new(text.as_str(), Tone::Warn));
+    }
+    if unsynced {
+        return Some(Toast::new("NOT SAVED", Tone::Warn));
+    }
+    let riding = matches!(status, Status::Recording | Status::Paused);
+    if fallback == Fallback::Fresh || (fallback == Fallback::Told && !riding) {
+        let text = match status {
+            Status::Recording => "RECORDING INT",
+            Status::Paused if auto_paused => "AUTO PAUSED INT",
+            Status::Paused => "PAUSED INT",
+            Status::Saved => "SAVED INT",
+            Status::Recovered => "RECOVERED INT",
+            _ => "READY INT",
+        };
+        return Some(Toast::new(text, Tone::Warn));
+    }
+    // Until the next start, the ride page names a ride kept after power loss.
+    (status == Status::Recovered).then(|| Toast::new("RIDE RECOVERED", Tone::Info))
 }
 
 impl Runtime {

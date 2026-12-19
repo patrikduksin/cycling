@@ -6,6 +6,7 @@ use crate::screens::workout::{Page, View};
 use std::string::String;
 use std::vec::Vec;
 use vana_domain::ride::log::{Sample, Status};
+use vana_domain::ride::totals::Totals;
 use vana_draw::Device;
 use vana_draw::canvas::{Canvas, Shape};
 use vana_draw::chrome::{Battery, Gps};
@@ -188,6 +189,100 @@ fn without_a_reading_a_field_has_no_fill_and_shows_a_dash() {
     assert_eq!(color(view.canvas(), "PWR 3S W"), DARK.power);
 }
 
+/// The corner averages, in canvas order.
+fn averages(canvas: &Canvas) -> Vec<String> {
+    canvas
+        .runs
+        .iter()
+        .map(|run| String::from_utf8_lossy(run.line.text()).into_owned())
+        .filter(|text| text.starts_with("AVG "))
+        .collect()
+}
+
+/// `view` with a ride of a minute at 30 km/h, 200 W, 140 bpm and 90 rpm,
+/// then a minute stopped with the heart easing.
+fn averaged(mut view: View<'static>) -> View<'static> {
+    let riding = Sample {
+        speed_mm_s: Some(8334),
+        power_watts: Some(200),
+        heart_bpm: Some(140),
+        cadence_tenths: Some(900),
+        ..Sample::default()
+    };
+    let stopped = Sample {
+        speed_mm_s: Some(0),
+        power_watts: Some(0),
+        heart_bpm: Some(120),
+        cadence_tenths: Some(0),
+        ..Sample::default()
+    };
+    view.totals = Totals::new();
+    for _ in 0..60 {
+        view.totals.add(1000, 8334, &riding, None);
+    }
+    for _ in 0..60 {
+        view.totals.add(1000, 0, &stopped, None);
+    }
+    view.prepare();
+    view
+}
+
+#[test]
+fn speed_power_heart_and_cadence_show_the_ride_average_in_their_corner() {
+    for device in ALL {
+        for flags in [Flags::NONE, Flags::RADAR, Flags::COURSE.with(Flags::RADAR)] {
+            let mut view = averaged(view(RIDE, device, flags, false));
+            view.prepare().check_layout();
+            let canvas = view.canvas();
+            // Speed over moving time, power with its zeros, cadence without.
+            assert_eq!(
+                averages(canvas),
+                ["AVG 100", "AVG 130", "AVG 30.0", "AVG 90"]
+            );
+            let fields = [
+                ("PWR 3S W", "AVG 100", "200", DARK.on_fill),
+                ("HEART BPM", "AVG 130", "142", DARK.on_fill),
+                ("SPD KM/H", "AVG 30.0", "31.3", DARK.sub),
+                ("CAD RPM", "AVG 90", "92", DARK.sub),
+            ];
+            for (title, average, number, ink) in fields {
+                let what = std::format!("{average} on {:?} {flags}", device.scaled.panel);
+                let [title, average, number] = [title, average, number].map(|text| {
+                    *canvas
+                        .find(text)
+                        .unwrap_or_else(|| panic!("{text:?} is not on the page"))
+                });
+                let baseline = average.top + average.line.face().fit_height();
+                let digits_top = number.top + usize::from(number.line.face().top);
+                assert!(title.top < average.top, "{what}");
+                assert!(baseline < digits_top, "{what}");
+                assert!(average.left > number.left, "{what}");
+                assert_eq!(average.color, ink, "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn before_the_ride_has_averages_the_corners_show_dashes_and_nothing_moves() {
+    for device in ALL {
+        for flags in [Flags::NONE, Flags::RADAR] {
+            let mut empty = view(RIDE, device, flags, false);
+            empty.totals = Totals::new();
+            empty.prepare();
+            assert_eq!(averages(empty.canvas()), ["AVG --"; 4]);
+            let full = averaged(view(RIDE, device, flags, false));
+            for text in ["PWR 3S W", "200", "HEART BPM", "142", "31.3", "92", "2.4"] {
+                let at = |view: &View| {
+                    let run = view.canvas().find(text).unwrap();
+                    (run.left, run.top, run.line.face().cap)
+                };
+                assert_eq!(at(&empty), at(&full), "{text} on {:?}", device.scaled.panel);
+            }
+        }
+    }
+}
+
 #[test]
 fn both_looks_draw_one_page_in_their_own_colours() {
     let device = &vana_draw::C606;
@@ -274,6 +369,7 @@ fn extreme_readings_never_overlap_or_clip() {
                             device.scaled.panel
                         );
                     }
+                    assert_eq!(averages(view.canvas()).len(), 4);
                 }
             }
         }

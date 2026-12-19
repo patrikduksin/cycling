@@ -27,6 +27,11 @@ pub trait RideStorage {
     fn ride_erase_sector(&mut self, sector: usize) -> Result<(), Self::Error>;
     fn ride_write_slot(&mut self, slot: usize, data: &Slot) -> Result<(), Self::Error>;
     fn ride_commit_slot(&mut self, slot: usize, commit: &Commit) -> Result<(), Self::Error>;
+    /// The reservation that keeps the internal journal's rides the rider
+    /// deleted (`kept::hidden`); a storage without one answers as absent.
+    fn hidden_region(&mut self) -> impl OwnedFlash + '_ {
+        device_api::Absent
+    }
 }
 
 fn journal_offset<E>(
@@ -85,6 +90,9 @@ impl<B: OwnedFlash> RideStorage for AppStorage<'_, B> {
         self.data()
             .program(at, &commit.0)
             .map_err(AccessError::Device)
+    }
+    fn hidden_region(&mut self) -> impl OwnedFlash + '_ {
+        self.hidden()
     }
 }
 

@@ -18,7 +18,11 @@ terminal. Use device `HELP` for commands and the
   the mutation.
 - Startup recovery and writes run independently of terminal requests, one bounded
   media step at a time.
-- Nothing is deleted or reused automatically when storage is full.
+- Nothing is erased or reused automatically when storage is full. The one
+  automatic change is to the lists: a card ride the phone has confirmed a
+  whole copy of leaves the device's lists once three newer card rides are
+  listed ([Rides kept on the phone](#rides-kept-on-the-phone)); its records
+  stay in the log.
 
 The record layout and recovery invariants live beside
 [ride/log.rs](../apps/vana-domain/src/ride/log.rs) and
@@ -130,9 +134,87 @@ cargo dev files rm rides/ --export .local/exports/<export-id>
   `FORMAT` failed until the next boot and completes with `result=FAILED`.
 - An internal `RIDE INIT`, which only a journal that needs one or is corrupt
   accepts, still erases through the recorder, with no intent.
+- DELETE on the device's RIDES page ([UX flows](ux-flows.md#rides)) removes
+  nothing: it hides the ride, and its records stay in the journal until the
+  journal clears. Each journal's hidden set sits beside its rides
+  ([kept/hidden.rs](../apps/vana-domain/src/kept/hidden.rs)), a record of
+  its own with its own version byte: magic `VHID`, version 1, the key length
+  (13), a count, then up to 32 keys and a CRC. The bulk journal's is
+  `hidden-rides.dat` in the card's FILES store. The internal journal's is
+  the newest record of a two-sector journal in the internal flash's
+  `hidden` reservation (`0x1A000`, 8 KiB, in the coredump partition's
+  unused part), so DELETE works without a card or with one never
+  initialized. A key names a ride by journal, ride id, START slot and start
+  second, so a clear's new rides never match an old key. A full set gives up
+  the oldest key whose ride is no longer listed, else the oldest. A Clear
+  forgets its journal's keys, the internal journal's whether or not a card
+  is in. A damaged file or region hides nothing and the next DELETE replaces
+  it; one of another version is never read or written, and DELETE then
+  answers NOT DELETED. The set in memory changes only after its write
+  succeeds. Internal keys an earlier build left in the card's file hide
+  nothing. Hidden rides leave `/api/activities`,
+  their FIT download answers 404, and the device's RIDES list skips them.
+  The host's `get rides/` still exports them: the export is the journal.
 - After a bulk Clear's failure or timeout, restart, wait for scanning, inspect
   status and export again before deciding whether to clear. Never automatically
   resend clear; a power interruption can leave part of the old journal intact.
+
+## Rides kept on the phone
+
+The phone backs up the card's rides, and the device keeps listing only the
+newest three ([kept/on_phone.rs](../apps/vana-domain/src/kept/on_phone.rs)).
+
+- Each FIT download of a card ride carries a receipt in its `X-Receipt`
+  header, as a protected ride's does
+  ([rides kept in memory](#what-a-ride-records)).
+  The phone keeps the file, then sends
+  `POST /api/synced?activity=<id>&receipt=<receipt>&crc=<crc>`. Only the
+  newest download's receipt with the CRC of that file confirms the ride:
+  204 confirms it (or it was confirmed already), 409 `not_this_export`
+  names a mismatch and changes nothing, 404 `not_protected` answers with no
+  initialized card, and 503 `storage` a record the device could not write,
+  which the phone retries. Like every other request but the status, it
+  answers 503 `ride` while a ride records.
+- A confirmation counts once its ride id is in `phone-rides.dat` in the
+  card's FILES store. The file is replaced in one atomic commit, so a power
+  cut leaves the ids before or after it, never a mix. The ids in memory
+  change only after the write succeeds.
+- A card ride leaves `/api/activities`, the RIDES page and FIT downloads
+  (404) when all of these hold: the card's log and the whole index are read,
+  the file holds the ride for this log, the ride is closed and not the open
+  ride, and three newer rides of the card's list are not hidden. The three
+  newest card rides stay, confirmed or not, and so does every unconfirmed
+  ride. Rides in the internal journal never leave this way.
+- The rule takes effect on the confirmation itself and at every boot once
+  the index is read; while a ride records, the index is not read and the
+  phone's requests are refused, so nothing changes. Each ride that leaves
+  while the device runs logs one line, `VANA_RIDES retire ride=<id>
+  slot=<slot> on_phone=1`; the first reading after a boot learns the rides
+  that left already without logging them again.
+- Nothing is erased: the log is append-only, the ride's records stay until
+  the log is cleared, and the host's `get rides/` still exports them. The
+  card's room is not freed by a confirmation.
+- The file is a record of its own with its own version byte: magic `VPHN`,
+  version 1, the id length (4), a count, a zero byte, the bulk log's store
+  id (u64), up to 32 ride ids ascending (u32) and a CRC32. Every initialize
+  or clear of the bulk log draws a new store id, so ids of an earlier log
+  confirm nothing and the next confirmation replaces them. A full file gives
+  up ids older than the oldest ride the index lists, else the confirmation
+  answers 503 `storage`. A damaged file holds no ride and the next
+  confirmation replaces it; one of another version is never read or written,
+  and no ride leaves while it stays. Losing the file only brings rides back
+  to the lists.
+- A phone that kept a card ride before this firmware got no receipt, so it
+  has no way to confirm that ride, and the device keeps listing it.
+- The phone app's Activities lists the device's rides and, among them by
+  start, the rides only the phone keeps, marked On phone; away from the
+  device it lists those alone. A ride the phone keeps under the name the
+  device's listed ride would get shows once, as the device's. A phone-only
+  ride's numbers and charts come from its FIT file, Share FIT copies that
+  file, and the device is never asked for it. Delete removes a ride
+  everywhere it is: the device hides a ride it lists, then the phone
+  forgets its copy (the manifest entry first, then the file). A copy
+  already uploaded to the cloud stays there.
 
 ## Bulk MMC storage
 
@@ -186,7 +268,8 @@ cargo dev files rm internal/rides/ --export .local/exports/<export-id>
   before those writes is recovered as that cut.
 - Rides record to internal flash when the MMC is missing (`NOMEDIA`),
   unformatted, corrupt, failed or without room for another ride. The ride
-  page then shows an amber toast such as `READY INT` or `RECORDING INT`, and `RIDE STATUS`
+  page then shows an amber toast such as `READY INT`, or `RECORDING INT` for
+  5 s as the ride starts, pauses, resumes or moves ([UI](ui.md#status-bar-and-toasts)), and `RIDE STATUS`
   reports `fallback=1`. A ride that just filled the MMC still shows as `SAVED`
   until the next one starts. If MMC writes fail during a ride, including on
   pause or resume, the ride continues on internal flash as a new ride with its
@@ -315,7 +398,7 @@ Recording:
   and commit four samples per flash slot. Late service delays a sample but does
   not stretch later periods; wholly skipped periods count as `dropped`.
 - Capacity is shared by every ride until an export and explicit clear; nothing is
-  reclaimed automatically. The internal journal is as large as the owned
+  reclaimed automatically, rides the phone keeps included. The internal journal is as large as the owned
   `Data` reservation's `Geometry.capacity`, in whole 4 KiB sectors. The
   C606's 1 MiB reservation is 4,096 slots: 4,094 hold
   samples once START and the terminal record are reserved, which is 16,376 s
@@ -365,7 +448,8 @@ the rider sees):
   confirms the ride only when the receipt and the CRC are the newest
   download's: 204 removes the ride from the set, 409 `not_this_export`
   names a mismatch, 404 `not_protected` a ride that is not in the set, and
-  400 `acknowledgment` a malformed query. `/api/activities` marks each
+  400 `acknowledgment` a malformed query. A card ride confirms the same way
+  ([Rides kept on the phone](#rides-kept-on-the-phone)). `/api/activities` marks each
   protected ride `"unsaved":true`, and `/api/status` reports `"volatile"`
   for the internal journal and `"clear"` for the page's clear.
 - A volatile journal admits 16 starts, continuation segments included, until
@@ -407,6 +491,13 @@ Clock:
 
 - `OPTION ZONE` sets the displayed clock, Chile's summer time rule by
   default (`clock::Zone`); recorded UTC is unmodified.
+- The phone app's sync sets the clock and the zone:
+  `PUT /api/time?unix_ms=<ms>&offset_min=<minutes east of UTC>`. The device
+  keeps the offset as a fixed zone in the preference record, written only
+  when it changes, so summer time and travel follow at the next sync.
+  `offset_min` must be whole quarter hours from UTC-12 to UTC+14, or the
+  request answers 400 `{"error":"offset_min"}` and sets neither; a request
+  without it sets only the clock.
 - The clock comes from Wi-Fi SNTP since boot, else the GNSS receiver's dated
   fixes (carried on through a lost fix); GNSS time of day is a display
   fallback.
@@ -421,11 +512,16 @@ saved. MANUAL keeps the size the rider set.
 
 Training profile:
 
-- Power zones are Coggan's seven zones as a percentage of FTP (Z1 up to 55 %,
-  then 75, 90, 105, 120 and 150 %); heart rate zones are Friel's five as a
+- Power zones are TrainerRoad's seven as a percentage of FTP: Recovery up to
+  55 %, Endurance to 75, Tempo to 87, Sweet Spot to 94, Threshold to 105,
+  VO2 Max to 120 and Anaerobic above. Heart rate zones are Friel's five as a
   percentage of LTHR (Z2 from 81 %, then 90, 94 and 100 %). Boundaries round to
   the nearest watt or beat.
-- The defaults are FTP 215 W and LTHR 185 bpm.
+- The defaults are FTP 215 W and LTHR 185 bpm. The PROFILE page on Home sets
+  age, weight and FTP a step at a time, each step saved as `PROFILE` saves it
+  (see [UX flows](ux-flows.md#profile)). An age set there also sets LTHR to
+  90 % of 220 minus age, which `PROFILE LTHR` can still override; the
+  terminal's `PROFILE AGE` leaves LTHR as it is.
 - The main page's power, and the power zone, are the 3 s average: the mean of
   the last reading in each of the last three seconds, zeros included, cleared
   when the meter goes quiet. [UI](ui.md#charts) draws the zone gauges and the

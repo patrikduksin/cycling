@@ -59,7 +59,6 @@ pub struct Terrain {
 state!(Terrain {
     mounted,
     checked_ms,
-    sector,
     forecast,
     last_fix_ms,
     fed,

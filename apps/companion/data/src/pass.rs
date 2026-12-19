@@ -219,7 +219,7 @@ pub fn storage(op: &str, args: Json) -> Answer {
     Answer::Later(Request::storage(json!({ "version": 1, "op": op, "args": args }).to_string().into_bytes()))
 }
 
-fn storage_reply(outcome: Outcome) -> Result<Json, String> {
+pub(crate) fn storage_reply(outcome: Outcome) -> Result<Json, String> {
     match outcome {
         Outcome::Storage(bytes) => {
             let v: Json = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
@@ -240,8 +240,9 @@ fn already_fetching(why: &str) -> bool {
     why.contains("TypeError") || why.contains("InvalidStateError")
 }
 
-fn missing(why: &str) -> bool {
-    why.contains("ENOENT")
+/// iOS says `ENOENT`; Android's filesystem says `No such file or directory (os error 2)`.
+pub(crate) fn missing(why: &str) -> bool {
+    why.contains("ENOENT") || why.contains("No such file or directory") || why.contains("os error 2)")
 }
 
 /// The head and the body of a response the device sent.
@@ -395,7 +396,7 @@ impl Vana {
             Step::Save => storage("fs.atomicWriteFile", json!({ "path": MANIFEST, "bytes": self.manifest().bytes() })),
             Step::Events => native(json!({ "op": "events" })),
             Step::OpenChannel => native(json!({ "op": "open" })),
-            Step::Clock => self.exchange("PUT", &format!("/api/time?unix_ms={}", self.now_ms as u64), &[], 0, 15_000)?,
+            Step::Clock => self.exchange("PUT", &clock_path(self.now_ms, self.phone_offset_min), &[], 0, 15_000)?,
             Step::Unbond => self.exchange("DELETE", "/api/phone", &[], 0, 15_000)?,
             // An unbond the device never heard, as away from it, leaves it holding the bond.
             Step::Forget => {
@@ -525,9 +526,9 @@ impl Vana {
             }
             Step::Unbond => {
                 let (heard, said) = match self.response(outcome).map(|r| status(&split(&r).0)) {
-                    Ok(200..=299) => (Heard::Forgot, "the bike computer forgot this iPhone".into()),
-                    Ok(status) => (Heard::Kept, format!("the bike computer kept this iPhone ({status})")),
-                    Err(why) => (Heard::Kept, format!("the bike computer kept this iPhone ({why})")),
+                    Ok(200..=299) => (Heard::Forgot, "the bike computer forgot this phone".into()),
+                    Ok(status) => (Heard::Kept, format!("the bike computer kept this phone ({status})")),
+                    Err(why) => (Heard::Kept, format!("the bike computer kept this phone ({why})")),
                 };
                 self.log.note(self.now_ms, said);
                 self.companion.pairing.forget(heard);
@@ -900,6 +901,17 @@ impl Vana {
         if let (Record::Read(m), Sync::Idle { last_ms: last @ None }) = (&self.record, &mut self.companion.sync) {
             *last = m.last_sync_ms;
         }
+    }
+}
+
+/// `PUT /api/time`'s path: the phone's clock, and its zone when the module
+/// told it and the device can keep it, whole quarter hours from UTC-12 to
+/// UTC+14; the device refuses any other.
+fn clock_path(now_ms: f64, offset_min: Option<i64>) -> String {
+    let path = format!("/api/time?unix_ms={}", now_ms as u64);
+    match offset_min.filter(|m| m % 15 == 0 && (-720..=840).contains(m)) {
+        Some(m) => format!("{path}&offset_min={m}"),
+        None => path,
     }
 }
 

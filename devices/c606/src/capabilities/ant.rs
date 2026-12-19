@@ -90,6 +90,43 @@ impl ScanOwnership {
     }
 }
 
+/// What discovery is told. A scan that finished locally without a scan-end
+/// report leaves ownership uncertain, so power quiescence still fails closed.
+/// Discovery may start again once the local window is idle. A failed write
+/// leaves the channel state uncertain until the companion restarts.
+fn present_scan(
+    ownership: ScanOwnership,
+    mut snapshot: ScanSnapshot,
+    scanning: bool,
+) -> ScanSnapshot {
+    use device_api::ant::ScanState;
+    match ownership {
+        ScanOwnership::Uncertain if snapshot.state != ScanState::Idle || scanning => {
+            snapshot.state = ScanState::Uncertain;
+        }
+        ScanOwnership::Uncertain | ScanOwnership::Idle => {}
+        _ if snapshot.state == ScanState::Idle => {
+            snapshot.state = ScanState::Stopping;
+        }
+        _ => {}
+    }
+    snapshot
+}
+
+/// A commanded scan window that closed locally, with the channel idle.
+/// Power ownership stays uncertain; discovery and connect may use the radio.
+fn window_closed(
+    scan: ScanOwnership,
+    scanning: bool,
+    state: device_api::ant::ScanState,
+    operation: &Operation,
+) -> bool {
+    matches!(scan, ScanOwnership::Uncertain)
+        && !scanning
+        && state == device_api::ant::ScanState::Idle
+        && matches!(operation, Operation::Scan(_) | Operation::Connect(_))
+}
+
 pub fn power_status() -> PeripheralState {
     SHARED.lock(|s| s.borrow().power)
 }
@@ -272,6 +309,7 @@ pub fn take_packet() -> Option<Packet> {
 }
 
 pub use device_api::ant::AntOperation as Operation;
+
 pub fn request(operation: Operation, now: u64) -> Result<Admission, AntError> {
     if matches!(
         operation,
@@ -284,6 +322,12 @@ pub fn request(operation: Operation, now: u64) -> Result<Admission, AntError> {
         let mut s = s.borrow_mut();
         s.scan.tick(now);
         s.release_settled_send();
+        // A scan that ended locally without a scan-end report leaves ownership
+        // uncertain for power quiescence. Discovery and connect may proceed:
+        // the commanded window is closed and the channel is idle. A failed
+        // write leaves the channel state uncertain and stays refused.
+        let finished_without_end =
+            window_closed(s.scan, s.state.scanning(), s.state.scan().state, &operation);
         if s.power != PeripheralState::Running
             || s.pending.is_some()
             || s.state.send_pending()
@@ -291,6 +335,7 @@ pub fn request(operation: Operation, now: u64) -> Result<Admission, AntError> {
                 operation,
                 Operation::Scan(_) | Operation::Connect(_) | Operation::Send { .. }
             ) && !s.scan.idle()
+                && !finished_without_end
         {
             return Err(AntError::Busy);
         }
@@ -483,13 +528,7 @@ impl device_api::ant::Ant for Ant {
     fn scan(&self) -> ScanSnapshot {
         SHARED.lock(|s| {
             let s = s.borrow();
-            let mut snapshot = s.state.scan();
-            if matches!(s.scan, ScanOwnership::Uncertain) {
-                snapshot.state = device_api::ant::ScanState::Uncertain;
-            } else if !s.scan.idle() && snapshot.state == device_api::ant::ScanState::Idle {
-                snapshot.state = device_api::ant::ScanState::Stopping;
-            }
-            snapshot
+            present_scan(s.scan, s.state.scan(), s.state.scanning())
         })
     }
     fn channels(&self, now: u64) -> [Option<Snapshot>; device_api::ant::CHANNEL_CAPACITY] {
@@ -672,5 +711,78 @@ mod power_tests {
         assert!(s.pending.is_none());
         s.progress_power(11_000);
         assert!(s.pending.is_none());
+    }
+
+    fn shown(state: device_api::ant::ScanState) -> ScanSnapshot {
+        ScanSnapshot {
+            state,
+            generation: 1,
+            discovery_overflows: 0,
+        }
+    }
+
+    #[test]
+    fn a_finished_scan_without_scan_end_can_be_started_again() {
+        let reported = present_scan(
+            ScanOwnership::Uncertain,
+            shown(device_api::ant::ScanState::Idle),
+            false,
+        );
+        assert_eq!(reported.state, device_api::ant::ScanState::Idle);
+    }
+
+    #[test]
+    fn a_failed_scan_stays_uncertain_until_the_companion_restarts() {
+        let reported = present_scan(
+            ScanOwnership::Uncertain,
+            shown(device_api::ant::ScanState::Uncertain),
+            false,
+        );
+        assert_eq!(reported.state, device_api::ant::ScanState::Uncertain);
+    }
+
+    #[test]
+    fn an_open_scan_that_idled_locally_still_reports_stopping() {
+        let reported = present_scan(
+            ScanOwnership::Active(1_000),
+            shown(device_api::ant::ScanState::Idle),
+            false,
+        );
+        assert_eq!(reported.state, device_api::ant::ScanState::Stopping);
+    }
+
+    #[test]
+    fn a_closed_window_admits_another_scan_and_a_connect() {
+        let idle = device_api::ant::ScanState::Idle;
+        assert!(window_closed(
+            ScanOwnership::Uncertain,
+            false,
+            idle,
+            &Operation::Scan(5_000),
+        ));
+        assert!(window_closed(
+            ScanOwnership::Uncertain,
+            false,
+            idle,
+            &Operation::Connect(PEER),
+        ));
+        assert!(!window_closed(
+            ScanOwnership::Uncertain,
+            false,
+            device_api::ant::ScanState::Uncertain,
+            &Operation::Scan(5_000),
+        ));
+        assert!(!window_closed(
+            ScanOwnership::Uncertain,
+            true,
+            idle,
+            &Operation::Scan(5_000),
+        ));
+        assert!(!window_closed(
+            ScanOwnership::Active(1_000),
+            false,
+            idle,
+            &Operation::Scan(5_000),
+        ));
     }
 }

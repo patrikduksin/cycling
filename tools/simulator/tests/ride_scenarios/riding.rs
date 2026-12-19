@@ -192,6 +192,8 @@ fn a_saved_ride_keeps_the_calories_of_its_work() {
 fn pause_leaves_the_totals_untouched() {
     const TOTALS: [&str; 3] = ["DIST KM", "NP W", "CLIMB M"];
     let mut sim = rider();
+    // With AUTO PAUSE on, riding on would resume the pause.
+    assert_eq!(sim.command("OPTION AUTO_PAUSE OFF").0, "OK");
     sim.pair(&["HEART RATE", "POWER METER", "SPEED/CAD"]);
     sim.start_ride();
     sim.ride_at(30.0, 250.0, 150.0, 92.0);

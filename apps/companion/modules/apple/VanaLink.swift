@@ -195,6 +195,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         var body = fields
         body["events"] = events
         body["unix_ms"] = Date().timeIntervalSince1970 * 1000
+        body["utc_offset_min"] = TimeZone.current.secondsFromGMT() / 60
         events = []
         reply.send(body)
     }

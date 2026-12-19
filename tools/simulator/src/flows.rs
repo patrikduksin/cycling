@@ -189,6 +189,42 @@ impl Sim {
         }
     }
 
+    /// From Home, MOVE to PROFILE, the stop before RIDES, and open it.
+    #[track_caller]
+    pub fn open_profile_page(&mut self) {
+        self.open_home_link(2, "profile");
+    }
+
+    /// From Home, MOVE to RIDES, the last of its stops, and open it.
+    #[track_caller]
+    pub fn open_rides_page(&mut self) {
+        self.open_home_link(1, "rides");
+    }
+
+    /// Open the Home link `from_end` stops from the end of its focus ring.
+    #[track_caller]
+    fn open_home_link(&mut self, from_end: usize, page: &str) {
+        assert!(self.on_home(), "{}", self.screen().text());
+        for _ in 0..crate::sim::HOME_STOPS + 2 {
+            let (_, status) = self.command("RIDE STATUS");
+            let field = |name| status_field(&status, name)?.parse::<usize>().ok();
+            let stop = field("home_stops").and_then(|stops| stops.checked_sub(from_end));
+            if stop.is_some() && field("home_cursor") == stop {
+                self.press(Role::Act);
+                if self.on_home() {
+                    self.press(Role::Act);
+                }
+                assert_eq!(self.vana_page(), page, "{}", self.screen().text());
+                return;
+            }
+            self.press(Role::Move);
+        }
+        panic!(
+            "{page} never takes the focus; screen:\n{}",
+            self.screen().text()
+        );
+    }
+
     pub fn start_ride(&mut self) {
         self.press_home_start();
         self.wait_for("RECORDING", seconds(2)).unwrap();
@@ -468,6 +504,19 @@ impl Sim {
         path: &str,
         body: &[u8],
     ) -> (u16, String) {
+        let (status, _, body) = self.phone_exchange(method, path, body);
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// [`Self::phone_request`] with the response's head and its body's
+    /// bytes, as a FIT download needs them.
+    #[track_caller]
+    pub fn phone_exchange(
+        &mut self,
+        method: device_api::server::Method,
+        path: &str,
+        body: &[u8],
+    ) -> (u16, String, Vec<u8>) {
         self.need(crate::sim::Need::Wifi);
         let token = self
             .device
@@ -486,14 +535,18 @@ impl Sim {
             .ask(method, path, token.text(), body);
         for _ in 0..600 {
             if let Some(response) = self.device.sim_mut().phone_server.response() {
-                let text = String::from_utf8_lossy(response).into_owned();
-                let status = text
+                let end = response.windows(4).position(|w| w == b"\r\n\r\n");
+                let (head, body) = match end {
+                    Some(at) => (&response[..at], &response[at + 4..]),
+                    None => (response, &[][..]),
+                };
+                let head = String::from_utf8_lossy(head).into_owned();
+                let status = head
                     .split(' ')
                     .nth(1)
                     .and_then(|code| code.parse().ok())
-                    .unwrap_or_else(|| panic!("no status in {text:?}"));
-                let body = text.split_once("\r\n\r\n").map_or("", |(_, body)| body);
-                return (status, body.to_string());
+                    .unwrap_or_else(|| panic!("no status in {head:?}"));
+                return (status, head, body.to_vec());
             }
             self.advance(100);
         }

@@ -120,21 +120,21 @@ impl Bonding {
     pub fn line(self, discovery: Discovery, failed: Option<&SheetFailure>) -> (String, bool) {
         let sheet = matches!(discovery, Discovery::Sheet { .. });
         if let (Bonding::Unpaired, true, Some(f)) = (self, sheet, failed) {
-            return (format!("iOS did not show the pairing card ({} {}). Tap Pair Again.", f.domain, f.code), true);
+            return (format!("Your phone did not show the pairing card ({} {}). Tap Pair Again.", f.domain, f.code), true);
         }
         let (line, failure) = match (self, sheet) {
             (Bonding::Unpaired, false) => ("Bring the bike computer close and keep VANA open.", false),
             (Bonding::Unpaired, true) => ("Bring the bike computer close and tap Pair Again.", false),
-            (Bonding::Offering, _) => ("Tap Set Up on the card iOS shows.", false),
-            (Bonding::Replacing, _) => ("iOS is removing the old pairing. The card to set it up comes next.", false),
-            (Bonding::Confirming, false) => ("Tap Pair when iOS asks. The bike computer shows the same code.", false),
-            (Bonding::Confirming, true) => ("Tap Confirm Code when iOS asks. The bike computer shows the same code.", false),
-            (Bonding::Lost, false) => ("The bike computer forgot this iPhone. In Settings, Bluetooth, forget Bike Computer, then tap Pair Again.", true),
-            (Bonding::Lost, true) => ("The bike computer forgot this iPhone. Tap Pair Again to set it up once more.", true),
+            (Bonding::Offering, _) => ("Tap Set Up on the card your phone shows.", false),
+            (Bonding::Replacing, _) => ("Your phone is removing the old pairing. The card to set it up comes next.", false),
+            (Bonding::Confirming, false) => ("Tap Pair when your phone asks. The bike computer shows the same code.", false),
+            (Bonding::Confirming, true) => ("Tap Confirm Code when your phone asks. The bike computer shows the same code.", false),
+            (Bonding::Lost, false) => ("The bike computer forgot this phone. In your phone’s Bluetooth settings, forget Bike Computer, then tap Pair Again.", true),
+            (Bonding::Lost, true) => ("The bike computer forgot this phone. Tap Pair Again to set it up once more.", true),
             (Bonding::Refused, _) => ("The bike computer did not pair. On it, open Phone and tap Forget, then tap Pair Again.", true),
-            (Bonding::Forgotten(Heard::Forgot), false) => ("Forgotten. To pair again, forget Bike Computer in Settings, Bluetooth, then tap Pair Again.", false),
+            (Bonding::Forgotten(Heard::Forgot), false) => ("Forgotten. To pair again, forget Bike Computer in your phone’s Bluetooth settings, then tap Pair Again.", false),
             (Bonding::Forgotten(Heard::Forgot), true) => ("Forgotten. Tap Pair Again to set the bike computer up once more.", false),
-            (Bonding::Forgotten(Heard::Kept), _) => ("The bike computer was not reached and still knows this iPhone. On it, open Phone and tap Forget.", true),
+            (Bonding::Forgotten(Heard::Kept), _) => ("The bike computer was not reached and still knows this phone. On it, open Phone and tap Forget.", true),
             (Bonding::Bonded, _) => ("", false),
         };
         (line.to_string(), failure)
@@ -415,7 +415,7 @@ mod tests {
         p.offer();
         p.on(&Event::SheetFailed(SheetFailure { domain: "ASErrorDomain".into(), code: 550 }));
         assert_eq!(p.bond, Unpaired);
-        assert_eq!(p.line(), ("iOS did not show the pairing card (ASErrorDomain 550). Tap Pair Again.".into(), true));
+        assert_eq!(p.line(), ("Your phone did not show the pairing card (ASErrorDomain 550). Tap Pair Again.".into(), true));
         p.pair_again();
         assert_eq!((p.sheet_failed.clone(), p.bond), (None, Offering), "Pair Again tries the sheet again");
     }

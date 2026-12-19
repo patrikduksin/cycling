@@ -10,7 +10,8 @@ package = "c606-firmware"
 bin = "cycling-os"
 flash = { size = "16MB", mode = "dio", freq = "80mhz" }
 app_partition = "ota_1"
-stack_budget = 27648
+# STATUS stack_untouched read 10264 on the 60475e76 release image.
+stack_budget = 27552
 # Measured peak 31.5 KB, in `app::compose` on the ride pages.
 app_stack = 45056
 variants = { scripted-gnss = "scripted-gnss" }
@@ -37,6 +38,7 @@ data = { offset = 0xD98000, size = 0x100000, within = "ota_1" }
 configuration = { offset = 0xE98000, size = 0x2000, within = "ota_1" }
 crash = { offset = 0x1E000, size = 0x2000, within = "coredump" }
 intent = { offset = 0x1C000, size = 0x2000, within = "coredump" }
+hidden = { offset = 0x1A000, size = 0x2000, within = "coredump" }
 
 [panel]
 width = 240

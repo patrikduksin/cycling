@@ -15,8 +15,10 @@
 //! unmeasured but live source (a wheel not yet turning, a fix with poor
 //! geometry) changes nothing, and an auto-pause whose sources are all
 //! lost resumes after the timeout of the source it was measured by, rather
-//! than stay paused forever. A ride the rider paused is never resumed by
-//! motion, but one that rides on is reminded to resume.
+//! than stay paused forever. A ride the rider paused resumes once the rider
+//! has ridden on for `MANUAL_RESUME_AFTER_MS`, at the reminder speed or
+//! pedaling (a trainer measures no ground speed); with AUTO PAUSE off it is
+//! only reminded to resume.
 //! The decision table test lists every combination.
 
 use crate::ride::log::Status;
@@ -24,6 +26,13 @@ use firmware_services::why;
 
 /// How often a manually paused ride that is riding again asks to be resumed.
 pub const REMIND_EVERY_MS: u64 = 30_000;
+
+/// How long a ride the rider paused must ride on before it resumes, so the
+/// roll to a stop after pressing pause does not undo it.
+pub const MANUAL_RESUME_AFTER_MS: u64 = 10_000;
+
+/// Cadence at or above which the rider counts as pedaling, in rpm.
+pub const PEDALING_RPM: u16 = 30;
 
 /// Where a speed comes from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -163,13 +172,15 @@ impl Auto {
         self.paused = decision == Decision::Pause;
     }
 
-    /// Advance one tick. `automatic` is the AUTO PAUSE option: off, every
-    /// pause is the rider's, so only the reminder remains.
+    /// Advance one tick. `pedaling` is a cadence of at least `PEDALING_RPM`.
+    /// `automatic` is the AUTO PAUSE option: off, every pause is the
+    /// rider's, so only the reminder remains.
     pub fn update(
         &mut self,
         now: u64,
         status: Status,
         motion: Motion,
+        pedaling: bool,
         automatic: bool,
     ) -> Option<Call> {
         // The caller skips ticks with a request in flight, so a ride that is
@@ -192,6 +203,9 @@ impl Auto {
             _ => None,
         };
         let rules = source.unwrap_or(Source::Wheel).rules();
+        // Riding on after a manual pause holds across sources: pedaling on a
+        // trainer may come and go with a GPS fix indoors.
+        let mut keyed = source;
         let (condition, hold, call) = match status {
             Status::Recording if automatic && !self.paused => (
                 speed.is_some_and(|speed| speed < rules.pause_below),
@@ -211,6 +225,14 @@ impl Auto {
                     Call::Do(Decision::Resume),
                 ),
             },
+            Status::Paused if automatic => {
+                keyed = None;
+                (
+                    pedaling || speed.is_some_and(|speed| speed >= rules.remind_at),
+                    MANUAL_RESUME_AFTER_MS,
+                    Call::Do(Decision::Resume),
+                )
+            }
             Status::Paused => (
                 speed.is_some_and(|speed| speed >= rules.remind_at),
                 rules.remind_after,
@@ -228,11 +250,11 @@ impl Auto {
         // A hold timed for one source or decision does not carry over.
         if self
             .since
-            .is_some_and(|(_, was_source, was)| (was_source, was) != (source, call))
+            .is_some_and(|(_, was_source, was)| (was_source, was) != (keyed, call))
         {
             self.since = None;
         }
-        let (since, _, _) = *self.since.get_or_insert((now, source, call));
+        let (since, _, _) = *self.since.get_or_insert((now, keyed, call));
         if now.saturating_sub(since) < hold {
             why!("auto.holding", call, source, since, hold_ms = hold, status);
             return None;
@@ -277,7 +299,21 @@ mod tests {
         ms: u64,
     ) -> Option<(u64, Call)> {
         (from..from + ms).step_by(100).find_map(|now| {
-            auto.update(now, status, wheel, true)
+            auto.update(now, status, wheel, false, true)
+                .map(|decision| (now, decision))
+        })
+    }
+
+    /// `run` with AUTO PAUSE off.
+    fn run_off(
+        auto: &mut Auto,
+        status: Status,
+        wheel: Motion,
+        from: u64,
+        ms: u64,
+    ) -> Option<(u64, Call)> {
+        (from..from + ms).step_by(100).find_map(|now| {
+            auto.update(now, status, wheel, false, false)
                 .map(|decision| (now, decision))
         })
     }
@@ -289,10 +325,9 @@ mod tests {
     }
 
     /// Every combination of ride state, who paused and what the wheel says,
-    /// held for ten seconds: what the policy decides, and when.
+    /// held for twenty seconds: what the policy decides, and when.
     #[test]
     fn decision_table() {
-        use Call::Remind;
         use Decision::{Pause, Resume};
         let hold = |ms| Some(ms);
         // (status, paused by auto, wheel, expected first decision and its time)
@@ -326,11 +361,12 @@ mod tests {
                 Motion::Lost,
                 Some((Call::Do(Resume), WHEEL.lost_resume_after)),
             ),
+            // Paused by the rider: riding on resumes, after a longer hold.
             (
                 Status::Paused,
                 false,
                 RIDING,
-                Some((Remind, WHEEL.remind_after)),
+                Some((Call::Do(Resume), MANUAL_RESUME_AFTER_MS)),
             ),
             (Status::Paused, false, CRAWL, None),
             (Status::Paused, false, STOPPED, None),
@@ -346,7 +382,7 @@ mod tests {
             if by_auto {
                 auto.accepted(Decision::Pause);
             }
-            let got = run(&mut auto, status, wheel, 0, 10_000).map(|(at, d)| (d, at));
+            let got = run(&mut auto, status, wheel, 0, 20_000).map(|(at, d)| (d, at));
             assert_eq!(got, expected, "{status:?} auto={by_auto} {wheel:?}");
         }
         // Other states never decide anything.
@@ -399,10 +435,13 @@ mod tests {
             if by_auto {
                 auto.accepted(Decision::Pause);
             }
-            let got = (0..10_000).step_by(100).find_map(|now| {
-                auto.update(now, status, wheel, false)
-                    .map(|call| (call, now))
-            });
+            let got = run_off(&mut auto, status, wheel, 0, 10_000).map(|(at, call)| (call, at));
+            // Pedaling alone does not even remind.
+            let mut pedaled = Auto::default();
+            let pedaling = (0..20_000)
+                .step_by(100)
+                .find_map(|now| pedaled.update(now, status, Motion::Lost, true, false));
+            assert_eq!(pedaling, None, "{status:?} pedaling");
             assert_eq!(got, expected, "{status:?} auto={by_auto} {wheel:?}");
             assert!(!auto.paused(), "{status:?} auto={by_auto} {wheel:?}");
         }
@@ -417,7 +456,6 @@ mod tests {
     /// The same table for GPS, and a source that was lost after each one.
     #[test]
     fn gps_decision_table() {
-        use Call::Remind;
         use Decision::{Pause, Resume};
         // (status, paused by auto, last measured by, motion, expected)
         type Row = (Status, bool, Option<Source>, Motion, Option<(Call, u64)>);
@@ -448,7 +486,7 @@ mod tests {
                 false,
                 None,
                 GPS_RIDING,
-                Some((Remind, GPS.remind_after)),
+                Some((Call::Do(Resume), MANUAL_RESUME_AFTER_MS)),
             ),
             (Status::Paused, false, None, GPS_ROLLING, None),
             (Status::Paused, false, None, GPS_POOR, None),
@@ -472,7 +510,7 @@ mod tests {
         for &(status, by_auto, measured_by, motion, expected) in rows {
             let mut auto = Auto::default();
             if let Some(source) = measured_by {
-                auto.update(0, Status::Saved, Motion::Measured(source, 0), true);
+                auto.update(0, Status::Saved, Motion::Measured(source, 0), false, true);
             }
             if by_auto {
                 auto.accepted(Decision::Pause);
@@ -532,11 +570,61 @@ mod tests {
     }
 
     #[test]
-    fn a_manual_pause_reminds_again_every_period_while_riding() {
+    fn a_manual_pause_resumes_once_the_rider_rides_on() {
+        let mut auto = Auto::default();
+        // Rolling to a stop after pressing pause does not resume.
+        assert_eq!(run(&mut auto, Status::Paused, RIDING, 0, 6_000), None);
+        assert_eq!(run(&mut auto, Status::Paused, STOPPED, 6_000, 60_000), None);
+        assert_eq!(
+            run(&mut auto, Status::Paused, RIDING, 66_000, 20_000),
+            Some((76_000, Call::Do(Decision::Resume)))
+        );
+        auto.accepted(Decision::Resume);
+        assert!(!auto.paused());
+    }
+
+    #[test]
+    fn pedaling_on_a_trainer_resumes_a_manual_pause_without_speed() {
+        // Indoors: no wheel sensor, and GPS comes and goes.
+        let mut auto = Auto::default();
+        let resumed = (0..30_000).step_by(100).find_map(|now| {
+            let motion = if now % 4_000 < 1_500 {
+                GPS_POOR
+            } else {
+                Motion::Lost
+            };
+            auto.update(now, Status::Paused, motion, true, true)
+                .map(|call| (now, call))
+        });
+        assert_eq!(resumed, Some((10_000, Call::Do(Decision::Resume))));
+        // A break in pedaling starts the hold over.
+        let mut auto = Auto::default();
+        let resumed = (0..30_000).step_by(100).find_map(|now| {
+            let pedaling = !(5_000..6_000).contains(&now);
+            auto.update(now, Status::Paused, Motion::Lost, pedaling, true)
+                .map(|call| (now, call))
+        });
+        assert_eq!(resumed, Some((16_000, Call::Do(Decision::Resume))));
+    }
+
+    #[test]
+    fn pedaling_does_not_resume_an_automatic_pause_without_speed() {
+        // An automatic pause waits for speed, so a trainer's freewheel
+        // standstill with the cranks turning stays as it is.
+        let mut auto = auto_paused();
+        let call = (0..30_000)
+            .step_by(100)
+            .find_map(|now| auto.update(now, Status::Paused, UNKNOWN, true, true));
+        assert_eq!(call, None);
+    }
+
+    #[test]
+    fn with_auto_pause_off_a_manual_pause_reminds_again_every_period_while_riding() {
         let mut auto = Auto::default();
         let mut due = [3_000, 33_000, 63_000, 93_000].into_iter();
         for now in (0..100_000).step_by(100) {
-            let reminded = auto.update(now, Status::Paused, RIDING, true) == Some(Call::Remind);
+            let reminded =
+                auto.update(now, Status::Paused, RIDING, false, false) == Some(Call::Remind);
             let expected = reminded.then(|| due.next());
             assert!(
                 !reminded || expected == Some(Some(now)),
@@ -554,7 +642,7 @@ mod tests {
         let mut count = 0;
         for now in (0..90_000).step_by(100) {
             let motion = if now % 6_000 < 4_000 { RIDING } else { STOPPED };
-            if auto.update(now, Status::Paused, motion, true) != Some(Call::Remind) {
+            if auto.update(now, Status::Paused, motion, false, false) != Some(Call::Remind) {
                 continue;
             }
             match last {
@@ -571,18 +659,35 @@ mod tests {
     fn a_stop_does_not_shorten_the_wait_but_a_new_pause_starts_fresh() {
         let mut auto = Auto::default();
         assert_eq!(
-            run(&mut auto, Status::Paused, RIDING, 0, 10_000),
+            run_off(&mut auto, Status::Paused, RIDING, 0, 10_000),
             Some((3_000, Call::Remind))
         );
-        assert_eq!(run(&mut auto, Status::Paused, STOPPED, 10_000, 1_000), None);
-        assert_eq!(run(&mut auto, Status::Paused, RIDING, 11_000, 10_000), None);
         assert_eq!(
-            run(&mut auto, Status::Recording, RIDING, 20_000, 1_000),
+            run_off(&mut auto, Status::Paused, STOPPED, 10_000, 1_000),
             None
         );
         assert_eq!(
-            run(&mut auto, Status::Paused, RIDING, 21_000, 10_000),
+            run_off(&mut auto, Status::Paused, RIDING, 11_000, 10_000),
+            None
+        );
+        assert_eq!(
+            run_off(&mut auto, Status::Recording, RIDING, 20_000, 1_000),
+            None
+        );
+        assert_eq!(
+            run_off(&mut auto, Status::Paused, RIDING, 21_000, 10_000),
             Some((24_000, Call::Remind))
+        );
+    }
+
+    #[test]
+    fn a_stop_restarts_the_manual_resume_hold() {
+        let mut auto = Auto::default();
+        assert_eq!(run(&mut auto, Status::Paused, RIDING, 0, 9_000), None);
+        assert_eq!(run(&mut auto, Status::Paused, STOPPED, 9_000, 1_000), None);
+        assert_eq!(
+            run(&mut auto, Status::Paused, RIDING, 10_000, 10_100),
+            Some((20_000, Call::Do(Decision::Resume)))
         );
     }
 
@@ -627,7 +732,11 @@ mod tests {
         auto.manual();
         assert!(!auto.paused());
         let hit = run(&mut auto, Status::Paused, RIDING, 0, 60_000);
-        assert_eq!(hit, Some((3_000, Call::Remind)), "reminded, not resumed");
+        assert_eq!(
+            hit,
+            Some((MANUAL_RESUME_AFTER_MS, Call::Do(Decision::Resume))),
+            "resumed on the manual pause's longer hold"
+        );
     }
 
     #[test]
@@ -659,7 +768,7 @@ mod tests {
     #[test]
     fn leaving_the_ride_forgets_the_automatic_pause() {
         let mut auto = auto_paused();
-        assert_eq!(auto.update(0, Status::Saved, STOPPED, true), None);
+        assert_eq!(auto.update(0, Status::Saved, STOPPED, false, true), None);
         assert!(!auto.paused());
     }
 

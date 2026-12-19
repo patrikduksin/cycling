@@ -162,7 +162,7 @@ codes! {
         WrongPassword = 13, NetworkNotFound = 14,
     }
     power::Support { Unsupported = 0, Unknown = 1, Supported = 2 }
-    storage::Region { Configuration = 0, Data = 1, Crash = 2, Intent = 4, Screens = 5 }
+    storage::Region { Configuration = 0, Data = 1, Crash = 2, Intent = 4, Screens = 5, Hidden = 6 }
 }
 
 record! {

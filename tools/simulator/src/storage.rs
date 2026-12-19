@@ -115,8 +115,10 @@ pub struct FlashImage {
     pub data: Vec<u8>,
     pub intent: Vec<u8>,
     pub screens: Vec<u8>,
-    /// Bytes of the intent's, the screens' and the ride journal's word programs cut short,
-    /// with the value a whole program leaves. A boot reads each such word
+    pub hidden: Vec<u8>,
+    /// Bytes of the intent's, the screens', the hidden rides' and the ride
+    /// journal's word programs cut short, with the value a whole program
+    /// leaves. A boot reads each such word
     /// whole or as the cut left it, until a program completes over it or an
     /// erase clears it. The configuration region keeps a cut word as it was
     /// left.
@@ -130,6 +132,7 @@ impl FlashImage {
             data: vec![0xff; DATA_BYTES],
             intent: vec![0xff; JOURNAL_BYTES],
             screens: vec![0xff; JOURNAL_BYTES],
+            hidden: vec![0xff; JOURNAL_BYTES],
             marginal: Vec::new(),
         }
     }
@@ -140,6 +143,7 @@ impl FlashImage {
             Region::Data => &self.data,
             Region::Intent => &self.intent,
             Region::Screens => &self.screens,
+            Region::Hidden => &self.hidden,
             Region::Crash => &[],
         }
     }
@@ -150,6 +154,7 @@ impl FlashImage {
             Region::Data => &mut self.data,
             Region::Intent => &mut self.intent,
             Region::Screens => &mut self.screens,
+            Region::Hidden => &mut self.hidden,
             Region::Crash => &mut [],
         }
     }
@@ -247,6 +252,7 @@ impl FileFlash {
             Region::Data,
             Region::Intent,
             Region::Screens,
+            Region::Hidden,
         ] {
             let size = Self::capacity(r);
             let path = Self::path(root, r);
@@ -307,12 +313,15 @@ impl FileFlash {
             Region::Configuration => "configuration.bin",
             Region::Intent => "intent.bin",
             Region::Screens => "screens.bin",
+            Region::Hidden => "hidden.bin",
             Region::Data | Region::Crash => "data.bin",
         })
     }
     fn capacity(r: Region) -> usize {
         match r {
-            Region::Configuration | Region::Intent | Region::Screens => JOURNAL_BYTES,
+            Region::Configuration | Region::Intent | Region::Screens | Region::Hidden => {
+                JOURNAL_BYTES
+            }
             Region::Data => DATA_BYTES,
             Region::Crash => 0,
         }
@@ -374,8 +383,10 @@ impl FileFlash {
                     if index < touched {
                         *dst = landed(*dst, bytes[index], offset + index);
                     }
-                    if matches!(r, Region::Intent | Region::Screens | Region::Data)
-                        && !erase
+                    if matches!(
+                        r,
+                        Region::Intent | Region::Screens | Region::Hidden | Region::Data
+                    ) && !erase
                         && bytes.len() == 4
                         && *dst != whole
                     {

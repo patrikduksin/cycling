@@ -5,11 +5,13 @@ use serde_json::{json, Value as Json};
 
 mod device;
 mod diag;
+mod fit;
 mod link;
 mod pairing;
 mod pass;
 mod state;
 mod sync;
+mod track;
 mod wifi;
 
 #[allow(dead_code, clippy::all)]
@@ -39,12 +41,43 @@ pub struct Vana {
     utc_offset_min: i64,
     /// The phone's clock as the Swift module last read it.
     now_ms: f64,
+    /// The phone's zone, minutes east of UTC, as the module last read it;
+    /// none from a module too old to tell it.
+    phone_offset_min: Option<i64>,
     log: diag::Log,
     /// The Swift module has answered this data module. Until it has, each
     /// request says `fresh`: the module outlives a data module (a dev
     /// client's Open Project, an update of the data module), and its events
     /// are changes, so a new one has to be told where the link stands.
     heard: bool,
+    /// What `latest` and `track` wait on, by source.
+    charting: HashMap<String, Charting>,
+    /// The ride file the charts last read, by name, and what it holds.
+    charted: Option<(String, track::Ride)>,
+    /// The device's last list of rides: each id and the name it is kept
+    /// under, and whether the list was complete.
+    listed: HashMap<String, String>,
+    listed_whole: bool,
+    /// `fit` reads a phone-only ride's file before it writes the copy to share.
+    fit_reading: bool,
+    hiding: Option<Hiding>,
+}
+
+/// Where a delete stands: it hides the ride on the device, then forgets
+/// the phone's copy, then removes its file.
+enum Hiding {
+    Device(String),
+    Manifest { name: String, entry: sync::RideEntry },
+    File(String),
+}
+
+/// A chart source's request in flight.
+enum Charting {
+    Manifest,
+    /// The ride's file on the phone, and the device's id for it.
+    File { name: String, id: String },
+    /// The ride's file from the device, not on the phone yet.
+    Device(String),
 }
 
 #[derive(Default)]
@@ -80,12 +113,27 @@ fn arg(args: &[Value], i: usize) -> String {
 fn module(outcome: Outcome) -> Result<Json, String> {
     match outcome {
         Outcome::Response(r) if r.status == 200 => serde_json::from_slice(&r.body).map_err(|e| e.to_string()),
-        Outcome::Response(r) => Err(String::from_utf8_lossy(&r.body).trim().to_string()),
+        Outcome::Response(r) => Err(refusal(&r.body)),
         _ => Err(NO_MODULE.into()),
     }
 }
 
-const NO_MODULE: &str = "Bluetooth needs the iPhone app";
+/// Why the module failed a call. The Swift module's failure is its words;
+/// the Kotlin module's arrives as `{"error": "Error", "message": words}`.
+fn refusal(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body).trim().to_string();
+    match serde_json::from_str::<Json>(&text) {
+        Ok(v) => v["message"].as_str().map_or(text, str::to_string),
+        Err(_) => text,
+    }
+}
+
+const NO_MODULE: &str = "Bluetooth needs the VANA phone app";
+const GONE: &str = "This phone no longer has the ride's file.";
+
+fn deleted() -> Value {
+    Done { ok: true, text: "Deleted the ride".into() }.to_value()
+}
 
 fn bytes(v: &Json, key: &str) -> Result<Vec<u8>, String> {
     B64.decode(v[key].as_str().unwrap_or_default()).map_err(|_| "the Bluetooth module sent bad bytes".to_string())
@@ -143,6 +191,11 @@ fn offset(args: &[Value]) -> i64 {
     args.first().and_then(Value::as_number).unwrap_or_default() as i64
 }
 
+/// `latest(utcOffset)` and `track(id, utcOffset)`.
+fn chart_offset(source: &str, args: &[Value]) -> i64 {
+    offset(if source == "track" { args.get(1..).unwrap_or_default() } else { args })
+}
+
 impl Vana {
     fn load_secrets(&mut self, store: &Store) {
         if std::mem::replace(&mut self.secrets_loaded, true) {
@@ -159,6 +212,9 @@ impl Vana {
         if let Some(now_ms) = r["unix_ms"].as_f64() {
             self.now_ms = now_ms;
             self.log.clock(now_ms);
+        }
+        if let Some(offset) = r["utc_offset_min"].as_f64() {
+            self.phone_offset_min = Some(offset as i64);
         }
         for event in r["events"].as_array().into_iter().flatten().filter_map(Event::parse) {
             let known = self.companion.link.peer().and_then(|p| p.revision);
@@ -258,6 +314,158 @@ impl Vana {
         Ok(Answer::Later(request))
     }
 
+    /// A file the device sent whole: its body, once its head says all of it came.
+    fn download(&mut self, outcome: Outcome) -> Result<Vec<u8>, String> {
+        let response = self.response(outcome)?;
+        let split = response.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4);
+        let (head, body) = response.split_at(split.unwrap_or(response.len()));
+        let head = String::from_utf8_lossy(head);
+        match split {
+            Some(_) => device::saved(&head, body.len() as u64),
+            None => device::body(&head).and(Err("the bike computer sent no file".into())),
+        }?;
+        Ok(body.to_vec())
+    }
+
+    /// `latest`'s or `track`'s next request once the manifest is read: the
+    /// ride's file on the phone, else, for `track`, the device's.
+    fn chart(&mut self, source: &str, args: &[Value]) -> Result<Answer, DataError> {
+        let utc_offset_min = chart_offset(source, args);
+        let wanted = (source == "track").then(|| arg(args, 0));
+        let empty = sync::Manifest::default();
+        let manifest = match &self.record {
+            Record::Read(m) => m,
+            _ => &empty,
+        };
+        let kept = match &wanted {
+            None => manifest.newest_kept().map(|(name, id)| {
+                let gone = self.listed_whole && !self.listed.values().any(|listed| listed == name);
+                (name.to_string(), if gone { sync::phone_id(name) } else { id.to_string() })
+            }),
+            Some(id) => manifest.kept_as(id).map(|name| (name.to_string(), id.clone())),
+        };
+        match (kept, wanted) {
+            (None, None) => Ok(Answer::Now(track::none().to_value())),
+            (None, Some(id)) if sync::phone_name(&id).is_some() => Err(DataError::Unavailable(GONE.into())),
+            (None, Some(id)) => self.fetch_chart(source, id),
+            (Some((name, id)), _) => match &self.charted {
+                Some((charted, ride)) if *charted == name => Ok(Answer::Now(ride.track(&id, utc_offset_min).to_value())),
+                _ => {
+                    let read = pass::storage("fs.readFile", json!({ "path": sync::ride_file(&name) }));
+                    self.charting.insert(source.into(), Charting::File { name, id });
+                    Ok(read)
+                }
+            },
+        }
+    }
+
+    fn fetch_chart(&mut self, source: &str, id: String) -> Result<Answer, DataError> {
+        let get = self.send("GET", &format!("/api/activities/{id}.fit"), "", 0, FIT_TIMEOUT_MS)?;
+        self.charting.insert(source.into(), Charting::Device(id));
+        Ok(get)
+    }
+
+    fn charted(&mut self, source: &str, args: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
+        let utc_offset_min = chart_offset(source, args);
+        let unreadable = |why: String| DataError::Unavailable(format!("The ride's file did not read ({why})."));
+        let theirs = match self.charting.get(source) {
+            Some(Charting::File { id, .. } | Charting::Device(id)) => source != "track" || *id == arg(args, 0),
+            _ => true,
+        };
+        if !theirs {
+            return Err(DataError::Unavailable("a newer ride's charts replaced this request".into()));
+        }
+        match self.charting.remove(source) {
+            Some(Charting::Manifest) => {
+                self.load(outcome);
+                self.chart(source, args)
+            }
+            Some(Charting::File { name, id }) => match pass::storage_reply(outcome) {
+                Ok(v) => {
+                    let bytes = B64.decode(v["base64"].as_str().unwrap_or_default()).map_err(|e| unreadable(e.to_string()))?;
+                    let ride = track::Ride::of(&fit::decode(&bytes).map_err(unreadable)?);
+                    let view = ride.track(&id, utc_offset_min);
+                    self.charted = Some((name, ride));
+                    Ok(Answer::Now(view.to_value()))
+                }
+                Err(why) if pass::missing(&why) && sync::phone_name(&id).is_some() => Err(DataError::Unavailable(GONE.into())),
+                Err(why) if pass::missing(&why) && source == "track" => self.fetch_chart(source, id),
+                Err(why) => Err(unreadable(why)),
+            },
+            Some(Charting::Device(id)) => {
+                let body = self.download(outcome).map_err(DataError::Unavailable)?;
+                let ride = track::Ride::of(&fit::decode(&body).map_err(unreadable)?);
+                Ok(Answer::Now(ride.track(&id, utc_offset_min).to_value()))
+            }
+            None => Err(DataError::Unavailable("the ride's charts lost their request".into())),
+        }
+    }
+
+    /// The device's rides and, in date order among them, the rides kept
+    /// only on the phone. `listed` is the device's list as the pass reads
+    /// it, in the order of `rides`.
+    fn with_phone_rides(&self, rides: shapes::Rides, listed: &[sync::Listed], utc_offset_min: i64) -> shapes::Rides {
+        let Record::Read(m) = &self.record else { return rides };
+        let mut device = rides.rides.into_iter().zip(listed.iter().map(|l| l.start)).peekable();
+        let mut all = Vec::new();
+        for name in m.phone_only(listed) {
+            let start = sync::order(name).0;
+            while let Some((ride, _)) = device.next_if(|(_, listed)| match (listed, start) {
+                (Some(listed), Some(start)) => *listed >= start,
+                _ => true,
+            }) {
+                all.push(ride);
+            }
+            all.push(device::phone_ride(name, utc_offset_min));
+        }
+        all.extend(device.map(|(ride, _)| ride));
+        shapes::Rides { indexing: rides.indexing, rides: all }
+    }
+
+    /// Forget the phone's copy of the ride kept under `name`: the manifest
+    /// without it first, then its file, so a failed write keeps both.
+    fn forget_copy(&mut self, name: String) -> Result<Answer, DataError> {
+        let Record::Read(m) = &mut self.record else {
+            return Err(DataError::Unavailable("This phone is still reading its rides. Try again in a moment.".into()));
+        };
+        let Some(entry) = m.forget_kept(&name) else { return Ok(Answer::Now(deleted())) };
+        let bytes = m.bytes();
+        self.hiding = Some(Hiding::Manifest { name, entry });
+        Ok(pass::storage("fs.atomicWriteFile", json!({ "path": sync::MANIFEST, "bytes": bytes })))
+    }
+
+    fn hid(&mut self, outcome: Outcome) -> Result<Answer, DataError> {
+        match self.hiding.take() {
+            Some(Hiding::Device(id)) => {
+                self.raw(outcome).and_then(|raw| device::hidden(&raw)).map_err(DataError::Unavailable)?;
+                match self.listed.get(&id).cloned() {
+                    Some(name) => self.forget_copy(name),
+                    None => Ok(Answer::Now(deleted())),
+                }
+            }
+            Some(Hiding::Manifest { name, entry }) => match pass::storage_reply(outcome) {
+                Ok(_) => {
+                    self.manifest_unsaved = false;
+                    self.hiding = Some(Hiding::File(name.clone()));
+                    Ok(pass::storage("fs.rm", json!({ "path": sync::ride_file(&name) })))
+                }
+                Err(why) => {
+                    if let Record::Read(m) = &mut self.record {
+                        m.rides.entry(name).or_insert(entry);
+                    }
+                    Err(DataError::Unavailable(format!("This phone could not delete the ride ({why}).")))
+                }
+            },
+            Some(Hiding::File(name)) => {
+                if let Err(why) = pass::storage_reply(outcome).map(|_| ()).or_else(|why| if pass::missing(&why) { Ok(()) } else { Err(why) }) {
+                    self.log.note(self.now_ms, format!("{name}'s file stays: {why}"));
+                }
+                Ok(Answer::Now(deleted()))
+            }
+            None => Err(DataError::Unavailable("the delete lost its request".into())),
+        }
+    }
+
     /// The Device tab once the Swift module has the pairing's orders.
     fn device_view(&mut self) -> Answer {
         match self.companion.pairing.has_orders() {
@@ -269,7 +477,11 @@ impl Vana {
 
 impl DataSource for Vana {
     fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::DeferredAtBake { message: format!("{source} asks the phone"), warning: false })
+        Err(DataError::DeferredAtBake {
+            message: format!("{source} asks the phone"),
+            warning: false,
+            fact: false,
+        })
     }
 
     fn answer(&mut self, store: &mut Store, source: &str, args: &[Value]) -> Result<Answer, DataError> {
@@ -409,7 +621,14 @@ impl Vana {
                 self.jobs.insert("cloud".into(), job);
                 self.drive("cloud").map(cloud_settled)
             }
-            "rides" => self.get("/api/activities"),
+            // `rides(utcOffset, ready)`: away from the device, the rides on the phone.
+            "rides" => match self.companion.link.channel() {
+                Some(_) if args.get(1).and_then(Value::as_bool) != Some(false) => self.get("/api/activities"),
+                _ => {
+                    let none = shapes::Rides { indexing: false, rides: Vec::new() };
+                    Ok(Answer::Now(self.with_phone_rides(none, &[], offset(args)).to_value()))
+                }
+            },
             "today" => self.get("/api/workouts"),
             "wifi" => self.get("/api/wifi"),
             "scan" | "join" | "forget" => {
@@ -422,7 +641,38 @@ impl Vana {
                 self.flights.insert(source.into(), Flight::new(write));
                 Ok(first)
             }
-            "fit" => self.send("GET", &format!("/api/activities/{}.fit", arg(args, 0)), "", 0, FIT_TIMEOUT_MS),
+            "fit" => {
+                let id = arg(args, 0);
+                let on_phone = sync::phone_name(&id).map(sync::ride_file);
+                self.fit_reading = on_phone.is_some();
+                match on_phone {
+                    Some(path) => Ok(pass::storage("fs.readFile", json!({ "path": path }))),
+                    None => self.send("GET", &format!("/api/activities/{id}.fit"), "", 0, FIT_TIMEOUT_MS),
+                }
+            }
+            "latest" | "track" if matches!(self.record, Record::Unread) => {
+                self.charting.insert(source.into(), Charting::Manifest);
+                Ok(pass::storage("fs.readFile", json!({ "path": sync::MANIFEST })))
+            }
+            "latest" | "track" => {
+                self.charting.remove(source);
+                self.chart(source, args)
+            }
+            // A delete removes the ride wherever it is: the device hides it, the phone forgets its copy.
+            "hide" => {
+                let id = arg(args, 0);
+                if let Some(name) = sync::phone_name(&id) {
+                    return self.forget_copy(name.to_string());
+                }
+                let hide = self.send("DELETE", &format!("/api/activities/{id}"), "", 0, 15_000)?;
+                self.hiding = Some(Hiding::Device(id));
+                Ok(hide)
+            }
+            "profile" => self.get("/api/profile"),
+            "setProfile" => {
+                let path = device::profile_path(&arg(args, 0), &arg(args, 1), &arg(args, 2)).map_err(DataError::Unavailable)?;
+                self.send("PUT", &path, "", 0, 15_000)
+            }
             _ => Err(DataError::UnknownSource(source.into())),
         }
     }
@@ -458,15 +708,31 @@ impl Vana {
                 self.module_reply(outcome).map_err(DataError::Unavailable)?;
                 return Ok(self.device_view());
             }
-            "rides" | "today" => {
+            "rides" => {
                 let body = self.body(outcome).map_err(DataError::Unavailable)?;
-                let read = match source {
-                    "rides" => device::rides(&body, offset(args)).map(|v| v.to_value()),
-                    _ => device::today(&body).map(|v| v.to_value()),
-                };
-                read.map_err(DataError::Unavailable)?
+                let rides = device::rides(&body, offset(args)).map_err(DataError::Unavailable)?;
+                let listed = serde_json::from_str::<sync::Activities>(&body).map(|a| a.activities).unwrap_or_default();
+                self.listed = listed
+                    .iter()
+                    .map(|l| {
+                        let name = match &self.record {
+                            Record::Read(m) => m.name_of(l),
+                            _ => sync::ride_name(l),
+                        };
+                        (l.id.clone(), name)
+                    })
+                    .collect();
+                self.listed_whole = !rides.indexing;
+                self.with_phone_rides(rides, &listed, offset(args)).to_value()
+            }
+            "today" => {
+                let body = self.body(outcome).map_err(DataError::Unavailable)?;
+                device::today(&body).map_err(DataError::Unavailable)?.to_value()
             }
             "wifi" => self.body(outcome).and_then(|body| wifi::wifi(&body)).map_err(DataError::Unavailable)?.to_value(),
+            "hide" => return self.hid(outcome),
+            "profile" => self.raw(outcome).and_then(|raw| device::profile(&raw)).map_err(DataError::Unavailable)?.to_value(),
+            "setProfile" => self.raw(outcome).and_then(|raw| device::saved_profile(&raw)).map_err(DataError::Unavailable)?.to_value(),
             "scan" | "join" | "forget" => {
                 let mut flight = self.flights.remove(source).ok_or_else(|| DataError::Unavailable("the Wi-Fi request was lost".into()))?;
                 let next = match self.raw(outcome) {
@@ -487,21 +753,20 @@ impl Vana {
             }
             "fit" => {
                 let path = format!("app:/cache/{}", arg(args, 1));
+                if std::mem::take(&mut self.fit_reading) {
+                    let unreadable = |why: String| DataError::Unavailable(format!("The ride's file did not read ({why})."));
+                    let v = pass::storage_reply(outcome).map_err(unreadable)?;
+                    let bytes = B64.decode(v["base64"].as_str().unwrap_or_default()).map_err(|e| unreadable(e.to_string()))?;
+                    return Ok(pass::storage("fs.writeFile", json!({ "path": path, "bytes": bytes })));
+                }
                 if matches!(outcome, Outcome::Storage(_) | Outcome::Failed { .. }) {
                     stored(outcome).map_err(|e| DataError::Unavailable(format!("could not save the file: {e}")))?;
                     return Ok(Answer::Now(Fit { path }.to_value()));
                 }
-                let response = self.response(outcome).map_err(DataError::Unavailable)?;
-                let split = response.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4);
-                let (head, body) = response.split_at(split.unwrap_or(response.len()));
-                let head = String::from_utf8_lossy(head);
-                match split {
-                    Some(_) => device::saved(&head, body.len() as u64),
-                    None => device::body(&head).and(Err("the bike computer sent no file".into())),
-                }
-                .map_err(DataError::Unavailable)?;
+                let body = self.download(outcome).map_err(DataError::Unavailable)?;
                 return Ok(pass::storage("fs.writeFile", json!({ "path": path, "bytes": body })));
             }
+            "latest" | "track" => return self.charted(source, args, outcome),
             _ => return Err(DataError::UnknownSource(source.into())),
         };
         Ok(Answer::Now(value))
@@ -514,3 +779,5 @@ mod tests;
 mod state_tests;
 #[cfg(test)]
 mod sync_tests;
+#[cfg(test)]
+mod track_tests;

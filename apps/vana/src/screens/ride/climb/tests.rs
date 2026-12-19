@@ -482,3 +482,36 @@ fn a_road_slot_asks_for_one_box_on_every_stretch() {
         }
     }
 }
+
+#[test]
+fn power_heart_and_cadence_show_their_ride_average_on_every_panel() {
+    let riding = vana_domain::ride::log::Sample {
+        speed_mm_s: Some(8333),
+        power_watts: Some(200),
+        heart_bpm: Some(140),
+        cadence_tenths: Some(900),
+        ..Default::default()
+    };
+    for device in vana_draw::panels::ALL {
+        for radar in [false, true] {
+            let mut view = Ride::new().ridden(2600, hill).view_on(device, false);
+            view.radar_paired = radar;
+            view.compose_main();
+            let averages = |view: &View| -> Vec<std::string::String> {
+                view.canvas()
+                    .runs
+                    .iter()
+                    .map(|run| std::string::String::from_utf8_lossy(run.line.text()).into())
+                    .filter(|text: &std::string::String| text.starts_with("AVG "))
+                    .collect()
+            };
+            view.prepare().check_layout();
+            assert_eq!(averages(&view), ["AVG --"; 3]);
+            for _ in 0..60 {
+                view.totals.add(1000, 8333, &riding, None);
+            }
+            view.prepare().check_layout();
+            assert_eq!(averages(&view), ["AVG 200", "AVG 140", "AVG 90"]);
+        }
+    }
+}

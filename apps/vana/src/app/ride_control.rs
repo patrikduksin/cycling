@@ -107,6 +107,33 @@ impl Runtime {
         }
     }
 
+    /// End and save the open ride before VANA turns off when idle, as
+    /// answering yes to END RIDE? does. Whether the recorder took it.
+    pub(super) fn end_idle_ride(&mut self, now: u64) -> bool {
+        if self.ride.pending() {
+            return false;
+        }
+        self.apply(
+            Step {
+                go: Some(Go::EndRide),
+                note: Some(RideMessage::Clear),
+                effect: Effect::TakeOverPause,
+                submit: None,
+            },
+            now,
+        );
+        let origin = Origin::Rider { pressed_at: now };
+        let accepted = self.submit_ride(Action::Finish, origin, now);
+        let answer = Event::Answered {
+            action: Action::Finish,
+            accepted,
+            origin,
+        };
+        let second = step(self.navigation.page(), self.seen(), answer);
+        self.apply(second, now);
+        accepted
+    }
+
     pub(super) fn ride_serviced(&mut self, before: Status, now: u64) {
         let step = step(
             self.navigation.page(),
@@ -300,7 +327,9 @@ fn serviced(page: Page, seen: Seen, before: Status) -> Step {
         | Page::EndRide
         | Page::LoseRides
         | Page::Done
-        | Page::Phone => None,
+        | Page::Phone
+        | Page::Profile
+        | Page::Rides => None,
     };
     Step {
         go,

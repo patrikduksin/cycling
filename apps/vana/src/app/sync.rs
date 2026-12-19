@@ -23,8 +23,26 @@ pub(crate) struct Protected {
     pub(crate) crc: Option<u16>,
 }
 
+/// Card-ride exports kept for a confirmation: the phone confirms each
+/// right after its download.
+const CARD_EXPORTS: usize = 4;
+
+/// The newest export of a card ride, which the phone confirms by its
+/// receipt and FIT CRC before the device counts the ride as on the phone
+/// (`kept::on_phone`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CardExport {
+    /// The bulk log's store id.
+    pub(crate) log: u64,
+    pub(crate) start_slot: usize,
+    pub(crate) id: u32,
+    pub(crate) receipt: u32,
+    pub(crate) crc: u16,
+}
+
 pub(super) struct Sync {
     protected: heapless::Vec<Protected, VOLATILE_STARTS>,
+    card: heapless::Vec<CardExport, CARD_EXPORTS>,
     /// The host's CLEAR waiting on LOSE n UNSAVED RIDES?, by its token.
     asked: Option<u32>,
 }
@@ -35,7 +53,11 @@ impl Default for Sync {
     }
 }
 
-state!(Sync { protected, asked });
+state!(Sync {
+    protected,
+    card,
+    asked
+});
 
 /// What the phone's acknowledgment did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +74,7 @@ impl Sync {
     pub(super) const fn new() -> Self {
         Self {
             protected: heapless::Vec::new(),
+            card: heapless::Vec::new(),
             asked: None,
         }
     }
@@ -100,6 +123,50 @@ impl Sync {
         }
         self.protected.swap_remove(at);
         Confirmed::Synced
+    }
+
+    /// The phone was sent a card ride as `export`; only this newest export
+    /// of it can confirm it. A full list lets the oldest export go.
+    pub(super) fn exported_card(&mut self, export: CardExport) {
+        let same = |kept: &CardExport| {
+            (kept.log, kept.start_slot, kept.id) == (export.log, export.start_slot, export.id)
+        };
+        if let Some(at) = self.card.iter().position(same) {
+            self.card.remove(at);
+        }
+        if self.card.is_full() {
+            self.card.remove(0);
+        }
+        let _ = self.card.push(export);
+    }
+
+    /// Whether the receipt and CRC are those of the newest export of card
+    /// ride `id` at `start_slot` of log `log`. The export stays until
+    /// [`Self::card_kept`].
+    pub(super) fn confirms_card(
+        &self,
+        (log, start_slot, id): (u64, usize, u32),
+        receipt: u32,
+        crc: u16,
+    ) -> Confirmed {
+        let Some(export) = self
+            .card
+            .iter()
+            .find(|e| (e.log, e.start_slot, e.id) == (log, start_slot, id))
+        else {
+            return Confirmed::Unknown;
+        };
+        if export.receipt != receipt || export.crc != crc {
+            return Confirmed::Mismatch;
+        }
+        Confirmed::Synced
+    }
+
+    /// The device keeps that the phone holds the card ride: its export has
+    /// done its work.
+    pub(super) fn card_kept(&mut self, (log, start_slot, id): (u64, usize, u32)) {
+        self.card
+            .retain(|e| (e.log, e.start_slot, e.id) != (log, start_slot, id));
     }
 }
 
@@ -179,5 +246,37 @@ mod tests {
         assert_eq!(sync.confirm(3, 8, 0xbeef), Confirmed::Synced);
         assert_eq!(sync.confirm(3, 8, 0xbeef), Confirmed::Unknown);
         assert_eq!(sync.count(), 0);
+    }
+
+    #[test]
+    fn only_the_newest_export_of_a_card_ride_confirms_it() {
+        let mut sync = Sync::default();
+        let ride = (9, 40, 3);
+        let export = |receipt| CardExport {
+            log: 9,
+            start_slot: 40,
+            id: 3,
+            receipt,
+            crc: 0xbeef,
+        };
+        assert_eq!(sync.confirms_card(ride, 7, 0xbeef), Confirmed::Unknown);
+        sync.exported_card(export(7));
+        sync.exported_card(export(8));
+        assert_eq!(sync.confirms_card(ride, 7, 0xbeef), Confirmed::Mismatch);
+        assert_eq!(sync.confirms_card(ride, 8, 0xbeee), Confirmed::Mismatch);
+        assert_eq!(
+            sync.confirms_card((10, 40, 3), 8, 0xbeef),
+            Confirmed::Unknown,
+            "another log's ride 3"
+        );
+        assert_eq!(sync.confirms_card(ride, 8, 0xbeef), Confirmed::Synced);
+        assert_eq!(sync.count(), 0, "a card ride is never protected");
+        sync.card_kept(ride);
+        assert_eq!(sync.confirms_card(ride, 8, 0xbeef), Confirmed::Unknown);
+        for id in 0..6 {
+            sync.exported_card(CardExport { id, ..export(id) });
+        }
+        assert_eq!(sync.card.len(), CARD_EXPORTS, "the oldest exports go");
+        assert_eq!(sync.confirms_card((9, 40, 5), 5, 0xbeef), Confirmed::Synced);
     }
 }

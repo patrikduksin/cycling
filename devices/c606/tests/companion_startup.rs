@@ -100,6 +100,91 @@ fn missing_or_stale_sensors_expire_without_a_false_success() {
     assert_eq!(startup.status(), Startup::TimedOut);
 }
 
+/// The companion sends one sensor page, as the receive path reports it,
+/// and the snapshot it leaves: motion only, no pressure page.
+fn motion(startup: &mut startup::Startup, subtype: u8, at: u64) {
+    startup.report(16, &[0xf1, subtype, 0, 0, 0, 0, 0x10, 0], at);
+    let sample = Snapshot {
+        pressure: Observation::Unavailable,
+        ..sample(at)
+    };
+    startup.observe(sample, at);
+}
+
+#[test]
+fn a_wake_without_the_pressure_page_runs_degraded_when_the_wait_ends() {
+    // Observed on a C606: motion streams fresh, the pressure page never sent.
+    let empty = State::default().snapshot(0, 5000);
+    let mut startup = charging_startup();
+    report(&mut startup, 5, 60_000);
+    for now in (60_100..60_000 + startup::READY_WAIT_MS).step_by(100) {
+        motion(&mut startup, 1, now);
+        motion(&mut startup, 2, now);
+        assert_eq!(startup.status(), Startup::Waiting, "{now}");
+        assert!(!startup.ant_allowed());
+    }
+    motion(&mut startup, 1, 70_000);
+    assert_eq!(startup.status(), Startup::RunningDegraded);
+    assert!(startup::service_ready(startup.status()));
+    assert!(startup.ant_allowed());
+    assert!(!startup.wake(empty, true, 0, false));
+    // One motion page is enough to show a running companion; the deadline
+    // passes on the next observation.
+    let mut startup = charging_startup();
+    report(&mut startup, 6, 60_000);
+    motion(&mut startup, 2, 60_500);
+    startup.observe(empty, 70_000);
+    assert_eq!(startup.status(), Startup::RunningDegraded);
+}
+
+#[test]
+fn a_silent_companion_still_times_out_after_its_operating_reason() {
+    for pages_before_reason in [false, true] {
+        let mut startup = charging_startup();
+        if pages_before_reason {
+            motion(&mut startup, 1, 59_900);
+        }
+        report(&mut startup, 5, 60_000);
+        for now in (60_000..70_000).step_by(100) {
+            startup.observe(sample(59_900), now);
+        }
+        startup.observe(sample(59_900), 70_000);
+        assert_eq!(startup.status(), Startup::TimedOut, "{pages_before_reason}");
+        assert!(!startup::service_ready(startup.status()));
+        // Pages after the deadline are too late.
+        motion(&mut startup, 1, 70_100);
+        assert_eq!(startup.status(), Startup::TimedOut);
+    }
+    // A page that arrives with the deadline is too late as well.
+    let mut startup = charging_startup();
+    report(&mut startup, 5, 60_000);
+    motion(&mut startup, 1, 70_000);
+    assert_eq!(startup.status(), Startup::TimedOut);
+}
+
+#[test]
+fn sensor_pages_without_an_operating_reason_do_not_run_the_companion() {
+    let empty = State::default().snapshot(0, 5000);
+    let mut startup = charging_startup();
+    startup.request_wake().unwrap();
+    assert!(startup.wake(empty, true, 0, false));
+    startup.wake_submitted(Ok(16), 3500);
+    for now in (3600..=13_500).step_by(100) {
+        motion(&mut startup, 1, now);
+    }
+    assert_eq!(startup.status(), Startup::TimedOut);
+}
+
+#[test]
+fn every_sensor_advancing_is_still_ready_before_the_wait_ends() {
+    let mut startup = charging_startup();
+    report(&mut startup, 5, 60_000);
+    motion(&mut startup, 1, 60_100);
+    startup.observe(sample(60_200), 60_200);
+    startup.observe(sample(60_300), 60_300);
+    assert_eq!(startup.status(), Startup::Ready);
+}
+
 #[test]
 fn charging_can_wait_for_manual_on_without_a_sensor_deadline() {
     let mut startup = startup::Startup::new();
@@ -497,4 +582,24 @@ fn charging_standby_does_not_automatically_return_to_normal_operation() {
     let empty = State::default().snapshot(3201, 5000);
     assert!(!startup.wake(empty, true, 0, false));
     assert_eq!(startup.status(), Startup::Charging);
+}
+
+#[test]
+fn a_degraded_companion_can_shut_down_and_wake_while_charging() {
+    for phase in [
+        Startup::Ready,
+        Startup::AlreadyRunning,
+        Startup::RunningDegraded,
+    ] {
+        assert!(startup::service_ready(phase), "{phase:?}");
+    }
+    for phase in [
+        Startup::Charging,
+        Startup::Probing,
+        Startup::Unavailable,
+        Startup::Waiting,
+        Startup::PowerTransition,
+    ] {
+        assert!(!startup::service_ready(phase), "{phase:?}");
+    }
 }

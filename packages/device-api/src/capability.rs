@@ -280,6 +280,7 @@ mod tests {
             Region::Crash => 2,
             Region::Intent => 3,
             Region::Screens => 4,
+            Region::Hidden => 5,
         };
         for (position, region) in Region::ALL.into_iter().enumerate() {
             assert_eq!(index(region), position, "{region:?}");

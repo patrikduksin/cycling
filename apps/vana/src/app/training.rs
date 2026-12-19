@@ -285,7 +285,7 @@ impl Runtime {
     }
 
     pub(super) fn ride_pages(&self) -> Deck {
-        Deck::new(self.workout_pages())
+        Deck::new(self.workout_pages()).with_segment(self.segment_on())
     }
 
     pub(super) fn workout_command(

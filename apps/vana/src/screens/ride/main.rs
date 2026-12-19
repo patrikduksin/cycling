@@ -34,7 +34,11 @@ pub fn flags_of(view: &View) -> Flags {
         .training
         .as_ref()
         .is_some_and(|training| !training.done);
-    flags(view.course, view.radar_paired, workout, false)
+    let flags = flags(view.course, view.radar_paired, workout, false);
+    match view.segment_page() {
+        Some(shown) if !shown.offer => flags.with(Flags::SEGMENT),
+        _ => flags,
+    }
 }
 
 /// The main page on `device` for `flags`.

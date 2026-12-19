@@ -782,7 +782,17 @@ The terminal's `SEGMENT` reports the store and the engine's state
 and to go, the time against the PR's pace and the grade, `finished` with the
 elapsed time, distance and the difference from the PR, or `abandoned`).
 `SEGMENT ACCEPT` and `SEGMENT DISCARD` answer an offer as the device's
-buttons will.
+buttons do.
+
+An offer covers the ride page with the segment's name, length and PR:
+ACT starts it, MOVE or BACK discards it for the ride, and left alone it goes
+once the rider is past the start. Starting adds a segment page first in the
+ride pages and shows it: the elapsed time, the time against the PR's pace,
+the PR, the distance to go, the grade and the segment's profile with the
+rider on it. MOVE pages away and back as on any ride page. The finish takes
+the page away and leaves the time for 15 seconds in the toast band, `NEW PR`
+when it beats the PR, with the PR and the difference beneath; leaving the
+segment shows `OFF SEGMENT`.
 
 ## What this does not prove
 

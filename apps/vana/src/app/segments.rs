@@ -7,6 +7,9 @@
 //! `SEGMENT` reports it and `SEGMENT ACCEPT` and `SEGMENT DISCARD` answer
 //! the offer as the device's buttons will.
 use super::Runtime;
+use super::navigation::To;
+use crate::screens::ride::RidePage;
+use crate::screens::segment::{Note, Shown};
 use device_api::bulk::ReadWrite;
 use firmware_services::why;
 use vana_domain::kept::segments::{self as store, Index, Kept};
@@ -14,6 +17,7 @@ use vana_domain::ride::course::follow;
 use vana_domain::ride::current::Outing;
 use vana_domain::ride::geo::distance;
 use vana_domain::ride::segment::{Engine, Event, Fix, Live, PATH, Placed, State, Summary, Upload};
+use vana_draw::chrome::Tone;
 
 /// A fix this far on from the one before counts as moving, as following a
 /// course reckons it.
@@ -26,7 +30,7 @@ const MOVING_M: f32 = 2.0;
 pub struct SegmentRoom {
     pub index: Index,
     pub upload: Upload,
-    path: [Placed; PATH],
+    pub(super) path: [Placed; PATH],
 }
 
 impl SegmentRoom {
@@ -56,10 +60,16 @@ pub struct SegmentWork {
     pub(super) engine: Engine,
     pub(super) kept: Kept,
     /// Points of the attempt's path in `room.path`.
-    path_len: u16,
+    pub(super) path_len: u16,
     outing: Option<Outing>,
     last_fix_ms: Option<u64>,
     last_at: Option<(f32, f32)>,
+    /// START was pressed: the next service reads the path and accepts.
+    pub(super) accept: bool,
+    /// What the offer or the segment page shows, refreshed before a frame.
+    pub(super) shown: Shown,
+    /// The last finished attempt and when it finished, for its note.
+    pub(super) note: Option<(u64, Note)>,
 }
 
 #[cfg(not(target_os = "none"))]
@@ -71,6 +81,8 @@ impl why::State for SegmentWork {
         out.field("path_len", &self.path_len);
         out.field("outing", &self.outing);
         out.field("last_fix_ms", &self.last_fix_ms);
+        out.field("accept", &self.accept);
+        out.field("note", &self.note);
     }
 }
 
@@ -85,10 +97,13 @@ impl SegmentWork {
             outing: None,
             last_fix_ms: None,
             last_at: None,
+            accept: false,
+            shown: Shown::EMPTY,
+            note: None,
         }
     }
 
-    fn path(&self) -> &[Placed] {
+    pub(super) fn path(&self) -> &[Placed] {
         &self.room.path[..usize::from(self.path_len)]
     }
 
@@ -96,6 +111,8 @@ impl SegmentWork {
     pub(super) fn changed(&mut self) {
         self.engine.reset();
         self.path_len = 0;
+        self.accept = false;
+        self.note = None;
     }
 }
 
@@ -119,6 +136,12 @@ impl Runtime {
                 work.room.index.entries().len()
             );
             work.changed();
+        }
+        if core::mem::take(&mut work.accept)
+            && let Err(error) = self.accept_segment(media)
+        {
+            log::warn!(target: "sdk.segment", "start_failed error={error}");
+            self.navigation.toast("SEGMENT NOT READ", Tone::Alert, now);
         }
     }
 
@@ -166,6 +189,28 @@ impl Runtime {
         };
         why!("segment.event", event, now);
         log::info!(target: "sdk.segment", "event={event:?} state={:?}", work.engine.state());
+        match (event, *work.engine.state()) {
+            (Event::Started, _) => self.navigation.go(To::RidePage(RidePage::Segment)),
+            (Event::Finished, State::Finished(finish)) => {
+                let pr_ms = self
+                    .segment_summary(finish.segment)
+                    .and_then(Summary::pr_ms);
+                let note = Note {
+                    elapsed_ms: finish.elapsed_ms,
+                    pr_ms,
+                    delta_ms: finish.pr_delta_ms,
+                    distance_m: finish.distance_m,
+                };
+                if let Some(work) = self.segments.as_deref_mut() {
+                    work.note = Some((now, note));
+                }
+            }
+            (Event::Abandoned, _) => self.navigation.toast("OFF SEGMENT", Tone::Warn, now),
+            _ => {}
+        }
+        let Some(work) = self.segments.as_deref_mut() else {
+            return;
+        };
         if matches!(event, Event::Ignored | Event::Finished | Event::Abandoned) {
             work.path_len = 0;
         }
@@ -201,6 +246,7 @@ impl Runtime {
             return Err("STATE");
         }
         why!("segment.accepted", id = entry.summary.id);
+        self.navigation.go(To::RidePage(RidePage::Segment));
         self.display.redraw();
         Ok(())
     }

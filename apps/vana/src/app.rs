@@ -48,6 +48,7 @@ mod ride_control;
 mod rides_page;
 mod routes_page;
 mod seen;
+mod segment_page;
 mod segments;
 pub use segments::{SegmentRoom, SegmentWork};
 mod sheet;

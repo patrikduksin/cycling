@@ -32,6 +32,7 @@ mod ride_paused;
 mod ride_workout;
 mod rides;
 mod routes;
+mod segment;
 mod sensors;
 #[cfg(test)]
 mod tests;
@@ -82,6 +83,9 @@ pub enum ScreenId {
     /// ROUTES: the courses kept, and one of them.
     RoutesList,
     RouteDetail,
+    /// The live segment: its ride page, and its offer over the ride.
+    RideSegment,
+    SegmentOffer,
 }
 
 /// Which of its screens a page shows where it has more than one: its own,
@@ -139,6 +143,8 @@ impl ScreenId {
         Self::RideDelete,
         Self::RoutesList,
         Self::RouteDetail,
+        Self::RideSegment,
+        Self::SegmentOffer,
     ];
 
     pub const fn of(page: Page, ride: RidePage, paused: bool, asks: Asks) -> Self {
@@ -150,11 +156,13 @@ impl ScreenId {
             Page::Home => Self::Home,
             Page::Sensors => Self::Sensors,
             Page::Ride if paused => Self::RidePaused,
+            Page::Ride if matches!(asks, Asks::Question) => Self::SegmentOffer,
             Page::Ride => match ride {
                 RidePage::Main => Self::RideMain,
                 RidePage::Climb => Self::RideClimb,
                 RidePage::Workout => Self::RideWorkout,
                 RidePage::Map => Self::RideMap,
+                RidePage::Segment => Self::RideSegment,
             },
             Page::EndRide => Self::RideEnd,
             Page::Done => Self::RideDone,
@@ -216,6 +224,8 @@ impl ScreenId {
                 | Self::RideDelete
                 | Self::RoutesList
                 | Self::RouteDetail
+                | Self::RideSegment
+                | Self::SegmentOffer
         )
     }
 
@@ -223,73 +233,70 @@ impl ScreenId {
     pub const fn deck(self) -> bool {
         matches!(
             self,
-            Self::RideMain | Self::RideClimb | Self::RideWorkout | Self::RideMap
+            Self::RideMain
+                | Self::RideClimb
+                | Self::RideWorkout
+                | Self::RideMap
+                | Self::RideSegment
         )
     }
 
-    pub const fn builtin(self) -> &'static Builtin {
-        match self {
-            Self::RideMain => ride_main::BUILTIN,
-
-            Self::RideClimb => ride_climb::BUILTIN,
-
-            Self::RideWorkout => ride_workout::BUILTIN,
-
-            Self::RideMap => ride_map::BUILTIN,
-
-            Self::RidePaused => ride_paused::BUILTIN,
-
-            Self::RideEnd => ride_end::BUILTIN,
-
-            Self::Home => home::BUILTIN,
-
-            Self::Brand => brand::BUILTIN,
-
-            Self::Format => format::BUILTIN,
-
-            Self::LoseRides => lose_rides::BUILTIN,
-
-            Self::Sensors => sensors::BUILTIN,
-
-            Self::FormatWait => format::WAIT,
-
-            Self::TurnOff => power::TURN_OFF,
-
-            Self::SyncFirst => power::SYNC_FIRST,
-
-            Self::AutoOff => power::AUTO_OFF,
-
-            Self::TurningOff => power::TURNING_OFF,
-
-            Self::Charging => power::CHARGING,
-            Self::SensorsNearby => sensors::NEARBY,
-
-            Self::SensorDetail => sensors::DETAIL,
-
-            Self::PowerMeter => sensors::POWER_METER,
-
-            Self::ForgetSensor => sensors::FORGET,
-
-            Self::ControlSheet => control_sheet::BUILTIN,
-
-            Self::RideDone => ride_done::BUILTIN,
-            Self::HomeToday => home::TODAY,
-            Self::PhoneWindow => phone::WINDOW,
-            Self::PhoneDigits => phone::DIGITS,
-            Self::PhoneDone => phone::DONE,
-            Self::PhonePaired => phone::PAIRED,
-            Self::ForgetPhone => phone::FORGET,
-            Self::ProfileView => profile::VIEW,
-            Self::ProfileEdit => profile::EDIT,
-            Self::RidesList => rides::LIST,
-            Self::RideDetail => rides::DETAIL,
-            Self::RideUnsaved => rides::UNSAVED,
-            Self::RideDelete => rides::DELETE,
-            Self::RoutesList => routes::LIST,
-            Self::RouteDetail => routes::DETAIL,
-        }
+    pub fn builtin(self) -> &'static Builtin {
+        BUILTINS[self as usize]
     }
 }
+
+/// Each screen's built-in, in `ScreenId` order: a table in flash, where a
+/// `match` would be a lookup table in internal RAM.
+static BUILTINS: [&Builtin; ScreenId::COUNT] = [
+    ride_main::BUILTIN,
+    ride_climb::BUILTIN,
+    ride_workout::BUILTIN,
+    ride_map::BUILTIN,
+    ride_paused::BUILTIN,
+    ride_end::BUILTIN,
+    home::BUILTIN,
+    brand::BUILTIN,
+    format::BUILTIN,
+    lose_rides::BUILTIN,
+    sensors::BUILTIN,
+    format::WAIT,
+    power::TURN_OFF,
+    power::SYNC_FIRST,
+    power::AUTO_OFF,
+    power::TURNING_OFF,
+    power::CHARGING,
+    sensors::NEARBY,
+    sensors::DETAIL,
+    sensors::POWER_METER,
+    sensors::FORGET,
+    control_sheet::BUILTIN,
+    ride_done::BUILTIN,
+    home::TODAY,
+    phone::WINDOW,
+    phone::DIGITS,
+    phone::DONE,
+    phone::PAIRED,
+    phone::FORGET,
+    profile::VIEW,
+    profile::EDIT,
+    rides::LIST,
+    rides::DETAIL,
+    rides::UNSAVED,
+    rides::DELETE,
+    routes::LIST,
+    routes::DETAIL,
+    segment::RIDE,
+    segment::OFFER,
+];
+
+const _: () = {
+    let mut at = 0;
+    while at < ScreenId::COUNT {
+        assert!(ScreenId::ALL[at] as usize == at);
+        at += 1;
+    }
+};
 
 /// A screen's nodes, preorder.
 pub type Nodes = heapless::Vec<Node, MAX_NODES>;

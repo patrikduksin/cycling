@@ -61,7 +61,10 @@ impl Runtime {
             .player
             .as_ref()
             .is_some_and(|player| !player.done());
-        let flags = main_flags(course, radar, workout, false);
+        let mut flags = main_flags(course, radar, workout, false);
+        if self.segment_on() {
+            flags = flags.with(crate::compose::node::Flags::SEGMENT);
+        }
         let shown = self.screen_id();
         let changed = super::overrides::shown(&self.overrides);
         let sheet = self.sheet_facts(now);
@@ -297,6 +300,7 @@ impl Runtime {
         match self.navigation.page() {
             Page::Format => self.format.shows().asks(),
             Page::Home if self.training.today.is_some() => Asks::Plan,
+            Page::Ride if self.segment_asks() => Asks::Question,
             _ => Asks::Own,
         }
     }
@@ -366,6 +370,7 @@ impl<A: Ant> Owners for Carried<'_, A> {
             (Page::Profile, act) if !held => runtime.profile_page_act(act, self.now),
             (Page::Rides, act) if !held => runtime.rides_page_act(act, self.now),
             (Page::Routes, act) if !held => runtime.routes_page_act(act, self.now),
+            (Page::Ride, OnPage::Answer(yes)) if !held => runtime.answer_segment(yes),
             _ => why!("compose.unowned", act),
         }
     }

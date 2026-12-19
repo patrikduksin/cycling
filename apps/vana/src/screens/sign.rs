@@ -214,7 +214,7 @@ pub fn form(page: RidePage, sign: Sign) -> Option<SignForm> {
         (RidePage::Climb, Sign::Chip { .. } | Sign::ToStart { .. }) => None,
         (RidePage::Main | RidePage::Climb, Sign::Arrived) => None,
         (RidePage::Main | RidePage::Climb, _) => Some(SignForm::Banner),
-        (RidePage::Workout, _) => None,
+        (RidePage::Workout | RidePage::Segment, _) => None,
     }
 }
 

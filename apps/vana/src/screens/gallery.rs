@@ -4,6 +4,7 @@ use super::phone::Shown;
 use super::power::Sheet;
 use super::ride::{ClimbLent, RidePage};
 use super::rides::At;
+use super::segment::samples as segment_samples;
 use super::sensors::Menu;
 use super::workout::{Page, View};
 use crate::clock::Local;
@@ -160,7 +161,57 @@ const PAGES: &[(&str, &str, Fill)] = &[
     ("routes", "route", |v| {
         routes(v, super::routes::At::Route, 3)
     }),
+    ("segment-offer", "offer", |v| {
+        ride(v, RidePage::Main, Status::Recording);
+        v.show_segment(leak(segment_samples::offer()));
+    }),
+    ("ride-segment", "ahead", |v| {
+        ride_segment(v, Some(-8_400), false)
+    }),
+    ("ride-segment", "behind", |v| {
+        ride_segment(v, Some(12_300), false)
+    }),
+    ("ride-segment", "no-pr", |v| ride_segment(v, None, false)),
+    ("ride-segment", "armed", |v| ride_segment(v, None, true)),
+    ("ride-segment", "radar", |v| {
+        v.radar_paired = true;
+        ride_segment(v, Some(-8_400), false);
+    }),
+    ("ride-main", "segment-pr", |v| {
+        ride(v, RidePage::Main, Status::Recording);
+        let note = super::segment::Note {
+            elapsed_ms: 252_000,
+            pr_ms: Some(260_000),
+            delta_ms: Some(-8_000),
+            distance_m: 1_200,
+        };
+        v.toast = Some(note.toast());
+    }),
 ];
+
+/// The segment page on OLD LA HONDA, `delta_ms` against its PR (none
+/// without one), or before its start line when `armed`.
+fn ride_segment(view: &mut View<'static>, delta_ms: Option<i64>, armed: bool) {
+    ride(view, RidePage::Segment, Status::Recording);
+    let mut shown = segment_samples::shown(delta_ms, false);
+    if delta_ms.is_none() {
+        shown.pr_ms = None;
+    }
+    if armed {
+        shown.pr_ms = Some(260_000);
+        shown.live = None;
+    }
+    view.show_segment(leak(shown));
+    view.compose_main();
+    let rect = view
+        .composed()
+        .and_then(|laid| laid.box_of(crate::compose::registry::SEGMENT_PROFILE));
+    if let Some(rect) = rect {
+        let along = shown.live.map_or(0.0, |live| live.along_m as f32);
+        shown.profile.lay(&segment_samples::path(), along, rect);
+    }
+    view.show_segment(leak(shown));
+}
 
 /// The ROUTES page at `at` over `count` routes, the second loaded and
 /// opened, its outline a loop north-east of a rider 2 km away.

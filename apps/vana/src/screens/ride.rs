@@ -5,8 +5,8 @@
 //! every ride tree keeps clear. Keep the least important readings at the
 //! bottom: toasts cover `chrome::toast_band` for a moment.
 //!
-//! To add a page: add a variant to `RidePage` and `RidePage::ALL` and its
-//! tree in `compose::builtin`.
+//! To add a page: add a variant to `RidePage`, `RidePage::EVERY` and `NAMES`,
+//! its place in the decks (`DECKS`) and its tree in `compose::builtin`.
 //!
 //! The climb page also follows the road: it comes up before a climb or once
 //! one is under way, and when the road is clear it returns to the page the
@@ -160,27 +160,61 @@ pub enum RidePage {
     Workout,
     /// The ride's own track as a breadcrumb, with the rider on it.
     Map,
+    /// The live segment's time, PR and profile; first, and only while one
+    /// is armed or under way.
+    Segment,
 }
+
+/// Each page's name as a trace names it, in `RidePage` order.
+static NAMES: [&str; 5] = [
+    "ride/main",
+    "ride/climb",
+    "ride/workout",
+    "ride/map",
+    "ride/segment",
+];
+
+/// The decks by workout and segment, as `Deck::index` places them.
+static DECKS: [&[RidePage]; 4] = [
+    &RidePage::ALL,
+    &RidePage::TRAINING,
+    &[
+        RidePage::Segment,
+        RidePage::Main,
+        RidePage::Climb,
+        RidePage::Map,
+    ],
+    &[
+        RidePage::Segment,
+        RidePage::Workout,
+        RidePage::Main,
+        RidePage::Climb,
+        RidePage::Map,
+    ],
+];
 
 impl RidePage {
     /// The pages of a free ride.
     pub const ALL: [Self; 3] = [Self::Main, Self::Climb, Self::Map];
     /// The pages while a workout is chosen or running.
     pub const TRAINING: [Self; 4] = [Self::Workout, Self::Main, Self::Climb, Self::Map];
+    /// Every page.
+    pub const EVERY: [Self; 5] = [
+        Self::Main,
+        Self::Climb,
+        Self::Workout,
+        Self::Map,
+        Self::Segment,
+    ];
 
     /// The page as a trace names it.
     pub const fn name(self) -> &'static str {
-        match self {
-            Self::Main => "ride/main",
-            Self::Climb => "ride/climb",
-            Self::Workout => "ride/workout",
-            Self::Map => "ride/map",
-        }
+        NAMES[self as usize]
     }
 
     /// The page named as a trace names it.
     pub fn named(name: &str) -> Option<Self> {
-        Self::TRAINING.into_iter().find(|page| page.name() == name)
+        Self::EVERY.into_iter().find(|page| page.name() == name)
     }
 
     /// Which of the trace's shown readings ([`READINGS`]) the page draws
@@ -192,6 +226,7 @@ impl RidePage {
             Self::Climb => ScreenId::RideClimb,
             Self::Workout => ScreenId::RideWorkout,
             Self::Map => return Some(READINGS.into_iter().filter(|&r| r == "dist").collect()),
+            Self::Segment => ScreenId::RideSegment,
         };
         tree_readings(id)
     }
@@ -234,25 +269,31 @@ fn tree_readings(id: ScreenId) -> Option<heapless::Vec<&'static str, 7>> {
     Some(READINGS.into_iter().filter(|r| read.contains(r)).collect())
 }
 
-/// The ride pages MOVE steps through, in order: the workout page first while
-/// a workout is chosen, then the main page, the climb and the map.
+/// The ride pages MOVE steps through, in order: the segment page first while
+/// a segment is armed or under way, the workout page while a workout is
+/// chosen, then the main page, the climb and the map.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Deck {
     workout: bool,
+    segment: bool,
 }
 
 impl Deck {
     pub const fn new(workout: bool) -> Self {
-        Self { workout }
+        Self {
+            workout,
+            segment: false,
+        }
+    }
+
+    /// The deck with the segment page first while `segment`.
+    pub const fn with_segment(self, segment: bool) -> Self {
+        Self { segment, ..self }
     }
 
     /// The pages in MOVE order.
     pub const fn pages(self) -> &'static [RidePage] {
-        if self.workout {
-            &RidePage::TRAINING
-        } else {
-            &RidePage::ALL
-        }
+        DECKS[self.workout as usize | (self.segment as usize) << 1]
     }
 
     pub const fn count(self) -> usize {
@@ -380,6 +421,9 @@ pub(super) fn paint(scene: &Scene, page: RidePage, row: &mut Row) {
         _ => {}
     }
     scene.paint_canvas(row);
+    if page == RidePage::Segment {
+        scene.paint_segment(row);
+    }
 }
 
 pub(super) fn parts(scene: &Scene, page: RidePage, parts: &mut Parts) {
@@ -399,6 +443,10 @@ pub(super) fn parts(scene: &Scene, page: RidePage, parts: &mut Parts) {
             if let Some(ground) = scene.map().and_then(|map| map.frame().ground()) {
                 parts.add(ground.drawn.top..ground.drawn.bottom, &scene.map());
             }
+        }
+        RidePage::Segment => {
+            let profile = scene.segment();
+            parts.add(profile.rows(), profile);
         }
     }
     scene.canvas().parts(parts);
@@ -563,7 +611,11 @@ pub(super) fn reference_pixel(scene: &Scene, page: RidePage, x: usize, y: usize)
             }
             _ => chrome::Shown(theme.bg),
         };
-        return scene.canvas().pixel(chrome::Look::PLAIN, x, y, under);
+        let color = scene.canvas().pixel(chrome::Look::PLAIN, x, y, under);
+        return match page {
+            RidePage::Segment => scene.segment().pixel(theme, x, y, color).unwrap_or(color),
+            _ => color,
+        };
     }
     if page == RidePage::Map {
         return match &scene.radar {

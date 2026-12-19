@@ -12,6 +12,7 @@ pub mod profile;
 pub mod ride;
 pub mod rides;
 pub mod routes;
+pub mod segment;
 pub mod sensors;
 pub mod sheet;
 pub mod sign;

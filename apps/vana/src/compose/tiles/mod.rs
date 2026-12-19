@@ -16,6 +16,7 @@ pub mod rides;
 pub mod routes;
 pub mod scale;
 pub mod script;
+pub mod segment;
 pub mod sensor_facts;
 pub mod sensor_head;
 pub mod sensor_hint;

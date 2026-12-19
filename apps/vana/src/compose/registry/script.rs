@@ -1,4 +1,4 @@
-//! Ids 80–95: the scripted tiles: the brand reveal and other drawn motion.
+//! Ids 80–87: the scripted tiles: the brand reveal and other drawn motion.
 use crate::compose::tile::{Component, Erased};
 use crate::compose::tiles::script;
 

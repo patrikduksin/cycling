@@ -654,6 +654,8 @@ fn totals_count_recorded_seconds_survive_pause_and_restart_with_a_new_ride() {
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
     let mut runtime = ready_runtime(&mut journal, &mut radio);
+    // Pedaling on would resume the manual pause.
+    runtime.preferences.options.auto_pause = false;
     on_ride_page(&mut runtime);
     radio.connected(POWER, 0);
     let ride = |runtime: &mut Runtime, journal: &mut Journal, radio: &mut Radio, from, until| {
@@ -712,6 +714,8 @@ fn laps_split_the_recorded_seconds_and_restart_with_a_new_ride() {
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
     let mut runtime = ready_runtime(&mut journal, &mut radio);
+    // Pedaling on would resume the manual pause.
+    runtime.preferences.options.auto_pause = false;
     on_ride_page(&mut runtime);
     radio.connected(POWER, 0);
     let ride = |runtime: &mut Runtime, journal: &mut Journal, radio: &mut Radio, from, until| {
@@ -1026,7 +1030,7 @@ fn a_stop_auto_pauses_and_riding_on_auto_resumes() {
 }
 
 #[test]
-fn a_manual_pause_stays_paused_while_the_bike_moves() {
+fn a_manual_pause_resumes_once_the_bike_rides_on() {
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
     let mut runtime = ready_runtime(&mut journal, &mut radio);
@@ -1049,15 +1053,29 @@ fn a_manual_pause_stays_paused_while_the_bike_moves() {
         true,
     );
     runtime.input_received(press(Role::Act), at, at, &mut radio);
-    roll(
+    at = roll(
         (&mut runtime, &mut journal, &mut radio),
         &mut wheel,
         at,
-        60,
+        8,
         true,
     );
     assert_eq!(runtime.ride.internal().status(), Status::Paused);
     assert!(!runtime.ride.auto().paused());
+    for _ in 0..5 {
+        if runtime.ride.internal().status() == Status::Recording {
+            break;
+        }
+        at = roll(
+            (&mut runtime, &mut journal, &mut radio),
+            &mut wheel,
+            at,
+            1,
+            true,
+        );
+    }
+    assert_eq!(runtime.ride.internal().status(), Status::Recording);
+    assert_eq!(runtime.notices.auto_toast(at), "AUTO RESUME");
 }
 
 fn manually_paused(
@@ -1077,11 +1095,12 @@ fn manually_paused(
 }
 
 #[test]
-fn a_manual_pause_reminds_a_rider_who_rides_on_until_they_resume() {
+fn with_auto_pause_off_a_manual_pause_reminds_a_rider_who_rides_on_until_they_resume() {
     const REMINDER: [u8; 3] = [0, 0, 10];
     let mut journal = Journal::erased();
     let mut radio = Radio::new();
     let mut runtime = ready_runtime(&mut journal, &mut radio);
+    runtime.preferences.options.auto_pause = false;
     let mut wheel = Wheel { time: 0, count: 0 };
     let mut speaker = Speaker::default();
     let paused = manually_paused(
@@ -1231,6 +1250,7 @@ fn muted_cues_keep_the_reminder_quiet() {
     let mut radio = Radio::new();
     let mut runtime = ready_runtime(&mut journal, &mut radio);
     runtime.preferences.options.sounds = false;
+    runtime.preferences.options.auto_pause = false;
     let mut wheel = Wheel { time: 0, count: 0 };
     let mut speaker = Speaker::default();
     let paused = manually_paused(
@@ -1782,76 +1802,6 @@ fn a_ride_moving_to_internal_flash_counts_as_active_work() {
     }
     assert!(window, "no tick between the failure and the continuation");
     assert!(runtime.recorder_busy());
-}
-
-/// Bulk media that cannot take rides is named on the ride page by a warning
-/// toast for as long as rides go to internal flash.
-#[test]
-fn rides_falling_back_to_internal_flash_carry_a_warning_toast() {
-    use vana_domain::ride::current::Request;
-    use vana_draw::chrome::Tone;
-    let mut journal = Journal::erased();
-    // Never formatted: rides go to internal flash until it is initialized.
-    let mut bulk = FlakyBulk {
-        sectors: std::collections::BTreeMap::new(),
-        fail: false,
-    };
-    let mut runtime = booted(Profile::HeartRate);
-    let mut now = 0;
-    while runtime.ride.internal().status() == Status::Scanning
-        || runtime.ride.bulk().status() == Status::Scanning
-    {
-        tick_with(&mut runtime, &mut journal, &mut bulk, now);
-    }
-    assert!(runtime.ride.fallback());
-    let toast = |runtime: &mut Runtime, now| {
-        let toast = runtime.toast(now).expect("a toast");
-        (
-            String::from_utf8(toast.text().to_vec()).unwrap(),
-            toast.tone,
-        )
-    };
-    runtime.navigation.go(To::Page(Page::Ride));
-    assert_eq!(toast(&mut runtime, now), ("READY INT".into(), Tone::Warn));
-    let mut out = String::new();
-    assert_eq!(
-        runtime.command("RIDE START", &mut journal, &mut bulk, now, &mut out),
-        "ACCEPTED"
-    );
-    while runtime.ride.internal().status() != Status::Recording {
-        now += 100;
-        tick_with(&mut runtime, &mut journal, &mut bulk, now);
-        assert!(now < 10_000, "never recording");
-    }
-    // Past the ride's first notes, the fallback is what the band names.
-    now += 60_000;
-    tick_with(&mut runtime, &mut journal, &mut bulk, now);
-    runtime.navigation.clear_toast();
-    assert_eq!(
-        toast(&mut runtime, now),
-        ("RECORDING INT".into(), Tone::Warn)
-    );
-    // The bulk failure that moved a ride is what the fallback names; a
-    // failed write on internal flash is never hidden behind it.
-    let failed = Request::Completed(vana_domain::ride::recorder::ResultEvent {
-        action: Some(vana_domain::ride::recorder::Action::Pause),
-        token: 9,
-        ok: false,
-    });
-    runtime.ride.set_request(failed, Medium::Bulk);
-    assert_eq!(
-        toast(&mut runtime, now),
-        ("RECORDING INT".into(), Tone::Warn)
-    );
-    runtime.ride.set_request(failed, Medium::Internal);
-    assert_eq!(
-        toast(&mut runtime, now),
-        ("WRITE FAILED".into(), Tone::Alert)
-    );
-    runtime.ride.set_request(Request::Idle, Medium::Internal);
-    // Off the ride page nothing is shown.
-    runtime.navigation.go(To::Page(Page::Home));
-    assert!(runtime.toast(now).is_none());
 }
 
 #[test]

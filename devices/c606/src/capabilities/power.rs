@@ -103,10 +103,7 @@ pub fn capabilities() -> Capabilities {
 pub fn status() -> Status {
     let mut status = TRANSITION.lock(|t| t.borrow().status());
     if status.state == State::Idle
-        && !matches!(
-            super::sensors::startup_phase(),
-            Startup::Ready | Startup::AlreadyRunning | Startup::RunningDegraded
-        )
+        && !crate::drivers::companion_startup::service_ready(super::sensors::startup_phase())
     {
         status.state = State::Initializing;
         status.ready = false;
@@ -129,10 +126,10 @@ pub fn request_after(operation: Operation, delay_ms: u32, now: u64) -> Result<()
         super::sensors::power_request_wake()?;
         return TRANSITION.lock(|t| t.borrow_mut().wake(now));
     }
-    if !matches!(
-        super::sensors::startup_status(),
-        Startup::Ready | Startup::AlreadyRunning
-    ) {
+    // Shutdown sends the power-off frame, not the startup acknowledgment.
+    // Refusing a degraded companion leaves the device on battery with no way
+    // to restart a lost scan.
+    if !crate::drivers::companion_startup::service_ready(super::sensors::startup_status()) {
         return Err(Error::Unavailable);
     }
     TRANSITION.lock(|t| {
@@ -162,6 +159,9 @@ struct Work {
     restore_failed: bool,
     uart: Option<(u32, u32)>,
     sleep_boundary: Option<u64>,
+    /// Wi-Fi, BLE and ANT whose quiescence failed during a shutdown. The
+    /// power-off frame removes them anyway; aborting would keep the device on.
+    forgone: [bool; 3],
 }
 fn begin(started: &mut bool, request: impl FnOnce() -> Result<(), Error>) -> Result<(), Error> {
     if !*started {
@@ -200,7 +200,10 @@ pub async fn run(channel: Channel<'static, LowSpeed>) {
             TRANSITION.lock(|t| t.borrow_mut().begin_charging(now));
         }
         if work.charging
-            && matches!(status().state, State::Charging | State::Quiescing)
+            && matches!(
+                status().state,
+                State::Charging | State::Quiescing | State::Failed
+            )
             && matches!(super::sensors::startup_reason(), Some(5 | 6))
         {
             // The companion itself owns this physical button transition. Do not
@@ -241,6 +244,15 @@ pub async fn run(channel: Channel<'static, LowSpeed>) {
                 log::warn!(target: "power", "recovery failed; turning off anyway");
                 let _ = backlight(&mut light, true);
                 submit_shutdown(now);
+            }
+            // One pass after the failure was logged, so the console has it.
+            state @ (State::Failed | State::Uncertain)
+                if state == previous
+                    && TRANSITION.lock(|t| t.borrow().unrecovered_wake())
+                    && ACCESS.drained() =>
+            {
+                Timer::after_millis(100).await;
+                esp_hal::system::software_reset();
             }
             _ => {}
         }
@@ -285,10 +297,18 @@ fn prepare(work: &mut Work, light: &mut Backlight, now: u64) {
             Failure::Sound,
         ),
     ];
+    let shutdown = !work.charging && status().operation == Some(Operation::Shutdown);
+    let mut forgone = work.forgone.iter_mut();
     for (result, failure) in requests {
+        let radio = forgone.next();
         if result.is_err() {
-            abort(failure, now);
-            return;
+            match radio {
+                Some(slot) if shutdown => *slot = true,
+                _ => {
+                    abort(failure, now);
+                    return;
+                }
+            }
         }
     }
     let radios = [
@@ -304,8 +324,10 @@ fn prepare(work: &mut Work, light: &mut Backlight, now: u64) {
         ),
         (work.ant, super::ant::power_status(), Failure::Ant),
     ];
-    for &(started, state, failure) in &radios {
-        if started && state == PeripheralState::Failed {
+    for (&(started, state, failure), forgone) in radios.iter().zip(&mut work.forgone) {
+        if shutdown && state == PeripheralState::Failed {
+            *forgone = true;
+        } else if started && state == PeripheralState::Failed {
             abort(failure, now);
             return;
         }
@@ -322,7 +344,10 @@ fn prepare(work: &mut Work, light: &mut Backlight, now: u64) {
     }
     if !radios
         .iter()
-        .all(|(started, state, _)| *started && *state == PeripheralState::Quiescent)
+        .zip(work.forgone)
+        .all(|((started, state, _), forgone)| {
+            forgone || (*started && *state == PeripheralState::Quiescent)
+        })
         || !work.gnss
         || gnss.state != device_api::position_control::State::SilenceObserved
         || !work.sound
@@ -418,13 +443,18 @@ fn recover(work: &mut Work, light: &mut Backlight, now: u64) {
         TRANSITION.lock(|t| t.borrow_mut().recovery_failed());
     } else if recovery == PeripheralState::Running
         && work.sleep_boundary.is_none_or(|at| {
-            crate::drivers::power_transition::sensors_after(super::sensors::snapshot(now), at)
+            // Startup saw the pressure page advance only on a unit that sends it.
+            crate::drivers::power_transition::sensors_after(
+                super::sensors::snapshot(now),
+                at,
+                matches!(
+                    super::sensors::startup_phase(),
+                    Startup::Ready | Startup::AlreadyRunning
+                ),
+            )
         })
         && (!work.charging
-            || matches!(
-                super::sensors::startup_phase(),
-                Startup::Ready | Startup::AlreadyRunning
-            ))
+            || crate::drivers::companion_startup::service_ready(super::sensors::startup_phase()))
     {
         TRANSITION.lock(|t| t.borrow_mut().recovered());
         super::io::power_boundary(now);

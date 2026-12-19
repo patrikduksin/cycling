@@ -1,7 +1,9 @@
 //! The rider's training profile, the zones it defines and time spent in them.
 //!
-//! Power uses Coggan's seven zones as a percentage of FTP; heart rate uses
-//! Friel's five zones as a percentage of lactate threshold heart rate (LTHR).
+//! Power uses TrainerRoad's seven zones as a percentage of FTP, with Sweet
+//! Spot between Tempo and Threshold; heart rate uses Friel's five zones as a
+//! percentage of lactate threshold heart rate (LTHR). A rider who enters an
+//! age gets an LTHR estimated from it (`lthr_from_age`).
 //! Boundaries round to the nearest whole watt or beat.
 use crate::ride::log::Sample;
 
@@ -9,11 +11,21 @@ pub const POWER_ZONES: usize = 7;
 pub const HEART_ZONES: usize = 5;
 
 /// Upper bound of power zones 1-6, in percent of FTP; zone 7 is open-ended.
-const POWER_UPPER_PCT: [u32; POWER_ZONES - 1] = [55, 75, 90, 105, 120, 150];
+const POWER_UPPER_PCT: [u32; POWER_ZONES - 1] = [55, 75, 87, 94, 105, 120];
+/// TrainerRoad's names for power zones 1-7.
+pub const POWER_ZONE_NAMES: [&str; POWER_ZONES] = [
+    "RECOVERY",
+    "ENDURANCE",
+    "TEMPO",
+    "SWEET SPOT",
+    "THRESHOLD",
+    "VO2 MAX",
+    "ANAEROBIC",
+];
 /// Lower bound of heart zones 2-5, in percent of LTHR.
 const HEART_LOWER_PCT: [u32; HEART_ZONES - 1] = [81, 90, 94, 100];
 /// Where the open ends of the outer zones stop for a position gauge.
-const POWER_GAUGE_TOP_PCT: u32 = 200;
+const POWER_GAUGE_TOP_PCT: u32 = 150;
 const HEART_GAUGE_BOTTOM_PCT: u32 = 65;
 const HEART_GAUGE_TOP_PCT: u32 = 110;
 
@@ -31,7 +43,7 @@ impl Default for TrainingProfile {
 }
 
 impl TrainingProfile {
-    /// FTP 215 W reproduces the fixed power table VANA used before profiles.
+    /// What a rider who never entered a profile rides with.
     pub const DEFAULT: Self = Self {
         ftp_watts: 215,
         lthr_bpm: 185,
@@ -47,6 +59,11 @@ impl TrainingProfile {
                 lthr_bpm,
             },
         )
+    }
+
+    /// Upper watts of each power zone 1-6, for the profile page.
+    pub fn power_tops(&self) -> [u32; POWER_ZONES - 1] {
+        POWER_UPPER_PCT.map(|pct| percent(self.ftp_watts, pct))
     }
 
     /// Power zone 1-7.
@@ -97,6 +114,21 @@ impl TrainingProfile {
     }
 }
 
+/// The age-predicted maximum heart rate, 220 minus age.
+pub fn max_heart_from_age(age_years: u8) -> u16 {
+    220u16.saturating_sub(u16::from(age_years))
+}
+
+/// LTHR estimated as 90 % of the age-predicted maximum, for a rider who has
+/// not measured one; clamped to the plausible range.
+pub fn lthr_from_age(age_years: u8) -> u16 {
+    let lthr = percent(max_heart_from_age(age_years), 90) as u16;
+    lthr.clamp(
+        *TrainingProfile::LTHR_BPM.start(),
+        *TrainingProfile::LTHR_BPM.end(),
+    )
+}
+
 /// `pct` percent of `base`, rounded half up.
 fn percent(base: u16, pct: u32) -> u32 {
     (u32::from(base) * pct + 50) / 100
@@ -141,25 +173,62 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_power_zones_match_the_former_fixed_table() {
+    fn default_power_zones_follow_trainerroad_from_ftp() {
         let profile = TrainingProfile::default();
+        // 215 W: 55, 75, 87, 94, 105 and 120 % are 118, 161, 187, 202, 226
+        // and 258 W.
         for (watts, zone) in [
             (0, 1),
             (118, 1),
             (119, 2),
             (161, 2),
             (162, 3),
-            (194, 3),
-            (195, 4),
-            (226, 4),
-            (227, 5),
-            (258, 5),
-            (259, 6),
-            (323, 6),
-            (324, 7),
+            (187, 3),
+            (188, 4),
+            (202, 4),
+            (203, 5),
+            (226, 5),
+            (227, 6),
+            (258, 6),
+            (259, 7),
             (u16::MAX, 7),
         ] {
             assert_eq!(profile.power_zone(watts), zone, "{watts} W");
+        }
+        assert_eq!(profile.power_tops(), [118, 161, 187, 202, 226, 258]);
+        assert_eq!(POWER_ZONE_NAMES[3], "SWEET SPOT");
+    }
+
+    #[test]
+    fn trainerroad_bounds_hold_at_a_round_ftp() {
+        // At 100 W each bound is its percentage: Z3 76-87, Z4 88-94.
+        let profile = TrainingProfile::new(100, 185).unwrap();
+        for (watts, zone) in [
+            (55, 1),
+            (56, 2),
+            (75, 2),
+            (76, 3),
+            (87, 3),
+            (88, 4),
+            (94, 4),
+            (95, 5),
+            (105, 5),
+            (106, 6),
+            (120, 6),
+            (121, 7),
+        ] {
+            assert_eq!(profile.power_zone(watts), zone, "{watts} W");
+        }
+    }
+
+    #[test]
+    fn age_estimates_max_heart_rate_and_threshold() {
+        assert_eq!(max_heart_from_age(41), 179);
+        assert_eq!(lthr_from_age(41), 161);
+        assert_eq!(lthr_from_age(20), 180);
+        // The youngest and oldest ages the body record allows stay plausible.
+        for age in crate::ride::rider::AGE_YEARS {
+            assert!(TrainingProfile::LTHR_BPM.contains(&lthr_from_age(age)));
         }
     }
 
@@ -188,12 +257,12 @@ mod tests {
         // 76 % of 300 W is the first tempo watt; 106 % the first VO2 watt.
         assert_eq!(profile.power_zone(225), 2);
         assert_eq!(profile.power_zone(226), 3);
-        assert_eq!(profile.power_zone(315), 4);
-        assert_eq!(profile.power_zone(316), 5);
+        assert_eq!(profile.power_zone(315), 5);
+        assert_eq!(profile.power_zone(316), 6);
         assert_eq!(profile.heart_zone(169), 4);
         assert_eq!(profile.heart_zone(170), 5);
         // The same effort sits lower for a stronger rider.
-        assert_eq!(TrainingProfile::default().power_zone(250), 5);
+        assert_eq!(TrainingProfile::default().power_zone(250), 6);
         assert_eq!(profile.power_zone(250), 3);
     }
 
@@ -236,8 +305,8 @@ mod tests {
             }
         }
         let profile = TrainingProfile::default();
-        assert_eq!(profile.power_range(4), (195, 227));
-        assert_eq!(profile.power_range(7), (324, 431));
+        assert_eq!(profile.power_range(4), (188, 203));
+        assert_eq!(profile.power_range(7), (259, 324));
         assert_eq!(profile.heart_range(1), (120, 150));
         assert_eq!(profile.heart_range(5), (185, 204));
     }
@@ -255,7 +324,7 @@ mod tests {
         time.add(1000, &sample(Some(250), Some(180)), &profile);
         time.add(1500, &sample(Some(250), None), &profile);
         time.add(1000, &sample(None, None), &profile);
-        assert_eq!(time.power_ms, [0, 1000, 0, 0, 2500, 0, 0]);
+        assert_eq!(time.power_ms, [0, 1000, 0, 0, 0, 2500, 0]);
         assert_eq!(time.heart_ms, [1000, 0, 0, 1000, 0]);
     }
 }

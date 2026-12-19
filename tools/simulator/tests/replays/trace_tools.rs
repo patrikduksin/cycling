@@ -464,8 +464,6 @@ fn each_note_names_the_cue_vana_played_it_for() {
             "pattern 0: lap",
             "pattern 10: pause (1 of 2)",
             "pattern 0: pause (2 of 2)",
-            "pattern 0: still paused (1 of 3)",
-            "pattern 0: still paused (2 of 3)",
             "pattern 21: saved (1 of 3)",
         ]
     );

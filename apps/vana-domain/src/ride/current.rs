@@ -492,9 +492,15 @@ impl Ride {
         self.auto.declined();
     }
 
-    pub fn auto_update(&mut self, now: u64, motion: Motion, automatic: bool) -> Option<Call> {
+    pub fn auto_update(
+        &mut self,
+        now: u64,
+        motion: Motion,
+        pedaling: bool,
+        automatic: bool,
+    ) -> Option<Call> {
         let status = self.active().status();
-        self.auto.update(now, status, motion, automatic)
+        self.auto.update(now, status, motion, pedaling, automatic)
     }
 
     pub fn lap(&mut self, now: u64) -> Option<Lap> {

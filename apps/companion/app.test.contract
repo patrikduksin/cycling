@@ -1,6 +1,7 @@
 test "opens on Today; the device tab, not paired"
   expect state nav.tab == "today"
-  expect text "workout-title" == "Threshold 2 × 20"
+  expect tree has "latest-empty"
+  expect tree missing "open-latest"
   tap "tab-device"
   expect state nav.tab == "device"
   expect tree has "status"
@@ -19,11 +20,11 @@ test "device: unpaired says to bring the bike computer close"
   expect tree missing "rides"
 
 test "device: a bond the bike computer dropped offers Pair Again"
-  answer source device with {"paired": false, "again": true, "sheet": false, "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again.", "failed": true, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source device with {"paired": false, "again": true, "sheet": false, "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "The bike computer forgot this phone. In your phone’s Bluetooth settings, forget VANA, then tap Pair Again.", "failed": true, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer source look with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
   tap "tab-device"
   clock data
-  expect text "line" == "The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again."
+  expect text "line" == "The bike computer forgot this phone. In your phone’s Bluetooth settings, forget VANA, then tap Pair Again."
   expect tree missing "unpair"
   tap "pair-again"
   clock data
@@ -74,10 +75,10 @@ test "device: Bluetooth off"
   expect text "line" == "Turn on Bluetooth"
 
 test "device: a failed pass says why in one sentence"
-  answer source device with {"paired": true, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Connected", "ink": "-exact-secondary-label", "line": "This iPhone could not save a file (disk full).", "failed": true, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Connected", "ink": "-exact-secondary-label", "line": "This phone could not save a file (disk full).", "failed": true, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   tap "tab-device"
   clock data
-  expect text "line" == "This iPhone could not save a file (disk full)."
+  expect text "line" == "This phone could not save a file (disk full)."
 
 test "device: a paired app on show runs the pass by itself"
   answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": false, "status": "Connected", "ink": "vana.green", "line": "Not synced yet", "failed": false, "rides": "None yet", "workout": "Threshold 2×20 on bike"}
@@ -88,21 +89,22 @@ test "device: a paired app on show runs the pass by itself"
   clock data
   expect state synced.line == "Synced 12:18"
 
-test "device: Forget This Bike Computer is the last row and asks first"
-  tap "tab-device"
+test "device: Unpair Phone is the last row and asks first, in words for any phone"
   answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
-  answer source unpair with {"paired": false, "again": true, "sheet": false, "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "Forgotten. To pair again, forget VANA in Settings, Bluetooth, then tap Pair Again.", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source unpair with {"paired": false, "again": true, "sheet": false, "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "Forgotten. To pair again, forget VANA in your phone’s Bluetooth settings, then tap Pair Again.", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  tap "tab-device"
   clock data
   tap "unpair"
   clock settle
-  expect text "unpair-text" == "The bike computer forgets this iPhone, and this iPhone stops connecting to it. Then forget VANA in Settings, Bluetooth."
+  expect text "unpair" == "Unpair Phone"
+  expect text "unpair-text" == "The bike computer forgets this phone, and this phone stops connecting to it. Then forget VANA in your phone’s Bluetooth settings."
   tap "unpair-cancel"
   clock settle
   tap "unpair"
   clock settle
   tap "unpair-confirm"
   clock data
-  expect state unlinked.line == "Forgotten. To pair again, forget VANA in Settings, Bluetooth, then tap Pair Again."
+  expect state unlinked.line == "Forgotten. To pair again, forget VANA in your phone’s Bluetooth settings, then tap Pair Again."
 
 test "each tab opens its screen"
   tap "tab-activities"
@@ -115,7 +117,7 @@ test "connected: today's workout and the rides"
   time-zone "Europe/Berlin"
   answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer source today with {"planned": true, "name": "Sweet spot 3x12", "detail": "45 min · 12 steps"}
-  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit"}, {"id": "i0-16", "title": "Ride 16", "subtitle": "15:05", "power": false, "heart": true, "date": "Unknown", "start": "Unknown", "moving": "15:05", "distance": "Not recorded", "speed": "Not recorded", "recorded": "Heart rate", "file": "vana-ride16.fit"}]}
+  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit", "phone": false}, {"id": "i0-16", "title": "Ride 16", "subtitle": "15:05", "power": false, "heart": true, "date": "Unknown", "start": "Unknown", "moving": "15:05", "distance": "Not recorded", "speed": "Not recorded", "averagePower": "—", "normalizedPower": "—", "averageHeart": "—", "climb": "—", "recorded": "Heart rate", "file": "vana-ride16.fit", "phone": false}]}
   tap "tab-activities"
   clock data
   expect text "today-name" == "Sweet spot 3x12"
@@ -141,8 +143,9 @@ test "connected: no workout and no rides yet"
 test "a ride pushes its detail, and Share FIT downloads it"
   answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer source today with {"planned": false, "name": "No workout today", "detail": ""}
-  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit"}]}
+  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit", "phone": false}]}
   answer source fit with {"path": "app:/cache/rides/vana-2026-11-24-0712-ride17.fit"}
+  answer source track with {"found": true, "id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km · 412 m climb", "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "power": true, "powerLine": "M0 60.0 L1000 55.0", "powerArea": "M0 100 L0 60.0 L1000 55.0 L1000 100 Z", "powerMax": "412 W", "powerAverageY": 52.0, "heart": false, "heartLine": "", "heartMax": "", "route": true, "routeLine": "M0 500 L1000 500", "routeBox": "-40 -40 1080 580", "startX": 0, "startY": 500, "endX": 1000, "endY": 500}
   tap "tab-activities"
   clock data
   tap "ride-f12-17"
@@ -157,6 +160,165 @@ test "a ride pushes its detail, and Share FIT downloads it"
   clock data
   expect state fitPath == "app:/cache/rides/vana-2026-11-24-0712-ride17.fit"
   expect text "share-error" == ""
+
+test "a ride shows its power, heart rate and climb; Delete Ride asks first, then goes back"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source today with {"planned": false, "name": "No workout today", "detail": ""}
+  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit", "phone": false}]}
+  answer source hide with {"ok": true, "text": "Deleted the ride"}
+  answer source track with {"found": true, "id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km · 412 m climb", "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "power": true, "powerLine": "M0 60.0 L1000 55.0", "powerArea": "M0 100 L0 60.0 L1000 55.0 L1000 100 Z", "powerMax": "412 W", "powerAverageY": 52.0, "heart": false, "heartLine": "", "heartMax": "", "route": true, "routeLine": "M0 500 L1000 500", "routeBox": "-40 -40 1080 580", "startX": 0, "startY": 500, "endX": 1000, "endY": 500}
+  tap "tab-activities"
+  clock data
+  tap "ride-f12-17"
+  clock settle
+  expect text "ride-average-power" == "212 W"
+  expect text "ride-normalized-power" == "231 W"
+  expect text "ride-average-heart" == "—"
+  expect text "ride-climb" == "412 m"
+  expect text "delete-error" == ""
+  tap "delete-ride"
+  clock settle
+  expect text "hide-text" == "The ride is deleted from this phone and disappears from the bike computer. Its data stays on the bike computer until the bike computer is cleared."
+  tap "hide-cancel"
+  clock settle
+  expect tree has "delete-ride"
+  tap "delete-ride"
+  clock settle
+  tap "hide-confirm"
+  clock data
+  clock settle
+  expect state hid.text == "Deleted the ride"
+  expect tree missing "delete-ride"
+  expect tree has "ride-f12-17"
+
+test "a delete the bike computer refuses stays on the ride and says why"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source today with {"planned": false, "name": "No workout today", "detail": ""}
+  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "—", "normalizedPower": "—", "averageHeart": "—", "climb": "—", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit", "phone": false}]}
+  fail source hide "This bike computer's firmware can't delete rides"
+  fail source track "The ride's file did not read (the ride's file is not a FIT file)."
+  tap "tab-activities"
+  clock data
+  tap "ride-f12-17"
+  clock settle
+  clock data
+  expect text "ride-charts-note" == "The ride's file did not read (the ride's file is not a FIT file)."
+  expect tree missing "ride-graph"
+  expect text "ride-average-power" == "—"
+  tap "delete-ride"
+  clock settle
+  tap "hide-confirm"
+  clock data
+  clock settle
+  expect tree has "delete-ride"
+  expect text "delete-error" == "This bike computer's firmware can't delete rides"
+
+test "a ride kept only on the phone is listed with the device's, opens from its file, shares and deletes"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source today with {"planned": false, "name": "No workout today", "detail": ""}
+  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit", "phone": false}, {"id": "phone-ride14-1795300000", "title": "Sun 22 Nov, 00:46", "subtitle": "On phone", "power": false, "heart": false, "date": "Sun 22 Nov 2026", "start": "00:46", "moving": "—", "distance": "—", "speed": "—", "averagePower": "—", "normalizedPower": "—", "averageHeart": "—", "climb": "—", "recorded": "—", "file": "vana-2026-11-22-0046-ride14.fit", "phone": true}]}
+  answer source track with {"found": true, "id": "phone-ride14-1795300000", "title": "Sun 22 Nov, 00:46", "subtitle": "58:00 · 21.4 km", "date": "Sun 22 Nov 2026", "start": "00:46", "moving": "58:00", "distance": "21.4 km", "averagePower": "188 W", "normalizedPower": "199 W", "averageHeart": "141 bpm", "climb": "120 m", "power": true, "powerLine": "M0 60.0 L1000 55.0", "powerArea": "M0 100 L0 60.0 L1000 55.0 L1000 100 Z", "powerMax": "301 W", "powerAverageY": 52.0, "heart": false, "heartLine": "", "heartMax": "", "route": false, "routeLine": "", "routeBox": "", "startX": 0, "startY": 0, "endX": 0, "endY": 0}
+  answer source fit with {"path": "app:/cache/vana-2026-11-22-0046-ride14.fit"}
+  answer source hide with {"ok": true, "text": "Deleted the ride"}
+  tap "tab-activities"
+  clock data
+  expect text "ride-f12-17-title" == "Tue 24 Nov, 07:12"
+  expect text "ride-phone-ride14-1795300000-title" == "Sun 22 Nov, 00:46"
+  expect text "ride-phone-ride14-1795300000-subtitle" == "On phone"
+  tap "ride-phone-ride14-1795300000"
+  clock settle
+  clock data
+  expect text "ride-on-phone" == "On phone"
+  expect text "ride-moving" == "58:00"
+  expect text "ride-average-power" == "188 W"
+  expect tree has "ride-graph"
+  expect text "ride-offline" == ""
+  tap "share-fit"
+  clock data
+  expect state fitPath == "app:/cache/vana-2026-11-22-0046-ride14.fit"
+  tap "delete-ride"
+  clock settle
+  expect text "hide-text" == "The ride is deleted from this phone and disappears from the bike computer. Its data stays on the bike computer until the bike computer is cleared."
+  tap "hide-confirm"
+  clock data
+  clock settle
+  expect state hid.text == "Deleted the ride"
+  expect tree missing "delete-ride"
+
+test "away from the bike computer, Activities lists the rides on the phone"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Connected", "ink": "-exact-secondary-label", "line": "Looking for your bike computer", "failed": false, "rides": "14 on phone · all in cloud", "workout": "None from the cloud"}
+  answer source rides with {"indexing": false, "rides": [{"id": "phone-ride14-1795300000", "title": "Sun 22 Nov, 00:46", "subtitle": "On phone", "power": false, "heart": false, "date": "Sun 22 Nov 2026", "start": "00:46", "moving": "—", "distance": "—", "speed": "—", "averagePower": "—", "normalizedPower": "—", "averageHeart": "—", "climb": "—", "recorded": "—", "file": "vana-2026-11-22-0046-ride14.fit", "phone": true}]}
+  tap "tab-activities"
+  clock data
+  expect text "ride-phone-ride14-1795300000-subtitle" == "On phone"
+  expect text "rides-error" == "The bike computer is not connected. These rides are on this phone."
+  expect tree missing "today"
+
+test "device: the rider profile edits age, weight and FTP within range, then saves"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source profile with {"known": true, "age": "41", "weight": "72", "ftp": "215", "lthr": "159 bpm", "maxHr": "179 bpm"}
+  answer source setProfile with {"known": true, "age": "42", "weight": "72", "ftp": "230", "lthr": "159 bpm", "maxHr": "179 bpm"}
+  tap "tab-device"
+  clock data
+  expect text "profile-age" == "41"
+  expect text "profile-weight" == "72"
+  expect text "profile-ftp" == "215"
+  expect text "profile-lthr" == "159 bpm"
+  expect text "profile-max-hr" == "179 bpm"
+  expect disabled "profile-save"
+  type "profile-age" "9"
+  expect disabled "profile-save"
+  expect text "profile-note" == "Age is 10 to 99, weight 30 to 200 kg and FTP 50 to 600 W."
+  type "profile-age" "42"
+  type "profile-ftp" "601"
+  expect disabled "profile-save"
+  type "profile-ftp" "230"
+  expect enabled "profile-save"
+  expect text "profile-note" == ""
+  tap "profile-save"
+  clock data
+  expect state savedProfile.age == "42"
+  expect state savedProfile.ftp == "230"
+
+test "device: a profile the bike computer refuses says why"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source profile with {"known": true, "age": "", "weight": "", "ftp": "215", "lthr": "159 bpm", "maxHr": "—"}
+  fail source setProfile "Age must be 10 to 99, weight 30 to 200 kg and FTP 50 to 600 W."
+  tap "tab-device"
+  clock data
+  expect text "profile-age" == ""
+  expect text "profile-max-hr" == "—"
+  type "profile-weight" "70"
+  tap "profile-save"
+  clock data
+  expect text "profile-note" == "Age must be 10 to 99, weight 30 to 200 kg and FTP 50 to 600 W."
+
+test "device: an older bike computer has no profile to edit here"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source profile with {"known": false, "age": "", "weight": "", "ftp": "", "lthr": "—", "maxHr": "—"}
+  tap "tab-device"
+  clock data
+  expect text "profile-note" == "Update the bike computer to edit the profile here."
+  expect tree missing "profile-age"
+  expect tree missing "profile-save"
+  expect tree has "unpair"
+
+test "device: the profile waits for a connected bike computer"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Connected", "ink": "-exact-secondary-label", "line": "Looking for your bike computer", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
+  tap "tab-device"
+  clock data
+  expect tree missing "profile"
+  expect tree has "unpair"
+
+test "device: unpairing through the pairing card says so for any phone"
+  answer source device with {"paired": true, "again": false, "sheet": true, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  tap "tab-device"
+  clock data
+  tap "unpair"
+  clock settle
+  expect text "unpair-text" == "The bike computer forgets this phone, and this phone removes the bike computer from its paired devices."
+  tap "unpair-cancel"
+  clock settle
 
 test "Wi-Fi waits for a connected bike computer"
   tap "tab-device"
@@ -256,28 +418,188 @@ test "Wi-Fi: forget asks first"
   clock data
   expect text "current-error" == ""
 
-test "Today names tonight's workout, already on VANA; why and fuel one tap away"
-  expect text "today-date" == "Thursday, 26 Nov"
-  expect text "workout-title" == "Threshold 2 × 20"
-  expect text "workout-when" == "Starts 17:30 · 1 h 15"
-  expect tree missing "swap"
-  expect text "next-title" == "Lunch, carbs first"
-  expect tree missing "item-lunch"
-  tap "open-day"
+test "Today shows the phone's date, the latest ride and nothing made up"
+  epoch "2026-12-18T16:37:00Z"
+  time-zone "Europe/Berlin"
+  answer source latest with {"found": true, "id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km · 412 m climb", "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "148 bpm", "climb": "412 m", "power": true, "powerLine": "M0 60.0 L500 40.0 L1000 55.0", "powerArea": "M0 100 L0 60.0 L500 40.0 L1000 55.0 L1000 100 Z", "powerMax": "412 W", "powerAverageY": 52.0, "heart": true, "heartLine": "M0 80.0 L500 50.0 L1000 30.0", "heartMax": "171 bpm", "route": true, "routeLine": "M0 500 L500 0 L1000 500", "routeBox": "-40 -40 1080 580", "startX": 0, "startY": 500, "endX": 1000, "endY": 500}
+  clock data
+  expect text "today-date" == "Friday, 18 Dec"
+  expect tree missing "workout-title"
+  expect tree missing "open-why"
+  expect tree missing "open-day"
+  expect tree missing "next-title"
+  expect tree missing "open-fuel"
+  expect tree missing "charge"
+  expect tree missing "signals"
+  expect tree missing "sync"
+  expect tree has "open-latest"
+  expect text "latest-title" == "Tue 24 Nov, 07:12"
+
+test "Today's date turns over at the phone's midnight"
+  epoch "2026-12-04T22:59:30Z"
+  time-zone "Europe/Berlin"
+  clock data
+  expect text "today-date" == "Friday, 4 Dec"
+  clock +61000
+  expect text "today-date" == "Saturday, 5 Dec"
+
+test "the workout's old path opens Today, with no made-up workout"
+  at "/today/workout"
+  clock data
+  expect state nav.tab == "today"
+  expect tree has "today-date"
+  expect tree missing "sync"
+
+test "the recovery call's old path opens Today, with no made-up recovery"
+  at "/today/why"
+  clock data
+  expect state nav.tab == "today"
+  expect tree has "today-date"
+  expect tree missing "charge"
+  expect tree missing "signals"
+
+test "Today with no ride on the phone yet says so, with nothing made up"
+  answer source latest with {"found": false, "id": "", "title": "", "subtitle": "", "date": "", "start": "", "moving": "", "distance": "", "averagePower": "", "normalizedPower": "", "averageHeart": "", "climb": "", "power": false, "powerLine": "", "powerArea": "", "powerMax": "", "powerAverageY": 100, "heart": false, "heartLine": "", "heartMax": "", "route": false, "routeLine": "", "routeBox": "", "startX": 0, "startY": 0, "endX": 0, "endY": 0}
+  clock data
+  expect text "latest-empty-title" == "No rides yet"
+  expect tree missing "open-latest"
+  expect tree missing "ride-graph"
+
+test "Today shows the newest ride on the phone and opens it, away from the bike computer"
+  answer source latest with {"found": true, "id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km · 412 m climb", "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "148 bpm", "climb": "412 m", "power": true, "powerLine": "M0 60.0 L500 40.0 L1000 55.0", "powerArea": "M0 100 L0 60.0 L500 40.0 L1000 55.0 L1000 100 Z", "powerMax": "412 W", "powerAverageY": 52.0, "heart": true, "heartLine": "M0 80.0 L500 50.0 L1000 30.0", "heartMax": "171 bpm", "route": true, "routeLine": "M0 500 L500 0 L1000 500", "routeBox": "-40 -40 1080 580", "startX": 0, "startY": 500, "endX": 1000, "endY": 500}
+  answer source track with {"found": true, "id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km · 412 m climb", "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "148 bpm", "climb": "412 m", "power": true, "powerLine": "M0 60.0 L500 40.0 L1000 55.0", "powerArea": "M0 100 L0 60.0 L500 40.0 L1000 55.0 L1000 100 Z", "powerMax": "412 W", "powerAverageY": 52.0, "heart": true, "heartLine": "M0 80.0 L500 50.0 L1000 30.0", "heartMax": "171 bpm", "route": true, "routeLine": "M0 500 L500 0 L1000 500", "routeBox": "-40 -40 1080 580", "startX": 0, "startY": 500, "endX": 1000, "endY": 500}
+  clock data
+  expect tree missing "latest-empty"
+  expect text "latest-title" == "Tue 24 Nov, 07:12"
+  expect text "latest-subtitle" == "1:42:10 · 48.3 km · 412 m climb"
+  expect tree has "ride-graph"
+  expect text "graph-power-max" == "Power · max 412 W"
+  expect text "graph-heart-max" == "Heart rate · max 171 bpm"
+  tap "open-latest"
   clock settle
-  expect tree has "item-lunch"
+  clock data
+  expect state nav.tab == "today"
+  expect state rideShown == "f12-17"
+  expect text "ride-date" == "Tue 24 Nov 2026"
+  expect text "ride-moving" == "1:42:10"
+  expect text "ride-average-power" == "212 W"
+  expect text "ride-normalized-power" == "231 W"
+  expect text "ride-average-heart" == "148 bpm"
+  expect tree has "ride-route"
+  expect text "ride-offline" == "Share or delete the ride when the bike computer is connected."
+  expect tree missing "share-fit"
   back
   clock settle
-  tap "open-workout"
+  expect tree has "open-latest"
+
+test "a GPS ride's detail draws its power, heart rate and route"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source today with {"planned": false, "name": "No workout today", "detail": ""}
+  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": true, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "148 bpm", "climb": "412 m", "recorded": "GPS, Power, Heart rate", "file": "vana-2026-11-24-0712-ride17.fit", "phone": false}]}
+  answer source track with {"found": true, "id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km · 412 m climb", "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "148 bpm", "climb": "412 m", "power": true, "powerLine": "M0 60.0 L500 40.0 L1000 55.0", "powerArea": "M0 100 L0 60.0 L500 40.0 L1000 55.0 L1000 100 Z", "powerMax": "412 W", "powerAverageY": 52.0, "heart": true, "heartLine": "M0 80.0 L500 50.0 L1000 30.0", "heartMax": "171 bpm", "route": true, "routeLine": "M0 500 L500 0 L1000 500", "routeBox": "-40 -40 1080 580", "startX": 0, "startY": 500, "endX": 1000, "endY": 500}
+  tap "tab-activities"
+  clock data
+  tap "ride-f12-17"
   clock settle
-  expect text "sync-text" == "On your VANA"
-  back
+  clock data
+  expect state rideShown == "f12-17"
+  expect tree has "ride-graph"
+  expect text "graph-power-max" == "Power · max 412 W"
+  expect text "graph-heart-max" == "Heart rate · max 171 bpm"
+  expect tree has "ride-route"
+  expect text "ride-speed" == "28.4 km/h"
+  expect tree has "share-fit"
+  expect tree missing "ride-offline"
+
+test "an indoor ride's detail draws power and heart rate, and no route"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source today with {"planned": false, "name": "No workout today", "detail": ""}
+  answer source rides with {"indexing": false, "rides": [{"id": "i0-16", "title": "Mon 23 Nov, 18:02", "subtitle": "45:00", "power": true, "heart": true, "date": "Mon 23 Nov 2026", "start": "18:02", "moving": "45:00", "distance": "Not recorded", "speed": "Not recorded", "averagePower": "198 W", "normalizedPower": "205 W", "averageHeart": "139 bpm", "climb": "—", "recorded": "Power, Heart rate", "file": "vana-2026-11-23-1802-ride16.fit", "phone": false}]}
+  answer source track with {"found": true, "id": "i0-16", "title": "Mon 23 Nov, 18:02", "subtitle": "45:00", "date": "Mon 23 Nov 2026", "start": "18:02", "moving": "45:00", "distance": "Not recorded", "averagePower": "198 W", "normalizedPower": "205 W", "averageHeart": "139 bpm", "climb": "—", "power": true, "powerLine": "M0 50.0 L1000 45.0", "powerArea": "M0 100 L0 50.0 L1000 45.0 L1000 100 Z", "powerMax": "260 W", "powerAverageY": 48.0, "heart": true, "heartLine": "M0 70.0 L1000 40.0", "heartMax": "158 bpm", "route": false, "routeLine": "", "routeBox": "", "startX": 0, "startY": 0, "endX": 0, "endY": 0}
+  tap "tab-activities"
+  clock data
+  tap "ride-i0-16"
   clock settle
-  tap "open-why"
-  clock settle
-  expect text "charge-value" == "82"
-  back
-  clock settle
-  tap "open-fuel"
-  clock settle
-  expect tree has "meal-lunch"
+  clock data
+  expect tree has "ride-graph"
+  expect text "graph-power-max" == "Power · max 260 W"
+  expect tree missing "ride-route"
+
+test "device: a build without Strava's credentials says Strava is unavailable"
+  answer source strava with {"available": false, "connected": false, "athlete": "", "status": "", "problem": "", "busy": false, "rides": []}
+  tap "tab-device"
+  clock data
+  expect text "strava-unavailable" == "Strava unavailable in this build"
+  expect tree missing "strava-connect"
+  expect tree missing "strava-disconnect"
+
+test "device: Connect Strava waits for the browser, and connects"
+  answer source strava with {"available": true, "connected": false, "athlete": "", "status": "", "problem": "", "busy": false, "rides": []}
+  answer source stravaConnect with {"ok": true, "text": "Connected to Strava as Patrik V"}
+  tap "tab-device"
+  clock data
+  expect text "strava-connect" == "Connect Strava"
+  expect text "strava-note" == "Each ride this phone collects uploads to your Strava account."
+  expect tree missing "strava-unavailable"
+  tap "strava-connect"
+  clock data
+  expect state stravaLinked.text == "Connected to Strava as Patrik V"
+
+test "device: a Strava sign-in that fails says why under Connect Strava"
+  answer source strava with {"available": true, "connected": false, "athlete": "", "status": "", "problem": "", "busy": false, "rides": []}
+  fail source stravaConnect "VANA needs to upload activities and read private ones. Connect again and allow both."
+  tap "tab-device"
+  clock data
+  tap "strava-connect"
+  clock data
+  expect text "strava-note" == "VANA needs to upload activities and read private ones. Connect again and allow both."
+  expect tree has "strava-connect"
+
+test "device: a connected Strava shows the athlete, the uploads and Disconnect"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source strava with {"available": true, "connected": true, "athlete": "Patrik V", "status": "3 rides on Strava, 1 uploading", "problem": "", "busy": false, "rides": []}
+  answer source stravaDisconnect with {"ok": true, "text": "Strava disconnected"}
+  tap "tab-device"
+  clock data
+  expect text "strava-athlete" == "Patrik V"
+  expect text "strava-status" == "3 rides on Strava, 1 uploading"
+  expect text "strava-disconnect" == "Disconnect"
+  expect text "unpair" == "Unpair Phone"
+  expect tree missing "strava-connect"
+  tap "strava-disconnect"
+  clock data
+  expect state stravaUnlinked.text == "Strava disconnected"
+
+test "device: a connection Strava ended asks to connect again"
+  answer source strava with {"available": true, "connected": false, "athlete": "", "status": "", "problem": "Strava ended the connection. Connect again.", "busy": false, "rides": []}
+  tap "tab-device"
+  clock data
+  expect text "strava-note" == "Strava ended the connection. Connect again."
+  expect tree has "strava-connect"
+
+test "a ride on Strava says so in the list and on its page"
+  time-zone "Europe/Berlin"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer source strava with {"available": true, "connected": true, "athlete": "Patrik V", "status": "1 ride on Strava", "problem": "", "busy": false, "rides": ["f12-17"]}
+  answer source track with {"found": true, "id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km · 412 m climb", "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "power": true, "powerLine": "M0 60.0 L1000 55.0", "powerArea": "M0 100 L0 60.0 L1000 55.0 L1000 100 Z", "powerMax": "412 W", "powerAverageY": 52.0, "heart": false, "heartLine": "", "heartMax": "", "route": true, "routeLine": "M0 500 L1000 500", "routeBox": "-40 -40 1080 580", "startX": 0, "startY": 500, "endX": 1000, "endY": 500}
+  answer source rides with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit", "phone": false}, {"id": "i0-16", "title": "Ride 16", "subtitle": "15:05", "power": false, "heart": true, "date": "Unknown", "start": "Unknown", "moving": "15:05", "distance": "Not recorded", "speed": "Not recorded", "averagePower": "—", "normalizedPower": "—", "averageHeart": "—", "climb": "—", "recorded": "Heart rate", "file": "vana-ride16.fit", "phone": false}]}
+  tap "tab-activities"
+  clock data
+  expect text "ride-f12-17-strava" == "Strava"
+  expect tree missing "ride-i0-16-strava"
+  tap "ride-f12-17"
+  clock data
+  expect text "ride-on-strava" == "On Strava"
+
+test "a ride kept only on the phone shows On Strava beside On phone"
+  answer source device with {"paired": true, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Connected", "ink": "-exact-secondary-label", "line": "Looking for your bike computer", "failed": false, "rides": "14 on phone · all in cloud", "workout": "None from the cloud"}
+  answer source strava with {"available": true, "connected": true, "athlete": "Patrik V", "status": "1 ride on Strava", "problem": "", "busy": false, "rides": ["phone-ride14-1795300000"]}
+  answer source track with {"found": true, "id": "phone-ride14-1795300000", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km · 412 m climb", "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "averagePower": "212 W", "normalizedPower": "231 W", "averageHeart": "—", "climb": "412 m", "power": true, "powerLine": "M0 60.0 L1000 55.0", "powerArea": "M0 100 L0 60.0 L1000 55.0 L1000 100 Z", "powerMax": "412 W", "powerAverageY": 52.0, "heart": false, "heartLine": "", "heartMax": "", "route": true, "routeLine": "M0 500 L1000 500", "routeBox": "-40 -40 1080 580", "startX": 0, "startY": 500, "endX": 1000, "endY": 500}
+  answer source rides with {"indexing": false, "rides": [{"id": "phone-ride14-1795300000", "title": "Sun 22 Nov, 00:46", "subtitle": "On phone", "power": false, "heart": false, "date": "Sun 22 Nov 2026", "start": "00:46", "moving": "—", "distance": "—", "speed": "—", "averagePower": "—", "normalizedPower": "—", "averageHeart": "—", "climb": "—", "recorded": "—", "file": "vana-2026-11-22-0046-ride14.fit", "phone": true}]}
+  tap "tab-activities"
+  clock data
+  expect text "ride-phone-ride14-1795300000-strava" == "Strava"
+  tap "ride-phone-ride14-1795300000"
+  clock data
+  expect text "ride-on-strava" == "On Strava"
+  expect text "ride-on-phone" == "On phone"

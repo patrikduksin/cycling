@@ -21,6 +21,7 @@ mod home;
 mod lose_rides;
 mod phone;
 mod power;
+mod profile;
 mod question;
 mod ride_climb;
 mod ride_done;
@@ -29,6 +30,7 @@ mod ride_main;
 mod ride_map;
 mod ride_paused;
 mod ride_workout;
+mod rides;
 mod sensors;
 #[cfg(test)]
 mod tests;
@@ -67,6 +69,15 @@ pub enum ScreenId {
     PhoneDone,
     PhonePaired,
     ForgetPhone,
+    ProfileView,
+    /// PROFILE while a field is edited.
+    ProfileEdit,
+    /// RIDES: the kept rides, one of them, and DELETE RIDE?.
+    RidesList,
+    RideDetail,
+    /// A ride the phone has not confirmed, which cannot be deleted.
+    RideUnsaved,
+    RideDelete,
 }
 
 /// Which of its screens a page shows where it has more than one: its own,
@@ -116,6 +127,12 @@ impl ScreenId {
         Self::PhoneDone,
         Self::PhonePaired,
         Self::ForgetPhone,
+        Self::ProfileView,
+        Self::ProfileEdit,
+        Self::RidesList,
+        Self::RideDetail,
+        Self::RideUnsaved,
+        Self::RideDelete,
     ];
 
     pub const fn of(page: Page, ride: RidePage, paused: bool, asks: Asks) -> Self {
@@ -137,6 +154,8 @@ impl ScreenId {
             Page::Done => Self::RideDone,
             Page::LoseRides => Self::LoseRides,
             Page::Phone => Self::PhoneWindow,
+            Page::Profile => Self::ProfileView,
+            Page::Rides => Self::RidesList,
         }
     }
 
@@ -182,6 +201,12 @@ impl ScreenId {
                 | Self::PhoneDone
                 | Self::PhonePaired
                 | Self::ForgetPhone
+                | Self::ProfileView
+                | Self::ProfileEdit
+                | Self::RidesList
+                | Self::RideDetail
+                | Self::RideUnsaved
+                | Self::RideDelete
         )
     }
 
@@ -245,6 +270,12 @@ impl ScreenId {
             Self::PhoneDone => phone::DONE,
             Self::PhonePaired => phone::PAIRED,
             Self::ForgetPhone => phone::FORGET,
+            Self::ProfileView => profile::VIEW,
+            Self::ProfileEdit => profile::EDIT,
+            Self::RidesList => rides::LIST,
+            Self::RideDetail => rides::DETAIL,
+            Self::RideUnsaved => rides::UNSAVED,
+            Self::RideDelete => rides::DELETE,
         }
     }
 }

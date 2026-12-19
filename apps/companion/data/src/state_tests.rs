@@ -109,7 +109,7 @@ fn every_link_and_sync_as_the_device_tab_says_it() {
         ("synced", Sync::Idle { last_ms: Some(NOW_MS - 60_000.0) }),
         ("failed", Sync::Failed { at_ms: NOW_MS, why: Problem::Storage("disk full".into()) }),
     ];
-    let failure = "This iPhone could not save a file (disk full).";
+    let failure = "This phone could not save a file (disk full).";
     for (row, _) in links() {
         for (s, sync) in &syncs {
             let link = links().into_iter().find(|(n, _)| *n == row).unwrap().1;
@@ -124,7 +124,7 @@ fn every_link_and_sync_as_the_device_tab_says_it() {
             let line = match (row, *s) {
                 ("off", _) => "Turn on Bluetooth",
                 ("unauthorized", _) => "Allow Bluetooth for VANA in Settings",
-                ("unsupported", _) => "Bluetooth needs the iPhone app",
+                ("unsupported", _) => "Bluetooth needs the VANA phone app",
                 ("rides", _) => "Syncing rides · 2 of 5",
                 ("workout", _) => "Syncing the workout",
                 (_, "synced") => "Synced 06:11",
@@ -147,22 +147,22 @@ fn every_bonding_without_a_bond_as_the_device_tab_says_it() {
     use Bonding::*;
     const SCAN: Discovery = Discovery::Scan;
     const SHEET: Discovery = Discovery::Sheet { accessory: false };
-    let pairing = "Tap Pair when iOS asks. The bike computer shows the same code.";
-    let kept = "The bike computer was not reached and still knows this iPhone. On it, open Phone and tap Forget.";
+    let pairing = "Tap Pair when your phone asks. The bike computer shows the same code.";
+    let kept = "The bike computer was not reached and still knows this phone. On it, open Phone and tap Forget.";
     let refused = "The bike computer did not pair. On it, open Phone and tap Forget, then tap Pair Again.";
     #[rustfmt::skip]
     let want = [
         (Unpaired, SCAN, "Not Paired", "Bring the bike computer close and keep VANA open.", false, false),
         (Unpaired, SHEET, "Not Paired", "Bring the bike computer close and tap Pair Again.", false, true),
-        (Offering, SHEET, "Not Paired", "Tap Set Up on the card iOS shows.", false, true),
-        (Replacing, SHEET, "Not Paired", "iOS is removing the old pairing. The card to set it up comes next.", false, true),
+        (Offering, SHEET, "Not Paired", "Tap Set Up on the card your phone shows.", false, true),
+        (Replacing, SHEET, "Not Paired", "Your phone is removing the old pairing. The card to set it up comes next.", false, true),
         (Confirming, SCAN, "Pairing", pairing, false, false),
-        (Confirming, SHEET, "Pairing", "Tap Confirm Code when iOS asks. The bike computer shows the same code.", false, false),
-        (Lost, SCAN, "Not Paired", "The bike computer forgot this iPhone. In Settings, Bluetooth, forget Bike Computer, then tap Pair Again.", true, true),
-        (Lost, SHEET, "Not Paired", "The bike computer forgot this iPhone. Tap Pair Again to set it up once more.", true, true),
+        (Confirming, SHEET, "Pairing", "Tap Confirm Code when your phone asks. The bike computer shows the same code.", false, false),
+        (Lost, SCAN, "Not Paired", "The bike computer forgot this phone. In your phone’s Bluetooth settings, forget Bike Computer, then tap Pair Again.", true, true),
+        (Lost, SHEET, "Not Paired", "The bike computer forgot this phone. Tap Pair Again to set it up once more.", true, true),
         (Refused, SCAN, "Not Paired", refused, true, true),
         (Refused, SHEET, "Not Paired", refused, true, true),
-        (Forgotten(Heard::Forgot), SCAN, "Not Paired", "Forgotten. To pair again, forget Bike Computer in Settings, Bluetooth, then tap Pair Again.", false, true),
+        (Forgotten(Heard::Forgot), SCAN, "Not Paired", "Forgotten. To pair again, forget Bike Computer in your phone’s Bluetooth settings, then tap Pair Again.", false, true),
         (Forgotten(Heard::Forgot), SHEET, "Not Paired", "Forgotten. Tap Pair Again to set the bike computer up once more.", false, true),
         (Forgotten(Heard::Kept), SCAN, "Not Paired", kept, true, true),
         (Forgotten(Heard::Kept), SHEET, "Not Paired", kept, true, true),
@@ -181,7 +181,7 @@ fn every_bonding_without_a_bond_as_the_device_tab_says_it() {
     let mut c = Companion { pairing: Pairing::at(Unpaired, SHEET), ..Companion::default() };
     c.pairing.sheet_failed = Some(failure);
     let v = view(&c, &Manifest::default(), NOW_MS, 0);
-    assert_eq!((v.line.as_str(), v.failed, v.again), ("iOS did not show the pairing card (ASErrorDomain 550). Tap Pair Again.", true, true), "the sheet's failure, while unpaired");
+    assert_eq!((v.line.as_str(), v.failed, v.again), ("Your phone did not show the pairing card (ASErrorDomain 550). Tap Pair Again.", true, true), "the sheet's failure, while unpaired");
     let c = Companion { link: Link::NoBluetooth(Radio::Off), ..Companion::default() };
     assert_eq!(view(&c, &Manifest::default(), NOW_MS, 0).line, "Turn on Bluetooth", "the radio comes first");
 }

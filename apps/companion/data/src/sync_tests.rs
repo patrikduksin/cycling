@@ -1,7 +1,7 @@
 use super::link::tests::device;
 use super::shapes::{ContractValue, Device as View};
 use super::state::{Link, Sync};
-use super::sync::{Fault, Manifest, Read, RideEntry, BACKOFF_MS, PASSES_PER_REFUSAL, MANIFEST, MANIFEST_BAD};
+use super::sync::{phone_id, phone_name, Fault, Listed, Manifest, Read, RideEntry, BACKOFF_MS, PASSES_PER_REFUSAL, MANIFEST, MANIFEST_BAD};
 use super::{Vana, BOND, CLOUD_TOKEN};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
@@ -159,6 +159,7 @@ struct Phone {
     vana: Vana,
     store: Store,
     bike: Bike,
+    strava: strava::Strava,
     files: HashMap<String, Vec<u8>>,
     refuse: HashMap<String, &'static str>,
     /// The cloud's workout: its ETag and its codec bytes.
@@ -194,6 +195,8 @@ struct Phone {
     manifest_writes: usize,
     /// The phone's clock, as the Swift module reads it.
     clock: f64,
+    /// The phone's zone, minutes east of UTC; none from an older module.
+    offset_min: Option<i64>,
     /// The app is on screen: no wake's time runs out.
     shown: bool,
     /// How much the bike had heard each time the cloud was asked.
@@ -230,11 +233,13 @@ impl Phone {
             in_cloud: HashMap::new(),
             manifest_writes: 0,
             clock: NOW_MS,
+            offset_min: Some(-300),
             shown: false,
             heard_at_cloud: Vec::new(),
             store: Store::new(Vana::default().grants(), secrets),
             vana: Vana::default(),
             bike,
+            strava: strava::Strava::default(),
             files: HashMap::new(),
             refuse: HashMap::new(),
             cloud_workout: None,
@@ -358,6 +363,9 @@ impl Phone {
     fn reply(&mut self, mut v: Json) -> Outcome {
         v["events"] = Json::Array(std::mem::take(&mut self.events));
         v["unix_ms"] = json!(self.clock);
+        if let Some(m) = self.offset_min {
+            v["utc_offset_min"] = json!(m);
+        }
         ok(v)
     }
 
@@ -491,7 +499,9 @@ impl Phone {
     }
 
     fn outcome(&mut self, request: &Request) -> Outcome {
-        if let Some(payload) = &request.storage {
+        if request.is_auth() || request.url.starts_with(crate::strava::API) {
+            self.strava.serve(request, self.clock)
+        } else if let Some(payload) = &request.storage {
             self.storage(payload)
         } else if request.is_native() {
             let body: Json = serde_json::from_slice(&request.body).unwrap();
@@ -627,6 +637,25 @@ fn a_pass_keeps_each_ride_once_confirms_its_receipt_and_uploads_it() {
     assert_eq!(phone.uploads().len(), 2, "a fetch on its way is not started again");
 }
 
+/// The clock carries the phone's zone, which VANA then shows; an older
+/// module that does not tell it, or a zone VANA cannot keep, sends the time
+/// alone, as before.
+#[test]
+fn the_clock_carries_the_phones_zone_when_the_module_tells_it() {
+    let clocks = |offset_min: Option<i64>| {
+        let mut phone = Phone::new(two_rides(), true);
+        phone.offset_min = offset_min;
+        phone.near().pass();
+        phone.bike.heard.iter().filter(|h| h.starts_with("PUT /api/time")).cloned().collect::<Vec<_>>()
+    };
+    let time = format!("PUT /api/time?unix_ms={}", NOW_MS as u64);
+    assert_eq!(clocks(Some(-300)), [format!("{time}&offset_min=-300")]);
+    assert_eq!(clocks(Some(345)), [format!("{time}&offset_min=345")]);
+    assert_eq!(clocks(None), [time.clone()]);
+    assert_eq!(clocks(Some(-310)), [time.clone()]);
+    assert_eq!(clocks(Some(900)), [time]);
+}
+
 #[test]
 fn the_manifest_outlives_the_app() {
     let mut phone = Phone::new(two_rides(), true);
@@ -663,6 +692,48 @@ fn a_ride_id_reused_after_a_journal_clear_is_still_pulled() {
     assert_eq!(phone.heard("GET /api/activities/i0-1.fit"), 2);
     assert_eq!(phone.files["app:/data/ride-ride1-1795480000.fit"], phone.bike.rides[0].fit);
     assert_eq!(phone.manifest().rides.len(), 2, "both rides are kept");
+}
+
+/// The device keeps its newest three card rides once the phone confirmed
+/// them: a ride it stops listing stays kept here and is never asked for.
+#[test]
+fn a_ride_the_device_no_longer_lists_after_its_receipt_stays_on_the_phone() {
+    let card = |id, n: u32, start, receipt| Ride { receipt: Some(receipt), ..ride(id, n, start, fit(100 + n as usize, n as u16)) };
+    let rides = vec![
+        card("b0-1", 1, 1_795_100_000, 11),
+        card("b0-2", 2, 1_795_200_000, 12),
+        card("b0-3", 3, 1_795_300_000, 13),
+        card("b0-4", 4, 1_795_400_000, 14),
+    ];
+    let mut phone = Phone::new(Bike { rides, ..Bike::default() }, true);
+    phone.near().pass();
+    assert_eq!(phone.heard("POST /api/synced"), 4, "each card ride confirmed by its receipt");
+    phone.bike.rides.remove(0);
+    phone.ride_ends().pass();
+    let m = phone.manifest();
+    assert_eq!(kept(&m, "ride1-1795100000").0, None);
+    assert_eq!(phone.heard("GET /api/activities/b0-1.fit"), 1, "never asked for again");
+    assert_eq!(phone.files["app:/data/ride-ride1-1795100000.fit"], fit(101, 1));
+    let listed: Vec<Listed> = phone.bike.rides.iter().map(|r| Listed { id: r.id.into(), ride: r.ride, start: r.start }).collect();
+    assert_eq!(m.phone_only(&listed), ["ride1-1795100000"]);
+    assert_eq!(m.kept_as(&phone_id("ride1-1795100000")), Some("ride1-1795100000"));
+    assert_eq!(m.kept_as("b0-1"), Some("ride1-1795100000"));
+}
+
+#[test]
+fn a_phone_only_id_names_only_a_plain_kept_name_and_forgetting_keeps_the_rest() {
+    assert_eq!(phone_name(&phone_id("ride5-1795100000")), Some("ride5-1795100000"));
+    assert_eq!(phone_name("b0-5"), None, "a device id");
+    assert_eq!(phone_name("phone-../sync.json"), None);
+    let mut m: Manifest = serde_json::from_value(json!({ "rides": {
+        "ride5-1795100000": { "state": "kept", "id": "b0-5", "confirm": null, "uploaded": true },
+        "ride6-1795200000": { "state": "waiting", "fault": "device", "why": "busy", "attempts": 1, "next_ms": 0 }
+    } }))
+    .unwrap();
+    assert_eq!(m.forget_kept("ride6-1795200000"), None, "only a kept ride");
+    assert!(matches!(m.forget_kept("ride5-1795100000"), Some(RideEntry::Kept { .. })));
+    assert_eq!(m.rides.len(), 1);
+    assert!(m.phone_only(&[]).is_empty());
 }
 
 #[test]
@@ -729,7 +800,7 @@ fn a_cloud_that_refuses_the_token_says_so() {
     phone.cloud_status = Some(401);
     let v = phone.near().pass();
     assert!(v.failed);
-    assert_eq!(v.line, "The cloud refused this iPhone. Open the link from cycling.computer again.");
+    assert_eq!(v.line, "The cloud refused this phone. Open the link from cycling.computer again.");
     phone.cloud_status = Some(503);
     let v = phone.pass();
     assert_eq!((v.line.as_str(), v.failed), ("Synced 06:12", false), "an unreachable cloud is no failure; the next pass asks again");
@@ -820,7 +891,7 @@ fn a_manifest_that_cannot_be_read_is_never_overwritten() {
     assert_eq!(phone.files[MANIFEST], b"{\"rides\":{}}");
     assert_eq!(phone.heard("GET /api/activities"), 0, "nothing is pulled that could not be recorded");
     assert!(v.failed);
-    assert_eq!(v.line, "This iPhone could not read its sync record (EACCES).");
+    assert_eq!(v.line, "This phone could not read its sync record (EACCES).");
     assert!(!phone.reminds(), "the phone can do nothing more for the revision: the device stops waking it");
     let writes = |p: &Phone| p.files.get(MANIFEST).cloned();
     let before = writes(&phone);
@@ -905,7 +976,7 @@ fn a_ride_the_phone_cannot_save_waits_out_a_backoff_across_a_relaunch_and_is_nev
     phone.refuse.insert(fit.into(), "ENOSPC");
     let v = phone.near().pass();
     assert!(v.failed);
-    assert_eq!(v.line, "This iPhone could not save a file (ENOSPC).");
+    assert_eq!(v.line, "This phone could not save a file (ENOSPC).");
     assert_eq!(kept(&phone.manifest(), "ride17-1795500720"), (None, false), "the next ride still comes");
     assert_eq!(phone.bike.acked, Some(phone.bike.revision), "the plan ran: a full phone does not wake every 30 s");
     assert!(!phone.reminds());
@@ -920,7 +991,7 @@ fn a_ride_the_phone_cannot_save_waits_out_a_backoff_across_a_relaunch_and_is_nev
         if i == 2 {
             phone.relaunch();
             let v = phone.remind().pass();
-            assert_eq!((v.line.as_str(), v.failed), ("This iPhone could not save a ride (ENOSPC). Trying again at 06:24.", true), "the relaunch still says why");
+            assert_eq!((v.line.as_str(), v.failed), ("This phone could not save a ride (ENOSPC). Trying again at 06:24.", true), "the relaunch still says why");
             assert_eq!(v.rides, "1 on phone · 1 uploading · 1 waiting");
         }
         assert_eq!(phone.heard("GET /api/activities/i0-16.fit"), pulls, "not before its backoff ends");
@@ -1100,7 +1171,7 @@ fn through_the_accessory_sheet_vana_offers_it_and_set_up_pairs_with_no_pair_agai
     let v = phone.device();
     assert_eq!(phone.op("offer").len(), 1, "opened unpaired, VANA offers the sheet");
     assert!(phone.op("look").is_empty(), "nothing is set up to look for");
-    assert_eq!((v.paired, v.again, v.line.as_str()), (false, true, "Tap Set Up on the card iOS shows."));
+    assert_eq!((v.paired, v.again, v.line.as_str()), (false, true, "Tap Set Up on the card your phone shows."));
     phone.set_up();
     let v = phone.device();
     assert_eq!(phone.op("look").len(), 1, "set up, it connects by itself");
@@ -1129,7 +1200,7 @@ fn through_the_sheet_pair_again_removes_the_accessory_then_offers_it() {
     phone.leave();
     phone.events.push(json!({ "unbonded": "removed" }));
     let v = phone.device();
-    assert_eq!(v.line, "The bike computer forgot this iPhone. Tap Pair Again to set it up once more.");
+    assert_eq!(v.line, "The bike computer forgot this phone. Tap Pair Again to set it up once more.");
     assert_eq!(phone.op("rest").len(), 1, "a bond that failed is not connected to again");
     assert!(phone.op("offer").is_empty(), "iOS still holds the accessory: no sheet by itself");
     phone.run("look", &[]).unwrap();
@@ -1160,7 +1231,7 @@ fn a_new_iphone_pairs_on_the_first_link_and_then_syncs() {
 
 #[test]
 fn a_link_that_fails_for_its_bond_stops_until_pair_again() {
-    let lost = "The bike computer forgot this iPhone. In Settings, Bluetooth, forget Bike Computer, then tap Pair Again.";
+    let lost = "The bike computer forgot this phone. In your phone’s Bluetooth settings, forget Bike Computer, then tap Pair Again.";
     let refused = "The bike computer did not pair. On it, open Phone and tap Forget, then tap Pair Again.";
     for (why, line) in [("removed", lost), ("refused", refused)] {
         let mut phone = Phone::new(two_rides(), true);
@@ -1202,7 +1273,7 @@ fn a_bonded_link_the_bike_computer_refuses_reads_as_forgotten_and_rests_from_a_w
     assert!(lines.contains(&"the bike computer removed the bond".to_string()));
     let v = phone.device();
     assert_eq!((v.paired, v.again, v.failed), (false, true, true));
-    assert_eq!(v.line, "The bike computer forgot this iPhone. In Settings, Bluetooth, forget Bike Computer, then tap Pair Again.");
+    assert_eq!(v.line, "The bike computer forgot this phone. In your phone’s Bluetooth settings, forget Bike Computer, then tap Pair Again.");
     phone.relaunch();
     phone.device();
     assert_eq!(phone.op("rest").len(), 2, "a launch rests again");
@@ -1250,7 +1321,7 @@ fn without_the_swift_module_the_device_tab_answers_and_says_why() {
         panic!("a failed module call ends the ask")
     };
     assert_eq!(v, phone.vana.view().to_value());
-    assert_eq!(phone.vana.view().line, "Bluetooth needs the iPhone app");
+    assert_eq!(phone.vana.view().line, "Bluetooth needs the VANA phone app");
 }
 
 #[test]
@@ -1692,7 +1763,7 @@ fn a_file_the_cloud_refuses_waits_out_a_backoff_and_a_refused_token_is_said_once
     phone.later(BACKOFF_MS[0]).pass();
     assert_eq!(phone.uploads().len(), 3, "it is sent again once its wait ends");
 
-    const TOKEN: &str = "The cloud refused this iPhone. Open the link from cycling.computer again.";
+    const TOKEN: &str = "The cloud refused this phone. Open the link from cycling.computer again.";
     let v = phone.landed("ride:0:ride17-1795500720", &[401]);
     assert_eq!((v.line.as_str(), v.failed), (TOKEN, true));
     phone.landed("ride:0:ride16-1795400000", &[401]);
@@ -1891,3 +1962,13 @@ fn a_pass_sends_each_upload_directly_once() {
     assert_eq!(kept(&phone.manifest(), "ride16-1795400000"), (None, false), "the screen's pass brings it");
     assert_eq!(phone.puts[before..], [RIDE17, RIDE16], "the late ride goes directly; the one that failed waits for the next pass");
 }
+
+#[test]
+fn a_sync_record_not_yet_written_is_missing_in_either_platform_s_words() {
+    assert!(crate::pass::missing("ENOENT"));
+    assert!(crate::pass::missing("filesystem: No such file or directory (os error 2)"));
+    assert!(!crate::pass::missing("filesystem: Permission denied (os error 13)"));
+}
+
+#[path = "strava_tests.rs"]
+mod strava;

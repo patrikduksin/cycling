@@ -1,4 +1,6 @@
 pub mod course;
+pub mod hidden;
+pub mod on_phone;
 
 pub const RETRY_MS: u64 = 5_000;
 

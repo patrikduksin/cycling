@@ -54,6 +54,9 @@ pub(super) struct Navigation {
     announced: Status,
     /// When the ride was last paused, for the paused screen's timer.
     paused_since: Option<u64>,
+    /// Since when the ride page names rides falling back to internal flash
+    /// in the status announced, while it does.
+    fallback_since: Option<u64>,
     pause_hidden: bool,
     /// The ride page a ride opens on.
     first_page: RidePage,
@@ -75,6 +78,7 @@ state!(Navigation {
     toast,
     announced,
     paused_since,
+    fallback_since,
     pause_hidden,
     first_page,
     pause_wrapped,
@@ -93,6 +97,7 @@ impl Navigation {
             toast: None,
             announced: Status::Ready,
             paused_since: None,
+            fallback_since: None,
             pause_hidden: false,
             first_page: RidePage::Main,
             pause_wrapped: false,
@@ -167,6 +172,26 @@ impl Navigation {
 
     pub(super) fn paused_since(&self) -> Option<u64> {
         self.paused_since
+    }
+
+    pub(super) fn fallback_since(&self) -> Option<u64> {
+        self.fallback_since
+    }
+
+    /// Whether rides fall back to internal flash, after `announce`: the
+    /// moment they start to, or the announced status changes while they do,
+    /// names the fallback afresh once the confirmation of that change
+    /// (RECORDING, RESUMED) is gone.
+    pub(super) fn note_fallback(&mut self, falling_back: bool, now: u64) {
+        if falling_back {
+            let shown = self
+                .toast
+                .as_ref()
+                .map_or(now, |(_, until)| now.max(*until));
+            self.fallback_since.get_or_insert(shown);
+        } else {
+            self.fallback_since = None;
+        }
     }
 
     pub(super) fn first_frame(&self) -> Option<u64> {
@@ -250,6 +275,7 @@ impl Navigation {
         if before == status {
             return;
         }
+        self.fallback_since = None;
         let riding = matches!(before, Status::Recording | Status::Paused);
         let (message, tone) = match (before, status) {
             (Status::Paused, Status::Recording) => {
@@ -282,10 +308,5 @@ impl Navigation {
             _ => return,
         };
         self.toast(message, tone, now);
-    }
-
-    #[cfg(test)]
-    pub(super) fn clear_toast(&mut self) {
-        self.toast = None;
     }
 }

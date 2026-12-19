@@ -223,7 +223,7 @@ fn the_main_page_lays_out_at_three_quarters() {
 fn every_ride_page_draws_on_both_test_panels() {
     for model in [WIDE, SMALL] {
         let mut twin = page(model, world, "ride/main");
-        shows(&twin.sim, &["PWR 3S W", "Z5", "CAD RPM", "GRADE", "NP W"]);
+        shows(&twin.sim, &["PWR 3S W", "Z6", "CAD RPM", "GRADE", "NP W"]);
         twin.sim
             .checkpoint(&format!("ride stats on {}", model.name));
         twin.guide(|sim| sim.ride_page("ride/map"));

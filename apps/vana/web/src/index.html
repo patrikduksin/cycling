@@ -944,7 +944,7 @@ async function load() {
     // One request at a time: the device serves one connection.
     if (!clockSent) {
       clockSent = true;
-      await api(`/api/time?unix_ms=${Date.now()}`, { method: 'PUT' }).catch(() => {});
+      await api(`/api/time?unix_ms=${Date.now()}&offset_min=${-new Date().getTimezoneOffset()}`, { method: 'PUT' }).catch(() => {});
     }
     const status = await api('/api/status');
     const list = await api('/api/activities');

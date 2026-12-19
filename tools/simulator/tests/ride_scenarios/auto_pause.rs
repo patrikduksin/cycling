@@ -200,6 +200,34 @@ fn gps_only_tunnel_keeps_recording_without_inventing_distance() {
 }
 
 #[test]
+fn a_pause_on_a_trainer_resumes_once_the_rider_pedals_on() {
+    // Indoors: a power meter's cadence, no wheel sensor and no GPS fix.
+    let mut sim = rider();
+    sim.pair(&["POWER METER"]);
+    sim.set_gps_fix(false);
+    sim.ride_at(0.0, 200.0, 0.0, 90.0);
+    sim.start_ride();
+    sim.advance(seconds(30));
+    sim.pause_ride();
+    sim.checkpoint("trainer: paused by hand while pedaling");
+    sim.advance(seconds(8));
+    assert!(!recording(&mut sim), "rolling to a stop does not resume");
+    sim.wait_for("AUTO RESUME", seconds(5)).unwrap();
+    assert!(recording(&mut sim));
+    sim.checkpoint("trainer: pedaling on resumed the ride");
+
+    // Stopped pedaling, the pause by hand stays until the rider rides on.
+    sim.pause_ride();
+    sim.ride_at(0.0, 0.0, 0.0, 0.0);
+    sim.advance(minutes(1));
+    assert!(!recording(&mut sim), "a rest stays paused");
+    sim.ride_at(0.0, 180.0, 0.0, 85.0);
+    sim.advance(seconds(12));
+    assert!(recording(&mut sim), "pedaling again resumes");
+    sim.stop_ride();
+}
+
+#[test]
 fn without_auto_pause_or_sounds_a_stop_keeps_recording_quietly_and_laps_follow_the_choice() {
     let mut sim = rider();
     sim.pair(&["SPEED/CAD"]);

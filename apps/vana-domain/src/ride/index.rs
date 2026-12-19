@@ -2,9 +2,12 @@
 //! that need every ride rather than the four summaries a catalog keeps.
 //!
 //! An index is fed slots in order, one at a time, so a caller can spread a
-//! large bulk log over many service steps. It keeps the newest `KEPT` rides.
+//! large bulk log over many service steps. It keeps the newest `KEPT` rides,
+//! each with the averages and the climb its samples give, by the ride
+//! totals' rules.
 
 use crate::ride::log::{self, Kind, MAX_STEP_MS, Slot};
+use crate::ride::totals::Totals;
 
 /// Rides an index keeps; older ones drop out first.
 pub const KEPT: usize = 32;
@@ -43,6 +46,12 @@ pub struct Activity {
     pub with_position: u32,
     pub with_power: u32,
     pub with_heart: u32,
+    /// Mean watts over the seconds with power, zeros included.
+    pub avg_power: Option<u16>,
+    pub normalized_power: Option<u16>,
+    pub avg_heart_bpm: Option<u16>,
+    /// Climbed, by the recorded altitude; none without one.
+    pub ascent_dm: Option<u32>,
     pub end: Option<End>,
     previous_active_ms: Option<u64>,
     dated: bool,
@@ -60,6 +69,10 @@ impl Activity {
             with_position: 0,
             with_power: 0,
             with_heart: 0,
+            avg_power: None,
+            normalized_power: None,
+            avg_heart_bpm: None,
+            ascent_dm: None,
             end: None,
             previous_active_ms: Some(0),
             dated: false,
@@ -67,11 +80,14 @@ impl Activity {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
+#[cfg_attr(not(target_os = "none"), derive(Debug))]
 pub struct Index {
     next: usize,
     rides: heapless::Deque<Activity, KEPT>,
     open: Option<Activity>,
+    /// The open ride's totals, for its averages and climb.
+    totals: Totals,
     /// Rides seen in total, including those dropped.
     seen: u32,
     done: bool,
@@ -89,6 +105,7 @@ impl Index {
             next: 0,
             rides: heapless::Deque::new(),
             open: None,
+            totals: Totals::new(),
             seen: 0,
             done: false,
         }
@@ -99,6 +116,7 @@ impl Index {
         self.next = 0;
         self.rides.clear();
         self.open = None;
+        self.totals = Totals::new();
         self.seen = 0;
         self.done = false;
     }
@@ -126,6 +144,7 @@ impl Index {
         if entry.kind == Kind::Start {
             self.close(End::Interrupted);
             self.open = Some(Activity::new(entry.ride_id, self.next - 1));
+            self.totals = Totals::new();
             self.seen += 1;
             return;
         }
@@ -151,9 +170,15 @@ impl Index {
                         .saturating_sub(open.previous_active_ms.unwrap_or(sample.active_ms))
                         .min(MAX_STEP_MS);
                     open.previous_active_ms = Some(sample.active_ms);
-                    if let Some(speed) = sample.speed_mm_s {
-                        open.distance_mm =
-                            Some(open.distance_mm.unwrap_or(0) + u64::from(speed) * elapsed / 1000);
+                    let step = sample
+                        .speed_mm_s
+                        .map(|speed| u64::from(speed) * elapsed / 1000);
+                    if let Some(step) = step {
+                        open.distance_mm = Some(open.distance_mm.unwrap_or(0) + step);
+                    }
+                    self.totals.add(elapsed, step.unwrap_or(0), sample, None);
+                    if let Some(altitude) = sample.altitude {
+                        self.totals.follow_altitude_dm(altitude.dm());
                     }
                     open.samples += 1;
                     open.with_position += u32::from(sample.location_e7.is_some());
@@ -171,7 +196,12 @@ impl Index {
 
     fn close(&mut self, end: End) {
         if let Some(mut ride) = self.open.take() {
+            let totals = &self.totals;
             ride.end = Some(end);
+            ride.avg_power = totals.avg_power();
+            ride.normalized_power = totals.normalized_power();
+            ride.avg_heart_bpm = totals.avg_heart_bpm();
+            ride.ascent_dm = totals.altitude_dm().map(|_| totals.ascent_dm());
             if self.rides.is_full() {
                 self.rides.pop_front();
             }
@@ -249,11 +279,57 @@ mod tests {
         assert_eq!(rides[0].with_power, 3);
         assert_eq!(rides[0].start_utc_ms, Some(1_789_000_000_000));
         assert_eq!(rides[0].active_ms, 3_000);
+        assert_eq!(rides[0].avg_power, Some(180));
+        assert_eq!(rides[0].avg_heart_bpm, None);
+        assert_eq!(rides[0].ascent_dm, None, "no altitude was recorded");
         assert_eq!(rides[1].end, Some(End::Interrupted));
         assert_eq!(rides[2].start_slot, 9);
         assert!(index.find(7, 2).is_some());
         assert!(index.find(7, 1).is_none());
         assert_eq!(index.next_slot(), slots.len() + 1);
+    }
+
+    #[test]
+    fn each_ride_keeps_its_own_averages_and_climb() {
+        let climbing = |active_ms: u64, bpm: u16, metres: i32| Sample {
+            heart_bpm: Some(bpm),
+            power_watts: Some(200),
+            altitude: Some(crate::ride::log::Altitude::from_dm(metres * 10)),
+            ..sample(active_ms)
+        };
+        let samples: std::vec::Vec<Sample> = (1..=40)
+            .map(|second| {
+                climbing(
+                    second * 1_000,
+                    140 + (second % 2) as u16 * 10,
+                    second as i32,
+                )
+            })
+            .collect();
+        let mut index = Index::default();
+        index.accept(Some(&slot(&Entry::event(Kind::Start, 1, 0, 0))));
+        for (seq, batch) in samples.chunks(4).enumerate() {
+            let entry = Entry::batch(1, seq as u32 + 1, batch).unwrap();
+            index.accept(Some(&slot(&entry)));
+        }
+        index.accept(Some(&slot(&Entry::event(Kind::Finish, 1, 11, 40_000))));
+        index.accept(Some(&slot(&Entry::event(Kind::Start, 2, 0, 0))));
+        index.accept(Some(&slot(&Entry::event(Kind::Finish, 2, 1, 0))));
+        index.finish();
+        let rides: std::vec::Vec<_> = index.rides().copied().collect();
+        assert_eq!(rides[0].avg_power, Some(200));
+        assert_eq!(rides[0].normalized_power, Some(200));
+        assert_eq!(rides[0].avg_heart_bpm, Some(145));
+        assert_eq!(rides[0].ascent_dm, Some(390), "1 m up to 40 m");
+        assert_eq!(
+            (
+                rides[1].avg_power,
+                rides[1].avg_heart_bpm,
+                rides[1].ascent_dm
+            ),
+            (None, None, None),
+            "the next ride starts from nothing"
+        );
     }
 
     #[test]

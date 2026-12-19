@@ -65,7 +65,7 @@ impl ClimbAhead {
 }
 
 /// What the climb page knows about the road ahead.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Forecast {
     /// The look-ahead result this came from.
     pub generation: u32,
@@ -80,6 +80,27 @@ pub struct Forecast {
     /// A terrain pack and its tile cache are there; the climb page says when
     /// they are not.
     pub map: bool,
+}
+
+/// The profile reads as its reach and range: every sample would make a
+/// trace line kilobytes long.
+impl core::fmt::Debug for Forecast {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let used = &self.samples[..self.len.min(SAMPLES)];
+        let low = used.iter().min().copied();
+        let high = used.iter().max().copied();
+        f.debug_struct("Forecast")
+            .field("generation", &self.generation)
+            .field("len", &self.len)
+            .field("low_dm", &low)
+            .field("high_dm", &high)
+            .field("end", &self.end)
+            .field("confidence", &self.confidence)
+            .field("climbs", &self.climbs)
+            .field("riding", &self.riding)
+            .field("map", &self.map)
+            .finish()
+    }
 }
 
 impl Default for Forecast {

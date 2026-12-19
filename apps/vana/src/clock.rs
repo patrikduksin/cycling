@@ -76,6 +76,13 @@ impl Zone {
         Self::Fixed(hours * 4)
     }
 
+    /// One offset of `minutes` east of UTC all year, if a fixed zone can
+    /// keep it: whole quarter hours from UTC-12 to UTC+14.
+    pub fn east_min(minutes: i32) -> Option<Self> {
+        let quarters = i8::try_from(minutes / 15).ok()?;
+        (minutes % 15 == 0 && FIXED.contains(&quarters)).then_some(Self::Fixed(quarters))
+    }
+
     /// Seconds east of UTC at `utc_s`.
     pub fn offset_s(self, utc_s: i64) -> i64 {
         match self {
@@ -349,6 +356,18 @@ mod tests {
         assert_eq!(Zone::utc(-3).encode(), [1, 0xf4]);
         for bad in [[0, 1], [2, 0], [1, 57], [1, (-49i8) as u8]] {
             assert_eq!(Zone::decode(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_offset_in_minutes_takes_whole_quarter_hours_within_the_stored_range() {
+        assert_eq!(Zone::east_min(-300), Some(Zone::utc(-5)));
+        assert_eq!(Zone::east_min(0), Some(Zone::Fixed(0)));
+        assert_eq!(Zone::east_min(345), Some(Zone::Fixed(23)));
+        assert_eq!(Zone::east_min(-720), Some(Zone::utc(-12)));
+        assert_eq!(Zone::east_min(840), Some(Zone::utc(14)));
+        for bad in [-301, 10, -735, 855, i32::MIN, i32::MAX] {
+            assert_eq!(Zone::east_min(bad), None, "{bad}");
         }
     }
 

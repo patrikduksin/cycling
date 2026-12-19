@@ -48,7 +48,14 @@ below). Other screens follow the rules in the rest of this document.
   steepness with black ink, and a `%` at two-thirds size on the baseline.
   Beside a radar a field drops its symbol, then its wide margins, before
   its digits shrink; with tight margins a zone tag that does not fit
-  beside the title stands right of the number, on its baseline. `road field` is a field that follows the road: a
+  beside the title stands right of the number, on its baseline. A speed,
+  power, heart or cadence field shows the ride's average in its top-right
+  corner, `AVG 28.4` in `TAG` and `sub` (the fill's black ink on a zone
+  fill), right-aligned with the zone tag under the title row and clear of
+  the digits' capitals; `AVG --` until the ride has one. Every field of a
+  ladder asks for the room of the average, so a grid's rows stay even, and
+  a look is chosen by its box, so the average never resizes the reading.
+  `road field` is a field that follows the road: a
   different field on the flat, on a climb and on a course's climb. `road
   profile` is a three-column summary over the climb chart. `top line` shows the recording dot and
   time, the satellite coloured by the fix and the battery glyph: a 19 × 10
@@ -83,12 +90,37 @@ is at the bottom. With a workout planned for today, its card comes first: a
 zone 4 fill in black ink with a play disc, the name, `Today's workout ·
 1:04` and a strip of its steps, each as wide as it is long, as tall as it is
 hard and in its power zone's colour. "Just ride" sits under it. With nothing
-planned, one big Ride button. Home opens on the card or on Ride every time,
-with a ring 2 px outside it; MOVE steps to "Just ride" and then the widget,
-and ACT or a tap runs what has the focus. The card starts the workout, and
-Ride and "Just ride" start a ride with none, though one stays planned.
+planned, one big Ride button. Under the start sits the row of links to the
+rider's pages, PROFILE and RIDES (`home::Link`, id 36): card-coloured pills
+sharing the row's width, or with a workout planned the words alone, one over
+the other, beside "Just ride", since that screen has no room under it and no
+shape left for a pill, in `focus` while one has the focus. Home opens on the
+card or on Ride every time, with a ring 2 px outside it; MOVE steps to "Just
+ride", then PROFILE, then RIDES, then the widget, and ACT or a tap runs what
+has the focus. The card starts
+the workout, and Ride and "Just ride" start a ride with none, though one
+stays planned.
 There is no Ready page and no fix to wait for. Rolling off on Home starts
 nothing. BACK asks to turn off, and a refused turn-off shows as a toast.
+
+PROFILE (`compose/builtin/profile.rs`, tiles in `compose/tiles/profile.rs`,
+ids 37–38) has its heading, a row for each of AGE, WEIGHT, FTP and PHONE with
+the name left in `note` and `sub` and the value right in `LABEL` (PHONE's is
+the phone's state), and the zones
+card: each zone's colour as a bar on the card's left edge, `Z4 SWEET SPOT`
+left and `188-202 W` right in `tag`, then the heart rates in `sub`. MOVE
+rings a field. The field being edited fills with `info` in `on_tone` ink,
+and the + and - cues stand beside ACT and MOVE.
+
+RIDES (`compose/builtin/rides.rs`, tiles in `compose/tiles/rides.rs`, ids
+44–46, rows in `screens/rides.rs`) has its heading with `2 of 9` right in
+`sub` when the rides pass its four rows, then a card per ride: the start in
+`LABEL` over the time and distance in `sub`, ringed in `focus` on the
+focused one. Reading rides or No rides yet stand in the first row's place.
+A ride has its start as the heading over one card of six rows, the name left
+in `note` and the value right in `LABEL`, like PROFILE's fields; the trash
+cue stands beside ACT. DELETE RIDE? is the shared question layout: heading,
+two lines of `note`, the red trash beside ACT and back beside BACK.
 
 The swipe-down sheet (`compose/tiles/sheet.rs`) paints its card in the
 look's own colours over the dimmed screen. It shows the brightness bar, lit
@@ -174,7 +206,8 @@ The kit has its own faces. `NOTE` (700, 15 px), `LABEL` (800, 17 px) and
 `HEADING` (800, 21 px) hold printable ASCII, lowercase included, for
 sentence-case subtitles and list labels, list values and button labels, and
 a phone-style screen's title. `TAG` (800, 13 px, capitals) is for ride-page
-field titles, zone tags and the top line's battery. `DIGITS_40`, `DIGITS_26`
+field titles, zone tags, a field's ride average (in `sub`, so it never
+competes with the reading) and the top line's battery. `DIGITS_40`, `DIGITS_26`
 and `DIGITS_17` (700) hold the value characters for ride-grid digits, the %
 beside them and mid-size values, and the top line's elapsed time. A face
 without lowercase draws a lowercase letter as its capital. `TAG`, `NOTE`,
@@ -499,11 +532,18 @@ Only one toast shows at a time. From highest priority to lowest:
    FULL, WRITE FAILED, STORAGE NOT READY. A storage write failure is never
    hidden: the only one item 5 may replace is the bulk failure that moved
    the ride to internal flash. Any later failure shows here.
-5. Sticky low storage: under one hour left, the toast shows `REC 42M LEFT`.
+5. Sticky low storage: under one hour left, the toast shows `REC 42M LEFT`,
+   then NOT SAVED for a ride the phone has not confirmed; neither times out.
    Otherwise, while bulk media cannot take rides and the ride page shows an
-   internal ride, a `Warn` toast names it: READY INT, RECORDING INT, PAUSED
-   INT, AUTO PAUSED INT, SAVED INT or RECOVERED INT. After a recovery, RIDE
-   RECOVERED stays until recording resumes.
+   internal ride, a `Warn` toast names it. During a ride it shows for 5 s
+   once the RECORDING or RESUMED confirmation is gone, after a start, an
+   auto or manual resume, a move to internal flash mid-ride, and as a pause
+   begins: RECORDING INT, PAUSED INT or AUTO PAUSED INT. Then it is gone
+   until the ride next changes; the status line of a whole ride is no place
+   for news that only changes at those moments. Outside a ride, READY INT,
+   SAVED INT or RECOVERED INT stays, since nothing else on the page says
+   where the next ride goes. After a recovery, RIDE RECOVERED stays until
+   recording resumes.
 6. Auto-pause: AUTO PAUSED stays while the rider looks at ride pages during
    an automatic pause (the paused screen names it itself; [UX
    flows](ux-flows.md#paused) says which screen a pause opens on). A
@@ -538,15 +578,14 @@ past its furthest ink, both in the mockups' fractional pixels; tests lock the
 widths the mockups draw. With a radar paired the banner starts at x 28 and its
 contents move 14 px right, as a data page's body does.
 
-The main page is a tree of tiles (`screens/ride/main.rs`, #496): the status
-bar, elapsed time in `VALUE` with grade in `CAPTION`, the chip on a course,
-speed, power and heart rate in `LARGE` with their gauges, and the lower line
-in `VALUE`. Its middle column grows no tile, so the room left over becomes
-even gaps above, between and below the rows. Speed takes `HERO` where it fits
-and no course is loaded, `LARGE` on a course. Without a radar the tree spans
-the whole panel; beside one it re-tiles right of the strip. A reading's look
-is measured on the widest text it can show, so a number never changes size
-mid-ride; a lower-line reading that does not fit `VALUE` takes `BODY`. On a
+The main page, Stats, is a tree of tiles (`compose/builtin/ride_main.rs`):
+the top line, then an even grid of `field`s two wide: PWR 3S W and HEART BPM
+filled with their zones, SPD KM/H and CAD RPM, GRADE and CLIMB M, DIST KM and
+NP W. Power, heart, speed and cadence carry their ride averages in the
+corner (`AVG 200`, `AVG 28.4`); grade, climb, distance and NP do not. Without a
+radar the grid spans the whole panel; beside one it re-tiles right of the
+strip. A field's look is measured on the widest text it and its average can
+show, so a number never changes size mid-ride. On a
 course the time and the chip sit above the banner's bottom edge, which a test
 holds on every panel. When main shows the ride's totals after arriving, the
 banner's room replaces the time; the captions are `TOTAL_11`, distance
@@ -713,7 +752,7 @@ alerts use readings as they arrive. The mechanism is
 | --- | --- | --- |
 | Power on | VANA shows on the first lit frame; an `ACCENT` ring closes clockwise round it from 12 o'clock and LABS fades in. Home opens when it ends. | 400 ms, the brand's own time, so Home opens no later |
 | Turn off | The ring's tail chases its head round until it is gone, while the wordmark and TURNING OFF fade to black. VANA asks the device to turn off once the black frame is on the panel. | 480 ms |
-| Idle warning | An `AMBER` ring round the seconds empties with them. | 30 s |
+| Idle warning | An `AMBER` ring round the seconds empties with them. | 10 s |
 | Charging while off | A `GREEN` ring shows the charge with its percentage inside, and a 50% green arc climbs from the charge to full as the status bar's icon does. CHARGED at 100%. The screen goes dark after 20 s; holding top left starts VANA as always. | 20 s |
 
 ## Sounds

@@ -48,15 +48,19 @@ pub enum Region {
     /// The rider's screen layouts, apart from every other store, so a bad
     /// record resets only the screens.
     Screens,
+    /// The internal ride journal's rides the rider deleted on the device,
+    /// apart from the journal, so the list survives without a card.
+    Hidden,
 }
 
 impl Region {
-    pub const ALL: [Region; 5] = [
+    pub const ALL: [Region; 6] = [
         Self::Configuration,
         Self::Data,
         Self::Crash,
         Self::Intent,
         Self::Screens,
+        Self::Hidden,
     ];
 }
 

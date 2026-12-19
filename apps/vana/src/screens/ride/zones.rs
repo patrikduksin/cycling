@@ -64,12 +64,12 @@ mod tests {
 
     #[test]
     fn gauges_show_position_within_the_zone() {
-        // Z4 spans 195..227 W at the default FTP.
+        // Sweet Spot, Z4, spans 188..203 W at the default FTP.
         let profile = TrainingProfile::default();
         let at = |watts| usize::from(mark(4, watts, profile.power_range(4)).fill);
-        assert_eq!(at(195), 1);
-        assert_eq!(at(211), GAUGE_WIDTH / 2);
-        assert_eq!(at(226), GAUGE_WIDTH * 31 / 32);
+        assert_eq!(at(188), 1);
+        assert_eq!(at(195), GAUGE_WIDTH * 7 / 15);
+        assert_eq!(at(202), GAUGE_WIDTH * 14 / 15);
         assert_eq!(at(500), GAUGE_WIDTH);
         assert_eq!(
             usize::from(mark(7, 2000, profile.power_range(7)).fill),
@@ -82,9 +82,13 @@ mod tests {
     fn the_power_gauge_follows_three_second_power() {
         let mut view = View::new(crate::screens::workout::Page::Ride, 0, None);
         view.sample.power_watts = Some(500);
-        view.graphics.power_3s = Some(211);
+        view.graphics.power_3s = Some(195);
         let fill = marks(&view).power.map(|mark| usize::from(mark.fill));
-        assert_eq!(fill, Some(GAUGE_WIDTH / 2), "Z4 half full, not Z7's 500 W");
+        assert_eq!(
+            fill,
+            Some(GAUGE_WIDTH * 7 / 15),
+            "Z4 half full, not Z7's 500 W"
+        );
         view.graphics.power_3s = None;
         assert!(marks(&view).power.is_none());
     }

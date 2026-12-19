@@ -164,6 +164,34 @@ specs! {
     /// A line of text. Ids: home and sheet 0–63, pause, end and done
     /// 64–127, sensors 128–191, phone 192–255.
     pub enum Say: Spec {
+        Profile = 0 => Spec {
+            name: "PROFILE",
+            words: Words::Fixed("PROFILE"),
+            style: Style::Heading,
+            tone: Tone::Text,
+            align: Align::Left,
+        },
+        DeleteRide = 1 => Spec {
+            name: "DELETE RIDE",
+            words: Words::Fixed("Delete ride?"),
+            style: Style::Heading,
+            tone: Tone::Text,
+            align: Align::Center,
+        },
+        HidesIt = 2 => Spec {
+            name: "HIDES IT",
+            words: Words::Fixed("Hides it here"),
+            style: Style::Note,
+            tone: Tone::Sub,
+            align: Align::Center,
+        },
+        FromPhone = 3 => Spec {
+            name: "FROM PHONE",
+            words: Words::Fixed("and from the phone"),
+            style: Style::Note,
+            tone: Tone::Sub,
+            align: Align::Center,
+        },
         Paused = 64 => Spec {
             name: "PAUSED",
             words: Words::Paused(&Words::Fixed("Auto paused"), &Words::Fixed("Paused")),
@@ -213,7 +241,7 @@ specs! {
             name: "OPEN VANA",
             words: Words::Foreign(
                 &Words::Fixed("Can't pair now"),
-                &Words::Fixed("Open VANA on iPhone"),
+                &Words::Fixed("Open VANA on phone"),
             ),
             style: Style::Heading,
             tone: Tone::Text,
@@ -231,21 +259,21 @@ specs! {
         },
         ConfirmOnIphone = 197 => Spec {
             name: "CONFIRM ON IPHONE",
-            words: Words::Fixed("Confirm on the iPhone"),
+            words: Words::Fixed("Confirm on the phone"),
             style: Style::Note,
             tone: Tone::Sub,
             align: Align::Center,
         },
         PhonePaired = 193 => Spec {
             name: "PHONE PAIRED",
-            words: Words::Fixed("iPhone paired"),
+            words: Words::Fixed("Phone paired"),
             style: Style::Heading,
             tone: Tone::Text,
             align: Align::Center,
         },
         ForgetPhone = 194 => Spec {
             name: "FORGET PHONE",
-            words: Words::Fixed("Forget iPhone?"),
+            words: Words::Fixed("Forget phone?"),
             style: Style::Heading,
             tone: Tone::Text,
             align: Align::Center,
@@ -266,7 +294,7 @@ specs! {
         },
         InIosSettings = 199 => Spec {
             name: "IN IOS SETTINGS",
-            words: Words::Fixed("in iOS Settings"),
+            words: Words::Fixed("in Bluetooth settings"),
             style: Style::Note,
             tone: Tone::Sub,
             align: Align::Center,

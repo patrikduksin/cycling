@@ -148,6 +148,56 @@ fn bonded_the_window_stays_shut_until_forget() {
     assert_eq!(screen.shell.settings.bond, Some(NEW), "one phone at a time");
 }
 
+/// A press as a rider makes it, half a second after the last.
+fn button(phone: &mut Phone, role: Role) {
+    phone.now += 500;
+    let now = phone.now;
+    phone
+        .runtime
+        .input_received(press(role), now, now, &mut Radio::new());
+}
+
+/// Without touch, the swipe-down sheet is out of reach: PROFILE's PHONE row
+/// opens the page, and Forget unpairs with the buttons alone.
+#[test]
+fn profile_s_phone_row_forgets_the_phone_with_buttons_alone() {
+    let mut journal = Journal::erased();
+    let (mut runtime, _, now) = saved_ride(&mut journal);
+    let mut screen = Screen::saving();
+    let mut phone = phone(&mut runtime, &mut journal, now);
+    bond(&mut phone, &mut screen, OLD);
+    phone.now += TICK_MS;
+    pass(&mut phone, &mut screen);
+    assert!(!phone.runtime.phone().pairable, "a bond shuts the window");
+
+    phone.runtime.navigation.go(To::Page(Page::Home));
+    phone.runtime.compose_shown();
+    button(&mut phone, Role::Move);
+    button(&mut phone, Role::Act);
+    assert_eq!(phone.runtime.navigation.page(), Page::Profile);
+    let shown = phone.runtime.profile_shown();
+    assert_eq!(shown.phone, PhoneRow::Connected);
+    let mut said = vana_draw::text::Text::<12>::new();
+    shown.write(crate::screens::profile::Field::Phone, &mut said);
+    assert_eq!(said.as_str(), "CONNECTED");
+    for _ in 0..3 {
+        button(&mut phone, Role::Move);
+    }
+    button(&mut phone, Role::Act);
+    assert_eq!(phone.runtime.navigation.page(), Page::Phone);
+    assert_eq!(phone.runtime.screen_id(), ScreenId::PhonePaired);
+
+    button(&mut phone, Role::Act);
+    assert_eq!(phone.runtime.screen_id(), ScreenId::ForgetPhone);
+    button(&mut phone, Role::Act);
+    pass(&mut phone, &mut screen);
+    assert_eq!(screen.shell.settings.bond, None, "forgotten and saved");
+    assert!(phone.runtime.phone().pairable, "the window opens again");
+    assert_eq!(phone.runtime.phone_row(), PhoneRow::NotPaired);
+    bond(&mut phone, &mut screen, NEW);
+    assert_eq!(screen.shell.settings.bond, Some(NEW), "a new phone pairs");
+}
+
 #[test]
 fn forget_deletes_the_bond_and_opens_the_window() {
     let mut journal = Journal::erased();

@@ -293,7 +293,6 @@ pub fn service_ready(phase: Phase) -> bool {
 }
 
 pub fn power_allowed(phase: Phase, operation: device_api::power::Operation) -> bool {
-    // Sleep recovery requires fresh pressure and motion samples after the sleep boundary.
     service_ready(phase)
         && (phase != Phase::RunningDegraded || operation == device_api::power::Operation::Shutdown)
 }

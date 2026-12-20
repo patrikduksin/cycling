@@ -56,12 +56,14 @@ enum ScanOwnership {
     Idle,
     Active(u64),
     Stopping(u64, u8),
+    // Untagged reports from an expired scan can arrive during any retry.
+    Retrying(u64),
     Expired,
     Uncertain,
 }
 impl ScanOwnership {
     fn tick(&mut self, now: u64) {
-        if matches!(*self, Self::Active(deadline) | Self::Stopping(deadline, _) if now >= deadline)
+        if matches!(*self, Self::Active(deadline) | Self::Stopping(deadline, _) | Self::Retrying(deadline) if now >= deadline)
         {
             *self = Self::Expired;
         }
@@ -86,15 +88,14 @@ impl ScanOwnership {
             _ => {}
         }
     }
+    fn locally_closed(self, scanning: bool, state: device_api::ant::ScanState) -> bool {
+        matches!(self, Self::Expired) && !scanning && state == device_api::ant::ScanState::Idle
+    }
     fn idle(self) -> bool {
         matches!(self, Self::Idle)
     }
 }
 
-/// What discovery is told. A scan that finished locally without a scan-end
-/// report leaves ownership uncertain, so power quiescence still fails closed.
-/// Discovery may start again once the local window is idle. A failed write
-/// leaves the channel state uncertain until the companion restarts.
 fn present_scan(
     ownership: ScanOwnership,
     mut snapshot: ScanSnapshot,
@@ -102,7 +103,7 @@ fn present_scan(
 ) -> ScanSnapshot {
     use device_api::ant::ScanState;
     match ownership {
-        ScanOwnership::Expired if snapshot.state == ScanState::Idle && !scanning => {}
+        _ if ownership.locally_closed(scanning, snapshot.state) => {}
         ScanOwnership::Expired | ScanOwnership::Uncertain => {
             snapshot.state = ScanState::Uncertain;
         }
@@ -115,17 +116,13 @@ fn present_scan(
     snapshot
 }
 
-/// A commanded scan window that closed locally, with the channel idle.
-/// Power ownership stays uncertain; discovery and connect may use the radio.
 fn window_closed(
     scan: ScanOwnership,
     scanning: bool,
     state: device_api::ant::ScanState,
     operation: &Operation,
 ) -> bool {
-    matches!(scan, ScanOwnership::Expired)
-        && !scanning
-        && state == device_api::ant::ScanState::Idle
+    scan.locally_closed(scanning, state)
         && matches!(operation, Operation::Scan(_) | Operation::Connect(_))
 }
 
@@ -210,7 +207,9 @@ impl Shared {
                     Err(_) => failed = true,
                 },
                 ScanOwnership::Stopping(..) => waiting = true,
-                ScanOwnership::Expired | ScanOwnership::Uncertain => failed = true,
+                ScanOwnership::Retrying(_) | ScanOwnership::Expired | ScanOwnership::Uncertain => {
+                    failed = true
+                }
                 ScanOwnership::Idle => {}
             }
             for (index, snapshot) in self.state.snapshots(now).into_iter().enumerate() {
@@ -248,7 +247,10 @@ impl Shared {
         } else {
             // A submitted scan stop must settle even when preparation is aborted.
             waiting |= matches!(self.scan, ScanOwnership::Stopping(..));
-            failed |= matches!(self.scan, ScanOwnership::Expired | ScanOwnership::Uncertain);
+            failed |= matches!(
+                self.scan,
+                ScanOwnership::Retrying(_) | ScanOwnership::Expired | ScanOwnership::Uncertain
+            );
             for index in 0..self.restore.len() {
                 let Some(identity) = self.restore[index] else {
                     continue;
@@ -378,20 +380,22 @@ pub fn request(operation: Operation, now: u64) -> Result<Admission, AntError> {
             Ok(request) => {
                 match request {
                     Request::Scan { duration_ms } => {
-                        // Allow the bounded report transit interval after the local window.
-                        s.scan = ScanOwnership::Active(
-                            now.saturating_add(
-                                u64::from(duration_ms.div_ceil(1000).max(5) + 1) * 1000,
-                            )
-                            .saturating_add(device_api::ant::SCAN_STOP_TIMEOUT_MS),
-                        )
-                    }
-                    Request::StopScan => {
-                        let ScanOwnership::Active(deadline) = s.scan else {
-                            return Err(AntError::Busy);
+                        let deadline = now
+                            .saturating_add(u64::from(duration_ms.div_ceil(1000).max(5) + 1) * 1000)
+                            .saturating_add(device_api::ant::SCAN_STOP_TIMEOUT_MS);
+                        s.scan = if finished_without_end {
+                            ScanOwnership::Retrying(deadline)
+                        } else {
+                            ScanOwnership::Active(deadline)
                         };
-                        s.scan = ScanOwnership::Stopping(deadline, 2)
                     }
+                    Request::StopScan => match s.scan {
+                        ScanOwnership::Active(deadline) => {
+                            s.scan = ScanOwnership::Stopping(deadline, 2)
+                        }
+                        ScanOwnership::Retrying(_) => {}
+                        _ => return Err(AntError::Busy),
+                    },
                     _ => {}
                 }
                 s.pending = Some(request);

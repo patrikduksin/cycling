@@ -56,13 +56,14 @@ enum ScanOwnership {
     Idle,
     Active(u64),
     Stopping(u64, u8),
+    Expired,
     Uncertain,
 }
 impl ScanOwnership {
     fn tick(&mut self, now: u64) {
         if matches!(*self, Self::Active(deadline) | Self::Stopping(deadline, _) if now >= deadline)
         {
-            *self = Self::Uncertain;
+            *self = Self::Expired;
         }
     }
     fn ended(&mut self, now: u64) {
@@ -101,10 +102,11 @@ fn present_scan(
 ) -> ScanSnapshot {
     use device_api::ant::ScanState;
     match ownership {
-        ScanOwnership::Uncertain if snapshot.state != ScanState::Idle || scanning => {
+        ScanOwnership::Expired if snapshot.state == ScanState::Idle && !scanning => {}
+        ScanOwnership::Expired | ScanOwnership::Uncertain => {
             snapshot.state = ScanState::Uncertain;
         }
-        ScanOwnership::Uncertain | ScanOwnership::Idle => {}
+        ScanOwnership::Idle => {}
         _ if snapshot.state == ScanState::Idle => {
             snapshot.state = ScanState::Stopping;
         }
@@ -121,7 +123,7 @@ fn window_closed(
     state: device_api::ant::ScanState,
     operation: &Operation,
 ) -> bool {
-    matches!(scan, ScanOwnership::Uncertain)
+    matches!(scan, ScanOwnership::Expired)
         && !scanning
         && state == device_api::ant::ScanState::Idle
         && matches!(operation, Operation::Scan(_) | Operation::Connect(_))
@@ -208,7 +210,7 @@ impl Shared {
                     Err(_) => failed = true,
                 },
                 ScanOwnership::Stopping(..) => waiting = true,
-                ScanOwnership::Uncertain => failed = true,
+                ScanOwnership::Expired | ScanOwnership::Uncertain => failed = true,
                 ScanOwnership::Idle => {}
             }
             for (index, snapshot) in self.state.snapshots(now).into_iter().enumerate() {
@@ -246,7 +248,7 @@ impl Shared {
         } else {
             // A submitted scan stop must settle even when preparation is aborted.
             waiting |= matches!(self.scan, ScanOwnership::Stopping(..));
-            failed |= matches!(self.scan, ScanOwnership::Uncertain);
+            failed |= matches!(self.scan, ScanOwnership::Expired | ScanOwnership::Uncertain);
             for index in 0..self.restore.len() {
                 let Some(identity) = self.restore[index] else {
                     continue;
@@ -322,16 +324,8 @@ pub fn request(operation: Operation, now: u64) -> Result<Admission, AntError> {
         let mut s = s.borrow_mut();
         s.scan.tick(now);
         s.release_settled_send();
-        // A scan that ended locally without a scan-end report leaves ownership
-        // uncertain for power quiescence. Discovery and connect may proceed:
-        // the commanded window is closed and the channel is idle. A failed
-        // write leaves the channel state uncertain and stays refused.
-        let finished_without_end = window_closed(
-            s.scan,
-            s.state.scanning(),
-            s.state.scan().state,
-            &operation,
-        );
+        let finished_without_end =
+            window_closed(s.scan, s.state.scanning(), s.state.scan().state, &operation);
         if s.power != PeripheralState::Running
             || s.pending.is_some()
             || s.state.send_pending()
@@ -727,11 +721,9 @@ mod power_tests {
 
     #[test]
     fn a_finished_scan_without_scan_end_can_be_started_again() {
-        let reported = present_scan(
-            ScanOwnership::Uncertain,
-            shown(device_api::ant::ScanState::Idle),
-            false,
-        );
+        let mut scan = ScanOwnership::Active(8_000);
+        scan.tick(8_000);
+        let reported = present_scan(scan, shown(device_api::ant::ScanState::Idle), false);
         assert_eq!(reported.state, device_api::ant::ScanState::Idle);
     }
 
@@ -758,26 +750,36 @@ mod power_tests {
     #[test]
     fn a_closed_window_admits_another_scan_and_a_connect() {
         let idle = device_api::ant::ScanState::Idle;
-        assert!(window_closed(
+        assert!(!window_closed(
             ScanOwnership::Uncertain,
             false,
             idle,
             &Operation::Scan(5_000),
         ));
+        assert_eq!(
+            present_scan(ScanOwnership::Uncertain, shown(idle), false).state,
+            device_api::ant::ScanState::Uncertain,
+        );
         assert!(window_closed(
-            ScanOwnership::Uncertain,
+            ScanOwnership::Expired,
+            false,
+            idle,
+            &Operation::Scan(5_000),
+        ));
+        assert!(window_closed(
+            ScanOwnership::Expired,
             false,
             idle,
             &Operation::Connect(PEER),
         ));
         assert!(!window_closed(
-            ScanOwnership::Uncertain,
+            ScanOwnership::Expired,
             false,
             device_api::ant::ScanState::Uncertain,
             &Operation::Scan(5_000),
         ));
         assert!(!window_closed(
-            ScanOwnership::Uncertain,
+            ScanOwnership::Expired,
             true,
             idle,
             &Operation::Scan(5_000),

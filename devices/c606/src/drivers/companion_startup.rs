@@ -285,13 +285,15 @@ impl Startup {
     }
 }
 
-/// A companion that is already running. `RunningDegraded` counts: motion or
-/// radio traffic was seen, but not every sensor advanced. Shutdown and a
-/// charging wake both accept it. Waiting for `Ready` on a unit whose pressure
-/// page never arrives leaves the panel dark after turn-off.
 pub fn service_ready(phase: Phase) -> bool {
     matches!(
         phase,
         Phase::Ready | Phase::AlreadyRunning | Phase::RunningDegraded
     )
+}
+
+pub fn power_allowed(phase: Phase, operation: device_api::power::Operation) -> bool {
+    // Sleep recovery requires fresh pressure and motion samples after the sleep boundary.
+    service_ready(phase)
+        && (phase != Phase::RunningDegraded || operation == device_api::power::Operation::Shutdown)
 }

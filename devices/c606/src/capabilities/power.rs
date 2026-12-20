@@ -126,10 +126,10 @@ pub fn request_after(operation: Operation, delay_ms: u32, now: u64) -> Result<()
         super::sensors::power_request_wake()?;
         return TRANSITION.lock(|t| t.borrow_mut().wake(now));
     }
-    // Shutdown sends the power-off frame, not the startup acknowledgment.
-    // Refusing a degraded companion leaves the device on battery with no way
-    // to restart a lost scan.
-    if !crate::drivers::companion_startup::service_ready(super::sensors::startup_status()) {
+    if !crate::drivers::companion_startup::power_allowed(
+        super::sensors::startup_status(),
+        operation,
+    ) {
         return Err(Error::Unavailable);
     }
     TRANSITION.lock(|t| {

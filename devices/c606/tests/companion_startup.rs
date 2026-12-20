@@ -500,8 +500,19 @@ fn charging_standby_does_not_automatically_return_to_normal_operation() {
 }
 
 #[test]
-fn a_degraded_companion_can_shut_down_and_wake_while_charging() {
-    for phase in [Startup::Ready, Startup::AlreadyRunning, Startup::RunningDegraded] {
+fn degraded_service_allows_shutdown_but_sleep_needs_all_sensors() {
+    use device_api::power::Operation;
+    assert!(!startup::power_allowed(
+        Startup::RunningDegraded,
+        Operation::Sleep
+    ));
+    assert!(startup::power_allowed(Startup::Ready, Operation::Sleep));
+    for phase in [
+        Startup::Ready,
+        Startup::AlreadyRunning,
+        Startup::RunningDegraded,
+    ] {
+        assert!(startup::power_allowed(phase, Operation::Shutdown));
         assert!(startup::service_ready(phase), "{phase:?}");
     }
     for phase in [

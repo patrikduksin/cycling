@@ -22,7 +22,7 @@ pub fn startup_begin(now: u64) {
 }
 pub fn startup_status() -> Startup {
     let phase = startup_phase();
-    if super::power::ACCESS.closed() && matches!(phase, Startup::Ready | Startup::AlreadyRunning) {
+    if super::power::ACCESS.closed() && crate::drivers::companion_startup::service_ready(phase) {
         return Startup::PowerTransition;
     }
     phase

@@ -548,10 +548,9 @@ pub const WAKE_MS: u64 = 1_000;
 pub struct PowerSwitch {
     pub now: u64,
     pub status: device_api::power::Status,
-    /// The companion finished starting, as `Startup::{Ready, AlreadyRunning}` report.
+    /// The companion finished starting. `RunningDegraded` counts: shutdown
+    /// sends the power-off frame, not the startup acknowledgment.
     pub startup_ready: bool,
-    /// Degraded companion startup keeps work ready but refuses shutdown.
-    pub startup_running: bool,
     /// The model can turn itself off.
     pub shutdown: bool,
 }
@@ -561,7 +560,6 @@ impl Default for PowerSwitch {
             now: 0,
             status: device_api::power::Status::IDLE,
             startup_ready: true,
-            startup_running: true,
             shutdown: true,
         }
     }
@@ -643,7 +641,7 @@ impl device_api::power::PowerControl for PowerSwitch {
     }
     fn status(&self) -> device_api::power::Status {
         let mut status = self.status;
-        if status.state == device_api::power::State::Idle && !self.startup_running {
+        if status.state == device_api::power::State::Idle && !self.startup_ready {
             status.state = device_api::power::State::Initializing;
             status.ready = false;
         }

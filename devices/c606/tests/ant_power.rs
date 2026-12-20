@@ -256,4 +256,30 @@ fn consumer_scan_receive_send_and_power_failures_preserve_ownership() {
         ant.channel(120, 53_000).unwrap().link,
         device_api::ant::LinkState::Connected
     );
+
+    for now in [54_000, 62_000] {
+        adapter::tick(now);
+        assert_eq!(ant.scan().state, ScanState::Idle);
+        assert_eq!(
+            ant.request(AntOperation::Scan(5_000), now),
+            Ok(Admission::Accepted)
+        );
+        adapter::tick(now + 1);
+    }
+    // The first timer's untagged report can arrive in the second timer's window.
+    adapter::receive(16, ended, 68_001);
+    adapter::tick(70_000);
+    assert_eq!(ant.scan().state, ScanState::Idle);
+    assert_eq!(
+        ant.request(
+            AntOperation::Send {
+                target: recovered,
+                data: [30; 8],
+            },
+            70_001,
+        ),
+        Err(Error::Busy)
+    );
+    adapter::power_request(true, 70_002).unwrap();
+    assert_eq!(adapter::power_status(), PeripheralState::Failed);
 }

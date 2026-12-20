@@ -64,10 +64,7 @@ impl Startup {
     }
 
     pub fn ant_allowed(&self) -> bool {
-        matches!(
-            self.status,
-            Phase::AlreadyRunning | Phase::RunningDegraded | Phase::Ready
-        )
+        service_ready(self.status)
     }
 
     /// Whether transport faults were counted since the current observation
@@ -286,4 +283,16 @@ impl Startup {
         }
         false
     }
+}
+
+pub fn service_ready(phase: Phase) -> bool {
+    matches!(
+        phase,
+        Phase::Ready | Phase::AlreadyRunning | Phase::RunningDegraded
+    )
+}
+
+pub fn power_allowed(phase: Phase, operation: device_api::power::Operation) -> bool {
+    service_ready(phase)
+        && (phase != Phase::RunningDegraded || operation == device_api::power::Operation::Shutdown)
 }

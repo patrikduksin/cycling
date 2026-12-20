@@ -498,3 +498,30 @@ fn charging_standby_does_not_automatically_return_to_normal_operation() {
     assert!(!startup.wake(empty, true, 0, false));
     assert_eq!(startup.status(), Startup::Charging);
 }
+
+#[test]
+fn degraded_service_allows_shutdown_but_sleep_needs_all_sensors() {
+    use device_api::power::Operation;
+    assert!(!startup::power_allowed(
+        Startup::RunningDegraded,
+        Operation::Sleep
+    ));
+    assert!(startup::power_allowed(Startup::Ready, Operation::Sleep));
+    for phase in [
+        Startup::Ready,
+        Startup::AlreadyRunning,
+        Startup::RunningDegraded,
+    ] {
+        assert!(startup::power_allowed(phase, Operation::Shutdown));
+        assert!(startup::service_ready(phase), "{phase:?}");
+    }
+    for phase in [
+        Startup::Charging,
+        Startup::Probing,
+        Startup::Unavailable,
+        Startup::Waiting,
+        Startup::PowerTransition,
+    ] {
+        assert!(!startup::service_ready(phase), "{phase:?}");
+    }
+}

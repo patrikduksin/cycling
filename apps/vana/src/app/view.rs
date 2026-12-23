@@ -100,6 +100,8 @@ impl Runtime {
                 self.refresh_map(radar_paired, now);
                 self.refresh_done();
                 self.refresh_rides(now);
+                self.refresh_routes();
+                self.refresh_segment(now);
             }
             Shows::Sheet(sheet) => self.composition.show(
                 sheet.screen(),

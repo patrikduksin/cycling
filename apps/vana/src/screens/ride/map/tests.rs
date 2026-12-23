@@ -196,6 +196,7 @@ fn following(course: &[Crumb], here: Point, along_m: f32, junction: Option<Spot>
             junction,
         }),
         left_m: Some(12_400),
+        to_start: false,
         reach: Reach::default(),
         radar: false,
         ..Track::default()
@@ -1810,6 +1811,7 @@ mod santiago {
                     junction: None,
                 }),
                 left_m: Some(8_000),
+                to_start: false,
                 reach: Reach::default(),
                 radar: false,
                 light: false,

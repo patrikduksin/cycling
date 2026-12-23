@@ -74,6 +74,14 @@ pub trait Data {
     fn rides_page(&self) -> Option<&crate::screens::rides::Shown> {
         None
     }
+    /// What the ROUTES page shows, while it shows.
+    fn routes_page(&self) -> Option<&crate::screens::routes::Shown> {
+        None
+    }
+    /// The segment offered or under way, while its prompt or page shows.
+    fn segment(&self) -> Option<&crate::screens::segment::Shown> {
+        None
+    }
     /// The swipe-down sheet's brightness, look and sensors, while it shows.
     fn sheet(&self) -> Option<&crate::screens::sheet::Facts> {
         None

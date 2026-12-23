@@ -236,6 +236,17 @@ impl Totals {
         self.distance_mm
     }
 
+    /// The running sums a segment's averages are differences of.
+    pub fn tally(&self) -> crate::ride::segment::Tally {
+        crate::ride::segment::Tally {
+            distance_mm: self.distance_mm,
+            energy_mj: self.energy_mj,
+            power_ms: self.load.power_ms(),
+            heart_sum: self.heart.sum,
+            heart_count: self.heart.count,
+        }
+    }
+
     /// Recorded time at or above `MOVING_MIN_MM_S`.
     pub fn moving_ms(&self) -> u64 {
         self.moving_ms

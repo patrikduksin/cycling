@@ -26,7 +26,7 @@ fn off(metres: u32) -> Sign {
     }
 }
 
-fn signs() -> [Sign; 10] {
+fn signs() -> [Sign; 11] {
     [
         chip(Glyph::Right, 6_400),
         chip(Glyph::SharpLeft, 990),
@@ -38,6 +38,10 @@ fn signs() -> [Sign; 10] {
         off(999_000),
         Sign::Arrived,
         Sign::TurnAround,
+        Sign::ToStart {
+            towards: 5,
+            distance: Distance::from_mm(2_300_000),
+        },
     ]
 }
 
@@ -136,12 +140,13 @@ fn every_sign_s_ink_stays_inside_it_on_every_panel() {
                         "{what}: {bounds:?} leaves {spot:?}"
                     );
                     let (left, top) = placed.glyph_at;
-                    let glyph = placed.glyph.ink(left, top);
                     let fill = placed.fill_rect().0;
-                    assert!(
-                        contains(fill, glyph),
-                        "{what}: glyph {glyph:?} leaves {fill:?}"
-                    );
+                    if let Some(glyph) = placed.glyph.map(|glyph| glyph.ink(left, top)) {
+                        assert!(
+                            contains(fill, glyph),
+                            "{what}: glyph {glyph:?} leaves {fill:?}"
+                        );
+                    }
                     for label in &placed.lines {
                         let ink = Rect {
                             left: label.left,
@@ -173,15 +178,23 @@ fn no_sign_shows_nothing() {
 fn the_data_pages_show_a_banner_and_only_main_the_chip() {
     let at_rest = chip(Glyph::Right, 900);
     let banner = turn(Glyph::Right, 120);
+    let to_start = Sign::ToStart {
+        towards: 0,
+        distance: Distance::from_mm(2_300_000),
+    };
     assert_eq!(form(RidePage::Main, at_rest), Some(SignForm::Chip));
+    assert_eq!(form(RidePage::Main, to_start), Some(SignForm::Chip));
+    assert_eq!(form(RidePage::Climb, to_start), None);
+    assert_eq!(
+        form(RidePage::Map, to_start),
+        None,
+        "the map rings the start"
+    );
     for page in [RidePage::Main, RidePage::Climb] {
         assert_eq!(form(page, banner), Some(SignForm::Banner), "{page:?}");
         assert_eq!(form(page, off(80)), Some(SignForm::Banner), "{page:?}");
-        assert_eq!(
-            form(page, Sign::Arrived),
-            Some(SignForm::Banner),
-            "{page:?}"
-        );
+        // ROUTE COMPLETE is a note; only the map badge marks the arrival.
+        assert_eq!(form(page, Sign::Arrived), None, "{page:?}");
         assert_eq!(form(page, Sign::None), None, "{page:?}");
     }
     assert_eq!(form(RidePage::Climb, at_rest), None);
@@ -276,6 +289,45 @@ fn every_ride_page_keeps_its_layout_under_a_sign_on_every_panel() {
                     view.prepare().check_layout();
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn the_way_to_a_start_is_a_chip_whose_words_and_arrow_stay_inside_it() {
+    let sign = Sign::ToStart {
+        towards: 5,
+        distance: Distance::from_mm(2_300_000),
+    };
+    for device in ALL {
+        assert!(place(sign, SignForm::Banner, false, device).is_none());
+        let at = &device.scaled;
+        let chip = Rect {
+            left: at.unit(8),
+            top: at.unit(22),
+            right: at.unit(8) + chip_width(at),
+            bottom: at.unit(22) + at.unit(crate::compose::tiles::chip::CHIP_UNITS),
+        };
+        let placed = place_chip(sign, chip, device).expect("a chip");
+        let bounds = placed.rect();
+        assert!(placed.glyph.is_none() && placed.pointer == Some(5));
+        assert!(
+            contains(chip, bounds),
+            "{bounds:?} leaves the chip's box {chip:?} on {:?}",
+            device.scaled
+        );
+        for label in &placed.lines {
+            let ink = Rect {
+                left: label.left,
+                top: label.top,
+                right: label.columns().end,
+                bottom: label.bottom(),
+            };
+            assert!(
+                contains(bounds, ink),
+                "{ink:?} leaves {bounds:?} on {:?}",
+                device.scaled
+            );
         }
     }
 }

@@ -461,7 +461,7 @@ pub enum Begin {
 }
 
 pub const RIDE_UNITS: u8 = 74;
-pub const JUST_RIDE_UNITS: u8 = 48;
+pub const JUST_RIDE_UNITS: u8 = 56;
 
 impl Begin {
     const fn units(self) -> usize {
@@ -604,25 +604,26 @@ impl LinkTo {
 pub enum Opens {
     Profile,
     Rides,
+    Routes,
 }
 
 pub const LINK_UNITS: u8 = 28;
-/// A plain link's height: two stack beside "Just ride".
-pub const PLAIN_LINK_UNITS: u8 = JUST_RIDE_UNITS / 2;
-const LINK_PAD: usize = 8;
+/// A plain link's height: three stack beside "Just ride".
+pub const PLAIN_LINK_UNITS: u8 = JUST_RIDE_UNITS / 3;
+const LINK_PAD: usize = 4;
 
 impl Opens {
-    const fn words(self) -> &'static [u8] {
-        match self {
-            Self::Profile => b"PROFILE",
-            Self::Rides => b"RIDES",
-        }
+    fn words(self) -> &'static [u8] {
+        // A match is a switch table, which the C606 keeps in internal RAM.
+        static WORDS: [&[u8]; 3] = [b"PROFILE", b"RIDES", b"ROUTES"];
+        WORDS[self as usize]
     }
 
     const fn page(self) -> Page {
         match self {
             Self::Profile => Page::Profile,
             Self::Rides => Page::Rides,
+            Self::Routes => Page::Routes,
         }
     }
 }
@@ -632,6 +633,7 @@ impl Arg for LinkTo {
         let opens = match raw & !Self::PLAIN {
             0 => Opens::Profile,
             1 => Opens::Rides,
+            2 => Opens::Routes,
             _ => return None,
         };
         Some(Self {
@@ -650,6 +652,8 @@ impl Arg for LinkTo {
             (Opens::Profile, true) => "PROFILE PLAIN",
             (Opens::Rides, false) => "RIDES",
             (Opens::Rides, true) => "RIDES PLAIN",
+            (Opens::Routes, false) => "ROUTES",
+            (Opens::Routes, true) => "ROUTES PLAIN",
         }
     }
 }
@@ -669,7 +673,17 @@ fn link(
     } else {
         let radius = (pill.height() / 2).min(at.unit(CARD_RADIUS));
         if focused {
-            ring(out, pill, radius, at, theme);
+            let width = at.unit(usize::from(LAYOUT.space.ring));
+            out.shape(Shape::Panel {
+                rect: Rect {
+                    left: pill.left.saturating_sub(width),
+                    top: pill.top.saturating_sub(width),
+                    right: pill.right + width,
+                    bottom: pill.bottom + width,
+                },
+                radius: radius + width,
+                color: theme.focus,
+            });
         }
         out.shape(Shape::Panel {
             rect: pill,
@@ -701,7 +715,7 @@ impl Tile for Link {
         let (pad, shapes, units) = if to.plain {
             (0, 0, PLAIN_LINK_UNITS)
         } else {
-            (LINK_PAD, 3, LINK_UNITS)
+            (LINK_PAD, 2, LINK_UNITS)
         };
         forms(&[Form {
             width: (2 * at.unit(pad) + words) as u16,

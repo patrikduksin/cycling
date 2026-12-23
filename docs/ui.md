@@ -91,13 +91,14 @@ zone 4 fill in black ink with a play disc, the name, `Today's workout ·
 1:04` and a strip of its steps, each as wide as it is long, as tall as it is
 hard and in its power zone's colour. "Just ride" sits under it. With nothing
 planned, one big Ride button. Under the start sits the row of links to the
-rider's pages, PROFILE and RIDES (`home::Link`, id 36): card-coloured pills
-sharing the row's width, or with a workout planned the words alone, one over
-the other, beside "Just ride", since that screen has no room under it and no
-shape left for a pill, in `focus` while one has the focus. Home opens on the
-card or on Ride every time, with a ring 2 px outside it; MOVE steps to "Just
-ride", then PROFILE, then RIDES, then the widget, and ACT or a tap runs what
-has the focus. The card starts
+rider's pages, PROFILE, RIDES and ROUTES (`home::Link`, id 36): card-coloured
+pills sharing the row's width, the focused one in a `focus` ring right
+against it (two shapes, so three pills fit the canvas), or with a workout
+planned the words alone, one over the other, beside "Just ride", since that
+screen has no room under it and no shape left for a pill, in `focus` while
+one has the focus. Home opens on the card or on Ride every time, with a ring
+2 px outside it; MOVE steps to "Just ride", then PROFILE, then RIDES, then
+ROUTES, then the widget, and ACT or a tap runs what has the focus. The card starts
 the workout, and Ride and "Just ride" start a ride with none, though one
 stays planned.
 There is no Ready page and no fix to wait for. Rolling off on Home starts
@@ -121,6 +122,21 @@ A ride has its start as the heading over one card of six rows, the name left
 in `note` and the value right in `LABEL`, like PROFILE's fields; the trash
 cue stands beside ACT. DELETE RIDE? is the shared question layout: heading,
 two lines of `note`, the red trash beside ACT and back beside BACK.
+
+ROUTES (`compose/builtin/routes.rs`, tiles in `compose/tiles/routes.rs`, ids
+72–75, rows in `screens/routes.rs`) has its heading with `3/5` right in
+`sub`, then a card per route, up to five: the name with its source at the
+right (GPX, STRAVA or SEG), over `42.1 km · 512 m` in `sub`,
+a `good` dot before the name of the route loaded, and the focused one ringed
+in `focus`. No routes yet over Add from the phone app stand in the first
+row's place. A route has its name as the heading with its source right, a
+card of DISTANCE, CLIMB and TO START (`2.3 km NE`, `Here` within 100 m, `No
+GPS` without a fix), then its outline north up in the box left over: a 3 px
+`info` line through up to 64 points read from the stored course, the start
+as a `good` disc and the rider as a `text` disc ringed in `bg` while the fix
+falls inside the box (`screens::routes::Outline`, painted row by row). The
+play cue stands beside ACT. The stored course keeps no heights, so there is
+no profile.
 
 The swipe-down sheet (`compose/tiles/sheet.rs`) paints its card in the
 look's own colours over the dimmed screen. It shows the brightness bar, lit
@@ -448,7 +464,7 @@ A screen's boxes come from its tree. The chrome over them, at scale 1:
 | --- | --- | --- |
 | `chrome::status_bar` | 0–21 | Ride mark (red dot and REC, or amber bars and PAUSED), page dots, then GPS, battery and clock on the right. No divider. A tree with a status tile places the bar itself. |
 | `chrome::content` | 24–319 | Below the bar and the black under it. |
-| `chrome::toast_band` | 280–319 | The toast pill sits at 282–311. Trees keep their least important reading, or nothing, here. |
+| `chrome::toast_band` | 280–319 | The toast pill sits at 282–311, a two-line one at 282–318. Trees keep their least important reading, or nothing, here. |
 
 The screen margin is 10 px. Text inside a card is inset 16 px. Cards are 8 px
 apart.
@@ -491,7 +507,11 @@ item that does not fit is left out. Items never overlap. While recording,
 every combination fits.
 
 Messages appear as toasts: a `RAISED` pill with a tone dot and `BODY` text,
-centred over the bottom of the content.
+centred over the bottom of the content. A toast may carry a second line in
+`TAG` under its words, 4 px below them, with the dot beside the words: the
+pill grows to 37 px and still ends inside the band, so it covers nothing a
+one-line toast does not. Only ROUTE COMPLETE has one, its course's length
+and time (`5.3 KM · 12:04`); `BODY` has no middle dot, `TAG` does.
 
 | Tone | Dot | Used for |
 | --- | --- | --- |
@@ -568,7 +588,7 @@ looks. Its digits jump to each new distance: 10 m steps under 1 km, then
 | Form | Where | Box | Content |
 | --- | --- | --- | --- |
 | Banner | Main and climb | Rows 22 to 104, full width, square corners | The glyph, then the distance in `SIGN_50` with its unit in `SIGN_20`; off course a second line TURN BACK in `SIGN_18`; arrived ARRIVED in `SIGN_27`; turn around the U-turn glyph and TURN over AROUND in `SIGN_27` on baselines 58 and 86 (`SIGN_20` on 56 and 78 in the badge) |
-| Chip | Main, at rest | `RAISED` where the main page's tree places it, under the time; 28 tall, radius 8, as wide as its text; the glyph on a 28 × 28 turn-fill square | The distance in `SIGN_20`, its unit in `SIGN_13` `MUTED` |
+| Chip | Main, at rest, and on the way to the course's start | `RAISED` under the top line, 8 units in from the left (`compose/builtin/ride_main.rs`, on a course only); 28 tall, radius 8, as wide as its text; the glyph on a 28 × 28 turn-fill square, or on the way to a start a white arrow turned to the start from the heading (north up without one) | The distance in `SIGN_20`, its unit in `SIGN_13` `MUTED` |
 | Badge | The map | At (8, 30), 60 tall, radius 12, as wide as its text | The banner at 60/82 of its size |
 
 Fills are `#0a6fe0` for a turn, `#d67400` off course and turn around, and
@@ -586,11 +606,12 @@ corner (`AVG 200`, `AVG 28.4`); grade, climb, distance and NP do not. Without a
 radar the grid spans the whole panel; beside one it re-tiles right of the
 strip. A field's look is measured on the widest text it and its average can
 show, so a number never changes size mid-ride. On a
-course the time and the chip sit above the banner's bottom edge, which a test
-holds on every panel. When main shows the ride's totals after arriving, the
-banner's room replaces the time; the captions are `TOTAL_11`, distance
-`TOTAL_60`, ride time `VALUE` and the three averages `TOTAL_30` at left,
-centre and right. A toast may cover the lower line for a moment.
+course the chip's row sits under the top line and the grid shares the rest.
+Main no longer shows the ride's totals on arriving: the screen format keeps
+the ARRIVED flag and the `total` tile for screens the phone sends, but VANA
+never raises it, and ROUTE COMPLETE is a toast instead, with the course's
+length and time on its second line. A toast may cover the lower line for a
+moment.
 
 ## Charts
 
@@ -657,6 +678,10 @@ draws them with this geometry:
   radar strip, whichever way the junction lies. The junction ring
   (`#101012` 12 px, `AMBER` 10 px, black 5.5 px, white 3.5 px) shows while
   it is on the map.
+- **To the start.** While a course is loaded and not yet joined,
+  and the rider is more than 100 m from its start, the same chevrons and
+  ring point to and mark the course's start instead of a junction. They go
+  once following starts.
 - **Before following starts.** Up to eight 2 px `#04264c` chevrons, 7 px
   wide and 3.5 px deep, sit on the course ahead every 25 m along it, counted
   from its end, or every second, fourth and so on of those, the fewest that

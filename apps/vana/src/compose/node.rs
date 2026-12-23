@@ -16,11 +16,15 @@ impl Flags {
     pub const RADAR: Self = Self(2);
     pub const WORKOUT: Self = Self(4);
     pub const ARRIVED: Self = Self(8);
-    const ALL: [(Self, &'static str); 4] = [
+    /// A segment is armed or under way, so its page joins the deck. Not a
+    /// condition a tree names: `When` holds only the four above.
+    pub const SEGMENT: Self = Self(16);
+    const ALL: [(Self, &'static str); 5] = [
         (Self::COURSE, "COURSE"),
         (Self::RADAR, "RADAR"),
         (Self::WORKOUT, "WORKOUT"),
         (Self::ARRIVED, "ARRIVED"),
+        (Self::SEGMENT, "SEGMENT"),
     ];
 
     pub const fn bits(self) -> u8 {

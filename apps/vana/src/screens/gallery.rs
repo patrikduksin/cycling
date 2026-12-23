@@ -4,6 +4,7 @@ use super::phone::Shown;
 use super::power::Sheet;
 use super::ride::{ClimbLent, RidePage};
 use super::rides::At;
+use super::segment::samples as segment_samples;
 use super::sensors::Menu;
 use super::workout::{Page, View};
 use crate::clock::Local;
@@ -154,7 +155,110 @@ const PAGES: &[(&str, &str, Fill)] = &[
     ("rides", "ride", |v| rides(v, At::Ride, 9)),
     ("rides", "unsaved", |v| rides(v, At::Ride, 1)),
     ("rides", "delete", |v| rides(v, At::Asking, 9)),
+    ("routes", "empty", |v| routes(v, super::routes::At::List, 0)),
+    ("routes", "three", |v| routes(v, super::routes::At::List, 3)),
+    ("routes", "full", |v| routes(v, super::routes::At::List, 5)),
+    ("routes", "route", |v| {
+        routes(v, super::routes::At::Route, 3)
+    }),
+    ("segment-offer", "offer", |v| {
+        ride(v, RidePage::Main, Status::Recording);
+        v.show_segment(leak(segment_samples::offer()));
+    }),
+    ("ride-segment", "ahead", |v| {
+        ride_segment(v, Some(-8_400), false)
+    }),
+    ("ride-segment", "behind", |v| {
+        ride_segment(v, Some(12_300), false)
+    }),
+    ("ride-segment", "no-pr", |v| ride_segment(v, None, false)),
+    ("ride-segment", "armed", |v| ride_segment(v, None, true)),
+    ("ride-segment", "radar", |v| {
+        v.radar_paired = true;
+        ride_segment(v, Some(-8_400), false);
+    }),
+    ("ride-main", "segment-pr", |v| {
+        ride(v, RidePage::Main, Status::Recording);
+        let note = super::segment::Note {
+            elapsed_ms: 252_000,
+            pr_ms: Some(260_000),
+            delta_ms: Some(-8_000),
+            distance_m: 1_200,
+        };
+        v.toast = Some(note.toast());
+    }),
 ];
+
+/// The segment page on OLD LA HONDA, `delta_ms` against its PR (none
+/// without one), or before its start line when `armed`.
+fn ride_segment(view: &mut View<'static>, delta_ms: Option<i64>, armed: bool) {
+    ride(view, RidePage::Segment, Status::Recording);
+    let mut shown = segment_samples::shown(delta_ms, false);
+    if delta_ms.is_none() {
+        shown.pr_ms = None;
+    }
+    if armed {
+        shown.pr_ms = Some(260_000);
+        shown.live = None;
+    }
+    view.show_segment(leak(shown));
+    view.compose_main();
+    let rect = view
+        .composed()
+        .and_then(|laid| laid.box_of(crate::compose::registry::SEGMENT_PROFILE));
+    if let Some(rect) = rect {
+        let along = shown.live.map_or(0.0, |live| live.along_m as f32);
+        shown.profile.lay(&segment_samples::path(), along, rect);
+    }
+    view.show_segment(leak(shown));
+}
+
+/// The ROUTES page at `at` over `count` routes, the second loaded and
+/// opened, its outline a loop north-east of a rider 2 km away.
+fn routes(view: &mut View<'static>, at: super::routes::At, count: usize) {
+    use super::routes::{Facts, Outline, Shown, Start, Tag};
+    use vana_domain::ride::course::Point;
+    let route = |n: usize| {
+        let mut facts = Facts::EMPTY;
+        facts.distance_m = 42_100 + n as u32 * 7_300;
+        facts.ascent_m = 512 - n as u32 * 90;
+        facts.tag = [Tag::Gpx, Tag::Strava, Tag::Segment][n % 3];
+        facts.active = n == 1;
+        facts.set_name(["Morning loop", "Col de la Croix-de-Fer", "Lakeside"][n % 3]);
+        facts
+    };
+    let points: std::vec::Vec<Point> = (0..24)
+        .filter_map(|n| {
+            let turn = n as f32 / 24.0 * core::f32::consts::TAU;
+            Point::new(
+                476_000_000 + (libm::sinf(turn) * 150_000.0) as i32,
+                85_000_000 + (libm::cosf(turn) * 250_000.0) as i32,
+            )
+        })
+        .collect();
+    let shown = |outline| Shown {
+        at,
+        rows: (0..count).map(route).collect(),
+        focus: 1.min(count.saturating_sub(1)),
+        route: route(1),
+        start: Start::Away {
+            metres: 2_300,
+            towards: "NE",
+        },
+        outline,
+    };
+    view.page = Page::Routes;
+    view.show_routes(leak(shown(Outline::EMPTY)));
+    view.compose_main();
+    let rect = view
+        .composed()
+        .and_then(|laid| laid.box_of(crate::compose::registry::ROUTE_MAP));
+    let mut outline = Outline::EMPTY;
+    if let Some(rect) = rect {
+        outline.lay(&points, Some((475_900_000, 84_800_000)), rect);
+    }
+    view.show_routes(leak(shown(outline)));
+}
 
 /// The RIDES page at `at` over `count` rides, the second focused; a single
 /// ride is one the phone has not confirmed.

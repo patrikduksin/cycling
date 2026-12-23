@@ -61,6 +61,12 @@ pub enum Step {
     SaveLog,
     /// Send the log to the cloud, if `Ship` says it is due.
     ShipLog(Ship),
+    /// Queue Strava's next request, if one is due (`strava_pass`).
+    StravaNext,
+    StravaRefresh,
+    StravaRead(String),
+    StravaUpload { name: String, sha: String, fit: Vec<u8> },
+    StravaPoll { sha: String, upload: u64 },
 }
 
 impl Step {
@@ -127,8 +133,11 @@ pub struct Job {
     moved: bool,
     /// The app is on screen: no wake's time runs out under it.
     pub shown: bool,
-    /// Uploads this job has sent directly once: a second try waits for the next job.
-    tried: HashSet<String>,
+    /// Uploads this job has sent directly once, and Strava's requests: a
+    /// second try waits for the next job.
+    pub(crate) tried: HashSet<String>,
+    /// Strava asked to wait, or did not answer: nothing more goes to it in this job.
+    pub(crate) strava_stop: bool,
 }
 
 impl Job {
@@ -200,9 +209,15 @@ impl Job {
 /// The steps of one pass: `Plan` adds the device's, and asks the cloud
 /// once the device's files are pulled. Each upload gets its background
 /// fetch before it is sent directly: a wake that ends under the direct
-/// request still leaves the fetch to land it.
+/// request still leaves the fetch to land it. Strava's work comes last.
 pub fn pass() -> Job {
-    Job::new([Step::Load, Step::ReadLog, Step::Events, Step::Plan, Step::Pending, Step::SendNow, Step::Release, Step::Done])
+    Job::new([Step::Load, Step::ReadLog, Step::Events, Step::Plan, Step::Pending, Step::SendNow, Step::Release, Step::Done, Step::StravaNext])
+}
+
+/// Strava's work alone, as the app on screen moves it on: the module's
+/// events first, for the clock its budget is counted by.
+pub fn strava() -> Job {
+    Job::new([Step::Events, Step::Load, Step::StravaNext])
 }
 
 pub fn forget() -> Job {
@@ -358,6 +373,7 @@ impl Vana {
                 }
             }
             Step::Plan => self.plan(key),
+            Step::StravaNext => self.strava_next(key),
             Step::OpenChannel if self.companion.link.ready() => self.job(key).reached = true,
             Step::Release if self.companion.held || self.companion.link.channel().is_none() => {}
             Step::Ack(_) if self.job(key).incomplete => {}
@@ -451,7 +467,10 @@ impl Vana {
                 self.log.unsaved = false;
                 storage("fs.atomicWriteFile", json!({ "path": crate::diag::FILE, "bytes": self.log.bytes() }))
             }
-            Step::SendNow | Step::Pending | Step::Mark(..) | Step::Rebase | Step::Plan | Step::Done | Step::ShipLog(_) => return Ok(None),
+            Step::StravaRefresh | Step::StravaRead(_) | Step::StravaUpload { .. } | Step::StravaPoll { .. } => return Ok(self.strava_start(step)),
+            Step::SendNow | Step::Pending | Step::Mark(..) | Step::Rebase | Step::Plan | Step::Done | Step::ShipLog(_) | Step::StravaNext => {
+                return Ok(None)
+            }
         }))
     }
 
@@ -476,7 +495,10 @@ impl Vana {
     fn finish(&mut self, key: &str, step: Step, outcome: Outcome) -> Result<(), Stop> {
         let mut then = Vec::new();
         match step {
-            Step::SendNow | Step::Pending | Step::Mark(..) | Step::Rebase | Step::Plan | Step::Done | Step::ShipLog(_) => {}
+            Step::SendNow | Step::Pending | Step::Mark(..) | Step::Rebase | Step::Plan | Step::Done | Step::ShipLog(_) | Step::StravaNext => {}
+            step @ (Step::StravaRefresh | Step::StravaRead(_) | Step::StravaUpload { .. } | Step::StravaPoll { .. }) => {
+                then = self.strava_finish(key, step, outcome);
+            }
             Step::ReadLog => {
                 let kept = storage_reply(outcome).ok().and_then(|v| B64.decode(v["base64"].as_str()?).ok()).unwrap_or_default();
                 self.log.merge(&kept);
@@ -875,6 +897,7 @@ impl Vana {
         if let Some(Step::Put(upload)) = &job.wait {
             self.puts_in_flight.remove(&upload.id());
         }
+        self.let_go_strava(job.wait.as_ref());
     }
 
     fn refuse_ride(&mut self, name: String, why: String) -> Vec<Step> {
@@ -931,6 +954,9 @@ fn logged(step: &Step) -> Option<String> {
         Step::Release => "close the channel".into(),
         Step::Upload(u) => format!("upload {}", u.id()),
         Step::Put(u) => format!("upload {} now", u.id()),
+        Step::StravaRefresh => "refresh the Strava token".into(),
+        Step::StravaUpload { name, .. } => format!("upload {name} to Strava"),
+        Step::StravaPoll { upload, .. } => format!("ask Strava about upload {upload}"),
         _ => return None,
     })
 }

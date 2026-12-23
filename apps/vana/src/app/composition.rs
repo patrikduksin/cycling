@@ -13,7 +13,6 @@ use crate::screens::workout::Page;
 use device_api::ant::Ant;
 use device_api::input::Role;
 use firmware_services::why;
-use vana_domain::ride::course::nav::Sign;
 
 pub(super) struct Composition {
     laids: Option<Laids>,
@@ -57,13 +56,15 @@ impl Runtime {
     #[inline(never)]
     pub(super) fn compose(&mut self, radar: bool, now: u64) {
         let course = self.course().is_some();
-        let arrived = course && super::course::sign_of(&self.track, now) == Sign::Arrived;
         let workout = self
             .training
             .player
             .as_ref()
             .is_some_and(|player| !player.done());
-        let flags = main_flags(course, radar, workout, arrived);
+        let mut flags = main_flags(course, radar, workout, false);
+        if self.segment_on() {
+            flags = flags.with(crate::compose::node::Flags::SEGMENT);
+        }
         let shown = self.screen_id();
         let changed = super::overrides::shown(&self.overrides);
         let sheet = self.sheet_facts(now);
@@ -259,6 +260,7 @@ impl Runtime {
             Page::Sensors => self.open_sensors(ant, now),
             Page::Profile => self.open_profile_page(),
             Page::Rides => self.open_rides_page(),
+            Page::Routes => self.open_routes_page(),
             page => self.navigation.go(To::Page(page)),
         }
     }
@@ -289,6 +291,7 @@ impl Runtime {
                 .map_or(ScreenId::PhoneWindow, |shown| shown.screen()),
             ScreenId::ProfileView => self.profile_shown().screen(),
             ScreenId::RidesList => self.rides_screen(),
+            ScreenId::RoutesList => self.routes_screen(),
             id => id,
         }
     }
@@ -297,6 +300,7 @@ impl Runtime {
         match self.navigation.page() {
             Page::Format => self.format.shows().asks(),
             Page::Home if self.training.today.is_some() => Asks::Plan,
+            Page::Ride if self.segment_asks() => Asks::Question,
             _ => Asks::Own,
         }
     }
@@ -365,6 +369,8 @@ impl<A: Ant> Owners for Carried<'_, A> {
             (Page::Phone, act) if !held => runtime.phone_page_act(act),
             (Page::Profile, act) if !held => runtime.profile_page_act(act, self.now),
             (Page::Rides, act) if !held => runtime.rides_page_act(act, self.now),
+            (Page::Routes, act) if !held => runtime.routes_page_act(act, self.now),
+            (Page::Ride, OnPage::Answer(yes)) if !held => runtime.answer_segment(yes),
             _ => why!("compose.unowned", act),
         }
     }
@@ -373,6 +379,7 @@ impl<A: Ant> Owners for Carried<'_, A> {
         let runtime = &mut *self.runtime;
         match runtime.navigation.page() {
             Page::Rides if !self.held => runtime.rides_list_act(act),
+            Page::Routes if !self.held => runtime.routes_list_act(act),
             _ => why!("compose.unowned", act),
         }
     }

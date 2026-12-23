@@ -215,7 +215,13 @@ the course left off, at the same scale and with the puck in the same place.
 When the junction is off the map the chevrons point to where that line
 leaves it, clear of the puck, the badge and a radar strip whichever way it
 lies; the ringed junction shows once it is on the map, and the route goes on
-from there, and only forward. Arrived, the badge is green.
+from there, and only forward. Arrived, the badge is green for 5 s, then
+gone.
+
+On the way to the course's start (see [Routes](#routes)), before
+following starts and while the rider is more than 100 m from it, the same
+amber chevrons lead to the start and the start is ringed once it is on the
+map. They go once following starts.
 
 Without a course loaded, the map draws the ride's own track behind the
 rider in a thinner, dimmer blue. A loaded course not being followed, before
@@ -241,9 +247,15 @@ following the course; a tap does nothing, so rain or a glove cannot.
 
 ### Course
 
-The phone page loads a course: a GPX track or route, up to 4 MB, which VANA
-keeps on its memory card until the next one replaces it or the page clears
-it. Riding along the course in its direction, within 25 m of it for a few
+VANA keeps a library of up to five courses on its memory card, each a GPX
+track or route of up to 4 MB, with its name, distance, ascent and start. One
+of them is the course loaded, which everything below follows; selecting
+another loads it, and removing the loaded one leaves none. The phone adds
+and removes courses; adding a sixth, it asks which one to replace. The
+device's own phone page loads one course: it joins the library as the
+loaded course, in place of the loaded one when five are kept, and clearing
+it on the page removes it from the library. A course kept before the
+library is its first course, loaded as before. Riding along the course in its direction, within 25 m of it for a few
 fixes, follows it: FOLLOWING COURSE and the rising cue.
 Crossing it, or riding it the wrong way, follows nothing, and a course far
 from the ride says nothing. Riding the wrong way within 25 m of it for three
@@ -326,13 +338,15 @@ eight or an out-and-back does, the turns are those of the pass the rider is
 on. A course with more than 1,024 turns sounds them to its end.
 
 While a course is loaded, the data pages show one sign for it, as the mockups
-in `docs/design/course-navigation` draw it, and main takes the mockups'
-course layout ([UI](ui.md#course-sign) gives both): elapsed time and grade
-on top, then a smaller speed, and power, heart rate and the lower line
-further down. A band across the top of the page belongs to the sign, so the
-sign comes and goes without moving or resizing a reading. A ride without a
-course keeps the main page with the large speed.
+in `docs/design/course-navigation` draw it ([UI](ui.md#course-sign)), and
+main keeps a row for the chip under its top line, so the grid is a little
+shorter on a course ride than without one.
 
+- **To the start.** A course loaded and not yet joined, with the
+  rider more than 100 m from its start: main's chip shows a white arrow
+  turned to the start from the rider's heading (north up before there is
+  one) and how far it is (`2.3 KM`). Climb shows nothing; the map points to
+  the start. It goes once following starts.
 - **At rest** (following, no turn near), main shows a chip under the time: the
   next turn's arrow on a blue square and how far it is (`6.4 KM`), or a flag
   and the distance to the end after the last turn. Climb shows nothing.
@@ -348,10 +362,13 @@ course keeps the main page with the large speed.
 - **Turn around.** Before following starts, riding against the course beside
   it turns the banner amber with the U-turn arrow and TURN over AROUND, on
   main and climb, and as the map's badge. It sounds nothing.
-- **Arrived.** For 60 s after the end, the banner is green with a flag and
-  ARRIVED, and main shows the ride's totals instead of live readings:
-  DISTANCE, RIDE TIME, then AVG KM/H, AVG W and AVG BPM. Then the sign is
-  gone.
+- **Arrived.** At the end the arrival chime sounds and a toast says ROUTE
+  COMPLETE for 5 s, on every ride page, with a second line under it: the
+  course's length to 0.1 km and the time taken on it since following began,
+  `5.3 KM · 12:04` (m:ss under an hour, `0:42` under a minute, h:mm:ss
+  from an hour). A course of unknown length shows the time alone. The
+  readings stay live and the ride records on;
+  the map's badge is green for those 5 s, then the sign is gone.
 
 Tapping the banner or the chip opens the map page. With a radar paired
 the sign moves right with the page body, and the radar always keeps its
@@ -496,9 +513,9 @@ Home ── MOVE to PROFILE, ACT ──> PROFILE ── ACT on a field ──> e
   └────────────────────────────────┘         └──── BACK ────────┤ MOVE: down a step
 ```
 
-PROFILE sits under Ride on Home beside RIDES, or beside "Just ride" over
-RIDES with a workout planned; Home still opens on its start, and MOVE from
-Ride reaches PROFILE first, then RIDES. The page lists AGE, WEIGHT, FTP and
+PROFILE sits under Ride on Home beside RIDES and ROUTES, or beside "Just
+ride" over RIDES and ROUTES with a workout planned; Home still opens on its
+start, and MOVE from Ride reaches PROFILE first, then RIDES, then ROUTES. The page lists AGE, WEIGHT, FTP and
 PHONE (NOT PAIRED, PAIRED or CONNECTED) over the seven power zones as watt
 ranges with their names (Z1 RECOVERY 0-118 W to Z7 ANAEROBIC 259+ W at FTP
 215), then the heart rates: MAX HR and LTHR once an age is set, LTHR alone
@@ -524,8 +541,9 @@ Home ── MOVE to RIDES, ACT ──> RIDES ── ACT on a ride ──> the ri
   └──────────────────────────────┘       └──────────────────┘          BACK: the ride
 ```
 
-RIDES sits beside PROFILE under Ride on Home, or under PROFILE beside "Just
-ride" with a workout planned. MOVE from Ride reaches PROFILE, then RIDES. It
+RIDES sits between PROFILE and ROUTES under Ride on Home, or between them
+beside "Just ride" with a workout planned. MOVE from Ride reaches PROFILE,
+then RIDES. It
 opens from Home only, so never during a ride. It lists the rides the journals
 keep, on the card and in internal flash, newest first: each row has the
 start in the device's zone (Tue 15 Dec 9:30, or No date for a ride with
@@ -554,6 +572,39 @@ the ride leaves RIDES and the device's list for the phone; the phone app
 keeps showing it, marked On phone. The newest three card rides always stay,
 and so does every ride the phone has not saved (see
 [ride recording](ride-recording.md#rides-kept-on-the-phone)).
+
+## Routes
+
+```text
+Home ── MOVE to ROUTES, ACT ──> ROUTES ── ACT on a route ──> the route ── ACT (RIDE) ──> the ride, on main
+  ^                               │ BACK   ^                   │ BACK
+  └───────────────────────────────┘        └───────────────────┘
+```
+
+ROUTES is a pre-ride page: it sits last of the links under Ride on Home, or
+beside "Just ride" with a workout planned, and opens from Home only, so a
+recording ride never changes its course here. It lists the courses the
+library keeps, up to five, with `3/5` in the heading: each row has the name,
+its source (GPX, STRAVA or SEG), the distance to a tenth of a km and the
+climb (`42.1 km · 512 m`), and a dot marks the one loaded. It opens on the
+one loaded. MOVE walks the rows and wraps, ACT or a tap opens the focused
+route, and BACK returns Home. With none it says No routes yet and Add from
+the phone app: routes come from the phone app's courses (see
+[Connect phone](#connect-phone)).
+
+A route shows its outline north up, with the start as a green dot and the
+rider's dot while there is a fix near enough to fall inside it, then its
+distance, climb, and the way to its start: how far and the compass point
+(`2.3 km NE`), Here within 100 m, or No GPS without a fix. BACK returns to
+ROUTES. ACT (RIDE, play cue) loads it as the course and starts the ride at
+once, as Home's Ride does, and main shows; until the rider joins it, main
+and the map point to its start (see [Course](#course)). A route that cannot
+be read says NOT LOADED and nothing starts.
+
+The stored course keeps no heights, so a route shows no elevation profile.
+There is no REVERSE: a course ridden the other way needs its turns found
+again from the thinned stored points, which names them roughly, and the
+time that takes on the device is not yet measured.
 
 ## Connect phone
 

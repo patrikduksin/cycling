@@ -96,6 +96,18 @@ impl Runtime {
             }
             return self.phone_command(operation, argument, output);
         }
+        if domain == Some("COURSE") {
+            if named.is_some() || bound.is_some() {
+                return "INVALID";
+            }
+            return self.course_command(operation, argument, bulk, now, output);
+        }
+        if domain == Some("SEGMENT") {
+            if named.is_some() || argument.is_some() || bound.is_some() {
+                return "INVALID";
+            }
+            return self.segment_command(operation, bulk, now, output);
+        }
         if domain == Some("RADAR") {
             if named.is_some() || argument.is_some() || bound.is_some() {
                 return "INVALID";
@@ -330,6 +342,190 @@ impl Runtime {
             "ACCEPTED"
         } else {
             "OK"
+        }
+    }
+
+    /// `COURSE` lists the kept courses: the active id (0 for none), then
+    /// each as `id:slot:distance_m:ascent_m:source:NAME`, names with `_`
+    /// for spaces. `COURSE SELECT <id>|NONE` makes it the loaded course,
+    /// as the device's ROUTES page will.
+    fn course_command(
+        &mut self,
+        operation: Option<&str>,
+        argument: Option<&str>,
+        bulk: &mut impl ReadWrite,
+        now: u64,
+        output: &mut impl Write,
+    ) -> &'static str {
+        use vana_domain::kept::library::Refusal;
+        match (operation, argument) {
+            (None, None) => {}
+            (Some("SELECT"), Some(id)) => {
+                let id = match id {
+                    "NONE" => None,
+                    id => match id.parse::<u32>() {
+                        Ok(id) => Some(id),
+                        Err(_) => return "INVALID",
+                    },
+                };
+                if self.recorder_busy() {
+                    return "BUSY";
+                }
+                return match self.select_course(bulk, id, now) {
+                    Ok(()) => "ACCEPTED",
+                    Err(Refusal::Unknown | Refusal::Full) => "INVALID",
+                    Err(Refusal::Store(error)) => {
+                        // By StoreError. A match is a switch table, which the
+                        // C606 keeps in internal RAM.
+                        static ANSWERS: [&str; 5] = ["STATE", "STATE", "STATE", "FOREIGN", "STATE"];
+                        ANSWERS[error as usize]
+                    }
+                };
+            }
+            _ => return "INVALID",
+        }
+        let Some(library) = self.courses() else {
+            return "STATE";
+        };
+        let store = self
+            .track
+            .as_deref()
+            .map_or("none", |t| t.kept.store.name());
+        let active = library.active().map_or(0, |entry| entry.id);
+        let mut result = write!(output, "store={store} active={active} courses=");
+        for (k, entry) in library.entries().iter().enumerate() {
+            let comma = if k > 0 { "," } else { "" };
+            result = result.and_then(|()| {
+                write!(
+                    output,
+                    "{comma}{}:{}:{}:{}:{}:",
+                    entry.id,
+                    entry.files.number(),
+                    entry.distance_m,
+                    entry.ascent_m,
+                    entry.source.name()
+                )
+            });
+            for c in entry.name().chars() {
+                result = result.and_then(|()| output.write_char(if c == ' ' { '_' } else { c }));
+            }
+        }
+        match result {
+            Ok(()) => "OK",
+            Err(_) => "OUTPUT",
+        }
+    }
+
+    /// `SEGMENT` reports the kept segments and the live one: `store=
+    /// segments= state=`, then for an offer or attempt its `id=` and
+    /// `name=` (`_` for spaces), an attempt's `elapsed_ms= along_m=
+    /// to_go_m= delta_ms= grade_tenths=` and a finish's `elapsed_ms=
+    /// distance_m= pr_delta_ms=` (`none` when unknown). `SEGMENT ACCEPT`
+    /// and `SEGMENT DISCARD` answer the offer, or stop the attempt, as the
+    /// device's buttons will.
+    fn segment_command(
+        &mut self,
+        operation: Option<&str>,
+        bulk: &mut impl ReadWrite,
+        now: u64,
+        output: &mut impl Write,
+    ) -> &'static str {
+        use vana_domain::ride::segment::State;
+        match operation {
+            None => {}
+            Some("ACCEPT") => {
+                return match self.accept_segment(bulk) {
+                    Ok(()) => "ACCEPTED",
+                    Err(answer) => answer,
+                };
+            }
+            Some("DISCARD") => {
+                return if self.discard_segment() {
+                    "ACCEPTED"
+                } else {
+                    "STATE"
+                };
+            }
+            _ => return "INVALID",
+        }
+        let (Some(state), Some(index)) = (self.segment(), self.segments()) else {
+            return "STATE";
+        };
+        let store = self
+            .segments
+            .as_deref()
+            .map_or("none", |work| work.kept.store.name());
+        let mut result = write!(output, "store={store} segments={}", index.entries().len());
+        // Each arm writes its own word: a table of them is a switch table,
+        // which the C606 keeps in internal RAM.
+        let place = match *state {
+            State::Idle => {
+                result = result.and_then(|()| output.write_str(" state=idle"));
+                None
+            }
+            State::Offered(offer) => {
+                result = result.and_then(|()| output.write_str(" state=offered"));
+                Some(offer.segment)
+            }
+            State::Armed(offer) => {
+                result = result.and_then(|()| output.write_str(" state=armed"));
+                Some(offer.segment)
+            }
+            State::Active(attempt) => {
+                result = result.and_then(|()| output.write_str(" state=active"));
+                Some(attempt.segment)
+            }
+            State::Finished(finish) => {
+                result = result.and_then(|()| output.write_str(" state=finished"));
+                Some(finish.segment)
+            }
+            State::Abandoned { segment, .. } => {
+                result = result.and_then(|()| output.write_str(" state=abandoned"));
+                Some(segment)
+            }
+        };
+        if let Some(summary) = place.and_then(|place| self.segment_summary(place)) {
+            result = result.and_then(|()| write!(output, " id={} name=", summary.id));
+            for c in summary.name().chars() {
+                result = result.and_then(|()| output.write_char(if c == ' ' { '_' } else { c }));
+            }
+        }
+        struct Or<T>(Option<T>);
+        impl<T: core::fmt::Display> core::fmt::Display for Or<T> {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                match &self.0 {
+                    Some(value) => value.fmt(f),
+                    None => f.write_str("none"),
+                }
+            }
+        }
+        if let Some(live) = self.segment_live(now) {
+            result = result.and_then(|()| {
+                write!(
+                    output,
+                    " elapsed_ms={} along_m={} to_go_m={} delta_ms={} grade_tenths={}",
+                    live.elapsed_ms,
+                    live.along_m,
+                    live.to_go_m,
+                    Or(live.delta_ms),
+                    Or(live.grade_tenths)
+                )
+            });
+        }
+        if let State::Finished(finish) = *state {
+            result = result.and_then(|()| {
+                write!(
+                    output,
+                    " elapsed_ms={} distance_m={} pr_delta_ms={}",
+                    finish.elapsed_ms,
+                    finish.distance_m,
+                    Or(finish.pr_delta_ms)
+                )
+            });
+        }
+        match result {
+            Ok(()) => "OK",
+            Err(_) => "OUTPUT",
         }
     }
 

@@ -41,23 +41,28 @@ pub enum Page {
     Profile,
     /// The kept rides, one of them, and the question that deletes it.
     Rides,
+    /// The courses kept, and one of them to ride.
+    Routes,
 }
 
 impl Page {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Boot => "boot",
-            Self::Format => "format",
-            Self::Home => "home",
-            Self::Sensors => "sensors",
-            Self::Ride => "ride",
-            Self::EndRide => "end_ride",
-            Self::Done => "ride_done",
-            Self::LoseRides => "lose_rides",
-            Self::Phone => "phone",
-            Self::Profile => "profile",
-            Self::Rides => "rides",
-        }
+    pub fn name(self) -> &'static str {
+        // A match is a switch table, which the C606 keeps in internal RAM.
+        static NAMES: [&str; 12] = [
+            "boot",
+            "format",
+            "home",
+            "sensors",
+            "ride",
+            "end_ride",
+            "ride_done",
+            "lose_rides",
+            "phone",
+            "profile",
+            "rides",
+            "routes",
+        ];
+        NAMES[self as usize]
     }
 }
 
@@ -111,6 +116,11 @@ pub(super) enum Extra<'a> {
     Profile(Option<super::profile::Field>, super::sheet::PhoneRow),
     /// The RIDES page, refreshed by the runtime before the frame.
     Rides(&'a super::rides::Shown),
+    /// The ROUTES page, refreshed by the runtime before the frame.
+    Routes(&'a super::routes::Shown),
+    /// The live segment's offer or page, refreshed by the runtime before
+    /// the frame.
+    Segment(&'a super::segment::Shown),
 }
 
 /// `$name` is the variant's field, or none when `$pat` is another variant.
@@ -138,6 +148,8 @@ impl<'a> Extra<'a> {
         phone -> super::phone::Shown = Self::Phone(shown) => *shown;
         profile_editing -> (Option<super::profile::Field>, super::sheet::PhoneRow) = Self::Profile(editing, phone) => (*editing, *phone);
         rides -> &'a super::rides::Shown = Self::Rides(shown) => *shown;
+        routes -> &'a super::routes::Shown = Self::Routes(shown) => *shown;
+        segment -> &'a super::segment::Shown = Self::Segment(shown) => *shown;
     }
 }
 
@@ -175,6 +187,8 @@ enum Painted<'v> {
     Home(&'v super::home::Strip),
     Map(Option<&'v ride::FilledMap<'v>>),
     Done(&'v super::done::Done),
+    Route(&'v super::routes::Outline),
+    Segment(&'v super::segment::Profile),
 }
 
 impl<'v> Painted<'v> {
@@ -182,6 +196,7 @@ impl<'v> Painted<'v> {
         climb -> &'v ClimbFrame = Self::Climb(frame) => *frame;
         chart -> &'v ride::WorkoutChart = Self::Workout(chart) => *chart;
         map -> Option<&'v ride::FilledMap<'v>> = Self::Map(map) => *map;
+        segment -> &'v super::segment::Profile = Self::Segment(profile) => *profile;
     }
 }
 
@@ -194,7 +209,13 @@ impl Extra<'_> {
             Self::Map(map) => Painted::Map(map.as_ref()),
             Self::Home(home) => Painted::Home(&home.strip),
             Self::Sensors(_) | Self::Phone(_) | Self::Profile(..) | Self::Rides(_) => Painted::None,
+            Self::Routes(shown) => match shown.at {
+                super::routes::At::Route => Painted::Route(&shown.outline),
+                super::routes::At::List => Painted::None,
+            },
             Self::Done(done) => Painted::Done(done),
+            Self::Segment(shown) if shown.offer => Painted::None,
+            Self::Segment(shown) => Painted::Segment(&shown.profile),
         }
     }
 }
@@ -275,6 +296,9 @@ impl<'v> Scene<'v> {
                 if let (Painted::Home(strip), Some(theme)) = (self.painted, self.theme) {
                     strip.paint(theme, &mut row.plain());
                 }
+                if let (Painted::Route(outline), Some(theme)) = (self.painted, self.theme) {
+                    outline.paint(theme, &mut row.plain());
+                }
             }
             Kind::Ride(page) => ride::paint(self, page, row),
         }
@@ -341,6 +365,17 @@ impl<'v> Scene<'v> {
         self.shown(self.painted.map(), "map", None)
     }
 
+    pub(super) fn segment(&self) -> &'v super::segment::Profile {
+        self.shown(self.painted.segment(), "segment profile", &NO_PROFILE)
+    }
+
+    /// The segment's profile over the tiles' canvas, in the page's colours.
+    pub(super) fn paint_segment(&self, row: &mut Row) {
+        if let Some(theme) = self.theme {
+            self.segment().paint(theme, &mut row.plain());
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn reference_pixel(&self, x: usize, y: usize) -> vana_draw::chrome::Shown {
         let color = self.reference_content(x, y);
@@ -377,6 +412,12 @@ impl<'v> Scene<'v> {
                     };
                     let bg = vana_draw::chrome::Shown(theme.bg);
                     let color = self.canvas().pixel(Look::PLAIN, x, y, bg);
+                    let color = match self.painted {
+                        Painted::Route(outline) => {
+                            outline.pixel(theme, x, y, color).unwrap_or(color)
+                        }
+                        _ => color,
+                    };
                     under.map_or(color, vana_draw::chrome::Shown)
                 }
                 None => self.canvas().pixel(look, x, y, black),
@@ -521,6 +562,7 @@ impl Scene<'_> {
 static NO_CANVAS: Canvas = Canvas::EMPTY;
 static NO_CLIMB_FRAME: ClimbFrame = ClimbFrame::EMPTY;
 static NO_CHART: ride::WorkoutChart = ride::WorkoutChart::EMPTY;
+static NO_PROFILE: super::segment::Profile = super::segment::Profile::EMPTY;
 
 /// What glides between sensor samples, for graphics only: the main page's
 /// zone gauges and the radar markers. Numbers never glide; they read
@@ -731,6 +773,35 @@ impl<'a> View<'a> {
         self.extra.rides()
     }
 
+    /// Show the ROUTES page as `shown` has it.
+    pub fn show_routes(&mut self, shown: &'a super::routes::Shown) {
+        self.extra = Extra::Routes(shown);
+    }
+
+    /// What the ROUTES page shows, while it shows.
+    pub(super) fn routes_page(&self) -> Option<&'a super::routes::Shown> {
+        self.extra.routes()
+    }
+
+    /// Show the live segment's offer or page as `shown` has it, over what
+    /// the ride page set.
+    #[inline(never)]
+    pub fn show_segment(&mut self, shown: &'a super::segment::Shown) {
+        self.extra = Extra::Segment(shown);
+    }
+
+    /// What the segment's offer or page shows, while one shows.
+    pub(super) fn segment_page(&self) -> Option<&'a super::segment::Shown> {
+        self.extra.segment()
+    }
+
+    /// The segment's offer shows over the ride page.
+    fn segment_asks(&self) -> bool {
+        self.page == Page::Ride
+            && !self.pause_screen
+            && self.segment_page().is_some_and(|shown| shown.offer)
+    }
+
     /// Show the sensor page `menu` is on.
     pub fn show_sensors(&mut self, menu: &'a super::sensors::Menu) {
         self.extra = Extra::Sensors(menu);
@@ -838,9 +909,10 @@ impl<'a> View<'a> {
             | Page::LoseRides
             | Page::Phone
             | Page::Profile
-            | Page::Rides => true,
+            | Page::Rides
+            | Page::Routes => true,
             Page::Sensors => !self.bar_has_room(),
-            _ => self.paused_screen_shown(),
+            _ => self.paused_screen_shown() || self.segment_asks(),
         }
     }
 
@@ -862,7 +934,7 @@ impl<'a> View<'a> {
         let sheet = self.page == Page::Boot;
         let kind = match self.page {
             _ if sheet => Kind::PageUnderBar,
-            Page::Ride if !self.pause_screen => Kind::Ride(self.ride_page),
+            Page::Ride if !self.pause_screen && !self.segment_asks() => Kind::Ride(self.ride_page),
             _ => Kind::PageUnderBar,
         };
         let device = self.device;
@@ -958,7 +1030,10 @@ impl<'a> View<'a> {
             _ => match (self.profile_page(), self.rides_page()) {
                 (Some(shown), _) if self.page == Page::Profile => shown.screen(),
                 (_, Some(shown)) if self.page == Page::Rides => shown.screen(),
-                _ => id,
+                _ => match self.routes_page() {
+                    Some(shown) if self.page == Page::Routes => shown.screen(),
+                    _ => id,
+                },
             },
         }
     }
@@ -968,16 +1043,26 @@ impl<'a> View<'a> {
         match self.page {
             Page::Format => self.format.asks(),
             Page::Home if self.home().is_some_and(|home| home.today.is_some()) => Asks::Plan,
+            Page::Ride if self.segment_asks() => Asks::Question,
             _ => Asks::Own,
         }
+    }
+
+    /// The deck the status bar's dots count: the segment page joins it
+    /// while the composition solved the main page with a segment on.
+    fn deck(&self) -> ride::Deck {
+        let segment = self
+            .main()
+            .is_some_and(|main| main.flags().contains(crate::compose::node::Flags::SEGMENT));
+        ride::Deck::new(self.training.is_some()).with_segment(segment)
     }
 
     /// Draw `laid` from its solved tiles; its cues are the ones its focus
     /// shows.
     fn prepare_composed(&mut self, laid: &crate::compose::builtin::Laid) -> Cues {
-        let riding = self.page == Page::Ride && !self.pause_screen;
+        let riding = self.page == Page::Ride && !self.pause_screen && !self.segment_asks();
         if riding {
-            let pages = ride::Deck::new(self.training.is_some());
+            let pages = self.deck();
             self.bar
                 .set_pages(pages.position(self.ride_page), pages.count());
             self.marks = ride::marks(self);
@@ -1502,7 +1587,7 @@ mod tests {
             (true, Sign::OffCourse { back: distance }, false),
             (true, Sign::Arrived, true),
         ];
-        for page in RidePage::ALL {
+        for page in RidePage::ALL.into_iter().chain([RidePage::Segment]) {
             for (radar_paired, (course, nav, light)) in [false, true]
                 .into_iter()
                 .flat_map(|radar| signs.map(|sign| (radar, sign)))
@@ -1551,6 +1636,11 @@ mod tests {
                     RidePage::Climb => view.show_climb(ClimbLent::NONE),
                     RidePage::Map => view.show_map(None),
                     RidePage::Main => {}
+                    RidePage::Segment => {
+                        view.show_segment(std::boxed::Box::leak(std::boxed::Box::new(
+                            crate::screens::segment::samples::shown(Some(-8_000), true),
+                        )))
+                    }
                 }
                 view.compose_main();
                 view.prepare();

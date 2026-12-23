@@ -73,6 +73,15 @@ impl Data for View<'_> {
     fn rides_page(&self) -> Option<&crate::screens::rides::Shown> {
         self.rides_page()
     }
+
+    fn routes_page(&self) -> Option<&crate::screens::routes::Shown> {
+        self.routes_page()
+    }
+
+    fn segment(&self) -> Option<&crate::screens::segment::Shown> {
+        self.segment_page()
+    }
+
     fn road(&self) -> Option<ClimbRoad<'_>> {
         super::ride::climb::road(self)
     }

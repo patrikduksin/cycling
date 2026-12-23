@@ -48,7 +48,7 @@ pub fn body(raw: &str) -> Result<&str, String> {
 }
 
 impl<'a> Reply<'a> {
-    fn whole(&self) -> Result<&'a str, String> {
+    pub(crate) fn whole(&self) -> Result<&'a str, String> {
         match self.length {
             Some(n) => self.body.get(..n).ok_or_else(|| "the bike computer's reply was cut short".into()),
             None => Ok(self.body),
@@ -56,7 +56,7 @@ impl<'a> Reply<'a> {
     }
 
     /// The `error` word of a refusal's JSON body, or `""`.
-    fn error(&self) -> String {
+    pub(crate) fn error(&self) -> String {
         #[derive(Deserialize)]
         struct Refused {
             error: String,

@@ -1,5 +1,5 @@
 //! A course's turns, found while it uploads from every point of the file,
-//! and stored beside `course.dat` as `course-turns.dat`.
+//! and stored beside its course's file (`kept::course::Files`).
 //!
 //! Thinning a long course to fit (`course::Builder`) cuts its corners and
 //! roundabouts into a few long segments, and a scan of what is kept can only
@@ -19,7 +19,7 @@
 //!
 //! The file store commits one file at a time, so the turns cannot commit
 //! with the course. Instead they name their course by its key
-//! (`course::key`), the CRC that ends `course.dat`: turns of any other
+//! (`course::key`), the CRC that ends the course's file: turns of any other
 //! course, left by a cut between the two writes, are not this course's, and
 //! its turns are found by the scan as before. A
 //! course without the file, or with one that does not decode, is scanned

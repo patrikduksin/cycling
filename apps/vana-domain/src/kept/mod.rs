@@ -1,6 +1,8 @@
 pub mod course;
 pub mod hidden;
+pub mod library;
 pub mod on_phone;
+pub mod segments;
 
 pub const RETRY_MS: u64 = 5_000;
 
@@ -36,7 +38,7 @@ pub(crate) fn refusal(error: impl CardError) -> Result<(), CardRefused> {
 }
 
 /// Why a file on FILES could not be read or written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum StoreError {
     /// No card, no FILES volume or no formatted file store: nothing to keep
     /// the file in.
@@ -49,4 +51,26 @@ pub enum StoreError {
     Foreign,
     /// The store has no room for the file.
     Full,
+}
+
+impl core::fmt::Debug for StoreError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // A derived Debug is a switch table, which the C606 keeps in internal RAM.
+        static NAMES: [&str; 5] = ["Unavailable", "Media", "Damaged", "Foreign", "Full"];
+        f.write_str(NAMES[*self as usize])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StoreError::*;
+
+    #[test]
+    fn a_store_error_debugs_as_its_variant_name() {
+        let names = [Unavailable, Media, Damaged, Foreign, Full].map(|e| std::format!("{e:?}"));
+        assert_eq!(
+            names,
+            ["Unavailable", "Media", "Damaged", "Foreign", "Full"]
+        );
+    }
 }

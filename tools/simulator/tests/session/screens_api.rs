@@ -95,7 +95,11 @@ fn a_phone_changes_the_main_page_over_wifi_and_it_survives_a_power_cut() {
     let panel = &catalogue["panel"];
     let (width, height) = (panel[0].as_u64().unwrap(), panel[1].as_u64().unwrap());
     let solves = dry["solves"].as_array().unwrap();
-    assert_eq!(solves.len(), 2, "with and without a radar: {dry}");
+    assert_eq!(
+        solves.len(),
+        4,
+        "with and without a course and a radar: {dry}"
+    );
     for solve in solves {
         let leaves = solve["leaves"].as_array().unwrap();
         assert!(!leaves.is_empty(), "{solve}");

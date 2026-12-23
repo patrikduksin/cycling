@@ -23,6 +23,7 @@ pub mod reclaim;
 pub mod recorder;
 pub mod replay;
 pub mod rider;
+pub mod segment;
 pub mod settle;
 pub mod storage;
 pub mod thin;

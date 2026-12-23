@@ -163,7 +163,8 @@ impl Runtime {
             Page::Ride => {
                 let paused = self.ride.active().status() == Status::Paused;
                 let screen = paused && !navigation.pause_hidden();
-                navigation.ride_page().index() as u32 | u32::from(screen) << 3
+                let offer = u32::from(self.segment_asks());
+                navigation.ride_page().index() as u32 | u32::from(screen) << 3 | offer << 4
             }
             Page::Sensors => u32::from(self.menu.touch_view()),
             Page::Boot
@@ -172,7 +173,7 @@ impl Runtime {
             | Page::EndRide
             | Page::Done
             | Page::LoseRides => 0,
-            Page::Phone | Page::Profile | Page::Rides => self.screen_id() as u32,
+            Page::Phone | Page::Profile | Page::Rides | Page::Routes => self.screen_id() as u32,
         };
         let sheet = u32::from(self.power.view().is_some());
         let dark = u32::from(!self.display.is_active());
@@ -192,6 +193,7 @@ impl Runtime {
         let (x, y) = (usize::from(point.x), usize::from(point.y));
         let navigation = &self.navigation;
         let paused_screen = self.paused_screen_shown();
+        let offer = self.segment_asks();
         let composed = self.composed_hit(point);
         let key = self.key_at(x, y);
         let takeover = self.pairing_takeover();
@@ -203,7 +205,7 @@ impl Runtime {
             _ if composed.is_some() => composed,
             _ if key.is_some() => key,
             Page::Done => Some(Control::Key(device_api::input::Role::Act)),
-            Page::Ride if paused_screen => None,
+            Page::Ride if paused_screen || offer => None,
             // The course sign floats over every ride page, a region of the
             // screen rather than a tile of its tree.
             Page::Ride
@@ -218,7 +220,7 @@ impl Runtime {
         };
         Hit {
             control,
-            swipes: navigation.page() == Page::Ride && takeover.is_none(),
+            swipes: navigation.page() == Page::Ride && takeover.is_none() && !offer,
             pull: (self.pulls_down(y) && takeover.is_none()).then_some(Pull::Down),
         }
     }

@@ -19,6 +19,7 @@ use vana_domain::ride::log::{
 };
 use vana_draw::chrome::{AMBER, GREEN, RED, SECONDARY, WHITE, ZONES};
 
+mod android_phone;
 mod arrival_chime;
 mod auto_pause;
 mod bulk_media;

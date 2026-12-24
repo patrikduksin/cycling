@@ -12,7 +12,8 @@
       "urlSchemes": [
         "vanaride"
       ]
-    }
+    },
+    "android": {}
   },
   "deploy": {
     "store": {

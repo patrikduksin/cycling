@@ -88,3 +88,39 @@ newest 24 builds' ELFs as `.local/elf/<commit>[-dirty][-dev].elf` in the
 primary checkout (and the last as `.local/cycling.elf`); the record's `elf=`
 picks its own, and decoding refuses an ELF without the record's commit. Post the decoded frames, not raw addresses,
 in the issue or PR. Watchdog and brownout resets leave no record.
+
+## UTM VM Device Host (empirical findings)
+
+A UTM VM named `c606-linux` runs on this Mac at `192.168.64.50` (bridge100 NAT,
+no port forwarding). It holds the USB passthrough for the C606 and is the
+device host for `CYCLING_DEVICE_HOST`. Confirmed details:
+
+- **SSH:** `ssh -i /Users/jvarg/c606-vm/id_vm rider@192.168.64.50` (user `rider`,
+  key `c606-vm`, no password)
+- **OS:** Linux c606 6.8.0-155-generic aarch64, nix 2.36.0, 14 GB disk, 7.7 GB RAM
+- **cargo dev:** Cannot build on macOS (`libdbus-sys`: "Unsupported platform").
+  On the VM (Linux) it should work once `CYCLING_ESP_TOOLCHAIN` is set and the
+  WAMR source path (`CYCLING_WAMR`) is provided.
+- **nix flake:** `flake.lock` hash mismatches on `rust-src` and `rust`
+  (outdated digests for `aarch64-unknown-linux-gnu`); `nix develop` fails.
+  Workaround: install Rust manually via `rustup`, then set up the esp toolchain
+  manually:
+  - esp-rust: `https://github.com/esp-rs/rust-build/releases/download/v1.100.0.0/rust-1.100.0.0-aarch64-unknown-linux-gnu.tar.xz`
+  - xtensa GCC: `https://github.com/espressif/crosstool-NG/releases/download/esp-16.1.0_20260609/xtensa-esp-elf-16.1.0_20260609-aarch64-linux-gnu.tar.xz`
+  - WAMR: `https://github.com/bytecodealliance/wasm-micro-runtime/archive/refs/tags/WAMR-2.4.6.tar.gz`
+  - wasm32 target: `rustup target add wasm32-unknown-unknown` (rustup toolchain)
+- **Endianness blocker:** `xtensa-esp-elf-gcc` produces big-endian output;
+  ESP32-S3 is little-endian. All ESP-IDF prebuilt libs are little-endian. The
+  linker cannot mix big-endian WAMR/crt objects with little-endian libraries.
+  `-EL`, `-mlittle-endian`, and `-Wl,-EL` were all tried and rejected or
+  insufficient. A little-endian xtensa cross-compiler is needed to build
+  firmware on this host.
+
+**VM toolchain setup that works for host tests:**
+```
+export PATH="$HOME/.cargo/bin:$PATH"
+export CYCLING_WAMR=/tmp/wasm-micro-runtime-WAMR-2.4.6
+export CYCLING_WASM_RUSTC=/tmp/wasm-rustc.sh  # wrapper: exec nightly rustc "$@"
+```
+Host tests (`cargo nextest run -p vana-domain -p vana`) pass on the VM. Firmware
+build for xtensa is blocked by the endianness issue above.

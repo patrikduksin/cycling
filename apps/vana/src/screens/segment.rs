@@ -196,7 +196,10 @@ impl Note {
                 let tenths = (self.distance_m + 50) / 100;
                 let _ = write!(detail, "{}.{} KM", tenths / 10, tenths % 10);
                 if self.elapsed_ms > 0 {
-                    let kmh = u64::from(self.distance_m) * 36_000 / self.elapsed_ms;
+                    let kmh = u64::from(self.distance_m)
+                        .checked_mul(36_000)
+                        .and_then(|v| v.checked_div(self.elapsed_ms))
+                        .unwrap_or(0);
                     let _ = write!(detail, " · {}.{} KM/H", kmh / 10, kmh % 10);
                 }
             }
@@ -383,7 +386,7 @@ pub(crate) mod samples {
                     east: along,
                     north: 0.0,
                     along,
-                    ele_dm: (at * at + 10 * at) as i32,
+                    ele_dm: at * at + 10 * at,
                 }
             })
             .collect()

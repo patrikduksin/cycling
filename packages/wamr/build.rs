@@ -34,6 +34,11 @@ fn main() {
     if bare {
         build.define("VANA_NO_LIBC", "1");
     }
+    // Apple's assembler rejects the GNU `.type` directive. WAMR's aarch64
+    // entry already has the Darwin symbol for this define.
+    if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos" {
+        build.define("BH_PLATFORM_DARWIN", "1");
+    }
     for (name, value) in [
         ("BH_PLATFORM_VANA", "1"),
         ("BH_MALLOC", "wasm_runtime_malloc"),

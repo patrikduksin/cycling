@@ -220,3 +220,37 @@ coordinates, readings, identifiers, credentials and captures private; publish
 sanitized findings with commit-specific provenance in GitHub issues and PRs.
 For hardware identity and protocol facts, read the relevant
 [C606 research](../../../devices/c606/research) and preserve fitted-part uncertainty.
+
+## Serial console protocol (empirical findings)
+
+When `cargo dev` cannot build (macOS `libdbus-sys` block), the device console
+is reachable directly over the serial port. Confirmed on this machine:
+
+- **Device path:** `/dev/cu.usbmodem21301` (Espressif USB JTAG/serial debug unit,
+  vendor 0x303a, serial `30:30:F9:52:10:B4`), 115200 baud, 8N1
+- **Protocol:** Send a resync of 257 `#` bytes + `\n`, then `CMD {id} {command}\n`.
+  Replies are JSON: `{"type":"reply","id":N,"status":"OK|INVALID","data":"..."}`.
+- **Commands verified:** `STATUS`, `INFO`, `FITTED`, `PRESSURE`
+  - `INFO`: `board=c606 slot=A commit=359754ba dev=0 logging=INFO recording=false protocol=1 max_line=256 log_slots=8 log_bytes=384`
+  - `FITTED`: `device=c606 width=240 height=320 touch=ready buttons=0:back,1:move,2:act shutdown=supported barometer=fitted light=fitted ...`
+  - `PRESSURE`: `reports=7738 invalid=0 losses=0 state=unavailable`
+- **Barometer / grade finding:** `barometer=fitted` (hardware present) but
+  `pressure state=unavailable` (readings stale). 7,738 valid pressure reports
+  have been received (`invalid=0, losses=0`), but the most recent is outside the
+  freshness window. Gradient/climb computation requires fresh pressure
+  (`apps/vana/src/app/readings.rs` requires `Observation::Fresh`), so grade reads
+  `--%` and climb reads `0 m` even though GPS works. This is a
+  companion-reporting-interval or device-side sensor-timeout issue, not missing
+  hardware.
+- **GPS:** Confirmed working (`gps_valid` in the 11,000s range).
+- **Device health:** `crash=none`, `reset=power`, `heap_min_sampled=56356`,
+  `stack_untouched=10312`, `app_stack_untouched=18480`.
+
+## Firmware build on non-macOS hosts
+
+`cargo dev build` for the C606 target requires a little-endian xtensa
+cross-compiler. The `xtensa-esp-elf-gcc` from Espressif's crosstool-NG produces
+big-endian output; ESP32-S3 is little-endian. All ESP-IDF prebuilt libs are
+little-endian. Linking fails with "cross-endian linking" errors. A little-endian
+xtensa cross-compiler (or fixed flake.lock hashes for the nix dev shell) is
+needed before `cargo dev flash` can work on this host.

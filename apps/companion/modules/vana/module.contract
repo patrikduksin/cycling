@@ -1,0 +1,89 @@
+type Device = {
+  paired: bool,
+  again: bool,
+  sheet: bool,
+  connected: bool,
+  ready: bool,
+  status: string,
+  ink: string,
+  line: string,
+  failed: bool,
+  rides: string,
+  workout: string,
+}
+
+type Outcome = {
+  ok: bool,
+  text: string,
+}
+
+type Ride = {
+  id: string,
+  title: string,
+  subtitle: string,
+  power: bool,
+  heart: bool,
+  date: string,
+  start: string,
+  moving: string,
+  distance: string,
+  speed: string,
+  recorded: string,
+  file: string,
+}
+
+type Rides = {
+  indexing: bool,
+  rides: Ride[],
+}
+
+type Today = {
+  planned: bool,
+  name: string,
+  detail: string,
+}
+
+type Network = {
+  ssid: string,
+  secure: bool,
+  bars: number,
+  signal: string,
+  joined: bool,
+}
+
+type Wifi = {
+  configured: bool,
+  ssid: string,
+  state: string,
+  ink: string,
+  bars: number,
+  signal: string,
+  networks: Network[],
+}
+
+type Joined = {
+  outcome: string,
+  ssid: string,
+  text: string,
+}
+
+type Fit = {
+  path: string,
+}
+
+module:
+  stream changes: number latest-value
+  read readDevice(offset: number, revision: number) -> Device
+  read readRides(offset: number) -> Rides
+  read readWorkout() -> Today
+  read readWifi() -> Wifi
+  async look() -> Device
+  async unpair() -> Device
+  async pass(why: string) -> Device
+  async hold(active: bool) -> Device
+  async upload() -> Device
+  async cloud(token: string) -> Outcome
+  async scan() -> Outcome
+  async joinNetwork(ssid: string, password: string) -> Joined
+  async forget() -> Outcome
+  present downloadFit(id: string, file: string) -> Fit

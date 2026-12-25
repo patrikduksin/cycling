@@ -1,0 +1,55 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+./exact check ios app.contract
+rustup target add aarch64-apple-ios
+cargo build --manifest-path data/Cargo.toml --locked --target aarch64-apple-ios --release
+(cd .exact/sdk && CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p exact-apple-tool)
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+if [ "$(uname -s)" = Linux ]; then
+    XT_DARWIN=$(xtool sdk status | sed -n 's/^ *Path: //p')
+    export SDKROOT="${XT_DARWIN:?Run xtool sdk install}/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk"
+    export EXACT_APPLE_TOOLS="$tmp" PATH="$tmp:$PATH" XT_DARWIN
+    ln -s "$PWD/xtool-xcrun" "$tmp/xcrun"
+    ln -s "$(command -v llvm-libtool-darwin)" "$tmp/libtool"
+    ln -s "$(command -v llvm-nm)" "$tmp/nm"
+    # Defer the asset catalog to the packager. Linux has no actool.
+    export EXACT_DEVICE_ICON_OWNER=xcode EXACT_DEVICE_ICON_CATALOG="$tmp/Assets.xcassets"
+fi
+
+# Exact links local static frameworks with -ObjC, including the launch observer.
+out=modules/vana/ios/Frameworks/iphoneos/VanaCore.framework
+mkdir -p "$out/Headers" "$out/Modules"
+cp data/VanaCore.h "$out/Headers/"
+echo 'framework module VanaCore { umbrella header "VanaCore.h" export * }' > "$out/Modules/module.modulemap"
+xcrun --sdk iphoneos clang -target arm64-apple-ios17.0 -fobjc-arc -c modules/vana/ios/VanaLaunch.m -o "$tmp/VanaLaunch.o"
+# Exact links its own Rust runtime. Share its unwinder across both archives.
+llvm-objcopy --weaken-symbol=_rust_eh_personality data/target/aarch64-apple-ios/release/libvana_data.a "$tmp/vana.a"
+xcrun libtool -static -o "$out/VanaCore" "$tmp/vana.a" "$tmp/VanaLaunch.o"
+
+sdk=.exact/sdk
+"$sdk/target/debug/exact-apple-tool" build device --app "$PWD/app.contract"
+app="$tmp/Payload/VANA.app"
+mkdir "$tmp/Payload"
+cp -R "$sdk/target/skelios/device-companion-core-release/VANA.app" "$app"
+if [ "$(uname -s)" = Linux ]; then
+    for scale in 2 3; do
+        magick assets/icon.png -resize "$((60 * scale))x$((60 * scale))" "$app/AppIcon60x60@${scale}x.png"
+    done
+fi
+python3 - "$app/Info.plist" <<'PY'
+import json, pathlib, plistlib, sys, time
+path = pathlib.Path(sys.argv[1])
+info = plistlib.loads(path.read_bytes())
+info.update(json.loads(pathlib.Path("ios-plist.json").read_text()))
+info["CFBundleVersion"] = str(int(time.time()))
+if (path.parent / "AppIcon60x60@2x.png").exists():
+    info["CFBundleIcons"] = {"CFBundlePrimaryIcon": {"CFBundleIconFiles": ["AppIcon60x60"]}}
+path.write_bytes(plistlib.dumps(info))
+PY
+(cd "$tmp" && zip -qry VANA.ipa Payload)
+mkdir -p .exact/build/ios/device
+mv "$tmp/VANA.ipa" .exact/build/ios/device/
+echo .exact/build/ios/device/VANA.ipa

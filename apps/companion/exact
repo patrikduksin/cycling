@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+rev=e24ffbc137af4376ebe6cb7ad0675a4a46a55159
+sdk=.exact/sdk
+if [ ! -e "$sdk" ]; then
+    git init -q "$sdk"
+    git -C "$sdk" remote add origin https://github.com/expo/exact.git
+fi
+if [ "$(git -C "$sdk" rev-parse --verify HEAD 2>/dev/null || true)" != "$rev" ]; then
+    git -C "$sdk" fetch --depth=1 origin "$rev"
+    git -C "$sdk" checkout --detach "$rev"
+fi
+if [ ! -f "$sdk/.installed-$rev" ] || [ ! -x "$sdk/target/debug/exact" ]; then
+    (cd "$sdk" && bun install --frozen-lockfile >&2 &&
+        CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p exact-cli --bin exact)
+    touch "$sdk/.installed-$rev"
+fi
+exec "$sdk/target/debug/exact" "$@"

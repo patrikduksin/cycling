@@ -1,4 +1,7 @@
 {
+  "NSBluetoothAlwaysUsageDescription": "Connects to your VANA bike computer to download your rides.",
   "NSAccessorySetupKitSupports": ["Bluetooth"],
-  "NSAccessorySetupBluetoothServices": ["56414E41-0001-4C69-6E6B-C606C606C606"]
+  "NSAccessorySetupBluetoothServices": ["56414E41-0001-4C69-6E6B-C606C606C606"],
+  "UIBackgroundModes": ["bluetooth-central", "fetch"],
+  "BGTaskSchedulerPermittedIdentifiers": ["computer.cycling.vana.workout"]
 }

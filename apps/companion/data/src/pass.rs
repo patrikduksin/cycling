@@ -10,7 +10,7 @@ use crate::shapes::ContractValue;
 use crate::{native, Record, Vana, FIT_TIMEOUT_MS};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use exact_runner::{Answer, DataError, Outcome, Request};
+use exact_data_seam::{Answer, DataError, Outcome, Request};
 use serde_json::{json, Value as Json};
 use std::collections::{HashSet, VecDeque};
 
@@ -391,8 +391,8 @@ impl Vana {
     fn start(&mut self, step: &Step) -> Result<Option<Answer>, Stop> {
         Ok(Some(match step {
             Step::Load => storage("fs.readFile", json!({ "path": MANIFEST })),
-            Step::KeepBad(bytes) => storage("fs.writeFile", json!({ "path": MANIFEST_BAD, "bytes": bytes })),
-            Step::Save => storage("fs.atomicWriteFile", json!({ "path": MANIFEST, "bytes": self.manifest().bytes() })),
+            Step::KeepBad(bytes) => storage("fs.writeFile", json!({ "path": MANIFEST_BAD, "bytes": B64.encode(bytes) })),
+            Step::Save => storage("fs.atomicWriteFile", json!({ "path": MANIFEST, "bytes": B64.encode(self.manifest().bytes()) })),
             Step::Events => native(json!({ "op": "events" })),
             Step::OpenChannel => native(json!({ "op": "open" })),
             Step::Clock => self.exchange("PUT", &format!("/api/time?unix_ms={}", self.now_ms as u64), &[], 0, 15_000)?,
@@ -411,7 +411,7 @@ impl Vana {
             Step::Ride(RideWork::Confirm { id, receipt: r, .. }) => {
                 self.exchange("POST", &format!("/api/synced?activity={id}&receipt={}&crc={}", r.receipt, r.crc), &[], 0, 15_000)?
             }
-            Step::KeepFit { name, fit, .. } => storage("fs.writeFile", json!({ "path": ride_file(name), "bytes": fit })),
+            Step::KeepFit { name, fit, .. } => storage("fs.writeFile", json!({ "path": ride_file(name), "bytes": B64.encode(fit) })),
             Step::CloudWorkout => {
                 let token = self.companion.cloud.as_ref().map_or("", |a| a.0.as_str());
                 let mut get = Request::get(&format!("{CLOUD}/v1/workout"));
@@ -448,7 +448,7 @@ impl Vana {
             Step::ReadLog => storage("fs.readFile", json!({ "path": crate::diag::FILE })),
             Step::SaveLog => {
                 self.log.unsaved = false;
-                storage("fs.atomicWriteFile", json!({ "path": crate::diag::FILE, "bytes": self.log.bytes() }))
+                storage("fs.atomicWriteFile", json!({ "path": crate::diag::FILE, "bytes": B64.encode(self.log.bytes()) }))
             }
             Step::SendNow | Step::Pending | Step::Mark(..) | Step::Rebase | Step::Plan | Step::Done | Step::ShipLog(_) => return Ok(None),
         }))

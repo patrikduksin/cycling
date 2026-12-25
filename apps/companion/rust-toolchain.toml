@@ -1,0 +1,6 @@
+[toolchain]
+channel = "1.100.1"
+# A shipping mobile or Mac build compiles the standard library from rust-src.
+components = ["rustfmt", "clippy", "rust-src"]
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"

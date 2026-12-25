@@ -2,11 +2,9 @@
   "name": "vana-companion",
   "private": true,
   "scripts": {
-    "build": "bun exact.mjs web-build --out dist",
-    "start": "bun exact.mjs serve dist"
-  },
-  "dependencies": {
-    "@exact/background": "file:.exact/checkout/packages/background",
-    "@exact/background-transfer": "file:.exact/checkout/packages/background-transfer"
+    "build": "./exact --static-web build . --out dist",
+    "start": "./exact dev web",
+    "test": "./exact check ios app.contract && ./exact test && cargo test --locked --manifest-path data/Cargo.toml",
+    "ios": "./ios.sh"
   }
 }

@@ -25,3 +25,20 @@ theme
   vana.accentWash = #0a84ff24  scheme=fixed
   vana.action = #0071e3  scheme=fixed
   vana.raisedWash = #ffffff12  scheme=fixed
+
+icons
+  icon.sun = icon(sf "sun.max.fill", svg "icons/sun.svg")
+  icon.morning = icon(sf "sun.horizon.fill", svg "icons/morning.svg")
+  icon.device = icon(sf "iphone.gen1", svg "icons/device.svg")
+  icon.ride = icon(sf "bicycle", svg "icons/ride.svg")
+  icon.food = icon(sf "fork.knife", svg "icons/food.svg")
+  icon.carrot = icon(sf "carrot.fill", svg "icons/carrot.svg")
+  icon.power = icon(sf "bolt.fill", svg "icons/power.svg")
+  icon.energy = icon(sf "bolt.heart.fill", svg "icons/energy.svg")
+  icon.bottle = icon(sf "waterbottle.fill", svg "icons/bottle.svg")
+  icon.moon = icon(sf "moon.stars.fill", svg "icons/moon.svg")
+  icon.drop = icon(sf "drop.fill", svg "icons/drop.svg")
+  icon.check = icon(sf "checkmark.seal.fill", svg "icons/check.svg")
+  icon.arrow = icon(sf "arrow.up.right", svg "icons/arrow.svg")
+  icon.wifi = icon(sf "wifi", svg "icons/wifi.svg")
+  icon.locked = icon(sf "lock.fill", svg "icons/locked.svg")

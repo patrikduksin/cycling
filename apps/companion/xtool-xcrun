@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+if [ "$1" = --sdk ]; then shift 2; fi
+tool=$1
+shift
+case "$tool" in
+    --show-sdk-path) echo "$SDKROOT" ;;
+    swiftc) exec swiftc -resource-dir "$XT_DARWIN/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift" \
+        -Xfrontend -enable-cross-import-overlays -Xclang-linker -mlinker-version=1100 \
+        -tools-directory "$EXACT_APPLE_TOOLS" -ld-path="$XT_DARWIN/toolset/bin/ld64.lld" "$@" ;;
+    clang) exec clang -isysroot "$SDKROOT" "$@" ;;
+    nm|strip) exec "llvm-$tool" "$@" ;;
+    dyld_info) [ "$1" = -exports ]; shift; exec llvm-objdump --macho --exports-trie "$@" ;;
+    *) exec "$tool" "$@" ;;
+esac

@@ -4,13 +4,6 @@
       "minimumOS": "17.0",
       "deviceFamily": [
         "iphone"
-      ],
-      "localNetworking": "Connects to the development server on your computer.",
-      "appTransportSecurity": {
-        "allowsArbitraryLoads": true
-      },
-      "urlSchemes": [
-        "vanaride"
       ]
     }
   },
@@ -19,7 +12,6 @@
       "ios": "0"
     }
   },
-  "$schema": ".exact/checkout/scripts/app.schema.json",
   "name": "VANA",
   "short_name": "VANA",
   "id": "computer.cycling.vana",
@@ -37,27 +29,14 @@
     }
   ],
   "userInterfaceStyle": "dark",
-  "launch": [
-    "vanawake"
+  "packages": [
+    "local/vana"
   ],
-  "commands": {
-    "dev-client": [
-      "bun",
-      "dev-client.mjs"
-    ],
-    "release": [
-      "bun",
-      "release.mjs"
-    ]
-  },
-  "rust": {
-    "data": {
-      "crate": "vana-data",
-      "type": "vana_data::Vana",
-      "source": "vana_data::Vana::default()"
-    },
-    "module": {
-      "package": "vana-logic"
+  "web_mounted_references": true,
+  "protocol_handlers": [
+    {
+      "protocol": "vanaride",
+      "url": "/cloud?token=%s"
     }
-  }
+  ]
 }

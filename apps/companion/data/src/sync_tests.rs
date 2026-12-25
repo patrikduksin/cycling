@@ -5,7 +5,7 @@ use super::sync::{Fault, Manifest, Read, RideEntry, BACKOFF_MS, PASSES_PER_REFUS
 use super::{Vana, BOND, CLOUD_TOKEN};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use exact_runner::{Answer, DataError, DataSource, FailureKind, Outcome, Request, Response, Store, Value};
+use exact_data_seam::{Answer, DataError, DataSource, FailureKind, Outcome, Request, Response, Store, Value};
 
 use serde_json::{json, Value as Json};
 use std::collections::HashMap;
@@ -332,7 +332,7 @@ impl Phone {
     fn storage(&mut self, payload: &[u8]) -> Outcome {
         let v: Json = serde_json::from_slice(payload).unwrap();
         let path = v["args"]["path"].as_str().unwrap().to_string();
-        let bytes = || serde_json::from_value::<Vec<u8>>(v["args"]["bytes"].clone()).unwrap();
+        let bytes = || B64.decode(v["args"]["bytes"].as_str().unwrap()).unwrap();
         let op = v["op"].as_str().unwrap();
         if let Some(e) = self.refuse.get(&format!("{op} {path}")) {
             return Outcome::Storage(json!({ "error": e }).to_string().into_bytes());
@@ -1066,7 +1066,7 @@ fn a_screen_that_lets_go_during_a_pass_closes_its_channel() {
 /// the revision, and the module has the channel's PSM and the ack again.
 #[test]
 fn the_swift_pipe_adopts_a_peripheral_ios_restored_connected() {
-    let swift = include_str!("../../modules/apple/VanaLink.swift");
+    let swift = include_str!("../../modules/vana/ios/VanaLink.swift");
     let body = |name: &str| swift.split(name).nth(1).unwrap().split("\n    }\n").next().unwrap().to_string();
     assert!(body("fileprivate func standBy()").contains("p.state != .disconnected { return use(p) }"), "a held peripheral is used, not passed over");
     assert!(body("private func use(_ p: CBPeripheral)").contains("case .connected: connected(p)"));
@@ -1214,7 +1214,7 @@ fn a_bonded_link_the_bike_computer_refuses_reads_as_forgotten_and_rests_from_a_w
 /// a read under the bond unanswered, and stops reconnecting once it reports.
 #[test]
 fn the_swift_link_reads_refused_keys_from_links_that_never_encrypt() {
-    let swift = include_str!("../../modules/apple/VanaLink.swift");
+    let swift = include_str!("../../modules/vana/ios/VanaLink.swift");
     let body = |name: &str| swift.split(name).nth(1).unwrap().split("\n    }\n").next().unwrap().to_string();
     let disconnect = body("didDisconnectPeripheral");
     assert!(disconnect.contains("Self.unbonded(error) ?? keysRefused(p, error)"), "explicit codes first, then the count");
@@ -1242,7 +1242,7 @@ fn the_device_tab_before_any_sync_writes_nothing() {
 #[test]
 fn without_the_swift_module_the_device_tab_answers_and_says_why() {
     let mut phone = Phone::new(Bike::default(), true);
-    let no_module = || Outcome::Failed { kind: exact_runner::FailureKind::Unsupported, message: "no native module".into() };
+    let no_module = || Outcome::Failed { kind: exact_data_seam::FailureKind::Unsupported, message: "no native module".into() };
     let Ok(Answer::Later(read)) = phone.vana.answer(&mut phone.store, "device", &[Value::Number(0.0)]) else { panic!() };
     let read = phone.storage(read.storage.as_ref().unwrap());
     let Ok(Answer::Later(_)) = phone.vana.parse(&mut phone.store, "device", &[Value::Number(0.0)], read) else { panic!() };
@@ -1449,7 +1449,7 @@ fn a_screen_holds_the_channel_and_letting_go_closes_it() {
 
 #[test]
 fn the_swift_pipe_keeps_the_link_without_timers() {
-    let swift = include_str!("../../modules/apple/VanaLink.swift");
+    let swift = include_str!("../../modules/vana/ios/VanaLink.swift");
     assert!(!swift.contains("withServices: nil"), "scan for the sync service only");
     let disconnect = swift.split("didDisconnectPeripheral").nth(1).unwrap().split("\n    }\n").next().unwrap();
     assert!(disconnect.contains("central.connect(p)"), "a disconnect asks to connect again at once");
@@ -1491,7 +1491,7 @@ fn each_data_module_asks_where_the_link_stands_once() {
 /// events held for the data module before and tells where the link stands.
 #[test]
 fn the_swift_pipe_tells_a_fresh_data_module_where_the_link_stands() {
-    let swift = include_str!("../../modules/apple/VanaLink.swift");
+    let swift = include_str!("../../modules/vana/ios/VanaLink.swift");
     let later = swift.split("final class Link").nth(1).unwrap().split("func later(").nth(1).unwrap().split("switch").next().unwrap();
     assert!(later.contains(r#"request["fresh"] as? Bool == true"#), "before the op runs");
     assert!(later.split("fresh").nth(1).unwrap().contains(r#"request["do"]"#), "the pairing's orders after the introduction, before the op");

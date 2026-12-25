@@ -4,7 +4,7 @@ use super::state::{Link, Peer};
 use super::{Vana, BOND};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use exact_runner::{Answer, DataError, DataSource, Outcome, Response, Store, Value};
+use exact_data_seam::{Answer, DataError, DataSource, Outcome, Response, Store, Value};
 use serde_json::{json, Value as Json};
 
 const NOW_MS: u64 = 1_795_500_720_000;
@@ -182,7 +182,7 @@ fn a_ride_downloads_to_a_file_for_the_share_sheet() {
     let write: Json = serde_json::from_slice(write.storage.as_ref().unwrap()).unwrap();
     assert_eq!(write["op"], "fs.writeFile");
     assert_eq!(write["args"]["path"], "app:/cache/vana-2026-11-24-0712-ride17.fit");
-    assert_eq!(serde_json::from_value::<Vec<u8>>(write["args"]["bytes"].clone()).unwrap(), fit);
+    assert_eq!(B64.decode(write["args"]["bytes"].as_str().unwrap()).unwrap(), fit);
     let want = Fit { path: "app:/cache/vana-2026-11-24-0712-ride17.fit".into() };
     assert_eq!(bench.vana.parse(&mut bench.store, "fit", &args, Outcome::Storage(b"null".to_vec())), Ok(Answer::Now(want.to_value())));
 }
@@ -435,6 +435,6 @@ fn requests_leave_in_the_order_they_were_made() {
     let mut bench = Bench::connected();
     for source in ["rides", "today", "wifi"] {
         let Ok(Answer::Later(request)) = bench.vana.answer(&mut bench.store, source, &[]) else { panic!("{source}") };
-        assert_eq!(request.http, exact_runner::HttpScheduling::Ordered, "{source}");
+        assert_eq!(request.http, exact_data_seam::HttpScheduling::Ordered, "{source}");
     }
 }

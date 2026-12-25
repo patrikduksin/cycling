@@ -1,20 +1,8 @@
+import ExactAppModules
 import AccessorySetupKit
 import CoreBluetooth
 import Foundation
 import UIKit
-
-final class VanaLink: ExactModule {
-    private lazy var link = Link(context: context)
-    /// The central starts with the module, so a relaunch iOS made for the
-    /// bike computer finds its restored state.
-    required init(context: ExactModuleContext) {
-        super.init(context: context)
-        link.start()
-    }
-    override func call(_ request: [String: Any]) throws -> [String: Any] { [:] }
-    override func later(_ request: [String: Any], reply: ExactReply) { link.later(request, reply: reply) }
-    override func destroy() { link.close() }
-}
 
 /// iOS keeps a pending connect until the device is in range, and the
 /// supervision timeout alone decides that a link went. The sync
@@ -25,9 +13,8 @@ final class VanaLink: ExactModule {
 /// events and carries out the orders a request brings in `do` (look, rest,
 /// offer, remove) before its op. It keeps only the peripheral that
 /// CoreBluetooth restores.
-final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, StreamDelegate {
-    private let context: ExactModuleContext
-    init(context: ExactModuleContext) { self.context = context }
+@MainActor final class Link: NSObject, @preconcurrency CBCentralManagerDelegate, @preconcurrency CBPeripheralDelegate, @preconcurrency StreamDelegate {
+    weak var owner: Phone?
 
     static let service = CBUUID(string: "56414E41-0001-4C69-6E6B-C606C606C606")
     static let psmCharacteristic = CBUUID(string: "56414E41-0002-4C69-6E6B-C606C606C606")
@@ -41,7 +28,6 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
     static let restore = "computer.cycling.vana.link"
     /// The bonded peripheral's identifier, which CoreBluetooth's restore needs.
     private static let peripheralKey = "vana.link.bonded"
-    private static let topic = "vana.link"
     private static let peerClosed = "closed by the bike computer"
 
     private var central: CBCentralManager?
@@ -147,21 +133,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         }
     }
 
-    /// The module is going: its channel ends; the link stays for the next one.
-    func close() {
-        DispatchQueue.main.async { [self] in
-            closeChannel("the module closed")
-            if scanning { central?.stopScan(); scanning = false }
-            peripheral?.delegate = nil
-            central?.delegate = nil
-        }
-    }
-
-    /// A data module that has heard nothing from this one says `fresh`: the
-    /// first after launch, or a new one that a dev client's Open Project or
-    /// an update of the data module brought while this module and its link
-    /// stayed. The events held for the one before go, and it hears where the
-    /// link stands.
+    /// A fresh session needs the current state before it can act on changes.
     private func introduce() {
         events = []
         emit(["mode": discovery.mode])
@@ -201,15 +173,10 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
 
     fileprivate func emit(_ event: [String: Any]) {
         events.append(event)
-        context.changed(Self.topic)
+        owner?.changed()
     }
 
-    /// The data module's pass hears what moved, in a wake of
-    /// `@exact/background`'s `sync`, which the app's root hears.
-    private func wake(_ why: String) {
-        context.wake("background", "sync", ["vanalink", ["tag": "vanalink", "lastChance": false]],
-                     id: "vanalink \(why) \(Int(Date().timeIntervalSince1970 * 1000))")
-    }
+    private func wake(_ why: String) { owner?.wake(why) }
 
     /// Connect to the bike computer, and keep a pending connect while it is away.
     private func look() {
@@ -535,7 +502,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
         let exchange = current; current = nil
         if let exchange { send(exchange.reply, ["frames": Data(collected).base64EncodedString()]) }
         collected = []
-        context.changed(Self.topic)
+        owner?.changed()
         nextExchange()
     }
 
@@ -573,7 +540,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, Stre
 
 
 /// How the link finds the bike computer, chosen once as the module starts.
-protocol Discovery: AnyObject {
+@MainActor protocol Discovery: AnyObject {
     /// The mode, as the data module hears it.
     var mode: String { get }
     /// A central may exist now: iOS refuses the accessory sheet while one
@@ -600,8 +567,8 @@ final class ScanDiscovery: Discovery {
 
 /// iOS's accessory sheet: the card with the bike computer's picture and a
 /// Set Up button, which pairs it. The app may show it only when the bundle
-/// declares the sync service under `NSAccessorySetupKitSupports` (the dev
-/// client's `ios-plist.json`); without the keys the picker crashes the app,
+/// declares the sync service under `NSAccessorySetupKitSupports` in
+/// `ios-plist.json`; without the keys the picker crashes the app,
 /// so the link scans instead. A scan through the sheet finds only the
 /// accessories it set up, so this mode never scans.
 @available(iOS 18.0, *)
@@ -620,11 +587,11 @@ final class SheetDiscovery: Discovery {
         self.link = link
         session.activate(on: .main) { [weak self] event in self?.handle(event) }
         foreground = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            if self?.activated == true { self?.link?.emit(["foreground": true]) }
+            MainActor.assumeIsolated { if self?.activated == true { self?.link?.emit(["foreground": true]) } }
         }
     }
 
-    deinit {
+    isolated deinit {
         if let foreground { NotificationCenter.default.removeObserver(foreground) }
     }
 
@@ -670,7 +637,7 @@ final class SheetDiscovery: Discovery {
             .flatMap { try? Data(contentsOf: $0) }.flatMap { UIImage(data: $0, scale: 2.4) } ?? UIImage()
         session.showPicker(for: [ASPickerDisplayItem(name: "VANA C606", productImage: picture, descriptor: descriptor)]) { [weak self] error in
             guard let e = error as NSError? else { return }
-            self?.link?.emit(["sheet": "failed", "domain": e.domain, "code": e.code])
+            Task { @MainActor in self?.link?.emit(["sheet": "failed", "domain": e.domain, "code": e.code]) }
         }
     }
 
@@ -683,5 +650,3 @@ final class SheetDiscovery: Discovery {
         }
     }
 }
-
-let exactModule: ExactModule.Type = VanaLink.self

@@ -21,6 +21,9 @@ def build(root, label):
         info = plistlib.loads(ipa.read(app + "Info.plist"))
         assert info["CFBundleIdentifier"] == "computer.cycling.vana"
         assert info["UIDeviceFamily"] == [1]
+        assert "VanaPreviewBuild" not in info
+        assert app + "delivery.json" not in ipa.namelist()
+        assert b"VanaPreview" not in ipa.read(app + "VANA")
         assert info["MinimumOSVersion"] == "17.0"
         assert ipa.read(app + "assets/icon.png") == (root / "assets/icon.png").read_bytes()
         assert ipa.read(app + "hello.plan")

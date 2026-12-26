@@ -97,8 +97,13 @@ impl Session {
             let native: Json = serde_json::from_slice(&request.body).map_err(|e| e.to_string())?;
             return Ok(json!({ "native": native }));
         }
+        let body_from = match request.body_from {
+            Some(file) if file.start == 0 && file.end.is_none() => Some(file.path),
+            Some(_) => return Err("VANA uploads whole files only".into()),
+            None => None,
+        };
         Ok(json!({ "http": {
-            "url": request.url, "method": request.method, "bodyFrom": request.body_from,
+            "url": request.url, "method": request.method, "bodyFrom": body_from,
             "timeout": request.timeout_ms, "headers": request.headers,
         }}))
     }
@@ -172,7 +177,7 @@ mod tests {
         read["reply"] = json!({"native":{"events":[{"powered":"off"}],"unix_ms":100}});
         let reply = call(read);
         let device: Json = serde_json::from_str(reply["result"].as_str().unwrap()).unwrap();
-        assert_eq!(device["status"], "Bluetooth Off");
+        assert_eq!(device["connection"], "bluetooth_unavailable");
         assert_eq!(
             call(json!({"source":"cloud", "args":["token"]}))["secrets"][CLOUD_TOKEN],
             B64.encode("token")

@@ -1,9 +1,10 @@
 # VANA companion
 
 Run commands here with Git, Bun and rustup. `./exact` prepares the pinned
-Exact 3 checkout in `.exact/sdk` on first use. The CLI and the Rust crates
-in `data` must use the same revision. To update, change `exact-rev`,
-run `./exact --version` and refresh `data/Cargo.lock` if needed.
+Exact 3 checkout in `.exact/sdk` on first use. The CLI, `data`, and the
+Contract compiler in `updates` must use the same revision. To update,
+change `exact-rev`, run `./exact --version`, and refresh both Cargo locks.
+Check the compiler against a fresh iOS archive.
 
 - `bun run test` checks iOS, runs the Contract scenarios and tests the Rust data layer.
 - `bun run build` builds the web preview. `bun run start` serves it locally
@@ -13,6 +14,10 @@ run `./exact --version` and refresh `data/Cargo.lock` if needed.
 - `bun run ios` builds an unsigned device IPA at `.exact/build/ios/device/VANA.ipa`.
   It needs Python 3.10+, rustup, and LLVM's `llvm-objcopy`. On macOS use
   Xcode and zip. Signing, installation and AppDrop publishing are separate.
+- To [refresh Contract on an iPhone or stage a signed update](updates/README.md),
+  build VANA Dev on Linux with `bun run ios --dev`.
+- `bun run test:updates` tests the USB protocol and runs signed release
+  checks against Exact. Build VANA Dev first for the real archive case.
 
 ### Linux iPhone builds
 
@@ -37,6 +42,7 @@ check that real Swift and Rust edits reach the IPA in an isolated copy.
 
 The views live in `app.contract` and `today.contract`. The typed boundary is
 `modules/vana/module.contract`. Its Swift provider owns iOS services and drives
-the Rust sync state machine in `data/src`. Keep the bundle ID, Keychain service
+the Rust sync state machine in `data/src`. Keep presentation and foreground
+interactions in Contract. Keep the bundle ID, Keychain service
 and Application Support path stable across upgrades. Test pairing, restoration,
 background transfers and FIT sharing on an iPhone after native changes.

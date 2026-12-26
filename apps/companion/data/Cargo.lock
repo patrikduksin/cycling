@@ -549,6 +549,7 @@ version = "0.1.0"
 dependencies = [
  "exact-color",
  "exact-num",
+ "exact-svg-parse",
  "libm",
 ]
 
@@ -594,6 +595,7 @@ dependencies = [
 name = "exact-plan-kernel-helpers"
 version = "0.1.0"
 dependencies = [
+ "exact-color",
  "exact-core-eval",
  "exact-core-plan",
  "exact-data-seam",
@@ -644,6 +646,8 @@ version = "0.1.0"
 dependencies = [
  "exact-num",
  "exact-text-tables",
+ "icu_normalizer",
+ "icu_properties",
  "libm",
 ]
 

@@ -5,6 +5,13 @@
     "build": "./exact --static-web build . --out dist",
     "start": "./exact dev web",
     "test": "./exact check ios app.contract && ./exact test && cargo test --locked --manifest-path data/Cargo.toml",
-    "ios": "python3 ios.py"
+    "test:updates": "python3 -m unittest updates.test_release updates.test_preview",
+    "ios": "python3 ios.py",
+    "ios:install": "python3 -m updates install",
+    "ios:watch": "python3 -m updates watch",
+    "ios:status": "python3 -m updates status",
+    "ios:recover": "python3 -m updates recover",
+    "ios:stage": "python3 -m updates stage",
+    "ios:apply": "python3 -m updates apply"
   }
 }

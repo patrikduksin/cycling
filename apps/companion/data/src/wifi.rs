@@ -39,43 +39,20 @@ pub fn wifi(body: &str) -> Result<Wifi, String> {
     let strength = s.rssi.filter(|_| connected).map_or(0, bars);
     Ok(Wifi {
         configured: !ssid.is_empty(),
-        state: state_label(&s.state).into(),
-        ink: state_ink(&s.state).into(),
         bars: f64::from(strength),
-        signal: signal(strength).into(),
         networks: s
             .networks
             .into_iter()
             .map(|n| Network {
                 joined: s.state == "connected" && n.ssid == ssid,
                 bars: f64::from(bars(n.rssi)),
-                signal: signal(bars(n.rssi)).into(),
                 secure: n.secure,
                 ssid: n.ssid,
             })
             .collect(),
+        state: s.state,
         ssid,
     })
-}
-
-pub fn state_label(state: &str) -> &'static str {
-    match state {
-        "connected" => "Connected",
-        "joining" => "Joining…",
-        "no_internet" => "No Internet",
-        "off" => "Not Set Up",
-        "failed" => "Failed",
-        _ => "Not Connected",
-    }
-}
-
-fn state_ink(state: &str) -> &'static str {
-    match state {
-        "connected" => "vana.green",
-        "joining" | "no_internet" => "vana.amber",
-        "failed" => "vana.red",
-        _ => "-exact-secondary-label",
-    }
 }
 
 /// Signal bars, 1 to 3, as iOS's Wi-Fi list draws them.
@@ -84,15 +61,6 @@ pub fn bars(rssi: i32) -> u8 {
         r if r >= -60 => 3,
         r if r >= -70 => 2,
         _ => 1,
-    }
-}
-
-fn signal(bars: u8) -> &'static str {
-    match bars {
-        3 => "Strong signal",
-        2 => "Fair signal",
-        1 => "Weak signal",
-        _ => "",
     }
 }
 

@@ -5,6 +5,7 @@
 /node_modules/
 /app.contract.d.ts
 /.exact/
+/delivery.json
 /.env.local
 /.vscode/
 /.cargo/config.toml

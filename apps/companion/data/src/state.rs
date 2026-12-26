@@ -281,12 +281,12 @@ impl Link {
 
 pub fn view(c: &Companion, manifest: &Manifest, now_ms: f64, utc_offset_min: i64) -> Device {
     let paired = c.pairing.paired();
-    let (status, ink) = match (&c.link, c.pairing.bond) {
-        (_, Bonding::Confirming) => ("Pairing", "vana.amber"),
-        (Link::NoBluetooth(_), Bonding::Bonded) => ("Bluetooth Off", "vana.red"),
-        (Link::Searching, Bonding::Bonded) => ("Not Connected", "-exact-secondary-label"),
-        (Link::Connected(_), Bonding::Bonded) => ("Connected", "vana.green"),
-        _ => ("Not Paired", "-exact-secondary-label"),
+    let connection = match (&c.link, c.pairing.bond) {
+        (_, Bonding::Confirming) => "pairing",
+        (Link::NoBluetooth(_), Bonding::Bonded) => "bluetooth_unavailable",
+        (Link::Searching, Bonding::Bonded) => "disconnected",
+        (Link::Connected(_), Bonding::Bonded) => "connected",
+        _ => "unpaired",
     };
     let failure = |why: &Problem| (why.sentence(), true);
     let waiting = manifest.waiting_ride().or(manifest.refused_upload()).map(|b| (wait_line(b, now_ms, utc_offset_min), b.fault != Fault::Cut));
@@ -309,8 +309,7 @@ pub fn view(c: &Companion, manifest: &Manifest, now_ms: f64, utc_offset_min: i64
         sheet: matches!(c.pairing.discovery, Discovery::Sheet { .. }),
         connected: matches!(c.link, Link::Connected(_)),
         ready: c.link.ready(),
-        status: status.into(),
-        ink: ink.into(),
+        connection: connection.into(),
         failed,
         line,
         rides: rides(manifest, c.cloud.is_some()),

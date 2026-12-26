@@ -302,14 +302,12 @@ fn wifi_shows_the_current_network_and_the_scan() {
     let want = Wifi {
         configured: true,
         ssid: "home".into(),
-        state: "Connected".into(),
-        ink: "vana.green".into(),
+        state: "connected".into(),
         bars: 3.0,
-        signal: "Strong signal".into(),
         networks: vec![
-            Network { ssid: "home".into(), secure: true, bars: 3.0, signal: "Strong signal".into(), joined: true },
-            Network { ssid: "Neighbour 5G".into(), secure: true, bars: 2.0, signal: "Fair signal".into(), joined: false },
-            Network { ssid: "Cafe".into(), secure: false, bars: 1.0, signal: "Weak signal".into(), joined: false },
+            Network { ssid: "home".into(), secure: true, bars: 3.0, joined: true },
+            Network { ssid: "Neighbour 5G".into(), secure: true, bars: 2.0, joined: false },
+            Network { ssid: "Cafe".into(), secure: false, bars: 1.0, joined: false },
         ],
     };
     assert_eq!(ask("wifi", &[], &ok(STATION)), Ok(Answer::Now(want.to_value())));
@@ -322,20 +320,16 @@ fn wifi_with_nothing_saved_is_not_set_up() {
     let want = Wifi {
         configured: false,
         ssid: String::new(),
-        state: "Not Set Up".into(),
-        ink: "-exact-secondary-label".into(),
+        state: "off".into(),
         bars: 0.0,
-        signal: String::new(),
         networks: vec![],
     };
     assert_eq!(v, want.to_value());
 }
 
 #[test]
-fn state_labels_and_signal_bars() {
-    use super::wifi::{bars, state_label};
-    let labels: Vec<_> = ["connected", "joining", "no_internet", "off", "failed", "idle"].map(state_label).into();
-    assert_eq!(labels, ["Connected", "Joining…", "No Internet", "Not Set Up", "Failed", "Not Connected"]);
+fn signal_bars() {
+    use super::wifi::bars;
     assert_eq!([-40, -60, -61, -70, -71, -90].map(bars), [3, 3, 2, 2, 1, 1]);
 }
 

@@ -1,11 +1,24 @@
-#!/bin/sh
-set -eu
+#!/usr/bin/env bash
+set -euo pipefail
 if [ "$1" = --sdk ]; then shift 2; fi
 tool=$1
 shift
 case "$tool" in
     --show-sdk-path) echo "$SDKROOT" ;;
     swiftc)
+        # Both static archives contain Rust's panic runtime. LLD needs one
+        # definition, so use the core's copy for both links.
+        args=()
+        for arg in "$@"; do
+            if [[ $arg == */libexact_apple_delivery.a ]]; then
+                output="$EXACT_APPLE_TOOLS/libexact_apple_delivery.a"
+                llvm-objcopy --wildcard --weaken-symbol=_rust_eh_personality \
+                    --weaken-symbol='__RNvNtCs*_3std9panicking11EMPTY_PANIC' "$arg" "$output"
+                arg=$output
+            fi
+            args+=("$arg")
+        done
+        set -- "${args[@]}"
         if [ -n "${VANA_INPUTS:-}" ]; then
             case " $* " in
                 *" -module-name VANA "*) printf '%s\0' "$@" > "$VANA_INPUTS" ;;

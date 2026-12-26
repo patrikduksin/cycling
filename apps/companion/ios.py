@@ -1,5 +1,6 @@
 """Build the unsigned device IPA. Keep SwiftBuild's DerivedData private to this checkout."""
 
+import argparse
 import fcntl
 import hashlib
 import json
@@ -14,6 +15,7 @@ import time
 from pathlib import Path
 
 from ios_project import project, provider
+from updates import native
 
 build = project.parent
 framework = Path("Frameworks/iphoneos/VanaCore.framework")
@@ -30,31 +32,23 @@ def sync(source, target):
         shutil.copyfile(source, target)
 
 
-def digest(paths):
-    result = hashlib.sha256()
-    for path in sorted(paths):
-        if path.is_file():
-            result.update(os.fsencode(path) + b"\0")
-            result.update(hashlib.sha256(path.read_bytes()).digest())
-    return result.hexdigest()
-
-
 def xtool():
     if "XTOOL" in os.environ or not Path("/etc/NIXOS").exists():
         return os.environ.get("XTOOL", "xtool")
-    pin = digest(map(Path, ["../../nix/xtool.nix", "../../flake.lock", "../../flake.nix"]))
+    pin = native.digest(map(Path, ["../../nix/xtool.nix", "../../flake.lock", "../../flake.nix"]))
     package = build / f"xtool-{pin}"
     if not package.exists():
         run("nix", "build", "--no-write-lock-file", "--out-link", package, "../..#xtool")
     return str(package.resolve() / "bin/xtool")
 
 
-def inputs(tool, sdk):
+def inputs(tool, sdk, preview=False):
     root = Path(".")
     shared = [Path(p) for p in ["exact", "exact-rev", "ios.sh", "ios.py", "ios_project.py",
                                 "ios-cache.sh", "xtool-xcrun", "rust-toolchain.toml", "app.json", "ios-plist.json"]]
-    shared += [Path(sdk) / "SDKSettings.json", Path(".cargo/config.toml"), Path("data/.cargo/config.toml")]
-    shared += [*root.glob("*.contract"), *root.glob("*.forma"), *root.glob("assets/**/*"),
+    shared += [Path(sdk) / "SDKSettings.json", Path(".cargo/config.toml"), Path("data/.cargo/config.toml"),
+               Path("delivery.json")]
+    shared += [*native.contract_files(), *root.glob("assets/**/*"),
                *root.glob("modules/**/module.contract"), *root.glob("modules/apple/**/*")]
     tools = [(str(Path(path).resolve()), subprocess.check_output([cmd, "--version"], text=True))
              for cmd in [tool, "cc", "rustc", "swiftc", "clang"] if (path := shutil.which(cmd))]
@@ -64,19 +58,15 @@ def inputs(tool, sdk):
     flags = {key: value for key, value in os.environ.items()
              if key in {"RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS"}
              or key.startswith(("CARGO_PROFILE_", "CARGO_TARGET_AARCH64_APPLE_IOS_"))}
-    settings = json.dumps([tools, hooks, flags], sort_keys=True).encode()
-    host = hashlib.sha256(digest(shared).encode() + settings).hexdigest()
-    core = digest([*root.glob("data/*"), *root.glob("data/src/**/*"), *provider.glob("*.m")])
+    settings = json.dumps([tools, hooks, flags, preview], sort_keys=True).encode()
+    host = hashlib.sha256(native.digest(shared).encode() + settings).hexdigest()
+    core = native.digest([*root.glob("data/*"), *root.glob("data/src/**/*"), *provider.glob("*.m")])
     return {"host": host, "core": core}
 
 
 def snapshot(host):
-    git = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                         check=False, capture_output=True, text=True)
-    if git.returncode == 0:
-        rev = Path("exact-rev").read_text().strip()
-        if re.fullmatch("[0-9a-f]{40}", rev):
-            return Path(git.stdout.strip()) / "vana-ios/v1" / rev / f"project-{host}"
+    if cache := native.cache_dir():
+        return cache / f"project-{host}"
 
 
 def record(stamp, inputs):
@@ -85,9 +75,9 @@ def record(stamp, inputs):
     pending.replace(stamp)
 
 
-def prepare(tool, developer):
+def prepare(tool, developer, preview):
     sdk = developer + "/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk"
-    new = inputs(tool, sdk)
+    new = inputs(tool, sdk, preview)
     stamp = project / "inputs.json"
     cache = os.environ.get("VANA_IOS_CACHE") != "0"
     old = json.loads(stamp.read_text()) if cache and stamp.exists() else {}
@@ -105,7 +95,8 @@ def prepare(tool, developer):
         return
 
     core_only = old.get("host") == new["host"]
-    env = dict(os.environ, DEVELOPER_DIR=developer, SDKROOT=sdk, VANA_CORE_ONLY="1" if core_only else "0")
+    env = dict(os.environ, DEVELOPER_DIR=developer, SDKROOT=sdk,
+               VANA_PREVIEW="1" if preview else "0", VANA_CORE_ONLY="1" if core_only else "0")
     # Swift's bundled LLD 21 cannot read Xcode 27's arm64e.x1 library stubs.
     if Path(tool).is_absolute():
         env["PATH"] = str(Path(tool).parent) + os.pathsep + env["PATH"]
@@ -116,7 +107,7 @@ def prepare(tool, developer):
         record(stamp, {"host": new["host"]})
     shutil.copytree(provider / framework, project / "Lib" / framework.name,
                     dirs_exist_ok=True, copy_function=sync)
-    if new != inputs(tool, sdk):
+    if new != inputs(tool, sdk, preview):
         sys.exit("iOS inputs changed during the build. Run bun run ios again.")
     if not cache:
         return
@@ -133,35 +124,64 @@ def prepare(tool, developer):
                     raise
 
 
-def build_ios():
+def build_ios(preview, archive):
     tool = xtool()
     status = subprocess.check_output([tool, "xcode", "status"], text=True)
     developer = next((line[6:] for line in status.splitlines() if line.startswith("Path: ")), None)
     if not developer:
         sys.exit(f"Install Xcode first with {tool} xcode install --slim /path/to/Xcode.xip")
-    prepare(tool, developer)
+    fingerprint = native.native_digest(preview) if archive else None
+    prepare(tool, developer, preview)
     for source in provider.glob("*.swift"):
         sync(source, project / "LocalVana" / source.name)
     plist = project / "Resources/Info.plist"
     info = plistlib.loads(plist.read_bytes())
     info.pop("UIDeviceFamily", None)  # SwiftBuild supplies TARGETED_DEVICE_FAMILY.
     info["CFBundleVersion"] = str(int(time.time()))
+    if preview:
+        for name in ("Preview.m", "Preview.swift"):
+            sync(Path("updates") / name, project / name)
+        info["CFBundleDisplayName"] = "VANA Dev"
+        info["VanaPreviewBuild"] = native.sha(
+            fingerprint.encode() + (project / "Resources/hello.plan").read_bytes()
+            + (project / "Resources/delivery.json").read_bytes())
     plist.write_bytes(plistlib.dumps(info))
     run(tool, "dev", "build", "--scheme", "VANA", "--ipa", "-c", "release", cwd=project)
-    ipa = build / "device/VANA.ipa"
+    ipa = build / "device" / ("VANA-Dev.ipa" if preview else "VANA.ipa")
     ipa.parent.mkdir(exist_ok=True)
     (project / "xtool/VANA.ipa").replace(ipa)
+    if archive:
+        if fingerprint != native.native_digest(preview):
+            sys.exit("Native inputs changed during the build. Run the build again.")
+        native.archive(ipa, project, archive, fingerprint)
     print(ipa)
 
 
 if __name__ == "__main__":
     os.chdir(Path(__file__).parent)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dev", action="store_true", help="build VANA Dev with USB Contract reload")
+    parser.add_argument("--delivery", type=Path, help="Exact public delivery.json for a signed update channel")
+    parser.add_argument("--archive", type=Path, help="new directory for the unsigned release baseline")
+    args = parser.parse_args()
+    if args.dev and (args.delivery or args.archive):
+        parser.error("--dev uses its own private development channel and baseline")
+    if bool(args.delivery) != bool(args.archive):
+        parser.error("supply --delivery and --archive together")
+    if args.archive and args.archive.exists():
+        parser.error("the release archive must be a new directory")
     if sys.platform != "linux":
+        if args.dev or args.delivery:
+            parser.error("the xtool development and update builds require Linux")
         os.execl("./ios.sh", "./ios.sh")
     build.mkdir(parents=True, exist_ok=True)
     with (build / "build.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            build_ios()
+            config = native.development_bootstrap() if args.dev else args.delivery
+            with native.bootstrap(config):
+                build_ios(args.dev, native.DEV if args.dev else args.archive)
         except subprocess.CalledProcessError as error:
             sys.exit(error.returncode)
+        except (OSError, ValueError) as error:
+            sys.exit(str(error))

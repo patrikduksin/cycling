@@ -1,0 +1,20 @@
+[workspace]
+
+[package]
+name = "vana-plan"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "vana-plan"
+path = "plan.rs"
+
+[dependencies]
+contract = { path = "../.exact/sdk/contract/cli" }
+exact-apple-tool = { path = "../.exact/sdk/apple/tool" }
+exact-apple-stamp = { path = "../.exact/sdk/apple/stamp" }
+serde_json = "1"
+
+[profile.release]
+opt-level = 2

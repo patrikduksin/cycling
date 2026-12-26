@@ -4,8 +4,7 @@ type Device = {
   sheet: bool,
   connected: bool,
   ready: bool,
-  status: string,
-  ink: string,
+  connection: string,
   line: string,
   failed: bool,
   rides: string,
@@ -47,7 +46,6 @@ type Network = {
   ssid: string,
   secure: bool,
   bars: number,
-  signal: string,
   joined: bool,
 }
 
@@ -55,9 +53,7 @@ type Wifi = {
   configured: bool,
   ssid: string,
   state: string,
-  ink: string,
   bars: number,
-  signal: string,
   networks: Network[],
 }
 

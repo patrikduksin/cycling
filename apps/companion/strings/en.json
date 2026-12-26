@@ -1,0 +1,15 @@
+{
+  "device.unpaired": "Not Paired",
+  "device.pairing": "Pairing",
+  "device.bluetoothUnavailable": "Bluetooth Off",
+  "connection.disconnected": "Not Connected",
+  "connection.connected": "Connected",
+  "wifi.joining": "Joining…",
+  "wifi.noInternet": "No Internet",
+  "wifi.off": "Not Set Up",
+  "wifi.failed": "Failed",
+  "wifi.securedNetwork": "{ssid}, secured, {signal}",
+  "signal.strong": "Strong signal",
+  "signal.fair": "Fair signal",
+  "signal.weak": "Weak signal"
+}

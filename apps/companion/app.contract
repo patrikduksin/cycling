@@ -27,8 +27,7 @@ type Page = {
   visibilityState: string,
 }
 
-// Keep system colors literal so the iOS release linker includes them.
-fn statusInk(ink: string) -> string = ink == "vana.red" ? "vana.red" : ink == "vana.green" ? "vana.green" : ink == "vana.amber" ? "vana.amber" : "-exact-secondary-label"
+fn signal(bars: number) -> string = bars >= 3 ? t("signal.strong") : bars == 2 ? t("signal.fair") : bars == 1 ? t("signal.weak") : ""
 fn barInk(bars: number) -> string = bars >= 3 ? "-exact-label" : bars == 2 ? "-exact-secondary-label" : "vana.unlit"
 
 component Companion:
@@ -37,10 +36,30 @@ component Companion:
   resource device = readDevice(offset=time.utcOffset, revision=revision) as shape Device
   mutation looked as shape Device refreshes device
   mutation unlinked as shape Device refreshes device
+  derive deviceStatus = match device.connection {
+    case "pairing" => t("device.pairing"),
+    case "bluetooth_unavailable" => t("device.bluetoothUnavailable"),
+    case "disconnected" => t("connection.disconnected"),
+    case "connected" => t("connection.connected"),
+    case "unpaired" => t("device.unpaired"),
+    case _ => "",
+  }
+  // Return color literals directly so the iOS release linker can see every choice.
+  derive deviceInk = device.connection == "connected" ? "vana.green" : device.connection == "pairing" ? "vana.amber" : device.connection == "bluetooth_unavailable" ? "vana.red" : "-exact-secondary-label"
   derive deviceReady = device.ready
   resource rides = readRides(offset=time.utcOffset) when (deviceReady && nav.tab == "activities") as shape Rides
   resource today = readWorkout() when (deviceReady && nav.tab == "activities") as shape Today
   resource wifi = readWifi() when (deviceReady && nav.tab == "device") as shape Wifi
+  derive wifiStatus = match wifi.state {
+    case "connected" => t("connection.connected"),
+    case "joining" => t("wifi.joining"),
+    case "no_internet" => t("wifi.noInternet"),
+    case "off" => t("wifi.off"),
+    case "failed" => t("wifi.failed"),
+    case "" => "",
+    case _ => t("connection.disconnected"),
+  }
+  derive wifiInk = wifi.state == "connected" ? "vana.green" : wifi.state == "joining" || wifi.state == "no_internet" ? "vana.amber" : wifi.state == "failed" ? "vana.red" : "-exact-secondary-label"
   mutation scanned as shape Outcome refreshes wifi
   mutation joined as shape Joined refreshes wifi then afterJoin
   mutation forgot as shape Outcome refreshes wifi
@@ -212,9 +231,9 @@ component Companion:
                     text "VANA" role="heading" aria-level=1 flex=1
                   list id=`content-${e.id}` listStyle="inset-grouped" flex=1 min-height=0 refresh=reloadDevice refreshing=pending(synced):
                     section:
-                      row requires="value-row" role="status" aria-label=device.status testId="status":
+                      row requires="value-row" role="status" aria-label=deviceStatus testId="status":
                         text "Bike Computer"
-                        text device.status color=statusInk(device.ink) testId="status-text"
+                        text deviceStatus color=deviceInk testId="status-text"
                       footer:
                         text device.line color=(device.failed ? "vana.red" : "-exact-secondary-label") testId="line"
                     if device.again:
@@ -276,11 +295,11 @@ component Companion:
                           column flex=1 min-width=0 gap=2:
                             text (wifi.configured ? wifi.ssid : "No network") color=(wifi.configured ? "-exact-label" : "-exact-secondary-label")
                               testId="current-ssid"
-                            text wifi.state font="-exact-subheadline"
-                              color=statusInk(wifi.ink)
+                            text wifiStatus font="-exact-subheadline"
+                              color=wifiInk
                               testId="current-state"
                           if wifi.bars > 0:
-                            image "symbol:icon.wifi" color=barInk(wifi.bars) aria-label=wifi.signal testId="current-signal"
+                            image "symbol:icon.wifi" color=barInk(wifi.bars) aria-label=signal(wifi.bars) testId="current-signal"
                         if wifi.configured:
                           button commandfor="forget" command="show-modal" disabled=busy testId="forget":
                             text "Forget This Network" color="vana.red"
@@ -294,7 +313,7 @@ component Companion:
                             text "No networks found" color="-exact-secondary-label" testId="no-networks"
                         for n, i in wifi.networks key=n.ssid:
                           if n.secure:
-                            button press=ask(n.ssid) disabled=busy aria-label=`${n.ssid}, secured, ${n.signal}` testId=`network-${i}`:
+                            button press=ask(n.ssid) disabled=busy aria-label=t("wifi.securedNetwork", ssid=n.ssid, signal=signal(n.bars)) testId=`network-${i}`:
                               row gap=8 align-items="center" flex=1 min-width=0:
                                 if n.joined:
                                   image "symbol:checkmark" color="vana.accent" font="-exact-body" aria-label="Joined" testId=`network-${i}-joined`
@@ -302,13 +321,13 @@ component Companion:
                                 if pending(joined) && aimed == n.ssid:
                                   progress aria-label="Joining"
                                 image "symbol:icon.locked" color="-exact-secondary-label" font="-exact-footnote" aria-label="Secured"
-                                image "symbol:icon.wifi" color=barInk(n.bars) font="-exact-body" aria-label=n.signal
+                                image "symbol:icon.wifi" color=barInk(n.bars) font="-exact-body" aria-label=signal(n.bars)
                           else:
                             row gap=8 align-items="center" testId=`network-${i}`:
                               column flex=1 min-width=0 gap=2:
                                 text n.ssid color="-exact-tertiary-label" testId=`network-${i}-ssid`
                                 text "Not supported" font="-exact-footnote" color="-exact-tertiary-label" testId=`network-${i}-unsupported`
-                              image "symbol:icon.wifi" color="-exact-tertiary-label" font="-exact-body" aria-label=n.signal
+                              image "symbol:icon.wifi" color="-exact-tertiary-label" font="-exact-body" aria-label=signal(n.bars)
                         footer:
                           text wifiNote testId="networks-note"
                   dialog id="join" role="alertdialog" aria-label=`Enter the password for “${aimed}”` close=dropPassword:

@@ -94,7 +94,8 @@ pin at once and belongs in its own PR with `cargo ci` results.
 - Target dirs stay per worktree, so parallel agents never queue on one cargo
   lock. `CYCLING_FW_TARGET_ROOT` moves the firmware target dirs elsewhere.
 - The [iPhone companion](../apps/companion/AGENTS.md) seeds its cache on
-  the first successful `bun run ios` per Exact revision and build path.
+  the first successful `bun run ios` for each combination of Exact revision,
+  build path, Rust dependency lockfile, toolchain and iOS SDK.
   Moving the main checkout starts a new snapshot. On Linux,
   [ios-cache.sh](../apps/companion/ios-cache.sh) uses Bubblewrap to give
   private reflink copies of the SDK and dependencies the same paths in

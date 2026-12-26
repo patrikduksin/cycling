@@ -9,12 +9,8 @@ cargo build --manifest-path data/Cargo.toml --locked --target aarch64-apple-ios 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 if [ "$(uname -s)" = Linux ]; then
-    XT_DARWIN=$(xtool sdk status | sed -n 's/^ *Path: //p')
-    if [ -z "$XT_DARWIN" ] && [ -d "$HOME/.swiftpm/swift-sdks/darwin.artifactbundle" ]; then
-        XT_DARWIN="$HOME/.swiftpm/swift-sdks/darwin.artifactbundle"
-    fi
-    export SDKROOT="${XT_DARWIN:?Run xtool sdk install}/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk"
-    export EXACT_APPLE_TOOLS="$tmp" PATH="$tmp:$PATH" XT_DARWIN
+    . ./ios-sdk.sh
+    export EXACT_APPLE_TOOLS="$tmp" PATH="$tmp:$PATH"
     ln -s "$PWD/xtool-xcrun" "$tmp/xcrun"
     ln -s "$(command -v llvm-libtool-darwin)" "$tmp/libtool"
     ln -s "$(command -v llvm-nm)" "$tmp/nm"

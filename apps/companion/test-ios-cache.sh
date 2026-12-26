@@ -6,7 +6,10 @@ tmp=$(mktemp -d "$(git rev-parse --path-format=absolute --git-common-dir)/vana-i
 trap 'rm -rf "$tmp"' EXIT
 git init -q "$tmp/a"
 git -C "$tmp/a" worktree add -q --orphan "$tmp/b"
-cp ios-cache.sh exact-rev "$tmp/a/"
+cp ios-cache.sh exact-rev rust-toolchain.toml "$tmp/a/"
+export SDKROOT="$tmp/sdk"
+mkdir "$SDKROOT"
+touch "$SDKROOT/SDKSettings.json" "$tmp/a/ios-sdk.sh"
 mkdir -p "$tmp/a/data/src"
 echo '[workspace]
 [package]
@@ -14,6 +17,7 @@ name = "vana-data"
 version = "0.1.0"
 edition = "2021"' > "$tmp/a/data/Cargo.toml"
 touch "$tmp/a/data/src/lib.rs"
+cargo generate-lockfile --offline --manifest-path "$tmp/a/data/Cargo.toml"
 cat > "$tmp/a/ios.sh" <<'EOF'
 #!/bin/sh
 set -eu
@@ -37,7 +41,7 @@ cp source data/target/
 test "$(cat source)" != fail
 EOF
 chmod +x "$tmp/a/ios.sh"
-cp -r "$tmp/a/"{ios.sh,ios-cache.sh,exact-rev,data} "$tmp/b/"
+cp -r "$tmp/a/"{ios.sh,ios-cache.sh,ios-sdk.sh,exact-rev,rust-toolchain.toml,data} "$tmp/b/"
 build() {
     echo "$2" > "$tmp/$1/source"
     "$tmp/$1/ios-cache.sh"
@@ -49,8 +53,15 @@ if "$tmp/a/ios-cache.sh"; then exit 1; fi
 build a first cold
 build b second warm
 build a third warm
+echo '# lockfile change' >> "$tmp/b/data/Cargo.lock"
+build b first cold
+build b second warm
+echo 'new SDK' > "$SDKROOT/SDKSettings.json"
+build b first cold
+build b second warm
 printf '%040d\n' 1 > "$tmp/b/exact-rev"
 build b fourth cold
+: > "$SDKROOT/SDKSettings.json"
 mv "$tmp/a" "$tmp/moved"
 build moved first cold
 build moved second warm

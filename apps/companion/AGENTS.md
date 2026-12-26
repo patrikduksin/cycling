@@ -10,18 +10,28 @@ run `./exact --version` and refresh `data/Cargo.lock` if needed.
   For the web tools, follow “TypeScript tools” in `.exact/sdk/docs/site/pages/start.md`.
   Bluetooth, sync and FIT sharing need the iPhone app.
 - `bun run ios` builds an unsigned device IPA at `.exact/build/ios/device/VANA.ipa`.
-  It needs Python 3, zip and LLVM's `llvm-objcopy`. On macOS use Xcode. On this
-  Linux host use Swift, LLVM, ImageMagick and the Darwin SDK installed by
-  `xtool sdk install`. Check the SDK with `xtool sdk status`. Exact's standalone
-  builder compiles the host. `xtool-xcrun` routes its Apple tool calls to the
-  SDK and LLVM. The Linux build uses PNG icons and needs a Mach-O capable
-  `/usr/bin/nm` (provided here by NixOS envfs). Signing and publishing are separate.
+  It needs Python 3.10+, rustup, and LLVM's `llvm-objcopy`. On macOS use
+  Xcode and zip. Signing, installation and AppDrop publishing are separate.
 
-On Linux with Bubblewrap and reflinks, `bun run ios` [shares the iOS build
-cache](../../docs/dev-setup.md#fast-builds) across worktrees. Run
-`./test-ios-cache.sh` on such a host to check the cache without an iPhone.
-Use `VANA_IOS_CACHE=0 bun run ios` to build with this checkout's own SDK,
-for example when testing local changes to Exact.
+### Linux iPhone builds
+
+Use the host shell with Swift, LLVM (including `ld64.lld` and a Mach-O
+capable `/usr/bin/nm`) and ImageMagick. On NixOS the build uses the repo's
+pinned xtool 2 beta. Install Xcode once from the repo root with
+`nix run .#xtool -- xcode install --slim /path/to/Xcode.xip`. Check with
+`nix run .#xtool -- xcode status`. Elsewhere install xtool 2 on PATH or set
+`XTOOL` to its absolute path.
+
+Run `bun run ios` here after any edit. Exact generates the host and resources
+when the Contract, assets, SDK or build inputs change. SwiftBuild compiles
+changed Swift files and relinks the app when the Rust framework changes.
+Keep `.exact/build/ios` for incremental builds. Use `VANA_IOS_CACHE=0 bun run ios`
+to regenerate with this checkout's own Exact SDK, including local SDK edits.
+
+Linked worktrees [share build inputs](../../docs/dev-setup.md#fast-builds).
+Run `./test-ios-cache.sh` on Linux with Bubblewrap and reflinks to exercise
+the dependency cache without an iPhone. Run `python3 test-ios-build.py` to
+check that real Swift and Rust edits reach the IPA in an isolated copy.
 
 The views live in `app.contract` and `today.contract`. The typed boundary is
 `modules/vana/module.contract`. Its Swift provider owns iOS services and drives

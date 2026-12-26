@@ -19,7 +19,6 @@ rev=$(cat exact-rev)
 cache="$common/vana-ios/v1/$rev"
 work="$cache/companion"
 # Nix binaries can refer to store paths that disappear after an upgrade.
-. ./ios-sdk.sh
 identity() {
     printf '%s\n' "$work"
     sha256sum rust-toolchain.toml data/Cargo.lock "$SDKROOT/SDKSettings.json"
@@ -70,7 +69,7 @@ trap cancel INT TERM HUP
 wait "$child"
 trap 'exit 143' INT TERM HUP
 
-if [[ ! -d $seed ]]; then
+if [[ ! -d $seed && ${VANA_CORE_ONLY:-} != 1 ]]; then
     # Another checkout's source may predate this build. Always regenerate
     # the app's Rust code and Contract bindings, even with older mtimes.
     "${build[@]}" cargo clean --locked --manifest-path data/Cargo.toml --release \

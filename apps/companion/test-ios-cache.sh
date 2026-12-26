@@ -9,7 +9,7 @@ git -C "$tmp/a" worktree add -q --orphan "$tmp/b"
 cp ios-cache.sh exact-rev rust-toolchain.toml "$tmp/a/"
 export SDKROOT="$tmp/sdk"
 mkdir "$SDKROOT"
-touch "$SDKROOT/SDKSettings.json" "$tmp/a/ios-sdk.sh"
+touch "$SDKROOT/SDKSettings.json"
 mkdir -p "$tmp/a/data/src"
 echo '[workspace]
 [package]
@@ -41,7 +41,7 @@ cp source data/target/
 test "$(cat source)" != fail
 EOF
 chmod +x "$tmp/a/ios.sh"
-cp -r "$tmp/a/"{ios.sh,ios-cache.sh,ios-sdk.sh,exact-rev,rust-toolchain.toml,data} "$tmp/b/"
+cp -r "$tmp/a/"{ios.sh,ios-cache.sh,exact-rev,rust-toolchain.toml,data} "$tmp/b/"
 build() {
     echo "$2" > "$tmp/$1/source"
     "$tmp/$1/ios-cache.sh"

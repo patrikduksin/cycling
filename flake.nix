@@ -31,6 +31,7 @@
     {
       packages = forSystems (pkgs: {
         esp-rust = pkgs.callPackage ./nix/esp-rust.nix { };
+        xtool = pkgs.callPackage ./nix/xtool.nix { };
       });
 
       devShells = forSystems (

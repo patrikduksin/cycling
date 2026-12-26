@@ -29,6 +29,16 @@ def build(root, label):
 
 def exercise(root):
     build(root, "Fresh project")
+    # A bad Rust edit must leave the previous project available for a retry.
+    rust = root / "data/src/lib.rs"
+    source = rust.read_text()
+    stamp = root / ios.project / "inputs.json"
+    previous = stamp.read_bytes()
+    rust.write_text(source + '\ncompile_error!("intentional iOS test failure");\n')
+    failed = subprocess.run(["bun", "run", "ios"], cwd=root, check=False, capture_output=True)
+    assert failed.returncode and b"intentional iOS test failure" in failed.stderr
+    assert stamp.read_bytes() == previous
+    rust.write_text(source)
     edits = [
         ("modules/vana/ios/VanaLink.swift", "closed by the bike computer"),
         ("data/src/lib.rs", "Not connected to the bike computer"),

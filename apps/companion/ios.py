@@ -56,13 +56,16 @@ def inputs(tool, sdk):
     shared += [Path(sdk) / "SDKSettings.json", Path(".cargo/config.toml"), Path("data/.cargo/config.toml")]
     shared += [*root.glob("*.contract"), *root.glob("*.forma"), *root.glob("assets/**/*"),
                *root.glob("modules/**/module.contract"), *root.glob("modules/apple/**/*")]
-    tools = [subprocess.check_output([cmd, "--version"]) for cmd in [tool, "rustc", "swiftc", "clang"]]
-    names = sorted(p.name for p in provider.glob("*.swift"))
+    tools = [(str(Path(path).resolve()), subprocess.check_output([cmd, "--version"], text=True))
+             for cmd in [tool, "cc", "rustc", "swiftc", "clang"] if (path := shutil.which(cmd))]
+    # Exact derives the exported C symbols from the compiled Swift provider.
+    hooks = {p.name: re.findall(r"@(?:_cdecl|_silgen_name|c)\s*\([^)]*\)", p.read_text())
+             for p in provider.glob("*.swift")}
     flags = {key: value for key, value in os.environ.items()
              if key in {"RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS"}
              or key.startswith(("CARGO_PROFILE_", "CARGO_TARGET_AARCH64_APPLE_IOS_"))}
-    settings = json.dumps([names, flags], sort_keys=True).encode()
-    host = hashlib.sha256(digest(shared).encode() + b"".join(tools) + settings).hexdigest()
+    settings = json.dumps([tools, hooks, flags], sort_keys=True).encode()
+    host = hashlib.sha256(digest(shared).encode() + settings).hexdigest()
     core = digest([*root.glob("data/*"), *root.glob("data/src/**/*"), *provider.glob("*.m")])
     return {"host": host, "core": core}
 
@@ -74,6 +77,12 @@ def snapshot(host):
         rev = Path("exact-rev").read_text().strip()
         if re.fullmatch("[0-9a-f]{40}", rev):
             return Path(git.stdout.strip()) / "vana-ios/v1" / rev / f"project-{host}"
+
+
+def record(stamp, inputs):
+    pending = stamp.with_suffix(".tmp")
+    pending.write_text(json.dumps(inputs))
+    pending.replace(stamp)
 
 
 def prepare(tool, developer):
@@ -91,24 +100,27 @@ def prepare(tool, developer):
             print("Reusing Exact project", flush=True)
             shutil.copytree(seed, project, ignore=shutil.ignore_patterns(stamp.name))
             old = json.loads((seed / stamp.name).read_text())
-            shutil.copyfile(seed / stamp.name, stamp)
+            record(stamp, old)
     if old == new:
         return
 
-    stamp.unlink(missing_ok=True)
     core_only = old.get("host") == new["host"]
     env = dict(os.environ, DEVELOPER_DIR=developer, SDKROOT=sdk, VANA_CORE_ONLY="1" if core_only else "0")
     # Swift's bundled LLD 21 cannot read Xcode 27's arm64e.x1 library stubs.
     if Path(tool).is_absolute():
         env["PATH"] = str(Path(tool).parent) + os.pathsep + env["PATH"]
     run("./ios-cache.sh", env=env)
+    # A failed compile leaves the old framework intact. Invalidate only the
+    # framework while replacing it so retries keep SwiftBuild's DerivedData.
+    if core_only:
+        record(stamp, {"host": new["host"]})
     shutil.copytree(provider / framework, project / "Lib" / framework.name,
                     dirs_exist_ok=True, copy_function=sync)
     if new != inputs(tool, sdk):
         sys.exit("iOS inputs changed during the build. Run bun run ios again.")
     if not cache:
         return
-    stamp.write_text(json.dumps(new))
+    record(stamp, new)
     # Publish only generated inputs, before SwiftBuild creates its private DerivedData.
     if seed and not seed.exists() and seed.parent.is_dir():
         with tempfile.TemporaryDirectory(dir=seed.parent) as tmp:

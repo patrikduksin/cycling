@@ -6,7 +6,8 @@ in `data` must use the same revision. To update, change `exact-rev`,
 run `./exact --version` and refresh `data/Cargo.lock` if needed.
 
 - `bun run test` checks iOS, runs the Contract scenarios and tests the Rust data layer.
-- `bun run build` builds the web preview. `bun run start` serves it locally.
+- `bun run build` builds the web preview. `bun run start` serves it locally
+  with live reload for Contract edits.
   For the web tools, follow “TypeScript tools” in `.exact/sdk/docs/site/pages/start.md`.
   Bluetooth, sync and FIT sharing need the iPhone app.
 - `bun run ios` builds an unsigned device IPA at `.exact/build/ios/device/VANA.ipa`.
@@ -22,9 +23,10 @@ pinned xtool 2 beta. Install Xcode once from the repo root with
 `nix run .#xtool -- xcode status`. Elsewhere install xtool 2 on PATH or set
 `XTOOL` to its absolute path.
 
-Run `bun run ios` here after any edit. Exact generates the host and resources
-when the Contract, assets, SDK or build inputs change. SwiftBuild compiles
-changed Swift files and relinks the app when the Rust framework changes.
+Run `bun run ios` to test on a physical iPhone. The standalone app includes
+the Contract plan and statically links the Rust sync code in `VanaCore`.
+Exact regenerates the host when the Contract or assets change. Swift-only
+edits skip Cargo. Rust edits rebuild `VanaCore` and relink the executable.
 Keep `.exact/build/ios` for incremental builds. Use `VANA_IOS_CACHE=0 bun run ios`
 to regenerate with this checkout's own Exact SDK, including local SDK edits.
 

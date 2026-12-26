@@ -34,7 +34,7 @@ if [ -e .exact/sdk/source ]; then
 else
     echo cold > .exact/build/output
 fi
-mkdir -p "$product"
+if [ "${VANA_CORE_ONLY:-}" != 1 ]; then mkdir -p "$product"; fi
 echo "$PWD" > .exact/sdk/root
 cp source .exact/sdk/
 cp source data/target/
@@ -54,7 +54,9 @@ build a first cold
 build b second warm
 build a third warm
 echo '# lockfile change' >> "$tmp/b/data/Cargo.lock"
-build b first cold
+VANA_CORE_ONLY=1 build b first cold
+VANA_CORE_ONLY=1 build b second warm
+build b first warm
 build b second warm
 echo 'new SDK' > "$SDKROOT/SDKSettings.json"
 build b first cold

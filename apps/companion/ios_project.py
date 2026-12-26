@@ -43,7 +43,30 @@ def sources(folder):
                              for p in sorted((project / folder).glob("*.swift"))])
 
 
-def generate(args):
+def link_inputs(args):
+    flags = []
+    archives = set()
+    for arg, value in itertools.pairwise(args):
+        if arg in ("-framework", "-weak_framework") and value != "VanaCore":
+            flags.extend([arg, value])
+        elif arg.startswith("-l") and arg != "-lLocalVana":
+            archive = device / f"lib{arg[2:]}.a"
+            if archive.is_file():
+                archives.add(archive)
+            else:
+                flags.append(arg)
+    # Exact's link map and object prefix refer to its temporary workspace.
+    linker = iter(v for k, v in itertools.pairwise(args) if k == "-Xlinker")
+    for value in linker:
+        if value in ("-map", "-oso_prefix"):
+            next(linker)
+        elif value != "-dead_strip":
+            flags.extend(["-Xlinker", value])
+    archives.update(Path(arg) for arg in args if arg.endswith(".a"))
+    return flags, archives
+
+
+def generate(args, flags):
     info = plistlib.loads((project / "Resources/Info.plist").read_bytes())
     local = file("libLocalVana.a", "archive.ar", "BUILT_PRODUCTS_DIR")
     library = add("PBXNativeTarget", name="LocalVana", productName="LocalVana",
@@ -64,18 +87,15 @@ def generate(args):
               dependencies=[add("PBXTargetDependency", target=library)],
               buildPhases=[sources("Host"), phase("Frameworks", libs), phase("Resources", resources)],
               buildConfigurationList=configuration(
-                  PRODUCT_NAME="VANA", SWIFT_VERSION="5.0", TARGETED_DEVICE_FAMILY="1",
+                  PRODUCT_NAME="VANA", SWIFT_VERSION="5.0",
+                  TARGETED_DEVICE_FAMILY=",".join(map(str, info["UIDeviceFamily"])),
                   INFOPLIST_FILE="Resources/Info.plist", PRODUCT_BUNDLE_IDENTIFIER=info["CFBundleIdentifier"],
                   SWIFT_OBJC_BRIDGING_HEADER="Includes/Bridge.h",
                   SWIFT_ACTIVE_COMPILATION_CONDITIONS=" ".join(v for k, v in itertools.pairwise(args) if k == "-D"),
                   GCC_PREPROCESSOR_DEFINITIONS=" ".join(v[2:] for k, v in itertools.pairwise(args)
                                                        if k == "-Xcc" and v.startswith("-D")),
                   OTHER_SWIFT_FLAGS="$(inherited) -Xfrontend -disable-reflection-metadata",
-                  DEAD_CODE_STRIPPING="YES",
-                  OTHER_LDFLAGS="-ObjC -framework UIKit -framework QuartzCore -framework Security "
-                                "-framework CoreText -liconv -Xlinker -needed_framework -Xlinker SafariServices "
-                                "-Xlinker -exported_symbol -Xlinker _vana_launch -Xlinker -exported_symbol "
-                                "-Xlinker _main -Xlinker -no_adhoc_codesign"))
+                  DEAD_CODE_STRIPPING="YES", OTHER_LDFLAGS=flags))
     group = add("PBXGroup", children=references, sourceTree="<group>")
     root = add("PBXProject", mainGroup=group, targets=[library, app], developmentRegion="en",
                compatibilityVersion="Xcode 14.0", projectDirPath="", projectRoot="", knownRegions=["en"],
@@ -123,11 +143,11 @@ def prepare(inputs, bundle):
         shutil.copy(source, target)
     for path in [*provider.glob("*.swift"), device / "LocalVanaBindings.swift"]:
         shutil.copy(path, project / "LocalVana")
-    for path in [*device.glob("libExact*.a"), *device.glob("Exact*.swiftmodule"),
-                 device / "rust-core/aarch64-apple-ios/release/libexact_apple_inputs.a"]:
+    flags, archives = link_inputs(args)
+    for path in [*archives, *device.glob("Exact*.swiftmodule")]:
         shutil.copy(path, project / "Lib")
     shutil.copytree(bundle, project / "Resources", ignore=shutil.ignore_patterns("VANA"))
-    generate(args)
+    generate(args, flags)
 
 
 if __name__ == "__main__":

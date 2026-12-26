@@ -5,9 +5,15 @@ tool=$1
 shift
 case "$tool" in
     --show-sdk-path) echo "$SDKROOT" ;;
-    swiftc) exec swiftc -resource-dir "$XT_DARWIN/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift" \
+    swiftc)
+        if [ -n "${VANA_INPUTS:-}" ]; then
+            case " $* " in
+                *" -module-name VANA "*) printf '%s\0' "$@" > "$VANA_INPUTS" ;;
+            esac
+        fi
+        exec swiftc -resource-dir "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift" \
         -Xfrontend -enable-cross-import-overlays -Xclang-linker -mlinker-version=1100 \
-        -tools-directory "$EXACT_APPLE_TOOLS" -ld-path="$XT_DARWIN/toolset/bin/ld64.lld" "$@" ;;
+        -tools-directory "$EXACT_APPLE_TOOLS" -ld-path="$(command -v ld64.lld)" "$@" ;;
     clang) exec clang -isysroot "$SDKROOT" "$@" ;;
     nm|strip) exec "llvm-$tool" "$@" ;;
     dyld_info) [ "$1" = -exports ]; shift; exec llvm-objdump --macho --exports-trie "$@" ;;

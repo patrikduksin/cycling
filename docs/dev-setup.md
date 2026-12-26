@@ -93,6 +93,15 @@ pin at once and belongs in its own PR with `cargo ci` results.
   `CARGO_TARGET_DIR` stops every other worktree from reusing those builds.
 - Target dirs stay per worktree, so parallel agents never queue on one cargo
   lock. `CYCLING_FW_TARGET_ROOT` moves the firmware target dirs elsewhere.
+- On Linux, the [iPhone companion](../apps/companion/AGENTS.md#linux-iphone-builds)
+  shares Exact's generated project across worktrees with matching inputs.
+  Each checkout keeps its own SwiftBuild products and unsigned IPA. A fresh
+  worktree can reuse Apple modules in `~/.cache/vana/ios-modules`.
+  [ios-cache.sh](../apps/companion/ios-cache.sh) also shares the Exact tools
+  and Rust dependencies when Bubblewrap and reflinks are available. Private
+  copies see stable build paths, even when two worktrees build concurrently.
+  To reclaim space between builds, remove old snapshots under
+  `$(git rev-parse --git-common-dir)/vana-ios/v1/`.
 - Firmware builds in one of two profiles; see
   [Dev and release firmware](#dev-and-release-firmware).
 - The firmware compiles with a placeholder commit and build hash, which

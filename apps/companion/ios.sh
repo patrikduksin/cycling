@@ -3,15 +3,17 @@ set -eu
 cd "$(dirname "$0")"
 ./exact check ios app.contract
 rustup target add aarch64-apple-ios
+# A local Cargo target can be newer than the edits that invalidated our digest.
+if [ "$(uname -s)" = Linux ]; then
+    cargo clean --locked --manifest-path data/Cargo.toml --release --target aarch64-apple-ios -p vana-data
+fi
 cargo build --manifest-path data/Cargo.toml --locked --target aarch64-apple-ios --release
-(cd .exact/sdk && CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p exact-apple-tool)
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 if [ "$(uname -s)" = Linux ]; then
-    XT_DARWIN=$(xtool sdk status | sed -n 's/^ *Path: //p')
-    export SDKROOT="${XT_DARWIN:?Run xtool sdk install}/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk"
-    export EXACT_APPLE_TOOLS="$tmp" PATH="$tmp:$PATH" XT_DARWIN
+    export VANA_INPUTS="$tmp/host.args"
+    export EXACT_APPLE_TOOLS="$tmp" PATH="$tmp:$PATH"
     ln -s "$PWD/xtool-xcrun" "$tmp/xcrun"
     ln -s "$(command -v llvm-libtool-darwin)" "$tmp/libtool"
     ln -s "$(command -v llvm-nm)" "$tmp/nm"
@@ -29,7 +31,10 @@ xcrun --sdk iphoneos clang -target arm64-apple-ios17.0 -fobjc-arc -c modules/van
 llvm-objcopy --weaken-symbol=_rust_eh_personality data/target/aarch64-apple-ios/release/libvana_data.a "$tmp/vana.a"
 xcrun libtool -static -o "$out/VanaCore" "$tmp/vana.a" "$tmp/VanaLaunch.o"
 
+if [ "${VANA_CORE_ONLY:-}" = 1 ]; then exit 0; fi
+
 sdk=.exact/sdk
+(cd "$sdk" && CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p exact-apple-tool)
 "$sdk/target/debug/exact-apple-tool" build device --app "$PWD/app.contract"
 app="$tmp/Payload/VANA.app"
 mkdir "$tmp/Payload"
@@ -49,6 +54,10 @@ if (path.parent / "AppIcon60x60@2x.png").exists():
     info["CFBundleIcons"] = {"CFBundlePrimaryIcon": {"CFBundleIconFiles": ["AppIcon60x60"]}}
 path.write_bytes(plistlib.dumps(info))
 PY
+if [ "$(uname -s)" = Linux ]; then
+    python3 ios_project.py "$VANA_INPUTS" "$app"
+    exit 0
+fi
 (cd "$tmp" && zip -qry VANA.ipa Payload)
 mkdir -p .exact/build/ios/device
 mv "$tmp/VANA.ipa" .exact/build/ios/device/

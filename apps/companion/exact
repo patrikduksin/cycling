@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-rev=e24ffbc137af4376ebe6cb7ad0675a4a46a55159
+rev=$(cat exact-rev)
 sdk=.exact/sdk
 if [ ! -e "$sdk" ]; then
     git init -q "$sdk"

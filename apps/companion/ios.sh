@@ -10,6 +10,9 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 if [ "$(uname -s)" = Linux ]; then
     XT_DARWIN=$(xtool sdk status | sed -n 's/^ *Path: //p')
+    if [ -z "$XT_DARWIN" ] && [ -d "$HOME/.swiftpm/swift-sdks/darwin.artifactbundle" ]; then
+        XT_DARWIN="$HOME/.swiftpm/swift-sdks/darwin.artifactbundle"
+    fi
     export SDKROOT="${XT_DARWIN:?Run xtool sdk install}/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk"
     export EXACT_APPLE_TOOLS="$tmp" PATH="$tmp:$PATH" XT_DARWIN
     ln -s "$PWD/xtool-xcrun" "$tmp/xcrun"

@@ -93,6 +93,15 @@ pin at once and belongs in its own PR with `cargo ci` results.
   `CARGO_TARGET_DIR` stops every other worktree from reusing those builds.
 - Target dirs stay per worktree, so parallel agents never queue on one cargo
   lock. `CYCLING_FW_TARGET_ROOT` moves the firmware target dirs elsewhere.
+- The [iPhone companion](../apps/companion/AGENTS.md) seeds its cache on
+  the first successful `bun run ios` per Exact revision. On Linux,
+  [ios-cache.sh](../apps/companion/ios-cache.sh) uses Bubblewrap to give
+  private reflink copies of the SDK and dependencies the same paths in
+  each build. This keeps Exact's embedded paths valid across worktrees.
+  VANA's Rust crate and Contract bindings rebuild from the current sources.
+  The IPA stays in the worktree. Without Bubblewrap or reflinks the build
+  uses local directories. To reclaim space between builds, remove unused
+  revisions under `$(git rev-parse --git-common-dir)/vana-ios/v1/`.
 - Firmware builds in one of two profiles; see
   [Dev and release firmware](#dev-and-release-firmware).
 - The firmware compiles with a placeholder commit and build hash, which

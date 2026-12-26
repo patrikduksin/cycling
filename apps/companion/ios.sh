@@ -3,6 +3,10 @@ set -eu
 cd "$(dirname "$0")"
 ./exact check ios app.contract
 rustup target add aarch64-apple-ios
+# A local Cargo target can be newer than the edits that invalidated our digest.
+if [ "$(uname -s)" = Linux ]; then
+    cargo clean --locked --manifest-path data/Cargo.toml --release --target aarch64-apple-ios -p vana-data
+fi
 cargo build --manifest-path data/Cargo.toml --locked --target aarch64-apple-ios --release
 
 tmp=$(mktemp -d)

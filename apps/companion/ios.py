@@ -53,12 +53,16 @@ def inputs(tool, sdk):
     root = Path(".")
     shared = [Path(p) for p in ["exact", "exact-rev", "ios.sh", "ios.py", "ios_project.py",
                                 "ios-cache.sh", "xtool-xcrun", "rust-toolchain.toml", "app.json", "ios-plist.json"]]
-    shared += [Path(sdk) / "SDKSettings.json"]
+    shared += [Path(sdk) / "SDKSettings.json", Path(".cargo/config.toml"), Path("data/.cargo/config.toml")]
     shared += [*root.glob("*.contract"), *root.glob("*.forma"), *root.glob("assets/**/*"),
                *root.glob("modules/**/module.contract"), *root.glob("modules/apple/**/*")]
     tools = [subprocess.check_output([cmd, "--version"]) for cmd in [tool, "rustc", "swiftc", "clang"]]
     names = sorted(p.name for p in provider.glob("*.swift"))
-    host = hashlib.sha256(digest(shared).encode() + b"".join(tools) + json.dumps(names).encode()).hexdigest()
+    flags = {key: value for key, value in os.environ.items()
+             if key in {"RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS"}
+             or key.startswith(("CARGO_PROFILE_", "CARGO_TARGET_AARCH64_APPLE_IOS_"))}
+    settings = json.dumps([names, flags], sort_keys=True).encode()
+    host = hashlib.sha256(digest(shared).encode() + b"".join(tools) + settings).hexdigest()
     core = digest([*root.glob("data/*"), *root.glob("data/src/**/*"), *provider.glob("*.m")])
     return {"host": host, "core": core}
 
@@ -93,8 +97,11 @@ def prepare(tool, developer):
 
     stamp.unlink(missing_ok=True)
     core_only = old.get("host") == new["host"]
-    run("./ios-cache.sh", env=dict(os.environ, DEVELOPER_DIR=developer, SDKROOT=sdk,
-                                     VANA_CORE_ONLY="1" if core_only else "0"))
+    env = dict(os.environ, DEVELOPER_DIR=developer, SDKROOT=sdk, VANA_CORE_ONLY="1" if core_only else "0")
+    # Swift's bundled LLD 21 cannot read Xcode 27's arm64e.x1 library stubs.
+    if Path(tool).is_absolute():
+        env["PATH"] = str(Path(tool).parent) + os.pathsep + env["PATH"]
+    run("./ios-cache.sh", env=env)
     shutil.copytree(provider / framework, project / "Lib" / framework.name,
                     dirs_exist_ok=True, copy_function=sync)
     if new != inputs(tool, sdk):

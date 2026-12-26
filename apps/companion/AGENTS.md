@@ -15,7 +15,7 @@ run `./exact --version` and refresh `data/Cargo.lock` if needed.
 
 ### Linux iPhone builds
 
-Use the host shell with Swift, LLVM (including `ld64.lld` and a Mach-O
+Use the host shell with Swift, LLVM (including LLD 23 and a Mach-O
 capable `/usr/bin/nm`) and ImageMagick. On NixOS the build uses the repo's
 pinned xtool 2 beta. Install Xcode once from the repo root with
 `nix run .#xtool -- xcode install --slim /path/to/Xcode.xip`. Check with

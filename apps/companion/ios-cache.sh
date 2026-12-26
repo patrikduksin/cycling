@@ -17,6 +17,7 @@ rev=$(cat exact-rev)
 [[ $rev =~ ^[0-9a-f]{40}$ ]]
 cache="$common/vana-ios/v1/$rev"
 work="$cache/companion"
+seed="$cache/seed-$(printf %s "$work" | sha256sum | cut -d" " -f1)"
 mkdir -p "$work" || exec ./ios.sh
 tmp=$(mktemp -d "$cache/build.XXXXXXXX") || exec ./ios.sh
 trap 'rm -rf "$tmp"' EXIT
@@ -27,8 +28,8 @@ fallback() {
 }
 
 # Clone only complete snapshots. No build ever writes into the seed.
-if [[ -d $cache/seed ]]; then
-    cp -a --reflink=always "$cache/seed" "$tmp/tree" || fallback
+if [[ -d $seed ]]; then
+    cp -a --reflink=always "$seed" "$tmp/tree" || fallback
     echo 'Reusing iOS build cache' >&2
 else
     cp --reflink=always exact-rev "$tmp/probe" || fallback
@@ -44,7 +45,7 @@ build=("${wrap[@]}" --die-with-parent --dev-bind / / --bind "$PWD" "$work"
 "${build[@]}" true || fallback
 "${build[@]}" ./ios.sh
 
-if [[ ! -d $cache/seed ]]; then
+if [[ ! -d $seed ]]; then
     # Another checkout's source may predate this build. Always regenerate
     # the app's Rust code and Contract bindings, even with older mtimes.
     "${build[@]}" cargo clean --manifest-path data/Cargo.toml --release \
@@ -56,5 +57,5 @@ if [[ ! -d $cache/seed ]]; then
     rm -rf "$target/debug/incremental" "$device/VANA.app"
     find "$device" -maxdepth 1 -type f ! -name core-links.rs -delete
     # If two first builds finish together, keep the first successful one.
-    mv -nT "$tmp/tree" "$cache/seed"
+    mv -nT "$tmp/tree" "$seed"
 fi

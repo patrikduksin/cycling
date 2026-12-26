@@ -2,13 +2,14 @@
 # Exercise the real mount and copy operations with a tiny stand-in for ios.sh.
 set -euo pipefail
 cd "$(dirname "$0")"
-tmp=$(mktemp -d)
+tmp=$(mktemp -d "$(git rev-parse --path-format=absolute --git-common-dir)/vana-ios-test.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 git init -q "$tmp/a"
 git -C "$tmp/a" worktree add -q --orphan "$tmp/b"
 cp ios-cache.sh exact-rev "$tmp/a/"
 mkdir -p "$tmp/a/data/src"
-echo '[package]
+echo '[workspace]
+[package]
 name = "vana-data"
 version = "0.1.0"
 edition = "2021"' > "$tmp/a/data/Cargo.toml"
@@ -50,4 +51,7 @@ build b second warm
 build a third warm
 printf '%040d\n' 1 > "$tmp/b/exact-rev"
 build b fourth cold
-VANA_IOS_CACHE=0 build a local cold
+mv "$tmp/a" "$tmp/moved"
+build moved first cold
+build moved second warm
+VANA_IOS_CACHE=0 build moved local cold

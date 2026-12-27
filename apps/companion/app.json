@@ -1,6 +1,7 @@
 {
   "host": {
     "ios": {
+      "updates": { "expressions": "any" },
       "minimumOS": "17.0",
       "deviceFamily": [
         "iphone"

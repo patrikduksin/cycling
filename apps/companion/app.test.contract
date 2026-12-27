@@ -1,5 +1,5 @@
 test "opens on Today; the device tab, not paired":
-  answer call "readDevice" with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
+  answer call "readDevice" with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "connection": "unpaired", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
   expect state nav.tab == "today"
   expect text "workout-title" == "Threshold 2 × 20"
   tap "tab-device"
@@ -10,18 +10,28 @@ test "opens on Today; the device tab, not paired":
   expect tree missing "rides"
 
 test "device: unpaired says to bring the bike computer close":
-  answer call "readDevice" with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
+  answer call "readDevice" with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "connection": "unpaired", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
   tap "tab-device"
   clock data
   expect text "status-text" == "Not Paired"
+  expect state deviceInk == "-exact-secondary-label"
   expect text "line" == "Bring the bike computer close and keep VANA open."
   expect tree missing "pair-again"
   expect tree missing "unpair"
   expect tree missing "rides"
 
+test "device: confirming a code is still pairing even with a live link":
+  answer call "readDevice" with {"paired": false, "again": false, "sheet": false, "connected": true, "ready": false, "connection": "pairing", "line": "Tap Pair when iOS asks. The bike computer shows the same code.", "failed": false, "rides": "None yet", "workout": "Cloud not connected"}
+  tap "tab-device"
+  clock data
+  expect text "status-text" == "Pairing"
+  expect state deviceInk == "vana.amber"
+  expect tree missing "unpair"
+  expect tree missing "pair-again"
+
 test "device: a bond the bike computer dropped offers Pair Again":
-  answer call "readDevice" with {"paired": false, "again": true, "sheet": false, "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again.", "failed": true, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
-  answer call "look" with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
+  answer call "readDevice" with {"paired": false, "again": true, "sheet": false, "connected": false, "ready": false, "connection": "unpaired", "line": "The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again.", "failed": true, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "look" with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "connection": "unpaired", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
   tap "tab-device"
   clock data
   expect text "line" == "The bike computer forgot this iPhone. In Settings, Bluetooth, forget VANA, then tap Pair Again."
@@ -31,11 +41,12 @@ test "device: a bond the bike computer dropped offers Pair Again":
   expect state looked.line == "Bring the bike computer close and keep VANA open."
 
 test "device: connected and synced, the rows from the manifest":
-  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
-  answer call "readWifi" with {"configured":false,"ssid":"","state":"Off","ink":"vana.secondary","bars":0,"signal":"","networks":[]}
+  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "readWifi" with {"configured":false,"ssid":"","state":"off","bars":0,"networks":[]}
   tap "tab-device"
   clock data
   expect text "status-text" == "Connected"
+  expect state deviceInk == "vana.green"
   expect text "line" == "Synced 12:18"
   expect text "rides" == "14 on phone · all in cloud"
   expect text "workout" == "Threshold 2×20 on bike"
@@ -45,8 +56,8 @@ test "device: connected and synced, the rows from the manifest":
   expect tree missing "pair-again"
 
 test "device: syncing shows the step and the count":
-  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Syncing rides · 2 of 5", "failed": false, "rides": "12 on phone · 2 uploading", "workout": "Threshold 2×20 on bike"}
-  answer call "readWifi" with {"configured":false,"ssid":"","state":"Off","ink":"vana.secondary","bars":0,"signal":"","networks":[]}
+  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Syncing rides · 2 of 5", "failed": false, "rides": "12 on phone · 2 uploading", "workout": "Threshold 2×20 on bike"}
+  answer call "readWifi" with {"configured":false,"ssid":"","state":"off","bars":0,"networks":[]}
   tap "tab-device"
   clock data
   expect text "status-text" == "Connected"
@@ -54,37 +65,39 @@ test "device: syncing shows the step and the count":
   expect text "rides" == "12 on phone · 2 uploading"
 
 test "device: looking for the bike computer":
-  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Connected", "ink": "-exact-secondary-label", "line": "Looking for your bike computer", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
+  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": false, "ready": false, "connection": "disconnected", "line": "Looking for your bike computer", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
   tap "tab-device"
   clock data
   expect text "status-text" == "Not Connected"
+  expect state deviceInk == "-exact-secondary-label"
   expect text "line" == "Looking for your bike computer"
   expect tree missing "wifi-summary"
   expect tree missing "connect"
 
 test "device: out of range keeps the last sync":
-  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Connected", "ink": "-exact-secondary-label", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": false, "ready": false, "connection": "disconnected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   tap "tab-device"
   clock data
   expect text "status-text" == "Not Connected"
   expect text "line" == "Synced 12:18"
 
 test "device: Bluetooth off":
-  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Bluetooth Off", "ink": "vana.red", "line": "Turn on Bluetooth", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": false, "ready": false, "connection": "bluetooth_unavailable", "line": "Turn on Bluetooth", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   tap "tab-device"
   clock data
   expect text "status-text" == "Bluetooth Off"
+  expect state deviceInk == "vana.red"
   expect text "line" == "Turn on Bluetooth"
 
 test "device: a failed pass says why in one sentence":
-  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Connected", "ink": "-exact-secondary-label", "line": "This iPhone could not save a file (disk full).", "failed": true, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": false, "ready": false, "connection": "disconnected", "line": "This iPhone could not save a file (disk full).", "failed": true, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   tap "tab-device"
   clock data
   expect text "line" == "This iPhone could not save a file (disk full)."
 
 test "device: a paired app on show runs the pass by itself":
-  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": false, "status": "Connected", "ink": "vana.green", "line": "Not synced yet", "failed": false, "rides": "None yet", "workout": "Threshold 2×20 on bike"}
-  answer call "pass" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": false, "connection": "connected", "line": "Not synced yet", "failed": false, "rides": "None yet", "workout": "Threshold 2×20 on bike"}
+  answer call "pass" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   tap "tab-device"
   clock data
   clock +400
@@ -92,10 +105,10 @@ test "device: a paired app on show runs the pass by itself":
   expect state synced.line == "Synced 12:18"
 
 test "device: Forget This Bike Computer is the last row and asks first":
-  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
-  answer call "readWifi" with {"configured":false,"ssid":"","state":"Off","ink":"vana.secondary","bars":0,"signal":"","networks":[]}
-  answer call "hold" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
-  answer call "unpair" with {"paired": false, "again": true, "sheet": false, "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "Forgotten. To pair again, forget VANA in Settings, Bluetooth, then tap Pair Again.", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "readWifi" with {"configured":false,"ssid":"","state":"off","bars":0,"networks":[]}
+  answer call "hold" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "unpair" with {"paired": false, "again": true, "sheet": false, "connected": false, "ready": false, "connection": "unpaired", "line": "Forgotten. To pair again, forget VANA in Settings, Bluetooth, then tap Pair Again.", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   tap "tab-device"
   clock data
   tap "unpair"
@@ -110,7 +123,7 @@ test "device: Forget This Bike Computer is the last row and asks first":
   expect state unlinked.line == "Forgotten. To pair again, forget VANA in Settings, Bluetooth, then tap Pair Again."
 
 test "each tab opens its screen":
-  answer call "readDevice" with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
+  answer call "readDevice" with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "connection": "unpaired", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
   tap "tab-activities"
   expect state nav.tab == "activities"
   expect tree missing "today"
@@ -119,7 +132,7 @@ test "each tab opens its screen":
 
 test "connected: today's workout and the rides":
   time-zone "Europe/Berlin"
-  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer call "readWorkout" with {"planned": true, "name": "Sweet spot 3x12", "detail": "45 min · 12 steps"}
   answer call "readRides" with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit"}, {"id": "i0-16", "title": "Ride 16", "subtitle": "15:05", "power": false, "heart": true, "date": "Unknown", "start": "Unknown", "moving": "15:05", "distance": "Not recorded", "speed": "Not recorded", "recorded": "Heart rate", "file": "vana-ride16.fit"}]}
   tap "tab-activities"
@@ -135,7 +148,7 @@ test "connected: today's workout and the rides":
   expect tree missing "no-rides"
 
 test "connected: no workout and no rides yet":
-  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer call "readWorkout" with {"planned": false, "name": "No workout today", "detail": ""}
   answer call "readRides" with {"indexing": false, "rides": []}
   tap "tab-activities"
@@ -145,8 +158,8 @@ test "connected: no workout and no rides yet":
   expect text "no-rides" == "No rides yet"
 
 test "a ride pushes its detail, and Share FIT downloads it":
-  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
-  answer call "hold" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "hold" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
   answer call "readWorkout" with {"planned": false, "name": "No workout today", "detail": ""}
   answer call "readRides" with {"indexing": false, "rides": [{"id": "f12-17", "title": "Tue 24 Nov, 07:12", "subtitle": "1:42:10 · 48.3 km", "power": true, "heart": false, "date": "Tue 24 Nov 2026", "start": "07:12", "moving": "1:42:10", "distance": "48.3 km", "speed": "28.4 km/h", "recorded": "GPS, Power", "file": "vana-2026-11-24-0712-ride17.fit"}]}
   answer call "downloadFit" with {"path": "app:/cache/vana-2026-11-24-0712-ride17.fit"}
@@ -166,15 +179,15 @@ test "a ride pushes its detail, and Share FIT downloads it":
   expect text "share-error" == ""
 
 test "Wi-Fi waits for a connected bike computer":
-  answer call "readDevice" with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
+  answer call "readDevice" with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "connection": "unpaired", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
   tap "tab-device"
   clock data
   expect tree missing "open-wifi"
 
 test "Wi-Fi: the current network and the scan":
-  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
-  answer call "hold" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
-  answer call "readWifi" with {"configured": true, "ssid": "home", "state": "Connected", "ink": "vana.green", "bars": 3, "signal": "Strong signal", "networks": [{"ssid": "home", "secure": true, "bars": 3, "signal": "Strong signal", "joined": true}, {"ssid": "Neighbour", "secure": true, "bars": 2, "signal": "Fair signal", "joined": false}, {"ssid": "Cafe", "secure": false, "bars": 1, "signal": "Weak signal", "joined": false}]}
+  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "hold" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "readWifi" with {"configured": true, "ssid": "home", "state": "connected", "bars": 3, "networks": [{"ssid": "home", "secure": true, "bars": 3, "joined": true}, {"ssid": "Neighbour", "secure": true, "bars": 2, "joined": false}, {"ssid": "Cafe", "secure": false, "bars": 1, "joined": false}]}
   answer call "scan" with {"ok": true, "text": ""}
   tap "tab-device"
   clock data
@@ -182,7 +195,10 @@ test "Wi-Fi: the current network and the scan":
   clock data
   expect text "current-ssid" == "home"
   expect text "current-state" == "Connected"
+  expect state wifiInk == "vana.green"
   expect tree has "current-signal"
+  expect name "network-0" == "home, secured, Strong signal"
+  expect name "network-1" == "Neighbour, secured, Fair signal"
   expect tree has "forget"
   expect tree has "network-0-joined"
   expect tree missing "network-1-joined"
@@ -191,20 +207,22 @@ test "Wi-Fi: the current network and the scan":
   expect text "network-heading" == "Networks"
 
 test "Wi-Fi: a wrong password asks again":
-  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
-  answer call "hold" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
-  answer call "readWifi" with {"configured": true, "ssid": "home", "state": "Connected", "ink": "vana.green", "bars": 3, "signal": "Strong signal", "networks": [{"ssid": "home", "secure": true, "bars": 3, "signal": "Strong signal", "joined": true}, {"ssid": "Neighbour", "secure": true, "bars": 2, "signal": "Fair signal", "joined": false}, {"ssid": "Cafe", "secure": false, "bars": 1, "signal": "Weak signal", "joined": false}]}
+  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "hold" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "readWifi" with {"configured": true, "ssid": "home", "state": "connected", "bars": 3, "networks": [{"ssid": "home", "secure": true, "bars": 3, "joined": true}, {"ssid": "Neighbour", "secure": true, "bars": 1, "joined": false}, {"ssid": "Cafe", "secure": false, "bars": 1, "joined": false}]}
   answer call "scan" with {"ok": true, "text": ""}
   answer call "joinNetwork" with {"outcome": "wrong_password", "ssid": "Neighbour", "text": ""}
   tap "tab-device"
   clock data
   tap "open-wifi"
   clock data
+  expect name "network-1" == "Neighbour, secured, Weak signal"
   tap "network-1"
   clock settle
   type "password" "short"
   expect state password == "short"
   type "password" "correct horse"
+  answer call "readWifi" with {"configured": true, "ssid": "Neighbour", "state": "failed", "bars": 0, "networks": []}
   tap "join-confirm"
   clock data
   clock settle
@@ -214,29 +232,36 @@ test "Wi-Fi: a wrong password asks again":
   clock settle
   tap "join-cancel"
   clock settle
+  expect text "current-state" == "Failed"
+  expect state wifiInk == "vana.red"
 
 test "Wi-Fi: joined with no internet says so":
-  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
-  answer call "hold" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
-  answer call "readWifi" with {"configured": true, "ssid": "home", "state": "Connected", "ink": "vana.green", "bars": 3, "signal": "Strong signal", "networks": [{"ssid": "home", "secure": true, "bars": 3, "signal": "Strong signal", "joined": true}, {"ssid": "Neighbour", "secure": true, "bars": 2, "signal": "Fair signal", "joined": false}, {"ssid": "Cafe", "secure": false, "bars": 1, "signal": "Weak signal", "joined": false}]}
+  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "hold" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "readWifi" with {"configured": true, "ssid": "home", "state": "joining", "bars": 0, "networks": [{"ssid": "home", "secure": true, "bars": 3, "joined": false}, {"ssid": "Neighbour", "secure": true, "bars": 2, "joined": false}, {"ssid": "Cafe", "secure": false, "bars": 1, "joined": false}]}
   answer call "scan" with {"ok": true, "text": ""}
   answer call "joinNetwork" with {"outcome": "no_internet", "ssid": "Neighbour", "text": "Joined, no internet"}
   tap "tab-device"
   clock data
   tap "open-wifi"
   clock data
+  expect text "current-state" == "Joining…"
+  expect state wifiInk == "vana.amber"
   tap "network-1"
   clock settle
   type "password" "correct horse"
+  answer call "readWifi" with {"configured": true, "ssid": "Neighbour", "state": "no_internet", "bars": 2, "networks": []}
   tap "join-confirm"
   clock data
   clock settle
   expect text "networks-note" == "Joined, no internet"
+  expect text "current-state" == "No Internet"
+  expect state wifiInk == "vana.amber"
 
 test "Wi-Fi: a failed join tells why":
-  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
-  answer call "hold" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
-  answer call "readWifi" with {"configured": true, "ssid": "home", "state": "Connected", "ink": "vana.green", "bars": 3, "signal": "Strong signal", "networks": [{"ssid": "home", "secure": true, "bars": 3, "signal": "Strong signal", "joined": true}, {"ssid": "Neighbour", "secure": true, "bars": 2, "signal": "Fair signal", "joined": false}, {"ssid": "Cafe", "secure": false, "bars": 1, "signal": "Weak signal", "joined": false}]}
+  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "hold" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "readWifi" with {"configured": true, "ssid": "home", "state": "connected", "bars": 3, "networks": [{"ssid": "home", "secure": true, "bars": 3, "joined": true}, {"ssid": "Neighbour", "secure": true, "bars": 2, "joined": false}, {"ssid": "Cafe", "secure": false, "bars": 1, "joined": false}]}
   answer call "scan" with {"ok": true, "text": ""}
   answer call "joinNetwork" with {"outcome": "failed", "ssid": "Neighbour", "text": "Bike computer is busy"}
   tap "tab-device"
@@ -246,17 +271,20 @@ test "Wi-Fi: a failed join tells why":
   tap "network-1"
   clock settle
   type "password" "correct horse"
+  answer call "readWifi" with {"configured": true, "ssid": "home", "state": "idle", "bars": 0, "networks": []}
   tap "join-confirm"
   clock data
   clock settle
   expect text "problem" == "Bike computer is busy"
   tap "problem-ok"
   clock settle
+  expect text "current-state" == "Not Connected"
+  expect state wifiInk == "-exact-secondary-label"
 
 test "Wi-Fi: forget asks first":
-  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
-  answer call "hold" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "status": "Connected", "ink": "vana.green", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
-  answer call "readWifi" with {"configured": true, "ssid": "home", "state": "Connected", "ink": "vana.green", "bars": 3, "signal": "Strong signal", "networks": [{"ssid": "home", "secure": true, "bars": 3, "signal": "Strong signal", "joined": true}, {"ssid": "Neighbour", "secure": true, "bars": 2, "signal": "Fair signal", "joined": false}, {"ssid": "Cafe", "secure": false, "bars": 1, "signal": "Weak signal", "joined": false}]}
+  answer call "readDevice" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "hold" with {"paired": true, "again": false, "sheet": false, "connected": true, "ready": true, "connection": "connected", "line": "Synced 12:18", "failed": false, "rides": "14 on phone · all in cloud", "workout": "Threshold 2×20 on bike"}
+  answer call "readWifi" with {"configured": true, "ssid": "home", "state": "connected", "bars": 3, "networks": [{"ssid": "home", "secure": true, "bars": 3, "joined": true}, {"ssid": "Neighbour", "secure": true, "bars": 2, "joined": false}, {"ssid": "Cafe", "secure": false, "bars": 1, "joined": false}]}
   answer call "scan" with {"ok": true, "text": ""}
   answer call "forget" with {"ok": true, "text": "Forgot the network"}
   tap "tab-device"
@@ -265,12 +293,15 @@ test "Wi-Fi: forget asks first":
   clock data
   tap "forget"
   clock settle
+  answer call "readWifi" with {"configured": false, "ssid": "", "state": "off", "bars": 0, "networks": []}
   tap "forget-confirm"
   clock data
   expect text "current-error" == ""
+  expect text "current-state" == "Not Set Up"
+  expect state wifiInk == "-exact-secondary-label"
 
 test "Today names tonight's workout, already on VANA; why and fuel one tap away":
-  answer call "readDevice" with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
+  answer call "readDevice" with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "connection": "unpaired", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
   expect text "today-date" == "Thursday, 26 Nov"
   expect text "workout-title" == "Threshold 2 × 20"
   expect text "workout-when" == "Starts 17:30 · 1 h 15"
@@ -299,8 +330,8 @@ test "Today names tonight's workout, already on VANA; why and fuel one tap away"
 test "Cloud link asks for confirmation before returning to Device":
   at "/cloud?token=vanaride%3A%2F%2Fcloud%3Ftoken%3Ddemo"
   answer events "revision" with [at 1 1]
-  answer call "readDevice" with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
-  answer call "upload" with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
+  answer call "readDevice" with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "connection": "unpaired", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
+  answer call "upload" with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "connection": "unpaired", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
   answer call "cloud" with {"ok": true, "text": ""}
   clock +1
   expect tree has "cloud-note"
@@ -313,7 +344,7 @@ test "Cloud link asks for confirmation before returning to Device":
 test "Device opens unpaired from both tabs and respects the home indicator":
   size 430x932
   prefer safe-area "59 0 34 0"
-  answer call "readDevice" with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "status": "Not Paired", "ink": "-exact-secondary-label", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
+  answer call "readDevice" with {"paired": false, "again": false, "sheet": false, "connected": false, "ready": false, "connection": "unpaired", "line": "Bring the bike computer close and keep VANA open.", "failed": false, "rides": "None yet", "workout": "None from the cloud"}
   expect layout "tab-today" top == 854
   expect layout "tab-today" height == 44
   tap "tab-activities"

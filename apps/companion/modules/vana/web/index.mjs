@@ -4,7 +4,7 @@ export async function* changes() { yield 0; }
 export async function readDevice() {
   return {
     paired: false, again: false, sheet: false, connected: false, ready: false,
-    status: 'Not Connected', ink: '-exact-secondary-label', failed: false,
+    connection: 'disconnected', failed: false,
     line: 'Bluetooth needs the iPhone app', rides: 'None yet', workout: 'None from the cloud',
   };
 }

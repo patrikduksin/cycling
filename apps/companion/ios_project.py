@@ -1,6 +1,7 @@
 """Turn the pinned Exact builder's selected sources and libraries into a SwiftBuild project."""
 
 import itertools
+import os
 import plistlib
 import shutil
 import sys
@@ -39,8 +40,11 @@ def phase(kind, refs):
 
 
 def sources(folder):
-    return phase("Sources", [file(p.relative_to(project), "sourcecode.swift")
-                             for p in sorted((project / folder).glob("*.swift"))])
+    files = [file(p.relative_to(project), "sourcecode.swift")
+             for p in sorted((project / folder).glob("*.swift"))]
+    if folder == "Host" and os.environ.get("VANA_PREVIEW") == "1":
+        files += [file("Preview.swift", "sourcecode.swift"), file("Preview.m", "sourcecode.c.objc")]
+    return phase("Sources", files)
 
 
 def link_inputs(args):
@@ -147,6 +151,8 @@ def prepare(inputs, bundle):
     for path in [*archives, *device.glob("Exact*.swiftmodule")]:
         shutil.copy(path, project / "Lib")
     shutil.copytree(bundle, project / "Resources", ignore=shutil.ignore_patterns("VANA"))
+    if (bundle / "delivery.json").is_file():
+        shutil.copy(device / "linked-expressions.json", project)
     generate(args, flags)
 
 

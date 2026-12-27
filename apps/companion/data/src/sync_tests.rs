@@ -471,7 +471,8 @@ impl Phone {
             return Outcome::Failed { kind: FailureKind::Network, message: "The network connection was lost.".into() };
         };
         if (200..300).contains(&status) {
-            self.in_cloud.insert(request.url.clone(), self.files[file].clone());
+            assert_eq!((file.start, file.end), (0, None));
+            self.in_cloud.insert(request.url.clone(), self.files[&file.path].clone());
         }
         Outcome::Response(Response { status, headers: Vec::new(), body: Vec::new() })
     }
@@ -614,7 +615,7 @@ fn a_pass_keeps_each_ride_once_confirms_its_receipt_and_uploads_it() {
     assert_eq!(upload["method"], "PUT");
     assert_eq!(upload["bodyFrom"], "app:/data/ride-ride16-1795400000.fit");
     assert_eq!(upload["headers"][0]["value"], "Bearer t0ken");
-    assert_eq!((v.status.as_str(), v.line.as_str()), ("Connected", "Synced 06:12"));
+    assert_eq!((v.connection.as_str(), v.line.as_str()), ("connected", "Synced 06:12"));
     assert_eq!(v.rides, "2 on phone · 2 uploading");
     assert!(v.connected && !v.failed);
     assert_eq!(phone.op("ack").last().unwrap()["revision"], phone.bike.revision, "a full pass acknowledges its revision");
@@ -643,7 +644,7 @@ fn a_receipt_the_channel_lost_is_quoted_on_the_next_pass() {
     let mut phone = Phone::new(two_rides(), true);
     phone.drop_after = Some(vec!["PUT /api/time", "GET /api/activities", "GET /api/activities/"]);
     let v = phone.near().pass();
-    assert_eq!((v.status.as_str(), v.line.as_str(), v.failed), ("Connected", "Not synced yet", false), "the link outlives the channel");
+    assert_eq!((v.connection.as_str(), v.line.as_str(), v.failed), ("connected", "Not synced yet", false), "the link outlives the channel");
     assert!(phone.op("ack").is_empty(), "a pass cut short acknowledges nothing");
     assert_eq!(kept(&phone.manifest(), "ride16-1795400000"), (Some(7), false));
     phone.drop_after = None;
@@ -851,7 +852,7 @@ fn a_pass_with_no_channel_only_uploads() {
     let v = phone.pass();
     assert_eq!(phone.bike.heard.len(), heard, "nothing goes to a bike computer that is not there");
     assert_eq!(phone.uploads().len(), 2, "the cloud needs no bike computer");
-    assert_eq!((v.status.as_str(), v.line.as_str()), ("Not Connected", "Synced 06:12"), "the last sync stands");
+    assert_eq!((v.connection.as_str(), v.line.as_str()), ("disconnected", "Synced 06:12"), "the last sync stands");
 }
 
 #[test]
@@ -1145,7 +1146,7 @@ fn a_new_iphone_pairs_on_the_first_link_and_then_syncs() {
     phone.linked = true;
     phone.events.push(json!({ "connected": "VANA" }));
     let v = phone.device();
-    assert_eq!((v.paired, v.status.as_str()), (false, "Pairing"));
+    assert_eq!((v.paired, v.connected, v.connection.as_str()), (false, true, "pairing"));
     phone.pass();
     assert!(phone.op("open").is_empty(), "nothing asks the device before the bond");
     phone.events.push(json!({ "bonded": true }));
@@ -1232,11 +1233,11 @@ fn the_swift_link_reads_refused_keys_from_links_that_never_encrypt() {
 fn the_device_tab_before_any_sync_writes_nothing() {
     let mut phone = Phone::new(Bike::default(), true);
     let v = phone.device();
-    assert_eq!((v.status.as_str(), v.line.as_str(), v.rides.as_str()), ("Not Connected", "Looking for your bike computer", "None yet"));
+    assert_eq!((v.connection.as_str(), v.line.as_str(), v.rides.as_str()), ("disconnected", "Looking for your bike computer", "None yet"));
     assert!(!phone.files.contains_key(MANIFEST), "reading the tab writes nothing");
     phone.near();
     let v = phone.device();
-    assert_eq!((v.status.as_str(), v.ready), ("Connected", false), "the peripheral's connection is Connected; no channel yet");
+    assert_eq!((v.connection.as_str(), v.ready), ("connected", false), "the peripheral's connection is Connected; no channel yet");
 }
 
 #[test]
@@ -1259,7 +1260,7 @@ fn a_device_that_answers_the_clock_with_an_error_still_syncs() {
     phone.bike.refuse_time = true;
     let v = phone.near().pass();
     assert!(!v.failed, "{}", v.line);
-    assert_eq!(v.status, "Connected");
+    assert_eq!(v.connection, "connected");
     assert_eq!(phone.op("close").len(), 1, "closed once, at the end of the pass");
 }
 
@@ -1278,7 +1279,7 @@ fn the_link_shows_connected_before_any_channel() {
     let mut phone = Phone::new(two_rides(), true);
     phone.near();
     let v = phone.device();
-    assert_eq!((v.status.as_str(), v.connected, v.ready), ("Connected", true, false));
+    assert_eq!((v.connection.as_str(), v.connected, v.ready), ("connected", true, false));
     assert!(phone.op("open").is_empty(), "reading the tab opens no channel");
 }
 

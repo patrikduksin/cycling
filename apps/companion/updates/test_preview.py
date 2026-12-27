@@ -2,6 +2,8 @@ import io
 import json
 import os
 import plistlib
+import signal
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -35,6 +37,18 @@ class PreviewTests(unittest.TestCase):
         Path("modules/vana/module.contract").write_text("module")
         self.assertNotEqual(build, native.native_digest(True))
 
+    def test_nested_screens_invalidate_the_plan_without_watching_build_trees(self):
+        for name in ("ui/pages/home.contract", "ui/theme.forma", "strings/en/page.json",
+                     "ui/test.test.contract", ".exact/sdk/test.contract", "data/target/test.forma"):
+            path = Path(name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        self.assertCountEqual(native.contract_files(), [
+            Path("ui/pages/home.contract"), Path("ui/theme.forma"), Path("strings/en/page.json")])
+        original = native.digest(native.contract_files())
+        Path("ui/pages/home.contract").write_text("first edit")
+        self.assertNotEqual(native.digest(native.contract_files()), original)
+
     def test_reader_source_only_invalidates_the_dev_archive(self):
         prod = native.native_digest(False)
         dev = native.native_digest(True)
@@ -60,6 +74,34 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual((native.installed() / "VANA.app/Info.plist").read_bytes(), b"second")
         with patch.object(native, "cache_dir", return_value=None):
             self.assertEqual(native.installed(), native.DEV)
+
+    def test_dev_keys_never_use_a_relative_or_in_checkout_directory(self):
+        with patch.dict(os.environ, XDG_STATE_HOME=""):
+            self.assertEqual(native.dev_keys(), Path.home() / ".local/state/vana/updates/dev")
+        with patch.dict(os.environ, XDG_STATE_HOME="state"), self.assertRaisesRegex(ValueError, "absolute"):
+            native.development_bootstrap()
+        link = Path("state")
+        link.symlink_to(Path(native.__file__).resolve().parent)
+        with patch.dict(os.environ, XDG_STATE_HOME=str(link.absolute())), self.assertRaisesRegex(ValueError, "outside"):
+            native.development_bootstrap()
+        self.assertFalse(Path("vana").exists())
+
+    def test_termination_removes_public_bootstrap_and_plain_build_refuses_a_stray_copy(self):
+        public = Path("public.json")
+        public.write_text("public")
+        signal_before = signal.getsignal(signal.SIGTERM)
+        for config in (public, None):
+            with self.assertRaises(SystemExit), native.bootstrap(config):
+                signal.raise_signal(signal.SIGTERM)
+            self.assertEqual(signal.getsignal(signal.SIGTERM), signal_before)
+            self.assertFalse(Path("delivery.json").exists())
+        Path("delivery.json").write_text("stray")
+        script = Path("ios.sh")
+        script.write_bytes((Path(native.__file__).resolve().parents[1] / script).read_bytes())
+        result = subprocess.run(["sh", script], capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Move delivery.json", result.stderr)
+        self.assertEqual(Path("delivery.json").read_text(), "stray")
 
     def test_build_failure_cleans_bootstrap_and_leaves_existing_files_alone(self):
         path = Path("public.json")
@@ -93,6 +135,24 @@ class PreviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             native.archive(ipa, Path("."), native.DEV, "changed")
         self.assertEqual((native.DEV / "native.sha256").read_text(), "original")
+
+    def test_incremental_provider_replaces_its_capabilities_and_keeps_host_requirements(self):
+        resources = Path("Resources")
+        resources.mkdir()
+        (resources / "delivery.json").write_text(json.dumps({
+            "linked_capabilities": ["exact.module.v1.old", "host.ios.v1.vectors", "other"]}))
+        Path("modules.json").write_text(json.dumps({"result": {
+            "surface": {"implementations": {"local/vana": "changed"}},
+            "linked_capabilities": ["exact.module.v1.new"]}}))
+        Path(native.RECORD).write_text('{"bootstrap_sha256":"old","version":2}')
+        native.refresh_modules(Path("."))
+        receipt = json.loads((resources / "ExactModules.json").read_bytes())
+        self.assertEqual(receipt["implementations"], {"local/vana": "changed"})
+        raw = (resources / "delivery.json").read_bytes()
+        self.assertEqual(json.loads(raw)["linked_capabilities"],
+                         ["exact.module.v1.new", "host.ios.v1.vectors", "other"])
+        self.assertEqual(json.loads(Path(native.RECORD).read_bytes()),
+                         {"bootstrap_sha256": native.sha(raw), "version": 2})
 
     def test_usb_refuses_stale_reply_and_carries_only_the_candidate(self):
         app = native.DEV / "VANA.app"

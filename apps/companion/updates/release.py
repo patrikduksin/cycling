@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .native import RECORD, checked_record, sha
+from .native import RECORD, check_key_location, checked_record, sha
 
 EXACT = Path(__file__).resolve().parents[1] / "exact"
 ASSETS = ("hello.plan", "vectors.bin")
@@ -20,14 +20,8 @@ class ReleaseError(RuntimeError):
     pass
 
 
-def _find_checkout_root():
-    return next((path for path in Path(__file__).resolve().parents if (path / ".git").exists()), None)
-
-
 def _check_keys(keys, sequence, output):
-    checkout = _find_checkout_root()
-    if checkout and any(p.is_relative_to(checkout) for p in (keys.absolute(), keys.resolve())):
-        raise ValueError("Keep the release keys outside the checkout")
+    check_key_location(keys)
     if output.resolve().is_relative_to(keys.resolve()):
         raise ValueError("Keep public output separate from the release keys")
     for name in ("targets.pk8", "timestamp.pk8", "sequence"):

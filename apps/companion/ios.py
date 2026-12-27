@@ -49,7 +49,7 @@ def inputs(tool, sdk, preview=False):
     shared += [Path(sdk) / "SDKSettings.json", Path(".cargo/config.toml"), Path("data/.cargo/config.toml"),
                Path("delivery.json")]
     shared += [*native.contract_files(), *root.glob("assets/**/*"),
-               *root.glob("modules/**/module.contract"), *root.glob("modules/apple/**/*")]
+               *root.glob("modules/apple/**/*")]
     tools = [(str(Path(path).resolve()), subprocess.check_output([cmd, "--version"], text=True))
              for cmd in [tool, "cc", "rustc", "swiftc", "clang"] if (path := shutil.which(cmd))]
     # Exact derives the exported C symbols from the compiled Swift provider.
@@ -61,7 +61,7 @@ def inputs(tool, sdk, preview=False):
     settings = json.dumps([tools, hooks, flags, preview], sort_keys=True).encode()
     host = hashlib.sha256(native.digest(shared).encode() + settings).hexdigest()
     core = native.digest([*root.glob("data/*"), *root.glob("data/src/**/*"), *provider.glob("*.m")])
-    return {"host": host, "core": core}
+    return {"host": host, "core": core, "swift": native.digest(provider.glob("*.swift"))}
 
 
 def snapshot(host):
@@ -75,7 +75,7 @@ def record(stamp, inputs):
     pending.replace(stamp)
 
 
-def prepare(tool, developer, preview):
+def prepare(tool, developer, preview, backup):
     sdk = developer + "/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk"
     new = inputs(tool, sdk, preview)
     stamp = project / "inputs.json"
@@ -84,29 +84,37 @@ def prepare(tool, developer, preview):
     seed = None
     if old.get("host") != new["host"]:
         if project.exists():
-            shutil.rmtree(project)
+            project.rename(backup)
         seed = snapshot(new["host"]) if cache else None
         if seed and seed.exists():
             print("Reusing Exact project", flush=True)
             shutil.copytree(seed, project, ignore=shutil.ignore_patterns(stamp.name))
             old = json.loads((seed / stamp.name).read_text())
             record(stamp, old)
+    reuse_host = old.get("host") == new["host"]
+    reuse_core = reuse_host and old.get("core") == new["core"]
+    library = project / "Lib" / framework.name
+    if reuse_core and (seed or old != new):
+        shutil.copytree(library, provider / framework, dirs_exist_ok=True, copy_function=sync)
     if old == new:
         return
 
-    core_only = old.get("host") == new["host"]
     env = dict(os.environ, DEVELOPER_DIR=developer, SDKROOT=sdk,
-               VANA_PREVIEW="1" if preview else "0", VANA_CORE_ONLY="1" if core_only else "0")
+               VANA_DELIVERY="1" if Path("delivery.json").is_file() else "0",
+               VANA_PREVIEW="1" if preview else "0", VANA_CORE_ONLY="1" if reuse_host else "0",
+               VANA_SWIFT_ONLY="1" if reuse_core else "0")
     # Swift's bundled LLD 21 cannot read Xcode 27's arm64e.x1 library stubs.
     if Path(tool).is_absolute():
         env["PATH"] = str(Path(tool).parent) + os.pathsep + env["PATH"]
     run("./ios-cache.sh", env=env)
-    # A failed compile leaves the old framework intact. Invalidate only the
-    # framework while replacing it so retries keep SwiftBuild's DerivedData.
-    if core_only:
+    if reuse_host:
         record(stamp, {"host": new["host"]})
-    shutil.copytree(provider / framework, project / "Lib" / framework.name,
-                    dirs_exist_ok=True, copy_function=sync)
+        native.refresh_modules(project)
+        # SwiftBuild can miss body-only edits through the libLocalVana.a product symlink.
+        for executable in (project / "xtool/.xtool-tmp/Install").glob("*/VANA.app/VANA"):
+            executable.unlink()
+    if not reuse_core:
+        shutil.copytree(provider / framework, library, dirs_exist_ok=True, copy_function=sync)
     if new != inputs(tool, sdk, preview):
         sys.exit("iOS inputs changed during the build. Run bun run ios again.")
     if not cache:
@@ -131,7 +139,20 @@ def build_ios(preview, archive):
     if not developer:
         sys.exit(f"Install Xcode first with {tool} xcode install --slim /path/to/Xcode.xip")
     fingerprint = native.native_digest(preview) if archive else None
-    prepare(tool, developer, preview)
+    with tempfile.TemporaryDirectory(dir=build) as tmp:
+        backup = Path(tmp) / "previous"
+        try:
+            prepare(tool, developer, preview, backup)
+            package(tool, preview, archive, fingerprint)
+        except BaseException:
+            if backup.exists():
+                if project.exists():
+                    shutil.rmtree(project)
+                backup.rename(project)
+            raise
+
+
+def package(tool, preview, archive, fingerprint):
     for source in provider.glob("*.swift"):
         sync(source, project / "LocalVana" / source.name)
     plist = project / "Resources/Info.plist"

@@ -20,7 +20,10 @@ def install(args):
     with (native.BUILD / "build.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         expected = plistlib.loads((app / "Info.plist").read_bytes())
-        check_build(plistlib.loads((ios.project / "Resources/Info.plist").read_bytes()), expected)
+        plist = ios.project / "Resources/Info.plist"
+        if not plist.is_file():
+            raise ValueError("Rebuild VANA Dev with bun run ios --dev before installing.")
+        check_build(plistlib.loads(plist.read_bytes()), expected)
         subprocess.run([ios.xtool(), "dev", "build", "--scheme", "VANA", "--ipa", "--sign",
                         "-c", "release"], cwd=ios.project, check=True)
         ipa = ios.project / "xtool/VANA.ipa"

@@ -121,7 +121,7 @@ private enum Secrets {
 
     // A replacement may arrive before the first call finishes. Keep completions
     // in order for each source while a hold or upload can still join a pass.
-    func run(_ source: String, _ args: [Any] = []) async throws -> Data {
+    func run(_ source: String, _ args: [Any] = [], cancelWithCaller: Bool = true) async throws -> Data {
         let previous = tasks[source]
         let task = Task {
             _ = await previous?.result
@@ -129,6 +129,10 @@ private enum Secrets {
         }
         tasks[source] = task
         defer { if tasks[source] == task { tasks[source] = nil } }
+        if !cancelWithCaller {
+            defer { if Task.isCancelled { changed() } }
+            return try await task.value
+        }
         return try await withTaskCancellationHandler {
             try await task.value
         } onCancel: { task.cancel() }
@@ -251,7 +255,9 @@ final class VanaModule: ExactModule {
     }
 
     private func call<T: Decodable>(_ name: String, _ args: [Any] = []) async throws -> T {
-        try JSONDecoder().decode(T.self, from: await Phone.shared.run(name, args))
+        let syncing = name == "pass" || name == "hold" || name == "upload"
+        let data = try await Phone.shared.run(name, args, cancelWithCaller: !syncing)
+        return try JSONDecoder().decode(T.self, from: data)
     }
 
     func readDevice(context: CallContext, args: LocalVana_ReadDeviceArgs) async throws -> Device { try await call("device", [args.offset]) }

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import zipfile
@@ -68,8 +69,14 @@ def digest(paths):
 
 
 def contract_files():
-    return [path for pattern in ("*.contract", "*.forma", "strings/*.json")
-            for path in Path(".").glob(pattern) if not path.name.endswith(".test.contract")]
+    for root, dirs, names in os.walk("."):
+        dirs[:] = [d for d in dirs if not d.startswith(".")
+                   and d not in ("target", "node_modules", "dist", "Frameworks", "__pycache__")]
+        for name in names:
+            if name.endswith((".contract", ".forma")) and not name.endswith(".test.contract"):
+                yield Path(root, name)
+            elif name.endswith(".json") and Path(root).parts[:1] == ("strings",):
+                yield Path(root, name)
 
 
 def native_digest(preview):
@@ -85,9 +92,19 @@ def native_digest(preview):
     return digest(paths)
 
 
+def check_key_location(keys):
+    checkout = next((p for p in Path(__file__).resolve().parents if (p / ".git").exists()), None)
+    if checkout and any(p.is_relative_to(checkout) for p in (keys.absolute(), keys.resolve())):
+        raise ValueError("Keep the release keys outside the checkout")
+
+
 def dev_keys():
-    state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
-    return state / "vana/updates/dev"
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    if not state.is_absolute():
+        raise ValueError("XDG_STATE_HOME must be an absolute path")
+    keys = state / "vana/updates/dev"
+    check_key_location(keys)
+    return keys
 
 
 def development_bootstrap():
@@ -114,17 +131,37 @@ def bootstrap(path):
     local = Path("delivery.json")
     if local.exists():
         raise ValueError("Move delivery.json outside the app and use --delivery and --archive")
-    if path is None:
+
+    def terminate(signum, _):
+        raise SystemExit(128 + signum)
+
+    with contextlib.ExitStack() as cleanup:
+        previous = signal.signal(signal.SIGTERM, terminate)
+        cleanup.callback(signal.signal, signal.SIGTERM, previous)
+        if path is not None:
+            raw = path.read_bytes()
+            with local.open("xb") as out:
+                cleanup.callback(local.unlink, missing_ok=True)
+                out.write(raw)
         yield
+
+
+def refresh_modules(project):
+    modules = json.loads((project / "modules.json").read_bytes())["result"]
+    resources = project / "Resources"
+    (resources / "ExactModules.json").write_text(json.dumps(modules["surface"], indent=2))
+    bootstrap = resources / "delivery.json"
+    if not bootstrap.exists():
         return
-    raw = path.read_bytes()
-    out = local.open("xb")
-    try:
-        with out:
-            out.write(raw)
-        yield
-    finally:
-        local.unlink()
+    config = json.loads(bootstrap.read_bytes())
+    other = {cap for cap in config["linked_capabilities"] if not cap.startswith("exact.module.")}
+    config["linked_capabilities"] = sorted(other.union(modules["linked_capabilities"]))
+    raw = json.dumps(config, separators=(",", ":"), ensure_ascii=False).encode()
+    bootstrap.write_bytes(raw)
+    record = project / RECORD
+    links = json.loads(record.read_bytes())
+    links["bootstrap_sha256"] = sha(raw)
+    record.write_text(json.dumps(links, separators=(",", ":")))
 
 
 def archive(ipa, project, dest, native):

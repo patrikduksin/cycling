@@ -1,6 +1,16 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+if [ -e delivery.json ] && [ "${VANA_DELIVERY:-}" != 1 ]; then
+    echo "Move delivery.json outside the app and use --delivery and --archive" >&2
+    exit 1
+fi
+
+inspect_modules() {
+    "${1:-./exact}" module inspect ios --json >.exact/build/ios/xtool/modules.json
+    exit 0
+}
+if [ "${VANA_SWIFT_ONLY:-}" = 1 ]; then inspect_modules "$@"; fi
 ./exact check ios app.contract
 rustup target add aarch64-apple-ios
 # A local Cargo target can be newer than the edits that invalidated our digest.
@@ -31,7 +41,7 @@ xcrun --sdk iphoneos clang -target arm64-apple-ios17.0 -fobjc-arc -c modules/van
 llvm-objcopy --weaken-symbol=_rust_eh_personality data/target/aarch64-apple-ios/release/libvana_data.a "$tmp/vana.a"
 xcrun libtool -static -o "$out/VanaCore" "$tmp/vana.a" "$tmp/VanaLaunch.o"
 
-if [ "${VANA_CORE_ONLY:-}" = 1 ]; then exit 0; fi
+if [ "${VANA_CORE_ONLY:-}" = 1 ]; then inspect_modules; fi
 
 sdk=.exact/sdk
 (cd "$sdk" && CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p exact-apple-tool)

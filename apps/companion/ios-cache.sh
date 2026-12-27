@@ -37,6 +37,12 @@ if [[ ! -d $seed ]]; then
     base="$seed-core"
     if [[ ${VANA_CORE_ONLY:-} == 1 ]]; then seed=$base; fi
 fi
+if [[ ${VANA_SWIFT_ONLY:-} == 1 ]]; then
+    sdk="$base/.exact/sdk"
+    [[ -x "$sdk/target/debug/exact" ]] || exec ./ios.sh
+    export EXACT_TOOLCHAIN_ROOT="$sdk"
+    exec ./ios.sh "$sdk/target/debug/exact"
+fi
 mkdir -p "$work" || exec ./ios.sh
 tmp=$(mktemp -d "$cache/build.XXXXXXXX") || exec ./ios.sh
 trap 'rm -rf "$tmp"' EXIT

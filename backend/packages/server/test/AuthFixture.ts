@@ -15,6 +15,7 @@ export const socialCallback = async (
   handle: (request: Request) => Promise<Response>,
   provider: 'google' | 'apple',
   linkCookie?: string,
+  login?: URL,
 ) => {
   const start = await handle(
     new Request(
@@ -28,7 +29,8 @@ export const socialCallback = async (
         },
         body: JSON.stringify({
           provider,
-          callbackURL: origin + '/api/auth/get-session',
+          callbackURL: login?.href ?? origin + '/api/auth/get-session',
+          oauth_query: login?.search.slice(1),
         }),
       },
     ),
@@ -71,7 +73,10 @@ export const socialCallback = async (
     assert.isNotNull(location)
     url = location
   }
-  const signedIn = await handle(new Request(url, { headers: { cookie } }))
+  const signedIn = await handle(
+    new Request(url, { headers: { cookie, accept: 'text/html' } }),
+  )
+  if (login) return signedIn
   expect(signedIn.headers.get('location')).toBe(
     origin + '/api/auth/get-session',
   )

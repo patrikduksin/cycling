@@ -91,11 +91,42 @@ session from its `set-auth-token` header. Treat that value as a secret.
 
 ## Use the API
 
-`RiderApi.clientHttp(origin + "/api")` speaks Effect RPC. Connect an MCP
-client that supports sessionless HTTP protocol `2026-07-28` to `/mcp`.
-Pass the signed session in `Authorization: Bearer <signed-session>` or
-send the session cookie. The MCP client needs to supply these headers
-itself. There is no separate OAuth authorization server for MCP.
+`RiderApi.clientHttp(origin + "/api")` speaks Effect RPC. Use the Better
+Auth session cookie or `Authorization: Bearer <signed-session>` for RPC.
+
+### Connect an MCP client
+
+Use the Worker's HTTPS origin plus `/mcp` as the server URL in the
+[OpenAI plugin builder](https://developers.openai.com/plugins/build/auth).
+Choose OAuth with Client ID Metadata Documents (CIMD). The Worker supports
+only [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
+over sessionless HTTP. The older registration endpoint (DCR) is disabled.
+
+The Worker trusts [ChatGPT's client document](https://chatgpt.com/oauth/client.json)
+and its signing keys by default. It validates the document dynamically,
+including the registered callback. No OpenAI client secret is needed.
+For another client, add its exact public HTTPS document URL and, for signed
+assertions, its same-origin JWKS URL to `MCP_CLIENT_METADATA_URLS`, separated
+by commas. Only list endpoints you trust. The Worker refuses redirects and
+never fetches arbitrary URLs supplied by a caller.
+
+1. An unauthenticated request gets a 401 challenge pointing to
+   `/.well-known/oauth-protected-resource/mcp`. The issuer is `AUTH_BASE_URL`.
+   Discover its endpoints at `/.well-known/oauth-authorization-server`.
+2. The client starts authorization with PKCE S256 and passes the full MCP URL
+   as `resource` at authorization and token exchange. The Worker hosts sign-in
+   and consent. The client checks the returned issuer and state.
+3. Use `Authorization: Bearer <access-token>` on every MCP request. The
+   Worker validates the issuer, audience, expiry and tool permissions.
+   MCP rejects browser sessions and signed RPC session tokens.
+
+`rides:read` covers the rider profile, summary and history. `rides:write`
+allows recording a ride. Access tokens last 15 minutes. Request
+`offline_access` for rotating refresh tokens. Signing out of the browser
+does not disconnect offline clients. Use the discovered revocation endpoint
+to revoke a refresh token. An issued access token can remain valid until expiry.
+
+### MCP tools
 
 Use `RiderApi_GetMe_ask` with `{"input":{}}` to get your user ID and name.
 Call `RiderApi_RecordRide_send` with a fresh UUID for each ride.

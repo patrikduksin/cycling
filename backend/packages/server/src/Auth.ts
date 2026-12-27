@@ -15,6 +15,7 @@ import * as Schema from 'effect/Schema'
 
 import { BetterAuth, type BetterAuthApiError } from '@alchemy.run/better-auth'
 
+import { mcpPlugins, type Provider } from './McpAuth.ts'
 import { passkeys } from './Passkeys.ts'
 
 const Origin = Schema.URL.check(
@@ -35,6 +36,7 @@ export class Auth extends Context.Service<
   Auth,
   {
     readonly origin: string
+    readonly provider: Effect.Effect<Provider, never, RuntimeContext>
     readonly fetch: HttpEffect<RuntimeContext>
     readonly getSession: (headers: Headers) => Effect.Effect<
       {
@@ -53,9 +55,14 @@ export const authLayer = (secret?: Redacted.Redacted<string>) =>
     Effect.gen(function* () {
       const { origin } = yield* Config.schema(Origin, 'AUTH_BASE_URL')
       const { plugin, cleanup } = passkeys(origin)
+      const metadataUrls = yield* Config.schema(
+        Schema.String,
+        'MCP_CLIENT_METADATA_URLS',
+      ).pipe(Config.withDefault(''))
       const auth = yield* BetterAuth({
         basePath: '/api/auth',
         baseURL: origin,
+        disabledPaths: ['/token', '/oauth2/register'],
         ...(secret ? { secret } : {}),
         // Apple's browser callback is a cross-site form POST.
         trustedOrigins: [origin, 'https://appleid.apple.com'],
@@ -99,13 +106,22 @@ export const authLayer = (secret?: Redacted.Redacted<string>) =>
           }),
           after: cleanup,
         },
-        plugins: [bearer({ requireSignature: true }), plugin],
+        plugins: [
+          bearer({ requireSignature: true }),
+          plugin,
+          ...mcpPlugins(origin, metadataUrls),
+        ],
         advanced: {
           disableOriginCheck: false,
           disableCSRFCheck: false,
           useSecureCookies: origin.startsWith('https://'),
         },
       })
-      return { origin, fetch: auth.fetch, getSession: auth.getSession }
+      return {
+        origin,
+        provider: auth.auth,
+        fetch: auth.fetch,
+        getSession: auth.getSession,
+      }
     }),
   )

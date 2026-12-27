@@ -22,7 +22,7 @@ import {
   signIn,
   socialCallback,
 } from './AuthFixture.ts'
-
+import { mockClient, authorization } from './OAuthFixture.ts'
 const config = ConfigProvider.fromUnknown(credentials)
 
 function authenticator(verified = true) {
@@ -184,3 +184,29 @@ it.each(['google', 'apple'] as const)(
     expect(db.user).toHaveLength(1)
   },
 )
+
+it('resumes a signed OAuth request after passkey signup', async () => {
+  const { request, handle, headers } = await browser()
+  await mockClient()
+  const start = await handle(
+    new Request(await authorization('rides:read'), {
+      headers: { accept: 'text/html' },
+    }),
+  )
+  const login = new URL(start.headers.get('location') ?? '', origin)
+  expect(login.pathname).toBe('/oauth/login')
+  const key = authenticator()
+  const options = await request<Parameters<typeof key.createJSON>[1]>(
+    'passkey/generate-register-options?context=sign-up',
+  )
+  headers.set('accept', 'application/json')
+  const { url } = await request<{ url: string }>(
+    'passkey/verify-registration',
+    {
+      response: key.createJSON(origin, options),
+      createSession: true,
+      oauth_query: login.search.slice(1),
+    },
+  )
+  expect(new URL(url, origin).pathname).toBe('/oauth/consent')
+})

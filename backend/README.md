@@ -2,8 +2,8 @@
 
 This Bun workspace runs independently of the site, USB bridge, sync Worker
 and firmware. [Alchemy Domain](https://main.alchemy.run/domain) owns rides.
-[Better Auth](https://main.alchemy.run/domain/better-auth) owns users, linked
-provider accounts and sessions in D1. A Worker hosts the model on Durable
+[Better Auth](https://main.alchemy.run/domain/better-auth) stores users, passkeys,
+linked provider accounts and sessions in D1. A Worker hosts the model on Durable
 Objects and serves its typed API and [MCP tools](https://main.alchemy.run/domain/mcp).
 
 ## Run locally
@@ -26,6 +26,42 @@ if the port differs. The dev stack keeps state under `.alchemy/`. The `prod`
 stage uses Cloudflare state.
 
 ## Sign in
+
+### Passkeys
+
+Use the [Better Auth passkey client](https://better-auth.com/docs/plugins/passkey)
+on the same origin as the Worker. Set `AUTH_BASE_URL` to a stable HTTPS origin
+or use `http://localhost:1337` for development. The hostname is the WebAuthn
+relying party ID. Changing it can prevent existing passkeys from working.
+Alchemy migrates the passkey table in D1 with the other auth tables.
+
+```ts
+import { createAuthClient } from 'better-auth/client'
+
+import { passkeyClient } from '@better-auth/passkey/client'
+
+const auth = createAuthClient({ plugins: [passkeyClient()] })
+
+// Call from the sign-up button. The device asks the rider to confirm.
+const register = () => auth.passkey.addPasskey({ createSession: true })
+// Call from the sign-in button on a later visit.
+const signIn = () => auth.signIn.passkey()
+```
+
+Registration creates a rider and signs them in after device verification.
+The response sets the same session cookie and signed `set-auth-token` header
+as social sign-in. Registration requires no email or social account. Better
+Auth stores a generated rider name and an unverified, non-deliverable
+`@passkey.invalid` email.
+
+Adding a passkey to an existing account requires a recent sign-in. If the
+session is stale, sign in again before registering the new passkey.
+Registering while signed out creates a separate account.
+
+Keep a second passkey or another linked sign-in method for recovery. A
+passkey-only account has no email recovery if all its keys are lost.
+
+### Google and Apple
 
 Register a Google web application and an Apple Services ID. Use these exact
 return URLs, replacing the example origin with the one in `AUTH_BASE_URL`.

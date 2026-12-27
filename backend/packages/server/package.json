@@ -9,6 +9,7 @@
     "@alchemy.run/better-auth": "catalog:",
     "@alchemy.run/cloudflare": "catalog:",
     "@alchemy.run/domain": "catalog:",
+    "@better-auth/passkey": "1.7.32",
     "@cycling/domain": "workspace:*",
     "alchemy": "catalog:",
     "better-auth": "^1.7.32",

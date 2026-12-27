@@ -10,6 +10,8 @@ import * as Schema from 'effect/Schema'
 
 import { BetterAuth, type BetterAuthApiError } from '@alchemy.run/better-auth'
 
+import { passkeys } from './Passkeys.ts'
+
 const Origin = Schema.URL.check(
   Schema.makeFilter(
     url =>
@@ -71,7 +73,7 @@ export const authLayer = (secret?: Redacted.Redacted<string>) =>
           },
         },
         account: { accountLinking: { disableImplicitLinking: true } },
-        plugins: [bearer({ requireSignature: true })],
+        plugins: [bearer({ requireSignature: true }), passkeys(origin)],
         advanced: {
           disableOriginCheck: false,
           disableCSRFCheck: false,

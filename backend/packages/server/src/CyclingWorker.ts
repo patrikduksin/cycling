@@ -25,9 +25,6 @@ const ServerLive = SessionLive.pipe(
 
 export default class CyclingWorker extends Cloudflare.Worker<CyclingWorker>()(
   'CyclingWorker',
-  {
-    main: import.meta.url,
-    compatibility: { flags: ['nodejs_compat'] },
-  },
+  { main: import.meta.url },
   routes.pipe(Effect.provide(ServerLive)),
 ) {}

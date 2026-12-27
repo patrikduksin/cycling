@@ -17,7 +17,7 @@ bun run check
 ```
 
 The workspace pins all Alchemy packages to the same main snapshot. The
-prepare script runs `skills-npm` to link that version's `alchemy-domain` skill.
+prepare script runs `skills sync -y` to install that version's `alchemy-domain` skill.
 Tests run with Vitest and need no Cloudflare account or provider credentials.
 
 Copy `.env.example` to `.env` and set the service origin and OAuth credentials.

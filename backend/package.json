@@ -10,6 +10,7 @@
       "@alchemy.run/better-auth": "https://pkg.alchemy.run/@alchemy.run/better-auth/19ab8d5",
       "@alchemy.run/cloudflare": "https://pkg.alchemy.run/@alchemy.run/cloudflare/19ab8d5",
       "@alchemy.run/domain": "https://pkg.alchemy.run/@alchemy.run/domain/19ab8d5",
+      "@alchemy.run/frontend-frameworks": "https://pkg.alchemy.run/@alchemy.run/frontend-frameworks/19ab8d5",
       "alchemy": "https://pkg.alchemy.run/alchemy/19ab8d5",
       "effect": "~4.2.2"
     }
@@ -17,9 +18,9 @@
   "scripts": {
     "prepare": "skills sync -y",
     "dev": "alchemy dev --stage dev_${USER}_$(basename \"$(git rev-parse --show-toplevel)\")",
-    "typecheck": "tsc -p .",
+    "typecheck": "tsc -b",
     "test": "vitest run",
-    "check": "bun run typecheck && bun run test"
+    "check": "bun run typecheck && bun run test && bun run --filter @cycling/web build"
   },
   "dependencies": {
     "@alchemy.run/cloudflare": "catalog:",
@@ -31,6 +32,7 @@
     "effect": "catalog:"
   },
   "devDependencies": {
+    "@alchemy.run/frontend-frameworks": "catalog:",
     "@cloudflare/workers-types": "^5.20261223.1",
     "@effect/vitest": "~4.2.2",
     "@types/bun": "^1.5.0",

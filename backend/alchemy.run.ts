@@ -24,6 +24,21 @@ export default Alchemy.Stack(
   },
   Effect.gen(function* () {
     const worker = yield* CyclingWorker
-    return { url: worker.url.as<string>() }
+    const app = yield* Cloudflare.Website.EffectUI('CyclingAuth', {
+      rootDir: 'packages/web',
+      main: 'src/worker.ts',
+      env: { CYCLING: worker },
+      dev: { host: '127.0.0.1', port: 5180, strictPort: true },
+      assets: {
+        runWorkerFirst: [
+          '/api',
+          '/api/*',
+          '/mcp',
+          '/.well-known/*',
+          '/oauth/*',
+        ],
+      },
+    })
+    return { api: worker.url.as<string>(), app: app.url.as<string>() }
   }),
 )

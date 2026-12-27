@@ -1,3 +1,6 @@
 # skills sync generates these directories from installed packages.
 .agents/
 .claude/
+
+*.tsbuildinfo
+/packages/web/dist/

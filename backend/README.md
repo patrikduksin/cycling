@@ -5,6 +5,9 @@ and firmware. [Alchemy Domain](https://main.alchemy.run/domain) owns rides.
 [Better Auth](https://main.alchemy.run/domain/better-auth) stores users, passkeys,
 linked provider accounts and sessions in D1. A Worker hosts the model on Durable
 Objects and serves its typed API and [MCP tools](https://main.alchemy.run/domain/mcp).
+The [Effect UI](https://main.alchemy.run/domain/effect-ui) app in
+`packages/web` serves login and consent through a second Worker. Both Workers
+are part of the same [Alchemy stack](https://main.alchemy.run/domain/frontends).
 
 ## Run locally
 
@@ -18,20 +21,32 @@ bun run check
 
 The workspace pins all Alchemy packages to the same main snapshot. The
 prepare script runs `skills sync -y` to install that version's `alchemy-domain` skill.
-Tests run with Vitest and need no Cloudflare account or provider credentials.
+`bun run check` type-checks all packages and the stack with `tsc -b`, runs
+Vitest (including Effect UI Stories, Scenes and Plays), and builds the web
+package with Vite. These checks need no Cloudflare account or provider credentials.
 
 Copy `.env.example` to `.env` and set the service origin and OAuth credentials.
-Run `bun run dev`. Use the printed Worker origin as `AUTH_BASE_URL` and restart
-if the port differs. The dev stack keeps state under `.alchemy/`. The `prod`
-stage uses Cloudflare state.
+Run `bun run dev`. Use the printed **app** origin (`http://localhost:5180`
+in development) for `AUTH_BASE_URL`, provider callbacks and MCP connections.
+The web Worker forwards `/api`, `/mcp` and discovery requests to the server
+through a service binding. The **api** URL is the underlying server.
+The dev stack keeps state under `.alchemy/`. The `prod` stage uses Cloudflare
+state.
+
+In production, keep the same public HTTPS hostname on the web Worker so
+existing passkeys and OAuth clients continue to work. Start a connection
+from an OAuth client. The server verifies the signed request for
+`/oauth/login` or `/oauth/consent` and checks the session for consent. Only
+then does the web Worker supply display data to the app. Better Auth handles
+sign-in, the consent decision and redirects on that same origin.
 
 ## Sign in
 
 ### Passkeys
 
 Use the [Better Auth passkey client](https://better-auth.com/docs/plugins/passkey)
-on the same origin as the Worker. Set `AUTH_BASE_URL` to a stable HTTPS origin
-or use `http://localhost:1337` for development. The hostname is the WebAuthn
+on the web origin. Set `AUTH_BASE_URL` to a stable HTTPS origin
+or use `http://localhost:5180` for development. The hostname is the WebAuthn
 relying party ID. Changing it can prevent existing passkeys from working.
 Alchemy migrates the passkey table in D1 with the other auth tables.
 
@@ -96,7 +111,7 @@ Auth session cookie or `Authorization: Bearer <signed-session>` for RPC.
 
 ### Connect an MCP client
 
-Use the Worker's HTTPS origin plus `/mcp` as the server URL in the
+Use the web app's HTTPS origin plus `/mcp` as the server URL in the
 [OpenAI plugin builder](https://developers.openai.com/plugins/build/auth).
 Choose OAuth with Client ID Metadata Documents (CIMD). The Worker supports
 only [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)

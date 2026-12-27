@@ -254,9 +254,10 @@ it.live('resumes OAuth through social sign-in and honors denial', () =>
       const start = await fetch(url, { headers: { accept: 'text/html' } })
       const login = new URL(start.headers.get('location') ?? '', origin)
       expect(login.pathname).toBe('/oauth/login')
-      expect(await (await fetch(login)).text()).toContain(
-        'Sign in with a passkey',
-      )
+      expect(await (await fetch(login)).json()).toEqual({
+        _tag: 'Login',
+        host: 'chatgpt.com',
+      })
       const signedIn = await socialCallback(handle, 'google', undefined, login)
       const consent = new URL(signedIn.headers.get('location') ?? '', origin)
       expect(consent.pathname).toBe('/oauth/consent')
@@ -264,9 +265,15 @@ it.live('resumes OAuth through social sign-in and honors denial', () =>
         .getSetCookie()
         .map(c => c.split(';')[0])
         .join('; ')
-      const view = await (await fetch(consent, { headers: { cookie } })).text()
-      expect(view).toContain('Read your rider profile')
-      expect(view).not.toContain('Record rides')
+      expect((await fetch(consent)).status).toBe(401)
+      const view = await fetch(consent, { headers: { cookie } })
+      expect(view.headers.get('cache-control')).toBe('no-store')
+      expect(await view.json()).toEqual({
+        _tag: 'Consent',
+        host: 'chatgpt.com',
+        name: expect.any(String),
+        permissions: ['Read your rider profile and ride summaries'],
+      })
       const decision = await fetch(origin + '/api/auth/oauth2/consent', {
         method: 'POST',
         headers: { cookie, origin, 'content-type': 'application/json' },

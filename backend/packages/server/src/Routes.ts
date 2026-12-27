@@ -16,7 +16,7 @@ import { UserId } from '@cycling/domain/User.id'
 
 import { Auth } from './Auth.ts'
 import { authenticateMcp, toolScopes, type Rider } from './McpAuth.ts'
-import { oauthPage } from './OAuthPage.ts'
+import { oauthContext } from './OAuthContext.ts'
 
 const { toolkit, layer } = DomainAi.toToolkit(RiderApi, {
   expose: ['GetMe', 'RecordRide', 'RideSummary.get', 'RideHistory.list'],
@@ -84,7 +84,7 @@ export const routes = Effect.gen(function* () {
           .pipe(Effect.orDie)
         return HttpServerResponse.fromWeb(
           yield* Effect.promise(() =>
-            oauthPage(provider, url, session?.user.name),
+            oauthContext(provider, url, session?.user.name),
           ),
         )
       }

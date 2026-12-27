@@ -58,6 +58,7 @@ const QUIET: &[&str] = &[
     "README.md",
     "alchemy.run.ts",
     "apps/companion/",
+    "backend/",
     "bun.lock",
     "docs/",
     "package.json",

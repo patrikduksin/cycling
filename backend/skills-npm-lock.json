@@ -1,0 +1,10 @@
+{
+  "version": 3,
+  "skills": {
+    "alchemy-domain": {
+      "package": "@alchemy.run/domain",
+      "version": "2.0.0-beta.88",
+      "skillPath": "skills/alchemy-domain/SKILL.md"
+    }
+  }
+}

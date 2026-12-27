@@ -1,0 +1,19 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["@cloudflare/workers-types", "bun"],
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "diagnostics": true,
+        "ignoreEffectWarningsInTscExitCode": false,
+        "diagnosticSeverity": {
+          "floatingEffect": "error"
+        },
+        "allowedUnstableApis": ["effect/http", "effect/socket", "effect/cli"],
+        "allowedExperimentalApis": ["effect/ai/McpClient"]
+      }
+    ]
+  },
+  "include": ["alchemy.run.ts", "packages/**/*.ts"]
+}

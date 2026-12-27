@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "rules": {
+    "Cycling": {
+      "Ride.RecordedOnlyOnce": {
+        "kind": "transition",
+        "source": "({ before, after }) =>\n      before._tag === 'Unrecorded' && after._tag === 'Recorded'"
+      },
+      "Ride.KeepsRecordedOwner": {
+        "kind": "transition",
+        "source": "({ after, events }) =>\n      events.length === 1 && after._tag === 'Recorded' && after.ownerId === events[0]?.ownerId"
+      },
+      "Ride.RecordsSubmittedRide": {
+        "kind": "transition",
+        "source": "({ command, events }) =>\n      events.length === 1 &&\n      events[0]?.rideId === command.rideId &&\n      events[0]?.startedAt === command.startedAt &&\n      events[0]?.durationSeconds === command.durationSeconds &&\n      events[0]?.distanceMeters === command.distanceMeters"
+      },
+      "Cycling.HistoryRoutedToOwner": {
+        "kind": "model invariant",
+        "source": "model =>\n      model.AppendRideHistory.every(input => input.id === input.event.ownerId)"
+      },
+      "Cycling.SummaryMatchesRide": {
+        "kind": "model invariant",
+        "source": "model =>\n      model.RideSummary.every(summary => summary.id === summary.state.rideId)"
+      }
+    }
+  }
+}

@@ -42,10 +42,11 @@ import { passkeyClient } from '@better-auth/passkey/client'
 
 const auth = createAuthClient({ plugins: [passkeyClient()] })
 
-// Call from the sign-up button. The device asks the rider to confirm.
-const register = () => auth.passkey.addPasskey({ createSession: true })
-// Call from the sign-in button on a later visit.
+// The device asks the rider to confirm.
+const signUp = () =>
+  auth.passkey.addPasskey({ context: 'sign-up', createSession: true })
 const signIn = () => auth.signIn.passkey()
+const addAnotherKey = () => auth.passkey.addPasskey()
 ```
 
 Registration creates a rider and signs them in after device verification.
@@ -54,12 +55,14 @@ as social sign-in. Registration requires no email or social account. Better
 Auth stores a generated rider name and an unverified, non-deliverable
 `@passkey.invalid` email.
 
-Adding a passkey to an existing account requires a recent sign-in. If the
-session is stale, sign in again before registering the new passkey.
-Registering while signed out creates a separate account.
+Only signed-out riders can start `signUp`. Adding another passkey requires a
+recent sign-in. If the session has expired, sign in again before adding the
+key. Never retry enrollment as signup, which creates a separate account.
 
-Keep a second passkey or another linked sign-in method for recovery. A
-passkey-only account has no email recovery if all its keys are lost.
+For recovery, keep a second key or explicitly link a provider after a fresh
+browser sign-in with `auth.linkSocial({ provider: 'google', callbackURL: '/' })`
+or its Apple equivalent. This works even when the provider email differs.
+A passkey-only account has no email recovery if all its keys are lost.
 
 ### Google and Apple
 

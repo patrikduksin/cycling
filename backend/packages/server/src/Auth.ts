@@ -1,5 +1,10 @@
 import type { RuntimeContext } from 'alchemy'
 import type { HttpEffect } from 'alchemy/Http'
+import {
+  APIError,
+  createAuthMiddleware,
+  freshSessionMiddleware,
+} from 'better-auth/api'
 import { bearer } from 'better-auth/plugins/bearer'
 import * as Config from 'effect/Config'
 import * as Context from 'effect/Context'
@@ -16,10 +21,11 @@ const Origin = Schema.URL.check(
   Schema.makeFilter(
     url =>
       url.href === url.origin + '/' &&
+      !url.hostname.startsWith('[') &&
+      !/^\d+\.\d+\.\d+\.\d+$/.test(url.hostname) &&
       (url.protocol === 'https:' ||
-        (url.protocol === 'http:' &&
-          ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))),
-    { expected: 'an HTTPS origin or a loopback HTTP origin' },
+        (url.protocol === 'http:' && url.hostname === 'localhost')),
+    { expected: 'an HTTPS domain origin or HTTP on localhost' },
   ),
 )
 const Credential = Schema.String.check(Schema.isPattern(/\S/))
@@ -46,6 +52,7 @@ export const authLayer = (secret?: Redacted.Redacted<string>) =>
     Auth,
     Effect.gen(function* () {
       const { origin } = yield* Config.schema(Origin, 'AUTH_BASE_URL')
+      const { plugin, cleanup } = passkeys(origin)
       const auth = yield* BetterAuth({
         basePath: '/api/auth',
         baseURL: origin,
@@ -72,8 +79,27 @@ export const authLayer = (secret?: Redacted.Redacted<string>) =>
             ),
           },
         },
-        account: { accountLinking: { disableImplicitLinking: true } },
-        plugins: [bearer({ requireSignature: true }), passkeys(origin)],
+        account: {
+          accountLinking: {
+            disableImplicitLinking: true,
+            allowDifferentEmails: true,
+          },
+        },
+        hooks: {
+          before: createAuthMiddleware(async ctx => {
+            if (ctx.path !== '/link-social') return
+            // The bearer plugin runs after this hook. Link only the browser
+            // session whose freshness we check here.
+            if (ctx.headers?.has('authorization'))
+              throw new APIError('BAD_REQUEST', {
+                code: 'BROWSER_SESSION_REQUIRED',
+                message: 'Link accounts from a signed-in browser.',
+              })
+            await freshSessionMiddleware(ctx)
+          }),
+          after: cleanup,
+        },
+        plugins: [bearer({ requireSignature: true }), plugin],
         advanced: {
           disableOriginCheck: false,
           disableCSRFCheck: false,

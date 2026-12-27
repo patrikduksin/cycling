@@ -10,20 +10,20 @@ import {
   PasskeysCredentialsMemoryRepository,
   WebAuthnEmulator,
 } from 'nid-webauthn-emulator'
-import { expect, it } from 'vitest'
+import { afterEach, assert, expect, it, vi } from 'vitest'
 
 import { Memory } from '@alchemy.run/better-auth'
 
 import { Auth, authLayer } from '../src/Auth.ts'
+import {
+  credentials,
+  mockProviders,
+  origin,
+  signIn,
+  socialCallback,
+} from './AuthFixture.ts'
 
-const origin = 'https://rides.example.com'
-const config = ConfigProvider.fromUnknown({
-  AUTH_BASE_URL: origin,
-  GOOGLE_CLIENT_ID: 'google-test',
-  GOOGLE_CLIENT_SECRET: 'test-google-secret',
-  APPLE_CLIENT_ID: 'apple-test',
-  APPLE_CLIENT_SECRET: 'test-apple-secret',
-})
+const config = ConfigProvider.fromUnknown(credentials)
 
 function authenticator(verified = true) {
   return new WebAuthnEmulator(
@@ -65,11 +65,14 @@ async function browser() {
   }
   async function register(
     key: WebAuthnEmulator,
-    { createSession = false } = {},
+    {
+      signUp = false,
+      createSession,
+    }: { signUp?: boolean; createSession?: boolean } = {},
     status = 200,
   ) {
     const options = await request<Parameters<typeof key.createJSON>[1]>(
-      'passkey/generate-register-options',
+      'passkey/generate-register-options' + (signUp ? '?context=sign-up' : ''),
     )
     expect(options).toMatchObject({
       rp: { id: 'rides.example.com' },
@@ -81,17 +84,17 @@ async function browser() {
     const response = key.createJSON(origin, options)
     return request(
       'passkey/verify-registration',
-      { response, createSession },
+      { response, createSession: createSession ?? signUp },
       status,
     )
   }
-  return { db, request, register }
+  return { db, request, register, handle, headers }
 }
 
 it('signs up without an email and returns to the same rider with either passkey', async () => {
   const { db, request, register } = await browser()
   const first = authenticator()
-  await register(first, { createSession: true })
+  await register(first, { signUp: true })
   const { user } = await request<{ user: { id: string } }>('get-session')
   expect(user).toMatchObject({ id: expect.any(String), emailVerified: false })
 
@@ -118,22 +121,66 @@ it('signs up without an email and returns to the same rider with either passkey'
 it('creates no rider or passkey when user verification fails', async () => {
   const { db, register } = await browser()
   const key = authenticator(false)
-  expect(await register(key, { createSession: true }, 400)).toMatchObject({
+  expect(await register(key, { signUp: true }, 400)).toMatchObject({
     code: 'FAILED_TO_VERIFY_REGISTRATION',
   })
   expect(db.user).toHaveLength(0)
   expect(db.passkey).toHaveLength(0)
 })
 
-it('requires a recent sign-in to add a passkey to an existing account', async () => {
-  const { db, register } = await browser()
-  await register(authenticator(), { createSession: true })
+it('rejects stale or revoked enrollment before prompting for a passkey', async () => {
+  const { db, headers, register, request } = await browser()
+  await register(authenticator(), { signUp: true })
+  const path = 'passkey/generate-register-options'
+  await request(path + '?context=sign-up', undefined, 409)
+  headers.set('authorization', 'Bearer another-session')
+  await request('link-social', { provider: 'google' }, 400)
+  headers.delete('authorization')
   for (const session of db.session) {
     session.createdAt = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000)
   }
-  expect(await register(authenticator(), {}, 403)).toMatchObject({
+  expect(await request(path, undefined, 403)).toMatchObject({
     code: 'SESSION_NOT_FRESH',
   })
+  await request('link-social', { provider: 'google' }, 403)
+  db.session.length = 0
+  await request(path, undefined, 401)
   expect(db.user).toHaveLength(1)
   expect(db.passkey).toHaveLength(1)
 })
+
+it('cleans up a new rider when a non-transactional credential insert fails', async () => {
+  const { db, register } = await browser()
+  const keys = Object.freeze(db.passkey)
+  Object.defineProperty(db, 'passkey', {
+    get: () => keys,
+    set: rows => {
+      expect(rows).toHaveLength(0)
+    },
+  })
+  await register(authenticator(), { signUp: true, createSession: false }, 500)
+  expect(db.user).toHaveLength(0)
+  expect(db.passkey).toHaveLength(0)
+})
+
+afterEach(() => vi.unstubAllGlobals())
+
+it.each(['google', 'apple'] as const)(
+  'can return to a passkey account through explicitly linked %s',
+  async provider => {
+    const { db, handle, headers, register, request } = await browser()
+    await mockProviders(handle)
+    await register(authenticator(), { signUp: true })
+    const { user } = await request<{ user: { id: string } }>('get-session')
+    const cookie = headers.get('cookie')
+    assert.isNotNull(cookie)
+    await socialCallback(handle, provider, cookie)
+    await request('sign-out', {})
+    const linked = await signIn(handle, provider)
+    headers.set('cookie', linked.cookie)
+    expect(await request('get-session')).toMatchObject({
+      user: { id: user.id },
+    })
+    expect(db.user).toHaveLength(1)
+  },
+)

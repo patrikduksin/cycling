@@ -1,0 +1,49 @@
+{
+  "name": "@cycling/backend",
+  "private": true,
+  "type": "module",
+  "workspaces": {
+    "packages": [
+      "packages/*"
+    ],
+    "catalog": {
+      "@alchemy.run/better-auth": "https://pkg.alchemy.run/@alchemy.run/better-auth/19ab8d5",
+      "@alchemy.run/cloudflare": "https://pkg.alchemy.run/@alchemy.run/cloudflare/19ab8d5",
+      "@alchemy.run/domain": "https://pkg.alchemy.run/@alchemy.run/domain/19ab8d5",
+      "@alchemy.run/frontend-frameworks": "https://pkg.alchemy.run/@alchemy.run/frontend-frameworks/19ab8d5",
+      "alchemy": "https://pkg.alchemy.run/alchemy/19ab8d5",
+      "effect": "~4.2.2"
+    }
+  },
+  "scripts": {
+    "prepare": "skills sync -y",
+    "dev": "alchemy dev --stage dev_${USER}_$(basename \"$(git rev-parse --show-toplevel)\")",
+    "typecheck": "tsc -b",
+    "test": "vitest run packages",
+    "test:browser": "bun run --filter @cycling/web build && bun test test/browser.test.ts",
+    "test:integration": "bun test test/integ.test.ts",
+    "check": "bun run typecheck && bun run test && bun run --filter @cycling/web build"
+  },
+  "dependencies": {
+    "@alchemy.run/cloudflare": "catalog:",
+    "@alchemy.run/domain": "catalog:",
+    "@cycling/server": "workspace:*",
+    "@effect/platform-bun": "~4.2.2",
+    "@effect/platform-node": "~4.2.2",
+    "alchemy": "catalog:",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@alchemy.run/frontend-frameworks": "catalog:",
+    "@alchemy.run/test": "https://pkg.alchemy.run/@alchemy.run/test/19ab8d5",
+    "@cloudflare/workers-types": "^5.20261223.1",
+    "@effect/vitest": "~4.2.2",
+    "@types/bun": "^1.5.0",
+    "jose": "^6.3.1",
+    "nid-webauthn-emulator": "0.2.18",
+    "playwright-core": "^1.66.1",
+    "skills": "^1.10.0",
+    "typescript": "7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

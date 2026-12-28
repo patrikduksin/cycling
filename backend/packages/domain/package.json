@@ -1,0 +1,12 @@
+{
+  "name": "@cycling/domain",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "@alchemy.run/domain": "catalog:",
+    "effect": "catalog:"
+  }
+}

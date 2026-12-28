@@ -46,7 +46,6 @@ const riders = Effect.gen(function* () {
   return { owner, other, sam, alex }
 })
 
-// In-memory receipts are unsigned. The read only needs the position of the write.
 const position = ({
   stream,
   version,

@@ -88,8 +88,6 @@ it.effect('shows the signed permissions and allows cancellation', () =>
   }),
 )
 
-// The browser supplies cookies and navigation. All same-origin requests go
-// through the Worker handler, including the signed login and consent pages.
 for (const provider of ['google', 'apple'] as const) {
   const allow = provider === 'google'
   it.live(

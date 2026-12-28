@@ -132,7 +132,6 @@ const flow = Effect.gen(function* () {
     }),
   )
 
-  // The test replaces only the external providers and the MCP client.
   const external = yield* Effect.promise(providers)
   const network = globalThis.fetch
   yield* Effect.acquireRelease(

@@ -53,7 +53,6 @@ export default {
     if (pathname !== '/oauth/login' && pathname !== '/oauth/consent')
       return env.ASSETS.fetch(request)
 
-    // The server verifies the signed query and session before we serve the app.
     const context = await env.CYCLING.fetch(request)
     if (!context.ok) return context
     const props = encodeURIComponent(await context.text())

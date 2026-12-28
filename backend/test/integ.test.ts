@@ -19,7 +19,6 @@ import { RideId } from '../packages/domain/src/Ride/Ride.id.ts'
 import { RiderApi } from '../packages/domain/src/RiderApi.api.ts'
 import { credentials } from '../packages/server/test/World.ts'
 
-// Keep cloud deployments opt-in and separate from the dev and production stages.
 const live = process.env.CYCLING_TEST_CLOUD === '1'
 const batches: string[] = []
 const Batch = Schema.fromJsonString(

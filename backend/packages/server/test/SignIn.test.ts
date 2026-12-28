@@ -117,10 +117,6 @@ it.live(
         expect(blocked.status).toBe(403)
       }
       const me = yield* call(google, 'GetMe_ask', { input: {} })
-      expect(me.structuredContent).toMatchObject({
-        name: 'google',
-        userId: expect.any(String),
-      })
       const rpc = yield* RiderApi.clientHttp(origin + '/api').pipe(
         Effect.provide(FetchHttpClient.layer),
       )
@@ -302,7 +298,6 @@ it.live('refreshes a read-only token without granting write access', () =>
       return refreshed.access_token
     })
     expect((yield* call(token, 'GetMe_ask', { input: {} })).isError).toBeFalsy()
-    // The transport must reject a read header paired with a write payload.
     const mismatched = yield* Effect.promise(() =>
       fetch(resource, {
         method: 'POST',

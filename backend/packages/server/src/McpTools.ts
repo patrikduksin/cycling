@@ -16,7 +16,6 @@ import { UserId } from '@cycling/domain/User.id'
 
 import { toolScopes } from './McpAuth.ts'
 
-// The external contract is independent of the model's success and event schemas.
 const Profile = Schema.Struct({ userId: Schema.String, name: Schema.String })
 const Receipt = Schema.Struct({
   stream: Schema.String,
@@ -30,8 +29,6 @@ const Ride = Schema.Struct({
   durationSeconds: Schema.Int,
   distanceMeters: Schema.Int,
 })
-// Alchemy checks the filter syntax. Limit predicates to the fields we return,
-// including inside boolean groups, so a filter cannot probe a private field.
 function publicFilter(value: unknown): value is Filter<RideRecorded> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   return Object.entries(value).every(([key, operand]) => {
@@ -148,7 +145,6 @@ const ride = ({
   distanceMeters,
 })
 
-// Unexpected transport failures must never become tool content.
 const handlers = tools.toLayer(
   Effect.gen(function* () {
     const client = yield* RiderApi.clientInProcess

@@ -19,8 +19,6 @@ if (root && request) {
   document.title =
     page._tag === 'Login' ? 'Sign in to Cycling' : 'Allow access? · Cycling'
   const app = OAuth.pipe(Component.provide(ContinueLive))
-  // A successful action navigates away immediately. Export each completed
-  // span using keepalive and never put collector credentials in this bundle.
   const tracer = OtlpTracer.layer({
     url: location.origin + '/api/telemetry/v1/traces',
     resource: { serviceName: 'cycling-web' },

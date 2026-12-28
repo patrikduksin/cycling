@@ -25,7 +25,6 @@ export const Message = UiSchema.TaggedEnum({
   Failed: {},
 })
 
-// Signed requests, credentials and redirect URLs stay outside the UI state.
 export class Continue extends Command.Service<Continue>()('cycling/Continue', {
   args: { choice: Choice },
   success: Schema.Void,

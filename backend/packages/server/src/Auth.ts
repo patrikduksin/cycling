@@ -65,7 +65,11 @@ export const authLayer = (secret?: Redacted.Redacted<string>) =>
         disabledPaths: ['/token', '/oauth2/register'],
         ...(secret ? { secret } : {}),
         // Apple's browser callback is a cross-site form POST.
-        trustedOrigins: [origin, 'https://appleid.apple.com'],
+        trustedOrigins: request =>
+          request?.method === 'POST' &&
+          new URL(request.url).pathname === '/api/auth/callback/apple'
+            ? [origin, 'https://appleid.apple.com']
+            : [origin],
         socialProviders: {
           google: {
             clientId: yield* Config.schema(Credential, 'GOOGLE_CLIENT_ID'),
@@ -112,6 +116,12 @@ export const authLayer = (secret?: Redacted.Redacted<string>) =>
           ...mcpPlugins(origin, metadataUrls),
         ],
         advanced: {
+          // Keep the short-lived OAuth state cookie Lax for provider redirects.
+          cookies: {
+            session_token: {
+              attributes: { httpOnly: true, sameSite: 'strict' },
+            },
+          },
           disableOriginCheck: false,
           disableCSRFCheck: false,
           useSecureCookies: origin.startsWith('https://'),

@@ -19,7 +19,9 @@
     "prepare": "skills sync -y",
     "dev": "alchemy dev --stage dev_${USER}_$(basename \"$(git rev-parse --show-toplevel)\")",
     "typecheck": "tsc -b",
-    "test": "vitest run",
+    "test": "vitest run packages",
+    "test:browser": "bun run --filter @cycling/web build && bun test test/browser.test.ts",
+    "test:integration": "bun test test/integ.test.ts",
     "check": "bun run typecheck && bun run test && bun run --filter @cycling/web build"
   },
   "dependencies": {
@@ -33,11 +35,13 @@
   },
   "devDependencies": {
     "@alchemy.run/frontend-frameworks": "catalog:",
+    "@alchemy.run/test": "https://pkg.alchemy.run/@alchemy.run/test/19ab8d5",
     "@cloudflare/workers-types": "^5.20261223.1",
     "@effect/vitest": "~4.2.2",
     "@types/bun": "^1.5.0",
     "jose": "^6.3.1",
     "nid-webauthn-emulator": "0.2.18",
+    "playwright-core": "^1.66.1",
     "skills": "^1.10.0",
     "typescript": "7.1.2",
     "vitest": "^5.1.2"

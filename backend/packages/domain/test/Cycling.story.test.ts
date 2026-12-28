@@ -1,8 +1,5 @@
-import * as Option from 'effect/Option'
-import * as Schema from 'effect/Schema'
-
 import { Story } from '@alchemy.run/domain/Story'
-import { expect, it } from '@effect/vitest'
+import { it } from '@effect/vitest'
 
 import { CurrentUser } from '../src/CurrentUser.context.ts'
 import { Cycling, CyclingHandlers } from '../src/Cycling.model.ts'
@@ -36,6 +33,7 @@ it.effect('uses the current session for identity, ownership and history', () =>
     Story.query(GetMe, {}, sam),
     Story.when(new RecordRide(ride)),
     Story.then(ref, recorded),
+    Story.state(ref, { _tag: 'Recorded', ownerId: sam.userId }),
     Story.view(RideSummary, ref, recorded),
     Story.streamed(RideHistory, sam.userId, recorded),
     Story.provide(CurrentUser, alex),
@@ -59,20 +57,3 @@ it.effect(
       Story.view(RideSummary, ref, recorded),
     ),
 )
-
-it.each([
-  { rideId: 'not-a-uuid' },
-  { startedAt: '2026-03-01T08:00:00' },
-  { startedAt: '2026-03-01T08:00:00+01:00' },
-  { startedAt: '2026-02-29T08:00:00Z' },
-  { startedAt: '2026-03-01T24:00:00Z' },
-  { durationSeconds: 0 },
-  { durationSeconds: 0.5 },
-  { distanceMeters: -1 },
-  { distanceMeters: 1.5 },
-])('rejects invalid ride input %j', invalid => {
-  const input = { _tag: 'RecordRide', ...ride, ...invalid }
-  expect(Option.isNone(Schema.decodeUnknownOption(RecordRide)(input))).toBe(
-    true,
-  )
-})

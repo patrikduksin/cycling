@@ -40,24 +40,49 @@ from an OAuth client. The server verifies the signed request for
 then does the web Worker supply display data to the app. Better Auth handles
 sign-in, the consent decision and redirects on that same origin.
 
+## Verify the backend
+
+- `bun run check` runs the [model stories](https://main.alchemy.run/domain/testing-models)
+  and locked proofs. The [server tests](https://main.alchemy.run/domain/testing-apis)
+  use Better Auth in memory, real session middleware and the same Domain handlers
+  as production. The OAuth Plays submit the signed requests to this server.
+- `bun run test:browser` builds the web package and runs it against an in-memory
+  server in headless Chromium. Install `chromium` or `google-chrome` on PATH.
+  The test uses a virtual authenticator, emulates Google, Apple and the OAuth
+  client, and calls MCP with the resulting access token.
+- `bun run test:integration` uses `@alchemy.run/test/Bun` to deploy the stack
+  locally, enroll a passkey, write a ride over HTTP and watch it over WebSocket.
+  It checks trace export against a loopback collector and destroys the test
+  stage afterward. Leave port 5180 free. To deploy to Cloudflare instead,
+  explicitly set `CYCLING_TEST_CLOUD=1`, configure Cloudflare and the provider
+  variables, and use the public app origin of the dedicated
+  `cycling_integ_cloud` stage for `AUTH_BASE_URL`. This creates and destroys
+  real resources. The collector assertions run only in local mode.
+
+CI runs the frozen installs, package checks, formatting, lint and browser
+test. Deployment tests run separately.
+
 ## Sign in
 
 ### Passkeys
 
-Use the [Better Auth passkey client](https://better-auth.com/docs/plugins/passkey)
-on the web origin. Set `AUTH_BASE_URL` to a stable HTTPS origin
+The OAuth UI uses [Alchemy’s Better Auth client](https://main.alchemy.run/domain/better-auth)
+with the passkey and OAuth provider plugins. The provider plugin preserves the
+signed `oauth_query` through sign-in and consent. Set `AUTH_BASE_URL` to a stable HTTPS origin
 or use `http://localhost:5180` for development. The hostname is the WebAuthn
 relying party ID. Changing it can prevent existing passkeys from working.
 Alchemy migrates the passkey table in D1 with the other auth tables.
 
 ```ts
-import { createAuthClient } from 'better-auth/client'
-
+import * as BetterAuthClient from '@alchemy.run/better-auth/Client'
+import { oauthProviderClient } from '@better-auth/oauth-provider/client'
 import { passkeyClient } from '@better-auth/passkey/client'
 
-const auth = createAuthClient({ plugins: [passkeyClient()] })
+const auth = BetterAuthClient.make({
+  plugins: [passkeyClient(), oauthProviderClient()],
+})
 
-// The device asks the rider to confirm.
+// Run the chosen Effect from a UI command. The device asks for confirmation.
 const signUp = () =>
   auth.passkey.addPasskey({ context: 'sign-up', createSession: true })
 const signIn = () => auth.signIn.passkey()
@@ -99,8 +124,18 @@ link the accounts. Alchemy generates a stable session signing secret per stage.
 Start sign-in from a browser client on the same origin. Send a JSON
 `POST /api/auth/sign-in/social` with `{"provider":"google","callbackURL":"/api/auth/get-session"}`
 or use `"apple"`. Navigate to the returned `url` in the same browser so the
-state cookie accompanies the callback. Better Auth sets an HttpOnly session
-cookie. A client handling the callback response can also read the signed
+state cookie accompanies the callback.
+
+The [session cookie](https://main.alchemy.run/domain/sessions) uses `HttpOnly`
+and `SameSite=Strict`, plus `Secure` on HTTPS. Only local development can use
+HTTP. The short-lived OAuth state cookie retains `SameSite=Lax` for top-level
+callback navigation. The server trusts Apple's origin only for the form POST
+to `/api/auth/callback/apple`. Better Auth redirects that POST to a callback GET.
+For a successful callback navigation that sets the session,
+the web Worker returns a non-cacheable page that refreshes to the same-origin
+destination. This lets the browser send the Strict cookie on the consent request.
+
+A client handling the API callback response can also read the signed
 session from its `set-auth-token` header. Treat that value as a secret.
 `POST /api/auth/sign-out` revokes the session.
 
@@ -165,3 +200,26 @@ Use `RiderApi_RideHistory_list` with
 History follows the order in which the stream receives entries. To include a
 recent write, pass its returned `stream` and `version` together as `atLeast`.
 Pass the previous page’s non-null `cursor` as `after` to continue.
+
+### MCP results
+
+Each [external tool](https://main.alchemy.run/domain/mcp#limits) selects its
+own response fields. A write returns a receipt with `stream`, `version` and an
+optional `sig`. A summary returns `value`. A history page returns `entries`
+and `cursor`. Each entry's `event` has the four submitted ride fields and
+`ownerId`. Both reads accept `where` filters on those fields. Internal event
+tags, envelopes and commit data stay private.
+
+## Tracing
+
+Set `CYCLING_OTLP_TRACES_URL` to the collector's HTTPS traces endpoint
+(HTTP is allowed on localhost). If required, set `CYCLING_OTLP_AUTHORIZATION`
+to the full Authorization header value on the server. With no endpoint
+configured, the stack does not export to an external OTLP collector.
+
+The Effect UI sends spans to `/api/telemetry/v1/traces`. The Worker's
+[telemetry relay](https://main.alchemy.run/domain/observability) accepts
+same-origin requests with a valid browser session. Signed-out batches are
+rejected. Browser actions propagate trace context to the Worker, and Domain
+propagates it to Durable Objects. The server redacts query parameters from
+HTTP spans and keeps collector credentials out of the web bundle.

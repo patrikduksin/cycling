@@ -1,73 +1,43 @@
-import { RuntimeContext } from 'alchemy'
-import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
-import * as Redacted from 'effect/Redacted'
 import * as Schema from 'effect/Schema'
 import { McpClient, McpProtocol } from 'effect/ai'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
-import * as HttpEffect from 'effect/http/HttpEffect'
 import { afterEach, assert, vi } from 'vitest'
 
-import { Memory } from '@alchemy.run/better-auth'
-import * as Domain from '@alchemy.run/domain'
-import { Cycling, CyclingHandlers } from '@cycling/domain/Cycling.model'
 import { RiderApi } from '@cycling/domain/RiderApi.api'
 import { expect, it } from '@effect/vitest'
 
-import { Auth, authLayer } from '../src/Auth.ts'
-import { routes } from '../src/Routes.ts'
-import { SessionLive } from '../src/Session.ts'
-import {
-  credentials,
-  mockProviders,
-  origin,
-  signIn,
-  socialCallback,
-} from './AuthFixture.ts'
+import { mockProviders, signIn, socialCallback } from './AuthFixture.ts'
 import {
   grant,
   mockClient,
-  publicClient,
   authorization,
   exchange,
   resource,
 } from './OAuthFixture.ts'
+import { credentials, handler, origin, publicClient, world } from './World.ts'
 
-const config = ConfigProvider.fromUnknown({
-  ...credentials,
-  MCP_CLIENT_METADATA_URLS: publicClient,
-})
-const world = SessionLive.pipe(
-  Layer.provideMerge(authLayer(Redacted.make(crypto.randomUUID()))),
-  Layer.provideMerge(Cycling.layer(CyclingHandlers)),
-  Layer.provide(
-    Layer.mergeAll(Memory(), Domain.InMemory, ConfigProvider.layer(config)),
-  ),
+it.live(
+  'refuses to start the server with an invalid issuer or missing provider credentials',
+  () =>
+    Effect.gen(function* () {
+      for (const invalid of [
+        { AUTH_BASE_URL: 'http://rides.example.com' },
+        { AUTH_BASE_URL: 'http://127.0.0.1:1337' },
+        { AUTH_BASE_URL: 'http://[::1]:1337' },
+        { AUTH_BASE_URL: 'https://127.0.0.1' },
+        { AUTH_BASE_URL: 'https://rides.example.com/api/auth' },
+        { GOOGLE_CLIENT_SECRET: '   ' },
+        { APPLE_CLIENT_ID: '' },
+      ]) {
+        const result = yield* Layer.build(
+          world({ ...credentials, ...invalid }),
+        ).pipe(Effect.flip)
+        expect(result._tag, JSON.stringify(invalid)).toBe('ConfigError')
+      }
+    }).pipe(Effect.scoped),
 )
-
-it.each([
-  { AUTH_BASE_URL: 'http://rides.example.com' },
-  { AUTH_BASE_URL: 'http://127.0.0.1:1337' },
-  { AUTH_BASE_URL: 'http://[::1]:1337' },
-  { AUTH_BASE_URL: 'https://127.0.0.1' },
-  { AUTH_BASE_URL: 'https://rides.example.com/api/auth' },
-  { GOOGLE_CLIENT_SECRET: '   ' },
-  { APPLE_CLIENT_ID: '' },
-])('rejects invalid OAuth configuration %j', async invalid => {
-  const local = authLayer(Redacted.make(crypto.randomUUID())).pipe(
-    Layer.provide(Memory()),
-    Layer.provide(
-      ConfigProvider.layer(
-        ConfigProvider.fromUnknown({ ...credentials, ...invalid }),
-      ),
-    ),
-  )
-  const error = await Effect.runPromise(
-    Auth.pipe(Effect.provide(local), Effect.flip),
-  )
-  expect(error._tag).toBe('ConfigError')
-})
 
 const ride = {
   rideId: '306ae780-63c6-40ca-aaa2-ff8555c5b067',
@@ -108,9 +78,8 @@ const call = (
   )
 
 const setup = Effect.gen(function* () {
-  const server = yield* routes.pipe(Effect.provide(yield* Layer.build(world)))
-  const handle = HttpEffect.toWebHandler(
-    server.fetch.pipe(Effect.provide(RuntimeContext.phantom)),
+  const handle = yield* handler.pipe(
+    Effect.provide(yield* Layer.build(world())),
   )
   yield* Effect.promise(() => mockProviders(handle))
   const key = yield* Effect.promise(mockClient)
@@ -156,22 +125,39 @@ it.live(
         Effect.provide(FetchHttpClient.layer),
       )
       const { userId } = yield* rpc.GetMe({}, { headers: { cookie } })
-      expect(me.structuredContent).toMatchObject({ userId })
+      expect(me.structuredContent).toEqual({ userId, name: 'google' })
       const saved = yield* call(google, 'RecordRide_send', { input: ride })
       expect(saved.isError).toBeFalsy()
       const receipt = yield* Schema.decodeUnknownEffect(
         Schema.Struct({ stream: Schema.String, version: Schema.Int }),
       )(saved.structuredContent)
+      expect(saved.structuredContent).toEqual(receipt)
       const read = yield* call(google, 'RideSummary_get', { key: ride.rideId })
-      expect(read.structuredContent).toMatchObject({ value: ride })
+      expect(read.structuredContent).toEqual({
+        value: { ...ride, ownerId: userId },
+      })
       const history = yield* call(google, 'RideHistory_list', {
         key: userId,
         take: 10,
         atLeast: receipt,
       })
-      expect(history.structuredContent).toMatchObject({
-        entries: [{ event: ride }],
+      expect(history.structuredContent).toEqual({
+        entries: [{ event: { ...ride, ownerId: userId } }],
+        cursor: null,
       })
+      const filtered = yield* call(google, 'RideHistory_list', {
+        key: userId,
+        where: { distanceMeters: { gt: ride.distanceMeters } },
+      })
+      expect(filtered.structuredContent).toMatchObject({ entries: [] })
+      const hidden = yield* call(google, 'RideSummary_get', {
+        key: ride.rideId,
+        where: { NOT: { _tag: 'RideRecorded' } },
+      })
+      expect(hidden.isError).toBe(true)
+      const duplicate = yield* call(google, 'RecordRide_send', { input: ride })
+      expect(duplicate.isError).toBe(true)
+      expect(JSON.stringify(duplicate.content)).toContain('RideUnavailable')
       const [unsigned] = session.split('.')
       assert.isDefined(unsigned)
       for (const token of [null, unsigned, session, google + 'invalid']) {
@@ -210,6 +196,11 @@ it.live(
       const { handle } = yield* setup
       yield* Effect.promise(async () => {
         const { cookie } = await signIn(handle, 'google')
+        const crossSite = await fetch(origin + '/api/auth/sign-out', {
+          method: 'POST',
+          headers: { cookie, origin: 'https://appleid.apple.com' },
+        })
+        expect(crossSite.status).toBe(403)
         const response = await fetch(resource, {
           method: 'POST',
           headers: { cookie },
@@ -394,4 +385,69 @@ it.live('requires PKCE, a trusted client document and the MCP resource', () =>
       expect(noProof.searchParams.get('iss')).toBe(origin)
     })
   }).pipe(Effect.scoped),
+)
+
+it.live(
+  'rejects malformed rides at the MCP boundary before recording any history',
+  () =>
+    Effect.gen(function* () {
+      const { handle, key } = yield* setup
+      const { cookie } = yield* Effect.promise(() => signIn(handle, 'google'))
+      const { access_token } = yield* Effect.promise(() => grant(cookie, key))
+      for (const invalid of [
+        { rideId: 'not-a-uuid' },
+        { startedAt: '2026-03-01T08:00:00' },
+        { startedAt: '2026-03-01T08:00:00+01:00' },
+        { startedAt: '2026-02-29T08:00:00Z' },
+        { startedAt: '2026-03-01T24:00:00Z' },
+        { durationSeconds: 0 },
+        { durationSeconds: 0.5 },
+        { distanceMeters: -1 },
+        { distanceMeters: 1.5 },
+      ]) {
+        const result = yield* call(access_token, 'RecordRide_send', {
+          input: { ...ride, ...invalid },
+        })
+        expect(result.isError, JSON.stringify(invalid)).toBe(true)
+        expect(JSON.stringify(result.content)).toContain(
+          Object.keys(invalid)[0] ?? '',
+        )
+      }
+      const rpc = yield* RiderApi.clientHttp(origin + '/api').pipe(
+        Effect.provide(FetchHttpClient.layer),
+      )
+      const { userId } = yield* rpc.GetMe({}, { headers: { cookie } })
+      expect(
+        (yield* rpc.RideHistory.list(userId, { headers: { cookie } })).entries,
+      ).toEqual([])
+    }).pipe(Effect.scoped),
+)
+
+it.live(
+  'accepts trace batches only from a signed-in browser on the app origin',
+  () =>
+    Effect.gen(function* () {
+      const { handle } = yield* setup
+      yield* Effect.promise(async () => {
+        const { cookie, token } = await signIn(handle, 'apple')
+        const post = (headers: Record<string, string>) =>
+          handle(
+            new Request(origin + '/api/telemetry/v1/traces', {
+              method: 'POST',
+              headers,
+              body: '{"resourceSpans":[]}',
+            }),
+          )
+        for (const headers of [
+          { origin },
+          { cookie },
+          { origin, cookie: 'invalid' },
+          { cookie, origin: 'https://other.example.com' },
+          { origin, authorization: 'Bearer ' + token },
+        ]) {
+          expect((await post(headers)).status).toBe(403)
+        }
+        expect((await post({ origin, cookie })).status).toBe(200)
+      })
+    }).pipe(Effect.scoped),
 )

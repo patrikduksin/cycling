@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/CyclingWorker.ts"
+    ".": "./src/CyclingWorker.ts",
+    "./test/*": "./test/*.ts"
   },
   "dependencies": {
     "@alchemy.run/better-auth": "catalog:",

@@ -7,6 +7,7 @@ import * as DomainCloudflare from '@alchemy.run/domain/Cloudflare'
 import { Cycling, CyclingHandlers } from '@cycling/domain/Cycling.model'
 
 import { authLayer } from './Auth.ts'
+import { Observability } from './Observability.ts'
 import { routes } from './Routes.ts'
 import { SessionLive } from './Session.ts'
 
@@ -18,7 +19,7 @@ const ServerLive = SessionLive.pipe(
     Layer.mergeAll(
       DomainCloudflare.layerDurableObjects(),
       CloudflareD1(AuthDb),
-      Cloudflare.Telemetry({ logs: { enabled: false } }),
+      Observability,
     ),
   ),
 )

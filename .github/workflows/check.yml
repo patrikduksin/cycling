@@ -37,3 +37,25 @@ jobs:
       - run: nix develop .#python -c bun run typecheck
       - run: nix develop .#python -c bun run lint
       - run: nix develop .#python -c bun run format:check
+  backend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31.11.5
+      - name: Install repository lint tools
+        run: nix develop -c bun install --frozen-lockfile --ignore-scripts
+      - name: Install backend and sync Alchemy skills
+        run: nix develop -c bash -ec 'cd backend && bun install --frozen-lockfile'
+        env:
+          SKILLS_NO_TELEMETRY: '1'
+      - name: Check types, run Vitest and build the Effect UI app
+        run: nix develop -c bash -ec 'cd backend && bun run check'
+      - name: Check formatting and lint
+        run: |
+          nix develop -c node_modules/.bin/oxfmt --check backend
+          nix develop -c node_modules/.bin/oxlint --type-aware --deny-warnings backend/packages/*/{src,test} backend/test backend/alchemy.run.ts
+          nix develop -c node_modules/.bin/effect-tsgo oxlint --type-aware -c .oxlintrc.effect.json --deny-warnings backend/packages/*/{src,test} backend/test backend/alchemy.run.ts
+      - name: Test OAuth in headless Chrome
+        run: nix develop -c bash -ec 'cd backend && bun test test/browser.test.ts'

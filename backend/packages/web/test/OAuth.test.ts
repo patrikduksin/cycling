@@ -1,15 +1,25 @@
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
-import * as FetchHttpClient from 'effect/http/FetchHttpClient'
+import * as Schema from 'effect/Schema'
 import { Component } from 'effect/ui'
 import { HtmlLocator, HtmlPlay, HtmlScene } from 'effect/ui/html/testing'
 import { Story, TestHost } from 'effect/ui/testing'
 import { afterEach, assert, vi } from 'vitest'
 
+import {
+  completeProvider,
+  mockProviders,
+} from '@cycling/server/test/AuthFixture'
+import {
+  authorization,
+  exchangeCode,
+  mockClient,
+} from '@cycling/server/test/OAuthFixture'
+import { handler, origin, world } from '@cycling/server/test/World'
 import { expect, it } from '@effect/vitest'
 
 import { ContinueLive } from '../src/ContinueLive.ts'
-import { Continue, Message, OAuth } from '../src/OAuth.ts'
+import { Continue, Message, OAuth, Page } from '../src/OAuth.ts'
 
 const login = { _tag: 'Login', host: 'chatgpt.com' } as const
 const consent = {
@@ -78,72 +88,122 @@ it.effect('shows the signed permissions and allows cancellation', () =>
   }),
 )
 
-const origin = 'https://rides.example.com'
-const query = 'signed=abc%2Bdef'
-for (const flow of [
-  ...(['google', 'apple'] as const).map(provider => ({
-    page: login,
-    path: '/oauth/login',
-    label:
-      provider === 'google' ? 'Continue with Google' : 'Continue with Apple',
-    endpoint: '/api/auth/sign-in/social',
-    body: { provider, callbackURL: origin + '/oauth/login?' + query },
-  })),
-  {
-    page: consent,
-    path: '/oauth/consent',
-    label: 'Allow access',
-    endpoint: '/api/auth/oauth2/consent',
-    body: { accept: true },
-  },
-  {
-    page: consent,
-    path: '/oauth/consent',
-    label: 'Cancel',
-    endpoint: '/api/auth/oauth2/consent',
-    body: { accept: false },
-  },
-]) {
+// The browser supplies cookies and navigation. All same-origin requests go
+// through the Worker handler, including the signed login and consent pages.
+for (const provider of ['google', 'apple'] as const) {
+  const allow = provider === 'google'
   it.live(
-    `${flow.label} preserves the signed query and follows the provider redirect`,
+    `${provider} connects through the signed request and ${allow ? 'allows' : 'denies'} access`,
     () =>
       Effect.gen(function* () {
-        const assign = vi.fn()
-        vi.stubGlobal('location', {
-          origin,
-          pathname: flow.path,
-          href: origin + flow.path + '?' + query,
-          search: '?' + query,
-          assign,
-        })
-        const requests: Request[] = []
-        const callback = 'https://client.example.com/redirect'
-        vi.stubGlobal(
-          'fetch',
-          async (input: RequestInfo | URL, init?: RequestInit) => {
-            requests.push(new Request(input, init))
-            return Response.json({ url: callback })
-          },
+        const handle = yield* handler
+        yield* Effect.promise(() => mockProviders(handle))
+        const key = yield* Effect.promise(mockClient)
+        const url = yield* Effect.promise(() => authorization('rides:read'))
+        const start = yield* Effect.promise(() =>
+          fetch(url, { headers: { accept: 'text/html' } }),
         )
-        const play = yield* HtmlPlay.make(
-          OAuth.pipe(
-            Component.provide(
-              ContinueLive.pipe(Layer.provide(FetchHttpClient.layer)),
-            ),
-          ),
-          flow.page,
-        )
-        yield* play.click(button(flow.label))
-        expect(requests).toHaveLength(1)
-        const [request] = requests
-        assert.isDefined(request)
-        expect(request.url).toBe(origin + flow.endpoint)
-        expect(request.method).toBe('POST')
-        expect(yield* Effect.promise(() => request.json())).toEqual({
-          ...flow.body,
-          oauth_query: query,
+        const location = start.headers.get('location')
+        assert.isNotNull(location)
+        const loginUrl = new URL(location, origin)
+        const playPage = Effect.fn(function* (
+          target: URL,
+          buttonName: string,
+          cookie = '',
+        ) {
+          const headers = { origin, cookie }
+          const data = yield* Effect.promise(() =>
+            handle(new Request(target, { headers })).then(r => r.json()),
+          )
+          const props = yield* Schema.decodeUnknownEffect(Page)(data)
+          const assign = vi.fn<(url: string) => void>()
+          vi.stubGlobal('location', {
+            origin,
+            href: target.href,
+            search: target.search,
+            pathname: target.pathname,
+            assign,
+          })
+          vi.stubGlobal('window', { location: globalThis.location })
+          const calls: Response[] = []
+          const network = globalThis.fetch
+          vi.stubGlobal(
+            'fetch',
+            async (input: RequestInfo | URL, init?: RequestInit) => {
+              const web = new Request(input, init)
+              if (new URL(web.url).origin !== origin)
+                return network(input, init)
+              web.headers.set('cookie', cookie)
+              web.headers.set('origin', origin)
+              expect(web.url).toBe(
+                origin +
+                  '/api/auth/' +
+                  (cookie ? 'oauth2/consent' : 'sign-in/social'),
+              )
+              expect(web.method).toBe('POST')
+              expect(await web.clone().json()).toEqual({
+                ...(cookie
+                  ? { accept: allow }
+                  : { provider, callbackURL: target.href }),
+                oauth_query: target.search.slice(1),
+              })
+              const response = await handle(web)
+              calls.push(response)
+              return response
+            },
+          )
+          const play = yield* HtmlPlay.make(
+            OAuth.pipe(Component.provide(ContinueLive)),
+            props,
+          )
+          yield* play.click(button(buttonName))
+          // Better Auth uses native WebCrypto promises outside the UI scheduler.
+          const host = yield* TestHost.TestHost
+          yield* TestHost.settle.pipe(
+            Effect.repeat({ while: () => host.pending().length > 0 }),
+            Effect.timeout('3 seconds'),
+          )
+          vi.stubGlobal('fetch', network)
+          vi.stubGlobal('window', undefined)
+          const [call] = calls
+          assert.isDefined(call)
+          expect(calls).toHaveLength(1)
+          const [redirect] = assign.mock.calls[0] ?? []
+          assert.isDefined(redirect)
+          return { redirect: new URL(redirect), headers: call.headers }
         })
-        expect(assign).toHaveBeenCalledWith(callback)
-      }).pipe(Effect.scoped, Effect.provide(TestHost.layer())),
+        const login = yield* playPage(
+          loginUrl,
+          provider === 'google'
+            ? 'Continue with Google'
+            : 'Continue with Apple',
+        )
+        const session = yield* Effect.promise(() =>
+          completeProvider(handle, provider, login.redirect, login.headers),
+        )
+        const next = session.headers.get('location')
+        assert.isNotNull(next)
+        const cookie = session.headers
+          .getSetCookie()
+          .map(value => value.split(';')[0])
+          .join('; ')
+        const { redirect } = yield* playPage(
+          new URL(next, origin),
+          allow ? 'Allow access' : 'Cancel',
+          cookie,
+        )
+        if (allow) {
+          const grant = yield* Effect.promise(() =>
+            exchangeCode(key, url, redirect.href),
+          )
+          expect(grant.access_token).toBeTruthy()
+        } else {
+          expect(redirect.searchParams.get('error')).toBe('access_denied')
+          expect(redirect.searchParams.has('code')).toBe(false)
+        }
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.mergeAll(TestHost.layer(), world())),
+      ),
   )
 }

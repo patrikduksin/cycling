@@ -1,13 +1,12 @@
 import { exportJWK, generateKeyPair, SignJWT } from 'jose'
 import { assert, expect, vi } from 'vitest'
 
-import { origin } from './AuthFixture.ts'
+import { origin, publicClient } from './World.ts'
 
 const clientId = 'https://chatgpt.com/oauth/client.json'
 const redirect = 'https://chatgpt.com/connector_platform_oauth_redirect'
 export const resource = origin + '/mcp'
 const endpoint = origin + '/api/auth/oauth2/'
-export const publicClient = 'https://client.example.com/metadata.json'
 
 export async function mockClient() {
   const { privateKey, publicKey } = await generateKeyPair('RS256')
@@ -123,6 +122,14 @@ export async function grant(
   })
   expect(consent.status).toBe(200)
   const { url: callback } = await consent.json<{ url: string }>()
+  return exchangeCode(key, url, callback)
+}
+
+export async function exchangeCode(
+  key: CryptoKey,
+  url: string,
+  callback: string,
+) {
   const result = new URL(callback)
   expect(result.origin + result.pathname).toBe(redirect)
   expect(result.searchParams.get('iss')).toBe(origin)

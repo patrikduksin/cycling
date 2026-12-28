@@ -8,6 +8,23 @@ import { Session, Unauthorized } from '@cycling/domain/Session.middleware'
 import { UserId } from '@cycling/domain/User.id'
 
 import { Auth } from './Auth.ts'
+import type { Rider } from './OAuthServer.ts'
+
+export const riderLayer = (rider: Rider) =>
+  Layer.mergeAll(
+    Layer.succeed(Session, effect =>
+      Effect.gen(function* () {
+        yield* Domain.setExpiry(rider.expiresAt)
+        return yield* effect.pipe(
+          Effect.provideService(CurrentUser, {
+            userId: UserId.make(rider.id),
+            name: rider.name,
+          }),
+        )
+      }),
+    ),
+    Layer.succeed(Domain.DefaultConsistency, 'strong'),
+  )
 
 export const SessionLive = Layer.effect(
   Session,

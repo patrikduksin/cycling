@@ -52,7 +52,8 @@ sign-in, the consent decision and redirects on that same origin.
   client, and calls MCP with the resulting access token.
 - `bun run test:integration` uses `@alchemy.run/test/Bun` to deploy the stack
   locally, enroll a passkey, write a ride over HTTP and watch it over WebSocket.
-  It checks trace export against a loopback collector and destroys the test
+  It also exercises bike enrollment, upload and revocation, checks trace
+  export against a loopback collector and destroys the test
   stage afterward. Leave port 5180 free. To deploy to Cloudflare instead,
   explicitly set `CYCLING_TEST_CLOUD=1`, configure Cloudflare and the provider
   variables, and use the public app origin of the dedicated
@@ -209,6 +210,60 @@ optional `sig`. A summary returns `value`. A history page returns `entries`
 and `cursor`. Each entry's `event` has the four submitted ride fields and
 `ownerId`. Both reads accept `where` filters on those fields. Internal event
 tags, envelopes and commit data stay private.
+
+## Bike authorization
+
+The backend supports [RFC 8628 with a companion app](https://www.rfc-editor.org/rfc/rfc8628.html#section-6.2).
+Better Auth issues device codes and handles polling, token exchange and refresh.
+The phone API below replaces browser verification. It requires a signed Better
+Auth session in `Authorization: Bearer <signed-session>` and no cookies.
+The current app and firmware do not call these endpoints yet.
+
+The backend can verify the account, pairing ID and device code. Only the phone
+can verify which Bluetooth peripheral sent the code. Start enrollment after
+the rider confirms the existing Bluetooth bond and both devices have network
+access. Associate the pending client ID with that bond and account. Accept a
+code only from that peripheral over the encrypted link. Never accept a code
+from a deep link, clipboard or a different connection. Cancel pending work on
+account change or unpair. Do not silently restore a revoked bike on reconnect.
+
+### Pair once
+
+1. **Phone** sends JSON `{"name":"VANA"}` to `POST /api/auth/bike/pair`. Keep
+   the returned `client_id` and send the returned `client_id`, `resource` and
+   `scope` to the bonded bike. Each pairing gets its own public OAuth client
+   with a ten-minute approval window. The phone keeps its session private.
+2. **Bike** sends those three fields as a URL-encoded form to
+   `POST /api/auth/device/code`. The resource is the public origin plus
+   `/api/bike/rides`, and the scope is `rides:write offline_access`. Check the
+   origin against the configured backend. Keep `device_code` private on the
+   bike. Return only `user_code` over the same Bluetooth link. The 28-character
+   code expires in five minutes. No QR code, browser or manual entry is needed.
+3. **Phone** sends `{"client_id":"…","user_code":"…","accept":true}` as JSON
+   to `POST /api/auth/bike/decision` using its original client ID. Use
+   `false` to deny. The server accepts one decision for that pairing.
+4. **Bike** posts a URL-encoded form to `/api/auth/oauth2/token` with
+   `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `client_id`,
+   `device_code` and `resource`. Respect the returned polling interval
+   (initially five seconds). Retry `authorization_pending`, add five seconds
+   to subsequent intervals on `slow_down`, and stop on denial or expiry.
+   Store the access and refresh tokens privately. Refresh at the same endpoint
+   with `grant_type=refresh_token`, `client_id`, `refresh_token` and the same
+   `resource`. Persist the replacement refresh token.
+
+### Upload and disconnect
+
+Send the four fields inside the ride example's `input` directly as JSON to
+`POST /api/bike/rides` with `Authorization: Bearer <access-token>`. The server
+derives the owner from the token. It returns a receipt with HTTP 201, HTTP 400
+for invalid fields and HTTP 409 for an existing ride ID. Keep the same ID on
+retries. Bike credentials grant no reads, session access or MCP access.
+
+The phone can `GET /api/auth/bike/list` to see approved bikes and send
+`{"client_id":"…"}` to `POST /api/auth/bike/revoke` to disable one. Revocation
+blocks uploads and refreshes immediately, independently of other bikes. Phone
+sign-out alone leaves existing offline grants active. Forgetting a device
+should revoke the client and erase credentials on the bike.
 
 ## Tracing
 

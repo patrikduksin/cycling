@@ -7,34 +7,22 @@ import * as HttpRouter from 'effect/http/HttpRouter'
 import { HttpServerRequest, toWeb } from 'effect/http/HttpServerRequest'
 import * as HttpServerResponse from 'effect/http/HttpServerResponse'
 
-import * as Domain from '@alchemy.run/domain'
 import type * as DomainAi from '@alchemy.run/domain/Ai'
-import { CurrentUser } from '@cycling/domain/CurrentUser.context'
 import { RiderApi } from '@cycling/domain/RiderApi.api'
 import { Session } from '@cycling/domain/Session.middleware'
-import { UserId } from '@cycling/domain/User.id'
 
 import { Auth } from './Auth.ts'
-import { authenticateMcp, type Rider } from './McpAuth.ts'
+import { bikePath } from './BikeAuth.ts'
+import { uploadRide } from './BikeUpload.ts'
 import { registration } from './McpTools.ts'
 import { oauthContext } from './OAuthContext.ts'
+import { authenticateRider, type Rider } from './OAuthServer.ts'
 import { browserTraces } from './Observability.ts'
+import { riderLayer } from './Session.ts'
 
 const riderMcp = (origin: string, rider: Rider) =>
   registration.pipe(
-    Layer.provide(
-      Layer.succeed(Session, effect =>
-        Effect.gen(function* () {
-          yield* Domain.setExpiry(rider.expiresAt)
-          return yield* effect.pipe(
-            Effect.provideService(CurrentUser, {
-              userId: UserId.make(rider.id),
-              name: rider.name,
-            }),
-          )
-        }),
-      ),
-    ),
+    Layer.provide(riderLayer(rider)),
     Layer.provide(
       McpServer.layerHttpRequestScoped({
         name: 'cycling',
@@ -44,7 +32,6 @@ const riderMcp = (origin: string, rider: Rider) =>
         protocols: [McpProtocol.v2026_07_28],
       }),
     ),
-    Layer.provide(Layer.succeed(Domain.DefaultConsistency, 'strong')),
   )
 
 export const routes = Effect.gen(function* () {
@@ -82,17 +69,25 @@ export const routes = Effect.gen(function* () {
         path === '/.well-known/oauth-protected-resource/mcp'
       )
         return yield* auth.fetch
-      if (path === '/api' || path === '/api/' || path === '/mcp') {
+      const rpc = path === '/api' || path === '/api/'
+      if (rpc || path === '/mcp' || path === bikePath) {
         const origin = request.headers.origin
         if (origin !== undefined && origin !== auth.origin)
           return HttpServerResponse.empty({ status: 403 })
-        if (path !== '/mcp') return yield* api.fetch
+        if (rpc) return yield* api.fetch
+        if (path === bikePath && request.method !== 'POST')
+          return HttpServerResponse.empty({
+            status: 405,
+            headers: { allow: 'POST' },
+          })
         const provider = yield* auth.provider
         const web = yield* toWeb(request).pipe(Effect.orDie)
         const rider = yield* Effect.promise(() =>
-          authenticateMcp(provider, auth.origin, web),
+          authenticateRider(provider, auth.origin, path, web),
         )
         if (rider instanceof Response) return HttpServerResponse.fromWeb(rider)
+        if (path === bikePath)
+          return yield* uploadRide(rider).pipe(Effect.provide(domain))
         const mcp = yield* HttpRouter.toHttpEffect(
           riderMcp(auth.origin, rider),
         ).pipe(Effect.provide(domain), Effect.orDie)

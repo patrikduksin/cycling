@@ -1,6 +1,6 @@
 import { verifyOAuthQueryParams } from '@better-auth/oauth-provider'
 
-import { type Provider, scopes } from './McpAuth.ts'
+import { type Provider, scopes } from './OAuthServer.ts'
 
 export async function oauthContext(auth: Provider, url: URL, name?: string) {
   const { secret } = await auth.$context

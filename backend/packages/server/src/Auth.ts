@@ -15,7 +15,7 @@ import * as Schema from 'effect/Schema'
 
 import { BetterAuth, type BetterAuthApiError } from '@alchemy.run/better-auth'
 
-import { mcpPlugins, type Provider } from './McpAuth.ts'
+import { oauthPlugins, type Provider } from './OAuthServer.ts'
 import { passkeys } from './Passkeys.ts'
 
 const Origin = Schema.URL.check(
@@ -113,7 +113,7 @@ export const authLayer = (secret?: Redacted.Redacted<string>) =>
         plugins: [
           bearer({ requireSignature: true }),
           plugin,
-          ...mcpPlugins(origin, metadataUrls),
+          ...oauthPlugins(origin, metadataUrls),
         ],
         advanced: {
           // Keep the short-lived OAuth state cookie Lax for provider redirects.

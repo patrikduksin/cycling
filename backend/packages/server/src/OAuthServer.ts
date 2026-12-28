@@ -4,9 +4,13 @@ import { jwt } from 'better-auth/plugins/jwt'
 import { cimd } from '@better-auth/cimd'
 import { mcp, requireMcpAuth } from '@better-auth/mcp'
 
+import { bikeAuthorization, bikePath, bikeScopes } from './BikeAuth.ts'
+
 export type Provider = Parameters<typeof requireMcpAuth>[0] & {
   $context: Promise<
-    Pick<Awaited<Auth['$context']>, 'internalAdapter' | 'secret'>
+    Pick<Awaited<Auth['$context']>, 'internalAdapter' | 'secret'> & {
+      adapter: Pick<Awaited<Auth['$context']>['adapter'], 'findOne'>
+    }
   >
 }
 
@@ -27,7 +31,7 @@ export const toolScopes = (name: string) => {
   return scope ? [scope] : ['rides:read', 'rides:write']
 }
 
-export function mcpPlugins(origin: string, extraUrls: string) {
+export function oauthPlugins(origin: string, extraUrls: string) {
   // Only fetch operator-trusted HTTPS endpoints. A Worker cannot pin DNS
   // with the Node transport, and client documents can also point to JWKS.
   const allowed = new Set([
@@ -42,6 +46,12 @@ export function mcpPlugins(origin: string, extraUrls: string) {
     jwt({ jwt: { issuer: origin }, disableSettingJwtHeader: true }),
     mcp({
       resource: origin + '/mcp',
+      resources: [
+        {
+          identifier: origin + bikePath,
+          allowedScopes: bikeScopes,
+        },
+      ],
       loginPage: '/oauth/login',
       consentPage: '/oauth/consent',
       grantTypes: ['authorization_code', 'refresh_token'],
@@ -53,6 +63,7 @@ export function mcpPlugins(origin: string, extraUrls: string) {
       clientPrivileges: () => false,
       resourcePrivileges: () => false,
     }),
+    bikeAuthorization(origin),
     cimd({
       metadataProfile: 'mcp-2026-07-28',
       isMetadataDocumentUrlAllowed: url => allowed.has(url),
@@ -72,11 +83,13 @@ export function mcpPlugins(origin: string, extraUrls: string) {
 
 export type Rider = { id: string; name: string; expiresAt: Date }
 
-export async function authenticateMcp(
+export async function authenticateRider(
   auth: Provider,
   origin: string,
+  path: '/mcp' | typeof bikePath,
   request: Request,
 ) {
+  const bike = path === bikePath
   const method = request.headers.get('mcp-method')
   const name = request.headers.get('mcp-name') ?? ''
   let rider: Rider | undefined
@@ -84,9 +97,23 @@ export async function authenticateMcp(
     auth,
     async (_, claims) => {
       const ctx = await auth.$context
-      const user =
-        claims.sub && (await ctx.internalAdapter.findUserById(claims.sub))
-      if (!user || !claims.exp) return new Response(null, { status: 401 })
+      if (!claims.sub || !claims.exp || typeof claims.azp !== 'string')
+        return new Response(null, { status: 401 })
+      if (
+        bike &&
+        !(await ctx.adapter.findOne({
+          model: 'oauthClient',
+          where: [
+            { field: 'clientId', value: claims.azp },
+            { field: 'userId', value: claims.sub },
+            { field: 'bikeState', value: 'approved' },
+            { field: 'disabled', value: false },
+          ],
+        }))
+      )
+        return new Response(null, { status: 401 })
+      const user = await ctx.internalAdapter.findUserById(claims.sub)
+      if (!user) return new Response(null, { status: 401 })
       rider = {
         id: user.id,
         name: user.name,
@@ -96,12 +123,30 @@ export async function authenticateMcp(
     },
     {
       issuer: origin,
-      resource: origin + '/mcp',
-      challengeScopes: Object.keys(scopes),
+      resource: origin + path,
+      challengeScopes: bike ? ['rides:write'] : Object.keys(scopes),
       // Effect validates both routing headers against the decoded RPC payload.
-      requiredScopes: method === 'tools/call' ? toolScopes(name) : [],
+      requiredScopes: bike
+        ? ['rides:write']
+        : method === 'tools/call'
+          ? toolScopes(name)
+          : [],
     },
   )
   const response = await verify(request)
-  return rider ?? response
+  if (rider) return rider
+  if (!bike) return response
+  const forbidden = response.status === 403
+  return Response.json(
+    { error: forbidden ? 'insufficient_scope' : 'invalid_token' },
+    {
+      status: forbidden ? 403 : 401,
+      headers: {
+        'cache-control': 'no-store',
+        'www-authenticate': forbidden
+          ? 'Bearer error="insufficient_scope", scope="rides:write"'
+          : 'Bearer',
+      },
+    },
+  )
 }

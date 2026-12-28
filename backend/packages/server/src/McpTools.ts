@@ -14,7 +14,7 @@ import { RideId } from '@cycling/domain/Ride/Ride.id'
 import { RiderApi } from '@cycling/domain/RiderApi.api'
 import { UserId } from '@cycling/domain/User.id'
 
-import { toolScopes } from './McpAuth.ts'
+import { toolScopes } from './OAuthServer.ts'
 
 const Profile = Schema.Struct({ userId: Schema.String, name: Schema.String })
 const Receipt = Schema.Struct({

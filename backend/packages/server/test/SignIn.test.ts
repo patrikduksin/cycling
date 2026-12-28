@@ -220,7 +220,12 @@ it.live(
           authorization_response_iss_parameter_supported: true,
           code_challenge_methods_supported: ['S256'],
           token_endpoint_auth_methods_supported: ['none', 'private_key_jwt'],
-          grant_types_supported: ['authorization_code', 'refresh_token'],
+          device_authorization_endpoint: origin + '/api/auth/device/code',
+          grant_types_supported: [
+            'authorization_code',
+            'refresh_token',
+            'urn:ietf:params:oauth:grant-type:device_code',
+          ],
         })
         expect(server).not.toHaveProperty('registration_endpoint')
         const register = await fetch(origin + '/api/auth/oauth2/register', {

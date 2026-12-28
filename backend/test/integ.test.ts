@@ -202,3 +202,88 @@ test(
   }).pipe(Effect.scoped),
   { timeout: 90_000 },
 )
+
+const decodeClient = Schema.decodeUnknownSync(
+  Schema.Struct({
+    client_id: Schema.NonEmptyString,
+    scope: Schema.String,
+    resource: Schema.String,
+  }),
+)
+const decodeCode = Schema.decodeUnknownSync(
+  Schema.Struct({
+    user_code: Schema.NonEmptyString,
+    device_code: Schema.NonEmptyString,
+  }),
+)
+const decodeGrant = Schema.decodeUnknownSync(
+  Schema.Struct({ access_token: Schema.NonEmptyString }),
+)
+
+test(
+  'a passkey phone pairs a bike, approves its device code and revokes its access',
+  Effect.gen(function* () {
+    const { app } = yield* stack
+    const origin = new URL(app).origin
+    yield* Effect.promise(async () => {
+      const { authorization } = await enroll(origin)
+      const auth = origin + '/api/auth'
+      const phone = async (path: string, body: object) => {
+        const response = await fetch(auth + '/bike/' + path, {
+          method: 'POST',
+          headers: { authorization, 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+        expect(response.status, path).toBe(200)
+        return response.json()
+      }
+      const form = async (path: string, params: Record<string, string>) => {
+        const response = await fetch(auth + path, {
+          method: 'POST',
+          body: new URLSearchParams(params),
+        })
+        expect(response.status, path).toBe(200)
+        return response.json()
+      }
+      const client = decodeClient(await phone('pair', { name: 'VANA' }))
+      const { client_id, resource } = client
+      const { user_code, device_code } = decodeCode(
+        await form('/device/code', client),
+      )
+      await phone('decision', { client_id, user_code, accept: true })
+      const { access_token } = decodeGrant(
+        await form('/oauth2/token', {
+          grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+          client_id,
+          resource,
+          device_code,
+        }),
+      )
+      const post = () =>
+        fetch(resource, {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer ' + access_token,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            rideId: crypto.randomUUID(),
+            startedAt: '2026-03-01T08:00:00Z',
+            durationSeconds: 1200,
+            distanceMeters: 3600,
+          }),
+        })
+      expect((await post()).status).toBe(201)
+      await phone('revoke', { client_id })
+      expect((await post()).status).toBe(401)
+      expect(
+        batches.some(batch =>
+          [authorization, access_token, device_code, user_code].some(secret =>
+            batch.includes(secret),
+          ),
+        ),
+      ).toBe(false)
+    })
+  }),
+  { timeout: 90000 },
+)

@@ -245,12 +245,20 @@ test(
         expect(response.status, path).toBe(200)
         return response.json()
       }
+      const bikes = async () => {
+        const response = await fetch(auth + '/bike/list', {
+          headers: { authorization },
+        })
+        expect(response.status).toBe(200)
+        return response.json()
+      }
       const client = decodeClient(await phone('pair', { name: 'VANA' }))
       const { client_id, resource } = client
       const { user_code, device_code } = decodeCode(
         await form('/device/code', client),
       )
       await phone('decision', { client_id, user_code, accept: true })
+      expect(await bikes()).toEqual([])
       const { access_token } = decodeGrant(
         await form('/oauth2/token', {
           grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
@@ -274,7 +282,9 @@ test(
           }),
         })
       expect((await post()).status).toBe(201)
+      expect(await bikes()).toMatchObject([{ client_id, name: 'VANA' }])
       await phone('revoke', { client_id })
+      expect(await bikes()).toEqual([])
       expect((await post()).status).toBe(401)
       expect(
         batches.some(batch =>

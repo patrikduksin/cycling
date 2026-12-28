@@ -17,10 +17,14 @@ const bikeId = Schema.String.check(Schema.isPattern(/^bike_[a-f0-9-]{36}$/))
 const decisionPath = '/bike/decision'
 const pairingWindow = 10 * 60 * 1000
 
-const pendingBike = (clientId: string, now: Date) => [
+const pendingBike = (clientId: string, now: Date, retry?: string) => [
   { field: 'clientId', value: clientId },
   { field: 'disabled', value: false },
-  { field: 'bikeState', value: 'pending' },
+  {
+    field: 'bikeState',
+    operator: 'in' as const,
+    value: retry ? ['pending', retry] : ['pending'],
+  },
   {
     field: 'createdAt',
     operator: 'gt' as const,
@@ -172,21 +176,23 @@ export function bikeAuthorization(origin: string) {
             { field: 'userId', value: null },
             { field: 'expiresAt', operator: 'gt' as const, value: now },
           ]
-          const code = await adapter.findOne({
+          const code = await adapter.findOne<{ id: string }>({
             model: 'deviceCode',
             where: pendingCode,
           })
           if (!code)
             throw new APIError('BAD_REQUEST', { error: 'invalid_grant' })
           const status = accept ? 'approved' : 'denied'
+          // Only the same decision can resume if the device code write fails.
+          const reservation = status + ':' + code.id
           const claimed = await adapter.incrementOne({
             model: 'oauthClient',
             where: [
-              ...pendingBike(clientId, now),
+              ...pendingBike(clientId, now, reservation),
               { field: 'userId', value: userId },
             ],
             increment: {},
-            set: { bikeState: status },
+            set: { bikeState: reservation },
           })
           if (!claimed)
             throw new APIError('FORBIDDEN', { error: 'access_denied' })
@@ -209,6 +215,21 @@ export function bikeAuthorization(origin: string) {
           metadata,
         },
         async ctx => {
+          const grants = await ctx.context.adapter.findMany<{
+            clientId: string
+          }>({
+            model: 'oauthRefreshToken',
+            select: ['clientId'],
+            where: [
+              { field: 'userId', value: ctx.context.session.user.id },
+              { field: 'revoked', value: null },
+              { field: 'expiresAt', operator: 'gt', value: new Date() },
+            ],
+          })
+          const active = grants
+            .map(grant => grant.clientId)
+            .filter(Schema.is(bikeId))
+          if (!active.length) return ctx.json([])
           const rows = await ctx.context.adapter.findMany<{
             clientId: string
             name: string
@@ -217,7 +238,7 @@ export function bikeAuthorization(origin: string) {
             model: 'oauthClient',
             where: [
               { field: 'userId', value: ctx.context.session.user.id },
-              { field: 'bikeState', value: 'approved' },
+              { field: 'clientId', operator: 'in', value: active },
               { field: 'disabled', value: false },
             ],
           })

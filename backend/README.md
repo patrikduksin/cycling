@@ -241,7 +241,9 @@ account change or unpair. Do not silently restore a revoked bike on reconnect.
    code expires in five minutes. No QR code, browser or manual entry is needed.
 3. **Phone** sends `{"client_id":"…","user_code":"…","accept":true}` as JSON
    to `POST /api/auth/bike/decision` using its original client ID. Use
-   `false` to deny. The server accepts one decision for that pairing.
+   `false` to deny. The server accepts one decision for that pairing. If the
+   server fails while writing the decision, retry with the same code and choice
+   before expiry. Start a new pairing if the code expires.
 4. **Bike** posts a URL-encoded form to `/api/auth/oauth2/token` with
    `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `client_id`,
    `device_code` and `resource`. Respect the returned polling interval
@@ -259,7 +261,8 @@ derives the owner from the token. It returns a receipt with HTTP 201, HTTP 400
 for invalid fields and HTTP 409 for an existing ride ID. Keep the same ID on
 retries. Bike credentials grant no reads, session access or MCP access.
 
-The phone can `GET /api/auth/bike/list` to see approved bikes and send
+The phone can `GET /api/auth/bike/list` to see bikes with active refresh tokens.
+A bike appears after it collects its grant. Send
 `{"client_id":"…"}` to `POST /api/auth/bike/revoke` to disable one. Revocation
 blocks uploads and refreshes immediately, independently of other bikes. Phone
 sign-out alone leaves existing offline grants active. Forgetting a device

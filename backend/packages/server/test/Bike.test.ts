@@ -9,7 +9,7 @@ import { expect, it } from '@effect/vitest'
 
 import { mockProviders, signIn } from './AuthFixture.ts'
 import { grant as mcpGrant, mockClient } from './OAuthFixture.ts'
-import { handler, world, origin } from './World.ts'
+import { credentials, handler, world, origin } from './World.ts'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -364,4 +364,33 @@ it.live(
         ])
       })
     }).pipe(Effect.scoped, Effect.provide(world())),
+)
+
+it.live(
+  'recovers the same approval after an interrupted code write without listing a phantom bike',
+  () => {
+    const db: { deviceCode: Array<{ status: string }> } = { deviceCode: [] }
+    return Effect.gen(function* () {
+      const { phone, form, begin } = yield* start
+      yield* Effect.promise(async () => {
+        const { decision, poll } = await begin()
+        const [code] = db.deviceCode
+        if (!code) throw new Error('Missing device code')
+        Object.freeze(code)
+        const failed = await phone('decision', decision)
+        expect(failed.status).toBe(500)
+        db.deviceCode[0] = { ...code }
+        await refused(
+          await phone('decision', { ...decision, accept: false }),
+          'access_denied',
+        )
+        expect(await success(await phone('list'))).toEqual([])
+        await success(await phone('decision', decision))
+        tokens(await success(await form('/oauth2/token', poll)))
+        expect(await success(await phone('list'))).toMatchObject([
+          { client_id: decision.client_id },
+        ])
+      })
+    }).pipe(Effect.scoped, Effect.provide(world(credentials, db)))
+  },
 )

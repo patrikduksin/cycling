@@ -122,12 +122,18 @@ it.live(
       )
       const { userId } = yield* rpc.GetMe({}, { headers: { cookie } })
       expect(me.structuredContent).toEqual({ userId, name: 'google' })
-      const saved = yield* call(google, 'RecordRide_send', { input: ride })
+      const attempt = { input: ride, commandId: 'save-ride' }
+      const saved = yield* call(google, 'RecordRide_send', attempt)
       expect(saved.isError).toBeFalsy()
       const receipt = yield* Schema.decodeUnknownEffect(
         Schema.Struct({ stream: Schema.String, version: Schema.Int }),
       )(saved.structuredContent)
       expect(saved.structuredContent).toEqual(receipt)
+      const retry = yield* call(google, 'RecordRide_send', attempt)
+      expect(retry.structuredContent).toEqual(receipt)
+      const switched = yield* call(apple, 'RecordRide_send', attempt)
+      expect(switched.isError).toBe(true)
+      expect(JSON.stringify(switched.content)).not.toContain(userId)
       const read = yield* call(google, 'RideSummary_get', { key: ride.rideId })
       expect(read.structuredContent).toEqual({
         value: { ...ride, ownerId: userId },

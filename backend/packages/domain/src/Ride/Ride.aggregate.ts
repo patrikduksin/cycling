@@ -42,6 +42,11 @@ export class Ride extends Domain.Aggregate('Ride', {
       ownerId: event.ownerId,
     }),
   },
+  reply: {
+    RecordRide: state => ({
+      ownerId: state._tag === 'Recorded' ? state.ownerId : null,
+    }),
+  },
   transitions: {
     RecordedOnlyOnce: ({ before, after }) =>
       before._tag === 'Unrecorded' && after._tag === 'Recorded',

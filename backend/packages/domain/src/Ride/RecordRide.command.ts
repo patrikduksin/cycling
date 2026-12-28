@@ -43,6 +43,7 @@ export class RecordRide extends Domain.Command(
   {
     middleware: [Session],
     input: fields,
+    reply: { ownerId: Schema.NullOr(UserId) },
     events: [RideRecorded],
     rejects: [RideUnavailable],
   },

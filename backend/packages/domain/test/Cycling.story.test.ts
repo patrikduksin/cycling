@@ -33,6 +33,7 @@ it.effect('uses the current session for identity, ownership and history', () =>
     Story.query(GetMe, {}, sam),
     Story.when(new RecordRide(ride)),
     Story.then(ref, recorded),
+    Story.replied({ ownerId: sam.userId }),
     Story.state(ref, { _tag: 'Recorded', ownerId: sam.userId }),
     Story.view(RideSummary, ref, recorded),
     Story.streamed(RideHistory, sam.userId, recorded),

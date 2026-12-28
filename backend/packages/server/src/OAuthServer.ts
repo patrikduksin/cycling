@@ -106,7 +106,7 @@ export async function authenticateRider(
           where: [
             { field: 'clientId', value: claims.azp },
             { field: 'userId', value: claims.sub },
-            { field: 'bikeState', value: 'approved' },
+            { field: 'bikeState', operator: 'starts_with', value: 'approved:' },
             { field: 'disabled', value: false },
           ],
         }))

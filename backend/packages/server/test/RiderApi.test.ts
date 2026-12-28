@@ -116,6 +116,25 @@ it.live(
     }).pipe(Effect.scoped, Effect.provide(world())),
 )
 
+it.live(
+  'replays a command receipt only for the rider who recorded the ride',
+  () =>
+    Effect.gen(function* () {
+      const { owner, other } = yield* riders
+      const options = { commandId: 'same-request' }
+      const receipt = yield* owner.RecordRide(ride, options)
+      expect(yield* owner.RecordRide(ride, options)).toEqual(receipt)
+      expect((yield* Effect.flip(other.RecordRide(ride, options)))._tag).toBe(
+        'Unauthorized',
+      )
+      expect(
+        (yield* Effect.flip(
+          owner.RecordRide({ ...ride, distanceMeters: 1 }, options),
+        ))._tag,
+      ).toBe('CommandIdReused')
+    }).pipe(Effect.scoped, Effect.provide(world())),
+)
+
 it.live("paginates only the owner's records across interleaved writes", () =>
   Effect.gen(function* () {
     const { owner, other, sam, alex } = yield* riders

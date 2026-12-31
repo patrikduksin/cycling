@@ -43,6 +43,7 @@ Use the existing `cargo dev terminal`. These commands apply to the Blood image.
 | `VANA WHEEL 8540`, `VANA WORKOUT VO2`, `VANA COURSE DEMO` | Inject a speed in mm/s, select a workout, or load a short course. |
 | `ANT SCAN`, `BLE SCAN`, `WIFI SCAN` | Start passive discovery. Replace `SCAN` with `STATUS` to read anonymous counts. |
 | `RIDE STATUS`, `CARD`, `CARD CHECK` | Show the current recorder, read the RIDES catalog, or check the journal and card write readiness. |
+| `FIT CHECK`, `CARD FIT` | Encode the latest complete RAM or eMMC ride on the C606. Return byte and sample counts, the FIT trailer, the CRC32 over the whole file, and elapsed microseconds. |
 | `RESTART` | Reboot after the reply. RAM recordings and uncommitted samples are lost. |
 
 Use `cargo dev devices --check` to compare the app with its manifest.

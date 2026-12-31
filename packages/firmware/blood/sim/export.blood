@@ -14,27 +14,11 @@ priv layer File: vana.fit.Sink, Output {
     }
 }
 
-priv fn entry_at(index: u32) -> vana.record.Entry needs { vana.app.Slots } fails { vana.fit.Error } {
-    let bytes: [u8; 256] = [0; 256]
-    vana.app.Slots.read(index, mut bytes) catch { _ => fail .Read }
-    let .Some(entry) = vana.record.decode(bytes) else { fail .BadEntry }
-    entry
-}
-
-priv layer Source: vana.fit.Source needs { vana.app.Slots } {
-    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } { entry_at(index)? }
-}
-
 priv fn export(count: u32) -> Vec<u8> needs { vana.app.Slots } fails { vana.fit.Error } {
-    if count == 0 { fail .Empty }
-    let last = entry_at(count - 1)?
-    match last.kind {
-        .Finish | .Full | .Recovered => {},
-        _ => fail .BadEntry,
-    }
-    provide { Source, File } {
+    provide { vana.app.Recorded, File } {
+        let activity = vana.fit.Activity.latest(count)?
         let product = vana.fit.Product { name: "VANA C606", fit_id: 606 }
-        let _ = vana.fit.write(last.ride_id, count, product, .None)?
+        let _ = activity.encode(product, .None)?
         Output.bytes()
     }
 }

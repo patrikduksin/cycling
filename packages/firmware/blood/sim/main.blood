@@ -93,7 +93,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             std.sys.Fs.write(path, fit)?
         }
         if opts.phone is .Some(path) {
-            provide { Source } {
+            provide { vana.app.Recorded } {
                 let medium = if opts.card.is_some() { vana.phone.Medium.Bulk } else { vana.phone.Medium.Internal }
                 phone(medium, (Media.dump().len() / 256).to_u32(), path)?
             }

@@ -140,3 +140,9 @@ pub fn Catalog.read(catalog: Catalog, index: u32, mut out: [u8]) needs { Blocks 
     if record(catalog, index, mut b)?.is_none() { fail .Corrupt }
     let _ = std.slice.copy_bytes(mut out, b[32..288])
 }
+
+pub fn Catalog.entry(catalog: Catalog, index: u32) -> vana.record.Entry needs { Blocks } fails { Error } {
+    if index >= catalog.limit { fail .Range }
+    let b: [u8; 512] = [0; 512]
+    record(catalog, index, mut b)? ?? fail .Corrupt
+}

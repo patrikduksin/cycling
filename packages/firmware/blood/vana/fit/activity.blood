@@ -1,0 +1,41 @@
+namespace vana.fit
+
+@derive(Copy, Eq, Hash)
+pub struct Activity {
+    priv first: u32,
+    priv ride: u32,
+    priv count: u32,
+}
+
+pub fn Activity.first_slot(a: Activity) -> u32 { a.first }
+pub fn Activity.ride_id(a: Activity) -> u32 { a.ride }
+
+priv fn terminal(kind: vana.record.Kind) -> bool {
+    match kind { .Finish | .Full | .Recovered => true, _ => false }
+}
+
+/// Sequence numbers start at zero. A closed ride points back to its start
+/// without a scan through older rides that may have gaps of their own.
+pub fn Activity.latest(slots: u32) -> Activity needs { Source } fails { Error } {
+    if slots == 0 { fail .Empty }
+    let end = Source.read(slots - 1)?
+    if !terminal(end.kind) || end.sequence >= slots || end.ride_id == 0 { fail .BadEntry }
+    let first = slots - 1 - end.sequence
+    let start = Source.read(first)?
+    if start.kind != .Start || start.ride_id != end.ride_id || start.sequence != 0 { fail .BadEntry }
+    .{ first, ride: end.ride_id, count: slots - first }
+}
+
+priv layer Window(activity: Activity): Source needs { Source } {
+    fn read(index: u32) -> vana.record.Entry fails { Error } {
+        let entry = Source.read(activity.first + index)?
+        if entry.ride_id != activity.ride || entry.sequence != index || (entry.kind == .Start) != (index == 0)
+            || terminal(entry.kind) != (index == activity.count - 1) { fail .Changed }
+        entry
+    }
+}
+
+pub fn Activity.encode(a: Activity, product: Product, start: Option<u64>) -> Summary
+    needs { Source, Sink } fails { Error } {
+    provide { Window(a) } { write(a.ride, a.count, product, start)? }
+}

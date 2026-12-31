@@ -70,6 +70,33 @@ priv fn card(writing: bool) -> vana.console.Reply needs { vana.card.Blocks } {
     .{ data: "rides=${catalog.rides} slots=${catalog.slots} capacity=${catalog.capacity} last_active_ms=$last_ms open=${catalog.open.is_some()} readonly=${!writing}" }
 }
 
+priv fn fit(app: vana.app.App, bulk: bool) -> vana.console.Reply
+    needs { Board, vana.app.Slots, vana.card.Blocks } {
+    let phase = app.summary().phase
+    if phase != .Home && phase != .Done { return .{ status: "BUSY", data: "ride open" } }
+    let name: [u8; 32] = [0; 32]
+    let fit_id: u16 = 0
+    let n = Board.product(mut name, mut fit_id).to_u64()
+    if n == 0 || n > name.len() { return .{ status: "ERROR", data: "product" } }
+    let product = vana.fit.Product { name: std.text.from_utf8_slice(name[..n]) ?? "", fit_id }
+    let start = Board.micros()
+    let result = if bulk {
+        let catalog = vana.card.inspect() catch { e => return .{ status: "ERROR", data: "card=$e" } }
+        provide { vana.app.Bulk(catalog) } { try vana.app.check_fit(catalog.slots, product) }
+    } else {
+        if app.on_card() { return .{ status: "UNAVAILABLE", data: "use CARD FIT" } }
+        provide { vana.app.Recorded } { try vana.app.check_fit(app.used(), product) }
+    }
+    match result {
+        .Ok((summary, checksum)) => {
+            let crc32 = std.text.fmt_hex_u64(checksum.to_u64(), 8)
+            let elapsed = Board.micros() - start
+            .{ data: "bytes=${summary.size} crc=${summary.crc} crc32=$crc32 samples=${summary.samples} laps=${summary.laps} active_ms=${summary.active_ms} export_us=$elapsed" }
+        },
+        .Err(reason) => .{ status: "ERROR", data: "fit=$reason" },
+    }
+}
+
 priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
     needs { Board, vana.app.Slots, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.ble.Radio, vana.wifi.Radio } {
     match text {
@@ -88,6 +115,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         "GPS" => .{ data: "bytes=${device.gps_bytes} accepted=${device.app.sentences()} loss=${device.gps_loss} flags=${device.gps_flags} source=${vana.app.motion_name(device.app.motion())}" },
         "TOUCH" => .{ data: "ready=${device.touch_ok} transport_errors=${device.touch_bus_errors} invalid=${device.touch_errors} code=${device.code} count=${device.count} end=${device.end}" },
         "CARD" => card(device.app.on_card()),
+        "FIT CHECK" | "CARD FIT" => fit(device.app, text == "CARD FIT"),
         "CARD RECORD" => {
             if Board.writable() != 1 { return .{ status: "ERROR", data: "card=readonly" } }
             device.app.attach_card() catch { e => return .{ status: "ERROR", data: "storage=$e" } }

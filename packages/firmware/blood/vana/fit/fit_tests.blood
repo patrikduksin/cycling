@@ -149,3 +149,26 @@ test "refuse unusable input before writing anything" {
         assert (try export(2, .None)) == .Err(.BadEntry)
     }
 }
+
+priv layer Selected(broken: bool): Source {
+    fn read(index: u32) -> vana.record.Entry fails { Error } {
+        if index < 70 { fail .Read }
+        let entry = provide { Source.Bare } { Source.read(index - 70)? }
+        if broken && index == 71 { entry.sequence += 1 }
+        entry
+    }
+}
+
+test "the selected ride skips old slots and checks its own sequence before sending" {
+    let product = Product { name: "VANA C606", fit_id: 606 }
+    provide { Selected(false), Sink.Hash } {
+        let a = Activity.latest(73)?
+        assert a.first_slot() == 70 && a.ride_id() == 3
+        let summary = a.encode(product, .Some(T0))?
+        assert summary.crc == 47828 && summary.size == 540
+    }
+    provide { Selected(true), Sink.Broken } {
+        let a = Activity.latest(73)?
+        assert (try a.encode(product, .Some(T0))) == .Err(.Changed)
+    }
+}

@@ -57,6 +57,12 @@ uint32_t board_fitted(uint8_t *out, size_t capacity)
     return copy_field(c606_fitted, out, capacity);
 }
 
+uint32_t board_product(uint8_t *out, size_t capacity, uint16_t *fit_id)
+{
+    *fit_id = C606_FIT_PRODUCT;
+    return copy_field(C606_PRODUCT, out, capacity);
+}
+
 uint32_t board_stack(void)
 {
     return uxTaskGetStackHighWaterMark(NULL);

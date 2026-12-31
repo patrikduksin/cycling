@@ -63,17 +63,17 @@ test "a climb and descent commit smoothed FIT heights and signed grades until pr
             12000 WHEEL 10000
             13100 ACT
         """)?
-        let start = entry_at(1)?
+        let start = vana.app.recorded(1)?
         assert start.samples[0].altitude.is_none()
         assert start.samples[1].altitude == .Some(2512)
         assert start.samples[3].gradient_tenths.is_none()
-        let hill = entry_at(2)?
+        let hill = vana.app.recorded(2)?
         assert hill.samples[0].altitude == .Some(2514)
         assert hill.samples[0].gradient_tenths == .Some(50)
         assert hill.samples[2].altitude == .Some(2517)
         assert hill.samples[2].gradient_tenths == .Some(50)
         assert hill.samples[3].gradient_tenths == .Some(-50)
-        let end = entry_at(4)?
+        let end = vana.app.recorded(4)?
         assert end.count == 2
         assert end.samples[0].altitude == .Some(2513)
         assert end.samples[0].gradient_tenths == .Some(0)
@@ -95,14 +95,14 @@ test "slow motion and implausible grades break the baseline, and FIT clamps belo
             5000 PRESSURE 10128176 0
             5100 ACT
         """)?
-        let first = entry_at(1)?
+        let first = vana.app.recorded(1)?
         assert first.samples[1].altitude == .Some(0)
         // The second filtered height is -5232 dm. The third is -3918 dm.
         assert first.samples[2].altitude == .Some(0)
         assert first.samples[3].altitude == .Some(541)
         assert first.samples[2].gradient_tenths.is_none()
         assert first.samples[3].gradient_tenths.is_none()
-        let last = entry_at(2)?
+        let last = vana.app.recorded(2)?
         assert last.samples[0].gradient_tenths.is_none()
         assert last.samples[1].gradient_tenths == .Some(50)
     }

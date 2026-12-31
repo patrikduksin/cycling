@@ -23,53 +23,31 @@ priv enum Delivery { Unsaved, Sent(u32, u16), Saved }
 @derive(Copy, Eq, Hash)
 pub struct Session {
     priv medium: Medium,
-    priv slot: u32,
-    priv ride: u32,
-    priv count: u32,
+    priv activity: vana.fit.Activity,
     priv delivery: Delivery,
     priv seed: u32,
     priv attempts: u64 = 0,
-}
-
-priv fn terminal(kind: vana.record.Kind) -> bool {
-    match kind { .Finish | .Full | .Recovered => true, _ => false }
 }
 
 /// Bind one stable journal to a fresh receipt seed. Keep this session across
 /// retries and disconnects. A new ride or a different journal needs a new offer.
 pub fn Session.latest(medium: Medium, slots: u32, seed: u32) -> Session
     needs { vana.fit.Source } fails { vana.fit.Error } {
-    if slots == 0 { fail .Empty }
-    let end = vana.fit.Source.read(slots - 1)?
-    if !terminal(end.kind) || end.sequence >= slots || end.ride_id == 0 { fail .BadEntry }
-    let slot = slots - 1 - end.sequence
-    let start = vana.fit.Source.read(slot)?
-    if start.kind != .Start || start.ride_id != end.ride_id || start.sequence != 0 { fail .BadEntry }
     .{
-        medium, slot, ride: end.ride_id, count: slots - slot, seed,
+        medium, activity: vana.fit.Activity.latest(slots)?, seed,
         delivery: if medium == .Internal { .Unsaved } else { .Saved },
     }
 }
 
 pub fn Session.id(s: Session) -> str {
     let prefix = if s.medium == .Internal { "i" } else { "b" }
-    "$prefix${s.slot}-${s.ride}"
+    "$prefix${s.activity.first_slot()}-${s.activity.ride_id()}"
 }
 
 pub fn Session.unsaved(s: Session) -> bool { s.delivery != .Saved }
 
 pub fn Session.disconnect(mut s: Session) {
     if s.unsaved() { s.delivery = .Unsaved }
-}
-
-// Project the offered ride onto the zero-based Source used by both FIT passes.
-priv layer Offered(slot: u32, ride: u32, count: u32): vana.fit.Source needs { vana.fit.Source } {
-    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
-        let entry = vana.fit.Source.read(slot + index)?
-        if entry.ride_id != ride || entry.sequence != index || (entry.kind == .Start) != (index == 0)
-            || terminal(entry.kind) != (index == count - 1) { fail .Changed }
-        entry
-    }
 }
 
 priv fn Session.download(mut s: Session, product: vana.fit.Product, start: Option<u64>) -> u16
@@ -81,12 +59,10 @@ priv fn Session.download(mut s: Session, product: vana.fit.Product, start: Optio
         s.attempts += 1
     }
     if !Transfer.prepare(receipt) { return 503 }
-    let written = provide { Offered(s.slot, s.ride, s.count) } {
-        vana.fit.write(s.ride, s.count, product, start) catch {
-            vana.fit.Error.NoClock | vana.fit.Error.BadClock | vana.fit.Error.Empty => return 422,
-            vana.fit.Error.Read | vana.fit.Error.Write | vana.fit.Error.BadEntry
-                | vana.fit.Error.Changed | vana.fit.Error.TooLarge => return 503,
-        }
+    let written = s.activity.encode(product, start) catch {
+        vana.fit.Error.NoClock | vana.fit.Error.BadClock | vana.fit.Error.Empty => return 422,
+        vana.fit.Error.Read | vana.fit.Error.Write | vana.fit.Error.BadEntry
+            | vana.fit.Error.Changed | vana.fit.Error.TooLarge => return 503,
     }
     if !Transfer.finish() { return 503 }
     // A failed retry cannot replace the last complete export.

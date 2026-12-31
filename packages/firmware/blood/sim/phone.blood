@@ -5,16 +5,16 @@ priv service Header {
 }
 
 priv layer Download(path: str): vana.phone.Transfer, Header needs { std.sys.Fs, Output } {
-    let ticket: std.sync.Mutex<Option<u32>> = std.sync.Mutex.new(Option.None)
+    let ticket: std.cell.Cell<Option<u32>> = std.cell.Cell.new(Option.None)
     fn prepare(number: Option<u32>) -> bool {
-        ticket.with { mut value => value = number }
+        ticket.set(number)
         true
     }
     fn finish() -> bool {
         std.sys.Fs.write(path, Output.bytes()) catch { std.sys.IoError { .. } => return false }
         true
     }
-    fn receipt() -> Option<u32> { ticket.with { mut value => value } }
+    fn receipt() -> Option<u32> { ticket.get() }
 }
 
 @derive(std.Json)

@@ -1,0 +1,67 @@
+namespace sim
+
+priv fn fixture() -> Vec<u8> {
+    let data = std.bytes.Bytes.with_capacity(51200)
+    let b: [u8; 512] = [0; 512]
+    for i in 0..100 {
+        vana.card.fixture(i.to_u32(), mut b)
+        if i >= 25 {
+            for j in 0..512 { b[j] = ((i * 31 + j * 7) & 255).to_u8() }
+        }
+        data.push_bytes(b)
+    }
+    data.into_vec()
+}
+
+test "a card ride appends to Rust's closed journal and survives a clean mount" {
+    provide { Memory(100), CardImage, Screen, std.sys.Stdio.Capture } {
+        let before = fixture()
+        assert Image.load(before)
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, "0 CARD RECORD\n0 UTC 1793521800000\n0 ACT\n0 WHEEL 8540\n1000 ACT\n1200 MOVE\n1300 ACT\n")?
+        assert app.summary().phase == .Done && app.rides() == 3 && app.used() == 11
+        let log = vana.card.Log.open()?
+        assert log.rides() == 3 && log.slots() == 11 && log.recovery().is_none()
+        let after = Image.dump()
+        assert after[0..2048] == before[0..2048]
+        assert after[18 * 512..25 * 512] == before[18 * 512..25 * 512]
+        assert after[29 * 512..] == before[29 * 512..]
+        assert Media.dump().len() == 0
+        read_card()?
+        let bytes = export(app.used())?
+        assert bytes[8..12] == b".FIT"
+    }
+}
+
+test "only explicit recovery closes an interrupted card ride, and only once" {
+    provide { Memory(100), CardImage, Screen, std.sys.Stdio.Capture } {
+        assert Image.load(fixture())
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, "0 CARD RECORD\n0 ACT\n4000 SHOW\n4200 BOOT\n")?
+        let before = Image.dump()
+        let assert .Err(.OpenRide) = try app.attach_card()
+        assert before == Image.dump()
+        app.recover_card()?
+        let after = Image.dump()
+        let assert .Err(.Invalid) = try app.recover_card()
+        assert after == Image.dump()
+        let log = vana.card.Log.open()?
+        let assert .Some(last) = log.last()
+        assert log.rides() == 3 && last.recovered && last.active_ms == 3000
+    }
+}
+
+test "a hidden current record or damaged container blocks a write even at the edge of the probe" {
+    provide { Memory(100), CardImage } {
+        for offset in [0u64, 29, 30, 61] {
+            let bytes = fixture()
+            let at = (25 + offset) * 512
+            for i in 0..512 { bytes[at + i] = bytes[24 * 512 + i] }
+            if offset == 0 { bytes[at] ^= 0x80 }
+            assert Image.load(bytes)
+            let app = vana.app.App.empty()
+            assert (try app.attach_card()).is_err()
+            assert bytes == Image.dump()
+        }
+    }
+}

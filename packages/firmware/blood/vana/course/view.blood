@@ -4,7 +4,7 @@ namespace vana.course
 @derive(Copy, Eq)
 pub struct Dot { pub x: u8 = 0, pub y: u8 = 0 }
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct View {
     pub status: Status = .Empty,
     pub cue: Cue = .Straight,

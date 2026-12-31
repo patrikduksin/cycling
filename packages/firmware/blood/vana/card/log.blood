@@ -114,10 +114,12 @@ priv fn mount(strict: bool) -> Log needs { Blocks } fails { Error } {
     let saved = checkpoint(rides, current, strict, mut b)?
     let scan = resume(b[32..432], rides.start + DATA, current, saved.head, strict)?
     let reach = std.num.min(current.capacity - saved.head, 2 * REPLAY)
+    let target: Option<u32> = .None
     for offset in 0..reach.to_u64() {
         let index = saved.head + offset.to_u32()
         let .Some(entry) = record(scan.catalog, index, mut b)? else {
-            if strict && !blank(b) { fail .Corrupt }
+            if strict && !reusable(b, current.store) { fail .Corrupt }
+            if strict && index == scan.catalog.slots { target = .Some(std.hash.crc32(b)) }
             continue
         }
         if strict && !zero(b[288..508]) { fail .Corrupt }
@@ -128,7 +130,7 @@ priv fn mount(strict: bool) -> Log needs { Blocks } fails { Error } {
     }
     scan.catalog.limit = scan.catalog.slots
     scan.catalog.sectors = rides.sectors
-    Log { scan, saved }
+    Log { scan, saved, target }
 }
 
 /// Read one zero-based, committed 256-byte slot. No bytes escape on error.

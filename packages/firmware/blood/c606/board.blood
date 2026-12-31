@@ -30,7 +30,9 @@ priv extern service Board {
     fn capture(enabled: u32) = "board_capture"
     fn frame(offset: u32, mut out: [u8]) -> u32 = "board_frame"
     fn sectors() -> u32 = "card_open"
+    fn writable() -> u32 = "card_writable"
     fn sector(index: u32, mut out: [u8]) -> u32 = "card_read"
+    fn write_sector(index: u32, data: [u8]) -> u32 = "card_write"
 }
 
 priv layer Configuration: vana.preferences.Reader needs { Board } {
@@ -59,10 +61,13 @@ priv layer Ram: vana.app.Slots needs { Board } {
     }
 }
 
-priv layer Card: vana.card.Blocks needs { Board } {
+priv layer Card: vana.card.Blocks, vana.card.Write needs { Board } {
     fn sectors() -> u32 { Board.sectors() }
     fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
         if Board.sector(sector, mut out) != 0 { fail .Io }
+    }
+    fn write(sector: u32, data: [u8]) fails { vana.card.Error } {
+        if Board.write_sector(sector, data) != 0 { fail .Io }
     }
 }
 

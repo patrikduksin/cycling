@@ -2,7 +2,6 @@ namespace vana.record
 
 /// Stage a ride step on a copy. Publish it only after first, then second,
 /// have committed. Rescan on ambiguous failure, including between the two.
-@derive(Copy)
 pub struct Writes {
     pub ok: bool = true,
     pub first: Option<Entry> = .None,
@@ -12,7 +11,6 @@ pub struct Writes {
 @derive(Copy, Eq)
 priv enum State { Ready, Running, Paused, Closed }
 
-@derive(Copy)
 pub struct Writer {
     priv state: State = .Ready,
     priv batch: Entry,

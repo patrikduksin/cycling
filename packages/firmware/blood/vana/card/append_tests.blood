@@ -23,6 +23,30 @@ priv fn seeded() -> std.sync.Mutex<Disk> {
     std.sync.Mutex.new(move disk)
 }
 
+test "unused volume sectors may contain old bytes but never a recognizable journal" {
+    let b: [u8; 512] = [170; 512]
+    assert reusable(b, 42)
+    for i in 0..4 {
+        let prior = b
+        let _ = std.slice.copy_bytes(mut prior[0..4], b"SLOG")
+        prior[i] ^= 128
+        assert !reusable(prior, 42)
+        prior = b
+        let _ = std.slice.copy_bytes(mut prior[32..36], b"RIDE")
+        prior[32 + i] ^= 128
+        assert !reusable(prior, 42)
+    }
+    let prior = b
+    std.bytes.store_u32_le_slice(mut prior, 284, 0x434f4d54)
+    assert !reusable(prior, 42)
+    prior = b
+    std.bytes.store_u64_le_slice(mut prior, 8, 42)
+    assert !reusable(prior, 42)
+    prior = b
+    reseal(mut prior)
+    assert !reusable(prior, 42)
+}
+
 priv service Probe {
     fn interrupt(after: u32, cut: Cut);
     fn writes() -> u32;
@@ -47,7 +71,7 @@ priv layer Memory: Blocks, Write, Probe {
         let at = sector.to_u64()
         let cut = state.with({ mut disk =>
             if data[4] == 3 {
-                assert at >= 25 && at < 100 && blank(disk.sectors[at])
+                assert at >= 25 && at < 100 && reusable(disk.sectors[at], std.bytes.load_u64_le(data, 8))
                 assert at == 18 + std.bytes.load_u64_le(data, 16)
             } else {
                 assert data[4] == 2 && at == 4 + std.bytes.load_u64_le(data, 16) % 8
@@ -143,8 +167,8 @@ test "Rust fixture continues through a periodic checkpoint, reboot and ring wrap
     }
 }
 
-test "writer refuses damaged replicas, foreign tail bytes and a newly occupied target" {
-    for sector in [0u32, 1, 2, 3, 4, 7, 8, 23, 24, 25, 86] {
+test "writer refuses damaged replicas and a newly occupied target" {
+    for sector in [0u32, 1, 2, 3, 4, 7, 8, 23, 24] {
         provide { Memory } {
             Probe.damage(sector)
             let assert .Err(_) = try Log.open()

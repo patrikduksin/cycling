@@ -70,6 +70,20 @@ pub fn App.mount(now: u64) -> App needs { Slots } fails { MediaError } {
 pub fn App.summary(app: App) -> vana.ride.Summary { app.ride.summary() }
 pub fn App.motion(app: App) -> vana.ride.Motion { app.sensors.motion(app.last_ms) }
 pub fn App.used(app: App) -> u32 { app.journal.used() }
+pub fn App.capacity(app: App) -> u32 needs { Slots } { app.journal.capacity() }
+pub fn App.on_card(app: App) -> bool { app.journal.on_card() }
+pub fn App.attach_card(mut app: App) needs { vana.card.Blocks } fails { MediaError } {
+    if app.summary().phase != .Home { fail .Busy }
+    app.journal.attach()?
+    app.fault = .None
+}
+
+pub fn App.recover_card(app: App) needs { vana.card.Blocks, vana.card.Write } fails { MediaError } {
+    if app.summary().phase != .Home || app.used() != 0 || app.on_card() { fail .Busy }
+    let log = vana.card.Log.open() catch { e => fail .Card(e) }
+    let .Some(open) = log.recovery() else { fail .Invalid }
+    log.append(open.terminal()) catch { e => fail .Card(e) }
+}
 pub fn App.rides(app: App) -> u32 { app.journal.rides() }
 pub fn App.gaps(app: App) -> u32 { app.journal.gaps() }
 pub fn App.error(app: App) -> Option<MediaError> { app.fault }
@@ -97,7 +111,11 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
         .Button(action) => return press_button(mut app.controls, now, action),
         .Contact(point) => {
             let phase = app.summary().phase
-            return move_contact(mut app.controls, now, point, phase)
+            let action = move_contact(mut app.controls, now, point, phase)
+            if phase == .Home && (app.page == .Workout || app.page == .Course) && action == .Act {
+                return .Tick
+            }
+            return action
         },
         .Wake => app.controls.last = now,
         .Dim(seconds) => app.controls.timeout = seconds.to_u64() * 1000,
@@ -144,10 +162,11 @@ priv fn sample_now(app: App) -> vana.record.Sample {
 }
 
 pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
-    needs { Slots } fails { MediaError } {
+    needs { Slots, vana.card.Blocks, vana.card.Write } fails { MediaError } {
     let previous = app.last_ms
     app.last_ms = std.num.max(now, app.last_ms)
     let action = app.input(app.last_ms, event)
+    if app.journal.blocked() { fail .Uncertain }
     let phase = app.ride.summary().phase
     if action == .Move && (phase == .Recording || phase == .Home) { next_page(mut app) }
     let next = app.ride.clone()

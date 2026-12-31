@@ -11,6 +11,7 @@ pub service Write {
 pub struct Log {
     priv scan: Replay,
     priv saved: Checkpoint,
+    priv target: Option<u32>,
     priv stopped: bool = false,
 }
 
@@ -36,8 +37,21 @@ pub fn Log.recovery(log: Log) -> Option<vana.record.Recovery> {
     })
 }
 
-priv fn blank(b: [u8]) -> bool {
-    zero(b) || std.slice.all(b, { byte => byte == 255 })
+priv fn resembles(bytes: [u8], tag: [u8]) -> bool {
+    let matches: u32 = 0
+    for i in 0..4 { if bytes[i] == tag[i] { matches += 1 } }
+    matches >= 3
+}
+
+/// Allocating RIDES does not erase its contents. Only use this predicate
+/// beyond a proven log tail. Reject a recognizable journal even if torn.
+priv fn reusable(b: [u8], store: u64) -> bool {
+    if zero(b) || std.slice.all(b, { byte => byte == 255 }) { return true }
+    if resembles(b, b"SLOG") || resembles(b[32..], b"RIDE") || sealed(b)
+        || std.bytes.load_u64_le(b, 8) == store || std.bytes.load_u32_le(b, 284) == 0x434f4d54 {
+        return false
+    }
+    !(b[4] == 3 && b[5] == 2 && std.bytes.load_u16_le(b, 6) == 256)
 }
 
 priv fn header(mut b: [u8], store: u64, index: u64, aux: u64, kind: u8, size: u16) {
@@ -93,7 +107,13 @@ pub fn Log.append(mut log: Log, entry: vana.record.Entry) needs { Blocks, Write 
     if current.store != log.scan.catalog.store || current.capacity != log.capacity()
         || current.generation != log.scan.catalog.generation { fail .Corrupt }
     Blocks.read(at, mut b)?
-    if !blank(b) { fail .Corrupt }
+    if !reusable(b, current.store) || log.target != .Some(std.hash.crc32(b)) { fail .Corrupt }
+    let following: Option<u32> = .None
+    if index + 1 < log.capacity() {
+        Blocks.read(at + 1, mut b)?
+        if !reusable(b, current.store) { fail .Corrupt }
+        following = .Some(std.hash.crc32(b))
+    }
     let overdue = index - log.saved.head == REPLAY
         || (index != log.saved.head && log.scan.catalog.open.is_none())
     let sequence = if overdue { log.saved.sequence + 1 } else { log.saved.sequence }
@@ -108,5 +128,6 @@ pub fn Log.append(mut log: Log, entry: vana.record.Entry) needs { Blocks, Write 
     if terminal || next.catalog.slots - saved.head == REPLAY { saved = save(next, saved)? }
     log.saved = saved
     log.scan = next
+    log.target = following
     log.stopped = false
 }

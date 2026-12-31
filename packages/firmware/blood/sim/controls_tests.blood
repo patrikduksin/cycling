@@ -1,7 +1,7 @@
 namespace sim
 
 test "a wake touch is consumed through release and does not start a ride" {
-    provide { Memory(16) } {
+    provide { CardImage, Memory(16) } {
         let app = vana.app.App.empty()
         app.configure(.{ brightness: 70, dim_brightness: 12, dim_secs: 1 })
         let down = vana.app.Event.Contact(.Down { x: 90, y: 250 })
@@ -27,8 +27,20 @@ test "invalid coordinates never narrow or turn into button presses" {
     assert vana.app.event("DOWN 130 260 extra").is_none()
 }
 
+test "course and workout previews have no hidden start button" {
+    provide { CardImage, Memory(16), Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, "0 COURSE DEMO\n100 DOWN 90 255\n150 UP\n200 WORKOUT VO2\n250 DOWN 90 255\n300 UP\n")?
+        assert app.summary().phase == .Home && app.used() == 0
+        let _ = app.pass(400, .Contact(.Down { x: 90, y: 255 }))?
+        let _ = app.pass(410, .Contact(.Down { x: 160, y: 255 }))?
+        let _ = app.pass(420, .Contact(.Up))?
+        assert app.page() == .Main && app.summary().phase == .Home
+    }
+}
+
 test "route and workout pages share controls and the recorder" {
-    provide { Memory(32), Screen, std.sys.Stdio.Capture } {
+    provide { CardImage, Memory(32), Screen, std.sys.Stdio.Capture } {
         let app = vana.app.App.empty()
         let _ = replay(mut app, "0 COURSE DEMO\n0 WORKOUT THRESHOLD\n0 ACT\n0 POWER 200\n100 BACK\n100 SHOW\n200 MOVE\n300 MOVE\n400 MOVE\n400 NMEA $$GNRMC,123519.00,A,0000.054,N,00000.000,E,022.4,084.4,230394,,,A*4F\n500 SHOW\n")?
         assert app.page() == .Course
@@ -47,7 +59,7 @@ test "route and workout pages share controls and the recorder" {
 }
 
 test "an unexpected full medium or an unused write fault fails the replay" {
-    provide { Memory(1), Screen, std.sys.Stdio.Capture } {
+    provide { CardImage, Memory(1), Screen, std.sys.Stdio.Capture } {
         let app = vana.app.App.empty()
         let full: Option<Capture> = try replay(mut app, "0 ACT\n")
         assert full.is_none()

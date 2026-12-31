@@ -19,15 +19,18 @@ priv fn status() -> str needs { Board } {
     "uptime_ms=$uptime stack_free_min=$stack heap_free=$heap heap_free_min=$low psram_free=$psram"
 }
 
+priv fn medium(app: vana.app.App) -> str { if app.on_card() { "emmc" } else { "ram" } }
+
 priv fn ride_info(app: vana.app.App) -> str {
     let summary = app.summary()
     let state = vana.app.phase_name(summary.phase)
     let motion = vana.app.motion_name(app.motion())
     let speed = if app.motion() is .Measured(_, mm_s) { "$mm_s" } else { "-" }
-    "state=$state slot=${app.used()} rides=${app.rides()} active_ms=${summary.active_ms} paused_ms=${summary.paused_ms} laps=${summary.laps} distance_mm=${summary.distance_mm} source=$motion speed_mm_s=$speed medium=ram"
+    "state=$state slot=${app.used()} rides=${app.rides()} active_ms=${summary.active_ms} paused_ms=${summary.paused_ms} laps=${summary.laps} distance_mm=${summary.distance_mm} source=$motion speed_mm_s=$speed medium=${medium(app)}"
 }
 
 priv fn export(app: vana.app.App, text: str) -> vana.console.Reply needs { vana.app.Slots } {
+    if app.on_card() { return .{ status: "UNAVAILABLE", data: "use EXPORT BULK INFO" } }
     let phase = app.summary().phase
     if phase != .Home && phase != .Done {
         return .{ status: "BUSY", data: "ride open" }
@@ -48,16 +51,16 @@ priv fn export(app: vana.app.App, text: str) -> vana.console.Reply needs { vana.
     .{ data: "SLOT $index $crc ${std.enc.hex_str(slot)}" }
 }
 
-priv fn card() -> vana.console.Reply needs { vana.card.Blocks } {
+priv fn card(writing: bool) -> vana.console.Reply needs { vana.card.Blocks } {
     let catalog = vana.card.inspect() catch {
         error => return .{ status: "ERROR", data: "card=$error" }
     }
     let last_ms = if catalog.last is .Some(last) { last.active_ms } else { 0 }
-    .{ data: "rides=${catalog.rides} slots=${catalog.slots} capacity=${catalog.capacity} last_active_ms=$last_ms open=${catalog.open.is_some()} readonly=true" }
+    .{ data: "rides=${catalog.rides} slots=${catalog.slots} capacity=${catalog.capacity} last_active_ms=$last_ms open=${catalog.open.is_some()} readonly=${!writing}" }
 }
 
 priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
-    needs { Board, vana.app.Slots, vana.harness.Frame, vana.card.Blocks, vana.ble.Radio, vana.wifi.Radio } {
+    needs { Board, vana.app.Slots, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.ble.Radio, vana.wifi.Radio } {
     match text {
         "INFO" => .{ data: info() },
         _ if text == "TIME" || std.text.starts_with(text, "TIME ") => device.app.time_command(now, text),
@@ -70,16 +73,27 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         },
         "GPS" => .{ data: "bytes=${device.gps_bytes} accepted=${device.app.sentences()} loss=${device.gps_loss} flags=${device.gps_flags} source=${vana.app.motion_name(device.app.motion())}" },
         "TOUCH" => .{ data: "ready=${device.touch_ok} transport_errors=${device.touch_bus_errors} invalid=${device.touch_errors} code=${device.code} count=${device.count} end=${device.end}" },
-        "CARD" => card(),
+        "CARD" => card(device.app.on_card()),
+        "CARD RECORD" => {
+            if Board.writable() != 1 { return .{ status: "ERROR", data: "card=readonly" } }
+            device.app.attach_card() catch { e => return .{ status: "ERROR", data: "storage=$e" } }
+            device.next_frame = 0
+            .{ data: ride_info(device.app) }
+        },
+        "CARD RECOVER" => {
+            if Board.writable() != 1 { return .{ status: "ERROR", data: "card=readonly" } }
+            device.app.recover_card() catch { e => return .{ status: "ERROR", data: "storage=$e" } }
+            card(false)
+        },
         "CARD CHECK" => {
             let log = vana.card.Log.open() catch {
                 error => return .{ status: "ERROR", data: "card=$error" }
             }
-            .{ data: "slots=${log.slots()} rides=${log.rides()} open=${log.recovery().is_some()} readonly=true" }
+            .{ data: "slots=${log.slots()} rides=${log.rides()} open=${log.recovery().is_some()} next=${log.next_ride_id()} writable=${Board.writable()} readonly=${!device.app.on_card()}" }
         },
         _ if std.text.starts_with(text, "WIFI ") => device.wifi.command(text, now),
         _ if std.text.starts_with(text, "BLE ") => device.scan.command(text, now),
-        "SETTINGS" => .{ data: "storage=volatile capacity=${Board.capacity()} source=${device.settings.status} auto_pause=${device.app.automatic()} light=${device.app.light()} brightness=${device.settings.brightness} effective=${device.backlight} dim_secs=${device.settings.dim_secs} wheel_mm=${device.settings.wheel_mm}" },
+        "SETTINGS" => .{ data: "storage=${medium(device.app)} capacity=${device.app.capacity()} source=${device.settings.status} auto_pause=${device.app.automatic()} light=${device.app.light()} brightness=${device.settings.brightness} effective=${device.backlight} dim_secs=${device.settings.dim_secs} wheel_mm=${device.settings.wheel_mm}" },
         "ACTIVITY" => {
             let _ = device.app.input(now, .Wake)
             device.next_frame = 0
@@ -117,7 +131,7 @@ priv fn drain(mut transfer: vana.transfer.Session) -> bool needs { Board } {
 }
 
 priv fn receive(mut device: Device, now: u64) -> bool
-    needs { Board, vana.app.Slots, vana.harness.Frame, vana.card.Blocks, vana.ble.Radio, vana.wifi.Radio } {
+    needs { Board, vana.app.Slots, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.ble.Radio, vana.wifi.Radio } {
     device.transfer.expire(now)
     if device.transfer.pending().len() > 0 { return drain(mut device.transfer) }
     let bytes: [u8; 384] = [0; 384]

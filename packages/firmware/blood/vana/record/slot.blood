@@ -7,7 +7,7 @@ pub enum Kind { Start, Samples, Pause, Resume, Finish, Recovered, Full }
 @derive(Copy, Eq)
 pub enum Lap { Ride, Manual, Distance, Step, DistanceStep, Position }
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct Sample {
     pub active_ms: u64 = 0,
     pub utc_ms: Option<u64> = .None,
@@ -23,14 +23,14 @@ pub struct Sample {
     pub lap: Option<Lap> = .None,
 }
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct Entry {
     pub kind: Kind,
     pub ride_id: u32,
     pub sequence: u32,
     pub active_ms: u64,
     pub count: u8 = 0,
-    pub samples: [Sample; 4] = [Sample {}; 4],
+    pub samples: [Sample; 4] = [.{}, .{}, .{}, .{}],
 }
 
 priv const KINDS: [Kind; 7] = [.Start, .Samples, .Pause, .Resume, .Finish, .Recovered, .Full]

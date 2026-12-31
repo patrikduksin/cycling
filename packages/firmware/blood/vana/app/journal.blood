@@ -1,7 +1,7 @@
 namespace vana.app
 
 @derive(Copy, Eq, Show)
-pub enum MediaError { Full, Read, Write, Invalid, Foreign, Uncertain }
+pub enum MediaError { Full, Read, Write, Invalid, Foreign, Uncertain, Card(vana.card.Error), OpenRide, Busy }
 
 /// An erased slot is all 0xff. A failed program can still have changed media.
 pub service Slots {
@@ -12,6 +12,7 @@ pub service Slots {
 
 pub struct Journal {
     priv writer: vana.record.Writer,
+    priv card: Option<vana.card.Log> = .None,
     priv next_id: u32 = 1,
     priv cursor: u32 = 0,
     priv closed: u32 = 0,
@@ -23,9 +24,26 @@ pub fn Journal.used(j: Journal) -> u32 { j.cursor }
 pub fn Journal.rides(j: Journal) -> u32 { j.closed }
 pub fn Journal.gaps(j: Journal) -> u32 { j.invalid }
 pub fn Journal.blocked(j: Journal) -> bool { j.uncertain }
+pub fn Journal.on_card(j: Journal) -> bool { j.card.is_some() }
 
 pub fn Journal.empty() -> Journal {
     Journal { writer: vana.record.Writer.new(1) }
+}
+
+/// Recording is opt-in after each boot. Opening never repairs a torn log.
+pub fn Journal.attach(mut j: Journal) needs { vana.card.Blocks } fails { MediaError } {
+    if j.uncertain || j.cursor != 0 || j.on_card() { fail .Busy }
+    let log = vana.card.Log.open() catch { e => fail .Card(e) }
+    if log.recovery().is_some() { fail .OpenRide }
+    if log.capacity() - log.slots() < 4 { fail .Full }
+    j.next_id = log.next_ride_id()
+    j.cursor = log.slots()
+    j.closed = log.rides()
+    j.card = .Some(move log)
+}
+
+pub fn Journal.capacity(j: Journal) -> u32 needs { Slots } {
+    if j.card is .Some(log) { log.capacity() } else { Slots.capacity() }
 }
 
 priv fn erased(bytes: [u8]) -> bool {
@@ -58,7 +76,15 @@ pub fn Journal.scan() -> (Journal, Option<vana.ride.Summary>) needs { Slots } fa
     (journal, .None)
 }
 
-priv fn persist(index: u32, entry: vana.record.Entry) needs { Slots } fails { MediaError } {
+priv fn persist(mut j: Journal, entry: vana.record.Entry)
+    needs { Slots, vana.card.Blocks, vana.card.Write } fails { MediaError } {
+    if j.card is .Some(mounted) {
+        let log = mounted.clone()
+        log.append(entry) catch { error => fail .Card(error) }
+        j.card = .Some(move log)
+        return
+    }
+    let index = j.cursor
     let slot: [u8; 256] = [0; 256]
     let actual: [u8; 256] = [0; 256]
     if !vana.record.encode(entry, mut slot) { fail .Invalid }
@@ -73,21 +99,21 @@ priv fn persist(index: u32, entry: vana.record.Entry) needs { Slots } fails { Me
 }
 
 pub fn Journal.append(mut j: Journal, mark: vana.ride.Mark, summary: vana.ride.Summary,
-                      sample: vana.record.Sample) needs { Slots } fails { MediaError } {
+                      sample: vana.record.Sample) needs { Slots, vana.card.Blocks, vana.card.Write } fails { MediaError } {
     if j.uncertain { fail .Uncertain }
-    let writer = if mark == .Start { vana.record.Writer.new(j.next_id) } else { j.writer }
+    let writer = if mark == .Start { vana.record.Writer.new(j.next_id) } else { j.writer.clone() }
     let writes = writer.push(mark, summary, sample)
     if !writes.ok { fail .Invalid }
     let count: u32 = if writes.second.is_some() { 2 } else if writes.first.is_some() { 1 } else { 0 }
     let reserve: u32 = if mark == .Finish { 0 } else if mark == .Pause { 1 } else if mark == .Sample && count == 0 { 3 } else { 2 }
-    if Slots.capacity().saturating_sub(j.cursor) < count + reserve { fail .Full }
+    if j.capacity().saturating_sub(j.cursor) < count + reserve { fail .Full }
     j.uncertain = true
     if writes.first is .Some(entry) {
-        persist(j.cursor, entry)?
+        persist(mut j, entry)?
         j.cursor += 1
     }
     if writes.second is .Some(entry) {
-        persist(j.cursor, entry)?
+        persist(mut j, entry)?
         j.cursor += 1
     }
     j.uncertain = false

@@ -3,6 +3,7 @@ namespace vana.ui
 @derive(Copy, Eq)
 pub enum Storage { Ready, Volatile, Full, Fault }
 
+@derive(Copy)
 pub struct Screen {
     pub ride: vana.ride.Summary,
     pub motion: vana.ride.Motion = .Lost,

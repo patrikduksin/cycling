@@ -33,12 +33,18 @@ priv struct Device {
     storage_fault: Option<vana.app.MediaError> = .None,
 }
 
-priv fn drive(mut device: Device, now: u64, event: vana.app.Event) needs { vana.app.Slots } {
+priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
+    needs { vana.app.Slots, vana.card.Blocks, vana.card.Write } {
+    if device.transfer.active() && (event is .Button(_) || event is .Contact(_)) { return }
+    let existing = device.app.error()
     let before = device.app.summary().phase
     let _ = device.app.pass(now, event) catch {
         error => {
-            device.storage_fault = .Some(error)
-            device.storage_errors = device.storage_errors.saturating_add(1)
+            if existing.is_none() {
+                device.storage_fault = .Some(error)
+                device.storage_errors = device.storage_errors.saturating_add(1)
+                device.next_frame = 0
+            }
             return
         }
     }

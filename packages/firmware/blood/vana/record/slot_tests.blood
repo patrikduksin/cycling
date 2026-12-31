@@ -53,7 +53,7 @@ test "RIDE v2 Rust pause and four-sample records agree byte for byte" {
         kind: .Samples, ride_id: 4, sequence: 10, active_ms: std.u64.MAX, count: 4,
         samples: [first, Sample { active_ms: 2000 }, third, last],
     }
-    assert decode(BATCH) == .Some(entry)
+    assert decode(BATCH) == .Some(entry.clone())
     assert encode(entry, mut slot)
     assert commit(mut slot)
     assert slot == BATCH

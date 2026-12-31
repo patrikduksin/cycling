@@ -16,6 +16,7 @@ pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
         storage: match app.error() {
             .Some(.Full) => .Full,
             .Some(_) => .Fault,
+            .None if app.on_card() => .Ready,
             .None => storage,
         },
         detail: app.page() == .Detail,

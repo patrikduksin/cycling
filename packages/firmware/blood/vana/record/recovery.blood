@@ -13,7 +13,6 @@ pub fn Recovery.terminal(r: Recovery) -> Entry {
     Entry { kind: .Recovered, ride_id: r.ride_id, sequence: r.next_sequence, active_ms: r.summary.active_ms }
 }
 
-@derive(Copy)
 pub struct Scanner {
     priv current: Option<Recovery> = .None,
     priv last_id: u32 = 0,

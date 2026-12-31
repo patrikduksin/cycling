@@ -2,5 +2,5 @@ Package {
     name: "c606"
     caps: []
     deps: [Dep { name: "vana" }]
-    ffi: Ffi { symbols: ["vana_run", "vana_abi", "board_*", "panel_init", "panel_brightness", "card_open", "card_read"] }
+    ffi: Ffi { symbols: ["vana_run", "vana_abi", "board_*", "panel_init", "panel_brightness", "card_open", "card_writable", "card_read", "card_write"] }
 }

@@ -56,7 +56,7 @@ priv fn timestamp(value: str, line: u64) -> u64 fails { Bad } {
 }
 
 priv fn advance(mut app: vana.app.App, now: u64, event: vana.app.Event, injection: bool)
-    needs { vana.app.Slots } fails { vana.app.MediaError } {
+    needs { vana.app.Slots, vana.card.Blocks, vana.card.Write } fails { vana.app.MediaError } {
     let _ = app.pass(now, event) catch {
         error => {
             if !injection || (error != .Write && error != .Uncertain) { fail error }
@@ -66,7 +66,7 @@ priv fn advance(mut app: vana.app.App, now: u64, event: vana.app.Event, injectio
 }
 
 priv fn replay(mut app: vana.app.App, text: str) -> Capture
-    needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots }
+    needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.card.Blocks, vana.card.Write }
     fails { Bad, std.sys.IoError, vana.app.PanelError, vana.app.MediaError } {
     let injected = false
     let now: u64 = 0
@@ -104,6 +104,8 @@ priv fn replay(mut app: vana.app.App, text: str) -> Capture
                 advance(mut app, now, .Tick, injected)?
                 last = .Some(show(app, now)?)
             },
+            "CARD RECORD" => app.attach_card()?,
+            "CARD RECOVER" => app.recover_card()?,
             "FAIL BODY" | "FAIL COMMIT" | "FAIL ACK" => {
                 if injected { fail Bad { reason: "line $number: BOOT before arming another fault" } }
                 injected = true

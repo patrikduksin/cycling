@@ -1,5 +1,6 @@
 namespace vana.app
 
+@derive(Copy)
 pub struct Controls {
     priv last: u64 = 0,
     priv brightness: u8 = 100,

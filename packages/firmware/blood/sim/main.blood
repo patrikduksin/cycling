@@ -5,6 +5,8 @@ priv struct Options {
     png: Option<str> = .None,
     save: Option<str> = .None,
     load: Option<str> = .None,
+    card: Option<str> = .None,
+    save_card: Option<str> = .None,
     course: Option<str> = .None,
     workout: Option<str> = .None,
     fit: Option<str> = .None,
@@ -25,6 +27,8 @@ priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
             "--png" => opts.png = .Some(path),
             "--save" => opts.save = .Some(path),
             "--load" => opts.load = .Some(path),
+            "--card" => opts.card = .Some(path),
+            "--save-card" => opts.save_card = .Some(path),
             "--course" => opts.course = .Some(path),
             "--workout" => opts.workout = .Some(path),
             "--fit" => opts.fit = .Some(path),
@@ -42,12 +46,21 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
         let bytes = std.sys.Stdio.read_all_bytes(4194304)?
         bytes.into_str()?
     } else { std.sys.Fs.read_text(opts.trace)? }
-    provide { Memory(4096), Screen } {
+    if opts.save_card.is_some() && opts.card.is_none() { fail Bad { reason: "--save-card needs --card" } }
+    if opts.load.is_some() && opts.card.is_some() { fail Bad { reason: "choose --load or --card" } }
+    let capacity: u32 = if opts.card.is_some() || opts.load.is_some() { 32768 } else { 4096 }
+    provide { CardImage, Memory(capacity), Screen } {
+        if opts.card is .Some(path) {
+            let bytes = std.sys.Fs.read(path)?
+            if bytes.len() < 1024 || !Image.load(bytes) {
+                fail Bad { reason: "$path: expected complete 512-byte sectors, up to 16 MiB" }
+            }
+        }
         if opts.load is .Some(path) {
             let bytes = std.sys.Fs.read(path)?
-            if !Media.load(bytes) { fail Bad { reason: "expected up to 4096 complete RIDE slots" } }
+            if !Media.load(bytes) { fail Bad { reason: "expected up to 32768 complete RIDE slots" } }
         }
-        let app = vana.app.App.mount(0)?
+        let app = if opts.load.is_some() { vana.app.App.mount(0)? } else { vana.app.App.empty() }
         if opts.course is .Some(path) {
             let bytes = std.sys.Fs.read(path)?
             if !app.load_course(bytes) { fail Bad { reason: "$path: expected a VCRS v2 course with 2 to 64 points" } }
@@ -59,6 +72,8 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             }
         }
         let final = replay(mut app, text)?
+        if opts.card.is_some() && (opts.save.is_some() || opts.fit.is_some()) { read_card()? }
+        if opts.save_card is .Some(path) { std.sys.Fs.write(path, Image.dump())? }
         if opts.png is .Some(path) {
             let png = image.png_encode(rgb565(final.pixels))?
             std.sys.Fs.write(path, png)?
@@ -76,6 +91,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if std.sys.Env.arg(0) == .Some("--help") {
         std.sys.Stdio.eprintln("blood run sim.main -- [trace|-] [--png frame.png] [--save journal.bin] [--load journal.bin] [--fit ride.fit] [--course route.vcrs] [--workout plan.vw]")
         std.sys.Stdio.eprintln("Lines contain milliseconds and an event. Try 0 ACT, 100 WHEEL 8540, 1000 SHOW. Snapshots are JSONL.")
+        std.sys.Stdio.eprintln("A small eMMC fixture can be opened with --card input.img [--save-card output.img]. Use CARD RECORD to arm it.")
         return 0
     }
     run() catch {

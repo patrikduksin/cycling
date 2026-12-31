@@ -6,13 +6,13 @@ priv extern service Phone {
     fn confirm(number: u32) -> i32 = "board_phone_confirm"
     fn subscribed(mut ack: u32) -> bool = "board_phone_subscription"
     fn notify() -> bool = "board_phone_notify"
-    fn next(mut bytes: [u8]) -> i32 = "board_phone_next"
+    fn next(mut bytes: [u8], mut mtu: u16, mut mps: u16) -> i32 = "board_phone_next"
     fn send(frame: [u8]) -> i32 = "board_phone_send"
     fn stop() = "board_phone_stop"
     fn stack() -> u32 = "board_phone_stack"
 }
 
-priv layer NimBLE: vana.phone.Peripheral, vana.phone.Channel needs { Phone } {
+priv layer NimBLE: vana.phone.Peripheral, vana.phone.Bearer needs { Phone } {
     fn advertise(revision: u32, deadline_ms: u64, mut peer: [u8]) -> vana.phone.Start {
         match Phone.start(revision, deadline_ms, mut peer) { 0 => .Ready, 1 => .Pending, _ => .Failed }
     }
@@ -26,15 +26,17 @@ priv layer NimBLE: vana.phone.Peripheral, vana.phone.Channel needs { Phone } {
         if Phone.subscribed(mut ack) { .Some(ack) } else { .None }
     }
     fn notify() -> bool { Phone.notify() }
-    fn receive(mut bytes: [u8]) -> vana.phone.LinkEvent {
-        let n = Phone.next(mut bytes)
+    fn next(mut bytes: [u8], mut mtu: u16, mut mps: u16) -> vana.phone.LinkEvent {
+        let n = Phone.next(mut bytes, mut mtu, mut mps)
         match n {
             0 => .Idle, -2 => .Disconnected, -3 => .ChannelOpen, -4 => .ChannelClosed,
             _ if n > 0 => .Data(n.to_u32()),
             _ => .Failed,
         }
     }
-    fn send(frame: [u8]) -> bool { Phone.send(frame) == 0 }
+    fn post(bytes: [u8]) -> vana.phone.Post {
+        match Phone.send(bytes) { 0 => .Copied, 1 => .Busy, _ => .Failed }
+    }
     fn stop() { Phone.stop() }
 }
 
@@ -67,7 +69,7 @@ priv fn phone_command(mut device: Device, now: u64, text: str) -> vana.console.R
 }
 
 priv fn pump_phone(mut device: Device, now: u64)
-    needs { vana.app.Storage, vana.app.Slots, vana.phone.Peripheral, vana.phone.Channel } {
+    needs { vana.app.Storage, vana.app.Slots, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel } {
     if !device.phone.active() { return }
     if !can_offer(device) {
         let _ = device.phone.command(now, "PHONE CLOSE")

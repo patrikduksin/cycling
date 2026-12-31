@@ -5,7 +5,7 @@ priv service Listener {
     fn notifications() -> u32
 }
 
-priv layer Adapter(event: LinkEvent, payload: str): Peripheral, Listener {
+priv layer Adapter(event: LinkEvent, payload: str): Peripheral, Listener, Stream {
     let next: std.cell.Cell<LinkEvent> = std.cell.Cell.new(event)
     let ack: std.cell.Cell<Option<u32>> = std.cell.Cell.new(Option.None)
     let sent: std.cell.Cell<u32> = std.cell.Cell.new(0u32)

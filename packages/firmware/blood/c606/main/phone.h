@@ -13,7 +13,7 @@ bool board_phone_subscription(uint32_t *acked);
 bool board_phone_notify(void);
 // Pump TX and take one RX piece (cap >= 256). 0 idle, -1 failed, -2 link lost,
 // -3 authenticated channel opened, -4 channel closed.
-int32_t board_phone_next(uint8_t *out, size_t cap);
-int32_t board_phone_send(const uint8_t *frame, size_t length); // 0 copied, else aborted.
+int32_t board_phone_next(uint8_t *out, size_t cap, uint16_t *mtu, uint16_t *mps);
+int32_t board_phone_send(const uint8_t *frame, size_t length); // 0 copied, 1 busy, -1 failed.
 void board_phone_stop(void);
 uint32_t board_phone_stack(void); // Minimum free host stack in bytes, or 0.

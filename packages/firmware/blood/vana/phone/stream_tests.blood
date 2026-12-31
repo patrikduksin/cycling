@@ -1,0 +1,137 @@
+namespace vana.phone
+
+priv service Trace {
+    fn signal(event: LinkEvent)
+    fn answer(response: Post)
+    fn data() -> Vec<u8>
+}
+
+priv layer Cable(rx: u16, packet: u16): Bearer, Trace {
+    let events: std.cell.Cell<LinkEvent> = std.cell.Cell.new(LinkEvent.ChannelOpen)
+    let reply: std.cell.Cell<Post> = std.cell.Cell.new(Post.Copied)
+    let sent: std.sync.Mutex<Vec<u8>> = std.sync.Mutex.new(Vec.new<u8>())
+    fn signal(event: LinkEvent) { events.set(event) }
+    fn answer(response: Post) { reply.set(response) }
+    fn next(mut bytes: [u8], mut mtu: u16, mut mps: u16) -> LinkEvent {
+        mtu = rx
+        mps = packet
+        bytes[0] = 0
+        events.replace(.Idle)
+    }
+    fn post(bytes: [u8]) -> Post {
+        assert bytes.len() > 0 && bytes.len() <= rx.to_u64()
+        assert bytes.len() + 2 <= packet.to_u64()
+        let status = reply.get()
+        if status == .Copied {
+            sent.with { mut all => for b in bytes { all.push(b) } }
+        }
+        status
+    }
+    fn data() -> Vec<u8> { sent.with { mut all => all.clone() } }
+}
+
+priv fn poll_stream() -> LinkEvent needs { Stream } {
+    let bytes: [u8; 256] = [0; 256]
+    Stream.receive(mut bytes)
+}
+
+test "one-credit packets honor both directions and do not advance on backpressure" {
+    for (mtu, mps) in [(23u16, 23u16), (23, 512), (512, 23), (48, 73), (512, 512)] {
+        provide { Cable(mtu, mps), Buffered(2) } {
+            let frame: [u8; 256] = [0; 256]
+            frame[0] = 254
+            for i in 2..256 { frame[i] = i.to_u8() }
+            assert !Channel.send(frame)
+            assert poll_stream() == .ChannelOpen
+            assert !Channel.send([1, 0]) && !Channel.send([0]) && !Channel.send([255, 255])
+            for turn in 0..4 {
+                assert Channel.send(frame) && Channel.send([0, 0]) && !Channel.send(frame)
+                Trace.answer(.Busy)
+                assert poll_stream() == .Idle && Trace.data().len() == turn * 258
+                Trace.answer(.Copied)
+                for _ in 0..14 { assert poll_stream() == .Idle }
+                let data = Trace.data()
+                assert data.len() == (turn + 1) * 258
+                let base = turn * 258
+                for i in 0..256 { assert data[base + i] == frame[i] }
+                assert data[base + 256] == 0 && data[base + 257] == 0
+            }
+        }
+    }
+}
+
+test "closing part way through a frame discards its tail and every queued reply" {
+    for event in [LinkEvent.ChannelClosed, .Disconnected, .Failed] {
+        provide { Cable(512, 23), Buffered(2) } {
+            assert poll_stream() == .ChannelOpen
+            let frame: [u8; 256] = [0; 256]
+            frame[0] = 254
+            assert Channel.send(frame) && Channel.send([0, 0])
+            assert poll_stream() == .Idle && Trace.data().len() == 21
+            Trace.signal(event)
+            assert poll_stream() == event && !Channel.send([0, 0])
+            Trace.signal(.ChannelOpen)
+            assert poll_stream() == .ChannelOpen
+            assert Channel.send([1, 0, 42])
+            assert poll_stream() == .Idle && Trace.data().len() == 24
+            assert Trace.data()[23] == 42
+            assert Channel.send([0, 0])
+            Trace.answer(.Failed)
+            assert poll_stream() == .Failed && !Channel.send([0, 0])
+        }
+    }
+    for (mtu, mps) in [(22u16, 512u16), (256, 22)] {
+        provide { Cable(mtu, mps), Buffered(2) } {
+            assert poll_stream() == .Failed && !Channel.send([0, 0])
+        }
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Progress {
+    pending: Pending = .{ head: 1, count: 2, limit: 21 },
+    seen: u16 = 0,
+    failed: bool = false,
+}
+
+@derive(Copy)
+priv struct CreditModel { lose_busy: bool = false }
+
+impl verify.Model<Progress, Post> for CreditModel {
+    fn init(_m: Self, mut out: Vec<Progress>) { out.push(Progress {}) }
+    fn actions(_m: Self, _s: Progress, mut out: Vec<Post>) {
+        for action in [Post.Copied, .Busy, .Failed] { out.push(action) }
+    }
+    fn step(m: Self, before: Progress, action: Post) -> Option<Progress> {
+        let s = before
+        if s.failed || s.pending.count == 0 { return .Some(s) }
+        provide { Cable(512, 23) } {
+            Trace.answer(action)
+            let frame: [u8; 256] = [0; 256]
+            frame[0] = if s.pending.head == 1 { 41 } else { 0 }
+            let p = s.pending
+            let ok = submit(mut p, 2, frame)
+            s.failed = !ok
+            s.pending = p
+            s.seen += Trace.data().len().to_u16()
+            if m.lose_busy && action == .Busy { s.pending.offset += 1 }
+            .Some(s)
+        }
+    }
+    fn check(_m: Self, s: Progress, mut broken: Vec<verify.FailureId>) {
+        let p = s.pending
+        let consumed = match p.count { 2 => 0u16, 1 => 43, _ => 45 }
+        if p.head != (p.count + 1) % 2 || s.seen != consumed + p.offset {
+            broken.push(verify.FailureId.invariant("progress", .Custom("skipped or repeated bytes")))
+        }
+    }
+}
+
+test "a credit advances only the bytes the transport copied, across a queue wrap" {
+    let result = verify.spec<CreditModel, Progress, Post>(CreditModel {}).try_explore(.{})
+    result.verdict.assert_proved()
+    assert result.space.is_exhausted() && result.space.states_len() == 9
+    let broken = verify.spec<CreditModel, Progress, Post>(CreditModel { lose_busy: true }).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = broken.verdict
+    assert steps == [Post.Busy]
+}

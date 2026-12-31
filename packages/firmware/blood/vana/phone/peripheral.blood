@@ -14,7 +14,6 @@ pub service Peripheral {
     fn confirm(number: u32) -> bool
     fn subscription() -> Option<u32>
     fn notify() -> bool
-    fn receive(mut bytes: [u8]) -> LinkEvent
     fn stop()
 }
 
@@ -119,7 +118,7 @@ pub fn Sync.command(mut s: Sync, now: u64, text: str) -> vana.console.Reply need
 }
 
 pub fn Sync.poll(mut s: Sync, now: u64, info: Snapshot, product: vana.fit.Product) -> Option<u64>
-    needs { Peripheral, Channel, vana.fit.Source } {
+    needs { Peripheral, Stream, Channel, vana.fit.Source } {
     s.expire(now)
     if !s.active() { return .None }
     if info.used != s.slots {
@@ -136,7 +135,7 @@ pub fn Sync.poll(mut s: Sync, now: u64, info: Snapshot, product: vana.fit.Produc
     }
     let bytes: [u8; 256] = [0; 256]
     for _ in 0..8 {
-        let event = Peripheral.receive(mut bytes)
+        let event = Stream.receive(mut bytes)
         let next = s.stage.advance(event)
         if !next.active() {
             s.end(next)

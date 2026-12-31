@@ -2,9 +2,9 @@
 #include "ble.h"
 #include <stdatomic.h>
 #include <string.h>
-#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "host/ble_hs.h"
 #include "nimble/nimble_port.h"
 #include "services/gap/ble_svc_gap.h"
@@ -18,7 +18,7 @@
 #error "The phone bench requires a single Secure Connections link and channel"
 #endif
 
-enum { PSM = 0x0081, FRAME = 256, RX = 16, TX = 128 };
+enum { PSM = 0x0081, FRAME = 256, RX = 16 };
 static const uint8_t name[] = "Bike Computer";
 static uint32_t revision;
 static atomic_uint ack;
@@ -247,24 +247,19 @@ int32_t board_phone_confirm(uint32_t number)
     return -1;
 }
 
-// The application and NimBLE each produce one queue and consume the other.
-// The lock covers at most one frame copy or detaching the PSRAM on stop.
-// No NimBLE call or allocation runs inside it.
+// Only copied SDUs cross tasks. The host cannot block in an RX callback.
+// TX has one producer and one consumer. Publishing ready hands off the buffer.
 typedef struct {
     uint16_t length;
     uint8_t bytes[FRAME];
 } frame_t;
-typedef struct {
-    frame_t rx[RX], tx[TX];
-    unsigned rx_in, rx_out, tx_in, tx_out;
-    uint16_t offset;
-} buffers_t;
-static buffers_t *buffers;
-static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
+static QueueHandle_t incoming;
+static frame_t outgoing;
+static atomic_bool ready_to_send;
 
 // Only the host task sees a channel pointer, including during teardown.
 static struct ble_l2cap_chan *channel;
-static uint16_t mtu;
+static uint16_t peer_mtu, peer_mps;
 static bool stalled;
 static struct ble_npl_event pump;
 
@@ -284,13 +279,7 @@ static void receive(struct os_mbuf *rx)
     bool ok = frame.length && frame.length <= FRAME && verified(connection) &&
               !os_mbuf_copydata(rx, 0, frame.length, frame.bytes);
     os_mbuf_free_chain(rx);
-    if (ok) {
-        portENTER_CRITICAL(&lock);
-        ok = buffers && buffers->rx_in - buffers->rx_out < RX;
-        if (ok) buffers->rx[buffers->rx_in++ % RX] = frame;
-        portEXIT_CRITICAL(&lock);
-    }
-    if (!ok || arm(channel)) phone_reset();
+    if (!ok || xQueueSend(incoming, &frame, 0) != pdTRUE || arm(channel)) phone_reset();
 }
 
 static int coc(struct ble_l2cap_event *event, void *arg)
@@ -306,10 +295,8 @@ static int coc(struct ble_l2cap_event *event, void *arg)
             phone_reset();
             return BLE_HS_ENOMEM;
         }
-        // Keep each send in one credit so the pool check covers every packet.
-        // The first fragment carries a two-byte SDU length.
-        mtu = info.peer_l2cap_mtu - 2;
-        if (mtu > event->accept.peer_sdu_size) mtu = event->accept.peer_sdu_size;
+        peer_mtu = event->accept.peer_sdu_size;
+        peer_mps = info.peer_l2cap_mtu;
         return 0;
     }
     case BLE_L2CAP_EVENT_COC_CONNECTED:
@@ -344,35 +331,20 @@ static int coc(struct ble_l2cap_event *event, void *arg)
 
 static void transmit(struct ble_npl_event *event)
 {
-    if (!channel || stalled || phase != STREAM) return;
+    if (!channel || stalled || phase != STREAM || !ready_to_send) return;
     // Leave room for control traffic while ACL packets wait for the controller.
     if (os_msys_count() - os_msys_num_free() >= CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT / 2) return;
 
-    uint8_t bytes[FRAME];
-    uint16_t length = 0;
-    portENTER_CRITICAL(&lock);
-    if (buffers && buffers->tx_in != buffers->tx_out) {
-        frame_t *frame = &buffers->tx[buffers->tx_out % TX];
-        length = frame->length - buffers->offset;
-        if (length > mtu) length = mtu;
-        memcpy(bytes, frame->bytes + buffers->offset, length);
-        buffers->offset += length;
-        if (buffers->offset == frame->length) {
-            buffers->offset = 0;
-            buffers->tx_out++;
-        }
-    }
-    portEXIT_CRITICAL(&lock);
-    if (!length || phase != STREAM) return;
     if (!secure(connection)) {
         phone_reset();
         return;
     }
-    struct os_mbuf *tx = ble_hs_mbuf_from_flat(bytes, length);
+    struct os_mbuf *tx = ble_hs_mbuf_from_flat(outgoing.bytes, outgoing.length);
     if (!tx) {
         phone_reset();
         return;
     }
+    ready_to_send = false;
     // IDF 5.5.6 consumes on entry to coc_continue_tx, even on failure.
     // ESTALLED retains this SDU until TX_UNSTALLED. Never resubmit it.
     int rc = ble_l2cap_send(channel, tx);
@@ -403,8 +375,10 @@ int32_t board_phone_start(uint32_t value, uint64_t until_ms, uint8_t *peer, size
     if (until_ms <= now || until_ms - now > INT32_MAX) return -1;
     deadline_ms = until_ms;
     revision = value;
-    buffers = heap_caps_calloc(1, sizeof(*buffers), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!buffers) return -1;
+    static StaticQueue_t queue;
+    static uint8_t storage[RX * sizeof(frame_t)];
+    incoming = xQueueCreateStatic(RX, sizeof(frame_t), storage, &queue);
+    if (!incoming) return -1;
     ble_npl_event_init(&pump, transmit, NULL);
     phase = PAIRABLE;
     if (ble_hs_id_gen_rnd(0, &address) || ble_hs_id_set_rnd(address.val) ||
@@ -418,72 +392,50 @@ int32_t board_phone_start(uint32_t value, uint64_t until_ms, uint8_t *peer, size
     return 0;
 }
 
-int32_t board_phone_next(uint8_t *out, size_t cap)
+int32_t board_phone_next(uint8_t *out, size_t cap, uint16_t *mtu, uint16_t *mps)
 {
-    if (!out || cap < FRAME) {
-        board_phone_stop();
-        return -1;
+    if (!out || cap < FRAME || !mtu || !mps) return -1;
+    if (advance(OPENED, STREAM)) {
+        *mtu = peer_mtu;
+        *mps = peer_mps;
+        return -3;
     }
-    if (advance(OPENED, STREAM)) return -3;
     int p = phase;
-    if (p == OFF || p == STOPPED) return -1;
-    if (p == LOST || p == FAILED) {
-        board_phone_stop();
-        return p == LOST ? -2 : -1;
-    }
+    if (p == OFF || p == STOPPED || p == FAILED) return -1;
+    if (p == LOST) return -2;
     if (p == CLOSED) {
-        portENTER_CRITICAL(&lock);
-        buffers->rx_out = buffers->rx_in;
-        buffers->tx_out = buffers->tx_in;
-        buffers->offset = 0;
-        portEXIT_CRITICAL(&lock);
+        xQueueReset(incoming);
+        ready_to_send = false;
         advance(CLOSED, VERIFIED);
         return -4;
     }
     if (p != STREAM) return 0;
-    int length = 0;
-    portENTER_CRITICAL(&lock);
-    if (buffers->rx_in != buffers->rx_out) {
-        frame_t *frame = &buffers->rx[buffers->rx_out++ % RX];
-        length = frame->length;
-        memcpy(out, frame->bytes, length);
-    }
-    bool pending = buffers->tx_in != buffers->tx_out;
-    portEXIT_CRITICAL(&lock);
-    if (pending) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &pump);
-    return length;
+    if (ready_to_send) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &pump);
+    frame_t frame;
+    if (xQueueReceive(incoming, &frame, 0) != pdTRUE) return 0;
+    memcpy(out, frame.bytes, frame.length);
+    return frame.length;
 }
 
-int32_t board_phone_send(const uint8_t *frame, size_t length)
+int32_t board_phone_send(const uint8_t *bytes, size_t length)
 {
-    if (phase == STREAM && frame && length && length <= FRAME) {
-        portENTER_CRITICAL(&lock);
-        bool room = buffers->tx_in - buffers->tx_out < TX;
-        if (room) {
-            frame_t *slot = &buffers->tx[buffers->tx_in++ % TX];
-            slot->length = length;
-            memcpy(slot->bytes, frame, length);
-        }
-        portEXIT_CRITICAL(&lock);
-        if (room && phase == STREAM) return 0;
-    }
-    board_phone_stop();
-    return -1;
+    if (phase != STREAM || !bytes || !length || length > FRAME) return -1;
+    if (ready_to_send) return 1;
+    outgoing.length = length;
+    memcpy(outgoing.bytes, bytes, length);
+    ready_to_send = true;
+    ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &pump);
+    return 0;
 }
 
 void board_phone_stop(void)
 {
-    if (atomic_exchange(&phase, STOPPED) == STOPPED) return;
-    portENTER_CRITICAL(&lock);
-    buffers_t *old = buffers;
-    buffers = NULL;
-    portEXIT_CRITICAL(&lock);
-    if (!old) return;
+    int previous = atomic_exchange(&phase, STOPPED);
+    if (previous == OFF || previous == STOPPED) return;
     if (ble_gap_adv_active()) {
         int rc = ble_gap_adv_stop();
         if (rc && rc != BLE_HS_EALREADY) ble_hs_sched_reset(rc);
     }
     uint16_t handle = connection;
     if (handle != BLE_HS_CONN_HANDLE_NONE) terminate(handle);
-    heap_caps_free(old);
 }

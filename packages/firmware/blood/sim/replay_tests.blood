@@ -142,6 +142,11 @@ test "foreign slots refuse mounting and two simulator runs share no medium" {
     provide { Memory(8), vana.app.Storage.Ram } { assert Media.dump().len() == 0 }
 }
 
+test "PNG channels match cargo dev screenshot on the C606 light palette" {
+    let pixels = rgb565(b"\x9e\xf7\x5c\x03\x47\x1c").pixels
+    assert pixels[..] == b"\xf6\xf2\xf6\xff\x00\x69\xe6\xff\x18\x89\x39\xff"
+}
+
 test "snapshot text and pixels come from the same paint" {
     provide { CardImage, Memory(8), vana.app.Drives, Screen, std.sys.Stdio.Capture } {
         let app = vana.app.App.empty()

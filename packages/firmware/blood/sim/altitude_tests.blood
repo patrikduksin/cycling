@@ -97,7 +97,6 @@ test "slow motion and implausible grades break the baseline, and FIT clamps belo
         """)?
         let first = vana.app.recorded(1)?
         assert first.samples[1].altitude == .Some(0)
-        // The second filtered height is -5232 dm. The third is -3918 dm.
         assert first.samples[2].altitude == .Some(0)
         assert first.samples[3].altitude == .Some(541)
         assert first.samples[2].gradient_tenths.is_none()

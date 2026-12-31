@@ -88,7 +88,6 @@ priv fn checksum(crc: u32) -> str {
     std.enc.hex_str(bytes)
 }
 
-// Up to 64 (little-endian count, pixel) pairs. The host advances by decoded length.
 priv fn chunk(id: u32, offset: u32, bytes: [u8]) -> vana.console.Reply {
     let runs = std.bytes.Bytes.with_capacity(256)
     let end: u64 = 0

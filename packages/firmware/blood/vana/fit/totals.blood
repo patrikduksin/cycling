@@ -19,7 +19,6 @@ priv fn average(m: Mean) -> u64 requires m.count > 0 {
     (m.sum + m.count / 2) / m.count
 }
 
-// A lap and the session apply the same rules to the same readings.
 priv struct Totals {
     priv time_ms: u64 = 0,
     priv moving_ms: u64 = 0,
@@ -58,8 +57,6 @@ priv fn add_reading(mut t: Totals, ms: u64, s: vana.record.Sample) {
     }
 }
 
-// Altitude codes are fifths of a metre. Follow a trend until the
-// barometer moves more than three metres in the other direction.
 @derive(Copy)
 priv struct Climb {
     priv anchor: Option<u16> = .None,
@@ -82,8 +79,6 @@ priv fn climb(mut c: Climb, altitude: u16) {
 
 priv fn metres(steps: u64) -> u16 { short_value((steps + 2) / 5) }
 
-// Rolling 30-reading power. Keep the sum of fourth powers in f64 so a
-// long ride cannot overflow the largest native integer.
 priv struct Load {
     priv window: [u16; 30] = [0; 30],
     priv sum: u32 = 0,

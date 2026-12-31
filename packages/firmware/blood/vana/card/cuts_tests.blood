@@ -1,7 +1,5 @@
 namespace vana.card
 
-// Fail either or both copies, the two newest checkpoints and either
-// tail record, in every order. Each state runs the real reader.
 @derive(Copy)
 priv struct Cuts {}
 
@@ -29,8 +27,6 @@ impl verify.Model<u32, u32> for Cuts {
         let missing_newest = (damaged & (1 << 7)) != 0
         let sample = (damaged & (1 << 23)) == 0
         let finish = (damaged & (1 << 24)) == 0
-        // A torn newest checkpoint is recoverable only when nothing
-        // written under it remains. The previous checkpoint covers ride 1.
         let uncertain = (missing_newest && sample) || (finish && !sample)
         let reject = no_table || no_super || missing_previous || uncertain
         let result = try recover(.{ damaged })

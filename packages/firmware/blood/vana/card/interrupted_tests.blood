@@ -1,8 +1,5 @@
 namespace vana.card
 
-// Recreate each committed prefix, then cut the next operation at either
-// sector. The fixture has a terminal still due its checkpoint. The new
-// ride ends with an explicit recovery after a reboot.
 @derive(Copy, Eq, Show)
 priv struct Interrupt { priv after: u32, priv cut: Cut }
 
@@ -36,7 +33,6 @@ priv fn attempt(step: u32, action: Interrupt) -> bool needs { Blocks, Write, Pro
         if result.is_err() || written != (if step == 1 { 1 } else { 2 }) { return false }
     } else {
         if result.is_ok() || written != action.after + 1 || mounted.slots() != 7 + step { return false }
-        // The same owner cannot retry, even after a transient fault clears.
         if (try mounted.append(entry)).is_ok() || Probe.writes() != before + written { return false }
     }
     let landed = clean || action.cut == .LostReply || action.cut == .BadReadback

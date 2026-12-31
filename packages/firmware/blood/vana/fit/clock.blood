@@ -1,8 +1,5 @@
 namespace vana.fit
 
-// The first UTC reading in each stretch fixes UTC minus active time.
-// Remember up to eight late fixes so the second pass can backdate them.
-// After those, carry the previous offset until a fix arrives, as in Rust.
 @derive(Copy)
 priv struct Fix { priv stretch: u32 = 0, priv offset: u64 = 0 }
 

@@ -54,7 +54,6 @@ test "foreign or contradictory sealed metadata beats a usable copy" {
     }
     let assert .Err(.Corrupt) = try recover(.{ at: 0, offset: 32 })
     let assert .Err(.Corrupt) = try recover(.{ at: 2, offset: 8 })
-    // One valid older generation is harmless beside the current copy.
     let assert .Ok(_) = try recover(.{ at: 2, offset: 16 })
     let assert .Err(.Io) = try recover(.{ at: 0, io: true })
 }
@@ -66,7 +65,6 @@ test "bad checkpoints, mismatched records and invalid RIDE payloads fail closed"
     for offset in [5u64, 6, 8, 16, 24, 36, 60, 284] {
         let assert .Err(.Corrupt) = try recover(.{ at: 23, offset })
     }
-    // The slot after sequence 11 may have torn. No other hole is legal.
     for i in 4..12 {
         if i == 8 {
             let assert .Ok(_) = try recover(.{ at: i.to_u32() })
@@ -102,8 +100,6 @@ priv fn reseal(mut b: [u8]) {
     std.bytes.store_u32_le_slice(mut b, 508, crc)
 }
 
-// Continue the open ride with individually valid samples up to, then
-// beyond, the writer's mandatory checkpoint at 32 records.
 priv layer Tail(count: u32): Blocks {
     fn sectors() -> u32 { 100 }
     fn read(sector: u32, mut out: [u8]) fails { Error } {

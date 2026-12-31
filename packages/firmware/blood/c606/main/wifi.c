@@ -15,8 +15,6 @@
 #error "The passive Wi-Fi bench requires RAM-only PHY calibration"
 #endif
 
-// Only 4-byte privacy-free radio telemetry crosses the callback boundary.
-// Never copy SSIDs, BSSIDs, MAC addresses, country codes, or credentials.
 enum {
     RECORD_LEN = 4,
     DEPTH = 64,
@@ -152,8 +150,6 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         return;
     }
 
-    // Drain one AP record at a time (zero bulk heap allocation) and discard
-    // identifying fields immediately before enqueueing 4-byte radio telemetry.
     wifi_ap_record_t ap;
     for (uint32_t i = 0; i < MAX_DRAIN; i++) {
         if (esp_wifi_scan_get_ap_record(&ap) != ESP_OK) break;
@@ -180,7 +176,6 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
     (void)esp_wifi_clear_ap_list();
 
     if (xSemaphoreTake(session, portMAX_DELAY) == pdTRUE) {
-        // Completion must survive a full queue.
         if (gen == generation) result = NEXT_DRAINED;
         inflight = false;
         cancel_us = 0;
@@ -249,7 +244,6 @@ int32_t board_wifi_scan(uint32_t dwell_ms)
         xSemaphoreGive(session);
         if (!stale_cancel) return START_PENDING;
 
-        // Self-heal if a cancelled scan did not deliver WIFI_EVENT_SCAN_DONE.
         (void)esp_wifi_scan_stop();
         (void)esp_wifi_clear_ap_list();
         if (xSemaphoreTake(session, pdMS_TO_TICKS(10)) != pdTRUE) return START_BUSY;
@@ -296,7 +290,6 @@ int32_t board_wifi_scan(uint32_t dwell_ms)
 int32_t board_wifi_next(uint8_t *out, size_t capacity)
 {
     if (!reports || !out || capacity < RECORD_LEN) return NEXT_FAILED;
-    // Snapshot first so a final report arriving before completion is never skipped.
     int status = result;
     report_t report;
     if (xQueueReceive(reports, &report, 0) != pdTRUE) return status;

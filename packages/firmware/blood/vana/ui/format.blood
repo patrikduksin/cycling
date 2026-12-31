@@ -1,4 +1,3 @@
-// Zero-allocation stack string formatting for ride metrics and labels.
 namespace vana.ui
 
 @derive(Copy, Eq)
@@ -59,8 +58,6 @@ priv fn buf_to_str(b: FmtBuf) -> str {
     std.text.from_utf8_slice(b.bytes[0u64..b.len.to_u64()]) ?? ""
 }
 
-// Dynamic speed in km/h from `vana.ride.Motion` (mm/s -> tenths of km/h, rounded half-up).
-// Lost and Unknown render as missing "--".
 priv fn fmt_speed(motion: vana.ride.Motion) -> FmtBuf {
     let b = fmt_empty()
     match motion {
@@ -75,14 +72,12 @@ priv fn fmt_speed(motion: vana.ride.Motion) -> FmtBuf {
     b
 }
 
-// Average speed in km/h from `distance_mm` and `active_ms`.
 priv fn fmt_avg_speed(distance_mm: u64, active_ms: u64) -> FmtBuf {
     let b = fmt_empty()
     if active_ms == 0 {
         push_literal(mut b, "--")
         return b
     }
-    // distance_mm / active_ms = m/s; multiply by 36 for tenths of km/h.
     let tenths: u64 = (distance_mm * 36 + active_ms / 2) / active_ms
     push_u64(mut b, tenths / 10)
     push_byte(mut b, '.')
@@ -90,7 +85,6 @@ priv fn fmt_avg_speed(distance_mm: u64, active_ms: u64) -> FmtBuf {
     b
 }
 
-// Kilometres with two decimals below 100 km, one decimal from 100 km onward (matching VANA).
 priv fn fmt_distance(distance_mm: u64) -> FmtBuf {
     let b = fmt_empty()
     let hundredths: u64 = (distance_mm + 5000) / 10000
@@ -112,7 +106,6 @@ priv fn fmt_distance_km(distance_mm: u64) -> FmtBuf {
     b
 }
 
-// Active elapsed time: H:MM:SS.
 priv fn fmt_elapsed(active_ms: u64) -> FmtBuf {
     let b = fmt_empty()
     let secs: u64 = active_ms / 1000
@@ -124,7 +117,6 @@ priv fn fmt_elapsed(active_ms: u64) -> FmtBuf {
     b
 }
 
-// Short duration: MM:SS under an hour, H:MM:SS from an hour.
 priv fn fmt_short_time(ms: u64) -> FmtBuf {
     let b = fmt_empty()
     let secs: u64 = ms / 1000

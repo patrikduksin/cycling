@@ -1,4 +1,3 @@
-// Compact binary VW v2 workout codec, wire-compatible with `vana-domain/src/workout/codec.rs`.
 namespace vana.workout
 
 pub const CODEC_VERSION: u8 = 2

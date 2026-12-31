@@ -1,6 +1,5 @@
 namespace vana.record
 
-// Rust vana_domain::ride::log::encode + commit_word, checked by log::decode.
 priv const BATCH: [u8; 256] = [
     82, 73, 68, 69, 2, 2, 4, 2, 4, 0, 0, 0, 10, 0, 0, 0,
     255, 255, 255, 255, 255, 255, 255, 255, 192, 0, 0, 0, 25, 34, 81, 49,

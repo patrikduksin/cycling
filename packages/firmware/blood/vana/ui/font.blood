@@ -1,4 +1,3 @@
-// 4-bit anti-aliased Nunito glyph metrics and bitmap access over `font_data.blood`.
 namespace vana.ui
 
 @derive(Copy, Eq)
@@ -74,8 +73,6 @@ priv fn unpack_glyph(word: u64) -> Glyph {
     }
 }
 
-// Lookup `ch` in `face`. Maps UTF-8 middle dot (0xc2 0xb7) to `^`, folds lowercase to uppercase
-// for faces without lowercase, and falls back to space when absent.
 priv fn lookup_glyph(face: Face, raw: u8) -> Glyph {
     if raw == 0xc2 {
         return GLYPH_NONE
@@ -102,7 +99,6 @@ priv fn lookup_glyph(face: Face, raw: u8) -> Glyph {
             hi = mid
         }
     }
-    // Space is always entry 0 of every face.
     unpack_glyph(FONT_GLYPHS[hdr.start])
 }
 

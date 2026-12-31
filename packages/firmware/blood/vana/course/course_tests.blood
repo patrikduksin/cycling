@@ -27,8 +27,6 @@ test "course and snapshot stay below 2 KiB and guiding needs no heap" {
     follow_demo()
 }
 
-// vana_domain::ride::course::encode, TEST-1 at latitude -60, crossing
-// +179.999 to -179.999 and turning north by 0.0018 degrees.
 priv const VCRS: [u8; 62] = [
     86, 67, 82, 83, 2, 34, 8, 6, 3, 0, 84, 69, 83, 84, 45, 49,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -106,9 +104,6 @@ test "the turn window excludes distant and gentle bends and includes reversals" 
     assert course.view().cue == .UTurn
 }
 
-// Every edge runs the real step on the first leg. Rebase to 5000 ms after
-// each step. Only the age of a pending departure affects the next decision
-// on this geometry. The six-second edge exercises a gap without a lost fix.
 @derive(Copy, Eq, Hash)
 priv struct State { priv place: Place = .On, priv broken: bool = false }
 

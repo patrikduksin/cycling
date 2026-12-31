@@ -15,7 +15,6 @@ enum { CARD_SECTOR_BYTES = 512, EXT_CSD_CACHE_CTRL = 33, BUSY_TIMEOUT_MS = 500 }
 
 // Internal DMA-capable bounce buffer; caller buffers may be unaligned or in PSRAM.
 static DMA_ATTR uint8_t sector_buf[CARD_SECTOR_BYTES];
-// Keep the write source stable even if a failed transfer is followed by a read.
 static DMA_ATTR uint8_t write_buf[CARD_SECTOR_BYTES];
 static enum { WRITE_UNCHECKED, WRITE_READY, WRITE_FAILED } write_state;
 static sdmmc_card_t card;
@@ -99,7 +98,6 @@ static esp_err_t send_checked(sdmmc_command_t *cmd)
 {
     esp_err_t err = sdmmc_send_cmd(&card, cmd);
     if (err != ESP_OK) return err;
-    // Same R1 mask as the C606 Rust driver in sdmmc_probe.rs.
     if (MMC_R1(cmd->response) & 0xfdffe088u) return ESP_ERR_INVALID_RESPONSE;
     return ESP_OK;
 }

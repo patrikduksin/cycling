@@ -1,7 +1,5 @@
 namespace vana.phone
 
-// Explore two attempts, including every order of disconnect and acknowledgment.
-// The expected receipt comes from the phone's header, never from Session.
 @derive(Copy, Eq, Hash)
 priv struct State {
     priv session: Session,

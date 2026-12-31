@@ -1,6 +1,5 @@
 // Generated deterministically from `packages/firmware/shell/src/rendering/font/faces.rs`
 // (Nunito, SIL Open Font License 1.1, `packages/firmware/shell/fonts/OFL.txt`).
-// Faces: 0=TAG, 1=LABEL, 2=HEADING, 3=DIGITS_26, 4=DIGITS_40, 5=HERO.
 namespace vana.ui
 
 priv const FONT_FACES: [u64; 6] = [

@@ -1,6 +1,5 @@
 namespace vana.companion
 
-// Fixed startup commands. Passive discovery has its own opt-in command.
 priv const GNSS: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 2, 7, 0, 0, 1, 0, 0, 0x89, 0xe5]
 priv const ACK: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 2, 0, 0, 0, 1, 0, 0, 0xc8, 0x2d]
 priv const PROBE_MS: [u64; 4] = [3000, 6000, 12000, 24000]
@@ -84,8 +83,6 @@ pub fn Link.poll(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
     let span = PROBE_MS[link.rx.status.retries.to_u64()]
     let elapsed = now_ms.saturating_sub(link.rx.since)
     if elapsed < span { return .None }
-    // A split frame may be the very activity that disqualifies this ACK.
-    // Allow a short drain interval, then count a truncated frame as loss.
     if link.used != 0 {
         if elapsed < span + 100 && now_ms.saturating_sub(link.last_byte) < 100 { return .None }
         link.used = 0
@@ -129,8 +126,6 @@ priv fn reason(mut rx: Receiver, reason: u8, now: u64) {
     rx.since = now
 }
 
-// A suppressed ACK alone cannot establish that the companion is running.
-// Require the same advancing streams as after a normal startup reason.
 priv fn sample(mut rx: Receiver, index: u64, now: u64) {
     let ready: Phase = match rx.status.power {
         .Suppressed => .AlreadyRunning,

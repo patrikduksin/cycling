@@ -1,7 +1,5 @@
 namespace vana.ble
 
-// Fixtures from vana-domain/src/sensors/ble_profile.rs. Split at every byte
-// boundary, including the middle of the little-endian fields.
 @budget(max_heap_allocs: 0)
 priv fn check_splits(characteristic: u16, value: [u8], expected: Option<Measurement>) {
     for i in 0..=value.len() {

@@ -1,8 +1,5 @@
 namespace vana.companion
 
-// Exhaust every sequence of four probe windows, including polls following
-// suppression, successful writes and ambiguous writes. Replay each prefix on
-// the production Link so the invariant sees actual UART command decisions.
 @derive(Copy, Eq, Hash)
 priv enum Input { Quiet, Loss, Corrupt, Motion, Ant, ShortWrite }
 

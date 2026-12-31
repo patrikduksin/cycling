@@ -6,7 +6,6 @@ pub enum Status { Empty, Waiting, Following, OffCourse, Arrived }
 @derive(Copy, Eq)
 pub enum Cue { Straight, Left, Right, UTurn, Finish }
 
-// The Rust course frame (ride/geo.rs) measures metres from the first point.
 priv const M_PER_E7: f32 = 0.011119508
 
 @derive(Copy)
@@ -103,9 +102,6 @@ priv fn distance(a: Point, b: Point) -> f32 {
     dot(d, d).sqrt()
 }
 
-// Clamp to each finite segment. For overlapping passes prefer the one
-// ridden forward, then the one closest to the previous match. A closed
-// course without heading starts on its outbound leg.
 priv fn nearest(course: Course, here: Point, gap: bool) -> (Vertex, f32, bool) {
     let motion = Point {}
     if course.here is .Some(prev) && !gap && distance(prev, here) >= 2.0 {
@@ -137,8 +133,6 @@ priv fn nearest(course: Course, here: Point, gap: bool) -> (Vertex, f32, bool) {
     (best, squared.sqrt(), against)
 }
 
-// ride/course/nav.rs thresholds. A gap breaks pending confirmation,
-// while a confirmed departure keeps its original rejoin point.
 priv fn advance(place: Place, now: u64, gap: bool, off: f32, remaining: f32, against: bool) -> Place {
     if place == .Arrived || (off <= 25.0 && remaining < 30.0) { return .Arrived }
     if place == .Off && (off > 25.0 || against) { return .Off }
@@ -159,7 +153,6 @@ pub fn Course.step(mut course: Course, now_ms: u64, pos: Option<vana.sensors.Pos
     }
     let here = project(course, fix)
     let gap = now_ms < course.last_ms || now_ms - course.last_ms > 5000
-    // Repainting the same fix cannot turn a wrong-way return into a rejoin.
     if course.place == .Off && !gap && course.here is .Some(prev)
         && prev.x == here.x && prev.y == here.y { return }
     let (near, off, against) = nearest(course, here, gap)
@@ -176,7 +169,6 @@ pub fn Course.step(mut course: Course, now_ms: u64, pos: Option<vana.sensors.Pos
     course.last_ms = now_ms
 }
 
-// turns.rs corner thresholds (60 and 150 degrees), applied at each vertex.
 priv fn corner(a: Point, b: Point, c: Point) -> Cue {
     let incoming = delta(a, b)
     let outgoing = delta(b, c)

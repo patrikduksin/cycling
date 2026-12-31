@@ -95,7 +95,6 @@ test "an uncertain sector beyond the probe blocks start before the overdue check
     }
 }
 
-// Rust format advances the previous sequence by nine and seeds the entire ring.
 priv fn clear_rides(mut image: Vec<u8>, previous: u64) {
     let b: [u8; 512] = [0; 512]
     for i in 2..12 {

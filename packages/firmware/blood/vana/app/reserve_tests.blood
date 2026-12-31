@@ -1,6 +1,5 @@
 namespace vana.app
 
-// Three pending samples and four lap starts can force a two-batch flush.
 @derive(Copy, Eq, Hash)
 priv struct History {
     events: [Change; 7] = [.Sample; 7],

@@ -1,7 +1,5 @@
 namespace vana.record
 
-// A finite journal with a retry loop at every write. Prefix length and
-// whether a gap was observed determine the entire open ride in this model.
 @derive(Copy, Eq, Hash)
 priv struct Prefix {
     priv count: u32 = 0,

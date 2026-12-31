@@ -1,14 +1,6 @@
-# Replay with blood run sim -- scenarios/ble.trace
-# One synthetic link. CONNECT starts or replaces it. DISCONNECT and CANCEL
-# clear readings and baselines. Notifications while disconnected are ignored.
 # BLE HR|CSC <decimal ATT MTU> <one complete value in hex, flags first>
 # The value is 1..min(60, MTU-3) bytes. Invalid events stop replay.
 # HR is 0x2a37 and CSC is 0x2a5b. Counters and 1/1024 s ticks are little endian.
-#
-# On an idle Blood console send only the BLE commands, without timestamps,
-# e.g. CMD 1 VANA BLE CONNECT then CMD 2 VANA BLE HR 23 0048
-# and CMD 3 VANA BLE DISCONNECT. No scan or radio connection is made.
-# Invalid commands return INVALID. Even a 60-byte value fits the 256-byte line.
 0 BLE CONNECT
 0 BLE HR 23 0048
 0 BLE CSC 23 03ffffffffe8fdffffe8fd

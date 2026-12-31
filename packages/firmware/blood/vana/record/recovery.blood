@@ -32,8 +32,6 @@ pub fn Scanner.next_ride_id(scan: Scanner) -> u32 { std.num.max(1, next(scan.las
 pub fn Scanner.accept(mut scan: Scanner, slot: [u8]) -> bool {
     if slot.len() == 256 && erased(slot) { return true }
     let .Some(entry) = decode(slot) else {
-        // Once a valid start identifies this journal, a damaged v2 body is
-        // a gap. Never use that exception for unknown data or another version.
         let known = scan.last_id != 0 && slot.len() == 256 && slot[0..4] == b"RIDE" && slot[4] == 2
         if !known && !torn(slot) { scan.foreign_data = true }
         return reject(mut scan)
@@ -122,8 +120,6 @@ pub fn torn(slot: [u8]) -> bool {
     true
 }
 
-// As in the FIT timeline, cap a sample's elapsed time at 3 s. Hold the
-// last measured speed only up to the pause, never across a resume.
 priv fn advance(mut summary: vana.ride.Summary, at: u64, speed: Option<u32>) {
     if speed is .Some(mm_s) {
         let span = std.num.min(at - summary.active_ms, 3000)
@@ -139,8 +135,6 @@ priv fn observe(mut scan: Scanner, mut ride: Recovery, sample: Sample) {
     if sample.lap is .Some(lap) && lap != .Ride {
         ride.summary.laps = ride.summary.laps.saturating_add(1)
     }
-    // v2 has neither a pause reason nor a wall clock on events. Only a
-    // pair of dated samples spanning a pause can account for its duration.
     if sample.utc_ms is .Some(utc) {
         if scan.resumed && scan.dated is .Some(pair) {
             let (before, active) = pair

@@ -1,7 +1,5 @@
 namespace vana.ble
 
-// Count distinct 16-bit UUIDs, never devices. Continue recognizing all three
-// sensor services after the bounded set fills. No names or addresses survive.
 @derive(Copy)
 priv struct Services {
     priv ids: [u16; 16] = [0; 16],

@@ -3,8 +3,6 @@ namespace vana.phone
 priv const PATH: str = "/api/activities/i12-3.fit"
 priv const START: str = "start=1789000000"
 
-// The Rust reference export in vana.fit for a recovered ride without a clock.
-// Earlier slots are unreadable so a GET must seek to the offered start.
 priv layer Journal: vana.fit.Source {
     fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
         if index < 12 || index > 14 { fail .Read }

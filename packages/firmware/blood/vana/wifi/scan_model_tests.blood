@@ -1,7 +1,5 @@
 namespace vana.wifi
 
-// Model the bounded SDK FIFO (capacity 16) with valid and malformed 4-byte
-// observations. Completion is independent of available queue space.
 @derive(Copy)
 priv struct Fifo {
     priv valid_pending: [bool; 16] = [true; 16],
@@ -71,14 +69,14 @@ priv layer Bench: Radio, Producer {
             }
         }
         if code == 4 {
-            out[0] = 6                // ch6
-            out[1] = 206              // -50 dBm (strong)
+            out[0] = 6
+            out[1] = 206
             out[2] = AUTH_WPA2
             out[3] = 0
             return 4
         }
         if code == 5 {
-            out[0] = 0                // invalid channel -> rejected by observe()
+            out[0] = 0
             out[1] = 206
             out[2] = AUTH_WPA2
             out[3] = 0
@@ -143,8 +141,6 @@ impl verify.Model<History, Input> for Model {
     }
 }
 
-// Reference model: conserve every valid/invalid report, queue overflow drop,
-// bucket partition invariant, cancellation isolation, and failure recovery.
 priv fn agrees(h: History, hide_loss: bool) -> bool needs { Radio, Producer } {
     let s = Scan.new()
     let _ = s.command("WIFI SCAN", 0)
@@ -284,7 +280,6 @@ priv fn agrees(h: History, hide_loss: bool) -> bool needs { Radio, Producer } {
 test "all four-event wifi histories conserve reports, buckets, backpressure and recovery" {
     let sound = verify.spec<Model, History, Input>(Model { hide_loss: false }).try_explore(.{})
     sound.verdict.assert_proved()
-    // 1 + 7 + 49 + 343 + 2401 = 2801 reachable histories
     assert sound.space.states_len() == 2801
     let broken = verify.spec<Model, History, Input>(Model { hide_loss: true }).try_explore(.{})
     verify.breaks("hidden drops", broken.verdict,

@@ -27,8 +27,6 @@ priv struct Table {
     priv rides: Option<Extent> = .None,
 }
 
-// A torn copy can be ignored. A sealed table of another version or
-// geometry makes the whole card foreign, even beside a usable copy.
 priv fn table(b: [u8], size_in_sectors: u64) -> Option<Table> fails { Error } {
     if b[0..15] != b"CYCLING-VOLUMES" || b[15] != 0 || !sealed(b) { return .None }
     let count = std.bytes.load_u16_le(b, 18).to_u64()

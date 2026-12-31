@@ -18,9 +18,6 @@ priv const FORMAT: u32 = 0x00180002
 
 priv fn erased(bytes: [u8]) -> bool { std.slice.all(bytes, { b => b == 255 }) }
 
-// services/src/storage.rs v2. A normal payload fits in the first two
-// program pages. Stream only to establish blankness or verify a longer,
-// unknown record, which must still participate in sequence selection.
 priv fn sector(base: u32) -> Sector needs { Reader } fails { Error } {
     let b: [u8; 512] = [0; 512]
     Reader.read(base, mut b)?

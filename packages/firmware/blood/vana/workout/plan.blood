@@ -1,5 +1,3 @@
-// Structured workouts: steps, repeated blocks, training profile and reference presets.
-// Mirrors `vana-domain/src/workout/{model,fixtures}.rs` and `ride/zones.rs`.
 namespace vana.workout
 
 pub const MAX_STEPS: u64 = 12

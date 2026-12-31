@@ -49,8 +49,6 @@ priv struct Checkpoint {
     priv head: u32 = 0,
 }
 
-// The slot after the newest can be torn. All seven others must form
-// an unbroken run, even just after format (Rust seeds the whole ring).
 priv fn checkpoint(rides: Extent, current: Epoch, strict: bool, mut b: [u8]) -> Checkpoint needs { Blocks } fails { Error } {
     let ring: [Checkpoint; 8] = [Checkpoint {}; 8]
     let newest: u64 = 0
@@ -71,7 +69,6 @@ priv fn checkpoint(rides: Extent, current: Epoch, strict: bool, mut b: [u8]) -> 
     if newest < RING { fail .Corrupt }
     let best = ring[newest % RING]
     let later = best.head
-    // A writer also needs the eighth intact sector before replacing it.
     let span = if strict { RING } else { RING - 1 }
     for age in 1..span {
         let earlier = ring[(newest - age) % RING]
@@ -88,8 +85,6 @@ priv fn checkpoint(rides: Extent, current: Epoch, strict: bool, mut b: [u8]) -> 
     best
 }
 
-// A record must pass both the container seal and the committed RIDE v2
-// decoder. Missing sectors and old epochs are possible ends of the tail.
 priv fn record(c: Catalog, index: u32, mut b: [u8]) -> Option<vana.record.Entry> needs { Blocks } fails { Error } {
     Blocks.read(c.data + index, mut b)?
     if !belongs(b, c.store) { return .None }
@@ -115,7 +110,6 @@ priv fn boundary(scan: Replay, saved: Checkpoint, mut b: [u8]) needs { Blocks } 
         if entry.ride_id != last.ride_id || entry.active_ms != last.active_ms
             || entry.sequence == 0 || entry.sequence >= saved.head || !terminal(entry.kind)
             || last.recovered != (entry.kind == .Recovered) || last.full != (entry.kind == .Full) { fail .Corrupt }
-        // A completed summary omits the sequence. Check its predecessor.
         let .Some(prior) = record(scan.catalog, saved.head - 2, mut b)? else { fail .Corrupt }
         if prior.ride_id != entry.ride_id || prior.sequence != entry.sequence - 1
             || prior.active_ms > entry.active_ms || terminal(prior.kind) { fail .Corrupt }

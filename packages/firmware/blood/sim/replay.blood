@@ -99,7 +99,6 @@ priv fn replay(mut app: vana.app.App, text: str) -> Capture
             continue
         }
 
-        // The next event owns its timestamp. BOOT skips the entire gap.
         let through = if command == "BOOT" || at == now { now } else { at - 1 }
         for requested in pending {
             ticks(mut app, mut now, std.num.min(requested, through), injected)?

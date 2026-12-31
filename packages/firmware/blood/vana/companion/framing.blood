@@ -12,7 +12,6 @@ priv fn crc16(bytes: [u8]) -> u16 {
     crc
 }
 
-// A CRC failure and a recovered frame can arrive on the same byte.
 @derive(Copy)
 pub struct Delivery {
     pub crc_loss: bool = false,
@@ -58,7 +57,6 @@ pub fn Link.push(mut link: Link, now_ms: u64, byte: u8) -> Delivery {
         }
         at += size
     }
-    // Any retained prefix is shorter than its declared size (at most 256).
     if at != 0 {
         link.used -= at
         for i in 0..link.used { link.bytes[i] = link.bytes[at + i] }

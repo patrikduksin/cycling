@@ -65,12 +65,10 @@ priv fn Session.download(mut s: Session, product: vana.fit.Product, start: Optio
             | vana.fit.Error.Changed | vana.fit.Error.TooLarge => return 503,
     }
     if !Transfer.finish() { return 503 }
-    // A failed retry cannot replace the last complete export.
     if receipt is .Some(number) { s.delivery = .Sent(number, written.crc) }
     200
 }
 
-// Read raw query values without form decoding. Reject ambiguous fields.
 priv fn field(query: str, key: str) -> str {
     let value: Option<str> = .None
     let at: u64 = 0

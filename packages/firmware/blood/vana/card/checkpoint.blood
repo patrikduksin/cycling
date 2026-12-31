@@ -13,8 +13,6 @@ priv fn accumulate(mut a: Average, reading: Option<u16>) {
     }
 }
 
-// As in ride/log.rs, keep the sums across a cut and publish the averages
-// only at a terminal. The enclosing sector starts zeroed.
 priv fn encode_summary(ride: Summary, totals: Totals, active_ms: u64, terminal: bool, mut b: [u8]) {
     std.slice.fill(mut b, 0)
     std.bytes.store_u32_le_slice(mut b, 0, ride.ride_id)
@@ -45,7 +43,6 @@ priv fn encode_summary(ride: Summary, totals: Totals, active_ms: u64, terminal: 
     }
 }
 
-// ride/bulk.rs encode_catalog. Invalid/foreign slots are never writable.
 priv fn encode_catalog(scan: Replay, mut b: [u8]) {
     let c = scan.catalog
     b[2] = std.num.min(c.rides, 4).to_u8()

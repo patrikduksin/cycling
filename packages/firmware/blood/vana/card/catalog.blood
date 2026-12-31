@@ -38,10 +38,7 @@ priv struct Replay {
     priv next_id: u32,
     priv sequence: u32 = 0,
     priv totals: Totals = .{},
-    // Preserve all four encoded summaries, including fields the UI never reads.
     priv history: [u8; 288] = [0; 288],
-    // Pause and resume move the committed clock, but the checkpoint's
-    // distance calculation uses the last sample's time.
     priv sampled_ms: u64 = 0,
 }
 

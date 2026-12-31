@@ -10,13 +10,6 @@ ROOT = Path(__file__).resolve().parents[4]
 SRC = ROOT / "packages/firmware/shell/src/rendering/font/faces.rs"
 OUT = ROOT / "packages/firmware/blood/vana/ui/font_data.blood"
 
-# Ordered faces:
-# 0: TAG      (Nunito 800, 14px, cap 11) - field titles, units, status badges
-# 1: LABEL    (Nunito 800, 19px, cap 14) - buttons, card rows, subtitles
-# 2: HEADING  (Nunito 800, 23px, cap 16) - screen titles
-# 3: DIGITS26 (Nunito 700, 22px, cap 20) - secondary readings & elapsed time
-# 4: DIGITS40 (Nunito 700, 34px, cap 30) - primary ride grid readings
-# 5: HERO     (Nunito 700, 65px, cap 57) - hero speed & done distance
 FACES = [
     ("TAG",       " !%-./0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ^"),
     ("LABEL",     " !%-./0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ^abcdefghijklmnopqrstuvwxyz"),
@@ -88,7 +81,6 @@ for name, charset in FACES:
         all_glyphs.append(packed)
     face_meta.append((name, h, cap, top, start_glyph, len(charset)))
 
-# Pack bits into little-endian u64 words.
 while len(all_bits) % 8 != 0:
     all_bits.append(0)
 bit_words = [
@@ -104,8 +96,6 @@ def fmt_u64_table(name: str, vals: list[int], per_line: int = 8) -> str:
     lines.append("]")
     return "\n".join(lines)
 
-# Pack each face header into a u64:
-# bits 0..8: height, 8..16: cap, 16..24: top, 24..40: start_glyph, 40..56: count
 face_words = []
 for name, h, cap, top, start, count in face_meta:
     fw = h | (cap << 8) | (top << 16) | (start << 24) | (count << 40)
@@ -114,7 +104,6 @@ for name, h, cap, top, start, count in face_meta:
 out_lines = [
     "// Generated deterministically from `packages/firmware/shell/src/rendering/font/faces.rs`",
     "// (Nunito, SIL Open Font License 1.1, `packages/firmware/shell/fonts/OFL.txt`).",
-    "// Faces: 0=TAG, 1=LABEL, 2=HEADING, 3=DIGITS_26, 4=DIGITS_40, 5=HERO.",
     "namespace vana.ui",
     "",
     fmt_u64_table("FONT_FACES", face_words, per_line=6),

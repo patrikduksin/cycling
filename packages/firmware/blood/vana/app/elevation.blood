@@ -27,8 +27,6 @@ priv struct Elevation {
     priv gradient_tenths: Option<i16> = .None,
 }
 
-// Follow the Rust odometer clock, independent of the first sample on start
-// or resume. A missing step leaves the filter intact but records a gap.
 priv fn step_elevation(mut e: Elevation, now: u64, pressure: Option<vana.sensors.Pressure>,
                        motion: vana.ride.Motion, recording: bool) {
     let elapsed = now.saturating_sub(e.last_ms)
@@ -56,7 +54,6 @@ priv fn step_elevation(mut e: Elevation, now: u64, pressure: Option<vana.sensors
     if e.base is .Some(base) {
         e.run_mm += speed.to_u64() * std.num.min(elapsed, 3000) / 1000
         if e.run_mm < 30_000 { return }
-        // Local barometric derivative, dh = -8434 * dp / p.
         let grade = (base.to_i64() - p.to_i64()) * 8_434_000_000 / base.to_i64() / e.run_mm.to_i64()
         e.gradient_tenths = if grade >= -400 && grade <= 400 { .Some(grade.to_i16()) } else { .None }
     }

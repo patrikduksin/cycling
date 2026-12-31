@@ -1,7 +1,5 @@
 namespace vana.ride
 
-// One second per edge. Rebase timestamps at ten seconds (the longest hold)
-// and forget cumulative totals, which no control decision reads.
 @derive(Copy, Eq, Hash)
 priv enum Scenario { Free, Lost, End }
 
@@ -88,8 +86,6 @@ impl verify.Model<State, Input> for Controls {
         if ride.lap_ms is .Some(at) {
             ride.lap_ms = if at <= 9000 { .None } else { .Some(at - 1000) }
         }
-        // The model has one qualifying speed per source and phase.
-        // Count consecutive inputs independently of the ride's hold clock.
         let streak: u8 = if !input.automatic { 0 }
             else if motion != state.last_motion || phase != state.phase { 1 }
             else { std.num.min(state.streak + 1, if motion == .Lost { 10 } else { 2 }) }

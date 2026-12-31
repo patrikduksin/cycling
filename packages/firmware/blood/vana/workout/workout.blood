@@ -1,5 +1,3 @@
-// Bounded, zero-heap workout progression player and screen view.
-// Mirrors `vana-domain/src/workout/player.rs`.
 namespace vana.workout
 
 pub const COUNTDOWN_S: u32 = 3

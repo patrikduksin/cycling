@@ -21,8 +21,6 @@ pub struct Settings {
     pub manual: bool = false,
 }
 
-// shell/src/preferences.rs v10. Check field boundaries and padding in
-// place. No connectivity data leaves the borrowed record.
 priv fn zero(bytes: [u8]) -> bool { std.slice.all(bytes, { b => b == 0 }) }
 
 priv fn text_field(field: [u8]) -> bool {
@@ -49,8 +47,6 @@ priv fn envelope(p: [u8]) -> bool {
     p[201] <= 96 && zero(p[202 + p[201].to_u64()..298])
 }
 
-// Five profile bytes, a counted list of five-byte slots, then 21 options.
-// Check slot shape and uniqueness without retaining any identities.
 priv fn current(app: [u8]) -> bool {
     if app.len() < 27 || app[0] != 16 || app[5] > 10 { return false }
     let count = app[5].to_u64()

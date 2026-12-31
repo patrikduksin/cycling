@@ -1,13 +1,9 @@
-# blood run sim -- scenarios/altitude.trace --save /tmp/altitude.ride --fit /tmp/altitude.fit
-# PRESSURE takes hundredths of Pa and signed hundredths of Celsius.
-# AMBIENT takes the companion's smooth light value in its own units.
 0 UTC 1700000000000
 0 PRESSURE 10130000 -1234
 0 AMBIENT 1557
 0 WHEEL 10000
 0 ACT
 2000 WHEEL 10000
-# 18.24 Pa drop over 30 m from the first odometer step gives +5.0%.
 4000 PRESSURE 10128176 -1234
 4000 WHEEL 10000
 4000 SHOW
@@ -17,7 +13,6 @@
 8000 WHEEL 10000
 10000 WHEEL 10000
 12000 WHEEL 10000
-# The 12 s sample still has pressure. The 13 s sample has neither height nor grade.
 13000 SHOW
 13100 ACT
 13200 MOVE

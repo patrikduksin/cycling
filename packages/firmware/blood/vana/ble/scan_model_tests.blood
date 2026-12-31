@@ -1,7 +1,5 @@
 namespace vana.ble
 
-// Model the SDK side of the service with a 16-report FIFO of identical
-// advertisements. Completion is independent of available queue space.
 @derive(Copy)
 priv struct Fifo {
     priv pending: u32 = 0,
@@ -107,8 +105,6 @@ impl verify.Model<History, Input> for Model {
     }
 }
 
-// Compare every production decision with the number of reports still owed.
-// No callbacks may affect a cancelled or completed snapshot.
 priv fn agrees(h: History, hide_loss: bool) -> bool needs { Radio, Producer } {
     let s = Scan.new()
     let _ = s.command("BLE SCAN", 0)

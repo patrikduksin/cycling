@@ -1,5 +1,3 @@
-// Unit tests for vana.ui: bounds safety, band equivalence, RGB565 pixels,
-// semantic Text service capture, no duplicate labels, and zero heap allocations.
 namespace vana.ui
 
 priv struct TextHit {
@@ -135,11 +133,9 @@ test "bounds safety on out-of-range y and short or unaligned pixel slices" {
 
     let short: [u16; 120] = [0x1234; 120]
     paint_band_silent_zero_alloc(screen, 0, mut short)
-    // Slice narrower than one row must stay untouched.
     assert short[0] == 0x1234
     assert short[119] == 0x1234
 
-    // Out-of-bounds y leaves pixels untouched and emits no text.
     let oob: [u16; 1920] = [0x5555; 1920]
     let hits_shared = std.sync.Shared.new_mutex<Vec<TextHit>>([])
     provide { CaptureText(hits_shared) } {
@@ -151,7 +147,6 @@ test "bounds safety on out-of-range y and short or unaligned pixel slices" {
     let hits = unwrap_hits(move hits_shared)
     assert hits.len() == 0
 
-    // Partial bottom band at y = 316 clips cleanly to 4 rows, leaving rows 4..8 untouched.
     let bottom: [u16; 1920] = [0x7777; 1920]
     paint_band_silent_zero_alloc(screen, 316, mut bottom)
     assert bottom[0] == DARK.bg
@@ -263,12 +258,10 @@ test "detail page and light mode paint distinct layouts and palettes" {
     assert has_text(hits_detail.view_of(), "MOVE MAIN")
     assert has_text(hits_detail.view_of(), "35.2")
 
-    // Light mode paints white background (0xffff) while dark mode paints black (0x0000).
     assert px_dark_detail[0] == DARK.bg
     assert px_light_detail[0] == LIGHT.bg
     assert count_non_bg(px_light_detail.view_of(), LIGHT.bg) > 2500
 
-    // Detail page differs visibly from main page.
     let diff: u64 = 0
     for i in 0..px_dark_main.len() {
         if px_dark_main[i] != px_dark_detail[i] {
@@ -410,7 +403,6 @@ test "extreme metric values fit cleanly with no duplicate labels per band" {
     assert has_text(hv, "999.9")
     assert has_text(hv, "99")
 
-    // Verify 1-row bands also match 8-row bands bit-for-bit on extreme values.
     let (px1, hits1) = capture_frame(extreme, 1)
     assert px1.len() == px.len()
     for i in 0..px.len() {

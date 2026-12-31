@@ -12,11 +12,9 @@ pub fn Pressure.new(centi_pa: u32, temperature_centi_c: i16) -> Option<Pressure>
     .Some(.{ centi_pa, temperature_centi_c })
 }
 
-// None invalidates just the malformed page. UART loss invalidates both.
 @derive(Copy, Eq, Show)
 pub enum Report { Pressure(Option<Pressure>), Ambient(Option<u16>), Loss }
 
-// Standard atmosphere at 1100, 1080, ... 300 hPa, as in ride/totals.rs.
 priv const ALTITUDE_DM: [i32; 41] = [
     -6983, -5414, -3821, -2203, -560, 1109, 2805, 4530, 6284, 8069, 9885, 11734, 13618, 15537,
     17494, 19490, 21527, 23606, 25730, 27901, 30122, 32394, 34722, 37107, 39553, 42064, 44644,

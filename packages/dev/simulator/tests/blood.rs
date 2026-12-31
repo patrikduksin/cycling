@@ -1,4 +1,3 @@
-//! Replay the same ride on VANA and, with BLOOD_SIM set, the native Blood simulator.
 use device_api::input::Role;
 use serde_json::{Value, json};
 use shell_simulator::ant::device_type::{HEART_RATE, POWER};
@@ -37,7 +36,6 @@ fn snapshot(sim: &mut Sim, at: u64) -> Value {
             };
         }
     } else {
-        // The recorders can flush full batches at different times during a ride.
         row["slots"] = json!(number("slot"));
     }
     row
@@ -49,7 +47,6 @@ fn reference_ride() {
     let heart = sim.ant_sensor(HEART_RATE, 1).identity;
     let power = sim.ant_sensor(POWER, 2).identity;
     sim.pair(&["HEART RATE", "POWER METER"]);
-    // Let the pairing readings expire. Only the trace sends pages from here.
     sim.ant_sensor(HEART_RATE, 1).silent = true;
     sim.ant_sensor(POWER, 2).silent = true;
     sim.advance(4000);

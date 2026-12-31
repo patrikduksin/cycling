@@ -1,7 +1,5 @@
 namespace vana.companion
 
-// Complete the last byte just before and at each deadline. Every prefix
-// runs through the actual UART framing, decoder, poll and console paths.
 @derive(Copy, Eq, Hash)
 priv enum Arrival { Found, End, Invalid, Short, Corrupt, Loss }
 

@@ -36,7 +36,6 @@ pub fn Writer.from_recovery(recovery: Recovery) -> Writer {
     writer
 }
 
-// The v2 sequence is a wrapping u32, including zero.
 priv fn next(sequence: u32) -> u32 {
     if sequence == std.u32.MAX { 0 } else { sequence + 1 }
 }
@@ -88,7 +87,6 @@ pub fn Writer.push(mut w: Writer, mark: vana.ride.Mark, summary: vana.ride.Summa
     let (kind, state): (Kind, State) = match mark {
         .Start if w.state == .Ready => (.Start, .Running),
         .Lap if w.state == .Running || w.state == .Paused => {
-            // The Rust queue holds four marks, including the initial Ride.
             let limit: u8 = if w.first_sample { 3 } else { 4 }
             if w.pending_laps < limit { w.pending_laps += 1 }
             return .Some(writes)

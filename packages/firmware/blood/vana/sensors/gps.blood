@@ -37,7 +37,6 @@ priv fn since(start: u32, end: u32) -> u32 {
 
 priv fn observe(mut gps: Gps, fix: Fix, now: u64, good: bool, speed: Option<u32>) {
     if gps.latest is .Some(last) && last.fix.epoch == fix.epoch {
-        // GGA may veto an RMC, but a second sentence never extends freshness.
         gps.latest = .Some(Latest { fix, at: last.at, good: good && last.good })
         if !good { restart(mut gps) }
         if !last.good || !good { return }
@@ -104,7 +103,6 @@ priv fn push_fix(mut gps: Gps, fix: Fix) {
     if gps.samples < 3 { gps.samples += 1 }
 }
 
-// WGS-84 local offset, with longitude scaled by cos(midpoint latitude) in Q30.
 priv fn distance_mm(a: Position, b: Position) -> u64 {
     let north = b.lat_e7.to_i64() - a.lat_e7.to_i64()
     let east = b.lon_e7.to_i64() - a.lon_e7.to_i64()

@@ -97,8 +97,6 @@ test "non-immediate, missing, unknown or excess buttons never run" {
     }
 }
 
-// Exhaust the next four operations after ADD. Replay on the same command path
-// as USB, checking that only the first take after a live RUN delivers a press.
 @derive(Copy, Eq, Hash)
 priv enum Action { Run, Take, Close, Expire, Begin }
 

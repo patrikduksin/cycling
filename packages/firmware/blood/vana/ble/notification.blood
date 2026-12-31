@@ -2,7 +2,6 @@ namespace vana.ble
 
 // One scripted GATT notification. Fragments are successive buffers of the
 // SAME value (e.g. an mbuf chain), never bytes from another ATT notification.
-// Match device_api::ble_transport::Packet's 60-byte limit.
 pub struct Notification {
     priv bytes: [u8; 60] = [0; 60],
     priv length: u64,
@@ -16,7 +15,6 @@ pub fn Notification.new(mtu: u16, length: u64) -> Option<Notification> {
 
 pub fn Notification.append(mut n: Notification, fragment: [u8]) {
     if fragment.len() > n.length - n.used {
-        // Poison the whole value. A valid prefix must never become a reading.
         n.length = 0
         n.used = 0
         return

@@ -27,7 +27,6 @@ pub struct Summary {
     pub active_ms: u64,
 }
 
-// The largest message is the session definition (6 + 26 * 3).
 priv struct Writer {
     priv sizing: bool,
     priv bytes: [u8; 84] = [0; 84],
@@ -131,14 +130,14 @@ priv fn Writer.begin(mut w: Writer, data_size: u32, created: u32, id: u32, produ
     ])?
     w.definition(6, 34, [(253, u), (0, u), (1, s), (2, e), (3, e), (4, e)])?
 
-    w.byte(0) // file_id
+    w.byte(0)
     w.byte(4)
     w.short(255)
     w.short(product.fit_id)
     w.word(id)
     w.word(created)
     w.name(product.name)?
-    w.byte(1) // device_info
+    w.byte(1)
     w.word(created)
     w.byte(0)
     w.short(255)
@@ -159,7 +158,6 @@ priv fn Writer.position(mut w: Writer, point: Option<(i32, i32)>) {
 
 priv fn Writer.metrics(mut w: Writer, t: Totals, cm: u32, climb: Climb, before: Climb) {
     w.word(cm)
-    // Without a rider profile only measured work contributes calories.
     w.short(if t.power_ms > 0 { short_value((t.energy_mj + 500000) / 1000000) } else { 0xffff })
     w.short(if t.moving_ms > 0 { short_value(t.distance_mm.saturating_mul(1000) / t.moving_ms) } else { 0xffff })
     w.short(if t.max_speed is .Some(v) { short_value(v.to_u64()) } else { 0xffff })
@@ -187,7 +185,6 @@ priv struct Ride {
     priv active: u64 = 0,
     priv pending: Option<u64> = .None,
     priv previous: u64 = 0,
-    // Only speed and power carry forward to a pause or the finish.
     priv held: Option<vana.record.Sample> = .None,
 }
 
@@ -197,7 +194,6 @@ priv fn Ride.distance(r: Ride, from: u32) -> u32 {
 }
 
 priv fn Ride.account(mut r: Ride, ms: u64, s: vana.record.Sample) {
-    // Limit a gap in the journal to one odometer step.
     let elapsed = std.num.min(ms.saturating_sub(r.previous), 3000)
     r.previous = ms
     add_reading(mut r.total, elapsed, s)
@@ -240,8 +236,6 @@ priv fn trigger(mark: Option<vana.record.Lap>) -> Option<u8> {
     }
 }
 
-// Lap and session share the time, position and metrics layout, except
-// that the session replaces the last position with sport and sub-sport.
 priv fn Writer.summary(mut w: Writer, r: Ride, t: Totals, start: u32, ms: u64, reason: Option<u8>) needs { Sink } fails { Error } {
     let lap = reason.is_some()
     w.byte(if lap { 4 } else { 5 })
@@ -352,7 +346,7 @@ priv fn pass(ride_id: u32, count: u32, product: Product, mut dates: Dates, offse
     let rest = r.active.saturating_sub(r.lap_ms)
     r.close_lap(mut w, 7, rest)?
     w.summary(r, r.total, r.clock.start ?? 0, r.active, .None)?
-    w.byte(6) // activity
+    w.byte(6)
     w.word(r.clock.last)
     w.word(word_value(r.active))
     w.short(1)

@@ -69,7 +69,6 @@ test "ANT control, scan and unknown radio groups preserve a running companion" {
 
 test "smooth light never suppresses startup or qualifies a scan" {
     let link = start()
-    // Rust companion_sensors vectors. Coarse 600 and smooth 1557.
     let light = frame(16, [0xf1, 4, 0x58, 2, 0, 0, 0x15, 6])
     assert feed(mut link, 1, light) is .Some(.Sensor(.Ambient(.Some(1557))))
     let short: [u8; 10] = [0xa5, 6, 0x6f, 0xf1, 4, 16, 0xf1, 4, 0, 0]

@@ -1,6 +1,5 @@
 namespace vana.wifi
 
-// Encode a signed i8 RSSI into its two's-complement byte.
 priv fn rssi_byte(dbm: i32) -> u8 {
     let raw: i32 = if dbm < 0 { dbm + 256 } else { dbm }
     raw.to_u8()
@@ -8,17 +7,11 @@ priv fn rssi_byte(dbm: i32) -> u8 {
 
 test "observations partition valid networks across auth, rssi and channel buckets atomically" {
     let a = Summary {}
-    // ch 1, -60 dBm (strong boundary), open
     assert observe(mut a, [1, rssi_byte(-60), AUTH_OPEN, 0])
-    // ch 6, -61 dBm (medium upper boundary), wpa2
     assert observe(mut a, [6, rssi_byte(-61), AUTH_WPA2, 0])
-    // ch 11, -75 dBm (medium lower boundary), wpa3
     assert observe(mut a, [11, rssi_byte(-75), AUTH_WPA3, 0])
-    // ch 13 (ch_other), -76 dBm (weak boundary), legacy -> other_auth
     assert observe(mut a, [13, rssi_byte(-76), AUTH_LEGACY, 0])
-    // ch 2 (ch_other), +20 dBm (strong max), enterprise -> other_auth
     assert observe(mut a, [2, rssi_byte(20), AUTH_ENTERPRISE, 0])
-    // ch 14 (ch_other), -127 dBm (weak min), unknown -> other_auth
     assert observe(mut a, [14, rssi_byte(-127), AUTH_UNKNOWN, 0])
 
     assert a.valid == 6
@@ -26,16 +19,15 @@ test "observations partition valid networks across auth, rssi and channel bucket
     assert a.strong == 2 && a.medium == 2 && a.weak == 2
     assert a.ch1 == 1 && a.ch6 == 1 && a.ch11 == 1 && a.ch_other == 3
 
-    // Malformed records are rejected without mutating any bucket.
     let before = a
-    assert !observe(mut a, [1, rssi_byte(-50), AUTH_WPA2])              // short
-    assert !observe(mut a, [1, rssi_byte(-50), AUTH_WPA2, 0, 0])        // long
-    assert !observe(mut a, [0, rssi_byte(-50), AUTH_WPA2, 0])           // channel 0
-    assert !observe(mut a, [15, rssi_byte(-50), AUTH_WPA2, 0])          // channel > 14
-    assert !observe(mut a, [6, rssi_byte(-128), AUTH_WPA2, 0])          // rssi < -127
-    assert !observe(mut a, [6, rssi_byte(21), AUTH_WPA2, 0])            // rssi > 20
-    assert !observe(mut a, [6, rssi_byte(-50), 6, 0])                   // unknown auth code
-    assert !observe(mut a, [6, rssi_byte(-50), AUTH_WPA2, 1])           // non-zero flags
+    assert !observe(mut a, [1, rssi_byte(-50), AUTH_WPA2])
+    assert !observe(mut a, [1, rssi_byte(-50), AUTH_WPA2, 0, 0])
+    assert !observe(mut a, [0, rssi_byte(-50), AUTH_WPA2, 0])
+    assert !observe(mut a, [15, rssi_byte(-50), AUTH_WPA2, 0])
+    assert !observe(mut a, [6, rssi_byte(-128), AUTH_WPA2, 0])
+    assert !observe(mut a, [6, rssi_byte(21), AUTH_WPA2, 0])
+    assert !observe(mut a, [6, rssi_byte(-50), 6, 0])
+    assert !observe(mut a, [6, rssi_byte(-50), AUTH_WPA2, 1])
     assert a == before
 }
 
@@ -167,21 +159,16 @@ test "failed scan recovers cleanly on retry and bounds stuck recovery" {
         assert failed.status == "ERROR"
         assert s.status().phase == .Failed && s.status().fault == .RadioError
 
-        // Next WIFI SCAN enters Recovering when cancel transiently fails,
-        // then retries cancel -> Starting (busy once) -> Scanning without hanging.
         Control.set(Script { cancel_fails: 1, scan_busy: 1, next_rc: -1 })
         let rec = s.command("WIFI SCAN", 200)
         assert rec.status == "OK" && s.status().phase == .Recovering
         assert s.command("WIFI SCAN", 205).status == "BUSY"
 
-        // Second poll succeeds cancel -> immediately tries scan -> Busy -> Starting.
         s.poll(210)
         assert s.status().phase == .Starting
-        // Third poll succeeds scan -> Scanning.
         s.poll(215)
         assert s.status().phase == .Scanning && s.status().fault == .None
 
-        // Cancel error during Scanning keeps Scanning and reports ERROR; retry cancel succeeds.
         Control.set(Script { cancel_fails: 1, next_rc: -1 })
         let bad_cancel = s.command("WIFI CANCEL", 220)
         assert bad_cancel.status == "ERROR"
@@ -190,7 +177,6 @@ test "failed scan recovers cleanly on retry and bounds stuck recovery" {
         assert ok_cancel.status == "OK"
         assert s.status().phase == .Cancelled && s.status().fault == .None
 
-        // Stuck cancel during recovery times out at RECOVER_TIMEOUT_MS.
         Control.set(Script { scan_fail: true })
         let _ = s.command("WIFI SCAN", 300)
         assert s.status().phase == .Failed
@@ -207,7 +193,7 @@ test "failed scan recovers cleanly on retry and bounds stuck recovery" {
 test "bad record length or radio error aborts scan cleanly and cancels radio" {
     provide { Scripted } {
         let s = Scan.new()
-        Control.set(Script { next_rc: 3 }) // invalid byte length != 4
+        Control.set(Script { next_rc: 3 })
         assert s.command("WIFI SCAN", 0).status == "OK"
         assert s.status().phase == .Scanning
         s.poll(10)
@@ -233,7 +219,6 @@ test "full queue drains before completion, reports backpressure, and new scan re
         assert reply.status == "OK"
         assert reply.data == "passive=done fault=none backpressure=saturated reports=16 dropped=4 invalid=0 valid=16 open=0 wpa2=16 wpa3=0 other=0 strong=16 mid=0 weak=0 ch1=0 ch6=16 ch11=0 ch_other=0"
 
-        // New scan clears prior counts, buckets, and drops; watchdog times out stuck scan.
         assert s.command("WIFI SCAN", 200).status == "OK"
         let fresh = s.status()
         assert fresh.reports == 0 && fresh.drops == 0 && fresh.summary.valid == 0 && fresh.backpressure == .Clear
@@ -241,7 +226,6 @@ test "full queue drains before completion, reports backpressure, and new scan re
         assert s.status().phase == .Failed && s.status().fault == .ScanTimeout
         assert s.command("WIFI SCAN", 12201).status == "OK"
 
-        // Actively draining queued reports at the scan timeout finishes Done instead of false timeout.
         Producer.burst(true)
         Producer.complete()
         s.poll(24201)

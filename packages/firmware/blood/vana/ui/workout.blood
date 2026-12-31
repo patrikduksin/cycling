@@ -1,4 +1,3 @@
-// Rider-ready VANA C606 training screen painted in 240x8 RGB565 bands.
 namespace vana.ui
 
 priv fn zone_color(zone: u8, theme: Theme, light: bool) -> u16 {

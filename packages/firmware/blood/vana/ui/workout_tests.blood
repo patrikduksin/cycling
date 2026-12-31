@@ -1,5 +1,3 @@
-// Unit tests for `vana.ui.paint_workout`: bounds safety, band equivalence,
-// semantic Text capture, Dark/Light themes, all workout states and zero heap allocs.
 namespace vana.ui
 
 priv fn capture_workout_frame(screen: Screen, training: vana.workout.View, band_rows: u32) -> (Vec<u16>, Vec<TextHit>) {
@@ -115,13 +113,11 @@ test "workout active screen shows target band, compliance, countdown, next step 
     assert has_text(hv, "VO2 MAX 5X3")
     assert has_text(hv, "Z5")
 
-    // Under-target shows PUSH; over-target shows EASE.
     let (_, low_hits) = capture_workout_frame(screen, active_vo2_view(210), 8)
     assert has_text(low_hits.view_of(), "PUSH")
     let (_, hi_hits) = capture_workout_frame(screen, active_vo2_view(340), 8)
     assert has_text(hi_hits.view_of(), "EASE")
 
-    // Light theme uses white background while painting colored bands and bars.
     let light_screen = sample_recording(.Ready, false, true)
     let (lpx, lhits) = capture_workout_frame(light_screen, on_target, 8)
     assert_no_duplicate_hits(lhits.view_of())
@@ -131,20 +127,17 @@ test "workout active screen shows target band, compliance, countdown, next step 
 test "workout screen renders empty, ready, paused, done, open, heart, cadence and storage alerts" {
     let screen = sample_recording(.Ready, false, false)
 
-    // Empty state.
     let (_, empty_hits) = capture_workout_frame(screen, vana.workout.Workout.new().view(), 8)
     assert_no_duplicate_hits(empty_hits.view_of())
     assert has_text(empty_hits.view_of(), "No workout")
     assert has_text(empty_hits.view_of(), "248")
 
-    // Ready state falls back to live Screen power reading when Workout hasn't been sampled yet.
     let ready_view = vana.workout.Workout.from_preset(.Vo2Max).view()
     let (_, ready_hits) = capture_workout_frame(screen, ready_view, 8)
     assert_no_duplicate_hits(ready_hits.view_of())
     assert has_text(ready_hits.view_of(), "READY")
     assert has_text(ready_hits.view_of(), "248")
 
-    // Paused state + volatile storage pill.
     let pw = vana.workout.Workout.from_preset(.Vo2Max)
     let _ = pw.step(vana.ride.Summary { phase: .Recording }, .Some(.Start))
     let _ = pw.step(vana.ride.Summary { phase: .Paused, active_ms: 10_000 }, .Some(.Pause))
@@ -153,7 +146,6 @@ test "workout screen renders empty, ready, paused, done, open, heart, cadence an
     assert has_text(pause_hits.view_of(), "PAUSED")
     assert has_text(pause_hits.view_of(), "RAM ONLY")
 
-    // Done state.
     let dw = vana.workout.Workout.from_preset(.FtpRamp)
     let _ = dw.skip()
     let _ = dw.skip()
@@ -162,7 +154,6 @@ test "workout screen renders empty, ready, paused, done, open, heart, cadence an
     assert has_text(done_hits.view_of(), "WORKOUT DONE")
     assert has_text(done_hits.view_of(), "2/2")
 
-    // Heart / Cadence / Open / Distance labels.
     let assert .Ok(mix) = try vana.workout.Plan.build("MIX", [
         vana.workout.Step { intensity: .Work, length: .Open, target: .HeartZone(3) },
         vana.workout.Step { intensity: .Work, length: .Distance(1500), target: .Cadence { low: 85, high: 95 } },

@@ -27,7 +27,6 @@ pub fn Sensors.notify(mut s: Sensors, now: u64, measurement: vana.ble.Measuremen
     }
 }
 
-// Repeated crank events leave the baseline intact; only a plausible rate refreshes the gauge.
 priv fn pedal(mut link: Ble, now: u64, count: u16, ticks: u16) {
     let .Some((last, time, at)) = link.crank else {
         link.crank = .Some((count, ticks, now))

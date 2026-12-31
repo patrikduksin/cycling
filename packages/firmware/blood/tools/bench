@@ -39,7 +39,6 @@ def measure(root, profile):
     samples = {"no-op": [], "home": [], "home + workout": []}
     for _ in range(5):
         for case, rows in samples.items():
-            # Fresh labels prevent object cache hits from previous runs.
             labels = []
             if case != "no-op":
                 home = "Ready " + secrets.token_hex(4)

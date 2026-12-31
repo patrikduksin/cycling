@@ -1,8 +1,5 @@
 namespace vana.fit
 
-// Start from one dated stretch. Each edge resumes for two one-second
-// samples. Earlier stretches' late fixes only occupy slots in the plan.
-// Ten resumes reach the backdating limit and continue past it.
 @derive(Copy, Eq, Hash)
 priv struct State {
     priv resumes: u32 = 0,

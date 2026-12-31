@@ -45,8 +45,6 @@ priv fn resembles(bytes: [u8], tag: [u8]) -> bool {
     matches >= 3
 }
 
-/// Allocating RIDES does not erase its contents. Only use this predicate
-/// beyond a proven log tail. Reject a recognizable journal even if torn.
 priv fn reusable(b: [u8], store: u64) -> bool {
     if zero(b) || std.slice.all(b, { byte => byte == 255 }) { return true }
     if resembles(b, b"SLOG") || resembles(b[32..], b"RIDE") || sealed(b)
@@ -56,8 +54,6 @@ priv fn reusable(b: [u8], store: u64) -> bool {
     !(b[4] == 3 && b[5] == 2 && std.bytes.load_u16_le(b, 6) == 256)
 }
 
-// Rust clear changes stores and advances the checkpoint sequence by RING + 1.
-// Records carry the preceding checkpoint sequence, never the generation.
 priv fn check_free(b: [u8], index: u32, current: Epoch, saved: Checkpoint) fails { Error } {
     if reusable(b, current.store) { return }
     let store = std.bytes.load_u64_le(b, 8)
@@ -105,8 +101,6 @@ priv fn save(scan: Replay, previous: Checkpoint) -> Checkpoint needs { Blocks, W
     Checkpoint { sequence, head: scan.catalog.slots }
 }
 
-// Only explicit recovery walks the open ride. The raw scanner checks pause
-// transitions that the Rust catalog omits. Replay rebuilds its sample totals.
 priv fn check_open(scan: Replay, saved: Checkpoint, end: vana.record.Entry, mut b: [u8]) needs { Blocks } fails { Error } {
     let .Some(ride) = scan.catalog.open else { fail .Corrupt }
     let first = scan.catalog.slots - scan.sequence
@@ -138,7 +132,6 @@ pub fn Log.append(mut log: Log, entry: vana.record.Entry) needs { Blocks, Write 
 
     let at = log.scan.catalog.data + index
     let b: [u8; 512] = [0; 512]
-    // A changed layout or epoch invalidates every address in this handle.
     let rides = volume(true)?
     if rides.start != log.scan.catalog.start || rides.sectors != log.scan.catalog.sectors { fail .Corrupt }
     let current = epoch(rides, true, mut b)?
@@ -154,8 +147,6 @@ pub fn Log.append(mut log: Log, entry: vana.record.Entry) needs { Blocks, Write 
         check_free(b, index + 1, current, log.saved)?
         following = .Some(std.hash.crc32c(b))
     }
-    // A checkpoint shifts the next mount's probe. Prove the newly exposed
-    // sectors now, including the checkpoint after a recovery terminal.
     let end = index + (if terminal(entry.kind) { 1 } else { 2 })
     let reach = std.num.min(log.capacity(), end.saturating_add(2 * REPLAY))
     while log.checked < reach {

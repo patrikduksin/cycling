@@ -192,7 +192,6 @@ test "repeated BLE crank events during a coast cannot manufacture cadence after 
         s.notify(now, .Csc { wheel: .None, crank: .Some((2, 2048)) }, 2136)
     }
     assert s.cadence_tenths(61000) is .None
-    // 64.5 s after the last real crank event: 16-bit 1/1024 s ticks wrapped by +512.
     s.notify(65500, .Csc { wheel: .None, crank: .Some((3, 2560)) }, 2136)
     assert s.cadence_tenths(65500) is .None
     s.notify(66500, .Csc { wheel: .None, crank: .Some((4, 3584)) }, 2136)

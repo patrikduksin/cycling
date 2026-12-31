@@ -45,7 +45,6 @@ priv fn exchange(mut session: vana.phone.Session, line: vana.console.Line, file:
     response
 }
 
-/// One preauthorized, local connection. Closing stdin ends the session.
 priv fn phone(medium: vana.phone.Medium, slots: u32, file: str)
     needs { vana.fit.Source, std.sys.Stdio, std.sys.Fs } fails { vana.fit.Error, std.sys.IoError } {
     let session = vana.phone.Session.latest(medium, slots, 1)?

@@ -1,5 +1,3 @@
-// VANA Night (dark) and Day (light) RGB565 palettes, matching
-// `packages/firmware/vana-draw/src/theme/{dark,light}.rs`.
 namespace vana.ui
 
 @derive(Copy, Eq)
@@ -25,53 +23,51 @@ priv struct Theme {
 }
 
 priv const DARK: Theme = Theme {
-    bg: 0x0000,      // #000000
-    text: 0xffff,    // #ffffff
-    sub: 0x8c72,     // #8e8e93
-    rule: 0x39c7,    // #3a3a3c
-    card: 0x18e3,    // #1c1c1e
-    raised: 0x2965,  // #2c2c2e
-    off: 0x4a49,     // #48484a
-    focus: 0x0c3f,   // #0a84ff
-    on_fill: 0x0000, // #000000
-    on_tone: 0xffff, // #ffffff
-    speed: 0x669f,   // #64d2ff
-    power: 0xfea1,   // #ffd60a
-    heart: 0xf9ac,   // #ff375f
-    cadence: 0x368b, // #30d158
-    good: 0x368b,    // #30d158
-    warn: 0xfce1,    // #ff9f0a
-    bad: 0xfa27,     // #ff453a
-    info: 0x0c3f,    // #0a84ff
+    bg: 0x0000,
+    text: 0xffff,
+    sub: 0x8c72,
+    rule: 0x39c7,
+    card: 0x18e3,
+    raised: 0x2965,
+    off: 0x4a49,
+    focus: 0x0c3f,
+    on_fill: 0x0000,
+    on_tone: 0xffff,
+    speed: 0x669f,
+    power: 0xfea1,
+    heart: 0xf9ac,
+    cadence: 0x368b,
+    good: 0x368b,
+    warn: 0xfce1,
+    bad: 0xfa27,
+    info: 0x0c3f,
 }
 
 priv const LIGHT: Theme = Theme {
-    bg: 0xffff,      // #ffffff
-    text: 0x0000,    // #000000
-    sub: 0x39c7,     // #3a3a3c
-    rule: 0xc639,    // #c7c7cc
-    card: 0xf79e,    // #f2f2f7
-    raised: 0xe73d,  // #e5e5ea
-    off: 0xd69a,     // #d1d1d6
-    focus: 0x035c,   // #0069e7
-    on_fill: 0x0000, // #000000
-    on_tone: 0xffff, // #ffffff
-    speed: 0x0000,   // #000000 (day look: black numerals on white)
-    power: 0x0000,   // #000000
-    heart: 0x0000,   // #000000
-    cadence: 0x0000, // #000000
-    good: 0x1c47,    // #1f8a3b
-    warn: 0xb2a0,    // #b55500
-    bad: 0xd002,     // #d70015
-    info: 0x035c,    // #0069e7
+    bg: 0xffff,
+    text: 0x0000,
+    sub: 0x39c7,
+    rule: 0xc639,
+    card: 0xf79e,
+    raised: 0xe73d,
+    off: 0xd69a,
+    focus: 0x035c,
+    on_fill: 0x0000,
+    on_tone: 0xffff,
+    speed: 0x0000,
+    power: 0x0000,
+    heart: 0x0000,
+    cadence: 0x0000,
+    good: 0x1c47,
+    warn: 0xb2a0,
+    bad: 0xd002,
+    info: 0x035c,
 }
 
 priv fn theme_for(light: bool) -> Theme {
     if light { LIGHT } else { DARK }
 }
 
-// Blend RGB565 `fg` over `bg` using 4-bit coverage `cov` in 0..=15.
-// Exact integer channel blend matching `firmware_shell::rendering::font::mix`.
 @inline(always)
 priv fn mix565(fg: u16, bg: u16, cov: u8) -> u16 {
     if cov == 0 {

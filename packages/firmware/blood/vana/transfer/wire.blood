@@ -1,7 +1,5 @@
 namespace vana.transfer
 
-// The Rust host requires a 4096-byte protocol limit in HELLO. Only RIDES_READ
-// takes a body here. Drain larger bodies without buffering or interpreting them.
 priv const HEADER: u64 = 36
 priv const MAX_PAYLOAD: u32 = 4096
 priv const HELLO: u16 = 1

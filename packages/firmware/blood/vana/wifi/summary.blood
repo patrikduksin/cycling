@@ -1,7 +1,5 @@
 namespace vana.wifi
 
-// Aggregate-only passive 2.4 GHz network counts and buckets.
-// No SSIDs, BSSIDs, MAC addresses, credentials, or peer identities survive.
 @derive(Copy, Eq)
 pub struct Summary {
     pub valid: u32 = 0,
@@ -26,8 +24,6 @@ priv const AUTH_WPA3: u8 = 3
 priv const AUTH_ENTERPRISE: u8 = 4
 priv const AUTH_UNKNOWN: u8 = 5
 
-// Validate one 4-byte observation [channel, rssi_i8, auth_class, flags] and
-// commit it atomically to all three bucket partitions (auth, RSSI, channel).
 priv fn observe(mut a: Summary, bytes: [u8]) -> bool {
     if bytes.len() != RECORD_LEN { return false }
     let channel = bytes[0]

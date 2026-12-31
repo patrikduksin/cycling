@@ -1,7 +1,5 @@
 namespace vana.card
 
-// Only sealed records in unused RIDES sectors and the rotating checkpoint
-// may ever reach Write. Keep the disk alive across mounts and failures.
 @derive(Copy, Eq, Show)
 priv enum Cut { Clean, Cancel, Torn, LostReply, BadReadback }
 
@@ -117,9 +115,6 @@ priv fn append_one(mut log: Log, entry: vana.record.Entry) needs { Blocks, Write
     log.append(entry)?
 }
 
-// Rust Bulk::append + Scanner::accept_slot + Bulk::checkpoint on the same
-// entries and seed as fixture. The seal covers all 508 bytes, including
-// the open sample clock, counters, sums, averages and rotated history.
 priv fn rust_checkpoint(sequence: u64, crc: u32) needs { Blocks } {
     let b: [u8; 512] = [0; 512]
     let assert .Ok(_) = try Blocks.read(4 + (sequence % 8).to_u32(), mut b)
@@ -156,7 +151,6 @@ test "Rust fixture continues through a periodic checkpoint, reboot and ring wrap
         let assert .Ok(done) = try Log.open()
         assert done.slots() == 56 && done.rides() == 10 && done.next_ride_id() == 11
         assert done.last() == again.last() && done.recovery().is_none()
-        // Fingerprint the Rust image without the sectors' own CRCs.
         let raw: [u8; 512] = [0; 512]
         let crc: u32 = 0
         for sector in 0..100 {

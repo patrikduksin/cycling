@@ -3,7 +3,6 @@ namespace sim
 test "wrapped CSC and wide HR survive replay and journal commit at sensor precision" {
     provide { CardImage, Memory(16), vana.app.Drives, Screen, std.sys.Stdio.Capture } {
         let app = vana.app.App.empty()
-        // 1 turn in 1000 ticks = 61.44 rpm. The display rounds to 61.
         let _ = replay(mut app, "0 BLE CONNECT\n0 BLE HR 23 012c01\n0 BLE CSC 23 03ffffffffe8fdffffe8fd\n1000 BLE CSC 23 0301000000e8010000d001\n1000 ACT\n1010 SHOW\n1100 BLE DISCONNECT\n2100 ACT\n")?
         let rows = std.sys.Stdio.Capture.stdout_text()?
         assert rows.contains("\"cadence_rpm\":61")

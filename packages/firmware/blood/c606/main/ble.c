@@ -12,7 +12,6 @@
 #error "The passive bench requires RAM-only PHY calibration and NimBLE storage"
 #endif
 
-// Only legacy AD bytes cross the callback boundary. Never copy a peer address.
 enum { MAX_AD = 31, DEPTH = 16, PENDING = -1, DRAINED = -2, FAILED = -3 };
 typedef struct {
     uint8_t length;
@@ -31,12 +30,10 @@ static atomic_bool synced;
 
 static int gap(struct ble_gap_event *event, void *token)
 {
-    // Only the app starting a NEW scan can contend with the host task.
     // NimBLE can have released its own lock before calling a cancelled callback.
     if (xSemaphoreTake(session, 0) != pdTRUE) return 0;
     if ((uintptr_t)token == generation) {
         if (event->type == BLE_GAP_EVENT_DISC_COMPLETE) {
-            // Completion must survive a full queue.
             result = event->disc_complete.reason == 0 ? DRAINED : FAILED;
         } else if (event->type == BLE_GAP_EVENT_DISC) {
             report_t report = {.length = event->disc.length_data};
@@ -97,7 +94,6 @@ int32_t board_ble_scan(uint32_t duration_ms)
 int32_t board_ble_next(uint8_t *out, size_t capacity)
 {
     if (!reports || capacity < MAX_AD) return FAILED;
-    // Snapshot first so a final report arriving before completion is never skipped.
     int status = result;
     report_t report;
     if (xQueueReceive(reports, &report, 0) != pdTRUE) return status;

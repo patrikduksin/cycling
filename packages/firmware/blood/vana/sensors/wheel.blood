@@ -52,7 +52,6 @@ priv fn receive(mut wheel: Wheel, event: Revolution, mm: u64, stopped: bool, mas
     wheel.dropout = false
 }
 
-// Only repeats prove the wheel hasn't turned. Silence cannot establish a stop.
 priv fn wheel_motion(wheel: Wheel, now: u64, mm: u64) -> vana.ride.Motion {
     let .Some(prev) = wheel.previous else { return .Unknown(.Wheel) }
     let age = now.saturating_sub(prev.at)

@@ -1,5 +1,3 @@
-// Formal model checks for `vana.workout` using `pkg/verify` (exhaustive BFS safety,
-// temporal liveness, and mutant counterexample witnesses).
 namespace vana.workout
 
 @derive(Copy, Eq, Hash)
@@ -39,14 +37,12 @@ priv struct ModelSpec {
 priv fn bounded_plan(timed_only: bool) -> Plan {
     let p = Plan { name: Name.from_str("MODEL") }
     if timed_only {
-        // 3 played steps: 2s timed + 2x 100m distance (covers timed, distance, repeated block).
         p.step_count = 2
         p.block_count = 1
         p.steps[0] = Step { intensity: .Warmup, length: .Time(2), target: .Watts { low: 150, high: 200 } }
         p.steps[1] = Step { intensity: .Work, length: .Distance(100), target: .HeartZone(3) }
         p.blocks[0] = Block { first: 1, len: 1, count: 2 }
     } else {
-        // 4 played steps: 2s timed + 100m distance + manual open + 1s cooldown.
         p.step_count = 4
         p.steps[0] = Step { intensity: .Warmup, length: .Time(2), target: .Watts { low: 150, high: 200 } }
         p.steps[1] = Step { intensity: .Work, length: .Distance(100), target: .HeartZone(3) }

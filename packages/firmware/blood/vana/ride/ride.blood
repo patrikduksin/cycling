@@ -80,8 +80,6 @@ pub fn Ride.step(mut ride: Ride, now_ms: u64, action: Action, motion: Motion, au
                 }
                 ride.sample_ms = now
                 if mark.is_none() {
-                    // Charge distance for the actual elapsed time but keep
-                    // sampling on the start/resume clock after a late frame.
                     ride.interval_ms = now - interval % 1000
                     return .Some(.Sample)
                 }

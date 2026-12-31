@@ -76,6 +76,26 @@ test "route and workout pages share controls and the recorder" {
     }
 }
 
+test "a new ride keeps the selected course and starts matching again after arrival" {
+    provide { CardImage, vana.app.Ram(32), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, """
+            0 COURSE DEMO
+            0 ACT
+            20 NMEA $$GNRMC,123519.00,A,0000.216,N,00000.162,E,022.4,084.4,301226,,,A*45
+            100 ACT
+            200 MOVE
+            300 ACT
+            400 ACT
+            500 NMEA $$GNRMC,123520.00,A,0000.054,N,00000.000,E,022.4,084.4,301226,,,A*4e
+        """)?
+        assert app.route().status == .Arrived
+        assert app.pass(600, .Button(.Act))? == .Some(.Start)
+        let route = app.route()
+        assert route.status == .Following && route.progress_m == 100 && route.total_m == 700
+    }
+}
+
 test "an unexpected full medium or an unused write fault fails the replay" {
     provide { CardImage, vana.app.Ram(1), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
         let app = vana.app.App.empty()

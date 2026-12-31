@@ -34,6 +34,13 @@ pub struct Course {
 pub fn Course.new() -> Course { Course {} }
 pub fn Course.loaded(course: Course) -> bool { course.line.len() > 1 }
 
+pub fn Course.restart(mut course: Course) {
+    course.place = .On
+    course.last_ms = 0
+    course.here = .None
+    course.matched = .{}
+}
+
 /// Synthetic north, east, north dogleg at the equator.
 pub fn Course.demo() -> Course {
     let course = start(.{ lat_e7: 0, lon_e7: 0 })

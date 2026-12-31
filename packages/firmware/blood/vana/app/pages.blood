@@ -33,7 +33,10 @@ pub fn App.route(app: App) -> vana.course.View { app.course.view() }
 pub fn App.training(app: App) -> vana.workout.View { app.training.view() }
 
 priv fn follow(mut app: App, mark: Option<vana.ride.Mark>) {
-    if app.course.loaded() { app.course.step(app.last_ms, app.sensors.position(app.last_ms)) }
+    if app.course.loaded() {
+        if mark == .Some(.Start) { app.course.restart() }
+        app.course.step(app.last_ms, app.sensors.position(app.last_ms))
+    }
     if !app.training.loaded() { return }
     if mark == .Some(.Sample) {
         let r = vana.workout.Reading { power_w: app.power(), heart_bpm: app.heart(), cadence_rpm: app.cadence() }

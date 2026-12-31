@@ -13,8 +13,9 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build(root, profile):
+def build(root, profile, *extra):
     command = ["./build"] + (["--release"] if profile == "release" else [])
+    command.extend(extra)
     start = time.monotonic()
     result = subprocess.run(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     elapsed = time.monotonic() - start
@@ -84,20 +85,27 @@ def measure(root, profile):
 def check_link_flags(root):
     cmake = root / "c606/CMakeLists.txt"
     original = cmake.read_text()
-    build(root, "dev")
-    binary, = (root.parents[2] / ".local/blood/dev").glob("*.bin")
-    before = binary.read_bytes()
+    local = root.parents[2] / ".local"
+    saved = local / "original"
+    build(root, "dev", "--out", saved)
+    binary, = (local / "blood/dev").glob("*.bin")
+    snapshot = saved / binary.name
+    before = snapshot.read_bytes()
+    if not snapshot.with_suffix(".map").is_file() or snapshot.with_suffix(".elf").read_bytes() != binary.with_suffix(".elf").read_bytes():
+        raise SystemExit("Missing or stale ELF or map in private build")
     for value in (624, 625, None):
         extra = f'\nidf_toolchain_add_flags(LINK_OPTIONS "-Wl,--defsym=probe_link={value}")\n' if value else ""
         cmake.write_text(original + extra)
         build(root, "dev")
+        if snapshot.read_bytes() != before:
+            raise SystemExit("A relink changed the private image")
         symbols = subprocess.check_output(["xtensa-esp32s3-elf-nm", binary.with_suffix(".elf")], text=True)
         found = re.search(r"^([0-9a-f]+) A probe_link$", symbols, re.MULTILINE)
         if (int(found[1], 16) if found else None) != value:
             raise SystemExit(f"Stale linker flags for probe_link={value}")
     if binary.read_bytes() != before:
         raise SystemExit("Reverting the linker flag did not restore the app")
-    print("dev linker flag change and reversal verified")
+    print("dev linker flag change, reversal and private image verified")
 
 
 if __name__ == "__main__":

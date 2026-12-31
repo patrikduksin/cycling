@@ -134,7 +134,7 @@ def compile_blood(out, profile, target):
         update(out / name, (stage / name).read_bytes())
 
 
-def build(out, profile):
+def build(out, profile, snapshot):
     started = time.monotonic()
     device = tomllib.loads(MANIFEST.read_text())
     chip = device["build"]["chip"]
@@ -149,6 +149,8 @@ def build(out, profile):
     # would otherwise leave the packaging step up to date.
     if not binary.exists():
         (out / ".bin_timestamp").unlink(missing_ok=True)
+    if snapshot and not binary.with_suffix(".map").exists():
+        binary.with_suffix(".elf").unlink(missing_ok=True)
     subprocess.run(["ninja", "-C", out, "-j", "8", "app"], check=True)
     image = binary.read_bytes()
     if not 0x120 + 32 <= len(image) <= cap or image[0] != 0xe9:
@@ -161,6 +163,16 @@ def build(out, profile):
     with binary.with_suffix(".elf").open("rb") as elf:
         if image[0xb0:0xd0] != hashlib.file_digest(elf, "sha256").digest():
             sys.exit("Application image does not match linked ELF")
+    if snapshot:
+        # Snapshot while holding the build lock. A later relink replaces these files.
+        try:
+            snapshot.mkdir(mode=0o700)
+        except FileExistsError:
+            sys.exit(f"Output directory already exists: {snapshot}")
+        for suffix in (".elf", ".map", ".bin"):
+            source = binary.with_suffix(suffix)
+            shutil.copyfile(source, snapshot / source.name)
+        binary = snapshot / binary.name
     print(f"{profile}: Blood {compiled-started:.3f}s, total {time.monotonic()-started:.3f}s, "
           f"{len(image)}/{cap} bytes\n{binary}")
 
@@ -168,7 +180,9 @@ def build(out, profile):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", action="store_true")
-    profile = "release" if parser.parse_args().release else "dev"
+    parser.add_argument("--out", type=Path, help="copy the checked image, ELF and map into a new directory")
+    args = parser.parse_args()
+    profile = "release" if args.release else "dev"
     if "ESP_CLANG" not in os.environ:
         sys.exit("Run in nix develop .#blood-s3")
     out = ROOT.parents[2] / ".local/blood" / profile
@@ -176,6 +190,6 @@ if __name__ == "__main__":
     with (out.parent / "lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            build(out, profile)
+            build(out, profile, args.out)
         except subprocess.CalledProcessError as error:
             sys.exit(error.returncode)

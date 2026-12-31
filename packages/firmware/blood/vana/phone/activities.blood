@@ -77,7 +77,6 @@ priv fn RideInfo.add(mut info: RideInfo, sample: vana.record.Sample) {
     if sample.heart_bpm.is_some() { info.heart = true }
 }
 
-/// Activity.read guarantees that only the last slot is terminal.
 priv fn scan(mut index: Index, activity: vana.fit.Activity, budget: u32) -> bool
     needs { vana.fit.Source } fails { vana.fit.Error } {
     let count = activity.slots()
@@ -108,7 +107,6 @@ priv fn scan(mut index: Index, activity: vana.fit.Activity, budget: u32) -> bool
     true
 }
 
-/// Each physical slot, including a torn write, spends one read.
 priv fn step_index(mut index: Index, budget: u32) -> Option<str>
     needs { vana.fit.Source } fails { vana.fit.Error } {
     let s = index.session

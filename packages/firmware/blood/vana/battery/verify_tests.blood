@@ -29,7 +29,6 @@ impl verify.Model<State, Report> for Warnings {
         let watch = s.watch
         if m.forget { watch.warned = 100 }
         let actual = notice(mut watch, report)
-        // The lowest percent this discharge determines which levels are new.
         let lowest = s.lowest
         let expected: Option<News> = .None
         if watch.power == .Some(0) {
@@ -59,8 +58,6 @@ test "all warning boundaries, rebounds and USB transitions give only the most ur
     let graph = verify.spec<Warnings, State, Report>(Warnings {}).try_explore(.{ deadlock: true })
     graph.verdict.assert_proved()
     assert graph.space.is_exhausted()
-    // Two noncharging states each have 1 + (1 + ... + 8) level/minimum pairs.
-    // USB resets the minimum, leaving nine possible current levels.
     assert graph.space.states_len() == 83
 }
 

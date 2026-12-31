@@ -1,4 +1,4 @@
-# Physical 0x49 switch packets: dim wake, hold repeats, debounce and UART loss.
+# Replay 0x49 reports for wake, hold repeats, debounce and UART loss.
 # IDs from device.toml: back=0, move=1, act=2; codes: 1=press, 4=held, 5=release.
 0 DIM 1
 1000 TICK
@@ -7,7 +7,7 @@
 1300 RX a50c6ff1041049020000000004804d64
 1400 RX a50c6ff1041049020000000005807c57
 1410 SHOW
-# Start with a held ACT press; repeats and hold codes must not pause it.
+# Hold ACT through repeated reports without pausing.
 1500 RX a50c6ff104104902000000000180b89b
 1600 RX a50c6ff104104902000000000180b89b
 1700 RX a50c6ff104104902000000000180b89b
@@ -30,7 +30,7 @@
 3000 RX a50c6ff104104901000000000480cfbc
 3100 RX a50c6ff104104901000000000580fe8f
 3110 SHOW
-# UART loss blocks immediate post-loss repeats; a quiet press pauses cleanly.
+# After UART loss, only the press after a gap pauses the ride.
 3200 RX LOSS
 3300 RX a50c6ff104104902000000000180b89b
 3400 RX a50c6ff104104902000000000180b89b

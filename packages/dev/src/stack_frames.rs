@@ -307,7 +307,6 @@ pub fn check_blood(disassembly: &str, top: usize) -> Result<(), String> {
         return Err(format!("missing C606 Blood entry frame {RUN_DEVICE}*"));
     }
 
-    // Largest dev or release frame plus 1 KiB. Keep the C606 default for other frames.
     let rules = [
         (format!("{RUN_DEVICE}*"), 9376 + MIN_MARGIN),
         ("blood$c606_c606.drive_*".into(), 5696 + MIN_MARGIN),

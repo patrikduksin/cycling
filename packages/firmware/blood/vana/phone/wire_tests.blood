@@ -84,7 +84,6 @@ test "denied requests and FIT failures before the first write send only their st
 
 test "a cancelled head, body or terminator leaves only the previous complete receipt valid" {
     provide { Journal } {
-        // One head, three FIT frames and the zero terminator.
         for cut in 0..5 {
             let session = Session.latest(.Internal, 15, 7)?
             let wire = Wire.new()
@@ -158,8 +157,6 @@ test "invalid lengths, extra bytes and unsupported heads poison the stream befor
     }
 }
 
-// Feed the real decoder a GET split over two frames, then an acknowledgement.
-// Every reachable prefix must have the same effects regardless of read sizes.
 @derive(Eq, Hash)
 priv struct Prefix {
     priv wire: Wire = Wire.new(),

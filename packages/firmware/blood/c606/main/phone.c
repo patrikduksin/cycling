@@ -25,8 +25,6 @@ static atomic_uint ack;
 static atomic_bool subscribed;
 static uint16_t revision_handle;
 
-// One advertising generation and one comparison per boot. A late callback
-// cannot advance a stopped session or confirm a replacement challenge.
 enum phase {
     OFF, PAIRABLE, NUMERIC, KEY_CHECKED, PENDING, CONFIRMED,
     VERIFIED, OPENED, STREAM, CLOSED, LOST, FAILED, STOPPED
@@ -332,7 +330,6 @@ static int coc(struct ble_l2cap_event *event, void *arg)
 static void transmit(struct ble_npl_event *event)
 {
     if (!channel || stalled || phase != STREAM || !ready_to_send) return;
-    // Leave room for control traffic while ACL packets wait for the controller.
     if (os_msys_count() - os_msys_num_free() >= CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT / 2) return;
 
     if (!secure(connection)) {

@@ -15,7 +15,7 @@ pub service Access { fn writable() -> bool }
 @derive(Copy)
 priv enum WriteState { Unchecked, Ready(u32), Failed }
 
-priv const R1_ERRORS: u32 = 0xfdffe000 | 0x80 | 0x08 // Includes SWITCH_ERROR and AKE_SEQ_ERROR.
+priv const R1_ERRORS: u32 = 0xfdffe000 | 0x80 | 0x08
 priv const READY_FOR_DATA: u32 = 1 << 8
 priv const CURRENT_STATE: u32 = 15 << 9
 priv const TRAN: u32 = 4 << 9

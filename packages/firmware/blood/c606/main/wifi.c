@@ -9,7 +9,6 @@
 #error "The passive Wi-Fi bench requires RAM-only storage"
 #endif
 
-// Keep the raw modes consumed by c606/wifi.blood tied to the S3 SDK.
 _Static_assert(WIFI_AUTH_OPEN == 0 && WIFI_AUTH_WPA2_PSK == 3 && WIFI_AUTH_WPA_WPA2_PSK == 4 &&
                WIFI_AUTH_WPA3_PSK == 6 && WIFI_AUTH_WPA2_WPA3_PSK == 7 && WIFI_AUTH_OWE == 9 &&
                WIFI_AUTH_WPA3_EXT_PSK == 11 && WIFI_AUTH_WPA3_EXT_PSK_MIXED_MODE == 12,

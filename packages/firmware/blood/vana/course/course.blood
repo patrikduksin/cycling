@@ -58,8 +58,6 @@ pub fn Course.load(mut course: Course, bytes: [u8]) -> bool {
     for c in bytes[10..10 + bytes[7].to_u64()] {
         if !allowed.contains(c) { return false }
     }
-    // Count the projected vertices before allocating. A valid file may
-    // repeat a point or add a step too small to advance the running length.
     let next = start(position(bytes, 0))
     let kept: u64 = 1
     let prev = Vertex {}
@@ -172,8 +170,6 @@ pub fn Course.step(mut course: Course, now_ms: u64, pos: Option<vana.sensors.Pos
     }
     let here = project(course, fix)
     let gap = now_ms < course.last_ms || now_ms - course.last_ms > 5000
-    // The application ticks more often than GNSS. A held fix can still
-    // expire the off-course timer, but does not need another segment search.
     if !gap && course.here is .Some(prev) && prev.x == here.x && prev.y == here.y {
         if course.place == .Off { return }
         course.last_ms = now_ms

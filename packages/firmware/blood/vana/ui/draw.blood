@@ -472,8 +472,6 @@ priv fn draw_news(news: vana.battery.News, theme: Theme, light: bool, band: Band
     draw_text_raw(band, mut pixels, .Label, 10, NEWS_TOP + 7, 220, .Center, ink, text)
 }
 
-// Reserve the toast rows before painting the page so covered labels never
-// reach the simulator or overwrite the toast in a partial band.
 priv fn content_band(screen: Screen, theme: Theme, y: u32, mut pixels: [u16]) -> Option<Band> needs { Text } {
     if y >= HEIGHT || pixels.len() < WIDTH.to_u64() { return .None }
     let rows = std.num.min(pixels.len() / WIDTH.to_u64(), (HEIGHT - y).to_u64())

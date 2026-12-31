@@ -114,7 +114,6 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         "CARD" => card(device.app.on_card()),
         "COURSE LOAD" | "WORKOUT LOAD" => {
             if device.phone.active() { return .{ status: "BUSY", data: "phone active" } }
-            // A full course and the input file coexist until validation succeeds.
             if text == "COURSE LOAD" && Board.largest() < 48 * 1024 {
                 return .{ status: "UNAVAILABLE", data: "course memory" }
             }

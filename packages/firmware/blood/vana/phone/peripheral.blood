@@ -76,7 +76,6 @@ pub fn Sync.begin(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32, c
     if session.offer == .Empty { return .{ status: "INVALID", data: "no ride" } }
     s.session = .Some(session)
     s.pair_by = now.saturating_add(60000)
-    // After approval allow the native client's clock, list, 120 s FIT and receipt exchanges.
     s.close_at = s.pair_by.saturating_add(180000)
     s.slots = slots
     s.revision = std.num.max(1, revision) // Zero means no acknowledgement.
@@ -185,13 +184,10 @@ priv fn Exchange.step(mut e: Exchange, mut session: Session, product: vana.fit.P
         if e.wire.frame == .Closed { return false }
         e.out = Output {}
     }
-    // Four journal reads emit at most 1,626 FIT bytes. Ten free frames
-    // cover the carried prefix, any header, final short frame and terminator.
     serve(mut e.work, e.out, mut session, product, 4)
 }
 
 // Notifying inside the CCCD write callback can outrun the client's subscription.
-// Follow the reference firmware's 200 ms revision poll and 30 s reminder.
 priv fn Sync.remind(mut s: Sync, now: u64) needs { Peripheral } {
     if s.stage != .Approved || (Peripheral.subscription() ?? s.revision) == s.revision {
         s.remind_at = 0

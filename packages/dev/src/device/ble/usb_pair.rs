@@ -1,6 +1,3 @@
-//! One USB console owns the pairing window, including the comparison that
-//! BlueZ requests while Device1.Pair is pending.
-
 use super::*;
 use crate::console::{Console, Reply};
 use bluer::ErrorKind;
@@ -29,7 +26,6 @@ fn saved(id: &str) -> Option<Offer> {
     (ride != 0 && id == format!("b{slot}-{ride}")).then_some(Offer::Saved(slot, ride))
 }
 
-// Keep cleanup outside the deadline, even when it interrupts pairing.
 #[derive(Default)]
 struct Window {
     close: bool,
@@ -73,7 +69,6 @@ pub(super) async fn run(
     let mut window = Window::default();
     let work = exchange(session, adapter, &mut command, http, mode, &mut window);
     let mut result = if companion {
-        // The firmware closes at four minutes, even with a stalled native pipe.
         within(Duration::from_secs(235), "companion sync", work)
             .await
             .flatten()
@@ -193,7 +188,6 @@ fn authenticated(security: Option<Security>) -> bool {
 }
 
 async fn open_phone(command: &mut Command<'_>, close: &mut bool, offer: Offer) -> Result<Address> {
-    // A lost reply can still mean OPEN took effect. Only an explicit refusal rules it out.
     *close = true;
     let begin = match offer {
         Offer::Ram => "PHONE OPEN",
@@ -223,7 +217,6 @@ async fn open_phone(command: &mut Command<'_>, close: &mut bool, offer: Offer) -
 async fn poll(command: &mut Command<'_>, line: &str, limit: Duration) -> Result<Reply> {
     let deadline = Instant::now() + limit;
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-        // Console errors can include the entire command, including the passkey.
         let reply = command(line, left).map_err(|_| "USB pairing command failed")?;
         match reply.status.as_str() {
             "OK" => return Ok(reply),

@@ -1,6 +1,3 @@
-//! The companion owns HTTP and framing. Only the two native operations
-//! that need the authenticated peer cross this pipe.
-
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use bluer::gatt::{

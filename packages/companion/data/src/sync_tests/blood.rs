@@ -84,7 +84,6 @@ impl Peer {
 
 impl Drop for Peer {
     fn drop(&mut self) {
-        // EOF asks the BLE host to remove its temporary pairing, even on a failed assertion.
         self.child.stdin.take();
         let status = self.child.wait();
         if !std::thread::panicking() {

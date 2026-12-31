@@ -11,8 +11,6 @@ priv struct FileFault {
     priv duplicate: bool = false,
 }
 
-// files::restore(id=1, generation=2) with 16422 copies of 0xab, "VW" and an empty file.
-// The payload CRCs, first directory CRC and header seal come from the Rust writer.
 priv fn file_entries(fault: FileFault, mut b: [u8]) {
     std.slice.fill(mut b, 0)
     let _ = std.slice.copy_bytes(mut b[..10], b"course.dat")

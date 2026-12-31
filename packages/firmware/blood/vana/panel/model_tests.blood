@@ -1,6 +1,5 @@
 namespace vana.panel
 
-// Leave the final three rows open. Any order, overlap or repeat is possible.
 @derive(Copy, Eq, Hash)
 priv struct State {
     priv frame: Frame,

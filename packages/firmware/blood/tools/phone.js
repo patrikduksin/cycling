@@ -1,5 +1,3 @@
-// One ordered request stream per simulator. The phone's transport lives in
-// packages/companion/data/src/link.rs.
 export async function withPhone(command, use) {
   const child = Bun.spawn([...command, '--phone'], { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' })
   const reader = child.stdout.getReader()

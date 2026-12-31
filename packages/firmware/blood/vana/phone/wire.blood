@@ -13,7 +13,6 @@ priv enum Frame { Length, High(u8), Body(u8), Closed }
 @derive(Eq, Hash)
 pub struct Wire {
     priv frame: Frame = .Length,
-    // Both 96-byte URL components plus the companion's fixed headers fit.
     priv head: [u8; 256] = [0; 256],
     priv used: u64 = 0,
 }
@@ -44,8 +43,6 @@ pub fn Wire.feed(mut wire: Wire, mut session: Session, access: Access, product: 
 
 priv enum Work { Text(u16, str), List(Index), Fit(Download) }
 
-// Stop at a request boundary. A radio can retain the rest of a single SDU
-// while the app spends its I/O budget on the current response.
 priv fn decode(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
                bytes: [u8], mut at: u64, info: Snapshot) -> Option<Work> {
     for byte in bytes[at..] {
@@ -62,7 +59,6 @@ priv fn decode(mut wire: Wire, mut session: Session, access: Access, product: va
                 wire.frame = if left == 1 { .Length } else { .Body(left - 1) }
                 let head = wire.head[..wire.used]
                 if std.bytes.ends_with(head, b"\r\n\r\n") {
-                    // A phone exchange always ends on a frame boundary.
                     if left != 1 { break }
                     let work = route(mut session, access, product, head, info) ?? break
                     wire.used = 0
@@ -150,7 +146,6 @@ priv fn send(mut frame: [u8], used: u64) -> bool needs { Channel } {
 }
 
 priv fn Output.begin(out: Output, status: u16, size: u64, fit: bool) -> bool needs { Channel } {
-    // Even a failed first send may have put bytes on the stream.
     if out.remaining.get().is_some() { return false }
     out.remaining.set(.Some(size))
     let reason = match status {

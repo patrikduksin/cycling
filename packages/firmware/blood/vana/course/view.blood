@@ -36,8 +36,6 @@ priv fn plot(centre: Point, scale: f32, p: Point) -> Dot {
     }
 }
 
-// Only the map is simplified. Keep both ends and the point furthest
-// from the chord in each group so a short detour can survive the reduction.
 priv fn bend(a: Point, group: [Vertex], b: Point) -> Point {
     let best = group[0].at
     if group.len() == 1 { return best }

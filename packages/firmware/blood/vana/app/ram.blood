@@ -7,7 +7,6 @@ priv fn erased_slots(count: u32) -> Vec<std.cell.Cell<[u8; 256]>> {
 }
 
 /// A single owner programs bits from one to zero, including the commit word.
-/// The simulator interrupts this same layer at body and commit boundaries.
 pub layer Ram(limit: u32): Slots {
     let slots: Vec<std.cell.Cell<[u8; 256]>> = erased_slots(limit)
     fn capacity() -> u32 { limit }

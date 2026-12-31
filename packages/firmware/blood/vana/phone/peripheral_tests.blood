@@ -198,7 +198,6 @@ test "channel replacement drops a partial request and keeps the latest complete 
     provide { Journal, Link(100), Adapter(.Idle, "") } {
         let s = begin_sync()
         assert s.command(3, "PHONE CONFIRM 001234").status == "OK"
-        // NimBLE may open and close a channel in between two device polls.
         let _ = radio_step(mut s, .ChannelClosed, "", 4, 15)
         assert s.stage == .Approved
         let _ = radio_step(mut s, .ChannelOpen, "", 4, 15)

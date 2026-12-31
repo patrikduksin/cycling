@@ -185,8 +185,6 @@ fn kept_files() {
     use vana_domain::workout::model::{Intensity, Length, Step, Target, Workout};
     use vana_domain::workout::{codec, today};
 
-    // The device volume planner reserves GiB. Keep one small FILES extent
-    // and let the actual Rust store choose replicas, entries and sectors.
     let mut media = Media::new(192);
     let mut table = [0; 512];
     table[..16].copy_from_slice(volume::MAGIC);

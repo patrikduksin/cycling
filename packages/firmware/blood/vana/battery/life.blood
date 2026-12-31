@@ -20,12 +20,10 @@ priv struct Life {
     rate: u64 = 0,
 }
 
-// Thousandths of a percentage point per hour between two distinct lows.
 priv fn slope(a: Moment, b: Moment) -> u64 {
     (a.percent - b.percent).to_u64() * 1000 * HOUR / (b.at - a.at)
 }
 
-// Use the steeper of the median pairwise slope and the recent discharge.
 priv fn drain(points: [Moment], jump: u64) -> u64 {
     if points.len() < 6 { return 0 }
     let last = points[points.len() - 1]
@@ -43,7 +41,7 @@ priv fn drain(points: [Moment], jump: u64) -> u64 {
             }
         }
     }
-    // At most 66 slopes. The integer radix specialization links a 41 KiB stack frame on Xtensa.
+    // At most 66 slopes. The integer radix specialization links a 40 KiB stack frame on Xtensa.
     std.slice.sort_unstable_by(mut rates[..count], |a: u64, b: u64| { a.cmp(b) })
     let rate = rates[count / 2]
     if points.len() - recent >= 3 && last.at - points[recent].at >= 15 * MINUTE {
@@ -85,7 +83,6 @@ priv fn observe(mut life: Life, now: u64, percent: u8) {
     life.step = drop
     life.low = .Some(percent)
     if life.len == life.moments.len() {
-        // Preserve the oldest point so a fast drain keeps its span.
         life.len -= 1
         for i in 1..life.len { life.moments[i] = life.moments[i + 1] }
     }
@@ -101,7 +98,6 @@ priv fn minutes(life: Life, now: u64) -> Option<u16> {
     }
     let since = now.saturating_sub(life.moments[life.len - 1].at)
     let rate = life.rate
-    // A long plateau limits the rate to two gauge steps since the last fall.
     if since > 0 { rate = std.num.min(rate, 2000 * HOUR * life.step.to_u64() / since) }
     let minutes = low.to_u64() * 60_000 / std.num.max(rate, 1u64)
     if low < 40 { minutes = minutes * 7 / 10 }

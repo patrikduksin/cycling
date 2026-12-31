@@ -32,7 +32,6 @@ priv struct Watch {
     warned: u8 = 100,
 }
 
-// The first level sets the baseline. Only charging rearms crossed thresholds.
 priv fn notice(mut watch: Watch, report: Report) -> Option<News> {
     let first = watch.percent.is_none()
     let plugged = watch.power.is_some() && watch.power != .Some(0) && report == .Power(0)
@@ -109,7 +108,6 @@ pub fn Monitor.status(m: Monitor, now: u64) -> Status {
     }
 }
 
-// VANA samples every fresh pass, even when the last power status has aged.
 pub fn Monitor.tick(mut m: Monitor, now: u64, phase: vana.ride.Phase, workout: vana.workout.Workout) {
     if m.fresh(now) && m.watch.power is .Some(status) && status != 0 {
         observe(mut m.life, now, m.watch.percent ?? 0)

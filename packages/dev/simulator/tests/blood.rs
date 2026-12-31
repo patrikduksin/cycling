@@ -63,6 +63,10 @@ fn reference_ride() {
             assert!(ant.tick_hearing(now, [(sensor, page)]).is_empty());
         };
         match command.split_once(' ').unwrap_or((command, "")) {
+            ("UTC", utc) => {
+                let seconds = utc.parse::<u64>().unwrap() / 1000;
+                assert_eq!(sim.command(&format!("TIME SET {seconds}")).0, "OK");
+            }
             ("ACT", "") => sim.report(Role::Act),
             ("BACK", "") => sim.report(Role::Back),
             ("SHOW", "") => rows.push(snapshot(&mut sim, at)),
@@ -136,8 +140,11 @@ fn compare_blood(binary: std::ffi::OsString, rows: Vec<Value>, ride: &rides::Rid
     let output = Command::new(binary)
         .args([TRACE, "--save"])
         .arg(&path)
+        .arg("--fit")
+        .arg(dir.join("ride.fit"))
         .output();
     let bytes = fs::read(&path);
+    let fit = fs::read(dir.join("ride.fit"));
     fs::remove_dir_all(dir).unwrap();
     let output = output.expect("run BLOOD_SIM");
     assert!(output.status.success(), "{}", output.status);
@@ -174,6 +181,9 @@ fn compare_blood(binary: std::ffi::OsString, rows: Vec<Value>, ride: &rides::Rid
     let expected: Vec<_> = ride.samples().map(fields).collect();
     assert_eq!(expected.len(), 8);
     assert_eq!(saved.samples().map(fields).collect::<Vec<_>>(), expected);
+    let fit = fit.unwrap();
+    assert_eq!(fit, saved.fit(&models::C606.product, None).unwrap());
+    assert_eq!(fit, ride.fit(&models::C606.product, None).unwrap());
 }
 
 #[test]

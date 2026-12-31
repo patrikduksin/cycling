@@ -10,9 +10,9 @@ packages/firmware/blood/check --reference
 
 The check fetches the locked packages, runs Blood tests and model checks,
 then exercises the simulator and the existing phone page's FIT reader.
-`--reference` compares a ride against the Rust simulator, checks recorded
-ANT+ cadence across counter wraps and reads a card made by Rust's course
-and workout writers.
+`--reference` compares the recorded samples and complete FIT bytes from
+the same ride in Rust and Blood. It also checks ANT+ cadence across
+counter wraps and reads a card made by Rust's course and workout writers.
 Add `--companion` to run a sync pass with the iPhone app's
 Rust code against both RAM and card journals. This fetches the pinned
 Exact SDK on first use. Add `--firmware` to build both C606 profiles

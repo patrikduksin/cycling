@@ -1,0 +1,86 @@
+# Work on VANA in Blood
+
+This is the [C606 experiment](https://github.com/patrikduksin/cycling/issues/619).
+Rust remains the release firmware. Start at the repository root.
+
+```sh
+packages/firmware/blood/check --reference
+```
+
+The check fetches the locked packages, runs Blood tests and model checks,
+then exercises the simulator and the existing phone page's FIT reader.
+`--reference` also compares a ride against the Rust simulator, including
+the recorded samples. Omit it for a Blood-only edit.
+
+## Replay an edit
+
+Enter the host shell. Give each parallel run its own output directory.
+
+```sh
+nix develop .#blood
+cd packages/firmware/blood
+out=$(mktemp -d)
+blood build sim.main -o "$out/sim"
+"$out/sim" scenarios/ride.trace --png "$out/done.png" --save "$out/ride.bin" --fit "$out/ride.fit"
+printf '0 ACT\n100 WHEEL 8540\n1000 SHOW\n4000 SHOW\n' | "$out/sim" -
+```
+
+Each process owns its clock, display, and storage. It reads a trace file
+or standard input. Each `SHOW` and the final event produce a JSON line
+with ride state, sensor values, text positions, and an RGB565 checksum.
+The PNG shows the final frame. Rebuild the simulator after an edit.
+
+Use elapsed milliseconds and an [event](vana/app/script.blood) on each line.
+The simulator advances in 10 ms steps between events. Put a `SHOW` before
+`BOOT` to include work up to the power cut. The intervening time counts as downtime.
+
+| What to check | Starting point |
+| --- | --- |
+| Ride controls and samples | [Rust comparison](scenarios/reference.trace) and [recorder](vana/record/writer.blood) |
+| A torn body, commit, or lost reply | [Recovery](scenarios/recovery.trace) with `FAIL BODY`, `FAIL COMMIT`, or `FAIL ACK` |
+| An interrupted eMMC ride | [Card](scenarios/card.trace) with `--card @demo --save-card "$out/card.img"` |
+| Touch and wake | [Touch](scenarios/touch.trace) |
+| GPS, course cues, and workouts | [Course](scenarios/course.trace) and [workout](scenarios/workout.trace) |
+| BLE heart rate and wheel counters | [Notifications at ATT MTU 23](scenarios/ble.trace) |
+| Climbing, descending, and stale pressure | [Barometer and altitude](scenarios/altitude.trace) |
+
+Use `--load "$out/ride.bin"` to replay raw RIDE slots. Use
+`--card "$out/card.img"` to reopen a small card image. Only `--save-card`
+writes a card image. Use `--fit` on a finished ride with dated samples.
+The simulator also accepts `--course` for a VCRS v2 file with 2 to 64 points
+and `--workout` for a VW v2 file.
+
+## Change the application
+
+Start with [App.pass](vana/app/app.blood) for input and recording or
+[App.render](vana/app/display.blood) for the display. Keep product policy in
+`vana`. Bind services in [sim](sim) or [c606](c606/board.blood). Keep the C
+adapter limited to ESP-IDF and board operations.
+
+Run `blood test vana.ride` for a focused edit or `blood test --release --guard`
+for the optimized suite. Use [Blood verify](https://github.com/anomalyco/blood/tree/v0.0.28/pkg/verify)
+on the production transitions. Check the verdict and graph size. Include a
+broken case that produces a counterexample, as in [ride controls](vana/ride/control_tests.blood).
+
+Use the [Blood skill](https://github.com/anomalyco/blood/tree/dev/skills/blood)
+for language guidance. Check APIs against the pinned compiler with
+`blood map --sig` and `blood guide`.
+
+## Build a C606 image
+
+Start another shell at the repository root. The first build compiles ESP-IDF.
+
+```sh
+nix develop .#blood-s3
+cd packages/firmware/blood
+./build
+./build --release
+./tools/bench
+```
+
+Find the application image, ELF, and map in `.local/blood/dev` or
+`.local/blood/release` at the repository root. The benchmark edits a
+temporary copy. None of these commands accesses a device.
+
+Read the [device notes](DEVICE.md) and the [C606 procedure](../../../.agents/skills/c606/SKILL.md)
+before a hardware run.

@@ -14,6 +14,7 @@ details into this document.
 
 | Path | Owns |
 | --- | --- |
+| [`packages/firmware/blood`](../packages/firmware/blood/README.md) | The native C606 experiment. The simulator and device bind different Blood services to the same VANA application. Rust remains the release firmware and behavioral reference. |
 | `packages/firmware/vana` (`vana`) | The cycling application: its `Runtime`, app preferences, tile composition and screens. |
 | `packages/firmware/vana-domain` (`vana-domain`) | VANA's domain: ride state, metrics, recording, recovery, export, courses, workouts, sensor selection and profiles, and the files VANA keeps. |
 | `packages/firmware/vana-draw` (`vana-draw`) | VANA's drawing primitives: canvas, chrome, themes, icons, key cues, panel scaling and the panels VANA lays out for. |

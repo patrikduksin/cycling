@@ -266,3 +266,93 @@ fn kept_files() {
     assert_eq!(frames[1]["workout_steps"], workout.played_len());
     assert_eq!(frames[1]["workout_name"], workout.name.as_str());
 }
+
+#[test]
+fn ant_cadence_in_recorded_samples() {
+    use std::fmt::Write as _;
+    use vana_domain::{ride::metrics::Cadence, sensors::ant::Crank};
+
+    let Some(binary) = env::var_os("BLOOD_SIM") else {
+        return;
+    };
+
+    let startup = concat!(
+        "a50c6ff10410f10100000000960049f6",
+        "a50c6ff10410f102000000009600cb2e",
+        "a50c6ff10410f1032efb159c9a007f1f"
+    );
+    let mut trace = format!("100 RX {startup}\n3000 RX {startup}\n3010 ANT CONNECT CADENCE\n");
+    fn rx(trace: &mut String, at: u64, group: u8, payload: [u8; 8]) {
+        write!(trace, "{at} RX ").unwrap();
+        let mut crc = 0u16;
+        for byte in [0xa5, 12, 0x6f, 0xf1, 4, group].into_iter().chain(payload) {
+            write!(trace, "{byte:02x}").unwrap();
+            crc ^= u16::from(byte) << 8;
+            for _ in 0..8 {
+                crc = (crc << 1) ^ if crc & 0x8000 != 0 { 0x1021 } else { 0 };
+            }
+        }
+        writeln!(trace, "{:04x}", crc.swap_bytes()).unwrap();
+    }
+    rx(&mut trace, 3011, 1, [0x17, 122, 0x34, 0, 5, 3, 0, 0]);
+
+    let mut cadence = Cadence::new();
+    let mut expected = Vec::new();
+    let wrapped = Some((164, 0));
+    let pages: [Option<(u16, u16)>; 11] = [
+        Some((64000, 65534)),
+        Some((65000, 65535)),
+        wrapped, // Both counters wrap on the first measurable stroke.
+        None,
+        None,
+        None, // Silent.
+        wrapped,
+        wrapped, // Still transmitting, stopped.
+        Some((6308, 1)),
+        Some((7058, 2)),
+        Some((7058, 2)),
+    ];
+    for (i, page) in pages.into_iter().enumerate() {
+        let active = i as u64 * 1000;
+        if let Some((ticks, count)) = page {
+            let at = 3900 + active;
+            let [a, b] = ticks.to_le_bytes();
+            let [c, d] = count.to_le_bytes();
+            let data = [0, 0, 0, 0, a, b, c, d];
+            rx(&mut trace, at, 122, data);
+            cadence.receive(Crank::decode(122, data).unwrap(), at);
+        }
+        if i == 0 {
+            trace.push_str("4000 ACT\n");
+        }
+        let sample_ms = active.max(10);
+        expected.push((sample_ms, cadence.tenths(4000 + sample_ms)));
+    }
+    trace.push_str("14500 ACT\n14600 MOVE\n14700 ACT\n");
+
+    let dir = env::temp_dir().join(format!("blood-cadence-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("cadence.trace"), trace).unwrap();
+    let output = Command::new(binary)
+        .arg(dir.join("cadence.trace"))
+        .arg("--save")
+        .arg(dir.join("ride.bin"))
+        .output();
+    let bytes = fs::read(dir.join("ride.bin"));
+    fs::remove_dir_all(dir).unwrap();
+    let output = output.expect("run BLOOD_SIM");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let rides = rides::read(&bytes.unwrap());
+    let [ride] = rides.as_slice() else {
+        panic!("expected one Blood ride")
+    };
+    let actual: Vec<_> = ride
+        .samples()
+        .map(|s| (s.active_ms, s.cadence_tenths))
+        .collect();
+    assert_eq!(actual, expected);
+}

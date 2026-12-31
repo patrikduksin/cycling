@@ -1,0 +1,143 @@
+namespace vana.phone
+
+priv const PATH: str = "/api/activities/i12-3.fit"
+priv const START: str = "start=1789000000"
+
+// The Rust reference export in vana.fit for a recovered ride without a clock.
+// Earlier slots are unreadable so a GET must seek to the offered start.
+priv layer Journal: vana.fit.Source {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        if index < 12 || index > 14 { fail .Read }
+        let entry = vana.record.Entry { kind: .Recovered, sequence: index - 12, ride_id: 3, active_ms: 1000 }
+        if index == 12 {
+            entry.kind = .Start
+            entry.active_ms = 0
+        } else if index == 13 {
+            entry.kind = .Samples
+            entry.count = 1
+            entry.samples[0].active_ms = 1000
+        }
+        entry
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv enum Fault { None, Busy, Cut, Lost }
+
+priv service Capture {
+    fn header() -> Option<u32>
+    fn body() -> Vec<u8>
+}
+
+priv layer Phone(fault: Fault): Transfer, vana.fit.Sink, Capture {
+    let receipt: std.sync.Mutex<Option<u32>> = std.sync.Mutex.new(Option.None)
+    let file: std.sync.Mutex<Vec<u8>> = std.sync.Mutex.new(Vec.new<u8>())
+    fn prepare(number: Option<u32>) -> bool {
+        receipt.with { mut r => r = number }
+        file.with { mut out => out.clear() }
+        fault != .Busy
+    }
+    fn write(bytes: [u8]) fails { vana.fit.Error } {
+        if fault == .Cut && bytes.len() == 2 { fail .Write }
+        file.with { mut out => for b in bytes { out.push(b) } }
+    }
+    fn finish() -> bool { fault != .Lost }
+    fn header() -> Option<u32> { receipt.with { mut r => r } }
+    fn body() -> Vec<u8> { file.with { mut out => out.clone() } }
+}
+
+priv fn request(mut session: Session, access: Access, method: Method, path: str, query: str) -> u16
+    needs { vana.fit.Source, vana.fit.Sink, Transfer } {
+    session.request(access, method, path, query, .{ name: "VANA C606", fit_id: 606 })
+}
+
+test "the page quotes the newest X-Receipt and little-endian FIT trailer once" {
+    provide { Journal, Phone(.None) } {
+        let session = Session.latest(.Internal, 15, 7)?
+        assert session.id() == "i12-3" && session.unsaved()
+        assert request(mut session, .Denied, .Get, PATH, START) == 401
+        assert Capture.body().is_empty()
+        assert request(mut session, .Authorized, .Get, PATH, START) == 200
+        let assert .Some(first) = Capture.header()
+        let bytes = Capture.body()
+        assert bytes.len() == 540
+        let crc = std.bytes.load_u16_le(bytes, bytes.len() - 2)
+        assert crc == 47828 && session.unsaved()
+        assert request(mut session, .Paired, .Get, PATH, START) == 200
+        let assert .Some(newest) = Capture.header()
+        assert first != newest && Capture.body() == bytes
+        let post = "/api/synced"
+        let query = "activity=${session.id()}&receipt=$newest&crc=$crc"
+        assert request(mut session, .Denied, .Post, post, query) == 401
+        assert request(mut session, .Authorized, .Post, post, "activity=i12-3&receipt=$first&crc=$crc") == 409
+        assert request(mut session, .Paired, .Post, post, "activity=i12-3&receipt=$newest&crc=0") == 409
+        for id in ["i11-3", "b12-3", "i12-2"] {
+            assert request(mut session, .Authorized, .Post, post, "activity=$id&receipt=$newest&crc=$crc") == 404
+        }
+        assert session.unsaved()
+        assert request(mut session, .Paired, .Post, post, query) == 204
+        assert !session.unsaved()
+        assert request(mut session, .Authorized, .Post, post, query) == 404
+        assert request(mut session, .Authorized, .Get, PATH, START) == 200
+        assert Capture.header().is_none()
+    }
+}
+
+test "bulk downloads never issue a volatile ride receipt" {
+    provide { Journal, Phone(.None) } {
+        let session = Session.latest(.Bulk, 15, 7)?
+        assert session.id() == "b12-3" && !session.unsaved()
+        assert request(mut session, .Authorized, .Get, PATH, START) == 404
+        assert request(mut session, .Paired, .Get, "/api/activities/b12-3.fit", START) == 200
+        assert Capture.header().is_none() && Capture.body().len() == 540
+        assert request(mut session, .Authorized, .Post, "/api/synced", "activity=b12-3&receipt=7&crc=47828") == 404
+    }
+}
+
+test "a cut before the trailer burns the receipt and disconnect revokes a complete export" {
+    provide { Journal } {
+        let session = Session.latest(.Internal, 15, std.u32.MAX)?
+        provide { Phone(.Cut) } {
+            assert request(mut session, .Authorized, .Get, PATH, START) == 503
+            assert Capture.header() == .Some(std.u32.MAX) && Capture.body().len() == 538
+        }
+        provide { Phone(.None) } {
+            let post = "/api/synced"
+            let cut = "activity=i12-3&receipt=4294967295&crc=47828"
+            assert request(mut session, .Authorized, .Post, post, cut) == 409
+            assert request(mut session, .Authorized, .Get, PATH, START) == 200
+            assert Capture.header() == .Some(0)
+            session.disconnect()
+            assert request(mut session, .Paired, .Post, post, "activity=i12-3&receipt=0&crc=47828") == 409
+            assert session.unsaved()
+            assert request(mut session, .Paired, .Get, PATH, START) == 200
+            assert request(mut session, .Paired, .Post, post, "crc=47828&receipt=1&activity=i12-3") == 204
+            session.disconnect()
+            assert !session.unsaved()
+        }
+    }
+}
+
+test "bad methods, open rides, missing dates and malformed acknowledgments" {
+    provide { Journal, Phone(.None) } {
+        assert (try Session.latest(.Internal, 0, 7)) == .Err(.Empty)
+        assert (try Session.latest(.Internal, 14, 7)) == .Err(.BadEntry)
+        let session = Session.latest(.Internal, 15, 7)?
+        assert request(mut session, .Authorized, .Other, PATH, "") == 405
+        assert request(mut session, .Authorized, .Get, "/api/activities/i12-3", "") == 405
+        assert request(mut session, .Authorized, .Get, "/api/activities/é.fit", "") == 404
+        for query in ["", "start=1", "start=18446744073709551615"] {
+            assert request(mut session, .Authorized, .Get, PATH, query) == 422
+        }
+        assert Capture.body().is_empty()
+        for query in [
+            "activity=i12-3", "activity=i12-3&receipt=4294967296&crc=0", "activity=i12-3&receipt=0&crc=65536",
+            "activity=i12-3&receipt=-1&crc=1", "activity=é12-3&receipt=7&crc=47828",
+            "activity=i012-3&receipt=7&crc=47828", "activity=i12-3&receipt=7&crc=47828x",
+            "activity=i12-3&receipt=7&crc=47828&receipt=8",
+        ] {
+            assert request(mut session, .Authorized, .Post, "/api/synced", query) == 400
+        }
+        assert session.unsaved()
+    }
+}

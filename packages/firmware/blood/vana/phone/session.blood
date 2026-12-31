@@ -1,0 +1,148 @@
+namespace vana.phone
+
+@derive(Copy, Eq, Hash)
+pub enum Medium { Internal, Bulk }
+
+/// The transport checks the session token or Bluetooth bond before routing.
+@derive(Copy, Eq)
+pub enum Access { Denied, Authorized, Paired }
+
+@derive(Copy, Eq)
+pub enum Method { Get, Post, Other }
+
+/// Stage X-Receipt until the first fit.Sink.write. Fail a short or cancelled
+/// write with .Write. Return true only after delivering the entire response.
+pub service Transfer {
+    fn prepare(receipt: Option<u32>) -> bool
+    fn finish() -> bool
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Delivery { Unsaved, Sent(u32, u16), Saved }
+
+@derive(Copy, Eq, Hash)
+pub struct Session {
+    priv medium: Medium,
+    priv slot: u32,
+    priv ride: u32,
+    priv count: u32,
+    priv delivery: Delivery,
+    priv seed: u32,
+    priv attempts: u64 = 0,
+}
+
+priv fn terminal(kind: vana.record.Kind) -> bool {
+    match kind { .Finish | .Full | .Recovered => true, _ => false }
+}
+
+/// Bind one stable journal to a fresh receipt seed. Keep this session across
+/// retries and disconnects. A new ride or a different journal needs a new offer.
+pub fn Session.latest(medium: Medium, slots: u32, seed: u32) -> Session
+    needs { vana.fit.Source } fails { vana.fit.Error } {
+    if slots == 0 { fail .Empty }
+    let end = vana.fit.Source.read(slots - 1)?
+    if !terminal(end.kind) || end.sequence >= slots || end.ride_id == 0 { fail .BadEntry }
+    let slot = slots - 1 - end.sequence
+    let start = vana.fit.Source.read(slot)?
+    if start.kind != .Start || start.ride_id != end.ride_id || start.sequence != 0 { fail .BadEntry }
+    .{
+        medium, slot, ride: end.ride_id, count: slots - slot, seed,
+        delivery: if medium == .Internal { .Unsaved } else { .Saved },
+    }
+}
+
+pub fn Session.id(s: Session) -> str {
+    let prefix = if s.medium == .Internal { "i" } else { "b" }
+    "$prefix${s.slot}-${s.ride}"
+}
+
+pub fn Session.unsaved(s: Session) -> bool { s.delivery != .Saved }
+
+pub fn Session.disconnect(mut s: Session) {
+    if s.unsaved() { s.delivery = .Unsaved }
+}
+
+// Project the offered ride onto the zero-based Source used by both FIT passes.
+priv layer Offered(slot: u32, ride: u32, count: u32): vana.fit.Source needs { vana.fit.Source } {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        let entry = vana.fit.Source.read(slot + index)?
+        if entry.ride_id != ride || entry.sequence != index || (entry.kind == .Start) != (index == 0)
+            || terminal(entry.kind) != (index == count - 1) { fail .Changed }
+        entry
+    }
+}
+
+priv fn Session.download(mut s: Session, product: vana.fit.Product, start: Option<u64>) -> u16
+    needs { vana.fit.Source, vana.fit.Sink, Transfer } {
+    let receipt: Option<u32> = .None
+    if s.unsaved() {
+        if s.attempts > std.u32.MAX.to_u64() { return 503 }
+        receipt = .Some(((s.seed.to_u64() + s.attempts) & 0xffffffff).to_u32())
+        s.attempts += 1
+    }
+    if !Transfer.prepare(receipt) { return 503 }
+    let written = provide { Offered(s.slot, s.ride, s.count) } {
+        vana.fit.write(s.ride, s.count, product, start) catch {
+            vana.fit.Error.NoClock | vana.fit.Error.BadClock | vana.fit.Error.Empty => return 422,
+            vana.fit.Error.Read | vana.fit.Error.Write | vana.fit.Error.BadEntry
+                | vana.fit.Error.Changed | vana.fit.Error.TooLarge => return 503,
+        }
+    }
+    if !Transfer.finish() { return 503 }
+    // A failed retry cannot replace the last complete export.
+    if receipt is .Some(number) { s.delivery = .Sent(number, written.crc) }
+    200
+}
+
+// Read raw query values without form decoding. Reject ambiguous fields.
+priv fn field(query: str, key: str) -> str {
+    let value: Option<str> = .None
+    let at: u64 = 0
+    while at < query.len() {
+        let end = query.find_from("&", at) ?? query.len()
+        let part = query[at..end]
+        if part.starts_with(key) {
+            if value.is_some() { return "" }
+            value = .Some(part[key.len()..].clone())
+        }
+        at = end + 1
+    }
+    value ?? ""
+}
+
+priv fn valid_id(id: str) -> bool {
+    if !id.starts_with("i") && !id.starts_with("b") { return false }
+    let parts = std.text.split_once(id[1..], "-") ?? return false
+    let slot = std.num.parse_u32(parts.before) ?? return false
+    let ride = std.num.parse_u32(parts.after) ?? return false
+    id[1..] == "$slot-$ride"
+}
+
+priv fn Session.confirm(mut s: Session, query: str) -> u16 {
+    let id = field(query, "activity=")
+    let receipt = std.num.parse_u32(field(query, "receipt=")) ?? return 400
+    let crc = std.num.parse_u16(field(query, "crc=")) ?? return 400
+    if !valid_id(id) { return 400 }
+    if !s.unsaved() || id != s.id() { return 404 }
+    if s.delivery != .Sent(receipt, crc) { return 409 }
+    s.delivery = .Saved
+    204
+}
+
+/// Pass the path and raw query separately. On failure after a write, discard
+/// the partial response and close the stream instead of sending another head.
+pub fn Session.request(mut s: Session, access: Access, method: Method, path: str, query: str,
+                       product: vana.fit.Product) -> u16 needs { vana.fit.Source, vana.fit.Sink, Transfer } {
+    if access == .Denied { return 401 }
+    if path.len() > 96 || query.len() > 96 { return 400 }
+    if path == "/api/synced" && method == .Post { return s.confirm(query) }
+    let name = std.text.strip_prefix(path, "/api/activities/") ?? return 404
+    let id = std.text.strip_suffix(name, ".fit") ?? return if valid_id(name) { 405 } else { 404 }
+    if !valid_id(id) { return 404 }
+    if method != .Get { return 405 }
+    if id != s.id() { return 404 }
+    let seconds: Option<u64> = try std.num.parse_u64(field(query, "start="))
+    let start: Option<u64> = .None
+    if seconds is .Some(value) && value <= std.u64.MAX / 1000 { start = .Some(value * 1000) }
+    s.download(product, start)
+}

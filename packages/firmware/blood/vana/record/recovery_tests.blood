@@ -8,10 +8,10 @@ priv fn append(mut scan: Scanner, entry: Entry) -> bool {
 
 @budget(max_heap_allocs: 0)
 priv fn record_step(mut scan: Scanner, mut w: Writer, mark: vana.ride.Mark, at: u64, sample: Sample) -> bool {
-    let writes = w.push(mark, .{ active_ms: at }, sample)
-    if !writes.ok { return false }
-    if writes.first is .Some(entry) && !append(mut scan, entry) { return false }
-    if writes.second is .Some(entry) && !append(mut scan, entry) { return false }
+    let .Some(writes) = w.push(mark, .{ active_ms: at }, sample) else { return false }
+    for item in writes.entries {
+        if item is .Some(entry) && !append(mut scan, entry) { return false }
+    }
     true
 }
 
@@ -25,14 +25,14 @@ test "reboot recovers only committed samples, lap boundaries and dated pause tim
     assert record_step(mut scan, mut w, .Sample, 2000, .{ speed_mm_s: .Some(3000) })
     let assert .Some(before) = scan.open()
     assert before.next_sequence == 1 && before.summary.active_ms == 0
-    let pause = w.push(.Pause, .{ phase: .AutoPaused, active_ms: 2500 }, .{})
-    let assert .Some(batch) = pause.first
+    let assert .Some(pause) = w.push(.Pause, .{ phase: .AutoPaused, active_ms: 2500 }, .{})
+    let assert .Some(batch) = pause.entries[0]
     assert batch.count == 2 && batch.samples[0].lap == .Some(.Ride)
     assert batch.samples[1].lap == .Some(.Manual)
     assert append(mut scan, batch)
     let assert .Some(between) = scan.open()
     assert between.summary.phase == .Recording && between.summary.distance_mm == 7000
-    let assert .Some(stop) = pause.second
+    let assert .Some(stop) = pause.entries[1]
     assert stop.kind == .Pause && append(mut scan, stop)
     let assert .Some(paused) = scan.open()
     assert paused.next_sequence == 3 && paused.summary.phase == .Paused
@@ -65,12 +65,29 @@ test "automatic flush, rejected sample, capped speed and terminal flush preserve
     assert ride.next_sequence == 2 && ride.summary.active_ms == 20000
     assert !record_step(mut scan, mut w, .Sample, 19999, .{})
     assert record_step(mut scan, mut w, .Sample, std.u64.MAX, .{})
-    let end = w.push(.Finish, .{ active_ms: std.u64.MAX }, .{})
-    let assert .Some(part) = end.first
-    let assert .Some(finish) = end.second
+    let assert .Some(end) = w.push(.Finish, .{ active_ms: std.u64.MAX }, .{})
+    let assert .Some(part) = end.entries[0]
+    let assert .Some(finish) = end.entries[1]
     assert part.kind == .Samples && part.count == 1 && finish.sequence == 3
     assert append(mut scan, part) && append(mut scan, finish)
     assert scan.open() is .None
+}
+
+test "a stop reserves both batches when four lap starts straddle a full one" {
+    let scan = Scanner.new()
+    let w = Writer.new(1)
+    assert record_step(mut scan, mut w, .Start, 0, .{})
+    for i in 1..4 { assert record_step(mut scan, mut w, .Sample, i * 1000, .{}) }
+    assert w.reserve() == 3
+    for i in 0..5 { assert record_step(mut scan, mut w, .Lap, 3000 + i, .{}) }
+    assert w.reserve() == 4
+    assert record_step(mut scan, mut w, .Pause, 3100, .{ heart_bpm: .Some(145) })
+    let assert .Some(ride) = scan.open()
+    assert ride.summary.phase == .Paused && ride.next_sequence == 4
+    assert ride.summary.laps == 4 && ride.summary.active_ms == 3100
+    assert w.reserve() == 1
+    assert record_step(mut scan, mut w, .Finish, 3100, .{})
+    assert w.reserve() == 0
 }
 
 test "a sequence gap or torn append cannot finish the newest ride" {

@@ -217,7 +217,10 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
             elevation.smoothed = .None
             elevation.altitude = .None
         }
-        let sample = if change == .Sample { sample_now(app, elevation) } else { vana.record.Sample {} }
+        let sample = match change {
+            .Sample | .Pause | .Finish => sample_now(app, elevation),
+            _ => vana.record.Sample {},
+        }
         app.journal.append(change, next.summary(), sample) catch {
             error => {
                 app.fault = .Some(error)

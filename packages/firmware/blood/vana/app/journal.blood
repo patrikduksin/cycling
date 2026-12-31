@@ -102,17 +102,11 @@ pub fn Journal.append(mut j: Journal, mark: vana.ride.Mark, summary: vana.ride.S
                       sample: vana.record.Sample) needs { Slots, vana.card.Blocks, vana.card.Write } fails { MediaError } {
     if j.uncertain { fail .Uncertain }
     let writer = if mark == .Start { vana.record.Writer.new(j.next_id) } else { j.writer.clone() }
-    let writes = writer.push(mark, summary, sample)
-    if !writes.ok { fail .Invalid }
-    let count: u32 = if writes.second.is_some() { 2 } else if writes.first.is_some() { 1 } else { 0 }
-    let reserve: u32 = if mark == .Finish { 0 } else if mark == .Pause { 1 } else if mark == .Sample && count == 0 { 3 } else { 2 }
-    if j.capacity().saturating_sub(j.cursor) < count + reserve { fail .Full }
+    let .Some(writes) = writer.push(mark, summary, sample) else { fail .Invalid }
+    if j.capacity().saturating_sub(j.cursor) < writes.count + writer.reserve() { fail .Full }
     j.uncertain = true
-    if writes.first is .Some(entry) {
-        persist(mut j, entry)?
-        j.cursor += 1
-    }
-    if writes.second is .Some(entry) {
+    for i in 0..writes.count.to_u64() {
+        let .Some(entry) = writes.entries[i] else { fail .Invalid }
         persist(mut j, entry)?
         j.cursor += 1
     }

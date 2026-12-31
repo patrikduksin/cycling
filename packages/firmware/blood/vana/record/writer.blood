@@ -1,11 +1,15 @@
 namespace vana.record
 
-/// Stage a ride step on a copy. Publish it only after first, then second,
-/// have committed. Rescan on ambiguous failure, including between the two.
+/// A stop can drain three buffered samples plus four queued lap starts
+/// into two batches, followed by the stop event. Commit in order.
 pub struct Writes {
-    pub ok: bool = true,
-    pub first: Option<Entry> = .None,
-    pub second: Option<Entry> = .None,
+    pub entries: [Option<Entry>; 3] = [.None, .None, .None],
+    pub count: u32 = 0,
+}
+
+priv fn Writes.add(mut writes: Writes, move entry: Entry) {
+    writes.entries[writes.count.to_u64()] = .Some(entry)
+    writes.count += 1
 }
 
 @derive(Copy, Eq)
@@ -46,48 +50,68 @@ pub fn Writer.flush(mut w: Writer) -> Option<Entry> {
     .Some(entry)
 }
 
-/// Pass the post-step summary. Samples receive the active clock here.
+/// Reserve enough space to stop even before the next periodic sample.
+pub fn Writer.reserve(w: Writer) -> u32 {
+    match w.state {
+        .Ready | .Closed => 0,
+        .Paused => 1,
+        .Running => {
+            let marks = if w.pending_laps == 0 { 0u8 }
+                else if w.first_sample { w.pending_laps + 1 } else { w.pending_laps }
+            2 + (w.batch.count + marks + 3).to_u32() / 4
+        },
+    }
+}
+
+priv fn take(mut w: Writer, mut writes: Writes, active_ms: u64, sample: Sample) {
+    let point = sample
+    point.active_ms = active_ms
+    if w.first_sample {
+        point.lap = .Some(.Ride)
+        w.first_sample = false
+    } else if w.pending_laps > 0 {
+        point.lap = .Some(.Manual)
+        w.pending_laps -= 1
+    }
+    w.batch.samples[w.batch.count.to_u64()] = point
+    w.batch.count += 1
+    w.batch.active_ms = active_ms
+    if w.batch.count == 4 && w.flush() is .Some(entry) { writes.add(move entry) }
+}
+
 /// A lap has no event slot. Its first stored sample carries the mark.
-pub fn Writer.push(mut w: Writer, mark: vana.ride.Mark, summary: vana.ride.Summary, sample: Sample) -> Writes {
+pub fn Writer.push(mut w: Writer, mark: vana.ride.Mark, summary: vana.ride.Summary, sample: Sample) -> Option<Writes> {
     let active_ms = summary.active_ms
-    let refused = Writes { ok: false }
-    if w.batch.ride_id == 0 || active_ms < w.batch.active_ms { return refused }
-    if w.state == .Paused && active_ms != w.batch.active_ms { return refused }
+    let writes = Writes {}
+    if w.batch.ride_id == 0 || active_ms < w.batch.active_ms { return .None }
+    if w.state == .Paused && active_ms != w.batch.active_ms { return .None }
     let (kind, state): (Kind, State) = match mark {
         .Start if w.state == .Ready => (.Start, .Running),
         .Lap if w.state == .Running || w.state == .Paused => {
             // The Rust queue holds four marks, including the initial Ride.
             let limit: u8 = if w.first_sample { 3 } else { 4 }
             if w.pending_laps < limit { w.pending_laps += 1 }
-            return Writes {}
+            return .Some(writes)
         },
         .Sample if w.state == .Running => {
-            if !valid(sample) { return refused }
-            let point = sample
-            point.active_ms = active_ms
-            if w.first_sample {
-                point.lap = .Some(.Ride)
-                w.first_sample = false
-            } else if w.pending_laps > 0 {
-                point.lap = .Some(.Manual)
-                w.pending_laps -= 1
-            }
-            w.batch.samples[w.batch.count.to_u64()] = point
-            w.batch.count += 1
-            w.batch.active_ms = active_ms
-            if w.batch.count == 4 { return Writes { first: w.flush() } }
-            return Writes {}
+            if !valid(sample) { return .None }
+            take(mut w, mut writes, active_ms, sample)
+            return .Some(writes)
         },
         .Pause if w.state == .Running => (.Pause, .Paused),
         .Resume if w.state == .Paused => (.Resume, .Running),
         .Finish if w.state == .Running || w.state == .Paused => (.Finish, .Closed),
-        _ => return refused,
+        _ => return .None,
     }
-    let batch = w.flush()
+    if (kind == .Pause || kind == .Finish) && w.pending_laps > 0 {
+        if !valid(sample) { return .None }
+        while w.pending_laps > 0 { take(mut w, mut writes, active_ms, sample) }
+    }
+    if w.flush() is .Some(batch) { writes.add(move batch) }
     let event = Entry { kind, ride_id: w.batch.ride_id, sequence: w.batch.sequence, active_ms }
     w.batch.sequence = next(event.sequence)
     w.batch.active_ms = active_ms
     w.state = state
-    if batch.is_some() { Writes { first: batch, second: .Some(event) } }
-    else { Writes { first: .Some(event) } }
+    writes.add(move event)
+    .Some(writes)
 }

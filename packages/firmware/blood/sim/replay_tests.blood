@@ -52,6 +52,25 @@ test "torn slots cost space without exposing uncommitted riding time" {
     }
 }
 
+test "a lap just before pause still starts a sample on the active clock" {
+    provide { CardImage, Memory(4) } {
+        let app = started()?
+        step(mut app, 150, .Heart(142))
+        step(mut app, 200, .Button(.Back))
+        step(mut app, 400, .Button(.Act))
+        assert app.summary().phase == .Paused
+        let raw = Media.dump()
+        let assert .Some(batch) = vana.record.decode(raw[256..512])
+        assert batch.count == 2 && batch.samples[1].lap == .Some(.Manual)
+        assert batch.samples[1].active_ms == 400 && batch.samples[1].heart_bpm == .Some(142)
+        let reopened = vana.app.App.mount(800)?
+        assert reopened.summary().laps == 1
+        step(mut reopened, 1000, .Button(.Back))
+        step(mut reopened, 1200, .Button(.Act))
+        assert reopened.summary().phase == .Done && reopened.used() == 4
+    }
+}
+
 test "a small disk preserves space for a partial batch, pause and finish" {
     provide { CardImage, Memory(4) } {
         let app = started()?

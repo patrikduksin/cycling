@@ -26,7 +26,7 @@ pub struct Touch {
 
 pub fn Touch.new() -> Touch { Touch {} }
 
-pub fn Touch.held(touch: Touch) -> bool { touch.held.is_some() }
+pub fn Touch.held(touch: Touch) -> bool { touch.held.is_some() && !touch.cancelled }
 
 pub fn Touch.push(mut touch: Touch, now: u64, point: Contact, phase: vana.ride.Phase) -> Option<Event> {
     match point {

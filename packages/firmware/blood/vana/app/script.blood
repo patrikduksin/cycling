@@ -9,6 +9,7 @@ pub fn event(text: str) -> Option<Event> {
         "MOVE" => return .Some(.Button(.Move)),
         "TICK" => return .Some(.Tick),
         "ACTIVITY" => return .Some(.Wake),
+        "TOUCH LOSS" => return .Some(.Contact(.Invalid)),
         "UP" => return .Some(.Contact(.Up)),
         "COURSE DEMO" => return .Some(.Course(true)),
         "COURSE OFF" => return .Some(.Course(false)),

@@ -19,6 +19,24 @@ test "a wake touch is consumed through release and does not start a ride" {
     }
 }
 
+test "a cancelled touch can dim during a controller outage and cannot wake on release" {
+    provide { vana.app.Ram(16), Interruptions, vana.app.Storage.Ram } {
+        let app = vana.app.App.empty()
+        app.configure(.{ brightness: 70, dim_brightness: 12, dim_secs: 1 })
+        let down = vana.app.Event.Contact(.Down { x: 90, y: 250 })
+        assert app.pass(10, down)? == .None
+        assert app.pass(40, .Contact(.Invalid))? == .None
+        assert app.pass(60000, .Tick)? == .None && app.brightness() == 12
+        assert app.pass(60100, .Button(.Act))? == .None && app.brightness() == 70
+        assert app.pass(62000, down)? == .None && app.brightness() == 12
+        assert app.pass(62030, .Contact(.Up))? == .None && app.brightness() == 12
+        assert app.pass(62100, down)? == .None && app.brightness() == 70
+        assert app.pass(62130, .Contact(.Up))? == .None
+        assert app.pass(62200, down)? == .None
+        assert app.pass(62230, .Contact(.Up))? == .Some(.Start)
+    }
+}
+
 test "invalid coordinates never narrow or turn into button presses" {
     assert vana.app.event("DOWN 0 0") == .Some(.Contact(.Down { x: 0, y: 0 }))
     assert vana.app.event("DOWN 240 0").is_none()

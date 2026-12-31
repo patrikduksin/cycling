@@ -82,7 +82,9 @@ test('independent processes replay the same frames, labels and ride state', asyn
   expect(recovery.at(-1)).toMatchObject({ phase: 'done', rides: 1, gaps: 1 })
   expect(course.at(-1)).toMatchObject({ page: 'course', course_m: 100 })
   expect(workout.at(-1)).toMatchObject({ page: 'workout', workout_step: 1 })
-  expect(touch.map(row => row.phase)).toEqual(['home', 'home', 'recording'])
+  expect(touch.map(row => [row.phase, row.backlight])).toEqual([
+    ['home', 10], ['home', 10], ['home', 100], ['recording', 100],
+  ])
   expect(ble.at(-1)).toMatchObject({ phase: 'done', distance_mm: distanceAt(4272, 10, 990), rides: 1 })
 })
 

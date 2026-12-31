@@ -62,7 +62,7 @@ the intervening downtime.
 | Ride controls and samples | [Rust comparison](scenarios/reference.trace) and [recorder](vana/record/writer.blood) |
 | A torn body, commit, or lost reply | [Recovery](scenarios/recovery.trace) with `FAIL BODY`, `FAIL COMMIT`, or `FAIL ACK` |
 | An interrupted eMMC ride | [Card](scenarios/card.trace) with `--card @demo --save-card "$out/card.img"` |
-| Touch and wake | [Touch](scenarios/touch.trace) |
+| Touch, interrupted contacts and wake | [Touch](scenarios/touch.trace) with `DOWN`, `TOUCH LOSS` and `UP` |
 | Local time, midnight and zone changes | [Home clock](scenarios/clock.trace) |
 | Physical buttons, holds and debounce | [Companion switches](scenarios/switches.trace) |
 | Charging, low battery and discharge estimates | [Battery](scenarios/battery.trace) |

@@ -1,0 +1,76 @@
+namespace vana.app
+
+@derive(Copy, Eq, Hash)
+priv enum TouchStep { Down, Up, Failure, Timeout }
+
+@derive(Copy, Eq, Hash)
+priv struct TouchHistory {
+    steps: [TouchStep; 5] = [.Up; 5],
+    count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct TouchModel { miss_failure: bool = false }
+
+impl verify.Model<TouchHistory, TouchStep> for TouchModel {
+    fn init(_m: Self, mut out: Vec<TouchHistory>) { out.push(TouchHistory {}) }
+
+    fn actions(_m: Self, h: TouchHistory, mut out: Vec<TouchStep>) {
+        if h.count == h.steps.len() { return }
+        out.push(.Down)
+        out.push(.Up)
+        out.push(.Failure)
+        out.push(.Timeout)
+    }
+
+    fn step(_m: Self, h: TouchHistory, step: TouchStep) -> Option<TouchHistory> {
+        if h.count == h.steps.len() { return .None }
+        let next = h
+        next.steps[h.count] = step
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: TouchHistory, mut broken: Vec<verify.FailureId>) {
+        let c = Controls { timeout: 1000 }
+        let now: u64 = 0
+        let down = false
+        let interrupted = false
+        for step in h.steps[..h.count] {
+            now += 30
+            match step {
+                .Down => {
+                    down = true
+                    let _ = move_contact(mut c, now, .Down { x: 90, y: 250 }, .Home)
+                },
+                .Failure => {
+                    interrupted = down
+                    if !m.miss_failure { let _ = move_contact(mut c, now, .Invalid, .Home) }
+                },
+                .Up => {
+                    let result = move_contact(mut c, now, .Up, .Home)
+                    if interrupted && result != .Tick {
+                        broken.push(verify.FailureId.invariant("touch", .Custom("started a ride after a failed read")))
+                    }
+                    down = false
+                    interrupted = false
+                },
+                .Timeout => {
+                    now += 1000
+                    if interrupted && press_button(mut c, now, .Act) != .Tick {
+                        broken.push(verify.FailureId.invariant("touch", .Custom("missed dim or wake after a failed read")))
+                    }
+                },
+            }
+        }
+    }
+}
+
+test "all five-step touch histories cancel a failed gesture without preventing dim and wake" {
+    let graph = verify.spec<TouchModel, TouchHistory, TouchStep>(TouchModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 1365
+    let broken = verify.spec<TouchModel, TouchHistory, TouchStep>(TouchModel { miss_failure: true }).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = broken.verdict
+    assert id.op == "touch" && steps.len() == 3
+}

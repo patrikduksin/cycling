@@ -42,11 +42,12 @@ priv fn press_button(mut c: Controls, now: u64, action: vana.ride.Action) -> van
 
 priv fn move_contact(mut c: Controls, now: u64, point: Contact, phase: vana.ride.Phase) -> vana.ride.Action {
     let held = c.touch.held()
-    if point is .Down { .. } {
-        if c.dimmed(now) { c.waking = true }
+    let wake = c.dimmed(now)
+    let event = c.touch.push(now, point, phase)
+    if point is .Down { .. } && c.touch.held() {
+        if wake { c.waking = true }
         c.last = now
     }
-    let event = c.touch.push(now, point, phase)
     let consumed = c.waking
     if held && !c.touch.held() {
         c.last = now

@@ -154,7 +154,11 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         "EXPORT BULK INFO" | "VOLUME STATUS" | "VOLUME TRANSFER" => {
             let phase = device.app.summary().phase
             if phase != .Home && phase != .Done { return .{ status: "BUSY", data: "ride open" } }
-            device.transfer.command(now, text)
+            let reply = device.transfer.command(now, text)
+            if device.transfer.active() {
+                let _ = device.app.input(now, .Contact(.Invalid))
+            }
+            reply
         },
         _ if std.text.starts_with(text, "EXPORT ") => export(device.app, text),
         _ if std.text.starts_with(text, "HARNESS ") => device.harness.command(now, text),

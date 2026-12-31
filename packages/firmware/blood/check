@@ -37,7 +37,7 @@ blood build sim.main -o "$BLOOD_SIM"
 bun test tools/simulator.test.js
 cd ../../..
 if $reference; then
-    nix develop -c cargo t -E 'binary(blood)'
+    nix develop -c cargo nextest run --locked --no-default-features -p shell-simulator --test blood
 fi
 if $companion || [[ -n $radio ]]; then
     packages/companion/exact --checkout-only

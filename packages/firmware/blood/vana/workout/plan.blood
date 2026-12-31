@@ -62,7 +62,7 @@ pub enum Target {
 pub enum Metric { Power, Heart, Cadence }
 @derive(Copy, Eq, Hash)
 pub struct Band { pub metric: Metric, pub low: u16, pub high: u16 }
-@derive(Copy, Eq, Hash)
+@derive(Copy, Eq, Hash, Show)
 pub struct Profile { pub ftp_watts: u16 = 215, pub lthr_bpm: u16 = 185 }
 
 pub fn Profile.new(ftp_watts: u16, lthr_bpm: u16) -> Option<Profile> {

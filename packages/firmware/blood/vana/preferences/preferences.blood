@@ -47,12 +47,14 @@ priv fn envelope(p: [u8]) -> bool {
     p[201] <= 96 && zero(p[202 + p[201].to_u64()..298])
 }
 
+pub fn wheel_size(mm: u64) -> bool { mm >= 1500 && mm <= 2400 }
+
 priv fn current(app: [u8]) -> bool {
     if app.len() < 27 || app[0] != 16 || app[5] > 10 { return false }
     let count = app[5].to_u64()
     let ftp = std.bytes.load_u16_le(app, 1)
     let lthr = std.bytes.load_u16_le(app, 3)
-    if app.len() != 27 + 5 * count || ftp < 50 || ftp > 600 || lthr < 80 || lthr > 220 { return false }
+    if app.len() != 27 + 5 * count || vana.workout.Profile.new(ftp, lthr).is_none() { return false }
     for i in 0..count {
         let at = 6 + 5 * i
         if app[at] == 0 || std.bytes.load_u16_le(app, at + 1) == 0
@@ -66,7 +68,7 @@ priv fn current(app: [u8]) -> bool {
     let mm = std.bytes.load_u16_le(o, 14)
     let zone = (o[12] == 0 && o[13] == 0) || (o[12] == 1 && (o[13] <= 56 || o[13] >= 208))
     o[0] <= 3 && (o[1] <= 100 || o[1] == 255) && o[11] <= 1 && zone
-        && (mm == 0 || (mm >= 1500 && mm <= 2400)) && o[16] <= 1
+        && (mm == 0 || wheel_size(mm.to_u64())) && o[16] <= 1
         && (o[17] == 0 || (o[17] >= 30 && o[17] <= 200))
         && (o[18] == 0 || (o[18] >= 10 && o[18] <= 99)) && o[19] <= 2 && o[20] <= 1
 }

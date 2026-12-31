@@ -28,6 +28,12 @@ pub fn event(text: str) -> Option<Event> {
     }
     if text.starts_with("BLE ") { return notification(text) }
     let parts = std.text.split_once(text, " ") catch { std.NotFound { .. } => return .None }
+    if parts.before == "PROFILE" {
+        let pair = std.text.split_once(parts.after, " ") catch { std.NotFound { .. } => return .None }
+        let ftp = std.num.parse_u16(pair.before) ?? 0
+        let lthr = std.num.parse_u16(pair.after) ?? 0
+        return .Some(.Profile(vana.workout.Profile.new(ftp, lthr)?))
+    }
     if parts.before == "PRESSURE" {
         let pair = std.text.split_once(parts.after, " ") catch { std.NotFound { .. } => return .None }
         let centi_pa = std.num.parse_u32(pair.before) ?? 0
@@ -48,6 +54,7 @@ pub fn event(text: str) -> Option<Event> {
     match parts.before {
         "GPS" if value <= 100000 => .Some(.Speed(.Measured(.Gps, value.to_u32()))),
         "WHEEL" if value <= 100000 => .Some(.Speed(.Measured(.Wheel, value.to_u32()))),
+        "WHEEL_MM" if vana.preferences.wheel_size(value) => .Some(.WheelSize(value.to_u16())),
         "HR" if value <= 255 => .Some(.Heart(value.to_u16())),
         "CADENCE" if value <= 255 => .Some(.Cadence(value.to_u16())),
         "POWER" if value <= 65534 => .Some(.Power(value.to_u16())),

@@ -65,6 +65,10 @@ buttons by role with `ACT`, `MOVE`, or `BACK`. Use raw switch packets to
 exercise the hardware debounce and emergency hold. Ten seconds of continuous
 held reports for Back have the same effect as `BOOT` in the simulator.
 
+To match a rider's settings, add `0 PROFILE 200 164` for FTP in watts
+and lactate threshold heart rate in beats per minute. Use `0 WHEEL_MM 2105`
+for wheel circumference in millimetres. These overrides last until reboot.
+
 Use `--load "$out/ride.bin"` to replay raw RIDE slots. Use
 `--card "$out/card.img"` to reopen a small card image. Only `--save-card`
 writes a card image. Use `--fit` on a finished ride with dated samples.

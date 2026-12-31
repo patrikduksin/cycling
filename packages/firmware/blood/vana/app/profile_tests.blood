@@ -1,0 +1,20 @@
+namespace vana.app
+
+test "a replay can use the same training zones and wheel circumference as the board" {
+    let app = App.empty()
+    for text in ["WORKOUT VO2", "PROFILE 200 164", "WHEEL_MM 2105"] {
+        let assert .Some(input) = event(text)
+        let _ = app.input(0, input)
+    }
+    assert app.training().band == .Some(.{ metric: .Power, low: 100, high: 140 })
+    assert app.training.profile().lthr_bpm == 164
+    let _ = app.input(0, .Revolution { count: 10, ticks: 0 })
+    let _ = app.input(1000, .Revolution { count: 12, ticks: 1024 })
+    app.last_ms = 1000
+    assert app.motion() == .Measured(.Wheel, 4210)
+    for bad in [
+        "PROFILE 49 164", "PROFILE 601 164", "PROFILE 250 79", "PROFILE 250 221",
+        "PROFILE 200", "PROFILE 200 164 5", "PROFILE 65736 164", "PROFILE 200 -",
+        "WHEEL_MM 1499", "WHEEL_MM 2401", "WHEEL_MM 67641",
+    ] { assert event(bad).is_none() }
+}

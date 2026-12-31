@@ -6,6 +6,8 @@ pub enum Event {
     Contact(Contact),
     Wake,
     Dim(u16),
+    Profile(vana.workout.Profile),
+    WheelSize(u16),
     Course(bool),
     Workout(Option<vana.workout.Preset>),
     Speed(vana.ride.Motion),
@@ -146,6 +148,8 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
         },
         .Wake => app.controls.last = now,
         .Dim(seconds) => app.controls.timeout = seconds.to_u64() * 1000,
+        .Profile(profile) => { let _ = app.training.set_profile(profile) },
+        .WheelSize(mm) => app.wheel_mm = mm,
         .Course(enabled) => {
             app.course = if enabled { vana.course.Course.demo() } else { vana.course.Course.new() }
             app.page = if enabled { .Course } else { .Main }

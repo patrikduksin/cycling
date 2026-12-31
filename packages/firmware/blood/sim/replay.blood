@@ -27,9 +27,9 @@ priv struct Snapshot {
 
 priv fn show(app: vana.app.App, now: u64) -> Capture
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe }
-    fails { std.sys.IoError, vana.app.PanelError } {
+    fails { std.sys.IoError, image.Error, vana.app.PanelError } {
     app.render(.Volatile)?
-    let frame = Probe.frame()
+    let frame = Probe.frame()?
     if frame.pixels.len() != 153600 { fail vana.app.PanelError { row: 320 } }
     let ride = app.summary()
     let motion = app.motion()
@@ -75,7 +75,7 @@ priv fn ticks(mut app: vana.app.App, mut now: u64, through: u64, injected: bool)
 
 priv fn replay(mut app: vana.app.App, text: str) -> Capture
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write }
-    fails { Bad, std.sys.IoError, vana.app.PanelError, vana.app.MediaError } {
+    fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
     let injected = false
     let now: u64 = 0
     let number: u64 = 0

@@ -1,5 +1,5 @@
 import { expect, test as run } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -67,6 +67,27 @@ test('independent processes replay the same frames, labels and ride state', asyn
   expect(workout.at(-1)).toMatchObject({ page: 'workout', workout_step: 1 })
   expect(touch.map(row => row.phase)).toEqual(['home', 'home', 'recording'])
   expect(ble.at(-1)).toMatchObject({ phase: 'done', distance_mm: 4272, rides: 1 })
+})
+
+test('one frame per JSON row, even when two snapshots have the same clock', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vana-frames-'))
+  try {
+    const trace = '0 SHOW\n0 ACT\n0 SHOW\n20 SHOW\n'
+    const frames = join(dir, 'frames')
+    const final = join(dir, 'last.png')
+    const plain = fromStdin(trace)
+    const saved = fromStdin(trace, '--frames', frames, '--png', final)
+    expect(saved.exitCode).toBe(0)
+    expect(saved.stdout).toEqual(plain.stdout)
+    expect(await readdir(frames).then(files => files.sort())).toEqual(['1.png', '2.png', '3.png'])
+    const first = await Bun.file(join(frames, '1.png')).bytes()
+    expect(first).not.toEqual(await Bun.file(join(frames, '2.png')).bytes())
+    expect(await Bun.file(join(frames, '3.png')).bytes()).toEqual(await Bun.file(final).bytes())
+    expect(fromStdin('0 ACT\n', '--frames', frames).exitCode).not.toBe(0)
+    expect(await Bun.file(join(frames, '1.png')).bytes()).toEqual(first)
+  } finally {
+    await rm(dir, { recursive: true })
+  }
 })
 
 test('a torn commit consumes space without changing the FIT or its activity id', async () => {

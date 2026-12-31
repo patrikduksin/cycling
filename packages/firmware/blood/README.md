@@ -21,14 +21,16 @@ nix develop .#blood
 cd packages/firmware/blood
 out=$(mktemp -d)
 blood build sim.main -o "$out/sim"
-"$out/sim" scenarios/ride.trace --png "$out/done.png" --save "$out/ride.bin" --fit "$out/ride.fit"
+"$out/sim" scenarios/ride.trace --frames "$out/ride" --save "$out/ride.bin" --fit "$out/ride.fit"
 printf '0 ACT\n100 WHEEL 8540\n1000 SHOW\n4000 SHOW\n' | "$out/sim" -
 ```
 
 Each process owns its clock, display, and storage. It reads a trace file
 or standard input. Each `SHOW` and the final event produce a JSON line
 with ride state, sensor values, text positions, and an RGB565 checksum.
-The PNG shows the final frame. Rebuild the simulator after an edit.
+`--frames` creates a fresh directory with one PNG per JSON line, starting
+at `1.png`. Two snapshots at the same time keep separate files. Use
+`--png "$out/done.png"` for only the final frame. Rebuild after an edit.
 
 Use elapsed milliseconds and an [event](vana/app/script.blood) on each line.
 The simulator advances in 10 ms steps between events. `SHOW` reports the

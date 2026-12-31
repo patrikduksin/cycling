@@ -9,7 +9,19 @@ priv struct Capture {
 }
 
 priv service Probe {
-    fn frame() -> Capture;
+    fn frame() -> Capture fails { image.Error, std.sys.IoError };
+}
+
+priv layer FrameFiles(dir: str): Probe needs { Probe, std.sys.Fs } {
+    let count: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    fn frame() -> Capture fails { image.Error, std.sys.IoError } {
+        let shot = Probe.frame()?
+        let number = count.get() + 1
+        let png = image.png_encode(rgb565(shot.pixels))?
+        std.sys.Fs.write("$dir/$number.png", png)?
+        count.set(number)
+        shot
+    }
 }
 
 priv layer Screen: vana.app.Display, vana.ui.Text, Probe {
@@ -30,12 +42,8 @@ priv layer Screen: vana.app.Display, vana.ui.Text, Probe {
         })
         if !ok { fail vana.app.PanelError { row: y } }
     }
-    fn frame() -> Capture {
-        state.with({ mut shot =>
-            let result = shot.clone()
-            shot = Capture {}
-            result
-        })
+    fn frame() -> Capture fails { image.Error, std.sys.IoError } {
+        state.with({ mut shot => std.mem.replace(mut shot, Capture {}) })
     }
 }
 

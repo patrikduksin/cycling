@@ -1,4 +1,3 @@
-// Synthetic values for the parts of FreeRTOS and NimBLE that phone.c uses.
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>

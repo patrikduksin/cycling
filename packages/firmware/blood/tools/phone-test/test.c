@@ -532,7 +532,6 @@ static void round_trip(size_t mtu)
     transfer(mtu);
 }
 
-// One pairing attempt per boot. Fork before setup to keep production state private.
 static int passed;
 static bool boot(const char *scenario)
 {

@@ -1,4 +1,4 @@
-"""A device plugged into a visitor's browser at https://cycling.computer, here as a local port.
+"""A device plugged into a visitor's browser at https://cycling.computer/connect, here as a local port.
 
     cycling remote <code>                    # bridge until the visitor disconnects
     cycling remote <code> -- <command...>    # run one command against the device, then tear down

@@ -11,11 +11,11 @@ import { Cycling, CyclingHandlers } from './Cycling.model.ts'
 import { Observability } from './Observability.ts'
 import { routes } from './Routes.ts'
 
-export const RIDER_HOST = 'rides.cycling.computer'
+export const SITE_HOST = 'cycling.computer'
 
 const AuthDb = Cloudflare.D1.Database('AuthDb')
 const ServerLive = SessionLive.pipe(
-  Layer.provideMerge(Auth.layer({ prodHost: RIDER_HOST })),
+  Layer.provideMerge(Auth.layer({ prodHost: SITE_HOST })),
   Layer.provideMerge(Cycling.layer(CyclingHandlers)),
   Layer.provide(
     Layer.mergeAll(

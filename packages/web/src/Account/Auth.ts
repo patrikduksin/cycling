@@ -62,7 +62,7 @@ const makeAuth = Effect.fn(function* ({
     (yield* Stage) === 'prod'
       ? 'https://' + prodHost
       : (yield* Config.schema(Origin, 'AUTH_BASE_URL').pipe(
-          Config.withDefault(new URL('http://localhost:5180')),
+          Config.withDefault(new URL('http://localhost:5173')),
         )).origin
   const google = yield* social('GOOGLE')
   const apple = yield* social('APPLE')

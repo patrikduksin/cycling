@@ -1,7 +1,6 @@
 import { defineConfig } from 'vite'
 
 export default defineConfig({
-  cacheDir: 'node_modules/.vite',
   optimizeDeps: {
     entries: ['src/ui/entry.ts'],
     include: [
@@ -10,6 +9,7 @@ export default defineConfig({
       'effect/http',
       'effect/ui',
       'effect/ui/html',
+      'esptool-js',
     ],
   },
 })

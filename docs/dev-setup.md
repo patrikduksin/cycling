@@ -192,7 +192,7 @@ The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
   the console, laid-out screens, a 2,000-line limit per Rust file, and
   document links and paths that exist. Each file is parsed once with syn.
 - Web (`bun run check`) runs from the repository root in
-  `nix develop .#python`, for the Python bridge and Chromium. The stack stories need ports 5173 and 5180 free.
+  `nix develop .#python`, for the Python bridge and Chromium. The stack stories need port 5173 free.
 
 ## Checks you can run on your own work
 

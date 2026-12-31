@@ -6,7 +6,7 @@
 bike uploads. [`CyclingWorker`](src/CyclingWorker.ts) hosts that model on
 Durable Objects and stores [Better Auth](https://main.alchemy.run/domain/better-auth)
 accounts, passkeys and sessions in D1. The [Effect UI](https://main.alchemy.run/domain/effect-ui)
-app in [`src/ui`](src/ui) serves login and consent. The
+app in [`src/ui`](src/ui) serves rider sign-in, consent and [USB sharing](src/Usb/README.md). The
 [root stack](../../alchemy.run.ts) binds its Worker to the API.
 
 ## Run locally
@@ -18,8 +18,8 @@ bun install --frozen-lockfile
 bun alchemy dev --stage "dev_${USER}_$(basename "$PWD")"
 ```
 
-Open an OAuth request on the **app** origin (`http://localhost:5180`
-in development, `https://rides.cycling.computer` in production). Use that
+Open `/` for the rider app or `/connect` to share a USB device (`http://localhost:5173`
+in development, `https://cycling.computer` in production). Use that
 origin for provider callbacks and MCP connections. The app forwards
 `/api`, `/mcp` and discovery requests to the API through a service binding.
 The API verifies the signed request for `/oauth/login` or `/oauth/consent`
@@ -33,8 +33,8 @@ providers.
 
 ## Verify the app
 
-Run `bun run check` from the root in `nix develop .#python`. Leave ports
-5173 and 5180 free. This builds both sites, runs the stories and checks
+Run `bun run check` from the root in `nix develop .#python`. Leave port
+5173 free. This builds the site, runs the stories and checks
 OAuth and passkeys in Chromium with a virtual authenticator. No cloud
 credentials or physical device are needed.
 
@@ -49,7 +49,7 @@ operation, including what happens if the caller retries or loses access.
   and rendered state, and `HtmlPlay` for mounted flows with live services.
 - [Stack stories](https://main.alchemy.run/testing/testing-a-stack) run
   with `bun test packages/web/test/integ.test.ts`. One local deployment
-  serves the rider API, both sites, WebSockets and R2. The tests pair a bike,
+  serves the rider API, the site, WebSockets and R2. The tests pair a bike,
   sync rides, revoke access, and run a simulated firmware update through
   Chromium and the remote agent. The harness tears the stack down afterward.
   A separate deployment checks that short credentials deny access.
@@ -69,7 +69,7 @@ the `cycling_integ_cloud` stage.
 The OAuth UI uses [Alchemy’s Better Auth client](https://main.alchemy.run/domain/better-auth)
 with the passkey and OAuth provider plugins. The provider plugin preserves the
 signed `oauth_query` through sign-in and consent. Production uses the fixed origin
-`https://rides.cycling.computer`. Non-production stages accept an
+`https://cycling.computer`. Non-production stages accept an
 `AUTH_BASE_URL` override. The hostname is the WebAuthn
 relying party ID. Changing it can prevent existing passkeys from working.
 Alchemy migrates the passkey table in D1 with the other auth tables.
@@ -110,10 +110,10 @@ A passkey-only account has no email recovery if all its keys are lost.
 Register a Google web application or an Apple Services ID with the
 corresponding production return URL. For a test stage substitute its app origin.
 
-| Provider                                                     | Return URL                                                |
-| ------------------------------------------------------------ | --------------------------------------------------------- |
-| [Google](https://better-auth.com/docs/authentication/google) | `https://rides.cycling.computer/api/auth/callback/google` |
-| [Apple](https://better-auth.com/docs/authentication/apple)   | `https://rides.cycling.computer/api/auth/callback/apple`  |
+| Provider                                                     | Return URL                                          |
+| ------------------------------------------------------------ | --------------------------------------------------- |
+| [Google](https://better-auth.com/docs/authentication/google) | `https://cycling.computer/api/auth/callback/google` |
+| [Apple](https://better-auth.com/docs/authentication/apple)   | `https://cycling.computer/api/auth/callback/apple`  |
 
 Apple requires a registered HTTPS domain. Set `APPLE_CLIENT_SECRET` to the
 signed client secret JWT and replace it before it expires. Keep the signing

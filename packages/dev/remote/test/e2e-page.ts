@@ -132,7 +132,15 @@ const simState = (page: Page) =>
 
 const connect = (page: Page, query = '') =>
   Effect.gen(function* () {
-    yield* Effect.promise(() => page.goto(`${SITE}/${query}`))
+    yield* Effect.promise(async () => {
+      if (query) {
+        await page.goto(`${SITE}/connect${query}`)
+      } else {
+        await page.goto(SITE)
+        await page.getByRole('link', { name: 'Share a USB device' }).click()
+        await page.waitForURL(SITE + '/connect')
+      }
+    })
     yield* clickButton(page, 'Connect device')
     const text = yield* until(
       page,

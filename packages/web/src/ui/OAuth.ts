@@ -75,6 +75,8 @@ export const OAuth = Html.component({
             ),
             h.p('For an MCP client, use this server address.'),
             h.code(page.endpoint),
+            h.hr,
+            h.a.attr('href', '/connect').children('Share a USB device'),
           )
         : page._tag === 'Login'
           ? h.section(

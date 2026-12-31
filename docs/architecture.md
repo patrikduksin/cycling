@@ -38,9 +38,9 @@ them; startup should make the assembly visible.
 
 ## One web application
 
-The [root stack](../alchemy.run.ts) composes the rider and USB sites, their Workers
-and shared storage. The ride model and its API use Alchemy Domain. Effect UI renders
-both sites. Only the server imports the implementations of storage, sessions and
+The [root stack](../alchemy.run.ts) serves one Effect UI application on cycling.computer.
+The rider page at `/` and USB sharing at `/connect` use the same site Worker.
+The ride model and its API use Alchemy Domain. Only the server imports the implementations of storage, sessions and
 authentication. The USB and phone clients speak their existing wire protocols.
 
 The browser, Workers and Bun agent share one dependency graph. Each runtime

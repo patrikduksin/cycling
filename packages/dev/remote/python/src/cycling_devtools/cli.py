@@ -7,7 +7,7 @@ from cycling_devtools.workspace import ROOT
 PYTHON = {
     'remote': (
         'cycling_devtools.device.browser_bridge',
-        "a device plugged into a visitor's browser at cycling.computer as a local port: remote <code> [-- <cmd>]",
+        "a device plugged into a visitor's browser at cycling.computer/connect as a local port: remote <code> [-- <cmd>]",
     ),
     'flasher': (
         'cycling_devtools.device.flasher_cli',

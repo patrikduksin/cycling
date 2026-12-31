@@ -5,7 +5,7 @@ description: Check whether a visitor's bike computer can run cycling firmware, g
 
 # New device
 
-A visitor plugs their device into Chrome at https://cycling.computer and reads
+A visitor plugs their device into Chrome at https://cycling.computer/connect and reads
 you a code. You reach it through the bridge and find out what it is, whether
 its ROM bootloader is reachable, and whether it accepts our unsigned firmware.
 

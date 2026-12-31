@@ -9,33 +9,6 @@ priv fn button(id: u8) -> Option<vana.app.Event> needs { Board } {
     }
 }
 
-priv fn notify(mut device: Device, now: u64, input: vana.companion.Event)
-    needs { Board, vana.app.Storage } {
-    let event: vana.app.Event = match input {
-        .Button { id } => {
-            let .Some(mapped) = button(id) else { return }
-            mapped
-        },
-        .Battery { percent, .. } => .Battery(percent),
-        .Sensor(report) => {
-            let _ = device.app.input(now, .Sensor(report))
-            return
-        },
-        .PowerStatus { .. } => return,
-        .Heart { bpm } => .Heart(bpm.to_u16()),
-        .Power { watts, cadence_rpm } => {
-            if cadence_rpm is .Some(rpm) { let _ = device.app.input(now, .Cadence(rpm.to_u16())) }
-            .Power(watts)
-        },
-        .Wheel { count, ticks, cadence_rpm } => {
-            if cadence_rpm is .Some(rpm) { let _ = device.app.input(now, .Cadence(rpm)) }
-            .Revolution { count, ticks }
-        },
-        .Cadence { rpm } => .Cadence(rpm),
-    }
-    drive(mut device, now, event)
-}
-
 priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Storage } {
     let bytes: [u8; 256] = [0; 256]
     for _ in 0..8 {
@@ -57,8 +30,11 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Sto
         device.rx_bytes = device.rx_bytes.saturating_add(n.to_u64())
         for i in 0..n.to_u64() {
             let delivery = device.link.push(now, bytes[i])
-            if delivery.crc_loss { let _ = device.app.input(now, .Sensor(.Loss)) }
-            if delivery.event is .Some(event) { notify(mut device, now, event) }
+            if device.app.companion(now, delivery) is .Some(event) {
+                drive(mut device, now, event)
+            } else if delivery.event is .Some(.Button { id }) {
+                if button(id) is .Some(mapped) { drive(mut device, now, mapped) }
+            }
         }
     }
 }

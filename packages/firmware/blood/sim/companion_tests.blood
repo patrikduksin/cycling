@@ -1,0 +1,46 @@
+namespace sim
+
+test "companion readings reach the journal across wheel count and tick rollover" {
+    provide { CardImage, Memory(16), vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, """
+            0 RX a50c6ff1047b00000000e8fdffff80b7
+            500 RX a50c6ff10478
+            510 RX 8700000000000193939da50c6ff1040b1000005c00000a0139fd
+            1000 RX a50c6ff1047b00000000e80101008d0f
+            1000 ACT
+            1100 ACT
+        """)?
+        let batch = vana.app.recorded(1)?
+        let first = batch.samples[0]
+        assert first.heart_bpm == .Some(147)
+        assert first.power_watts == .Some(266)
+        assert first.cadence_tenths == .Some(920)
+        assert first.speed_mm_s == .Some(4272)
+    }
+}
+
+test "checksum and UART loss discard local readings and allow the next report" {
+    for loss in ["RX a50c6ff104788700000000000193939c", "RX LOSS"] {
+        provide { CardImage, Memory(8), vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+            let app = vana.app.App.empty()
+            let _ = replay(mut app, """
+                0 RX a50c6ff10410f104580200001506b698
+                1 $loss
+                2 RX a50c6ff10410f1032efb159c9a007f1f
+            """)?
+            assert app.heart().is_none()
+            assert app.sensor_command(2).data.ends_with("altitude_dm=3 light=unavailable")
+        }
+    }
+}
+
+test "neither UART loss nor boot lets a packet span the interruption" {
+    for reset in ["RX LOSS", "BOOT"] {
+        provide { CardImage, Memory(8), vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+            let app = vana.app.App.empty()
+            let _ = replay(mut app, "0 RX a50c6ff10478\n1 $reset\n2 RX 8700000000000193939d")?
+            assert app.heart().is_none()
+        }
+    }
+}

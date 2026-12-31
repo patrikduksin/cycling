@@ -1,0 +1,25 @@
+namespace vana.app
+
+/// Apply side readings before the event that drives the ride. Only the board
+/// can map a physical button id to an action.
+pub fn App.companion(mut app: App, now: u64, delivery: vana.companion.Delivery) -> Option<Event> {
+    if delivery.crc_loss { let _ = app.input(now, .Sensor(.Loss)) }
+    match delivery.event? {
+        .Button { .. } | .PowerStatus { .. } => .None,
+        .Battery { percent, .. } => .Some(.Battery(percent)),
+        .Sensor(report) => {
+            let _ = app.input(now, .Sensor(report))
+            .None
+        },
+        .Heart { bpm } => .Some(.Heart(bpm.to_u16())),
+        .Power { watts, cadence_rpm } => {
+            if cadence_rpm is .Some(rpm) { let _ = app.input(now, .Cadence(rpm.to_u16())) }
+            .Some(.Power(watts))
+        },
+        .Wheel { count, ticks, cadence_rpm } => {
+            if cadence_rpm is .Some(rpm) { let _ = app.input(now, .Cadence(rpm)) }
+            .Some(.Revolution { count, ticks })
+        },
+        .Cadence { rpm } => .Some(.Cadence(rpm)),
+    }
+}

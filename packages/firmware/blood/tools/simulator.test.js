@@ -55,6 +55,19 @@ test('SHOW respects downtime, unused faults, trace order and the final grid tick
   expect(fromStdin('505 SHOW\n504 ACT\n').stderr.toString()).toContain('line 2: time must advance')
 })
 
+test('RX accepts split packets across SHOW and recovers after loss and bad checksums', async () => {
+  const [lost, partial, ride, done] = await replay('companion')
+  expect(lost.heart_bpm).toBeNull()
+  expect(partial.heart_bpm).toBeNull()
+  expect(ride).toMatchObject({ heart_bpm: 147, power_w: 266, cadence_rpm: 92, speed_mm_s: 4272 })
+  expect(done).toMatchObject({ phase: 'done', distance_mm: 4272, rides: 1 })
+  for (const hex of ['a50', 'xz']) {
+    const bad = fromStdin(`0 ACT\n1 RX ${hex}\n`)
+    expect(bad.exitCode).toBe(2)
+    expect(bad.stderr.toString()).toContain('line 2')
+  }
+})
+
 test('independent processes replay the same frames, labels and ride state', async () => {
   const [a, b, recovery, course, workout, touch, ble] = await Promise.all(
     ['ride', 'ride', 'recovery', 'course', 'workout', 'touch', 'ble'].map(trace => replay(trace)),

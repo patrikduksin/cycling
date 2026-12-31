@@ -12,8 +12,9 @@ The check fetches the locked packages, runs Blood tests and model checks,
 then exercises the simulator and the existing phone page's FIT reader.
 `--reference` compares a ride against the Rust simulator, including the
 recorded samples. Add `--companion` to run a sync pass with the iPhone app's
-Rust code. This fetches the pinned Exact SDK on first use. Omit both flags
-for a Blood-only edit.
+Rust code against both RAM and card journals. This fetches the pinned
+Exact SDK on first use. Omit both flags for a Blood-only edit. These
+checks run locally and require no board, radio, or cloud account.
 
 ## Replay an edit
 
@@ -81,6 +82,18 @@ finished ride, download its FIT or acknowledge a volatile ride. The
 [phone test](tools/simulator.test.js) runs the existing page against that
 session, corrupts a download, retries and checks the acknowledgement.
 
+For a historical card ride, use its existing `b<start_slot>-<ride_id>`
+identifier. This example offers the second ride after recording a third.
+
+```sh
+bun tools/phone.js "$out/sim" scenarios/card.trace --card @demo --activity b3-2
+```
+
+Use the same `--activity` with `--fit` on a card image or with
+`--load /private/path/ride-slots.bin` on a raw card export. Stale IDs
+fail. The [live companion check](DEVICE.md#check-a-companion-sync-on-the-bench)
+requires an explicit USB reference file.
+
 ## Change the application
 
 Start with [App.pass](vana/app/app.blood) for input and recording or
@@ -116,6 +129,15 @@ Find the application image, ELF, and map in `.local/blood/dev` or
 temporary copy, times five runs per case and verifies that reverting a
 linker flag restores the original image. These commands run offline
 once the toolchain and packages are cached. They never access a device.
+
+Run the frame guard separately from the repository root in the Rust shell.
+
+```sh
+nix develop -c cargo dev stack-frames --blood .local/blood/release/c606-firmware.elf
+```
+
+It checks each recognized Xtensa function against a size budget. Indirect
+calls prevent a whole-task bound. Check minimum free stack on the C606 too.
 
 Read the [device notes](DEVICE.md) and the [C606 procedure](../../../.agents/skills/c606/SKILL.md)
 before a hardware run.

@@ -24,11 +24,20 @@ restore the normal Rust release.
 
 At startup, [app_main](c606/main/entry.c) checks the calling convention
 on the target, then calls [vana_run](c606/main.blood) once. Only the main
-FreeRTOS task enters Blood. [Board](c606/board.blood) borrows each
-buffer until the call returns. ESP-IDF callbacks copy bounded reports into
-queues. The display adapter copies each RGB565 band to DMA memory and
-waits for completion before reuse. A capture freezes the submitted frame
-until the next request.
+FreeRTOS task enters Blood. [Board](c606/board.blood) binds fixed-width
+SDK calls directly. The remaining C adapters translate SDK structs, own
+DMA and radio buffers, synchronize callbacks, and check authentication
+while NimBLE holds the connection. Blood owns the panel sequence,
+brightness, touch events, storage policy, pairing window, notifications
+and transfer progress. No callback runs Blood.
+
+Borrowed buffers last one call. The display adapter copies RGB565 bands
+into DMA memory and waits for completion before reuse. Blood freezes
+the submitted frame until the next capture request. On Bluetooth the
+host queues up to 16 received packets and takes one outbound packet at
+a time. [Blood](vana/phone/stream.blood) owns the frame queue and sends
+each fragment within a single credit. Listing and FIT encoding advance
+by at most four journal slots per app pass.
 
 ## USB commands
 
@@ -40,6 +49,7 @@ Use the existing `cargo dev terminal`. These commands apply to the Blood image.
 | `SETTINGS`, `TOUCH`, `GPS`, `COMPANION` | Read-only preferences, touch transport, GNSS parser, and companion startup. |
 | `SENSORS` | Current pressure, temperature, altitude, and ambient light, with freshness. The recorder smooths altitude and calculates grade from the pressure change over at least 30 m. |
 | `ACTIVITY`, `VANA ACT`, `VANA MOVE`, `VANA BACK` | Wake the screen or inject a button event. The first press after dimming wakes the screen. |
+| `TIME SET <unix_seconds>` | Set the clock for a dated test ride when GNSS has no fix. |
 | `VANA WHEEL 8540`, `VANA WORKOUT VO2`, `VANA COURSE DEMO` | Inject a speed in mm/s, select a workout, or load a short course. |
 | `ANT SCAN`, `BLE SCAN`, `WIFI SCAN` | Start passive discovery. Replace `SCAN` with `STATUS` to read anonymous counts. |
 | `RIDE STATUS`, `CARD`, `CARD CHECK` | Show the current recorder, read the RIDES catalog, or check the journal and card write readiness. |
@@ -69,11 +79,44 @@ a terminal record for that ride and checkpoints it. It keeps only committed
 samples. No command formats a volume. The app reads settings without
 writing the internal flash reservations.
 
+## Check a companion sync on the bench
+
+Use a Linux Bluetooth adapter with BlueZ next to the C606. When using
+`CYCLING_DEVICE_HOST`, the adapter and the USB cable go to that host.
+The test uses the [companion app's Rust code](../../companion/data/src/sync_tests/blood.rs).
+It substitutes the test phone's local files and upload queue for Swift
+and cloud access. GATT revision, acknowledgement, the clock update and
+the framed L2CAP exchanges all cross the live link.
+
+First export the closed ride over USB. Generate the expected FIT locally
+with the Rust reader. Run from the repository root in the normal dev shell.
+Use a fresh private destination each time.
+
+```sh
+cargo dev files get rides/ .local/bulk
+env -u CYCLING_DEVICE_HOST cargo dev files get rides/ --from .local/bulk
+packages/firmware/blood/check --c606-card=.local/bulk/ride-3.fit --activity=b7-3
+```
+
+Replace the example ride number and starting slot with `ride_id` and
+`start_slot` from the exported ride JSON. Omit `--activity` for the latest
+closed ride. For a finished RAM ride use `internal/rides/` in both export
+commands and `--c606=FILE.fit` in the check. Set `BLOOD_C606_MTU=23` to
+exercise small L2CAP receive packets. This does not set the ATT MTU.
+
+The check invokes `cargo dev ble-http --usb-pair --companion`. It opens
+one ride for sync over USB, authenticates the temporary peer using numeric comparison
+and removes the pairing when the process finishes. The device accepts one
+attempt per boot. Approval expires after 60 seconds. The approved session
+closes within four minutes of opening. `PHONE STATUS` reports state,
+bytes received, revision notifications and minimum free host stack.
+`PHONE CLOSE` stops a session early. Export RAM data before `RESTART`.
+
 ## Before a release
 
-The experiment omits WAMR and the custom hot-reloadable UI. Sensor
-notification replay exercises the Blood decoder and recorder. Radio scans
-do not establish pairing or Wi-Fi association. The simulator exchanges
-framed HTTP with the companion over pipes. Live sync, road tests with paired sensors and a GNSS fix,
-power management, sound, and release stack qualification remain open
-in [the migration](https://github.com/patrikduksin/cycling/issues/619).
+The experiment omits WAMR and the custom hot-reloadable UI. It offers
+one saved ride at a time and does not persist Bluetooth bonds. The
+bench sync covers the Rust companion client. A full iPhone sync, paired
+ride sensors, outdoor GNSS, physical switch and touch tests, Wi-Fi
+association, power management, sound and release qualification remain
+open in [the migration](https://github.com/patrikduksin/cycling/issues/619).

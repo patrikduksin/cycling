@@ -15,7 +15,7 @@ test "a card ride appends to Rust's closed journal and survives a clean mount" {
         assert after[29 * 512..] == before[29 * 512..]
         assert Media.dump().len() == 0
         read_card()?
-        let bytes = export(app.used())?
+        let bytes = provide { vana.app.Recorded } { export(app.used())? }
         assert bytes[8..12] == b".FIT"
         let catalog = vana.card.inspect()?
         provide { vana.app.Bulk(catalog) } {

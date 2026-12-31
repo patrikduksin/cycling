@@ -3,7 +3,10 @@ namespace vana.app
 pub fn recorded(index: u32) -> vana.record.Entry needs { Slots } fails { vana.fit.Error } {
     let bytes: [u8; 256] = [0; 256]
     Slots.read(index, mut bytes) catch { _ => fail .Read }
-    let .Some(entry) = vana.record.decode(bytes) else { fail .BadEntry }
+    let .Some(entry) = vana.record.decode(bytes) else {
+        if vana.record.torn(bytes) { fail .Torn }
+        fail .BadEntry
+    }
     entry
 }
 

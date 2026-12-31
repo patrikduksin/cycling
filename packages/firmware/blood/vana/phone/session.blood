@@ -61,7 +61,7 @@ priv fn Session.download(mut s: Session, product: vana.fit.Product, start: Optio
     if !Transfer.prepare(receipt) { return 503 }
     let written = s.activity.encode(product, start) catch {
         vana.fit.Error.NoClock | vana.fit.Error.BadClock | vana.fit.Error.Empty => return 422,
-        vana.fit.Error.Read | vana.fit.Error.Write | vana.fit.Error.BadEntry
+        vana.fit.Error.Read | vana.fit.Error.Write | vana.fit.Error.BadEntry | vana.fit.Error.Torn
             | vana.fit.Error.Changed | vana.fit.Error.TooLarge => return 503,
     }
     if !Transfer.finish() { return 503 }

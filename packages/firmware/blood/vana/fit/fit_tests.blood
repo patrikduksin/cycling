@@ -169,6 +169,6 @@ test "the selected ride skips old slots and checks its own sequence before sendi
     }
     provide { Selected(true), Sink.Broken } {
         let a = Activity.latest(73)?
-        assert (try a.encode(product, .Some(T0))) == .Err(.Changed)
+        assert (try a.encode(product, .Some(T0))) == .Err(.BadEntry)
     }
 }

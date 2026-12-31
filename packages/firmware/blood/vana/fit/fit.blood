@@ -1,7 +1,7 @@
 namespace vana.fit
 
 @derive(Copy, Eq, Show)
-pub enum Error { Read, Write, Empty, BadEntry, NoClock, BadClock, TooLarge, Changed }
+pub enum Error { Read, Write, Empty, BadEntry, Torn, NoClock, BadClock, TooLarge, Changed }
 
 pub service Source {
     fn read(index: u32) -> vana.record.Entry fails { Error }
@@ -307,12 +307,17 @@ priv fn pass(ride_id: u32, count: u32, product: Product, mut dates: Dates, offse
     let w = Writer { sizing: size == 0 }
     w.begin(size.saturating_sub(16), timestamp(offset).to_u32(), ride_id, product)?
     let r = Ride { clock: .{ offset } }
+    let scanner = vana.record.Scanner.new()
     let started = false
     for i in 0..count {
-        let entry = Source.read(i)?
+        let entry = Source.read(i) catch {
+            Error.Torn if started => continue,
+            other => fail other,
+        }
         if started && entry.kind == .Start { break }
         if entry.ride_id != ride_id { continue }
         if !started && entry.kind != .Start { continue }
+        if !scanner.accept_entry(entry) { fail .BadEntry }
         match entry.kind {
             .Start | .Resume => {
                 started = true

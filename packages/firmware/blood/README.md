@@ -47,6 +47,8 @@ The simulator advances in 10 ms steps between events. Put a `SHOW` before
 Use `--load "$out/ride.bin"` to replay raw RIDE slots. Use
 `--card "$out/card.img"` to reopen a small card image. Only `--save-card`
 writes a card image. Use `--fit` on a finished ride with dated samples.
+Export checks the latest ride's sequence and timing. It skips unfinished
+NOR writes when all committed records still form a complete sequence.
 The simulator also accepts `--course` for a VCRS v2 file with 2 to 64 points
 and `--workout` for a VW v2 file.
 

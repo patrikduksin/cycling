@@ -38,6 +38,13 @@ pub fn Scanner.accept(mut scan: Scanner, slot: [u8]) -> bool {
         if !known && !torn(slot) { scan.foreign_data = true }
         return reject(mut scan)
     }
+    scan.accept_entry(entry)
+}
+
+/// Check a decoded entry with the same clock and sequence rules on mount
+/// and on export. Validate the entire batch before counting any sample.
+pub fn Scanner.accept_entry(mut scan: Scanner, entry: Entry) -> bool {
+    if entry.count > 4 || (entry.kind == .Samples) != (entry.count != 0) { return reject(mut scan) }
     if entry.kind == .Start {
         scan.current = .Some(.{
             ride_id: entry.ride_id, next_sequence: next(entry.sequence),
@@ -63,6 +70,7 @@ pub fn Scanner.accept(mut scan: Scanner, slot: [u8]) -> bool {
                 if at < previous { return reject(mut scan) }
                 previous = at
             }
+            if previous != entry.active_ms { return reject(mut scan) }
             for i in 0..entry.count.to_u64() {
                 observe(mut scan, mut ride, entry.samples[i])
             }
@@ -103,10 +111,10 @@ priv fn erased(slot: [u8]) -> bool {
 }
 
 // NOR can only clear bits. Do not mistake foreign versions for free space.
-priv fn torn(slot: [u8]) -> bool {
-    if slot.len() != 256 || std.bytes.load_u32_le(slot, 252) == COMMITTED || erased(slot[0..5]) {
-        return false
-    }
+pub fn torn(slot: [u8]) -> bool {
+    if slot.len() != 256 || erased(slot[0..5]) { return false }
+    let word = std.bytes.load_u32_le(slot, 252)
+    if word == COMMITTED || (word & COMMITTED) != COMMITTED { return false }
     let header: [u8; 5] = [82, 73, 68, 69, 2]
     for i in 0..5 {
         if (slot[i] & header[i]) != header[i] { return false }

@@ -14,22 +14,38 @@ priv fn terminal(kind: vana.record.Kind) -> bool {
     match kind { .Finish | .Full | .Recovered => true, _ => false }
 }
 
-/// Sequence numbers start at zero. A closed ride points back to its start
-/// without a scan through older rides that may have gaps of their own.
+/// A terminal points back to the start in one step unless a torn write
+/// consumed a physical slot without advancing the logical sequence.
 pub fn Activity.latest(slots: u32) -> Activity needs { Source } fails { Error } {
     if slots == 0 { fail .Empty }
     let end = Source.read(slots - 1)?
     if !terminal(end.kind) || end.sequence >= slots || end.ride_id == 0 { fail .BadEntry }
     let first = slots - 1 - end.sequence
-    let start = Source.read(first)?
-    if start.kind != .Start || start.ride_id != end.ride_id || start.sequence != 0 { fail .BadEntry }
-    .{ first, ride: end.ride_id, count: slots - first }
+    while true {
+        let entry = Source.read(first) catch {
+            Error.Torn if first > 0 => {
+                first -= 1
+                continue
+            },
+            other => fail other,
+        }
+        if entry.ride_id != end.ride_id || entry.sequence > first { fail .BadEntry }
+        if entry.sequence == 0 {
+            if entry.kind != .Start { fail .BadEntry }
+            return .{ first, ride: end.ride_id, count: slots - first }
+        }
+        first -= entry.sequence
+    }
+    fail .BadEntry
 }
 
 priv layer Window(activity: Activity): Source needs { Source } {
     fn read(index: u32) -> vana.record.Entry fails { Error } {
-        let entry = Source.read(activity.first + index)?
-        if entry.ride_id != activity.ride || entry.sequence != index || (entry.kind == .Start) != (index == 0)
+        let entry = Source.read(activity.first + index) catch {
+            Error.Torn if index == 0 || index == activity.count - 1 => fail .Changed,
+            other => fail other,
+        }
+        if entry.ride_id != activity.ride || (index == 0 && entry.sequence != 0) || (entry.kind == .Start) != (index == 0)
             || terminal(entry.kind) != (index == activity.count - 1) { fail .Changed }
         entry
     }

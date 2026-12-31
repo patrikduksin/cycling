@@ -30,7 +30,28 @@ test('independent processes replay the same frames, labels and ride state', asyn
   expect(ble.at(-1)).toMatchObject({ phase: 'done', distance_mm: 4272, rides: 1 })
 })
 
-test('a saved card reopens with the same recovered ride and FIT bytes', async () => {
+test('a torn commit consumes space without changing the FIT or its activity id', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vana-torn-'))
+  try {
+    const raw = join(dir, 'torn.bin')
+    const fit = join(dir, 'torn.fit')
+    const compact = join(dir, 'compact.fit')
+    const rows = await replay('recovery', '--save', raw, '--fit', fit, '--phone', join(dir, 'phone.fit'))
+    expect(rows.at(-1)).toMatchObject({ activity: 'i0-1', unsaved: true })
+    const bytes = await Bun.file(raw).bytes()
+    expect(bytes.length).toBe(7 * 256)
+    await Bun.write(raw, new Blob([bytes.slice(0, 512), bytes.slice(768)]))
+    const child = Bun.spawn([process.env.BLOOD_SIM, '-', '--load', raw, '--fit', compact], {
+      stdin: 'ignore', stdout: 'ignore', stderr: 'inherit',
+    })
+    expect(await child.exited).toBe(0)
+    expect(await Bun.file(fit).bytes()).toEqual(await Bun.file(compact).bytes())
+  } finally {
+    await rm(dir, { recursive: true })
+  }
+})
+
+test('a saved card exports the recovered ride even with damage to an older ride', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'vana-card-'))
   try {
     const card = join(dir, 'card.img')
@@ -38,6 +59,9 @@ test('a saved card reopens with the same recovered ride and FIT bytes', async ()
     const copy = join(dir, 'copy.fit')
     const rows = await replay('card', '--card', '@demo', '--save-card', card, '--fit', fit)
     expect(rows.at(-1)).toMatchObject({ rides: 3, slots: 10, fault: null })
+    const image = await Bun.file(card).bytes()
+    image[18 * 512 + 90] ^= 1
+    await Bun.write(card, image)
     const child = Bun.spawn([process.env.BLOOD_SIM, '-', '--card', card, '--fit', copy], {
       stdin: 'ignore', stdout: 'ignore', stderr: 'inherit',
     })

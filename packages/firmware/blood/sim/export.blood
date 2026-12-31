@@ -14,8 +14,14 @@ priv layer File: vana.fit.Sink, Output {
     }
 }
 
-priv fn export(count: u32) -> Vec<u8> needs { vana.app.Slots } fails { vana.fit.Error } {
-    provide { vana.app.Recorded, File } {
+priv fn deliver(opts: Options, medium: vana.phone.Medium, count: u32)
+    needs { vana.fit.Source, std.sys.Fs, std.sys.Stdio } fails { vana.fit.Error, std.sys.IoError } {
+    if opts.fit is .Some(path) { std.sys.Fs.write(path, export(count)?)? }
+    if opts.phone is .Some(path) { phone(medium, count, path)? }
+}
+
+priv fn export(count: u32) -> Vec<u8> needs { vana.fit.Source } fails { vana.fit.Error } {
+    provide { File } {
         let activity = vana.fit.Activity.latest(count)?
         let product = vana.fit.Product { name: "VANA C606", fit_id: 606 }
         let _ = activity.encode(product, .None)?

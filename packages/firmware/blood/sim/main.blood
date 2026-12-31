@@ -79,7 +79,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
         let final = replay(mut app, text)?
         if opts.card.is_some() && (opts.save.is_some() || opts.fit.is_some() || opts.phone.is_some()) {
             if !app.on_card() && app.used() != 0 { fail Bad { reason: "RAM ride with --card: arm CARD RECORD before ACT" } }
-            read_card()?
+            if opts.save.is_some() { read_card()? }
         }
         if opts.save_card is .Some(path) { std.sys.Fs.write(path, Image.dump())? }
         if opts.png is .Some(path) {
@@ -87,16 +87,12 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             std.sys.Fs.write(path, png)?
         }
         if opts.save is .Some(path) { std.sys.Fs.write(path, Media.dump())? }
-        if opts.fit is .Some(path) {
-            let slots = Media.dump().len() / 256
-            let fit = export(slots.to_u32())?
-            std.sys.Fs.write(path, fit)?
-        }
-        if opts.phone is .Some(path) {
-            provide { vana.app.Recorded } {
-                let medium = if opts.card.is_some() { vana.phone.Medium.Bulk } else { vana.phone.Medium.Internal }
-                phone(medium, (Media.dump().len() / 256).to_u32(), path)?
-            }
+        if opts.fit.is_none() && opts.phone.is_none() { return }
+        if opts.card.is_some() {
+            let catalog = vana.card.inspect() catch { e => fail Bad { reason: "card mount: $e" } }
+            provide { vana.app.Bulk(catalog) } { deliver(opts, .Bulk, catalog.slots)? }
+        } else {
+            provide { vana.app.Recorded } { deliver(opts, .Internal, app.used())? }
         }
     }
 }
@@ -130,7 +126,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             std.sys.Stdio.eprintln("panel rejected row $row")
             return 1
         },
-        vana.fit.Error.Read | vana.fit.Error.Write | vana.fit.Error.Empty | vana.fit.Error.BadEntry |
+        vana.fit.Error.Read | vana.fit.Error.Write | vana.fit.Error.Empty | vana.fit.Error.BadEntry | vana.fit.Error.Torn |
         vana.fit.Error.NoClock | vana.fit.Error.BadClock | vana.fit.Error.TooLarge | vana.fit.Error.Changed => {
             std.sys.Stdio.eprintln("FIT export needs an intact, finished ride with samples and UTC")
             return 1

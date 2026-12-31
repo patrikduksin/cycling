@@ -279,6 +279,19 @@ struct Plan<'a> {
 }
 
 impl Plan<'_> {
+    fn has_snapshot(&self, options: &[String]) -> Result<bool> {
+        let (checkout, sha) = (self.checkout, self.sha);
+        let probe = format!("cd ~/{checkout} && git cat-file -e {sha}^{{commit}} 2>/dev/null");
+        let code = status(
+            Command::new("ssh")
+                .arg("-n")
+                .args(options)
+                .arg(self.host)
+                .arg(probe),
+        )?;
+        Ok(code == 0)
+    }
+
     fn script(&self, marker: &str, back: &FileReturn) -> String {
         let settings: Vec<String> = std::env::vars()
             .filter(|(name, _)| {
@@ -711,21 +724,8 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
         }
         Ok(())
     };
-    // A failed first attempt can consume the whole command pipe before
-    // the remote notices a missing snapshot. Only the real session may read it.
-    if input {
-        let has = status(
-            Command::new("ssh")
-                .arg("-n")
-                .args(&options)
-                .arg(&host)
-                .arg(format!(
-                    "cd ~/{checkout} && git cat-file -e {sha}^{{commit}} 2>/dev/null"
-                )),
-        )?;
-        if has != 0 {
-            push()?;
-        }
+    if input && !plan.has_snapshot(&options)? {
+        push()?;
     }
     let code = match plan.run(root, &options)? {
         Some(code) => code,

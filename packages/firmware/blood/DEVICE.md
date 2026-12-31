@@ -18,10 +18,10 @@ The build reads [device.toml](../c606/device.toml). It caps both slots at
 the first owned range and checks the product, image digest, and ELF digest.
 The generated partition CSV only constrains the build.
 
-For parallel work, pass `--out "$dir/run"` to [build](build) with a new
-directory under an existing `$dir`. It copies the checked image, ELF and
-map together before another build can replace them. The firmware check
-uses a private copy for each stack report.
+For parallel work, pass `--out "$dir/run"` to [build](build). It copies
+the checked image, ELF and map together before another build can replace
+them. Each run gets a private directory. An existing run is never
+overwritten. The firmware check uses a private copy for each stack report.
 
 The release experiment produces `.local/blood/release/c606-firmware.bin`.
 Use only the C606 procedure's `cargo dev flash-image --image` path for this

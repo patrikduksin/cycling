@@ -175,7 +175,7 @@ def build_locked(out, profile, snapshot):
             sys.exit("Application image does not match linked ELF")
     if snapshot:
         try:
-            snapshot.mkdir(mode=0o700)
+            snapshot.mkdir(mode=0o700, parents=True)
         except FileExistsError:
             sys.exit(f"Output directory already exists: {snapshot}")
         for suffix in (".elf", ".map", ".bin"):

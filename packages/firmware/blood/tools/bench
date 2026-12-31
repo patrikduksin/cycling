@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Compare warm no-ops and UI edits in nix develop .#blood-s3."""
+"""Compare full Blood rebuilds, warm no-ops and UI edits in nix develop .#blood-s3."""
 
+import os
 from pathlib import Path
 import re
 import secrets
@@ -13,11 +14,11 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build(root, profile, *extra):
+def build(root, profile, *extra, env=None):
     command = ["./build"] + (["--release"] if profile == "release" else [])
     command.extend(extra)
     start = time.monotonic()
-    result = subprocess.run(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    result = subprocess.run(command, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     elapsed = time.monotonic() - start
     if result.returncode:
         raise SystemExit(result.stdout)
@@ -37,6 +38,15 @@ def measure(root, profile):
     binary, = out.glob("*.bin")
     image = binary.read_bytes()
     print(f"{profile} unedited image {len(image)} bytes", flush=True)
+    archive = out / "libvana.a"
+    original = archive.read_bytes()
+    with tempfile.TemporaryDirectory() as cache:
+        blood, wall = build(root, profile, env=dict(os.environ, BLOOD_CACHE_DIR=cache))
+        if not any(Path(cache).iterdir()):
+            raise SystemExit("Full rebuild did not populate the empty Blood cache")
+        if archive.read_bytes() != original or binary.read_bytes() != image:
+            raise SystemExit(f"Full Blood rebuild changed the {profile} archive or image")
+        print(f"{profile} empty Blood cache, warm SDK: Blood {blood:.3f}s, wall {wall:.3f}s", flush=True)
     samples = {"no-op": [], "home": [], "home + workout": []}
     for _ in range(5):
         for case, rows in samples.items():
@@ -86,7 +96,7 @@ def check_link_flags(root):
     cmake = root / "c606/CMakeLists.txt"
     original = cmake.read_text()
     local = root.parents[2] / ".local"
-    saved = local / "original"
+    saved = local / "snapshots/original"
     build(root, "dev", "--out", saved)
     binary, = (local / "blood/dev").glob("*.bin")
     snapshot = saved / binary.name

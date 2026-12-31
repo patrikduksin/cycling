@@ -48,8 +48,13 @@ pub struct Session {
 /// retries and disconnects. A new ride or a different journal needs a new offer.
 pub fn Session.latest(medium: Medium, slots: u32, seed: u32, recording: bool = false) -> Session
     needs { vana.fit.Source } fails { vana.fit.Error } {
-    let offer: Offer = if recording { .Busy } else if slots == 0 { .Empty }
-        else { .Ride(vana.fit.Activity.latest(slots)?) }
+    let offer: Offer = if recording { .Busy } else {
+        match try vana.fit.Activity.latest(slots) {
+            .Ok(activity) => .Ride(activity),
+            .Err(.Empty) => .Empty,
+            .Err(other) => fail other,
+        }
+    }
     .{
         medium, offer, seed,
         delivery: if medium == .Internal && offer is .Ride(_) { .Unsaved } else { .Saved },

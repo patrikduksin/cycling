@@ -131,6 +131,36 @@ test('a torn commit consumes space without changing the FIT or its activity id',
   }
 })
 
+test('a torn start leaves the previous ride available by FIT and phone', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vana-torn-start-'))
+  try {
+    const raw = join(dir, 'rides.bin')
+    const expected = join(dir, 'original.fit')
+    const latest = join(dir, 'latest.fit')
+    const ride = await Bun.file('scenarios/ride.trace').text()
+    expect(fromStdin(ride, '--fit', expected).exitCode).toBe(0)
+    const bytes = await Bun.file(expected).bytes()
+    let trace = ride + '\n8100 MOVE\n'
+    for (const [i, fault] of ['BODY', 'COMMIT'].entries()) {
+      const start = 8200 + i * 500
+      trace += `${start} FAIL ${fault}\n${start + 100} ACT\n${start + 200} BOOT\n`
+      const child = fromStdin(trace, '--save', raw, '--fit', latest)
+      expect(child.exitCode).toBe(0)
+      expect(JSON.parse(child.stdout.toString().trim().split('\n').at(-1))).toMatchObject({
+        phase: 'home', rides: 1, gaps: i + 1,
+      })
+      expect(await Bun.file(latest).bytes()).toEqual(bytes)
+      await withPhone([process.env.BLOOD_SIM, '/dev/null', '--load', raw], async request => {
+        const list = await (await request('/api/activities')).json()
+        expect(list.activities[0].id).toBe('i0-1')
+        expect(await (await request('/api/activities/i0-1.fit')).bytes()).toEqual(bytes)
+      })
+    }
+  } finally {
+    await rm(dir, { recursive: true })
+  }
+})
+
 test('a saved card exports the recovered ride even with damage to an older ride', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'vana-card-'))
   try {

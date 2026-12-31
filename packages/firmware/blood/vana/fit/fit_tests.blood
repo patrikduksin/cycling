@@ -273,6 +273,25 @@ test "the header yields before a resumed run of four laps per slot and the trail
     }
 }
 
+priv layer Tail(first: u32, fault: Error): Source {
+    fn read(index: u32) -> vana.record.Entry fails { Error } {
+        if index >= first { fail fault }
+        provide { Source.Bare } { Source.read(index)? }
+    }
+}
+
+test "only uncommitted slots can be skipped at the tail" {
+    provide { Tail(3, .Torn) } {
+        let a = Activity.latest(6)?
+        assert a.first_slot() == 0 && a.slots() == 3 && a.ride_id() == 3
+    }
+    provide { Tail(0, .Torn) } { assert (try Activity.latest(3)) == .Err(.Empty) }
+    for fault in [Error.Read, .BadEntry] {
+        provide { Tail(3, fault) } { assert (try Activity.latest(4)) == .Err(fault) }
+    }
+    provide { Source.Bare } { assert (try Activity.latest(2)) == .Err(.BadEntry) }
+}
+
 priv layer ChangedEnd(torn: bool): Source {
     fn read(index: u32) -> vana.record.Entry fails { Error } {
         if index == 2 && torn { fail .Torn }

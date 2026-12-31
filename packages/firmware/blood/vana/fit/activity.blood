@@ -57,8 +57,18 @@ pub fn Activity.for_card(slots: u32, first: u32, ride: u32) -> Activity needs { 
 /// A terminal points back to the start in one step unless a torn write
 /// consumed a physical slot without advancing the logical sequence.
 pub fn Activity.latest(slots: u32) -> Activity needs { Source } fails { Error } {
-    if slots == 0 { fail .Empty }
-    let end = Source.read(slots - 1)?
+    let used = slots
+    while used > 0 {
+        let end = Source.read(used - 1) catch {
+            Error.Torn => { used -= 1; continue },
+            other => fail other,
+        }
+        return ending_at(used, end)?
+    }
+    fail .Empty
+}
+
+priv fn ending_at(slots: u32, end: vana.record.Entry) -> Activity needs { Source } fails { Error } {
     if !terminal(end.kind) || end.sequence >= slots || end.ride_id == 0 { fail .BadEntry }
     let first = slots - 1 - end.sequence
     while true {

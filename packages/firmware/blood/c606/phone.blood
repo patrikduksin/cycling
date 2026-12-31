@@ -1,0 +1,73 @@
+namespace c606
+
+priv extern service Phone {
+    fn start(revision: u32, mut peer: [u8]) -> i32 = "board_phone_start"
+    fn number() -> i32 = "board_phone_passkey"
+    fn confirm(number: u32) -> i32 = "board_phone_confirm"
+    fn next(mut bytes: [u8]) -> i32 = "board_phone_next"
+    fn send(frame: [u8]) -> i32 = "board_phone_send"
+    fn stop() = "board_phone_stop"
+    fn stack() -> u32 = "board_phone_stack"
+}
+
+priv layer NimBLE: vana.phone.Peripheral, vana.phone.Channel needs { Phone } {
+    fn advertise(revision: u32, mut peer: [u8]) -> vana.phone.Start {
+        match Phone.start(revision, mut peer) { 0 => .Ready, 1 => .Pending, _ => .Failed }
+    }
+    fn number() -> Option<u32> {
+        let n = Phone.number()
+        if n >= 0 && n < 1000000 { .Some(n.to_u32()) } else { .None }
+    }
+    fn confirm(number: u32) -> bool { Phone.confirm(number) == 0 }
+    fn receive(mut bytes: [u8]) -> vana.phone.LinkEvent {
+        let n = Phone.next(mut bytes)
+        match n {
+            0 => .Idle, -2 => .Disconnected, -3 => .ChannelOpen, -4 => .ChannelClosed,
+            _ if n > 0 => .Data(n.to_u32()),
+            _ => .Failed,
+        }
+    }
+    fn send(frame: [u8]) -> bool { Phone.send(frame) == 0 }
+    fn stop() { Phone.stop() }
+}
+
+priv fn product() -> Option<vana.fit.Product> needs { Board } {
+    let name: [u8; 32] = [0; 32]
+    let fit_id: u16 = 0
+    let n = Board.product(mut name, mut fit_id).to_u64()
+    if n == 0 || n > name.len() { return .None }
+    .Some(.{ name: std.text.from_utf8_slice(name[..n]) ?? return .None, fit_id })
+}
+
+priv fn can_offer(device: Device) -> bool {
+    device.app.summary().phase == .Done && !device.app.on_card() && !device.transfer.active()
+        && !device.scan.active() && device.product.is_some()
+}
+
+priv fn phone_command(mut device: Device, now: u64, text: str) -> vana.console.Reply
+    needs { Board, Phone, vana.app.Slots, vana.phone.Peripheral } {
+    if text == "PHONE OPEN" {
+        if !can_offer(device) { return .{ status: "BUSY", data: "finish a RAM ride and stop discovery" } }
+        provide { vana.app.Recorded } {
+            return device.phone.begin(now, device.app.used(), Board.random(), Board.random())
+        }
+    }
+    let reply = device.phone.command(now, text)
+    if text == "PHONE STATUS" {
+        return .{ data: "${reply.data} host_stack_free_min=${Phone.stack()}" }
+    }
+    reply
+}
+
+priv fn pump_phone(mut device: Device, now: u64)
+    needs { vana.app.Storage, vana.app.Slots, vana.phone.Peripheral, vana.phone.Channel } {
+    if !device.phone.active() { return }
+    if !can_offer(device) {
+        let _ = device.phone.command(now, "PHONE CLOSE")
+        return
+    }
+    let .Some(profile) = device.product else { return }
+    let info = device.app.phone_snapshot(device.app.used(), device.app.capacity())
+    let utc = provide { vana.app.Recorded } { device.phone.poll(now, info, profile) }
+    if utc is .Some(ms) { drive(mut device, now, .Clock(ms)) }
+}

@@ -99,10 +99,10 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
         if opts.fit.is_none() && !opts.phone { return }
         if opts.card.is_some() {
             let catalog = vana.card.inspect() catch { e => fail Bad { reason: "card mount: $e" } }
-            provide { vana.app.Bulk(catalog) } { deliver(opts, mut app, .Bulk, catalog.slots)? }
+            provide { vana.app.Bulk(catalog) } { deliver(opts, mut app, .Bulk, catalog.slots, catalog.capacity)? }
         } else {
             let count = app.used()
-            provide { vana.app.Recorded } { deliver(opts, mut app, .Internal, count)? }
+            provide { vana.app.Recorded } { deliver(opts, mut app, .Internal, count, capacity)? }
         }
     }
 }

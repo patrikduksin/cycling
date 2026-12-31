@@ -86,7 +86,7 @@ test "a valid terminal older than its last sample cannot earn a receipt" {
 test "the page quotes the newest X-Receipt and little-endian FIT trailer once" {
     provide { Journal, Phone(.None) } {
         let session = Session.latest(.Internal, 15, 7)?
-        assert session.id() == "i12-3" && session.unsaved()
+        assert session.id() == .Some("i12-3") && session.unsaved()
         assert request(mut session, .Denied, .Get, PATH, START) == 401
         assert Capture.body().is_empty()
         assert request(mut session, .Authorized, .Get, PATH, START) == 200
@@ -99,7 +99,7 @@ test "the page quotes the newest X-Receipt and little-endian FIT trailer once" {
         let assert .Some(newest) = Capture.header()
         assert first != newest && Capture.body() == bytes
         let post = "/api/synced"
-        let query = "activity=${session.id()}&receipt=$newest&crc=$crc"
+        let query = "activity=i12-3&receipt=$newest&crc=$crc"
         assert request(mut session, .Denied, .Post, post, query) == 401
         assert request(mut session, .Authorized, .Post, post, "activity=i12-3&receipt=$first&crc=$crc") == 409
         assert request(mut session, .Paired, .Post, post, "activity=i12-3&receipt=$newest&crc=0") == 409
@@ -118,7 +118,7 @@ test "the page quotes the newest X-Receipt and little-endian FIT trailer once" {
 test "bulk downloads never issue a volatile ride receipt" {
     provide { Journal, Phone(.None) } {
         let session = Session.latest(.Bulk, 15, 7)?
-        assert session.id() == "b12-3" && !session.unsaved()
+        assert session.id() == .Some("b12-3") && !session.unsaved()
         assert request(mut session, .Authorized, .Get, PATH, START) == 404
         assert request(mut session, .Paired, .Get, "/api/activities/b12-3.fit", START) == 200
         assert Capture.header().is_none() && Capture.body().len() == 540
@@ -147,7 +147,10 @@ test "a cut before the trailer burns its receipt even when the sequence rolls ov
 
 test "bad methods, open rides, missing dates and malformed acknowledgments" {
     provide { Journal, Phone(.None) } {
-        assert (try Session.latest(.Internal, 0, 7)) == .Err(.Empty)
+        let empty = Session.latest(.Internal, 0, 7)?
+        assert empty.id().is_none() && !empty.unsaved()
+        assert empty.activities()? == "{\"indexing\":false,\"activities\":[]}"
+        assert request(mut empty, .Paired, .Get, PATH, START) == 404
         assert (try Session.latest(.Internal, 14, 7)) == .Err(.BadEntry)
         let session = Session.latest(.Internal, 15, 7)?
         assert request(mut session, .Authorized, .Other, PATH, "") == 405

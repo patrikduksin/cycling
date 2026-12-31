@@ -1,0 +1,10 @@
+namespace vana.app
+
+pub fn App.phone_snapshot(app: App, used: u32, capacity: u32) -> vana.phone.Snapshot {
+    .{ battery: app.battery(), profile: app.training.profile(), used, capacity }
+}
+
+pub fn App.sync_phone_time(mut app: App, mut session: vana.phone.Session) {
+    let now = app.last_ms
+    if session.take_clock() is .Some(ms) { set_clock(mut app, now, ms) }
+}

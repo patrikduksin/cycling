@@ -24,7 +24,8 @@ pub fn Wire.new() -> Wire { Wire {} }
 pub fn Wire.idle(wire: Wire) -> bool { wire.frame == .Length && wire.used == 0 }
 
 /// A failed stream cannot be resumed. Keep the Session and start a fresh Wire.
-pub fn Wire.feed(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product, bytes: [u8]) -> bool
+pub fn Wire.feed(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
+                 bytes: [u8], info: Snapshot = .{}) -> bool
     needs { Channel, vana.fit.Source } {
     for byte in bytes {
         match wire.frame {
@@ -40,7 +41,7 @@ pub fn Wire.feed(mut wire: Wire, mut session: Session, access: Access, product: 
                 let head = wire.head[..wire.used]
                 if std.bytes.ends_with(head, b"\r\n\r\n") {
                     // A phone exchange always ends on a frame boundary.
-                    if left != 1 || !serve(mut session, access, product, head) { break }
+                    if left != 1 || !serve(mut session, access, product, head, info) { break }
                     wire.used = 0
                 } else if wire.used == wire.head.len() { break }
             },
@@ -51,12 +52,16 @@ pub fn Wire.feed(mut wire: Wire, mut session: Session, access: Access, product: 
     false
 }
 
-priv fn serve(mut session: Session, access: Access, product: vana.fit.Product, bytes: [u8]) -> bool
+priv fn serve(mut session: Session, access: Access, product: vana.fit.Product, bytes: [u8], info: Snapshot) -> bool
     needs { Channel, vana.fit.Source } {
     let head = std.bytes.to_str_ascii(bytes) ?? return false
     let line = std.text.strip_suffix(head, " HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n") ?? return false
     let parts = std.text.split_once(line, " ") ?? return false
-    let method: Method = match parts.before { "GET" => .Get, "PUT" => .Put, "POST" => .Post, _ => return false }
+    let method: Method = match parts.before {
+        "GET" => .Get, "PUT" => .Put, "POST" => .Post,
+        "DELETE" | "OPTIONS" | "HEAD" => .Other,
+        _ => return false,
+    }
     let url = parts.after
     if !url.starts_with("/") { return false }
     for i in 0..url.len() {
@@ -68,6 +73,10 @@ priv fn serve(mut session: Session, access: Access, product: vana.fit.Product, b
     let path = url[..at]
     provide { Response } {
         if access == .Denied { return Reply.plain(401, "") }
+        if parts.before == "OPTIONS" { return Reply.plain(204, "") }
+        if method == .Get && path == "/api/status" { return Reply.plain(200, status_json(session, product, info)) }
+        if session.offer == .Busy { return Reply.plain(503, "{\"error\":\"ride\"}") }
+        if method == .Other { return Reply.plain(405, "") }
         if method == .Get && path == "/api/activities" && query.len() <= 96 {
             let listing = session.activities() ?? return Reply.plain(503, "")
             return Reply.plain(200, listing)

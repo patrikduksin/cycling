@@ -6,6 +6,8 @@ priv struct Device {
     transfer: vana.transfer.Session,
     link: vana.companion.Link,
     scan: vana.ble.Scan,
+    phone: vana.phone.Sync,
+    product: Option<vana.fit.Product>,
     wifi: vana.wifi.Scan,
     settings: vana.preferences.Settings,
     backlight: u8 = 0,
@@ -85,7 +87,7 @@ priv fn draw(mut device: Device, now: u64)
 
 @export("vana_run")
 pub fn run() -> u32 {
-    provide { Board, Ram, vana.app.Drives, Panel, Snapshot, Configuration, Card, Ble, Observer, Wifi, WifiObserver, vana.ui.Text.Silent } {
+    provide { Board, Ram, vana.app.Drives, Panel, Snapshot, Configuration, Card, Ble, Observer, Phone, NimBLE, Wifi, WifiObserver, vana.ui.Text.Silent } {
         let capture = Board.memory() == 1
         let panel = Board.panel()
         let touch_ok = Board.open_touch() == 1
@@ -93,6 +95,8 @@ pub fn run() -> u32 {
         let device = Device {
             app: vana.app.App.empty(),
             scan: vana.ble.Scan.new(),
+            phone: vana.phone.Sync.new(),
+            product: product(),
             wifi: vana.wifi.Scan.new(),
             lines: vana.console.Lines.new(),
             transfer: vana.transfer.Session.new(),
@@ -116,6 +120,7 @@ pub fn run() -> u32 {
                 if button(id) is .Some(event) { drive(mut device, now, event) }
             }
             drive(mut device, now, .Tick)
+            pump_phone(mut device, now)
             draw(mut device, now)
             Board.wait(if device.transfer.active() { 1 } else { 5 })
         }

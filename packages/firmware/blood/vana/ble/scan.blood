@@ -30,6 +30,8 @@ pub struct Scan {
 
 pub fn Scan.new() -> Scan { Scan {} }
 
+pub fn Scan.active(s: Scan) -> bool { s.phase == .Starting || s.phase == .Scanning }
+
 priv fn Scan.reply(s: Scan, status: str) -> vana.console.Reply {
     let state = match s.phase {
         .Idle => "idle", .Starting => "starting", .Scanning => "scanning",
@@ -45,7 +47,7 @@ priv fn Scan.reply(s: Scan, status: str) -> vana.console.Reply {
 pub fn Scan.command(mut s: Scan, text: str, now_ms: u64) -> vana.console.Reply needs { Radio } {
     match text {
         "BLE SCAN" => {
-            if s.phase is .Starting || s.phase is .Scanning { return s.reply("BUSY") }
+            if s.active() { return s.reply("BUSY") }
             s = Scan { phase: .Starting, since: now_ms }
             s.poll(now_ms)
             if s.phase is .Failed { return s.reply("ERROR") }
@@ -56,7 +58,7 @@ pub fn Scan.command(mut s: Scan, text: str, now_ms: u64) -> vana.console.Reply n
                 s.drops = Radio.drops()
                 if rc != 0 { return s.reply("ERROR") }
             }
-            if s.phase is .Starting || s.phase is .Scanning { s.phase = .Cancelled }
+            if s.active() { s.phase = .Cancelled }
         },
         "BLE STATUS" => {},
         _ => return vana.console.unsupported(),

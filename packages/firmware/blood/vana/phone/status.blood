@@ -1,0 +1,43 @@
+namespace vana.phone
+
+@derive(Copy)
+pub struct Snapshot {
+    pub battery: Option<u8> = .None,
+    pub profile: vana.workout.Profile = .{},
+    pub used: u32 = 0,
+    pub capacity: u32 = 0,
+}
+
+@derive(std.Json)
+priv struct Media {
+    medium: str,
+    state: str,
+    used_slots: u32,
+    capacity_slots: u32,
+}
+
+@derive(std.Json)
+priv struct Status {
+    device: str,
+    firmware: str = "blood",
+    volatile: bool,
+    battery: Option<u8>,
+    ftp: u16,
+    lthr: u16,
+    mode: str = "bluetooth",
+    indexing: bool = false,
+    media: Vec<Media>,
+}
+
+priv fn status_json(s: Session, product: vana.fit.Product, info: Snapshot) -> str {
+    let media = Media {
+        medium: medium_name(s.medium),
+        state: match s.offer { .Empty => "ready", .Busy => "recording", .Ride(_) => "saved" },
+        used_slots: info.used, capacity_slots: info.capacity,
+    }
+    std.json.encode(Status {
+        device: product.name.clone(), volatile: s.medium == .Internal,
+        battery: info.battery, ftp: info.profile.ftp_watts, lthr: info.profile.lthr_bpm,
+        media: [media],
+    })
+}

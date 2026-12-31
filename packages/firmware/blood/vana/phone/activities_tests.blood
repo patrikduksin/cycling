@@ -210,7 +210,8 @@ test "dated paused ride matches Rust GET /api/activities fields and pause semant
 test "one hour ride scans with zero heap allocations and no full file buffering" {
     provide { HourJournal } {
         let session = Session.latest(.Bulk, 902, 1)?
-        let info = scan_zero_alloc(session.activity)?
+        let assert .Ride(activity) = session.offer
+        let info = scan_zero_alloc(activity)?
         assert info.samples == 3600 && info.active_ms == 3600000 && info.distance_mm == .Some(28800000)
         assert info.start_utc_ms == .Some(LIST_T0) && info.gps && info.power && info.heart && info.end == .Saved
         let expected = "{\"indexing\":false,\"activities\":[{\"id\":\"b0-5\",\"ride\":5,\"medium\":\"bulk\",\"start\":1789000000,\"duration_s\":3600,\"distance_m\":28800,\"samples\":3600,\"gps\":true,\"power\":true,\"heart\":true,\"end\":\"saved\",\"unsaved\":false}]}"

@@ -1,0 +1,161 @@
+namespace vana.phone
+
+@derive(Copy, Eq)
+pub enum Start { Pending, Ready, Failed }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum LinkEvent { Idle, ChannelOpen, Data(u32), ChannelClosed, Disconnected, Failed }
+
+/// One RAM-only peer. ChannelOpen means the SDK verified this connection
+/// and admitted an authenticated CoC. Only the USB operator can confirm it.
+pub service Peripheral {
+    fn advertise(revision: u32, mut peer: [u8]) -> Start
+    fn number() -> Option<u32>
+    fn confirm(number: u32) -> bool
+    fn receive(mut bytes: [u8]) -> LinkEvent
+    fn stop()
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Stage { Idle, Starting, Pairable, Approved, Serving, Closed, Expired, Failed }
+
+priv fn Stage.active(stage: Stage) -> bool {
+    match stage { .Starting | .Pairable | .Approved | .Serving => true, _ => false }
+}
+
+priv fn Stage.advance(stage: Stage, event: LinkEvent) -> Stage {
+    if !stage.active() { return stage }
+    match event {
+        .Idle => stage,
+        .Disconnected => .Closed,
+        .ChannelOpen if stage == .Approved => .Serving,
+        .ChannelClosed if stage == .Serving => .Approved,
+        .Data(n) if stage == .Serving && n > 0 && n <= FRAME_BYTES => .Serving,
+        _ => .Failed,
+    }
+}
+
+pub struct Sync {
+    priv stage: Stage = .Idle,
+    priv deadline: u64 = 0,
+    priv revision: u32 = 0,
+    priv peer: [u8; 6] = [0; 6],
+    priv slots: u32 = 0,
+    priv received: u32 = 0,
+    priv session: Option<Session> = .None,
+    priv wire: Wire = Wire.new(),
+}
+
+pub fn Sync.new() -> Sync { Sync {} }
+pub fn Sync.active(s: Sync) -> bool { s.stage.active() }
+
+priv fn Sync.end(mut s: Sync, stage: Stage) needs { Peripheral } {
+    if !s.active() { return }
+    s.stage = stage
+    s.session = .None
+    s.peer = [0; 6]
+    Peripheral.stop()
+}
+
+priv fn Sync.reply(s: Sync, status: str) -> vana.console.Reply {
+    .{ status: status.clone(), data: "phone=${s.stage} received=${s.received}" }
+}
+
+/// Only a finished RAM journal can be offered. This bounds the synchronous
+/// encode and queued output while the display and sensors share the app task.
+pub fn Sync.begin(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32) -> vana.console.Reply
+    needs { vana.fit.Source } {
+    if s.stage != .Idle { return s.reply("BUSY") }
+    let session = Session.latest(.Internal, slots, seed) catch {
+        e => return .{ status: "ERROR", data: "journal=$e" }
+    }
+    let .Ride(activity) = session.offer else { return .{ status: "INVALID", data: "no RAM ride" } }
+    if activity.slots() > 64 { return .{ status: "INVALID", data: "latest ride exceeds 64 slots" } }
+    s.session = .Some(session)
+    s.deadline = now.saturating_add(60000)
+    s.slots = slots
+    s.revision = revision
+    s.stage = .Starting
+    s.reply("ACCEPTED")
+}
+
+priv fn Sync.expire(mut s: Sync, now: u64) needs { Peripheral } {
+    if now >= s.deadline { s.end(.Expired) }
+}
+
+priv fn matches(digits: str, number: u32) -> bool {
+    if digits.len() != 6 || number >= 1000000 { return false }
+    for i in 0..6 {
+        if !std.text.is_ascii_digit(digits.byte(i)) { return false }
+    }
+    (std.num.parse_u32(digits) ?? std.u32.MAX) == number
+}
+
+pub fn Sync.command(mut s: Sync, now: u64, text: str) -> vana.console.Reply needs { Peripheral } {
+    s.expire(now)
+    if text == "PHONE CLOSE" {
+        s.end(.Closed)
+        return s.reply("OK")
+    }
+    if text == "PHONE STATUS" { return s.reply("OK") }
+    if text == "PHONE PEER" {
+        if s.stage == .Starting { return s.reply("BUSY") }
+        if s.stage != .Pairable { return s.reply("ERROR") }
+        return .{ data: "peer=${std.enc.hex_str(s.peer)}" }
+    }
+    let digits = std.text.strip_prefix(text, "PHONE CONFIRM ") ?? return vana.console.unsupported()
+    if s.stage != .Pairable { return s.reply("ERROR") }
+    let .Some(number) = Peripheral.number() else { return s.reply("BUSY") }
+    if !matches(digits, number) || !Peripheral.confirm(number) {
+        s.end(.Failed)
+        return s.reply("ERROR")
+    }
+    s.stage = .Approved
+    s.reply("OK")
+}
+
+pub fn Sync.poll(mut s: Sync, now: u64, info: Snapshot, product: vana.fit.Product) -> Option<u64>
+    needs { Peripheral, Channel, vana.fit.Source } {
+    s.expire(now)
+    if !s.active() { return .None }
+    if info.used != s.slots {
+        s.end(.Closed)
+        return .None
+    }
+    if s.stage == .Starting {
+        match Peripheral.advertise(s.revision, mut s.peer) {
+            .Ready => s.stage = .Pairable,
+            .Failed => s.end(.Failed),
+            .Pending => {},
+        }
+        return .None
+    }
+    let bytes: [u8; 256] = [0; 256]
+    for _ in 0..8 {
+        let event = Peripheral.receive(mut bytes)
+        let next = s.stage.advance(event)
+        if !next.active() {
+            s.end(next)
+            break
+        }
+        s.stage = next
+        match event {
+            .Idle => break,
+            .ChannelClosed => s.wire = Wire.new(),
+            .Data(n) => {
+                let .Some(session) = s.session else { break }
+                let current = session
+                if !s.wire.feed(mut current, .Paired, product, bytes[..n.to_u64()], info) {
+                    s.end(.Failed)
+                    break
+                }
+                s.received = s.received.saturating_add(n)
+                let utc = current.take_clock()
+                s.session = .Some(current)
+                if utc.is_some() { return utc }
+            },
+            _ => {},
+        }
+    }
+    .None
+}

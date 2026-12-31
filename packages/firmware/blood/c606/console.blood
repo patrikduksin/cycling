@@ -70,22 +70,18 @@ priv fn card(writing: bool) -> vana.console.Reply needs { vana.card.Blocks } {
     .{ data: "rides=${catalog.rides} slots=${catalog.slots} capacity=${catalog.capacity} last_active_ms=$last_ms open=${catalog.open.is_some()} readonly=${!writing}" }
 }
 
-priv fn fit(app: vana.app.App, bulk: bool) -> vana.console.Reply
+priv fn fit(app: vana.app.App, product: Option<vana.fit.Product>, bulk: bool) -> vana.console.Reply
     needs { Board, vana.app.Slots, vana.card.Blocks } {
     let phase = app.summary().phase
     if phase != .Home && phase != .Done { return .{ status: "BUSY", data: "ride open" } }
-    let name: [u8; 32] = [0; 32]
-    let fit_id: u16 = 0
-    let n = Board.product(mut name, mut fit_id).to_u64()
-    if n == 0 || n > name.len() { return .{ status: "ERROR", data: "product" } }
-    let product = vana.fit.Product { name: std.text.from_utf8_slice(name[..n]) ?? "", fit_id }
+    let .Some(profile) = product else { return .{ status: "ERROR", data: "product" } }
     let start = Board.micros()
     let result = if bulk {
         let catalog = vana.card.inspect() catch { e => return .{ status: "ERROR", data: "card=$e" } }
-        provide { vana.app.Bulk(catalog) } { try vana.app.check_fit(catalog.slots, product) }
+        provide { vana.app.Bulk(catalog) } { try vana.app.check_fit(catalog.slots, profile) }
     } else {
         if app.on_card() { return .{ status: "UNAVAILABLE", data: "use CARD FIT" } }
-        provide { vana.app.Recorded } { try vana.app.check_fit(app.used(), product) }
+        provide { vana.app.Recorded } { try vana.app.check_fit(app.used(), profile) }
     }
     match result {
         .Ok((summary, checksum)) => {
@@ -98,7 +94,7 @@ priv fn fit(app: vana.app.App, bulk: bool) -> vana.console.Reply
 }
 
 priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
-    needs { Board, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.ble.Radio, vana.wifi.Radio } {
+    needs { Board, Phone, vana.phone.Peripheral, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.ble.Radio, vana.wifi.Radio } {
     match text {
         "INFO" => .{ data: info() },
         "FITTED" => fitted(device.touch_ok),
@@ -115,7 +111,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         "GPS" => .{ data: "bytes=${device.gps_bytes} accepted=${device.app.sentences()} loss=${device.gps_loss} flags=${device.gps_flags} source=${vana.app.motion_name(device.app.motion())}" },
         "TOUCH" => .{ data: "ready=${device.touch_ok} transport_errors=${device.touch_bus_errors} invalid=${device.touch_errors} code=${device.code} count=${device.count} end=${device.end}" },
         "CARD" => card(device.app.on_card()),
-        "FIT CHECK" | "CARD FIT" => fit(device.app, text == "CARD FIT"),
+        "FIT CHECK" | "CARD FIT" => fit(device.app, device.product, text == "CARD FIT"),
         "CARD RECORD" => {
             if Board.writable() != 1 { return .{ status: "ERROR", data: "card=readonly" } }
             device.app.attach_card() catch { e => return .{ status: "ERROR", data: "storage=$e" } }
@@ -134,7 +130,9 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
             .{ data: "slots=${log.slots()} rides=${log.rides()} open=${log.recovery().is_some()} next=${log.next_ride_id()} writable=${Board.writable()} readonly=${!device.app.on_card()}" }
         },
         _ if std.text.starts_with(text, "WIFI ") => device.wifi.command(text, now),
+        "BLE SCAN" | "VOLUME TRANSFER" if device.phone.active() => .{ status: "BUSY", data: "phone active" },
         _ if std.text.starts_with(text, "BLE ") => device.scan.command(text, now),
+        _ if std.text.starts_with(text, "PHONE ") => phone_command(mut device, now, text),
         "SETTINGS" => .{ data: "storage=${medium(device.app)} capacity=${device.app.capacity()} source=${device.settings.status} auto_pause=${device.app.automatic()} light=${device.app.light()} brightness=${device.settings.brightness} effective=${device.backlight} dim_secs=${device.settings.dim_secs} wheel_mm=${device.settings.wheel_mm}" },
         "ACTIVITY" => {
             let _ = device.app.input(now, .Wake)
@@ -173,7 +171,7 @@ priv fn drain(mut transfer: vana.transfer.Session) -> bool needs { Board } {
 }
 
 priv fn receive(mut device: Device, now: u64) -> bool
-    needs { Board, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.ble.Radio, vana.wifi.Radio } {
+    needs { Board, Phone, vana.phone.Peripheral, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.ble.Radio, vana.wifi.Radio } {
     device.transfer.expire(now)
     if device.transfer.pending().len() > 0 { return drain(mut device.transfer) }
     let bytes: [u8; 384] = [0; 384]

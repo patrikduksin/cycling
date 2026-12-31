@@ -1,0 +1,189 @@
+namespace vana.phone
+
+priv layer Adapter(event: LinkEvent, payload: str): Peripheral {
+    let next: std.cell.Cell<LinkEvent> = std.cell.Cell.new(event)
+    fn advertise(_revision: u32, mut peer: [u8]) -> Start {
+        peer[0] = 192
+        peer[5] = 5
+        .Ready
+    }
+    fn number() -> Option<u32> { .Some(1234) }
+    fn confirm(number: u32) -> bool { number == 1234 }
+    fn receive(mut bytes: [u8]) -> LinkEvent {
+        let signal = next.replace(.Idle)
+        if signal is .Data(_) {
+            for i in 0..payload.len() { bytes[i] = payload.byte(i) }
+        }
+        signal
+    }
+    fn stop() {}
+}
+
+priv fn radio_step(mut s: Sync, event: LinkEvent, payload: str, now: u64, slots: u32) -> Option<u64>
+    needs { vana.fit.Source, Channel } {
+    provide { Adapter(event, payload) } {
+        s.poll(now, .{ used: slots }, .{ name: "VANA C606", fit_id: 606 })
+    }
+}
+
+priv fn begin_sync() -> Sync needs { vana.fit.Source, Channel } {
+    let s = Sync.new()
+    assert s.begin(1, 15, 123, 7).status == "ACCEPTED"
+    assert radio_step(mut s, .Idle, "", 2, 15).is_none()
+    assert s.stage == .Pairable
+    s
+}
+
+priv layer Laps(count: u32): vana.fit.Source {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        if index == 0 { return list_event(.Start, 1, 0, 0) }
+        if index >= count { fail .Read }
+        if index == count - 1 { return list_event(.Finish, 1, index, (index - 1).to_u64() * 4000) }
+        let batch = list_event(.Samples, 1, index, index.to_u64() * 4000)
+        batch.count = 4
+        for j in 0..4 {
+            let sample = list_sample((index - 1).to_u64() * 4 + j + 1)
+            sample.lap = .Some(.Manual)
+            batch.samples[j] = sample
+        }
+        batch
+    }
+}
+
+test "a lap on every sample fits the bounded output queue up to the accepted ride size" {
+    provide { Laps(64), Link(128), Adapter(.Idle, "") } {
+        let s = Sync.new()
+        assert s.begin(1, 64, 123, 7).status == "ACCEPTED"
+        let _ = radio_step(mut s, .Idle, "", 2, 64)
+        assert s.command(3, "PHONE CONFIRM 001234").status == "OK"
+        let _ = radio_step(mut s, .ChannelOpen, "", 4, 64)
+        let packet = framed("GET /api/activities/i0-1.fit$HEADERS").into_str()?
+        let _ = radio_step(mut s, .Data(packet.len().to_u32()), packet, 5, 64)
+        assert s.active() && Received.sends() <= 128 && Received.replies().len() == 2
+        assert Received.replies()[0].len() > 20000
+    }
+    provide { Laps(65) } {
+        let s = Sync.new()
+        assert s.begin(1, 65, 123, 7).status == "INVALID"
+        assert !s.active()
+    }
+}
+
+test "USB approval follows the current six digits, the deadline and the bound journal" {
+    provide { Journal, Link(100), Adapter(.Idle, "") } {
+        for digits in ["1234", "+01234", "00123a", "001235", "0001234"] {
+            let s = begin_sync()
+            assert s.command(7, "PHONE CONFIRM $digits").status == "ERROR"
+            assert !s.active() && s.command(8, "PHONE CONFIRM 001234").status == "ERROR"
+        }
+        let s = begin_sync()
+        assert s.command(14, "PHONE PEER").data == "peer=c00000000005"
+        assert !s.command(14, "PHONE STATUS").data.contains("peer=")
+        assert s.command(60001, "PHONE CONFIRM 001234").status == "ERROR"
+        assert s.stage == .Expired && s.begin(60100, 15, 111, 7).status == "BUSY"
+        let active = begin_sync()
+        assert active.command(3, "PHONE CONFIRM 001234").status == "OK"
+        let _ = radio_step(mut active, .ChannelOpen, "", 4, 15)
+        assert active.stage == .Serving
+        let _ = radio_step(mut active, .Data(125), "", 5, 16)
+        assert active.stage == .Closed && !active.active()
+        assert Received.sends() == 0
+    }
+}
+
+test "channel replacement drops a partial request and keeps the latest complete receipt" {
+    provide { Journal, Link(100), Adapter(.Idle, "") } {
+        let s = begin_sync()
+        assert s.command(3, "PHONE CONFIRM 001234").status == "OK"
+        let _ = radio_step(mut s, .ChannelOpen, "", 4, 15)
+        for line in ["PUT /api/time?unix_ms=1795500720000", GET] {
+            let bytes = framed("$line$HEADERS").into_str()?
+            let utc = radio_step(mut s, .Data(bytes.len().to_u32()), bytes, 5, 15)
+            if line == GET { assert utc.is_none() }
+            else { assert utc == .Some(1795500720000) }
+        }
+        let _ = radio_step(mut s, .Data(1), "x", 6, 15)
+        let _ = radio_step(mut s, .ChannelClosed, "", 7, 15)
+        let _ = radio_step(mut s, .ChannelOpen, "", 8, 15)
+        let ack = framed("$POST$HEADERS").into_str()?
+        let _ = radio_step(mut s, .Data(ack.len().to_u32()), ack, 9, 15)
+        let assert .Some(session) = s.session
+        assert !session.unsaved() && Received.replies().len() == 4
+        let _ = radio_step(mut s, .Disconnected, "", 10, 15)
+        assert !s.active() && s.session.is_none()
+        assert s.command(11, "PHONE CLOSE").status == "OK"
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct AccessState {
+    priv stage: Stage = .Pairable,
+    priv confirmed: bool = false,
+    priv connected: bool = false,
+    priv broken: bool = false,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Operation { Confirm, Reject, Open, Read, Close, Disconnect, Expire }
+
+@derive(Copy)
+priv struct PairModel { priv miss_close: bool = false }
+
+impl verify.Model<AccessState, Operation> for PairModel {
+    fn init(_m: Self, mut out: Vec<AccessState>) { out.push(AccessState {}) }
+    fn actions(_m: Self, _s: AccessState, mut out: Vec<Operation>) {
+        for op in [Operation.Confirm, .Reject, .Open, .Read, .Close, .Disconnect, .Expire] { out.push(op) }
+    }
+    fn step(m: Self, before: AccessState, op: Operation) -> Option<AccessState> {
+        provide { Journal, Link(100), Adapter(.Idle, "") } {
+            let after = before
+            let s = begin_sync()
+            s.stage = before.stage
+            let packet = framed("$LIST$HEADERS").into_str() ?? return .None
+            match op {
+                .Confirm | .Reject => {
+                    let digits = if op == .Confirm { "001234" } else { "001235" }
+                    let ok = s.command(3, "PHONE CONFIRM $digits").status == "OK"
+                    if ok {
+                        after.broken = op != .Confirm || before.stage != .Pairable
+                        after.confirmed = true
+                    }
+                },
+                .Open => {
+                    let _ = radio_step(mut s, .ChannelOpen, "", 3, 15)
+                    after.connected = before.confirmed
+                },
+                .Read => {
+                    let _ = radio_step(mut s, .Data(packet.len().to_u32()), packet, 3, 15)
+                    after.broken = (Received.sends() > 0) != (before.confirmed && before.connected)
+                },
+                .Close => {
+                    if !m.miss_close { let _ = radio_step(mut s, .ChannelClosed, "", 3, 15) }
+                    after.connected = false
+                },
+                .Disconnect => { let _ = radio_step(mut s, .Disconnected, "", 3, 15) },
+                .Expire => { let _ = radio_step(mut s, .Idle, "", 60001, 15) },
+            }
+            if !s.active() {
+                after.connected = false
+                after.confirmed = false
+            }
+            after.stage = s.stage
+            .Some(after)
+        }
+    }
+    fn check(_m: Self, state: AccessState, mut broken: Vec<verify.FailureId>) {
+        if state.broken || (state.stage == .Serving) != (state.confirmed && state.connected) {
+            broken.push(verify.FailureId.invariant("peer", .Custom("unexpected access to the ride")))
+        }
+    }
+}
+
+test "every delivery needs approval and an open channel, including after a channel closes" {
+    let result = verify.spec<PairModel, AccessState, Operation>(PairModel {}).try_explore(.{})
+    result.verdict.assert_proved()
+    assert result.space.is_exhausted() && result.space.states_len() == 6
+    let broken = verify.spec<PairModel, AccessState, Operation>(PairModel { miss_close: true }).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = broken.verdict
+    assert steps == [Operation.Confirm, .Open, .Close]
+}

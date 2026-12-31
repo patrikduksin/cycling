@@ -95,6 +95,7 @@ pub fn Workout.clear(mut w: Workout) {
     let profile = w.profile
     w = Workout { profile }
 }
+pub fn Workout.profile(w: Workout) -> Profile { w.profile }
 pub fn Workout.set_profile(mut w: Workout, p: Profile) -> bool {
     let .Some(valid) = Profile.new(p.ftp_watts, p.lthr_bpm) else { return false }
     w.profile = valid

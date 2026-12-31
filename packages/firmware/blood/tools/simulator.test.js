@@ -152,6 +152,36 @@ test('a saved card exports the recovered ride even with damage to an older ride'
   }
 })
 
+test('phone status distinguishes an empty journal, a busy recorder and a finished card ride', async () => {
+  const sim = process.env.BLOOD_SIM
+  await withPhone([sim, '/dev/null'], async request => {
+    const list = await request('/api/activities')
+    expect(await list.json()).toEqual({ indexing: false, activities: [] })
+    expect((await request('/api/activities/i0-1.fit')).status).toBe(404)
+    expect((await request('/api/time?unix_ms=1', 'PUT')).status).toBe(400)
+  })
+  await withPhone([sim, 'scenarios/course.trace'], async request => {
+    const status = await (await request('/api/status')).json()
+    expect(status).toMatchObject({ device: 'VANA C606', ftp: 215, battery: 88, volatile: true })
+    expect(status.media[0].state).toBe('recording')
+    for (const [method, path] of [['GET', '/api/activities'], ['PUT', '/api/time?unix_ms=1795500720000']]) {
+      const reply = await request(path, method)
+      expect(reply.status).toBe(503)
+      expect(await reply.json()).toEqual({ error: 'ride' })
+    }
+  })
+  await withPhone([sim, 'scenarios/card.trace', '--card', '@demo'], async request => {
+    const status = await (await request('/api/status')).json()
+    expect(status.volatile).toBe(false)
+    expect(status.media[0]).toMatchObject({ medium: 'bulk', used_slots: 10 })
+    const { activities: [ride] } = await (await request('/api/activities')).json()
+    expect(ride).toMatchObject({ medium: 'bulk', unsaved: false, end: 'recovered' })
+    const fit = await request(`/api/activities/${ride.id}.fit`)
+    expect(fit.status).toBe(200)
+    expect(fit.headers.has('X-Receipt')).toBe(false)
+  })
+})
+
 test('the existing phone page reads a Blood FIT and acknowledges only a complete download', async () => {
   const html = await Bun.file(new URL('../../vana/web/src/index.html', import.meta.url)).text()
   const between = (from, to) => html.slice(html.indexOf(from), html.indexOf(to))

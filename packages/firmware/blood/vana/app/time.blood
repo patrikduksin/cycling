@@ -1,10 +1,5 @@
 namespace vana.app
 
-pub fn App.sync_phone_time(mut app: App, mut session: vana.phone.Session) {
-    let now = app.last_ms
-    if session.take_clock() is .Some(ms) { set_clock(mut app, now, ms) }
-}
-
 pub fn App.time_command(mut app: App, now: u64, text: str) -> vana.console.Reply {
     if text == "TIME" {
         let .Some(ms) = app.utc(now) else { return .{ data: "source=none" } }

@@ -1,0 +1,105 @@
+namespace vana.card
+
+priv const FILE_DATA: u32 = 64
+
+priv struct Directory {
+    priv base: u32,
+    priv generation: u64,
+    priv count: u64,
+    priv crcs: [u32; 16] = [0; 16],
+}
+
+priv fn directory(files: Extent, mut b: [u8]) -> Directory needs { Blocks } fails { Error } {
+    let best: Option<Directory> = .None
+    for offset in [0u32, 32] {
+        let base = files.start + offset
+        Blocks.read(base, mut b)?
+        if b[..13] != b"CYCLING-FILES" || !zero(b[13..16]) || !sealed(b) { continue }
+        let count = std.bytes.load_u16_le(b, 18).to_u64()
+        if std.bytes.load_u16_le(b, 16) != 2 || count > 128 || !zero(b[20..24])
+            || !zero(b[44..64]) || !zero(b[128..508]) { fail .Foreign }
+
+        // Rust max_by_key takes B on a tie. Only headers participate in selection.
+        let generation = std.bytes.load_u64_le(b, 32)
+        if best is .Some(previous) {
+            if previous.generation > generation { continue }
+        }
+        let dir = Directory { base, generation, count }
+        for i in 0..16 { dir.crcs[i] = std.bytes.load_u32_le(b, 64 + i * 4) }
+        best = .Some(dir)
+    }
+    let .Some(dir) = best else { fail .Corrupt }
+    dir
+}
+
+@derive(Copy)
+priv struct KeptFile {
+    priv name: [u8; 40] = [0; 40],
+    priv start: u32,
+    priv end: u32,
+    priv length: u32,
+    priv crc: u32,
+}
+
+priv fn valid_name(name: [u8]) -> bool {
+    name.len() > 0 && name.len() <= 40 && std.slice.all(name, { c =>
+        std.text.is_ascii_alnum(c) || c == '.' || c == '_' || c == '-' || c == '/'
+    })
+}
+
+priv fn kept_file(b: [u8], capacity: u32) -> KeptFile fails { Error } {
+    let n = std.slice.find_index(b[..40], { c => c == 0 }).unwrap_or(40)
+    if !valid_name(b[..n]) || !zero(b[n..40]) || !zero(b[56..]) { fail .Corrupt }
+    let length = std.bytes.load_u32_le(b, 40)
+    let start = std.bytes.load_u32_le(b, 44)
+    if length > 1048576 || start > capacity { fail .Corrupt }
+    let sectors = (length + 511) / 512
+    if sectors > capacity - start { fail .Corrupt }
+    let file = KeptFile { start, end: start + sectors, length, crc: std.bytes.load_u32_le(b, 48) }
+    let _ = std.slice.copy_bytes(mut file.name, b[..40])
+    file
+}
+
+priv fn lookup(files: Extent, wanted: [u8], mut b: [u8]) -> Option<KeptFile> needs { Blocks } fails { Error } {
+    let dir = directory(files, mut b)?
+    let seen = Vec.with_capacity<KeptFile>(128)
+    let found: Option<KeptFile> = .None
+    for i in 0..16 {
+        Blocks.read(dir.base + 1 + i.to_u32(), mut b)?
+        if std.hash.crc32(b) != dir.crcs[i] { fail .Corrupt }
+        for j in 0..8 {
+            let slot = b[j * 64..j * 64 + 64]
+            if zero(slot) { continue }
+            let file = kept_file(slot, files.sectors - FILE_DATA)?
+            for other in seen {
+                if file.name == other.name || (file.length > 0 && other.length > 0
+                    && file.start < other.end && other.start < file.end) { fail .Corrupt }
+            }
+            if file.name[..wanted.len()] == wanted && zero(file.name[wanted.len()..]) {
+                found = .Some(file)
+            }
+            seen.push(file)
+        }
+    }
+    if seen.len() != dir.count { fail .Corrupt }
+    found
+}
+
+/// Two table reads, two headers, sixteen directory sectors, then ceil(length / 512).
+pub fn read_kept(name: str, limit: u32) -> Option<Vec<u8>> needs { Blocks } fails { Error } {
+    if name.len() > 40 { fail .Range }
+    let wanted = std.bytes.of_str(name)
+    if !valid_name(wanted) { fail .Range }
+    let .Some(files) = volumes(.Read)?.files else { fail .Foreign }
+    if files.sectors < FILE_DATA { fail .Range }
+    let b: [u8; 512] = [0; 512]
+    let .Some(file) = lookup(files, wanted, mut b)? else { return .None }
+    if file.length > limit { fail .Range }
+    let bytes = std.bytes.Bytes.with_capacity(file.length.to_u64())
+    for i in file.start.to_u64()..file.end.to_u64() {
+        Blocks.read(files.start + FILE_DATA + i.to_u32(), mut b)?
+        bytes.push_bytes(b[..std.num.min(512, file.length.to_u64() - bytes.len())])
+    }
+    if std.hash.crc32(bytes) != file.crc { fail .Corrupt }
+    .Some(bytes.into_vec())
+}

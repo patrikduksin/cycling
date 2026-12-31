@@ -25,6 +25,7 @@ priv fn zero(b: [u8]) -> bool { std.slice.all(b, { byte => byte == 0 }) }
 priv struct Table {
     priv generation: u64,
     priv rides: Option<Extent> = .None,
+    priv files: Option<Extent> = .None,
 }
 
 priv fn table(b: [u8], size_in_sectors: u64) -> Option<Table> fails { Error } {
@@ -48,12 +49,14 @@ priv fn table(b: [u8], size_in_sectors: u64) -> Option<Table> fails { Error } {
         end = start + size
         if name[0..5] == b"RIDES" && zero(name[5..8]) {
             result.rides = .Some(.{ start: start.to_u32(), sectors: size.to_u32() })
+        } else if name[0..5] == b"FILES" && zero(name[5..8]) {
+            result.files = .Some(.{ start: start.to_u32(), sectors: size.to_u32() })
         }
     }
     .Some(result)
 }
 
-priv fn volume(mode: MountMode) -> Extent needs { Blocks } fails { Error } {
+priv fn volumes(mode: MountMode) -> Table needs { Blocks } fails { Error } {
     let size_in_sectors = Blocks.sectors().to_u64()
     if size_in_sectors < 2 { fail .Range }
     let a: [u8; 512] = [0; 512]
@@ -64,7 +67,7 @@ priv fn volume(mode: MountMode) -> Extent needs { Blocks } fails { Error } {
     let second = table(b, size_in_sectors)?
     if mode == .Append && (a != b || std.bytes.load_u64_le(a, 24) == 0
         || std.bytes.load_u64_le(a, 32) != size_in_sectors) { fail .Corrupt }
-    let chosen = match (first, second) {
+    match (first, second) {
         (.Some(x), .Some(y)) => {
             if x.generation == y.generation && a != b { fail .Corrupt }
             if x.generation > y.generation { x } else { y }
@@ -73,7 +76,10 @@ priv fn volume(mode: MountMode) -> Extent needs { Blocks } fails { Error } {
         (.None, .Some(y)) => y,
         (.None, .None) => fail .Corrupt,
     }
-    let .Some(rides) = chosen.rides else { fail .Foreign }
+}
+
+priv fn volume(mode: MountMode) -> Extent needs { Blocks } fails { Error } {
+    let .Some(rides) = volumes(mode)?.rides else { fail .Foreign }
     if rides.sectors <= DATA { fail .Foreign }
     rides
 }

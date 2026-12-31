@@ -1,0 +1,126 @@
+namespace vana.card
+
+@derive(Copy)
+priv struct FileFault {
+    priv io: u32 = 100,
+    priv flip: u32 = 100,
+    priv header: u64 = 512,
+    priv entry: u64 = 512,
+    priv second: u8 = 1,
+    priv count: u8 = 3,
+    priv duplicate: bool = false,
+}
+
+// files::restore(id=1, generation=2) with 16422 copies of 0xab, "VW" and an empty file.
+// The payload CRCs, first directory CRC and header seal come from the Rust writer.
+priv fn file_entries(fault: FileFault, mut b: [u8]) {
+    std.slice.fill(mut b, 0)
+    let _ = std.slice.copy_bytes(mut b[..10], b"course.dat")
+    std.bytes.store_u32_le_slice(mut b, 40, 16422)
+    std.bytes.store_u32_le_slice(mut b, 48, 0xa5be8d08)
+    b[52] = 1
+    let _ = std.slice.copy_bytes(mut b[64..104], b"workouts/today.vw")
+    b[104] = 2
+    b[108] = 33
+    std.bytes.store_u32_le_slice(mut b, 112, 0x58372c7a)
+    b[116] = 2
+    let _ = std.slice.copy_bytes(mut b[128..133], b"empty")
+    b[172] = 34
+    b[180] = 3
+    assert std.hash.crc32(b) == 0x67fe26a7
+    if fault.entry < 512 { b[fault.entry] ^= 1 }
+    if fault.duplicate { std.slice.copy_within(mut b, 128, 0, 40) }
+}
+
+priv service Reads { fn count() -> u32 }
+
+priv layer Files(fault: FileFault): Blocks, Reads {
+    let reads: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    fn count() -> u32 { reads.get() }
+    fn sectors() -> u32 { 100 }
+    fn read(sector: u32, mut out: [u8]) fails { Error } {
+        assert sector < 100 && out.len() == 512
+        reads.set(reads.get() + 1)
+        if sector == fault.io { fail .Io }
+        std.slice.fill(mut out, 0)
+        if sector < 2 {
+            fixtures.sector(sector, mut out)
+            let _ = std.slice.copy_bytes(mut out[64..69], b"FILES")
+            reseal(mut out)
+        } else if sector == 2 || sector == 34 {
+            let _ = std.slice.copy_bytes(mut out[..13], b"CYCLING-FILES")
+            out[16] = 2
+            out[24] = 1
+            out[32] = fault.second
+            for i in 0..16 { std.bytes.store_u32_le_slice(mut out, 64 + i * 4, 0xb2aa7578) }
+            if sector == 2 {
+                let entries: [u8; 512] = [0; 512]
+                file_entries(fault, mut entries)
+                out[18] = fault.count
+                out[32] = 2
+                out[40] = 34
+                std.bytes.store_u32_le_slice(mut out, 64, std.hash.crc32(entries))
+                if fault.entry == 512 && !fault.duplicate && fault.count == 3 {
+                    assert std.hash.crc32(out[..508]) == 0x6890e0ae
+                }
+            } else if fault.header < 508 {
+                out[fault.header] ^= 1
+            }
+            reseal(mut out)
+        } else if sector == 3 {
+            file_entries(fault, mut out)
+        } else if sector >= 66 && sector < 99 {
+            std.slice.fill(mut out, 0xab)
+        } else if sector == 99 {
+            let _ = std.slice.copy_bytes(mut out[..2], b"VW")
+        }
+        if sector == fault.flip { out[0] ^= 1 }
+        if sector == 34 && fault.header == 508 { out[508] ^= 1 }
+    }
+}
+
+priv fn course(fault: FileFault) -> Option<Vec<u8>> fails { Error } {
+    provide { Files(fault) } { read_kept("course.dat", 16422)? }
+}
+
+test "FILES reads the Rust payloads to their exact lengths within 53 reads" {
+    provide { Files(.{}) } {
+        let assert .Ok(.Some(bytes)) = try read_kept("course.dat", 16422)
+        assert Reads.count() == 53 && bytes.len() == 16422 && std.slice.all(bytes, { c => c == 0xab })
+        let assert .Ok(.Some(plan)) = try read_kept("workouts/today.vw", 2)
+        assert plan.view_of() == b"VW"
+        let assert .Ok(.Some(empty)) = try read_kept("empty", 0)
+        assert empty.is_empty()
+        let assert .Ok(.None) = try read_kept("course", 0)
+    }
+    provide { Files(.{ io: 66 }) } {
+        let assert .Err(.Range) = try read_kept("course.dat", 16421)
+        assert Reads.count() == 20
+    }
+}
+
+test "FILES chooses the last newest valid header and never retries a corrupt directory or payload" {
+    let assert .Ok(.None) = try course(.{ second: 2 })
+    let assert .Ok(.None) = try course(.{ second: 3 })
+    let assert .Ok(.None) = try course(.{ flip: 2 })
+    let assert .Ok(.Some(_)) = try course(.{ flip: 34 })
+    let assert .Err(.Corrupt) = try course(.{ flip: 2, header: 508 })
+    for offset in [16u64, 17, 19, 20, 44, 128, 507] {
+        let assert .Err(.Foreign) = try course(.{ header: offset })
+    }
+    for sector in [3u32, 18, 66, 98] {
+        let assert .Err(.Corrupt) = try course(.{ flip: sector })
+    }
+    for sector in [0u32, 1, 2, 34, 3, 18, 66, 98] {
+        let assert .Err(.Io) = try course(.{ io: sector })
+    }
+}
+
+test "FILES checks every sealed entry including unused slots and unrelated extents" {
+    for offset in [11u64, 39, 43, 47, 56, 63, 108, 111, 172, 511] {
+        let assert .Err(.Corrupt) = try course(.{ entry: offset })
+    }
+    let assert .Err(.Corrupt) = try course(.{ duplicate: true })
+    let assert .Err(.Corrupt) = try course(.{ count: 2 })
+    let assert .Err(.Corrupt) = try course(.{ count: 4 })
+}

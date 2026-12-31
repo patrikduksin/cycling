@@ -1,3 +1,4 @@
+import './styles.css'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
@@ -63,13 +64,10 @@ const flags = readStoredSession.pipe(
   Effect.map(stored => ({ environment: readEnvironment(adapters), stored })),
 )
 
-const root = document.getElementById('root')
-if (root) {
+export const connect = (root: HTMLElement) => {
+  document.title = 'Share a USB device'
   const app = UsbPage.pipe(
     Component.provide(commands.pipe(Layer.provideMerge(Bridge.live(adapters)))),
   )
-  flags.pipe(
-    Effect.flatMap(props => Layer.launch(BrowserHost.mount(app, props, root))),
-    Effect.runFork,
-  )
+  return BrowserHost.mount(app, flags, root)
 }

@@ -4,12 +4,12 @@
   "type": "module",
   "scripts": {
     "check": "bun run typecheck && bun run lint && bun run format:check && bun run build && bun run test && bun test packages/web/test/browser.test.ts",
-    "typecheck": "tsc -b . packages/web/src/ui packages/web/src/Usb/site packages/dev/remote",
+    "typecheck": "tsc -b . packages/web/src packages/dev/remote",
     "lint": "oxlint --type-aware --deny-warnings alchemy.run.ts packages/web packages/dev/remote && effect-tsgo oxlint --type-aware -c .oxlintrc.effect.json --deny-warnings alchemy.run.ts packages/web packages/dev/remote",
     "format": "oxfmt alchemy.run.ts packages/web packages/dev/remote package.json tsconfig*.json",
     "format:check": "oxfmt --check alchemy.run.ts packages/web packages/dev/remote package.json tsconfig*.json",
     "test": "vitest run packages/web/test/domain packages/web/test/server packages/web/src/ui && bun test --parallel=8 packages/dev/remote packages/web/src/Usb && bun test packages/web/test/integ.test.ts && bun test packages/web/test/misconfigured.test.ts",
-    "build": "vite build packages/web && vite build packages/web/src/Usb/site"
+    "build": "vite build packages/web"
   },
   "dependencies": {
     "@alchemy.run/better-auth": "https://pkg.alchemy.run/@alchemy.run/better-auth/693ec4b",

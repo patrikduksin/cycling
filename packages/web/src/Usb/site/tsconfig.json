@@ -1,9 +1,0 @@
-{
-  "extends": "../../../../../tsconfig.json",
-  "include": ["**/*.ts", "../flasher/**/*.ts"],
-  "compilerOptions": {
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "types": ["w3c-web-serial", "w3c-web-usb", "vite/client", "bun"]
-  },
-  "exclude": ["dist", "node_modules"]
-}

@@ -39,7 +39,7 @@ it.live(
       const handle = yield* handler.pipe(
         Effect.provide(
           yield* Layer.build(
-            world({ AUTH_BASE_URL: 'http://localhost:5180' }, {}, 'prod'),
+            world({ AUTH_BASE_URL: 'http://localhost:5173' }, {}, 'prod'),
           ),
         ),
       )

@@ -1,6 +1,6 @@
 # Remote USB bridge: design
 
-A visitor plugs a device into Chrome on https://cycling.computer. A developer's
+A visitor plugs a device into Chrome on https://cycling.computer/connect. A developer's
 agent runs `cycling remote <code>` and gets that device as a local serial port
 for console tools and as a flasher for the firmware tasks, so `cargo dev terminal`,
 `cargo dev logs`, `cycling backup` and `cycling flash` use the visitor’s device.

@@ -1,0 +1,15 @@
+{
+  "extends": "../../../tsconfig.json",
+  "include": ["ui/**/*.ts", "Usb/site/**/*.ts", "Usb/flasher/**/*.ts"],
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": [
+      "w3c-web-serial",
+      "w3c-web-usb",
+      "vite/client",
+      "@cloudflare/workers-types",
+      "bun"
+    ]
+  },
+  "exclude": ["dist", "node_modules"]
+}

@@ -50,25 +50,42 @@ export default {
       pathname.startsWith('/.well-known/')
     )
       return env.CYCLING.fetch(request)
+    const shell = () =>
+      env.ASSETS.fetch(
+        new Request(origin + '/', { headers: { accept: 'text/html' } }),
+      )
+    if (pathname === '/connect' || pathname === '/connect/') {
+      if (request.method !== 'GET' && request.method !== 'HEAD')
+        return new Response(null, {
+          status: 405,
+          headers: { allow: 'GET, HEAD' },
+        })
+      const page = await shell()
+      const headers = new Headers(page.headers)
+      headers.set(
+        'Content-Security-Policy',
+        "frame-ancestors 'none'; base-uri 'none'",
+      )
+      return new Response(request.method === 'HEAD' ? null : page.body, {
+        status: page.status,
+        headers,
+      })
+    }
     if (pathname !== '/oauth/login' && pathname !== '/oauth/consent')
       return env.ASSETS.fetch(request)
 
     const context = await env.CYCLING.fetch(request)
     if (!context.ok) return context
     const props = encodeURIComponent(await context.text())
-    const shell = await env.ASSETS.fetch(
-      new Request(origin + '/', {
-        headers: { accept: 'text/html' },
-      }),
-    )
-    if (!shell.ok) return shell
+    const html = await shell()
+    if (!html.ok) return html
     const page = new HTMLRewriter()
       .on('#app', {
         element: el => {
           el.setAttribute('data-request', props)
         },
       })
-      .transform(shell)
+      .transform(html)
     page.headers.set('Cache-Control', 'no-store')
     page.headers.set('Referrer-Policy', 'no-referrer')
     page.headers.set(

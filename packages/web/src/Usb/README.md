@@ -1,7 +1,7 @@
 # Remote USB
 
 cycling.computer and the `cycling remote` USB bridge. A visitor plugs a device
-into Chrome or Edge at https://cycling.computer and reads a code to a
+into Chrome or Edge at https://cycling.computer/connect and reads a code to a
 developer. The developer's agent runs `cycling remote <code>` and gets that
 device as a local serial port for console tools and as a flasher for the
 firmware tasks, so `cargo dev terminal`, `cargo dev logs`, `cycling backup` and
@@ -74,4 +74,4 @@ and `bun run check`. The [web guide](../../README.md) covers the whole stack.
 
 - `sh packages/web/test/offline.sh` exercises the stack, agent and headless Chromium with a simulated ROM. Set `E2E_BENCH_MIB=4` to time a 4 MiB read.
 - `bun packages/web/src/Usb/flasher/test/read-bench.ts` measures reads through the flasher alone.
-- `VITE_RELAY_URL=ws://localhost:1337 bun vite packages/web/src/Usb/site` runs the page alone. Append `?fake` for the simulated device.
+- Open `http://localhost:5173/connect?fake` during `bun alchemy dev` to use the simulated device.

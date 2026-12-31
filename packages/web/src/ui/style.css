@@ -54,6 +54,12 @@ strong {
   color: #172a22;
   overflow-wrap: anywhere;
 }
+a {
+  display: inline-block;
+  color: #18432e;
+  font-weight: 600;
+  text-underline-offset: 0.2em;
+}
 ul {
   padding-left: 1.3rem;
   margin: -1rem 0 1.5rem;

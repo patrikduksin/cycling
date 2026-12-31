@@ -209,6 +209,12 @@ const flow = Effect.gen(function* () {
     await page.goto(origin)
     await page.getByRole('heading', { name: 'Connect to Cycling' }).waitFor()
     expect(await page.getByRole('button').count()).toBe(0)
+    expect(await page.locator('code').textContent()).toBe(origin + '/mcp')
+    expect(
+      await page
+        .getByRole('link', { name: 'Share a USB device' })
+        .getAttribute('href'),
+    ).toBe('/connect')
   })
   const resource = origin + '/mcp'
   const token = yield* Effect.promise(() => authorize(page, origin, resource))

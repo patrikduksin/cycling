@@ -67,7 +67,7 @@ const collector = live
     })
 if (collector)
   Object.assign(process.env, credentials, {
-    AUTH_BASE_URL: 'http://localhost:5180',
+    AUTH_BASE_URL: 'http://localhost:5173',
     ALCHEMY_TEST_DEV: '1',
     SYNC_TOKEN: syncToken,
     AGENT_TOKEN: agentToken,
@@ -121,8 +121,8 @@ const enroll = async (origin: string) => {
 test(
   'a passkey rider records a ride over HTTP and receives its summary over WebSocket',
   Effect.gen(function* () {
-    const { app } = yield* stack
-    const origin = new URL(app).origin
+    const { site } = yield* stack
+    const origin = new URL(site).origin
     yield* Effect.tryPromise(async () => {
       const r = await fetch(origin + '/.well-known/oauth-authorization-server')
       expect(await r.json()).toMatchObject({ issuer: origin })
@@ -233,8 +233,8 @@ const decodeGrant = Schema.decodeUnknownSync(
 test(
   'a passkey phone pairs a bike, approves its device code and revokes its access',
   Effect.gen(function* () {
-    const { app } = yield* stack
-    const origin = new URL(app).origin
+    const { site } = yield* stack
+    const origin = new URL(site).origin
     yield* Effect.promise(async () => {
       const { authorization } = await enroll(origin)
       const auth = origin + '/api/auth'

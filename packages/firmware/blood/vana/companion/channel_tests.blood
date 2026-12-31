@@ -1,0 +1,108 @@
+namespace vana.companion
+
+priv const HEART: Peer = Peer { device_type: 120, number: 0x1234, transmission: 5 }
+priv const OTHER_HEART: Peer = Peer { device_type: 120, number: 0x1334, transmission: 5 }
+priv const OPENED: [u8; 8] = [0x17, 120, 0x34, 0, 5, 3, 0, 0]
+priv const CLOSED: [u8; 8] = [0x17, 120, 0x34, 0, 5, 4, 0, 0]
+priv const TIMEOUT: [u8; 8] = [0x17, 120, 0x34, 0, 5, 5, 0, 0]
+
+test "only explicit ride peers can queue commands" {
+    let c = Channel.new()
+    assert !c.disconnect(0)
+    for kind in 0..256 {
+        let peer = Peer { device_type: kind.to_u8(), number: 0x100, transmission: 1 }
+        let supported = kind == 11 || (kind >= 120 && kind <= 123)
+        assert peer.valid() == supported
+        let trial = c
+        assert trial.connect(peer, 0) == supported
+        if supported {
+            assert trial.poll(0).is_some()
+            trial.submitted(0, true)
+            trial.control(1, [0x17, peer.device_type, 0, 0, 1, 3, 0, 0])
+            assert trial.owns(peer.device_type)
+        }
+    }
+    assert !c.connect(.{ device_type: 120, number: 0, transmission: 5 }, 0)
+    assert !c.connect(.{ device_type: 120, number: 1, transmission: 0 }, 0)
+    assert c.status() == "idle"
+    assert c.poll(0).is_none()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn open_heart() -> Channel {
+    let c = Channel.new()
+    assert c.connect(HEART, 0)
+    assert !c.connect(HEART, 1)
+    c.control(1, OPENED)
+    assert !c.owns(120)
+    let assert .Some(bytes) = c.poll(2)
+    // Both command fixtures come from c606 ant_protocol::encode for HEART.
+    assert bytes == [0xa5, 12, 0x6f, 0xf1, 2, 1, 0x17, 120, 0x34, 0x12, 5, 0, 10, 0, 0x43, 0xea]
+    assert c.poll(2).is_none()
+    c.control(2, OPENED)
+    assert !c.owns(120)
+    c.submitted(3, true)
+    assert c.status() == "connecting"
+    c
+}
+
+test "only the selected identity can acknowledge an open before its deadline" {
+    let c = open_heart()
+    c.control(4, OPENED[0..6])
+    c.control(4, [0x17, 120, 0x34, 0, 5, 3, 0, 0, 0])
+    for i in 0..6 {
+        let wrong = OPENED
+        wrong[i] ^= 1
+        c.control(4, wrong)
+        assert !c.owns(120)
+    }
+    c.control(9999, [0x17, 120, 0x34, 0x12, 5, 3, 0, 0])
+    c.expire(10000)
+    assert c.owns(120) && !c.owns(121)
+    assert !c.connect(OTHER_HEART, 10001)
+    c.control(10002, TIMEOUT)
+    assert c.status() == "timed_out" && !c.owns(120)
+    assert !c.connect(OTHER_HEART, 10003)
+    assert c.connect(HEART, 10003)
+}
+
+test "expiration and failed writes consume the command and reject late opens" {
+    let c = open_heart()
+    c.control(10000, OPENED)
+    assert c.status() == "timed_out" && !c.owns(120)
+    assert c.connect(HEART, 10001)
+    assert c.poll(20001).is_none()
+    assert c.connect(HEART, 20002)
+    assert c.poll(20002).is_some()
+    c.submitted(20003, false)
+    c.submitted(20004, true)
+    c.control(20005, OPENED)
+    assert c.status() == "transport_lost" && !c.owns(120)
+    assert c.poll(20006).is_none()
+    assert !c.connect(OTHER_HEART, 20007)
+}
+
+test "only a matching close releases the slot after a failed or timed out disconnect" {
+    let c = open_heart()
+    c.control(4, OPENED)
+    assert c.owns(120)
+    assert c.disconnect(5)
+    assert !c.owns(120)
+    let assert .Some(bytes) = c.poll(6)
+    assert bytes == [0xa5, 12, 0x6f, 0xf1, 2, 1, 0x17, 120, 0, 0, 0, 1, 0, 0, 0x09, 0xe7]
+    for ok in [false, true] {
+        let trial = c
+        trial.submitted(7, ok)
+        if ok { assert !trial.disconnect(10004) }
+        trial.expire(10005)
+        assert trial.status() == (if ok { "timed_out" } else { "transport_lost" })
+        assert trial.poll(10006).is_none()
+        trial.control(10007, OPENED)
+        trial.control(10008, TIMEOUT)
+        trial.control(10009, [0x17, 120, 0x34, 0x13, 5, 4, 0, 0])
+        assert !trial.owns(120) && !trial.connect(OTHER_HEART, 10010)
+        trial.control(10011, CLOSED)
+        assert trial.status() == "disconnected"
+        assert trial.connect(OTHER_HEART, 10012)
+    }
+}

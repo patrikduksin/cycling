@@ -64,17 +64,3 @@ priv layer Observer: vana.ble.Radio needs { Ble } {
     fn drops() -> u32 { Ble.drops() }
     fn stop() -> i32 { Ble.stop() }
 }
-
-priv extern service Wifi {
-    fn scan(dwell_ms: u32) -> i32 = "board_wifi_scan"
-    fn next(mut out: [u8]) -> i32 = "board_wifi_next"
-    fn drops() -> u32 = "board_wifi_drops"
-    fn cancel() -> i32 = "board_wifi_cancel"
-}
-
-priv layer WifiObserver: vana.wifi.Radio needs { Wifi } {
-    fn scan(dwell_ms: u32) -> i32 { Wifi.scan(dwell_ms) }
-    fn next(mut out: [u8]) -> i32 { Wifi.next(mut out) }
-    fn drops() -> u32 { Wifi.drops() }
-    fn cancel() -> i32 { Wifi.cancel() }
-}

@@ -1,23 +1,11 @@
 namespace vana.wifi
 
-/// Passive Wi-Fi discovery radio contract.
-/// - scan(dwell_ms): 0 started, 1 pending (starting/settling), -2 busy, otherwise failed.
-/// - next(out): 4 (one privacy-free observation record), -1 pending, -2 drained, -3 failed.
-/// - drops(): observations lost to bounded adapter queue backpressure during the current scan.
-/// - cancel(): 0 stopped/idle, otherwise failed.
-pub service Radio {
-    fn scan(dwell_ms: u32) -> i32;
-    fn next(mut out: [u8]) -> i32;
-    fn drops() -> u32;
-    fn cancel() -> i32;
-}
-
-priv const DWELL_MS: u32 = 250
 priv const RECOVER_TIMEOUT_MS: u64 = 1000
 priv const START_TIMEOUT_MS: u64 = 2000
 priv const SCAN_TIMEOUT_MS: u64 = 12000
 priv const DRAIN_GRACE_MS: u64 = 2000
 priv const DRAIN_LIMIT: u64 = 4
+priv const MAX_REPORTS: u32 = 256
 
 @derive(Copy, Eq)
 pub enum Phase { Idle, Recovering, Starting, Scanning, Done, Cancelled, Failed }
@@ -40,29 +28,8 @@ pub struct Status {
     pub summary: Summary = Summary {},
 }
 
-@derive(Copy, Eq)
-priv enum StartOutcome { Started, Pending, Busy, Failed }
-
-@derive(Copy, Eq)
-priv enum NextOutcome { Record(u64), Pending, Drained, Failed }
-
-priv fn classify_start(rc: i32) -> StartOutcome {
-    match rc {
-        0 => .Started,
-        1 => .Pending,
-        -2 => .Busy,
-        _ => .Failed,
-    }
-}
-
-priv fn classify_next(rc: i32) -> NextOutcome {
-    if rc == -1 { return .Pending }
-    if rc == -2 { return .Drained }
-    if rc < 0 { return .Failed }
-    .Record(rc.to_u64())
-}
-
 pub struct Scan {
+    priv station: Station = .Setup(.EventLoop),
     priv phase: Phase = .Idle,
     priv fault: Fault = .None,
     priv since: u64 = 0,
@@ -143,21 +110,16 @@ pub fn Scan.command(mut s: Scan, text: str, now_ms: u64) -> vana.console.Reply n
         "WIFI SCAN" => {
             if s.is_active() { return s.reply("BUSY") }
             let next_phase: Phase = if s.phase is .Failed { .Recovering } else { .Starting }
-            s = Scan { phase: next_phase, since: now_ms }
+            s = Scan { station: s.station, phase: next_phase, since: now_ms }
             s.poll(now_ms)
             if s.phase is .Failed { return s.reply("ERROR") }
         },
         "WIFI CANCEL" => {
-            if s.phase is .Scanning {
-                let rc = Radio.cancel()
-                s.drops = Radio.drops()
-                if rc != 0 {
+            if s.is_active() {
+                if !cancel(mut s.station, now_ms) {
                     s.fault = .CancelError
                     return s.reply("ERROR")
                 }
-                s.phase = .Cancelled
-                s.fault = .None
-            } else if s.phase is .Recovering || s.phase is .Starting {
                 s.phase = .Cancelled
                 s.fault = .None
             }
@@ -168,85 +130,73 @@ pub fn Scan.command(mut s: Scan, text: str, now_ms: u64) -> vana.console.Reply n
     s.reply("OK")
 }
 
-/// Advance active recovery, startup, or bounded report draining.
-/// Idle, Done, Cancelled, and Failed never touch the radio.
 pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
+    let cleanup = s.station is .Cancelling(_) && (s.phase is .Cancelled || s.fault is .ScanTimeout)
+    if !s.is_active() && !cleanup { return }
     let elapsed = now_ms.saturating_sub(s.since)
-
     if s.phase is .Recovering {
         if elapsed >= RECOVER_TIMEOUT_MS {
             s.fail_with(.CancelError)
             return
         }
-        if Radio.cancel() == 0 {
-            s.phase = .Starting
-            s.since = now_ms
-        } else {
+        if !cancel(mut s.station, now_ms) {
             s.retries = s.retries.saturating_add(1)
             return
         }
+        s.phase = .Starting
+        s.since = now_ms
     }
 
-    if s.phase is .Starting {
-        let start_elapsed = now_ms.saturating_sub(s.since)
-        if start_elapsed >= START_TIMEOUT_MS {
-            let _ = Radio.cancel()
-            s.fail_with(.StartTimeout)
-            return
-        }
-        match classify_start(Radio.scan(DWELL_MS)) {
-            .Started => {
-                s.phase = .Scanning
-                s.fault = .None
-                s.since = now_ms
-            },
-            .Pending | .Busy => {
-                s.retries = s.retries.saturating_add(1)
-            },
-            .Failed => {
-                s.fail_with(.RadioError)
-            },
-        }
+    if !settle(mut s.station, now_ms) {
+        s.fail_with(.RadioError)
         return
     }
 
-    if !(s.phase is .Scanning) { return }
-
-    let bytes: [u8; 4] = [0; 4]
-    let drained_any = false
-    for _ in 0..DRAIN_LIMIT {
-        match classify_next(Radio.next(mut bytes)) {
-            .Pending => break,
-            .Drained => {
-                s.phase = .Done
-                s.fault = .None
-                break
-            },
-            .Failed => {
-                let _ = Radio.cancel()
-                s.fail_with(.RadioError)
-                break
-            },
-            .Record(n) => {
-                if n != bytes.len() {
-                    let _ = Radio.cancel()
-                    s.fail_with(.RadioError)
-                    break
-                }
-                drained_any = true
-                s.reports = s.reports.saturating_add(1)
-                if !observe(mut s.summary, bytes) {
-                    s.invalid = s.invalid.saturating_add(1)
-                }
-            },
+    if s.phase is .Starting {
+        if now_ms.saturating_sub(s.since) >= START_TIMEOUT_MS {
+            if s.station is .Starting { let _ = stop(mut s.station) }
+            s.fail_with(.StartTimeout)
+            return
         }
+        match start(mut s.station) {
+            .Started => {
+                s.phase = .Scanning
+                s.since = now_ms
+            },
+            .Busy => { s.retries = s.retries.saturating_add(1) },
+            .Failed => s.fail_with(.RadioError),
+        }
+        return
     }
-
-    let stalled = !drained_any && elapsed >= SCAN_TIMEOUT_MS
-    let hard_limit = elapsed >= SCAN_TIMEOUT_MS + DRAIN_GRACE_MS
-    if s.phase is .Scanning && (stalled || hard_limit) {
-        let _ = Radio.cancel()
+    if !(s.phase is .Scanning) { return }
+    if s.station is .Draining(count) {
+        s.drops = count.saturating_sub(MAX_REPORTS)
+        let limit = std.num.min(count, MAX_REPORTS)
+        for _ in 0..DRAIN_LIMIT {
+            if s.reports == limit { break }
+            let .Some(ap) = Radio.read() else {
+                let _ = clear(mut s.station)
+                s.fail_with(.RadioError)
+                return
+            }
+            s.reports += 1
+            if !observe(mut s.summary, ap) { s.invalid += 1 }
+        }
+        if s.reports == limit {
+            if !clear(mut s.station) {
+                s.fail_with(.RadioError)
+                return
+            }
+            s.phase = .Done
+            s.fault = .None
+            return
+        }
+        if elapsed < SCAN_TIMEOUT_MS + DRAIN_GRACE_MS { return }
+    }
+    if elapsed >= SCAN_TIMEOUT_MS {
+        if !cancel(mut s.station, now_ms) && s.station is .Scanning {
+            let _ = stop(mut s.station)
+        }
         s.fail_with(.ScanTimeout)
     }
-    s.drops = Radio.drops()
 }

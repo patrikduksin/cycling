@@ -16,53 +16,37 @@ pub struct Summary {
     pub ch_other: u32 = 0,
 }
 
-priv const RECORD_LEN: u64 = 4
-priv const AUTH_OPEN: u8 = 0
-priv const AUTH_LEGACY: u8 = 1
-priv const AUTH_WPA2: u8 = 2
-priv const AUTH_WPA3: u8 = 3
-priv const AUTH_ENTERPRISE: u8 = 4
-priv const AUTH_UNKNOWN: u8 = 5
+@derive(Copy, Eq)
+pub enum Auth { Open, Wpa2, Wpa3, Other }
 
-priv fn observe(mut a: Summary, bytes: [u8]) -> bool {
-    if bytes.len() != RECORD_LEN { return false }
-    let channel = bytes[0]
-    let raw_rssi = bytes[1]
-    let auth = bytes[2]
-    let flags = bytes[3]
+@derive(Copy)
+pub struct Observation {
+    pub channel: u8,
+    pub rssi: i32,
+    pub auth: Auth,
+}
 
-    if channel < 1 || channel > 14 { return false }
-    if flags != 0 { return false }
-    let rssi: i32 = if raw_rssi >= 128 { raw_rssi.to_i32() - 256 } else { raw_rssi.to_i32() }
-    if rssi < -127 || rssi > 20 { return false }
-    if auth > AUTH_UNKNOWN { return false }
-
-    let next = a
-    next.valid = next.valid.saturating_add(1)
-
-    match auth {
-        AUTH_OPEN => next.open = next.open.saturating_add(1),
-        AUTH_WPA2 => next.wpa2 = next.wpa2.saturating_add(1),
-        AUTH_WPA3 => next.wpa3 = next.wpa3.saturating_add(1),
-        AUTH_LEGACY | AUTH_ENTERPRISE | AUTH_UNKNOWN => next.other_auth = next.other_auth.saturating_add(1),
-        _ => return false,
+priv fn observe(mut a: Summary, ap: Observation) -> bool {
+    if ap.channel < 1 || ap.channel > 14 || ap.rssi < -127 || ap.rssi > 20 { return false }
+    a.valid += 1
+    match ap.auth {
+        .Open => { a.open += 1 },
+        .Wpa2 => { a.wpa2 += 1 },
+        .Wpa3 => { a.wpa3 += 1 },
+        .Other => { a.other_auth += 1 },
     }
-
-    if rssi >= -60 {
-        next.strong = next.strong.saturating_add(1)
-    } else if rssi >= -75 {
-        next.medium = next.medium.saturating_add(1)
+    if ap.rssi >= -60 {
+        a.strong += 1
+    } else if ap.rssi >= -75 {
+        a.medium += 1
     } else {
-        next.weak = next.weak.saturating_add(1)
+        a.weak += 1
     }
-
-    match channel {
-        1 => next.ch1 = next.ch1.saturating_add(1),
-        6 => next.ch6 = next.ch6.saturating_add(1),
-        11 => next.ch11 = next.ch11.saturating_add(1),
-        _ => next.ch_other = next.ch_other.saturating_add(1),
+    match ap.channel {
+        1 => { a.ch1 += 1 },
+        6 => { a.ch6 += 1 },
+        11 => { a.ch11 += 1 },
+        _ => { a.ch_other += 1 },
     }
-
-    a = next
     true
 }

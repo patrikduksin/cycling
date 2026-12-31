@@ -69,9 +69,13 @@ async function authorize(page: Page, origin: string, resource: string) {
     await page.waitForURL(redirect + '**')
     await page.context().clearCookies()
   }
+  const stylesheet = page.waitForResponse(
+    response => response.request().resourceType() === 'stylesheet',
+  )
   const click = (name: string) =>
     page.getByRole('button', { name, exact: true }).click()
   await page.goto((await authorization(origin, resource)).url)
+  expect((await stylesheet).ok()).toBe(true)
   await click('Create an account with a passkey')
   await click('Cancel')
   await page.waitForURL(redirect + '**')

@@ -1,4 +1,3 @@
-import './style.css'
 import * as Layer from 'effect/Layer'
 import * as Schema from 'effect/Schema'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
@@ -9,8 +8,13 @@ import { BrowserHost } from 'effect/ui/html'
 
 import { ContinueLive } from './ContinueLive.ts'
 import { OAuth, Page } from './OAuth.ts'
+import stylesheet from './style.css?url&no-inline'
 
 export const rider = (root: HTMLElement) => {
+  const link = document.createElement('link')
+  link.rel = 'stylesheet'
+  link.href = stylesheet
+  document.head.appendChild(link)
   const request = root.dataset.request
   const page: typeof Page.Type = !request
     ? { _tag: 'Start', endpoint: location.origin + '/mcp' }

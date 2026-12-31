@@ -78,14 +78,14 @@ priv extern service Ble {
     fn scan(duration_ms: u32) -> i32 = "board_ble_scan"
     fn next(mut out: [u8]) -> i32 = "board_ble_next"
     fn drops() -> u32 = "board_ble_drops"
-    fn cancel() -> i32 = "board_ble_cancel"
+    fn stop() -> i32 = "board_ble_cancel"
 }
 
 priv layer Observer: vana.ble.Radio needs { Ble } {
     fn scan(duration_ms: u32) -> i32 { Ble.scan(duration_ms) }
     fn next(mut out: [u8]) -> i32 { Ble.next(mut out) }
     fn drops() -> u32 { Ble.drops() }
-    fn cancel() -> i32 { Ble.cancel() }
+    fn stop() -> i32 { Ble.stop() }
 }
 
 priv extern service Wifi {

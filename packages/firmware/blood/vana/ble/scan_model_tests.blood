@@ -54,7 +54,7 @@ priv layer Bench: Radio, Producer {
 
     fn drops() -> u32 { q.with { mut f => f.lost } }
 
-    fn cancel() -> i32 {
+    fn stop() -> i32 {
         q.with { mut f => f.running = false }
         0
     }

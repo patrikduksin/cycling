@@ -13,6 +13,10 @@ priv struct Request {
     priv since: u64 = 0,
 }
 
+priv fn discarding_payload(r: Request) -> bool {
+    r.used >= HEADER && std.bytes.load_u32_le(r.bytes, 24).to_u64() > r.bytes.len() - HEADER
+}
+
 priv fn receive(mut r: Request, now_ms: u64, byte: u8) -> bool {
     if r.used < 4 && byte != b"C6VQ"[r.used] {
         r.used = 0

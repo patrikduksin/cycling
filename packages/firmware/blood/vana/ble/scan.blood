@@ -6,7 +6,7 @@ pub service Radio {
     fn scan(duration_ms: u32) -> i32;
     fn next(mut out: [u8]) -> i32;
     fn drops() -> u32;
-    fn cancel() -> i32;
+    fn stop() -> i32;
 }
 
 priv const WINDOW_MS: u32 = 5000
@@ -52,7 +52,7 @@ pub fn Scan.command(mut s: Scan, text: str, now_ms: u64) -> vana.console.Reply n
         },
         "BLE CANCEL" => {
             if s.phase is .Scanning {
-                let rc = Radio.cancel()
+                let rc = Radio.stop()
                 s.drops = Radio.drops()
                 if rc != 0 { return s.reply("ERROR") }
             }
@@ -87,7 +87,7 @@ pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
     // NimBLE may finish without a discovery-complete callback. A synchronous
     // stop closes the producer. Continue draining reports already queued.
     if !s.stopped && elapsed >= WINDOW_MS.to_u64() {
-        if Radio.cancel() != 0 {
+        if Radio.stop() != 0 {
             s.phase = .Failed
             s.failure = .Stop
             return

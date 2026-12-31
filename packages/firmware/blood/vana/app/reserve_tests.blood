@@ -20,18 +20,18 @@ priv layer Limited(slots: u32, extra: u32): Storage {
 
 priv fn can_stop(h: History) -> bool needs { Storage } fails { MediaError } {
     let j = Journal.empty()
-    j.append(.Start, .{}, .{})?
+    let _ = append(mut j, .Start, .{}, .{})?
     let paused = false
     for event in h.events[..h.count] {
         let next: vana.ride.Mark = match event {
             .Sample => .Sample,
             .Lap => .Lap,
             .PauseAndResume => {
-                j.append(.Pause, .{}, .{})?
+                let _ = append(mut j, .Pause, .{}, .{})?
                 .Resume
             },
         }
-        j.append(next, .{}, .{}) catch {
+        let _ = append(mut j, next, .{}, .{}) catch {
             MediaError.Full => {
                 paused = next == .Resume
                 break
@@ -39,8 +39,8 @@ priv fn can_stop(h: History) -> bool needs { Storage } fails { MediaError } {
             _ => ?
         }
     }
-    if !paused { j.append(.Pause, .{}, .{})? }
-    j.append(.Finish, .{}, .{})?
+    if !paused { let _ = append(mut j, .Pause, .{}, .{})? }
+    let _ = append(mut j, .Finish, .{}, .{})?
     j.rides() == 1 && !j.blocked()
 }
 

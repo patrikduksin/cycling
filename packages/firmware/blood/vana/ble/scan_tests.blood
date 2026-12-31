@@ -24,7 +24,7 @@ priv layer Starting: Radio {
     fn scan(_ms: u32) -> i32 { 1 }
     fn next(mut _out: [u8]) -> i32 { -3 }
     fn drops() -> u32 { 0 }
-    fn cancel() -> i32 { -1 }
+    fn stop() -> i32 { -1 }
 }
 
 test "cancel during sync cannot start a scan later, and sync has a deadline" {

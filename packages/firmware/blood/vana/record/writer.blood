@@ -49,14 +49,17 @@ pub fn Writer.flush(mut w: Writer) -> Option<Entry> {
     .Some(entry)
 }
 
+priv fn Writer.pending_marks(w: Writer) -> u8 {
+    w.pending_laps + (if w.first_sample { 1 } else { 0 })
+}
+
 /// Reserve enough space to stop even before the next periodic sample.
 pub fn Writer.reserve(w: Writer) -> u32 {
     match w.state {
         .Ready | .Closed => 0,
         .Paused => 1,
         .Running => {
-            let marks = if w.pending_laps == 0 { 0u8 }
-                else if w.first_sample { w.pending_laps + 1 } else { w.pending_laps }
+            let marks = if w.pending_laps == 0 { 0u8 } else { w.pending_marks() }
             2 + (w.batch.count + marks + 3).to_u32() / 4
         },
     }
@@ -87,8 +90,7 @@ pub fn Writer.push(mut w: Writer, mark: vana.ride.Mark, summary: vana.ride.Summa
     let (kind, state): (Kind, State) = match mark {
         .Start if w.state == .Ready => (.Start, .Running),
         .Lap if w.state == .Running || w.state == .Paused => {
-            let limit: u8 = if w.first_sample { 3 } else { 4 }
-            if w.pending_laps < limit { w.pending_laps += 1 }
+            if w.pending_marks() < 4 { w.pending_laps += 1 }
             return .Some(writes)
         },
         .Sample if w.state == .Running => {

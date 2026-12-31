@@ -68,6 +68,10 @@ pub fn Link.loss(mut link: Link, now_ms: u64) {
     fault(mut link.rx, .Uart)
 }
 
+priv fn Link.waiting_for_frame(link: Link, now: u64, overdue_ms: u64) -> bool {
+    link.used != 0 && overdue_ms < 100 && now.saturating_sub(link.last_byte) < 100
+}
+
 /// Drain RX first. A returned command is consumed even if the caller loses it.
 pub fn Link.poll(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
     expire(mut link.rx, now_ms)
@@ -82,9 +86,8 @@ pub fn Link.poll(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
     if link.rx.status.gnss is .Pending || !(link.rx.status.power is .Probing) { return .None }
     let span = PROBE_MS[link.rx.status.retries.to_u64()]
     let elapsed = now_ms.saturating_sub(link.rx.since)
-    if elapsed < span { return .None }
+    if elapsed < span || link.waiting_for_frame(now_ms, elapsed - span) { return .None }
     if link.used != 0 {
-        if elapsed < span + 100 && now_ms.saturating_sub(link.last_byte) < 100 { return .None }
         link.used = 0
         fault(mut link.rx, .Framing)
     }

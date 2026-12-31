@@ -290,9 +290,9 @@ int32_t board_wifi_scan(uint32_t dwell_ms)
 int32_t board_wifi_next(uint8_t *out, size_t capacity)
 {
     if (!reports || !out || capacity < RECORD_LEN) return NEXT_FAILED;
-    int status = result;
+    const int status_before_receive = atomic_load(&result);
     report_t report;
-    if (xQueueReceive(reports, &report, 0) != pdTRUE) return status;
+    if (xQueueReceive(reports, &report, 0) != pdTRUE) return status_before_receive;
     memcpy(out, report.data, RECORD_LEN);
     return RECORD_LEN;
 }

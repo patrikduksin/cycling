@@ -119,15 +119,20 @@ priv fn program(index: u32, entry: vana.record.Entry) needs { Slots } fails { Me
     if slot != actual { fail .Uncertain }
 }
 
-pub fn Journal.append(mut j: Journal, mark: vana.ride.Mark, summary: vana.ride.Summary,
-                      sample: vana.record.Sample) needs { Storage } fails { MediaError } {
+@derive(Copy, Eq)
+priv enum Append { Recorded, DroppedSample }
+
+priv fn append(mut j: Journal, mark: vana.ride.Mark, summary: vana.ride.Summary,
+               sample: vana.record.Sample) -> Append needs { Storage } fails { MediaError } {
     if j.uncertain { fail .Uncertain }
+    if j.truncated && mark == .Sample { return .DroppedSample }
     if j.truncated && mark != .Pause && mark != .Finish { fail .Full }
     let writer = if mark == .Start { vana.record.Writer.new(j.next_id) } else { j.writer.clone() }
     let .Some(writes) = writer.push(mark, summary, sample) else { fail .Invalid }
     if Storage.capacity(j).saturating_sub(j.cursor) < writes.count + writer.reserve() {
-        if mark == .Sample { j.truncated = true }
-        fail .Full
+        if mark != .Sample { fail .Full }
+        j.truncated = true
+        return .DroppedSample
     }
     j.uncertain = true
     for i in 0..writes.count.to_u64() {
@@ -141,4 +146,5 @@ pub fn Journal.append(mut j: Journal, mark: vana.ride.Mark, summary: vana.ride.S
     if mark == .Start {
         j.next_id = if j.next_id == std.u32.MAX { 1 } else { j.next_id + 1 }
     } else if mark == .Finish { j.closed += 1 }
+    .Recorded
 }

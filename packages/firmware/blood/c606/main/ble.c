@@ -94,9 +94,9 @@ int32_t board_ble_scan(uint32_t duration_ms)
 int32_t board_ble_next(uint8_t *out, size_t capacity)
 {
     if (!reports || capacity < MAX_AD) return FAILED;
-    int status = result;
+    const int status_before_receive = atomic_load(&result);
     report_t report;
-    if (xQueueReceive(reports, &report, 0) != pdTRUE) return status;
+    if (xQueueReceive(reports, &report, 0) != pdTRUE) return status_before_receive;
     memcpy(out, report.data, report.length);
     return report.length;
 }

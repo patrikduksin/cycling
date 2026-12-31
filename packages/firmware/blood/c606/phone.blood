@@ -4,6 +4,8 @@ priv extern service Phone {
     fn start(revision: u32, deadline_ms: u64, mut peer: [u8]) -> i32 = "board_phone_start"
     fn number() -> i32 = "board_phone_passkey"
     fn confirm(number: u32) -> i32 = "board_phone_confirm"
+    fn subscribed(mut ack: u32) -> bool = "board_phone_subscription"
+    fn notify() -> bool = "board_phone_notify"
     fn next(mut bytes: [u8]) -> i32 = "board_phone_next"
     fn send(frame: [u8]) -> i32 = "board_phone_send"
     fn stop() = "board_phone_stop"
@@ -19,6 +21,11 @@ priv layer NimBLE: vana.phone.Peripheral, vana.phone.Channel needs { Phone } {
         if n >= 0 && n < 1000000 { .Some(n.to_u32()) } else { .None }
     }
     fn confirm(number: u32) -> bool { Phone.confirm(number) == 0 }
+    fn subscription() -> Option<u32> {
+        let ack: u32 = 0
+        if Phone.subscribed(mut ack) { .Some(ack) } else { .None }
+    }
+    fn notify() -> bool { Phone.notify() }
     fn receive(mut bytes: [u8]) -> vana.phone.LinkEvent {
         let n = Phone.next(mut bytes)
         match n {

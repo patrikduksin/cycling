@@ -20,7 +20,9 @@
 
 enum { PSM = 0x0081, FRAME = 256, RX = 16, TX = 128 };
 static const uint8_t name[] = "Bike Computer";
-static uint32_t revision, ack;
+static uint32_t revision;
+static atomic_uint ack;
+static atomic_bool subscribed;
 static uint16_t revision_handle;
 
 // One advertising generation and one comparison per boot. A late callback
@@ -111,12 +113,15 @@ static int access_value(uint16_t handle, uint16_t attr, struct ble_gatt_access_c
     if (!verified(handle)) return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
     if (ctx->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
         if (arg != &ack) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
-        if (ctx->offset || OS_MBUF_PKTLEN(ctx->om) != sizeof(ack) ||
-            os_mbuf_copydata(ctx->om, 0, sizeof(ack), &ack)) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        uint32_t value;
+        if (ctx->offset || OS_MBUF_PKTLEN(ctx->om) != sizeof(value) ||
+            os_mbuf_copydata(ctx->om, 0, sizeof(value), &value)) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        ack = value;
         return 0;
     }
     static const uint16_t psm = PSM;
-    int rc = arg ? os_mbuf_append(ctx->om, arg, sizeof(uint32_t))
+    uint32_t value = arg == &ack ? ack : revision;
+    int rc = arg ? os_mbuf_append(ctx->om, &value, sizeof(value))
                  : os_mbuf_append(ctx->om, &psm, sizeof(psm));
     return rc ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
 }
@@ -203,14 +208,27 @@ static int gap(struct ble_gap_event *event, void *arg)
             !advance(CONFIRMED, VERIFIED)) phone_reset();
         break;
     case BLE_GAP_EVENT_SUBSCRIBE:
-        if (event->subscribe.attr_handle == revision_handle && event->subscribe.cur_notify &&
-            verified(event->subscribe.conn_handle)) {
-            struct os_mbuf *value = ble_hs_mbuf_from_flat(&revision, sizeof(revision));
-            if (!value || ble_gatts_notify_custom(connection, revision_handle, value)) phone_reset();
+        if (event->subscribe.attr_handle == revision_handle) {
+            subscribed = event->subscribe.cur_notify && verified(event->subscribe.conn_handle);
         }
         break;
     }
     return 0;
+}
+
+bool board_phone_subscription(uint32_t *acked)
+{
+    if (!subscribed || phase != VERIFIED) return false;
+    *acked = ack;
+    return true;
+}
+
+bool board_phone_notify(void)
+{
+    uint16_t handle = connection;
+    if (!subscribed || phase != VERIFIED || !verified(handle)) return false;
+    struct os_mbuf *value = ble_hs_mbuf_from_flat(&revision, sizeof(revision));
+    return value && !ble_gatts_notify_custom(handle, revision_handle, value);
 }
 
 int32_t board_phone_passkey(void)

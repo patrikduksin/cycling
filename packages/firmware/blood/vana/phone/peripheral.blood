@@ -12,6 +12,8 @@ pub service Peripheral {
     fn advertise(revision: u32, deadline_ms: u64, mut peer: [u8]) -> Start
     fn number() -> Option<u32>
     fn confirm(number: u32) -> bool
+    fn subscription() -> Option<u32>
+    fn notify() -> bool
     fn receive(mut bytes: [u8]) -> LinkEvent
     fn stop()
 }
@@ -39,6 +41,8 @@ pub struct Sync {
     priv stage: Stage = .Idle,
     priv deadline: u64 = 0,
     priv revision: u32 = 0,
+    priv remind_at: u64 = 0,
+    priv notices: u32 = 0,
     priv peer: [u8; 6] = [0; 6],
     priv slots: u32 = 0,
     priv received: u32 = 0,
@@ -58,7 +62,7 @@ priv fn Sync.end(mut s: Sync, stage: Stage) needs { Peripheral } {
 }
 
 priv fn Sync.reply(s: Sync, status: str) -> vana.console.Reply {
-    .{ status: status.clone(), data: "phone=${s.stage} received=${s.received}" }
+    .{ status: status.clone(), data: "phone=${s.stage} received=${s.received} notices=${s.notices}" }
 }
 
 /// Only a finished RAM journal can be offered. This bounds the synchronous
@@ -74,7 +78,7 @@ pub fn Sync.begin(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32) -
     s.session = .Some(session)
     s.deadline = now.saturating_add(60000)
     s.slots = slots
-    s.revision = revision
+    s.revision = std.num.max(1, revision) // Zero means no acknowledgement.
     s.stage = .Starting
     s.reply("ACCEPTED")
 }
@@ -140,7 +144,10 @@ pub fn Sync.poll(mut s: Sync, now: u64, info: Snapshot, product: vana.fit.Produc
         }
         s.stage = next
         match event {
-            .Idle => break,
+            .Idle => {
+                s.remind(now)
+                break
+            },
             .ChannelClosed => s.wire = Wire.new(),
             .Data(n) => {
                 let .Some(session) = s.session else { break }
@@ -158,4 +165,18 @@ pub fn Sync.poll(mut s: Sync, now: u64, info: Snapshot, product: vana.fit.Produc
         }
     }
     .None
+}
+
+// Notifying inside the CCCD write callback can outrun the client's subscription.
+// Follow the reference firmware's 200 ms revision poll and 30 s reminder.
+priv fn Sync.remind(mut s: Sync, now: u64) needs { Peripheral } {
+    if s.stage != .Approved || (Peripheral.subscription() ?? s.revision) == s.revision {
+        s.remind_at = 0
+    } else if s.remind_at == 0 {
+        s.remind_at = now.saturating_add(200)
+    } else if now >= s.remind_at {
+        if !Peripheral.notify() { s.end(.Failed); return }
+        s.notices += 1
+        s.remind_at = now.saturating_add(30000)
+    }
 }

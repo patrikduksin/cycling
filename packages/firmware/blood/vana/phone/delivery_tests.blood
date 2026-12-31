@@ -12,7 +12,7 @@ priv struct State {
 }
 
 @derive(Copy, Eq, Show)
-priv enum Action { Get(Fault), Disconnect, Ack(u32), Denied }
+priv enum Action { Get(Fault), Disconnect, Ack(u32), BadCrc, Denied }
 
 @derive(Copy)
 priv struct Model { priv false_finish: bool = false }
@@ -39,6 +39,7 @@ impl verify.Model<State, Action> for Model {
         out.push(.Disconnect)
         out.push(.Ack(7))
         out.push(.Ack(8))
+        if state.expected.is_some() { out.push(.BadCrc) }
         out.push(.Denied)
     }
 
@@ -60,14 +61,15 @@ impl verify.Model<State, Action> for Model {
                 next.session.disconnect()
                 next.expected = .None
             },
-            .Ack(_) | .Denied => {
+            .Ack(_) | .BadCrc | .Denied => {
                 let receipt = if action is .Ack(number) { number } else { state.expected ?? 7 }
                 let access: Access = if action == .Denied { .Denied } else { .Paired }
-                let query = "activity=i12-3&receipt=$receipt&crc=47828"
-                let accepted = access == .Paired && state.expected == .Some(receipt)
+                let crc: u16 = if action == .BadCrc { 0 } else { 47828 }
+                let query = "activity=i12-3&receipt=$receipt&crc=$crc"
+                let accepted = action is .Ack(_) && state.expected == .Some(receipt)
                 provide { Journal, Phone(.None) } {
                     let status = request(mut next.session, access, .Post, "/api/synced", query)
-                    next.broken = (status == 204) != accepted
+                    next.broken = (status == 204) != accepted || (action == .BadCrc && status != 409)
                 }
                 if accepted {
                     next.saved = true

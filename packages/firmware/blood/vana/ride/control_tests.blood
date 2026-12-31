@@ -10,6 +10,8 @@ priv struct State {
     priv phase: Phase = .Home,
     priv auto: Automation = .{},
     priv lap_ms: Option<u64> = .None,
+    priv last_motion: Motion = .Lost,
+    priv streak: u8 = 0,
     priv scenario: Scenario = .Free,
     priv unsafe_edge: bool = false,
 }
@@ -86,8 +88,14 @@ impl verify.Model<State, Input> for Controls {
         if ride.lap_ms is .Some(at) {
             ride.lap_ms = if at <= 9000 { .None } else { .Some(at - 1000) }
         }
+        // The model has one qualifying speed per source and phase.
+        // Count consecutive inputs independently of the ride's hold clock.
+        let streak: u8 = if !input.automatic { 0 }
+            else if motion != state.last_motion || phase != state.phase { 1 }
+            else { std.num.min(state.streak + 1, if motion == .Lost { 10 } else { 2 }) }
         .Some(.{
             phase, auto: ride.auto, lap_ms: ride.lap_ms, scenario: input.scenario,
+            last_motion: motion, streak,
             unsafe_edge: !legal(state, input, mark, phase),
         })
     }
@@ -104,29 +112,30 @@ priv fn legal(state: State, input: Input, mark: Option<Mark>, after: Phase) -> b
     let action = input.action
     let lap_due = action == .Back && state.lap_ms.is_none()
     let auto_tick = action == .Tick && input.automatic
+    let seconds = if input.motion == state.last_motion { state.streak } else { 0 }
     let stopped = match input.motion {
-        .Measured(.Wheel, speed) => speed < 833,
-        .Measured(.Gps, speed) => speed < 1000,
+        .Measured(.Wheel, speed) => speed < 833 && seconds >= 1,
+        .Measured(.Gps, speed) => speed < 1000 && seconds >= 2,
         .Unknown(_) | .Lost => false,
     }
     let can_resume = match input.motion {
-        .Measured(.Wheel, speed) => speed >= 1250,
-        .Measured(.Gps, speed) => speed >= 2000,
+        .Measured(.Wheel, speed) => speed >= 1250 && seconds >= 1,
+        .Measured(.Gps, speed) => speed >= 2000 && seconds >= 2,
         .Unknown(_) => false,
-        .Lost => true,
+        .Lost => seconds >= (if state.auto.measured_by == .Wheel { 3 } else { 10 }),
+    }
+    if auto_tick && before == .Recording && stopped {
+        return mark == .Some(.Pause) && after == .AutoPaused
+    }
+    if auto_tick && before == .AutoPaused && can_resume {
+        return mark == .Some(.Resume) && after == .Recording
     }
     match mark {
         .Some(.Start) => before == .Home && action == .Act && after == .Recording,
         .Some(.Lap) => before == .Recording && lap_due && after == .Recording,
         .Some(.Sample) => before == .Recording && after == .Recording && action != .Act && !lap_due,
-        .Some(.Pause) => before == .Recording && (
-            (action == .Act && after == .Paused) ||
-            (auto_tick && stopped && after == .AutoPaused)
-        ),
-        .Some(.Resume) => after == .Recording && (
-            (action == .Act && (before == .Paused || before == .AutoPaused)) ||
-            (auto_tick && can_resume && before == .AutoPaused)
-        ),
+        .Some(.Pause) => before == .Recording && action == .Act && after == .Paused,
+        .Some(.Resume) => (before == .Paused || before == .AutoPaused) && action == .Act && after == .Recording,
         .Some(.Finish) => before == .Confirm && action == .Act && after == .Done,
         .None => match before {
             .Home => action != .Act && after == .Home,
@@ -194,6 +203,7 @@ test "confusing a lost source with a live unknown speed strands the ride" {
     let mutant = verify.spec<Controls, State, Input>(Controls { mutant: .IgnoreLoss })
     let graph = mutant.try_explore(.{ deadlock: true })
     graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
     let live = mutant.try_liveness(graph.space, .{})
     let assert .Violated { id, witness: .Lasso { stem, cycle, .. }, .. } = live
     assert id.kind == .Liveness && id.op == "~>"

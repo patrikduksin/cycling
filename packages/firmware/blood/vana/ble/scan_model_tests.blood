@@ -69,13 +69,17 @@ priv enum Input { Burst, Poll, Complete, Cancel, Start }
 priv struct History {
     priv inputs: [Input; 4] = [.Poll; 4],
     priv count: u64 = 0,
+    priv times: [u64; 4],
 }
 
 @derive(Copy)
 priv struct Model { priv hide_loss: bool }
 
 impl verify.Model<History, Input> for Model {
-    fn init(_m: Self, mut out: Vec<History>) { out.push(History {}) }
+    fn init(_m: Self, mut out: Vec<History>) {
+        out.push(.{ times: [0, 1, 2, 3] })
+        out.push(.{ times: [4999, 5000, 5999, 6000] })
+    }
 
     fn actions(_m: Self, s: History, mut out: Vec<Input>) {
         if s.count == 4 { return }
@@ -108,12 +112,14 @@ impl verify.Model<History, Input> for Model {
 priv fn agrees(h: History, hide_loss: bool) -> bool needs { Radio, Producer } {
     let s = Scan.new()
     let _ = s.command("BLE SCAN", 0)
+    let started: u64 = 0
     let phase: Phase = .Scanning
     let ended = false
     let sent: u32 = 0
     let seen: u32 = 0
     let lost: u32 = 0
     for i in 0..h.count {
+        let now = h.times[i]
         match h.inputs[i] {
             .Burst => {
                 Producer.burst()
@@ -129,24 +135,31 @@ priv fn agrees(h: History, hide_loss: bool) -> bool needs { Radio, Producer } {
                 continue
             },
             .Poll => {
-                s.poll(i)
+                s.poll(now)
                 if phase == .Scanning {
+                    if now >= started + 5000 { ended = true }
                     let owed = sent - lost - seen
                     seen += std.num.min(owed, 4)
-                    if ended && owed < 4 { phase = .Done }
+                    if ended && owed < 4 {
+                        phase = .Done
+                    } else if now >= started + 6000 {
+                        phase = .Failed
+                        if !(s.failure is .Timeout) { return false }
+                    }
                 }
             },
             .Cancel => {
-                let _ = s.command("BLE CANCEL", i)
+                let _ = s.command("BLE CANCEL", now)
                 if phase == .Scanning { phase = .Cancelled }
             },
             .Start => {
-                let reply = s.command("BLE SCAN", i)
+                let reply = s.command("BLE SCAN", now)
                 if phase == .Scanning {
                     if reply.status != "BUSY" { return false }
                     continue
                 }
                 phase = .Scanning
+                started = now
                 ended = false
                 sent = 0
                 seen = 0
@@ -161,10 +174,10 @@ priv fn agrees(h: History, hide_loss: bool) -> bool needs { Radio, Producer } {
     true
 }
 
-test "all four-event scan histories conserve reports, and silent loss is detected" {
+test "four-event scans conserve reports across the stop and drain deadlines" {
     let sound = verify.spec<Model, History, Input>(Model { hide_loss: false }).try_explore(.{})
     sound.verdict.assert_proved()
-    assert sound.space.states_len() == 781
+    assert sound.space.is_exhausted() && sound.space.states_len() == 2 * 781
     let broken = verify.spec<Model, History, Input>(Model { hide_loss: true }).try_explore(.{})
     verify.breaks("hidden drops", broken.verdict,
         op: .Some("scan"), kind: .Some(.Custom("report accounting"))).assert_caught()

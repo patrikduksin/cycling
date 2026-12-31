@@ -20,7 +20,6 @@ import { readStoredSession } from './storage.ts'
 
 const relayBase = parseRelayBase(import.meta.env.VITE_RELAY_URL)
 
-/** Dev-only switches: `?fake` swaps in a fake device and relay, `?unsupported` shows the Safari screen. */
 const devQuery = import.meta.env.DEV
   ? new URLSearchParams(location.search)
   : undefined

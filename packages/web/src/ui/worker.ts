@@ -52,7 +52,10 @@ export default {
       return env.CYCLING.fetch(request)
     const shell = () =>
       env.ASSETS.fetch(
-        new Request(origin + '/', { headers: { accept: 'text/html' } }),
+        new Request(origin + '/', {
+          method: request.method,
+          headers: { accept: 'text/html' },
+        }),
       )
     if (pathname === '/connect' || pathname === '/connect/') {
       if (request.method !== 'GET' && request.method !== 'HEAD')
@@ -61,12 +64,13 @@ export default {
           headers: { allow: 'GET, HEAD' },
         })
       const page = await shell()
+      if (!page.ok) return page
       const headers = new Headers(page.headers)
       headers.set(
         'Content-Security-Policy',
         "frame-ancestors 'none'; base-uri 'none'",
       )
-      return new Response(request.method === 'HEAD' ? null : page.body, {
+      return new Response(page.body, {
         status: page.status,
         headers,
       })

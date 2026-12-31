@@ -11,5 +11,5 @@
       "bun"
     ]
   },
-  "exclude": ["dist", "node_modules"]
+  "exclude": []
 }

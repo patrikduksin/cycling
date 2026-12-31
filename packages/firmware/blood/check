@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --reference ) ]]; then
+    echo "usage: ./check [--reference]" >&2
+    exit 2
+fi
+if ! command -v blood > /dev/null || ! command -v bun > /dev/null; then
+    exec nix develop ../../..#blood -c ./check "$@"
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+blood pkg fetch
+blood check --frozen
+blood lint
+blood test
+export BLOOD_SIM="$work/sim"
+blood build sim.main -o "$BLOOD_SIM"
+bun test tools/simulator.test.js
+if [[ ${1:-} == --reference ]]; then
+    cd ../../..
+    nix develop -c cargo t -E 'binary(blood)'
+fi

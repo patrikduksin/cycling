@@ -5,7 +5,13 @@
   blood,
 }:
 let
-  bloodTools = [ blood pkgs.clang pkgs.lld pkgs.llvm pkgs.git ];
+  bloodTools = [
+    blood
+    pkgs.clang
+    pkgs.lld
+    pkgs.llvm
+    pkgs.git
+  ];
   esp = import ./blood-esp.nix { inherit pkgs; };
   rust = pkgs.rust-bin.stable."1.100.0".default.override {
     extensions = [
@@ -96,7 +102,10 @@ let
 in
 {
   blood = pkgs.mkShell {
-    packages = bloodTools ++ [ python ];
+    packages = bloodTools ++ [
+      python
+      pkgs.bun
+    ];
   };
   blood-s3 = pkgs.mkShell {
     packages = bloodTools ++ esp.packages;
@@ -115,6 +124,8 @@ in
       python
       pkgs.uv
     ];
-    env = uvEnv // { CYCLING_ESP_TOOLCHAIN = "${esp-rust}"; };
+    env = uvEnv // {
+      CYCLING_ESP_TOOLCHAIN = "${esp-rust}";
+    };
   };
 }

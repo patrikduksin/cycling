@@ -54,8 +54,7 @@ let
     hash = "sha256-BmwOonYVbRkqqG8LmgxG52xlyAC3NWfBC9fNtbIDcec=";
   };
   python = pkgs.python3.withPackages (
-    p: with p;
-    [
+    p: with p; [
       (buildPythonPackage rec {
         pname = "esp_idf_kconfig";
         version = "2.6.0";
@@ -76,7 +75,12 @@ let
   );
 in
 {
-  packages = [ tools python pkgs.cmake pkgs.ninja ];
+  packages = [
+    tools
+    python
+    pkgs.cmake
+    pkgs.ninja
+  ];
   env = {
     IDF_PATH = "${idf}";
     ESP_ROM_ELF_DIR = pkgs.runCommand "esp-rom-elfs" { } ''

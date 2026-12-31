@@ -95,10 +95,10 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="{out}/partitions.csv"
         f"-DSDKCONFIG={out}/sdkconfig", f"-DSDKCONFIG_DEFAULTS={out}/defaults",
         f"-DVANA_PRODUCT={build['package']}", "-DPROJECT_VER=blood",
     ]
-    # Ninja tracks CMakeLists, sdkconfig, linker scripts, headers and archives.
-    # Reconfigure from scratch for inputs outside that graph (immutable Nix tools).
+    cmake_files = (PROJECT / "CMakeLists.txt", PROJECT / "main/CMakeLists.txt")
+    project = tuple(path.read_bytes() for path in cmake_files)
     stamp = out / "configured"
-    inputs = repr((command, defaults, csv, build, os.environ["IDF_PATH"], os.environ["ESP_CLANG"],
+    inputs = repr((command, project, defaults, csv, build, os.environ["IDF_PATH"], os.environ["ESP_CLANG"],
                    shutil.which("xtensa-esp32s3-elf-gcc"), shutil.which("xtensa-esp32s3-elf-g++"))).encode()
     if all((out / name).exists() for name in ("build.ninja", "sdkconfig", "configured")):
         if stamp.read_bytes() == inputs:
@@ -106,7 +106,17 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="{out}/partitions.csv"
     stamp.unlink(missing_ok=True)
     (out / "sdkconfig").unlink(missing_ok=True)
     (out / "defaults").write_text(defaults)
+    # IDF appends to response files. Ninja sees only their names.
+    flags = out / "toolchain"
+    compiler = ("cflags", "cxxflags", "asmflags")
+    for name in (*compiler, "ldflags"):
+        (flags / name).unlink(missing_ok=True)
     subprocess.run(command, check=True)
+    options = b"\0".join((flags / name).read_bytes() for name in compiler)
+    previous = out / "compiler-options"
+    if (out / ".ninja_log").exists() and (not previous.exists() or previous.read_bytes() != options):
+        subprocess.run(["ninja", "-C", out, "-t", "clean"], check=True)
+    update(previous, options)
     stamp.write_bytes(inputs)
 
 

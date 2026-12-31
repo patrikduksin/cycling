@@ -81,6 +81,25 @@ def measure(root, profile):
               f"({min(times):.3f}-{max(times):.3f}s)", flush=True)
 
 
+def check_link_flags(root):
+    cmake = root / "c606/CMakeLists.txt"
+    original = cmake.read_text()
+    build(root, "dev")
+    binary, = (root.parents[2] / ".local/blood/dev").glob("*.bin")
+    before = binary.read_bytes()
+    for value in (624, 625, None):
+        extra = f'\nidf_toolchain_add_flags(LINK_OPTIONS "-Wl,--defsym=probe_link={value}")\n' if value else ""
+        cmake.write_text(original + extra)
+        build(root, "dev")
+        symbols = subprocess.check_output(["xtensa-esp32s3-elf-nm", binary.with_suffix(".elf")], text=True)
+        found = re.search(r"^([0-9a-f]+) A probe_link$", symbols, re.MULTILINE)
+        if (int(found[1], 16) if found else None) != value:
+            raise SystemExit(f"Stale linker flags for probe_link={value}")
+    if binary.read_bytes() != before:
+        raise SystemExit("Reverting the linker flag did not restore the app")
+    print("dev linker flag change and reversal verified")
+
+
 if __name__ == "__main__":
     local = ROOT.parents[2] / ".local"
     local.mkdir(exist_ok=True)
@@ -91,3 +110,4 @@ if __name__ == "__main__":
         shutil.copy(ROOT.parent / "c606/device.toml", firmware / "c606")
         for profile in ("dev", "release"):
             measure(firmware / "blood", profile)
+        check_link_flags(firmware / "blood")

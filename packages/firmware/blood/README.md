@@ -1,7 +1,8 @@
 # Work on VANA in Blood
 
 This is the [C606 experiment](https://github.com/patrikduksin/cycling/issues/619).
-Rust remains the release firmware. Start at the repository root.
+Rust remains the release firmware. Start at the repository root on Linux
+with Nix available.
 
 ```sh
 packages/firmware/blood/check --reference
@@ -32,12 +33,6 @@ with ride state, sensor values, text positions, and an RGB565 checksum.
 `--frames` creates a fresh directory with one PNG per JSON line, starting
 at `1.png`. Two snapshots at the same time keep separate files. Use
 `--png "$out/done.png"` for only the final frame. Rebuild after an edit.
-
-Run `blood test` with the namespace you changed for a shorter check.
-Blood's [verify](https://github.com/anomalyco/blood/tree/v0.0.28/pkg/verify)
-package runs inside those tests. The [ride model](vana/ride/control_tests.blood)
-checks actual transitions. The [storage model](vana/app/reserve_tests.blood)
-also checks that counting one unavailable slot produces a counterexample.
 
 Use elapsed milliseconds and an [event](vana/app/script.blood) on each line.
 The simulator advances in 10 ms steps between events. `SHOW` reports the
@@ -90,10 +85,12 @@ Start with [App.pass](vana/app/app.blood) for input and recording or
 `vana`. Bind services in [sim](sim) or [c606](c606/board.blood). Keep the C
 adapter limited to ESP-IDF and board operations.
 
-Run `blood test vana.ride` for a focused edit or `blood test --release --guard`
-for the optimized suite. Use [Blood verify](https://github.com/anomalyco/blood/tree/v0.0.28/pkg/verify)
-on the production transitions. Check the verdict and graph size. Include a
-broken case that produces a counterexample, as in [ride controls](vana/ride/control_tests.blood).
+Use `blood test <namespace>` for focused checks or `blood test --release --guard`
+for the optimized suite. [Blood verify](https://github.com/anomalyco/blood/tree/v0.0.28/pkg/verify)
+runs inside these tests. Check the verdict and graph size on the production
+transitions, as in [ride controls](vana/ride/control_tests.blood). Include a
+broken case. The [storage model](vana/app/reserve_tests.blood) shows how
+counting one unavailable slot can strand a ride.
 
 Use the [Blood skill](https://github.com/anomalyco/blood/tree/dev/skills/blood)
 for language guidance. Check APIs against the pinned compiler with
@@ -113,7 +110,9 @@ cd packages/firmware/blood
 
 Find the application image, ELF, and map in `.local/blood/dev` or
 `.local/blood/release` at the repository root. The benchmark edits a
-temporary copy. None of these commands accesses a device.
+temporary copy, times five runs per case and verifies that reverting a
+linker flag restores the original image. These commands run offline
+once the toolchain and packages are cached. They never access a device.
 
 Read the [device notes](DEVICE.md) and the [C606 procedure](../../../.agents/skills/c606/SKILL.md)
 before a hardware run.

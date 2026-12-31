@@ -79,7 +79,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
         let app = if opts.load.is_some() { vana.app.App.mount(0)? } else { vana.app.App.empty() }
         if opts.course is .Some(path) {
             let bytes = std.sys.Fs.read(path)?
-            if !app.load_course(bytes) { fail Bad { reason: "$path: expected a VCRS v2 course with 2 to 64 points" } }
+            if !app.load_course(bytes) { fail Bad { reason: "$path: expected a VCRS v2 course with 2 to 2048 points" } }
         }
         if opts.workout is .Some(path) {
             let bytes = std.sys.Fs.read(path)?

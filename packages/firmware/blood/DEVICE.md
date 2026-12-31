@@ -52,6 +52,7 @@ Use the existing `cargo dev terminal`. These commands apply to the Blood image.
 | `ACTIVITY`, `VANA ACT`, `VANA MOVE`, `VANA BACK` | Wake the screen or inject a button event. The first press after dimming wakes the screen. |
 | `TIME SET <unix_seconds>` | Set the clock for a dated test ride when GNSS has no fix. |
 | `VANA WHEEL 8540`, `VANA WORKOUT VO2`, `VANA COURSE DEMO` | Inject a speed in mm/s, select a workout, or load a short course. |
+| `COURSE LOAD`, `WORKOUT LOAD` | At Home, read `course.dat` (VCRS v2, up to 2,048 points) or `workouts/today.vw` (VW v2) from the existing FILES volume and open its preview. |
 | `ANT SCAN`, `BLE SCAN`, `WIFI SCAN` | Start passive discovery. Replace `SCAN` with `STATUS` to read anonymous counts. |
 | `RIDE STATUS`, `CARD`, `CARD CHECK` | Show the current recorder, read the RIDES catalog, or check the journal and card write readiness. |
 | `FIT CHECK`, `CARD FIT` | Encode the latest complete RAM or eMMC ride on the C606. Return byte and sample counts, the FIT trailer, the CRC32 over the whole file, and elapsed microseconds. |
@@ -82,6 +83,10 @@ An open ride blocks `CARD RECORD`. On a fresh boot, `CARD RECOVER` writes
 a terminal record for that ride and checkpoints it. It keeps only committed
 samples. No command formats a volume. The app reads settings without
 writing the internal flash reservations.
+
+The FILES volume is read-only in Blood. Use the Rust release to put
+courses and workouts on the card. Loading one in Blood never switches
+the recorder from RAM to eMMC.
 
 ## Check a companion sync on the bench
 

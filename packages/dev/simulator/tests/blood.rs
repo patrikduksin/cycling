@@ -175,3 +175,96 @@ fn compare_blood(binary: std::ffi::OsString, rows: Vec<Value>, ride: &rides::Rid
     assert_eq!(expected.len(), 8);
     assert_eq!(saved.samples().map(fields).collect::<Vec<_>>(), expected);
 }
+
+#[test]
+fn kept_files() {
+    use firmware_services::le::{put_u16, put_u32, put_u64};
+    use firmware_services::{files, sealed, testing::Media, volume};
+    use vana_domain::kept;
+    use vana_domain::ride::course::{Builder, Course, Point};
+    use vana_domain::workout::model::{Intensity, Length, Step, Target, Workout};
+    use vana_domain::workout::{codec, today};
+
+    // The device volume planner reserves GiB. Keep one small FILES extent
+    // and let the actual Rust store choose replicas, entries and sectors.
+    let mut media = Media::new(192);
+    let mut table = [0; 512];
+    table[..16].copy_from_slice(volume::MAGIC);
+    table[volume::VERSION_AT] = volume::VERSION;
+    put_u16(&mut table, 18, 1);
+    put_u32(&mut table, 20, 512);
+    put_u64(&mut table, 24, 1);
+    put_u64(&mut table, 32, media.sectors);
+    table[64..72].copy_from_slice(&volume::FILES);
+    put_u64(&mut table, 80, 2);
+    put_u64(&mut table, 88, media.sectors - 2);
+    sealed::seal(&mut table);
+    media.written.insert(0, table);
+    media.written.insert(1, table);
+    let mut sector = [0; 512];
+    let mut store = volume::open(&mut media, &volume::FILES, &mut sector).unwrap();
+    files::format(&mut store, 1, &mut sector).unwrap();
+
+    let mut course = Course::empty();
+    let mut builder = Builder::new();
+    builder.start(&mut course, &mut ());
+    for i in 0..256 {
+        builder.push(&mut course, Point::new(i * 900, 0).unwrap(), &mut ());
+    }
+    builder.finish(&mut course, &mut ());
+    assert_eq!(course.points().len(), 256);
+    kept::course::save(&mut media, &course).unwrap();
+    let workout = Workout::new(
+        "TEST SET",
+        &[
+            Step::new(Intensity::Warmup, Length::Time(120), Target::Free),
+            Step::new(Intensity::Work, Length::Time(60), Target::Free),
+        ],
+        &[],
+        None,
+    );
+    today::store(&mut media, &codec::encode(&workout)).unwrap();
+    kept::course::load(&mut media, &mut course).unwrap();
+    let workout = today::read(&mut media).unwrap().unwrap();
+    let Some(binary) = env::var_os("BLOOD_SIM") else {
+        return;
+    };
+
+    let dir = env::temp_dir().join(format!("blood-files-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let image: Vec<_> = (0..media.sectors).flat_map(|i| media.get(i)).collect();
+    fs::write(dir.join("card.img"), &image).unwrap();
+    fs::write(
+        dir.join("kept.trace"),
+        "0 COURSE LOAD\n0 SHOW\n1 WORKOUT LOAD\n1 SHOW\n",
+    )
+    .unwrap();
+    let output = Command::new(binary)
+        .arg(dir.join("kept.trace"))
+        .arg("--card")
+        .arg(dir.join("card.img"))
+        .arg("--save-card")
+        .arg(dir.join("after.img"))
+        .output();
+    let after = fs::read(dir.join("after.img"));
+    fs::remove_dir_all(&dir).unwrap();
+    let output = output.expect("run BLOOD_SIM");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(after.unwrap() == image, "loading a file changed the card");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let frames: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["page"], "course");
+    let distance = frames[0]["course_total_m"].as_u64().unwrap();
+    assert!(distance.abs_diff(u64::from(course.length_m())) <= 1);
+    assert_eq!(frames[1]["page"], "workout");
+    assert_eq!(frames[1]["workout_steps"], workout.played_len());
+    assert_eq!(frames[1]["workout_name"], workout.name.as_str());
+}

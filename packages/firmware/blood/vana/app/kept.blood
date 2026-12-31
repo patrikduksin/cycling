@@ -1,0 +1,36 @@
+namespace vana.app
+
+@derive(Copy, Eq)
+pub enum Kept { Course, Workout }
+
+@derive(Copy, Eq, Show)
+pub enum LoadError { Busy, Card(vana.card.Error), Missing, Course, Workout(vana.workout.DecodeError) }
+
+/// An explicit load may replace the active plan or course only at Home.
+/// Both decoders validate the replacement before changing the current selection.
+pub fn App.load_kept(mut app: App, file: Kept) needs { vana.card.Blocks } fails { LoadError } {
+    if app.summary().phase != .Home { fail .Busy }
+    let (name, limit) = match file {
+        .Course => ("course.dat", vana.course.ENCODED_MAX),
+        .Workout => ("workouts/today.vw", vana.workout.ENCODED_MAX.to_u32()),
+    }
+    let entry = vana.card.read_kept(name, limit) catch { error => fail .Card(error) }
+    let .Some(bytes) = entry else { fail .Missing }
+    match file {
+        .Course => if !app.load_course(bytes) { fail .Course },
+        .Workout => app.load_workout(bytes) catch { error => fail .Workout(error) },
+    }
+}
+
+pub fn App.kept_command(mut app: App, file: Kept) -> vana.console.Reply needs { vana.card.Blocks } {
+    app.load_kept(file) catch {
+        LoadError.Busy => return .{ status: "BUSY", data: "return home" },
+        LoadError.Missing => return .{ status: "UNAVAILABLE", data: "file missing" },
+        error => return .{ status: "ERROR", data: "file=$error" },
+    }
+    if file == .Course { return .{ data: "distance_m=${app.route().total_m} files=ok" } }
+    let plan = app.training()
+    let name = std.text.replace_ascii_byte(plan.name.as_str(), ' ', '_')
+    let minutes = (app.training.planned_secs() + 59) / 60
+    .{ data: "workout=$name minutes=$minutes steps=${plan.steps} files=ok" }
+}

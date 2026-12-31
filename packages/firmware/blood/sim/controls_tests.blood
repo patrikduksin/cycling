@@ -39,6 +39,24 @@ test "course and workout previews have no hidden start button" {
     }
 }
 
+test "a failed file load preserves the preview, and a ride refuses replacements before reading media" {
+    provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives } {
+        let app = vana.app.App.empty()
+        let _ = app.pass(0, .Course(true))?
+        let route = app.route()
+        let _ = app.pass(0, .Workout(.Some(.Threshold)))?
+        let training = app.training()
+        for file in [vana.app.Kept.Course, .Workout] {
+            assert app.kept_command(file).status == "ERROR"
+            assert app.route() == route && app.training() == training
+        }
+        assert app.pass(100, .Button(.Act))? == .Some(.Start)
+        assert app.kept_command(.Workout).status == "BUSY"
+        assert app.pass(200, .Button(.Act))? == .Some(.Pause)
+        assert app.kept_command(.Course).status == "BUSY"
+    }
+}
+
 test "route and workout pages share controls and the recorder" {
     provide { CardImage, vana.app.Ram(32), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
         let app = vana.app.App.empty()

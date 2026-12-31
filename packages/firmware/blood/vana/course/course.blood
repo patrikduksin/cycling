@@ -7,7 +7,9 @@ pub enum Status { Empty, Waiting, Following, OffCourse, Arrived }
 pub enum Cue { Straight, Left, Right, UTurn, Finish }
 
 priv const MAX_POINTS: u64 = 2048
+pub const ENCODED_MAX: u32 = 34 + 8 * MAX_POINTS.to_u32() + 4
 priv const M_PER_E7: f32 = 0.011119508
+priv const OFF_AFTER_MS: u64 = 5000
 
 @derive(Copy)
 priv struct Point { priv x: f32 = 0.0, priv y: f32 = 0.0 }
@@ -53,7 +55,9 @@ pub fn Course.load(mut course: Course, bytes: [u8]) -> bool {
     if count < 2 || count > MAX_POINTS || end + 4 != bytes.len()
         || std.hash.crc32(bytes[..end]) != std.bytes.load_u32_le(bytes, end) { return false }
     let allowed = std.bytes.ByteSet.of(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -._'")
-    if allowed.find_first_not(bytes[..10 + bytes[7].to_u64()], 10).is_some() { return false }
+    for c in bytes[10..10 + bytes[7].to_u64()] {
+        if !allowed.contains(c) { return false }
+    }
     // Count the projected vertices before allocating. A valid file may
     // repeat a point or add a step too small to advance the running length.
     let next = start(position(bytes, 0))
@@ -153,7 +157,7 @@ priv fn advance(place: Place, now: u64, gap: bool, off: f32, remaining: f32, aga
     if place == .Off && (off > 25.0 || against) { return .Off }
     if off <= 40.0 { return .On }
     if place is .Leaving(since) && !gap {
-        if now.saturating_sub(since) >= 5000 { return .Off }
+        if now.saturating_sub(since) >= OFF_AFTER_MS { return .Off }
         return place
     }
     .Leaving(now)
@@ -168,8 +172,16 @@ pub fn Course.step(mut course: Course, now_ms: u64, pos: Option<vana.sensors.Pos
     }
     let here = project(course, fix)
     let gap = now_ms < course.last_ms || now_ms - course.last_ms > 5000
-    if course.place == .Off && !gap && course.here is .Some(prev)
-        && prev.x == here.x && prev.y == here.y { return }
+    // The application ticks more often than GNSS. A held fix can still
+    // expire the off-course timer, but does not need another segment search.
+    if !gap && course.here is .Some(prev) && prev.x == here.x && prev.y == here.y {
+        if course.place == .Off { return }
+        course.last_ms = now_ms
+        if course.place is .Leaving(since) && now_ms.saturating_sub(since) >= OFF_AFTER_MS {
+            course.place = .Off
+        }
+        return
+    }
     let (near, off, against) = nearest(course, here, gap)
     let finish = course.line[course.line.len() - 1]
     let next = advance(course.place, now_ms, gap, off, finish.along - near.along, against)

@@ -29,18 +29,25 @@ pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
     }
 }
 
+priv enum Content { Ride, Course(vana.course.View), Workout(vana.workout.View) }
+
 pub fn App.render(app: App, storage: vana.ui.Storage) needs { Display, vana.ui.Text } fails { PanelError } {
-    let screen = app.screen(storage)
-    let page = app.page()
-    let route = app.route()
-    let training = if page == .Workout { app.training() } else { vana.workout.View {} }
+    let content: Content = match app.page() {
+        .Course => .Course(app.route()),
+        .Workout => .Workout(app.training()),
+        .Main | .Detail => .Ride,
+    }
+    paint(app.screen(storage), content)?
+}
+
+priv fn paint(screen: vana.ui.Screen, content: Content) needs { Display, vana.ui.Text } fails { PanelError } {
     let pixels: [u16; 1920] = [0; 1920]
     let y: u32 = 0
     while y < vana.ui.HEIGHT {
-        match page {
-            .Course => vana.ui.paint_course(screen, route, y, mut pixels),
-            .Workout => vana.ui.paint_workout(screen, training, y, mut pixels),
-            .Main | .Detail => vana.ui.paint(screen, y, mut pixels),
+        match content {
+            .Course(route) => vana.ui.paint_course(screen, route, y, mut pixels),
+            .Workout(training) => vana.ui.paint_workout(screen, training, y, mut pixels),
+            .Ride => vana.ui.paint(screen, y, mut pixels),
         }
         Display.submit(y, pixels)?
         y += 8

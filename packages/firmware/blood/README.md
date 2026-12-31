@@ -11,7 +11,8 @@ packages/firmware/blood/check --reference
 The check fetches the locked packages, runs Blood tests and model checks,
 then exercises the simulator and the existing phone page's FIT reader.
 `--reference` compares a ride against the Rust simulator, including the
-recorded samples. Add `--companion` to run a sync pass with the iPhone app's
+recorded samples, then checks a card made by Rust's course and workout writers.
+Add `--companion` to run a sync pass with the iPhone app's
 Rust code against both RAM and card journals. This fetches the pinned
 Exact SDK on first use. Omit both flags for a Blood-only edit. These
 checks run locally and require no board, radio, or cloud account.
@@ -69,8 +70,10 @@ Use `--load "$out/ride.bin"` to replay raw RIDE slots. Use
 writes a card image. Use `--fit` on a finished ride with dated samples.
 Export checks the latest ride's sequence and timing. It skips unfinished
 NOR writes when all committed records still form a complete sequence.
-The simulator also accepts `--course` for a VCRS v2 file with 2 to 64 points
-and `--workout` for a VW v2 file.
+Use `--course` for a VCRS v2 file with 2 to 2,048 points and `--workout`
+for a VW v2 file. On a card image with a FILES volume, `COURSE LOAD` and
+`WORKOUT LOAD` load `course.dat` and `workouts/today.vw` at Home. The map
+preview uses up to 256 dots. Navigation uses the full route.
 
 ## Exercise a phone download
 

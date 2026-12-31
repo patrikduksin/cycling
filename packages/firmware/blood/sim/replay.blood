@@ -7,7 +7,10 @@ priv struct Snapshot {
     page: str,
     backlight: u8,
     course_m: u32,
+    course_total_m: u32,
     workout_step: u8,
+    workout_steps: u8,
+    workout_name: str,
     active_ms: u64,
     paused_ms: u64,
     distance_mm: u64,
@@ -38,10 +41,14 @@ priv fn show(app: vana.app.App, now: u64, quiet: bool) -> Capture
     let speed: Option<u32> = if motion is .Measured(_, value) { .Some(value) } else { .None }
     let fault: Option<str> = if app.error() is .Some(error) { .Some("$error") } else { .None }
     let crc = std.hash.crc32(frame.pixels)
+    let course = app.route()
+    let workout = app.training()
     let row = std.json.encode(Snapshot {
         at_ms: now, phase: vana.app.phase_name(ride.phase), active_ms: ride.active_ms, paused_ms: ride.paused_ms,
         page: vana.app.page_name(app.page()), backlight: app.brightness(),
-        course_m: app.route().progress_m, workout_step: app.training().position,
+        course_m: course.progress_m, course_total_m: course.total_m,
+        workout_step: workout.position, workout_steps: workout.steps,
+        workout_name: workout.name.as_str(),
         distance_mm: ride.distance_mm, laps: ride.laps, motion: vana.app.motion_name(motion), speed_mm_s: speed,
         heart_bpm: app.heart(), power_w: app.power(), cadence_rpm: app.cadence(),
         battery: app.battery_status(now),
@@ -147,6 +154,11 @@ priv fn replay(mut app: vana.app.App, text: str, quiet: bool = false) -> Capture
         match command {
             "CARD RECORD" => app.attach_card()?,
             "CARD RECOVER" => app.recover_card()?,
+            "COURSE LOAD" | "WORKOUT LOAD" => {
+                app.load_kept(if command == "COURSE LOAD" { .Course } else { .Workout }) catch {
+                    error => fail Bad { reason: "line $number: $command: $error" }
+                }
+            },
             "FAIL BODY" | "FAIL COMMIT" | "FAIL ACK" => {
                 if injected { fail Bad { reason: "line $number: BOOT before arming another fault" } }
                 injected = true

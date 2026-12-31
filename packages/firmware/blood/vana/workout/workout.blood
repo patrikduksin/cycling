@@ -102,6 +102,7 @@ pub fn Workout.set_profile(mut w: Workout, p: Profile) -> bool {
     true
 }
 pub fn Workout.loaded(w: Workout) -> bool { w.loaded }
+pub fn Workout.planned_secs(w: Workout) -> u32 { w.plan.planned_secs() }
 pub fn Workout.done(w: Workout) -> bool { w.status == .Done }
 pub fn Workout.stats(w: Workout) -> Stats { w.stats }
 pub fn Workout.sample(mut w: Workout, r: Reading) {

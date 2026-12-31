@@ -12,9 +12,12 @@ pub struct Log {
     priv scan: Replay,
     priv saved: Checkpoint,
     priv checked: u32,
-    // CRC32 over a sealed sector has the same residue for every record.
     priv target: Option<u32>,
     priv stopped: bool = false,
+}
+
+priv fn sector_fingerprint(bytes: [u8]) -> u32 {
+    std.hash.crc32c(bytes)
 }
 
 /// Read only. At most 79 reads including the checkpoint boundary and tail.
@@ -152,12 +155,12 @@ pub fn Log.append(mut log: Log, entry: vana.record.Entry) needs { Blocks, Write 
     if entry.kind == .Recovered { check_open(log.scan, log.saved, entry, mut b)? }
     Blocks.read(at, mut b)?
     check_free(b, index, log.scan.catalog, log.saved)?
-    if log.target != .Some(std.hash.crc32c(b)) { fail .Corrupt }
+    if log.target != .Some(sector_fingerprint(b)) { fail .Corrupt }
     let following: Option<u32> = .None
     if index + 1 < log.capacity() {
         Blocks.read(at + 1, mut b)?
         check_free(b, index + 1, log.scan.catalog, log.saved)?
-        following = .Some(std.hash.crc32c(b))
+        following = .Some(sector_fingerprint(b))
     }
     log.check_next_probe(entry.kind, mut b)?
     let overdue = index - log.saved.head == REPLAY

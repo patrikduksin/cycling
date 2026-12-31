@@ -9,8 +9,7 @@ pub enum Event {
     Heart { bpm: u8 },
     Power { watts: u16, cadence_rpm: Option<u8> },
     Cadence { rpm: u16 },
-    // Wheel counters wrap at 65536. Ticks are 1/1024 s. Only ANT type 121
-    // also carries a crank. Wheel circumference belongs to the rider.
+    /// Wheel ticks are in 1/1024 s. Only ANT type 121 also carries a crank.
     Wheel { count: u16, ticks: u16, cadence_rpm: Option<u16> },
 }
 

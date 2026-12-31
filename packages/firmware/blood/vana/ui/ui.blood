@@ -29,8 +29,7 @@ pub layer Text.Silent: Text {
     fn run(_x: u32, _y: u32, _value: str) {}
 }
 
-// Paint one full-width horizontal band starting at `y` into `pixels` (240x320 RGB565).
-// Callers submit ordered bands (typically 8 rows = 1920 u16 pixels).
+/// Fill complete, full-width RGB565 rows starting at y. Submit bands in display order.
 pub fn paint(screen: Screen, y: u32, mut pixels: [u16]) needs { Text } {
     if y >= HEIGHT {
         return

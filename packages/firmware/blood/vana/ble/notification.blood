@@ -1,7 +1,6 @@
 namespace vana.ble
 
-// One scripted GATT notification. Fragments are successive buffers of the
-// SAME value (e.g. an mbuf chain), never bytes from another ATT notification.
+/// Fragments must belong to a single ATT notification.
 pub struct Notification {
     priv bytes: [u8; 60] = [0; 60],
     priv length: u64,

@@ -145,7 +145,7 @@ priv fn mount(mode: MountMode) -> Log needs { Blocks } fails { Error } {
         let .Some(entry) = record(scan.catalog, index, mut b)? else {
             if mode == .Append {
                 check_free(b, index, scan.catalog, saved)?
-                if index == scan.catalog.slots { target = .Some(std.hash.crc32c(b)) }
+                if index == scan.catalog.slots { target = .Some(sector_fingerprint(b)) }
             }
             continue
         }

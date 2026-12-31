@@ -214,7 +214,7 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     }
     if mark is .Some(change) {
         if change == .Start {
-            elevation.smoothed = .None
+            elevation.quarter_dm = .None
             elevation.altitude = .None
         }
         let sample = match change {

@@ -1,6 +1,5 @@
 namespace vana.companion
 
-// CRC16/XMODEM, initial value zero. Only the low 16 bits survive each shift.
 priv fn crc16(bytes: [u8]) -> u16 {
     let crc: u16 = 0
     for byte in bytes {

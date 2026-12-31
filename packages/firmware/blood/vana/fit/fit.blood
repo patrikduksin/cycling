@@ -14,7 +14,7 @@ pub service Sink {
 pub struct Product {
     pub name: str,
     pub fit_id: u16,
-    // Software version in hundredths, matching vana-domain 0.1.0 by default.
+    /// Software version in hundredths.
     pub version: u16 = 10,
 }
 
@@ -83,6 +83,15 @@ priv const LOCAL_LAP: u8 = 4
 priv const LOCAL_SESSION: u8 = 5
 priv const LOCAL_ACTIVITY: u8 = 6
 
+priv const ENUM: u8 = 0
+priv const UINT8: u8 = 2
+priv const STRING: u8 = 7
+priv const SINT16: u8 = 0x83
+priv const UINT16: u8 = 0x84
+priv const SINT32: u8 = 0x85
+priv const UINT32: u8 = 0x86
+priv const UINT32Z: u8 = 0x8c
+
 priv fn Writer.definition(mut w: Writer, id: u8, global: u16, fields: [(u8, u8)]) needs { Sink } fails { Error } {
     w.byte(0x40 | id)
     w.short(0)
@@ -90,7 +99,7 @@ priv fn Writer.definition(mut w: Writer, id: u8, global: u16, fields: [(u8, u8)]
     w.byte(fields.len().to_u8())
     for (number, base) in fields {
         w.byte(number)
-        w.byte(match base { 0x07 => 16, 0x83 | 0x84 => 2, 0x85 | 0x86 | 0x8c => 4, _ => 1 })
+        w.byte(match base { STRING => 16, SINT16 | UINT16 => 2, SINT32 | UINT32 | UINT32Z => 4, _ => 1 })
         w.byte(base)
     }
     w.flush()?
@@ -103,40 +112,46 @@ priv fn Writer.name(mut w: Writer, name: str) needs { Sink } fails { Error } {
     w.flush()?
 }
 
-// FIT protocol 1.0, profile 21.40. Each field is (number, base type).
 priv fn Writer.begin(mut w: Writer, data_size: u32, created: u32, id: u32, product: Product) needs { Sink } fails { Error } {
     w.byte(14)
     w.byte(0x10)
     w.short(2140)
     w.word(data_size)
-    w.word(0x5449462e) // .FIT
+    for byte in b".FIT" { w.byte(byte) }
     let header_crc = crc16(0, w.bytes[0..12])
     w.short(header_crc)
     w.flush()?
 
-    // enum, uint8, uint16, uint32 and sint32
-    let e: u8 = 0
-    let b: u8 = 2
-    let s: u8 = 0x84
-    let u: u8 = 0x86
-    let i: u8 = 0x85
-    w.definition(LOCAL_FILE_ID, 0, [(0, e), (1, s), (2, s), (3, 0x8c), (4, u), (8, 7)])?
-    w.definition(LOCAL_DEVICE_INFO, 23, [(253, u), (0, b), (2, s), (4, s), (5, s), (27, 7)])?
-    w.definition(LOCAL_EVENT, 21, [(253, u), (0, e), (1, e)])?
+    w.definition(LOCAL_FILE_ID, 0, [
+        (0, ENUM), (1, UINT16), (2, UINT16), (3, UINT32Z), (4, UINT32), (8, STRING),
+    ])?
+    w.definition(LOCAL_DEVICE_INFO, 23, [
+        (253, UINT32), (0, UINT8), (2, UINT16), (4, UINT16), (5, UINT16), (27, STRING),
+    ])?
+    w.definition(LOCAL_EVENT, 21, [(253, UINT32), (0, ENUM), (1, ENUM)])?
     w.definition(LOCAL_RECORD, 20, [
-        (253, u), (0, i), (1, i), (5, u), (6, s), (3, b), (4, b), (7, s), (9, 0x83), (2, s), (78, u),
+        (253, UINT32), (0, SINT32), (1, SINT32), (5, UINT32), (6, UINT16),
+        (3, UINT8), (4, UINT8), (7, UINT16), (9, SINT16), (2, UINT16),
+        (78, UINT32),
     ])?
     w.definition(LOCAL_LAP, 19, [
-        (253, u), (254, s), (0, e), (1, e), (2, u), (3, i), (4, i), (5, i), (6, i),
-        (7, u), (8, u), (9, u), (11, s), (13, s), (14, s), (15, b), (16, b), (17, b),
-        (19, s), (20, s), (21, s), (22, s), (24, e), (25, e),
+        (253, UINT32), (254, UINT16), (0, ENUM), (1, ENUM), (2, UINT32),
+        (3, SINT32), (4, SINT32), (5, SINT32), (6, SINT32),
+        (7, UINT32), (8, UINT32), (9, UINT32), (11, UINT16), (13, UINT16),
+        (14, UINT16), (15, UINT8), (16, UINT8), (17, UINT8),
+        (19, UINT16), (20, UINT16), (21, UINT16), (22, UINT16), (24, ENUM), (25, ENUM),
     ])?
     w.definition(LOCAL_SESSION, 18, [
-        (253, u), (254, s), (0, e), (1, e), (2, u), (3, i), (4, i), (5, e), (6, e),
-        (7, u), (8, u), (9, u), (11, s), (14, s), (15, s), (16, b), (17, b), (18, b),
-        (20, s), (21, s), (22, s), (23, s), (25, s), (26, s), (28, e), (34, s),
+        (253, UINT32), (254, UINT16), (0, ENUM), (1, ENUM), (2, UINT32),
+        (3, SINT32), (4, SINT32), (5, ENUM), (6, ENUM),
+        (7, UINT32), (8, UINT32), (9, UINT32), (11, UINT16), (14, UINT16),
+        (15, UINT16), (16, UINT8), (17, UINT8), (18, UINT8),
+        (20, UINT16), (21, UINT16), (22, UINT16), (23, UINT16), (25, UINT16),
+        (26, UINT16), (28, ENUM), (34, UINT16),
     ])?
-    w.definition(LOCAL_ACTIVITY, 34, [(253, u), (0, u), (1, s), (2, e), (3, e), (4, e)])?
+    w.definition(LOCAL_ACTIVITY, 34, [
+        (253, UINT32), (0, UINT32), (1, UINT16), (2, ENUM), (3, ENUM), (4, ENUM),
+    ])?
 
     w.byte(LOCAL_FILE_ID)
     w.byte(4)

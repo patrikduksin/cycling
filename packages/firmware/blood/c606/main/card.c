@@ -12,6 +12,8 @@
 #include "soc/gpio_num.h"
 
 enum { CARD_SECTOR_BYTES = 512, EXT_CSD_CACHE_CTRL = 33, BUSY_TIMEOUT_MS = 500 };
+enum { R1_AKE_SEQ_ERROR = 1u << 3 };
+static const uint32_t R1_ERROR_MASK = 0xfdffe000u | MMC_R1_SWITCH_ERROR | R1_AKE_SEQ_ERROR;
 
 // Internal DMA-capable bounce buffer; caller buffers may be unaligned or in PSRAM.
 static DMA_ATTR uint8_t sector_buf[CARD_SECTOR_BYTES];
@@ -98,7 +100,7 @@ static esp_err_t send_checked(sdmmc_command_t *cmd)
 {
     esp_err_t err = sdmmc_send_cmd(&card, cmd);
     if (err != ESP_OK) return err;
-    if (MMC_R1(cmd->response) & 0xfdffe088u) return ESP_ERR_INVALID_RESPONSE;
+    if (MMC_R1(cmd->response) & R1_ERROR_MASK) return ESP_ERR_INVALID_RESPONSE;
     return ESP_OK;
 }
 

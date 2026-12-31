@@ -20,12 +20,21 @@ pub fn App.sensor_command(app: App, now: u64) -> vana.console.Reply {
 @derive(Copy)
 priv struct Elevation {
     priv last_ms: u64 = 0,
-    priv smoothed: Option<i32> = .None,
+    priv quarter_dm: Option<i32> = .None,
     priv altitude: Option<u16> = .None,
     priv base: Option<u32> = .None,
     priv run_mm: u64 = 0,
     priv gradient_tenths: Option<i16> = .None,
 }
+
+priv fn smooth_altitude(mut e: Elevation, raw_dm: i32) -> u16 {
+    let sum = if e.quarter_dm is .Some(old) { old + raw_dm - (old >> 2) } else { raw_dm * 4 }
+    e.quarter_dm = .Some(sum)
+    let fifths_m = ((sum >> 2) + 1) >> 1
+    std.num.clamp(fifths_m + 2500, 0, 65534).to_u16()
+}
+
+priv const PRESSURE_SCALE_HEIGHT_MM: i64 = 8_434_000
 
 priv fn step_elevation(mut e: Elevation, now: u64, pressure: Option<vana.sensors.Pressure>,
                        motion: vana.ride.Motion, recording: bool) {
@@ -34,13 +43,8 @@ priv fn step_elevation(mut e: Elevation, now: u64, pressure: Option<vana.sensors
     e.last_ms = now
     e.altitude = .None
     if recording && pressure is .Some(p) {
-        let raw = p.altitude_dm()
-        // Keep the quarter-decimetre remainder. Arithmetic shifts round
-        // toward negative infinity, including below sea level.
-        let sum = if e.smoothed is .Some(old) { old + raw - (old >> 2) } else { raw * 4 }
-        e.smoothed = .Some(sum)
-        let code = (((sum >> 2) + 1) >> 1) + 2500
-        e.altitude = .Some(std.num.clamp(code, 0, 65534).to_u16())
+        let altitude = smooth_altitude(mut e, p.altitude_dm())
+        e.altitude = .Some(altitude)
     }
 
     let (p, speed) = match (pressure, motion) {
@@ -54,7 +58,8 @@ priv fn step_elevation(mut e: Elevation, now: u64, pressure: Option<vana.sensors
     if e.base is .Some(base) {
         e.run_mm += speed.to_u64() * std.num.min(elapsed, 3000) / 1000
         if e.run_mm < 30_000 { return }
-        let grade = (base.to_i64() - p.to_i64()) * 8_434_000_000 / base.to_i64() / e.run_mm.to_i64()
+        let drop = base.to_i64() - p.to_i64()
+        let grade = drop * PRESSURE_SCALE_HEIGHT_MM * 1000 / base.to_i64() / e.run_mm.to_i64()
         e.gradient_tenths = if grade >= -400 && grade <= 400 { .Some(grade.to_i16()) } else { .None }
     }
     e.base = .Some(p)

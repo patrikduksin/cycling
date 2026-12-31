@@ -53,7 +53,6 @@ priv fn push_u64_2d(mut b: FmtBuf, value: u64) {
     push_byte(mut b, digit_byte(clamped % 10))
 }
 
-// Convert stack FmtBuf (<= 23 bytes) into an inline Blood `str` (zero heap allocation).
 priv fn buf_to_str(b: FmtBuf) -> str {
     std.text.from_utf8_slice(b.bytes[0u64..b.len.to_u64()]) ?? ""
 }

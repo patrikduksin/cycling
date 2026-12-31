@@ -1,0 +1,111 @@
+namespace c606
+
+priv fn info() -> str needs { Board } {
+    let slot = match Board.slot() { 16 => "A", 17 => "B", _ => "unknown" }
+    let bytes: [u8; 32] = [0; 32]
+    let n = Board.revision(mut bytes).to_u64()
+    let rev = if n > 0 && n <= bytes.len() {
+        std.text.from_utf8_slice(bytes[0..n]) ?? "invalid"
+    } else { "unknown" }
+    "slot=$slot commit=$rev runtime=blood"
+}
+
+priv fn status() -> str needs { Board } {
+    let uptime = Board.micros() / 1000
+    let stack = Board.stack()
+    let heap = Board.heap()
+    let low = Board.low_heap()
+    let psram = Board.psram()
+    "uptime_ms=$uptime stack_free_min=$stack heap_free=$heap heap_free_min=$low psram_free=$psram"
+}
+
+priv fn ride_info(app: vana.app.App) -> str {
+    let summary = app.summary()
+    let state = vana.app.phase_name(summary.phase)
+    let motion = vana.app.motion_name(app.motion())
+    let speed = if app.motion() is .Measured(_, mm_s) { "$mm_s" } else { "-" }
+    "state=$state slot=${app.used()} rides=${app.rides()} active_ms=${summary.active_ms} paused_ms=${summary.paused_ms} laps=${summary.laps} distance_mm=${summary.distance_mm} source=$motion speed_mm_s=$speed medium=ram"
+}
+
+priv fn export(app: vana.app.App, text: str) -> vana.console.Reply needs { vana.app.Slots } {
+    let phase = app.summary().phase
+    if phase != .Home && phase != .Done {
+        return .{ status: "BUSY", data: "ride open" }
+    }
+    if text == "EXPORT INFO" {
+        let state = if phase == .Done { "saved" } else { "ready" }
+        return .{ data: "INFO 2 256 ${app.used()} $state" }
+    }
+    let invalid = vana.console.Reply { status: "INVALID", data: "slot outside recorded prefix" }
+    let value = std.text.strip_prefix(text, "EXPORT SLOT ") ?? ""
+    let index = std.num.parse_u32(value) ?? std.u32.MAX
+    if index >= app.used() { return invalid }
+    let slot: [u8; 256] = [0; 256]
+    vana.app.Slots.read(index, mut slot) catch {
+        _ => return .{ status: "ERROR", data: "read failed" }
+    }
+    let crc = std.text.fmt_hex_u64(std.hash.crc32(slot).to_u64(), 8)
+    .{ data: "SLOT $index $crc ${std.enc.hex_str(slot)}" }
+}
+
+priv fn card() -> vana.console.Reply needs { vana.card.Blocks } {
+    let catalog = vana.card.inspect() catch {
+        error => return .{ status: "ERROR", data: "card=$error" }
+    }
+    let last_ms = if catalog.last is .Some(last) { last.active_ms } else { 0 }
+    .{ data: "rides=${catalog.rides} slots=${catalog.slots} capacity=${catalog.capacity} last_active_ms=$last_ms open=${catalog.open.is_some()} readonly=true" }
+}
+
+priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
+    needs { Board, vana.app.Slots, vana.harness.Frame, vana.card.Blocks, vana.ble.Radio } {
+    match text {
+        "INFO" => .{ data: info() },
+        "STATUS" => .{
+            data: "${status()} panel=${device.panel} frames=${device.frames} frame_us=${device.frame_us} max_us=${device.worst_us} touch=${device.touch_ok} touch_errors=${device.touch_errors} usb_errors=${device.usb_errors} storage_errors=${device.storage_errors}",
+        },
+        "COMPANION" => {
+            let state = device.link.status()
+            .{ data: "ports=${device.ports} power=${state.power} gnss=${state.gnss} retries=${state.retries} loss=${device.rx_loss} bytes=${device.rx_bytes} battery=${device.app.battery()}" }
+        },
+        "GPS" => .{ data: "bytes=${device.gps_bytes} loss=${device.gps_loss} source=${vana.app.motion_name(device.app.motion())}" },
+        "CARD" => card(),
+        _ if std.text.starts_with(text, "BLE ") => device.scan.command(text, now),
+        "SETTINGS" => .{ data: "storage=volatile capacity=${Board.capacity()} auto_pause=${device.app.automatic()} light=${device.app.light()}" },
+        "ACTIVITY" => {
+            device.next_frame = 0
+            .{ data: "awake" }
+        },
+        "RIDE STATUS" => .{ data: ride_info(device.app) },
+        _ if std.text.starts_with(text, "EXPORT ") => export(device.app, text),
+        _ if std.text.starts_with(text, "HARNESS ") => device.harness.command(now, text),
+        _ if std.text.starts_with(text, "VANA ") => {
+            let payload = std.text.strip_prefix(text, "VANA ") ?? ""
+            let .Some(event) = vana.app.event(payload) else {
+                return .{ status: "INVALID", data: "unknown event" }
+            }
+            drive(mut device, now, event)
+            device.next_frame = 0
+            let status = if device.app.error().is_some() { "ERROR" } else { "OK" }
+            .{ status, data: ride_info(device.app) }
+        },
+        _ => vana.console.unsupported()
+    }
+}
+
+priv fn receive(mut device: Device, now: u64) -> bool
+    needs { Board, vana.app.Slots, vana.harness.Frame, vana.card.Blocks, vana.ble.Radio } {
+    let bytes: [u8; 384] = [0; 384]
+    let n = Board.read(mut bytes)
+    if n < 0 || n.to_u64() > bytes.len() { return false }
+    for i in 0..n.to_u64() {
+        let .Some(line) = device.lines.push(bytes[i]) else { continue }
+        let message = match line {
+            .Overlong => vana.console.Reply { status: "OVERLONG", data: "line exceeds 256 bytes" }.line(0),
+            .Invalid => vana.console.Reply { status: "INVALID", data: "expected CMD id command" }.line(0),
+            .Command { id, text } => command(mut device, now, text).line(id)
+        }
+        let sent = Board.send(message)
+        if sent < 0 || sent.to_u64() != message.len() { return false }
+    }
+    true
+}

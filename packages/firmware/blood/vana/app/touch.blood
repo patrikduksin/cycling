@@ -1,0 +1,62 @@
+namespace vana.app
+
+@derive(Copy, Eq)
+pub enum Contact { Up, Down { x: u16, y: u16 }, Invalid }
+
+pub fn contact(bytes: [u8]) -> Contact {
+    if bytes.len() != 7 || bytes[6] != 0xab || bytes[5] > 1 { return .Invalid }
+    let code = bytes[0] & 15
+    if bytes[5] == 0 || code == 0 { return .Up }
+    if code != 6 { return .Invalid }
+    let x = bytes[1].to_u16() * 16 + (bytes[3] >> 4).to_u16()
+    let y = bytes[2].to_u16() * 16 + (bytes[3] & 15).to_u16()
+    if x >= 240 || y >= 320 { .Invalid } else { .Down { x, y } }
+}
+
+@derive(Copy)
+pub struct Touch {
+    priv held: Option<(u16, u16)> = .None,
+    priv last: Option<(u16, u16)> = .None,
+    priv since: u64 = 0,
+}
+
+pub fn Touch.new() -> Touch { Touch {} }
+
+pub fn Touch.push(mut touch: Touch, now: u64, point: Contact, phase: vana.ride.Phase) -> Option<Event> {
+    match point {
+        .Invalid => { touch = Touch.new() },
+        .Down { x, y } => {
+            if touch.held.is_none() {
+                touch.held = .Some((x, y))
+                touch.since = now
+            }
+            touch.last = .Some((x, y))
+        },
+        .Up => {
+            let .Some((x, y)) = touch.held else { return .None }
+            let .Some((end_x, end_y)) = touch.last else { return .None }
+            let age = now.saturating_sub(touch.since)
+            touch = Touch.new()
+            if age > 1000 { return .None }
+            let dx = std.num.max(x, end_x) - std.num.min(x, end_x)
+            let dy = std.num.max(y, end_y) - std.num.min(y, end_y)
+            if dx > 48 && dx > dy && (phase == .Recording || phase == .Home) {
+                return .Some(.Button(.Move))
+            }
+            if dx > 16 || dy > 16 || x < 10 || x >= 230 { return .None }
+            match phase {
+                .Home if y >= 222 && y < 288 => return .Some(.Button(.Act)),
+                .Recording => return .Some(.Button(.Move)),
+                .Paused | .AutoPaused | .Confirm => {
+                    if y >= 250 && y < 300 {
+                        if x < 114 { return .Some(.Button(.Move)) }
+                        if x >= 126 { return .Some(.Button(.Act)) }
+                    }
+                },
+                .Done if y >= 260 && y < 310 => return .Some(.Button(.Act)),
+                _ => {},
+            }
+        },
+    }
+    .None
+}

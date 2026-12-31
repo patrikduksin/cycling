@@ -1,0 +1,12 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+// app_main only. Pump scan until synced (1 pending, 0 started, -1 failed).
+int32_t board_ble_scan(uint32_t duration_ms);
+// One legacy AD payload (0..31 bytes), -1 pending, -2 drained, -3 failed.
+int32_t board_ble_next(uint8_t *out, size_t capacity);
+uint32_t board_ble_drops(void);
+// Zero if stopped. Cancelling discards the undrained tail.
+int32_t board_ble_cancel(void);

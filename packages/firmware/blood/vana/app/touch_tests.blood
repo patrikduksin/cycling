@@ -1,0 +1,27 @@
+namespace vana.app
+
+test "reject off-panel or multi-contact reports and wait for lift before acting" {
+    let touch = Touch.new()
+    let down: [u8; 7] = [6, 10, 16, 0, 0, 1, 0xab]
+    let up: [u8; 7] = [0, 0, 0, 0, 0, 0, 0xab]
+    assert contact(down) == .Down { x: 160, y: 256 }
+    assert touch.push(0, contact(down), .Home).is_none()
+    assert touch.push(30, contact(down), .Home).is_none()
+    assert touch.push(60, contact(up), .Home) == .Some(.Button(.Act))
+    assert touch.push(90, contact(up), .Home).is_none()
+    down[5] = 2
+    assert contact(down) == .Invalid
+    down[5] = 1
+    down[1] = 15
+    assert contact(down) == .Invalid
+    assert contact(down[..6]) == .Invalid
+}
+
+test "only the right confirmation target can end a ride" {
+    for x in 0..240 {
+        let touch = Touch.new()
+        assert touch.push(0, .Down { x: x.to_u16(), y: 270 }, .Confirm).is_none()
+        let event = touch.push(50, .Up, .Confirm)
+        assert (event == .Some(.Button(.Act))) == (x >= 126 && x < 230)
+    }
+}

@@ -81,8 +81,8 @@ priv fn replay(text: str) -> Capture
             now = at
             continue
         }
-        while at - now > 100 {
-            now += 100
+        while at - now > 10 {
+            now += 10
             step(mut app, now, .Tick)
         }
         now = at

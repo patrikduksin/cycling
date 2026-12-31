@@ -38,7 +38,8 @@ let
       mkdir -p "$out"
       tar xf ${gcc} -C "$out" --strip-components=1
       tar xf ${clang} -C "$out" esp-clang/bin/clang{,-19} \
-        esp-clang/bin/llvm-{ar,nm,objcopy,ranlib} esp-clang/lib/clang/19/include
+        esp-clang/bin/llvm-{ar,nm,objcopy,ranlib} esp-clang/lib/clang/19/include \
+        esp-clang/lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/lib/libclang_rt.builtins.a
     '';
   };
   rom = pkgs.fetchurl {

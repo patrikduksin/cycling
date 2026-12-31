@@ -1,0 +1,115 @@
+#include "ble.h"
+#include <stdatomic.h>
+#include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "host/ble_hs.h"
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+
+#if CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE || CONFIG_BT_NIMBLE_NVS_PERSIST
+#error "The passive bench requires RAM-only PHY calibration and NimBLE storage"
+#endif
+
+// Only legacy AD bytes cross the callback boundary. Never copy a peer address.
+enum { MAX_AD = 31, DEPTH = 16, PENDING = -1, DRAINED = -2, FAILED = -3 };
+typedef struct {
+    uint8_t length;
+    uint8_t data[MAX_AD];
+} report_t;
+
+static StaticQueue_t queue;
+static uint8_t storage[DEPTH * sizeof(report_t)];
+static QueueHandle_t reports;
+static StaticSemaphore_t gate;
+static SemaphoreHandle_t session;
+static uintptr_t generation;
+static atomic_int result;
+static atomic_uint drops;
+static atomic_bool synced;
+
+static int gap(struct ble_gap_event *event, void *token)
+{
+    // Only the app starting a NEW scan can contend with the host task.
+    // NimBLE can have released its own lock before calling a cancelled callback.
+    if (xSemaphoreTake(session, 0) != pdTRUE) return 0;
+    if ((uintptr_t)token == generation) {
+        if (event->type == BLE_GAP_EVENT_DISC_COMPLETE) {
+            // Completion must survive a full queue.
+            result = event->disc_complete.reason == 0 ? DRAINED : FAILED;
+        } else if (event->type == BLE_GAP_EVENT_DISC) {
+            report_t report = {.length = event->disc.length_data};
+            if (report.length > sizeof(report.data)) {
+                drops++;
+            } else {
+                if (report.length) memcpy(report.data, event->disc.data, report.length);
+                if (xQueueSend(reports, &report, 0) != pdTRUE) drops++;
+            }
+        }
+    }
+    xSemaphoreGive(session);
+    return 0;
+}
+
+static void sync_host(void) { synced = true; }
+
+static void reset_host(int reason)
+{
+    synced = false;
+    result = FAILED;
+}
+
+static void host(void *arg)
+{
+    nimble_port_run();
+    nimble_port_freertos_deinit();
+}
+
+int32_t board_ble_scan(uint32_t duration_ms)
+{
+    static bool attempted, enabled;
+    if (!duration_ms || duration_ms >= BLE_HS_FOREVER) return -1;
+    if (!attempted) {
+        attempted = true;
+        reports = xQueueCreateStatic(DEPTH, sizeof(report_t), storage, &queue);
+        session = xSemaphoreCreateMutexStatic(&gate);
+        if (!reports || !session || nimble_port_init() != ESP_OK) return -1;
+        ble_hs_cfg.sync_cb = sync_host;
+        ble_hs_cfg.reset_cb = reset_host;
+        enabled = esp_nimble_enable(host) == ESP_OK;
+    }
+    if (!enabled) return -1;
+    if (!synced) return 1;
+    if (ble_gap_disc_active()) return -1;
+
+    if (xSemaphoreTake(session, pdMS_TO_TICKS(10)) != pdTRUE) return -1;
+    generation++;
+    xQueueReset(reports);
+    result = PENDING;
+    drops = 0;
+    xSemaphoreGive(session);
+
+    const struct ble_gap_disc_params params = {.passive = 1};
+    return ble_gap_disc(BLE_OWN_ADDR_PUBLIC, duration_ms, &params, gap, (void *)generation) == 0 ? 0 : -1;
+}
+
+int32_t board_ble_next(uint8_t *out, size_t capacity)
+{
+    if (!reports || capacity < MAX_AD) return FAILED;
+    // Snapshot first so a final report arriving before completion is never skipped.
+    int status = result;
+    report_t report;
+    if (xQueueReceive(reports, &report, 0) != pdTRUE) return status;
+    memcpy(out, report.data, report.length);
+    return report.length;
+}
+
+uint32_t board_ble_drops(void) { return drops; }
+
+int32_t board_ble_cancel(void)
+{
+    if (!synced) return -1;
+    int rc = ble_gap_disc_cancel();
+    return rc == 0 || rc == BLE_HS_EALREADY ? 0 : -1;
+}

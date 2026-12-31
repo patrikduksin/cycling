@@ -38,6 +38,7 @@ pub struct App {
     priv light: bool = false,
     priv detail: bool = false,
     priv fault: Option<MediaError> = .None,
+    priv first_sample: bool = false,
     priv last_ms: u64 = 0,
 }
 
@@ -104,12 +105,16 @@ priv fn sample_now(app: App) -> vana.record.Sample {
 
 pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     needs { Slots } fails { MediaError } {
+    let previous = app.last_ms
     app.last_ms = std.num.max(now, app.last_ms)
     let action = app.input(app.last_ms, event)
     let phase = app.ride.summary().phase
     if action == .Move && (phase == .Recording || phase == .Home) { app.detail = !app.detail }
     let next = app.ride.clone()
     let mark = next.step(app.last_ms, action, app.motion(), app.automatic)
+    if app.first_sample && app.last_ms > previous && mark.is_none() && phase == .Recording {
+        mark = .Some(.Sample)
+    }
     if mark is .Some(change) {
         let sample = if change == .Sample { sample_now(app) } else { vana.record.Sample {} }
         app.journal.append(change, next.summary(), sample) catch {
@@ -119,6 +124,11 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
             }
         }
         app.fault = .None
+        app.first_sample = match change {
+            .Start | .Resume => true,
+            .Lap => app.first_sample,
+            .Finish | .Sample | .Pause => false,
+        }
     }
     app.ride = next
     mark

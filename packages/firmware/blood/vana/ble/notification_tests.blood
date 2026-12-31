@@ -1,0 +1,67 @@
+namespace vana.ble
+
+// Fixtures from vana-domain/src/sensors/ble_profile.rs. Split at every byte
+// boundary, including the middle of the little-endian fields.
+@budget(max_heap_allocs: 0)
+priv fn check_splits(characteristic: u16, value: [u8], expected: Option<Measurement>) {
+    for i in 0..=value.len() {
+        let assert .Some(n) = Notification.new(23, value.len())
+        n.append(value[0..i])
+        n.append(value[i..value.len()])
+        assert n.finish(characteristic) == expected
+    }
+}
+
+test "heart flags, contact, energy and bounded RR intervals match Rust" {
+    check_splits(0x2a37, [0x1e, 72, 0x34, 0x12, 0, 4, 0x80, 3], .Some(.Heart(HeartRate {
+        bpm: 72, contact: .Some(true), energy: .Some(0x1234), rr: [1024, 896, 0, 0], rr_len: 2,
+    })))
+    check_splits(0x2a37, [1, 0x2c, 1], .Some(.Heart(HeartRate { bpm: 300 })))
+    check_splits(0x2a37, [0, 60], .Some(.Heart(HeartRate { bpm: 60 })))
+    let loose = HeartRate { bpm: 72, contact: .Some(false) }
+    check_splits(0x2a37, [4, 72], .Some(.Heart(loose)))
+    assert loose.usable().is_none()
+    assert HeartRate { bpm: 72 }.usable() == .Some(72)
+    check_splits(0x2a37, [16, 77, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0], .Some(.Heart(HeartRate {
+        bpm: 77, rr: [1, 2, 3, 4], rr_len: 4, rr_dropped: 2,
+    })))
+    let invalid_flags: [[u8; 2]; 4] = [[32, 60], [2, 60], [1, 60], [16, 60]]
+    for bad in invalid_flags { check_splits(0x2a37, bad, .None) }
+    let invalid_length: [[u8; 3]; 3] = [[8, 60, 1], [16, 60, 1], [0, 60, 1]]
+    for bad in invalid_length { check_splits(0x2a37, bad, .None) }
+}
+
+test "CSC combined and separate counters match Rust" {
+    check_splits(0x2a5b, [3, 5, 0, 0, 0, 0, 4, 7, 0, 0, 2],
+        .Some(.Csc { wheel: .Some((5, 1024)), crank: .Some((7, 512)) }))
+    check_splits(0x2a5b, [1, 5, 0, 0, 0, 0, 4], .Some(.Csc { wheel: .Some((5, 1024)), crank: .None }))
+    check_splits(0x2a5b, [2, 7, 0, 0, 2], .Some(.Csc { wheel: .None, crank: .Some((7, 512)) }))
+    check_splits(0x2a5b, [0], .None)
+    check_splits(0x2a5b, [4], .None)
+    check_splits(0x2a5b, [1, 1, 2], .None)
+    check_splits(0x2a5b, [2, 1, 0, 2], .None)
+    check_splits(0x2a5b, [2, 1, 0, 2, 0, 0], .None)
+}
+
+test "ATT budget covers opcode and handle, never splices adjacent values" {
+    assert Notification.new(22, 2).is_none()
+    assert Notification.new(23, 21).is_none()
+    assert Notification.new(247, 61).is_none()
+    let mtus: [u16; 3] = [23, 63, 247]
+    for mtu in mtus {
+        let length: u64 = if mtu == 23 { 20 } else { 60 }
+        let assert .Some(n) = Notification.new(mtu, length)
+        n.append([16, 77])
+        for _ in 0..(length - 2) / 2 { n.append([0, 4]) }
+        let assert .Some(.Heart(heart)) = n.finish(0x2a37)
+        assert heart.bpm == 77 && heart.rr_len == 4 && heart.rr[3] == 1024
+        assert heart.rr_dropped.to_u64() == (length - 2) / 2 - 4
+    }
+    let assert .Some(short) = Notification.new(23, 3)
+    short.append([0, 60])
+    assert short.finish(0x2a37).is_none()
+    let assert .Some(long) = Notification.new(23, 2)
+    long.append([0, 60])
+    long.append([0])
+    assert long.finish(0x2a37).is_none()
+}

@@ -32,6 +32,7 @@ const EVERYTHING: &[&str] = &[
 const READS: &[(&str, &str)] = &[
     (".agents/skills/ride-trace/SKILL.md", "shell-simulator"),
     ("packages/firmware/c606/", "firmware-build"),
+    ("packages/firmware/blood/scenarios/reference.trace", "shell-simulator"),
     (
         "docs/design/course-navigation/map-approach.svg",
         "shell-simulator",

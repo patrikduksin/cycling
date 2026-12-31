@@ -1,0 +1,73 @@
+namespace c606
+
+priv extern service Board {
+    fn micros() -> u64 = "board_micros"
+    fn wait(ms: u32) = "board_wait"
+    fn slot() -> u32 = "board_slot"
+    fn revision(mut out: [u8]) -> u32 = "board_revision"
+    fn stack() -> u32 = "board_stack"
+    fn heap() -> u32 = "board_heap"
+    fn low_heap() -> u32 = "board_low_heap"
+    fn psram() -> u32 = "board_psram"
+    fn random() -> u32 = "board_random"
+    fn read(mut bytes: [u8]) -> i32 = "board_read"
+    fn send(bytes: [u8]) -> i32 = "board_send"
+    fn panel() -> u32 = "panel_init"
+    fn write(y: u32, pixels: [u16]) -> u32 = "board_submit"
+    fn open_ports() -> u32 = "board_serial_open"
+    fn open_touch() -> u32 = "board_touch_open"
+    fn touch(mut report: [u8]) -> u32 = "board_touch"
+    fn gps(mut bytes: [u8]) -> i32 = "board_gps"
+    fn companion(mut bytes: [u8]) -> i32 = "board_companion"
+    fn command(bytes: [u8]) -> u32 = "board_command"
+    fn button(id: u32) -> u32 = "board_button"
+    fn memory() -> u32 = "board_memory"
+    fn capacity() -> u32 = "board_capacity"
+    fn load(index: u32, mut bytes: [u8]) -> u32 = "board_load"
+    fn program(index: u32, offset: u32, bytes: [u8]) -> u32 = "board_program"
+    fn capture(enabled: u32) = "board_capture"
+    fn frame(offset: u32, mut out: [u8]) -> u32 = "board_frame"
+    fn sectors() -> u32 = "card_open"
+    fn sector(index: u32, mut out: [u8]) -> u32 = "card_read"
+}
+
+priv layer Panel: vana.app.Display needs { Board } {
+    fn submit(y: u32, pixels: [u16]) fails { vana.app.PanelError } {
+        if Board.write(y, pixels) != 0 { fail vana.app.PanelError { row: y } }
+    }
+}
+
+priv layer Snapshot: vana.harness.Frame needs { Board } {
+    fn read(offset: u32, mut out: [u8]) -> bool { Board.frame(offset, mut out) == 1 }
+}
+
+priv layer Ram: vana.app.Slots needs { Board } {
+    fn capacity() -> u32 { Board.capacity() }
+    fn read(index: u32, mut slot: [u8]) fails { vana.app.MediaError } {
+        if Board.load(index, mut slot) != 1 { fail .Read }
+    }
+    fn program(index: u32, offset: u32, bytes: [u8]) fails { vana.app.MediaError } {
+        if Board.program(index, offset, bytes) != 1 { fail .Write }
+    }
+}
+
+priv layer Card: vana.card.Blocks needs { Board } {
+    fn sectors() -> u32 { Board.sectors() }
+    fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
+        if Board.sector(sector, mut out) != 0 { fail .Io }
+    }
+}
+
+priv extern service Ble {
+    fn scan(duration_ms: u32) -> i32 = "board_ble_scan"
+    fn next(mut out: [u8]) -> i32 = "board_ble_next"
+    fn drops() -> u32 = "board_ble_drops"
+    fn cancel() -> i32 = "board_ble_cancel"
+}
+
+priv layer Observer: vana.ble.Radio needs { Ble } {
+    fn scan(duration_ms: u32) -> i32 { Ble.scan(duration_ms) }
+    fn next(mut out: [u8]) -> i32 { Ble.next(mut out) }
+    fn drops() -> u32 { Ble.drops() }
+    fn cancel() -> i32 { Ble.cancel() }
+}

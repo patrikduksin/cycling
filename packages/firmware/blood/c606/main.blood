@@ -1,73 +1,97 @@
 namespace c606
 
-priv extern service Board {
-    fn micros() -> u64 = "board_micros"
-    fn wait(ms: u32) = "board_wait"
-    fn slot() -> u32 = "board_slot"
-    fn revision(mut out: [u8]) -> u32 = "board_revision"
-    fn stack() -> u32 = "board_stack"
-    fn heap() -> u32 = "board_heap"
-    fn low_heap() -> u32 = "board_low_heap"
-    fn psram() -> u32 = "board_psram"
-    fn random() -> u32 = "board_random"
-    fn read(mut bytes: [u8]) -> i32 = "board_read"
-    fn send(bytes: [u8]) -> i32 = "board_send"
-    fn panel() -> u32 = "panel_init"
-    fn write(y: u32, pixels: [u16]) -> u32 = "panel_write"
+priv struct Device {
+    app: vana.app.App,
+    lines: vana.console.Lines,
+    link: vana.companion.Link,
+    scan: vana.ble.Scan,
+    touch: vana.app.Touch,
+    harness: vana.harness.Harness,
+    ports: u32,
+    touch_ok: bool,
+    panel: u32,
+    next_frame: u64 = 0,
+    next_touch: u64 = 0,
+    frame_us: u64 = 0,
+    worst_us: u64 = 0,
+    frames: u64 = 0,
+    rx_bytes: u64 = 0,
+    gps_bytes: u64 = 0,
+    rx_loss: u32 = 0,
+    gps_loss: u32 = 0,
+    touch_errors: u32 = 0,
+    usb_errors: u32 = 0,
+    storage_errors: u32 = 0,
 }
 
-priv fn info() -> str needs { Board } {
-    let slot = match Board.slot() { 16 => "A", 17 => "B", _ => "unknown" }
-    let bytes: [u8; 32] = [0; 32]
-    let n = Board.revision(mut bytes).to_u64()
-    let rev = if n > 0 && n <= bytes.len() {
-        std.text.from_utf8_slice(bytes[0..n]) ?? "invalid"
-    } else { "unknown" }
-    "slot=$slot commit=$rev runtime=blood"
-}
-
-priv fn status() -> str needs { Board } {
-    let uptime = Board.micros() / 1000
-    let stack = Board.stack()
-    let heap = Board.heap()
-    let low = Board.low_heap()
-    let psram = Board.psram()
-    "uptime_ms=$uptime stack_free_min=$stack heap_free=$heap heap_free_min=$low psram_free=$psram"
-}
-
-priv fn command(text: str) -> vana.console.Reply needs { Board } {
-    match text {
-        "INFO" => vana.console.Reply { data: info() },
-        "STATUS" => vana.console.Reply { data: status() },
-        "SETTINGS" => vana.console.Reply { data: "storage=volatile" },
-        _ => vana.console.unsupported()
-    }
-}
-
-priv fn receive(mut lines: vana.console.Lines) -> bool needs { Board } {
-    let bytes: [u8; 384] = [0; 384]
-    let n = Board.read(mut bytes)
-    if n < 0 || n.to_u64() > bytes.len() { return false }
-    for i in 0..n.to_u64() {
-        let .Some(line) = lines.push(bytes[i]) else { continue }
-        let message = match line {
-            .Overlong => vana.console.Reply { status: "OVERLONG", data: "line exceeds 256 bytes" }.line(0),
-            .Invalid => vana.console.Reply { status: "INVALID", data: "expected CMD id command" }.line(0),
-            .Command { id, text } => command(text).line(id)
+priv fn drive(mut device: Device, now: u64, event: vana.app.Event) needs { vana.app.Slots } {
+    let before = device.app.summary().phase
+    let _ = device.app.pass(now, event) catch {
+        _ => {
+            device.storage_errors = device.storage_errors.saturating_add(1)
+            return
         }
-        let sent = Board.send(message)
-        if sent < 0 || sent.to_u64() != message.len() { return false }
     }
-    true
+    if before != device.app.summary().phase || event is .Button(_) || event is .Light(_) {
+        device.next_frame = 0
+    }
+}
+
+priv fn draw(mut device: Device, now: u64)
+    needs { Board, vana.app.Display, vana.ui.Text, vana.harness.Frame } {
+    let capture = device.harness.wants_frame(now)
+    if !capture && now < device.next_frame { return }
+    let start = Board.micros()
+    if capture { Board.capture(1) }
+    if device.panel == 0 {
+        vana.app.render(device.app.screen(.Volatile)) catch {
+            vana.app.PanelError { row } => device.panel = 10000 + row
+        }
+    }
+    let end = Board.micros()
+    if capture {
+        Board.capture(0)
+        device.harness.submitted(start / 1000, end / 1000, device.panel == 0)
+    }
+    if device.panel == 0 {
+        device.frames = device.frames.saturating_add(1)
+        device.frame_us = end.saturating_sub(start)
+        device.worst_us = std.num.max(device.worst_us, device.frame_us)
+    }
+    let period: u64 = if device.app.summary().phase == .Recording { 250 } else { 1000 }
+    device.next_frame = end / 1000 + period
 }
 
 @export("vana_run")
 pub fn run() -> u32 {
-    provide { Board } {
-        let lines = vana.console.Lines.new()
+    provide { Board, Ram, Panel, Snapshot, Card, Ble, Observer, vana.ui.Text.Silent } {
+        let capture = Board.memory() == 1
+        let panel = Board.panel()
+        let touch_ok = Board.open_touch() == 1
+        let ports = Board.open_ports()
+        let device = Device {
+            app: vana.app.App.empty(),
+            scan: vana.ble.Scan.new(),
+            lines: vana.console.Lines.new(),
+            link: vana.companion.Link.new(Board.micros() / 1000),
+            touch: vana.app.Touch.new(),
+            harness: vana.harness.Harness.new(Board.random(), capture),
+            ports, touch_ok, panel,
+        }
         while true {
-            if !receive(mut lines) { lines = vana.console.Lines.new() }
-            Board.wait(2)
+            let now = Board.micros() / 1000
+            pump_sensors(mut device, now)
+            device.scan.poll(now)
+            if !receive(mut device, now) {
+                device.lines = vana.console.Lines.new()
+                device.usb_errors = device.usb_errors.saturating_add(1)
+            }
+            if device.harness.take_button(now) is .Some(id) {
+                if button(id) is .Some(event) { drive(mut device, now, event) }
+            }
+            drive(mut device, now, .Tick)
+            draw(mut device, now)
+            Board.wait(5)
         }
         0
     }

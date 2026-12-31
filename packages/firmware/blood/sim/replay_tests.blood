@@ -1,0 +1,104 @@
+namespace sim
+
+priv fn started() -> vana.app.App needs { vana.app.Slots } fails { vana.app.MediaError } {
+    let app = vana.app.App.mount(0)?
+    assert app.pass(0, .Button(.Act))? is .Some(.Start)
+    assert app.pass(10, .Tick)? is .Some(.Sample)
+    app
+}
+
+test "a commit with no acknowledgement must not run twice" {
+    provide { Memory(16) } {
+        let app = vana.app.App.mount(0)?
+        Media.fault(.LostReply)
+        step(mut app, 0, .Button(.Act))
+        assert app.error() == .Some(.Write)
+        assert app.summary().phase == .Home
+        step(mut app, 1000, .Button(.Act))
+        assert app.error() == .Some(.Uncertain)
+        assert Media.dump().len() == 256
+        let recovered = vana.app.App.mount(2000)?
+        assert recovered.summary().phase == .Paused
+        assert recovered.used() == 1
+        assert recovered.pass(2200, .Button(.Act))? is .Some(.Resume)
+        assert recovered.pass(2210, .Tick)? is .Some(.Sample)
+        assert recovered.summary().active_ms == 10
+    }
+}
+
+test "torn slots cost space without exposing uncommitted riding time" {
+    for fault in [Fault.Body, Fault.Commit] {
+        provide { Memory(16) } {
+            let app = started()?
+            for i in 1..5 { step(mut app, i * 1000, .Tick) }
+            assert app.used() == 2
+            Media.fault(fault)
+            step(mut app, 4500, .Button(.Act))
+            assert app.error() == .Some(.Write)
+            let recovered = vana.app.App.mount(100000)?
+            assert recovered.summary().phase == .Paused
+            assert recovered.summary().active_ms == 3000
+            assert recovered.used() == 3
+            assert recovered.gaps() == 1
+            assert recovered.pass(100010, .Button(.Move))? is .None
+            assert recovered.pass(100020, .Button(.Act))? is .Some(.Finish)
+            assert recovered.rides() == 1
+            assert recovered.used() == 4
+        }
+    }
+}
+
+test "a small disk preserves space for a partial batch, pause and finish" {
+    provide { Memory(4) } {
+        let app = started()?
+        step(mut app, 1000, .Button(.Act))
+        assert app.summary().phase == .Paused
+        step(mut app, 2000, .Button(.Act))
+        assert app.error() == .Some(.Full)
+        assert app.summary().phase == .Paused
+        step(mut app, 2500, .Button(.Back))
+        step(mut app, 3000, .Button(.Act))
+        assert app.summary().phase == .Done
+        assert app.used() == 4
+        assert app.error().is_none()
+    }
+    provide { Memory(3) } {
+        let app = vana.app.App.mount(0)?
+        step(mut app, 0, .Button(.Act))
+        step(mut app, 10, .Tick)
+        assert app.error() == .Some(.Full)
+        step(mut app, 20, .Button(.Act))
+        step(mut app, 30, .Button(.Move))
+        step(mut app, 40, .Button(.Act))
+        assert app.summary().phase == .Done
+    }
+}
+
+test "foreign slots refuse mounting and two simulator runs share no medium" {
+    provide { Memory(8) } {
+        let bytes: [u8; 256] = [3; 256]
+        assert Media.load(bytes)
+        let refused = false
+        let _ = vana.app.App.mount(0) catch {
+            vana.app.MediaError.Foreign => {
+                refused = true
+                vana.app.App.empty()
+            },
+            _ => ?
+        }
+        assert refused
+        assert Media.dump().len() == 256
+    }
+    provide { Memory(8) } { assert Media.dump().len() == 0 }
+}
+
+test "snapshot text and pixels come from the same paint" {
+    provide { Memory(8), Screen, std.sys.Stdio.Capture } {
+        let frame = replay("0 WHEEL 8540\n0 ACT\n1000 SHOW\n")?
+        let row = std.sys.Stdio.Capture.stdout_text()?
+        assert frame.pixels.len() == 153600
+        assert std.text.contains(row, "30.7")
+        assert std.text.contains(row, "ACT PAUSE")
+        assert std.text.contains(row, std.text.fmt_hex_u64(std.hash.crc32(frame.pixels).to_u64(), 8))
+    }
+}

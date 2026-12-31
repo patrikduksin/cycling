@@ -1,0 +1,50 @@
+namespace vana.ble
+
+// Count distinct 16-bit UUIDs, never devices. Continue recognizing all three
+// sensor services after the bounded set fills. No names or addresses survive.
+@derive(Copy)
+priv struct Services {
+    priv ids: [u16; 16] = [0; 16],
+    priv count: u64 = 0,
+    priv overflow: bool = false,
+    priv hr: bool = false,
+    priv csc: bool = false,
+    priv power: bool = false,
+}
+
+priv fn Services.add(mut a: Services, id: u16) {
+    match id {
+        0x180d => a.hr = true,
+        0x1816 => a.csc = true,
+        0x1818 => a.power = true,
+        _ => {},
+    }
+    for i in 0..a.count { if a.ids[i] == id { return } }
+    if a.count == a.ids.len() {
+        a.overflow = true
+    } else {
+        a.ids[a.count] = id
+        a.count += 1
+    }
+}
+
+// AD length includes type. Reject the whole report on a malformed suffix.
+priv fn observe(mut a: Services, bytes: [u8]) -> bool {
+    let next = a
+    let ad = std.bytes.Reader.new(bytes)
+    while !ad.is_empty() {
+        let .Some(n) = ad.u8() else { return false }
+        if n == 0 { break }
+        let .Some(kind) = ad.u8() else { return false }
+        let .Some(data) = ad.take(n.to_u64() - 1) else { return false }
+        if kind == 2 || kind == 3 {
+            if data.len() % 2 != 0 { return false }
+            for i in 0..data.len() / 2 { next.add(std.bytes.load_u16_le(data, 2 * i)) }
+        } else if kind == 0x16 {
+            if data.len() < 2 { return false }
+            next.add(std.bytes.load_u16_le(data, 0))
+        }
+    }
+    a = next
+    true
+}

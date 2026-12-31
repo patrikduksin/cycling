@@ -1,0 +1,84 @@
+namespace c606
+
+priv fn button(id: u8) -> Option<vana.app.Event> needs { Board } {
+    match Board.button(id.to_u32()) {
+        1 => .Some(.Button(.Back)),
+        2 => .Some(.Button(.Move)),
+        3 => .Some(.Button(.Act)),
+        _ => .None,
+    }
+}
+
+priv fn notify(mut device: Device, now: u64, input: vana.companion.Event)
+    needs { Board, vana.app.Slots } {
+    let event: vana.app.Event = match input {
+        .Button { id } => {
+            let .Some(mapped) = button(id) else { return }
+            mapped
+        },
+        .Battery { percent, .. } => .Battery(percent),
+        .PowerStatus { .. } => return,
+        .Heart { bpm } => .Heart(bpm.to_u16()),
+        .Power { watts, cadence_rpm } => {
+            if cadence_rpm is .Some(rpm) { let _ = device.app.input(now, .Cadence(rpm.to_u16())) }
+            .Power(watts)
+        },
+        .Wheel { count, ticks, cadence_rpm } => {
+            if cadence_rpm is .Some(rpm) { let _ = device.app.input(now, .Cadence(rpm)) }
+            .Revolution { count, ticks }
+        },
+        .Cadence { rpm } => .Cadence(rpm),
+    }
+    drive(mut device, now, event)
+}
+
+priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Slots } {
+    let bytes: [u8; 256] = [0; 256]
+    for _ in 0..8 {
+        let n = Board.companion(mut bytes)
+        if n < 0 || n.to_u64() > bytes.len() {
+            device.link.loss(now)
+            device.rx_loss = device.rx_loss.saturating_add(1)
+            return
+        }
+        if n == 0 {
+            if device.link.poll(now) is .Some(command) {
+                let sent = Board.command(command) == 1
+                device.link.submitted(now, sent)
+            }
+            return
+        }
+        device.rx_bytes = device.rx_bytes.saturating_add(n.to_u64())
+        for i in 0..n.to_u64() {
+            if device.link.push(now, bytes[i]) is .Some(event) { notify(mut device, now, event) }
+        }
+    }
+}
+
+priv fn pump_sensors(mut device: Device, now: u64) needs { Board, vana.app.Slots } {
+    if (device.ports & 1) != 0 { pump_companion(mut device, now) }
+    if (device.ports & 2) != 0 {
+        let bytes: [u8; 1024] = [0; 1024]
+        for _ in 0..4 {
+            let n = Board.gps(mut bytes)
+            if n < 0 || n.to_u64() > bytes.len() {
+                device.gps_loss = device.gps_loss.saturating_add(1)
+                break
+            }
+            if n == 0 { break }
+            device.gps_bytes = device.gps_bytes.saturating_add(n.to_u64())
+            device.app.nmea(now, bytes[0..n.to_u64()])
+        }
+    }
+    if device.touch_ok && now >= device.next_touch {
+        let report: [u8; 7] = [0; 7]
+        let contact = if Board.touch(mut report) == 1 {
+            vana.app.contact(report)
+        } else { vana.app.Contact.Invalid }
+        if contact == .Invalid { device.touch_errors = device.touch_errors.saturating_add(1) }
+        if device.touch.push(now, contact, device.app.summary().phase) is .Some(event) {
+            drive(mut device, now, event)
+        }
+        device.next_touch = now + 30
+    }
+}

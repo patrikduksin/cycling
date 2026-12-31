@@ -4,16 +4,16 @@ namespace vana.companion
 priv const GNSS: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 2, 7, 0, 0, 1, 0, 0, 0x89, 0xe5]
 priv const ACK: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 2, 0, 0, 0, 1, 0, 0, 0xc8, 0x2d]
 
-@derive(Copy)
+@derive(Copy, Show)
 pub enum Tx { Idle, Pending, Sent, Uncertain }
 
-@derive(Copy)
+@derive(Copy, Show)
 pub enum Phase { Probing, Suppressed, Unavailable, Pending, Uncertain, Waiting, Charging, Ready, TimedOut }
 
-@derive(Copy)
+@derive(Copy, Show)
 pub enum Fault { Uart, Framing, Checksum, InvalidReport }
 
-@derive(Copy)
+@derive(Copy, Show)
 pub struct Status {
     pub gnss: Tx = .Idle,
     pub power: Phase = .Probing,

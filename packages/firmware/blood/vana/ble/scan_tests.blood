@@ -1,0 +1,67 @@
+namespace vana.ble
+
+test "service lists and service data count once and commit only valid reports" {
+    let a = Services {}
+    assert observe(mut a, [2, 1, 6, 5, 2, 13, 24, 22, 24, 3, 3, 13, 24])
+    assert a.count == 2 && a.hr && a.csc && !a.power
+    assert !observe(mut a, [3, 3, 24, 24, 2, 3, 99])
+    assert !observe(mut a, [2, 0x16, 24])
+    assert !observe(mut a, [255])
+    assert a.count == 2 && !a.power
+    assert observe(mut a, [5, 0x16, 24, 24, 13, 24, 0])
+    assert a.count == 3 && a.power
+}
+
+test "set overflow cannot hide a supported service" {
+    let a = Services {}
+    for i in 0..16 { assert observe(mut a, [3, 3, i.to_u8(), 25]) }
+    assert a.count == 16 && !a.overflow
+    assert observe(mut a, [3, 3, 13, 24])
+    assert a.hr && a.overflow && a.count == 16
+}
+
+priv layer Starting: Radio {
+    fn scan(_ms: u32) -> i32 { 1 }
+    fn next(mut _out: [u8]) -> i32 { -3 }
+    fn drops() -> u32 { 0 }
+    fn cancel() -> i32 { -1 }
+}
+
+test "cancel during sync cannot start a scan later, and sync has a deadline" {
+    provide { Starting } {
+        let s = Scan.new()
+        s.poll(0)
+        assert s.command("BLE STATUS", 0).data.contains("passive=idle")
+        assert s.command("BLE SCAN", 1).data.contains("passive=starting")
+        assert s.command("BLE CANCEL", 2).data.contains("passive=cancelled")
+        s.poll(3000)
+        assert s.phase == .Cancelled
+        assert s.command("BLE SCAN", 3000).status == "OK"
+        s.poll(4999)
+        assert s.phase == .Starting
+        s.poll(5000)
+        assert s.phase == .Failed
+    }
+}
+
+test "a full queue drains before completion and a new scan clears its snapshot" {
+    provide { Bench } {
+        let s = Scan.new()
+        let _ = s.command("BLE SCAN", 0)
+        Producer.burst()
+        Producer.burst()
+        Producer.complete()
+        for i in 1..=4 {
+            s.poll(5000 + i)
+            assert s.reports.to_u64() == i * 4 && s.phase == .Scanning
+        }
+        s.poll(5005)
+        let reply = s.command("BLE STATUS", 5006)
+        assert reply.data == "passive=done reports=16 dropped=4 invalid=0 services16=1 overflow=false hr_ad=true csc_ad=false power_ad=false"
+        let _ = s.command("BLE SCAN", 5010)
+        assert s.reports == 0 && s.drops == 0 && !s.services.hr
+        s.poll(11010)
+        assert s.phase == .Failed
+        assert s.command("BLE SCAN", 11011).status == "OK"
+    }
+}

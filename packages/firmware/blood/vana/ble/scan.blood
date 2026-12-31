@@ -1,0 +1,102 @@
+namespace vana.ble
+
+/// scan: 1 waiting for sync, 0 started, otherwise failed. next: payload length
+/// or -1 pending, -2 drained, -3 failed. drops counts lost reports this scan.
+pub service Radio {
+    fn scan(duration_ms: u32) -> i32;
+    fn next(mut out: [u8]) -> i32;
+    fn drops() -> u32;
+    fn cancel() -> i32;
+}
+
+priv const WINDOW_MS: u32 = 5000
+
+@derive(Copy, Eq)
+priv enum Phase { Idle, Starting, Scanning, Done, Cancelled, Failed }
+
+pub struct Scan {
+    priv phase: Phase = .Idle,
+    priv since: u64 = 0,
+    priv reports: u32 = 0,
+    priv invalid: u32 = 0,
+    priv drops: u32 = 0,
+    priv services: Services = Services {},
+}
+
+pub fn Scan.new() -> Scan { Scan {} }
+
+priv fn Scan.reply(s: Scan, status: str) -> vana.console.Reply {
+    let state = match s.phase {
+        .Idle => "idle", .Starting => "starting", .Scanning => "scanning",
+        .Done => "done", .Cancelled => "cancelled", .Failed => "failed",
+    }
+    let a = s.services
+    vana.console.Reply {
+        status: status.clone(),
+        data: "passive=$state reports=${s.reports} dropped=${s.drops} invalid=${s.invalid} services16=${a.count} overflow=${a.overflow} hr_ad=${a.hr} csc_ad=${a.csc} power_ad=${a.power}",
+    }
+}
+
+pub fn Scan.command(mut s: Scan, text: str, now_ms: u64) -> vana.console.Reply needs { Radio } {
+    match text {
+        "BLE SCAN" => {
+            if s.phase is .Starting || s.phase is .Scanning { return s.reply("BUSY") }
+            s = Scan { phase: .Starting, since: now_ms }
+            s.poll(now_ms)
+            if s.phase is .Failed { return s.reply("ERROR") }
+        },
+        "BLE CANCEL" => {
+            if s.phase is .Scanning {
+                let rc = Radio.cancel()
+                s.drops = Radio.drops()
+                if rc != 0 { return s.reply("ERROR") }
+            }
+            if s.phase is .Starting || s.phase is .Scanning { s.phase = .Cancelled }
+        },
+        "BLE STATUS" => {},
+        _ => return vana.console.unsupported(),
+    }
+    s.reply("OK")
+}
+
+/// Only the explicit scan command can enter Starting. Limit each pass so
+/// even a saturated radio leaves time for USB, display and ride recording.
+pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
+    let elapsed = now_ms.saturating_sub(s.since)
+    if s.phase is .Starting {
+        if elapsed >= 2000 {
+            s.phase = .Failed
+            return
+        }
+        match Radio.scan(WINDOW_MS) {
+            0 => {
+                s.phase = .Scanning
+                s.since = now_ms
+            },
+            1 => {},
+            _ => s.phase = .Failed,
+        }
+        return
+    }
+    if !(s.phase is .Scanning) { return }
+    let bytes: [u8; 31] = [0; 31]
+    for _ in 0..4 {
+        let n = Radio.next(mut bytes)
+        if n == -1 { break }
+        if n == -2 {
+            s.phase = .Done
+            break
+        }
+        if n < 0 || n.to_u64() > bytes.len() {
+            s.phase = .Failed
+            break
+        }
+        s.reports += 1
+        if !observe(mut s.services, bytes[0..n.to_u64()]) { s.invalid += 1 }
+    }
+    if s.phase is .Scanning && elapsed >= WINDOW_MS.to_u64() + 1000 {
+        let _ = Radio.cancel()
+        s.phase = .Failed
+    }
+    s.drops = Radio.drops()
+}

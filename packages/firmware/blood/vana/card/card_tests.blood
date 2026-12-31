@@ -1,0 +1,159 @@
+namespace vana.card
+
+@derive(Copy)
+priv struct Fault {
+    priv at: u32 = 100,
+    priv offset: u64 = 508,
+    priv damaged: u32 = 0,
+    priv io: bool = false,
+}
+
+priv layer Card(fault: Fault): Blocks {
+    fn sectors() -> u32 { 100 }
+    fn read(sector: u32, mut out: [u8]) fails { Error } {
+        assert out.len() == 512 && sector < 100
+        fixture(sector, mut out)
+        if sector < 32 && (fault.damaged & (1 << sector)) != 0 { out[508] ^= 1 }
+        if sector == fault.at {
+            if fault.io { fail .Io }
+            out[fault.offset] ^= 1
+            if fault.offset < 508 {
+                reseal(mut out)
+            }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn recover(fault: Fault) -> Catalog fails { Error } {
+    provide { Card(fault) } { inspect()? }
+}
+
+test "Rust checkpoint plus two records agrees with Rust full scan" {
+    let assert .Ok(c) = try recover(.{})
+    assert c.rides == 2 && c.slots == 7 && c.capacity == 82 && c.open.is_none()
+    let assert .Some(ride) = c.last
+    assert ride == Summary { ride_id: 2, active_ms: 5100, distance_mm: .Some(27500), recovered: true }
+    let slot: [u8; 256] = [0; 256]
+    provide { Card(.{}) } {
+        for i in 0..7 {
+            let assert .Ok(_) = try c.read(i.to_u32(), mut slot)
+            let assert .Some(entry) = vana.record.decode(slot)
+            assert entry.ride_id == (if i < 3 { 1 } else { 2 })
+        }
+        let assert .Err(.Range) = try c.read(7, mut slot)
+    }
+}
+
+test "foreign or contradictory sealed metadata beats a usable copy" {
+    for offset in [16u64, 20, 40, 72, 81, 88, 95] {
+        let assert .Err(.Foreign) = try recover(.{ at: 0, offset })
+    }
+    for offset in [5u64, 6, 25, 47, 48, 56] {
+        let assert .Err(.Foreign) = try recover(.{ at: 3, offset })
+    }
+    let assert .Err(.Corrupt) = try recover(.{ at: 0, offset: 32 })
+    let assert .Err(.Corrupt) = try recover(.{ at: 2, offset: 8 })
+    // One valid older generation is harmless beside the current copy.
+    let assert .Ok(_) = try recover(.{ at: 2, offset: 16 })
+    let assert .Err(.Io) = try recover(.{ at: 0, io: true })
+}
+
+test "bad checkpoints, mismatched records and invalid RIDE payloads fail closed" {
+    for offset in [5u64, 6, 8, 24, 31, 32, 34, 36, 44, 52, 56, 76, 144, 148, 229] {
+        let assert .Err(.Corrupt) = try recover(.{ at: 7, offset })
+    }
+    for offset in [5u64, 6, 8, 16, 24, 36, 60, 284] {
+        let assert .Err(.Corrupt) = try recover(.{ at: 23, offset })
+    }
+    // The slot after sequence 11 may have torn. No other hole is legal.
+    for i in 4..12 {
+        if i == 8 {
+            let assert .Ok(_) = try recover(.{ at: i.to_u32() })
+        } else {
+            let assert .Err(.Corrupt) = try recover(.{ at: i.to_u32() })
+        }
+    }
+}
+
+test "export rechecks epoch, seal, slot and range before copying" {
+    let assert .Ok(c) = try recover(.{})
+    let slot: [u8; 256] = [99; 256]
+    for offset in [8u64, 16, 60, 284, 508] {
+        provide { Card(.{ at: 18, offset }) } {
+            let assert .Err(.Corrupt) = try c.read(0, mut slot)
+        }
+    }
+    provide { Card(.{}) } {
+        let short: [u8; 255] = [0; 255]
+        let assert .Err(.Range) = try c.read(0, mut short)
+        let assert .Err(.Range) = try c.read(std.u32.MAX, mut slot)
+    }
+    assert std.slice.all(slot, { byte => byte == 99 })
+}
+
+test "the probe ends exactly 64 sectors past checkpoint head" {
+    let assert .Err(.Io) = try recover(.{ at: 86, io: true })
+    let assert .Ok(_) = try recover(.{ at: 87, io: true })
+}
+
+priv fn reseal(mut b: [u8]) {
+    let crc = std.hash.crc32(b[0..508])
+    std.bytes.store_u32_le_slice(mut b, 508, crc)
+}
+
+// Continue the open ride with individually valid samples up to, then
+// beyond, the writer's mandatory checkpoint at 32 records.
+priv layer Tail(count: u32): Blocks {
+    fn sectors() -> u32 { 100 }
+    fn read(sector: u32, mut out: [u8]) fails { Error } {
+        if sector < 23 || sector >= 23 + count {
+            fixture(sector, mut out)
+            return
+        }
+        fixture(23, mut out)
+        let assert .Some(entry) = vana.record.decode(out[32..288])
+        entry.sequence = sector - 21
+        let slot: [u8; 256] = [0; 256]
+        assert vana.record.encode(entry, mut slot) && vana.record.commit(mut slot)
+        for i in 0..256 { out[32 + i] = slot[i] }
+        std.bytes.store_u64_le_slice(mut out, 16, sector.to_u64() - 18)
+        reseal(mut out)
+    }
+}
+
+test "replay at most one checkpoint interval even on fully sealed media" {
+    provide { Tail(32) } {
+        let assert .Ok(c) = try inspect()
+        assert c.slots == 37 && c.rides == 1 && c.open.is_some()
+    }
+    provide { Tail(33) } {
+        let assert .Err(.Corrupt) = try inspect()
+    }
+}
+
+test "all extents must fit without overlapping, wrapping or repeating a name" {
+    let b: [u8; 512] = [0; 512]
+    fixture(0, mut b)
+    b[18] = 2
+    b[88] = 75
+    b[96] = 70
+    b[112] = 77
+    b[120] = 23
+    reseal(mut b)
+    let assert .Ok(.Some(layout)) = try table(b, 100)
+    let assert .Some(rides) = layout.rides
+    assert rides.start == 2 && rides.sectors == 75
+    let assert .Err(.Foreign) = try table(b, 99)
+    b[112] = 76
+    reseal(mut b)
+    let assert .Err(.Foreign) = try table(b, 100)
+    b[112] = 77
+    for i in 0..8 { b[96 + i] = b[64 + i] }
+    reseal(mut b)
+    let assert .Err(.Foreign) = try table(b, 100)
+    b[96] = 70
+    std.bytes.store_u64_le_slice(mut b, 120, std.u64.MAX)
+    reseal(mut b)
+    let assert .Err(.Foreign) = try table(b, 100)
+}

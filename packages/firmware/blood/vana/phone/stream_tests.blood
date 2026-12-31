@@ -80,8 +80,11 @@ test "closing part way through a frame discards its tail and every queued reply"
             frame[0] = 254
             assert Channel.send(frame) && Channel.send([0, 0])
             assert poll_stream() == .Idle && Trace.data().len() == 21
+            Trace.answer(.Busy)
+            assert poll_stream() == .Idle && Trace.data().len() == 21
             Trace.signal(event)
             assert poll_stream() == event && !Channel.send([0, 0])
+            Trace.answer(.Copied)
             Trace.signal(.ChannelOpen)
             assert poll_stream() == .ChannelOpen
             assert Channel.send([1, 0, 42])

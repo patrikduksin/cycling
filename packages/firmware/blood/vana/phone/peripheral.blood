@@ -3,6 +3,9 @@ namespace vana.phone
 @derive(Copy, Eq)
 pub enum Start { Pending, Ready, Failed }
 
+@derive(Copy, Eq)
+pub enum Notice { Sent, Skipped, Failed }
+
 @derive(Copy, Eq, Hash, Show)
 pub enum LinkEvent { Idle, ChannelOpen, Data(u32), ChannelClosed, Disconnected, Failed }
 
@@ -13,7 +16,7 @@ pub service Peripheral {
     fn number() -> Option<u32>
     fn confirm(number: u32) -> bool
     fn subscription() -> Option<u32>
-    fn notify() -> bool
+    fn notify() -> Notice
     fn stop()
 }
 
@@ -96,10 +99,13 @@ priv fn matches(digits: str, number: u32) -> bool {
     (std.num.parse_u32(digits) ?? std.u32.MAX) == number
 }
 
-pub fn Sync.command(mut s: Sync, now: u64, text: str) -> vana.console.Reply needs { Peripheral } {
+pub fn Sync.close(mut s: Sync) needs { Peripheral } { s.end(.Closed) }
+
+pub fn Sync.command(mut s: Sync, now: u64, text: str, offered: bool) -> vana.console.Reply needs { Peripheral } {
     s.expire(now)
+    if !offered { s.close() }
     if text == "PHONE CLOSE" {
-        s.end(.Closed)
+        s.close()
         return s.reply("OK")
     }
     if text == "PHONE STATUS" { return s.reply("OK") }
@@ -194,8 +200,10 @@ priv fn Sync.remind(mut s: Sync, now: u64) needs { Peripheral } {
     } else if s.remind_at == 0 {
         s.remind_at = now.saturating_add(200)
     } else if now >= s.remind_at {
-        if !Peripheral.notify() { s.end(.Failed); return }
-        s.notices += 1
-        s.remind_at = now.saturating_add(30000)
+        match Peripheral.notify() {
+            .Sent => { s.notices += 1; s.remind_at = now.saturating_add(30000) },
+            .Skipped => s.remind_at = 0,
+            .Failed => s.end(.Failed),
+        }
     }
 }

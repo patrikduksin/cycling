@@ -176,7 +176,8 @@ static int gap(struct ble_gap_event *event, void *arg)
         // SMP can run while NimBLE defers CONNECT for remote version discovery.
         // The comparison callback is delivered only after CONNECT.
         connection = event->connect.conn_handle;
-        if (phase >= LOST || now_ms() >= pair_by_ms) terminate(event->connect.conn_handle);
+        if (now_ms() >= pair_by_ms) phone_reset();
+        if (phase >= LOST) terminate(event->connect.conn_handle);
         break;
     case BLE_GAP_EVENT_DISCONNECT:
         connection = BLE_HS_CONN_HANDLE_NONE;
@@ -192,7 +193,7 @@ static int gap(struct ble_gap_event *event, void *arg)
         phone_reset();
         return BLE_GAP_REPEAT_PAIRING_IGNORE;
     case BLE_GAP_EVENT_PASSKEY_ACTION:
-        if (event->passkey.conn_handle != connection || phase != KEY_CHECKED ||
+        if (event->passkey.conn_handle != connection || phase != KEY_CHECKED || now_ms() >= pair_by_ms ||
             event->passkey.params.action != BLE_SM_IOACT_NUMCMP ||
             event->passkey.params.numcmp > 999999) {
             phone_reset();
@@ -221,17 +222,20 @@ bool board_phone_subscription(uint32_t *acked)
     return true;
 }
 
-bool board_phone_notify(void)
+int32_t board_phone_notify(void)
 {
     uint16_t handle = connection;
-    if (!subscribed || phase != VERIFIED || !verified(handle)) return false;
+    if (!subscribed || phase != VERIFIED || !verified(handle)) return 1;
     struct os_mbuf *value = ble_hs_mbuf_from_flat(&revision, sizeof(revision));
-    return value && !ble_gatts_notify_custom(handle, revision_handle, value);
+    if (!value) return -1;
+    int rc = ble_gatts_notify_custom(handle, revision_handle, value);
+    if (rc == BLE_HS_ENOTCONN) return 1;
+    return rc ? -1 : 0;
 }
 
 int32_t board_phone_passkey(void)
 {
-    return phase == PENDING ? (int32_t)comparison : -1;
+    return phase == PENDING && now_ms() < pair_by_ms ? (int32_t)comparison : -1;
 }
 
 int32_t board_phone_confirm(uint32_t number)
@@ -418,7 +422,10 @@ int32_t board_phone_next(uint8_t *out, size_t cap, uint16_t *mtu, uint16_t *mps)
 
 int32_t board_phone_send(const uint8_t *bytes, size_t length)
 {
-    if (phase != STREAM || !bytes || !length || length > FRAME) return -1;
+    if (!bytes || !length || length > FRAME) return -1;
+    int p = phase;
+    if (p == CLOSED || p == LOST) return 1;
+    if (p != STREAM) return -1;
     if (ready_to_send) return 1;
     outgoing.length = length;
     memcpy(outgoing.bytes, bytes, length);

@@ -5,7 +5,7 @@ priv extern service Phone {
     fn number() -> i32 = "board_phone_passkey"
     fn confirm(number: u32) -> i32 = "board_phone_confirm"
     fn subscribed(mut ack: u32) -> bool = "board_phone_subscription"
-    fn notify() -> bool = "board_phone_notify"
+    fn notify() -> i32 = "board_phone_notify"
     fn next(mut bytes: [u8], mut mtu: u16, mut mps: u16) -> i32 = "board_phone_next"
     fn send(frame: [u8]) -> i32 = "board_phone_send"
     fn stop() = "board_phone_stop"
@@ -25,7 +25,9 @@ priv layer NimBLE: vana.phone.Peripheral, vana.phone.Bearer needs { Phone } {
         let ack: u32 = 0
         if Phone.subscribed(mut ack) { .Some(ack) } else { .None }
     }
-    fn notify() -> bool { Phone.notify() }
+    fn notify() -> vana.phone.Notice {
+        match Phone.notify() { 0 => .Sent, 1 => .Skipped, _ => .Failed }
+    }
     fn next(mut bytes: [u8], mut mtu: u16, mut mps: u16) -> vana.phone.LinkEvent {
         let n = Phone.next(mut bytes, mut mtu, mut mps)
         match n {
@@ -80,7 +82,8 @@ priv fn phone_command(mut device: Device, now: u64, text: str) -> vana.console.R
             return device.phone.begin(now, device.app.used(), Board.random(), Board.random())
         }
     }
-    let reply = device.phone.command(now, text)
+    let offered = can_offer(device, device.phone_card.is_some())
+    let reply = device.phone.command(now, text, offered)
     if text == "PHONE STATUS" {
         return .{ data: "${reply.data} host_stack_free_min=${Phone.stack()}" }
     }
@@ -91,7 +94,7 @@ priv fn pump_phone(mut device: Device, now: u64)
     needs { vana.app.Storage, vana.app.Slots, vana.card.Blocks, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel } {
     if !device.phone.active() { return }
     if !can_offer(device, device.phone_card.is_some()) {
-        let _ = device.phone.command(now, "PHONE CLOSE")
+        device.phone.close()
         return
     }
     let .Some(profile) = device.product else { return }

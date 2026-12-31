@@ -45,6 +45,15 @@ pub fn Session.latest(medium: Medium, slots: u32, seed: u32, recording: bool = f
     }
 }
 
+/// Bind a saved activity on a stable, dense eMMC journal.
+pub fn Session.for_card(slots: u32, seed: u32, id: str) -> Session
+    needs { vana.fit.Source } fails { vana.fit.Error } {
+    if !id.starts_with("b") { fail .BadEntry }
+    let .Some((first, ride)) = parse_id(id) else { fail .BadEntry }
+    let activity = vana.fit.Activity.for_card(slots, first, ride)?
+    .{ medium: .Bulk, offer: .Ride(activity), seed, delivery: .Saved }
+}
+
 pub fn Session.id(s: Session) -> Option<str> {
     let .Ride(activity) = s.offer else { return .None }
     let prefix = if s.medium == .Internal { "i" } else { "b" }
@@ -106,19 +115,20 @@ priv fn field(query: str, key: str) -> str {
     value ?? ""
 }
 
-priv fn valid_id(id: str) -> bool {
-    if !id.starts_with("i") && !id.starts_with("b") { return false }
-    let parts = std.text.split_once(id[1..], "-") ?? return false
-    let slot = std.num.parse_u32(parts.before) ?? return false
-    let ride = std.num.parse_u32(parts.after) ?? return false
-    id[1..] == "$slot-$ride"
+priv fn parse_id(id: str) -> Option<(u32, u32)> {
+    if !id.starts_with("i") && !id.starts_with("b") { return .None }
+    let parts = std.text.split_once(id[1..], "-") ?? return .None
+    let slot = std.num.parse_u32(parts.before) ?? return .None
+    let ride = std.num.parse_u32(parts.after) ?? return .None
+    if id[1..] != "$slot-$ride" { return .None }
+    .Some((slot, ride))
 }
 
 priv fn Session.confirm(mut s: Session, query: str) -> u16 {
     let id = field(query, "activity=")
     let receipt = std.num.parse_u32(field(query, "receipt=")) ?? return 400
     let crc = std.num.parse_u16(field(query, "crc=")) ?? return 400
-    if !valid_id(id) { return 400 }
+    if parse_id(id).is_none() { return 400 }
     if !s.unsaved() || s.id() != .Some(id) { return 404 }
     if s.delivery != .Sent(receipt, crc) { return 409 }
     s.delivery = .Saved
@@ -138,8 +148,8 @@ priv fn plan(mut s: Session, access: Access, method: Method, path: str, query: s
     if path == "/api/synced" && method == .Post { return .Status(s.confirm(query)) }
     if path == "/api/activities" { return .Status(405) }
     let name = std.text.strip_prefix(path, "/api/activities/") ?? return .Status(404)
-    let id = std.text.strip_suffix(name, ".fit") ?? return .Status(if valid_id(name) { 405 } else { 404 })
-    if !valid_id(id) { return .Status(404) }
+    let id = std.text.strip_suffix(name, ".fit") ?? return .Status(if parse_id(name).is_some() { 405 } else { 404 })
+    if parse_id(id).is_none() { return .Status(404) }
     if method != .Get { return .Status(405) }
     if s.id() != .Some(id) { return .Status(404) }
     let seconds: Option<u64> = try std.num.parse_u64(field(query, "start="))

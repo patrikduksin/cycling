@@ -12,7 +12,7 @@ pub fn Activity.ride_id(a: Activity) -> u32 { a.ride }
 pub fn Activity.slots(a: Activity) -> u32 { a.count }
 
 /// Read one slot inside the stable activity window, failing with .Changed
-/// if the ride boundaries or ownership changed since Activity.latest.
+/// if the ride boundaries or ownership changed since selection.
 pub fn Activity.read(a: Activity, index: u32) -> vana.record.Entry needs { Source } fails { Error } {
     if index >= a.count { fail .Read }
     let entry = Source.read(a.first + index) catch {
@@ -26,6 +26,32 @@ pub fn Activity.read(a: Activity, index: u32) -> vana.record.Entry needs { Sourc
 
 priv fn terminal(kind: vana.record.Kind) -> bool {
     match kind { .Finish | .Full | .Recovered => true, _ => false }
+}
+
+/// In a dense card journal, a ride occupies one contiguous range and its
+/// sequence is the slot offset. Listing and export check the intervening entries.
+pub fn Activity.for_card(slots: u32, first: u32, ride: u32) -> Activity needs { Source } fails { Error } {
+    if ride == 0 || first >= slots { fail .BadEntry }
+    let start = Source.read(first)?
+    if start.kind != .Start || start.ride_id != ride || start.sequence != 0 || start.count != 0 { fail .BadEntry }
+
+    let low = first + 1
+    let high = slots
+    while low < high {
+        let mid = low + (high - low) / 2
+        let entry = Source.read(mid)?
+        if entry.ride_id != ride {
+            high = mid
+            continue
+        }
+        if entry.kind == .Start || entry.sequence != mid - first { fail .BadEntry }
+        if terminal(entry.kind) {
+            if entry.count != 0 { fail .BadEntry }
+            return .{ first, ride, count: mid - first + 1 }
+        }
+        low = mid + 1
+    }
+    fail .BadEntry
 }
 
 /// A terminal points back to the start in one step unless a torn write

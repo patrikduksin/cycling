@@ -187,6 +187,11 @@ class PreviewTests(unittest.TestCase):
         self.assertFalse(phone.dev_bundle(dict(dev, CFBundleIdentifier=phone.BUNDLE)))
         self.assertFalse(phone.dev_bundle(dict(dev, CFBundleDisplayName="VANA")))
         install.check_build(dev, dev)
+        staged = dict(dev, VanaPreviewHost="site.test.workers.dev")
+        install.check_build(staged, staged)
+        for actual in (dev, dict(staged, VanaPreviewHost="other.test.workers.dev")):
+            with self.assertRaises(ValueError):
+                install.check_build(actual, staged)
         for changes in ({"CFBundleVersion": "2"}, {"VanaPreviewBuild": "other"},
                         {"CFBundleDisplayName": "VANA"}):
             with self.assertRaises(ValueError):

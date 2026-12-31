@@ -9,8 +9,7 @@ export class GetMe extends Domain.Query(
   'GetMe',
   { middleware: [Session], success: CurrentUser.schema },
   {
-    description:
-      'Get your signed-in user ID and name. Use this ID to list your ride history.',
+    description: 'Get your signed-in user ID and name.',
   },
 ) {}
 

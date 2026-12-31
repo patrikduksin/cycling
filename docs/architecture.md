@@ -40,8 +40,11 @@ them; startup should make the assembly visible.
 
 The [root stack](../alchemy.run.ts) serves one Effect UI application on cycling.computer.
 The rider page at `/` and USB sharing at `/connect` use the same site Worker.
-The ride model and its API use Alchemy Domain. Only the server imports the implementations of storage, sessions and
-authentication. The USB and phone clients speak their existing wire protocols.
+Alchemy Domain serves the signed-in rider profile. A ride is the original FIT
+file in private R2 storage. Phone, bike and MCP requests resolve the owner
+from their own credentials before using the same file operations. Clients
+derive metrics from the file. Only the server imports the implementations of
+storage, sessions and authentication.
 
 The browser, Workers and Bun agent share one dependency graph. Each runtime
 selects its ambient types in its TypeScript config. See the [web guide](../packages/web/README.md)

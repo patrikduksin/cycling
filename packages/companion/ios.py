@@ -132,7 +132,7 @@ def prepare(tool, developer, preview, backup):
                     raise
 
 
-def build_ios(preview, archive):
+def build_ios(preview, archive, preview_host=None):
     tool = xtool()
     status = subprocess.check_output([tool, "xcode", "status"], text=True)
     developer = next((line[6:] for line in status.splitlines() if line.startswith("Path: ")), None)
@@ -143,7 +143,7 @@ def build_ios(preview, archive):
         backup = Path(tmp) / "previous"
         try:
             prepare(tool, developer, preview, backup)
-            package(tool, preview, archive, fingerprint)
+            package(tool, preview, archive, fingerprint, preview_host)
         except BaseException:
             if backup.exists():
                 if project.exists():
@@ -152,19 +152,22 @@ def build_ios(preview, archive):
             raise
 
 
-def package(tool, preview, archive, fingerprint):
+def package(tool, preview, archive, fingerprint, preview_host):
     for source in provider.glob("*.swift"):
         sync(source, project / "LocalVana" / source.name)
     plist = project / "Resources/Info.plist"
     info = plistlib.loads(plist.read_bytes())
     info.pop("UIDeviceFamily", None)  # SwiftBuild supplies TARGETED_DEVICE_FAMILY.
     info["CFBundleVersion"] = str(int(time.time()))
+    info.pop("VanaPreviewHost", None)
     if preview:
+        if preview_host:
+            info["VanaPreviewHost"] = preview_host
         for name in ("Preview.m", "Preview.swift"):
             sync(Path("updates") / name, project / name)
         info["CFBundleDisplayName"] = "VANA Dev"
         info["VanaPreviewBuild"] = native.sha(
-            fingerprint.encode() + (project / "Resources/hello.plan").read_bytes()
+            fingerprint.encode() + (preview_host or "").encode() + (project / "Resources/hello.plan").read_bytes()
             + (project / "Resources/delivery.json").read_bytes())
     plist.write_bytes(plistlib.dumps(info))
     run(tool, "dev", "build", "--scheme", "VANA", "--ipa", "-c", "release", cwd=project)
@@ -182,9 +185,13 @@ if __name__ == "__main__":
     os.chdir(Path(__file__).parent)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dev", action="store_true", help="build VANA Dev with USB Contract reload")
+    parser.add_argument("--dev-host", help="workers.dev site hostname for VANA Dev sign-in and FIT sync")
     parser.add_argument("--delivery", type=Path, help="Exact public delivery.json for a signed update channel")
     parser.add_argument("--archive", type=Path, help="new directory for the unsigned release baseline")
     args = parser.parse_args()
+    if args.dev_host is not None and (not args.dev or not re.fullmatch(
+            r"[a-z0-9][a-z0-9-]{0,62}\.[a-z0-9][a-z0-9-]{0,62}\.workers\.dev", args.dev_host)):
+        parser.error("--dev-host requires --dev and a workers.dev site hostname")
     if args.dev and (args.delivery or args.archive):
         parser.error("--dev uses its own private development channel and baseline")
     if bool(args.delivery) != bool(args.archive):
@@ -201,7 +208,7 @@ if __name__ == "__main__":
         try:
             config = native.development_bootstrap() if args.dev else args.delivery
             with native.bootstrap(config):
-                build_ios(args.dev, native.DEV if args.dev else args.archive)
+                build_ios(args.dev, native.DEV if args.dev else args.archive, args.dev_host)
         except subprocess.CalledProcessError as error:
             sys.exit(error.returncode)
         except (OSError, ValueError) as error:

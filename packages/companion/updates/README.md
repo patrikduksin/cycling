@@ -21,6 +21,14 @@ The standard `bun run ios` build omits the USB reader and signed updates.
    bun run ios:install
    ```
 
+   To test a deployed preview, use
+   `bun run ios --dev --dev-host <site>.<account>.workers.dev` for the build
+   step. Use the Site hostname configured as the preview’s `AUTH_BASE_URL`,
+   without the HTTPS prefix. The signed app uses that host for sign-in and
+   FIT uploads. Each host has a separate session, sync record and local FIT
+   directory. Bluetooth pairing stays with the app. A build without
+   `--dev-host` uses cycling.computer.
+
 4. Keep **VANA Dev** in the foreground with any sheets closed.
 
    ```sh

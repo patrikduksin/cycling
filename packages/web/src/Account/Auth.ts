@@ -18,6 +18,7 @@ import { BetterAuth } from '@alchemy.run/better-auth'
 
 import { oauthPlugins } from './OAuthServer.ts'
 import { passkeys } from './Passkeys.ts'
+import { phoneAuth } from './Phone.ts'
 
 const Origin = Schema.URL.check(
   Schema.makeFilter(
@@ -110,6 +111,7 @@ const makeAuth = Effect.fn(function* ({
     plugins: [
       bearer({ requireSignature: true }),
       plugin,
+      phoneAuth(origin),
       ...oauthPlugins(origin, metadataUrls),
     ],
     advanced: {

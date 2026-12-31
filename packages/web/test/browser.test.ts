@@ -118,7 +118,7 @@ const flow = Effect.gen(function* () {
 
   const cdp = yield* Effect.promise(() => page.context().newCDPSession(page))
   yield* Effect.promise(() => cdp.send('WebAuthn.enable'))
-  yield* Effect.promise(() =>
+  const { authenticatorId } = yield* Effect.promise(() =>
     cdp.send('WebAuthn.addVirtualAuthenticator', {
       options: {
         protocol: 'ctap2',
@@ -246,6 +246,54 @@ const flow = Effect.gen(function* () {
       }).pipe(Layer.provide(FetchHttpClient.layer)),
     ),
   )
+  yield* Effect.promise(async () => {
+    // Leave just one discoverable credential for the automated sign-in.
+    await cdp.send('WebAuthn.clearCredentials', { authenticatorId })
+    await cdp.send('Page.enable')
+    for (const choice of [
+      'Create an account with a passkey',
+      'Continue with Google',
+      'Continue with Apple',
+      'Sign in with a passkey',
+    ]) {
+      await page.context().clearCookies()
+      const { url, verifier, state } = await authorization(origin, resource)
+      const challenge = new URL(url).searchParams.get('code_challenge')
+      await page.goto(
+        origin + '/oauth/phone?state=' + state + '&code_challenge=' + challenge,
+      )
+      await page.getByRole('button', { name: choice }).click()
+      await page.getByRole('button', { name: 'Continue to VANA' }).waitFor()
+      if (choice !== 'Sign in with a passkey') continue
+      const callbackUrl = new Promise<URL>(resolve => {
+        cdp.once('Page.frameRequestedNavigation', ({ url }) =>
+          resolve(new URL(url)),
+        )
+      })
+      const complete = page.waitForResponse(origin + '/api/auth/phone/approve')
+      await page.getByRole('button', { name: 'Continue to VANA' }).click()
+      expect((await complete).status()).toBe(200)
+      const callback = await callbackUrl
+      expect(callback.protocol).toBe('computer.cycling.vana:')
+      expect(callback.pathname).toBe('/signin')
+      expect(callback.searchParams.get('state')).toBe(state)
+      expect(callback.searchParams.size).toBe(2)
+      const code = callback.searchParams.get('code')
+      const exchange = (proof: string) =>
+        fetch(origin + '/api/auth/phone/exchange', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ code, code_verifier: proof }),
+        })
+      expect(
+        (await exchange(verifier.split('').reverse().join(''))).status,
+      ).toBe(401)
+      const response = await exchange(verifier)
+      expect(response.status).toBe(200)
+      expect(response.headers.has('set-auth-token')).toBe(true)
+      expect((await exchange(verifier)).status).toBe(401)
+    }
+  })
   expect(parents).toHaveLength(4)
   expect(
     traces.some(
@@ -267,7 +315,7 @@ const flow = Effect.gen(function* () {
 })
 
 test(
-  'Chromium checks both provider callbacks, passkey signup, denial, sign-in and MCP access',
+  'Chromium checks phone and MCP access with both provider callbacks and passkeys',
   () => Effect.runPromise(Effect.scoped(flow)),
   30000,
 )

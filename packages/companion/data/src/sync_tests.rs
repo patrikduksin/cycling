@@ -1,8 +1,8 @@
 use super::link::tests::device;
 use super::shapes::{ContractValue, Device as View};
 use super::state::{Link, Sync};
-use super::sync::{Fault, Manifest, Read, RideEntry, BACKOFF_MS, PASSES_PER_REFUSAL, MANIFEST, MANIFEST_BAD};
-use super::{Vana, BOND, CLOUD_TOKEN};
+use super::sync::{Fault, Manifest, Read, RideEntry, BACKOFF_MS, MANIFEST, MANIFEST_BAD};
+use super::{Vana, BOND, RIDER};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use exact_data_seam::{Answer, DataError, DataSource, FailureKind, Outcome, Request, Response, Store, Value};
@@ -10,6 +10,10 @@ use exact_data_seam::{Answer, DataError, DataSource, FailureKind, Outcome, Reque
 use serde_json::{json, Value as Json};
 use std::collections::HashMap;
 
+const SAM: &str = r#"{"id":"sam","name":"Sam","login":"one","token":"signed-session"}"#;
+const SAM_AGAIN: &str = r#"{"id":"sam","name":"Sam","login":"two","token":"new-session"}"#;
+const ALEX: &str = r#"{"id":"alex","name":"Alex","login":"three","token":"alex-session"}"#;
+const ENDPOINT: &str = "https://cycling.computer/api/phone/rides";
 const NOW_MS: f64 = 1_795_500_720_000.0;
 
 /// A FIT file: a header, `n` bytes of records and a CRC trailer.
@@ -37,9 +41,7 @@ fn ride(id: &'static str, ride: u32, start: i64, fit: Vec<u8>) -> Ride {
 #[derive(Default)]
 struct Bike {
     rides: Vec<Ride>,
-    refuse_workout: bool,
     refuse_time: bool,
-    workout: Option<Vec<u8>>,
     heard: Vec<String>,
     /// The sync revision it publishes, and what the phone wrote back.
     revision: u32,
@@ -52,14 +54,10 @@ struct Bike {
     cut_fit: bool,
     /// What `/api/synced` answers instead of checking the receipt.
     confirm_status: Option<&'static str>,
-    /// `GET /api/workouts` answers with a body that does not read.
-    garbled_today: bool,
     /// The recorder is busy: every route but the status answers 503 `ride`.
     riding: bool,
     /// The request that starts a ride, as `METHOD /path` begins.
     ride_from: Option<&'static str>,
-    /// Workout pushes answered busy, with a Retry-After.
-    workout_busy: u32,
     /// Rides whose FIT file takes longer than a wake: the channel ends under
     /// the download unless the app is on screen.
     too_long: Vec<&'static str>,
@@ -81,7 +79,6 @@ impl Bike {
     fn serve(&mut self, plain: &[u8]) -> Vec<u8> {
         let at = plain.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
         let head = String::from_utf8_lossy(&plain[..at]).into_owned();
-        let body = plain[at + 4..].to_vec();
         let mut line = head.split(' ');
         let (method, path) = (line.next().unwrap().to_string(), line.next().unwrap().to_string());
         self.heard.push(format!("{method} {path}"));
@@ -131,26 +128,13 @@ impl Bike {
                     None => reply("404 Not Found", &[], b"{\"error\":\"not_protected\"}"),
                 }
             }
-            ("PUT", "/api/workouts") if self.refuse_workout => reply("422 Unprocessable Entity", &[], b"{\"error\":\"bad_workout\"}"),
-            ("PUT", "/api/workouts") if self.workout_busy > 0 => {
-                self.workout_busy -= 1;
-                reply("503 Service Unavailable", &retry(), b"{\"error\":\"busy\"}")
-            }
-            ("PUT", "/api/workouts") => {
-                self.workout = Some(body);
-                reply("204 No Content", &[], b"")
-            }
-            ("GET", "/api/workouts") if self.garbled_today => reply("200 OK", &[], b"{\"store\":"),
-            ("GET", "/api/workouts") => reply("200 OK", &[], br#"{"store":"ok","workout":{"name":"Threshold 2x20","minutes":70,"steps":5}}"#),
             _ => panic!("{method} {path}"),
         }
     }
 }
 
-/// The phone: the data source, its secrets and files, the Swift module's
-/// pipe to `bike`, and the cloud.
 #[derive(Clone, Copy)]
-enum CloudPut {
+enum Post {
     NoAnswer,
     Status(u16),
 }
@@ -161,12 +145,7 @@ struct Phone {
     bike: Bike,
     files: HashMap<String, Vec<u8>>,
     refuse: HashMap<String, &'static str>,
-    /// The cloud's workout: its ETag and its codec bytes.
-    cloud_workout: Option<(String, Vec<u8>)>,
-    cloud_status: Option<u16>,
-    /// Background-transfer calls, in order; the phone's log's apart.
     transfers: Vec<Json>,
-    logs: Vec<Json>,
     transfer_error: Option<&'static str>,
     ops: Vec<Json>,
     events: Vec<Json>,
@@ -183,12 +162,11 @@ struct Phone {
     /// The module pairs through the accessory sheet, and iOS holds an accessory.
     sheet: bool,
     accessory: bool,
-    cloud_gets: u32,
-    put_answer: CloudPut,
-    puts: Vec<String>,
-    puts_with_channel_open: Vec<bool>,
+    post_answer: Post,
+    posts: Vec<String>,
+    posts_with_channel_open: Vec<bool>,
     /// How many device requests came before each direct upload.
-    heard_at_put: Vec<usize>,
+    heard_at_post: Vec<usize>,
     in_cloud: HashMap<String, Vec<u8>>,
     /// Writes of the manifest.
     manifest_writes: usize,
@@ -196,8 +174,6 @@ struct Phone {
     clock: f64,
     /// The app is on screen: no wake's time runs out.
     shown: bool,
-    /// How much the bike had heard each time the cloud was asked.
-    heard_at_cloud: Vec<usize>,
 }
 
 fn ok(v: Json) -> Outcome {
@@ -209,10 +185,10 @@ fn failed(why: &str) -> Outcome {
 }
 
 impl Phone {
-    fn new(bike: Bike, token: bool) -> Phone {
+    fn new(bike: Bike, signed_in: bool) -> Phone {
         let mut secrets = vec![(BOND.to_string(), b"bonded".to_vec())];
-        if token {
-            secrets.push((CLOUD_TOKEN.to_string(), b"t0ken".to_vec()));
+        if signed_in {
+            secrets.push((RIDER.to_string(), SAM.as_bytes().to_vec()));
         }
         Phone::with(bike, secrets)
     }
@@ -222,25 +198,20 @@ impl Phone {
             resting: false,
             sheet: false,
             accessory: false,
-            cloud_gets: 0,
-            put_answer: CloudPut::NoAnswer,
-            puts: Vec::new(),
-            puts_with_channel_open: Vec::new(),
-            heard_at_put: Vec::new(),
+            post_answer: Post::NoAnswer,
+            posts: Vec::new(),
+            posts_with_channel_open: Vec::new(),
+            heard_at_post: Vec::new(),
             in_cloud: HashMap::new(),
             manifest_writes: 0,
             clock: NOW_MS,
             shown: false,
-            heard_at_cloud: Vec::new(),
             store: Store::new(Vana::default().grants(), secrets),
             vana: Vana::default(),
             bike,
             files: HashMap::new(),
             refuse: HashMap::new(),
-            cloud_workout: None,
-            cloud_status: None,
             transfers: Vec::new(),
-            logs: Vec::new(),
             transfer_error: None,
             ops: Vec::new(),
             events: vec![json!({ "powered": "on" })],
@@ -444,35 +415,29 @@ impl Phone {
         }
     }
 
-    fn cloud(&mut self, request: &Request) -> Outcome {
-        assert!(request.headers.iter().any(|(k, v)| k == "Authorization" && v.starts_with("Bearer ")));
-        if request.method == "PUT" {
-            return self.put(request);
-        }
-        assert_eq!(request.url, "https://sync.cycling.computer/v1/workout");
-        self.cloud_gets += 1;
-        self.heard_at_cloud.push(self.bike.heard.len());
-        if let Some(status) = self.cloud_status {
-            return Outcome::Response(Response { status, headers: Vec::new(), body: Vec::new() });
-        }
-        Outcome::Response(match &self.cloud_workout {
-            Some((etag, codec)) => Response { status: 200, headers: vec![("ETag".into(), etag.clone())], body: codec.clone() },
-            None => Response { status: 204, headers: Vec::new(), body: Vec::new() },
-        })
+    fn check_headers<'a>(&self, headers: impl Iterator<Item = (&'a str, &'a str)>) {
+        let account: Json = serde_json::from_str(self.store.get(RIDER).expect("signed in")).unwrap();
+        let bearer = format!("Bearer {}", account["token"].as_str().unwrap());
+        let headers: HashMap<_, _> = headers.collect();
+        assert_eq!(headers.get("Authorization"), Some(&bearer.as_str()));
+        assert_eq!(headers.get("Content-Type"), Some(&"application/octet-stream"));
     }
 
-    fn put(&mut self, request: &Request) -> Outcome {
+    fn post(&mut self, request: &Request) -> Outcome {
+        assert_eq!(request.url, ENDPOINT);
+        assert_eq!(request.method, "POST");
+        self.check_headers(request.headers.iter().map(|(name, value)| (name.as_str(), value.as_str())));
         assert!(request.body.is_empty() && request.timeout_ms.is_some());
         let file = request.body_from.as_ref().expect("a ride goes up from its file");
-        self.puts.push(request.url.clone());
-        self.puts_with_channel_open.push(self.channel != 0);
-        self.heard_at_put.push(self.bike.heard.len());
-        let CloudPut::Status(status) = self.put_answer else {
+        self.posts.push(file.path.clone());
+        self.posts_with_channel_open.push(self.channel != 0);
+        self.heard_at_post.push(self.bike.heard.len());
+        let Post::Status(status) = self.post_answer else {
             return Outcome::Failed { kind: FailureKind::Network, message: "The network connection was lost.".into() };
         };
         if (200..300).contains(&status) {
             assert_eq!((file.start, file.end), (0, None));
-            self.in_cloud.insert(request.url.clone(), self.files[&file.path].clone());
+            self.in_cloud.insert(file.path.clone(), self.files[&file.path].clone());
         }
         Outcome::Response(Response { status, headers: Vec::new(), body: Vec::new() })
     }
@@ -496,11 +461,15 @@ impl Phone {
             self.storage(payload)
         } else if request.is_native() {
             let body: Json = serde_json::from_slice(&request.body).unwrap();
-            let log = body["args"]["id"].as_str().is_some_and(|id| id.starts_with("log:"));
-            if body.get("extension").is_some() && log {
-                self.logs.push(body.clone());
-                ok(json!({ "id": body["args"]["id"], "result": "" }))
-            } else if body.get("extension").is_some() {
+            if body.get("extension").is_some() {
+                if body["send"] == "backgroundFetch" {
+                    let upload = &body["args"]["requests"][0];
+                    assert_eq!(upload["url"], ENDPOINT);
+                    assert_eq!(upload["method"], "POST");
+                    assert!(upload["bodyFrom"].as_str().unwrap().ends_with(".fit"));
+                    let headers = upload["headers"].as_array().unwrap();
+                    self.check_headers(headers.iter().map(|h| (h["name"].as_str().unwrap(), h["value"].as_str().unwrap())));
+                }
                 self.transfers.push(body.clone());
                 match self.transfer_error {
                     Some(e) if body["send"] == "backgroundFetch" => ok(json!({ "error": e })),
@@ -510,7 +479,7 @@ impl Phone {
                 self.swift(&body)
             }
         } else {
-            self.cloud(request)
+            self.post(request)
         }
     }
 
@@ -551,11 +520,8 @@ impl Phone {
         v
     }
 
-    /// A background fetch ended with these HTTP statuses.
-    fn landed(&mut self, id: &str, statuses: &[u16]) -> View {
-        let ok = !statuses.is_empty() && statuses.iter().all(|s| (200..300).contains(s));
-        let statuses = Value::list(statuses.iter().map(|s| Value::Number(f64::from(*s))).collect());
-        self.settle("uploaded", &[Value::str(id), Value::Bool(ok), statuses])
+    fn landed(&mut self, id: &str, status: u16) -> View {
+        self.settle("uploaded", &[Value::str(id), Value::Number(f64::from(status))])
     }
 
     fn device(&mut self) -> View {
@@ -595,7 +561,7 @@ fn two_rides() -> Bike {
 
 fn kept(m: &Manifest, name: &str) -> (Option<u32>, bool) {
     match &m.rides[name] {
-        RideEntry::Kept { confirm, uploaded, .. } => (confirm.map(|r| r.receipt), *uploaded),
+        RideEntry::Kept { confirm, recorded, .. } => (confirm.map(|r| r.receipt), *recorded),
         other => panic!("{name} not kept: {other:?}"),
     }
 }
@@ -609,12 +575,11 @@ fn a_pass_keeps_each_ride_once_confirms_its_receipt_and_uploads_it() {
     assert_eq!(phone.heard("POST /api/synced?activity=i0-16&receipt=7&crc=48879"), 1, "{:?}", phone.bike.heard);
     assert_eq!(phone.heard("POST /api/synced"), 1, "a durable ride needs no receipt");
     assert_eq!(kept(&phone.manifest(), "ride16-1795400000"), (None, false));
-    assert_eq!(phone.uploads(), ["ride:0:ride16-1795400000", "ride:0:ride17-1795500720"]);
+    assert_eq!(phone.uploads(), ["domain:one:ride16-1795400000", "domain:one:ride17-1795500720"]);
     let upload = &phone.transfers[0]["args"]["requests"][0];
-    assert_eq!(upload["url"], "https://sync.cycling.computer/v1/rides/ride16-1795400000.fit");
-    assert_eq!(upload["method"], "PUT");
-    assert_eq!(upload["bodyFrom"], "app:/data/ride-ride16-1795400000.fit");
-    assert_eq!(upload["headers"][0]["value"], "Bearer t0ken");
+    assert_eq!(upload["bodyFrom"], RIDE16);
+    assert_eq!(v.rider, "Sam");
+    assert!(!v.expired);
     assert_eq!((v.connection.as_str(), v.line.as_str()), ("connected", "Synced 06:12"));
     assert_eq!(v.rides, "2 on phone · 2 uploading");
     assert!(v.connected && !v.failed);
@@ -671,11 +636,9 @@ fn a_ride_the_device_refuses_is_skipped_and_the_rest_still_syncs() {
     let mut bike = two_rides();
     bike.rides[0].refused = Some(("422 Unprocessable Entity", "no_clock"));
     let mut phone = Phone::new(bike, true);
-    phone.cloud_workout = Some(("\"a\"".into(), b"VW".to_vec()));
     let v = phone.near().pass();
     assert_eq!(phone.manifest().rides["ride16-1795400000"], RideEntry::Refused { why: "no_clock".into() });
     assert_eq!(kept(&phone.manifest(), "ride17-1795500720"), (None, false), "the next ride still syncs");
-    assert_eq!(phone.bike.workout.as_deref(), Some(&b"VW"[..]), "the workout still goes");
     assert_eq!((v.line.as_str(), v.failed), ("Synced 06:12", false));
     assert_eq!(v.rides, "1 on phone · 1 uploading · 1 skipped");
 
@@ -689,69 +652,21 @@ fn a_ride_the_device_refuses_is_skipped_and_the_rest_still_syncs() {
 }
 
 #[test]
-fn a_workout_the_device_refuses_is_skipped_and_the_revision_still_acked() {
-    let mut phone = Phone::new(Bike { refuse_workout: true, ..Bike::default() }, true);
-    phone.cloud_workout = Some(("\"a\"".into(), b"VW".to_vec()));
-    let v = phone.near().pass();
-    assert_eq!(v.workout, "Refused by the bike computer");
-    assert!(!v.failed);
-    assert_eq!(phone.bike.acked, Some(phone.bike.revision));
-    for _ in 0..PASSES_PER_REFUSAL + 1 {
-        phone.pass();
-    }
-    assert_eq!(phone.heard("PUT /api/workouts"), PASSES_PER_REFUSAL as usize, "bounded per ETag");
-    phone.bike.refuse_workout = false;
-    phone.cloud_workout = Some(("\"b\"".into(), b"VW2".to_vec()));
-    let v = phone.pass();
-    assert_eq!(v.workout, "Threshold 2x20 on bike", "a new workout is tried afresh");
-}
-
-#[test]
-fn the_workout_goes_to_the_bike_once_per_etag() {
-    let mut phone = Phone::new(Bike::default(), true);
-    let v = phone.near().pass();
-    assert_eq!(phone.heard("PUT /api/workouts"), 0, "the cloud has none");
-    assert_eq!(v.workout, "None from the cloud");
-    let codec = vec![b'V', b'W', 1, 0, 0xff, 0x80];
-    phone.cloud_workout = Some(("\"a\"".into(), codec.clone()));
-    let v = phone.pass();
-    assert_eq!(phone.bike.workout.as_ref(), Some(&codec), "the codec bytes, unchanged");
-    assert_eq!(v.workout, "Threshold 2x20 on bike");
-    phone.pass();
-    assert_eq!(phone.heard("PUT /api/workouts"), 1);
-    phone.cloud_workout = Some(("\"b\"".into(), codec));
-    phone.pass();
-    assert_eq!(phone.heard("PUT /api/workouts"), 2);
-}
-
-#[test]
-fn a_cloud_that_refuses_the_token_says_so() {
-    let mut phone = Phone::new(Bike::default(), true);
-    phone.cloud_status = Some(401);
-    let v = phone.near().pass();
-    assert!(v.failed);
-    assert_eq!(v.line, "The cloud refused this iPhone. Open the link from cycling.computer again.");
-    phone.cloud_status = Some(503);
-    let v = phone.pass();
-    assert_eq!((v.line.as_str(), v.failed), ("Synced 06:12", false), "an unreachable cloud is no failure; the next pass asks again");
-}
-
-#[test]
 fn an_upload_that_lands_is_marked_and_retired_and_one_that_fails_starts_again() {
     let mut phone = Phone::new(two_rides(), true);
     phone.near().pass();
-    let v = phone.settle("uploaded", &[Value::str("ride:0:ride16-1795400000"), Value::Bool(true)]);
+    let v = phone.landed("domain:one:ride16-1795400000", 201);
     assert_eq!(v.rides, "2 on phone · 1 uploading");
     assert_eq!(kept(&phone.manifest(), "ride16-1795400000"), (None, true));
     assert_eq!(phone.transfers.last().unwrap()["send"], "retireBackgroundFetch");
-    assert_eq!(phone.transfers.last().unwrap()["args"]["id"], "ride:0:ride16-1795400000");
+    assert_eq!(phone.transfers.last().unwrap()["args"]["id"], "domain:one:ride16-1795400000");
 
-    phone.run("uploaded", &[Value::str("ride:0:ride17-1795500720"), Value::Bool(false)]).unwrap();
+    phone.landed("domain:one:ride17-1795500720", 0);
     assert_eq!(kept(&phone.manifest(), "ride17-1795500720"), (None, false));
     phone.run("upload", &[]).unwrap();
-    assert_eq!(phone.uploads(), ["ride:0:ride16-1795400000", "ride:0:ride17-1795500720", "ride:0:ride17-1795500720"]);
-    let v = phone.settle("uploaded", &[Value::str("ride:0:ride17-1795500720"), Value::Bool(true)]);
-    assert_eq!(v.rides, "2 on phone · all in cloud");
+    assert_eq!(phone.uploads(), ["domain:one:ride16-1795400000", "domain:one:ride17-1795500720", "domain:one:ride17-1795500720"]);
+    let v = phone.landed("domain:one:ride17-1795500720", 201);
+    assert_eq!(v.rides, "2 on phone · synced");
 }
 
 /// An earlier build's trace upload lands under an id this build does not
@@ -760,7 +675,7 @@ fn an_upload_that_lands_is_marked_and_retired_and_one_that_fails_starts_again() 
 fn an_upload_this_build_does_not_know_is_retired() {
     let mut phone = Phone::new(two_rides(), true);
     phone.near().pass();
-    phone.settle("uploaded", &[Value::str("trace:0:000008-cb3576aa"), Value::Bool(true)]);
+    phone.landed("trace:0:000008-cb3576aa", 201);
     assert_eq!(phone.transfers.last().unwrap()["send"], "retireBackgroundFetch");
     assert_eq!(phone.transfers.last().unwrap()["args"]["id"], "trace:0:000008-cb3576aa");
 }
@@ -779,14 +694,14 @@ fn an_upload_that_did_not_start_is_tried_again_without_a_relaunch() {
 }
 
 #[test]
-fn without_a_cloud_token_the_rides_stay_on_the_phone() {
+fn signed_out_rides_wait_on_the_phone_until_sign_in() {
     let mut phone = Phone::new(two_rides(), false);
     let v = phone.near().pass();
     assert!(phone.uploads().is_empty());
-    assert_eq!(v.rides, "2 on phone · cloud not connected");
-    assert_eq!(v.workout, "Cloud not connected");
-    let Ok(Answer::Now(_)) = phone.run("cloud", &[Value::str(" t0ken ")]) else { panic!() };
-    assert_eq!(phone.store.get(CLOUD_TOKEN), Some("t0ken"));
+    assert_eq!(v.rides, "2 on phone · sign in to sync");
+    assert!(phone.posts.is_empty());
+    assert_eq!(phone.settle("account", &[Value::str(SAM)]).rider, "Sam");
+    assert_eq!(phone.store.get(RIDER), Some(SAM));
     phone.run("upload", &[]).unwrap();
     assert_eq!(phone.uploads().len(), 2);
 }
@@ -797,6 +712,7 @@ fn a_manifest_that_does_not_read_is_kept_aside_before_a_new_one_replaces_it() {
     phone.files.insert(MANIFEST.into(), b"{not json".to_vec());
     phone.near().pass();
     assert_eq!(phone.files[MANIFEST_BAD], b"{not json");
+    assert_eq!(phone.uploads().len(), 2, "the fresh manifest binds to the signed-in rider");
     assert_eq!(phone.manifest().rides.len(), 2);
 }
 
@@ -808,7 +724,7 @@ fn a_manifest_an_earlier_build_kept_traces_in_still_reads() {
     phone.near().pass();
     assert!(!phone.files.contains_key(MANIFEST_BAD));
     assert_eq!(phone.manifest().rides.len(), 2);
-    assert!(phone.uploads().iter().all(|u| u.starts_with("ride:")), "{:?}", phone.uploads());
+    assert!(phone.uploads().iter().all(|u| u.starts_with("domain:")), "{:?}", phone.uploads());
     assert!(!String::from_utf8_lossy(&phone.files[MANIFEST]).contains("traces"));
 }
 
@@ -963,17 +879,6 @@ fn a_skip_an_earlier_build_kept_is_tried_again() {
 }
 
 #[test]
-fn a_pushed_workout_whose_name_does_not_read_back_is_not_pushed_again() {
-    let mut phone = Phone::new(Bike { garbled_today: true, ..Bike::default() }, true);
-    phone.cloud_workout = Some(("\"a\"".into(), b"VW".to_vec()));
-    phone.near().pass();
-    phone.remind().pass();
-    let v = phone.remind().pass();
-    assert_eq!(phone.heard("PUT /api/workouts"), 1, "the PUT took it");
-    assert_eq!((v.workout.as_str(), v.failed), ("Workout on bike", false));
-}
-
-#[test]
 fn a_busy_ride_download_or_receipt_waits_out_a_backoff_and_the_pass_still_acks() {
     let mut phone = Phone::new(Bike { fit_busy: 1, ..two_rides() }, true);
     phone.near().pass();
@@ -1004,24 +909,79 @@ fn names_the_device_sends_that_are_not_plain_file_names_are_left_alone() {
 }
 
 #[test]
-fn another_cloud_account_gets_every_file_and_the_old_accounts_fetches_do_not_count() {
+fn another_rider_does_not_receive_existing_rides_even_if_their_uploads_are_pending() {
     let mut phone = Phone::new(two_rides(), true);
     phone.near().pass();
-    phone.settle("uploaded", &[Value::str("ride:0:ride16-1795400000"), Value::Bool(true)]);
-    assert!(kept(&phone.manifest(), "ride16-1795400000").1);
-    let Ok(Answer::Now(_)) = phone.run("cloud", &[Value::str("n3w")]) else { panic!("the token is taken") };
-    let m = phone.manifest();
-    assert_eq!((kept(&m, "ride16-1795400000").1, kept(&m, "ride17-1795500720").1), (false, false), "the new account has neither");
-    let sent: Vec<_> = phone.transfers.iter().filter(|t| t["send"] == "backgroundFetch").skip(2).collect();
-    assert_eq!(sent.len(), 2);
-    assert!(sent.iter().all(|t| t["args"]["requests"][0]["headers"][0]["value"] == "Bearer n3w"));
+    phone.landed("domain:one:ride16-1795400000", 201);
+    assert_eq!(phone.settle("account", &[]).rider, "");
+    assert!(phone.store.get(RIDER).is_none());
+    phone.relaunch();
+    phone.settle("upload", &[]);
+    assert_eq!((phone.uploads().len(), phone.posts.len()), (2, 2));
 
-    phone.settle("uploaded", &[Value::str("ride:0:ride17-1795500720"), Value::Bool(true)]);
-    assert!(!kept(&phone.manifest(), "ride17-1795500720").1, "the old token's fetch is not in the new account");
-    phone.run("upload", &[]).unwrap();
-    assert_eq!(phone.transfers.iter().rfind(|t| t["send"] == "backgroundFetch").unwrap()["args"]["id"], "ride:1:ride17-1795500720");
-    phone.settle("uploaded", &[Value::str("ride:1:ride17-1795500720"), Value::Bool(true)]);
-    assert!(kept(&phone.manifest(), "ride17-1795500720").1);
+    let switched = phone.settle("account", &[Value::str(ALEX)]);
+    assert_eq!((switched.rider.as_str(), switched.rides.as_str()), ("Alex", "None yet"));
+    phone.settle("upload", &[]);
+    assert_eq!((phone.uploads().len(), phone.posts.len()), (2, 2));
+    phone.landed("domain:one:ride17-1795500720", 401);
+    assert!(!phone.device().expired, "an old rejection cannot expire the new login");
+    phone.bike.rides.push(ride("i0-18", 18, 1_795_600_000, fit(500, 987)));
+    phone.ride_ends().pass();
+    assert_eq!(phone.uploads()[2..], ["domain:three:ride18-1795600000"]);
+    assert_eq!(phone.posts[2..], ["app:/data/ride-ride18-1795600000.fit"]);
+
+    phone.settle("account", &[Value::str(SAM_AGAIN)]);
+    phone.settle("upload", &[]);
+    assert_eq!(phone.uploads()[3..], ["domain:two:ride17-1795500720"]);
+    assert_eq!(phone.posts[3..], [RIDE17]);
+    assert!(kept(&phone.manifest(), "ride16-1795400000").1);
+}
+
+#[test]
+fn an_account_change_during_a_pull_does_not_redirect_the_ride() {
+    let mut phone = Phone::new(two_rides(), true);
+    phone.near();
+    let mut answer = phone.vana.answer(&mut phone.store, "pass", &[]);
+    while phone.heard("GET /api/activities/i0-16.fit") == 0 {
+        let Ok(Answer::Later(request)) = &answer else { panic!("no FIT request") };
+        let outcome = phone.outcome(request);
+        if phone.heard("GET /api/activities/i0-16.fit") != 0 {
+            phone.settle("account", &[Value::str(ALEX)]);
+        }
+        answer = phone.vana.parse(&mut phone.store, "pass", &[], outcome);
+    }
+    phone.drive("pass", &[], answer).unwrap();
+    phone.relaunch();
+    phone.settle("upload", &[]);
+    assert!(phone.uploads().is_empty());
+    assert!(phone.posts.is_empty());
+    phone.settle("account", &[Value::str(SAM_AGAIN)]);
+    phone.settle("upload", &[]);
+    assert_eq!(phone.posts, [RIDE16, RIDE17]);
+}
+
+#[test]
+fn a_legacy_upload_receipt_cannot_skip_a_fit_or_claim_it_for_a_second_rider() {
+    let mut phone = Phone::new(Bike::default(), false);
+    let earlier = json!({
+        "rides": {"ride16-1795400000": {"state":"kept","id":"i0-16","confirm":null,"uploaded":true}},
+        "account": 0, "refused_token": 0,
+    });
+    let bytes = fit(3000, 0xbeef);
+    phone.files.insert(MANIFEST.into(), earlier.to_string().into_bytes());
+    phone.files.insert(RIDE16.into(), bytes.clone());
+    phone.landed("ride:0:ride16-1795400000", 200);
+    assert!(!kept(&phone.manifest(), "ride16-1795400000").1);
+    phone.settle("account", &[Value::str(SAM)]);
+    phone.post_answer = Post::Status(201);
+    phone.settle("upload", &[]);
+    assert_eq!(phone.in_cloud[RIDE16], bytes);
+    assert!(kept(&phone.manifest(), "ride16-1795400000").1);
+    assert!(!String::from_utf8_lossy(&phone.files[MANIFEST]).contains("signed-session"));
+    phone.relaunch();
+    phone.settle("account", &[Value::str(ALEX)]);
+    phone.settle("upload", &[]);
+    assert_eq!(phone.posts, [RIDE16]);
 }
 
 /// A screen that shows while a pass ends, past its plan, still gets its channel.
@@ -1096,7 +1056,7 @@ fn forgetting_the_bike_computer_keeps_the_rides_on_the_phone() {
 
 #[test]
 fn through_the_accessory_sheet_vana_offers_it_and_set_up_pairs_with_no_pair_again() {
-    let mut phone = Phone::with(two_rides(), vec![(CLOUD_TOKEN.to_string(), b"t0ken".to_vec())]);
+    let mut phone = Phone::with(two_rides(), vec![(RIDER.to_string(), SAM.as_bytes().to_vec())]);
     phone.sheet = true;
     let v = phone.device();
     assert_eq!(phone.op("offer").len(), 1, "opened unpaired, VANA offers the sheet");
@@ -1140,7 +1100,7 @@ fn through_the_sheet_pair_again_removes_the_accessory_then_offers_it() {
 
 #[test]
 fn a_new_iphone_pairs_on_the_first_link_and_then_syncs() {
-    let mut phone = Phone::with(two_rides(), vec![(CLOUD_TOKEN.to_string(), b"t0ken".to_vec())]);
+    let mut phone = Phone::with(two_rides(), vec![(RIDER.to_string(), SAM.as_bytes().to_vec())]);
     let v = phone.device();
     assert_eq!((v.paired, v.line.as_str()), (false, "Bring the bike computer close and keep VANA open."));
     phone.linked = true;
@@ -1309,11 +1269,7 @@ fn abandon(phone: &mut Phone, source: &str, args: &[Value], heard: usize) {
     let mut answer = phone.vana.answer(&mut phone.store, source, args);
     while phone.bike.heard.len() < heard {
         let Ok(Answer::Later(request)) = &answer else { panic!("{source} ended before {heard} requests") };
-        let outcome = match &request.storage {
-            Some(payload) => phone.storage(&payload.clone()),
-            None if request.is_native() => phone.swift(&serde_json::from_slice(&request.body).unwrap()),
-            None => phone.cloud(&request.clone()),
-        };
+        let outcome = phone.outcome(request);
         answer = phone.vana.parse(&mut phone.store, source, args, outcome);
     }
 }
@@ -1357,9 +1313,8 @@ fn a_reconnect_after_a_let_go_pass_opens_a_channel_on_the_first_reminder() {
     assert_eq!(phone.bike.acked, Some(phone.bike.revision));
 }
 
-/// The log keeps what happened across launches and goes to the cloud after each pass.
 #[test]
-fn the_log_says_what_each_pass_did_and_reaches_the_cloud() {
+fn the_log_stays_on_the_phone_across_launches() {
     let mut phone = Phone::new(two_rides(), true);
     phone.near();
     phone.settle("pass", &[Value::str("wake")]);
@@ -1368,20 +1323,15 @@ fn the_log_says_what_each_pass_did_and_reaches_the_cloud() {
     for want in ["link connected", "revision 0", "channel 1 opened", "pass wake", "open a channel", "list rides", "ack ", "pass end: complete; acked", "note wake vanalink"] {
         assert!(lines.iter().any(|l| l.contains(want)), "{want} in {lines:?}");
     }
-    let sent = &phone.logs[0]["args"]["requests"][0];
-    assert_eq!(sent["url"], "https://sync.cycling.computer/v1/logs/phone.jsonl");
-    assert_eq!(sent["bodyFrom"], super::diag::FILE);
-    assert_eq!(phone.logs.len(), 1, "the note does not send the log again while it is on its way");
+    assert_eq!(phone.uploads().len(), 2, "only the FIT files are sent");
+    assert!(!lines.iter().any(|line| line.contains("signed-session")));
     let kept = String::from_utf8(phone.files[super::diag::FILE].clone()).unwrap();
     assert!(kept.lines().all(|l| serde_json::from_str::<Json>(l).is_ok()));
 
-    phone.settle("uploaded", &[Value::str("log:phone"), Value::Bool(true)]);
     phone.relaunch();
     phone.settle("pass", &[Value::str("wake")]);
     let lines = phone.vana.log.lines();
     assert!(lines.iter().filter(|l| l.starts_with("pass end")).count() >= 2, "the earlier launch's lines are kept: {lines:?}");
-    let sends = phone.logs.iter().filter(|l| l["send"] == "backgroundFetch").count();
-    assert_eq!(sends, 2, "sent again once the first landed and was retired");
 }
 
 #[test]
@@ -1415,21 +1365,6 @@ fn a_pass_cut_short_resumes_on_the_devices_reminder() {
     assert_eq!(phone.files["app:/data/ride-ride17-1795500720.fit"], phone.bike.rides[1].fit);
     assert_eq!(phone.bike.acked, Some(phone.bike.revision));
     assert_eq!(phone.manifest().acked, Some(phone.bike.revision));
-}
-
-#[test]
-fn a_new_cloud_workout_opens_a_channel_for_it_alone() {
-    let mut phone = Phone::new(two_rides(), true);
-    phone.near().pass();
-    let lists = phone.heard("GET /api/activities");
-    phone.cloud_workout = Some(("\"b\"".into(), b"VW2".to_vec()));
-    let v = phone.pass();
-    assert_eq!(phone.channels(), 2);
-    assert_eq!(phone.bike.workout.as_deref(), Some(&b"VW2"[..]));
-    assert_eq!(phone.heard("GET /api/activities"), lists, "the rides are not asked for again");
-    assert_eq!(v.workout, "Threshold 2x20 on bike");
-    phone.pass();
-    assert_eq!(phone.channels(), 2, "the same ETag opens nothing");
 }
 
 #[test]
@@ -1503,10 +1438,6 @@ fn the_swift_pipe_tells_a_fresh_data_module_where_the_link_stands() {
     assert!(!introduce.contains("closeChannel"), "a second fresh request must not close the channel the first opened");
 }
 
-fn log_sends(phone: &Phone) -> usize {
-    phone.logs.iter().filter(|l| l["send"] == "backgroundFetch").count()
-}
-
 #[test]
 fn a_pass_that_ran_its_plan_acks_while_rides_wait_and_wakes_before_the_backoff_cost_nothing() {
     let mut phone = Phone::new(Bike { cut_fit: true, ..two_rides() }, true);
@@ -1515,64 +1446,39 @@ fn a_pass_that_ran_its_plan_acks_while_rides_wait_and_wakes_before_the_backoff_c
     assert!(!phone.reminds(), "so the device stops waking a locked phone");
     assert!(matches!(phone.manifest().rides["ride16-1795400000"], RideEntry::Waiting(_)), "the ride waits, kept on the device without its receipt");
 
-    let (channels, heard, writes, logs) = (phone.channels(), phone.bike.heard.len(), phone.manifest_writes, log_sends(&phone));
+    let (channels, heard, writes) = (phone.channels(), phone.bike.heard.len(), phone.manifest_writes);
     let last = phone.manifest().last_sync_ms;
     for _ in 0..20 {
         phone.later(1000.0).pass();
     }
     assert_eq!((phone.channels(), phone.bike.heard.len()), (channels, heard), "a wake before the backoff ends costs no channel and no request");
     assert_eq!((phone.manifest_writes, phone.manifest().last_sync_ms), (writes, last), "nor a write of the record");
-    assert_eq!(log_sends(&phone), logs, "nor an upload of the log");
 
     phone.later(BACKOFF_MS[0]).pass();
     assert_eq!(phone.heard("GET /api/activities/i0-16.fit"), 2, "the phone's own schedule pulls a due ride, no reminder needed");
 }
 
 #[test]
-fn a_workout_the_device_holds_off_is_pushed_once_it_can_take_it() {
-    let mut phone = Phone::new(Bike::default(), true);
-    phone.near().pass();
-    phone.bike.riding = true;
-    phone.cloud_workout = Some(("\"w1\"".into(), b"VW".to_vec()));
-    for _ in 0..4 {
-        phone.later(60_000.0).pass();
-    }
-    assert!(phone.manifest().workout_refused.is_none(), "a ride holding the device off is no refusal");
-    phone.bike.riding = false;
-    let v = phone.ride_ends().pass();
-    assert_eq!(phone.bike.workout.as_deref(), Some(&b"VW"[..]));
-    assert_eq!(v.workout, "Threshold 2x20 on bike");
-
-    let mut phone = Phone::new(Bike { workout_busy: 2, ..Bike::default() }, true);
-    phone.cloud_workout = Some(("\"w1\"".into(), b"VW".to_vec()));
-    phone.near().pass();
-    assert_eq!(phone.heard("PUT /api/workouts"), 3, "a busy device is asked again after each Retry-After");
-    assert_eq!(phone.bike.workout.as_deref(), Some(&b"VW"[..]));
-}
-
-#[test]
-fn an_old_accounts_fetch_that_ends_after_a_relaunch_does_not_count_for_the_new_one() {
+fn an_old_sessions_upload_that_ends_after_a_relaunch_does_not_count_for_the_new_login() {
     let mut phone = Phone::new(two_rides(), true);
     phone.near().pass();
     let old = phone.uploads().into_iter().find(|u| u.contains("ride17")).unwrap();
-    phone.transfer_error = Some("TypeError: already fetching");
-    let Ok(Answer::Now(_)) = phone.run("cloud", &[Value::str("n3w")]) else { panic!("the token is taken") };
+    phone.settle("account", &[Value::str(SAM_AGAIN)]);
     phone.relaunch();
-    phone.transfer_error = None;
-    phone.settle("uploaded", &[Value::str(&old), Value::Bool(true)]);
-    assert!(!kept(&phone.manifest(), "ride17-1795500720").1, "the old token's fetch is not in the new account, relaunch or not");
+    phone.landed(&old, 201);
+    assert!(!kept(&phone.manifest(), "ride17-1795500720").1, "the previous session cannot mark the new login's upload as done");
 
     phone.run("upload", &[]).unwrap();
     let new = phone.uploads().into_iter().rfind(|u| u.contains("ride17")).unwrap();
     assert_ne!(new, old);
-    phone.settle("uploaded", &[Value::str(&new), Value::Bool(true)]);
+    phone.landed(&new, 201);
     assert!(kept(&phone.manifest(), "ride17-1795500720").1);
 }
 
 #[test]
 fn the_rides_come_and_the_revision_is_acked_whether_or_not_the_cloud_answers() {
     let mut phone = Phone::new(two_rides(), true);
-    phone.cloud_status = Some(503);
+    phone.post_answer = Post::Status(503);
     phone.near().pass();
     assert_eq!((phone.bike.acked, phone.manifest().rides.len()), (Some(phone.bike.revision), 2));
 
@@ -1587,24 +1493,6 @@ fn a_ride_waiting_out_a_backoff_is_due_when_the_clock_moves_back() {
     phone.near().pass();
     phone.later(-86_400_000.0).pass();
     assert_eq!(phone.heard("GET /api/activities/i0-16.fit"), 2, "a wait that ends further off than any wait is over");
-}
-
-#[test]
-fn a_wake_sends_the_log_only_once_it_grew_and_at_most_every_few_minutes() {
-    let mut phone = Phone::new(two_rides(), true);
-    phone.near().pass();
-    assert_eq!(log_sends(&phone), 1, "a pass that asked the device something sends the log");
-    phone.settle("uploaded", &[Value::str("log:phone"), Value::Bool(true)]);
-    for _ in 0..4 {
-        phone.later(60_000.0).settle("note", &[Value::str("wake vanalink")]);
-        phone.pass();
-    }
-    assert_eq!(log_sends(&phone), 1, "resting passes and wakes within minutes send nothing");
-    phone.later(super::diag::SHIP_EVERY_MS);
-    for _ in 0..super::diag::SHIP_GROWTH {
-        phone.settle("note", &[Value::str("wake vanalink")]);
-    }
-    assert_eq!(log_sends(&phone), 2, "the grown log goes once");
 }
 
 /// The phone's log showed each locked wake start 30 s before its pass
@@ -1622,10 +1510,10 @@ fn a_wake_is_logged_at_its_own_time_not_the_last_reply_before_the_app_slept() {
     assert_eq!(at("open a channel"), Some(phone.clock));
 
     let landed = phone.clock;
-    phone.later(3_600_000.0).landed("ride:0:ride16-1795400000", &[200]);
+    phone.later(3_600_000.0).landed("domain:one:ride16-1795400000", 200);
     phone.later(3_600_000.0).ride_ends().pass();
     let kept: Vec<Json> = String::from_utf8(phone.vana.log.bytes()).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-    let line = kept.iter().find(|l| l["what"].as_str().unwrap().starts_with("uploaded ride:0:ride16")).unwrap();
+    let line = kept.iter().find(|l| l["what"].as_str().unwrap().starts_with("uploaded domain:one:ride16")).unwrap();
     assert_eq!(line["t"], landed, "a call that read no clock keeps the last reply's time, not a later wake's");
 }
 
@@ -1659,22 +1547,12 @@ fn a_ride_too_long_for_a_wake_goes_last_waits_out_a_backoff_and_comes_once_the_a
 }
 
 #[test]
-fn a_pass_pulls_from_the_bike_computer_before_it_asks_the_cloud() {
-    let mut phone = Phone::new(two_rides(), true);
-    phone.cloud_workout = Some(("\"a\"".into(), b"VW".to_vec()));
-    phone.near().pass();
-    let before = &phone.bike.heard[..phone.heard_at_cloud[0]];
-    assert!(before.iter().any(|h| h == "GET /api/activities/f12-17.fit"), "the cloud was asked after only {before:?}");
-    assert_eq!(phone.bike.workout.as_deref(), Some(&b"VW"[..]), "the workout still goes");
-    assert_eq!(phone.bike.acked, Some(phone.bike.revision));
-}
-
-#[test]
 fn no_receipt_goes_out_for_a_ride_the_manifest_did_not_save() {
     let mut phone = Phone::new(two_rides(), true);
     phone.refuse.insert(format!("fs.atomicWriteFile {MANIFEST}"), "ENOSPC");
     phone.near().pass();
     assert_eq!(phone.heard("POST /api/synced"), 0, "the device keeps a ride the phone may not have recorded");
+    assert!(phone.uploads().is_empty() && phone.posts.is_empty(), "persist ownership before sending a ride");
     phone.refuse.clear();
     phone.ride_ends().pass();
     assert_eq!(phone.heard("POST /api/synced?activity=i0-16&receipt=7"), 1, "quoted once the record is saved");
@@ -1686,27 +1564,25 @@ fn a_file_the_cloud_refuses_waits_out_a_backoff_and_a_refused_token_is_said_once
     let mut phone = Phone::new(two_rides(), true);
     phone.near().pass();
     assert_eq!(phone.uploads().len(), 2);
-    let v = phone.landed("ride:0:ride16-1795400000", &[413]);
-    assert!(v.line.starts_with("The cloud refused a file (413)."), "{}", v.line);
+    let v = phone.landed("domain:one:ride16-1795400000", 413);
+    assert!(v.line.starts_with("Could not sync a ride (413)."), "{}", v.line);
     phone.pass();
     assert_eq!(phone.uploads().len(), 2, "a refused file is not sent again at once");
     phone.later(BACKOFF_MS[0]).pass();
     assert_eq!(phone.uploads().len(), 3, "it is sent again once its wait ends");
 
-    const TOKEN: &str = "The cloud refused this iPhone. Open the link from cycling.computer again.";
-    let v = phone.landed("ride:0:ride17-1795500720", &[401]);
+    const TOKEN: &str = "Sign in again to sync rides.";
+    let v = phone.landed("domain:one:ride17-1795500720", 401);
     assert_eq!((v.line.as_str(), v.failed), (TOKEN, true));
-    phone.landed("ride:0:ride16-1795400000", &[401]);
+    phone.landed("domain:one:ride16-1795400000", 401);
     phone.relaunch();
     assert_eq!(phone.device().line, TOKEN, "said until a new token comes, across a relaunch");
-    phone.cloud_status = Some(401);
+    assert!(phone.device().expired);
     phone.later(BACKOFF_MS[3]).pass();
     assert_eq!(phone.uploads().len(), 3, "nothing goes up under a token the cloud refused");
-    phone.cloud_status = None;
-    let puts = phone.puts.len();
-    let Ok(Answer::Now(_)) = phone.run("cloud", &[Value::str("n3w")]) else { panic!("the token is taken") };
-    assert_eq!(phone.uploads().len(), 5, "a new token sends every file");
-    assert_eq!(phone.puts.len(), puts, "in the background: the account screen waits for none of them");
+    assert!(!phone.settle("account", &[Value::str(SAM_AGAIN)]).expired);
+    phone.settle("upload", &[]);
+    assert_eq!(phone.uploads()[3..], ["domain:two:ride16-1795400000", "domain:two:ride17-1795500720"]);
     assert_ne!(phone.device().line, TOKEN);
 }
 
@@ -1718,7 +1594,7 @@ fn a_ride_listed_before_its_start_keeps_its_name_once_the_start_appears() {
     phone.bike.rides[0].start = Some(1_795_480_000);
     phone.ride_ends().pass();
     assert_eq!(phone.heard("GET /api/activities/i0-5.fit"), 1, "pulled once");
-    assert_eq!(phone.uploads(), ["ride:0:ride5-i0-5"], "and uploaded once");
+    assert_eq!(phone.uploads(), ["domain:one:ride5-i0-5"], "and uploaded once");
     assert_eq!(phone.manifest().rides.len(), 1);
 }
 
@@ -1765,44 +1641,44 @@ fn a_screen_that_joins_a_wake_after_its_plan_brings_the_ride_a_wake_cut_short() 
     assert_eq!(kept(&phone.manifest(), "ride16-1795400000"), (None, false), "the screen's pass brings it");
 }
 
-const RIDE16: &str = "https://sync.cycling.computer/v1/rides/ride16-1795400000.fit";
-const RIDE17: &str = "https://sync.cycling.computer/v1/rides/ride17-1795500720.fit";
+const RIDE16: &str = "app:/data/ride-ride16-1795400000.fit";
+const RIDE17: &str = "app:/data/ride-ride17-1795500720.fit";
 
 #[test]
 fn a_ride_pulled_in_a_wake_goes_to_the_cloud_in_the_same_wake() {
     let mut phone = Phone::new(two_rides(), true);
-    phone.put_answer = CloudPut::Status(201);
+    phone.post_answer = Post::Status(201);
     let v = phone.near().pass();
-    assert_eq!(phone.puts, [RIDE16, RIDE17]);
-    assert_eq!(phone.puts_with_channel_open, [true, true], "each goes while the channel still holds the wake");
+    assert_eq!(phone.posts, [RIDE16, RIDE17]);
+    assert_eq!(phone.posts_with_channel_open, [true, true], "each goes while the channel still holds the wake");
     assert_eq!(phone.in_cloud[RIDE16], phone.bike.rides[0].fit);
     assert_eq!(phone.in_cloud[RIDE17], phone.bike.rides[1].fit);
-    assert_eq!(phone.uploads(), ["ride:0:ride16-1795400000", "ride:0:ride17-1795500720"], "each kept with its background fetch");
+    assert_eq!(phone.uploads(), ["domain:one:ride16-1795400000", "domain:one:ride17-1795500720"], "each kept with its background fetch");
     let retired: Vec<_> = phone.transfers.iter().filter(|t| t["send"] == "retireBackgroundFetch").map(|t| t["args"]["id"].clone()).collect();
-    assert_eq!(retired, ["ride:0:ride16-1795400000", "ride:0:ride17-1795500720"], "and the fetch let go once the ride landed");
+    assert_eq!(retired, ["domain:one:ride16-1795400000", "domain:one:ride17-1795500720"], "and the fetch let go once the ride landed");
     let m = phone.manifest();
     assert_eq!((kept(&m, "ride16-1795400000"), kept(&m, "ride17-1795500720")), ((None, true), (None, true)), "saved as uploaded");
-    assert_eq!(v.rides, "2 on phone · all in cloud");
+    assert_eq!(v.rides, "2 on phone · synced");
     assert_eq!(phone.op("ack").last().unwrap()["revision"], phone.bike.revision);
 
     phone.pass();
-    assert_eq!(phone.puts.len(), 2, "a ride in the cloud is not sent again");
+    assert_eq!(phone.posts.len(), 2, "a ride in the cloud is not sent again");
 }
 
 #[test]
 fn a_direct_upload_that_fails_goes_in_the_background_and_the_next_pass_sends_it_directly() {
     let mut phone = Phone::new(two_rides(), true);
     let v = phone.near().pass();
-    assert_eq!(phone.puts.len(), 2, "tried at once");
-    assert_eq!(phone.uploads(), ["ride:0:ride16-1795400000", "ride:0:ride17-1795500720"], "then left to the background");
+    assert_eq!(phone.posts.len(), 2, "tried at once");
+    assert_eq!(phone.uploads(), ["domain:one:ride16-1795400000", "domain:one:ride17-1795500720"], "then left to the background");
     assert_eq!(v.rides, "2 on phone · 2 uploading");
 
-    phone.put_answer = CloudPut::Status(201);
+    phone.post_answer = Post::Status(201);
     let v = phone.later(60_000.0).pass();
-    assert_eq!(phone.puts, [RIDE16, RIDE17, RIDE16, RIDE17]);
-    assert_eq!(v.rides, "2 on phone · all in cloud");
+    assert_eq!(phone.posts, [RIDE16, RIDE17, RIDE16, RIDE17]);
+    assert_eq!(v.rides, "2 on phone · synced");
     let retired: Vec<_> = phone.transfers.iter().filter(|t| t["send"] == "retireBackgroundFetch").map(|t| t["args"]["id"].clone()).collect();
-    assert_eq!(retired, ["ride:0:ride16-1795400000", "ride:0:ride17-1795500720"], "the held fetches are let go");
+    assert_eq!(retired, ["domain:one:ride16-1795400000", "domain:one:ride17-1795500720"], "the held fetches are let go");
     assert_eq!(phone.uploads().len(), 2, "and none started again");
 }
 
@@ -1810,48 +1686,66 @@ fn a_direct_upload_that_fails_goes_in_the_background_and_the_next_pass_sends_it_
 fn a_ride_that_lands_both_ways_is_kept_once() {
     let mut phone = Phone::new(two_rides(), true);
     phone.near().pass();
-    phone.put_answer = CloudPut::Status(201);
+    phone.post_answer = Post::Status(201);
     phone.run("upload", &[]).unwrap();
-    let v = phone.landed("ride:0:ride16-1795400000", &[200]);
+    let v = phone.landed("domain:one:ride16-1795400000", 200);
     let m = phone.manifest();
     assert_eq!(m.rides.len(), 2);
     assert_eq!(kept(&m, "ride16-1795400000"), (None, true));
-    assert_eq!(v.rides, "2 on phone · all in cloud");
+    assert_eq!(v.rides, "2 on phone · synced");
     assert_eq!(phone.in_cloud.len(), 2, "one file per ride in the cloud");
     assert!(m.refused_uploads.is_empty());
 }
 
 #[test]
+fn a_401_stops_queued_posts_until_a_new_session_is_saved() {
+    let mut phone = Phone::new(two_rides(), true);
+    phone.post_answer = Post::Status(401);
+    let expired = phone.near().pass();
+    assert!(expired.expired && expired.failed);
+    assert_eq!(phone.posts, [RIDE16]);
+    phone.relaunch();
+    phone.settle("upload", &[]);
+    assert_eq!(phone.posts, [RIDE16]);
+    phone.post_answer = Post::Status(200);
+    phone.settle("account", &[Value::str(SAM_AGAIN)]);
+    let synced = phone.settle("upload", &[]);
+    assert_eq!(synced.rides, "2 on phone · synced");
+    assert_eq!(phone.posts, [RIDE16, RIDE16, RIDE17]);
+    assert!(!phone.landed("domain:one:ride17-1795500720", 401).expired);
+}
+
+#[test]
 fn a_direct_upload_the_cloud_refuses_waits_out_its_backoff_and_lets_its_background_fetch_go() {
     let mut phone = Phone::new(two_rides(), true);
-    phone.put_answer = CloudPut::Status(413);
+    phone.post_answer = Post::Status(413);
     phone.near().pass();
     let retired = phone.transfers.iter().filter(|t| t["send"] == "retireBackgroundFetch").count();
     assert_eq!(retired, 2, "a background fetch would be refused the same way");
     assert_eq!(phone.manifest().refused_uploads.len(), 2);
     phone.pass();
-    assert_eq!(phone.puts.len(), 2, "not sent again until its backoff ends");
+    assert_eq!(phone.posts.len(), 2, "not sent again until its backoff ends");
 }
 
 #[test]
 fn a_direct_upload_the_runner_let_go_is_sent_again_by_the_next_pass() {
     let mut phone = Phone::new(two_rides(), true);
-    phone.put_answer = CloudPut::Status(201);
+    phone.post_answer = Post::Status(201);
     phone.near();
     let mut answer = phone.vana.answer(&mut phone.store, "pass", &[Value::str("wake")]);
     loop {
         let Ok(Answer::Later(request)) = answer else { panic!("the pass ended before its upload") };
-        if request.method == "PUT" {
+        if request.url == ENDPOINT {
             break;
         }
         let outcome = phone.outcome(&request);
         answer = phone.vana.parse(&mut phone.store, "pass", &[Value::str("wake")], outcome);
     }
     assert!(!kept(&phone.manifest(), "ride16-1795400000").1);
-    assert_eq!(phone.uploads(), ["ride:0:ride16-1795400000", "ride:0:ride17-1795500720"], "a wake that ends now leaves each to its background fetch");
+    assert_eq!(phone.uploads(), ["domain:one:ride16-1795400000", "domain:one:ride17-1795500720"], "a wake that ends now leaves each to its background fetch");
     let v = phone.pass();
-    assert_eq!(phone.puts, [RIDE16, RIDE17], "the one let go goes again");
-    assert_eq!(v.rides, "2 on phone · all in cloud");
+    assert_eq!(phone.posts, [RIDE16, RIDE17], "the one let go goes again");
+    assert_eq!(v.rides, "2 on phone · synced");
 }
 
 #[test]
@@ -1861,11 +1755,11 @@ fn a_ride_a_wake_cut_short_downloads_before_the_direct_uploads() {
     let mut phone = Phone::new(bike, true);
     phone.near().pass();
     phone.bike.too_long.clear();
-    let before = phone.puts.len();
+    let before = phone.posts.len();
     phone.remind().pass();
     let pulled = phone.bike.heard.iter().rposition(|h| h == "GET /api/activities/i0-16.fit").expect("pulled");
-    assert!(phone.heard_at_put[before..].iter().all(|&heard| heard > pulled), "the device's work comes first");
-    assert_eq!(phone.puts[before..], [RIDE16, RIDE17]);
+    assert!(phone.heard_at_post[before..].iter().all(|&heard| heard > pulled), "the device's work comes first");
+    assert_eq!(phone.posts[before..], [RIDE16, RIDE17]);
 }
 
 #[test]
@@ -1877,7 +1771,7 @@ fn a_pass_sends_each_upload_directly_once() {
     phone.remind().pass();
     let wake = [Value::str("wake")];
     let mut answer = phone.vana.answer(&mut phone.store, "pass", &wake);
-    let before = phone.puts.len();
+    let before = phone.posts.len();
     loop {
         let Ok(Answer::Later(request)) = &answer else { panic!("the pass ended before its log was saved") };
         if request.storage.as_ref().is_some_and(|p| String::from_utf8_lossy(p).contains(super::diag::FILE)) {
@@ -1890,5 +1784,12 @@ fn a_pass_sends_each_upload_directly_once() {
     let Ok(Answer::Now(_)) = phone.vana.answer(&mut phone.store, "hold", &[Value::Bool(true)]) else { panic!("joins the pass") };
     phone.drive("pass", &wake, answer).unwrap();
     assert_eq!(kept(&phone.manifest(), "ride16-1795400000"), (None, false), "the screen's pass brings it");
-    assert_eq!(phone.puts[before..], [RIDE17, RIDE16], "the late ride goes directly; the one that failed waits for the next pass");
+    assert_eq!(phone.posts[before..], [RIDE17, RIDE16], "the late ride goes directly; the one that failed waits for the next pass");
+}
+
+#[test]
+fn an_unexpected_success_status_does_not_confirm_a_fit_upload() {
+    use crate::sync::Landing;
+    assert_eq!(Landing::of(202), Landing::Failed);
+    assert_eq!(Landing::of(204), Landing::Failed);
 }

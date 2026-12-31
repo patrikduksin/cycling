@@ -104,7 +104,7 @@ export async function exchange(key: CryptoKey, params: Record<string, string>) {
 export async function grant(
   cookie: string,
   key: CryptoKey,
-  scope = 'rides:read rides:write offline_access',
+  scope = 'rides:read fits:read rides:write offline_access',
 ) {
   const url = await authorization(scope)
   const start = await fetch(url, { headers: { cookie, accept: 'text/html' } })

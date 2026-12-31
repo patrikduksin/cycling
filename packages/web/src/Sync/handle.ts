@@ -2,13 +2,12 @@ import * as Effect from 'effect/Effect'
 import * as Match from 'effect/Match'
 import * as Option from 'effect/Option'
 import type * as Redacted from 'effect/Redacted'
-import * as Schema from 'effect/Schema'
-import * as Stream from 'effect/Stream'
 import type { HttpServerRequest } from 'effect/http/HttpServerRequest'
 import * as HttpServerResponse from 'effect/http/HttpServerResponse'
 
 import { matchesToken } from '../AccessToken.ts'
-import { HexSha256, type Store } from './store.ts'
+import { error, readBody, sha256 } from './body.ts'
+import type { HexSha256, Store } from './store.ts'
 
 const ATHLETE = 'primary'
 
@@ -59,16 +58,6 @@ const fileKey = (kind: Kind, name: string): string =>
 const filePrefix = (kind: Kind): string => `athletes/${ATHLETE}/${kind}/`
 const WORKOUT_KEY = `athletes/${ATHLETE}/workout`
 
-const toHex = (bytes: ArrayBuffer): string =>
-  Array.from(new Uint8Array(bytes), byte =>
-    byte.toString(16).padStart(2, '0'),
-  ).join('')
-
-const sha256 = (bytes: Uint8Array): Effect.Effect<HexSha256> =>
-  Effect.promise(() => crypto.subtle.digest('SHA-256', bytes)).pipe(
-    Effect.map(digest => Schema.decodeSync(HexSha256)(toHex(digest))),
-  )
-
 const authorized = (
   header: string | undefined,
   token: Option.Option<Redacted.Redacted<string>>,
@@ -87,9 +76,6 @@ const onRideStored = (ride: {
 }): Effect.Effect<void> =>
   Effect.logInfo('ride stored').pipe(Effect.annotateLogs(ride))
 
-const error = (status: number, message: string) =>
-  HttpServerResponse.jsonUnsafe({ error: message }, { status })
-
 const notAllowed = (allow: string) =>
   HttpServerResponse.jsonUnsafe(
     { error: 'method not allowed' },
@@ -97,62 +83,6 @@ const notAllowed = (allow: string) =>
   )
 
 const etag = (sha: HexSha256): string => `"${sha}"`
-
-type Body =
-  | { readonly _tag: 'Body'; readonly bytes: Uint8Array }
-  | {
-      readonly _tag: 'Refused'
-      readonly response: HttpServerResponse.HttpServerResponse
-    }
-
-const readBody = (
-  request: HttpServerRequest,
-  maxBytes: number,
-): Effect.Effect<Body> => {
-  const declared = Number(request.headers['content-length'] ?? Number.NaN)
-  const tooLarge: Body = {
-    _tag: 'Refused',
-    response: error(413, `body over ${maxBytes} bytes`),
-  }
-  if (declared > maxBytes) return Effect.succeed(tooLarge)
-  return Effect.gen(function* () {
-    const buffer = new Uint8Array(
-      Number.isFinite(declared) ? declared : maxBytes,
-    )
-    let total = 0
-    yield* request.stream.pipe(
-      Stream.runForEachWhile(chunk =>
-        Effect.sync(() => {
-          if (total + chunk.byteLength > buffer.length) {
-            total = maxBytes + 1
-            return false
-          }
-          buffer.set(chunk, total)
-          total += chunk.byteLength
-          return true
-        }),
-      ),
-    )
-    if (total > maxBytes || (Number.isFinite(declared) && total > declared)) {
-      return tooLarge
-    }
-    if (total === 0) {
-      const empty: Body = {
-        _tag: 'Refused',
-        response: error(400, 'empty body'),
-      }
-      return empty
-    }
-    const bytes = buffer.subarray(0, total)
-    const body: Body = { _tag: 'Body', bytes }
-    return body
-  }).pipe(
-    Effect.orElseSucceed((): Body => ({
-      _tag: 'Refused',
-      response: error(400, 'could not read the body'),
-    })),
-  )
-}
 
 const putIdempotent = (
   store: Store,

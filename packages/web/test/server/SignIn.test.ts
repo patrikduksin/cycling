@@ -8,6 +8,7 @@ import { afterEach, assert, vi } from 'vitest'
 import { expect, it } from '@effect/vitest'
 
 import { RiderApi } from '../../src/RiderApi.api.ts'
+import { fit, fitSha256 } from '../Fit.ts'
 import { mockProviders, signIn, socialCallback } from './AuthFixture.ts'
 import {
   grant,
@@ -62,12 +63,7 @@ it.live(
     }).pipe(Effect.scoped),
 )
 
-const ride = {
-  rideId: '306ae780-63c6-40ca-aaa2-ff8555c5b067',
-  startedAt: '2026-01-02T10:00:00.000Z',
-  durationSeconds: 1800,
-  distanceMeters: 9500,
-}
+const upload = { base64: Schema.encodeSync(Schema.Uint8ArrayFromBase64)(fit) }
 
 const call = (
   token: string | null,
@@ -83,7 +79,13 @@ const call = (
       securitySchemes: [
         {
           type: 'oauth2',
-          scopes: [name === 'RecordRide_send' ? 'rides:write' : 'rides:read'],
+          scopes: [
+            name === 'UploadFit'
+              ? 'rides:write'
+              : name === 'GetMe_ask'
+                ? 'rides:read'
+                : 'fits:read',
+          ],
         },
       ],
     })
@@ -145,44 +147,32 @@ it.live(
       )
       const { userId } = yield* rpc.GetMe({}, { headers: { cookie } })
       expect(me.structuredContent).toEqual({ userId, name: 'google' })
-      const attempt = { input: ride, commandId: 'save-ride' }
-      const saved = yield* call(google, 'RecordRide_send', attempt)
+      const saved = yield* call(google, 'UploadFit', upload)
       expect(saved.isError).toBeFalsy()
-      const receipt = yield* Schema.decodeUnknownEffect(
-        Schema.Struct({ stream: Schema.String, version: Schema.Int }),
-      )(saved.structuredContent)
+      const receipt = { sha256: fitSha256, size: fit.length }
       expect(saved.structuredContent).toEqual(receipt)
-      const retry = yield* call(google, 'RecordRide_send', attempt)
+      const retry = yield* call(google, 'UploadFit', upload)
       expect(retry.structuredContent).toEqual(receipt)
-      const switched = yield* call(apple, 'RecordRide_send', attempt)
-      expect(switched.isError).toBe(true)
-      expect(JSON.stringify(switched.content)).not.toContain(userId)
-      const read = yield* call(google, 'RideSummary_get', { key: ride.rideId })
-      expect(read.structuredContent).toEqual({
-        value: { ...ride, ownerId: userId },
+      const lookup = { sha256: receipt.sha256 }
+      const read = yield* call(google, 'GetFit', lookup)
+      expect(read.structuredContent).toEqual(upload)
+      const list = yield* call(google, 'ListFits', {})
+      expect(list.structuredContent).toEqual({
+        files: [{ ...receipt, uploaded: expect.any(String) }],
       })
-      const history = yield* call(google, 'RideHistory_list', {
-        key: userId,
-        take: 10,
-        atLeast: receipt,
-      })
-      expect(history.structuredContent).toEqual({
-        entries: [{ event: { ...ride, ownerId: userId } }],
-        cursor: null,
-      })
-      const filtered = yield* call(google, 'RideHistory_list', {
-        key: userId,
-        where: { distanceMeters: { gt: ride.distanceMeters } },
-      })
-      expect(filtered.structuredContent).toMatchObject({ entries: [] })
-      const hidden = yield* call(google, 'RideSummary_get', {
-        key: ride.rideId,
-        where: { NOT: { _tag: 'RideRecorded' } },
-      })
+      const hidden = yield* call(apple, 'GetFit', lookup)
       expect(hidden.isError).toBe(true)
-      const duplicate = yield* call(google, 'RecordRide_send', { input: ride })
-      expect(duplicate.isError).toBe(true)
-      expect(JSON.stringify(duplicate.content)).toContain('RideUnavailable')
+      expect(JSON.stringify(hidden.content)).toContain('FitNotFound')
+      expect(JSON.stringify(hidden.content)).not.toContain(userId)
+      expect((yield* call(apple, 'ListFits', {})).structuredContent).toEqual({
+        files: [],
+      })
+      expect(
+        (yield* call(apple, 'UploadFit', upload)).structuredContent,
+      ).toEqual(receipt)
+      expect((yield* call(apple, 'GetFit', lookup)).structuredContent).toEqual(
+        upload,
+      )
       const [unsigned] = session.split('.')
       assert.isDefined(unsigned)
       for (const token of [null, unsigned, session, google + 'invalid']) {
@@ -191,14 +181,6 @@ it.live(
         )
         expect(denied._tag).toBe('Failure')
       }
-      const denied = yield* call(apple, 'RideSummary_get', {
-        key: ride.rideId,
-      })
-      expect(denied.isError).toBe(true)
-      expect(JSON.stringify(denied.content)).toContain('RideNotFound')
-      const list = yield* call(apple, 'RideHistory_list', { key: userId })
-      expect(list.isError).toBe(true)
-      expect(JSON.stringify(list.content)).toContain('RideNotFound')
       const signOut = yield* Effect.promise(() =>
         handle(
           new Request(origin + '/api/auth/sign-out', {
@@ -238,7 +220,7 @@ it.live(
         expect(await (await fetch(metadata)).json()).toMatchObject({
           resource,
           authorization_servers: [origin],
-          scopes_supported: ['rides:read', 'rides:write'],
+          scopes_supported: ['rides:read', 'fits:read', 'rides:write'],
         })
         const server = await (
           await fetch(origin + '/.well-known/oauth-authorization-server')
@@ -294,7 +276,7 @@ it.live('resumes OAuth through social sign-in and honors denial', () =>
         _tag: 'Consent',
         host: 'chatgpt.com',
         name: expect.any(String),
-        permissions: ['Read your rider profile and ride summaries'],
+        permissions: ['Read your rider profile'],
       })
       const decision = await fetch(origin + '/api/auth/oauth2/consent', {
         method: 'POST',
@@ -314,60 +296,71 @@ it.live('resumes OAuth through social sign-in and honors denial', () =>
   }).pipe(Effect.scoped),
 )
 
-it.live('refreshes a read-only token without granting write access', () =>
-  Effect.gen(function* () {
-    const { handle, key } = yield* setup
-    const token = yield* Effect.promise(async () => {
-      const { cookie } = await signIn(handle, 'google')
-      const grantResult = await grant(cookie, key, 'rides:read offline_access')
-      const response = await exchange(key, {
-        grant_type: 'refresh_token',
-        refresh_token: grantResult.refresh_token,
+it.live(
+  'refreshing a profile token grants neither raw FIT access nor uploads',
+  () =>
+    Effect.gen(function* () {
+      const { handle, key } = yield* setup
+      const token = yield* Effect.promise(async () => {
+        const { cookie } = await signIn(handle, 'google')
+        const grantResult = await grant(
+          cookie,
+          key,
+          'rides:read offline_access',
+        )
+        const response = await exchange(key, {
+          grant_type: 'refresh_token',
+          refresh_token: grantResult.refresh_token,
+        })
+        expect(response.status).toBe(200)
+        const refreshed = await response.json<{
+          access_token: string
+          refresh_token: string
+        }>()
+        expect(refreshed.refresh_token).not.toBe(grantResult.refresh_token)
+        return refreshed.access_token
       })
-      expect(response.status).toBe(200)
-      const refreshed = await response.json<{
-        access_token: string
-        refresh_token: string
-      }>()
-      expect(refreshed.refresh_token).not.toBe(grantResult.refresh_token)
-      return refreshed.access_token
-    })
-    expect((yield* call(token, 'GetMe_ask', { input: {} })).isError).toBeFalsy()
-    const mismatched = yield* Effect.promise(() =>
-      fetch(resource, {
-        method: 'POST',
-        headers: {
-          authorization: 'Bearer ' + token,
-          'content-type': 'application/json',
-          accept: 'application/json, text/event-stream',
-          'mcp-method': 'tools/call',
-          'mcp-name': 'RiderApi_GetMe_ask',
-          'mcp-protocol-version': '2026-07-28',
-        },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'tools/call',
-          params: {
-            name: 'RiderApi_RecordRide_send',
-            arguments: { input: ride },
-            _meta: {
-              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-              'io.modelcontextprotocol/clientCapabilities': {},
-            },
+      expect(
+        (yield* call(token, 'GetMe_ask', { input: {} })).isError,
+      ).toBeFalsy()
+      const mismatched = yield* Effect.promise(() =>
+        fetch(resource, {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer ' + token,
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+            'mcp-method': 'tools/call',
+            'mcp-name': 'RiderApi_GetMe_ask',
+            'mcp-protocol-version': '2026-07-28',
           },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: {
+              name: 'RiderApi_UploadFit',
+              arguments: upload,
+              _meta: {
+                'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                'io.modelcontextprotocol/clientCapabilities': {},
+              },
+            },
+          }),
         }),
-      }),
-    )
-    expect(mismatched.status).toBe(400)
-    const denied = yield* Effect.result(
-      call(token, 'RecordRide_send', { input: ride }),
-    )
-    expect(denied).toMatchObject({
-      _tag: 'Failure',
-      failure: { reason: { status: 403 } },
-    })
-  }).pipe(Effect.scoped),
+      )
+      expect(mismatched.status).toBe(400)
+      for (const attempt of [
+        call(token, 'UploadFit', upload),
+        call(token, 'ListFits', {}),
+        call(token, 'GetFit', { sha256: fitSha256 }),
+      ]) {
+        expect(yield* Effect.result(attempt)).toMatchObject({
+          _tag: 'Failure',
+          failure: { reason: { status: 403 } },
+        })
+      }
+    }).pipe(Effect.scoped),
 )
 
 it.live('requires PKCE, a trusted client document and the MCP resource', () =>
@@ -417,40 +410,24 @@ it.live('requires PKCE, a trusted client document and the MCP resource', () =>
   }).pipe(Effect.scoped),
 )
 
-it.live(
-  'rejects malformed rides at the MCP boundary before recording any history',
-  () =>
-    Effect.gen(function* () {
-      const { handle, key } = yield* setup
-      const { cookie } = yield* Effect.promise(() => signIn(handle, 'google'))
-      const { access_token } = yield* Effect.promise(() => grant(cookie, key))
-      for (const invalid of [
-        { rideId: 'not-a-uuid' },
-        { startedAt: '2026-03-01T08:00:00' },
-        { startedAt: '2026-03-01T08:00:00+01:00' },
-        { startedAt: '2026-02-29T08:00:00Z' },
-        { startedAt: '2026-03-01T24:00:00Z' },
-        { durationSeconds: 0 },
-        { durationSeconds: 0.5 },
-        { distanceMeters: -1 },
-        { distanceMeters: 1.5 },
-      ]) {
-        const result = yield* call(access_token, 'RecordRide_send', {
-          input: { ...ride, ...invalid },
-        })
-        expect(result.isError, JSON.stringify(invalid)).toBe(true)
-        expect(JSON.stringify(result.content)).toContain(
-          Object.keys(invalid)[0] ?? '',
-        )
-      }
-      const rpc = yield* RiderApi.clientHttp(origin + '/api').pipe(
-        Effect.provide(FetchHttpClient.layer),
-      )
-      const { userId } = yield* rpc.GetMe({}, { headers: { cookie } })
-      expect(
-        (yield* rpc.RideHistory.list(userId, { headers: { cookie } })).entries,
-      ).toEqual([])
-    }).pipe(Effect.scoped),
+it.live('rejects malformed FIT uploads without creating files', () =>
+  Effect.gen(function* () {
+    const { handle, key } = yield* setup
+    const { cookie } = yield* Effect.promise(() => signIn(handle, 'google'))
+    const { access_token } = yield* Effect.promise(() => grant(cookie, key))
+    for (const invalid of [
+      {},
+      { base64: '???' },
+      { base64: 'YWJj' },
+      { base64: upload.base64.slice(4) },
+    ]) {
+      const result = yield* call(access_token, 'UploadFit', invalid)
+      expect(result.isError).toBe(true)
+    }
+    expect(
+      (yield* call(access_token, 'ListFits', {})).structuredContent,
+    ).toEqual({ files: [] })
+  }).pipe(Effect.scoped),
 )
 
 it.live(

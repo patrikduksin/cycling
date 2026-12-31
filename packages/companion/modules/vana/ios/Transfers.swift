@@ -1,14 +1,25 @@
 import Foundation
 
 /// A task description is the Rust manifest's upload id. Reattach to outstanding
-/// work on launch, including a PUT that finished while the app was suspended.
+/// work on launch, including an upload that finished while the app was suspended.
 @MainActor final class Transfers: NSObject, URLSessionTaskDelegate {
     private weak var owner: Phone?
     private lazy var session = URLSession(configuration: .background(withIdentifier: "computer.cycling.vana.uploads"),
                                           delegate: self, delegateQueue: .main)
 
     init(owner: Phone) { self.owner = owner }
-    func start() { _ = session }
+    func start() { Task { await cancelPreviousLogins() } }
+
+    func cancelPreviousLogins() async {
+        let tasks = await session.allTasks
+        do {
+            let prefix = try RiderSession.current()?.uploadPrefix
+            for task in tasks {
+                if let prefix, task.taskDescription?.hasPrefix(prefix) == true { continue }
+                task.cancel()
+            }
+        } catch { return } // Keychain may be locked until the first unlock.
+    }
 
     func apply(_ id: String, request fields: Object?) async throws {
         let pending = await session.allTasks.filter { $0.taskDescription == id }
@@ -16,7 +27,8 @@ import Foundation
             for task in pending { task.cancel() }
             return
         }
-        guard pending.isEmpty else { return }
+        guard pending.isEmpty, let rider = try RiderSession.current(),
+              id.hasPrefix(rider.uploadPrefix) else { return }
         var request = try Phone.request(fields)
         for header in fields["headers"] as? [[String: String]] ?? [] {
             if let name = header["name"] { request.setValue(header["value"], forHTTPHeaderField: name) }

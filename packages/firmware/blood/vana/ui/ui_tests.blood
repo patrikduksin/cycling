@@ -1,5 +1,18 @@
 namespace vana.ui
 
+test "each packed glyph is reachable by its character code" {
+    let faces: [Face; 6] = [.Tag, .Label, .Heading, .Digits26, .Digits40, .Hero]
+    for face in faces {
+        let header = face_header(face)
+        for i in header.start..header.start + header.count {
+            let packed = FONT_GLYPHS[i]
+            assert lookup_glyph(face, (packed >> 56).to_u8()) == unpack_glyph(packed)
+        }
+        assert lookup_glyph(face, 0) == lookup_glyph(face, ' ')
+    }
+    assert measure_str(.Label, "·") == lookup_glyph(.Label, '^').advance
+}
+
 priv struct TextHit {
     x: u32,
     y: u32,

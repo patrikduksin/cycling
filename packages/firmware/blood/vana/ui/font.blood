@@ -74,10 +74,10 @@ priv fn unpack_glyph(word: u64) -> Glyph {
 }
 
 priv fn lookup_glyph(face: Face, raw: u8) -> Glyph {
-    if raw == 0xc2 {
+    if raw == "·".byte(0) {
         return GLYPH_NONE
     }
-    let ch: u8 = if raw == 0xb7 {
+    let ch: u8 = if raw == "·".byte(1) {
         '^'
     } else if face == .Tag && raw >= 'a' && raw <= 'z' {
         raw - 32
@@ -99,7 +99,8 @@ priv fn lookup_glyph(face: Face, raw: u8) -> Glyph {
             hi = mid
         }
     }
-    unpack_glyph(FONT_GLYPHS[hdr.start])
+    let space = FONT_GLYPHS[hdr.start]
+    unpack_glyph(space)
 }
 
 @inline(always)

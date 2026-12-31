@@ -321,23 +321,21 @@ priv fn draw_text_raw(
     color: u16,
     text: str,
 ) needs { Text } {
-    if text.is_empty() {
+    if text.is_empty() || box_y >= band_end(band) || box_y + face_header(face).height <= band.y {
         return
     }
-    let hdr = face_header(face)
     let text_w = measure_str(face, text)
     let draw_x: u32 = match align {
         .Left => box_x
         .Center => if box_w > text_w { box_x + (box_w - text_w) / 2 } else { box_x }
         .Right => if box_w > text_w { box_x + box_w - text_w } else { box_x }
     }
-    if box_y >= band.y && box_y < band_end(band) {
-        Text.run(draw_x, box_y, text)
-    }
-    let text_bot = box_y + hdr.height
-    if text_bot <= band.y || box_y >= band_end(band) {
-        return
-    }
+    if box_y >= band.y { Text.run(draw_x, box_y, text) }
+    paint_glyphs(band, mut pixels, face, draw_x, box_y, color, text)
+}
+
+priv fn paint_glyphs(band: Band, mut pixels: [u16], face: Face, draw_x: u32,
+                     box_y: u32, color: u16, text: str) {
     let pen_x: i32 = draw_x.to_i32()
     for i in 0..text.len() {
         let g = lookup_glyph(face, text.byte(i))

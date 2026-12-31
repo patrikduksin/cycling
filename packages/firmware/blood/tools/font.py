@@ -58,7 +58,7 @@ face_meta = []
 for name, charset in FACES:
     h, cap, top, glyphs, bits = parse_face(name)
     start_glyph = len(all_glyphs)
-    for ch in charset:
+    for ch in sorted(charset):
         code = ord(ch)
         idx = code - 0x20
         off, gx, gy, gw, gh, adv = glyphs[idx]
@@ -114,4 +114,4 @@ out_lines = [
     "",
 ]
 OUT.write_text("\n".join(out_lines))
-print(f"Wrote {OUT} ({len(out_lines)} lines, {len(OUT.read_text())} bytes, {len(all_bits)} raw bitmap bytes, {len(all_glyphs)} glyphs)")
+print(f"Wrote {OUT} ({OUT.stat().st_size} bytes, {len(all_bits)} raw bitmap bytes, {len(all_glyphs)} glyphs)")

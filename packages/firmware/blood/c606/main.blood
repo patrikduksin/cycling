@@ -87,7 +87,7 @@ priv fn draw(mut device: Device, now: u64)
 
 @export("vana_run")
 pub fn run() -> u32 {
-    provide { Board, Ble, Phone, Wifi } {
+    provide { Board, Ble, Phone, Wifi, Sdmmc } {
         let block = Board.largest()
         let frame = vana.ui.WIDTH * vana.ui.HEIGHT * 2
         let capture = block >= frame + 1024
@@ -96,9 +96,9 @@ pub fn run() -> u32 {
     }
 }
 
-priv fn run_device(capture: bool, slots: u32) -> u32 needs { Board, Ble, Phone, Wifi } {
+priv fn run_device(capture: bool, slots: u32) -> u32 needs { Board, Ble, Phone, Wifi, Sdmmc } {
     provide { vana.app.Ram(slots), vana.app.Drives, Panel, vana.panel.Driver, vana.app.Snapshot(capture),
-              Configuration, Card, Observer, NimBLE, WifiObserver, vana.ui.Text.Silent } {
+              Configuration, Card, vana.card.Emmc, Observer, NimBLE, WifiObserver, vana.ui.Text.Silent } {
         let panel = vana.panel.Control.start()
         let touch_ok = Board.open_touch() == 1
         let ports = Board.open_ports()

@@ -31,10 +31,6 @@ priv extern service Board {
     fn companion(mut bytes: [u8]) -> i32 = "board_companion"
     fn command(bytes: [u8]) -> u32 = "board_command"
     fn button(id: u32) -> u32 = "board_button"
-    fn sectors() -> u32 = "card_open"
-    fn writable() -> u32 = "card_writable"
-    fn sector(index: u32, mut out: [u8]) -> u32 = "card_read"
-    fn write_sector(index: u32, data: [u8]) -> u32 = "card_write"
 }
 
 priv layer Configuration: vana.preferences.Reader needs { Board } {
@@ -53,16 +49,6 @@ priv layer Panel: vana.panel.Bus needs { Board } {
         Board.write(op, timeout_ms, pixels)
     }
     fn duty(value: u32) -> u32 { Board.brightness(value) }
-}
-
-priv layer Card: vana.card.Blocks, vana.card.Write needs { Board } {
-    fn sectors() -> u32 { Board.sectors() }
-    fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
-        if Board.sector(sector, mut out) != 0 { fail .Io }
-    }
-    fn write(sector: u32, data: [u8]) fails { vana.card.Error } {
-        if Board.write_sector(sector, data) != 0 { fail .Io }
-    }
 }
 
 priv extern service Ble {

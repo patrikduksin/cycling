@@ -1,42 +1,27 @@
 #include "card.h"
 
-#include <stdbool.h>
 #include <string.h>
 
 #include "driver/sdmmc_host.h"
 #include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_private/sdmmc_common.h"
-#include "esp_timer.h"
 #include "sdmmc_cmd.h"
 #include "soc/gpio_num.h"
 
-enum { CARD_SECTOR_BYTES = 512, EXT_CSD_CACHE_CTRL = 33, BUSY_TIMEOUT_MS = 500 };
-enum { R1_AKE_SEQ_ERROR = 1u << 3 };
-static const uint32_t R1_ERROR_MASK = 0xfdffe000u | MMC_R1_SWITCH_ERROR | R1_AKE_SEQ_ERROR;
+enum { CARD_SECTOR_BYTES = 512 };
 
 // Internal DMA-capable bounce buffer; caller buffers may be unaligned or in PSRAM.
 static DMA_ATTR uint8_t sector_buf[CARD_SECTOR_BYTES];
 static DMA_ATTR uint8_t write_buf[CARD_SECTOR_BYTES];
-static enum { WRITE_UNCHECKED, WRITE_READY, WRITE_FAILED } write_state;
 static sdmmc_card_t card;
 static uint32_t sectors;
-static bool opened;
 
-_Static_assert(sizeof(sector_buf) == CARD_SECTOR_BYTES, "512-byte eMMC sector");
-_Static_assert(_Alignof(sector_buf) >= 4, "SDMMC IDMAC requires 4-byte alignment");
-
-static void close_slot(void)
-{
-    sdmmc_host_deinit_slot(SDMMC_HOST_SLOT_1);
-    memset(&card, 0, sizeof(card));
-    sectors = 0;
-    opened = false;
-}
+_Static_assert(_Alignof(sector_buf) >= 4 && _Alignof(write_buf) >= 4, "SDMMC IDMAC requires 4-byte alignment");
 
 uint32_t card_open(void)
 {
-    if (opened) return sectors;
+    if (sectors) return sectors;
 
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     host.slot = SDMMC_HOST_SLOT_1;
@@ -66,24 +51,20 @@ uint32_t card_open(void)
         sdmmc_host_deinit();
         return 0;
     }
-    if (sdmmc_card_init(&host, &card) != ESP_OK) {
-        close_slot();
-        return 0;
-    }
-    if (!card.is_mem || !card.is_mmc || card.csd.sector_size != CARD_SECTOR_BYTES ||
-        card.csd.capacity <= 0) {
-        close_slot();
+    if (sdmmc_card_init(&host, &card) != ESP_OK || !card.is_mem || !card.is_mmc ||
+        card.csd.sector_size != CARD_SECTOR_BYTES || card.csd.capacity <= 0) {
+        sdmmc_host_deinit_slot(SDMMC_HOST_SLOT_1);
+        memset(&card, 0, sizeof(card));
         return 0;
     }
 
     sectors = (uint32_t)card.csd.capacity;
-    opened = true;
     return sectors;
 }
 
 uint32_t card_read(uint32_t sector, uint8_t *out, size_t count)
 {
-    if (!opened) return (uint32_t)ESP_ERR_INVALID_STATE;
+    if (!sectors) return (uint32_t)ESP_ERR_INVALID_STATE;
     if (!out || count != CARD_SECTOR_BYTES || sector >= sectors) {
         return (uint32_t)ESP_ERR_INVALID_ARG;
     }
@@ -95,16 +76,20 @@ uint32_t card_read(uint32_t sector, uint8_t *out, size_t count)
     return ESP_OK;
 }
 
-// IDF's sdmmc_write_sectors hides the first CMD13 error and the R1 error bits.
-static esp_err_t send_checked(sdmmc_command_t *cmd)
+bool card_sector_mode(void)
 {
-    esp_err_t err = sdmmc_send_cmd(&card, cmd);
-    if (err != ESP_OK) return err;
-    if (MMC_R1(cmd->response) & R1_ERROR_MASK) return ESP_ERR_INVALID_RESPONSE;
-    return ESP_OK;
+    return (card.ocr & MMC_OCR_SECTOR_MODE) != 0;
 }
 
-static esp_err_t transfer_and_wait(uint32_t opcode, uint32_t arg)
+// IDF's sdmmc_write_sectors hides the first CMD13 error and the R1 error bits.
+static bool send_r1(sdmmc_command_t *cmd, uint32_t *r1)
+{
+    if (!sectors || !r1 || sdmmc_send_cmd(&card, cmd) != ESP_OK) return false;
+    *r1 = MMC_R1(cmd->response);
+    return true;
+}
+
+static bool transfer(uint32_t opcode, uint32_t arg, uint32_t *r1)
 {
     sdmmc_command_t cmd = {
         .opcode = opcode,
@@ -115,54 +100,41 @@ static esp_err_t transfer_and_wait(uint32_t opcode, uint32_t arg)
         .blklen = sizeof(write_buf),
         .datalen = sizeof(write_buf),
         .buflen = sizeof(write_buf),
-        .timeout_ms = BUSY_TIMEOUT_MS,
+        .timeout_ms = 500,
     };
-    esp_err_t err = send_checked(&cmd);
-    if (err != ESP_OK) return err;
-
-    int64_t deadline = esp_timer_get_time() + BUSY_TIMEOUT_MS * 1000;
-    uint32_t delay = SDMMC_READY_POLL_PERIOD_START_US;
-    do {
-        sdmmc_command_t status = {
-            .opcode = MMC_SEND_STATUS,
-            .arg = MMC_ARG_RCA(card.rca),
-            .flags = SCF_CMD_AC | SCF_RSP_R1,
-            .timeout_ms = 150,
-        };
-        err = send_checked(&status);
-        if (err != ESP_OK) return err;
-        if (sdmmc_ready_for_data(MMC_R1(status.response))) return ESP_OK;
-        sdmmc_poll_delay_and_backoff(&delay);
-    } while (esp_timer_get_time() < deadline);
-    return ESP_ERR_TIMEOUT;
+    return send_r1(&cmd, r1);
 }
 
-uint32_t card_writable(void)
+bool card_ext_csd(uint8_t *out, size_t count, uint32_t *r1)
 {
-    if (write_state != WRITE_UNCHECKED) return write_state == WRITE_READY;
-    write_state = WRITE_FAILED;
-    if (!card_open()) return 0;
-    if (!(card.ocr & MMC_OCR_SECTOR_MODE) && sectors - 1 > UINT32_MAX / CARD_SECTOR_BYTES) return 0;
-    if (transfer_and_wait(MMC_SEND_EXT_CSD, 0) != ESP_OK) return 0;
-
-    // EXT_CSD.SEC_COUNT and the ESP32-S3 are both little-endian.
-    uint32_t capacity;
-    memcpy(&capacity, &write_buf[EXT_CSD_SEC_COUNT], sizeof(capacity));
-    if (capacity != sectors || write_buf[EXT_CSD_CACHE_CTRL] != 0) return 0;
-    write_state = WRITE_READY;
-    return 1;
+    if (!out || count != sizeof(write_buf) || !transfer(MMC_SEND_EXT_CSD, 0, r1)) return false;
+    memcpy(out, write_buf, sizeof(write_buf));
+    return true;
 }
 
-uint32_t card_write(uint32_t sector, const uint8_t *data, size_t count)
+bool card_write(uint32_t sector, const uint8_t *data, size_t count, uint32_t *r1)
 {
-    if (write_state != WRITE_READY) return (uint32_t)ESP_ERR_INVALID_STATE;
-    if (!data || count != CARD_SECTOR_BYTES || sector < 2 || sector >= sectors) {
-        return (uint32_t)ESP_ERR_INVALID_ARG;
-    }
+    if (!data || count != sizeof(write_buf) || sector < 2 || sector >= sectors) return false;
+    uint64_t arg = card_sector_mode() ? sector : (uint64_t)sector * CARD_SECTOR_BYTES;
+    if (arg > UINT32_MAX) return false;
+    memcpy(write_buf, data, sizeof(write_buf));
+    return transfer(MMC_WRITE_BLOCK_SINGLE, (uint32_t)arg, r1);
+}
 
-    memcpy(write_buf, data, CARD_SECTOR_BYTES);
-    uint32_t arg = (card.ocr & MMC_OCR_SECTOR_MODE) ? sector : sector * CARD_SECTOR_BYTES;
-    esp_err_t err = transfer_and_wait(MMC_WRITE_BLOCK_SINGLE, arg);
-    if (err != ESP_OK) write_state = WRITE_FAILED;
-    return (uint32_t)err;
+bool card_status(uint32_t *r1)
+{
+    sdmmc_command_t cmd = {
+        .opcode = MMC_SEND_STATUS,
+        .arg = MMC_ARG_RCA(card.rca),
+        .flags = SCF_CMD_AC | SCF_RSP_R1,
+        .timeout_ms = 150,
+    };
+    return send_r1(&cmd, r1);
+}
+
+uint32_t card_backoff(uint32_t delay_us)
+{
+    if (!delay_us) delay_us = SDMMC_READY_POLL_PERIOD_START_US;
+    sdmmc_poll_delay_and_backoff(&delay_us);
+    return delay_us;
 }

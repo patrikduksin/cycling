@@ -94,7 +94,7 @@ priv fn fit(app: vana.app.App, product: Option<vana.fit.Product>, bulk: bool) ->
 }
 
 priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
-    needs { Board, Phone, vana.phone.Peripheral, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.ble.Radio, vana.wifi.Radio } {
+    needs { Board, Phone, vana.phone.Peripheral, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio } {
     match text {
         "INFO" => .{ data: info() },
         "FITTED" => fitted(device.touch_ok),
@@ -113,13 +113,13 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         "CARD" => card(device.app.on_card()),
         "FIT CHECK" | "CARD FIT" => fit(device.app, device.product, text == "CARD FIT"),
         "CARD RECORD" => {
-            if Board.writable() != 1 { return .{ status: "ERROR", data: "card=readonly" } }
+            if !vana.card.Access.writable() { return .{ status: "ERROR", data: "card=readonly" } }
             device.app.attach_card() catch { e => return .{ status: "ERROR", data: "storage=$e" } }
             device.next_frame = 0
             .{ data: ride_info(device.app) }
         },
         "CARD RECOVER" => {
-            if Board.writable() != 1 { return .{ status: "ERROR", data: "card=readonly" } }
+            if !vana.card.Access.writable() { return .{ status: "ERROR", data: "card=readonly" } }
             device.app.recover_card() catch { e => return .{ status: "ERROR", data: "storage=$e" } }
             card(false)
         },
@@ -127,7 +127,8 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
             let log = vana.card.Log.open() catch {
                 error => return .{ status: "ERROR", data: "card=$error" }
             }
-            .{ data: "slots=${log.slots()} rides=${log.rides()} open=${log.recovery().is_some()} next=${log.next_ride_id()} writable=${Board.writable()} readonly=${!device.app.on_card()}" }
+            let writable: u32 = if vana.card.Access.writable() { 1 } else { 0 }
+            .{ data: "slots=${log.slots()} rides=${log.rides()} open=${log.recovery().is_some()} next=${log.next_ride_id()} writable=$writable readonly=${!device.app.on_card()}" }
         },
         _ if std.text.starts_with(text, "WIFI ") => device.wifi.command(text, now),
         "BLE SCAN" | "VOLUME TRANSFER" if device.phone.active() => .{ status: "BUSY", data: "phone active" },
@@ -171,7 +172,7 @@ priv fn drain(mut transfer: vana.transfer.Session) -> bool needs { Board } {
 }
 
 priv fn receive(mut device: Device, now: u64) -> bool
-    needs { Board, Phone, vana.phone.Peripheral, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.ble.Radio, vana.wifi.Radio } {
+    needs { Board, Phone, vana.phone.Peripheral, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio } {
     device.transfer.expire(now)
     if device.transfer.pending().len() > 0 { return drain(mut device.transfer) }
     let bytes: [u8; 384] = [0; 384]

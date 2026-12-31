@@ -1,0 +1,158 @@
+namespace vana.card
+
+@derive(Copy, Eq)
+priv enum MmcFault {
+    Clean, ByteLimit, Missing, Overflow, Cache, Mismatch,
+    Transport, Rejected(u32), LostStatus, StatusError(u32), Busy(u32),
+}
+
+priv service Commands {
+    fn issued() -> u32
+    fn polls() -> u32
+}
+
+priv fn response(fault: MmcFault) -> u32 fails { Error } {
+    match fault {
+        .Transport => fail .Io,
+        .Rejected(bits) => bits,
+        _ => 0x900,
+    }
+}
+
+priv layer Bus(at: u32, fault: MmcFault, hide_error: bool): Blocks, Mmc, Commands {
+    let count: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    let polled: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    let clock: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    fn issued() -> u32 { count.get() }
+    fn polls() -> u32 { polled.get() }
+
+    fn sectors() -> u32 {
+        match fault { .Missing => 0, .ByteLimit => 8388608, _ => 8388609 }
+    }
+    fn read(_sector: u32, mut _out: [u8]) fails { Error } { fail .Io }
+    fn sector_mode() -> bool { fault != .Overflow && fault != .ByteLimit }
+
+    fn ext_csd(mut out: [u8]) -> u32 fails { Error } {
+        count.set(count.get() + 1)
+        if fault == .Cache { out[33] = 1 }
+        let sectors: u32 = if fault == .Mismatch || fault == .ByteLimit { 8388608 } else { 8388609 }
+        std.bytes.store_u32_le_slice(mut out, 212, sectors)
+        response(if at == 0 { fault } else { .Clean })?
+    }
+
+    fn program(sector: u32, data: [u8]) -> u32 fails { Error } {
+        assert sector == (if fault == .ByteLimit { 8388607 } else { 2 }) && data.len() == 512
+        polled.set(0)
+        let index = count.replace(count.get() + 1)
+        response(if index == at { fault } else { .Clean })?
+    }
+
+    fn status() -> u32 fails { Error } {
+        polled.set(polled.get() + 1)
+        assert polled.get() <= 5
+        if count.get() == at + 1 {
+            if fault == .LostStatus && polled.get() == 1 { fail .Io }
+            if fault is .StatusError(bits) && !hide_error && polled.get() == 1 { return 0x900 | bits }
+            if fault is .Busy(bits) { return bits }
+        }
+        // TRAN alone, then READY in PRG, then both required conditions.
+        match polled.get() { 1 => 0x800, 2 => 0xf00, _ => 0x900 }
+    }
+
+    fn micros() -> u64 { clock.get() }
+    fn backoff(delay_us: u32) -> u32 {
+        clock.set(clock.get() + 100000)
+        delay_us + 1
+    }
+}
+
+test "only a successful probe admits writes and invalid requests never reach the card" {
+    provide { Bus(0, .Clean, false), Emmc } {
+        let data: [u8; 512] = [0; 512]
+        assert (try Write.write(2, data)).is_err()
+        assert Commands.issued() == 0
+        assert Access.writable() && Commands.polls() == 3
+        for sector in [0u32, 1, 8388609] { assert (try Write.write(sector, data)).is_err() }
+        assert (try Write.write(2, data[..511])).is_err()
+        assert Commands.issued() == 1
+        Write.write(2, data)?
+        assert Commands.issued() == 2 && Commands.polls() == 3
+    }
+}
+
+test "byte addressing accepts the last representable sector" {
+    provide { Bus(0, .ByteLimit, false), Emmc } {
+        assert Access.writable()
+        let data: [u8; 512] = [0; 512]
+        Write.write(8388607, data)?
+        assert Commands.issued() == 2
+    }
+}
+
+priv fn agrees(at: u32, fault: MmcFault) -> bool needs { Access, Write, Commands } fails { Error } {
+    let data: [u8; 512] = [0; 512]
+    if at > 0 {
+        if !Access.writable() { return false }
+        for _ in 1..at { Write.write(2, data)? }
+    }
+    let ok = if at == 0 { Access.writable() } else { (try Write.write(2, data)).is_ok() }
+    if ok != (fault == .Clean) || Access.writable() != ok { return false }
+    if !ok && (try Write.write(2, data)).is_ok() { return false }
+    if fault == .Missing || fault == .Overflow { return Commands.issued() == 0 }
+    if fault is .Busy(_) && Commands.polls() != 5 { return false }
+    Commands.issued() == at + 1
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Stage { Command(u32), Closed, Done, Unsafe }
+
+@derive(Copy)
+priv struct Programming { priv hide_error: bool }
+
+impl verify.Model<Stage, MmcFault> for Programming {
+    fn init(_m: Self, mut out: Vec<Stage>) { out.push(.Command(0)) }
+
+    fn actions(_m: Self, stage: Stage, mut out: Vec<MmcFault>) {
+        let .Command(at) = stage else { return }
+        if at == 0 {
+            out.push(.Missing)
+            out.push(.Overflow)
+            out.push(.Cache)
+            out.push(.Mismatch)
+        }
+        out.push(.Clean)
+        out.push(.Transport)
+        out.push(.LostStatus)
+        out.push(.Busy(0x800))
+        out.push(.Busy(0xf00))
+        for bit in 0..32 {
+            if bit == 3 || bit == 7 || (bit >= 13 && bit != 25) {
+                let mask: u32 = 1 << bit.to_u32()
+                out.push(.Rejected(mask))
+                out.push(.StatusError(mask))
+            }
+        }
+    }
+
+    fn step(m: Self, stage: Stage, fault: MmcFault) -> Option<Stage> {
+        let .Command(at) = stage else { return .None }
+        provide { Bus(at, fault, m.hide_error), Emmc } {
+            if !(agrees(at, fault) ?? false) { return .Some(.Unsafe) }
+        }
+        if fault != .Clean { return .Some(.Closed) }
+        .Some(if at == 2 { .Done } else { .Command(at + 1) })
+    }
+
+    fn check(_m: Self, stage: Stage, mut broken: Vec<verify.FailureId>) {
+        if stage == .Unsafe { broken.push(verify.FailureId.invariant("mmc", .Custom("unsafe completion"))) }
+    }
+}
+
+test "faults at EXT_CSD or either program latch writes closed and hidden CMD13 errors are caught" {
+    let sound = verify.spec<Programming, Stage, MmcFault>(Programming { hide_error: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.is_exhausted() && sound.space.states_len() == 5
+    let broken = verify.spec<Programming, Stage, MmcFault>(Programming { hide_error: true }).try_explore(.{})
+    verify.breaks("hidden status error", broken.verdict,
+        op: .Some("mmc"), kind: .Some(.Custom("unsafe completion"))).assert_caught()
+}

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -12,12 +13,13 @@ uint32_t card_open(void);
 // Returns 0 on success, or a non-zero error code; out is untouched on error.
 uint32_t card_read(uint32_t sector, uint8_t *out, size_t count);
 
-// Open and probe once without changing the cache setting. Returns 1 only
-// for a ready card with verified capacity and disabled cache, otherwise 0.
-uint32_t card_writable(void);
+bool card_sector_mode(void);
 
-// Requires card_writable() == 1, sector >= 2 and exactly 512 bytes.
-// Returns 0 after programming and CMD13 READY_FOR_DATA in TRAN. The caller
-// must read back and compare the sector. A transfer error blocks further
-// writes until reboot.
-uint32_t card_write(uint32_t sector, const uint8_t *data, size_t count);
+// Single blocking commands return true when R1 is available.
+// Blood checks each R1 and polls CMD13 after EXT_CSD and each write.
+bool card_ext_csd(uint8_t *out, size_t count, uint32_t *r1);
+bool card_write(uint32_t sector, const uint8_t *data, size_t count, uint32_t *r1);
+bool card_status(uint32_t *r1);
+
+// Delay once and return the next period. Zero starts the SDK backoff.
+uint32_t card_backoff(uint32_t delay_us);

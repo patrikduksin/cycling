@@ -1,0 +1,36 @@
+namespace c606
+
+priv extern service Sdmmc {
+    fn open() -> u32 = "card_open"
+    fn read(sector: u32, mut out: [u8]) -> u32 = "card_read"
+    fn sector_mode() -> bool = "card_sector_mode"
+    fn ext_csd(mut out: [u8], mut r1: u32) -> bool = "card_ext_csd"
+    fn write(sector: u32, data: [u8], mut r1: u32) -> bool = "card_write"
+    fn status(mut r1: u32) -> bool = "card_status"
+    fn backoff(delay_us: u32) -> u32 = "card_backoff"
+}
+
+priv layer Card: vana.card.Blocks, vana.card.Mmc needs { Sdmmc, Board } {
+    fn sectors() -> u32 { Sdmmc.open() }
+    fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
+        if Sdmmc.read(sector, mut out) != 0 { fail .Io }
+    }
+    fn sector_mode() -> bool { Sdmmc.sector_mode() }
+    fn ext_csd(mut out: [u8]) -> u32 fails { vana.card.Error } {
+        let r1: u32 = 0
+        if !Sdmmc.ext_csd(mut out, mut r1) { fail .Io }
+        r1
+    }
+    fn program(sector: u32, data: [u8]) -> u32 fails { vana.card.Error } {
+        let r1: u32 = 0
+        if !Sdmmc.write(sector, data, mut r1) { fail .Io }
+        r1
+    }
+    fn status() -> u32 fails { vana.card.Error } {
+        let r1: u32 = 0
+        if !Sdmmc.status(mut r1) { fail .Io }
+        r1
+    }
+    fn micros() -> u64 { Board.micros() }
+    fn backoff(delay_us: u32) -> u32 { Sdmmc.backoff(delay_us) }
+}

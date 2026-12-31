@@ -1,23 +1,95 @@
 namespace vana.ble
 
+priv const ADDRESS: [u8; 6] = [1, 2, 3, 4, 5, 6]
+
 test "service lists and service data count once and commit only valid reports" {
-    let a = Services {}
-    assert observe(mut a, [2, 1, 6, 5, 2, 13, 24, 22, 24, 3, 3, 13, 24])
-    assert a.count == 2 && a.hr && a.csc && !a.power
-    assert !observe(mut a, [3, 3, 24, 24, 2, 3, 99])
-    assert !observe(mut a, [2, 0x16, 24])
-    assert !observe(mut a, [255])
-    assert a.count == 2 && !a.power
-    assert observe(mut a, [5, 0x16, 24, 24, 13, 24, 0])
-    assert a.count == 3 && a.power
+    let s = Scan.new()
+    assert observe(mut s, ADDRESS, [2, 1, 6, 5, 2, 13, 24, 22, 24, 3, 3, 13, 24])
+    assert s.services.count == 2 && s.services.hr && s.services.csc && !s.services.power
+    assert !observe(mut s, ADDRESS, [3, 3, 24, 24, 2, 3, 99])
+    assert !observe(mut s, ADDRESS, [2, 0x16, 24])
+    assert !observe(mut s, ADDRESS, [3, 3, 24, 24, 0, 1])
+    assert !observe(mut s, ADDRESS, [255])
+    assert s.services.count == 2 && !s.services.power
+    assert observe(mut s, ADDRESS, [5, 0x16, 24, 24, 13, 24, 0])
+    assert s.services.count == 3 && s.services.power
 }
 
 test "set overflow cannot hide a supported service" {
-    let a = Services {}
-    for i in 0..16 { assert observe(mut a, [3, 3, i.to_u8(), 25]) }
-    assert a.count == 16 && !a.overflow
-    assert observe(mut a, [3, 3, 13, 24])
-    assert a.hr && a.overflow && a.count == 16
+    let s = Scan.new()
+    for i in 0..16 { assert observe(mut s, ADDRESS, [3, 3, i.to_u8(), 25]) }
+    assert s.services.count == 16 && !s.services.overflow
+    assert observe(mut s, ADDRESS, [3, 3, 13, 24])
+    assert s.services.hr && s.services.overflow && s.services.count == 16
+}
+
+priv layer Nearby: Radio {
+    let index: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+
+    fn scan(_ms: u32) -> Start {
+        index.with { mut i => i = 0 }
+        .Started
+    }
+
+    fn next(mut out: [u8]) -> Report {
+        let i = index.with { mut n =>
+            n += 1
+            n
+        }
+        let address: [u8; 6] = if i == 1 { [6, 5, 4, 3, 2, 1] } else { ADDRESS }
+        let length = match i {
+            1 => std.slice.copy_bytes(mut out, [4, 9, 'P', 'o', 'd']),
+            2 => std.slice.copy_bytes(mut out, [5, 9, 'P', 'o', 'd', 's']),
+            3 => std.slice.copy_bytes(mut out, [3, 8, 'P', 'o']),
+            4 => std.slice.copy_bytes(mut out, [4, 9, 'P', 'o', 'd', 3, 3, 13]),
+            5 => std.slice.copy_bytes(mut out, [4, 8, 'P', 'o', 'd']),
+            6 => std.slice.copy_bytes(mut out, [2, 1, 6]),
+            _ => return .Complete,
+        }
+        .Data { length, address }
+    }
+
+    fn drops() -> u32 { 0 }
+    fn stop() -> bool { true }
+}
+
+test "one valid report must match both saved fields and status stays anonymous" {
+    provide { Nearby } {
+        let s = Scan.new(Selection.new(b"Pod", .Some(ADDRESS)))
+        assert s.command("BLE SCAN", 0).data.contains("saved=true seen=false")
+        s.poll(1)
+        assert s.command("BLE STATUS", 1).data == "passive=scanning reports=4 dropped=0 invalid=1 services16=0 overflow=false hr_ad=false csc_ad=false power_ad=false saved=true seen=false"
+        s.poll(2)
+        assert s.command("BLE STATUS", 2).data == "passive=done reports=6 dropped=0 invalid=1 services16=0 overflow=false hr_ad=false csc_ad=false power_ad=false saved=true seen=true"
+        assert s.command("BLE SCAN", 3).data.contains("saved=true seen=false")
+    }
+}
+
+test "a complete name alone matches and cancellation clears only the sighting" {
+    provide { Nearby } {
+        let s = Scan.new(Selection.new(b"Pod", .None))
+        let _ = s.command("BLE SCAN", 0)
+        s.poll(1)
+        assert s.command("BLE STATUS", 1).data.contains("saved=true seen=true")
+        assert s.command("BLE CANCEL", 2).data.contains("saved=true seen=false")
+        assert s.command("BLE SCAN", 3).data.contains("saved=true seen=false")
+        s.poll(4)
+        assert s.command("BLE STATUS", 4).data.contains("saved=true seen=true")
+    }
+}
+
+test "a saved address needs no local name and a different address never matches" {
+    provide { Bench } {
+        for address in [ADDRESS, [1, 2, 3, 4, 5, 7]] {
+            let s = Scan.new(Selection.new(b"", .Some(address)))
+            let _ = s.command("BLE SCAN", 0)
+            Producer.burst()
+            Producer.complete()
+            for now in 1..=3 { s.poll(now) }
+            let found = address == ADDRESS
+            assert s.command("BLE STATUS", 3).data.contains("saved=true seen=$found")
+        }
+    }
 }
 
 priv layer Starting: Radio {
@@ -57,7 +129,7 @@ test "a full queue drains before completion and a new scan clears its snapshot" 
         }
         s.poll(5005)
         let reply = s.command("BLE STATUS", 5006)
-        assert reply.data == "passive=done reports=16 dropped=4 invalid=0 services16=1 overflow=false hr_ad=true csc_ad=false power_ad=false"
+        assert reply.data == "passive=done reports=16 dropped=4 invalid=0 services16=1 overflow=false hr_ad=true csc_ad=false power_ad=false saved=false seen=false"
         let _ = s.command("BLE SCAN", 5010)
         assert s.reports == 0 && s.drops == 0 && !s.services.hr
         s.poll(11010)

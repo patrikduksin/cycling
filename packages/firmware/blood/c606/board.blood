@@ -55,7 +55,7 @@ priv layer Panel: vana.panel.Bus needs { Board } {
 
 priv extern service Ble {
     fn scan(duration_ms: u32) -> i32 = "board_ble_scan"
-    fn next(mut out: [u8]) -> i32 = "board_ble_next"
+    fn next(mut out: [u8], mut address: [u8]) -> i32 = "board_ble_next"
     fn drops() -> u32 = "board_ble_drops"
     fn stop() -> i32 = "board_ble_cancel"
 }
@@ -65,11 +65,12 @@ priv layer Observer: vana.ble.Radio needs { Ble } {
         match Ble.scan(duration_ms) { 0 => .Started, 1 => .Pending, _ => .Failed }
     }
     fn next(mut out: [u8]) -> vana.ble.Report {
-        let n = Ble.next(mut out)
+        let address: [u8; 6] = [0; 6]
+        let n = Ble.next(mut out, mut address)
         match n {
             -1 => .Empty,
             -2 => .Complete,
-            _ => if n >= 0 && n.to_u64() <= out.len() { .Data(n.to_u64()) } else { .Failed(n) },
+            _ => if n >= 0 && n.to_u64() <= out.len() { .Data { length: n.to_u64(), address } } else { .Failed(n) },
         }
     }
     fn drops() -> u32 { Ble.drops() }

@@ -109,7 +109,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
         let settings = vana.preferences.load()
         let device = Device {
             app: vana.app.App.empty(buttons),
-            scan: vana.ble.Scan.new(),
+            scan: vana.ble.Scan.new(settings.ble),
             phone: vana.phone.Sync.new(),
             product: product(),
             wifi: vana.wifi.Scan.new(),

@@ -16,6 +16,7 @@
 enum { MAX_AD = 31, DEPTH = 16, EMPTY = -1, COMPLETE = -2, FAILED = -3 };
 typedef struct {
     uint8_t length;
+    uint8_t address[6];
     uint8_t data[MAX_AD];
 } report_t;
 
@@ -42,6 +43,7 @@ static int gap(struct ble_gap_event *event, void *token)
             if (report.length > sizeof(report.data)) {
                 drops++;
             } else {
+                memcpy(report.address, event->disc.addr.val, sizeof(report.address));
                 if (report.length) memcpy(report.data, event->disc.data, report.length);
                 if (xQueueSend(reports, &report, 0) != pdTRUE) drops++;
             }
@@ -109,12 +111,13 @@ int32_t board_ble_scan(uint32_t duration_ms)
     return ble_gap_disc(BLE_OWN_ADDR_PUBLIC, duration_ms, &params, gap, (void *)generation) == 0 ? 0 : -1;
 }
 
-int32_t board_ble_next(uint8_t *out, size_t capacity)
+int32_t board_ble_next(uint8_t *out, size_t capacity, uint8_t *address, size_t address_len)
 {
-    if (!reports || capacity < MAX_AD) return FAILED;
-    const int status_before_receive = atomic_load(&result);
     report_t report;
+    if (!reports || capacity < MAX_AD || address_len != sizeof(report.address)) return FAILED;
+    const int status_before_receive = atomic_load(&result);
     if (xQueueReceive(reports, &report, 0) != pdTRUE) return status_before_receive;
+    memcpy(address, report.address, sizeof(report.address));
     memcpy(out, report.data, report.length);
     return report.length;
 }

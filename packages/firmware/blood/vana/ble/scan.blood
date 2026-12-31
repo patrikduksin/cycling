@@ -4,7 +4,7 @@ namespace vana.ble
 pub enum Start { Pending, Started, Failed }
 
 @derive(Copy)
-pub enum Report { Data(u64), Empty, Complete, Failed(i32) }
+pub enum Report { Data { length: u64, address: [u8; 6] }, Empty, Complete, Failed(i32) }
 
 /// A successful stop seals the queue. Unread reports and drops remain
 /// available until the next scan starts.
@@ -30,9 +30,11 @@ pub struct Scan {
     priv invalid: u32 = 0,
     priv drops: u32 = 0,
     priv services: Services = Services {},
+    priv saved: Option<Selection>,
+    priv seen: bool = false,
 }
 
-pub fn Scan.new() -> Scan { Scan {} }
+pub fn Scan.new(saved: Option<Selection> = .None) -> Scan { Scan { saved } }
 
 pub fn Scan.active(s: Scan) -> bool {
     match s.phase { .Starting | .Scanning | .Draining => true, _ => false }
@@ -46,7 +48,7 @@ priv fn Scan.reply(s: Scan, status: str) -> vana.console.Reply {
     let a = s.services
     vana.console.Reply {
         status: status.clone(),
-        data: "passive=$state reports=${s.reports} dropped=${s.drops} invalid=${s.invalid} services16=${a.count} overflow=${a.overflow} hr_ad=${a.hr} csc_ad=${a.csc} power_ad=${a.power}",
+        data: "passive=$state reports=${s.reports} dropped=${s.drops} invalid=${s.invalid} services16=${a.count} overflow=${a.overflow} hr_ad=${a.hr} csc_ad=${a.csc} power_ad=${a.power} saved=${s.saved.is_some()} seen=${s.seen}",
     }
 }
 
@@ -54,7 +56,7 @@ pub fn Scan.command(mut s: Scan, text: str, now_ms: u64) -> vana.console.Reply n
     match text {
         "BLE SCAN" => {
             if s.active() { return s.reply("BUSY") }
-            s = Scan { phase: .Starting, since: now_ms }
+            s = Scan { phase: .Starting, since: now_ms, saved: s.saved }
             s.poll(now_ms)
             if s.phase is .Failed(_) { return s.reply("ERROR") }
         },
@@ -64,7 +66,10 @@ pub fn Scan.command(mut s: Scan, text: str, now_ms: u64) -> vana.console.Reply n
                 s.drops = Radio.drops()
                 if !stopped { return s.reply("ERROR") }
             }
-            if s.active() { s.phase = .Cancelled }
+            if s.active() {
+                s.phase = .Cancelled
+                s.seen = false
+            }
         },
         "BLE STATUS" => {},
         _ => return vana.console.unsupported(),
@@ -105,9 +110,9 @@ pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
     let bytes: [u8; 31] = [0; 31]
     for _ in 0..4 {
         match Radio.next(mut bytes) {
-            .Data(n) => {
+            .Data { length, address } => {
                 s.reports += 1
-                if !observe(mut s.services, bytes[..n]) { s.invalid += 1 }
+                if !observe(mut s, address, bytes[..length]) { s.invalid += 1 }
             },
             .Empty if s.phase == .Scanning => break,
             .Empty | .Complete => {

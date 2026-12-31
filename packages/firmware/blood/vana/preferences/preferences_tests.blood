@@ -27,6 +27,39 @@ test "Rust settings retain the display and distinguish a chosen wheel from the d
     assert d.zone == .Chile
 }
 
+test "the shell keeps the BLE identity for heart rate and cadence only" {
+    let p = payload(b"")
+    assert decode(p).ble.is_none()
+    p[113] = 1
+    p[114] = 1
+    assert decode(p).status == .Foreign
+    p[115] = 3
+    let _ = std.slice.copy_bytes(mut p[116..119], b"Pod")
+    let heart = decode(p)
+    assert heart.status == .ShellOnly && heart.ble == vana.ble.Selection.new(b"Pod", .None)
+
+    let address: [u8; 6] = [1, 2, 3, 4, 5, 6]
+    p[148] = 1
+    let _ = std.slice.copy_bytes(mut p[149..155], address)
+    p[114] = 2
+    assert decode(p).ble == vana.ble.Selection.new(b"Pod", .Some(address))
+    for profile in [0u8, 3, 255] {
+        p[114] = profile
+        let s = decode(p)
+        assert s.status == .ShellOnly && s.ble.is_none()
+    }
+    p[114] = 2
+    std.slice.fill(mut p[115..119], 0)
+    let _ = std.slice.copy_bytes(mut p[201..], payload(DEFAULTS)[201..])
+    let cadence = decode(p)
+    assert cadence.status == .Current && cadence.ble == vana.ble.Selection.new(b"", .Some(address))
+    p[202] = 255
+    let foreign = decode(p)
+    assert foreign.status == .ForeignApp && foreign.ble == cadence.ble
+    p[148] = 0
+    assert decode(p) == Settings { status: .Foreign }
+}
+
 test "only current settings select the highest-priority explicit sensor of each type" {
     let app = CHOSEN
     app[6] = 11

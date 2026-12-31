@@ -43,10 +43,10 @@ priv layer Bench: Radio, Producer {
         let report: Report = q.with { mut f =>
             if f.pending > 0 {
                 f.pending -= 1
-                .Data(4)
+                .Data { length: 4, address: ADDRESS }
             } else if f.source == .Complete { .Complete } else { .Empty }
         }
-        if report is .Data(_) {
+        if report is .Data { .. } {
             out[0] = 3
             out[1] = 3
             out[2] = 13

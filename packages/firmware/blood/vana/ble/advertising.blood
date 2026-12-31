@@ -1,5 +1,19 @@
 namespace vana.ble
 
+@derive(Copy, Eq)
+pub struct Selection {
+    priv name: [u8; 32] = [0; 32],
+    priv length: u8,
+    priv address: Option<[u8; 6]>,
+}
+
+pub fn Selection.new(name: [u8], address: Option<[u8; 6]>) -> Option<Selection> {
+    if name.len() > 32 || (name.is_empty() && address.is_none()) { return .None }
+    let selected = Selection { length: name.len().to_u8(), address }
+    let _ = std.slice.copy_bytes(mut selected.name, name)
+    .Some(selected)
+}
+
 @derive(Copy)
 priv struct Services {
     priv ids: [u16; 16] = [0; 16],
@@ -27,22 +41,32 @@ priv fn Services.add(mut a: Services, id: u16) {
 }
 
 // AD length includes type. Reject the whole report on a malformed suffix.
-priv fn observe(mut a: Services, bytes: [u8]) -> bool {
-    let next = a
+priv fn observe(mut s: Scan, address: [u8; 6], bytes: [u8]) -> bool {
+    let next = s.services
+    let named = false
     let ad = std.bytes.Reader.new(bytes)
     while !ad.is_empty() {
         let .Some(n) = ad.u8() else { return false }
-        if n == 0 { break }
+        if n == 0 {
+            if !std.slice.all(bytes[ad.pos()..], { b => b == 0 }) { return false }
+            break
+        }
         let .Some(kind) = ad.u8() else { return false }
         let .Some(data) = ad.take(n.to_u64() - 1) else { return false }
         if kind == 2 || kind == 3 {
             if data.len() % 2 != 0 { return false }
             for i in 0..data.len() / 2 { next.add(std.bytes.load_u16_le(data, 2 * i)) }
+        } else if kind == 8 || kind == 9 {
+            if s.saved is .Some(peer) && data == peer.name[..peer.length.to_u64()] { named = true }
         } else if kind == 0x16 {
             if data.len() < 2 { return false }
             next.add(std.bytes.load_u16_le(data, 0))
         }
     }
-    a = next
+    s.services = next
+    if s.saved is .Some(peer) && (peer.length == 0 || named)
+        && (peer.address.is_none() || peer.address == .Some(address)) {
+        s.seen = true
+    }
     true
 }

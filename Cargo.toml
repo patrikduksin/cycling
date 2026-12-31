@@ -1,6 +1,20 @@
 [workspace]
-members = ["packages/capability", "packages/device-api", "packages/services", "packages/terrain", "packages/wamr", "packages/shell", "packages/console", "apps/vana-domain", "apps/vana-draw", "apps/vana", "devices/c606", "tools/simulator", "tools/xtask", "tools/firmware-build", "tools/device"]
-default-members = ["packages/capability", "packages/device-api", "packages/services", "packages/terrain", "packages/wamr", "packages/shell", "packages/console", "apps/vana-domain", "apps/vana-draw", "apps/vana", "tools/simulator", "tools/xtask", "tools/firmware-build", "tools/device"]
+members = ["packages/firmware/*", "packages/dev", "packages/dev/simulator"]
+default-members = [
+    "packages/firmware/capability",
+    "packages/firmware/console",
+    "packages/firmware/device-api",
+    "packages/firmware/firmware-build",
+    "packages/firmware/services",
+    "packages/firmware/shell",
+    "packages/firmware/terrain",
+    "packages/firmware/vana",
+    "packages/firmware/vana-domain",
+    "packages/firmware/vana-draw",
+    "packages/firmware/wamr",
+    "packages/dev",
+    "packages/dev/simulator",
+]
 exclude = ["vendor/trouble-host"]
 resolver = "3"
 

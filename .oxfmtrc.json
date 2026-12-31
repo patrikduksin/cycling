@@ -8,7 +8,10 @@
   "sortImports": {
     "ignoreCase": false,
     "customGroups": [
-      { "groupName": "scoped", "elementNamePattern": ["@*", "@*/**"] }
+      {
+        "groupName": "scoped",
+        "elementNamePattern": ["@*", "@*/**"]
+      }
     ],
     "groups": [
       ["builtin", "external"],
@@ -18,5 +21,13 @@
     ]
   },
   "sortPackageJson": false,
-  "ignorePatterns": ["node_modules", "dist", ".alchemy", "*.tsbuildinfo"]
+  "ignorePatterns": [
+    "node_modules",
+    "dist",
+    ".alchemy",
+    "*.tsbuildinfo",
+    "**/.venv/**",
+    "**/.ruff_cache/**",
+    "**/.pytest_cache/**"
+  ]
 }

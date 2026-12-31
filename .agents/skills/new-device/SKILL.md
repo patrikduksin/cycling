@@ -59,7 +59,7 @@ checkout's.
      holds no entry, search up to the first app image (`E9` at a 64 KiB
      boundary) for an `AA 50` record before calling the table missing.
    - Each app partition: an image starts with `E9`. Run `uv run --project
-     tools/devtools --locked python -m esptool image-info` in
+     packages/dev/remote/python --locked python -m esptool image-info` in
      `nix develop .#python` on the extracted image for chip, entry point and
      segments.
      The ESP-IDF app description sits at image offset 32 (magic
@@ -69,7 +69,7 @@ checkout's.
      ANT+/BLE, sensor and PMIC part numbers and board names.
    - OTA layout: whether two app slots exist and how large they are, against
      our image size in `.local/cycling.bin`. A port declares its layout in a
-     `devices/<name>/device.toml`, and the build accepts it only with
+     `packages/firmware/<name>/device.toml`, and the build accepts it only with
      two equal slots `ota_0` and `ota_1`, an `otadata` partition before them,
      and room at the end of one slot for the owned ranges that keep rides and
      settings.
@@ -86,7 +86,7 @@ checkout's.
    - Verdict: can cycling firmware run here, and what a port needs: its
      `device.toml` (see [Adding a device](../../../CONTRIBUTING.md#adding-a-device)),
      board support, drivers, display and inputs. The build
-     ([tools/firmware-build](../../../tools/firmware-build/src/manifest.rs))
+     ([packages/firmware/firmware-build](../../../packages/firmware/firmware-build/src/manifest.rs))
      refuses a manifest that breaks these rules:
      - `[device]` has `name`, `product` and `fit_product`. `product` is 1 to
        15 bytes of printable ASCII: the FIT product name and the device name

@@ -43,7 +43,7 @@ simulator renders them by running the firmware's UI code against simulated hardw
 
 | Device | Status |
 | --- | --- |
-| [Magene C606](devices/c606) | Works. This is the device I ride with and test on every day. |
+| [Magene C606](packages/firmware/c606) | Works. This is the device I ride with and test on every day. |
 
 **Your device isn't here? Ask for it.** I'm genuinely excited to support new
 bike computers. [Open a device request](https://github.com/patrikduksin/cycling/issues/new?template=new-device.yml)

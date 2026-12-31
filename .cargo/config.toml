@@ -1,4 +1,4 @@
-# No target rustflags: devices/c606/build.rs adds the linker script, and repeated
+# No target rustflags: packages/firmware/c606/build.rs adds the linker script, and repeated
 # flags here break nested checkouts. esp-backtrace needs no frame pointers on
 # Xtensa; it walks the windowed-ABI save areas.
 

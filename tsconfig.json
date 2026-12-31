@@ -1,0 +1,43 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "Preserve",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022"],
+    "types": ["@cloudflare/workers-types", "bun"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "diagnostics": true,
+        "ignoreEffectWarningsInTscExitCode": false,
+        "diagnosticSeverity": {
+          "floatingEffect": "error"
+        },
+        "allowedUnstableApis": ["effect/http", "effect/socket", "effect/cli"],
+        "allowedExperimentalApis": ["effect/ai/McpClient", "effect/ui"]
+      }
+    ]
+  },
+  "include": [
+    "alchemy.run.ts",
+    "packages/web/test/*.ts",
+    "packages/web/src/**/*.ts",
+    "packages/web/test/domain/**/*.ts",
+    "packages/web/test/server/**/*.ts",
+    "packages/web/vite.config.ts"
+  ],
+  "exclude": [
+    "packages/web/src/Usb/site",
+    "packages/web/src/Usb/flasher",
+    "packages/web/src/ui"
+  ]
+}

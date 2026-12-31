@@ -1,38 +1,52 @@
 {
-  "name": "cycling-web",
+  "name": "cycling",
   "private": true,
   "type": "module",
-  "workspaces": {
-    "packages": ["web/*"],
-    "catalog": {
-      "effect": "~4.1.4",
-      "@effect/platform-browser": "~4.1.4",
-      "@effect/platform-bun": "~4.1.4",
-      "alchemy": "2.0.0-beta.87",
-      "@alchemy.run/cloudflare": "2.0.0-beta.87",
-      "foldkit": "0.170.0"
-    }
-  },
   "scripts": {
-    "check": "bun run typecheck && bun run lint && bun run format:check && bun run test",
-    "typecheck": "bun run --filter '*' typecheck",
-    "lint": "oxlint --type-aware --deny-warnings web && effect-tsgo oxlint --type-aware -c .oxlintrc.effect.json --deny-warnings web",
-    "format": "oxfmt web alchemy.run.ts",
-    "format:check": "oxfmt --check web alchemy.run.ts",
-    "test": "bun test --parallel=8 web",
-    "dev": "alchemy dev --stage dev_${USER}_$(basename \"$(git rev-parse --show-toplevel)\")",
-    "deploy": "alchemy deploy --stage prod"
+    "check": "bun run typecheck && bun run lint && bun run format:check && bun run build && bun run test && bun test packages/web/test/browser.test.ts",
+    "typecheck": "tsc -b . packages/web/src/ui packages/web/src/Usb/site packages/dev/remote",
+    "lint": "oxlint --type-aware --deny-warnings alchemy.run.ts packages/web packages/dev/remote && effect-tsgo oxlint --type-aware -c .oxlintrc.effect.json --deny-warnings alchemy.run.ts packages/web packages/dev/remote",
+    "format": "oxfmt alchemy.run.ts packages/web packages/dev/remote package.json tsconfig*.json",
+    "format:check": "oxfmt --check alchemy.run.ts packages/web packages/dev/remote package.json tsconfig*.json",
+    "test": "vitest run packages/web/test/domain packages/web/test/server packages/web/src/ui && bun test --parallel=8 packages/dev/remote packages/web/src/Usb && bun test packages/web/test/integ.test.ts && bun test packages/web/test/misconfigured.test.ts",
+    "build": "vite build packages/web && vite build packages/web/src/Usb/site"
+  },
+  "dependencies": {
+    "@alchemy.run/better-auth": "https://pkg.alchemy.run/@alchemy.run/better-auth/693ec4b",
+    "@alchemy.run/cloudflare": "https://pkg.alchemy.run/@alchemy.run/cloudflare/693ec4b",
+    "@alchemy.run/domain": "https://pkg.alchemy.run/@alchemy.run/domain/693ec4b",
+    "@better-auth/cimd": "1.7.32",
+    "@better-auth/core": "1.7.32",
+    "@better-auth/mcp": "1.7.32",
+    "@better-auth/oauth-provider": "1.7.32",
+    "@better-auth/passkey": "1.7.32",
+    "@effect/platform-bun": "~4.2.2",
+    "alchemy": "https://pkg.alchemy.run/alchemy/693ec4b",
+    "better-auth": "^1.7.32",
+    "effect": "~4.2.2",
+    "esptool-js": "0.7.1",
+    "spark-md5": "3.0.2"
   },
   "devDependencies": {
-    "@effect/tsgo": "0.69.0",
-    "@foldkit/oxlint-plugin": "0.15.4",
-    "@types/bun": "1.4.4",
-    "alchemy": "catalog:",
-    "@alchemy.run/cloudflare": "catalog:",
-    "effect": "catalog:",
+    "@alchemy.run/frontend-frameworks": "https://pkg.alchemy.run/@alchemy.run/frontend-frameworks/693ec4b",
+    "@alchemy.run/test": "https://pkg.alchemy.run/@alchemy.run/test/693ec4b",
+    "@cloudflare/workers-types": "^5.20261223.1",
+    "@effect/platform-node": "~4.2.2",
+    "@effect/tsgo": "0.81.1",
+    "@effect/vitest": "~4.2.2",
+    "@types/bun": "^1.5.0",
+    "@types/spark-md5": "3.0.5",
+    "@types/w3c-web-serial": "1.0.9",
+    "@types/w3c-web-usb": "1.0.14",
+    "jose": "^6.3.1",
+    "nid-webauthn-emulator": "0.2.18",
     "oxfmt": "0.78.0",
-    "oxlint": "1.93.0",
-    "oxlint-tsgolint": "7.0.2007",
-    "typescript": "7.0.2"
+    "oxlint": "1.100.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "pako": "3.0.3",
+    "playwright-core": "^1.66.1",
+    "typescript": "7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
   }
 }

@@ -7,14 +7,12 @@ cargo aliases ([.cargo/config.toml](../.cargo/config.toml)) run everything:
 - `cargo t`: the Rust tests the branch can affect, through nextest
   ([below](#the-pr-gate)); `cargo t --all` runs every test.
 - `cargo ci`: the PR gate ([below](#the-pr-gate)).
-- `cargo dev <op>`: the device ops ([tools/device](../tools/device/src/lib.rs))
+- `cargo dev <op>`: the device ops ([packages/dev/src/device](../packages/dev/src/device/lib.rs))
   and the host ops: build, trace, replay, fuzz
-  ([tools/xtask](../tools/xtask/src/main.rs)). `cargo dev` alone lists them.
+  ([packages/dev](../packages/dev/src/main.rs)). `cargo dev` alone lists them.
 
-The dev shell has no Python. Two things still use it until they are ported
-or rewritten: the `cycling remote` USB bridge ([web/README](../web/README.md)),
-whose `cycling` command brings its own Python, and the
-[hand-run generators](#hand-run-generators).
+The default shell provides Python only to the USB bridge. Use
+the Python shell for the [hand-run generators](#hand-run-generators) and web tests.
 
 Agents work on a fast remote machine (fleet-hub) while the C606 stays
 plugged into another one; only the image and text cross the network.
@@ -56,10 +54,9 @@ marketplace and enables it.
   NixOS, `LD_LIBRARY_PATH` carries what the live simulator window and
   manylinux wheels load.
 - `cycling`: the tasks of the `cycling remote` USB bridge only
-  ([cli.py](../tools/devtools/src/cycling_devtools/cli.py)), which go away
-  with the web rewrite. Behind the bridge, `backup`, `flash`, `rollback`,
+  ([cli.py](../packages/dev/remote/python/src/cycling_devtools/cli.py)), which provide the remote flasher. Behind the bridge, `backup`, `flash`, `rollback`,
   `stock` and `stock-select` reach the chip through the visitor's page in
-  Python; every other task, and these without the bridge, run as `cargo dev`.
+  Python. Use `cargo dev` directly for console and local device tasks.
 
 `nix develop .#python` is the same shell plus Python 3.14 and uv (`UV_PYTHON`,
 downloads off). `nix flake check` builds both environments; `nix flake update` moves every
@@ -74,9 +71,8 @@ pin at once and belongs in its own PR with `cargo ci` results.
   workspace crate, build script, proc macro or test binary of another
   worktree.
 - A new linked worktree starts with the primary checkout's build dirs
-  instead. The dev shell sets `core.hooksPath` to the primary checkout's
-  `tools/githooks`, an absolute path, so a worktree on an older branch
-  seeds too. Its `post-checkout` runs [seed](../tools/githooks/seed) after `git worktree
+  instead. The dev shell sets `core.hooksPath` to `.githooks` so each checkout
+  runs its own hooks. Its `post-checkout` runs [seed](../.githooks/seed) after `git worktree
   add`. It reflink copies `target/`, `vendor/trouble-host/target/` and
   `.local/firmware` (btrfs or XFS; elsewhere it copies nothing), then gives
   every tracked file and directory whose content matches the primary's
@@ -86,18 +82,18 @@ pin at once and belongs in its own PR with `cargo ci` results.
   (`env!("CARGO_MANIFEST_DIR")`, `CARGO_BIN_EXE_*`) loses its fingerprint and
   builds again, about 12 s for the simulator's tests. Build scripts print
   `rerun-if-changed` paths relative to their package, so a seeded worktree
-  watches its own files. `tools/githooks/seed SOURCE DEST`
+  watches its own files. `.githooks/seed SOURCE DEST`
   seeds from any checkout by hand.
 - sccache keys each compile on the working directory and on every `CARGO_*`
   variable. Pass `--target-dir` to cargo: an exported absolute
   `CARGO_TARGET_DIR` stops every other worktree from reusing those builds.
 - Target dirs stay per worktree, so parallel agents never queue on one cargo
   lock. `CYCLING_FW_TARGET_ROOT` moves the firmware target dirs elsewhere.
-- On Linux, the [iPhone companion](../apps/companion/AGENTS.md#linux-iphone-builds)
+- On Linux, the [iPhone companion](../packages/companion/AGENTS.md#linux-iphone-builds)
   shares Exact's generated project across worktrees with matching inputs.
   Each checkout keeps its own SwiftBuild products and unsigned IPA. A fresh
   worktree can reuse Apple modules in `~/.cache/vana/ios-modules`.
-  [ios-cache.sh](../apps/companion/ios-cache.sh) also shares the Exact tools
+  [ios-cache.sh](../packages/companion/ios-cache.sh) also shares the Exact tools
   and Rust dependencies when Bubblewrap and reflinks are available. Private
   copies see stable build paths, even when two worktrees build concurrently.
   To reclaim space between builds, remove old snapshots under
@@ -108,12 +104,12 @@ pin at once and belongs in its own PR with `cargo ci` results.
   `cargo dev build` writes over in the linked ELF, so a commit that changes
   no firmware input rebuilds nothing.
 - `cargo dev build [--variant NAME]`
-  ([tools/xtask](../tools/xtask/src/firmware.rs)) builds the firmware with
-  cargo alone: it reads `devices/<name>/device.toml` through
-  [tools/firmware-build](../tools/firmware-build/src/lib.rs), names the
+  ([packages/dev](../packages/dev/src/firmware.rs)) builds the firmware with
+  cargo alone: it reads `packages/firmware/<name>/device.toml` through
+  [packages/firmware/firmware-build](../packages/firmware/firmware-build/src/lib.rs), names the
   build by its content and archives its listing in `.local/builds`, links,
   stamps, checks the main stack region and each frame against
-  `devices/<name>/stack-frames.toml`, then saves the image with espflash.
+  `packages/firmware/<name>/stack-frames.toml`, then saves the image with espflash.
   The image, its ELF and `stack-frames.md` land in `.local`
   (`CYCLING_IMAGE_DIR` moves them),
   and each ELF is archived in the primary checkout's `.local/elf`.
@@ -141,7 +137,7 @@ pin at once and belongs in its own PR with `cargo ci` results.
 - A PR's `cargo ci` builds only the dev image. **A frame or main stack region
   that only the release image exceeds is caught after merge, not in the
   PR.** The primary checkout's
-  [post-merge hook](../tools/githooks/post-merge) runs
+  [post-merge hook](../.githooks/post-merge) runs
   `cargo dev release-check` in the background after each pull of main: it
   builds the release image with its checks into `.local/release` and posts
   commit status `release` on that commit. Checks queue on cargo's lock, and a
@@ -156,7 +152,7 @@ pin at once and belongs in its own PR with `cargo ci` results.
 The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
 `cargo ci` and what comes after it. This section says how it works.
 
-- `cargo ci` ([tools/xtask](../tools/xtask/src/main.rs)) refuses a tree with
+- `cargo ci` ([packages/dev](../packages/dev/src/main.rs)) refuses a tree with
   any change or untracked file: it checks a commit. It then runs four jobs at
   once, each with its output in `target/ci/<job>.log`:
   - `firmware`: `cargo dev build` (the dev image) with the image in `.local/ci`, so it never
@@ -166,8 +162,8 @@ The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
     It runs the tests of the packages that own or read a file changed against
     the merge-base with `origin/main`, and of every package that depends on
     one (nextest `rdeps()`, dev-dependencies included), plus xtask's boundary
-    tests. A shared path (`Cargo.lock`, a `Cargo.toml`, `tools/xtask` and the
-    rest of `EVERYTHING` in [affected.rs](../tools/xtask/src/affected.rs)) or
+    tests. A shared path (`Cargo.lock`, a `Cargo.toml`, `packages/dev` and the
+    rest of `EVERYTHING` in [affected.rs](../packages/dev/src/affected.rs)) or
     a path on no list there runs every test. `cargo ci` prints the selection
     and why; `cargo ci --all` runs everything, as CI on main does. A test
     fails when a source reads another package's path the lists miss. The
@@ -188,15 +184,15 @@ The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
 - Branch protection on main requires `ci` on a branch that is up to date with
   main; `gh pr merge <n> --squash` merges.
 - The boundary rules are tests in `cargo t`
-  ([tools/xtask/tests/boundaries.rs](../tools/xtask/tests/boundaries.rs)):
+  ([packages/dev/tests/boundaries.rs](../packages/dev/tests/boundaries.rs)):
   dependency directions between packages, no `#[path]` or `include!` but the
   three generated modules' one `OUT_DIR` file each, no
   board name in portable code, the C606 composition's reach, VANA's domain
   layers, the network stack's one waiter, the device-api capability marks,
   the console, laid-out screens, a 2,000-line limit per Rust file, and
   document links and paths that exist. Each file is parsed once with syn.
-- Web (`bun test web`) has no gate until its rewrite; CI on main runs it in
-  `nix develop .#python`, because web/agent's pty tests start `python3`.
+- Web (`bun run check`) runs from the repository root in
+  `nix develop .#python`, for the Python bridge and Chromium. The stack stories need ports 5173 and 5180 free.
 
 ## Checks you can run on your own work
 
@@ -207,16 +203,16 @@ it does not reach. Run any of them at any time; none of them posts anything.
   `-E 'test(/name/)'` some of them. The alias always builds the whole
   workspace with one feature set, so `-p` would only rebuild it another way. `cargo dev check-firmware` is a firmware `cargo check`
   without the link. Run them after every edit.
-- An `explore` search (`apps/vana-domain/src/testing.rs`) runs a state machine's real
+- An `explore` search (`packages/firmware/vana-domain/src/testing.rs`) runs a state machine's real
   code breadth first from every starting state within small bounds, checks
   every named rule on every state and edge, and prints the shortest path to
   each broken rule. It catches an ordering or an interleaving that no
   hand-written test tried. Three machines have one: the ride recorder
-  (`apps/vana-domain/src/ride/recorder/explore.rs`), the ANT sensor scan
-  (`apps/vana-domain/src/sensors/scan/explore.rs`) and the course Follower
-  (`apps/vana-domain/src/ride/course/follow/tests/explore/`). The small searches run
-  with the tests. After any change to `apps/vana-domain/src/ride/recorder.rs`, its
-  directory or `apps/vana-domain/src/ride/journal.rs`, also run the recorder's
+  (`packages/firmware/vana-domain/src/ride/recorder/explore.rs`), the ANT sensor scan
+  (`packages/firmware/vana-domain/src/sensors/scan/explore.rs`) and the course Follower
+  (`packages/firmware/vana-domain/src/ride/course/follow/tests/explore/`). The small searches run
+  with the tests. After any change to `packages/firmware/vana-domain/src/ride/recorder.rs`, its
+  directory or `packages/firmware/vana-domain/src/ride/journal.rs`, also run the recorder's
   ignored wide search. Its `#[ignore]` reason gives its time and memory.
 
   ```sh
@@ -225,8 +221,8 @@ it does not reach. Run any of them at any time; none of them posts anything.
 
 - The invariants are rules that must hold after every pass, such as "both
   journals riding" or "ride done shown while riding". VANA states them in
-  `apps/vana/src/app/invariants.rs` and
-  `apps/vana-domain/src/ride/recorder/invariants.rs`, compiled for tests and for the
+  `packages/firmware/vana/src/app/invariants.rs` and
+  `packages/firmware/vana-domain/src/ride/recorder/invariants.rs`, compiled for tests and for the
   `invariants` feature and never for a device. The simulator checks them
   after every pass and panics on the first broken one, so every simulator
   test and every fuzz session checks them.
@@ -235,7 +231,7 @@ it does not reach. Run any of them at any time; none of them posts anything.
   It catches crashes, lost rides and broken invariants in combinations nobody
   wrote down. Run `cargo dev fuzz --minutes N` after a change to recording,
   storage, power or page flow. A finding prints its seed and the command that
-  reproduces it. The [simulator README](../tools/simulator/README.md) gives
+  reproduces it. The [simulator README](../packages/dev/simulator/README.md) gives
   the flags and what each check judges.
 - `cargo dev trace corpus` replays the 10 newest real rides of the primary
   checkout's `.local/ride-trace/` and `.local/traces/` under this build
@@ -245,7 +241,7 @@ it does not reach. Run any of them at any time; none of them posts anything.
   private, so no gate runs it. Run it after a change to recording, storage
   or course following.
 - The course Follower's large `explore` searches are `#[ignore]`d in
-  `apps/vana-domain/src/ride/course/follow/tests/explore/deep.rs`; run them with
+  `packages/firmware/vana-domain/src/ride/course/follow/tests/explore/deep.rs`; run them with
   `--run-ignored only` after a change to course following.
 - Every night at 03:00 a systemd user timer (`cargo dev trace nightly
   --install`) pulls the day's rides from the C606 when it answers on USB and
@@ -259,15 +255,15 @@ These run by hand when their inputs change, outside every gate, in
 
 | Generator | Writes | Run |
 | --- | --- | --- |
-| [Icons](../apps/vana-draw/icons/generate.py) | `apps/vana-draw/src/icons/art*.rs` | `uv run apps/vana-draw/icons/generate.py` ([ui](ui.md)) |
-| [Fonts](../packages/shell/fonts/generate.py) | `packages/shell/src/rendering/font/faces*.rs` | `uv run packages/shell/fonts/generate.py` ([ui](ui.md)) |
-| [Terrain packs](../tools/terrain/README.md) | `.local/terrain/*.terrain`, test packs | `uv run --project tools/terrain --locked cycling-terrain <command>` ([terrain](terrain.md)) |
-| [Stock unpacker](../devices/c606/research/unpack.py) | `.local/stock` analysis files | `uv run --script devices/c606/research/unpack.py` ([research](../devices/c606/research/README.md)) |
+| [Icons](../packages/firmware/vana-draw/icons/generate.py) | `packages/firmware/vana-draw/src/icons/art*.rs` | `uv run packages/firmware/vana-draw/icons/generate.py` ([ui](ui.md)) |
+| [Fonts](../packages/firmware/shell/fonts/generate.py) | `packages/firmware/shell/src/rendering/font/faces*.rs` | `uv run packages/firmware/shell/fonts/generate.py` ([ui](ui.md)) |
+| [Terrain packs](../packages/dev/terrain/README.md) | `.local/terrain/*.terrain`, test packs | `uv run --project packages/dev/terrain --locked cycling-terrain <command>` ([terrain](terrain.md)) |
+| [Stock unpacker](../packages/firmware/c606/research/unpack.py) | `.local/stock` analysis files | `uv run --script packages/firmware/c606/research/unpack.py` ([research](../packages/firmware/c606/research/README.md)) |
 | [Trouble Host config](../vendor/trouble-host/gen_config.py) | the config features in `vendor/trouble-host/Cargo.toml` and `build.rs` | `python3 vendor/trouble-host/gen_config.py` |
 
 The bridge's own Python tests and the terrain builder's run there too:
-`uv run --project tools/devtools --locked pytest -q tools/devtools` and
-`uv run --project tools/terrain --locked pytest -q tools/terrain`.
+`uv run --project packages/dev/remote/python --locked pytest -q packages/dev/remote/python` and
+`uv run --project packages/dev/terrain --locked pytest -q packages/dev/terrain`.
 
 ## A device on another machine
 
@@ -278,7 +274,7 @@ other over Tailscale SSH, set up fleet-wide in
 [fleet-nix](https://github.com/patrikduksin/fleet-nix): no keys, no ssh aliases.
 
 With `CYCLING_DEVICE_HOST` set, each `cargo dev` device op
-([tools/device](../tools/device/src/remote.rs)) snapshots this checkout
+([packages/dev/src/device](../packages/dev/src/device/remote.rs)) snapshots this checkout
 (uncommitted and untracked files included) into a worktree of the host's
 primary checkout under `.local/remote/`, so the host's USB lock, backup and
 safety checks apply as usual. One ssh round trip runs the op: the snapshot is

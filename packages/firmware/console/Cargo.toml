@@ -1,0 +1,24 @@
+[package]
+name = "firmware-console"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = []
+
+[dependencies]
+firmware-services = { path = "../services" }
+device-api = { path = "../device-api" }
+firmware-shell = { path = "../shell" }
+vana = { path = "../vana" }
+serde = { version = "=1.0.229", default-features = false, features = ["derive"] }
+serde-json-core = { version = "=0.7.0", default-features = false }
+
+[dev-dependencies]
+vana-domain = { path = "../vana-domain" }
+vana-draw = { path = "../vana-draw" }
+firmware-services = { path = "../services", features = ["testing"] }

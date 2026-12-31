@@ -1,6 +1,6 @@
 ---
 name: park-protocol
-description: Model-check the C606 two-core park protocol (cores.rs park, the answer handlers, the panic stop and reset, boot) with TLA+ after any change to it or its callers. Use when a diff touches devices/c606/src/cores.rs, the panic handler in drivers/crash_rtc.rs, a park() call site, the boot order in board.rs or main.rs, or the pinned esp-hal, esp-rtos, esp-sync or esp-storage versions.
+description: Model-check the C606 two-core park protocol (cores.rs park, the answer handlers, the panic stop and reset, boot) with TLA+ after any change to it or its callers. Use when a diff touches packages/firmware/c606/src/cores.rs, the panic handler in drivers/crash_rtc.rs, a park() call site, the boot order in board.rs or main.rs, or the pinned esp-hal, esp-rtos, esp-sync or esp-storage versions.
 ---
 
 # Park protocol model check
@@ -9,29 +9,29 @@ The radio core and the app core stop each other with `cores::park` around
 flash writes, light sleep and the SD clock gate, and a panic on either core
 stops the other before it resets. A hand review of interleavings missed a bug
 the device then found: a stalled core that survived a reset. The TLA+ model in
-`devices/c606/formal/` checks every interleaving within its bounds. Its
+`packages/firmware/c606/formal/` checks every interleaving within its bounds. Its
 README lists the properties, the findings, what is left out and which code
 line each model action stands for.
 
 A hold masks the held core's scheduler, so nothing in esp-rtos that only the
 held core can retire may keep the timer armed meanwhile; for time slices the
-fork commit `de7e7d80` guarantees it (`patches/esp-hal.md`).
+fork commit `de7e7d80` guarantees it (`docs/esp-hal.md`).
 
 ## Does this change need it
 
 Run the check when the diff touches any file named in
-`devices/c606/formal/anchors`, any `park()` caller, `start_app` or its
+`packages/firmware/c606/formal/anchors`, any `park()` caller, `start_app` or its
 caller in `main.rs`, or the esp crate versions in `Cargo.toml`. Run it too
 when a change adds a `park()` caller, a thread that calls `park`, or a lock
 that masks below level 5.
 
 ```sh
-git diff --stat b1dcee776 -- devices/c606/src/cores.rs devices/c606/src/cores \
-  devices/c606/src/drivers/crash_rtc.rs devices/c606/src/drivers/storage.rs \
-  devices/c606/src/drivers/sdmmc.rs devices/c606/src/drivers/sleep.rs \
-  devices/c606/src/drivers/boot_watch.rs \
-  devices/c606/src/capabilities/power.rs devices/c606/src/board.rs \
-  devices/c606/src/main.rs Cargo.toml devices/c606/Cargo.toml
+git diff --stat b1dcee776 -- packages/firmware/c606/src/cores.rs packages/firmware/c606/src/cores \
+  packages/firmware/c606/src/drivers/crash_rtc.rs packages/firmware/c606/src/drivers/storage.rs \
+  packages/firmware/c606/src/drivers/sdmmc.rs packages/firmware/c606/src/drivers/sleep.rs \
+  packages/firmware/c606/src/drivers/boot_watch.rs \
+  packages/firmware/c606/src/capabilities/power.rs packages/firmware/c606/src/board.rs \
+  packages/firmware/c606/src/main.rs Cargo.toml packages/firmware/c606/Cargo.toml
 ```
 
 `b1dcee776` is the sync commit: the last commit at which the model was
@@ -41,9 +41,9 @@ needs the model reviewed, not only rerun.
 ## Run
 
 ```sh
-devices/c606/formal/check            # about 4 min
-devices/c606/formal/check --mutants  # about 4 min; each mutant must be FOUND
-devices/c606/formal/check --drift    # seconds; drift and its eight code breaks
+packages/firmware/c606/formal/check            # about 4 min
+packages/firmware/c606/formal/check --mutants  # about 4 min; each mutant must be FOUND
+packages/firmware/c606/formal/check --drift    # seconds; drift and its eight code breaks
 ```
 
 The script needs `nix` and pins TLC through this repository's `flake.lock`.
@@ -62,7 +62,7 @@ It never touches the device.
 
 Read a failing path with the pstack `/statechart` skill. It runs TLC on a
 spec and config and tells the shortest path to each broken rule as plain
-steps. Give it `devices/c606/formal/ParkProtocol.tla` and the config that
+steps. Give it `packages/firmware/c606/formal/ParkProtocol.tla` and the config that
 failed, and work in a scratch copy.
 
 ## Real bug or model error

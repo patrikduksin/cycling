@@ -17,7 +17,7 @@ kills a test stuck past 180 s), so they need no `timeout` around them and no
 `sleep` loop to poll them.
 
 1. Run `/deslop` on the diff against `main` (the `pstack:deslop` skill), then
-   `/no-comments` (the `pstack:no-comments` skill) on opus. An agent whose
+   `/no-comments` (the `pstack:no-comments` skill) with the reviewers in [the project sheet](../../../.claude/pstack-models.md). An agent whose
    brief forbids subagents stops here and says so in its report; the
    coordinator runs this step on the diff.
 2. Commit, push, and run `cargo ci`. It refuses a dirty tree, runs the
@@ -26,8 +26,8 @@ kills a test stuck past 180 s), so they need no `timeout` around them and no
    commit, push and run it again; a commit you did not push gets no status.
 3. Open the pull request ready, not draft, and paste the timing table
    `cargo ci` printed into its Verification section.
-4. Start one opus review subagent on the PR's diff against its base. Fix the
-   real findings it reports, then run step 2 again. Style findings get no
+4. Run both project reviewers in parallel on the PR's diff against its base. Fix the
+   real findings they report, then run step 2 again. Style findings get no
    second round.
 5. Merge with `gh pr merge <n> --squash` once the PR's head has a green `ci`
    status; branch protection requires it, with the branch up to date with

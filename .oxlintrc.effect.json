@@ -9,6 +9,9 @@
     "node_modules/",
     "**/*.d.ts",
     "**/vite.config.ts",
-    ".alchemy/"
+    ".alchemy/",
+    "**/.venv/**",
+    "**/.ruff_cache/**",
+    "**/.pytest_cache/**"
   ]
 }

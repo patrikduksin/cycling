@@ -1,0 +1,64 @@
+[package]
+name = "shell-simulator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = []
+live = ["dep:minifb"]
+
+[build-dependencies]
+firmware-build = { path = "../../firmware/firmware-build" }
+
+[dependencies]
+device-api = { path = "../../firmware/device-api" }
+firmware-build = { path = "../../firmware/firmware-build" }
+firmware-services = { path = "../../firmware/services", features = ["testing"] }
+firmware-shell = { path = "../../firmware/shell", features = ["std", "work-counters"] }
+firmware-console = { path = "../../firmware/console" }
+vana = { path = "../../firmware/vana", features = ["invariants"] }
+vana-domain = { path = "../../firmware/vana-domain" }
+vana-draw = { path = "../../firmware/vana-draw" }
+log = { version = "=0.4.35", default-features = false }
+serde = { version = "=1.0.229", default-features = false, features = ["derive", "alloc"] }
+serde-json-core = { version = "=0.7.0", default-features = false }
+serde_json = { version = "=1.0.154", features = ["raw_value"] }
+png = "=0.18.1"
+flate2 = "=1.1.11"
+fdeflate = "=0.3.7"
+gif = "=0.14.2"
+sha2 = { version = "=0.11.1", default-features = false }
+tar = { version = "0.4", default-features = false }
+toml = "0.9"
+# Window for `sim-live`; X11 and Wayland libraries are loaded at run time.
+minifb = { version = "=0.29.0", optional = true }
+
+[[bin]]
+name = "sim-bench"
+path = "src/bin/sim-bench.rs"
+
+[[bin]]
+name = "redraw-probe"
+path = "src/bin/redraw-probe.rs"
+
+[[bin]]
+name = "trace"
+path = "src/bin/trace.rs"
+
+[[bin]]
+name = "fuzz"
+path = "src/bin/fuzz.rs"
+
+[[bin]]
+name = "sim-live"
+path = "src/bin/sim-live.rs"
+required-features = ["live"]
+
+[dev-dependencies]
+terrain = { path = "../../firmware/terrain" }
+firmware-shell = { path = "../../firmware/shell", features = ["paint-record"] }
+vana = { path = "../../firmware/vana", features = ["testing"] }

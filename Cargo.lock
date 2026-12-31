@@ -733,30 +733,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "device"
-version = "0.1.0"
-dependencies = [
- "bluer",
- "crc32fast",
- "dbus",
- "device-api",
- "espflash",
- "firmware-build",
- "firmware-console",
- "firmware-services",
- "libc",
- "md-5 0.10.6",
- "png",
- "regex",
- "serde",
- "serde_json",
- "serialport",
- "sha2",
- "tokio",
- "toml 0.9.12+spec-1.1.0",
-]
-
-[[package]]
 name = "device-api"
 version = "0.1.0"
 dependencies = [
@@ -4068,11 +4044,25 @@ checksum = "163b33ed8786455e2fa5d72f554057ce3f3182425434f756cd39c99839d88e23"
 name = "xtask"
 version = "0.1.0"
 dependencies = [
- "device",
+ "bluer",
+ "crc32fast",
+ "dbus",
+ "device-api",
+ "espflash",
  "firmware-build",
+ "firmware-console",
+ "firmware-services",
+ "libc",
+ "md-5 0.10.6",
+ "png",
  "proc-macro2",
+ "regex",
+ "serde",
  "serde_json",
+ "serialport",
+ "sha2",
  "syn 2.0.119",
+ "tokio",
  "toml 0.9.12+spec-1.1.0",
 ]
 

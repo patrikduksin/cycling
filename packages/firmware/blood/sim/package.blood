@@ -2,5 +2,5 @@ Package {
     name: "sim"
     entry: "sim.main"
     caps: [.Env, .Stdio, .Fs]
-    deps: [Dep { name: "vana" }, Dep { name: "image", source: .Blood }]
+    deps: [Dep { name: "vana" }, Dep { name: "fixtures" }, Dep { name: "image", source: .Blood }]
 }

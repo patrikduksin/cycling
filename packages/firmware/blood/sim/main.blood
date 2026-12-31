@@ -51,7 +51,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     let capacity: u32 = if opts.card.is_some() || opts.load.is_some() { 32768 } else { 4096 }
     provide { CardImage, Memory(capacity), Screen } {
         if opts.card is .Some(path) {
-            let bytes = std.sys.Fs.read(path)?
+            let bytes = if path == "@demo" { fixtures.card() } else { std.sys.Fs.read(path)? }
             if bytes.len() < 1024 || !Image.load(bytes) {
                 fail Bad { reason: "$path: expected complete 512-byte sectors, up to 16 MiB" }
             }
@@ -72,7 +72,10 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             }
         }
         let final = replay(mut app, text)?
-        if opts.card.is_some() && (opts.save.is_some() || opts.fit.is_some()) { read_card()? }
+        if opts.card.is_some() && (opts.save.is_some() || opts.fit.is_some()) {
+            if !app.on_card() && app.used() != 0 { fail Bad { reason: "RAM ride with --card: arm CARD RECORD before ACT" } }
+            read_card()?
+        }
         if opts.save_card is .Some(path) { std.sys.Fs.write(path, Image.dump())? }
         if opts.png is .Some(path) {
             let png = image.png_encode(rgb565(final.pixels))?
@@ -91,7 +94,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if std.sys.Env.arg(0) == .Some("--help") {
         std.sys.Stdio.eprintln("blood run sim.main -- [trace|-] [--png frame.png] [--save journal.bin] [--load journal.bin] [--fit ride.fit] [--course route.vcrs] [--workout plan.vw]")
         std.sys.Stdio.eprintln("Lines contain milliseconds and an event. Try 0 ACT, 100 WHEEL 8540, 1000 SHOW. Snapshots are JSONL.")
-        std.sys.Stdio.eprintln("A small eMMC fixture can be opened with --card input.img [--save-card output.img]. Use CARD RECORD to arm it.")
+        std.sys.Stdio.eprintln("Use --card @demo or --card input.img [--save-card output.img]. CARD RECORD arms eMMC. CARD RECOVER closes an interrupted ride.")
         return 0
     }
     run() catch {

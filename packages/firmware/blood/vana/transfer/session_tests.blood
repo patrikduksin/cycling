@@ -10,7 +10,7 @@ priv const BYE: str = "433656510200000004000000000000000000000000000000000000000
 priv layer Disk: vana.card.Blocks {
     fn sectors() -> u32 { 100 }
     fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
-        vana.card.fixture(sector, mut out)
+        fixtures.sector(sector, mut out)
     }
 }
 
@@ -35,7 +35,7 @@ priv fn records(bytes: [u8], start: u32, count: u64) {
     let b: [u8; 512] = [0; 512]
     for i in 0..count {
         let at = 36 + i * 258
-        vana.card.fixture(18 + start + i.to_u32(), mut b)
+        fixtures.sector(18 + start + i.to_u32(), mut b)
         assert std.bytes.load_u16_le(bytes, at) == 256
         assert bytes[at + 2..at + 258] == b[32..288]
     }
@@ -177,7 +177,7 @@ priv layer Broken: vana.card.Blocks {
     fn sectors() -> u32 { 100 }
     fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
         if sector == 20 { fail .Io }
-        vana.card.fixture(sector, mut out)
+        fixtures.sector(sector, mut out)
     }
 }
 

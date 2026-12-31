@@ -1,11 +1,11 @@
-namespace vana.card
+namespace fixtures
 
 // A synthetic 100-sector Rust Bulk journal initialized with seed 1234.
 // Checkpoint after ride 1 (start, 2 s at 3000 mm/s, finish at 2100 ms)
 // and after ride 2's first sample (500 ms at 7000 mm/s). Its next sample
 // (5000 ms at 8000 mm/s) and Recovered (5100 ms) follow the checkpoint.
 // Keep Rust's seals, omitting only trailing padding and fixed commit words.
-pub fn fixture(sector: u32, mut out: [u8]) {
+pub fn sector(sector: u32, mut out: [u8]) {
     std.slice.fill(mut out, 0)
     let (body, crc): (str, u32) = match sector {
         0 | 1 => ("4359434c494e472d564f4c554d45530002000100000200000100000000000000640000000000000000000000000000000000000000000000000000000000000052494445530000000000000000000000020000000000000062", 0x40cd5ccd),
@@ -33,4 +33,18 @@ pub fn fixture(sector: u32, mut out: [u8]) {
         std.bytes.store_u32_le_slice(mut out, 284, 0x434f4d54)
     }
     std.bytes.store_u32_le_slice(mut out, 508, crc)
+}
+
+/// A miniature formatted card with two rides and uninitialized free space.
+pub fn card() -> Vec<u8> {
+    let data = std.bytes.Bytes.with_capacity(51200)
+    let b: [u8; 512] = [0; 512]
+    for i in 0..100 {
+        sector(i.to_u32(), mut b)
+        if i >= 25 {
+            for j in 0..512 { b[j] = ((i * 31 + j * 7) & 255).to_u8() }
+        }
+        data.push_bytes(b)
+    }
+    data.into_vec()
 }

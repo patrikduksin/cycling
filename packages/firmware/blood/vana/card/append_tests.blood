@@ -17,7 +17,7 @@ priv fn seeded() -> std.sync.Mutex<Disk> {
     let disk = Disk {}
     for i in 0..100 {
         let b: [u8; 512] = [0; 512]
-        fixture(i.to_u32(), mut b)
+        fixtures.sector(i.to_u32(), mut b)
         disk.sectors.push(b)
     }
     std.sync.Mutex.new(move disk)

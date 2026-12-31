@@ -1,4 +1,4 @@
 Workspace {
-    members: ["vana", "sim", "c606"]
+    members: ["vana", "sim", "c606", "fixtures"]
     toolchain: "0.0.28"
 }

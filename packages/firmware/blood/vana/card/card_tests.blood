@@ -12,7 +12,7 @@ priv layer Card(fault: Fault): Blocks {
     fn sectors() -> u32 { 100 }
     fn read(sector: u32, mut out: [u8]) fails { Error } {
         assert out.len() == 512 && sector < 100
-        fixture(sector, mut out)
+        fixtures.sector(sector, mut out)
         if sector < 32 && (fault.damaged & (1 << sector)) != 0 { out[508] ^= 1 }
         if sector == fault.at {
             if fault.io { fail .Io }
@@ -108,10 +108,10 @@ priv layer Tail(count: u32): Blocks {
     fn sectors() -> u32 { 100 }
     fn read(sector: u32, mut out: [u8]) fails { Error } {
         if sector < 23 || sector >= 23 + count {
-            fixture(sector, mut out)
+            fixtures.sector(sector, mut out)
             return
         }
-        fixture(23, mut out)
+        fixtures.sector(23, mut out)
         let assert .Some(entry) = vana.record.decode(out[32..288])
         entry.sequence = sector - 21
         let slot: [u8; 256] = [0; 256]
@@ -134,7 +134,7 @@ test "replay at most one checkpoint interval even on fully sealed media" {
 
 test "all extents must fit without overlapping, wrapping or repeating a name" {
     let b: [u8; 512] = [0; 512]
-    fixture(0, mut b)
+    fixtures.sector(0, mut b)
     b[18] = 2
     b[88] = 75
     b[96] = 70

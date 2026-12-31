@@ -13,9 +13,10 @@ from . import native, release
 
 VANA_NATIVE = Path(os.environ.get("VANA_NATIVE", native.DEV / "VANA.app"))
 
-FORMAT_DIGEST = 0x0F2F2305755D3AFE
-KERNEL_SCHEMA_DIGEST = 0x2216753CD3E4DDA3
+FORMAT_DIGEST = 0xD8E2AAE1AD5DA887
+KERNEL_SCHEMA_DIGEST = 0x226B49505AA80B8F
 NO_VECTORS = struct.pack("<I", 0)
+MINIMAL_KINDS = ["table.stack_members", "table.stacks"]
 
 
 def _minimal_plan(text: str) -> bytes:
@@ -67,7 +68,7 @@ class ReleaseTests(unittest.TestCase):
         self.original = _minimal_plan("initial")
         self.changed = _minimal_plan("updated")
 
-    def archive(self, *, capabilities=(), grants=(), any_expression=None):
+    def archive(self, *, capabilities=(), grants=(), links=None):
         keys = make_keys(self.root, capabilities=capabilities, grants=grants)
         self.keys = keys / "release"
         bootstrap = (keys / "delivery.json").read_bytes()
@@ -79,9 +80,8 @@ class ReleaseTests(unittest.TestCase):
         (self.app / "ExactModules.json").write_text('{"modules":[]}')
         assets = {k: _blob_entry(v) for k, v in files.items()}
         (self.app / "delivery-assets.json").write_text(json.dumps(assets))
-        links = {"bodies": [], "styles": []}
-        if any_expression is not None:
-            links["any_expression"] = any_expression
+        if links is None:
+            links = {"bodies": [], "styles": [], "native_controls": True, "kinds": MINIMAL_KINDS}
         record = json.dumps({
             "version": 2, "target": "ios-arm64", "links": links,
             "executable_sha256": native.sha(b"unsigned"),
@@ -190,18 +190,29 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(int((self.keys / "sequence").read_text()), 1)
 
     def test_open_evaluator_checks_linked_kinds(self):
-        self.archive(any_expression={"instructions": [], "kinds": ["table.stack_members", "table.stacks"]})
+        self.archive(links={"bodies": [], "styles": [], "native_controls": True,
+                            "any_expression": {"instructions": [], "kinds": MINIMAL_KINDS}})
         first = self.stage(1, self.original)
         self.stage(2, self.changed, first)
 
     @unittest.skipUnless(VANA_NATIVE.exists(), "run bun run ios --dev for the VANA archive")
-    def test_real_vana_requires_matching_vectors_and_linked_expressions(self):
+    def test_real_vana_requires_matching_vectors(self):
         config = json.loads((VANA_NATIVE / "delivery.json").read_bytes())
-        self.archive(grants=config["grants"], capabilities=config["linked_capabilities"])
+        # Exact checks the linked expressions before checking the vector catalogue.
+        links = json.loads((VANA_NATIVE.parent / native.RECORD).read_bytes())["links"]
+        self.archive(grants=config["grants"], capabilities=config["linked_capabilities"], links=links)
         first = self.stage(1, self.original)
         plan = (VANA_NATIVE / "hello.plan").read_bytes()
         with self.assertRaisesRegex(release.ReleaseError, "vectors.bin"):
             self.stage(2, plan, first)
+        self.assertEqual(int((self.keys / "sequence").read_text()), 1)
+
+    @unittest.skipUnless(VANA_NATIVE.exists(), "run bun run ios --dev for the VANA archive")
+    def test_real_vana_requires_linked_expressions(self):
+        config = json.loads((VANA_NATIVE / "delivery.json").read_bytes())
+        self.archive(grants=config["grants"], capabilities=config["linked_capabilities"])
+        first = self.stage(1, self.original)
+        plan = (VANA_NATIVE / "hello.plan").read_bytes()
         with self.assertRaisesRegex(release.ReleaseError, "body-unlinked|value-unlinked"):
             self.stage(2, plan, first, (VANA_NATIVE / "vectors.bin").read_bytes())
         self.assertEqual(int((self.keys / "sequence").read_text()), 1)

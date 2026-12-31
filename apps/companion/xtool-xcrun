@@ -19,10 +19,14 @@ case "$tool" in
             args+=("$arg")
         done
         set -- "${args[@]}"
+        # Exact chooses the Swift module name independently of the app name.
         if [ -n "${VANA_INPUTS:-}" ]; then
-            case " $* " in
-                *" -module-name VANA "*) printf '%s\0' "$@" > "$VANA_INPUTS" ;;
-            esac
+            for ((i = 1; i < $#; i++)); do
+                if [[ ${args[i-1]} == -o && ${args[i]} == */VANA.app/VANA ]]; then
+                    printf '%s\0' "$@" > "$VANA_INPUTS"
+                    break
+                fi
+            done
         fi
         exec swiftc -resource-dir "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift" \
         -Xfrontend -enable-cross-import-overlays -Xclang-linker -mlinker-version=1100 \

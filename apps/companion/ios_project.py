@@ -92,6 +92,8 @@ def generate(args, flags):
               buildPhases=[sources("Host"), phase("Frameworks", libs), phase("Resources", resources)],
               buildConfigurationList=configuration(
                   PRODUCT_NAME="VANA", SWIFT_VERSION="5.0",
+                  # Info.plist names the scene delegate in Exact's Swift module.
+                  PRODUCT_MODULE_NAME=args[args.index("-module-name") + 1],
                   TARGETED_DEVICE_FAMILY=",".join(map(str, info["UIDeviceFamily"])),
                   INFOPLIST_FILE="Resources/Info.plist", PRODUCT_BUNDLE_IDENTIFIER=info["CFBundleIdentifier"],
                   SWIFT_OBJC_BRIDGING_HEADER="Includes/Bridge.h",

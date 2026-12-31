@@ -83,7 +83,7 @@ The installed app trusts the channel in its native build. Check
 [App Review Guideline 2.5.2](https://developer.apple.com/app-store/review/guidelines/#software-requirements)
 before publishing. Submit changes to features or functionality through App Review.
 
-1. Follow [Exact's signing instructions](https://github.com/expo/exact/blob/3539606e53dcec2270e8ca927b96e62f335ab77a/toolchain/guides/app.md)
+1. Follow [Exact's signing instructions](https://github.com/expo/exact/blob/ddef8f036323cf746622f8dbd7ff34c4ea6af8c2/toolchain/guides/app.md)
    to run `./exact keys` with its output outside the checkout. Use domain
    `computer.cycling.vana`, target `ios-arm64`, runtime ABI 1, plan format 7,
    and schema version 1. Set the origin to the full HTTPS URL of `update.json`.

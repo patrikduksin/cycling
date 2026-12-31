@@ -1,5 +1,5 @@
 use contract::{CompileSession, PortCompiled};
-use exact_apple_tool::build::{delivery, fixed_answers};
+use exact_apple_tool::build::{admit_ordinary, delivery};
 use std::{env, fs, path::Path};
 
 fn compile(baseline: &Path, out: &Path) -> Result<(), String> {
@@ -15,12 +15,12 @@ fn compile(baseline: &Path, out: &Path) -> Result<(), String> {
     let compiled = CompileSession::new()
         .compile_path_ported_for_target(&source, "ios")
         .map_err(errors)?;
-    let PortCompiled::Ordinary(plan, map) = compiled else {
+    let PortCompiled::Ordinary(mut plan, map) = compiled else {
         return Err("Collections need a native build".into());
     };
     contract::check_plan_target(&plan, "ios", Some(&map), &source).map_err(errors)?;
     let app = map.compiled_app_root();
-    let mut plan = fixed_answers(app, plan)?;
+    admit_ordinary(&plan)?;
     exact_apple_tool::admit::select_scroll_views(&mut plan, &map);
     exact_apple_tool::admit_ios_plan(&plan, app, false).map_err(|v| {
         v.into_iter()
@@ -31,7 +31,7 @@ fn compile(baseline: &Path, out: &Path) -> Result<(), String> {
 
     let links = fs::read(baseline.join(delivery::EXPRESSION_RECORD)).map_err(|e| e.to_string())?;
     let host: delivery::BuildRecord = serde_json::from_slice(&links).map_err(|e| e.to_string())?;
-    let mut missing = host.missing_kinds(&plan)?;
+    let mut missing = host.missing_kinds(&plan, None)?;
     let config = fs::read(baseline.join("VANA.app/delivery.json")).map_err(|e| e.to_string())?;
     let config: serde_json::Value = serde_json::from_slice(&config).map_err(|e| e.to_string())?;
     let capabilities = config["linked_capabilities"]

@@ -21,6 +21,12 @@ def build(root, label):
         app = "Payload/VANA.app/"
         info = plistlib.loads(ipa.read(app + "Info.plist"))
         assert info["CFBundleIdentifier"] == "computer.cycling.vana"
+        scenes = info["UIApplicationSceneManifest"]["UISceneConfigurations"]
+        delegate = scenes["UIWindowSceneSessionRoleApplication"][0]["UISceneDelegateClassName"]
+        pbx = plistlib.loads((root / ios.project / "VANA.xcodeproj/project.pbxproj").read_bytes())
+        settings = next(obj["buildSettings"] for obj in pbx["objects"].values()
+                        if obj.get("buildSettings", {}).get("PRODUCT_NAME") == "VANA")
+        assert delegate == settings["PRODUCT_MODULE_NAME"] + ".SceneDelegate"
         assert info["UIDeviceFamily"] == [1]
         assert "VanaPreviewBuild" not in info
         assert app + "delivery.json" not in ipa.namelist()

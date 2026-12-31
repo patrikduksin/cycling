@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Time five warm home-screen edits per profile in nix develop .#blood-s3."""
+
+from pathlib import Path
+import re
+import secrets
+import shutil
+import statistics
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def build(root, profile):
+    command = ["./build"] + (["--release"] if profile == "release" else [])
+    start = time.monotonic()
+    result = subprocess.run(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    elapsed = time.monotonic() - start
+    if result.returncode:
+        raise SystemExit(result.stdout)
+    return float(re.search(r"Blood ([\d.]+)s,", result.stdout)[1]), elapsed
+
+
+def measure(root, profile):
+    screen = root / "vana/ui/screens.blood"
+    original = screen.read_text()
+    blood_out = root.parents[2] / ".local/blood" / profile
+    log = blood_out / ".ninja_log"
+    print(f"{profile} warming up", flush=True)
+    build(root, profile)
+    binary, = blood_out.glob("*.bin")
+    samples = []
+    # A fresh label avoids reusing compiled objects from an earlier benchmark.
+    prefix = "Ready " + secrets.token_hex(3)
+    for trial in range(5):
+        label = f"{prefix}{trial}"
+        screen.write_text(original.replace('"Ready to ride"', f'"{label}"'))
+        offset = log.stat().st_size
+        blood, wall = build(root, profile)
+        if label.encode() not in binary.read_bytes():
+            raise SystemExit(f"Missing UI edit in {binary}")
+        durations = {}
+        with log.open() as stream:
+            stream.seek(offset)
+            for line in stream:
+                start, end, _, target, _ = line.split("\t")
+                durations[target] = (int(end) - int(start)) / 1000
+        link = durations[binary.with_suffix(".elf").name]
+        package = durations[".bin_timestamp"] + durations["esp-idf/esptool_py/CMakeFiles/app_check_size"]
+        samples.append((blood, link, package, wall))
+    screen.write_text(original)
+    blood, link, package, wall = map(statistics.median, zip(*samples))
+    print(f"{profile} median of 5 edits: Blood {blood:.3f}s, stock link {link:.3f}s, "
+          f"packaging + size check {package:.3f}s, wall {wall:.3f}s", flush=True)
+
+
+if __name__ == "__main__":
+    local = ROOT.parents[2] / ".local"
+    local.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=local) as work:
+        firmware = Path(work) / "packages/firmware"
+        shutil.copytree(ROOT, firmware / "blood")
+        (firmware / "c606").mkdir()
+        shutil.copy(ROOT.parent / "c606/device.toml", firmware / "c606")
+        for profile in ("dev", "release"):
+            measure(firmware / "blood", profile)

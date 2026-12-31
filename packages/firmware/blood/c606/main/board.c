@@ -40,9 +40,9 @@ uint32_t board_slot(void)
 
 uint32_t board_revision(uint8_t *out, size_t capacity)
 {
-    size_t n = sizeof(C606_REVISION) - 1;
+    size_t n = strlen(c606_revision);
     if (capacity < n) return 0;
-    memcpy(out, C606_REVISION, n);
+    memcpy(out, c606_revision, n);
     return n;
 }
 

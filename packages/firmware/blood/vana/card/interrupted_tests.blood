@@ -1,0 +1,88 @@
+namespace vana.card
+
+// Recreate each committed prefix, then cut the next operation at either
+// sector. The fixture has a terminal still due its checkpoint. The new
+// ride ends with an explicit recovery after a reboot.
+@derive(Copy, Eq, Show)
+priv struct Interrupt { priv after: u32, priv cut: Cut }
+
+@derive(Copy)
+priv struct Interruptions {}
+
+impl verify.Named<Interrupt> for Interruptions {
+    fn action_name(_m: Self, action: Interrupt) -> str { "$action" }
+}
+
+priv fn attempt(step: u32, action: Interrupt) -> bool needs { Blocks, Write, Probe } fails { Error } {
+    let log = Log.open()?
+    let start = event(.Start, 3, 0, 0)
+    if step >= 1 { log.append(start)? }
+    if step >= 2 { log.append(point(1))? }
+    let mounted = Log.open()?
+    let entry = match step {
+        0 => start,
+        1 => point(1),
+        _ => {
+            let .Some(open) = mounted.recovery() else { return false }
+            open.terminal()
+        },
+    }
+    let before = Probe.writes()
+    Probe.interrupt(action.after, action.cut)
+    let result = try mounted.append(entry)
+    let written = Probe.writes() - before
+    let clean = action.cut == .Clean
+    if clean {
+        if result.is_err() || written != (if step == 1 { 1 } else { 2 }) { return false }
+    } else {
+        if result.is_ok() || written != action.after + 1 || mounted.slots() != 7 + step { return false }
+        // The same owner cannot retry, even after a transient fault clears.
+        if (try mounted.append(entry)).is_ok() || Probe.writes() != before + written { return false }
+    }
+    let landed = clean || action.cut == .LostReply || action.cut == .BadReadback
+    let committed = if step == 0 { written == 2 && landed } else { written == 2 || landed }
+    let head = 7 + step + (if committed { 1 } else { 0 })
+    let readable = inspect()?
+    if readable.slots != head || readable.rides != (if head == 10 { 3 } else { 2 }) { return false }
+    let reboot = try Log.open()
+    if action.cut == .Torn { return reboot.is_err() }
+    let .Ok(fresh) = reboot else { return false }
+    if fresh.slots() != head || fresh.last() != readable.last { return false }
+    if head == 7 { return fresh.recovery().is_none() && fresh.next_ride_id() == 3 }
+    if head == 10 { return fresh.recovery().is_none() && fresh.last() is .Some(last) && last.recovered }
+    let .Some(open) = fresh.recovery() else { return false }
+    if open.ride_id != 3 || open.next_sequence != head - 7 { return false }
+    fresh.append(open.terminal())?
+    let closed = Log.open()?
+    closed.rides() == 3 && closed.slots() == head + 1 && closed.recovery().is_none()
+}
+
+impl verify.Model<u32, Interrupt> for Interruptions {
+    fn init(_m: Self, mut out: Vec<u32>) { out.push(0) }
+
+    fn actions(_m: Self, step: u32, mut out: Vec<Interrupt>) {
+        if step >= 3 { return }
+        out.push(.{ after: 0, cut: .Clean })
+        for cut in [Cut.Cancel, Cut.Torn, Cut.LostReply, Cut.BadReadback] {
+            out.push(.{ after: 0, cut })
+            if step != 1 { out.push(.{ after: 1, cut }) }
+        }
+    }
+
+    fn step(_m: Self, step: u32, action: Interrupt) -> Option<u32> {
+        provide { Memory } {
+            if !(attempt(step, action) ?? false) { return .Some(4) }
+        }
+        .Some(if action.cut == .Clean { step + 1 } else { step })
+    }
+
+    fn check(_m: Self, step: u32, mut broken: Vec<verify.FailureId>) {
+        if step > 3 { broken.push(verify.FailureId.invariant("write", .Custom("unsafe recovery"))) }
+    }
+}
+
+test "cancel, tear, lose reply or mismatch readback at every sector of a ride" {
+    let graph = verify.spec<Interruptions, u32, Interrupt>(Interruptions {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 4
+}

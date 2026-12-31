@@ -84,9 +84,7 @@ priv fn pump_sensors(mut device: Device, now: u64) needs { Board, vana.app.Slots
             vana.app.Contact.Invalid
         }
         if contact == .Invalid { device.touch_errors = device.touch_errors.saturating_add(1) }
-        if device.touch.push(now, contact, device.app.summary().phase) is .Some(event) {
-            drive(mut device, now, event)
-        }
+        drive(mut device, now, .Contact(contact))
         device.next_touch = now + 30
     }
 }

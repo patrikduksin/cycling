@@ -1,5 +1,9 @@
 namespace sim
 
+priv fn step(mut app: vana.app.App, now: u64, event: vana.app.Event) needs { vana.app.Slots } {
+    let _ = try app.pass(now, event)
+}
+
 priv fn started() -> vana.app.App needs { vana.app.Slots } fails { vana.app.MediaError } {
     let app = vana.app.App.mount(0)?
     assert app.pass(0, .Button(.Act))? is .Some(.Start)
@@ -94,7 +98,8 @@ test "foreign slots refuse mounting and two simulator runs share no medium" {
 
 test "snapshot text and pixels come from the same paint" {
     provide { Memory(8), Screen, std.sys.Stdio.Capture } {
-        let frame = replay("0 WHEEL 8540\n0 ACT\n1000 SHOW\n")?
+        let app = vana.app.App.empty()
+        let frame = replay(mut app, "0 WHEEL 8540\n0 ACT\n1000 SHOW\n")?
         let row = std.sys.Stdio.Capture.stdout_text()?
         assert frame.pixels.len() == 153600
         assert std.text.contains(row, "30.7")

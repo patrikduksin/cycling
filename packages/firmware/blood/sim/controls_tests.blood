@@ -1,0 +1,58 @@
+namespace sim
+
+test "a wake touch is consumed through release and does not start a ride" {
+    provide { Memory(16) } {
+        let app = vana.app.App.empty()
+        app.configure(.{ brightness: 70, dim_brightness: 12, dim_secs: 1 })
+        let down = vana.app.Event.Contact(.Down { x: 90, y: 250 })
+        assert app.pass(999, .Tick)? == .None && app.brightness() == 70
+        assert app.pass(1000, .Tick)? == .None && app.brightness() == 12
+        assert app.pass(1100, down)? == .None && app.brightness() == 70
+        assert app.pass(1200, down)? == .None
+        assert app.pass(1300, .Contact(.Up))? == .None
+        assert app.pass(1400, down)? == .None
+        assert app.pass(1450, .Contact(.Up))? == .Some(.Start)
+        assert app.pass(1500, .Tick)? == .Some(.Sample)
+        assert app.pass(2450, .Button(.Act))? == .Some(.Sample)
+        assert app.summary().phase == .Recording
+        assert app.pass(2500, .Button(.Act))? == .Some(.Pause)
+    }
+}
+
+test "invalid coordinates never narrow or turn into button presses" {
+    assert vana.app.event("DOWN 0 0") == .Some(.Contact(.Down { x: 0, y: 0 }))
+    assert vana.app.event("DOWN 240 0").is_none()
+    assert vana.app.event("DOWN 1 320").is_none()
+    assert vana.app.event("DOWN 65550 0").is_none()
+    assert vana.app.event("DOWN 130 260 extra").is_none()
+}
+
+test "route and workout pages share controls and the recorder" {
+    provide { Memory(32), Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, "0 COURSE DEMO\n0 WORKOUT THRESHOLD\n0 ACT\n0 POWER 200\n100 BACK\n100 SHOW\n200 MOVE\n300 MOVE\n400 MOVE\n400 NMEA $$GNRMC,123519.00,A,0000.054,N,00000.000,E,022.4,084.4,230394,,,A*4F\n500 SHOW\n")?
+        assert app.page() == .Course
+        let route = app.route()
+        assert route.progress_m == 100 && route.cue == .Right && route.target_m == 100
+        assert app.training().position == 1 && app.summary().laps == 1
+        assert app.pass(600, .Button(.Move))? == .None
+        assert app.page() == .Workout
+        assert app.pass(700, .Button(.Act))? == .Some(.Pause)
+        assert app.page() == .Main && app.training().status == .Paused
+        assert app.pass(900, .Button(.Act))? == .Some(.Resume)
+        assert app.page() == .Workout && app.training().status == .Running
+        let rows = std.sys.Stdio.Capture.stdout_text()?
+        assert rows.contains("COURSE") && rows.contains("RIGHT")
+    }
+}
+
+test "an unexpected full medium or an unused write fault fails the replay" {
+    provide { Memory(1), Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let full: Option<Capture> = try replay(mut app, "0 ACT\n")
+        assert full.is_none()
+        assert app.error() == .Some(.Full)
+        let unused: Option<Capture> = try replay(mut app, "0 FAIL BODY\n")
+        assert unused.is_none()
+    }
+}

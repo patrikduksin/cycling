@@ -72,11 +72,11 @@ priv fn draw_ride_top_line(screen: Screen, theme: Theme, band: Band, mut pixels:
     fill_disc(band, mut pixels, 56, 52, 16, dot_color)
     let elapsed = fmt_elapsed(screen.ride.active_ms)
     draw_buf(band, mut pixels, .Label, 24, 4, 96, .Left, theme.text, elapsed)
-    // Two page dots showing Main (left) vs Detail (right).
     let d0 = if !screen.detail { theme.text } else { theme.off }
     let d1 = if screen.detail { theme.text } else { theme.off }
     fill_disc(band, mut pixels, 520, 52, 12, d0)
     fill_disc(band, mut pixels, 560, 52, 12, d1)
+    if screen.extra_pages { fill_disc(band, mut pixels, 600, 52, 12, theme.off) }
     if screen.battery is .Some(pct) {
         let _ = draw_battery(band, mut pixels, theme, 230, 13, pct)
     }
@@ -292,13 +292,15 @@ priv fn paint_ride_detail(screen: Screen, theme: Theme, band: Band, mut pixels: 
     // Footer: storage pill when non-Ready, else motion source + controls.
     if screen.storage != .Ready {
         draw_text_raw(band, mut pixels, .Tag, 10, 272, 100, .Left, theme.sub, motion_tag(screen.motion))
-        draw_text_raw(band, mut pixels, .Tag, 114, 272, 116, .Right, theme.sub, "MOVE MAIN")
+        let next = if screen.extra_pages { "MOVE NEXT" } else { "MOVE MAIN" }
+        draw_text_raw(band, mut pixels, .Tag, 114, 272, 116, .Right, theme.sub, next)
         draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 291)
     } else {
         let m_col = motion_color(screen.motion, theme)
         fill_disc(band, mut pixels, 60, 1118, 12, m_col)
         draw_text_raw(band, mut pixels, .Tag, 24, 273, 86, .Left, theme.text, motion_tag(screen.motion))
-        draw_text_raw(band, mut pixels, .Tag, 116, 273, 114, .Right, theme.sub, "MOVE MAIN")
+        let next = if screen.extra_pages { "MOVE NEXT" } else { "MOVE MAIN" }
+        draw_text_raw(band, mut pixels, .Tag, 116, 273, 114, .Right, theme.sub, next)
         draw_text_raw(band, mut pixels, .Tag, 10, 299, 220, .Center, theme.sub, "ACT PAUSE · BACK LAP")
     }
 }

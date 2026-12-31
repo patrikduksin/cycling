@@ -11,6 +11,7 @@ priv struct Disk {
 
 priv service Media {
     fn fault(next: Fault);
+    fn fired() -> bool;
     fn load(bytes: [u8]) -> bool;
     fn dump() -> Vec<u8>;
 }
@@ -62,6 +63,7 @@ priv layer Memory(limit: u32): vana.app.Slots, Media {
     fn fault(next: Fault) {
         state.with({ mut disk => disk.fault = next })
     }
+    fn fired() -> bool { state.with({ mut disk => disk.fault == .None }) }
     fn load(bytes: [u8]) -> bool {
         if bytes.len() % 256 != 0 || bytes.len() / 256 > limit.to_u64() { return false }
         state.with({ mut disk =>

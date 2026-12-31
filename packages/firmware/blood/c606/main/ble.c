@@ -111,5 +111,11 @@ int32_t board_ble_cancel(void)
 {
     if (!synced) return -1;
     int rc = ble_gap_disc_cancel();
-    return rc == 0 || rc == BLE_HS_EALREADY ? 0 : -1;
+    if (rc != 0 && rc != BLE_HS_EALREADY) return -1;
+    if (xSemaphoreTake(session, pdMS_TO_TICKS(10)) != pdTRUE) return -1;
+    generation++;
+    int pending = PENDING;
+    atomic_compare_exchange_strong(&result, &pending, DRAINED);
+    xSemaphoreGive(session);
+    return result == FAILED ? -1 : 0;
 }

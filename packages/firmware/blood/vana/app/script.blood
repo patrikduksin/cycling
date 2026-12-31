@@ -6,6 +6,15 @@ pub fn event(text: str) -> Option<Event> {
         "BACK" => return .Some(.Button(.Back)),
         "MOVE" => return .Some(.Button(.Move)),
         "TICK" => return .Some(.Tick),
+        "ACTIVITY" => return .Some(.Wake),
+        "UP" => return .Some(.Contact(.Up)),
+        "COURSE DEMO" => return .Some(.Course(true)),
+        "COURSE OFF" => return .Some(.Course(false)),
+        "WORKOUT VO2" => return .Some(.Workout(.Some(.Vo2Max))),
+        "WORKOUT THRESHOLD" => return .Some(.Workout(.Some(.Threshold))),
+        "WORKOUT ENDURANCE" => return .Some(.Workout(.Some(.Endurance))),
+        "WORKOUT RAMP" => return .Some(.Workout(.Some(.FtpRamp))),
+        "WORKOUT OFF" => return .Some(.Workout(.None)),
         "LOST" => return .Some(.Speed(.Lost)),
         "WHEEL ?" => return .Some(.Speed(.Unknown(.Wheel))),
         "GPS ?" => return .Some(.Speed(.Unknown(.Gps))),
@@ -16,6 +25,13 @@ pub fn event(text: str) -> Option<Event> {
         _ => {},
     }
     let parts = std.text.split_once(text, " ") catch { std.NotFound { .. } => return .None }
+    if parts.before == "DOWN" {
+        let pair = std.text.split_once(parts.after, " ") catch { std.NotFound { .. } => return .None }
+        let x = std.num.parse_u32(pair.before) ?? 240
+        let y = std.num.parse_u32(pair.after) ?? 320
+        if x >= 240 || y >= 320 { return .None }
+        return .Some(.Contact(.Down { x: x.to_u16(), y: y.to_u16() }))
+    }
     let value = std.num.parse_u64(parts.after) catch {
         std.Malformed { .. } | std.Overflow { .. } => return .None
     }
@@ -26,9 +42,14 @@ pub fn event(text: str) -> Option<Event> {
         "CADENCE" if value <= 255 => .Some(.Cadence(value.to_u16())),
         "POWER" if value <= 65534 => .Some(.Power(value.to_u16())),
         "BATTERY" if value <= 100 => .Some(.Battery(value.to_u8())),
+        "DIM" if value <= 3600 => .Some(.Dim(value.to_u16())),
         "UTC" => .Some(.Clock(value)),
         _ => .None,
     }
+}
+
+pub fn page_name(page: Page) -> str {
+    match page { .Main => "main", .Detail => "detail", .Course => "course", .Workout => "workout" }
 }
 
 pub fn phase_name(phase: vana.ride.Phase) -> str {

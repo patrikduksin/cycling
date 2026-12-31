@@ -15,12 +15,13 @@ priv const WINDOW_MS: u32 = 5000
 priv enum Phase { Idle, Starting, Scanning, Done, Cancelled, Failed }
 
 @derive(Copy, Show)
-priv enum Failure { Start, Read(i32), Timeout }
+priv enum Failure { Start, Read(i32), Stop, Timeout }
 
 pub struct Scan {
     priv phase: Phase = .Idle,
     priv failure: Failure = .Start,
     priv since: u64 = 0,
+    priv stopped: bool = false,
     priv reports: u32 = 0,
     priv invalid: u32 = 0,
     priv drops: u32 = 0,
@@ -83,6 +84,16 @@ pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
         return
     }
     if !(s.phase is .Scanning) { return }
+    // NimBLE may finish without a discovery-complete callback. A synchronous
+    // stop closes the producer. Continue draining reports already queued.
+    if !s.stopped && elapsed >= WINDOW_MS.to_u64() {
+        if Radio.cancel() != 0 {
+            s.phase = .Failed
+            s.failure = .Stop
+            return
+        }
+        s.stopped = true
+    }
     let bytes: [u8; 31] = [0; 31]
     for _ in 0..4 {
         let n = Radio.next(mut bytes)
@@ -99,8 +110,7 @@ pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
         s.reports += 1
         if !observe(mut s.services, bytes[0..n.to_u64()]) { s.invalid += 1 }
     }
-    if s.phase is .Scanning && elapsed >= WINDOW_MS.to_u64() + 1000 {
-        let _ = Radio.cancel()
+    if s.phase is .Scanning && s.stopped && elapsed >= WINDOW_MS.to_u64() + 1000 {
         s.failure = .Timeout
         s.phase = .Failed
     }

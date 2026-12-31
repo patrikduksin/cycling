@@ -5,7 +5,7 @@ namespace vana.card
 // and after ride 2's first sample (500 ms at 7000 mm/s). Its next sample
 // (5000 ms at 8000 mm/s) and Recovered (5100 ms) follow the checkpoint.
 // Keep Rust's seals, omitting only trailing padding and fixed commit words.
-priv fn fixture(sector: u32, mut out: [u8]) {
+pub fn fixture(sector: u32, mut out: [u8]) {
     std.slice.fill(mut out, 0)
     let (body, crc): (str, u32) = match sector {
         0 | 1 => ("4359434c494e472d564f4c554d45530002000100000200000100000000000000640000000000000000000000000000000000000000000000000000000000000052494445530000000000000000000000020000000000000062", 0x40cd5ccd),

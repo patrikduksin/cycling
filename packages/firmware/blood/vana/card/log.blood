@@ -11,11 +11,14 @@ priv struct Epoch {
     priv capacity: u32,
 }
 
-priv fn epoch(rides: Extent, mut b: [u8]) -> Epoch needs { Blocks } fails { Error } {
+priv fn epoch(rides: Extent, strict: bool, mut b: [u8]) -> Epoch needs { Blocks } fails { Error } {
     let best: Option<Epoch> = .None
     for i in 0..2 {
         Blocks.read(rides.start + i.to_u32(), mut b)?
-        if b[0..4] != b"SLOG" || b[4] != 1 || !sealed(b) { continue }
+        if b[0..4] != b"SLOG" || b[4] != 1 || !sealed(b) {
+            if strict { fail .Corrupt }
+            continue
+        }
         let store = std.bytes.load_u64_le(b, 8)
         let capacity = std.bytes.load_u64_le(b, 24)
         if b[5] != 2 || std.bytes.load_u16_le(b, 6) != 28 || store == 0
@@ -24,7 +27,9 @@ priv fn epoch(rides: Extent, mut b: [u8]) -> Epoch needs { Blocks } fails { Erro
             || std.bytes.load_u64_le(b, 48) != DATA.to_u64()
             || std.bytes.load_u32_le(b, 56).to_u64() != RING { fail .Foreign }
         let copy = Epoch { store, generation: std.bytes.load_u64_le(b, 16), capacity: capacity.to_u32() }
+        if strict && (copy.generation == 0 || !zero(b[60..508])) { fail .Corrupt }
         if best is .Some(previous) {
+            if strict && previous != copy { fail .Corrupt }
             if previous.generation > copy.generation { continue }
             if previous.generation == copy.generation && previous != copy { fail .Corrupt }
         }
@@ -46,7 +51,7 @@ priv struct Checkpoint {
 
 // The slot after the newest can be torn. All seven others must form
 // an unbroken run, even just after format (Rust seeds the whole ring).
-priv fn checkpoint(rides: Extent, current: Epoch, mut b: [u8]) -> Checkpoint needs { Blocks } fails { Error } {
+priv fn checkpoint(rides: Extent, current: Epoch, strict: bool, mut b: [u8]) -> Checkpoint needs { Blocks } fails { Error } {
     let ring: [Checkpoint; 8] = [Checkpoint {}; 8]
     let newest: u64 = 0
     for i in 0..RING {
@@ -56,13 +61,19 @@ priv fn checkpoint(rides: Extent, current: Epoch, mut b: [u8]) -> Checkpoint nee
         let head = std.bytes.load_u64_le(b, 24)
         if b[4] != 2 || b[5] != 2 || std.bytes.load_u16_le(b, 6) != 400 || sequence % RING != i
             || head > current.capacity.to_u64() { fail .Corrupt }
+        if strict {
+            if !zero(b[432..508]) { fail .Corrupt }
+            let _ = resume(b[32..432], rides.start + DATA, current, head.to_u32(), true)?
+        }
         ring[i] = Checkpoint { sequence, head: head.to_u32() }
         newest = std.num.max(newest, sequence)
     }
     if newest < RING { fail .Corrupt }
     let best = ring[newest % RING]
     let later = best.head
-    for age in 1..(RING - 1) {
+    // A writer also needs the eighth intact sector before replacing it.
+    let span = if strict { RING } else { RING - 1 }
+    for age in 1..span {
         let earlier = ring[(newest - age) % RING]
         if earlier.sequence != newest - age || earlier.head > later || later - earlier.head > REPLAY {
             fail .Corrupt
@@ -92,22 +103,32 @@ priv fn record(c: Catalog, index: u32, mut b: [u8]) -> Option<vana.record.Entry>
 /// the selected checkpoint, then two checkpoint intervals. A hole with
 /// later records or a missing intervening checkpoint is never a clean end.
 pub fn inspect() -> Catalog needs { Blocks } fails { Error } {
-    let rides = volume()?
+    let log = mount(false)?
+    log.scan.catalog
+}
+
+priv fn mount(strict: bool) -> Log needs { Blocks } fails { Error } {
+    let rides = volume(strict)?
     let b: [u8; 512] = [0; 512]
-    let current = epoch(rides, mut b)?
-    let saved = checkpoint(rides, current, mut b)?
-    let scan = resume(b[32..432], rides.start + DATA, current, saved.head)?
+    let current = epoch(rides, strict, mut b)?
+    let saved = checkpoint(rides, current, strict, mut b)?
+    let scan = resume(b[32..432], rides.start + DATA, current, saved.head, strict)?
     let reach = std.num.min(current.capacity - saved.head, 2 * REPLAY)
     for offset in 0..reach.to_u64() {
         let index = saved.head + offset.to_u32()
-        let .Some(entry) = record(scan.catalog, index, mut b)? else { continue }
+        let .Some(entry) = record(scan.catalog, index, mut b)? else {
+            if strict && !blank(b) { fail .Corrupt }
+            continue
+        }
+        if strict && !zero(b[288..508]) { fail .Corrupt }
         if index != scan.catalog.slots || offset >= REPLAY.to_u64()
             || std.bytes.load_u64_le(b, 24) != saved.sequence { fail .Corrupt }
         accept(mut scan, entry)?
         scan.catalog.slots += 1
     }
     scan.catalog.limit = scan.catalog.slots
-    scan.catalog
+    scan.catalog.sectors = rides.sectors
+    Log { scan, saved }
 }
 
 /// Read one zero-based, committed 256-byte slot. No bytes escape on error.

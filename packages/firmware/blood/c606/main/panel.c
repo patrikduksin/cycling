@@ -17,6 +17,8 @@ static DMA_ATTR uint16_t strip[STRIP_ROWS * C606_WIDTH];
 static esp_lcd_panel_io_handle_t io;
 static SemaphoreHandle_t done;
 static size_t next_y = C606_HEIGHT;
+static uint32_t brightness = 100;
+static bool lit;
 
 static bool strip_done(esp_lcd_panel_io_handle_t handle, esp_lcd_panel_io_event_data_t *event,
                        void *context)
@@ -142,6 +144,16 @@ uint32_t panel_init(void)
     return ESP_OK;
 }
 
+uint32_t panel_brightness(uint32_t percent)
+{
+    if (!io || percent > 100) return ESP_ERR_INVALID_ARG;
+    brightness = percent;
+    if (!lit) return ESP_OK;
+    esp_err_t err = ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 1023 * percent / 100);
+    if (err != ESP_OK) return err;
+    return ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+}
+
 static esp_err_t light_after_first_frame(size_t y, size_t end)
 {
     static bool written[C606_HEIGHT];
@@ -154,9 +166,8 @@ static esp_err_t light_after_first_frame(size_t y, size_t end)
         }
     }
     if (remaining) return ESP_OK;
-    esp_err_t err = ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 1023);
-    if (err != ESP_OK) return err;
-    return ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+    lit = true;
+    return (esp_err_t)panel_brightness(brightness);
 }
 
 uint32_t panel_write(uint32_t y, const uint16_t *pixels, size_t count)

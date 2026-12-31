@@ -18,16 +18,25 @@ pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
             .Some(_) => .Fault,
             .None => storage,
         },
-        detail: app.detail() && (ride.phase == .Home || ride.phase == .Recording),
+        detail: app.page() == .Detail,
+        extra_pages: app.course.loaded() || app.training.loaded(),
         light: app.light(),
     }
 }
 
-pub fn render(screen: vana.ui.Screen) needs { Display, vana.ui.Text } fails { PanelError } {
+pub fn App.render(app: App, storage: vana.ui.Storage) needs { Display, vana.ui.Text } fails { PanelError } {
+    let screen = app.screen(storage)
+    let page = app.page()
+    let route = app.route()
+    let training = if page == .Workout { app.training() } else { vana.workout.View {} }
     let pixels: [u16; 1920] = [0; 1920]
     let y: u32 = 0
     while y < vana.ui.HEIGHT {
-        vana.ui.paint(screen, y, mut pixels)
+        match page {
+            .Course => vana.ui.paint_course(screen, route, y, mut pixels),
+            .Workout => vana.ui.paint_workout(screen, training, y, mut pixels),
+            .Main | .Detail => vana.ui.paint(screen, y, mut pixels),
+        }
         Display.submit(y, pixels)?
         y += 8
     }

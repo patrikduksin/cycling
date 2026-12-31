@@ -12,6 +12,7 @@ pub struct Screen {
     pub battery: Option<u8> = .None,
     pub storage: Storage = .Ready,
     pub detail: bool = false,
+    pub extra_pages: bool = false,
     pub light: bool = false,
 }
 

@@ -1,0 +1,44 @@
+namespace vana.app
+
+@derive(Copy, Eq, Show)
+pub enum Page { Main, Detail, Course, Workout }
+
+pub fn App.page(app: App) -> Page {
+    match app.summary().phase { .Home | .Recording => app.page, _ => .Main }
+}
+
+priv fn next_page(mut app: App) {
+    app.page = match app.page {
+        .Main => .Detail,
+        .Detail if app.course.loaded() => .Course,
+        .Detail | .Course if app.training.loaded() => .Workout,
+        _ => .Main,
+    }
+}
+
+pub fn App.load_course(mut app: App, bytes: [u8]) -> bool {
+    if !app.course.load(bytes) { return false }
+    app.page = .Course
+    true
+}
+
+pub fn App.load_workout(mut app: App, bytes: [u8]) fails { vana.workout.DecodeError } {
+    app.training.load_bytes(bytes)?
+    let state = app.summary()
+    app.training.sync(state)
+    app.page = .Workout
+}
+
+pub fn App.route(app: App) -> vana.course.View { app.course.view() }
+pub fn App.training(app: App) -> vana.workout.View { app.training.view() }
+
+priv fn follow(mut app: App, mark: Option<vana.ride.Mark>) {
+    if app.course.loaded() { app.course.step(app.last_ms, app.sensors.position(app.last_ms)) }
+    if !app.training.loaded() { return }
+    if mark == .Some(.Sample) {
+        let r = vana.workout.Reading { power_w: app.power(), heart_bpm: app.heart(), cadence_rpm: app.cadence() }
+        app.training.sample(r)
+    }
+    let summary = app.summary()
+    let _ = app.training.step(summary, mark)
+}

@@ -1,0 +1,197 @@
+namespace vana.course
+
+@derive(Copy, Eq)
+pub enum Status { Empty, Waiting, Following, OffCourse, Arrived }
+
+@derive(Copy, Eq)
+pub enum Cue { Straight, Left, Right, UTurn, Finish }
+
+// The Rust course frame (ride/geo.rs) measures metres from the first point.
+priv const M_PER_E7: f32 = 0.011119508
+
+@derive(Copy)
+priv struct Point { priv x: f32 = 0.0, priv y: f32 = 0.0 }
+
+@derive(Copy)
+priv struct Vertex { priv at: Point = .{}, priv along: f32 = 0.0 }
+
+@derive(Copy, Eq, Hash)
+priv enum Place { On, Leaving(u64), Off, Arrived }
+
+pub struct Course {
+    priv origin: vana.sensors.Position = .{ lat_e7: 0, lon_e7: 0 },
+    priv east_per_e7: f32 = 0.0,
+    priv line: [Vertex; 64] = [Vertex {}; 64],
+    priv count: u64 = 0,
+    priv place: Place = .On,
+    priv last_ms: u64 = 0,
+    priv here: Option<Point> = .None,
+    priv matched: Vertex = .{},
+}
+
+pub fn Course.new() -> Course { Course {} }
+pub fn Course.loaded(course: Course) -> bool { course.count > 1 }
+
+/// Synthetic north, east, north dogleg at the equator.
+pub fn Course.demo() -> Course {
+    let course = Course.new()
+    append(mut course, .{ lat_e7: 0, lon_e7: 0 })
+    append(mut course, .{ lat_e7: 18000, lon_e7: 0 })
+    append(mut course, .{ lat_e7: 18000, lon_e7: 27000 })
+    append(mut course, .{ lat_e7: 36000, lon_e7: 27000 })
+    course
+}
+
+/// Accept a complete, short VCRS v2 course.dat. Never replace a live route
+/// with a partial, unsupported, corrupt or zero-length one.
+pub fn Course.load(mut course: Course, bytes: [u8]) -> bool {
+    if bytes.len() < 38 || bytes[4] != 2 || bytes[5] != 34 || bytes[6] != 8 || bytes[7] > 24 {
+        return false
+    }
+    for i in 0..4 { if bytes[i] != b"VCRS"[i] { return false } }
+    let count = std.bytes.load_u16_le(bytes, 8).to_u64()
+    let end = 34 + count * 8
+    if count < 2 || count > course.line.len() || end + 4 != bytes.len()
+        || std.hash.crc32(bytes[..end]) != std.bytes.load_u32_le(bytes, end) { return false }
+    let allowed = std.bytes.ByteSet.of(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -._'")
+    if allowed.find_first_not(bytes[..10 + bytes[7].to_u64()], 10).is_some() { return false }
+    let next = Course.new()
+    for i in 0..count {
+        let offset = 34 + i * 8
+        let p = vana.sensors.Position {
+            lat_e7: std.bytes.load_i32_le(bytes, offset),
+            lon_e7: std.bytes.load_i32_le(bytes, offset + 4),
+        }
+        if p.lat_e7 < -900000000 || p.lat_e7 > 900000000
+            || p.lon_e7 < -1800000000 || p.lon_e7 > 1800000000 { return false }
+        append(mut next, p)
+    }
+    if next.count < 2 { return false }
+    course = move next
+    true
+}
+
+priv fn append(mut course: Course, pos: vana.sensors.Position) {
+    if course.count == 0 {
+        course.origin = pos
+        let radians: f32 = pos.lat_e7.to_f32() * 0.0000001 * 3.14159265 / 180.0
+        course.east_per_e7 = radians.cos() * M_PER_E7
+        course.count = 1
+        return
+    }
+    let at = project(course, pos)
+    let prev = course.line[course.count - 1]
+    let along = prev.along + distance(at, prev.at)
+    if along == prev.along { return }
+    course.line[course.count] = Vertex { at, along }
+    course.count += 1
+}
+
+priv fn project(course: Course, pos: vana.sensors.Position) -> Point {
+    let east = pos.lon_e7.to_i64() - course.origin.lon_e7.to_i64()
+    if east > 1800000000 { east -= 3600000000 }
+    if east < -1800000000 { east += 3600000000 }
+    let north = pos.lat_e7.to_i64() - course.origin.lat_e7.to_i64()
+    Point { x: east.to_f32() * course.east_per_e7, y: north.to_f32() * M_PER_E7 }
+}
+
+priv fn delta(a: Point, b: Point) -> Point { Point { x: b.x - a.x, y: b.y - a.y } }
+priv fn dot(a: Point, b: Point) -> f32 { a.x * b.x + a.y * b.y }
+
+priv fn distance(a: Point, b: Point) -> f32 {
+    let d = delta(a, b)
+    dot(d, d).sqrt()
+}
+
+// Clamp to each finite segment. For overlapping passes prefer the one
+// ridden forward, then the one closest to the previous match. A closed
+// course without heading starts on its outbound leg.
+priv fn nearest(course: Course, here: Point, gap: bool) -> (Vertex, f32, bool) {
+    let motion = Point {}
+    if course.here is .Some(prev) && !gap && distance(prev, here) >= 2.0 {
+        motion = delta(prev, here)
+    }
+    let best = course.line[0]
+    let squared: f32 = 0.0
+    let against = false
+    for i in 1..course.count {
+        let a = course.line[i - 1]
+        let b = course.line[i]
+        let d = delta(a.at, b.at)
+        let t = (dot(delta(a.at, here), d) / dot(d, d)).clamp(0.0, 1.0)
+        let at = Point { x: a.at.x + d.x * t, y: a.at.y + d.y * t }
+        let diff = delta(at, here)
+        let error = dot(diff, diff)
+        let along = a.along + (b.along - a.along) * t
+        let last = course.matched.along
+        let reverse = dot(motion, d) < 0.0
+        let tied = (error - squared).abs() <= 0.0001
+        let closer = (along - last).abs() < (best.along - last).abs()
+        if i == 1 || (!tied && error < squared)
+            || (tied && (if reverse != against { !reverse } else { closer })) {
+            squared = error
+            against = reverse
+            best = Vertex { at, along }
+        }
+    }
+    (best, squared.sqrt(), against)
+}
+
+// ride/course/nav.rs thresholds. A gap breaks pending confirmation,
+// while a confirmed departure keeps its original rejoin point.
+priv fn advance(place: Place, now: u64, gap: bool, off: f32, remaining: f32, against: bool) -> Place {
+    if place == .Arrived || (off <= 25.0 && remaining < 30.0) { return .Arrived }
+    if place == .Off && (off > 25.0 || against) { return .Off }
+    if off <= 40.0 { return .On }
+    if place is .Leaving(since) && !gap {
+        if now.saturating_sub(since) >= 5000 { return .Off }
+        return place
+    }
+    .Leaving(now)
+}
+
+pub fn Course.step(mut course: Course, now_ms: u64, pos: Option<vana.sensors.Position>) {
+    if course.count == 0 || course.place == .Arrived { return }
+    let .Some(fix) = pos else {
+        course.here = .None
+        if course.place is .Leaving(_) { course.place = .On }
+        return
+    }
+    let here = project(course, fix)
+    let gap = now_ms < course.last_ms || now_ms - course.last_ms > 5000
+    // Repainting the same fix cannot turn a wrong-way return into a rejoin.
+    if course.place == .Off && !gap && course.here is .Some(prev)
+        && prev.x == here.x && prev.y == here.y { return }
+    let (near, off, against) = nearest(course, here, gap)
+    let finish = course.line[course.count - 1]
+    let next = advance(course.place, now_ms, gap, off, finish.along - near.along, against)
+    match next {
+        .Arrived => { course.matched = finish }
+        .On => { course.matched = near }
+        .Leaving(since) => { if since == now_ms { course.matched = near } }
+        .Off => {}
+    }
+    course.place = next
+    course.here = .Some(here)
+    course.last_ms = now_ms
+}
+
+// turns.rs corner thresholds (60 and 150 degrees), applied at each vertex.
+priv fn corner(a: Point, b: Point, c: Point) -> Cue {
+    let incoming = delta(a, b)
+    let outgoing = delta(b, c)
+    let cosine = dot(incoming, outgoing) / (distance(a, b) * distance(b, c))
+    if cosine > 0.5 { return .Straight }
+    if cosine <= -0.8660254 { return .UTurn }
+    if incoming.x * outgoing.y > incoming.y * outgoing.x { .Left } else { .Right }
+}
+
+priv fn target(course: Course) -> (Cue, Vertex) {
+    for i in 1..(course.count - 1) {
+        let v = course.line[i]
+        if v.along <= course.matched.along { continue }
+        let cue = corner(course.line[i - 1].at, v.at, course.line[i + 1].at)
+        if cue != .Straight { return (cue, v) }
+    }
+    (.Finish, course.line[course.count - 1])
+}

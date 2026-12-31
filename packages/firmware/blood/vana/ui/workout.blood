@@ -1,0 +1,208 @@
+// Rider-ready VANA C606 training screen painted in 240x8 RGB565 bands.
+namespace vana.ui
+
+priv fn zone_color(zone: u8, theme: Theme, light: bool) -> u16 {
+    match zone {
+        0 => theme.off, 1 => theme.sub, 2 => theme.info, 3 => theme.good,
+        4 => if light { 0xbc00 } else { theme.power }, 5 => theme.warn, 6 => theme.bad,
+        _ => if light { 0x9010 } else { theme.heart },
+    }
+}
+
+priv fn fmt_ratio(a: u64, b: u64) -> FmtBuf {
+    let out = fmt_empty()
+    push_u64(mut out, a)
+    push_byte(mut out, '/')
+    push_u64(mut out, b)
+    out
+}
+
+priv fn fmt_step_header(intensity: vana.workout.Intensity, rep: u8, repeats: u8) -> FmtBuf {
+    let b = fmt_empty()
+    push_literal(mut b, intensity.label())
+    if repeats > 1 {
+        push_byte(mut b, ' ')
+        push_u64(mut b, rep.to_u64() + 1)
+        push_byte(mut b, '/')
+        push_u64(mut b, repeats.to_u64())
+    }
+    b
+}
+
+priv fn fmt_next_step(intensity: Option<vana.workout.Intensity>, len: Option<vana.workout.Length>) -> FmtBuf {
+    let b = fmt_empty()
+    let .Some(kind) = intensity else {
+        push_literal(mut b, "FINISH")
+        return b
+    }
+    if len is .Some(l) {
+        match l {
+            .Time(s) => {
+                push_u64(mut b, s.to_u64() / 60)
+                push_byte(mut b, ':')
+                push_u64_2d(mut b, s.to_u64() % 60)
+                push_byte(mut b, ' ')
+            },
+            .Distance(m) => {
+                let k = (m.to_u64() + 50) / 100
+                push_u64(mut b, k / 10)
+                push_byte(mut b, '.')
+                push_byte(mut b, digit_byte(k % 10))
+                push_literal(mut b, " KM ")
+            },
+            .Open => push_literal(mut b, "OPEN "),
+        }
+    }
+    push_literal(mut b, kind.short_label())
+    b
+}
+
+priv fn resolve_reading(screen: Screen, t: vana.workout.View) -> (Option<u16>, Option<vana.workout.Compliance>) {
+    if t.reading is .Some(v) { return (.Some(v), t.compliance) }
+    let live: Option<u16> = match t.band {
+        .Some(b) => match b.metric { .Power => screen.power_w, .Heart => screen.heart_bpm, .Cadence => screen.cadence_rpm },
+        .None => screen.power_w,
+    }
+    let comp: Option<vana.workout.Compliance> = match (t.band, live) {
+        (.Some(b), .Some(v)) => .Some(if v < b.low { .Under } else if v > b.high { .Over } else { .In }),
+        _ => .None,
+    }
+    (live, comp)
+}
+
+priv fn draw_profile_chart(t: vana.workout.View, theme: Theme, light: bool, band: Band, mut pixels: [u16], top: u32, bottom: u32) {
+    let count = std.num.min(t.bar_count.to_u32(), 24u32)
+    if count == 0 || bottom <= top + 6 { return }
+    let (chart_h, span) = (bottom - top - 4, count * 9)
+    let now_x = 12 + std.num.min(span * t.total_progress.to_u32() / 1000, span - 2)
+    for i in 0u32..count {
+        let packed = t.bars[i.to_u64()]
+        let bar_h = std.num.max(std.num.min((packed & 31).to_u32() * chart_h / 30, chart_h), 3u32)
+        let bx = 12 + i * 9
+        let base = zone_color(packed >> 5, theme, light)
+        let col = if t.status == .Done || bx + 4 < now_x { mix565(base, theme.bg, 5) } else { base }
+        fill_rect(band, mut pixels, bx, bottom - bar_h, bx + 8, bottom, col)
+    }
+    fill_rect(band, mut pixels, now_x, top + 2, now_x + 2, bottom, theme.text)
+}
+
+priv fn paint_workout_empty(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    fill_rounded(band, mut pixels, 10, 64, 230, 174, 14, theme.card)
+    draw_text_raw(band, mut pixels, .Heading, 18, 86, 204, .Center, theme.text, "No workout")
+    draw_text_raw(band, mut pixels, .Label, 18, 122, 204, .Center, theme.sub, "Load a plan to train")
+    fill_rounded(band, mut pixels, 10, 194, 230, 260, 14, theme.raised)
+    draw_text_raw(band, mut pixels, .Tag, 18, 202, 64, .Left, theme.sub, "PWR")
+    draw_buf(band, mut pixels, .Digits26, 18, 222, 64, .Left, theme.power, fmt_opt_u16(screen.power_w))
+    draw_text_raw(band, mut pixels, .Tag, 92, 202, 60, .Left, theme.sub, "HR")
+    draw_buf(band, mut pixels, .Digits26, 92, 222, 60, .Left, theme.heart, fmt_opt_u16(screen.heart_bpm))
+    draw_text_raw(band, mut pixels, .Tag, 164, 202, 58, .Left, theme.sub, "CAD")
+    draw_buf(band, mut pixels, .Digits26, 164, 222, 58, .Left, theme.cadence, fmt_opt_u16(screen.cadence_rpm))
+    if screen.storage != .Ready { draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 288) }
+    else { draw_text_raw(band, mut pixels, .Tag, 10, 298, 220, .Center, theme.sub, "MOVE VIEW") }
+}
+
+priv fn paint_workout_done(screen: Screen, t: vana.workout.View, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    fill_disc(band, mut pixels, 104, 200, 56, theme.good)
+    draw_check_icon(band, mut pixels, 26, 50, theme.on_tone)
+    draw_text_raw(band, mut pixels, .Heading, 48, 34, 182, .Left, theme.text, "WORKOUT DONE")
+    draw_text_raw(band, mut pixels, .Tag, 48, 60, 182, .Left, theme.sub, t.name.as_str())
+    fill_rounded(band, mut pixels, 10, 84, 230, 180, 12, theme.raised)
+    draw_text_raw(band, mut pixels, .Label, 20, 92, 104, .Left, theme.sub, "Steps")
+    draw_buf(band, mut pixels, .Label, 128, 92, 92, .Right, theme.text, fmt_ratio(t.steps_done.to_u64(), t.steps.to_u64()))
+    fill_rect(band, mut pixels, 20, 116, 220, 117, theme.rule)
+    draw_text_raw(band, mut pixels, .Label, 20, 124, 104, .Left, theme.sub, "On target")
+    draw_buf(band, mut pixels, .Label, 128, 124, 92, .Right, theme.good, match t.in_target_pct { .Some(p) => fmt_pct(p), .None => fmt_opt_u16(.None) })
+    fill_rect(band, mut pixels, 20, 148, 220, 149, theme.rule)
+    draw_text_raw(band, mut pixels, .Label, 20, 156, 104, .Left, theme.sub, "Skipped")
+    draw_buf(band, mut pixels, .Label, 128, 156, 92, .Right, theme.text, fmt_u32(t.skipped.to_u32()))
+    draw_profile_chart(t, theme, screen.light, band, mut pixels, 192, 266)
+    fill_rect(band, mut pixels, 0, 276, WIDTH, 277, theme.rule)
+    if screen.storage != .Ready { draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 288) }
+    else { draw_text_raw(band, mut pixels, .Tag, 10, 294, 220, .Center, theme.sub, "FREE RIDE · ACT PAUSE") }
+}
+
+priv fn paint_workout_active(screen: Screen, t: vana.workout.View, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    let (live, comp) = resolve_reading(screen, t)
+    let zcol = zone_color(t.zone, theme, screen.light)
+    let hdr_col = if t.status == .Paused { theme.warn } else if screen.light { theme.text } else { zcol }
+    draw_buf(band, mut pixels, .Tag, 10, 31, 148, .Left, hdr_col, fmt_step_header(t.intensity, t.repetition, t.repeats))
+    let unit_lbl = match t.band { .Some(b) => match b.metric { .Power => "POWER W", .Heart => "HEART BPM", .Cadence => "CAD RPM" }, .None => "FREE RIDE" }
+    draw_text_raw(band, mut pixels, .Tag, 160, 31, 70, .Right, theme.sub, unit_lbl)
+    if t.band is .Some(b) {
+        draw_buf(band, mut pixels, .Digits26, 10, 52, 66, .Left, theme.sub, fmt_u32(b.high.to_u32()))
+        draw_buf(band, mut pixels, .Digits26, 10, 92, 66, .Left, theme.sub, fmt_u32(b.low.to_u32()))
+        fill_rounded(band, mut pixels, 78, 54, 83, 114, 2, zcol)
+    } else {
+        draw_text_raw(band, mut pixels, .Label, 10, 62, 72, .Left, theme.sub, "FREE")
+        draw_text_raw(band, mut pixels, .Tag, 10, 88, 72, .Left, theme.sub, "NO TARGET")
+    }
+    let val_col = if screen.light { theme.text } else { match t.band { .Some(b) => match b.metric { .Power => theme.power, .Heart => theme.heart, .Cadence => theme.cadence }, .None => theme.power } }
+    draw_fit_buf(band, mut pixels, .Hero, .Digits40, 88, 50, 142, .Right, val_col, fmt_opt_u16(live))
+    fill_rounded(band, mut pixels, 10, 124, 230, 136, 6, theme.card)
+    if t.band is .Some(b) {
+        fill_rect(band, mut pixels, 78, 124, 162, 136, mix565(zcol, theme.bg, 7))
+        if live is .Some(v) {
+            let span = if b.high > b.low { (b.high - b.low).to_u32() } else { 1u32 }
+            let (lo, hi) = (b.low.to_u32().saturating_sub(span), b.high.to_u32() + span)
+            let mx = 14 + (std.num.clamp(v.to_u32(), lo, hi) - lo) * 204 / std.num.max(hi - lo, 1u32)
+            let mcol = match comp { .Some(.In) => theme.good, .Some(.Under) => theme.info, .Some(.Over) => theme.bad, .None => theme.text }
+            fill_rounded(band, mut pixels, mx, 122, mx + 8, 138, 4, mcol)
+        }
+    } else if t.progress > 0 { fill_rounded(band, mut pixels, 10, 124, 10 + t.progress.to_u32() * 220 / 1000, 136, 6, theme.good) }
+    fill_rect(band, mut pixels, 0, 142, WIDTH, 143, theme.rule)
+    let (left_buf, left_tag): (FmtBuf, str) = match t.left {
+        .Secs(s) => (fmt_short_time(s.to_u64() * 1000), "LEFT"),
+        .Metres(m) => (fmt_distance(m.to_u64() * 1000), "LEFT KM"),
+        .Open(s) => (fmt_short_time(s.to_u64() * 1000), "LAP TO END"),
+    }
+    draw_fit_buf(band, mut pixels, .Digits40, .Digits26, 10, 146, 134, .Left, theme.text, left_buf)
+    draw_text_raw(band, mut pixels, .Tag, 10, 183, 134, .Left, theme.sub, left_tag)
+    let (pill_bg, pill_ink, pill_txt): (u16, u16, str) = if t.status == .Paused {
+        (theme.warn, if screen.light { theme.on_tone } else { theme.on_fill }, "PAUSED")
+    } else if t.status == .Ready { (theme.raised, theme.text, "READY") } else {
+        match comp { .Some(.In) => (theme.good, theme.on_tone, "ON TARGET"), .Some(.Under) => (theme.info, theme.on_tone, "PUSH"), .Some(.Over) => (theme.bad, theme.on_tone, "EASE"), .None => (theme.raised, theme.sub, "FREE") }
+    }
+    fill_rounded(band, mut pixels, 148, 150, 230, 172, 10, pill_bg)
+    draw_text_raw(band, mut pixels, .Tag, 148, 155, 82, .Center, pill_ink, pill_txt)
+    if t.in_target_pct is .Some(pct) { draw_buf(band, mut pixels, .Tag, 148, 183, 82, .Right, theme.sub, fmt_pct(pct)) }
+    else if t.note.len > 0 { draw_text_raw(band, mut pixels, .Tag, 148, 183, 82, .Right, theme.sub, t.note.as_str()) }
+    fill_rect(band, mut pixels, 0, 199, WIDTH, 200, theme.rule)
+    draw_text_raw(band, mut pixels, .Tag, 10, 203, 38, .Left, theme.sub, "NEXT")
+    draw_buf(band, mut pixels, .Tag, 50, 203, 180, .Left, theme.text, fmt_next_step(t.next_intensity, t.next_length))
+    draw_profile_chart(t, theme, screen.light, band, mut pixels, 220, 276)
+    fill_rect(band, mut pixels, 0, 280, WIDTH, 281, theme.rule)
+    if screen.storage != .Ready { draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 288) } else {
+        draw_text_raw(band, mut pixels, .Tag, 10, 284, 168, .Left, theme.sub, t.name.as_str())
+        if t.zone > 0 {
+            let zb = fmt_empty()
+            push_byte(mut zb, 'Z')
+            push_u64(mut zb, t.zone.to_u64())
+            draw_buf(band, mut pixels, .Tag, 182, 284, 48, .Right, hdr_col, zb)
+        }
+        let cue = if t.status == .Paused { "PAUSED · ACT RESUME" } else if t.status == .Ready { "ACT START · MOVE VIEW" } else { "ACT PAUSE · BACK SKIP" }
+        draw_text_raw(band, mut pixels, .Tag, 10, 301, 220, .Center, theme.sub, cue)
+    }
+}
+
+/// Paint the VANA workout training screen over a 240xN horizontal RGB565 band starting at `y`.
+pub fn paint_workout(screen: Screen, training: vana.workout.View, y: u32, mut pixels: [u16]) needs { Text } {
+    if y >= HEIGHT { return }
+    let avail: u64 = pixels.len() / WIDTH.to_u64()
+    if avail == 0 { return }
+    let remain: u32 = HEIGHT - y
+    let band = Band { y, rows: if avail < remain.to_u64() { avail.to_u32() } else { remain } }
+    let theme = theme_for(screen.light)
+    fill_bg(band, mut pixels, theme.bg)
+    let dot_col = match training.status { .Running => theme.bad, .Paused => theme.warn, .Ready | .Done => theme.good, .Empty => theme.off }
+    fill_disc(band, mut pixels, 56, 52, 16, dot_col)
+    draw_buf(band, mut pixels, .Label, 24, 4, 88, .Left, theme.text, fmt_elapsed(screen.ride.active_ms))
+    if training.steps > 0 { draw_buf(band, mut pixels, .Tag, 114, 6, 68, .Center, theme.sub, fmt_ratio(training.position.to_u64() + 1, training.steps.to_u64())) }
+    else { draw_text_raw(band, mut pixels, .Tag, 114, 6, 68, .Center, theme.sub, "WORKOUT") }
+    if screen.battery is .Some(pct) { let _ = draw_battery(band, mut pixels, theme, 230, 13, pct) }
+    fill_rect(band, mut pixels, 0, 26, WIDTH, 27, theme.rule)
+    match training.status {
+        .Empty => paint_workout_empty(screen, theme, band, mut pixels),
+        .Done => paint_workout_done(screen, training, theme, band, mut pixels),
+        .Ready | .Running | .Paused => paint_workout_active(screen, training, theme, band, mut pixels),
+    }
+}

@@ -1,10 +1,11 @@
 namespace vana.app
 
-@derive(Copy, Eq)
-pub enum Contact { Up, Down { x: u16, y: u16 }, Invalid }
+@derive(Copy, Eq, Show)
+pub enum Contact { Up, Down { x: u16, y: u16 }, Idle, Invalid }
 
 pub fn contact(bytes: [u8]) -> Contact {
     if bytes.len() != 7 || bytes[6] != 0xab || bytes[5] > 1 { return .Invalid }
+    if bytes[0] == 0xab { return .Idle }
     let code = bytes[0] & 15
     if bytes[5] == 0 || code == 0 { return .Up }
     if code != 6 { return .Invalid }
@@ -19,14 +20,20 @@ pub struct Touch {
     priv phase: vana.ride.Phase = .Home,
     priv last: Option<(u16, u16)> = .None,
     priv since: u64 = 0,
+    priv last_down: u64 = 0,
+    priv cancelled: bool = false,
 }
 
 pub fn Touch.new() -> Touch { Touch {} }
 
+pub fn Touch.held(touch: Touch) -> bool { touch.held.is_some() }
+
 pub fn Touch.push(mut touch: Touch, now: u64, point: Contact, phase: vana.ride.Phase) -> Option<Event> {
     match point {
-        .Invalid => { touch = Touch.new() },
+        .Idle => if now.saturating_sub(touch.last_down) > 250 { touch = Touch.new() },
+        .Invalid => if touch.held.is_some() { touch.cancelled = true },
         .Down { x, y } => {
+            touch.last_down = now
             if touch.held.is_none() {
                 touch.held = .Some((x, y))
                 touch.phase = phase
@@ -38,7 +45,7 @@ pub fn Touch.push(mut touch: Touch, now: u64, point: Contact, phase: vana.ride.P
             let .Some((x, y)) = touch.held else { return .None }
             let .Some((end_x, end_y)) = touch.last else { return .None }
             let age = now.saturating_sub(touch.since)
-            let changed = phase != touch.phase
+            let changed = phase != touch.phase || touch.cancelled
             touch = Touch.new()
             if changed || age > 1000 { return .None }
             let dx = std.num.max(x, end_x) - std.num.min(x, end_x)

@@ -5,6 +5,8 @@ priv struct Options {
     png: Option<str> = .None,
     save: Option<str> = .None,
     load: Option<str> = .None,
+    course: Option<str> = .None,
+    workout: Option<str> = .None,
     fit: Option<str> = .None,
 }
 
@@ -23,6 +25,8 @@ priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
             "--png" => opts.png = .Some(path),
             "--save" => opts.save = .Some(path),
             "--load" => opts.load = .Some(path),
+            "--course" => opts.course = .Some(path),
+            "--workout" => opts.workout = .Some(path),
             "--fit" => opts.fit = .Some(path),
             _ => fail Bad { reason: "unknown option $flag" },
         }
@@ -43,7 +47,18 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             let bytes = std.sys.Fs.read(path)?
             if !Media.load(bytes) { fail Bad { reason: "expected up to 4096 complete RIDE slots" } }
         }
-        let final = replay(text)?
+        let app = vana.app.App.mount(0)?
+        if opts.course is .Some(path) {
+            let bytes = std.sys.Fs.read(path)?
+            if !app.load_course(bytes) { fail Bad { reason: "$path: expected a VCRS v2 course with 2 to 64 points" } }
+        }
+        if opts.workout is .Some(path) {
+            let bytes = std.sys.Fs.read(path)?
+            app.load_workout(bytes) catch {
+                error => fail Bad { reason: "$path: invalid VW v2 workout ($error)" }
+            }
+        }
+        let final = replay(mut app, text)?
         if opts.png is .Some(path) {
             let png = image.png_encode(rgb565(final.pixels))?
             std.sys.Fs.write(path, png)?
@@ -59,7 +74,8 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if std.sys.Env.arg(0) == .Some("--help") {
-        std.sys.Stdio.eprintln("blood run sim.main -- [trace|-] [--png frame.png] [--save journal.bin] [--load journal.bin] [--fit ride.fit]")
+        std.sys.Stdio.eprintln("blood run sim.main -- [trace|-] [--png frame.png] [--save journal.bin] [--load journal.bin] [--fit ride.fit] [--course route.vcrs] [--workout plan.vw]")
+        std.sys.Stdio.eprintln("Lines contain milliseconds and an event. Try 0 ACT, 100 WHEEL 8540, 1000 SHOW. Snapshots are JSONL.")
         return 0
     }
     run() catch {

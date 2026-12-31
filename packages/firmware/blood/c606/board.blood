@@ -13,6 +13,8 @@ priv extern service Board {
     fn read(mut bytes: [u8]) -> i32 = "board_read"
     fn send(bytes: [u8]) -> i32 = "board_send"
     fn panel() -> u32 = "panel_init"
+    fn brightness(percent: u32) -> u32 = "panel_brightness"
+    fn config(offset: u32, mut bytes: [u8]) -> u32 = "board_config"
     fn write(y: u32, pixels: [u16]) -> u32 = "board_submit"
     fn open_ports() -> u32 = "board_serial_open"
     fn open_touch() -> u32 = "board_touch_open"
@@ -29,6 +31,12 @@ priv extern service Board {
     fn frame(offset: u32, mut out: [u8]) -> u32 = "board_frame"
     fn sectors() -> u32 = "card_open"
     fn sector(index: u32, mut out: [u8]) -> u32 = "card_read"
+}
+
+priv layer Configuration: vana.preferences.Reader needs { Board } {
+    fn read(offset: u32, mut out: [u8]) fails { vana.preferences.Error } {
+        if Board.config(offset, mut out) != 1 { fail .Read }
+    }
 }
 
 priv layer Panel: vana.app.Display needs { Board } {
@@ -70,4 +78,18 @@ priv layer Observer: vana.ble.Radio needs { Ble } {
     fn next(mut out: [u8]) -> i32 { Ble.next(mut out) }
     fn drops() -> u32 { Ble.drops() }
     fn cancel() -> i32 { Ble.cancel() }
+}
+
+priv extern service Wifi {
+    fn scan(dwell_ms: u32) -> i32 = "board_wifi_scan"
+    fn next(mut out: [u8]) -> i32 = "board_wifi_next"
+    fn drops() -> u32 = "board_wifi_drops"
+    fn cancel() -> i32 = "board_wifi_cancel"
+}
+
+priv layer WifiObserver: vana.wifi.Radio needs { Wifi } {
+    fn scan(dwell_ms: u32) -> i32 { Wifi.scan(dwell_ms) }
+    fn next(mut out: [u8]) -> i32 { Wifi.next(mut out) }
+    fn drops() -> u32 { Wifi.drops() }
+    fn cancel() -> i32 { Wifi.cancel() }
 }

@@ -1,0 +1,79 @@
+namespace vana.course
+
+/// North up. Coordinates span 192 by 120 units with equal scale on both axes.
+@derive(Copy, Eq)
+pub struct Dot { pub x: u8 = 0, pub y: u8 = 0 }
+
+@derive(Copy, Eq)
+pub struct View {
+    pub status: Status = .Empty,
+    pub cue: Cue = .Straight,
+    pub target_m: u32 = 0,
+    pub progress_m: u32 = 0,
+    pub total_m: u32 = 0,
+    pub rider: Option<Dot> = .None,
+    pub target: Dot = .{},
+    priv points: [Dot; 64] = [Dot {}; 64],
+    priv count: u64 = 0,
+}
+
+pub fn View.line(v: View) -> [Dot] { v.points[..v.count] }
+
+@derive(Copy)
+priv struct Bounds { priv low: Point = .{}, priv high: Point = .{} }
+
+priv fn include(mut bounds: Bounds, p: Point) {
+    bounds.low.x = bounds.low.x.min(p.x)
+    bounds.low.y = bounds.low.y.min(p.y)
+    bounds.high.x = bounds.high.x.max(p.x)
+    bounds.high.y = bounds.high.y.max(p.y)
+}
+
+priv fn plot(centre: Point, scale: f32, p: Point) -> Dot {
+    Dot {
+        x: (96.5 + (p.x - centre.x) * scale).clamp(0.0, 192.0).to_u8(),
+        y: (60.5 - (p.y - centre.y) * scale).clamp(0.0, 120.0).to_u8(),
+    }
+}
+
+pub fn Course.view(course: Course) -> View {
+    if course.count == 0 { return View {} }
+    let finish = course.line[course.count - 1]
+    let progress = course.matched.along
+    let view = View {
+        count: course.count, progress_m: progress.to_u32(), total_m: finish.along.to_u32(),
+    }
+    let bounds = Bounds {}
+    for i in 0..course.count { include(mut bounds, course.line[i].at) }
+    if course.here is .Some(p) { include(mut bounds, p) }
+    let size = delta(bounds.low, bounds.high)
+    let centre = Point { x: bounds.low.x + size.x / 2.0, y: bounds.low.y + size.y / 2.0 }
+    let scale = (192.0 / size.x.max(1.0)).min(120.0 / size.y.max(1.0))
+    for i in 0..course.count { view.points[i] = plot(centre, scale, course.line[i].at) }
+    let .Some(here) = course.here else {
+        view.status = .Waiting
+        return view
+    }
+    view.rider = .Some(plot(centre, scale, here))
+    match course.place {
+        .Arrived => {
+            view.status = .Arrived
+            view.cue = .Finish
+            view.target = view.points[course.count - 1]
+        }
+        .Off => {
+            view.status = .OffCourse
+            view.target = plot(centre, scale, course.matched.at)
+            view.target_m = distance(here, course.matched.at).to_u32()
+        }
+        .On | .Leaving(_) => {
+            view.status = .Following
+            let (cue, next) = target(course)
+            view.target = plot(centre, scale, next.at)
+            let ahead = next.along - progress
+            view.cue = if ahead <= 300.0 { cue } else { Cue.Straight }
+            view.target_m = ahead.to_u32()
+        }
+    }
+    view
+}

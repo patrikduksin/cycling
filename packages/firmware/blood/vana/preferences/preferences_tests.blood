@@ -1,0 +1,160 @@
+namespace vana.preferences
+
+// vana/src/app/preferences.rs::the_layout_is_pinned, both synthetic records.
+priv const DEFAULTS: [u8; 27] = [
+    16, 2, 1, 170, 0, 0, 3, 5, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]
+priv const CHOSEN: [u8; 37] = [
+    16, 2, 1, 170, 0, 2, 120, 0x34, 0x12, 1, 1, 40, 7, 0, 5, 0, 2, 10, 50, 180, 100,
+    0, 0x2c, 1, 70, 30, 0, 1, 1, 0xf4, 0x39, 0x08, 1, 72, 41, 2, 1,
+]
+
+priv fn payload(app: [u8]) -> [u8; 298] {
+    // shell/src/preferences.rs::the_layout_is_pinned without connectivity.
+    let p: [u8; 298] = [0; 298]
+    let prefix: [u8; 14] = ['c','y','c','l','i','n','g',10,77,2,1,12,76,255]
+    for i in 0..14 { p[i] = prefix[i] }
+    p[201] = app.len().to_u8()
+    for i in 0..app.len() { p[202 + i] = app[i] }
+    p
+}
+
+test "Rust settings retain the display and distinguish a chosen wheel from the default" {
+    let s = decode(payload(CHOSEN))
+    assert s.status == .Current && s.brightness == 77 && s.dim_secs == 258 && s.dim_brightness == 12
+    assert s.day && !s.auto_pause && s.sounds && s.wheel_mm == 2105 && s.wheel_set && s.manual
+    let d = decode(payload(DEFAULTS))
+    assert d.status == .Current && !d.day && d.auto_pause && d.sounds && !d.wheel_set && d.wheel_mm == 2136
+}
+
+test "foreign shell, padding and bounds reject the envelope, invalid app keeps only shell" {
+    let p = payload(b"")
+    assert decode(p).status == .ShellOnly
+    for at in [0u64, 7, 8, 10, 11, 12, 14, 15, 113, 159, 201, 297] {
+        let damaged = p
+        damaged[at] = 255
+        assert decode(damaged) == Settings { status: .Foreign }
+    }
+    for at in [0u64, 2, 4, 5, 10, 16, 27, 28, 31, 32, 36] {
+        let damaged = payload(CHOSEN)
+        damaged[202 + at] = 255
+        let s = decode(damaged)
+        assert s.status == .ForeignApp && s.brightness == 77 && !s.day && !s.wheel_set && s.auto_pause
+    }
+}
+
+@derive(Copy, Eq, Show, Hash)
+priv enum Image { Empty, Cut, Partial, Old, New, Foreign, Long, BadCrc, Dirt, Fault }
+
+priv layer Flash(a: Image, b: Image): Reader {
+    fn read(offset: u32, mut out: [u8]) fails { Error } {
+        assert offset < 8192 && offset % 512 == 0 && out.len() == 512
+        let image = if offset < 4096 { a } else { b }
+        if image == .Fault { fail .Read }
+        std.slice.fill(mut out, 255)
+        if image == .Dirt && offset % 4096 == 3584 { out[511] = 0 }
+        if offset % 4096 != 0 || image == .Empty || image == .Dirt { return }
+        if image == .Partial {
+            out[0] = 'C'
+            return
+        }
+        let header: [u8; 8] = ['C', '6', '0', '6', 2, 0, 24, 0]
+        for i in 0..8 { out[i] = header[i] }
+        let seq: u32 = if image == .Old { 0xffffffff } else if image == .Cut { 1 } else { 0 }
+        std.bytes.store_u32_le_slice(mut out, 8, seq)
+        if image == .Long {
+            // One payload byte past the scratch buffer, all erased.
+            std.bytes.store_u32_le_slice(mut out, 12, 489)
+            let body: [u8; 489] = [255; 489]
+            let crc = std.hash.crc32_from(std.hash.crc32(out[8..16]), body)
+            std.bytes.store_u32_le_slice(mut out, 16, crc)
+            std.bytes.store_u32_le_slice(mut out, 20, 0x434f4d54)
+            return
+        }
+        std.bytes.store_u32_le_slice(mut out, 12, 298)
+        let p = if image == .Old { payload(DEFAULTS) } else { payload(CHOSEN) }
+        if image == .Foreign { p[7] = 11 }
+        for i in 0..298 { out[24 + i] = p[i] }
+        let seal = std.hash.crc32_from(std.hash.crc32(out[8..16]), p)
+        // services/src/storage.rs checksum(0, chosen) with this shell fixture.
+        if image == .New { assert seal == 0xb7427065 }
+        std.bytes.store_u32_le_slice(mut out, 16, seal)
+        if image == .BadCrc { out[32] ^= 1 }
+        if image != .Cut { std.bytes.store_u32_le_slice(mut out, 20, 0x434f4d54) }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_pair(a: Image, b: Image) -> Settings {
+    provide { Flash(a, b) } { load() }
+}
+
+test "empty, torn first save, unknown occupation and read failure have distinct outcomes" {
+    assert read_pair(.Empty, .Empty) == Settings {}
+    assert read_pair(.Empty, .Cut) == Settings { status: .Interrupted }
+    assert read_pair(.Partial, .Empty) == Settings { status: .Interrupted }
+    assert read_pair(.Partial, .Cut).status == .Foreign
+    assert read_pair(.Empty, .Dirt).status == .Foreign
+    assert read_pair(.BadCrc, .Empty).status == .Foreign
+    assert read_pair(.Old, .Fault) == Settings { status: .ReadError }
+}
+
+test "the newest whole record wins across wrap, even with an unsupported payload" {
+    assert read_pair(.Old, .New).day && read_pair(.New, .Old).day
+    assert read_pair(.Old, .Foreign).status == .Foreign
+    assert read_pair(.Foreign, .Old).status == .Foreign
+    assert read_pair(.Old, .Long).status == .Foreign
+    assert read_pair(.Old, .BadCrc) == decode(payload(DEFAULTS))
+    assert read_pair(.Cut, .New) == decode(payload(CHOSEN))
+}
+
+// Replace either side at the u32 wrap. A retry may leave any incomplete
+// target. Only a sealed commit can supersede the old choices.
+@derive(Copy, Eq, Hash)
+priv struct Replacement { priv left: bool, priv target: Image = .Empty }
+
+@derive(Copy)
+priv struct Saves {}
+
+impl verify.Named<Image> for Saves {
+    fn action_name(_m: Self, image: Image) -> str { "$image" }
+}
+
+impl verify.Model<Replacement, Image> for Saves {
+    fn init(_m: Self, mut out: Vec<Replacement>) {
+        out.push(.{ left: true })
+        out.push(.{ left: false })
+    }
+
+    fn actions(_m: Self, state: Replacement, mut out: Vec<Image>) {
+        if state.target == .New || state.target == .Foreign { return }
+        out.push(.Empty)
+        out.push(.Partial)
+        out.push(.Cut)
+        out.push(.BadCrc)
+        out.push(.New)
+        out.push(.Foreign)
+    }
+
+    fn step(_m: Self, state: Replacement, image: Image) -> Option<Replacement> {
+        .Some(.{ left: state.left, target: image })
+    }
+
+    fn check(_m: Self, state: Replacement, mut broken: Vec<verify.FailureId>) {
+        let s = if state.left { read_pair(state.target, .Old) } else { read_pair(.Old, state.target) }
+        let expected = match state.target {
+            .Foreign => Settings { status: .Foreign },
+            .New => decode(payload(CHOSEN)),
+            _ => decode(payload(DEFAULTS)),
+        }
+        if s != expected {
+            broken.push(verify.FailureId.invariant("preferences", .Custom("wrong committed settings")))
+        }
+    }
+}
+
+test "power cuts and retries preserve the committed choices on either side" {
+    let graph = verify.spec<Saves, Replacement, Image>(Saves {}).try_explore(.{ deadlock: false })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 12
+}

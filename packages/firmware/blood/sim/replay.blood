@@ -4,6 +4,10 @@ namespace sim
 priv struct Snapshot {
     at_ms: u64,
     phase: str,
+    page: str,
+    backlight: u8,
+    course_m: u32,
+    workout_step: u8,
     active_ms: u64,
     paused_ms: u64,
     distance_mm: u64,
@@ -24,7 +28,7 @@ priv struct Snapshot {
 priv fn show(app: vana.app.App, now: u64) -> Capture
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe }
     fails { std.sys.IoError, vana.app.PanelError } {
-    vana.app.render(app.screen(.Volatile))?
+    app.render(.Volatile)?
     let frame = Probe.frame()
     if frame.pixels.len() != 153600 { fail vana.app.PanelError { row: 320 } }
     let ride = app.summary()
@@ -34,6 +38,8 @@ priv fn show(app: vana.app.App, now: u64) -> Capture
     let crc = std.hash.crc32(frame.pixels)
     let row = std.json.encode(Snapshot {
         at_ms: now, phase: vana.app.phase_name(ride.phase), active_ms: ride.active_ms, paused_ms: ride.paused_ms,
+        page: vana.app.page_name(app.page()), backlight: app.brightness(),
+        course_m: app.route().progress_m, workout_step: app.training().position,
         distance_mm: ride.distance_mm, laps: ride.laps, motion: vana.app.motion_name(motion), speed_mm_s: speed,
         heart_bpm: app.heart(), power_w: app.power(), cadence_rpm: app.cadence(),
         slots: app.used(), rides: app.rides(), gaps: app.gaps(), fault,
@@ -49,17 +55,20 @@ priv fn timestamp(value: str, line: u64) -> u64 fails { Bad } {
     }
 }
 
-priv fn step(mut app: vana.app.App, now: u64, event: vana.app.Event) needs { vana.app.Slots } {
+priv fn advance(mut app: vana.app.App, now: u64, event: vana.app.Event, injection: bool)
+    needs { vana.app.Slots } fails { vana.app.MediaError } {
     let _ = app.pass(now, event) catch {
-        vana.app.MediaError.Full | vana.app.MediaError.Read | vana.app.MediaError.Write |
-        vana.app.MediaError.Invalid | vana.app.MediaError.Foreign | vana.app.MediaError.Uncertain => .None
+        error => {
+            if !injection || (error != .Write && error != .Uncertain) { fail error }
+            .None
+        }
     }
 }
 
-priv fn replay(text: str) -> Capture
+priv fn replay(mut app: vana.app.App, text: str) -> Capture
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots }
     fails { Bad, std.sys.IoError, vana.app.PanelError, vana.app.MediaError } {
-    let app = vana.app.App.mount(0)?
+    let injected = false
     let now: u64 = 0
     let number: u64 = 0
     let last: Option<Capture> = .None
@@ -77,36 +86,43 @@ priv fn replay(text: str) -> Capture
         let command = std.text.trim(parts.after)
         last = .None
         if command == "BOOT" {
+            if injected && !Media.fired() {
+                fail Bad { reason: "line $number: unused write fault before BOOT" }
+            }
             app = vana.app.App.mount(at)?
+            injected = false
             now = at
             continue
         }
         while at - now > 10 {
             now += 10
-            step(mut app, now, .Tick)
+            advance(mut app, now, .Tick, injected)?
         }
         now = at
         match command {
             "SHOW" => {
-                step(mut app, now, .Tick)
+                advance(mut app, now, .Tick, injected)?
                 last = .Some(show(app, now)?)
             },
-            "FAIL BODY" => Media.fault(.Body),
-            "FAIL COMMIT" => Media.fault(.Commit),
-            "FAIL ACK" => Media.fault(.LostReply),
+            "FAIL BODY" | "FAIL COMMIT" | "FAIL ACK" => {
+                if injected { fail Bad { reason: "line $number: BOOT before arming another fault" } }
+                injected = true
+                Media.fault(match command { "FAIL BODY" => .Body, "FAIL COMMIT" => .Commit, _ => .LostReply })
+            },
             _ if std.text.starts_with(command, "NMEA ") => {
                 let sentence = std.text.strip_prefix(command, "NMEA ") ?? ""
                 app.nmea(now, "$sentence\n")
-                step(mut app, now, .Tick)
+                advance(mut app, now, .Tick, injected)?
             },
             _ => {
                 let .Some(event) = vana.app.event(command) else {
                     fail Bad { reason: "line $number: invalid event '$command'" }
                 }
-                step(mut app, now, event)
+                advance(mut app, now, event, injected)?
             },
         }
     }
+    if injected && !Media.fired() { fail Bad { reason: "unused write fault at end of trace" } }
     if last is .Some(frame) { return frame }
     show(app, now)?
 }

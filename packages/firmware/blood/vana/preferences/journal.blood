@@ -1,0 +1,84 @@
+namespace vana.preferences
+
+@derive(Copy, Eq, Show)
+pub enum Error { Read }
+
+/// Relative to Configuration (two 4096-byte sectors). Fill the entire
+/// requested slice or fail. No access to other reservations is needed.
+pub service Reader {
+    fn read(offset: u32, mut out: [u8]) fails { Error }
+}
+
+@derive(Copy)
+priv enum Sector { Blank, Torn, Other, Committed(u32, Settings) }
+
+priv const COMMIT: u32 = 0x434f4d54
+priv const MAGIC: u32 = 0x36303643
+priv const FORMAT: u32 = 0x00180002
+
+priv fn erased(bytes: [u8]) -> bool { std.slice.all(bytes, { b => b == 255 }) }
+
+// services/src/storage.rs v2. A normal payload fits in the first two
+// program pages. Stream only to establish blankness or verify a longer,
+// unknown record, which must still participate in sequence selection.
+priv fn sector(base: u32) -> Sector needs { Reader } fails { Error } {
+    let b: [u8; 512] = [0; 512]
+    Reader.read(base, mut b)?
+    let magic = std.bytes.load_u32_le(b, 0)
+    let format = std.bytes.load_u32_le(b, 4)
+    let seq = std.bytes.load_u32_le(b, 8)
+    let length = std.bytes.load_u32_le(b, 12).to_u64()
+    let seal = std.bytes.load_u32_le(b, 16)
+    let commit = std.bytes.load_u32_le(b, 20)
+    let header = magic == MAGIC && format == FORMAT
+    let blank = erased(b)
+    if commit == COMMIT {
+        if !header || length > 4072 { return .Other }
+    } else if !blank {
+        // A first save cut during the first page can only have cleared
+        // target bits. Reject a whole later save masquerading as a cut.
+        if (commit & COMMIT) != COMMIT { return .Other }
+        if header && seq == 1 { return .Torn }
+        if (magic & MAGIC) != MAGIC || (format & FORMAT) != FORMAT || (seq & 1) == 0
+            || erased(b[0..12]) || !erased(b[256..512]) { return .Other }
+    }
+    let end = if length <= 4072 { 24 + length } else { 24 }
+    let first = std.num.min(end, 512)
+    let crc = std.hash.crc32_from(std.hash.crc32(b[8..16]), b[24..first])
+    let limit: u64 = if commit == COMMIT { end } else { 4096 }
+    let at: u64 = 512
+    while at < limit {
+        Reader.read(base + at.to_u32(), mut b)?
+        if commit != COMMIT && !erased(b) { return .Other }
+        if at < end { crc = std.hash.crc32_from(crc, b[0..std.num.min(end - at, 512)]) }
+        at += 512
+    }
+    if blank { return .Blank }
+    if commit != COMMIT {
+        if length <= 4072 && crc == seal { return .Other }
+        return .Torn
+    }
+    if crc != seal { return .Other }
+    let settings = if end <= 512 { decode(b[24..end]) } else { Settings { status: .Foreign } }
+    .Committed(seq, settings)
+}
+
+priv fn select(a: Sector, b: Sector) -> Settings {
+    match (a, b) {
+        (.Committed(x, first), .Committed(y, second)) => {
+            if x != y && y.wrapping_sub(x) < 0x80000000 { second } else { first }
+        },
+        (.Committed(_, s), _) => s,
+        (_, .Committed(_, s)) => s,
+        (.Blank, .Blank) => .{},
+        (.Blank, .Torn) | (.Torn, .Blank) => .{ status: .Interrupted },
+        _ => .{ status: .Foreign },
+    }
+}
+
+pub fn load() -> Settings needs { Reader } {
+    let failed = Settings { status: .ReadError }
+    let .Ok(a) = try sector(0) else { return failed }
+    let .Ok(b) = try sector(4096) else { return failed }
+    select(a, b)
+}

@@ -36,3 +36,18 @@ test "a lift after a button changed the screen cannot confirm a ride" {
     assert touch.push(120, .Down { x: 119, y: 270 }, .Confirm).is_none()
     assert touch.push(150, .Up, .Confirm).is_none()
 }
+
+test "a repeated D000 acknowledgement is neither a tap nor an I2C error" {
+    let ack: [u8; 7] = [0xab, 10, 16, 0, 0, 1, 0xab]
+    let touch = Touch.new()
+    let down = Contact.Down { x: 160, y: 256 }
+    assert contact(ack) == .Idle
+    assert touch.push(0, down, .Home).is_none()
+    assert touch.push(30, contact(ack), .Home).is_none()
+    assert touch.push(60, .Up, .Home) == .Some(.Button(.Act))
+    for interrupted in [Contact.Idle, Contact.Invalid] {
+        assert touch.push(100, down, .Home).is_none()
+        assert touch.push(351, interrupted, .Home).is_none()
+        assert touch.push(380, .Up, .Home).is_none()
+    }
+}

@@ -1,0 +1,50 @@
+namespace vana.app
+
+pub struct Controls {
+    priv last: u64 = 0,
+    priv brightness: u8 = 100,
+    priv dim: u8 = 10,
+    priv timeout: u64 = 0,
+    priv touch: Touch = Touch {},
+    priv waking: bool = false,
+}
+
+pub fn App.configure(mut app: App, settings: vana.preferences.Settings) {
+    app.controls.brightness = settings.brightness
+    app.controls.dim = std.num.min(settings.brightness, settings.dim_brightness)
+    app.controls.timeout = settings.dim_secs.to_u64() * 1000
+    app.light = settings.day
+    app.automatic = settings.auto_pause
+    app.wheel_mm = settings.wheel_mm
+    let _ = app.training.set_profile(.{ ftp_watts: settings.ftp_watts, lthr_bpm: settings.lthr_bpm })
+}
+
+pub fn App.brightness(app: App) -> u8 {
+    if app.controls.dimmed(app.last_ms) { app.controls.dim } else { app.controls.brightness }
+}
+
+priv fn Controls.dimmed(c: Controls, now: u64) -> bool {
+    c.timeout != 0 && !c.touch.held() && now.saturating_sub(c.last) >= c.timeout
+}
+
+priv fn press_button(mut c: Controls, now: u64, action: vana.ride.Action) -> vana.ride.Action {
+    let wake = c.dimmed(now)
+    c.last = now
+    if wake { .Tick } else { action }
+}
+
+priv fn move_contact(mut c: Controls, now: u64, point: Contact, phase: vana.ride.Phase) -> vana.ride.Action {
+    let held = c.touch.held()
+    if point is .Down { .. } {
+        if c.dimmed(now) { c.waking = true }
+        c.last = now
+    }
+    let event = c.touch.push(now, point, phase)
+    let consumed = c.waking
+    if held && !c.touch.held() {
+        c.last = now
+        c.waking = false
+    }
+    if !consumed && event is .Some(.Button(action)) { return action }
+    .Tick
+}

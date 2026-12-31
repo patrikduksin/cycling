@@ -3,6 +3,7 @@
 
 import argparse
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -49,10 +50,15 @@ def configure(out, device, csv):
     revision = subprocess.check_output(
         ["git", "describe", "--always", "--dirty", "--abbrev=12", "--match="], cwd=ROOT, text=True,
     ).strip()
+    # Link this one constant directly. Changing the revision in a component
+    # archive would rerun IDF's linker script generator on the first dirty edit.
+    update(out / "revision.c", f'const char c606_revision[] = "{revision}";\n'.encode())
     header = f"""#define C606_WIDTH {panel['width']}
 #define C606_HEIGHT {panel['height']}
 #define C606_APP_STACK {build['app_stack']}
-#define C606_REVISION "{revision}"
+#define C606_CONFIG_OFFSET {device['owned']['configuration']['offset']:#x}
+#define C606_CONFIG_SIZE {device['owned']['configuration']['size']:#x}
+extern const char c606_revision[];
 """
     for button in device["controls"]["buttons"]:
         header += f'#define C606_{button["role"].upper()} {button["id"]}\n'
@@ -66,21 +72,25 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE={build['app_stack']}
 CONFIG_PARTITION_TABLE_OFFSET={device['partitions']['table']:#x}
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="{out}/partitions.csv"
 """
-    stamp = out / "configured"
-    inputs = (defaults + csv + os.environ["IDF_PATH"] + sys.executable
-              + shutil.which("xtensa-esp32s3-elf-gcc") + str(build)).encode()
-    if (out / "build.ninja").exists() and stamp.exists() and stamp.read_bytes() == inputs:
-        return
-    stamp.unlink(missing_ok=True)
-    (out / "sdkconfig").unlink(missing_ok=True)
-    (out / "defaults").write_text(defaults)
-    subprocess.run([
-        "cmake", "--fresh", "-G", "Ninja", "-S", PROJECT, "-B", out,
+    command = [
+        shutil.which("cmake"), "--fresh", "-G", "Ninja", "-S", PROJECT, "-B", out,
         "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", "-DESP_PLATFORM=1",
         "-DPYTHON_DEPS_CHECKED=1", f"-DPYTHON={sys.executable}",
         f"-DSDKCONFIG={out}/sdkconfig", f"-DSDKCONFIG_DEFAULTS={out}/defaults",
         f"-DVANA_PRODUCT={build['package']}", "-DPROJECT_VER=blood",
-    ], check=True)
+    ]
+    # Ninja tracks CMakeLists, sdkconfig, linker scripts, headers and archives.
+    # Reconfigure from scratch for inputs outside that graph (immutable Nix tools).
+    stamp = out / "configured"
+    inputs = repr((command, defaults, csv, build, os.environ["IDF_PATH"], os.environ["ESP_CLANG"],
+                   shutil.which("xtensa-esp32s3-elf-gcc"), shutil.which("xtensa-esp32s3-elf-g++"))).encode()
+    if all((out / name).exists() for name in ("build.ninja", "sdkconfig", "configured")):
+        if stamp.read_bytes() == inputs:
+            return
+    stamp.unlink(missing_ok=True)
+    (out / "sdkconfig").unlink(missing_ok=True)
+    (out / "defaults").write_text(defaults)
+    subprocess.run(command, check=True)
     stamp.write_bytes(inputs)
 
 
@@ -88,8 +98,10 @@ def compile_blood(out, profile, target):
     clang = os.environ["ESP_CLANG"]
     stage = out / "archive"
     stage.mkdir(exist_ok=True)
+    # At -O0 std.enc_hex_vec32 exceeds Xtensa's L32R literal reach.
+    flags = ["--dev", "--opt", "1"] if profile == "dev" else ["--release"]
     subprocess.run([
-        "blood", "build", "c606", f"--{profile}", "--emit", "staticlib",
+        "blood", "build", "c606", *flags, "--emit", "staticlib",
         "--target", target, "--emit-header", stage / "vana.h", "-o", stage / "libvana.a",
     ], cwd=ROOT, check=True, env=dict(os.environ, BLOOD_CC=clang + "/clang", BLOOD_LLVM_BIN=clang))
     for name in ("libvana.a", "vana.h"):
@@ -105,14 +117,24 @@ def build(out, profile):
     compile_blood(out, profile, "xtensa-" + chip)
     compiled = time.monotonic()
     configure(out, device, csv)
-    subprocess.run(["ninja", "-C", out, "-j", "8", "app"], check=True)
     product = device["build"]["package"]
     binary = out / (product + ".bin")
+    # IDF declares the stamp as Ninja's output, so a deleted image alone
+    # would otherwise leave the packaging step up to date.
+    if not binary.exists():
+        (out / ".bin_timestamp").unlink(missing_ok=True)
+    subprocess.run(["ninja", "-C", out, "-j", "8", "app"], check=True)
     image = binary.read_bytes()
-    if len(image) > cap or len(image) < 112 or image[0] != 0xe9:
+    if not 0x120 + 32 <= len(image) <= cap or image[0] != 0xe9:
         sys.exit(f"Invalid application image ({len(image)} bytes, cap {cap})")
-    if image[0x50:0x70].rstrip(b"\0") != product.encode():
+    # esp_app_desc_t starts at 0x20, after the image and first segment headers.
+    if image[0x20:0x24] != b"\x32\x54\xcd\xab" or image[0x50:0x70].rstrip(b"\0") != product.encode():
         sys.exit("Application descriptor does not match device.toml")
+    if image[23] != 1 or hashlib.sha256(image[:-32]).digest() != image[-32:]:
+        sys.exit("Invalid application image digest")
+    with binary.with_suffix(".elf").open("rb") as elf:
+        if image[0xb0:0xd0] != hashlib.file_digest(elf, "sha256").digest():
+            sys.exit("Application image does not match linked ELF")
     print(f"{profile}: Blood {compiled-started:.3f}s, total {time.monotonic()-started:.3f}s, "
           f"{len(image)}/{cap} bytes\n{binary}")
 
@@ -125,7 +147,7 @@ if __name__ == "__main__":
         sys.exit("Run in nix develop .#blood-s3")
     out = ROOT.parents[2] / ".local/blood" / profile
     out.mkdir(parents=True, exist_ok=True)
-    with (out / "lock").open("w") as lock:
+    with (out.parent / "lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             build(out, profile)

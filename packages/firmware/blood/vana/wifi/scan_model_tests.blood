@@ -1,0 +1,292 @@
+namespace vana.wifi
+
+// Model the bounded SDK FIFO (capacity 16) with valid and malformed 4-byte
+// observations. Completion is independent of available queue space.
+@derive(Copy)
+priv struct Fifo {
+    priv valid_pending: [bool; 16] = [true; 16],
+    priv head: u64 = 0,
+    priv len: u64 = 0,
+    priv lost: u32 = 0,
+    priv running: bool = false,
+    priv failed: bool = false,
+}
+
+priv service Producer {
+    fn burst(valid: bool);
+    fn complete();
+    fn fail_radio();
+}
+
+priv layer Bench: Radio, Producer {
+    let q: std.sync.Mutex<Fifo> = std.sync.Mutex.new(Fifo {})
+
+    fn scan(dwell_ms: u32) -> i32 {
+        assert dwell_ms == DWELL_MS
+        q.with { mut f =>
+            assert !f.running
+            f = Fifo { running: true }
+        }
+        0
+    }
+
+    fn burst(valid: bool) {
+        q.with { mut f =>
+            if f.running {
+                for _ in 0..10 {
+                    if f.len == 16 {
+                        f.lost += 1
+                    } else {
+                        let tail = (f.head + f.len) % 16
+                        f.valid_pending[tail] = valid
+                        f.len += 1
+                    }
+                }
+            }
+        }
+    }
+
+    fn complete() { q.with { mut f => f.running = false } }
+
+    fn fail_radio() {
+        q.with { mut f =>
+            f.running = false
+            f.failed = true
+        }
+    }
+
+    fn next(mut out: [u8]) -> i32 {
+        let code: i32 = q.with { mut f =>
+            if f.len > 0 {
+                let good = f.valid_pending[f.head]
+                f.head = (f.head + 1) % 16
+                f.len -= 1
+                if good { 4 } else { 5 }
+            } else if f.failed {
+                -3
+            } else if f.running {
+                -1
+            } else {
+                -2
+            }
+        }
+        if code == 4 {
+            out[0] = 6                // ch6
+            out[1] = 206              // -50 dBm (strong)
+            out[2] = AUTH_WPA2
+            out[3] = 0
+            return 4
+        }
+        if code == 5 {
+            out[0] = 0                // invalid channel -> rejected by observe()
+            out[1] = 206
+            out[2] = AUTH_WPA2
+            out[3] = 0
+            return 4
+        }
+        code
+    }
+
+    fn drops() -> u32 { q.with { mut f => f.lost } }
+
+    fn cancel() -> i32 {
+        q.with { mut f =>
+            f.running = false
+            f.failed = false
+            f.len = 0
+            f.head = 0
+        }
+        0
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Input { BurstValid, BurstInvalid, Poll, Complete, RadioFail, Cancel, Start }
+
+@derive(Copy, Eq, Hash)
+priv struct History {
+    priv inputs: [Input; 4] = [.Poll; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Model { priv hide_loss: bool }
+
+impl verify.Model<History, Input> for Model {
+    fn init(_m: Self, mut out: Vec<History>) { out.push(History {}) }
+
+    fn actions(_m: Self, s: History, mut out: Vec<Input>) {
+        if s.count == 4 { return }
+        out.push(.BurstValid)
+        out.push(.BurstInvalid)
+        out.push(.Poll)
+        out.push(.Complete)
+        out.push(.RadioFail)
+        out.push(.Cancel)
+        out.push(.Start)
+    }
+
+    fn step(_m: Self, s: History, a: Input) -> Option<History> {
+        if s.count == 4 { return .None }
+        let next = s
+        next.inputs[s.count] = a
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: History, mut broken: Vec<verify.FailureId>) {
+        provide { Bench } {
+            if !agrees(s, m.hide_loss) {
+                broken.push(verify.FailureId.invariant("wifi_scan", .Custom("report accounting")))
+            }
+        }
+    }
+}
+
+// Reference model: conserve every valid/invalid report, queue overflow drop,
+// bucket partition invariant, cancellation isolation, and failure recovery.
+priv fn agrees(h: History, hide_loss: bool) -> bool needs { Radio, Producer } {
+    let s = Scan.new()
+    let _ = s.command("WIFI SCAN", 0)
+    let phase: Phase = .Scanning
+    let fault: Fault = .None
+    let ended = false
+    let failed = false
+    let queue: [bool; 16] = [true; 16]
+    let q_head: u64 = 0
+    let q_len: u64 = 0
+    let seen_valid: u32 = 0
+    let seen_invalid: u32 = 0
+    let lost: u32 = 0
+
+    for i in 0..h.count {
+        match h.inputs[i] {
+            .BurstValid => {
+                Producer.burst(true)
+                if phase == .Scanning && !ended && !failed {
+                    for _ in 0..10 {
+                        if q_len == 16 {
+                            lost += 1
+                        } else {
+                            let tail = (q_head + q_len) % 16
+                            queue[tail] = true
+                            q_len += 1
+                        }
+                    }
+                }
+                continue
+            },
+            .BurstInvalid => {
+                Producer.burst(false)
+                if phase == .Scanning && !ended && !failed {
+                    for _ in 0..10 {
+                        if q_len == 16 {
+                            lost += 1
+                        } else {
+                            let tail = (q_head + q_len) % 16
+                            queue[tail] = false
+                            q_len += 1
+                        }
+                    }
+                }
+                continue
+            },
+            .Complete => {
+                Producer.complete()
+                ended = true
+                continue
+            },
+            .RadioFail => {
+                Producer.fail_radio()
+                failed = true
+                continue
+            },
+            .Poll => {
+                s.poll(i)
+                if phase == .Scanning {
+                    for _ in 0..DRAIN_LIMIT {
+                        if q_len > 0 {
+                            let good = queue[q_head]
+                            q_head = (q_head + 1) % 16
+                            q_len -= 1
+                            if good { seen_valid += 1 } else { seen_invalid += 1 }
+                        } else if failed {
+                            phase = .Failed
+                            fault = .RadioError
+                            q_len = 0
+                            q_head = 0
+                            break
+                        } else if ended {
+                            phase = .Done
+                            fault = .None
+                            break
+                        } else {
+                            break
+                        }
+                    }
+                }
+            },
+            .Cancel => {
+                let _ = s.command("WIFI CANCEL", i)
+                if phase == .Scanning {
+                    phase = .Cancelled
+                    fault = .None
+                    ended = false
+                    failed = false
+                    q_len = 0
+                    q_head = 0
+                }
+            },
+            .Start => {
+                let reply = s.command("WIFI SCAN", i)
+                if phase == .Scanning {
+                    if reply.status != "BUSY" { return false }
+                    continue
+                }
+                if reply.status != "OK" { return false }
+                phase = .Scanning
+                fault = .None
+                ended = false
+                failed = false
+                q_len = 0
+                q_head = 0
+                seen_valid = 0
+                seen_invalid = 0
+                lost = 0
+            },
+        }
+        let st = s.status()
+        let reported_drops = if hide_loss { 0 } else { st.drops }
+        let expected_bp: Backpressure = if lost > 0 { .Saturated } else { .Clear }
+        let a = st.summary
+        let auth_sum = a.open + a.wpa2 + a.wpa3 + a.other_auth
+        let rssi_sum = a.strong + a.medium + a.weak
+        let ch_sum = a.ch1 + a.ch6 + a.ch11 + a.ch_other
+        if st.phase != phase
+            || st.fault != fault
+            || st.reports != seen_valid + seen_invalid
+            || st.invalid != seen_invalid
+            || a.valid != seen_valid
+            || a.wpa2 != seen_valid
+            || a.strong != seen_valid
+            || a.ch6 != seen_valid
+            || auth_sum != a.valid
+            || rssi_sum != a.valid
+            || ch_sum != a.valid
+            || reported_drops != lost
+            || st.backpressure != expected_bp {
+            return false
+        }
+    }
+    true
+}
+
+test "all four-event wifi histories conserve reports, buckets, backpressure and recovery" {
+    let sound = verify.spec<Model, History, Input>(Model { hide_loss: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    // 1 + 7 + 49 + 343 + 2401 = 2801 reachable histories
+    assert sound.space.states_len() == 2801
+    let broken = verify.spec<Model, History, Input>(Model { hide_loss: true }).try_explore(.{})
+    verify.breaks("hidden drops", broken.verdict,
+        op: .Some("wifi_scan"), kind: .Some(.Custom("report accounting"))).assert_caught()
+}

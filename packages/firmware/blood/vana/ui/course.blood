@@ -1,0 +1,155 @@
+namespace vana.ui
+
+// Round-ended strokes for the turn sign and the north-up track. Reject
+// segments outside this band before walking the dominant axis.
+priv fn stroke(band: Band, mut pixels: [u16], x: i32, y: i32, ex: i32, ey: i32, r: i32, ink: u16) {
+    if std.num.max(y, ey) + r < band.y.to_i32()
+        || std.num.min(y, ey) - r >= band_end(band).to_i32() { return }
+    let dx = ex - x
+    let dy = ey - y
+    let n = std.num.max(dx.abs(), dy.abs())
+    if n == 0 { return }
+    for i in 0..=n {
+        fill_disc(band, mut pixels, 4 * x + 4 * dx * i / n, 4 * y + 4 * dy * i / n, 4 * r, ink)
+    }
+}
+
+priv fn arrow(band: Band, mut pixels: [u16], cue: vana.course.Cue, ink: u16) {
+    match cue {
+        .Straight => {
+            stroke(band, mut pixels, 37, 78, 37, 41, 4, ink)
+            stroke(band, mut pixels, 24, 54, 37, 41, 4, ink)
+            stroke(band, mut pixels, 50, 54, 37, 41, 4, ink)
+        }
+        .Left | .Right => {
+            let side: i32 = if cue == .Right { 1 } else { -1 }
+            let stem = 37 - side * 16
+            let tip = 37 + side * 18
+            stroke(band, mut pixels, stem, 78, stem, 52, 4, ink)
+            stroke(band, mut pixels, stem, 52, tip, 52, 4, ink)
+            stroke(band, mut pixels, 37 + side * 6, 40, tip, 52, 4, ink)
+            stroke(band, mut pixels, 37 + side * 6, 64, tip, 52, 4, ink)
+        }
+        .UTurn => {
+            stroke(band, mut pixels, 52, 78, 52, 43, 4, ink)
+            stroke(band, mut pixels, 52, 43, 26, 43, 4, ink)
+            stroke(band, mut pixels, 26, 43, 26, 71, 4, ink)
+            stroke(band, mut pixels, 16, 61, 26, 71, 4, ink)
+            stroke(band, mut pixels, 36, 61, 26, 71, 4, ink)
+        }
+        .Finish => {
+            stroke(band, mut pixels, 23, 78, 23, 41, 3, ink)
+            for i in 0u32..4 {
+                let x = 25 + i * 8
+                let y = 40 + (i % 2) * 8
+                fill_rect(band, mut pixels, x, y, x + 8, y + 8, ink)
+            }
+        }
+    }
+}
+
+priv fn track(band: Band, mut pixels: [u16], route: vana.course.View, theme: Theme) {
+    if band_end(band) <= 97 || band.y >= 249 { return }
+    fill_rounded(band, mut pixels, 8, 97, 232, 249, 15, theme.card)
+    let line = route.line()
+    for i in 1..line.len() {
+        let a = line[i - 1]
+        let b = line[i]
+        stroke(band, mut pixels, 24 + a.x.to_i32(), 113 + a.y.to_i32(),
+            24 + b.x.to_i32(), 113 + b.y.to_i32(), 3, theme.focus)
+    }
+    let finish = line[line.len() - 1]
+    fill_disc(band, mut pixels, 96 + 4 * finish.x.to_i32(), 452 + 4 * finish.y.to_i32(), 22, theme.good)
+    let .Some(here) = route.rider else { return }
+    let x = 24 + here.x.to_i32()
+    let y = 113 + here.y.to_i32()
+    let tx = 24 + route.target.x.to_i32()
+    let ty = 113 + route.target.y.to_i32()
+    if route.status == .OffCourse {
+        stroke(band, mut pixels, x, y, tx, ty, 1, theme.bad)
+    }
+    if route.status != .Arrived {
+        fill_ring(band, mut pixels, tx.to_u32(), ty.to_u32(), 8, 3, theme.warn)
+    }
+    fill_disc(band, mut pixels, 4 * x, 4 * y, 37, theme.text)
+    fill_disc(band, mut pixels, 4 * x, 4 * y, 26, theme.bg)
+    let ink = if route.status == .OffCourse { theme.bad } else { theme.focus }
+    fill_disc(band, mut pixels, 4 * x, 4 * y, 18, ink)
+}
+
+priv fn range_text(m: u32) -> FmtBuf {
+    if m >= 1000 { return fmt_distance_km(m.to_u64() * 1000) }
+    let b = fmt_u32(m)
+    push_literal(mut b, " m")
+    b
+}
+
+priv fn sign(band: Band, mut pixels: [u16], route: vana.course.View, theme: Theme) needs { Text } {
+    if band.y >= 97 { return }
+    if route.status == .Waiting || route.status == .Arrived {
+        let arrived = route.status == .Arrived
+        let text = if arrived { "ARRIVED" } else { "WAITING FOR GPS" }
+        let ink = if arrived { theme.good } else { theme.warn }
+        draw_text_raw(band, mut pixels, .Heading, 8, 50, 224, .Center, ink, text)
+        return
+    }
+    let off = route.status == .OffCourse
+    let ink = if off { theme.bad } else { theme.text }
+    let label = if off { "OFF COURSE" } else {
+        match route.cue {
+            .Straight => "CONTINUE"
+            .Left => "TURN LEFT"
+            .Right => "TURN RIGHT"
+            .UTurn => "U-TURN"
+            .Finish => "FINISH"
+        }
+    }
+    if off {
+        fill_ring(band, mut pixels, 37, 60, 21, 4, ink)
+        draw_alert_icon(band, mut pixels, 37, 60, ink)
+    } else {
+        arrow(band, mut pixels, route.cue, theme.focus)
+    }
+    draw_text_raw(band, mut pixels, .Label, 74, 30, 158, .Left, ink, label)
+    let m = route.target_m
+    let value = if m < 1000 { fmt_u32(m) } else { fmt_distance(m.to_u64() * 1000) }
+    let unit = if m < 1000 { "m" } else { "km" }
+    let text = buf_to_str(value)
+    let face: Face = if measure_str(.Digits40, text) <= 119 { .Digits40 } else { .Digits26 }
+    draw_buf(band, mut pixels, face, 74, 53, 121, .Left, ink, value)
+    let x = 80 + measure_str(face, text)
+    draw_text_raw(band, mut pixels, .Label, x, 64, 34, .Left, theme.sub, unit)
+}
+
+pub fn paint_course(screen: Screen, route: vana.course.View, y: u32, mut pixels: [u16]) needs { Text } {
+    if y >= HEIGHT || pixels.len() < WIDTH.to_u64() { return }
+    let rows = std.num.min(pixels.len() / WIDTH.to_u64(), (HEIGHT - y).to_u64())
+    let band = Band { y, rows: rows.to_u32() }
+    let theme = theme_for(screen.light)
+    fill_bg(band, mut pixels, theme.bg)
+    if y < 27 {
+        let dot = if screen.ride.phase == .Recording { theme.bad } else { theme.off }
+        fill_disc(band, mut pixels, 56, 52, 16, dot)
+        draw_text_raw(band, mut pixels, .Tag, 24, 6, 72, .Left, theme.sub, "COURSE")
+        draw_buf(band, mut pixels, .Label, 96, 4, 98, .Left, theme.text, fmt_elapsed(screen.ride.active_ms))
+        if screen.battery is .Some(pct) { let _ = draw_battery(band, mut pixels, theme, 230, 13, pct) }
+        fill_rect(band, mut pixels, 0, 26, WIDTH, 27, theme.rule)
+    }
+    if route.status == .Empty {
+        draw_text_raw(band, mut pixels, .Heading, 8, 146, 224, .Center, theme.sub, "NO COURSE")
+    } else {
+        sign(band, mut pixels, route, theme)
+        track(band, mut pixels, route, theme)
+        if band_end(band) > 258 {
+            let done = route.progress_m.to_u64() * 100 / max_u32(route.total_m, 1).to_u64()
+            let pct = done.to_u8()
+            fill_rounded(band, mut pixels, 10, 258, 230, 264, 3, theme.rule)
+            fill_rounded(band, mut pixels, 10, 258, 10 + 220 * pct.to_u32() / 100, 264, 3, theme.good)
+            let left = range_text(route.total_m - route.progress_m)
+            push_literal(mut left, " LEFT")
+            draw_buf(band, mut pixels, .Tag, 10, 272, 164, .Left, theme.sub, left)
+            draw_buf(band, mut pixels, .Tag, 174, 272, 56, .Right, theme.text, fmt_pct(pct))
+        }
+    }
+    draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 291)
+}

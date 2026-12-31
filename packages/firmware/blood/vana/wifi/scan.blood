@@ -1,0 +1,252 @@
+namespace vana.wifi
+
+/// Passive Wi-Fi discovery radio contract.
+/// - scan(dwell_ms): 0 started, 1 pending (starting/settling), -2 busy, otherwise failed.
+/// - next(out): 4 (one privacy-free observation record), -1 pending, -2 drained, -3 failed.
+/// - drops(): observations lost to bounded adapter queue backpressure during the current scan.
+/// - cancel(): 0 stopped/idle, otherwise failed.
+pub service Radio {
+    fn scan(dwell_ms: u32) -> i32;
+    fn next(mut out: [u8]) -> i32;
+    fn drops() -> u32;
+    fn cancel() -> i32;
+}
+
+priv const DWELL_MS: u32 = 250
+priv const RECOVER_TIMEOUT_MS: u64 = 1000
+priv const START_TIMEOUT_MS: u64 = 2000
+priv const SCAN_TIMEOUT_MS: u64 = 12000
+priv const DRAIN_GRACE_MS: u64 = 2000
+priv const DRAIN_LIMIT: u64 = 4
+
+@derive(Copy, Eq)
+pub enum Phase { Idle, Recovering, Starting, Scanning, Done, Cancelled, Failed }
+
+@derive(Copy, Eq)
+pub enum Fault { None, StartTimeout, ScanTimeout, RadioError, CancelError }
+
+@derive(Copy, Eq)
+pub enum Backpressure { Clear, Saturated }
+
+@derive(Eq)
+pub struct Status {
+    pub phase: Phase = .Idle,
+    pub fault: Fault = .None,
+    pub backpressure: Backpressure = .Clear,
+    pub reports: u32 = 0,
+    pub drops: u32 = 0,
+    pub invalid: u32 = 0,
+    pub retries: u32 = 0,
+    pub summary: Summary = Summary {},
+}
+
+@derive(Copy, Eq)
+priv enum StartOutcome { Started, Pending, Busy, Failed }
+
+@derive(Copy, Eq)
+priv enum NextOutcome { Record(u64), Pending, Drained, Failed }
+
+priv fn classify_start(rc: i32) -> StartOutcome {
+    match rc {
+        0 => .Started,
+        1 => .Pending,
+        -2 => .Busy,
+        _ => .Failed,
+    }
+}
+
+priv fn classify_next(rc: i32) -> NextOutcome {
+    if rc == -1 { return .Pending }
+    if rc == -2 { return .Drained }
+    if rc < 0 { return .Failed }
+    .Record(rc.to_u64())
+}
+
+pub struct Scan {
+    priv phase: Phase = .Idle,
+    priv fault: Fault = .None,
+    priv since: u64 = 0,
+    priv reports: u32 = 0,
+    priv invalid: u32 = 0,
+    priv drops: u32 = 0,
+    priv retries: u32 = 0,
+    priv summary: Summary = Summary {},
+}
+
+pub fn Scan.new() -> Scan { Scan {} }
+
+pub fn Scan.status(s: Scan) -> Status {
+    let bp: Backpressure = if s.drops > 0 { .Saturated } else { .Clear }
+    Status {
+        phase: s.phase,
+        fault: s.fault,
+        backpressure: bp,
+        reports: s.reports,
+        drops: s.drops,
+        invalid: s.invalid,
+        retries: s.retries,
+        summary: s.summary,
+    }
+}
+
+priv fn phase_name(phase: Phase) -> str {
+    match phase {
+        .Idle => "idle",
+        .Recovering => "recovering",
+        .Starting => "starting",
+        .Scanning => "scanning",
+        .Done => "done",
+        .Cancelled => "cancelled",
+        .Failed => "failed",
+    }
+}
+
+priv fn fault_name(fault: Fault) -> str {
+    match fault {
+        .None => "none",
+        .StartTimeout => "start_timeout",
+        .ScanTimeout => "scan_timeout",
+        .RadioError => "radio_error",
+        .CancelError => "cancel_error",
+    }
+}
+
+priv fn backpressure_name(bp: Backpressure) -> str {
+    match bp {
+        .Clear => "clear",
+        .Saturated => "saturated",
+    }
+}
+
+priv fn Scan.reply(s: Scan, status: str) -> vana.console.Reply {
+    let st = s.status()
+    let a = st.summary
+    vana.console.Reply {
+        status: status.clone(),
+        data: "passive=${phase_name(st.phase)} fault=${fault_name(st.fault)} backpressure=${backpressure_name(st.backpressure)} reports=${st.reports} dropped=${st.drops} invalid=${st.invalid} valid=${a.valid} open=${a.open} wpa2=${a.wpa2} wpa3=${a.wpa3} other=${a.other_auth} strong=${a.strong} mid=${a.medium} weak=${a.weak} ch1=${a.ch1} ch6=${a.ch6} ch11=${a.ch11} ch_other=${a.ch_other}",
+    }
+}
+
+priv fn Scan.is_active(s: Scan) -> bool {
+    s.phase is .Recovering || s.phase is .Starting || s.phase is .Scanning
+}
+
+priv fn Scan.fail_with(mut s: Scan, fault: Fault) {
+    s.phase = .Failed
+    s.fault = fault
+}
+
+/// Only the explicit WIFI SCAN command can leave Idle or touch the radio.
+/// No association, credential, SSID, or identity commands exist.
+pub fn Scan.command(mut s: Scan, text: str, now_ms: u64) -> vana.console.Reply needs { Radio } {
+    match text {
+        "WIFI SCAN" => {
+            if s.is_active() { return s.reply("BUSY") }
+            let next_phase: Phase = if s.phase is .Failed { .Recovering } else { .Starting }
+            s = Scan { phase: next_phase, since: now_ms }
+            s.poll(now_ms)
+            if s.phase is .Failed { return s.reply("ERROR") }
+        },
+        "WIFI CANCEL" => {
+            if s.phase is .Scanning {
+                let rc = Radio.cancel()
+                s.drops = Radio.drops()
+                if rc != 0 {
+                    s.fault = .CancelError
+                    return s.reply("ERROR")
+                }
+                s.phase = .Cancelled
+                s.fault = .None
+            } else if s.phase is .Recovering || s.phase is .Starting {
+                s.phase = .Cancelled
+                s.fault = .None
+            }
+        },
+        "WIFI STATUS" => {},
+        _ => return vana.console.unsupported(),
+    }
+    s.reply("OK")
+}
+
+/// Advance active recovery, startup, or bounded report draining.
+/// Idle, Done, Cancelled, and Failed never touch the radio.
+pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
+    let elapsed = now_ms.saturating_sub(s.since)
+
+    if s.phase is .Recovering {
+        if elapsed >= RECOVER_TIMEOUT_MS {
+            s.fail_with(.CancelError)
+            return
+        }
+        if Radio.cancel() == 0 {
+            s.phase = .Starting
+            s.since = now_ms
+        } else {
+            s.retries = s.retries.saturating_add(1)
+            return
+        }
+    }
+
+    if s.phase is .Starting {
+        let start_elapsed = now_ms.saturating_sub(s.since)
+        if start_elapsed >= START_TIMEOUT_MS {
+            let _ = Radio.cancel()
+            s.fail_with(.StartTimeout)
+            return
+        }
+        match classify_start(Radio.scan(DWELL_MS)) {
+            .Started => {
+                s.phase = .Scanning
+                s.fault = .None
+                s.since = now_ms
+            },
+            .Pending | .Busy => {
+                s.retries = s.retries.saturating_add(1)
+            },
+            .Failed => {
+                s.fail_with(.RadioError)
+            },
+        }
+        return
+    }
+
+    if !(s.phase is .Scanning) { return }
+
+    let bytes: [u8; 4] = [0; 4]
+    let drained_any = false
+    for _ in 0..DRAIN_LIMIT {
+        match classify_next(Radio.next(mut bytes)) {
+            .Pending => break,
+            .Drained => {
+                s.phase = .Done
+                s.fault = .None
+                break
+            },
+            .Failed => {
+                let _ = Radio.cancel()
+                s.fail_with(.RadioError)
+                break
+            },
+            .Record(n) => {
+                if n != bytes.len() {
+                    let _ = Radio.cancel()
+                    s.fail_with(.RadioError)
+                    break
+                }
+                drained_any = true
+                s.reports = s.reports.saturating_add(1)
+                if !observe(mut s.summary, bytes) {
+                    s.invalid = s.invalid.saturating_add(1)
+                }
+            },
+        }
+    }
+
+    let stalled = !drained_any && elapsed >= SCAN_TIMEOUT_MS
+    let hard_limit = elapsed >= SCAN_TIMEOUT_MS + DRAIN_GRACE_MS
+    if s.phase is .Scanning && (stalled || hard_limit) {
+        let _ = Radio.cancel()
+        s.fail_with(.ScanTimeout)
+    }
+    s.drops = Radio.drops()
+}

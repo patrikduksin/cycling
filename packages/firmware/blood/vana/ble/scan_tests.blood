@@ -61,7 +61,7 @@ test "a full queue drains before completion and a new scan clears its snapshot" 
         let _ = s.command("BLE SCAN", 5010)
         assert s.reports == 0 && s.drops == 0 && !s.services.hr
         s.poll(11010)
-        assert s.phase == .Failed
+        assert s.phase == .Done
         assert s.command("BLE SCAN", 11011).status == "OK"
     }
 }

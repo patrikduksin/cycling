@@ -3,12 +3,21 @@
 
 #include "driver/i2c_master.h"
 #include "driver/uart.h"
+#include "esp_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 
 static i2c_master_dev_handle_t touch;
 static QueueHandle_t companion_events;
 static QueueHandle_t gps_events;
+
+_Static_assert(C606_CONFIG_SIZE == 8192, "settings layout");
+
+uint32_t board_config(uint32_t offset, uint8_t *out, size_t count)
+{
+    if (!out || count != 512 || offset > C606_CONFIG_SIZE - count) return 0;
+    return esp_flash_read(NULL, out, C606_CONFIG_OFFSET + offset, count) == ESP_OK;
+}
 
 uint32_t board_touch_open(void)
 {

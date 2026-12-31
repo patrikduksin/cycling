@@ -1,0 +1,214 @@
+namespace vana.card
+
+// Only sealed records in unused RIDES sectors and the rotating checkpoint
+// may ever reach Write. Keep the disk alive across mounts and failures.
+@derive(Copy, Eq, Show)
+priv enum Cut { Clean, Cancel, Torn, LostReply, BadReadback }
+
+priv struct Disk {
+    priv sectors: Vec<[u8; 512]> = [],
+    priv writes: u32 = 0,
+    priv fault: Cut = .Clean,
+    priv at: u32 = 0,
+    priv mismatch: bool = false,
+}
+
+priv fn seeded() -> std.sync.Mutex<Disk> {
+    let disk = Disk {}
+    for i in 0..100 {
+        let b: [u8; 512] = [0; 512]
+        fixture(i.to_u32(), mut b)
+        disk.sectors.push(b)
+    }
+    std.sync.Mutex.new(move disk)
+}
+
+priv service Probe {
+    fn interrupt(after: u32, cut: Cut);
+    fn writes() -> u32;
+    fn damage(sector: u32);
+}
+
+priv layer Memory: Blocks, Write, Probe {
+    let state: std.sync.Mutex<Disk> = seeded()
+    fn sectors() -> u32 { 100 }
+    fn read(sector: u32, mut out: [u8]) fails { Error } {
+        assert out.len() == 512 && sector < 100
+        state.with({ mut disk =>
+            for i in 0..512 { out[i] = disk.sectors[sector.to_u64()][i] }
+            if disk.mismatch {
+                out[100] ^= 1
+                disk.mismatch = false
+            }
+        })
+    }
+    fn write(sector: u32, data: [u8]) fails { Error } {
+        assert data.len() == 512 && sealed(data)
+        let at = sector.to_u64()
+        let cut = state.with({ mut disk =>
+            if data[4] == 3 {
+                assert at >= 25 && at < 100 && blank(disk.sectors[at])
+                assert at == 18 + std.bytes.load_u64_le(data, 16)
+            } else {
+                assert data[4] == 2 && at == 4 + std.bytes.load_u64_le(data, 16) % 8
+                assert std.bytes.load_u64_le(disk.sectors[at], 16) + 8 == std.bytes.load_u64_le(data, 16)
+            }
+            disk.writes += 1
+            let fault: Cut = if disk.writes == disk.at { disk.fault } else { .Clean }
+            disk.mismatch = fault == .BadReadback
+            let n: u64 = if fault == .Cancel { 0 } else if fault == .Torn { 200 } else { 512 }
+            for i in 0..n { disk.sectors[at][i] = data[i] }
+            fault
+        })
+        if cut != .Clean && cut != .BadReadback { fail .Io }
+    }
+    fn interrupt(after: u32, cut: Cut) {
+        state.with({ mut disk =>
+            disk.at = disk.writes + after + 1
+            disk.fault = cut
+        })
+    }
+    fn writes() -> u32 { state.with({ mut disk => disk.writes }) }
+    fn damage(sector: u32) { state.with({ mut disk => disk.sectors[sector.to_u64()][17] ^= 1 }) }
+}
+
+priv fn event(kind: vana.record.Kind, ride_id: u32, sequence: u32, active_ms: u64) -> vana.record.Entry {
+    .{ kind, ride_id, sequence, active_ms }
+}
+
+priv fn point(sequence: u32) -> vana.record.Entry {
+    let ms = sequence.to_u64() * 1000
+    let entry = event(.Samples, 3, sequence, ms)
+    entry.count = 1
+    entry.samples[0] = .{
+        active_ms: ms, speed_mm_s: .Some(4321), utc_ms: .Some(100000 + ms),
+        location_e7: .Some((-12345, 67890)), heart_bpm: .Some(100 + sequence.to_u16()),
+        cadence_tenths: .Some(900 - sequence.to_u16()),
+    }
+    entry
+}
+
+@budget(max_heap_allocs: 0)
+priv fn append_one(mut log: Log, entry: vana.record.Entry) needs { Blocks, Write } fails { Error } {
+    log.append(entry)?
+}
+
+// Rust Bulk::append + Scanner::accept_slot + Bulk::checkpoint on the same
+// entries and seed as fixture. The seal covers all 508 bytes, including
+// the open sample clock, counters, sums, averages and rotated history.
+priv fn rust_checkpoint(sequence: u64, crc: u32) needs { Blocks } {
+    let b: [u8; 512] = [0; 512]
+    let assert .Ok(_) = try Blocks.read(4 + (sequence % 8).to_u32(), mut b)
+    assert sealed(b) && std.bytes.load_u32_le(b, 508) == crc
+}
+
+test "Rust fixture continues through a periodic checkpoint, reboot and ring wrap" {
+    provide { Memory } {
+        let assert .Ok(log) = try Log.open()
+        assert log.rides() == 2 && log.slots() == 7 && log.next_ride_id() == 3
+        assert log.capacity() == 82 && log.recovery().is_none() && Probe.writes() == 0
+        let assert .Ok(_) = try append_one(mut log, event(.Start, 3, 0, 0))
+        rust_checkpoint(12, 0x25b0a650)
+        for i in 1..31 {
+            let assert .Ok(_) = try append_one(mut log, point(i.to_u32()))
+        }
+        let assert .Ok(_) = try log.append(event(.Pause, 3, 31, 30500))
+        rust_checkpoint(13, 0x72d13332)
+        let assert .Ok(again) = try Log.open()
+        let assert .Some(ride) = again.recovery()
+        assert ride.sampled && ride.next_sequence == 32 && ride.summary.active_ms == 30500
+        assert ride.summary.distance_mm == 129630
+        let assert .Ok(_) = try again.append(event(.Resume, 3, 32, 30500))
+        let assert .Ok(_) = try again.append(point(33))
+        let assert .Ok(_) = try again.append(event(.Finish, 3, 34, 33500))
+        rust_checkpoint(14, 0x98be5fb4)
+        let seals: [u32; 7] = [0x681dfff7, 0x1f14bfad, 0x07c21326, 0x20a01166, 0x4b70e772, 0x691cff94, 0xdef55f1d]
+        for i in 0..7 {
+            let id = i.to_u32() + 4
+            let assert .Ok(_) = try again.append(event(.Start, id, 0, 0))
+            let assert .Ok(_) = try again.append(event(.Finish, id, 1, 100))
+            rust_checkpoint(15 + i, seals[i])
+        }
+        let assert .Ok(done) = try Log.open()
+        assert done.slots() == 56 && done.rides() == 10 && done.next_ride_id() == 11
+        assert done.last() == again.last() && done.recovery().is_none()
+        // Fingerprint the Rust image without the sectors' own CRCs.
+        let raw: [u8; 512] = [0; 512]
+        let crc: u32 = 0
+        for sector in 0..100 {
+            let assert .Ok(_) = try Blocks.read(sector.to_u32(), mut raw)
+            crc = std.hash.crc32_from(crc, raw[0..508])
+        }
+        assert crc == 0x36af2a3b
+    }
+}
+
+test "writer refuses damaged replicas, foreign tail bytes and a newly occupied target" {
+    for sector in [0u32, 1, 2, 3, 4, 7, 8, 23, 24, 25, 86] {
+        provide { Memory } {
+            Probe.damage(sector)
+            let assert .Err(_) = try Log.open()
+            assert Probe.writes() == 0
+        }
+    }
+    provide { Memory } {
+        let assert .Ok(log) = try Log.open()
+        let assert .Ok(stale) = try Log.open()
+        let start = event(.Start, 3, 0, 0)
+        let assert .Ok(_) = try log.append(start)
+        let assert .Err(_) = try stale.append(start)
+        let assert .Err(_) = try log.append(point(2))
+        let assert .Err(_) = try log.append(point(1))
+        assert Probe.writes() == 2
+    }
+}
+
+test "reboot at 32 records writes the overdue checkpoint before any further data" {
+    provide { Memory } {
+        let assert .Ok(log) = try Log.open()
+        let assert .Ok(_) = try log.append(event(.Start, 3, 0, 0))
+        for i in 1..31 {
+            let assert .Ok(_) = try log.append(point(i.to_u32()))
+        }
+        Probe.interrupt(1, .Cancel)
+        let assert .Err(.Io) = try log.append(event(.Pause, 3, 31, 30500))
+        let assert .Ok(again) = try Log.open()
+        let assert .Some(ride) = again.recovery()
+        assert ride.next_sequence == 32
+        let before = Probe.writes()
+        let assert .Ok(_) = try again.append(ride.terminal())
+        assert Probe.writes() == before + 3
+        rust_checkpoint(13, 0x72d13332)
+        let assert .Ok(saved) = try Log.open()
+        assert saved.rides() == 3 && saved.slots() == 40
+    }
+}
+
+test "the final slot stays reserved for a terminal and a full log never wraps" {
+    provide { Memory } {
+        let assert .Ok(log) = try Log.open()
+        let assert .Ok(_) = try log.append(event(.Start, 3, 0, 0))
+        for i in 1..74 {
+            let assert .Ok(_) = try log.append(point(i.to_u32()))
+        }
+        let before = Probe.writes()
+        let assert .Err(.Range) = try log.append(point(74))
+        let assert .Ok(again) = try Log.open()
+        let assert .Ok(_) = try again.append(event(.Full, 3, 74, 73000))
+        let assert .Ok(done) = try Log.open()
+        assert done.slots() == done.capacity() && done.last() is .Some(last) && last.full
+        let assert .Err(.Range) = try done.append(event(.Start, 4, 0, 0))
+        assert Probe.writes() == before + 2
+    }
+}
+
+test "revalidate RIDES and its epoch before using a mounted address" {
+    for sector in [0u32, 1, 2, 3, 8, 25] {
+        provide { Memory } {
+            let assert .Ok(log) = try Log.open()
+            Probe.damage(sector)
+            let assert .Err(_) = try log.append(event(.Start, 3, 0, 0))
+            assert Probe.writes() == 0
+        }
+    }
+}

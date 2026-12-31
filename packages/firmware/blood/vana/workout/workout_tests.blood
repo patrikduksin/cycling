@@ -1,0 +1,349 @@
+// Unit, Rust-parity, codec and zero-allocation tests for `vana.workout`.
+namespace vana.workout
+
+priv fn rec_summary(active_ms: u64, distance_mm: u64) -> vana.ride.Summary {
+    vana.ride.Summary { phase: .Recording, active_ms, distance_mm }
+}
+
+priv fn ride_seconds(mut w: Workout, mut active_ms: u64, mut dist_mm: u64, secs: u32, watts: u16) -> Vec<Event> {
+    let out: Vec<Event> = []
+    for _ in 0u32..secs {
+        active_ms += 1000
+        dist_mm += 8000
+        if w.step_with(rec_summary(active_ms, dist_mm), .Some(.Sample), Reading { power_w: .Some(watts) }) is .Some(ev) {
+            out.push(ev)
+        }
+    }
+    out
+}
+
+test "profile power and heart zones match Rust vana-domain zones.rs" {
+    let def = Profile {}
+    assert def.ftp_watts == 215 && def.lthr_bpm == 185
+    let p_cases: [(u16, u8); 14] = [
+        (0, 1), (118, 1), (119, 2), (161, 2), (162, 3), (194, 3), (195, 4),
+        (226, 4), (227, 5), (258, 5), (259, 6), (323, 6), (324, 7), (65535, 7),
+    ]
+    for (watts, zone) in p_cases { assert def.power_zone(watts) == zone }
+
+    let h_cases: [(u16, u8); 10] = [
+        (0, 1), (149, 1), (150, 2), (166, 2), (167, 3),
+        (173, 3), (174, 4), (184, 4), (185, 5), (220, 5),
+    ]
+    for (bpm, zone) in h_cases { assert def.heart_zone(bpm) == zone }
+
+    assert Profile.new(49, 185).is_none()
+    assert Profile.new(601, 185).is_none()
+    assert Profile.new(215, 79).is_none()
+    assert Profile.new(215, 221).is_none()
+    let assert .Some(strong) = Profile.new(300, 170)
+    assert strong.power_zone(225) == 2 && strong.power_zone(226) == 3
+    assert strong.power_zone(315) == 4 && strong.power_zone(316) == 5
+    assert strong.heart_zone(169) == 4 && strong.heart_zone(170) == 5
+    assert def.heart_range(1) == (120, 150)
+    assert def.heart_range(5) == (185, 204)
+}
+
+test "targets resolve identically to Rust vana-domain model.rs" {
+    let assert .Some(p) = Profile.new(250, 170)
+    assert Target.Ftp { low: 88, high: 94 }.band(p, 0) == .Some(Band { metric: .Power, low: 220, high: 235 })
+    assert Target.Free.band(p, 0).is_none()
+    let assert .Some(hz) = Target.HeartZone(2).band(p, 0)
+    assert hz.metric == .Heart && p.heart_zone(hz.low) == 2 && p.heart_zone(hz.high) == 2 && p.heart_zone(hz.high + 1) == 3
+    assert Target.Lthr { low: 80, high: 90 }.band(p, 0) == .Some(Band { metric: .Heart, low: 136, high: 153 })
+    assert Target.Cadence { low: 85, high: 95 }.band(p, 0) == .Some(Band { metric: .Cadence, low: 85, high: 95 })
+
+    let ramp = Target.Ramp { start: 100, step: 20, every: 60 }
+    assert ramp.ramp_watts(p, 0) == .Some(100)
+    assert ramp.ramp_watts(p, 59) == .Some(100)
+    assert ramp.ramp_watts(p, 60) == .Some(120)
+    assert ramp.band(p, 0) == .Some(Band { metric: .Power, low: 95, high: 110 })
+    assert ramp.band(p, 600) == .Some(Band { metric: .Power, low: 285, high: 330 })
+
+    let ftp_ramp = Target.FtpRamp { start: 50, step: 6, every: 60 }
+    assert ftp_ramp.ramp_watts(p, 0) == .Some(125)
+    assert ftp_ramp.ramp_watts(p, 120) == .Some(155)
+    assert ftp_ramp.band(p, 0) == .Some(Band { metric: .Power, low: 119, high: 138 })
+
+    let steep = Target.Ramp { start: 1, step: 65535, every: 1 }
+    assert steep.ramp_watts(p, 86_400) == .Some(65535)
+    assert steep.ramp_watts(p, 4_294_967_295) == .Some(65535)
+}
+
+test "VO2 MAX 5x3 progression, countdown, repeat expansion and completion match Rust player.rs" {
+    let w = Workout.from_preset(.Vo2Max)
+    assert w.set_profile(Profile { ftp_watts: 250, lthr_bpm: 170 })
+    let v0 = w.view()
+    assert v0.status == .Ready && v0.steps == 12 && v0.remaining_secs == .Some(3120)
+    assert v0.name.as_str() == "VO2 MAX 5X3"
+    assert v0.bar_count == 24
+
+    let _ = w.step(rec_summary(0, 0), .Some(.Start))
+    let active_ms: u64 = 0
+    let dist_mm: u64 = 0
+    let ev1 = ride_seconds(mut w, mut active_ms, mut dist_mm, 12 * 60 - 4, 150)
+    assert ev1.is_empty()
+    assert w.view().left == .Secs(4)
+
+    let ev2 = ride_seconds(mut w, mut active_ms, mut dist_mm, 4, 150)
+    assert ev2.len() == 4
+    assert ev2[0] == .Countdown(3) && ev2[1] == .Countdown(2) && ev2[2] == .Countdown(1) && ev2[3] == .Started(1)
+
+    let v1 = w.view()
+    assert v1.position == 1 && v1.repetition == 0 && v1.repeats == 5
+    assert v1.left == .Secs(180)
+    assert v1.band == .Some(Band { metric: .Power, low: 265, high: 300 })
+    assert v1.next_intensity == .Some(.Recovery)
+
+    let ev3 = ride_seconds(mut w, mut active_ms, mut dist_mm, 5 * 360 + 600, 280)
+    let finishes: u64 = 0
+    for e in ev3 { if e == .Finished { finishes += 1 } }
+    assert finishes == 1
+    assert w.done()
+    assert w.remaining_secs().is_none()
+    assert ride_seconds(mut w, mut active_ms, mut dist_mm, 60, 280).is_empty()
+
+    let st = w.stats()
+    assert st.steps_done == 12 && st.steps == 12 && st.skipped == 0 && st.finished
+}
+
+test "3-second power smoothing, gaps, compliance and heart/cadence targets match Rust" {
+    // 3s power smoothing ignores gaps, matching Rust `power_three_seconds_ignores_gaps`.
+    let gap = Workout.from_preset(.Vo2Max)
+    assert gap.view().reading.is_none()
+    gap.sample(Reading { power_w: .Some(300) })
+    assert gap.view().reading == .Some(300)
+    gap.sample(Reading { power_w: .None })
+    assert gap.view().reading == .Some(300)
+    gap.sample(Reading { power_w: .Some(201) })
+    assert gap.view().reading == .Some(251)
+    gap.sample(Reading { power_w: .None })
+    gap.sample(Reading { power_w: .None })
+    gap.sample(Reading { power_w: .None })
+    assert gap.view().reading.is_none()
+
+    let w = Workout.from_preset(.Vo2Max)
+    assert w.set_profile(Profile { ftp_watts: 250, lthr_bpm: 170 })
+    let _ = w.skip()
+    let (active_ms, dist_mm): (u64, u64) = (0, 0)
+    let _ = ride_seconds(mut w, mut active_ms, mut dist_mm, 3, 280)
+    let v = w.view()
+    assert v.reading == .Some(280) && v.compliance == .Some(.In)
+
+    let _ = ride_seconds(mut w, mut active_ms, mut dist_mm, 1, 220)
+    let v2 = w.view()
+    assert v2.reading == .Some(260) && v2.compliance == .Some(.Under)
+
+    let _ = ride_seconds(mut w, mut active_ms, mut dist_mm, 3, 320)
+    assert w.view().compliance == .Some(.Over)
+    let st = w.stats()
+    assert st.targeted_ms == 7000 && st.in_ms + st.under_ms + st.over_ms == 7000
+
+    // HeartZone open-end compliance and Cadence compliance.
+    let assert .Ok(hc_plan) = try Plan.build("HR CAD", [
+        Step { intensity: .Work, length: .Time(10), target: .HeartZone(1) },
+        Step { intensity: .Work, length: .Time(10), target: .Cadence { low: 85, high: 95 } },
+    ], [], .None)
+    let hc = Workout.new()
+    let assert .Ok(_) = try hc.load(hc_plan)
+    // Zone 1 has open lower end: 50 bpm is still Z1 => In, 160 bpm is Z2 => Over.
+    let _ = hc.step_with(rec_summary(1000, 5000), .Some(.Sample), Reading { heart_bpm: .Some(50) })
+    assert hc.view().compliance == .Some(.In)
+    let _ = hc.step_with(rec_summary(2000, 10000), .Some(.Sample), Reading { heart_bpm: .Some(160) })
+    assert hc.view().compliance == .Some(.Over)
+    let _ = hc.skip()
+    let _ = hc.step_with(rec_summary(3000, 15000), .Some(.Sample), Reading { cadence_rpm: .Some(90) })
+    assert hc.view().reading == .Some(90) && hc.view().compliance == .Some(.In)
+    let _ = hc.step_with(rec_summary(4000, 20000), .Some(.Sample), Reading { cadence_rpm: .Some(70) })
+    assert hc.view().compliance == .Some(.Under)
+}
+
+test "skip, extend, distance steps, manual open steps and FTP ramp failure" {
+    let w = Workout.from_preset(.Vo2Max)
+    assert w.skip() == .Some(.Started(1))
+    assert w.extend()
+    assert w.view().left == .Secs(240)
+    let (active_ms, dist_mm): (u64, u64) = (0, 0)
+    let _ = ride_seconds(mut w, mut active_ms, mut dist_mm, 200, 250)
+    assert w.view().position == 1
+    let _ = ride_seconds(mut w, mut active_ms, mut dist_mm, 40, 250)
+    assert w.view().position == 2 && w.view().left == .Secs(180)
+    assert w.stats().skipped == 1
+
+    // Distance step + extend (+500m) + overflow across step boundary.
+    let assert .Ok(dp) = try Plan.build("DIST", [
+        Step { intensity: .Work, length: .Distance(200), target: .Watts { low: 200, high: 250 } },
+        Step { intensity: .Cooldown, length: .Time(30), target: .Free },
+    ], [], .None)
+    let dw = Workout.new()
+    let assert .Ok(_) = try dw.load(dp)
+    assert dw.extend()
+    assert dw.view().left == .Metres(700)
+    assert dw.step(rec_summary(50_000, 400_000), .Some(.Sample)).is_none()
+    assert dw.view().left == .Metres(300)
+    assert dw.step(rec_summary(90_000, 700_000), .Some(.Sample)) == .Some(.Started(1))
+    assert dw.view().position == 1 && dw.view().left == .Secs(30)
+
+    // FTP Ramp: open warmup cannot extend, waits for skip, stages rise, fails after 10s below 90%.
+    let ramp = Workout.from_preset(.FtpRamp)
+    assert ramp.set_profile(Profile { ftp_watts: 250, lthr_bpm: 170 })
+    assert !ramp.extend()
+    let (rm, rd): (u64, u64) = (0, 0)
+    assert ride_seconds(mut ramp, mut rm, mut rd, 120, 120).is_empty()
+    assert ramp.view().position == 0 && ramp.view().left == .Open(120)
+    assert ramp.skip() == .Some(.Started(1))
+    for stage in 0u16..8 {
+        assert ride_seconds(mut ramp, mut rm, mut rd, 60, 125 + 15 * stage).is_empty()
+    }
+    let rv = ramp.view()
+    assert rv.ramp_watts == .Some(245)
+    assert rv.band == .Some(Band { metric: .Power, low: 233, high: 270 })
+    let ended = false
+    for _ in 0u32..20 {
+        let evs = ride_seconds(mut ramp, mut rm, mut rd, 1, 200)
+        if evs.len() > 0 && evs[0] == .Finished { ended = true; break }
+    }
+    assert ended && ramp.done()
+}
+
+test "live Ride integration freezes workout during pauses and avoids double-skip on boundary lap" {
+    let assert .Ok(plan) = try Plan.build("LIVE", [
+        Step { intensity: .Warmup, length: .Time(5), target: .Watts { low: 150, high: 200 } },
+        Step { intensity: .Work, length: .Open, target: .Watts { low: 250, high: 300 } },
+        Step { intensity: .Cooldown, length: .Time(5), target: .Free },
+    ], [], .None)
+    let w = Workout.new()
+    let assert .Ok(_) = try w.load(plan)
+    let ride = vana.ride.Ride.new()
+    let speed = vana.ride.Motion.Measured(.Wheel, 8000)
+
+    let m = ride.step(1000, .Act, speed, true)
+    assert w.step(ride.summary(), m).is_none()
+    assert w.view().status == .Running && w.view().left == .Secs(5)
+
+    // Ride 2s, then pause for 30s: workout must freeze at 3s left.
+    for t in [2000u64, 3000u64] {
+        let mk = ride.step(t, .Tick, speed, true)
+        let _ = w.step_with(ride.summary(), mk, Reading { power_w: .Some(180) })
+    }
+    assert w.view().left == .Secs(3) && w.view().status == .Running
+    let pm = ride.step(3000, .Act, speed, true)
+    let _ = w.step(ride.summary(), pm)
+    assert w.view().status == .Paused && w.view().left == .Secs(3)
+    for t in [10000u64, 20000u64, 33000u64] {
+        let mk = ride.step(t, .Tick, speed, true)
+        assert w.step(ride.summary(), mk).is_none()
+        assert w.view().status == .Paused && w.view().left == .Secs(3)
+    }
+
+    // Resume and hit Back (Lap) exactly on the 5s step boundary: advances once to step 1 (Open), not step 2!
+    let rm = ride.step(33000, .Act, speed, true)
+    let _ = w.step(ride.summary(), rm)
+    assert w.view().status == .Running
+    let _ = ride.step(34000, .Tick, speed, true)
+    assert w.step(ride.summary(), .Some(.Sample)) == .Some(.Countdown(2))
+    let _ = ride.step(35000, .Tick, speed, true)
+    assert w.step(ride.summary(), .Some(.Sample)) == .Some(.Countdown(1))
+    let lap_mk = ride.step(36000, .Back, speed, true)
+    assert lap_mk == .Some(.Lap)
+    assert w.step(ride.summary(), lap_mk) == .Some(.Started(1))
+    assert w.view().position == 1 && w.view().left == .Open(0)
+
+    // Manual open step advances on next Lap (after 3s lap debounce).
+    let _ = ride.step(40000, .Tick, speed, true)
+    assert w.step(ride.summary(), .Some(.Sample)).is_none()
+    assert w.view().position == 1 && w.view().left == .Open(4)
+    let lap2 = ride.step(41000, .Back, speed, true)
+    assert w.step(ride.summary(), lap2) == .Some(.Started(2))
+    assert w.view().position == 2
+
+    // Finishing ride and returning Home resets the workout cleanly to Ready.
+    let _ = ride.step(41000, .Act, speed, true)
+    let _ = w.step(ride.summary(), .Some(.Pause))
+    let _ = ride.step(41500, .Move, speed, true)
+    let _ = w.step(ride.summary(), .None)
+    let fin = ride.step(42000, .Act, speed, true)
+    let _ = w.step(ride.summary(), fin)
+    let _ = ride.step(42500, .Act, speed, true)
+    assert ride.summary().phase == .Home
+    let _ = w.step(ride.summary(), .None)
+    assert w.view().status == .Ready && w.view().position == 0
+}
+
+test "VW v2 codec matches Rust layout_is_pinned byte-for-byte, round-trips presets and rejects corruption" {
+    let assert .Ok(pinned) = try Plan.build("AB", [
+        Step { intensity: .Work, length: .Time(300), target: .Ftp { low: 90, high: 95 }, note: Name.from_str("GO") },
+    ], [Block { first: 0, len: 1, count: 2 }], .None)
+    let buf: [u8; 475] = [0; 475]
+    let assert .Some(len) = encode(pinned, mut buf)
+    // Exact pinned bytes from `packages/firmware/vana-domain/src/workout/codec.rs::tests::layout_is_pinned`.
+    let want_body: [u8; 29] = [
+        'V', 'W', 2, 0, 2, 'A', 'B', 1, 1,
+        1, 0, 0x2c, 0x01, 0, 0, 1, 90, 0, 95, 0, 0, 0, 0, 2, 'G', 'O',
+        0, 1, 2,
+    ]
+    assert len == 33
+    for i in 0u64..29 { assert buf[i] == want_body[i] }
+    assert std.bytes.load_u32_le(buf, 29) == std.hash.crc32(want_body)
+    let assert .Ok(decoded) = try decode(buf[0u64..len])
+    assert decoded == pinned
+
+    // Round-trip all built-in presets through encode -> Workout.load_bytes.
+    let presets: [Preset; 4] = [.Vo2Max, .Threshold, .Endurance, .FtpRamp]
+    for preset in presets {
+        let plan = Plan.preset(preset)
+        let assert .Some(n) = encode(plan, mut buf)
+        let w = Workout.new()
+        let assert .Ok(_) = try w.load_bytes(buf[0u64..n])
+        assert w.view().name == plan.name && w.view().steps == plan.played_len().to_u8()
+    }
+
+    // Reject damaged and invalid payloads.
+    let assert .Some(vn) = encode(Plan.preset(.Vo2Max), mut buf)
+    assert (try decode(buf[0u64..3])) == .Err(.Length)
+    let bad_magic = buf
+    bad_magic[0] = 'X'
+    assert (try decode(bad_magic[0u64..vn])) == .Err(.Magic)
+    let bad_ver = buf
+    bad_ver[2] = 3
+    assert (try decode(bad_ver[0u64..vn])) == .Err(.Version)
+    let bad_crc = buf
+    bad_crc[10] ^= 0x40
+    assert (try decode(bad_crc[0u64..vn])) == .Err(.Checksum)
+
+    // Lowercase name is refused even with valid CRC.
+    let lower: [u8; 27] = ['V', 'W', 2, 0, 1, 'a', 1, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let lower_crc = std.hash.crc32(lower[0u64..23])
+    std.bytes.store_u32_le_slice(mut lower, 23, lower_crc)
+    assert (try decode(lower)) == .Err(.Field)
+
+    // Plan validation rejects empty, overlapping blocks, zero-length, timed ramp and >96 played steps.
+    assert (try Plan.build("E", [], [], .None)) == .Err(.NoSteps)
+    let s = Step { intensity: .Work, length: .Time(60), target: .Ftp { low: 90, high: 95 } }
+    assert (try Plan.build("OV", [s, s, s], [Block { first: 0, len: 2, count: 2 }, Block { first: 1, len: 2, count: 2 }], .None)) == .Err(.Block)
+    assert (try Plan.build("Z", [Step { length: .Time(0) }], [], .None)) == .Err(.Step)
+    assert (try Plan.build("TR", [Step { length: .Time(60), target: .Ramp { start: 100, step: 20, every: 60 } }], [], .None)) == .Err(.Step)
+    assert (try Plan.build("LONG", [s, s], [Block { first: 0, len: 2, count: 50 }], .None)) == .Err(.TooLong)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hot_path_zero_alloc(mut w: Workout, mut buf: [u8]) -> u16 {
+    let plan = Plan.preset(.Vo2Max)
+    let n = encode(plan, mut buf) ?? 0
+    if n > 0 {
+        let _ = try w.load_bytes(buf[0u64..n])
+    }
+    let _ = w.step(rec_summary(0, 0), .Some(.Start))
+    let _ = w.step_with(rec_summary(1000, 8000), .Some(.Sample), Reading { power_w: .Some(140), heart_bpm: .Some(135), cadence_rpm: .Some(90) })
+    let _ = w.extend()
+    let v = w.view()
+    let _ = w.skip()
+    v.progress + v.total_progress
+}
+
+test "workout codec, step and view allocate zero heap memory" {
+    let w = Workout.new()
+    let buf: [u8; 475] = [0; 475]
+    let total = hot_path_zero_alloc(mut w, mut buf)
+    assert total >= 1 && w.view().position == 1
+}

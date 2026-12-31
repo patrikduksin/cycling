@@ -1,0 +1,313 @@
+// Structured workouts: steps, repeated blocks, training profile and reference presets.
+// Mirrors `vana-domain/src/workout/{model,fixtures}.rs` and `ride/zones.rs`.
+namespace vana.workout
+
+pub const MAX_STEPS: u64 = 12
+pub const MAX_BLOCKS: u64 = 8
+pub const MAX_PLAYED: u64 = 96
+pub const NAME_BYTES: u64 = 20
+pub const MIN_DISTANCE_M: u32 = 100
+
+@derive(Copy, Eq, Hash)
+pub struct Name {
+    pub bytes: [u8; 20] = [0; 20],
+    pub len: u8 = 0,
+}
+
+pub fn Name.as_str(n: Name) -> str { std.text.from_utf8_slice(n.bytes[0u64..n.len.to_u64()]) ?? "" }
+
+pub fn Name.from_str(text: str) -> Name {
+    let name = Name {}
+    let n = std.num.min(text.len(), NAME_BYTES)
+    let i: u64 = 0
+    while i < n {
+        let c = text.byte(i)
+        let up: u8 = if c >= 'a' && c <= 'z' { c - 32 } else { c }
+        name.bytes[i] = if up >= 32 && up <= 126 { up } else { 32 }
+        i += 1
+    }
+    while i > 0 && name.bytes[i - 1] == 32 { i -= 1 }
+    name.len = i.to_u8()
+    name
+}
+
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum Intensity { Warmup, Work, Recovery, Cooldown, Test }
+
+pub fn Intensity.label(i: Intensity) -> str {
+    match i {
+        .Warmup => "WARM UP", .Work => "WORK", .Recovery => "RECOVER",
+        .Cooldown => "COOL DOWN", .Test => "TEST",
+    }
+}
+
+pub fn Intensity.short_label(i: Intensity) -> str {
+    match i { .Warmup => "WARM", .Recovery => "REC", .Cooldown => "COOL", .Work => "WORK", .Test => "TEST" }
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Length { Time(u16), Distance(u32), Open }
+
+@derive(Copy, Eq, Hash)
+pub enum Target {
+    Free,
+    Ftp { low: u8, high: u8 },
+    Watts { low: u16, high: u16 },
+    HeartZone(u8),
+    Lthr { low: u8, high: u8 },
+    Cadence { low: u8, high: u8 },
+    Ramp { start: u16, step: u16, every: u16 },
+    FtpRamp { start: u8, step: u8, every: u16 },
+}
+
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum Metric { Power, Heart, Cadence }
+@derive(Copy, Eq, Hash)
+pub struct Band { pub metric: Metric, pub low: u16, pub high: u16 }
+@derive(Copy, Eq, Hash)
+pub struct Profile { pub ftp_watts: u16 = 215, pub lthr_bpm: u16 = 185 }
+
+pub fn Profile.new(ftp_watts: u16, lthr_bpm: u16) -> Option<Profile> {
+    if ftp_watts >= 50 && ftp_watts <= 600 && lthr_bpm >= 80 && lthr_bpm <= 220 {
+        .Some(Profile { ftp_watts, lthr_bpm })
+    } else { .None }
+}
+
+priv fn pct_round(base: u16, pct: u32) -> u32 { (base.to_u32() * pct + 50) / 100 }
+priv fn pct_u16(base: u16, pct: u8) -> u16 { std.num.min(pct_round(base, pct.to_u32()), 65535u32).to_u16() }
+
+pub fn Profile.power_zone(p: Profile, watts: u16) -> u8 {
+    let bounds: [u32; 6] = [55, 75, 90, 105, 120, 150]
+    let z: u8 = 1
+    for i in 0u64..6 { if watts.to_u32() > pct_round(p.ftp_watts, bounds[i]) { z += 1 } }
+    z
+}
+
+pub fn Profile.heart_zone(p: Profile, bpm: u16) -> u8 {
+    let bounds: [u32; 4] = [81, 90, 94, 100]
+    let z: u8 = 1
+    for i in 0u64..4 { if bpm.to_u32() >= pct_round(p.lthr_bpm, bounds[i]) { z += 1 } }
+    z
+}
+
+pub fn Profile.heart_range(p: Profile, zone: u8) -> (u32, u32) {
+    let lowers: [u32; 6] = [65, 81, 90, 94, 100, 110]
+    let z = std.num.clamp(zone, 1u8, 5u8).to_u64() - 1
+    let low = pct_round(p.lthr_bpm, lowers[z])
+    (low, std.num.max(pct_round(p.lthr_bpm, lowers[z + 1]), low + 1))
+}
+
+pub fn Target.ramp_params(t: Target, p: Profile) -> Option<(u16, u16, u16)> {
+    match t {
+        .Ramp { start, step, every } => .Some((start, step, every)),
+        .FtpRamp { start, step, every } => .Some((pct_u16(p.ftp_watts, start), std.num.max(pct_u16(p.ftp_watts, step), 1u16), every)),
+        _ => .None,
+    }
+}
+
+pub fn Target.ramp_watts(t: Target, p: Profile, elapsed_s: u32) -> Option<u16> {
+    let .Some((start, step, every)) = t.ramp_params(p) else { return .None }
+    let stage = (elapsed_s / std.num.max(every.to_u32(), 1u32)).to_u64()
+    .Some(std.num.min(start.to_u64().saturating_add(stage.saturating_mul(step.to_u64())), 65535u64).to_u16())
+}
+
+pub fn Target.band(t: Target, p: Profile, elapsed_s: u32) -> Option<Band> {
+    match t {
+        .Free => .None,
+        .Ftp { low, high } => .Some(Band { metric: .Power, low: pct_u16(p.ftp_watts, low), high: pct_u16(p.ftp_watts, high) }),
+        .Watts { low, high } => .Some(Band { metric: .Power, low, high }),
+        .HeartZone(z) => {
+            let (lo, hi) = p.heart_range(z)
+            .Some(Band { metric: .Heart, low: lo.to_u16(), high: hi.saturating_sub(1).to_u16() })
+        },
+        .Lthr { low, high } => .Some(Band { metric: .Heart, low: pct_u16(p.lthr_bpm, low), high: pct_u16(p.lthr_bpm, high) }),
+        .Cadence { low, high } => .Some(Band { metric: .Cadence, low: low.to_u16(), high: high.to_u16() }),
+        .Ramp { .. } | .FtpRamp { .. } => {
+            let .Some(w) = t.ramp_watts(p, elapsed_s) else { return .None }
+            .Some(Band { metric: .Power, low: pct_u16(w, 95), high: pct_u16(w, 110) })
+        },
+    }
+}
+
+pub fn Target.zone_of(t: Target, p: Profile, elapsed_s: u32) -> u8 {
+    let .Some(b) = t.band(p, elapsed_s) else { return 0 }
+    let mid = ((b.low.to_u32() + b.high.to_u32()) / 2).to_u16()
+    match b.metric { .Power => p.power_zone(mid), .Heart => p.heart_zone(mid), .Cadence => 3 }
+}
+
+pub fn Target.intensity_pct(t: Target, p: Profile) -> u32 {
+    let ftp = std.num.max(p.ftp_watts.to_u32(), 1u32)
+    match t {
+        .Free => 40, .Cadence { .. } => 50, .Ramp { .. } | .FtpRamp { .. } => 150,
+        .Ftp { low, high } | .Lthr { low, high } => (low.to_u32() + high.to_u32()) / 2,
+        .Watts { low, high } => (low.to_u32() + high.to_u32()) * 50 / ftp,
+        .HeartZone(z) => [55u32, 70, 85, 98, 110][std.num.clamp(z, 1u8, 5u8).to_u64() - 1],
+    }
+}
+
+@derive(Copy, Eq, Hash)
+pub struct Step { pub intensity: Intensity = .Work, pub length: Length = .Open, pub target: Target = .Free, pub note: Name = Name {} }
+@derive(Copy, Eq, Hash)
+pub struct Block { pub first: u8 = 0, pub len: u8 = 0, pub count: u8 = 0 }
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum TestKind { Twenty, Ramp }
+@derive(Copy, Eq, Hash)
+pub struct Played { pub index: u8, pub repetition: u8, pub of: u8, pub step: Step }
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum Invalid { NoSteps, TooManySteps, TooManyBlocks, Block, Step, TooLong }
+
+@derive(Eq)
+pub struct Plan {
+    pub name: Name = Name {}, pub steps: [Step; 12] = [Step {}; 12], pub step_count: u8 = 0,
+    pub blocks: [Block; 8] = [Block {}; 8], pub block_count: u8 = 0, pub test_kind: Option<TestKind> = .None,
+}
+
+pub fn Plan.build(name: str, steps: [Step], blocks: [Block], test_kind: Option<TestKind>) -> Plan fails { Invalid } {
+    if steps.len() > MAX_STEPS { fail .TooManySteps }
+    if blocks.len() > MAX_BLOCKS { fail .TooManyBlocks }
+    let plan = Plan { name: Name.from_str(name), step_count: steps.len().to_u8(), block_count: blocks.len().to_u8(), test_kind }
+    for i in 0u64..steps.len() { plan.steps[i] = steps[i] }
+    for i in 0u64..blocks.len() { plan.blocks[i] = blocks[i] }
+    plan.validate()?
+    plan
+}
+
+pub fn Plan.validate(plan: Plan) fails { Invalid } {
+    let (sc, bc) = (plan.step_count.to_u64(), plan.block_count.to_u64())
+    if sc == 0 { fail .NoSteps }
+    if sc > MAX_STEPS { fail .TooManySteps }
+    if bc > MAX_BLOCKS { fail .TooManyBlocks }
+    let sorted = plan.blocks
+    if bc > 1 {
+        for i in 1u64..bc {
+            let key = sorted[i]
+            let j = i
+            while j > 0 && sorted[j - 1].first > key.first {
+                sorted[j] = sorted[j - 1]
+                j -= 1
+            }
+            sorted[j] = key
+        }
+    }
+    let prev_end: u64 = 0
+    for i in 0u64..bc {
+        let b = sorted[i]
+        let end = b.first.to_u64() + b.len.to_u64()
+        if b.len == 0 || b.count == 0 || end > sc || b.first.to_u64() < prev_end { fail .Block }
+        prev_end = end
+    }
+    for i in 0u64..sc {
+        let s = plan.steps[i]
+        let len_ok = match s.length { .Time(secs) => secs > 0, .Distance(m) => m >= MIN_DISTANCE_M, .Open => true }
+        let open = s.length is .Open
+        let tgt_ok = match s.target {
+            .Free => true,
+            .Ftp { low, high } | .Lthr { low, high } => low > 0 && low <= high && high <= 250,
+            .Watts { low, high } => low > 0 && low <= high && high <= 2000,
+            .HeartZone(z) => z >= 1 && z <= 5,
+            .Cadence { low, high } => low > 0 && low <= high,
+            .Ramp { start, step: rise, every } => start > 0 && rise > 0 && every > 0 && open,
+            .FtpRamp { start, step: rise, every } => start > 0 && rise > 0 && start <= 250 && every > 0 && open,
+        }
+        if !len_ok || !tgt_ok { fail .Step }
+    }
+    if plan.played_len() > MAX_PLAYED { fail .TooLong }
+}
+
+pub fn Plan.played_len(plan: Plan) -> u64 {
+    let total = plan.step_count.to_u64()
+    for i in 0u64..plan.block_count.to_u64() {
+        let b = plan.blocks[i]
+        if b.count > 1 { total += b.len.to_u64() * (b.count - 1).to_u64() }
+    }
+    total
+}
+
+pub fn Plan.played_at(plan: Plan, pos: u64) -> Option<Played> {
+    let (idx, rep, cur): (u8, u8, u64) = (0, 0, 0)
+    while idx < plan.step_count {
+        let blk: Option<Block> = .None
+        for i in 0u64..plan.block_count.to_u64() {
+            let b = plan.blocks[i]
+            if idx >= b.first && idx.to_u16() < b.first.to_u16() + b.len.to_u16() { blk = .Some(b) }
+        }
+        let of: u8 = match blk { .Some(b) => b.count, .None => 1 }
+        if cur == pos { return .Some(Played { index: idx, repetition: rep, of, step: plan.steps[idx.to_u64()] }) }
+        cur += 1
+        match blk {
+            .Some(b) if idx.to_u16() + 1 == b.first.to_u16() + b.len.to_u16() => {
+                if rep + 1 < b.count {
+                    rep += 1
+                    idx = b.first
+                } else {
+                    rep = 0
+                    idx += 1
+                }
+            },
+            _ => idx += 1,
+        }
+    }
+    .None
+}
+
+pub fn Plan.planned_secs(plan: Plan) -> u32 {
+    let total: u32 = 0
+    for i in 0u64..plan.played_len() {
+        if plan.played_at(i) is .Some(p) && p.step.length is .Time(s) { total += s.to_u32() }
+    }
+    total
+}
+
+pub fn Plan.has_untimed_steps(plan: Plan) -> bool {
+    for i in 0u64..plan.step_count.to_u64() { if !(plan.steps[i].length is .Time(_)) { return true } }
+    false
+}
+
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum Preset { Vo2Max, Threshold, Endurance, FtpRamp }
+
+priv fn mk(intensity: Intensity, length: Length, target: Target, note: str) -> Step {
+    Step { intensity, length, target, note: Name.from_str(note) }
+}
+
+/// Built-in reference workouts matching `vana-domain/src/workout/fixtures.rs`.
+pub fn Plan.preset(preset: Preset) -> Plan {
+    let p = Plan {}
+    match preset {
+        .Vo2Max => {
+            p.name = Name.from_str("VO2 MAX 5X3")
+            p.step_count = 4
+            p.block_count = 1
+            p.steps[0] = mk(.Warmup, .Time(720), .Ftp { low: 50, high: 70 }, "")
+            p.steps[1] = mk(.Work, .Time(180), .Ftp { low: 106, high: 120 }, "HARD, HIGH CADENCE")
+            p.steps[2] = mk(.Recovery, .Time(180), .Ftp { low: 40, high: 55 }, "")
+            p.steps[3] = mk(.Cooldown, .Time(600), .Ftp { low: 40, high: 55 }, "")
+            p.blocks[0] = Block { first: 1, len: 2, count: 5 }
+        },
+        .Threshold => {
+            p.name = Name.from_str("THRESHOLD 4X8")
+            p.step_count = 4
+            p.block_count = 1
+            p.steps[0] = mk(.Warmup, .Time(720), .Ftp { low: 50, high: 70 }, "")
+            p.steps[1] = mk(.Work, .Time(480), .Ftp { low: 95, high: 105 }, "AT THRESHOLD")
+            p.steps[2] = mk(.Recovery, .Time(240), .Ftp { low: 45, high: 55 }, "")
+            p.steps[3] = mk(.Cooldown, .Time(600), .Ftp { low: 40, high: 55 }, "")
+            p.blocks[0] = Block { first: 1, len: 2, count: 4 }
+        },
+        .Endurance => {
+            p.name = Name.from_str("ENDURANCE Z2 60")
+            p.step_count = 3
+            p.steps[0] = mk(.Warmup, .Time(600), .Ftp { low: 50, high: 60 }, "")
+            p.steps[1] = mk(.Work, .Time(3600), .Ftp { low: 65, high: 75 }, "CONVERSATIONAL")
+            p.steps[2] = mk(.Cooldown, .Time(300), .Ftp { low: 40, high: 55 }, "")
+        },
+        .FtpRamp => {
+            p.name = Name.from_str("FTP RAMP TEST")
+            p.step_count = 2
+            p.test_kind = .Some(.Ramp)
+            p.steps[0] = mk(.Warmup, .Open, .Ftp { low: 45, high: 55 }, "")
+            p.steps[1] = mk(.Test, .Open, .FtpRamp { start: 50, step: 6, every: 60 }, "HOLD EACH STEP")
+        },
+    }
+    p
+}

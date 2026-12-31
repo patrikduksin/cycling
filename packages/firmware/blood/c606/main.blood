@@ -5,7 +5,9 @@ priv struct Device {
     lines: vana.console.Lines,
     link: vana.companion.Link,
     scan: vana.ble.Scan,
-    touch: vana.app.Touch,
+    wifi: vana.wifi.Scan,
+    settings: vana.preferences.Settings,
+    backlight: u8 = 0,
     harness: vana.harness.Harness,
     ports: u32,
     touch_ok: bool,
@@ -27,12 +29,14 @@ priv struct Device {
     touch_errors: u32 = 0,
     usb_errors: u32 = 0,
     storage_errors: u32 = 0,
+    storage_fault: Option<vana.app.MediaError> = .None,
 }
 
 priv fn drive(mut device: Device, now: u64, event: vana.app.Event) needs { vana.app.Slots } {
     let before = device.app.summary().phase
     let _ = device.app.pass(now, event) catch {
-        _ => {
+        error => {
+            device.storage_fault = .Some(error)
             device.storage_errors = device.storage_errors.saturating_add(1)
             return
         }
@@ -45,11 +49,16 @@ priv fn drive(mut device: Device, now: u64, event: vana.app.Event) needs { vana.
 priv fn draw(mut device: Device, now: u64)
     needs { Board, vana.app.Display, vana.ui.Text, vana.harness.Frame } {
     let capture = device.harness.wants_frame(now)
+    let level = device.app.brightness()
+    if level != device.backlight && device.panel == 0 {
+        device.panel = Board.brightness(level.to_u32())
+        device.backlight = level
+    }
     if !capture && now < device.next_frame { return }
     let start = Board.micros()
     if capture { Board.capture(1) }
     if device.panel == 0 {
-        vana.app.render(device.app.screen(.Volatile)) catch {
+        device.app.render(.Volatile) catch {
             vana.app.PanelError { row } => device.panel = 10000 + row
         }
     }
@@ -69,7 +78,7 @@ priv fn draw(mut device: Device, now: u64)
 
 @export("vana_run")
 pub fn run() -> u32 {
-    provide { Board, Ram, Panel, Snapshot, Card, Ble, Observer, vana.ui.Text.Silent } {
+    provide { Board, Ram, Panel, Snapshot, Configuration, Card, Ble, Observer, Wifi, WifiObserver, vana.ui.Text.Silent } {
         let capture = Board.memory() == 1
         let panel = Board.panel()
         let touch_ok = Board.open_touch() == 1
@@ -77,16 +86,19 @@ pub fn run() -> u32 {
         let device = Device {
             app: vana.app.App.empty(),
             scan: vana.ble.Scan.new(),
+            wifi: vana.wifi.Scan.new(),
             lines: vana.console.Lines.new(),
             link: vana.companion.Link.new(Board.micros() / 1000),
-            touch: vana.app.Touch.new(),
+            settings: vana.preferences.load(),
             harness: vana.harness.Harness.new(Board.random(), capture),
             ports, touch_ok, panel,
         }
+        device.app.configure(device.settings)
         while true {
             let now = Board.micros() / 1000
             pump_sensors(mut device, now)
             device.scan.poll(now)
+            device.wifi.poll(now)
             if !receive(mut device, now) {
                 device.lines = vana.console.Lines.new()
                 device.usb_errors = device.usb_errors.saturating_add(1)

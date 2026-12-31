@@ -1,0 +1,357 @@
+// Bounded, zero-heap workout progression player and screen view.
+// Mirrors `vana-domain/src/workout/player.rs`.
+namespace vana.workout
+
+pub const COUNTDOWN_S: u32 = 3
+pub const EXTEND_S: u32 = 60
+pub const EXTEND_M: u32 = 500
+priv const RAMP_FAIL_PCT: u32 = 90
+priv const RAMP_FAIL_MS: u64 = 10_000
+priv const OPEN_WEIGHT_S: u32 = 120
+
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum Status { Empty, Ready, Running, Paused, Done }
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum Compliance { Under, In, Over }
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum Event { Countdown(u8), Started(u8), Finished }
+@derive(Copy, Eq, Hash)
+pub enum Left { Secs(u32), Metres(u32), Open(u32) }
+@derive(Copy, Eq, Hash)
+pub struct Reading { pub power_w: Option<u16> = .None, pub heart_bpm: Option<u16> = .None, pub cadence_rpm: Option<u16> = .None }
+
+@derive(Copy, Eq)
+pub struct Stats {
+    pub steps_done: u16 = 0, pub steps: u16 = 0, pub skipped: u16 = 0,
+    pub targeted_ms: u64 = 0, pub in_ms: u64 = 0, pub under_ms: u64 = 0, pub over_ms: u64 = 0, pub finished: bool = false,
+}
+
+pub fn Stats.in_target_pct(s: Stats) -> Option<u8> {
+    if s.targeted_ms == 0 { .None } else { .Some(((s.in_ms * 100 + s.targeted_ms / 2) / s.targeted_ms).to_u8()) }
+}
+
+@derive(Eq)
+pub struct View {
+    pub status: Status = .Empty, pub name: Name = Name {}, pub position: u8 = 0, pub steps: u8 = 0,
+    pub intensity: Intensity = .Work, pub repetition: u8 = 0, pub repeats: u8 = 1, pub note: Name = Name {},
+    pub band: Option<Band> = .None, pub ramp_watts: Option<u16> = .None, pub zone: u8 = 0,
+    pub reading: Option<u16> = .None, pub compliance: Option<Compliance> = .None,
+    pub left: Left = .Open(0), pub progress: u16 = 0, pub total_progress: u16 = 0, pub remaining_secs: Option<u32> = .None,
+    pub next_intensity: Option<Intensity> = .None, pub next_length: Option<Length> = .None,
+    pub steps_done: u16 = 0, pub skipped: u16 = 0, pub in_target_pct: Option<u8> = .None,
+    pub bar_count: u8 = 0, pub bars: [u8; 24] = [0; 24],
+}
+
+@derive(Copy, Eq)
+priv struct Power3s { watts: [Option<u16>; 3] = [.None; 3], next: u8 = 0 }
+
+priv fn Power3s.add(mut p: Power3s, w: Option<u16>) {
+    p.watts[p.next.to_u64()] = w
+    p.next = (p.next + 1) % 3
+}
+
+priv fn Power3s.mean(p: Power3s) -> Option<u16> {
+    let (sum, count): (u32, u32) = (0, 0)
+    for i in 0u64..3 {
+        if p.watts[i] is .Some(w) {
+            sum += w.to_u32()
+            count += 1
+        }
+    }
+    if count == 0 { .None } else { .Some(((sum + count / 2) / count).to_u16()) }
+}
+
+@derive(Eq)
+pub struct Workout {
+    priv loaded: bool = false, priv plan: Plan = Plan {}, priv profile: Profile = Profile {},
+    priv status: Status = .Empty, priv steps: u8 = 0, priv position: u8 = 0,
+    priv played: Played = Played { index: 0, repetition: 0, of: 1, step: Step {} },
+    priv step_ms: u64 = 0, priv step_mm: u64 = 0, priv extra_s: u32 = 0, priv extra_m: u32 = 0,
+    priv ramp_low_ms: u64 = 0, priv last_active_ms: u64 = 0, priv last_distance_mm: u64 = 0,
+    priv power: Power3s = Power3s {}, priv last_reading: Reading = Reading {}, priv stats: Stats = Stats {},
+}
+
+pub fn Workout.new() -> Workout { Workout {} }
+pub fn Workout.from_preset(preset: Preset) -> Workout {
+    let w = Workout.new()
+    w.select(preset)
+    w
+}
+pub fn Workout.select(mut w: Workout, preset: Preset) {
+    w.loaded = true
+    w.plan = Plan.preset(preset)
+    w.reset_playback()
+}
+pub fn Workout.load(mut w: Workout, plan: Plan) fails { Invalid } {
+    plan.validate()?
+    w.loaded = true
+    w.plan = plan.clone()
+    w.reset_playback()
+}
+pub fn Workout.load_bytes(mut w: Workout, bytes: [u8]) fails { DecodeError } {
+    w.plan = decode(bytes)?
+    w.loaded = true
+    w.reset_playback()
+}
+pub fn Workout.clear(mut w: Workout) {
+    let profile = w.profile
+    w = Workout { profile }
+}
+pub fn Workout.set_profile(mut w: Workout, p: Profile) -> bool {
+    let .Some(valid) = Profile.new(p.ftp_watts, p.lthr_bpm) else { return false }
+    w.profile = valid
+    true
+}
+pub fn Workout.loaded(w: Workout) -> bool { w.loaded }
+pub fn Workout.done(w: Workout) -> bool { w.status == .Done }
+pub fn Workout.stats(w: Workout) -> Stats { w.stats }
+pub fn Workout.sample(mut w: Workout, r: Reading) {
+    w.power.add(r.power_w)
+    w.last_reading = r
+}
+pub fn Workout.sync(mut w: Workout, s: vana.ride.Summary) {
+    w.last_active_ms = s.active_ms
+    w.last_distance_mm = s.distance_mm
+}
+
+priv fn Workout.reset_playback(mut w: Workout) {
+    let steps = w.plan.played_len().to_u8()
+    w.status = .Ready
+    w.steps = steps
+    w.position = 0
+    w.played = w.plan.played_at(0) ?? Played { index: 0, repetition: 0, of: 1, step: Step {} }
+    w.step_ms = 0
+    w.step_mm = 0
+    w.extra_s = 0
+    w.extra_m = 0
+    w.ramp_low_ms = 0
+    w.last_active_ms = 0
+    w.last_distance_mm = 0
+    w.power = Power3s {}
+    w.last_reading = Reading {}
+    w.stats = Stats { steps: steps.to_u16() }
+}
+
+priv fn Workout.duration_s(w: Workout) -> Option<u32> {
+    match w.played.step.length { .Time(s) => .Some(s.to_u32() + w.extra_s), _ => .None }
+}
+priv fn Workout.distance_m(w: Workout) -> Option<u32> {
+    match w.played.step.length { .Distance(m) => .Some(m.saturating_add(w.extra_m)), _ => .None }
+}
+priv fn Workout.metric_reading(w: Workout, m: Metric) -> Option<u16> {
+    match m { .Power => w.power.mean(), .Heart => w.last_reading.heart_bpm, .Cadence => w.last_reading.cadence_rpm }
+}
+priv fn Workout.compliance_for(w: Workout, band: Band) -> Option<Compliance> {
+    let .Some(v) = w.metric_reading(band.metric) else { return .None }
+    if w.played.step.target is .HeartZone(z) {
+        let (at, tz) = (w.profile.heart_zone(v), std.num.clamp(z, 1u8, 5u8))
+        return .Some(if at < tz { .Under } else if at > tz { .Over } else { .In })
+    }
+    .Some(if v < band.low { .Under } else if v > band.high { .Over } else { .In })
+}
+priv fn merge_event(prev: Option<Event>, next: Option<Event>) -> Option<Event> {
+    let .Some(n) = next else { return prev }
+    match prev { .Some(.Finished) => prev, .Some(.Started(_)) => match n { .Countdown(_) => prev, _ => .Some(n) }, _ => .Some(n) }
+}
+
+priv fn Workout.advance_step(mut w: Workout, skipped: bool) -> Event {
+    w.stats.steps_done += 1
+    if skipped { w.stats.skipped += 1 }
+    w.position += 1
+    w.step_ms = 0
+    w.step_mm = 0
+    w.extra_s = 0
+    w.extra_m = 0
+    w.ramp_low_ms = 0
+    match w.plan.played_at(w.position.to_u64()) {
+        .Some(next) => {
+            w.played = next
+            .Started(w.position)
+        },
+        .None => {
+            w.status = .Done
+            w.stats.finished = true
+            .Finished
+        },
+    }
+}
+
+priv fn Workout.account_part(mut w: Workout, elapsed_ms: u64, dist_mm: u64) -> Option<Event> {
+    if w.played.step.target.band(w.profile, (w.step_ms / 1000).to_u32()) is .Some(b) && w.compliance_for(b) is .Some(c) {
+        w.stats.targeted_ms += elapsed_ms
+        match c { .Under => w.stats.under_ms += elapsed_ms, .In => w.stats.in_ms += elapsed_ms, .Over => w.stats.over_ms += elapsed_ms }
+    }
+    let before_ms = w.step_ms
+    w.step_ms += elapsed_ms
+    w.step_mm += dist_mm
+    if w.played.step.target.ramp_params(w.profile) is .Some((_, _, every)) {
+        let target_w = (w.played.step.target.ramp_watts(w.profile, (w.step_ms / 1000).to_u32()) ?? 0).to_u32()
+        if w.power.mean() is .Some(actual) {
+            if actual.to_u32() * 100 >= target_w * RAMP_FAIL_PCT { w.ramp_low_ms = 0 } else { w.ramp_low_ms += elapsed_ms }
+        }
+        if w.step_ms >= every.to_u64() * 1000 && w.ramp_low_ms >= RAMP_FAIL_MS { return .Some(w.advance_step(false)) }
+    }
+    let ev: Option<Event> = .None
+    if w.duration_s() is .Some(dur) {
+        let end = dur.to_u64() * 1000
+        let n: u32 = COUNTDOWN_S
+        while n >= 1 {
+            let at = end.saturating_sub(n.to_u64() * 1000)
+            if before_ms < at && w.step_ms >= at && w.step_ms < end { ev = merge_event(ev, .Some(.Countdown(n.to_u8()))) }
+            n -= 1
+        }
+        if w.step_ms >= end { ev = merge_event(ev, .Some(w.advance_step(false))) }
+    } else if w.distance_m() is .Some(m) && w.step_mm >= m.to_u64() * 1000 {
+        ev = merge_event(ev, .Some(w.advance_step(false)))
+    }
+    ev
+}
+
+/// Advance workout progression from ride summary and optional mark (Lap skips; pauses freeze).
+pub fn Workout.step(mut w: Workout, summary: vana.ride.Summary, mark: Option<vana.ride.Mark>) -> Option<Event> {
+    if !w.loaded { return .None }
+    if summary.phase == .Home {
+        if w.status != .Ready || w.last_active_ms > 0 || w.last_distance_mm > 0 { w.reset_playback() }
+        return .None
+    }
+    if mark is .Some(.Start) {
+        w.reset_playback()
+        w.status = .Running
+        w.last_active_ms = summary.active_ms
+        w.last_distance_mm = summary.distance_mm
+        return .None
+    }
+    if summary.active_ms < w.last_active_ms || summary.distance_mm < w.last_distance_mm {
+        w.last_active_ms = summary.active_ms
+        w.last_distance_mm = summary.distance_mm
+    }
+    let (d_ms, d_mm) = (summary.active_ms - w.last_active_ms, summary.distance_mm - w.last_distance_mm)
+    w.last_active_ms = summary.active_ms
+    w.last_distance_mm = summary.distance_mm
+    let ev: Option<Event> = .None
+    let paused_stay = w.status == .Paused && summary.phase != .Recording
+    if w.status != .Done && !paused_stay && (d_ms > 0 || d_mm > 0) {
+        w.status = .Running
+        let (rem_ms, rem_mm) = (d_ms, d_mm)
+        for _ in 0u64..(MAX_PLAYED + 1) {
+            if w.status == .Done || (rem_ms == 0 && rem_mm == 0) { break }
+            let (p_ms, p_mm): (u64, u64) = if w.duration_s() is .Some(dur) {
+                let left = (dur.to_u64() * 1000).saturating_sub(w.step_ms)
+                if rem_ms > left { (left, if rem_ms > 0 { rem_mm * left / rem_ms } else { 0 }) } else { (rem_ms, rem_mm) }
+            } else if w.distance_m() is .Some(m) {
+                let left = (m.to_u64() * 1000).saturating_sub(w.step_mm)
+                if rem_mm > left {
+                    let part_ms = if rem_ms <= 1_000_000_000 { (rem_ms * left + rem_mm - 1) / rem_mm } else { rem_ms / std.num.max(rem_mm / std.num.max(left, 1u64), 1u64) }
+                    (part_ms, left)
+                } else { (rem_ms, rem_mm) }
+            } else { (rem_ms, rem_mm) }
+            rem_ms -= p_ms
+            rem_mm -= p_mm
+            if p_ms > 0 || p_mm > 0 { ev = merge_event(ev, w.account_part(p_ms, p_mm)) } else { break }
+        }
+    }
+    let auto_advanced = ev is .Some(.Started(_)) || ev is .Some(.Finished)
+    if mark is .Some(.Lap) && summary.phase == .Recording && w.status != .Done && !auto_advanced {
+        w.status = .Running
+        ev = merge_event(ev, .Some(w.advance_step(true)))
+    }
+    if w.status != .Done {
+        match summary.phase {
+            .Recording => w.status = .Running,
+            .Paused | .AutoPaused | .Confirm => if w.status == .Running || summary.active_ms > 0 { w.status = .Paused },
+            .Done | .Home => {},
+        }
+    }
+    ev
+}
+
+pub fn Workout.step_with(mut w: Workout, s: vana.ride.Summary, m: Option<vana.ride.Mark>, r: Reading) -> Option<Event> {
+    w.sample(r)
+    w.step(s, m)
+}
+
+pub fn Workout.skip(mut w: Workout) -> Option<Event> {
+    if !w.loaded || w.status == .Done { .None } else { .Some(w.advance_step(true)) }
+}
+
+pub fn Workout.extend(mut w: Workout) -> bool {
+    if !w.loaded || w.status == .Done { return false }
+    match w.played.step.length {
+        .Time(_) => {
+            w.extra_s += EXTEND_S
+            true
+        },
+        .Distance(_) => {
+            w.extra_m = w.extra_m.saturating_add(EXTEND_M)
+            true
+        },
+        .Open => false,
+    }
+}
+
+pub fn Workout.remaining_secs(w: Workout) -> Option<u32> {
+    if !w.loaded || w.status == .Done || w.plan.has_untimed_steps() { return .None }
+    let .Some(dur) = w.duration_s() else { return .None }
+    let left_ms = (dur.to_u64() * 1000).saturating_sub(w.step_ms)
+    let ahead: u32 = 0
+    for i in (w.position.to_u64() + 1)..w.steps.to_u64() {
+        if w.plan.played_at(i) is .Some(p) && p.step.length is .Time(s) { ahead += s.to_u32() }
+    }
+    .Some(ahead + ((left_ms + 999) / 1000).to_u32())
+}
+
+priv fn step_weight(len: Length) -> u32 {
+    match len { .Time(s) => s.to_u32(), .Distance(m) => std.num.max(m / 8, 60u32), .Open => OPEN_WEIGHT_S }
+}
+
+pub fn Workout.view(w: Workout) -> View {
+    if !w.loaded { return View {} }
+    let secs = (w.step_ms / 1000).to_u32()
+    let band: Option<Band> = if w.status == .Done { .None } else { w.played.step.target.band(w.profile, secs) }
+    let reading = match band { .Some(b) => w.metric_reading(b.metric), .None => w.power.mean() }
+    let compliance: Option<Compliance> = match band { .Some(b) => w.compliance_for(b), .None => .None }
+    let (left, progress): (Left, u16) = if w.duration_s() is .Some(dur) {
+        let tot = std.num.max(dur.to_u64() * 1000, 1u64)
+        let rem = (dur.to_u64() * 1000).saturating_sub(w.step_ms)
+        (.Secs(((rem + 999) / 1000).to_u32()), std.num.min(w.step_ms * 1000 / tot, 1000u64).to_u16())
+    } else if w.distance_m() is .Some(m) {
+        (.Metres(m.saturating_sub((w.step_mm / 1000).to_u32())), std.num.min(w.step_mm / std.num.max(m.to_u64(), 1u64), 1000u64).to_u16())
+    } else { (.Open(secs), 0) }
+    let next_p: Option<Played> = if w.status == .Done { .None } else { w.plan.played_at(w.position.to_u64() + 1) }
+    let (next_intensity, next_length): (Option<Intensity>, Option<Length>) = match next_p {
+        .Some(np) => (.Some(np.step.intensity), .Some(np.step.length)), .None => (.None, .None),
+    }
+    let (total_w, done_w, pos_u64): (u64, u64, u64) = (0, 0, w.position.to_u64())
+    for i in 0u64..w.steps.to_u64() {
+        if w.plan.played_at(i) is .Some(p) {
+            let wt = step_weight(p.step.length).to_u64()
+            if w.status == .Done || i < pos_u64 { done_w += wt } else if i == pos_u64 { done_w += wt * progress.to_u64() / 1000 }
+            total_w += wt
+        }
+    }
+    let total_progress: u16 = if w.status == .Done { 1000 } else if total_w > 0 { std.num.min(done_w * 1000 / total_w, 1000u64).to_u16() } else { 0 }
+    let bars: [u8; 24] = [0; 24]
+    if total_w > 0 {
+        let (acc, bi): (u64, u64) = (0, 0)
+        for i in 0u64..w.steps.to_u64() {
+            if w.plan.played_at(i) is .Some(p) {
+                acc += step_weight(p.step.length).to_u64()
+                let packed: u8 = (std.num.min(p.step.target.zone_of(w.profile, 0), 7u8) << 5) | std.num.min(p.step.target.intensity_pct(w.profile) / 5, 31u32).to_u8()
+                while bi < 24 && (bi * 2 + 1) * total_w <= acc * 48 {
+                    bars[bi] = packed
+                    bi += 1
+                }
+            }
+        }
+    }
+    View {
+        status: w.status, name: w.plan.name,
+        position: if w.steps > 0 { std.num.min(w.position, w.steps - 1) } else { 0 }, steps: w.steps,
+        intensity: w.played.step.intensity, repetition: w.played.repetition, repeats: w.played.of, note: w.played.step.note,
+        band, ramp_watts: if w.status == .Done { .None } else { w.played.step.target.ramp_watts(w.profile, secs) },
+        zone: if w.status == .Done { 0 } else { w.played.step.target.zone_of(w.profile, secs) },
+        reading, compliance, left, progress, total_progress, remaining_secs: w.remaining_secs(),
+        next_intensity, next_length, steps_done: w.stats.steps_done, skipped: w.stats.skipped,
+        in_target_pct: w.stats.in_target_pct(), bar_count: 24, bars,
+    }
+}

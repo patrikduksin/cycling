@@ -42,7 +42,7 @@ priv fn export(app: vana.app.App, text: str) -> vana.console.Reply needs { vana.
     if index >= app.used() { return invalid }
     let slot: [u8; 256] = [0; 256]
     vana.app.Slots.read(index, mut slot) catch {
-        _ => return .{ status: "ERROR", data: "read failed" }
+        error => return .{ status: "ERROR", data: "read=$error" }
     }
     let crc = std.text.fmt_hex_u64(std.hash.crc32(slot).to_u64(), 8)
     .{ data: "SLOT $index $crc ${std.enc.hex_str(slot)}" }
@@ -57,12 +57,12 @@ priv fn card() -> vana.console.Reply needs { vana.card.Blocks } {
 }
 
 priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
-    needs { Board, vana.app.Slots, vana.harness.Frame, vana.card.Blocks, vana.ble.Radio } {
+    needs { Board, vana.app.Slots, vana.harness.Frame, vana.card.Blocks, vana.ble.Radio, vana.wifi.Radio } {
     match text {
         "INFO" => .{ data: info() },
         _ if text == "TIME" || std.text.starts_with(text, "TIME ") => device.app.time_command(now, text),
         "STATUS" => .{
-            data: "${status()} panel=${device.panel} frames=${device.frames} frame_us=${device.frame_us} max_us=${device.worst_us} touch=${device.touch_ok} touch_errors=${device.touch_errors} usb_errors=${device.usb_errors} storage_errors=${device.storage_errors}",
+            data: "${status()} panel=${device.panel} frames=${device.frames} frame_us=${device.frame_us} max_us=${device.worst_us} touch=${device.touch_ok} touch_errors=${device.touch_errors} usb_errors=${device.usb_errors} storage_errors=${device.storage_errors} last_fault=${device.storage_fault}",
         },
         "COMPANION" => {
             let state = device.link.status()
@@ -71,9 +71,17 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         "GPS" => .{ data: "bytes=${device.gps_bytes} accepted=${device.app.sentences()} loss=${device.gps_loss} flags=${device.gps_flags} source=${vana.app.motion_name(device.app.motion())}" },
         "TOUCH" => .{ data: "ready=${device.touch_ok} transport_errors=${device.touch_bus_errors} invalid=${device.touch_errors} code=${device.code} count=${device.count} end=${device.end}" },
         "CARD" => card(),
+        "CARD CHECK" => {
+            let log = vana.card.Log.open() catch {
+                error => return .{ status: "ERROR", data: "card=$error" }
+            }
+            .{ data: "slots=${log.slots()} rides=${log.rides()} open=${log.recovery().is_some()} readonly=true" }
+        },
+        _ if std.text.starts_with(text, "WIFI ") => device.wifi.command(text, now),
         _ if std.text.starts_with(text, "BLE ") => device.scan.command(text, now),
-        "SETTINGS" => .{ data: "storage=volatile capacity=${Board.capacity()} auto_pause=${device.app.automatic()} light=${device.app.light()}" },
+        "SETTINGS" => .{ data: "storage=volatile capacity=${Board.capacity()} source=${device.settings.status} auto_pause=${device.app.automatic()} light=${device.app.light()} brightness=${device.settings.brightness} effective=${device.backlight} dim_secs=${device.settings.dim_secs} wheel_mm=${device.settings.wheel_mm}" },
         "ACTIVITY" => {
+            let _ = device.app.input(now, .Wake)
             device.next_frame = 0
             .{ data: "awake" }
         },
@@ -95,7 +103,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
 }
 
 priv fn receive(mut device: Device, now: u64) -> bool
-    needs { Board, vana.app.Slots, vana.harness.Frame, vana.card.Blocks, vana.ble.Radio } {
+    needs { Board, vana.app.Slots, vana.harness.Frame, vana.card.Blocks, vana.ble.Radio, vana.wifi.Radio } {
     let bytes: [u8; 384] = [0; 384]
     let n = Board.read(mut bytes)
     if n < 0 || n.to_u64() > bytes.len() { return false }

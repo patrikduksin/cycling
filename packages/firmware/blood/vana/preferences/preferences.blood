@@ -1,0 +1,102 @@
+namespace vana.preferences
+
+/// Only Current supplies ride choices. ShellOnly and ForeignApp still supply
+/// backlight settings. All other outcomes leave every default intact.
+@derive(Copy, Eq, Show)
+pub enum Status { Empty, Interrupted, Foreign, ReadError, ShellOnly, ForeignApp, Current }
+
+@derive(Copy, Eq, Show)
+pub struct Settings {
+    pub status: Status = .Empty,
+    pub brightness: u8 = 100,
+    pub dim_secs: u16 = 30,
+    pub dim_brightness: u8 = 10,
+    pub day: bool = false,
+    pub auto_pause: bool = true,
+    pub ftp_watts: u16 = 215,
+    pub lthr_bpm: u16 = 185,
+    pub sounds: bool = true,
+    pub wheel_mm: u16 = 2136,
+    pub wheel_set: bool = false,
+    pub manual: bool = false,
+}
+
+// shell/src/preferences.rs v10. Check field boundaries and padding in
+// place. No connectivity data leaves the borrowed record.
+priv fn zero(bytes: [u8]) -> bool { std.slice.all(bytes, { b => b == 0 }) }
+
+priv fn text_field(field: [u8]) -> bool {
+    let end = 1 + field[0].to_u64()
+    if end > field.len() || !zero(field[end..field.len()]) { return false }
+    let bytes = field[1..end]
+    (try std.bytes.validate_utf8(bytes)).is_ok() && std.slice.all(bytes, { b => b != 0 })
+}
+
+priv fn envelope(p: [u8]) -> bool {
+    if p.len() != 298 || p[0..7] != b"cycling" || p[7] != 10 || p[14] != 0 { return false }
+    let zone = std.bytes.load_i16_le(p, 12)
+    if p[8] < 5 || p[8] > 100 || std.bytes.load_u16_le(p, 9) > 3600
+        || p[11] < 5 || p[11] > 100 || zone < -720 || zone > 840 || zone % 30 != 0 { return false }
+    if p[15] == 0 {
+        if !zero(p[16..113]) { return false }
+    } else if p[15] > 2 || p[16] == 0 || p[49] < 8
+        || !text_field(p[16..49]) || !text_field(p[49..113]) { return false }
+    if p[113] == 0 {
+        if !zero(p[114..159]) { return false }
+    } else if p[113] != 1 || !text_field(p[115..148]) || p[148] > 1
+        || (p[148] == 0 && (p[115] == 0 || !zero(p[149..155]))) { return false }
+    if p[159] > 1 || (p[159] == 0 && !zero(p[160..201])) { return false }
+    p[201] <= 96 && zero(p[202 + p[201].to_u64()..298])
+}
+
+// Five profile bytes, a counted list of five-byte slots, then 21 options.
+// Check slot shape and uniqueness without retaining any identities.
+priv fn current(app: [u8]) -> bool {
+    if app.len() < 27 || app[0] != 16 || app[5] > 10 { return false }
+    let count = app[5].to_u64()
+    let ftp = std.bytes.load_u16_le(app, 1)
+    let lthr = std.bytes.load_u16_le(app, 3)
+    if app.len() != 27 + 5 * count || ftp < 50 || ftp > 600 || lthr < 80 || lthr > 220 { return false }
+    for i in 0..count {
+        let at = 6 + 5 * i
+        if app[at] == 0 || std.bytes.load_u16_le(app, at + 1) == 0
+            || app[at + 3] == 0 || app[at + 4] >= app[5] { return false }
+        for j in 0..i {
+            let prev = 6 + 5 * j
+            if app[at + 4] == app[prev + 4] || app[at..at + 4] == app[prev..prev + 4] { return false }
+        }
+    }
+    let o = app[6 + 5 * count..app.len()]
+    let mm = std.bytes.load_u16_le(o, 14)
+    let zone = (o[12] == 0 && o[13] == 0) || (o[12] == 1 && (o[13] <= 56 || o[13] >= 208))
+    o[0] <= 3 && (o[1] <= 100 || o[1] == 255) && o[11] <= 1 && zone
+        && (mm == 0 || (mm >= 1500 && mm <= 2400)) && o[16] <= 1
+        && (o[17] == 0 || (o[17] >= 30 && o[17] <= 200))
+        && (o[18] == 0 || (o[18] >= 10 && o[18] <= 99)) && o[19] <= 2 && o[20] <= 1
+}
+
+priv fn decode(p: [u8]) -> Settings {
+    if !envelope(p) { return .{ status: .Foreign } }
+    let result = Settings {
+        status: .ShellOnly, brightness: p[8],
+        dim_secs: std.bytes.load_u16_le(p, 9), dim_brightness: p[11],
+    }
+    if p[201] == 0 { return result }
+    let app = p[202..202 + p[201].to_u64()]
+    if !current(app) {
+        result.status = .ForeignApp
+        return result
+    }
+    let o = app[app.len() - 21..app.len()]
+    result.status = .Current
+    result.ftp_watts = std.bytes.load_u16_le(app, 1)
+    result.lthr_bpm = std.bytes.load_u16_le(app, 3)
+    result.day = o[11] == 1
+    result.auto_pause = (o[0] & 1) != 0
+    result.sounds = (o[0] & 2) != 0
+    let mm = std.bytes.load_u16_le(o, 14)
+    result.wheel_set = mm != 0
+    if result.wheel_set { result.wheel_mm = mm }
+    result.manual = o[16] == 1
+    result
+}

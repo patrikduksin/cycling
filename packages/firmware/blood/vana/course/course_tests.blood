@@ -1,0 +1,228 @@
+namespace vana.course
+
+@budget(max_heap_allocs: 0)
+priv fn follow_demo() {
+    let course = Course.demo()
+    assert course.view().status == .Waiting
+    course.step(10, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
+    let route = course.view()
+    assert route.status == .Following
+    assert route.cue == .Right && route.target_m == 100
+    assert route.total_m == 700 && route.progress_m == 100
+    assert route.line().len() == 4
+    course.step(20, .Some(.{ lat_e7: 18000, lon_e7: 9000 }))
+    let second = course.view()
+    assert second.cue == .Left && second.target_m == 200
+    assert second.progress_m == 300
+    course.step(30, .Some(.{ lat_e7: 27000, lon_e7: 27000 }))
+    assert course.view().cue == .Finish
+    course.step(40, .Some(.{ lat_e7: 34000, lon_e7: 27000 }))
+    assert course.view().status == .Arrived
+    course.step(50, .None)
+    assert course.view().progress_m == 700 && course.view().status == .Arrived
+}
+
+test "course and snapshot stay below 2 KiB and guiding needs no heap" {
+    assert std.mem.size_of<Course>() + std.mem.size_of<View>() < 2048
+    follow_demo()
+}
+
+// vana_domain::ride::course::encode, TEST-1 at latitude -60, crossing
+// +179.999 to -179.999 and turning north by 0.0018 degrees.
+priv const VCRS: [u8; 62] = [
+    86, 67, 82, 83, 2, 34, 8, 6, 3, 0, 84, 69, 83, 84, 45, 49,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 186, 60, 220, 240, 170, 73, 107, 0, 186, 60, 220, 16, 85, 182, 148,
+    80, 0, 61, 220, 16, 85, 182, 148, 5, 196, 113, 102,
+]
+
+test "Rust VCRS v2 keeps its 311 metre length and takes the short way across the dateline" {
+    let course = Course.new()
+    assert course.view().status == .Empty
+    assert course.load(VCRS)
+    course.step(0, .Some(.{ lat_e7: -600000000, lon_e7: 1800000000 }))
+    let route = course.view()
+    assert route.total_m == 311 && route.progress_m == 55
+    assert route.cue == .Left && route.target_m == 55
+    assert course.load(VCRS) && course.view().status == .Waiting
+}
+
+test "bad CRC, truncation, foreign version, invalid name or coordinates leave guidance intact" {
+    let course = Course.demo()
+    course.step(0, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
+    let before = course.view()
+    for i in 0..VCRS.len() { assert !course.load(VCRS[..i]) }
+    for i in 0..VCRS.len() {
+        let bytes = VCRS
+        bytes[i] ^= 1
+        assert !course.load(bytes)
+    }
+    let offsets: [u64; 6] = [4, 7, 8, 10, 37, 41]
+    for i in offsets {
+        let bytes = VCRS
+        bytes[i] = if i == 37 || i == 41 { 127 } else { 255 }
+        let crc = std.hash.crc32(bytes[..58])
+        std.bytes.store_u32_le_slice(mut bytes, 58, crc)
+        assert !course.load(bytes)
+    }
+    assert course.view() == before
+}
+
+test "the first departure fixes the rejoin point and progress until return" {
+    let course = Course.demo()
+    course.step(0, .Some(.{ lat_e7: 9000, lon_e7: -5400 }))
+    course.step(5000, .Some(.{ lat_e7: 0, lon_e7: -5400 }))
+    let off = course.view()
+    assert off.status == .OffCourse && off.progress_m == 100 && off.target_m == 116
+    course.step(6000, .None)
+    assert course.view().status == .Waiting && course.view().rider.is_none()
+    course.step(7000, .Some(.{ lat_e7: 0, lon_e7: -2700 }))
+    assert course.view().status == .OffCourse
+    course.step(8000, .Some(.{ lat_e7: 0, lon_e7: -1800 }))
+    assert course.view().status == .Following && course.view().progress_m == 0
+}
+
+test "Rust nav departure sequence resets on the intervening 39 m fix" {
+    let offsets: [f32; 10] = [41.0, 60.0, 80.0, 39.0, 60.0, 80.0, 90.0, 99.0, 99.0, 99.0]
+    let place = Place.On
+    for i in 0..offsets.len() {
+        place = advance(place, i * 1000, false, offsets[i], 100.0, false)
+        assert (place == .Off) == (i == 9)
+    }
+    assert advance(.On, 0, false, 40.0, 30.0, false) == .On
+    assert advance(.Off, 0, false, 25.0, 30.0, false) == .On
+    assert advance(.Off, 0, false, 25.0, 29.0, false) == .Arrived
+}
+
+test "the turn window excludes distant and gentle bends and includes reversals" {
+    let course = Course.new()
+    append(mut course, .{ lat_e7: 0, lon_e7: 0 })
+    append(mut course, .{ lat_e7: 18000, lon_e7: 0 })
+    append(mut course, .{ lat_e7: 36000, lon_e7: 900 })
+    append(mut course, .{ lat_e7: 0, lon_e7: 0 })
+    course.step(0, .Some(.{ lat_e7: 0, lon_e7: 0 }))
+    assert course.view().cue == .Straight && course.view().target_m == 400
+    course.step(1000, .Some(.{ lat_e7: 18000, lon_e7: 0 }))
+    assert course.view().cue == .UTurn
+}
+
+// Every edge runs the real step on the first leg. Rebase to 5000 ms after
+// each step. Only the age of a pending departure affects the next decision
+// on this geometry. The six-second edge exercises a gap without a lost fix.
+@derive(Copy, Eq, Hash)
+priv struct State { priv place: Place = .On, priv broken: bool = false }
+
+@derive(Copy, Show)
+priv enum Input { Lost, Near, Between, Far, Gap, Finish }
+
+@derive(Copy)
+priv struct Guidance {}
+
+impl verify.Named<Input> for Guidance {
+    fn action_name(_m: Self, input: Input) -> str { "$input" }
+}
+
+impl verify.Model<State, Input> for Guidance {
+    fn init(_m: Self, mut out: Vec<State>) { out.push(State {}) }
+
+    fn actions(_m: Self, _s: State, mut out: Vec<Input>) {
+        let choices: [Input; 6] = [.Lost, .Near, .Between, .Far, .Gap, .Finish]
+        for input in choices { out.push(input) }
+    }
+
+    fn step(_m: Self, s: State, input: Input) -> Option<State> {
+        let course = Course.demo()
+        course.place = s.place
+        course.last_ms = 5000
+        let now: u64 = if input is .Gap { 11000 } else { 6000 }
+        let fix: Option<vana.sensors.Position> = match input {
+            .Lost => .None,
+            .Near => .Some(.{ lat_e7: 9000, lon_e7: -2200 }),
+            .Between => .Some(.{ lat_e7: 9000, lon_e7: -2700 }),
+            .Far | .Gap => .Some(.{ lat_e7: 9000, lon_e7: -3700 }),
+            .Finish => .Some(.{ lat_e7: 36000, lon_e7: 27000 }),
+        }
+        course.step(now, fix)
+        let place = course.place
+        if place is .Leaving(since) { place = .Leaving(since - (now - 5000)) }
+        let safe = if s.place == .Arrived { place == .Arrived } else {
+            match input {
+                .Finish => place == .Arrived,
+                .Near => place == .On,
+                .Lost | .Between => place == (if s.place == .Off { Place.Off } else { Place.On }),
+                .Gap => place == (if s.place == .Off { Place.Off } else { Place.Leaving(5000) }),
+                .Far => match s.place {
+                    .On => place == .Leaving(5000),
+                    .Leaving(1000) | .Off => place == .Off,
+                    .Leaving(start) => place == .Leaving(start - 1000),
+                    .Arrived => false,
+                },
+            }
+        }
+        .Some(.{ place, broken: !safe })
+    }
+
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.broken { broken.push(verify.FailureId.invariant("course", .Custom("unsafe guidance"))) }
+    }
+}
+
+test "all confirmation ages, losses, returns and arrivals respect hysteresis" {
+    let spec = verify.spec<Guidance, State, Input>(Guidance {})
+    let graph = spec.try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
+    assert graph.space.states_len() == 8
+}
+
+test "live sensor expiry hides stale directions" {
+    let course = Course.demo()
+    let sensors = vana.sensors.Sensors.new()
+    sensors.feed(0, "$$GNRMC,123519.00,A,0000.054,N,00000.000,E,022.4,084.4,230394,,,A*4F\r")
+    course.step(2000, sensors.position(2000))
+    assert course.view().progress_m == 100 && course.view().cue == .Right
+    course.step(2001, sensors.position(2001))
+    assert course.view().status == .Waiting && course.view().progress_m == 100
+}
+
+test "accept 64 points and refuse a complete 65 point file without truncation" {
+    let course = Course.new()
+    let bytes: [u8; 558] = [0; 558]
+    for i in 0..34 { bytes[i] = VCRS[i] }
+    for n in 64..=65 {
+        bytes[8] = n.to_u8()
+        for i in 0..n { std.bytes.store_u32_le_slice(mut bytes, 34 + i * 8, i.to_u32() * 9000) }
+        let end = 34 + n * 8
+        let crc = std.hash.crc32(bytes[..end])
+        std.bytes.store_u32_le_slice(mut bytes, end, crc)
+        assert course.load(bytes[..end + 4]) == (n == 64)
+        assert course.view().line().len() == 64 && course.view().total_m == 6304
+    }
+}
+
+test "reversing at the end of a shared road follows its return pass" {
+    let course = Course.new()
+    append(mut course, .{ lat_e7: 0, lon_e7: 0 })
+    append(mut course, .{ lat_e7: 18000, lon_e7: 0 })
+    append(mut course, .{ lat_e7: 0, lon_e7: 0 })
+    course.step(0, .Some(.{ lat_e7: 0, lon_e7: 0 }))
+    assert course.view().cue == .UTurn
+    course.step(1000, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
+    assert course.view().progress_m == 100
+    course.step(2000, .Some(.{ lat_e7: 18000, lon_e7: 0 }))
+    course.step(3000, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
+    assert course.view().progress_m == 300 && course.view().cue == .Finish
+    course.step(4000, .Some(.{ lat_e7: 0, lon_e7: 0 }))
+    assert course.view().status == .Arrived
+}
+
+test "riding against the route delays rejoining" {
+    let course = Course.demo()
+    course.step(0, .Some(.{ lat_e7: 9000, lon_e7: -4500 }))
+    course.step(5000, .Some(.{ lat_e7: 9000, lon_e7: -4500 }))
+    course.step(6000, .Some(.{ lat_e7: 8000, lon_e7: -1800 }))
+    course.step(6100, .Some(.{ lat_e7: 8000, lon_e7: -1800 }))
+    assert course.view().status == .OffCourse
+    course.step(7000, .Some(.{ lat_e7: 9000, lon_e7: -1800 }))
+    assert course.view().status == .Following
+}

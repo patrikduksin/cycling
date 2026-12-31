@@ -108,7 +108,7 @@ pub fn App.heart(app: App) -> Option<u16> {
 
 priv fn cadence_tenths(app: App) -> Option<u16> {
     if app.sensors.cadence_tenths(app.last_ms) is .Some(rate) { return .Some(rate) }
-    if ant_cadence(app.ant, app.last_ms) is .Some(rpm) { return .Some(rpm * 10) }
+    if ant_cadence(app.ant, app.last_ms) is .Some(rate) { return .Some(rate) }
     let rpm = app.cadence.at(app.last_ms)?
     .Some(rpm.saturating_mul(10))
 }

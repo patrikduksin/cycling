@@ -100,28 +100,25 @@ test "pressure preserves signed hundredths and invalid pressure suppresses ACK w
     assert link.ant_command("ANT SCAN", 9000).status == "UNAVAILABLE"
 }
 
-test "crank and combined counters wrap independently, duplicates and gaps cannot create cadence" {
+test "crank and combined reports carry independent event counters until link loss" {
     let link = start()
     for kind in [121u8, 122, 123] { attach(mut link, kind, 0) }
     let first = frame(122, [0, 0, 0, 0, 0, 248, 254, 255])
     let anchor = frame(122, [0, 0, 0, 0, 0, 252, 255, 255])
     let wrap = frame(122, [0; 8])
-    assert feed(mut link, 0, first) is .None
-    assert feed(mut link, 1000, anchor) is .None
+    let assert .Some(.Cadence(a)) = feed(mut link, 0, first)
+    let assert .Some(.Cadence(b)) = feed(mut link, 1000, anchor)
+    assert a.count == 65534 && b.count == 65535
     let combined = frame(121, [0, 0, 0, 0, 0, 1, 0, 2])
-    let assert .Some(.Wheel { count, ticks, cadence_rpm, .. }) = feed(mut link, 1500, combined)
-    assert count == 512 && ticks == 256 && cadence_rpm is .None
-    let assert .Some(.Cadence { rpm }) = feed(mut link, 2000, wrap)
-    assert rpm == 60
-    assert feed(mut link, 2050, wrap) is .None
-    let _ = feed(mut link, 2100, frame(121, [0, 2, 1, 0, 0, 2, 1, 2]))
-    let next = frame(121, [0, 4, 2, 0, 0, 3, 2, 2])
-    let assert .Some(.Wheel { cadence_rpm: both, .. }) = feed(mut link, 2600, next)
-    assert both == .Some(120)
+    let assert .Some(.Wheel { count, ticks, crank: .Some(c) }) = feed(mut link, 1500, combined)
+    assert count == 512 && ticks == 256 && c.count == 0 && c.ticks == 0
+    let assert .Some(.Cadence(d)) = feed(mut link, 2000, wrap)
+    assert d.count == 0 && d.ticks == 0
+    let assert .Some(.Cadence(repeat)) = feed(mut link, 2050, wrap)
+    assert repeat == d
     let alone = frame(123, [0, 6, 3, 0, 0, 4, 3, 2])
-    let assert .Some(.Wheel { cadence_rpm: absent, .. }) = feed(mut link, 2700, alone)
+    let assert .Some(.Wheel { crank: absent, .. }) = feed(mut link, 2700, alone)
     assert absent is .None
-    assert feed(mut link, 7000, frame(122, [0, 0, 0, 0, 0, 4, 1, 0])) is .None
     link.loss(7100)
     assert feed(mut link, 8000, frame(122, [0, 0, 0, 0, 0, 8, 2, 0])) is .None
 }

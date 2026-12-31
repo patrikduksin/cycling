@@ -39,8 +39,6 @@ priv struct Receiver {
     priv dirty: bool = false,
     priv first: [u64; 3] = [0; 3],
     priv latest: [u64; 3] = [0; 3],
-    priv crank: Crank = Crank {},
-    priv combined: Crank = Crank {},
     priv scan: Scan = Scan {},
 }
 
@@ -62,8 +60,6 @@ priv fn fault(mut rx: Receiver, fault: Fault) {
     rx.dirty = true
     for i in 0..rx.channels.len() { rx.channels[i].loss() }
     rx.changed = true
-    rx.crank = Crank {}
-    rx.combined = Crank {}
     rx.first = [0; 3]
     rx.latest = [0; 3]
 }

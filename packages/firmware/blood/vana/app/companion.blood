@@ -6,8 +6,8 @@ pub enum Delivery { Idle, Drive(Event), Restart }
 priv struct Ant {
     priv heart: Gauge = Gauge {},
     priv power: Gauge = Gauge {},
-    priv pedal: Gauge = Gauge {},
-    priv combined: Gauge = Gauge {},
+    priv pedal: vana.sensors.Cadence = vana.sensors.Cadence.new(),
+    priv combined: vana.sensors.Cadence = vana.sensors.Cadence.new(),
     priv meter: Gauge = Gauge {},
 }
 
@@ -16,9 +16,9 @@ priv fn recent(gauge: Gauge, now: u64) -> Option<u16> {
 }
 
 priv fn ant_cadence(ant: Ant, now: u64) -> Option<u16> {
-    if recent(ant.pedal, now) is .Some(rpm) { return .Some(rpm) }
-    if recent(ant.combined, now) is .Some(rpm) { return .Some(rpm) }
-    recent(ant.meter, now)
+    if ant.pedal.tenths(now) is .Some(rate) { return .Some(rate) }
+    if ant.combined.tenths(now) is .Some(rate) { return .Some(rate) }
+    .Some(recent(ant.meter, now)? * 10)
 }
 
 priv fn invalidate(mut app: App, mut link: vana.companion.Link) {
@@ -29,10 +29,10 @@ priv fn invalidate(mut app: App, mut link: vana.companion.Link) {
     }
     if !link.owns(120) { app.ant.heart = Gauge {} }
     if !link.owns(121) {
-        app.ant.combined = Gauge {}
+        app.ant.combined = vana.sensors.Cadence.new()
         app.sensors.forget_wheel(true)
     }
-    if !link.owns(122) { app.ant.pedal = Gauge {} }
+    if !link.owns(122) { app.ant.pedal = vana.sensors.Cadence.new() }
     if !link.owns(123) { app.sensors.forget_wheel(false) }
 }
 
@@ -71,13 +71,13 @@ pub fn App.companion(mut app: App, now: u64, event: vana.companion.Event) -> Del
             app.ant.meter = Gauge { value: cadence_rpm.map { move rpm => rpm.to_u16() }, measured_at: now }
             .Drive(.Tick)
         },
-        .Wheel { count, ticks, cadence_rpm, combined } => {
-            if cadence_rpm is .Some(rpm) { app.ant.combined = Gauge { value: .Some(rpm), measured_at: now } }
-            app.sensors.ant_wheel(now, count, ticks, app.wheel_mm, combined)
+        .Wheel { count, ticks, crank } => {
+            if crank is .Some(turn) { app.ant.combined.receive(now, turn) }
+            app.sensors.ant_wheel(now, count, ticks, app.wheel_mm, crank.is_some())
             .Drive(.Tick)
         },
-        .Cadence { rpm } => {
-            app.ant.pedal = Gauge { value: .Some(rpm), measured_at: now }
+        .Cadence(turn) => {
+            app.ant.pedal.receive(now, turn)
             .Drive(.Tick)
         },
     }

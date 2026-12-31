@@ -8,39 +8,13 @@ pub enum Event {
     Sensor(vana.sensors.Report),
     Heart { bpm: u8 },
     Power { watts: u16, cadence_rpm: Option<u8> },
-    Cadence { rpm: u16 },
+    Cadence(vana.sensors.Crank),
     /// Wheel ticks are in 1/1024 s. Only ANT type 121 also carries a crank.
-    Wheel { count: u16, ticks: u16, combined: bool, cadence_rpm: Option<u16> },
+    Wheel { count: u16, ticks: u16, crank: Option<vana.sensors.Crank> },
 }
 
-@derive(Copy)
-priv struct Crank {
-    priv seen: bool = false,
-    priv anchored: bool = false,
-    priv at: u64 = 0,
-    priv ticks: u16 = 0,
-    priv count: u16 = 0,
-}
-
-// The first packet can repeat a revolution from minutes ago. Measure only
-// between observed changes, never across a stop or transport loss.
-priv fn Crank.receive(mut crank: Crank, data: [u8], now: u64) -> Option<u16> {
-    let ticks = std.bytes.load_u16_le(data, 0)
-    let count = std.bytes.load_u16_le(data, 2)
-    if crank.seen && (ticks == crank.ticks || count == crank.count) { return .None }
-    let rpm: Option<u16> = .None
-    if crank.anchored && now >= crank.at && now - crank.at <= 4000 {
-        let dt = ticks.wrapping_sub(crank.ticks).to_u64()
-        let dr = count.wrapping_sub(crank.count).to_u64()
-        let tenths = dr * 614400 / dt
-        if tenths >= 10 && tenths <= 2500 { rpm = .Some(((tenths + 5) / 10).to_u16()) }
-    }
-    crank.anchored = crank.seen
-    crank.seen = true
-    crank.ticks = ticks
-    crank.count = count
-    crank.at = now
-    rpm
+priv fn crank(bytes: [u8]) -> vana.sensors.Crank {
+    .{ ticks: std.bytes.load_u16_le(bytes, 0), count: std.bytes.load_u16_le(bytes, 2) }
 }
 
 priv fn report(mut rx: Receiver, group: u8, p: [u8], now: u64) -> Option<Event> {
@@ -63,11 +37,7 @@ priv fn report(mut rx: Receiver, group: u8, p: [u8], now: u64) -> Option<Event> 
         if index_of(p[1]) is .Some(i) {
             let before = rx.channels[i].owns(p[1])
             rx.channels[i].control(now, p)
-            if before != rx.channels[i].owns(p[1]) {
-                rx.changed = true
-                if p[1] == 122 { rx.crank = Crank {} }
-                if p[1] == 121 { rx.combined = Crank {} }
-            }
+            if before != rx.channels[i].owns(p[1]) { rx.changed = true }
         }
         return .None
     }
@@ -108,13 +78,12 @@ priv fn report(mut rx: Receiver, group: u8, p: [u8], now: u64) -> Option<Event> 
         let cadence_rpm: Option<u8> = if p[3] == 255 { .None } else { .Some(p[3]) }
         return .Some(.Power { watts: std.bytes.load_u16_le(p, 6), cadence_rpm })
     } else if group == 122 {
-        if rx.crank.receive(p[4..8], now) is .Some(rpm) { return .Some(.Cadence { rpm }) }
+        return .Some(.Cadence(crank(p[4..8])))
     } else if group == 121 || group == 123 {
-        let cadence_rpm: Option<u16> = if group == 121 { rx.combined.receive(p, now) } else { .None }
         return .Some(.Wheel {
-            count: std.bytes.load_u16_le(p, 6), combined: group == 121,
+            count: std.bytes.load_u16_le(p, 6),
             ticks: std.bytes.load_u16_le(p, 4),
-            cadence_rpm,
+            crank: if group == 121 { .Some(crank(p)) } else { .None },
         })
     }
     .None

@@ -1,0 +1,42 @@
+namespace vana.sensors
+
+@budget(max_heap_allocs: 0)
+priv fn coast() {
+    let c = Cadence.new()
+    let first = Crank { count: 65534, ticks: 64236 }
+    c.receive(0, first)
+    c.receive(15000, first)
+    assert c.tenths(15000).is_none()
+    c.receive(16000, .{ count: 65535, ticks: 64936 })
+    assert c.tenths(16000).is_none()
+    let stroke = Crank { count: 0, ticks: 100 }
+    c.receive(16700, stroke)
+    assert c.tenths(16700) == .Some(877)
+    c.receive(17000, stroke)
+    assert c.tenths(17000) == .Some(877)
+    c.receive(18500, stroke)
+    assert c.tenths(18500) == .Some(400)
+    c.receive(20701, stroke)
+    assert c.tenths(23701) == .Some(0)
+    assert c.tenths(23702).is_none()
+    c.receive(24000, .{ count: 1, ticks: 5572 })
+    assert c.tenths(24000) == .Some(0)
+    c.receive(25000, .{ count: 2, ticks: 6596 })
+    assert c.tenths(25000) == .Some(600)
+}
+
+test "cadence follows event and count wrap, delayed packets, stops and a fresh start" {
+    coast()
+}
+
+test "a stray field cannot move the anchor and an implausible rate clears the measurement" {
+    let c = Cadence.new()
+    c.receive(0, .{ count: 0, ticks: 0 })
+    c.receive(500, .{ count: 1, ticks: 512 })
+    c.receive(700, .{ count: 2, ticks: 512 })
+    c.receive(800, .{ count: 1, ticks: 880 })
+    c.receive(1000, .{ count: 2, ticks: 1024 })
+    assert c.tenths(1000) == .Some(1200)
+    c.receive(1100, .{ count: 12, ticks: 1025 })
+    assert c.tenths(1100).is_none()
+}

@@ -56,7 +56,7 @@ the intervening downtime.
 | Charging, low battery and discharge estimates | [Battery](scenarios/battery.trace) |
 | GPS, course cues, and workouts | [Course](scenarios/course.trace) and [workout](scenarios/workout.trace) |
 | Turns, off-course warnings, stale fixes and rejoining on ride data pages | [Guidance](scenarios/guidance.trace) |
-| Companion UART loss, CRC errors, and wheel rollover | [Synthetic packets](scenarios/companion.trace) |
+| Companion UART loss, ANT+ connection, and wheel rollover | [Synthetic packets](scenarios/companion.trace) |
 | BLE heart rate and wheel counters | [Notifications at ATT MTU 23](scenarios/ble.trace) |
 | Climbing, descending, and stale pressure | [Barometer and altitude](scenarios/altitude.trace) |
 
@@ -66,6 +66,12 @@ Split a packet across lines or use `RX LOSS` to interrupt it. Use
 buttons by role with `ACT`, `MOVE`, or `BACK`. Use raw switch packets to
 exercise the hardware debounce and emergency hold. Ten seconds of continuous
 held reports for Back have the same effect as `BOOT` in the simulator.
+
+For ANT+ tests, replay the startup packets in [companion.trace](scenarios/companion.trace).
+The simulator has one synthetic sensor per supported profile, each with
+number `0x1234` and transmission type `5`. It accepts the same
+`ANT CONNECT POWER` command as the board. Send the channel acknowledgement
+with `RX` before sending readings. `RX LOSS` drops all channels.
 
 To match a rider's settings, add `0 PROFILE 200 164` for FTP in watts
 and lactate threshold heart rate in beats per minute. Use `0 WHEEL_MM 2105`

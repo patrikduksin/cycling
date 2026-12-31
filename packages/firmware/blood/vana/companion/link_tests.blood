@@ -32,6 +32,16 @@ priv fn start() -> Link {
     link
 }
 
+priv fn attach(mut link: Link, kind: u8, now: u64) {
+    let assert .Some(i) = index_of(kind)
+    let peer = Peer { device_type: kind, number: 0x1234, transmission: 5 }
+    assert link.rx.channels[i].connect(peer, now)
+    assert link.rx.channels[i].poll(now).is_some()
+    link.rx.channels[i].submitted(now, true)
+    let _ = feed(mut link, now, frame(1, [0x17, kind, 0x34, 0, 5, 3, 0, 0]))
+    assert link.owns(kind)
+}
+
 @budget(max_heap_allocs: 0)
 priv fn exercise() -> bool {
     let link = start()
@@ -179,18 +189,16 @@ test "duplicate operating reasons never extend the acquisition deadline" {
     assert link.status().power is .TimedOut
 }
 
-test "one failed checksum releases heart then power without another byte" {
+test "one failed checksum releases both nested local reports without another byte" {
     let link = start()
-    let heart = frame(120, [0x87, 0, 0, 0, 0, 0, 1, 147])
-    let power = frame(11, [0x10, 0, 0, 92, 0, 0, 10, 1])
+    let battery = frame(0, [0x52, 0, 0, 0, 0x74, 0x0e, 21, 0])
+    let power = frame(16, [0xf0, 2, 1, 0, 0, 0, 0, 0])
     assert feed(mut link, 10, [0xa5, 32, 0x6f, 0xf1]) is .None
-    assert feed(mut link, 10, heart) is .None
+    assert feed(mut link, 10, battery) is .None
     assert feed(mut link, 20, power[..15]) is .None
     link.push(20, power[15])
     assert link.next() is .Some(.Sensor(.Loss))
-    let assert .Some(.Heart { bpm }) = link.next()
-    assert bpm == 147
-    let assert .Some(.Power { watts, cadence_rpm }) = link.next()
-    assert watts == 266 && cadence_rpm == .Some(92)
+    assert link.next() is .Some(.Battery { percent: 21, millivolts: 3700 })
+    assert link.next() is .Some(.PowerStatus { status: 1 })
     assert link.next() is .None
 }

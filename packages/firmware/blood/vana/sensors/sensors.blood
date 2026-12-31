@@ -17,6 +17,8 @@ pub struct Sensors {
     priv len: u64 = 0,
     priv gps: Gps = Gps {},
     priv wheel: Wheel = Wheel {},
+    priv speed: Wheel = Wheel {},
+    priv combined: Wheel = Wheel {},
     priv ble: Ble = Ble {},
     priv ground: Reading = Reading {},
     priv sentences: u64 = 0,
@@ -63,6 +65,8 @@ pub fn Sensors.measure(mut s: Sensors, now_ms: u64, motion: vana.ride.Motion) {
             s.gps_loss()
             s.sentences = 0
             s.wheel = Wheel {}
+            s.speed = Wheel {}
+            s.combined = Wheel {}
             s.ble.wheel = Wheel {}
         },
         .Measured(.Wheel, _) | .Unknown(.Wheel) => {
@@ -76,6 +80,12 @@ pub fn Sensors.motion(s: Sensors, now_ms: u64) -> vana.ride.Motion {
     let ble = s.ble.wheel.reading
     let live = now_ms >= ble.at && now_ms - ble.at <= 3000
     if live && ble.motion is .Measured(_, _) { return ble.motion }
+    let speed = s.speed.reading
+    let combined = s.combined.reading
+    let speed_fresh = now_ms >= speed.at && now_ms - speed.at <= 3000
+    let combined_fresh = now_ms >= combined.at && now_ms - combined.at <= 3000
+    if speed_fresh && speed.motion is .Measured(_, _) { return speed.motion }
+    if combined_fresh && combined.motion is .Measured(_, _) { return combined.motion }
     let wheel = s.wheel.reading
     let fresh = now_ms >= wheel.at && now_ms - wheel.at < 3000
     if fresh && wheel.motion is .Measured(_, _) { return wheel.motion }
@@ -83,6 +93,8 @@ pub fn Sensors.motion(s: Sensors, now_ms: u64) -> vana.ride.Motion {
     let ground = if gps_fresh(gps.at, now_ms) { gps.motion } else { vana.ride.Motion.Lost }
     if ground is .Measured(_, _) { return ground }
     if live && ble.motion is .Unknown(_) { return ble.motion }
+    if speed_fresh && speed.motion is .Unknown(_) { return speed.motion }
+    if combined_fresh && combined.motion is .Unknown(_) { return combined.motion }
     if fresh && wheel.motion is .Unknown(_) { return wheel.motion }
     ground
 }

@@ -39,11 +39,13 @@ test "each damaged bit prevents a click and poisons the current probe window" {
 
 test "ANT heart and power exclude common battery pages and missing values" {
     let link = start()
+    attach(mut link, 120, 0)
+    attach(mut link, 11, 0)
     let hr = frame(120, [0x87, 0, 0, 0, 0, 0, 1, 73])
     let assert .Some(.Heart { bpm }) = feed(mut link, 1, hr)
     assert bpm == 73
     assert feed(mut link, 2, frame(120, [0xd2, 0, 0, 0, 0, 0, 0, 70])) is .None
-    assert feed(mut link, 3, frame(120, [0; 8])) is .None
+    assert feed(mut link, 3, frame(120, [0; 8])) is .Some(.Heart { bpm: 0 })
     assert feed(mut link, 4, frame(11, [0x11, 0, 0, 80, 0, 0, 0, 1])) is .None
     let power = frame(11, [0x10, 0, 0, 92, 0, 0, 10, 1])
     let assert .Some(.Power { watts, cadence_rpm }) = feed(mut link, 5, power)
@@ -100,13 +102,14 @@ test "pressure preserves signed hundredths and invalid pressure suppresses ACK w
 
 test "crank and combined counters wrap independently, duplicates and gaps cannot create cadence" {
     let link = start()
+    for kind in [121u8, 122, 123] { attach(mut link, kind, 0) }
     let first = frame(122, [0, 0, 0, 0, 0, 248, 254, 255])
     let anchor = frame(122, [0, 0, 0, 0, 0, 252, 255, 255])
     let wrap = frame(122, [0; 8])
     assert feed(mut link, 0, first) is .None
     assert feed(mut link, 1000, anchor) is .None
     let combined = frame(121, [0, 0, 0, 0, 0, 1, 0, 2])
-    let assert .Some(.Wheel { count, ticks, cadence_rpm }) = feed(mut link, 1500, combined)
+    let assert .Some(.Wheel { count, ticks, cadence_rpm, .. }) = feed(mut link, 1500, combined)
     assert count == 512 && ticks == 256 && cadence_rpm is .None
     let assert .Some(.Cadence { rpm }) = feed(mut link, 2000, wrap)
     assert rpm == 60

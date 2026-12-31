@@ -1,0 +1,69 @@
+namespace vana.companion
+
+/// The settings rank is unique across all profiles. Lower ranks win.
+@derive(Copy, Eq)
+pub struct Saved {
+    priv selected: [Option<Peer>; 5] = [.None; 5],
+    priv ranks: [u8; 5] = [255; 5],
+}
+
+pub fn Saved.new() -> Saved { Saved {} }
+
+pub fn Saved.remember(mut saved: Saved, rank: u8, peer: Peer) {
+    if index_of(peer.device_type) is .Some(i) && peer.valid() && rank < saved.ranks[i] {
+        saved.selected[i] = .Some(peer)
+        saved.ranks[i] = rank
+    }
+}
+
+pub fn Saved.active(saved: Saved, kind: u8) -> Option<Peer> {
+    saved.selected[index_of(kind)?]
+}
+
+priv const TYPES: [u8; 5] = [11, 120, 121, 122, 123]
+
+priv fn index_of(kind: u8) -> Option<u64> {
+    std.slice.find_index(TYPES[..], { t => t == kind })
+}
+
+priv fn radio_ready(state: Status) -> bool {
+    state.gnss is .Sent && (state.power is .Ready || state.power is .AlreadyRunning)
+}
+
+pub fn Link.owns(link: Link, kind: u8) -> bool {
+    let .Some(i) = index_of(kind) else { return false }
+    link.rx.channels[i].owns(kind)
+}
+
+pub fn Link.channels_changed(mut link: Link) -> bool {
+    let changed = link.rx.changed
+    link.rx.changed = false
+    changed
+}
+
+priv fn request(mut link: Link, text: str, now: u64) -> vana.console.Reply {
+    let parts = std.text.split_once(text, " ") catch {
+        std.NotFound { .. } => return vana.console.unsupported()
+    }
+    let verb = parts.before
+    let kind: u8 = match parts.after {
+        "POWER" => 11, "HR" => 120, "CSC" => 121, "CADENCE" => 122, "SPEED" => 123,
+        _ => return vana.console.unsupported(),
+    }
+    let .Some(i) = index_of(kind) else { return vana.console.unsupported() }
+    link.rx.channels[i].expire(now)
+    let selected = link.saved.active(kind)
+    if verb == "CONNECT" {
+        let .Some(peer) = selected else { return .{ status: "UNAVAILABLE", data: "saved=false" } }
+        if !radio_ready(link.status()) { return .{ status: "UNAVAILABLE", data: "ready=false" } }
+        if !link.rx.channels[i].connect(peer, now) {
+            return .{ status: "BUSY", data: "channel=${link.rx.channels[i].status()}" }
+        }
+    } else if verb == "DISCONNECT" {
+        if !link.rx.channels[i].disconnect(now) {
+            return .{ status: "UNAVAILABLE", data: "channel=${link.rx.channels[i].status()}" }
+        }
+        link.rx.changed = true
+    } else if verb != "STATUS" { return vana.console.unsupported() }
+    .{ data: "saved=${selected.is_some()} channel=${link.rx.channels[i].status()}" }
+}

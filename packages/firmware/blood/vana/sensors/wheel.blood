@@ -21,6 +21,16 @@ pub fn Sensors.revolution(mut s: Sensors, now_ms: u64, count: u16, ticks: u16, w
     revolution(mut s.wheel, Revolution { count: count.to_u32(), ticks, at: now_ms }, wheel_mm, 65535)
 }
 
+pub fn Sensors.ant_wheel(mut s: Sensors, now: u64, count: u16, ticks: u16, wheel_mm: u16, combined: bool) {
+    let turn = Revolution { count: count.to_u32(), ticks, at: now }
+    if combined { revolution(mut s.combined, turn, wheel_mm, 65535) }
+    else { revolution(mut s.speed, turn, wheel_mm, 65535) }
+}
+
+pub fn Sensors.forget_wheel(mut s: Sensors, combined: bool) {
+    if combined { s.combined = Wheel {} } else { s.speed = Wheel {} }
+}
+
 priv fn revolution(mut wheel: Wheel, event: Revolution, wheel_mm: u16, mask: u32) {
     let last = wheel.reading
     let stopped = last.motion is .Measured(.Wheel, 0)

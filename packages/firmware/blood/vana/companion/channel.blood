@@ -8,11 +8,7 @@ pub struct Peer {
 }
 
 pub fn Peer.valid(peer: Peer) -> bool {
-    if peer.number == 0 || peer.transmission == 0 { return false }
-    match peer.device_type {
-        11 | 120 | 121 | 122 | 123 => true,
-        _ => false,
-    }
+    peer.number != 0 && peer.transmission != 0 && index_of(peer.device_type).is_some()
 }
 
 priv const CONNECT_TIMEOUT_MS: u64 = 10000
@@ -94,11 +90,15 @@ pub fn Channel.control(mut c: Channel, now: u64, data: [u8]) {
     c.expire(now)
     let .Some(peer) = c.peer else { return }
     if data.len() != 8 || data[0] != 0x17 { return }
-    if data[1] != peer.device_type || data[4] != peer.transmission { return }
+    if data[1] != peer.device_type { return }
     // The pinned MCU drops the high byte in control reports. A nonzero
     // high byte must match exactly, even when the low byte agrees.
     let number = std.bytes.load_u16_le(data, 2)
-    if number != peer.number && number != (peer.number & 255) { return }
+    if data[4] != peer.transmission || (number != peer.number && number != (peer.number & 255)) {
+        // Data pages identify only the profile. A new owner makes them ambiguous.
+        if data[5] == 3 && c.phase is .Connected { c.loss() }
+        return
+    }
     match data[5] {
         3 if c.phase is .Connecting(.Sent) => c.phase = .Connected,
         4 => c.phase = .Disconnected,

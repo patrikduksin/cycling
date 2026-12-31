@@ -70,10 +70,10 @@ priv fn scan_name(phase: ScanPhase) -> str {
 }
 
 pub fn Link.ant_command(mut link: Link, text: str, now_ms: u64) -> vana.console.Reply {
-    expire_scan(mut link.rx.scan, now_ms)
+    expire(mut link.rx, now_ms)
     if text == "ANT SCAN" {
         let state = link.status()
-        if !(state.gnss is .Sent) || !(state.power is .Ready || state.power is .AlreadyRunning) {
+        if !radio_ready(state) {
             return .{ status: "UNAVAILABLE", data: "power=${state.power} gnss=${state.gnss}" }
         }
         // End reports have no request ID. Never reuse an ambiguous window.
@@ -83,6 +83,7 @@ pub fn Link.ant_command(mut link: Link, text: str, now_ms: u64) -> vana.console.
             _ => return .{ status: "BUSY", data: "passive=${scan_name(link.rx.scan.phase)}" },
         }
     } else if text != "ANT STATUS" {
+        if text.starts_with("ANT ") { return request(mut link, text[4..], now_ms) }
         return vana.console.unsupported()
     }
     let s = link.rx.scan

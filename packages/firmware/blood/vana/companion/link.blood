@@ -23,6 +23,7 @@ pub struct Status {
 }
 
 pub struct Link {
+    priv saved: Saved,
     priv bytes: [u8; 256] = [0; 256],
     priv used: u64 = 0,
     priv last_byte: u64 = 0,
@@ -30,6 +31,9 @@ pub struct Link {
 }
 
 priv struct Receiver {
+    priv channels: [Channel; 5] = [Channel.new(); 5],
+    priv pending: Option<u64> = .None,
+    priv changed: bool = false,
     priv status: Status = Status {},
     priv since: u64,
     priv dirty: bool = false,
@@ -40,7 +44,9 @@ priv struct Receiver {
     priv scan: Scan = Scan {},
 }
 
-pub fn Link.new(now_ms: u64) -> Link { Link { rx: Receiver { since: now_ms } } }
+pub fn Link.new(now_ms: u64, saved: Saved = Saved.new()) -> Link {
+    Link { saved, rx: Receiver { since: now_ms } }
+}
 
 pub fn Link.status(link: Link) -> Status { link.rx.status }
 
@@ -54,6 +60,8 @@ priv fn expire(mut rx: Receiver, now: u64) {
 priv fn fault(mut rx: Receiver, fault: Fault) {
     rx.status.fault = .Some(fault)
     rx.dirty = true
+    for i in 0..rx.channels.len() { rx.channels[i].loss() }
+    rx.changed = true
     rx.crank = Crank {}
     rx.combined = Crank {}
     rx.first = [0; 3]
@@ -82,6 +90,14 @@ pub fn Link.poll(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
     if link.rx.scan.phase is .Queued && link.used == 0 {
         link.rx.scan.phase = .Pending
         return .Some(SCAN)
+    }
+    if link.used == 0 && link.rx.pending.is_none() && radio_ready(link.status()) {
+        for i in 0..link.rx.channels.len() {
+            if link.rx.channels[i].poll(now_ms) is .Some(bytes) {
+                link.rx.pending = .Some(i)
+                return .Some(bytes)
+            }
+        }
     }
     if link.rx.status.gnss is .Pending || !(link.rx.status.power is .Probing) { return .None }
     let span = PROBE_MS[link.rx.status.retries.to_u64()]
@@ -116,6 +132,9 @@ pub fn Link.submitted(mut link: Link, now_ms: u64, ok: bool) {
     } else if link.rx.scan.phase is .Pending {
         link.rx.scan.phase = if ok { .Listening } else { .Uncertain }
         link.rx.scan.since = now_ms
+    } else if link.rx.pending is .Some(i) {
+        link.rx.channels[i].submitted(now_ms, ok)
+        link.rx.pending = .None
     }
 }
 

@@ -57,6 +57,7 @@ Use the existing `cargo dev terminal`. These commands apply to the Blood image.
 | `VANA PROFILE 200 164`, `VANA WHEEL_MM 2105` | Override training thresholds and wheel circumference in RAM until reboot. |
 | `COURSE LOAD`, `WORKOUT LOAD` | At Home, read `course.dat` (VCRS v2, up to 2,048 points) or `workouts/today.vw` (VW v2) from the existing FILES volume and open its preview. |
 | `ANT SCAN`, `BLE SCAN`, `WIFI SCAN` | Start passive discovery. Replace `SCAN` with `STATUS` to read anonymous counts. |
+| `ANT CONNECT POWER`, `ANT STATUS POWER`, `ANT DISCONNECT POWER` | Use the preferred saved sensor for that profile. Replace `POWER` with `HR`, `SPEED`, `CADENCE` or `CSC`. |
 | `RIDE STATUS`, `CARD`, `CARD CHECK` | Show the current recorder, read the RIDES catalog, or check the journal and card write readiness. |
 | `FIT CHECK`, `CARD FIT` | Encode the latest complete RAM or eMMC ride on the C606. Return byte and sample counts, the FIT trailer, the CRC32 over the whole file, and elapsed microseconds. |
 | `RESTART` | Reboot after the reply. RAM recordings and uncommitted samples are lost. |
@@ -67,6 +68,13 @@ A release, a one-second gap between held reports or a UART loss interrupts the h
 Use `cargo dev devices --check` to compare the app with its manifest.
 `cargo dev screenshot .local/frame.png` reads pixels submitted to the panel.
 It cannot establish physical orientation or switch function.
+
+An ANT+ connection is opt-in after boot. The command queues a request
+once the companion is ready. Check for `channel=connected` before riding.
+The installed bridge gives only the low byte of a sensor number in its
+acknowledgement. Blood follows Rust's selection rule and requires the
+profile, low byte and transmission type to agree. A lost link discards
+its readings. The console cannot pair a new sensor or change the saved order.
 
 ## Storage
 

@@ -10,7 +10,7 @@ pub enum Event {
     Power { watts: u16, cadence_rpm: Option<u8> },
     Cadence { rpm: u16 },
     /// Wheel ticks are in 1/1024 s. Only ANT type 121 also carries a crank.
-    Wheel { count: u16, ticks: u16, cadence_rpm: Option<u16> },
+    Wheel { count: u16, ticks: u16, combined: bool, cadence_rpm: Option<u16> },
 }
 
 @derive(Copy)
@@ -53,15 +53,27 @@ priv fn report(mut rx: Receiver, group: u8, p: [u8], now: u64) -> Option<Event> 
     if startup || scan || channel || radio {
         if rx.status.power is .Probing { rx.status.power = .Suppressed }
     }
-    if channel {
-        rx.crank = Crank {}
-        rx.combined = Crank {}
-    }
     if p.len() != 8 {
         if startup || scan || channel || radio { fault(mut rx, .InvalidReport) }
         if page == 3 { return .Some(.Sensor(.Pressure(.None))) }
         if page == 4 { return .Some(.Sensor(.Ambient(.None))) }
         return .None
+    }
+    if channel {
+        if index_of(p[1]) is .Some(i) {
+            let before = rx.channels[i].owns(p[1])
+            rx.channels[i].control(now, p)
+            if before != rx.channels[i].owns(p[1]) {
+                rx.changed = true
+                if p[1] == 122 { rx.crank = Crank {} }
+                if p[1] == 121 { rx.combined = Crank {} }
+            }
+        }
+        return .None
+    }
+    if radio {
+        let i = index_of(group)?
+        if !rx.channels[i].owns(group) { return .None }
     }
     if page == 4 {
         return .Some(.Sensor(.Ambient(.Some(std.bytes.load_u16_le(p, 6)))))
@@ -90,7 +102,7 @@ priv fn report(mut rx: Receiver, group: u8, p: [u8], now: u64) -> Option<Event> 
             return .Some(.Battery { percent: p[6], millivolts: mv })
         }
         rx.status.fault = .Some(.InvalidReport)
-    } else if group == 120 && (p[0] & 0x7f) != 0x52 && p[7] != 0 {
+    } else if group == 120 && (p[0] & 0x7f) != 0x52 {
         return .Some(.Heart { bpm: p[7] })
     } else if group == 11 && p[0] == 0x10 {
         let cadence_rpm: Option<u8> = if p[3] == 255 { .None } else { .Some(p[3]) }
@@ -100,7 +112,7 @@ priv fn report(mut rx: Receiver, group: u8, p: [u8], now: u64) -> Option<Event> 
     } else if group == 121 || group == 123 {
         let cadence_rpm: Option<u16> = if group == 121 { rx.combined.receive(p, now) } else { .None }
         return .Some(.Wheel {
-            count: std.bytes.load_u16_le(p, 6),
+            count: std.bytes.load_u16_le(p, 6), combined: group == 121,
             ticks: std.bytes.load_u16_le(p, 4),
             cadence_rpm,
         })

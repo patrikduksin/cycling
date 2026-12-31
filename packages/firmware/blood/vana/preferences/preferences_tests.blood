@@ -25,6 +25,25 @@ test "Rust settings retain the display and distinguish a chosen wheel from the d
     assert d.status == .Current && !d.day && d.auto_pause && d.sounds && !d.wheel_set && d.wheel_mm == 2136
 }
 
+test "only current settings select the highest-priority explicit sensor of each type" {
+    let app = CHOSEN
+    app[6] = 11
+    app[11] = 11
+    let saved = decode(payload(app)).saved
+    assert saved.active(120) == .None
+    let assert .Some(power) = saved.active(11)
+    assert power.number == 7 && power.transmission == 5
+    app[15] = 1
+    app[10] = 0
+    let assert .Some(promoted) = decode(payload(app)).saved.active(11)
+    assert promoted.number == 0x1234 && promoted.transmission == 1
+    for offset in [0u64, 6, 9, 15] {
+        let bad = app
+        bad[offset] = 0
+        assert decode(payload(bad)).saved.active(11) == .None
+    }
+}
+
 test "foreign shell, padding and bounds reject the envelope, invalid app keeps only shell" {
     let p = payload(b"")
     assert decode(p).status == .ShellOnly

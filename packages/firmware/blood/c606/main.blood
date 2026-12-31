@@ -115,7 +115,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             wifi: vana.wifi.Scan.new(),
             lines: vana.console.Lines.new(),
             transfer: vana.transfer.Session.new(),
-            link: vana.companion.Link.new(uptime_us() / 1000),
+            link: vana.companion.Link.new(uptime_us() / 1000, settings.saved),
             settings_from: settings.status,
             harness: vana.harness.Harness.new(Board.random(), capture),
             ports, buttons, touch_ok, panel,

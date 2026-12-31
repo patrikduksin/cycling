@@ -87,8 +87,8 @@ priv fn receive(mut app: vana.app.App, mut link: vana.companion.Link, now: u64, 
     needs { vana.app.Storage } fails { vana.app.MediaError } {
     for byte in bytes {
         link.push(now, byte)
-        while link.next() is .Some(report) {
-            match app.companion(now, report) {
+        while app.next_report(mut link, now) is .Some(delivery) {
+            match delivery {
                 .Drive(event) => advance(mut app, now, event, injected)?,
                 .Restart => return true,
                 .Idle => {},
@@ -99,12 +99,23 @@ priv fn receive(mut app: vana.app.App, mut link: vana.companion.Link, now: u64, 
     false
 }
 
+priv fn replay_link(now: u64) -> vana.companion.Link {
+    let saved = vana.companion.Saved.new()
+    let profiles: [u8; 5] = [11, 120, 121, 122, 123]
+    for i in 0..profiles.len() {
+        saved.remember(i.to_u8(), .{ device_type: profiles[i], number: 0x1234, transmission: 5 })
+    }
+    let link = vana.companion.Link.new(now, saved)
+    if link.poll(now).is_some() { link.submitted(now, true) }
+    link
+}
+
 priv fn replay(mut app: vana.app.App, text: str, quiet: bool = false) -> Capture
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write }
     fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
     let injected = false
     let now: u64 = 0
-    let link = vana.companion.Link.new(now)
+    let link = replay_link(now)
     let number: u64 = 0
     let previous: u64 = 0
     let pending: Vec<u64> = []
@@ -147,7 +158,7 @@ priv fn replay(mut app: vana.app.App, text: str, quiet: bool = false) -> Capture
                 fail Bad { reason: "line $number: unused write fault before BOOT" }
             }
             app = vana.app.App.mount(at)?
-            link = vana.companion.Link.new(at)
+            link = replay_link(at)
             injected = false
             continue
         }
@@ -167,6 +178,13 @@ priv fn replay(mut app: vana.app.App, text: str, quiet: bool = false) -> Capture
             "RX LOSS" => {
                 link.loss(now)
                 advance(mut app, now, .Sensor(.Loss), injected)?
+            },
+            _ if command.starts_with("ANT CONNECT ") || command.starts_with("ANT DISCONNECT ") => {
+                let reply = app.ant_command(mut link, command, now)
+                if reply.status != "OK" { fail Bad { reason: "line $number: $command: ${reply.status}" } }
+                if link.poll(now).is_none() { fail Bad { reason: "line $number: companion busy" } }
+                link.submitted(now, true)
+                advance(mut app, now, .Tick, injected)?
             },
             _ if std.text.starts_with(command, "NMEA ") => {
                 let sentence = std.text.strip_prefix(command, "NMEA ") ?? ""

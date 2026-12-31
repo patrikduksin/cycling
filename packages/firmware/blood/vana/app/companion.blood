@@ -3,6 +3,51 @@ namespace vana.app
 @derive(Copy)
 pub enum Delivery { Idle, Drive(Event), Restart }
 
+priv struct Ant {
+    priv heart: Gauge = Gauge {},
+    priv power: Gauge = Gauge {},
+    priv pedal: Gauge = Gauge {},
+    priv combined: Gauge = Gauge {},
+    priv meter: Gauge = Gauge {},
+}
+
+priv fn recent(gauge: Gauge, now: u64) -> Option<u16> {
+    if now.saturating_sub(gauge.measured_at) <= 3000 { gauge.value } else { .None }
+}
+
+priv fn ant_cadence(ant: Ant, now: u64) -> Option<u16> {
+    if recent(ant.pedal, now) is .Some(rpm) { return .Some(rpm) }
+    if recent(ant.combined, now) is .Some(rpm) { return .Some(rpm) }
+    recent(ant.meter, now)
+}
+
+priv fn invalidate(mut app: App, mut link: vana.companion.Link) {
+    if !link.channels_changed() { return }
+    if !link.owns(11) {
+        app.ant.power = Gauge {}
+        app.ant.meter = Gauge {}
+    }
+    if !link.owns(120) { app.ant.heart = Gauge {} }
+    if !link.owns(121) {
+        app.ant.combined = Gauge {}
+        app.sensors.forget_wheel(true)
+    }
+    if !link.owns(122) { app.ant.pedal = Gauge {} }
+    if !link.owns(123) { app.sensors.forget_wheel(false) }
+}
+
+pub fn App.ant_command(mut app: App, mut link: vana.companion.Link, text: str, now: u64) -> vana.console.Reply {
+    let response = link.ant_command(text, now)
+    invalidate(mut app, mut link)
+    response
+}
+
+pub fn App.next_report(mut app: App, mut link: vana.companion.Link, now: u64) -> Option<Delivery> {
+    let event = link.next()
+    invalidate(mut app, mut link)
+    .Some(app.companion(now, event?))
+}
+
 /// Check the emergency hold before wake, debounce or transfer suppression.
 pub fn App.companion(mut app: App, now: u64, event: vana.companion.Event) -> Delivery {
     match event {
@@ -17,15 +62,23 @@ pub fn App.companion(mut app: App, now: u64, event: vana.companion.Event) -> Del
             let _ = app.input(now, .Sensor(report))
             .Idle
         },
-        .Heart { bpm } => .Drive(.Heart(bpm.to_u16())),
+        .Heart { bpm } => {
+            app.ant.heart = Gauge { value: if bpm == 0 { .None } else { .Some(bpm.to_u16()) }, measured_at: now }
+            .Drive(.Tick)
+        },
         .Power { watts, cadence_rpm } => {
-            if cadence_rpm is .Some(rpm) { let _ = app.input(now, .Cadence(rpm.to_u16())) }
-            .Drive(.Power(watts))
+            app.ant.power = Gauge { value: if watts == 65535 { .None } else { .Some(watts) }, measured_at: now }
+            app.ant.meter = Gauge { value: cadence_rpm.map { move rpm => rpm.to_u16() }, measured_at: now }
+            .Drive(.Tick)
         },
-        .Wheel { count, ticks, cadence_rpm } => {
-            if cadence_rpm is .Some(rpm) { let _ = app.input(now, .Cadence(rpm)) }
-            .Drive(.Revolution { count, ticks })
+        .Wheel { count, ticks, cadence_rpm, combined } => {
+            if cadence_rpm is .Some(rpm) { app.ant.combined = Gauge { value: .Some(rpm), measured_at: now } }
+            app.sensors.ant_wheel(now, count, ticks, app.wheel_mm, combined)
+            .Drive(.Tick)
         },
-        .Cadence { rpm } => .Drive(.Cadence(rpm)),
+        .Cadence { rpm } => {
+            app.ant.pedal = Gauge { value: .Some(rpm), measured_at: now }
+            .Drive(.Tick)
+        },
     }
 }

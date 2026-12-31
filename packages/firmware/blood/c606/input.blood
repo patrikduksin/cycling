@@ -21,8 +21,8 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Sto
         device.rx_bytes = device.rx_bytes.saturating_add(n.to_u64())
         for i in 0..n.to_u64() {
             device.link.push(now, bytes[i])
-            while device.link.next() is .Some(report) {
-                match device.app.companion(now, report) {
+            while device.app.next_report(mut device.link, now) is .Some(delivery) {
+                match delivery {
                     .Drive(event) => drive(mut device, now, event),
                     .Restart => Board.restart(),
                     .Idle => {},

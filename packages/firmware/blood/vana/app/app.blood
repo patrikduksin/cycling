@@ -42,6 +42,7 @@ pub struct App {
     priv heart: Gauge = Gauge {},
     priv cadence: Gauge = Gauge {},
     priv power: Gauge = Gauge {},
+    priv ant: Ant = Ant {},
     priv battery: vana.battery.Monitor = vana.battery.Monitor.new(),
     priv pressure: Option<(u64, vana.sensors.Pressure)> = .None,
     priv ambient: Option<(u64, u16)> = .None,
@@ -100,12 +101,14 @@ pub fn App.error(app: App) -> Option<MediaError> { app.fault }
 pub fn App.light(app: App) -> bool { app.light }
 
 pub fn App.heart(app: App) -> Option<u16> {
+    if recent(app.ant.heart, app.last_ms) is .Some(bpm) { return .Some(bpm) }
     if app.sensors.heart(app.last_ms) is .Some(bpm) { return .Some(bpm) }
     app.heart.at(app.last_ms)
 }
 
 priv fn cadence_tenths(app: App) -> Option<u16> {
     if app.sensors.cadence_tenths(app.last_ms) is .Some(rate) { return .Some(rate) }
+    if ant_cadence(app.ant, app.last_ms) is .Some(rpm) { return .Some(rpm * 10) }
     let rpm = app.cadence.at(app.last_ms)?
     .Some(rpm.saturating_mul(10))
 }
@@ -115,7 +118,10 @@ pub fn App.cadence(app: App) -> Option<u16> {
     .Some(((rate.to_u32() + 5) / 10).to_u16())
 }
 
-pub fn App.power(app: App) -> Option<u16> { app.power.at(app.last_ms) }
+pub fn App.power(app: App) -> Option<u16> {
+    if recent(app.ant.power, app.last_ms) is .Some(watts) { return .Some(watts) }
+    app.power.at(app.last_ms)
+}
 
 priv fn set_clock(mut app: App, now: u64, utc: u64) {
     app.ride.sync_clock(now, utc)
@@ -175,6 +181,9 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
             .Pressure(value) => app.pressure = value.map { move p => (now, p) },
             .Ambient(value) => app.ambient = value.map { move light => (now, light) },
             .Loss => {
+                app.ant = Ant {}
+                app.sensors.forget_wheel(false)
+                app.sensors.forget_wheel(true)
                 app.switches.loss(now)
                 app.hold.loss()
                 app.pressure = .None

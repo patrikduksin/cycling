@@ -59,7 +59,10 @@ priv fn ownership_agrees(trace: ChannelTrace, hide_loss: bool) -> bool {
                 c.control(now, OPENED)
                 if sent && now < 10000 { acknowledged = true }
             },
-            .Foreign => c.control(now, [0x17, 120, 0x34, 0x13, 5, 3, 0, 0]),
+            .Foreign => {
+                c.control(now, [0x17, 120, 0x34, 0x13, 5, 3, 0, 0])
+                if acknowledged { revoked = true }
+            },
             .Close => {
                 c.control(now, CLOSED)
                 revoked = true

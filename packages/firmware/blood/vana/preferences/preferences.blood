@@ -5,7 +5,7 @@ namespace vana.preferences
 @derive(Copy, Eq, Show)
 pub enum Status { Empty, Interrupted, Foreign, ReadError, ShellOnly, ForeignApp, Current }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq)
 pub struct Settings {
     pub status: Status = .Empty,
     pub brightness: u8 = 100,
@@ -19,6 +19,7 @@ pub struct Settings {
     pub wheel_mm: u16 = 2136,
     pub wheel_set: bool = false,
     pub manual: bool = false,
+    pub saved: vana.companion.Saved = vana.companion.Saved.new(),
 }
 
 priv fn zero(bytes: [u8]) -> bool { std.slice.all(bytes, { b => b == 0 }) }
@@ -89,6 +90,12 @@ priv fn decode(p: [u8]) -> Settings {
     result.status = .Current
     result.ftp_watts = std.bytes.load_u16_le(app, 1)
     result.lthr_bpm = std.bytes.load_u16_le(app, 3)
+    for i in 0..app[5].to_u64() {
+        let at = 6 + 5 * i
+        result.saved.remember(app[at + 4], .{
+            device_type: app[at], number: std.bytes.load_u16_le(app, at + 1), transmission: app[at + 3],
+        })
+    }
     result.day = o[11] == 1
     result.auto_pause = (o[0] & 1) != 0
     result.sounds = (o[0] & 2) != 0

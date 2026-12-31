@@ -42,7 +42,7 @@ priv struct Replay {
     priv sampled_ms: u64 = 0,
 }
 
-priv fn summary(b: [u8], terminal: bool, strict: bool) -> (Summary, Totals) fails { Error } {
+priv fn summary(b: [u8], terminal: bool, mode: MountMode) -> (Summary, Totals) fails { Error } {
     let flags = b[5]
     let ride_id = std.bytes.load_u32_le(b, 0)
     if ride_id == 0 || b[4] != 2 || (flags & 16) != 0 || (flags & 96) == 96
@@ -58,7 +58,7 @@ priv fn summary(b: [u8], terminal: bool, strict: bool) -> (Summary, Totals) fail
         distance_mm: if (flags & 2) != 0 { .Some(std.bytes.load_u64_le(b, 24)) } else { .None },
         recovered: (flags & 32) != 0, full: (flags & 64) != 0, gap: (flags & 128) != 0,
     }
-    if strict {
+    if mode == .Append {
         let canonical: [u8; 72] = [0; 72]
         encode_summary(ride, totals, ride.active_ms, terminal, mut canonical)
         if ride.gap || canonical[..] != b || totals.heart.sum > totals.heart.count.to_u64() * 65535
@@ -71,7 +71,7 @@ priv fn following(ride_id: u32) -> u32 {
     if ride_id == std.u32.MAX { 1 } else { ride_id + 1 }
 }
 
-priv fn resume(b: [u8], data: u32, current: Epoch, head: u32, strict: bool) -> Replay fails { Error } {
+priv fn resume(b: [u8], data: u32, current: Epoch, head: u32, mode: MountMode) -> Replay fails { Error } {
     let count = b[2].to_u64()
     let next_id = std.bytes.load_u32_le(b, 12)
     let rides = std.bytes.load_u16_le(b, 16).to_u32()
@@ -81,7 +81,7 @@ priv fn resume(b: [u8], data: u32, current: Epoch, head: u32, strict: bool) -> R
         || std.bytes.load_u64_le(b, 4) != head.to_u64() || next_id == 0
         || !zero(b[18..20]) || valid != std.num.min(head, 65535) || !zero(b[22..24])
         || rides * 2 > head || !zero(b[112 + 72 * count..400]) { fail .Corrupt }
-    if strict && ((b[1] & 4) != 0 || (rides < 65535 && next_id != rides + 1 + (b[1] & 1).to_u32())) {
+    if mode == .Append && ((b[1] & 4) != 0 || (rides < 65535 && next_id != rides + 1 + (b[1] & 1).to_u32())) {
         fail .Corrupt
     }
     let scan = Replay {
@@ -95,13 +95,13 @@ priv fn resume(b: [u8], data: u32, current: Epoch, head: u32, strict: bool) -> R
     let latest: u32 = 0
     for i in 0..count {
         let at = 112 + i * 72
-        let (completed, _) = summary(b[at..at + 72], true, strict)?
+        let (completed, _) = summary(b[at..at + 72], true, mode)?
         if latest != 0 && completed.ride_id != following(latest) { fail .Corrupt }
         latest = completed.ride_id
         scan.catalog.last = .Some(completed)
     }
     if (b[1] & 1) != 0 {
-        let (ride, totals) = summary(b[40..112], false, strict)?
+        let (ride, totals) = summary(b[40..112], false, mode)?
         scan.totals = totals
         scan.sampled_ms = ride.active_ms
         ride.active_ms = std.bytes.load_u64_le(b, 32)

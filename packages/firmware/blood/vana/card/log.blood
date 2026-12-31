@@ -5,18 +5,21 @@ priv const RING: u64 = 8
 priv const REPLAY: u32 = 32
 
 @derive(Copy, Eq)
+priv enum MountMode { Read, Append }
+
+@derive(Copy, Eq)
 priv struct Epoch {
     priv store: u64,
     priv generation: u64,
     priv capacity: u32,
 }
 
-priv fn epoch(rides: Extent, strict: bool, mut b: [u8]) -> Epoch needs { Blocks } fails { Error } {
+priv fn epoch(rides: Extent, mode: MountMode, mut b: [u8]) -> Epoch needs { Blocks } fails { Error } {
     let best: Option<Epoch> = .None
     for i in 0..2 {
         Blocks.read(rides.start + i.to_u32(), mut b)?
         if b[0..4] != b"SLOG" || b[4] != 1 || !sealed(b) {
-            if strict { fail .Corrupt }
+            if mode == .Append { fail .Corrupt }
             continue
         }
         let store = std.bytes.load_u64_le(b, 8)
@@ -27,9 +30,9 @@ priv fn epoch(rides: Extent, strict: bool, mut b: [u8]) -> Epoch needs { Blocks 
             || std.bytes.load_u64_le(b, 48) != DATA.to_u64()
             || std.bytes.load_u32_le(b, 56).to_u64() != RING { fail .Foreign }
         let copy = Epoch { store, generation: std.bytes.load_u64_le(b, 16), capacity: capacity.to_u32() }
-        if strict && (copy.generation == 0 || !zero(b[60..508])) { fail .Corrupt }
+        if mode == .Append && (copy.generation == 0 || !zero(b[60..508])) { fail .Corrupt }
         if best is .Some(previous) {
-            if strict && previous != copy { fail .Corrupt }
+            if mode == .Append && previous != copy { fail .Corrupt }
             if previous.generation > copy.generation { continue }
             if previous.generation == copy.generation && previous != copy { fail .Corrupt }
         }
@@ -49,7 +52,7 @@ priv struct Checkpoint {
     priv head: u32 = 0,
 }
 
-priv fn checkpoint(rides: Extent, current: Epoch, strict: bool, mut b: [u8]) -> Checkpoint needs { Blocks } fails { Error } {
+priv fn checkpoint(rides: Extent, current: Epoch, mode: MountMode, mut b: [u8]) -> Checkpoint needs { Blocks } fails { Error } {
     let ring: [Checkpoint; 8] = [Checkpoint {}; 8]
     let newest: u64 = 0
     for i in 0..RING {
@@ -59,9 +62,9 @@ priv fn checkpoint(rides: Extent, current: Epoch, strict: bool, mut b: [u8]) -> 
         let head = std.bytes.load_u64_le(b, 24)
         if b[4] != 2 || b[5] != 2 || std.bytes.load_u16_le(b, 6) != 400 || sequence % RING != i
             || head > current.capacity.to_u64() { fail .Corrupt }
-        if strict {
+        if mode == .Append {
             if !zero(b[432..508]) { fail .Corrupt }
-            let _ = resume(b[32..432], rides.start + DATA, current, head.to_u32(), true)?
+            let _ = resume(b[32..432], rides.start + DATA, current, head.to_u32(), mode)?
         }
         ring[i] = Checkpoint { sequence, head: head.to_u32() }
         newest = std.num.max(newest, sequence)
@@ -69,8 +72,8 @@ priv fn checkpoint(rides: Extent, current: Epoch, strict: bool, mut b: [u8]) -> 
     if newest < RING { fail .Corrupt }
     let best = ring[newest % RING]
     let later = best.head
-    let span = if strict { RING } else { RING - 1 }
-    for age in 1..span {
+    let required = match mode { .Read => RING - 1, .Append => RING }
+    for age in 1..required {
         let earlier = ring[(newest - age) % RING]
         if earlier.sequence != newest - age || earlier.head > later || later - earlier.head > REPLAY {
             fail .Corrupt
@@ -120,29 +123,33 @@ priv fn boundary(scan: Replay, saved: Checkpoint, mut b: [u8]) needs { Blocks } 
 /// the selected checkpoint, then two checkpoint intervals. A hole with
 /// later records or a missing intervening checkpoint is never a clean end.
 pub fn inspect() -> Catalog needs { Blocks } fails { Error } {
-    let log = mount(false)?
+    let log = mount(.Read)?
     log.scan.catalog
 }
 
-priv fn mount(strict: bool) -> Log needs { Blocks } fails { Error } {
-    let rides = volume(strict)?
+priv fn probe_end(head: u32, capacity: u32) -> u32 {
+    std.num.min(capacity, head.saturating_add(2 * REPLAY))
+}
+
+priv fn mount(mode: MountMode) -> Log needs { Blocks } fails { Error } {
+    let rides = volume(mode)?
     let b: [u8; 512] = [0; 512]
-    let current = epoch(rides, strict, mut b)?
-    let saved = checkpoint(rides, current, strict, mut b)?
-    let scan = resume(b[32..432], rides.start + DATA, current, saved.head, strict)?
-    if strict { boundary(scan, saved, mut b)? }
-    let reach = std.num.min(current.capacity - saved.head, 2 * REPLAY)
+    let current = epoch(rides, mode, mut b)?
+    let saved = checkpoint(rides, current, mode, mut b)?
+    let scan = resume(b[32..432], rides.start + DATA, current, saved.head, mode)?
+    if mode == .Append { boundary(scan, saved, mut b)? }
+    let end = probe_end(saved.head, current.capacity)
     let target: Option<u32> = .None
-    for offset in 0..reach.to_u64() {
+    for offset in 0..(end - saved.head).to_u64() {
         let index = saved.head + offset.to_u32()
         let .Some(entry) = record(scan.catalog, index, mut b)? else {
-            if strict {
-                check_free(b, index, current, saved)?
+            if mode == .Append {
+                check_free(b, index, scan.catalog, saved)?
                 if index == scan.catalog.slots { target = .Some(std.hash.crc32c(b)) }
             }
             continue
         }
-        if strict && !zero(b[288..508]) { fail .Corrupt }
+        if mode == .Append && !zero(b[288..508]) { fail .Corrupt }
         if index != scan.catalog.slots || offset >= REPLAY.to_u64()
             || std.bytes.load_u64_le(b, 24) != saved.sequence { fail .Corrupt }
         accept(mut scan, entry)?
@@ -150,7 +157,7 @@ priv fn mount(strict: bool) -> Log needs { Blocks } fails { Error } {
     }
     scan.catalog.limit = scan.catalog.slots
     scan.catalog.sectors = rides.sectors
-    Log { scan, saved, target, checked: saved.head + reach }
+    Log { scan, saved, target, checked: end }
 }
 
 /// Read one zero-based, committed 256-byte slot. No bytes escape on error.

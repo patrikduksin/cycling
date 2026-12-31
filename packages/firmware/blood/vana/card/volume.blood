@@ -53,7 +53,7 @@ priv fn table(b: [u8], size_in_sectors: u64) -> Option<Table> fails { Error } {
     .Some(result)
 }
 
-priv fn volume(strict: bool) -> Extent needs { Blocks } fails { Error } {
+priv fn volume(mode: MountMode) -> Extent needs { Blocks } fails { Error } {
     let size_in_sectors = Blocks.sectors().to_u64()
     if size_in_sectors < 2 { fail .Range }
     let a: [u8; 512] = [0; 512]
@@ -62,7 +62,7 @@ priv fn volume(strict: bool) -> Extent needs { Blocks } fails { Error } {
     Blocks.read(1, mut b)?
     let first = table(a, size_in_sectors)?
     let second = table(b, size_in_sectors)?
-    if strict && (a != b || std.bytes.load_u64_le(a, 24) == 0
+    if mode == .Append && (a != b || std.bytes.load_u64_le(a, 24) == 0
         || std.bytes.load_u64_le(a, 32) != size_in_sectors) { fail .Corrupt }
     let chosen = match (first, second) {
         (.Some(x), .Some(y)) => {

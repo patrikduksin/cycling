@@ -161,6 +161,16 @@ test "Rust fixture continues through a periodic checkpoint, reboot and ring wrap
     }
 }
 
+test "blank sectors below the replayed tail are never free" {
+    provide { Memory } {
+        let log = Log.open()?
+        let blank: [u8; 512] = [0; 512]
+        assert log.saved.head < log.slots()
+        let assert .Err(.Corrupt) = try check_free(blank, log.slots() - 1, log.scan.catalog, log.saved)
+        check_free(blank, log.slots(), log.scan.catalog, log.saved)?
+    }
+}
+
 test "writer refuses damaged replicas and a newly occupied target" {
     for sector in [0u32, 1, 2, 3, 4, 7, 8, 23, 24] {
         provide { Memory } {

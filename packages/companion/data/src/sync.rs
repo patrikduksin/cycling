@@ -36,7 +36,7 @@ pub enum RideEntry {
         recorded: bool,
         #[serde(default)]
         owner: Option<String>,
-        /// The device did not confirm the receipt: asked again from then.
+        /// Retry the receipt if present, otherwise pull the replacement export.
         #[serde(default)]
         retry: Option<Backoff>,
     },
@@ -44,9 +44,31 @@ pub enum RideEntry {
     /// once its backoff ends, however often that takes. A skip an earlier
     /// build kept reads as one of these.
     #[serde(alias = "skipped")]
-    Waiting(Backoff),
+    Waiting {
+        #[serde(flatten)]
+        backoff: Backoff,
+        #[serde(default)]
+        owner: Option<String>,
+    },
     /// The device refuses it for good (422: `no_clock`, `empty`, `bad_clock`).
     Refused { why: String },
+}
+
+impl RideEntry {
+    pub fn owner(&self) -> Option<&str> {
+        match self {
+            Self::Kept { owner, .. } | Self::Waiting { owner, .. } => owner.as_deref(),
+            Self::Refused { .. } => None,
+        }
+    }
+
+    fn pull_retry(&self) -> Option<&Backoff> {
+        match self {
+            Self::Waiting { backoff, .. } => Some(backoff),
+            Self::Kept { confirm: None, retry, .. } => retry.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 /// What failed a ride, for the Device line.
@@ -216,7 +238,7 @@ impl Manifest {
         let name = ride_name(ride);
         let bare = ride_name(&Listed { start: None, ..ride.clone() });
         match (self.rides.contains_key(&name), self.rides.get(&bare)) {
-            (false, Some(RideEntry::Kept { .. })) => bare,
+            (false, Some(RideEntry::Kept { .. } | RideEntry::Waiting { .. })) => bare,
             _ => name,
         }
     }
@@ -233,12 +255,14 @@ impl Manifest {
             let pull = RideWork::Pull { ride: l.clone(), name: name.clone() };
             match self.rides.get(&name) {
                 None => pulls.push(pull),
-                Some(RideEntry::Waiting(b)) if b.fault == Fault::Cut && (shown || b.due(now_ms)) => last.push(pull),
-                Some(RideEntry::Waiting(b)) if b.fault != Fault::Cut && b.due(now_ms) => pulls.push(pull),
                 Some(RideEntry::Kept { confirm: Some(r), retry, .. }) if retry.as_ref().is_none_or(|b| b.due(now_ms)) => {
                     confirms.push(RideWork::Confirm { id: l.id.clone(), name, receipt: *r })
                 }
-                Some(RideEntry::Waiting(_) | RideEntry::Kept { .. } | RideEntry::Refused { .. }) => {}
+                Some(entry) => match entry.pull_retry() {
+                    Some(b) if b.fault == Fault::Cut && (shown || b.due(now_ms)) => last.push(pull),
+                    Some(b) if b.fault != Fault::Cut && b.due(now_ms) => pulls.push(pull),
+                    _ => {}
+                },
             }
         }
         confirms.extend(pulls);
@@ -248,7 +272,7 @@ impl Manifest {
     /// A complete list no longer has these rides: nothing of theirs is left to wait for.
     pub fn forget_unlisted(&mut self, listed: &[Listed]) {
         let names: std::collections::HashSet<String> = listed.iter().map(|l| self.name_of(l)).collect();
-        self.rides.retain(|name, r| names.contains(name) || !matches!(r, RideEntry::Waiting(_)));
+        self.rides.retain(|name, r| names.contains(name) || !matches!(r, RideEntry::Waiting { .. }));
         for (name, r) in &mut self.rides {
             if let RideEntry::Kept { confirm, retry, .. } = r {
                 if !names.contains(name) {
@@ -264,8 +288,7 @@ impl Manifest {
         self.rides
             .values()
             .filter_map(|r| match r {
-                RideEntry::Waiting(b) => Some(b),
-                RideEntry::Kept { confirm: Some(_), retry: Some(b), .. } => Some(b),
+                RideEntry::Waiting { backoff: b, .. } | RideEntry::Kept { retry: Some(b), .. } => Some(b),
                 _ => None,
             })
             .min_by(|a, b| a.next_ms.total_cmp(&b.next_ms))
@@ -279,7 +302,24 @@ impl Manifest {
 
     /// A ride a wake cut short waits for the app.
     pub fn cut_ride(&self) -> bool {
-        self.rides.values().any(|r| matches!(r, RideEntry::Waiting(b) if b.fault == Fault::Cut))
+        self.rides.values().filter_map(RideEntry::pull_retry).any(|b| b.fault == Fault::Cut)
+    }
+
+    pub fn retry_pull(&mut self, name: String, rider: Option<String>, fault: Fault, why: String, now_ms: f64) -> u32 {
+        let entry = self.rides.get(&name);
+        let previous = entry.and_then(RideEntry::pull_retry);
+        let backoff = match fault {
+            Fault::Cut => Backoff::cut(previous, why, now_ms),
+            _ => Backoff::after(previous, fault, why, now_ms),
+        };
+        let attempts = backoff.attempts;
+        let owner = entry.and_then(RideEntry::owner).map(str::to_owned).or(rider);
+        if let Some(RideEntry::Kept { retry, .. }) = self.rides.get_mut(&name) {
+            *retry = Some(backoff);
+        } else {
+            self.rides.insert(name, RideEntry::Waiting { backoff, owner });
+        }
+        attempts
     }
 
     pub fn bind(&mut self, rider: &crate::state::Account) -> bool {
@@ -347,10 +387,34 @@ pub fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-/// A FIT file's CRC trailer: its last two bytes, little-endian.
-pub fn fit_crc(fit: &[u8]) -> Option<u16> {
-    match fit {
-        [.., lo, hi] if fit.len() >= 14 => Some(u16::from_le_bytes([*lo, *hi])),
-        _ => None,
+fn fit_crc16(bytes: &[u8]) -> u16 {
+    const TABLE: [u16; 16] = [
+        0x0000, 0xcc01, 0xd801, 0x1400, 0xf001, 0x3c00, 0x2800, 0xe401,
+        0xa001, 0x6c00, 0x7800, 0xb401, 0x5000, 0x9c01, 0x8801, 0x4400,
+    ];
+    let mut crc = 0u16;
+    for &byte in bytes {
+        crc ^= u16::from(byte);
+        for _ in 0..2 {
+            crc = (crc >> 4) ^ TABLE[usize::from(crc & 15)];
+        }
     }
+    crc
+}
+
+pub fn fit_crc(fit: &[u8]) -> Result<u16, String> {
+    let header = usize::from(fit.first().copied().unwrap_or_default());
+    if !matches!(header, 12 | 14) || fit.len() <= header + 2 || &fit[8..12] != b".FIT" {
+        return Err("invalid FIT header".into());
+    }
+    let size = u32::from_le_bytes(fit[4..8].try_into().unwrap()) as usize;
+    if size != fit.len() - header - 2 {
+        return Err("invalid FIT length".into());
+    }
+    let end = fit.len() - 2;
+    let crc = u16::from_le_bytes([fit[end], fit[end + 1]]);
+    if (header == 14 && fit_crc16(&fit[..header]) != 0) || fit_crc16(&fit[..end]) != crc {
+        return Err("invalid FIT checksum".into());
+    }
+    Ok(crc)
 }

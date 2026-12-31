@@ -545,36 +545,38 @@ impl Vana {
             Step::Ride(RideWork::Pull { ride, name }) => {
                 let (status, head, fit) = match self.http(outcome) {
                     Err(Stop::Lost(why)) => {
-                        let steps = self.cut_ride(name, why.clone());
+                        let rider = self.job(key).rider_at_start.clone();
+                        let steps = self.cut_ride(name, rider, why.clone());
                         return finish_with(self.job(key), steps, Stop::Lost(why));
                     }
                     reply => reply?,
                 };
                 match status {
-                    200 => match device::saved(&head, fit.len() as u64).map(|()| fit_crc(&fit)) {
-                        Ok(Some(crc)) => {
+                    200 => match device::saved(&head, fit.len() as u64).and_then(|()| fit_crc(&fit)) {
+                        Ok(crc) => {
                             let confirm = header(&head, "X-Receipt").and_then(|r| r.parse().ok()).map(|receipt| Receipt { receipt, crc });
                             then.push(Step::KeepFit { name, id: ride.id, confirm, fit });
                         }
-                        Ok(None) => then.extend(self.refuse_ride(name, "empty".into())),
-                        Err(why) => then.extend(self.wait_ride(name, Fault::Download, why)),
+                        Err(why) => then.extend(self.wait_ride(key, name, Fault::Download, why)),
                     },
                     409 => self.companion.link.progress(|r| r.done += 1),
                     // The device's word that the ride will never export.
                     422 => then.extend(self.refuse_ride(name, refusal(422, &fit))),
-                    s => then.extend(self.wait_ride(name, Fault::Device, refusal(s, &fit))),
+                    s => then.extend(self.wait_ride(key, name, Fault::Device, refusal(s, &fit))),
                 }
             }
             Step::KeepFit { id, name, confirm, .. } => {
                 // Backed off, so a full phone does not download the ride every
                 // pass; the others still come, and the pass still acks.
                 if let Err(why) = storage_reply(outcome) {
-                    then.extend(self.wait_ride(name, Fault::Storage, why.clone()));
+                    then.extend(self.wait_ride(key, name, Fault::Storage, why.clone()));
                     self.job(key).fault(Problem::Storage(why));
                     self.job(key).then(then);
                     return Ok(());
                 }
-                let owner = self.job(key).rider_at_start.clone().or_else(|| self.companion.rider.as_ref().map(|r| r.id.clone()));
+                let owner = self.manifest().rides.get(&name).and_then(RideEntry::owner).map(str::to_owned)
+                    .or_else(|| self.job(key).rider_at_start.clone())
+                    .or_else(|| self.companion.rider.as_ref().map(|r| r.id.clone()));
                 let send = self.companion.rider.as_ref().is_some_and(|r| Some(&r.id) == owner.as_ref());
                 let login_id = self.manifest().login_id.clone();
                 self.manifest().rides.insert(name.clone(), RideEntry::Kept { id: id.clone(), confirm, owner, recorded: false, retry: None });
@@ -607,7 +609,10 @@ impl Vana {
                     }
                     // Another export since: the next pass downloads it again.
                     409 => {
-                        manifest.rides.remove(&name);
+                        if let Some(RideEntry::Kept { confirm, retry, .. }) = manifest.rides.get_mut(&name) {
+                            *confirm = None;
+                            *retry = Some(Backoff { fault: Fault::Receipt, why: refusal(409, &body), attempts: 0, next_ms: 0.0 });
+                        }
                         self.job(key).incomplete = true;
                     }
                     // Not confirmed: asked again once its backoff ends, on the phone's own schedule.
@@ -736,30 +741,18 @@ impl Vana {
 
     /// A ride that failed on the way waits out its backoff, never given up:
     /// without its receipt the device keeps it.
-    fn wait_ride(&mut self, name: String, fault: Fault, why: String) -> Vec<Step> {
+    fn wait_ride(&mut self, key: &str, name: String, fault: Fault, why: String) -> Vec<Step> {
         let now_ms = self.now_ms;
-        let m = self.manifest();
-        let previous = match m.rides.get(&name) {
-            Some(RideEntry::Waiting(b)) => Some(b),
-            _ => None,
-        };
-        let backoff = Backoff::after(previous, fault, why, now_ms);
-        m.rides.insert(name, RideEntry::Waiting(backoff));
+        let rider = self.job(key).rider_at_start.clone();
+        self.manifest().retry_pull(name, rider, fault, why, now_ms);
         self.companion.link.progress(|r| r.done += 1);
         vec![Step::Save]
     }
 
-    /// The channel went under the ride's download, as at a wake's end.
-    fn cut_ride(&mut self, name: String, why: String) -> Vec<Step> {
+    fn cut_ride(&mut self, name: String, rider: Option<String>, why: String) -> Vec<Step> {
         let now_ms = self.now_ms;
-        let m = self.manifest();
-        let previous = match m.rides.get(&name) {
-            Some(RideEntry::Waiting(b)) => Some(b),
-            _ => None,
-        };
-        let backoff = Backoff::cut(previous, why, now_ms);
-        self.log.note(now_ms, format!("{name} cut short, {} in a row", backoff.attempts));
-        self.manifest().rides.insert(name, RideEntry::Waiting(backoff));
+        let attempts = self.manifest().retry_pull(name.clone(), rider, Fault::Cut, why, now_ms);
+        self.log.note(now_ms, format!("{name} cut short, {attempts} in a row"));
         vec![Step::Save]
     }
 
@@ -769,7 +762,7 @@ impl Vana {
         if !matches!(self.record, Record::Read(_)) {
             return false;
         }
-        self.cut_ride(name.clone(), "the app let the download go".into());
+        self.cut_ride(name.clone(), job.rider_at_start.clone(), "the app let the download go".into());
         true
     }
 

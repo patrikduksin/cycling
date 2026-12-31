@@ -16,11 +16,24 @@ const ALEX: &str = r#"{"id":"alex","name":"Alex","login":"three","token":"alex-s
 const ENDPOINT: &str = "https://cycling.computer/api/phone/rides";
 const NOW_MS: f64 = 1_795_500_720_000.0;
 
-/// A FIT file: a header, `n` bytes of records and a CRC trailer.
-fn fit(n: usize, crc: u16) -> Vec<u8> {
-    let mut f: Vec<u8> = (0..14 + n).map(|i| (i % 251) as u8).collect();
-    f.extend(crc.to_le_bytes());
-    f
+fn fit(n: usize, seed: u16) -> Vec<u8> {
+    fn append_crc(bytes: &mut Vec<u8>) {
+        let mut crc = 0u16;
+        for byte in bytes.iter() {
+            crc ^= u16::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 0 { crc >> 1 } else { (crc >> 1) ^ 0xa001 };
+            }
+        }
+        bytes.extend(crc.to_le_bytes());
+    }
+    let mut bytes = vec![14, 0x10, 0, 0];
+    bytes.extend((n as u32).to_le_bytes());
+    bytes.extend(b".FIT");
+    append_crc(&mut bytes);
+    bytes.extend((0..n).map(|i| ((i + usize::from(seed)) % 251) as u8));
+    append_crc(&mut bytes);
+    bytes
 }
 
 struct Ride {
@@ -572,7 +585,9 @@ fn a_pass_keeps_each_ride_once_confirms_its_receipt_and_uploads_it() {
     let v = phone.near().pass();
     assert_eq!(phone.files["app:/data/ride-ride16-1795400000.fit"], phone.bike.rides[0].fit);
     assert_eq!(phone.files["app:/data/ride-ride17-1795500720.fit"], phone.bike.rides[1].fit);
-    assert_eq!(phone.heard("POST /api/synced?activity=i0-16&receipt=7&crc=48879"), 1, "{:?}", phone.bike.heard);
+    let bytes = &phone.bike.rides[0].fit;
+    let crc = u16::from_le_bytes(bytes[bytes.len() - 2..].try_into().unwrap());
+    assert_eq!(phone.heard(&format!("POST /api/synced?activity=i0-16&receipt=7&crc={crc}")), 1);
     assert_eq!(phone.heard("POST /api/synced"), 1, "a durable ride needs no receipt");
     assert_eq!(kept(&phone.manifest(), "ride16-1795400000"), (None, false));
     assert_eq!(phone.uploads(), ["domain:one:ride16-1795400000", "domain:one:ride17-1795500720"]);
@@ -831,7 +846,7 @@ fn a_ride_the_phone_cannot_save_waits_out_a_backoff_across_a_relaunch_and_is_nev
     // ride is downloaded only once each ends, relaunch or not.
     let mut pulls = 1;
     for (i, wait) in BACKOFF_MS.iter().chain([BACKOFF_MS[3]; 3].iter()).enumerate() {
-        let RideEntry::Waiting(b) = &phone.manifest().rides["ride16-1795400000"] else { panic!("the ride gave up") };
+        let RideEntry::Waiting { backoff: b, .. } = &phone.manifest().rides["ride16-1795400000"] else { panic!("the ride gave up") };
         assert_eq!((b.fault, b.attempts, b.next_ms), (Fault::Storage, i as u32 + 1, phone.clock + wait), "attempt {}", i + 1);
         phone.later(wait - 1000.0).remind().pass();
         if i == 2 {
@@ -863,7 +878,7 @@ fn a_download_cut_short_every_time_waits_and_is_never_skipped() {
     assert_eq!(phone.heard("GET /api/activities/i0-16.fit"), 7);
     assert_eq!(phone.heard("GET /api/activities/f12-17.fit"), 7, "each ride waits on its own, the pass goes on");
     assert!(phone.files.keys().all(|f| !f.ends_with(".fit")), "no partial file is kept");
-    assert!(matches!(&phone.manifest().rides["ride16-1795400000"], RideEntry::Waiting(b) if b.fault == Fault::Download));
+    assert!(matches!(&phone.manifest().rides["ride16-1795400000"], RideEntry::Waiting { backoff: b, .. } if b.fault == Fault::Download));
     phone.bike.cut_fit = false;
     phone.later(BACKOFF_MS[3]).remind().pass();
     assert_eq!(phone.manifest().rides.len(), 2);
@@ -883,7 +898,7 @@ fn a_busy_ride_download_or_receipt_waits_out_a_backoff_and_the_pass_still_acks()
     let mut phone = Phone::new(Bike { fit_busy: 1, ..two_rides() }, true);
     phone.near().pass();
     assert_eq!(phone.heard("GET /api/activities/i0-16.fit"), 1, "busy is a fault the phone waits out, not a wait inside the pass");
-    assert!(matches!(&phone.manifest().rides["ride16-1795400000"], RideEntry::Waiting(b) if b.fault == Fault::Device));
+    assert!(matches!(&phone.manifest().rides["ride16-1795400000"], RideEntry::Waiting { backoff: b, .. } if b.fault == Fault::Device));
     assert_eq!(kept(&phone.manifest(), "ride17-1795500720"), (None, false));
     assert_eq!(phone.bike.acked, Some(phone.bike.revision));
 
@@ -1444,7 +1459,7 @@ fn a_pass_that_ran_its_plan_acks_while_rides_wait_and_wakes_before_the_backoff_c
     phone.near().pass();
     assert_eq!(phone.bike.acked, Some(phone.bike.revision), "the phone did all it can for the revision: rides waiting or not");
     assert!(!phone.reminds(), "so the device stops waking a locked phone");
-    assert!(matches!(phone.manifest().rides["ride16-1795400000"], RideEntry::Waiting(_)), "the ride waits, kept on the device without its receipt");
+    assert!(matches!(phone.manifest().rides["ride16-1795400000"], RideEntry::Waiting { .. }), "the ride waits, kept on the device without its receipt");
 
     let (channels, heard, writes) = (phone.channels(), phone.bike.heard.len(), phone.manifest_writes);
     let last = phone.manifest().last_sync_ms;
@@ -1525,7 +1540,7 @@ fn a_ride_too_long_for_a_wake_goes_last_waits_out_a_backoff_and_comes_once_the_a
     phone.near().pass();
     assert!(phone.op("ack").is_empty(), "a pass cut short acknowledges nothing");
     let cut = |phone: &Phone| match &phone.manifest().rides["ride16-1795400000"] {
-        RideEntry::Waiting(b) if b.fault == Fault::Cut => b.attempts,
+        RideEntry::Waiting { backoff: b, .. } if b.fault == Fault::Cut => b.attempts,
         other => panic!("not cut short: {other:?}"),
     };
     assert_eq!(cut(&phone), 1, "the ride the wake cut short is recorded");
@@ -1611,7 +1626,7 @@ fn a_download_the_runner_let_go_counts_as_cut_short() {
     phone.close_channel();
     phone.remind().pass();
     match &phone.manifest().rides["ride16-1795400000"] {
-        RideEntry::Waiting(b) => assert_eq!((b.fault, b.attempts), (Fault::Cut, 2), "the let-go pull and this pass's cut"),
+        RideEntry::Waiting { backoff: b, .. } => assert_eq!((b.fault, b.attempts), (Fault::Cut, 2), "the let-go pull and this pass's cut"),
         other => panic!("not cut short: {other:?}"),
     }
     assert_eq!(phone.bike.acked, Some(phone.bike.revision));
@@ -1634,7 +1649,7 @@ fn a_screen_that_joins_a_wake_after_its_plan_brings_the_ride_a_wake_cut_short() 
         let outcome = phone.outcome(&request.clone());
         answer = phone.vana.parse(&mut phone.store, "pass", &wake, outcome);
     }
-    assert!(matches!(phone.manifest().rides["ride16-1795400000"], RideEntry::Waiting(_)), "the wake left it to its backoff");
+    assert!(matches!(phone.manifest().rides["ride16-1795400000"], RideEntry::Waiting { .. }), "the wake left it to its backoff");
     phone.shown = true;
     let Ok(Answer::Now(_)) = phone.vana.answer(&mut phone.store, "hold", &[Value::Bool(true)]) else { panic!("joins the pass") };
     phone.drive("pass", &wake, answer).unwrap();
@@ -1792,4 +1807,76 @@ fn an_unexpected_success_status_does_not_confirm_a_fit_upload() {
     use crate::sync::Landing;
     assert_eq!(Landing::of(202), Landing::Failed);
     assert_eq!(Landing::of(204), Landing::Failed);
+}
+
+#[test]
+fn a_rejected_receipt_preserves_the_owner_through_relaunch_and_a_failed_download() {
+    let mut phone = Phone::new(two_rides(), true);
+    phone.bike.confirm_status = Some("409 Conflict");
+    phone.near().pass();
+    phone.bike.confirm_status = None;
+    phone.relaunch();
+    phone.settle("account", &[Value::str(ALEX)]);
+    let posts = phone.posts.len();
+    let transfers = phone.uploads().len();
+    phone.bike.cut_fit = true;
+    phone.remind().pass();
+    phone.relaunch();
+    phone.bike.cut_fit = false;
+    phone.later(BACKOFF_MS[0]).remind().pass();
+    assert_eq!(phone.heard("GET /api/activities/i0-16.fit"), 3);
+    assert_eq!(phone.heard("POST /api/synced"), 2);
+    assert_eq!(phone.uploads().len(), transfers);
+    assert_eq!(phone.posts.len(), posts);
+    assert!(matches!(&phone.manifest().rides["ride16-1795400000"], RideEntry::Kept { owner: Some(owner), .. } if owner == "sam"));
+    phone.settle("account", &[Value::str(SAM_AGAIN)]);
+    phone.settle("upload", &[]);
+    assert!(phone.posts[posts..].contains(&RIDE16.to_owned()));
+}
+
+#[test]
+fn a_corrupt_fit_is_retried_without_releasing_the_device_copy() {
+    let mut phone = Phone::new(two_rides(), true);
+    phone.bike.rides[0].fit[20] ^= 1;
+    phone.near().pass();
+    assert!(!phone.files.contains_key(RIDE16));
+    assert_eq!(phone.heard("POST /api/synced"), 0);
+    assert_eq!(phone.posts, [RIDE17]);
+    phone.bike.rides[0].fit[20] ^= 1;
+    phone.relaunch();
+    phone.later(BACKOFF_MS[0]).pass();
+    assert_eq!(phone.heard("POST /api/synced"), 1);
+    assert_eq!(phone.files[RIDE16], phone.bike.rides[0].fit);
+    assert!(phone.posts.contains(&RIDE16.to_owned()));
+}
+
+#[test]
+fn the_first_failed_pull_also_reserves_the_ride_for_its_rider() {
+    let mut phone = Phone::new(Bike { cut_fit: true, ..two_rides() }, true);
+    phone.near().pass();
+    phone.relaunch();
+    phone.settle("account", &[Value::str(ALEX)]);
+    phone.bike.cut_fit = false;
+    phone.later(BACKOFF_MS[0]).pass();
+    assert_eq!(phone.heard("POST /api/synced"), 1);
+    assert!(phone.uploads().is_empty());
+    assert!(phone.posts.is_empty());
+    phone.settle("account", &[Value::str(SAM_AGAIN)]);
+    phone.settle("upload", &[]);
+    assert_eq!(phone.posts, [RIDE16, RIDE17]);
+}
+
+#[test]
+fn validate_header_size_and_both_fit_checksums() {
+    use super::sync::fit_crc;
+    let valid = fit(64, 1);
+    assert!(fit_crc(&valid).is_ok());
+    for length in 0..valid.len() {
+        assert!(fit_crc(&valid[..length]).is_err());
+    }
+    for i in [0, 4, 8, 12, 14, valid.len() - 1] {
+        let mut damaged = valid.clone();
+        damaged[i] ^= 1;
+        assert!(fit_crc(&damaged).is_err());
+    }
 }

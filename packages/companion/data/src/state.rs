@@ -365,7 +365,7 @@ fn rides(m: &Manifest, rider: Option<&Account>) -> String {
     });
     let kept = visible().count();
     let skipped = m.rides.values().filter(|r| matches!(r, RideEntry::Refused { .. })).count();
-    let waiting = m.rides.values().filter(|r| matches!(r, RideEntry::Waiting(_))).count();
+    let waiting = m.rides.values().filter(|r| matches!(r, RideEntry::Waiting { .. })).count();
     let uploading = visible().filter(|r| matches!(r, RideEntry::Kept { recorded: false, .. })).count();
     let mut parts = Vec::new();
     match kept {

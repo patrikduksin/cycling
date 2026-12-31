@@ -1,7 +1,7 @@
 namespace sim
 
 test "wrapped CSC and wide HR survive replay and journal commit at sensor precision" {
-    provide { CardImage, Memory(16), Screen, std.sys.Stdio.Capture } {
+    provide { CardImage, Memory(16), vana.app.Drives, Screen, std.sys.Stdio.Capture } {
         let app = vana.app.App.empty()
         // 1 turn in 1000 ticks = 61.44 rpm. The display rounds to 61.
         let _ = replay(mut app, "0 BLE CONNECT\n0 BLE HR 23 012c01\n0 BLE CSC 23 03ffffffffe8fdffffe8fd\n1000 BLE CSC 23 0301000000e8010000d001\n1000 ACT\n1010 SHOW\n1100 BLE DISCONNECT\n2100 ACT\n")?
@@ -21,7 +21,7 @@ test "wrapped CSC and wide HR survive replay and journal commit at sensor precis
 }
 
 test "BLE freshness, rejected crank deltas and reconnect never manufacture a reading" {
-    provide { CardImage, Memory(16) } {
+    provide { Memory(16), vana.app.Storage.Ram } {
         let app = vana.app.App.empty()
         step(mut app, 0, .BleLink(true))
         let assert .Some(base) = vana.app.event("BLE CSC 23 0200000000")
@@ -53,7 +53,7 @@ test "BLE freshness, rejected crank deltas and reconnect never manufacture a rea
 }
 
 test "wheel silence expires without a stop and disconnect restores the independent source" {
-    provide { CardImage, Memory(16) } {
+    provide { Memory(16), vana.app.Storage.Ram } {
         let app = vana.app.App.empty()
         let assert .Some(first) = vana.app.event("BLE CSC 23 01000000000000")
         let assert .Some(next) = vana.app.event("BLE CSC 23 01010000000004")
@@ -72,7 +72,7 @@ test "wheel silence expires without a stop and disconnect restores the independe
 }
 
 test "motion loss preserves the heart link and a stationary crank is measured zero" {
-    provide { CardImage, Memory(16) } {
+    provide { Memory(16), vana.app.Storage.Ram } {
         let app = vana.app.App.empty()
         let assert .Some(heart) = vana.app.event("BLE HR 23 0048")
         let assert .Some(first) = vana.app.event("BLE CSC 23 0207000000")

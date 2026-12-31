@@ -43,9 +43,37 @@ pub fn Journal.attach(mut j: Journal) needs { vana.card.Blocks } fails { MediaEr
     j.card = .Some(move log)
 }
 
-pub fn Journal.capacity(j: Journal) -> u32 needs { Slots } {
-    if j.card is .Some(log) { log.capacity() } else { Slots.capacity() }
+pub service Storage {
+    fn capacity(j: Journal) -> u32;
+    fn persist(mut j: Journal, entry: vana.record.Entry) fails { MediaError };
 }
+
+pub layer Storage.Ram: Storage needs { Slots } {
+    fn capacity(j: Journal) -> u32 { if j.on_card() { 0 } else { Slots.capacity() } }
+
+    fn persist(mut j: Journal, entry: vana.record.Entry) fails { MediaError } {
+        if j.on_card() { fail .Busy }
+        program(j.cursor, entry)?
+    }
+}
+
+pub layer Storage.WithCard: Storage needs { Storage, vana.card.Blocks, vana.card.Write } {
+    fn capacity(j: Journal) -> u32 {
+        if j.card is .Some(log) { log.capacity() } else { Storage.capacity(j) }
+    }
+
+    fn persist(mut j: Journal, entry: vana.record.Entry) fails { MediaError } {
+        let .Some(log) = std.mem.replace(mut j.card, .None) else {
+            Storage.persist(mut j, entry)?
+            return
+        }
+        let result = try log.append(entry)
+        j.card = .Some(move log)
+        if result is .Err(error) { fail .Card(error) }
+    }
+}
+
+pub layer Drives = { Storage.Ram, Storage.WithCard }
 
 priv fn erased(bytes: [u8]) -> bool {
     for byte in bytes { if byte != 255 { return false } }
@@ -77,15 +105,7 @@ pub fn Journal.scan() -> (Journal, Option<vana.ride.Summary>) needs { Slots } fa
     (journal, .None)
 }
 
-priv fn persist(mut j: Journal, entry: vana.record.Entry)
-    needs { Slots, vana.card.Blocks, vana.card.Write } fails { MediaError } {
-    if j.card is .Some(mounted) {
-        let log = mounted.clone()
-        log.append(entry) catch { error => fail .Card(error) }
-        j.card = .Some(move log)
-        return
-    }
-    let index = j.cursor
+priv fn program(index: u32, entry: vana.record.Entry) needs { Slots } fails { MediaError } {
     let slot: [u8; 256] = [0; 256]
     let actual: [u8; 256] = [0; 256]
     if !vana.record.encode(entry, mut slot) { fail .Invalid }
@@ -100,12 +120,12 @@ priv fn persist(mut j: Journal, entry: vana.record.Entry)
 }
 
 pub fn Journal.append(mut j: Journal, mark: vana.ride.Mark, summary: vana.ride.Summary,
-                      sample: vana.record.Sample) needs { Slots, vana.card.Blocks, vana.card.Write } fails { MediaError } {
+                      sample: vana.record.Sample) needs { Storage } fails { MediaError } {
     if j.uncertain { fail .Uncertain }
     if j.truncated && mark != .Pause && mark != .Finish { fail .Full }
     let writer = if mark == .Start { vana.record.Writer.new(j.next_id) } else { j.writer.clone() }
     let .Some(writes) = writer.push(mark, summary, sample) else { fail .Invalid }
-    if j.capacity().saturating_sub(j.cursor) < writes.count + writer.reserve() {
+    if Storage.capacity(j).saturating_sub(j.cursor) < writes.count + writer.reserve() {
         if mark == .Sample { j.truncated = true }
         fail .Full
     }
@@ -113,7 +133,7 @@ pub fn Journal.append(mut j: Journal, mark: vana.ride.Mark, summary: vana.ride.S
     for i in 0..writes.count.to_u64() {
         let .Some(entry) = std.mem.replace(mut writes.entries[i], .None) else { fail .Invalid }
         if j.truncated && entry.kind == .Finish { entry.kind = .Full }
-        persist(mut j, entry)?
+        Storage.persist(mut j, entry)?
         j.cursor += 1
     }
     j.uncertain = false

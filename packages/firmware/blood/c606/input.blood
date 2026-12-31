@@ -10,7 +10,7 @@ priv fn button(id: u8) -> Option<vana.app.Event> needs { Board } {
 }
 
 priv fn notify(mut device: Device, now: u64, input: vana.companion.Event)
-    needs { Board, vana.app.Slots, vana.card.Blocks, vana.card.Write } {
+    needs { Board, vana.app.Storage } {
     let event: vana.app.Event = match input {
         .Button { id } => {
             let .Some(mapped) = button(id) else { return }
@@ -36,7 +36,7 @@ priv fn notify(mut device: Device, now: u64, input: vana.companion.Event)
     drive(mut device, now, event)
 }
 
-priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Slots, vana.card.Blocks, vana.card.Write } {
+priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Storage } {
     let bytes: [u8; 256] = [0; 256]
     for _ in 0..8 {
         let n = Board.companion(mut bytes)
@@ -63,7 +63,7 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Slo
     }
 }
 
-priv fn pump_sensors(mut device: Device, now: u64) needs { Board, vana.app.Slots, vana.card.Blocks, vana.card.Write } {
+priv fn pump_sensors(mut device: Device, now: u64) needs { Board, vana.app.Storage } {
     if (device.ports & 1) != 0 { pump_companion(mut device, now) }
     if (device.ports & 2) != 0 {
         let bytes: [u8; 1024] = [0; 1024]

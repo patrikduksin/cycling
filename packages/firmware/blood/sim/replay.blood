@@ -56,7 +56,7 @@ priv fn timestamp(value: str, line: u64) -> u64 fails { Bad } {
 }
 
 priv fn advance(mut app: vana.app.App, now: u64, event: vana.app.Event, injection: bool)
-    needs { vana.app.Slots, vana.card.Blocks, vana.card.Write } fails { vana.app.MediaError } {
+    needs { vana.app.Storage } fails { vana.app.MediaError } {
     let _ = app.pass(now, event) catch {
         error => {
             if !injection || (error != .Write && error != .Uncertain) { fail error }
@@ -66,7 +66,7 @@ priv fn advance(mut app: vana.app.App, now: u64, event: vana.app.Event, injectio
 }
 
 priv fn ticks(mut app: vana.app.App, mut now: u64, through: u64, injected: bool)
-    needs { vana.app.Slots, vana.card.Blocks, vana.card.Write } fails { vana.app.MediaError } {
+    needs { vana.app.Storage } fails { vana.app.MediaError } {
     while through - now >= 10 {
         now += 10
         advance(mut app, now, .Tick, injected)?
@@ -74,7 +74,7 @@ priv fn ticks(mut app: vana.app.App, mut now: u64, through: u64, injected: bool)
 }
 
 priv fn replay(mut app: vana.app.App, text: str) -> Capture
-    needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.card.Blocks, vana.card.Write }
+    needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write }
     fails { Bad, std.sys.IoError, vana.app.PanelError, vana.app.MediaError } {
     let injected = false
     let now: u64 = 0

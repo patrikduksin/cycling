@@ -1,0 +1,94 @@
+namespace vana.app
+
+// Three pending samples and four lap starts can force a two-batch flush.
+@derive(Copy, Eq, Hash)
+priv struct History {
+    events: [Change; 7] = [.Sample; 7],
+    count: u64 = 0,
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Change { Sample, Lap, PauseAndResume }
+
+priv layer Limited(slots: u32, extra: u32): Storage {
+    fn capacity(_j: Journal) -> u32 { slots + extra }
+    fn persist(mut j: Journal, entry: vana.record.Entry) fails { MediaError } {
+        if j.used() >= slots { fail .Write }
+        if entry.sequence != j.used() || entry.ride_id != 1 { fail .Invalid }
+        if (entry.kind == .Finish && j.truncated) || (entry.kind == .Full && !j.truncated) { fail .Invalid }
+    }
+}
+
+priv fn can_stop(h: History) -> bool needs { Storage } fails { MediaError } {
+    let j = Journal.empty()
+    j.append(.Start, .{}, .{})?
+    let paused = false
+    for event in h.events[..h.count] {
+        let next: vana.ride.Mark = match event {
+            .Sample => .Sample,
+            .Lap => .Lap,
+            .PauseAndResume => {
+                j.append(.Pause, .{}, .{})?
+                .Resume
+            },
+        }
+        j.append(next, .{}, .{}) catch {
+            MediaError.Full => {
+                paused = next == .Resume
+                break
+            },
+            _ => ?
+        }
+    }
+    if !paused { j.append(.Pause, .{}, .{})? }
+    j.append(.Finish, .{}, .{})?
+    j.rides() == 1 && !j.blocked()
+}
+
+@derive(Copy)
+priv struct Space { extra: u32 = 0 }
+
+impl verify.Named<Change> for Space {
+    fn action_name(_m: Self, event: Change) -> str { "$event" }
+}
+
+impl verify.Model<History, Change> for Space {
+    fn init(_m: Self, mut out: Vec<History>) { out.push(.{}) }
+
+    fn actions(_m: Self, h: History, mut out: Vec<Change>) {
+        if h.count == h.events.len() { return }
+        out.push(.Sample)
+        out.push(.Lap)
+        out.push(.PauseAndResume)
+    }
+
+    fn step(_m: Self, h: History, event: Change) -> Option<History> {
+        let after = h
+        after.events[h.count] = event
+        after.count += 1
+        .Some(after)
+    }
+
+    fn check(m: Self, h: History, mut broken: Vec<verify.FailureId>) {
+        for slots in 3..9 {
+            provide { Limited(slots.to_u32(), m.extra) } {
+                if !(can_stop(h) ?? false) {
+                    broken.push(verify.FailureId.invariant("storage", .Custom("cannot close in $slots slots")))
+                }
+            }
+        }
+    }
+}
+
+test "a journal can always drain pending samples, pause and close" {
+    let graph = verify.spec<Space, History, Change>(Space {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 3280
+}
+
+test "counting one unavailable slot can strand a ride after just one sample" {
+    let model = Space { extra: 1 }
+    let graph = verify.spec<Space, History, Change>(model).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert steps.len() == 1 && steps[0] == .Sample
+}

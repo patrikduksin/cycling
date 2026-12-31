@@ -98,7 +98,7 @@ priv fn fit(app: vana.app.App, bulk: bool) -> vana.console.Reply
 }
 
 priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
-    needs { Board, vana.app.Slots, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.ble.Radio, vana.wifi.Radio } {
+    needs { Board, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.ble.Radio, vana.wifi.Radio } {
     match text {
         "INFO" => .{ data: info() },
         "FITTED" => fitted(device.touch_ok),
@@ -173,7 +173,7 @@ priv fn drain(mut transfer: vana.transfer.Session) -> bool needs { Board } {
 }
 
 priv fn receive(mut device: Device, now: u64) -> bool
-    needs { Board, vana.app.Slots, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.ble.Radio, vana.wifi.Radio } {
+    needs { Board, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.ble.Radio, vana.wifi.Radio } {
     device.transfer.expire(now)
     if device.transfer.pending().len() > 0 { return drain(mut device.transfer) }
     let bytes: [u8; 384] = [0; 384]

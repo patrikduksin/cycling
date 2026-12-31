@@ -76,7 +76,7 @@ pub fn App.mount(now: u64) -> App needs { Slots } fails { MediaError } {
 pub fn App.summary(app: App) -> vana.ride.Summary { app.ride.summary() }
 pub fn App.motion(app: App) -> vana.ride.Motion { app.sensors.motion(app.last_ms) }
 pub fn App.used(app: App) -> u32 { app.journal.used() }
-pub fn App.capacity(app: App) -> u32 needs { Slots } { app.journal.capacity() }
+pub fn App.capacity(app: App) -> u32 needs { Storage } { Storage.capacity(app.journal) }
 pub fn App.on_card(app: App) -> bool { app.journal.on_card() }
 pub fn App.attach_card(mut app: App) needs { vana.card.Blocks } fails { MediaError } {
     if app.summary().phase != .Home { fail .Busy }
@@ -197,7 +197,7 @@ priv fn sample_now(app: App, elevation: Elevation) -> vana.record.Sample {
 }
 
 pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
-    needs { Slots, vana.card.Blocks, vana.card.Write } fails { MediaError } {
+    needs { Storage } fails { MediaError } {
     let previous = app.last_ms
     app.last_ms = std.num.max(now, app.last_ms)
     let action = app.input(app.last_ms, event)

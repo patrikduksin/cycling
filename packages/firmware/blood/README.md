@@ -31,8 +31,11 @@ with ride state, sensor values, text positions, and an RGB565 checksum.
 The PNG shows the final frame. Rebuild the simulator after an edit.
 
 Use elapsed milliseconds and an [event](vana/app/script.blood) on each line.
-The simulator advances in 10 ms steps between events. Put a `SHOW` before
-`BOOT` to include work up to the power cut. The intervening time counts as downtime.
+The simulator advances in 10 ms steps between events. `SHOW` reports the
+latest scheduled state and its time in `at_ms`. Observing a ride does not
+change its samples. Events with the same timestamp run in trace order.
+Use `TICK` for the last running instant before a power cut. `BOOT` skips
+the intervening downtime.
 
 | What to check | Starting point |
 | --- | --- |

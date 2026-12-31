@@ -108,7 +108,7 @@ priv fn clear_rides(mut image: Vec<u8>, previous: u64) {
 }
 
 test "a Rust clear leaves old slots both at the target and beyond the first probe" {
-    provide { Memory(100), CardImage, Screen, std.sys.Stdio.Capture } {
+    provide { Memory(100), CardImage, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
         assert Image.load(fixtures.card())
         let old = vana.card.Log.open()?
         old.append(.{ kind: .Start, ride_id: 3, sequence: 0, active_ms: 0 })?

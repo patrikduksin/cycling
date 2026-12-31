@@ -34,7 +34,7 @@ priv struct Device {
 }
 
 priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
-    needs { vana.app.Slots, vana.card.Blocks, vana.card.Write } {
+    needs { vana.app.Storage } {
     if device.transfer.active() && (event is .Button(_) || event is .Contact(_)) { return }
     let existing = device.app.error()
     let before = device.app.summary().phase
@@ -85,7 +85,7 @@ priv fn draw(mut device: Device, now: u64)
 
 @export("vana_run")
 pub fn run() -> u32 {
-    provide { Board, Ram, Panel, Snapshot, Configuration, Card, Ble, Observer, Wifi, WifiObserver, vana.ui.Text.Silent } {
+    provide { Board, Ram, vana.app.Drives, Panel, Snapshot, Configuration, Card, Ble, Observer, Wifi, WifiObserver, vana.ui.Text.Silent } {
         let capture = Board.memory() == 1
         let panel = Board.panel()
         let touch_ok = Board.open_touch() == 1

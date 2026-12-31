@@ -46,7 +46,7 @@ test "trace units and plausibility limits agree with the companion decoder" {
 }
 
 test "a climb and descent commit smoothed FIT heights and signed grades until pressure expires" {
-    provide { CardImage, Memory(16), Screen, std.sys.Stdio.Capture } {
+    provide { CardImage, Memory(16), vana.app.Drives, Screen, std.sys.Stdio.Capture } {
         let app = vana.app.App.empty()
         let _ = replay(mut app, """
             0 PRESSURE 10130000 -1234
@@ -83,7 +83,7 @@ test "a climb and descent commit smoothed FIT heights and signed grades until pr
 }
 
 test "slow motion and implausible grades break the baseline, and FIT clamps below minus 500 metres" {
-    provide { CardImage, Memory(16), Screen, std.sys.Stdio.Capture } {
+    provide { CardImage, Memory(16), vana.app.Drives, Screen, std.sys.Stdio.Capture } {
         let app = vana.app.App.empty()
         let _ = replay(mut app, """
             0 PRESSURE 11000000 0

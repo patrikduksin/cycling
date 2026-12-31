@@ -55,24 +55,40 @@ pub fn Session.unsaved(s: Session) -> bool { s.delivery != .Saved }
 
 pub fn Session.take_clock(mut s: Session) -> Option<u64> { std.mem.replace(mut s.clock, .None) }
 
-priv fn Session.download(mut s: Session, product: vana.fit.Product, start: Option<u64>) -> u16
-    needs { vana.fit.Source, vana.fit.Sink, Transfer } {
-    let .Ride(activity) = s.offer else { return 404 }
+priv struct Download {
+    encoder: vana.fit.Encoder,
+    receipt: Option<u32>,
+    started: bool = false,
+}
+
+priv enum Plan { Status(u16), File(Download) }
+
+priv fn download(mut s: Session, start: Option<u64>) -> Plan {
+    let .Ride(activity) = s.offer else { return .Status(404) }
     let receipt: Option<u32> = .None
     if s.unsaved() {
-        if s.attempts > std.u32.MAX.to_u64() { return 503 }
+        if s.attempts > std.u32.MAX.to_u64() { return .Status(503) }
         receipt = .Some(((s.seed.to_u64() + s.attempts) & 0xffffffff).to_u32())
         s.attempts += 1
     }
-    if !Transfer.prepare(receipt) { return 503 }
-    let written = activity.encode(product, start) catch {
-        vana.fit.Error.NoClock | vana.fit.Error.BadClock | vana.fit.Error.Empty => return 422,
-        vana.fit.Error.Read | vana.fit.Error.Write | vana.fit.Error.BadEntry | vana.fit.Error.Torn
-            | vana.fit.Error.Changed | vana.fit.Error.TooLarge => return 503,
+    .File(.{ encoder: activity.encoder(start), receipt })
+}
+
+priv fn step_download(mut file: Download, mut s: Session, product: vana.fit.Product, budget: u32) -> Option<u16>
+    needs { vana.fit.Source, vana.fit.Sink, Transfer } {
+    if !file.started {
+        if !Transfer.prepare(file.receipt) { return .Some(503) }
+        file.started = true
     }
-    if !Transfer.finish() { return 503 }
-    if receipt is .Some(number) { s.delivery = .Sent(number, written.crc) }
-    200
+    let result = file.encoder.step(product, budget) catch {
+        vana.fit.Error.NoClock | vana.fit.Error.BadClock | vana.fit.Error.Empty => return .Some(422),
+        vana.fit.Error.Read | vana.fit.Error.Write | vana.fit.Error.BadEntry | vana.fit.Error.Torn
+            | vana.fit.Error.Changed | vana.fit.Error.TooLarge => return .Some(503),
+    }
+    let .Some(written) = result else { return .None }
+    if !Transfer.finish() { return .Some(503) }
+    if file.receipt is .Some(number) { s.delivery = .Sent(number, written.crc) }
+    .Some(200)
 }
 
 priv fn field(query: str, key: str) -> str {
@@ -109,28 +125,40 @@ priv fn Session.confirm(mut s: Session, query: str) -> u16 {
     204
 }
 
+priv fn plan(mut s: Session, access: Access, method: Method, path: str, query: str) -> Plan {
+    if access == .Denied { return .Status(401) }
+    if s.offer == .Busy { return .Status(503) }
+    if path.len() > 96 || query.len() > 96 { return .Status(400) }
+    if path == "/api/time" && method == .Put {
+        let ms = std.num.parse_u64(field(query, "unix_ms=")) ?? return .Status(400)
+        if !vana.ride.plausible_utc(ms) { return .Status(400) }
+        s.clock = .Some(ms)
+        return .Status(204)
+    }
+    if path == "/api/synced" && method == .Post { return .Status(s.confirm(query)) }
+    if path == "/api/activities" { return .Status(405) }
+    let name = std.text.strip_prefix(path, "/api/activities/") ?? return .Status(404)
+    let id = std.text.strip_suffix(name, ".fit") ?? return .Status(if valid_id(name) { 405 } else { 404 })
+    if !valid_id(id) { return .Status(404) }
+    if method != .Get { return .Status(405) }
+    if s.id() != .Some(id) { return .Status(404) }
+    let seconds: Option<u64> = try std.num.parse_u64(field(query, "start="))
+    let start: Option<u64> = .None
+    if seconds is .Some(value) && value <= std.u64.MAX / 1000 { start = .Some(value * 1000) }
+    download(mut s, start)
+}
+
 /// Pass the path and raw query separately. On failure after a write, discard
 /// the partial response and close the stream instead of sending another head.
 pub fn Session.request(mut s: Session, access: Access, method: Method, path: str, query: str,
                        product: vana.fit.Product) -> u16 needs { vana.fit.Source, vana.fit.Sink, Transfer } {
-    if access == .Denied { return 401 }
-    if s.offer == .Busy { return 503 }
-    if path.len() > 96 || query.len() > 96 { return 400 }
-    if path == "/api/time" && method == .Put {
-        let ms = std.num.parse_u64(field(query, "unix_ms=")) ?? return 400
-        if !vana.ride.plausible_utc(ms) { return 400 }
-        s.clock = .Some(ms)
-        return 204
+    match plan(mut s, access, method, path, query) {
+        .Status(code) => code,
+        .File(file) => {
+            let cursor = file
+            loop {
+                if step_download(mut cursor, mut s, product, std.u32.MAX) is .Some(status) { return status }
+            }
+        },
     }
-    if path == "/api/synced" && method == .Post { return s.confirm(query) }
-    if path == "/api/activities" { return 405 }
-    let name = std.text.strip_prefix(path, "/api/activities/") ?? return 404
-    let id = std.text.strip_suffix(name, ".fit") ?? return if valid_id(name) { 405 } else { 404 }
-    if !valid_id(id) { return 404 }
-    if method != .Get { return 405 }
-    if s.id() != .Some(id) { return 404 }
-    let seconds: Option<u64> = try std.num.parse_u64(field(query, "start="))
-    let start: Option<u64> = .None
-    if seconds is .Some(value) && value <= std.u64.MAX / 1000 { start = .Some(value * 1000) }
-    s.download(product, start)
 }

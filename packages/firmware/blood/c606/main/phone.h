@@ -11,7 +11,7 @@ int32_t board_phone_passkey(void); // -1 or a pending comparison (0..999999).
 int32_t board_phone_confirm(uint32_t number); // 0 accepted, mismatch ends the link.
 bool board_phone_subscription(uint32_t *acked);
 bool board_phone_notify(void);
-// Pump TX and take one RX piece (cap >= 256). 0 idle, -1 failed, -2 link lost,
+// Pump TX and take one RX piece (cap >= 256, or 0 to defer RX). 0 idle, -1 failed, -2 link lost,
 // -3 authenticated channel opened, -4 channel closed.
 int32_t board_phone_next(uint8_t *out, size_t cap, uint16_t *mtu, uint16_t *mps);
 int32_t board_phone_send(const uint8_t *frame, size_t length); // 0 copied, 1 busy, -1 failed.

@@ -57,7 +57,7 @@ priv struct Index {
     info: RideInfo = .{},
 }
 
-priv fn Session.indexer(s: Session) -> Index {
+priv fn indexer(s: Session) -> Index {
     .{ session: s, scanner: vana.record.Scanner.new() }
 }
 
@@ -109,7 +109,7 @@ priv fn scan(mut index: Index, activity: vana.fit.Activity, budget: u32) -> bool
 }
 
 /// Each physical slot, including a torn write, spends one read.
-priv fn Index.step(mut index: Index, budget: u32) -> Option<str>
+priv fn step_index(mut index: Index, budget: u32) -> Option<str>
     needs { vana.fit.Source } fails { vana.fit.Error } {
     let s = index.session
     if s.offer == .Empty { return .Some(std.json.encode(ActivitiesResponse { activities: [] })) }
@@ -138,14 +138,7 @@ priv fn Index.step(mut index: Index, budget: u32) -> Option<str>
 
 /// Return the GET /api/activities payload. Callers check authorization first.
 pub fn Session.activities(s: Session) -> str needs { vana.fit.Source } fails { vana.fit.Error } {
-    let index = s.indexer()
-    let .Some(json) = index.step(std.u32.MAX)? else { fail .BadEntry }
+    let index = indexer(s)
+    let .Some(json) = step_index(mut index, std.u32.MAX)? else { fail .BadEntry }
     json
-}
-
-priv fn indexer(s: Session) -> Index { s.indexer() }
-
-priv fn step_index(mut index: Index, budget: u32) -> Option<str>
-    needs { vana.fit.Source } fails { vana.fit.Error } {
-    index.step(budget)?
 }

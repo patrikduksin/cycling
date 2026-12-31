@@ -21,7 +21,9 @@ priv layer Adapter(event: LinkEvent, payload: str): Peripheral, Listener, Stream
     }
     fn number() -> Option<u32> { .Some(1234) }
     fn confirm(number: u32) -> bool { number == 1234 }
+    fn room() -> u32 { 16 }
     fn receive(mut bytes: [u8]) -> LinkEvent {
+        if bytes.len() == 0 && next.get() is .Data(_) { return .Idle }
         let signal = next.replace(.Idle)
         if signal is .Data(_) {
             for i in 0..payload.len() { bytes[i] = payload.byte(i) }
@@ -91,22 +93,66 @@ priv layer Laps(count: u32): vana.fit.Source {
     }
 }
 
-test "a lap on every sample fits the bounded output queue up to the accepted ride size" {
-    provide { Laps(64), Link(128), Adapter(.Idle, "") } {
-        let s = Sync.new()
-        assert s.begin(1, 64, 123, 7).status == "ACCEPTED"
-        let _ = radio_step(mut s, .Idle, "", 2, 64)
-        assert s.command(3, "PHONE CONFIRM 001234").status == "OK"
-        let _ = radio_step(mut s, .ChannelOpen, "", 4, 64)
-        let packet = framed("GET /api/activities/i0-1.fit$HEADERS").into_str()?
-        let _ = radio_step(mut s, .Data(packet.len().to_u32()), packet, 5, 64)
-        assert s.active() && Received.sends() <= 128 && Received.replies().len() == 2
-        assert Received.replies()[0].len() > 20000
+priv layer Direct: Channel needs { Bearer } {
+    fn send(frame: [u8]) -> bool { Bearer.post(frame) == .Copied }
+}
+
+test "a slow channel streams a listing and a lap per sample through sixteen frames" {
+    for (slots, mps) in [(902u32, 512u16), (90, 23)] {
+        provide { Laps(slots), Adapter(.Idle, "") } {
+            let product: vana.fit.Product = .{ name: "VANA", fit_id: 606 }
+            let packet = framed("$LIST$HEADERS")
+            packet.push_bytes(framed("GET /api/activities/i0-1.fit$HEADERS"))
+            let expected = provide { Cable(512, 512), Direct } {
+                let session = Session.latest(.Internal, slots, 7)?
+                let wire = Wire.new()
+                assert wire.feed(mut session, .Paired, product, packet)
+                Trace.data()
+            }
+            assert expected.len() > slots.to_u64() * 350
+            provide { Cable(512, mps), Buffered(16) } {
+                let s = Sync.new()
+                let info: Snapshot = .{ used: slots }
+                assert s.begin(1, slots, 123, 7).status == "ACCEPTED"
+                let _ = s.poll(2, info, product)
+                assert s.command(3, "PHONE CONFIRM 001234").status == "OK"
+                let _ = s.poll(4, info, product)
+                Trace.request(packet)
+                for i in 1..10000 {
+                    Trace.answer(if i % 4 == 0 { .Busy } else { .Copied })
+                    let _ = s.poll(5 + i * 5, info, product)
+                    assert s.active()
+                    if s.exchange.work.is_none() && s.exchange.at == s.exchange.used &&
+                        Stream.room() == 16 { break }
+                }
+                let actual = Trace.data()
+                assert actual.len() == expected.len()
+                for i in 0..actual.len() { assert actual[i] == expected[i] }
+            }
+        }
     }
-    provide { Laps(65) } {
-        let s = Sync.new()
-        assert s.begin(1, 65, 123, 7).status == "INVALID"
-        assert !s.active()
+}
+
+test "closing after the FIT header cancels the cursor and invalidates the partial receipt" {
+    provide { Journal, Link(100), Adapter(.Idle, "") } {
+        let s = begin_sync()
+        assert s.command(3, "PHONE CONFIRM 001234").status == "OK"
+        let _ = radio_step(mut s, .ChannelOpen, "", 4, 15)
+        let bytes = framed("$GET$HEADERS").into_str()?
+        let _ = radio_step(mut s, .Data(bytes.len().to_u32()), bytes, 5, 15)
+        assert Received.sends() > 0 && Received.replies().len() == 1
+        let _ = radio_step(mut s, .ChannelClosed, "", 6, 15)
+        let assert .Some(before) = s.session
+        assert before.delivery == .Unsaved
+        let _ = radio_step(mut s, .ChannelOpen, "", 7, 15)
+        let post = framed("$POST$HEADERS").into_str()?
+        let _ = radio_step(mut s, .Data(post.len().to_u32()), post, 8, 15)
+        let assert .Some(after) = s.session
+        assert after.unsaved()
+        let _ = radio_step(mut s, .Data(bytes.len().to_u32()), bytes, 9, 15)
+        let _ = radio_step(mut s, .Idle, "", 10, 15)
+        let assert .Some(retried) = s.session
+        assert retried.delivery == .Sent(8, 47828)
     }
 }
 
@@ -146,6 +192,7 @@ test "channel replacement drops a partial request and keeps the latest complete 
             if line == GET { assert utc.is_none() }
             else { assert utc == .Some(1795500720000) }
         }
+        let _ = radio_step(mut s, .Idle, "", 6, 15)
         let _ = radio_step(mut s, .Data(1), "x", 6, 15)
         let _ = radio_step(mut s, .ChannelClosed, "", 7, 15)
         let _ = radio_step(mut s, .ChannelOpen, "", 8, 15)

@@ -11,7 +11,9 @@ pub service Bearer {
 }
 
 pub service Stream {
+    /// An empty destination services control events and TX without consuming RX.
     fn receive(mut bytes: [u8]) -> LinkEvent
+    fn room() -> u32
 }
 
 @derive(Copy, Eq, Hash)
@@ -59,6 +61,8 @@ priv fn submit(mut p: Pending, capacity: u32, frame: [u8; 256]) -> bool needs { 
 pub layer Buffered(capacity: u32): Stream, Channel needs { Bearer } {
     let queue: Vec<std.cell.Cell<[u8; 256]>> = packets(capacity)
     let pending: std.cell.Cell<Pending> = std.cell.Cell.new(Pending {})
+
+    fn room() -> u32 { capacity - pending.get().count }
 
     fn send(frame: [u8]) -> bool {
         let p = pending.get()

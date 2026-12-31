@@ -27,7 +27,29 @@ pub fn Wire.idle(wire: Wire) -> bool { wire.frame == .Length && wire.used == 0 }
 pub fn Wire.feed(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
                  bytes: [u8], info: Snapshot = .{}) -> bool
     needs { Channel, vana.fit.Source } {
-    for byte in bytes {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let work = decode(mut wire, mut session, access, product, bytes, mut at, info)
+        let out = Output {}
+        while work.is_some() {
+            if !serve(mut work, out, mut session, product, std.u32.MAX) {
+                wire.frame = .Closed
+                return false
+            }
+        }
+        if wire.frame == .Closed { return false }
+    }
+    wire.frame != .Closed
+}
+
+priv enum Work { Text(u16, str), List(Index), Fit(Download) }
+
+// Stop at a request boundary. A radio can retain the rest of a single SDU
+// while the app spends its I/O budget on the current response.
+priv fn decode(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
+               bytes: [u8], mut at: u64, info: Snapshot) -> Option<Work> {
+    for byte in bytes[at..] {
+        at += 1
         match wire.frame {
             .Length => wire.frame = .High(byte),
             .High(length) => {
@@ -41,48 +63,73 @@ pub fn Wire.feed(mut wire: Wire, mut session: Session, access: Access, product: 
                 let head = wire.head[..wire.used]
                 if std.bytes.ends_with(head, b"\r\n\r\n") {
                     // A phone exchange always ends on a frame boundary.
-                    if left != 1 || !serve(mut session, access, product, head, info) { break }
+                    if left != 1 { break }
+                    let work = route(mut session, access, product, head, info) ?? break
                     wire.used = 0
+                    return .Some(move work)
                 } else if wire.used == wire.head.len() { break }
             },
-            .Closed => return false,
+            .Closed => break,
         }
-    } else { return wire.frame != .Closed }
+    } else { return .None }
     wire.frame = .Closed
-    false
+    .None
 }
 
-priv fn serve(mut session: Session, access: Access, product: vana.fit.Product, bytes: [u8], info: Snapshot) -> bool
-    needs { Channel, vana.fit.Source } {
-    let head = std.bytes.to_str_ascii(bytes) ?? return false
-    let line = std.text.strip_suffix(head, " HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n") ?? return false
-    let parts = std.text.split_once(line, " ") ?? return false
+priv fn route(mut session: Session, access: Access, product: vana.fit.Product, bytes: [u8], info: Snapshot) -> Option<Work> {
+    let head = std.bytes.to_str_ascii(bytes) ?? return .None
+    let line = std.text.strip_suffix(head, " HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n") ?? return .None
+    let parts = std.text.split_once(line, " ") ?? return .None
     let method: Method = match parts.before {
         "GET" => .Get, "PUT" => .Put, "POST" => .Post,
         "DELETE" | "OPTIONS" | "HEAD" => .Other,
-        _ => return false,
+        _ => return .None,
     }
     let url = parts.after
-    if !url.starts_with("/") { return false }
+    if !url.starts_with("/") { return .None }
     for i in 0..url.len() {
         let c = url.byte(i)
-        if c <= 32 || c == 127 || c == 35 { return false }
+        if c <= 32 || c == 127 || c == 35 { return .None }
     }
     let at = url.find("?") ?? url.len()
     let query = if at < url.len() { url[at + 1..] } else { "" }
     let path = url[..at]
-    provide { Response } {
-        if access == .Denied { return Reply.plain(401, "") }
-        if parts.before == "OPTIONS" { return Reply.plain(204, "") }
-        if method == .Get && path == "/api/status" { return Reply.plain(200, status_json(session, product, info)) }
-        if session.offer == .Busy { return Reply.plain(503, "{\"error\":\"ride\"}") }
-        if method == .Other { return Reply.plain(405, "") }
-        if method == .Get && path == "/api/activities" && query.len() <= 96 {
-            let listing = session.activities() ?? return Reply.plain(503, "")
-            return Reply.plain(200, listing)
+    if access == .Denied { return .Some(.Text(401, "")) }
+    if parts.before == "OPTIONS" { return .Some(.Text(204, "")) }
+    if method == .Get && path == "/api/status" { return .Some(.Text(200, status_json(session, product, info))) }
+    if session.offer == .Busy { return .Some(.Text(503, "{\"error\":\"ride\"}")) }
+    if method == .Other { return .Some(.Text(405, "")) }
+    if method == .Get && path == "/api/activities" && query.len() <= 96 {
+        return .Some(.List(indexer(session)))
+    }
+    match plan(mut session, access, method, path, query) {
+        .Status(code) => .Some(.Text(code, "")),
+        .File(file) => .Some(.Fit(file)),
+    }
+}
+
+priv fn serve(mut work: Option<Work>, out: Output, mut session: Session, product: vana.fit.Product,
+              budget: u32) -> bool needs { Channel, vana.fit.Source } {
+    let .Some(current) = std.mem.replace(mut work, .None) else { return true }
+    provide { Response(out) } {
+        match current {
+            .Text(code, body) => Reply.plain(code, body),
+            .List(index) => {
+                let cursor = index
+                let listing = step_index(mut cursor, budget) ?? return Reply.plain(503, "")
+                if listing is .Some(json) { return Reply.plain(200, json) }
+                work = .Some(.List(move cursor))
+                true
+            },
+            .Fit(file) => {
+                let cursor = file
+                if step_download(mut cursor, mut session, product, budget) is .Some(code) {
+                    return code == 200 || Reply.plain(code, "")
+                }
+                work = .Some(.Fit(move cursor))
+                true
+            },
         }
-        let status = session.request(access, method, path, query, product)
-        status == 200 || Reply.plain(status, "")
     }
 }
 
@@ -152,8 +199,7 @@ priv fn Output.end(out: Output) -> bool needs { Channel } {
     Channel.send([0, 0])
 }
 
-priv layer Response: Transfer, vana.fit.Sink, Reply needs { Channel } {
-    let out: Output = Output {}
+priv layer Response(out: Output): Transfer, vana.fit.Sink, Reply needs { Channel } {
     fn prepare(receipt: Option<u32>) -> bool {
         out.receipt.set(receipt)
         true

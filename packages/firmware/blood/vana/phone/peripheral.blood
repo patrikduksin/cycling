@@ -46,7 +46,7 @@ pub struct Sync {
     priv slots: u32 = 0,
     priv received: u32 = 0,
     priv session: Option<Session> = .None,
-    priv wire: Wire = Wire.new(),
+    priv exchange: Exchange = .{},
 }
 
 pub fn Sync.new() -> Sync { Sync {} }
@@ -56,6 +56,7 @@ priv fn Sync.end(mut s: Sync, stage: Stage) needs { Peripheral } {
     if !s.active() { return }
     s.stage = stage
     s.session = .None
+    s.exchange = Exchange {}
     s.peer = [0; 6]
     Peripheral.stop()
 }
@@ -64,16 +65,14 @@ priv fn Sync.reply(s: Sync, status: str) -> vana.console.Reply {
     .{ status: status.clone(), data: "phone=${s.stage} received=${s.received} notices=${s.notices}" }
 }
 
-/// Only a finished RAM journal can be offered. This bounds the synchronous
-/// encode and queued output while the display and sensors share the app task.
-pub fn Sync.begin(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32) -> vana.console.Reply
-    needs { vana.fit.Source } {
+/// Keep the offered journal stable for the lifetime of this USB-approved session.
+pub fn Sync.begin(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32, medium: Medium = .Internal)
+    -> vana.console.Reply needs { vana.fit.Source } {
     if s.stage != .Idle { return s.reply("BUSY") }
-    let session = Session.latest(.Internal, slots, seed) catch {
+    let session = Session.latest(medium, slots, seed) catch {
         e => return .{ status: "ERROR", data: "journal=$e" }
     }
-    let .Ride(activity) = session.offer else { return .{ status: "INVALID", data: "no RAM ride" } }
-    if activity.slots() > 64 { return .{ status: "INVALID", data: "latest ride exceeds 64 slots" } }
+    if session.offer == .Empty { return .{ status: "INVALID", data: "no ride" } }
     s.session = .Some(session)
     s.deadline = now.saturating_add(60000)
     s.slots = slots
@@ -133,37 +132,58 @@ pub fn Sync.poll(mut s: Sync, now: u64, info: Snapshot, product: vana.fit.Produc
         }
         return .None
     }
-    let bytes: [u8; 256] = [0; 256]
-    for _ in 0..8 {
-        let event = Stream.receive(mut bytes)
-        let next = s.stage.advance(event)
-        if !next.active() {
-            s.end(next)
-            break
-        }
-        s.stage = next
-        match event {
-            .Idle => {
-                s.remind(now)
-                break
-            },
-            .ChannelClosed => s.wire = Wire.new(),
-            .Data(n) => {
-                let .Some(session) = s.session else { break }
-                let current = session
-                if !s.wire.feed(mut current, .Paired, product, bytes[..n.to_u64()], info) {
-                    s.end(.Failed)
-                    break
-                }
-                s.received = s.received.saturating_add(n)
-                let utc = current.take_clock()
-                s.session = .Some(current)
-                if utc.is_some() { return utc }
-            },
-            _ => {},
-        }
+    let size: u64 = if s.exchange.waiting() { 0 } else { FRAME_BYTES }
+    let event = Stream.receive(mut s.exchange.input[..size])
+    let next = s.stage.advance(event)
+    if !next.active() {
+        s.end(next)
+        return .None
     }
-    .None
+    s.stage = next
+    match event {
+        .Idle => s.remind(now),
+        .ChannelClosed => s.exchange = Exchange {},
+        .Data(n) => {
+            if n.to_u64() > size { s.end(.Failed); return .None }
+            s.received = s.received.saturating_add(n)
+            s.exchange.at = 0
+            s.exchange.used = n.to_u64()
+        },
+        _ => {},
+    }
+    if s.stage != .Serving || !s.exchange.waiting() || Stream.room() < 10 { return .None }
+    let .Some(session) = s.session else { return .None }
+    let current = session
+    if !s.exchange.step(mut current, product, info) {
+        s.end(.Failed)
+        return .None
+    }
+    let utc = current.take_clock()
+    s.session = .Some(current)
+    utc
+}
+
+priv struct Exchange {
+    priv input: [u8; 256] = [0; 256],
+    priv at: u64 = 0,
+    priv used: u64 = 0,
+    priv wire: Wire = Wire.new(),
+    priv work: Option<Work> = .None,
+    priv out: Output = .{},
+}
+
+priv fn Exchange.waiting(e: Exchange) -> bool { e.at < e.used || e.work.is_some() }
+
+priv fn Exchange.step(mut e: Exchange, mut session: Session, product: vana.fit.Product, info: Snapshot) -> bool
+    needs { Channel, vana.fit.Source } {
+    if e.work.is_none() {
+        e.work = decode(mut e.wire, mut session, .Paired, product, e.input[..e.used], mut e.at, info)
+        if e.wire.frame == .Closed { return false }
+        e.out = Output {}
+    }
+    // Four journal reads emit at most 1,626 FIT bytes. Ten free frames
+    // cover the carried prefix, any header, final short frame and terminator.
+    serve(mut e.work, e.out, mut session, product, 4)
 }
 
 // Notifying inside the CCCD write callback can outrun the client's subscription.

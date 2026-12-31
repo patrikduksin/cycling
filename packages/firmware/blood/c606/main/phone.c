@@ -394,7 +394,7 @@ int32_t board_phone_start(uint32_t value, uint64_t until_ms, uint8_t *peer, size
 
 int32_t board_phone_next(uint8_t *out, size_t cap, uint16_t *mtu, uint16_t *mps)
 {
-    if (!out || cap < FRAME || !mtu || !mps) return -1;
+    if ((cap && (!out || cap < FRAME)) || !mtu || !mps) return -1;
     if (advance(OPENED, STREAM)) {
         *mtu = peer_mtu;
         *mps = peer_mps;
@@ -411,6 +411,7 @@ int32_t board_phone_next(uint8_t *out, size_t cap, uint16_t *mtu, uint16_t *mps)
     }
     if (p != STREAM) return 0;
     if (ready_to_send) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &pump);
+    if (!cap) return 0;
     frame_t frame;
     if (xQueueReceive(incoming, &frame, 0) != pdTRUE) return 0;
     memcpy(out, frame.bytes, frame.length);

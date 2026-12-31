@@ -92,13 +92,13 @@ pub fn run(back: u8, next: u8, act: u8) -> u32 {
         let block = Board.largest()
         let frame = vana.ui.WIDTH * vana.ui.HEIGHT * 2
         let capture = block >= frame + 1024
-        let slots: u32 = if block >= frame + (2048 + 128) * 256 + 4096 { 2048 } else { 0 }
+        let slots: u32 = if block >= frame + (2048 + 16) * 256 + 4096 { 2048 } else { 0 }
         run_device(capture, slots, Buttons { back, next, act })
     }
 }
 
 priv fn run_device(capture: bool, slots: u32, buttons: Buttons) -> u32 needs { Board, Ble, Phone, Wifi, Sdmmc } {
-    let packets: u32 = if slots == 0 { 0 } else { 128 }
+    let packets: u32 = if slots == 0 { 0 } else { 16 }
     provide { vana.app.Ram(slots), vana.app.Drives, Panel, vana.panel.Driver, vana.app.Snapshot(capture),
               Configuration, TouchPort, Card, vana.card.Emmc, Observer, NimBLE, vana.phone.Buffered(packets),
               WifiObserver, vana.ui.Text.Silent } {

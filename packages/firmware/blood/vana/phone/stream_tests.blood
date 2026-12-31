@@ -2,20 +2,32 @@ namespace vana.phone
 
 priv service Trace {
     fn signal(event: LinkEvent)
+    fn request(bytes: [u8])
     fn answer(response: Post)
     fn data() -> Vec<u8>
 }
 
 priv layer Cable(rx: u16, packet: u16): Bearer, Trace {
     let events: std.cell.Cell<LinkEvent> = std.cell.Cell.new(LinkEvent.ChannelOpen)
+    let inbound: std.cell.Cell<[u8; 256]> = std.cell.Cell.new([0u8; 256])
     let reply: std.cell.Cell<Post> = std.cell.Cell.new(Post.Copied)
     let sent: std.sync.Mutex<Vec<u8>> = std.sync.Mutex.new(Vec.new<u8>())
     fn signal(event: LinkEvent) { events.set(event) }
+    fn request(bytes: [u8]) {
+        let b: [u8; 256] = [0; 256]
+        for i in 0..bytes.len() { b[i] = bytes[i] }
+        inbound.set(b)
+        events.set(.Data(bytes.len().to_u32()))
+    }
     fn answer(response: Post) { reply.set(response) }
     fn next(mut bytes: [u8], mut mtu: u16, mut mps: u16) -> LinkEvent {
         mtu = rx
         mps = packet
-        bytes[0] = 0
+        if events.get() is .Data(n) {
+            if bytes.len() == 0 { return .Idle }
+            let b = inbound.get()
+            for i in 0..n.to_u64() { bytes[i] = b[i] }
+        }
         events.replace(.Idle)
     }
     fn post(bytes: [u8]) -> Post {

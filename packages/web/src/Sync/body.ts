@@ -35,42 +35,48 @@ export const readBody = (
   request: HttpServerRequest,
   maxBytes: number,
 ): Effect.Effect<Body> => {
-  const declared = Number(request.headers['content-length'] ?? Number.NaN)
+  const length = request.headers['content-length']
+  const declared = length === undefined ? undefined : Number(length)
   const tooLarge: Body = {
     _tag: 'Refused',
     response: error(413, `body over ${maxBytes} bytes`),
   }
   if (
-    !Number.isNaN(declared) &&
-    (!Number.isSafeInteger(declared) || declared < 0)
+    length !== undefined &&
+    (!/^\d+$/.test(length) || !Number.isSafeInteger(declared))
   )
     return Effect.succeed({
       _tag: 'Refused',
       response: error(400, 'invalid length'),
     })
-  if (declared > maxBytes) return Effect.succeed(tooLarge)
+  const limit = declared ?? maxBytes
+  if (limit > maxBytes) return Effect.succeed(tooLarge)
   return Effect.gen(function* () {
-    const buffer = new Uint8Array(
-      Number.isFinite(declared) ? declared : maxBytes,
-    )
+    let buffer = new Uint8Array(declared ?? 0)
     let total = 0
     yield* request.stream.pipe(
       Stream.runForEachWhile(chunk =>
         Effect.sync(() => {
-          if (total + chunk.byteLength > buffer.length) {
-            total = maxBytes + 1
+          const end = total + chunk.byteLength
+          if (end > limit) {
+            total = end
             return false
           }
+          if (end > buffer.length) {
+            const next = new Uint8Array(
+              Math.min(limit, Math.max(buffer.length * 2, end)),
+            )
+            next.set(buffer)
+            buffer = next
+          }
           buffer.set(chunk, total)
-          total += chunk.byteLength
+          total = end
           return true
         }),
       ),
     )
-    if (total > maxBytes || (Number.isFinite(declared) && total > declared)) {
-      return tooLarge
-    }
-    if (Number.isFinite(declared) && total !== declared)
+    if (total > limit) return tooLarge
+    if (declared !== undefined && total !== declared)
       return {
         _tag: 'Refused' as const,
         response: error(400, 'incomplete body'),

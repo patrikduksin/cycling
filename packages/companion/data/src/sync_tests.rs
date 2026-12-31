@@ -16,17 +16,18 @@ const ALEX: &str = r#"{"id":"alex","name":"Alex","login":"three","token":"alex-s
 const ENDPOINT: &str = "https://cycling.computer/api/phone/rides";
 const NOW_MS: f64 = 1_795_500_720_000.0;
 
-fn fit(n: usize, seed: u16) -> Vec<u8> {
-    fn append_crc(bytes: &mut Vec<u8>) {
-        let mut crc = 0u16;
-        for byte in bytes.iter() {
-            crc ^= u16::from(*byte);
-            for _ in 0..8 {
-                crc = if crc & 1 == 0 { crc >> 1 } else { (crc >> 1) ^ 0xa001 };
-            }
+fn append_crc(bytes: &mut Vec<u8>) {
+    let mut crc = 0u16;
+    for byte in bytes.iter() {
+        crc ^= u16::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 0 { crc >> 1 } else { (crc >> 1) ^ 0xa001 };
         }
-        bytes.extend(crc.to_le_bytes());
     }
+    bytes.extend(crc.to_le_bytes());
+}
+
+fn fit(n: usize, seed: u16) -> Vec<u8> {
     let mut bytes = vec![14, 0x10, 0, 0];
     bytes.extend((n as u32).to_le_bytes());
     bytes.extend(b".FIT");
@@ -1871,6 +1872,16 @@ fn validate_header_size_and_both_fit_checksums() {
     use super::sync::fit_crc;
     let valid = fit(64, 1);
     assert!(fit_crc(&valid).is_ok());
+    let mut without_header_crc = valid[..valid.len() - 2].to_vec();
+    without_header_crc[12..14].fill(0);
+    append_crc(&mut without_header_crc);
+    assert!(fit_crc(&without_header_crc).is_ok());
+    without_header_crc[14] ^= 1;
+    assert!(fit_crc(&without_header_crc).is_err());
+    let mut bad_header = valid[..valid.len() - 2].to_vec();
+    bad_header[12] ^= 1;
+    append_crc(&mut bad_header);
+    assert!(fit_crc(&bad_header).is_err());
     for length in 0..valid.len() {
         assert!(fit_crc(&valid[..length]).is_err());
     }

@@ -24,10 +24,11 @@ struct RiderSession: Codable {
         case loginID = "login"
     }
 
-    static let previewHost: String? = {
-        guard Bundle.main.object(forInfoDictionaryKey: "VanaPreviewBuild") != nil else { return nil }
-        return Bundle.main.object(forInfoDictionaryKey: "VanaPreviewHost") as? String
-    }()
+    #if VANA_PREVIEW
+    static let previewHost = Bundle.main.object(forInfoDictionaryKey: "VanaPreviewHost") as? String
+    #else
+    static let previewHost: String? = nil
+    #endif
     static let origin = "https://" + (previewHost ?? "cycling.computer")
 
     static let network: URLSession = {

@@ -44,7 +44,13 @@ function validFitContainer(bytes: Uint8Array) {
   let crc = 0
   for (let i = 0; i < bytes.length; i++) {
     crc = (crc >>> 8) ^ (crcTable[(crc ^ (bytes[i] ?? 0)) & 255] ?? 0)
-    if (header === 14 && i === 13 && crc !== 0) return false
+    if (
+      header === 14 &&
+      i === 13 &&
+      view.getUint16(12, true) !== 0 &&
+      crc !== 0
+    )
+      return false
   }
   return crc === 0
 }

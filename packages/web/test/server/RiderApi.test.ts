@@ -59,7 +59,22 @@ it.live(
         const created = await upload(owner.token)
         expect(created.status).toBe(201)
         expect(await created.json()).toEqual(receipt)
-        const retry = await upload(owner.token)
+        const request = {
+          method: 'POST',
+          headers: {
+            ...bearer(owner.token),
+            'content-type': 'application/octet-stream',
+          },
+          duplex: 'half' as const,
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (let i = 0; i < fit.length; i += 13)
+                controller.enqueue(fit.slice(i, i + 13))
+              controller.close()
+            },
+          }),
+        }
+        const retry = await fetch(files, request)
         expect(retry.status).toBe(200)
         expect(await retry.json()).toEqual(receipt)
         expect(await (await read(files, owner.token)).json()).toEqual({
@@ -88,6 +103,11 @@ it.live(
       yield* Effect.promise(() => mockProviders(handle))
       yield* Effect.promise(async () => {
         const { token, cookie } = await signIn(handle, 'google')
+        for (const length of ['abc', '', '1.5', '-1', '9e1']) {
+          expect(
+            (await upload(token, fit, { 'content-length': length })).status,
+          ).toBe(400)
+        }
         const corrupt = fit.slice()
         corrupt[42] = 254
         for (const body of [
@@ -108,6 +128,26 @@ it.live(
         expect((await upload(token, fit, { cookie })).status).toBe(401)
         expect((await fetch(files, { headers: { cookie } })).status).toBe(401)
         expect(await (await read(files, token)).json()).toEqual({ files: [] })
+      })
+    }).pipe(Effect.scoped, Effect.provide(world())),
+)
+
+it.live(
+  'the FIT header checksum can be omitted but incorrect checksums are rejected',
+  () =>
+    Effect.gen(function* () {
+      const handle = yield* handler
+      yield* Effect.promise(() => mockProviders(handle))
+      yield* Effect.promise(async () => {
+        const { token } = await signIn(handle, 'google')
+        const bytes = fit.slice()
+        bytes.set([0, 0], 12)
+        expect((await upload(token, bytes)).status).toBe(400)
+        bytes.set([147, 85], bytes.length - 2)
+        expect((await upload(token, bytes)).status).toBe(201)
+        bytes[12] = 1
+        bytes.set([110, 212], bytes.length - 2)
+        expect((await upload(token, bytes)).status).toBe(400)
       })
     }).pipe(Effect.scoped, Effect.provide(world())),
 )

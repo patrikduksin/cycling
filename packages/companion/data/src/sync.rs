@@ -413,7 +413,8 @@ pub fn fit_crc(fit: &[u8]) -> Result<u16, String> {
     }
     let end = fit.len() - 2;
     let crc = u16::from_le_bytes([fit[end], fit[end + 1]]);
-    if (header == 14 && fit_crc16(&fit[..header]) != 0) || fit_crc16(&fit[..end]) != crc {
+    let check_header = header == 14 && fit[12..14] != [0, 0];
+    if (check_header && fit_crc16(&fit[..header]) != 0) || fit_crc16(&fit[..end]) != crc {
         return Err("invalid FIT checksum".into());
     }
     Ok(crc)

@@ -1,0 +1,230 @@
+namespace vana.phone
+
+priv const LIST: str = "GET /api/activities"
+priv const GET: str = "GET /api/activities/i12-3.fit?start=1789000000"
+priv const POST: str = "POST /api/synced?activity=i12-3&receipt=7&crc=47828"
+priv const HEADERS: str = " HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n"
+
+priv fn framed(text: str) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u16_le(text.len().to_u16())
+    bytes.push_str(text)
+    bytes
+}
+
+priv service Received {
+    fn replies() -> Vec<Vec<u8>>
+    fn sends() -> u64
+}
+
+priv layer Link(limit: u64): Channel, Received {
+    let count: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let data: std.sync.Mutex<Vec<Vec<u8>>> = std.sync.Mutex.new([Vec.new<u8>()])
+    fn send(frame: [u8]) -> bool {
+        assert frame.len() >= 2 && frame.len() <= 256
+        assert std.bytes.load_u16_le(frame, 0).to_u64() == frame.len() - 2
+        if count.replace(count.get() + 1) >= limit { return false }
+        data.with { mut all =>
+            if frame.len() == 2 { all.push([]) }
+            else {
+                let last = all.len() - 1
+                for b in frame[2..] { all[last].push(b) }
+            }
+        }
+        true
+    }
+    fn replies() -> Vec<Vec<u8>> { data.with { mut all => all.clone() } }
+    fn sends() -> u64 { count.get() }
+}
+
+priv fn feed(mut wire: Wire, mut session: Session, bytes: [u8], access: Access = .Paired) -> bool
+    needs { vana.fit.Source, Channel } {
+    wire.feed(mut session, access, .{ name: "VANA C606", fit_id: 606 }, bytes)
+}
+
+test "coalesced list, FIT and acknowledgement carry the real lengths, receipt and CRC" {
+    provide { Journal, Link(100) } {
+        let session = Session.latest(.Internal, 15, 7)?
+        let listing = session.activities()?
+        let wire = Wire.new()
+        let input = framed("$LIST$HEADERS")
+        input.push_bytes(framed("$GET$HEADERS"))
+        input.push_bytes(framed("$POST$HEADERS"))
+        assert feed(mut wire, mut session, input)
+        assert wire.idle() && !session.unsaved()
+        let replies = Received.replies()
+        assert replies.len() == 4 && replies[3].is_empty()
+        let json = "HTTP/1.1 200 OK\r\nContent-Length: ${listing.len()}\r\nContent-Type: application/json\r\n\r\n"
+        assert replies[0].to_str()? == "$json$listing"
+        let fit = "HTTP/1.1 200 OK\r\nContent-Length: 540\r\nContent-Type: application/vnd.ant.fit\r\nX-Receipt: 7\r\n\r\n"
+        let bytes = replies[1].view_of()
+        assert bytes.len() == fit.len() + 540 && std.bytes.starts_with(bytes, fit)
+        assert std.bytes.load_u16_le(bytes, bytes.len() - 2) == 47828
+        assert replies[2].to_str()? == "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n"
+    }
+}
+
+test "denied requests and FIT failures before the first write send only their status" {
+    provide { Journal, Link(100) } {
+        let session = Session.latest(.Internal, 15, 7)?
+        let wire = Wire.new()
+        for line in [LIST, GET, POST] {
+            assert feed(mut wire, mut session, framed("$line$HEADERS"), .Denied)
+        }
+        assert feed(mut wire, mut session, framed("GET $PATH$HEADERS"))
+        let replies = Received.replies()
+        assert replies.len() == 5 && session.unsaved()
+        for i in 0..3 {
+            assert replies[i].to_str()? == "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"
+        }
+        assert replies[3].to_str()?.starts_with("HTTP/1.1 422 ")
+        assert !replies[3].to_str()?.contains("X-Receipt")
+    }
+}
+
+test "a cancelled head, body or terminator closes the stream and revokes even the previous receipt" {
+    provide { Journal } {
+        // One head, three FIT frames and the zero terminator.
+        for cut in 0..5 {
+            let session = Session.latest(.Internal, 15, 7)?
+            let wire = Wire.new()
+            let get = framed("$GET$HEADERS")
+            provide { Link(5 + cut) } {
+                assert feed(mut wire, mut session, get)
+                assert !feed(mut wire, mut session, get)
+                assert !wire.idle() && !feed(mut wire, mut session, framed("$POST$HEADERS"))
+                assert Received.sends() == 6 + cut && Received.replies().len() == 2
+            }
+            provide { Link(100) } {
+                let retry = Wire.new()
+                for receipt in 7..9 {
+                    let ack = POST.replace("receipt=7", "receipt=$receipt")
+                    assert feed(mut retry, mut session, framed("$ack$HEADERS"))
+                    assert session.unsaved()
+                }
+                assert feed(mut retry, mut session, get)
+                let fresh = POST.replace("receipt=7", "receipt=9")
+                assert feed(mut retry, mut session, framed("$fresh$HEADERS"))
+                assert retry.idle() && !session.unsaved()
+            }
+        }
+    }
+}
+
+priv layer Interrupted: vana.fit.Source needs { Received } {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        if Received.sends() != 0 { fail .Read }
+        provide { Journal } { vana.fit.Source.read(index)? }
+    }
+}
+
+test "a journal failure after the FIT head closes without a second response or terminator" {
+    provide { Link(100), Interrupted } {
+        let session = Session.latest(.Internal, 15, 7)?
+        let wire = Wire.new()
+        assert !feed(mut wire, mut session, framed("$GET$HEADERS"))
+        let replies = Received.replies()
+        assert replies.len() == 1 && std.bytes.starts_with(replies[0], b"HTTP/1.1 200 OK")
+        assert session.unsaved() && !wire.idle()
+    }
+}
+
+test "invalid lengths, extra bytes and unsupported heads poison the stream before dispatch" {
+    provide { Journal, Link(100) } {
+        let session = Session.latest(.Internal, 15, 7)?
+        let bad = [
+            framed(""), framed("$GET$HEADERS!"), framed("PUT /$HEADERS"),
+            framed("GET / a$HEADERS"), framed("GET /\n$HEADERS"),
+            framed("$GET HTTP/1.0\r\n\r\n"),
+            framed("$GET HTTP/1.1\r\nHost: vana\r\nContent-Length: 1\r\n\r\n"),
+            framed("$GET HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"),
+            framed("$GET HTTP/1.1\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n"),
+        ]
+        for invalid in bad {
+            let wire = Wire.new()
+            let input = invalid.clone()
+            input.push_bytes(framed("$GET$HEADERS"))
+            assert !feed(mut wire, mut session, input)
+            assert !wire.idle() && !feed(mut wire, mut session, framed("$GET$HEADERS"))
+        }
+        for size in [255u16, 256, 65535] {
+            let wire = Wire.new()
+            let input = std.bytes.Bytes.new()
+            input.push_u16_le(size)
+            assert !feed(mut wire, mut session, input)
+        }
+        let wire = Wire.new()
+        let full = std.bytes.Bytes.zeroed(256)
+        full.put_u16_le(0, 254)
+        assert feed(mut wire, mut session, full) && !wire.idle()
+        assert !feed(mut wire, mut session, framed("ab"))
+        assert Received.sends() == 0
+    }
+}
+
+// Feed the real decoder a GET split over two frames, then an acknowledgement.
+// Every reachable prefix must have the same effects regardless of read sizes.
+@derive(Eq, Hash)
+priv struct Prefix {
+    priv wire: Wire = Wire.new(),
+    priv session: Session,
+    priv offset: u64 = 0,
+    priv replies: u64 = 0,
+    priv failed: bool = false,
+}
+
+priv struct Reads {
+    priv bytes: Vec<u8>,
+    priv boundary: u64,
+    priv drop_byte: bool = false,
+}
+
+impl verify.Model<Prefix, u64> for Reads {
+    fn init(_m: Self, mut out: Vec<Prefix>) {
+        provide { Journal } {
+            let assert .Ok(session) = try Session.latest(.Internal, 15, 7)
+            out.push(.{ session })
+        }
+    }
+
+    fn actions(m: Self, p: Prefix, mut out: Vec<u64>) {
+        let left = m.bytes.len() - p.offset
+        if left > 0 { out.push(1) }
+        if left > 7 { out.push(7) }
+        if left > 1 { out.push(left) }
+    }
+
+    fn step(m: Self, p: Prefix, n: u64) -> Option<Prefix> {
+        let next = p.clone()
+        next.offset += n
+        let start = if m.drop_byte && p.offset == 0 { 1 } else { p.offset }
+        provide { Journal, Link(100) } {
+            next.failed = !feed(mut next.wire, mut next.session, m.bytes[start..next.offset])
+            next.replies += Received.replies().len() - 1
+        }
+        .Some(next)
+    }
+
+    fn check(m: Self, p: Prefix, mut broken: Vec<verify.FailureId>) {
+        let done = p.offset == m.bytes.len()
+        let between = p.offset == 0 || p.offset == m.boundary || done
+        let expected: u64 = if done { 2 } else if p.offset >= m.boundary { 1 } else { 0 }
+        if p.failed || p.wire.idle() != between || p.replies != expected || p.session.unsaved() == done {
+            broken.push(verify.FailureId.invariant("framing", .Custom("premature or missing reply")))
+        }
+    }
+}
+
+test "all reachable read boundaries agree and dropping a length byte breaks framing" {
+    let stream = framed("$GET HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r")
+    stream.push_bytes(framed("\n\r\n"))
+    let boundary = stream.len()
+    stream.push_bytes(framed("$POST$HEADERS"))
+    let model = Reads { bytes: stream.into_vec(), boundary }
+    let graph = verify.spec<Reads, Prefix, u64>(model.clone()).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == model.bytes.len() + 1
+    model.drop_byte = true
+    let broken = verify.spec<Reads, Prefix, u64>(model).try_explore(.{})
+    assert broken.verdict is .Violated { .. }
+}

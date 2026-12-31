@@ -161,7 +161,10 @@ cd packages/firmware/blood
 Find the application image, ELF, and map in `.local/blood/dev` or
 `.local/blood/release` at the repository root. The shell shares compiled
 ESP-IDF objects between profiles and worktrees through local `ccache`.
-Set `CCACHE_DISABLE=1` for an uncached SDK build. The benchmark uses
+The default cache is `cycling/blood-s3` under the XDG cache directory
+and holds up to 512 MiB. The shell respects an existing `CCACHE_DIR`,
+`CCACHE_CONFIGPATH` or `CCACHE_MAXSIZE`. Set `CCACHE_DISABLE=1` to
+configure ESP-IDF with caching off. The benchmark uses
 a temporary copy. It compares each warm archive and image with a full
 rebuild using an empty Blood cache. It times five no-ops, five single-file
 edits and five two-file edits. It also checks that reverting a linker flag

@@ -110,6 +110,12 @@ in
   blood-s3 = pkgs.mkShell {
     packages = bloodTools ++ esp.packages;
     inherit (esp) env;
+    shellHook = ''
+      if [[ -z "''${CCACHE_DIR:-}" && -z "''${CCACHE_CONFIGPATH:-}" ]]; then
+        export CCACHE_DIR="''${XDG_CACHE_HOME:-$HOME/.cache}/cycling/blood-s3"
+        export CCACHE_MAXSIZE="''${CCACHE_MAXSIZE:-512MiB}"
+      fi
+    '';
   };
   device = shell {
     packages = [ ];

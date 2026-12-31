@@ -24,6 +24,7 @@ pub struct Ride {
     priv totals: Summary = .{},
     priv last_ms: u64 = 0,
     priv sample_ms: u64 = 0,
+    priv interval_ms: u64 = 0,
     priv lap_ms: Option<u64> = .None,
     priv auto: Automation = .{},
 }
@@ -71,13 +72,19 @@ pub fn Ride.step(mut ride: Ride, now_ms: u64, action: Action, motion: Motion, au
         .Recording => {
             ride.totals.active_ms = ride.totals.active_ms.saturating_add(elapsed)
             let span = now - ride.sample_ms
-            if span >= 1000 || ride.totals.phase != .Recording {
+            let interval = now - ride.interval_ms
+            if interval >= 1000 || ride.totals.phase != .Recording {
                 if motion is .Measured(_, speed) {
                     let mm = speed.to_u64() * std.num.min(span, 3000) / 1000
                     ride.totals.distance_mm = ride.totals.distance_mm.saturating_add(mm)
                 }
                 ride.sample_ms = now
-                if mark.is_none() { return .Some(.Sample) }
+                if mark.is_none() {
+                    // Charge distance for the actual elapsed time but keep
+                    // sampling on the start/resume clock after a late frame.
+                    ride.interval_ms = now - interval % 1000
+                    return .Some(.Sample)
+                }
             }
         },
         .Paused | .AutoPaused | .Confirm => {
@@ -85,7 +92,10 @@ pub fn Ride.step(mut ride: Ride, now_ms: u64, action: Action, motion: Motion, au
         },
         .Home | .Done => {},
     }
-    if before != .Recording && ride.totals.phase == .Recording { ride.sample_ms = now }
+    if before != .Recording && ride.totals.phase == .Recording {
+        ride.sample_ms = now
+        ride.interval_ms = now
+    }
     mark
 }
 

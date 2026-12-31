@@ -1,10 +1,24 @@
 namespace vana.ride
 
-test "a lap replaces a due sample and includes its distance" {
+test "a lap defers a due sample without losing its distance or the sample" {
     let ride = Ride.new()
     assert ride.step(10, .Act, .Lost, true) is .Some(.Start)
     assert ride.step(1010, .Back, .Measured(.Wheel, 5000), true) is .Some(.Lap)
     assert ride.summary() == Summary { phase: .Recording, active_ms: 1000, laps: 1, distance_mm: 5000 }
+    assert ride.step(1010, .Tick, .Measured(.Wheel, 5000), true) is .Some(.Sample)
+    assert ride.summary().distance_mm == 5000
+}
+
+test "frame jitter never accumulates into lost seconds on a long ride" {
+    let ride = Ride.new()
+    let speed = Motion.Measured(.Wheel, 8000)
+    assert ride.step(131, .Act, speed, false) is .Some(.Start)
+    for i in 1..3601 {
+        let boundary = 131 + i * 1000
+        assert ride.step(boundary - 1, .Tick, speed, false).is_none()
+        assert ride.step(boundary + i % 71, .Tick, speed, false) is .Some(.Sample)
+    }
+    assert ride.summary().distance_mm == 8 * ride.summary().active_ms
 }
 
 test "only Act from confirmation can finish and the next ride starts empty" {
@@ -43,7 +57,7 @@ test "lap debounce and retries do not lose samples or double count time" {
     assert ride.summary() == candidate.summary()
     assert ride.step(3999, .Back, speed, false) is .Some(.Sample)
     assert ride.step(4000, .Back, speed, false) is .Some(.Lap)
-    assert ride.summary() == Summary { phase: .Recording, active_ms: 4000, distance_mm: 12000, laps: 2 }
+    assert ride.summary() == Summary { phase: .Recording, active_ms: 4000, distance_mm: 12003, laps: 2 }
 }
 
 test "bound distance after a stall without truncating active time or replaying a clock regression" {
@@ -52,11 +66,12 @@ test "bound distance after a stall without truncating active time or replaying a
     assert ride.step(1000, .Act, speed, false) is .Some(.Start)
     assert ride.step(2500, .Tick, speed, false) is .Some(.Sample)
     assert ride.step(2200, .Tick, speed, false).is_none()
-    assert ride.step(3499, .Tick, speed, false).is_none()
+    assert ride.step(2999, .Tick, speed, false).is_none()
+    assert ride.step(3000, .Tick, speed, false) is .Some(.Sample)
     assert ride.step(12500, .Tick, speed, false) is .Some(.Sample)
     assert ride.step(13500, .Tick, .Unknown(.Gps), false) is .Some(.Sample)
     assert ride.step(14500, .Tick, .Lost, false) is .Some(.Sample)
-    assert ride.summary() == Summary { phase: .Recording, active_ms: 13500, distance_mm: 18000 }
+    assert ride.summary() == Summary { phase: .Recording, active_ms: 13500, distance_mm: 20000 }
 }
 
 test "wheel pause and resume require sustained speeds on opposite sides of the gap" {

@@ -70,7 +70,7 @@ impl verify.Model<State, Input> for Controls {
     fn step(m: Self, state: State, input: Input) -> Option<State> {
         let ride = Ride {
             totals: .{ phase: state.phase }, auto: state.auto, lap_ms: state.lap_ms,
-            last_ms: 10000, sample_ms: 10000,
+            last_ms: 10000, sample_ms: 10000, interval_ms: 10000,
         }
         if m.mutant is .SkipConfirmation && state.phase == .Paused && input.action == .Act {
             ride.totals.phase = .Confirm

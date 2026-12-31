@@ -19,6 +19,7 @@ pub struct Sensors {
     priv wheel: Wheel = Wheel {},
     priv wheel_reading: Reading = Reading {},
     priv ground: Reading = Reading {},
+    priv sentences: u64 = 0,
 }
 
 pub fn Sensors.new() -> Sensors { Sensors {} }
@@ -31,6 +32,7 @@ pub fn Sensors.feed(mut s: Sensors, now_ms: u64, bytes: [u8]) {
             continue
         } else if byte == '\r' || byte == '\n' {
             if decode(mut s.gps, now_ms, s.line[..s.len]) {
+                s.sentences = s.sentences.saturating_add(1)
                 s.ground = reading(s.gps)
             }
             s.len = 0
@@ -42,6 +44,15 @@ pub fn Sensors.feed(mut s: Sensors, now_ms: u64, bytes: [u8]) {
         s.line[s.len] = byte
         s.len += 1
     }
+}
+
+pub fn Sensors.sentences(s: Sensors) -> u64 { s.sentences }
+pub fn Sensors.utc(s: Sensors) -> Option<(u64, u64)> { s.gps.utc }
+
+pub fn Sensors.gps_loss(mut s: Sensors) {
+    s.len = 0
+    s.gps = Gps {}
+    s.ground = Reading {}
 }
 
 /// Replay values are already in mm/s. Lost drops both sources and their baselines.

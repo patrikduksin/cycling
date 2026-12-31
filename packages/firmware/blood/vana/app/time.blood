@@ -1,0 +1,15 @@
+namespace vana.app
+
+pub fn App.time_command(mut app: App, now: u64, text: str) -> vana.console.Reply {
+    if text == "TIME" {
+        let .Some(ms) = app.utc(now) else { return .{ data: "source=none" } }
+        return .{ data: "unix_seconds=${ms / 1000}" }
+    }
+    let raw = std.text.strip_prefix(text, "TIME SET ") ?? ""
+    let seconds = std.num.parse_u32(raw) ?? 0
+    if seconds < 1767225600 || seconds >= 4102444800 {
+        return .{ status: "INVALID", data: "expected UTC seconds in 2026..2099" }
+    }
+    let _ = app.input(now, .Clock(seconds.to_u64() * 1000))
+    .{ data: "unix_seconds=$seconds" }
+}

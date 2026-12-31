@@ -71,6 +71,14 @@ pub fn App.power(app: App) -> Option<u16> { app.power.at(app.last_ms) }
 
 pub fn App.nmea(mut app: App, now: u64, bytes: [u8]) {
     app.sensors.feed(now, bytes)
+    if app.clock.is_none() { app.clock = app.sensors.utc() }
+}
+
+pub fn App.gps_loss(mut app: App) { app.sensors.gps_loss() }
+pub fn App.sentences(app: App) -> u64 { app.sensors.sentences() }
+pub fn App.utc(app: App, now: u64) -> Option<u64> {
+    let (at, utc) = app.clock?
+    .Some(utc.saturating_add(now.saturating_sub(at)))
 }
 
 pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
@@ -96,7 +104,7 @@ priv fn sample_now(app: App) -> vana.record.Sample {
         heart_bpm: app.heart(),
         power_watts: app.power(),
     }
-    if app.clock is .Some((at, utc)) { point.utc_ms = .Some(utc.saturating_add(app.last_ms.saturating_sub(at))) }
+    point.utc_ms = app.utc(app.last_ms)
     if app.cadence() is .Some(rpm) { point.cadence_tenths = .Some(rpm.saturating_mul(10)) }
     if app.motion() is .Measured(_, speed) { point.speed_mm_s = .Some(speed) }
     if app.sensors.position(app.last_ms) is .Some(pos) { point.location_e7 = .Some((pos.lat_e7, pos.lon_e7)) }

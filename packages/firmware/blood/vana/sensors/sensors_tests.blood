@@ -20,6 +20,20 @@ priv fn stream(mut s: Sensors, bytes: [u8], split: u64) {
     assert s.position(2101) is .None
 }
 
+test "only a valid dated RMC can supply a clock and UART loss breaks a partial sentence" {
+    let s = Sensors.new()
+    sentence(mut s, 101, "GNRMC,123519.125,A,4807.038,N,01131.000,E,022.4,084.4,290227,,,A")
+    sentence(mut s, 102, "GNRMC,123519.125,V,,,,,,,290228,,,N")
+    assert s.utc().is_none()
+    assert s.sentences() == 2
+    sentence(mut s, 103, "GNRMC,123519.125,A,4807.038,N,01131.000,E,022.4,084.4,290228,,,A")
+    assert s.utc() == .Some((103, 1835440519125))
+    s.feed(104, "$$GNRMC,123519.00,A,4807.038,N,01131.000,E,")
+    s.gps_loss()
+    s.feed(105, "022.4,084.4,230394,,,A*4C\r")
+    assert s.motion(105) == .Lost && s.sentences() == 3
+}
+
 test "a checksummed RMC survives every chunk boundary and expires from arrival" {
     let bytes: [u8] = "$$GNRMC,123519.00,A,4807.038,N,01131.000,E,022.4,084.4,230394,,,A*4C\r"
     for split in 0..bytes.len() {

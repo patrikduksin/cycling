@@ -1,0 +1,12 @@
+namespace vana.app
+
+test "flash sync accepts the same UTC window and units as the reference console" {
+    let app = App.empty()
+    assert app.time_command(42, "TIME").data == "source=none"
+    assert app.time_command(43, "TIME SET 1767225600").status == "OK"
+    for text in ["TIME SET", "TIME SET 1767225599", "TIME SET 4102444800", "TIME SET 1793521800 extra"] {
+        assert app.time_command(44, text).status == "INVALID"
+    }
+    assert app.time_command(1043, "TIME").data == "unix_seconds=1767225601"
+    assert app.utc(1050) == .Some(1767225601007)
+}

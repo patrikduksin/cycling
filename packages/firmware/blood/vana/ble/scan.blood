@@ -14,8 +14,12 @@ priv const WINDOW_MS: u32 = 5000
 @derive(Copy, Eq)
 priv enum Phase { Idle, Starting, Scanning, Done, Cancelled, Failed }
 
+@derive(Copy, Show)
+priv enum Failure { Start, Read(i32), Timeout }
+
 pub struct Scan {
     priv phase: Phase = .Idle,
+    priv failure: Failure = .Start,
     priv since: u64 = 0,
     priv reports: u32 = 0,
     priv invalid: u32 = 0,
@@ -28,7 +32,7 @@ pub fn Scan.new() -> Scan { Scan {} }
 priv fn Scan.reply(s: Scan, status: str) -> vana.console.Reply {
     let state = match s.phase {
         .Idle => "idle", .Starting => "starting", .Scanning => "scanning",
-        .Done => "done", .Cancelled => "cancelled", .Failed => "failed",
+        .Done => "done", .Cancelled => "cancelled", .Failed => "failed reason=${s.failure}",
     }
     let a = s.services
     vana.console.Reply {
@@ -88,6 +92,7 @@ pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
             break
         }
         if n < 0 || n.to_u64() > bytes.len() {
+            s.failure = .Read(n)
             s.phase = .Failed
             break
         }
@@ -96,6 +101,7 @@ pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
     }
     if s.phase is .Scanning && elapsed >= WINDOW_MS.to_u64() + 1000 {
         let _ = Radio.cancel()
+        s.failure = .Timeout
         s.phase = .Failed
     }
     s.drops = Radio.drops()

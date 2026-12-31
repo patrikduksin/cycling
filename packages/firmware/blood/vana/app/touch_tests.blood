@@ -25,3 +25,14 @@ test "only the right confirmation target can end a ride" {
         assert (event == .Some(.Button(.Act))) == (x >= 126 && x < 230)
     }
 }
+
+test "a lift after a button changed the screen cannot confirm a ride" {
+    let touch = Touch.new()
+    let down = Contact.Down { x: 130, y: 270 }
+    assert touch.push(0, down, .Paused).is_none()
+    assert touch.push(30, down, .Confirm).is_none()
+    assert touch.push(60, .Up, .Confirm).is_none()
+    assert touch.push(90, down, .Confirm).is_none()
+    assert touch.push(120, .Down { x: 119, y: 270 }, .Confirm).is_none()
+    assert touch.push(150, .Up, .Confirm).is_none()
+}

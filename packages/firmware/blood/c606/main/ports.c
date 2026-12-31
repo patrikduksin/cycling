@@ -68,13 +68,13 @@ static int32_t drain(uart_port_t port, QueueHandle_t queue, uint8_t *out, size_t
 {
     if (!queue) return -1;
     uart_event_t event;
-    bool lost = uxQueueSpacesAvailable(queue) == 0;
+    int32_t lost = uxQueueSpacesAvailable(queue) == 0;
     while (xQueueReceive(queue, &event, 0)) {
-        if (event.type != UART_DATA) lost = true;
+        if (event.type != UART_DATA) lost |= 1 << event.type;
     }
     if (lost) {
         uart_flush_input(port);
-        return -1;
+        return -lost;
     }
     return uart_read_bytes(port, out, capacity, 0);
 }

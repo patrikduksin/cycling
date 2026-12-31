@@ -244,8 +244,9 @@ fn receive(listener: &TcpListener, token: &str, into: &Path) -> Result<Returned>
             .set_read_timeout(Some(Duration::from_secs(60)))
             .and_then(|()| stream.write_all(b"ok\n"))
             .map_err(|error| error.to_string())?;
+        // Drain the sender's final record padding before closing the pipe.
         let mut tar = Command::new("tar")
-            .args(["-xf", "-", "-C"])
+            .args(["--ignore-zeros", "-xf", "-", "-C"])
             .arg(into)
             .arg(".local")
             .stdin(Stdio::piped())
@@ -814,6 +815,7 @@ mod tests {
             .unwrap();
         let sent = Command::new("bash")
             .current_dir(&host)
+            .env("TAR_OPTIONS", "--blocking-factor=4096")
             .arg("-c")
             .arg(format!(
                 "code=0\n{}exit $code",

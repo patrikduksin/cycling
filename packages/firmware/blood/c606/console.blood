@@ -60,6 +60,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
     needs { Board, vana.app.Slots, vana.harness.Frame, vana.card.Blocks, vana.ble.Radio } {
     match text {
         "INFO" => .{ data: info() },
+        _ if text == "TIME" || std.text.starts_with(text, "TIME ") => device.app.time_command(now, text),
         "STATUS" => .{
             data: "${status()} panel=${device.panel} frames=${device.frames} frame_us=${device.frame_us} max_us=${device.worst_us} touch=${device.touch_ok} touch_errors=${device.touch_errors} usb_errors=${device.usb_errors} storage_errors=${device.storage_errors}",
         },
@@ -67,7 +68,8 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
             let state = device.link.status()
             .{ data: "ports=${device.ports} power=${state.power} gnss=${state.gnss} retries=${state.retries} loss=${device.rx_loss} bytes=${device.rx_bytes} battery=${device.app.battery()}" }
         },
-        "GPS" => .{ data: "bytes=${device.gps_bytes} loss=${device.gps_loss} source=${vana.app.motion_name(device.app.motion())}" },
+        "GPS" => .{ data: "bytes=${device.gps_bytes} accepted=${device.app.sentences()} loss=${device.gps_loss} flags=${device.gps_flags} source=${vana.app.motion_name(device.app.motion())}" },
+        "TOUCH" => .{ data: "ready=${device.touch_ok} transport_errors=${device.touch_bus_errors} invalid=${device.touch_errors} code=${device.code} count=${device.count} end=${device.end}" },
         "CARD" => card(),
         _ if std.text.starts_with(text, "BLE ") => device.scan.command(text, now),
         "SETTINGS" => .{ data: "storage=volatile capacity=${Board.capacity()} auto_pause=${device.app.automatic()} light=${device.app.light()}" },

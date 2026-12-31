@@ -78,8 +78,22 @@ priv fn decode(mut gps: Gps, now: u64, line: [u8]) -> bool {
         field(line, fields, lat + 2), field(line, fields, lat + 3), 3, 180, 'E', 'W'
     ) else { return false }
     let fix = Fix { epoch, position: Position { lat_e7, lon_e7 } }
+    if rmc && utc_ms(field(line, fields, 9), epoch) is .Some(ms) {
+        gps.utc = .Some((now, ms))
+    }
     observe(mut gps, fix, now, good, speed)
     true
+}
+
+priv fn utc_ms(date: [u8], epoch: u32) -> Option<u64> {
+    let d = digits(date[..2])?.to_u8()
+    let m = digits(date[2..4])?.to_u8()
+    let y = 2000 + digits(date[4..])?.to_i32()
+    if d == 0 || d > 31 || m == 0 || m > 12 || y < 2026 { return .None }
+    let day = std.time.date(y, std.time.Month(m), std.time.Day(d)) catch {
+        std.Malformed { .. } => return .None
+    }
+    .Some(std.time.days_from_civil(day).to_u64() * 86400000 + epoch.to_u64())
 }
 
 priv fn track_speed(line: [u8], f: Fields) -> Option<u32> {

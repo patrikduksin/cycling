@@ -16,6 +16,7 @@ pub fn contact(bytes: [u8]) -> Contact {
 @derive(Copy)
 pub struct Touch {
     priv held: Option<(u16, u16)> = .None,
+    priv phase: vana.ride.Phase = .Home,
     priv last: Option<(u16, u16)> = .None,
     priv since: u64 = 0,
 }
@@ -28,6 +29,7 @@ pub fn Touch.push(mut touch: Touch, now: u64, point: Contact, phase: vana.ride.P
         .Down { x, y } => {
             if touch.held.is_none() {
                 touch.held = .Some((x, y))
+                touch.phase = phase
                 touch.since = now
             }
             touch.last = .Some((x, y))
@@ -36,8 +38,9 @@ pub fn Touch.push(mut touch: Touch, now: u64, point: Contact, phase: vana.ride.P
             let .Some((x, y)) = touch.held else { return .None }
             let .Some((end_x, end_y)) = touch.last else { return .None }
             let age = now.saturating_sub(touch.since)
+            let changed = phase != touch.phase
             touch = Touch.new()
-            if age > 1000 { return .None }
+            if changed || age > 1000 { return .None }
             let dx = std.num.max(x, end_x) - std.num.min(x, end_x)
             let dy = std.num.max(y, end_y) - std.num.min(y, end_y)
             if dx > 48 && dx > dy && (phase == .Recording || phase == .Home) {
@@ -49,8 +52,9 @@ pub fn Touch.push(mut touch: Touch, now: u64, point: Contact, phase: vana.ride.P
                 .Recording => return .Some(.Button(.Move)),
                 .Paused | .AutoPaused | .Confirm => {
                     if y >= 250 && y < 300 {
-                        if x < 114 { return .Some(.Button(.Move)) }
-                        if x >= 126 { return .Some(.Button(.Act)) }
+                        if end_y < 250 || end_y >= 300 || end_x < 10 || end_x >= 230 { return .None }
+                        if x < 114 && end_x < 114 { return .Some(.Button(.Move)) }
+                        if x >= 126 && end_x >= 126 { return .Some(.Button(.Act)) }
                     }
                 },
                 .Done if y >= 260 && y < 310 => return .Some(.Button(.Act)),

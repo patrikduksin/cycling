@@ -63,6 +63,8 @@ priv fn pump_sensors(mut device: Device, now: u64) needs { Board, vana.app.Slots
             let n = Board.gps(mut bytes)
             if n < 0 || n.to_u64() > bytes.len() {
                 device.gps_loss = device.gps_loss.saturating_add(1)
+                device.app.gps_loss()
+                if n < 0 { device.gps_flags |= (-n).to_u32() }
                 break
             }
             if n == 0 { break }
@@ -73,8 +75,14 @@ priv fn pump_sensors(mut device: Device, now: u64) needs { Board, vana.app.Slots
     if device.touch_ok && now >= device.next_touch {
         let report: [u8; 7] = [0; 7]
         let contact = if Board.touch(mut report) == 1 {
+            device.code = report[0]
+            device.count = report[5]
+            device.end = report[6]
             vana.app.contact(report)
-        } else { vana.app.Contact.Invalid }
+        } else {
+            device.touch_bus_errors = device.touch_bus_errors.saturating_add(1)
+            vana.app.Contact.Invalid
+        }
         if contact == .Invalid { device.touch_errors = device.touch_errors.saturating_add(1) }
         if device.touch.push(now, contact, device.app.summary().phase) is .Some(event) {
             drive(mut device, now, event)

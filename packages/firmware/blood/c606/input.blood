@@ -16,6 +16,7 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Sto
         let n = Board.companion(mut bytes)
         if n < 0 || n.to_u64() > bytes.len() {
             device.link.loss(now)
+            device.switches.loss(now)
             let _ = device.app.input(now, .Sensor(.Loss))
             device.rx_loss = device.rx_loss.saturating_add(1)
             return
@@ -32,10 +33,13 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Sto
         for i in 0..n.to_u64() {
             device.link.push(now, bytes[i])
             while device.link.next() is .Some(report) {
+                if report is .Sensor(.Loss) { device.switches.loss(now) }
                 if device.app.companion(now, report) is .Some(event) {
                     drive(mut device, now, event)
-                } else if report is .Button { id } {
-                    if button(device.buttons, id) is .Some(mapped) { drive(mut device, now, mapped) }
+                } else if report is .Button { id, code } {
+                    if device.switches.report(now, id, code) is .Some(action) {
+                        drive(mut device, now, .Button(action))
+                    }
                 }
             }
         }

@@ -81,8 +81,8 @@ test "complete reports only, loss resets partial frames, corrupt lengths recover
     assert feed(mut link, 28, button[0..15]) is .None
     link.push(28, button[15])
     assert link.next() is .Some(.Sensor(.Loss))
-    let assert .Some(.Button { id }) = link.next()
-    assert id == 1
+    let assert .Some(.Button { id, code }) = link.next()
+    assert id == 1 && code == 1
     assert link.status().fault is .Some(.Checksum)
     assert link.poll(3000) is .None
     assert link.poll(8999) is .None

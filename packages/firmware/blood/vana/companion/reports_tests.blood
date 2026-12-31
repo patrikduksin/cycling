@@ -1,14 +1,18 @@
 namespace vana.companion
 
-test "only measured battery range and observed short clicks become local events" {
+test "only measured battery range and valid switch codes become local events" {
     let link = start()
     for i in 0..3 {
         let click = frame(16, [0x49, i.to_u8(), 0, 0, 0, 0, 1, 0x80])
-        let assert .Some(.Button { id }) = feed(mut link, 10, click)
-        assert id.to_u64() == i
+        let assert .Some(.Button { id, code }) = feed(mut link, 10, click)
+        assert id.to_u64() == i && code == 1
     }
-    assert feed(mut link, 11, frame(16, [0x49, 3, 0, 0, 0, 0, 1, 0x80])) is .None
-    assert feed(mut link, 12, frame(16, [0x49, 1, 0, 0, 0, 0, 2, 0x80])) is .None
+    let assert .Some(.Button { id: 0, code: 4 }) = feed(mut link, 11, frame(16, [0x49, 0, 0, 0, 0, 0, 4, 0x80]))
+    let assert .Some(.Button { id: 2, code: 5 }) = feed(mut link, 11, frame(16, [0x49, 2, 0, 0, 0, 0, 5, 0x80]))
+    let assert .Some(.Button { id: 1, code: 2 }) = feed(mut link, 12, frame(16, [0x49, 1, 0, 0, 0, 0, 2, 0x80]))
+    assert feed(mut link, 12, frame(16, [0x49, 3, 0, 0, 0, 0, 1, 0x80])) is .None
+    assert feed(mut link, 12, frame(16, [0x49, 0, 0, 0, 0, 0, 0, 0x80])) is .None
+    assert feed(mut link, 12, frame(16, [0x49, 0, 0, 0, 0, 0, 1, 0])) is .None
     let charging = frame(16, [0xf0, 2, 0, 0, 0, 0, 0, 0])
     let assert .Some(.PowerStatus { status }) = feed(mut link, 13, charging)
     assert status == 0

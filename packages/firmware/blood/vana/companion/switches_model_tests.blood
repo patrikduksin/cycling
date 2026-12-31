@@ -1,0 +1,184 @@
+namespace vana.companion
+
+@derive(Copy, Eq, Hash)
+priv enum SwitchStep { PressBack, PressAct, HeldAct, ReleaseAct, Loss, Wait }
+
+@derive(Copy, Eq, Hash)
+priv struct SwitchTrace {
+    priv steps: [SwitchStep; 4] = [.Wait; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct SwitchModel { priv skip_loss: bool }
+
+impl verify.Model<SwitchTrace, SwitchStep> for SwitchModel {
+    fn init(_m: Self, mut out: Vec<SwitchTrace>) { out.push(SwitchTrace {}) }
+
+    fn actions(_m: Self, s: SwitchTrace, mut out: Vec<SwitchStep>) {
+        if s.count == 4 { return }
+        out.push(.PressBack)
+        out.push(.PressAct)
+        out.push(.HeldAct)
+        out.push(.ReleaseAct)
+        out.push(.Loss)
+        out.push(.Wait)
+    }
+
+    fn step(_m: Self, s: SwitchTrace, a: SwitchStep) -> Option<SwitchTrace> {
+        if s.count >= 4 { return .None }
+        let next = s
+        next.steps[s.count] = a
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: SwitchTrace, mut broken: Vec<verify.FailureId>) {
+        if !switches_agree(s, m.skip_loss) {
+            broken.push(verify.FailureId.invariant("switches", .Custom("wrong press decision")))
+        }
+    }
+}
+
+priv fn switches_agree(trace: SwitchTrace, skip_loss: bool) -> bool {
+    let sw = Switches.new()
+    let now: u64 = 0
+    let last_accepted: Option<u64> = .None
+    let last_seen: [Option<u64>; 3] = [.None; 3]
+    for i in 0..trace.count {
+        let step = trace.steps[i]
+        now += if step is .Wait { DEBOUNCE_MS } else { 100 }
+        match step {
+            .Wait => {},
+            .Loss => {
+                if !skip_loss { sw.loss(now) }
+                last_seen = [.Some(now); 3]
+            },
+            .HeldAct => {
+                if sw.report(now, 2, HELD_CODE).is_some() { return false }
+                last_seen[2] = .Some(now)
+            },
+            .ReleaseAct => {
+                if sw.report(now, 2, RELEASE_CODE).is_some() { return false }
+                last_seen[2] = .None
+            },
+            .PressBack | .PressAct => {
+                let id: u8 = if step is .PressBack { 0 } else { 2 }
+                let want: vana.ride.Action = if step is .PressBack { .Back } else { .Act }
+                let idx = id.to_u64()
+                let held = if last_seen[idx] is .Some(at) { now - at < HOLD_GAP_MS } else { false }
+                let debounced = if last_accepted is .Some(at) { now - at < DEBOUNCE_MS } else { false }
+                last_seen[idx] = .Some(now)
+                let got = sw.report(now, id, PRESS_CODE)
+                if held || debounced {
+                    if got.is_some() { return false }
+                } else {
+                    if got != .Some(want) { return false }
+                    last_accepted = .Some(now)
+                }
+            },
+        }
+    }
+    true
+}
+
+@derive(Copy, Eq, Hash)
+priv enum RebootStep { BackHeld, BackRelease, OtherHeld, Gap, Loss }
+
+@derive(Copy, Eq, Hash)
+priv struct RebootTrace {
+    priv steps: [RebootStep; 4] = [.Gap; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct RebootModel { priv skip_loss: bool }
+
+impl verify.Model<RebootTrace, RebootStep> for RebootModel {
+    fn init(_m: Self, mut out: Vec<RebootTrace>) { out.push(RebootTrace {}) }
+
+    fn actions(_m: Self, s: RebootTrace, mut out: Vec<RebootStep>) {
+        if s.count == 4 { return }
+        out.push(.BackHeld)
+        out.push(.BackRelease)
+        out.push(.OtherHeld)
+        out.push(.Gap)
+        out.push(.Loss)
+    }
+
+    fn step(_m: Self, s: RebootTrace, a: RebootStep) -> Option<RebootTrace> {
+        if s.count >= 4 { return .None }
+        let next = s
+        next.steps[s.count] = a
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: RebootTrace, mut broken: Vec<verify.FailureId>) {
+        if !reboot_agrees(s, m.skip_loss) {
+            broken.push(verify.FailureId.invariant("hold_reboot", .Custom("wrong reboot decision")))
+        }
+    }
+}
+
+priv fn reboot_agrees(trace: RebootTrace, skip_loss: bool) -> bool {
+    let hold = HoldReboot.new()
+    let now: u64 = 0
+    while now <= 9500 {
+        if hold.report(now, 0, HELD_CODE) { return false }
+        now += 500
+    }
+    now = 9500
+    let since: Option<u64> = .Some(0)
+    let last: Option<u64> = .Some(9500)
+    for i in 0..trace.count {
+        let step = trace.steps[i]
+        now += if step is .Gap { REBOOT_GAP_MS } else { 250 }
+        match step {
+            .Gap => {},
+            .Loss => {
+                if !skip_loss { hold.loss() }
+                since = .None
+                last = .None
+            },
+            .OtherHeld => {
+                if hold.report(now, 2, HELD_CODE) { return false }
+            },
+            .BackRelease => {
+                if hold.report(now, 0, RELEASE_CODE) { return false }
+                since = .None
+                last = .None
+            },
+            .BackHeld => {
+                let first = if since is .Some(s) && last is .Some(l) && now - l < REBOOT_GAP_MS {
+                    s
+                } else {
+                    now
+                }
+                since = .Some(first)
+                last = .Some(now)
+                let want = now - first >= REBOOT_HOLD_MS
+                if hold.report(now, 0, HELD_CODE) != want { return false }
+            },
+        }
+    }
+    true
+}
+
+test "all four-step switch histories match debounce, hold and loss rules" {
+    let sound = verify.spec<SwitchModel, SwitchTrace, SwitchStep>(SwitchModel { skip_loss: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.states_len() == 1555
+    let broken = verify.spec<SwitchModel, SwitchTrace, SwitchStep>(SwitchModel { skip_loss: true }).try_explore(.{})
+    verify.breaks("skipped switch loss", broken.verdict,
+        op: .Some("switches"), kind: .Some(.Custom("wrong press decision"))).assert_caught()
+}
+
+test "all four-step reboot hold histories require an unbroken ten-second hold" {
+    let sound = verify.spec<RebootModel, RebootTrace, RebootStep>(RebootModel { skip_loss: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.states_len() == 781
+    let broken = verify.spec<RebootModel, RebootTrace, RebootStep>(RebootModel { skip_loss: true }).try_explore(.{})
+    verify.breaks("skipped reboot loss", broken.verdict,
+        op: .Some("hold_reboot"), kind: .Some(.Custom("wrong reboot decision"))).assert_caught()
+}

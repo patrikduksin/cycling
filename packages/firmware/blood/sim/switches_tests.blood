@@ -1,0 +1,95 @@
+namespace sim
+
+priv fn switch_hex(id: u8, code: u16) -> str {
+    let raw = 0x8000 + code
+    let bytes: [u8; 16] = [
+        0xa5, 12, 0x6f, 0xf1, 4, 16,
+        0x49, id, 0, 0, 0, 0, (raw & 0xff).to_u8(), (raw >> 8).to_u8(),
+        0, 0,
+    ]
+    let crc: u16 = 0
+    for i in 0..14 {
+        crc ^= bytes[i].to_u16() << 8
+        for _ in 0..8 {
+            crc = if (crc & 0x8000) == 0 { crc << 1 } else { (crc << 1) ^ 0x1021 }
+        }
+    }
+    bytes[14] = (crc & 0xff).to_u8()
+    bytes[15] = (crc >> 8).to_u8()
+    std.enc.hex_str(bytes)
+}
+
+test "noisy and held RX switches wake without starting and never cause extra laps or stops" {
+    let back1 = switch_hex(0, 1)
+    let back4 = switch_hex(0, 4)
+    let back5 = switch_hex(0, 5)
+    let move1 = switch_hex(1, 1)
+    let move4 = switch_hex(1, 4)
+    let move5 = switch_hex(1, 5)
+    let act1 = switch_hex(2, 1)
+    let act4 = switch_hex(2, 4)
+    let act5 = switch_hex(2, 5)
+    let trace = """
+        0 DIM 1
+        1000 TICK
+        1100 RX $act1
+        1200 RX $act1
+        1300 RX $act4
+        1400 RX $act5
+        1500 RX $act1
+        1600 RX $act1
+        1700 RX $act1
+        1800 RX $act1
+        1900 RX $act1
+        2000 RX $act4
+        2100 RX $act5
+        2200 RX $back1
+        2300 RX $back1
+        2400 RX $back1
+        2500 RX $back4
+        2600 RX $back5
+        2700 RX $move1
+        2800 RX $move1
+        2900 RX $move1
+        3000 RX $move4
+        3100 RX $move5
+    """
+    provide { CardImage, vana.app.Ram(32), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, trace)?
+        assert app.brightness() == 100
+        assert app.summary().phase == .Recording
+        assert app.summary().laps == 1
+        assert app.page() == .Detail
+    }
+}
+
+test "RX LOSS cancels held state so post-loss repeats cannot pause or finish a ride" {
+    let act1 = switch_hex(2, 1)
+    let back1 = switch_hex(0, 1)
+    let trace = """
+        0 RX $act1
+        100 RX $act1
+        200 RX $act1
+        300 RX LOSS
+        400 RX $act1
+        500 RX $act1
+        540 RX $back1
+        900 RX $act1
+    """
+    provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, trace)?
+        assert app.summary().phase == .Paused
+        assert app.summary().laps == 0
+    }
+}
+
+test "deliberate ACT, BACK and MOVE commands remain unfiltered" {
+    provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, "0 ACT\n20 BACK\n40 MOVE\n60 ACT\n80 MOVE\n100 ACT\n")?
+        assert app.summary().phase == .Done
+        assert app.summary().laps == 1
+    }
+}

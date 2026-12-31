@@ -69,3 +69,23 @@ test "the northbound first leg climbs from the lower left toward the right turn"
     assert frame[173 * 240 + 81] == DARK.warn
     assert frame[113 * 240 + 165] == DARK.good
 }
+
+test "ride signs leave metrics, storage warnings and battery news visible" {
+    let modes: [bool; 2] = [true, false]
+    for light in modes {
+        for detail in modes {
+            let screen = sample_recording(.Full, detail, light)
+            screen.sign = .Some(.OffCourse(66))
+            let (frame, hits) = capture_frame(screen, 8)
+            assert has_text(hits, "OFF COURSE") && has_text(hits, "66 m")
+            assert has_text(hits, "STORAGE FULL") && has_text(hits, "LAP")
+            assert has_text(hits, "248") && has_text(hits, "SPEED KM/H")
+            assert frame[268 * 240] == theme_for(light).bad
+            assert_no_duplicate_hits(hits)
+            screen.battery_news = .Some(.Critical { percent: 5 })
+            let (news, labels) = capture_frame(screen, 8)
+            assert has_text(labels, "CHARGE SOON 5%") && has_text(labels, "OFF COURSE")
+            for i in 0..(288 * 240) { assert frame[i] == news[i] }
+        }
+    }
+}

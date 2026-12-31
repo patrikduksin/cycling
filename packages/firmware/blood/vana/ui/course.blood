@@ -82,6 +82,39 @@ priv fn range_text(m: u32) -> FmtBuf {
     b
 }
 
+priv fn cue_label(cue: vana.course.Cue) -> str {
+    match cue {
+        .Straight => "CONTINUE"
+        .Left => "TURN LEFT"
+        .Right => "TURN RIGHT"
+        .UTurn => "U-TURN"
+        .Finish => "FINISH"
+    }
+}
+
+priv fn ride_sign(screen: Screen, theme: Theme, band: Band, mut pixels: [u16], sign: vana.course.Sign) needs { Text } {
+    if band_end(band) <= 268 || band.y >= NEWS_TOP { return }
+    let (label, distance, fill) = match sign {
+        .Arrived => ("ARRIVED", fmt_empty(), theme.good)
+        .OffCourse(back) => ("OFF COURSE", range_text(back), theme.bad)
+        .Next(cue, ahead) => (cue_label(cue), range_text(ahead), theme.focus)
+    }
+    let ink = if screen.light { theme.on_tone } else { theme.on_fill }
+    fill_rect(band, mut pixels, 0, 268, WIDTH, NEWS_TOP, fill)
+    let right: u32 = if screen.detail { 234 } else { 174 }
+    if measure_str(.Label, buf_to_str(distance)) > right - 120 {
+        draw_text_raw(band, mut pixels, .Tag, 6, 272, 84, .Left, ink, label)
+        draw_buf(band, mut pixels, .Tag, 90, 272, right - 90, .Right, ink, distance)
+    } else {
+        draw_text_raw(band, mut pixels, .Label, 6, 269, 114, .Left, ink, label)
+        draw_buf(band, mut pixels, .Label, 120, 269, right - 120, .Right, ink, distance)
+    }
+    if !screen.detail {
+        draw_text_raw(band, mut pixels, .Tag, 181, 272, 28, .Left, ink, "LAP")
+        draw_buf(band, mut pixels, .Tag, 209, 272, 28, .Left, ink, fmt_u32(screen.ride.laps))
+    }
+}
+
 priv fn sign(band: Band, mut pixels: [u16], route: vana.course.View, theme: Theme) needs { Text } {
     if band.y >= 97 { return }
     if route.status == .Waiting || route.status == .Arrived {
@@ -94,13 +127,7 @@ priv fn sign(band: Band, mut pixels: [u16], route: vana.course.View, theme: Them
     let off = route.status == .OffCourse
     let ink = if off { theme.bad } else { theme.text }
     let label = if off { "OFF COURSE" } else {
-        match route.cue {
-            .Straight => "CONTINUE"
-            .Left => "TURN LEFT"
-            .Right => "TURN RIGHT"
-            .UTurn => "U-TURN"
-            .Finish => "FINISH"
-        }
+        cue_label(route.cue)
     }
     if off {
         fill_ring(band, mut pixels, 37, 60, 21, 4, ink)

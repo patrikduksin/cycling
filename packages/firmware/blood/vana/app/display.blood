@@ -24,6 +24,9 @@ pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
             .None => storage,
         },
         detail: app.page() == .Detail,
+        sign: if ride.phase == .Recording && (app.page() == .Main || app.page() == .Detail) {
+            app.course.sign(app.last_ms)
+        } else { .None },
         extra_pages: app.course.loaded() || app.training.loaded(),
         light: app.light(),
     }

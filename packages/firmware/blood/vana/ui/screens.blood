@@ -219,15 +219,20 @@ priv fn paint_ride_main(screen: Screen, theme: Theme, band: Band, mut pixels: [u
 
     fill_rect(band, mut pixels, 0, 264, WIDTH, 265, theme.rule)
 
-    if screen.storage != .Ready {
+    if screen.sign is .Some(sign) {
+        ride_sign(screen, theme, band, mut pixels, sign)
+    } else if screen.storage != .Ready {
         draw_text_raw(band, mut pixels, .Tag, 10, 271, 34, .Left, theme.sub, "LAP")
         draw_buf(band, mut pixels, .Tag, 46, 271, 44, .Left, theme.text, fmt_u32(screen.ride.laps))
         draw_text_raw(band, mut pixels, .Tag, 100, 271, 130, .Right, theme.sub, "ACT PAUSE")
-        draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 290)
     } else {
         draw_text_raw(band, mut pixels, .Tag, 10, 274, 34, .Left, theme.sub, "LAP")
         draw_buf(band, mut pixels, .Digits26, 46, 270, 54, .Left, theme.text, fmt_u32(screen.ride.laps))
         draw_text_raw(band, mut pixels, .Tag, 106, 274, 124, .Right, theme.sub, "MOVE DETAIL")
+    }
+    if screen.storage != .Ready {
+        draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 290)
+    } else {
         draw_text_raw(band, mut pixels, .Tag, 10, 300, 220, .Center, theme.sub, "ACT PAUSE · BACK LAP")
     }
 }
@@ -258,17 +263,22 @@ priv fn paint_ride_detail(screen: Screen, theme: Theme, band: Band, mut pixels: 
     draw_grid_cell(band, mut pixels, 127, 208, 107, right_title, .Digits26, .Label, theme.sub, fmt_short_time(screen.ride.paused_ms), theme)
     fill_rect(band, mut pixels, 0, 267, WIDTH, 268, theme.rule)
 
-    if screen.storage != .Ready {
+    if screen.sign is .Some(sign) {
+        ride_sign(screen, theme, band, mut pixels, sign)
+    } else if screen.storage != .Ready {
         draw_text_raw(band, mut pixels, .Tag, 10, 272, 100, .Left, theme.sub, motion_tag(screen.motion))
         let next = if screen.extra_pages { "MOVE NEXT" } else { "MOVE MAIN" }
         draw_text_raw(band, mut pixels, .Tag, 114, 272, 116, .Right, theme.sub, next)
-        draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 291)
     } else {
         let m_col = motion_color(screen.motion, theme)
         fill_disc(band, mut pixels, 60, 1118, 12, m_col)
         draw_text_raw(band, mut pixels, .Tag, 24, 273, 86, .Left, theme.text, motion_tag(screen.motion))
         let next = if screen.extra_pages { "MOVE NEXT" } else { "MOVE MAIN" }
         draw_text_raw(band, mut pixels, .Tag, 116, 273, 114, .Right, theme.sub, next)
+    }
+    if screen.storage != .Ready {
+        draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 291)
+    } else {
         draw_text_raw(band, mut pixels, .Tag, 10, 299, 220, .Center, theme.sub, "ACT PAUSE · BACK LAP")
     }
 }

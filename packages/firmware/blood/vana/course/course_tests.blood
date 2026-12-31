@@ -99,6 +99,7 @@ test "the turn window excludes distant and gentle bends and includes reversals" 
     append(mut course, .{ lat_e7: 0, lon_e7: 0 })
     course.step(0, .Some(.{ lat_e7: 0, lon_e7: 0 }))
     assert course.view().cue == .Straight && course.view().target_m == 400
+    assert course.sign(0).is_none()
     course.step(1000, .Some(.{ lat_e7: 18000, lon_e7: 0 }))
     assert course.view().cue == .UTurn
 }
@@ -367,4 +368,24 @@ test "riding against the route delays rejoining" {
     assert course.view().status == .OffCourse
     course.step(7000, .Some(.{ lat_e7: 9000, lon_e7: -1800 }))
     assert course.view().status == .Following
+}
+
+test "ride signs follow confirmed departure, fix loss, rejoin and a minute of arrival" {
+    let course = Course.demo()
+    assert course.sign(0).is_none()
+    let away = vana.sensors.Position { lat_e7: 9000, lon_e7: -5400 }
+    course.step(0, .Some(away))
+    course.step(4999, .Some(away))
+    assert course.sign(4999) == .Some(.Next(.Right, 100))
+    course.step(5000, .Some(away))
+    assert course.sign(5000) == .Some(.OffCourse(60))
+    course.step(6000, .None)
+    assert course.sign(6000).is_none()
+    course.step(7000, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
+    assert course.sign(7000) == .Some(.Next(.Right, 100))
+    course.step(8000, .Some(.{ lat_e7: 36000, lon_e7: 27000 }))
+    course.step(9000, .None)
+    assert course.sign(67999) == .Some(.Arrived)
+    assert course.sign(68000).is_none()
+    assert course.view().status == .Arrived
 }

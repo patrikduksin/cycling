@@ -15,6 +15,7 @@ pub struct Cadence {
 pub fn Cadence.new() -> Cadence { Cadence {} }
 
 priv const STOP_MS: u64 = 4000
+priv const PACKET_SLACK_MS: u64 = 300
 
 pub fn Cadence.receive(mut c: Cadence, now: u64, turn: Crank) {
     c.received = now
@@ -39,7 +40,7 @@ pub fn Cadence.tenths(c: Cadence, now: u64) -> Option<u16> {
     let (_, at) = c.previous?
     let age = c.received.saturating_sub(at)
     if c.anchored && age > STOP_MS { return .Some(0) }
-    // A repeat bounds the rate by one revolution in the wait, allowing 300 ms of radio jitter.
-    let bound = 600000 / std.num.max(1u64, age.saturating_sub(300))
+    let overdue_ms = std.num.max(1u64, age.saturating_sub(PACKET_SLACK_MS))
+    let bound = 600000 / overdue_ms
     .Some(std.num.min(c.rate?.to_u64(), bound).to_u16())
 }

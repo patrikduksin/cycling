@@ -36,7 +36,6 @@ priv fn open_heart() -> Channel {
     c.control(1, OPENED)
     assert !c.owns(120)
     let assert .Some(bytes) = c.poll(2)
-    // Both command fixtures come from c606 ant_protocol::encode for HEART.
     assert bytes == [0xa5, 12, 0x6f, 0xf1, 2, 1, 0x17, 120, 0x34, 0x12, 5, 0, 10, 0, 0x43, 0xea]
     assert c.poll(2).is_none()
     c.control(2, OPENED)

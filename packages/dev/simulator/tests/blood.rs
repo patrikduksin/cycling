@@ -302,12 +302,12 @@ fn ant_cadence_in_recorded_samples() {
     let pages: [Option<(u16, u16)>; 11] = [
         Some((64000, 65534)),
         Some((65000, 65535)),
-        wrapped, // Both counters wrap on the first measurable stroke.
-        None,
-        None,
-        None, // Silent.
         wrapped,
-        wrapped, // Still transmitting, stopped.
+        None,
+        None,
+        None,
+        wrapped,
+        wrapped,
         Some((6308, 1)),
         Some((7058, 2)),
         Some((7058, 2)),

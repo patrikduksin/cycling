@@ -134,7 +134,15 @@ def compile_blood(out, profile, target):
         update(out / name, (stage / name).read_bytes())
 
 
-def build(out, profile, snapshot):
+def build(profile, snapshot):
+    out = ROOT.parents[2] / ".local/blood" / profile
+    out.mkdir(parents=True, exist_ok=True)
+    with (out.parent / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        build_locked(out, profile, snapshot)
+
+
+def build_locked(out, profile, snapshot):
     started = time.monotonic()
     device = tomllib.loads(MANIFEST.read_text())
     chip = device["build"]["chip"]
@@ -164,7 +172,6 @@ def build(out, profile, snapshot):
         if image[0xb0:0xd0] != hashlib.file_digest(elf, "sha256").digest():
             sys.exit("Application image does not match linked ELF")
     if snapshot:
-        # Snapshot while holding the build lock. A later relink replaces these files.
         try:
             snapshot.mkdir(mode=0o700)
         except FileExistsError:
@@ -185,11 +192,7 @@ if __name__ == "__main__":
     profile = "release" if args.release else "dev"
     if "ESP_CLANG" not in os.environ:
         sys.exit("Run in nix develop .#blood-s3")
-    out = ROOT.parents[2] / ".local/blood" / profile
-    out.mkdir(parents=True, exist_ok=True)
-    with (out.parent / "lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            build(out, profile, args.out)
-        except subprocess.CalledProcessError as error:
-            sys.exit(error.returncode)
+    try:
+        build(profile, args.out)
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode)

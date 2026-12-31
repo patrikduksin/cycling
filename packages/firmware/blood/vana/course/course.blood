@@ -19,7 +19,7 @@ priv struct Point { priv x: f32 = 0.0, priv y: f32 = 0.0 }
 priv struct Vertex { priv at: Point = .{}, priv along: f32 = 0.0 }
 
 @derive(Copy, Eq, Hash)
-priv enum Place { On, Leaving(u64), Off, Arrived }
+priv enum Place { On, Leaving(u64), Off, Arrived(u64) }
 
 pub struct Course {
     priv origin: vana.sensors.Position = .{ lat_e7: 0, lon_e7: 0 },
@@ -158,7 +158,8 @@ priv fn nearest(course: Course, here: Point, gap: bool) -> (Vertex, f32, bool) {
 }
 
 priv fn advance(place: Place, now: u64, gap: bool, off: f32, remaining: f32, against: bool) -> Place {
-    if place == .Arrived || (off <= 25.0 && remaining < 30.0) { return .Arrived }
+    if place is .Arrived(_) { return place }
+    if off <= 25.0 && remaining < 30.0 { return .Arrived(now) }
     if place == .Off && (off > 25.0 || against) { return .Off }
     if off <= OFF_M { return .On }
     if place is .Leaving(since) && !gap {
@@ -169,7 +170,7 @@ priv fn advance(place: Place, now: u64, gap: bool, off: f32, remaining: f32, aga
 }
 
 pub fn Course.step(mut course: Course, now_ms: u64, pos: Option<vana.sensors.Position>) {
-    if !course.loaded() || course.place == .Arrived { return }
+    if !course.loaded() || course.place is .Arrived(_) { return }
     let .Some(fix) = pos else {
         course.here = .None
         if course.place is .Leaving(_) { course.place = .On }
@@ -189,7 +190,7 @@ pub fn Course.step(mut course: Course, now_ms: u64, pos: Option<vana.sensors.Pos
     let finish = course.line[course.line.len() - 1]
     let next = advance(course.place, now_ms, gap, off, finish.along - near.along, against)
     match next {
-        .Arrived => { course.matched = finish }
+        .Arrived(_) => { course.matched = finish }
         .On => { course.matched = near }
         .Leaving(since) => { if since == now_ms { course.matched = near } }
         .Off => {}

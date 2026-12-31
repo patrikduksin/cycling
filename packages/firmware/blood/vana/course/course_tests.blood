@@ -89,7 +89,7 @@ test "Rust nav departure sequence resets on the intervening 39 m fix" {
     }
     assert advance(.On, 0, false, 40.0, 30.0, false) == .On
     assert advance(.Off, 0, false, 25.0, 30.0, false) == .On
-    assert advance(.Off, 0, false, 25.0, 29.0, false) == .Arrived
+    assert advance(.Off, 0, false, 25.0, 29.0, false) == .Arrived(0)
 }
 
 test "the turn window excludes distant and gentle bends and includes reversals" {
@@ -141,10 +141,10 @@ impl verify.Model<State, Input> for Guidance {
         course.step(now, fix)
         let place = course.place
         if place is .Leaving(since) { place = .Leaving(since - (now - 5000)) }
-        let safe = if s.place == .Arrived { place == .Arrived } else {
+        let safe = if s.place is .Arrived(_) { place == s.place } else {
             match input {
                 .Start => place == .On && course.view().progress_m == 0,
-                .Finish => place == .Arrived,
+                .Finish => place == .Arrived(now),
                 .Near => place == .On,
                 .Lost | .Between => place == (if s.place == .Off { Place.Off } else { Place.On }),
                 .Gap => place == (if s.place == .Off { Place.Off } else { Place.Leaving(5000) }),
@@ -152,7 +152,7 @@ impl verify.Model<State, Input> for Guidance {
                     .On => place == .Leaving(5000),
                     .Leaving(1000) | .Off => place == .Off,
                     .Leaving(start) => place == .Leaving(start - 1000),
-                    .Arrived => false,
+                    .Arrived(_) => false,
                 },
             }
         }

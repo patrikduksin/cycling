@@ -53,13 +53,12 @@ pub fn Zone.local(zone: Zone, utc_ms: u64) -> Option<Local> {
 
 priv fn chile_minutes(utc: i64) -> i64 {
     let year = std.time.civil_from_days(utc / 1440).year
-    let ends = change(year, std.time.Month(4), 3)
-    let starts = change(year, std.time.Month(9), 4)
+    let ends = first_sunday_after_first(year, std.time.Month(4), 3)
+    let starts = first_sunday_after_first(year, std.time.Month(9), 4)
     if utc < ends || utc >= starts { -180 } else { -240 }
 }
 
-// VANA changes on the first Sunday on or after the second of the month.
-priv fn change(year: i32, month: std.time.Month, hour: i64) -> i64 {
+priv fn first_sunday_after_first(year: i32, month: std.time.Month, hour: i64) -> i64 {
     let second = std.time.days_from_civil(std.time.Date { year, month, day: std.time.Day(2) })
     let weekday = (second + 4) % 7
     (second + (7 - weekday) % 7) * 1440 + hour * 60

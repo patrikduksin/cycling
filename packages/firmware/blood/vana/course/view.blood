@@ -121,7 +121,7 @@ pub enum Sign { Arrived, OffCourse(u32), Next(Cue, u32) }
 
 priv fn guidance(course: Course, here: Point) -> (Sign, Point) {
     match course.place {
-        .Arrived => (.Arrived, course.matched.at)
+        .Arrived(_) => (.Arrived, course.matched.at)
         .Off => (.OffCourse(distance(here, course.matched.at).to_u32()), course.matched.at)
         .On | .Leaving(_) => {
             let (cue, next) = target(course)
@@ -134,12 +134,11 @@ priv fn guidance(course: Course, here: Point) -> (Sign, Point) {
 
 /// Data pages only announce nearby cues and the first minute at the finish.
 pub fn Course.sign(course: Course, now_ms: u64) -> Option<Sign> {
+    if course.place is .Arrived(at) && now_ms.saturating_sub(at) >= 60000 { return .None }
     let here = course.here?
     let (sign, _) = guidance(course, here)
     match sign {
         .Next(.Straight, _) => .None
-        // Arrival freezes the course, including the time of its final fix.
-        .Arrived if now_ms.saturating_sub(course.last_ms) >= 60000 => .None
         _ => .Some(sign)
     }
 }

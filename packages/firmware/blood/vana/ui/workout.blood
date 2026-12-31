@@ -185,19 +185,14 @@ priv fn paint_workout_active(screen: Screen, t: vana.workout.View, theme: Theme,
 
 /// Paint the VANA workout training screen over a 240xN horizontal RGB565 band starting at `y`.
 pub fn paint_workout(screen: Screen, training: vana.workout.View, y: u32, mut pixels: [u16]) needs { Text } {
-    if y >= HEIGHT { return }
-    let avail: u64 = pixels.len() / WIDTH.to_u64()
-    if avail == 0 { return }
-    let remain: u32 = HEIGHT - y
-    let band = Band { y, rows: if avail < remain.to_u64() { avail.to_u32() } else { remain } }
     let theme = theme_for(screen.light)
-    fill_bg(band, mut pixels, theme.bg)
+    let .Some(band) = content_band(screen, theme, y, mut pixels) else { return }
     let dot_col = match training.status { .Running => theme.bad, .Paused => theme.warn, .Ready | .Done => theme.good, .Empty => theme.off }
     fill_disc(band, mut pixels, 56, 52, 16, dot_col)
     draw_buf(band, mut pixels, .Label, 24, 4, 88, .Left, theme.text, fmt_elapsed(screen.ride.active_ms))
     if training.steps > 0 { draw_buf(band, mut pixels, .Tag, 114, 6, 68, .Center, theme.sub, fmt_ratio(training.position.to_u64() + 1, training.steps.to_u64())) }
     else { draw_text_raw(band, mut pixels, .Tag, 114, 6, 68, .Center, theme.sub, "WORKOUT") }
-    if screen.battery is .Some(pct) { let _ = draw_battery(band, mut pixels, theme, 230, 13, pct) }
+    draw_battery(band, mut pixels, theme, 13, screen)
     fill_rect(band, mut pixels, 0, 26, WIDTH, 27, theme.rule)
     match training.status {
         .Empty => paint_workout_empty(screen, theme, band, mut pixels),

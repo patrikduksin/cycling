@@ -9,10 +9,14 @@ pub service Display {
 
 pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
     let ride = app.summary()
+    let battery = app.battery_status(app.last_ms)
     vana.ui.Screen {
         ride, motion: app.motion(),
         heart_bpm: app.heart(), cadence_rpm: app.cadence(), power_w: app.power(),
-        battery: app.battery(),
+        battery: battery.percent, battery_news: battery.news,
+        charge_step: if battery.power_fresh && battery.charging == .Some(true) {
+            .Some((app.last_ms / 500 % 4).to_u8())
+        } else { .None },
         storage: match app.error() {
             .Some(.Full) => .Full,
             .Some(_) => .Fault,

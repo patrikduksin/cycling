@@ -1,0 +1,132 @@
+namespace vana.battery
+
+priv const FRESH_MS: u64 = 5000
+
+@derive(Copy, Eq, Show)
+pub enum Report {
+    Level { percent: u8, millivolts: Option<u16> },
+    Power(u8),
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum News { Charging { percent: u8 }, Low { percent: u8 }, Critical { percent: u8 }, Left { minutes: u16 } }
+
+@derive(Copy, std.Json)
+pub struct Status {
+    pub percent: Option<u8>,
+    pub millivolts: Option<u16>,
+    pub age_ms: Option<u64>,
+    pub fresh: bool,
+    pub power_status: Option<u8>,
+    pub power_age_ms: Option<u64>,
+    pub power_fresh: bool,
+    pub charging: Option<bool>,
+    pub minutes_left: Option<u16>,
+    pub news: Option<News>,
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Watch {
+    percent: Option<u8> = .None,
+    power: Option<u8> = .None,
+    warned: u8 = 100,
+}
+
+// The first level sets the baseline. Only charging rearms crossed thresholds.
+priv fn notice(mut watch: Watch, report: Report) -> Option<News> {
+    let first = watch.percent.is_none()
+    let plugged = watch.power.is_some() && watch.power != .Some(0) && report == .Power(0)
+    match report {
+        .Level { percent, .. } => watch.percent = .Some(percent),
+        .Power(status) => watch.power = .Some(status),
+    }
+    let percent = watch.percent?
+    if watch.power == .Some(0) {
+        watch.warned = 100
+        return if plugged { .Some(.Charging { percent }) } else { .None }
+    }
+    for level in [5u8, 10, 20] {
+        if percent <= level && level < watch.warned {
+            watch.warned = level
+            if first { return .None }
+            return if level == 20 { .Some(.Low { percent }) } else { .Some(.Critical { percent }) }
+        }
+    }
+    .None
+}
+
+@derive(Copy)
+priv enum Warning { Ready, ShortSince(u64), Told }
+
+pub struct Monitor {
+    priv watch: Watch = Watch {},
+    priv millivolts: Option<u16> = .None,
+    priv level_at: u64 = 0,
+    priv power_at: u64 = 0,
+    priv toast: Option<(u64, News)> = .None,
+    priv life: Life = Life {},
+    priv warning: Warning = .Ready,
+}
+
+pub fn Monitor.new() -> Monitor { Monitor {} }
+
+pub fn Monitor.percent(m: Monitor) -> Option<u8> { m.watch.percent }
+
+pub fn Monitor.report(mut m: Monitor, now: u64, report: Report) {
+    match report {
+        .Level { percent, millivolts } => {
+            if percent > 100 { return }
+            m.millivolts = millivolts
+            m.level_at = now
+        },
+        .Power(status) => {
+            m.power_at = now
+            if status == 0 { m.life = Life {} }
+        },
+    }
+    if notice(mut m.watch, report) is .Some(news) { m.toast = .Some((now, news)) }
+}
+
+priv fn Monitor.fresh(m: Monitor, now: u64) -> bool {
+    m.watch.percent.is_some() && now.saturating_sub(m.level_at) <= FRESH_MS
+}
+
+pub fn Monitor.status(m: Monitor, now: u64) -> Status {
+    let power = m.watch.power
+    let age = power.map { move _ => now.saturating_sub(m.power_at) }
+    let news: Option<News> = .None
+    if m.toast is .Some((at, item)) {
+        let duration: u64 = if item is .Left { .. } { 2000 } else { 4000 }
+        if now.saturating_sub(at) < duration { news = .Some(item) }
+    }
+    Status {
+        percent: m.watch.percent, millivolts: m.millivolts,
+        age_ms: m.watch.percent.map { move _ => now.saturating_sub(m.level_at) },
+        fresh: m.fresh(now), power_status: power, power_age_ms: age,
+        power_fresh: age is .Some(ms) && ms <= FRESH_MS,
+        charging: power.map { move value => value == 0 },
+        minutes_left: minutes(m.life, now), news,
+    }
+}
+
+// VANA samples every fresh pass, even when the last power status has aged.
+pub fn Monitor.tick(mut m: Monitor, now: u64, phase: vana.ride.Phase, workout: vana.workout.Workout) {
+    if m.fresh(now) && m.watch.power is .Some(status) && status != 0 {
+        observe(mut m.life, now, m.watch.percent ?? 0)
+    }
+    if phase == .Home || phase == .Done { m.warning = .Ready }
+    if m.warning is .Told { return }
+    if phase == .Recording && minutes(m.life, now) is .Some(left) {
+        let planned = ((workout.remaining_secs() ?? 0) + 59) / 60
+        if left.to_u32() < std.num.max(planned, 60u32) * 5 / 4 {
+            let since = if m.warning is .ShortSince(at) { at } else { now }
+            m.warning = .ShortSince(since)
+            if now - since < 5 * MINUTE { return }
+            if m.toast is .Some((at, _)) && now - at < 30_000 { return }
+            m.toast = .Some((now, .Left { minutes: left }))
+            m.warning = .Told
+            return
+        }
+    }
+    m.warning = .Ready
+}

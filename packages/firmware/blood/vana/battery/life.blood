@@ -1,0 +1,108 @@
+namespace vana.battery
+
+priv const MINUTE: u64 = 60_000
+priv const HOUR: u64 = 60 * MINUTE
+
+@derive(Copy)
+priv struct Moment {
+    at: u64 = 0,
+    percent: u8 = 0,
+}
+
+priv struct Life {
+    low: Option<u8> = .None,
+    seen: u64 = 0,
+    rise: Option<u64> = .None,
+    step: u8 = 0,
+    jump: u64 = 0,
+    moments: [Moment; 12] = [Moment {}; 12],
+    len: u64 = 0,
+    rate: u64 = 0,
+}
+
+// Thousandths of a percentage point per hour between two distinct lows.
+priv fn slope(a: Moment, b: Moment) -> u64 {
+    (a.percent - b.percent).to_u64() * 1000 * HOUR / (b.at - a.at)
+}
+
+// Use the steeper of the median pairwise slope and the recent discharge.
+priv fn drain(points: [Moment], jump: u64) -> u64 {
+    if points.len() < 6 { return 0 }
+    let last = points[points.len() - 1]
+    if last.at - points[0].at < 40 * MINUTE { return 0 }
+    let rates: [u64; 66] = [0; 66]
+    let count: u64 = 0
+    let recent: u64 = 0
+    for i in 0..points.len() {
+        let a = points[i]
+        if a.at < jump || last.at - a.at > 45 * MINUTE { recent = i + 1 }
+        for j in (i + 1)..points.len() {
+            if points[j].at - a.at >= 5 * MINUTE {
+                rates[count] = slope(a, points[j])
+                count += 1
+            }
+        }
+    }
+    std.slice.sort_unstable(mut rates[..count])
+    let rate = rates[count / 2]
+    if points.len() - recent >= 3 && last.at - points[recent].at >= 15 * MINUTE {
+        return std.num.max(rate, slope(points[recent], last))
+    }
+    rate
+}
+
+priv fn observe(mut life: Life, now: u64, percent: u8) {
+    let .Some(low) = life.low else {
+        life.low = .Some(percent)
+        life.seen = now
+        return
+    }
+    life.seen = now
+    let expired: u64 = 0
+    while expired < life.len && now - life.moments[expired].at > 3 * HOUR { expired += 1 }
+    if expired > 0 {
+        life.len -= expired
+        for i in 0..life.len { life.moments[i] = life.moments[i + expired] }
+    }
+    if percent >= low + std.num.max(2u8, life.step * 2) {
+        let since = life.rise ?? now
+        life.rise = .Some(since)
+        if now - since >= 2 * MINUTE { life = Life { low: .Some(percent), seen: now } }
+        return
+    }
+    life.rise = .None
+    if percent >= low {
+        if expired > 0 { life.rate = drain(life.moments[..life.len], life.jump) }
+        return
+    }
+    let drop = low - percent
+    if drop > 20 {
+        life = Life { low: .Some(percent), seen: now }
+        return
+    }
+    if drop > 3 { life.jump = now }
+    life.step = drop
+    life.low = .Some(percent)
+    if life.len == life.moments.len() {
+        // Preserve the oldest point so a fast drain keeps its span.
+        life.len -= 1
+        for i in 1..life.len { life.moments[i] = life.moments[i + 1] }
+    }
+    life.moments[life.len] = Moment { at: now, percent }
+    life.len += 1
+    life.rate = drain(life.moments[..life.len], life.jump)
+}
+
+priv fn minutes(life: Life, now: u64) -> Option<u16> {
+    let low = life.low?
+    if life.rate == 0 || life.len == 0 || low == 0 || low > 95 || now.saturating_sub(life.seen) > MINUTE {
+        return .None
+    }
+    let since = now.saturating_sub(life.moments[life.len - 1].at)
+    let rate = life.rate
+    // A long plateau limits the rate to two gauge steps since the last fall.
+    if since > 0 { rate = std.num.min(rate, 2000 * HOUR * life.step.to_u64() / since) }
+    let minutes = low.to_u64() * 60_000 / std.num.max(rate, 1u64)
+    if low < 40 { minutes = minutes * 7 / 10 }
+    if minutes < 99 * 60 { .Some(minutes.to_u16()) } else { .None }
+}

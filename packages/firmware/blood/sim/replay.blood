@@ -16,6 +16,7 @@ priv struct Snapshot {
     speed_mm_s: Option<u32>,
     heart_bpm: Option<u16>,
     power_w: Option<u16>,
+    battery: vana.battery.Status,
     cadence_rpm: Option<u16>,
     slots: u32,
     rides: u32,
@@ -43,6 +44,7 @@ priv fn show(app: vana.app.App, now: u64, quiet: bool) -> Capture
         course_m: app.route().progress_m, workout_step: app.training().position,
         distance_mm: ride.distance_mm, laps: ride.laps, motion: vana.app.motion_name(motion), speed_mm_s: speed,
         heart_bpm: app.heart(), power_w: app.power(), cadence_rpm: app.cadence(),
+        battery: app.battery_status(now),
         slots: app.used(), rides: app.rides(), gaps: app.gaps(), fault,
         rgb565_crc32: std.text.fmt_hex_u64(crc.to_u64(), 8), labels: frame.labels.clone(),
     })

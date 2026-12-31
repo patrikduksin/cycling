@@ -1,0 +1,72 @@
+namespace vana.battery
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    watch: Watch = Watch {},
+    lowest: u8 = 100,
+    wrong: bool = false,
+}
+
+@derive(Copy)
+priv struct Warnings { forget: bool = false }
+
+impl verify.Named<Report> for Warnings {
+    fn action_name(_m: Self, report: Report) -> str { "$report" }
+}
+
+impl verify.Model<State, Report> for Warnings {
+    fn init(_m: Self, mut out: Vec<State>) { out.push(State {}) }
+
+    fn actions(_m: Self, _s: State, mut out: Vec<Report>) {
+        for percent in [0u8, 5, 6, 10, 11, 20, 21, 100] {
+            out.push(.Level { percent, millivolts: .None })
+        }
+        out.push(.Power(0))
+        out.push(.Power(7))
+    }
+
+    fn step(m: Self, s: State, report: Report) -> Option<State> {
+        let watch = s.watch
+        if m.forget { watch.warned = 100 }
+        let actual = notice(mut watch, report)
+        // The lowest percent this discharge determines which levels are new.
+        let lowest = s.lowest
+        let expected: Option<News> = .None
+        if watch.power == .Some(0) {
+            lowest = 100
+            if s.watch.power == .Some(7) && watch.percent is .Some(percent) {
+                expected = .Some(.Charging { percent })
+            }
+        } else if watch.percent is .Some(percent) {
+            lowest = std.num.min(lowest, percent)
+            if s.watch.percent.is_some() {
+                if (s.lowest > 5 && lowest <= 5) || (s.lowest > 10 && lowest <= 10) {
+                    expected = .Some(.Critical { percent })
+                } else if s.lowest > 20 && lowest <= 20 {
+                    expected = .Some(.Low { percent })
+                }
+            }
+        }
+        .Some(State { watch, lowest, wrong: actual != expected })
+    }
+
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.wrong { broken.push(verify.FailureId.invariant("battery", .Custom("unexpected news"))) }
+    }
+}
+
+test "all warning boundaries, rebounds and USB transitions give only the most urgent new notice" {
+    let graph = verify.spec<Warnings, State, Report>(Warnings {}).try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
+    // Two noncharging states each have 1 + (1 + ... + 8) level/minimum pairs.
+    // USB resets the minimum, leaving nine possible current levels.
+    assert graph.space.states_len() == 83
+}
+
+test "forgetting the last warning repeats a level on the second report" {
+    let spec = verify.spec<Warnings, State, Report>(Warnings { forget: true })
+    let graph = spec.try_explore(.{ deadlock: true })
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert id.op == "battery" && steps.len() == 2
+}

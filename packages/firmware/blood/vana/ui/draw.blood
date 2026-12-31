@@ -415,12 +415,15 @@ priv fn draw_battery(
     band: Band,
     mut pixels: [u16],
     theme: Theme,
-    right: u32,
     mid_y: u32,
-    pct: u8,
-) -> u32 needs { Text } {
+    screen: Screen,
+) needs { Text } {
+    let .Some(pct) = screen.battery else { return }
+    let right: u32 = 230
     let clamped: u8 = if pct > 100 { 100 } else { pct }
-    let color = if clamped < 20 {
+    let color = if screen.charge_step.is_some() {
+        theme.good
+    } else if clamped < 20 {
         theme.bad
     } else if clamped <= 30 {
         theme.warn
@@ -437,17 +440,49 @@ priv fn draw_battery(
     fill_rounded(band, mut pixels, left + 1, top + 1, left + body_w - 1, top + body_h - 1, 2, theme.bg)
     fill_rect(band, mut pixels, left + body_w, mid_y - nub_h / 2, right, mid_y + nub_h / 2, theme.sub)
     let inner_w: u32 = body_w - 4
-    let fill_cols: u32 = (clamped.to_u32() * inner_w + 99) / 100
+    let level = clamped.to_u32()
+    let fill = level + (100 - level) * (screen.charge_step ?? 0).to_u32() / 3
+    let fill_cols: u32 = (fill * inner_w + 99) / 100
     if fill_cols > 0 {
         fill_rounded(band, mut pixels, left + 2, top + 2, left + 2 + fill_cols, top + body_h - 2, 1, color)
     }
-    if clamped < 20 {
+    if clamped < 20 && screen.charge_step.is_none() {
         let pbuf = fmt_pct(clamped)
         let s = buf_to_str(pbuf)
         let pw = measure_str(.Tag, s)
         let tx = if left > pw + 4 { left - pw - 4 } else { 0 }
         draw_text_raw(band, mut pixels, .Tag, tx, mid_y - 6, pw, .Left, theme.bad, s)
-        return tx
     }
-    left
+}
+
+priv const NEWS_TOP: u32 = 288
+
+priv fn draw_news(news: vana.battery.News, theme: Theme, light: bool, band: Band, mut pixels: [u16]) needs { Text } {
+    let (color, text) = match news {
+        .Charging { percent } => (theme.good, "CHARGING $percent%"),
+        .Low { percent } => (theme.warn, "LOW BATTERY $percent%"),
+        .Critical { percent } => (theme.bad, "CHARGE SOON $percent%"),
+        .Left { minutes } => {
+            let about = if minutes < 60 { "${std.num.max(5u16, minutes / 5 * 5)} MIN" } else { "${minutes / 60} H" }
+            (theme.warn, "BATTERY $about LEFT")
+        },
+    }
+    fill_rect(band, mut pixels, 0, NEWS_TOP, WIDTH, HEIGHT, color)
+    let ink = if light { theme.on_tone } else { theme.on_fill }
+    draw_text_raw(band, mut pixels, .Label, 10, NEWS_TOP + 7, 220, .Center, ink, text)
+}
+
+// Reserve the toast rows before painting the page so covered labels never
+// reach the simulator or overwrite the toast in a partial band.
+priv fn content_band(screen: Screen, theme: Theme, y: u32, mut pixels: [u16]) -> Option<Band> needs { Text } {
+    if y >= HEIGHT || pixels.len() < WIDTH.to_u64() { return .None }
+    let rows = std.num.min(pixels.len() / WIDTH.to_u64(), (HEIGHT - y).to_u64())
+    let band = Band { y, rows: rows.to_u32() }
+    if screen.battery_news is .Some(news) && band_end(band) > NEWS_TOP {
+        draw_news(news, theme, screen.light, band, mut pixels)
+        if y >= NEWS_TOP { return .None }
+        band.rows = NEWS_TOP - y
+    }
+    fill_bg(band, mut pixels, theme.bg)
+    .Some(band)
 }

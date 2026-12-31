@@ -1,0 +1,56 @@
+namespace sim
+
+test "RX keeps the last measured level across loss and ages power separately in BATTERY and JSON" {
+    provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        assert app.battery_command(0).data == "battery=unavailable power=unavailable minutes_left=- news=-"
+        let _ = replay(mut app, """
+            0 RX a50c6ff10410f0020700000000001413
+            10 RX a50c6ff1040052000000
+            20 RX 740e1500048e
+            30 RX LOSS
+            40 RX a50c6ff1040052000000740e65005d86
+            5010 SHOW
+        """)?
+        let row = std.json.decode<Snapshot>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert row.battery.fresh && !row.battery.power_fresh
+        assert row.battery.percent == .Some(21) && row.battery.millivolts == .Some(3700)
+        assert row.battery.power_status == .Some(7) && row.battery.charging == .Some(false)
+        assert row.battery.age_ms == .Some(4990) && row.battery.power_age_ms == .Some(5010)
+        assert app.battery_command(5020).data == "percent=21 millivolts=3700 age_ms=5000 fresh=true power_status=7 power_age_ms=5020 power_fresh=false charging=false minutes_left=- news=-"
+        assert !app.battery_status(5021).fresh
+        assert app.battery() == .Some(21)
+    }
+}
+
+test "USB and level toasts expire without hiding the recorded percentage" {
+    provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, """
+            0 RX a50c6ff10410f002010000000000f59ea50c6ff1040052000000740e1500048e
+            100 RX a50c6ff1040052000000600e1400636c
+            100 SHOW
+            120 RX a50c6ff10410f00200000000000055db
+            120 SHOW
+            6000 ACT
+            6100 ACT
+        """)?
+        let rows = std.sys.Stdio.Capture.stdout_text()?
+        assert rows.contains("LOW BATTERY 20%") && rows.contains("CHARGING 20%")
+        assert app.battery_status(6100).news.is_none()
+        assert app.battery_status(6100).charging == .Some(true)
+        assert app.screen(.Volatile).charge_step.is_none()
+        assert vana.app.recorded(1)?.samples[0].battery_percent == .Some(20)
+    }
+}
+
+test "a scripted level has no voltage and stale charging leaves the original battery pixels" {
+    let old = vana.app.App.empty()
+    let usb = vana.app.App.empty()
+    provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let baseline = replay(mut old, "0 BATTERY 5\n5010 SHOW")?
+        assert old.battery_status(5010).millivolts.is_none() && old.battery_status(5010).charging.is_none()
+        let stale = replay(mut usb, "0 RX a50c6ff10410f00200000000000055dba50c6ff1040052000000ac0d0500e7f9\n5010 SHOW")?
+        assert stale.pixels == baseline.pixels
+    }
+}

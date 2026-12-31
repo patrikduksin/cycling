@@ -4,8 +4,9 @@ namespace vana.app
 /// can map a physical button id to an action.
 pub fn App.companion(mut app: App, now: u64, event: vana.companion.Event) -> Option<Event> {
     match event {
-        .Button { .. } | .PowerStatus { .. } => .None,
-        .Battery { percent, .. } => .Some(.Battery(percent)),
+        .Button { .. } => .None,
+        .PowerStatus { status } => .Some(.Battery(.Power(status))),
+        .Battery { percent, millivolts } => .Some(.Battery(.Level { percent, millivolts: .Some(millivolts) })),
         .Sensor(report) => {
             let _ = app.input(now, .Sensor(report))
             .None

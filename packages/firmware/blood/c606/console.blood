@@ -99,6 +99,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         "INFO" => .{ data: info() },
         "FITTED" => fitted(device.touch_ok),
         "SENSORS" => device.app.sensor_command(now),
+        "BATTERY" => device.app.battery_command(now),
         _ if text == "TIME" || std.text.starts_with(text, "TIME ") => device.app.time_command(now, text),
         "STATUS" => .{
             data: "${status()} panel=${device.panel} frames=${device.frames} frame_us=${device.frame_us} max_us=${device.worst_us} touch=${device.touch_ok} touch_errors=${device.touch_errors} usb_errors=${device.usb_errors} storage_errors=${device.storage_errors} last_fault=${device.storage_fault}",

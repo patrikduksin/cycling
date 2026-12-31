@@ -51,7 +51,7 @@ pub fn event(text: str) -> Option<Event> {
         "HR" if value <= 255 => .Some(.Heart(value.to_u16())),
         "CADENCE" if value <= 255 => .Some(.Cadence(value.to_u16())),
         "POWER" if value <= 65534 => .Some(.Power(value.to_u16())),
-        "BATTERY" if value <= 100 => .Some(.Battery(value.to_u8())),
+        "BATTERY" if value <= 100 => .Some(.Battery(.Level { percent: value.to_u8(), millivolts: .None })),
         "AMBIENT" if value <= 65535 => .Some(.Sensor(.Ambient(.Some(value.to_u16())))),
         "DIM" if value <= 3600 => .Some(.Dim(value.to_u16())),
         "UTC" => .Some(.Clock(value)),

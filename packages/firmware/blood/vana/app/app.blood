@@ -14,7 +14,7 @@ pub enum Event {
     Heart(u16),
     Cadence(u16),
     Power(u16),
-    Battery(u8),
+    Battery(vana.battery.Report),
     Sensor(vana.sensors.Report),
     Revolution { count: u16, ticks: u16 },
     Light(bool),
@@ -40,7 +40,7 @@ pub struct App {
     priv heart: Gauge = Gauge {},
     priv cadence: Gauge = Gauge {},
     priv power: Gauge = Gauge {},
-    priv battery: Option<u8> = .None,
+    priv battery: vana.battery.Monitor = vana.battery.Monitor.new(),
     priv pressure: Option<(u64, vana.sensors.Pressure)> = .None,
     priv ambient: Option<(u64, u16)> = .None,
     priv elevation: Elevation = Elevation {},
@@ -94,7 +94,6 @@ pub fn App.gaps(app: App) -> u32 { app.journal.gaps() }
 pub fn App.error(app: App) -> Option<MediaError> { app.fault }
 pub fn App.automatic(app: App) -> bool { app.automatic }
 pub fn App.light(app: App) -> bool { app.light }
-pub fn App.battery(app: App) -> Option<u8> { app.battery }
 
 pub fn App.heart(app: App) -> Option<u16> {
     if app.sensors.heart(app.last_ms) is .Some(bpm) { return .Some(bpm) }
@@ -165,7 +164,7 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
         .Heart(bpm) => app.heart = Gauge { value: .Some(bpm), measured_at: now },
         .Cadence(rpm) => app.cadence = Gauge { value: .Some(rpm), measured_at: now },
         .Power(watts) => app.power = Gauge { value: .Some(watts), measured_at: now },
-        .Battery(pct) => if pct <= 100 { app.battery = .Some(pct) },
+        .Battery(report) => app.battery.report(now, report),
         .Sensor(report) => match report {
             .Pressure(value) => app.pressure = value.map { move p => (now, p) },
             .Ambient(value) => app.ambient = value.map { move light => (now, light) },
@@ -185,7 +184,7 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
 
 priv fn sample_now(app: App, elevation: Elevation) -> vana.record.Sample {
     let point = vana.record.Sample {
-        battery_percent: app.battery,
+        battery_percent: app.battery(),
         heart_bpm: app.heart(),
         cadence_tenths: cadence_tenths(app),
         power_watts: app.power(),
@@ -234,5 +233,6 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     app.elevation = elevation
     app.ride = next
     follow(mut app, mark)
+    app.battery.tick(app.last_ms, app.ride.summary().phase, app.training)
     recorded
 }

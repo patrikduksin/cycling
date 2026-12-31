@@ -120,17 +120,14 @@ priv fn sign(band: Band, mut pixels: [u16], route: vana.course.View, theme: Them
 }
 
 pub fn paint_course(screen: Screen, route: vana.course.View, y: u32, mut pixels: [u16]) needs { Text } {
-    if y >= HEIGHT || pixels.len() < WIDTH.to_u64() { return }
-    let rows = std.num.min(pixels.len() / WIDTH.to_u64(), (HEIGHT - y).to_u64())
-    let band = Band { y, rows: rows.to_u32() }
     let theme = theme_for(screen.light)
-    fill_bg(band, mut pixels, theme.bg)
+    let .Some(band) = content_band(screen, theme, y, mut pixels) else { return }
     if y < 27 {
         let dot = if screen.ride.phase == .Recording { theme.bad } else { theme.off }
         fill_disc(band, mut pixels, 56, 52, 16, dot)
         draw_text_raw(band, mut pixels, .Tag, 24, 6, 72, .Left, theme.sub, "COURSE")
         draw_buf(band, mut pixels, .Label, 96, 4, 98, .Left, theme.text, fmt_elapsed(screen.ride.active_ms))
-        if screen.battery is .Some(pct) { let _ = draw_battery(band, mut pixels, theme, 230, 13, pct) }
+        draw_battery(band, mut pixels, theme, 13, screen)
         fill_rect(band, mut pixels, 0, 26, WIDTH, 27, theme.rule)
     }
     if route.status == .Empty {

@@ -440,3 +440,24 @@ test "Move reveals speed at Home even on volatile media" {
     let (_, info) = capture_frame(home, 8)
     assert has_text(info.view_of(), "36.0")
 }
+
+test "battery toasts paint in the fixed display band without heap allocation" {
+    let screen = sample_recording(.Ready, false, false)
+    let band: [u16; 1920] = [0; 1920]
+    let cases: [(vana.battery.News, str); 5] = [
+        (.Low { percent: 20 }, "LOW BATTERY 20%"),
+        (.Critical { percent: 5 }, "CHARGE SOON 5%"),
+        (.Charging { percent: 12 }, "CHARGING 12%"),
+        (.Left { minutes: 44 }, "BATTERY 40 MIN LEFT"),
+        (.Left { minutes: 89 }, "BATTERY 1 H LEFT"),
+    ]
+    for (news, label) in cases {
+        screen.battery_news = .Some(news)
+        paint_all_bands_silent_zero_alloc(screen, mut band)
+        let (_, hits) = capture_frame(screen, 8)
+        assert has_text(hits, label)
+        let (whole, _) = capture_frame(screen, HEIGHT)
+        let (partial, _) = capture_frame(screen, 17)
+        assert whole == partial
+    }
+}

@@ -72,9 +72,7 @@ priv fn draw_ride_top_line(screen: Screen, theme: Theme, band: Band, mut pixels:
     fill_disc(band, mut pixels, 520, 52, 12, d0)
     fill_disc(band, mut pixels, 560, 52, 12, d1)
     if screen.extra_pages { fill_disc(band, mut pixels, 600, 52, 12, theme.off) }
-    if screen.battery is .Some(pct) {
-        let _ = draw_battery(band, mut pixels, theme, 230, 13, pct)
-    }
+    draw_battery(band, mut pixels, theme, 13, screen)
     fill_rect(band, mut pixels, 0, 26, WIDTH, 27, theme.rule)
 }
 
@@ -143,9 +141,7 @@ priv fn paint_home(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) 
     fill_rounded(band, mut pixels, 10, 8, 10 + pill_w, 28, 10, theme.card)
     fill_disc(band, mut pixels, 80, 72, 14, m_col)
     draw_text_raw(band, mut pixels, .Tag, 28, 12, pill_w - 22, .Left, theme.text, m_lbl)
-    if screen.battery is .Some(pct) {
-        let _ = draw_battery(band, mut pixels, theme, 230, 18, pct)
-    }
+    draw_battery(band, mut pixels, theme, 18, screen)
 
     fill_ring(band, mut pixels, 30, 62, 15, 4, theme.focus)
     draw_text_raw(band, mut pixels, .Heading, 54, 51, 176, .Left, theme.text, "VANA")
@@ -279,9 +275,7 @@ priv fn paint_ride_detail(screen: Screen, theme: Theme, band: Band, mut pixels: 
 
 priv fn paint_paused(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
     draw_storage_chip(band, mut pixels, screen.storage, theme, screen.light, 8)
-    if screen.battery is .Some(pct) {
-        let _ = draw_battery(band, mut pixels, theme, 230, 17, pct)
-    }
+    draw_battery(band, mut pixels, theme, 17, screen)
 
 
     fill_disc(band, mut pixels, 480, 192, 92, theme.warn)
@@ -311,9 +305,7 @@ priv fn paint_paused(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]
 
 priv fn paint_confirm(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
     draw_storage_chip(band, mut pixels, screen.storage, theme, screen.light, 8)
-    if screen.battery is .Some(pct) {
-        let _ = draw_battery(band, mut pixels, theme, 230, 17, pct)
-    }
+    draw_battery(band, mut pixels, theme, 17, screen)
 
     fill_disc(band, mut pixels, 480, 192, 92, theme.bad)
     draw_stop_icon(band, mut pixels, 120, 48, 7, theme.on_tone)
@@ -356,9 +348,7 @@ priv fn paint_done(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) 
     }
     draw_text_raw(band, mut pixels, .Heading, 48, 16, 136, .Left, theme.text, title)
     draw_text_raw(band, mut pixels, .Tag, 48, 42, 182, .Left, sub_col, sub)
-    if screen.battery is .Some(pct) {
-        let _ = draw_battery(band, mut pixels, theme, 230, 24, pct)
-    }
+    draw_battery(band, mut pixels, theme, 24, screen)
 
     fill_rect(band, mut pixels, 0, 62, WIDTH, 63, theme.rule)
 

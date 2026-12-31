@@ -3,7 +3,6 @@ namespace vana.ui
 @derive(Copy, Eq)
 pub enum Storage { Ready, Volatile, Full, Fault }
 
-@derive(Copy)
 pub struct Screen {
     pub ride: vana.ride.Summary,
     pub motion: vana.ride.Motion = .Lost,
@@ -11,6 +10,8 @@ pub struct Screen {
     pub cadence_rpm: Option<u16> = .None,
     pub power_w: Option<u16> = .None,
     pub battery: Option<u8> = .None,
+    pub charge_step: Option<u8> = .None,
+    pub battery_news: Option<vana.battery.News> = .None,
     pub storage: Storage = .Ready,
     pub detail: bool = false,
     pub extra_pages: bool = false,
@@ -31,19 +32,8 @@ pub layer Text.Silent: Text {
 
 /// Fill complete, full-width RGB565 rows starting at y. Submit bands in display order.
 pub fn paint(screen: Screen, y: u32, mut pixels: [u16]) needs { Text } {
-    if y >= HEIGHT {
-        return
-    }
-    let avail_rows: u64 = pixels.len() / WIDTH.to_u64()
-    if avail_rows == 0 {
-        return
-    }
-    let remain: u32 = HEIGHT - y
-    let rows: u32 = if avail_rows < remain.to_u64() { avail_rows.to_u32() } else { remain }
-    let band = Band { y, rows }
     let theme = theme_for(screen.light)
-
-    fill_bg(band, mut pixels, theme.bg)
+    let .Some(band) = content_band(screen, theme, y, mut pixels) else { return }
 
     match screen.ride.phase {
         .Home => paint_home(screen, theme, band, mut pixels)

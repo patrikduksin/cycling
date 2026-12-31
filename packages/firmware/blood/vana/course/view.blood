@@ -36,23 +36,21 @@ priv fn plot(centre: Point, scale: f32, p: Point) -> Dot {
     }
 }
 
-priv fn bend(a: Point, group: [Vertex], b: Point) -> Point {
-    let best = group[0].at
-    if group.len() == 1 { return best }
-    let d = delta(a, b)
-    let squared = dot(d, d)
-    let largest: f32 = 0.0
-    for v in group {
-        let p = delta(a, v.at)
-        let t: f32 = if squared == 0.0 { 0.0 } else { (dot(p, d) / squared).clamp(0.0, 1.0) }
-        let diff = Point { x: p.x - t * d.x, y: p.y - t * d.y }
-        let error = dot(diff, diff)
-        if error > largest {
-            best = v.at
-            largest = error
-        }
+priv fn scaled_chord_error(a: Dot, b: Dot, p: Dot) -> i64 {
+    let dx = b.x.to_i64() - a.x.to_i64()
+    let dy = b.y.to_i64() - a.y.to_i64()
+    let x = p.x.to_i64() - a.x.to_i64()
+    let y = p.y.to_i64() - a.y.to_i64()
+    let squared = dx * dx + dy * dy
+    let along = x * dx + y * dy
+    if along <= 0 { return (x * x + y * y) * std.num.max(squared, 1) }
+    if along >= squared {
+        x -= dx
+        y -= dy
+        return (x * x + y * y) * squared
     }
-    best
+    let cross = x * dy - y * dx
+    cross * cross
 }
 
 pub fn Course.view(course: Course) -> View {
@@ -71,15 +69,28 @@ pub fn Course.view(course: Course) -> View {
     let line = course.line.view_of()
     view.count = std.num.min(line.len(), view.points.len())
     view.points[0] = plot(centre, scale, line[0].at)
-    let prev = line[0].at
+    let next = plot(centre, scale, line[1].at)
     let start: u64 = 1
     for i in 1..(view.count - 1) {
         let end = 1 + i * (line.len() - 2) / (view.count - 2)
-        prev = bend(prev, line[start..end], line[end].at)
-        view.points[i] = plot(centre, scale, prev)
+        let best = next
+        next = plot(centre, scale, line[end].at)
+        if end > start + 1 {
+            let a = view.points[i - 1]
+            let largest = scaled_chord_error(a, next, best)
+            for v in line[start + 1..end] {
+                let p = plot(centre, scale, v.at)
+                let error = scaled_chord_error(a, next, p)
+                if error > largest {
+                    best = p
+                    largest = error
+                }
+            }
+        }
+        view.points[i] = best
         start = end
     }
-    view.points[view.count - 1] = plot(centre, scale, finish.at)
+    view.points[view.count - 1] = next
     let .Some(here) = course.here else {
         view.status = .Waiting
         return view

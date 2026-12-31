@@ -68,7 +68,7 @@ if $firmware; then
     ' bash "$work"
 fi
 if $companion || [[ -n $radio ]]; then
-    packages/companion/exact --checkout-only
+    flock packages/companion/exact-rev packages/companion/exact --checkout-only
     sync_test=(nix develop -c cargo test --locked --manifest-path packages/companion/data/Cargo.toml --lib)
     if $companion; then
         "${sync_test[@]}" sync_tests::blood::sync_a_blood_ride -- --exact --ignored

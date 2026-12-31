@@ -105,6 +105,7 @@ in
     packages = bloodTools ++ [
       python
       pkgs.bun
+      pkgs.util-linux
     ];
   };
   blood-s3 = pkgs.mkShell {

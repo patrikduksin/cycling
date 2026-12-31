@@ -2,12 +2,13 @@ namespace vana.app
 
 test "a replay can use the same training zones and wheel circumference as the board" {
     let app = App.empty()
-    for text in ["WORKOUT VO2", "PROFILE 200 164", "WHEEL_MM 2105"] {
+    app.configure(.{ wheel_mm: 2030, dim_secs: 30, brightness: 87, auto_pause: true })
+    for text in ["WORKOUT VO2", "PROFILE 200 164", "WHEEL_MM 2105", "DIM 12", "AUTO OFF", "LIGHT ON"] {
         let assert .Some(input) = event(text)
         let _ = app.input(0, input)
     }
     assert app.training().band == .Some(.{ metric: .Power, low: 100, high: 140 })
-    assert app.training.profile().lthr_bpm == 164
+    assert app.live_settings() == "auto_pause=false light=true brightness=87 dim_secs=12 wheel_mm=2105 ftp=200 lthr=164"
     let _ = app.input(0, .Revolution { count: 10, ticks: 0 })
     let _ = app.input(1000, .Revolution { count: 12, ticks: 1024 })
     app.last_ms = 1000

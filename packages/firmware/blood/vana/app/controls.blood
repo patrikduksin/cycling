@@ -24,6 +24,11 @@ pub fn App.brightness(app: App) -> u8 {
     if app.controls.dimmed(app.last_ms) { app.controls.dim } else { app.controls.brightness }
 }
 
+pub fn App.live_settings(app: App) -> str {
+    let profile = app.training.profile()
+    "auto_pause=${app.automatic} light=${app.light} brightness=${app.controls.brightness} dim_secs=${app.controls.timeout / 1000} wheel_mm=${app.wheel_mm} ftp=${profile.ftp_watts} lthr=${profile.lthr_bpm}"
+}
+
 priv fn Controls.dimmed(c: Controls, now: u64) -> bool {
     c.timeout != 0 && !c.touch.held() && now.saturating_sub(c.last) >= c.timeout
 }

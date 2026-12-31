@@ -144,7 +144,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         "BLE SCAN" | "VOLUME TRANSFER" if device.phone.active() => .{ status: "BUSY", data: "phone active" },
         _ if std.text.starts_with(text, "BLE ") => device.scan.command(text, now),
         _ if std.text.starts_with(text, "PHONE ") => phone_command(mut device, uptime_us() / 1000, text),
-        "SETTINGS" => .{ data: "storage=${medium(device.app)} capacity=${device.app.capacity()} source=${device.settings.status} auto_pause=${device.app.automatic()} light=${device.app.light()} brightness=${device.settings.brightness} effective=${device.backlight} dim_secs=${device.settings.dim_secs} wheel_mm=${device.settings.wheel_mm}" },
+        "SETTINGS" => .{ data: "storage=${medium(device.app)} capacity=${device.app.capacity()} source=${device.settings_from} ${device.app.live_settings()} effective=${device.backlight}" },
         "ACTIVITY" => {
             let _ = device.app.input(now, .Wake)
             device.next_frame = 0

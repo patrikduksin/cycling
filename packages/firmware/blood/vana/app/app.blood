@@ -97,7 +97,6 @@ pub fn App.recover_card(app: App) needs { vana.card.Blocks, vana.card.Write } fa
 pub fn App.rides(app: App) -> u32 { app.journal.rides() }
 pub fn App.gaps(app: App) -> u32 { app.journal.gaps() }
 pub fn App.error(app: App) -> Option<MediaError> { app.fault }
-pub fn App.automatic(app: App) -> bool { app.automatic }
 pub fn App.light(app: App) -> bool { app.light }
 
 pub fn App.heart(app: App) -> Option<u16> {

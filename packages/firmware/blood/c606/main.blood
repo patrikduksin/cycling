@@ -10,7 +10,7 @@ priv struct Device {
     phone_card: Option<vana.card.Catalog> = .None,
     product: Option<vana.fit.Product>,
     wifi: vana.wifi.Scan,
-    settings: vana.preferences.Settings,
+    settings_from: vana.preferences.Status,
     backlight: u8 = 0,
     harness: vana.harness.Harness,
     ports: u32,
@@ -106,6 +106,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
         let panel = vana.panel.Control.start()
         let touch_ok = open_touch()
         let ports = Board.open_ports()
+        let settings = vana.preferences.load()
         let device = Device {
             app: vana.app.App.empty(buttons),
             scan: vana.ble.Scan.new(),
@@ -115,11 +116,11 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             lines: vana.console.Lines.new(),
             transfer: vana.transfer.Session.new(),
             link: vana.companion.Link.new(uptime_us() / 1000),
-            settings: vana.preferences.load(),
+            settings_from: settings.status,
             harness: vana.harness.Harness.new(Board.random(), capture),
             ports, buttons, touch_ok, panel,
         }
-        device.app.configure(device.settings)
+        device.app.configure(settings)
         while true {
             let now = uptime_us() / 1000
             pump_sensors(mut device, now)

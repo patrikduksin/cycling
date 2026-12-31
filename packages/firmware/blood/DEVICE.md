@@ -46,7 +46,7 @@ Use the existing `cargo dev terminal`. These commands apply to the Blood image.
 | Command | Result |
 | --- | --- |
 | `INFO`, `FITTED`, `STATUS` | Slot and revision, manifest, and resource counters. Stack and heap values are bytes. Frame times are microseconds. |
-| `SETTINGS`, `TOUCH`, `GPS`, `COMPANION` | Read-only preferences, touch transport, GNSS parser, and companion startup. |
+| `SETTINGS`, `TOUCH`, `GPS`, `COMPANION` | Live settings and their boot source, touch transport, GNSS parser, and companion startup. |
 | `BATTERY` | Level, millivolts, power and charging state, freshness, and estimated minutes left after sustained discharge. |
 | `SENSORS` | Current pressure, temperature, altitude, and ambient light, with freshness. The recorder smooths altitude and calculates grade from the pressure change over at least 30 m. |
 | `ACTIVITY`, `VANA ACT`, `VANA MOVE`, `VANA BACK` | Wake the screen or inject a button event. The first press after dimming wakes the screen. |

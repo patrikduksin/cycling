@@ -19,6 +19,7 @@ Enter the host shell. Give each parallel run its own output directory.
 ```sh
 nix develop .#blood
 cd packages/firmware/blood
+blood test vana.ride
 out=$(mktemp -d)
 blood build sim.main -o "$out/sim"
 "$out/sim" scenarios/ride.trace --frames "$out/ride" --save "$out/ride.bin" --fit "$out/ride.fit"
@@ -31,6 +32,12 @@ with ride state, sensor values, text positions, and an RGB565 checksum.
 `--frames` creates a fresh directory with one PNG per JSON line, starting
 at `1.png`. Two snapshots at the same time keep separate files. Use
 `--png "$out/done.png"` for only the final frame. Rebuild after an edit.
+
+Run `blood test` with the namespace you changed for a shorter check.
+Blood's [verify](https://github.com/anomalyco/blood/tree/v0.0.28/pkg/verify)
+package runs inside those tests. The [ride model](vana/ride/control_tests.blood)
+checks actual transitions. The [storage model](vana/app/reserve_tests.blood)
+also checks that counting one unavailable slot produces a counterexample.
 
 Use elapsed milliseconds and an [event](vana/app/script.blood) on each line.
 The simulator advances in 10 ms steps between events. `SHOW` reports the
@@ -46,8 +53,14 @@ the intervening downtime.
 | An interrupted eMMC ride | [Card](scenarios/card.trace) with `--card @demo --save-card "$out/card.img"` |
 | Touch and wake | [Touch](scenarios/touch.trace) |
 | GPS, course cues, and workouts | [Course](scenarios/course.trace) and [workout](scenarios/workout.trace) |
+| Companion UART loss, CRC errors, and wheel rollover | [Synthetic packets](scenarios/companion.trace) |
 | BLE heart rate and wheel counters | [Notifications at ATT MTU 23](scenarios/ble.trace) |
 | Climbing, descending, and stale pressure | [Barometer and altitude](scenarios/altitude.trace) |
+
+For parser tests, `RX <hex>` feeds one chunk to the companion link.
+Split a packet across lines or use `RX LOSS` to interrupt it. Use
+`NMEA <sentence>` for a GNSS line including its checksum. Simulate
+buttons by role with `ACT`, `MOVE`, or `BACK`. The C606 maps physical IDs.
 
 Use `--load "$out/ride.bin"` to replay raw RIDE slots. Use
 `--card "$out/card.img"` to reopen a small card image. Only `--save-card`

@@ -38,7 +38,7 @@ Use the existing `cargo dev terminal`. These commands apply to the Blood image.
 | --- | --- |
 | `INFO`, `FITTED`, `STATUS` | Slot and revision, manifest, and resource counters. Stack and heap values are bytes. Frame times are microseconds. |
 | `SETTINGS`, `TOUCH`, `GPS`, `COMPANION` | Read-only preferences, touch transport, GNSS parser, and companion startup. |
-| `SENSORS` | Current pressure, temperature, altitude, and ambient light, with freshness. The recorder smooths altitude before computing grade. |
+| `SENSORS` | Current pressure, temperature, altitude, and ambient light, with freshness. The recorder smooths altitude and calculates grade from the pressure change over at least 30 m. |
 | `ACTIVITY`, `VANA ACT`, `VANA MOVE`, `VANA BACK` | Wake the screen or inject a button event. The first press after dimming wakes the screen. |
 | `VANA WHEEL 8540`, `VANA WORKOUT VO2`, `VANA COURSE DEMO` | Inject a speed in mm/s, select a workout, or load a short course. |
 | `ANT SCAN`, `BLE SCAN`, `WIFI SCAN` | Start passive discovery. Replace `SCAN` with `STATUS` to read anonymous counts. |

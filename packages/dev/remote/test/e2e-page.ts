@@ -1,29 +1,15 @@
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-
-import { launch, type Page } from './support/cdp.ts'
-
-/**
- * The whole page flasher with no device: the built site in headless
- * Chromium, a fake Web Serial port backed by the ROM simulator injected
- * before the page loads, the relay, the real `cycling remote` launcher and
- * devtools' own Device through PageFlasher. Run by e2e-page.sh inside the
- * offline relay's network namespace:
- *
- *   bun packages/dev/remote/test/e2e-page.ts <relay-url>
- *
- * Env: AGENT_TOKEN, E2E_DIST (the built site), E2E_SIM (the simulator's
- * browser bundle), E2E_SHOTS (where screenshots go). Exits 0 when every
- * step holds.
- */
+import { chromium, type Page } from 'playwright-core'
 
 const RELAY = (process.argv[2] ?? '').replace(/^http/, 'ws').replace(/\/$/, '')
 const AGENT_TOKEN = process.env['AGENT_TOKEN'] ?? ''
-const DIST = process.env['E2E_DIST'] ?? ''
+const SITE = process.argv[3] ?? ''
 const SIM = process.env['E2E_SIM'] ?? ''
 const SHOTS = process.env['E2E_SHOTS'] ?? ''
 /** Set to a MiB count to time one read of that size instead of the flow and chaos runs. */
@@ -32,7 +18,6 @@ const BENCH_MIB = process.env['E2E_BENCH_MIB'] ?? ''
 const BENCH_KBPS = process.env['E2E_BENCH_KBPS'] ?? '140'
 const ROOT = new URL('../../../..', import.meta.url).pathname
 const DEVICE_SCRIPT = new URL('./e2e_device.py', import.meta.url).pathname
-const SITE_PORT = 5173
 
 class E2eFailure extends Schema.TaggedError<
   E2eFailure,
@@ -50,22 +35,11 @@ const inUpdateMode = (text: string) =>
 const consoleBack = (text: string) =>
   !inUpdateMode(text) && /open at/i.test(text)
 
-/** What the visitor reads, as the page renders it. */
 const pageText = (page: Page) =>
-  page
-    .evaluate("document.body?.innerText ?? ''")
-    .pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(Schema.String)),
-      Effect.orDie,
-    )
+  Effect.promise(() => page.locator('body').innerText())
 
 const shoot = (page: Page, name: string) =>
-  page.screenshot.pipe(
-    Effect.flatMap(png =>
-      Effect.promise(() => writeFile(join(SHOTS, `${name}.png`), png)),
-    ),
-    Effect.andThen(say(`  shot ${name}.png`)),
-  )
+  Effect.promise(() => page.screenshot({ path: join(SHOTS, name + '.png') }))
 
 const until = (
   page: Page,
@@ -86,35 +60,8 @@ const until = (
     }),
   )
 
-const clickButton = (page: Page, text: string) =>
-  page
-    .evaluate(
-      `(() => { const b = [...document.querySelectorAll('button')].find(b => b.innerText.trim().toLowerCase() === ${JSON.stringify(text.toLowerCase())}); if (!b) return false; b.click(); return true })()`,
-    )
-    .pipe(
-      Effect.flatMap(clicked =>
-        clicked === true
-          ? Effect.void
-          : fail(`no button "${text}" on the page`),
-      ),
-    )
-
-const serveSite = Effect.acquireRelease(
-  Effect.sync(() =>
-    Bun.serve({
-      port: SITE_PORT,
-      hostname: 'localhost',
-      fetch: async request => {
-        const path = new URL(request.url).pathname
-        const file = Bun.file(join(DIST, path === '/' ? 'index.html' : path))
-        return (await file.exists())
-          ? new Response(file)
-          : new Response(Bun.file(join(DIST, 'index.html')))
-      },
-    }),
-  ),
-  server => Effect.promise(() => server.stop(true)),
-)
+const clickButton = (page: Page, name: string) =>
+  Effect.promise(() => page.getByRole('button', { name, exact: true }).click())
 
 /** `cycling remote <code> -- python e2e_device.py <mode> <scratch>`; resolves with its exit code and output. */
 const remoteRun = (code: string, mode: string, scratch: string) =>
@@ -170,25 +117,29 @@ const remoteRun = (code: string, mode: string, scratch: string) =>
     })),
   )
 
-const scratchDir = Effect.promise(() => mkdtemp(join(tmpdir(), 'e2e-device-')))
+const scratchDir = Effect.acquireRelease(
+  Effect.promise(() => mkdtemp(join(tmpdir(), 'e2e-device-'))),
+  path => Effect.promise(() => rm(path, { recursive: true, force: true })),
+)
 
 const SimState = Schema.Struct({ mode: Schema.String })
 
 const simState = (page: Page) =>
-  page
-    .evaluate('globalThis.__sim.state()')
-    .pipe(Effect.flatMap(Schema.decodeUnknownEffect(SimState)), Effect.orDie)
+  Effect.promise(() => page.evaluate('globalThis.__sim.state()')).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(SimState)),
+    Effect.orDie,
+  )
 
 const connect = (page: Page, query = '') =>
   Effect.gen(function* () {
-    yield* page.navigate(`http://localhost:${SITE_PORT}/${query}`)
-    yield* until(page, 'the page', text => text.length > 0)
-    yield* page.evaluate('sessionStorage.clear()')
-    yield* page.navigate(`http://localhost:${SITE_PORT}/${query}`)
-    yield* until(page, 'the idle page', text => /connect device/i.test(text))
+    yield* Effect.promise(() => page.goto(`${SITE}/${query}`))
     yield* clickButton(page, 'Connect device')
-    const text = yield* until(page, 'a session code', text =>
-      /\b[0-9A-Z]{4}-[0-9A-Z]{4}\b/.test(text),
+    const text = yield* until(
+      page,
+      'a connected session',
+      text =>
+        /relay\s+connected/i.test(text) &&
+        /\b[0-9A-Z]{4}-[0-9A-Z]{4}\b/.test(text),
     )
     const code = /\b([0-9A-Z]{4}-[0-9A-Z]{4})\b/.exec(text)?.[1] ?? ''
     yield* say(`session ${code}`)
@@ -204,7 +155,17 @@ const flow = (page: Page) =>
       const code = yield* connect(page)
       const scratch = yield* scratchDir
       const run = yield* remoteRun(code, 'flow', scratch)
-      yield* until(page, 'update mode', inUpdateMode, 60)
+      const done = yield* Effect.forkScoped(run.done)
+      yield* Effect.raceFirst(
+        until(page, 'update mode', inUpdateMode, 60),
+        Fiber.join(done).pipe(
+          Effect.flatMap(result =>
+            fail(
+              `device exited before update mode: ${result.exit} ${result.stderr}`,
+            ),
+          ),
+        ),
+      )
       yield* shoot(page, 'e2e-update-mode')
       yield* until(
         page,
@@ -216,7 +177,7 @@ const flow = (page: Page) =>
       yield* clickButton(page, 'Allow')
       yield* until(page, 'a write', text => /writing/i.test(text), 30)
       yield* shoot(page, 'e2e-write')
-      const result = yield* run.done
+      const result = yield* Fiber.join(done)
       yield* say(result.stdout.trim().replace(/^/gm, '  py   '))
       yield* say(
         result.stderr
@@ -331,18 +292,26 @@ const bench = (page: Page) =>
 
 const program = Effect.scoped(
   Effect.gen(function* () {
-    if (RELAY === '' || DIST === '' || SIM === '' || SHOTS === '') {
+    if (RELAY === '' || SITE === '' || SIM === '' || SHOTS === '') {
       return yield* fail(
-        'usage: E2E_DIST=... E2E_SIM=... E2E_SHOTS=... bun packages/dev/remote/test/e2e-page.ts <relay-url>',
+        'usage: E2E_SIM=... E2E_SHOTS=... bun packages/dev/remote/test/e2e-page.ts <relay-url> <site-origin>',
       )
     }
-    yield* serveSite
-    const page = yield* launch({
-      preload: SIM,
-      width: 900,
-      height: 900,
-      dark: true,
-    })
+    const executablePath = Bun.which('chromium') ?? Bun.which('google-chrome')
+    if (!executablePath) return yield* fail('Chromium is required')
+    const browser = yield* Effect.acquireRelease(
+      Effect.promise(() => chromium.launch({ executablePath })),
+      browser => Effect.promise(() => browser.close()),
+    )
+    const page = yield* Effect.promise(() =>
+      browser.newPage({
+        viewport: { width: 900, height: 900 },
+        colorScheme: 'dark',
+      }),
+    )
+    page.setDefaultTimeout(10000)
+    yield* Effect.promise(() => page.addInitScript({ path: SIM }))
+    yield* Effect.promise(() => page.addInitScript('sessionStorage.clear()'))
     if (BENCH_MIB !== '') {
       return yield* bench(page)
     }

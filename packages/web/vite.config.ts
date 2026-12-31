@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite'
 
 export default defineConfig({
+  cacheDir: 'node_modules/.vite',
   optimizeDeps: {
     entries: ['src/ui/entry.ts'],
     include: [

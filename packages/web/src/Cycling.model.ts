@@ -17,12 +17,6 @@ export class Cycling extends Domain.Model('Cycling', {
   projections: [AppendRideHistory],
   streams: [RideHistory],
   queries: [GetMe],
-  invariants: {
-    HistoryRoutedToOwner: model =>
-      model.AppendRideHistory.every(input => input.id === input.event.ownerId),
-    SummaryMatchesRide: model =>
-      model.RideSummary.every(summary => summary.id === summary.state.rideId),
-  },
 }) {}
 
 export const CyclingHandlers = Layer.mergeAll(

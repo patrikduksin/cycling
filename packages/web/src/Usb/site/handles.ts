@@ -3,30 +3,39 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Ref from 'effect/Ref'
+import * as Semaphore from 'effect/Semaphore'
 
 import type { Adapters, PortLink, RelayLink } from './links.ts'
 
-/** One pair of live handles per mounted page. Neither belongs in the serializable UI model. */
+export interface Handle<A> {
+  readonly current: Ref.Ref<Option.Option<A>>
+  readonly lock: Semaphore.Semaphore
+}
+
+const handle = <A>() =>
+  Effect.all({
+    current: Ref.make(Option.none<A>()),
+    lock: Semaphore.make(1),
+  })
+
 export class Bridge extends Context.Service<
   Bridge,
   {
     readonly adapters: Adapters
-    readonly port: Ref.Ref<Option.Option<PortLink>>
-    readonly relay: Ref.Ref<Option.Option<RelayLink>>
+    readonly port: Handle<PortLink>
+    readonly relay: Handle<RelayLink>
   }
 >()('Usb/Bridge') {
   static live = (adapters: Adapters) =>
     Layer.effect(
       this,
-      Effect.gen(function* () {
-        const port = yield* Ref.make(Option.none<PortLink>())
-        const relay = yield* Ref.make(Option.none<RelayLink>())
-        return { adapters, port, relay }
-      }),
+      Effect.all({ port: handle<PortLink>(), relay: handle<RelayLink>() }).pipe(
+        Effect.map(handles => ({ ...handles, adapters })),
+      ),
     )
 }
 
-export const currentPort = Bridge.use(({ port }) => Ref.get(port))
-export const currentRelay = Bridge.use(({ relay }) => Ref.get(relay)).pipe(
-  Effect.flatMap(Effect.fromOption),
-)
+export const currentPort = Bridge.use(({ port }) => Ref.get(port.current))
+export const currentRelay = Bridge.use(({ relay }) =>
+  Ref.get(relay.current),
+).pipe(Effect.flatMap(Effect.fromOption))

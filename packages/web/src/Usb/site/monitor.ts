@@ -21,11 +21,7 @@ const isPrintable = (byte: number): boolean => byte >= 0x20 && byte <= 0x7e
 const textByte = (byte: number): string =>
   isPrintable(byte) ? String.fromCharCode(byte) : '·'
 
-export const makeRow = (
-  id: number,
-  direction: Direction,
-  bytes: Uint8Array,
-): Row => {
+const makeRow = (id: number, direction: Direction, bytes: Uint8Array): Row => {
   const shown = bytes.subarray(0, MONITOR.rowBytes)
   return {
     id,
@@ -37,7 +33,7 @@ export const makeRow = (
   }
 }
 
-export interface Sample {
+interface Sample {
   readonly direction: Direction
   readonly bytes: Uint8Array
   readonly dropped: number

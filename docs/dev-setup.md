@@ -191,8 +191,8 @@ The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
   layers, the network stack's one waiter, the device-api capability marks,
   the console, laid-out screens, a 2,000-line limit per Rust file, and
   document links and paths that exist. Each file is parsed once with syn.
-- Web (`bun run check`) runs from the root workspace in
-  `nix develop .#python`, because packages/dev/remote's pty tests start `python3`.
+- Web (`bun run check`) runs from the repository root in
+  `nix develop .#python`, for the Python bridge and Chromium. The stack stories need ports 5173 and 5180 free.
 
 ## Checks you can run on your own work
 

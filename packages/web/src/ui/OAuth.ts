@@ -3,6 +3,7 @@ import { Command, UiSchema } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
 export const Page = Schema.Union([
+  Schema.TaggedStruct('Start', { endpoint: Schema.String }),
   Schema.TaggedStruct('Login', {
     host: Schema.String,
     providers: Schema.Array(Schema.Literals(['google', 'apple'])),
@@ -66,26 +67,35 @@ export const OAuth = Html.component({
         .children(label)
     return h.main(
       h.header(h.span.attr('aria-hidden', 'true').children(), 'Cycling'),
-      page._tag === 'Login'
+      page._tag === 'Start'
         ? h.section(
-            h.h1('Sign in to Cycling'),
-            h.p('Connect your rider account to ', h.strong(page.host), '.'),
-            button('passkey', 'Sign in with a passkey'),
-            page.providers.includes('google') &&
-              button('google', 'Continue with Google'),
-            page.providers.includes('apple') &&
-              button('apple', 'Continue with Apple'),
-            h.hr,
-            button('create', 'Create an account with a passkey'),
+            h.h1('Connect to Cycling'),
+            h.p(
+              'Start from the app you want to connect. When you return here, you can sign in with a passkey and review the access it requests.',
+            ),
+            h.p('For an MCP client, use this server address.'),
+            h.code(page.endpoint),
           )
-        : h.section(
-            h.h1('Allow access?'),
-            h.p('Signed in as ', h.strong(page.name)),
-            h.p(h.strong(page.host), ' wants permission to'),
-            h.ul(page.permissions.map(label => h.li(label))),
-            button('allow', 'Allow access'),
-            button('deny', 'Cancel'),
-          ),
+        : page._tag === 'Login'
+          ? h.section(
+              h.h1('Sign in to Cycling'),
+              h.p('Connect your rider account to ', h.strong(page.host), '.'),
+              button('passkey', 'Sign in with a passkey'),
+              page.providers.includes('google') &&
+                button('google', 'Continue with Google'),
+              page.providers.includes('apple') &&
+                button('apple', 'Continue with Apple'),
+              h.hr,
+              button('create', 'Create an account with a passkey'),
+            )
+          : h.section(
+              h.h1('Allow access?'),
+              h.p('Signed in as ', h.strong(page.name)),
+              h.p(h.strong(page.host), ' wants permission to'),
+              h.ul(page.permissions.map(label => h.li(label))),
+              button('allow', 'Allow access'),
+              button('deny', 'Cancel'),
+            ),
       model.failed &&
         h.p
           .attr('role', 'alert')

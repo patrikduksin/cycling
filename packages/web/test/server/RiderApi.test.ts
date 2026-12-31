@@ -12,11 +12,10 @@ import * as NodeHttpServer from '@effect/platform-node/NodeHttpServer'
 import { expect, it } from '@effect/vitest'
 
 import { Session } from '../../src/Account/Session.middleware.ts'
-import { UserId } from '../../src/Account/User.id.ts'
 import { RideId } from '../../src/Ride/Ride.id.ts'
 import { RiderApi } from '../../src/RiderApi.api.ts'
 import { mockProviders, signIn } from './AuthFixture.ts'
-import { handler, world } from './World.ts'
+import { handler, origin, world } from './World.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -62,23 +61,6 @@ const ride = {
 }
 const secondId = RideId.make('4f49aa8f-3248-4865-b086-6402366bb624')
 
-it.live('guards every operation with Session', () =>
-  Effect.gen(function* () {
-    const guest = yield* RiderApi.clientInProcess
-    const sam = UserId.make('sam')
-    expect((yield* Effect.flip(guest.GetMe({})))._tag).toBe('Unauthorized')
-    expect((yield* Effect.flip(guest.RecordRide(ride)))._tag).toBe(
-      'Unauthorized',
-    )
-    expect((yield* Effect.flip(guest.RideSummary.get(ride.rideId)))._tag).toBe(
-      'Unauthorized',
-    )
-    expect((yield* Effect.flip(guest.RideHistory.list(sam)))._tag).toBe(
-      'Unauthorized',
-    )
-  }).pipe(Effect.scoped, Effect.provide(world())),
-)
-
 it.live(
   'hides private rides and denies foreign history even when it is empty',
   () =>
@@ -117,10 +99,10 @@ it.live(
 )
 
 it.live(
-  'replays a command receipt only for the rider who recorded the ride',
+  'a lost upload reply can be retried without leaking a receipt or duplicating a ride in history',
   () =>
     Effect.gen(function* () {
-      const { owner, other } = yield* riders
+      const { owner, other, sam, alex } = yield* riders
       const options = { commandId: 'same-request' }
       const receipt = yield* owner.RecordRide(ride, options)
       expect(yield* owner.RecordRide(ride, options)).toEqual(receipt)
@@ -132,30 +114,25 @@ it.live(
           owner.RecordRide({ ...ride, distanceMeters: 1 }, options),
         ))._tag,
       ).toBe('CommandIdReused')
+      yield* owner.RideHistory.list(sam, { atLeast: position(receipt) })
+      const theirs = yield* other.RecordRide({
+        ...ride,
+        rideId: RideId.make('cc6d7588-13b8-4ed1-97b8-766db774dc32'),
+      })
+      yield* other.RideHistory.list(alex, { atLeast: position(theirs) })
+      const second = yield* owner.RecordRide({ ...ride, rideId: secondId })
+      const page = yield* owner.RideHistory.list(sam, {
+        take: 1,
+        atLeast: position(second),
+      })
+      expect(page.entries.map(({ event }) => event.rideId)).toEqual([
+        ride.rideId,
+      ])
+      assert.isNotNull(page.cursor)
+      const next = yield* owner.RideHistory.list(sam, { after: page.cursor })
+      expect(next.entries.map(({ event }) => event.rideId)).toEqual([secondId])
+      expect(next.cursor).toBeNull()
     }).pipe(Effect.scoped, Effect.provide(world())),
-)
-
-it.live("paginates only the owner's records across interleaved writes", () =>
-  Effect.gen(function* () {
-    const { owner, other, sam, alex } = yield* riders
-    const first = yield* owner.RecordRide(ride)
-    yield* owner.RideHistory.list(sam, { atLeast: position(first) })
-    const theirs = yield* other.RecordRide({
-      ...ride,
-      rideId: RideId.make('cc6d7588-13b8-4ed1-97b8-766db774dc32'),
-    })
-    yield* other.RideHistory.list(alex, { atLeast: position(theirs) })
-    const second = yield* owner.RecordRide({ ...ride, rideId: secondId })
-    const page = yield* owner.RideHistory.list(sam, {
-      take: 1,
-      atLeast: position(second),
-    })
-    expect(page.entries.map(({ event }) => event.rideId)).toEqual([ride.rideId])
-    assert.isNotNull(page.cursor)
-    const next = yield* owner.RideHistory.list(sam, { after: page.cursor })
-    expect(next.entries.map(({ event }) => event.rideId)).toEqual([secondId])
-    expect(next.cursor).toBeNull()
-  }).pipe(Effect.scoped, Effect.provide(world())),
 )
 
 const Served = Layer.unwrap(
@@ -166,7 +143,7 @@ const Served = Layer.unwrap(
 )
 
 it.live(
-  'authenticates over HTTP and streams the recorded ride to its owner',
+  'signing out ends access to ride history and uploads even with a previously valid session',
   () =>
     Effect.gen(function* () {
       const handle = yield* handler
@@ -177,14 +154,36 @@ it.live(
           Layer.mergeAll(Domain.protocolHttp(''), signedIn(token)),
         ),
       )
-      expect(yield* rpc.GetMe({})).toMatchObject({ name: 'google' })
+      const { userId, name } = yield* rpc.GetMe({})
+      expect(name).toBe('google')
       yield* rpc.RecordRide(ride, { consistency: 'strong' })
       const summary = yield* rpc.RideSummary.watch(ride.rideId).pipe(
         Stream.runHead,
       )
       expect(Option.getOrThrow(summary).state).toMatchObject(ride)
       const guest = yield* RiderApi.clientHttp('')
-      expect((yield* Effect.flip(guest.GetMe({})))._tag).toBe('Unauthorized')
+      const response = yield* Effect.promise(() =>
+        handle(
+          new Request(origin + '/api/auth/sign-out', {
+            method: 'POST',
+            headers: { origin, authorization: 'Bearer ' + token },
+          }),
+        ),
+      )
+      expect(response.status).toBe(200)
+      for (const client of [guest, rpc]) {
+        expect((yield* Effect.flip(client.GetMe({})))._tag).toBe('Unauthorized')
+        expect(
+          (yield* Effect.flip(client.RecordRide({ ...ride, rideId: secondId })))
+            ._tag,
+        ).toBe('Unauthorized')
+        expect(
+          (yield* Effect.flip(client.RideSummary.get(ride.rideId)))._tag,
+        ).toBe('Unauthorized')
+        expect((yield* Effect.flip(client.RideHistory.list(userId)))._tag).toBe(
+          'Unauthorized',
+        )
+      }
     }).pipe(Effect.scoped, Effect.provide(Served)),
   15000,
 )

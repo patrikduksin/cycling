@@ -21,90 +21,117 @@ import { handler, origin, world } from '../../test/server/World.ts'
 import { ContinueLive } from './ContinueLive.ts'
 import { Continue, Message, OAuth, Page } from './OAuth.ts'
 
-const login = {
-  _tag: 'Login',
-  host: 'chatgpt.com',
-  providers: ['google', 'apple'],
-} as const
-const consent = {
-  _tag: 'Consent',
-  name: 'Rider',
-  host: login.host,
-  permissions: ['Read your rider profile and ride summaries'],
-} as const
 const button = (name: string) => HtmlLocator.role('button', { name })
+const signIn = button('Sign in with a passkey')
+const create = button('Create an account with a passkey')
+const google = button('Continue with Google')
+const apple = button('Continue with Apple')
 
 afterEach(() => vi.unstubAllGlobals())
 
-it.effect('submits once until the browser action fails or redirects', () =>
-  Effect.gen(function* () {
-    const story = yield* Story.make(OAuth, login)
-    story
-      .send(Message.Clicked({ choice: 'passkey' }))
-      .keepPending(Continue)
-      .send(Message.Clicked({ choice: 'create' }))
-      .expectExact(Continue)
-    expect(story.pending[0]?.command.args).toEqual({ choice: 'passkey' })
-    story.fail(Continue, 'Failed')
-    expect(story.model).toEqual({ pending: false, failed: true })
-    story.send(Message.Clicked({ choice: 'create' })).expectExact(Continue)
-    expect(story.pending[0]?.command.args).toEqual({ choice: 'create' })
-    expect(story.model.failed).toBe(false)
-    story.resolve(Continue, undefined)
-  }),
+const loadPage = Effect.fn(function* (target: URL, cookie = '') {
+  const response = yield* Effect.promise(() =>
+    fetch(target, { headers: { origin, cookie } }),
+  )
+  expect(response.status).toBe(200)
+  return yield* Schema.decodeUnknownEffect(Page)(
+    yield* Effect.promise(() => response.json()),
+  )
+})
+
+const requestAccess = Effect.gen(function* () {
+  const handle = yield* handler
+  yield* Effect.promise(() => mockProviders(handle))
+  const key = yield* Effect.promise(mockClient)
+  const url = yield* Effect.promise(() => authorization('rides:read'))
+  const start = yield* Effect.promise(() =>
+    fetch(url, { headers: { accept: 'text/html' } }),
+  )
+  const location = start.headers.get('location')
+  assert.isNotNull(location)
+  const loginUrl = new URL(location, origin)
+  expect(loginUrl.pathname).toBe('/oauth/login')
+  return { handle, key, url, loginUrl }
+})
+
+it.live(
+  'a rider without a passkey can retry with signup after a cancelled prompt',
+  () =>
+    Effect.gen(function* () {
+      const { loginUrl } = yield* requestAccess
+      const login = yield* loadPage(loginUrl)
+      expect(login).toEqual({
+        _tag: 'Login',
+        host: 'chatgpt.com',
+        providers: [],
+      })
+      const scene = yield* HtmlScene.make(OAuth, login)
+      scene
+        .expect(apple)
+        .toBeAbsent()
+        .expect(google)
+        .toBeAbsent()
+        .expect(signIn)
+        .toBeEnabled()
+        .expect(create)
+        .toBeEnabled()
+      const story = yield* Story.make(OAuth, login)
+      story
+        .send(Message.Clicked({ choice: 'passkey' }))
+        .keepPending(Continue)
+        .send(Message.Clicked({ choice: 'create' }))
+        .expectExact(Continue.make({ choice: 'passkey' }))
+        .fail(Continue, 'Failed')
+      expect(story.model).toEqual({ pending: false, failed: true })
+      story
+        .send(Message.Clicked({ choice: 'create' }))
+        .expectExact(Continue.make({ choice: 'create' }))
+      expect(story.model.failed).toBe(false)
+      story.resolve(Continue, undefined)
+    }).pipe(Effect.scoped, Effect.provide(world({ AUTH_BASE_URL: origin }))),
 )
 
-it.effect('offers all sign-in methods and lets the rider retry', () =>
-  Effect.gen(function* () {
-    const scene = yield* HtmlScene.make(OAuth, login)
-    scene
-      .expect(button('Sign in with a passkey'))
-      .toBeEnabled()
-      .expect(button('Create an account with a passkey'))
-      .toBeEnabled()
-      .click(button('Continue with Apple'))
-      .expect(button('Continue with Google'))
-      .toBeDisabled()
-      .fail(Continue, 'Failed')
-      .expect(HtmlLocator.role('alert'))
-      .toHaveCount(1)
-      .click(button('Continue with Google'))
-      .expect(HtmlLocator.role('alert'))
-      .toBeAbsent()
-    expect(scene.pending[0]?.command.args).toEqual({ choice: 'google' })
-    scene.resolve(Continue, undefined)
-  }),
-)
-
-it.effect('shows only passkeys when social sign-in is unavailable', () =>
-  Effect.gen(function* () {
-    const scene = yield* HtmlScene.make(OAuth, { ...login, providers: [] })
-    scene
-      .expect(button('Sign in with a passkey'))
-      .toBeEnabled()
-      .expect(button('Create an account with a passkey'))
-      .toBeEnabled()
-      .expect(button('Continue with Google'))
-      .toBeAbsent()
-      .expect(button('Continue with Apple'))
-      .toBeAbsent()
-  }),
-)
-
-it.effect('shows the signed permissions and allows cancellation', () =>
-  Effect.gen(function* () {
-    const scene = yield* HtmlScene.make(OAuth, consent)
-    scene
-      .expect(HtmlLocator.role('listitem'))
-      .toHaveText(consent.permissions[0])
-      .expect(button('Sign in with a passkey'))
-      .toBeAbsent()
-      .click(button('Cancel'))
-      .expect(button('Allow access'))
-      .toBeDisabled()
-    expect(scene.pending[0]?.command.args).toEqual({ choice: 'deny' })
-    scene.resolve(Continue, undefined)
-  }),
+it.live(
+  'with only Apple enabled, a failed sign-in lets the rider switch to a passkey',
+  () =>
+    Effect.gen(function* () {
+      const { loginUrl } = yield* requestAccess
+      const login = yield* loadPage(loginUrl)
+      expect(login).toEqual({
+        _tag: 'Login',
+        host: 'chatgpt.com',
+        providers: ['apple'],
+      })
+      const scene = yield* HtmlScene.make(OAuth, login)
+      scene
+        .expect(google)
+        .toBeAbsent()
+        .expect(signIn)
+        .toBeEnabled()
+        .expect(create)
+        .toBeEnabled()
+        .click(apple)
+        .expectExact(Continue.make({ choice: 'apple' }))
+        .expect(signIn)
+        .toBeDisabled()
+        .fail(Continue, 'Failed')
+        .expect(HtmlLocator.role('alert'))
+        .toHaveCount(1)
+        .click(signIn)
+        .expectExact(Continue.make({ choice: 'passkey' }))
+        .expect(HtmlLocator.role('alert'))
+        .toBeAbsent()
+        .resolve(Continue, undefined)
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        world({
+          AUTH_BASE_URL: origin,
+          APPLE_CLIENT_ID: 'apple-test',
+          APPLE_CLIENT_SECRET: 'test-apple-secret',
+        }),
+      ),
+    ),
 )
 
 for (const provider of ['google', 'apple'] as const) {
@@ -113,26 +140,13 @@ for (const provider of ['google', 'apple'] as const) {
     `${provider} connects through the signed request and ${allow ? 'allows' : 'denies'} access`,
     () =>
       Effect.gen(function* () {
-        const handle = yield* handler
-        yield* Effect.promise(() => mockProviders(handle))
-        const key = yield* Effect.promise(mockClient)
-        const url = yield* Effect.promise(() => authorization('rides:read'))
-        const start = yield* Effect.promise(() =>
-          fetch(url, { headers: { accept: 'text/html' } }),
-        )
-        const location = start.headers.get('location')
-        assert.isNotNull(location)
-        const loginUrl = new URL(location, origin)
+        const { handle, key, url, loginUrl } = yield* requestAccess
         const playPage = Effect.fn(function* (
           target: URL,
           buttonName: string,
           cookie = '',
         ) {
-          const headers = { origin, cookie }
-          const data = yield* Effect.promise(() =>
-            handle(new Request(target, { headers })).then(r => r.json()),
-          )
-          const props = yield* Schema.decodeUnknownEffect(Page)(data)
+          const props = yield* loadPage(target, cookie)
           const assign = vi.fn<(url: string) => void>()
           vi.stubGlobal('location', {
             origin,
@@ -173,7 +187,19 @@ for (const provider of ['google', 'apple'] as const) {
             OAuth.pipe(Component.provide(ContinueLive)),
             props,
           )
+          if (cookie) {
+            yield* play
+              .expect(HtmlLocator.role('listitem'))
+              .toHaveText('Read your rider profile and ride summaries')
+            yield* play.expect(signIn).toBeAbsent()
+          } else {
+            yield* play.expect(google).toBeEnabled()
+            yield* play.expect(apple).toBeEnabled()
+          }
           yield* play.click(button(buttonName))
+          yield* play
+            .expect(cookie ? button(allow ? 'Cancel' : 'Allow access') : signIn)
+            .toBeDisabled()
           // Better Auth uses native WebCrypto promises outside the UI scheduler.
           const host = yield* TestHost.TestHost
           yield* TestHost.settle.pipe(

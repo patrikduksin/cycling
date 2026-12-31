@@ -33,20 +33,34 @@ providers.
 
 ## Verify the app
 
-- `bun run check` runs the [model stories](https://main.alchemy.run/domain/testing-models),
-  locked proofs, Effect UI Scenes and Plays, and [API tests](https://main.alchemy.run/domain/testing-apis)
-  with Better Auth in memory and the production Domain handlers.
-- `bun run build` then `bun test packages/web/test/browser.test.ts`
-  exercises OAuth and passkeys in headless Chromium with a virtual authenticator,
-  simulated provider callbacks and an MCP client.
-- `bun test packages/web/test/integ.test.ts` deploys the root stack locally
-  with `@alchemy.run/test/Bun`, enrolls a passkey, writes a ride over HTTP and
-  watches it over WebSocket. It also checks bike enrollment, upload and
-  revocation, then verifies local trace export and destroys the test stage.
-  Leave ports 5173 and 5180 free. Setting `CYCLING_TEST_CLOUD=1` instead
-  creates and destroys real resources in the `cycling_integ_cloud` stage.
-  Configure Cloudflare and set `AUTH_BASE_URL` to that stage's public app
-  origin for the cloud test.
+Run `bun run check` from the root in `nix develop .#python`. Leave ports
+5173 and 5180 free. This builds both sites, runs the stories and checks
+OAuth and passkeys in Chromium with a virtual authenticator. No cloud
+credentials or physical device are needed.
+
+Write each story around a rider, visitor or technician. Exercise a complete
+operation, including what happens if the caller retries or loses access.
+
+- [Domain stories](https://main.alchemy.run/domain/testing-models) use
+  `Story.make` with the production handlers to check recorded events,
+  replies, views and per-rider history. [API stories](https://main.alchemy.run/domain/testing-apis)
+  use signed-in clients and Better Auth in memory.
+- Use Effect UI `Story` for message sequences, `HtmlScene` for controls
+  and rendered state, and `HtmlPlay` for mounted flows with live services.
+- [Stack stories](https://main.alchemy.run/testing/testing-a-stack) run
+  with `bun test packages/web/test/integ.test.ts`. One local deployment
+  serves the rider API, both sites, WebSockets and R2. The tests pair a bike,
+  sync rides, revoke access, and run a simulated firmware update through
+  Chromium and the remote agent. The harness tears the stack down afterward.
+  A separate deployment checks that short credentials deny access.
+- `sh packages/web/test/offline.sh` isolates the stack stories in a Linux
+  loopback namespace with a temporary home. Set `E2E_SHOTS` to a directory
+  to retain USB screenshots.
+
+For a real Cloudflare deployment of the rider stories only, set
+`CYCLING_TEST_CLOUD=1` and `AUTH_BASE_URL` to the test app's public origin
+when running the integration file. It creates and destroys resources in
+the `cycling_integ_cloud` stage.
 
 ## Sign in
 

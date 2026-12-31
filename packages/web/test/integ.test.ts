@@ -7,14 +7,21 @@ import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
+import * as HttpClient from 'effect/http/HttpClient'
+import * as Request from 'effect/http/HttpClientRequest'
 import * as Socket from 'effect/socket/Socket'
 import { WebAuthnEmulator } from 'nid-webauthn-emulator'
+import { mkdtemp, rm, mkdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import * as Test from '@alchemy.run/test/Bun'
 
 import Stack, { providers } from '../../../alchemy.run.ts'
 import { RideId } from '../src/Ride/Ride.id.ts'
 import { RiderApi } from '../src/RiderApi.api.ts'
+import { agentToken, relayStories, RelayUrl } from './Relay.ts'
+import { syncToken, syncStories } from './Sync.ts'
 import { credentials } from './server/World.ts'
 
 // Bun accepts handshake headers in the constructor alongside the Worker types.
@@ -62,8 +69,8 @@ if (collector)
   Object.assign(process.env, credentials, {
     AUTH_BASE_URL: 'http://localhost:5180',
     ALCHEMY_TEST_DEV: '1',
-    SYNC_TOKEN: 'local-integration-sync-test-token',
-    AGENT_TOKEN: 'local-integration-agent-test-token',
+    SYNC_TOKEN: syncToken,
+    AGENT_TOKEN: agentToken,
     CYCLING_OTLP_TRACES_URL:
       'http://localhost:' + collector.port + '/v1/traces',
     CYCLING_OTLP_AUTHORIZATION: 'Bearer local-test',
@@ -300,3 +307,86 @@ test(
   }),
   { timeout: 90000 },
 )
+
+if (!live) {
+  for (const [name, story] of Object.entries(syncStories)) {
+    test(
+      name,
+      Effect.gen(function* () {
+        const { sync } = yield* stack
+        const client = yield* HttpClient.HttpClient
+        yield* story.pipe(
+          Effect.provideService(
+            HttpClient.HttpClient,
+            client.pipe(
+              HttpClient.mapRequest(Request.prependUrl(new URL(sync).origin)),
+            ),
+          ),
+        )
+      }),
+      { timeout: 60_000 },
+    )
+  }
+
+  for (const [name, story] of Object.entries(relayStories)) {
+    test(
+      name,
+      Effect.gen(function* () {
+        const { relay } = yield* stack
+        yield* Effect.scoped(story).pipe(Effect.provideService(RelayUrl, relay))
+      }),
+      { timeout: 30_000 },
+    )
+  }
+
+  const run = (args: string[], env: Record<string, string> = {}) =>
+    Effect.promise(async signal => {
+      const child = Bun.spawn([process.execPath, ...args], {
+        env: { ...process.env, ...env },
+        signal,
+        stdout: 'inherit',
+        stderr: 'inherit',
+      })
+      expect(await child.exited).toBe(0)
+    })
+
+  test(
+    'a remote technician runs device commands through the paired browser',
+    Effect.gen(function* () {
+      const { relay, site } = yield* stack
+      yield* run(['packages/dev/remote/test/e2e-relay.ts', relay], {
+        ORIGIN: new URL(site).origin,
+      })
+    }),
+    { timeout: 60_000 },
+  )
+
+  test(
+    'a visitor connects in Chromium, flashes a simulated device and recovers from disconnects',
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { relay, site } = yield* stack
+        const scratch = yield* Effect.acquireRelease(
+          Effect.promise(() => mkdtemp(join(tmpdir(), 'cycling-usb-'))),
+          dir =>
+            Effect.promise(() => rm(dir, { recursive: true, force: true })),
+        )
+        const sim = join(scratch, 'sim.js')
+        const shots = process.env.E2E_SHOTS ?? scratch
+        yield* Effect.promise(() => mkdir(shots, { recursive: true }))
+        yield* run([
+          'build',
+          'packages/web/src/Usb/flasher/test/sim/browser.ts',
+          '--target=browser',
+          '--format=iife',
+          '--outfile=' + sim,
+        ])
+        yield* run(
+          ['packages/dev/remote/test/e2e-page.ts', relay, new URL(site).origin],
+          { E2E_SIM: sim, E2E_SHOTS: shots },
+        )
+      }),
+    ),
+    { timeout: 180_000 },
+  )
+}

@@ -1,25 +1,20 @@
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import { Component } from 'effect/ui'
+import { HtmlLocator, HtmlScene } from 'effect/ui/html/testing'
+import { Locator } from 'effect/ui/testing'
 
 import { SerialIdentity, UsbDescriptor } from '../../protocol/device.ts'
 import { Baud, Code, Epoch, OwnerKey, RequestId } from '../../protocol/ids.ts'
-import type { BrowserMsg } from '../../protocol/messages.ts'
-import {
-  DEFAULT_BAUD,
-  type Flags,
-  type Live,
-  type Model,
-  Page,
-  type Port,
-  type PortPhase,
-  type QueuedOp,
-  type Relay,
-  Relay as RelayStates,
-  type Session,
-  Source,
-} from '../model.ts'
-import { emptyMonitor } from '../monitor.ts'
-import type { UpdateReturn } from '../transitions.ts'
+import type {
+  BrowserMsg,
+  PortState,
+  ToBrowser,
+} from '../../protocol/messages.ts'
+import { UsbPage } from '../UsbPage.ts'
+import { ChooseSerial, SaveSession, SendControl } from '../command.ts'
+import { Message } from '../message.ts'
+import type { Flags, Session } from '../model.ts'
 
 export const identity = Schema.decodeSync(SerialIdentity)({
   vendorId: 0x303a,
@@ -55,61 +50,6 @@ export const epoch = Schema.decodeSync(Epoch)
 export const requestId = Schema.decodeSync(RequestId)
 export const baud = Schema.decodeSync(Baud)
 
-export const idle: Model = {
-  canDescribeUsb: true,
-  page: Page.Idle({ notice: Option.none() }),
-}
-
-export const serialLive = (
-  patch: {
-    readonly state?: PortPhase
-    readonly attempt?: number
-    readonly epoch?: number
-    readonly baud?: number
-    readonly relay?: Relay
-    readonly ops?: ReadonlyArray<QueuedOp>
-    readonly writesAllowed?: boolean
-  } = {},
-): Model => ({
-  canDescribeUsb: true,
-  page: Page.Live({
-    session,
-    source: Source.Serial({
-      port: {
-        identity,
-        baud: baud(patch.baud ?? DEFAULT_BAUD),
-        attempt: patch.attempt ?? 0,
-        epoch: epoch(patch.epoch ?? 1),
-        state: patch.state ?? {
-          _tag: 'Open',
-          baud: patch.baud ?? DEFAULT_BAUD,
-        },
-        ops: patch.ops ?? [],
-        activity: [],
-      },
-    }),
-    relay:
-      patch.relay ?? RelayStates.Joined({ attempt: 0, agentPresent: true }),
-    monitor: emptyMonitor,
-    copied: false,
-    writesAllowed: patch.writesAllowed ?? false,
-    confirmingStop: false,
-  }),
-})
-
-export const usbLive = (relay?: Relay): Model => ({
-  canDescribeUsb: true,
-  page: Page.Live({
-    session,
-    source: Source.Usb({ descriptor }),
-    relay: relay ?? RelayStates.Joined({ attempt: 0, agentPresent: false }),
-    monitor: emptyMonitor,
-    copied: false,
-    writesAllowed: false,
-    confirmingStop: false,
-  }),
-})
-
 export const welcomeFlags = (
   patch: Partial<Flags['environment']> = {},
 ): Flags => ({
@@ -123,25 +63,67 @@ export const welcomeFlags = (
   stored: Option.none(),
 })
 
-export const liveOf = (next: Model): Live => {
-  if (!Page.guards.Live(next.page)) {
-    throw new Error(`expected Live, got ${next.page._tag}`)
-  }
-  return next.page
+export type Visitor = HtmlScene.Steps<typeof UsbPage>
+export const button = (name: string) => HtmlLocator.role('button', { name })
+export const { text } = Locator
+export const start = (flags = welcomeFlags()) => HtmlScene.start(UsbPage, flags)
+
+export const active = (page: Visitor, name: string) =>
+  page.subscriptions.find(key => key.startsWith(`${name}:`))
+
+export const receive = (page: Visitor, name: string, message: Message) => {
+  const key = active(page, name)
+  if (key === undefined) throw new Error(`Inactive subscription: ${name}`)
+  return page.subscription(key, message)
 }
 
-export const portOf = (next: Model): Port => {
-  const { source } = liveOf(next)
-  if (!Source.guards.Serial(source)) {
-    throw new Error('expected a serial source')
-  }
-  return source.port
-}
+export const fromAgent = (page: Visitor, message: ToBrowser) =>
+  receive(page, 'relayToDevice', Message.ReceivedFromRelay({ message }))
 
-export const commandsOf = (outcome: UpdateReturn) =>
-  (outcome.commands ?? []).map(({ name, args }) => ({ name, args }))
+export const sent = (...messages: ReadonlyArray<BrowserMsg>) =>
+  SendControl.make({ messages })
 
-export const sent = (...messages: ReadonlyArray<BrowserMsg>) => ({
-  name: 'SendControl',
-  args: { messages },
+export const changed = (n: number, state: PortState): BrowserMsg => ({
+  _tag: 'PortChanged',
+  status: { epoch: epoch(n), state },
 })
+
+export const stored = {
+  session,
+  identity,
+  baud: baud(115_200),
+  epoch: epoch(1),
+  writesAllowed: false,
+}
+export const announced: BrowserMsg = {
+  _tag: 'DeviceAnnounced',
+  device: { _tag: 'serial', identity },
+}
+export const open = { _tag: 'Open', baud: 115_200 } as const
+
+export const connect = (page = start()) => {
+  page
+    .click(button('Connect device'))
+    .expect(button('Connect device'))
+    .toBeDisabled()
+    .resolve(ChooseSerial, Message.ChoseSerial({ identity, session }))
+    .resolve(
+      SaveSession.make({ stored: { ...stored, epoch: epoch(0) } }),
+      Component.noop,
+    )
+    .expect(text('7KQM-4XP2'))
+    .toExist()
+  receive(page, 'relay', Message.JoinedRelay()).resolve(
+    sent(announced, changed(0, { _tag: 'Opening' })),
+    Component.noop,
+  )
+  return receive(page, 'port', Message.OpenedPort())
+    .resolve(sent(changed(1, open)), Component.noop)
+    .resolve(SaveSession.make({ stored }), Component.noop)
+    .expectNone()
+    .expect(text('open at 115200'))
+    .toExist()
+}
+
+export const presence = (page: Visitor, present: boolean) =>
+  fromAgent(page, { _tag: 'PeerPresence', role: 'agent', present })

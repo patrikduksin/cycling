@@ -93,7 +93,7 @@ const hardDeadline = (record: SessionRecord): number =>
   record.createdAt + Policy.hardTtlMs
 
 /** The earliest moment the alarm has anything to decide. */
-export const nextDeadline = (record: SessionRecord): number => {
+const nextDeadline = (record: SessionRecord): number => {
   const expiry = Math.min(record.expiresAt, hardDeadline(record))
   return record.browserGoneAt === null
     ? expiry

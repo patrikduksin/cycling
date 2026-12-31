@@ -13,9 +13,7 @@
         "@better-auth/mcp": "1.7.32",
         "@better-auth/oauth-provider": "1.7.32",
         "@better-auth/passkey": "1.7.32",
-        "@effect/platform-browser": "4.2.2",
         "@effect/platform-bun": "~4.2.2",
-        "@effect/platform-node": "~4.2.2",
         "alchemy": "https://pkg.alchemy.run/alchemy/693ec4b",
         "better-auth": "^1.7.32",
         "effect": "~4.2.2",
@@ -26,6 +24,7 @@
         "@alchemy.run/frontend-frameworks": "https://pkg.alchemy.run/@alchemy.run/frontend-frameworks/693ec4b",
         "@alchemy.run/test": "https://pkg.alchemy.run/@alchemy.run/test/693ec4b",
         "@cloudflare/workers-types": "^5.20261223.1",
+        "@effect/platform-node": "~4.2.2",
         "@effect/tsgo": "0.81.1",
         "@effect/vitest": "~4.2.2",
         "@types/bun": "^1.5.0",
@@ -137,8 +136,6 @@
     "@distilled.cloud/s3": ["@distilled.cloud/s3@https://pkg.alchemy.run/@distilled.cloud/s3/-/f222cbd9105e43745722bf794ca5b6af4bb9b516b078d2eb2bf21c03d07647c9.tgz", { "dependencies": { "@distilled.cloud/aws4signer": "https://pkg.alchemy.run/@distilled.cloud/aws4signer/-/19c764499dbb12a44ef5b988540cb6868f8190757263bd00bc0530e2220bc850.tgz", "@distilled.cloud/core": "https://pkg.alchemy.run/@distilled.cloud/core/-/e1dc032d077188f3ef4f9628bebcd10bdfcb1d7460e00b2fd4dd8cef831c4cab.tgz", "@distilled.cloud/upload": "https://pkg.alchemy.run/@distilled.cloud/upload/-/77ffdacb923b6b2fe8d15ae9bc0fa35528d078940bafd7086513269aa49f43b9.tgz" }, "peerDependencies": { "effect": "~4.2.2" } }, "sha512-yl2ynT0TMIYKX0/XZ8f2+O2hpW8OEANBjoSh01J86o/hnLEPYYG4tfmbFHUdj46KTGchWXPz8pQw05gKyvNMqA=="],
 
     "@distilled.cloud/upload": ["@distilled.cloud/upload@https://pkg.alchemy.run/@distilled.cloud/upload/-/77ffdacb923b6b2fe8d15ae9bc0fa35528d078940bafd7086513269aa49f43b9.tgz", { "peerDependencies": { "effect": "~4.2.2" } }, "sha512-3LSFXYZlqTDbBmGZl+pkIQPMYT0WedWaUVPCyoQpLSPgCBEUXlZ0xtniwNrN1qy80wLVbJsMJgXIbM7NR5hodg=="],
-
-    "@effect/platform-browser": ["@effect/platform-browser@4.2.2", "", { "peerDependencies": { "effect": "^4.2.2" } }, "sha512-VUphrjxRR9C2ESbuaslo7bn1GGRaLgym3taVwerTxN++OHKsxBvXZRBcBNIaHHJyXVFIvG9qhqPaoEsio+rARA=="],
 
     "@effect/platform-bun": ["@effect/platform-bun@4.2.2", "", { "dependencies": { "@effect/platform-node-shared": "4.2.2" }, "peerDependencies": { "effect": "^4.2.2" } }, "sha512-J04zPWXD/M5PnWtPervc2QJx+tNgp8Du/atRtqZoudlAi+wsmhK9NKFXfl6gUn+dZnX0bC7m3paOweBJ6Esx6g=="],
 

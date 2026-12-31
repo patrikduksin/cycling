@@ -2,7 +2,6 @@ import { Stage } from 'alchemy/Stage'
 import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
-import * as Redacted from 'effect/Redacted'
 import * as Headers from 'effect/http/Headers'
 import * as HttpBody from 'effect/http/HttpBody'
 import { HttpServerRequest } from 'effect/http/HttpServerRequest'
@@ -10,14 +9,10 @@ import * as HttpServerResponse from 'effect/http/HttpServerResponse'
 
 import * as Cloudflare from '@alchemy.run/cloudflare'
 
+import { accessToken } from '../../AccessToken.ts'
 import { CloseCode, parseSessionPath, SUBPROTOCOL } from '../protocol/wire.ts'
 import Session from './Session.ts'
-import {
-  admit,
-  AGENT_TOKEN_MIN_LENGTH,
-  parseAgentToken,
-  parseOrigins,
-} from './admission.ts'
+import { admit, parseOrigins } from './admission.ts'
 import { closeReason } from './close.ts'
 import { OWNER_HEADER, ROLE_HEADER } from './headers.ts'
 
@@ -85,21 +80,7 @@ export default class Relay extends Cloudflare.Worker<Relay>()(
   ),
   Effect.gen(function* () {
     const sessions = yield* Session
-    const agentToken = parseAgentToken(
-      (yield* Config.option(Config.Redacted('AGENT_TOKEN'))).pipe(
-        Option.map(Redacted.value),
-      ),
-    )
-    if (Option.isNone(agentToken)) {
-      yield* Effect.logError(
-        'AGENT_TOKEN is missing or too short; every agent upgrade is refused',
-      ).pipe(
-        Effect.annotateLogs({
-          binding: 'AGENT_TOKEN',
-          minLength: AGENT_TOKEN_MIN_LENGTH,
-        }),
-      )
-    }
+    const agentToken = yield* accessToken('AGENT_TOKEN')
     const allowed = yield* Config.String('ALLOWED_ORIGINS').pipe(
       Config.withDefault(PRODUCTION_ORIGIN),
     )

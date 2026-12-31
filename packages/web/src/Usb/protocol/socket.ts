@@ -110,7 +110,7 @@ export const relaySocket = <R extends Role>(options: {
     if (chosen !== SUBPROTOCOL) {
       return yield* new RelayDialError({
         reason: 'subprotocol',
-        detail: `relay chose subprotocol "${chosen}", not ${SUBPROTOCOL}`,
+        detail: `relay did not select the expected subprotocol ${SUBPROTOCOL}`,
       })
     }
     const writer = yield* socket.writer

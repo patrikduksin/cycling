@@ -16,47 +16,26 @@ import {
   exchange,
   resource,
 } from './OAuthFixture.ts'
-import { credentials, handler, origin, publicClient, world } from './World.ts'
+import { handler, origin, publicClient, world } from './World.ts'
 
 it.live(
-  'refuses to start the server with an invalid issuer or incomplete provider credentials',
+  'sign-in rejects incomplete settings and uses the public issuer for passkeys in production',
   () =>
     Effect.gen(function* () {
-      for (const invalid of [
+      for (const config of [
         { AUTH_BASE_URL: 'http://rides.example.com' },
         { AUTH_BASE_URL: 'http://127.0.0.1:1337' },
         { AUTH_BASE_URL: 'http://[::1]:1337' },
         { AUTH_BASE_URL: 'https://127.0.0.1' },
         { AUTH_BASE_URL: 'https://rides.example.com/api/auth' },
-        { GOOGLE_CLIENT_SECRET: '   ' },
-        { APPLE_CLIENT_ID: '' },
-      ]) {
-        const result = yield* Layer.build(
-          world({ ...credentials, ...invalid }),
-        ).pipe(Effect.flip)
-        expect(result._tag, JSON.stringify(invalid)).toBe('ConfigError')
-      }
-    }).pipe(Effect.scoped),
-)
-
-it.live(
-  'requires each social provider to have both credentials or neither',
-  () =>
-    Effect.gen(function* () {
-      for (const invalid of [
+        { GOOGLE_CLIENT_ID: 'test', GOOGLE_CLIENT_SECRET: '   ' },
+        { APPLE_CLIENT_ID: '', APPLE_CLIENT_SECRET: 'test' },
         { GOOGLE_CLIENT_ID: 'test' },
         { APPLE_CLIENT_SECRET: 'test' },
       ]) {
-        const result = yield* Layer.build(world(invalid)).pipe(Effect.flip)
-        expect(result._tag).toBe('ConfigError')
+        const refused = yield* Layer.build(world(config)).pipe(Effect.flip)
+        expect(refused._tag).toBe('ConfigError')
       }
-    }).pipe(Effect.scoped),
-)
-
-it.live(
-  'uses the production hostname for passkeys and the OAuth issuer despite local settings',
-  () =>
-    Effect.gen(function* () {
       const handle = yield* handler.pipe(
         Effect.provide(
           yield* Layer.build(
@@ -75,6 +54,7 @@ it.live(
               '/api/auth/passkey/generate-register-options?context=sign-up',
           ),
         )
+        expect(challenge.status).toBe(200)
         expect(await challenge.json()).toMatchObject({
           rp: { id: 'rides.example.com' },
         })
@@ -284,42 +264,6 @@ it.live(
         })
         expect(register.status).toBeGreaterThanOrEqual(400)
       })
-    }).pipe(Effect.scoped),
-)
-
-it.live(
-  'offers passkeys without social providers and advertises only configured providers',
-  () =>
-    Effect.gen(function* () {
-      for (const config of [
-        { AUTH_BASE_URL: origin },
-        {
-          AUTH_BASE_URL: origin,
-          APPLE_CLIENT_ID: 'apple-test',
-          APPLE_CLIENT_SECRET: 'test-apple-secret',
-        },
-      ]) {
-        const handle = yield* handler.pipe(
-          Effect.provide(yield* Layer.build(world(config))),
-        )
-        yield* Effect.promise(async () => {
-          await mockProviders(handle)
-          await mockClient()
-          const url = await authorization('rides:read')
-          const start = await fetch(url, { headers: { accept: 'text/html' } })
-          const login = new URL(start.headers.get('location') ?? '', origin)
-          expect(await (await fetch(login)).json()).toEqual({
-            _tag: 'Login',
-            host: 'chatgpt.com',
-            providers: config.APPLE_CLIENT_ID ? ['apple'] : [],
-          })
-          const options = await fetch(
-            origin +
-              '/api/auth/passkey/generate-register-options?context=sign-up',
-          )
-          expect(options.status).toBe(200)
-        })
-      }
     }).pipe(Effect.scoped),
 )
 

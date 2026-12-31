@@ -76,7 +76,6 @@ export class CopyCode extends Command.Service<CopyCode>()('CopyCode', {
 
 export type BridgeCommands = Layer.Success<typeof commands>
 
-// The chip's MAC goes directly from the live session to the relay.
 const enteredOutcome = (port: Option.Option<PortLink>): OpOutcome =>
   Option.isSome(port) && port.value._tag === 'Flasher'
     ? { _tag: 'Entered', chip: port.value.session.chip }
@@ -84,7 +83,9 @@ const enteredOutcome = (port: Option.Option<PortLink>): OpOutcome =>
 
 export const commands = Layer.unwrap(
   Effect.map(Bridge, ({ adapters, port, relay }) => {
-    const socket = Ref.get(relay).pipe(Effect.flatMap(Effect.fromOption))
+    const socket = Ref.get(relay.current).pipe(
+      Effect.flatMap(Effect.fromOption),
+    )
     return Layer.mergeAll(
       SaveSession.toLayer(({ stored }) => writeStoredSession(stored)),
       ClearSession.toLayer(() => clearStoredSession),
@@ -136,7 +137,7 @@ export const commands = Layer.unwrap(
       ),
       SendEntered.toLayer(({ id }) =>
         Effect.gen(function* () {
-          const outcome = enteredOutcome(yield* Ref.get(port))
+          const outcome = enteredOutcome(yield* Ref.get(port.current))
           const link = yield* socket
           yield* link.send({ _tag: 'OpResult', id, outcome })
         }).pipe(Effect.ignore),

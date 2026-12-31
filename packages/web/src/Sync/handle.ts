@@ -1,16 +1,16 @@
 import * as Effect from 'effect/Effect'
 import * as Match from 'effect/Match'
 import * as Option from 'effect/Option'
+import type * as Redacted from 'effect/Redacted'
 import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import type { HttpServerRequest } from 'effect/http/HttpServerRequest'
 import * as HttpServerResponse from 'effect/http/HttpServerResponse'
 
+import { matchesToken } from '../AccessToken.ts'
 import { HexSha256, type Store } from './store.ts'
 
-export const TOKEN_MIN_LENGTH = 32
-
-export const ATHLETE = 'primary'
+const ATHLETE = 'primary'
 
 const MiB = 1024 * 1024
 
@@ -26,7 +26,7 @@ const WORKOUT_MAX_BYTES = 64 * 1024
 
 const NAME = /^[A-Za-z0-9._-]{1,96}$/
 
-export type Route =
+type Route =
   | { readonly _tag: 'File'; readonly kind: Kind; readonly name: string }
   | { readonly _tag: 'Files'; readonly kind: Kind }
   | { readonly _tag: 'Workout' }
@@ -36,7 +36,7 @@ export type Route =
 const isKind = (segment: string | undefined): segment is Kind =>
   segment === 'rides' || segment === 'traces' || segment === 'logs'
 
-export const parseRoute = (path: string): Route => {
+const parseRoute = (path: string): Route => {
   const segments = path.split('/')
   if (segments[0] !== '' || segments[1] !== 'v1') return { _tag: 'Unknown' }
   const resource = segments[2]
@@ -69,38 +69,17 @@ const sha256 = (bytes: Uint8Array): Effect.Effect<HexSha256> =>
     Effect.map(digest => Schema.decodeSync(HexSha256)(toHex(digest))),
   )
 
-const tokenMatches = (
-  offered: string,
-  expected: string,
-): Effect.Effect<boolean> => {
-  const encode = (text: string) => new TextEncoder().encode(text)
-  return Effect.all([
-    Effect.promise(() => crypto.subtle.digest('SHA-256', encode(offered))),
-    Effect.promise(() => crypto.subtle.digest('SHA-256', encode(expected))),
-  ]).pipe(
-    Effect.map(([left, right]) => {
-      const a = new Uint8Array(left)
-      const b = new Uint8Array(right)
-      let difference = 0
-      for (let index = 0; index < a.length; index++) {
-        difference |= (a[index] ?? 0) ^ (b[index] ?? 0)
-      }
-      return difference === 0
-    }),
-  )
-}
-
 const authorized = (
   header: string | undefined,
-  token: Option.Option<string>,
+  token: Option.Option<Redacted.Redacted<string>>,
 ): Effect.Effect<boolean> => {
   const offered = header?.match(/^Bearer (\S+)$/)?.[1]
   return offered === undefined || Option.isNone(token)
     ? Effect.succeed(false)
-    : tokenMatches(offered, token.value)
+    : matchesToken(offered, token.value)
 }
 
-export const onRideStored = (ride: {
+const onRideStored = (ride: {
   readonly athlete: string
   readonly name: string
   readonly size: number
@@ -318,7 +297,7 @@ const workout = (store: Store, request: HttpServerRequest) =>
 
 export const handle = (
   store: Store,
-  token: Option.Option<string>,
+  token: Option.Option<Redacted.Redacted<string>>,
   request: HttpServerRequest,
 ): Effect.Effect<HttpServerResponse.HttpServerResponse> =>
   Effect.gen(function* () {

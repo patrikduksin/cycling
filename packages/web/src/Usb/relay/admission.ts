@@ -1,25 +1,12 @@
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
-import * as Schema from 'effect/Schema'
+import type * as Redacted from 'effect/Redacted'
 
+import { matchesToken } from '../../AccessToken.ts'
 import { type Code, PROTOCOL_VERSION } from '../protocol/ids.ts'
 import { CloseCode, parseOffered, type SessionPath } from '../protocol/wire.ts'
 
-/** The shortest agent token the relay will hold: a shorter secret guards nothing. */
-export const AGENT_TOKEN_MIN_LENGTH = 32
-
-export const AgentToken = Schema.String.check(
-  Schema.isMinLength(AGENT_TOKEN_MIN_LENGTH),
-).pipe(Schema.brand('AgentToken'))
-export type AgentToken = typeof AgentToken.Type
-
-/** None for a token that is missing, empty or too short to be a secret. */
-export const parseAgentToken = (
-  secret: Option.Option<string>,
-): Option.Option<AgentToken> =>
-  secret.pipe(Option.flatMap(Schema.decodeUnknownOption(AgentToken)))
-
-export interface OriginPolicy {
+interface OriginPolicy {
   readonly allowed: ReadonlyArray<string>
   readonly allowLocal: boolean
 }
@@ -32,7 +19,7 @@ export const parseOrigins = (csv: string): ReadonlyArray<string> =>
     .map(origin => origin.trim())
     .filter(origin => origin.length > 0)
 
-export const originAllowed = (
+const originAllowed = (
   origin: string | undefined,
   policy: OriginPolicy,
 ): boolean =>
@@ -50,42 +37,22 @@ const digest = (text: string): Effect.Effect<ArrayBuffer> =>
     crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)),
   ).pipe(Effect.orDie)
 
-export const sha256Hex = (text: string): Effect.Effect<string> =>
+const sha256Hex = (text: string): Effect.Effect<string> =>
   digest(text).pipe(Effect.map(toHex))
 
-/**
- * Compares two secrets in constant time by comparing their digests, so
- * neither the content nor the length of the expected secret leaks.
- */
-export const secretsEqual = (
-  offered: string,
-  expected: string,
-): Effect.Effect<boolean> =>
-  Effect.all([digest(offered), digest(expected)]).pipe(
-    Effect.map(([left, right]) => {
-      const a = new Uint8Array(left)
-      const b = new Uint8Array(right)
-      let difference = 0
-      for (let index = 0; index < a.length; index++) {
-        difference |= (a[index] ?? 0) ^ (b[index] ?? 0)
-      }
-      return difference === 0
-    }),
-  )
-
-export interface Credentials {
+interface Credentials {
   /** None when the secret is unusable: every agent is then refused, none admitted. */
-  readonly agentToken: Option.Option<AgentToken>
+  readonly agentToken: Option.Option<Redacted.Redacted<string>>
   readonly origins: OriginPolicy
 }
 
-export interface Request {
+interface Request {
   readonly route: SessionPath
   readonly protocolHeader: string | null
   readonly origin: string | undefined
 }
 
-export type Admission =
+type Admission =
   | {
       readonly _tag: 'Admit'
       readonly code: Code
@@ -133,7 +100,7 @@ export const admit = (
       {
         onNone: () => Effect.succeed(refuse(CloseCode.unauthorized)),
         onSome: ({ offered: token, expected }) =>
-          secretsEqual(token, expected).pipe(
+          matchesToken(token, expected).pipe(
             Effect.map((equal): Admission =>
               equal
                 ? { _tag: 'Admit', role: 'agent', code: code.value }

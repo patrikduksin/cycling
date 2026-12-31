@@ -96,11 +96,6 @@ export interface FlasherAdapter {
   readonly open: OpenFlasher
 }
 
-/**
- * The one owner of the SerialPort: the console's byte link, or a flasher
- * session with the inbox its write payloads land in. Switching between them
- * is a re-key, so the old one is closed before the new one opens.
- */
 export type PortLink =
   | { readonly _tag: 'Console'; readonly link: SerialLink }
   | {

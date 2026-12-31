@@ -1,6 +1,6 @@
 {
   "extends": "../../../tsconfig.json",
-  "include": ["**/*.ts", "../../web/src/Usb/relay/test/**/*.ts"],
+  "include": ["**/*.ts"],
   "compilerOptions": {
     "types": ["bun"]
   },

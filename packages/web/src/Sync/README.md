@@ -30,7 +30,7 @@ ignored `.local/sync/token`.
   bytes the device's `PUT /api/workouts` takes. The phone pushes it again
   when the `ETag` differs from the one it last pushed.
 - Each stored ride whose bytes changed calls `onRideStored` in
-  `src/handle.ts`, which only logs for now. Strava upload and our own
+  `handle.ts`, which only logs for now. Strava upload and our own
   processing hang off it.
 
 Set tonight's workout, from the main checkout:
@@ -42,6 +42,6 @@ curl -fsS -X PUT https://sync.cycling.computer/v1/workout \
   --data-binary @tonight.workout
 ```
 
-`bun test packages/web/src/Sync` runs the contract in process against a memory store.
-`sh packages/web/test/offline.sh` also runs it against the local Worker with R2.
+The [stack stories](../../README.md#verify-the-app) exercise the local Worker
+and R2 through the same HTTP interface as the phone.
 See [web deployment](../../README.md#deployment) for production.

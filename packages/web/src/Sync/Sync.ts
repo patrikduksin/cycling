@@ -1,13 +1,11 @@
 import { Stage } from 'alchemy/Stage'
-import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
-import * as Option from 'effect/Option'
-import * as Redacted from 'effect/Redacted'
 import { HttpServerRequest } from 'effect/http/HttpServerRequest'
 
 import * as Cloudflare from '@alchemy.run/cloudflare'
 
-import { handle, TOKEN_MIN_LENGTH } from './handle.ts'
+import { accessToken } from '../AccessToken.ts'
+import { handle } from './handle.ts'
 import { r2Store } from './store.ts'
 
 const SYNC_HOST = 'sync.cycling.computer'
@@ -28,15 +26,7 @@ export default class Sync extends Cloudflare.Worker<Sync>()(
   Effect.gen(function* () {
     const blobs = yield* Cloudflare.R2.Bucket('SyncBlobs')
     const bucket = yield* Cloudflare.R2.ReadWriteBucket(blobs)
-    const token = (yield* Config.option(Config.Redacted('SYNC_TOKEN'))).pipe(
-      Option.map(Redacted.value),
-      Option.filter(value => value.length >= TOKEN_MIN_LENGTH),
-    )
-    if (Option.isNone(token)) {
-      yield* Effect.logError(
-        'SYNC_TOKEN is missing or too short; every request is refused',
-      ).pipe(Effect.annotateLogs({ minLength: TOKEN_MIN_LENGTH }))
-    }
+    const token = yield* accessToken('SYNC_TOKEN')
     return {
       fetch: Effect.gen(function* () {
         const request = yield* HttpServerRequest

@@ -1,20 +1,17 @@
 import * as Alchemy from 'alchemy'
 import * as Output from 'alchemy/Output'
 import { Stage } from 'alchemy/Stage'
-import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
-import * as Redacted from 'effect/Redacted'
 import { resolve } from 'node:path'
 
 import * as Cloudflare from '@alchemy.run/cloudflare'
 import * as DomainCloudflare from '@alchemy.run/domain/Cloudflare'
 
+import { requiredToken } from './packages/web/src/AccessToken.ts'
 import CyclingWorker, { RIDER_HOST } from './packages/web/src/CyclingWorker.ts'
 import Sync from './packages/web/src/Sync/Sync.ts'
-import { TOKEN_MIN_LENGTH } from './packages/web/src/Sync/handle.ts'
 import Relay from './packages/web/src/Usb/relay/Relay.ts'
-import { AGENT_TOKEN_MIN_LENGTH } from './packages/web/src/Usb/relay/admission.ts'
 
 const state = Layer.unwrap(
   Stage.pipe(
@@ -35,16 +32,8 @@ export default Alchemy.Stack(
   Effect.gen(function* () {
     const prod = (yield* Stage) === 'prod'
     if (prod) {
-      for (const [name, length] of [
-        ['AGENT_TOKEN', AGENT_TOKEN_MIN_LENGTH],
-        ['SYNC_TOKEN', TOKEN_MIN_LENGTH],
-      ] as const) {
-        const secret = yield* Config.Redacted(name)
-        if (Redacted.value(secret).length < length)
-          return yield* Effect.die(
-            `${name} must be at least ${length} characters`,
-          )
-      }
+      yield* requiredToken('AGENT_TOKEN')
+      yield* requiredToken('SYNC_TOKEN')
     }
 
     const relay = yield* Relay

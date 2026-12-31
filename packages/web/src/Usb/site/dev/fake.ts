@@ -109,7 +109,7 @@ const control = (message: ToBrowser): RelayEvent<ToBrowser> => ({
 })
 
 /** Stands in for the closed SerialPort `granted` hands the flasher; the fake flasher never opens it. */
-class GrantedPort extends EventTarget implements SerialPort {
+export class GrantedPort extends EventTarget implements SerialPort {
   onconnect = null
   ondisconnect = null
   readonly connected = true
@@ -256,8 +256,7 @@ const fakeFlasher = (flash: Uint8Array) => ({
     ),
 })
 
-export const fakeAdapters: Adapters = (() => {
-  const mode = new URLSearchParams(location.search).get('fake')
+export const fakeAdapters = (mode: string | null): Adapters => {
   const withReset = mode === 'reset' || mode === 'fail'
   const failuresLeft = Ref.makeUnsafe(mode === 'fail' ? 1 : 0)
   return {
@@ -293,4 +292,4 @@ export const fakeAdapters: Adapters = (() => {
     usb: { request: Effect.succeed(descriptor) },
     relay: Option.some({ dial: () => fakeRelayLink(mode === 'flash') }),
   }
-})()
+}

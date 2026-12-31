@@ -9,20 +9,20 @@ export const HexSha256 = Schema.String.check(
 ).pipe(Schema.brand('HexSha256'))
 export type HexSha256 = typeof HexSha256.Type
 
-export interface Stored {
+interface Stored {
   readonly size: number
   readonly uploaded: Date
   readonly sha256: HexSha256 | undefined
   readonly contentType: string | undefined
 }
 
-export interface Listed {
+interface Listed {
   readonly key: string
   readonly size: number
   readonly uploaded: Date
 }
 
-export interface Meta {
+interface Meta {
   readonly sha256: HexSha256
   readonly contentType: string
 }

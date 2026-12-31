@@ -1,9 +1,13 @@
-import { afterEach, setDefaultTimeout } from 'bun:test'
+import { afterEach, expect, setDefaultTimeout } from 'bun:test'
 import * as Effect from 'effect/Effect'
-import * as Exit from 'effect/Exit'
 import * as Stream from 'effect/Stream'
 
-import { FlasherError, open, type Session } from '../Flasher.ts'
+import {
+  type FlasherError,
+  md5Hex,
+  READ_PIECE_BYTES,
+  type Session,
+} from '../Flasher.ts'
 import { SimDevice, type SimOptions } from './sim/device.ts'
 import type { FakeSerialPort } from './sim/port.ts'
 
@@ -48,16 +52,6 @@ export const portOf = (device: SimDevice): FakeSerialPort => {
   return port
 }
 
-export const session = <A, E>(
-  device: SimDevice,
-  use: (session: Session) => Effect.Effect<A, E>,
-): Promise<Exit.Exit<A, E | FlasherError>> =>
-  Effect.runPromiseExit(
-    Effect.scoped(
-      open(portOf(device), { entry: 'reset' }).pipe(Effect.flatMap(use)),
-    ),
-  )
-
 export const readAll = (
   session: Session,
   address: number,
@@ -65,31 +59,31 @@ export const readAll = (
 ): Effect.Effect<Uint8Array, FlasherError> =>
   Effect.gen(function* () {
     const assembled = new Uint8Array(size)
+    let copied = 0
+    let progress = 0
+    let digest: string | undefined
     yield* Stream.runForEach(session.read({ address, size }), event =>
       Effect.sync(() => {
         if (event._tag === 'Piece') {
+          expect(event.offset).toBe(copied)
+          expect(event.offset).toBe(progress)
+          expect(event.bytes.length).toBe(
+            Math.min(READ_PIECE_BYTES, size - copied),
+          )
           assembled.set(event.bytes, event.offset)
+          copied += event.bytes.length
+        } else if (event._tag === 'Progress') {
+          expect(event.done).toBe(copied)
+          progress = event.done
+        } else {
+          expect(progress).toBe(size)
+          digest = event.md5
         }
       }),
     )
+    expect(digest).toBe(md5Hex(assembled))
     return assembled
   })
-
-export const reasonOf = (
-  exit: Exit.Exit<unknown, unknown>,
-): string | undefined =>
-  Exit.isFailure(exit) && exit.cause.reasons[0]?._tag === 'Fail'
-    ? exit.cause.reasons[0].error instanceof FlasherError
-      ? exit.cause.reasons[0].error.reason
-      : 'not a FlasherError'
-    : undefined
-
-export const valueOf = <A>(exit: Exit.Exit<A, unknown>): A => {
-  if (Exit.isSuccess(exit)) {
-    return exit.value
-  }
-  throw new Error(`the session failed: ${String(exit.cause)}`)
-}
 
 /** Reads what the port prints until `until` matches or `ms` passes. */
 export const consoleText = async (

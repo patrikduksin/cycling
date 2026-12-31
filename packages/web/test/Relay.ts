@@ -1,24 +1,17 @@
+import { expect } from 'bun:test'
+import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
-import * as Option from 'effect/Option'
 import * as Queue from 'effect/Queue'
 import * as Random from 'effect/Random'
 import * as Schema from 'effect/Schema'
 import * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
+import * as HttpClient from 'effect/http/HttpClient'
 import * as Socket from 'effect/socket/Socket'
 
-/**
- * Black-box check of a running relay: `bun packages/web/src/Usb/relay/test/smoke.ts <relay-url>`.
- * The URL may be http(s) or ws(s). `AGENT_TOKEN` is the secret the relay was
- * started with (at least 32 characters) and `ORIGIN` the browser origin it
- * allows; both default to the local dev values. Exits 0 when every step holds.
- *
- * With `--bad-token` it checks instead a relay started with an unusable
- * `AGENT_TOKEN` (the one in the environment): no agent gets in.
- */
-import { type Binary } from '../../protocol/frames.ts'
+import { type Binary } from '../src/Usb/protocol/frames.ts'
 import {
   type Code,
   mintCode,
@@ -26,34 +19,39 @@ import {
   type OwnerKey,
   RequestId,
   type Role,
-} from '../../protocol/ids.ts'
+} from '../src/Usb/protocol/ids.ts'
 import {
   type BrowserMsg,
   type ToAgent,
   type ToBrowser,
-} from '../../protocol/messages.ts'
-import { Lease, type OpOutcome } from '../../protocol/ops.ts'
+} from '../src/Usb/protocol/messages.ts'
+import { Lease, type OpOutcome } from '../src/Usb/protocol/ops.ts'
 import {
   type Receives,
   type RelayEvent,
   relaySocket,
   type Sends,
-} from '../../protocol/socket.ts'
+} from '../src/Usb/protocol/socket.ts'
 import {
   agentProtocols,
   browserProtocols,
   CloseCode,
-  closeName,
   KEEPALIVE,
   MAX_FRAME_BYTES,
   sessionPath,
   SUBPROTOCOL,
-} from '../../protocol/wire.ts'
+} from '../src/Usb/protocol/wire.ts'
 
-const base = (process.argv[2] ?? '').replace(/^http/, 'ws').replace(/\/$/, '')
-const AGENT_TOKEN =
-  process.env['AGENT_TOKEN'] ?? 'smoke-agent-token-of-32-characters'
-const ORIGIN = process.env['ORIGIN'] ?? 'http://localhost:5173'
+declare const WebSocket: new (
+  url: string | URL,
+  options: Bun.WebSocketOptions,
+) => WebSocket
+
+export class RelayUrl extends Context.Service<RelayUrl, string>()(
+  'cycling/test/relay',
+) {}
+export const agentToken = 'local-integration-agent-test-token'
+const ORIGIN = 'http://localhost:5173'
 const WAIT = '3 seconds'
 
 class SmokeFailure extends Schema.TaggedError<
@@ -62,9 +60,6 @@ class SmokeFailure extends Schema.TaggedError<
 >()('SmokeFailure', { message: Schema.String }) {}
 
 const fail = (message: string) => Effect.fail(new SmokeFailure({ message }))
-const say = (line: string) =>
-  Effect.sync(() => process.stdout.write(`${line}\n`))
-
 interface Dial<R extends Role> {
   readonly role: R
   readonly path: string
@@ -91,7 +86,7 @@ const dialer = (dial: Dial<Role>) =>
       Array.isArray(options)
         ? { protocols: options }
         : options
-    return new globalThis.WebSocket(url, { ...client, headers })
+    return new WebSocket(url, { ...client, headers })
   })
 
 const dialFailure = (label: string, detail: string) =>
@@ -122,6 +117,7 @@ const within = <A>(label: string, inbox: Queue.Queue<A>) =>
 const connect = <R extends Role>(label: string, dial: Dial<R>) =>
   Effect.gen(function* () {
     const scope = yield* Scope.fork(yield* Effect.scope)
+    const base = yield* RelayUrl
     const socket = yield* relaySocket({
       role: dial.role,
       url: `${base}${dial.path}`,
@@ -163,6 +159,7 @@ const closeCodeOf = (error: Socket.SocketError): number =>
  */
 const raw = (label: string, dial: Dial<Role>) =>
   Effect.gen(function* () {
+    const base = yield* RelayUrl
     const socket = yield* Socket.makeWebSocket(`${base}${dial.path}`, {
       protocols: [...dial.protocols],
     }).pipe(Effect.provide(dialer(dial)))
@@ -196,67 +193,24 @@ const rawClose = (peer: RawPeer) =>
     ),
   )
 
-const subset = (actual: unknown, expected: unknown): boolean => {
-  if (
-    typeof expected !== 'object' ||
-    expected === null ||
-    typeof actual !== 'object' ||
-    actual === null
-  ) {
-    return actual === expected
-  }
-  return Object.entries(expected).every(([key, value]) =>
-    subset(Reflect.get(actual, key), value),
-  )
-}
-
-const control = (peer: Listener): Effect.Effect<unknown, SmokeFailure> =>
-  peer.next.pipe(
-    Effect.flatMap(event =>
-      event._tag === 'Control'
-        ? Effect.succeed(event.message)
-        : fail(`${peer.label}: expected control, got ${JSON.stringify(event)}`),
-    ),
-  )
-
-const expectMessage = (peer: Listener, label: string, expected: unknown) =>
-  control(peer).pipe(
-    Effect.flatMap(message =>
-      subset(message, expected)
-        ? say(`  ok   ${label}`)
-        : fail(`${label}: got ${JSON.stringify(message)}`),
-    ),
-  )
-
-const nameOf = (code: number) =>
-  Option.getOrElse(closeName(code), () => 'unnamed')
+const expectMessage = (peer: Listener, label: string, expected: object) =>
+  Effect.gen(function* () {
+    const event = yield* peer.next
+    expect(event, label).toMatchObject({ _tag: 'Control', message: expected })
+  })
 
 const expectClosed = (peer: Listener, label: string, code: number) =>
-  peer.next.pipe(
-    Effect.flatMap(event =>
-      event._tag === 'Closed' && event.code === code
-        ? say(`  ok   ${label} (close ${code} ${nameOf(code)})`)
-        : fail(`${label}: wanted close ${code}, got ${JSON.stringify(event)}`),
-    ),
-  )
+  Effect.gen(function* () {
+    expect(yield* peer.next, label).toMatchObject({ _tag: 'Closed', code })
+  })
 
 const check = (label: string, ok: boolean, detail?: unknown) =>
-  ok
-    ? say(`  ok   ${label}`)
-    : fail(
-        `${label}${detail === undefined ? '' : ` ${JSON.stringify(detail)}`}`,
-      )
+  Effect.sync(() => expect(ok, label + ' ' + JSON.stringify(detail)).toBe(true))
 
 const expectBytes = (peer: Listener, label: string, sent: Uint8Array) =>
-  peer.next.pipe(
-    Effect.flatMap(event =>
-      event._tag === 'Console' &&
-      event.bytes.length === sent.length &&
-      event.bytes.every((byte, index) => byte === sent[index])
-        ? say(`  ok   ${label} (${sent.length} bytes, byte-exact)`)
-        : fail(`${label}: bytes differ, got ${JSON.stringify(event)}`),
-    ),
-  )
+  Effect.gen(function* () {
+    expect(yield* peer.next, label).toEqual({ _tag: 'Console', bytes: sent })
+  })
 
 const device: BrowserMsg & { readonly _tag: 'DeviceAnnounced' } = {
   _tag: 'DeviceAnnounced',
@@ -293,7 +247,7 @@ const browserDial = (s: Session, key = s.key): Dial<'browser'> => ({
   ip: s.ip,
   origin: ORIGIN,
 })
-const agentDial = (s: Session, token = AGENT_TOKEN): Dial<'agent'> => ({
+const agentDial = (s: Session, token = agentToken): Dial<'agent'> => ({
   role: 'agent',
   path: sessionPath('agent', s.code),
   protocols: agentProtocols(token),
@@ -301,17 +255,17 @@ const agentDial = (s: Session, token = AGENT_TOKEN): Dial<'agent'> => ({
 })
 const browser = (label: string, s: Session, key = s.key) =>
   connect(label, browserDial(s, key))
-const agent = (label: string, s: Session, token = AGENT_TOKEN) =>
+const agent = (label: string, s: Session, token = agentToken) =>
   connect(label, agentDial(s, token))
 
 const get = (path: string) =>
-  Effect.tryPromise({
-    try: () => fetch(`${base.replace(/^ws/, 'http')}${path}`),
-    catch: () => new SmokeFailure({ message: `GET ${path} failed` }),
-  })
+  RelayUrl.pipe(
+    Effect.flatMap(base =>
+      HttpClient.get(new URL(path, base.replace(/^ws/, 'http'))),
+    ),
+  )
 
 const happyPath = Effect.gen(function* () {
-  yield* say('pairing, presence, persistence, bytes')
   const s = yield* session
   const a = yield* browser('browser A', s)
   yield* expectMessage(a, 'browser A gets Welcome with an empty snapshot', {
@@ -425,7 +379,6 @@ const happyPath = Effect.gen(function* () {
 })
 
 const keepalive = Effect.gen(function* () {
-  yield* say('keepalive')
   const s = yield* session
   const peer = yield* raw('browser', browserDial(s))
   yield* peer.next
@@ -439,7 +392,6 @@ const keepalive = Effect.gen(function* () {
 })
 
 const violations = Effect.gen(function* () {
-  yield* say('protocol violations close only the sender')
   const cases: ReadonlyArray<{
     readonly label: string
     readonly sender: 'browser' | 'agent'
@@ -468,6 +420,24 @@ const violations = Effect.gen(function* () {
           _tag: 'serial',
           identity: { vendorId: 1, productId: 2, serialNumber: 'AA:BB' },
         },
+      }),
+    },
+    {
+      label: 'an agent attempts to read past flash',
+      sender: 'agent',
+      payload: JSON.stringify({
+        _tag: 'Op',
+        id: 1,
+        op: { _tag: 'Read', lease, region: { address: 0xffffff, size: 2 } },
+      }),
+    },
+    {
+      label: 'an agent includes a device identifier in an operation',
+      sender: 'agent',
+      payload: JSON.stringify({
+        _tag: 'Op',
+        id: 2,
+        op: { _tag: 'Enter', lease, mac: '000000000000' },
       }),
     },
     {
@@ -516,7 +486,6 @@ const violations = Effect.gen(function* () {
 })
 
 const admission = Effect.gen(function* () {
-  yield* say('admission')
   const s = yield* session
   const a = yield* browser('browser', s)
   yield* a.next
@@ -583,7 +552,6 @@ const admission = Effect.gen(function* () {
 })
 
 const rateLimit = Effect.gen(function* () {
-  yield* say('rate limit')
   const ip = '10.9.9.9'
   const results: Array<number> = []
   for (let index = 0; index < 30; index++) {
@@ -600,8 +568,7 @@ const rateLimit = Effect.gen(function* () {
   )
 })
 
-const badToken = Effect.gen(function* () {
-  yield* say('a relay whose AGENT_TOKEN is unusable')
+export const badToken = Effect.gen(function* () {
   const s = yield* session
   const a = yield* browser('browser', s)
   yield* expectMessage(a, 'browsers are still admitted', {
@@ -609,7 +576,7 @@ const badToken = Effect.gen(function* () {
     role: 'browser',
   })
   for (const [label, token] of [
-    ['the configured token', AGENT_TOKEN],
+    ['the configured token', 'short-token'],
     ['an empty token', ''],
   ] as const) {
     const peer = yield* agent(`agent with ${label}`, s, token)
@@ -617,27 +584,12 @@ const badToken = Effect.gen(function* () {
   }
 })
 
-const program = Effect.gen(function* () {
-  if (base === '') {
-    return yield* fail(
-      'usage: bun packages/web/src/Usb/relay/test/smoke.ts <relay-url> [--bad-token]',
-    )
-  }
-  if (process.argv[3] === '--bad-token') {
-    return yield* Effect.scoped(badToken)
-  }
-  yield* Effect.scoped(happyPath)
-  yield* Effect.scoped(keepalive)
-  yield* Effect.scoped(violations)
-  yield* Effect.scoped(admission)
-  yield* Effect.scoped(rateLimit)
-  yield* say('all steps held')
-})
-
-void Effect.runPromiseExit(program).then(exit => {
-  if (exit._tag === 'Failure') {
-    process.stderr.write(`FAILED: ${String(exit.cause)}\n`)
-    process.exit(1)
-  }
-  process.exit(0)
-})
+export const relayStories = {
+  'a visitor reconnects, exchanges console bytes and ends the session':
+    happyPath,
+  'a quiet browser keeps its session alive': keepalive,
+  'invalid traffic closes only the sender': violations,
+  'the owner keeps the session when another browser or an unauthenticated agent joins':
+    admission,
+  'excessive session opens from one address are throttled': rateLimit,
+}

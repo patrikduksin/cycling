@@ -11,6 +11,7 @@ import {
   encodeRelayMsg,
   type Frame,
 } from '../../../../web/src/Usb/protocol/frames.ts'
+import { Baud, Epoch } from '../../../../web/src/Usb/protocol/ids.ts'
 import {
   type AgentMsg,
   type BrowserMsg,
@@ -21,11 +22,13 @@ import {
   KEEPALIVE,
   SUBPROTOCOL,
 } from '../../../../web/src/Usb/protocol/wire.ts'
-import { C606, EPOCH_1, BAUD_115200 } from './fakePort.ts'
 
 export const OPEN_SNAPSHOT: Snapshot = {
-  device: C606,
-  port: { epoch: EPOCH_1, state: { _tag: 'Open', baud: BAUD_115200 } },
+  device: { _tag: 'serial', identity: { vendorId: 0x303a, productId: 0x1001 } },
+  port: {
+    epoch: Epoch.make(1),
+    state: { _tag: 'Open', baud: Baud.make(115200) },
+  },
   expiresAt: 1_900_000_000_000,
   browserPresent: true,
   agentPresent: true,

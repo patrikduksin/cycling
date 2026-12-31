@@ -49,6 +49,7 @@ p {
   margin: 0.75rem 0 1.4rem;
   color: #49594f;
 }
+code,
 strong {
   color: #172a22;
   overflow-wrap: anywhere;

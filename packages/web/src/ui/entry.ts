@@ -12,12 +12,15 @@ import { OAuth, Page } from './OAuth.ts'
 
 const root = document.getElementById('app')
 const request = root?.dataset.request
-if (root && request) {
-  const page = Schema.decodeSync(Schema.fromJsonString(Page))(
-    decodeURIComponent(request),
-  )
-  document.title =
-    page._tag === 'Login' ? 'Sign in to Cycling' : 'Allow access? · Cycling'
+if (root) {
+  const page: typeof Page.Type = !request
+    ? { _tag: 'Start', endpoint: location.origin + '/mcp' }
+    : Schema.decodeSync(Schema.fromJsonString(Page))(
+        decodeURIComponent(request),
+      )
+  if (page._tag !== 'Start')
+    document.title =
+      page._tag === 'Login' ? 'Sign in to Cycling' : 'Allow access? · Cycling'
   const app = OAuth.pipe(Component.provide(ContinueLive))
   const tracer = OtlpTracer.layer({
     url: location.origin + '/api/telemetry/v1/traces',
@@ -35,6 +38,4 @@ if (root && request) {
   )
   const main = BrowserHost.mount(app, page, root).pipe(Layer.provide(tracer))
   Layer.launch(main).pipe(Effect.runFork)
-} else if (root) {
-  root.textContent = 'Start the connection from your client.'
 }

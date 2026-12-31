@@ -39,7 +39,7 @@ const realAdapters: Adapters = {
 const loadAdapters = async (): Promise<Adapters> => {
   if (devQuery?.has('fake')) {
     const { fakeAdapters } = await import('./dev/fake.ts')
-    return fakeAdapters
+    return fakeAdapters(devQuery.get('fake'))
   }
   return realAdapters
 }

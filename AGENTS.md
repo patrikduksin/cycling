@@ -32,9 +32,9 @@ meaningful ownership, not file count.
 Run checks in the flake dev shell
 ([dev-setup](docs/dev-setup.md)). Commit `Cargo.lock` and `bun.lock`.
 
-- In `nix develop .#python`, use `bun install --frozen-lockfile`, `bun run check` and
-  `bun test packages/web/test/browser.test.ts`. See [web](packages/web/README.md)
-  for the local stack test. Run Alchemy directly with `bun alchemy`.
+- In `nix develop .#python`, use `bun install --frozen-lockfile` and `bun run check`.
+  Write [TypeScript stories](packages/web/README.md#verify-the-app) through the
+  model, the UI or the deployed stack. Run Alchemy directly with `bun alchemy`.
 
 - `cargo t`: the Rust tests your changes against `origin/main` can affect
   (the packages that own or read a changed file and their dependents, boundary

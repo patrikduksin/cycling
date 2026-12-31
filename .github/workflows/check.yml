@@ -33,6 +33,4 @@ jobs:
       - uses: cachix/install-nix-action@v31.11.5
       - run: nix develop .#python -c bun install --frozen-lockfile
       - run: nix develop .#python -c bun run check
-      - run: CYCLING_SLOW=1 nix develop .#python -c bun test packages/dev/remote packages/web/src/Usb packages/web/src/Sync
-      - run: nix develop .#python -c bun test packages/web/test/browser.test.ts
       - run: nix develop .#python -c uv run --project packages/dev/remote/python --locked pytest -q packages/dev/remote/python

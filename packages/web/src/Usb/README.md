@@ -72,7 +72,6 @@ Device tasks still take the main checkout's `.local/usb.lock` when they open
 From the repository root in `nix develop .#python`, run `bun install --frozen-lockfile`
 and `bun run check`. The [web guide](../../README.md) covers the whole stack.
 
-- `sh packages/web/test/offline.sh` tests the real relay, agent and sync Worker with local providers, a temporary home and loopback networking only.
-- `sh packages/dev/remote/test/e2e-page.sh` adds headless Chromium and a simulated ROM. Set `E2E_BENCH_MIB=4` to time a 4 MiB read.
+- `sh packages/web/test/offline.sh` exercises the stack, agent and headless Chromium with a simulated ROM. Set `E2E_BENCH_MIB=4` to time a 4 MiB read.
 - `bun packages/web/src/Usb/flasher/test/read-bench.ts` measures reads through the flasher alone.
 - `VITE_RELAY_URL=ws://localhost:1337 bun vite packages/web/src/Usb/site` runs the page alone. Append `?fake` for the simulated device.

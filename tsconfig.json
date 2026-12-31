@@ -29,7 +29,7 @@
   },
   "include": [
     "alchemy.run.ts",
-    "packages/web/test/*.test.ts",
+    "packages/web/test/*.ts",
     "packages/web/src/**/*.ts",
     "packages/web/test/domain/**/*.ts",
     "packages/web/test/server/**/*.ts",
@@ -38,7 +38,6 @@
   "exclude": [
     "packages/web/src/Usb/site",
     "packages/web/src/Usb/flasher",
-    "packages/web/src/Usb/relay/test",
     "packages/web/src/ui"
   ]
 }

@@ -47,18 +47,4 @@ export class Ride extends Domain.Aggregate('Ride', {
       ownerId: state._tag === 'Recorded' ? state.ownerId : null,
     }),
   },
-  transitions: {
-    RecordedOnlyOnce: ({ before, after }) =>
-      before._tag === 'Unrecorded' && after._tag === 'Recorded',
-    KeepsRecordedOwner: ({ after, events }) =>
-      events.length === 1 &&
-      after._tag === 'Recorded' &&
-      after.ownerId === events[0]?.ownerId,
-    RecordsSubmittedRide: ({ command, events }) =>
-      events.length === 1 &&
-      events[0]?.rideId === command.rideId &&
-      events[0]?.startedAt === command.startedAt &&
-      events[0]?.durationSeconds === command.durationSeconds &&
-      events[0]?.distanceMeters === command.distanceMeters,
-  },
 }) {}

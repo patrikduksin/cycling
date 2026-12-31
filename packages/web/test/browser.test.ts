@@ -205,6 +205,11 @@ const flow = Effect.gen(function* () {
       })
     },
   })
+  yield* Effect.promise(async () => {
+    await page.goto(origin)
+    await page.getByRole('heading', { name: 'Connect to Cycling' }).waitFor()
+    expect(await page.getByRole('button').count()).toBe(0)
+  })
   const resource = origin + '/mcp'
   const token = yield* Effect.promise(() => authorize(page, origin, resource))
   const grant = yield* Schema.decodeUnknownEffect(

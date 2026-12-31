@@ -17,7 +17,7 @@ import { type Lease, OP_PROGRESS_MS } from '../protocol/ops.ts'
 import { deviceToRelay, relayToDevice } from './dataplane.ts'
 import { acquireFlasher } from './flasher/acquire.ts'
 import { runOp } from './flasher/run.ts'
-import { Bridge, currentPort, currentRelay } from './handles.ts'
+import { Bridge, type Handle, currentPort, currentRelay } from './handles.ts'
 import {
   headState,
   holdExpiry,
@@ -43,11 +43,6 @@ import {
 } from './model.ts'
 import { REACQUIRE } from './policy.ts'
 
-/**
- * The console needs the baud; the flasher opens the port itself and needs
- * the entry. A change of tag, attempt or entry re-keys the one port
- * resource, so the old holder closes before the new one opens.
- */
 type PortRequirement = {
   readonly identity: SerialIdentity
   readonly attempt: number
@@ -63,7 +58,7 @@ type RelayRequirement = Session & { readonly attempt: number }
  * not failed. Ending the session turns this into None, which is the whole
  * disconnect: the runtime closes the port, or the flasher session.
  */
-export const portRequirement = (model: Model): Option.Option<PortRequirement> =>
+const portRequirement = (model: Model): Option.Option<PortRequirement> =>
   livePort(model).pipe(
     Option.filter(port => port.state._tag !== 'Failed'),
     Option.map(({ identity, baud, attempt, state }) =>
@@ -74,9 +69,7 @@ export const portRequirement = (model: Model): Option.Option<PortRequirement> =>
   )
 
 /** The socket is held while dialing, joined or leaving; backoff and the end of the session release it. */
-export const relayRequirement = (
-  model: Model,
-): Option.Option<RelayRequirement> =>
+const relayRequirement = (model: Model): Option.Option<RelayRequirement> =>
   livePage(model).pipe(
     Option.filter(({ relay }) => !Relay.guards.Backoff(relay)),
     Option.map(({ session, relay }) => ({
@@ -87,21 +80,21 @@ export const relayRequirement = (
   )
 
 /** Present only while the console has the port Open: the attempt that opened it, so a stale stream can be told apart. */
-export const openPortAttempt = (model: Model): Option.Option<number> =>
+const openPortAttempt = (model: Model): Option.Option<number> =>
   livePort(model).pipe(
     Option.filter(port => port.state._tag === 'Open'),
     Option.map(port => port.attempt),
   )
 
 /** Present while the flasher holds the port, for the stream that reports it lost. */
-export const flashingAttempt = (model: Model): Option.Option<number> =>
+const flashingAttempt = (model: Model): Option.Option<number> =>
   livePort(model).pipe(
     Option.filter(port => port.state._tag === 'Flashing'),
     Option.map(port => port.attempt),
   )
 
 /** Present while the socket is joined or leaving, so control keeps flowing while the port is gone. */
-export const joinedRelayAttempt = (model: Model): Option.Option<number> =>
+const joinedRelayAttempt = (model: Model): Option.Option<number> =>
   livePage(model).pipe(
     Option.map(live => live.relay),
     Option.filter(
@@ -117,7 +110,7 @@ interface RunningOp {
 }
 
 /** The head of the queue, while the flasher holds the port and nothing waits for the visitor. */
-export const runningOp = (model: Model): Option.Option<RunningOp> =>
+const runningOp = (model: Model): Option.Option<RunningOp> =>
   livePage(model).pipe(
     Option.flatMap(live =>
       livePort(model).pipe(
@@ -140,7 +133,7 @@ export const runningOp = (model: Model): Option.Option<RunningOp> =>
  * for the console to come back, for the visitor's Allow, or behind the
  * running op. The agent still hears each is alive.
  */
-export const waitingOps = (
+const waitingOps = (
   model: Model,
 ): ReadonlyArray<{ readonly id: RequestId; readonly total: number }> =>
   livePage(model).pipe(
@@ -164,7 +157,7 @@ interface HoldExpiry {
 }
 
 /** When an unattended hold gives the device back, if it does; see `holdExpiry`. */
-export const holdExpiryOf = (model: Model): Option.Option<HoldExpiry> =>
+const holdExpiryOf = (model: Model): Option.Option<HoldExpiry> =>
   livePage(model).pipe(
     Option.flatMap(live =>
       livePort(model).pipe(
@@ -205,19 +198,20 @@ const acquirePort = (
     }),
   )
 
-// A Subscription owns the handle's scope. Re-keying closes the old stream
-// before opening the same physical port for the next holder.
 const hold = <A, E>(
-  ref: Ref.Ref<Option.Option<A>>,
+  { current, lock }: Handle<A>,
   acquire: Effect.Effect<A, E, Scope.Scope>,
   opened: (link: A) => Message,
   failed: (error: E) => Message,
 ): Stream.Stream<Message> =>
   Stream.unwrap(
-    acquire.pipe(
+    // Effect UI can start the replacement during cleanup. Acquire the permit
+    // first so scope teardown releases it only after the adapter closes.
+    lock.takeScoped(1).pipe(
+      Effect.andThen(acquire),
       Effect.flatMap(link =>
-        Effect.acquireRelease(Ref.set(ref, Option.some(link)), () =>
-          Ref.set(ref, Option.none()),
+        Effect.acquireRelease(Ref.set(current, Option.some(link)), () =>
+          Ref.set(current, Option.none()),
         ).pipe(
           Effect.as(
             Stream.make(opened(link)).pipe(Stream.concat(Stream.never)),

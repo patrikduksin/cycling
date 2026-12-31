@@ -12,6 +12,7 @@ priv extern service Board {
     fn random() -> u32 = "board_random"
     fn read(mut bytes: [u8]) -> i32 = "board_read"
     fn send(bytes: [u8]) -> i32 = "board_send"
+    fn restart() = "board_restart"
     fn panel() -> u32 = "panel_init"
     fn brightness(percent: u32) -> u32 = "panel_brightness"
     fn config(offset: u32, mut bytes: [u8]) -> u32 = "board_config"

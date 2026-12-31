@@ -7,6 +7,7 @@
 #include "esp_heap_caps.h"
 #include "esp_ota_ops.h"
 #include "esp_random.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -79,4 +80,10 @@ int32_t board_read(uint8_t *out, size_t capacity)
 int32_t board_send(const uint8_t *bytes, size_t count)
 {
     return usb_serial_jtag_write_bytes(bytes, count, pdMS_TO_TICKS(40));
+}
+
+void board_restart(void)
+{
+    usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
+    esp_restart();
 }

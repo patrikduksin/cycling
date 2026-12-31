@@ -16,6 +16,7 @@ uint32_t board_psram(void);
 uint32_t board_random(void);
 int32_t board_read(uint8_t *out, size_t capacity);
 int32_t board_send(const uint8_t *bytes, size_t count);
+void board_restart(void);
 
 uint32_t board_touch_open(void);
 uint32_t board_config(uint32_t offset, uint8_t *out, size_t count);

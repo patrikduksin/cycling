@@ -1,0 +1,90 @@
+namespace vana.transfer
+
+/// One outstanding request. Keep the reply until USB accepts its last byte.
+pub struct Session {
+    priv catalog: Option<vana.card.Catalog> = .None,
+    priv request: Request = Request {},
+    priv last_id: u32 = 0,
+    priv last_ms: u64 = 0,
+    priv hashes: u32 = 0,
+    priv reply: [u8; 1584] = [0; 1584],
+    priv offset: u64 = 0,
+    priv end: u64 = 0,
+    priv ending: bool = false,
+}
+
+pub fn Session.new() -> Session { Session {} }
+
+pub fn Session.active(s: Session) -> bool { s.catalog.is_some() }
+
+pub fn Session.command(mut s: Session, now_ms: u64, text: str) -> vana.console.Reply
+    needs { vana.card.Blocks } {
+    if s.active() { return .{ status: "BUSY", data: "transfer active" } }
+    let catalog = vana.card.inspect() catch {
+        error => return .{ status: "ERROR", data: "card=$error" }
+    }
+    match text {
+        "EXPORT BULK INFO" => {
+            let store = std.text.fmt_hex_u64(catalog.store, 16)
+            let state = if catalog.open.is_some() { "recovered" }
+                else if catalog.slots == catalog.capacity { "full" }
+                else { "ready" }
+            .{ data: "INFO 2 256 ${catalog.slots} $state $store ${catalog.generation} ${catalog.capacity}" }
+        },
+        "VOLUME STATUS" => .{ data: "layout=volumes rides=${catalog.start}+${catalog.sectors}" },
+        "VOLUME TRANSFER" => {
+            s.catalog = .Some(move catalog)
+            s.last_ms = now_ms
+            .{ status: "ACCEPTED", data: "" }
+        },
+        _ => vana.console.unsupported(),
+    }
+}
+
+pub fn Session.reset(mut s: Session) {
+    s.catalog = .None
+    s.request.used = 0
+    s.last_id = 0
+    s.hashes = 0
+    s.offset = 0
+    s.end = 0
+    s.ending = false
+}
+
+pub fn Session.expire(mut s: Session, now_ms: u64) {
+    if !s.active() { return }
+    let limit: u64 = if s.end > 0 { 5000 } else { 30000 }
+    if now_ms.saturating_sub(s.last_ms) >= limit { s.reset() }
+    if now_ms.saturating_sub(s.request.since) >= 5000 { s.request.used = 0 }
+}
+
+pub fn Session.pending(s: Session) -> [u8] from { s } { s.reply[s.offset..s.end] }
+
+pub fn Session.sent(mut s: Session, count: u64) {
+    if count > s.end - s.offset { s.reset(); return }
+    s.offset += count
+    if s.offset < s.end { return }
+    s.offset = 0
+    s.end = 0
+    if s.ending { s.reset() }
+}
+
+/// A new Rust console starts with an overlong line, even after a lost END.
+/// When push leaves binary mode the caller owes that line its OVERLONG reply.
+pub fn Session.push(mut s: Session, now_ms: u64, byte: u8) needs { vana.card.Blocks } {
+    if !s.active() { return }
+    if byte == 10 && s.hashes >= 257 {
+        s.reset()
+        return
+    }
+    // Never interpret a rejected upload body as a return to the console.
+    let draining = s.request.used >= HEADER && std.bytes.load_u32_le(s.request.bytes, 24) > 8
+    s.hashes = if byte == 35 && !draining { s.hashes.saturating_add(1) } else { 0 }
+    if s.end > 0 || !receive(mut s.request, now_ms, byte) { return }
+    let .Some(catalog) = s.catalog else { return }
+    s.last_ms = now_ms
+    let result = serve(catalog, s.request, mut s.last_id, mut s.reply)
+    s.ending = result.ending
+    s.end = HEADER + result.length
+    s.request.used = 0
+}

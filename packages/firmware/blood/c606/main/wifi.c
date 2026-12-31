@@ -19,7 +19,7 @@
 // Never copy SSIDs, BSSIDs, MAC addresses, country codes, or credentials.
 enum {
     RECORD_LEN = 4,
-    DEPTH = 32,
+    DEPTH = 64,
     MAX_DRAIN = 256,
     MAX_DWELL_MS = 1500,
     CANCEL_SETTLE_US = 500000,

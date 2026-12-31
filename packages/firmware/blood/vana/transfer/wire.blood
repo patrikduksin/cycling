@@ -1,0 +1,98 @@
+namespace vana.transfer
+
+// The Rust host requires a 4096-byte protocol limit in HELLO. Only RIDES_READ
+// takes a body here. Drain larger bodies without buffering or interpreting them.
+priv const HEADER: u64 = 36
+priv const MAX_PAYLOAD: u32 = 4096
+priv const HELLO: u16 = 1
+priv const END: u16 = 2
+priv const RIDES_READ: u16 = 40
+
+@derive(Copy)
+priv struct Request {
+    priv bytes: [u8; 44] = [0; 44],
+    priv used: u64 = 0,
+    priv since: u64 = 0,
+}
+
+priv fn receive(mut r: Request, now_ms: u64, byte: u8) -> bool {
+    if r.used < 4 && byte != b"C6VQ"[r.used] {
+        r.used = 0
+        if byte != b"C6VQ"[0] { return false }
+    }
+    if r.used == 0 { r.since = now_ms }
+    if r.used < r.bytes.len() { r.bytes[r.used] = byte }
+    r.used += 1
+    if r.used < HEADER { return false }
+    let length = std.bytes.load_u32_le(r.bytes, 24)
+    if r.used == HEADER && (length > MAX_PAYLOAD || std.bytes.load_u16_le(r.bytes, 6) != 0
+        || std.bytes.load_u32_le(r.bytes, 32) != std.hash.crc32(r.bytes[..32])) {
+        r.used = 0
+        return false
+    }
+    r.used == HEADER + length.to_u64()
+}
+
+@derive(Copy)
+priv struct Answer {
+    priv status: u16 = 0,
+    priv next: u64 = 0,
+    priv count: u32 = 0,
+    priv length: u64 = 0,
+    priv ending: bool = false,
+}
+
+priv fn serve(catalog: vana.card.Catalog, r: Request, mut last_id: u32, mut out: [u8]) -> Answer
+    needs { vana.card.Blocks } {
+    let op = std.bytes.load_u16_le(r.bytes, 4)
+    let id = std.bytes.load_u32_le(r.bytes, 8)
+    let answer = if id <= last_id || r.used > r.bytes.len()
+        || std.hash.crc32(r.bytes[HEADER..r.used]) != std.bytes.load_u32_le(r.bytes, 28) {
+        Answer { status: 1 }
+    } else {
+        last_id = id
+        handle(catalog, op, r.bytes[..r.used], mut out[HEADER..])
+    }
+    let _ = std.slice.copy_bytes(mut out[..4], b"C6VP")
+    std.bytes.store_u16_le_slice(mut out, 4, answer.status)
+    std.bytes.store_u16_le_slice(mut out, 6, op)
+    std.bytes.store_u32_le_slice(mut out, 8, id)
+    std.bytes.store_u64_le_slice(mut out, 12, answer.next)
+    std.bytes.store_u32_le_slice(mut out, 20, answer.count)
+    std.bytes.store_u32_le_slice(mut out, 24, answer.length.to_u32())
+    let crc = std.hash.crc32(out[HEADER..HEADER + answer.length])
+    std.bytes.store_u32_le_slice(mut out, 28, crc)
+    let seal = std.hash.crc32(out[..32])
+    std.bytes.store_u32_le_slice(mut out, 32, seal)
+    answer
+}
+
+priv fn handle(catalog: vana.card.Catalog, op: u16, frame: [u8], mut out: [u8]) -> Answer
+    needs { vana.card.Blocks } {
+    let index = std.bytes.load_u64_le(frame, 12)
+    let wanted = std.bytes.load_u32_le(frame, 20)
+    if op == RIDES_READ {
+        if frame.len() != HEADER + 8 { return .{ status: 1 } }
+        if std.bytes.load_u64_le(frame, HEADER) != catalog.store { return .{ status: 6 } }
+        if index >= catalog.slots.to_u64() || wanted == 0 { return .{ status: 4 } }
+        let count = std.num.min(wanted, std.num.min(catalog.slots - index.to_u32(), (out.len() / 258).to_u32()))
+        for i in 0..count.to_u64() {
+            let at = i * 258
+            catalog.read((index + i).to_u32(), mut out[at + 2..at + 258]) catch {
+                vana.card.Error.Io => return .{ status: 2 },
+                vana.card.Error.Range => return .{ status: 4 },
+                vana.card.Error.Foreign => return .{ status: 9 },
+                vana.card.Error.Corrupt => return .{ status: 12 },
+            }
+            std.bytes.store_u16_le_slice(mut out, at, 256)
+        }
+        return .{ next: index + count.to_u64(), count, length: count.to_u64() * 258 }
+    }
+    if frame.len() != HEADER || index != 0 || wanted != 0 { return .{ status: 1 } }
+    if op == END { return .{ ending: true } }
+    if op != HELLO { return .{ status: 1 } }
+    std.bytes.store_u64_le_slice(mut out, 0, vana.card.Blocks.sectors().to_u64())
+    std.bytes.store_u32_le_slice(mut out, 8, MAX_PAYLOAD)
+    std.bytes.store_u32_le_slice(mut out, 12, 2)
+    .{ length: 16 }
+}

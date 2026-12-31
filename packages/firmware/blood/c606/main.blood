@@ -3,6 +3,7 @@ namespace c606
 priv struct Device {
     app: vana.app.App,
     lines: vana.console.Lines,
+    transfer: vana.transfer.Session,
     link: vana.companion.Link,
     scan: vana.ble.Scan,
     wifi: vana.wifi.Scan,
@@ -88,6 +89,7 @@ pub fn run() -> u32 {
             scan: vana.ble.Scan.new(),
             wifi: vana.wifi.Scan.new(),
             lines: vana.console.Lines.new(),
+            transfer: vana.transfer.Session.new(),
             link: vana.companion.Link.new(Board.micros() / 1000),
             settings: vana.preferences.load(),
             harness: vana.harness.Harness.new(Board.random(), capture),
@@ -101,6 +103,7 @@ pub fn run() -> u32 {
             device.wifi.poll(now)
             if !receive(mut device, now) {
                 device.lines = vana.console.Lines.new()
+                device.transfer.reset()
                 device.usb_errors = device.usb_errors.saturating_add(1)
             }
             if device.harness.take_button(now) is .Some(id) {
@@ -108,7 +111,7 @@ pub fn run() -> u32 {
             }
             drive(mut device, now, .Tick)
             draw(mut device, now)
-            Board.wait(5)
+            Board.wait(if device.transfer.active() { 1 } else { 5 })
         }
         0
     }

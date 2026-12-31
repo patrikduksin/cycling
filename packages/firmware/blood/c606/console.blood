@@ -86,6 +86,11 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
             .{ data: "awake" }
         },
         "RIDE STATUS" => .{ data: ride_info(device.app) },
+        "EXPORT BULK INFO" | "VOLUME STATUS" | "VOLUME TRANSFER" => {
+            let phase = device.app.summary().phase
+            if phase != .Home && phase != .Done { return .{ status: "BUSY", data: "ride open" } }
+            device.transfer.command(now, text)
+        },
         _ if std.text.starts_with(text, "EXPORT ") => export(device.app, text),
         _ if std.text.starts_with(text, "HARNESS ") => device.harness.command(now, text),
         _ if std.text.starts_with(text, "VANA ") => {
@@ -102,13 +107,31 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
     }
 }
 
+priv fn drain(mut transfer: vana.transfer.Session) -> bool needs { Board } {
+    let remaining = transfer.pending().len()
+    if remaining == 0 { return true }
+    let n = Board.send(transfer.pending())
+    if n < 0 || n.to_u64() > remaining { return false }
+    transfer.sent(n.to_u64())
+    true
+}
+
 priv fn receive(mut device: Device, now: u64) -> bool
     needs { Board, vana.app.Slots, vana.harness.Frame, vana.card.Blocks, vana.ble.Radio, vana.wifi.Radio } {
+    device.transfer.expire(now)
+    if device.transfer.pending().len() > 0 { return drain(mut device.transfer) }
     let bytes: [u8; 384] = [0; 384]
     let n = Board.read(mut bytes)
     if n < 0 || n.to_u64() > bytes.len() { return false }
     for i in 0..n.to_u64() {
-        let .Some(line) = device.lines.push(bytes[i]) else { continue }
+        let line = if device.transfer.active() {
+            device.transfer.push(now, bytes[i])
+            if device.transfer.active() { continue }
+            vana.console.Line.Overlong
+        } else {
+            let .Some(parsed) = device.lines.push(bytes[i]) else { continue }
+            parsed
+        }
         let message = match line {
             .Overlong => vana.console.Reply { status: "OVERLONG", data: "line exceeds 256 bytes" }.line(0),
             .Invalid => vana.console.Reply { status: "INVALID", data: "expected CMD id command" }.line(0),
@@ -117,5 +140,5 @@ priv fn receive(mut device: Device, now: u64) -> bool
         let sent = Board.send(message)
         if sent < 0 || sent.to_u64() != message.len() { return false }
     }
-    true
+    drain(mut device.transfer)
 }

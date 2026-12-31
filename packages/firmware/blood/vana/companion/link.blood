@@ -1,14 +1,15 @@
 namespace vana.companion
 
-// The UART owner can only obtain these two complete stock commands.
+// Fixed startup commands. Passive discovery has its own opt-in command.
 priv const GNSS: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 2, 7, 0, 0, 1, 0, 0, 0x89, 0xe5]
 priv const ACK: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 2, 0, 0, 0, 1, 0, 0, 0xc8, 0x2d]
+priv const PROBE_MS: [u64; 4] = [3000, 6000, 12000, 24000]
 
 @derive(Copy, Show)
 pub enum Tx { Idle, Pending, Sent, Uncertain }
 
 @derive(Copy, Show)
-pub enum Phase { Probing, Suppressed, Unavailable, Pending, Uncertain, Waiting, Charging, Ready, TimedOut }
+pub enum Phase { Probing, Suppressed, AlreadyRunning, Unavailable, Pending, Uncertain, Waiting, Charging, Ready, TimedOut }
 
 @derive(Copy, Show)
 pub enum Fault { Uart, Framing, Checksum, InvalidReport }
@@ -37,6 +38,7 @@ priv struct Receiver {
     priv latest: [u64; 3] = [0; 3],
     priv crank: Crank = Crank {},
     priv combined: Crank = Crank {},
+    priv scan: Scan = Scan {},
 }
 
 pub fn Link.new(now_ms: u64) -> Link { Link { rx: Receiver { since: now_ms } } }
@@ -44,6 +46,7 @@ pub fn Link.new(now_ms: u64) -> Link { Link { rx: Receiver { since: now_ms } } }
 pub fn Link.status(link: Link) -> Status { link.rx.status }
 
 priv fn expire(mut rx: Receiver, now: u64) {
+    expire_scan(mut rx.scan, now)
     if rx.status.power is .Waiting && now.saturating_sub(rx.since) >= 10000 {
         rx.status.power = .TimedOut
     }
@@ -62,6 +65,7 @@ priv fn fault(mut rx: Receiver, fault: Fault) {
 pub fn Link.loss(mut link: Link, now_ms: u64) {
     link.used = 0
     expire(mut link.rx, now_ms)
+    scan_loss(mut link.rx.scan)
     fault(mut link.rx, .Uart)
 }
 
@@ -72,9 +76,12 @@ pub fn Link.poll(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
         link.rx.status.gnss = .Pending
         return .Some(GNSS)
     }
+    if link.rx.scan.phase is .Queued && link.used == 0 {
+        link.rx.scan.phase = .Pending
+        return .Some(SCAN)
+    }
     if link.rx.status.gnss is .Pending || !(link.rx.status.power is .Probing) { return .None }
-    let windows: [u64; 4] = [3000, 6000, 12000, 24000]
-    let span = windows[link.rx.status.retries.to_u64()]
+    let span = PROBE_MS[link.rx.status.retries.to_u64()]
     let elapsed = now_ms.saturating_sub(link.rx.since)
     if elapsed < span { return .None }
     // A split frame may be the very activity that disqualifies this ACK.
@@ -106,6 +113,9 @@ pub fn Link.submitted(mut link: Link, now_ms: u64, ok: bool) {
     } else if link.rx.status.power is .Pending {
         link.rx.status.power = if ok { .Waiting } else { .Uncertain }
         link.rx.since = now_ms
+    } else if link.rx.scan.phase is .Pending {
+        link.rx.scan.phase = if ok { .Listening } else { .Uncertain }
+        link.rx.scan.since = now_ms
     }
 }
 
@@ -119,10 +129,15 @@ priv fn reason(mut rx: Receiver, reason: u8, now: u64) {
     rx.since = now
 }
 
-// Establish a fresh post-reason snapshot, then require all three streams
-// to advance independently while still fresh (the Rust 5 s window).
+// A suppressed ACK alone cannot establish that the companion is running.
+// Require the same advancing streams as after a normal startup reason.
 priv fn sample(mut rx: Receiver, index: u64, now: u64) {
-    if !(rx.status.power is .Waiting) || rx.status.reason is .None || now <= rx.since { return }
+    let ready: Phase = match rx.status.power {
+        .Suppressed => .AlreadyRunning,
+        .Waiting if rx.status.reason.is_some() => .Ready,
+        _ => return,
+    }
+    if now <= rx.since { return }
     rx.latest[index] = now
     for i in 0..3 {
         let last = rx.latest[i]
@@ -130,7 +145,7 @@ priv fn sample(mut rx: Receiver, index: u64, now: u64) {
     }
     if rx.first[0] == 0 {
         rx.first = rx.latest
-    } else {
-        rx.status.power = .Ready
+    } else if ready is .Ready || now - rx.since >= PROBE_MS[rx.status.retries.to_u64()] {
+        rx.status.power = ready
     }
 }

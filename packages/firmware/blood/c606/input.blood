@@ -42,9 +42,10 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Slo
             return
         }
         if n == 0 {
-            if device.link.poll(now) is .Some(command) {
+            let drained = Board.micros() / 1000
+            if device.link.poll(drained) is .Some(command) {
                 let sent = Board.command(command) == 1
-                device.link.submitted(now, sent)
+                device.link.submitted(drained, sent)
             }
             return
         }

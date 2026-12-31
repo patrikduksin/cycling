@@ -71,6 +71,8 @@ priv fn report(mut rx: Receiver, group: u8, p: [u8], now: u64) -> Option<Event> 
             }
         }
         sample(mut rx, p[1].to_u64() - 1, now)
+    } else if scan {
+        discovery(mut rx.scan, p, now)
     } else if local {
         if p[0] == 0x49 && p[1] <= 2 && std.bytes.load_u16_le(p, 6) == 0x8001 {
             return .Some(.Button { id: p[1] })

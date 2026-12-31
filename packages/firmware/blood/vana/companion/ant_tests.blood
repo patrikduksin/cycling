@@ -1,0 +1,101 @@
+namespace vana.companion
+
+priv fn streams(mut link: Link, now: u64) {
+    for index in 1..=3 {
+        let _ = feed(mut link, now, frame(16, [0xf1, index.to_u8(), 0, 0, 0, 0, 150, 0]))
+    }
+}
+
+priv fn running() -> Link {
+    let link = start()
+    streams(mut link, 100)
+    streams(mut link, 3000)
+    link
+}
+
+test "only verified startup and the exact opt-in command admit discovery" {
+    let link = start()
+    assert link.ant_command("ANT SCAN", 100).status == "UNAVAILABLE"
+    let assert .Some(ack) = link.poll(3000)
+    assert ack == ACK
+    link.submitted(3000, true)
+    assert link.ant_command("ANT SCAN", 3001).status == "UNAVAILABLE"
+    let _ = feed(mut link, 3002, frame(16, [0xe2, 2, 0, 0, 255, 4, 0, 255]))
+    assert link.ant_command("ANT SCAN", 3003).status == "UNAVAILABLE"
+    let _ = feed(mut link, 3004, frame(16, [0xe2, 2, 0, 0, 255, 5, 0, 255]))
+    streams(mut link, 3005)
+    assert link.ant_command("ANT SCAN", 3006).status == "UNAVAILABLE"
+    streams(mut link, 3007)
+    assert link.ant_command("ANT STATUS", 3008).data.contains("passive=idle")
+    assert link.ant_command("ANT CONNECT", 3008).status == "UNKNOWN"
+    assert link.ant_command("ANT SCAN 0", 3008).status == "UNKNOWN"
+    assert link.poll(3009) is .None
+    assert link.ant_command("ANT SCAN", 3010).data.contains("passive=queued")
+    assert link.ant_command("ANT SCAN", 3011).status == "BUSY"
+    let assert .Some(bytes) = link.poll(3012)
+    assert bytes == [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe1, 2, 0, 5, 0, 255, 0, 0, 0xb9, 0x3e]
+    assert std.bytes.load_u16_le(bytes, 14) == crc16(bytes[0..14])
+    assert link.poll(3013) is .None
+    link.submitted(3014, false)
+    link.submitted(3015, true)
+    assert link.ant_command("ANT STATUS", 12000).data.contains("passive=uncertain")
+    assert link.ant_command("ANT SCAN", 12000).status == "UNAVAILABLE"
+    assert link.poll(12001) is .None
+}
+
+test "suppression needs advancing streams, and a blocked request never transmits late" {
+    let link = start()
+    let _ = feed(mut link, 10, frame(16, [0xf3, 3, 120, 0, 0, 0, 0, 16]))
+    assert link.ant_command("ANT SCAN", 3000).status == "UNAVAILABLE"
+    streams(mut link, 3001)
+    assert link.ant_command("ANT SCAN", 3002).status == "UNAVAILABLE"
+    streams(mut link, 3003)
+    assert link.ant_command("ANT SCAN", 3004).status == "OK"
+    let hr = frame(120, [0, 0, 0, 0, 0, 0, 1, 73])
+    let _ = feed(mut link, 3005, hr[0..12])
+    assert link.poll(3006) is .None
+    let assert .Some(.Heart { bpm }) = feed(mut link, 5004, hr[12..16])
+    assert bpm == 73
+    assert link.poll(5004) is .None
+    assert link.ant_command("ANT STATUS", 5004).data.contains("passive=not_sent")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn listen(mut link: Link) {
+    let assert .Some(_) = link.poll(3100)
+    link.submitted(3100, true)
+    let _ = feed(mut link, 3101, frame(16, [0xf3, 3, 120, 1, 2, 3, 200, 1]))
+    let _ = feed(mut link, 3102, frame(16, [0xf3, 3, 121, 4, 5, 6, 128, 15]))
+    let _ = feed(mut link, 3103, frame(16, [0xf3, 3, 11, 4, 5, 6, 210, 16]))
+    let _ = feed(mut link, 3104, frame(16, [0xf3, 3, 40, 4, 5, 6, 199, 2]))
+    let assert .Some(.Power { watts, .. }) = feed(mut link, 3105, frame(11, [0x10, 0, 0, 92, 0, 0, 10, 1]))
+    assert watts == 266
+}
+
+test "only anonymous discovery aggregates survive alongside live sensor pages" {
+    let link = running()
+    let _ = link.ant_command("ANT SCAN", 3000)
+    listen(mut link)
+    let reply = link.ant_command("ANT STATUS", 3200)
+    assert reply.data == "passive=listening reports=3 peak_rssi=-56 hr=true power=false cadence=true speed=true"
+    let end = frame(16, [0xf3, 3, 0, 0, 0, 0, 0, 0])
+    let _ = feed(mut link, 9099, end)
+    assert link.ant_command("ANT SCAN", 9099).status == "BUSY"
+    let _ = feed(mut link, 9100, end)
+    assert link.ant_command("ANT STATUS", 9100).data.contains("passive=done reports=3")
+    assert link.ant_command("ANT SCAN", 9101).data.contains("passive=queued reports=0")
+}
+
+test "a delayed end cannot reopen a lost or expired scan" {
+    for i in 0..2 {
+        let link = running()
+        let _ = link.ant_command("ANT SCAN", 3000)
+        listen(mut link)
+        if i == 0 { link.loss(4000) }
+        let _ = feed(mut link, 11100, frame(16, [0xf3, 3, 0, 0, 0, 0, 0, 0]))
+        let expected = if i == 0 { "uncertain" } else { "expired" }
+        assert link.ant_command("ANT STATUS", 11101).data.starts_with("passive=$expected reports=3 ")
+        assert link.ant_command("ANT SCAN", 11102).status == "UNAVAILABLE"
+        assert link.poll(11103) is .None
+    }
+}

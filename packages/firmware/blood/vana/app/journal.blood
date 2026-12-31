@@ -18,6 +18,7 @@ pub struct Journal {
     priv closed: u32 = 0,
     priv invalid: u32 = 0,
     priv uncertain: bool = false,
+    priv truncated: bool = false,
 }
 
 pub fn Journal.used(j: Journal) -> u32 { j.cursor }
@@ -101,12 +102,17 @@ priv fn persist(mut j: Journal, entry: vana.record.Entry)
 pub fn Journal.append(mut j: Journal, mark: vana.ride.Mark, summary: vana.ride.Summary,
                       sample: vana.record.Sample) needs { Slots, vana.card.Blocks, vana.card.Write } fails { MediaError } {
     if j.uncertain { fail .Uncertain }
+    if j.truncated && mark != .Pause && mark != .Finish { fail .Full }
     let writer = if mark == .Start { vana.record.Writer.new(j.next_id) } else { j.writer.clone() }
     let .Some(writes) = writer.push(mark, summary, sample) else { fail .Invalid }
-    if j.capacity().saturating_sub(j.cursor) < writes.count + writer.reserve() { fail .Full }
+    if j.capacity().saturating_sub(j.cursor) < writes.count + writer.reserve() {
+        if mark == .Sample { j.truncated = true }
+        fail .Full
+    }
     j.uncertain = true
     for i in 0..writes.count.to_u64() {
-        let .Some(entry) = writes.entries[i] else { fail .Invalid }
+        let .Some(entry) = std.mem.replace(mut writes.entries[i], .None) else { fail .Invalid }
+        if j.truncated && entry.kind == .Finish { entry.kind = .Full }
         persist(mut j, entry)?
         j.cursor += 1
     }

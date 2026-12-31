@@ -71,6 +71,33 @@ test "a lap just before pause still starts a sample on the active clock" {
     }
 }
 
+test "a full sample area leaves the clock and auto-pause running and closes as incomplete" {
+    provide { CardImage, Memory(4) } {
+        let app = started()?
+        step(mut app, 20, .Automatic(true))
+        for i in 1..4 { step(mut app, i * 1000, .Tick) }
+        assert app.used() == 2
+        step(mut app, 4000, .Speed(.Measured(.Wheel, 0)))
+        assert app.error() == .Some(.Full)
+        assert app.summary().active_ms == 4000
+        assert app.summary().phase == .Recording
+        step(mut app, 4999, .Tick)
+        assert app.summary().phase == .Recording
+        assert app.pass(5000, .Tick)? == .Some(.Pause)
+        assert app.summary().phase == .AutoPaused && app.used() == 3
+        assert app.error() == .Some(.Full)
+        step(mut app, 5200, .Button(.Move))
+        assert app.pass(5300, .Button(.Act))? == .Some(.Finish)
+        assert app.summary().phase == .Done && app.used() == 4
+        assert app.error() == .Some(.Full)
+        let bytes = Media.dump()
+        let assert .Some(last) = vana.record.decode(bytes[768..1024])
+        assert last.kind == .Full && last.active_ms == 5000
+        let reopened = vana.app.App.mount(5500)?
+        assert reopened.rides() == 1 && reopened.gaps() == 0
+    }
+}
+
 test "a small disk preserves space for a partial batch, pause and finish" {
     provide { CardImage, Memory(4) } {
         let app = started()?

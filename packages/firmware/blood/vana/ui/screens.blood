@@ -352,7 +352,7 @@ priv fn paint_confirm(screen: Screen, theme: Theme, band: Band, mut pixels: [u16
     let (sub, sub_col) = match screen.storage {
         .Ready => ("Ride will be saved", theme.sub)
         .Volatile => ("RAM only · unsaved", theme.warn)
-        .Full => ("Storage full · unsaved", theme.bad)
+        .Full => ("Storage full", theme.bad)
         .Fault => ("Storage fault · unsaved", theme.bad)
     }
     draw_text_raw(band, mut pixels, .Label, 10, 102, 220, .Center, sub_col, sub)
@@ -376,7 +376,7 @@ priv fn paint_done(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) 
     let (disc_col, title, sub, sub_col) = match screen.storage {
         .Ready => (theme.good, "Ride saved", "Complete", theme.sub)
         .Volatile => (theme.warn, "RAM only", "Not saved to storage", theme.warn)
-        .Full => (theme.bad, "Not saved", "Storage full", theme.bad)
+        .Full => (theme.bad, "Incomplete", "Storage full", theme.bad)
         .Fault => (theme.bad, "Not saved", "Storage fault", theme.bad)
     }
     fill_disc(band, mut pixels, 104, 136, 56, disc_col)

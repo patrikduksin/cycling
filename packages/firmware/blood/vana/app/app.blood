@@ -221,13 +221,15 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
             .Sample | .Pause | .Finish => sample_now(app, elevation),
             _ => vana.record.Sample {},
         }
+        // A dropped sample must not roll back the auto-pause hold or the ride clock.
         app.journal.append(change, next.summary(), sample) catch {
+            MediaError.Full if change == .Sample => mark = .None,
             error => {
                 app.fault = .Some(error)
                 fail error
             }
         }
-        app.fault = .None
+        app.fault = if app.journal.truncated { .Some(.Full) } else { .None }
         app.first_sample = match change {
             .Start | .Resume => true,
             .Lap => app.first_sample,

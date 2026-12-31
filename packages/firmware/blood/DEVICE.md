@@ -72,7 +72,7 @@ writing the internal flash reservations.
 
 The experiment omits WAMR and the custom hot-reloadable UI. Sensor
 notification replay exercises the Blood decoder and recorder. Radio scans
-do not establish pairing or Wi-Fi association. The phone test uses a local
-FIT response. Live sync, road tests with paired sensors and a GNSS fix,
+do not establish pairing or Wi-Fi association. The phone test exchanges
+requests and receipts over stdin. Live sync, road tests with paired sensors and a GNSS fix,
 power management, sound, and release stack qualification remain open
 in [the migration](https://github.com/patrikduksin/cycling/issues/619).

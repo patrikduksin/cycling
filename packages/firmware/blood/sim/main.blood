@@ -10,6 +10,7 @@ priv struct Options {
     course: Option<str> = .None,
     workout: Option<str> = .None,
     fit: Option<str> = .None,
+    phone: Option<str> = .None,
 }
 
 priv struct Bad { reason: str }
@@ -32,6 +33,7 @@ priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
             "--course" => opts.course = .Some(path),
             "--workout" => opts.workout = .Some(path),
             "--fit" => opts.fit = .Some(path),
+            "--phone" => opts.phone = .Some(path),
             _ => fail Bad { reason: "unknown option $flag" },
         }
         i += 2
@@ -42,6 +44,9 @@ priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
 priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     fails { Bad, std.sys.IoError, std.Malformed, image.Error, vana.fit.Error, vana.app.PanelError, vana.app.MediaError } {
     let opts = options()?
+    if opts.trace == "-" && opts.phone.is_some() {
+        fail Bad { reason: "--phone reads requests from stdin, give it a trace file" }
+    }
     let text = if opts.trace == "-" {
         let bytes = std.sys.Stdio.read_all_bytes(4194304)?
         bytes.into_str()?
@@ -72,7 +77,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             }
         }
         let final = replay(mut app, text)?
-        if opts.card.is_some() && (opts.save.is_some() || opts.fit.is_some()) {
+        if opts.card.is_some() && (opts.save.is_some() || opts.fit.is_some() || opts.phone.is_some()) {
             if !app.on_card() && app.used() != 0 { fail Bad { reason: "RAM ride with --card: arm CARD RECORD before ACT" } }
             read_card()?
         }
@@ -87,6 +92,12 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             let fit = export(slots.to_u32())?
             std.sys.Fs.write(path, fit)?
         }
+        if opts.phone is .Some(path) {
+            provide { Source } {
+                let medium = if opts.card.is_some() { vana.phone.Medium.Bulk } else { vana.phone.Medium.Internal }
+                phone(medium, (Media.dump().len() / 256).to_u32(), path)?
+            }
+        }
     }
 }
 
@@ -95,6 +106,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("blood run sim.main -- [trace|-] [--png frame.png] [--save journal.bin] [--load journal.bin] [--fit ride.fit] [--course route.vcrs] [--workout plan.vw]")
         std.sys.Stdio.eprintln("Lines contain milliseconds and an event. Try 0 ACT, 100 WHEEL 8540, 1000 SHOW. Snapshots are JSONL.")
         std.sys.Stdio.eprintln("Use --card @demo or --card input.img [--save-card output.img]. CARD RECORD arms eMMC. CARD RECOVER closes an interrupted ride.")
+        std.sys.Stdio.eprintln("With a trace file, --phone output.fit reads CMD <id> GET|POST <path> on stdin after replay. Replies are JSONL.")
         return 0
     }
     run() catch {

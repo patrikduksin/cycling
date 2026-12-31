@@ -1,0 +1,65 @@
+namespace sim
+
+priv service Header {
+    fn receipt() -> Option<u32>
+}
+
+priv layer Download(path: str): vana.phone.Transfer, Header needs { std.sys.Fs, Output } {
+    let ticket: std.sync.Mutex<Option<u32>> = std.sync.Mutex.new(Option.None)
+    fn prepare(number: Option<u32>) -> bool {
+        ticket.with { mut value => value = number }
+        true
+    }
+    fn finish() -> bool {
+        std.sys.Fs.write(path, Output.bytes()) catch { std.sys.IoError { .. } => return false }
+        true
+    }
+    fn receipt() -> Option<u32> { ticket.with { mut value => value } }
+}
+
+@derive(std.Json)
+priv struct Response {
+    id: u32,
+    status: u16,
+    activity: str,
+    unsaved: bool,
+    receipt: Option<u32> = .None,
+}
+
+priv fn exchange(mut session: vana.phone.Session, line: vana.console.Line, file: str) -> Response
+    needs { std.sys.Fs, vana.fit.Source } {
+    let response = Response { id: 0, status: 400, activity: session.id(), unsaved: session.unsaved() }
+    let .Command { id, text } = line else { return response }
+    response.id = id
+    let request = std.text.split_once(text, " ") ?? return response
+    let method: vana.phone.Method = match request.before { "GET" => .Get, "POST" => .Post, _ => .Other }
+    let url = request.after
+    let at = url.find("?") ?? url.len()
+    let query = if at < url.len() { url[at + 1..] } else { "" }
+    provide { File, Download(file) } {
+        let product = vana.fit.Product { name: "VANA C606", fit_id: 606 }
+        response.status = session.request(.Authorized, method, url[..at], query, product)
+        if response.status == 200 { response.receipt = Header.receipt() }
+    }
+    response.unsaved = session.unsaved()
+    response
+}
+
+/// One preauthorized, local connection. Closing stdin ends the session.
+priv fn phone(medium: vana.phone.Medium, slots: u32, file: str)
+    needs { vana.fit.Source, std.sys.Stdio, std.sys.Fs } fails { vana.fit.Error, std.sys.IoError } {
+    let session = vana.phone.Session.latest(medium, slots, 1)?
+    let offer = std.json.encode(Response { id: 0, status: 200, activity: session.id(), unsaved: session.unsaved() })
+    std.sys.Stdio.write_out("$offer\n")?
+    let lines = vana.console.Lines.new()
+    let input = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut input)? > 0 {
+        for byte in input.view_of() {
+            if lines.push(byte) is .Some(line) {
+                let reply = std.json.encode(exchange(mut session, line, file))
+                std.sys.Stdio.write_out("$reply\n")?
+            }
+        }
+        input.clear()
+    }
+}

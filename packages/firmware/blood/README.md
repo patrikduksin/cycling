@@ -50,6 +50,19 @@ writes a card image. Use `--fit` on a finished ride with dated samples.
 The simulator also accepts `--course` for a VCRS v2 file with 2 to 64 points
 and `--workout` for a VW v2 file.
 
+## Exercise a phone download
+
+```sh
+printf 'CMD 1 GET /api/activities/i0-1.fit\n' | "$out/sim" scenarios/ride.trace --phone "$out/phone.fit"
+```
+
+After the final snapshot the simulator reports the latest activity ID.
+Send `CMD <id> GET <path>` or `CMD <id> POST <path?query>` on stdin.
+A successful GET writes the FIT and returns a receipt for a volatile ride.
+The [phone test](tools/simulator.test.js) runs the existing page against
+that session, corrupts a download, retries, and checks the acknowledgement.
+This local transport assumes authorization. It opens no sockets.
+
 ## Change the application
 
 Start with [App.pass](vana/app/app.blood) for input and recording or

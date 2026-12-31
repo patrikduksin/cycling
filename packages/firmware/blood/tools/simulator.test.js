@@ -2,6 +2,8 @@ import { expect, test as run } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { Readable } from 'node:stream'
 
 const test = run.skipIf(!process.env.BLOOD_SIM)
 
@@ -53,36 +55,62 @@ test('the existing phone page reads a Blood FIT and acknowledges only a complete
   const crc = between('const FIT_CRC', 'function download(')
   const save = between('async function keepRide(', 'function keepButton(')
   const dir = await mkdtemp(join(tmpdir(), 'vana-phone-'))
+  const file = join(dir, 'ride.fit')
+  const child = Bun.spawn([process.env.BLOOD_SIM, 'scenarios/ride.trace', '--phone', file], {
+    stdin: 'pipe', stdout: 'pipe', stderr: 'inherit',
+  })
+  const lines = createInterface({ input: Readable.fromWeb(child.stdout) })[Symbol.asyncIterator]()
   try {
-    const file = join(dir, 'ride.fit')
-    await replay('ride', '--fit', file)
-    const bytes = await Bun.file(file).bytes()
-    const requests = []
-    const api = (path, options) => requests.push([options.method, path])
-    const fetch = () => new Response(bytes, { headers: { 'X-Receipt': '7' } })
+    const next = async () => JSON.parse((await lines.next()).value)
+    let offer
+    do { offer = await next() } while (!offer.activity)
+    expect(offer).toMatchObject({ activity: 'i0-1', unsaved: true })
+    let id = 0
+    const request = async (method, url) => {
+      child.stdin.write(`CMD ${++id} ${method} ${url}\n`)
+      await child.stdin.flush()
+      return next()
+    }
+    let corrupt = true
+    const replies = []
+    const api = async (url, options) => {
+      const ack = await request(options.method, url)
+      replies.push(ack)
+      if (ack.status !== 204) throw new Error('device rejected receipt')
+    }
+    const fetch = async url => {
+      const get = await request('GET', url)
+      replies.push(get)
+      const bytes = await Bun.file(file).bytes()
+      if (corrupt) bytes[100] ^= 1
+      return new Response(bytes, { status: get.status, headers: { 'X-Receipt': get.receipt } })
+    }
     const { readFit, keepRide } = new Function(
       'fetch', 'api', 'token', 'download', 'setTimeout',
       crc + reader + save + '\nreturn { readFit, keepRide }',
     )(fetch, api, 'test', () => {}, callback => callback())
-    const view = readFit(bytes.buffer)
+    const ride = { id: offer.activity, unsaved: offer.unsaved }
+    const path = `/api/activities/${ride.id}.fit`
+    await keepRide(ride, path, {})
+    expect(ride.unsaved).toBe(true)
+    expect(replies).toEqual([{ ...offer, status: 200, id: 1, receipt: 1 }])
+    corrupt = false
+    await keepRide(ride, path, {})
+    expect(ride.unsaved).toBe(false)
+    expect(replies[1]).toMatchObject({ status: 200, receipt: 2, unsaved: true })
+    expect(replies[2]).toMatchObject({ status: 204, unsaved: false })
+    const bytes = await Bun.file(file).arrayBuffer()
+    const view = readFit(bytes)
     expect(view.truncated).toBe(false)
     expect(view.timer).toBe(5.5)
     expect(view.total).toBeCloseTo(0.04302, 5)
     expect([...view.t]).toEqual([0, 1, 2, 4, 5, 6])
     expect([view.heart[1], view.cadence[1], view.power[1]]).toEqual([147, 87, 215])
     expect(view.speed[1]).toBeCloseTo(30.744, 3)
-    const ride = { id: 'b1-1', unsaved: true }
-    const path = '/api/activities/b1-1.fit'
-    const trailer = bytes.at(-2) | (bytes.at(-1) << 8)
-    bytes[100] ^= 1
-    await keepRide(ride, path, {})
-    expect(ride.unsaved).toBe(true)
-    expect(requests).toEqual([])
-    bytes[100] ^= 1
-    await keepRide(ride, path, {})
-    expect(ride.unsaved).toBe(false)
-    expect(requests).toEqual([['POST', `/api/synced?activity=b1-1&receipt=7&crc=${trailer}`]])
   } finally {
+    child.stdin.end()
+    await child.exited
     await rm(dir, { recursive: true })
   }
+  expect(child.exitCode).toBe(0)
 })

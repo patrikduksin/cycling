@@ -1,0 +1,27 @@
+namespace c606
+
+priv service TouchBus {
+    fn open() -> bool
+    fn read(command: [u8], mut out: [u8], ms: u32) -> bool
+    fn write(command: [u8], ms: u32) -> bool
+}
+
+priv layer TouchPort: TouchBus needs { Board } {
+    fn open() -> bool { Board.open_touch() == 1 }
+    fn read(command: [u8], mut out: [u8], ms: u32) -> bool {
+        Board.touch_read(command, mut out, ms) == 1
+    }
+    fn write(command: [u8], ms: u32) -> bool { Board.touch_write(command, ms) == 1 }
+}
+
+priv fn open_touch() -> bool needs { TouchBus } {
+    let response: [u8; 4] = [0; 4]
+    TouchBus.open() && TouchBus.read([0xd0, 0x45], mut response, 20)
+}
+
+priv fn read_touch() -> Option<[u8; 7]> needs { TouchBus } {
+    let report: [u8; 7] = [0; 7]
+    if !TouchBus.read([0xd0, 0], mut report, 10) { return .None }
+    if !TouchBus.write([0xd0, 0, 0xab], 10) { return .None }
+    .Some(report)
+}

@@ -1,12 +1,13 @@
 namespace c606
 
-priv fn button(id: u8) -> Option<vana.app.Event> needs { Board } {
-    match Board.button(id.to_u32()) {
-        1 => .Some(.Button(.Back)),
-        2 => .Some(.Button(.Move)),
-        3 => .Some(.Button(.Act)),
-        _ => .None,
-    }
+@derive(Copy)
+priv struct Buttons { priv back: u8, priv next: u8, priv act: u8 }
+
+priv fn button(buttons: Buttons, id: u8) -> Option<vana.app.Event> {
+    if id == buttons.back { return .Some(.Button(.Back)) }
+    if id == buttons.next { return .Some(.Button(.Move)) }
+    if id == buttons.act { return .Some(.Button(.Act)) }
+    .None
 }
 
 priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Storage } {
@@ -34,14 +35,14 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Sto
                 if device.app.companion(now, report) is .Some(event) {
                     drive(mut device, now, event)
                 } else if report is .Button { id } {
-                    if button(id) is .Some(mapped) { drive(mut device, now, mapped) }
+                    if button(device.buttons, id) is .Some(mapped) { drive(mut device, now, mapped) }
                 }
             }
         }
     }
 }
 
-priv fn pump_sensors(mut device: Device, now: u64) needs { Board, vana.app.Storage } {
+priv fn pump_sensors(mut device: Device, now: u64) needs { Board, TouchBus, vana.app.Storage } {
     if (device.ports & 1) != 0 { pump_companion(mut device, now) }
     if (device.ports & 2) != 0 {
         let bytes: [u8; 1024] = [0; 1024]
@@ -59,8 +60,7 @@ priv fn pump_sensors(mut device: Device, now: u64) needs { Board, vana.app.Stora
         }
     }
     if device.touch_ok && now >= device.next_touch {
-        let report: [u8; 7] = [0; 7]
-        let contact = if Board.touch(mut report) == 1 {
+        let contact = if read_touch() is .Some(report) {
             device.code = report[0]
             device.count = report[5]
             device.end = report[6]

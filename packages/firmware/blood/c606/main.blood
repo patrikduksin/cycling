@@ -13,6 +13,7 @@ priv struct Device {
     backlight: u8 = 0,
     harness: vana.harness.Harness,
     ports: u32,
+    buttons: Buttons,
     touch_ok: bool,
     panel: u32,
     next_frame: u64 = 0,
@@ -86,21 +87,21 @@ priv fn draw(mut device: Device, now: u64)
 }
 
 @export("vana_run")
-pub fn run() -> u32 {
+pub fn run(back: u8, next: u8, act: u8) -> u32 {
     provide { Board, Ble, Phone, Wifi, Sdmmc } {
         let block = Board.largest()
         let frame = vana.ui.WIDTH * vana.ui.HEIGHT * 2
         let capture = block >= frame + 1024
         let slots: u32 = if block >= frame + 2048 * 256 + 4096 { 2048 } else { 0 }
-        run_device(capture, slots)
+        run_device(capture, slots, Buttons { back, next, act })
     }
 }
 
-priv fn run_device(capture: bool, slots: u32) -> u32 needs { Board, Ble, Phone, Wifi, Sdmmc } {
+priv fn run_device(capture: bool, slots: u32, buttons: Buttons) -> u32 needs { Board, Ble, Phone, Wifi, Sdmmc } {
     provide { vana.app.Ram(slots), vana.app.Drives, Panel, vana.panel.Driver, vana.app.Snapshot(capture),
-              Configuration, Card, vana.card.Emmc, Observer, NimBLE, WifiObserver, vana.ui.Text.Silent } {
+              Configuration, TouchPort, Card, vana.card.Emmc, Observer, NimBLE, WifiObserver, vana.ui.Text.Silent } {
         let panel = vana.panel.Control.start()
-        let touch_ok = Board.open_touch() == 1
+        let touch_ok = open_touch()
         let ports = Board.open_ports()
         let device = Device {
             app: vana.app.App.empty(),
@@ -113,7 +114,7 @@ priv fn run_device(capture: bool, slots: u32) -> u32 needs { Board, Ble, Phone, 
             link: vana.companion.Link.new(Board.micros() / 1000),
             settings: vana.preferences.load(),
             harness: vana.harness.Harness.new(Board.random(), capture),
-            ports, touch_ok, panel,
+            ports, buttons, touch_ok, panel,
         }
         device.app.configure(device.settings)
         while true {
@@ -127,7 +128,7 @@ priv fn run_device(capture: bool, slots: u32) -> u32 needs { Board, Ble, Phone, 
                 device.usb_errors = device.usb_errors.saturating_add(1)
             }
             if device.harness.take_button(now) is .Some(id) {
-                if button(id) is .Some(event) { drive(mut device, now, event) }
+                if button(device.buttons, id) is .Some(event) { drive(mut device, now, event) }
             }
             drive(mut device, now, .Tick)
             let after_input = Board.micros() / 1000

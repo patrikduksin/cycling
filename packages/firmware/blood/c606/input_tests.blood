@@ -1,0 +1,58 @@
+namespace c606
+
+priv service Trace {
+    fn calls() -> u32
+}
+
+priv layer FakeTouch(stop: u32): TouchBus, Trace {
+    let calls: std.cell.Cell<u32> = std.cell.Cell.new(0)
+    fn calls() -> u32 { calls.get() }
+    fn open() -> bool {
+        assert calls.get() == 0
+        calls.set(1)
+        stop != 1
+    }
+    fn read(command: [u8], mut out: [u8], ms: u32) -> bool {
+        assert command.len() == 2 && command[0] == 0xd0
+        if calls.get() == 1 {
+            assert command[1] == 0x45 && out.len() == 4 && ms == 20
+            calls.set(2)
+            return stop != 2
+        }
+        assert calls.get() == 2 && command[1] == 0 && out.len() == 7 && ms == 10
+        out[0] = 6
+        out[5] = 1
+        out[6] = 0xab
+        calls.set(3)
+        stop != 3
+    }
+    fn write(command: [u8], ms: u32) -> bool {
+        assert calls.get() == 3 && ms == 10
+        assert command.len() == 3 && command[0] == 0xd0 && command[1] == 0 && command[2] == 0xab
+        calls.set(4)
+        stop != 4
+    }
+}
+
+test "touch stops at the first bus failure and exposes only acknowledged reports" {
+    for fault in 0..5 {
+        provide { FakeTouch(fault.to_u32()) } {
+            let ready = open_touch()
+            assert ready == (fault != 1 && fault != 2)
+            if ready {
+                let report = read_touch()
+                assert report.is_some() == (fault == 0)
+                if report is .Some(bytes) { assert vana.app.contact(bytes) is .Down { x: 0, y: 0 } }
+            }
+            assert Trace.calls().to_u64() == (if fault == 0 { 4 } else { fault })
+        }
+    }
+}
+
+test "button roles follow the supplied IDs and ignore unknown buttons" {
+    let buttons = Buttons { back: 2, act: 1, next: 0 }
+    assert button(buttons, 2) is .Some(.Button(.Back))
+    assert button(buttons, 1) is .Some(.Button(.Act))
+    assert button(buttons, 0) is .Some(.Button(.Move))
+    assert button(buttons, 3) is .None
+}

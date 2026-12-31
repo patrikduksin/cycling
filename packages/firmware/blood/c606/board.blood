@@ -26,11 +26,11 @@ priv extern service Board {
     fn write(op: u32, timeout_ms: u32, pixels: [u16]) -> u32 = "panel_write"
     fn open_ports() -> u32 = "board_serial_open"
     fn open_touch() -> u32 = "board_touch_open"
-    fn touch(mut report: [u8]) -> u32 = "board_touch"
+    fn touch_read(command: [u8], mut out: [u8], ms: u32) -> u32 = "board_touch_read"
+    fn touch_write(command: [u8], ms: u32) -> u32 = "board_touch_write"
     fn gps(mut bytes: [u8]) -> i32 = "board_gps"
     fn companion(mut bytes: [u8]) -> i32 = "board_companion"
     fn command(bytes: [u8]) -> u32 = "board_command"
-    fn button(id: u32) -> u32 = "board_button"
 }
 
 priv layer Configuration: vana.preferences.Reader needs { Board } {

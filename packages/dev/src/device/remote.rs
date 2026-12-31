@@ -595,6 +595,7 @@ fn takes_value(flag: &str) -> bool {
 
 fn reads_stdin(task: &str, args: &[String]) -> bool {
     match task {
+        "ble-http" => args.iter().any(|arg| arg == "--companion"),
         "terminal" | "backtrace" => positional(args).is_empty(),
         "stock" => !args.iter().any(|arg| arg == "--confirm-restore"),
         _ => false,
@@ -688,7 +689,8 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
         None
     };
     let input = reads_stdin(&task, &args);
-    let interactive = input && task != "backtrace" && std::io::stdin().is_terminal();
+    let interactive =
+        input && matches!(task.as_str(), "terminal" | "stock") && std::io::stdin().is_terminal();
     let sha = snapshot(root)?;
     let me = hostname();
     let digest = hex(&Sha256::digest(
@@ -765,6 +767,16 @@ mod tests {
         assert!(!reads_stdin("backtrace", &["one.log".into()]));
         assert!(reads_stdin("stock", &[]));
         assert!(!reads_stdin("stock", &["--confirm-restore".into()]));
+    }
+
+    #[test]
+    fn only_a_companion_pipe_needs_the_ble_snapshot_before_ssh_reads_stdin() {
+        let args = ["--usb-pair", "--companion", "--mtu", "23"].map(str::to_owned);
+        assert!(reads_stdin("ble-http", &args));
+        assert!(!reads_stdin(
+            "ble-http",
+            &["--usb-pair".into(), "GET".into(), "/".into()]
+        ));
     }
 
     #[test]

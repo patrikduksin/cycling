@@ -3,24 +3,40 @@
 
 use super::*;
 use crate::console::{Console, Reply};
+use bluer::ErrorKind;
 use bluer::agent::{Agent, ReqError, ReqResult};
 use tokio::sync::{mpsc, oneshot};
 
 const READY: Duration = Duration::from_secs(5);
 const CONFIRM: Duration = Duration::from_secs(3);
 
-pub(super) fn validate(args: &Args, mtu: u16) -> Result<()> {
-    if args.words.iter().any(|word| {
-        word.starts_with("--address") || matches!(word.as_str(), "--keep" | "--adapters")
-    }) {
-        return Err("--usb-pair cannot use --address, --address-type, --keep or --adapters".into());
+pub(super) enum Mode {
+    Http(Vec<Request>),
+    Companion,
+}
+
+// Keep cleanup outside the deadline, even when it interrupts pairing.
+#[derive(Default)]
+struct Window {
+    close: bool,
+    remove: Option<Address>,
+    reports: Vec<Value>,
+}
+
+pub(super) fn mode(args: &Args, http: &Http, companion: bool) -> Result<Mode> {
+    if http.mtu < 23 {
+        return Err("--usb-pair requires a receive MTU of at least 23".into());
     }
-    if mtu < HTTP_MTU {
-        return Err(format!(
-            "--usb-pair requires a receive MTU of at least {HTTP_MTU}"
-        ));
+    if companion {
+        if http.whole || !args.words.is_empty() {
+            return Err("--companion takes requests only on stdin".into());
+        }
+        return Ok(Mode::Companion);
     }
-    Ok(())
+    if args.words.iter().any(|word| word.starts_with("--")) {
+        return Err("unsupported --usb-pair option".into());
+    }
+    requests(&args.words).map(Mode::Http)
 }
 
 pub(super) async fn run(
@@ -28,21 +44,46 @@ pub(super) async fn run(
     adapter: &Adapter,
     port: &usb::Port,
     http: Http,
-    requests: &[Request],
+    mode: Mode,
 ) -> Result<ExitCode> {
     let mut console = Console::open(port, "/dev/null".as_ref())?;
     let mut command = |line: &str, limit| console.command(line, limit);
-    // Print only after cleanup so a broken pipe cannot strand a pairing.
-    let mut reports = Vec::new();
-    let result = exchange(session, adapter, &mut command, http, requests, &mut reports).await;
-    let closed = matches!(command("PHONE CLOSE", READY), Ok(reply) if reply.status == "OK");
-    for report in reports {
+    let companion = matches!(mode, Mode::Companion);
+    let mut window = Window::default();
+    let work = exchange(session, adapter, &mut command, http, mode, &mut window);
+    let mut result = if companion {
+        // Leave five seconds in the firmware's 60-second window.
+        within(Duration::from_secs(55), "companion sync", work)
+            .await
+            .flatten()
+    } else {
+        work.await
+    };
+    if let Some(address) = window.remove {
+        if !removed(adapter.remove_device(address).await) {
+            result = cleanup_error(result, "could not remove the temporary USB pairing");
+        } else if !companion {
+            window.reports.push(json!({"left": true, "removed": true}));
+        }
+    }
+    if window.close && !matches!(command("PHONE CLOSE", READY), Ok(reply) if reply.status == "OK") {
+        result = cleanup_error(result, "USB PHONE CLOSE failed");
+    }
+    for report in window.reports {
         say(report);
     }
-    if !closed {
-        return Err("USB PHONE CLOSE failed".into());
-    }
     result
+}
+
+fn cleanup_error(result: Result<ExitCode>, reason: &str) -> Result<ExitCode> {
+    Err(match result {
+        Err(original) => format!("{original}; {reason}"),
+        Ok(_) => reason.into(),
+    })
+}
+
+fn removed(result: bluer::Result<()>) -> bool {
+    result.is_ok() || result.is_err_and(|e| e.kind == ErrorKind::DoesNotExist)
 }
 
 type Command<'a> = dyn FnMut(&str, Duration) -> Result<Reply> + 'a;
@@ -52,10 +93,10 @@ async fn exchange(
     adapter: &Adapter,
     command: &mut Command<'_>,
     http: Http,
-    requests: &[Request],
-    reports: &mut Vec<Value>,
+    mode: Mode,
+    window: &mut Window,
 ) -> Result<ExitCode> {
-    let address = open_phone(command).await?;
+    let address = open_phone(command, &mut window.close).await?;
     let peer = discover(adapter, DISCOVERY, Some(address))
         .await
         .map_err(|_| "could not discover the USB peer advertising VANA")?;
@@ -73,36 +114,41 @@ async fn exchange(
     ) {
         return Err("USB pairing requires a fresh, disconnected, unbonded random peer".into());
     }
-    let mut owned = false;
-    let paired = compare(command, confirmations, device.pair(), &mut owned).await;
+    compare(
+        command,
+        confirmations,
+        device.pair(),
+        address,
+        &mut window.remove,
+    )
+    .await?;
     drop(handle);
-    let result = async {
-        paired?;
-        if !device.is_connected().await.unwrap_or(false) {
-            return Err("USB peer disconnected after pairing".into());
-        }
-        let started = Instant::now();
-        let channel = open(peer, SecurityLevel::High, PSM, 0, Some(http.mtu))
-            .await
-            .map_err(|_| "could not open the authenticated L2CAP channel")?;
-        if !authenticated(channel.as_ref().security().ok()) {
-            return Err("expected an authenticated L2CAP channel with a 16-byte key".into());
-        }
-        reports.push(
-            json!({"found_by": "usb", "numeric_comparison": true, "key_size": 16,
-            "connect_ms": started.elapsed().as_millis()}),
-        );
-        Ok(send(channel, http, requests, |report| reports.push(report)).await)
+    if !device.is_connected().await.unwrap_or(false) {
+        return Err("USB peer disconnected after pairing".into());
     }
-    .await;
-    if owned {
-        adapter
-            .remove_device(address)
-            .await
-            .map_err(|_| "could not remove the temporary USB pairing")?;
-        reports.push(json!({"left": true, "removed": true}));
+    let Mode::Http(requests) = mode else {
+        return companion::run(&device, peer, http).await;
+    };
+    let started = Instant::now();
+    let channel = channel(peer, http.mtu).await?;
+    window.reports.push(
+        json!({"found_by": "usb", "numeric_comparison": true, "key_size": 16,
+        "connect_ms": started.elapsed().as_millis()}),
+    );
+    Ok(send(channel, http, &requests, |report| {
+        window.reports.push(report)
+    })
+    .await)
+}
+
+pub(super) async fn channel(peer: Peer, mtu: u16) -> Result<SeqPacket> {
+    let channel = open(peer, SecurityLevel::High, PSM, 0, Some(mtu))
+        .await
+        .map_err(|_| "could not open the authenticated L2CAP channel")?;
+    if !authenticated(channel.as_ref().security().ok()) {
+        return Err("expected an authenticated L2CAP channel with a 16-byte key".into());
     }
-    result
+    Ok(channel)
 }
 
 fn fresh(
@@ -121,12 +167,17 @@ fn authenticated(security: Option<Security>) -> bool {
     security.is_some_and(|s| s.level >= SecurityLevel::High && s.key_size == 16)
 }
 
-async fn open_phone(command: &mut Command<'_>) -> Result<Address> {
+async fn open_phone(command: &mut Command<'_>, close: &mut bool) -> Result<Address> {
+    // A lost reply can still mean OPEN took effect. Only an explicit refusal rules it out.
+    *close = true;
     let reply = command("PHONE OPEN", READY).map_err(|_| "USB PHONE OPEN failed")?;
     let reply = match reply.status.as_str() {
         "ACCEPTED" => poll(command, "PHONE PEER", READY).await?,
         "OK" => reply,
-        _ => return Err("USB PHONE OPEN refused".into()),
+        _ => {
+            *close = false;
+            return Err("USB PHONE OPEN refused".into());
+        }
     };
     let raw = reply.data.strip_prefix("peer=").unwrap_or_default();
     if raw.len() != 12 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -191,23 +242,33 @@ async fn compare(
     command: &mut Command<'_>,
     mut confirmations: mpsc::Receiver<Confirmation>,
     pairing: impl Future<Output = bluer::Result<()>>,
-    owned: &mut bool,
+    address: Address,
+    remove: &mut Option<Address>,
 ) -> Result<()> {
+    // Dropping Device::pair on timeout asks BlueZ to cancel the pairing.
+    *remove = Some(address);
     let mut pairing = std::pin::pin!(within(PAIR, "pairing", pairing));
-    tokio::select! {
-        result = &mut pairing => {
-            result?.map_err(|_| "BlueZ pairing failed before Numeric Comparison")?;
-            *owned = true;
-            Err("BlueZ paired without Numeric Comparison".into())
-        }
+    let (confirmed, result) = tokio::select! {
+        result = &mut pairing => (false, result),
         Some((passkey, accept)) = confirmations.recv() => {
             confirmations.close();
-            *owned = true;
             poll(command, &format!("PHONE CONFIRM {passkey:06}"), CONFIRM).await?;
             accept.send(()).map_err(|_| "BlueZ cancelled Numeric Comparison")?;
-            pairing.await?.map_err(|_| "BlueZ pairing failed after Numeric Comparison".into())
+            (true, pairing.await)
         }
+    };
+    if let Err(error) = result? {
+        if matches!(error.kind, ErrorKind::AlreadyExists | ErrorKind::InProgress)
+            || (!confirmed && error.kind != ErrorKind::AuthenticationTimeout)
+        {
+            *remove = None;
+        }
+        return Err("BlueZ pairing failed".into());
     }
+    if !confirmed {
+        return Err("BlueZ paired without Numeric Comparison".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -226,11 +287,22 @@ mod tests {
 
     #[test]
     fn usb_owns_peer_selection_and_cleanup() {
-        let args = |word: &str| Args {
-            words: vec![word.into()],
+        let parse = |words: &[&str], mtu, companion| {
+            let args = Args {
+                words: words.iter().map(|s| s.to_string()).collect(),
+            };
+            let http = Http {
+                piece: 48,
+                mtu,
+                reply: READY,
+                whole: false,
+            };
+            mode(&args, &http, companion)
         };
-        assert!(validate(&args("GET"), 512).is_ok());
-        assert!(validate(&args("GET"), 511).is_err());
+        assert!(parse(&["GET", "/"], 23, false).is_ok());
+        assert!(parse(&[], 23, true).is_ok());
+        assert!(parse(&[], 22, true).is_err());
+        assert!(parse(&["GET", "/"], 512, true).is_err());
         for flag in [
             "--keep",
             "--address",
@@ -238,7 +310,8 @@ mod tests {
             "--address-type=random",
             "--adapters",
         ] {
-            assert!(validate(&args(flag), 512).is_err());
+            assert!(parse(&[flag, "GET", "/"], 512, false).is_err());
+            assert!(parse(&[flag], 512, true).is_err());
         }
         let (agent, _) = agent("hci0", ADDRESS);
         assert!(!agent.request_default);
@@ -249,24 +322,32 @@ mod tests {
     #[tokio::test]
     async fn usb_reports_one_static_random_peer_in_display_order() {
         let data = "peer=c10203040506";
+        let mut close = false;
         assert_eq!(
-            open_phone(&mut |_, _| Ok(reply("OK", data))).await.unwrap(),
+            open_phone(&mut |_, _| Ok(reply("OK", data)), &mut close)
+                .await
+                .unwrap(),
             ADDRESS
         );
+        assert!(close);
         let mut steps = [
             ("PHONE OPEN", "ACCEPTED", ""),
             ("PHONE PEER", "BUSY", ""),
             ("PHONE PEER", "OK", data),
         ]
         .into_iter();
-        let peer = open_phone(&mut |command, _| {
-            let (expected, status, data) = steps.next().unwrap();
-            assert_eq!(command, expected);
-            Ok(reply(status, data))
-        })
+        let peer = open_phone(
+            &mut |command, _| {
+                let (expected, status, data) = steps.next().unwrap();
+                assert_eq!(command, expected);
+                Ok(reply(status, data))
+            },
+            &mut close,
+        )
         .await
         .unwrap();
         assert_eq!(peer, ADDRESS);
+        assert!(close);
         for invalid in [
             "peer=010203040506",
             "peer=ffffffffffff",
@@ -275,11 +356,30 @@ mod tests {
             "peer=c102030405gg",
             "peer=c10203040506 extra",
         ] {
-            let error = open_phone(&mut |_, _| Ok(reply("OK", invalid)))
+            let error = open_phone(&mut |_, _| Ok(reply("OK", invalid)), &mut close)
                 .await
                 .unwrap_err();
+            assert!(close);
             assert!(!error.contains(invalid));
         }
+    }
+
+    #[tokio::test]
+    async fn only_an_explicit_open_refusal_rules_out_close() {
+        for status in ["BUSY", "UNKNOWN", "INVALID"] {
+            let mut close = false;
+            assert!(
+                open_phone(&mut |_, _| Ok(reply(status, "")), &mut close)
+                    .await
+                    .is_err()
+            );
+            assert!(!close);
+        }
+        let mut close = false;
+        let lost = open_phone(&mut |_, _| Err("private".into()), &mut close).await;
+        assert!(close);
+        let result = cleanup_error(lost.map(|_| ExitCode::SUCCESS), "close failed");
+        assert_eq!(result.unwrap_err(), "USB PHONE OPEN failed; close failed");
     }
 
     #[test]
@@ -324,7 +424,7 @@ mod tests {
             );
         }
         let mut steps = ["BUSY", "OK"].into_iter();
-        let mut owned = false;
+        let mut remove = None;
         compare(
             &mut |line, _| {
                 assert_eq!(line, "PHONE CONFIRM 000007");
@@ -341,11 +441,12 @@ mod tests {
                 );
                 Ok(())
             },
-            &mut owned,
+            ADDRESS,
+            &mut remove,
         )
         .await
         .unwrap();
-        assert!(owned);
+        assert_eq!(remove, Some(ADDRESS));
         assert!(steps.next().is_none());
     }
 
@@ -355,22 +456,23 @@ mod tests {
             let (tx, rx) = mpsc::channel(1);
             let (accept, accepted) = oneshot::channel();
             tx.try_send((7, accept)).unwrap();
-            let mut owned = false;
+            let mut remove = None;
             let error = compare(
                 &mut |_, _| response.clone(),
                 rx,
                 std::future::pending(),
-                &mut owned,
+                ADDRESS,
+                &mut remove,
             )
             .await
             .unwrap_err();
             assert!(!error.contains("000007"));
             assert!(accepted.await.is_err());
-            assert!(owned);
+            assert_eq!(remove, Some(ADDRESS));
         }
         for success in [true, false] {
             let (_, rx) = mpsc::channel(1);
-            let mut owned = false;
+            let mut remove = None;
             let pair = async {
                 if success {
                     Ok(())
@@ -381,11 +483,39 @@ mod tests {
                     })
                 }
             };
-            let error = compare(&mut |_, _| panic!(), rx, pair, &mut owned)
+            let error = compare(&mut |_, _| panic!(), rx, pair, ADDRESS, &mut remove)
                 .await
                 .unwrap_err();
             assert!(!error.contains("private"));
-            assert_eq!(owned, success, "only remove a pairing we created");
+            assert_eq!(
+                remove,
+                success.then_some(ADDRESS),
+                "only remove a pairing we created"
+            );
         }
+    }
+
+    #[tokio::test]
+    async fn a_pairing_timeout_still_removes_the_fresh_peer() {
+        let (_, rx) = mpsc::channel(1);
+        let mut remove = None;
+        let mut command = |_: &str, _| panic!();
+        let pair = compare(
+            &mut command,
+            rx,
+            std::future::pending(),
+            ADDRESS,
+            &mut remove,
+        );
+        assert!(within(Duration::ZERO, "pairing", pair).await.is_err());
+        assert_eq!(remove, Some(ADDRESS));
+        let failed = |kind| {
+            Err(bluer::Error {
+                kind,
+                message: "private".into(),
+            })
+        };
+        assert!(removed(failed(ErrorKind::DoesNotExist)));
+        assert!(!removed(failed(ErrorKind::Failed)));
     }
 }

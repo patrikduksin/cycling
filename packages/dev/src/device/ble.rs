@@ -2,6 +2,7 @@
 //! client cannot raise the link's security on its own. Each report carries
 //! the link's key size: 0 means unencrypted.
 
+mod companion;
 mod usb_pair;
 
 use std::future::Future;
@@ -36,7 +37,9 @@ pub const USAGE: &str = "  ble-security STEP          refused | pair [--forget-f
                              HTTP over the bonded, encrypted L2CAP channel as the phone sends it
                              (--piece N, --mtu N, --timeout S, --body, --keep, --adapters)
                              --usb-pair verifies a fresh RAM-only test peer over USB and
-                             removes the temporary pairing afterwards";
+                             removes the temporary pairing afterwards
+  ble-http --usb-pair --companion
+                             One native sync pass over JSON lines on stdin and stdout";
 
 fn sync_service() -> Uuid {
     Uuid::parse_str(SYNC_SERVICE).expect("the sync service is a UUID")
@@ -573,42 +576,67 @@ fn request_bytes(method: &str, path: &str, body: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn sdus(request: &[u8], piece: usize) -> (usize, Vec<Vec<u8>>) {
-    let parts: Vec<&[u8]> = request.chunks(PHONE_FRAME - 2).collect();
+fn phone_frames(request: &[u8]) -> Vec<u8> {
     let mut wire = Vec::new();
-    for part in &parts {
+    for part in request.chunks(PHONE_FRAME - 2) {
         wire.extend((part.len() as u16).to_le_bytes());
-        wire.extend(*part);
+        wire.extend(part);
     }
-    (
-        parts.len(),
-        wire.chunks(piece).map(<[u8]>::to_vec).collect(),
-    )
+    wire
 }
 
-fn take_frame(stream: &[u8]) -> Option<(Vec<u8>, usize)> {
+fn take_frame(stream: &[u8]) -> Option<&[u8]> {
     let length = usize::from(u16::from_le_bytes([*stream.first()?, *stream.get(1)?]));
-    let frame = stream.get(2..2 + length)?;
-    Some((frame.to_vec(), 2 + length))
+    stream.get(..2 + length)
 }
 
 struct Channel {
     channel: SeqPacket,
-    stream: Vec<u8>,
     sent: usize,
     received: usize,
     reply: Duration,
 }
 
 impl Channel {
-    async fn frame(&mut self) -> Result<Vec<u8>> {
-        loop {
-            if let Some((frame, used)) = take_frame(&self.stream) {
-                self.stream.drain(..used);
-                self.received += 1;
-                return Ok(frame);
+    fn new(channel: SeqPacket, reply: Duration) -> Self {
+        Self {
+            channel,
+            sent: 0,
+            received: 0,
+            reply,
+        }
+    }
+
+    async fn transfer(
+        &mut self,
+        wire: &[u8],
+        piece: usize,
+        mut receive: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<Duration> {
+        for sdu in wire.chunks(piece) {
+            let sent = within(self.reply, "the request's send", self.channel.send(sdu))
+                .await?
+                .map_err(|e| format!("send: {e}"))?;
+            if sent != sdu.len() {
+                return Err("short L2CAP send".into());
             }
-            let mut buffer = vec![0; 4096];
+        }
+        let started = Instant::now();
+        let mut stream = Vec::new();
+        let mut buffer = vec![0; 4096];
+        loop {
+            while let Some(frame) = take_frame(&stream) {
+                self.received += 1;
+                receive(frame)?;
+                let used = frame.len();
+                stream.drain(..used);
+                if used == 2 {
+                    if !stream.is_empty() {
+                        return Err(format!("{} bytes after the end frame", stream.len()));
+                    }
+                    return Ok(started.elapsed());
+                }
+            }
             let read = within(
                 self.reply,
                 "the device's response frame",
@@ -619,7 +647,7 @@ impl Channel {
             if read == 0 {
                 return Err("the device closed the channel".into());
             }
-            self.stream.extend(&buffer[..read]);
+            stream.extend(&buffer[..read]);
         }
     }
 
@@ -628,26 +656,16 @@ impl Channel {
         request: &[u8],
         piece: usize,
     ) -> Result<(Vec<u8>, usize, Duration)> {
-        let (frames, pieces) = sdus(request, piece);
-        self.sent += frames;
-        for sdu in &pieces {
-            within(self.reply, "the request's send", self.channel.send(sdu))
-                .await?
-                .map_err(|e| format!("send: {e}"))?;
-        }
-        let started = Instant::now();
+        let wire = phone_frames(request);
+        self.sent += request.len().div_ceil(PHONE_FRAME - 2);
         let mut response = Vec::new();
-        loop {
-            let frame = self.frame().await?;
-            if frame.is_empty() {
-                break;
-            }
-            response.extend(frame);
-        }
-        if !self.stream.is_empty() {
-            return Err(format!("{} bytes after the end frame", self.stream.len()));
-        }
-        Ok((response, pieces.len(), started.elapsed()))
+        let took = self
+            .transfer(&wire, piece, |frame| {
+                response.extend_from_slice(&frame[2..]);
+                Ok(())
+            })
+            .await?;
+        Ok((response, wire.len().div_ceil(piece), took))
     }
 }
 
@@ -688,6 +706,10 @@ async fn http(
     port: Option<&str>,
 ) -> Result<ExitCode> {
     let usb_pair = args.take_flag("usb-pair");
+    let companion = args.take_flag("companion");
+    if companion && !usb_pair {
+        return Err("--companion requires --usb-pair".into());
+    }
     if !usb_pair && args.take_flag("adapters") {
         say(adapters());
         return Ok(ExitCode::SUCCESS);
@@ -695,12 +717,16 @@ async fn http(
     let http = Http {
         piece: number(&mut args, "piece", 48usize)?.max(1),
         mtu: number(&mut args, "mtu", HTTP_MTU)?,
-        reply: Duration::from_secs_f64(number(&mut args, "timeout", 20.0f64)?.max(0.1)),
+        reply: Duration::try_from_secs_f64(number(&mut args, "timeout", 20.0f64)?)
+            .map_err(|_| "invalid --timeout")?
+            .max(Duration::from_millis(100)),
         whole: args.take_flag("body"),
     };
-    if usb_pair {
-        usb_pair::validate(&args, http.mtu)?;
-    }
+    let mode = if usb_pair {
+        Some(usb_pair::mode(&args, &http, companion)?)
+    } else {
+        None
+    };
     let keep = args.take_flag("keep");
     let session = bluer::Session::new()
         .await
@@ -713,10 +739,9 @@ async fn http(
         .set_powered(true)
         .await
         .map_err(|e| format!("{}: {e}", adapter.name()))?;
-    if usb_pair {
-        let requests = requests(&args.rest()?)?;
+    if let Some(mode) = mode {
         let port = lock.port(port, paths)?;
-        return usb_pair::run(&session, &adapter, &port, http, &requests).await;
+        return usb_pair::run(&session, &adapter, &port, http, mode).await;
     }
     let (peer, found_by) = peer(&adapter, &mut args, Duration::from_secs(15)).await?;
     let requests = requests(&args.rest()?)?;
@@ -739,13 +764,7 @@ async fn send(
     requests: &[Request],
     mut emit: impl FnMut(Value),
 ) -> ExitCode {
-    let mut channel = Channel {
-        channel: opened,
-        stream: Vec::new(),
-        sent: 0,
-        received: 0,
-        reply: http.reply,
-    };
+    let mut channel = Channel::new(opened, http.reply);
     let mut code = ExitCode::SUCCESS;
     for (method, path, body) in requests {
         let mut report = json!({ "request": format!("{method} {path}") });
@@ -838,14 +857,13 @@ mod tests {
     fn a_request_travels_in_phone_frames_split_into_pieces_and_reads_back() {
         let request = request_bytes("PUT", "/api/wifi", &[b'x'; 300]);
         assert!(request.starts_with(b"PUT /api/wifi HTTP/1.1\r\nHost: vana\r\nContent-Length: 300\r\nContent-Type: application/json\r\n\r\n"));
-        let (frames, pieces) = sdus(&request, 48);
-        assert_eq!(frames, request.len().div_ceil(254));
-        assert!(pieces.iter().all(|piece| piece.len() <= 48));
-        let mut wire: Vec<u8> = pieces.concat();
+        let wire = phone_frames(&request);
+        assert_eq!(wire.len(), request.len() + 2 * request.len().div_ceil(254));
+        let mut wire = wire.as_slice();
         let mut read = Vec::new();
-        while let Some((frame, used)) = take_frame(&wire) {
-            read.extend(frame);
-            wire.drain(..used);
+        while let Some(frame) = take_frame(wire) {
+            read.extend_from_slice(&frame[2..]);
+            wire = &wire[frame.len()..];
         }
         assert!(wire.is_empty());
         assert_eq!(read, request);

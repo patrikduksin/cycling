@@ -12,6 +12,7 @@ name = "device"
 path = "src/device/lib.rs"
 
 [dependencies]
+base64 = "0.23"
 bluer = { version = "0.17.4", features = ["bluetoothd", "l2cap"] }
 # Vendored: libdbus builds from source, so no system D-Bus library is needed.
 dbus = { version = "0.9", features = ["vendored"] }

@@ -371,7 +371,16 @@ fn check_frames(
 }
 
 pub fn report(root: &Path, args: &[String]) -> Result<(), String> {
-    let usage = "usage: cargo dev stack-frames <ELF> [--suggest] [--top N] [--device NAME]";
+    let usage = "usage: cargo dev stack-frames <ELF> [--suggest] [--top N] [--device NAME]
+       cargo dev stack-frames --blood <ELF>";
+    if let [flag, path] = args
+        && flag == "--blood"
+        && !path.starts_with('-')
+    {
+        let objdump = Toolchain::from_env()?.which("xtensa-esp32s3-elf-objdump")?;
+        let disassembly = stack_frames::disassemble(&objdump, Path::new(path))?;
+        return stack_frames::check_blood(&disassembly, FRAME_REPORT_TOP);
+    }
     let mut elf = None;
     let mut suggest = false;
     let mut top = FRAME_REPORT_TOP;

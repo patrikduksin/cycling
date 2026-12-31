@@ -199,6 +199,8 @@ Host ops:
   build              the firmware image into .local (--release, --variant NAME, --device NAME)
   check-firmware     cargo check of the firmware for its target, without the link
   stack-frames ELF   the largest stack frames against stack-frames.toml (--suggest, --top N)
+  stack-frames --blood ELF
+                     check individual frame budgets in a native Blood C606 ELF
   trace CMD TRACE    read a ride trace: summary, timeline, find, otlp, diff, cut, shrink,
                      dump, undump, bundle, corpus (--help; skill: ride-trace)
   replay TRACE       replay a ride trace under this build (--from, --to, --mode, --set)

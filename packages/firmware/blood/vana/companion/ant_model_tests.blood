@@ -55,7 +55,7 @@ priv fn deliver(mut link: Link, at: u64, a: Arrival, hide_loss: bool) {
     let bytes = frame(16, [0xf3, 3, 120, 0x34, 0x12, 5, 200, status])
     if a is .Corrupt { bytes[15] ^= 1 }
     let _ = feed(mut link, at - 1, bytes[0..15])
-    let _ = link.push(at, bytes[15])
+    let _ = feed(mut link, at, bytes[15..])
 }
 
 priv fn window_agrees(s: Deliveries, hide_loss: bool) -> bool {

@@ -29,11 +29,13 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Sto
         }
         device.rx_bytes = device.rx_bytes.saturating_add(n.to_u64())
         for i in 0..n.to_u64() {
-            let delivery = device.link.push(now, bytes[i])
-            if device.app.companion(now, delivery) is .Some(event) {
-                drive(mut device, now, event)
-            } else if delivery.event is .Some(.Button { id }) {
-                if button(id) is .Some(mapped) { drive(mut device, now, mapped) }
+            device.link.push(now, bytes[i])
+            while device.link.next() is .Some(report) {
+                if device.app.companion(now, report) is .Some(event) {
+                    drive(mut device, now, event)
+                } else if report is .Button { id } {
+                    if button(id) is .Some(mapped) { drive(mut device, now, mapped) }
+                }
             }
         }
     }

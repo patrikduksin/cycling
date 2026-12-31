@@ -15,7 +15,12 @@ priv fn frame(group: u8, data: [u8; 8]) -> [u8; 16] {
 priv fn feed(mut link: Link, now: u64, bytes: [u8]) -> Option<Event> {
     let result: Option<Event> = .None
     for byte in bytes {
-        if link.push(now, byte).event is .Some(value) { result = .Some(value) }
+        link.push(now, byte)
+        while link.next() is .Some(value) {
+            if value is .Sensor(.Loss) { continue }
+            assert result.is_none()
+            result = .Some(value)
+        }
     }
     result
 }
@@ -74,9 +79,9 @@ test "complete reports only, loss resets partial frames, corrupt lengths recover
     assert link.status().fault is .Some(.Framing)
     assert feed(mut link, 27, [0xa5, 16, 0x6f, 0xf1]) is .None
     assert feed(mut link, 28, button[0..15]) is .None
-    let recovered = link.push(28, button[15])
-    assert recovered.crc_loss
-    let assert .Some(.Button { id }) = recovered.event
+    link.push(28, button[15])
+    assert link.next() is .Some(.Sensor(.Loss))
+    let assert .Some(.Button { id }) = link.next()
     assert id == 1
     assert link.status().fault is .Some(.Checksum)
     assert link.poll(3000) is .None
@@ -96,7 +101,7 @@ test "largest envelope, adversarial sync stream and class five cannot leak event
     seal(mut bytes, 254)
     assert feed(mut link, 0, bytes) is .None
     assert link.status().fault is .None
-    for _ in 0..1024 { assert link.push(1, 0xa5).event is .None }
+    for _ in 0..1024 { assert feed(mut link, 1, [0xa5]) is .None }
     let reply = frame(120, [0, 0, 0, 0, 0, 0, 0, 65])
     reply[4] = 5
     seal(mut reply, 14)
@@ -115,7 +120,7 @@ test "split report at decision time blocks ACK and malformed activity still supp
     assert link.status().power is .Suppressed
     assert link.status().fault is .Some(.InvalidReport)
     let stalled = start()
-    assert stalled.push(2999, 0xa5).event is .None
+    assert feed(mut stalled, 2999, [0xa5]) is .None
     assert stalled.poll(3100) is .None
     assert stalled.status().retries == 1
     assert stalled.poll(9100) is .Some(_)
@@ -126,7 +131,7 @@ test "continuous damaged sync bytes cannot defer the observation limit forever" 
     let deadlines: [u64; 4] = [3000, 9100, 21200, 45300]
     for now in deadlines {
         for offset in 0..101 {
-            assert link.push(now + offset, 0xa5).event is .None
+            assert feed(mut link, now + offset, [0xa5]) is .None
             assert link.poll(now + offset) is .None
         }
     }
@@ -172,4 +177,20 @@ test "duplicate operating reasons never extend the acquisition deadline" {
     assert feed(mut link, 14999, operating) is .None
     assert link.poll(15000) is .None
     assert link.status().power is .TimedOut
+}
+
+test "one failed checksum releases heart then power without another byte" {
+    let link = start()
+    let heart = frame(120, [0x87, 0, 0, 0, 0, 0, 1, 147])
+    let power = frame(11, [0x10, 0, 0, 92, 0, 0, 10, 1])
+    assert feed(mut link, 10, [0xa5, 32, 0x6f, 0xf1]) is .None
+    assert feed(mut link, 10, heart) is .None
+    assert feed(mut link, 20, power[..15]) is .None
+    link.push(20, power[15])
+    assert link.next() is .Some(.Sensor(.Loss))
+    let assert .Some(.Heart { bpm }) = link.next()
+    assert bpm == 147
+    let assert .Some(.Power { watts, cadence_rpm }) = link.next()
+    assert watts == 266 && cadence_rpm == .Some(92)
+    assert link.next() is .None
 }

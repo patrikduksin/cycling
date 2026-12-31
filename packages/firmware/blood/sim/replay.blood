@@ -134,8 +134,11 @@ priv fn replay(mut app: vana.app.App, text: str) -> Capture
                     std.Malformed { .. } => fail Bad { reason: "line $number: invalid RX hex" }
                 }
                 for byte in bytes {
-                    if app.companion(now, link.push(now, byte)) is .Some(event) {
-                        advance(mut app, now, event, injected)?
+                    link.push(now, byte)
+                    while link.next() is .Some(report) {
+                        if app.companion(now, report) is .Some(event) {
+                            advance(mut app, now, event, injected)?
+                        }
                     }
                 }
                 advance(mut app, now, .Tick, injected)?

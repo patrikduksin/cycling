@@ -99,3 +99,22 @@ test "a delayed end cannot reopen a lost or expired scan" {
         assert link.poll(11103) is .None
     }
 }
+
+test "recovery processes scan reports between a button and a partial heart frame" {
+    let link = running()
+    let _ = link.ant_command("ANT SCAN", 3000)
+    let assert .Some(command) = link.poll(3100)
+    assert command == SCAN
+    link.submitted(3100, true)
+    let button = frame(16, [0x49, 2, 0, 0, 0, 0, 1, 0x80])
+    let found = frame(16, [0xf3, 3, 120, 1, 2, 3, 200, 1])
+    let heart = frame(120, [0x87, 0, 0, 0, 0, 0, 1, 73])
+    assert feed(mut link, 3101, [0xa5, 40, 0x6f, 0xf1]) is .None
+    assert feed(mut link, 3101, button) is .None
+    assert feed(mut link, 3101, found) is .None
+    let assert .Some(.Button { id }) = feed(mut link, 3101, heart[..8])
+    assert id == 2
+    assert link.ant_command("ANT STATUS", 3102).data.contains("reports=1")
+    let assert .Some(.Heart { bpm }) = feed(mut link, 3103, heart[8..])
+    assert bpm == 73
+}

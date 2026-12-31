@@ -123,7 +123,7 @@ test "a Rust clear leaves old slots both at the target and beyond the first prob
         clear_rides(mut image, 14)
         assert Image.load(image)
         let app = vana.app.App.empty()
-        let _ = replay(mut app, "0 CARD RECORD\n0 ACT\n20000 SHOW\n20200 BOOT\n")?
+        let _ = replay(mut app, "0 CARD RECORD\n0 ACT\n20000 TICK\n20200 BOOT\n")?
         app.recover_card()?
         let log = vana.card.Log.open()?
         assert log.slots() >= 6 && log.rides() == 1 && log.last() is .Some(last) && last.ride_id == 1 && last.recovered

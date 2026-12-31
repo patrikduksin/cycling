@@ -16,6 +16,45 @@ async function replay(trace, ...args) {
   return output.trim().split('\n').map(line => JSON.parse(line))
 }
 
+function fromStdin(trace, ...args) {
+  return Bun.spawnSync([process.env.BLOOD_SIM, '-', ...args], { stdin: Buffer.from(trace) })
+}
+
+test('SHOW leaves distance, recorded samples and FIT unchanged', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vana-show-'))
+  try {
+    const raw = join(dir, 'ride.bin')
+    const fit = join(dir, 'ride.fit')
+    const ride = async (events, samples = []) => {
+      const trace = `0 UTC 1700000000000\n0 ACT\n0 WHEEL 8540\n${events}2500 ACT\n2600 MOVE\n2700 ACT\n`
+      const result = fromStdin(trace, '--save', raw, '--fit', fit)
+      expect(result.exitCode).toBe(0)
+      const rows = result.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
+      const final = rows.pop()
+      expect(final.distance_mm).toBe(21350)
+      expect(rows.map(row => [row.at_ms, row.heart_bpm])).toEqual(samples)
+      return { final, raw: await Bun.file(raw).bytes(), fit: await Bun.file(fit).bytes() }
+    }
+    expect(await ride('505 SHOW\n', [[500, null]])).toEqual(await ride(''))
+    const observed = await ride('1000 SHOW\n1000 HR 147\n1000 SHOW\n', [[990, null], [1000, 147]])
+    expect(observed).toEqual(await ride('1000 HR 147\n'))
+  } finally {
+    await rm(dir, { recursive: true })
+  }
+})
+
+test('SHOW respects downtime, unused faults, trace order and the final grid tick', () => {
+  const cut = fromStdin('0 ACT\n4000 SHOW\n4200 BOOT\n4205 SHOW\n4215 SHOW\n')
+  expect(cut.exitCode).toBe(0)
+  const rows = cut.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
+  expect(rows.map(row => row.at_ms)).toEqual([0, 4200, 4210])
+  expect(rows.at(-1)).toMatchObject({ active_ms: 0, slots: 1 })
+  const armed = '0 ACT\n2995 FAIL BODY\n3000 SHOW\n'
+  expect(fromStdin(armed).stderr.toString()).toContain('unused write fault at end')
+  expect(fromStdin(armed + '4200 BOOT\n').stderr.toString()).toContain('unused write fault before BOOT')
+  expect(fromStdin('505 SHOW\n504 ACT\n').stderr.toString()).toContain('line 2: time must advance')
+})
+
 test('independent processes replay the same frames, labels and ride state', async () => {
   const [a, b, recovery, course, workout, touch, ble] = await Promise.all(
     ['ride', 'ride', 'recovery', 'course', 'workout', 'touch', 'ble'].map(trace => replay(trace)),

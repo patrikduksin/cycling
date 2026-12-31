@@ -65,13 +65,22 @@ priv fn advance(mut app: vana.app.App, now: u64, event: vana.app.Event, injectio
     }
 }
 
+priv fn ticks(mut app: vana.app.App, mut now: u64, through: u64, injected: bool)
+    needs { vana.app.Slots, vana.card.Blocks, vana.card.Write } fails { vana.app.MediaError } {
+    while through - now >= 10 {
+        now += 10
+        advance(mut app, now, .Tick, injected)?
+    }
+}
+
 priv fn replay(mut app: vana.app.App, text: str) -> Capture
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.card.Blocks, vana.card.Write }
     fails { Bad, std.sys.IoError, vana.app.PanelError, vana.app.MediaError } {
     let injected = false
     let now: u64 = 0
     let number: u64 = 0
-    let last: Option<Capture> = .None
+    let previous: u64 = 0
+    let pending: Vec<u64> = []
     for raw in std.text.lines(text) {
         number += 1
         let line = std.text.trim(raw)
@@ -80,30 +89,34 @@ priv fn replay(mut app: vana.app.App, text: str) -> Capture
             std.NotFound { .. } => fail Bad { reason: "line $number: expected milliseconds and command" }
         }
         let at = timestamp(parts.before, number)?
-        if at < now || at - now > 86400000 {
+        if at < previous || at - previous > 86400000 {
             fail Bad { reason: "line $number: time must advance by 0 to 86400000 ms" }
         }
         let command = std.text.trim(parts.after)
-        last = .None
+        previous = at
+        if command == "SHOW" {
+            pending.push(at)
+            continue
+        }
+
+        // The next event owns its timestamp. BOOT skips the entire gap.
+        let through = if command == "BOOT" || at == now { now } else { at - 1 }
+        for requested in pending {
+            ticks(mut app, mut now, std.num.min(requested, through), injected)?
+            let _ = show(app, now)?
+        }
+        pending.clear()
+        ticks(mut app, mut now, through, injected)?
+        now = at
         if command == "BOOT" {
             if injected && !Media.fired() {
                 fail Bad { reason: "line $number: unused write fault before BOOT" }
             }
             app = vana.app.App.mount(at)?
             injected = false
-            now = at
             continue
         }
-        while at - now > 10 {
-            now += 10
-            advance(mut app, now, .Tick, injected)?
-        }
-        now = at
         match command {
-            "SHOW" => {
-                advance(mut app, now, .Tick, injected)?
-                last = .Some(show(app, now)?)
-            },
             "CARD RECORD" => app.attach_card()?,
             "CARD RECOVER" => app.recover_card()?,
             "FAIL BODY" | "FAIL COMMIT" | "FAIL ACK" => {
@@ -123,6 +136,11 @@ priv fn replay(mut app: vana.app.App, text: str) -> Capture
                 advance(mut app, now, event, injected)?
             },
         }
+    }
+    let last: Option<Capture> = .None
+    for requested in pending {
+        ticks(mut app, mut now, requested, injected)?
+        last = .Some(show(app, now)?)
     }
     if injected && !Media.fired() { fail Bad { reason: "unused write fault at end of trace" } }
     if last is .Some(frame) { return frame }

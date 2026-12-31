@@ -8,6 +8,7 @@ fi
 reference=false
 companion=false
 firmware=false
+stress=false
 radio=
 card=false
 activity=
@@ -16,13 +17,14 @@ for option in "$@"; do
         --reference) reference=true ;;
         --companion) companion=true ;;
         --firmware) firmware=true ;;
+        --stress) stress=true ;;
         --activity=?*) activity=${option#*=} ;;
         --c606=?*|--c606-card=?*)
             if [[ -n $radio ]]; then echo 'select one hardware test' >&2; exit 2; fi
             radio=$(realpath -e -- "${option#*=}")
             if [[ $option == --c606-card=* ]]; then card=true; fi
             ;;
-        *) echo "usage: ./check [--reference] [--companion] [--firmware] [--c606=FILE.fit | --c606-card=FILE.fit [--activity=ID]]" >&2; exit 2 ;;
+        *) echo "usage: ./check [--reference] [--companion] [--firmware] [--stress] [--c606=FILE.fit | --c606-card=FILE.fit [--activity=ID]]" >&2; exit 2 ;;
     esac
 done
 if [[ -n $activity ]] && ! $card; then echo '--activity needs --c606-card' >&2; exit 2; fi
@@ -37,9 +39,20 @@ blood test
 export BLOOD_SIM="$work/sim"
 blood build sim.main -o "$BLOOD_SIM"
 bun test tools/simulator.test.js
+if $stress; then
+    blood test --release --guard
+    blood test --asan
+    blood test --ubsan
+    tools/phone-test/run
+fi
 cd ../../..
 if $reference; then
     nix develop -c cargo nextest run --locked --no-default-features -p shell-simulator --test blood --run-ignored ignored-only
+fi
+if $stress; then
+    target=${CARGO_TARGET_DIR:-target}
+    nix develop -c cargo build --locked -p vana --bin ride-fit --target-dir "$target"
+    python3 packages/firmware/blood/tools/verify-rides.py "$BLOOD_SIM" "$target/debug/ride-fit"
 fi
 if $firmware; then
     nix develop .#blood-s3 -c bash -ec '

@@ -19,6 +19,16 @@ Exact SDK on first use. Add `--firmware` to build both C606 profiles
 and check Xtensa stack frames. Omit all flags for a Blood-only edit.
 These checks run locally and require no board, radio, or cloud account.
 
+`cargo ci` runs `--reference` for changes to Blood, its Rust comparisons
+or the phone page and for full test runs. A plain `cargo t` runs the Rust
+trace alone and marks the three comparisons ignored.
+
+Add `--stress` for a guarded release run, ASan and UBSan, and 47 cases
+that drive the C phone adapter with [mock SDK callbacks](tools/phone-test).
+It also runs [1,000 generated rides](tools/verify-rides.py), decodes the
+journals and FIT sessions independently and compares every FIT byte with
+Rust's exporter. Failures print the seed and the trace for replay.
+
 ## Replay an edit
 
 Enter the host shell. Give each parallel run its own output directory.

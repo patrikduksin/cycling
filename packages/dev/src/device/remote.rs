@@ -1,4 +1,4 @@
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, IsTerminal as _, Read as _, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
@@ -369,6 +369,8 @@ impl Plan<'_> {
             {
                 if line.strip_suffix(b"\n") == Some(missing.as_bytes()) {
                     lacks_snapshot = true;
+                    line.clear();
+                    continue;
                 }
                 let _ = match std::str::from_utf8(&line) {
                     Ok(text) => out.write_all(
@@ -560,6 +562,10 @@ fn takes_value(flag: &str) -> bool {
     matches!(
         flag,
         "--tag"
+            | "--device"
+            | "--port"
+            | "--timeout"
+            | "--elf"
             | "--scenario"
             | "--output"
             | "--export"
@@ -572,6 +578,14 @@ fn takes_value(flag: &str) -> bool {
             | "--settle-ms"
             | "--start-utc-ms"
     )
+}
+
+fn reads_stdin(task: &str, args: &[String]) -> bool {
+    match task {
+        "terminal" | "backtrace" => positional(args).is_empty(),
+        "stock" => !args.iter().any(|arg| arg == "--confirm-restore"),
+        _ => false,
+    }
 }
 
 pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
@@ -660,11 +674,8 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
     } else {
         None
     };
-    // SAFETY: isatty only inspects the descriptor.
-    let tty = unsafe { libc::isatty(0) } == 1;
-    let interactive = tty
-        && ((task == "terminal" && args.iter().all(|arg| arg.starts_with("--")))
-            || (task == "stock" && !args.iter().any(|arg| arg == "--confirm-restore")));
+    let input = reads_stdin(&task, &args);
+    let interactive = input && task != "backtrace" && std::io::stdin().is_terminal();
     let sha = snapshot(root)?;
     let me = hostname();
     let digest = hex(&Sha256::digest(
@@ -700,11 +711,18 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
         }
         Ok(())
     };
-    // An interactive run's output goes to the tty, unread here: check for the snapshot first.
-    if interactive {
-        let has = status(Command::new("ssh").args(&options).arg(&host).arg(format!(
-            "cd ~/{checkout} && git cat-file -e {sha}^{{commit}}"
-        )))?;
+    // A failed first attempt can consume the whole command pipe before
+    // the remote notices a missing snapshot. Only the real session may read it.
+    if input {
+        let has = status(
+            Command::new("ssh")
+                .arg("-n")
+                .args(&options)
+                .arg(&host)
+                .arg(format!(
+                    "cd ~/{checkout} && git cat-file -e {sha}^{{commit}} 2>/dev/null"
+                )),
+        )?;
         if has != 0 {
             push()?;
         }
@@ -735,6 +753,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("{name}-{}", crate::nanos()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_terminal_pipe_needs_the_snapshot_before_ssh_reads_stdin() {
+        assert!(reads_stdin("terminal", &[]));
+        let flags = ["--device", "desk", "--timeout", "4"].map(str::to_owned);
+        assert!(reads_stdin("terminal", &flags));
+        assert!(!reads_stdin("terminal", &["INFO".into()]));
+        assert!(reads_stdin("backtrace", &["--elf=dev.elf".into()]));
+        assert!(!reads_stdin("backtrace", &["one.log".into()]));
+        assert!(reads_stdin("stock", &[]));
+        assert!(!reads_stdin("stock", &["--confirm-restore".into()]));
     }
 
     #[test]

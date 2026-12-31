@@ -43,7 +43,8 @@ priv fn drain(points: [Moment], jump: u64) -> u64 {
             }
         }
     }
-    std.slice.sort_unstable(mut rates[..count])
+    // At most 66 slopes. The integer radix specialization links a 41 KiB stack frame on Xtensa.
+    std.slice.sort_unstable_by(mut rates[..count], |a: u64, b: u64| { a.cmp(b) })
     let rate = rates[count / 2]
     if points.len() - recent >= 3 && last.at - points[recent].at >= 15 * MINUTE {
         return std.num.max(rate, slope(points[recent], last))

@@ -27,8 +27,11 @@ pub struct Summary {
     pub active_ms: u64,
 }
 
+@derive(Copy)
+priv enum Phase { Sizing(Option<u64>), Writing(Summary), Closed }
+
 priv struct Writer {
-    priv sizing: bool,
+    priv phase: Phase,
     priv bytes: [u8; 84] = [0; 84],
     priv used: u64 = 0,
     priv size: u64 = 0,
@@ -65,7 +68,7 @@ priv fn crc16(initial: u16, bytes: [u8]) -> u16 {
 }
 
 priv fn Writer.flush(mut w: Writer) needs { Sink } fails { Error } {
-    if !w.sizing {
+    if w.phase is .Writing(_) {
         let data = w.bytes[0..w.used]
         Sink.write(data)?
         w.crc = crc16(w.crc, data)
@@ -319,51 +322,37 @@ priv fn Ride.sample(mut r: Ride, mut w: Writer, s: vana.record.Sample) needs { S
     w.record(advance(mut r.clock, s.active_ms), r.distance(0), s)?
 }
 
-priv fn pass(ride_id: u32, count: u32, product: Product, mut dates: Dates, offset: u64, size: u32) -> Summary
-    needs { Source, Sink } fails { Error } {
-    let w = Writer { sizing: size == 0 }
-    w.begin(size.saturating_sub(16), timestamp(offset).to_u32(), ride_id, product)?
-    let r = Ride { clock: .{ offset } }
-    let scanner = vana.record.Scanner.new()
-    let started = false
-    for i in 0..count {
-        let entry = Source.read(i) catch {
-            Error.Torn if started => continue,
-            other => fail other,
-        }
-        if started && entry.kind == .Start { break }
-        if entry.ride_id != ride_id { continue }
-        if !started && entry.kind != .Start { continue }
-        if !scanner.accept_entry(entry) { fail .BadEntry }
-        match entry.kind {
-            .Start | .Resume => {
-                started = true
-                stretch(mut r.clock, dates)
-                r.pending = .Some(entry.active_ms)
-                r.held = .None
-            },
-            .Samples => {
-                if entry.count == 0 || entry.count > 4 { fail .BadEntry }
-                for j in 0..entry.count.to_u64() {
-                    let s = entry.samples[j]
-                    if s.location_e7 is .Some((lat, lon)) && (lat < -900000000 || lat > 900000000
-                        || lon < -1800000000 || lon > 1800000000) { s.location_e7 = .None }
-                    date(mut r.clock, mut dates, s, w.sizing)
-                    r.sample(mut w, s)?
-                }
-            },
-            .Pause | .Finish | .Full | .Recovered => {
-                r.active = std.num.max(r.active, entry.active_ms)
-                if r.held is .Some(held) && entry.active_ms > r.previous {
-                    r.account(entry.active_ms, held)
-                }
-                if entry.kind != .Pause { break }
-                if r.held.is_some() { w.event(mut r.clock, entry.active_ms, 4)? }
-                r.held = .None
-                r.pending = .None
-            },
-        }
+priv fn Ride.accept(mut r: Ride, mut w: Writer, mut dates: Dates, entry: vana.record.Entry)
+    needs { Sink } fails { Error } {
+    match entry.kind {
+        .Start | .Resume => {
+            stretch(mut r.clock, dates)
+            r.pending = .Some(entry.active_ms)
+            r.held = .None
+        },
+        .Samples => {
+            for j in 0..entry.count.to_u64() {
+                let s = entry.samples[j]
+                if s.location_e7 is .Some((lat, lon)) && (lat < -900000000 || lat > 900000000
+                    || lon < -1800000000 || lon > 1800000000) { s.location_e7 = .None }
+                date(mut r.clock, mut dates, s, w.phase is .Sizing(_))
+                r.sample(mut w, s)?
+            }
+        },
+        .Pause | .Finish | .Full | .Recovered => {
+            r.active = std.num.max(r.active, entry.active_ms)
+            if r.held is .Some(held) && entry.active_ms > r.previous {
+                r.account(entry.active_ms, held)
+            }
+            if entry.kind != .Pause { return }
+            if r.held.is_some() { w.event(mut r.clock, entry.active_ms, 4)? }
+            r.held = .None
+            r.pending = .None
+        },
     }
+}
+
+priv fn Ride.finish(mut r: Ride, mut w: Writer) -> Summary needs { Sink } fails { Error } {
     if r.samples == 0 { fail .Empty }
     if r.held.is_some() { w.event(mut r.clock, r.active, 4)? }
     let rest = r.active.saturating_sub(r.lap_ms)
@@ -383,16 +372,67 @@ priv fn pass(ride_id: u32, count: u32, product: Product, mut dates: Dates, offse
     .{ size: w.size.to_u32(), crc, samples: r.samples, laps: r.laps, active_ms: r.active }
 }
 
+priv struct Cursor {
+    priv writer: Writer,
+    priv dates: Dates = .{},
+    priv ride: Ride = .{},
+    priv scanner: vana.record.Scanner = vana.record.Scanner.new(),
+    priv index: u32 = 0,
+}
+
+priv fn advance_cursor(mut c: Cursor, ride_id: u32, count: u32, product: Product, budget: u32) -> Option<Summary>
+    needs { Source, Sink } fails { Error } {
+    if c.writer.phase is .Closed { fail .Changed }
+    if budget == 0 { return .None }
+    errdefer c.writer.phase = .Closed
+    if c.index == 0 && c.writer.phase is .Sizing(_) {
+        c.writer.begin(0, 0, ride_id, product)?
+    }
+    let end = c.index.saturating_add(budget)
+    while c.index < count {
+        if c.index == end { return .None }
+        let i = c.index
+        c.index += 1
+        let started = c.scanner.open().is_some()
+        let entry = Source.read(i) catch {
+            Error.Torn if started => continue,
+            other => fail other,
+        }
+        if started && entry.kind == .Start { break }
+        if entry.ride_id != ride_id || (!started && entry.kind != .Start) { continue }
+        if !c.scanner.accept_entry(entry) { fail .BadEntry }
+        c.ride.accept(mut c.writer, mut c.dates, entry)?
+        if terminal(entry.kind) { break }
+    }
+
+    let result = c.ride.finish(mut c.writer)?
+    match c.writer.phase {
+        .Sizing(start) => {
+            let offset = start_clock(c.dates, result.active_ms, start)?
+            c.index = 0
+            c.scanner = vana.record.Scanner.new()
+            c.ride = Ride { clock: .{ offset } }
+            c.writer = Writer { phase: .Writing(result) }
+            c.writer.begin(result.size - 16, timestamp(offset).to_u32(), ride_id, product)?
+            .None
+        },
+        .Writing(plan) => {
+            c.writer.phase = .Closed
+            if result.size != plan.size || result.active_ms != plan.active_ms || result.samples != plan.samples
+                || result.laps != plan.laps { fail .Changed }
+            .Some(result)
+        },
+        .Closed => fail .Changed,
+    }
+}
+
 /// Export the requested ride from a stable, replayable sequence of decoded
 /// entries. Size and date it before writing. Discard partial output on error.
 /// The sink consumes each borrowed message (at most 84 bytes) before returning.
 pub fn write(ride_id: u32, count: u32, product: Product, start_utc_ms: Option<u64>) -> Summary
     needs { Source, Sink } fails { Error } {
-    let dates = Dates {}
-    let plan = pass(ride_id, count, product, mut dates, 0, 0)?
-    let offset = start_clock(dates, plan.active_ms, start_utc_ms)?
-    let result = pass(ride_id, count, product, mut dates, offset, plan.size)?
-    if result.size != plan.size || result.active_ms != plan.active_ms || result.samples != plan.samples
-        || result.laps != plan.laps { fail .Changed }
-    result
+    let cursor = Cursor { writer: .{ phase: .Sizing(start_utc_ms) } }
+    loop {
+        if advance_cursor(mut cursor, ride_id, count, product, std.u32.MAX)? is .Some(result) { return result }
+    }
 }

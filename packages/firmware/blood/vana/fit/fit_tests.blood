@@ -170,3 +170,162 @@ test "the selected ride skips old slots and checks its own sequence before sendi
         assert (try a.encode(product, .Some(T0))) == .Err(.BadEntry)
     }
 }
+
+priv service Meter {
+    fn reads() -> u32
+    fn written() -> u64
+}
+
+priv layer Count(limit: u64): Meter, Source, Sink needs { Source, Sink } {
+    let calls: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    let size: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    fn reads() -> u32 { calls.get() }
+    fn written() -> u64 { size.get() }
+    fn read(index: u32) -> vana.record.Entry fails { Error } {
+        calls.set(calls.get() + 1)
+        Source.read(index)?
+    }
+    fn write(bytes: [u8]) fails { Error } {
+        if size.get() + bytes.len() > limit { fail .Write }
+        Sink.write(bytes)?
+        size.set(size.get() + bytes.len())
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn step(mut e: Encoder, budget: u32) -> Option<Summary> needs { Source, Sink } fails { Error } {
+    e.step(.{ name: "VANA C606", fit_id: 606 }, budget)?
+}
+
+priv layer TornPaused: Source {
+    fn read(index: u32) -> vana.record.Entry fails { Error } {
+        if index == 1 { fail .Torn }
+        provide { Source.Paused } { Source.read(index.saturating_sub(1))? }
+    }
+}
+
+test "every split of the paused ride counts torn slots in both passes and matches Rust" {
+    provide { TornPaused } {
+        let a = Activity.latest(7)?
+        for budget in 1..=8 {
+            provide { Sink.Hash, Count(std.u64.MAX) } {
+                let e = a.encoder(.None)
+                assert step(mut e, 0)?.is_none()
+                assert Meter.reads() == 0 && Meter.written() == 0
+                loop {
+                    let before = Meter.reads()
+                    let done = step(mut e, budget.to_u32())?
+                    let reads = Meter.reads()
+                    assert reads > before && reads - before <= budget
+                    if reads < 7 { assert Meter.written() == 0 }
+                    if reads == 7 { assert Meter.written() == 360 }
+                    if done is .Some(saved) {
+                        assert reads == 14
+                        assert saved == Summary { size: 891, crc: 3583, samples: 8, laps: 3, active_ms: 8500 }
+                        break
+                    }
+                    assert reads < 14
+                }
+                assert (try step(mut e, 1)) == .Err(.Changed)
+                assert Meter.reads() == 14 && Meter.written() == 891
+                assert Digest.finish() == "4138a57f7599c25e3d9d26f51e62a1e030a245c9562d2cc40dc0d1b24ee3fbf7"
+            }
+        }
+    }
+}
+
+priv layer LapBatches: Source {
+    fn read(index: u32) -> vana.record.Entry fails { Error } {
+        match index {
+            0 => event(.Start, 0, 0),
+            2 => event(.Pause, 2, 4000),
+            3 => event(.Resume, 3, 4000),
+            8 => event(.Finish, 8, 20000),
+            _ => {
+                let number = if index == 1 { 1 } else { index - 2 }
+                let batch = provide { Source.Hour } { Source.read(number)? }
+                batch.sequence = index
+                for j in 0..4 { batch.samples[j].lap = .Some(.Manual) }
+                batch
+            },
+        }
+    }
+}
+
+test "the header yields before a resumed run of four laps per slot and the trailer" {
+    provide { LapBatches, Sink.Hash, Count(std.u64.MAX) } {
+        let a = Activity.latest(9)?
+        for budget in [1u32, 4u32] {
+            let e = a.encoder(.None)
+            let before = Meter.written()
+            assert step(mut e, std.u32.MAX)?.is_none()
+            assert Meter.written() - before == 360
+            assert step(mut e, 4)?.is_none()
+            let resumed = Meter.written()
+            assert step(mut e, budget)?.is_none()
+            assert Meter.written() - resumed == 7 + 4 * (60 + 31) * budget.to_u64()
+            if budget == 1 { assert step(mut e, 3)?.is_none() }
+            let trailer = Meter.written()
+            let .Some(summary) = step(mut e, 1)? else { fail Error.Empty }
+            assert Meter.written() - trailer == 142
+            assert summary.laps == 20 && summary.samples == 20
+        }
+    }
+}
+
+priv layer ChangedEnd(torn: bool): Source {
+    fn read(index: u32) -> vana.record.Entry fails { Error } {
+        if index == 2 && torn { fail .Torn }
+        if index == 2 { return event(.Recovered, 2, 1001) }
+        provide { Source.Bare } { Source.read(index)? }
+    }
+}
+
+test "the second pass rechecks the activity window and the sizing summary" {
+    provide { Source.Bare, Sink.Hash } {
+        let a = Activity.latest(3)?
+        for torn in [true, false] {
+            let e = a.encoder(.Some(T0))
+            assert step(mut e, 3)?.is_none()
+            provide { ChangedEnd(torn) } { assert (try step(mut e, 3)) == .Err(.Changed) }
+            assert (try step(mut e, 3)) == .Err(.Changed)
+        }
+    }
+}
+
+test "failed writes cannot be replayed, including failure on the file CRC" {
+    provide { Source.Bare, Sink.Hash } {
+        let a = Activity.latest(3)?
+        for limit in [0u64, 538u64] {
+            provide { Count(limit) } {
+                let e = a.encoder(.Some(T0))
+                if limit > 0 { assert step(mut e, 3)?.is_none() }
+                assert (try step(mut e, 3)) == .Err(.Write)
+                let reads = Meter.reads()
+                assert (try step(mut e, 3)) == .Err(.Changed)
+                assert Meter.reads() == reads && Meter.written() == limit
+            }
+        }
+    }
+}
+
+test "cancel a partial transfer and restart an hour-long ride four slots at a time" {
+    provide { Source.Hour } {
+        let a = Activity.latest(902)?
+        provide { Sink.Hash, Count(std.u64.MAX) } {
+            let e = a.encoder(.None)
+            assert step(mut e, 902)?.is_none()
+            assert step(mut e, 2)?.is_none()
+            assert Meter.written() == 360 + 7 + 4 * 31
+        }
+        provide { Sink.Hash, Count(std.u64.MAX) } {
+            let e = a.encoder(.None)
+            for i in 0..452 {
+                let done = step(mut e, 4)?
+                assert done.is_some() == (i == 451)
+            }
+            assert Meter.reads() == 1804 && Meter.written() == 112109
+            assert Digest.finish() == "84e05f1d4c6ca1f49e3de1e6154cbbe224f966adbea5854a2a2c2c8150dfb64b"
+        }
+    }
+}

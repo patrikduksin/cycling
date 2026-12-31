@@ -61,3 +61,26 @@ pub fn Activity.encode(a: Activity, product: Product, start: Option<u64>) -> Sum
     needs { Source, Sink } fails { Error } {
     provide { Window(a) } { write(a.ride, a.count, product, start)? }
 }
+
+pub struct Encoder {
+    priv activity: Activity,
+    priv cursor: Cursor,
+}
+
+/// Keep the same source, product and sink across steps. Drop the encoder and
+/// discard partial output to cancel.
+pub fn Activity.encoder(a: Activity, start: Option<u64>) -> Encoder {
+    .{ activity: a, cursor: .{ writer: .{ phase: .Sizing(start) } } }
+}
+
+/// Read at most budget slots, including torn slots, in either pass. Zero does
+/// no IO. Sizing ends with the 360-byte header and yields. Writing emits at
+/// most 7 + 4 * (60 + 31) bytes per slot, plus a 142-byte trailer. Reserve
+/// 513 bytes for one slot or 1626 for four. Sink borrows at most 84 at once.
+/// Only .Some completes the file. Discard output on error. Stepping again
+/// after completion or failure fails with .Changed.
+pub fn Encoder.step(mut e: Encoder, product: Product, budget: u32) -> Option<Summary>
+    needs { Source, Sink } fails { Error } {
+    let a = e.activity
+    provide { Window(a) } { advance_cursor(mut e.cursor, a.ride, a.count, product, budget)? }
+}

@@ -7,6 +7,7 @@ priv struct Device {
     link: vana.companion.Link,
     scan: vana.ble.Scan,
     phone: vana.phone.Sync,
+    phone_card: Option<vana.card.Catalog> = .None,
     product: Option<vana.fit.Product>,
     wifi: vana.wifi.Scan,
     settings: vana.preferences.Settings,

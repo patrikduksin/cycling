@@ -6,7 +6,7 @@ pub enum Start { Pending, Ready, Failed }
 @derive(Copy, Eq, Hash, Show)
 pub enum LinkEvent { Idle, ChannelOpen, Data(u32), ChannelClosed, Disconnected, Failed }
 
-/// One RAM-only peer. ChannelOpen means the SDK verified this connection
+/// One ephemeral peer. ChannelOpen means the SDK verified this connection
 /// and admitted an authenticated CoC. Only the USB operator can confirm it.
 pub service Peripheral {
     fn advertise(revision: u32, deadline_ms: u64, mut peer: [u8]) -> Start

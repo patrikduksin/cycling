@@ -93,7 +93,7 @@ impl Drop for Peer {
     }
 }
 
-fn sync(mut peer: Peer, expected: Option<&[u8]>) {
+fn sync(mut peer: Peer, expected: Option<&[u8]>, card: bool) {
     let revision = if peer.radio {
         serde_json::from_value(peer.reply()["revision"].clone()).unwrap()
     } else {
@@ -123,6 +123,8 @@ fn sync(mut peer: Peer, expected: Option<&[u8]>) {
             fit == usb,
             "the BLE download differs from the USB reference"
         );
+    } else if card {
+        assert_eq!(name, "ride3-1700000000");
     } else {
         assert_eq!(name, "ride1-1700000000");
     }
@@ -132,19 +134,33 @@ fn sync(mut peer: Peer, expected: Option<&[u8]>) {
     phone.pass();
     assert_eq!(phone.channels(), 1);
     assert_eq!(phone.uploads().len(), 1);
-    assert_eq!(
-        phone.bike.blood.as_ref().unwrap().statuses,
-        [204, 200, 200, 204],
-        "clock, activity list, FIT, receipt"
-    );
+    let statuses = &phone.bike.blood.as_ref().unwrap().statuses;
+    if card {
+        assert_eq!(statuses, &[204, 200, 200], "eMMC rides need no RAM receipt");
+    } else {
+        assert_eq!(
+            statuses,
+            &[204, 200, 200, 204],
+            "clock, activity list, FIT, receipt"
+        );
+    }
 }
 
 #[test]
 #[ignore = "packages/firmware/blood/check --companion builds the native simulator"]
 fn sync_a_blood_ride() {
-    let mut command = Command::new(std::env::var_os("BLOOD_SIM").expect("BLOOD_SIM"));
+    let sim = std::env::var_os("BLOOD_SIM").expect("BLOOD_SIM");
+    let mut command = Command::new(&sim);
     command.args(["../../firmware/blood/scenarios/ride.trace", "--phone"]);
-    sync(Peer::open(&mut command, false), None);
+    sync(Peer::open(&mut command, false), None, false);
+    let mut command = Command::new(&sim);
+    command.args([
+        "../../firmware/blood/scenarios/card.trace",
+        "--card",
+        "@demo",
+        "--phone",
+    ]);
+    sync(Peer::open(&mut command, false), None, true);
 }
 
 #[test]
@@ -157,8 +173,12 @@ fn sync_c606() {
     command
         .current_dir("../../..")
         .args(["dev", "ble-http", "--usb-pair", "--companion"]);
+    let card = std::env::var_os("BLOOD_C606_CARD").is_some_and(|s| s == "true");
+    if card {
+        command.arg("--card");
+    }
     if let Some(mtu) = std::env::var_os("BLOOD_C606_MTU") {
         command.arg("--mtu").arg(mtu);
     }
-    sync(Peer::open(&mut command, true), Some(&fit));
+    sync(Peer::open(&mut command, true), Some(&fit), card);
 }

@@ -112,6 +112,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         "TOUCH" => .{ data: "ready=${device.touch_ok} transport_errors=${device.touch_bus_errors} invalid=${device.touch_errors} code=${device.code} count=${device.count} end=${device.end}" },
         "CARD" => card(device.app.on_card()),
         "FIT CHECK" | "CARD FIT" => fit(device.app, device.product, text == "CARD FIT"),
+        "CARD RECORD" | "CARD RECOVER" if device.phone.active() => .{ status: "BUSY", data: "phone active" },
         "CARD RECORD" => {
             if !vana.card.Access.writable() { return .{ status: "ERROR", data: "card=readonly" } }
             device.app.attach_card() catch { e => return .{ status: "ERROR", data: "storage=$e" } }

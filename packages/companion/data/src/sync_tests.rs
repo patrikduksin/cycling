@@ -977,6 +977,58 @@ fn an_account_change_during_a_pull_does_not_redirect_the_ride() {
 }
 
 #[test]
+fn an_upgrade_replaces_a_corrupt_fit_before_sending_its_pending_receipt() {
+    let mut phone = Phone::new(two_rides(), true);
+    let mut bytes = phone.bike.rides[0].fit.clone();
+    let crc = u16::from_le_bytes(bytes[bytes.len() - 2..].try_into().unwrap());
+    let earlier = json!({
+        "acked": phone.bike.revision,
+        "rides": {"ride16-1795400000": {
+            "state": "kept", "id": "i0-16", "uploaded": false,
+            "confirm": {"receipt": 7, "crc": crc}
+        }}
+    });
+    bytes[20] ^= 1;
+    phone.files.insert(MANIFEST.into(), earlier.to_string().into_bytes());
+    phone.files.insert(RIDE16.into(), bytes);
+    phone.bike.cut_fit = true;
+    phone.near().pass();
+    assert_eq!(phone.heard("POST /api/synced"), 0);
+    assert_eq!(phone.heard("GET /api/activities/i0-16.fit"), 1);
+    assert!(!phone.posts.contains(&RIDE16.to_owned()));
+
+    phone.relaunch();
+    phone.bike.cut_fit = false;
+    phone.later(BACKOFF_MS[0]).pass();
+    assert_eq!(phone.files[RIDE16], phone.bike.rides[0].fit);
+    assert_eq!(phone.heard("POST /api/synced"), 1);
+    assert!(phone.posts.contains(&RIDE16.to_owned()));
+}
+
+#[test]
+fn a_missing_or_different_fit_cannot_confirm_a_previous_export() {
+    for replacement in [None, Some(fit(3000, 42))] {
+        let mut phone = Phone::new(two_rides(), true);
+        phone.bike.confirm_status = Some("503 Service Unavailable");
+        phone.near().pass();
+        phone.files.remove(RIDE16);
+        if let Some(bytes) = replacement {
+            phone.files.insert(RIDE16.into(), bytes);
+        }
+        phone.bike.confirm_status = None;
+        phone.relaunch();
+        phone.settle("account", &[Value::str(ALEX)]);
+        let posts = phone.posts.len();
+        phone.later(BACKOFF_MS[0]).pass();
+        assert_eq!(phone.heard("GET /api/activities/i0-16.fit"), 2);
+        assert_eq!(phone.files[RIDE16], phone.bike.rides[0].fit);
+        assert_eq!(phone.heard("POST /api/synced"), 2);
+        assert_eq!(phone.posts.len(), posts);
+        assert_eq!(phone.manifest().rides["ride16-1795400000"].owner(), Some("sam"));
+    }
+}
+
+#[test]
 fn a_legacy_upload_receipt_cannot_skip_a_fit_or_claim_it_for_a_second_rider() {
     let mut phone = Phone::new(Bike::default(), false);
     let earlier = json!({

@@ -375,6 +375,7 @@ impl Vana {
             Step::Ack(revision) => native(json!({ "op": "ack", "revision": revision })),
             Step::ListRides => self.exchange("GET", "/api/activities", &[], 0, 15_000)?,
             Step::Ride(RideWork::Pull { ride, .. }) => self.exchange("GET", &format!("/api/activities/{}.fit", ride.id), &[], 0, FIT_TIMEOUT_MS)?,
+            Step::Ride(RideWork::Check { name, .. }) => storage("fs.readFile", json!({ "path": ride_file(name) })),
             Step::Ride(RideWork::Confirm { id, receipt: r, .. }) => {
                 self.exchange("POST", &format!("/api/synced?activity={id}&receipt={}&crc={}", r.receipt, r.crc), &[], 0, 15_000)?
             }
@@ -540,6 +541,22 @@ impl Vana {
                 let at = job.device_end();
                 for (i, w) in last.into_iter().enumerate() {
                     job.steps.insert(at + i, Step::Ride(w));
+                }
+            }
+            Step::Ride(RideWork::Check { ride, name, receipt }) => {
+                let crc = storage_reply(outcome).ok()
+                    .and_then(|v| B64.decode(v["base64"].as_str()?).ok())
+                    .and_then(|bytes| fit_crc(&bytes).ok());
+                if crc == Some(receipt.crc) {
+                    then.push(Step::Ride(RideWork::Confirm { id: ride.id, name, receipt }));
+                } else {
+                    let manifest = self.manifest();
+                    let owner = manifest.rides.get(&name).and_then(RideEntry::owner).map(str::to_owned);
+                    let backoff = Backoff { fault: Fault::Download, why: "invalid local FIT".into(), attempts: 0, next_ms: 0.0 };
+                    manifest.rides.insert(name.clone(), RideEntry::Waiting { owner, backoff });
+                    self.companion.link.progress(|r| r.total += 1);
+                    then.push(Step::Save);
+                    then.push(Step::Ride(RideWork::Pull { ride, name }));
                 }
             }
             Step::Ride(RideWork::Pull { ride, name }) => {

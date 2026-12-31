@@ -207,6 +207,7 @@ impl Landing {
 pub enum RideWork {
     /// Download its FIT file and keep it under `name`.
     Pull { ride: Listed, name: String },
+    Check { ride: Listed, name: String, receipt: Receipt },
     Confirm { id: String, name: String, receipt: Receipt },
 }
 
@@ -256,7 +257,7 @@ impl Manifest {
             match self.rides.get(&name) {
                 None => pulls.push(pull),
                 Some(RideEntry::Kept { confirm: Some(r), retry, .. }) if retry.as_ref().is_none_or(|b| b.due(now_ms)) => {
-                    confirms.push(RideWork::Confirm { id: l.id.clone(), name, receipt: *r })
+                    confirms.push(RideWork::Check { ride: l.clone(), name, receipt: *r })
                 }
                 Some(entry) => match entry.pull_retry() {
                     Some(b) if b.fault == Fault::Cut && (shown || b.due(now_ms)) => last.push(pull),
@@ -297,7 +298,9 @@ impl Manifest {
     /// A waiting ride's backoff has ended, or one a wake cut short waits
     /// and the app is on screen.
     pub fn due(&self, now_ms: f64, shown: bool) -> bool {
-        self.waiting_ride().is_some_and(|b| b.due(now_ms)) || (shown && self.cut_ride())
+        self.waiting_ride().is_some_and(|b| b.due(now_ms))
+            || (shown && self.cut_ride())
+            || self.rides.values().any(|r| matches!(r, RideEntry::Kept { confirm: Some(_), retry: None, .. }))
     }
 
     /// A ride a wake cut short waits for the app.

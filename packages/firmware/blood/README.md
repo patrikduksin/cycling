@@ -14,8 +14,9 @@ then exercises the simulator and the existing phone page's FIT reader.
 recorded samples, then checks a card made by Rust's course and workout writers.
 Add `--companion` to run a sync pass with the iPhone app's
 Rust code against both RAM and card journals. This fetches the pinned
-Exact SDK on first use. Omit both flags for a Blood-only edit. These
-checks run locally and require no board, radio, or cloud account.
+Exact SDK on first use. Add `--firmware` to build both C606 profiles
+and check Xtensa stack frames. Omit all flags for a Blood-only edit.
+These checks run locally and require no board, radio, or cloud account.
 
 ## Replay an edit
 
@@ -141,7 +142,7 @@ temporary copy, times five runs per case and verifies that reverting a
 linker flag restores the original image. These commands run offline
 once the toolchain and packages are cached. They never access a device.
 
-Run the frame guard separately from the repository root in the Rust shell.
+To check an existing image, run the frame guard from the repository root.
 
 ```sh
 nix develop -c cargo dev stack-frames --blood .local/blood/release/c606-firmware.elf

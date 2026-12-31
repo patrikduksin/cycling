@@ -85,6 +85,25 @@ test('independent processes replay the same frames, labels and ride state', asyn
   expect(ble.at(-1)).toMatchObject({ phase: 'done', distance_mm: distanceAt(4272, 10, 990), rides: 1 })
 })
 
+test('data pages warn after a sustained departure and clear stale or rejoined guidance', async () => {
+  const rows = await replay('guidance')
+  const signs = rows.map(({ at_ms, page, labels }) => {
+    const text = labels.map(label => label.text)
+    expect(text).toContain('RAM ONLY')
+    return [at_ms, page, ...text.filter(value => ['TURN RIGHT', 'OFF COURSE', 'NO FIX'].includes(value))]
+  })
+  expect(signs).toEqual([
+    [500, 'main', 'TURN RIGHT'],
+    [5990, 'main', 'TURN RIGHT'],
+    [6000, 'main', 'OFF COURSE'],
+    [6300, 'detail', 'OFF COURSE'],
+    [8100, 'detail', 'NO FIX'],
+    [8200, 'detail', 'OFF COURSE'],
+    [8300, 'detail', 'TURN RIGHT'],
+    [8400, 'detail', 'NO FIX'],
+  ])
+})
+
 test('one frame per JSON row, even when two snapshots have the same clock', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'vana-frames-'))
   try {

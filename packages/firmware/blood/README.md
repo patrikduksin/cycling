@@ -55,6 +55,7 @@ the intervening downtime.
 | Physical buttons, holds and debounce | [Companion switches](scenarios/switches.trace) |
 | Charging, low battery and discharge estimates | [Battery](scenarios/battery.trace) |
 | GPS, course cues, and workouts | [Course](scenarios/course.trace) and [workout](scenarios/workout.trace) |
+| Turns, off-course warnings, stale fixes and rejoining on ride data pages | [Guidance](scenarios/guidance.trace) |
 | Companion UART loss, CRC errors, and wheel rollover | [Synthetic packets](scenarios/companion.trace) |
 | BLE heart rate and wheel counters | [Notifications at ATT MTU 23](scenarios/ble.trace) |
 | Climbing, descending, and stale pressure | [Barometer and altitude](scenarios/altitude.trace) |

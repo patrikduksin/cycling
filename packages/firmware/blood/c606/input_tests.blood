@@ -49,10 +49,14 @@ test "touch stops at the first bus failure and exposes only acknowledged reports
     }
 }
 
-test "button roles follow the supplied IDs and ignore unknown buttons" {
-    let buttons = Buttons { back: 2, act: 1, next: 0 }
-    assert button(buttons, 2) is .Some(.Button(.Back))
-    assert button(buttons, 1) is .Some(.Button(.Act))
-    assert button(buttons, 0) is .Some(.Button(.Move))
-    assert button(buttons, 3) is .None
+test "the manifest assigns USB and physical roles including the emergency hold" {
+    let buttons = vana.companion.SwitchMap { back: 2, act: 1, next: 0 }
+    let app = vana.app.App.empty(buttons)
+    assert buttons.role(2) == .Some(.Back)
+    assert buttons.role(3).is_none()
+    assert app.companion(0, .Button { id: 1, code: 1 }) is .Drive(.Button(.Act))
+    for i in 0..40 {
+        assert app.companion(i * 250, .Button { id: 2, code: 4 }) is .Idle
+    }
+    assert app.companion(10000, .Button { id: 2, code: 4 }) is .Restart
 }

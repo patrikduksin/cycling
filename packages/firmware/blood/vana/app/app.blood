@@ -49,6 +49,8 @@ pub struct App {
     priv light: bool = false,
     priv page: Page = .Main,
     priv controls: Controls = Controls {},
+    priv switches: vana.companion.Switches,
+    priv hold: vana.companion.HoldReboot,
     priv wheel_mm: u16 = 2136,
     priv course: vana.course.Course,
     priv training: vana.workout.Workout,
@@ -56,9 +58,10 @@ pub struct App {
     priv last_ms: u64 = 0,
 }
 
-pub fn App.empty() -> App {
+pub fn App.empty(buttons: vana.companion.SwitchMap = vana.companion.C606_SWITCHES) -> App {
     App {
         ride: vana.ride.Ride.new(), journal: Journal.empty(), sensors: vana.sensors.Sensors.new(),
+        switches: vana.companion.Switches.new(buttons), hold: vana.companion.HoldReboot.new(buttons.back),
         course: vana.course.Course.new(), training: vana.workout.Workout.new(),
     }
 }
@@ -169,6 +172,8 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
             .Pressure(value) => app.pressure = value.map { move p => (now, p) },
             .Ambient(value) => app.ambient = value.map { move light => (now, light) },
             .Loss => {
+                app.switches.loss(now)
+                app.hold.loss()
                 app.pressure = .None
                 app.ambient = .None
             },

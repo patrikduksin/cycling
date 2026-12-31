@@ -47,6 +47,7 @@ Use the existing `cargo dev terminal`. These commands apply to the Blood image.
 | --- | --- |
 | `INFO`, `FITTED`, `STATUS` | Slot and revision, manifest, and resource counters. Stack and heap values are bytes. Frame times are microseconds. |
 | `SETTINGS`, `TOUCH`, `GPS`, `COMPANION` | Read-only preferences, touch transport, GNSS parser, and companion startup. |
+| `BATTERY` | Level, millivolts, power and charging state, freshness, and estimated minutes left after sustained discharge. |
 | `SENSORS` | Current pressure, temperature, altitude, and ambient light, with freshness. The recorder smooths altitude and calculates grade from the pressure change over at least 30 m. |
 | `ACTIVITY`, `VANA ACT`, `VANA MOVE`, `VANA BACK` | Wake the screen or inject a button event. The first press after dimming wakes the screen. |
 | `TIME SET <unix_seconds>` | Set the clock for a dated test ride when GNSS has no fix. |
@@ -55,6 +56,9 @@ Use the existing `cargo dev terminal`. These commands apply to the Blood image.
 | `RIDE STATUS`, `CARD`, `CARD CHECK` | Show the current recorder, read the RIDES catalog, or check the journal and card write readiness. |
 | `FIT CHECK`, `CARD FIT` | Encode the latest complete RAM or eMMC ride on the C606. Return byte and sample counts, the FIT trailer, the CRC32 over the whole file, and elapsed microseconds. |
 | `RESTART` | Reboot after the reply. RAM recordings and uncommitted samples are lost. |
+
+Holding the physical Back button for ten seconds also restarts the board.
+A release, a one-second gap between held reports or a UART loss interrupts the hold.
 
 Use `cargo dev devices --check` to compare the app with its manifest.
 `cargo dev screenshot .local/frame.png` reads pixels submitted to the panel.
@@ -104,9 +108,10 @@ closed ride. For a finished RAM ride use `internal/rides/` in both export
 commands and `--c606=FILE.fit` in the check. Set `BLOOD_C606_MTU=23` to
 exercise small L2CAP receive packets. This does not set the ATT MTU.
 
-The check invokes `cargo dev ble-http --usb-pair --companion`. It opens
-one ride for sync over USB, authenticates the temporary peer using numeric comparison
-and removes the pairing when the process finishes. The device accepts one
+The check invokes `cargo dev ble-http --usb-pair --companion`. It uses USB
+to select one ride and approve numeric comparison for the temporary peer.
+File bytes cross the authenticated Bluetooth link. The tool removes the
+pairing when the process finishes. The device accepts one
 attempt per boot. Approval expires after 60 seconds. The approved session
 closes within four minutes of opening. `PHONE STATUS` reports state,
 bytes received, revision notifications and minimum free host stack.

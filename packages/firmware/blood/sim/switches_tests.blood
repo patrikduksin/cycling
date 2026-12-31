@@ -85,6 +85,24 @@ test "RX LOSS cancels held state so post-loss repeats cannot pause or finish a r
     }
 }
 
+test "only ten continuous seconds of holding Back reboot into the same recovery as BOOT" {
+    let held = switch_hex(0, 4)
+    for interruption in ["", "5000 RX LOSS\n", "5000 RX a50c6ff104104900000000000480ae05\n"] {
+        let trace: str = "0 ACT\n"
+        for i in 0..=40 {
+            let at = i * 250
+            if at == 5000 { trace = "$trace$interruption" }
+            trace = "$trace$at RX $held\n"
+        }
+        provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+            let app = vana.app.App.empty()
+            let _ = replay(mut app, trace)?
+            let expected: vana.ride.Phase = if interruption.is_empty() { .Paused } else { .Recording }
+            assert app.summary().phase == expected
+        }
+    }
+}
+
 test "deliberate ACT, BACK and MOVE commands remain unfiltered" {
     provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
         let app = vana.app.App.empty()

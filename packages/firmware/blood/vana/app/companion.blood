@@ -1,25 +1,31 @@
 namespace vana.app
 
-/// Apply side readings before the event that drives the ride. Only the board
-/// can map a physical button id to an action.
-pub fn App.companion(mut app: App, now: u64, event: vana.companion.Event) -> Option<Event> {
+@derive(Copy)
+pub enum Delivery { Idle, Drive(Event), Restart }
+
+/// Check the emergency hold before wake, debounce or transfer suppression.
+pub fn App.companion(mut app: App, now: u64, event: vana.companion.Event) -> Delivery {
     match event {
-        .Button { .. } => .None,
-        .PowerStatus { status } => .Some(.Battery(.Power(status))),
-        .Battery { percent, millivolts } => .Some(.Battery(.Level { percent, millivolts: .Some(millivolts) })),
+        .Button { id, code } => {
+            if app.hold.report(now, id, code) { return .Restart }
+            let .Some(action) = app.switches.report(now, id, code) else { return .Idle }
+            .Drive(.Button(action))
+        },
+        .PowerStatus { status } => .Drive(.Battery(.Power(status))),
+        .Battery { percent, millivolts } => .Drive(.Battery(.Level { percent, millivolts: .Some(millivolts) })),
         .Sensor(report) => {
             let _ = app.input(now, .Sensor(report))
-            .None
+            .Idle
         },
-        .Heart { bpm } => .Some(.Heart(bpm.to_u16())),
+        .Heart { bpm } => .Drive(.Heart(bpm.to_u16())),
         .Power { watts, cadence_rpm } => {
             if cadence_rpm is .Some(rpm) { let _ = app.input(now, .Cadence(rpm.to_u16())) }
-            .Some(.Power(watts))
+            .Drive(.Power(watts))
         },
         .Wheel { count, ticks, cadence_rpm } => {
             if cadence_rpm is .Some(rpm) { let _ = app.input(now, .Cadence(rpm)) }
-            .Some(.Revolution { count, ticks })
+            .Drive(.Revolution { count, ticks })
         },
-        .Cadence { rpm } => .Some(.Cadence(rpm)),
+        .Cadence { rpm } => .Drive(.Cadence(rpm)),
     }
 }

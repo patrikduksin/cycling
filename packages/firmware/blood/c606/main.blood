@@ -5,7 +5,6 @@ priv struct Device {
     lines: vana.console.Lines,
     transfer: vana.transfer.Session,
     link: vana.companion.Link,
-    switches: vana.companion.Switches,
     scan: vana.ble.Scan,
     phone: vana.phone.Sync,
     phone_card: Option<vana.card.Catalog> = .None,
@@ -15,7 +14,7 @@ priv struct Device {
     backlight: u8 = 0,
     harness: vana.harness.Harness,
     ports: u32,
-    buttons: Buttons,
+    buttons: vana.companion.SwitchMap,
     touch_ok: bool,
     panel: u32,
     next_frame: u64 = 0,
@@ -95,11 +94,11 @@ pub fn run(back: u8, next: u8, act: u8) -> u32 {
         let frame = vana.ui.WIDTH * vana.ui.HEIGHT * 2
         let capture = block >= frame + 1024
         let slots: u32 = if block >= frame + (2048 + 16) * 256 + 4096 { 2048 } else { 0 }
-        run_device(capture, slots, Buttons { back, next, act })
+        run_device(capture, slots, .{ back, next, act })
     }
 }
 
-priv fn run_device(capture: bool, slots: u32, buttons: Buttons) -> u32 needs { Board, Ble, Phone, Wifi, Sdmmc } {
+priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap) -> u32 needs { Board, Ble, Phone, Wifi, Sdmmc } {
     let packets: u32 = if slots == 0 { 0 } else { 16 }
     provide { vana.app.Ram(slots), vana.app.Drives, Panel, vana.panel.Driver, vana.app.Snapshot(capture),
               Configuration, TouchPort, Card, vana.card.Emmc, Observer, NimBLE, vana.phone.Buffered(packets),
@@ -108,7 +107,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: Buttons) -> u32 needs { B
         let touch_ok = open_touch()
         let ports = Board.open_ports()
         let device = Device {
-            app: vana.app.App.empty(),
+            app: vana.app.App.empty(buttons),
             scan: vana.ble.Scan.new(),
             phone: vana.phone.Sync.new(),
             product: product(),
@@ -116,7 +115,6 @@ priv fn run_device(capture: bool, slots: u32, buttons: Buttons) -> u32 needs { B
             lines: vana.console.Lines.new(),
             transfer: vana.transfer.Session.new(),
             link: vana.companion.Link.new(uptime_us() / 1000),
-            switches: vana.companion.Switches.new(.{ back: buttons.back, next: buttons.next, act: buttons.act }),
             settings: vana.preferences.load(),
             harness: vana.harness.Harness.new(Board.random(), capture),
             ports, buttons, touch_ok, panel,
@@ -133,7 +131,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: Buttons) -> u32 needs { B
                 device.usb_errors = device.usb_errors.saturating_add(1)
             }
             if device.harness.take_button(now) is .Some(id) {
-                if button(device.buttons, id) is .Some(event) { drive(mut device, now, event) }
+                if device.buttons.role(id) is .Some(action) { drive(mut device, now, .Button(action)) }
             }
             drive(mut device, now, .Tick)
             let after_input = uptime_us() / 1000

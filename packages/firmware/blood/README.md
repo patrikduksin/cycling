@@ -50,6 +50,8 @@ the intervening downtime.
 | A torn body, commit, or lost reply | [Recovery](scenarios/recovery.trace) with `FAIL BODY`, `FAIL COMMIT`, or `FAIL ACK` |
 | An interrupted eMMC ride | [Card](scenarios/card.trace) with `--card @demo --save-card "$out/card.img"` |
 | Touch and wake | [Touch](scenarios/touch.trace) |
+| Physical buttons, holds and debounce | [Companion switches](scenarios/switches.trace) |
+| Charging, low battery and discharge estimates | [Battery](scenarios/battery.trace) |
 | GPS, course cues, and workouts | [Course](scenarios/course.trace) and [workout](scenarios/workout.trace) |
 | Companion UART loss, CRC errors, and wheel rollover | [Synthetic packets](scenarios/companion.trace) |
 | BLE heart rate and wheel counters | [Notifications at ATT MTU 23](scenarios/ble.trace) |
@@ -58,7 +60,9 @@ the intervening downtime.
 For parser tests, `RX <hex>` feeds one chunk to the companion link.
 Split a packet across lines or use `RX LOSS` to interrupt it. Use
 `NMEA <sentence>` for a GNSS line including its checksum. Simulate
-buttons by role with `ACT`, `MOVE`, or `BACK`. The C606 maps physical IDs.
+buttons by role with `ACT`, `MOVE`, or `BACK`. Use raw switch packets to
+exercise the hardware debounce and emergency hold. Ten seconds of continuous
+held reports for Back have the same effect as `BOOT` in the simulator.
 
 Use `--load "$out/ride.bin"` to replay raw RIDE slots. Use
 `--card "$out/card.img"` to reopen a small card image. Only `--save-card`

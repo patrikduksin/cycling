@@ -11,11 +11,13 @@ pub service Write {
 pub struct Log {
     priv scan: Replay,
     priv saved: Checkpoint,
+    priv checked: u32,
+    // CRC32 over a sealed sector has the same residue for every record.
     priv target: Option<u32>,
     priv stopped: bool = false,
 }
 
-/// Read only. Require both replicas, the whole ring and a clean tail.
+/// Read only. At most 79 reads including the checkpoint boundary and tail.
 pub fn Log.open() -> Log needs { Blocks } fails { Error } { mount(true)? }
 
 pub fn Log.next_ride_id(log: Log) -> u32 { log.scan.next_id }
@@ -54,6 +56,21 @@ priv fn reusable(b: [u8], store: u64) -> bool {
     !(b[4] == 3 && b[5] == 2 && std.bytes.load_u16_le(b, 6) == 256)
 }
 
+// Rust clear changes stores and advances the checkpoint sequence by RING + 1.
+// Records carry the preceding checkpoint sequence, never the generation.
+priv fn check_free(b: [u8], index: u32, current: Epoch, saved: Checkpoint) fails { Error } {
+    if reusable(b, current.store) { return }
+    let store = std.bytes.load_u64_le(b, 8)
+    let sequence = std.bytes.load_u64_le(b, 24)
+    if current.generation <= 1 || store == 0 || store == current.store
+        || sequence <= RING || sequence >= saved.sequence - RING
+        || !belongs(b, store) || !zero(b[288..508]) { fail .Corrupt }
+    let entry = payload(b, index)?
+    let slot: [u8; 256] = [0; 256]
+    if entry.ride_id == 0 || entry.sequence > index || (entry.kind == .Start) != (entry.sequence == 0)
+        || !vana.record.encode(entry, mut slot) || slot[0..252] != b[32..284] { fail .Corrupt }
+}
+
 priv fn header(mut b: [u8], store: u64, index: u64, aux: u64, kind: u8, size: u16) {
     std.slice.fill(mut b, 0)
     let _ = std.slice.copy_bytes(mut b[0..4], b"SLOG")
@@ -88,14 +105,35 @@ priv fn save(scan: Replay, previous: Checkpoint) -> Checkpoint needs { Blocks, W
     Checkpoint { sequence, head: scan.catalog.slots }
 }
 
+// Only explicit recovery walks the open ride. The raw scanner checks pause
+// transitions that the Rust catalog omits. Replay rebuilds its sample totals.
+priv fn check_open(scan: Replay, saved: Checkpoint, end: vana.record.Entry, mut b: [u8]) needs { Blocks } fails { Error } {
+    let .Some(ride) = scan.catalog.open else { fail .Corrupt }
+    let first = scan.catalog.slots - scan.sequence
+    let actual = scan.clone()
+    actual.catalog.open = .None
+    actual.next_id = ride.ride_id
+    let raw = vana.record.Scanner.new()
+    for i in first.to_u64()..scan.catalog.slots.to_u64() {
+        let .Some(entry) = record(scan.catalog, i.to_u32(), mut b)? else { fail .Corrupt }
+        let sequence = std.bytes.load_u64_le(b, 24)
+        if sequence <= RING || sequence > saved.sequence || (sequence == saved.sequence) != (i >= saved.head.to_u64())
+            || !zero(b[288..508]) || entry.sequence.to_u64() != i - first.to_u64()
+            || !raw.accept(b[32..288]) { fail .Corrupt }
+        accept(mut actual, entry)?
+    }
+    let .Some(open) = raw.open() else { fail .Corrupt }
+    if open.terminal() != end || actual.catalog.open != scan.catalog.open || actual.sampled_ms != scan.sampled_ms
+        || actual.totals != scan.totals { fail .Corrupt }
+}
+
 /// One record and its due checkpoints. A cut can leave one overdue at
 /// mount. Set the stop latch before any IO, including that checkpoint.
 pub fn Log.append(mut log: Log, entry: vana.record.Entry) needs { Blocks, Write } fails { Error } {
     if log.stopped { fail .Corrupt }
     log.stopped = true
     let index = log.slots()
-    let terminal = entry.kind == .Finish || entry.kind == .Recovered || entry.kind == .Full
-    if index >= log.capacity() || (!terminal && log.capacity() - index == 1)
+    if index >= log.capacity() || (!terminal(entry.kind) && log.capacity() - index == 1)
         || log.saved.sequence > std.u64.MAX - 2 { fail .Range }
 
     let at = log.scan.catalog.data + index
@@ -106,13 +144,24 @@ pub fn Log.append(mut log: Log, entry: vana.record.Entry) needs { Blocks, Write 
     let current = epoch(rides, true, mut b)?
     if current.store != log.scan.catalog.store || current.capacity != log.capacity()
         || current.generation != log.scan.catalog.generation { fail .Corrupt }
+    if entry.kind == .Recovered { check_open(log.scan, log.saved, entry, mut b)? }
     Blocks.read(at, mut b)?
-    if !reusable(b, current.store) || log.target != .Some(std.hash.crc32(b)) { fail .Corrupt }
+    check_free(b, index, current, log.saved)?
+    if log.target != .Some(std.hash.crc32c(b)) { fail .Corrupt }
     let following: Option<u32> = .None
     if index + 1 < log.capacity() {
         Blocks.read(at + 1, mut b)?
-        if !reusable(b, current.store) { fail .Corrupt }
-        following = .Some(std.hash.crc32(b))
+        check_free(b, index + 1, current, log.saved)?
+        following = .Some(std.hash.crc32c(b))
+    }
+    // A checkpoint shifts the next mount's probe. Prove the newly exposed
+    // sectors now, including the checkpoint after a recovery terminal.
+    let end = index + (if terminal(entry.kind) { 1 } else { 2 })
+    let reach = std.num.min(log.capacity(), end.saturating_add(2 * REPLAY))
+    while log.checked < reach {
+        Blocks.read(log.scan.catalog.data + log.checked, mut b)?
+        check_free(b, log.checked, current, log.saved)?
+        log.checked += 1
     }
     let overdue = index - log.saved.head == REPLAY
         || (index != log.saved.head && log.scan.catalog.open.is_none())
@@ -125,7 +174,7 @@ pub fn Log.append(mut log: Log, entry: vana.record.Entry) needs { Blocks, Write 
     let saved = log.saved
     if overdue { saved = save(log.scan, saved)? }
     publish(at, mut b)?
-    if terminal || next.catalog.slots - saved.head == REPLAY { saved = save(next, saved)? }
+    if terminal(entry.kind) || next.catalog.slots - saved.head == REPLAY { saved = save(next, saved)? }
     log.saved = saved
     log.scan = next
     log.target = following

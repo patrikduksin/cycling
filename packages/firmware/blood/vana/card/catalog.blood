@@ -10,7 +10,7 @@ pub struct Summary {
     pub gap: bool = false,
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct Totals {
     priv first_utc_ms: Option<u64> = .None,
     priv gps: u32 = 0,
@@ -121,6 +121,10 @@ priv fn resume(b: [u8], data: u32, current: Epoch, head: u32, strict: bool) -> R
     scan
 }
 
+priv fn terminal(kind: vana.record.Kind) -> bool {
+    kind == .Finish || kind == .Recovered || kind == .Full
+}
+
 priv fn accept(mut scan: Replay, entry: vana.record.Entry) fails { Error } {
     if entry.kind == .Start {
         if scan.catalog.open.is_some() || entry.sequence != 0 || entry.ride_id != scan.next_id {
@@ -154,7 +158,7 @@ priv fn accept(mut scan: Replay, entry: vana.record.Entry) fails { Error } {
         ride.active_ms = sample.active_ms
     }
     ride.active_ms = entry.active_ms
-    if entry.kind == .Finish || entry.kind == .Recovered || entry.kind == .Full {
+    if terminal(entry.kind) {
         ride.recovered = entry.kind == .Recovered
         ride.full = entry.kind == .Full
         let at = std.num.min(scan.catalog.rides, 3).to_u64() * 72

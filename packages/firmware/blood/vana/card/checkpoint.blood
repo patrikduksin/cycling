@@ -1,6 +1,6 @@
 namespace vana.card
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct Average {
     priv count: u32 = 0,
     priv sum: u64 = 0,

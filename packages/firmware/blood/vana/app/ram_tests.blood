@@ -1,0 +1,16 @@
+namespace vana.app
+
+test "a rejected rewrite of one slot cannot partially clear its earlier bytes" {
+    provide { Ram(2048) } {
+        let slot: [u8; 256] = [0; 256]
+        Slots.program(2047, 253, [245, 128, 42])?
+        assert (try Slots.program(2047, 253, [1, 255, 0])) == .Err(.Write)
+        assert (try Slots.program(2047, 255, [0, 0])) == .Err(.Write)
+        assert (try Slots.program(2048, 0, [0])) == .Err(.Write)
+        assert (try Slots.read(2048, mut slot)) == .Err(.Read)
+        Slots.read(2047, mut slot)?
+        assert slot[252] == 255 && slot[253] == 245 && slot[254] == 128 && slot[255] == 42
+        Slots.read(0, mut slot)?
+        assert slot == [255; 256]
+    }
+}

@@ -1,7 +1,7 @@
 namespace sim
 
 test "a card ride appends to Rust's closed journal and survives a clean mount" {
-    provide { Memory(100), CardImage, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+    provide { vana.app.Ram(100), Interruptions, CardImage, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
         let before = fixtures.card()
         assert Image.load(before)
         let app = vana.app.App.empty()
@@ -26,7 +26,7 @@ test "a card ride appends to Rust's closed journal and survives a clean mount" {
 }
 
 test "only explicit recovery closes an interrupted card ride, and only once" {
-    provide { Memory(100), CardImage, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+    provide { vana.app.Ram(100), Interruptions, CardImage, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
         assert Image.load(fixtures.card())
         let app = vana.app.App.empty()
         let _ = replay(mut app, "0 CARD RECORD\n0 ACT\n4000 TICK\n4200 BOOT\n")?
@@ -44,7 +44,7 @@ test "only explicit recovery closes an interrupted card ride, and only once" {
 }
 
 test "a hidden current record or damaged container blocks a write even at the edge of the probe" {
-    provide { Memory(100), CardImage } {
+    provide { vana.app.Ram(100), Interruptions, CardImage } {
         for offset in [0u64, 29, 30, 61] {
             let bytes = fixtures.card()
             let at = (25 + offset) * 512

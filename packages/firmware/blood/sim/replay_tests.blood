@@ -12,7 +12,7 @@ priv fn started() -> vana.app.App needs { vana.app.Slots, vana.app.Storage } fai
 }
 
 test "a commit with no acknowledgement must not run twice" {
-    provide { Memory(16), vana.app.Storage.Ram } {
+    provide { vana.app.Ram(16), Interruptions, vana.app.Storage.Ram } {
         let app = vana.app.App.mount(0)?
         Media.fault(.LostReply)
         step(mut app, 0, .Button(.Act))
@@ -32,7 +32,7 @@ test "a commit with no acknowledgement must not run twice" {
 
 test "torn slots cost space without exposing uncommitted riding time" {
     for fault in [Fault.Body, Fault.Commit] {
-        provide { Memory(16), vana.app.Storage.Ram } {
+        provide { vana.app.Ram(16), Interruptions, vana.app.Storage.Ram } {
             let app = started()?
             for i in 1..5 { step(mut app, i * 1000, .Tick) }
             assert app.used() == 2
@@ -53,7 +53,7 @@ test "torn slots cost space without exposing uncommitted riding time" {
 }
 
 test "resuming an interrupted stretch journals its stop at the last durable instant" {
-    provide { Memory(12), vana.app.Storage.Ram } {
+    provide { vana.app.Ram(12), Interruptions, vana.app.Storage.Ram } {
         let app = vana.app.App.mount(0)?
         step(mut app, 0, .Clock(1700000000000))
         step(mut app, 0, .Button(.Act))
@@ -78,7 +78,7 @@ test "resuming an interrupted stretch journals its stop at the last durable inst
 }
 
 test "a late date after resume accounts for powered off time only once" {
-    provide { Memory(12), vana.app.Storage.Ram } {
+    provide { vana.app.Ram(12), Interruptions, vana.app.Storage.Ram } {
         let app = vana.app.App.mount(0)?
         step(mut app, 0, .Clock(1700000000000))
         step(mut app, 0, .Button(.Act))
@@ -100,7 +100,7 @@ test "a late date after resume accounts for powered off time only once" {
 
 test "speed at the last stored sample carries to pause unless a pending lap takes a new one" {
     for lap in [false, true] {
-        provide { Memory(8), vana.app.Storage.Ram } {
+        provide { vana.app.Ram(8), Interruptions, vana.app.Storage.Ram } {
             let app = vana.app.App.mount(0)?
             step(mut app, 0, .Speed(.Measured(.Wheel, 10000)))
             step(mut app, 0, .Button(.Act))
@@ -118,7 +118,7 @@ test "speed at the last stored sample carries to pause unless a pending lap take
 }
 
 test "initial and deferred ride samples use the recorded speed and active interval" {
-    provide { Memory(16), vana.app.Storage.Ram } {
+    provide { vana.app.Ram(16), Interruptions, vana.app.Storage.Ram } {
         let app = vana.app.App.mount(0)?
         step(mut app, 0, .Button(.Act))
         assert app.pass(10, .Speed(.Measured(.Wheel, 8540)))? == .Some(.Sample)
@@ -135,7 +135,7 @@ test "initial and deferred ride samples use the recorded speed and active interv
 }
 
 test "a lap just before pause still starts a sample on the active clock" {
-    provide { Memory(4), vana.app.Storage.Ram } {
+    provide { vana.app.Ram(4), Interruptions, vana.app.Storage.Ram } {
         let app = started()?
         step(mut app, 150, .Heart(142))
         step(mut app, 200, .Button(.Back))
@@ -154,7 +154,7 @@ test "a lap just before pause still starts a sample on the active clock" {
 }
 
 test "a full sample area leaves the clock and auto-pause running and closes as incomplete" {
-    provide { Memory(4), vana.app.Storage.Ram } {
+    provide { vana.app.Ram(4), Interruptions, vana.app.Storage.Ram } {
         let app = started()?
         step(mut app, 20, .Automatic(true))
         for i in 1..4 { step(mut app, i * 1000, .Tick) }
@@ -181,7 +181,7 @@ test "a full sample area leaves the clock and auto-pause running and closes as i
 }
 
 test "workout guidance follows fresh and expired power when samples no longer fit" {
-    provide { Memory(4), vana.app.Storage.Ram } {
+    provide { vana.app.Ram(4), Interruptions, vana.app.Storage.Ram } {
         let app = started()?
         step(mut app, 20, .Workout(.Some(.FtpRamp)))
         step(mut app, 1000, .Power(50))
@@ -197,7 +197,7 @@ test "workout guidance follows fresh and expired power when samples no longer fi
 }
 
 test "a small disk preserves space for a partial batch, pause and finish" {
-    provide { Memory(4), vana.app.Storage.Ram } {
+    provide { vana.app.Ram(4), Interruptions, vana.app.Storage.Ram } {
         let app = started()?
         step(mut app, 1000, .Button(.Act))
         assert app.summary().phase == .Paused
@@ -210,7 +210,7 @@ test "a small disk preserves space for a partial batch, pause and finish" {
         assert app.used() == 4
         assert app.error().is_none()
     }
-    provide { Memory(3), vana.app.Storage.Ram } {
+    provide { vana.app.Ram(3), Interruptions, vana.app.Storage.Ram } {
         let app = vana.app.App.mount(0)?
         step(mut app, 0, .Button(.Act))
         step(mut app, 10, .Tick)
@@ -223,7 +223,7 @@ test "a small disk preserves space for a partial batch, pause and finish" {
 }
 
 test "foreign slots refuse mounting and two simulator runs share no medium" {
-    provide { Memory(8), vana.app.Storage.Ram } {
+    provide { vana.app.Ram(8), Interruptions, vana.app.Storage.Ram } {
         let bytes: [u8; 256] = [3; 256]
         assert Media.load(bytes)
         let refused = false
@@ -237,7 +237,7 @@ test "foreign slots refuse mounting and two simulator runs share no medium" {
         assert refused
         assert Media.dump().len() == 256
     }
-    provide { Memory(8), vana.app.Storage.Ram } { assert Media.dump().len() == 0 }
+    provide { vana.app.Ram(8), Interruptions, vana.app.Storage.Ram } { assert Media.dump().len() == 0 }
 }
 
 test "PNG channels match cargo dev screenshot on the C606 light palette" {
@@ -246,7 +246,7 @@ test "PNG channels match cargo dev screenshot on the C606 light palette" {
 }
 
 test "snapshot text and pixels come from the same paint" {
-    provide { CardImage, Memory(8), vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+    provide { CardImage, vana.app.Ram(8), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
         let app = vana.app.App.empty()
         let frame = replay(mut app, "0 WHEEL 8540\n0 ACT\n1000 SHOW\n")?
         let row = std.sys.Stdio.Capture.stdout_text()?

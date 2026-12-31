@@ -1,0 +1,29 @@
+namespace vana.app
+
+priv fn erased_slots(count: u32) -> Vec<std.cell.Cell<[u8; 256]>> {
+    let slots = Vec.with_capacity<std.cell.Cell<[u8; 256]>>(count.to_u64())
+    for _ in 0..count.to_u64() { slots.push(std.cell.Cell.new([255u8; 256])) }
+    slots
+}
+
+/// A single owner programs bits from one to zero, including the commit word.
+/// The simulator interrupts this same layer at body and commit boundaries.
+pub layer Ram(limit: u32): Slots {
+    let slots: Vec<std.cell.Cell<[u8; 256]>> = erased_slots(limit)
+    fn capacity() -> u32 { limit }
+    fn read(index: u32, mut slot: [u8]) fails { MediaError } {
+        if index >= limit || slot.len() != 256 { fail .Read }
+        let bytes = slots[index.to_u64()].get()
+        for i in 0..256 { slot[i] = bytes[i] }
+    }
+    fn program(index: u32, offset: u32, bytes: [u8]) fails { MediaError } {
+        let start = offset.to_u64()
+        if index >= limit || start >= 256 || bytes.len() > 256 - start { fail .Write }
+        let slot = slots[index.to_u64()].get()
+        for i in 0..bytes.len() {
+            if slot[start + i] & bytes[i] != bytes[i] { fail .Write }
+            slot[start + i] = bytes[i]
+        }
+        slots[index.to_u64()].set(slot)
+    }
+}

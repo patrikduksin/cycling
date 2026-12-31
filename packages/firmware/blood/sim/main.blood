@@ -60,7 +60,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     if opts.save_card.is_some() && opts.card.is_none() { fail Bad { reason: "--save-card needs --card" } }
     if opts.load.is_some() && opts.card.is_some() { fail Bad { reason: "choose --load or --card" } }
     let capacity: u32 = if opts.card.is_some() || opts.load.is_some() { 32768 } else { 4096 }
-    provide { CardImage, Memory(capacity), vana.app.Drives, Screen } {
+    provide { CardImage, vana.app.Ram(capacity), Interruptions, vana.app.Drives, Screen } {
         if opts.card is .Some(path) {
             let bytes = if path == "@demo" { fixtures.card() } else { std.sys.Fs.read(path)? }
             if bytes.len() < 1024 || !Image.load(bytes) {

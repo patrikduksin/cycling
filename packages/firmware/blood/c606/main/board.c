@@ -16,6 +16,8 @@ _Static_assert(sizeof(void *) == 4 && sizeof(size_t) == 4, "Xtensa ILP32");
 _Static_assert(_Alignof(uint16_t) == 2, "native RGB565");
 _Static_assert(CONFIG_ESP_MAIN_TASK_STACK_SIZE == C606_APP_STACK, "device.toml stack");
 _Static_assert(CONFIG_ESP_COREDUMP_ENABLE_TO_NONE, "crash and intent share the coredump partition");
+_Static_assert(CONFIG_SPIRAM_USE_MALLOC && CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL <= 16384,
+               "large Blood allocations must prefer PSRAM");
 
 uint32_t board_open(void)
 {
@@ -81,6 +83,11 @@ uint32_t board_low_heap(void)
 uint32_t board_psram(void)
 {
     return heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+}
+
+uint32_t board_largest(void)
+{
+    return heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 }
 
 uint32_t board_random(void)

@@ -11,6 +11,7 @@ priv extern service Board {
     fn heap() -> u32 = "board_heap"
     fn low_heap() -> u32 = "board_low_heap"
     fn psram() -> u32 = "board_psram"
+    fn largest() -> u32 = "board_largest"
     fn random() -> u32 = "board_random"
     fn read(mut bytes: [u8]) -> i32 = "board_read"
     fn send(bytes: [u8]) -> i32 = "board_send"
@@ -27,9 +28,6 @@ priv extern service Board {
     fn command(bytes: [u8]) -> u32 = "board_command"
     fn button(id: u32) -> u32 = "board_button"
     fn memory() -> u32 = "board_memory"
-    fn capacity() -> u32 = "board_capacity"
-    fn load(index: u32, mut bytes: [u8]) -> u32 = "board_load"
-    fn program(index: u32, offset: u32, bytes: [u8]) -> u32 = "board_program"
     fn capture(enabled: u32) = "board_capture"
     fn frame(offset: u32, mut out: [u8]) -> u32 = "board_frame"
     fn sectors() -> u32 = "card_open"
@@ -52,16 +50,6 @@ priv layer Panel: vana.app.Display needs { Board } {
 
 priv layer Snapshot: vana.harness.Frame needs { Board } {
     fn read(offset: u32, mut out: [u8]) -> bool { Board.frame(offset, mut out) == 1 }
-}
-
-priv layer Ram: vana.app.Slots needs { Board } {
-    fn capacity() -> u32 { Board.capacity() }
-    fn read(index: u32, mut slot: [u8]) fails { vana.app.MediaError } {
-        if Board.load(index, mut slot) != 1 { fail .Read }
-    }
-    fn program(index: u32, offset: u32, bytes: [u8]) fails { vana.app.MediaError } {
-        if Board.program(index, offset, bytes) != 1 { fail .Write }
-    }
 }
 
 priv layer Card: vana.card.Blocks, vana.card.Write needs { Board } {

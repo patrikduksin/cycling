@@ -1,7 +1,7 @@
 namespace sim
 
 test "companion readings reach the journal across wheel count and tick rollover" {
-    provide { CardImage, Memory(16), vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+    provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
         let app = vana.app.App.empty()
         let _ = replay(mut app, """
             0 RX a50c6ff1047b00000000e8fdffff80b7
@@ -22,7 +22,7 @@ test "companion readings reach the journal across wheel count and tick rollover"
 
 test "checksum and UART loss discard local readings and allow the next report" {
     for loss in ["RX a50c6ff104788700000000000193939c", "RX LOSS"] {
-        provide { CardImage, Memory(8), vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        provide { CardImage, vana.app.Ram(8), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
             let app = vana.app.App.empty()
             let _ = replay(mut app, """
                 0 RX a50c6ff10410f104580200001506b698
@@ -37,7 +37,7 @@ test "checksum and UART loss discard local readings and allow the next report" {
 
 test "neither UART loss nor boot lets a packet span the interruption" {
     for reset in ["RX LOSS", "BOOT"] {
-        provide { CardImage, Memory(8), vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        provide { CardImage, vana.app.Ram(8), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
             let app = vana.app.App.empty()
             let _ = replay(mut app, "0 RX a50c6ff10478\n1 $reset\n2 RX 8700000000000193939d")?
             assert app.heart().is_none()

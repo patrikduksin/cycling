@@ -106,19 +106,19 @@ priv fn route(mut session: Session, access: Access, product: vana.fit.Product, b
 
 priv fn serve(mut work: Option<Work>, out: Output, mut session: Session, product: vana.fit.Product,
               budget: u32) -> bool needs { Channel, vana.fit.Source } {
-    let .Some(current) = std.mem.replace(mut work, .None) else { return true }
     provide { Response(out) } {
-        match current {
-            .Text(code, body) => Reply.plain(code, body),
-            .List(index) => {
-                let cursor = index
+        let current = move work
+        work = .None
+        match move current {
+            .None => true,
+            .Some(.Text(code, body)) => Reply.plain(code, body),
+            .Some(.List(cursor)) => {
                 let listing = step_index(mut cursor, budget) ?? return Reply.plain(503, "")
                 if listing is .Some(json) { return Reply.plain(200, json) }
                 work = .Some(.List(move cursor))
                 true
             },
-            .Fit(file) => {
-                let cursor = file
+            .Some(.Fit(cursor)) => {
                 if step_download(mut cursor, mut session, product, budget) is .Some(code) {
                     return code == 200 || Reply.plain(code, "")
                 }

@@ -128,7 +128,7 @@ priv fn append(mut j: Journal, mark: vana.ride.Mark, summary: vana.ride.Summary,
     if j.truncated && mark == .Sample { return .DroppedSample }
     if j.truncated && mark != .Pause && mark != .Finish { fail .Full }
     let writer = if mark == .Start { vana.record.Writer.new(j.next_id) } else { j.writer.clone() }
-    let .Some(writes) = writer.push(mark, summary, sample) else { fail .Invalid }
+    let writes = writer.push(mark, summary, sample) ?? fail .Invalid
     if Storage.capacity(j).saturating_sub(j.cursor) < writes.count + writer.reserve() {
         if mark != .Sample { fail .Full }
         j.truncated = true

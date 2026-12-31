@@ -309,13 +309,12 @@ pub fn check_blood(disassembly: &str, top: usize) -> Result<(), String> {
 
     let rules = [
         (format!("{RUN_DEVICE}*"), 9376 + MIN_MARGIN),
-        ("blood$c606_c606.drive_*".into(), 5696 + MIN_MARGIN),
-        ("blood$vana_vana.phone.serve_*".into(), 6560 + MIN_MARGIN),
         (CATCH_ALL.into(), 5520),
     ]
     .map(|(pattern, budget)| Rule { pattern, budget });
     let frames = assess(&sizes, &rules);
-    print!("{}", report(&frames, &rules, top, &[]));
+    let notes = warnings(&frames, &rules, "C606 Blood");
+    print!("{}", report(&frames, &rules, top, &notes));
     let errors = failures(&frames, &rules, "C606 Blood");
     if errors.is_empty() {
         Ok(())
@@ -393,9 +392,9 @@ c606-firmware.elf:     file format elf32-xtensa-le
 420a9dc0 <blood$c606_c606.run_device$abc>:
 420a9dc0: entry a1, 10400
 420a4e80 <blood$c606_c606.drive_abc$def>:
-420a4e80: entry a1, 6720
+420a4e80: entry a1, 96
 42110580 <blood$vana_vana.phone.serve_def$abc>:
-42110580: entry a1, 7584
+42110580: entry a1, 5520
 ";
 
     #[test]
@@ -411,8 +410,8 @@ c606-firmware.elf:     file format elf32-xtensa-le
         check_blood(BLOOD, 1).unwrap();
         for (limit, over, expected) in [
             ("10400", "10416", "10,416 B, budget 10,400 B"),
-            ("6720", "6736", "6,736 B, budget 6,720 B"),
-            ("7584", "7600", "7,600 B, budget 7,584 B"),
+            ("96", "5536", "drive_abc$def is 5,536 B, budget 5,520 B"),
+            ("5520", "5536", "serve_def$abc is 5,536 B, budget 5,520 B"),
             ("160", "5536", "vana_run is 5,536 B, budget 5,520 B"),
         ] {
             let error = check_blood(&BLOOD.replace(limit, over), 1).unwrap_err();

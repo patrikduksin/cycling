@@ -1,7 +1,7 @@
 namespace c606
 
 priv extern service Phone {
-    fn start(revision: u32, mut peer: [u8]) -> i32 = "board_phone_start"
+    fn start(revision: u32, deadline_ms: u64, mut peer: [u8]) -> i32 = "board_phone_start"
     fn number() -> i32 = "board_phone_passkey"
     fn confirm(number: u32) -> i32 = "board_phone_confirm"
     fn next(mut bytes: [u8]) -> i32 = "board_phone_next"
@@ -11,8 +11,8 @@ priv extern service Phone {
 }
 
 priv layer NimBLE: vana.phone.Peripheral, vana.phone.Channel needs { Phone } {
-    fn advertise(revision: u32, mut peer: [u8]) -> vana.phone.Start {
-        match Phone.start(revision, mut peer) { 0 => .Ready, 1 => .Pending, _ => .Failed }
+    fn advertise(revision: u32, deadline_ms: u64, mut peer: [u8]) -> vana.phone.Start {
+        match Phone.start(revision, deadline_ms, mut peer) { 0 => .Ready, 1 => .Pending, _ => .Failed }
     }
     fn number() -> Option<u32> {
         let n = Phone.number()

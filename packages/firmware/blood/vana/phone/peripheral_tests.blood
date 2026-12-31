@@ -2,7 +2,8 @@ namespace vana.phone
 
 priv layer Adapter(event: LinkEvent, payload: str): Peripheral {
     let next: std.cell.Cell<LinkEvent> = std.cell.Cell.new(event)
-    fn advertise(_revision: u32, mut peer: [u8]) -> Start {
+    fn advertise(_revision: u32, deadline_ms: u64, mut peer: [u8]) -> Start {
+        assert deadline_ms == 60001
         peer[0] = 192
         peer[5] = 5
         .Ready
@@ -95,6 +96,9 @@ test "channel replacement drops a partial request and keeps the latest complete 
     provide { Journal, Link(100), Adapter(.Idle, "") } {
         let s = begin_sync()
         assert s.command(3, "PHONE CONFIRM 001234").status == "OK"
+        // NimBLE may open and close a channel in between two device polls.
+        let _ = radio_step(mut s, .ChannelClosed, "", 4, 15)
+        assert s.stage == .Approved
         let _ = radio_step(mut s, .ChannelOpen, "", 4, 15)
         for line in ["PUT /api/time?unix_ms=1795500720000", GET] {
             let bytes = framed("$line$HEADERS").into_str()?

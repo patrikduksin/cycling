@@ -120,8 +120,9 @@ pub fn run() -> u32 {
                 if button(id) is .Some(event) { drive(mut device, now, event) }
             }
             drive(mut device, now, .Tick)
-            pump_phone(mut device, now)
-            draw(mut device, now)
+            let after_input = Board.micros() / 1000
+            pump_phone(mut device, after_input)
+            draw(mut device, after_input)
             Board.wait(if device.transfer.active() { 1 } else { 5 })
         }
         0

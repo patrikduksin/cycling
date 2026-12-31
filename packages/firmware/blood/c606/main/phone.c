@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include <string.h>
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "host/ble_hs.h"
 #include "nimble/nimble_port.h"
@@ -31,6 +32,12 @@ enum phase {
 static atomic_int phase;
 static atomic_int connection = BLE_HS_CONN_HANDLE_NONE;
 static uint32_t comparison;
+static uint64_t deadline_ms;
+
+static uint64_t now_ms(void)
+{
+    return esp_timer_get_time() / 1000;
+}
 
 static bool advance(int from, int to)
 {
@@ -83,7 +90,7 @@ int __wrap_ble_sm_alg_gen_dhkey(const uint8_t *x, const uint8_t *y,
 static bool secure(uint16_t handle)
 {
     struct ble_gap_conn_desc desc;
-    if (handle == BLE_HS_CONN_HANDLE_NONE || handle != connection) return false;
+    if (handle == BLE_HS_CONN_HANDLE_NONE || handle != connection || now_ms() >= deadline_ms) return false;
     if (ble_gap_conn_find(handle, &desc)) return false;
     return desc.sec_state.encrypted && desc.sec_state.authenticated &&
            desc.sec_state.bonded && desc.sec_state.key_size == 16;
@@ -159,12 +166,14 @@ static int gap(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status) {
             phone_reset();
+            // A failed remote feature query can leave the ACL up in IDF 5.5.6.
+            if (!ble_gap_conn_find(event->connect.conn_handle, NULL)) terminate(event->connect.conn_handle);
             break;
         }
         // SMP can run while NimBLE defers CONNECT for remote version discovery.
         // The comparison callback is delivered only after CONNECT.
         connection = event->connect.conn_handle;
-        if (phase >= LOST) terminate(event->connect.conn_handle);
+        if (phase >= LOST || now_ms() >= deadline_ms) terminate(event->connect.conn_handle);
         break;
     case BLE_GAP_EVENT_DISCONNECT:
         connection = BLE_HS_CONN_HANDLE_NONE;
@@ -212,7 +221,7 @@ int32_t board_phone_passkey(void)
 int32_t board_phone_confirm(uint32_t number)
 {
     struct ble_sm_io io = {.action = BLE_SM_IOACT_NUMCMP};
-    if (phase == PENDING) {
+    if (phase == PENDING && now_ms() < deadline_ms) {
         io.numcmp_accept = number == comparison && advance(PENDING, CONFIRMED);
         if (!ble_sm_inject_io(connection, &io) && io.numcmp_accept) return 0;
     }
@@ -269,16 +278,22 @@ static void receive(struct os_mbuf *rx)
 static int coc(struct ble_l2cap_event *event, void *arg)
 {
     switch (event->type) {
-    case BLE_L2CAP_EVENT_COC_ACCEPT:
+    case BLE_L2CAP_EVENT_COC_ACCEPT: {
         if (phase != VERIFIED || !verified(event->accept.conn_handle)) return BLE_HS_EAUTHEN;
         if (channel) return BLE_HS_EBUSY;
-        if (event->accept.peer_sdu_size < 23) return BLE_HS_EINVAL;
+        struct ble_l2cap_chan_info info;
+        if (ble_l2cap_get_chan_info(event->accept.chan, &info) ||
+            info.peer_l2cap_mtu < 23 || event->accept.peer_sdu_size < 23) return BLE_HS_EINVAL;
         if (arm(event->accept.chan)) {
             phone_reset();
             return BLE_HS_ENOMEM;
         }
-        mtu = event->accept.peer_sdu_size;
+        // Keep each send in one credit so the pool check covers every packet.
+        // The first fragment carries a two-byte SDU length.
+        mtu = info.peer_l2cap_mtu - 2;
+        if (mtu > event->accept.peer_sdu_size) mtu = event->accept.peer_sdu_size;
         return 0;
+    }
     case BLE_L2CAP_EVENT_COC_CONNECTED:
         if (event->connect.status || !verified(event->connect.conn_handle)) {
             phone_reset();
@@ -348,7 +363,7 @@ static void transmit(struct ble_npl_event *event)
     if (rc && !stalled) phone_reset();
 }
 
-int32_t board_phone_start(uint32_t value, uint8_t *peer, size_t capacity)
+int32_t board_phone_start(uint32_t value, uint64_t until_ms, uint8_t *peer, size_t capacity)
 {
     if (phase != OFF || !peer || capacity < 6) return -1;
     int32_t status = ble_ready();
@@ -366,6 +381,9 @@ int32_t board_phone_start(uint32_t value, uint8_t *peer, size_t capacity)
     const struct ble_gap_adv_params params = {
         .conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN,
     };
+    uint64_t now = now_ms();
+    if (until_ms <= now || until_ms - now > INT32_MAX) return -1;
+    deadline_ms = until_ms;
     revision = value;
     buffers = heap_caps_calloc(1, sizeof(*buffers), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buffers) return -1;
@@ -374,7 +392,7 @@ int32_t board_phone_start(uint32_t value, uint8_t *peer, size_t capacity)
     if (ble_hs_id_gen_rnd(0, &address) || ble_hs_id_set_rnd(address.val) ||
         ble_l2cap_create_server(PSM, FRAME, coc, NULL) ||
         ble_gap_adv_set_fields(&adv) || ble_gap_adv_rsp_set_fields(&response) ||
-        ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, 60000, &params, gap, NULL)) {
+        ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, (int32_t)(until_ms - now), &params, gap, NULL)) {
         board_phone_stop();
         return -1;
     }

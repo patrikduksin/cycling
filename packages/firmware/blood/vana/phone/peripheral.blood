@@ -9,7 +9,7 @@ pub enum LinkEvent { Idle, ChannelOpen, Data(u32), ChannelClosed, Disconnected, 
 /// One RAM-only peer. ChannelOpen means the SDK verified this connection
 /// and admitted an authenticated CoC. Only the USB operator can confirm it.
 pub service Peripheral {
-    fn advertise(revision: u32, mut peer: [u8]) -> Start
+    fn advertise(revision: u32, deadline_ms: u64, mut peer: [u8]) -> Start
     fn number() -> Option<u32>
     fn confirm(number: u32) -> bool
     fn receive(mut bytes: [u8]) -> LinkEvent
@@ -29,7 +29,7 @@ priv fn Stage.advance(stage: Stage, event: LinkEvent) -> Stage {
         .Idle => stage,
         .Disconnected => .Closed,
         .ChannelOpen if stage == .Approved => .Serving,
-        .ChannelClosed if stage == .Serving => .Approved,
+        .ChannelClosed if stage == .Serving || stage == .Approved => .Approved,
         .Data(n) if stage == .Serving && n > 0 && n <= FRAME_BYTES => .Serving,
         _ => .Failed,
     }
@@ -123,7 +123,7 @@ pub fn Sync.poll(mut s: Sync, now: u64, info: Snapshot, product: vana.fit.Produc
         return .None
     }
     if s.stage == .Starting {
-        match Peripheral.advertise(s.revision, mut s.peer) {
+        match Peripheral.advertise(s.revision, s.deadline, mut s.peer) {
             .Ready => s.stage = .Pairable,
             .Failed => s.end(.Failed),
             .Pending => {},

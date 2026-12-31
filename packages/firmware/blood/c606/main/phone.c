@@ -34,7 +34,7 @@ enum phase {
 static atomic_int phase;
 static atomic_int connection = BLE_HS_CONN_HANDLE_NONE;
 static uint32_t comparison;
-static uint64_t deadline_ms;
+static uint64_t pair_by_ms, close_at_ms;
 
 static uint64_t now_ms(void)
 {
@@ -92,7 +92,7 @@ int __wrap_ble_sm_alg_gen_dhkey(const uint8_t *x, const uint8_t *y,
 static bool secure(uint16_t handle)
 {
     struct ble_gap_conn_desc desc;
-    if (handle == BLE_HS_CONN_HANDLE_NONE || handle != connection || now_ms() >= deadline_ms) return false;
+    if (handle == BLE_HS_CONN_HANDLE_NONE || handle != connection || now_ms() >= close_at_ms) return false;
     if (ble_gap_conn_find(handle, &desc)) return false;
     return desc.sec_state.encrypted && desc.sec_state.authenticated &&
            desc.sec_state.bonded && desc.sec_state.key_size == 16;
@@ -178,7 +178,7 @@ static int gap(struct ble_gap_event *event, void *arg)
         // SMP can run while NimBLE defers CONNECT for remote version discovery.
         // The comparison callback is delivered only after CONNECT.
         connection = event->connect.conn_handle;
-        if (phase >= LOST || now_ms() >= deadline_ms) terminate(event->connect.conn_handle);
+        if (phase >= LOST || now_ms() >= pair_by_ms) terminate(event->connect.conn_handle);
         break;
     case BLE_GAP_EVENT_DISCONNECT:
         connection = BLE_HS_CONN_HANDLE_NONE;
@@ -239,7 +239,7 @@ int32_t board_phone_passkey(void)
 int32_t board_phone_confirm(uint32_t number)
 {
     struct ble_sm_io io = {.action = BLE_SM_IOACT_NUMCMP};
-    if (phase == PENDING && now_ms() < deadline_ms) {
+    if (phase == PENDING && now_ms() < pair_by_ms) {
         io.numcmp_accept = number == comparison && advance(PENDING, CONFIRMED);
         if (!ble_sm_inject_io(connection, &io) && io.numcmp_accept) return 0;
     }
@@ -353,7 +353,7 @@ static void transmit(struct ble_npl_event *event)
     if (rc && !stalled) phone_reset();
 }
 
-int32_t board_phone_start(uint32_t value, uint64_t until_ms, uint8_t *peer, size_t capacity)
+int32_t board_phone_start(uint32_t value, uint64_t pair_by, uint64_t close_at, uint8_t *peer, size_t capacity)
 {
     if (phase != OFF || !peer || capacity < 6) return -1;
     int32_t status = ble_ready();
@@ -372,8 +372,9 @@ int32_t board_phone_start(uint32_t value, uint64_t until_ms, uint8_t *peer, size
         .conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN,
     };
     uint64_t now = now_ms();
-    if (until_ms <= now || until_ms - now > INT32_MAX) return -1;
-    deadline_ms = until_ms;
+    if (pair_by <= now || pair_by - now > INT32_MAX || close_at < pair_by) return -1;
+    pair_by_ms = pair_by;
+    close_at_ms = close_at;
     revision = value;
     static StaticQueue_t queue;
     static uint8_t storage[RX * sizeof(frame_t)];
@@ -384,7 +385,7 @@ int32_t board_phone_start(uint32_t value, uint64_t until_ms, uint8_t *peer, size
     if (ble_hs_id_gen_rnd(0, &address) || ble_hs_id_set_rnd(address.val) ||
         ble_l2cap_create_server(PSM, FRAME, coc, NULL) ||
         ble_gap_adv_set_fields(&adv) || ble_gap_adv_rsp_set_fields(&response) ||
-        ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, (int32_t)(until_ms - now), &params, gap, NULL)) {
+        ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, (int32_t)(pair_by - now), &params, gap, NULL)) {
         board_phone_stop();
         return -1;
     }

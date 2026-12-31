@@ -50,13 +50,10 @@ test "listing and export reject a selected ride whose last sample exceeds its du
 }
 
 priv layer Dense(first: u32, end: u32, slots: u32): vana.fit.Source {
-    let reads: std.sync.Mutex<u32> = std.sync.Mutex.new(0)
+    let reads: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
     fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
-        let used = reads.with { mut n =>
-            n += 1
-            n
-        }
-        if index < first || index >= slots || used > 33 { fail .Read }
+        if index < first || index >= slots || reads.get() >= 33 { fail .Read }
+        reads.set(reads.get() + 1)
         if index == end { return list_event(.Full, 1, index - first, 0) }
         let ride: u32 = if index > end { 2 } else { 1 }
         let offset = if index > end { index - end - 1 } else { index - first }

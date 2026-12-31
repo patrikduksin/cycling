@@ -9,7 +9,7 @@ pub enum LinkEvent { Idle, ChannelOpen, Data(u32), ChannelClosed, Disconnected, 
 /// One ephemeral peer. ChannelOpen means the SDK verified this connection
 /// and admitted an authenticated CoC. Only the USB operator can confirm it.
 pub service Peripheral {
-    fn advertise(revision: u32, deadline_ms: u64, mut peer: [u8]) -> Start
+    fn advertise(revision: u32, pair_by: u64, close_at: u64, mut peer: [u8]) -> Start
     fn number() -> Option<u32>
     fn confirm(number: u32) -> bool
     fn subscription() -> Option<u32>
@@ -38,7 +38,8 @@ priv fn Stage.advance(stage: Stage, event: LinkEvent) -> Stage {
 
 pub struct Sync {
     priv stage: Stage = .Idle,
-    priv deadline: u64 = 0,
+    priv pair_by: u64 = 0,
+    priv close_at: u64 = 0,
     priv revision: u32 = 0,
     priv remind_at: u64 = 0,
     priv notices: u32 = 0,
@@ -74,7 +75,9 @@ pub fn Sync.begin(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32, m
     }
     if session.offer == .Empty { return .{ status: "INVALID", data: "no ride" } }
     s.session = .Some(session)
-    s.deadline = now.saturating_add(60000)
+    s.pair_by = now.saturating_add(60000)
+    // After approval allow the native client's clock, list, 120 s FIT and receipt exchanges.
+    s.close_at = s.pair_by.saturating_add(180000)
     s.slots = slots
     s.revision = std.num.max(1, revision) // Zero means no acknowledgement.
     s.stage = .Starting
@@ -82,7 +85,8 @@ pub fn Sync.begin(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32, m
 }
 
 priv fn Sync.expire(mut s: Sync, now: u64) needs { Peripheral } {
-    if now >= s.deadline { s.end(.Expired) }
+    let deadline = if s.stage == .Approved || s.stage == .Serving { s.close_at } else { s.pair_by }
+    if now >= deadline { s.end(.Expired) }
 }
 
 priv fn matches(digits: str, number: u32) -> bool {
@@ -125,7 +129,7 @@ pub fn Sync.poll(mut s: Sync, now: u64, info: Snapshot, product: vana.fit.Produc
         return .None
     }
     if s.stage == .Starting {
-        match Peripheral.advertise(s.revision, s.deadline, mut s.peer) {
+        match Peripheral.advertise(s.revision, s.pair_by, s.close_at, mut s.peer) {
             .Ready => s.stage = .Pairable,
             .Failed => s.end(.Failed),
             .Pending => {},

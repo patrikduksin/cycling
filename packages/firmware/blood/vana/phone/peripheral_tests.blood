@@ -13,8 +13,8 @@ priv layer Adapter(event: LinkEvent, payload: str): Peripheral, Listener, Stream
     fn notifications() -> u32 { sent.get() }
     fn subscription() -> Option<u32> { ack.get() }
     fn notify() -> bool { sent.set(sent.get() + 1); true }
-    fn advertise(_revision: u32, deadline_ms: u64, mut peer: [u8]) -> Start {
-        assert deadline_ms == 60001
+    fn advertise(_revision: u32, pair_by: u64, close_at: u64, mut peer: [u8]) -> Start {
+        assert pair_by == 60001 && close_at == 240001
         peer[0] = 192
         peer[5] = 5
         .Ready
@@ -153,6 +153,22 @@ test "closing after the FIT header cancels the cursor and invalidates the partia
         let _ = radio_step(mut s, .Idle, "", 10, 15)
         let assert .Some(retried) = s.session
         assert retried.delivery == .Sent(8, 47828)
+    }
+}
+
+test "a confirmed peer gets the full FIT timeout without keeping pairing open" {
+    provide { Journal, Link(100), Adapter(.Idle, "") } {
+        let s = begin_sync()
+        assert s.command(60000, "PHONE CONFIRM 001234").status == "OK"
+        let _ = radio_step(mut s, .ChannelOpen, "", 60001, 15)
+        assert s.stage == .Serving
+        let _ = radio_step(mut s, .Idle, "", 210000, 15)
+        assert s.stage == .Serving
+        let _ = radio_step(mut s, .Idle, "", 240001, 15)
+        assert s.stage == .Expired
+        let pending = begin_sync()
+        assert pending.command(60001, "PHONE CONFIRM 001234").status == "ERROR"
+        assert pending.stage == .Expired
     }
 }
 

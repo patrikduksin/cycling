@@ -53,8 +53,8 @@ pub(super) async fn run(
     let mut window = Window::default();
     let work = exchange(session, adapter, &mut command, http, mode, &mut window);
     let mut result = if companion {
-        // Leave five seconds in the firmware's 60-second window.
-        within(Duration::from_secs(55), "companion sync", work)
+        // The firmware closes at four minutes, even with a stalled native pipe.
+        within(Duration::from_secs(235), "companion sync", work)
             .await
             .flatten()
     } else {

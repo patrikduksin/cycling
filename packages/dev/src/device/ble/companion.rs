@@ -12,13 +12,19 @@ use std::io::{BufRead, Read as _, Write};
 use tokio::sync::mpsc;
 
 const LINE: u64 = 8 * 1024;
-const RESPONSE: usize = 64 * 1024;
+const RESPONSE: usize = 4 * 1024 * 1024;
 
 #[derive(serde::Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Operation {
-    Exchange { channel: u32, send: String },
-    Ack { revision: u32 },
+    Exchange {
+        channel: u32,
+        send: String,
+        timeout_ms: u32,
+    },
+    Ack {
+        revision: u32,
+    },
 }
 
 fn next(
@@ -135,7 +141,16 @@ pub(super) async fn run(device: &bluer::Device, peer: Peer, http: Http) -> Resul
             .map_err(|_| "companion pipe closed")?;
         reply = match from_pipe.recv().await.ok_or("companion pipe closed")?? {
             None => return Ok(ExitCode::SUCCESS),
-            Some(Operation::Exchange { send, .. }) => exchange(&mut channel, piece, &send).await?,
+            Some(Operation::Exchange {
+                send, timeout_ms, ..
+            }) => {
+                within(
+                    Duration::from_millis(timeout_ms.into()),
+                    "companion exchange",
+                    exchange(&mut channel, piece, &send),
+                )
+                .await??
+            }
             Some(Operation::Ack { .. }) => {
                 let request = CharacteristicWriteRequest {
                     op_type: WriteOp::Request,
@@ -153,6 +168,14 @@ pub(super) async fn run(device: &bluer::Device, peer: Peer, http: Http) -> Resul
     }
 }
 
+fn collect(frames: &mut Vec<u8>, frame: &[u8]) -> Result<()> {
+    if frame.len() > PHONE_FRAME || frames.len() + frame.len() > RESPONSE {
+        return Err("companion response too large".into());
+    }
+    frames.extend_from_slice(frame);
+    Ok(())
+}
+
 async fn exchange(channel: &mut Channel, piece: usize, send: &str) -> Result<Value> {
     let wire = B64.decode(send).map_err(|_| "invalid companion base64")?;
     if wire.is_empty() {
@@ -160,13 +183,7 @@ async fn exchange(channel: &mut Channel, piece: usize, send: &str) -> Result<Val
     }
     let mut frames = Vec::new();
     channel
-        .transfer(&wire, piece, |frame| {
-            if frames.len() + frame.len() > RESPONSE {
-                return Err("companion response too large".into());
-            }
-            frames.extend_from_slice(frame);
-            Ok(())
-        })
+        .transfer(&wire, piece, |frame| collect(&mut frames, frame))
         .await?;
     Ok(json!({"frames": B64.encode(frames)}))
 }
@@ -190,8 +207,11 @@ mod tests {
         let (mut channel, peer) = pair();
         let mut input = &b"{\"op\":\"exchange\",\"channel\":1,\"send\":\"AwBHRVQ=\",\"timeout_ms\":5000}\n{\"op\":\"ack\",\"revision\":7}\n"[..];
         let mut output = Vec::new();
-        let Some(Operation::Exchange { send, .. }) =
-            next(&mut input, &mut output, json!({"revision":7}), 7).unwrap()
+        let Some(Operation::Exchange {
+            send,
+            timeout_ms: 5000,
+            ..
+        }) = next(&mut input, &mut output, json!({"revision":7}), 7).unwrap()
         else {
             panic!()
         };
@@ -245,11 +265,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reject_invalid_base64_trailing_bytes_and_oversized_replies() {
+    async fn reject_invalid_base64_and_bytes_after_the_terminator() {
         let (mut channel, peer) = pair();
         assert!(exchange(&mut channel, 23, "??").await.is_err());
         peer.send(&[0, 0, 42]).unwrap();
         assert!(exchange(&mut channel, 23, "AwBHRVQ=").await.is_err());
+    }
+
+    #[test]
+    fn both_the_frame_and_the_whole_exchange_are_bounded() {
+        assert!(collect(&mut Vec::new(), &[0; PHONE_FRAME + 1]).is_err());
+        let mut frames = vec![0; RESPONSE - 2];
+        collect(&mut frames, &[0, 0]).unwrap();
+        assert!(collect(&mut frames, &[0, 0]).is_err());
+        assert_eq!(frames.len(), RESPONSE);
+    }
+
+    #[tokio::test]
+    async fn a_long_ride_crosses_the_64_kib_boundary() {
+        let (mut channel, peer) = pair();
         let mut packet = [0; 4096];
         for frame in packet.chunks_mut(256) {
             frame[0] = 254;
@@ -258,6 +292,8 @@ mod tests {
             peer.send(&packet).unwrap();
         }
         peer.send(&[0, 0]).unwrap();
-        assert!(exchange(&mut channel, 23, "AwBHRVQ=").await.is_err());
+        let reply = exchange(&mut channel, 23, "AwBHRVQ=").await.unwrap();
+        let frames = B64.decode(reply["frames"].as_str().unwrap()).unwrap();
+        assert_eq!(frames, [packet.repeat(16), vec![0, 0]].concat());
     }
 }

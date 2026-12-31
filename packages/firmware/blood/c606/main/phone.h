@@ -6,7 +6,7 @@
 
 // app_main only. Poll until advertising (0, six address bytes MSB first),
 // starting (1) or refused (-1). One pairing attempt per boot.
-int32_t board_phone_start(uint32_t revision, uint64_t until_ms, uint8_t *peer, size_t capacity);
+int32_t board_phone_start(uint32_t revision, uint64_t pair_by, uint64_t close_at, uint8_t *peer, size_t capacity);
 int32_t board_phone_passkey(void); // -1 or a pending comparison (0..999999).
 int32_t board_phone_confirm(uint32_t number); // 0 accepted, mismatch ends the link.
 bool board_phone_subscription(uint32_t *acked);

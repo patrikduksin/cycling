@@ -15,10 +15,9 @@ priv struct Device {
     harness: vana.harness.Harness,
     ports: u32,
     buttons: vana.companion.SwitchMap,
-    touch_ok: bool,
+    touch: TouchInput,
     panel: u32,
     next_frame: u64 = 0,
-    next_touch: u64 = 0,
     frame_us: u64 = 0,
     worst_us: u64 = 0,
     frames: u64 = 0,
@@ -27,11 +26,6 @@ priv struct Device {
     rx_loss: u32 = 0,
     gps_loss: u32 = 0,
     gps_flags: u32 = 0,
-    touch_bus_errors: u32 = 0,
-    code: u8 = 0,
-    count: u8 = 0,
-    end: u8 = 0,
-    touch_errors: u32 = 0,
     usb_errors: u32 = 0,
     storage_errors: u32 = 0,
     storage_fault: Option<vana.app.MediaError> = .None,
@@ -104,7 +98,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
               Configuration, TouchPort, Card, vana.card.Emmc, Observer, NimBLE, vana.phone.Buffered(packets),
               WifiObserver, vana.ui.Text.Silent } {
         let panel = vana.panel.Control.start()
-        let touch_ok = open_touch()
+        let touch = open_touch()
         let ports = Board.open_ports()
         let settings = vana.preferences.load()
         let device = Device {
@@ -118,7 +112,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             link: vana.companion.Link.new(uptime_us() / 1000, settings.saved),
             settings_from: settings.status,
             harness: vana.harness.Harness.new(Board.random(), capture),
-            ports, buttons, touch_ok, panel,
+            ports, buttons, touch, panel,
         }
         device.app.configure(settings)
         while true {

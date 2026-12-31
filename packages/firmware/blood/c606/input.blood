@@ -49,18 +49,7 @@ priv fn pump_sensors(mut device: Device, now: u64) needs { Board, TouchBus, vana
             device.app.nmea(now, bytes[0..n.to_u64()])
         }
     }
-    if device.touch_ok && now >= device.next_touch {
-        let contact = if read_touch() is .Some(report) {
-            device.code = report[0]
-            device.count = report[5]
-            device.end = report[6]
-            vana.app.contact(report)
-        } else {
-            device.touch_bus_errors = device.touch_bus_errors.saturating_add(1)
-            vana.app.Contact.Invalid
-        }
-        if contact == .Invalid { device.touch_errors = device.touch_errors.saturating_add(1) }
+    if poll_touch(mut device.touch, now) is .Some(contact) {
         drive(mut device, now, .Contact(contact))
-        device.next_touch = now + 30
     }
 }

@@ -97,12 +97,12 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
     needs { Board, Phone, vana.phone.Peripheral, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio } {
     match text {
         "INFO" => .{ data: info() },
-        "FITTED" => fitted(device.touch_ok),
+        "FITTED" => fitted(touch_ready(device.touch)),
         "SENSORS" => device.app.sensor_command(now),
         "BATTERY" => device.app.battery_command(now),
         _ if text == "TIME" || std.text.starts_with(text, "TIME ") => device.app.time_command(now, text),
         "STATUS" => .{
-            data: "${status()} panel=${device.panel} frames=${device.frames} frame_us=${device.frame_us} max_us=${device.worst_us} touch=${device.touch_ok} touch_errors=${device.touch_errors} usb_errors=${device.usb_errors} storage_errors=${device.storage_errors} last_fault=${device.storage_fault}",
+            data: "${status()} panel=${device.panel} frames=${device.frames} frame_us=${device.frame_us} max_us=${device.worst_us} touch=${touch_ready(device.touch)} touch_errors=${device.touch.invalid} usb_errors=${device.usb_errors} storage_errors=${device.storage_errors} last_fault=${device.storage_fault}",
         },
         "COMPANION" => {
             let state = device.link.status()
@@ -110,7 +110,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         },
         _ if std.text.starts_with(text, "ANT ") => device.app.ant_command(mut device.link, text, now),
         "GPS" => .{ data: "bytes=${device.gps_bytes} accepted=${device.app.sentences()} loss=${device.gps_loss} flags=${device.gps_flags} source=${vana.app.motion_name(device.app.motion())}" },
-        "TOUCH" => .{ data: "ready=${device.touch_ok} transport_errors=${device.touch_bus_errors} invalid=${device.touch_errors} code=${device.code} count=${device.count} end=${device.end}" },
+        "TOUCH" => .{ data: touch_status(device.touch) },
         "CARD" => card(device.app.on_card()),
         "COURSE LOAD" | "WORKOUT LOAD" => {
             if device.phone.active() { return .{ status: "BUSY", data: "phone active" } }

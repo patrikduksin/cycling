@@ -14,37 +14,51 @@ priv layer FakeTouch(stop: u32): TouchBus, Trace {
     }
     fn read(command: [u8], mut out: [u8], ms: u32) -> bool {
         assert command.len() == 2 && command[0] == 0xd0
-        if calls.get() == 1 {
-            assert command[1] == 0x45 && out.len() == 4 && ms == 20
-            calls.set(2)
-            return stop != 2
+        let n = calls.get()
+        calls.set(n + 1)
+        if command[1] == 0x45 {
+            assert (n == 1 || n == stop) && out.len() == 4 && ms == 20
+            return stop != n + 1
         }
-        assert calls.get() == 2 && command[1] == 0 && out.len() == 7 && ms == 10
+        assert (n == 2 || n == stop + 1) && command[1] == 0 && out.len() == 7 && ms == 10
         out[0] = 6
         out[5] = 1
         out[6] = 0xab
-        calls.set(3)
-        stop != 3
+        stop != n + 1
     }
     fn write(command: [u8], ms: u32) -> bool {
-        assert calls.get() == 3 && ms == 10
+        let n = calls.get()
+        assert (n == 3 || n == stop + 2) && ms == 10
         assert command.len() == 3 && command[0] == 0xd0 && command[1] == 0 && command[2] == 0xab
-        calls.set(4)
-        stop != 4
+        calls.set(n + 1)
+        stop != n + 1
     }
 }
 
 test "touch stops at the first bus failure and exposes only acknowledged reports" {
     for fault in 0..5 {
         provide { FakeTouch(fault.to_u32()) } {
-            let ready = open_touch()
-            assert ready == (fault != 1 && fault != 2)
-            if ready {
-                let report = read_touch()
-                assert report.is_some() == (fault == 0)
-                if report is .Some(bytes) { assert vana.app.contact(bytes) is .Down { x: 0, y: 0 } }
-            }
+            let t = open_touch()
+            let report = poll_touch(mut t, 0)
+            if fault == 0 { assert report is .Some(.Down { x: 0, y: 0 }) }
+            else if fault <= 2 { assert report.is_none() }
+            else { assert report == .Some(.Invalid) }
+            assert poll_touch(mut t, 29).is_none()
             assert Trace.calls().to_u64() == (if fault == 0 { 4 } else { fault })
+        }
+    }
+}
+
+test "a missed touch probe, read or acknowledgment retries on the opened bus" {
+    for stop in 2..5 {
+        provide { FakeTouch(stop.to_u32()) } {
+            let t = open_touch()
+            let _ = poll_touch(mut t, 100)
+            assert !touch_ready(t) && t.errors == 1
+            assert poll_touch(mut t, 1099).is_none()
+            assert Trace.calls().to_u64() == stop
+            assert poll_touch(mut t, 1100) is .Some(.Down { x: 0, y: 0 })
+            assert touch_ready(t) && t.errors == 1
         }
     }
 }

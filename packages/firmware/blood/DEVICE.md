@@ -38,6 +38,11 @@ while NimBLE holds the connection. Blood owns the panel sequence,
 brightness, touch events, storage policy, pairing window, notifications
 and transfer progress. No callback runs Blood.
 
+The touch driver opens the I²C bus once. A failed controller probe,
+read or acknowledgment schedules another probe one second later.
+`TOUCH` reports bus availability, readiness and cumulative transport
+errors. An unacknowledged contact cancels the gesture.
+
 Borrowed buffers last one call. The display adapter copies RGB565 bands
 into DMA memory and waits for completion before reuse. Blood freezes
 the submitted frame until the next capture request. On Bluetooth the

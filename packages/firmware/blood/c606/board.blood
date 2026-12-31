@@ -16,10 +16,14 @@ priv extern service Board {
     fn read(mut bytes: [u8]) -> i32 = "board_read"
     fn send(bytes: [u8]) -> i32 = "board_send"
     fn restart() = "board_restart"
-    fn panel() -> u32 = "panel_init"
-    fn brightness(percent: u32) -> u32 = "panel_brightness"
+    fn panel(clock_hz: u32) -> u32 = "panel_init"
+    fn panel_close() = "board_panel_close"
+    fn panel_wait(ms: u32) = "board_panel_wait"
+    fn delay_us(us: u32) = "board_delay_us"
+    fn panel_command(op: u32, data: [u8]) -> u32 = "board_panel_command"
+    fn brightness(duty: u32) -> u32 = "panel_brightness"
     fn config(offset: u32, mut bytes: [u8]) -> u32 = "board_config"
-    fn write(y: u32, pixels: [u16]) -> u32 = "panel_write"
+    fn write(op: u32, timeout_ms: u32, pixels: [u16]) -> u32 = "panel_write"
     fn open_ports() -> u32 = "board_serial_open"
     fn open_touch() -> u32 = "board_touch_open"
     fn touch(mut report: [u8]) -> u32 = "board_touch"
@@ -39,10 +43,16 @@ priv layer Configuration: vana.preferences.Reader needs { Board } {
     }
 }
 
-priv layer Panel: vana.app.Display needs { Board } {
-    fn submit(y: u32, pixels: [u16]) fails { vana.app.PanelError } {
-        if Board.write(y, pixels) != 0 { fail vana.app.PanelError { row: y } }
+priv layer Panel: vana.panel.Bus needs { Board } {
+    fn open(clock_hz: u32) -> u32 { Board.panel(clock_hz) }
+    fn close() { Board.panel_close() }
+    fn wait_ms(ms: u32) { Board.panel_wait(ms) }
+    fn delay_us(us: u32) { Board.delay_us(us) }
+    fn command(op: u32, data: [u8]) -> u32 { Board.panel_command(op, data) }
+    fn color(op: u32, timeout_ms: u32, pixels: [u16]) -> u32 {
+        Board.write(op, timeout_ms, pixels)
     }
+    fn duty(value: u32) -> u32 { Board.brightness(value) }
 }
 
 priv layer Card: vana.card.Blocks, vana.card.Write needs { Board } {

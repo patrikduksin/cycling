@@ -1,0 +1,123 @@
+namespace vana.panel
+
+pub service Bus {
+    fn open(clock_hz: u32) -> u32
+    fn close()
+    fn command(op: u32, data: [u8]) -> u32
+    fn wait_ms(ms: u32)
+    fn delay_us(us: u32)
+    fn color(op: u32, timeout_ms: u32, pixels: [u16]) -> u32
+    fn duty(value: u32) -> u32
+}
+
+pub service Control {
+    fn start() -> u32
+    fn brightness(percent: u8) -> u32
+}
+
+@derive(Copy)
+priv struct Error { priv code: u32 }
+
+priv const INVALID_ARG: u32 = 0x102
+priv const INVALID_STATE: u32 = 0x103
+
+priv fn command(op: u32, data: [u8], wait_ms: u32 = 0) needs { Bus } fails { Error } {
+    let code = Bus.command(op, data)
+    if code != 0 { fail Error { code } }
+    if wait_ms != 0 { Bus.wait_ms(wait_ms) }
+    else { Bus.delay_us(2000) }
+}
+
+priv fn window(op: u32, start: u32, end: u32) -> u32 needs { Bus } {
+    let data: [u8; 4] = [0; 4]
+    std.bytes.store_u16_be_slice(mut data, 0, start.to_u16())
+    std.bytes.store_u16_be_slice(mut data, 2, (end - 1).to_u16())
+    Bus.command(op, data)
+}
+
+priv fn configure() needs { Bus } fails { Error } {
+    command(0x01, [], 150)?
+    command(0x11, [], 120)?
+    command(0x36, [0])?
+    command(0x3a, [0x55])?
+    command(0xb2, [0x0c, 0x0c, 0, 0x33, 0x33])?
+    command(0xb7, [0x74])?
+    command(0xbb, [0x1e])?
+    command(0xc0, [0x2c])?
+    command(0xc2, [1])?
+    command(0xc3, [0x10])?
+    command(0xc4, [0x20])?
+    command(0xc6, [0x0f])?
+    command(0xd0, [0xa4, 0xa1])?
+    command(0xe0, [0xf0, 6, 0x0b, 6, 7, 0x25, 0x34, 0x44, 0x4a, 0x38, 0x14, 0x13, 0x2e, 0x34])?
+    command(0xe1, [0xf0, 0x0c, 0x10, 0x0a, 9, 6, 0x33, 0x43, 0x49, 0x36, 0x12, 0x14, 0x2a, 0x32])?
+    command(0xe9, [0x11, 0x11, 3])?
+    command(0x21, [])?
+    command(0x29, [])?
+    let code = window(0x2a, 0, vana.ui.WIDTH)
+    if code != 0 { fail Error { code } }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Frame {
+    priv written: [std.BitSet64; 5] = [std.BitSet64.empty(); 5],
+    priv remaining: u32 = vana.ui.HEIGHT,
+    priv next: u32 = vana.ui.HEIGHT,
+    priv duty: u32 = 1023,
+}
+
+// Only a completed transfer advances RAMWRC or counts toward first light.
+priv fn present(mut frame: Frame, y: u32, end: u32) -> bool {
+    frame.next = end
+    if frame.remaining == 0 { return false }
+    for i in y.to_u64()..end.to_u64() {
+        if !frame.written[i / 64].get(i % 64) {
+            let _ = frame.written[i / 64].set(i % 64)
+            frame.remaining -= 1
+        }
+    }
+    frame.remaining == 0
+}
+
+priv fn Frame.write(mut frame: Frame, y: u32, pixels: [u16]) -> bool needs { Bus } {
+    let width = vana.ui.WIDTH.to_u64()
+    let rows = pixels.len() / width
+    if rows == 0 || rows > 16 || pixels.len() % width != 0 || y > vana.ui.HEIGHT - rows.to_u32() { return false }
+    let contiguous = y == frame.next
+    if !contiguous && window(0x2b, y, vana.ui.HEIGHT) != 0 { return false }
+    if Bus.color(if contiguous { 0x3c } else { 0x2c }, 100, pixels) != 0 { return false }
+    if present(mut frame, y, y + rows.to_u32()) { return Bus.duty(frame.duty) == 0 }
+    true
+}
+
+pub layer Driver: Control, vana.app.Display needs { Bus } {
+    let state: std.cell.Cell<Option<Frame>> = std.cell.Cell.new(Option.None)
+
+    fn start() -> u32 {
+        let code = Bus.open(15000000)
+        if code != 0 { return code }
+        configure() catch {
+            Error { code: fault } => { Bus.close(); return fault }
+        }
+        state.set(.Some(Frame {}))
+        0
+    }
+
+    fn brightness(percent: u8) -> u32 {
+        let .Some(frame) = state.get() else { return INVALID_STATE }
+        if percent > 100 { return INVALID_ARG }
+        frame.duty = 1023 * percent.to_u32() / 100
+        if frame.remaining == 0 {
+            let code = Bus.duty(frame.duty)
+            if code != 0 { state.set(.None); return code }
+        }
+        state.set(.Some(frame))
+        0
+    }
+
+    fn submit(y: u32, pixels: [u16]) fails { vana.app.PanelError } {
+        let .Some(frame) = state.replace(.None) else { fail vana.app.PanelError { row: y } }
+        if !frame.write(y, pixels) { fail vana.app.PanelError { row: y } }
+        state.set(.Some(frame))
+    }
+}

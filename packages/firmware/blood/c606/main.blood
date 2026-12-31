@@ -56,11 +56,11 @@ priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
 }
 
 priv fn draw(mut device: Device, now: u64)
-    needs { Board, vana.app.Display, vana.ui.Text, vana.harness.Frame, vana.app.Capture } {
+    needs { Board, vana.panel.Control, vana.app.Display, vana.ui.Text, vana.harness.Frame, vana.app.Capture } {
     let capture = device.harness.wants_frame(now)
     let level = device.app.brightness()
     if level != device.backlight && device.panel == 0 {
-        device.panel = Board.brightness(level.to_u32())
+        device.panel = vana.panel.Control.brightness(level)
         device.backlight = level
     }
     if !capture && now < device.next_frame { return }
@@ -97,9 +97,9 @@ pub fn run() -> u32 {
 }
 
 priv fn run_device(capture: bool, slots: u32) -> u32 needs { Board, Ble, Phone, Wifi } {
-    provide { vana.app.Ram(slots), vana.app.Drives, Panel, vana.app.Snapshot(capture), Configuration, Card,
-              Observer, NimBLE, WifiObserver, vana.ui.Text.Silent } {
-        let panel = Board.panel()
+    provide { vana.app.Ram(slots), vana.app.Drives, Panel, vana.panel.Driver, vana.app.Snapshot(capture),
+              Configuration, Card, Observer, NimBLE, WifiObserver, vana.ui.Text.Silent } {
+        let panel = vana.panel.Control.start()
         let touch_ok = Board.open_touch() == 1
         let ports = Board.open_ports()
         let device = Device {

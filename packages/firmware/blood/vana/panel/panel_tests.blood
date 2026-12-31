@@ -1,0 +1,191 @@
+namespace vana.panel
+
+@derive(Copy)
+priv struct Trace {
+    priv commands: u64 = 0,
+    priv delays: u64 = 0,
+    priv closed: bool = false,
+    priv windows: u32 = 0,
+    priv start: u16 = 0,
+    priv transfers: u32 = 0,
+    priv op: u32 = 0,
+    priv row: u32 = 0,
+    priv next: u32 = 0,
+    priv duties: u32 = 0,
+    priv duty: u32 = 0,
+}
+
+priv service Probe {
+    fn trace() -> Trace
+}
+
+@derive(Copy)
+priv enum Fault { None, Init, Window, Timeout, Duty }
+
+priv layer Fake(fault: Fault): Bus, Probe {
+    let log: std.cell.Cell<Trace> = std.cell.Cell.new(Trace {})
+    fn trace() -> Trace { log.get() }
+    fn open(clock_hz: u32) -> u32 {
+        assert clock_hz == 15000000
+        0
+    }
+    fn close() {
+        let t = log.get()
+        t.closed = true
+        log.set(t)
+    }
+    fn command(op: u32, data: [u8]) -> u32 {
+        let t = log.get()
+        if op == 0x2b {
+            assert data.len() == 4 && std.bytes.load_u16_be(data, 2) == 319
+            t.windows += 1
+            t.start = std.bytes.load_u16_be(data, 0)
+            log.set(t)
+            return if fault is .Window { 11 } else { 0 }
+        }
+        let init: [u32; 19] = [
+            1, 0x11, 0x36, 0x3a, 0xb2, 0xb7, 0xbb, 0xc0, 0xc2, 0xc3, 0xc4, 0xc6,
+            0xd0, 0xe0, 0xe1, 0xe9, 0x21, 0x29, 0x2a,
+        ]
+        assert op == init[t.commands] && t.delays == t.commands
+        if op == 0x3a { assert data.len() == 1 && data[0] == 0x55 }
+        if op == 0x2a {
+            assert data.len() == 4 && std.bytes.load_u16_be(data, 0) == 0
+            assert std.bytes.load_u16_be(data, 2) == 239
+        }
+        t.commands += 1
+        log.set(t)
+        if fault is .Init && op == 0x3a { return 12 }
+        0
+    }
+    fn wait_ms(ms: u32) {
+        let t = log.get()
+        assert (t.commands == 1 && ms == 150) || (t.commands == 2 && ms == 120)
+        t.delays += 1
+        log.set(t)
+    }
+    fn delay_us(us: u32) {
+        let t = log.get()
+        assert t.commands > 2 && us == 2000
+        t.delays += 1
+        log.set(t)
+    }
+    fn color(op: u32, timeout_ms: u32, pixels: [u16]) -> u32 {
+        let t = log.get()
+        assert t.commands == 19 && t.delays == 18 && !t.closed && timeout_ms == 100
+        assert pixels[0] == 0xf800 && pixels[1] == 0x001f
+        t.transfers += 1
+        t.op = op
+        t.row = if op == 0x2c { t.start.to_u32() } else { t.next }
+        t.next = t.row + pixels.len().to_u32() / vana.ui.WIDTH
+        log.set(t)
+        if fault is .Timeout && t.row == 304 { return 0x107 }
+        0
+    }
+    fn duty(value: u32) -> u32 {
+        let t = log.get()
+        t.duties += 1
+        t.duty = value
+        log.set(t)
+        if fault is .Duty { 13 } else { 0 }
+    }
+}
+
+priv fn strip() -> [u16; 3840] {
+    let pixels: [u16; 3840] = [0; 3840]
+    pixels[0] = 0xf800
+    pixels[1] = 0x001f
+    pixels
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint(pixels: [u16]) needs { vana.app.Display } fails { vana.app.PanelError } {
+    let y: u32 = 0
+    while y < 304 {
+        vana.app.Display.submit(y, pixels)?
+        y += 16
+    }
+}
+
+test "gaps reset the row window and duplicates never advance first light" {
+    provide { Fake(.None), Driver } {
+        assert Control.start() == 0
+        assert Control.brightness(101) != 0
+        assert Control.brightness(30) == 0
+        let pixels = strip()
+        vana.app.Display.submit(304, pixels)?
+        let t = Probe.trace()
+        assert t.windows == 1 && t.start == 304 && t.op == 0x2c && t.row == 304
+        vana.app.Display.submit(304, pixels)?
+        assert Control.brightness(50) == 0
+        vana.app.Display.submit(0, pixels)?
+        assert Probe.trace().duties == 0
+        vana.app.Display.submit(16, pixels)?
+        assert Probe.trace().windows == 3 && Probe.trace().op == 0x3c
+        paint(pixels)?
+        let lit = Probe.trace()
+        assert lit.windows == 4 && lit.duties == 1 && lit.duty == 511
+        vana.app.Display.submit(304, pixels)?
+        assert Probe.trace().duties == 1
+        assert Control.brightness(100) == 0 && Probe.trace().duty == 1023
+        assert Control.brightness(0) == 0 && Probe.trace().duty == 0
+    }
+}
+
+priv fn rejected(y: u32, pixels: [u16]) -> bool needs { vana.app.Display } {
+    vana.app.Display.submit(y, pixels) catch {
+        vana.app.PanelError { row } => return row == y
+    }
+    false
+}
+
+test "invalid strips reach neither the window nor DMA" {
+    let pixels: [u16; 4080] = [0; 4080]
+    let cases: [(u32, u64); 5] = [(0, 0), (0, 241), (0, 4080), (305, 3840), (std.u32.MAX, 240)]
+    for (y, count) in cases {
+        provide { Fake(.None), Driver } {
+            assert Control.start() == 0 && rejected(y, pixels[0..count])
+            assert Probe.trace().windows == 0 && Probe.trace().transfers == 0
+        }
+    }
+}
+
+test "configuration failures release the idle bus and window failures never start DMA" {
+    provide { Fake(.Init), Driver } {
+        assert Control.start() == 12 && Probe.trace().closed && Probe.trace().commands == 4
+        assert rejected(0, strip())
+    }
+    provide { Fake(.Window), Driver } {
+        assert Control.start() == 0 && rejected(0, strip())
+        assert Probe.trace().transfers == 0
+    }
+}
+
+test "failed final DMA or first duty leaves the driver closed for the boot" {
+    let faults: [Fault; 2] = [.Timeout, .Duty]
+    for fault in faults {
+        provide { Fake(fault), Driver } {
+            assert Control.start() == 0
+            let pixels = strip()
+            paint(pixels)?
+            assert Probe.trace().duties == 0
+            assert rejected(304, pixels) && rejected(0, pixels)
+            assert Control.brightness(100) != 0
+            let t = Probe.trace()
+            assert !t.closed && t.transfers == 20
+            assert t.duties == (if fault is .Timeout { 0 } else { 1 })
+        }
+    }
+}
+
+test "the last missing row can arrive between two completed strips" {
+    provide { Fake(.None), Driver } {
+        assert Control.start() == 0
+        let pixels = strip()
+        paint(pixels)?
+        vana.app.Display.submit(305, pixels[0..3600])?
+        assert Probe.trace().duties == 0
+        vana.app.Display.submit(304, pixels[0..240])?
+        assert Probe.trace().duties == 1 && Probe.trace().duty == 1023
+    }
+}

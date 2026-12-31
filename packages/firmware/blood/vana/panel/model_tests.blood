@@ -1,0 +1,69 @@
+namespace vana.panel
+
+// Leave the final three rows open. Any order, overlap or repeat is possible.
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv frame: Frame,
+    priv seen: u32 = 0,
+    priv wrong_light: bool = false,
+}
+
+@derive(Copy, Eq)
+priv struct Strip { priv first: u32, priv end: u32 }
+
+@derive(Copy)
+priv struct Writes { priv light_at_bottom: bool = false }
+
+impl verify.Named<Strip> for Writes {
+    fn action_name(_m: Self, strip: Strip) -> str { "${strip.first}..${strip.end}" }
+}
+
+impl verify.Model<State, Strip> for Writes {
+    fn init(_m: Self, mut out: Vec<State>) {
+        let frame = Frame {}
+        let y: u32 = 0
+        while y < 317 {
+            let end = std.num.min(317, y + 16)
+            assert !present(mut frame, y, end)
+            y = end
+        }
+        out.push(.{ frame })
+    }
+
+    fn actions(_m: Self, _s: State, mut out: Vec<Strip>) {
+        for first in 317..320 {
+            for end in (first + 1)..=320 {
+                out.push(.{ first: first.to_u32(), end: end.to_u32() })
+            }
+        }
+    }
+
+    fn step(m: Self, s: State, strip: Strip) -> Option<State> {
+        let seen = s.seen
+        for row in strip.first..strip.end { seen = seen | (1u32 << (row - 317)) }
+        let frame = s.frame
+        let light = present(mut frame, strip.first, strip.end)
+        if m.light_at_bottom && strip.end == 320 { light = true }
+        .Some(.{ frame, seen, wrong_light: light != (s.seen != 7 && seen == 7) })
+    }
+
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.wrong_light {
+            broken.push(verify.FailureId.invariant("light", .Custom("first complete frame")))
+        }
+    }
+}
+
+test "first light occurs exactly once on full row coverage" {
+    let graph = verify.spec<Writes, State, Strip>(Writes {}).try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 13
+}
+
+test "reaching the bottom can leave a gap above the last strip" {
+    let spec = verify.spec<Writes, State, Strip>(Writes { light_at_bottom: true })
+    let graph = spec.try_explore(.{ deadlock: true })
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert id.op == "light" && steps.len() == 1
+    assert steps[0].first > 317 && steps[0].end == 320
+}

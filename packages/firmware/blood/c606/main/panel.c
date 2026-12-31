@@ -16,9 +16,7 @@ enum { STRIP_ROWS = 16 };
 static DMA_ATTR uint16_t strip[STRIP_ROWS * C606_WIDTH];
 static esp_lcd_panel_io_handle_t io;
 static SemaphoreHandle_t done;
-static size_t next_y = C606_HEIGHT;
-static uint32_t brightness = 100;
-static bool lit;
+static esp_lcd_i80_bus_handle_t bus;
 
 static bool strip_done(esp_lcd_panel_io_handle_t handle, esp_lcd_panel_io_event_data_t *event,
                        void *context)
@@ -30,48 +28,7 @@ static bool strip_done(esp_lcd_panel_io_handle_t handle, esp_lcd_panel_io_event_
     return woken == pdTRUE;
 }
 
-static esp_err_t configure_panel(esp_lcd_panel_io_handle_t handle)
-{
-    static const struct {
-        uint8_t command;
-        uint8_t length;
-        uint8_t data[14];
-    } init[] = {
-        {0x36, 1, {0}},
-        {0x3a, 1, {0x55}},
-        {0xb2, 5, {0x0c, 0x0c, 0, 0x33, 0x33}},
-        {0xb7, 1, {0x74}},
-        {0xbb, 1, {0x1e}},
-        {0xc0, 1, {0x2c}},
-        {0xc2, 1, {1}},
-        {0xc3, 1, {0x10}},
-        {0xc4, 1, {0x20}},
-        {0xc6, 1, {0x0f}},
-        {0xd0, 2, {0xa4, 0xa1}},
-        {0xe0, 14, {0xf0, 6, 0x0b, 6, 7, 0x25, 0x34, 0x44, 0x4a, 0x38, 0x14, 0x13, 0x2e, 0x34}},
-        {0xe1, 14, {0xf0, 0x0c, 0x10, 0x0a, 9, 6, 0x33, 0x43, 0x49, 0x36, 0x12, 0x14, 0x2a, 0x32}},
-        {0xe9, 3, {0x11, 0x11, 3}},
-        {0x21, 0, {0}},
-        {0x29, 0, {0}},
-    };
-
-    esp_err_t err = esp_lcd_panel_io_tx_param(handle, 0x01, NULL, 0);
-    if (err != ESP_OK) return err;
-    vTaskDelay(pdMS_TO_TICKS(150) + 1);
-    err = esp_lcd_panel_io_tx_param(handle, 0x11, NULL, 0);
-    if (err != ESP_OK) return err;
-    vTaskDelay(pdMS_TO_TICKS(120) + 1);
-    for (size_t i = 0; i < sizeof(init) / sizeof(init[0]); ++i) {
-        err = esp_lcd_panel_io_tx_param(handle, init[i].command, init[i].data, init[i].length);
-        if (err != ESP_OK) return err;
-        esp_rom_delay_us(2000);
-    }
-
-    const uint8_t columns[] = {0, 0, (C606_WIDTH - 1) >> 8, (uint8_t)(C606_WIDTH - 1)};
-    return esp_lcd_panel_io_tx_param(handle, 0x2a, columns, sizeof(columns));
-}
-
-uint32_t panel_init(void)
+uint32_t panel_init(uint32_t clock_hz)
 {
     static StaticSemaphore_t completion;
     if (done) return ESP_ERR_INVALID_STATE;
@@ -115,7 +72,7 @@ uint32_t panel_init(void)
     };
     const esp_lcd_panel_io_i80_config_t config = {
         .cs_gpio_num = GPIO_NUM_2,
-        .pclk_hz = 15000000,
+        .pclk_hz = clock_hz,
         .flags.pclk_idle_low = 1,
         .dc_levels.dc_data_level = 1,
         // I80 expands each parameter byte to one bus cycle and leaves RGB565 intact.
@@ -125,7 +82,6 @@ uint32_t panel_init(void)
         .on_color_trans_done = strip_done,
         .user_ctx = done,
     };
-    esp_lcd_i80_bus_handle_t bus;
     err = esp_lcd_new_i80_bus(&wiring, &bus);
     if (err != ESP_OK) return (uint32_t)err;
     esp_lcd_panel_io_handle_t handle;
@@ -134,74 +90,53 @@ uint32_t panel_init(void)
         esp_lcd_del_i80_bus(bus);
         return (uint32_t)err;
     }
-    err = configure_panel(handle);
-    if (err != ESP_OK) {
-        esp_lcd_panel_io_del(handle);
-        esp_lcd_del_i80_bus(bus);
-        return (uint32_t)err;
-    }
     io = handle;
     return ESP_OK;
 }
 
-uint32_t panel_brightness(uint32_t percent)
+void board_panel_close(void)
 {
-    if (!io || percent > 100) return ESP_ERR_INVALID_ARG;
-    brightness = percent;
-    if (!lit) return ESP_OK;
-    esp_err_t err = ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 1023 * percent / 100);
+    esp_lcd_panel_io_del(io);
+    esp_lcd_del_i80_bus(bus);
+    io = NULL;
+}
+
+void board_panel_wait(uint32_t ms)
+{
+    vTaskDelay(pdMS_TO_TICKS(ms) + 1);
+}
+
+void board_delay_us(uint32_t us)
+{
+    esp_rom_delay_us(us);
+}
+
+uint32_t board_panel_command(uint32_t op, const uint8_t *data, size_t count)
+{
+    if (!io) return ESP_ERR_INVALID_STATE;
+    return esp_lcd_panel_io_tx_param(io, op, data, count);
+}
+
+uint32_t panel_brightness(uint32_t duty)
+{
+    if (!io) return ESP_ERR_INVALID_STATE;
+    esp_err_t err = ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
     if (err != ESP_OK) return err;
     return ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
 }
 
-static esp_err_t light_after_first_frame(size_t y, size_t end)
-{
-    static bool written[C606_HEIGHT];
-    static size_t remaining = C606_HEIGHT;
-    if (!remaining) return ESP_OK;
-    for (; y < end; ++y) {
-        if (!written[y]) {
-            written[y] = true;
-            --remaining;
-        }
-    }
-    if (remaining) return ESP_OK;
-    lit = true;
-    return (esp_err_t)panel_brightness(brightness);
-}
-
-uint32_t panel_write(uint32_t y, const uint16_t *pixels, size_t count)
+uint32_t panel_write(uint32_t op, uint32_t timeout_ms, const uint16_t *pixels, size_t count)
 {
     if (!io) return ESP_ERR_INVALID_STATE;
-    size_t rows = count / C606_WIDTH;
-    if (!pixels || !rows || rows > STRIP_ROWS || count % C606_WIDTH || y > C606_HEIGHT - rows) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    // Continue a contiguous run with RAMWRC. A gap starts a new window to the bottom.
-    int command = 0x3c;
-    if (y != next_y) {
-        const uint8_t window[] = {
-            (uint8_t)(y >> 8), (uint8_t)y, (C606_HEIGHT - 1) >> 8, (uint8_t)(C606_HEIGHT - 1),
-        };
-        esp_err_t err = esp_lcd_panel_io_tx_param(io, 0x2b, window, sizeof(window));
-        if (err != ESP_OK) return (uint32_t)err;
-        command = 0x2c;
-    }
+    if (!pixels || !count || count > sizeof(strip) / sizeof(*strip)) return ESP_ERR_INVALID_ARG;
     size_t bytes = count * sizeof(*pixels);
     memcpy(strip, pixels, bytes);
-    esp_err_t err = esp_lcd_panel_io_tx_color(io, command, strip, bytes);
-    if (err != ESP_OK) {
-        next_y = C606_HEIGHT;
-        return (uint32_t)err;
-    }
-    if (xSemaphoreTake(done, pdMS_TO_TICKS(100)) != pdTRUE) {
+    esp_err_t err = esp_lcd_panel_io_tx_color(io, op, strip, bytes);
+    if (err != ESP_OK) return (uint32_t)err;
+    if (xSemaphoreTake(done, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
         // DMA may still own strip. Keep it and its callback alive until reboot.
         io = NULL;
         return ESP_ERR_TIMEOUT;
     }
-    next_y = y + rows;
-    err = light_after_first_frame(y, next_y);
-    if (err != ESP_OK) io = NULL;
-    return (uint32_t)err;
+    return ESP_OK;
 }

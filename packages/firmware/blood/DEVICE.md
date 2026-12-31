@@ -82,6 +82,12 @@ acknowledgement. Blood follows Rust's selection rule and requires the
 profile, low byte and transmission type to agree. A lost link discards
 its readings. The console cannot pair a new sensor or change the saved order.
 
+`BLE STATUS` reports `saved` for a selected heart rate or cadence sensor
+and `seen` if one advertisement matched all its saved fields during the
+last scan. A passive scan can miss a name carried only in a scan response.
+Scan reports omit names and addresses. The C606 accepts simulated BLE
+readings over USB. Connecting to a live BLE ride sensor remains open.
+
 ## Storage
 
 Every boot starts with a volatile PSRAM journal. The display says

@@ -1,11 +1,11 @@
 namespace vana.preferences
 
-/// Only Current supplies ride choices. ShellOnly and ForeignApp still supply
-/// backlight settings. All other outcomes leave every default intact.
+/// The shell owns the backlight and selected BLE sensor. Only Current
+/// supplies VANA's training, display, time zone and ANT+ settings.
 @derive(Copy, Eq, Show)
 pub enum Status { Empty, Interrupted, Foreign, ReadError, ShellOnly, ForeignApp, Current }
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct Settings {
     pub status: Status = .Empty,
     pub brightness: u8 = 100,

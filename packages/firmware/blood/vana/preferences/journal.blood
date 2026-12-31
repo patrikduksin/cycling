@@ -9,7 +9,6 @@ pub service Reader {
     fn read(offset: u32, mut out: [u8]) fails { Error }
 }
 
-@derive(Copy)
 priv enum Sector { Blank, Torn, Other, Committed(u32, Settings) }
 
 priv const COMMIT: u32 = 0x434f4d54
@@ -60,7 +59,7 @@ priv fn sector(base: u32) -> Sector needs { Reader } fails { Error } {
     .Committed(seq, settings)
 }
 
-priv fn select(a: Sector, b: Sector) -> Settings {
+priv fn select(move a: Sector, move b: Sector) -> Settings {
     match (a, b) {
         (.Committed(x, first), .Committed(y, second)) => {
             if x != y && y.wrapping_sub(x) < 0x80000000 { second } else { first }
@@ -77,5 +76,5 @@ pub fn load() -> Settings needs { Reader } {
     let failed = Settings { status: .ReadError }
     let .Ok(a) = try sector(0) else { return failed }
     let .Ok(b) = try sector(4096) else { return failed }
-    select(a, b)
+    select(move a, move b)
 }

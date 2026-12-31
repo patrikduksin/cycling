@@ -224,6 +224,36 @@ test "2048 points guide through a late turn and to the finish without heap traff
     assert course.load(VCRS) && course.view().total_m == 311
 }
 
+test "straight preview groups keep their first dot on the 2048 point course" {
+    let course = start(.{ lat_e7: 0, lon_e7: 0 })
+    for i in 1i32..2048 {
+        let north = std.num.min(std.num.min(i, 700), 2100 - i)
+        let east = std.num.clamp(i - 700, 0, 700)
+        append(mut course, .{ lat_e7: north * 900, lon_e7: east * 900 })
+    }
+    let route = course.view()
+    let line = route.line()
+    assert line.len() == 256
+    assert line[0] == Dot { x: 36, y: 120 }
+    assert line[1] == Dot { x: 36, y: 120 }
+    assert line[2] == Dot { x: 36, y: 118 }
+    assert std.slice.any(line, { p => p == Dot { x: 36, y: 0 } })
+    assert std.slice.any(line, { p => p == Dot { x: 156, y: 0 } })
+    assert line[255] == Dot { x: 156, y: 111 }
+}
+
+test "the preview keeps a short reversal and a one-point detour" {
+    let course = start(.{ lat_e7: 0, lon_e7: 0 })
+    for i in 1i32..510 {
+        let north = if i == 2 { 100 } else { i }
+        let east = if i == 4 { 85 } else { 0 }
+        append(mut course, .{ lat_e7: north * 900, lon_e7: east * 900 })
+    }
+    let route = course.view()
+    assert route.line()[1] == Dot { x: 86, y: 96 }
+    assert route.line()[2] == Dot { x: 106, y: 119 }
+}
+
 @budget(max_heap_allocs: 0)
 priv fn reject(mut course: Course, bytes: [u8]) {
     assert !course.load(bytes)

@@ -38,7 +38,7 @@ priv fn add_reading(mut t: Totals, ms: u64, s: vana.record.Sample) {
     t.time_ms += ms
     if s.speed_mm_s is .Some(speed) {
         if speed >= 500 { t.moving_ms += ms }
-        t.distance_mm += speed.to_u64() * ms / 1000
+        t.distance_mm += vana.ride.distance_mm(speed, ms)
         t.max_speed = .Some(std.num.max(t.max_speed ?? 0, speed))
     }
     if s.heart_bpm is .Some(bpm) {

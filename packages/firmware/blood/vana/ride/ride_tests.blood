@@ -4,7 +4,7 @@ test "a lap defers a due sample without losing its distance or the sample" {
     let ride = Ride.new()
     assert ride.step(10, .Act, .Lost, true) is .Some(.Start)
     assert ride.step(1010, .Back, .Measured(.Wheel, 5000), true) is .Some(.Lap)
-    assert ride.summary() == Summary { phase: .Recording, active_ms: 1000, laps: 1, distance_mm: 5000 }
+    assert ride.summary() == Summary { phase: .Recording, active_ms: 1000, laps: 1 }
     assert ride.step(1010, .Tick, .Measured(.Wheel, 5000), true) is .Some(.Sample)
     assert ride.summary().distance_mm == 5000
 }
@@ -13,6 +13,7 @@ test "frame jitter never accumulates into lost seconds on a long ride" {
     let ride = Ride.new()
     let speed = Motion.Measured(.Wheel, 8000)
     assert ride.step(131, .Act, speed, false) is .Some(.Start)
+    assert ride.step(135, .Tick, speed, false) is .Some(.Sample)
     for i in 1..3601 {
         let boundary = 131 + i * 1000
         assert ride.step(boundary - 1, .Tick, speed, false).is_none()
@@ -26,6 +27,7 @@ test "only Act from confirmation can finish and the next ride starts empty" {
     let speed = Motion.Measured(.Wheel, 5000)
     assert ride.step(90, .Move, speed, true).is_none()
     assert ride.step(100, .Act, speed, true) is .Some(.Start)
+    assert ride.step(110, .Tick, speed, true) is .Some(.Sample)
     assert ride.step(1099, .Tick, speed, true).is_none()
     assert ride.step(1100, .Tick, speed, true) is .Some(.Sample)
     assert ride.step(1350, .Act, speed, true) is .Some(.Pause)
@@ -34,6 +36,7 @@ test "only Act from confirmation can finish and the next ride starts empty" {
     assert ride.step(1500, .Move, speed, true).is_none()
     assert ride.summary().phase == .Paused
     assert ride.step(2350, .Act, speed, true) is .Some(.Resume)
+    assert ride.step(2360, .Tick, speed, true) is .Some(.Sample)
     assert ride.step(3349, .Move, speed, true).is_none()
     assert ride.step(3350, .Act, speed, true) is .Some(.Pause)
     assert ride.step(3500, .Move, speed, true).is_none()
@@ -55,8 +58,10 @@ test "lap debounce and retries do not lose samples or double count time" {
     assert ride.summary() == Summary { phase: .Recording }
     assert ride.step(1000, .Back, speed, false) is .Some(.Lap)
     assert ride.summary() == candidate.summary()
+    assert ride.step(1000, .Tick, speed, false) is .Some(.Sample)
     assert ride.step(3999, .Back, speed, false) is .Some(.Sample)
     assert ride.step(4000, .Back, speed, false) is .Some(.Lap)
+    assert ride.step(4000, .Tick, speed, false) is .Some(.Sample)
     assert ride.summary() == Summary { phase: .Recording, active_ms: 4000, distance_mm: 12003, laps: 2 }
 }
 
@@ -118,7 +123,7 @@ test "only continuous loss resumes and the last measured source sets its timeout
     assert ride.step(1100, .Tick, .Lost, true).is_none()
     assert ride.step(4099, .Tick, .Lost, true).is_none()
     assert ride.step(4100, .Tick, .Lost, true) is .Some(.Resume)
-    assert ride.step(4200, .Tick, stop, true).is_none()
+    assert ride.step(4200, .Tick, stop, true) is .Some(.Sample)
     assert ride.step(5200, .Tick, stop, true) is .Some(.Pause)
     assert ride.step(5300, .Tick, .Measured(.Gps, 0), true).is_none()
     assert ride.step(5400, .Tick, .Lost, true).is_none()

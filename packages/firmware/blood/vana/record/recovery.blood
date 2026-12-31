@@ -122,8 +122,8 @@ pub fn torn(slot: [u8]) -> bool {
 
 priv fn advance(mut summary: vana.ride.Summary, at: u64, speed: Option<u32>) {
     if speed is .Some(mm_s) {
-        let span = std.num.min(at - summary.active_ms, 3000)
-        summary.distance_mm = summary.distance_mm.saturating_add(mm_s.to_u64() * span / 1000)
+        let mm = vana.ride.distance_mm(mm_s, at - summary.active_ms)
+        summary.distance_mm = summary.distance_mm.saturating_add(mm)
     }
     summary.active_ms = at
 }

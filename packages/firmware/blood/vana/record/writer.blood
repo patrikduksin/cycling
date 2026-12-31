@@ -53,6 +53,10 @@ priv fn Writer.pending_marks(w: Writer) -> u8 {
     w.pending_laps + (if w.first_sample { 1 } else { 0 })
 }
 
+pub fn Writer.stop_sample(w: Writer) -> vana.ride.StopSample {
+    if w.pending_laps > 0 { .Take } else { .Hold }
+}
+
 /// Reserve enough space to stop even before the next periodic sample.
 pub fn Writer.reserve(w: Writer) -> u32 {
     match w.state {
@@ -111,7 +115,7 @@ pub fn Writer.push(mut w: Writer, mark: vana.ride.Mark, summary: vana.ride.Summa
         .Finish if w.state == .Running || stopped => (.Finish, .Closed),
         _ => return .None,
     }
-    if (kind == .Pause || kind == .Finish) && w.pending_laps > 0 {
+    if (kind == .Pause || kind == .Finish) && w.stop_sample() == .Take {
         if !valid(sample) { return .None }
         while w.pending_laps > 0 { take(mut w, mut writes, active_ms, sample) }
     }

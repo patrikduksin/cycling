@@ -53,7 +53,6 @@ pub struct App {
     priv course: vana.course.Course,
     priv training: vana.workout.Workout,
     priv fault: Option<MediaError> = .None,
-    priv first_sample: bool = false,
     priv last_ms: u64 = 0,
 }
 
@@ -198,7 +197,6 @@ priv fn sample_now(app: App, elevation: Elevation) -> vana.record.Sample {
 
 pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     needs { Storage } fails { MediaError } {
-    let previous = app.last_ms
     app.last_ms = std.num.max(now, app.last_ms)
     let action = app.input(app.last_ms, event)
     if app.journal.blocked() { fail .Uncertain }
@@ -206,12 +204,9 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     if action == .Move && (phase == .Recording || phase == .Home) { next_page(mut app) }
     let next = app.ride.clone()
     let motion = app.motion()
-    let mark = next.step(app.last_ms, action, motion, app.automatic)
+    let mark = next.step(app.last_ms, action, motion, app.automatic, app.journal.writer.stop_sample())
     let elevation = app.elevation
     step_elevation(mut elevation, app.last_ms, pressure_at(app, app.last_ms), motion, phase == .Recording)
-    if app.first_sample && app.last_ms > previous && mark.is_none() && phase == .Recording {
-        mark = .Some(.Sample)
-    }
     let recorded = mark
     if mark is .Some(change) {
         if change == .Start {
@@ -230,11 +225,6 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
         }
         if result == .DroppedSample { recorded = .None }
         app.fault = if app.journal.truncated { .Some(.Full) } else { .None }
-        app.first_sample = match change {
-            .Start | .Resume => true,
-            .Lap => app.first_sample,
-            .Finish | .Sample | .Pause => false,
-        }
     }
     app.elevation = elevation
     app.ride = next

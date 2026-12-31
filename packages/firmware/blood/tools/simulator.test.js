@@ -20,6 +20,10 @@ function fromStdin(trace, ...args) {
   return Bun.spawnSync([process.env.BLOOD_SIM, '-', ...args], { stdin: Buffer.from(trace) })
 }
 
+function distanceAt(mmPerSecond, ...sampleIntervalsMs) {
+  return sampleIntervalsMs.reduce((mm, ms) => mm + Math.floor(mmPerSecond * ms / 1000), 0)
+}
+
 test('SHOW leaves distance, recorded samples and FIT unchanged', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'vana-show-'))
   try {
@@ -31,7 +35,7 @@ test('SHOW leaves distance, recorded samples and FIT unchanged', async () => {
       expect(result.exitCode).toBe(0)
       const rows = result.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
       const final = rows.pop()
-      expect(final.distance_mm).toBe(21350)
+      expect(final.distance_mm).toBe(distanceAt(8540, 10, 990, 1000, 500))
       expect(rows.map(row => [row.at_ms, row.heart_bpm])).toEqual(samples)
       return { final, raw: await Bun.file(raw).bytes(), fit: await Bun.file(fit).bytes() }
     }
@@ -60,7 +64,7 @@ test('RX accepts split packets across SHOW and recovers after loss and bad check
   expect(lost.heart_bpm).toBeNull()
   expect(partial.heart_bpm).toBeNull()
   expect(ride).toMatchObject({ heart_bpm: 147, power_w: 266, cadence_rpm: 92, speed_mm_s: 4272 })
-  expect(done).toMatchObject({ phase: 'done', distance_mm: 4272, rides: 1 })
+  expect(done).toMatchObject({ phase: 'done', distance_mm: distanceAt(4272, 10, 990), rides: 1 })
   for (const hex of ['a50', 'xz']) {
     const bad = fromStdin(`0 ACT\n1 RX ${hex}\n`)
     expect(bad.exitCode).toBe(2)
@@ -79,7 +83,7 @@ test('independent processes replay the same frames, labels and ride state', asyn
   expect(course.at(-1)).toMatchObject({ page: 'course', course_m: 100 })
   expect(workout.at(-1)).toMatchObject({ page: 'workout', workout_step: 1 })
   expect(touch.map(row => row.phase)).toEqual(['home', 'home', 'recording'])
-  expect(ble.at(-1)).toMatchObject({ phase: 'done', distance_mm: 4272, rides: 1 })
+  expect(ble.at(-1)).toMatchObject({ phase: 'done', distance_mm: distanceAt(4272, 10, 990), rides: 1 })
 })
 
 test('one frame per JSON row, even when two snapshots have the same clock', async () => {

@@ -76,6 +76,42 @@ test "resuming an interrupted stretch journals its stop at the last durable inst
     }
 }
 
+test "speed at the last stored sample carries to pause unless a pending lap takes a new one" {
+    for lap in [false, true] {
+        provide { Memory(8), vana.app.Storage.Ram } {
+            let app = vana.app.App.mount(0)?
+            step(mut app, 0, .Speed(.Measured(.Wheel, 10000)))
+            step(mut app, 0, .Button(.Act))
+            step(mut app, 10, .Tick)
+            step(mut app, 1000, .Tick)
+            step(mut app, 1500, .Speed(.Measured(.Wheel, 0)))
+            if lap { step(mut app, 1600, .Button(.Back)) }
+            assert app.pass(1900, .Button(.Act))? == .Some(.Pause)
+            let reopened = vana.app.App.mount(2000)?
+            assert app.summary() == reopened.summary()
+            let expected: u64 = if lap { 10000 } else { 19000 }
+            assert app.summary().distance_mm == expected
+        }
+    }
+}
+
+test "initial and deferred ride samples use the recorded speed and active interval" {
+    provide { Memory(16), vana.app.Storage.Ram } {
+        let app = vana.app.App.mount(0)?
+        step(mut app, 0, .Button(.Act))
+        assert app.pass(10, .Speed(.Measured(.Wheel, 8540)))? == .Some(.Sample)
+        assert app.pass(1000, .Button(.Back))? == .Some(.Lap)
+        assert app.pass(1010, .Speed(.Measured(.Wheel, 6100)))? == .Some(.Sample)
+        assert app.pass(1900, .Button(.Act))? == .Some(.Pause)
+        let reopened = vana.app.App.mount(2000)?
+        assert app.summary() == reopened.summary()
+        assert app.summary().distance_mm == 85 + 6100 + 5429
+        assert app.pass(2500, .Button(.Act))? == .Some(.Resume)
+        assert app.pass(2750, .Button(.Act))? == .Some(.Pause)
+        assert app.summary().distance_mm == reopened.summary().distance_mm
+    }
+}
+
 test "a lap just before pause still starts a sample on the active clock" {
     provide { Memory(4), vana.app.Storage.Ram } {
         let app = started()?

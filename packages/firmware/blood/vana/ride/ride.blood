@@ -6,6 +6,8 @@ pub enum Phase { Home, Recording, Paused, AutoPaused, Confirm, Done }
 pub enum Action { Tick, Act, Back, Move }
 @derive(Copy, Eq, Hash, Ord, Show)
 pub enum Mark { Start, Lap, Pause, Resume, Finish, Sample }
+@derive(Copy, Eq)
+pub enum StopSample { Hold, Take }
 @derive(Copy, Eq, Hash, Ord, Show)
 pub enum Source { Wheel, Gps }
 @derive(Copy, Eq, Hash, Ord, Show)
@@ -25,6 +27,8 @@ pub struct Ride {
     priv last_ms: u64 = 0,
     priv sample_ms: u64 = 0,
     priv interval_ms: u64 = 0,
+    priv first: bool = false,
+    priv speed_mm_s: Option<u32> = .None,
     priv lap_ms: Option<u64> = .None,
     priv auto: Automation = .{},
 }
@@ -32,6 +36,11 @@ pub struct Ride {
 pub fn Ride.new() -> Ride { Ride {} }
 
 pub fn Ride.summary(ride: Ride) -> Summary { ride.totals }
+
+/// One recorded interval, with the same stall limit and rounding on replay.
+pub fn distance_mm(speed_mm_s: u32, elapsed_ms: u64) -> u64 {
+    speed_mm_s.to_u64() * std.num.min(elapsed_ms, 3000) / 1000
+}
 
 /// Rebase on the new clock. An interrupted ride needs an explicit resume.
 pub fn Ride.recover(summary: Summary, now_ms: u64) -> Ride {
@@ -45,7 +54,8 @@ pub fn Ride.recover(summary: Summary, now_ms: u64) -> Ride {
 
 /// Step a candidate copy and commit it once the returned mark is durable.
 /// A button takes precedence over automation. Both outrank a periodic sample.
-pub fn Ride.step(mut ride: Ride, now_ms: u64, action: Action, motion: Motion, automatic: bool) -> Option<Mark> {
+pub fn Ride.step(mut ride: Ride, now_ms: u64, action: Action, motion: Motion, automatic: bool,
+                 stop_sample: StopSample = .Hold) -> Option<Mark> {
     let now = std.num.max(ride.last_ms, now_ms)
     let elapsed = now - ride.last_ms
     ride.last_ms = now
@@ -71,18 +81,19 @@ pub fn Ride.step(mut ride: Ride, now_ms: u64, action: Action, motion: Motion, au
     match before {
         .Recording => {
             ride.totals.active_ms = ride.totals.active_ms.saturating_add(elapsed)
-            let span = now - ride.sample_ms
             let interval = now - ride.interval_ms
-            if interval >= 1000 || ride.totals.phase != .Recording {
-                if motion is .Measured(_, speed) {
-                    let mm = speed.to_u64() * std.num.min(span, 3000) / 1000
-                    ride.totals.distance_mm = ride.totals.distance_mm.saturating_add(mm)
-                }
+            if mark.is_none() && (interval >= 1000 || (ride.first && elapsed > 0)) {
+                ride.interval_ms = now - interval % 1000
+                mark = .Some(.Sample)
+            }
+            if mark == .Some(.Sample) || (mark == .Some(.Pause) && stop_sample == .Take) {
+                ride.speed_mm_s = if motion is .Measured(_, speed) { .Some(speed) } else { .None }
+                ride.first = false
+            }
+            if mark == .Some(.Sample) || mark == .Some(.Pause) {
+                let mm = distance_mm(ride.speed_mm_s ?? 0, now - ride.sample_ms)
+                ride.totals.distance_mm = ride.totals.distance_mm.saturating_add(mm)
                 ride.sample_ms = now
-                if mark.is_none() {
-                    ride.interval_ms = now - interval % 1000
-                    return .Some(.Sample)
-                }
             }
         },
         .Paused | .AutoPaused | .Confirm => {
@@ -91,6 +102,8 @@ pub fn Ride.step(mut ride: Ride, now_ms: u64, action: Action, motion: Motion, au
         .Home | .Done => {},
     }
     if before != .Recording && ride.totals.phase == .Recording {
+        ride.first = true
+        ride.speed_mm_s = .None
         ride.sample_ms = now
         ride.interval_ms = now
     }

@@ -1,0 +1,204 @@
+namespace vana.ride
+
+// One second per edge. Rebase timestamps at ten seconds (the longest hold)
+// and forget cumulative totals, which no control decision reads.
+@derive(Copy, Eq, Hash)
+priv enum Scenario { Free, Lost, End }
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv phase: Phase = .Home,
+    priv auto: Automation = .{},
+    priv lap_ms: Option<u64> = .None,
+    priv scenario: Scenario = .Free,
+    priv unsafe_edge: bool = false,
+}
+
+@derive(Copy, Eq)
+priv struct Input {
+    priv action: Action,
+    priv motion: Motion = .Lost,
+    priv automatic: bool = true,
+    priv scenario: Scenario = .Free,
+}
+
+@derive(Copy)
+priv enum Mutant { None, SkipConfirmation, IgnoreLoss }
+
+@derive(Copy)
+priv struct Controls { priv mutant: Mutant = .None }
+
+impl verify.Named<Input> for Controls {
+    fn action_name(_m: Self, input: Input) -> str {
+        "${input.action} ${input.motion} auto=${input.automatic}"
+    }
+}
+
+impl verify.Model<State, Input> for Controls {
+    fn init(_m: Self, mut out: Vec<State>) {
+        out.push(State {})
+    }
+
+    fn actions(_m: Self, state: State, mut out: Vec<Input>) {
+        if state.scenario == .Free {
+            let motions: Vec<Motion> = [
+                .Lost, .Unknown(.Wheel), .Unknown(.Gps),
+                .Measured(.Wheel, 832), .Measured(.Wheel, 833), .Measured(.Wheel, 1250),
+                .Measured(.Gps, 999), .Measured(.Gps, 1000), .Measured(.Gps, 2000),
+            ]
+            let actions: Vec<Action> = [.Tick, .Act, .Back, .Move]
+            for action in actions {
+                for motion in motions {
+                    out.push(.{ action, motion })
+                    out.push(.{ action, motion, automatic: false })
+                }
+            }
+        }
+        if state.scenario == .Lost || (state.scenario == .Free && state.phase == .AutoPaused) {
+            out.push(.{ action: .Tick, scenario: .Lost })
+        }
+        if state.scenario == .End || (state.scenario == .Free && state.phase == .Recording) {
+            let action: Action = match state.phase {
+                .Paused | .AutoPaused => .Back,
+                .Done => .Tick,
+                .Home | .Recording | .Confirm => .Act,
+            }
+            out.push(.{ action, scenario: .End })
+        }
+    }
+
+    fn step(m: Self, state: State, input: Input) -> Option<State> {
+        let ride = Ride {
+            totals: .{ phase: state.phase }, auto: state.auto, lap_ms: state.lap_ms,
+            last_ms: 10000, sample_ms: 10000,
+        }
+        if m.mutant is .SkipConfirmation && state.phase == .Paused && input.action == .Act {
+            ride.totals.phase = .Confirm
+        }
+        let motion = if m.mutant is .IgnoreLoss && input.motion == .Lost {
+            Motion.Unknown(.Wheel)
+        } else { input.motion }
+        let mark = ride.step(11000, input.action, motion, input.automatic)
+        let phase = ride.summary().phase
+        if ride.auto.hold is .Some(held) {
+            ride.auto.hold = .Some(.{ source: held.source, since_ms: held.since_ms.saturating_sub(1000) })
+        }
+        if ride.lap_ms is .Some(at) {
+            ride.lap_ms = if at <= 9000 { .None } else { .Some(at - 1000) }
+        }
+        .Some(.{
+            phase, auto: ride.auto, lap_ms: ride.lap_ms, scenario: input.scenario,
+            unsafe_edge: !legal(state, input, mark, phase),
+        })
+    }
+
+    fn check(_m: Self, state: State, mut broken: Vec<verify.FailureId>) {
+        if state.unsafe_edge {
+            broken.push(verify.FailureId.invariant("ride", .Custom("illegal transition")))
+        }
+    }
+}
+
+priv fn legal(state: State, input: Input, mark: Option<Mark>, after: Phase) -> bool {
+    let before = state.phase
+    let action = input.action
+    let lap_due = action == .Back && state.lap_ms.is_none()
+    let auto_tick = action == .Tick && input.automatic
+    let stopped = match input.motion {
+        .Measured(.Wheel, speed) => speed < 833,
+        .Measured(.Gps, speed) => speed < 1000,
+        .Unknown(_) | .Lost => false,
+    }
+    let can_resume = match input.motion {
+        .Measured(.Wheel, speed) => speed >= 1250,
+        .Measured(.Gps, speed) => speed >= 2000,
+        .Unknown(_) => false,
+        .Lost => true,
+    }
+    match mark {
+        .Some(.Start) => before == .Home && action == .Act && after == .Recording,
+        .Some(.Lap) => before == .Recording && lap_due && after == .Recording,
+        .Some(.Sample) => before == .Recording && after == .Recording && action != .Act && !lap_due,
+        .Some(.Pause) => before == .Recording && (
+            (action == .Act && after == .Paused) ||
+            (auto_tick && stopped && after == .AutoPaused)
+        ),
+        .Some(.Resume) => after == .Recording && (
+            (action == .Act && (before == .Paused || before == .AutoPaused)) ||
+            (auto_tick && can_resume && before == .AutoPaused)
+        ),
+        .Some(.Finish) => before == .Confirm && action == .Act && after == .Done,
+        .None => match before {
+            .Home => action != .Act && after == .Home,
+            .Recording => false,
+            .Paused | .AutoPaused => match action {
+                .Tick => after == (if input.automatic { before } else { Phase.Paused }),
+                .Back | .Move => after == .Confirm,
+                .Act => false,
+            },
+            .Confirm => action != .Act && after == (if action == .Tick { Phase.Confirm } else { Phase.Paused }),
+            .Done => after == (if action == .Tick { Phase.Done } else { Phase.Home }),
+        },
+    }
+}
+
+@derive(Copy)
+priv enum Predicate { LosingSignal, Recording, Ending, Done }
+
+impl verify.Temporal<State, Input, Predicate, bool> for Controls {
+    fn holds(_m: Self, pred: Predicate, state: State) -> bool {
+        match pred {
+            .LosingSignal => state.scenario == .Lost,
+            .Recording => state.phase == .Recording,
+            .Ending => state.scenario == .End,
+            .Done => state.phase == .Done,
+        }
+    }
+
+    fn properties(_m: Self, mut props: Vec<verify.Property<Predicate>>, mut _fair: Vec<verify.Fairness<bool>>) {
+        props.push(.LeadsTo { trigger: .LosingSignal, response: .Recording })
+        props.push(.LeadsTo { trigger: .Ending, response: .Done })
+    }
+}
+
+test "all ride controls are safe and sustained loss or end requests make progress" {
+    let spec = verify.spec<Controls, State, Input>(Controls {})
+    let graph = spec.try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
+    let phases = Set.new<Phase>()
+    let losing = false
+    let ending = false
+    for i in 0..graph.space.states_len() {
+        let assert .Some(state) = graph.space.get_cloned(i)
+        phases.insert(state.phase)
+        if state.scenario == .Lost && state.phase == .AutoPaused { losing = true }
+        if state.scenario == .End && state.phase == .Paused { ending = true }
+    }
+    assert phases.len() == 6 && losing && ending
+    let live = spec.try_liveness(graph.space, .{})
+    live.assert_proved()
+    assert live is .Proved { stats: .Graph { sccs, .. } } && sccs > 0
+}
+
+test "skipping confirmation produces a concrete finish counterexample" {
+    let mutant = verify.spec<Controls, State, Input>(Controls { mutant: .SkipConfirmation })
+    let graph = mutant.try_explore(.{ deadlock: true })
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert id.op == "ride" && id.kind == .Custom("illegal transition")
+    assert steps.len() == 3
+    assert steps[0].action == .Act && steps[1].action == .Act && steps[2].action == .Act
+}
+
+test "confusing a lost source with a live unknown speed strands the ride" {
+    let mutant = verify.spec<Controls, State, Input>(Controls { mutant: .IgnoreLoss })
+    let graph = mutant.try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    let live = mutant.try_liveness(graph.space, .{})
+    let assert .Violated { id, witness: .Lasso { stem, cycle, .. }, .. } = live
+    assert id.kind == .Liveness && id.op == "~>"
+    assert stem.len() > 0 && cycle.len() > 0
+    for input in cycle {
+        assert input.scenario == .Lost && input.motion == .Lost && input.action == .Tick
+    }
+}

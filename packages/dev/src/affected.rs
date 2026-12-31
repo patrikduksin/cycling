@@ -62,6 +62,7 @@ const QUIET: &[&str] = &[
     "docs/",
     "package.json",
     "packages/companion/",
+    "packages/firmware/blood/",
     "packages/web/",
     "skills-lock.json",
     "tsconfig.json",

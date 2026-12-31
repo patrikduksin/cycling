@@ -2,8 +2,11 @@
   pkgs,
   lib,
   esp-rust,
+  blood,
 }:
 let
+  bloodTools = [ blood pkgs.clang pkgs.lld pkgs.llvm pkgs.git ];
+  esp = import ./blood-esp.nix { inherit pkgs; };
   rust = pkgs.rust-bin.stable."1.100.0".default.override {
     extensions = [
       "rust-src"
@@ -70,9 +73,6 @@ let
         ++ extra.packages;
 
       env = {
-        # cargo dev build puts this toolchain first only for the firmware build, so host
-        # cargo stays the rust-overlay toolchain above.
-        CYCLING_ESP_TOOLCHAIN = "${esp-rust}";
         CYCLING_WAMR = "${wamr}";
         # The firmware build puts the Xtensa rustc first on PATH; guests compile
         # for wasm32 with this one.
@@ -95,15 +95,26 @@ let
     };
 in
 {
-  default = shell {
+  blood = pkgs.mkShell {
+    packages = bloodTools ++ [ python ];
+  };
+  blood-s3 = pkgs.mkShell {
+    packages = bloodTools ++ esp.packages;
+    inherit (esp) env;
+  };
+  device = shell {
     packages = [ ];
     env = { };
+  };
+  default = shell {
+    packages = [ ];
+    env.CYCLING_ESP_TOOLCHAIN = "${esp-rust}";
   };
   python = shell {
     packages = [
       python
       pkgs.uv
     ];
-    env = uvEnv;
+    env = uvEnv // { CYCLING_ESP_TOOLCHAIN = "${esp-rust}"; };
   };
 }

@@ -1,0 +1,105 @@
+namespace vana.companion
+
+@derive(Copy)
+pub enum Event {
+    Button { id: u8 },
+    Battery { percent: u8, millivolts: u16 },
+    PowerStatus { status: u8 },
+    Heart { bpm: u8 },
+    Power { watts: u16, cadence_rpm: Option<u8> },
+    Cadence { rpm: u16 },
+    // Wheel counters wrap at 65536. Ticks are 1/1024 s. Only ANT type 121
+    // also carries a crank. Wheel circumference belongs to the rider.
+    Wheel { count: u16, ticks: u16, cadence_rpm: Option<u16> },
+}
+
+@derive(Copy)
+priv struct Crank {
+    priv seen: bool = false,
+    priv anchored: bool = false,
+    priv at: u64 = 0,
+    priv ticks: u16 = 0,
+    priv count: u16 = 0,
+}
+
+// The first packet can repeat a revolution from minutes ago. Measure only
+// between observed changes, never across a stop or transport loss.
+priv fn Crank.receive(mut crank: Crank, data: [u8], now: u64) -> Option<u16> {
+    let ticks = std.bytes.load_u16_le(data, 0)
+    let count = std.bytes.load_u16_le(data, 2)
+    if crank.seen && (ticks == crank.ticks || count == crank.count) { return .None }
+    let rpm: Option<u16> = .None
+    if crank.anchored && now >= crank.at && now - crank.at <= 4000 {
+        let dt = ticks.wrapping_sub(crank.ticks).to_u64()
+        let dr = count.wrapping_sub(crank.count).to_u64()
+        let tenths = dr * 614400 / dt
+        if tenths >= 10 && tenths <= 2500 { rpm = .Some(((tenths + 5) / 10).to_u16()) }
+    }
+    crank.anchored = crank.seen
+    crank.seen = true
+    crank.ticks = ticks
+    crank.count = count
+    crank.at = now
+    rpm
+}
+
+priv fn report(mut rx: Receiver, group: u8, p: [u8], now: u64) -> Option<Event> {
+    let local = group == 16
+    let sensor = local && p.len() >= 2 && p[0] == 0xf1 && p[1] >= 1 && p[1] <= 3
+    let scan = local && p.len() >= 2 && p[0] == 0xf3 && p[1] == 3
+    let channel = group == 1 && p.len() >= 1 && p[0] == 0x17
+    let radio = !local && group != 0 && group != 1
+    // Disqualify the ACK before inspecting the payload's length or values.
+    if sensor || scan || channel || radio {
+        if rx.status.power is .Probing { rx.status.power = .Suppressed }
+    }
+    if channel {
+        rx.crank = Crank {}
+        rx.combined = Crank {}
+    }
+    if p.len() != 8 {
+        if sensor || scan || channel || radio { fault(mut rx, .InvalidReport) }
+        return .None
+    }
+    if sensor {
+        if p[1] == 3 {
+            let temp = std.bytes.load_i16_le(p, 2)
+            let pressure = std.bytes.load_u32_le(p, 4)
+            if temp < -6000 || temp > 10000 || pressure < 1000000 || pressure > 13000000 {
+                fault(mut rx, .InvalidReport)
+                return .None
+            }
+        }
+        sample(mut rx, p[1].to_u64() - 1, now)
+    } else if local {
+        if p[0] == 0x49 && p[1] <= 2 && std.bytes.load_u16_le(p, 6) == 0x8001 {
+            return .Some(.Button { id: p[1] })
+        }
+        if p[0] == 0xf0 && p[1] == 2 { return .Some(.PowerStatus { status: p[2] }) }
+        if p[0] == 0xe2 && p[1] == 2 && p[2] == 0 && p[3] == 0 && p[4] == 0xff
+            && p[5] >= 4 && p[5] <= 6 && p[6] == 0 && p[7] == 0xff {
+            reason(mut rx, p[5], now)
+        }
+    } else if group == 0 && p[0] == 0x52 {
+        let mv = std.bytes.load_u16_le(p, 4)
+        if p[6] <= 100 && mv >= 2000 && mv <= 5000 {
+            return .Some(.Battery { percent: p[6], millivolts: mv })
+        }
+        rx.status.fault = .Some(.InvalidReport)
+    } else if group == 120 && (p[0] & 0x7f) != 0x52 && p[7] != 0 {
+        return .Some(.Heart { bpm: p[7] })
+    } else if group == 11 && p[0] == 0x10 {
+        let cadence_rpm: Option<u8> = if p[3] == 255 { .None } else { .Some(p[3]) }
+        return .Some(.Power { watts: std.bytes.load_u16_le(p, 6), cadence_rpm })
+    } else if group == 122 {
+        if rx.crank.receive(p[4..8], now) is .Some(rpm) { return .Some(.Cadence { rpm }) }
+    } else if group == 121 || group == 123 {
+        let cadence_rpm: Option<u16> = if group == 121 { rx.combined.receive(p, now) } else { .None }
+        return .Some(.Wheel {
+            count: std.bytes.load_u16_le(p, 6),
+            ticks: std.bytes.load_u16_le(p, 4),
+            cadence_rpm,
+        })
+    }
+    .None
+}

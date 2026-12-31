@@ -1,0 +1,91 @@
+// VANA Night (dark) and Day (light) RGB565 palettes, matching
+// `packages/firmware/vana-draw/src/theme/{dark,light}.rs`.
+namespace vana.ui
+
+@derive(Copy, Eq)
+priv struct Theme {
+    bg: u16,
+    text: u16,
+    sub: u16,
+    rule: u16,
+    card: u16,
+    raised: u16,
+    off: u16,
+    focus: u16,
+    on_fill: u16,
+    on_tone: u16,
+    speed: u16,
+    power: u16,
+    heart: u16,
+    cadence: u16,
+    good: u16,
+    warn: u16,
+    bad: u16,
+    info: u16,
+}
+
+priv const DARK: Theme = Theme {
+    bg: 0x0000,      // #000000
+    text: 0xffff,    // #ffffff
+    sub: 0x8c72,     // #8e8e93
+    rule: 0x39c7,    // #3a3a3c
+    card: 0x18e3,    // #1c1c1e
+    raised: 0x2965,  // #2c2c2e
+    off: 0x4a49,     // #48484a
+    focus: 0x0c3f,   // #0a84ff
+    on_fill: 0x0000, // #000000
+    on_tone: 0xffff, // #ffffff
+    speed: 0x669f,   // #64d2ff
+    power: 0xfea1,   // #ffd60a
+    heart: 0xf9ac,   // #ff375f
+    cadence: 0x368b, // #30d158
+    good: 0x368b,    // #30d158
+    warn: 0xfce1,    // #ff9f0a
+    bad: 0xfa27,     // #ff453a
+    info: 0x0c3f,    // #0a84ff
+}
+
+priv const LIGHT: Theme = Theme {
+    bg: 0xffff,      // #ffffff
+    text: 0x0000,    // #000000
+    sub: 0x39c7,     // #3a3a3c
+    rule: 0xc639,    // #c7c7cc
+    card: 0xf79e,    // #f2f2f7
+    raised: 0xe73d,  // #e5e5ea
+    off: 0xd69a,     // #d1d1d6
+    focus: 0x035c,   // #0069e7
+    on_fill: 0x0000, // #000000
+    on_tone: 0xffff, // #ffffff
+    speed: 0x0000,   // #000000 (day look: black numerals on white)
+    power: 0x0000,   // #000000
+    heart: 0x0000,   // #000000
+    cadence: 0x0000, // #000000
+    good: 0x1c47,    // #1f8a3b
+    warn: 0xb2a0,    // #b55500
+    bad: 0xd002,     // #d70015
+    info: 0x035c,    // #0069e7
+}
+
+priv fn theme_for(light: bool) -> Theme {
+    if light { LIGHT } else { DARK }
+}
+
+// Blend RGB565 `fg` over `bg` using 4-bit coverage `cov` in 0..=15.
+// Exact integer channel blend matching `firmware_shell::rendering::font::mix`.
+@inline(always)
+priv fn mix565(fg: u16, bg: u16, cov: u8) -> u16 {
+    if cov == 0 {
+        return bg
+    }
+    if cov >= 15 {
+        return fg
+    }
+    let a: u32 = cov.to_u32()
+    let inv: u32 = 15 - a
+    let f: u32 = fg.to_u32()
+    let b: u32 = bg.to_u32()
+    let r = (((f >> 11) & 0x1f) * a + ((b >> 11) & 0x1f) * inv + 7) / 15
+    let g = (((f >> 5) & 0x3f) * a + ((b >> 5) & 0x3f) * inv + 7) / 15
+    let bl = ((f & 0x1f) * a + (b & 0x1f) * inv + 7) / 15
+    ((r << 11) | (g << 5) | bl).to_u16()
+}

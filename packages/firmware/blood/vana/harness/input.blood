@@ -1,0 +1,64 @@
+namespace vana.harness
+
+@derive(Copy)
+priv enum Input {
+    Idle,
+    Queued(Option<u8>),
+    Running { button: u8, started: u64 },
+    Completed { started: u64, ended: u64 },
+    Overflow,
+}
+
+/// The consumer takes the single synthetic press exactly once. RUN only queues it.
+pub fn Harness.take_button(mut h: Harness, now_ms: u64) -> Option<u8> {
+    if !live(h, now_ms) {
+        close(mut h)
+        return .None
+    }
+    let .Running { button, started } = h.input else { return .None }
+    h.input = .Completed { started, ended: now_ms }
+    .Some(button)
+}
+
+priv fn press(mut h: Harness, now: u64, w: [str]) -> vana.console.Reply {
+    if w.len() == 4 && w[3] == "STATUS" {
+        let details = match h.input {
+            .Idle => "state=idle accepted=0 delivered=0 losses=0",
+            .Queued(button) => {
+                let count: u32 = if button.is_some() { 1 } else { 0 }
+                "state=queued accepted=$count delivered=0 losses=0"
+            },
+            .Running { started, .. } => "state=running accepted=1 delivered=0 losses=0 started_ms=$started",
+            .Completed { started, ended } => "state=completed accepted=1 delivered=1 losses=0 started_ms=$started ended_ms=$ended max_late_ms=${ended - started}",
+            .Overflow => "state=overflow accepted=1 delivered=0 losses=1",
+        }
+        return reply("OK", "sequence=${h.sequence} $details synthetic=true held=false")
+    }
+    if w.len() < 5 { return reply("INVALID") }
+    let .Some(seq) = number(w[4]) else { return reply("INVALID") }
+    if w.len() == 5 && w[3] == "BEGIN" {
+        if h.input is .Queued(_) || h.input is .Running { .. } { return reply("BUSY") }
+        if seq <= h.sequence { return reply("STALE_OPERATION") }
+        h.sequence = seq
+        h.input = .Queued(.None)
+        return reply("OK")
+    }
+    if seq != h.sequence { return reply("STALE_OPERATION") }
+    let .Queued(slot) = h.input else { return reply("STALE_OPERATION") }
+    if w.len() == 8 && w[3] == "ADD" && w[6] == "BUTTON" {
+        let .Some(id) = number(w[7]) else { return reply("INVALID") }
+        if id > 2 || w[5] != "0" { return reply("UNSUPPORTED") }
+        if slot.is_some() {
+            h.input = .Overflow
+            return reply("OVERFLOW")
+        }
+        h.input = .Queued(.Some(id.to_u8()))
+        return reply("ACCEPTED", "sequence=$seq accepted=1")
+    }
+    if w.len() == 5 && w[3] == "RUN" {
+        let .Some(button) = slot else { return reply("INVALID") }
+        h.input = .Running { button, started: now }
+        return reply("ACCEPTED", "sequence=$seq started_ms=$now")
+    }
+    reply("INVALID")
+}

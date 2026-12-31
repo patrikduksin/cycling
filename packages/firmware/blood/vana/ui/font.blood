@@ -1,0 +1,122 @@
+// 4-bit anti-aliased Nunito glyph metrics and bitmap access over `font_data.blood`.
+namespace vana.ui
+
+@derive(Copy, Eq)
+priv enum Face {
+    Tag,
+    Label,
+    Heading,
+    Digits26,
+    Digits40,
+    Hero,
+}
+
+@derive(Copy, Eq)
+priv struct FaceHeader {
+    height: u32,
+    cap: u32,
+    top: u32,
+    start: u64,
+    count: u64,
+}
+
+@derive(Copy, Eq)
+priv struct Glyph {
+    offset: u64,
+    x: i32,
+    y: u32,
+    w: u32,
+    h: u32,
+    advance: u32,
+}
+
+priv const GLYPH_NONE: Glyph = Glyph {
+    offset: 0,
+    x: 0,
+    y: 0,
+    w: 0,
+    h: 0,
+    advance: 0,
+}
+
+priv fn face_index(face: Face) -> u64 {
+    match face {
+        .Tag => 0
+        .Label => 1
+        .Heading => 2
+        .Digits26 => 3
+        .Digits40 => 4
+        .Hero => 5
+    }
+}
+
+priv fn face_header(face: Face) -> FaceHeader {
+    let word = FONT_FACES[face_index(face)]
+    FaceHeader {
+        height: (word & 0xff).to_u32(),
+        cap: ((word >> 8) & 0xff).to_u32(),
+        top: ((word >> 16) & 0xff).to_u32(),
+        start: (word >> 24) & 0xffff,
+        count: (word >> 40) & 0xffff,
+    }
+}
+
+priv fn unpack_glyph(word: u64) -> Glyph {
+    let raw_x: u32 = ((word >> 16) & 0xff).to_u32()
+    let sx: i32 = if raw_x >= 128 { raw_x.to_i32() - 256 } else { raw_x.to_i32() }
+    Glyph {
+        offset: word & 0xffff,
+        x: sx,
+        y: ((word >> 24) & 0xff).to_u32(),
+        w: ((word >> 32) & 0xff).to_u32(),
+        h: ((word >> 40) & 0xff).to_u32(),
+        advance: ((word >> 48) & 0xff).to_u32(),
+    }
+}
+
+// Lookup `ch` in `face`. Maps UTF-8 middle dot (0xc2 0xb7) to `^`, folds lowercase to uppercase
+// for faces without lowercase, and falls back to space when absent.
+priv fn lookup_glyph(face: Face, raw: u8) -> Glyph {
+    if raw == 0xc2 {
+        return GLYPH_NONE
+    }
+    let ch: u8 = if raw == 0xb7 {
+        '^'
+    } else if face == .Tag && raw >= 'a' && raw <= 'z' {
+        raw - 32
+    } else {
+        raw
+    }
+    let hdr = face_header(face)
+    let lo: u64 = 0
+    let hi: u64 = hdr.count
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let word = FONT_GLYPHS[hdr.start + mid]
+        let code: u8 = ((word >> 56) & 0xff).to_u8()
+        if code == ch {
+            return unpack_glyph(word)
+        } else if code < ch {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    // Space is always entry 0 of every face.
+    unpack_glyph(FONT_GLYPHS[hdr.start])
+}
+
+@inline(always)
+priv fn font_byte(offset: u64) -> u8 {
+    let word = FONT_BITS[offset >> 3]
+    let shift = (offset & 7) << 3
+    ((word >> shift) & 0xff).to_u8()
+}
+
+priv fn measure_str(face: Face, s: str) -> u32 {
+    let width: u32 = 0
+    for i in 0..s.len() {
+        width += lookup_glyph(face, s.byte(i)).advance
+    }
+    width
+}

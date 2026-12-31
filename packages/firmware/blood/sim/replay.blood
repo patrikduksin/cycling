@@ -1,0 +1,112 @@
+namespace sim
+
+@derive(std.Json)
+priv struct Snapshot {
+    at_ms: u64,
+    phase: str,
+    active_ms: u64,
+    paused_ms: u64,
+    distance_mm: u64,
+    laps: u32,
+    motion: str,
+    speed_mm_s: Option<u32>,
+    heart_bpm: Option<u16>,
+    power_w: Option<u16>,
+    cadence_rpm: Option<u16>,
+    slots: u32,
+    rides: u32,
+    gaps: u32,
+    fault: Option<str>,
+    rgb565_crc32: str,
+    labels: Vec<Label>,
+}
+
+priv fn show(app: vana.app.App, now: u64) -> Capture
+    needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe }
+    fails { std.sys.IoError, vana.app.PanelError } {
+    vana.app.render(app.screen(.Volatile))?
+    let frame = Probe.frame()
+    if frame.pixels.len() != 153600 { fail vana.app.PanelError { row: 320 } }
+    let ride = app.summary()
+    let motion = app.motion()
+    let speed: Option<u32> = if motion is .Measured(_, value) { .Some(value) } else { .None }
+    let fault: Option<str> = if app.error() is .Some(error) { .Some("$error") } else { .None }
+    let crc = std.hash.crc32(frame.pixels)
+    let row = std.json.encode(Snapshot {
+        at_ms: now, phase: vana.app.phase_name(ride.phase), active_ms: ride.active_ms, paused_ms: ride.paused_ms,
+        distance_mm: ride.distance_mm, laps: ride.laps, motion: vana.app.motion_name(motion), speed_mm_s: speed,
+        heart_bpm: app.heart(), power_w: app.power(), cadence_rpm: app.cadence(),
+        slots: app.used(), rides: app.rides(), gaps: app.gaps(), fault,
+        rgb565_crc32: std.text.fmt_hex_u64(crc.to_u64(), 8), labels: frame.labels.clone(),
+    })
+    std.sys.Stdio.write_out("$row\n")?
+    frame
+}
+
+priv fn timestamp(value: str, line: u64) -> u64 fails { Bad } {
+    std.num.parse_u64(value) catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail Bad { reason: "line $line: invalid milliseconds" }
+    }
+}
+
+priv fn step(mut app: vana.app.App, now: u64, event: vana.app.Event) needs { vana.app.Slots } {
+    let _ = app.pass(now, event) catch {
+        vana.app.MediaError.Full | vana.app.MediaError.Read | vana.app.MediaError.Write |
+        vana.app.MediaError.Invalid | vana.app.MediaError.Foreign | vana.app.MediaError.Uncertain => .None
+    }
+}
+
+priv fn replay(text: str) -> Capture
+    needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots }
+    fails { Bad, std.sys.IoError, vana.app.PanelError, vana.app.MediaError } {
+    let app = vana.app.App.mount(0)?
+    let now: u64 = 0
+    let number: u64 = 0
+    let last: Option<Capture> = .None
+    for raw in std.text.lines(text) {
+        number += 1
+        let line = std.text.trim(raw)
+        if line.is_empty() || std.text.starts_with(line, "#") { continue }
+        let parts = std.text.split_once(line, " ") catch {
+            std.NotFound { .. } => fail Bad { reason: "line $number: expected milliseconds and command" }
+        }
+        let at = timestamp(parts.before, number)?
+        if at < now || at - now > 86400000 {
+            fail Bad { reason: "line $number: time must advance by 0 to 86400000 ms" }
+        }
+        let command = std.text.trim(parts.after)
+        last = .None
+        if command == "BOOT" {
+            app = vana.app.App.mount(at)?
+            now = at
+            continue
+        }
+        while at - now > 100 {
+            now += 100
+            step(mut app, now, .Tick)
+        }
+        now = at
+        match command {
+            "SHOW" => {
+                step(mut app, now, .Tick)
+                last = .Some(show(app, now)?)
+            },
+            "FAIL BODY" => Media.fault(.Body),
+            "FAIL COMMIT" => Media.fault(.Commit),
+            "FAIL ACK" => Media.fault(.LostReply),
+            _ if std.text.starts_with(command, "NMEA ") => {
+                let sentence = std.text.strip_prefix(command, "NMEA ") ?? ""
+                app.nmea(now, "$sentence\n")
+                step(mut app, now, .Tick)
+            },
+            _ => {
+                let .Some(event) = vana.app.event(command) else {
+                    fail Bad { reason: "line $number: invalid event '$command'" }
+                }
+                step(mut app, now, event)
+            },
+        }
+    }
+    if last is .Some(frame) { return frame }
+    show(app, now)?
+}

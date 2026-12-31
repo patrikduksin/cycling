@@ -1,0 +1,21 @@
+namespace vana.console
+
+@derive(std.Json)
+priv struct Packet {
+    @std.Json(rename: "type") kind: str = "reply",
+    id: u32,
+    status: str,
+    data: str,
+}
+
+pub struct Reply {
+    pub status: str = "OK",
+    pub data: str,
+}
+
+pub fn Reply.line(reply: Reply, id: u32) -> str {
+    let encoded = std.json.encode(Packet { id, status: reply.status.clone(), data: reply.data.clone() })
+    "$encoded\n"
+}
+
+pub fn unsupported() -> Reply { Reply { status: "UNKNOWN", data: "unsupported command" } }

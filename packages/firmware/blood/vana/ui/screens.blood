@@ -1,0 +1,417 @@
+// Rider-ready VANA C606 screens for Home, Recording (Main & Detail), Paused,
+// AutoPaused, End-ride Confirm, and Done.
+namespace vana.ui
+
+priv fn motion_tag(motion: vana.ride.Motion) -> str {
+    match motion {
+        .Lost => "NO FIX"
+        .Unknown(.Gps) => "GPS"
+        .Unknown(.Wheel) => "WHEEL"
+        .Measured(.Gps, _) => "GPS"
+        .Measured(.Wheel, _) => "WHEEL"
+    }
+}
+
+priv fn motion_color(motion: vana.ride.Motion, theme: Theme) -> u16 {
+    match motion {
+        .Lost => theme.off
+        .Unknown(_) => theme.warn
+        .Measured(_, _) => theme.good
+    }
+}
+
+priv fn storage_banner_text(storage: Storage) -> str {
+    match storage {
+        .Ready => ""
+        .Volatile => "RAM ONLY"
+        .Full => "STORAGE FULL"
+        .Fault => "STORAGE FAULT"
+    }
+}
+
+priv fn storage_pill_colors(storage: Storage, theme: Theme, light: bool) -> (u16, u16) {
+    match storage {
+        .Volatile => {
+            let ink = if light { theme.on_tone } else { theme.on_fill }
+            (theme.warn, ink)
+        }
+        .Full | .Fault => (theme.bad, theme.on_tone)
+        .Ready => (theme.raised, theme.text)
+    }
+}
+
+// Bottom alert pill for Volatile (RAM ONLY), Full (STORAGE FULL), or Fault (STORAGE FAULT).
+priv fn draw_storage_pill(band: Band, mut pixels: [u16], storage: Storage, theme: Theme, light: bool, y: u32) needs { Text } {
+    if storage == .Ready {
+        return
+    }
+    let (fill, ink) = storage_pill_colors(storage, theme, light)
+    fill_rounded(band, mut pixels, 10, y, 230, y + 24, 12, fill)
+    draw_text_raw(band, mut pixels, .Tag, 10, y + 6, 220, .Center, ink, storage_banner_text(storage))
+}
+
+// Compact top-left storage badge used on Paused / Confirm phone screens.
+priv fn draw_storage_chip(band: Band, mut pixels: [u16], storage: Storage, theme: Theme, light: bool, y: u32) needs { Text } {
+    if storage == .Ready {
+        return
+    }
+    let (fill, ink) = storage_pill_colors(storage, theme, light)
+    let label = storage_banner_text(storage)
+    let w = measure_str(.Tag, label) + 14
+    fill_rounded(band, mut pixels, 10, y, 10 + w, y + 18, 9, fill)
+    draw_text_raw(band, mut pixels, .Tag, 10, y + 3, w, .Center, ink, label)
+}
+
+// Ride page top bar (y = 0..25): status dot + elapsed time, page dots, optional battery.
+priv fn draw_ride_top_line(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    let dot_color = match screen.ride.phase {
+        .Recording => theme.bad
+        .Paused | .AutoPaused => theme.warn
+        _ => theme.good
+    }
+    fill_disc(band, mut pixels, 56, 52, 16, dot_color)
+    let elapsed = fmt_elapsed(screen.ride.active_ms)
+    draw_buf(band, mut pixels, .Label, 24, 4, 96, .Left, theme.text, elapsed)
+    // Two page dots showing Main (left) vs Detail (right).
+    let d0 = if !screen.detail { theme.text } else { theme.off }
+    let d1 = if screen.detail { theme.text } else { theme.off }
+    fill_disc(band, mut pixels, 520, 52, 12, d0)
+    fill_disc(band, mut pixels, 560, 52, 12, d1)
+    if screen.battery is .Some(pct) {
+        let _ = draw_battery(band, mut pixels, theme, 230, 13, pct)
+    }
+    fill_rect(band, mut pixels, 0, 26, WIDTH, 27, theme.rule)
+}
+
+// One ride grid metric cell: TAG title + unit over DIGITS_40 (or DIGITS_26 fallback) value.
+priv fn draw_grid_cell(
+    band: Band,
+    mut pixels: [u16],
+    x: u32,
+    y: u32,
+    w: u32,
+    title: str,
+    val_face: Face,
+    fallback_face: Face,
+    val_color: u16,
+    val: FmtBuf,
+    theme: Theme,
+) needs { Text } {
+    draw_text_raw(band, mut pixels, .Tag, x, y + 5, w, .Left, theme.sub, title)
+    draw_fit_buf(band, mut pixels, val_face, fallback_face, x, y + 22, w, .Left, val_color, val)
+}
+
+// Two-column facts card used on Paused and End-ride Confirm screens.
+priv fn draw_facts_card(
+    screen: Screen,
+    theme: Theme,
+    band: Band,
+    mut pixels: [u16],
+    top: u32,
+) needs { Text } {
+    let row_h: u32 = 28
+    let show_storage = screen.storage != .Ready
+    let rows: u32 = if show_storage { 4 } else { 3 }
+    let bottom = top + rows * row_h
+    fill_rounded(band, mut pixels, 10, top, 230, bottom, 12, theme.raised)
+
+    // Row 0: Ride time
+    draw_text_raw(band, mut pixels, .Label, 20, top + 6, 95, .Left, theme.sub, "Ride time")
+    draw_buf(band, mut pixels, .Label, 118, top + 6, 102, .Right, theme.text, fmt_elapsed(screen.ride.active_ms))
+
+    // Row 1: Distance
+    let r1 = top + row_h
+    fill_rect(band, mut pixels, 20, r1, 220, r1 + 1, theme.rule)
+    draw_text_raw(band, mut pixels, .Label, 20, r1 + 6, 95, .Left, theme.sub, "Distance")
+    draw_buf(band, mut pixels, .Label, 118, r1 + 6, 102, .Right, theme.text, fmt_distance_km(screen.ride.distance_mm))
+
+    // Row 2: Laps
+    let r2 = top + 2 * row_h
+    fill_rect(band, mut pixels, 20, r2, 220, r2 + 1, theme.rule)
+    draw_text_raw(band, mut pixels, .Label, 20, r2 + 6, 95, .Left, theme.sub, "Laps")
+    draw_buf(band, mut pixels, .Label, 118, r2 + 6, 102, .Right, theme.text, fmt_u32(screen.ride.laps))
+
+    // Row 3 (when storage is non-Ready): Storage status
+    if show_storage {
+        let r3 = top + 3 * row_h
+        fill_rect(band, mut pixels, 20, r3, 220, r3 + 1, theme.rule)
+        draw_text_raw(band, mut pixels, .Label, 20, r3 + 6, 95, .Left, theme.sub, "Storage")
+        let (st_label, st_color) = match screen.storage {
+            .Volatile => ("RAM only", theme.warn)
+            .Full => ("Full", theme.bad)
+            .Fault => ("Fault", theme.bad)
+            .Ready => ("Ready", theme.good)
+        }
+        draw_text_raw(band, mut pixels, .Label, 118, r3 + 6, 102, .Right, st_color, st_label)
+    }
+}
+
+priv fn paint_home(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+
+    let m_col = motion_color(screen.motion, theme)
+    let m_lbl = motion_tag(screen.motion)
+    let pill_w = measure_str(.Tag, m_lbl) + 26
+    fill_rounded(band, mut pixels, 10, 8, 10 + pill_w, 28, 10, theme.card)
+    fill_disc(band, mut pixels, 80, 72, 14, m_col)
+    draw_text_raw(band, mut pixels, .Tag, 28, 12, pill_w - 22, .Left, theme.text, m_lbl)
+    if screen.battery is .Some(pct) {
+        let _ = draw_battery(band, mut pixels, theme, 230, 18, pct)
+    }
+
+    // VANA brand ring & title.
+    fill_ring(band, mut pixels, 30, 62, 15, 4, theme.focus)
+    draw_text_raw(band, mut pixels, .Heading, 54, 51, 176, .Left, theme.text, "VANA")
+    let sub_text = match screen.storage {
+        .Ready => "Ready to ride"
+        .Volatile => "RAM only"
+        .Full => "Storage full"
+        .Fault => "Storage fault"
+    }
+    let sub_color = match screen.storage {
+        .Ready => theme.sub
+        .Volatile => theme.warn
+        .Full | .Fault => theme.bad
+    }
+    draw_text_raw(band, mut pixels, .Label, 14, 86, 212, .Left, sub_color, sub_text)
+
+    // Live sensor glance card (3 columns: PWR / HR / CAD).
+    fill_rounded(band, mut pixels, 10, 114, 230, 176, 14, theme.card)
+    let p_dot = if screen.power_w is .Some(_) { if screen.light { theme.good } else { theme.power } } else { theme.off }
+    let h_dot = if screen.heart_bpm is .Some(_) { if screen.light { theme.good } else { theme.heart } } else { theme.off }
+    let c_dot = if screen.cadence_rpm is .Some(_) { if screen.light { theme.good } else { theme.cadence } } else { theme.off }
+
+    // Col 0: PWR
+    fill_disc(band, mut pixels, 96, 516, 12, p_dot)
+    draw_text_raw(band, mut pixels, .Tag, 32, 123, 52, .Left, theme.sub, "PWR")
+    draw_buf(band, mut pixels, .Digits26, 16, 144, 68, .Left, theme.power, fmt_opt_u16(screen.power_w))
+
+    // Col 1: HR
+    fill_rect(band, mut pixels, 86, 124, 87, 166, theme.rule)
+    fill_disc(band, mut pixels, 392, 516, 12, h_dot)
+    draw_text_raw(band, mut pixels, .Tag, 106, 123, 52, .Left, theme.sub, "HR")
+    draw_buf(band, mut pixels, .Digits26, 94, 144, 64, .Left, theme.heart, fmt_opt_u16(screen.heart_bpm))
+
+    // Col 2: CAD
+    fill_rect(band, mut pixels, 160, 124, 161, 166, theme.rule)
+    fill_disc(band, mut pixels, 688, 516, 12, c_dot)
+    draw_text_raw(band, mut pixels, .Tag, 180, 123, 46, .Left, theme.sub, "CAD")
+    draw_buf(band, mut pixels, .Digits26, 168, 144, 56, .Left, theme.cadence, fmt_opt_u16(screen.cadence_rpm))
+
+    if screen.detail {
+        fill_rounded(band, mut pixels, 10, 184, 230, 208, 10, theme.raised)
+        draw_text_raw(band, mut pixels, .Tag, 20, 190, 90, .Left, theme.sub, "SPEED KM/H")
+        draw_buf(band, mut pixels, .Tag, 120, 190, 100, .Right, theme.speed, fmt_speed(screen.motion))
+    }
+
+    // Prominent focus-ringed Ride start card (VANA signature green play disc + "Ride").
+    fill_focused_card(band, mut pixels, 12, 222, 228, 288, 16, theme.card, theme)
+    fill_disc(band, mut pixels, 176, 1020, 84, theme.good)
+    draw_play_icon(band, mut pixels, 45, 255, 13, 16, theme.on_tone)
+    draw_text_raw(band, mut pixels, .Heading, 76, 244, 100, .Left, theme.text, "Ride")
+    draw_text_raw(band, mut pixels, .Tag, 174, 249, 44, .Right, theme.sub, "ACT")
+
+    // Subtle control strip at foot.
+    draw_text_raw(band, mut pixels, .Tag, 10, 300, 220, .Center, theme.sub, "ACT START · MOVE INFO")
+}
+
+priv fn paint_ride_main(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    draw_ride_top_line(screen, theme, band, mut pixels)
+
+    // Hero Speed band (y = 28..126).
+    draw_text_raw(band, mut pixels, .Tag, 10, 33, 120, .Left, theme.sub, "SPEED KM/H")
+    let m_col = motion_color(screen.motion, theme)
+    let m_lbl = motion_tag(screen.motion)
+    let mw = measure_str(.Tag, m_lbl)
+    let dot_x = 230 - mw - 10
+    fill_disc(band, mut pixels, (4 * dot_x).to_i32(), 156, 12, m_col)
+    draw_text_raw(band, mut pixels, .Tag, 230 - mw, 33, mw, .Right, theme.sub, m_lbl)
+
+    let spd = fmt_speed(screen.motion)
+    draw_fit_buf(band, mut pixels, .Hero, .Digits40, 10, 50, 220, .Left, theme.speed, spd)
+
+    fill_rect(band, mut pixels, 0, 125, WIDTH, 126, theme.rule)
+
+    // Row 1 (y = 126..193): POWER | HEART.
+    draw_grid_cell(band, mut pixels, 10, 127, 106, "POWER W", .Digits40, .Digits26, theme.power, fmt_opt_u16(screen.power_w), theme)
+    fill_rect(band, mut pixels, 120, 126, 121, 264, theme.rule)
+    draw_grid_cell(band, mut pixels, 127, 127, 107, "HEART BPM", .Digits40, .Digits26, theme.heart, fmt_opt_u16(screen.heart_bpm), theme)
+
+    fill_rect(band, mut pixels, 0, 194, WIDTH, 195, theme.rule)
+
+    // Row 2 (y = 195..263): CADENCE | DIST.
+    draw_grid_cell(band, mut pixels, 10, 196, 106, "CADENCE RPM", .Digits40, .Digits26, theme.cadence, fmt_opt_u16(screen.cadence_rpm), theme)
+    draw_grid_cell(band, mut pixels, 127, 196, 107, "DIST KM", .Digits40, .Digits26, theme.text, fmt_distance(screen.ride.distance_mm), theme)
+
+    fill_rect(band, mut pixels, 0, 264, WIDTH, 265, theme.rule)
+
+    // Footer (y = 266..319): Lap counter + either storage alert pill or control cues.
+    if screen.storage != .Ready {
+        draw_text_raw(band, mut pixels, .Tag, 10, 271, 34, .Left, theme.sub, "LAP")
+        draw_buf(band, mut pixels, .Tag, 46, 271, 44, .Left, theme.text, fmt_u32(screen.ride.laps))
+        draw_text_raw(band, mut pixels, .Tag, 100, 271, 130, .Right, theme.sub, "ACT PAUSE")
+        draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 290)
+    } else {
+        draw_text_raw(band, mut pixels, .Tag, 10, 274, 34, .Left, theme.sub, "LAP")
+        draw_buf(band, mut pixels, .Digits26, 46, 270, 54, .Left, theme.text, fmt_u32(screen.ride.laps))
+        draw_text_raw(band, mut pixels, .Tag, 106, 274, 124, .Right, theme.sub, "MOVE DETAIL")
+        draw_text_raw(band, mut pixels, .Tag, 10, 300, 220, .Center, theme.sub, "ACT PAUSE · BACK LAP")
+    }
+}
+
+priv fn paint_ride_detail(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    draw_ride_top_line(screen, theme, band, mut pixels)
+
+    // 4 rows of 60px each from y = 27..267.
+    fill_rect(band, mut pixels, 120, 27, 121, 267, theme.rule)
+
+    // Row 0: SPEED | AVG KM/H
+    draw_grid_cell(band, mut pixels, 10, 28, 106, "SPEED KM/H", .Digits40, .Digits26, theme.speed, fmt_speed(screen.motion), theme)
+    draw_grid_cell(band, mut pixels, 127, 28, 107, "AVG KM/H", .Digits40, .Digits26, theme.text, fmt_avg_speed(screen.ride.distance_mm, screen.ride.active_ms), theme)
+    fill_rect(band, mut pixels, 0, 87, WIDTH, 88, theme.rule)
+
+    // Row 1: POWER | HEART
+    draw_grid_cell(band, mut pixels, 10, 88, 106, "POWER W", .Digits40, .Digits26, theme.power, fmt_opt_u16(screen.power_w), theme)
+    draw_grid_cell(band, mut pixels, 127, 88, 107, "HEART BPM", .Digits40, .Digits26, theme.heart, fmt_opt_u16(screen.heart_bpm), theme)
+    fill_rect(band, mut pixels, 0, 147, WIDTH, 148, theme.rule)
+
+    // Row 2: CADENCE | DIST
+    draw_grid_cell(band, mut pixels, 10, 148, 106, "CADENCE RPM", .Digits40, .Digits26, theme.cadence, fmt_opt_u16(screen.cadence_rpm), theme)
+    draw_grid_cell(band, mut pixels, 127, 148, 107, "DIST KM", .Digits40, .Digits26, theme.text, fmt_distance(screen.ride.distance_mm), theme)
+    fill_rect(band, mut pixels, 0, 207, WIDTH, 208, theme.rule)
+
+    // Row 3: LAP | PAUSED (or STATE)
+    draw_grid_cell(band, mut pixels, 10, 208, 106, "LAP", .Digits26, .Label, theme.text, fmt_u32(screen.ride.laps), theme)
+    let right_title = match screen.ride.phase {
+        .Paused => "PAUSED"
+        .AutoPaused => "AUTO PAUSE"
+        _ => "PAUSED"
+    }
+    draw_grid_cell(band, mut pixels, 127, 208, 107, right_title, .Digits26, .Label, theme.sub, fmt_short_time(screen.ride.paused_ms), theme)
+    fill_rect(band, mut pixels, 0, 267, WIDTH, 268, theme.rule)
+
+    // Footer: storage pill when non-Ready, else motion source + controls.
+    if screen.storage != .Ready {
+        draw_text_raw(band, mut pixels, .Tag, 10, 272, 100, .Left, theme.sub, motion_tag(screen.motion))
+        draw_text_raw(band, mut pixels, .Tag, 114, 272, 116, .Right, theme.sub, "MOVE MAIN")
+        draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 291)
+    } else {
+        let m_col = motion_color(screen.motion, theme)
+        fill_disc(band, mut pixels, 60, 1118, 12, m_col)
+        draw_text_raw(band, mut pixels, .Tag, 24, 273, 86, .Left, theme.text, motion_tag(screen.motion))
+        draw_text_raw(band, mut pixels, .Tag, 116, 273, 114, .Right, theme.sub, "MOVE MAIN")
+        draw_text_raw(band, mut pixels, .Tag, 10, 299, 220, .Center, theme.sub, "ACT PAUSE · BACK LAP")
+    }
+}
+
+priv fn paint_paused(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    draw_storage_chip(band, mut pixels, screen.storage, theme, screen.light, 8)
+    if screen.battery is .Some(pct) {
+        let _ = draw_battery(band, mut pixels, theme, 230, 17, pct)
+    }
+
+
+    fill_disc(band, mut pixels, 480, 192, 92, theme.warn)
+    draw_pause_icon(band, mut pixels, 120, 48, theme.on_tone)
+
+    let auto = screen.ride.phase == .AutoPaused
+    let title = if auto { "Auto paused" } else { "Paused" }
+    draw_text_raw(band, mut pixels, .Heading, 10, 77, 220, .Center, theme.text, title)
+    if auto {
+        draw_text_raw(band, mut pixels, .Label, 10, 102, 220, .Center, theme.sub, "Ride to resume")
+    } else {
+        draw_buf(band, mut pixels, .Label, 10, 102, 220, .Center, theme.sub, fmt_paused_for(screen.ride.paused_ms))
+    }
+
+    draw_facts_card(screen, theme, band, mut pixels, 126)
+
+    // Action buttons: END (MOVE) on left, RESUME (ACT, focused) on right.
+    fill_rounded(band, mut pixels, 10, 254, 114, 298, 14, theme.raised)
+    draw_stop_icon(band, mut pixels, 38, 276, 5, theme.bad)
+    draw_text_raw(band, mut pixels, .Label, 50, 267, 56, .Left, theme.bad, "END")
+    draw_text_raw(band, mut pixels, .Tag, 10, 303, 104, .Center, theme.sub, "MOVE")
+
+    fill_focused_card(band, mut pixels, 126, 254, 230, 298, 14, theme.good, theme)
+    draw_play_icon(band, mut pixels, 138, 276, 9, 12, theme.on_tone)
+    draw_text_raw(band, mut pixels, .Label, 148, 267, 78, .Left, theme.on_tone, "RESUME")
+    draw_text_raw(band, mut pixels, .Tag, 126, 303, 104, .Center, theme.sub, "ACT")
+}
+
+priv fn paint_confirm(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    draw_storage_chip(band, mut pixels, screen.storage, theme, screen.light, 8)
+    if screen.battery is .Some(pct) {
+        let _ = draw_battery(band, mut pixels, theme, 230, 17, pct)
+    }
+
+    // Centered red stop badge disc.
+    fill_disc(band, mut pixels, 480, 192, 92, theme.bad)
+    draw_stop_icon(band, mut pixels, 120, 48, 7, theme.on_tone)
+
+    draw_text_raw(band, mut pixels, .Heading, 10, 77, 220, .Center, theme.text, "End ride?")
+    let (sub, sub_col) = match screen.storage {
+        .Ready => ("Ride will be saved", theme.sub)
+        .Volatile => ("RAM only · unsaved", theme.warn)
+        .Full => ("Storage full · unsaved", theme.bad)
+        .Fault => ("Storage fault · unsaved", theme.bad)
+    }
+    draw_text_raw(band, mut pixels, .Label, 10, 102, 220, .Center, sub_col, sub)
+
+    draw_facts_card(screen, theme, band, mut pixels, 126)
+
+    // Action buttons: BACK (MOVE) on left, END (ACT, focused) on right.
+    fill_rounded(band, mut pixels, 10, 254, 114, 298, 14, theme.raised)
+    draw_chevron_left(band, mut pixels, 33, 276, theme.sub)
+    draw_text_raw(band, mut pixels, .Label, 44, 267, 62, .Left, theme.text, "BACK")
+    draw_text_raw(band, mut pixels, .Tag, 10, 303, 104, .Center, theme.sub, "MOVE")
+
+    fill_focused_card(band, mut pixels, 126, 254, 230, 298, 14, theme.bad, theme)
+    draw_check_icon(band, mut pixels, 152, 276, theme.on_tone)
+    draw_text_raw(band, mut pixels, .Label, 166, 267, 56, .Left, theme.on_tone, "END")
+    draw_text_raw(band, mut pixels, .Tag, 126, 303, 104, .Center, theme.sub, "ACT")
+}
+
+priv fn paint_done(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    // Header: status disc + title + subtitle + battery.
+    let (disc_col, title, sub, sub_col) = match screen.storage {
+        .Ready => (theme.good, "Ride saved", "Complete", theme.sub)
+        .Volatile => (theme.warn, "RAM only", "Not saved to storage", theme.warn)
+        .Full => (theme.bad, "Not saved", "Storage full", theme.bad)
+        .Fault => (theme.bad, "Not saved", "Storage fault", theme.bad)
+    }
+    fill_disc(band, mut pixels, 104, 136, 56, disc_col)
+    if screen.storage == .Ready {
+        draw_check_icon(band, mut pixels, 26, 34, theme.on_tone)
+    } else {
+        let icon_ink = if screen.storage == .Volatile && !screen.light { theme.on_fill } else { theme.on_tone }
+        draw_alert_icon(band, mut pixels, 26, 34, icon_ink)
+    }
+    draw_text_raw(band, mut pixels, .Heading, 48, 16, 136, .Left, theme.text, title)
+    draw_text_raw(band, mut pixels, .Tag, 48, 42, 182, .Left, sub_col, sub)
+    if screen.battery is .Some(pct) {
+        let _ = draw_battery(band, mut pixels, theme, 230, 24, pct)
+    }
+
+    fill_rect(band, mut pixels, 0, 62, WIDTH, 63, theme.rule)
+
+    // Hero distance block (y = 66..162).
+    draw_text_raw(band, mut pixels, .Tag, 10, 70, 140, .Left, theme.sub, "DISTANCE KM")
+    draw_fit_buf(band, mut pixels, .Hero, .Digits40, 10, 90, 220, .Left, theme.text, fmt_distance(screen.ride.distance_mm))
+
+    fill_rect(band, mut pixels, 0, 164, WIDTH, 165, theme.rule)
+
+    // Summary stats card (2 rows x 2 cols: TIME | AVG KM/H, LAPS | PAUSED).
+    fill_rect(band, mut pixels, 120, 165, 121, 256, theme.rule)
+    draw_text_raw(band, mut pixels, .Tag, 10, 171, 104, .Left, theme.sub, "TIME")
+    draw_buf(band, mut pixels, .Digits26, 10, 187, 104, .Left, theme.text, fmt_elapsed(screen.ride.active_ms))
+    draw_text_raw(band, mut pixels, .Tag, 130, 171, 100, .Left, theme.sub, "AVG KM/H")
+    draw_buf(band, mut pixels, .Digits26, 130, 187, 100, .Left, theme.speed, fmt_avg_speed(screen.ride.distance_mm, screen.ride.active_ms))
+
+    fill_rect(band, mut pixels, 0, 214, WIDTH, 215, theme.rule)
+    draw_text_raw(band, mut pixels, .Tag, 10, 220, 104, .Left, theme.sub, "LAPS")
+    draw_buf(band, mut pixels, .Digits26, 10, 235, 104, .Left, theme.text, fmt_u32(screen.ride.laps))
+    draw_text_raw(band, mut pixels, .Tag, 130, 220, 100, .Left, theme.sub, "PAUSED")
+    draw_buf(band, mut pixels, .Digits26, 130, 235, 100, .Left, theme.sub, fmt_short_time(screen.ride.paused_ms))
+
+    // Bottom DONE button with focus ring.
+    fill_focused_card(band, mut pixels, 14, 268, 226, 308, 14, theme.raised, theme)
+    draw_text_raw(band, mut pixels, .Label, 14, 279, 212, .Center, theme.text, "DONE · ACT HOME")
+}

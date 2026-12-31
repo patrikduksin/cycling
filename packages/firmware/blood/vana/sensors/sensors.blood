@@ -1,0 +1,77 @@
+namespace vana.sensors
+
+@derive(Copy, Eq)
+pub struct Position {
+    pub lat_e7: i32,
+    pub lon_e7: i32,
+}
+
+@derive(Copy)
+priv struct Reading {
+    priv at: u64 = 0,
+    priv motion: vana.ride.Motion = .Lost,
+}
+
+pub struct Sensors {
+    priv line: [u8; 512] = [0; 512],
+    priv len: u64 = 0,
+    priv gps: Gps = Gps {},
+    priv wheel: Wheel = Wheel {},
+    priv wheel_reading: Reading = Reading {},
+    priv ground: Reading = Reading {},
+}
+
+pub fn Sensors.new() -> Sensors { Sensors {} }
+
+pub fn Sensors.feed(mut s: Sensors, now_ms: u64, bytes: [u8]) {
+    for byte in bytes {
+        if byte == '$' {
+            s.len = 0
+        } else if s.len == 0 {
+            continue
+        } else if byte == '\r' || byte == '\n' {
+            if decode(mut s.gps, now_ms, s.line[..s.len]) {
+                s.ground = reading(s.gps)
+            }
+            s.len = 0
+            continue
+        } else if s.len == s.line.len() || byte < 32 || byte > 126 {
+            s.len = 0
+            continue
+        }
+        s.line[s.len] = byte
+        s.len += 1
+    }
+}
+
+/// Replay values are already in mm/s. Lost drops both sources and their baselines.
+pub fn Sensors.measure(mut s: Sensors, now_ms: u64, motion: vana.ride.Motion) {
+    let sample = Reading { at: now_ms, motion }
+    match motion {
+        .Lost => { s = Sensors.new() },
+        .Measured(.Wheel, _) | .Unknown(.Wheel) => {
+            s.wheel = Wheel {}
+            s.wheel_reading = sample
+        },
+        .Measured(.Gps, _) | .Unknown(.Gps) => { s.ground = sample },
+    }
+}
+
+pub fn Sensors.motion(s: Sensors, now_ms: u64) -> vana.ride.Motion {
+    let wheel = s.wheel_reading
+    let fresh = now_ms >= wheel.at && now_ms - wheel.at < 3000
+    if fresh && wheel.motion is .Measured(_, _) { return wheel.motion }
+    let gps = s.ground
+    let ground = if gps_fresh(gps.at, now_ms) { gps.motion } else { vana.ride.Motion.Lost }
+    if ground is .Measured(_, _) { return ground }
+    if fresh && wheel.motion is .Unknown(_) { return wheel.motion }
+    ground
+}
+
+priv fn gps_fresh(at: u64, now: u64) -> bool { now >= at && now - at <= 2000 }
+
+pub fn Sensors.position(s: Sensors, now_ms: u64) -> Option<Position> {
+    let .Some(latest) = s.gps.latest else { return .None }
+    if !gps_fresh(latest.at, now_ms) { return .None }
+    .Some(latest.fix.position)
+}

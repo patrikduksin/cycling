@@ -15,7 +15,7 @@ default-members = [
     "packages/dev",
     "packages/dev/simulator",
 ]
-exclude = ["vendor/trouble-host"]
+exclude = ["packages/firmware/blood", "vendor/trouble-host"]
 resolver = "3"
 
 [workspace.package]

@@ -1,0 +1,136 @@
+namespace vana.companion
+
+// The UART owner can only obtain these two complete stock commands.
+priv const GNSS: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 2, 7, 0, 0, 1, 0, 0, 0x89, 0xe5]
+priv const ACK: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 2, 0, 0, 0, 1, 0, 0, 0xc8, 0x2d]
+
+@derive(Copy)
+pub enum Tx { Idle, Pending, Sent, Uncertain }
+
+@derive(Copy)
+pub enum Phase { Probing, Suppressed, Unavailable, Pending, Uncertain, Waiting, Charging, Ready, TimedOut }
+
+@derive(Copy)
+pub enum Fault { Uart, Framing, Checksum, InvalidReport }
+
+@derive(Copy)
+pub struct Status {
+    pub gnss: Tx = .Idle,
+    pub power: Phase = .Probing,
+    pub retries: u8 = 0,
+    pub fault: Option<Fault> = .None,
+    pub reason: Option<u8> = .None,
+}
+
+pub struct Link {
+    priv bytes: [u8; 256] = [0; 256],
+    priv used: u64 = 0,
+    priv last_byte: u64 = 0,
+    priv rx: Receiver,
+}
+
+priv struct Receiver {
+    priv status: Status = Status {},
+    priv since: u64,
+    priv dirty: bool = false,
+    priv first: [u64; 3] = [0; 3],
+    priv latest: [u64; 3] = [0; 3],
+    priv crank: Crank = Crank {},
+    priv combined: Crank = Crank {},
+}
+
+pub fn Link.new(now_ms: u64) -> Link { Link { rx: Receiver { since: now_ms } } }
+
+pub fn Link.status(link: Link) -> Status { link.rx.status }
+
+priv fn expire(mut rx: Receiver, now: u64) {
+    if rx.status.power is .Waiting && now.saturating_sub(rx.since) >= 10000 {
+        rx.status.power = .TimedOut
+    }
+}
+
+priv fn fault(mut rx: Receiver, fault: Fault) {
+    rx.status.fault = .Some(fault)
+    rx.dirty = true
+    rx.crank = Crank {}
+    rx.combined = Crank {}
+    rx.first = [0; 3]
+    rx.latest = [0; 3]
+}
+
+/// Report UART loss before delivering any post-loss bytes.
+pub fn Link.loss(mut link: Link, now_ms: u64) {
+    link.used = 0
+    expire(mut link.rx, now_ms)
+    fault(mut link.rx, .Uart)
+}
+
+/// Drain RX first. A returned command is consumed even if the caller loses it.
+pub fn Link.poll(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
+    expire(mut link.rx, now_ms)
+    if link.rx.status.gnss is .Idle {
+        link.rx.status.gnss = .Pending
+        return .Some(GNSS)
+    }
+    if link.rx.status.gnss is .Pending || !(link.rx.status.power is .Probing) { return .None }
+    let windows: [u64; 4] = [3000, 6000, 12000, 24000]
+    let span = windows[link.rx.status.retries.to_u64()]
+    let elapsed = now_ms.saturating_sub(link.rx.since)
+    if elapsed < span { return .None }
+    // A split frame may be the very activity that disqualifies this ACK.
+    // Allow a short drain interval, then count a truncated frame as loss.
+    if link.used != 0 {
+        if elapsed < span + 100 && now_ms.saturating_sub(link.last_byte) < 100 { return .None }
+        link.used = 0
+        fault(mut link.rx, .Framing)
+    }
+    if link.rx.dirty {
+        if link.rx.status.retries == 3 {
+            link.rx.status.power = .Unavailable
+        } else {
+            link.rx.status.retries += 1
+            link.rx.since = now_ms
+            link.rx.dirty = false
+        }
+        return .None
+    }
+    link.rx.status.power = .Pending
+    .Some(ACK)
+}
+
+/// Call once immediately after each poll that produced a command. Only a
+/// complete write is successful. Either outcome consumes this attempt.
+pub fn Link.submitted(mut link: Link, now_ms: u64, ok: bool) {
+    if link.rx.status.gnss is .Pending {
+        link.rx.status.gnss = if ok { .Sent } else { .Uncertain }
+    } else if link.rx.status.power is .Pending {
+        link.rx.status.power = if ok { .Waiting } else { .Uncertain }
+        link.rx.since = now_ms
+    }
+}
+
+priv fn reason(mut rx: Receiver, reason: u8, now: u64) {
+    if !(rx.status.power is .Waiting || rx.status.power is .Charging) { return }
+    if rx.status.reason is .Some(previous) {
+        if previous != 4 || reason == 4 { return }
+    }
+    rx.status.reason = .Some(reason)
+    rx.status.power = if reason == 4 { .Charging } else { .Waiting }
+    rx.since = now
+}
+
+// Establish a fresh post-reason snapshot, then require all three streams
+// to advance independently while still fresh (the Rust 5 s window).
+priv fn sample(mut rx: Receiver, index: u64, now: u64) {
+    if !(rx.status.power is .Waiting) || rx.status.reason is .None || now <= rx.since { return }
+    rx.latest[index] = now
+    for i in 0..3 {
+        let last = rx.latest[i]
+        if last <= rx.first[i] || last > now || now - last > 5000 { return }
+    }
+    if rx.first[0] == 0 {
+        rx.first = rx.latest
+    } else {
+        rx.status.power = .Ready
+    }
+}

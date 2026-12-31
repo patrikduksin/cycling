@@ -306,6 +306,11 @@ impl Plan<'_> {
             excluded.join(" ")
         );
         let returned = back.host_script(&new_files, &format!("~/{checkout}/{worktree}/.local"));
+        let shell = if self.task == "backtrace" {
+            "."
+        } else {
+            ".#device"
+        };
         format!(
             "cd ~/{checkout} || exit 1\n\
              git cat-file -e {sha}^{{commit}} 2>/dev/null || {{ printf '%s\\n' {marker}-missing; exit 1; }}\n\
@@ -313,7 +318,7 @@ impl Plan<'_> {
              else git worktree add -q -f --detach {worktree} {sha} || exit 1; fi\n\
              cd {worktree} && rm -rf .local/remote-output && mkdir -p .local/remote-output && : > .local/.remote-stamp-{marker} || exit 1\n\
              {receive}\
-             nix develop --command env {} {}{}\n\
+             nix develop {shell} --command env {} {}{}\n\
              code=$?\n\
              {returned}\
              rm -f .local/.remote-stamp-{marker}\n\

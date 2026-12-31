@@ -1,0 +1,132 @@
+namespace vana.ride
+
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum Phase { Home, Recording, Paused, AutoPaused, Confirm, Done }
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum Action { Tick, Act, Back, Move }
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum Mark { Start, Lap, Pause, Resume, Finish, Sample }
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum Source { Wheel, Gps }
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum Motion { Lost, Unknown(Source), Measured(Source, u32) }
+
+@derive(Copy, Eq)
+pub struct Summary {
+    pub phase: Phase = .Home,
+    pub active_ms: u64 = 0,
+    pub distance_mm: u64 = 0,
+    pub laps: u32 = 0,
+    pub paused_ms: u64 = 0,
+}
+
+pub struct Ride {
+    priv totals: Summary = .{},
+    priv last_ms: u64 = 0,
+    priv sample_ms: u64 = 0,
+    priv lap_ms: Option<u64> = .None,
+    priv auto: Automation = .{},
+}
+
+pub fn Ride.new() -> Ride { Ride {} }
+
+pub fn Ride.summary(ride: Ride) -> Summary { ride.totals }
+
+/// Rebase on the new clock. An interrupted ride needs an explicit resume.
+pub fn Ride.recover(summary: Summary, now_ms: u64) -> Ride {
+    let ride = Ride { totals: summary, last_ms: now_ms }
+    match summary.phase {
+        .Recording | .AutoPaused | .Paused | .Confirm => ride.totals.phase = .Paused,
+        .Home | .Done => {},
+    }
+    ride
+}
+
+/// Step a candidate copy and commit it once the returned mark is durable.
+/// A button takes precedence over automation. Both outrank a periodic sample.
+pub fn Ride.step(mut ride: Ride, now_ms: u64, action: Action, motion: Motion, automatic: bool) -> Option<Mark> {
+    let now = std.num.max(ride.last_ms, now_ms)
+    let elapsed = now - ride.last_ms
+    ride.last_ms = now
+    let before = ride.totals.phase
+    let mark = press(mut ride, action, now)
+    if !automatic || before != ride.totals.phase {
+        ride.auto = Automation {}
+    }
+    if !automatic && ride.totals.phase == .AutoPaused {
+        ride.totals.phase = .Paused
+    }
+    if automatic && auto_ready(mut ride.auto, now, ride.totals.phase, motion) && action == .Tick {
+        ride.auto.hold = .None
+        if before == .Recording {
+            ride.totals.phase = .AutoPaused
+            mark = .Some(.Pause)
+        } else {
+            ride.totals.phase = .Recording
+            mark = .Some(.Resume)
+        }
+    }
+
+    match before {
+        .Recording => {
+            ride.totals.active_ms = ride.totals.active_ms.saturating_add(elapsed)
+            let span = now - ride.sample_ms
+            if span >= 1000 || ride.totals.phase != .Recording {
+                if motion is .Measured(_, speed) {
+                    let mm = speed.to_u64() * std.num.min(span, 3000) / 1000
+                    ride.totals.distance_mm = ride.totals.distance_mm.saturating_add(mm)
+                }
+                ride.sample_ms = now
+                if mark.is_none() { return .Some(.Sample) }
+            }
+        },
+        .Paused | .AutoPaused | .Confirm => {
+            ride.totals.paused_ms = ride.totals.paused_ms.saturating_add(elapsed)
+        },
+        .Home | .Done => {},
+    }
+    if before != .Recording && ride.totals.phase == .Recording { ride.sample_ms = now }
+    mark
+}
+
+priv fn press(mut ride: Ride, action: Action, now: u64) -> Option<Mark> {
+    if action == .Tick { return .None }
+    match ride.totals.phase {
+        .Home => {
+            if action != .Act { return .None }
+            ride.totals.phase = .Recording
+            .Some(.Start)
+        },
+        .Recording => {
+            if action == .Act {
+                ride.totals.phase = .Paused
+                return .Some(.Pause)
+            }
+            if action != .Back { return .None }
+            if ride.lap_ms is .Some(at) && now - at < 3000 { return .None }
+            ride.lap_ms = .Some(now)
+            ride.totals.laps = ride.totals.laps.saturating_add(1)
+            .Some(.Lap)
+        },
+        .Paused | .AutoPaused => {
+            if action == .Act {
+                ride.totals.phase = .Recording
+                return .Some(.Resume)
+            }
+            ride.totals.phase = .Confirm
+            .None
+        },
+        .Confirm => {
+            if action == .Act {
+                ride.totals.phase = .Done
+                return .Some(.Finish)
+            }
+            ride.totals.phase = .Paused
+            .None
+        },
+        .Done => {
+            ride = Ride.new()
+            .None
+        },
+    }
+}

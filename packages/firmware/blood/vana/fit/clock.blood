@@ -1,0 +1,75 @@
+namespace vana.fit
+
+// The first UTC reading in each stretch fixes UTC minus active time.
+// Remember up to eight late fixes so the second pass can backdate them.
+// After those, carry the previous offset until a fix arrives, as in Rust.
+@derive(Copy)
+priv struct Fix { priv stretch: u32 = 0, priv offset: u64 = 0 }
+
+priv struct Dates {
+    priv first: Option<u64> = .None,
+    priv high: u64 = 0,
+    priv low: u64 = std.u64.MAX,
+    priv late: [Fix; 8] = [Fix {}; 8],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Clock {
+    priv offset: u64 = 0,
+    priv stretch: u32 = 0,
+    priv dated: bool = false,
+    priv late: bool = false,
+    priv start: Option<u32> = .None,
+    priv last: u32 = 0,
+}
+
+priv fn stretch(mut c: Clock, dates: Dates) {
+    c.stretch += 1
+    c.dated = false
+    c.late = false
+    for i in 0..dates.count {
+        let fix = dates.late[i]
+        if fix.stretch == c.stretch {
+            c.offset = fix.offset
+            c.dated = true
+            return
+        }
+    }
+}
+
+priv fn date(mut c: Clock, mut dates: Dates, s: vana.record.Sample, sizing: bool) {
+    if c.dated { return }
+    if s.utc_ms is .Some(utc) && utc >= s.active_ms {
+        c.offset = utc - s.active_ms
+        c.dated = true
+        if !sizing { return }
+        if dates.first.is_none() { dates.first = .Some(c.offset) }
+        dates.low = std.num.min(dates.low, c.offset)
+        dates.high = std.num.max(dates.high, c.offset)
+        if c.late && dates.count < 8 {
+            dates.late[dates.count] = Fix { stretch: c.stretch, offset: c.offset }
+            dates.count += 1
+        }
+    } else { c.late = true }
+}
+
+priv fn timestamp(ms: u64) -> u64 { (ms / 1000).saturating_sub(631065600) }
+
+priv fn start_clock(dates: Dates, active: u64, fallback: Option<u64>) -> u64 fails { Error } {
+    let clock = dates.first ?? (fallback ?? 0)
+    if dates.first.is_none() && fallback.is_none() { fail .NoClock }
+    let low = std.num.min(clock, dates.low)
+    let high = std.num.max(clock, dates.high)
+    if timestamp(low) <= 0x10000000 || timestamp(high.saturating_add(active)) >= std.u32.MAX {
+        fail .BadClock
+    }
+    clock
+}
+
+priv fn advance(mut c: Clock, ms: u64) -> u32 {
+    let now = timestamp(c.offset.saturating_add(ms)).to_u32()
+    c.last = std.num.max(c.last, now)
+    if c.start.is_none() { c.start = .Some(c.last) }
+    c.last
+}

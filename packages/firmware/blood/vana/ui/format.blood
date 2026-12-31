@@ -1,0 +1,184 @@
+// Zero-allocation stack string formatting for ride metrics and labels.
+namespace vana.ui
+
+@derive(Copy, Eq)
+priv struct FmtBuf {
+    bytes: [u8; 23],
+    len: u8,
+}
+
+priv fn fmt_empty() -> FmtBuf {
+    FmtBuf { bytes: [0; 23], len: 0 }
+}
+
+priv fn push_byte(mut b: FmtBuf, c: u8) {
+    if b.len < 23 {
+        b.bytes[b.len.to_u64()] = c
+        b.len += 1
+    }
+}
+
+priv fn push_literal(mut b: FmtBuf, s: str) {
+    for i in 0..s.len() {
+        push_byte(mut b, s.byte(i))
+    }
+}
+
+priv fn digit_byte(d: u64) -> u8 {
+    (48u64 + (d % 10)).to_u8()
+}
+
+priv fn push_u64(mut b: FmtBuf, value: u64) {
+    if value == 0 {
+        push_byte(mut b, '0')
+        return
+    }
+    let tmp: [u8; 20] = [0; 20]
+    let n: u64 = 0
+    let v = value
+    while v > 0 {
+        tmp[n] = digit_byte(v % 10)
+        v = v / 10
+        n += 1
+    }
+    let i = n
+    while i > 0 {
+        i -= 1
+        push_byte(mut b, tmp[i])
+    }
+}
+
+priv fn push_u64_2d(mut b: FmtBuf, value: u64) {
+    let clamped = value % 100
+    push_byte(mut b, digit_byte(clamped / 10))
+    push_byte(mut b, digit_byte(clamped % 10))
+}
+
+// Convert stack FmtBuf (<= 23 bytes) into an inline Blood `str` (zero heap allocation).
+priv fn buf_to_str(b: FmtBuf) -> str {
+    std.text.from_utf8_slice(b.bytes[0u64..b.len.to_u64()]) ?? ""
+}
+
+// Dynamic speed in km/h from `vana.ride.Motion` (mm/s -> tenths of km/h, rounded half-up).
+// Lost and Unknown render as missing "--".
+priv fn fmt_speed(motion: vana.ride.Motion) -> FmtBuf {
+    let b = fmt_empty()
+    match motion {
+        .Measured(_, mm_s) => {
+            let tenths: u64 = (mm_s.to_u64() * 36 + 500) / 1000
+            push_u64(mut b, tenths / 10)
+            push_byte(mut b, '.')
+            push_byte(mut b, digit_byte(tenths % 10))
+        }
+        .Lost | .Unknown(_) => push_literal(mut b, "--")
+    }
+    b
+}
+
+// Average speed in km/h from `distance_mm` and `active_ms`.
+priv fn fmt_avg_speed(distance_mm: u64, active_ms: u64) -> FmtBuf {
+    let b = fmt_empty()
+    if active_ms == 0 {
+        push_literal(mut b, "--")
+        return b
+    }
+    // distance_mm / active_ms = m/s; multiply by 36 for tenths of km/h.
+    let tenths: u64 = (distance_mm * 36 + active_ms / 2) / active_ms
+    push_u64(mut b, tenths / 10)
+    push_byte(mut b, '.')
+    push_byte(mut b, digit_byte(tenths % 10))
+    b
+}
+
+// Kilometres with two decimals below 100 km, one decimal from 100 km onward (matching VANA).
+priv fn fmt_distance(distance_mm: u64) -> FmtBuf {
+    let b = fmt_empty()
+    let hundredths: u64 = (distance_mm + 5000) / 10000
+    if hundredths < 10000 {
+        push_u64(mut b, hundredths / 100)
+        push_byte(mut b, '.')
+        push_u64_2d(mut b, hundredths % 100)
+    } else {
+        push_u64(mut b, hundredths / 100)
+        push_byte(mut b, '.')
+        push_byte(mut b, digit_byte((hundredths % 100) / 10))
+    }
+    b
+}
+
+priv fn fmt_distance_km(distance_mm: u64) -> FmtBuf {
+    let b = fmt_distance(distance_mm)
+    push_literal(mut b, " km")
+    b
+}
+
+// Active elapsed time: H:MM:SS.
+priv fn fmt_elapsed(active_ms: u64) -> FmtBuf {
+    let b = fmt_empty()
+    let secs: u64 = active_ms / 1000
+    push_u64(mut b, secs / 3600)
+    push_byte(mut b, ':')
+    push_u64_2d(mut b, (secs / 60) % 60)
+    push_byte(mut b, ':')
+    push_u64_2d(mut b, secs % 60)
+    b
+}
+
+// Short duration: MM:SS under an hour, H:MM:SS from an hour.
+priv fn fmt_short_time(ms: u64) -> FmtBuf {
+    let b = fmt_empty()
+    let secs: u64 = ms / 1000
+    if secs < 3600 {
+        push_u64_2d(mut b, secs / 60)
+        push_byte(mut b, ':')
+        push_u64_2d(mut b, secs % 60)
+    } else {
+        push_u64(mut b, secs / 3600)
+        push_byte(mut b, ':')
+        push_u64_2d(mut b, (secs / 60) % 60)
+        push_byte(mut b, ':')
+        push_u64_2d(mut b, secs % 60)
+    }
+    b
+}
+
+priv fn fmt_paused_for(paused_ms: u64) -> FmtBuf {
+    let b = fmt_empty()
+    push_literal(mut b, "for ")
+    let secs: u64 = paused_ms / 1000
+    if secs < 3600 {
+        push_u64_2d(mut b, secs / 60)
+        push_byte(mut b, ':')
+        push_u64_2d(mut b, secs % 60)
+    } else {
+        push_u64(mut b, secs / 3600)
+        push_byte(mut b, ':')
+        push_u64_2d(mut b, (secs / 60) % 60)
+        push_byte(mut b, ':')
+        push_u64_2d(mut b, secs % 60)
+    }
+    b
+}
+
+priv fn fmt_opt_u16(opt: Option<u16>) -> FmtBuf {
+    let b = fmt_empty()
+    match opt {
+        .Some(v) => push_u64(mut b, v.to_u64())
+        .None => push_literal(mut b, "--")
+    }
+    b
+}
+
+priv fn fmt_u32(v: u32) -> FmtBuf {
+    let b = fmt_empty()
+    push_u64(mut b, v.to_u64())
+    b
+}
+
+priv fn fmt_pct(pct: u8) -> FmtBuf {
+    let b = fmt_empty()
+    let clamped: u64 = if pct > 100 { 100 } else { pct.to_u64() }
+    push_u64(mut b, clamped)
+    push_byte(mut b, '%')
+    b
+}

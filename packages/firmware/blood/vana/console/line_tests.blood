@@ -1,0 +1,26 @@
+namespace vana.console
+
+test "USB resynchronizes after the host's overlong line" {
+    let lines = Lines.new()
+    for _ in 0..300 { assert lines.push(35) is .None }
+    let assert .Some(.Overlong) = lines.push(10)
+    for byte in b"CMD 7 INFO\r" { assert lines.push(byte) is .None }
+    let assert .Some(.Command { id, text }) = lines.push(10)
+    assert id == 7
+    assert text == "INFO"
+}
+
+test "malformed and out-of-range request ids never become commands" {
+    for line in ["HELLO 1", "CMD 0 X", "CMD 7 ", "CMD -1 X", "CMD 4294967296 X", "CMD 18446744073709551616 X"] {
+        assert parse(line) is .Invalid
+    }
+}
+
+test "replies escape data and preserve the request id" {
+    let reply = Reply { data: "bad \"path\"\n" }
+    let decoded = std.json.decode<Packet>(reply.line(4294967295))?
+    assert decoded.kind == "reply"
+    assert decoded.id == 4294967295
+    assert decoded.status == "OK"
+    assert decoded.data == reply.data
+}

@@ -1,0 +1,62 @@
+namespace vana.sensors
+
+@derive(Copy)
+priv struct Revolution {
+    priv count: u16,
+    priv ticks: u16,
+    priv at: u64,
+}
+
+@derive(Copy)
+priv struct Wheel {
+    priv previous: Option<Revolution> = .None,
+    priv speed: Option<u32> = .None,
+    priv interval_ms: u64 = 0,
+    priv dropout: bool = false,
+    priv standing: bool = false,
+}
+
+/// Cumulative wrapping count and event time (1/1024 s) from one wheel sensor.
+pub fn Sensors.revolution(mut s: Sensors, now_ms: u64, count: u16, ticks: u16, wheel_mm: u16) {
+    let event = Revolution { count, ticks, at: now_ms }
+    let last = s.wheel_reading
+    let stopped = last.motion is .Measured(.Wheel, 0)
+    if now_ms.saturating_sub(last.at) > 1000 { s.wheel.dropout = true }
+    receive(mut s.wheel, event, wheel_mm.to_u64(), stopped)
+    let motion = wheel_motion(s.wheel, now_ms, wheel_mm.to_u64())
+    s.wheel_reading = Reading { at: now_ms, motion }
+}
+
+priv fn receive(mut wheel: Wheel, event: Revolution, mm: u64, stopped: bool) {
+    if wheel.previous is .Some(prev) {
+        let dt = event.ticks.wrapping_sub(prev.ticks).to_u64()
+        let turns = event.count.wrapping_sub(prev.count).to_u64()
+        if wheel.standing || event.at.saturating_sub(prev.at) > 60000 {
+            wheel.standing = dt == 0 && turns == 0
+            wheel.speed = if wheel.standing { .Some(0) } else { .None }
+        } else if dt == 0 || turns == 0 {
+            return
+        } else {
+            if !stopped && !wheel.dropout {
+                let interval = dt * 1000 / 1024
+                wheel.interval_ms = std.num.min(interval, 1500)
+            }
+            let speed = turns * mm * 1024 / dt
+            wheel.speed = if speed <= 40000 { .Some(speed.to_u32()) } else { .None }
+        }
+    }
+    wheel.previous = .Some(event)
+    wheel.dropout = false
+}
+
+// Only repeats prove the wheel hasn't turned. Silence cannot establish a stop.
+priv fn wheel_motion(wheel: Wheel, now: u64, mm: u64) -> vana.ride.Motion {
+    let .Some(prev) = wheel.previous else { return .Unknown(.Wheel) }
+    let age = now.saturating_sub(prev.at)
+    let overdue = age.saturating_sub(wheel.interval_ms + 300)
+    let bound = mm * 1000 / std.num.max(overdue, 1)
+    if bound < 556 { return .Measured(.Wheel, 0) }
+    let .Some(speed) = wheel.speed else { return .Unknown(.Wheel) }
+    if speed < 556 { return .Measured(.Wheel, 0) }
+    .Measured(.Wheel, std.num.min(speed.to_u64(), bound).to_u32())
+}

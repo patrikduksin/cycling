@@ -1,0 +1,34 @@
+namespace vana.app
+
+@derive(Copy)
+pub struct PanelError { pub row: u32 }
+
+pub service Display {
+    fn submit(y: u32, pixels: [u16]) fails { PanelError };
+}
+
+pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
+    let ride = app.summary()
+    vana.ui.Screen {
+        ride, motion: app.motion(),
+        heart_bpm: app.heart(), cadence_rpm: app.cadence(), power_w: app.power(),
+        battery: app.battery(),
+        storage: match app.error() {
+            .Some(.Full) => .Full,
+            .Some(_) => .Fault,
+            .None => storage,
+        },
+        detail: app.detail() && (ride.phase == .Home || ride.phase == .Recording),
+        light: app.light(),
+    }
+}
+
+pub fn render(screen: vana.ui.Screen) needs { Display, vana.ui.Text } fails { PanelError } {
+    let pixels: [u16; 1920] = [0; 1920]
+    let y: u32 = 0
+    while y < vana.ui.HEIGHT {
+        vana.ui.paint(screen, y, mut pixels)
+        Display.submit(y, pixels)?
+        y += 8
+    }
+}

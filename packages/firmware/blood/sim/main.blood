@@ -1,0 +1,97 @@
+namespace sim
+
+priv struct Options {
+    trace: str = "-",
+    png: Option<str> = .None,
+    save: Option<str> = .None,
+    load: Option<str> = .None,
+    fit: Option<str> = .None,
+}
+
+priv struct Bad { reason: str }
+
+priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
+    let opts = Options {}
+    let i: u64 = 0
+    if std.sys.Env.arg(0) is .Some(trace) {
+        opts.trace = trace.clone()
+        i = 1
+    }
+    while std.sys.Env.arg(i) is .Some(flag) {
+        let .Some(path) = std.sys.Env.arg(i + 1) else { fail Bad { reason: "missing path after $flag" } }
+        match flag {
+            "--png" => opts.png = .Some(path),
+            "--save" => opts.save = .Some(path),
+            "--load" => opts.load = .Some(path),
+            "--fit" => opts.fit = .Some(path),
+            _ => fail Bad { reason: "unknown option $flag" },
+        }
+        i += 2
+    }
+    opts
+}
+
+priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { Bad, std.sys.IoError, std.Malformed, image.Error, vana.fit.Error, vana.app.PanelError, vana.app.MediaError } {
+    let opts = options()?
+    let text = if opts.trace == "-" {
+        let bytes = std.sys.Stdio.read_all_bytes(4194304)?
+        bytes.into_str()?
+    } else { std.sys.Fs.read_text(opts.trace)? }
+    provide { Memory(4096), Screen } {
+        if opts.load is .Some(path) {
+            let bytes = std.sys.Fs.read(path)?
+            if !Media.load(bytes) { fail Bad { reason: "expected up to 4096 complete RIDE slots" } }
+        }
+        let final = replay(text)?
+        if opts.png is .Some(path) {
+            let png = image.png_encode(rgb565(final.pixels))?
+            std.sys.Fs.write(path, png)?
+        }
+        if opts.save is .Some(path) { std.sys.Fs.write(path, Media.dump())? }
+        if opts.fit is .Some(path) {
+            let slots = Media.dump().len() / 256
+            let fit = export(slots.to_u32())?
+            std.sys.Fs.write(path, fit)?
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if std.sys.Env.arg(0) == .Some("--help") {
+        std.sys.Stdio.eprintln("blood run sim.main -- [trace|-] [--png frame.png] [--save journal.bin] [--load journal.bin] [--fit ride.fit]")
+        return 0
+    }
+    run() catch {
+        Bad { reason } => {
+            std.sys.Stdio.eprintln(reason)
+            return 2
+        },
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("$path: $kind")
+            return 1
+        },
+        std.Malformed { at } => {
+            std.sys.Stdio.eprintln("invalid UTF-8 at $at")
+            return 2
+        },
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+            std.sys.Stdio.eprintln("cannot encode frame")
+            return 1
+        },
+        vana.app.PanelError { row } => {
+            std.sys.Stdio.eprintln("panel rejected row $row")
+            return 1
+        },
+        vana.fit.Error.Read | vana.fit.Error.Write | vana.fit.Error.Empty | vana.fit.Error.BadEntry |
+        vana.fit.Error.NoClock | vana.fit.Error.BadClock | vana.fit.Error.TooLarge | vana.fit.Error.Changed => {
+            std.sys.Stdio.eprintln("FIT export needs an intact, finished ride with samples and UTC")
+            return 1
+        },
+        error => {
+            std.sys.Stdio.eprintln("journal: $error")
+            return 1
+        },
+    }
+    0
+}

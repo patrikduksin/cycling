@@ -1,0 +1,157 @@
+namespace vana.sensors
+
+priv struct Fields {
+    priv end: [u64; 17] = [0; 17],
+    priv count: u64 = 0,
+}
+
+priv fn field(line: [u8], f: Fields, i: u64) -> [u8] from { line } {
+    if i > f.count { return line[..0] }
+    line[f.end[i - 1] + 1..f.end[i]]
+}
+
+priv fn decode(mut gps: Gps, now: u64, line: [u8]) -> bool {
+    if line.len() < 10 || line[6] != ',' { return false }
+    let talker = line[1..3]
+    if !talker.eq("GN") && !talker.eq("GP") && !talker.eq("GL")
+        && !talker.eq("GA") && !talker.eq("GB") && !talker.eq("BD") { return false }
+    let star = line.len() - 3
+    if line[star] != '*' { return false }
+    let .Some(hi) = std.enc.hex_nibble(line[star + 1]) else { return false }
+    let .Some(lo) = std.enc.hex_nibble(line[star + 2]) else { return false }
+    let sum: u8 = 0
+    let fields = Fields {}
+    for i in 1..star {
+        let byte = line[i]
+        sum ^= byte
+        if byte == '*' { return false }
+        if byte == ',' {
+            if fields.count == 16 { return false }
+            fields.end[fields.count] = i
+            fields.count += 1
+        }
+    }
+    if sum != hi * 16 + lo { return false }
+    fields.end[fields.count] = star
+    let kind = line[3..6]
+    if kind.eq("VTG") {
+        if fields.count < 8 || field(line, fields, 9).eq("N") { return false }
+        let .Some(last) = gps.latest else { return false }
+        if !last.good || !gps_fresh(last.at, now) { return false }
+        let .Some(speed) = track_speed(line, fields) else { return false }
+        gps.doppler = .Some(Doppler { epoch: last.fix.epoch, speed })
+        return true
+    }
+    let rmc = kind.eq("RMC")
+    let good = true
+    let speed: Option<u32> = .None
+    if rmc {
+        if fields.count < 9 { return false }
+        let mode = field(line, fields, 12)
+        if !field(line, fields, 2).eq("A") || !(mode.len() == 0 || mode.eq("A")
+            || mode.eq("D") || mode.eq("R") || mode.eq("F")) {
+            gps = Gps {}
+            return true
+        }
+        let date = field(line, fields, 9)
+        if date.len() != 6 || digits(date) is .None { return false }
+        speed = knots(field(line, fields, 7))
+    } else if kind.eq("GGA") {
+        if fields.count < 7 { return false }
+        let .Some(quality) = small_number(field(line, fields, 6)) else { return false }
+        if quality != 1 && quality != 2 && quality != 4 && quality != 5 {
+            gps = Gps {}
+            return true
+        }
+        let satellites = small_number(field(line, fields, 7))
+        let hdop = milli(field(line, fields, 8))
+        good = satellites.unwrap_or(4) >= 4 && hdop.unwrap_or(0) / 100 <= 50
+    } else {
+        return false
+    }
+    let .Some(epoch) = time_ms(field(line, fields, 1)) else { return false }
+    let lat: u64 = if rmc { 3 } else { 2 }
+    let .Some(lat_e7) = coordinate(
+        field(line, fields, lat), field(line, fields, lat + 1), 2, 90, 'N', 'S'
+    ) else { return false }
+    let .Some(lon_e7) = coordinate(
+        field(line, fields, lat + 2), field(line, fields, lat + 3), 3, 180, 'E', 'W'
+    ) else { return false }
+    let fix = Fix { epoch, position: Position { lat_e7, lon_e7 } }
+    observe(mut gps, fix, now, good, speed)
+    true
+}
+
+priv fn track_speed(line: [u8], f: Fields) -> Option<u32> {
+    if milli(field(line, f, 7)) is .Some(kmh) {
+        if kmh > 999000 { return .None }
+        return .Some(kmh * 10 / 36)
+    }
+    knots(field(line, f, 5))
+}
+
+priv fn knots(bytes: [u8]) -> Option<u32> {
+    let value = milli(bytes)?
+    if value > 999000 { return .None }
+    .Some(value * 1852 / 3600)
+}
+
+priv fn digits(bytes: [u8]) -> Option<u32> {
+    if bytes.len() == 0 || bytes.len() > 9 { return .None }
+    let value: u32 = 0
+    for byte in bytes {
+        if !std.text.is_ascii_digit(byte) { return .None }
+        value = value * 10 + (byte - '0').to_u32()
+    }
+    .Some(value)
+}
+
+priv fn small_number(bytes: [u8]) -> Option<u32> {
+    let n = digits(bytes)?
+    if n > 255 { return .None }
+    .Some(n)
+}
+
+priv fn milli(bytes: [u8]) -> Option<u32> {
+    let dot = bytes.find_byte(0, bytes.len(), '.')
+    if dot > 6 || (dot == 0 && bytes.len() <= 1) { return .None }
+    let value: u32 = 0
+    if dot > 0 { value = digits(bytes[..dot])? }
+    let places: u64 = 0
+    if dot < bytes.len() {
+        for byte in bytes[dot + 1..] {
+            if !std.text.is_ascii_digit(byte) { return .None }
+            if places < 3 {
+                value = value * 10 + (byte - '0').to_u32()
+                places += 1
+            }
+        }
+    }
+    for _ in places..3 { value *= 10 }
+    .Some(value)
+}
+
+priv fn time_ms(bytes: [u8]) -> Option<u32> {
+    if bytes.len() < 6 || bytes.len() > 16 || bytes.len() == 7 { return .None }
+    if bytes.len() > 6 && bytes[6] != '.' { return .None }
+    let hour = digits(bytes[..2])?
+    let minute = digits(bytes[2..4])?
+    if !std.text.is_ascii_digit(bytes[4]) || !std.text.is_ascii_digit(bytes[5]) { return .None }
+    let second = milli(bytes[4..])?
+    if hour >= 24 || minute >= 60 || second >= 61000 { return .None }
+    .Some((hour * 60 + minute) * 60000 + second)
+}
+
+priv fn coordinate(bytes: [u8], hemisphere: [u8], width: u64, limit: u32, positive: u8, negative: u8) -> Option<i32> {
+    let dot = width + 2
+    if bytes.len() <= dot + 1 || bytes.len() > dot + 8 || bytes[dot] != '.' || hemisphere.len() != 1 { return .None }
+    let degrees = digits(bytes[..width])?
+    let minutes = digits(bytes[width..dot])?
+    let fraction = digits(bytes[dot + 1..])?
+    for _ in bytes.len()..dot + 8 { fraction *= 10 }
+    if degrees > limit || minutes >= 60 || (degrees == limit && (minutes != 0 || fraction != 0)) { return .None }
+    let value = (degrees * 10000000 + (minutes * 10000000 + fraction) / 60).to_i32()
+    if hemisphere[0] == positive { return .Some(value) }
+    if hemisphere[0] == negative { return .Some(-value) }
+    .None
+}

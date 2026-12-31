@@ -1,0 +1,84 @@
+namespace vana.harness
+
+pub struct Harness {
+    priv boot: u32,
+    priv supported: bool,
+    priv generation: u32 = 0,
+    priv session: u64 = 0,
+    priv renewed: u64 = 0,
+    priv lease: u64 = 0,
+    priv sequence: u32 = 0,
+    priv input: Input = .Idle,
+    priv frame: u32 = 0,
+    priv interval: u32 = 0,
+    priv capture: Capture = .Idle,
+}
+
+pub fn Harness.new(boot: u32, capture_supported: bool) -> Harness {
+    Harness { boot, supported: capture_supported }
+}
+
+priv fn live(h: Harness, now: u64) -> bool {
+    h.session != 0 && now >= h.renewed && now - h.renewed < h.lease
+}
+
+priv fn close(mut h: Harness) {
+    h.session = 0
+    h.sequence = 0
+    h.input = .Idle
+    h.capture = .Idle
+    h.interval = 0
+}
+
+priv fn reply(status: str, move data: str = "") -> vana.console.Reply {
+    vana.console.Reply { status: status.clone(), data }
+}
+
+priv fn number(word: str) -> Option<u32> {
+    let n = std.num.parse_u64(word) ?? return .None
+    if n > std.u32.MAX.to_u64() { return .None }
+    .Some(n.to_u32())
+}
+
+pub fn Harness.command(mut h: Harness, now_ms: u64, text: str) -> vana.console.Reply needs { Frame } {
+    if !live(h, now_ms) { close(mut h) }
+    if text.len() > 256 || !text.starts_with("HARNESS ") { return reply("INVALID") }
+    let result = dispatch(mut h, now_ms, text.split(" "))
+    result.data.push(" boot=${h.boot} session=${h.session}")
+    result
+}
+
+priv fn dispatch(mut h: Harness, now: u64, w: [str]) -> vana.console.Reply needs { Frame } {
+    if w.len() == 2 && (w[1] == "CAPS" || w[1] == "HELP") {
+        let support = if h.supported { "supported" } else { "unavailable" }
+        let bytes = if h.supported { SIZE } else { 0 }
+        return reply("OK", "version=1 input=supported capture=$support max_events=1 max_frames=1 chunk_bytes=4096 encoded_bytes=256 encodings=raw,rle565 capture_bytes=$bytes width=${vana.ui.WIDTH} height=${vana.ui.HEIGHT} touch=unsupported buttons=0,1,2 lease_min_ms=1000 lease_max_ms=120000 max_sequence_ms=0 min_interval_ms=100 max_interval_ms=10000 rgb=RGB565LE physical_evidence=unsupported")
+    }
+    if w.len() == 4 && w[1] == "OPEN" {
+        let .Some(nonce) = number(w[2]) else { return reply("INVALID") }
+        let .Some(lease) = number(w[3]) else { return reply("INVALID") }
+        if lease < 1000 || lease > 120000 { return reply("INVALID") }
+        if h.session != 0 { return reply("BUSY") }
+        if h.generation == std.u32.MAX { return reply("UNAVAILABLE") }
+        h.generation += 1
+        h.session = (h.boot.to_u64() << 32) | h.generation.to_u64()
+        h.lease = lease.to_u64()
+        h.renewed = now
+        return reply("OK", "nonce=$nonce lease_ms=$lease")
+    }
+    if w.len() < 3 { return reply("INVALID") }
+    let id = std.num.parse_u64(w[1]) ?? return reply("INVALID")
+    if id == 0 || id != h.session { return reply("STALE_SESSION") }
+    let result = match w[2] {
+        "PING" if w.len() == 3 => reply("OK"),
+        "CLOSE" if w.len() == 3 => {
+            close(mut h)
+            reply("OK")
+        },
+        "INPUT" if w.len() >= 4 => press(mut h, now, w),
+        "CAPTURE" if w.len() >= 4 => picture(mut h, now, w),
+        _ => reply("INVALID"),
+    }
+    if result.status != "INVALID" { h.renewed = now }
+    result
+}

@@ -1,0 +1,157 @@
+namespace vana.ride
+
+test "a lap replaces a due sample and includes its distance" {
+    let ride = Ride.new()
+    assert ride.step(10, .Act, .Lost, true) is .Some(.Start)
+    assert ride.step(1010, .Back, .Measured(.Wheel, 5000), true) is .Some(.Lap)
+    assert ride.summary() == Summary { phase: .Recording, active_ms: 1000, laps: 1, distance_mm: 5000 }
+}
+
+test "only Act from confirmation can finish and the next ride starts empty" {
+    let ride = Ride.new()
+    let speed = Motion.Measured(.Wheel, 5000)
+    assert ride.step(90, .Move, speed, true).is_none()
+    assert ride.step(100, .Act, speed, true) is .Some(.Start)
+    assert ride.step(1099, .Tick, speed, true).is_none()
+    assert ride.step(1100, .Tick, speed, true) is .Some(.Sample)
+    assert ride.step(1350, .Act, speed, true) is .Some(.Pause)
+    assert ride.step(1400, .Back, speed, true).is_none()
+    assert ride.summary().phase == .Confirm
+    assert ride.step(1500, .Move, speed, true).is_none()
+    assert ride.summary().phase == .Paused
+    assert ride.step(2350, .Act, speed, true) is .Some(.Resume)
+    assert ride.step(3349, .Move, speed, true).is_none()
+    assert ride.step(3350, .Act, speed, true) is .Some(.Pause)
+    assert ride.step(3500, .Move, speed, true).is_none()
+    assert ride.step(3750, .Act, speed, true) is .Some(.Finish)
+    assert ride.step(9000, .Tick, speed, true).is_none()
+    assert ride.summary() == Summary { phase: .Done, active_ms: 2250, paused_ms: 1400, distance_mm: 11250 }
+    assert ride.step(9001, .Act, speed, true).is_none()
+    assert ride.summary() == Summary {}
+    assert ride.step(9010, .Act, speed, true) is .Some(.Start)
+    assert ride.summary() == Summary { phase: .Recording }
+}
+
+test "lap debounce and retries do not lose samples or double count time" {
+    let ride = Ride.new()
+    let speed = Motion.Measured(.Gps, 3001)
+    assert ride.step(0, .Act, speed, false) is .Some(.Start)
+    let candidate = ride.clone()
+    assert candidate.step(1000, .Back, speed, false) is .Some(.Lap)
+    assert ride.summary() == Summary { phase: .Recording }
+    assert ride.step(1000, .Back, speed, false) is .Some(.Lap)
+    assert ride.summary() == candidate.summary()
+    assert ride.step(3999, .Back, speed, false) is .Some(.Sample)
+    assert ride.step(4000, .Back, speed, false) is .Some(.Lap)
+    assert ride.summary() == Summary { phase: .Recording, active_ms: 4000, distance_mm: 12000, laps: 2 }
+}
+
+test "bound distance after a stall without truncating active time or replaying a clock regression" {
+    let ride = Ride.new()
+    let speed = Motion.Measured(.Gps, 4000)
+    assert ride.step(1000, .Act, speed, false) is .Some(.Start)
+    assert ride.step(2500, .Tick, speed, false) is .Some(.Sample)
+    assert ride.step(2200, .Tick, speed, false).is_none()
+    assert ride.step(3499, .Tick, speed, false).is_none()
+    assert ride.step(12500, .Tick, speed, false) is .Some(.Sample)
+    assert ride.step(13500, .Tick, .Unknown(.Gps), false) is .Some(.Sample)
+    assert ride.step(14500, .Tick, .Lost, false) is .Some(.Sample)
+    assert ride.summary() == Summary { phase: .Recording, active_ms: 13500, distance_mm: 18000 }
+}
+
+test "wheel pause and resume require sustained speeds on opposite sides of the gap" {
+    let ride = Ride.new()
+    let slow = Motion.Measured(.Wheel, 832)
+    let fast = Motion.Measured(.Wheel, 1250)
+    assert ride.step(5, .Act, .Measured(.Wheel, 833), true) is .Some(.Start)
+    assert ride.step(1005, .Tick, slow, true) is .Some(.Sample)
+    assert ride.step(2004, .Tick, slow, true).is_none()
+    assert ride.step(2005, .Tick, slow, true) is .Some(.Pause)
+    assert ride.summary() == Summary { phase: .AutoPaused, active_ms: 2000, distance_mm: 1664 }
+    assert ride.step(2100, .Tick, .Measured(.Wheel, 1249), true).is_none()
+    assert ride.step(3100, .Tick, fast, true).is_none()
+    assert ride.step(4099, .Tick, fast, true).is_none()
+    assert ride.step(4100, .Tick, fast, true) is .Some(.Resume)
+    assert ride.summary() == Summary { phase: .Recording, active_ms: 2000, paused_ms: 2095, distance_mm: 1664 }
+}
+
+test "switching source, unknown speed and disabling automation break a hold" {
+    let ride = Ride.new()
+    let slow = Motion.Measured(.Gps, 999)
+    let fast = Motion.Measured(.Gps, 2000)
+    assert ride.step(0, .Act, .Measured(.Wheel, 0), true) is .Some(.Start)
+    assert ride.step(1000, .Tick, slow, true) is .Some(.Sample)
+    assert ride.step(2000, .Tick, .Measured(.Gps, 1000), true) is .Some(.Sample)
+    assert ride.step(3000, .Tick, slow, true) is .Some(.Sample)
+    assert ride.step(4000, .Tick, .Unknown(.Gps), true) is .Some(.Sample)
+    assert ride.step(5000, .Tick, slow, true) is .Some(.Sample)
+    assert ride.step(6000, .Tick, slow, false) is .Some(.Sample)
+    assert ride.step(7000, .Tick, slow, true) is .Some(.Sample)
+    assert ride.step(8999, .Tick, slow, true) is .Some(.Sample)
+    assert ride.step(9000, .Tick, slow, true) is .Some(.Pause)
+    assert ride.step(9100, .Tick, .Measured(.Gps, 1999), true).is_none()
+    assert ride.step(11100, .Tick, fast, true).is_none()
+    assert ride.step(13099, .Tick, fast, true).is_none()
+    assert ride.step(13100, .Tick, fast, true) is .Some(.Resume)
+}
+
+test "only continuous loss resumes and the last measured source sets its timeout" {
+    let ride = Ride.new()
+    let stop = Motion.Measured(.Wheel, 0)
+    assert ride.step(0, .Act, stop, true) is .Some(.Start)
+    assert ride.step(1000, .Tick, stop, true) is .Some(.Pause)
+    assert ride.step(1100, .Tick, .Lost, true).is_none()
+    assert ride.step(4099, .Tick, .Lost, true).is_none()
+    assert ride.step(4100, .Tick, .Lost, true) is .Some(.Resume)
+    assert ride.step(4200, .Tick, stop, true).is_none()
+    assert ride.step(5200, .Tick, stop, true) is .Some(.Pause)
+    assert ride.step(5300, .Tick, .Measured(.Gps, 0), true).is_none()
+    assert ride.step(5400, .Tick, .Lost, true).is_none()
+    assert ride.step(15399, .Tick, .Unknown(.Wheel), true).is_none()
+    assert ride.step(30000, .Tick, .Lost, true).is_none()
+    assert ride.step(39999, .Tick, .Lost, true).is_none()
+    assert ride.step(40000, .Tick, .Lost, true) is .Some(.Resume)
+}
+
+test "taking over an automatic pause prevents motion and loss from resuming" {
+    let stop = Motion.Measured(.Wheel, 0)
+    let ride = Ride.new()
+    assert ride.step(0, .Act, stop, true) is .Some(.Start)
+    assert ride.step(1000, .Tick, stop, true) is .Some(.Pause)
+    let disabled = ride.clone()
+    assert disabled.step(1100, .Tick, .Lost, false).is_none()
+    assert disabled.summary().phase == .Paused
+    assert ride.step(1100, .Move, .Lost, true).is_none()
+    assert ride.step(1200, .Back, .Lost, true).is_none()
+    assert ride.step(12000, .Tick, .Lost, true).is_none()
+    assert ride.step(13000, .Tick, .Measured(.Wheel, 6000), true).is_none()
+    assert ride.step(14000, .Tick, .Measured(.Wheel, 6000), true).is_none()
+    assert ride.summary().phase == .Paused
+}
+
+test "recovery preserves journaled totals, excluding downtime even on a new time base" {
+    let saved = Summary { phase: .Recording, active_ms: 7000, distance_mm: 12345, laps: 3, paused_ms: 20 }
+    let ride = Ride.recover(saved, 15)
+    assert ride.summary() == Summary { phase: .Paused, active_ms: 7000, distance_mm: 12345, laps: 3, paused_ms: 20 }
+    assert ride.step(115, .Act, .Lost, true) is .Some(.Resume)
+    assert ride.step(1115, .Tick, .Measured(.Wheel, 2500), true) is .Some(.Sample)
+    assert ride.summary() == Summary { phase: .Recording, active_ms: 8000, distance_mm: 14845, laps: 3, paused_ms: 120 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn candidate_step(saved: Ride, now: u64, action: Action, motion: Motion) -> Summary {
+    let candidate = saved.clone()
+    let _ = candidate.step(now, action, motion, true)
+    candidate.summary()
+}
+
+test "candidate steps allocate nothing" {
+    let ride = Ride.new()
+    let stop = Motion.Measured(.Wheel, 0)
+    assert candidate_step(ride, 0, .Act, stop).phase == .Recording
+    assert ride.step(0, .Act, stop, true) is .Some(.Start)
+    assert candidate_step(ride, 1000, .Tick, stop).phase == .AutoPaused
+    assert candidate_step(ride, 1000, .Back, stop).laps == 1
+    assert candidate_step(ride, 1000, .Tick, .Measured(.Gps, 2000)).distance_mm == 2000
+    assert ride.summary() == Summary { phase: .Recording }
+}

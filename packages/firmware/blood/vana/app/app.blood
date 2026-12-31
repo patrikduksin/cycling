@@ -1,0 +1,125 @@
+namespace vana.app
+
+@derive(Copy, Eq, Show)
+pub enum Event {
+    Button(vana.ride.Action),
+    Speed(vana.ride.Motion),
+    Heart(u16),
+    Cadence(u16),
+    Power(u16),
+    Battery(u8),
+    Revolution { count: u16, ticks: u16 },
+    Light(bool),
+    Automatic(bool),
+    Clock(u64),
+    Tick,
+}
+
+@derive(Copy)
+priv struct Gauge {
+    priv value: Option<u16> = .None,
+    priv measured_at: u64 = 0,
+}
+
+priv fn Gauge.at(gauge: Gauge, now: u64) -> Option<u16> {
+    if now.saturating_sub(gauge.measured_at) < 3000 { gauge.value } else { .None }
+}
+
+pub struct App {
+    priv ride: vana.ride.Ride,
+    priv journal: Journal,
+    priv sensors: vana.sensors.Sensors,
+    priv heart: Gauge = Gauge {},
+    priv cadence: Gauge = Gauge {},
+    priv power: Gauge = Gauge {},
+    priv battery: Option<u8> = .None,
+    priv clock: Option<(u64, u64)> = .None,
+    priv automatic: bool = false,
+    priv light: bool = false,
+    priv detail: bool = false,
+    priv fault: Option<MediaError> = .None,
+    priv last_ms: u64 = 0,
+}
+
+pub fn App.empty() -> App {
+    App { ride: vana.ride.Ride.new(), journal: Journal.empty(), sensors: vana.sensors.Sensors.new() }
+}
+
+pub fn App.mount(now: u64) -> App needs { Slots } fails { MediaError } {
+    let (journal, previous) = Journal.scan()?
+    let app = App.empty()
+    app.journal = journal
+    app.last_ms = now
+    if previous is .Some(summary) { app.ride = vana.ride.Ride.recover(summary, now) }
+    app
+}
+
+pub fn App.summary(app: App) -> vana.ride.Summary { app.ride.summary() }
+pub fn App.motion(app: App) -> vana.ride.Motion { app.sensors.motion(app.last_ms) }
+pub fn App.used(app: App) -> u32 { app.journal.used() }
+pub fn App.rides(app: App) -> u32 { app.journal.rides() }
+pub fn App.gaps(app: App) -> u32 { app.journal.gaps() }
+pub fn App.error(app: App) -> Option<MediaError> { app.fault }
+pub fn App.automatic(app: App) -> bool { app.automatic }
+pub fn App.light(app: App) -> bool { app.light }
+pub fn App.detail(app: App) -> bool { app.detail }
+pub fn App.battery(app: App) -> Option<u8> { app.battery }
+pub fn App.heart(app: App) -> Option<u16> { app.heart.at(app.last_ms) }
+pub fn App.cadence(app: App) -> Option<u16> { app.cadence.at(app.last_ms) }
+pub fn App.power(app: App) -> Option<u16> { app.power.at(app.last_ms) }
+
+pub fn App.nmea(mut app: App, now: u64, bytes: [u8]) {
+    app.sensors.feed(now, bytes)
+}
+
+pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
+    match event {
+        .Button(action) => return action,
+        .Speed(motion) => app.sensors.measure(now, motion),
+        .Heart(bpm) => app.heart = Gauge { value: .Some(bpm), measured_at: now },
+        .Cadence(rpm) => app.cadence = Gauge { value: .Some(rpm), measured_at: now },
+        .Power(watts) => app.power = Gauge { value: .Some(watts), measured_at: now },
+        .Battery(pct) => if pct <= 100 { app.battery = .Some(pct) },
+        .Revolution { count, ticks } => app.sensors.revolution(now, count, ticks, 2136),
+        .Light(on) => app.light = on,
+        .Automatic(on) => app.automatic = on,
+        .Clock(ms) => app.clock = .Some((now, ms)),
+        .Tick => {},
+    }
+    .Tick
+}
+
+priv fn sample_now(app: App) -> vana.record.Sample {
+    let point = vana.record.Sample {
+        battery_percent: app.battery,
+        heart_bpm: app.heart(),
+        power_watts: app.power(),
+    }
+    if app.clock is .Some((at, utc)) { point.utc_ms = .Some(utc.saturating_add(app.last_ms.saturating_sub(at))) }
+    if app.cadence() is .Some(rpm) { point.cadence_tenths = .Some(rpm.saturating_mul(10)) }
+    if app.motion() is .Measured(_, speed) { point.speed_mm_s = .Some(speed) }
+    if app.sensors.position(app.last_ms) is .Some(pos) { point.location_e7 = .Some((pos.lat_e7, pos.lon_e7)) }
+    point
+}
+
+pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
+    needs { Slots } fails { MediaError } {
+    app.last_ms = std.num.max(now, app.last_ms)
+    let action = app.input(app.last_ms, event)
+    let phase = app.ride.summary().phase
+    if action == .Move && (phase == .Recording || phase == .Home) { app.detail = !app.detail }
+    let next = app.ride.clone()
+    let mark = next.step(app.last_ms, action, app.motion(), app.automatic)
+    if mark is .Some(change) {
+        let sample = if change == .Sample { sample_now(app) } else { vana.record.Sample {} }
+        app.journal.append(change, next.summary(), sample) catch {
+            error => {
+                app.fault = .Some(error)
+                fail error
+            }
+        }
+        app.fault = .None
+    }
+    app.ride = next
+    mark
+}

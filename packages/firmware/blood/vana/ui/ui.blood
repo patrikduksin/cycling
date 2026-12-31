@@ -1,0 +1,66 @@
+namespace vana.ui
+
+@derive(Copy, Eq)
+pub enum Storage { Ready, Volatile, Full, Fault }
+
+pub struct Screen {
+    pub ride: vana.ride.Summary,
+    pub motion: vana.ride.Motion = .Lost,
+    pub heart_bpm: Option<u16> = .None,
+    pub cadence_rpm: Option<u16> = .None,
+    pub power_w: Option<u16> = .None,
+    pub battery: Option<u8> = .None,
+    pub storage: Storage = .Ready,
+    pub detail: bool = false,
+    pub light: bool = false,
+}
+
+pub const WIDTH: u32 = 240
+pub const HEIGHT: u32 = 320
+
+pub service Text {
+    fn run(x: u32, y: u32, value: str);
+}
+
+pub layer Text.Silent: Text {
+    @inline(always)
+    fn run(_x: u32, _y: u32, _value: str) {}
+}
+
+// Paint one full-width horizontal band starting at `y` into `pixels` (240x320 RGB565).
+// Callers submit ordered bands (typically 8 rows = 1920 u16 pixels).
+pub fn paint(screen: Screen, y: u32, mut pixels: [u16]) needs { Text } {
+    if y >= HEIGHT {
+        return
+    }
+    let avail_rows: u64 = pixels.len() / WIDTH.to_u64()
+    if avail_rows == 0 {
+        return
+    }
+    let remain: u32 = HEIGHT - y
+    let rows: u32 = if avail_rows < remain.to_u64() { avail_rows.to_u32() } else { remain }
+    let band = Band { y, rows }
+    let theme = theme_for(screen.light)
+
+    fill_bg(band, mut pixels, theme.bg)
+
+    match screen.ride.phase {
+        .Home => paint_home(screen, theme, band, mut pixels)
+        .Recording => {
+            if screen.detail {
+                paint_ride_detail(screen, theme, band, mut pixels)
+            } else {
+                paint_ride_main(screen, theme, band, mut pixels)
+            }
+        }
+        .Paused | .AutoPaused => {
+            if screen.detail {
+                paint_ride_detail(screen, theme, band, mut pixels)
+            } else {
+                paint_paused(screen, theme, band, mut pixels)
+            }
+        }
+        .Confirm => paint_confirm(screen, theme, band, mut pixels)
+        .Done => paint_done(screen, theme, band, mut pixels)
+    }
+}

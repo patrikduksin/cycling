@@ -1,0 +1,6 @@
+Package {
+    name: "c606"
+    caps: []
+    deps: [Dep { name: "vana" }]
+    ffi: Ffi { symbols: ["vana_run", "vana_abi", "board_*", "panel_write", "panel_init"] }
+}

@@ -1,0 +1,81 @@
+namespace vana.fit
+
+// Start from one dated stretch. Each edge resumes for two one-second
+// samples. Earlier stretches' late fixes only occupy slots in the plan.
+// Ten resumes reach the backdating limit and continue past it.
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv resumes: u32 = 0,
+    priv late: u64 = 0,
+    priv offset: u64 = T0,
+    priv last: u32,
+    priv broken: bool = false,
+}
+
+@derive(Copy, Eq, Show)
+priv struct Fixes { priv first: Option<u64>, priv second: Option<u64> }
+
+@derive(Copy)
+priv struct Resumes {}
+
+impl verify.Named<Fixes> for Resumes {
+    fn action_name(_m: Self, pair: Fixes) -> str { "$pair" }
+}
+
+priv fn reading(offset: Option<u64>, ms: u64) -> vana.record.Sample {
+    .{ active_ms: ms, utc_ms: offset.map { move utc => utc + ms } }
+}
+
+impl verify.Model<State, Fixes> for Resumes {
+    fn init(_m: Self, mut out: Vec<State>) { out.push(State { last: timestamp(T0).to_u32() }) }
+
+    fn actions(_m: Self, state: State, mut out: Vec<Fixes>) {
+        if state.resumes == 10 { return }
+        let fixes: [Option<u64>; 3] = [.None, .Some(T0 - 60000), .Some(T0 + 60000)]
+        for first in fixes {
+            for second in fixes { out.push(.{ first, second }) }
+        }
+    }
+
+    fn step(_m: Self, state: State, pair: Fixes) -> Option<State> {
+        let start = state.resumes.to_u64() * 2000
+        let first = reading(pair.first, start + 1000)
+        let second = reading(pair.second, start + 2000)
+        let plan = Dates { count: state.late }
+        let sizing = Clock { stretch: state.resumes }
+        stretch(mut sizing, plan)
+        date(mut sizing, mut plan, first, true)
+        date(mut sizing, mut plan, second, true)
+
+        let clock = Clock { stretch: state.resumes, offset: state.offset, last: state.last }
+        stretch(mut clock, plan)
+        date(mut clock, mut plan, first, false)
+        let resume = advance(mut clock, start)
+        let a = advance(mut clock, first.active_ms)
+        date(mut clock, mut plan, second, false)
+        let b = advance(mut clock, second.active_ms)
+
+        let late = pair.first.is_none() && pair.second.is_some() && state.late < 8
+        let offset = pair.first ?? (pair.second ?? state.offset)
+        let early = if late { offset } else { pair.first ?? state.offset }
+        let expected = std.num.max(state.last, timestamp(early + start).to_u32())
+        let last = std.num.max(a, timestamp(offset + start + 2000).to_u32())
+        let count = if late { state.late + 1 } else { state.late }
+        .Some(.{
+            resumes: state.resumes + 1, offset, last: b, late: count,
+            broken: resume != expected || a != std.num.max(expected, timestamp(early + start + 1000).to_u32())
+                || b != last || clock.offset != offset || plan.count != count,
+        })
+    }
+
+    fn check(_m: Self, state: State, mut broken: Vec<verify.FailureId>) {
+        if state.broken { broken.push(verify.FailureId.invariant("fit", .Custom("resume timestamp"))) }
+    }
+}
+
+test "all resumed clock paths backdate within the bound and never regress" {
+    let graph = verify.spec<Resumes, State, Fixes>(Resumes {}).try_explore(.{ deadlock: false })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
+    assert graph.space.states_len() == 696
+}

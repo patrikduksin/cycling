@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Build the native C606 application. Only cargo dev writes to a device."""
+
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+import tomllib
+
+ROOT = Path(__file__).resolve().parent
+PROJECT = ROOT / "c606"
+MANIFEST = ROOT.parent / "c606/device.toml"
+
+
+def update(path, data):
+    if not path.exists() or path.read_bytes() != data:
+        path.write_bytes(data)
+
+
+def layout(device):
+    rows = device["partitions"]["rows"]
+    apps = {row["name"]: row for row in rows if row["type"] == "app"}
+    limits = []
+    for name in ("ota_0", "ota_1"):
+        slot = apps[name]
+        limits.append(slot["size"])
+        for region in device["owned"].values():
+            if region["within"] == name:
+                start = region["offset"] - slot["offset"]
+                if start <= 0 or start + region["size"] > slot["size"]:
+                    raise ValueError(f"invalid reservation in {name}")
+                limits.append(start)
+    cap = min(limits)
+    csv = ""
+    for row in rows:
+        size = cap if row["name"] in apps else row["size"]
+        csv += f'{row["name"]},{row["type"]},{row["subtype"]},{row["offset"]:#x},{size:#x}\n'
+    return cap, csv
+
+
+def configure(out, device, csv):
+    build = device["build"]
+    flash = build["flash"]
+    panel = device["panel"]
+    revision = subprocess.check_output(
+        ["git", "describe", "--always", "--dirty", "--abbrev=12", "--match="], cwd=ROOT, text=True,
+    ).strip()
+    header = f"""#define C606_WIDTH {panel['width']}
+#define C606_HEIGHT {panel['height']}
+#define C606_APP_STACK {build['app_stack']}
+#define C606_REVISION "{revision}"
+"""
+    for button in device["controls"]["buttons"]:
+        header += f'#define C606_{button["role"].upper()} {button["id"]}\n'
+    update(out / "manifest.h", header.encode())
+    update(out / "partitions.csv", csv.encode())
+    defaults = (PROJECT / "sdkconfig.defaults").read_text() + f"""
+CONFIG_ESPTOOLPY_FLASHSIZE_{flash['size']}=y
+CONFIG_ESPTOOLPY_FLASHMODE_{flash['mode'].upper()}=y
+CONFIG_ESPTOOLPY_FLASHFREQ_{flash['freq'].upper().removesuffix('HZ')}=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE={build['app_stack']}
+CONFIG_PARTITION_TABLE_OFFSET={device['partitions']['table']:#x}
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="{out}/partitions.csv"
+"""
+    stamp = out / "configured"
+    inputs = (defaults + csv + os.environ["IDF_PATH"] + sys.executable
+              + shutil.which("xtensa-esp32s3-elf-gcc") + str(build)).encode()
+    if (out / "build.ninja").exists() and stamp.exists() and stamp.read_bytes() == inputs:
+        return
+    stamp.unlink(missing_ok=True)
+    (out / "sdkconfig").unlink(missing_ok=True)
+    (out / "defaults").write_text(defaults)
+    subprocess.run([
+        "cmake", "--fresh", "-G", "Ninja", "-S", PROJECT, "-B", out,
+        "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", "-DESP_PLATFORM=1",
+        "-DPYTHON_DEPS_CHECKED=1", f"-DPYTHON={sys.executable}",
+        f"-DSDKCONFIG={out}/sdkconfig", f"-DSDKCONFIG_DEFAULTS={out}/defaults",
+        f"-DVANA_PRODUCT={build['package']}", "-DPROJECT_VER=blood",
+    ], check=True)
+    stamp.write_bytes(inputs)
+
+
+def compile_blood(out, profile, target):
+    clang = os.environ["ESP_CLANG"]
+    stage = out / "archive"
+    stage.mkdir(exist_ok=True)
+    subprocess.run([
+        "blood", "build", "c606", f"--{profile}", "--emit", "staticlib",
+        "--target", target, "--emit-header", stage / "vana.h", "-o", stage / "libvana.a",
+    ], cwd=ROOT, check=True, env=dict(os.environ, BLOOD_CC=clang + "/clang", BLOOD_LLVM_BIN=clang))
+    for name in ("libvana.a", "vana.h"):
+        update(out / name, (stage / name).read_bytes())
+
+
+def build(out, profile):
+    started = time.monotonic()
+    device = tomllib.loads(MANIFEST.read_text())
+    chip = device["build"]["chip"]
+    os.environ.update(IDF_TARGET=chip, IDF_COMPONENT_MANAGER="0", IDF_SKIP_CHECK_SUBMODULES="1")
+    cap, csv = layout(device)
+    compile_blood(out, profile, "xtensa-" + chip)
+    compiled = time.monotonic()
+    configure(out, device, csv)
+    subprocess.run(["ninja", "-C", out, "-j", "8", "app"], check=True)
+    product = device["build"]["package"]
+    binary = out / (product + ".bin")
+    image = binary.read_bytes()
+    if len(image) > cap or len(image) < 112 or image[0] != 0xe9:
+        sys.exit(f"Invalid application image ({len(image)} bytes, cap {cap})")
+    if image[0x50:0x70].rstrip(b"\0") != product.encode():
+        sys.exit("Application descriptor does not match device.toml")
+    print(f"{profile}: Blood {compiled-started:.3f}s, total {time.monotonic()-started:.3f}s, "
+          f"{len(image)}/{cap} bytes\n{binary}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--release", action="store_true")
+    profile = "release" if parser.parse_args().release else "dev"
+    if "ESP_CLANG" not in os.environ:
+        sys.exit("Run in nix develop .#blood-s3")
+    out = ROOT.parents[2] / ".local/blood" / profile
+    out.mkdir(parents=True, exist_ok=True)
+    with (out / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            build(out, profile)
+        except subprocess.CalledProcessError as error:
+            sys.exit(error.returncode)

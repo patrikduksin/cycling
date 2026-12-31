@@ -1,0 +1,55 @@
+namespace sim
+
+@derive(std.Json)
+priv struct Label { x: u32, y: u32, text: str }
+
+priv struct Capture {
+    labels: Vec<Label> = [],
+    pixels: Vec<u8> = [],
+}
+
+priv service Probe {
+    fn frame() -> Capture;
+}
+
+priv layer Screen: vana.app.Display, vana.ui.Text, Probe {
+    let state: std.sync.Mutex<Capture> = std.sync.Mutex.new(Capture {})
+    fn run(x: u32, y: u32, value: str) {
+        state.with({ mut shot =>
+            shot.labels.push(Label { x, y, text: value.clone() })
+        })
+    }
+    fn submit(y: u32, pixels: [u16]) fails { vana.app.PanelError } {
+        let ok = state.with({ mut shot =>
+            if shot.pixels.len() != y.to_u64() * 480 { return false }
+            for pixel in pixels {
+                shot.pixels.push((pixel & 255).to_u8())
+                shot.pixels.push((pixel >> 8).to_u8())
+            }
+            true
+        })
+        if !ok { fail vana.app.PanelError { row: y } }
+    }
+    fn frame() -> Capture {
+        state.with({ mut shot =>
+            let result = shot.clone()
+            shot = Capture {}
+            result
+        })
+    }
+}
+
+priv fn rgb565(pixels: [u8]) -> image.Image {
+    let rgba = Vec.with_capacity_u8(pixels.len() * 2)
+    for i in 0..(pixels.len() / 2) {
+        let word = std.bytes.load_u16_le(pixels, 2 * i)
+        let r = word >> 11
+        let g = (word >> 5) & 63
+        let b = word & 31
+        rgba.push(((r << 3) | (r >> 2)).to_u8())
+        rgba.push(((g << 2) | (g >> 4)).to_u8())
+        rgba.push(((b << 3) | (b >> 2)).to_u8())
+        rgba.push(255)
+    }
+    image.Image { w: vana.ui.WIDTH, h: vana.ui.HEIGHT, pixels: rgba }
+}

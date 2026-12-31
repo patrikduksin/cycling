@@ -1,0 +1,74 @@
+namespace c606
+
+priv extern service Board {
+    fn micros() -> u64 = "board_micros"
+    fn wait(ms: u32) = "board_wait"
+    fn slot() -> u32 = "board_slot"
+    fn revision(mut out: [u8]) -> u32 = "board_revision"
+    fn stack() -> u32 = "board_stack"
+    fn heap() -> u32 = "board_heap"
+    fn low_heap() -> u32 = "board_low_heap"
+    fn psram() -> u32 = "board_psram"
+    fn random() -> u32 = "board_random"
+    fn read(mut bytes: [u8]) -> i32 = "board_read"
+    fn send(bytes: [u8]) -> i32 = "board_send"
+    fn panel() -> u32 = "panel_init"
+    fn write(y: u32, pixels: [u16]) -> u32 = "panel_write"
+}
+
+priv fn info() -> str needs { Board } {
+    let slot = match Board.slot() { 16 => "A", 17 => "B", _ => "unknown" }
+    let bytes: [u8; 32] = [0; 32]
+    let n = Board.revision(mut bytes).to_u64()
+    let rev = if n > 0 && n <= bytes.len() {
+        std.text.from_utf8_slice(bytes[0..n]) ?? "invalid"
+    } else { "unknown" }
+    "slot=$slot commit=$rev runtime=blood"
+}
+
+priv fn status() -> str needs { Board } {
+    let uptime = Board.micros() / 1000
+    let stack = Board.stack()
+    let heap = Board.heap()
+    let low = Board.low_heap()
+    let psram = Board.psram()
+    "uptime_ms=$uptime stack_free_min=$stack heap_free=$heap heap_free_min=$low psram_free=$psram"
+}
+
+priv fn command(text: str) -> vana.console.Reply needs { Board } {
+    match text {
+        "INFO" => vana.console.Reply { data: info() },
+        "STATUS" => vana.console.Reply { data: status() },
+        "SETTINGS" => vana.console.Reply { data: "storage=volatile" },
+        _ => vana.console.unsupported()
+    }
+}
+
+priv fn receive(mut lines: vana.console.Lines) -> bool needs { Board } {
+    let bytes: [u8; 384] = [0; 384]
+    let n = Board.read(mut bytes)
+    if n < 0 || n.to_u64() > bytes.len() { return false }
+    for i in 0..n.to_u64() {
+        let .Some(line) = lines.push(bytes[i]) else { continue }
+        let message = match line {
+            .Overlong => vana.console.Reply { status: "OVERLONG", data: "line exceeds 256 bytes" }.line(0),
+            .Invalid => vana.console.Reply { status: "INVALID", data: "expected CMD id command" }.line(0),
+            .Command { id, text } => command(text).line(id)
+        }
+        let sent = Board.send(message)
+        if sent < 0 || sent.to_u64() != message.len() { return false }
+    }
+    true
+}
+
+@export("vana_run")
+pub fn run() -> u32 {
+    provide { Board } {
+        let lines = vana.console.Lines.new()
+        while true {
+            if !receive(mut lines) { lines = vana.console.Lines.new() }
+            Board.wait(2)
+        }
+        0
+    }
+}

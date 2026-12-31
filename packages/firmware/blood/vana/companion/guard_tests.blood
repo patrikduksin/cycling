@@ -1,0 +1,86 @@
+namespace vana.companion
+
+// Exhaust every sequence of four probe windows, including polls following
+// suppression, successful writes and ambiguous writes. Replay each prefix on
+// the production Link so the invariant sees actual UART command decisions.
+@derive(Copy, Eq, Hash)
+priv enum Input { Quiet, Loss, Corrupt, Motion, Ant, ShortWrite }
+
+@derive(Copy, Eq, Hash)
+priv struct Script {
+    priv steps: [Input; 4] = [.Quiet; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Guard { priv hide_loss: bool }
+
+impl verify.Model<Script, Input> for Guard {
+    fn init(_m: Self, mut out: Vec<Script>) { out.push(Script {}) }
+
+    fn actions(_m: Self, s: Script, mut out: Vec<Input>) {
+        if s.count == 4 { return }
+        out.push(.Quiet)
+        out.push(.Loss)
+        out.push(.Corrupt)
+        out.push(.Motion)
+        out.push(.Ant)
+        out.push(.ShortWrite)
+    }
+
+    fn step(_m: Self, s: Script, a: Input) -> Option<Script> {
+        if s.count >= 4 { return .None }
+        let next = s
+        next.steps[s.count] = a
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: Script, mut broken: Vec<verify.FailureId>) {
+        if !agrees(s, m.hide_loss) {
+            broken.push(verify.FailureId.invariant("ack", .Custom("unsafe decision")))
+        }
+    }
+}
+
+priv fn agrees(script: Script, hide_loss: bool) -> bool {
+    let link = start()
+    let deadlines: [u64; 4] = [3000, 9000, 21000, 45000]
+    let eligible = true
+    for i in 0..script.count {
+        let now = deadlines[i]
+        let input = script.steps[i]
+        match input {
+            .Loss => if !hide_loss { link.loss(now - 1) },
+            .Corrupt => {
+                let bad = frame(120, [0; 8])
+                bad[15] ^= 1
+                let _ = feed(mut link, now - 1, bad)
+            },
+            .Motion => { let _ = feed(mut link, now - 1, frame(16, [0xf1, 1, 0, 0, 0, 0, 0, 0])) },
+            .Ant => { let _ = feed(mut link, now - 1, frame(120, [0; 8])) },
+            .Quiet | .ShortWrite => {},
+        }
+        if link.poll(now - 1) is .Some(_) { return false }
+        let cmd = link.poll(now)
+        if eligible && (input is .Quiet || input is .ShortWrite) {
+            let .Some(bytes) = cmd else { return false }
+            if bytes != ACK { return false }
+            link.submitted(now, input is .Quiet)
+        } else if cmd is .Some(_) {
+            return false
+        }
+        eligible = eligible && (input is .Loss || input is .Corrupt)
+    }
+    if script.count == 4 && eligible { return link.status().power is .Unavailable }
+    true
+}
+
+test "all four-window guard histories agree and hiding UART loss is caught" {
+    let sound = verify.spec<Guard, Script, Input>(Guard { hide_loss: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.states_len() == 1555
+    let broken = verify.spec<Guard, Script, Input>(Guard { hide_loss: true }).try_explore(.{})
+    verify.breaks("lost UART notification", broken.verdict,
+        op: .Some("ack"), kind: .Some(.Custom("unsafe decision"))).assert_caught()
+}

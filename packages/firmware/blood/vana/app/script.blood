@@ -1,0 +1,49 @@
+namespace vana.app
+
+pub fn event(text: str) -> Option<Event> {
+    match text {
+        "ACT" => return .Some(.Button(.Act)),
+        "BACK" => return .Some(.Button(.Back)),
+        "MOVE" => return .Some(.Button(.Move)),
+        "TICK" => return .Some(.Tick),
+        "LOST" => return .Some(.Speed(.Lost)),
+        "WHEEL ?" => return .Some(.Speed(.Unknown(.Wheel))),
+        "GPS ?" => return .Some(.Speed(.Unknown(.Gps))),
+        "LIGHT ON" => return .Some(.Light(true)),
+        "LIGHT OFF" => return .Some(.Light(false)),
+        "AUTO ON" => return .Some(.Automatic(true)),
+        "AUTO OFF" => return .Some(.Automatic(false)),
+        _ => {},
+    }
+    let parts = std.text.split_once(text, " ") catch { std.NotFound { .. } => return .None }
+    let value = std.num.parse_u64(parts.after) catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None
+    }
+    match parts.before {
+        "GPS" if value <= 100000 => .Some(.Speed(.Measured(.Gps, value.to_u32()))),
+        "WHEEL" if value <= 100000 => .Some(.Speed(.Measured(.Wheel, value.to_u32()))),
+        "HR" if value <= 255 => .Some(.Heart(value.to_u16())),
+        "CADENCE" if value <= 255 => .Some(.Cadence(value.to_u16())),
+        "POWER" if value <= 65534 => .Some(.Power(value.to_u16())),
+        "BATTERY" if value <= 100 => .Some(.Battery(value.to_u8())),
+        "UTC" => .Some(.Clock(value)),
+        _ => .None,
+    }
+}
+
+pub fn phase_name(phase: vana.ride.Phase) -> str {
+    match phase {
+        .Home => "home", .Recording => "recording", .Paused => "paused",
+        .AutoPaused => "auto_paused", .Confirm => "confirm", .Done => "done",
+    }
+}
+
+pub fn motion_name(motion: vana.ride.Motion) -> str {
+    match motion {
+        .Lost => "lost",
+        .Measured(.Gps, _) => "gps",
+        .Measured(.Wheel, _) => "wheel",
+        .Unknown(.Gps) => "gps_unknown",
+        .Unknown(.Wheel) => "wheel_unknown",
+    }
+}

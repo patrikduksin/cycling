@@ -1,0 +1,151 @@
+namespace vana.fit
+
+priv const T0: u64 = 1789000000000
+
+priv fn sample(second: u64) -> vana.record.Sample {
+    let ms = second * 1000
+    .{
+        active_ms: ms, utc_ms: .Some(T0 + ms),
+        location_e7: .Some((-333646900 + ms.to_i32(), -705155800)),
+        heart_bpm: .Some(140), cadence_tenths: .Some(905), speed_mm_s: .Some(8000),
+        power_watts: .Some(200), gradient_tenths: .Some(-37),
+    }
+}
+
+priv fn event(kind: vana.record.Kind, sequence: u32, active_ms: u64) -> vana.record.Entry {
+    .{ kind, ride_id: 3, sequence, active_ms }
+}
+
+priv layer Source.Paused: Source {
+    fn read(index: u32) -> vana.record.Entry fails { Error } {
+        match index {
+            0 => event(.Start, 0, 0),
+            1 | 4 => {
+                let first: u64 = if index == 1 { 1 } else { 5 }
+                let batch = event(.Samples, index, (first + 3) * 1000)
+                batch.count = 4
+                for j in 0..4 {
+                    let n = first + j
+                    let s = sample(n)
+                    if n == 1 || n == 5 { s.utc_ms = .None }
+                    if n >= 7 { s.utc_ms = .Some(T0 + 60000 + s.active_ms) }
+                    s.lap = match n { 1 => .Some(.Ride), 5 => .Some(.Manual), 7 => .Some(.Distance), _ => .None }
+                    s.altitude = .Some((3000 + 50 * std.num.min(n.to_i32() - 1, 7 - n.to_i32())).to_u16())
+                    if n == 6 { s = vana.record.Sample { active_ms: 6000 } }
+                    if n == 8 {
+                        s.speed_mm_s = .Some(15435)
+                        s.power_watts = .Some(305)
+                        s.cadence_tenths = .Some(0)
+                        s.heart_bpm = .Some(173)
+                    }
+                    batch.samples[j] = s
+                }
+                batch
+            },
+            2 => event(.Pause, index, 4500),
+            3 => event(.Resume, index, 4500),
+            5 => event(.Finish, index, 8500),
+            _ => fail .Read,
+        }
+    }
+}
+
+priv layer Source.Hour: Source {
+    fn read(index: u32) -> vana.record.Entry {
+        if index == 0 { return event(.Start, 0, 0) }
+        if index == 901 { return event(.Finish, 901, 3600000) }
+        let batch = event(.Samples, index, index.to_u64() * 4000)
+        batch.count = 4
+        for j in 0..4 {
+            batch.samples[j] = sample((index - 1).to_u64() * 4 + j + 1)
+        }
+        batch
+    }
+}
+
+priv layer Source.Bare: Source {
+    fn read(index: u32) -> vana.record.Entry {
+        if index == 0 { return event(.Start, index, 0) }
+        if index == 2 { return event(.Recovered, index, 1000) }
+        let batch = event(.Samples, index, 1000)
+        batch.count = 1
+        batch.samples[0].active_ms = 1000
+        batch
+    }
+}
+
+priv service Digest { fn finish() -> str }
+priv layer Sink.Hash: Sink, Digest {
+    let hash: std.sync.Mutex<std.crypto.Sha256> = std.sync.Mutex.new(std.crypto.Sha256.new())
+    fn write(bytes: [u8]) {
+        assert bytes.len() <= 84
+        hash.with { mut h => h.update(bytes) }
+    }
+    fn finish() -> str {
+        hash.with { mut h => std.enc.hex_32(h.finish()) }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn export(count: u32, fallback: Option<u64>) -> Summary needs { Source, Sink } fails { Error } {
+    write(3, count, Product { name: "VANA C606", fit_id: 606 }, fallback)?
+}
+
+// SHA-256 over the complete files produced by vana_domain::ride::fit::write_all
+// (19bc0f7de, Rider::default(), testing::PRODUCT) from the same encoded slots.
+test "paused ride with late fixes and laps matches Rust" {
+    provide { Source.Paused, Sink.Hash } {
+        let saved = export(6, .None)?
+        assert saved == Summary { size: 891, crc: 3583, samples: 8, laps: 3, active_ms: 8500 }
+        assert Digest.finish() == "4138a57f7599c25e3d9d26f51e62a1e030a245c9562d2cc40dc0d1b24ee3fbf7"
+    }
+}
+
+test "one hour matches Rust without buffering the file or the samples" {
+    provide { Source.Hour, Sink.Hash } {
+        let saved = export(902, .None)?
+        assert saved == Summary { size: 112109, crc: 55090, samples: 3600, laps: 1, active_ms: 3600000 }
+        assert Digest.finish() == "84e05f1d4c6ca1f49e3de1e6154cbbe224f966adbea5854a2a2c2c8150dfb64b"
+    }
+}
+
+test "recovered ride with a caller clock and no sensors matches Rust" {
+    provide { Source.Bare, Sink.Hash } {
+        let saved = export(3, .Some(T0))?
+        assert saved == Summary { size: 540, crc: 47828, samples: 1, laps: 1, active_ms: 1000 }
+        assert Digest.finish() == "36fa06c00ed65c505d094587b794bb9e97ee280dbc20d50ff0d55f7f1332b308"
+    }
+}
+
+priv layer Sink.Broken: Sink {
+    fn write(_bytes: [u8]) fails { Error } { fail .Write }
+}
+
+priv layer Source.Broken: Source {
+    fn read(_index: u32) -> vana.record.Entry fails { Error } { fail .Read }
+}
+
+priv layer Source.Malformed: Source {
+    fn read(index: u32) -> vana.record.Entry {
+        if index == 0 { return event(.Start, 0, 0) }
+        let batch = event(.Samples, index, 1000)
+        batch.count = 5
+        batch
+    }
+}
+
+test "refuse unusable input before writing anything" {
+    provide { Source.Bare, Sink.Broken } {
+        assert (try export(1, .Some(T0))) == .Err(.Empty)
+        assert (try export(3, .None)) == .Err(.NoClock)
+        assert (try export(3, .Some(T0 / 1000))) == .Err(.BadClock)
+        assert (try export(3, .Some(std.u64.MAX))) == .Err(.BadClock)
+        assert (try export(3, .Some(T0))) == .Err(.Write)
+    }
+    provide { Source.Broken, Sink.Broken } {
+        assert (try export(1, .None)) == .Err(.Read)
+    }
+    provide { Source.Malformed, Sink.Broken } {
+        assert (try export(2, .None)) == .Err(.BadEntry)
+    }
+}

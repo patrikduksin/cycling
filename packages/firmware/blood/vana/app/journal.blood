@@ -1,0 +1,98 @@
+namespace vana.app
+
+@derive(Copy, Eq, Show)
+pub enum MediaError { Full, Read, Write, Invalid, Foreign, Uncertain }
+
+/// An erased slot is all 0xff. A failed program can still have changed media.
+pub service Slots {
+    fn capacity() -> u32;
+    fn read(index: u32, mut slot: [u8]) fails { MediaError };
+    fn program(index: u32, offset: u32, bytes: [u8]) fails { MediaError };
+}
+
+pub struct Journal {
+    priv writer: vana.record.Writer,
+    priv next_id: u32 = 1,
+    priv cursor: u32 = 0,
+    priv closed: u32 = 0,
+    priv invalid: u32 = 0,
+    priv uncertain: bool = false,
+}
+
+pub fn Journal.used(j: Journal) -> u32 { j.cursor }
+pub fn Journal.rides(j: Journal) -> u32 { j.closed }
+pub fn Journal.gaps(j: Journal) -> u32 { j.invalid }
+pub fn Journal.blocked(j: Journal) -> bool { j.uncertain }
+
+pub fn Journal.empty() -> Journal {
+    Journal { writer: vana.record.Writer.new(1) }
+}
+
+priv fn erased(bytes: [u8]) -> bool {
+    for byte in bytes { if byte != 255 { return false } }
+    true
+}
+
+pub fn Journal.scan() -> (Journal, Option<vana.ride.Summary>) needs { Slots } fails { MediaError } {
+    let journal = Journal.empty()
+    let scanner = vana.record.Scanner.new()
+    let bytes: [u8; 256] = [255; 256]
+    for i in 0..Slots.capacity().to_u64() {
+        let index = i.to_u32()
+        Slots.read(index, mut bytes)?
+        if erased(bytes) { continue }
+        journal.cursor = index + 1
+        let was_open = scanner.open().is_some()
+        if !scanner.accept(bytes) {
+            if scanner.foreign() { fail .Foreign }
+            journal.invalid += 1
+        } else if was_open && scanner.open().is_none() {
+            journal.closed += 1
+        }
+    }
+    journal.next_id = scanner.next_ride_id()
+    if scanner.open() is .Some(recovery) {
+        journal.writer = vana.record.Writer.from_recovery(recovery)
+        return (journal, .Some(recovery.summary))
+    }
+    (journal, .None)
+}
+
+priv fn persist(index: u32, entry: vana.record.Entry) needs { Slots } fails { MediaError } {
+    let slot: [u8; 256] = [0; 256]
+    let actual: [u8; 256] = [0; 256]
+    if !vana.record.encode(entry, mut slot) { fail .Invalid }
+    Slots.read(index, mut actual)?
+    if !erased(actual) { fail .Uncertain }
+    Slots.program(index, 0, slot[0..252])?
+    Slots.read(index, mut actual)?
+    if slot != actual || !vana.record.commit(mut slot) { fail .Write }
+    Slots.program(index, 252, slot[252..256])?
+    Slots.read(index, mut actual)?
+    if slot != actual { fail .Uncertain }
+}
+
+pub fn Journal.append(mut j: Journal, mark: vana.ride.Mark, summary: vana.ride.Summary,
+                      sample: vana.record.Sample) needs { Slots } fails { MediaError } {
+    if j.uncertain { fail .Uncertain }
+    let writer = if mark == .Start { vana.record.Writer.new(j.next_id) } else { j.writer }
+    let writes = writer.push(mark, summary, sample)
+    if !writes.ok { fail .Invalid }
+    let count: u32 = if writes.second.is_some() { 2 } else if writes.first.is_some() { 1 } else { 0 }
+    let reserve: u32 = if mark == .Finish { 0 } else if mark == .Pause { 1 } else if mark == .Sample && count == 0 { 3 } else { 2 }
+    if Slots.capacity().saturating_sub(j.cursor) < count + reserve { fail .Full }
+    j.uncertain = true
+    if writes.first is .Some(entry) {
+        persist(j.cursor, entry)?
+        j.cursor += 1
+    }
+    if writes.second is .Some(entry) {
+        persist(j.cursor, entry)?
+        j.cursor += 1
+    }
+    j.uncertain = false
+    j.writer = writer
+    if mark == .Start {
+        j.next_id = if j.next_id == std.u32.MAX { 1 } else { j.next_id + 1 }
+    } else if mark == .Finish { j.closed += 1 }
+}

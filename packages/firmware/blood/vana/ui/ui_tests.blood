@@ -1,0 +1,437 @@
+// Unit tests for vana.ui: bounds safety, band equivalence, RGB565 pixels,
+// semantic Text service capture, no duplicate labels, and zero heap allocations.
+namespace vana.ui
+
+priv struct TextHit {
+    x: u32,
+    y: u32,
+    value: str,
+}
+
+priv layer CaptureText(hits: std.sync.Shared<std.sync.Mutex<Vec<TextHit>>>): Text {
+    fn run(x: u32, y: u32, value: str) {
+        std.sync.Shared.with_mutex<Vec<TextHit>, ()>(hits, { mut v =>
+            v.push(TextHit { x, y, value: value.clone() })
+        })
+    }
+}
+
+priv fn unwrap_hits(move s: std.sync.Shared<std.sync.Mutex<Vec<TextHit>>>) -> Vec<TextHit> {
+    match std.sync.Shared.try_unwrap_mutex<Vec<TextHit>>(move s) {
+        .Ok(v) => v
+        .Err(rem) => {
+            std.sync.Shared.release_mutex<Vec<TextHit>>(move rem)
+            []
+        }
+    }
+}
+
+priv fn capture_frame(screen: Screen, band_rows: u32) -> (Vec<u16>, Vec<TextHit>) {
+    let frame = Vec.filled<u16>(WIDTH.to_u64() * HEIGHT.to_u64(), 0)
+    let hits_shared = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    let band_len = WIDTH.to_u64() * band_rows.to_u64()
+    let band_buf = Vec.filled<u16>(band_len, 0)
+    provide { CaptureText(hits_shared) } {
+        let y: u32 = 0
+        while y < HEIGHT {
+            let remain = HEIGHT - y
+            let rows = if band_rows < remain { band_rows } else { remain }
+            let slice_len = WIDTH.to_u64() * rows.to_u64()
+            paint(screen, y, mut band_buf.items.slice_mut(0, slice_len))
+            let dst = y.to_u64() * WIDTH.to_u64()
+            for i in 0..slice_len {
+                frame[dst + i] = band_buf[i]
+            }
+            y += rows
+        }
+    }
+    let hits = unwrap_hits(move hits_shared)
+    (frame, hits)
+}
+
+priv fn has_text(hits: [TextHit], needle: str) -> bool {
+    for i in 0..hits.len() {
+        if hits[i].value == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_text_containing(hits: [TextHit], needle: str) -> bool {
+    for i in 0..hits.len() {
+        if hits[i].value.contains(needle) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn count_non_bg(pixels: [u16], bg: u16) -> u64 {
+    let n: u64 = 0
+    for i in 0..pixels.len() {
+        if pixels[i] != bg {
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn assert_no_duplicate_hits(hits: [TextHit]) {
+    for i in 0..hits.len() {
+        assert hits[i].x < WIDTH
+        assert hits[i].y < HEIGHT
+        assert !hits[i].value.is_empty()
+        for j in (i + 1)..hits.len() {
+            let same_pos = hits[i].x == hits[j].x && hits[i].y == hits[j].y
+            let same_val = hits[i].value == hits[j].value
+            assert !(same_pos && same_val)
+        }
+    }
+}
+
+priv fn sample_recording(storage: Storage, detail: bool, light: bool) -> Screen {
+    Screen {
+        ride: vana.ride.Summary {
+            phase: .Recording,
+            active_ms: 2_538_000,
+            distance_mm: 24_800_000,
+            laps: 3,
+            paused_ms: 84_000,
+        },
+        motion: .Measured(.Gps, 9500),
+        heart_bpm: .Some(154),
+        cadence_rpm: .Some(91),
+        power_w: .Some(248),
+        battery: .Some(76),
+        storage,
+        detail,
+        light,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_band_silent_zero_alloc(screen: Screen, y: u32, mut pixels: [u16]) {
+    provide { Text.Silent } {
+        paint(screen, y, mut pixels)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_all_bands_silent_zero_alloc(screen: Screen, mut band: [u16]) {
+    provide { Text.Silent } {
+        let y: u32 = 0
+        while y < HEIGHT {
+            paint(screen, y, mut band)
+            y += 8
+        }
+    }
+}
+
+test "bounds safety on out-of-range y and short or unaligned pixel slices" {
+    let screen = sample_recording(.Ready, false, false)
+    let empty: [u16; 0] = []
+    paint_band_silent_zero_alloc(screen, 0, mut empty)
+
+    let short: [u16; 120] = [0x1234; 120]
+    paint_band_silent_zero_alloc(screen, 0, mut short)
+    // Slice narrower than one row must stay untouched.
+    assert short[0] == 0x1234
+    assert short[119] == 0x1234
+
+    // Out-of-bounds y leaves pixels untouched and emits no text.
+    let oob: [u16; 1920] = [0x5555; 1920]
+    let hits_shared = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    provide { CaptureText(hits_shared) } {
+        paint(screen, HEIGHT, mut oob)
+        paint(screen, 1000, mut oob)
+    }
+    assert oob[0] == 0x5555
+    assert oob[1919] == 0x5555
+    let hits = unwrap_hits(move hits_shared)
+    assert hits.len() == 0
+
+    // Partial bottom band at y = 316 clips cleanly to 4 rows, leaving rows 4..8 untouched.
+    let bottom: [u16; 1920] = [0x7777; 1920]
+    paint_band_silent_zero_alloc(screen, 316, mut bottom)
+    assert bottom[0] == DARK.bg
+    assert bottom[4 * 240] == 0x7777
+    assert bottom[1919] == 0x7777
+}
+
+test "8-row ordered bands match full-frame paint bit-for-bit and emit text once per frame" {
+    let screen = sample_recording(.Volatile, false, false)
+    let (banded_px, banded_hits) = capture_frame(screen, 8)
+    let (full_px, full_hits) = capture_frame(screen, HEIGHT)
+
+    assert banded_px.len() == full_px.len()
+    for i in 0..banded_px.len() {
+        assert banded_px[i] == full_px[i]
+    }
+    assert banded_hits.len() == full_hits.len()
+    assert banded_hits.len() > 8
+    assert_no_duplicate_hits(banded_hits.view_of())
+    for i in 0..banded_hits.len() {
+        let found = false
+        for j in 0..full_hits.len() {
+            if banded_hits[i].x == full_hits[j].x
+                && banded_hits[i].y == full_hits[j].y
+                && banded_hits[i].value == full_hits[j].value
+            {
+                found = true
+            }
+        }
+        assert found
+    }
+}
+
+test "recording main formats speed, distance, time, lap, sensors, and controls" {
+    let screen = sample_recording(.Ready, false, false)
+    let (px, hits) = capture_frame(screen, 8)
+    let hv = hits.view_of()
+    assert_no_duplicate_hits(hv)
+    assert count_non_bg(px.view_of(), DARK.bg) > 2500
+
+    assert has_text(hv, "0:42:18")
+    assert has_text(hv, "34.2")
+    assert has_text(hv, "248")
+    assert has_text(hv, "154")
+    assert has_text(hv, "91")
+    assert has_text(hv, "24.80")
+    assert has_text(hv, "3")
+    assert has_text(hv, "GPS")
+    assert has_text(hv, "SPEED KM/H")
+    assert has_text(hv, "POWER W")
+    assert has_text(hv, "HEART BPM")
+    assert has_text(hv, "CADENCE RPM")
+    assert has_text(hv, "DIST KM")
+    assert has_text(hv, "LAP")
+}
+
+test "lost and unknown motion render speed as missing" {
+    let lost_screen = Screen {
+        ride: vana.ride.Summary { phase: .Recording, active_ms: 10_000 },
+        motion: .Lost,
+    }
+    let (_, lost_hits) = capture_frame(lost_screen, 8)
+    assert has_text(lost_hits.view_of(), "--")
+    assert has_text(lost_hits.view_of(), "NO FIX")
+
+    let unk_wheel = Screen {
+        ride: vana.ride.Summary { phase: .Recording, active_ms: 10_000 },
+        motion: .Unknown(.Wheel),
+    }
+    let (_, unk_hits) = capture_frame(unk_wheel, 8)
+    assert has_text(unk_hits.view_of(), "--")
+    assert has_text(unk_hits.view_of(), "WHEEL")
+
+    let unk_gps = Screen {
+        ride: vana.ride.Summary { phase: .Recording, active_ms: 10_000 },
+        motion: .Unknown(.Gps),
+    }
+    let (_, gps_hits) = capture_frame(unk_gps, 8)
+    assert has_text(gps_hits.view_of(), "--")
+    assert has_text(gps_hits.view_of(), "GPS")
+}
+
+test "volatile storage clearly indicates RAM only, and full or fault show alerts" {
+    let (_, vol_hits) = capture_frame(sample_recording(.Volatile, false, false), 8)
+    assert_no_duplicate_hits(vol_hits.view_of())
+    assert has_text_containing(vol_hits.view_of(), "RAM ONLY")
+
+    let (_, full_hits) = capture_frame(sample_recording(.Full, false, false), 8)
+    assert_no_duplicate_hits(full_hits.view_of())
+    assert has_text_containing(full_hits.view_of(), "STORAGE FULL")
+
+    let (_, fault_hits) = capture_frame(sample_recording(.Fault, false, false), 8)
+    assert_no_duplicate_hits(fault_hits.view_of())
+    assert has_text_containing(fault_hits.view_of(), "STORAGE FAULT")
+}
+
+test "detail page and light mode paint distinct layouts and palettes" {
+    let dark_main = sample_recording(.Ready, false, false)
+    let dark_detail = sample_recording(.Ready, true, false)
+    let light_detail = sample_recording(.Ready, true, true)
+
+    let (px_dark_main, _) = capture_frame(dark_main, 8)
+    let (px_dark_detail, hits_detail) = capture_frame(dark_detail, 8)
+    let (px_light_detail, hits_light) = capture_frame(light_detail, 8)
+
+    assert_no_duplicate_hits(hits_detail.view_of())
+    assert_no_duplicate_hits(hits_light.view_of())
+    assert has_text(hits_detail.view_of(), "AVG KM/H")
+    assert has_text(hits_detail.view_of(), "MOVE MAIN")
+    assert has_text(hits_detail.view_of(), "35.2")
+
+    // Light mode paints white background (0xffff) while dark mode paints black (0x0000).
+    assert px_dark_detail[0] == DARK.bg
+    assert px_light_detail[0] == LIGHT.bg
+    assert count_non_bg(px_light_detail.view_of(), LIGHT.bg) > 2500
+
+    // Detail page differs visibly from main page.
+    let diff: u64 = 0
+    for i in 0..px_dark_main.len() {
+        if px_dark_main[i] != px_dark_detail[i] {
+            diff += 1
+        }
+    }
+    assert diff > 1000
+}
+
+test "home, paused, auto-paused, confirm, and done screens emit expected semantics" {
+    let home = Screen {
+        ride: vana.ride.Summary { phase: .Home },
+        motion: .Measured(.Wheel, 0),
+        battery: .Some(14),
+        storage: .Volatile,
+    }
+    let (home_px, home_hits) = capture_frame(home, 8)
+    assert_no_duplicate_hits(home_hits.view_of())
+    assert count_non_bg(home_px.view_of(), DARK.bg) > 2000
+    assert has_text(home_hits.view_of(), "VANA")
+    assert has_text(home_hits.view_of(), "Ride")
+    assert has_text(home_hits.view_of(), "14%")
+    assert has_text_containing(home_hits.view_of(), "RAM")
+
+    let paused = Screen {
+        ride: vana.ride.Summary {
+            phase: .Paused,
+            active_ms: 900_000,
+            distance_mm: 8_500_000,
+            laps: 2,
+            paused_ms: 95_000,
+        },
+        battery: .Some(82),
+    }
+    let (_, paused_hits) = capture_frame(paused, 8)
+    assert_no_duplicate_hits(paused_hits.view_of())
+    assert has_text(paused_hits.view_of(), "Paused")
+    assert has_text(paused_hits.view_of(), "for 01:35")
+    assert has_text(paused_hits.view_of(), "RESUME")
+    assert has_text(paused_hits.view_of(), "END")
+
+    let auto_paused = Screen {
+        ride: vana.ride.Summary { phase: .AutoPaused, active_ms: 900_000, distance_mm: 8_500_000 },
+        light: true,
+    }
+    let (_, auto_hits) = capture_frame(auto_paused, 8)
+    assert_no_duplicate_hits(auto_hits.view_of())
+    assert has_text(auto_hits.view_of(), "Auto paused")
+    assert has_text(auto_hits.view_of(), "Ride to resume")
+
+    let confirm = Screen {
+        ride: vana.ride.Summary { phase: .Confirm, active_ms: 900_000, distance_mm: 8_500_000, laps: 2 },
+        storage: .Volatile,
+    }
+    let (_, confirm_hits) = capture_frame(confirm, 8)
+    assert_no_duplicate_hits(confirm_hits.view_of())
+    assert has_text(confirm_hits.view_of(), "End ride?")
+    assert has_text_containing(confirm_hits.view_of(), "RAM only")
+    assert has_text(confirm_hits.view_of(), "BACK")
+    assert has_text(confirm_hits.view_of(), "END")
+
+    let done_saved = Screen {
+        ride: vana.ride.Summary { phase: .Done, active_ms: 3_600_000, distance_mm: 32_500_000, laps: 4, paused_ms: 120_000 },
+        storage: .Ready,
+    }
+    let (_, done_hits) = capture_frame(done_saved, 8)
+    assert_no_duplicate_hits(done_hits.view_of())
+    assert has_text(done_hits.view_of(), "Ride saved")
+    assert has_text(done_hits.view_of(), "32.50")
+    assert has_text(done_hits.view_of(), "1:00:00")
+
+    let done_vol = Screen {
+        ride: vana.ride.Summary { phase: .Done, active_ms: 600_000, distance_mm: 4_200_000 },
+        storage: .Volatile,
+        light: true,
+    }
+    let (_, done_vol_hits) = capture_frame(done_vol, 8)
+    assert_no_duplicate_hits(done_vol_hits.view_of())
+    assert has_text(done_vol_hits.view_of(), "RAM only")
+}
+
+test "zero heap allocations across every phase, storage mode, detail, and theme" {
+    let band: [u16; 1920] = [0; 1920]
+    let phases: [vana.ride.Phase; 6] = [.Home, .Recording, .Paused, .AutoPaused, .Confirm, .Done]
+    let storages: [Storage; 4] = [.Ready, .Volatile, .Full, .Fault]
+    for pi in 0..6 {
+        for si in 0..4 {
+            let s = Screen {
+                ride: vana.ride.Summary {
+                    phase: phases[pi],
+                    active_ms: 5_025_000,
+                    distance_mm: 125_430_000,
+                    laps: 12,
+                    paused_ms: 420_000,
+                },
+                motion: .Measured(.Gps, 12_345),
+                heart_bpm: .Some(168),
+                cadence_rpm: .Some(94),
+                power_w: .Some(312),
+                battery: .Some(15),
+                storage: storages[si],
+                detail: (pi % 2) == 1,
+                light: (si % 2) == 1,
+            }
+            paint_all_bands_silent_zero_alloc(s, mut band)
+            let expected_bg = if (si % 2) == 1 { LIGHT.bg } else { DARK.bg }
+            assert band[0] == expected_bg
+        }
+    }
+}
+
+test "extreme metric values fit cleanly with no duplicate labels per band" {
+    let extreme = Screen {
+        ride: vana.ride.Summary {
+            phase: .Recording,
+            active_ms: 359_999_000,
+            distance_mm: 999_900_000,
+            laps: 99,
+            paused_ms: 3_661_000,
+        },
+        motion: .Measured(.Wheel, 33_333),
+        heart_bpm: .Some(220),
+        cadence_rpm: .Some(180),
+        power_w: .Some(1999),
+        battery: .Some(150),
+        storage: .Ready,
+        detail: false,
+        light: false,
+    }
+    let (px, hits) = capture_frame(extreme, 8)
+    let hv = hits.view_of()
+    assert_no_duplicate_hits(hv)
+    assert count_non_bg(px.view_of(), DARK.bg) > 2500
+    assert has_text(hv, "99:59:59")
+    assert has_text(hv, "120.0")
+    assert has_text(hv, "1999")
+    assert has_text(hv, "220")
+    assert has_text(hv, "180")
+    assert has_text(hv, "999.9")
+    assert has_text(hv, "99")
+
+    // Verify 1-row bands also match 8-row bands bit-for-bit on extreme values.
+    let (px1, hits1) = capture_frame(extreme, 1)
+    assert px1.len() == px.len()
+    for i in 0..px.len() {
+        assert px1[i] == px[i]
+    }
+    assert hits1.len() == hits.len()
+}
+
+test "the recording controls name the actions they perform" {
+    let (_, ready) = capture_frame(sample_recording(.Ready, false, false), 8)
+    assert has_text(ready.view_of(), "ACT PAUSE · BACK LAP")
+    let (_, ram) = capture_frame(sample_recording(.Volatile, false, false), 8)
+    assert has_text(ram.view_of(), "ACT PAUSE")
+}
+
+test "Move reveals speed at Home even on volatile media" {
+    let home = Screen { ride: .{}, storage: .Volatile, motion: .Measured(.Gps, 10000) }
+    let (_, main) = capture_frame(home, 8)
+    assert has_text(main.view_of(), "RAM only")
+    assert !has_text(main.view_of(), "RAM ONLY")
+    home.detail = true
+    let (_, info) = capture_frame(home, 8)
+    assert has_text(info.view_of(), "36.0")
+}

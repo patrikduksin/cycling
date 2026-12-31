@@ -1,0 +1,58 @@
+namespace vana.companion
+
+// CRC16/XMODEM, initial value zero. Only the low 16 bits survive each shift.
+priv fn crc16(bytes: [u8]) -> u16 {
+    let crc: u16 = 0
+    for byte in bytes {
+        crc ^= byte.to_u16() << 8
+        for _ in 0..8 {
+            crc = if (crc & 0x8000) == 0 { crc << 1 } else { (crc << 1) ^ 0x1021 }
+        }
+    }
+    crc
+}
+
+/// Consume one byte. Skip a rejected candidate's sync only so a valid frame
+/// beginning inside a corrupt length or checksum can still be recovered.
+pub fn Link.push(mut link: Link, now_ms: u64, byte: u8) -> Option<Event> {
+    expire(mut link.rx, now_ms)
+    link.last_byte = now_ms
+    link.bytes[link.used] = byte
+    link.used += 1
+    let at: u64 = 0
+    let event: Option<Event> = .None
+    while at < link.used {
+        let left = link.used - at
+        if link.bytes[at] != 0xa5 {
+            if at == 0 { fault(mut link.rx, .Framing) }
+            at += 1
+            continue
+        }
+        if left < 4 { break }
+        let size = link.bytes[at + 1].to_u64() + 4
+        if size < 8 || size > 256 || link.bytes[at + 2] != 0x6f || link.bytes[at + 3] != 0xf1 {
+            fault(mut link.rx, .Framing)
+            at += 1
+            continue
+        }
+        if left < size { break }
+        let end = at + size - 2
+        if crc16(link.bytes[at..end]) != std.bytes.load_u16_le(link.bytes, end) {
+            fault(mut link.rx, .Checksum)
+            at += 1
+            continue
+        }
+        if link.bytes[at + 4] == 4 {
+            if report(mut link.rx, link.bytes[at + 5], link.bytes[at + 6..end], now_ms) is .Some(value) {
+                event = .Some(value)
+            }
+        }
+        at += size
+    }
+    // Any retained prefix is shorter than its declared size (at most 256).
+    if at != 0 {
+        link.used -= at
+        for i in 0..link.used { link.bytes[i] = link.bytes[at + i] }
+    }
+    event
+}

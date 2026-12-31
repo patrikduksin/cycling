@@ -1,0 +1,94 @@
+namespace vana.companion
+
+test "only measured battery range and observed short clicks become local events" {
+    let link = start()
+    for i in 0..3 {
+        let click = frame(16, [0x49, i.to_u8(), 0, 0, 0, 0, 1, 0x80])
+        let assert .Some(.Button { id }) = feed(mut link, 10, click)
+        assert id.to_u64() == i
+    }
+    assert feed(mut link, 11, frame(16, [0x49, 3, 0, 0, 0, 0, 1, 0x80])) is .None
+    assert feed(mut link, 12, frame(16, [0x49, 1, 0, 0, 0, 0, 2, 0x80])) is .None
+    let charging = frame(16, [0xf0, 2, 0, 0, 0, 0, 0, 0])
+    let assert .Some(.PowerStatus { status }) = feed(mut link, 13, charging)
+    assert status == 0
+    let battery = frame(0, [0x52, 0, 0, 0, 0xa0, 0x0f, 85, 0])
+    let assert .Some(.Battery { percent, millivolts }) = feed(mut link, 14, battery)
+    assert percent == 85 && millivolts == 4000
+    assert feed(mut link, 15, frame(0, [0x52, 0, 0, 0, 0xa0, 15, 101, 0])) is .None
+    assert feed(mut link, 16, frame(0, [0x52, 0, 0, 0, 0, 0, 30, 0])) is .None
+    assert link.status().fault is .Some(.InvalidReport)
+    assert link.poll(3000) is .Some(_)
+}
+
+test "each damaged bit prevents a click and poisons the current probe window" {
+    let original = frame(16, [0x49, 1, 0, 0, 0, 0, 1, 0x80])
+    for bit in 0..128 {
+        let link = start()
+        let bytes = original
+        bytes[bit / 8] ^= 1 << (bit % 8).to_u8()
+        assert feed(mut link, 1, bytes) is .None
+        assert link.poll(3000) is .None
+        assert link.status().retries == 1
+    }
+}
+
+test "ANT heart and power exclude common battery pages and missing values" {
+    let link = start()
+    let hr = frame(120, [0x87, 0, 0, 0, 0, 0, 1, 73])
+    let assert .Some(.Heart { bpm }) = feed(mut link, 1, hr)
+    assert bpm == 73
+    assert feed(mut link, 2, frame(120, [0xd2, 0, 0, 0, 0, 0, 0, 70])) is .None
+    assert feed(mut link, 3, frame(120, [0; 8])) is .None
+    assert feed(mut link, 4, frame(11, [0x11, 0, 0, 80, 0, 0, 0, 1])) is .None
+    let power = frame(11, [0x10, 0, 0, 92, 0, 0, 10, 1])
+    let assert .Some(.Power { watts, cadence_rpm }) = feed(mut link, 5, power)
+    assert watts == 266 && cadence_rpm == .Some(92)
+    let zero = frame(11, [0x10, 0, 0, 255, 0, 0, 0, 0])
+    let assert .Some(.Power { watts: stopped, cadence_rpm: missing }) = feed(mut link, 6, zero)
+    assert stopped == 0 && missing is .None
+    assert link.status().power is .Suppressed
+    assert link.poll(3000) is .None
+}
+
+test "ANT control, scan, unknown radio groups and invalid pressure all preserve a running companion" {
+    let reports: [[u8; 16]; 4] = [
+        frame(1, [0x17, 120, 0, 0, 0, 3, 0, 0]),
+        frame(16, [0xf3, 3, 0, 0, 0, 0, 0, 0]),
+        frame(99, [0; 8]),
+        frame(16, [0xf1, 3, 0, 0, 0, 0, 0, 0]),
+    ]
+    for bytes in reports {
+        let link = start()
+        link.loss(1)
+        assert feed(mut link, 2999, bytes) is .None
+        assert link.poll(3000) is .None
+        assert link.poll(9000) is .None
+        assert link.status().power is .Suppressed
+    }
+}
+
+test "crank and combined counters wrap independently, duplicates and gaps cannot create cadence" {
+    let link = start()
+    let first = frame(122, [0, 0, 0, 0, 0, 248, 254, 255])
+    let anchor = frame(122, [0, 0, 0, 0, 0, 252, 255, 255])
+    let wrap = frame(122, [0; 8])
+    assert feed(mut link, 0, first) is .None
+    assert feed(mut link, 1000, anchor) is .None
+    let combined = frame(121, [0, 0, 0, 0, 0, 1, 0, 2])
+    let assert .Some(.Wheel { count, ticks, cadence_rpm }) = feed(mut link, 1500, combined)
+    assert count == 512 && ticks == 256 && cadence_rpm is .None
+    let assert .Some(.Cadence { rpm }) = feed(mut link, 2000, wrap)
+    assert rpm == 60
+    assert feed(mut link, 2050, wrap) is .None
+    let _ = feed(mut link, 2100, frame(121, [0, 2, 1, 0, 0, 2, 1, 2]))
+    let next = frame(121, [0, 4, 2, 0, 0, 3, 2, 2])
+    let assert .Some(.Wheel { cadence_rpm: both, .. }) = feed(mut link, 2600, next)
+    assert both == .Some(120)
+    let alone = frame(123, [0, 6, 3, 0, 0, 4, 3, 2])
+    let assert .Some(.Wheel { cadence_rpm: absent, .. }) = feed(mut link, 2700, alone)
+    assert absent is .None
+    assert feed(mut link, 7000, frame(122, [0, 0, 0, 0, 0, 4, 1, 0])) is .None
+    link.loss(7100)
+    assert feed(mut link, 8000, frame(122, [0, 0, 0, 0, 0, 8, 2, 0])) is .None
+}

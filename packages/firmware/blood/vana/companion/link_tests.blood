@@ -1,0 +1,173 @@
+namespace vana.companion
+
+priv fn seal(mut bytes: [u8], end: u64) {
+    let crc = crc16(bytes[0..end])
+    std.bytes.store_u16_le_slice(mut bytes, end, crc)
+}
+
+priv fn frame(group: u8, data: [u8; 8]) -> [u8; 16] {
+    let bytes: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 4, group, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..8 { bytes[6 + i] = data[i] }
+    seal(mut bytes, 14)
+    bytes
+}
+
+priv fn feed(mut link: Link, now: u64, bytes: [u8]) -> Option<Event> {
+    let result: Option<Event> = .None
+    for byte in bytes {
+        if link.push(now, byte) is .Some(value) { result = .Some(value) }
+    }
+    result
+}
+
+priv fn start() -> Link {
+    let link = Link.new(0)
+    let _ = link.poll(0)
+    link.submitted(0, true)
+    link
+}
+
+@budget(max_heap_allocs: 0)
+priv fn exercise() -> bool {
+    let link = start()
+    let button = frame(16, [0x49, 2, 0, 0, 0, 0, 1, 0x80])
+    let event = feed(mut link, 100, button)
+    let ack = link.poll(3000)
+    link.submitted(3000, false)
+    event is .Some(.Button { .. }) && ack is .Some(_) && link.status().power is .Uncertain
+}
+
+test "startup and RX operate without heap storage" {
+    assert exercise()
+}
+
+test "stock commands are one-shot even when writes are short or uncertain" {
+    assert crc16(b"123456789") == 0x31c3
+    let link = Link.new(10)
+    let assert .Some(gnss) = link.poll(10)
+    assert gnss == GNSS
+    assert std.bytes.load_u16_le(gnss, 14) == crc16(gnss[0..14])
+    assert link.poll(10) is .None
+    link.submitted(10, false)
+    assert link.status().gnss is .Uncertain
+    assert link.poll(3009) is .None
+    let assert .Some(ack) = link.poll(3010)
+    assert ack == ACK
+    assert std.bytes.load_u16_le(ack, 14) == crc16(ack[0..14])
+    assert link.poll(3011) is .None
+    link.submitted(3012, false)
+    link.submitted(3013, true)
+    assert link.status().power is .Uncertain
+    assert link.poll(100000) is .None
+}
+
+test "complete reports only, loss resets partial frames, corrupt lengths recover nested sync" {
+    let link = start()
+    let button = frame(16, [0x49, 1, 0, 0, 0, 0, 1, 0x80])
+    assert feed(mut link, 20, button[0..10]) is .None
+    link.loss(21)
+    assert link.status().fault is .Some(.Uart)
+    assert feed(mut link, 22, button[10..16]) is .None
+    assert feed(mut link, 24, [0xa5, 253, 0x6f, 0xf1]) is .None
+    assert feed(mut link, 25, [0xa5, 3, 0x6f, 0xf1]) is .None
+    assert feed(mut link, 26, [0xa5, 12, 0x6f, 0xf2]) is .None
+    assert link.status().fault is .Some(.Framing)
+    assert feed(mut link, 27, [0xa5, 16, 0x6f, 0xf1]) is .None
+    assert feed(mut link, 28, button[0..15]) is .None
+    let assert .Some(.Button { id }) = link.push(28, button[15])
+    assert id == 1
+    assert link.status().fault is .Some(.Checksum)
+    assert link.poll(3000) is .None
+    assert link.poll(8999) is .None
+    assert link.poll(9000) is .Some(_)
+}
+
+test "largest envelope, adversarial sync stream and class five cannot leak events" {
+    let link = start()
+    let bytes: [u8; 256] = [0; 256]
+    bytes[0] = 0xa5
+    bytes[1] = 252
+    bytes[2] = 0x6f
+    bytes[3] = 0xf1
+    bytes[4] = 4
+    bytes[5] = 1
+    seal(mut bytes, 254)
+    assert feed(mut link, 0, bytes) is .None
+    assert link.status().fault is .None
+    for _ in 0..1024 { assert link.push(1, 0xa5) is .None }
+    let reply = frame(120, [0, 0, 0, 0, 0, 0, 0, 65])
+    reply[4] = 5
+    seal(mut reply, 14)
+    assert feed(mut link, 2, reply) is .None
+    assert link.status().power is .Probing
+}
+
+test "split report at decision time blocks ACK and malformed activity still suppresses it" {
+    let link = start()
+    let short: [u8; 10] = [0xa5, 6, 0x6f, 0xf1, 4, 16, 0xf1, 3, 0, 0]
+    seal(mut short, 8)
+    assert feed(mut link, 2999, short[0..6]) is .None
+    assert link.poll(3000) is .None
+    assert feed(mut link, 3001, short[6..10]) is .None
+    assert link.poll(3001) is .None
+    assert link.status().power is .Suppressed
+    assert link.status().fault is .Some(.InvalidReport)
+    let stalled = start()
+    assert stalled.push(2999, 0xa5) is .None
+    assert stalled.poll(3100) is .None
+    assert stalled.status().retries == 1
+    assert stalled.poll(9100) is .Some(_)
+}
+
+test "continuous damaged sync bytes cannot defer the observation limit forever" {
+    let link = start()
+    let deadlines: [u64; 4] = [3000, 9100, 21200, 45300]
+    for now in deadlines {
+        for offset in 0..101 {
+            assert link.push(now + offset, 0xa5) is .None
+            assert link.poll(now + offset) is .None
+        }
+    }
+    assert link.status().power is .Unavailable
+    assert link.poll(100000) is .None
+}
+
+test "charging waits for physical startup then all three fresh advancing streams" {
+    let link = start()
+    assert link.poll(3000) is .Some(_)
+    link.submitted(3000, true)
+    let charge = frame(16, [0xe2, 2, 0, 0, 255, 4, 0, 255])
+    let manual = frame(16, [0xe2, 2, 0, 0, 255, 5, 0, 255])
+    let motion1 = frame(16, [0xf1, 1, 0, 0, 0, 0, 0, 0])
+    let motion2 = frame(16, [0xf1, 2, 0, 0, 0, 0, 0, 0])
+    let pressure = frame(16, [0xf1, 3, 0, 0, 0, 0, 150, 0])
+    assert feed(mut link, 3001, charge) is .None
+    assert link.poll(20000) is .None
+    assert link.status().power is .Charging
+    assert feed(mut link, 20001, manual) is .None
+    assert feed(mut link, 20002, charge) is .None
+    assert link.status().reason == .Some(5)
+    let times: [u64; 3] = [20003, 20003, 20004]
+    for at in times {
+        assert feed(mut link, at, motion1) is .None
+        assert feed(mut link, at, motion2) is .None
+        if at == 20004 { assert feed(mut link, at, pressure) is .None }
+    }
+    assert link.status().power is .Waiting
+    assert feed(mut link, 26000, pressure) is .None
+    assert link.status().power is .Waiting
+    assert feed(mut link, 26001, motion1) is .None
+    assert feed(mut link, 26002, motion2) is .None
+    assert link.status().power is .Ready
+}
+
+test "duplicate operating reasons never extend the acquisition deadline" {
+    let link = start()
+    assert link.poll(3000) is .Some(_)
+    link.submitted(3000, true)
+    let operating = frame(16, [0xe2, 2, 0, 0, 255, 6, 0, 255])
+    assert feed(mut link, 5000, operating) is .None
+    assert feed(mut link, 14999, operating) is .None
+    assert link.poll(15000) is .None
+    assert link.status().power is .TimedOut
+}

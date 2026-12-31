@@ -1,0 +1,114 @@
+namespace vana.fit
+
+priv fn short_value(x: u64) -> u16 { std.num.min(x, 65534).to_u16() }
+priv fn byte_value(x: u64) -> u8 { std.num.min(x, 254).to_u8() }
+priv fn word_value(x: u64) -> u32 { std.num.min(x, 0xfffffffe).to_u32() }
+
+@derive(Copy)
+priv struct Mean {
+    priv sum: u64 = 0,
+    priv count: u64 = 0,
+}
+
+priv fn Mean.add(mut m: Mean, value: u16) {
+    m.sum += value.to_u64()
+    m.count += 1
+}
+
+priv fn average(m: Mean) -> u64 requires m.count > 0 {
+    (m.sum + m.count / 2) / m.count
+}
+
+// A lap and the session apply the same rules to the same readings.
+priv struct Totals {
+    priv time_ms: u64 = 0,
+    priv moving_ms: u64 = 0,
+    priv distance_mm: u64 = 0,
+    priv max_speed: Option<u32> = .None,
+    priv heart: Mean = .{},
+    priv max_heart: u16 = 0,
+    priv cadence: Mean = .{},
+    priv power_ms: u64 = 0,
+    priv energy_mj: u64 = 0,
+    priv max_power: Option<u16> = .None,
+    priv first: Option<(i32, i32)> = .None,
+    priv last: Option<(i32, i32)> = .None,
+}
+
+priv fn add_reading(mut t: Totals, ms: u64, s: vana.record.Sample) {
+    t.time_ms += ms
+    if s.speed_mm_s is .Some(speed) {
+        if speed >= 500 { t.moving_ms += ms }
+        t.distance_mm += speed.to_u64() * ms / 1000
+        t.max_speed = .Some(std.num.max(t.max_speed ?? 0, speed))
+    }
+    if s.heart_bpm is .Some(bpm) {
+        t.heart.add(bpm)
+        t.max_heart = std.num.max(t.max_heart, bpm)
+    }
+    if s.cadence_tenths is .Some(c) && c > 0 { t.cadence.add(c) }
+    if s.power_watts is .Some(watts) {
+        t.power_ms += ms
+        t.energy_mj += ms * watts.to_u64()
+        t.max_power = .Some(std.num.max(t.max_power ?? 0, watts))
+    }
+    if s.location_e7.is_some() {
+        if t.first.is_none() { t.first = s.location_e7 }
+        t.last = s.location_e7
+    }
+}
+
+// Altitude codes are fifths of a metre. Follow a trend until the
+// barometer moves more than three metres in the other direction.
+@derive(Copy)
+priv struct Climb {
+    priv anchor: Option<u16> = .None,
+    priv direction: i32 = 0,
+    priv up: u64 = 0,
+    priv down: u64 = 0,
+}
+
+priv fn climb(mut c: Climb, altitude: u16) {
+    let delta = altitude.to_i32() - (c.anchor ?? altitude).to_i32()
+    if delta > 15 || (delta > 0 && c.direction == 1) {
+        c.up += delta.to_u64()
+        c.direction = 1
+    } else if delta < -15 || (delta < 0 && c.direction == -1) {
+        c.down += (-delta).to_u64()
+        c.direction = -1
+    } else if c.anchor.is_some() { return }
+    c.anchor = .Some(altitude)
+}
+
+priv fn metres(steps: u64) -> u16 { short_value((steps + 2) / 5) }
+
+// Rolling 30-reading power. Keep the sum of fourth powers in f64 so a
+// long ride cannot overflow the largest native integer.
+priv struct Load {
+    priv window: [u16; 30] = [0; 30],
+    priv sum: u32 = 0,
+    priv readings: u64 = 0,
+    priv fourth: f64 = 0.0,
+}
+
+priv fn add_power(mut load: Load, watts: u16) {
+    let i = load.readings % 30
+    load.sum = load.sum - load.window[i].to_u32() + watts.to_u32()
+    load.window[i] = watts
+    load.readings += 1
+    if load.readings >= 30 {
+        let square = load.sum.to_f64() * load.sum.to_f64()
+        load.fourth += square * square
+    }
+}
+
+priv fn normalized(load: Load) -> u16 {
+    if load.readings < 30 { return 0xffff }
+    let mean = load.fourth / (load.readings - 29).to_f64()
+    ((mean.sqrt().sqrt() + 15.0) / 30.0).to_u16()
+}
+
+priv fn semicircles(e7: i32) -> u32 {
+    let value = e7.to_i64() * 2147483648 / 1800000000
+    if value == 2147483647 { 0x7ffffffe } else { value.to_u32() }
+}

@@ -1,0 +1,84 @@
+namespace sim
+
+@derive(Copy, Eq)
+priv enum Fault { None, Body, Commit, LostReply }
+
+priv struct Disk {
+    slots: Vec<[u8; 256]> = [],
+    fault: Fault = .None,
+    limit: u32 = 4096,
+}
+
+priv service Media {
+    fn fault(next: Fault);
+    fn load(bytes: [u8]) -> bool;
+    fn dump() -> Vec<u8>;
+}
+
+priv fn program(mut disk: Disk, index: u32, offset: u32, bytes: [u8]) -> bool {
+    let at = index.to_u64()
+    if index >= disk.limit || at > disk.slots.len() { return false }
+    if at == disk.slots.len() { disk.slots.push([255; 256]) }
+    let from = offset.to_u64()
+    if from + bytes.len() > 256 { return false }
+    for i in 0..bytes.len() {
+        let old = disk.slots[at][from + i]
+        if (old & bytes[i]) != bytes[i] { return false }
+        disk.slots[at][from + i] = bytes[i]
+        if (disk.fault == .Body && offset == 0 || disk.fault == .Commit && offset == 252)
+            && i == bytes.len() / 2 {
+            disk.fault = .None
+            return false
+        }
+    }
+    if offset == 252 && disk.fault == .LostReply {
+        disk.fault = .None
+        return false
+    }
+    true
+}
+
+priv fn memory(limit: u32) -> std.sync.Mutex<Disk> {
+    std.sync.Mutex.new(Disk { limit })
+}
+
+priv layer Memory(limit: u32): vana.app.Slots, Media {
+    let state: std.sync.Mutex<Disk> = memory(limit)
+    fn capacity() -> u32 { limit }
+    fn read(index: u32, mut slot: [u8]) fails { vana.app.MediaError } {
+        if index >= limit || slot.len() != 256 { fail .Read }
+        state.with({ mut disk =>
+            for i in 0..256 {
+                slot[i] = if index.to_u64() >= disk.slots.len() { 255 } else { disk.slots[index.to_u64()][i] }
+            }
+        })
+    }
+    fn program(index: u32, offset: u32, bytes: [u8]) fails { vana.app.MediaError } {
+        let ok = state.with({ mut disk =>
+            sim.program(mut disk, index, offset, bytes)
+        })
+        if !ok { fail .Write }
+    }
+    fn fault(next: Fault) {
+        state.with({ mut disk => disk.fault = next })
+    }
+    fn load(bytes: [u8]) -> bool {
+        if bytes.len() % 256 != 0 || bytes.len() / 256 > limit.to_u64() { return false }
+        state.with({ mut disk =>
+            disk.slots = []
+            for n in 0..(bytes.len() / 256) {
+                let slot: [u8; 256] = [0; 256]
+                for i in 0..256 { slot[i] = bytes[n * 256 + i] }
+                disk.slots.push(slot)
+            }
+        })
+        true
+    }
+    fn dump() -> Vec<u8> {
+        state.with({ mut disk =>
+            let bytes = std.bytes.Bytes.with_capacity(disk.slots.len() * 256)
+            for slot in disk.slots { bytes.push_bytes(slot) }
+            bytes.into_vec()
+        })
+    }
+}

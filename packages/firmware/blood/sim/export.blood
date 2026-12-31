@@ -1,0 +1,40 @@
+namespace sim
+
+priv service Output {
+    fn bytes() -> Vec<u8>;
+}
+
+priv layer File: vana.fit.Sink, Output {
+    let sink: std.sync.Mutex<std.bytes.Bytes> = std.sync.Mutex.new(std.bytes.Bytes.new())
+    fn write(bytes: [u8]) {
+        sink.with { mut out => out.push_bytes(bytes) }
+    }
+    fn bytes() -> Vec<u8> {
+        sink.with { mut out => Vec.from_fn<u8>(out.len()) { i => out.view_of()[i] } }
+    }
+}
+
+priv fn entry_at(index: u32) -> vana.record.Entry needs { vana.app.Slots } fails { vana.fit.Error } {
+    let bytes: [u8; 256] = [0; 256]
+    vana.app.Slots.read(index, mut bytes) catch { _ => fail .Read }
+    let .Some(entry) = vana.record.decode(bytes) else { fail .BadEntry }
+    entry
+}
+
+priv layer Source: vana.fit.Source needs { vana.app.Slots } {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } { entry_at(index)? }
+}
+
+priv fn export(count: u32) -> Vec<u8> needs { vana.app.Slots } fails { vana.fit.Error } {
+    if count == 0 { fail .Empty }
+    let last = entry_at(count - 1)?
+    match last.kind {
+        .Finish | .Full | .Recovered => {},
+        _ => fail .BadEntry,
+    }
+    provide { Source, File } {
+        let product = vana.fit.Product { name: "VANA C606", fit_id: 606 }
+        let _ = vana.fit.write(last.ride_id, count, product, .None)?
+        Output.bytes()
+    }
+}

@@ -105,6 +105,27 @@ priv fn fmt_distance_km(distance_mm: u64) -> FmtBuf {
     b
 }
 
+priv const WEEKDAYS: [str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+priv fn fmt_clock(local: vana.clock.Local) -> FmtBuf {
+    let b = fmt_empty()
+    push_u64_2d(mut b, local.hour.to_u64())
+    push_byte(mut b, ':')
+    push_u64_2d(mut b, local.minute.to_u64())
+    b
+}
+
+priv fn fmt_date(local: vana.clock.Local) -> FmtBuf {
+    let b = fmt_empty()
+    push_literal(mut b, WEEKDAYS[local.weekday.to_u64()])
+    push_byte(mut b, ' ')
+    push_u64(mut b, local.day.to_u64())
+    push_byte(mut b, ' ')
+    push_literal(mut b, MONTHS[local.month.to_u64() - 1])
+    b
+}
+
 priv fn fmt_elapsed(active_ms: u64) -> FmtBuf {
     let b = fmt_empty()
     let secs: u64 = active_ms / 1000

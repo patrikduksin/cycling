@@ -10,3 +10,17 @@ test "flash sync accepts the same UTC window and units as the reference console"
     assert app.time_command(1043, "TIME").data == "unix_seconds=1767225601"
     assert app.utc(1050) == .Some(1767225601007)
 }
+
+test "a saved quarter-hour zone and a temporary override change Home without shifting UTC" {
+    let app = App.empty()
+    app.configure(.{ zone: .Fixed(23) })
+    assert app.screen(.Volatile).local == .None
+    let _ = app.input(0, .Clock(1798772399000))
+    let assert .Some(first) = app.screen(.Volatile).local
+    assert first.hour == 8 && first.minute == 44
+    let assert .Some(change) = event("ZONE UTC+1")
+    let _ = app.input(0, change)
+    let assert .Some(second) = app.screen(.Volatile).local
+    assert second.hour == 3 && second.minute == 59
+    assert app.utc(1000) == .Some(1798772400000)
+}

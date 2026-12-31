@@ -375,6 +375,7 @@ test "zero heap allocations across every phase, storage mode, detail, and theme"
                 cadence_rpm: .Some(94),
                 power_w: .Some(312),
                 battery: .Some(15),
+                local: .Some(.{ weekday: 3, day: 28, month: 8, hour: 23, minute: 58 }),
                 storage: storages[si],
                 detail: (pi % 2) == 1,
                 light: (si % 2) == 1,
@@ -382,6 +383,20 @@ test "zero heap allocations across every phase, storage mode, detail, and theme"
             paint_all_bands_silent_zero_alloc(s, mut band)
             let expected_bg = if (si % 2) == 1 { LIGHT.bg } else { DARK.bg }
             assert band[0] == expected_bg
+        }
+    }
+}
+
+test "the widest Home date and storage state fit in separate columns" {
+    for label in ["Ready to ride", "Storage full", "RAM only", "Storage fault"] {
+        assert measure_str(.Label, label) <= HOME_STATUS_WIDTH
+    }
+    for weekday in 0..7 {
+        for month in 1..13 {
+            for day in 1..32 {
+                let date = fmt_date(.{ weekday: weekday.to_u8(), day: day.to_u8(), month: month.to_u8(), hour: 0, minute: 0 })
+                assert measure_str(.Tag, buf_to_str(date)) <= HOME_CLOCK_WIDTH
+            }
         }
     }
 }

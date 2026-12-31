@@ -133,6 +133,10 @@ priv fn draw_facts_card(
     }
 }
 
+priv const HOME_CLOCK_X: u32 = 132
+priv const HOME_CLOCK_WIDTH: u32 = WIDTH - 14 - HOME_CLOCK_X
+priv const HOME_STATUS_WIDTH: u32 = HOME_CLOCK_X - 14 - 4
+
 priv fn paint_home(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
 
     let m_col = motion_color(screen.motion, theme)
@@ -144,7 +148,11 @@ priv fn paint_home(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) 
     draw_battery(band, mut pixels, theme, 18, screen)
 
     fill_ring(band, mut pixels, 30, 62, 15, 4, theme.focus)
-    draw_text_raw(band, mut pixels, .Heading, 54, 51, 176, .Left, theme.text, "VANA")
+    draw_text_raw(band, mut pixels, .Heading, 54, 51, 76, .Left, theme.text, "VANA")
+    if screen.local is .Some(clock) {
+        draw_buf(band, mut pixels, .Digits26, HOME_CLOCK_X, 47, HOME_CLOCK_WIDTH, .Right, theme.text, fmt_clock(clock))
+        draw_buf(band, mut pixels, .Tag, HOME_CLOCK_X, 88, HOME_CLOCK_WIDTH, .Right, theme.sub, fmt_date(clock))
+    }
     let sub_text = match screen.storage {
         .Ready => "Ready to ride"
         .Volatile => "RAM only"
@@ -156,7 +164,7 @@ priv fn paint_home(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) 
         .Volatile => theme.warn
         .Full | .Fault => theme.bad
     }
-    draw_text_raw(band, mut pixels, .Label, 14, 86, 212, .Left, sub_color, sub_text)
+    draw_text_raw(band, mut pixels, .Label, 14, 86, HOME_STATUS_WIDTH, .Left, sub_color, sub_text)
 
     fill_rounded(band, mut pixels, 10, 114, 230, 176, 14, theme.card)
     let p_dot = if screen.power_w is .Some(_) { if screen.light { theme.good } else { theme.power } } else { theme.off }

@@ -41,6 +41,7 @@ test('SHOW leaves distance, recorded samples and FIT unchanged', async () => {
     expect(await ride('505 SHOW\n', [[500, null]])).toEqual(await ride(''))
     const observed = await ride('1000 SHOW\n1000 HR 147\n1000 SHOW\n', [[990, null], [1000, 147]])
     expect(observed).toEqual(await ride('1000 HR 147\n'))
+    expect(await ride('200 ZONE UTC+14\n2100 ZONE UTC-12\n')).toEqual(await ride(''))
   } finally {
     await rm(dir, { recursive: true })
   }
@@ -83,6 +84,16 @@ test('independent processes replay the same frames, labels and ride state', asyn
   expect(workout.at(-1)).toMatchObject({ page: 'workout', workout_step: 1 })
   expect(touch.map(row => row.phase)).toEqual(['home', 'home', 'recording'])
   expect(ble.at(-1)).toMatchObject({ phase: 'done', distance_mm: distanceAt(4272, 10, 990), rides: 1 })
+})
+
+test('Home shows local time across midnight and zone changes without resetting the clock', async () => {
+  const rows = await replay('clock')
+  const readings = rows.map(({ labels }) => labels.map(label => label.text)
+    .filter(text => /^\d\d:\d\d$|^[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}$/.test(text)))
+  expect(readings).toEqual([
+    [], ['23:59', 'Thu 31 Dec'], ['00:00', 'Fri 1 Jan'],
+    ['17:00', 'Fri 1 Jan'], ['15:00', 'Thu 31 Dec'], ['00:00', 'Fri 1 Jan'],
+  ])
 })
 
 test('data pages warn after a sustained departure and clear stale or rejoined guidance', async () => {

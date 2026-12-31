@@ -58,6 +58,7 @@ Use the existing `cargo dev terminal`. These commands apply to the Blood image.
 | `SENSORS` | Current pressure, temperature, altitude, and ambient light, with freshness. The recorder smooths altitude and calculates grade from the pressure change over at least 30 m. |
 | `ACTIVITY`, `VANA ACT`, `VANA MOVE`, `VANA BACK` | Wake the screen or inject a button event. The first press after dimming wakes the screen. |
 | `TIME SET <unix_seconds>` | Set the clock for a dated test ride when GNSS has no fix. |
+| `VANA ZONE CHILE`, `VANA ZONE UTC-4` | Override the Home time zone until reboot. Use a whole number of hours from UTC-12 to UTC+14. The saved setting also accepts quarter hours. |
 | `VANA WHEEL 8540`, `VANA WORKOUT VO2`, `VANA COURSE DEMO` | Inject a speed in mm/s, select a workout, or load a short course. |
 | `VANA PROFILE 200 164`, `VANA WHEEL_MM 2105` | Override training thresholds and wheel circumference in RAM until reboot. |
 | `COURSE LOAD`, `WORKOUT LOAD` | At Home, read `course.dat` (VCRS v2, up to 2,048 points) or `workouts/today.vw` (VW v2) from the existing FILES volume and open its preview. |

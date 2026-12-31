@@ -21,8 +21,10 @@ test "Rust settings retain the display and distinguish a chosen wheel from the d
     let s = decode(payload(CHOSEN))
     assert s.status == .Current && s.brightness == 77 && s.dim_secs == 258 && s.dim_brightness == 12
     assert s.day && !s.auto_pause && s.sounds && s.wheel_mm == 2105 && s.wheel_set && s.manual
+    assert s.zone == .Fixed(-12)
     let d = decode(payload(DEFAULTS))
     assert d.status == .Current && !d.day && d.auto_pause && d.sounds && !d.wheel_set && d.wheel_mm == 2136
+    assert d.zone == .Chile
 }
 
 test "only current settings select the highest-priority explicit sensor of each type" {

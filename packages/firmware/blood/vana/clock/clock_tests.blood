@@ -13,7 +13,13 @@ test "saved zones accept Chile and signed quarters from UTC-12 through UTC+14" {
 }
 
 priv fn reads(zone: Zone, ms: u64, weekday: u8, day: u8, month: u8, hour: u8, minute: u8) {
-    assert zone.local(ms) == Local { weekday, day, month, hour, minute }
+    assert zone.local(ms) == .Some(Local { weekday, day, month, hour, minute })
+}
+
+test "the local clock waits for a valid timestamp" {
+    for ms in [0u64, 1767225599999, 4102444800000, std.u64.MAX] {
+        assert Zone.Chile.local(ms) == .None
+    }
 }
 
 test "Chile repeats Saturday 23 in April and skips Sunday midnight in September 2026" {

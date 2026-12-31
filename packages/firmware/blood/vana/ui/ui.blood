@@ -5,6 +5,7 @@ pub enum Storage { Ready, Volatile, Full, Fault }
 
 pub struct Screen {
     pub ride: vana.ride.Summary,
+    pub local: Option<vana.clock.Local> = .None,
     pub motion: vana.ride.Motion = .Lost,
     pub heart_bpm: Option<u16> = .None,
     pub cadence_rpm: Option<u16> = .None,

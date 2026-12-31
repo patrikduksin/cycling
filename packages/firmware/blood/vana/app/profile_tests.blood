@@ -8,7 +8,7 @@ test "a replay can use the same training zones and wheel circumference as the bo
         let _ = app.input(0, input)
     }
     assert app.training().band == .Some(.{ metric: .Power, low: 100, high: 140 })
-    assert app.live_settings() == "auto_pause=false light=true brightness=87 dim_secs=12 wheel_mm=2105 ftp=200 lthr=164"
+    assert app.live_settings() == "auto_pause=false light=true brightness=87 dim_secs=12 wheel_mm=2105 ftp=200 lthr=164 zone=Zone.Chile"
     let _ = app.input(0, .Revolution { count: 10, ticks: 0 })
     let _ = app.input(1000, .Revolution { count: 12, ticks: 1024 })
     app.last_ms = 1000
@@ -17,5 +17,6 @@ test "a replay can use the same training zones and wheel circumference as the bo
         "PROFILE 49 164", "PROFILE 601 164", "PROFILE 250 79", "PROFILE 250 221",
         "PROFILE 200", "PROFILE 200 164 5", "PROFILE 65736 164", "PROFILE 200 -",
         "WHEEL_MM 1499", "WHEEL_MM 2401", "WHEEL_MM 67641",
+        "ZONE", "ZONE UTC", "ZONE UTC+15", "ZONE UTC-13", "ZONE UTC1.5", "ZONE UTC+-1", "ZONE CHILE X",
     ] { assert event(bad).is_none() }
 }

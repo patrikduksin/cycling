@@ -162,7 +162,7 @@ priv fn plan(mut s: Session, access: Access, method: Method, path: str, query: s
     if path.len() > 96 || query.len() > 96 { return .Status(400) }
     if path == "/api/time" && method == .Put {
         let ms = std.num.parse_u64(field(query, "unix_ms=")) ?? return .Status(400)
-        if !vana.ride.plausible_utc(ms) { return .Status(400) }
+        if !vana.clock.plausible_utc(ms) { return .Status(400) }
         s.clock = .Some(ms)
         return .Status(204)
     }

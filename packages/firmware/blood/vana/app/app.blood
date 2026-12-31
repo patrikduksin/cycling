@@ -6,6 +6,7 @@ pub enum Event {
     Contact(Contact),
     Wake,
     Dim(u16),
+    Zone(vana.clock.Zone),
     Profile(vana.workout.Profile),
     WheelSize(u16),
     Course(bool),
@@ -48,6 +49,7 @@ pub struct App {
     priv ambient: Option<(u64, u16)> = .None,
     priv elevation: Elevation = Elevation {},
     priv clock: Option<(u64, u64)> = .None,
+    priv zone: vana.clock.Zone = .Chile,
     priv automatic: bool = false,
     priv light: bool = false,
     priv page: Page = .Main,
@@ -153,6 +155,7 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
         },
         .Wake => app.controls.last = now,
         .Dim(seconds) => app.controls.timeout = seconds.to_u64() * 1000,
+        .Zone(zone) => app.zone = zone,
         .Profile(profile) => { let _ = app.training.set_profile(profile) },
         .WheelSize(mm) => app.wheel_mm = mm,
         .Course(enabled) => {

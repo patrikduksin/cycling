@@ -28,6 +28,7 @@ pub fn event(text: str) -> Option<Event> {
     }
     if text.starts_with("BLE ") { return notification(text) }
     let parts = std.text.split_once(text, " ") catch { std.NotFound { .. } => return .None }
+    if parts.before == "ZONE" { return .Some(.Zone(vana.clock.Zone.parse(parts.after)?)) }
     if parts.before == "PROFILE" {
         let pair = std.text.split_once(parts.after, " ") catch { std.NotFound { .. } => return .None }
         let ftp = std.num.parse_u16(pair.before) ?? 0

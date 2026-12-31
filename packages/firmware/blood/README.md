@@ -10,8 +10,9 @@ packages/firmware/blood/check --reference
 
 The check fetches the locked packages, runs Blood tests and model checks,
 then exercises the simulator and the existing phone page's FIT reader.
-`--reference` compares a ride against the Rust simulator, including the
-recorded samples, then checks a card made by Rust's course and workout writers.
+`--reference` compares a ride against the Rust simulator, checks recorded
+ANT+ cadence across counter wraps and reads a card made by Rust's course
+and workout writers.
 Add `--companion` to run a sync pass with the iPhone app's
 Rust code against both RAM and card journals. This fetches the pinned
 Exact SDK on first use. Add `--firmware` to build both C606 profiles
@@ -52,6 +53,7 @@ the intervening downtime.
 | A torn body, commit, or lost reply | [Recovery](scenarios/recovery.trace) with `FAIL BODY`, `FAIL COMMIT`, or `FAIL ACK` |
 | An interrupted eMMC ride | [Card](scenarios/card.trace) with `--card @demo --save-card "$out/card.img"` |
 | Touch and wake | [Touch](scenarios/touch.trace) |
+| Local time, midnight and zone changes | [Home clock](scenarios/clock.trace) |
 | Physical buttons, holds and debounce | [Companion switches](scenarios/switches.trace) |
 | Charging, low battery and discharge estimates | [Battery](scenarios/battery.trace) |
 | GPS, course cues, and workouts | [Course](scenarios/course.trace) and [workout](scenarios/workout.trace) |
@@ -75,7 +77,10 @@ with `RX` before sending readings. `RX LOSS` drops all channels.
 
 To match a rider's settings, add `0 PROFILE 200 164` for FTP in watts
 and lactate threshold heart rate in beats per minute. Use `0 WHEEL_MM 2105`
-for wheel circumference in millimetres. These overrides last until reboot.
+for wheel circumference in millimetres. `UTC` takes Unix milliseconds.
+Use `ZONE CHILE` for VANA's summer time rules or `ZONE UTC+2` for a
+fixed offset. Zones change the time shown on Home. Recorded times stay
+in UTC. Overrides last until reboot.
 
 Use `--load "$out/ride.bin"` to replay raw RIDE slots. Use
 `--card "$out/card.img"` to reopen a small card image. Only `--save-card`

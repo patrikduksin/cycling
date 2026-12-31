@@ -12,6 +12,7 @@ pub struct Settings {
     pub dim_secs: u16 = 30,
     pub dim_brightness: u8 = 10,
     pub day: bool = false,
+    pub zone: vana.clock.Zone = .Chile,
     pub auto_pause: bool = true,
     pub ftp_watts: u16 = 215,
     pub lthr_bpm: u16 = 185,
@@ -67,8 +68,7 @@ priv fn current(app: [u8]) -> bool {
     }
     let o = app[6 + 5 * count..app.len()]
     let mm = std.bytes.load_u16_le(o, 14)
-    let zone = (o[12] == 0 && o[13] == 0) || (o[12] == 1 && (o[13] <= 56 || o[13] >= 208))
-    o[0] <= 3 && (o[1] <= 100 || o[1] == 255) && o[11] <= 1 && zone
+    o[0] <= 3 && (o[1] <= 100 || o[1] == 255) && o[11] <= 1
         && (mm == 0 || wheel_size(mm.to_u64())) && o[16] <= 1
         && (o[17] == 0 || (o[17] >= 30 && o[17] <= 200))
         && (o[18] == 0 || (o[18] >= 10 && o[18] <= 99)) && o[19] <= 2 && o[20] <= 1
@@ -82,11 +82,10 @@ priv fn decode(p: [u8]) -> Settings {
     }
     if p[201] == 0 { return result }
     let app = p[202..202 + p[201].to_u64()]
-    if !current(app) {
-        result.status = .ForeignApp
-        return result
-    }
+    result.status = .ForeignApp
+    if !current(app) { return result }
     let o = app[app.len() - 21..app.len()]
+    let .Some(zone) = vana.clock.Zone.decode(o[12], o[13]) else { return result }
     result.status = .Current
     result.ftp_watts = std.bytes.load_u16_le(app, 1)
     result.lthr_bpm = std.bytes.load_u16_le(app, 3)
@@ -97,6 +96,7 @@ priv fn decode(p: [u8]) -> Settings {
         })
     }
     result.day = o[11] == 1
+    result.zone = zone
     result.auto_pause = (o[0] & 1) != 0
     result.sounds = (o[0] & 2) != 0
     let mm = std.bytes.load_u16_le(o, 14)

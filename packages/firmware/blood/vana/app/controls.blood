@@ -15,6 +15,7 @@ pub fn App.configure(mut app: App, settings: vana.preferences.Settings) {
     app.controls.dim = std.num.min(settings.brightness, settings.dim_brightness)
     app.controls.timeout = settings.dim_secs.to_u64() * 1000
     app.light = settings.day
+    app.zone = settings.zone
     app.automatic = settings.auto_pause
     app.wheel_mm = settings.wheel_mm
     let _ = app.training.set_profile(.{ ftp_watts: settings.ftp_watts, lthr_bpm: settings.lthr_bpm })
@@ -26,7 +27,7 @@ pub fn App.brightness(app: App) -> u8 {
 
 pub fn App.live_settings(app: App) -> str {
     let profile = app.training.profile()
-    "auto_pause=${app.automatic} light=${app.light} brightness=${app.controls.brightness} dim_secs=${app.controls.timeout / 1000} wheel_mm=${app.wheel_mm} ftp=${profile.ftp_watts} lthr=${profile.lthr_bpm}"
+    "auto_pause=${app.automatic} light=${app.light} brightness=${app.controls.brightness} dim_secs=${app.controls.timeout / 1000} wheel_mm=${app.wheel_mm} ftp=${profile.ftp_watts} lthr=${profile.lthr_bpm} zone=${app.zone}"
 }
 
 priv fn Controls.dimmed(c: Controls, now: u64) -> bool {

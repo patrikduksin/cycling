@@ -8,7 +8,7 @@ pub fn App.time_command(mut app: App, now: u64, text: str) -> vana.console.Reply
     let raw = std.text.strip_prefix(text, "TIME SET ") ?? ""
     let seconds = std.num.parse_u32(raw) ?? 0
     let ms = seconds.to_u64() * 1000
-    if !vana.ride.plausible_utc(ms) {
+    if !vana.clock.plausible_utc(ms) {
         return .{ status: "INVALID", data: "expected UTC seconds in 2026..2099" }
     }
     let _ = app.input(now, .Clock(ms))

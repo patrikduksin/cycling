@@ -10,7 +10,10 @@ pub service Display {
 pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
     let ride = app.summary()
     let battery = app.battery_status(app.last_ms)
+    let local: Option<vana.clock.Local> = .None
+    if ride.phase == .Home && app.utc(app.last_ms) is .Some(utc) { local = app.zone.local(utc) }
     vana.ui.Screen {
+        local,
         ride, motion: app.motion(),
         heart_bpm: app.heart(), cadence_rpm: app.cadence(), power_w: app.power(),
         battery: battery.percent, battery_news: battery.news,

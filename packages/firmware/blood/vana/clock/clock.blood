@@ -3,6 +3,8 @@ namespace vana.clock
 @derive(Copy, Eq, Show)
 pub enum Zone { Chile, Fixed(i8) }
 
+pub fn plausible_utc(ms: u64) -> bool { ms >= 1767225600000 && ms < 4102444800000 }
+
 @derive(Copy, Eq)
 pub struct Local {
     pub weekday: u8,
@@ -21,9 +23,17 @@ pub fn Zone.decode(kind: u8, quarters: u8) -> Option<Zone> {
     .Some(.Fixed(east.to_i8()))
 }
 
-/// Home passes a plausible UTC timestamp (2026 through 2099).
+pub fn Zone.parse(text: str) -> Option<Zone> {
+    if text == "CHILE" { return .Some(.Chile) }
+    let raw = std.text.strip_prefix(text, "UTC") ?? ""
+    let hours = std.num.parse_i16(raw) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if hours < -12 || hours > 14 { return .None }
+    .Some(.Fixed((hours * 4).to_i8()))
+}
+
 @budget(max_heap_allocs: 0)
-pub fn Zone.local(zone: Zone, utc_ms: u64) -> Local {
+pub fn Zone.local(zone: Zone, utc_ms: u64) -> Option<Local> {
+    if !plausible_utc(utc_ms) { return .None }
     let utc = (utc_ms / 60000).to_i64()
     let offset = match zone {
         .Chile => chile_minutes(utc),
@@ -32,13 +42,13 @@ pub fn Zone.local(zone: Zone, utc_ms: u64) -> Local {
     let minutes = utc + offset
     let days = minutes / 1440
     let date = std.time.civil_from_days(days)
-    Local {
+    .Some(Local {
         weekday: ((days + 4) % 7).to_u8(),
         day: date.day,
         month: date.month,
         hour: (minutes / 60 % 24).to_u8(),
         minute: (minutes % 60).to_u8(),
-    }
+    })
 }
 
 priv fn chile_minutes(utc: i64) -> i64 {

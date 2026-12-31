@@ -1,0 +1,18 @@
+namespace vana.harness
+
+test "capture reads only complete strips, including an odd offset over a row boundary" {
+    let mirror = Mirror.new(true)
+    let row: [u16; 240] = [0x1234; 240]
+    let out: [u8; 4] = [0; 4]
+    assert !Mirror.new(false).submit(0, row)
+    assert !mirror.submit(1, row) && !mirror.submit(0, row[..239])
+    assert mirror.submit(0, row) && !mirror.submit(0, row)
+    assert !mirror.read(0, mut out)
+    for i in 1..320 { assert mirror.submit(i.to_u32(), [0xf8a1; 240]) }
+    assert mirror.read(477, mut out) && out == [0x12, 0x34, 0x12, 0xa1]
+    assert mirror.read(SIZE - 4, mut out) && out == [0xa1, 0xf8, 0xa1, 0xf8]
+    assert !mirror.read(SIZE - 3, mut out) && !mirror.read(std.u32.MAX, mut out)
+    assert !mirror.submit(320, row)
+    mirror.begin()
+    assert !mirror.read(0, mut out)
+}

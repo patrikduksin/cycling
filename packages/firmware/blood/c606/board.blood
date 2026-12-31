@@ -19,7 +19,7 @@ priv extern service Board {
     fn panel() -> u32 = "panel_init"
     fn brightness(percent: u32) -> u32 = "panel_brightness"
     fn config(offset: u32, mut bytes: [u8]) -> u32 = "board_config"
-    fn write(y: u32, pixels: [u16]) -> u32 = "board_submit"
+    fn write(y: u32, pixels: [u16]) -> u32 = "panel_write"
     fn open_ports() -> u32 = "board_serial_open"
     fn open_touch() -> u32 = "board_touch_open"
     fn touch(mut report: [u8]) -> u32 = "board_touch"
@@ -27,9 +27,6 @@ priv extern service Board {
     fn companion(mut bytes: [u8]) -> i32 = "board_companion"
     fn command(bytes: [u8]) -> u32 = "board_command"
     fn button(id: u32) -> u32 = "board_button"
-    fn memory() -> u32 = "board_memory"
-    fn capture(enabled: u32) = "board_capture"
-    fn frame(offset: u32, mut out: [u8]) -> u32 = "board_frame"
     fn sectors() -> u32 = "card_open"
     fn writable() -> u32 = "card_writable"
     fn sector(index: u32, mut out: [u8]) -> u32 = "card_read"
@@ -46,10 +43,6 @@ priv layer Panel: vana.app.Display needs { Board } {
     fn submit(y: u32, pixels: [u16]) fails { vana.app.PanelError } {
         if Board.write(y, pixels) != 0 { fail vana.app.PanelError { row: y } }
     }
-}
-
-priv layer Snapshot: vana.harness.Frame needs { Board } {
-    fn read(offset: u32, mut out: [u8]) -> bool { Board.frame(offset, mut out) == 1 }
 }
 
 priv layer Card: vana.card.Blocks, vana.card.Write needs { Board } {

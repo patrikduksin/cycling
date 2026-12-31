@@ -25,25 +25,19 @@ priv layer FrameFiles(dir: str): Probe needs { Probe, std.sys.Fs } {
 }
 
 priv layer Screen: vana.app.Display, vana.ui.Text, Probe {
-    let state: std.sync.Mutex<Capture> = std.sync.Mutex.new(Capture {})
+    let labels: std.sync.Mutex<Vec<Label>> = std.sync.Mutex.new([])
+    let mirror: vana.harness.Mirror = vana.harness.Mirror.new(true)
     fn run(x: u32, y: u32, value: str) {
-        state.with({ mut shot =>
-            shot.labels.push(Label { x, y, text: value.clone() })
-        })
+        labels.with({ mut items => items.push(Label { x, y, text: value.clone() }) })
     }
     fn submit(y: u32, pixels: [u16]) fails { vana.app.PanelError } {
-        let ok = state.with({ mut shot =>
-            if shot.pixels.len() != y.to_u64() * 480 { return false }
-            for pixel in pixels {
-                shot.pixels.push((pixel & 255).to_u8())
-                shot.pixels.push((pixel >> 8).to_u8())
-            }
-            true
-        })
-        if !ok { fail vana.app.PanelError { row: y } }
+        if !mirror.submit(y, pixels) { fail vana.app.PanelError { row: y } }
     }
     fn frame() -> Capture fails { image.Error, std.sys.IoError } {
-        state.with({ mut shot => std.mem.replace(mut shot, Capture {}) })
+        let pixels = Vec.filled<u8>(153600, 0)
+        if !mirror.read(0, mut pixels[..]) { pixels = [] }
+        mirror.begin()
+        Capture { labels: labels.with({ mut items => std.mem.replace(mut items, []) }), pixels }
     }
 }
 

@@ -56,7 +56,7 @@ priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
 }
 
 priv fn draw(mut device: Device, now: u64)
-    needs { Board, vana.app.Display, vana.ui.Text, vana.harness.Frame } {
+    needs { Board, vana.app.Display, vana.ui.Text, vana.harness.Frame, vana.app.Capture } {
     let capture = device.harness.wants_frame(now)
     let level = device.app.brightness()
     if level != device.backlight && device.panel == 0 {
@@ -65,7 +65,7 @@ priv fn draw(mut device: Device, now: u64)
     }
     if !capture && now < device.next_frame { return }
     let start = Board.micros()
-    if capture { Board.capture(1) }
+    if capture { vana.app.Capture.begin() }
     if device.panel == 0 {
         device.app.render(.Volatile) catch {
             vana.app.PanelError { row } => device.panel = 10000 + row
@@ -73,7 +73,7 @@ priv fn draw(mut device: Device, now: u64)
     }
     let end = Board.micros()
     if capture {
-        Board.capture(0)
+        vana.app.Capture.freeze()
         device.harness.submitted(start / 1000, end / 1000, device.panel == 0)
     }
     if device.panel == 0 {
@@ -88,14 +88,16 @@ priv fn draw(mut device: Device, now: u64)
 @export("vana_run")
 pub fn run() -> u32 {
     provide { Board, Ble, Phone, Wifi } {
-        let capture = Board.memory() == 1
-        let slots: u32 = if Board.largest() >= 2048 * 256 + 1024 { 2048 } else { 0 }
+        let block = Board.largest()
+        let frame = vana.ui.WIDTH * vana.ui.HEIGHT * 2
+        let capture = block >= frame + 1024
+        let slots: u32 = if block >= frame + 2048 * 256 + 4096 { 2048 } else { 0 }
         run_device(capture, slots)
     }
 }
 
 priv fn run_device(capture: bool, slots: u32) -> u32 needs { Board, Ble, Phone, Wifi } {
-    provide { vana.app.Ram(slots), vana.app.Drives, Panel, Snapshot, Configuration, Card,
+    provide { vana.app.Ram(slots), vana.app.Drives, Panel, vana.app.Snapshot(capture), Configuration, Card,
               Observer, NimBLE, WifiObserver, vana.ui.Text.Silent } {
         let panel = Board.panel()
         let touch_ok = Board.open_touch() == 1

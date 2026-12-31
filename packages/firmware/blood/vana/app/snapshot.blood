@@ -1,0 +1,25 @@
+namespace vana.app
+
+pub service Capture {
+    fn begin()
+    fn freeze()
+}
+
+/// Record only bands the physical display accepted. Keep serving the last
+/// completed frame while the next live frames pass through unchanged.
+pub layer Snapshot(enabled: bool): Display, Capture, vana.harness.Frame needs { Display } {
+    let mirror: vana.harness.Mirror = vana.harness.Mirror.new(enabled)
+    let running: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    fn begin() {
+        mirror.begin()
+        running.set(enabled)
+    }
+    fn freeze() { running.set(false) }
+    fn submit(y: u32, pixels: [u16]) fails { PanelError } {
+        Display.submit(y, pixels)?
+        if running.get() && !mirror.submit(y, pixels) { fail PanelError { row: y } }
+    }
+    fn read(offset: u32, mut out: [u8]) -> bool {
+        !running.get() && mirror.read(offset, mut out)
+    }
+}

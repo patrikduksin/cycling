@@ -29,8 +29,3 @@ int32_t board_gps(uint8_t *out, size_t capacity);
 int32_t board_companion(uint8_t *out, size_t capacity);
 uint32_t board_command(const uint8_t *bytes, size_t count);
 uint32_t board_button(uint32_t id);
-
-uint32_t board_memory(void);
-void board_capture(uint32_t enabled);
-uint32_t board_submit(uint32_t y, const uint16_t *pixels, size_t count);
-uint32_t board_frame(uint32_t offset, uint8_t *out, size_t count);

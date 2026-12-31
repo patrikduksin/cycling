@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")"
+if ! command -v blood > /dev/null || ! command -v bun > /dev/null; then
+    script=$(realpath "$0")
+    exec nix develop "$(dirname "$script")/../../..#blood" -c "$script" "$@"
+fi
+
 reference=false
 companion=false
+radio=
 for option in "$@"; do
     case "$option" in
         --reference) reference=true ;;
         --companion) companion=true ;;
-        *) echo "usage: ./check [--reference] [--companion]" >&2; exit 2 ;;
+        --c606=?*) radio=$(realpath -e -- "${option#*=}") ;;
+        *) echo "usage: ./check [--reference] [--companion] [--c606=FILE.fit]" >&2; exit 2 ;;
     esac
 done
-if ! command -v blood > /dev/null || ! command -v bun > /dev/null; then
-    exec nix develop ../../..#blood -c ./check "$@"
-fi
+cd "$(dirname "$0")"
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -27,8 +31,13 @@ cd ../../..
 if $reference; then
     nix develop -c cargo t -E 'binary(blood)'
 fi
-if $companion; then
+if $companion || [[ -n $radio ]]; then
     packages/companion/exact --checkout-only
-    nix develop -c cargo test --locked --manifest-path packages/companion/data/Cargo.toml \
-        --lib sync_tests::blood -- --ignored
+    sync_test=(nix develop -c cargo test --locked --manifest-path packages/companion/data/Cargo.toml --lib)
+    if $companion; then
+        "${sync_test[@]}" sync_tests::blood::sync_a_blood_ride -- --exact --ignored
+    fi
+    if [[ -n $radio ]]; then
+        BLOOD_C606_FIT="$radio" "${sync_test[@]}" sync_tests::blood::sync_c606 -- --exact --ignored
+    fi
 fi

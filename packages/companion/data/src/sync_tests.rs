@@ -56,7 +56,7 @@ fn ride(id: &'static str, ride: u32, start: i64, fit: Vec<u8>) -> Ride {
 /// The bike computer's routes, as `packages/firmware/vana/src/app/phone.rs` serves them.
 #[derive(Default)]
 struct Bike {
-    simulator: Option<blood::Simulator>,
+    blood: Option<blood::Peer>,
     rides: Vec<Ride>,
     refuse_time: bool,
     heard: Vec<String>,
@@ -390,8 +390,8 @@ impl Phone {
                 let send = B64.decode(op["send"].as_str().unwrap()).unwrap();
                 let bike = &mut self.bike;
                 let served = bike.heard.len();
-                let frames = match &mut bike.simulator {
-                    Some(sim) => sim.exchange(&send),
+                let frames = match &mut bike.blood {
+                    Some(peer) => peer.exchange(op, &send),
                     None => device(&send, |plain| bike.serve(plain)),
                 };
                 let heard = self.bike.heard[served..].last().cloned().unwrap_or_default();
@@ -424,6 +424,9 @@ impl Phone {
                 self.ops.push(op.clone());
                 if !self.linked {
                     return failed("not connected");
+                }
+                if let Some(peer) = &mut self.bike.blood {
+                    peer.ack(op);
                 }
                 self.bike.acked = op["revision"].as_u64().map(|n| n as u32);
                 self.reply(json!({}))

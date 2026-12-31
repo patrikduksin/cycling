@@ -11,7 +11,7 @@ priv fn info() -> str needs { Board } {
 }
 
 priv fn status() -> str needs { Board } {
-    let uptime = Board.micros() / 1000
+    let uptime = uptime_us() / 1000
     let stack = Board.stack()
     let heap = Board.heap()
     let low = Board.low_heap()
@@ -75,7 +75,7 @@ priv fn fit(app: vana.app.App, product: Option<vana.fit.Product>, bulk: bool) ->
     let phase = app.summary().phase
     if phase != .Home && phase != .Done { return .{ status: "BUSY", data: "ride open" } }
     let .Some(profile) = product else { return .{ status: "ERROR", data: "product" } }
-    let start = Board.micros()
+    let start = uptime_us()
     let result = if bulk {
         let catalog = vana.card.inspect() catch { e => return .{ status: "ERROR", data: "card=$e" } }
         provide { vana.app.Bulk(catalog) } { try vana.app.check_fit(catalog.slots, profile) }
@@ -86,7 +86,7 @@ priv fn fit(app: vana.app.App, product: Option<vana.fit.Product>, bulk: bool) ->
     match result {
         .Ok((summary, checksum)) => {
             let crc32 = std.text.fmt_hex_u64(checksum.to_u64(), 8)
-            let elapsed = Board.micros() - start
+            let elapsed = uptime_us() - start
             .{ data: "bytes=${summary.size} crc=${summary.crc} crc32=$crc32 samples=${summary.samples} laps=${summary.laps} active_ms=${summary.active_ms} export_us=$elapsed" }
         },
         .Err(reason) => .{ status: "ERROR", data: "fit=$reason" },
@@ -134,7 +134,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         _ if std.text.starts_with(text, "WIFI ") => device.wifi.command(text, now),
         "BLE SCAN" | "VOLUME TRANSFER" if device.phone.active() => .{ status: "BUSY", data: "phone active" },
         _ if std.text.starts_with(text, "BLE ") => device.scan.command(text, now),
-        _ if std.text.starts_with(text, "PHONE ") => phone_command(mut device, Board.micros() / 1000, text),
+        _ if std.text.starts_with(text, "PHONE ") => phone_command(mut device, uptime_us() / 1000, text),
         "SETTINGS" => .{ data: "storage=${medium(device.app)} capacity=${device.app.capacity()} source=${device.settings.status} auto_pause=${device.app.automatic()} light=${device.app.light()} brightness=${device.settings.brightness} effective=${device.backlight} dim_secs=${device.settings.dim_secs} wheel_mm=${device.settings.wheel_mm}" },
         "ACTIVITY" => {
             let _ = device.app.input(now, .Wake)

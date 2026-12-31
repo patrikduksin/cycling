@@ -7,7 +7,6 @@
 #include "driver/ledc.h"
 #include "esp_attr.h"
 #include "esp_lcd_panel_io.h"
-#include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -104,11 +103,6 @@ void board_panel_close(void)
 void board_panel_wait(uint32_t ms)
 {
     vTaskDelay(pdMS_TO_TICKS(ms) + 1);
-}
-
-void board_delay_us(uint32_t us)
-{
-    esp_rom_delay_us(us);
 }
 
 uint32_t board_panel_command(uint32_t op, const uint8_t *data, size_t count)

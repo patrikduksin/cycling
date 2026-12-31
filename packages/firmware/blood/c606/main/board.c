@@ -6,9 +6,7 @@
 #include "driver/usb_serial_jtag.h"
 #include "esp_heap_caps.h"
 #include "esp_ota_ops.h"
-#include "esp_random.h"
 #include "esp_system.h"
-#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -23,11 +21,6 @@ uint32_t board_open(void)
 {
     usb_serial_jtag_driver_config_t config = {.rx_buffer_size = 2048, .tx_buffer_size = 2048};
     return usb_serial_jtag_driver_install(&config);
-}
-
-uint64_t board_micros(void)
-{
-    return esp_timer_get_time();
 }
 
 void board_wait(uint32_t ms)
@@ -88,11 +81,6 @@ uint32_t board_psram(void)
 uint32_t board_largest(void)
 {
     return heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-}
-
-uint32_t board_random(void)
-{
-    return esp_random();
 }
 
 int32_t board_read(uint8_t *out, size_t capacity)

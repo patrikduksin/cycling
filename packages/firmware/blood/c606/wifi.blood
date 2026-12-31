@@ -6,14 +6,14 @@ priv extern service Wifi {
     fn init() -> i32 = "board_wifi_init"
     fn ram() -> i32 = "board_wifi_ram"
     fn station() -> i32 = "board_wifi_station"
-    fn start() -> i32 = "board_wifi_start"
-    fn stop() -> i32 = "board_wifi_stop"
+    fn start() -> i32 = "esp_wifi_start"
+    fn stop() -> i32 = "esp_wifi_stop"
     fn events() -> u32 = "board_wifi_events"
     fn scan(dwell_ms: u32) -> i32 = "board_wifi_scan"
-    fn cancel() -> i32 = "board_wifi_cancel"
-    fn count(mut count: u16) -> i32 = "board_wifi_count"
+    fn cancel() -> i32 = "esp_wifi_scan_stop"
+    fn count(mut count: u16) -> i32 = "esp_wifi_scan_get_ap_num"
     fn read(mut channel: u8, mut rssi: i32, mut auth: u32) -> i32 = "board_wifi_read"
-    fn clear() -> i32 = "board_wifi_clear"
+    fn clear() -> i32 = "esp_wifi_clear_ap_list"
 }
 
 priv layer WifiObserver: vana.wifi.Radio needs { Wifi } {

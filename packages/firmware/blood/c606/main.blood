@@ -66,14 +66,14 @@ priv fn draw(mut device: Device, now: u64)
         device.backlight = level
     }
     if !capture && now < device.next_frame { return }
-    let start = Board.micros()
+    let start = uptime_us()
     if capture { vana.app.Capture.begin() }
     if device.panel == 0 {
         device.app.render(.Volatile) catch {
             vana.app.PanelError { row } => device.panel = 10000 + row
         }
     }
-    let end = Board.micros()
+    let end = uptime_us()
     if capture {
         vana.app.Capture.freeze()
         device.harness.submitted(start / 1000, end / 1000, device.panel == 0)
@@ -114,14 +114,14 @@ priv fn run_device(capture: bool, slots: u32, buttons: Buttons) -> u32 needs { B
             wifi: vana.wifi.Scan.new(),
             lines: vana.console.Lines.new(),
             transfer: vana.transfer.Session.new(),
-            link: vana.companion.Link.new(Board.micros() / 1000),
+            link: vana.companion.Link.new(uptime_us() / 1000),
             settings: vana.preferences.load(),
             harness: vana.harness.Harness.new(Board.random(), capture),
             ports, buttons, touch_ok, panel,
         }
         device.app.configure(device.settings)
         while true {
-            let now = Board.micros() / 1000
+            let now = uptime_us() / 1000
             pump_sensors(mut device, now)
             device.scan.poll(now)
             device.wifi.poll(now)
@@ -134,7 +134,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: Buttons) -> u32 needs { B
                 if button(device.buttons, id) is .Some(event) { drive(mut device, now, event) }
             }
             drive(mut device, now, .Tick)
-            let after_input = Board.micros() / 1000
+            let after_input = uptime_us() / 1000
             pump_phone(mut device, after_input)
             draw(mut device, after_input)
             Board.wait(if device.transfer.active() { 1 } else { 5 })

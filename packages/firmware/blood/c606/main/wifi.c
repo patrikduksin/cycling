@@ -49,11 +49,6 @@ int32_t board_wifi_init(void)
 
 int32_t board_wifi_ram(void) { return esp_wifi_set_storage(WIFI_STORAGE_RAM); }
 int32_t board_wifi_station(void) { return esp_wifi_set_mode(WIFI_MODE_STA); }
-int32_t board_wifi_start(void) { return esp_wifi_start(); }
-int32_t board_wifi_stop(void) { return esp_wifi_stop(); }
-int32_t board_wifi_cancel(void) { return esp_wifi_scan_stop(); }
-int32_t board_wifi_count(uint16_t *count) { return esp_wifi_scan_get_ap_num(count); }
-int32_t board_wifi_clear(void) { return esp_wifi_clear_ap_list(); }
 
 int32_t board_wifi_scan(uint32_t dwell_ms)
 {

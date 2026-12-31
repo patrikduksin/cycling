@@ -31,6 +31,6 @@ priv layer Card: vana.card.Blocks, vana.card.Mmc needs { Sdmmc, Board } {
         if !Sdmmc.status(mut r1) { fail .Io }
         r1
     }
-    fn micros() -> u64 { Board.micros() }
+    fn micros() -> u64 { uptime_us() }
     fn backoff(delay_us: u32) -> u32 { Sdmmc.backoff(delay_us) }
 }

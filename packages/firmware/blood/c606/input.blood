@@ -21,7 +21,7 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Sto
             return
         }
         if n == 0 {
-            let drained = Board.micros() / 1000
+            let drained = uptime_us() / 1000
             if device.link.poll(drained) is .Some(command) {
                 let sent = Board.command(command) == 1
                 device.link.submitted(drained, sent)

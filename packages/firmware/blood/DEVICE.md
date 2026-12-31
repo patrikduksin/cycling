@@ -11,6 +11,8 @@ The [build](build) uses the [community Xtensa port](https://github.com/adonm/blo
 of Blood 0.0.28. [Nix](../../../nix/blood-esp.nix) pins ESP-IDF 5.5.6,
 Espressif Clang 19.1.2, and GCC 14.2.0. Both profiles use Espressif's
 stock linker. Dev uses Blood `--opt 1` for Xtensa literal reach.
+ESP-IDF remaps build paths and omits compile timestamps. The image
+still identifies the Git revision and whether tracked files changed.
 
 The build reads [device.toml](../c606/device.toml). It caps both slots at
 the first owned range and checks the product, image digest, and ELF digest.

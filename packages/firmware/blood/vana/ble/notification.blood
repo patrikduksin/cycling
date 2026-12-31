@@ -27,13 +27,13 @@ pub fn Notification.append(mut n: Notification, fragment: [u8]) {
     }
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum Measurement {
     Heart(HeartRate),
     Csc { wheel: Option<(u32, u16)>, crank: Option<(u16, u16)> },
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub struct HeartRate {
     pub bpm: u16,
     pub contact: Option<bool> = .None,

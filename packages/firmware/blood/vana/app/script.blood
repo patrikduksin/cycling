@@ -2,6 +2,8 @@ namespace vana.app
 
 pub fn event(text: str) -> Option<Event> {
     match text {
+        "BLE CONNECT" => return .Some(.BleLink(true)),
+        "BLE DISCONNECT" | "BLE CANCEL" => return .Some(.BleLink(false)),
         "ACT" => return .Some(.Button(.Act)),
         "BACK" => return .Some(.Button(.Back)),
         "MOVE" => return .Some(.Button(.Move)),
@@ -24,6 +26,7 @@ pub fn event(text: str) -> Option<Event> {
         "AUTO OFF" => return .Some(.Automatic(false)),
         _ => {},
     }
+    if text.starts_with("BLE ") { return notification(text) }
     let parts = std.text.split_once(text, " ") catch { std.NotFound { .. } => return .None }
     if parts.before == "DOWN" {
         let pair = std.text.split_once(parts.after, " ") catch { std.NotFound { .. } => return .None }
@@ -67,4 +70,22 @@ pub fn motion_name(motion: vana.ride.Motion) -> str {
         .Unknown(.Gps) => "gps_unknown",
         .Unknown(.Wheel) => "wheel_unknown",
     }
+}
+
+priv fn notification(text: str) -> Option<Event> {
+    let (characteristic, at): (u16, u64) = if text.starts_with("BLE HR ") {
+        (0x2a37, 7)
+    } else if text.starts_with("BLE CSC ") {
+        (0x2a5b, 8)
+    } else { return .None }
+    let mtu = std.bytes.parse_u64(text, 10, mut at) ?? 0
+    if mtu > 65535 || at >= text.len() || text.byte(at) != 32 { return .None }
+    at += 1
+    let size = text.len() - at
+    if size % 2 != 0 { return .None }
+    let n = vana.ble.Notification.new(mtu.to_u16(), size / 2)?
+    let bytes: [u8; 60] = [0; 60]
+    let length = std.enc.hex_decode(text[at..text.len()], mut bytes) ?? 0
+    n.append(bytes[..length])
+    .Some(.Notification(n.finish(characteristic)?))
 }

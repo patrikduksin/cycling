@@ -26,7 +26,9 @@ priv fn ride_info(app: vana.app.App) -> str {
     let state = vana.app.phase_name(summary.phase)
     let motion = vana.app.motion_name(app.motion())
     let speed = if app.motion() is .Measured(_, mm_s) { "$mm_s" } else { "-" }
-    "state=$state slot=${app.used()} rides=${app.rides()} active_ms=${summary.active_ms} paused_ms=${summary.paused_ms} laps=${summary.laps} distance_mm=${summary.distance_mm} source=$motion speed_mm_s=$speed medium=${medium(app)}"
+    let heart = if app.heart() is .Some(bpm) { "$bpm" } else { "-" }
+    let cadence = if app.cadence() is .Some(rpm) { "$rpm" } else { "-" }
+    "state=$state slot=${app.used()} rides=${app.rides()} active_ms=${summary.active_ms} paused_ms=${summary.paused_ms} laps=${summary.laps} distance_mm=${summary.distance_mm} source=$motion speed_mm_s=$speed medium=${medium(app)} heart_bpm=$heart cadence_rpm=$cadence"
 }
 
 priv fn export(app: vana.app.App, text: str) -> vana.console.Reply needs { vana.app.Slots } {

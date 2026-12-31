@@ -9,6 +9,8 @@ pub enum Event {
     Course(bool),
     Workout(Option<vana.workout.Preset>),
     Speed(vana.ride.Motion),
+    BleLink(bool),
+    Notification(vana.ble.Measurement),
     Heart(u16),
     Cadence(u16),
     Power(u16),
@@ -90,8 +92,23 @@ pub fn App.error(app: App) -> Option<MediaError> { app.fault }
 pub fn App.automatic(app: App) -> bool { app.automatic }
 pub fn App.light(app: App) -> bool { app.light }
 pub fn App.battery(app: App) -> Option<u8> { app.battery }
-pub fn App.heart(app: App) -> Option<u16> { app.heart.at(app.last_ms) }
-pub fn App.cadence(app: App) -> Option<u16> { app.cadence.at(app.last_ms) }
+
+pub fn App.heart(app: App) -> Option<u16> {
+    if app.sensors.heart(app.last_ms) is .Some(bpm) { return .Some(bpm) }
+    app.heart.at(app.last_ms)
+}
+
+priv fn cadence_tenths(app: App) -> Option<u16> {
+    if app.sensors.cadence_tenths(app.last_ms) is .Some(rate) { return .Some(rate) }
+    let rpm = app.cadence.at(app.last_ms)?
+    .Some(rpm.saturating_mul(10))
+}
+
+pub fn App.cadence(app: App) -> Option<u16> {
+    let rate = cadence_tenths(app)?
+    .Some(((rate.to_u32() + 5) / 10).to_u16())
+}
+
 pub fn App.power(app: App) -> Option<u16> { app.power.at(app.last_ms) }
 
 pub fn App.nmea(mut app: App, now: u64, bytes: [u8]) {
@@ -134,6 +151,8 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
                 app.page = .Main
             }
         },
+        .BleLink(connected) => app.sensors.link(connected),
+        .Notification(value) => app.sensors.notify(now, value, app.wheel_mm),
         .Speed(motion) => app.sensors.measure(now, motion),
         .Heart(bpm) => app.heart = Gauge { value: .Some(bpm), measured_at: now },
         .Cadence(rpm) => app.cadence = Gauge { value: .Some(rpm), measured_at: now },
@@ -152,10 +171,10 @@ priv fn sample_now(app: App) -> vana.record.Sample {
     let point = vana.record.Sample {
         battery_percent: app.battery,
         heart_bpm: app.heart(),
+        cadence_tenths: cadence_tenths(app),
         power_watts: app.power(),
     }
     point.utc_ms = app.utc(app.last_ms)
-    if app.cadence() is .Some(rpm) { point.cadence_tenths = .Some(rpm.saturating_mul(10)) }
     if app.motion() is .Measured(_, speed) { point.speed_mm_s = .Some(speed) }
     if app.sensors.position(app.last_ms) is .Some(pos) { point.location_e7 = .Some((pos.lat_e7, pos.lon_e7)) }
     point

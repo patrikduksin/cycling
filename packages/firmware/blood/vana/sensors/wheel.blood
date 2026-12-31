@@ -2,13 +2,13 @@ namespace vana.sensors
 
 @derive(Copy)
 priv struct Revolution {
-    priv count: u16,
+    priv count: u32,
     priv ticks: u16,
     priv at: u64,
 }
 
-@derive(Copy)
 priv struct Wheel {
+    priv reading: Reading = Reading {},
     priv previous: Option<Revolution> = .None,
     priv speed: Option<u32> = .None,
     priv interval_ms: u64 = 0,
@@ -18,19 +18,22 @@ priv struct Wheel {
 
 /// Cumulative wrapping count and event time (1/1024 s) from one wheel sensor.
 pub fn Sensors.revolution(mut s: Sensors, now_ms: u64, count: u16, ticks: u16, wheel_mm: u16) {
-    let event = Revolution { count, ticks, at: now_ms }
-    let last = s.wheel_reading
-    let stopped = last.motion is .Measured(.Wheel, 0)
-    if now_ms.saturating_sub(last.at) > 1000 { s.wheel.dropout = true }
-    receive(mut s.wheel, event, wheel_mm.to_u64(), stopped)
-    let motion = wheel_motion(s.wheel, now_ms, wheel_mm.to_u64())
-    s.wheel_reading = Reading { at: now_ms, motion }
+    revolution(mut s.wheel, Revolution { count: count.to_u32(), ticks, at: now_ms }, wheel_mm, 65535)
 }
 
-priv fn receive(mut wheel: Wheel, event: Revolution, mm: u64, stopped: bool) {
+priv fn revolution(mut wheel: Wheel, event: Revolution, wheel_mm: u16, mask: u32) {
+    let last = wheel.reading
+    let stopped = last.motion is .Measured(.Wheel, 0)
+    if event.at.saturating_sub(last.at) > 1000 { wheel.dropout = true }
+    receive(mut wheel, event, wheel_mm.to_u64(), stopped, mask)
+    let motion = wheel_motion(wheel, event.at, wheel_mm.to_u64())
+    wheel.reading = Reading { at: event.at, motion }
+}
+
+priv fn receive(mut wheel: Wheel, event: Revolution, mm: u64, stopped: bool, mask: u32) {
     if wheel.previous is .Some(prev) {
         let dt = event.ticks.wrapping_sub(prev.ticks).to_u64()
-        let turns = event.count.wrapping_sub(prev.count).to_u64()
+        let turns = (event.count.wrapping_sub(prev.count) & mask).to_u64()
         if wheel.standing || event.at.saturating_sub(prev.at) > 60000 {
             wheel.standing = dt == 0 && turns == 0
             wheel.speed = if wheel.standing { .Some(0) } else { .None }

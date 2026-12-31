@@ -56,16 +56,22 @@ priv fn can_offer(device: Device, card: bool) -> bool {
 
 priv fn phone_command(mut device: Device, now: u64, text: str) -> vana.console.Reply
     needs { Board, Phone, vana.app.Slots, vana.card.Blocks, vana.phone.Peripheral } {
-    if text == "PHONE OPEN" || text == "PHONE OPEN CARD" {
-        let card = text == "PHONE OPEN CARD"
+    let selected: Option<str> = try std.text.strip_prefix(text, "PHONE OPEN CARD ")
+    let card = text == "PHONE OPEN CARD" || selected.is_some()
+    if text == "PHONE OPEN" || card {
+        if vana.app.Slots.capacity() == 0 { return .{ status: "UNAVAILABLE", data: "no transfer buffers" } }
         if device.phone.active() || !can_offer(device, card) {
             return .{ status: "BUSY", data: "finish recording and stop discovery or transfers" }
         }
         if card {
             let catalog = vana.card.inspect() catch { e => return .{ status: "ERROR", data: "card=$e" } }
             if catalog.open.is_some() { return .{ status: "BUSY", data: "open ride" } }
+            let choice: vana.phone.Selection = match selected {
+                .Some(id) => .Card(id.clone()),
+                .None => .Latest(.Bulk),
+            }
             let reply = provide { vana.app.Bulk(catalog) } {
-                device.phone.begin(now, catalog.slots, Board.random(), Board.random(), .Bulk)
+                device.phone.begin(now, catalog.slots, Board.random(), Board.random(), choice)
             }
             if device.phone.active() { device.phone_card = .Some(move catalog) }
             return reply

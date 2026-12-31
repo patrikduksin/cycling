@@ -3,6 +3,17 @@ namespace vana.phone
 @derive(Copy, Eq, Hash)
 pub enum Medium { Internal, Bulk }
 
+pub enum Selection { Latest(Medium), Card(str) }
+
+pub fn Selection.open(choice: Selection, slots: u32, seed: u32, recording: bool = false) -> Session
+    needs { vana.fit.Source } fails { vana.fit.Error } {
+    match choice {
+        .Latest(medium) => Session.latest(medium, slots, seed, recording)?,
+        .Card(_) if recording => Session.latest(.Bulk, slots, seed, true)?,
+        .Card(id) => Session.for_card(slots, seed, id)?,
+    }
+}
+
 /// The transport checks the session token or Bluetooth bond before routing.
 @derive(Copy, Eq)
 pub enum Access { Denied, Authorized, Paired }
@@ -54,8 +65,13 @@ pub fn Session.for_card(slots: u32, seed: u32, id: str) -> Session
     .{ medium: .Bulk, offer: .Ride(activity), seed, delivery: .Saved }
 }
 
-pub fn Session.id(s: Session) -> Option<str> {
+pub fn Session.activity(s: Session) -> Option<vana.fit.Activity> {
     let .Ride(activity) = s.offer else { return .None }
+    .Some(activity)
+}
+
+pub fn Session.id(s: Session) -> Option<str> {
+    let activity = s.activity()?
     let prefix = if s.medium == .Internal { "i" } else { "b" }
     .Some("$prefix${activity.first_slot()}-${activity.ride_id()}")
 }

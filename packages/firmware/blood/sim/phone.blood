@@ -7,10 +7,9 @@ priv layer Pipe: vana.phone.Channel needs { std.sys.Stdio } {
     }
 }
 
-priv fn phone(mut app: vana.app.App, medium: vana.phone.Medium, slots: u32, capacity: u32)
-    needs { vana.fit.Source, std.sys.Stdio } fails { vana.fit.Error, std.sys.IoError, Bad } {
-    let phase = app.summary().phase
-    let session = vana.phone.Session.latest(medium, slots, 1, phase != .Home && phase != .Done)?
+priv fn phone(mut app: vana.app.App, selected: vana.phone.Session, slots: u32, capacity: u32)
+    needs { vana.fit.Source, std.sys.Stdio } fails { std.sys.IoError, Bad } {
+    let session = selected
     let info = app.phone_snapshot(slots, capacity)
     let product = vana.fit.Product { name: "VANA C606", fit_id: 606 }
     let wire = vana.phone.Wire.new()

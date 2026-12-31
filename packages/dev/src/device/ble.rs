@@ -38,9 +38,9 @@ pub const USAGE: &str = "  ble-security STEP          refused | pair [--forget-f
                              (--piece N, --mtu N, --timeout S, --body, --keep, --adapters)
                              --usb-pair verifies a fresh RAM-only test peer over USB and
                              removes the temporary pairing afterwards
-  ble-http --usb-pair --companion [--card]
+  ble-http --usb-pair --companion [--card [id]]
                              One native sync pass over JSON lines on stdin and stdout.
-                             --card offers the latest closed eMMC ride (default RAM)";
+                             --card offers a closed eMMC ride by id or the latest (default RAM)";
 
 fn sync_service() -> Uuid {
     Uuid::parse_str(SYNC_SERVICE).expect("the sync service is a UUID")

@@ -176,6 +176,9 @@ fn sync_c606() {
     let card = std::env::var_os("BLOOD_C606_CARD").is_some_and(|s| s == "true");
     if card {
         command.arg("--card");
+        if let Some(id) = std::env::var_os("BLOOD_C606_ACTIVITY").filter(|s| !s.is_empty()) {
+            command.arg(id);
+        }
     }
     if let Some(mtu) = std::env::var_os("BLOOD_C606_MTU") {
         command.arg("--mtu").arg(mtu);

@@ -12,7 +12,21 @@ const CONFIRM: Duration = Duration::from_secs(3);
 
 pub(super) enum Mode {
     Http(Vec<Request>),
-    Companion { card: bool },
+    Companion(Offer),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Offer {
+    Ram,
+    Card,
+    Saved(u32, u32),
+}
+
+fn saved(id: &str) -> Option<Offer> {
+    let (slot, ride) = id.strip_prefix('b')?.split_once('-')?;
+    let slot: u32 = slot.parse().ok()?;
+    let ride: u32 = ride.parse().ok()?;
+    (ride != 0 && id == format!("b{slot}-{ride}")).then_some(Offer::Saved(slot, ride))
 }
 
 // Keep cleanup outside the deadline, even when it interrupts pairing.
@@ -28,11 +42,17 @@ pub(super) fn mode(args: &Args, http: &Http, companion: bool) -> Result<Mode> {
         return Err("--usb-pair requires a receive MTU of at least 23".into());
     }
     if companion {
-        let card = args.words == ["--card"];
-        if http.whole || (!card && !args.words.is_empty()) {
+        if http.whole {
             return Err("--companion takes requests only on stdin".into());
         }
-        return Ok(Mode::Companion { card });
+        return match args.words.as_slice() {
+            [] => Ok(Mode::Companion(Offer::Ram)),
+            [flag] if flag == "--card" => Ok(Mode::Companion(Offer::Card)),
+            [flag, id] if flag == "--card" => saved(id)
+                .map(Mode::Companion)
+                .ok_or_else(|| "expected a card activity id b<slot>-<ride>".into()),
+            _ => Err("--companion accepts only --card [id]".into()),
+        };
     }
     if args.words.iter().any(|word| word.starts_with("--")) {
         return Err("unsupported --usb-pair option".into());
@@ -49,7 +69,7 @@ pub(super) async fn run(
 ) -> Result<ExitCode> {
     let mut console = Console::open(port, "/dev/null".as_ref())?;
     let mut command = |line: &str, limit| console.command(line, limit);
-    let companion = matches!(mode, Mode::Companion { .. });
+    let companion = matches!(mode, Mode::Companion(_));
     let mut window = Window::default();
     let work = exchange(session, adapter, &mut command, http, mode, &mut window);
     let mut result = if companion {
@@ -97,8 +117,11 @@ async fn exchange(
     mode: Mode,
     window: &mut Window,
 ) -> Result<ExitCode> {
-    let card = matches!(mode, Mode::Companion { card: true });
-    let address = open_phone(command, &mut window.close, card).await?;
+    let offer = match mode {
+        Mode::Companion(offer) => offer,
+        Mode::Http(_) => Offer::Ram,
+    };
+    let address = open_phone(command, &mut window.close, offer).await?;
     let peer = discover(adapter, DISCOVERY, Some(address))
         .await
         .map_err(|_| "could not discover the USB peer advertising VANA")?;
@@ -169,13 +192,13 @@ fn authenticated(security: Option<Security>) -> bool {
     security.is_some_and(|s| s.level >= SecurityLevel::High && s.key_size == 16)
 }
 
-async fn open_phone(command: &mut Command<'_>, close: &mut bool, card: bool) -> Result<Address> {
+async fn open_phone(command: &mut Command<'_>, close: &mut bool, offer: Offer) -> Result<Address> {
     // A lost reply can still mean OPEN took effect. Only an explicit refusal rules it out.
     *close = true;
-    let begin = if card {
-        "PHONE OPEN CARD"
-    } else {
-        "PHONE OPEN"
+    let begin = match offer {
+        Offer::Ram => "PHONE OPEN",
+        Offer::Card => "PHONE OPEN CARD",
+        Offer::Saved(slot, ride) => &format!("PHONE OPEN CARD b{slot}-{ride}"),
     };
     let reply = command(begin, READY).map_err(|_| "USB PHONE OPEN failed")?;
     let reply = match reply.status.as_str() {
@@ -309,12 +332,26 @@ mod tests {
         assert!(parse(&["GET", "/"], 23, false).is_ok());
         assert!(matches!(
             parse(&[], 23, true),
-            Ok(Mode::Companion { card: false })
+            Ok(Mode::Companion(Offer::Ram))
         ));
         assert!(matches!(
             parse(&["--card"], 23, true),
-            Ok(Mode::Companion { card: true })
+            Ok(Mode::Companion(Offer::Card))
         ));
+        assert!(matches!(
+            parse(&["--card", "b7-3"], 23, true),
+            Ok(Mode::Companion(Offer::Saved(7, 3)))
+        ));
+        for id in [
+            "b7-0",
+            "b07-3",
+            "b7-3\nRESTART",
+            "i7-3",
+            "b4294967296-3",
+            "",
+        ] {
+            assert!(parse(&["--card", id], 512, true).is_err());
+        }
         assert!(parse(&["--card", "GET", "/"], 23, false).is_err());
         assert!(parse(&["--card", "--card"], 23, true).is_err());
         assert!(parse(&[], 22, true).is_err());
@@ -346,13 +383,23 @@ mod tests {
                     Ok(reply("OK", data))
                 },
                 &mut close,
-                true
+                Offer::Card
             )
             .await
             .unwrap(),
             ADDRESS
         );
         assert!(close);
+        open_phone(
+            &mut |line, _| {
+                assert_eq!(line, "PHONE OPEN CARD b7-3");
+                Ok(reply("OK", data))
+            },
+            &mut close,
+            Offer::Saved(7, 3),
+        )
+        .await
+        .unwrap();
         let mut steps = [
             ("PHONE OPEN", "ACCEPTED", ""),
             ("PHONE PEER", "BUSY", ""),
@@ -366,7 +413,7 @@ mod tests {
                 Ok(reply(status, data))
             },
             &mut close,
-            false,
+            Offer::Ram,
         )
         .await
         .unwrap();
@@ -380,7 +427,7 @@ mod tests {
             "peer=c102030405gg",
             "peer=c10203040506 extra",
         ] {
-            let error = open_phone(&mut |_, _| Ok(reply("OK", invalid)), &mut close, false)
+            let error = open_phone(&mut |_, _| Ok(reply("OK", invalid)), &mut close, Offer::Ram)
                 .await
                 .unwrap_err();
             assert!(close);
@@ -393,14 +440,14 @@ mod tests {
         for status in ["BUSY", "UNKNOWN", "INVALID"] {
             let mut close = false;
             assert!(
-                open_phone(&mut |_, _| Ok(reply(status, "")), &mut close, false)
+                open_phone(&mut |_, _| Ok(reply(status, "")), &mut close, Offer::Ram)
                     .await
                     .is_err()
             );
             assert!(!close);
         }
         let mut close = false;
-        let lost = open_phone(&mut |_, _| Err("private".into()), &mut close, false).await;
+        let lost = open_phone(&mut |_, _| Err("private".into()), &mut close, Offer::Ram).await;
         assert!(close);
         let result = cleanup_error(lost.map(|_| ExitCode::SUCCESS), "close failed");
         assert_eq!(result.unwrap_err(), "USB PHONE OPEN failed; close failed");

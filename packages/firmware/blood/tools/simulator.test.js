@@ -152,6 +152,35 @@ test('a saved card exports the recovered ride even with damage to an older ride'
   }
 })
 
+test('one historical card ride is visible and a stale id never selects the latest', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vana-history-'))
+  try {
+    const raw = join(dir, 'rides.bin')
+    const latest = join(dir, 'latest.fit')
+    const chosen = join(dir, 'chosen.fit')
+    await replay('card', '--card', '@demo', '--save', raw, '--fit', latest)
+    const selected = fromStdin('', '--load', raw, '--activity', 'b7-3', '--fit', chosen)
+    expect(selected.exitCode).toBe(0)
+    expect(await Bun.file(chosen).bytes()).toEqual(await Bun.file(latest).bytes())
+    const stale = join(dir, 'stale.fit')
+    expect(fromStdin('', '--load', raw, '--activity', 'b7-2', '--fit', stale).exitCode).not.toBe(0)
+    expect(await Bun.file(stale).exists()).toBe(false)
+    for (const args of [['scenarios/card.trace', '--card', '@demo'], ['/dev/null', '--load', raw]]) {
+      await withPhone([process.env.BLOOD_SIM, ...args, '--activity', 'b3-2'], async request => {
+        const { activities } = await (await request('/api/activities')).json()
+        expect(activities).toHaveLength(1)
+        expect(activities[0]).toMatchObject({ id: 'b3-2', medium: 'bulk', samples: 2, unsaved: false })
+        expect((await request('/api/activities/b7-3.fit')).status).toBe(404)
+        const fit = await request('/api/activities/b3-2.fit?start=1700000000')
+        expect(fit.status).toBe(200)
+        expect(fit.headers.has('X-Receipt')).toBe(false)
+      })
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('phone status distinguishes an empty journal, a busy recorder and a finished card ride', async () => {
   const sim = process.env.BLOOD_SIM
   await withPhone([sim, '/dev/null'], async request => {

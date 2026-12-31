@@ -9,18 +9,21 @@ reference=false
 companion=false
 radio=
 card=false
+activity=
 for option in "$@"; do
     case "$option" in
         --reference) reference=true ;;
         --companion) companion=true ;;
+        --activity=?*) activity=${option#*=} ;;
         --c606=?*|--c606-card=?*)
             if [[ -n $radio ]]; then echo 'select one hardware test' >&2; exit 2; fi
             radio=$(realpath -e -- "${option#*=}")
             if [[ $option == --c606-card=* ]]; then card=true; fi
             ;;
-        *) echo "usage: ./check [--reference] [--companion] [--c606=FILE.fit | --c606-card=FILE.fit]" >&2; exit 2 ;;
+        *) echo "usage: ./check [--reference] [--companion] [--c606=FILE.fit | --c606-card=FILE.fit [--activity=ID]]" >&2; exit 2 ;;
     esac
 done
+if [[ -n $activity ]] && ! $card; then echo '--activity needs --c606-card' >&2; exit 2; fi
 cd "$(dirname "$0")"
 
 work=$(mktemp -d)
@@ -43,6 +46,7 @@ if $companion || [[ -n $radio ]]; then
         "${sync_test[@]}" sync_tests::blood::sync_a_blood_ride -- --exact --ignored
     fi
     if [[ -n $radio ]]; then
-        BLOOD_C606_FIT="$radio" BLOOD_C606_CARD="$card" "${sync_test[@]}" sync_tests::blood::sync_c606 -- --exact --ignored
+        BLOOD_C606_FIT="$radio" BLOOD_C606_CARD="$card" BLOOD_C606_ACTIVITY="$activity" \
+            "${sync_test[@]}" sync_tests::blood::sync_c606 -- --exact --ignored
     fi
 fi

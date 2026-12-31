@@ -67,10 +67,10 @@ priv fn Sync.reply(s: Sync, status: str) -> vana.console.Reply {
 }
 
 /// Keep the offered journal stable for the lifetime of this USB-approved session.
-pub fn Sync.begin(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32, medium: Medium = .Internal)
+pub fn Sync.begin(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32, choice: Selection = .Latest(.Internal))
     -> vana.console.Reply needs { vana.fit.Source } {
     if s.stage != .Idle { return s.reply("BUSY") }
-    let session = Session.latest(medium, slots, seed) catch {
+    let session = choice.open(slots, seed) catch {
         e => return .{ status: "ERROR", data: "journal=$e" }
     }
     if session.offer == .Empty { return .{ status: "INVALID", data: "no ride" } }

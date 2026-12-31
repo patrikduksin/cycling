@@ -2,6 +2,8 @@
 //! client cannot raise the link's security on its own. Each report carries
 //! the link's key size: 0 means unencrypted.
 
+mod usb_pair;
+
 use std::future::Future;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -23,6 +25,7 @@ const PAIR: Duration = Duration::from_secs(40);
 const LEAVE: Duration = Duration::from_secs(5);
 const REMINDER: Duration = Duration::from_secs(45);
 const PHONE_FRAME: usize = 256;
+const HTTP_MTU: u16 = 512;
 const METHODS: &[&str] = &["GET", "HEAD", "PUT", "POST", "DELETE", "OPTIONS"];
 const CHARACTERISTICS: &[(&str, &str)] = &[("0002", "psm"), ("0003", "revision"), ("0004", "ack")];
 
@@ -31,7 +34,9 @@ pub const USAGE: &str = "  ble-security STEP          refused | pair [--forget-f
                              --address-type random|public)
   ble-http METHOD PATH [BODY|@FILE]...
                              HTTP over the bonded, encrypted L2CAP channel as the phone sends it
-                             (--piece N, --mtu N, --timeout S, --body, --keep, --adapters)";
+                             (--piece N, --mtu N, --timeout S, --body, --keep, --adapters)
+                             --usb-pair verifies a fresh RAM-only test peer over USB and
+                             removes the temporary pairing afterwards";
 
 fn sync_service() -> Uuid {
     Uuid::parse_str(SYNC_SERVICE).expect("the sync service is a UUID")
@@ -65,10 +70,10 @@ async fn peer(adapter: &Adapter, args: &mut Args, limit: Duration) -> Result<(Pe
             .map_err(|_| format!("{address} is not a Bluetooth address"))?;
         return Ok((Peer { address, kind }, "address"));
     }
-    Ok((discover(adapter, limit).await?, "service"))
+    Ok((discover(adapter, limit, None).await?, "service"))
 }
 
-async fn discover(adapter: &Adapter, limit: Duration) -> Result<Peer> {
+async fn discover(adapter: &Adapter, limit: Duration, target: Option<Address>) -> Result<Peer> {
     let service = sync_service();
     let filter = bluer::DiscoveryFilter {
         transport: bluer::DiscoveryTransport::Le,
@@ -90,6 +95,9 @@ async fn discover(adapter: &Adapter, limit: Duration) -> Result<Peer> {
         async {
             loop {
                 for address in adapter.device_addresses().await.unwrap_or_default() {
+                    if target.is_some_and(|target| target != address) {
+                        continue;
+                    }
                     let Ok(device) = adapter.device(address) else {
                         continue;
                     };
@@ -488,7 +496,7 @@ async fn security(mut args: Args) -> Result<ExitCode> {
         json!({"step": step, "device": peer.address.to_string(), "service": SYNC_SERVICE});
     if forget_first {
         report["forgot"] = json!(adapter.remove_device(peer.address).await.is_ok());
-        peer = discover(&adapter, DISCOVERY).await?;
+        peer = discover(&adapter, DISCOVERY, None).await?;
     }
     if step == "pair" {
         let paired = pair(&session, &adapter, peer).await?;
@@ -528,7 +536,9 @@ async fn security(mut args: Args) -> Result<ExitCode> {
     })
 }
 
-fn requests(words: &[String]) -> Result<Vec<(String, String, Vec<u8>)>> {
+type Request = (String, String, Vec<u8>);
+
+fn requests(words: &[String]) -> Result<Vec<Request>> {
     let mut found = Vec::new();
     let mut words = words.iter().peekable();
     while let Some(method) = words.next() {
@@ -664,15 +674,33 @@ fn number<T: std::str::FromStr>(args: &mut Args, name: &str, default: T) -> Resu
         .map(|value| value.unwrap_or(default))
 }
 
-async fn http(mut args: Args) -> Result<ExitCode> {
-    if args.take_flag("adapters") {
+struct Http {
+    piece: usize,
+    mtu: u16,
+    reply: Duration,
+    whole: bool,
+}
+
+async fn http(
+    mut args: Args,
+    paths: &Paths,
+    lock: &usb::DeviceLock,
+    port: Option<&str>,
+) -> Result<ExitCode> {
+    let usb_pair = args.take_flag("usb-pair");
+    if !usb_pair && args.take_flag("adapters") {
         say(adapters());
         return Ok(ExitCode::SUCCESS);
     }
-    let piece = number(&mut args, "piece", 48usize)?.max(1);
-    let mtu = number(&mut args, "mtu", 512u16)?;
-    let reply = Duration::from_secs_f64(number(&mut args, "timeout", 20.0f64)?.max(0.1));
-    let whole = args.take_flag("body");
+    let http = Http {
+        piece: number(&mut args, "piece", 48usize)?.max(1),
+        mtu: number(&mut args, "mtu", HTTP_MTU)?,
+        reply: Duration::from_secs_f64(number(&mut args, "timeout", 20.0f64)?.max(0.1)),
+        whole: args.take_flag("body"),
+    };
+    if usb_pair {
+        usb_pair::validate(&args, http.mtu)?;
+    }
     let keep = args.take_flag("keep");
     let session = bluer::Session::new()
         .await
@@ -685,23 +713,41 @@ async fn http(mut args: Args) -> Result<ExitCode> {
         .set_powered(true)
         .await
         .map_err(|e| format!("{}: {e}", adapter.name()))?;
+    if usb_pair {
+        let requests = requests(&args.rest()?)?;
+        let port = lock.port(port, paths)?;
+        return usb_pair::run(&session, &adapter, &port, http, &requests).await;
+    }
     let (peer, found_by) = peer(&adapter, &mut args, Duration::from_secs(15)).await?;
     let requests = requests(&args.rest()?)?;
     let _agent = agent(&session).await?;
     let started = Instant::now();
-    let opened = open(peer, SecurityLevel::High, PSM, 0, Some(mtu)).await?;
+    let opened = open(peer, SecurityLevel::High, PSM, 0, Some(http.mtu)).await?;
     say(
         json!({"device": peer.address.to_string(), "found_by": found_by, "connect_ms": started.elapsed().as_millis()}),
     );
+    let code = send(opened, http, &requests, say).await;
+    if !keep {
+        say(json!({ "left": leave(&adapter, peer).await }));
+    }
+    Ok(code)
+}
+
+async fn send(
+    opened: SeqPacket,
+    http: Http,
+    requests: &[Request],
+    mut emit: impl FnMut(Value),
+) -> ExitCode {
     let mut channel = Channel {
         channel: opened,
         stream: Vec::new(),
         sent: 0,
         received: 0,
-        reply,
+        reply: http.reply,
     };
     let mut code = ExitCode::SUCCESS;
-    for (method, path, body) in &requests {
+    for (method, path, body) in requests {
         let mut report = json!({ "request": format!("{method} {path}") });
         if !body.is_empty() {
             report["request_body_bytes"] = json!(body.len());
@@ -709,14 +755,14 @@ async fn http(mut args: Args) -> Result<ExitCode> {
         let frames =
             |channel: &Channel| json!({"sent": channel.sent, "received": channel.received});
         let (response, sdus, took) = match channel
-            .exchange(&request_bytes(method, path, body), piece)
+            .exchange(&request_bytes(method, path, body), http.piece)
             .await
         {
             Ok(exchanged) => exchanged,
             Err(error) => {
                 report["error"] = json!(error);
                 report["frames"] = frames(&channel);
-                say(report);
+                emit(report);
                 code = ExitCode::FAILURE;
                 break;
             }
@@ -735,27 +781,23 @@ async fn http(mut args: Args) -> Result<ExitCode> {
         report["body_sha256"] = json!(hex(&Sha256::digest(body)));
         report["ms"] = json!(took.as_millis());
         report["frames"] = frames(&channel);
-        if whole || body.len() <= 600 {
+        if http.whole || body.len() <= 600 {
             report["body"] = json!(String::from_utf8_lossy(body));
         }
-        say(report);
+        emit(report);
     }
-    drop(channel);
-    if !keep {
-        say(json!({ "left": leave(&adapter, peer).await }));
-    }
-    Ok(code)
+    code
 }
 
-pub fn run(paths: &Paths, op: &str, args: Args) -> Result<ExitCode> {
-    let _lock = usb::DeviceLock::acquire(paths)?;
+pub fn run(paths: &Paths, op: &str, args: Args, port: Option<&str>) -> Result<ExitCode> {
+    let lock = usb::DeviceLock::acquire(paths)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("tokio: {e}"))?;
     match op {
         "ble-security" => runtime.block_on(security(args)),
-        _ => runtime.block_on(http(args)),
+        _ => runtime.block_on(http(args, paths, &lock, port)),
     }
 }
 

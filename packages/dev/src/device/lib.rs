@@ -302,7 +302,7 @@ fn local(paths: &Paths, op: &str, args: &[String]) -> Result<ExitCode> {
         return ops::run(paths, op, args, port, device.as_deref());
     }
     match op {
-        "ble-http" | "ble-security" => return ble::run(paths, op, args),
+        "ble-http" | "ble-security" => return ble::run(paths, op, args, port.as_deref()),
         "backtrace" => {
             let elf = args.take_value("elf")?.map(PathBuf::from);
             let logs: Vec<PathBuf> = args.rest()?.into_iter().map(PathBuf::from).collect();

@@ -76,7 +76,7 @@ priv fn draw_profile_chart(t: vana.workout.View, theme: Theme, light: bool, band
     let now_x = 12 + std.num.min(span * t.total_progress.to_u32() / 1000, span - 2)
     for i in 0u32..count {
         let packed = t.bars[i.to_u64()]
-        let bar_h = std.num.max(std.num.min((packed & 31).to_u32() * chart_h / 30, chart_h), 3u32)
+        let bar_h = std.num.clamp((packed & 31).to_u32() * chart_h / 30, 3u32, chart_h)
         let bx = 12 + i * 9
         let base = zone_color(packed >> 5, theme, light)
         let col = if t.status == .Done || bx + 4 < now_x { mix565(base, theme.bg, 5) } else { base }

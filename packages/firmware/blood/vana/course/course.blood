@@ -125,10 +125,8 @@ priv fn nearest(course: Course, here: Point, gap: bool) -> (Vertex, f32, bool) {
     if course.here is .Some(prev) && !gap && distance(prev, here) >= 2.0 {
         motion = delta(prev, here)
     }
-    // Prefer a nearby pass within the displacement plus one off-course margin.
-    // Keep the whole route available for joining mid-course or after a gap.
     let last = course.matched.along
-    let reach = distance(course.matched.at, here) + OFF_M
+    let continuity_limit = distance(course.matched.at, here) + OFF_M
     let best = course.line[0]
     let best_local = false
     let squared: f32 = 0.0
@@ -143,7 +141,7 @@ priv fn nearest(course: Course, here: Point, gap: bool) -> (Vertex, f32, bool) {
         let error = dot(diff, diff)
         let along = a.along + (b.along - a.along) * t
         let change = (along - last).abs()
-        let local = error <= OFF_M * OFF_M && change <= reach
+        let local = error <= OFF_M * OFF_M && change <= continuity_limit
         let reverse = dot(motion, d) < 0.0
         let better = if local != best_local { local }
             else if (error - squared).abs() > 0.0001 { error < squared }

@@ -48,8 +48,9 @@ priv layer PausedJournal: vana.fit.Source {
     }
 }
 
-priv layer TornJournal(broken: bool): vana.fit.Source {
+priv layer TornJournal(broken: bool, limit: u32): vana.fit.Source {
     fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        if index >= limit { fail .Read }
         match index {
             4 => list_event(.Start, 9, 0, 0),
             5 => fail .Torn,
@@ -113,8 +114,11 @@ priv layer HourJournal: vana.fit.Source {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn scan_zero_alloc(activity: vana.fit.Activity) -> RideInfo needs { vana.fit.Source } fails { vana.fit.Error } {
-    scan(activity)?
+priv fn scan_zero_alloc(session: Session) -> RideInfo needs { vana.fit.Source } fails { vana.fit.Error } {
+    let index = indexer(session)
+    let .Ride(activity) = session.offer else { fail .BadEntry }
+    while !scan(mut index, activity, 7)? {}
+    index.info
 }
 
 @derive(Copy, Eq)
@@ -198,6 +202,9 @@ test "dated paused ride matches Rust GET /api/activities fields and pause semant
         let json = session.activities()?
         let expected = "{\"indexing\":false,\"activities\":[{\"id\":\"i10-3\",\"ride\":3,\"medium\":\"internal\",\"start\":1789000000,\"duration_s\":8,\"distance_m\":59,\"samples\":8,\"gps\":true,\"power\":true,\"heart\":true,\"end\":\"saved\",\"unsaved\":true}]}"
         assert json == expected
+        let index = indexer(session)
+        for _ in 0..5 { assert step_index(mut index, 1)? == .None }
+        assert step_index(mut index, 1)? == .Some(expected)
         let decoded = std.json.decode<ActivitiesResponse>(json)?
         assert !decoded.indexing && decoded.activities.len() == 1
         let item = decoded.activities[0]
@@ -210,8 +217,7 @@ test "dated paused ride matches Rust GET /api/activities fields and pause semant
 test "one hour ride scans with zero heap allocations and no full file buffering" {
     provide { HourJournal } {
         let session = Session.latest(.Bulk, 902, 1)?
-        let assert .Ride(activity) = session.offer
-        let info = scan_zero_alloc(activity)?
+        let info = scan_zero_alloc(session)?
         assert info.samples == 3600 && info.active_ms == 3600000 && info.distance_mm == .Some(28800000)
         assert info.start_utc_ms == .Some(LIST_T0) && info.gps && info.power && info.heart && info.end == .Saved
         let expected = "{\"indexing\":false,\"activities\":[{\"id\":\"b0-5\",\"ride\":5,\"medium\":\"bulk\",\"start\":1789000000,\"duration_s\":3600,\"distance_m\":28800,\"samples\":3600,\"gps\":true,\"power\":true,\"heart\":true,\"end\":\"saved\",\"unsaved\":false}]}"
@@ -240,12 +246,17 @@ test "undated recovered ride emits null time and distance and tracks receipt sta
 }
 
 test "bulk full ride skips valid interior torn slot, keeps zero distance and skips invalid early utc" {
-    provide { TornJournal(false) } {
+    provide { TornJournal(false, 8) } {
         let session = Session.latest(.Bulk, 8, 7)?
         let expected = "{\"indexing\":false,\"activities\":[{\"id\":\"b4-9\",\"ride\":9,\"medium\":\"bulk\",\"start\":1789000000,\"duration_s\":2,\"distance_m\":0,\"samples\":2,\"gps\":false,\"power\":false,\"heart\":true,\"end\":\"full\",\"unsaved\":false}]}"
         assert session.activities()? == expected
+        let index = indexer(session)
+        provide { TornJournal(false, 4) } { assert step_index(mut index, 0)? == .None }
+        provide { TornJournal(false, 6) } { assert step_index(mut index, 2)? == .None }
+        provide { TornJournal(false, 7) } { assert step_index(mut index, 1)? == .None }
+        assert step_index(mut index, 1)? == .Some(expected)
     }
-    provide { TornJournal(true) } {
+    provide { TornJournal(true, 7) } {
         let session = Session.latest(.Bulk, 7, 7)?
         assert (try session.activities()) == .Err(.BadEntry)
     }
@@ -286,5 +297,14 @@ test "damaged sequence, timing, pause rules and changed window boundaries fail" 
     }
     provide { DamagedJournal(.IoError) } {
         assert (try session.activities()) == .Err(.Read)
+    }
+}
+
+test "empty and busy listings resolve without reading the journal" {
+    provide { TornJournal(false, 0) } {
+        let empty = indexer(Session.latest(.Bulk, 0, 1)?)
+        assert step_index(mut empty, 0)? == .Some("{\"indexing\":false,\"activities\":[]}")
+        let busy = indexer(Session.latest(.Bulk, 8, 1, true)?)
+        assert (try step_index(mut busy, 0)) == .Err(.BadEntry)
     }
 }

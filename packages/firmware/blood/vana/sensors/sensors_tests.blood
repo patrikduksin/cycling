@@ -179,3 +179,61 @@ test "subsecond fixes do not crowd out the position baseline" {
     sentence(mut s, 2000, "GPGGA,000002,0000.006,N,00000.0,E,1,09,1")
     assert s.motion(2000) == .Measured(.Gps, 5565)
 }
+
+test "repeated BLE crank events during a coast cannot manufacture cadence after tick wrap" {
+    let s = Sensors.new()
+    s.link(true)
+    s.notify(0, .Csc { wheel: .None, crank: .Some((1, 1024)) }, 2136)
+    assert s.cadence_tenths(0) is .None
+    s.notify(1000, .Csc { wheel: .None, crank: .Some((2, 2048)) }, 2136)
+    assert s.cadence_tenths(1000) == .Some(600)
+    for step in 1..=12 {
+        let now = 1000 + step * 5000
+        s.notify(now, .Csc { wheel: .None, crank: .Some((2, 2048)) }, 2136)
+    }
+    assert s.cadence_tenths(61000) is .None
+    // 64.5 s after the last real crank event: 16-bit 1/1024 s ticks wrapped by +512.
+    s.notify(65500, .Csc { wheel: .None, crank: .Some((3, 2560)) }, 2136)
+    assert s.cadence_tenths(65500) is .None
+    s.notify(66500, .Csc { wheel: .None, crank: .Some((4, 3584)) }, 2136)
+    assert s.cadence_tenths(66500) == .Some(600)
+}
+
+test "BLE crank short tick wraps and disconnect reset still work" {
+    let s = Sensors.new()
+    s.link(true)
+    s.notify(0, .Csc { wheel: .None, crank: .Some((65535, 65024)) }, 2136)
+    assert s.cadence_tenths(0) is .None
+    s.notify(1000, .Csc { wheel: .None, crank: .Some((0, 512)) }, 2136)
+    assert s.cadence_tenths(1000) == .Some(600)
+    s.notify(2000, .Csc { wheel: .None, crank: .Some((0, 512)) }, 2136)
+    s.notify(3000, .Csc { wheel: .None, crank: .Some((1, 1536)) }, 2136)
+    assert s.cadence_tenths(3000) == .Some(600)
+    s.link(false)
+    assert s.cadence_tenths(3000) is .None
+    s.notify(3500, .Csc { wheel: .None, crank: .Some((2, 2560)) }, 2136)
+    assert s.cadence_tenths(3500) is .None
+    s.link(true)
+    s.notify(4000, .Csc { wheel: .None, crank: .Some((2, 2560)) }, 2136)
+    assert s.cadence_tenths(4000) is .None
+    s.notify(5000, .Csc { wheel: .None, crank: .Some((3, 3584)) }, 2136)
+    assert s.cadence_tenths(5000) == .Some(600)
+}
+
+test "repeated BLE wheel events during a stop cannot manufacture speed after tick wrap" {
+    let s = Sensors.new()
+    s.link(true)
+    s.notify(0, .Csc { wheel: .Some((1, 1024)), crank: .None }, 2136)
+    assert s.motion(0) == .Unknown(.Wheel)
+    s.notify(1000, .Csc { wheel: .Some((2, 2048)), crank: .None }, 2136)
+    assert s.motion(1000) == .Measured(.Wheel, 2136)
+    for step in 1..=12 {
+        let now = 1000 + step * 5000
+        s.notify(now, .Csc { wheel: .Some((2, 2048)), crank: .None }, 2136)
+    }
+    assert s.motion(61000) == .Measured(.Wheel, 0)
+    s.notify(65500, .Csc { wheel: .Some((3, 2560)), crank: .None }, 2136)
+    assert s.motion(65500) == .Unknown(.Wheel)
+    s.notify(66500, .Csc { wheel: .Some((4, 3584)), crank: .None }, 2136)
+    assert s.motion(66500) == .Measured(.Wheel, 2136)
+}

@@ -27,11 +27,14 @@ pub fn Sensors.notify(mut s: Sensors, now: u64, measurement: vana.ble.Measuremen
     }
 }
 
-// Each crank event replaces the baseline, but only a plausible rate refreshes the gauge.
+// Repeated crank events leave the baseline intact; only a plausible rate refreshes the gauge.
 priv fn pedal(mut link: Ble, now: u64, count: u16, ticks: u16) {
-    let previous = link.crank
+    let .Some((last, time, at)) = link.crank else {
+        link.crank = .Some((count, ticks, now))
+        return
+    }
+    if count == last && ticks == time { return }
     link.crank = .Some((count, ticks, now))
-    let .Some((last, time, at)) = previous else { return }
     let dt = ticks.wrapping_sub(time).to_u64()
     if now.saturating_sub(at) > 10000 || dt == 0 || dt > 10240 { return }
     let tenths = count.wrapping_sub(last).to_u64() * 60 * 1024 * 10 / dt

@@ -21,10 +21,10 @@ test "set overflow cannot hide a supported service" {
 }
 
 priv layer Starting: Radio {
-    fn scan(_ms: u32) -> i32 { 1 }
-    fn next(mut _out: [u8]) -> i32 { -3 }
+    fn scan(_ms: u32) -> Start { .Pending }
+    fn next(mut _out: [u8]) -> Report { .Failed(-3) }
     fn drops() -> u32 { 0 }
-    fn stop() -> i32 { -1 }
+    fn stop() -> bool { false }
 }
 
 test "cancel during sync cannot start a scan later, and sync has a deadline" {
@@ -40,7 +40,7 @@ test "cancel during sync cannot start a scan later, and sync has a deadline" {
         s.poll(4999)
         assert s.phase == .Starting
         s.poll(5000)
-        assert s.phase == .Failed
+        assert s.phase == .Failed(.Start)
     }
 }
 
@@ -53,7 +53,7 @@ test "a full queue drains before completion and a new scan clears its snapshot" 
         Producer.complete()
         for i in 1..=4 {
             s.poll(5000 + i)
-            assert s.reports.to_u64() == i * 4 && s.phase == .Scanning
+            assert s.reports.to_u64() == i * 4 && s.active()
         }
         s.poll(5005)
         let reply = s.command("BLE STATUS", 5006)
@@ -63,5 +63,64 @@ test "a full queue drains before completion and a new scan clears its snapshot" 
         s.poll(11010)
         assert s.phase == .Done
         assert s.command("BLE SCAN", 11011).status == "OK"
+    }
+}
+
+test "cancel snapshots drops and an immediate restart discards unread reports" {
+    provide { Bench } {
+        let s = Scan.new()
+        assert s.command("BLE SCAN", 0).status == "OK"
+        Producer.burst()
+        Producer.burst()
+        let cancelled = s.command("BLE CANCEL", 1)
+        assert cancelled.data.contains("passive=cancelled reports=0 dropped=4")
+        assert s.command("BLE SCAN", 1).status == "OK"
+        s.poll(1)
+        assert s.command("BLE STATUS", 1).data.contains("passive=scanning reports=0 dropped=0")
+        Producer.burst()
+        s.poll(2)
+        assert s.command("BLE STATUS", 2).data.contains("passive=scanning reports=4 dropped=0")
+    }
+}
+
+test "drain timeout keeps the last counts and permits an immediate restart" {
+    provide { Bench } {
+        let s = Scan.new()
+        assert s.command("BLE SCAN", 0).status == "OK"
+        Producer.burst()
+        Producer.burst()
+        s.poll(5000)
+        assert s.command("BLE SCAN", 5999).status == "BUSY"
+        s.poll(6000)
+        assert s.command("BLE STATUS", 6000).data.contains("passive=failed reason=Failure.Timeout reports=8 dropped=4")
+        assert s.command("BLE SCAN", 6000).status == "OK"
+        s.poll(6000)
+        assert s.command("BLE STATUS", 6000).data.contains("passive=scanning reports=0 dropped=0")
+    }
+}
+
+priv layer StopFailure: Radio {
+    fn scan(_ms: u32) -> Start { .Started }
+    fn next(mut _out: [u8]) -> Report { .Empty }
+    fn drops() -> u32 { 7 }
+    fn stop() -> bool { false }
+}
+
+test "a rejected cancel keeps the scan busy and reports drops" {
+    provide { StopFailure } {
+        let s = Scan.new()
+        assert s.command("BLE SCAN", 0).status == "OK"
+        let cancel = s.command("BLE CANCEL", 1)
+        assert cancel.status == "ERROR" && cancel.data.contains("passive=scanning reports=0 dropped=7")
+        assert s.command("BLE SCAN", 1).status == "BUSY"
+    }
+}
+
+test "a failed deadline stop includes drops since the last poll" {
+    provide { StopFailure } {
+        let s = Scan.new()
+        assert s.command("BLE SCAN", 0).status == "OK"
+        s.poll(5000)
+        assert s.command("BLE STATUS", 5000).data.contains("passive=failed reason=Failure.Stop reports=0 dropped=7")
     }
 }

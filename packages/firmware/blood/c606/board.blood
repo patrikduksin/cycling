@@ -59,8 +59,17 @@ priv extern service Ble {
 }
 
 priv layer Observer: vana.ble.Radio needs { Ble } {
-    fn scan(duration_ms: u32) -> i32 { Ble.scan(duration_ms) }
-    fn next(mut out: [u8]) -> i32 { Ble.next(mut out) }
+    fn scan(duration_ms: u32) -> vana.ble.Start {
+        match Ble.scan(duration_ms) { 0 => .Started, 1 => .Pending, _ => .Failed }
+    }
+    fn next(mut out: [u8]) -> vana.ble.Report {
+        let n = Ble.next(mut out)
+        match n {
+            -1 => .Empty,
+            -2 => .Complete,
+            _ => if n >= 0 && n.to_u64() <= out.len() { .Data(n.to_u64()) } else { .Failed(n) },
+        }
+    }
     fn drops() -> u32 { Ble.drops() }
-    fn stop() -> i32 { Ble.stop() }
+    fn stop() -> bool { Ble.stop() == 0 }
 }

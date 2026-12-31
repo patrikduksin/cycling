@@ -13,7 +13,7 @@
 #error "The BLE bench requires RAM-only PHY calibration and NimBLE storage"
 #endif
 
-enum { MAX_AD = 31, DEPTH = 16, PENDING = -1, DRAINED = -2, FAILED = -3 };
+enum { MAX_AD = 31, DEPTH = 16, EMPTY = -1, COMPLETE = -2, FAILED = -3 };
 typedef struct {
     uint8_t length;
     uint8_t data[MAX_AD];
@@ -36,7 +36,7 @@ static int gap(struct ble_gap_event *event, void *token)
     if (xSemaphoreTake(session, 0) != pdTRUE) return 0;
     if ((uintptr_t)token == generation) {
         if (event->type == BLE_GAP_EVENT_DISC_COMPLETE) {
-            result = event->disc_complete.reason == 0 ? DRAINED : FAILED;
+            result = event->disc_complete.reason == 0 ? COMPLETE : FAILED;
         } else if (event->type == BLE_GAP_EVENT_DISC) {
             report_t report = {.length = event->disc.length_data};
             if (report.length > sizeof(report.data)) {
@@ -101,7 +101,7 @@ int32_t board_ble_scan(uint32_t duration_ms)
     if (xSemaphoreTake(session, pdMS_TO_TICKS(10)) != pdTRUE) return -1;
     generation++;
     xQueueReset(reports);
-    result = PENDING;
+    result = EMPTY;
     drops = 0;
     xSemaphoreGive(session);
 
@@ -128,8 +128,6 @@ int32_t board_ble_cancel(void)
     if (rc != 0 && rc != BLE_HS_EALREADY) return -1;
     if (xSemaphoreTake(session, pdMS_TO_TICKS(10)) != pdTRUE) return -1;
     generation++;
-    int pending = PENDING;
-    atomic_compare_exchange_strong(&result, &pending, DRAINED);
     xSemaphoreGive(session);
     return result == FAILED ? -1 : 0;
 }

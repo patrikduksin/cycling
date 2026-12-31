@@ -1,27 +1,31 @@
 namespace vana.ble
 
-/// scan: 1 waiting for sync, 0 started, otherwise failed. next: payload length
-/// or -1 pending, -2 drained, -3 failed. drops counts lost reports this scan.
+@derive(Copy)
+pub enum Start { Pending, Started, Failed }
+
+@derive(Copy)
+pub enum Report { Data(u64), Empty, Complete, Failed(i32) }
+
+/// A successful stop seals the queue. Unread reports and drops remain
+/// available until the next scan starts.
 pub service Radio {
-    fn scan(duration_ms: u32) -> i32;
-    fn next(mut out: [u8]) -> i32;
-    fn drops() -> u32;
-    fn stop() -> i32;
+    fn scan(duration_ms: u32) -> Start
+    fn next(mut out: [u8]) -> Report
+    fn drops() -> u32
+    fn stop() -> bool
 }
 
 priv const WINDOW_MS: u32 = 5000
 
 @derive(Copy, Eq)
-priv enum Phase { Idle, Starting, Scanning, Done, Cancelled, Failed }
+priv enum Phase { Idle, Starting, Scanning, Draining, Done, Cancelled, Failed(Failure) }
 
-@derive(Copy, Show)
+@derive(Copy, Eq, Show)
 priv enum Failure { Start, Read(i32), Stop, Timeout }
 
 pub struct Scan {
     priv phase: Phase = .Idle,
-    priv failure: Failure = .Start,
     priv since: u64 = 0,
-    priv stopped: bool = false,
     priv reports: u32 = 0,
     priv invalid: u32 = 0,
     priv drops: u32 = 0,
@@ -30,12 +34,14 @@ pub struct Scan {
 
 pub fn Scan.new() -> Scan { Scan {} }
 
-pub fn Scan.active(s: Scan) -> bool { s.phase == .Starting || s.phase == .Scanning }
+pub fn Scan.active(s: Scan) -> bool {
+    match s.phase { .Starting | .Scanning | .Draining => true, _ => false }
+}
 
 priv fn Scan.reply(s: Scan, status: str) -> vana.console.Reply {
     let state = match s.phase {
-        .Idle => "idle", .Starting => "starting", .Scanning => "scanning",
-        .Done => "done", .Cancelled => "cancelled", .Failed => "failed reason=${s.failure}",
+        .Idle => "idle", .Starting => "starting", .Scanning | .Draining => "scanning",
+        .Done => "done", .Cancelled => "cancelled", .Failed(reason) => "failed reason=$reason",
     }
     let a = s.services
     vana.console.Reply {
@@ -50,13 +56,13 @@ pub fn Scan.command(mut s: Scan, text: str, now_ms: u64) -> vana.console.Reply n
             if s.active() { return s.reply("BUSY") }
             s = Scan { phase: .Starting, since: now_ms }
             s.poll(now_ms)
-            if s.phase is .Failed { return s.reply("ERROR") }
+            if s.phase is .Failed(_) { return s.reply("ERROR") }
         },
         "BLE CANCEL" => {
             if s.phase is .Scanning {
-                let rc = Radio.stop()
+                let stopped = Radio.stop()
                 s.drops = Radio.drops()
-                if rc != 0 { return s.reply("ERROR") }
+                if !stopped { return s.reply("ERROR") }
             }
             if s.active() { s.phase = .Cancelled }
         },
@@ -72,49 +78,50 @@ pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
     let elapsed = now_ms.saturating_sub(s.since)
     if s.phase is .Starting {
         if elapsed >= 2000 {
-            s.phase = .Failed
+            s.phase = .Failed(.Start)
             return
         }
         match Radio.scan(WINDOW_MS) {
-            0 => {
+            .Started => {
                 s.phase = .Scanning
                 s.since = now_ms
             },
-            1 => {},
-            _ => s.phase = .Failed,
+            .Pending => {},
+            .Failed => s.phase = .Failed(.Start),
         }
         return
     }
-    if !(s.phase is .Scanning) { return }
+    if !s.active() { return }
     // NimBLE may finish without a discovery-complete callback. A synchronous
     // stop closes the producer. Continue draining reports already queued.
-    if !s.stopped && elapsed >= WINDOW_MS.to_u64() {
-        if Radio.stop() != 0 {
-            s.phase = .Failed
-            s.failure = .Stop
+    if s.phase is .Scanning && elapsed >= WINDOW_MS.to_u64() {
+        if !Radio.stop() {
+            s.phase = .Failed(.Stop)
+            s.drops = Radio.drops()
             return
         }
-        s.stopped = true
+        s.phase = .Draining
     }
     let bytes: [u8; 31] = [0; 31]
     for _ in 0..4 {
-        let n = Radio.next(mut bytes)
-        if n == -1 { break }
-        if n == -2 {
-            s.phase = .Done
-            break
+        match Radio.next(mut bytes) {
+            .Data(n) => {
+                s.reports += 1
+                if !observe(mut s.services, bytes[..n]) { s.invalid += 1 }
+            },
+            .Empty if s.phase == .Scanning => break,
+            .Empty | .Complete => {
+                s.phase = .Done
+                break
+            },
+            .Failed(rc) => {
+                s.phase = .Failed(.Read(rc))
+                break
+            },
         }
-        if n < 0 || n.to_u64() > bytes.len() {
-            s.failure = .Read(n)
-            s.phase = .Failed
-            break
-        }
-        s.reports += 1
-        if !observe(mut s.services, bytes[0..n.to_u64()]) { s.invalid += 1 }
     }
-    if s.phase is .Scanning && s.stopped && elapsed >= WINDOW_MS.to_u64() + 1000 {
-        s.failure = .Timeout
-        s.phase = .Failed
+    if s.phase is .Draining && elapsed >= WINDOW_MS.to_u64() + 1000 {
+        s.phase = .Failed(.Timeout)
     }
     s.drops = Radio.drops()
 }

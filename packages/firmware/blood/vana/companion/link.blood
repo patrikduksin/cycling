@@ -55,13 +55,17 @@ priv fn expire(mut rx: Receiver, now: u64) {
     }
 }
 
-priv fn fault(mut rx: Receiver, fault: Fault) {
+priv fn probe_fault(mut rx: Receiver, fault: Fault) {
     rx.status.fault = .Some(fault)
     rx.dirty = true
-    for i in 0..rx.channels.len() { rx.channels[i].loss() }
-    rx.changed = true
     rx.first = [0; 3]
     rx.latest = [0; 3]
+}
+
+priv fn fault(mut rx: Receiver, fault: Fault) {
+    probe_fault(mut rx, fault)
+    for i in 0..rx.channels.len() { rx.channels[i].loss() }
+    rx.changed = true
 }
 
 /// Report UART loss before delivering any post-loss bytes.

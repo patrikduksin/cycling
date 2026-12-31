@@ -12,6 +12,34 @@ priv const CONNECTED: str = """
     3011 RX a50c6ff10401170b3400050300005d33a50c6ff104011778340005030000be6fa50c6ff10401177b3400050300003cb7
 """
 
+test "a rejected pressure report leaves confirmed radio channels active" {
+    provide { CardImage, vana.app.Ram(8), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, """
+            $RUNNING
+            $CONNECTED
+            3100 RX a50c6ff10410f10300003f420f0013bf
+            3200 RX a50c6ff104788700000000000193939da50c6ff1040b1000005c00000a0139fd
+        """)?
+        assert app.heart() == .Some(147) && app.power() == .Some(266)
+    }
+}
+
+test "late sensor bursts need a power reason after the startup ACK" {
+    let burst = "a50c6ff10410f10100000000960049f6a50c6ff10410f102000000009600cb2ea50c6ff10410f1032efb159c9a007f1f"
+    for first in [3000u64, 3010, 3100] {
+        provide { CardImage, vana.app.Ram(8), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+            let app = vana.app.App.empty()
+            let result: Option<Capture> = try replay(mut app, """
+                $first RX $burst
+                3200 RX $burst
+                3300 ANT CONNECT POWER
+            """)
+            assert result.is_some() == (first == 3000)
+        }
+    }
+}
+
 test "unselected radio data cannot enter the rider's journal" {
     provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
         let app = vana.app.App.empty()

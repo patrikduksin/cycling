@@ -28,7 +28,8 @@ priv fn report(mut rx: Receiver, group: u8, p: [u8], now: u64) -> Option<Event> 
         if rx.status.power is .Probing { rx.status.power = .Suppressed }
     }
     if p.len() != 8 {
-        if startup || scan || channel || radio { fault(mut rx, .InvalidReport) }
+        if channel { fault(mut rx, .InvalidReport) }
+        else if startup || scan || radio { probe_fault(mut rx, .InvalidReport) }
         if page == 3 { return .Some(.Sensor(.Pressure(.None))) }
         if page == 4 { return .Some(.Sensor(.Ambient(.None))) }
         return .None
@@ -49,7 +50,7 @@ priv fn report(mut rx: Receiver, group: u8, p: [u8], now: u64) -> Option<Event> 
         return .Some(.Sensor(.Ambient(.Some(std.bytes.load_u16_le(p, 6)))))
     } else if page == 3 {
         let value = vana.sensors.Pressure.new(std.bytes.load_u32_le(p, 4), std.bytes.load_i16_le(p, 2))
-        if value.is_some() { sample(mut rx, 2, now) } else { fault(mut rx, .InvalidReport) }
+        if value.is_some() { sample(mut rx, 2, now) } else { probe_fault(mut rx, .InvalidReport) }
         return .Some(.Sensor(.Pressure(value)))
     } else if startup {
         sample(mut rx, page.to_u64() - 1, now)

@@ -75,10 +75,17 @@ priv fn advance(mut app: vana.app.App, now: u64, event: vana.app.Event, injectio
     }
 }
 
-priv fn ticks(mut app: vana.app.App, mut now: u64, through: u64, injected: bool)
+priv fn transmit(mut link: vana.companion.Link, now: u64) -> bool {
+    if link.poll(now).is_none() { return false }
+    link.submitted(now, true)
+    true
+}
+
+priv fn ticks(mut app: vana.app.App, mut link: vana.companion.Link, mut now: u64, through: u64, injected: bool)
     needs { vana.app.Storage } fails { vana.app.MediaError } {
     while through - now >= 10 {
         now += 10
+        let _ = transmit(mut link, now)
         advance(mut app, now, .Tick, injected)?
     }
 }
@@ -95,6 +102,7 @@ priv fn receive(mut app: vana.app.App, mut link: vana.companion.Link, now: u64, 
             }
         }
     }
+    let _ = transmit(mut link, now)
     advance(mut app, now, .Tick, injected)?
     false
 }
@@ -106,7 +114,7 @@ priv fn replay_link(now: u64) -> vana.companion.Link {
         saved.remember(i.to_u8(), .{ device_type: profiles[i], number: 0x1234, transmission: 5 })
     }
     let link = vana.companion.Link.new(now, saved)
-    if link.poll(now).is_some() { link.submitted(now, true) }
+    let _ = transmit(mut link, now)
     link
 }
 
@@ -139,11 +147,11 @@ priv fn replay(mut app: vana.app.App, text: str, quiet: bool = false) -> Capture
 
         let through = if command == "BOOT" || at == now { now } else { at - 1 }
         for requested in pending {
-            ticks(mut app, mut now, std.num.min(requested, through), injected)?
+            ticks(mut app, mut link, mut now, std.num.min(requested, through), injected)?
             let _ = show(app, now, quiet)?
         }
         pending.clear()
-        ticks(mut app, mut now, through, injected)?
+        ticks(mut app, mut link, mut now, through, injected)?
         now = at
         let restart = command == "BOOT"
         if command.starts_with("RX ") && command != "RX LOSS" {
@@ -162,6 +170,7 @@ priv fn replay(mut app: vana.app.App, text: str, quiet: bool = false) -> Capture
             injected = false
             continue
         }
+        if command != "RX LOSS" { let _ = transmit(mut link, now) }
         match command {
             "CARD RECORD" => app.attach_card()?,
             "CARD RECOVER" => app.recover_card()?,
@@ -182,8 +191,7 @@ priv fn replay(mut app: vana.app.App, text: str, quiet: bool = false) -> Capture
             _ if command.starts_with("ANT CONNECT ") || command.starts_with("ANT DISCONNECT ") => {
                 let reply = app.ant_command(mut link, command, now)
                 if reply.status != "OK" { fail Bad { reason: "line $number: $command: ${reply.status}" } }
-                if link.poll(now).is_none() { fail Bad { reason: "line $number: companion busy" } }
-                link.submitted(now, true)
+                if !transmit(mut link, now) { fail Bad { reason: "line $number: companion busy" } }
                 advance(mut app, now, .Tick, injected)?
             },
             _ if std.text.starts_with(command, "NMEA ") => {
@@ -201,7 +209,7 @@ priv fn replay(mut app: vana.app.App, text: str, quiet: bool = false) -> Capture
     }
     let last: Option<Capture> = .None
     for requested in pending {
-        ticks(mut app, mut now, requested, injected)?
+        ticks(mut app, mut link, mut now, requested, injected)?
         last = .Some(show(app, now, quiet)?)
     }
     if injected && !Media.fired() { fail Bad { reason: "unused write fault at end of trace" } }

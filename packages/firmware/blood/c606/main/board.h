@@ -9,6 +9,7 @@ uint64_t board_micros(void);
 void board_wait(uint32_t ms);
 uint32_t board_slot(void);
 uint32_t board_revision(uint8_t *out, size_t capacity);
+uint32_t board_fitted(uint8_t *out, size_t capacity);
 uint32_t board_stack(void);
 uint32_t board_heap(void);
 uint32_t board_low_heap(void);

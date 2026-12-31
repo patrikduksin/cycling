@@ -4,6 +4,7 @@
 import argparse
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -43,6 +44,16 @@ def layout(device):
     return cap, csv
 
 
+def fitted(device):
+    buttons = ",".join(f"{b['id']}:{b['role']}" for b in device["controls"]["buttons"])
+    fields = [f"device={device['device']['name']}", f"buttons={buttons}"]
+    for sensor in ("barometer", "light"):
+        fields.append(f"{sensor}={'fitted' if device['fitted'][sensor] else 'absent'}")
+    for name, region in device["owned"].items():
+        fields.extend([f"{name}_offset={region['offset']:#x}", f"{name}_size={region['size']:#x}", f"{name}_erase=0x1000"])
+    return " ".join(fields)
+
+
 def configure(out, device, csv):
     build = device["build"]
     flash = build["flash"]
@@ -52,13 +63,16 @@ def configure(out, device, csv):
     ).strip()
     # Link this one constant directly. Changing the revision in a component
     # archive would rerun IDF's linker script generator on the first dirty edit.
-    update(out / "revision.c", f'const char c606_revision[] = "{revision}";\n'.encode())
+    constants = f'const char c606_revision[] = "{revision}";\n'
+    constants += f'const char c606_fitted[] = {json.dumps(fitted(device))};\n'
+    update(out / "revision.c", constants.encode())
     header = f"""#define C606_WIDTH {panel['width']}
 #define C606_HEIGHT {panel['height']}
 #define C606_APP_STACK {build['app_stack']}
 #define C606_CONFIG_OFFSET {device['owned']['configuration']['offset']:#x}
 #define C606_CONFIG_SIZE {device['owned']['configuration']['size']:#x}
 extern const char c606_revision[];
+extern const char c606_fitted[];
 """
     for button in device["controls"]["buttons"]:
         header += f'#define C606_{button["role"].upper()} {button["id"]}\n'

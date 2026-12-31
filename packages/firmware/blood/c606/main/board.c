@@ -39,12 +39,22 @@ uint32_t board_slot(void)
     return app ? app->subtype : 0;
 }
 
+static uint32_t copy_field(const char *text, uint8_t *out, size_t capacity)
+{
+    size_t n = strlen(text);
+    if (capacity < n) return 0;
+    memcpy(out, text, n);
+    return n;
+}
+
 uint32_t board_revision(uint8_t *out, size_t capacity)
 {
-    size_t n = strlen(c606_revision);
-    if (capacity < n) return 0;
-    memcpy(out, c606_revision, n);
-    return n;
+    return copy_field(c606_revision, out, capacity);
+}
+
+uint32_t board_fitted(uint8_t *out, size_t capacity)
+{
+    return copy_field(c606_fitted, out, capacity);
 }
 
 uint32_t board_stack(void)

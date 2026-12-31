@@ -19,6 +19,15 @@ priv fn status() -> str needs { Board } {
     "uptime_ms=$uptime stack_free_min=$stack heap_free=$heap heap_free_min=$low psram_free=$psram"
 }
 
+priv fn fitted(ready: bool) -> vana.console.Reply needs { Board } {
+    let bytes: [u8; 768] = [0; 768]
+    let n = Board.fitted(mut bytes).to_u64()
+    if n == 0 || n > bytes.len() { return .{ status: "ERROR", data: "manifest" } }
+    let text = std.text.from_utf8_slice(bytes[..n]) ?? "invalid"
+    let touch = if ready { "ready" } else { "failed" }
+    .{ data: "$text width=${vana.ui.WIDTH} height=${vana.ui.HEIGHT} touch=$touch shutdown=unknown" }
+}
+
 priv fn medium(app: vana.app.App) -> str { if app.on_card() { "emmc" } else { "ram" } }
 
 priv fn ride_info(app: vana.app.App) -> str {
@@ -65,6 +74,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
     needs { Board, vana.app.Slots, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.ble.Radio, vana.wifi.Radio } {
     match text {
         "INFO" => .{ data: info() },
+        "FITTED" => fitted(device.touch_ok),
         _ if text == "TIME" || std.text.starts_with(text, "TIME ") => device.app.time_command(now, text),
         "STATUS" => .{
             data: "${status()} panel=${device.panel} frames=${device.frames} frame_us=${device.frame_us} max_us=${device.worst_us} touch=${device.touch_ok} touch_errors=${device.touch_errors} usb_errors=${device.usb_errors} storage_errors=${device.storage_errors} last_fault=${device.storage_fault}",

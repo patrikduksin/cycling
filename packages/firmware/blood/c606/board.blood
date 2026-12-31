@@ -5,6 +5,7 @@ priv extern service Board {
     fn wait(ms: u32) = "board_wait"
     fn slot() -> u32 = "board_slot"
     fn revision(mut out: [u8]) -> u32 = "board_revision"
+    fn fitted(mut out: [u8]) -> u32 = "board_fitted"
     fn stack() -> u32 = "board_stack"
     fn heap() -> u32 = "board_heap"
     fn low_heap() -> u32 = "board_low_heap"

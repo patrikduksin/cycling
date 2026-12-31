@@ -9,6 +9,7 @@ pub enum Cue { Straight, Left, Right, UTurn, Finish }
 priv const MAX_POINTS: u64 = 2048
 pub const ENCODED_MAX: u32 = 34 + 8 * MAX_POINTS.to_u32() + 4
 priv const M_PER_E7: f32 = 0.011119508
+priv const OFF_M: f32 = 40.0
 priv const OFF_AFTER_MS: u64 = 5000
 
 @derive(Copy)
@@ -124,7 +125,12 @@ priv fn nearest(course: Course, here: Point, gap: bool) -> (Vertex, f32, bool) {
     if course.here is .Some(prev) && !gap && distance(prev, here) >= 2.0 {
         motion = delta(prev, here)
     }
+    // Prefer a nearby pass within the displacement plus one off-course margin.
+    // Keep the whole route available for joining mid-course or after a gap.
+    let last = course.matched.along
+    let reach = distance(course.matched.at, here) + OFF_M
     let best = course.line[0]
+    let best_local = false
     let squared: f32 = 0.0
     let against = false
     for i in 1..course.line.len() {
@@ -136,12 +142,15 @@ priv fn nearest(course: Course, here: Point, gap: bool) -> (Vertex, f32, bool) {
         let diff = delta(at, here)
         let error = dot(diff, diff)
         let along = a.along + (b.along - a.along) * t
-        let last = course.matched.along
+        let change = (along - last).abs()
+        let local = error <= OFF_M * OFF_M && change <= reach
         let reverse = dot(motion, d) < 0.0
-        let tied = (error - squared).abs() <= 0.0001
-        let closer = (along - last).abs() < (best.along - last).abs()
-        if i == 1 || (!tied && error < squared)
-            || (tied && (if reverse != against { !reverse } else { closer })) {
+        let better = if local != best_local { local }
+            else if (error - squared).abs() > 0.0001 { error < squared }
+            else if reverse != against { !reverse }
+            else { change < (best.along - last).abs() }
+        if i == 1 || better {
+            best_local = local
             squared = error
             against = reverse
             best = Vertex { at, along }
@@ -153,7 +162,7 @@ priv fn nearest(course: Course, here: Point, gap: bool) -> (Vertex, f32, bool) {
 priv fn advance(place: Place, now: u64, gap: bool, off: f32, remaining: f32, against: bool) -> Place {
     if place == .Arrived || (off <= 25.0 && remaining < 30.0) { return .Arrived }
     if place == .Off && (off > 25.0 || against) { return .Off }
-    if off <= 40.0 { return .On }
+    if off <= OFF_M { return .On }
     if place is .Leaving(since) && !gap {
         if now.saturating_sub(since) >= OFF_AFTER_MS { return .Off }
         return place

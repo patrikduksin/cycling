@@ -70,9 +70,31 @@ test "resuming an interrupted stretch journals its stop at the last durable inst
         assert stop.active_ms == 3000 && start.active_ms == 3000
         step(mut resumed, 11010, .Tick)
         step(mut resumed, 12000, .Button(.Act))
+        assert resumed.summary().paused_ms == 8000
         let reopened = vana.app.App.mount(13000)?
         assert reopened.summary().active_ms == 4000
         assert reopened.summary().paused_ms == 8000
+    }
+}
+
+test "a late date after resume accounts for powered off time only once" {
+    provide { Memory(12), vana.app.Storage.Ram } {
+        let app = vana.app.App.mount(0)?
+        step(mut app, 0, .Clock(1700000000000))
+        step(mut app, 0, .Button(.Act))
+        step(mut app, 10, .Tick)
+        step(mut app, 500, .Button(.Act))
+        let resumed = vana.app.App.mount(50)?
+        step(mut resumed, 1050, .Button(.Act))
+        step(mut resumed, 1060, .Tick)
+        assert resumed.summary().paused_ms == 1000
+        step(mut resumed, 2050, .Clock(1700003602500))
+        assert resumed.summary().paused_ms == 3601000
+        step(mut resumed, 3050, .Clock(1700003603500))
+        step(mut resumed, 3450, .Button(.Act))
+        assert resumed.summary().paused_ms == 3601000
+        let mounted = vana.app.App.mount(0)?
+        assert mounted.summary() == resumed.summary()
     }
 }
 

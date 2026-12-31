@@ -80,7 +80,7 @@ priv fn erased(bytes: [u8]) -> bool {
     true
 }
 
-pub fn Journal.scan() -> (Journal, Option<vana.ride.Summary>) needs { Slots } fails { MediaError } {
+pub fn Journal.scan(now: u64) -> (Journal, vana.ride.Ride) needs { Slots } fails { MediaError } {
     let journal = Journal.empty()
     let scanner = vana.record.Scanner.new()
     let bytes: [u8; 256] = [255; 256]
@@ -100,9 +100,9 @@ pub fn Journal.scan() -> (Journal, Option<vana.ride.Summary>) needs { Slots } fa
     journal.next_id = scanner.next_ride_id()
     if scanner.open() is .Some(recovery) {
         journal.writer = vana.record.Writer.from_recovery(recovery)
-        return (journal, .Some(recovery.summary))
+        return (journal, vana.ride.Ride.recover(recovery.summary, now, scanner.stopped_utc()))
     }
-    (journal, .None)
+    (journal, vana.ride.Ride.new())
 }
 
 priv fn program(index: u32, entry: vana.record.Entry) needs { Slots } fails { MediaError } {

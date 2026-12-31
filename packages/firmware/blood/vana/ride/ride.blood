@@ -29,6 +29,7 @@ pub struct Ride {
     priv interval_ms: u64 = 0,
     priv first: bool = false,
     priv speed_mm_s: Option<u32> = .None,
+    priv recovery_clock: Option<(u64, u64)> = .None,
     priv lap_ms: Option<u64> = .None,
     priv auto: Automation = .{},
 }
@@ -43,13 +44,24 @@ pub fn distance_mm(speed_mm_s: u32, elapsed_ms: u64) -> u64 {
 }
 
 /// Rebase on the new clock. An interrupted ride needs an explicit resume.
-pub fn Ride.recover(summary: Summary, now_ms: u64) -> Ride {
+pub fn Ride.recover(summary: Summary, now_ms: u64, stopped_utc: Option<u64> = .None) -> Ride {
     let ride = Ride { totals: summary, last_ms: now_ms }
     match summary.phase {
-        .Recording | .AutoPaused | .Paused | .Confirm => ride.totals.phase = .Paused,
+        .Recording | .AutoPaused | .Paused | .Confirm => {
+            ride.totals.phase = .Paused
+            if stopped_utc is .Some(utc) { ride.recovery_clock = .Some((now_ms, utc)) }
+        },
         .Home | .Done => {},
     }
     ride
+}
+
+/// Time since mount is already counted by step, even if a fix arrives mid-ride.
+pub fn Ride.sync_clock(mut ride: Ride, now_ms: u64, utc_ms: u64) {
+    let .Some((boot, stopped)) = ride.recovery_clock else { return }
+    let gap = utc_ms.saturating_sub(stopped).saturating_sub(now_ms.saturating_sub(boot))
+    ride.totals.paused_ms = ride.totals.paused_ms.saturating_add(gap)
+    ride.recovery_clock = .None
 }
 
 /// Step a candidate copy and commit it once the returned mark is durable.

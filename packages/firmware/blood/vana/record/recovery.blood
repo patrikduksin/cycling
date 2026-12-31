@@ -24,6 +24,11 @@ pub struct Scanner {
 
 pub fn Scanner.new() -> Scanner { Scanner {} }
 pub fn Scanner.open(scan: Scanner) -> Option<Recovery> { scan.current }
+pub fn Scanner.stopped_utc(scan: Scanner) -> Option<u64> {
+    let (utc, active) = scan.dated?
+    let last = scan.current?
+    .Some(utc.saturating_add(last.summary.active_ms - active))
+}
 pub fn Scanner.foreign(scan: Scanner) -> bool { scan.foreign_data }
 pub fn Scanner.next_ride_id(scan: Scanner) -> u32 { std.num.max(1, next(scan.last_id)) }
 

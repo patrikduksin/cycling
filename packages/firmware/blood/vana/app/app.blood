@@ -64,11 +64,11 @@ pub fn App.empty() -> App {
 }
 
 pub fn App.mount(now: u64) -> App needs { Slots } fails { MediaError } {
-    let (journal, previous) = Journal.scan()?
+    let (journal, ride) = Journal.scan(now)?
     let app = App.empty()
     app.journal = journal
     app.last_ms = now
-    if previous is .Some(summary) { app.ride = vana.ride.Ride.recover(summary, now) }
+    app.ride = ride
     app
 }
 
@@ -114,9 +114,14 @@ pub fn App.cadence(app: App) -> Option<u16> {
 
 pub fn App.power(app: App) -> Option<u16> { app.power.at(app.last_ms) }
 
+priv fn set_clock(mut app: App, now: u64, utc: u64) {
+    app.ride.sync_clock(now, utc)
+    app.clock = .Some((now, utc))
+}
+
 pub fn App.nmea(mut app: App, now: u64, bytes: [u8]) {
     app.sensors.feed(now, bytes)
-    if app.clock.is_none() { app.clock = app.sensors.utc() }
+    if app.clock.is_none() && app.sensors.utc() is .Some((at, utc)) { set_clock(mut app, at, utc) }
 }
 
 pub fn App.gps_loss(mut app: App) { app.sensors.gps_loss() }
@@ -172,7 +177,7 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
         .Revolution { count, ticks } => app.sensors.revolution(now, count, ticks, app.wheel_mm),
         .Light(on) => app.light = on,
         .Automatic(on) => app.automatic = on,
-        .Clock(ms) => app.clock = .Some((now, ms)),
+        .Clock(ms) => set_clock(mut app, now, ms),
         .Tick => {},
     }
     .Tick

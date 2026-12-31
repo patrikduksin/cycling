@@ -212,6 +212,7 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     if app.first_sample && app.last_ms > previous && mark.is_none() && phase == .Recording {
         mark = .Some(.Sample)
     }
+    let recorded = mark
     if mark is .Some(change) {
         if change == .Start {
             elevation.quarter_dm = .None
@@ -227,7 +228,7 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
                 fail error
             }
         }
-        if result == .DroppedSample { mark = .None }
+        if result == .DroppedSample { recorded = .None }
         app.fault = if app.journal.truncated { .Some(.Full) } else { .None }
         app.first_sample = match change {
             .Start | .Resume => true,
@@ -238,5 +239,5 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     app.elevation = elevation
     app.ride = next
     follow(mut app, mark)
-    mark
+    recorded
 }

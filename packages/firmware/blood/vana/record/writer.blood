@@ -13,7 +13,7 @@ priv fn Writes.add(mut writes: Writes, move entry: Entry) {
 }
 
 @derive(Copy, Eq)
-priv enum State { Ready, Running, Paused, Closed }
+priv enum State { Ready, Running, Interrupted, Paused, Closed }
 
 pub struct Writer {
     priv state: State = .Ready,
@@ -29,7 +29,7 @@ pub fn Writer.new(ride_id: u32) -> Writer {
 /// Like Ride.recover, require an explicit resume after a power cut.
 pub fn Writer.from_recovery(recovery: Recovery) -> Writer {
     let writer = Writer.new(recovery.ride_id)
-    writer.state = .Paused
+    writer.state = if recovery.summary.phase == .Recording { .Interrupted } else { .Paused }
     writer.first_sample = !recovery.sampled
     writer.batch.sequence = recovery.next_sequence
     writer.batch.active_ms = recovery.summary.active_ms
@@ -57,7 +57,7 @@ priv fn Writer.pending_marks(w: Writer) -> u8 {
 pub fn Writer.reserve(w: Writer) -> u32 {
     match w.state {
         .Ready | .Closed => 0,
-        .Paused => 1,
+        .Paused | .Interrupted => 1,
         .Running => {
             let marks = if w.pending_laps == 0 { 0u8 } else { w.pending_marks() }
             2 + (w.batch.count + marks + 3).to_u32() / 4
@@ -81,12 +81,20 @@ priv fn take(mut w: Writer, mut writes: Writes, active_ms: u64, sample: Sample) 
     if w.batch.count == 4 && w.flush() is .Some(entry) { writes.add(move entry) }
 }
 
+priv fn event(mut w: Writer, mut writes: Writes, kind: Kind, active_ms: u64) {
+    let entry = Entry { kind, ride_id: w.batch.ride_id, sequence: w.batch.sequence, active_ms }
+    w.batch.sequence = next(entry.sequence)
+    w.batch.active_ms = active_ms
+    writes.add(move entry)
+}
+
 /// A lap has no event slot. Its first stored sample carries the mark.
 pub fn Writer.push(mut w: Writer, mark: vana.ride.Mark, summary: vana.ride.Summary, sample: Sample) -> Option<Writes> {
     let active_ms = summary.active_ms
     let writes = Writes {}
     if w.batch.ride_id == 0 || active_ms < w.batch.active_ms { return .None }
-    if w.state == .Paused && active_ms != w.batch.active_ms { return .None }
+    let stopped = w.state == .Paused || w.state == .Interrupted
+    if stopped && active_ms != w.batch.active_ms { return .None }
     let (kind, state): (Kind, State) = match mark {
         .Start if w.state == .Ready => (.Start, .Running),
         .Lap if w.state == .Running || w.state == .Paused => {
@@ -99,8 +107,8 @@ pub fn Writer.push(mut w: Writer, mark: vana.ride.Mark, summary: vana.ride.Summa
             return .Some(writes)
         },
         .Pause if w.state == .Running => (.Pause, .Paused),
-        .Resume if w.state == .Paused => (.Resume, .Running),
-        .Finish if w.state == .Running || w.state == .Paused => (.Finish, .Closed),
+        .Resume if stopped => (.Resume, .Running),
+        .Finish if w.state == .Running || stopped => (.Finish, .Closed),
         _ => return .None,
     }
     if (kind == .Pause || kind == .Finish) && w.pending_laps > 0 {
@@ -108,10 +116,8 @@ pub fn Writer.push(mut w: Writer, mark: vana.ride.Mark, summary: vana.ride.Summa
         while w.pending_laps > 0 { take(mut w, mut writes, active_ms, sample) }
     }
     if w.flush() is .Some(batch) { writes.add(move batch) }
-    let event = Entry { kind, ride_id: w.batch.ride_id, sequence: w.batch.sequence, active_ms }
-    w.batch.sequence = next(event.sequence)
-    w.batch.active_ms = active_ms
+    if w.state == .Interrupted && kind == .Resume { event(mut w, mut writes, .Pause, active_ms) }
+    event(mut w, mut writes, kind, active_ms)
     w.state = state
-    writes.add(move event)
     .Some(writes)
 }

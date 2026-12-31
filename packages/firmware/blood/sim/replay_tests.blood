@@ -52,6 +52,30 @@ test "torn slots cost space without exposing uncommitted riding time" {
     }
 }
 
+test "resuming an interrupted stretch journals its stop at the last durable instant" {
+    provide { Memory(12), vana.app.Storage.Ram } {
+        let app = vana.app.App.mount(0)?
+        step(mut app, 0, .Clock(1700000000000))
+        step(mut app, 0, .Button(.Act))
+        step(mut app, 10, .Tick)
+        for i in 1..4 { step(mut app, i * 1000, .Tick) }
+        let resumed = vana.app.App.mount(10000)?
+        step(mut resumed, 10000, .Clock(1700000010000))
+        assert resumed.pass(11000, .Button(.Act))? == .Some(.Resume)
+        let raw = Media.dump()
+        assert raw.len() == 4 * 256
+        let assert .Some(stop) = vana.record.decode(raw[512..768])
+        let assert .Some(start) = vana.record.decode(raw[768..1024])
+        assert stop.kind == .Pause && start.kind == .Resume
+        assert stop.active_ms == 3000 && start.active_ms == 3000
+        step(mut resumed, 11010, .Tick)
+        step(mut resumed, 12000, .Button(.Act))
+        let reopened = vana.app.App.mount(13000)?
+        assert reopened.summary().active_ms == 4000
+        assert reopened.summary().paused_ms == 8000
+    }
+}
+
 test "a lap just before pause still starts a sample on the active clock" {
     provide { Memory(4), vana.app.Storage.Ram } {
         let app = started()?
@@ -95,6 +119,22 @@ test "a full sample area leaves the clock and auto-pause running and closes as i
         assert last.kind == .Full && last.active_ms == 5000
         let reopened = vana.app.App.mount(5500)?
         assert reopened.rides() == 1 && reopened.gaps() == 0
+    }
+}
+
+test "workout guidance follows fresh and expired power when samples no longer fit" {
+    provide { Memory(4), vana.app.Storage.Ram } {
+        let app = started()?
+        step(mut app, 20, .Workout(.Some(.FtpRamp)))
+        step(mut app, 1000, .Power(50))
+        for i in 2..4 { step(mut app, i * 1000, .Tick) }
+        assert app.training().reading == .Some(50)
+        assert app.pass(4000, .Power(170))?.is_none()
+        for i in 5..7 { step(mut app, i * 1000, .Tick) }
+        assert app.error() == .Some(.Full) && app.used() == 2
+        assert app.training().reading == .Some(170)
+        for i in 7..10 { step(mut app, i * 1000, .Tick) }
+        assert app.training().reading.is_none() && app.training().compliance.is_none()
     }
 }
 

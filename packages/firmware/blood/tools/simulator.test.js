@@ -112,7 +112,7 @@ test('a torn commit consumes space without changing the FIT or its activity id',
     const rows = await replay('recovery', '--save', raw, '--fit', fit, '--phone', join(dir, 'phone.fit'))
     expect(rows.at(-1)).toMatchObject({ activity: 'i0-1', unsaved: true })
     const bytes = await Bun.file(raw).bytes()
-    expect(bytes.length).toBe(7 * 256)
+    expect(bytes.length).toBe(8 * 256)
     await Bun.write(raw, new Blob([bytes.slice(0, 512), bytes.slice(768)]))
     const child = Bun.spawn([process.env.BLOOD_SIM, '-', '--load', raw, '--fit', compact], {
       stdin: 'ignore', stdout: 'ignore', stderr: 'inherit',

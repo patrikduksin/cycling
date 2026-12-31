@@ -303,6 +303,38 @@ test "distances above the Rust u32 metre limit saturate" {
     assert course.load(bytes) && course.view().total_m == std.u32.MAX
 }
 
+test "the same fix beside a loop start means departure and later arrival" {
+    let origin = vana.sensors.Position { lat_e7: 0, lon_e7: 0 }
+    let course = start(origin)
+    append(mut course, .{ lat_e7: 18000, lon_e7: 0 })
+    append(mut course, .{ lat_e7: 18000, lon_e7: 18000 })
+    append(mut course, .{ lat_e7: 0, lon_e7: 18000 })
+    append(mut course, origin)
+    let near = vana.sensors.Position { lat_e7: 0, lon_e7: 500 }
+    course.step(0, .Some(near))
+    let preview = course.view()
+    assert preview.status == .Following && preview.progress_m == 0 && preview.cue == .Right
+    course.step(1000, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
+    assert course.view().progress_m == 100
+    course.step(2000, .None)
+    course.step(10000, .Some(.{ lat_e7: 0, lon_e7: 9000 }))
+    assert course.view().progress_m == 700
+    course.step(11000, .None)
+    course.step(20000, .Some(near))
+    let finish = course.view()
+    assert finish.status == .Arrived && finish.progress_m == 800
+}
+
+test "a close parallel return road cannot take over the outward leg" {
+    let course = start(.{ lat_e7: 0, lon_e7: 0 })
+    append(mut course, .{ lat_e7: 225000, lon_e7: 0 })
+    append(mut course, .{ lat_e7: 225000, lon_e7: 400 })
+    append(mut course, .{ lat_e7: 0, lon_e7: 400 })
+    course.step(0, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
+    course.step(1000, .Some(.{ lat_e7: 9500, lon_e7: 400 }))
+    assert course.view().progress_m == 105
+}
+
 test "reversing at the end of a shared road follows its return pass" {
     let course = start(.{ lat_e7: 0, lon_e7: 0 })
     append(mut course, .{ lat_e7: 18000, lon_e7: 0 })

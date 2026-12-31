@@ -1,0 +1,292 @@
+namespace vana.phone
+
+priv const LIST_T0: u64 = 1789000000000
+
+priv fn list_event(kind: vana.record.Kind, ride_id: u32, sequence: u32, active_ms: u64) -> vana.record.Entry {
+    .{ kind, ride_id, sequence, active_ms }
+}
+
+priv fn list_sample(second: u64) -> vana.record.Sample {
+    let ms = second * 1000
+    .{
+        active_ms: ms, utc_ms: .Some(LIST_T0 + ms),
+        location_e7: .Some((-333646900 + ms.to_i32(), -705155800)),
+        heart_bpm: .Some(140), cadence_tenths: .Some(905), speed_mm_s: .Some(8000),
+        power_watts: .Some(200), gradient_tenths: .Some(-37),
+    }
+}
+
+priv layer PausedJournal: vana.fit.Source {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        if index < 10 { fail .Read }
+        match index - 10 {
+            0 => list_event(.Start, 3, 0, 0),
+            1 | 4 => {
+                let first: u64 = if index == 11 { 1 } else { 5 }
+                let batch = list_event(.Samples, 3, index - 10, (first + 3) * 1000)
+                batch.count = 4
+                for j in 0..4 {
+                    let n = first + j
+                    let s = list_sample(n)
+                    if n == 1 || n == 5 { s.utc_ms = .None }
+                    if n >= 7 { s.utc_ms = .Some(LIST_T0 + 60000 + s.active_ms) }
+                    if n == 6 { s = vana.record.Sample { active_ms: 6000 } }
+                    if n == 8 {
+                        s.speed_mm_s = .Some(15435)
+                        s.power_watts = .Some(305)
+                        s.heart_bpm = .Some(173)
+                    }
+                    batch.samples[j] = s
+                }
+                batch
+            },
+            2 => list_event(.Pause, 3, 2, 4500),
+            3 => list_event(.Resume, 3, 3, 4500),
+            5 => list_event(.Finish, 3, 5, 8500),
+            _ => fail .Read,
+        }
+    }
+}
+
+priv layer TornJournal(broken: bool): vana.fit.Source {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        match index {
+            4 => list_event(.Start, 9, 0, 0),
+            5 => fail .Torn,
+            6 => {
+                if broken { return list_event(.Full, 9, 2, 2000) }
+                let batch = list_event(.Samples, 9, 1, 2000)
+                batch.count = 2
+                batch.samples[0] = vana.record.Sample {
+                    active_ms: 1000, utc_ms: .Some(500), speed_mm_s: .Some(0), heart_bpm: .Some(128),
+                }
+                batch.samples[1] = vana.record.Sample {
+                    active_ms: 2000, utc_ms: .Some(LIST_T0 + 2000),
+                }
+                batch
+            },
+            7 => if broken { fail .Read } else { list_event(.Full, 9, 2, 2500) },
+            _ => fail .Read,
+        }
+    }
+}
+
+priv layer GapJournal: vana.fit.Source {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        match index {
+            0 => list_event(.Start, 1, 0, 0),
+            1 => {
+                let batch = list_event(.Samples, 1, 1, 1000000000000)
+                batch.count = 2
+                batch.samples[0] = vana.record.Sample { active_ms: 1000, speed_mm_s: .Some(std.u32.MAX) }
+                batch.samples[1] = vana.record.Sample { active_ms: 1000000000000, speed_mm_s: .Some(std.u32.MAX) }
+                batch
+            },
+            2 => list_event(.Finish, 1, 2, 1000000000000),
+            _ => fail .Read,
+        }
+    }
+}
+
+priv layer EmptySavedJournal: vana.fit.Source {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        match index {
+            0 => list_event(.Start, 4, 0, 0),
+            1 => list_event(.Finish, 4, 1, 0),
+            _ => fail .Read,
+        }
+    }
+}
+
+priv layer HourJournal: vana.fit.Source {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        if index == 0 { return list_event(.Start, 5, 0, 0) }
+        if index == 901 { return list_event(.Finish, 5, 901, 3600000) }
+        if index > 901 { fail .Read }
+        let batch = list_event(.Samples, 5, index, index.to_u64() * 4000)
+        batch.count = 4
+        for j in 0..4 {
+            batch.samples[j] = list_sample((index - 1).to_u64() * 4 + j + 1)
+        }
+        batch
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn scan_zero_alloc(activity: vana.fit.Activity) -> RideInfo needs { vana.fit.Source } fails { vana.fit.Error } {
+    scan(activity)?
+}
+
+@derive(Copy, Eq)
+priv enum Damage {
+    None,
+    SequenceGap,
+    BackwardsSample,
+    BatchTimeMismatch,
+    SampleWhilePaused,
+    ResumeAdvancesPause,
+    BadSampleCount,
+    NonSampleHasCount,
+    TornStart,
+    TornEnd,
+    MidTerminal,
+    WrongRide,
+    OpenEnd,
+    IoError,
+}
+
+priv layer DamagedJournal(damage: Damage): vana.fit.Source {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        if damage == .IoError && index == 11 { fail .Read }
+        if damage == .TornStart && index == 10 { fail .Torn }
+        if damage == .TornEnd && index == 15 { fail .Torn }
+        let entry = provide { PausedJournal } { vana.fit.Source.read(index)? }
+        match damage {
+            .None | .TornStart | .TornEnd | .IoError => entry,
+            .SequenceGap => {
+                if index == 11 { entry.sequence = 2 }
+                entry
+            },
+            .BackwardsSample => {
+                if index == 11 { entry.samples[2].active_ms = 1500 }
+                entry
+            },
+            .BatchTimeMismatch => {
+                if index == 11 { entry.active_ms = 4100 }
+                entry
+            },
+            .SampleWhilePaused => {
+                if index == 13 {
+                    let bad = list_event(.Samples, 3, 3, 4500)
+                    bad.count = 1
+                    bad.samples[0].active_ms = 4500
+                    return bad
+                }
+                entry
+            },
+            .ResumeAdvancesPause => {
+                if index == 13 { entry.active_ms = 4600 }
+                entry
+            },
+            .BadSampleCount => {
+                if index == 11 { entry.count = 5 }
+                entry
+            },
+            .NonSampleHasCount => {
+                if index == 12 { entry.count = 1 }
+                entry
+            },
+            .MidTerminal => {
+                if index == 12 { entry.kind = .Finish }
+                entry
+            },
+            .WrongRide => {
+                if index == 12 { entry.ride_id = 4 }
+                entry
+            },
+            .OpenEnd => {
+                if index == 15 { entry.kind = .Pause }
+                entry
+            },
+        }
+    }
+}
+
+test "dated paused ride matches Rust GET /api/activities fields and pause semantics" {
+    provide { PausedJournal } {
+        let session = Session.latest(.Internal, 16, 7)?
+        let json = session.activities()?
+        let expected = "{\"indexing\":false,\"activities\":[{\"id\":\"i10-3\",\"ride\":3,\"medium\":\"internal\",\"start\":1789000000,\"duration_s\":8,\"distance_m\":59,\"samples\":8,\"gps\":true,\"power\":true,\"heart\":true,\"end\":\"saved\",\"unsaved\":true}]}"
+        assert json == expected
+        let decoded = std.json.decode<ActivitiesResponse>(json)?
+        assert !decoded.indexing && decoded.activities.len() == 1
+        let item = decoded.activities[0]
+        assert item.id == "i10-3" && item.ride == 3 && item.medium == "internal"
+        assert item.start == .Some(1789000000) && item.duration_s == 8 && item.distance_m == .Some(59)
+        assert item.samples == 8 && item.gps && item.power && item.heart && item.end == "saved" && item.unsaved
+    }
+}
+
+test "one hour ride scans with zero heap allocations and no full file buffering" {
+    provide { HourJournal } {
+        let session = Session.latest(.Bulk, 902, 1)?
+        let info = scan_zero_alloc(session.activity)?
+        assert info.samples == 3600 && info.active_ms == 3600000 && info.distance_mm == .Some(28800000)
+        assert info.start_utc_ms == .Some(LIST_T0) && info.gps && info.power && info.heart && info.end == .Saved
+        let expected = "{\"indexing\":false,\"activities\":[{\"id\":\"b0-5\",\"ride\":5,\"medium\":\"bulk\",\"start\":1789000000,\"duration_s\":3600,\"distance_m\":28800,\"samples\":3600,\"gps\":true,\"power\":true,\"heart\":true,\"end\":\"saved\",\"unsaved\":false}]}"
+        assert session.activities()? == expected
+    }
+}
+
+test "undated recovered ride emits null time and distance and tracks receipt state" {
+    provide { Journal, Phone(.None) } {
+        let session = Session.latest(.Internal, 15, 7)?
+        let before = "{\"indexing\":false,\"activities\":[{\"id\":\"i12-3\",\"ride\":3,\"medium\":\"internal\",\"start\":null,\"duration_s\":1,\"distance_m\":null,\"samples\":1,\"gps\":false,\"power\":false,\"heart\":false,\"end\":\"recovered\",\"unsaved\":true}]}"
+        assert session.activities()? == before
+
+        assert request(mut session, .Authorized, .Get, PATH, START) == 200
+        let assert .Some(receipt) = Capture.header()
+        assert session.activities()? == before
+
+        session.disconnect()
+        assert session.activities()? == before
+
+        assert request(mut session, .Paired, .Get, PATH, START) == 200
+        let assert .Some(newest) = Capture.header()
+        assert receipt != newest
+        let ack = "activity=i12-3&receipt=$newest&crc=47828"
+        assert request(mut session, .Paired, .Post, "/api/synced", ack) == 204
+        let after = "{\"indexing\":false,\"activities\":[{\"id\":\"i12-3\",\"ride\":3,\"medium\":\"internal\",\"start\":null,\"duration_s\":1,\"distance_m\":null,\"samples\":1,\"gps\":false,\"power\":false,\"heart\":false,\"end\":\"recovered\",\"unsaved\":false}]}"
+        assert session.activities()? == after
+    }
+}
+
+test "bulk full ride skips valid interior torn slot, keeps zero distance and skips invalid early utc" {
+    provide { TornJournal(false) } {
+        let session = Session.latest(.Bulk, 8, 7)?
+        let expected = "{\"indexing\":false,\"activities\":[{\"id\":\"b4-9\",\"ride\":9,\"medium\":\"bulk\",\"start\":1789000000,\"duration_s\":2,\"distance_m\":0,\"samples\":2,\"gps\":false,\"power\":false,\"heart\":true,\"end\":\"full\",\"unsaved\":false}]}"
+        assert session.activities()? == expected
+    }
+    provide { TornJournal(true) } {
+        let session = Session.latest(.Bulk, 7, 7)?
+        assert (try session.activities()) == .Err(.BadEntry)
+    }
+}
+
+test "journal gap caps odometer step and zero-sample saved ride lists cleanly" {
+    provide { GapJournal } {
+        let session = Session.latest(.Bulk, 3, 1)?
+        let max_m = std.u32.MAX.to_u64() * 4 / 1000
+        let expected = "{\"indexing\":false,\"activities\":[{\"id\":\"b0-1\",\"ride\":1,\"medium\":\"bulk\",\"start\":null,\"duration_s\":1000000000,\"distance_m\":$max_m,\"samples\":2,\"gps\":false,\"power\":false,\"heart\":false,\"end\":\"saved\",\"unsaved\":false}]}"
+        assert session.activities()? == expected
+    }
+    provide { EmptySavedJournal } {
+        let session = Session.latest(.Internal, 2, 1)?
+        let expected = "{\"indexing\":false,\"activities\":[{\"id\":\"i0-4\",\"ride\":4,\"medium\":\"internal\",\"start\":null,\"duration_s\":0,\"distance_m\":null,\"samples\":0,\"gps\":false,\"power\":false,\"heart\":false,\"end\":\"saved\",\"unsaved\":true}]}"
+        assert session.activities()? == expected
+    }
+}
+
+test "damaged sequence, timing, pause rules and changed window boundaries fail" {
+    provide { StaleFinish } {
+        let session = Session.latest(.Internal, 15, 7)?
+        assert (try session.activities()) == .Err(.BadEntry)
+    }
+    let session = provide { PausedJournal } { Session.latest(.Internal, 16, 7)? }
+    for bad in [
+        Damage.SequenceGap, .BackwardsSample, .BatchTimeMismatch, .SampleWhilePaused,
+        .ResumeAdvancesPause, .BadSampleCount, .NonSampleHasCount,
+    ] {
+        provide { DamagedJournal(bad) } {
+            assert (try session.activities()) == .Err(.BadEntry)
+        }
+    }
+    for changed in [Damage.TornStart, .TornEnd, .MidTerminal, .WrongRide, .OpenEnd] {
+        provide { DamagedJournal(changed) } {
+            assert (try session.activities()) == .Err(.Changed)
+        }
+    }
+    provide { DamagedJournal(.IoError) } {
+        assert (try session.activities()) == .Err(.Read)
+    }
+}

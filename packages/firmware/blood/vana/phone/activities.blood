@@ -1,0 +1,136 @@
+namespace vana.phone
+
+@derive(Copy, Eq)
+priv enum End { Saved, Recovered, Full }
+
+@derive(Copy, Eq)
+priv struct RideInfo {
+    start_utc_ms: Option<u64> = .None,
+    active_ms: u64 = 0,
+    distance_mm: Option<u64> = .None,
+    samples: u32 = 0,
+    gps: bool = false,
+    power: bool = false,
+    heart: bool = false,
+    end: End = .Saved,
+}
+
+@derive(std.Json)
+priv struct ListedActivity {
+    id: str,
+    ride: u32,
+    medium: str,
+    start: Option<u64>,
+    duration_s: u64,
+    distance_m: Option<u64>,
+    samples: u32,
+    gps: bool,
+    power: bool,
+    heart: bool,
+    end: str,
+    unsaved: bool,
+}
+
+@derive(std.Json)
+priv struct ActivitiesResponse {
+    indexing: bool = false,
+    activities: Vec<ListedActivity>,
+}
+
+priv fn medium_name(medium: Medium) -> str {
+    if medium == .Internal { "internal" } else { "bulk" }
+}
+
+priv fn end_name(end: End) -> str {
+    match end {
+        .Saved => "saved",
+        .Recovered => "recovered",
+        .Full => "full",
+    }
+}
+
+priv fn scan(activity: vana.fit.Activity) -> RideInfo needs { vana.fit.Source } fails { vana.fit.Error } {
+    let count = activity.slots()
+    if count < 2 { fail .BadEntry }
+    let scanner = vana.record.Scanner.new()
+    let info = RideInfo {}
+    let previous_active_ms: u64 = 0
+    let end: Option<End> = .None
+
+    for i in 0..count {
+        let entry = activity.read(i) catch {
+            vana.fit.Error.Torn => continue,
+            other => fail other,
+        }
+        if !scanner.accept_entry(entry) { fail .BadEntry }
+        if entry.kind == .Start {
+            info.active_ms = entry.active_ms
+            previous_active_ms = entry.active_ms
+            continue
+        }
+        info.active_ms = std.num.max(info.active_ms, entry.active_ms)
+        match entry.kind {
+            .Samples => {
+                for j in 0..entry.count.to_u64() {
+                    let sample = entry.samples[j]
+                    if info.start_utc_ms.is_none() && sample.utc_ms is .Some(utc) && utc >= sample.active_ms {
+                        info.start_utc_ms = .Some(utc - sample.active_ms)
+                    }
+                    let elapsed = sample.active_ms.saturating_sub(previous_active_ms)
+                    previous_active_ms = sample.active_ms
+                    if sample.speed_mm_s is .Some(speed) {
+                        let step = vana.ride.distance_mm(speed, elapsed)
+                        info.distance_mm = .Some((info.distance_mm ?? 0).saturating_add(step))
+                    }
+                    info.samples = info.samples.saturating_add(1)
+                    if sample.location_e7.is_some() { info.gps = true }
+                    if sample.power_watts.is_some() { info.power = true }
+                    if sample.heart_bpm.is_some() { info.heart = true }
+                }
+            },
+            .Resume => previous_active_ms = entry.active_ms,
+            .Pause | .Start => {},
+            .Finish => {
+                end = .Some(.Saved)
+                break
+            },
+            .Recovered => {
+                end = .Some(.Recovered)
+                break
+            },
+            .Full => {
+                end = .Some(.Full)
+                break
+            },
+        }
+    }
+
+    let .Some(ended) = end else { fail .BadEntry }
+    if scanner.open().is_some() { fail .BadEntry }
+    info.end = ended
+    info
+}
+
+/// Scan the latest saved activity bound to this session through its stable
+/// window and return the GET /api/activities JSON payload. Callers check
+/// authorization before invoking this method.
+pub fn Session.activities(s: Session) -> str needs { vana.fit.Source } fails { vana.fit.Error } {
+    let info = scan(s.activity)?
+    let start: Option<u64> = if info.start_utc_ms is .Some(ms) { .Some(ms / 1000) } else { .None }
+    let distance_m: Option<u64> = if info.distance_mm is .Some(mm) { .Some(mm / 1000) } else { .None }
+    let item = ListedActivity {
+        id: s.id(),
+        ride: s.activity.ride_id(),
+        medium: medium_name(s.medium),
+        start,
+        duration_s: info.active_ms / 1000,
+        distance_m,
+        samples: info.samples,
+        gps: info.gps,
+        power: info.power,
+        heart: info.heart,
+        end: end_name(info.end),
+        unsaved: s.unsaved(),
+    }
+    std.json.encode(ActivitiesResponse { activities: [item] })
+}

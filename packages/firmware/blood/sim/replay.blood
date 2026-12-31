@@ -25,12 +25,13 @@ priv struct Snapshot {
     labels: Vec<Label>,
 }
 
-priv fn show(app: vana.app.App, now: u64) -> Capture
+priv fn show(app: vana.app.App, now: u64, quiet: bool) -> Capture
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe }
     fails { std.sys.IoError, image.Error, vana.app.PanelError } {
     app.render(.Volatile)?
     let frame = Probe.frame()?
     if frame.pixels.len() != 153600 { fail vana.app.PanelError { row: 320 } }
+    if quiet { return frame }
     let ride = app.summary()
     let motion = app.motion()
     let speed: Option<u32> = if motion is .Measured(_, value) { .Some(value) } else { .None }
@@ -73,7 +74,7 @@ priv fn ticks(mut app: vana.app.App, mut now: u64, through: u64, injected: bool)
     }
 }
 
-priv fn replay(mut app: vana.app.App, text: str) -> Capture
+priv fn replay(mut app: vana.app.App, text: str, quiet: bool = false) -> Capture
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write }
     fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
     let injected = false
@@ -103,7 +104,7 @@ priv fn replay(mut app: vana.app.App, text: str) -> Capture
         let through = if command == "BOOT" || at == now { now } else { at - 1 }
         for requested in pending {
             ticks(mut app, mut now, std.num.min(requested, through), injected)?
-            let _ = show(app, now)?
+            let _ = show(app, now, quiet)?
         }
         pending.clear()
         ticks(mut app, mut now, through, injected)?
@@ -159,9 +160,9 @@ priv fn replay(mut app: vana.app.App, text: str) -> Capture
     let last: Option<Capture> = .None
     for requested in pending {
         ticks(mut app, mut now, requested, injected)?
-        last = .Some(show(app, now)?)
+        last = .Some(show(app, now, quiet)?)
     }
     if injected && !Media.fired() { fail Bad { reason: "unused write fault at end of trace" } }
     if last is .Some(frame) { return frame }
-    show(app, now)?
+    show(app, now, quiet)?
 }

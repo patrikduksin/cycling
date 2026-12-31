@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-if [[ $# -gt 1 || ( $# -eq 1 && $1 != --reference ) ]]; then
-    echo "usage: ./check [--reference]" >&2
-    exit 2
-fi
+reference=false
+companion=false
+for option in "$@"; do
+    case "$option" in
+        --reference) reference=true ;;
+        --companion) companion=true ;;
+        *) echo "usage: ./check [--reference] [--companion]" >&2; exit 2 ;;
+    esac
+done
 if ! command -v blood > /dev/null || ! command -v bun > /dev/null; then
     exec nix develop ../../..#blood -c ./check "$@"
 fi
@@ -18,7 +23,12 @@ blood test
 export BLOOD_SIM="$work/sim"
 blood build sim.main -o "$BLOOD_SIM"
 bun test tools/simulator.test.js
-if [[ ${1:-} == --reference ]]; then
-    cd ../../..
+cd ../../..
+if $reference; then
     nix develop -c cargo t -E 'binary(blood)'
+fi
+if $companion; then
+    packages/companion/exact --checkout-only
+    nix develop -c cargo test --locked --manifest-path packages/companion/data/Cargo.toml \
+        --lib sync_tests::blood -- --ignored
 fi

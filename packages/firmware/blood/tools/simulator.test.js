@@ -2,8 +2,7 @@ import { expect, test as run } from 'bun:test'
 import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createInterface } from 'node:readline'
-import { Readable } from 'node:stream'
+import { withPhone } from './phone.js'
 
 const test = run.skipIf(!process.env.BLOOD_SIM)
 
@@ -113,8 +112,12 @@ test('a torn commit consumes space without changing the FIT or its activity id',
     const raw = join(dir, 'torn.bin')
     const fit = join(dir, 'torn.fit')
     const compact = join(dir, 'compact.fit')
-    const rows = await replay('recovery', '--save', raw, '--fit', fit, '--phone', join(dir, 'phone.fit'))
-    expect(rows.at(-1)).toMatchObject({ activity: 'i0-1', unsaved: true })
+    await withPhone([process.env.BLOOD_SIM, 'scenarios/recovery.trace', '--save', raw, '--fit', fit], async request => {
+      const list = await (await request('/api/activities')).json()
+      expect(list.activities[0]).toMatchObject({ id: 'i0-1', unsaved: true })
+      const downloaded = await request('/api/activities/i0-1.fit')
+      expect(await downloaded.bytes()).toEqual(await Bun.file(fit).bytes())
+    })
     const bytes = await Bun.file(raw).bytes()
     expect(bytes.length).toBe(8 * 256)
     await Bun.write(raw, new Blob([bytes.slice(0, 512), bytes.slice(768)]))
@@ -155,63 +158,64 @@ test('the existing phone page reads a Blood FIT and acknowledges only a complete
   const reader = between('const SEMI', 'function range(')
   const crc = between('const FIT_CRC', 'function download(')
   const save = between('async function keepRide(', 'function keepButton(')
-  const dir = await mkdtemp(join(tmpdir(), 'vana-phone-'))
-  const file = join(dir, 'ride.fit')
-  const child = Bun.spawn([process.env.BLOOD_SIM, 'scenarios/ride.trace', '--phone', file], {
-    stdin: 'pipe', stdout: 'pipe', stderr: 'inherit',
-  })
-  const lines = createInterface({ input: Readable.fromWeb(child.stdout) })[Symbol.asyncIterator]()
-  try {
-    const next = async () => JSON.parse((await lines.next()).value)
-    let offer
-    do { offer = await next() } while (!offer.activity)
-    expect(offer).toMatchObject({ activity: 'i0-1', unsaved: true })
-    let id = 0
-    const request = async (method, url) => {
-      child.stdin.write(`CMD ${++id} ${method} ${url}\n`)
-      await child.stdin.flush()
-      return next()
+  await withPhone([process.env.BLOOD_SIM, 'scenarios/ride.trace'], async request => {
+    async function activity() {
+      const list = await (await request('/api/activities')).json()
+      expect(list.activities).toHaveLength(1)
+      return list.activities[0]
     }
-    let corrupt = true
+    const ride = await activity()
+    expect(ride).toMatchObject({
+      id: 'i0-1', ride: 1, start: 1700000000, samples: 6, duration_s: 5, unsaved: true,
+    })
+    let bytes
+    const receipts = []
     const replies = []
     const api = async (url, options) => {
-      const ack = await request(options.method, url)
-      replies.push(ack)
+      const ack = await request(url, options.method)
+      replies.push(ack.status)
       if (ack.status !== 204) throw new Error('device rejected receipt')
     }
     const fetch = async url => {
-      const get = await request('GET', url)
-      replies.push(get)
-      const bytes = await Bun.file(file).bytes()
-      if (corrupt) bytes[100] ^= 1
-      return new Response(bytes, { status: get.status, headers: { 'X-Receipt': get.receipt } })
+      const get = await request(url)
+      receipts.push(get.headers.get('X-Receipt'))
+      bytes = await get.bytes()
+      if (receipts.length === 1) bytes[100] ^= 1
+      return new Response(bytes, { status: get.status, headers: get.headers })
     }
     const { readFit, keepRide } = new Function(
       'fetch', 'api', 'token', 'download', 'setTimeout',
       crc + reader + save + '\nreturn { readFit, keepRide }',
     )(fetch, api, 'test', () => {}, callback => callback())
-    const ride = { id: offer.activity, unsaved: offer.unsaved }
     const path = `/api/activities/${ride.id}.fit`
-    await keepRide(ride, path, {})
+    const note = {}
+    await keepRide(ride, path, note)
+    expect(note.textContent).toContain('incomplete')
     expect(ride.unsaved).toBe(true)
-    expect(replies).toEqual([{ ...offer, status: 200, id: 1, receipt: 1 }])
-    corrupt = false
+    expect((await activity()).unsaved).toBe(true)
+    expect(replies).toEqual([])
     await keepRide(ride, path, {})
     expect(ride.unsaved).toBe(false)
-    expect(replies[1]).toMatchObject({ status: 200, receipt: 2, unsaved: true })
-    expect(replies[2]).toMatchObject({ status: 204, unsaved: false })
-    const bytes = await Bun.file(file).arrayBuffer()
-    const view = readFit(bytes)
+    expect((await activity()).unsaved).toBe(false)
+    expect(receipts).toEqual(['1', '2'])
+    expect(replies).toEqual([204])
+    const view = readFit(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
     expect(view.truncated).toBe(false)
     expect(view.timer).toBe(5.5)
     expect(view.total).toBeCloseTo(0.04302, 5)
     expect([...view.t]).toEqual([0, 1, 2, 4, 5, 6])
     expect([view.heart[1], view.cadence[1], view.power[1]]).toEqual([147, 87, 215])
     expect(view.speed[1]).toBeCloseTo(30.744, 3)
-  } finally {
-    child.stdin.end()
-    await child.exited
-    await rm(dir, { recursive: true })
+  })
+})
+
+test('phone EOF inside a frame or HTTP request is an error', () => {
+  for (const stdin of [[1], [1, 0], [1, 0, 71]]) {
+    const child = Bun.spawnSync([process.env.BLOOD_SIM, 'scenarios/ride.trace', '--phone'], {
+      stdin: Uint8Array.from(stdin),
+    })
+    expect(child.exitCode).toBe(2)
+    expect(child.stdout).toHaveLength(0)
+    expect(child.stderr.toString()).toContain('incomplete phone request')
   }
-  expect(child.exitCode).toBe(0)
 })

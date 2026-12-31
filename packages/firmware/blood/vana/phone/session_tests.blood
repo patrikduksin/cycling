@@ -57,6 +57,21 @@ priv fn request(mut session: Session, access: Access, method: Method, path: str,
     session.request(access, method, path, query, .{ name: "VANA C606", fit_id: 606 })
 }
 
+test "only authorized, plausible phone timestamps reach the application" {
+    provide { Journal, Phone(.None) } {
+        let session = Session.latest(.Internal, 15, 7)?
+        let valid = "unix_ms=1767225600123"
+        assert request(mut session, .Denied, .Put, "/api/time", valid) == 401
+        for invalid in ["unix_ms=1767225599999", "unix_ms=4102444800000", "$valid&$valid", ""] {
+            assert request(mut session, .Paired, .Put, "/api/time", invalid) == 400
+        }
+        assert session.take_clock().is_none()
+        assert request(mut session, .Paired, .Put, "/api/time", valid) == 204
+        assert session.take_clock() == .Some(1767225600123)
+        assert session.take_clock().is_none()
+    }
+}
+
 test "a valid terminal older than its last sample cannot earn a receipt" {
     provide { StaleFinish, Phone(.None) } {
         let session = Session.latest(.Internal, 15, 7)?
@@ -111,7 +126,7 @@ test "bulk downloads never issue a volatile ride receipt" {
     }
 }
 
-test "a cut before the trailer burns the receipt and disconnect revokes a complete export" {
+test "a cut before the trailer burns its receipt even when the sequence rolls over" {
     provide { Journal } {
         let session = Session.latest(.Internal, 15, std.u32.MAX)?
         provide { Phone(.Cut) } {
@@ -124,12 +139,7 @@ test "a cut before the trailer burns the receipt and disconnect revokes a comple
             assert request(mut session, .Authorized, .Post, post, cut) == 409
             assert request(mut session, .Authorized, .Get, PATH, START) == 200
             assert Capture.header() == .Some(0)
-            session.disconnect()
-            assert request(mut session, .Paired, .Post, post, "activity=i12-3&receipt=0&crc=47828") == 409
-            assert session.unsaved()
-            assert request(mut session, .Paired, .Get, PATH, START) == 200
-            assert request(mut session, .Paired, .Post, post, "crc=47828&receipt=1&activity=i12-3") == 204
-            session.disconnect()
+            assert request(mut session, .Paired, .Post, post, "activity=i12-3&receipt=0&crc=47828") == 204
             assert !session.unsaved()
         }
     }

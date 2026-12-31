@@ -13,6 +13,8 @@ pub enum Source { Wheel, Gps }
 @derive(Copy, Eq, Hash, Ord, Show)
 pub enum Motion { Lost, Unknown(Source), Measured(Source, u32) }
 
+pub fn plausible_utc(ms: u64) -> bool { ms >= 1767225600000 && ms < 4102444800000 }
+
 @derive(Copy, Eq)
 pub struct Summary {
     pub phase: Phase = .Home,

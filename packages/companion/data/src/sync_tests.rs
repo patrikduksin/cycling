@@ -10,6 +10,8 @@ use exact_data_seam::{Answer, DataError, DataSource, FailureKind, Outcome, Reque
 use serde_json::{json, Value as Json};
 use std::collections::HashMap;
 
+mod blood;
+
 const SAM: &str = r#"{"id":"sam","name":"Sam","login":"one","token":"signed-session"}"#;
 const SAM_AGAIN: &str = r#"{"id":"sam","name":"Sam","login":"two","token":"new-session"}"#;
 const ALEX: &str = r#"{"id":"alex","name":"Alex","login":"three","token":"alex-session"}"#;
@@ -54,6 +56,7 @@ fn ride(id: &'static str, ride: u32, start: i64, fit: Vec<u8>) -> Ride {
 /// The bike computer's routes, as `packages/firmware/vana/src/app/phone.rs` serves them.
 #[derive(Default)]
 struct Bike {
+    simulator: Option<blood::Simulator>,
     rides: Vec<Ride>,
     refuse_time: bool,
     heard: Vec<String>,
@@ -387,7 +390,10 @@ impl Phone {
                 let send = B64.decode(op["send"].as_str().unwrap()).unwrap();
                 let bike = &mut self.bike;
                 let served = bike.heard.len();
-                let frames = device(&send, |plain| bike.serve(plain));
+                let frames = match &mut bike.simulator {
+                    Some(sim) => sim.exchange(&send),
+                    None => device(&send, |plain| bike.serve(plain)),
+                };
                 let heard = self.bike.heard[served..].last().cloned().unwrap_or_default();
                 if let Some(drop_after) = self.drop_after.as_mut() {
                     let wanted = drop_after.remove(0);

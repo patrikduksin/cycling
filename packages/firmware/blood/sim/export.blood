@@ -14,10 +14,10 @@ priv layer File: vana.fit.Sink, Output {
     }
 }
 
-priv fn deliver(opts: Options, medium: vana.phone.Medium, count: u32)
-    needs { vana.fit.Source, std.sys.Fs, std.sys.Stdio } fails { vana.fit.Error, std.sys.IoError } {
+priv fn deliver(opts: Options, mut app: vana.app.App, medium: vana.phone.Medium, count: u32)
+    needs { vana.fit.Source, std.sys.Fs, std.sys.Stdio } fails { vana.fit.Error, std.sys.IoError, Bad } {
     if opts.fit is .Some(path) { std.sys.Fs.write(path, export(count)?)? }
-    if opts.phone is .Some(path) { phone(medium, count, path)? }
+    if opts.phone { phone(mut app, medium, count)? }
 }
 
 priv fn export(count: u32) -> Vec<u8> needs { vana.fit.Source } fails { vana.fit.Error } {

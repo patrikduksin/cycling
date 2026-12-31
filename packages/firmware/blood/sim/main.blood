@@ -11,7 +11,7 @@ priv struct Options {
     course: Option<str> = .None,
     workout: Option<str> = .None,
     fit: Option<str> = .None,
-    phone: Option<str> = .None,
+    phone: bool = false,
 }
 
 priv struct Bad { reason: str }
@@ -24,6 +24,11 @@ priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
         i = 1
     }
     while std.sys.Env.arg(i) is .Some(flag) {
+        if flag == "--phone" {
+            opts.phone = true
+            i += 1
+            continue
+        }
         let .Some(path) = std.sys.Env.arg(i + 1) else { fail Bad { reason: "missing path after $flag" } }
         match flag {
             "--png" => opts.png = .Some(path),
@@ -35,7 +40,6 @@ priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
             "--course" => opts.course = .Some(path),
             "--workout" => opts.workout = .Some(path),
             "--fit" => opts.fit = .Some(path),
-            "--phone" => opts.phone = .Some(path),
             _ => fail Bad { reason: "unknown option $flag" },
         }
         i += 2
@@ -46,7 +50,7 @@ priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
 priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     fails { Bad, std.sys.IoError, std.Malformed, image.Error, vana.fit.Error, vana.app.PanelError, vana.app.MediaError } {
     let opts = options()?
-    if opts.trace == "-" && opts.phone.is_some() {
+    if opts.trace == "-" && opts.phone {
         fail Bad { reason: "--phone reads requests from stdin, give it a trace file" }
     }
     let text = if opts.trace == "-" {
@@ -80,9 +84,9 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
         }
         let final = if opts.frames is .Some(dir) {
             std.sys.Fs.create_dir_mode(dir, 0o700)?
-            provide { FrameFiles(dir) } { replay(mut app, text)? }
-        } else { replay(mut app, text)? }
-        if opts.card.is_some() && (opts.save.is_some() || opts.fit.is_some() || opts.phone.is_some()) {
+            provide { FrameFiles(dir) } { replay(mut app, text, opts.phone)? }
+        } else { replay(mut app, text, opts.phone)? }
+        if opts.card.is_some() && (opts.save.is_some() || opts.fit.is_some() || opts.phone) {
             if !app.on_card() && app.used() != 0 { fail Bad { reason: "RAM ride with --card: arm CARD RECORD before ACT" } }
             if opts.save.is_some() { read_card()? }
         }
@@ -92,12 +96,13 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             std.sys.Fs.write(path, png)?
         }
         if opts.save is .Some(path) { std.sys.Fs.write(path, Media.dump())? }
-        if opts.fit.is_none() && opts.phone.is_none() { return }
+        if opts.fit.is_none() && !opts.phone { return }
         if opts.card.is_some() {
             let catalog = vana.card.inspect() catch { e => fail Bad { reason: "card mount: $e" } }
-            provide { vana.app.Bulk(catalog) } { deliver(opts, .Bulk, catalog.slots)? }
+            provide { vana.app.Bulk(catalog) } { deliver(opts, mut app, .Bulk, catalog.slots)? }
         } else {
-            provide { vana.app.Recorded } { deliver(opts, .Internal, app.used())? }
+            let count = app.used()
+            provide { vana.app.Recorded } { deliver(opts, mut app, .Internal, count)? }
         }
     }
 }
@@ -109,7 +114,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("Replay device input with RX <hex>, RX LOSS, or NMEA <sentence>. For buttons use ACT, MOVE, or BACK.")
         std.sys.Stdio.eprintln("--frames DIR creates a new directory with 1.png, 2.png, ... in JSON snapshot order. --png saves just the final frame.")
         std.sys.Stdio.eprintln("Use --card @demo or --card input.img [--save-card output.img]. CARD RECORD arms eMMC. CARD RECOVER closes an interrupted ride.")
-        std.sys.Stdio.eprintln("With a trace file, --phone output.fit reads CMD <id> GET|POST <path> on stdin after replay. Replies are JSONL.")
+        std.sys.Stdio.eprintln("With a trace file, --phone reserves stdin and stdout for the companion's framed HTTP byte stream.")
         return 0
     }
     run() catch {

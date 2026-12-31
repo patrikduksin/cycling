@@ -228,9 +228,6 @@ test "undated recovered ride emits null time and distance and tracks receipt sta
         let assert .Some(receipt) = Capture.header()
         assert session.activities()? == before
 
-        session.disconnect()
-        assert session.activities()? == before
-
         assert request(mut session, .Paired, .Get, PATH, START) == 200
         let assert .Some(newest) = Capture.header()
         assert receipt != newest

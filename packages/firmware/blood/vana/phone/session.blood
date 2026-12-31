@@ -8,7 +8,7 @@ pub enum Medium { Internal, Bulk }
 pub enum Access { Denied, Authorized, Paired }
 
 @derive(Copy, Eq)
-pub enum Method { Get, Post, Other }
+pub enum Method { Get, Put, Post, Other }
 
 /// Stage X-Receipt until the first fit.Sink.write. Fail a short or cancelled
 /// write with .Write. Return true only after delivering the entire response.
@@ -27,6 +27,7 @@ pub struct Session {
     priv delivery: Delivery,
     priv seed: u32,
     priv attempts: u64 = 0,
+    priv clock: Option<u64> = .None,
 }
 
 /// Bind one stable journal to a fresh receipt seed. Keep this session across
@@ -46,9 +47,7 @@ pub fn Session.id(s: Session) -> str {
 
 pub fn Session.unsaved(s: Session) -> bool { s.delivery != .Saved }
 
-pub fn Session.disconnect(mut s: Session) {
-    if s.unsaved() { s.delivery = .Unsaved }
-}
+pub fn Session.take_clock(mut s: Session) -> Option<u64> { std.mem.replace(mut s.clock, .None) }
 
 priv fn Session.download(mut s: Session, product: vana.fit.Product, start: Option<u64>) -> u16
     needs { vana.fit.Source, vana.fit.Sink, Transfer } {
@@ -109,6 +108,12 @@ pub fn Session.request(mut s: Session, access: Access, method: Method, path: str
                        product: vana.fit.Product) -> u16 needs { vana.fit.Source, vana.fit.Sink, Transfer } {
     if access == .Denied { return 401 }
     if path.len() > 96 || query.len() > 96 { return 400 }
+    if path == "/api/time" && method == .Put {
+        let ms = std.num.parse_u64(field(query, "unix_ms=")) ?? return 400
+        if !vana.ride.plausible_utc(ms) { return 400 }
+        s.clock = .Some(ms)
+        return 204
+    }
     if path == "/api/synced" && method == .Post { return s.confirm(query) }
     let name = std.text.strip_prefix(path, "/api/activities/") ?? return 404
     let id = std.text.strip_suffix(name, ".fit") ?? return if valid_id(name) { 405 } else { 404 }

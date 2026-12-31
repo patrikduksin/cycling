@@ -10,8 +10,10 @@ packages/firmware/blood/check --reference
 
 The check fetches the locked packages, runs Blood tests and model checks,
 then exercises the simulator and the existing phone page's FIT reader.
-`--reference` also compares a ride against the Rust simulator, including
-the recorded samples. Omit it for a Blood-only edit.
+`--reference` compares a ride against the Rust simulator, including the
+recorded samples. Add `--companion` to run a sync pass with the iPhone app's
+Rust code. This fetches the pinned Exact SDK on first use. Omit both flags
+for a Blood-only edit.
 
 ## Replay an edit
 
@@ -68,15 +70,16 @@ and `--workout` for a VW v2 file.
 ## Exercise a phone download
 
 ```sh
-printf 'CMD 1 GET /api/activities/i0-1.fit\n' | "$out/sim" scenarios/ride.trace --phone "$out/phone.fit"
+bun tools/phone.js "$out/sim" scenarios/ride.trace
+BLOOD_SIM="$out/sim" bun test tools/simulator.test.js -t phone
 ```
 
-After the final snapshot the simulator reports the latest activity ID.
-Send `CMD <id> GET <path>` or `CMD <id> POST <path?query>` on stdin.
-A successful GET writes the FIT and returns a receipt for a volatile ride.
-The [phone test](tools/simulator.test.js) runs the existing page against
-that session, corrupts a download, retries, and checks the acknowledgement.
-This local transport assumes authorization. It opens no sockets.
+The [client](tools/phone.js) starts the simulator with `--phone`. After
+replay, stdin and stdout carry the [companion's framed HTTP](../../companion/data/src/link.rs).
+This assumes an already paired link and opens no sockets. List the latest
+finished ride, download its FIT or acknowledge a volatile ride. The
+[phone test](tools/simulator.test.js) runs the existing page against that
+session, corrupts a download, retries and checks the acknowledgement.
 
 ## Change the application
 

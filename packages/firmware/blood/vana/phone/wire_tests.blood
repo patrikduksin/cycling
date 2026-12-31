@@ -82,7 +82,7 @@ test "denied requests and FIT failures before the first write send only their st
     }
 }
 
-test "a cancelled head, body or terminator closes the stream and revokes even the previous receipt" {
+test "a cancelled head, body or terminator leaves only the previous complete receipt valid" {
     provide { Journal } {
         // One head, three FIT frames and the zero terminator.
         for cut in 0..5 {
@@ -97,14 +97,10 @@ test "a cancelled head, body or terminator closes the stream and revokes even th
             }
             provide { Link(100) } {
                 let retry = Wire.new()
-                for receipt in 7..9 {
-                    let ack = POST.replace("receipt=7", "receipt=$receipt")
-                    assert feed(mut retry, mut session, framed("$ack$HEADERS"))
-                    assert session.unsaved()
-                }
-                assert feed(mut retry, mut session, get)
-                let fresh = POST.replace("receipt=7", "receipt=9")
-                assert feed(mut retry, mut session, framed("$fresh$HEADERS"))
+                let cut_ack = POST.replace("receipt=7", "receipt=8")
+                assert feed(mut retry, mut session, framed("$cut_ack$HEADERS"))
+                assert session.unsaved()
+                assert feed(mut retry, mut session, framed("$POST$HEADERS"))
                 assert retry.idle() && !session.unsaved()
             }
         }
@@ -133,7 +129,7 @@ test "invalid lengths, extra bytes and unsupported heads poison the stream befor
     provide { Journal, Link(100) } {
         let session = Session.latest(.Internal, 15, 7)?
         let bad = [
-            framed(""), framed("$GET$HEADERS!"), framed("PUT /$HEADERS"),
+            framed(""), framed("$GET$HEADERS!"), framed("UNKNOWN /$HEADERS"),
             framed("GET / a$HEADERS"), framed("GET /\n$HEADERS"),
             framed("$GET HTTP/1.0\r\n\r\n"),
             framed("$GET HTTP/1.1\r\nHost: vana\r\nContent-Length: 1\r\n\r\n"),

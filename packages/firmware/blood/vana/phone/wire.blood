@@ -20,7 +20,7 @@ pub struct Wire {
 
 pub fn Wire.new() -> Wire { Wire {} }
 
-/// A non-idle EOF is truncated. Call Session.disconnect on every EOF.
+/// A non-idle EOF is truncated. A new channel gets a fresh Wire.
 pub fn Wire.idle(wire: Wire) -> bool { wire.frame == .Length && wire.used == 0 }
 
 /// A failed stream cannot be resumed. Keep the Session and start a fresh Wire.
@@ -47,7 +47,6 @@ pub fn Wire.feed(mut wire: Wire, mut session: Session, access: Access, product: 
             .Closed => return false,
         }
     } else { return wire.frame != .Closed }
-    session.disconnect()
     wire.frame = .Closed
     false
 }
@@ -57,7 +56,7 @@ priv fn serve(mut session: Session, access: Access, product: vana.fit.Product, b
     let head = std.bytes.to_str_ascii(bytes) ?? return false
     let line = std.text.strip_suffix(head, " HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n") ?? return false
     let parts = std.text.split_once(line, " ") ?? return false
-    let method: Method = match parts.before { "GET" => .Get, "POST" => .Post, _ => return false }
+    let method: Method = match parts.before { "GET" => .Get, "PUT" => .Put, "POST" => .Post, _ => return false }
     let url = parts.after
     if !url.starts_with("/") { return false }
     for i in 0..url.len() {
@@ -83,74 +82,83 @@ priv service Reply {
 }
 
 priv struct Output {
-    priv frame: std.bytes.Bytes = std.bytes.Bytes.with_capacity(FRAME_BYTES),
-    priv receipt: Option<u32> = .None,
-    priv remaining: Option<u64> = .None,
+    priv frame: std.cell.Cell<[u8; 256]> = std.cell.Cell.new([0u8; 256]),
+    priv used: std.cell.Cell<u64> = std.cell.Cell.new(2u64),
+    priv receipt: std.cell.Cell<Option<u32>> = std.cell.Cell.new(Option.None),
+    priv remaining: std.cell.Cell<Option<u64>> = std.cell.Cell.new(Option.None),
 }
 
-priv fn Output.flush(mut out: Output) -> bool needs { Channel } {
-    out.frame.put_u16_le(0, (out.frame.len() - 2).to_u16())
-    if !Channel.send(out.frame) { return false }
-    out.frame.clear()
-    out.frame.push_u16_le(0)
-    true
+priv fn send(mut frame: [u8], used: u64) -> bool needs { Channel } {
+    std.bytes.store_u16_le_slice(mut frame, 0, (used - 2).to_u16())
+    Channel.send(frame[..used])
 }
 
-priv fn Output.begin(mut out: Output, status: u16, size: u64, fit: bool) -> bool needs { Channel } {
+priv fn Output.begin(out: Output, status: u16, size: u64, fit: bool) -> bool needs { Channel } {
     // Even a failed first send may have put bytes on the stream.
-    if out.remaining.is_some() { return false }
-    out.remaining = .Some(size)
+    if out.remaining.get().is_some() { return false }
+    out.remaining.set(.Some(size))
     let reason = match status {
         200 => "OK", 204 => "No Content", 400 => "Bad Request", 401 => "Unauthorized",
         404 => "Not Found", 405 => "Method Not Allowed", 409 => "Conflict",
         422 => "Unprocessable Content", _ => "Service Unavailable",
     }
-    out.frame.push_u16_le(0)
-    out.frame.push_str("HTTP/1.1 $status $reason\r\nContent-Length: $size\r\n")
+    let head = "HTTP/1.1 $status $reason\r\nContent-Length: $size\r\n"
     if fit {
-        out.frame.push_str("Content-Type: application/vnd.ant.fit\r\n")
-        if out.receipt is .Some(n) { out.frame.push_str("X-Receipt: $n\r\n") }
-    } else if size > 0 { out.frame.push_str("Content-Type: application/json\r\n") }
-    out.frame.push_str("\r\n")
-    out.flush()
+        head.push("Content-Type: application/vnd.ant.fit\r\n")
+        if out.receipt.get() is .Some(n) { head.push("X-Receipt: $n\r\n") }
+    } else if size > 0 { head.push("Content-Type: application/json\r\n") }
+    head.push("\r\n")
+    let frame: [u8; 256] = [0; 256]
+    if head.len() > frame.len() - 2 { return false }
+    for i in 0..head.len() { frame[i + 2] = head.byte(i) }
+    send(mut frame, head.len() + 2)
 }
 
-priv fn Output.append(mut out: Output, bytes: [u8]) -> bool needs { Channel } {
-    let .Some(left) = out.remaining else { return false }
+priv fn Output.append(out: Output, bytes: [u8]) -> bool needs { Channel } {
+    let .Some(left) = out.remaining.get() else { return false }
     if bytes.len() > left { return false }
-    out.remaining = .Some(left - bytes.len())
-    let at: u64 = 0
-    while at < bytes.len() {
-        let end = std.num.min(bytes.len(), at + FRAME_BYTES - out.frame.len())
-        out.frame.push_bytes(bytes[at..end])
-        if out.frame.len() == FRAME_BYTES && !out.flush() { return false }
-        at = end
+    out.remaining.set(.Some(left - bytes.len()))
+    let used = out.used.get()
+    let frame = out.frame.get()
+    for byte in bytes {
+        frame[used] = byte
+        used += 1
+        if used == frame.len() {
+            if !send(mut frame, used) { return false }
+            used = 2
+        }
     }
+    if used > 2 { out.frame.set(frame) }
+    out.used.set(used)
     true
 }
 
-priv fn Output.end(mut out: Output) -> bool needs { Channel } {
-    out.remaining == .Some(0) && (out.frame.len() == 2 || out.flush()) && Channel.send([0, 0])
+priv fn Output.end(out: Output) -> bool needs { Channel } {
+    if out.remaining.get() != .Some(0) { return false }
+    let used = out.used.get()
+    if used > 2 {
+        let frame = out.frame.get()
+        if !send(mut frame, used) { return false }
+    }
+    Channel.send([0, 0])
 }
 
 priv layer Response: Transfer, vana.fit.Sink, Reply needs { Channel } {
-    let output: std.sync.Mutex<Output> = std.sync.Mutex.new(Output {})
+    let out: Output = Output {}
     fn prepare(receipt: Option<u32>) -> bool {
-        output.with { mut out => out.receipt = receipt }
+        out.receipt.set(receipt)
         true
     }
     fn write(bytes: [u8]) fails { vana.fit.Error } {
-        output.with { mut out =>
-            if out.remaining.is_none() {
-                if bytes.len() != 14 || bytes[0] != 14 { fail .Write }
-                let size = std.bytes.load_u32_le(bytes, 4).to_u64() + 14 + 2
-                if !out.begin(200, size, true) { fail .Write }
-            }
-            if !out.append(bytes) { fail .Write }
+        if out.remaining.get().is_none() {
+            if bytes.len() != 14 || bytes[0] != 14 { fail .Write }
+            let size = std.bytes.load_u32_le(bytes, 4).to_u64() + 14 + 2
+            if !out.begin(200, size, true) { fail .Write }
         }
+        if !out.append(bytes) { fail .Write }
     }
-    fn finish() -> bool { output.with { mut out => out.end() } }
+    fn finish() -> bool { out.end() }
     fn plain(status: u16, body: str) -> bool {
-        output.with { mut out => out.begin(status, body.len(), false) && out.append(body) && out.end() }
+        out.begin(status, body.len(), false) && out.append(body) && out.end()
     }
 }

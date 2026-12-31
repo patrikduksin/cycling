@@ -43,11 +43,7 @@ fn outcome(v: &Json) -> Outcome {
     };
     Outcome::Response(Response {
         status: v["status"].as_u64().unwrap_or(200) as u16,
-        headers: v["etag"]
-            .as_str()
-            .map(|s| ("ETag".into(), s.into()))
-            .into_iter()
-            .collect(),
+        headers: Vec::new(),
         body,
     })
 }
@@ -82,7 +78,7 @@ impl Session {
                     "rides" => result::<Rides>(&v),
                     "today" => result::<Today>(&v),
                     "join" => result::<Joined>(&v),
-                    "scan" | "forget" | "cloud" => result::<Done>(&v),
+                    "scan" | "forget" => result::<Done>(&v),
                     "fit" => result::<Fit>(&v),
                     _ => result::<Device>(&v),
                 }
@@ -178,10 +174,10 @@ mod tests {
         let reply = call(read);
         let device: Json = serde_json::from_str(reply["result"].as_str().unwrap()).unwrap();
         assert_eq!(device["connection"], "bluetooth_unavailable");
-        assert_eq!(
-            call(json!({"source":"cloud", "args":["token"]}))["secrets"][CLOUD_TOKEN],
-            B64.encode("token")
-        );
+        let rider = r#"{"id":"a","name":"Sam","token":"signed","login":"one"}"#;
+        let change = call(json!({"source":"account", "args":[rider]}));
+        assert_eq!(change["secrets"][RIDER], B64.encode(rider));
+        assert!(!change["storage"].to_string().contains("signed"));
         unsafe { vana_close(handle) };
     }
 }

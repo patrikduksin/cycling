@@ -1,10 +1,9 @@
 # Cycling web
 
-[Alchemy Domain](https://main.alchemy.run/domain) owns the ride model in
-[`src/Cycling.model.ts`](src/Cycling.model.ts). The
-[`RiderApi`](src/RiderApi.api.ts) serves rides through Effect RPC, MCP and
-bike uploads. [`CyclingWorker`](src/CyclingWorker.ts) hosts that model on
-Durable Objects and stores [Better Auth](https://main.alchemy.run/domain/better-auth)
+[Alchemy Domain](https://main.alchemy.run/domain) serves the rider profile through
+[`RiderApi`](src/RiderApi.api.ts). Each ride is a [FIT file](src/Ride/Files.ts)
+in a private R2 bucket. [`CyclingWorker`](src/CyclingWorker.ts) authenticates
+phone, bike and MCP requests and stores [Better Auth](https://main.alchemy.run/domain/better-auth)
 accounts, passkeys and sessions in D1. The [Effect UI](https://main.alchemy.run/domain/effect-ui)
 app in [`src/ui`](src/ui) serves rider sign-in, consent and [USB sharing](src/Usb/README.md). The
 [root stack](../../alchemy.run.ts) binds its Worker to the API.
@@ -42,8 +41,7 @@ Write each story around a rider, visitor or technician. Exercise a complete
 operation, including what happens if the caller retries or loses access.
 
 - [Domain stories](https://main.alchemy.run/domain/testing-models) use
-  `Story.make` with the production handlers to check recorded events,
-  replies, views and per-rider history. [API stories](https://main.alchemy.run/domain/testing-apis)
+  `Story.make` with the production handlers to check rider identity. [API stories](https://main.alchemy.run/domain/testing-apis)
   use signed-in clients and Better Auth in memory.
 - Use Effect UI `Story` for message sequences, `HtmlScene` for controls
   and rendered state, and `HtmlPlay` for mounted flows with live services.
@@ -145,6 +143,36 @@ session from its `set-auth-token` header. Treat that value as a secret.
 `RiderApi.clientHttp(origin + "/api")` speaks Effect RPC. Use the Better
 Auth session cookie or `Authorization: Bearer <signed-session>` for RPC.
 
+### Sign in on an iPhone
+
+From the Device tab, choose **Sign In or Create Account**. VANA opens
+`/oauth/phone` in an ephemeral system browser with a fresh state and a PKCE
+S256 challenge. Create a passkey, use an existing passkey or choose an enabled
+provider. Check the rider name and choose **Continue to VANA**.
+
+The browser approves a one-minute code at `POST /api/auth/phone/approve`.
+Only the code and state return to the app. VANA checks the callback and sends
+the code and verifier to `POST /api/auth/phone/exchange` without cookies.
+It saves the independent signed session from `set-auth-token` in Keychain.
+Sign-out removes it locally and attempts to revoke it on the server.
+
+### FIT files
+
+Use the phone session as a bearer token without cookies. The server checks
+the FIT header, declared length and CRCs. The file's SHA-256 identifies it
+within the signed-in rider's account. Clients compute activity metrics.
+
+| Request                             | Response                                                                                               |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `POST /api/phone/rides`             | Send raw FIT bytes, up to 16 MiB. Returns `{sha256, size}` with 201 for a new file or 200 for a retry. |
+| `GET /api/phone/rides`              | Lists this rider's files with SHA-256, byte size and upload time.                                      |
+| `GET /api/phone/rides/<sha256>.fit` | Returns the original bytes or 404.                                                                     |
+
+Rides collected offline stay on the phone. Sign-in claims previously
+unassigned files, including those saved by earlier VANA builds. Switching
+accounts leaves claimed files with their original rider. The legacy shared
+bucket and historical summary records have no automatic import.
+
 ### Connect an MCP client
 
 Use the web app's HTTPS origin plus `/mcp` as the server URL in the
@@ -171,45 +199,21 @@ never fetches arbitrary URLs supplied by a caller.
    Worker validates the issuer, audience, expiry and tool permissions.
    MCP rejects browser sessions and signed RPC session tokens.
 
-`rides:read` covers the rider profile, summary and history. `rides:write`
-allows recording a ride. Access tokens last 15 minutes. Request
+`rides:read` covers the rider profile. Request `fits:read` separately to
+list and download files, which can include location and sensor data.
+`rides:write` allows FIT uploads. Access tokens last 15 minutes. Request
 `offline_access` for rotating refresh tokens. Signing out of the browser
-does not disconnect offline clients. Use the discovered revocation endpoint
+leaves offline clients connected. Use the discovered revocation endpoint
 to revoke a refresh token. An issued access token can remain valid until expiry.
 
 ### MCP tools
 
-Use `RiderApi_GetMe_ask` with `{"input":{}}` to get your user ID and name.
-Call `RiderApi_RecordRide_send` with a fresh UUID for each ride.
-
-```json
-{
-  "input": {
-    "rideId": "306ae780-63c6-40ca-aaa2-ff8555c5b067",
-    "startedAt": "2026-01-02T10:00:00.000Z",
-    "durationSeconds": 1800,
-    "distanceMeters": 9500
-  }
-}
-```
-
-The signed-in user owns the ride. Only the summary is stored.
-Use `RiderApi_RideSummary_get` with `{"key":"<rideId>"}` to read it.
-
-Use `RiderApi_RideHistory_list` with
-`{"key":"<userId>","order":"desc","take":20}` to page through your rides.
-History follows the order in which the stream receives entries. To include a
-recent write, pass its returned `stream` and `version` together as `atLeast`.
-Pass the previous page’s non-null `cursor` as `after` to continue.
-
-### MCP results
-
-Each [external tool](https://main.alchemy.run/domain/mcp#limits) selects its
-own response fields. A write returns a receipt with `stream`, `version` and an
-optional `sig`. A summary returns `value`. A history page returns `entries`
-and `cursor`. Each entry's `event` has the four submitted ride fields and
-`ownerId`. Both reads accept `where` filters on those fields. Internal event
-tags, envelopes and commit data stay private.
+| Tool                 | Arguments        | Result                                     |
+| -------------------- | ---------------- | ------------------------------------------ |
+| `RiderApi_GetMe_ask` | `{"input":{}}`   | Rider ID and name                          |
+| `RiderApi_UploadFit` | `{"base64":"…"}` | SHA-256 and byte size                      |
+| `RiderApi_ListFits`  | `{}`             | `files` with SHA-256, size and upload time |
+| `RiderApi_GetFit`    | `{"sha256":"…"}` | `base64` with the original FIT file        |
 
 ## Bike authorization
 
@@ -255,11 +259,10 @@ account change or unpair. Do not silently restore a revoked bike on reconnect.
 
 ### Upload and disconnect
 
-Send the four fields inside the ride example's `input` directly as JSON to
-`POST /api/bike/rides` with `Authorization: Bearer <access-token>`. The server
-derives the owner from the token. It returns a receipt with HTTP 201, HTTP 400
-for invalid fields and HTTP 409 for an existing ride ID. Keep the same ID on
-retries. Bike credentials grant no reads, session access or MCP access.
+Send raw FIT bytes to `POST /api/bike/rides` with
+`Authorization: Bearer <access-token>`. The bike and phone use the same
+file format, size limit and receipt. A bike can only upload to its rider's
+account. Session, read and MCP access require separate credentials.
 
 The phone can `GET /api/auth/bike/list` to see bikes with active refresh tokens.
 A bike appears after it collects its grant. Send
@@ -279,13 +282,13 @@ The Effect UI sends spans to `/api/telemetry/v1/traces`. The Worker's
 [telemetry relay](https://main.alchemy.run/domain/observability) accepts
 same-origin requests with a valid browser session. Signed-out batches are
 rejected. Browser actions propagate trace context to the Worker, and Domain
-propagates it to Durable Objects. The server redacts query parameters from
+propagates it to profile queries. The server redacts query parameters from
 HTTP spans and keeps collector credentials out of the web bundle.
 
 ## Deployment
 
 The root `Cycling` stack also serves the [visitor USB page and relay](src/Usb/README.md)
-and [companion sync](src/Sync/README.md). Use the Alchemy CLI directly. Only
+and [legacy sync](src/Sync/README.md). Use the Alchemy CLI directly. Only
 `prod` binds public domains and uses remote state. Other stages use local state.
 
 Run from the main checkout with the Cloudflare profile configured. Use the existing

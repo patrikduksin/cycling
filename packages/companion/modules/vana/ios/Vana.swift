@@ -8,24 +8,36 @@ import VanaCore
 
 typealias Object = [String: Any]
 
-private enum Secrets {
+enum Secrets {
     static func query(_ name: String) -> Object {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "computer.cycling.vana", kSecAttrAccount as String: name]
+        let account = name == "vana.rider" ? RiderSession.previewHost.map { name + "." + $0 } ?? name : name
+        return [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "computer.cycling.vana", kSecAttrAccount as String: account]
+    }
+
+    static func read(_ key: String) throws -> String? {
+        var q = query(key), value: CFTypeRef?
+        q[kSecReturnData as String] = true
+        let status = SecItemCopyMatching(q as CFDictionary, &value)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let bytes = value as? Data,
+              let text = String(data: bytes, encoding: .utf8) else { throw CocoaError(.fileReadNoPermission) }
+        return text
     }
 
     static func load() throws -> Object {
         var secrets = Object()
-        for key in ["vana.bond", "vana.cloud"] {
-            var q = query(key), value: CFTypeRef?
-            q[kSecReturnData as String] = true
-            let status = SecItemCopyMatching(q as CFDictionary, &value)
-            if status == errSecItemNotFound { continue }
-            guard status == errSecSuccess, let bytes = value as? Data,
-                  let text = String(data: bytes, encoding: .utf8) else { throw CocoaError(.fileReadNoPermission) }
-            secrets[key] = text
+        for key in ["vana.bond", "vana.rider"] {
+            if let value = try read(key) { secrets[key] = value }
         }
         return secrets
+    }
+
+    static func delete(_ key: String) throws {
+        let status = SecItemDelete(query(key) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
     }
 
     static func save(_ writes: Object) throws {
@@ -40,8 +52,8 @@ private enum Secrets {
                     status = SecItemAdd(q.merging(set) { _, v in v } as CFDictionary, nil)
                 }
             } else if value is NSNull {
-                status = SecItemDelete(q as CFDictionary)
-                if status == errSecItemNotFound { continue }
+                try delete(key)
+                continue
             } else { throw CocoaError(.coderInvalidValue) }
             guard status == errSecSuccess else { throw CocoaError(.fileWriteNoPermission) }
         }
@@ -57,7 +69,7 @@ private enum Secrets {
 
 @MainActor final class Phone {
     static let shared = Phone()
-    private let refresh = "computer.cycling.vana.workout"
+    private let refresh = "computer.cycling.vana.rides"
     weak var view: VanaModule?
     private let link = Link()
     private var core: OpaquePointer?
@@ -76,7 +88,7 @@ private enum Secrets {
             MainActor.assumeIsolated {
                 self.schedule()
                 let work = Task {
-                    let synced = try? await self.run("pass", ["cloud"])
+                    let synced = try? await self.run("pass", ["refresh"])
                     guard !Task.isCancelled else { return }
                     task.expirationHandler = nil
                     task.setTaskCompleted(success: synced != nil)
@@ -104,6 +116,18 @@ private enum Secrets {
 
     func changed() { view?.changed() }
 
+    func device() async throws -> Device {
+        let data = try await run("device", [TimeZone.current.secondsFromGMT() / 60])
+        return try JSONDecoder().decode(Device.self, from: data)
+    }
+
+    func setAccount(_ account: String) async throws -> Device {
+        let data = try await run("account", [account], cancelWithCaller: false)
+        await transfers.cancelPreviousLogins()
+        changed()
+        return try JSONDecoder().decode(Device.self, from: data)
+    }
+
     func wake(_ reason: String) {
         Task {
             _ = try? await run("note", ["wake " + reason])
@@ -114,7 +138,7 @@ private enum Secrets {
 
     func uploaded(_ id: String, _ status: Int) {
         Task {
-            _ = try? await run("uploaded", [id, (200..<300).contains(status), [status]])
+            _ = try? await run("uploaded", [id, status])
             changed()
         }
     }
@@ -152,7 +176,10 @@ private enum Secrets {
         while true {
             try Task.checkCancellation()
             try flushSecrets()
-            if core == nil { core = vana_open(try json(Secrets.load())) }
+            if core == nil {
+                try Secrets.delete("vana.cloud")
+                core = vana_open(try json(Secrets.load()))
+            }
             guard let core, let text = vana_step(core, try json(input)),
                   let step = try JSONSerialization.jsonObject(with: Data(bytes: text, count: strlen(text))) as? Object
             else { throw CocoaError(.coderReadCorrupt) }
@@ -185,13 +212,9 @@ private enum Secrets {
             for pair in http["headers"] as? [[String]] ?? [] where pair.count == 2 {
                 request.setValue(pair[1], forHTTPHeaderField: pair[0])
             }
-            let response: (Data, URLResponse)
-            if let path = http["bodyFrom"] as? String {
-                response = try await URLSession.shared.upload(for: request, fromFile: Self.file(path))
-            } else { response = try await URLSession.shared.data(for: request) }
-            guard let status = response.1 as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-            return ["status": status.statusCode, "etag": status.value(forHTTPHeaderField: "ETag") ?? "",
-                    "base64": response.0.base64EncodedString()]
+            let (_, response) = try await RiderSession.network.upload(for: request, fromFile: Self.file(http["bodyFrom"]))
+            guard let status = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            return ["status": status.statusCode, "base64": ""]
         }
         guard let native = step["native"] as? Object else { throw CocoaError(.coderReadCorrupt) }
         if let args = native["args"] as? Object, let id = args["id"] as? String {
@@ -209,10 +232,12 @@ private enum Secrets {
     }
 
     static func request(_ fields: Object) throws -> URLRequest {
-        guard let address = fields["url"] as? String, let url = URL(string: address),
-              url.scheme == "https", url.host == "sync.cycling.computer" else { throw URLError(.badURL) }
+        guard let address = fields["url"] as? String,
+              address == "https://cycling.computer/api/phone/rides", fields["method"] as? String == "POST",
+              let url = URL(string: RiderSession.origin + "/api/phone/rides") else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
-        request.httpMethod = fields["method"] as? String
+        request.httpMethod = "POST"
+        request.httpShouldHandleCookies = false
         if let ms = fields["timeout"] as? Double { request.timeoutInterval = ms / 1000 }
         return request
     }
@@ -222,9 +247,10 @@ private enum Secrets {
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 3, parts[0] == "app:", ["data", "cache"].contains(parts[1]),
               !parts[2].isEmpty, parts[2] != ".", parts[2] != ".." else { throw CocoaError(.fileReadInvalidFileName) }
-        let directory = parts[1] == "data"
+        var directory = parts[1] == "data"
             ? URL.applicationSupportDirectory.appending(path: "exact/computer.cycling.vana/data")
             : URL.cachesDirectory
+        if let host = RiderSession.previewHost { directory = directory.appending(component: host) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory.appending(component: String(parts[2]))
     }
@@ -269,14 +295,6 @@ final class VanaModule: ExactModule {
     func pass(context: CallContext, args: LocalVana_PassArgs) async throws -> Device { try await call("pass", [args.why]) }
     func hold(context: CallContext, args: LocalVana_HoldArgs) async throws -> Device { try await call("hold", [args.active]) }
     func upload(context: CallContext, args: LocalVana_UploadArgs) async throws -> Device { try await call("upload") }
-    func cloud(context: CallContext, args: LocalVana_CloudArgs) async throws -> Outcome {
-        // Exact passes the entire custom URL through the protocol handler.
-        let url = URLComponents(string: args.token)
-        let token = url?.scheme?.lowercased() == "vanaride"
-            ? url?.queryItems?.first(where: { $0.name == "token" })?.value ?? ""
-            : args.token
-        return try await call("cloud", [token])
-    }
     func scan(context: CallContext, args: LocalVana_ScanArgs) async throws -> Outcome { try await call("scan") }
     func joinNetwork(context: CallContext, args: LocalVana_JoinNetworkArgs) async throws -> Joined { try await call("join", [args.ssid, args.password]) }
     func forget(context: CallContext, args: LocalVana_ForgetArgs) async throws -> Outcome { try await call("forget") }

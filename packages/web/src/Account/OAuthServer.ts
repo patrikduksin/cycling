@@ -10,20 +10,21 @@ import type { Auth } from './Auth.ts'
 export type Provider = Effect.Success<Auth['Service']['provider']>
 
 export const scopes = {
-  'rides:read': 'Read your rider profile and ride summaries',
-  'rides:write': 'Record rides in your account',
+  'rides:read': 'Read your rider profile',
+  'fits:read': 'Download your FIT files, including location and sensor data',
+  'rides:write': 'Upload FIT files to your account',
   offline_access: 'Keep access when you are away',
 }
 const tools = new Map([
   ['RiderApi_GetMe_ask', 'rides:read'],
-  ['RiderApi_RideSummary_get', 'rides:read'],
-  ['RiderApi_RideHistory_list', 'rides:read'],
-  ['RiderApi_RecordRide_send', 'rides:write'],
+  ['RiderApi_GetFit', 'fits:read'],
+  ['RiderApi_ListFits', 'fits:read'],
+  ['RiderApi_UploadFit', 'rides:write'],
 ])
 
 export const toolScopes = (name: string) => {
   const scope = tools.get(name)
-  return scope ? [scope] : ['rides:read', 'rides:write']
+  return scope ? [scope] : ['rides:read', 'fits:read', 'rides:write']
 }
 
 export function oauthPlugins(origin: string, extraUrls: string) {

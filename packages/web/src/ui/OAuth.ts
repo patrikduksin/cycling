@@ -8,6 +8,7 @@ export const Page = Schema.Union([
     host: Schema.String,
     providers: Schema.Array(Schema.Literals(['google', 'apple'])),
   }),
+  Schema.TaggedStruct('Phone', { name: Schema.String }),
   Schema.TaggedStruct('Consent', {
     host: Schema.String,
     name: Schema.String,
@@ -20,6 +21,7 @@ const Choice = Schema.Literals([
   'google',
   'apple',
   'create',
+  'phone',
   'allow',
   'deny',
 ])
@@ -90,14 +92,23 @@ export const OAuth = Html.component({
               h.hr,
               button('create', 'Create an account with a passkey'),
             )
-          : h.section(
-              h.h1('Allow access?'),
-              h.p('Signed in as ', h.strong(page.name)),
-              h.p(h.strong(page.host), ' wants permission to'),
-              h.ul(page.permissions.map(label => h.li(label))),
-              button('allow', 'Allow access'),
-              button('deny', 'Cancel'),
-            ),
+          : page._tag === 'Phone'
+            ? h.section(
+                h.h1('Sign in to VANA?'),
+                h.p('Signed in as ', h.strong(page.name)),
+                h.p(
+                  'VANA will sync FIT files from this iPhone to your account. Only continue if you started sign-in in VANA.',
+                ),
+                button('phone', 'Continue to VANA'),
+              )
+            : h.section(
+                h.h1('Allow access?'),
+                h.p('Signed in as ', h.strong(page.name)),
+                h.p(h.strong(page.host), ' wants permission to'),
+                h.ul(page.permissions.map(label => h.li(label))),
+                button('allow', 'Allow access'),
+                button('deny', 'Cancel'),
+              ),
       model.failed &&
         h.p
           .attr('role', 'alert')

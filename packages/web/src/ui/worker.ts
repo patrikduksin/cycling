@@ -75,7 +75,11 @@ export default {
         headers,
       })
     }
-    if (pathname !== '/oauth/login' && pathname !== '/oauth/consent')
+    if (
+      pathname !== '/oauth/phone' &&
+      pathname !== '/oauth/login' &&
+      pathname !== '/oauth/consent'
+    )
       return env.ASSETS.fetch(request)
 
     const context = await env.CYCLING.fetch(request)

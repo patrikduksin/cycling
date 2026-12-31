@@ -33,11 +33,5 @@
   "packages": [
     "local/vana"
   ],
-  "web_mounted_references": true,
-  "protocol_handlers": [
-    {
-      "protocol": "vanaride",
-      "url": "/cloud?token=%s"
-    }
-  ]
+  "web_mounted_references": true
 }

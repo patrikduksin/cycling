@@ -3,6 +3,7 @@ import { Stage } from 'alchemy/Stage'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
 import * as Redacted from 'effect/Redacted'
 import * as HttpEffect from 'effect/http/HttpEffect'
 
@@ -12,7 +13,9 @@ import * as Domain from '@alchemy.run/domain'
 import { Auth } from '../../src/Account/Auth.ts'
 import { SessionLive } from '../../src/Account/Session.ts'
 import { Cycling, CyclingHandlers } from '../../src/Cycling.model.ts'
+import { RideStore } from '../../src/Ride/Files.ts'
 import { routes } from '../../src/Routes.ts'
+import type { Store, HexSha256 } from '../../src/Sync/store.ts'
 
 export const origin = 'https://rides.example.com'
 export const publicClient = 'https://client.example.com/metadata.json'
@@ -25,12 +28,51 @@ export const credentials = {
   MCP_CLIENT_METADATA_URLS: publicClient,
 }
 
+const memoryFiles = Layer.sync(RideStore, () => {
+  const files = new Map<
+    string,
+    {
+      bytes: Uint8Array
+      stored: {
+        size: number
+        uploaded: Date
+        sha256: HexSha256
+        contentType: string
+      }
+    }
+  >()
+  const store: Store = {
+    head: key =>
+      Effect.sync(() => Option.fromNullishOr(files.get(key)?.stored)),
+    get: key => Effect.sync(() => Option.fromNullishOr(files.get(key))),
+    put: (key, bytes, meta) =>
+      Effect.sync(() => {
+        files.set(key, {
+          bytes,
+          stored: { ...meta, size: bytes.length, uploaded: new Date() },
+        })
+      }),
+    list: prefix =>
+      Effect.sync(() =>
+        Array.from(files, ([key, file]) => ({ key, ...file.stored })).filter(
+          f => f.key.startsWith(prefix),
+        ),
+      ),
+    remove: key =>
+      Effect.sync(() => {
+        files.delete(key)
+      }),
+  }
+  return { current: Effect.succeed(store) }
+})
+
 export const world = (
   config: Partial<typeof credentials> = credentials,
   db = {},
   stage = 'test',
 ) =>
   SessionLive.pipe(
+    Layer.provideMerge(memoryFiles),
     Layer.provideMerge(
       Auth.layer({
         prodHost: 'rides.example.com',

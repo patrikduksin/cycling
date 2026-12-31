@@ -8,6 +8,7 @@ from . import native, preview
 
 def check_build(info, expected):
     if (not expected.get("VanaPreviewBuild") or info.get("CFBundleDisplayName") != "VANA Dev"
+            or info.get("VanaPreviewHost") != expected.get("VanaPreviewHost")
             or any(info.get(k) != expected[k] for k in ("VanaPreviewBuild", "CFBundleVersion"))):
         raise ValueError("Build VANA Dev with bun run ios --dev before installing.")
 

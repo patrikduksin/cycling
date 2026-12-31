@@ -72,12 +72,14 @@ def link_inputs(args):
 
 def generate(args, flags):
     info = plistlib.loads((project / "Resources/Info.plist").read_bytes())
+    preview = os.environ.get("VANA_PREVIEW") == "1"
     local = file("libLocalVana.a", "archive.ar", "BUILT_PRODUCTS_DIR")
     library = add("PBXNativeTarget", name="LocalVana", productName="LocalVana",
                   productReference=local, productType="com.apple.product-type.library.static",
                   buildPhases=[sources("LocalVana")], dependencies=[], buildRules=[],
                   buildConfigurationList=configuration(
                       PRODUCT_NAME="LocalVana", SWIFT_VERSION="6.0", SKIP_INSTALL="YES",
+                      SWIFT_ACTIVE_COMPILATION_CONDITIONS="VANA_PREVIEW" if preview else "",
                       DEFINES_MODULE="YES", SWIFT_INSTALL_OBJC_HEADER="NO"))
 
     # Both must be link inputs. Linker flags alone leave stale code in the IPA.

@@ -1,11 +1,11 @@
 use super::pairing::{Bonding, Discovery, Heard, Pairing, SheetFailure};
-use super::state::{view, Companion, Event, Link, Peer, Phase, Problem, Radio, Running, Sync};
+use super::state::{view, Companion, Event, Link, Peer, Problem, Radio, Running, Sync};
 use super::sync::Manifest;
 
 const NOW_MS: f64 = 1_795_500_720_000.0;
 
-fn peer(channel: Option<u32>, pass: Option<(Phase, u32, u32)>) -> Link {
-    Link::Connected(Peer { channel, pass: pass.map(|(step, done, total)| Running { step, done, total }), ..Peer::default() })
+fn peer(channel: Option<u32>, pass: Option<(u32, u32)>) -> Link {
+    Link::Connected(Peer { channel, pass: pass.map(|(done, total)| Running { done, total }), ..Peer::default() })
 }
 
 fn links() -> Vec<(&'static str, Link)> {
@@ -16,8 +16,7 @@ fn links() -> Vec<(&'static str, Link)> {
         ("searching", Link::Searching),
         ("connected", peer(None, None)),
         ("ready", peer(Some(1), None)),
-        ("rides", peer(Some(1), Some((Phase::Rides, 1, 5)))),
-        ("workout", peer(Some(1), Some((Phase::Workout, 0, 1)))),
+        ("rides", peer(Some(1), Some((1, 5)))),
     ]
 }
 
@@ -31,10 +30,7 @@ fn name(link: &Link) -> &'static str {
             (None, _) => "connected",
             (Some(2), _) => "channel 2",
             (Some(_), None) => "ready",
-            (Some(_), Some(r)) => match r.step {
-                Phase::Rides => "rides",
-                Phase::Workout => "workout",
-            },
+            (Some(_), Some(_)) => "rides",
         },
     }
 }
@@ -53,7 +49,6 @@ fn every_link_under_every_event() {
         ("connected", ["connected", "off", "connected", "searching", "channel 2", "connected"]),
         ("ready", ["ready", "off", "ready", "searching", "channel 2", "connected"]),
         ("rides", ["rides", "off", "rides", "searching", "channel 2", "connected"]),
-        ("workout", ["workout", "off", "workout", "searching", "channel 2", "connected"]),
     ];
     let mut got = Vec::new();
     for (row, _) in links() {
@@ -120,19 +115,18 @@ fn every_link_and_sync_as_the_device_tab_says_it() {
                 "searching" => ("disconnected", false),
                 _ => ("connected", true),
             };
-            let ready = matches!(row, "ready" | "rides" | "workout");
+            let ready = matches!(row, "ready" | "rides");
             let line = match (row, *s) {
                 ("off", _) => "Turn on Bluetooth",
                 ("unauthorized", _) => "Allow Bluetooth for VANA in Settings",
                 ("unsupported", _) => "Bluetooth needs the iPhone app",
                 ("rides", _) => "Syncing rides · 2 of 5",
-                ("workout", _) => "Syncing the workout",
                 (_, "synced") => "Synced 06:11",
                 (_, "failed") => failure,
                 ("searching", _) => "Looking for your bike computer",
                 _ => "Not synced yet",
             };
-            let failed = *s == "failed" && !matches!(row, "off" | "unauthorized" | "unsupported" | "rides" | "workout");
+            let failed = *s == "failed" && !matches!(row, "off" | "unauthorized" | "unsupported" | "rides");
             assert_eq!(
                 (v.connection.as_str(), v.line.as_str(), v.connected, v.ready, v.failed),
                 (connection, line, connected, ready, failed),

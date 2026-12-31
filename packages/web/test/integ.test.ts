@@ -2,10 +2,8 @@ import * as Alchemy from 'alchemy'
 import { expect } from 'bun:test'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
-import * as Option from 'effect/Option'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
-import * as Stream from 'effect/Stream'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import * as HttpClient from 'effect/http/HttpClient'
 import * as Request from 'effect/http/HttpClientRequest'
@@ -18,8 +16,8 @@ import { join } from 'node:path'
 import * as Test from '@alchemy.run/test/Bun'
 
 import Stack, { providers } from '../../../alchemy.run.ts'
-import { RideId } from '../src/Ride/Ride.id.ts'
 import { RiderApi } from '../src/RiderApi.api.ts'
+import { fit, fitSha256 } from './Fit.ts'
 import { agentToken, relayStories, RelayUrl } from './Relay.ts'
 import { syncToken, syncStories } from './Sync.ts'
 import { credentials } from './server/World.ts'
@@ -107,19 +105,44 @@ const enroll = async (origin: string) => {
     body: JSON.stringify({ response, createSession: true }),
   })
   expect(result.status).toBe(200)
-  const token = result.headers.get('set-auth-token')
-  if (!token) throw new Error('Missing signed session')
-  return {
-    authorization: 'Bearer ' + token,
-    cookie: result.headers
-      .getSetCookie()
-      .map(s => s.split(';')[0])
-      .join('; '),
-  }
+  const cookie = result.headers
+    .getSetCookie()
+    .map(s => s.split(';')[0])
+    .join('; ')
+  const phone = origin + '/api/auth/phone/'
+  const verifier = crypto.randomUUID() + crypto.randomUUID()
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(verifier),
+  )
+  const approval = await fetch(phone + 'approve', {
+    method: 'POST',
+    headers: { cookie, origin, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      code_challenge: Buffer.from(digest).toString('base64url'),
+    }),
+  })
+  expect(approval.status).toBe(200)
+  const { code } = Schema.decodeUnknownSync(
+    Schema.Struct({ code: Schema.NonEmptyString }),
+  )(await approval.json())
+  const exchange = () =>
+    fetch(phone + 'exchange', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code, code_verifier: verifier }),
+    })
+  const signedIn = await exchange()
+  expect(signedIn.status).toBe(200)
+  const token = signedIn.headers.get('set-auth-token')
+  if (!token || token === result.headers.get('set-auth-token'))
+    throw new Error('Missing independent phone session')
+  expect((await exchange()).status).toBe(401)
+  return { authorization: 'Bearer ' + token, cookie }
 }
 
 test(
-  'a passkey rider records a ride over HTTP and receives its summary over WebSocket',
+  'a passkey rider signs in on the phone and syncs a single FIT across retries',
   Effect.gen(function* () {
     const { site } = yield* stack
     const origin = new URL(site).origin
@@ -159,42 +182,39 @@ test(
         ),
       ),
     )
-    const { userId } = yield* client.GetMe({}, { headers })
-    const ride = {
-      rideId: RideId.make(crypto.randomUUID()),
-      startedAt: '2026-03-01T08:00:00Z',
-      durationSeconds: 1800,
-      distanceMeters: 9500,
-    }
-    yield* client.RideHistory.list(userId, { headers }).pipe(
-      Effect.retry({
-        while: e => e._tag === 'RpcClientError',
-        schedule: Schedule.spaced('1 second'),
-        times: 30,
-      }),
-    )
     const traceId = yield* Effect.gen(function* () {
       const parent = yield* Effect.currentSpan
-      yield* client.RecordRide(ride, { headers, consistency: 'strong' })
+      const { name } = yield* client.GetMe({}, { headers })
+      expect(name).toMatch(/^Rider /)
       return parent.traceId
-    }).pipe(Effect.withSpan('test.recordRide'))
-    const summary = yield* client.RideSummary.watch(ride.rideId).pipe(
-      Stream.runHead,
-      Effect.timeout('15 seconds'),
-    )
-    expect(Option.getOrThrow(summary).state).toMatchObject({
-      ...ride,
-      ownerId: userId,
+    }).pipe(Effect.withSpan('test.getProfile'))
+    yield* Effect.promise(async () => {
+      const rides = origin + '/api/phone/rides'
+      const upload = () =>
+        fetch(rides, {
+          method: 'POST',
+          headers: { ...headers, 'content-type': 'application/octet-stream' },
+          body: fit,
+        })
+      const first = await upload()
+      expect(first.status).toBe(201)
+      const receipt = { sha256: fitSha256, size: fit.length }
+      expect(await first.json()).toEqual(receipt)
+      expect((await upload()).status).toBe(200)
+      expect(await (await fetch(rides, { headers })).json()).toEqual({
+        files: [{ ...receipt, uploaded: expect.any(String) }],
+      })
+      const download = await fetch(rides + '/' + fitSha256 + '.fit', {
+        headers,
+      })
+      expect(download.status).toBe(200)
+      expect(new Uint8Array(await download.arrayBuffer())).toEqual(fit)
     })
     if (collector) {
       yield* Effect.try(() => {
-        const exported = spans()
-        const send = exported.find(s => s.name.startsWith('Domain.send'))
-        expect(send?.traceId).toBe(traceId)
         expect(
-          exported.some(
-            s =>
-              s.name.startsWith('Domain.decide') && s.traceId === send?.traceId,
+          spans().some(
+            s => s.name === 'Domain.query GetMe' && s.traceId === traceId,
           ),
         ).toBe(true)
       }).pipe(
@@ -282,16 +302,17 @@ test(
           method: 'POST',
           headers: {
             authorization: 'Bearer ' + access_token,
-            'content-type': 'application/json',
+            'content-type': 'application/octet-stream',
           },
-          body: JSON.stringify({
-            rideId: crypto.randomUUID(),
-            startedAt: '2026-03-01T08:00:00Z',
-            durationSeconds: 1200,
-            distanceMeters: 3600,
-          }),
+          body: fit,
         })
       expect((await post()).status).toBe(201)
+      const file = await fetch(
+        origin + '/api/phone/rides/' + fitSha256 + '.fit',
+        { headers: { authorization } },
+      )
+      expect(file.status).toBe(200)
+      expect(new Uint8Array(await file.arrayBuffer())).toEqual(fit)
       expect(await bikes()).toMatchObject([{ client_id, name: 'VANA' }])
       await phone('revoke', { client_id })
       expect(await bikes()).toEqual([])

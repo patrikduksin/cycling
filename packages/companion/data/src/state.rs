@@ -9,12 +9,19 @@ pub struct Companion {
     pub pairing: Pairing,
     pub link: Link,
     pub sync: Sync,
-    pub cloud: Option<Account>,
+    pub rider: Option<Account>,
     /// A screen on show asks the device: its channel stays open between passes.
     pub held: bool,
 }
 
-pub struct Account(pub String);
+#[derive(serde::Deserialize)]
+pub struct Account {
+    pub id: String,
+    pub name: String,
+    pub token: String,
+    #[serde(rename = "login")]
+    pub login_id: String,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Unbond {
@@ -53,15 +60,8 @@ pub struct Peer {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Running {
-    pub step: Phase,
     pub done: u32,
     pub total: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Phase {
-    Rides,
-    Workout,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -88,7 +88,7 @@ impl Problem {
         match self {
             Problem::Manifest(why) => format!("This iPhone could not read its sync record ({why})."),
             Problem::Storage(why) => format!("This iPhone could not save a file ({why})."),
-            Problem::Account => "The cloud refused this iPhone. Open the link from cycling.computer again.".into(),
+            Problem::Account => "Sign in again to sync rides.".into(),
         }
     }
 }
@@ -289,7 +289,12 @@ pub fn view(c: &Companion, manifest: &Manifest, now_ms: f64, utc_offset_min: i64
         _ => "unpaired",
     };
     let failure = |why: &Problem| (why.sentence(), true);
-    let waiting = manifest.waiting_ride().or(manifest.refused_upload()).map(|b| (wait_line(b, now_ms, utc_offset_min), b.fault != Fault::Cut));
+    let rider = c.rider.as_ref();
+    let active = rider.is_some_and(|r| r.login_id == manifest.login_id);
+    let expired = active && manifest.expired;
+    let waiting = manifest.waiting_ride()
+        .or_else(|| if active { manifest.refused_upload() } else { None })
+        .map(|b| (wait_line(b, now_ms, utc_offset_min), b.fault != Fault::Cut));
     let (line, failed) = match (&c.link, &c.sync) {
         (Link::NoBluetooth(Radio::Off), _) => ("Turn on Bluetooth".into(), false),
         (Link::NoBluetooth(Radio::Unauthorized), _) => ("Allow Bluetooth for VANA in Settings".into(), false),
@@ -297,7 +302,7 @@ pub fn view(c: &Companion, manifest: &Manifest, now_ms: f64, utc_offset_min: i64
         _ if !paired => c.pairing.line(),
         (Link::Connected(Peer { pass: Some(r), .. }), _) => (syncing(r), false),
         (_, Sync::Failed { why, .. }) => failure(why),
-        _ if manifest.token_refused() && c.cloud.is_some() => failure(&Problem::Account),
+        _ if expired => failure(&Problem::Account),
         (_, Sync::Idle { .. }) if waiting.is_some() => waiting.unwrap_or_default(),
         (_, Sync::Idle { last_ms: Some(ms) }) => (format!("Synced {}", when(*ms, now_ms, utc_offset_min)), false),
         (Link::Searching, Sync::Idle { last_ms: None }) => ("Looking for your bike computer".into(), false),
@@ -312,8 +317,9 @@ pub fn view(c: &Companion, manifest: &Manifest, now_ms: f64, utc_offset_min: i64
         connection: connection.into(),
         failed,
         line,
-        rides: rides(manifest, c.cloud.is_some()),
-        workout: workout(manifest, c.cloud.is_some()),
+        rides: rides(manifest, rider),
+        rider: rider.map_or(String::new(), |r| r.name.clone()),
+        expired,
     }
 }
 
@@ -326,7 +332,7 @@ fn wait_line(b: &Backoff, now_ms: f64, utc_offset_min: i64) -> String {
         Fault::Device => format!("The bike computer could not send a ride ({why})."),
         Fault::Receipt => format!("The bike computer did not confirm a ride ({why})."),
         Fault::Cut => return "A long ride waits for you to open VANA.".into(),
-        Fault::Cloud => format!("The cloud refused a file ({why})."),
+        Fault::Cloud => format!("Could not sync a ride ({why})."),
     };
     match b.due(now_ms) {
         true => format!("{sentence} Trying again soon."),
@@ -335,10 +341,10 @@ fn wait_line(b: &Backoff, now_ms: f64, utc_offset_min: i64) -> String {
 }
 
 fn syncing(r: &Running) -> String {
-    match r.step {
-        Phase::Rides if r.total > 0 => format!("Syncing rides · {} of {}", (r.done + 1).min(r.total), r.total),
-        Phase::Rides => "Syncing rides".into(),
-        Phase::Workout => "Syncing the workout".into(),
+    if r.total > 0 {
+        format!("Syncing rides · {} of {}", (r.done + 1).min(r.total), r.total)
+    } else {
+        "Syncing rides".into()
     }
 }
 
@@ -352,20 +358,24 @@ fn when(ms: f64, now_ms: f64, utc_offset_min: i64) -> String {
     }
 }
 
-fn rides(m: &Manifest, cloud: bool) -> String {
-    let kept = m.rides.values().filter(|r| matches!(r, RideEntry::Kept { .. })).count();
+fn rides(m: &Manifest, rider: Option<&Account>) -> String {
+    let visible = || m.rides.values().filter(|r| match r {
+        RideEntry::Kept { owner, .. } => owner.as_ref().is_none_or(|id| rider.is_some_and(|r| &r.id == id)),
+        _ => false,
+    });
+    let kept = visible().count();
     let skipped = m.rides.values().filter(|r| matches!(r, RideEntry::Refused { .. })).count();
-    let waiting = m.rides.values().filter(|r| matches!(r, RideEntry::Waiting(_))).count();
-    let uploading = m.rides.values().filter(|r| matches!(r, RideEntry::Kept { uploaded: false, .. })).count();
+    let waiting = m.rides.values().filter(|r| matches!(r, RideEntry::Waiting { .. })).count();
+    let uploading = visible().filter(|r| matches!(r, RideEntry::Kept { recorded: false, .. })).count();
     let mut parts = Vec::new();
     match kept {
         0 if skipped == 0 && waiting == 0 => return "None yet".into(),
         0 => {}
         n => {
             parts.push(format!("{n} on phone"));
-            parts.push(match (cloud, uploading) {
-                (false, _) => "cloud not connected".into(),
-                (true, 0) => "all in cloud".into(),
+            parts.push(match (rider.is_some(), uploading) {
+                (false, _) => "sign in to sync".into(),
+                (true, 0) => "synced".into(),
                 (true, n) => format!("{n} uploading"),
             });
         }
@@ -377,13 +387,4 @@ fn rides(m: &Manifest, cloud: bool) -> String {
         parts.push(format!("{skipped} skipped"));
     }
     parts.join(" · ")
-}
-
-fn workout(m: &Manifest, cloud: bool) -> String {
-    match (&m.workout, &m.workout_refused) {
-        (_, Some(_)) => "Refused by the bike computer".into(),
-        (Some(w), None) => format!("{} on bike", w.name),
-        (None, None) if cloud => "None from the cloud".into(),
-        (None, None) => "Cloud not connected".into(),
-    }
 }

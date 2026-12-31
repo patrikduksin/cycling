@@ -1,19 +1,18 @@
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
-import * as Option from 'effect/Option'
-import * as Stream from 'effect/Stream'
 import * as Headers from 'effect/http/Headers'
 import * as HttpServer from 'effect/http/HttpServer'
 import * as RpcMiddleware from 'effect/rpc/RpcMiddleware'
-import { afterEach, assert, vi } from 'vitest'
+import { afterEach, vi } from 'vitest'
 
 import * as Domain from '@alchemy.run/domain'
 import * as NodeHttpServer from '@effect/platform-node/NodeHttpServer'
 import { expect, it } from '@effect/vitest'
 
 import { Session } from '../../src/Account/Session.middleware.ts'
-import { RideId } from '../../src/Ride/Ride.id.ts'
+import { maxFitBytes } from '../../src/Ride/Files.ts'
 import { RiderApi } from '../../src/RiderApi.api.ts'
+import { fit, fitSha256 } from '../Fit.ts'
 import { mockProviders, signIn } from './AuthFixture.ts'
 import { handler, origin, world } from './World.ts'
 
@@ -27,111 +26,129 @@ const signedIn = (token: string) =>
     }),
   )
 
-const riders = Effect.gen(function* () {
-  const handle = yield* handler
-  yield* Effect.promise(() => mockProviders(handle))
-  const as = Effect.fn(function* (provider: 'google' | 'apple') {
-    const { token } = yield* Effect.promise(() => signIn(handle, provider))
-    const client = yield* RiderApi.clientInProcess.pipe(
-      Effect.provide(signedIn(token)),
-    )
-    const { userId, name } = yield* client.GetMe({})
-    expect(name).toBe(provider)
-    return { client, userId }
+const files = origin + '/api/phone/rides'
+const file = files + '/' + fitSha256 + '.fit'
+const receipt = { sha256: fitSha256, size: fit.length }
+const bearer = (token: string) => ({ authorization: 'Bearer ' + token })
+const upload = (
+  token: string,
+  body = fit,
+  headers: Record<string, string> = {},
+) =>
+  fetch(files, {
+    method: 'POST',
+    headers: {
+      ...bearer(token),
+      'content-type': 'application/octet-stream',
+      ...headers,
+    },
+    body,
   })
-  const { client: owner, userId: sam } = yield* as('google')
-  const { client: other, userId: alex } = yield* as('apple')
-  expect(sam).not.toEqual(alex)
-  return { owner, other, sam, alex }
-})
-
-const position = ({
-  stream,
-  version,
-}: {
-  stream: string
-  version: number
-}) => ({ stream, version })
-
-const ride = {
-  rideId: RideId.make('27ae95fb-354f-4d34-a1aa-e8923a343d05'),
-  startedAt: '2026-03-01T08:00:00.123Z',
-  durationSeconds: 1800,
-  distanceMeters: 13500,
-}
-const secondId = RideId.make('4f49aa8f-3248-4865-b086-6402366bb624')
+const read = (url: string, token: string) =>
+  fetch(url, { headers: bearer(token) })
 
 it.live(
-  'hides private rides and denies foreign history even when it is empty',
+  'retries preserve the exact FIT and another rider can neither list nor fetch it by digest',
   () =>
     Effect.gen(function* () {
-      const { owner, other, sam, alex } = yield* riders
-      expect(yield* owner.GetMe({})).toEqual({ userId: sam, name: 'google' })
-      const untrusted = { ...ride, ownerId: alex }
-      const first = yield* owner.RecordRide(untrusted, {
-        consistency: 'strong',
+      const handle = yield* handler
+      yield* Effect.promise(() => mockProviders(handle))
+      yield* Effect.promise(async () => {
+        const owner = await signIn(handle, 'google')
+        const other = await signIn(handle, 'apple')
+        const created = await upload(owner.token)
+        expect(created.status).toBe(201)
+        expect(await created.json()).toEqual(receipt)
+        const request = {
+          method: 'POST',
+          headers: {
+            ...bearer(owner.token),
+            'content-type': 'application/octet-stream',
+          },
+          duplex: 'half' as const,
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (let i = 0; i < fit.length; i += 13)
+                controller.enqueue(fit.slice(i, i + 13))
+              controller.close()
+            },
+          }),
+        }
+        const retry = await fetch(files, request)
+        expect(retry.status).toBe(200)
+        expect(await retry.json()).toEqual(receipt)
+        expect(await (await read(files, owner.token)).json()).toEqual({
+          files: [{ ...receipt, uploaded: expect.any(String) }],
+        })
+        expect(await (await read(files, other.token)).json()).toEqual({
+          files: [],
+        })
+        expect((await read(file, other.token)).status).toBe(404)
+        expect((await read(files + '/bad.fit', owner.token)).status).toBe(404)
+        const response = await read(file, owner.token)
+        expect(response.status).toBe(200)
+        expect(response.headers.get('cache-control')).toContain('no-store')
+        expect(new Uint8Array(await response.arrayBuffer())).toEqual(fit)
+        expect((await upload(other.token)).status).toBe(201)
+        expect((await read(file, other.token)).status).toBe(200)
       })
-      expect(yield* owner.RideSummary.get(ride.rideId)).toMatchObject({
-        ...ride,
-        ownerId: sam,
-      })
-      expect(
-        (yield* Effect.flip(other.RideSummary.get(ride.rideId)))._tag,
-      ).toBe('RideNotFound')
-      expect((yield* Effect.flip(other.RideSummary.get(secondId)))._tag).toBe(
-        'RideNotFound',
-      )
-      expect((yield* Effect.flip(owner.RideHistory.list(alex)))._tag).toBe(
-        'RideNotFound',
-      )
-      expect((yield* other.RideHistory.list(alex)).entries).toEqual([])
-      expect(
-        (yield* owner.RideHistory.list(sam, { atLeast: position(first) }))
-          .entries,
-      ).toHaveLength(1)
-      expect((yield* Effect.flip(other.RideHistory.list(sam)))._tag).toBe(
-        'RideNotFound',
-      )
-      expect((yield* Effect.flip(other.RideHistory.peek(sam)))._tag).toBe(
-        'RideNotFound',
-      )
     }).pipe(Effect.scoped, Effect.provide(world())),
 )
 
 it.live(
-  'a lost upload reply can be retried without leaking a receipt or duplicating a ride in history',
+  'rejects invalid files and mixed credentials without storing any ride',
   () =>
     Effect.gen(function* () {
-      const { owner, other, sam, alex } = yield* riders
-      const options = { commandId: 'same-request' }
-      const receipt = yield* owner.RecordRide(ride, options)
-      expect(yield* owner.RecordRide(ride, options)).toEqual(receipt)
-      expect((yield* Effect.flip(other.RecordRide(ride, options)))._tag).toBe(
-        'Unauthorized',
-      )
-      expect(
-        (yield* Effect.flip(
-          owner.RecordRide({ ...ride, distanceMeters: 1 }, options),
-        ))._tag,
-      ).toBe('CommandIdReused')
-      yield* owner.RideHistory.list(sam, { atLeast: position(receipt) })
-      const theirs = yield* other.RecordRide({
-        ...ride,
-        rideId: RideId.make('cc6d7588-13b8-4ed1-97b8-766db774dc32'),
+      const handle = yield* handler
+      yield* Effect.promise(() => mockProviders(handle))
+      yield* Effect.promise(async () => {
+        const { token, cookie } = await signIn(handle, 'google')
+        for (const length of ['abc', '', '1.5', '-1', '9e1']) {
+          expect(
+            (await upload(token, fit, { 'content-length': length })).status,
+          ).toBe(400)
+        }
+        const corrupt = fit.slice()
+        corrupt[42] = 254
+        for (const body of [
+          new Uint8Array(),
+          fit.slice(0, -1),
+          corrupt,
+          new TextEncoder().encode('{}'),
+        ]) {
+          expect((await upload(token, body)).status).toBe(400)
+        }
+        expect(
+          (
+            await upload(token, fit, {
+              'content-length': String(maxFitBytes + 1),
+            })
+          ).status,
+        ).toBe(413)
+        expect((await upload(token, fit, { cookie })).status).toBe(401)
+        expect((await fetch(files, { headers: { cookie } })).status).toBe(401)
+        expect(await (await read(files, token)).json()).toEqual({ files: [] })
       })
-      yield* other.RideHistory.list(alex, { atLeast: position(theirs) })
-      const second = yield* owner.RecordRide({ ...ride, rideId: secondId })
-      const page = yield* owner.RideHistory.list(sam, {
-        take: 1,
-        atLeast: position(second),
+    }).pipe(Effect.scoped, Effect.provide(world())),
+)
+
+it.live(
+  'the FIT header checksum can be omitted but incorrect checksums are rejected',
+  () =>
+    Effect.gen(function* () {
+      const handle = yield* handler
+      yield* Effect.promise(() => mockProviders(handle))
+      yield* Effect.promise(async () => {
+        const { token } = await signIn(handle, 'google')
+        const bytes = fit.slice()
+        bytes.set([0, 0], 12)
+        expect((await upload(token, bytes)).status).toBe(400)
+        bytes.set([147, 85], bytes.length - 2)
+        expect((await upload(token, bytes)).status).toBe(201)
+        bytes[12] = 1
+        bytes.set([110, 212], bytes.length - 2)
+        expect((await upload(token, bytes)).status).toBe(400)
       })
-      expect(page.entries.map(({ event }) => event.rideId)).toEqual([
-        ride.rideId,
-      ])
-      assert.isNotNull(page.cursor)
-      const next = yield* owner.RideHistory.list(sam, { after: page.cursor })
-      expect(next.entries.map(({ event }) => event.rideId)).toEqual([secondId])
-      expect(next.cursor).toBeNull()
     }).pipe(Effect.scoped, Effect.provide(world())),
 )
 
@@ -143,7 +160,7 @@ const Served = Layer.unwrap(
 )
 
 it.live(
-  'signing out ends access to ride history and uploads even with a previously valid session',
+  'signing out revokes profile, listing, download and upload access',
   () =>
     Effect.gen(function* () {
       const handle = yield* handler
@@ -154,35 +171,24 @@ it.live(
           Layer.mergeAll(Domain.protocolHttp(''), signedIn(token)),
         ),
       )
-      const { userId, name } = yield* rpc.GetMe({})
-      expect(name).toBe('google')
-      yield* rpc.RecordRide(ride, { consistency: 'strong' })
-      const summary = yield* rpc.RideSummary.watch(ride.rideId).pipe(
-        Stream.runHead,
-      )
-      expect(Option.getOrThrow(summary).state).toMatchObject(ride)
+      expect((yield* rpc.GetMe({})).name).toBe('google')
       const guest = yield* RiderApi.clientHttp('')
-      const response = yield* Effect.promise(() =>
-        handle(
+      yield* Effect.promise(async () => {
+        expect((await upload(token)).status).toBe(201)
+        const response = await handle(
           new Request(origin + '/api/auth/sign-out', {
             method: 'POST',
-            headers: { origin, authorization: 'Bearer ' + token },
+            headers: { ...bearer(token), 'content-type': 'application/json' },
+            body: '{}',
           }),
-        ),
-      )
-      expect(response.status).toBe(200)
+        )
+        expect(response.status).toBe(200)
+        expect((await read(files, token)).status).toBe(401)
+        expect((await read(file, token)).status).toBe(401)
+        expect((await upload(token)).status).toBe(401)
+      })
       for (const client of [guest, rpc]) {
         expect((yield* Effect.flip(client.GetMe({})))._tag).toBe('Unauthorized')
-        expect(
-          (yield* Effect.flip(client.RecordRide({ ...ride, rideId: secondId })))
-            ._tag,
-        ).toBe('Unauthorized')
-        expect(
-          (yield* Effect.flip(client.RideSummary.get(ride.rideId)))._tag,
-        ).toBe('Unauthorized')
-        expect((yield* Effect.flip(client.RideHistory.list(userId)))._tag).toBe(
-          'Unauthorized',
-        )
       }
     }).pipe(Effect.scoped, Effect.provide(Served)),
   15000,

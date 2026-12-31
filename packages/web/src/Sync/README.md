@@ -1,6 +1,7 @@
-# sync
+# Legacy sync
 
-The phone's cloud at https://sync.cycling.computer. The iPhone companion
+Earlier iPhone builds use https://sync.cycling.computer. Current VANA builds
+use [rider-owned FIT storage](../../README.md#fit-files). The legacy service
 uploads every finished ride (FIT) and every ride trace, and pulls the planned
 workout to push it to the bike computer. Objects live in one R2 bucket under
 `athletes/<athlete>/`; there is one athlete, `primary`, for now.

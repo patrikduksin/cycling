@@ -190,7 +190,7 @@ for (const provider of ['google', 'apple'] as const) {
           if (cookie) {
             yield* play
               .expect(HtmlLocator.role('listitem'))
-              .toHaveText('Read your rider profile and ride summaries')
+              .toHaveText('Read your rider profile')
             yield* play.expect(signIn).toBeAbsent()
           } else {
             yield* play.expect(google).toBeEnabled()

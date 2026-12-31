@@ -23,6 +23,32 @@ export const ContinueLive = Continue.toLayer(({ choice }) =>
       Effect.map(HttpTraceContext.toHeaders),
       Effect.orElseSucceed(() => ({})),
     )
+    const phone = location.pathname === '/oauth/phone'
+    if (choice === 'phone' && phone) {
+      const params = new URLSearchParams(location.search)
+      const payload = yield* Effect.tryPromise(async () => {
+        const response = await fetch('/api/auth/phone/approve', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            code_challenge: params.get('code_challenge'),
+          }),
+        })
+        if (!response.ok) throw new Error('Approval failed')
+        return response.json()
+      })
+      const result = yield* Schema.decodeUnknownEffect(
+        Schema.Struct({ code: Schema.String.check(Schema.isUUID()) }),
+      )(payload)
+      return {
+        url:
+          'computer.cycling.vana:/signin?' +
+          new URLSearchParams({
+            code: result.code,
+            state: params.get('state') ?? '',
+          }),
+      }
+    }
     const auth = BetterAuthClient.make({
       baseURL: location.origin,
       plugins: [passkeyClient(), oauthProviderClient()],
@@ -39,13 +65,19 @@ export const ContinueLive = Continue.toLayer(({ choice }) =>
       case 'allow':
       case 'deny':
         return yield* auth.oauth2.consent({ accept: choice === 'allow' })
-      case 'create':
-        return yield* auth.passkey.addPasskey({
+      case 'create': {
+        const result = yield* auth.passkey.addPasskey({
           context: 'sign-up',
           createSession: true,
         })
-      case 'passkey':
-        return yield* auth.signIn.passkey()
+        return phone ? { url: location.href } : result
+      }
+      case 'passkey': {
+        const result = yield* auth.signIn.passkey()
+        return phone ? { url: location.href } : result
+      }
+      case 'phone':
+        return yield* Effect.fail('Failed')
     }
   }).pipe(
     Effect.flatMap(continuation),

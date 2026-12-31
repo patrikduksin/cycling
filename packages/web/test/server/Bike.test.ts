@@ -5,8 +5,8 @@ import { afterEach, vi } from 'vitest'
 
 import { expect, it } from '@effect/vitest'
 
-import { RideId } from '../../src/Ride/Ride.id.ts'
 import { RiderApi } from '../../src/RiderApi.api.ts'
+import { fit, fitSha256 } from '../Fit.ts'
 import { mockProviders, signIn } from './AuthFixture.ts'
 import { grant as mcpGrant, mockClient } from './OAuthFixture.ts'
 import { credentials, handler, world, origin } from './World.ts'
@@ -99,26 +99,19 @@ it.live(
       const rpc = yield* RiderApi.clientHttp(origin + '/api').pipe(
         Effect.provide(FetchHttpClient.layer),
       )
-      const { userId } = yield* rpc.GetMe({}, { headers: { cookie } })
-      const ride = {
-        rideId: RideId.make(crypto.randomUUID()),
-        startedAt: '2026-03-01T08:00:00Z',
-        distanceMeters: 9500,
-        durationSeconds: 1800,
-      }
       const bikeToken = yield* Effect.promise(async () => {
         const { decision, poll } = await begin()
         await success(await phone('decision', decision))
         const grant = tokens(await success(await form('/oauth2/token', poll)))
-        const post = (bearer: string, input: object = ride) =>
+        const post = (bearer: string, body = fit) =>
           handle(
             new Request(upload, {
               method: 'POST',
               headers: {
                 authorization: 'Bearer ' + bearer,
-                'content-type': 'application/json',
+                'content-type': 'application/octet-stream',
               },
-              body: JSON.stringify(input),
+              body,
             }),
           )
         expect(await success(await phone('list'))).toEqual([
@@ -140,20 +133,22 @@ it.live(
         )
         expect(mcpRequest.status).toBe(401)
 
-        expect(
-          (
-            await post(grant.access_token, {
-              ...ride,
-              ownerId: 'another-rider',
-            })
-          ).status,
-        ).toBe(400)
-        expect(
-          (await post(grant.access_token, { ...ride, distanceMeters: -1 }))
-            .status,
-        ).toBe(400)
+        expect((await post(grant.access_token, fit.slice(0, -1))).status).toBe(
+          400,
+        )
         expect((await post(grant.access_token)).status).toBe(201)
-        expect((await post(grant.access_token)).status).toBe(409)
+        expect((await post(grant.access_token)).status).toBe(200)
+        const file = origin + '/api/phone/rides/' + fitSha256 + '.fit'
+        const read = (bearer: string) =>
+          handle(
+            new Request(file, {
+              headers: { authorization: 'Bearer ' + bearer },
+            }),
+          )
+        await refused(await read(grant.access_token))
+        const download = await read(token)
+        expect(download.status).toBe(200)
+        expect(new Uint8Array(await download.arrayBuffer())).toEqual(fit)
         return {
           token: grant.access_token,
           client_id: decision.client_id,
@@ -172,9 +167,6 @@ it.live(
         expect((await bikeToken.post(bikeToken.token)).status).toBe(401)
         expect(await success(await phone('list'))).toEqual([])
       })
-      expect(
-        yield* rpc.RideSummary.get(ride.rideId, { headers: { cookie } }),
-      ).toMatchObject({ ...ride, ownerId: userId })
     }).pipe(Effect.scoped, Effect.provide(world())),
 )
 const refused = async (response: Response, error?: string) => {

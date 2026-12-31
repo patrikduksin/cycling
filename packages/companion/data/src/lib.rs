@@ -19,7 +19,7 @@ mod shapes {
 }
 use shapes::{ContractValue, Fit, Outcome as Done};
 use pairing::Bonding;
-use state::{Account, Companion, Event, Link, Sync};
+use state::{Account, Companion, Event, Link};
 use std::collections::{HashMap, HashSet};
 use wifi::{Flight, Next, Write};
 
@@ -60,8 +60,7 @@ pub(crate) enum Record {
 }
 
 const BOND: &str = "vana.bond";
-/// The secret that holds the cloud's sync token.
-const CLOUD_TOKEN: &str = "vana.cloud";
+const RIDER: &str = "vana.rider";
 /// A FIT file can be a megabyte at about 40 KB/s.
 const FIT_TIMEOUT_MS: u32 = 120_000;
 const NOT_CONNECTED: &str = "Not connected to the bike computer";
@@ -128,18 +127,6 @@ fn landed(write: &Write, next: Next) -> Result<Value, String> {
     })
 }
 
-fn clouded() -> Value {
-    Done { ok: true, text: "Rides upload to the cloud".into() }.to_value()
-}
-
-/// The `cloud` source answers its outcome, not the job's view.
-fn cloud_settled(answer: Answer) -> Answer {
-    match answer {
-        Answer::Now(_) => Answer::Now(clouded()),
-        later => later,
-    }
-}
-
 fn offset(args: &[Value]) -> i64 {
     args.first().and_then(Value::as_number).unwrap_or_default() as i64
 }
@@ -150,7 +137,7 @@ impl Vana {
             return;
         }
         self.companion.pairing.bond = Bonding::read(store.get(BOND));
-        self.companion.cloud = store.get(CLOUD_TOKEN).map(|t| Account(t.to_string()));
+        self.companion.rider = store.get(RIDER).and_then(|v| serde_json::from_str(v).ok());
     }
 
     fn module_reply(&mut self, outcome: Outcome) -> Result<Json, String> {
@@ -293,7 +280,7 @@ impl DataSource for Vana {
     }
 
     fn grants(&self) -> &str {
-        "secret.keep vana.bond\nsecret.keep vana.cloud"
+        "secret.keep vana.bond\nsecret.keep vana.rider"
     }
 }
 
@@ -372,43 +359,36 @@ impl Vana {
                     _ if sync::Upload::parse(&arg(args, 0)).is_none() => pass::Job::new([pass::Step::Retire(arg(args, 0))]),
                     _ => {
                         let upload = sync::Upload::parse(&arg(args, 0)).expect("parsed above");
-                        let ok = args.get(1).and_then(Value::as_bool).unwrap_or(false);
-                        let statuses: Vec<f64> = match args.get(2) {
-                            Some(Value::List(items)) => items.iter().filter_map(Value::as_number).collect(),
-                            _ => Vec::new(),
-                        };
-                        let landing = sync::Landing::of(ok, &statuses);
+                        let status = args.get(1).and_then(Value::as_number).unwrap_or_default() as u16;
+                        let landing = sync::Landing::of(status);
                         pass::Job::new([pass::Step::Load, pass::Step::Mark(upload, landing), pass::Step::Save, pass::Step::Retire(arg(args, 0))])
                     }
                 };
                 if cut {
                     job.then([pass::Step::Save]);
                 }
+                job.rider_at_start = self.companion.rider.as_ref().map(|r| r.id.clone());
                 job.shown = shown;
                 job.source = source.into();
                 job.since_ms = self.now_ms;
                 self.jobs.insert(key.clone(), job);
                 self.drive(&key)
             }
-            "cloud" => {
-                let token = arg(args, 0);
-                if token.trim().is_empty() {
-                    return Err(DataError::Unavailable("That link carries no sync token.".into()));
-                }
-                store.set(CLOUD_TOKEN, token.trim()).map_err(|e| DataError::Unavailable(format!("{e:?}")))?;
-                let before = self.companion.cloud.replace(Account(token.trim().into()));
-                if let Sync::Failed { why: state::Problem::Account, .. } = self.companion.sync {
-                    self.companion.sync = Sync::default();
-                }
-                if before.is_none_or(|a| a.0 == token.trim()) {
-                    return Ok(Answer::Now(clouded()));
-                }
-                // Another account holds none of the files the last one had.
-                let mut job = pass::Job::new([pass::Step::Load, pass::Step::Rebase, pass::Step::Save, pass::Step::Pending]);
+            "account" => {
+                let value = arg(args, 0);
+                self.companion.rider = if value.is_empty() {
+                    store.forget(RIDER).map_err(|e| DataError::Unavailable(format!("{e:?}")))?;
+                    None
+                } else {
+                    let account: Account = serde_json::from_str(&value).map_err(|_| DataError::Unavailable("Invalid rider session".into()))?;
+                    store.set(RIDER, &value).map_err(|e| DataError::Unavailable(format!("{e:?}")))?;
+                    Some(account)
+                };
+                self.enqueued.clear();
+                let mut job = pass::Job::new([pass::Step::Load]);
                 job.source = source.into();
-                job.since_ms = self.now_ms;
-                self.jobs.insert("cloud".into(), job);
-                self.drive("cloud").map(cloud_settled)
+                self.jobs.insert(source.into(), job);
+                self.drive(source)
             }
             "rides" => self.get("/api/activities"),
             "today" => self.get("/api/workouts"),
@@ -429,11 +409,8 @@ impl Vana {
     }
 
     fn resume(&mut self, store: &mut Store, source: &str, args: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
-        if matches!(source, "pass" | "hold" | "upload" | "uploaded" | "note" | "unpair") {
+        if matches!(source, "pass" | "hold" | "upload" | "uploaded" | "note" | "unpair" | "account") {
             return self.step(&job_key(source, args), outcome);
-        }
-        if source == "cloud" {
-            return self.step("cloud", outcome).map(cloud_settled);
         }
         self.settle(store, source, args, outcome)
     }

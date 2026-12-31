@@ -1,5 +1,5 @@
 use EmptyState from "exact:content"
-use changes, readDevice, readRides, readWorkout, readWifi, look, unpair, pass, hold, upload, cloud, scan, joinNetwork, forget, downloadFit, Device, Rides, Today, Wifi, Outcome, Joined, Fit from "local/vana"
+use changes, readDevice, readRides, readWorkout, readWifi, look, unpair, pass, hold, upload, signIn, signOut, scan, joinNetwork, forget, downloadFit, Device, Rides, Today, Wifi, Outcome, Joined, Fit from "local/vana"
 use TodayView, DayDetail, WorkoutDetail, FuelDetail, WhyDetail from "./today.contract"
 
 routes nav:
@@ -11,7 +11,6 @@ routes nav:
   tab activities "/activities":
     ride "/activities/ride/:id"
   tab device "/device":
-    cloud "/cloud"
     wifi "/device/wifi"
 
 type Time = {
@@ -67,7 +66,9 @@ component Companion:
   mutation synced as shape Device refreshes device
   mutation held as shape Device refreshes device
   mutation uploads as shape Device refreshes device
-  mutation clouded as shape Outcome refreshes device then afterCloud
+  mutation signedIn as shape Device refreshes device then afterSignIn
+  mutation signedOut as shape Device refreshes device
+  derive changingAccount = pending(signedIn) || pending(signedOut)
   state aimed = ""
   state password = ""
   state problem = ""
@@ -134,11 +135,12 @@ component Companion:
   action uploadNow:
     if !pending(uploads):
       send uploads = upload()
-  action keepCloud(token: string):
-    send clouded = cloud(token=token)
-  action afterCloud:
-    if !failed(clouded):
-      nav = go(nav, "/device")
+  action logIn:
+    send signedIn = signIn()
+  action logOut:
+    send signedOut = signOut()
+  action afterSignIn:
+    if !failed(signedIn):
       uploadNow()
   action pairAgain:
     if !pending(looked):
@@ -235,7 +237,27 @@ component Companion:
                         text "Bike Computer"
                         text deviceStatus color=deviceInk testId="status-text"
                       footer:
-                        text device.line color=(device.failed ? "vana.red" : "-exact-secondary-label") testId="line"
+                        text (failed(device) ? "Can’t load your bike or account. Pull down to retry." : device.line) color=(failed(device) || device.failed ? "vana.red" : "-exact-secondary-label") testId="line"
+                    section:
+                      header:
+                        text "cycling.computer"
+                      if device.rider != "":
+                        row requires="value-row":
+                          text "Rider"
+                          text device.rider testId="rider"
+                      if device.rider == "" || device.expired:
+                        button press=logIn disabled=(changingAccount || failed(device)) testId="sign-in":
+                          text (device.expired ? "Sign In Again" : "Sign In or Create Account")
+                      if device.rider != "":
+                        button press=logOut disabled=(changingAccount || failed(device)) testId="sign-out":
+                          text "Sign Out"
+                      footer:
+                        if failed(signedIn) && (device.rider == "" || device.expired):
+                          text "Couldn’t sign in. Try again." testId="sign-in-error"
+                        elif failed(signedOut) && device.rider != "":
+                          text "Couldn’t sign out. Try again."
+                        else:
+                          text (device.expired ? "Your session expired. Sign in again to sync rides." : device.rider == "" ? "Sync FIT files from this iPhone, including rides saved before you sign in." : "FIT files sync to this account. A copy stays on your iPhone.")
                     if device.again:
                       section:
                         button press=pairAgain disabled=pending(looked) testId="pair-again":
@@ -245,9 +267,6 @@ component Companion:
                         row gap=12:
                           text "Rides" flex=1 min-width="5rem"
                           text device.rides color="-exact-secondary-label" text-align="end" testId="rides"
-                        row gap=12:
-                          text "Workout" flex=1 min-width="5rem"
-                          text device.workout color="-exact-secondary-label" text-align="end" testId="workout"
                       section:
                         button press=openWifi gap=8 align-items="center" testId="open-wifi":
                           text "Wi-Fi" flex=1
@@ -263,20 +282,6 @@ component Companion:
                       text "Forget"
                     button commandfor="unpair" command="close" testId="unpair-cancel":
                       text "Cancel"
-                elif e.name == "cloud":
-                  header display="flex" align-items="center" padding="8px 16px":
-                    text "Connect Cloud" role="heading" aria-level=2
-                  list id=`content-${e.id}` listStyle="inset-grouped" flex=1 min-height=0:
-                    section:
-                      row:
-                        text "Rides this iPhone collects from the bike computer upload to this cycling.computer account, and its planned workout goes to the bike." testId="cloud-note"
-                      footer:
-                        text "Open only a link from your own account. It replaces any account this iPhone used before."
-                    section:
-                      button press=keepCloud(searchParam(e, "token")) disabled=pending(clouded) testId="cloud-confirm":
-                        text "Use This Account"
-                      footer:
-                        text match failure(clouded) { case some(f) => f.message, case none => "" } testId="cloud-error"
                 elif e.name == "wifi":
                   header display="flex" align-items="center" padding="8px 16px":
                     text "Wi-Fi" role="heading" aria-level=2

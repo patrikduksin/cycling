@@ -39,7 +39,7 @@ blood build sim.main -o "$BLOOD_SIM"
 bun test tools/simulator.test.js
 cd ../../..
 if $reference; then
-    nix develop -c cargo nextest run --locked --no-default-features -p shell-simulator --test blood
+    nix develop -c cargo nextest run --locked --no-default-features -p shell-simulator --test blood --run-ignored ignored-only
 fi
 if $firmware; then
     nix develop .#blood-s3 -c bash -ec '

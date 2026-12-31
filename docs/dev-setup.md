@@ -153,8 +153,8 @@ The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
 `cargo ci` and what comes after it. This section says how it works.
 
 - `cargo ci` ([packages/dev](../packages/dev/src/main.rs)) refuses a tree with
-  any change or untracked file: it checks a commit. It then runs four jobs at
-  once, each with its output in `target/ci/<job>.log`:
+  any change or untracked file. It checks a commit and runs up to five jobs
+  in parallel. Each job writes its output to `target/ci/<job>.log`.
   - `firmware`: `cargo dev build` (the dev image) with the image in `.local/ci`, so it never
     replaces the `.local/cycling.bin` that `cargo dev flash` writes. The build
     fails a main stack region or a frame past its budget.
@@ -175,6 +175,11 @@ The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
     differ from where the branch left `origin/main`, which is formatted. On
     main, or when a manifest, rustfmt config or the toolchain changed, it runs
     `cargo fmt --all --check`.
+  - `blood` runs the [host check](../packages/firmware/blood/README.md)
+    with `--reference` when every Rust test runs or the diff touches the
+    Blood tree, its Rust comparisons or the phone page. The simulator
+    comparisons are marked ignored in ordinary Rust runs. This job builds
+    the simulator and runs them explicitly. No C606 or cross-build is needed.
   - `trouble-host`, only when every test runs: the vendored BLE host's tests with
     `security,peripheral,central,gatt`, which hold its ATT MTU 23 regression.
 - It prints each job's wall time and the total, and the last lines of each

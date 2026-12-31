@@ -352,6 +352,26 @@ fn affected(names: &[&str]) -> BTreeSet<String> {
 }
 
 #[test]
+fn ci_checks_blood_when_its_sources_or_comparisons_change() {
+    for (path, expected) in [
+        ("packages/firmware/blood/vana/ride/control.blood", true),
+        ("packages/firmware/blood/tools/simulator.test.js", true),
+        ("packages/dev/simulator/tests/blood.rs", true),
+        ("packages/firmware/vana/web/src/index.html", true),
+        ("nix/blood.nix", true),
+        ("docs/dev-setup.md", false),
+        ("packages/web/README.md", false),
+    ] {
+        let jobs = crate::jobs(&selected(&[path]));
+        assert_eq!(
+            jobs.iter().any(|job| job.name == "blood"),
+            expected,
+            "{path}"
+        );
+    }
+}
+
+#[test]
 fn a_change_selects_its_package_and_the_packages_that_read_it() {
     let Tests::Affected { packages, .. } = selected(&["packages/firmware/vana/src/app.rs"]) else {
         panic!("an app edit selects packages");

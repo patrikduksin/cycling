@@ -40,7 +40,8 @@ Run checks in the flake dev shell
 - For the Blood experiment, run `packages/firmware/blood/check --reference`.
   Add `--companion` for phone sync and `--firmware` for both images and stack checks.
   Use the [simulator](packages/firmware/blood/README.md) for parallel work.
-  Model new protocols with Blood's `verify` package.
+  Model new protocols with Blood's `verify` package. `cargo ci` runs the host
+  check with `--reference` for Blood and comparison changes and full test runs.
 
 - `cargo t`: the Rust tests your changes against `origin/main` can affect
   (the packages that own or read a changed file and their dependents, boundary

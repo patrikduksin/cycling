@@ -9,6 +9,10 @@ use vana_domain::ride::log::{Kind, LapStart, SLOT_SIZE};
 
 const TRACE: &str = "../../firmware/blood/scenarios/reference.trace";
 
+fn blood_sim() -> std::ffi::OsString {
+    env::var_os("BLOOD_SIM").expect("run packages/firmware/blood/check --reference")
+}
+
 fn snapshot(sim: &mut Sim, at: u64) -> Value {
     let (ok, status) = sim.command("RIDE STATUS");
     assert_eq!(ok, "OK");
@@ -41,8 +45,7 @@ fn snapshot(sim: &mut Sim, at: u64) -> Value {
     row
 }
 
-#[test]
-fn reference_ride() {
+fn reference_ride() -> (Vec<Value>, rides::Ride) {
     let mut sim = Sim::on(models::C606).boot();
     let heart = sim.ant_sensor(HEART_RATE, 1).identity;
     let power = sim.ant_sensor(POWER, 2).identity;
@@ -110,10 +113,9 @@ fn reference_ride() {
     assert_eq!(readings(&rows[2]), json!([147, 215, 87]));
     assert_eq!(readings(&rows[4]), json!([null, null, null]));
 
-    let rides = sim.rides();
-    let [ride] = rides.as_slice() else {
-        panic!("expected one Rust ride")
-    };
+    let mut rides = sim.rides();
+    assert_eq!(rides.len(), 1, "expected one Rust ride");
+    let ride = rides.pop().unwrap();
     use Kind::*;
     assert_eq!(
         ride.kinds(),
@@ -128,12 +130,20 @@ fn reference_ride() {
         .filter(|s| s.lap == Some(LapStart::Manual))
         .count();
     rows.last_mut().unwrap()["laps"] = json!(laps);
-    if let Some(binary) = env::var_os("BLOOD_SIM") {
-        compare_blood(binary, rows, ride);
-    }
+    (rows, ride)
 }
 
-fn compare_blood(binary: std::ffi::OsString, rows: Vec<Value>, ride: &rides::Ride) {
+#[test]
+fn rust_reference_trace() {
+    let (rows, _) = reference_ride();
+    assert_eq!(rows.len(), 12);
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
+fn compare_blood() {
+    let binary = blood_sim();
+    let (rows, ride) = reference_ride();
     let dir = env::temp_dir().join(format!("blood-ride-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("ride.bin");
@@ -187,6 +197,7 @@ fn compare_blood(binary: std::ffi::OsString, rows: Vec<Value>, ride: &rides::Rid
 }
 
 #[test]
+#[ignore = "packages/firmware/blood/check --reference"]
 fn kept_files() {
     use firmware_services::le::{put_u16, put_u32, put_u64};
     use firmware_services::{files, sealed, testing::Media, volume};
@@ -234,9 +245,7 @@ fn kept_files() {
     today::store(&mut media, &codec::encode(&workout)).unwrap();
     kept::course::load(&mut media, &mut course).unwrap();
     let workout = today::read(&mut media).unwrap().unwrap();
-    let Some(binary) = env::var_os("BLOOD_SIM") else {
-        return;
-    };
+    let binary = blood_sim();
 
     let dir = env::temp_dir().join(format!("blood-files-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
@@ -278,13 +287,12 @@ fn kept_files() {
 }
 
 #[test]
+#[ignore = "packages/firmware/blood/check --reference"]
 fn ant_cadence_in_recorded_samples() {
     use std::fmt::Write as _;
     use vana_domain::{ride::metrics::Cadence, sensors::ant::Crank};
 
-    let Some(binary) = env::var_os("BLOOD_SIM") else {
-        return;
-    };
+    let binary = blood_sim();
 
     let startup = concat!(
         "a50c6ff10410f10100000000960049f6",

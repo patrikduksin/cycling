@@ -79,6 +79,28 @@ fn jobs(tests: &affected::Tests) -> Vec<Job> {
             ],
         },
     ];
+    let blood = match tests {
+        affected::Tests::All { .. } => true,
+        affected::Tests::Affected { changes, .. } => changes.iter().any(|(path, _)| {
+            path.starts_with("packages/firmware/blood/")
+                || path == "packages/dev/simulator/tests/blood.rs"
+                || path == "packages/firmware/vana/web/src/index.html"
+        }),
+    };
+    if blood {
+        jobs.push(Job {
+            name: "blood",
+            env: &[],
+            steps: vec![step(&[
+                "nix",
+                "develop",
+                ".#blood",
+                "-c",
+                "packages/firmware/blood/check",
+                "--reference",
+            ])],
+        });
+    }
     // Only a change the selection runs everything for reaches vendor/.
     if matches!(tests, affected::Tests::All { .. }) {
         jobs.push(Job {

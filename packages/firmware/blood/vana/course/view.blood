@@ -13,7 +13,7 @@ pub struct View {
     pub total_m: u32 = 0,
     pub rider: Option<Dot> = .None,
     pub target: Dot = .{},
-    priv points: [Dot; 64] = [Dot {}; 64],
+    priv points: [Dot; 256] = [Dot {}; 256],
     priv count: u64 = 0,
 }
 
@@ -36,20 +36,52 @@ priv fn plot(centre: Point, scale: f32, p: Point) -> Dot {
     }
 }
 
+// Only the map is simplified. Keep both ends and the point furthest
+// from the chord in each group so a short detour can survive the reduction.
+priv fn bend(a: Point, group: [Vertex], b: Point) -> Point {
+    let best = group[0].at
+    if group.len() == 1 { return best }
+    let d = delta(a, b)
+    let squared = dot(d, d)
+    let largest: f32 = 0.0
+    for v in group {
+        let p = delta(a, v.at)
+        let t: f32 = if squared == 0.0 { 0.0 } else { (dot(p, d) / squared).clamp(0.0, 1.0) }
+        let diff = Point { x: p.x - t * d.x, y: p.y - t * d.y }
+        let error = dot(diff, diff)
+        if error > largest {
+            best = v.at
+            largest = error
+        }
+    }
+    best
+}
+
 pub fn Course.view(course: Course) -> View {
-    if course.count == 0 { return View {} }
-    let finish = course.line[course.count - 1]
+    if !course.loaded() { return View {} }
+    let finish = course.line[course.line.len() - 1]
     let progress = course.matched.along
     let view = View {
-        count: course.count, progress_m: progress.to_u32(), total_m: finish.along.to_u32(),
+        progress_m: progress.to_u32_sat(), total_m: finish.along.to_u32_sat(),
     }
     let bounds = Bounds {}
-    for i in 0..course.count { include(mut bounds, course.line[i].at) }
+    for v in course.line { include(mut bounds, v.at) }
     if course.here is .Some(p) { include(mut bounds, p) }
     let size = delta(bounds.low, bounds.high)
     let centre = Point { x: bounds.low.x + size.x / 2.0, y: bounds.low.y + size.y / 2.0 }
     let scale = (192.0 / size.x.max(1.0)).min(120.0 / size.y.max(1.0))
-    for i in 0..course.count { view.points[i] = plot(centre, scale, course.line[i].at) }
+    let line = course.line.view_of()
+    view.count = std.num.min(line.len(), view.points.len())
+    view.points[0] = plot(centre, scale, line[0].at)
+    let prev = line[0].at
+    let start: u64 = 1
+    for i in 1..(view.count - 1) {
+        let end = 1 + i * (line.len() - 2) / (view.count - 2)
+        prev = bend(prev, line[start..end], line[end].at)
+        view.points[i] = plot(centre, scale, prev)
+        start = end
+    }
+    view.points[view.count - 1] = plot(centre, scale, finish.at)
     let .Some(here) = course.here else {
         view.status = .Waiting
         return view
@@ -59,7 +91,7 @@ pub fn Course.view(course: Course) -> View {
         .Arrived => {
             view.status = .Arrived
             view.cue = .Finish
-            view.target = view.points[course.count - 1]
+            view.target = view.points[view.count - 1]
         }
         .Off => {
             view.status = .OffCourse
@@ -72,7 +104,7 @@ pub fn Course.view(course: Course) -> View {
             view.target = plot(centre, scale, next.at)
             let ahead = next.along - progress
             view.cue = if ahead <= 300.0 { cue } else { Cue.Straight }
-            view.target_m = ahead.to_u32()
+            view.target_m = ahead.to_u32_sat()
         }
     }
     view

@@ -1,8 +1,7 @@
 namespace vana.course
 
 @budget(max_heap_allocs: 0)
-priv fn follow_demo() {
-    let course = Course.demo()
+priv fn follow_demo(mut course: Course) {
     assert course.view().status == .Waiting
     course.step(10, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
     let route = course.view()
@@ -24,7 +23,8 @@ priv fn follow_demo() {
 
 test "course and snapshot stay below 2 KiB and guiding needs no heap" {
     assert std.mem.size_of<Course>() + std.mem.size_of<View>() < 2048
-    follow_demo()
+    let course = Course.demo()
+    follow_demo(mut course)
 }
 
 priv const VCRS: [u8; 62] = [
@@ -93,8 +93,7 @@ test "Rust nav departure sequence resets on the intervening 39 m fix" {
 }
 
 test "the turn window excludes distant and gentle bends and includes reversals" {
-    let course = Course.new()
-    append(mut course, .{ lat_e7: 0, lon_e7: 0 })
+    let course = start(.{ lat_e7: 0, lon_e7: 0 })
     append(mut course, .{ lat_e7: 18000, lon_e7: 0 })
     append(mut course, .{ lat_e7: 36000, lon_e7: 900 })
     append(mut course, .{ lat_e7: 0, lon_e7: 0 })
@@ -180,24 +179,102 @@ test "live sensor expiry hides stale directions" {
     assert course.view().status == .Waiting && course.view().progress_m == 100
 }
 
-test "accept 64 points and refuse a complete 65 point file without truncation" {
-    let course = Course.new()
-    let bytes: [u8; 558] = [0; 558]
-    for i in 0..34 { bytes[i] = VCRS[i] }
-    for n in 64..=65 {
-        bytes[8] = n.to_u8()
-        for i in 0..n { std.bytes.store_u32_le_slice(mut bytes, 34 + i * 8, i.to_u32() * 9000) }
-        let end = 34 + n * 8
-        let crc = std.hash.crc32(bytes[..end])
-        std.bytes.store_u32_le_slice(mut bytes, end, crc)
-        assert course.load(bytes[..end + 4]) == (n == 64)
-        assert course.view().line().len() == 64 && course.view().total_m == 6304
+priv fn course_file(count: u64, step: u32) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.with_capacity(38 + count * 8)
+    bytes.push_bytes(VCRS[..34])
+    bytes.put_u16_le(8, count.to_u16())
+    for i in 0..count {
+        let north = std.num.min(i, 1500)
+        bytes.push_u32_le(north.to_u32() * step)
+        bytes.push_u32_le((i - north).to_u32() * step)
     }
+    let crc = std.hash.crc32(bytes)
+    bytes.push_u32_le(crc)
+    bytes
+}
+
+@budget(max_heap_allocs: 0)
+priv fn follow_long_course(mut course: Course) {
+    course.step(0, .Some(.{ lat_e7: 1341000, lon_e7: 0 }))
+    let route = course.view()
+    assert route.status == .Following && route.cue == .Right && route.target_m == 100
+    assert route.progress_m == 14911 && route.total_m == 20485
+    let line = route.line()
+    assert line[0] == Dot { x: 74, y: 120 }
+    assert line[line.len() - 1] == Dot { x: 118, y: 0 }
+    assert route.target == Dot { x: 74, y: 0 }
+    assert std.slice.any(line, { p => p == route.target })
+    course.step(1000, .Some(.{ lat_e7: 1350000, lon_e7: 483300 }))
+    assert course.view().cue == .Finish && course.view().target_m == 100
+    course.step(2000, .Some(.{ lat_e7: 1350000, lon_e7: 492300 }))
+    let arrived = course.view()
+    assert arrived.status == .Arrived && arrived.progress_m == arrived.total_m
+    assert arrived.target == line[line.len() - 1]
+}
+
+test "2048 points guide through a late turn and to the finish without heap traffic" {
+    let course = Course.new()
+    let bytes = course_file(2048, 900)
+    let before = std.perf.heap_bytes()
+    assert course.load(bytes)
+    assert std.perf.heap_bytes() - before <= 24 * 1024 + 8
+    follow_long_course(mut course)
+    assert course.load(bytes) && course.view().status == .Waiting
+    follow_long_course(mut course)
+    assert course.load(VCRS) && course.view().total_m == 311
+}
+
+@budget(max_heap_allocs: 0)
+priv fn reject(mut course: Course, bytes: [u8]) {
+    assert !course.load(bytes)
+}
+
+test "invalid replacements keep a live course without allocating" {
+    let course = Course.new()
+    let bytes = course_file(2048, 900)
+    assert course.load(bytes)
+    course.step(0, .Some(.{ lat_e7: 1341000, lon_e7: 0 }))
+    let before = course.view()
+    reject(mut course, course_file(2049, 900))
+    reject(mut course, course_file(2048, 0))
+    reject(mut course, course_file(1, 900))
+    let end = bytes.len() - 4
+    reject(mut course, bytes.view_of()[..end + 3])
+    bytes.put_u32_le(end - 4, 1800000001)
+    reject(mut course, bytes)
+    let crc = std.hash.crc32(bytes.view_of()[..end])
+    bytes.put_u32_le(end, crc)
+    reject(mut course, bytes)
+    assert course.view() == before
+}
+
+test "repeated positions keep the last distinct leg" {
+    let course = Course.new()
+    let bytes = course_file(2048, 0)
+    let end = bytes.len() - 4
+    bytes.put_u32_le(end - 4, 9000)
+    let crc = std.hash.crc32(bytes.view_of()[..end])
+    bytes.put_u32_le(end, crc)
+    let before = std.perf.heap_bytes()
+    assert course.load(bytes)
+    assert std.perf.heap_bytes() - before <= 32
+    assert course.view().line().len() == 2 && course.view().total_m == 100
+    course.step(0, .Some(.{ lat_e7: 0, lon_e7: 9000 }))
+    assert course.view().status == .Arrived
+}
+
+test "distances above the Rust u32 metre limit saturate" {
+    let course = Course.new()
+    let bytes = course_file(2048, 0)
+    for i in 0..1024 { bytes.put_u32_le(46 + i * 16, 1800000000) }
+    let end = bytes.len() - 4
+    let crc = std.hash.crc32(bytes.view_of()[..end])
+    bytes.put_u32_le(end, crc)
+    assert course.load(bytes) && course.view().total_m == std.u32.MAX
 }
 
 test "reversing at the end of a shared road follows its return pass" {
-    let course = Course.new()
-    append(mut course, .{ lat_e7: 0, lon_e7: 0 })
+    let course = start(.{ lat_e7: 0, lon_e7: 0 })
     append(mut course, .{ lat_e7: 18000, lon_e7: 0 })
     append(mut course, .{ lat_e7: 0, lon_e7: 0 })
     course.step(0, .Some(.{ lat_e7: 0, lon_e7: 0 }))

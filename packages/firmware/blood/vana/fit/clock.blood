@@ -21,18 +21,20 @@ priv struct Clock {
     priv last: u32 = 0,
 }
 
-priv fn stretch(mut c: Clock, dates: Dates) {
-    c.stretch += 1
-    c.dated = false
-    c.late = false
+priv fn Dates.backdated_offset(dates: Dates, stretch: u32) -> Option<u64> {
     for i in 0..dates.count {
         let fix = dates.late[i]
-        if fix.stretch == c.stretch {
-            c.offset = fix.offset
-            c.dated = true
-            return
-        }
+        if fix.stretch == stretch { return .Some(fix.offset) }
     }
+    .None
+}
+
+priv fn stretch(mut c: Clock, dates: Dates) {
+    c.stretch += 1
+    let backdated = dates.backdated_offset(c.stretch)
+    c.offset = backdated ?? c.offset
+    c.dated = backdated.is_some()
+    c.late = false
 }
 
 priv fn date(mut c: Clock, mut dates: Dates, s: vana.record.Sample, sizing: bool) {
@@ -44,7 +46,7 @@ priv fn date(mut c: Clock, mut dates: Dates, s: vana.record.Sample, sizing: bool
         if dates.first.is_none() { dates.first = .Some(c.offset) }
         dates.low = std.num.min(dates.low, c.offset)
         dates.high = std.num.max(dates.high, c.offset)
-        if c.late && dates.count < 8 {
+        if c.late && dates.count < dates.late.len() {
             dates.late[dates.count] = Fix { stretch: c.stretch, offset: c.offset }
             dates.count += 1
         }

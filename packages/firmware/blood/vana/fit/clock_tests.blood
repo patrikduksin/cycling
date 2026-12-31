@@ -76,3 +76,25 @@ test "all resumed clock paths backdate within the bound and never regress" {
     assert graph.space.is_exhausted()
     assert graph.space.states_len() == 696
 }
+
+test "the eighth late fix backdates its stretch and the ninth takes effect on arrival" {
+    let dates = Dates {}
+    let sizing = Clock {}
+    for n in 1..=9 {
+        stretch(mut sizing, dates)
+        date(mut sizing, mut dates, reading(.None, n * 2000 - 1000), true)
+        date(mut sizing, mut dates, reading(.Some(T0 + n * 60000), n * 2000), true)
+    }
+
+    let clock = Clock { offset: T0 + 60000 }
+    for n in 1..=9 {
+        stretch(mut clock, dates)
+        let first = reading(.None, n * 2000 - 1000)
+        let second = reading(.Some(T0 + n * 60000), n * 2000)
+        date(mut clock, mut dates, first, false)
+        let early = if n == 9 { 8 } else { n }
+        assert advance(mut clock, first.active_ms) == timestamp(T0 + early * 60000 + first.active_ms).to_u32()
+        date(mut clock, mut dates, second, false)
+        assert advance(mut clock, second.active_ms) == timestamp(T0 + n * 60000 + second.active_ms).to_u32()
+    }
+}

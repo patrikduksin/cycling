@@ -75,6 +75,14 @@ priv fn Writer.flush(mut w: Writer) needs { Sink } fails { Error } {
     w.used = 0
 }
 
+priv const LOCAL_FILE_ID: u8 = 0
+priv const LOCAL_DEVICE_INFO: u8 = 1
+priv const LOCAL_EVENT: u8 = 2
+priv const LOCAL_RECORD: u8 = 3
+priv const LOCAL_LAP: u8 = 4
+priv const LOCAL_SESSION: u8 = 5
+priv const LOCAL_ACTIVITY: u8 = 6
+
 priv fn Writer.definition(mut w: Writer, id: u8, global: u16, fields: [(u8, u8)]) needs { Sink } fails { Error } {
     w.byte(0x40 | id)
     w.short(0)
@@ -112,32 +120,32 @@ priv fn Writer.begin(mut w: Writer, data_size: u32, created: u32, id: u32, produ
     let s: u8 = 0x84
     let u: u8 = 0x86
     let i: u8 = 0x85
-    w.definition(0, 0, [(0, e), (1, s), (2, s), (3, 0x8c), (4, u), (8, 7)])?
-    w.definition(1, 23, [(253, u), (0, b), (2, s), (4, s), (5, s), (27, 7)])?
-    w.definition(2, 21, [(253, u), (0, e), (1, e)])?
-    w.definition(3, 20, [
+    w.definition(LOCAL_FILE_ID, 0, [(0, e), (1, s), (2, s), (3, 0x8c), (4, u), (8, 7)])?
+    w.definition(LOCAL_DEVICE_INFO, 23, [(253, u), (0, b), (2, s), (4, s), (5, s), (27, 7)])?
+    w.definition(LOCAL_EVENT, 21, [(253, u), (0, e), (1, e)])?
+    w.definition(LOCAL_RECORD, 20, [
         (253, u), (0, i), (1, i), (5, u), (6, s), (3, b), (4, b), (7, s), (9, 0x83), (2, s), (78, u),
     ])?
-    w.definition(4, 19, [
+    w.definition(LOCAL_LAP, 19, [
         (253, u), (254, s), (0, e), (1, e), (2, u), (3, i), (4, i), (5, i), (6, i),
         (7, u), (8, u), (9, u), (11, s), (13, s), (14, s), (15, b), (16, b), (17, b),
         (19, s), (20, s), (21, s), (22, s), (24, e), (25, e),
     ])?
-    w.definition(5, 18, [
+    w.definition(LOCAL_SESSION, 18, [
         (253, u), (254, s), (0, e), (1, e), (2, u), (3, i), (4, i), (5, e), (6, e),
         (7, u), (8, u), (9, u), (11, s), (14, s), (15, s), (16, b), (17, b), (18, b),
         (20, s), (21, s), (22, s), (23, s), (25, s), (26, s), (28, e), (34, s),
     ])?
-    w.definition(6, 34, [(253, u), (0, u), (1, s), (2, e), (3, e), (4, e)])?
+    w.definition(LOCAL_ACTIVITY, 34, [(253, u), (0, u), (1, s), (2, e), (3, e), (4, e)])?
 
-    w.byte(0)
+    w.byte(LOCAL_FILE_ID)
     w.byte(4)
     w.short(255)
     w.short(product.fit_id)
     w.word(id)
     w.word(created)
     w.name(product.name)?
-    w.byte(1)
+    w.byte(LOCAL_DEVICE_INFO)
     w.word(created)
     w.byte(0)
     w.short(255)
@@ -203,7 +211,7 @@ priv fn Ride.account(mut r: Ride, ms: u64, s: vana.record.Sample) {
 }
 
 priv fn Writer.event(mut w: Writer, mut clock: Clock, ms: u64, kind: u8) needs { Sink } fails { Error } {
-    w.byte(2)
+    w.byte(LOCAL_EVENT)
     w.word(advance(mut clock, ms))
     w.byte(0)
     w.byte(kind)
@@ -211,7 +219,7 @@ priv fn Writer.event(mut w: Writer, mut clock: Clock, ms: u64, kind: u8) needs {
 }
 
 priv fn Writer.record(mut w: Writer, ts: u32, cm: u32, s: vana.record.Sample) needs { Sink } fails { Error } {
-    w.byte(3)
+    w.byte(LOCAL_RECORD)
     w.word(ts)
     w.position(s.location_e7)
     w.word(cm)
@@ -238,7 +246,7 @@ priv fn trigger(mark: Option<vana.record.Lap>) -> Option<u8> {
 
 priv fn Writer.summary(mut w: Writer, r: Ride, t: Totals, start: u32, ms: u64, reason: Option<u8>) needs { Sink } fails { Error } {
     let lap = reason.is_some()
-    w.byte(if lap { 4 } else { 5 })
+    w.byte(if lap { LOCAL_LAP } else { LOCAL_SESSION })
     w.word(r.clock.last)
     w.short(if lap { r.laps } else { 0 })
     w.byte(if lap { 9 } else { 8 })
@@ -346,7 +354,7 @@ priv fn pass(ride_id: u32, count: u32, product: Product, mut dates: Dates, offse
     let rest = r.active.saturating_sub(r.lap_ms)
     r.close_lap(mut w, 7, rest)?
     w.summary(r, r.total, r.clock.start ?? 0, r.active, .None)?
-    w.byte(6)
+    w.byte(LOCAL_ACTIVITY)
     w.word(r.clock.last)
     w.word(word_value(r.active))
     w.short(1)

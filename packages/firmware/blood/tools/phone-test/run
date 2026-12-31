@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+# host.h supplies the SDK calls. Keep phone.c and its local headers intact.
+mkdir -p "$work"/{freertos,host,nimble,services/gap,services/gatt}
+touch "$work"/{esp_timer.h,freertos/FreeRTOS.h,freertos/queue.h,host/ble_hs.h} \
+      "$work"/{nimble/nimble_port.h,services/gap/ble_svc_gap.h,services/gatt/ble_svc_gatt.h}
+
+cc -std=c11 -g -Wall -Wextra -Werror -Wno-unused-parameter -UNDEBUG \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+    -I"$work" -I../../c606/main test.c -o "$work/test"
+"$work/test"

@@ -1,4 +1,5 @@
 #include "ble.h"
+#include "phone.h"
 #include <stdatomic.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -9,7 +10,7 @@
 #include "nimble/nimble_port_freertos.h"
 
 #if CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE || CONFIG_BT_NIMBLE_NVS_PERSIST
-#error "The passive bench requires RAM-only PHY calibration and NimBLE storage"
+#error "The BLE bench requires RAM-only PHY calibration and NimBLE storage"
 #endif
 
 enum { MAX_AD = 31, DEPTH = 16, PENDING = -1, DRAINED = -2, FAILED = -3 };
@@ -27,6 +28,7 @@ static uintptr_t generation;
 static atomic_int result;
 static atomic_uint drops;
 static atomic_bool synced;
+static _Atomic(TaskHandle_t) host_task;
 
 static int gap(struct ble_gap_event *event, void *token)
 {
@@ -55,18 +57,26 @@ static void reset_host(int reason)
 {
     synced = false;
     result = FAILED;
+    phone_reset();
 }
 
 static void host(void *arg)
 {
+    host_task = xTaskGetCurrentTaskHandle();
     nimble_port_run();
+    host_task = NULL;
     nimble_port_freertos_deinit();
 }
 
-int32_t board_ble_scan(uint32_t duration_ms)
+uint32_t board_phone_stack(void)
+{
+    TaskHandle_t task = host_task;
+    return task ? uxTaskGetStackHighWaterMark(task) : 0;
+}
+
+int32_t ble_ready(void)
 {
     static bool attempted, enabled;
-    if (!duration_ms || duration_ms >= BLE_HS_FOREVER) return -1;
     if (!attempted) {
         attempted = true;
         reports = xQueueCreateStatic(DEPTH, sizeof(report_t), storage, &queue);
@@ -74,11 +84,19 @@ int32_t board_ble_scan(uint32_t duration_ms)
         if (!reports || !session || nimble_port_init() != ESP_OK) return -1;
         ble_hs_cfg.sync_cb = sync_host;
         ble_hs_cfg.reset_cb = reset_host;
+        if (phone_configure() != 0) return -1;
         enabled = esp_nimble_enable(host) == ESP_OK;
     }
     if (!enabled) return -1;
-    if (!synced) return 1;
-    if (ble_gap_disc_active()) return -1;
+    return synced ? 0 : 1;
+}
+
+int32_t board_ble_scan(uint32_t duration_ms)
+{
+    if (!duration_ms || duration_ms >= BLE_HS_FOREVER) return -1;
+    int32_t status = ble_ready();
+    if (status != 0) return status;
+    if (ble_gap_disc_active() || phone_active()) return -1;
 
     if (xSemaphoreTake(session, pdMS_TO_TICKS(10)) != pdTRUE) return -1;
     generation++;

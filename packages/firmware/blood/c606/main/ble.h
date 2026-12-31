@@ -10,3 +10,9 @@ int32_t board_ble_next(uint8_t *out, size_t capacity);
 uint32_t board_ble_drops(void);
 // Zero if stopped. Queued reports remain readable until the next scan.
 int32_t board_ble_cancel(void);
+
+// Shared by the two app_main radio operations.
+int32_t ble_ready(void);
+int phone_configure(void);
+int phone_active(void);
+void phone_reset(void);

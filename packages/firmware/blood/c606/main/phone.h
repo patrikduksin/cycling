@@ -1,0 +1,16 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+// app_main only. Poll until advertising (0, six address bytes MSB first),
+// starting (1) or refused (-1). One pairing attempt per boot.
+int32_t board_phone_start(uint32_t revision, uint8_t *peer, size_t capacity);
+int32_t board_phone_passkey(void); // -1 or a pending comparison (0..999999).
+int32_t board_phone_confirm(uint32_t number); // 0 accepted, mismatch ends the link.
+// Pump TX and take one RX piece (cap >= 256). 0 idle, -1 failed, -2 link lost,
+// -3 authenticated channel opened, -4 channel closed.
+int32_t board_phone_next(uint8_t *out, size_t cap);
+int32_t board_phone_send(const uint8_t *frame, size_t length); // 0 copied, else aborted.
+void board_phone_stop(void);
+uint32_t board_phone_stack(void); // Minimum free host stack in bytes, or 0.

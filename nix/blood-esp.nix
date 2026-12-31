@@ -78,6 +78,7 @@ in
   packages = [
     tools
     python
+    pkgs.ccache
     pkgs.cmake
     pkgs.ninja
   ];

@@ -91,6 +91,7 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="{out}/partitions.csv"
     command = [
         shutil.which("cmake"), "--fresh", "-G", "Ninja", "-S", PROJECT, "-B", out,
         "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", "-DESP_PLATFORM=1",
+        "-DCCACHE_ENABLE=" + ("0" if os.environ.get("CCACHE_DISABLE") == "1" else "1"),
         "-DPYTHON_DEPS_CHECKED=1", f"-DPYTHON={sys.executable}",
         f"-DSDKCONFIG={out}/sdkconfig", f"-DSDKCONFIG_DEFAULTS={out}/defaults",
         f"-DVANA_PRODUCT={build['package']}", "-DPROJECT_VER=blood",
@@ -159,7 +160,8 @@ def build_locked(out, profile, snapshot):
         (out / ".bin_timestamp").unlink(missing_ok=True)
     if snapshot and not binary.with_suffix(".map").exists():
         binary.with_suffix(".elf").unlink(missing_ok=True)
-    subprocess.run(["ninja", "-C", out, "-j", "8", "app"], check=True)
+    subprocess.run(["ninja", "-C", out, "-j", "8", "app"], check=True,
+                   env=dict(os.environ, CCACHE_BASEDIR=str(out)))
     image = binary.read_bytes()
     if not 0x120 + 32 <= len(image) <= cap or image[0] != 0xe9:
         sys.exit(f"Invalid application image ({len(image)} bytes, cap {cap})")

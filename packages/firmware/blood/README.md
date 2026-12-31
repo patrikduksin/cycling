@@ -149,7 +149,9 @@ cd packages/firmware/blood
 ```
 
 Find the application image, ELF, and map in `.local/blood/dev` or
-`.local/blood/release` at the repository root. The benchmark edits a
+`.local/blood/release` at the repository root. The shell shares compiled
+ESP-IDF objects between profiles and worktrees through local `ccache`.
+Set `CCACHE_DISABLE=1` for an uncached SDK build. The benchmark edits a
 temporary copy, times five runs per case and verifies that reverting a
 linker flag restores the original image. These commands run offline
 once the toolchain and packages are cached. They never access a device.

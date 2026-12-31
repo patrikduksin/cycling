@@ -51,12 +51,11 @@ test "ANT heart and power exclude common battery pages and missing values" {
     assert link.poll(3000) is .None
 }
 
-test "ANT control, scan, unknown radio groups and invalid pressure all preserve a running companion" {
-    let reports: [[u8; 16]; 4] = [
+test "ANT control, scan and unknown radio groups preserve a running companion" {
+    let reports: [[u8; 16]; 3] = [
         frame(1, [0x17, 120, 0, 0, 0, 3, 0, 0]),
         frame(16, [0xf3, 3, 0, 0, 0, 0, 0, 0]),
         frame(99, [0; 8]),
-        frame(16, [0xf1, 3, 0, 0, 0, 0, 0, 0]),
     ]
     for bytes in reports {
         let link = start()
@@ -66,6 +65,34 @@ test "ANT control, scan, unknown radio groups and invalid pressure all preserve 
         assert link.poll(9000) is .None
         assert link.status().power is .Suppressed
     }
+}
+
+test "smooth light never suppresses startup or qualifies a scan" {
+    let link = start()
+    // Rust companion_sensors vectors. Coarse 600 and smooth 1557.
+    let light = frame(16, [0xf1, 4, 0x58, 2, 0, 0, 0x15, 6])
+    assert feed(mut link, 1, light) is .Some(.Sensor(.Ambient(.Some(1557))))
+    let short: [u8; 10] = [0xa5, 6, 0x6f, 0xf1, 4, 16, 0xf1, 4, 0, 0]
+    seal(mut short, 8)
+    assert feed(mut link, 2, short) is .Some(.Sensor(.Ambient(.None)))
+    assert link.status().power is .Probing
+    assert link.ant_command("ANT SCAN", 2999).status == "UNAVAILABLE"
+    let assert .Some(ack) = link.poll(3000)
+    assert ack == ACK
+}
+
+test "pressure preserves signed hundredths and invalid pressure suppresses ACK without establishing health" {
+    let link = start()
+    let invalid = frame(16, [0xf1, 3, 0, 0, 0x3f, 0x42, 0x0f, 0])
+    assert feed(mut link, 2999, invalid) is .Some(.Sensor(.Pressure(.None)))
+    assert link.status().fault is .Some(.InvalidReport)
+    assert link.status().power is .Suppressed
+    assert link.poll(3000) is .None
+    let bytes = frame(16, [0xf1, 3, 0x2e, 0xfb, 0x15, 0x9c, 0x9a, 0])
+    assert feed(mut link, 3001, bytes[..7]) is .None
+    let assert .Some(.Sensor(.Pressure(.Some(p)))) = feed(mut link, 3002, bytes[7..])
+    assert p.temperature_centi_c == -1234 && p.centi_pa == 10_132_501
+    assert link.ant_command("ANT SCAN", 9000).status == "UNAVAILABLE"
 }
 
 test "crank and combined counters wrap independently, duplicates and gaps cannot create cadence" {

@@ -15,6 +15,7 @@ pub enum Event {
     Cadence(u16),
     Power(u16),
     Battery(u8),
+    Sensor(vana.sensors.Report),
     Revolution { count: u16, ticks: u16 },
     Light(bool),
     Automatic(bool),
@@ -40,6 +41,9 @@ pub struct App {
     priv cadence: Gauge = Gauge {},
     priv power: Gauge = Gauge {},
     priv battery: Option<u8> = .None,
+    priv pressure: Option<(u64, vana.sensors.Pressure)> = .None,
+    priv ambient: Option<(u64, u16)> = .None,
+    priv elevation: Elevation = Elevation {},
     priv clock: Option<(u64, u64)> = .None,
     priv automatic: bool = false,
     priv light: bool = false,
@@ -158,6 +162,14 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
         .Cadence(rpm) => app.cadence = Gauge { value: .Some(rpm), measured_at: now },
         .Power(watts) => app.power = Gauge { value: .Some(watts), measured_at: now },
         .Battery(pct) => if pct <= 100 { app.battery = .Some(pct) },
+        .Sensor(report) => match report {
+            .Pressure(value) => app.pressure = value.map { move p => (now, p) },
+            .Ambient(value) => app.ambient = value.map { move light => (now, light) },
+            .Loss => {
+                app.pressure = .None
+                app.ambient = .None
+            },
+        },
         .Revolution { count, ticks } => app.sensors.revolution(now, count, ticks, app.wheel_mm),
         .Light(on) => app.light = on,
         .Automatic(on) => app.automatic = on,
@@ -167,12 +179,16 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
     .Tick
 }
 
-priv fn sample_now(app: App) -> vana.record.Sample {
+priv fn sample_now(app: App, elevation: Elevation) -> vana.record.Sample {
     let point = vana.record.Sample {
         battery_percent: app.battery,
         heart_bpm: app.heart(),
         cadence_tenths: cadence_tenths(app),
         power_watts: app.power(),
+    }
+    if pressure_at(app, app.last_ms).is_some() {
+        point.altitude = elevation.altitude
+        point.gradient_tenths = elevation.gradient_tenths
     }
     point.utc_ms = app.utc(app.last_ms)
     if app.motion() is .Measured(_, speed) { point.speed_mm_s = .Some(speed) }
@@ -189,12 +205,19 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     let phase = app.ride.summary().phase
     if action == .Move && (phase == .Recording || phase == .Home) { next_page(mut app) }
     let next = app.ride.clone()
-    let mark = next.step(app.last_ms, action, app.motion(), app.automatic)
+    let motion = app.motion()
+    let mark = next.step(app.last_ms, action, motion, app.automatic)
+    let elevation = app.elevation
+    step_elevation(mut elevation, app.last_ms, pressure_at(app, app.last_ms), motion, phase == .Recording)
     if app.first_sample && app.last_ms > previous && mark.is_none() && phase == .Recording {
         mark = .Some(.Sample)
     }
     if mark is .Some(change) {
-        let sample = if change == .Sample { sample_now(app) } else { vana.record.Sample {} }
+        if change == .Start {
+            elevation.smoothed = .None
+            elevation.altitude = .None
+        }
+        let sample = if change == .Sample { sample_now(app, elevation) } else { vana.record.Sample {} }
         app.journal.append(change, next.summary(), sample) catch {
             error => {
                 app.fault = .Some(error)
@@ -208,6 +231,7 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
             .Finish | .Sample | .Pause => false,
         }
     }
+    app.elevation = elevation
     app.ride = next
     follow(mut app, mark)
     mark

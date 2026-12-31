@@ -1,0 +1,109 @@
+namespace sim
+
+test "pressure and light age independently and do not change the display mode" {
+    let app = vana.app.App.empty()
+    assert app.sensor_command(0).data == "pressure=unavailable light=unavailable"
+    let assert .Some(pressure) = vana.app.event("PRESSURE 10132501 -1234")
+    let assert .Some(light) = vana.app.event("AMBIENT 1557")
+    let _ = app.input(1, pressure)
+    let _ = app.input(2, light)
+    let reply = app.sensor_command(5001)
+    assert reply.status == "OK"
+    assert reply.data == "pressure=fresh pressure_centi_pa=10132501 temperature_centi_c=-1234 altitude_dm=3 light=fresh light_raw=1557"
+    assert !app.light()
+    assert app.sensor_command(5002).data == "pressure=expired light=fresh light_raw=1557"
+    assert app.sensor_command(5003).data == "pressure=expired light=expired"
+    let _ = app.input(5004, light)
+    let _ = app.input(5004, pressure)
+    let _ = app.input(5005, .Sensor(.Pressure(.None)))
+    assert app.sensor_command(5005).data == "pressure=unavailable light=fresh light_raw=1557"
+    let _ = app.input(5006, pressure)
+    let _ = app.input(5007, .Sensor(.Ambient(.None)))
+    assert app.sensor_command(5007).data.ends_with("altitude_dm=3 light=unavailable")
+    let _ = app.input(5008, light)
+    let _ = app.input(5009, .Sensor(.Loss))
+    assert app.sensor_command(5009).data == "pressure=unavailable light=unavailable"
+}
+
+test "trace units and plausibility limits agree with the companion decoder" {
+    for bad in ["PRESSURE 999999 0", "PRESSURE 13000001 0", "PRESSURE 10000000 -6001",
+                "PRESSURE 10000000 10001", "PRESSURE 10000000", "PRESSURE 10000000 1 2",
+                "AMBIENT -1", "AMBIENT 65536"] {
+        assert vana.app.event(bad).is_none()
+    }
+    let app = vana.app.App.empty()
+    let vectors: [(str, i32); 4] = [
+        ("PRESSURE 1000000 -6000", 91639), ("PRESSURE 13000000 10000", -6983),
+        ("PRESSURE 8987460 0", 10000), ("PRESSURE 7949520 0", 20004),
+    ]
+    for (text, dm) in vectors {
+        let assert .Some(event) = vana.app.event(text)
+        let _ = app.input(0, event)
+        assert app.sensor_command(0).data.contains("altitude_dm=$dm ")
+    }
+    assert vana.app.event("AMBIENT 0").is_some()
+    assert vana.app.event("AMBIENT 65535").is_some()
+}
+
+test "a climb and descent commit smoothed FIT heights and signed grades until pressure expires" {
+    provide { CardImage, Memory(16), Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, """
+            0 PRESSURE 10130000 -1234
+            0 AMBIENT 1557
+            0 WHEEL 10000
+            0 ACT
+            2000 WHEEL 10000
+            4000 PRESSURE 10128176 -1234
+            4000 WHEEL 10000
+            6000 WHEEL 10000
+            7000 PRESSURE 10130000 -1234
+            8000 WHEEL 10000
+            10000 WHEEL 10000
+            12000 WHEEL 10000
+            13100 ACT
+        """)?
+        let start = entry_at(1)?
+        assert start.samples[0].altitude.is_none()
+        assert start.samples[1].altitude == .Some(2512)
+        assert start.samples[3].gradient_tenths.is_none()
+        let hill = entry_at(2)?
+        assert hill.samples[0].altitude == .Some(2514)
+        assert hill.samples[0].gradient_tenths == .Some(50)
+        assert hill.samples[2].altitude == .Some(2517)
+        assert hill.samples[2].gradient_tenths == .Some(50)
+        assert hill.samples[3].gradient_tenths == .Some(-50)
+        let end = entry_at(4)?
+        assert end.count == 2
+        assert end.samples[0].altitude == .Some(2513)
+        assert end.samples[0].gradient_tenths == .Some(0)
+        assert end.samples[1].altitude.is_none() && end.samples[1].gradient_tenths.is_none()
+        assert app.sensor_command(13100).data == "pressure=expired light=expired"
+    }
+}
+
+test "slow motion and implausible grades break the baseline, and FIT clamps below minus 500 metres" {
+    provide { CardImage, Memory(16), Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, """
+            0 PRESSURE 11000000 0
+            0 WHEEL 30000
+            0 ACT
+            2000 PRESSURE 10130000 0
+            3000 WHEEL 999
+            4000 WHEEL 30000
+            5000 PRESSURE 10128176 0
+            5100 ACT
+        """)?
+        let first = entry_at(1)?
+        assert first.samples[1].altitude == .Some(0)
+        // The second filtered height is -5232 dm. The third is -3918 dm.
+        assert first.samples[2].altitude == .Some(0)
+        assert first.samples[3].altitude == .Some(541)
+        assert first.samples[2].gradient_tenths.is_none()
+        assert first.samples[3].gradient_tenths.is_none()
+        let last = entry_at(2)?
+        assert last.samples[0].gradient_tenths.is_none()
+        assert last.samples[1].gradient_tenths == .Some(50)
+    }
+}

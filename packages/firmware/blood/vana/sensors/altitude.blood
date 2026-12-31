@@ -1,0 +1,34 @@
+namespace vana.sensors
+
+@derive(Copy, Eq, Show)
+pub struct Pressure {
+    pub centi_pa: u32,
+    pub temperature_centi_c: i16,
+}
+
+pub fn Pressure.new(centi_pa: u32, temperature_centi_c: i16) -> Option<Pressure> {
+    if centi_pa < 1_000_000 || centi_pa > 13_000_000 ||
+        temperature_centi_c < -6000 || temperature_centi_c > 10000 { return .None }
+    .Some(.{ centi_pa, temperature_centi_c })
+}
+
+// None invalidates just the malformed page. UART loss invalidates both.
+@derive(Copy, Eq, Show)
+pub enum Report { Pressure(Option<Pressure>), Ambient(Option<u16>), Loss }
+
+// Standard atmosphere at 1100, 1080, ... 300 hPa, as in ride/totals.rs.
+priv const ALTITUDE_DM: [i32; 41] = [
+    -6983, -5414, -3821, -2203, -560, 1109, 2805, 4530, 6284, 8069, 9885, 11734, 13618, 15537,
+    17494, 19490, 21527, 23606, 25730, 27901, 30122, 32394, 34722, 37107, 39553, 42064, 44644,
+    47297, 50028, 52841, 55744, 58743, 61844, 65057, 68390, 71854, 75462, 79226, 83164, 87295,
+    91639,
+]
+
+pub fn Pressure.altitude_dm(p: Pressure) -> i32 {
+    let below = 11_000_000u32.saturating_sub(p.centi_pa)
+    let index = (below / 200_000).to_u64()
+    if index + 1 >= ALTITUDE_DM.len() { return ALTITUDE_DM[ALTITUDE_DM.len() - 1] }
+    let low = ALTITUDE_DM[index]
+    let delta = ALTITUDE_DM[index + 1] - low
+    low + delta * (below % 200_000).to_i32() / 200_000
+}

@@ -17,6 +17,10 @@ priv fn notify(mut device: Device, now: u64, input: vana.companion.Event)
             mapped
         },
         .Battery { percent, .. } => .Battery(percent),
+        .Sensor(report) => {
+            let _ = device.app.input(now, .Sensor(report))
+            return
+        },
         .PowerStatus { .. } => return,
         .Heart { bpm } => .Heart(bpm.to_u16()),
         .Power { watts, cadence_rpm } => {
@@ -38,6 +42,7 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Slo
         let n = Board.companion(mut bytes)
         if n < 0 || n.to_u64() > bytes.len() {
             device.link.loss(now)
+            let _ = device.app.input(now, .Sensor(.Loss))
             device.rx_loss = device.rx_loss.saturating_add(1)
             return
         }
@@ -51,7 +56,9 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Slo
         }
         device.rx_bytes = device.rx_bytes.saturating_add(n.to_u64())
         for i in 0..n.to_u64() {
-            if device.link.push(now, bytes[i]) is .Some(event) { notify(mut device, now, event) }
+            let delivery = device.link.push(now, bytes[i])
+            if delivery.crc_loss { let _ = device.app.input(now, .Sensor(.Loss)) }
+            if delivery.event is .Some(event) { notify(mut device, now, event) }
         }
     }
 }

@@ -28,6 +28,13 @@ pub fn event(text: str) -> Option<Event> {
     }
     if text.starts_with("BLE ") { return notification(text) }
     let parts = std.text.split_once(text, " ") catch { std.NotFound { .. } => return .None }
+    if parts.before == "PRESSURE" {
+        let pair = std.text.split_once(parts.after, " ") catch { std.NotFound { .. } => return .None }
+        let centi_pa = std.num.parse_u32(pair.before) ?? 0
+        let temp = std.num.parse_i16(pair.after) ?? std.i16.MIN
+        let pressure = vana.sensors.Pressure.new(centi_pa, temp)?
+        return .Some(.Sensor(.Pressure(.Some(pressure))))
+    }
     if parts.before == "DOWN" {
         let pair = std.text.split_once(parts.after, " ") catch { std.NotFound { .. } => return .None }
         let x = std.num.parse_u32(pair.before) ?? 240
@@ -45,6 +52,7 @@ pub fn event(text: str) -> Option<Event> {
         "CADENCE" if value <= 255 => .Some(.Cadence(value.to_u16())),
         "POWER" if value <= 65534 => .Some(.Power(value.to_u16())),
         "BATTERY" if value <= 100 => .Some(.Battery(value.to_u8())),
+        "AMBIENT" if value <= 65535 => .Some(.Sensor(.Ambient(.Some(value.to_u16())))),
         "DIM" if value <= 3600 => .Some(.Dim(value.to_u16())),
         "UTC" => .Some(.Clock(value)),
         _ => .None,

@@ -12,15 +12,22 @@ priv fn crc16(bytes: [u8]) -> u16 {
     crc
 }
 
+// A CRC failure and a recovered frame can arrive on the same byte.
+@derive(Copy)
+pub struct Delivery {
+    pub crc_loss: bool = false,
+    pub event: Option<Event> = .None,
+}
+
 /// Consume one byte. Skip a rejected candidate's sync only so a valid frame
 /// beginning inside a corrupt length or checksum can still be recovered.
-pub fn Link.push(mut link: Link, now_ms: u64, byte: u8) -> Option<Event> {
+pub fn Link.push(mut link: Link, now_ms: u64, byte: u8) -> Delivery {
     expire(mut link.rx, now_ms)
     link.last_byte = now_ms
     link.bytes[link.used] = byte
     link.used += 1
     let at: u64 = 0
-    let event: Option<Event> = .None
+    let delivery = Delivery {}
     while at < link.used {
         let left = link.used - at
         if link.bytes[at] != 0xa5 {
@@ -39,12 +46,14 @@ pub fn Link.push(mut link: Link, now_ms: u64, byte: u8) -> Option<Event> {
         let end = at + size - 2
         if crc16(link.bytes[at..end]) != std.bytes.load_u16_le(link.bytes, end) {
             fault(mut link.rx, .Checksum)
+            if delivery.event is .Some(.Sensor(_)) { delivery.event = .None }
+            delivery.crc_loss = true
             at += 1
             continue
         }
         if link.bytes[at + 4] == 4 {
             if report(mut link.rx, link.bytes[at + 5], link.bytes[at + 6..end], now_ms) is .Some(value) {
-                event = .Some(value)
+                delivery.event = .Some(value)
             }
         }
         at += size
@@ -54,5 +63,5 @@ pub fn Link.push(mut link: Link, now_ms: u64, byte: u8) -> Option<Event> {
         link.used -= at
         for i in 0..link.used { link.bytes[i] = link.bytes[at + i] }
     }
-    event
+    delivery
 }

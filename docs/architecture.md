@@ -1,8 +1,8 @@
 # Architecture
 
 A reader should be able to predict where behavior lives before searching for it.
-The repository follows the things we build: a cycling application, shared firmware
-packages, firmware for each device, and development tools. Package boundaries
+The four directories under `packages/` hold the firmware, host tools, phone
+companion and web application. Package boundaries
 express ownership. They should reduce what a caller needs to understand.
 
 This document explains design intent. Code owns concrete interfaces; Cargo, `cargo t`,
@@ -14,18 +14,20 @@ details into this document.
 
 | Path | Owns |
 | --- | --- |
-| `apps/vana` (`vana`) | The cycling application: its `Runtime`, app preferences, tile composition and screens. |
-| `apps/vana-domain` (`vana-domain`) | VANA's domain: ride state, metrics, recording, recovery, export, courses, workouts, sensor selection and profiles, and the files VANA keeps. |
-| `apps/vana-draw` (`vana-draw`) | VANA's drawing primitives: canvas, chrome, themes, icons, key cues, panel scaling and the panels VANA lays out for. |
-| `devices/c606` (`c606-firmware`) | C606 hardware and the firmware assembled for it. Drivers, wiring, HAL resources, interrupts, DMA, memory placement, startup and board quirks live here. Sanitized device research lives in `research/`. Its `device.toml` declares the model's build, flash layout, owned ranges, panel, buttons, product and fitted parts once; its build script generates the drivers' `fitted` constants from it ([tools/firmware-build](../tools/firmware-build/src/manifest.rs)), `cargo dev build` builds from it, and `cargo dev` reads it for flash. |
-| `packages/device-api` (`device-api`) | Hardware-independent capability contracts and the observations needed to use them. |
-| `packages/shell` (`firmware-shell`) | Foreground presentation, physical-input routing, shared rendering, preferences and inactivity policy. |
-| `packages/services` (`firmware-services`) | Portable acquisition, transport and persistence mechanisms with no board, presentation or cycling policy. |
-| `packages/console` (`firmware-console`) | Device command sessions, framing, bounded replies and logs, and the ordinary terminal commands the device and the simulator share. |
-| `tools/simulator` (`shell-simulator`) | Host composition and simulated capabilities, including controllable input, time and failures. |
-| `tools/xtask` | `cargo t`, `cargo ci` and `cargo dev`'s host ops: the firmware build with its stack budgets, the affected-test selection, the boundary tests, traces and fuzzing. |
-| `tools/device` | `cargo dev`'s device ops: backup, A/B flash, rollback, stock, console, logs, files, store, screenshots and the BLE checks, on a local or remote C606. |
-| `tools/devtools` | The Python behind the `cycling remote` USB bridge's page-flashed firmware tasks, until the web rewrite. |
+| `packages/firmware/vana` (`vana`) | The cycling application: its `Runtime`, app preferences, tile composition and screens. |
+| `packages/firmware/vana-domain` (`vana-domain`) | VANA's domain: ride state, metrics, recording, recovery, export, courses, workouts, sensor selection and profiles, and the files VANA keeps. |
+| `packages/firmware/vana-draw` (`vana-draw`) | VANA's drawing primitives: canvas, chrome, themes, icons, key cues, panel scaling and the panels VANA lays out for. |
+| `packages/firmware/c606` (`c606-firmware`) | C606 hardware and the firmware assembled for it. Drivers, wiring, HAL resources, interrupts, DMA, memory placement, startup and board quirks live here. Sanitized device research lives in `research/`. Its `device.toml` declares the model's build, flash layout, owned ranges, panel, buttons, product and fitted parts once; its build script generates the drivers' `fitted` constants from it ([packages/firmware/firmware-build](../packages/firmware/firmware-build/src/manifest.rs)), `cargo dev build` builds from it, and `cargo dev` reads it for flash. |
+| `packages/firmware/device-api` (`device-api`) | Hardware-independent capability contracts and the observations needed to use them. |
+| `packages/firmware/shell` (`firmware-shell`) | Foreground presentation, physical-input routing, shared rendering, preferences and inactivity policy. |
+| `packages/firmware/services` (`firmware-services`) | Portable acquisition, transport and persistence mechanisms with no board, presentation or cycling policy. |
+| `packages/firmware/console` (`firmware-console`) | Device command sessions, framing, bounded replies and logs, and the ordinary terminal commands the device and the simulator share. |
+| `packages/dev/simulator` (`shell-simulator`) | Host composition and simulated capabilities, including controllable input, time and failures. |
+| `packages/dev` | `cargo t`, `cargo ci` and `cargo dev`'s host ops: the firmware build with its stack budgets, the affected-test selection, the boundary tests, traces and fuzzing. |
+| `packages/dev/src/device` | `cargo dev`'s device ops: backup, A/B flash, rollback, stock, console, logs, files, store, screenshots and the BLE checks, on a local or remote C606. |
+| `packages/dev/remote/python` | Browser-based firmware operations for the remote USB agent. |
+| `packages/companion` | Phone app, native modules and signed updates. |
+| `packages/web` | Rider accounts and rides, browser USB, sync and the Cloudflare resources that host them. |
 | `vendor` | Redistributable dependencies that require a maintained local patch, including Trouble Host. |
 | `.local` | Ignored vendor images, dumps, disassembly, credentials, identifiers and raw captures. |
 
@@ -33,6 +35,17 @@ A device package owns its hardware implementation and final firmware composition
 Its entry point chooses the application, allocates resources and starts tasks.
 Keep application scheduling and policy with the application or shell that owns
 them; startup should make the assembly visible.
+
+## One web application
+
+The [root stack](../alchemy.run.ts) composes the rider and USB sites, their Workers
+and shared storage. The ride model and its API use Alchemy Domain. Effect UI renders
+both sites. Only the server imports the implementations of storage, sessions and
+authentication. The USB and phone clients speak their existing wire protocols.
+
+The browser, Workers and Bun agent share one dependency graph. Each runtime
+selects its ambient types in its TypeScript config. See the [web guide](../packages/web/README.md)
+for local checks and deployment.
 
 ## Give each package a meaningful job
 
@@ -51,14 +64,14 @@ VANA's domain is the `vana-domain` crate: `ride/`, `kept/`, `sensors/` and `work
 `kept/` holds what VANA keeps on FILES beside the ride journals, each file with
 its own record, codec and state machine. `ride/settle.rs` is the save protocol
 and the only code that writes FILES after a recorder result, so a ride's files
-are saved in one order. [`Ride`](../apps/vana-domain/src/ride/current.rs) is the
+are saved in one order. [`Ride`](../packages/firmware/vana-domain/src/ride/current.rs) is the
 rider's ride. Its fields are private and every write is a method, so its rules
 live in one file; its module doc gives the order of one recording pass, which
 the trace hash fixes.
 The application layer, `vana`'s `app/`, holds `Runtime` and the glue that turns domain
 state into pages, toasts and redraws; `screens/` draws them with `vana-draw`.
 `vana-domain` depends on neither `vana` nor `vana-draw`, so domain code
-takes what it needs as arguments; `tools/xtask/tests/boundaries.rs` holds each
+takes what it needs as arguments; `packages/dev/tests/boundaries.rs` holds each
 crate to its allowed dependencies in `cargo t`. The ANT search, `sensors/scan.rs`, shows the pure shape: its
 `step` reads the radio as a `Seen` value and returns the request to submit,
 and `app/sensor_links.rs` submits it and hands the answer back.
@@ -154,7 +167,7 @@ power operation. Absence never reports success or a temporary failure. VANA
 hides a feature whose part is absent and shows a fitted part that fails as
 broken, so the rider never sees a fault that no restart can clear. The C606
 board asserts at compile time that each handle it builds agrees with its
-manifest (`Fitted` in `devices/c606/src/board.rs`).
+manifest (`Fitted` in `packages/firmware/c606/src/board.rs`).
 
 A small interface still needs an honest contract. State what is available, which
 limits apply, who owns buffers, what completion means and how failure appears.
@@ -174,8 +187,8 @@ Use typed results and observations; terminal code owns their text formatting.
 
 Behavior with states, such as the ride screens, a phone session or a sensor
 scan, gets one file named for the behavior beside its owner.
-[Ride control](../apps/vana/src/app/ride_control.rs) and
-[auto-pause](../apps/vana-domain/src/ride/auto.rs) are the models to copy.
+[Ride control](../packages/firmware/vana/src/app/ride_control.rs) and
+[auto-pause](../packages/firmware/vana-domain/src/ride/auto.rs) are the models to copy.
 
 - Use plain enums and `match`, with no crate and no shared trait. Every machine
   here is flat, and a macro would hide its transitions from the compiler's
@@ -194,7 +207,7 @@ scan, gets one file named for the behavior beside its owner.
   of what they touch. An outcome, accepted or refused, comes back to `step` as
   an event.
 - An owner that holds a capability splits its service into `step`, `apply` and
-  `settle`, as [the recorder](../apps/vana-domain/src/ride/recorder.rs) does with its
+  `settle`, as [the recorder](../packages/firmware/vana-domain/src/ride/recorder.rs) does with its
   journal.
   - Its state is a `Lifecycle` and an `Inbox`. An operation in progress keeps
     its token in its own variant: a pause or finish in `Stopping`, an
@@ -226,14 +239,14 @@ scan, gets one file named for the behavior beside its owner.
   host sees (page, status, toasts, journal and `RIDE STATUS`), never variants.
   Simulator scenarios stay the acceptance check.
 - Search a machine whose bounded configuration is small with `explore` in
-  [`testing.rs`](../apps/vana-domain/src/testing.rs). It runs the real code breadth
+  [`testing.rs`](../packages/firmware/vana-domain/src/testing.rs). It runs the real code breadth
   first from every starting state, checks each named rule on every state and
   edge it reaches, and returns the shortest path to each broken rule. A search
   that closed within its budget claims every reachable state of that
   configuration, up to a fingerprint collision. A truncated search claims
   nothing, so its test fails; shrink the bounds instead. Capacities beyond the
   bounds stay covered by targeted and property tests. The
-  [recorder's search](../apps/vana-domain/src/ride/recorder/explore.rs) is the model
+  [recorder's search](../packages/firmware/vana-domain/src/ride/recorder/explore.rs) is the model
   to copy.
 - To rewrite a searched machine, freeze the old copy beside it as a test-only
   module that the search drives and observes on its own, with no shared trait.
@@ -243,11 +256,11 @@ scan, gets one file named for the behavior beside its owner.
 - Hold a rule in a type before writing it as an invariant. The recorder's
   `Lifecycle` carries a waiting start only in Ready, Saved and Recovered, a
   waiting resume only in Paused, and no completion beside an operation; its
-  [`bounds`](../apps/vana-domain/src/ride/recorder/bounds.rs) keep the batch within
+  [`bounds`](../packages/firmware/vana-domain/src/ride/recorder/bounds.rs) keep the batch within
   one record and the head within the medium.
 - Enforce a single writer with privacy: make the fields private to the
   owner's module and give it one writer. The page is the model.
-  [`Navigation`](../apps/vana/src/app/navigation.rs) keeps the page and its
+  [`Navigation`](../packages/firmware/vana/src/app/navigation.rs) keeps the page and its
   sidecar fields private, and `go(To)` is the only code that writes them. Each
   `To` variant is one kind of page move with everything it moves, so a reader
   finds every page change by searching for `To::`.
@@ -260,7 +273,7 @@ sees depend on when the frame happened to run, and a write moved between tiers
 changes the trace. The view a frame draws lives only on the draw's stack, and
 the tiers do not inline into each other, so the deepest stack is one tier's
 frame, not their sum, inside the device's stack budget.
-[`app/view.rs`](../apps/vana/src/app/view.rs) lists the tiers. A new write
+[`app/view.rs`](../packages/firmware/vana/src/app/view.rs) lists the tiers. A new write
 goes into the tier that runs at its moment, never into the draw.
 
 ## Owners say why
@@ -304,13 +317,13 @@ says what a rider sees at each scale step.
   bound with `scaled::largest!` over `limits::PANELS`, measured on each panel's
   own boxes. Firmware sees only the devices' panels, so its arrays stay the
   size its own panel needs; tests also see the simulator models' panels.
-- **Pixel numbers stay in `compose/`.** `tools/xtask/tests/boundaries.rs` refuses a
-  numeric `Rect` edge anywhere in VANA outside `apps/vana/src/compose/` (inline
+- **Pixel numbers stay in `compose/`.** `packages/dev/tests/boundaries.rs` refuses a
+  numeric `Rect` edge anywhere in VANA outside `packages/firmware/vana/src/compose/` (inline
   unit-test modules aside), so no placement bypasses the tree or the scale.
-- **Every frame is checked.** [`screens/check.rs`](../apps/vana/src/screens/check.rs)
+- **Every frame is checked.** [`screens/check.rs`](../packages/firmware/vana/src/screens/check.rs)
   runs on every frame in tests and the simulator: boxes lie inside the
   panel, each run and shape stays inside the region it was laid out in, and
-  runs do not overlap. `tools/simulator/tests/session/responsive.rs` walks every screen
+  runs do not overlap. `packages/dev/simulator/tests/session/responsive.rs` walks every screen
   on the `wide` and `small` test models beside a C606.
 
 The shell keeps `draw_canvas`, which fits a small canvas to the panel, for its
@@ -346,7 +359,7 @@ validation.
 Shell preferences belong to the shell; cycling preferences and rides belong to
 VANA; calibration belongs to the device. The shell settings envelope also stores
 the BLE profile selector that VANA interprets (see the
-[shell README](../packages/shell/README.md)).
+[shell README](../packages/firmware/shell/README.md)).
 
 Persisted formats have no compatibility readers and no migrations. Each format
 has one version byte. A format change bumps it, and the data in the old format

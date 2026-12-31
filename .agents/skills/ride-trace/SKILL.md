@@ -29,7 +29,7 @@ not read or a tool that did not build, is `{"error": ...}` with exit status 2;
 ## 1. Get the trace
 
 - From the simulator: traces the tools' tests read live in
-  `tools/simulator/tests/traces/`, each a `<name>.trace` and nothing beside
+  `packages/dev/simulator/tests/traces/`, each a `<name>.trace` and nothing beside
   it; regression fixtures live beside them, one directory each (step 5).
 - From the device: the C606 writes each session to
   `traces/<sequence>-<boot>.trace` in the card's STORE volume. Connect it
@@ -48,7 +48,7 @@ not read or a tool that did not build, is `{"error": ...}` with exit status 2;
   `CYCLING_TERRAIN_PACKS` or the primary checkout's `.local/terrain/`. The
   pull adds `faithful: {ok, ended, exclusions}`, or `{skipped: why}` when
   that build is not archived here, its sources list no faithful mode in
-  `tools/simulator/trace-capabilities` (checked before anything is built),
+  `packages/dev/simulator/trace-capabilities` (checked before anything is built),
   its twin did not build, or the TERRAIN pack is missing
   (`no TERRAIN pack <sha256>`). Neither skip fails the pull. A divergence, or a replay that leaves the
   recorded world at boot, is a recording bug (`ok: false`), and the pull's
@@ -210,7 +210,7 @@ summary's `build`): a hash of what built it, uncommitted changes included.
 The build archives what it hashed in the primary checkout's
 `.local/builds/<hash>/` on the machine that built it, and keeps it. An unstamped trace
 names `unknown`. A device build hashes its whole tree. A
-simulator build hashes only `apps`, `packages`, `tools/simulator`, the
+simulator build hashes only `packages/firmware`, `packages/dev/simulator`, the
 vendored `trouble-host` manifest, `patches`, `.cargo` and the Cargo files, with its features and toolchain, so
 an edit anywhere else keeps its hash.
 
@@ -339,12 +339,12 @@ rider saw, and the field that changed it.
    every expectation fails and every keep holds, so the fixture is red
    while the bug is there.
 2. Where it lands: a simulator trace that holds no secret gives
-   `tools/simulator/tests/traces/<name>/`, to commit. A device trace, or
+   `packages/dev/simulator/tests/traces/<name>/`, to commit. A device trace, or
    one holding a secret, gives the primary checkout's
    `.local/fixtures/<name>/`, which is never committed: it records where
    the rider rode. `--name` is one plain name, and a private fixture's
    `--out` is refused unless git ignores it there. `every_fixture_replays_to_what_the_rider_should_have_seen`
-   in `tools/simulator/tests/replays/fixtures.rs` runs both and prints how many
+   in `packages/dev/simulator/tests/replays/fixtures.rs` runs both and prints how many
    private fixtures it ran. A private fixture that no longer replays to its
    moment, because the build asks otherwise now, is printed, not failed.
 3. Shrink it: `cargo dev trace shrink <fixture dir> [--budget 60s]` removes
@@ -366,7 +366,7 @@ rider saw, and the field that changed it.
    the same length at a made-up place. Read the remaining inputs before
    committing it: `--json` gives `left_out`, what the lift left out, and
    `private`. A committed fixture is replayed by the `replays` test; paste
-   the printed test into a `tools/simulator/tests/ride_scenarios/` file only
+   the printed test into a `packages/dev/simulator/tests/ride_scenarios/` file only
    for a fixture that must stay private.
 5. Fix VANA; the fixture and the scenario go green.
 
@@ -418,14 +418,14 @@ what that costs in each device state.
      while a sensor is connected, and `wifi` every 5 s while the station is
      associated. They show up as flags while the screen is dark until they
      wait on an event instead.
-5. Find the code. `main` and `console` are in `devices/c606/src/main.rs`;
+5. Find the code. `main` and `console` are in `packages/firmware/c606/src/main.rs`;
    VANA picks the `console` rest after each pass in
-   `apps/vana/src/app/pace.rs`.
-   `power`, `gps` and `io` are in `devices/c606/src/capabilities/` (`power.rs`,
+   `packages/firmware/vana/src/app/pace.rs`.
+   `power`, `gps` and `io` are in `packages/firmware/c606/src/capabilities/` (`power.rs`,
    `positioning.rs`, `io.rs`). `ble` is in `drivers/bluetooth.rs`. `wifi`,
    `wifi.station`, `wifi.ap`, `wifi.verify`, `time` and `dhcp` are in
    `drivers/wifi.rs`, and `http` is in `drivers/http.rs`. `task` is a task
-   spawned without a name in `devices/c606/src/activity.rs`. Change the loop
+   spawned without a name in `packages/firmware/c606/src/activity.rs`. Change the loop
    to wait on an event, or to wake less often while the screen is dark. Then
    record a new session in the same state and compare its line with the old
    one.
@@ -447,6 +447,6 @@ wakes it.
 - `cargo dev trace otlp <trace> --out <file>` writes OTLP/JSON (a traces and a
   metrics request, one per line) for an OpenTelemetry viewer; the collector's
   `otlpjsonfile` receiver reads it.
-- Simulator fixtures come from scenarios in `tools/simulator/tests/replays/trace_tools.rs`;
+- Simulator fixtures come from scenarios in `packages/dev/simulator/tests/replays/trace_tools.rs`;
   refresh them after VANA changes what it reads or shows:
   `cargo test -p shell-simulator --test replays trace_tools -- --ignored`.

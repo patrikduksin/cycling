@@ -1,0 +1,17 @@
+packages/firmware/capability
+packages/firmware/console
+packages/firmware/device-api
+packages/firmware/firmware-build
+packages/firmware/services
+packages/firmware/shell
+packages/firmware/terrain
+packages/firmware/vana
+packages/firmware/vana-domain
+packages/firmware/vana-draw
+packages/firmware/wamr
+packages/firmware/c606/device.toml
+packages/dev/simulator
+vendor/trouble-host/Cargo.toml
+.cargo
+Cargo.toml
+Cargo.lock

@@ -1,5 +1,0 @@
-.agents/
-.claude/
-
-*.tsbuildinfo
-/packages/web/dist/

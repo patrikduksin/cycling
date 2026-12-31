@@ -1,5 +1,0 @@
-{
-  "extends": "./tsconfig.base.json",
-  "compilerOptions": { "types": ["bun"] },
-  "include": ["alchemy.run.ts", "test/**/*.ts"]
-}

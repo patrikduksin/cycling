@@ -8,19 +8,20 @@ PRs own requirements, decisions and history. Read
 
 | Path | Owns |
 | --- | --- |
-| `apps/vana` | Cycling app: runtime, tile composition and screens |
-| `apps/vana-domain` | Rides, courses, workouts, sensors and kept files |
-| `apps/vana-draw` | Drawing primitives: canvas, chrome, themes, icons, cues |
-| `devices/c606` | Hardware and firmware composition; sanitized research in `research/` |
-| `packages/device-api` | Capability contracts |
-| `packages/shell` | Shared UI policy |
-| `packages/services` | Portable mechanisms |
-| `packages/console` | Device command sessions |
-| `tools/simulator` | Host simulation |
-| `tools/device` | Device operations behind `cargo dev`: backup, A/B flash, console, logs |
-| `tools/xtask` | `cargo t`, `cargo ci` and the host ops of `cargo dev` |
-| `tools/devtools` | Python behind the `cycling remote` USB bridge only, until the web rewrite |
-| `web` | cycling.computer: relay, site and the `cycling remote` USB bridge ([README](web/README.md)) |
+| `packages/firmware/vana` | Cycling app: runtime, tile composition and screens |
+| `packages/firmware/vana-domain` | Rides, courses, workouts, sensors and kept files |
+| `packages/firmware/vana-draw` | Drawing primitives: canvas, chrome, themes, icons, cues |
+| `packages/firmware/c606` | Hardware and firmware composition; sanitized research in `research/` |
+| `packages/firmware/device-api` | Capability contracts |
+| `packages/firmware/shell` | Shared UI policy |
+| `packages/firmware/services` | Portable mechanisms |
+| `packages/firmware/console` | Device command sessions |
+| `packages/dev/simulator` | Host simulation |
+| `packages/dev/src/device` | Device operations behind `cargo dev`: backup, A/B flash, console, logs |
+| `packages/dev` | `cargo t`, `cargo ci` and the host ops of `cargo dev` |
+| `packages/dev/remote` | Developer-side USB agent and Python firmware operations |
+| `packages/companion` | Exact phone app, native code and signed updates |
+| `packages/web` | Alchemy Domain, rider API, Effect UI, sync, relay and the `cycling remote` USB bridge ([README](packages/web/src/Usb/README.md)) |
 | `flake.nix`, `nix/` | Development environment and tool versions |
 
 Keep package interfaces small and internals private. Split packages by
@@ -28,8 +29,12 @@ meaningful ownership, not file count.
 
 ## Checks
 
-Three commands run everything, from the flake dev shell
-([dev-setup](docs/dev-setup.md)). Commit `Cargo.lock`.
+Run checks in the flake dev shell
+([dev-setup](docs/dev-setup.md)). Commit `Cargo.lock` and `bun.lock`.
+
+- In `nix develop .#python`, use `bun install --frozen-lockfile`, `bun run check` and
+  `bun test packages/web/test/browser.test.ts`. See [web](packages/web/README.md)
+  for the local stack test. Run Alchemy directly with `bun alchemy`.
 
 - `cargo t`: the Rust tests your changes against `origin/main` can affect
   (the packages that own or read a changed file and their dependents, boundary
@@ -56,7 +61,7 @@ Three commands run everything, from the flake dev shell
   cycling tool that is slow, hangs or returns too early, that is a defect in
   the tool: fix the tool, or report it.
 - The dev shell has no Python. `cycling <task>` is only the `cycling remote`
-  USB bridge ([web/README](web/README.md)) and goes away with the web rewrite.
+  USB bridge ([packages/web/src/Usb/README](packages/web/src/Usb/README.md)).
   The hand-run generators and web's Python-backed tests run in
   `nix develop .#python` ([dev-setup](docs/dev-setup.md#hand-run-generators)).
 - Verify, review and merge with the [verify skill](.agents/skills/verify/SKILL.md)
@@ -136,4 +141,4 @@ number of calls times its size.
   fan out, four streams at most. A stream that needs an open PR stacks on its
   branch.
 - New simulator scenarios go in a file per screen. The boundary tests
-  (`tools/xtask/tests/boundaries.rs`) hold the large files at their size.
+  (`packages/dev/tests/boundaries.rs`) hold the large files at their size.

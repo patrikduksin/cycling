@@ -44,7 +44,7 @@ let
     root=$(git rev-parse --show-toplevel) || exit
     export ${lib.concatStringsSep " " (lib.mapAttrsToList (name: value: "${name}=${value}") uvEnv)}
     unset PYTHONPATH VIRTUAL_ENV
-    exec ${pkgs.uv}/bin/uv run --project "$root/tools/devtools" --locked python -m cycling_devtools.cli "$@"
+    exec ${pkgs.uv}/bin/uv run --project "$root/packages/dev/remote/python" --locked python -m cycling_devtools.cli "$@"
   '';
   shell =
     extra:
@@ -89,7 +89,7 @@ let
         export SCCACHE_CACHE_SIZE="''${SCCACHE_CACHE_SIZE:-50G}"
         unset PYTHONPATH
         if git rev-parse --git-dir >/dev/null 2>&1; then
-          git config core.hooksPath "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/tools/githooks"
+          git config core.hooksPath .githooks
         fi
       '';
     };

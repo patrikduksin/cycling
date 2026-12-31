@@ -10,9 +10,9 @@ left.
 
 This document covers the design. The code owns the exact constants:
 
-- `tools/terrain` builds packs;
-- `packages/terrain` reads them, matches and predicts;
-- `apps/vana` turns predictions into climbs and screens.
+- `packages/dev/terrain` builds packs;
+- `packages/firmware/terrain` reads them, matches and predicts;
+- `packages/firmware/vana` turns predictions into climbs and screens.
 
 ## Data sources and licences
 
@@ -27,7 +27,7 @@ attribution in its header sectors, and `cycling-terrain validate
 
 > Road data (c) OpenStreetMap contributors, available under the Open Database
 > License (ODbL) 1.0: https://www.openstreetmap.org/copyright. This pack is a
-> derived database under the ODbL; tools/terrain in
+> derived database under the ODbL; packages/dev/terrain in
 > https://github.com/patrikduksin/cycling rebuilds it from the OSM extract
 > named below.
 >
@@ -96,8 +96,8 @@ sparse.
 
 ## Building a pack
 
-`tools/terrain` is a hand-run uv project. It runs in `nix develop .#python`
-as `uv run --project tools/terrain --locked cycling-terrain <command>` and keeps downloads and national packs in the ignored `.local/terrain`:
+`packages/dev/terrain` is a hand-run uv project. It runs in `nix develop .#python`
+as `uv run --project packages/dev/terrain --locked cycling-terrain <command>` and keeps downloads and national packs in the ignored `.local/terrain`:
 
 1. **Download.** Get the Geofabrik extract and the GLO-30 tiles that cover
    the bounding box. Ocean tiles (403/404) are remembered as missing.
@@ -131,7 +131,7 @@ as `uv run --project tools/terrain --locked cycling-terrain <command>` and keeps
    - It checks that every portal has a twin at the same elevation.
 
 The sample pack (`--sample`, Farellones and route G-21, 92 KB) and a G-21
-track are committed under `packages/terrain/tests/data` for tests. So are
+track are committed under `packages/firmware/terrain/tests/data` for tests. So are
 the 3 × 3 tiles around Plaza de Armas (`santiago-centro.terrain`, 180 KB,
 the densest roads a map draws) and a synthetic course along its streets,
 written by `cycling-terrain course` (see that folder's README).
@@ -198,7 +198,7 @@ Version rules:
 
 ## On the device
 
-`packages/terrain` is `no_std` and allocation-free. It sees the pack only
+`packages/firmware/terrain` is `no_std` and allocation-free. It sees the pack only
 through `trait Source { fn read(&mut self, offset, buf) }`.
 
 ### Tile cache
@@ -306,7 +306,7 @@ gave up on after read errors.
 
 ### Roads for the map
 
-The map page draws the cached tiles' roads. `packages/terrain/src/roads.rs`
+The map page draws the cached tiles' roads. `packages/firmware/terrain/src/roads.rs`
 keeps the tile records private; callers see:
 
 - `Header::tiles_under(corners)`: the tiles a convex view (four
@@ -324,10 +324,10 @@ keeps the tile records private; callers see:
 Reading every road of the densest central-Santiago tile (848 edges, 1,858
 points) took about 23 µs on the development laptop on 2026-11-16. To measure
 it again, run `extraction_cost_per_tile` in
-`packages/terrain/tests/santiago.rs` (see Tests below). That is a host
+`packages/firmware/terrain/tests/santiago.rs` (see Tests below). That is a host
 figure; the device cost is measured in the map's own extraction.
 
-The map (`apps/vana/src/screens/ride/map/roads.rs`) asks only for the tiles
+The map (`packages/firmware/vana/src/screens/ride/map/roads.rs`) asks only for the tiles
 of its view, a quarter wider each way, that it does not yet hold at its
 scale's detail, and copies one cached tile a look-ahead pass into a road
 cache in its own PSRAM block. The tiles on the screen come first, so the
@@ -380,7 +380,7 @@ measure the frame time, the extraction and the fill on the device:
 
 ### Climbs ahead
 
-`apps/vana-domain/src/ride/climb_ahead.rs` reruns the ride's own detector, with its
+`packages/firmware/vana-domain/src/ride/climb_ahead.rs` reruns the ride's own detector, with its
 thresholds, over the predicted samples. A climb starts at 3% over 200 m and is
 confirmed by 20 m of gain. It ends 10 m below its top, or when the grade over
 200 m falls under 1%. For up to three climbs it records:
@@ -434,13 +434,13 @@ latency with `cargo dev latency` ([testing harness](testing-harness.md)).
 
 ## Tests
 
-- `tools/terrain/tests` checks the builder's rules:
+- `packages/dev/terrain/tests` checks the builder's rules:
   - classification;
   - exact cuts and matching portals;
   - smoothing and simplification;
   - corrupt tiles;
   - the committed sample.
-- `packages/terrain/src/tests.rs` builds synthetic one-tile packs for:
+- `packages/firmware/terrain/src/tests.rs` builds synthetic one-tile packs for:
   - a crossing;
   - a fork;
   - a named road winning;
@@ -453,11 +453,11 @@ latency with `cargo dev latency` ([testing harness](testing-harness.md)).
   Cache paging has its own unit test. The road API has tests for a road's
   points, the class bytes, a map's tiles waiting for the forecast, and the
   tiles under a turned view.
-- `packages/terrain/tests/santiago.rs` reads every road of the central
+- `packages/firmware/terrain/tests/santiago.rs` reads every road of the central
   Santiago pack and checks each stays inside its tile. Its ignored
   `extraction_cost_per_tile` prints the host cost per tile; run it with
   `cargo test -p terrain --release --test santiago -- --ignored --nocapture`.
-- `packages/terrain/tests/sample.rs` rides G-21 up to Farellones at 5 m/s with
+- `packages/firmware/terrain/tests/sample.rs` rides G-21 up to Farellones at 5 m/s with
   wandering GPS noise. It checks:
   - more than 98% of fixes match G-21;
   - more than 85% are confident;

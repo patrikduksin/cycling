@@ -1,6 +1,5 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "extends": ["./node_modules/@foldkit/oxlint-plugin/recommended.json"],
   "plugins": ["typescript"],
   "categories": {
     "correctness": "error"
@@ -18,7 +17,9 @@
     "typescript/no-explicit-any": "error",
     "typescript/consistent-type-assertions": [
       "error",
-      { "assertionStyle": "never" }
+      {
+        "assertionStyle": "never"
+      }
     ],
     "typescript/no-non-null-assertion": "error",
     "no-restricted-imports": [
@@ -29,25 +30,6 @@
             "name": "effect",
             "message": "Import each module by path: import * as Effect from 'effect/Effect'."
           }
-        ],
-        "patterns": [
-          {
-            "group": [
-              "@cycling/relay",
-              "@cycling/site",
-              "@cycling/agent",
-              "@cycling/flasher",
-              "@cycling/sync"
-            ],
-            "message": "Leaf packages import only @cycling/protocol (the site also @cycling/flasher); alchemy.run.ts is the one composition root."
-          },
-          {
-            "group": [
-              "@cycling/protocol/*",
-              "@cycling/flasher/*"
-            ],
-            "message": "Import a package itself; its index is the public surface."
-          }
         ]
       }
     ]
@@ -57,11 +39,16 @@
     "node_modules/",
     "**/*.d.ts",
     "**/vite.config.ts",
-    ".alchemy/"
+    ".alchemy/",
+    "**/.venv/**",
+    "**/.ruff_cache/**",
+    "**/.pytest_cache/**"
   ],
   "overrides": [
     {
-      "files": ["web/site/**"],
+      "files": [
+        "packages/web/src/{Ride/**,Cycling.model.ts,RiderApi.api.ts,**/*.id.ts,**/*.context.ts}"
+      ],
       "rules": {
         "no-restricted-imports": [
           "error",
@@ -75,19 +62,13 @@
             "patterns": [
               {
                 "group": [
-                  "@cycling/relay",
-                  "@cycling/site",
-                  "@cycling/agent",
-                  "@cycling/sync"
+                  "@alchemy.run/cloudflare",
+                  "@alchemy.run/domain/Cloudflare",
+                  "**/CyclingWorker.ts",
+                  "**/ui/**",
+                  "**/Routes.ts"
                 ],
-                "message": "The site imports only @cycling/protocol and @cycling/flasher."
-              },
-              {
-                "group": [
-                  "@cycling/protocol/*",
-                  "@cycling/flasher/*"
-                ],
-                "message": "Import a package itself; its index is the public surface."
+                "message": "Keep deployment and UI dependencies out of the model."
               }
             ]
           }
@@ -95,7 +76,7 @@
       }
     },
     {
-      "files": ["web/flasher/**"],
+      "files": ["packages/web/src/Usb/protocol/**"],
       "rules": {
         "no-restricted-imports": [
           "error",
@@ -108,8 +89,35 @@
             ],
             "patterns": [
               {
-                "group": ["@cycling/*"],
-                "message": "@cycling/flasher knows nothing of the relay or the wire, so a page without them can use it."
+                "group": [
+                  "**/relay/**",
+                  "**/site/**",
+                  "**/remote/**",
+                  "**/flasher/**"
+                ],
+                "message": "The shared protocol only describes the wire."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/web/src/Usb/flasher/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "effect",
+                "message": "Import each module by path: import * as Effect from 'effect/Effect'."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["**/relay/**", "**/protocol/**", "**/site/**"],
+                "message": "The flasher owns the ROM protocol independently of the relay."
               }
             ]
           }

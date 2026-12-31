@@ -21,8 +21,8 @@ terminal. Use device `HELP` for commands and the
 - Nothing is deleted or reused automatically when storage is full.
 
 The record layout and recovery invariants live beside
-[ride/log.rs](../apps/vana-domain/src/ride/log.rs) and
-[ride/recorder.rs](../apps/vana-domain/src/ride/recorder.rs).
+[ride/log.rs](../packages/firmware/vana-domain/src/ride/log.rs) and
+[ride/recorder.rs](../packages/firmware/vana-domain/src/ride/recorder.rs).
 
 ## Export
 
@@ -74,7 +74,7 @@ writes `ride-<id>.fit` for each ride it can, listed in `fit.json`. Through
 the log into `.local/exports/<ns>`, which comes back here, then converts it
 here as `--from` that export.
 
-- [ride/fit.rs](../apps/vana-domain/src/ride/fit.rs) turns a ride into a FIT
+- [ride/fit.rs](../packages/firmware/vana-domain/src/ride/fit.rs) turns a ride into a FIT
   activity (cycling): file_id and device_info, which name the device's
   manifest `product` and `fit_product`, timer start, stop and resume
   events, one record per sample with time, position, distance, speed, heart
@@ -83,7 +83,7 @@ here as `--from` that export.
   total calories from the power meter's work (kcal ~ kJ), plus the
   heart-rate estimate for the seconds without power once the rider's body is
   set; invalid without either. The host uses the same encoder as the device (`ride-fit` binary);
-  [its tests](../apps/vana-domain/src/ride/fit/tests.rs) decode what it writes.
+  [its tests](../packages/firmware/vana-domain/src/ride/fit/tests.rs) decode what it writes.
 - Samples are dated like GPX: each running stretch from its first UTC sample;
   a stretch without UTC keeps the previous offset, so its pause counts as no
   time. A ride is dated once the receiver reports a dated RMC fix, before or
@@ -139,8 +139,8 @@ cargo dev files rm rides/ --export .local/exports/<export-id>
 When the owned MMC partition is present and initialized, rides record
 there instead of internal flash. Each slot sits in its own 512-byte
 sector container, so the export format is the same as for internal flash. The
-mechanism is [`sector_log`](../packages/services/src/sector_log.rs) and the
-VANA format is [ride/bulk.rs](../apps/vana-domain/src/ride/bulk.rs).
+mechanism is [`sector_log`](../packages/firmware/services/src/sector_log.rs) and the
+VANA format is [ride/bulk.rs](../packages/firmware/vana-domain/src/ride/bulk.rs).
 
 ```sh
 cargo dev files get rides/                   # Bulk export; adds store_id, generation, capacity
@@ -479,8 +479,8 @@ time on target.
 
 A course is a planned route the rider loads from the phone page (`PUT
 /api/course` with a GPX file). VANA keeps one, as `course.dat` on the FILES
-volume (stored by [kept/course.rs](../apps/vana-domain/src/kept/course.rs), its bytes
-defined in [ride/course.rs](../apps/vana-domain/src/ride/course.rs)), and reads it back at boot and when the card becomes
+volume (stored by [kept/course.rs](../packages/firmware/vana-domain/src/kept/course.rs), its bytes
+defined in [ride/course.rs](../packages/firmware/vana-domain/src/ride/course.rs)), and reads it back at boot and when the card becomes
 ready. In memory it is up to 2,048 points in PSRAM beside the breadcrumb. The
 upload streams through `ride::course::gpx`, which takes the first track of
 two points or more (or, without one, the first such route), joins a track's
@@ -566,9 +566,9 @@ record keeps; the profile's FTP changes only when the rider sets it.
 
 Load today's workout from JSON with `cargo dev workout-load <file>`;
 `--dry-run` prints the file it would put. Examples are in
-`tools/device/workouts/` and the format is described in
-[workout.rs](../tools/device/src/workout.rs). The host writes codec version 2
-(`apps/vana-domain/src/workout/codec.rs`) to the MMC's FILES volume as
+`packages/dev/workouts/` and the format is described in
+[workout.rs](../packages/dev/src/device/workout.rs). The host writes codec version 2
+(`packages/firmware/vana-domain/src/workout/codec.rs`) to the MMC's FILES volume as
 `workouts/today.vw` through the volume transfer session, in place of the one
 before. That session checks the CRC on commit and reads the file back; the
 tool then sends `WORKOUT LOAD`. `cargo dev files put workouts/today.vw LOCAL`
@@ -601,7 +601,7 @@ free ride leaves today's workout planned. The record holds the name,
 test, steps done and skipped, time in, under and over target, the FTP a test
 measured, and the ride's start time. Clearing or initializing a journal
 deletes its records, as its ride ids start over. It is a versioned 70-byte
-record (`apps/vana-domain/src/workout/history.rs`). The newest 32 are kept. A save
+record (`packages/firmware/vana-domain/src/workout/history.rs`). The newest 32 are kept. A save
 never replaces or rotates out a file of another version or shape; it is
 refused instead. `WORKOUT HISTORY INTERNAL|BULK id` reports one. A
 ride recovered after a power cut has no record.

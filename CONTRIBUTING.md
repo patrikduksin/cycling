@@ -63,29 +63,29 @@ only change device firmware through the `cargo dev` operations.
 
 | Path | What it owns |
 | --- | --- |
-| `apps/vana` | Cycling features and screens |
-| `devices/c606` | Magene C606 hardware support and research notes |
-| `packages/device-api` | What a device must provide |
-| `packages/shell` | Shared UI policy |
-| `packages/services` | Portable building blocks |
-| `tools/simulator` | Runs the firmware on your computer |
-| `tools/device`, `tools/xtask` | `cargo t`, `cargo ci` and `cargo dev` |
+| `packages/firmware/vana` | Cycling features and screens |
+| `packages/firmware/c606` | Magene C606 hardware support and research notes |
+| `packages/firmware/device-api` | What a device must provide |
+| `packages/firmware/shell` | Shared UI policy |
+| `packages/firmware/services` | Portable building blocks |
+| `packages/dev/simulator` | Runs the firmware on your computer |
+| `packages/dev/src/device`, `packages/dev` | `cargo t`, `cargo ci` and `cargo dev` |
 
 More detail lives in [docs/architecture.md](docs/architecture.md).
 
 ## Adding a device
 
 New devices are the most exciting contributions this project gets. Each one
-lives in `devices/<device>`:
+lives in `packages/firmware/<device>`:
 
 1. Pick a HAL and runtime that fits the chip.
-2. Declare the model once in `devices/<device>/device.toml`: its build
+2. Declare the model once in `packages/firmware/<device>/device.toml`: its build
    (chip, target, package and binary), flash layout, owned ranges, panel and
-   buttons. [devices/c606/device.toml](devices/c606/device.toml) is the
+   buttons. [packages/firmware/c606/device.toml](packages/firmware/c606/device.toml) is the
    example. The build scripts check every manifest and generate the device's
    tables from it; `cargo dev build`, flash and backup read it. List the new
-   manifest in `tools/simulator/build-sources`, which a test enforces.
-3. Implement the capabilities in `packages/device-api` that the shell needs:
+   manifest in `packages/dev/simulator/build-sources`, which a test enforces.
+3. Implement the capabilities in `packages/firmware/device-api` that the shell needs:
    display, input, positioning, radios, storage. Keep wiring, drivers, memory
    limits and task startup inside the device folder.
 4. Compose those pieces with the shared shell in the device entry point that
@@ -106,7 +106,7 @@ helps to plan it together.
 - [Runtime connectivity](docs/runtime-connectivity.md)
 - [Ride recording and export](docs/ride-recording.md)
 - [MMC volumes: rides, files and terrain](docs/mmc-volumes.md)
-- [C606 hardware research](devices/c606/research)
+- [C606 hardware research](packages/firmware/c606/research)
 
 ## Be kind
 

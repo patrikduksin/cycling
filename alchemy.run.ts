@@ -8,16 +8,14 @@ import * as Redacted from 'effect/Redacted'
 import { resolve } from 'node:path'
 
 import * as Cloudflare from '@alchemy.run/cloudflare'
+import * as DomainCloudflare from '@alchemy.run/domain/Cloudflare'
 
-import { Relay } from './web/relay/src/index.ts'
-import { TOKEN_MIN_LENGTH } from './web/sync/src/handle.ts'
-import { Sync } from './web/sync/src/index.ts'
+import CyclingWorker, { RIDER_HOST } from './packages/web/src/CyclingWorker.ts'
+import Sync from './packages/web/src/Sync/Sync.ts'
+import { TOKEN_MIN_LENGTH } from './packages/web/src/Sync/handle.ts'
+import Relay from './packages/web/src/Usb/relay/Relay.ts'
+import { AGENT_TOKEN_MIN_LENGTH } from './packages/web/src/Usb/relay/admission.ts'
 
-/**
- * Only the `prod` stage owns the real hostnames and the shared remote state
- * store. Every other stage (dev, test) runs with no custom domain and state
- * on local disk, so it can never touch what prod serves.
- */
 const state = Layer.unwrap(
   Stage.pipe(
     Effect.map(stage =>
@@ -26,31 +24,61 @@ const state = Layer.unwrap(
   ),
 )
 
-const requireSyncToken = Config.Redacted('SYNC_TOKEN').pipe(
-  Effect.flatMap(token =>
-    Redacted.value(token).length >= TOKEN_MIN_LENGTH
-      ? Effect.void
-      : Effect.die(`SYNC_TOKEN is shorter than ${TOKEN_MIN_LENGTH} characters`),
-  ),
+export const providers = Layer.mergeAll(
+  Cloudflare.providers(),
+  DomainCloudflare.providers(),
 )
 
 export default Alchemy.Stack(
   'Cycling',
-  { providers: Cloudflare.providers(), state },
+  { providers, state },
   Effect.gen(function* () {
-    const stage = yield* Stage
-    if (stage === 'prod') yield* requireSyncToken
+    const prod = (yield* Stage) === 'prod'
+    if (prod) {
+      for (const [name, length] of [
+        ['AGENT_TOKEN', AGENT_TOKEN_MIN_LENGTH],
+        ['SYNC_TOKEN', TOKEN_MIN_LENGTH],
+      ] as const) {
+        const secret = yield* Config.Redacted(name)
+        if (Redacted.value(secret).length < length)
+          return yield* Effect.die(
+            `${name} must be at least ${length} characters`,
+          )
+      }
+    }
+
     const relay = yield* Relay
     const sync = yield* Sync
     const relayUrl = relay.url
       .as<string>()
       .pipe(Output.map(url => url.replace(/^http/, 'ws')))
-    const site = yield* Cloudflare.Website.Foldkit('Site', {
-      rootDir: resolve(import.meta.dirname, 'web/site'),
-      ...(stage === 'prod' ? { domain: 'cycling.computer' } : {}),
+    const site = yield* Cloudflare.Website.EffectUI('Site', {
+      rootDir: resolve(import.meta.dirname, 'packages/web/src/Usb/site'),
+      ...(prod ? { domain: 'cycling.computer' } : {}),
+      dev: { host: '127.0.0.1', port: 5173, strictPort: true },
       env: { VITE_RELAY_URL: relayUrl },
     })
+
+    const worker = yield* CyclingWorker
+    const app = yield* Cloudflare.Website.EffectUI('CyclingAuth', {
+      rootDir: resolve(import.meta.dirname, 'packages/web'),
+      main: 'src/ui/worker.ts',
+      ...(prod ? { domain: RIDER_HOST } : {}),
+      env: { CYCLING: worker },
+      dev: { host: '127.0.0.1', port: 5180, strictPort: true },
+      assets: {
+        runWorkerFirst: [
+          '/api',
+          '/api/*',
+          '/mcp',
+          '/.well-known/*',
+          '/oauth/*',
+        ],
+      },
+    })
     return {
+      api: worker.url.as<string>(),
+      app: app.url.as<string>(),
       relay: relayUrl,
       site: site.url.as<string>(),
       sync: sync.url.as<string>(),

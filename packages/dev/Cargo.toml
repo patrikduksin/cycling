@@ -1,0 +1,37 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "device"
+path = "src/device/lib.rs"
+
+[dependencies]
+bluer = { version = "0.17.4", features = ["bluetoothd", "l2cap"] }
+# Vendored: libdbus builds from source, so no system D-Bus library is needed.
+dbus = { version = "0.9", features = ["vendored"] }
+tokio = { version = "1", features = ["rt", "time"] }
+espflash = { version = "4.7.0", default-features = false, features = ["serialport"] }
+crc32fast = "1.5.5"
+firmware-build = { path = "../firmware/firmware-build" }
+firmware-services = { path = "../firmware/services" }
+libc = "0.2.191"
+md-5 = "0.10"
+png = "=0.18.1"
+regex = "1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+serialport = { version = "4.10", default-features = false }
+sha2 = "0.11.1"
+toml = "0.9"
+
+[dev-dependencies]
+device-api = { path = "../firmware/device-api" }
+firmware-console = { path = "../firmware/console" }
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
+syn = { version = "2.0.119", features = ["full", "visit"] }

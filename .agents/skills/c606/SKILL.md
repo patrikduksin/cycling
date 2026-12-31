@@ -18,19 +18,19 @@ through the [remote device skill](../remote-device/SKILL.md).
 | `cargo dev flash` | Builds the firmware, writes the slot that is not selected, verifies it, checks the stub's MD5 of every `[owned]` range is unchanged, selects and boots it, and returns once its console admits work. |
 | `cargo dev rollback` | Validates the cycling image in the other slot and boots it. No slot writes. |
 | `cargo dev stock` | Full restore of the verified 16 MiB backup. The eMMC is not in it. Asks for confirmation (`--confirm-restore` skips it). |
-| `cargo dev stock-select` (alias `boot-stock`) | Boots slot A without rewriting flash, only while it still holds the verified stock image. |
+| `cargo dev stock-select` | Boots slot A without rewriting flash, only while it still holds the verified stock image. |
 | `cargo dev flash-image` | `flash` for an image built elsewhere: writes the existing `.local/cycling.bin` (or `--image PATH`) without building. |
 | `cargo dev monitor` | Reads USB output without resetting (`--seconds N`, default 15). |
 
-These tasks run [tools/device](../../../tools/device/src/firmware.rs) on the
-flash geometry of [device.toml](../../../devices/c606/device.toml). It verifies
+These tasks run [packages/dev/src/device](../../../packages/dev/src/device/firmware.rs) on the
+flash geometry of [device.toml](../../../packages/firmware/c606/device.toml). It verifies
 the device and baseline, validates the image and ranges, and reads back
 changes. The write types in
-[layout.rs](../../../tools/device/src/layout.rs) allow three writes only: a
+[layout.rs](../../../packages/dev/src/device/layout.rs) allow three writes only: a
 validated cycling image into the slot that is not running, below the owned
 ranges; one OTA selection sector; and, for `stock`, a run of the verified
 backup at its own address. The tool never calls espflash's eFuse writer, and
-a test in `tools/device` fails if any source names it.
+a test in `packages/dev/src/device` fails if any source names it.
 
 Stock lives in the backup, as [AGENTS.md](../../../AGENTS.md) requires. The
 backup is `.local/device/flash.bin` with its `manifest.json`.
@@ -104,7 +104,7 @@ backup is `.local/device/flash.bin` with its `manifest.json`.
   `sleep` after it; needing one means the tool has a defect to fix. `cargo dev terminal CMD` exits when the reply arrives, and fails
   after 8 s (`--timeout SECONDS`) saying what it waited for. `RESTART`,
   `TEST 11`, `TEST 12` and `TEST 43` return once the new boot admits work.
-- `TEST n` diagnostics (`devices/c606/src/commands.rs`):
+- `TEST n` diagnostics (`packages/firmware/c606/src/commands.rs`):
   - `0`-`4`: set the Wi-Fi probe fault; 1 fails DNS, 2 fails the request, 0 clears.
   - `10`: logs 64 warnings at once, to saturate the log path.
   - `11`: panic reboot after syncing the trace; `12` skips the sync.
@@ -156,7 +156,7 @@ riders flash ([dev and release firmware](../../../docs/dev-setup.md#dev-and-rele
 Before a ride, leave a release image on the device: `cargo dev flash --release`.
 VANA and the diagnostic
 harness are always compiled into it. The `[build].variants` of
-[device.toml](../../../devices/c606/device.toml) add other images through
+[device.toml](../../../packages/firmware/c606/device.toml) add other images through
 `cargo dev build --variant NAME`: `scripted-gnss` (positioning reads scripted
 NMEA sentences in place of the GPS receiver).
 
@@ -219,4 +219,4 @@ State what was observed and leave unobserved requirements unresolved. Keep raw
 coordinates, readings, identifiers, credentials and captures private; publish
 sanitized findings with commit-specific provenance in GitHub issues and PRs.
 For hardware identity and protocol facts, read the relevant
-[C606 research](../../../devices/c606/research) and preserve fitted-part uncertainty.
+[C606 research](../../../packages/firmware/c606/research) and preserve fitted-part uncertainty.

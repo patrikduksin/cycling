@@ -128,16 +128,20 @@ impl Args {
     fn take_value(&mut self, name: &str) -> Result<Option<String>> {
         let flag = format!("--{name}");
         let prefix = format!("--{name}=");
-        if let Some(at) = self.words.iter().position(|word| *word == flag) {
+        if let Some(at) = self
+            .words
+            .iter()
+            .position(|word| *word == flag || word.starts_with(&prefix))
+        {
+            if self.words[at] != flag {
+                return Ok(Some(self.words.remove(at)[prefix.len()..].to_owned()));
+            }
             if at + 1 >= self.words.len() {
                 return Err(format!("{flag} needs a value"));
             }
             let value = self.words.remove(at + 1);
             self.words.remove(at);
             return Ok(Some(value));
-        }
-        if let Some(at) = self.words.iter().position(|word| word.starts_with(&prefix)) {
-            return Ok(Some(self.words.remove(at)[prefix.len()..].to_owned()));
         }
         Ok(None)
     }

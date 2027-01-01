@@ -582,6 +582,7 @@ fn takes_value(flag: &str) -> bool {
             | "--scenario"
             | "--output"
             | "--export"
+            | "--vana"
             | "--press"
             | "--setup"
             | "--scale"
@@ -628,6 +629,11 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
             return Err("the firmware build failed".into());
         }
         task = "flash-image".into();
+    }
+    if task == "screenshot" {
+        crate::ops::vana_commands(&mut crate::Args {
+            words: args.clone(),
+        })?;
     }
     let tailnet = tailnet_address()?;
     let inputs = input_files(&task, &mut args)?;
@@ -913,6 +919,27 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(args[0], ".local/x.png");
+    }
+
+    #[test]
+    fn screenshot_events_are_never_return_paths() {
+        let root = Path::new("/work/cycling");
+        let mut args = vec![
+            "--vana=ACT".to_owned(),
+            "--vana".into(),
+            "NMEA $GNRMC,...".into(),
+        ];
+        let events = args.clone();
+        assert!(
+            output_files(root, "screenshot", &mut args)
+                .unwrap()
+                .is_empty()
+        );
+        args.push("/elsewhere/frame.png".into());
+        let outputs = output_files(root, "screenshot", &mut args).unwrap();
+        assert_eq!(args[..3], events);
+        assert_eq!(outputs[0].asked, Path::new("/elsewhere/frame.png"));
+        assert_eq!(args[3], outputs[0].written);
     }
 
     #[test]

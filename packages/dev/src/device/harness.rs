@@ -88,10 +88,15 @@ impl<'a> Harness<'a> {
         let started = Instant::now();
         self.requests += 1;
         let reply = self.console.command(command, timeout)?;
+        let (command, data) = if command.starts_with("VANA ") {
+            ("VANA [private]", "[private]")
+        } else {
+            (command, reply.data.as_str())
+        };
         let line = json!({
             "host_s": started.elapsed().as_secs_f64(),
             "command": command,
-            "reply": {"status": reply.status, "data": reply.data},
+            "reply": {"status": reply.status, "data": data},
         });
         let _ = writeln!(self.trace, "{line}");
         Ok(reply)
@@ -510,6 +515,7 @@ pub fn screenshot(
     harness: &mut Harness,
     output: &Path,
     scale: u32,
+    vana: &[String],
     presses: &[u8],
     settle: Duration,
 ) -> Result<Value> {
@@ -523,10 +529,24 @@ pub fn screenshot(
     }
     harness.open_session()?;
     let captured = (|| {
-        if !presses.is_empty() {
-            // A press while dimmed only wakes the screen; wake first so every press navigates.
+        if !vana.is_empty() || !presses.is_empty() {
+            // A press while dimmed only wakes the screen.
             harness.command("ACTIVITY", &["OK"])?;
-            std::thread::sleep(settle);
+            for (index, command) in vana.iter().enumerate() {
+                let reply = harness
+                    .request(command, Duration::from_secs(30))
+                    .map_err(|_| format!("--vana event {} has an uncertain outcome", index + 1))?;
+                if reply.status != "OK" {
+                    return Err(format!(
+                        "--vana event {} returned {}",
+                        index + 1,
+                        reply.status
+                    ));
+                }
+            }
+            if vana.is_empty() || presses.is_empty() {
+                std::thread::sleep(settle);
+            }
         }
         for &button in presses {
             harness.press(button)?;

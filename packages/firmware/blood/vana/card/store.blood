@@ -39,25 +39,30 @@ pub fn store_scan() -> Option<StoreScan> needs { Blocks } fails { Error } {
         Blocks.read(base, mut b)?
         if b[..13] != b"CYCLING-STORE" || !zero(b[13..16]) { continue }
         if !sealed(b) { damaged = true; continue }
-        let id = std.bytes.load_u64_le(b, 24)
-        let generation = std.bytes.load_u64_le(b, 32)
-        let chunks = std.bytes.load_u32_le(b, 48)
-        let chunk_sectors = std.bytes.load_u32_le(b, 52)
-        if chunks == 0 || chunks > 5120 || chunk_sectors == 0 || chunk_sectors > 512
-            || chunks * chunk_sectors > store.sectors - STORE_DATA { fail .Foreign }
-        let tables = (chunks + 127) / 128
-        let body = (DIRECTORY + tables).to_u64()
-        if std.bytes.load_u16_le(b, 16) != 3 || std.bytes.load_u16_le(b, 18).to_u32() != DIRECTORY
-            || std.bytes.load_u16_le(b, 20).to_u32() != tables || !zero(b[22..24])
-            || id == 0 || std.bytes.load_u32_le(b, 40) == 0 || std.bytes.load_u32_le(b, 44) >= chunks
-            || !zero(b[56..64]) || !zero(b[64 + body * 4..508]) { fail .Foreign }
-        if best is .Some(previous) && previous.generation >= generation { continue }
-        let scan = StoreScan { generation, id, chunks, chunk_sectors, base, data: store.start + STORE_DATA, tables }
-        for k in 0..body { scan.crcs[k] = std.bytes.load_u32_le(b, 64 + k * 4) }
+        let scan = decode_store(b, store, base)?
+        if best is .Some(previous) && previous.generation >= scan.generation { continue }
         best = .Some(move scan)
     }
     if best.is_none() && damaged { fail .Corrupt }
     best
+}
+
+priv fn decode_store(b: [u8], store: Extent, base: u32) -> StoreScan fails { Error } {
+    let id = std.bytes.load_u64_le(b, 24)
+    let generation = std.bytes.load_u64_le(b, 32)
+    let chunks = std.bytes.load_u32_le(b, 48)
+    let chunk_sectors = std.bytes.load_u32_le(b, 52)
+    if chunks == 0 || chunks > 5120 || chunk_sectors == 0 || chunk_sectors > 512
+        || chunks * chunk_sectors > store.sectors - STORE_DATA { fail .Foreign }
+    let tables = (chunks + 127) / 128
+    let body = (DIRECTORY + tables).to_u64()
+    if std.bytes.load_u16_le(b, 16) != 3 || std.bytes.load_u16_le(b, 18).to_u32() != DIRECTORY
+        || std.bytes.load_u16_le(b, 20).to_u32() != tables || !zero(b[22..24])
+        || id == 0 || std.bytes.load_u32_le(b, 40) == 0 || std.bytes.load_u32_le(b, 44) >= chunks
+        || !zero(b[56..64]) || !zero(b[64 + body * 4..508]) { fail .Foreign }
+    let scan = StoreScan { generation, id, chunks, chunk_sectors, base, data: store.start + STORE_DATA, tables }
+    for k in 0..body { scan.crcs[k] = std.bytes.load_u32_le(b, 64 + k * 4) }
+    scan
 }
 
 pub fn store_directory(path: [u8]) -> bool {

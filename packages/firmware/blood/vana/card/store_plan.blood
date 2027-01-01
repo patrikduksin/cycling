@@ -1,0 +1,131 @@
+namespace vana.card
+
+// Rust ranks every traces/ name with a six-digit prefix. Only the exact
+// generated spelling is eligible for removal, and only by lowest file ID.
+priv fn inspect_trace(mut j: StoreJob, slot: u64, entry: StoreEntry) {
+    let path = entry.name
+    if path[..7] != b"traces/" || !std.slice.all(path[7..13], { c => std.text.is_ascii_digit(c) }) { return }
+    let sequence: u32 = 0
+    for c in path[7..13] { sequence = sequence * 10 + (c - '0').to_u32() }
+    j.highest = std.num.max(j.highest, sequence)
+    if sequence == 0 || path[13] != '-' || !std.slice.all(path[14..22], { c => std.enc.is_lower_hex_byte(c) })
+        || path[22..28] != b".trace" || !zero(path[28..]) { return }
+    if j.oldest is .Some(previous) && previous.id < entry.id { return }
+    j.oldest = .Some(.{ slot, id: entry.id })
+}
+
+priv fn inspect_store_body(mut j: StoreJob, k: u32) fails { Error } {
+    let start = k.to_u64() * 512
+    if k < DIRECTORY {
+        for i in 0..8 {
+            let at = start + i * 64
+            let slot = at / 64
+            let .Some(entry) = store_entry(j.body[at..at + 64])? else {
+                if j.free.is_none() { j.free = .Some(slot) }
+                continue
+            }
+            if entry.id >= j.file { fail .Corrupt }
+            for prior in 0..slot {
+                let p = prior * 64
+                if std.bytes.load_u32_le(j.body, p + 40) == entry.id || j.body[p..p + 40] == entry.name[..] {
+                    fail .Corrupt
+                }
+            }
+            inspect_trace(mut j, slot, entry)
+        }
+        return
+    }
+    for i in 0..128 {
+        let at = start + i * 4
+        let chunk = (k - DIRECTORY) * 128 + i.to_u32()
+        if store_link(j.scan, chunk, j.body[at..at + 4])? is .Some(link) {
+            j.scan.owned[link.slot] += 1
+        }
+    }
+}
+
+// Flatten the files' logical positions into a single bounded bitmap. Counts
+// alone cannot distinguish a duplicate middle position from a missing one.
+priv fn check_chains(mut j: StoreJob, k: u32) fails { Error } {
+    if k == 0 {
+        let offset: u16 = 0
+        for slot in 0..STORE_CAPACITY.to_u64() {
+            let used = j.body[slot * 64] != 0
+            if used != (j.scan.owned[slot] != 0) { fail .Corrupt }
+            j.offsets[slot] = offset
+            offset += j.scan.owned[slot]
+        }
+    }
+    for i in 0..128 {
+        let at = (DIRECTORY + k).to_u64() * 512 + i * 4
+        let chunk = k * 128 + i.to_u32()
+        let .Some(link) = store_link(j.scan, chunk, j.body[at..at + 4])? else { continue }
+        let count = j.scan.owned[link.slot].to_u32()
+        if link.position >= count || (link.position + 1 == count && link.records != j.scan.chunk_sectors) {
+            fail .Corrupt
+        }
+        let index = j.offsets[link.slot].to_u64() + link.position.to_u64()
+        if j.seen[index] { fail .Corrupt }
+        j.seen[index] = true
+    }
+}
+
+priv fn allocate_trace(mut j: StoreJob, start: u32) fails { Error } {
+    if start == 0 {
+        if j.highest == 999999 { fail .Range }
+        if j.free is .Some(slot) {
+            j.slot = slot
+        } else {
+            let .Some(old) = j.oldest else { fail .Range }
+            if !j.rotate { fail .Range }
+            j.slot = old.slot
+        }
+        let name = "traces/"
+        std.text.push_u64_pad_start(mut name, j.highest.to_u64() + 1, 6, std.text.Char('0'))
+        name.push("-")
+        std.text.push_hex_u64(mut name, j.boot.to_u64(), 8)
+        name.push(".trace")
+        let _ = std.slice.copy_bytes(mut j.name, name)
+    }
+    let limit = std.num.min(start + 128, j.scan.chunks)
+    for i in start.to_u64()..limit.to_u64() {
+        let chunk = (j.cursor + i.to_u32()) % j.scan.chunks
+        let at = DIRECTORY.to_u64() * 512 + chunk.to_u64() * 4
+        if std.bytes.load_u32_le(j.body, at) != 0 { continue }
+        j.chunks.push(chunk.to_u16())
+        if j.chunks.len().to_u32() * j.scan.chunk_sectors >= j.records {
+            j.cursor = (chunk + 1) % j.scan.chunks
+            j.phase = .Tail(j.records)
+            return
+        }
+    }
+    // Never use the victim's chunks before the replacement is visible.
+    if limit == j.scan.chunks { fail .Range }
+    j.phase = .Allocate(limit)
+}
+
+priv fn edit_store_body(mut j: StoreJob, k: u32) {
+    let start = k.to_u64() * 512
+    let b = j.body.items.slice_mut(start, start + 512)
+    if k.to_u64() == j.slot / 8 {
+        let at = (j.slot % 8) * 64
+        let _ = std.slice.copy_bytes(mut b[at..at + 40], j.name)
+        std.bytes.store_u32_le_slice(mut b, at + 40, j.file)
+    }
+    if k >= DIRECTORY {
+        let owner = j.slot.to_u16() + 1
+        for i in 0..128 {
+            if std.bytes.load_u16_le(b, i * 4) & 127 == owner {
+                std.bytes.store_u32_le_slice(mut b, i * 4, 0)
+            }
+        }
+        for pos in 0..j.chunks.len() {
+            let chunk = j.chunks[pos].to_u32()
+            if chunk / 128 != k - DIRECTORY { continue }
+            let at = (chunk % 128).to_u64() * 4
+            std.bytes.store_u16_le_slice(mut b, at, owner)
+            std.bytes.store_u16_le_slice(mut b, at + 2, pos.to_u16())
+        }
+    }
+    j.scan.crcs[k.to_u64()] = std.hash.crc32(b)
+}

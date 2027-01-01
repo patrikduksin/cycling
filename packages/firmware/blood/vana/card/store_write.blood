@@ -1,0 +1,224 @@
+namespace vana.card
+
+/// Keep STORE exclusively and pass the same frozen capture until step returns
+/// true. Discard on media change or error, including a lost final reply.
+pub struct StoreWriter {
+    priv length: u64,
+    priv state: StoreSave,
+    priv name: [u8; 40] = [0; 40],
+}
+
+priv enum StoreSave { Start(u32, bool), Saving(Box<StoreJob>), Closed }
+
+/// Rotation only replaces a canonical old trace when all slots are occupied.
+/// The entire new capture must fit in currently free chunks.
+pub fn StoreWriter.start(boot: u32, length: u64, rotate: bool = false) -> StoreWriter fails { Error } {
+    if length == 0 || length > 5120 * 512 * STORE_PAYLOAD.to_u64() { fail .Range }
+    .{ length, state: .Start(boot, rotate) }
+}
+
+/// Zero padded, available after successful publication.
+pub fn StoreWriter.name(w: StoreWriter) -> [u8; 40] { w.name }
+
+/// At most one durable sector write, including during metadata replacement.
+pub fn StoreWriter.step(mut w: StoreWriter, bytes: [u8]) -> bool needs { Blocks, Write } fails { Error } {
+    let state = move w.state
+    w.state = .Closed
+    if bytes.len() != w.length { fail .Range }
+    match move state {
+        .Closed => fail .Range,
+        .Start(boot, rotate) => w.state = .Saving(open_store_job(boot, rotate, w.length)?),
+        .Saving(job) => {
+            let j = job.view_of_mut()
+            if advance_store(mut j[0], bytes)? {
+                w.name = j[0].name
+                return true
+            }
+            w.state = .Saving(move job)
+        },
+    }
+    false
+}
+
+// A cut before publication must not leave free sectors tagged with the ID
+// Rust will allocate next. Reserve the ID in its own generation first.
+@derive(Copy, Eq)
+priv enum Commit { Reserve, Publish }
+
+@derive(Copy)
+priv enum SaveStep {
+    Load(u32), Chains(u32), Allocate(u32), Tail(u32),
+    Invalidate(Commit), Body(Commit, u32), Seal(Commit), Data(u32),
+}
+
+priv struct StoreJob {
+    priv boot: u32,
+    priv rotate: bool,
+    priv extent: Extent,
+    priv layout: u64,
+    priv sectors: u32,
+    priv scan: StoreScan,
+    priv headers: Vec<[u8; 512]>,
+    priv current: u64,
+    priv body: Vec<u8>,
+    priv file: u32,
+    priv cursor: u32,
+    priv records: u32,
+    priv chunks: Vec<u16>,
+    priv offsets: Vec<u16>,
+    priv seen: Vec<bool>,
+    priv free: Option<u64> = .None,
+    priv oldest: Option<StoreFile> = .None,
+    priv highest: u32 = 0,
+    priv slot: u64 = 0,
+    priv name: [u8; 40] = [0; 40],
+    priv phase: SaveStep = .Load(0),
+}
+
+@inline(never)
+priv fn open_store_job(boot: u32, rotate: bool, length: u64) -> Box<StoreJob> needs { Blocks } fails { Error } {
+    let t = volumes(.Append)?
+    let .Some(extent) = t.store else { fail .Foreign }
+    if extent.sectors < STORE_DATA { fail .Range }
+    let headers = Vec.filled<[u8; 512]>(2, [0; 512])
+    let current: u64 = 0
+    let generation: u64 = 0
+    for i in 0..2 {
+        let at = extent.start + i.to_u32() * 64
+        Blocks.read(at, mut headers[i])?
+        let b = headers[i][..]
+        if zero(b) || std.slice.all(b, { c => c == 255 }) { continue }
+        if b[..13] != b"CYCLING-STORE" || !zero(b[13..16]) || !sealed(b) { fail .Corrupt }
+        let s = decode_store(b, extent, at)?
+        if s.generation == 0 || s.generation == generation { fail .Corrupt }
+        if generation != 0 {
+            let a = headers[current][..]
+            if a[24..32] != b[24..32] || a[48..56] != b[48..56]
+                || std.num.max(generation, s.generation) - std.num.min(generation, s.generation) != 1 {
+                fail .Corrupt
+            }
+        }
+        if s.generation > generation { generation = s.generation; current = i }
+    }
+    if generation == 0 { fail .Corrupt }
+    let b = headers[current][..]
+    let file = std.bytes.load_u32_le(b, 40)
+    if generation > std.u64.MAX - 2 || file == std.u32.MAX { fail .Range }
+    let other = headers[1 - current][..]
+    if sealed(other) && std.bytes.load_u32_le(other, 40) > file { fail .Corrupt }
+    let scan = decode_store(b, extent, extent.start + current.to_u32() * 64)?
+    let records = ((length - 1) / STORE_PAYLOAD.to_u64() + 1).to_u32()
+    let count = (records - 1) / scan.chunk_sectors + 1
+    if count > scan.chunks { fail .Range }
+    let body = Vec.filled<u8>((DIRECTORY + scan.tables).to_u64() * 512, 0)
+    let seen = Vec.filled<bool>(scan.chunks.to_u64(), false)
+    let cursor = std.bytes.load_u32_le(b, 44)
+    Box.new(StoreJob {
+        boot, rotate, extent, layout: t.generation, sectors: t.planned.to_u32(),
+        scan: move scan, headers: move headers, current, body: move body, file, cursor, records,
+        chunks: Vec.with_capacity<u16>(count.to_u64()), offsets: Vec.filled<u16>(120, 0), seen: move seen,
+    })
+}
+
+priv fn check_store(j: StoreJob) needs { Blocks } fails { Error } {
+    let t = volumes(.Append)?
+    if t.planned != j.sectors.to_u64() || t.generation != j.layout || t.store != .Some(j.extent) { fail .Corrupt }
+    let b: [u8; 512] = [0; 512]
+    for i in 0..2 {
+        Blocks.read(j.extent.start + i.to_u32() * 64, mut b)?
+        if b != j.headers[i] { fail .Corrupt }
+    }
+}
+
+priv fn store_write(j: StoreJob, at: u32, data: [u8]) needs { Blocks, Write } fails { Error } {
+    check_store(j)?
+    Write.write(at, data)?
+    let b: [u8; 512] = [0; 512]
+    Blocks.read(at, mut b)?
+    if b[..] != data { fail .Io }
+}
+
+priv fn record_sector(j: StoreJob, record: u32) -> u32 {
+    let width = j.scan.chunk_sectors
+    j.scan.data + j.chunks[(record / width).to_u64()].to_u32() * width + record % width
+}
+
+priv fn advance_store(mut j: StoreJob, bytes: [u8]) -> bool needs { Blocks, Write } fails { Error } {
+    let target = 1 - j.current
+    let base = j.extent.start + target.to_u32() * 64
+    let b: [u8; 512] = [0; 512]
+    match j.phase {
+        .Load(k) => {
+            let at = k.to_u64() * 512
+            store_body(j.scan, k, mut j.body[at..at + 512])?
+            if sealed(j.headers[target]) {
+                Blocks.read(base + 1 + k, mut b)?
+                if std.hash.crc32(b) != std.bytes.load_u32_le(j.headers[target], 64 + k.to_u64() * 4) {
+                    fail .Corrupt
+                }
+            }
+            inspect_store_body(mut j, k)?
+            j.phase = if k + 1 == DIRECTORY + j.scan.tables { .Chains(0) } else { .Load(k + 1) }
+        },
+        .Chains(k) => {
+            check_chains(mut j, k)?
+            j.phase = if k + 1 == j.scan.tables { .Allocate(0) } else { .Chains(k + 1) }
+        },
+        .Allocate(start) => allocate_trace(mut j, start)?,
+        .Tail(first) => {
+            // Rust scans beyond a short final record, even across a hole.
+            let end = j.chunks.len().to_u32() * j.scan.chunk_sectors
+            let stop = std.num.min(first + 4, end)
+            for i in first.to_u64()..stop.to_u64() {
+                Blocks.read(record_sector(j, i.to_u32()), mut b)?
+                if b[..4] == b"CSRD" && std.bytes.load_u64_le(b, 4) == j.scan.id
+                    && std.bytes.load_u32_le(b, 12) == j.file { fail .Corrupt }
+            }
+            j.phase = if stop == end { .Invalidate(.Reserve) } else { .Tail(stop) }
+        },
+        .Invalidate(commit) => {
+            store_write(j, base, b)?
+            j.headers[target] = b
+            j.phase = .Body(commit, 0)
+        },
+        .Body(commit, k) => {
+            let at = k.to_u64() * 512
+            if commit == .Publish { edit_store_body(mut j, k) }
+            let data = j.body[at..at + 512]
+            Blocks.read(base + 1 + k, mut b)?
+            if b[..] != data { store_write(j, base + 1 + k, data)? }
+            j.phase = if k + 1 == DIRECTORY + j.scan.tables { .Seal(commit) } else { .Body(commit, k + 1) }
+        },
+        .Seal(commit) => {
+            b = j.headers[j.current]
+            std.bytes.store_u64_le_slice(mut b, 32, j.scan.generation + (if commit == .Reserve { 1 } else { 2 }))
+            std.bytes.store_u32_le_slice(mut b, 40, j.file + 1)
+            if commit == .Publish {
+                std.bytes.store_u32_le_slice(mut b, 44, j.cursor)
+                for k in 0..(DIRECTORY + j.scan.tables).to_u64() {
+                    std.bytes.store_u32_le_slice(mut b, 64 + k * 4, j.scan.crcs[k])
+                }
+            }
+            check_store(j)?
+            publish(base, mut b)?
+            if commit == .Publish { return true }
+            j.headers[target] = b
+            j.current = target
+            j.phase = .Data(0)
+        },
+        .Data(record) => {
+            let first = record.to_u64() * STORE_PAYLOAD.to_u64()
+            let n = std.num.min(STORE_PAYLOAD.to_u64(), bytes.len() - first)
+            let _ = std.slice.copy_bytes(mut b, b"CSRD")
+            std.bytes.store_u64_le_slice(mut b, 4, j.scan.id)
+            std.bytes.store_u32_le_slice(mut b, 12, j.file)
+            std.bytes.store_u32_le_slice(mut b, 16, record)
+            std.bytes.store_u16_le_slice(mut b, 20, n.to_u16())
+            let _ = std.slice.copy_bytes(mut b[22..], bytes[first..first + n])
+            check_store(j)?
+            publish(record_sector(j, record), mut b)?
+            j.phase = if record + 1 == j.records { .Invalidate(.Publish) } else { .Data(record + 1) }
+        },
+    }
+    false
+}

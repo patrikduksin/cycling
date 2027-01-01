@@ -26,7 +26,7 @@ pub fn Wire.feed(mut wire: Wire, mut session: Session, access: Access, product: 
 }
 
 pub fn Wire.receive(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
-                    bytes: [u8], info: Snapshot, control: Wifi -> (u16, str)) -> bool
+                    bytes: [u8], info: Snapshot, control: Control -> (u16, str)) -> bool
     needs { Channel, vana.fit.Source, Plans } {
     let at: u64 = 0
     while at < bytes.len() {
@@ -43,7 +43,7 @@ pub fn Wire.receive(mut wire: Wire, mut session: Session, access: Access, produc
     !wire.inbound.closed()
 }
 
-priv enum Work { Wifi(Wifi), Text(u16, str), List(std.Box<Index>), Body(str, u64), Find(Lookup, vana.ride.Rider), Fit(std.Box<Download>) }
+priv enum Work { ForgetPhone, Wifi(Wifi), Text(u16, str), List(std.Box<Index>), Body(str, u64), Find(Lookup, vana.ride.Rider), Fit(std.Box<Download>) }
 
 priv fn decode(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
                bytes: [u8], mut at: u64, info: Snapshot) -> Option<Work> needs { Plans } {
@@ -92,6 +92,7 @@ priv fn route(mut session: Session, access: Access, product: vana.fit.Product, r
     if plan_file(path) is .Some(file) { return plan_request(method, file) }
     if method == .Get && path == "/api/activities" { return .List(std.Box.new(indexer(session))) }
     if method == .Delete {
+        if path == "/api/phone" { return .ForgetPhone }
         if path == "/api/activities" {
             return .Text(409, if session.medium == .Bulk { "{\"error\":\"durable\"}" } else { "{\"error\":\"state\"}" })
         }
@@ -114,14 +115,18 @@ priv fn routed(move job: Plan, rider: vana.ride.Rider) -> Work {
 }
 
 priv fn serve(mut work: Option<Work>, out: Output, mut session: Session, product: vana.fit.Product,
-              budget: u32, control: Wifi -> (u16, str)) -> bool needs { Channel, vana.fit.Source } {
+              budget: u32, control: Control -> (u16, str)) -> bool needs { Channel, vana.fit.Source } {
     provide { Response(out) } {
         let current = move work
         work = .None
         match move current {
             .None => true,
             .Some(.Wifi(op)) => {
-                let (code, body) = control(op)
+                let (code, body) = control(.Network(move op))
+                Reply.plain(code, body)
+            },
+            .Some(.ForgetPhone) => {
+                let (code, body) = control(.ForgetPhone)
                 Reply.plain(code, body)
             },
             .Some(.Text(code, body)) => Reply.plain(code, body),

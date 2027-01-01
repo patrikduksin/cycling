@@ -9,11 +9,15 @@ pub enum Notice { Sent, Skipped, Failed }
 @derive(Copy, Eq, Hash, Show)
 pub enum LinkEvent { Idle, ChannelOpen, Data(u32), ChannelClosed, Disconnected, Failed }
 
-/// One ephemeral peer. ChannelOpen means the SDK verified this connection
+pub enum Association { Temporary, Enroll, Saved(vana.preferences.Bond) }
+pub enum Proof { Waiting, Failed, Resumed, New(vana.preferences.Bond) }
+
+/// ChannelOpen means the SDK verified this connection
 /// and admitted an authenticated CoC. Confirm rechecks the supplied number
 /// against the pending comparison before accepting it.
 pub service Peripheral {
-    fn advertise(revision: u32, pair_by: u64, close_at: u64, mut peer: [u8]) -> Start
+    fn advertise(revision: u32, pair_by: u64, close_at: u64, mut peer: [u8], association: Association) -> Start
+    fn proof() -> Proof
     fn number() -> Option<u32>
     fn confirm(number: u32) -> bool
     fn subscription() -> Option<u32>
@@ -22,10 +26,10 @@ pub service Peripheral {
 }
 
 @derive(Copy, Eq, Hash, Show)
-priv enum Stage { Idle, Starting, Pairable, Approved, Serving, Closed, Expired, Failed, Blocked }
+priv enum Stage { Idle, Starting, Pairable, Proving, Approved, Serving, Closed, Expired, Failed, Blocked }
 
 priv fn Stage.active(stage: Stage) -> bool {
-    match stage { .Starting | .Pairable | .Approved | .Serving => true, _ => false }
+    match stage { .Starting | .Pairable | .Proving | .Approved | .Serving => true, _ => false }
 }
 
 priv fn Stage.advance(stage: Stage, event: LinkEvent) -> Stage {
@@ -43,6 +47,8 @@ priv fn Stage.advance(stage: Stage, event: LinkEvent) -> Stage {
 pub struct Sync {
     priv stage: Stage = .Idle,
     priv local: bool = false,
+    priv association: Association = .Temporary,
+    priv retiring: Option<u64> = .None,
     priv pair_by: u64 = 0,
     priv close_at: u64 = 0,
     priv revision: u32 = 0,
@@ -65,6 +71,8 @@ priv fn Sync.end(mut s: Sync, stage: Stage) needs { Peripheral } {
     s.stage = stage
     s.last_poll = .None
     s.session = .None
+    s.association = .Temporary
+    s.retiring = .None
     s.exchange = .None
     s.peer = [0; 6]
     Peripheral.stop()
@@ -92,17 +100,16 @@ pub fn Sync.open_reply(s: Sync, result: StartResult) -> vana.console.Reply {
     }
 }
 
-/// A new request after teardown requires a new offer and a fresh comparison.
 pub fn Sync.start(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32,
-    choice: Selection, local: bool) -> StartResult needs { vana.fit.Source } {
-    if s.active() { return .Busy }
+    choice: Selection, local: bool, move association: Association = .Temporary) -> StartResult needs { vana.fit.Source } {
+    if s.active() || (!local && !(association is .Temporary)) { return .Busy }
     let session = choice.open(slots, seed) catch {
         e => return .Unreadable(e)
     }
     if session.offer == .Empty && session.medium == .Internal { return .Empty }
     let pair_by = now.saturating_add(60000)
     s = Sync {
-        stage: .Starting, local, slots, pair_by, close_at: pair_by.saturating_add(180000),
+        stage: .Starting, local, association: move association, slots, pair_by, close_at: pair_by.saturating_add(180000),
         revision: std.num.max(1, revision), session: .Some(session), exchange: .Some(open_exchange()),
     }
     .Started
@@ -127,6 +134,7 @@ pub fn Sync.screen(s: Sync, now: u64) -> Pairing needs { Peripheral } {
     match s.stage {
         .Idle | .Closed => .Closed,
         .Starting => .Waiting,
+        .Proving => if s.association is .Saved(_) { .Waiting } else { .Approved },
         .Pairable => match Peripheral.number() {
             .None => .Waiting,
             .Some(n) if n < 1000000 => .Compare(n),
@@ -158,8 +166,8 @@ pub fn Sync.choose(mut s: Sync, now: u64, decision: Decision, offered: bool) nee
 }
 
 priv fn Sync.confirm(mut s: Sync, number: u32, matched: bool) needs { Peripheral } {
-    if matched && Peripheral.confirm(number) { s.stage = .Approved }
-    else { s.end(.Failed) }
+    if !matched || !Peripheral.confirm(number) { s.end(.Failed); return }
+    s.stage = if s.association is .Enroll { .Proving } else { .Approved }
 }
 
 priv fn matches(digits: str, number: u32) -> bool {
@@ -195,11 +203,11 @@ pub fn Sync.command(mut s: Sync, now: u64, text: str, offered: bool) -> vana.con
 
 pub fn Sync.poll(mut s: Sync, now: u64, info: Snapshot, product: vana.fit.Product) -> Option<u64>
     needs { Peripheral, Stream, Channel, vana.fit.Source, Plans } {
-    s.poll_network(now, info, product, unavailable)
+    s.poll_with(now, info, product, unavailable)
 }
 
-pub fn Sync.poll_network(mut s: Sync, now: u64, info: Snapshot, product: vana.fit.Product,
-                         control: Wifi -> (u16, str)) -> Option<u64>
+pub fn Sync.poll_with(mut s: Sync, now: u64, info: Snapshot, product: vana.fit.Product,
+                         control: Control -> (u16, str)) -> Option<u64>
     needs { Peripheral, Stream, Channel, vana.fit.Source, Plans } {
     if s.last_poll is .Some(previous) {
         s.poll_gap_ms = std.num.max(s.poll_gap_ms, now.saturating_sub(previous))
@@ -212,12 +220,21 @@ pub fn Sync.poll_network(mut s: Sync, now: u64, info: Snapshot, product: vana.fi
         return .None
     }
     if s.stage == .Starting {
-        match Peripheral.advertise(s.revision, s.pair_by, s.close_at, mut s.peer) {
-            .Ready => s.stage = .Pairable,
+        match Peripheral.advertise(s.revision, s.pair_by, s.close_at, mut s.peer, s.association) {
+            .Ready => {
+                Stream.discard()
+                s.stage = if s.association is .Saved(_) { .Proving } else { .Pairable }
+            },
             .Blocked => s.end(.Blocked),
             .Failed => s.end(.Failed),
             .Pending => {},
         }
+        return .None
+    }
+    if s.stage == .Proving { return .None }
+    if s.retiring is .Some(until) {
+        let empty: [u8; 1] = [0; 1]
+        if now >= until || Stream.receive(mut empty[..0]) != .Idle { s.end(.Closed) }
         return .None
     }
     let .Some(boxed) = s.exchange.take() else {
@@ -235,7 +252,7 @@ priv fn open_exchange() -> std.Box<Exchange> { std.Box.new(Exchange {}) }
 
 @inline(never)
 priv fn Sync.pump(mut s: Sync, mut exchange: Exchange, now: u64, info: Snapshot, product: vana.fit.Product,
-                  control: Wifi -> (u16, str)) -> Option<u64>
+                  control: Control -> (u16, str)) -> Option<u64>
     needs { Peripheral, Stream, Channel, vana.fit.Source, Plans } {
     // Drain queued fragments while decoding one request. A completed
     // request or pending reply gets just one four-slot service step.
@@ -289,7 +306,7 @@ priv enum PacketStep { Failed, Served, More }
 
 @inline(never)
 priv fn Exchange.step(mut e: Exchange, mut session: Session, product: vana.fit.Product, info: Snapshot,
-                      control: Wifi -> (u16, str)) -> PacketStep
+                      control: Control -> (u16, str)) -> PacketStep
     needs { Channel, vana.fit.Source, Plans } {
     while e.work.is_none() && e.at < e.used {
         e.work = decode(mut e.wire, mut session, .Paired, product, e.input[..e.used], mut e.at, info)
@@ -313,4 +330,29 @@ priv fn Sync.remind(mut s: Sync, now: u64) needs { Peripheral } {
             .Failed => s.end(.Failed),
         }
     }
+}
+
+/// A match authorizes SMP. Before dispatching any application bytes, require
+/// a verified SDK record and a durable write, or the saved peer's return.
+pub fn Sync.establish(mut s: Sync, now: u64, save: vana.preferences.Bond -> bool) needs { Peripheral } {
+    s.expire(now)
+    if s.stage != .Proving { return }
+    match Peripheral.proof() {
+        .Waiting => return,
+        .New(bond) if s.association is .Enroll => {
+            if save(bond) { s.stage = .Approved } else { s.end(.Failed) }
+        },
+        .Resumed if s.association is .Saved(_) => s.stage = .Approved,
+        _ => s.end(.Failed),
+    }
+}
+
+pub fn Sync.remembered(s: Sync) -> bool {
+    !(s.association is .Temporary) && (s.stage == .Approved || s.stage == .Serving) && s.retiring.is_none()
+}
+
+/// Drain the reply to DELETE and refuse all later requests, including
+/// those already buffered in the same SDU.
+pub fn Sync.retire(mut s: Sync, now: u64) {
+    if s.active() { s.retiring = .Some(now.saturating_add(1000)) }
 }

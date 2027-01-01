@@ -22,11 +22,12 @@ priv fn phone(mut app: vana.app.App, selected: vana.phone.Session, slots: u32, c
     provide { Pipe } {
         while std.sys.Stdio.read_in(mut input)? > 0 {
             let received = wire.receive(mut session, .Paired, product, input.view_of(), info) { op =>
+                let .Network(request) = op else { return (405, "") }
                 for _ in 0..10 {
                     now = now.saturating_add(10)
                     m.wifi.poll(now)
                 }
-                vana.app.phone_wifi(mut m.wifi, mut m.settings, now, writable, mut m.saved, op)
+                vana.app.phone_wifi(mut m.wifi, mut m.settings, now, writable, mut m.saved, request)
             }
             if !received {
                 fail Bad { reason: "phone channel closed during exchange" }

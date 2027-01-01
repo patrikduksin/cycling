@@ -119,7 +119,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             cues: vana.app.Cues.new(),
             settings: move journal,
             ble: vana.ble.Client.new(settings.ble),
-            phone: vana.app.PhoneSync.new(),
+            phone: vana.app.PhoneSync.new(std.mem.replace(mut settings.bond, .None), settings.bond_present),
             product: move model,
             wifi: vana.wifi.Client.new(std.mem.replace(mut settings.wifi, .None)),
             lines: vana.console.Lines.new(),

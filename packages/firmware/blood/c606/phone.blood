@@ -1,7 +1,8 @@
 namespace c606
 
 priv extern service Phone {
-    fn start(revision: u32, pair_by: u64, close_at: u64, mut peer: [u8]) -> i32 = "board_phone_start"
+    fn start(revision: u32, pair_by: u64, close_at: u64, mut peer: [u8], mode: u32, bond: [u8]) -> i32 = "board_phone_start"
+    fn bond(mut bytes: [u8]) -> i32 = "board_phone_bond"
     fn number() -> i32 = "board_phone_passkey"
     fn confirm(number: u32) -> i32 = "board_phone_confirm"
     fn subscribed(mut ack: u32) -> bool = "board_phone_subscription"
@@ -13,9 +14,36 @@ priv extern service Phone {
 }
 
 priv layer NimBLE: vana.phone.Peripheral, vana.phone.Bearer needs { Phone } {
-    fn advertise(revision: u32, pair_by: u64, close_at: u64, mut peer: [u8]) -> vana.phone.Start {
-        match Phone.start(revision, pair_by, close_at, mut peer) {
+    fn advertise(revision: u32, pair_by: u64, close_at: u64, mut peer: [u8],
+                 association: vana.phone.Association) -> vana.phone.Start {
+        let bytes: [u8; 41] = [0; 41]
+        let mode: u32 = match association {
+            .Temporary => 0,
+            .Enroll => 1,
+            .Saved(previous) => {
+                if !previous.encode(mut bytes) { return .Failed }
+                2
+            },
+        }
+        let length: u64 = if mode == 2 { 40 } else { 0 }
+        let result = Phone.start(revision, pair_by, close_at, mut peer, mode, bytes[..length])
+        std.slice.fill(mut bytes, 0)
+        match result {
             0 => .Ready, 1 => .Pending, -2 => .Blocked, _ => .Failed,
+        }
+    }
+    fn proof() -> vana.phone.Proof {
+        let bytes: [u8; 41] = [0; 41]
+        match Phone.bond(mut bytes[..40]) {
+            0 => .Waiting,
+            1 => .Resumed,
+            2 => {
+                bytes[40] = 2
+                let decoded = vana.preferences.Bond.decode(bytes)
+                std.slice.fill(mut bytes, 0)
+                .New(decoded ?? return .Failed)
+            },
+            _ => .Failed,
         }
     }
     fn number() -> Option<u32> {

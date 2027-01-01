@@ -2,7 +2,7 @@ namespace sim
 
 priv fn open_serving() needs { PhonePeer, vana.phone.Peripheral, vana.phone.Bearer } {
     let peer: [u8; 6] = [0; 6]
-    assert vana.phone.Peripheral.advertise(1, 60000, 240000, mut peer) == .Ready
+    assert vana.phone.Peripheral.advertise(1, 60000, 240000, mut peer, .Temporary) == .Ready
     assert PhonePeer.input("AIR PHONE 000042")
     assert vana.phone.Peripheral.confirm(42)
     assert PhonePeer.input("AIR PHONE OPEN")
@@ -19,7 +19,7 @@ test "PhoneLab rejects RX and post until serving and enforces strict bounded hex
         assert !PhonePeer.input("AIR PHONE RX 0100")
         assert vana.phone.Bearer.post([1, 0, 65]) == .Failed
 
-        assert vana.phone.Peripheral.advertise(1, 60000, 240000, mut peer) == .Ready
+        assert vana.phone.Peripheral.advertise(1, 60000, 240000, mut peer, .Temporary) == .Ready
         assert !PhonePeer.input("AIR PHONE RX 0100")
         assert vana.phone.Bearer.post([1, 0, 65]) == .Failed
 

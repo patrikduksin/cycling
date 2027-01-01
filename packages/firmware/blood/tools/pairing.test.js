@@ -33,7 +33,7 @@ test('only an explicit match for the displayed number opens the phone session', 
   const rows = await replay('phone', ...flags)
   expect(states(rows)).toEqual([
     null, 'Waiting', compare(42), compare(42), compare(12345), compare(12345),
-    'Approved', 'Serving', 'Closed', null, 'Waiting', null,
+    'Approved', 'Serving', 'Closed', null, 'Known', null,
   ])
   expect(text(rows[0])).toContain('Sync with phone')
   expect(text(rows[2])).toContain('000042')
@@ -231,10 +231,8 @@ test('network setup keeps the phone connected and credentials out of simulator o
   expect(JSON.stringify(rows)).not.toMatch(/Workshop|correct horse/)
 })
 
-test('interrupted network edits leave the radio alone until the journal is reopened', () => {
-  for (const [cut, source] of [
-    ['ERASE', 'Empty'], ['BODY', 'Interrupted'], ['COMMIT', 'Interrupted'], ['ACK', 'Current'],
-  ]) {
+test('interrupted network edits preserve the durable bond and leave the radio alone', () => {
+  for (const cut of ['ERASE', 'BODY', 'COMMIT', 'ACK']) {
     const [before, after] = snapshots(serving + `1370 FAIL SETTINGS ${cut}
 1400 AIR PHONE RX ${joinRequest}
 1470 SHOW
@@ -243,6 +241,71 @@ test('interrupted network edits leave the radio alone until the journal is reope
 2100 SHOW
 `, ...training)
     expect(before).toMatchObject({ save: 'Uncertain', phone: 'Serving', wifi: { link: 'Idle' } })
-    expect(after).toMatchObject({ settings_source: source, wifi: { link: 'Idle' } })
+    expect(after).toMatchObject({ settings_source: 'Current', wifi: { link: 'Idle' } })
+  }
+})
+
+const reopen = `1700 AIR PHONE DROP
+1800 BOOT
+1900 DOWN 120 4
+1930 DOWN 120 70
+1945 UP
+2000 DOWN 85 206
+2025 UP
+`
+
+test('only the confirmed phone can reconnect after a boot and forget itself', () => {
+  const remove = frameHex('DELETE /api/phone HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n')
+  const rows = snapshots(serving + '1600 SHOW\n' + reopen + `2070 SHOW
+2150 AIR PHONE RESUME
+2190 SHOW
+2300 AIR PHONE RX ${remove + joinRequest}
+2380 SHOW
+3300 SHOW
+3350 BOOT
+3400 DOWN 120 4
+3430 DOWN 120 70
+3445 UP
+3500 DOWN 85 206
+3525 UP
+3570 SHOW
+`, ...training)
+  expect(states(rows)).toEqual(['Serving', 'Known', 'Serving', 'Forgotten', 'Forgotten', 'Waiting'])
+  expect(rows[0]).toMatchObject({ save: 'Saved', settings_source: 'Current' })
+  expect(rows[3]).toMatchObject({ save: 'Saved', wifi: { link: 'Idle' } })
+  expect(rows.every(row => row.phase === 'home' && row.rides === 2)).toBe(true)
+  expect(JSON.stringify(rows)).not.toMatch(/Workshop|correct horse|ltk|irk/i)
+})
+
+test('forgetting a phone needs a fresh second choice and keeps the ride library', () => {
+  const rows = snapshots(serving + reopen + `2050 SHOW
+2100 ACT
+2105 SHOW
+2110 ACT
+2200 SHOW
+2250 BACK
+2300 SHOW
+2350 ACT
+2390 SHOW
+3500 ACT
+3550 SHOW
+3600 BACK
+3650 SHOW
+`, ...training)
+  expect(states(rows)).toEqual(['Known', 'Forget', 'Forget', 'Known', 'Forget', 'Forgotten', null])
+  expect(rows.every(row => row.rides === 2 && row.phase === 'home')).toBe(true)
+  expect(rows[5].save).toBe('Saved')
+})
+
+test('an uncertain first bond never grants application access in that session', () => {
+  for (const [cut, source] of [
+    ['ERASE', 'Empty'], ['BODY', 'Interrupted'], ['COMMIT', 'Interrupted'], ['ACK', 'Current'],
+  ]) {
+    const rows = snapshots(serving.replace('1300 AIR', `1290 FAIL SETTINGS ${cut}\n1300 AIR`) + `1370 SHOW
+1450 BOOT
+1500 SHOW
+`, ...training)
+    expect(rows[0]).toMatchObject({ phone: 'Failed', save: 'Uncertain' })
+    expect(rows[1]).toMatchObject({ settings_source: source, phone: null })
   }
 })

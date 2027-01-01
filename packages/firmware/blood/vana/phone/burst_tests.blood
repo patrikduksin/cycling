@@ -2,6 +2,7 @@ namespace vana.phone
 
 priv layer Fragments(wire: [u8], piece: u64): Stream {
     let at: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    fn discard() {}
     fn room() -> u32 { 16 }
     fn receive(mut bytes: [u8]) -> LinkEvent {
         let start = at.get()

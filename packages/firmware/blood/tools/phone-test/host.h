@@ -58,7 +58,7 @@ enum {
     BLE_GATT_CHR_F_READ, BLE_GATT_CHR_F_READ_ENC, BLE_GATT_CHR_F_READ_AUTHEN,
     BLE_GATT_CHR_F_WRITE, BLE_GATT_CHR_F_WRITE_ENC, BLE_GATT_CHR_F_WRITE_AUTHEN,
     BLE_GATT_CHR_F_NOTIFY, BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC, BLE_GATT_CHR_F_NOTIFY_INDICATE_AUTHEN,
-    BLE_SM_IO_CAP_DISP_YES_NO, BLE_SM_PAIR_KEY_DIST_ENC,
+    BLE_SM_IO_CAP_DISP_YES_NO,
     BLE_GAP_EVENT_CONNECT, BLE_GAP_EVENT_DISCONNECT, BLE_GAP_EVENT_ADV_COMPLETE,
     BLE_GAP_EVENT_REPEAT_PAIRING, BLE_GAP_REPEAT_PAIRING_IGNORE, BLE_GAP_EVENT_PASSKEY_ACTION,
     BLE_GAP_EVENT_ENC_CHANGE, BLE_GAP_EVENT_SUBSCRIBE, BLE_GAP_EVENT_TERM_FAILURE,
@@ -170,9 +170,26 @@ static int ble_gatts_notify_custom(int handle, int attr, struct os_mbuf *m)
     return notify_rc;
 }
 
-typedef struct { uint8_t val[6]; } ble_addr_t;
+enum { BLE_ADDR_PUBLIC = 0, BLE_ADDR_RANDOM = 1, BLE_SM_PAIR_KEY_DIST_ENC = 1, BLE_SM_PAIR_KEY_DIST_ID = 2 };
+typedef struct { uint8_t val[6], type; } ble_addr_t;
+static int ble_addr_cmp(const ble_addr_t *a, const ble_addr_t *b) { return memcmp(a, b, sizeof(*a)); }
+struct ble_store_key_sec { ble_addr_t peer_addr; };
+struct ble_store_value_sec {
+    ble_addr_t peer_addr;
+    unsigned key_size, ltk_present, irk_present, authenticated, sc;
+    uint8_t ltk[16], irk[16];
+};
+static struct ble_store_value_sec ram;
+static bool restored, refuse_store;
+static int ble_hs_id_copy_addr(int type, uint8_t *addr, int *nrpa)
+{
+    assert(type == BLE_ADDR_PUBLIC);
+    memcpy(addr, (uint8_t[]){1,2,3,4,5,0}, 6);
+    return 0;
+}
 struct ble_gap_conn_desc {
     struct { int encrypted, authenticated, bonded, key_size; } sec_state;
+    ble_addr_t peer_id_addr;
 };
 struct ble_gap_event {
     int type;
@@ -189,16 +206,58 @@ struct ble_gap_adv_params { int conn_mode, disc_mode; };
 typedef int gap_callback(struct ble_gap_event *, void *);
 static gap_callback *on_gap;
 static void *gap_arg;
-static struct ble_gap_conn_desc security = {{1, 1, 1, 16}};
+static struct ble_gap_conn_desc security = {.sec_state = {1, 1, 1, 16}};
 static int ready, scanning, advertising, terminated, resets;
 static bool acl, terminating, stored_keys, cached_keypair;
 static int clear_error, advertise_error, duration_ms;
 static uint8_t address_id;
 
 uint16_t ble_hs_atomic_first_conn_handle(void) { return acl ? LINK : BLE_HS_CONN_HANDLE_NONE; }
+static int ble_store_write_our_sec(const struct ble_store_value_sec *s)
+{
+    assert(s->authenticated && s->sc && s->key_size == 16 && s->ltk_present && !s->irk_present);
+    stored_keys = true;
+    ram = *s;
+    return 0;
+}
+
+static int ble_store_write_peer_sec(const struct ble_store_value_sec *s)
+{
+    if (refuse_store) return BLE_HS_ENOMEM;
+    assert(!ble_addr_cmp(&s->peer_addr, &ram.peer_addr) && !memcmp(s->ltk, ram.ltk, 16));
+    ram = *s;
+    restored = true;
+    return 0;
+}
+
+static int ble_store_read_peer_sec(const struct ble_store_key_sec *key, struct ble_store_value_sec *s)
+{
+    if (!stored_keys || ble_addr_cmp(&key->peer_addr, &ram.peer_addr)) return BLE_HS_ENOENT;
+    *s = ram;
+    return 0;
+}
+
+static int ble_store_util_bonded_peers(ble_addr_t *addr, int *n, int cap)
+{
+    assert(cap == 1 && !acl && !advertising);
+    *n = stored_keys;
+    *addr = ram.peer_addr;
+    return 0;
+}
+
+static int ble_gap_unpair(const ble_addr_t *addr)
+{
+    assert(!acl && !advertising && !ble_addr_cmp(addr, &ram.peer_addr));
+    restored = false;
+    stored_keys = false;
+    ram = (struct ble_store_value_sec){0};
+    return 0;
+}
+
 static int ble_store_clear(void)
 {
     assert(!acl && !advertising);
+    assert(!restored);
     if (!clear_error) stored_keys = false;
     return clear_error;
 }
@@ -239,7 +298,7 @@ static int ble_gap_terminate(int handle, int reason)
 static int ble_hs_id_gen_rnd(int nrpa, ble_addr_t *addr)
 {
     assert(!nrpa);
-    *addr = (ble_addr_t){{++address_id, 2, 3, 4, 5, 0xc0}};
+    *addr = (ble_addr_t){.val = {++address_id, 2, 3, 4, 5, 0xc0}};
     return 0;
 }
 
@@ -259,7 +318,7 @@ static int ble_gap_adv_rsp_set_fields(const struct ble_hs_adv_fields *f)
 static int ble_gap_adv_start(int type, void *addr, int duration, const struct ble_gap_adv_params *p,
                              gap_callback *callback, void *arg)
 {
-    assert(!advertising && !acl && !stored_keys && !cached_keypair);
+    assert(!advertising && !acl && stored_keys == restored && !cached_keypair);
     assert(type == BLE_OWN_ADDR_RANDOM && duration > 0);
     if (advertise_error) return advertise_error;
     duration_ms = duration;
@@ -338,6 +397,7 @@ static int ble_l2cap_send(struct ble_l2cap_chan *chan, struct os_mbuf *m)
     else os_mbuf_free_chain(m);
     return tx_rc;
 }
+
 
 struct ble_gap_upd_params {
     uint16_t itvl_min, itvl_max, latency, supervision_timeout, min_ce_len, max_ce_len;

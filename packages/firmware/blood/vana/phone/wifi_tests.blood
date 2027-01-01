@@ -1,7 +1,8 @@
 namespace vana.phone
 
-priv fn accepts(op: Wifi) -> (u16, str) needs { Received } {
+priv fn accepts(request: Control) -> (u16, str) needs { Received } {
     let _ = Received.sends()
+    let assert .Network(op) = request
     match op {
         .Read => (200, r#"{"state":"idle"}"#),
         .Scan => (202, r#"{"seq":1}"#),

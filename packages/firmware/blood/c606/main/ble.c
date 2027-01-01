@@ -34,7 +34,9 @@ static _Atomic(TaskHandle_t) host_task;
 
 #if CONFIG_BT_NIMBLE_ROLE_CENTRAL
 bool board_ble_sensors(void) { return true; }
-int32_t board_phone_start(uint32_t revision, uint64_t pair_by, uint64_t close_at, uint8_t *peer, size_t n) { return -1; }
+int32_t board_phone_start(uint32_t revision, uint64_t pair_by, uint64_t close_at, uint8_t *peer, size_t n,
+                          uint32_t mode, const uint8_t *bond, size_t length) { return -1; }
+int32_t board_phone_bond(uint8_t *record, size_t length) { return -1; }
 int32_t board_phone_passkey(void) { return -1; }
 int32_t board_phone_confirm(uint32_t number) { return -1; }
 bool board_phone_subscription(uint32_t *ack) { return false; }

@@ -38,7 +38,7 @@ priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
         settings: move journal, source: settings.status,
         wifi: vana.wifi.Client.new(std.mem.replace(mut settings.wifi, .None)),
         ble: vana.ble.Client.new(settings.ble),
-        phone: vana.app.PhoneSync.new(),
+        phone: vana.app.PhoneSync.new(std.mem.replace(mut settings.bond, .None), settings.bond_present),
     }
     if ride {
         app.enable_phone()

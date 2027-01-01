@@ -26,7 +26,7 @@ static int poll_app(void)
 static int start(void)
 {
     uint8_t addr[6];
-    int rc = board_phone_start(REVISION, PAIR_BY, CLOSE_AT, addr, sizeof(addr));
+    int rc = board_phone_start(REVISION, PAIR_BY, CLOSE_AT, addr, sizeof(addr), TEMPORARY, NULL, 0);
     if (!rc) assert(!memcmp(addr, (uint8_t[]){0xc0, 5, 4, 3, 2, address_id}, 6));
     return rc;
 }
@@ -584,7 +584,7 @@ static void successive_sessions(void)
     clock_ms = CLOSE_AT + 5;
     uint8_t addr[6];
     assert(start() == -1 && !advertising);
-    assert(!board_phone_start(42, clock_ms + 100, clock_ms + 200, addr, sizeof(addr)));
+    assert(!board_phone_start(42, clock_ms + 100, clock_ms + 200, addr, sizeof(addr), TEMPORARY, NULL, 0));
     assert(addr[5] == 2 && duration_ms == 100 && advertising && gap_arg != old);
     connected();
     check_key();
@@ -686,6 +686,113 @@ static void restart_advertising(void)
     assert(!start() && advertising);
 }
 
+static void close_session(void)
+{
+    board_phone_stop();
+    if (acl) drop();
+    while (pending_count) pump_host();
+    assert(!phone_active() && !stored_keys && !restored);
+}
+
+static int open_saved(int mode, const uint8_t *keys, size_t length)
+{
+    uint8_t address[6];
+    int rc = board_phone_start(REVISION, PAIR_BY, CLOSE_AT, address, sizeof(address), mode, keys, length);
+    if (!rc) {
+        assert(!memcmp(address, (uint8_t[]){0xc0, 5, 4, 3, 2, 1}, 6));
+        assert(ble_hs_cfg.sm_their_key_dist & BLE_SM_PAIR_KEY_DIST_ID);
+    }
+    return rc;
+}
+
+static void enroll(uint8_t *keys, bool irk)
+{
+    close_session();
+    assert(!open_saved(ENROLL, NULL, 0));
+    pending_number();
+    assert(!board_phone_bond(keys, RECORD));
+    ram = (struct ble_store_value_sec){.peer_addr = {.val = {11,12,13,14,15,0xc0}, .type = BLE_ADDR_RANDOM},
+        .sc = 1, .authenticated = 1, .ltk_present = 1, .key_size = 16, .irk_present = irk};
+    security.peer_id_addr = ram.peer_addr;
+    memset(ram.irk, 0x55, 16);
+    memset(ram.ltk, 0x77, 16);
+    verify_link();
+    assert(board_phone_bond(keys, RECORD - 1) == -1);
+    assert(board_phone_bond(keys, RECORD) == 2);
+    assert(keys[0] == BLE_ADDR_RANDOM && !memcmp(keys + 1, ram.peer_addr.val, 6));
+    assert(keys[7] == irk);
+    for (int i = 0; i < 16; ++i) {
+        assert(keys[8 + i] == (irk ? 0x55 : 0));
+        assert(keys[24 + i] == 0x77);
+    }
+}
+
+static void reconnect(bool irk)
+{
+    uint8_t keys[RECORD];
+    enroll(keys, irk);
+    close_session();
+    assert(!open_saved(RECONNECT, keys, RECORD));
+    assert(restored && ram.irk_present == irk && !memcmp(ram.ltk, keys + 24, 16));
+    connected();
+    assert(accept_channel(512) == BLE_HS_EAUTHEN);
+    assert(board_phone_bond(keys, RECORD) == 0);
+    encrypted();
+    assert(board_phone_bond(keys, RECORD) == 1 && board_phone_passkey() == -1);
+    assert(!accept_channel(512));
+}
+
+static void reject_record(void)
+{
+    uint8_t keys[RECORD];
+    enroll(keys, true);
+    ram.authenticated = 0;
+    assert(board_phone_bond(keys, RECORD) < 0);
+    ram.authenticated = 1;
+    ram.sc = 0;
+    assert(board_phone_bond(keys, RECORD) < 0);
+    ram.sc = 1;
+    ram.key_size = 15;
+    assert(board_phone_bond(keys, RECORD) < 0);
+    ram.key_size = 16;
+    ram.ltk_present = 0;
+    assert(board_phone_bond(keys, RECORD) < 0);
+    close_session();
+    assert(open_saved(RECONNECT, keys, RECORD - 1) == -1);
+    assert(open_saved(ENROLL, keys, RECORD) == -1);
+    keys[0] = 3;
+    assert(open_saved(RECONNECT, keys, RECORD) == -1);
+    keys[0] = BLE_ADDR_RANDOM;
+    keys[7] = 2;
+    assert(open_saved(RECONNECT, keys, RECORD) == -1);
+    keys[7] = 1;
+    refuse_store = true;
+    assert(open_saved(RECONNECT, keys, RECORD) == -1 && !advertising);
+}
+
+static void reject_return(bool pair)
+{
+    uint8_t keys[RECORD];
+    enroll(keys, true);
+    close_session();
+    assert(!open_saved(RECONNECT, keys, RECORD));
+    connected();
+    if (pair) select_action(BLE_SM_IOACT_NUMCMP);
+    else security.peer_id_addr.val[0]++;
+    encrypted();
+    assert(accept_channel(512) == BLE_HS_EAUTHEN && board_phone_passkey() == -1);
+    assert(poll_app() == -1);
+}
+
+static void temporary_keys_stay_private(void)
+{
+    uint8_t keys[RECORD] = {0};
+    pending_number();
+    verify_link();
+    assert(!board_phone_bond(keys, RECORD));
+    assert(!(ble_hs_cfg.sm_their_key_dist & BLE_SM_PAIR_KEY_DIST_ID));
+}
+
 static int passed;
 static bool boot(const char *scenario)
 {
@@ -716,7 +823,7 @@ static void shutdown_boot(void)
     if (!clear_error) {
         assert(!stored_keys && !cached_keypair);
         uint8_t addr[6];
-        assert(!board_phone_start(REVISION, clock_ms + PAIR_BY, clock_ms + CLOSE_AT, addr, sizeof(addr)));
+        assert(!board_phone_start(REVISION, clock_ms + PAIR_BY, clock_ms + CLOSE_AT, addr, sizeof(addr), TEMPORARY, NULL, 0));
         board_phone_stop();
         pump_host();
         assert(!advertising && !phone_active());
@@ -729,6 +836,12 @@ static void shutdown_boot(void)
 int main(void)
 {
     for (size_t i = 0; i < sizeof(pattern); i++) pattern[i] = i ^ 99;
+    RUN(temporary_keys_stay_private());
+    RUN(reconnect(false));
+    RUN(reconnect(true));
+    RUN(reject_record());
+    RUN(reject_return(true));
+    RUN(reject_return(false));
     RUN(connect_after_stop());
     RUN(connect_failed(LINK));
     RUN(connect_failed(13));

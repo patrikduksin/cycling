@@ -27,12 +27,13 @@ priv layer Adapter(event: LinkEvent, payload: str): Peripheral, Listener, Stream
         if value == .Sent { sent.set(sent.get() + 1) }
         value
     }
-    fn advertise(_revision: u32, pair_by: u64, close_at: u64, mut peer: [u8]) -> Start {
+    fn advertise(_revision: u32, pair_by: u64, close_at: u64, mut peer: [u8], _association: Association) -> Start {
         assert pair_by >= 60001 && close_at == pair_by + 180000
         peer[0] = 192
         peer[5] = 5
         .Ready
     }
+    fn proof() -> Proof { .Waiting }
     fn challenge(pending: Option<u32>, actual: Option<u32>) {
         displayed.set(pending)
         expected.set(actual)
@@ -44,6 +45,7 @@ priv layer Adapter(event: LinkEvent, payload: str): Peripheral, Listener, Stream
     }
     fn attempts() -> u32 { calls.get() }
     fn stopped() -> bool { closed.get() }
+    fn discard() {}
     fn room() -> u32 { 16 }
     fn receive(mut bytes: [u8]) -> LinkEvent {
         if bytes.len() == 0 && next.get() is .Data(_) { return .Idle }

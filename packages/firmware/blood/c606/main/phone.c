@@ -38,6 +38,38 @@ static struct ble_npl_event barrier;
 static uint32_t comparison;
 static uint64_t pair_by_ms, close_at_ms;
 
+// NimBLE owns the RAM key store. On a reconnect, import exactly one
+// authenticated LE Secure Connections record before starting GAP.
+enum { TEMPORARY = 0, ENROLL = 1, RECONNECT = 2, RECORD = 40 };
+static uint32_t policy;
+static ble_addr_t expected;
+
+static bool restore_phone(const uint8_t *record)
+{
+    struct ble_store_value_sec value = {
+        .peer_addr.type = record[0], .key_size = 16, .ltk_present = 1, .authenticated = 1, .sc = 1,
+    };
+    memcpy(value.peer_addr.val, record + 1, 6);
+    expected = value.peer_addr;
+    memcpy(value.ltk, record + 24, 16);
+    if (ble_store_write_our_sec(&value)) return false;
+    value.irk_present = record[7];
+    if (value.irk_present) memcpy(value.irk, record + 8, 16);
+    return ble_store_write_peer_sec(&value) == 0;
+}
+
+static bool reset_store(void)
+{
+    if (policy != TEMPORARY) {
+        ble_addr_t addr;
+        int n = 0;
+        if (ble_store_util_bonded_peers(&addr, &n, 1)) return false;
+        // An IRK can also be present in the controller resolving list.
+        if (n && ble_gap_unpair(&addr)) return false;
+    }
+    return ble_store_clear() == 0;
+}
+
 static uint64_t now_ms(void)
 {
     return esp_timer_get_time() / 1000;
@@ -70,7 +102,7 @@ int __real_ble_sm_sc_io_action(struct ble_sm_proc *, uint8_t *);
 int __wrap_ble_sm_sc_io_action(struct ble_sm_proc *proc, uint8_t *action)
 {
     int rc = __real_ble_sm_sc_io_action(proc, action);
-    if (!rc && *action == BLE_SM_IOACT_NUMCMP) advance(PAIRABLE, NUMERIC);
+    if (policy != RECONNECT && !rc && *action == BLE_SM_IOACT_NUMCMP) advance(PAIRABLE, NUMERIC);
     else phone_reset();
     return rc;
 }
@@ -96,6 +128,7 @@ static bool secure(uint16_t handle)
     struct ble_gap_conn_desc desc;
     if (handle == BLE_HS_CONN_HANDLE_NONE || handle != connection || now_ms() >= close_at_ms) return false;
     if (ble_gap_conn_find(handle, &desc)) return false;
+    if (policy == RECONNECT && ble_addr_cmp(&desc.peer_id_addr, &expected)) return false;
     return desc.sec_state.encrypted && desc.sec_state.authenticated &&
            desc.sec_state.bonded && desc.sec_state.key_size == 16;
 }
@@ -104,6 +137,29 @@ static bool verified(uint16_t handle)
 {
     int p = phase;
     return p >= VERIFIED && p <= CLOSED && secure(handle);
+}
+
+int32_t board_phone_bond(uint8_t *record, size_t capacity)
+{
+    uint16_t handle = connection;
+    if (phase >= LOST) return -1;
+    if (policy == TEMPORARY || phase < VERIFIED) return 0;
+    if (!verified(handle)) return -1;
+    if (policy == RECONNECT) return 1;
+    struct ble_gap_conn_desc desc;
+    if (!record || capacity != RECORD || ble_gap_conn_find(handle, &desc)) return -1;
+    struct ble_store_key_sec key = {.peer_addr = desc.peer_id_addr};
+    struct ble_store_value_sec value;
+    if (key.peer_addr.type > BLE_ADDR_RANDOM || ble_store_read_peer_sec(&key, &value) ||
+        !value.sc || !value.authenticated || !value.ltk_present || value.key_size != 16 ||
+        ble_addr_cmp(&value.peer_addr, &desc.peer_id_addr) || !verified(handle)) return -1;
+    record[0] = value.peer_addr.type;
+    memcpy(record + 1, value.peer_addr.val, 6);
+    record[7] = value.irk_present;
+    if (value.irk_present) memcpy(record + 8, value.irk, 16);
+    else memset(record + 8, 0, 16);
+    memcpy(record + 24, value.ltk, 16);
+    return 2;
 }
 
 #define VANA(n) BLE_UUID128_INIT(0x06, 0xc6, 0x06, 0xc6, 0x06, 0xc6, 0x6b, 0x6e, \
@@ -202,7 +258,7 @@ static int gap(struct ble_gap_event *event, void *arg)
         break;
     case BLE_GAP_EVENT_ENC_CHANGE:
         if (event->enc_change.status || !secure(event->enc_change.conn_handle) ||
-            !advance(CONFIRMED, VERIFIED)) phone_reset();
+            !advance(policy == RECONNECT ? PAIRABLE : CONFIRMED, VERIFIED)) phone_reset();
         break;
     case BLE_GAP_EVENT_SUBSCRIBE:
         if (event->subscribe.attr_handle == revision_handle) {
@@ -377,7 +433,7 @@ static void drain(struct ble_npl_event *event)
         phase = WAIT_LINK;
         return;
     }
-    if (ble_gap_adv_active() || channel || ble_store_clear()) {
+    if (ble_gap_adv_active() || channel || !reset_store()) {
         phase = BLOCKED;
         return;
     }
@@ -417,8 +473,11 @@ int phone_configure(void)
            ble_l2cap_create_server(PSM, RX_MTU, coc, NULL);
 }
 
-int32_t board_phone_start(uint32_t value, uint64_t pair_by, uint64_t close_at, uint8_t *peer, size_t capacity)
+int32_t board_phone_start(uint32_t value, uint64_t pair_by, uint64_t close_at, uint8_t *peer, size_t capacity,
+                          uint32_t mode, const uint8_t *bond, size_t length)
 {
+    if (mode > RECONNECT || length != (mode == RECONNECT ? RECORD : 0) || (length && !bond)) return -1;
+    if (length && (!bond || bond[0] > BLE_ADDR_RANDOM || bond[7] > 1)) return -1;
     if (!peer || capacity < 6 || pair_by <= now_ms() || close_at < pair_by) return -1;
     int p = phase;
     if (p == DRAINING || p == WAIT_LINK) {
@@ -443,17 +502,25 @@ int32_t board_phone_start(uint32_t value, uint64_t pair_by, uint64_t close_at, u
     const struct ble_gap_adv_params params = {
         .conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN,
     };
-    if (ble_hs_id_gen_rnd(0, &address) || !memcmp(previous.val, address.val, sizeof(address.val)) ||
-        ble_hs_id_set_rnd(address.val) || ble_gap_adv_set_fields(&adv) ||
+    if (mode == TEMPORARY) {
+        if (ble_hs_id_gen_rnd(0, &address) || !memcmp(previous.val, address.val, sizeof(address.val))) return -1;
+    } else {
+        if (ble_hs_id_copy_addr(BLE_ADDR_PUBLIC, address.val, NULL)) return -1;
+        address.val[5] |= 0xc0;
+    }
+    if (ble_hs_id_set_rnd(address.val) || ble_gap_adv_set_fields(&adv) ||
         ble_gap_adv_rsp_set_fields(&response)) return -1;
     uint64_t now = now_ms();
     if (pair_by <= now || pair_by - now > INT32_MAX) return -1;
+    policy = mode;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | (mode == TEMPORARY ? 0 : BLE_SM_PAIR_KEY_DIST_ID);
     previous = address;
     pair_by_ms = pair_by;
     close_at_ms = close_at;
     revision = value;
     phase = PAIRABLE;
-    if (ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, (int32_t)(pair_by - now), &params,
+    if ((mode == RECONNECT && !restore_phone(bond)) ||
+        ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, (int32_t)(pair_by - now), &params,
                           gap, (void *)(uintptr_t)generation)) {
         board_phone_stop();
         return -1;

@@ -2,9 +2,14 @@ namespace vana.phone
 
 /// A complete request passed the session and ride checks. Its body is
 /// borrowed only until the controller returns the HTTP response.
+pub enum Control { Network(Wifi), ForgetPhone }
+
 pub enum Wifi { Read, Scan, Join(std.bytes.Bytes), Forget }
 
-priv fn unavailable(_op: Wifi) -> (u16, str) { (503, r#"{"error":"radio"}"#) }
+priv fn unavailable(op: Control) -> (u16, str) {
+    if op is .ForgetPhone { return (405, "") }
+    (503, r#"{"error":"radio"}"#)
+}
 
 priv fn wifi_path(path: str) -> bool { path == "/api/wifi" || path.starts_with("/api/wifi/") }
 

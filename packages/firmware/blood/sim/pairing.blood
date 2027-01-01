@@ -8,7 +8,22 @@ priv service PhonePeer {
 @derive(Copy, Eq)
 priv enum PhoneState { Idle, Ready, Code(u32), Approved, Serving }
 
+@derive(Copy, Eq)
+priv enum PeerMode { Guest, New, Known, Other }
+
+priv fn lab_phone() -> vana.preferences.Bond {
+    let record: [u8; 41] = [0; 41]
+    record[0] = 1
+    record[1] = 42
+    record[6] = 192
+    record[24] = 42
+    record[40] = 2
+    let assert .Some(bond) = vana.preferences.Bond.decode(record)
+    bond
+}
+
 priv layer PhoneLab: PhonePeer, vana.phone.Peripheral, vana.phone.Bearer, vana.app.Nonce {
+    let mode: std.cell.Cell<PeerMode> = std.cell.Cell.new(PeerMode.Guest)
     let state: std.cell.Cell<PhoneState> = std.cell.Cell.new(PhoneState.Idle)
     let pending: std.cell.Cell<vana.phone.LinkEvent> = std.cell.Cell.new(vana.phone.LinkEvent.Idle)
     let rx: std.cell.Cell<[u8; 256]> = std.cell.Cell.new([0u8; 256])
@@ -23,6 +38,7 @@ priv layer PhoneLab: PhonePeer, vana.phone.Peripheral, vana.phone.Bearer, vana.a
         let text = std.text.strip_prefix(command, "AIR PHONE ") ?? return false
         if state.get() == .Idle || pending.get() != .Idle { return false }
         let event: vana.phone.LinkEvent = match text {
+            "RESUME" if state.get() == .Ready && mode.get() == .Known => { state.set(.Serving); .ChannelOpen },
             "OPEN" if state.get() == .Approved => { state.set(.Serving); .ChannelOpen },
             "DROP" => .Disconnected,
             "ERROR" => .Failed,
@@ -33,7 +49,7 @@ priv layer PhoneLab: PhonePeer, vana.phone.Peripheral, vana.phone.Bearer, vana.a
                 rx.set(buf)
                 .Data(len.to_u32())
             },
-            _ if state.get() == .Ready || state.get() is .Code(_) => {
+            _ if (state.get() == .Ready || state.get() is .Code(_)) && (mode.get() == .New || mode.get() == .Guest) => {
                 if text.len() != 6 { return false }
                 for i in 0..6 {
                     if !std.text.is_ascii_digit(text.byte(i)) { return false }
@@ -47,9 +63,23 @@ priv layer PhoneLab: PhonePeer, vana.phone.Peripheral, vana.phone.Bearer, vana.a
         true
     }
 
-    fn advertise(_revision: u32, _pair_by: u64, _close_at: u64, mut _peer: [u8]) -> vana.phone.Start {
+    fn advertise(_revision: u32, _pair_by: u64, _close_at: u64, mut _peer: [u8], association: vana.phone.Association) -> vana.phone.Start {
+        mode.set(match association {
+            .Temporary => .Guest,
+            .Enroll => .New,
+            .Saved(previous) => if previous == lab_phone() { .Known } else { .Other },
+        })
         state.set(.Ready)
         .Ready
+    }
+    fn proof() -> vana.phone.Proof {
+        if pending.get() is .Disconnected | .Failed { return .Failed }
+        if state.get() != .Serving { return .Waiting }
+        match mode.get() {
+            .Known => .Resumed,
+            .New => .New(lab_phone()),
+            _ => .Failed,
+        }
     }
     fn number() -> Option<u32> {
         if state.get() is .Code(n) { .Some(n) } else { .None }
@@ -101,7 +131,7 @@ priv fn pairing(mut m: Machine, mut app: vana.app.App, now: u64)
         if saved == .Saved { m.source = .Current }
         m.saved = .Some(saved)
     }
-    if app.phone_view() != before && app.phone_view() is .Some(.Compare(_)) {
+    if app.phone_view() != before && app.phone_view() is .Some(.Compare(_) | .Forget) {
         provide { Preview, vana.ui.Text.Silent } {
             let assert .Ok(_) = try app.render(.Volatile)
         }

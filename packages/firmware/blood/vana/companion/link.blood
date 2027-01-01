@@ -37,13 +37,14 @@ priv struct Receiver {
     priv search: Search = Search {},
     priv automatic: bool = false,
     priv next_channel: u8 = 0,
+    priv pending: Option<u8> = .None,
+    priv changed: bool = false,
+    priv dirty: bool = false,
     priv choice_due: u64 = 0,
     priv channels: [Channel; 5] = [Channel.new(); 5],
-    priv pending: Option<u64> = .None,
-    priv changed: bool = false,
+    priv zero: Zero = Zero {},
     priv status: Status = Status {},
     priv since: u64,
-    priv dirty: bool = false,
     priv first: [u64; 3] = [0; 3],
     priv latest: [u64; 3] = [0; 3],
     priv scan: Scan = Scan {},
@@ -56,6 +57,7 @@ pub fn Link.new(now_ms: u64, saved: Saved = Saved.new()) -> Link {
 pub fn Link.status(link: Link) -> Status { link.rx.status }
 
 priv fn expire(mut rx: Receiver, now: u64) {
+    expire_zero(mut rx, now)
     rx.scan.phase = scan_phase(rx.scan, now)
     expire_search(mut rx, now)
     if rx.status.power is .Waiting && now.saturating_sub(rx.since) >= 10000 {
@@ -73,7 +75,7 @@ priv fn probe_fault(mut rx: Receiver, fault: Fault) {
 priv fn fault(mut rx: Receiver, fault: Fault, now: u64) {
     probe_fault(mut rx, fault)
     for i in 0..rx.channels.len() { rx.channels[i].loss(now) }
-    rx.changed = true
+    channel_changed(mut rx, now)
 }
 
 /// Report UART loss before delivering any post-loss bytes.
@@ -93,7 +95,9 @@ priv fn Link.waiting_for_frame(link: Link, now: u64, overdue_ms: u64) -> bool {
 /// Pass awake=false in standby to defer automatic sensor work.
 pub fn Link.poll(mut link: Link, now_ms: u64, awake: bool = true) -> Option<[u8; 16]> {
     link.sound.tick(now_ms)
-    if link.sounding.is_some() || link.rx.pending.is_some() || link.rx.scan.phase is .Pending
+    expire(mut link.rx, now_ms)
+    if link.sounding.is_some() || link.rx.pending.is_some() || link.rx.zero.wire is .Pending
+        || link.rx.scan.phase is .Pending
         || link.rx.status.gnss is .Pending || link.rx.status.power is .Pending { return .None }
     if link.control(now_ms) is .Some(bytes) { return .Some(bytes) }
     if link.used != 0 { return .None }
@@ -115,7 +119,6 @@ pub fn Link.poll(mut link: Link, now_ms: u64, awake: bool = true) -> Option<[u8;
 }
 
 priv fn Link.control(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
-    expire(mut link.rx, now_ms)
     if link.rx.status.gnss is .Idle {
         link.rx.status.gnss = .Pending
         return .Some(GNSS)
@@ -125,9 +128,13 @@ priv fn Link.control(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
         return .Some(SCAN)
     }
     if link.used == 0 && radio_ready(link.status()) && !blocks_connect(link.rx.scan) {
+        if link.rx.zero.phase is .Requested {
+            link.rx.zero.wire = .Pending
+            return .Some(MANUAL_ZERO)
+        }
         for i in 0..link.rx.channels.len() {
             if link.rx.channels[i].poll(now_ms) is .Some(bytes) {
-                link.rx.pending = .Some(i)
+                link.rx.pending = .Some(i.to_u8())
                 return .Some(bytes)
             }
         }
@@ -171,8 +178,10 @@ pub fn Link.submitted(mut link: Link, now_ms: u64, ok: bool) {
         expire_search(mut link.rx, now_ms)
         if link.rx.automatic { link.rx.choice_due = now_ms.saturating_add(SILENCE_MS) }
     } else if link.rx.pending is .Some(i) {
-        link.rx.channels[i].submitted(now_ms, ok)
+        link.rx.channels[i.to_u64()].submitted(now_ms, ok)
         link.rx.pending = .None
+    } else if link.rx.zero.wire is .Pending {
+        zero_submitted(mut link.rx.zero, now_ms, ok)
     }
 }
 

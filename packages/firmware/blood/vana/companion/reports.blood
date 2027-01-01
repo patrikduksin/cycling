@@ -38,7 +38,7 @@ priv fn report(mut rx: Receiver, group: u8, p: [u8], now: u64) -> Option<Event> 
         if index_of(p[1]) is .Some(i) {
             let before = rx.channels[i].owns(p[1])
             rx.channels[i].control(now, p)
-            if before != rx.channels[i].owns(p[1]) { rx.changed = true }
+            if before != rx.channels[i].owns(p[1]) { channel_changed(mut rx, now) }
         }
         return .None
     }
@@ -76,6 +76,8 @@ priv fn report(mut rx: Receiver, group: u8, p: [u8], now: u64) -> Option<Event> 
         rx.status.fault = .Some(.InvalidReport)
     } else if group == 120 && (p[0] & 0x7f) != 0x52 {
         return .Some(.Heart { bpm: p[7] })
+    } else if group == 11 && p[0] == 1 {
+        zero_answer(mut rx.zero, p, now)
     } else if group == 11 && p[0] == 0x10 {
         let cadence_rpm: Option<u8> = if p[3] == 255 { .None } else { .Some(p[3]) }
         return .Some(.Power { watts: std.bytes.load_u16_le(p, 6), cadence_rpm })

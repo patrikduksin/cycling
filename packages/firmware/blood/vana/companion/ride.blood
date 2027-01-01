@@ -75,7 +75,7 @@ priv fn reselect(mut rx: Receiver, kind: u8, now: u64) {
     if c.phase is .Connecting(.Fresh) {
         rx.channels[i] = Channel.new()
     } else if rx.channels[i].disconnect(now) {
-        rx.changed = true
+        channel_changed(mut rx, now)
     }
 }
 
@@ -145,11 +145,11 @@ priv fn ride_command(mut rx: Receiver, now: u64) -> Option<[u8; 16]> {
             .Connect(peer) => if !rx.channels[i].connect(peer, now) { continue },
             .Close => {
                 if !rx.channels[i].disconnect(now) { continue }
-                rx.changed = true
+                channel_changed(mut rx, now)
             },
         }
         let bytes = rx.channels[i].poll(now)?
-        rx.pending = .Some(i)
+        rx.pending = .Some(i.to_u8())
         rx.next_channel = ((i + 1) % TYPES.len()).to_u8()
         return .Some(bytes)
     }

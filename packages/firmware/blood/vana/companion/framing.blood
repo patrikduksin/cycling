@@ -50,6 +50,8 @@ pub fn Link.next(mut link: Link) -> Option<Event> {
         }
         if link.bytes[at + 4] == 4 {
             event = report(mut link.rx, link.bytes[at + 5], link.bytes[at + 6..end], link.last_byte)
+        } else if size == 16 && link.bytes[at + 4] == 5 && link.bytes[at + 5] == 11 {
+            zero_wrapper(mut link.rx.zero, link.bytes[at + 6..end], link.last_byte)
         }
         at += size
         if event.is_some() { break }

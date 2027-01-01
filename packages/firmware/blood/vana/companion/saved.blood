@@ -152,7 +152,7 @@ priv fn request(mut link: Link, text: str, now: u64) -> vana.console.Reply {
         if pause { link.rx.channels[i].paused = true }
         let closed = pause && link.rx.channels[i].phase is .Disconnected
         if !closed && link.rx.channels[i].disconnect(now) {
-            link.rx.changed = true
+            channel_changed(mut link.rx, now)
         } else if !pause {
             return .{ status: "UNAVAILABLE", data: "channel=${link.rx.channels[i].status()}" }
         }

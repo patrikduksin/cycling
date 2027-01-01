@@ -1,0 +1,176 @@
+namespace vana.companion
+
+priv const METER: Peer = Peer { device_type: 11, number: 0x1234, transmission: 5 }
+priv const ALTERNATE: Peer = Peer { device_type: 11, number: 0x1334, transmission: 5 }
+priv const POWER_OPEN: [u8; 8] = [0x17, 11, 0x34, 0, 5, 3, 0, 0]
+priv const WATTS: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 4, 11, 16, 0, 0, 90, 0, 0, 240, 0, 0x97, 0xdc]
+priv const ACCEPTED: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 5, 11, 1, 0xaa, 1, 0, 0, 0, 0, 0, 9, 0xfa]
+priv const REFUSED: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 5, 11, 1, 0xaa, 0, 0, 0, 0, 0, 0, 0xa9, 0xbf]
+priv const ZEROED: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 4, 11, 1, 0xac, 255, 255, 255, 255, 254, 255, 0x27, 0xd5]
+priv const REJECTED: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 4, 11, 1, 0xaf, 255, 255, 255, 255, 255, 255, 0x94, 0x3e]
+
+priv fn meter_link(data: bool = true) -> Link {
+    let saved = Saved.new()
+    saved.remember(0, METER)
+    saved.remember(1, ALTERNATE)
+    let link = ride_link(saved)
+    assert transmit(mut link, 3000)[7] == 11
+    let _ = feed(mut link, 3001, frame(1, POWER_OPEN))
+    assert link.connected(METER)
+    if data { assert feed(mut link, 3002, WATTS) is .Some(.Power { .. }) }
+    link
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_round_trip() {
+    let link = meter_link()
+    assert link.zero_power(3010)
+    assert !link.zero_power(3011) && link.calibration() == .Requested
+    let _ = feed(mut link, 3012, ZEROED)
+    let assert .Some(bytes) = link.poll(3013)
+    assert bytes[0..6] == [0xa5, 12, 0x6f, 0xf1, 2, 11]
+    assert bytes[6..14] == [1, 0xaa, 255, 255, 255, 255, 255, 255]
+    assert std.bytes.load_u16_le(bytes, 14) == crc16(bytes[0..14])
+    assert link.poll(3013).is_none()
+    let _ = feed(mut link, 3013, ZEROED)
+    assert link.calibration() == .Requested
+    link.submitted(3014, true)
+    assert !link.zero_power(3014) && link.poll(3014).is_none()
+    link.cancel_zero()
+    let _ = feed(mut link, 3015, ACCEPTED)
+    let _ = feed(mut link, 3016, REFUSED)
+    let _ = feed(mut link, 3017, frame(120, [1, 0xac, 0, 0, 0, 0, 1, 2]))
+    let _ = feed(mut link, 3018, frame(11, [1, 0xaa, 0, 0, 0, 0, 1, 2]))
+    assert feed(mut link, 3019, WATTS) is .Some(.Power { watts: 240, .. })
+    let _ = feed(mut link, 3020, ZEROED[..15])
+    assert link.calibration() == .Waiting
+    let _ = feed(mut link, 3021, ZEROED[15..])
+    let _ = feed(mut link, 3022, REJECTED)
+    assert link.calibration() == .Done(-2)
+    assert link.poll(13020).is_none() && link.calibration() == .Done(-2)
+    assert link.poll(13021).is_none() && link.calibration() == .Idle
+}
+
+test "only a complete meter answer after UART submission can zero power" {
+    zero_round_trip()
+}
+
+test "a wrapper rejection and a meter rejection have different outcomes" {
+    let link = meter_link()
+    assert link.zero_power(3010)
+    let _ = transmit(mut link, 3010)
+    for i in 5..=8 {
+        let other = REFUSED
+        other[i] ^= 2
+        seal(mut other, 14)
+        let _ = feed(mut link, 3011, other)
+        assert link.calibration() == .Waiting
+    }
+    let _ = feed(mut link, 3012, REFUSED)
+    let _ = feed(mut link, 3013, ZEROED)
+    assert link.calibration() == .Failed(.NotSent)
+    assert link.zero_power(3014)
+    let _ = transmit(mut link, 3014)
+    let _ = feed(mut link, 3015, REJECTED)
+    assert link.calibration() == .Failed(.Rejected)
+    let _ = feed(mut link, 3016, ACCEPTED)
+    assert link.zero_power(3017)
+    let _ = transmit(mut link, 3017)
+    let _ = feed(mut link, 3018, frame(11, [1, 0xac, 0, 0, 0, 0, 0, 2]))
+    assert link.calibration() == .Done(512)
+}
+
+test "zero needs live data, and cancelling an unsent request frees the UART" {
+    let link = meter_link(false)
+    assert !link.zero_power(3002) && link.calibration() == .Failed(.NotConnected)
+    let _ = feed(mut link, 3003, WATTS)
+    assert link.zero_power(3004)
+    link.cancel_zero()
+    assert link.calibration() == .Idle && link.poll(3005).is_none()
+    assert !link.zero_power(6003)
+    assert link.calibration() == .Failed(.NotConnected)
+}
+
+test "late wrapper replies and short writes cannot permit an ambiguous retry" {
+    for ok in [false, true] {
+        let link = meter_link()
+        assert link.zero_power(3010)
+        let _ = transmit(mut link, 3010, ok)
+        let _ = feed(mut link, 5010, ACCEPTED)
+        let _ = feed(mut link, 5011, ZEROED)
+        if ok { assert link.calibration() == .Done(-2) }
+        else { assert link.calibration() == .Failed(.NotSent) }
+        assert !link.zero_power(5012) && link.poll(5012).is_none()
+    }
+}
+
+test "the admission clock survives busy scans and repeated requests" {
+    let link = meter_link()
+    assert link.zero_power(3010)
+    for scan in 0..4 {
+        let start = 3010 + scan * 6000
+        assert link.ant_command("ANT SCAN", start).status == "OK"
+        assert transmit(mut link, start) == SCAN
+        if scan == 3 { break }
+        for tick in 1..=3 {
+            let at = start + tick * 2000
+            let _ = feed(mut link, at - 2, WATTS)
+            assert link.poll(at - 2).is_none()
+        }
+        deliver(mut link, start + 6000, .End, false)
+    }
+    assert !link.zero_power(23009) && link.calibration() == .Requested
+    assert link.poll(23010).is_none() && link.calibration() == .Failed(.NotSent)
+    assert link.poll(33010).is_none() && link.calibration() == .Idle
+}
+
+test "the meter gets ten seconds from submission even after delayed admission" {
+    let link = meter_link()
+    assert link.zero_power(3010)
+    let _ = transmit(mut link, 5000)
+    let _ = feed(mut link, 5001, ACCEPTED)
+    for tick in 0..5 { let _ = feed(mut link, 5100 + tick * 2000, WATTS) }
+    assert link.poll(14999).is_none() && link.calibration() == .Waiting
+    let _ = feed(mut link, 15000, ZEROED)
+    assert link.calibration() == .Failed(.TimedOut)
+    assert link.zero_power(15001)
+}
+
+test "revoking ownership cancels both queued and submitted zeros before the next page" {
+    for sent in [false, true] {
+        for cause in 0..7 {
+            let link = meter_link()
+            assert link.zero_power(3010)
+            if sent {
+                let _ = transmit(mut link, 3011)
+                let _ = feed(mut link, 3012, ACCEPTED)
+            }
+            match cause {
+                0 => link.loss(3013),
+                1 => { assert link.prefer(ALTERNATE, 3013) },
+                2 => { assert link.forget(METER, 3013) },
+                3 => { assert link.ant_command("ANT DISCONNECT POWER", 3013).status == "OK" },
+                4 => { let _ = feed(mut link, 3013, frame(1, [0x17, 11, 0x34, 0x13, 5, 3, 0, 0])) },
+                5 => { let _ = feed(mut link, 3013, frame(1, [0x17, 11, 0x34, 0, 5, 4, 0, 0])) },
+                _ => { let _ = feed(mut link, 3013, frame(1, [0x17, 11, 0x34, 0, 5, 5, 0, 0])) },
+            }
+            assert link.calibration() == .Failed(.NotConnected)
+            if cause == 0 || cause >= 4 {
+                assert transmit(mut link, 3014)[7..11] == [11, 0x34, 0x12, 5]
+                let _ = feed(mut link, 3015, frame(1, POWER_OPEN))
+                assert link.connected(METER)
+            }
+            let _ = feed(mut link, 3016, ZEROED)
+            assert link.calibration() == .Failed(.NotConnected)
+        }
+    }
+}
+
+test "the first packet after meter silence cannot revive a zero" {
+    let link = meter_link()
+    assert link.zero_power(3010)
+    let _ = transmit(mut link, 3011)
+    let _ = feed(mut link, 3012, ACCEPTED)
+    let _ = feed(mut link, 6002, ZEROED)
+    assert link.calibration() == .Failed(.NotConnected)
+}

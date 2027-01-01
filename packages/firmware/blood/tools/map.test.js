@@ -50,6 +50,27 @@ test('nearby streets stay visible while the forecast catches up after GPS loss',
   expect(lost.map).toMatchObject({ streets: ready.map.streets, guide: null })
 })
 
+test('a new ride hides streets from the old origin before lookahead runs', async () => {
+  const trace = await readFile('scenarios/map.trace', 'utf8')
+  const start = trace.slice(0, trace.indexOf('1100 NMEA'))
+  const [first, restarted, settled] = mapRide(start + `1100 ACT
+1100 MOVE
+1100 ACT
+1100 ACT
+1100 NMEA $GNRMC,123519.00,A,4807.038,N,01131.000,E,022.4,084.4,230394,,,A*4C
+1100 ACT
+1100 MOVE
+1100 MOVE
+1100 MOVE
+1100 SHOW
+1200 SHOW
+`)
+  expect(first.map.streets).toBeGreaterThan(0)
+  expect(restarted.page).toBe('map')
+  expect(settled.terrain.status).toBe('OffMap')
+  expect(restarted.rgb565_crc32).toBe(settled.rgb565_crc32)
+})
+
 test('the first view can straddle the pack edge, and the map survives loss of GPS', async () => {
   const [start, moving, dark, day, lost, main, saved] = await replay('map', ...flags)
   expect(start).toMatchObject({ page: 'map', map: { crumbs: 1, ahead_m: 306, direct_m: 0 } })

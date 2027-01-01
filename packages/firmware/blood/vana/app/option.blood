@@ -6,6 +6,13 @@ pub fn App.parse_event(app: App, command: str) -> Option<Event> {
     let value = pair.after
     match pair.before {
         "AUTO_PAUSE" => return .Some(.Automatic(flag(value)?)),
+        "AUTO_LAP" => {
+            if value == "OFF" { return .Some(.AutoLap(.Off)) }
+            if value == "START" { return .Some(.AutoLap(.AtStart)) }
+            let km = std.num.parse_u8(value) ?? return .None
+            if km < 1 || km > 100 { return .None }
+            return .Some(.AutoLap(.Every(km)))
+        },
         "SOUNDS" => return .Some(.Sounds(flag(value)?)),
         "THEME" => return match value { "DAY" => .Some(.Light(true)), "NIGHT" => .Some(.Light(false)), _ => .None },
         "BRIGHTNESS" => {
@@ -44,5 +51,6 @@ pub fn App.option_report(app: App) -> str {
     let theme = if app.light { "day" } else { "night" }
     let sounds = if app.sounds { "on" } else { "off" }
     let auto = if app.automatic { "on" } else { "off" }
-    "auto_pause=$auto sounds=$sounds wheel=${app.wheel_mm} hr_low=${a.heart_low_bpm} hr_high=${a.heart_high_bpm} power_low=${a.power_low_w} power_high=${a.power_high_w} cadence_low=${a.cadence_low_rpm} fuel=${a.fuel_every_min} theme=$theme brightness=${app.configured_brightness()} zone=${app.zone.label()} edited=${app.edited()}"
+    let lap = match app.auto_lap { .Off => "off", .AtStart => "start", .Every(km) => "$km" }
+    "auto_pause=$auto auto_lap=$lap sounds=$sounds wheel=${app.wheel_mm} hr_low=${a.heart_low_bpm} hr_high=${a.heart_high_bpm} power_low=${a.power_low_w} power_high=${a.power_high_w} cadence_low=${a.cadence_low_rpm} fuel=${a.fuel_every_min} theme=$theme brightness=${app.configured_brightness()} zone=${app.zone.label()} edited=${app.edited()}"
 }

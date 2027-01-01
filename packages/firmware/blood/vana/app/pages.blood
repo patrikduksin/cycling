@@ -71,18 +71,14 @@ priv fn settle_choice(mut app: App, before: vana.ride.Phase, mark: Option<vana.r
     }
 }
 
-priv fn follow(mut app: App, mark: Option<vana.ride.Mark>, gesture: Gesture) {
+priv fn follow(mut app: App, before: vana.ride.Phase, mark: Option<vana.ride.Mark>, gesture: Gesture) {
     if app.course.loaded() {
         if mark == .Some(.Start) { app.course.restart() }
         app.course.step(app.last_ms, app.sensors.position(app.last_ms))
     }
     if !app.training.loaded() || skips_today(app) { return }
-    if mark == .Some(.Sample) {
-        let r = vana.workout.Reading { power_w: app.power(), heart_bpm: app.heart(), cadence_rpm: app.cadence() }
-        app.training.sample(r)
-    }
     let summary = app.summary()
-    let _ = app.training.step(summary, mark)
+    if before != .Recording { let _ = app.training.step(summary, mark) }
     // The step can end on this very pass, between the last touch report and lift.
     if gesture is .Extend(step) && summary.phase == .Recording && app.training.stats().steps_done == step {
         let _ = app.training.extend()

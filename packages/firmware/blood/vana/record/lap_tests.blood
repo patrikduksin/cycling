@@ -1,6 +1,6 @@
 namespace vana.record
 
-test "a crossing sample that flushes a batch survives retry and the next sample starts the lap" {
+test "a pending mark survives a failed sample and starts the next accepted sample" {
     let w = Writer.new(1)
     let scan = Scanner.new()
     let ride = vana.ride.Ride.new()
@@ -49,7 +49,7 @@ test "a pause crossing the distance threshold drains with the credited speed" {
     assert !w.mark_lap(.Step)
     assert ride.step(0, .Act, .Lost, false) == .Some(.Start)
     assert record_step(mut scan, mut w, .Start, 0, .{})
-    assert !w.mark_lap(.Ride) && !w.mark_lap(.Position)
+    assert !w.mark_lap(.Ride)
     assert ride.step(2000, .Tick, .Measured(.Wheel, 400000), false) == .Some(.Sample)
     assert record_step(mut scan, mut w, .Sample, 2000, .{ speed_mm_s: .Some(400000) })
     assert !ride.distance_lap(1)

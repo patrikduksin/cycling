@@ -4,6 +4,7 @@ namespace vana.app
 pub struct Options {
     pub edited: bool,
     pub auto_pause: bool,
+    pub auto_lap: vana.ride.AutoLap,
     pub light: bool,
     pub sounds: bool,
     pub alerts: vana.alerts.Settings,
@@ -20,7 +21,7 @@ pub fn App.options(app: App) -> Options {
     let profile = app.training.profile()
     .{
         edited: app.edited(), auto_pause: app.automatic, light: app.light, sounds: app.sounds,
-        alerts: app.limits,
+        alerts: app.limits, auto_lap: app.auto_lap,
         brightness: app.configured_brightness(), dim_secs: app.dim_secs(), dim_level: app.dim_brightness(),
         wheel_mm: app.wheel_mm, ftp_watts: profile.ftp_watts, lthr_bpm: profile.lthr_bpm, zone: app.zone.label(),
     }

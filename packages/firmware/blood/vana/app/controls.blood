@@ -35,6 +35,7 @@ pub fn App.configure(mut app: App, settings: vana.preferences.Settings) {
     app.light = settings.day
     app.zone = settings.zone
     app.automatic = settings.auto_pause
+    app.auto_lap = settings.auto_lap
     app.sounds = settings.sounds
     app.limits = settings.alerts
     app.edits = vana.preferences.Changes {}

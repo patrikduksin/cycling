@@ -1,0 +1,65 @@
+namespace vana.app
+
+priv fn service(mut j: Journal, mark: Option<vana.ride.Mark>, next: vana.ride.Ride,
+                sample: vana.record.Sample, splits: [vana.record.Lap]) -> Append
+    needs { Storage } fails { MediaError } {
+    if splits.len() != 0 {
+        let point = sample
+        if mark == .Some(.Pause) { point.speed_mm_s = next.stop_speed() }
+        let result = commit(mut j, mark, next.summary(), point, splits)?
+        if result != .NoRoomForSplit { return result }
+    }
+    // Never spend the slots reserved for pausing and finishing on a lap.
+    if mark is .Some(change) {
+        let result = append(mut j, change, next.summary(), sample)?
+        if result != .Recorded { return result }
+    }
+    if splits.len() == 0 { .Recorded } else { .NoRoomForSplit }
+}
+
+@inline(never)
+priv fn train(mut app: App, mut next: vana.ride.Ride, mark: Option<vana.ride.Mark>, sample: vana.record.Sample) -> Append
+    needs { Storage } fails { MediaError } {
+    let candidate = app.training.clone()
+    let before = candidate.stats().steps_done
+    if mark == .Some(.Sample) {
+        candidate.sample(.{ power_w: app.power(), heart_bpm: app.heart(), cadence_rpm: app.cadence() })
+    }
+    let _ = candidate.step(next.summary(), mark)
+    let after = candidate.stats().steps_done
+    let count = if mark == .Some(.Lap) { 0u64 } else { after.to_u64().saturating_sub(before.to_u64()) }
+    // The recorder keeps the oldest three pending starts and the newest.
+    let splits: [vana.record.Lap; 4] = [.Step; 4]
+    let saved = std.num.min(count, splits.len())
+    for i in 0..saved {
+        let step = if i + 1 == saved { after - 1 } else { before + i.to_u16() }
+        if candidate.distance_step(step) { splits[i] = .DistanceStep }
+    }
+    let result = service(mut app.journal, mark, next, sample, splits[..saved])?
+    if result == .Recorded {
+        for _ in 0..count { next.step_lap() }
+    }
+    app.training = candidate
+    result
+}
+
+priv fn record(mut app: App, mut next: vana.ride.Ride, mark: Option<vana.ride.Mark>, elevation: Elevation) -> Append
+    needs { Storage } fails { MediaError } {
+    let sample = match mark {
+        .Some(.Sample) | .Some(.Pause) | .Some(.Finish) => sample_now(app, elevation),
+        _ => vana.record.Sample {},
+    }
+    if app.summary().phase == .Recording && app.training.loaded() && !skips_today(app) {
+        return train(mut app, mut next, mark, sample)?
+    }
+    if (mark == .Some(.Sample) || mark == .Some(.Pause)) && app.auto_lap is .Every(km) {
+        let candidate = next.clone()
+        if candidate.distance_lap(km) {
+            let result = service(mut app.journal, mark, candidate, sample, [.Distance])?
+            if result == .Recorded { next = candidate }
+            return result
+        }
+    }
+    if mark is .Some(change) { return append(mut app.journal, change, next.summary(), sample)? }
+    .Recorded
+}

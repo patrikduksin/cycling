@@ -125,17 +125,30 @@ priv fn program(index: u32, entry: vana.record.Entry) needs { Slots } fails { Me
 }
 
 @derive(Copy, Eq)
-priv enum Append { Recorded, DroppedSample }
+priv enum Append { Recorded, DroppedSample, NoRoomForSplit }
 
 priv fn append(mut j: Journal, mark: vana.ride.Mark, summary: vana.ride.Summary,
                sample: vana.record.Sample) -> Append needs { Storage } fails { MediaError } {
+    commit(mut j, .Some(mark), summary, sample, [])?
+}
+
+@inline(never)
+priv fn commit(mut j: Journal, mark: Option<vana.ride.Mark>, summary: vana.ride.Summary,
+               sample: vana.record.Sample, splits: [vana.record.Lap]) -> Append needs { Storage } fails { MediaError } {
     if j.uncertain { fail .Uncertain }
-    if j.truncated && mark == .Sample { return .DroppedSample }
-    if j.truncated && mark != .Pause && mark != .Finish { fail .Full }
-    let writer = if mark == .Start { vana.record.Writer.new(j.next_id) } else { j.writer.clone() }
-    let writes = writer.push(mark, summary, sample) ?? fail .Invalid
+    if j.truncated && splits.len() != 0 { return .NoRoomForSplit }
+    if j.truncated && mark == .Some(.Sample) { return .DroppedSample }
+    if j.truncated && mark != .Some(.Pause) && mark != .Some(.Finish) { fail .Full }
+    let writer = if mark == .Some(.Start) { vana.record.Writer.new(j.next_id) } else { j.writer.clone() }
+    for split in splits {
+        if !writer.mark_lap(split) { fail .Invalid }
+    }
+    let writes = if mark is .Some(change) {
+        writer.push(change, summary, sample) ?? fail .Invalid
+    } else { vana.record.Writes {} }
     if Storage.capacity(j).saturating_sub(j.cursor) < writes.count + writer.reserve() {
-        if mark != .Sample { fail .Full }
+        if splits.len() != 0 { return .NoRoomForSplit }
+        if mark != .Some(.Sample) { fail .Full }
         j.truncated = true
         return .DroppedSample
     }
@@ -148,8 +161,8 @@ priv fn append(mut j: Journal, mark: vana.ride.Mark, summary: vana.ride.Summary,
     }
     j.uncertain = false
     j.writer = writer
-    if mark == .Start {
+    if mark == .Some(.Start) {
         j.next_id = if j.next_id == std.u32.MAX { 1 } else { j.next_id + 1 }
-    } else if mark == .Finish { j.closed += 1 }
+    } else if mark == .Some(.Finish) { j.closed += 1 }
     .Recorded
 }

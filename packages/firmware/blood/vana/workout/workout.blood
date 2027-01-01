@@ -105,6 +105,9 @@ pub fn Workout.loaded(w: Workout) -> bool { w.loaded }
 pub fn Workout.planned_secs(w: Workout) -> u32 { w.plan.planned_secs() }
 pub fn Workout.done(w: Workout) -> bool { w.status == .Done }
 pub fn Workout.stats(w: Workout) -> Stats { w.stats }
+pub fn Workout.distance_step(w: Workout, index: u16) -> bool {
+    w.plan.played_at(index.to_u64()) is .Some(played) && played.step.length is .Distance(_)
+}
 
 pub fn Workout.countdown(w: Workout) -> Option<u8> {
     if w.status != .Running && w.status != .Paused { return .None }

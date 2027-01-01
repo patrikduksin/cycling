@@ -1,5 +1,6 @@
 # --ride --card @training
 0 DIM 0
+0 UTC 1700000000000
 0 MOVE
 20 SHOW
 100 DOWN 100 180

@@ -14,6 +14,7 @@ pub struct Settings {
     pub day: bool = false,
     pub zone: vana.clock.Zone = .Chile,
     pub auto_pause: bool = true,
+    pub auto_lap: vana.ride.AutoLap = .Every(5),
     pub ftp_watts: u16 = 215,
     pub lthr_bpm: u16 = 185,
     pub sounds: bool = true,
@@ -114,6 +115,7 @@ priv fn decode(p: [u8]) -> Settings {
     result.day = o[11] == 1
     result.zone = zone
     result.auto_pause = (o[0] & 1) != 0
+    result.auto_lap = match o[1] { 0 => .Off, 255 => .AtStart, km => .Every(km) }
     result.sounds = (o[0] & 2) != 0
     result.alerts = vana.alerts.Settings.decode(o[2..11]) ?? vana.alerts.Settings {}
     let mm = std.bytes.load_u16_le(o, 14)

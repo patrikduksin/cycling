@@ -49,10 +49,10 @@ pub fn Writer.flush(mut w: Writer) -> Option<Entry> {
     .Some(entry)
 }
 
-/// Queue on the candidate writer after the crossing sample. When full,
+/// Queue on the candidate writer before servicing its next sample. When full,
 /// preserve the oldest three starts and replace the fourth with the newest.
 pub fn Writer.mark_lap(mut w: Writer, lap: Lap) -> bool {
-    if (w.state != .Running && w.state != .Paused) || lap == .Ride || lap == .Position { return false }
+    if (w.state != .Running && w.state != .Paused) || lap == .Ride { return false }
     if w.pending < 4 { w.pending += 1 }
     w.starts[w.pending.to_u64() - 1] = lap
     true

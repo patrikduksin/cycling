@@ -51,9 +51,11 @@ test "a saved plan counts down on ride time and a tap can only extend the same r
         let _ = app.pass(72170, .Contact(.Up))?
         assert app.training().left == .Metres(1500)
         let _ = app.pass(73000, .Button(.Back))?
-        let _ = app.pass(73100, down)?
-        let _ = app.pass(73170, .Contact(.Up))?
-        assert app.training().left == .Open(0) && app.summary().laps == 1
+        assert app.training().left == .Metres(1500) && app.summary().laps == 1
+        let _ = app.pass(75000, .Button(.Back))?
+        let _ = app.pass(75100, down)?
+        let _ = app.pass(75170, .Contact(.Up))?
+        assert app.training().left == .Open(0) && app.summary().laps == 2
     }
 }
 

@@ -81,7 +81,8 @@ test "workout countdown sounds once per second and step and finish replace their
         assert r.pass(600000)? == .Some(10)
         assert r.pass(600500)? == .Some(10)
         assert r.pass(600750, .Wake)?.is_none()
-        for t in [601000u64, 604000] {
+        assert r.pass(601000, .Button(.Back))?.is_none()
+        for t in [603000u64, 606000] {
             assert r.pass(t, .Button(.Back))? == .Some(10)
             assert r.pass(t + 500)? == .Some(10)
             assert r.pass(t + 1000)?.is_none()

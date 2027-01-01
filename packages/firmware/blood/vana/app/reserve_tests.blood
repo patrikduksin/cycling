@@ -7,7 +7,7 @@ priv struct History {
 }
 
 @derive(Copy, Eq, Hash, Show)
-priv enum Change { Sample, Lap, PauseAndResume }
+priv enum Change { Sample, Lap, PauseAndResume, Steps }
 
 priv layer Limited(slots: u32, extra: u32): Storage {
     fn capacity(_j: Journal) -> u32 { slots + extra }
@@ -26,6 +26,10 @@ priv fn can_stop(h: History) -> bool needs { Storage } fails { MediaError } {
         let next: vana.ride.Mark = match event {
             .Sample => .Sample,
             .Lap => .Lap,
+            .Steps => {
+                let _ = service(mut j, .None, vana.ride.Ride.new(), .{}, [.Step, .DistanceStep])?
+                continue
+            },
             .PauseAndResume => {
                 let _ = append(mut j, .Pause, .{}, .{})?
                 .Resume
@@ -59,6 +63,7 @@ impl verify.Model<History, Change> for Space {
         out.push(.Sample)
         out.push(.Lap)
         out.push(.PauseAndResume)
+        out.push(.Steps)
     }
 
     fn step(_m: Self, h: History, event: Change) -> Option<History> {
@@ -82,7 +87,7 @@ impl verify.Model<History, Change> for Space {
 test "a journal can always drain pending samples, pause and close" {
     let graph = verify.spec<Space, History, Change>(Space {}).try_explore(.{})
     graph.verdict.assert_proved()
-    assert graph.space.is_exhausted() && graph.space.states_len() == 3280
+    assert graph.space.is_exhausted() && graph.space.states_len() == 21845
 }
 
 test "counting one unavailable slot can strand a ride after just one sample" {

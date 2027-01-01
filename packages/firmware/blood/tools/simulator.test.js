@@ -287,11 +287,22 @@ test('a torn start leaves the previous ride available by FIT and phone', async (
   }
 })
 
+test('a saved lap interval closes once, then applies the manual debounce', async () => {
+  const rows = await replay('laps')
+  expect(rows.map(r => [r.distance_mm, r.laps])).toEqual([
+    [950000, 0], [1000000, 1], [1050000, 1], [1150000, 2], [1250000, 2],
+  ])
+  for (const value of ['0', '101', '255', '1KM']) {
+    expect(fromStdin(`0 OPTION AUTO_LAP ${value}\n`).exitCode).toBe(2)
+  }
+})
+
 test('a saved plan opens from Home, extends by time or distance and clears on return', async () => {
   const rows = await replay('today', '--ride', '--card', '@training')
   expect(rows.every(r => r.medium === 'emmc' && r.ant_auto)).toBe(true)
   expect(rows[0].startup.files).toEqual({ course: 'Missing', workout: null })
   expect(rows[0].page).toBe('main')
+  expect(rows.map(r => r.laps)).toEqual([0, 0, 0, 0, 1, 1, 0])
   for (const [i, value] of ['TEST SET', '00:10', '00:03', '01:03', '1.00', '1.50', 'Ride'].entries()) {
     expect(rows[i].labels.map(label => label.text)).toContain(value)
   }

@@ -190,6 +190,7 @@ fn settings_journal() {
     limits.power_low_w = 124;
     limits.cadence_low_rpm = 64;
     limits.fuel_every_min = 45;
+    record.options.auto_lap = AutoLap::Every(1);
     record.options.alerts = limits.encode();
     let changed = Settings {
         app: app(&record),
@@ -200,6 +201,7 @@ fn settings_journal() {
 1 OPTION POWER_LOW 124
 2 OPTION CADENCE_LOW 64
 3 OPTION FUEL 45
+3 OPTION AUTO_LAP 1
 4 SETTINGS SAVE
 ";
     let mut blood = blood_save(Some(&blood), trace);

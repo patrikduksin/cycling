@@ -25,6 +25,7 @@ pub enum Event {
     Revolution { count: u16, ticks: u16 },
     Light(bool),
     Automatic(bool),
+    AutoLap(vana.ride.AutoLap),
     Sounds(bool),
     AlertSettings(vana.alerts.Settings),
     Clock(u64),
@@ -56,6 +57,7 @@ pub struct App {
     priv clock: Option<(u64, u64)> = .None,
     priv zone: vana.clock.Zone = .Chile,
     priv automatic: bool = false,
+    priv auto_lap: vana.ride.AutoLap = .Every(5),
     priv sounds: bool = true,
     priv limits: vana.alerts.Settings = vana.alerts.Settings {},
     priv alerts: vana.alerts.State = vana.alerts.State.new(),
@@ -243,6 +245,11 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
             app.light = on
             app.edits.day = .Some(on)
         },
+        .AutoLap(choice) => {
+            if choice is .Every(km) && (km == 0 || km > 100) { return .Button(.Tick) }
+            app.auto_lap = choice
+            app.edits.auto_lap = .Some(choice)
+        },
         .Automatic(on) => {
             app.automatic = on
             app.edits.auto_pause = .Some(on)
@@ -293,29 +300,21 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     let mark = next.step(app.last_ms, action, motion, app.automatic, app.journal.writer.stop_sample())
     let elevation = app.elevation
     step_elevation(mut elevation, app.last_ms, pressure_at(app, app.last_ms), motion, phase == .Recording)
-    let recorded = mark
-    if mark is .Some(change) {
-        if change == .Start {
-            elevation.quarter_dm = .None
-            elevation.altitude = .None
-        }
-        let sample = match change {
-            .Sample | .Pause | .Finish => sample_now(app, elevation),
-            _ => vana.record.Sample {},
-        }
-        let result = append(mut app.journal, change, next.summary(), sample) catch {
-            error => {
-                app.fault = .Some(error)
-                fail error
-            }
-        }
-        if result == .DroppedSample { recorded = .None }
-        app.fault = if app.journal.truncated { .Some(.Full) } else { .None }
+    if mark == .Some(.Start) {
+        elevation.quarter_dm = .None
+        elevation.altitude = .None
     }
+    let result = record(mut app, mut next, mark, elevation) catch {
+        error => {
+            app.fault = .Some(error)
+            fail error
+        }
+    }
+    if mark.is_some() { app.fault = if app.journal.truncated { .Some(.Full) } else { .None } }
     app.elevation = elevation
     app.ride = next
     settle_choice(mut app, phase, mark, gesture)
-    follow(mut app, mark, gesture)
+    follow(mut app, phase, mark, gesture)
     let after = app.summary().phase
     if skips_today(app) {
         app.battery.tick(app.last_ms, after, NO_WORKOUT)
@@ -323,5 +322,5 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
         app.battery.tick(app.last_ms, after, app.training)
     }
     update_alerts(mut app, mark)
-    recorded
+    if result == .DroppedSample { .None } else { mark }
 }

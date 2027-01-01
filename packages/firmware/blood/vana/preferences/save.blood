@@ -18,6 +18,7 @@ pub struct Changes {
     pub day: Option<bool> = .None,
     pub zone: Option<vana.clock.Zone> = .None,
     pub auto_pause: Option<bool> = .None,
+    pub auto_lap: Option<vana.ride.AutoLap> = .None,
     pub sounds: Option<bool> = .None,
     pub alerts: Option<vana.alerts.Settings> = .None,
     pub wheel_mm: Option<u16> = .None,
@@ -95,6 +96,14 @@ priv fn patch(mut p: [u8], changes: Changes) -> bool {
     if changes.lthr_bpm is .Some(v) { std.bytes.store_u16_le_slice(mut p, 205, v) }
     let o = 202 + p[201].to_u64() - 21
     if changes.auto_pause is .Some(v) { p[o] = (p[o] & 2) | (if v { 1 } else { 0 }) }
+    if changes.auto_lap is .Some(lap) {
+        p[o + 1] = match lap {
+            .Off => 0,
+            .AtStart => 255,
+            .Every(km) if km > 0 && km <= 100 => km,
+            _ => return false,
+        }
+    }
     if changes.sounds is .Some(v) { p[o] = (p[o] & 1) | (if v { 2 } else { 0 }) }
     if changes.alerts is .Some(v) {
         if !v.valid() { return false }

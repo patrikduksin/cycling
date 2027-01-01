@@ -3,6 +3,7 @@
 //! test that replays it. `src/bin/trace.rs` is the command line.
 pub mod ant_page;
 pub mod battery;
+pub mod blood;
 pub mod card;
 pub mod diff;
 pub mod divergence;

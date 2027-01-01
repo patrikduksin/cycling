@@ -1,0 +1,105 @@
+namespace vana.ride
+
+pub const POWER_BARS: u64 = 18
+pub const POWER_BUCKETS: u64 = 36
+priv const FIRST_SPAN_MS: u64 = 5_000
+
+/// Up to `POWER_BARS` mean-watt bars for a ride, oldest first.
+@derive(Copy, Eq)
+pub struct PowerBars {
+    pub watts: [u16; 18] = [0; 18],
+    pub len: u64 = 0,
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PowerBars.values(bars: PowerBars) -> [u16] from { bars } {
+    bars.watts[..bars.len]
+}
+
+/// Whole-ride power trace in fixed memory: mean watts over equal active
+/// stretches, halving buckets whenever full so every ride fits in 36 buckets.
+@derive(Eq)
+pub struct PowerTrace {
+    priv energy: [u64; 36] = [0; 36],
+    priv len: u64 = 0,
+    priv span_ms: u64 = FIRST_SPAN_MS,
+    priv open_ms: u64 = 0,
+    priv open_energy: u64 = 0,
+    priv has_power: bool = false,
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PowerTrace.new() -> PowerTrace { .{} }
+
+@budget(max_heap_allocs: 0)
+pub fn PowerTrace.reset(mut trace: PowerTrace) {
+    for i in 0u64..POWER_BUCKETS { trace.energy[i] = 0 }
+    trace.len = 0
+    trace.span_ms = FIRST_SPAN_MS
+    trace.open_ms = 0
+    trace.open_energy = 0
+    trace.has_power = false
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PowerTrace.add(mut trace: PowerTrace, elapsed_ms: u64, watts: Option<u16>) {
+    if watts.is_some() { trace.has_power = true }
+    let w = (watts ?? 0u16).to_u64()
+    let rem = elapsed_ms
+    while rem > 0 {
+        let room = trace.span_ms - trace.open_ms
+        let taken = std.num.min(rem, room)
+        trace.open_ms += taken
+        trace.open_energy = trace.open_energy.saturating_add(w.saturating_mul(taken))
+        rem -= taken
+        if trace.open_ms == trace.span_ms {
+            if !close_bucket(mut trace) { break }
+        }
+    }
+}
+
+priv fn close_bucket(mut trace: PowerTrace) -> bool {
+    if trace.len == POWER_BUCKETS {
+        if trace.span_ms > std.u64.MAX / 2 { return false }
+        for i in 0u64..POWER_BARS {
+            trace.energy[i] = trace.energy[2 * i].saturating_add(trace.energy[2 * i + 1])
+        }
+        trace.len = POWER_BARS
+        trace.span_ms *= 2
+        return true
+    }
+    trace.energy[trace.len] = trace.open_energy
+    trace.len += 1
+    trace.open_ms = 0
+    trace.open_energy = 0
+    true
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PowerTrace.powered(trace: PowerTrace) -> bool { trace.has_power }
+
+/// Mean watts of up to `POWER_BARS` equal stretches of the ride, oldest first.
+@budget(max_heap_allocs: 0)
+pub fn PowerTrace.bars(trace: PowerTrace) -> PowerBars {
+    let count = trace.len + (if trace.open_ms > 0 { 1u64 } else { 0u64 })
+    let bar_count = std.num.min(count, POWER_BARS)
+    let out = PowerBars { len: bar_count }
+    for bar in 0u64..bar_count {
+        let start = bar * count / bar_count
+        let end = (bar + 1) * count / bar_count
+        let energy: u64 = 0
+        let ms: u64 = 0
+        for idx in start..end {
+            if idx < trace.len {
+                energy = energy.saturating_add(trace.energy[idx])
+                ms = ms.saturating_add(trace.span_ms)
+            } else {
+                energy = energy.saturating_add(trace.open_energy)
+                ms = ms.saturating_add(trace.open_ms)
+            }
+        }
+        let mean = energy / std.num.max(ms, 1u64)
+        out.watts[bar] = std.num.min(mean, 65535u64).to_u16()
+    }
+    out
+}

@@ -1,0 +1,289 @@
+namespace vana.ui
+
+priv fn render_picture(pic: Picture, left: u32, top: u32, light: bool, band_rows: u32) -> Vec<u16> {
+    let bg = theme_for(light).bg
+    let frame = Vec.filled<u16>(WIDTH.to_u64() * HEIGHT.to_u64(), bg)
+    let band_buf = Vec.filled<u16>(WIDTH.to_u64() * band_rows.to_u64(), bg)
+    let y: u32 = 0
+    while y < HEIGHT {
+        let rows = std.num.min(band_rows, HEIGHT - y)
+        let slice_len = WIDTH.to_u64() * rows.to_u64()
+        for i in 0u64..slice_len { band_buf[i] = bg }
+        pic.paint(left, top, light, y, mut band_buf.items.slice_mut(0, slice_len))
+        let dst = y.to_u64() * WIDTH.to_u64()
+        for i in 0u64..slice_len { frame[dst + i] = band_buf[i] }
+        y += rows
+    }
+    frame
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_picture_zero_alloc(pic: Picture, left: u32, top: u32, light: bool, mut band: [u16]) {
+    let y: u32 = 0
+    while y < HEIGHT {
+        pic.paint(left, top, light, y, mut band)
+        y += 8
+    }
+}
+
+priv fn assert_strictly_inside(frame: [u16], bg: u16, left: u32, top: u32) -> u64 {
+    let inside_lit: u64 = 0
+    for y in 0u32..HEIGHT {
+        let row_base = y.to_u64() * WIDTH.to_u64()
+        for x in 0u32..WIDTH {
+            let px = frame[row_base + x.to_u64()]
+            let in_box = x >= left && x < left + PICTURE_WIDTH && y >= top && y < top + PICTURE_HEIGHT
+            if in_box {
+                if px != bg { inside_lit += 1 }
+            } else {
+                assert px == bg
+            }
+        }
+    }
+    inside_lit
+}
+
+priv fn sample_route_crumbs() -> Vec<vana.ride.Crumb> {
+    let out: Vec<vana.ride.Crumb> = []
+    for i in 0u64..60 {
+        let t = i.to_f32()
+        let east = t * 10.0
+        let north = if i < 30 { t * 8.0 } else { (60.0 - t) * 8.0 }
+        out.push(vana.ride.Crumb { east, north, along: t * 12.8 })
+    }
+    out
+}
+
+priv fn sample_power_trace() -> vana.ride.PowerTrace {
+    let trace = vana.ride.PowerTrace.new()
+    for i in 0u64..18 {
+        let watts: u16 = (100 + i * 16).to_u16()
+        trace.add(10_000, .Some(watts))
+    }
+    trace
+}
+
+test "picture selects route over power, power over none, and none when neither" {
+    let profile = vana.workout.Profile {}
+    let empty_crumbs: [vana.ride.Crumb; 0] = []
+    let empty_power = vana.ride.PowerTrace.new()
+
+    // Neither trail nor power -> None
+    let none_pic = Picture.new(empty_crumbs, empty_power, profile)
+    assert none_pic.kind() == .None && !none_pic.is_some()
+
+    // Short trail (< 100 m) without power -> None
+    let short_crumbs: [vana.ride.Crumb; 2] = [
+        .{ east: 0.0, north: 0.0 },
+        .{ east: 99.5, north: 50.0 },
+    ]
+    assert Picture.new(short_crumbs, empty_power, profile).kind() == .None
+
+    // Short trail with power -> Power
+    let power = sample_power_trace()
+    let power_pic = Picture.new(short_crumbs, power, profile)
+    assert power_pic.kind() == .Power && power_pic.is_some()
+    assert power_pic.count == 18
+
+    // Long trail (>= 100 m) with power -> Route takes precedence
+    let long_crumbs = sample_route_crumbs()
+    let route_pic = Picture.new(long_crumbs.view_of(), power, profile)
+    assert route_pic.kind() == .Route && route_pic.is_some()
+    // 60 crumbs with step = ceil(60 / 39) = 2 gives indices 0,2,...,58 plus 59 => 31 points.
+    assert route_pic.count == 31
+}
+
+test "route picture stays inside 208x92, paints start dot and matches across band sizes" {
+    let profile = vana.workout.Profile {}
+    let crumbs = sample_route_crumbs()
+    let pic = Picture.new(crumbs.view_of(), vana.ride.PowerTrace.new(), profile)
+    assert pic.kind() == .Route
+
+    for light in [false, true] {
+        let theme = theme_for(light)
+        let full = render_picture(pic, 16, 72, light, HEIGHT)
+        let banded8 = render_picture(pic, 16, 72, light, 8)
+        let banded1 = render_picture(pic, 16, 72, light, 1)
+        assert full == banded8 && full == banded1
+        let lit = assert_strictly_inside(full.view_of(), theme.bg, 16, 72)
+        assert lit > 500
+        // Start dot center is painted in theme.good.
+        let sx = 16 + (pic.xs[0].to_i32() / 4).to_u32()
+        let sy = 72 + (pic.ys[0].to_i32() / 4).to_u32()
+        assert full[sy.to_u64() * WIDTH.to_u64() + sx.to_u64()] == theme.good
+    }
+}
+
+test "power picture uses zone colors, stays inside 208x92, and matches across band sizes" {
+    let profile = vana.workout.Profile {}
+    let empty_crumbs: [vana.ride.Crumb; 0] = []
+    let power = sample_power_trace()
+    let pic = Picture.new(empty_crumbs, power, profile)
+    assert pic.kind() == .Power && pic.count == 18
+    assert pic.bar_h[17] == PICTURE_HEIGHT.to_u8()
+    assert pic.bar_z[0] == 1 && pic.bar_z[17] == 7
+
+    for light in [false, true] {
+        let theme = theme_for(light)
+        let full = render_picture(pic, 16, 72, light, HEIGHT)
+        let banded8 = render_picture(pic, 16, 72, light, 8)
+        let banded13 = render_picture(pic, 16, 72, light, 13)
+        assert full == banded8 && full == banded13
+        let lit = assert_strictly_inside(full.view_of(), theme.bg, 16, 72)
+        assert lit > 1500
+        // Tallest bar (index 17, 372 W => zone 7 at 215 W FTP) mid-pixel matches zone 7 color.
+        let bx = 16 + 17 * BAR_PITCH + 4
+        let by = 72 + PICTURE_HEIGHT - 10
+        assert full[by.to_u64() * WIDTH.to_u64() + bx.to_u64()] == zone_color(7, theme, light)
+    }
+}
+
+test "picture builds from real Trail crumbs and paints with zero heap allocations" {
+    let ride = vana.ride.Ride.new()
+    let trail = vana.ride.Trail.new(64)
+    assert ride.step(0, .Act, .Lost, false) == .Some(.Start)
+    for i in 0u64..40 {
+        let _ = ride.step(i * 1000, .Tick, .Lost, false)
+        // L-shaped track (> 200 m east then > 200 m north) flushes trail crumbs.
+        let lat: i32 = if i < 20 { 0 } else { ((i - 20) * 10_000).to_i32() }
+        let lon: i32 = if i < 20 { (i * 10_000).to_i32() } else { 200_000 }
+        let _ = ride.position_lap(.Some((lat, lon)), false, .None)
+        trail.observe(ride.pose())
+    }
+    let pic = Picture.new(trail.crumbs(), vana.ride.PowerTrace.new(), vana.workout.Profile {})
+    assert pic.kind() == .Route
+
+    let band: [u16; 1920] = [0; 1920]
+    paint_picture_zero_alloc(pic, 16, 72, false, mut band)
+    paint_picture_zero_alloc(pic, 16, 72, true, mut band)
+
+    let empty_crumbs: [vana.ride.Crumb; 0] = []
+    let power_pic = Picture.new(empty_crumbs, sample_power_trace(), vana.workout.Profile {})
+    paint_picture_zero_alloc(power_pic, 16, 72, false, mut band)
+    paint_picture_zero_alloc(power_pic, 16, 72, true, mut band)
+}
+
+test "picture handles degenerate, zero-power, and clipped placements safely" {
+    let profile = vana.workout.Profile {}
+    let empty_crumbs: [vana.ride.Crumb; 0] = []
+    let zero_power = vana.ride.PowerTrace.new()
+    zero_power.add(10_000, .Some(0))
+    assert Picture.new(empty_crumbs, zero_power, profile).kind() == .None
+
+    let single: [vana.ride.Crumb; 1] = [.{ east: 0.0, north: 0.0 }]
+    assert Picture.new(single, zero_power, profile).kind() == .None
+
+    // Clipped placement near right/bottom edge and out-of-range y must not trap.
+    let power_pic = Picture.new(empty_crumbs, sample_power_trace(), profile)
+    let band: [u16; 1920] = [0x1234; 1920]
+    power_pic.paint(200, 280, false, 280, mut band)
+    power_pic.paint(16, 72, false, HEIGHT, mut band)
+    let short: [u16; 120] = [0x4321; 120]
+    power_pic.paint(16, 72, false, 72, mut short)
+    assert short[0] == 0x4321
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum PicCase {
+    NoTrail,
+    ShortTrail,
+    LongTrail,
+    NoPower,
+    ZeroPower,
+    LivePower,
+}
+
+@derive(Copy, Eq, Hash)
+priv struct PicState {
+    priv trail: u8 = 0,
+    priv power: u8 = 0,
+    priv stage: u8 = 0,
+}
+
+@derive(Copy)
+priv struct PicModel {
+    priv prefer_power: bool = false,
+}
+
+impl verify.Named<PicCase> for PicModel {
+    fn action_name(_m: Self, a: PicCase) -> str { "$a" }
+}
+
+impl verify.Model<PicState, PicCase> for PicModel {
+    fn init(_m: Self, mut out: Vec<PicState>) { out.push(.{}) }
+
+    fn actions(_m: Self, s: PicState, mut out: Vec<PicCase>) {
+        if s.stage == 0 {
+            out.push(.NoTrail)
+            out.push(.ShortTrail)
+            out.push(.LongTrail)
+        } else if s.stage == 1 {
+            out.push(.NoPower)
+            out.push(.ZeroPower)
+            out.push(.LivePower)
+        }
+    }
+
+    fn step(_m: Self, s: PicState, a: PicCase) -> Option<PicState> {
+        let next = s
+        if s.stage == 0 {
+            next.trail = match a { .NoTrail => 0, .ShortTrail => 1, .LongTrail => 2, _ => 0 }
+            next.stage = 1
+        } else {
+            next.power = match a { .NoPower => 0, .ZeroPower => 1, .LivePower => 2, _ => 0 }
+            next.stage = 2
+        }
+        .Some(next)
+    }
+
+    fn check(m: Self, s: PicState, mut broken: Vec<verify.FailureId>) {
+        if s.stage < 2 { return }
+        let crumbs: Vec<vana.ride.Crumb> = match s.trail {
+            1 => [.{ east: 0.0, north: 0.0 }, .{ east: 99.0, north: 0.0 }],
+            2 => [.{ east: 0.0, north: 0.0 }, .{ east: 0.0, north: 100.0 }],
+            _ => [],
+        }
+        let power = vana.ride.PowerTrace.new()
+        if s.power == 1 { power.add(5_000, .Some(0)) }
+        else if s.power == 2 { power.add(5_000, .Some(200)) }
+
+        let pic = Picture.new(crumbs.view_of(), power, vana.workout.Profile {})
+        let got = if m.prefer_power && s.trail == 2 && s.power == 2 { PictureKind.Power } else { pic.kind() }
+        let want: PictureKind = if s.trail == 2 { .Route } else if s.power == 2 { .Power } else { .None }
+        if got != want {
+            broken.push(verify.FailureId.invariant("picture", .Custom("wrong picture selection")))
+        }
+        if pic.kind() == .Route {
+            if pic.count < 2 || pic.count.to_u64() > ROUTE_POINTS {
+                broken.push(verify.FailureId.invariant("picture", .Custom("route point count out of bounds")))
+            }
+            for i in 0u64..pic.count.to_u64() {
+                let x = pic.xs[i].to_i32()
+                let y = pic.ys[i].to_i32()
+                if x < ROUTE_MIN_X4 || x > ROUTE_MAX_X4 || y < ROUTE_MIN_Y4 || y > ROUTE_MAX_Y4 {
+                    broken.push(verify.FailureId.invariant("picture", .Custom("route point outside inset box")))
+                }
+            }
+        } else if pic.kind() == .Power {
+            if pic.count == 0 || pic.count.to_u64() > vana.ride.POWER_BARS {
+                broken.push(verify.FailureId.invariant("picture", .Custom("power bar count out of bounds")))
+            }
+            for i in 0u64..pic.count.to_u64() {
+                if pic.bar_h[i] == 0 || pic.bar_h[i].to_u32() > PICTURE_HEIGHT || pic.bar_z[i] < 1 || pic.bar_z[i] > 7 {
+                    broken.push(verify.FailureId.invariant("picture", .Custom("power bar height or zone out of bounds")))
+                }
+            }
+        }
+    }
+}
+
+test "picture selection and bounds hold across all trail and power combinations" {
+    let graph = verify.spec<PicModel, PicState, PicCase>(PicModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 13
+
+    let mutant = PicModel { prefer_power: true }
+    let failure = verify.spec<PicModel, PicState, PicCase>(mutant).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = failure.verdict
+    assert steps.len() == 2 && steps[0] == .LongTrail && steps[1] == .LivePower
+}

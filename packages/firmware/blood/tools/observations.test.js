@@ -1,5 +1,5 @@
 import { expect } from 'bun:test'
-import { fromStdin, replay, test } from './simulator.js'
+import { fromStdin, replay, snapshots, test } from './simulator.js'
 
 test('the ride grid uses averaged watts, current zones and independently expiring sensors', async () => {
   const [live, changed, lost] = await replay('stats', '--ride', '--card', '@empty')
@@ -14,15 +14,9 @@ test('the ride grid uses averaged watts, current zones and independently expirin
   expect(labels(lost)).toContain('0.03')
 })
 
-function rows(trace, ...args) {
-  const result = fromStdin(trace, ...args)
-  expect(result.exitCode).toBe(0)
-  return result.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
-}
-
 test('physical presses debounce across buttons and a continuous back hold reboots', () => {
   const hold = Array.from({ length: 21 }, (_, i) => `${1000 + i * 500} BUTTON 0 4`).join('\n')
-  const [pressed, held, paused, restarted] = rows(`0 BUTTON 2 1
+  const [pressed, held, paused, restarted] = snapshots(`0 BUTTON 2 1
 100 BUTTON 0 1
 100 SHOW
 200 BUTTON 2 4
@@ -40,7 +34,7 @@ ${hold}
 })
 
 test('GPS geometry, missing Doppler and loss preserve wheel priority', () => {
-  const [fix, bad, lost, unknown, wheel] = rows(`0 GPS_FIX -123456789 987654321 1000 1 8000
+  const [fix, bad, lost, unknown, wheel] = snapshots(`0 GPS_FIX -123456789 987654321 1000 1 8000
 0 SHOW
 10 GPS_FIX -123456789 987654321 1000 0
 10 SHOW
@@ -59,7 +53,7 @@ test('GPS geometry, missing Doppler and loss preserve wheel priority', () => {
 })
 
 test('received ANT data uses profile decoding and expires without UART peers', () => {
-  const [live, expired] = rows(`0 ANT_PAGE 120 0000000000000096
+  const [live, expired] = snapshots(`0 ANT_PAGE 120 0000000000000096
 0 ANT_PAGE 11 1000005A0000F000
 0 ANT_PAGE 120 52000000000000ff
 0 SHOW
@@ -69,7 +63,7 @@ test('received ANT data uses profile decoding and expires without UART peers', (
 })
 
 test('a disconnect clears only its channel and breaks a wheel count interval', () => {
-  const [disconnected, waiting, live] = rows(`0 ANT_PAGE 120 0000000000000096
+  const [disconnected, waiting, live] = snapshots(`0 ANT_PAGE 120 0000000000000096
 0 ANT_PAGE 11 1000005A0000F000
 0 ANT_PAGE 123 0000000000040100
 1000 ANT_LOST 11
@@ -85,7 +79,7 @@ test('a disconnect clears only its channel and breaks a wheel count interval', (
 })
 
 test('the sensor display on Home accepts buttons or a tap without starting a ride', () => {
-  const [focus, opened, closed, tapped] = rows(`0 MOVE
+  const [focus, opened, closed, tapped] = snapshots(`0 MOVE
 0 SHOW
 500 ACT
 500 SHOW
@@ -102,7 +96,7 @@ test('the sensor display on Home accepts buttons or a tap without starting a rid
 })
 
 test('level and power reports retain independent ages and optional voltage', () => {
-  const [battery, charging] = rows(`0 POWER_STATUS 255
+  const [battery, charging] = snapshots(`0 POWER_STATUS 255
 10 BATTERY 80 3850
 10 SHOW
 20 POWER_STATUS 0

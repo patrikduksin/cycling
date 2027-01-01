@@ -140,10 +140,8 @@ fn shown_field(field: &str) -> bool {
     let Some((name, value)) = field.split_once('=') else {
         return false;
     };
-    matches!(
-        name,
-        "time" | "speed" | "power" | "hr" | "cad" | "dist" | "grade"
-    ) && !value.is_empty()
+    vana::screens::ride::READINGS.contains(&name)
+        && !value.is_empty()
         && value
             .bytes()
             .all(|c| c.is_ascii_digit() || b":.-+%".contains(&c))

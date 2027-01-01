@@ -12,6 +12,10 @@ priv struct Machine {
     phone: vana.app.PhoneSync,
 }
 
+priv fn occupied(m: Machine) -> bool {
+    m.ble.active() || m.wifi.active() || m.phone.active() || m.link.gnss_status().active()
+}
+
 priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
     needs { vana.preferences.Reader, AccessPoint, Peer, PhonePeer } {
     AccessPoint.reset()
@@ -86,7 +90,7 @@ priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, l
             reply
         },
         "SETTINGS SAVE" => {
-            if m.ble.active() || m.wifi.active() || m.phone.active() { fail Bad { reason: "line $line: radio active" } }
+            if occupied(m) { fail Bad { reason: "line $line: radio active" } }
             let result = app.save(mut m.settings, m.link)
             m.saved = .Some(result)
             if result == .Saved { m.source = .Current }
@@ -120,7 +124,7 @@ priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, l
         },
         _ if command.starts_with("BLE ") && m.ble.active() => fail Bad { reason: "line $line: live sensor" },
         _ if command.starts_with("SOUND ") => m.link.sound.command(command, now),
-        "POWER SLEEP" if m.ble.active() || m.wifi.active() || m.link.gnss_status().active() => return true,
+        "POWER SLEEP" if occupied(m) => return true,
         _ => return false,
     }
     if reply.status != "OK" { fail Bad { reason: "line $line: device command returned ${reply.status}" } }

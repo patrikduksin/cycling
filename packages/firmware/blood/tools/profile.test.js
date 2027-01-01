@@ -1,11 +1,5 @@
 import { expect } from 'bun:test'
-import { fromStdin, test } from './simulator.js'
-
-function snapshots(trace) {
-  const run = fromStdin(trace, '--ride')
-  expect(run.exitCode, run.stderr.toString()).toBe(0)
-  return run.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
-}
+import { fromStdin, snapshots, test } from './simulator.js'
 
 test('only PROFILE requests the rider report, including across saves and boots', () => {
   const [empty, pending, hidden, saved, duplicate, cleared] = snapshots(`0 PROFILE
@@ -29,7 +23,7 @@ test('only PROFILE requests the rider report, including across saves and boots',
 18 SETTINGS SAVE
 19 BOOT
 20 PROFILE
-`)
+`, '--ride')
   expect(empty.profile).toBe('ftp=215 lthr=185 weight=0 age=0 sex=- stored=missing persistence=saved')
   expect(pending.profile).toBe('ftp=280 lthr=175 weight=72 age=41 sex=f stored=missing persistence=pending')
   expect(saved.profile).toBe('ftp=280 lthr=175 weight=72 age=41 sex=f stored=current persistence=saved')
@@ -53,7 +47,7 @@ test('an unsaved weight changes W/kg immediately and disappears at boot', () => 
 1100 BOOT
 1110 POWER 215
 1120 SHOW
-`)
+`, '--ride')
   expect(missing.watts_per_kg_tenths).toBeNull()
   expect(weighted).toMatchObject({ watts_per_kg_tenths: 31, avg_watts_per_kg_tenths: 31, kcal: 0 })
   expect(changed).toMatchObject({ watts_per_kg_tenths: 22, avg_watts_per_kg_tenths: 22, kcal: 0 })

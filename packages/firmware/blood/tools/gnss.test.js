@@ -1,16 +1,9 @@
 import { expect } from 'bun:test'
-import { test, replay, fromStdin } from './simulator.js'
+import { test, replay, fromStdin, snapshots } from './simulator.js'
 
 const sentence = '$GNRMC,120000.00,V,,,,,,,010127,,,N*65'
 const uart = text => 'GPS UART ' + Buffer.from(text).toString('hex')
 const live = uart(sentence + '\r\n')
-
-function rows(trace) {
-  const result = fromStdin(trace)
-  expect(result.stderr.toString()).toBe('')
-  expect(result.exitCode).toBe(0)
-  return result.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
-}
 
 test('the pause deadline survives silence and Wi-Fi work, and the open breaks UART framing', async () => {
   const frames = await replay('gnss')
@@ -26,7 +19,7 @@ test('the pause deadline survives silence and Wi-Fi work, and the open breaks UA
 })
 
 test('injection, replay-masked UART and a bad checksum cannot confirm an explicit resume', () => {
-  const frames = rows(`0 ${live}
+  const frames = snapshots(`0 ${live}
 10 GNSS PAUSE 10000
 30 GNSS RESUME
 50 NMEA ${sentence}
@@ -41,7 +34,7 @@ test('injection, replay-masked UART and a bad checksum cannot confirm an explici
 })
 
 test('starting a ride immediately restores the stream during a diagnostic pause', () => {
-  const [started, reopened, ready] = rows(`0 ${live}
+  const [started, reopened, ready] = snapshots(`0 ${live}
 10 GNSS PAUSE 10000
 2000 ACT
 2000 SHOW
@@ -54,7 +47,7 @@ test('starting a ride immediately restores the stream during a diagnostic pause'
 })
 
 test('an uncertain close still restores on time and an uncertain open needs a new attempt', () => {
-  const frames = rows(`0 ${live}
+  const frames = snapshots(`0 ${live}
 10 FAIL GNSS
 20 GNSS PAUSE 2000
 30 SHOW
@@ -89,7 +82,7 @@ test('pause requires Home, a recent live sentence, an idle stream and a bounded 
 
 test('even an uncertain close clears a fresh fix and discards a partial sentence', () => {
   const fix = '$GNRMC,120000.00,A,3322.033980,S,07029.967780,W,012.0,084.4,010127,,,A*48\n'
-  const [before, after] = rows(`0 ${uart(fix + fix.slice(0, 20))}
+  const [before, after] = snapshots(`0 ${uart(fix + fix.slice(0, 20))}
 0 SHOW
 10 FAIL GNSS
 20 GNSS PAUSE 2000
@@ -98,6 +91,17 @@ test('even an uncertain close clears a fresh fix and discards a partial sentence
   expect(before.speed_mm_s).toBeGreaterThan(0)
   expect(after.speed_mm_s).toBeNull()
   expect(after.gnss.state).toBe('CloseUncertain')
+})
+
+test('settings writes are blocked during a GNSS pause and reopen', () => {
+  const pause = `0 ${live}\n10 GNSS PAUSE 2000\n20 BRIGHTNESS 60\n`
+  for (const at of [30, 2020]) {
+    const blocked = fromStdin(pause + `${at} SETTINGS SAVE`, '--ride')
+    expect(blocked.exitCode).toBe(2)
+    expect(blocked.stderr.toString()).toContain('line 4: radio active')
+  }
+  const [saved] = snapshots(pause + `2020 ${live}\n2030 SETTINGS SAVE\n2040 SHOW`, '--ride')
+  expect(saved).toMatchObject({ save: 'Saved', gnss: { state: 'Receiving' } })
 })
 
 test('phone pairing and a GNSS pause exclude each other in either order', () => {
@@ -109,7 +113,7 @@ test('phone pairing and a GNSS pause exclude each other in either order', () => 
   const ride = ['--ride', '--card', '@demo']
   const paired = fromStdin(`0 ${live}\n${menu}\n155 GNSS PAUSE 2000`, ...ride)
   expect(paired.stderr.toString()).toContain('UNAVAILABLE')
-  const paused = fromStdin(`0 ${live}\n0 GNSS PAUSE 2000\n${menu}\n155 SHOW`, ...ride)
-  expect(paused.exitCode).toBe(0)
-  expect(JSON.parse(paused.stdout.toString()).phone).toBe('Busy')
+  const paused = snapshots(`0 ${live}\n0 GNSS PAUSE 2000\n${menu}\n155 SHOW`, ...ride)
+  expect(paused).toHaveLength(1)
+  expect(paused[0].phone).toBe('Busy')
 })

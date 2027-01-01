@@ -3,7 +3,7 @@ import { mkdtemp, readdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { withPhone } from './phone.js'
-import { test, replay, fromStdin } from './simulator.js'
+import { test, replay, fromStdin, snapshots } from './simulator.js'
 
 function distanceAt(mmPerSecond, ...sampleIntervalsMs) {
   return sampleIntervalsMs.reduce((mm, ms) => mm + Math.floor(mmPerSecond * ms / 1000), 0)
@@ -118,9 +118,7 @@ test('paired radar distinguishes an empty road from lost and faulty reports', as
 
 test('muting chimes keeps proximity warnings and silences the all-clear', async () => {
   const trace = await Bun.file('scenarios/radar.trace').text()
-  const muted = fromStdin('0 OPTION SOUNDS OFF\n' + trace, '--ride')
-  expect(muted.exitCode).toBe(0)
-  const rows = muted.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
+  const rows = snapshots('0 OPTION SOUNDS OFF\n' + trace, '--ride')
   expect(rows.slice(1, 5).map(r => r.sound.pattern)).toEqual([22, 21, 0, 10])
   const i = rows.findIndex(r => r.alert === 'RadarClear')
   expect(i).toBeGreaterThan(0)
@@ -249,10 +247,8 @@ test('SHOW leaves distance, recorded samples and FIT unchanged', async () => {
 })
 
 test('a freshly formatted card recovers the first ride exactly once', () => {
-  const cut = fromStdin('0 ACT\n4000 TICK\n4010 BOOT\n4020 SHOW\n4050 BOOT\n4060 SHOW\n',
+  const [first, again] = snapshots('0 ACT\n4000 TICK\n4010 BOOT\n4020 SHOW\n4050 BOOT\n4060 SHOW\n',
     '--ride', '--card', '@empty')
-  expect(cut.exitCode).toBe(0)
-  const [first, again] = cut.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
   expect(first).toMatchObject({ medium: 'emmc', rides: 1, startup: { recovered: 1, fallback: null } })
   expect(again).toMatchObject({ medium: 'emmc', rides: 1, startup: { recovered: null, fallback: null } })
 })
@@ -478,7 +474,7 @@ test('pairing uses the tapped transmission, reconnects at boot and forgets only 
 })
 
 test('a missing workout directory cannot undo a saved ride or trigger a second finish', () => {
-  const result = fromStdin(`0 WORKOUT VO2
+  const [done, home] = snapshots(`0 WORKOUT VO2
 0 ACT
 1010 ACT
 1100 MOVE
@@ -487,8 +483,6 @@ test('a missing workout directory cannot undo a saved ride or trigger a second f
 1400 BOOT
 1500 SHOW
 `, '--ride', '--card', '@demo')
-  expect(result.exitCode).toBe(0)
-  const [done, home] = result.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
   expect(done).toMatchObject({
     phase: 'done', fault: null, rides: 3, workout_save: { Failed: { 0: { Files: { 0: 'NoVolume' } } } },
   })
@@ -500,7 +494,7 @@ test('a missing workout directory cannot undo a saved ride or trigger a second f
 
 test('Add sensor waits out an absent saved meter and owns the next scan', async () => {
   const setup = (await Bun.file('scenarios/pairing.trace').text()).split('14700 RX')[0]
-  const missing = fromStdin(setup + `14750 DOWN 120 4
+  const rows = snapshots(setup + `14750 DOWN 120 4
 14790 DOWN 120 70
 14800 UP
 14850 DOWN 120 148
@@ -513,9 +507,7 @@ test('Add sensor waits out an absent saved meter and owns the next scan', async 
 24730 SHOW
 24800 BACK
 24900 SHOW
-`, '--ride')
-  expect(missing.exitCode).toBe(0)
-  const rows = missing.stdout.toString().trim().split('\n').slice(-4).map(line => JSON.parse(line))
+`, '--ride').slice(-4)
   expect(rows.map(r => [r.sensors.page, r.sensors.count])).toEqual([
     ['Searching', 0], ['Searching', 0], ['Searching', 1], ['Saved', 1],
   ])

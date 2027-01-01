@@ -95,7 +95,7 @@ impl Comparison {
             let mut shown = String::new();
             vana::screens::ride::shown(&mut shown, row.active_ms / 1000, &sample, row.odometer_mm)
                 .map_err(|e| e.to_string())?;
-            for key in ["time", "speed", "power", "hr", "cad", "dist", "grade"] {
+            for key in vana::screens::ride::READINGS {
                 if let Some(recorded) = field(expected, key) {
                     self.reading(row.at_ms, key, recorded, field(&shown, key).unwrap());
                 }

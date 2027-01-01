@@ -22,13 +22,13 @@ priv struct Skip {
 
 priv fn back_from(skip: Skip) -> u64 { std.num.min(skip.first + 1, skip.last - 1) }
 
-priv fn scan_point(line: [Vertex], cuts: [Skip], i: u64) -> Point {
+priv fn scan_point(line: ScanLine, cuts: [Skip], i: u64) -> Point {
     for skip in cuts {
         if i >= skip.first && i < skip.last {
             return if i < back_from(skip) { skip.out } else { skip.back }
         }
     }
-    line[i].at
+    scan_vertex(line, i).at
 }
 
 @derive(Copy)
@@ -104,7 +104,7 @@ priv fn pass_spurs(mut s: Spurs, oldest: u64) {
 
 // A reversal can require many projections onto a dense outbound leg. Resume
 // the same chord after four strides so that even the final flush is bounded.
-priv fn scan_spurs(mut s: Spurs, line: [Vertex]) {
+priv fn scan_spurs(mut s: Spurs, line: ScanLine) {
     if s.phase == .Done { return }
     if s.chord.s == 0.0 {
         if !start_chord(mut s.chord, line, []) { s.phase = .Done }
@@ -148,7 +148,7 @@ priv fn Spurs.pop_tip(mut s: Spurs) -> Tip {
     tip
 }
 
-priv fn Spurs.walk_on(mut s: Spurs, line: [Vertex], read: f32) -> bool {
+priv fn Spurs.walk_on(mut s: Spurs, line: ScanLine, read: f32) -> bool {
     for _ in 0..4 {
         if s.walk.is_none() {
             if s.queued == 0 {
@@ -211,20 +211,20 @@ priv fn Spurs.lag(s: Spurs, front: f32, back: f32) -> f32 {
     lag
 }
 
-priv fn Spurs.follow(mut s: Spurs, line: [Vertex], front: f32) {
+priv fn Spurs.follow(mut s: Spurs, line: ScanLine, front: f32) {
     let trail = s.lag(front, WAY_OUT_M)
     let held = s.lag(front, HELD_M)
     if trail > s.trail_m && walk_on(mut s.trail, line, [], trail - s.trail_m) { s.trail_m = trail }
     if held > s.held_m && walk_on(mut s.held, line, [], held - s.held_m) { s.held_m = held }
 }
 
-priv fn Spurs.skip(mut s: Spurs, line: [Vertex], spur: Stretch) {
+priv fn Spurs.skip(mut s: Spurs, line: ScanLine, spur: Stretch) {
     let out = s.trail
     let _ = walk_on(mut out, line, [], spur.base_m - s.trail_m)
     let first = out.next
     let last = spur.rejoin.next
     if s.count == s.skips.len() || last <= first { return }
-    let from = if last > first + 1 { out.here } else { line[first - 1].at }
+    let from = if last > first + 1 { out.here } else { scan_vertex(line, first - 1).at }
     let from_m = spur.base_m - distance(from, out.here)
     let cut: f32 = 0.0
     for skip in cuts_of(s) { cut += skip.cut_m }

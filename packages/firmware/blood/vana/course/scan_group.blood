@@ -117,7 +117,7 @@ priv fn Group.ambiguous(g: Group, kind: Option<TurnKind>) -> bool {
     g.sparse && own >= FLICK_DEG && other >= 45.0
 }
 
-priv fn close_turn(g: Group, line: [Vertex], cuts: [Skip]) -> Turn {
+priv fn close_turn(g: Group, line: ScanLine, cuts: [Skip]) -> Turn {
     let twice = g.swung.abs() >= U_TURN_DEG && g.two_corners(line, cuts)
     let kind = if twice { classify(g.swung / 2.0, false) }
         else { classify(g.swung, g.joined && g.sparse) }
@@ -131,7 +131,7 @@ priv fn close_turn(g: Group, line: [Vertex], cuts: [Skip]) -> Turn {
 
 // A city block needs both more than 21 m between its legs and a straight
 // of at least 5 m between the corners. A wide, continuous hairpin stays one.
-priv fn Group.two_corners(g: Group, line: [Vertex], cuts: [Skip]) -> bool {
+priv fn Group.two_corners(g: Group, line: ScanLine, cuts: [Skip]) -> bool {
     let walk = g.tail
     let before = (g.start - CHORD_M).max(g.tail_m)
     if !walk_on(mut walk, line, cuts, before - g.tail_m) { return false }

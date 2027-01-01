@@ -11,6 +11,20 @@ priv const SPAN_M: f32 = 300.0
 priv const SAME_GAP_M: f32 = 22.0
 priv const SPARSE_GAP_M: f32 = 50.0
 
+// Placed courses have all vertices. During upload the cursors keep absolute
+// indices and the two power-of-two rings retain only the points still in use.
+@derive(Copy)
+priv struct ScanLine {
+    priv vertices: [Vertex],
+    priv count: u64,
+    priv placed: bool = false,
+}
+
+priv fn scan_vertex(line: ScanLine, i: u64) -> Vertex {
+    let slot = if line.placed { i } else { i & (line.vertices.len() - 1) }
+    line.vertices[slot]
+}
+
 priv struct TurnScan {
     priv spurs: Spurs = .{},
     priv chord: Chord = .{},
@@ -27,8 +41,9 @@ priv struct TurnScan {
 
 /// Resume with the same line and list. A full list waits for the caller to
 /// retire old turns. The final step may close both a group and a last bend.
-priv fn scan_turns(mut scan: TurnScan, line: [Vertex], mut turns: Turns, budget: u32) -> bool {
-    if scan.done || line.len() < 2 {
+priv fn scan_turns(mut scan: TurnScan, vertices: [Vertex], mut turns: Turns, budget: u32) -> bool {
+    let line = ScanLine { vertices, count: vertices.len(), placed: true }
+    if scan.done || line.count < 2 {
         scan.done = true
         return true
     }
@@ -39,7 +54,7 @@ priv fn scan_turns(mut scan: TurnScan, line: [Vertex], mut turns: Turns, budget:
             scan.waiting = true
             break
         }
-        let oldest = scan.oldest()
+        let oldest = scan_oldest(scan)
         pass_spurs(mut scan.spurs, oldest)
         // Each return stride projects onto the outbound segments. Charge
         // dense traces for blocks of 64 so a pass cannot repeat a full
@@ -52,19 +67,19 @@ priv fn scan_turns(mut scan: TurnScan, line: [Vertex], mut turns: Turns, budget:
         scan_spurs(mut scan.spurs, line)
         let front = scan.chord.s.max(HALF_CHORD_M) + HALF_CHORD_M + STEP_M
         if scan.spurs.phase != .Done && real_distance(scan.spurs, front) > scan.spurs.held_m { continue }
-        if !scan.read(line, mut turns) { break }
+        if !read_chord(mut scan, line, mut turns) { break }
     }
     scan.done
 }
 
-priv fn TurnScan.oldest(scan: TurnScan) -> u64 {
+priv fn scan_oldest(scan: TurnScan) -> u64 {
     let next = std.num.min(scan.tail.next, scan.chord.behind.next)
     if scan.bend is .Some(b) { next = std.num.min(next, b.tail.next) }
     if scan.group is .Some(g) { next = std.num.min(next, g.tail.next) }
     next.saturating_sub(1)
 }
 
-priv fn TurnScan.read(mut scan: TurnScan, line: [Vertex], mut turns: Turns) -> bool {
+priv fn read_chord(mut scan: TurnScan, line: ScanLine, mut turns: Turns) -> bool {
     if scan.chord.s == 0.0 {
         if !start_chord(mut scan.chord, line, cuts_of(scan.spurs)) {
             scan.done = true
@@ -119,7 +134,7 @@ priv fn TurnScan.read(mut scan: TurnScan, line: [Vertex], mut turns: Turns) -> b
     true
 }
 
-priv fn TurnScan.take_bend(mut scan: TurnScan, total: f32, line: [Vertex], mut turns: Turns) {
+priv fn TurnScan.take_bend(mut scan: TurnScan, total: f32, line: ScanLine, mut turns: Turns) {
     let .Some(b) = scan.bend else { return }
     scan.bend = .None
     if b.peak < 20.0 { return }
@@ -135,11 +150,11 @@ priv fn TurnScan.take_bend(mut scan: TurnScan, total: f32, line: [Vertex], mut t
     scan.group = .Some(first_group(b, swung))
 }
 
-priv fn TurnScan.close_group(mut scan: TurnScan, line: [Vertex], mut turns: Turns) {
+priv fn TurnScan.close_group(mut scan: TurnScan, line: ScanLine, mut turns: Turns) {
     let .Some(g) = scan.group else { return }
     scan.group = .None
     let turn = close_turn(g, line, cuts_of(scan.spurs))
-    let listed = onto_course(scan.spurs, turn)
+    let listed = if line.placed { onto_course(scan.spurs, turn) } else { turn }
     if scan.from_mm > 0 && listed.start_mm <= scan.from_mm { return }
     // Crowding is measured before putting any omitted spur lengths back.
     if scan.last is .Some(prev) && prev.sparse && turn.sparse && prev.cornered && turn.cornered
@@ -158,17 +173,17 @@ priv struct Cursor {
     priv here: Point = .{},
 }
 
-priv fn Cursor.segment(c: Cursor, line: [Vertex], cuts: [Skip]) -> f32 {
-    if c.next >= line.len() { return 0.0 }
+priv fn Cursor.segment(c: Cursor, line: ScanLine, cuts: [Skip]) -> f32 {
+    if c.next >= line.count { return 0.0 }
     distance(scan_point(line, cuts, c.next - 1), scan_point(line, cuts, c.next))
 }
 
 // Each iteration either finishes the step or passes a vertex, even when
 // consecutive points coincide or an entire stretch was cut.
-priv fn walk_on(mut c: Cursor, line: [Vertex], cuts: [Skip], metres: f32) -> bool {
+priv fn walk_on(mut c: Cursor, line: ScanLine, cuts: [Skip], metres: f32) -> bool {
     let left = metres
     while left > 0.0 {
-        if c.next >= line.len() { return false }
+        if c.next >= line.count { return false }
         let to = scan_point(line, cuts, c.next)
         let step = distance(c.here, to)
         if step > left {
@@ -191,7 +206,7 @@ priv struct Chord {
     priv heading: Option<f32> = .None,
 }
 
-priv fn start_chord(mut c: Chord, line: [Vertex], cuts: [Skip]) -> bool {
+priv fn start_chord(mut c: Chord, line: ScanLine, cuts: [Skip]) -> bool {
     c.behind = .{ next: 1, here: scan_point(line, cuts, 0) }
     c.ahead = c.behind
     c.s = HALF_CHORD_M
@@ -200,10 +215,10 @@ priv fn start_chord(mut c: Chord, line: [Vertex], cuts: [Skip]) -> bool {
     true
 }
 
-priv fn advance_chord(mut c: Chord, line: [Vertex], cuts: [Skip]) -> bool {
+priv fn advance_chord(mut c: Chord, line: ScanLine, cuts: [Skip]) -> bool {
     // At Earth-scale coordinates a 2 m f32 step can round back to the
     // same point forever. Bound the walk by the placed line's length.
-    if c.s > line[line.len() - 1].along + CHORD_M || c.s + STEP_M == c.s { return false }
+    if c.s > scan_vertex(line, line.count - 1).along + CHORD_M || c.s + STEP_M == c.s { return false }
     if !walk_on(mut c.behind, line, cuts, STEP_M) || !walk_on(mut c.ahead, line, cuts, STEP_M) { return false }
     c.s += STEP_M
     true

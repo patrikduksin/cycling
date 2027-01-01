@@ -25,11 +25,11 @@ priv fn return_walk(tip: Tip) -> ReturnWalk {
 // Check every metre and every vertex. A sure return follows the outward
 // leg, then parts from it for 10 m. Track a looser return only to decide
 // whether a nearby spur has to stay uncut.
-priv fn return_stride(mut w: ReturnWalk, line: [Vertex], cuts: [Skip], out: WayOut) -> WalkResult {
+priv fn return_stride(mut w: ReturnWalk, line: ScanLine, cuts: [Skip], out: WayOut) -> WalkResult {
     let left = w.step_end_m - w.back_m
     let step = left
-    if w.back.next < line.len() {
-        let d = distance(w.back.here, line[w.back.next].at)
+    if w.back.next < line.count {
+        let d = distance(w.back.here, scan_vertex(line, w.back.next).at)
         if d > 0.0 && d < left { step = d }
     }
     if !walk_on(mut w.back, line, [], step) {
@@ -96,7 +96,7 @@ priv fn WayOut.legs(out: WayOut) -> Outbound {
     .{ next: out.trail.next, at: out.trail.here, m: out.trail_m }
 }
 
-priv fn Outbound.leg(mut it: Outbound, line: [Vertex], cuts: [Skip], tip: Cursor) -> Option<Leg> {
+priv fn Outbound.leg(mut it: Outbound, line: ScanLine, cuts: [Skip], tip: Cursor) -> Option<Leg> {
     if it.next > tip.next { return .None }
     let b = tip.here
     let cut: f32 = 0.0
@@ -122,7 +122,7 @@ priv fn Outbound.leg(mut it: Outbound, line: [Vertex], cuts: [Skip], tip: Cursor
     .Some(leg)
 }
 
-priv fn WayOut.nearest(out: WayOut, line: [Vertex], cuts: [Skip], p: Point) -> (f32, f32) {
+priv fn WayOut.nearest(out: WayOut, line: ScanLine, cuts: [Skip], p: Point) -> (f32, f32) {
     let best = std.f32.INFINITY
     let along = out.trail_m
     let legs = out.legs()
@@ -141,7 +141,7 @@ priv fn WayOut.nearest(out: WayOut, line: [Vertex], cuts: [Skip], p: Point) -> (
     (best, along)
 }
 
-priv fn WayOut.point(out: WayOut, line: [Vertex], cuts: [Skip], m: f32, by: f32) -> Point {
+priv fn WayOut.point(out: WayOut, line: ScanLine, cuts: [Skip], m: f32, by: f32) -> Point {
     let to = std.f32.INFINITY
     let legs = out.legs()
     while legs.leg(line, cuts, out.tip) is .Some(leg) {
@@ -162,7 +162,7 @@ priv fn WayOut.point(out: WayOut, line: [Vertex], cuts: [Skip], m: f32, by: f32)
 }
 
 // At several scales the spur must leave a distinct way in and way on.
-priv fn WayOut.sure(out: WayOut, line: [Vertex], cuts: [Skip], spur: Stretch) -> bool {
+priv fn WayOut.sure(out: WayOut, line: ScanLine, cuts: [Skip], spur: Stretch) -> bool {
     let base = out.point(line, cuts, spur.base_m, 0.0)
     let deepest: f32 = 0.0
     let legs = out.legs()

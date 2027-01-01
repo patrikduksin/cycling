@@ -50,8 +50,11 @@ priv fn credentials(text: str) -> Option<Network> {
 
 pub service Access {
     fn install(ssid: [u8], password: [u8], wpa3: bool) -> bool;
-    fn connect() -> bool;
-    fn address() -> bool;
+    fn connect(automatic: bool) -> bool;
+    fn address(ap: bool) -> Option<[u8; 4]>;
+    fn ap_mode() -> bool;
+    fn configure_ap(ssid: [u8], password: [u8]) -> bool;
+    fn restore() -> bool;
     fn forget() -> bool;
 }
 

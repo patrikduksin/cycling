@@ -34,7 +34,7 @@ priv fn pending(op: Operation) -> bool {
 }
 
 pub fn Client.busy(c: Client) -> bool {
-    pending(c.op) || c.temporary.is_some() || (c.state.link != .Address && c.active())
+    c.suspended || pending(c.op) || c.temporary.is_some() || (c.state.link != .Address && c.active())
 }
 
 priv fn Client.accept(mut c: Client) -> Option<u32> {
@@ -56,6 +56,7 @@ pub fn Client.phone_scan(mut c: Client, now: u64) -> Option<u32> needs { Radio, 
 pub fn Client.phone_configure(mut c: Client, now: u64, move saved: Option<Network>) -> Option<u32>
     needs { Radio, Access } {
     if c.busy() { return .None }
+    c.automatic = false
     c.saved = move saved
     c.op = if c.saved.is_some() { .Joining(now.saturating_add(JOIN_MS)) } else { .Forgetting }
     c.state.requested = false

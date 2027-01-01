@@ -1,10 +1,10 @@
 namespace vana.wifi
 
 @derive(Copy, Eq)
-pub enum Setup { Network, EventLoop, Listen, Init, Ram, Station, Interface, Handlers, Start }
+pub enum Setup { Network, EventLoop, Init, Ram, Station, Interface, Handlers, Listen, Start }
 
 @derive(Copy, Eq)
-pub enum Event { None, Started, Stopped, Done, Failed, Joined, Left(u8) }
+pub enum Event { None, Started, Stopped, Done, Failed, Joined, Left(u8), ApStarted, ApStopped }
 
 @derive(Copy, Eq)
 pub enum Start { Started, Busy, Failed }
@@ -31,20 +31,29 @@ priv enum Station {
     Setup(Setup), Starting, Ready, Scanning, Draining(u32), Cancelling(u64), Stopping,
 }
 
-priv fn ready(mut r: Station) -> Start needs { Radio } {
+// Register our listener after the SDK handlers so STOP includes netif teardown.
+priv fn prepare(mut r: Station) -> bool needs { Radio } {
     while r is .Setup(step) {
-        if !Radio.setup(step) { return .Failed }
+        if step == .Start { return true }
+        if !Radio.setup(step) { return false }
         r = match step {
             .Network => .Setup(.EventLoop),
-            .EventLoop => .Setup(.Listen),
-            .Listen => .Setup(.Init),
+            .EventLoop => .Setup(.Init),
             .Init => .Setup(.Ram),
             .Ram => .Setup(.Station),
             .Station => .Setup(.Interface),
             .Interface => .Setup(.Handlers),
-            .Handlers => .Setup(.Start),
-            .Start => .Starting,
+            .Handlers => .Setup(.Listen),
+            .Listen | .Start => .Setup(.Start),
         }
+    }
+    false
+}
+
+priv fn ready(mut r: Station) -> Start needs { Radio } {
+    if r is .Setup(_) {
+        if !prepare(mut r) || !Radio.setup(.Start) { return .Failed }
+        r = .Starting
     }
     if r is .Ready { .Started } else { .Busy }
 }

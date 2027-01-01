@@ -44,6 +44,9 @@ priv struct Driver {
     priv joins: u8 = 0,
     priv checked: u8 = 0,
     priv cleared: u8 = 0,
+    priv ap: bool = false,
+    priv ap_fails: bool = false,
+    priv restore_fails: bool = false,
     priv configured: bool = false,
     priv has_address: bool = false,
     priv signal: Option<i8> = .Some(-63),
@@ -84,7 +87,10 @@ priv layer Bench: Radio, Access, Control {
             let e = d.event
             d.event = .None
             if e is .Done || e is .Failed || e is .Stopped { d.pending = false }
-            if e is .Stopped { d.stopping = false; d.has_address = false }
+            if (e is .Stopped && !d.ap) || (e is .ApStopped && d.ap) {
+                d.stopping = false
+                d.has_address = false
+            }
             e
         }
     }
@@ -108,13 +114,13 @@ priv layer Bench: Radio, Access, Control {
     }
     fn install(ssid: [u8], password: [u8], wpa3: bool) -> bool {
         state.with { mut d =>
-            if d.pending || d.stopping || d.configured { d.overlap = true }
+            if d.ap || d.pending || d.stopping || d.configured { d.overlap = true }
             d.temporary = ssid == b"guest" && password == b"synthetic" && wpa3
             d.configured = d.temporary || (ssid == b"stored" && password == b"test-only" && !wpa3)
             d.configured && !d.install_fails
         }
     }
-    fn connect() -> bool {
+    fn connect(_automatic: bool) -> bool {
         state.with { mut d =>
             if !d.configured || d.pending || d.stopping { d.overlap = true }
             d.joins += 1
@@ -122,10 +128,29 @@ priv layer Bench: Radio, Access, Control {
         }
     }
     fn rssi() -> Option<i32> { state.with { mut d => d.signal.map { move dbm => dbm.to_i32() } } }
-    fn address() -> bool {
+    fn address(ap: bool) -> Option<[u8; 4]> {
         state.with { mut d =>
             d.checked += 1
-            d.has_address
+            if !d.has_address || ap != d.ap { return .None }
+            if ap { .Some([192, 168, 4, 1]) } else { .Some([10, 0, 0, 2]) }
+        }
+    }
+    fn ap_mode() -> bool {
+        state.with { mut d =>
+            if d.pending || d.stopping || d.configured || d.ap { d.overlap = true }
+            d.ap = true
+            true
+        }
+    }
+    fn configure_ap(ssid: [u8], password: [u8]) -> bool {
+        state.with { mut d => d.ap && !d.ap_fails && ssid == b"session" && password == b"one-time" }
+    }
+    fn restore() -> bool {
+        state.with { mut d =>
+            if !d.ap || d.stopping { d.overlap = true }
+            if d.restore_fails { return false }
+            d.ap = false
+            true
         }
     }
     fn forget() -> bool {
@@ -190,7 +215,7 @@ test "only explicit discovery initializes the station, retry resumes at the fail
         Control.set(d)
         assert s.command("WIFI SCAN", 5001).status == "OK"
         let setup = Control.snapshot()
-        let expected: [Setup; 10] = [.Network, .EventLoop, .Listen, .Init, .Ram, .Ram, .Station, .Interface, .Handlers, .Start]
+        let expected: [Setup; 10] = [.Network, .EventLoop, .Init, .Ram, .Ram, .Station, .Interface, .Handlers, .Listen, .Start]
         assert setup.steps == expected.len()
         for i in 0..setup.steps { assert setup.setup[i] == expected[i] }
         assert s.command("WIFI SCAN", 5002).status == "BUSY"

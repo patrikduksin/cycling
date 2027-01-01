@@ -2,13 +2,15 @@ namespace c606
 
 priv extern service Wifi {
     fn network() -> i32 = "esp_netif_init"
-    fn interface() -> i32 = "board_wifi_interface"
+    fn interface(ap: u8) -> i32 = "board_wifi_interface"
     fn handlers() -> i32 = "esp_wifi_set_default_wifi_sta_handlers"
     fn install(ssid: [u8], password: [u8], wpa3: u8) -> i32 = "board_wifi_install"
     fn connect() -> i32 = "esp_wifi_connect"
-    fn address() -> i32 = "board_wifi_address"
+    fn address(ap: u8, mut out: [u8]) -> i32 = "board_wifi_address"
+    fn ap_mode() -> i32 = "board_wifi_ap_mode"
+    fn configure_ap(ssid: [u8], password: [u8], channel: u8, clients: u8) -> i32 = "board_wifi_configure_ap"
     fn rssi(mut dbm: i32) -> i32 = "board_wifi_rssi"
-    fn forget() -> i32 = "board_wifi_forget"
+    fn forget(ap: u8) -> i32 = "board_wifi_forget"
     fn create_loop() -> i32 = "board_wifi_loop"
     fn listen() -> i32 = "board_wifi_listen"
     fn init() -> i32 = "board_wifi_init"
@@ -28,13 +30,21 @@ priv layer WifiStation: vana.wifi.Radio, vana.wifi.Access needs { Wifi } {
     fn install(ssid: [u8], password: [u8], wpa3: bool) -> bool {
         Wifi.install(ssid, password, if wpa3 { 1 } else { 0 }) == 0
     }
-    fn connect() -> bool { Wifi.connect() == 0 }
-    fn address() -> bool { Wifi.address() == 1 }
+    fn connect(_automatic: bool) -> bool { Wifi.connect() == 0 }
+    fn address(ap: bool) -> Option<[u8; 4]> {
+        let ip: [u8; 4] = [0; 4]
+        if Wifi.address(if ap { 1 } else { 0 }, mut ip) == 1 { .Some(ip) } else { .None }
+    }
+    fn ap_mode() -> bool { Wifi.interface(1) == 0 && Wifi.ap_mode() == 0 }
+    fn configure_ap(ssid: [u8], password: [u8]) -> bool {
+        Wifi.configure_ap(ssid, password, 6, 4) == 0
+    }
+    fn restore() -> bool { Wifi.forget(1) == 0 && Wifi.station() == 0 }
     fn rssi() -> Option<i32> {
         let dbm: i32 = 0
         if Wifi.rssi(mut dbm) == 0 { .Some(dbm) } else { .None }
     }
-    fn forget() -> bool { Wifi.forget() == 0 }
+    fn forget() -> bool { Wifi.forget(0) == 0 }
     fn setup(step: vana.wifi.Setup) -> bool {
         match step {
             .Network => Wifi.network() == 0,
@@ -43,7 +53,7 @@ priv layer WifiStation: vana.wifi.Radio, vana.wifi.Access needs { Wifi } {
             .Init => Wifi.init() == 0,
             .Ram => Wifi.ram() == 0,
             .Station => Wifi.station() == 0,
-            .Interface => Wifi.interface() == 0,
+            .Interface => Wifi.interface(0) == 0,
             .Handlers => Wifi.handlers() == 0,
             .Start => Wifi.start() == 0,
         }
@@ -70,6 +80,8 @@ priv layer WifiStation: vana.wifi.Radio, vana.wifi.Access needs { Wifi } {
 }
 
 priv fn wifi_event(bits: u32) -> vana.wifi.Event {
+    if bits & 128 != 0 { return .ApStopped }
+    if bits & 64 != 0 { return .ApStarted }
     if bits & 2 != 0 { return .Stopped }
     if bits & 32 != 0 { return .Left(((bits >> 8) & 255).to_u8()) }
     if bits & 16 != 0 { return .Joined }
@@ -89,6 +101,7 @@ priv fn wifi_auth(mode: u32) -> vana.wifi.Auth {
 }
 
 test "station loss supersedes completion and SDK authentication modes keep their summary buckets" {
+    assert wifi_event(64 | 32) == .ApStarted && wifi_event(128 | 64) == .ApStopped
     assert wifi_event(1) == .Started && wifi_event(4) == .Done
     assert wifi_event(8) == .Failed && wifi_event(6) == .Stopped
     assert wifi_event(16) == .Joined && wifi_event((201 << 8) | 48) == .Left(201)

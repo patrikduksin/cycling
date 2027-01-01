@@ -24,6 +24,11 @@ pub struct Client {
     priv seq: u32 = 0,
     priv rssi: Option<i32> = .None,
     priv installed: bool = false,
+    priv automatic: bool = false,
+    priv suspended: bool = false,
+    priv ipv4: Option<[u8; 4]> = .None,
+    priv ap: Ap = .Off,
+    priv session: u64 = 0,
     priv due: u64 = 0,
     priv inspect_at: u64 = 0,
 }
@@ -33,7 +38,8 @@ pub fn Client.new(move saved: Option<Network> = .None) -> Client { Client { save
 pub fn Client.status(c: Client) -> Connection { c.state }
 
 pub fn Client.active(c: Client) -> bool {
-    c.state.link != .Idle || scan_active(c.scan) || !(c.scan.station is .Ready || c.scan.station is .Setup(_))
+    !(c.ap is .Off) || c.state.link != .Idle || scan_active(c.scan) ||
+        !(c.scan.station is .Ready || c.scan.station is .Setup(_))
 }
 
 priv fn retry_ms(failures: u8) -> u64 {
@@ -92,7 +98,7 @@ priv fn Client.dial(mut c: Client, now: u64) needs { Radio, Access } {
         install(network)
     } else { false }
     if !ok { end_link(mut c, .Configure, now) }
-    else if !Access.connect() { end_link(mut c, .Connect, now) }
+    else if !Access.connect(c.automatic) { end_link(mut c, .Connect, now) }
     else {
         c.state.link = .Associating
         c.due = now.saturating_add(20000)
@@ -110,7 +116,23 @@ priv fn begin_link(mut c: Client, now: u64) needs { Radio, Access } {
     }
 }
 
-pub fn Client.poll(mut c: Client, now: u64) needs { Radio, Access } {
+priv fn request_link(mut c: Client, now: u64, automatic: bool) needs { Radio, Access } {
+    c.automatic = automatic
+    c.state = Connection { requested: true }
+    c.op = .Complete
+    begin_link(mut c, now)
+}
+
+/// Call once at ride boot or after suspend. The foreground loop drives poll.
+pub fn Client.connect_saved(mut c: Client, now: u64) -> bool needs { Radio, Access } {
+    if c.active() { return false }
+    c.suspended = false
+    if c.saved.is_none() { return false }
+    request_link(mut c, now, true)
+    true
+}
+
+priv fn poll_station(mut c: Client, now: u64) needs { Radio, Access } {
     if c.state.link == .Idle {
         if !scan_active(c.scan) && (c.scan.station is .Starting || c.scan.station is .Stopping) {
             let _ = settle(mut c.scan.station, now, Radio.event())
@@ -169,7 +191,8 @@ pub fn Client.poll(mut c: Client, now: u64) needs { Radio, Access } {
             if event is .Left(_) { end_link(mut c, .Lost, now); return }
             if c.state.link == .Dhcp && now >= c.due { end_link(mut c, .Address, now); return }
             if now >= c.inspect_at {
-                if Access.address() {
+                c.ipv4 = Access.address(false)
+                if c.ipv4.is_some() {
                     if c.op is .Joining(_) { c.op = .Complete }
                     c.rssi = Radio.rssi()
                     c.state.link = .Address
@@ -197,8 +220,9 @@ priv fn Client.reply(c: Client, status: str) -> vana.console.Reply {
 }
 
 pub fn Client.command(mut c: Client, text: str, now: u64) -> vana.console.Reply needs { Radio, Access } {
+    if text == "WIFI" || text == "WIFI STATUS" { return c.reply("OK") }
+    if c.suspended || !(c.ap is .Off) { return c.reply("BUSY") }
     match text {
-        "WIFI" | "WIFI STATUS" => return c.reply("OK"),
         "WIFI SCAN" | "WIFI CANCEL" => {
             if c.state.link != .Idle { return c.reply("BUSY") }
             let reply = c.scan.command(text, now)
@@ -223,9 +247,7 @@ pub fn Client.command(mut c: Client, text: str, now: u64) -> vana.console.Reply 
                 c.temporary = credentials(fields)
                 if c.temporary.is_none() { return c.reply("INVALID") }
             } else if c.saved.is_none() { return c.reply("UNCONFIGURED") }
-            c.state = Connection { requested: true }
-            c.op = .Complete
-            begin_link(mut c, now)
+            request_link(mut c, now, false)
         },
     }
     c.reply(if c.state.link == .Blocked || c.state.link == .Retrying { "ERROR" } else { "OK" })

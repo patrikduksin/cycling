@@ -1,0 +1,184 @@
+namespace vana.wifi
+
+priv fn open_ap(mut c: Client, now: u64) -> u64 needs { Radio, Access, Control } {
+    let assert .Some(id) = c.start_ap(now, "session", "one-time")
+    if c.status().link == .Stopping { Control.send(.Stopped, 0) }
+    c.poll(now + 1)
+    let d = Control.snapshot()
+    assert d.ap && !d.overlap && !d.configured
+    d.has_address = true
+    Control.set(d)
+    Control.send(.ApStarted, 0)
+    c.poll(now + 2)
+    assert c.ap_state() == .Up && c.ap_ipv4(id) == .Some([192, 168, 4, 1])
+    id
+}
+
+test "only the current AP session can release the radio and expose an address" {
+    provide { Bench } {
+        let c = Client.new()
+        assert !c.connect_saved(0) && Control.snapshot().steps == 0
+        assert c.start_ap(0, "", "one-time").is_none()
+        assert c.start_ap(0, "session", "short").is_none()
+        assert c.start_ap(0, "session", b"pass\x00word").is_none()
+        assert !c.active() && Control.snapshot().steps == 0
+        let first = open_ap(mut c, 0)
+        assert c.active() && c.busy() && c.station_ipv4().is_none()
+        assert c.start_ap(3, "session", "one-time").is_none()
+        assert c.phone_scan(3).is_none() && c.phone_configure(3, home()).is_none()
+        for command in ["WIFI CONNECT", "WIFI DISCONNECT", "WIFI SCAN", "WIFI CANCEL", TEMPORARY] {
+            assert c.command(command, 3).status == "BUSY"
+        }
+        for out in [c.phone_status(), c.command("WIFI STATUS", 3).data] {
+            assert !out.contains("session") && !out.contains("one-time")
+        }
+        assert c.stop_ap(4, first) && c.stop_ap(4, first)
+        assert c.ap_state() == .Stopping && c.ap_ipv4(first).is_none()
+        Control.send(.Stopped, 0)
+        c.poll(5)
+        assert c.active() && c.ap_state() == .Stopping
+        Control.send(.ApStopped, 0)
+        c.poll(6)
+        assert !c.active() && !Control.snapshot().ap
+        let second = open_ap(mut c, 7)
+        assert !c.stop_ap(10, first) && c.ap_ipv4(first).is_none()
+        assert c.ap_ipv4(second).is_some()
+        Control.send(.ApStopped, 0)
+        c.poll(11)
+        assert c.ap_state() == .Failed && c.ap_ipv4(second).is_none()
+        assert c.stop_ap(12, second) && !c.active()
+    }
+}
+
+test "AP handoff keeps the original join and refuses to replace a pending scan or phone operation" {
+    provide { Bench } {
+        let c = stored()
+        assert c.command(TEMPORARY, 0).status == "OK"
+        Control.send(.Started, 0)
+        c.poll(1)
+        let id = open_ap(mut c, 2)
+        assert c.stop_ap(5, id)
+        Control.send(.ApStopped, 0)
+        c.poll(6)
+        Control.send(.Started, 0)
+        c.poll(7)
+        let d = Control.snapshot()
+        assert d.temporary && d.joins == 2 && !d.overlap
+        assert c.station_ipv4().is_none() && c.ap_ipv4(id).is_none()
+    }
+    provide { Bench } {
+        let c = linked()
+        assert c.phone_scan(4).is_some()
+        assert c.start_ap(5, "session", "one-time").is_none()
+        Control.send(.Done, 1)
+        c.poll(6)
+        assert c.phone_configure(7, home()).is_some()
+        assert c.start_ap(8, "session", "one-time").is_none()
+        assert c.suspend(9)
+        Control.send(.Stopped, 0)
+        c.poll(10)
+        assert !c.active() && Control.snapshot().joins == 1
+        assert c.phone_scan(11).is_none() && !c.phone_status().contains("\"pending\":true")
+    }
+}
+
+test "suspend cancels passive discovery and a pending handoff without starting a new role" {
+    provide { Bench } {
+        let c = stored()
+        assert c.command("WIFI SCAN", 0).status == "OK"
+        Control.send(.Started, 0)
+        c.poll(1)
+        assert c.start_ap(2, "session", "one-time").is_none()
+        assert c.suspend(3) && c.active()
+        Control.send(.Done, 2)
+        c.poll(4)
+        assert c.active() && !c.connect_saved(5)
+        Control.send(.Stopped, 0)
+        c.poll(6)
+        assert !c.active() && c.start_ap(7, "session", "one-time").is_none()
+        assert c.command("WIFI SCAN", 7).status == "BUSY"
+        assert c.connect_saved(8)
+        let assert .Some(id) = c.start_ap(9, "session", "one-time")
+        assert c.suspend(10)
+        Control.send(.Stopped, 0)
+        c.poll(11)
+        assert !c.active() && !Control.snapshot().ap && c.ap_ipv4(id).is_none()
+    }
+}
+
+test "failed configuration and uncertain AP teardown keep station addresses private" {
+    provide { Bench } {
+        let c = linked()
+        let d = Control.snapshot()
+        d.ap_fails = true
+        Control.set(d)
+        let assert .Some(id) = c.start_ap(4, "session", "one-time")
+        Control.send(.Stopped, 0)
+        c.poll(5)
+        assert c.ap_state() == .Failed && !Control.snapshot().ap
+        assert c.station_ipv4().is_none() && c.ap_ipv4(id).is_none()
+        assert c.stop_ap(6, id) && c.status().link == .Starting
+    }
+    provide { Bench } {
+        let c = linked()
+        let id = open_ap(mut c, 4)
+        let d = Control.snapshot()
+        d.stop_fails = true
+        Control.set(d)
+        assert !c.stop_ap(7, id) && c.ap_state() == .Failed
+        assert c.ap_ipv4(id).is_none() && c.station_ipv4().is_none()
+        d.stop_fails = false
+        d.restore_fails = true
+        Control.set(d)
+        assert c.stop_ap(8, id)
+        Control.send(.ApStopped, 0)
+        c.poll(9)
+        assert c.ap_state() == .Failed && c.busy() && !c.stop_ap(10, id)
+        d = Control.snapshot()
+        assert d.joins == 1 && !d.overlap
+        d.restore_fails = false
+        Control.set(d)
+        assert c.stop_ap(11, id)
+        assert c.status().link == .Starting && c.station_ipv4().is_none()
+    }
+}
+
+test "the AP needs its own start event and a live address and waits for stop on failure" {
+    provide { Bench } {
+        let c = Client.new()
+        let assert .Some(id) = c.start_ap(0, "session", "one-time")
+        c.poll(1)
+        Control.send(.ApStarted, 0)
+        c.poll(2)
+        assert c.ap_state() == .Starting && c.ap_ipv4(id).is_none()
+        let d = Control.snapshot()
+        d.has_address = true
+        Control.set(d)
+        c.poll(3)
+        assert c.ap_ipv4(id).is_some()
+        d.has_address = false
+        Control.set(d)
+        c.poll(1003)
+        assert c.ap_ipv4(id).is_none() && c.ap_state() == .Failed
+        assert c.stop_ap(1004, id)
+        Control.send(.ApStopped, 0)
+        c.poll(1005)
+        assert !c.active()
+    }
+    provide { Bench } {
+        let c = Client.new()
+        let assert .Some(id) = c.start_ap(0, "session", "one-time")
+        c.poll(1)
+        Control.send(.Started, 0)
+        c.poll(2001)
+        assert c.ap_state() == .Failed && c.stop_ap(2002, id)
+        Control.send(.ApStarted, 0)
+        c.poll(7001)
+        assert c.ap_state() == .Failed && c.ap_ipv4(id).is_none()
+        assert c.command("WIFI SCAN", 7002).status == "BUSY"
+        assert c.stop_ap(7003, id)
+        Control.send(.ApStopped, 0)
+        c.poll(7004)
+        assert !c.active() && !Control.snapshot().overlap
+    }
+}

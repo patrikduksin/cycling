@@ -1,0 +1,112 @@
+namespace vana.terrain
+
+priv const KEY: TileKey = TileKey { row: 1, col: 2 }
+
+/// One edge with a single interior point, encoded with Python struct and zlib.
+priv const ROAD: [u8; 74] = [
+    86, 84, 1, 0, 1, 0, 2, 0, 2, 0, 1, 0, 1, 0, 0, 0,
+    154, 106, 1, 0, 0, 0, 0, 0, 192, 74, 229, 149, 0, 0, 0, 0,
+    0, 0, 1, 0, 208, 7, 0, 0, 9, 61, 15, 0, 172, 13, 1, 0,
+    0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 3, 5,
+    65, 1, 0, 0, 88, 27, 100, 0, 184, 11,
+]
+
+priv fn seal_header(mut b: [u8]) {
+    let crc = std.hash.crc32(b[..508])
+    std.bytes.store_u32_le_slice(mut b, 508, crc)
+}
+
+priv fn sector() -> [u8; 512] {
+    let b: [u8; 512] = [0; 512]
+    for i in 0..12 { b[i] = b"VANA-TERRAIN"[i] }
+    b[16] = 3
+    b[18] = 1
+    std.bytes.store_u32_le_slice(mut b, 20, 15625)
+    std.bytes.store_u32_le_slice(mut b, 24, (-33406250i32).to_u32())
+    std.bytes.store_u32_le_slice(mut b, 28, (-70484375i32).to_u32())
+    b[32] = 2
+    b[34] = 3
+    std.bytes.store_u32_le_slice(mut b, 36, 512)
+    std.bytes.store_u32_le_slice(mut b, 40, 560)
+    std.bytes.store_u32_le_slice(mut b, 44, 634)
+    b[48] = 1
+    seal_header(mut b)
+    b
+}
+
+test "terrain grid includes its south and west edges and locates the last tile" {
+    let assert .Ok(h) = try Header.parse(sector())
+    assert h.key(h.south, h.west) == h.checked(0, 0)
+    assert h.key(h.south - 1, h.west) is .None
+    assert h.key(h.south, h.west - 1) is .None
+    assert h.key(h.south + 31250, h.west) is .None
+    assert h.key(std.i32.MAX, std.i32.MIN) is .None
+    let assert .Some(origin) = h.origin(KEY)
+    let (lat, lon) = origin
+    assert lat == -33390625 && lon == -70453125 && h.key(lat, lon) == .Some(KEY)
+    assert h.entry(KEY) == .Some(552)
+    assert h.entry(TileKey { row: 0, col: 3 }) is .None
+    assert (try h.locate([0; 8])) == .Ok(.None)
+    assert (try h.locate([48, 2, 0, 0, 74, 0, 0, 0])) == .Ok(.Some(Location { offset: 560, length: 74 }))
+    assert (try h.locate([0; 7])) == .Err(.Corrupt)
+    assert (try h.locate([47, 2, 0, 0, 74, 0, 0, 0])) == .Err(.Corrupt)
+    assert (try h.locate([255, 255, 255, 255, 74, 0, 0, 0])) == .Err(.Corrupt)
+}
+
+test "terrain rejects short, corrupt, foreign and impossible grids" {
+    let b = sector()
+    assert (try Header.parse(b[..511])) == .Err(.Corrupt)
+    b[16] = 2
+    assert (try Header.parse(b)) == .Err(.Corrupt)
+    seal_header(mut b)
+    assert (try Header.parse(b)) == .Err(.Unsupported)
+    for at in [20u64, 24, 32, 36, 40, 44] {
+        let bad = sector()
+        std.bytes.store_u32_le_slice(mut bad, at, if at == 24 { 360000000 } else { 0 })
+        seal_header(mut bad)
+        assert (try Header.parse(bad)) == .Err(.Unsupported)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_road(b: [u8]) {
+    let assert .Ok(t) = try Tile.parse(b, KEY, 15625)
+    assert t.id.key == KEY && t.id.edges == 1 && t.nodes == 2 && t.lon_um == 92826
+    let assert .Some(e) = t.edge(b, 0)
+    assert e.class == SECONDARY && e.group == 321 && e.points() == 3
+    assert e.has(ONEWAY) && e.has(UNPAVED) && !e.has(LINK)
+    assert t.point(b, e, 0) == t.node(b, 0)
+    let assert .Some(p) = t.point(b, e, 1)
+    assert p.x == 7000 && p.y == 100 && p.z_dm() == 1000
+    assert t.point(b, e, 2) == .Some(Node { x: 15625, y: 15, z: 3500 })
+    assert t.node_at(b, 15625, 15) == .Some(1)
+    assert t.node_at(b, 1, 1) is .None
+    assert t.incident(b, 1) == .Some((1, 2))
+    assert t.adjacency(b, 0) == .Some((0, false))
+    assert t.adjacency(b, 1) == .Some((0, true))
+    assert t.node(b, 2) is .None && t.edge(b, 1) is .None
+    assert t.adjacency(b, std.u64.MAX) is .None && t.point(b, e, std.u64.MAX) is .None
+    assert t.point(b[..32], e, 1) is .None && t.node_at(b[..32], 0, 1) is .None
+}
+
+test "terrain queries a road shape and both directions without allocating" {
+    read_road(ROAD)
+}
+
+test "terrain checks the tile identity, CRC and internal indices independently" {
+    for n in 0..ROAD.len() {
+        assert (try Tile.parse(ROAD[..n], KEY, 15625)) == .Err(.Corrupt)
+    }
+    assert (try Tile.parse(ROAD, TileKey { row: 0, col: 2 }, 15625)) == .Err(.Corrupt)
+    let b = ROAD
+    b[64] = 0
+    assert (try Tile.parse(b, KEY, 15625)) == .Err(.Corrupt)
+    for at in [8u64, 12, 32, 46, 48, 52, 56, 60, 68] {
+        let bad = ROAD
+        std.bytes.store_u32_le_slice(mut bad, at, std.u32.MAX)
+        std.bytes.store_u32_le_slice(mut bad, 24, 0)
+        let crc = std.hash.crc32(bad)
+        std.bytes.store_u32_le_slice(mut bad, 24, crc)
+        assert (try Tile.parse(bad, KEY, 15625)) == .Err(.Corrupt)
+    }
+}

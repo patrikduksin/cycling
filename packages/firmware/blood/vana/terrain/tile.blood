@@ -1,0 +1,182 @@
+/// VT v1 road graph. A cache entry keeps the checked metadata and the
+/// unchanged bytes together. Queries read records directly from that slice.
+namespace vana.terrain
+
+pub const MAX_TILE_BYTES: u64 = 48 * 1024
+priv const TILE_HEADER: u64 = 32
+priv const NODE_BYTES: u64 = 8
+priv const EDGE_BYTES: u64 = 16
+priv const VERTEX_BYTES: u64 = 6
+
+pub const TRUNK: u8 = 1
+pub const PRIMARY: u8 = 2
+pub const SECONDARY: u8 = 3
+pub const TERTIARY: u8 = 4
+pub const UNCLASSIFIED: u8 = 5
+pub const RESIDENTIAL: u8 = 6
+pub const SERVICE: u8 = 7
+pub const TRACK: u8 = 8
+pub const CYCLEWAY: u8 = 9
+pub const PATH: u8 = 10
+
+pub const ONEWAY: u8 = 1
+pub const LINK: u8 = 2
+pub const UNPAVED: u8 = 4
+pub const ROUNDABOUT: u8 = 8
+pub const BRIDGE: u8 = 16
+pub const TUNNEL: u8 = 32
+
+@derive(Copy, Eq)
+pub struct Node { pub x: u16, pub y: u16, pub z: u16 }
+
+pub fn Node.z_dm(n: Node) -> i32 { n.z.to_i32() * 2 - 5000 }
+
+@derive(Copy, Eq)
+pub struct Edge {
+    pub from: u16,
+    pub to: u16,
+    pub first_vertex: u32,
+    pub vertices: u16,
+    pub class: u8,
+    pub flags: u8,
+    pub group: u16,
+}
+
+pub fn Edge.has(e: Edge, flag: u8) -> bool { (e.flags & flag) != 0 }
+pub fn Edge.points(e: Edge) -> u64 { e.vertices.to_u64() + 2 }
+
+/// Edge numbers are local to one version of a tile.
+@derive(Copy, Eq, Hash)
+pub struct TileId { pub key: TileKey, pub crc: u32, pub edges: u16 }
+
+@derive(Copy, Eq)
+pub struct Tile {
+    pub id: TileId,
+    pub lon_um: u32,
+    pub nodes: u16,
+    priv vertices: u32,
+}
+
+priv fn Tile.adj_base(t: Tile) -> u64 { TILE_HEADER + t.nodes.to_u64() * NODE_BYTES }
+priv fn Tile.edge_base(t: Tile) -> u64 { t.adj_base() + 4 * t.id.edges.to_u64() }
+priv fn Tile.vertex_base(t: Tile) -> u64 { t.edge_base() + EDGE_BYTES * t.id.edges.to_u64() }
+pub fn Tile.length(t: Tile) -> u64 { t.vertex_base() + VERTEX_BYTES * t.vertices.to_u64() }
+
+pub fn Tile.parse(bytes: [u8], key: TileKey, size: u32) -> Tile fails { CodecError } {
+    if bytes.len() < TILE_HEADER || bytes.len() > MAX_TILE_BYTES || bytes[..2] != b"VT"
+        || bytes[2] != 1 || std.bytes.load_u16_le(bytes, 4) != key.row
+        || std.bytes.load_u16_le(bytes, 6) != key.col { fail .Corrupt }
+    let crc = std.bytes.load_u32_le(bytes, 24)
+    let t = Tile {
+        id: TileId { key, crc, edges: std.bytes.load_u16_le(bytes, 10) },
+        nodes: std.bytes.load_u16_le(bytes, 8),
+        vertices: std.bytes.load_u32_le(bytes, 12),
+        lon_um: std.bytes.load_u32_le(bytes, 16),
+    }
+    if t.length() != bytes.len() || t.lon_um == 0 || size == 0 || size > 65535 { fail .Corrupt }
+    let zero: [u8; 4] = [0; 4]
+    let prefix = std.hash.crc32_from(std.hash.crc32(bytes[..24]), zero)
+    if std.hash.crc32_from(prefix, bytes[28..]) != crc { fail .Corrupt }
+
+    let previous: u32 = 0
+    for i in 0..t.nodes.to_u64() {
+        let n = coordinates(bytes, TILE_HEADER + i * NODE_BYTES)
+        if n.x.to_u32() > size || n.y.to_u32() > size || (i > 0 && n.order() < previous) {
+            fail .Corrupt
+        }
+        previous = n.order()
+        let .Some(range) = t.incident(bytes, i.to_u16()) else { fail .Corrupt }
+        let (start, end) = range
+        if i == 0 && start != 0 { fail .Corrupt }
+        for j in start..end {
+            let .Some(entry) = t.adjacency(bytes, j) else { fail .Corrupt }
+            let (edge, ends_here) = entry
+            let at = t.edge_base() + edge.to_u64() * EDGE_BYTES
+            let endpoint = if ends_here { at + 2 } else { at }
+            if std.bytes.load_u16_le(bytes, endpoint).to_u64() != i { fail .Corrupt }
+        }
+    }
+    for i in 0..t.id.edges.to_u64() {
+        let .Some(e) = t.edge(bytes, i.to_u16()) else { fail .Corrupt }
+        if e.from >= t.nodes || e.to >= t.nodes
+            || e.first_vertex.to_u64() + e.vertices.to_u64() > t.vertices.to_u64() { fail .Corrupt }
+    }
+    for i in 0..t.vertices.to_u64() {
+        let p = coordinates(bytes, t.vertex_base() + i * VERTEX_BYTES)
+        if p.x.to_u32() > size || p.y.to_u32() > size { fail .Corrupt }
+    }
+    t
+}
+
+priv fn coordinates(bytes: [u8], at: u64) -> Node {
+    Node {
+        x: std.bytes.load_u16_le(bytes, at),
+        y: std.bytes.load_u16_le(bytes, at + 2),
+        z: std.bytes.load_u16_le(bytes, at + 4),
+    }
+}
+
+pub fn Tile.node(t: Tile, bytes: [u8], index: u16) -> Option<Node> {
+    if index >= t.nodes || bytes.len() != t.length() { return .None }
+    .Some(coordinates(bytes, TILE_HEADER + index.to_u64() * NODE_BYTES))
+}
+
+priv fn Node.order(n: Node) -> u32 { (n.y.to_u32() << 16) | n.x.to_u32() }
+
+/// Find the matching portal on a neighbouring tile.
+pub fn Tile.node_at(t: Tile, bytes: [u8], x: u16, y: u16) -> Option<u16> {
+    if bytes.len() != t.length() { return .None }
+    let target = Node { x, y, z: 0 }.order()
+    let low: u64 = 0
+    let high = t.nodes.to_u64()
+    while low < high {
+        let mid = (low + high) / 2
+        let key = coordinates(bytes, TILE_HEADER + mid * NODE_BYTES).order()
+        if key == target { return .Some(mid.to_u16()) }
+        if key < target { low = mid + 1 } else { high = mid }
+    }
+    .None
+}
+
+/// Half-open range of adjacency entries for this node.
+pub fn Tile.incident(t: Tile, bytes: [u8], node: u16) -> Option<(u64, u64)> {
+    if node >= t.nodes || bytes.len() != t.length() { return .None }
+    let at = TILE_HEADER + node.to_u64() * NODE_BYTES + 6
+    let start = std.bytes.load_u16_le(bytes, at).to_u64()
+    let count = t.id.edges.to_u64() * 2
+    let end = if node + 1 == t.nodes { count } else { std.bytes.load_u16_le(bytes, at + NODE_BYTES).to_u64() }
+    if start > end || end > count { return .None }
+    .Some((start, end))
+}
+
+/// Edge number and whether the edge ends at the incident node.
+pub fn Tile.adjacency(t: Tile, bytes: [u8], index: u64) -> Option<(u16, bool)> {
+    if index >= 2 * t.id.edges.to_u64() || bytes.len() != t.length() { return .None }
+    let entry = std.bytes.load_u16_le(bytes, t.adj_base() + 2 * index)
+    if entry >> 1 >= t.id.edges { return .None }
+    .Some((entry >> 1, (entry & 1) != 0))
+}
+
+pub fn Tile.edge(t: Tile, bytes: [u8], index: u16) -> Option<Edge> {
+    if index >= t.id.edges || bytes.len() != t.length() { return .None }
+    let at = t.edge_base() + index.to_u64() * EDGE_BYTES
+    .Some(Edge {
+        from: std.bytes.load_u16_le(bytes, at),
+        to: std.bytes.load_u16_le(bytes, at + 2),
+        first_vertex: std.bytes.load_u32_le(bytes, at + 4),
+        vertices: std.bytes.load_u16_le(bytes, at + 8),
+        class: bytes[at + 10],
+        flags: bytes[at + 11],
+        group: std.bytes.load_u16_le(bytes, at + 12),
+    })
+}
+
+/// Walk the shape in edge order with 0..edge.points(), including both ends.
+pub fn Tile.point(t: Tile, bytes: [u8], edge: Edge, index: u64) -> Option<Node> {
+    if index == 0 { return t.node(bytes, edge.from) }
+    if index == edge.points() - 1 { return t.node(bytes, edge.to) }
+    if index >= edge.points() || bytes.len() != t.length() { return .None }
+    let vertex = edge.first_vertex.to_u64() + index - 1
+    if vertex >= t.vertices.to_u64() { return .None }
+    .Some(coordinates(bytes, t.vertex_base() + vertex * VERTEX_BYTES))
+}

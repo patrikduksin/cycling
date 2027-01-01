@@ -23,6 +23,8 @@ pub struct Status {
 }
 
 pub struct Link {
+    pub sound: vana.sound.Player = vana.sound.Player.new(),
+    priv sounding: Option<vana.sound.Command> = .None,
     priv saved: Saved,
     priv bytes: [u8; 256] = [0; 256],
     priv used: u64 = 0,
@@ -82,6 +84,24 @@ priv fn Link.waiting_for_frame(link: Link, now: u64, overdue_ms: u64) -> bool {
 
 /// Drain RX first. A returned command is consumed even if the caller loses it.
 pub fn Link.poll(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
+    link.sound.tick(now_ms)
+    if link.sounding.is_some() || link.rx.pending.is_some() || link.rx.scan.phase is .Pending
+        || link.rx.status.gnss is .Pending || link.rx.status.power is .Pending { return .None }
+    if link.control(now_ms) is .Some(bytes) { return .Some(bytes) }
+    if link.used != 0 { return .None }
+    let .Some(command) = link.sound.poll(now_ms) else { return .None }
+    link.sounding = .Some(command)
+    let id: u8 = match command {
+        .Play(pattern) => pattern.id,
+        .Stop => 19,
+    }
+    let bytes: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 1, id, 0, 0, 0, 0, 0, 0, 0]
+    let crc = crc16(bytes[0..14])
+    std.bytes.store_u16_le_slice(mut bytes, 14, crc)
+    .Some(bytes)
+}
+
+priv fn Link.control(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
     expire(mut link.rx, now_ms)
     if link.rx.status.gnss is .Idle {
         link.rx.status.gnss = .Pending
@@ -91,7 +111,7 @@ pub fn Link.poll(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
         link.rx.scan.phase = .Pending
         return .Some(SCAN)
     }
-    if link.used == 0 && link.rx.pending.is_none() && radio_ready(link.status()) {
+    if link.used == 0 && radio_ready(link.status()) {
         for i in 0..link.rx.channels.len() {
             if link.rx.channels[i].poll(now_ms) is .Some(bytes) {
                 link.rx.pending = .Some(i)
@@ -99,7 +119,7 @@ pub fn Link.poll(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
             }
         }
     }
-    if link.rx.status.gnss is .Pending || !(link.rx.status.power is .Probing) { return .None }
+    if !(link.rx.status.power is .Probing) { return .None }
     let span = PROBE_MS[link.rx.status.retries.to_u64()]
     let elapsed = now_ms.saturating_sub(link.rx.since)
     if elapsed < span || link.waiting_for_frame(now_ms, elapsed - span) { return .None }
@@ -124,7 +144,10 @@ pub fn Link.poll(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
 /// Call once immediately after each poll that produced a command. Only a
 /// complete write is successful. Either outcome consumes this attempt.
 pub fn Link.submitted(mut link: Link, now_ms: u64, ok: bool) {
-    if link.rx.status.gnss is .Pending {
+    if link.sounding is .Some(command) {
+        link.sound.submitted(command, now_ms, ok)
+        link.sounding = .None
+    } else if link.rx.status.gnss is .Pending {
         link.rx.status.gnss = if ok { .Sent } else { .Uncertain }
     } else if link.rx.status.power is .Pending {
         link.rx.status.power = if ok { .Waiting } else { .Uncertain }

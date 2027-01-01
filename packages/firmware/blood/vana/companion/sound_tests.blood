@@ -1,0 +1,58 @@
+namespace vana.companion
+
+test "only finite patterns and explicit stop reach the N22" {
+    let ids: [u8; 4] = [0, 10, 21, 22]
+    let checksums: [u16; 4] = [0xc27a, 0x4478, 0x9bff, 0x551f]
+    for i in 0..256 {
+        let link = start()
+        let id = i.to_u8()
+        let allowed = id == 0 || id == 10 || id == 21 || id == 22
+        assert link.sound.play(id, 1) == allowed
+        if !allowed { assert link.poll(1).is_none() }
+    }
+    let link = start()
+    for i in 0..4 {
+        let now = i * 700
+        assert link.sound.play(ids[i], now)
+        let assert .Some(bytes) = link.poll(now)
+        assert bytes[0..14] == [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 1, ids[i], 0, 0, 0, 0, 0]
+        assert std.bytes.load_u16_le(bytes, 14) == checksums[i]
+        link.submitted(now, true)
+    }
+    assert link.sound.stop(2101)
+    let assert .Some(stop) = link.poll(2101)
+    assert stop == [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 1, 19, 0, 0, 0, 0, 0, 0x1e, 0x16]
+}
+
+test "startup and sensor commands keep priority and receive their own completion" {
+    let link = Link.new(0)
+    assert link.sound.play(0, 0)
+    let assert .Some(first) = link.poll(0)
+    assert first == GNSS && link.poll(1).is_none()
+    link.submitted(1, true)
+    assert link.poll(1000).is_none()
+    assert link.sound.snapshot().state is .Failed
+    assert link.sound.stop(3000)
+    let assert .Some(ack) = link.poll(3000)
+    assert ack == ACK && link.poll(3000).is_none()
+    link.submitted(3000, true)
+    let assert .Some(stop) = link.poll(3001)
+    assert stop[8] == 19
+    link.submitted(3001, false)
+    assert link.status().power is .Waiting && link.sound.snapshot().state is .Failed
+
+    let active = running()
+    assert active.sound.play(10, 3001)
+    assert active.ant_command("ANT SCAN", 3001).data.contains("passive=queued")
+    let assert .Some(scan) = active.poll(3001)
+    assert scan == SCAN && active.poll(3001).is_none()
+    active.submitted(3001, false)
+    active.push(3002, 0xa5)
+    assert active.poll(3002).is_none()
+    active.loss(3003)
+    let assert .Some(note) = active.poll(3003)
+    assert note[8] == 10 && active.poll(3003).is_none()
+    active.submitted(3003, true)
+    assert active.sound.snapshot().state is .Submitted
+    assert active.ant_command("ANT STATUS", 3003).data.contains("passive=uncertain")
+}

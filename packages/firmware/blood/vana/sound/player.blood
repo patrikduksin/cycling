@@ -1,0 +1,147 @@
+namespace vana.sound
+
+@derive(Copy)
+pub struct Pattern {
+    pub id: u8,
+    pub frequency_hz: u16,
+    pub nominal_ms: u16,
+    pub guard_ms: u16,
+}
+
+// Other N22 indices can change configuration or play indefinitely.
+pub const PATTERNS: [Pattern; 4] = [
+    Pattern { id: 0, frequency_hz: 3000, nominal_ms: 75, guard_ms: 500 },
+    Pattern { id: 10, frequency_hz: 4000, nominal_ms: 100, guard_ms: 500 },
+    Pattern { id: 21, frequency_hz: 2500, nominal_ms: 150, guard_ms: 500 },
+    Pattern { id: 22, frequency_hz: 3000, nominal_ms: 300, guard_ms: 700 },
+]
+
+priv fn lookup(id: u8) -> Option<Pattern> {
+    for pattern in PATTERNS {
+        if pattern.id == id { return .Some(pattern) }
+    }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum State { Idle, Queued, Submitted, Elapsed, StopQueued, StopSubmitted, Failed }
+
+@derive(Copy, Show)
+pub struct Snapshot {
+    pub state: State = .Idle,
+    pub pattern: Option<u8> = .None,
+    pub requested_ms: u64 = 0,
+    pub submitted_ms: Option<u64> = .None,
+    pub until_ms: u64 = 0,
+}
+
+@derive(Copy)
+pub enum Command { Play(Pattern), Stop }
+
+@derive(Copy)
+priv struct Sequence {
+    priv ids: [u8; 4] = [0; 4],
+    priv count: u64 = 0,
+    priv next: u64 = 0,
+    priv due: u64 = 0,
+}
+
+pub struct Player {
+    priv status: Snapshot = Snapshot {},
+    priv queued: Option<Command> = .None,
+    priv run: Sequence = Sequence {},
+}
+
+pub fn Player.new() -> Player { Player {} }
+
+pub fn Player.snapshot(p: Player) -> Snapshot { p.status }
+
+pub fn Player.playing(p: Player) -> bool { p.run.next < p.run.count }
+
+pub fn Player.clear(mut p: Player) { p.run.next = p.run.count }
+
+/// Replace the remaining run. A muted or invalid cue cannot displace another cue.
+pub fn Player.start(mut p: Player, ids: [u8], now: u64, enabled: bool) -> bool {
+    if !enabled { return false }
+    let run = Sequence { due: now }
+    for id in ids {
+        if run.count == run.ids.len() { break }
+        if lookup(id).is_none() { return false }
+        run.ids[run.count] = id
+        run.count += 1
+    }
+    p.run = run
+    true
+}
+
+pub fn Player.tick(mut p: Player, now: u64) {
+    if now < p.status.until_ms { return }
+    match p.status.state {
+        .Submitted | .StopSubmitted => p.status.state = .Elapsed,
+        .Queued => {
+            p.queued = .None
+            p.status.state = .Failed
+        },
+        _ => {},
+    }
+}
+
+pub fn Player.play(mut p: Player, id: u8, now: u64) -> bool {
+    p.tick(now)
+    p.queue(id, now).is_some()
+}
+
+priv fn Player.queue(mut p: Player, id: u8, now: u64) -> Option<Pattern> {
+    if !(p.status.state is .Idle || p.status.state is .Elapsed) || now < p.status.until_ms { return .None }
+    let pattern = lookup(id)?
+    p.queued = .Some(.Play(pattern))
+    p.status = Snapshot {
+        state: .Queued, pattern: .Some(id), requested_ms: now, until_ms: now.saturating_add(1000),
+    }
+    .Some(pattern)
+}
+
+pub fn Player.stop(mut p: Player, now: u64) -> bool {
+    p.tick(now)
+    p.clear()
+    if p.status.state is .StopQueued || p.status.state is .StopSubmitted { return false }
+    p.queued = .Some(.Stop)
+    p.status.state = .StopQueued
+    p.status.requested_ms = now
+    p.status.submitted_ms = .None
+    true
+}
+
+/// Consume one attempt. Only the matching UART completion can release its guard.
+pub fn Player.poll(mut p: Player, now: u64) -> Option<Command> {
+    p.tick(now)
+    if p.playing() {
+        if now > p.run.due.saturating_add(1000) {
+            p.clear()
+        } else if p.queue(p.run.ids[p.run.next], now) is .Some(pattern) {
+            p.run.next += 1
+            p.run.due = now.saturating_add(pattern.guard_ms.to_u64())
+        }
+    }
+    let command = p.queued
+    p.queued = .None
+    command
+}
+
+pub fn Player.submitted(mut p: Player, command: Command, now: u64, ok: bool) {
+    if !ok {
+        p.status.state = .Failed
+        return
+    }
+    p.status.submitted_ms = .Some(now)
+    match command {
+        .Play(pattern) => {
+            p.status.state = .Submitted
+            p.status.until_ms = now.saturating_add(pattern.guard_ms.to_u64())
+        },
+        .Stop => {
+            p.status.state = .StopSubmitted
+            p.status.until_ms = now.saturating_add(100)
+        },
+    }
+}

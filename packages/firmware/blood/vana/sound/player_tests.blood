@@ -1,0 +1,69 @@
+namespace vana.sound
+
+test "the guard starts at submission and a run holds at most four notes" {
+    let p = Player.new()
+    assert p.start([22, 10, 0, 21, 22], 0, true)
+    let times: [u64; 4] = [0, 703, 1206, 1709]
+    let ids: [u8; 4] = [22, 10, 0, 21]
+    for i in 0..4 {
+        let now = times[i]
+        if i != 0 { assert p.poll(now - 1).is_none() }
+        let assert .Some(cmd) = p.poll(now)
+        let assert .Play(pattern) = cmd
+        assert pattern.id == ids[i]
+        assert p.poll(now).is_none()
+        p.submitted(cmd, now + 3, true)
+        assert p.snapshot().requested_ms == now
+        assert p.snapshot().submitted_ms == .Some(now + 3)
+    }
+    assert !p.playing() && p.poll(2212).is_none()
+    assert p.snapshot().state is .Elapsed
+}
+
+test "replacement respects the guard, mute and invalid IDs leave the run alone" {
+    let p = Player.new()
+    assert p.start([0, 21], 0, true)
+    let assert .Some(first) = p.poll(0)
+    p.submitted(first, 0, true)
+    assert p.start([10, 21], 1, true)
+    assert !p.start([0], 2, false)
+    assert !p.start([0, 19], 3, true)
+    assert !p.play(22, 499) && p.poll(499).is_none()
+    let assert .Some(second) = p.poll(500)
+    let assert .Play(note) = second
+    assert note.id == 10
+    p.submitted(second, 500, true)
+    p.clear()
+    assert p.poll(1000).is_none()
+}
+
+test "queued plays expire at one second, a waiting sequence expires strictly later" {
+    let p = Player.new()
+    assert p.start([0, 10], 0, true)
+    let assert .Some(note) = p.poll(1000)
+    p.submitted(note, 1000, true)
+    assert p.poll(2501).is_none() && !p.playing()
+    assert p.play(0, 2501)
+    assert p.poll(3501).is_none() && p.snapshot().state is .Failed
+    assert !p.play(10, 4000)
+}
+
+test "stop replaces queued play and cancels the run, uncertain writes require another stop" {
+    let p = Player.new()
+    assert p.start([0, 10], 0, true)
+    assert p.play(21, 0)
+    assert !p.play(10, 1)
+    assert p.stop(1) && !p.stop(2)
+    let assert .Some(stop) = p.poll(2000)
+    assert stop is .Stop && !p.playing()
+    p.submitted(stop, 2000, false)
+    assert p.poll(3000).is_none() && !p.play(0, 3000)
+    assert p.stop(3001)
+    let assert .Some(retry) = p.poll(3001)
+    p.submitted(retry, 3002, true)
+    assert !p.stop(3101) && !p.play(0, 3101)
+    assert p.play(0, 3102)
+    let assert .Some(play) = p.poll(3102)
+    p.submitted(play, 3102, false)
+    assert p.poll(5000).is_none() && !p.play(10, 5000)
+}

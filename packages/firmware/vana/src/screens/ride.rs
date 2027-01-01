@@ -697,9 +697,7 @@ pub fn paused_readings() -> heapless::Vec<&'static str, 7> {
     tree_readings(ScreenId::RidePaused).unwrap_or_default()
 }
 
-/// Main readings in the trace wire format. The replay tools use the same
-/// rounding when comparing observations from another implementation.
-pub fn shown(
+pub(crate) fn shown(
     out: &mut impl Write,
     active_secs: u64,
     sample: &vana_domain::ride::log::Sample,

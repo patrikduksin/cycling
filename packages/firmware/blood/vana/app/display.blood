@@ -28,9 +28,9 @@ pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
         local, today, course: app.course.loaded(), countdown: app.training.countdown(),
         ride, motion: app.motion(),
         heart_bpm: app.heart(), cadence_rpm: app.cadence(),
-        power_w: if ride.phase == .Recording && app.page == .Detail {
-            app.metrics().power_3s_watts
-        } else { app.power() },
+        power_w: if ride.phase == .Home || app.page() == .Workout { app.power() }
+                 else { app.metrics().power_3s_watts },
+        grade_tenths: app.metrics().gradient_tenths,
         battery: battery.percent, battery_news: battery.news,
         alert: app.alert(),
         radar: if ride.phase == .Recording { app.traffic() } else { .None },

@@ -120,3 +120,32 @@ test('malformed observations fail at the input line', () => {
     expect(result.stderr.toString()).toContain('line 2')
   }
 })
+
+test('trace playback compares the same seven strings as the live ride page', () => {
+  const script = `0 GPS_FIX 0 0 0 1 8100
+0 ANT_PAGE 11 1000005B00006400
+0 BUTTON 2 1
+0 TICK
+5 ANT_PAGE 120 0000000000000097
+1000 ANT_PAGE 11 1001005B00002C01
+1000 TICK
+1010 SHOW
+2000 TICK
+2000 SHOW`
+  const result = Bun.spawnSync([process.env.BLOOD_SIM, '--passes'], { stdin: Buffer.from(script) })
+  expect(result.exitCode).toBe(0)
+  const rows = result.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
+  const frames = snapshots(script.replace(/^\d+ TICK\n/gm, ''))
+  expect(rows).toHaveLength(2)
+  expect(frames).toHaveLength(2)
+  expect(frames[0].power_w).toBe(300)
+  for (const [i, row] of rows.entries()) {
+    const shown = {
+      time: i === 0 ? '0:00:01' : '0:00:02', speed: '29.1', power: i === 0 ? '200' : '233',
+      hr: '151', cad: '91', dist: i === 0 ? '0.01' : '0.02', grade: '--%',
+    }
+    const labels = frames[i].labels.map(label => label.text)
+    expect(labels).toEqual(expect.arrayContaining(['PWR 3S W', ...Object.values(shown)]))
+    expect(row.shown).toEqual(shown)
+  }
+})

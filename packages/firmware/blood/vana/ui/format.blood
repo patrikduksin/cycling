@@ -61,7 +61,7 @@ priv fn fmt_speed(motion: vana.ride.Motion) -> FmtBuf {
     let b = fmt_empty()
     match motion {
         .Measured(_, mm_s) => {
-            let tenths: u64 = (mm_s.to_u64() * 36 + 500) / 1000
+            let tenths: u64 = mm_s.to_u64() * 36 / 1000
             push_u64(mut b, tenths / 10)
             push_byte(mut b, '.')
             push_byte(mut b, digit_byte(tenths % 10))
@@ -185,4 +185,34 @@ priv fn fmt_pct(pct: u8) -> FmtBuf {
     push_u64(mut b, clamped)
     push_byte(mut b, '%')
     b
+}
+
+priv fn live_grade(screen: Screen) -> FmtBuf {
+    if screen.grade_tenths is .Some(v) { return fmt_grade(.Some(v.to_i32()), false) }
+    let b = fmt_opt_u16(.None)
+    push_byte(mut b, '%')
+    b
+}
+
+@derive(std.Json)
+pub struct Readings {
+    pub time: str,
+    pub speed: str,
+    pub power: str,
+    pub hr: str,
+    pub cad: str,
+    pub dist: str,
+    pub grade: str,
+}
+
+pub fn Screen.readings(screen: Screen) -> Readings {
+    .{
+        time: buf_to_str(fmt_elapsed(screen.ride.active_ms)),
+        speed: buf_to_str(fmt_speed(screen.motion)),
+        power: buf_to_str(fmt_opt_u16(screen.power_w)),
+        hr: buf_to_str(fmt_opt_u16(screen.heart_bpm)),
+        cad: buf_to_str(fmt_opt_u16(screen.cadence_rpm)),
+        dist: buf_to_str(fmt_distance(screen.ride.distance_mm)),
+        grade: buf_to_str(live_grade(screen)),
+    }
 }

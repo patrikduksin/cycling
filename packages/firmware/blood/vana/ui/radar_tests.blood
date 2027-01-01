@@ -260,13 +260,15 @@ test "extreme metrics, off-course signs and waiting course stay clear of radar s
         storage: .Full,
         sign: .Some(.OffCourse(12_340)),
         radar: .Some(radar_threats()),
+        grade_tenths: .Some(-400),
     }
     for detail in [false, true] {
         extreme.detail = detail
         let (_, hits) = capture_frame(extreme, 8)
         let hv = hits.view_of()
         assert_text_clears_radar(hv)
-        assert has_text(hv, "120.0") && has_text(hv, "1999") && has_text(hv, "220")
+        if !detail { assert has_text(hv, "-40.0%") }
+        assert has_text(hv, "119.9") && has_text(hv, "1999") && has_text(hv, "220")
         assert has_text(hv, "180") && has_text(hv, "999.9")
         assert has_text(hv, "OFF COURSE") && has_text(hv, "12.34 km")
     }

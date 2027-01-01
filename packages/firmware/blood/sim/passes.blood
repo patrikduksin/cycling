@@ -6,24 +6,12 @@ namespace sim
 priv struct Reading {
     at_ms: u64,
     phase: str,
-    active_ms: u64,
-    odometer_mm: u64,
-    speed_mm_s: Option<u32>,
-    power_3s_w: Option<u16>,
-    heart_bpm: Option<u16>,
-    cadence_rpm: Option<u16>,
-    gradient_tenths: Option<i16>,
+    shown: vana.ui.Readings,
 }
 
 priv fn reading(app: vana.app.App, now: u64) -> Reading {
-    let ride = app.summary()
-    let metrics = app.metrics()
-    .{
-        at_ms: now, phase: vana.app.phase_name(ride.phase), active_ms: ride.active_ms,
-        odometer_mm: app.odometer_mm(), heart_bpm: app.heart(), cadence_rpm: app.cadence(),
-        speed_mm_s: if app.motion() is .Measured(_, speed) { .Some(speed) } else { .None },
-        power_3s_w: metrics.power_3s_watts, gradient_tenths: metrics.gradient_tenths,
-    }
+    let screen = app.screen(.Volatile)
+    .{ at_ms: now, phase: vana.app.phase_name(screen.ride.phase), shown: screen.readings() }
 }
 
 priv fn run_passes(text: str)

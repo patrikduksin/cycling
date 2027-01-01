@@ -285,11 +285,14 @@ priv fn paint_ride_main(screen: Screen, theme: Theme, band: Band, mut pixels: [u
     paint_radar(screen, theme, band, mut pixels)
     let g = grid_layout(screen)
 
-    draw_text_raw(band, mut pixels, .Tag, g.x0, 33, 120, .Left, theme.sub, "SPEED KM/H")
+    let speed_w = measure_str(.Tag, "SPEED KM/H")
+    draw_text_raw(band, mut pixels, .Tag, g.x0, 33, speed_w, .Left, theme.sub, "SPEED KM/H")
     let m_col = motion_color(screen.motion, theme)
     let m_lbl = motion_tag(screen.motion)
     let mw = measure_str(.Tag, m_lbl)
     let dot_x = g.right - mw - 10
+    let grade_x = g.x0 + speed_w
+    draw_buf(band, mut pixels, .Tag, grade_x, 33, dot_x - 5 - grade_x, .Center, theme.text, live_grade(screen))
     fill_disc(band, mut pixels, (4 * dot_x).to_i32(), 156, 12, m_col)
     draw_text_raw(band, mut pixels, .Tag, g.right - mw, 33, mw, .Right, theme.sub, m_lbl)
 
@@ -298,7 +301,7 @@ priv fn paint_ride_main(screen: Screen, theme: Theme, band: Band, mut pixels: [u
 
     fill_rect(band, mut pixels, g.left, 125, WIDTH, 126, theme.rule)
 
-    draw_grid_cell(band, mut pixels, g.x0, 127, g.c1_w, "POWER W", .Digits40, .Digits26, theme.power, fmt_opt_u16(screen.power_w), theme)
+    draw_grid_cell(band, mut pixels, g.x0, 127, g.c1_w, "PWR 3S W", .Digits40, .Digits26, theme.power, fmt_opt_u16(screen.power_w), theme)
     fill_rect(band, mut pixels, g.mid, 126, g.mid + 1, 264, theme.rule)
     draw_grid_cell(band, mut pixels, g.c2_x, 127, g.c2_w, "HEART BPM", .Digits40, .Digits26, theme.heart, fmt_opt_u16(screen.heart_bpm), theme)
 

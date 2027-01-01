@@ -58,8 +58,8 @@ after building `$out/sim`.
 
 The adapter keeps input order, receipt times and the original application
 ticks. It compares each recorded ride state and the displayed time, speed,
-three-second power, heart rate, cadence, distance and grade with Rust’s
-rounding. `differences` gives counts and the first mismatch per field.
+three-second power, heart rate, cadence, distance and grade. Blood uses the
+ride page’s formatters. `differences` gives counts and the first mismatch per field.
 Missing input, lost blocks, no comparable fields or a mismatch fail the
 command. The two public [recordings](../../dev/simulator/tests/traces) run
 in `check --reference`.

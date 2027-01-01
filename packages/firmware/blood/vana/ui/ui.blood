@@ -39,6 +39,7 @@ pub struct Screen {
     pub heart_bpm: Option<u16> = .None,
     pub cadence_rpm: Option<u16> = .None,
     pub power_w: Option<u16> = .None,
+    pub grade_tenths: Option<i16> = .None,
     pub battery: Option<u8> = .None,
     pub charge_step: Option<u8> = .None,
     pub battery_news: Option<vana.battery.News> = .None,

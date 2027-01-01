@@ -10,7 +10,7 @@ priv struct Trial {
 }
 
 @derive(Copy, Eq)
-priv enum Mutation { None, LoseField, Retry, BlockRotation }
+priv enum Mutation { None, LoseField, Retry, BlockRotation, DropWifi }
 
 @derive(Copy)
 priv struct Protocol { mutation: Mutation = .None }
@@ -30,6 +30,8 @@ impl verify.Model<Trial, Cut> for Protocol {
         if trial.cut.is_some() { return }
         let last: u32 = if trial.source.is_some() { 4 } else { 3 }
         out.push(.{ at: last, fault: .Clean })
+        out.push(.{ at: last - 1, fault: .Prefix(40) })
+        for n in [1u64, 3] { out.push(.{ at: last, fault: .Prefix(n) }) }
         for i in 1..=last.to_u64() {
             let at = i.to_u32()
             for fault in [Fault.Cancel, .Torn, .Lost, .Mismatch, .Read] {
@@ -69,7 +71,9 @@ priv fn survives(source: Option<u32>, cut: Cut, mutation: Mutation) -> bool
     let change = Changes { day: .Some(!old.day) }
     let peers = old.saved
     peers.remember(peers.count().to_u8(), EXTRA)
-    let result = j.save(change, .Some(peers))
+    let assert .Some(net) = vana.wifi.Network.new(b"indoor", b"test-only", false)
+    let wifi = if cut.fault is .Prefix(_) { WifiEdit.Set(net.clone()) } else { WifiEdit.Keep }
+    let result = j.save(change, .Some(peers), wifi)
     Probe.interrupt(0, .Clean)
     if Probe.writes() != cut.at { return false }
     if cut.fault == .Clean {
@@ -84,7 +88,7 @@ priv fn survives(source: Option<u32>, cut: Cut, mutation: Mutation) -> bool
         if result != .Uncertain { return false }
         if mutation == .Retry { j = Journal.new() }
         let _ = j.open()
-        if j.save(change, .Some(peers)) != .Uncertain || Probe.writes() != cut.at { return false }
+        if j.save(change, .Some(peers), wifi) != .Uncertain || Probe.writes() != cut.at { return false }
     }
 
     let last: u32 = if source.is_some() { 4 } else { 3 }
@@ -108,6 +112,12 @@ priv fn survives(source: Option<u32>, cut: Cut, mutation: Mutation) -> bool
         if reboot != (Settings { status: .Current, day: true, saved: peers }) { return false }
     } else if reboot.status != .Empty && reboot.status != .Interrupted { return false }
 
+    if cut.fault is .Prefix(_) {
+        let retry = if mutation == .DropWifi { WifiEdit.Keep } else { wifi }
+        if next.save(change, .Some(peers), retry) != .Saved { return false }
+        let saved = load()
+        if saved.wifi != .Some(net) || saved.saved != peers || saved.day == old.day { return false }
+    }
     if next.save(.{ brightness: .Some(60) }) != .Saved || load().brightness != 60 { return false }
     if mutation == .BlockRotation && source.is_none() && cut.fault == .Torn && cut.at == last - 1 {
         Probe.damage(target + 4095, 1)
@@ -118,17 +128,18 @@ priv fn survives(source: Option<u32>, cut: Cut, mutation: Mutation) -> bool
 test "every save interruption on blank or alternating NOR recovers only old or durable data" {
     let graph = verify.spec<Protocol, Trial, Cut>(Protocol {}).try_explore(.{ deadlock: false })
     graph.verdict.assert_proved()
-    assert graph.space.is_exhausted() && graph.space.states_len() == 67
+    assert graph.space.is_exhausted() && graph.space.states_len() == 76
 }
 
-test "the save model catches a lost lap setting, uncertain retry and blocked rotation" {
-    for mutation in [Mutation.LoseField, .Retry, .BlockRotation] {
+test "the save model catches lost fields, uncertain retry and blocked rotation" {
+    for mutation in [Mutation.LoseField, .Retry, .BlockRotation, .DropWifi] {
         let model = Protocol { mutation }
         let graph = verify.spec<Protocol, Trial, Cut>(model).try_explore(.{ deadlock: false })
         let assert .Violated { witness: .Trace { steps, .. }, .. } = graph.verdict
         assert steps.len() == 1
         assert (steps[0].fault == .Clean) == (mutation == .LoseField)
         if mutation == .BlockRotation { assert steps[0] == Cut { at: 2, fault: .Torn } }
+        if mutation == .DropWifi { assert steps[0] == Cut { at: 2, fault: .Prefix(40) } }
     }
 }
 

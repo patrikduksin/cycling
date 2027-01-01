@@ -32,14 +32,14 @@ priv fn erased_tail(base: u32) -> bool needs { Reader } fails { Error } {
     true
 }
 
-priv fn checksum(b: [u8], end: u64) -> u32 {
-    std.hash.crc32_from(std.hash.crc32(b[8..16]), b[24..end])
+priv fn checksum(header: [u8], payload: [u8]) -> u32 {
+    std.hash.crc32_from(std.hash.crc32(header[8..16]), payload)
 }
 
 priv fn whole(base: u32, mut b: [u8], length: u64, seal: u32) -> bool needs { Reader } fails { Error } {
     if length > 4072 { return false }
     let end = 24 + length
-    let crc = checksum(b, std.num.min(end, 512))
+    let crc = checksum(b, b[24..std.num.min(end, 512)])
     let at: u64 = 512
     while at < end {
         Reader.read(base + at.to_u32(), mut b)?
@@ -65,7 +65,7 @@ priv fn sector(base: u32, mut b: [u8]) -> Sector needs { Reader } fails { Error 
     if commit != COMMIT {
         if (commit & COMMIT) != COMMIT { return .Other }
         if header && length == 298 {
-            if checksum(b, 322) == seal {
+            if checksum(b, b[24..322]) == seal {
                 if decode(b[24..322]).status != .Current { return .Other }
                 return .Pending(seq, seal)
             }

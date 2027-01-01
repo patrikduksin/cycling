@@ -204,15 +204,17 @@ priv fn check_wifi_prefix(n: u64, first: bool, network: Option<vana.wifi.Network
     assert save_wifi(mut j, edit) == .Uncertain
     let reboot = Journal.new()
     let recovered = reboot.open()
+    // At 31 bytes the shell version is still erased. At 226 bytes the
+    // app length is present but its version is still erased.
+    let unknown = (n > 12 && n < 39) || (n > 225 && n < 322)
     if !first || n == 0 { assert recovered == old }
-    else { assert recovered.wifi.is_none() }
+    else if unknown { assert recovered.status == .Foreign }
+    else { assert recovered.status == .Interrupted && recovered.wifi.is_none() }
 
-    // An incomplete shell header or a partial app can also belong to a
-    // foreign record. A torn first header may
-    // stay in place beside a fresh save, but cannot itself be erased.
+    // A torn first header may stay beside a fresh save but cannot be erased.
     let torn_header = first && n > 0 && n <= 12
     let retry = save_wifi(mut reboot, edit)
-    if (n > 0 && n < 39 && !torn_header) || (n > 225 && n < 322) {
+    if unknown || (!first && n > 0 && n <= 12) {
         assert retry == .Refused && Probe.writes() == body
         return
     }
@@ -240,8 +242,8 @@ test "every Wi-Fi body prefix preserves the old settings until a retry commits" 
     let assert .Some(password) = vana.wifi.Network.new(b"x", b"new-password", true)
     let assert .Some(wpa2) = vana.wifi.Network.new(b"x", b"xxxxxxxx", false)
     for n in 0..=324 {
-        provide { Nor } { check_wifi_prefix(n, true, .Some(ssid.clone()))? }
         for network in [Option.Some(ssid.clone()), .Some(password.clone()), .Some(wpa2.clone()), .None] {
+            provide { Nor } { check_wifi_prefix(n, true, network)? }
             provide { Nor } { check_wifi_prefix(n, false, network)? }
         }
     }

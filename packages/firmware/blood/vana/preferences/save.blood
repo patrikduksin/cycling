@@ -214,6 +214,14 @@ priv fn shell_prefix(partial: [u8], source: [u8]) -> bool {
     erased(partial[113 + m..201])
 }
 
+// A cut inside changed credentials can leave even a UTF-8 character incomplete.
+// Check the retry against the programmed bytes and the original sequence's seal.
+priv fn wifi_retry(partial: [u8], payload: [u8]) -> bool {
+    let n = std.bytes.common_prefix_len(partial[24..322], payload)
+    n > 15 && n < 113 && erased(partial[24 + n..322])
+        && checksum(partial, payload) == std.bytes.load_u32_le(partial, 16)
+}
+
 /// Some replaces the entire ANT roster, including peers of unknown types.
 /// `wifi` applies a request-scoped Wi-Fi write or clear without holding credentials in `Changes`.
 pub fn Journal.save(
@@ -230,25 +238,30 @@ pub fn Journal.save(
     let .Ok(target) = try matches(p.target, p.replace, mut page) else { return .ReadError }
     let .Ok(source) = try matches(4096 - p.target, p.keep, mut original) else { return .ReadError }
     if !target || !source { return .Refused }
-    if p.keep is .Committed(_, _, _) {
-        if p.replace is .Prefix(_, _) && !shell_prefix(page[24..322], original[24..322]) { return .Refused }
-        std.slice.fill(mut page, 255)
-        let _ = std.slice.copy_bytes(mut page[24..322], original[24..322])
+    let payload: [u8; 298] = [0; 298]
+    let committed = p.keep is .Committed(_, _, _)
+    if committed {
+        let _ = std.slice.copy_bytes(mut payload, original[24..322])
     } else {
-        initialize(mut page[24..322])
-        if p.keep is .Prefix(_, _) && !shell_prefix(original[24..322], page[24..322]) { return .Refused }
+        initialize(mut payload)
     }
-    if peers is .Some(saved) && !replace_peers(mut page[24..322], saved) { return .Invalid }
-    if !replace_wifi(mut page[24..322], wifi) { return .Invalid }
-    if !patch(mut page[24..322], changes) { return .Invalid }
+    let partial = if committed { page[..] } else { original[..] }
+    let retry = (p.replace is .Prefix(_, _) || p.keep is .Prefix(_, _))
+        && !shell_prefix(partial[24..322], payload)
+    if peers is .Some(saved) && !replace_peers(mut payload, saved) { return .Invalid }
+    if !replace_wifi(mut payload, wifi) { return .Invalid }
+    if !patch(mut payload, changes) { return .Invalid }
+    if retry && !wifi_retry(partial, payload) { return .Refused }
     // Even an identical payload must supersede a newer, marginal commit.
     if p.keep is .Committed(seq, _, _) && p.sequence == seq.wrapping_add(1)
-        && page[24..322] == original[24..322] { return .Unchanged }
+        && payload[..] == original[24..322] { return .Unchanged }
+    std.slice.fill(mut page, 255)
+    let _ = std.slice.copy_bytes(mut page[24..322], payload)
     std.bytes.store_u32_le_slice(mut page, 0, MAGIC)
     std.bytes.store_u32_le_slice(mut page, 4, FORMAT)
     std.bytes.store_u32_le_slice(mut page, 8, p.sequence)
     std.bytes.store_u32_le_slice(mut page, 12, 298)
-    let seal = checksum(page, 322)
+    let seal = checksum(page, payload)
     std.bytes.store_u32_le_slice(mut page, 16, seal)
     j.state = .Uncertain
     if (try publish(p, original, mut page)).is_err() { return .Uncertain }

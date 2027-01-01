@@ -94,7 +94,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
                 error => fail Bad { reason: "$path: invalid VW v2 workout ($error)" }
             }
         }
-        let configured = opts.settings.is_some() || opts.save_settings.is_some()
+        let configured = opts.settings.is_some()
         let final = if opts.frames is .Some(dir) {
             std.sys.Fs.create_dir_mode(dir, 0o700)?
             provide { FrameFiles(dir) } { replay_image(mut app, text, opts.phone, configured)? }

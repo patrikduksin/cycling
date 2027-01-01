@@ -18,9 +18,8 @@ priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
     Peer.reset()
     let journal = vana.preferences.Journal.new()
     let settings = journal.open()
-    if configured || settings.status != .Empty {
-        app.configure(settings)
-    } else {
+    app.configure(settings)
+    if !configured && settings.status == .Empty {
         let profiles: [u8; 5] = [11, 120, 121, 122, 123]
         for i in 0..profiles.len() {
             settings.saved.remember(i.to_u8(), .{ device_type: profiles[i], number: 0x1234, transmission: 5 })

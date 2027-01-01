@@ -23,6 +23,23 @@ function distanceAt(mmPerSecond, ...sampleIntervalsMs) {
   return sampleIntervalsMs.reduce((mm, ms) => mm + Math.floor(mmPerSecond * ms / 1000), 0)
 }
 
+test('a blank first save and an output path leave the rider defaults alone', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vana-defaults-'))
+  try {
+    const trace = '0 SHOW\n1 SETTINGS SAVE\n2 BOOT\n3 SHOW\n'
+    const plain = fromStdin(trace)
+    const saved = fromStdin(trace, '--save-settings', join(dir, 'config.bin'))
+    expect(plain.exitCode).toBe(0)
+    expect(saved.exitCode).toBe(0)
+    expect(saved.stdout.toString()).toBe(plain.stdout.toString())
+    const [before, after] = plain.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
+    expect(before.options.auto_pause).toBe(true)
+    expect(after.options).toEqual(before.options)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('settings preserve the old record on a cut commit and the new record on a lost acknowledgement', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'vana-settings-'))
   try {

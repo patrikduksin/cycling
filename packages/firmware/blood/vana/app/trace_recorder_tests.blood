@@ -6,6 +6,26 @@ priv layer Offline: vana.card.Blocks, vana.card.Write {
     fn write(_sector: u32, _data: [u8]) fails { vana.card.Error } { assert false }
 }
 
+test "a full ride can still publish its trace after closure and a new recording needs Home" {
+    provide { Ram(4), Storage.Ram, vana.trace.Buffer(16384, false) } {
+        let r = TraceRecorder.new()
+        let app = App.empty()
+        assert r.command("TRACE START", 0, 7, mut app, .Ready).status == "OK"
+        let _ = app.pass(1, .Button(.Act))?
+        for s in 1u64..=5 { let _ = app.pass(s * 1000, .Tick)? }
+        assert r.command("TRACE STOP", 5001, 0, mut app, .Ready).status == "BUSY"
+        let _ = app.pass(5100, .Button(.Act))?
+        let _ = app.pass(5200, .Button(.Back))?
+        assert app.pass(5300, .Button(.Act))? == .Some(.Finish)
+        assert app.error() == .Some(.Full) && !app.can_save()
+        assert !app.can_trace(true)
+        app.journal.uncertain = true
+        assert !app.can_trace(false)
+        app.journal.uncertain = false
+        assert r.command("TRACE STOP", 5301, 0, mut app, .Ready).data.starts_with("state=saving ")
+    }
+}
+
 test "a rejected request leaves no capture, cancel forgets it without touching STORE" {
     let r = TraceRecorder.new()
     let app = App.empty()

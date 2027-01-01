@@ -47,6 +47,24 @@ function labels(row) {
   return row.labels.map(label => label.text)
 }
 
+test('the rider sees a low BLE strap battery until the peer disconnects', () => {
+  const [live, gone] = snapshots(`0 BLE SENSOR CONNECT HR Pulse
+50 PEER BATTERY 17
+100 PEER NOTIFY 0089
+200 DOWN 120 4
+250 DOWN 120 70
+280 UP
+300 SHOW
+400 BLE SENSOR DISCONNECT
+500 SHOW
+`, '--ride')
+  expect(live.sheet).toBe(true)
+  expect(live.ble_battery_percent).toBe(17)
+  expect(labels(live)).toContain('LOW')
+  expect(gone.ble_battery_percent).toBeNull()
+  expect(labels(gone)).not.toContain('LOW')
+})
+
 for (const input of ['ACT', 'tap']) {
   test(`nearby retries a failed or empty search by ${input} and Back cancels`, () => {
     const retry = at => input === 'ACT' ? `${at} ACT` : `${at} DOWN 180 295\n${at + 40} UP`

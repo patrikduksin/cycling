@@ -95,13 +95,29 @@ priv fn sensor_row(link: vana.companion.Link, peer: vana.companion.Peer, nearby:
     row
 }
 
-priv fn sheet_glances(link: vana.companion.Link) -> vana.ui.SheetGlance {
+priv fn ble_glance(ble: vana.ble.Observation, heart: bool, turning: bool) -> Option<vana.ui.SheetSensor> {
+    let kind: vana.ui.SensorKind = match ble.profile {
+        .Hr if heart => return .None,
+        .Csc if !ble.connected && turning => return .None,
+        .Hr => .Heart,
+        .Csc => .Cadence,
+    }
+    .Some(.{ kind, live: ble.connected, battery: ble.battery })
+}
+
+priv fn sheet_glances(app: App, link: vana.companion.Link, now: u64,
+                      ble: Option<vana.ble.Observation>) -> vana.ui.SheetGlance {
     let saved = link.saved()
     let glance = vana.ui.SheetGlance {}
+    let turning = (link.owns(121) || link.owns(122)) && ant_cadence(app.ant, now).is_some()
+    let extra: Option<vana.ui.SheetSensor> = if ble is .Some(peer) {
+        ble_glance(peer, link.owns(120), turning)
+    } else { .None }
     for rank in 0u8..10 {
-        if glance.count >= 3 { break }
+        if glance.count >= 3 || (glance.count == 2 && extra.is_some()) { break }
         let .Some(peer) = saved_by_rank(saved, rank) else { continue }
         let kind = peer.device_type
+        if extra is .Some(item) && item.kind == sensor_kind(kind) { continue }
         let live = link.owns(kind)
         let battery: Option<vana.sensors.BatteryStatus> = if live {
             link.active_sensor_battery(kind).map { move b => b.status }
@@ -110,6 +126,7 @@ priv fn sheet_glances(link: vana.companion.Link) -> vana.ui.SheetGlance {
         }
         glance.push(.{ kind: sensor_kind(kind), live, battery })
     }
+    if extra is .Some(item) { glance.push(item) }
     glance
 }
 
@@ -184,7 +201,8 @@ priv fn select_sensor(mut view: vana.ui.SensorView, mut selected: Option<vana.co
 
 /// Consume the gesture against the rows actually shown. A result arriving
 /// during a press must never turn a blank row into a pairing request.
-pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64) -> bool needs { vana.trace.Sink } {
+pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64,
+                          ble: Option<vana.ble.Observation> = .None) -> bool needs { vana.trace.Sink } {
     if app.summary().phase != .Home && link.gnss_status().resume_at_ms.is_some() {
         let _ = link.gnss_resume(now)
     }
@@ -196,7 +214,7 @@ pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64)
     }
     let .Some(view) = app.menu.view else {
         if !app.sheet_open() { return false }
-        let glance = sheet_glances(link)
+        let glance = sheet_glances(app, link, now, ble)
         let changed = app.menu.glance != glance
         app.menu.glance = glance
         return changed

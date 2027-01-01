@@ -65,6 +65,19 @@ pub fn Client.streaming(c: Client) -> bool {
     c.session is .Some(s) && s.state is .Gatt(.Streaming(_))
 }
 
+@derive(Copy, Eq)
+pub struct Observation {
+    pub profile: Profile,
+    pub connected: bool,
+    pub battery: Option<vana.sensors.BatteryStatus>,
+}
+
+pub fn Client.observation(c: Client) -> Option<Observation> {
+    let .Some(s) = c.session else { return .None }
+    if s.state is .Idle | .Failed | .Closing { retry: false, .. } { return .None }
+    .Some(.{ profile: s.profile, connected: c.streaming(), battery: c.battery().map { move b => b.status } })
+}
+
 pub fn Client.battery(c: Client) -> Option<vana.sensors.Battery> {
     let .Some(s) = c.session else { return .None }
     s.battery.latest

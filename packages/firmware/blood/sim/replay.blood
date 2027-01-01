@@ -188,7 +188,7 @@ priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
     needs { vana.trace.Sink, vana.preferences.Reader, vana.preferences.Writer, vana.app.Nonce, vana.app.Storage, vana.app.Slots, vana.app.Internal,
             vana.card.Blocks, vana.card.Write, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
             vana.wifi.Radio, vana.wifi.Access } {
-    if app.manage_sensors(mut m.link, now) { app.request_redraw() }
+    if app.manage_sensors(mut m.link, now, m.ble.observation()) { app.request_redraw() }
     pairing(mut m, mut app, now)
     let access: vana.app.PowerAccess = if occupied(m) { .Busy } else { .Writable }
     if app.settle_power(mut m.settings, m.link, now, access) is .Some(result) {
@@ -285,7 +285,7 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
         ticks(mut app, mut m, mut now, through, injected)?
         now = at
         if command == "TRACE START" {
-            if !app.can_save() { fail Bad { reason: "line $number: start capture at rest" } }
+            if !app.can_trace(true) { fail Bad { reason: "line $number: start capture at Home" } }
             if app.tracing() && (app.stop_trace().is_none() || !app.start_trace(1)) {
                 fail Bad { reason: "line $number: cannot restart capture" }
             }

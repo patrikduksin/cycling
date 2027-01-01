@@ -43,6 +43,15 @@ priv fn discard(mut r: TraceRecorder, mut app: App) {
 
 pub enum TraceAccess { Ready, Busy, ReadOnly, NoMemory }
 
+pub fn App.can_trace(app: App, start: bool) -> bool {
+    let phase = app.summary().phase
+    if start { return phase == .Home && app.can_save() }
+    if app.can_save() { return true }
+    // A durably closed prefix can run out of ride slots without filling STORE.
+    phase == .Done && app.intent() == .Clear && app.standby() == .Awake
+        && app.error() == .Some(.Full) && !app.journal.blocked() && app.journal.writer.reserve() == 0
+}
+
 @inline(never)
 pub fn TraceRecorder.command(mut r: TraceRecorder, text: str, now: u64, boot: u32, mut app: App, access: TraceAccess)
     -> vana.console.Reply needs { vana.trace.Sink } {
@@ -61,6 +70,7 @@ pub fn TraceRecorder.command(mut r: TraceRecorder, text: str, now: u64, boot: u3
         .NoMemory => return .{ status: "UNAVAILABLE", data: "trace buffer" },
         .Ready => {},
     }
+    if !app.can_trace(start) { return .{ status: "BUSY", data: "check ride state" } }
     if start {
         if !app.start_trace(boot) { return .{ status: "ERROR", data: "trace start" } }
         app.observe_trace(now, .Tick)

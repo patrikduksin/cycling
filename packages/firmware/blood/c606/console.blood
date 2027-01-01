@@ -8,7 +8,7 @@ priv fn trace_command(mut device: Device, now: u64, text: str) -> vana.console.R
     let start = text == "TRACE START"
     let access: vana.app.TraceAccess = if !Board.ride() || device.app.intent() != .Clear || !vana.card.Access.writable() {
         .ReadOnly
-    } else if device.phone.busy() || device.app.phone_view().is_some() || !device.app.can_save() || device.transfer.active() {
+    } else if device.phone.busy() || device.app.phone_view().is_some() || device.transfer.active() {
         .Busy
     } else if start && Board.largest().to_u64() < TRACE_CAPACITY + 128 * 1024 {
         .NoMemory

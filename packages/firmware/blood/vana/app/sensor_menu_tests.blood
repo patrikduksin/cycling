@@ -16,6 +16,17 @@ priv fn manage_menu(mut app: App, mut link: vana.companion.Link, now: u64) {
     provide { vana.trace.Buffer(0, false) } { let _ = app.manage_sensors(mut link, now) }
 }
 
+test "a live ANT strap outranks BLE heart rate but connected BLE cadence outranks ANT" {
+    let hr = vana.ble.Observation { profile: .Hr, connected: true, battery: .Some(.Low) }
+    assert ble_glance(hr, true, false).is_none()
+    assert ble_glance(hr, false, false) == .Some(.{ kind: .Heart, live: true, battery: .Some(.Low) })
+    let spin = vana.ble.Observation { profile: .Csc, connected: false, battery: .None }
+    assert ble_glance(spin, true, true).is_none()
+    assert ble_glance(spin, false, false) == .Some(.{ kind: .Cadence, live: false })
+    spin.connected = true
+    assert ble_glance(spin, false, true) == .Some(.{ kind: .Cadence, live: true })
+}
+
 impl verify.Model<SensorHistory, SensorStep> for SensorModel {
     fn init(_m: Self, mut out: Vec<SensorHistory>) { out.push(.{}) }
 

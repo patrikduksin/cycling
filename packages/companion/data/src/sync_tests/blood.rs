@@ -303,22 +303,21 @@ fn sync_export(command: &mut Command, radio: bool, card: &Path, internal: Option
 #[ignore = "packages/firmware/blood/check --export=DIR uses a private USB export"]
 fn sync_exported_card() {
     let internal = std::env::var_os("BLOOD_C606_INTERNAL").map(PathBuf::from);
-    let key = if internal.is_some() {
-        "BLOOD_C606_FIT"
-    } else {
-        "BLOOD_EXPORT"
-    };
-    let path = std::env::var_os(key).expect(key);
+    let path = std::env::var_os("BLOOD_EXPORT").expect("BLOOD_EXPORT");
     let export = Path::new(&path);
     let mut command = Command::new(std::env::var_os("BLOOD_SIM").expect("BLOOD_SIM"));
+    let trace = if internal.is_some() {
+        export.join("rider.trace")
+    } else {
+        PathBuf::from("/dev/null")
+    };
     command
-        .args(["/dev/null", "--load"])
+        .arg(trace)
+        .arg("--load")
         .arg(export.join("ride-slots.bin"))
         .args(["--activity", "recent", "--phone"]);
-    if internal.is_some() {
-        let image = std::env::var_os("BLOOD_INTERNAL_IMAGE").expect("BLOOD_INTERNAL_IMAGE");
-        assert_eq!(std::fs::metadata(&image).unwrap().len(), 1 << 20);
-        command.arg("--internal").arg(image);
+    if let Some(dir) = &internal {
+        command.arg("--internal").arg(dir.join("internal.bin"));
     }
     sync_export(&mut command, false, export, internal.as_deref());
 }

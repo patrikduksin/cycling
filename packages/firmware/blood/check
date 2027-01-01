@@ -13,6 +13,11 @@ radio=
 card=false
 activity=
 export_dir=
+internal=
+rider=
+function input_path() {
+    realpath -e -- "${1#*=}" 2>/dev/null || { echo "cannot read ${1%%=*} input" >&2; exit 2; }
+}
 for option in "$@"; do
     case "$option" in
         --reference) reference=true ;;
@@ -20,18 +25,41 @@ for option in "$@"; do
         --firmware) firmware=true ;;
         --stress) stress=true ;;
         --activity=?*) activity=${option#*=} ;;
-        --export=?*) export_dir=$(realpath -e -- "${option#*=}") ;;
+        --export=?*)
+            [[ -z $export_dir ]] || { echo 'select one card export' >&2; exit 2; }
+            export_dir=$(input_path "$option") ;;
+        --internal-export=?*)
+            [[ -z $internal ]] || { echo 'select one internal export' >&2; exit 2; }
+            internal=$(input_path "$option") ;;
+        --rider-file=?*)
+            [[ -z $rider ]] || { echo 'select one rider file' >&2; exit 2; }
+            rider=$(input_path "$option") ;;
         --c606=?*|--c606-card=?*)
             if [[ -n $radio ]]; then echo 'select one hardware test' >&2; exit 2; fi
-            radio=$(realpath -e -- "${option#*=}")
+            radio=$(input_path "$option")
             if [[ $option == --c606-card=* ]]; then card=true; fi
             ;;
-        *) echo "usage: ./check [--reference] [--companion] [--firmware] [--stress] [--export=DIR] [--c606=FILE.fit | --c606-card=FILE.fit [--activity=ID] | --c606-card=DIR --activity=recent]" >&2; exit 2 ;;
+        *) echo "usage: ./check [--reference] [--companion] [--firmware] [--stress] [--export=DIR] [--c606=FILE.fit | --c606-card=FILE.fit [--activity=ID] | --c606-card=DIR --activity=recent] [--internal-export=DIR [--rider-file=PATH]]" >&2; exit 2 ;;
     esac
 done
 if [[ -n $activity ]] && ! $card; then echo '--activity needs --c606-card' >&2; exit 2; fi
+if [[ -n $internal && -n $radio && ($activity != recent || -n $export_dir) ]]; then
+    echo '--internal-export needs --export or --c606-card with --activity=recent' >&2
+    exit 2
+fi
 if [[ $activity == recent ]]; then export_dir=$radio; fi
-if [[ -n $export_dir && (! -f $export_dir/fit.json || ! -f $export_dir/ride-slots.bin) ]]; then
+if [[ -n $rider && (-z $internal || ! -f $rider || $(stat -c%s -- "$rider") != 3) ]]; then
+    echo '--rider-file needs --internal-export and exactly three bytes' >&2
+    exit 2
+fi
+if [[ -n $internal ]]; then
+    for dir in "$export_dir" "$internal"; do
+        if [[ -z $dir || ! -f $dir/manifest.json || ! -f $dir/ride-slots.bin ]]; then
+            echo 'expected card and internal exports with ride-slots.bin and manifest.json' >&2
+            exit 2
+        fi
+    done
+elif [[ -n $export_dir && (! -f $export_dir/fit.json || ! -f $export_dir/ride-slots.bin) ]]; then
     echo 'expected an export with ride-slots.bin and fit.json' >&2
     exit 2
 fi
@@ -59,9 +87,18 @@ if $reference; then
     nix develop -c cargo nextest run --locked --no-default-features -p shell-simulator -p xtask \
         --test blood --lib --run-ignored ignored-only -E 'binary(blood) | test(/^volumes::blood::/)'
 fi
-if $stress; then
+if $stress || [[ -n $internal ]]; then
     target=${CARGO_TARGET_DIR:-target}
     nix develop -c cargo build --locked -p vana --bin ride-fit --target-dir "$target"
+fi
+unset BLOOD_C606_INTERNAL
+if [[ -n $internal ]]; then
+    bun packages/firmware/blood/tools/library.js "$work/library" "$export_dir" "$internal" "$target/debug/ride-fit" "$rider"
+    export_dir="$work/library/card"
+    export BLOOD_C606_INTERNAL="$work/library/internal"
+    if [[ -n $radio ]]; then radio=$export_dir; fi
+fi
+if $stress; then
     python3 packages/firmware/blood/tools/verify-rides.py "$BLOOD_SIM" "$target/debug/ride-fit"
 fi
 if $firmware; then
@@ -85,14 +122,24 @@ fi
 if $companion || [[ -n $radio || -n $export_dir ]]; then
     flock packages/companion/exact-rev packages/companion/exact --checkout-only
     sync_test=(nix develop -c cargo test --locked --manifest-path packages/companion/data/Cargo.toml --lib)
+    function check_sync() {
+        local run=("${sync_test[@]}" "sync_tests::blood::$1" -- --exact --ignored --show-output)
+        if [[ -z $internal ]]; then
+            "${run[@]}"
+        # Failed assertions may include private ride IDs and timestamps.
+        elif ! "${run[@]}" 2>&1 | grep -E '^ATT MTU [0-9]+ bytes, L2CAP receive MTU [0-9]+ bytes$|^[0-9]+ recent rides checked against USB, [0-9]+ FIT bytes$'; then
+            echo "$1 failed for the private phone library" >&2
+            exit 1
+        fi
+    }
     if $companion; then
         "${sync_test[@]}" sync_tests::blood::sync_a_blood_ride -- --exact --ignored
     fi
     if [[ -n $export_dir ]]; then
-        BLOOD_EXPORT="$export_dir" "${sync_test[@]}" sync_tests::blood::sync_exported_card -- --exact --ignored --show-output
+        BLOOD_EXPORT="$export_dir" check_sync sync_exported_card
     fi
     if [[ -n $radio ]]; then
         BLOOD_C606_FIT="$radio" BLOOD_C606_CARD="$card" BLOOD_C606_ACTIVITY="$activity" \
-            "${sync_test[@]}" sync_tests::blood::sync_c606 -- --exact --ignored --show-output
+            check_sync sync_c606
     fi
 fi

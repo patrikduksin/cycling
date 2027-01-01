@@ -26,16 +26,29 @@ def update(path, data):
 def layout(device):
     rows = device["partitions"]["rows"]
     apps = {row["name"]: row for row in rows if row["type"] == "app"}
+    a, b = apps["ota_0"], apps["ota_1"]
+    if (a["size"] != b["size"] or a["offset"] + a["size"] > b["offset"] or
+            a["offset"] < device["partitions"]["table"] + 4096 or
+            b["offset"] + b["size"] > int(device["build"]["flash"]["size"].removesuffix("MB")) << 20):
+        raise ValueError("invalid OTA slots")
+    for name in ("data", "configuration"):
+        if device["owned"][name]["within"] != "ota_1":
+            raise ValueError(f"{name} must be in ota_1")
     limits = []
     for name in ("ota_0", "ota_1"):
         slot = apps[name]
+        if slot["subtype"] != name or slot["offset"] % 65536 or slot["size"] <= 0 or slot["size"] % 4096:
+            raise ValueError(f"invalid slot {name}")
         limits.append(slot["size"])
-        for region in device["owned"].values():
-            if region["within"] == name:
-                start = region["offset"] - slot["offset"]
-                if start <= 0 or start + region["size"] > slot["size"]:
-                    raise ValueError(f"invalid reservation in {name}")
-                limits.append(start)
+        regions = [r for r in device["owned"].values() if r["within"] == name]
+        end = slot["offset"] + slot["size"]
+        for region in sorted(regions, key=lambda r: r["offset"], reverse=True):
+            start = region["offset"]
+            if (start <= slot["offset"] or start % 4096 or region["size"] <= 0 or
+                    region["size"] % 4096 or start + region["size"] != end):
+                raise ValueError(f"invalid reservation in {name}")
+            limits.append(start - slot["offset"])
+            end = start
     cap = min(limits)
     csv = ""
     for row in rows:
@@ -56,11 +69,17 @@ def fitted(device):
 
 def manifest_header(device):
     panel = device["panel"]
+    cap, _ = layout(device)
+    apps = {row["name"]: row for row in device["partitions"]["rows"] if row["type"] == "app"}
     header = f"""#define C606_WIDTH {panel['width']}
 #define C606_HEIGHT {panel['height']}
 #define C606_APP_STACK {device['build']['app_stack']}
 #define C606_PRODUCT {json.dumps(device['device']['product'])}
 #define C606_FIT_PRODUCT {device['device']['fit_product']}
+#define C606_OTA_0_OFFSET {apps['ota_0']['offset']:#x}
+#define C606_OTA_1_OFFSET {apps['ota_1']['offset']:#x}
+#define C606_OTA_SIZE {apps['ota_1']['size']:#x}
+#define C606_IMAGE_LIMIT {cap:#x}
 #define C606_INTENT_OFFSET {device['owned']['intent']['offset']:#x}
 #define C606_INTENT_SIZE {device['owned']['intent']['size']:#x}
 #define C606_DATA_OFFSET {device['owned']['data']['offset']:#x}

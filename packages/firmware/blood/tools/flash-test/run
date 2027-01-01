@@ -6,12 +6,44 @@ trap 'rm -rf -- "$work"' EXIT
 
 python3 - "$work" <<'PY'
 from pathlib import Path
-import runpy, sys, tomllib
+import copy, os, runpy, sys, tomllib
 build = runpy.run_path("../../build")
 device = tomllib.loads(build["MANIFEST"].read_text())
-Path(sys.argv[1], "manifest.h").write_bytes(build["manifest_header"](device))
+work = Path(sys.argv[1])
+work.joinpath("manifest.h").write_bytes(build["manifest_header"](device))
+for name, changes in [
+    ("data", {"within": "ota_0"}),
+    ("data", {"offset": device["owned"]["screens"]["offset"]}),
+    ("configuration", {"size": 12288}),
+    ("screens", {"size": 0}),
+]:
+    bad = copy.deepcopy(device)
+    bad["owned"][name].update(changes)
+    try:
+        build["manifest_header"](bad)
+    except ValueError:
+        continue
+    raise AssertionError((name, changes))
+
+# In the S3 shell exercise the pinned IDF callback and both predicates verbatim.
+if "IDF_PATH" in os.environ:
+    components = Path(os.environ["IDF_PATH"], "components")
+    def function(path, signature):
+        source = (components / path).read_text()
+        start = source.index(signature + "(")
+        return source[start:source.index("\n}", start) + 2] + "\n"
+    target = "esp_partition/partition_target.c"
+    work.joinpath("idf.h").write_text(
+        function(target, "bool esp_partition_is_flash_region_writable") +
+        "#define esp_partition_main_flash_region_safe __real_esp_partition_main_flash_region_safe\n" +
+        function(target, "bool esp_partition_main_flash_region_safe") +
+        "#undef esp_partition_main_flash_region_safe\n" +
+        "#define esp_partition_main_flash_region_safe __wrap_esp_partition_main_flash_region_safe\n" +
+        function("spi_flash/spi_flash_os_func_app.c", "static esp_err_t main_flash_region_protected"))
 PY
-touch "$work"/{esp_flash,esp_ota_ops}.h
+mkdir "$work/freertos"
+touch "$work"/{esp_flash,esp_image_format,esp_ota_ops,freertos/FreeRTOS}.h
 cc -std=c11 -g -Wall -Wextra -Werror -UNDEBUG -fsanitize=address,undefined \
-    -fno-sanitize-recover=all -fno-omit-frame-pointer -I"$work" -I../../c606/main test.c -o "$work/test"
-"$work/test"
+    -fno-sanitize-recover=all -fno-omit-frame-pointer -pthread -I"$work" -I../../c606/main test.c -o "$work/test"
+"$work/test" A
+"$work/test" B

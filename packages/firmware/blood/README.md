@@ -112,6 +112,8 @@ last column after the trace path.
 | Exercise | Trace | Flags |
 | --- | --- | --- |
 | Settings sheet and saved edits | [controls](scenarios/controls.trace) | `--ride --card @demo` |
+| Zones, three-second power and sensor expiry | [stats](scenarios/stats.trace) | `--ride --card @empty` |
+| GNSS pause and automatic reopen during Wi-Fi work | [gnss](scenarios/gnss.trace) | none |
 | Saved workout with time and distance steps | [today](scenarios/today.trace) | `--ride --card @training` |
 | ANT+ selection, reconnect and forget | [pairing](scenarios/pairing.trace) | `--ride` |
 | Approaching traffic and link faults | [radar](scenarios/radar.trace) | `--ride` |
@@ -148,6 +150,13 @@ running instant before a power cut. `BOOT` skips the intervening downtime.
 
 - Set Unix milliseconds with `UTC 1700000000000`. Use `ZONE CHILE` or
   `ZONE UTC+2` for local display. Recorded times stay in UTC.
+- Set rider inputs with `PROFILE WEIGHT 70`, `PROFILE AGE 35` and
+  `PROFILE SEX F`. Request `PROFILE` explicitly before `SHOW` to inspect
+  them. Ordinary rows give `metrics`, `kcal`, `watts_per_kg_tenths` and
+  `avg_watts_per_kg_tenths` where readings support them.
+- Send a live receiver chunk as `GPS UART <hex>`. Include sentence
+  terminators. `FAIL GNSS` makes the next stream command uncertain.
+  Console `NMEA` injection cannot establish live reception.
 - Use `ACT`, `MOVE` and `BACK` for button roles. Replay [raw switches](scenarios/switches.trace)
   for debounce and holds. Use [touch](scenarios/touch.trace) for contact loss.
 - Set FTP and threshold heart rate with `PROFILE 200 164`. Set wheel

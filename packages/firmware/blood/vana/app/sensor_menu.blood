@@ -131,6 +131,9 @@ priv fn select_sensor(mut view: vana.ui.SensorView, mut selected: Option<vana.co
 /// Consume the gesture against the rows actually shown. A result arriving
 /// during a press must never turn a blank row into a pairing request.
 pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64) -> bool {
+    if app.summary().phase != .Home && link.gnss_status().resume_at_ms.is_some() {
+        let _ = link.gnss_resume(now)
+    }
     let before = app.menu.view
     if app.take_sensor_request() { app.menu.view = .Some(.{}) }
     let .Some(view) = app.menu.view else { return false }

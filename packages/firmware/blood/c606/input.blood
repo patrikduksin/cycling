@@ -7,7 +7,7 @@ priv fn pump_harness(mut device: Device, now: u64) needs { vana.app.Storage } {
     }
 }
 
-priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Storage } {
+priv fn drain_reports(mut device: Device, now: u64) -> bool needs { Board, vana.app.Storage } {
     let bytes: [u8; 256] = [0; 256]
     for _ in 0..8 {
         let n = Board.companion(mut bytes)
@@ -16,18 +16,9 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Sto
             device.app.reconcile(mut device.link)
             let _ = device.app.input(now, .Sensor(.Loss))
             device.rx_loss = device.rx_loss.saturating_add(1)
-            return
+            return false
         }
-        if n == 0 {
-            let drained = uptime_us() / 1000
-            device.cues.observe(device.app, mut device.link.sound, drained)
-            if device.link.poll(drained, device.app.standby() == .Awake) is .Some(command) {
-                let sent = Board.command(command) == 1
-                device.link.submitted(drained, sent)
-            }
-            device.app.reconcile(mut device.link)
-            return
-        }
+        if n == 0 { return true }
         device.rx_bytes = device.rx_bytes.saturating_add(n.to_u64())
         for i in 0..n.to_u64() {
             device.link.push(now, bytes[i])
@@ -40,6 +31,21 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Sto
             }
         }
     }
+    false
+}
+
+priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Storage } {
+    let drained = drain_reports(mut device, now)
+    // An RX fault or a full queue cannot defer a scheduled GNSS reopen.
+    if !drained && !device.link.gnss_status().active() { return }
+    let at = uptime_us() / 1000
+    device.cues.observe(device.app, mut device.link.sound, at)
+    if device.link.poll(at, drained && device.app.standby() == .Awake) is .Some(command) {
+        let sent = Board.command(command) == 1
+        if device.link.gnss_boundary() { device.discard_gps = true }
+        device.app.gnss_submitted(mut device.link, uptime_us() / 1000, sent)
+    }
+    device.app.reconcile(mut device.link)
 }
 
 @inline(never)
@@ -55,9 +61,15 @@ priv fn pump_sensors(mut device: Device, now: u64) needs { Board, TouchBus, vana
                 if n < 0 { device.gps_flags |= (-n).to_u32() }
                 break
             }
-            if n == 0 { break }
+            if n == 0 {
+                device.discard_gps = false
+                break
+            }
             device.gps_bytes = device.gps_bytes.saturating_add(n.to_u64())
-            device.app.nmea(now, bytes[0..n.to_u64()])
+            // The ring can still contain complete sentences from before the write.
+            if !device.discard_gps {
+                let _ = device.app.gnss_uart(mut device.link, uptime_us() / 1000, bytes[..n.to_u64()])
+            }
         }
     }
     if poll_touch(mut device.touch, now) is .Some(contact) {

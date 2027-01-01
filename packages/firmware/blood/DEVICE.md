@@ -63,7 +63,7 @@ a session. Close the session before running another device operation.
 | `RESTART` | Reboot after the reply. Export RAM rides first. Reboot loses uncommitted samples. |
 
 Standby requires a healthy recorder, no held contact or phone screen, and
-idle USB volume, phone, BLE and Wi-Fi services. Holding physical Back for
+idle USB volume, phone, BLE, GNSS control and Wi-Fi services. Holding physical Back for
 ten seconds restarts even during a transfer. Release, a one-second gap
 between held reports or UART loss breaks the hold.
 
@@ -88,6 +88,8 @@ part of the running partition.
 | `SETTINGS`, `OPTION` | Source, capacity, `writable`, live values, edits and last save. |
 | `BRIGHTNESS 70`, `IDLE 30 10`, `OPTION AUTO_PAUSE OFF`, `OPTION AUTO_LAP 5`, `OPTION SOUNDS ON` | Set brightness, dim delay and level, pause, lap distance in km and sounds. |
 | `VANA PROFILE 200 164`, `VANA WHEEL_MM 2105` | Set FTP in watts, threshold heart rate in bpm and wheel circumference in mm. |
+| `PROFILE FTP 220`, `PROFILE LTHR 165`, `PROFILE WEIGHT 70`, `PROFILE AGE 35`, `PROFILE SEX F` | Edit one field. Zero clears weight or age. Sex accepts `M`, `F` or `-`. Keep profile replies private. |
+| `RIDE METRICS` | Inspect moving time, average and normalized power, work, heart rate, cadence and time in zones. While recording, MOVE from the main page shows the [live grid](scenarios/stats.trace). |
 | `SETTINGS SAVE` | Persist USB edits. Save awake at Home or Done with a healthy recorder and idle USB volume, phone, BLE and Wi-Fi services. Restart and inspect after an uncertain save. |
 | `CARD STATUS` | Boot mode, intent, selected medium, recovered card ride ID, fallback reason and FILES preload results. |
 | `CARD` or `RIDE BULK STATUS` | RIDES catalog, open ride, slots and capacity. |
@@ -160,6 +162,14 @@ to resume. The host checks complete 256-sector runs and sends the remaining
 data in order. Only a complete CRC-checked pack becomes readable.
 
 ## Check GPS, map and climbs
+
+At Home, wait for `GNSS STATUS` to report `Receiving`. Send
+`GNSS PAUSE 4000` for a 4 s stream pause (range 2,000–10,000 ms).
+`SilenceObserved` means no bytes for 1.5 s. The stream reopens at the
+deadline, on `GNSS RESUME` or when a ride starts. A complete valid sentence
+from the UART must arrive within 5 s to confirm the reopen. Retry
+`GNSS RESUME` after `OpenUncertain` or `TimedOut`. Neither silence nor a
+successful write measures electrical power.
 
 `GPS` reports UART bytes, loss, flags, accepted sentences, replay and motion
 source. Quote the whole command to preserve the dollar sign and checksum.

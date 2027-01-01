@@ -40,6 +40,19 @@ test('injection, replay-masked UART and a bad checksum cannot confirm an explici
   expect(frames.map(f => f.gnss.state)).toEqual(['ResumeSubmitted', 'ResumeSubmitted', 'Receiving'])
 })
 
+test('starting a ride immediately restores the stream during a diagnostic pause', () => {
+  const [started, reopened, ready] = rows(`0 ${live}
+10 GNSS PAUSE 10000
+2000 ACT
+2000 SHOW
+2010 SHOW
+2020 ${live}
+2020 SHOW`)
+  expect(started).toMatchObject({ phase: 'recording', gnss: { state: 'ResumeQueued' } })
+  expect(reopened.gnss).toMatchObject({ state: 'ResumeSubmitted', resume_at_ms: null })
+  expect(ready.gnss.state).toBe('Receiving')
+})
+
 test('an uncertain close still restores on time and an uncertain open needs a new attempt', () => {
   const frames = rows(`0 ${live}
 10 FAIL GNSS

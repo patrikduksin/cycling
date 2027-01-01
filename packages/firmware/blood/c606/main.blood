@@ -28,6 +28,7 @@ priv struct Device {
     rx_loss: u32 = 0,
     gps_loss: u32 = 0,
     gps_flags: u32 = 0,
+    discard_gps: bool = false,
     usb_errors: u32 = 0,
     storage_errors: u32 = 0,
     storage_fault: Option<vana.app.MediaError> = .None,

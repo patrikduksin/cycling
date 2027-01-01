@@ -124,6 +124,7 @@ priv fn fit(app: vana.app.App, product: Option<vana.fit.Product>, bulk: bool) ->
 priv fn storage_command(mut device: Device, now: u64, text: str) -> vana.console.Reply
     needs { Board, vana.app.Internal, vana.app.Slots, vana.card.Blocks, vana.card.Write, vana.card.Access } {
     match text {
+        "VOLUME TRANSFER" if device.link.gnss_status().active() => .{ status: "BUSY", data: "GNSS transition" },
         "VOLUME TRANSFER" if device.phone.active() || device.app.phone_view().is_some() =>
             .{ status: "BUSY", data: "phone active" },
         "EXPORT BULK INFO" | "VOLUME STATUS" | "VOLUME TRANSFER" => {
@@ -240,17 +241,13 @@ priv fn vana_command(mut device: Device, now: u64, payload: str) -> vana.console
     .{ status, data: ride_info(device.app) }
 }
 
-priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
-    needs { Board, Phone, vana.phone.Peripheral, vana.app.Nonce, vana.app.Internal, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
+@inline(never)
+priv fn report(device: Device, now: u64, text: str) -> vana.console.Reply needs { Board } {
     match text {
         "INFO" => .{ data: info() },
         "FITTED" => fitted(touch_ready(device.touch)),
         "SENSORS" => device.app.sensor_command(now),
         "BATTERY" => device.app.battery_command(now),
-        _ if text == "TIME" || std.text.starts_with(text, "TIME ") => {
-            let nonce = if text == "TIME SYNC" { Board.random() } else { 0 }
-            device.app.network_clock(now, text, device.wifi.status().link == .Address, nonce)
-        },
         "STATUS" => .{
             data: "${status()} panel=${device.panel} frames=${device.frames} frame_us=${device.frame_us} max_us=${device.worst_us} touch=${touch_ready(device.touch)} touch_errors=${device.touch.invalid} usb_errors=${device.usb_errors} storage_errors=${device.storage_errors} last_fault=${device.storage_fault}",
         },
@@ -258,11 +255,28 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
             let state = device.link.status()
             .{ data: "ports=${device.ports} power=${state.power} gnss=${state.gnss} retries=${state.retries} loss=${device.rx_loss} bytes=${device.rx_bytes} battery=${device.app.battery()}" }
         },
-        _ if std.text.starts_with(text, "ANT ") => device.app.ant_command(mut device.link, text, now),
         "GPS" => .{ data: "bytes=${device.gps_bytes} accepted=${device.app.sentences()} loss=${device.gps_loss} flags=${device.gps_flags} replay=${device.app.replaying(now)} source=${vana.app.motion_name(device.app.motion())}" },
         "TERRAIN STATUS" => .{ data: std.json.encode(device.app.terrain_report()) },
         "MAP STATUS" => .{ data: std.json.encode(device.app.map_report()) },
         "TOUCH" => .{ data: touch_status(device.touch) },
+        "RIDE STATUS" => .{ data: ride_info(device.app) },
+        "RIDE METRICS" => .{ data: std.json.encode(device.app.ride_metrics()) },
+        _ => vana.console.unsupported(),
+    }
+}
+
+priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
+    needs { Board, Phone, vana.phone.Peripheral, vana.app.Nonce, vana.app.Internal, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
+    match text {
+        _ if text == "GNSS" || text.starts_with("GNSS ") => {
+            let busy = (device.ports & 3) != 3 || device.phone.active() || device.transfer.active()
+            device.app.gnss_command(mut device.link, text, uptime_us() / 1000, busy)
+        },
+        _ if text == "TIME" || std.text.starts_with(text, "TIME ") => {
+            let nonce = if text == "TIME SYNC" { Board.random() } else { 0 }
+            device.app.network_clock(now, text, device.wifi.status().link == .Address, nonce)
+        },
+        _ if std.text.starts_with(text, "ANT ") => device.app.ant_command(mut device.link, text, now),
         "CARD" | "CARD STATUS" | "CARD FIT" | "CARD RECORD" | "CARD RECOVER" | "CARD CHECK"
         | "EXPORT BULK INFO" | "VOLUME STATUS" | "VOLUME TRANSFER"
         | "RIDE INTERNAL STATUS" | "RIDE BULK STATUS" | "FIT CHECK" | "COURSE LOAD"
@@ -286,14 +300,12 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
             device.next_frame = 0
             .{ data: "awake" }
         },
-        "RIDE STATUS" => .{ data: ride_info(device.app) },
-        "RIDE METRICS" => .{ data: std.json.encode(device.app.ride_metrics()) },
         _ if std.text.starts_with(text, "EXPORT ") => export(device.app, text),
         _ if device.app.phone_view().is_some() && (text.starts_with("HARNESS ") || text.starts_with("VANA ")) =>
             .{ status: "BUSY", data: "local pairing" },
         _ if std.text.starts_with(text, "HARNESS ") => device.harness.command(now, text),
         _ if text.starts_with("VANA ") => vana_command(mut device, now, text[5..]),
-        _ => vana.console.unsupported()
+        _ => report(device, now, text)
     }
 }
 

@@ -2,6 +2,7 @@ namespace c606
 
 priv fn occupied(device: Device) -> bool {
     device.transfer.active() || device.phone.active() || device.ble.active() || device.wifi.active()
+        || device.link.gnss_status().active()
 }
 
 @inline(never)

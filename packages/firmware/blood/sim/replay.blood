@@ -174,7 +174,7 @@ priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
             vana.card.Blocks, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel } {
     let _ = app.manage_sensors(mut m.link, now)
     pairing(mut m, mut app, now)
-    if m.ble.active() || m.wifi.active() || m.phone.active() { return }
+    if m.ble.active() || m.wifi.active() || m.phone.active() || m.link.gnss_status().active() { return }
     if app.autosave(mut m.settings, m.link, now) is .Some(result) {
         if result == .Saved { m.source = .Current }
         m.saved = .Some(result)

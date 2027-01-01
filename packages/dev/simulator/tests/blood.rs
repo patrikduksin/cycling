@@ -7,6 +7,10 @@ use std::process::Command;
 use std::{env, fs};
 use vana_domain::ride::log::{Kind, LapStart, SLOT_SIZE};
 
+mod blood {
+    mod settings;
+}
+
 const TRACE: &str = "../../firmware/blood/scenarios/reference.trace";
 
 fn blood_sim() -> std::ffi::OsString {

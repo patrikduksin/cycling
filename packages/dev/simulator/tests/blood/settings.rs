@@ -1,0 +1,186 @@
+use crate::blood_sim;
+use device_api::ble_transport::Selection;
+use device_api::connectivity::{Text, WifiConfig};
+use device_api::server::Bond;
+use firmware_shell::preferences::{AppPreferences, Settings, Source};
+use firmware_shell::storage::{Settings as _, Store};
+use shell_simulator::ant::{AntSensor, device_type::POWER};
+use shell_simulator::{devices::Memory, models, session::Session};
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+use std::{env, fs};
+use vana::app::{PreferencesRecord, StoredPreferences, decode_preferences, encode_preferences};
+use vana::clock::Zone;
+use vana_domain::ride::{alerts, laps::AutoLap, rider::Rider, zones::TrainingProfile};
+
+const EDIT: &str = "\
+0 BRIGHTNESS 77
+1 IDLE 120 18
+2 PROFILE 251 162
+3 ZONE UTC-4
+4 SOUNDS OFF
+5 WHEEL_MM 2123
+6 LIGHT ON
+7 AUTO OFF
+8 SETTINGS SAVE
+9 BOOT
+10 SHOW
+";
+
+fn app(record: &PreferencesRecord) -> AppPreferences {
+    AppPreferences::new(&encode_preferences(record)).unwrap()
+}
+
+fn defaults() -> Settings {
+    Settings {
+        app: app(&PreferencesRecord::default()),
+        ..Settings::default()
+    }
+}
+
+fn rider_settings() -> (Settings, Settings) {
+    let mut record = PreferencesRecord::default();
+    for number in [0x1234, 0x5678] {
+        record
+            .sensors
+            .add(AntSensor::new(POWER, number).identity)
+            .unwrap();
+    }
+    record.options.auto_lap = AutoLap::Every(10);
+    record.options.rider = Rider::decode([72, 41, 2]).unwrap();
+    record.options.alerts = alerts::Settings {
+        power_high_w: 320,
+        fuel_every_min: 30,
+        radar: false,
+        ..Default::default()
+    }
+    .encode();
+    let before = Settings {
+        wifi: Some(WifiConfig::new(b"Test network", b"fixture-only", true).unwrap()),
+        ble: Some(Selection {
+            name: Text::new(b"Test strap").unwrap(),
+            address: Some([1, 2, 3, 4, 5, 6]),
+            service: 0x180d,
+            characteristic: 0x2a37,
+        }),
+        ble_profile: 1,
+        bond: Some(Bond([0x5c; Bond::BYTES])),
+        app: app(&record),
+        ..Settings::with_values(63, 45, 12, 330).unwrap()
+    };
+
+    // VANA keeps the theme type private. Get Day from its normal save path.
+    let mut device = Session::device(models::C606).unwrap();
+    device.sdk.set_light(true, 0);
+    device.sdk.save_preferences(&mut device.shell, 3000);
+    let (day, stored) = decode_preferences(device.shell.settings.app.bytes());
+    assert_eq!(stored, StoredPreferences::Current);
+    assert_ne!(day.options.theme, record.options.theme);
+    record.options.theme = day.options.theme;
+    record.profile = TrainingProfile::new(251, 162).unwrap();
+    record.options.zone = Zone::utc(-4);
+    record.options.sounds = false;
+    record.options.wheel.mm = Some(2123);
+    record.options.wheel.manual = true;
+    record.options.auto_pause = false;
+    let after = Settings {
+        brightness: 77,
+        dim_timeout_secs: 120,
+        dim_brightness: 18,
+        app: app(&record),
+        ..before
+    };
+    (before, after)
+}
+
+fn check_saved(flash: &mut Memory, settings: Settings, sequence: u32) {
+    let loaded = Store::new(flash).load().unwrap();
+    assert_eq!(loaded.source, Source::Current);
+    assert_eq!(loaded.sequence, Some(sequence));
+    assert_eq!(
+        decode_preferences(loaded.settings.app.bytes()).1,
+        StoredPreferences::Current
+    );
+    if loaded.settings != settings {
+        let offset = loaded
+            .settings
+            .encode()
+            .iter()
+            .zip(settings.encode())
+            .position(|(&a, b)| a != b);
+        panic!("settings differ at save {sequence}, first payload byte {offset:?}");
+    }
+}
+
+#[test]
+fn rust_settings_round_trip() {
+    let (before, after) = rider_settings();
+    let mut flash = Memory::default();
+    for (sequence, settings) in [(1, defaults()), (2, before), (3, after)] {
+        Store::new(&mut flash).save(settings).unwrap();
+        check_saved(&mut flash, settings, sequence);
+    }
+}
+
+fn replay(dir: &Path, input: Option<&Memory>, trace: &str) -> io::Result<Vec<u8>> {
+    let mut command = Command::new(blood_sim());
+    command.arg("-");
+    if let Some(input) = input {
+        let path = dir.join("input.bin");
+        fs::write(&path, input.sectors.as_flattened())?;
+        command.arg("--settings").arg(path);
+    }
+    let path = dir.join("output.bin");
+    let mut child = command
+        .arg("--save-settings")
+        .arg(&path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()?;
+    let sent = child.stdin.take().unwrap().write_all(trace.as_bytes());
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(io::Error::other(format!("BLOOD_SIM exited with {status}")));
+    }
+    sent?;
+    fs::read(path)
+}
+
+fn blood_save(input: Option<&Memory>, trace: &str) -> Memory {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = env::temp_dir().join(format!("blood-settings-{}-{nonce}", std::process::id()));
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&dir).unwrap();
+    let bytes = replay(&dir, input, trace);
+    fs::remove_dir_all(dir).unwrap();
+    let mut flash = Memory::default();
+    flash
+        .sectors
+        .as_flattened_mut()
+        .copy_from_slice(&bytes.unwrap());
+    flash
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
+fn settings_journal() {
+    let (before, after) = rider_settings();
+    let mut rust = Memory::default();
+    let mut blood = blood_save(None, "0 SETTINGS SAVE\n1 BOOT\n2 SHOW\n");
+    Store::new(&mut rust).save(defaults()).unwrap();
+    check_saved(&mut blood, defaults(), 1);
+    assert!(blood.sectors == rust.sectors, "first save differs");
+
+    Store::new(&mut rust).save(before).unwrap();
+    let mut blood = blood_save(Some(&rust), EDIT);
+    Store::new(&mut rust).save(after).unwrap();
+    check_saved(&mut blood, after, 3);
+    assert!(blood.sectors == rust.sectors, "updated journal differs");
+}

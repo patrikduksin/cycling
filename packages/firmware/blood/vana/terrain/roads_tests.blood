@@ -114,6 +114,34 @@ test "later major roads displace detail in a full view and drawing survives tile
     }
 }
 
+test "held streets retire on a corrupt replacement, a new origin or a reset" {
+    let (h, bytes) = streets_pack(SERVICE)
+    let end = bytes.len() - 1
+    bytes[end] ^= 1
+    let e = Engine.new(h, 16384)
+    let roads = Roads.new()
+    let junction = rectangle(SIDE.0, SIDE.1 + 160000, SIDE.0 + 60000, SIDE.1 + 260000)
+    provide { CacheImage(bytes) } {
+        e.fix(position(h, 3000, 1300), 0)
+        assert settle(mut e) == .Idle
+        roads.request(mut e, SIDE, 0.01, junction, false)
+        assert map_pass(mut e, mut roads) && roads.segments().len() == 4
+        want_side(mut roads, mut e)
+        assert !map_pass(mut e, mut roads) && roads.segments().len() == 4
+        for _ in 0..4 { let _ = map_pass(mut e, mut roads) }
+        assert roads.segments().is_empty()
+
+        roads.request(mut e, SIDE, 0.01, junction, false)
+        assert map_pass(mut e, mut roads) && roads.segments().len() == 4
+        want_side(mut roads, mut e)
+        roads.request(mut e, (SIDE.0 + 1, SIDE.1), 0.01, junction, false)
+        assert roads.segments().is_empty()
+        assert map_pass(mut e, mut roads) && roads.segments().len() == 4
+        roads.reset()
+        assert roads.segments().is_empty() && map_pass(mut e, mut roads)
+    }
+}
+
 test "a failed or cancelled background chunk cannot publish partial streets or retire the pack" {
     let (h, bytes) = streets_pack(CYCLEWAY, 340)
     let e = Engine.new(h, 16384)

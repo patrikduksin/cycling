@@ -68,10 +68,14 @@ priv fn Lookahead.step(mut map: Lookahead, fix: Option<(u64, vana.sensors.Positi
         map.last_fix = .None
         map.engine.lost()
     }
-    map.status = provide { PackSource(map.pack) } { map.engine.step() }
-    let changed = if map.requested.is_some() && fix.is_none() && map.status != .NoPack {
-        false
-    } else { map.streets.refresh(mut map.engine) }
+    // A NO FIX sentence can withdraw the receiver reading before the ride
+    // loses its pose. Freeze the map only when the displayed pose expires.
+    let changed = provide { PackSource(map.pack) } {
+        map.status = map.engine.step()
+        if map.requested is .Some(key) && !key.live && map.status != .NoPack && map.status != .OffMap {
+            false
+        } else { map.streets.refresh(mut map.engine, map.requested.is_some()) }
+    }
     if map.status == .NoPack {
         map.forecast.forget()
         map.pin.reset()

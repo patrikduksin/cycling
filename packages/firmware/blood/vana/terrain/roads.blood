@@ -22,6 +22,7 @@ pub struct Roads {
     priv view: Option<RoadView> = .None,
     priv keys: [TileKey; 16] = [TileKey { row: 0, col: 0 }; 16],
     priv lines: Vec<Street> = Vec.with_capacity<Street>(MAX_STREETS),
+    priv held: Option<Bounds> = .None,
     priv replace: u64 = MAX_STREETS,
     priv changed: bool = false,
 }
@@ -30,10 +31,15 @@ pub fn Roads.new() -> Roads { .{} }
 
 pub fn Roads.segments(roads: Roads) -> [Street] from { roads } { roads.lines.view_of() }
 
+priv fn Roads.clear_lines(mut roads: Roads) {
+    roads.lines.clear()
+    roads.held = .None
+    roads.replace = MAX_STREETS
+}
+
 pub fn Roads.reset(mut roads: Roads) {
     roads.changed = roads.changed || !roads.lines.is_empty()
-    roads.lines.clear()
-    roads.replace = MAX_STREETS
+    roads.clear_lines()
     roads.view = .None
 }
 
@@ -48,9 +54,14 @@ pub fn Roads.request(mut roads: Roads, mut engine: Engine, origin: (i32, i32), e
         return
     }
     if roads.view is .Some(old) && old.origin == origin && old.east_per_e7 == east_per_e7
-        && old.town == town && contains_view(old.bounds, bounds)
-        && roads.keys[..old.count] == keys[..count] { return }
-    roads.reset()
+        && old.town == town {
+        if contains_view(old.bounds, bounds) && roads.keys[..old.count] == keys[..count] { return }
+        // Keep the bounds of the actual strokes across superseded requests.
+        let b = roads.held ?? old.bounds
+        if !roads.lines.is_empty() && count > 0 && b.south <= bounds.north && b.north >= bounds.south
+            && b.west <= bounds.east && b.east >= bounds.west { roads.held = .Some(b) }
+        else { roads.reset() }
+    } else { roads.reset() }
     engine.map = .Busy
     let margin = engine.header.tile.to_i64() * 10 / 8
     bounds.south -= margin
@@ -61,21 +72,26 @@ pub fn Roads.request(mut roads: Roads, mut engine: Engine, origin: (i32, i32), e
     roads.view = .Some(RoadView { origin, east_per_e7, town, bounds, count })
 }
 
-/// After each engine step, copy at most one checked tile or request one
-/// background read for the next idle step. No card access during drawing.
-pub fn Roads.refresh(mut roads: Roads, mut engine: Engine) -> bool {
-    if engine.failures >= READ_FAILURES || !(latest_point(engine.track) is .Some(p)
-        && engine.header.key(p.lat, p.lon).is_some()) {
+/// If NO FIX arrived before the engine saw the ride's fix, its step is
+/// idle. Use that pass for one map chunk without starting a forecast.
+pub fn Roads.refresh(mut roads: Roads, mut engine: Engine, live_view: bool = false) -> bool needs { Source } {
+    let point = latest_point(engine.track)
+    let map_only = point.is_none()
+    if engine.failures >= READ_FAILURES || (map_only && !live_view)
+        || (point is .Some(p) && engine.header.key(p.lat, p.lon).is_none()) {
         roads.reset()
     }
     let changed = std.mem.replace(mut roads.changed, false)
     let .Some(view) = roads.view else { return changed }
-    if view.next == view.count || engine.map == .Busy { return changed }
+    if view.next == view.count || (!map_only && engine.map == .Busy) { return changed }
     let key = roads.keys[view.next]
     let work = std.mem.replace(mut engine.map, .Busy)
     if work != .Failed(key) {
         match engine.cache.get(key) {
-            .Absent => { engine.map = .Load(key); return changed },
+            .Absent => {
+                if !map_only { engine.map = .Load(key); return changed }
+                if (try engine.cache.load(engine.header, key)).is_ok() { return changed }
+            },
             .Missing => {},
             .Ready(tile, pos) => {
                 let bytes = engine.cache.bytes(pos, tile.length())
@@ -84,6 +100,7 @@ pub fn Roads.refresh(mut roads: Roads, mut engine: Engine) -> bool {
         }
     }
     view.next += 1
+    if view.next == view.count && roads.held.is_some() { roads.clear_lines(); changed = true }
     roads.view = .Some(view)
     changed
 }
@@ -138,13 +155,14 @@ priv fn Roads.extract(mut roads: Roads, view: RoadView, h: Header, tile: Tile, b
         let .Some(edge) = tile.edge(bytes, i.to_u16()) else { break }
         if !keep_street(edge.class, view.town) { continue }
         let major = edge.class >= TRUNK && edge.class <= SECONDARY
-        if !major && roads.lines.len() == MAX_STREETS { continue }
+        if !major && roads.held.is_none() && roads.lines.len() == MAX_STREETS { continue }
         let .Some(a) = tile.point(bytes, edge, 0) else { break }
         for j in 1..edge.points() {
             if budget == 0 { return changed }
             budget -= 1
             let .Some(b) = tile.point(bytes, edge, j) else { return changed }
             if overlaps_window(bounds, a, b) {
+                if roads.held.is_some() { roads.clear_lines() }
                 let line = Street { a: view.place(corner, a), b: view.place(corner, b), major }
                 if !roads.add(line) { break }
                 changed = true

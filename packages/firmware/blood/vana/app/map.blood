@@ -28,11 +28,12 @@ priv fn request_streets(mut map: Lookahead, app: App) {
         }
         return
     }
-    if !key.live || map.requested == .Some(key) { return }
+    if map.requested == .Some(key) { return }
+    map.requested = .Some(key)
+    if !key.live { return }
     let .Some(nav) = app.navigation else { return }
     let camera = vana.ui.Projection.new(nav.view().zoom, pose, key.left)
     map.streets.request(mut map.engine, pose.origin, pose.east_per_e7, camera.corners(), camera.town())
-    map.requested = .Some(key)
 }
 
 priv fn segment(mut frame: vana.ui.MapFrame, camera: vana.ui.Projection,

@@ -1,7 +1,7 @@
 namespace vana.terrain
 
 @derive(Copy, Eq, Hash)
-priv enum MapEvent { Poll, Fault, Move, Lost, Outside }
+priv enum MapEvent { Poll, Fault, Move, ViewOnly, Lost, Outside }
 
 @derive(Copy, Eq, Hash)
 priv struct MapTrace {
@@ -17,7 +17,7 @@ impl verify.Model<MapTrace, MapEvent> for MapModel {
 
     fn actions(_m: Self, s: MapTrace, mut out: Vec<MapEvent>) {
         if s.count == s.steps.len() { return }
-        for event in [MapEvent.Poll, .Fault, .Move, .Lost, .Outside] { out.push(event) }
+        for event in [MapEvent.Poll, .Fault, .Move, .ViewOnly, .Lost, .Outside] { out.push(event) }
     }
 
     fn step(_m: Self, s: MapTrace, event: MapEvent) -> Option<MapTrace> {
@@ -44,6 +44,7 @@ priv fn map_agrees(h: Header, s: MapTrace, skip_loss: bool) -> bool needs { Sour
     let reference = Engine.new(h, 16384)
     let roads = Roads.new()
     let corners = rectangle(SIDE.0, SIDE.1 + 80000, SIDE.0 + 60000, SIDE.1 + 260000)
+    let close = rectangle(SIDE.0, SIDE.1 + 160000, SIDE.0 + 60000, SIDE.1 + 260000)
     e.fix(position(h, 3000, 1300), 0)
     reference.fix(position(h, 3000, 1300), 0)
     roads.request(mut e, SIDE, 0.01, corners, false)
@@ -53,6 +54,7 @@ priv fn map_agrees(h: Header, s: MapTrace, skip_loss: bool) -> bool needs { Sour
     let here = true
     for i in 0..s.count {
         let event = s.steps[i]
+        let visible = !roads.segments().is_empty()
         match event {
             .Poll => {},
             .Fault => CacheReads.stall(),
@@ -61,16 +63,24 @@ priv fn map_agrees(h: Header, s: MapTrace, skip_loss: bool) -> bool needs { Sour
                 let p = if here { position(h, 3000, 1500 + i.to_u16() * 200) } else { Point { lat: 0, lon: 0 } }
                 e.fix(p, (i + 1) * 2000)
                 reference.fix(p, (i + 1) * 2000)
-                if here { roads.request(mut e, SIDE, 0.01, corners, false) }
+                if here { roads.request(mut e, SIDE, 0.01, close, false) }
+            },
+            .ViewOnly => {
+                here = true
+                e.lost()
+                reference.lost()
+                roads.request(mut e, SIDE, 0.01, corners, false)
             },
             .Lost => { here = false; e.lost(); reference.lost() },
         }
         let status = one_step(mut reference)
         let before = CacheReads.count()
         let _ = one_step(mut e)
-        if !(skip_loss && !here) { let _ = roads.refresh(mut e) }
+        if !(skip_loss && !here) { let _ = roads.refresh(mut e, here) }
+        if CacheReads.count() > before + 1 { return false }
         if (!here || status != .Idle) && CacheReads.count() != before { return false }
         if !here && !roads.segments().is_empty() { return false }
+        if here && visible && roads.segments().is_empty() { return false }
         if e.generation() != reference.generation() || e.published().is_some() != reference.published().is_some()
             || e.heights() != reference.heights() || e.behind() != reference.behind() { return false }
     }
@@ -80,7 +90,7 @@ priv fn map_agrees(h: Header, s: MapTrace, skip_loss: bool) -> bool needs { Sour
 test "background reads yield to forecasts and stop when the rider leaves the map" {
     let graph = verify.spec<MapModel, MapTrace, MapEvent>(MapModel {}).try_explore(.{})
     graph.verdict.assert_proved()
-    assert graph.space.is_exhausted() && graph.space.states_len() == 781
+    assert graph.space.is_exhausted() && graph.space.states_len() == 1555
     let broken = verify.spec<MapModel, MapTrace, MapEvent>(MapModel { skip_loss: true }).try_explore(.{})
     let assert .Violated { witness: .Trace { steps, .. }, .. } = broken.verdict
     assert steps.len() == 1

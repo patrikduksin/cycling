@@ -1,0 +1,118 @@
+namespace vana.sensors
+
+@derive(Copy)
+priv struct Observation {
+    priv at: u64,
+    priv position: Position,
+    priv turns: u64,
+    priv speed: Option<u32>,
+}
+
+@derive(Copy)
+priv struct Heading {
+    priv north: i64,
+    priv east: i64,
+    priv chord: i64,
+}
+
+priv struct Track {
+    priv anchor: Option<Observation> = .None,
+    priv last_ms: u64 = 0,
+    priv last_speed: Option<u32> = .None,
+    priv doppler_mm: Option<u64> = .None,
+    priv heading: Option<Heading> = .None,
+    priv window: Window = Window {},
+}
+
+@derive(Copy)
+priv struct Window {
+    priv distance_mm: u64 = 0,
+    priv turns: u64 = 0,
+    priv segments: u8 = 0,
+    priv dropped: u8 = 0,
+}
+
+/// Integrate successive speeds over the same interval as the wheel count.
+/// A missing speed makes this entire segment depend on its chord.
+priv fn advance_track(mut t: Track, sample: Observation) -> Option<u32> {
+    if sample.at < t.last_ms || sample.at - t.last_ms > 2500 { t = Track {} }
+    let since = sample.at - t.last_ms
+    t.last_ms = sample.at
+    let before = t.last_speed
+    t.last_speed = sample.speed
+    let .Some(from) = t.anchor else {
+        t.anchor = .Some(sample)
+        t.doppler_mm = .Some(0)
+        return .None
+    }
+    if t.doppler_mm is .Some(mm) && before is .Some(a) && sample.speed is .Some(b) {
+        t.doppler_mm = .Some(mm + (a.to_u64() + b.to_u64()) / 2 * since / 1000)
+    } else {
+        t.doppler_mm = .None
+    }
+    let elapsed = sample.at - from.at
+    if elapsed < 10000 { return .None }
+    let integrated = t.doppler_mm
+    t.anchor = .Some(sample)
+    t.doppler_mm = .Some(0)
+    if sample.turns < from.turns {
+        t = Track { anchor: .Some(sample), last_ms: sample.at, doppler_mm: .Some(0) }
+        return .None
+    }
+    let previous = t.heading
+    t.heading = direction(from.position, sample.position, elapsed, integrated)
+    let .Some(heading) = t.heading else {
+        t.window = Window {}
+        return .None
+    }
+    let length = if integrated is .Some(mm) && mm > 0 { mm } else { heading.chord.to_u64() }
+    let turns = sample.turns - from.turns
+    let speed = length * 1000 / elapsed
+    let size = length / std.num.max(turns, 1)
+    if turns == 0 || speed < 4167 || speed > 40000 || size < 1300 || size > 2800
+        || !heading.straight(previous) {
+        t.window = Window {}
+        return .None
+    }
+    t.window.add(length, turns)
+}
+
+priv fn direction(a: Position, b: Position, elapsed: u64, integrated: Option<u64>) -> Option<Heading> {
+    let (lat, lon) = offset_e7(a, b)
+    let north = lat * 11131949 / 1000000
+    let east = lon * 11131949 / 1000000
+    // At most 12.5 seconds at 40 m/s. Bound each axis before squaring.
+    let reach = elapsed.to_i64() * 40
+    if north.abs() > reach || east.abs() > reach { return .None }
+    let chord = (north * north + east * east).to_u64().isqrt().to_i64()
+    if integrated is .Some(mm) && mm > 0 && (mm.to_i64() - chord).abs() * 100 > chord * 20 {
+        return .None
+    }
+    .Some(Heading { north, east, chord })
+}
+
+priv fn Heading.straight(h: Heading, previous: Option<Heading>) -> bool {
+    let .Some(p) = previous else { return true }
+    let dot = p.north * h.north + p.east * h.east
+    dot * 1000 >= 985 * p.chord * h.chord
+}
+
+/// Return tenths of a millimetre after a kilometre of accepted segments.
+priv fn Window.add(mut w: Window, length: u64, turns: u64) -> Option<u32> {
+    if w.segments >= 3 {
+        let mean = (w.distance_mm / w.turns).to_i64()
+        let size = (length / turns).to_i64()
+        if (size - mean).abs() * 100 > mean * 10 {
+            w.dropped += 1
+            if w.dropped > 3 { w = Window {} }
+            return .None
+        }
+    }
+    w.distance_mm += length
+    w.turns += turns
+    w.segments += 1
+    if w.distance_mm < 1000000 { return .None }
+    let tenths = (w.distance_mm * 10 + w.turns / 2) / w.turns
+    w = Window {}
+    .Some(tenths.to_u32())
+}

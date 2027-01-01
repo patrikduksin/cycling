@@ -9,6 +9,7 @@ priv struct Revolution {
 
 priv struct Wheel {
     priv reading: Reading = Reading {},
+    priv turns: u64 = 0,
     priv previous: Option<Revolution> = .None,
     priv speed: Option<u32> = .None,
     priv interval_ms: u64 = 0,
@@ -28,6 +29,7 @@ pub fn Sensors.ant_wheel(mut s: Sensors, now: u64, count: u16, ticks: u16, wheel
 }
 
 pub fn Sensors.forget_wheel(mut s: Sensors, combined: bool) {
+    disconnect(mut s.learner, if combined { .Combined } else { .Speed })
     if combined { s.combined = Wheel {} } else { s.speed = Wheel {} }
 }
 
@@ -44,6 +46,7 @@ priv fn receive(mut wheel: Wheel, event: Revolution, mm: u64, stopped: bool, mas
     if wheel.previous is .Some(prev) {
         let dt = event.ticks.wrapping_sub(prev.ticks).to_u64()
         let turns = (event.count.wrapping_sub(prev.count) & mask).to_u64()
+        if dt != 0 { wheel.turns = wheel.turns.saturating_add(turns) }
         if wheel.standing || event.at.saturating_sub(prev.at) > 60000 {
             wheel.standing = dt == 0 && turns == 0
             wheel.speed = if wheel.standing { .Some(0) } else { .None }

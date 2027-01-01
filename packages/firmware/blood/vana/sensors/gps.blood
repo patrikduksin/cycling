@@ -22,6 +22,7 @@ priv struct Doppler {
 priv struct Gps {
     priv utc: Option<(u64, u64)> = .None,
     priv latest: Option<Latest> = .None,
+    priv geometry: Option<bool> = .None,
     priv doppler: Option<Doppler> = .None,
     priv window: [Fix; 5] = [Fix { epoch: 0, position: Position { lat_e7: 0, lon_e7: 0 } }; 5],
     priv kept: u64 = 0,
@@ -41,6 +42,7 @@ priv fn observe(mut gps: Gps, fix: Fix, now: u64, good: bool, speed: Option<u32>
         if !good { restart(mut gps) }
         if !last.good || !good { return }
     } else {
+        gps.geometry = .None
         gps.latest = .Some(Latest { fix, at: now, good })
         if !good {
             restart(mut gps)
@@ -103,7 +105,7 @@ priv fn push_fix(mut gps: Gps, fix: Fix) {
     if gps.samples < 3 { gps.samples += 1 }
 }
 
-priv fn distance_mm(a: Position, b: Position) -> u64 {
+priv fn offset_e7(a: Position, b: Position) -> (i64, i64) {
     let north = b.lat_e7.to_i64() - a.lat_e7.to_i64()
     let east = b.lon_e7.to_i64() - a.lon_e7.to_i64()
     if east > 1800000000 { east -= 3600000000 }
@@ -116,5 +118,10 @@ priv fn distance_mm(a: Position, b: Position) -> u64 {
     let divisors: [i64; 4] = [56, 30, 12, 2]
     for divisor in divisors { cosine = one - ((square * cosine) >> 30) / divisor }
     east = (east * cosine) >> 30
+    (north, east)
+}
+
+priv fn distance_mm(a: Position, b: Position) -> u64 {
+    let (north, east) = offset_e7(a, b)
     (north * north + east * east).to_u64().isqrt() * 11131949 / 1000000
 }

@@ -9,6 +9,7 @@ priv struct Ble {
 }
 
 pub fn Sensors.link(mut s: Sensors, connected: bool) {
+    disconnect(mut s.learner, .Ble)
     s.ble = Ble { connected }
 }
 

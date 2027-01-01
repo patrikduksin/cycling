@@ -15,6 +15,7 @@ priv struct Reading {
 pub struct Sensors {
     priv line: [u8; 512] = [0; 512],
     priv len: u64 = 0,
+    priv learner: Learner = Learner {},
     priv gps: Gps = Gps {},
     priv wheel: Wheel = Wheel {},
     priv speed: Wheel = Wheel {},
@@ -52,6 +53,7 @@ pub fn Sensors.sentences(s: Sensors) -> u64 { s.sentences }
 pub fn Sensors.utc(s: Sensors) -> Option<(u64, u64)> { s.gps.utc }
 
 pub fn Sensors.gps_loss(mut s: Sensors) {
+    interrupt(mut s.learner)
     s.len = 0
     s.gps = Gps {}
     s.ground = Reading {}
@@ -70,6 +72,7 @@ pub fn Sensors.measure(mut s: Sensors, now_ms: u64, motion: vana.ride.Motion) {
             s.ble.wheel = Wheel {}
         },
         .Measured(.Wheel, _) | .Unknown(.Wheel) => {
+            disconnect(mut s.learner, .Replay)
             s.wheel = Wheel { reading: sample }
         },
         .Measured(.Gps, _) | .Unknown(.Gps) => { s.ground = sample },

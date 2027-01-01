@@ -1,17 +1,22 @@
 namespace vana.course
 
+pub fn Course.step(mut course: Course, now: u64, pos: Option<vana.sensors.Position>) {
+    let fix: Option<Reading> = pos.map { move p => Reading { taken_ms: now, position: p } }
+    course.observe(now, fix, false, true)
+}
+
 @budget(max_heap_allocs: 0)
 priv fn follow_demo(mut course: Course) {
     assert course.view().status == .Waiting
     course.step(10, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
     let route = course.view()
     assert route.status == .Following
-    assert route.cue == .Right && route.target_m == 100
+    assert route.cue == .Right && route.target_m == 99
     assert route.total_m == 700 && route.progress_m == 100
     assert route.line().len() == 4
     course.step(20, .Some(.{ lat_e7: 18000, lon_e7: 9000 }))
     let second = course.view()
-    assert second.cue == .Left && second.target_m == 200
+    assert second.cue == .Left && second.target_m == 199
     assert second.progress_m == 300
     course.step(30, .Some(.{ lat_e7: 27000, lon_e7: 27000 }))
     assert course.view().cue == .Finish
@@ -77,19 +82,18 @@ test "the first departure fixes the rejoin point and progress until return" {
     course.step(7000, .Some(.{ lat_e7: 0, lon_e7: -2700 }))
     assert course.view().status == .OffCourse
     course.step(8000, .Some(.{ lat_e7: 0, lon_e7: -1800 }))
-    assert course.view().status == .Following && course.view().progress_m == 0
+    assert course.view().status == .OffCourse
+    course.step(9000, .Some(.{ lat_e7: 900, lon_e7: -1800 }))
+    assert course.view().status == .Following && course.view().progress_m == 10
 }
 
 test "Rust nav departure sequence resets on the intervening 39 m fix" {
     let offsets: [f32; 10] = [41.0, 60.0, 80.0, 39.0, 60.0, 80.0, 90.0, 99.0, 99.0, 99.0]
-    let place = Place.On
+    let n = Navigator {}
     for i in 0..offsets.len() {
-        place = advance(place, i * 1000, false, offsets[i], 100.0, false)
-        assert (place == .Off) == (i == 9)
+        let event = nav_step(mut n, .Fix(nav_fix(100000, i * 1000, offsets[i])), [], NAV_LINE)
+        assert (event == .Some(.OffCourse)) == (i == 9)
     }
-    assert advance(.On, 0, false, 40.0, 30.0, false) == .On
-    assert advance(.Off, 0, false, 25.0, 30.0, false) == .On
-    assert advance(.Off, 0, false, 25.0, 29.0, false) == .Arrived(0)
 }
 
 test "the turn window excludes distant and gentle bends and includes reversals" {
@@ -98,78 +102,10 @@ test "the turn window excludes distant and gentle bends and includes reversals" 
     append(mut course, .{ lat_e7: 36000, lon_e7: 900 })
     append(mut course, .{ lat_e7: 0, lon_e7: 0 })
     course.step(0, .Some(.{ lat_e7: 0, lon_e7: 0 }))
-    assert course.view().cue == .Straight && course.view().target_m == 400
-    assert course.sign(0).is_none()
+    assert course.view().cue == .Straight && course.view().target_m == 402
+    assert course.announcement(0) == .Chip(.UTurn, Distance.from_mm(400_000))
     course.step(1000, .Some(.{ lat_e7: 18000, lon_e7: 0 }))
     assert course.view().cue == .UTurn
-}
-
-@derive(Copy, Eq, Hash)
-priv struct State { priv place: Place = .On, priv broken: bool = false }
-
-@derive(Copy, Show)
-priv enum Input { Lost, Near, Between, Far, Gap, Start, Finish }
-
-@derive(Copy)
-priv struct Guidance {}
-
-impl verify.Named<Input> for Guidance {
-    fn action_name(_m: Self, input: Input) -> str { "$input" }
-}
-
-impl verify.Model<State, Input> for Guidance {
-    fn init(_m: Self, mut out: Vec<State>) { out.push(State {}) }
-
-    fn actions(_m: Self, _s: State, mut out: Vec<Input>) {
-        let choices: [Input; 7] = [.Lost, .Near, .Between, .Far, .Gap, .Start, .Finish]
-        for input in choices { out.push(input) }
-    }
-
-    fn step(_m: Self, s: State, input: Input) -> Option<State> {
-        let course = square()
-        if input is .Finish { course.step(0, .Some(.{ lat_e7: 0, lon_e7: 9000 })) }
-        course.place = s.place
-        course.last_ms = 5000
-        let now: u64 = if input is .Gap { 11000 } else { 6000 }
-        let fix: Option<vana.sensors.Position> = match input {
-            .Lost => .None,
-            .Near => .Some(.{ lat_e7: 9000, lon_e7: -2200 }),
-            .Between => .Some(.{ lat_e7: 9000, lon_e7: -2700 }),
-            .Far | .Gap => .Some(.{ lat_e7: 9000, lon_e7: -3700 }),
-            .Start | .Finish => .Some(BESIDE_START),
-        }
-        course.step(now, fix)
-        let place = course.place
-        if place is .Leaving(since) { place = .Leaving(since - (now - 5000)) }
-        let safe = if s.place is .Arrived(_) { place == s.place } else {
-            match input {
-                .Start => place == .On && course.view().progress_m == 0,
-                .Finish => place == .Arrived(now),
-                .Near => place == .On,
-                .Lost | .Between => place == (if s.place == .Off { Place.Off } else { Place.On }),
-                .Gap => place == (if s.place == .Off { Place.Off } else { Place.Leaving(5000) }),
-                .Far => match s.place {
-                    .On => place == .Leaving(5000),
-                    .Leaving(1000) | .Off => place == .Off,
-                    .Leaving(start) => place == .Leaving(start - 1000),
-                    .Arrived(_) => false,
-                },
-            }
-        }
-        .Some(.{ place, broken: !safe })
-    }
-
-    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
-        if s.broken { broken.push(verify.FailureId.invariant("course", .Custom("unsafe guidance"))) }
-    }
-}
-
-test "all confirmation ages, losses, returns and arrivals respect hysteresis" {
-    let spec = verify.spec<Guidance, State, Input>(Guidance {})
-    let graph = spec.try_explore(.{ deadlock: true })
-    graph.verdict.assert_proved()
-    assert graph.space.is_exhausted()
-    assert graph.space.states_len() == 8
 }
 
 test "live sensor expiry hides stale directions" {
@@ -198,7 +134,8 @@ priv fn course_file(count: u64, step: u32) -> std.bytes.Bytes {
 
 @budget(max_heap_allocs: 0)
 priv fn follow_long_course(mut course: Course) {
-    course.step(0, .Some(.{ lat_e7: 1341000, lon_e7: 0 }))
+    for i in 0u64..50 { course.step(i * 10, .None) }
+    course.step(500, .Some(.{ lat_e7: 1341000, lon_e7: 0 }))
     let route = course.view()
     assert route.status == .Following && route.cue == .Right && route.target_m == 100
     assert route.progress_m == 14911 && route.total_m == 20485
@@ -207,9 +144,14 @@ priv fn follow_long_course(mut course: Course) {
     assert line[line.len() - 1] == Dot { x: 118, y: 0 }
     assert route.target == Dot { x: 74, y: 0 }
     assert std.slice.any(line, { p => p == route.target })
-    course.step(1000, .Some(.{ lat_e7: 1350000, lon_e7: 483300 }))
+    for i in 1i32..=10 {
+        course.step(500 + i.to_u64() * 1000, .Some(.{ lat_e7: 1341000 + i * 900, lon_e7: 0 }))
+    }
+    for i in 1i32..=537 {
+        course.step(10500 + i.to_u64() * 1000, .Some(.{ lat_e7: 1350000, lon_e7: i * 900 }))
+    }
     assert course.view().cue == .Finish && course.view().target_m == 100
-    course.step(2000, .Some(.{ lat_e7: 1350000, lon_e7: 492300 }))
+    course.step(557500, .Some(.{ lat_e7: 1350000, lon_e7: 492300 }))
     let arrived = course.view()
     assert arrived.status == .Arrived && arrived.progress_m == arrived.total_m
     assert arrived.target == line[line.len() - 1]
@@ -326,6 +268,7 @@ test "the same fix beside a loop start means departure and later arrival" {
     course.step(1000, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
     assert course.view().progress_m == 100
     course.step(2000, .None)
+    course.step(9000, .Some(.{ lat_e7: 9000, lon_e7: 18000 }))
     course.step(10000, .Some(.{ lat_e7: 0, lon_e7: 9000 }))
     assert course.view().progress_m == 700
     course.step(11000, .None)
@@ -353,7 +296,9 @@ test "reversing at the end of a shared road follows its return pass" {
     course.step(1000, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
     assert course.view().progress_m == 100
     course.step(2000, .Some(.{ lat_e7: 18000, lon_e7: 0 }))
-    course.step(3000, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
+    for i in 1i32..=5 {
+        course.step(2000 + i.to_u64() * 200, .Some(.{ lat_e7: 18000 - 1800 * i, lon_e7: 0 }))
+    }
     assert course.view().progress_m == 300 && course.view().cue == .Finish
     course.step(4000, .Some(.{ lat_e7: 0, lon_e7: 0 }))
     assert course.view().status == .Arrived
@@ -372,21 +317,23 @@ test "riding against the route delays rejoining" {
 
 test "ride signs follow confirmed departure, fix loss, rejoin and a minute of arrival" {
     let course = Course.demo()
-    assert course.sign(0).is_none()
+    assert course.announcement(0) == .None
     let away = vana.sensors.Position { lat_e7: 9000, lon_e7: -5400 }
     course.step(0, .Some(away))
     course.step(4999, .Some(away))
-    assert course.sign(4999) == .Some(.Next(.Right, 100))
+    assert course.announcement(4999) == .Chip(.Right, Distance.from_mm(190_000))
     course.step(5000, .Some(away))
-    assert course.sign(5000) == .Some(.OffCourse(60))
+    assert course.announcement(5000) == .OffCourse(Distance.from_mm(60_000))
     course.step(6000, .None)
-    assert course.sign(6000).is_none()
+    assert course.announcement(6000) == .None
+    course.step(6900, .Some(.{ lat_e7: 8100, lon_e7: 0 }))
     course.step(7000, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
-    assert course.sign(7000) == .Some(.Next(.Right, 100))
+    assert course.announcement(7000) == .Turn(.Right, Distance.from_mm(90_000))
+    course.step(7500, .Some(.{ lat_e7: 18000, lon_e7: 27000 }))
     course.step(8000, .Some(.{ lat_e7: 36000, lon_e7: 27000 }))
     course.step(9000, .None)
-    assert course.sign(67999) == .Some(.Arrived)
-    assert course.sign(68000).is_none()
+    assert course.announcement(67999) == .Arrived
+    assert course.announcement(68000) == .None
     assert course.view().status == .Arrived
 }
 

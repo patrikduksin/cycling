@@ -1,0 +1,150 @@
+namespace vana.course
+
+@derive(Copy)
+pub struct Reading {
+    pub taken_ms: u64,
+    pub position: vana.sensors.Position,
+    pub heading: Option<u16> = .None,
+    pub speed_mm_s: Option<u32> = .None,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum SignKind { None, Chip, Turn, OffCourse, Arrived, TurnAround }
+
+@derive(std.Json)
+pub struct GuidanceReport {
+    pub following: bool,
+    pub sign: SignKind,
+    pub glyph: Option<Glyph> = .None,
+    pub distance: Option<str> = .None,
+    pub unit: Option<Unit> = .None,
+}
+
+pub fn Course.guidance(course: Course, now: u64) -> Option<GuidanceReport> {
+    if !course.loaded() { return .None }
+    let sign = course.announcement(now)
+    let following = matcher_following(course.directions.view().matcher)
+    let result = GuidanceReport { following, sign: .None }
+    let range: Option<Distance> = .None
+    match sign {
+        .Chip(g, d) => { result.sign = .Chip; result.glyph = .Some(g); range = .Some(d) },
+        .Turn(g, d) => { result.sign = .Turn; result.glyph = .Some(g); range = .Some(d) },
+        .OffCourse(d) => { result.sign = .OffCourse; range = .Some(d) },
+        .Arrived => { result.sign = .Arrived },
+        .TurnAround => { result.sign = .TurnAround },
+        .None => {},
+    }
+    if range is .Some(d) { result.unit = .Some(d.unit()); result.distance = .Some(d.text()) }
+    .Some(move result)
+}
+
+pub fn Course.announcement(course: Course, now: u64) -> NavSign {
+    let d = course.directions.view()
+    if matcher_turn_around(d.matcher, now) { return .TurnAround }
+    nav_sign(d.nav, d.turns.list, now)
+}
+
+pub fn Course.event(course: Course) -> Option<NavEvent> { course.directions.view().event }
+
+pub fn Course.still_due(course: Course, event: NavEvent, now_ms: u64) -> bool {
+    let d = course.directions.view()
+    if matcher_arrived(d.matcher) && event != .Arrived { return false }
+    if d.nav.lost || matcher_joining(d.matcher) { return false }
+    nav_still_due(d.nav, event, d.turns.list, now_ms)
+}
+
+priv fn reset_guidance(mut d: Directions) {
+    d.event = .None
+    d.nav = .{}
+    reset_matcher(mut d.matcher)
+    if d.dropped {
+        d.source = .Scan
+        d.turns.list.clear()
+        d.scan = .{}
+        d.dropped = false
+    }
+}
+
+@derive(Copy)
+priv struct Observation { priv at: u64, priv point: Point, priv heading: Option<u16>, priv speed: Option<u32> }
+
+priv fn same(a: Point, b: Point) -> bool { a.x == b.x && a.y == b.y }
+
+@inline(never)
+priv fn follow_fix(mut d: Directions, line: [Vertex], now: u64,
+                   fix: Option<Observation>, paused: bool, preview: bool) -> Option<Match> {
+    d.event = .None
+    if matcher_arrived(d.matcher) { return .None }
+    let last = matcher_last_fix_ms(d.matcher)
+    let .Some(sample) = fix else {
+        if last is .Some(at) && (preview || now.saturating_sub(at) > NAV_LOST_MS) && !d.nav.lost {
+            let _ = nav_step(mut d.nav, .Lost, d.turns.list, line)
+        }
+        return .None
+    }
+    if last == .Some(sample.at) && d.matcher.last_fix is .Some(previous) && same(previous, sample.point) {
+        return .None
+    }
+    let moved = d.matcher.last_fix.is_none() || (d.matcher.last_fix is .Some(p) && !same(p, sample.point))
+    if preview && last.is_none() {
+        start_matching(mut d.matcher)
+        // A preview beside both ends of a loop starts on the outbound road.
+        if distance(sample.point, line[0].at) <= MATCH_ON_M
+            && distance(sample.point, line[line.len() - 1].at) <= MATCH_ON_M {
+            let start = match_following_from(line, 1)
+            start.matched_fix = .Some(sample.point)
+            d.matcher.phase = .Following(start)
+        }
+    }
+    let heading = sample.heading
+    if preview && d.matcher.last_fix is .Some(p) && distance(p, sample.point) >= MATCH_MOVING_M {
+        heading = .Some(match_bearing(p, sample.point))
+    }
+    let matched = match_fix(mut d.matcher, line, sample.at, sample.point, heading, moved, sample.speed)?
+    let seen: Observed = if matched.arrived {
+        .Arrived(now)
+    } else {
+        let reading = MatchedFix {
+            taken_loop_ms: sample.at, here: sample.point, off_m: matched.off_m,
+            along_mm: (matched.point.along * 1000.0).to_u32_sat(),
+            to_end_mm: ((line[line.len() - 1].along - matched.point.along) * 1000.0).to_u32_sat(),
+            forward: matched.forward || (preview && moved && heading.is_none()),
+            speed_mm_s: sample.speed, paused,
+        }
+        if matched.joined || (preview && last.is_none()) { .Joined(reading) } else { .Fix(reading) }
+    }
+    d.event = nav_step(mut d.nav, seen, d.turns.list, line)
+    .Some(matched)
+}
+
+/// The bench starts on the nearest segment. On the bike, only successive
+/// moving fixes along the route can join it. Repainting never counts as a fix.
+@budget(max_heap_allocs: 0)
+pub fn Course.observe(mut course: Course, now: u64, fix: Option<Reading>, paused: bool, preview: bool) {
+    if !course.loaded() { return }
+    find_turns(mut course, 1000)
+    let sample: Option<Observation> = .None
+    if fix is .Some(f) && f.taken_ms <= now {
+        sample = .Some(.{ at: f.taken_ms, point: project(course, f.position), heading: f.heading, speed: f.speed_mm_s })
+    }
+    let d = course.directions.view_of_mut()
+    let found = follow_fix(mut d[0], course.line, now, sample, paused, preview)
+    course.last_ms = now
+    if d[0].nav.lost { course.here = .None }
+    let .Some(m) = found else { return }
+    let .Some(f) = sample else { return }
+    course.here = .Some(f.point)
+    if m.arrived {
+        course.matched = course.line[course.line.len() - 1]
+        return
+    }
+    match d[0].nav.place {
+        .On => { course.matched = m.point },
+        .Leaving(_, spot) => {
+            course.matched = .{ at: spot.at, along: spot.along_mm.to_f32() / 1000.0 }
+        },
+        .Off(off) => {
+            course.matched = .{ at: off.junction.at, along: off.junction.along_mm.to_f32() / 1000.0 }
+        },
+    }
+}

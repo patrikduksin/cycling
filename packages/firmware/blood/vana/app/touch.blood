@@ -37,7 +37,7 @@ priv fn touch_surface(app: App, now: u64) -> Surface {
         (.Home, .Workout | .Course) => .Preview,
         (.Home, _) if app.choice.is_some() => .Choices,
         (.Recording, .Workout) if !app.training.done() => .Step(app.training.stats().steps_done, app.radar_paired),
-        (.Recording, .Main | .Detail) if app.course.sign(now).is_some() => .Sign(app.radar_paired),
+        (.Recording, .Main | .Detail) if app.course.announcement(now) != .None => .Sign(app.radar_paired),
         _ => .Plain,
     }
 }

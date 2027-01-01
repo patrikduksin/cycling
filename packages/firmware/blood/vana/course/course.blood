@@ -3,14 +3,12 @@ namespace vana.course
 @derive(Copy, Eq)
 pub enum Status { Empty, Waiting, Following, OffCourse, Arrived }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Cue { Straight, Left, Right, UTurn, Finish }
 
 priv const MAX_POINTS: u64 = 2048
 pub const ENCODED_MAX: u32 = 34 + 8 * MAX_POINTS.to_u32() + 4
 priv const M_PER_E7: f32 = 0.011119508
-priv const OFF_M: f32 = 40.0
-priv const OFF_AFTER_MS: u64 = 5000
 
 @derive(Copy)
 priv struct Point { priv x: f32 = 0.0, priv y: f32 = 0.0 }
@@ -18,15 +16,11 @@ priv struct Point { priv x: f32 = 0.0, priv y: f32 = 0.0 }
 @derive(Copy)
 priv struct Vertex { priv at: Point = .{}, priv along: f32 = 0.0 }
 
-@derive(Copy, Eq, Hash)
-priv enum Place { On, Leaving(u64), Off, Arrived(u64) }
-
 pub struct Course {
     priv origin: vana.sensors.Position = .{ lat_e7: 0, lon_e7: 0 },
     priv east_per_e7: f32 = 0.0,
     priv line: Vec<Vertex> = [],
     priv directions: std.Box<Directions>,
-    priv place: Place = .On,
     priv last_ms: u64 = 0,
     priv here: Option<Point> = .None,
     priv matched: Vertex = .{},
@@ -42,28 +36,9 @@ pub fn Course.clear(mut course: Course) {
     d[0].key = .None
 }
 
-@derive(Copy, Eq)
-pub enum Tracking { Waiting, Following(u64), OffCourse, Arrived(u64) }
-
-/// Matched distance in millimetres, or the time of arrival in milliseconds.
-pub fn Course.tracking(course: Course) -> Tracking {
-    if course.here.is_none() { return .Waiting }
-    match course.place {
-        .Arrived(at) => .Arrived(at),
-        .Off => .OffCourse,
-        .On | .Leaving(_) => .Following((course.matched.along * 1000.0).to_u64()),
-    }
-}
-
-/// Stable distance along the route identifies even consecutive turns of the same kind.
-pub fn Course.next_turn_mm(course: Course) -> Option<u64> {
-    if !course.loaded() { return .None }
-    let (cue, next) = target(course)
-    if cue == .Finish { .None } else { .Some((next.along * 1000.0).to_u64()) }
-}
-
 pub fn Course.restart(mut course: Course) {
-    course.place = .On
+    let d = course.directions.view_of_mut()
+    reset_guidance(mut d[0])
     course.last_ms = 0
     course.here = .None
     course.matched = .{}
@@ -211,104 +186,4 @@ priv fn dot(a: Point, b: Point) -> f32 { a.x * b.x + a.y * b.y }
 priv fn distance(a: Point, b: Point) -> f32 {
     let d = delta(a, b)
     dot(d, d).sqrt()
-}
-
-priv fn nearest(course: Course, here: Point, gap: bool) -> (Vertex, f32, bool) {
-    let motion = Point {}
-    if course.here is .Some(prev) && !gap && distance(prev, here) >= 2.0 {
-        motion = delta(prev, here)
-    }
-    let last = course.matched.along
-    let continuity_limit = distance(course.matched.at, here) + OFF_M
-    let best = course.line[0]
-    let best_local = false
-    let squared: f32 = 0.0
-    let against = false
-    for i in 1..course.line.len() {
-        let a = course.line[i - 1]
-        let b = course.line[i]
-        let d = delta(a.at, b.at)
-        let t = (dot(delta(a.at, here), d) / dot(d, d)).clamp(0.0, 1.0)
-        let at = Point { x: a.at.x + d.x * t, y: a.at.y + d.y * t }
-        let diff = delta(at, here)
-        let error = dot(diff, diff)
-        let along = a.along + (b.along - a.along) * t
-        let change = (along - last).abs()
-        let local = error <= OFF_M * OFF_M && change <= continuity_limit
-        let reverse = dot(motion, d) < 0.0
-        let better = if local != best_local { local }
-            else if (error - squared).abs() > 0.0001 { error < squared }
-            else if reverse != against { !reverse }
-            else { change < (best.along - last).abs() }
-        if i == 1 || better {
-            best_local = local
-            squared = error
-            against = reverse
-            best = Vertex { at, along }
-        }
-    }
-    (best, squared.sqrt(), against)
-}
-
-priv fn advance(place: Place, now: u64, gap: bool, off: f32, remaining: f32, against: bool) -> Place {
-    if place is .Arrived(_) { return place }
-    if off <= 25.0 && remaining < 30.0 { return .Arrived(now) }
-    if place == .Off && (off > 25.0 || against) { return .Off }
-    if off <= OFF_M { return .On }
-    if place is .Leaving(since) && !gap {
-        if now.saturating_sub(since) >= OFF_AFTER_MS { return .Off }
-        return place
-    }
-    .Leaving(now)
-}
-
-pub fn Course.step(mut course: Course, now_ms: u64, pos: Option<vana.sensors.Position>) {
-    if course.loaded() { find_turns(mut course, 1000) }
-    if !course.loaded() || course.place is .Arrived(_) { return }
-    let .Some(fix) = pos else {
-        course.here = .None
-        if course.place is .Leaving(_) { course.place = .On }
-        return
-    }
-    let here = project(course, fix)
-    let gap = now_ms < course.last_ms || now_ms - course.last_ms > 5000
-    if !gap && course.here is .Some(prev) && prev.x == here.x && prev.y == here.y {
-        if course.place == .Off { return }
-        course.last_ms = now_ms
-        if course.place is .Leaving(since) && now_ms.saturating_sub(since) >= OFF_AFTER_MS {
-            course.place = .Off
-        }
-        return
-    }
-    let (near, off, against) = nearest(course, here, gap)
-    let finish = course.line[course.line.len() - 1]
-    let next = advance(course.place, now_ms, gap, off, finish.along - near.along, against)
-    match next {
-        .Arrived(_) => { course.matched = finish }
-        .On => { course.matched = near }
-        .Leaving(since) => { if since == now_ms { course.matched = near } }
-        .Off => {}
-    }
-    course.place = next
-    course.here = .Some(here)
-    course.last_ms = now_ms
-}
-
-priv fn corner(a: Point, b: Point, c: Point) -> Cue {
-    let incoming = delta(a, b)
-    let outgoing = delta(b, c)
-    let cosine = dot(incoming, outgoing) / (distance(a, b) * distance(b, c))
-    if cosine > 0.5 { return .Straight }
-    if cosine <= -0.8660254 { return .UTurn }
-    if incoming.x * outgoing.y > incoming.y * outgoing.x { .Left } else { .Right }
-}
-
-priv fn target(course: Course) -> (Cue, Vertex) {
-    for i in 1..(course.line.len() - 1) {
-        let v = course.line[i]
-        if v.along <= course.matched.along { continue }
-        let cue = corner(course.line[i - 1].at, v.at, course.line[i + 1].at)
-        if cue != .Straight { return (cue, v) }
-    }
-    (.Finish, course.line[course.line.len() - 1])
 }

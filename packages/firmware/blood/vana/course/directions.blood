@@ -15,6 +15,10 @@ priv struct Directions {
     priv source: TurnSource = .Scan,
     priv scan: TurnScan = .{},
     priv turns: Turns = .{},
+    priv matcher: Matcher = .{},
+    priv nav: Navigator = .{},
+    priv event: Option<NavEvent> = .None,
+    priv dropped: bool = false,
 }
 
 @inline(never)
@@ -60,6 +64,15 @@ priv fn find_turns(mut course: Course, budget: u32) {
 }
 
 priv fn scan_more(mut d: Directions, line: [Vertex], budget: u32) {
-    if d.scan.done || d.scan.waiting { return }
+    if d.scan.done { return }
+    if d.scan.waiting {
+        let drop = std.num.min(nav_passed(d.nav), d.turns.list.len())
+        if drop < TURNS_MAX / 2 { return }
+        let remain = d.turns.list.len() - drop
+        d.turns.list.copy_within(0, drop, remain)
+        d.turns.list.truncate(remain)
+        nav_forget(mut d.nav, drop)
+        d.dropped = true
+    }
     let _ = scan_turns(mut d.scan, line, mut d.turns, budget)
 }

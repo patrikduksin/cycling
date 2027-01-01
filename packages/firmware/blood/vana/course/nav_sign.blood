@@ -2,7 +2,7 @@ namespace vana.course
 
 priv const NAV_ARRIVED_MS: u64 = 60_000
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Glyph { Left, Right, SharpLeft, SharpRight, UTurn, Finish }
 
 priv fn nav_glyph(kind: TurnKind) -> Glyph {
@@ -15,7 +15,7 @@ priv fn nav_glyph(kind: TurnKind) -> Glyph {
     }
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Unit { Metres, Kilometres }
 
 // Equal distances draw the same digits. Each range rounds ties down.

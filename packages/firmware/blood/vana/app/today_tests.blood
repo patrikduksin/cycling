@@ -176,7 +176,7 @@ test "a tap on guidance opens the course during a free ride" {
         let _ = app.pass(100, .Button(.Act))?
         app.nmea(150, "$$GNRMC,123519.00,A,0000.054,N,00000.000,E,022.4,084.4,230394,,,A*4F\n")
         let _ = app.pass(150, .Tick)?
-        assert app.screen(.Ready).sign == .Some(.Next(.Right, 100))
+        assert app.screen(.Ready).sign == .Turn(.Right, vana.course.Distance.from_mm(90_000))
         let _ = app.pass(200, .Contact(.Down { x: 100, y: 278 }))?
         let _ = app.pass(250, .Contact(.Up))?
         assert app.page() == .Course && app.training().status == .Empty

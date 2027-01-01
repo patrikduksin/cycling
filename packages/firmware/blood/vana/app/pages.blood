@@ -43,6 +43,7 @@ pub fn App.load_workout(mut app: App, bytes: [u8]) fails { vana.workout.DecodeEr
 
 pub fn App.route(app: App) -> vana.course.View { app.course.view() }
 pub fn App.turns(app: App) -> Option<vana.course.TurnProgress> { app.course.turns() }
+pub fn App.guidance(app: App) -> Option<vana.course.GuidanceReport> { app.course.guidance(app.last_ms) }
 pub fn App.training(app: App) -> vana.workout.View {
     if skips_today(app) { return .{} }
     app.training.view()
@@ -75,7 +76,15 @@ priv fn settle_choice(mut app: App, before: vana.ride.Phase, mark: Option<vana.r
 priv fn follow(mut app: App, mark: Option<vana.ride.Mark>, gesture: Gesture) {
     if app.course.loaded() {
         if mark == .Some(.Start) { app.course.restart() }
-        app.course.step(app.last_ms, app.sensors.position(app.last_ms))
+        let fix: Option<vana.course.Reading> = .None
+        if app.summary().phase != .Home && app.summary().phase != .Done
+            && app.sensors.timed_position(app.last_ms) is .Some((taken_ms, position)) {
+            let heading: Option<u16> = if app.ride.pose() is .Some(pose) { pose.heading } else { .None }
+            let speed: Option<u32> = if app.motion() is .Measured(_, s) { .Some(s) } else { .None }
+            fix = .Some(.{ taken_ms, position, heading, speed_mm_s: speed })
+        }
+        let preview = app.startup().is_none()
+        app.course.observe(app.last_ms, fix, app.summary().phase != .Recording, preview)
     }
     if !app.training.loaded() || skips_today(app) { return }
     let summary = app.summary()

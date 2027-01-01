@@ -96,49 +96,34 @@ pub fn Course.view(course: Course) -> View {
         return view
     }
     view.rider = .Some(plot(centre, scale, here))
-    let (sign, at) = guidance(course, here)
+    let d = course.directions.view()
+    if d.nav.arrived_ms.is_some() {
+        view.status = .Arrived
+        view.cue = .Finish
+        view.target = next
+        return view
+    }
+    let assert .Some(guide) = nav_guidance(d.nav, d.turns.list, course.last_ms, line)
+    if guide.junction is .Some(spot) {
+        view.status = .OffCourse
+        view.target = plot(centre, scale, spot.at)
+        view.target_m = distance(spot.at, here).to_u32_sat()
+        return view
+    }
+    view.status = .Following
+    let (at, along, cue) = match guide.turn {
+        .Some((spot, glyph)) => (spot.at, spot.along_mm.to_f32() / 1000.0, glyph),
+        .None => (finish.at, finish.along, Glyph.Finish),
+    }
     view.target = plot(centre, scale, at)
-    match sign {
-        .Arrived => {
-            view.status = .Arrived
-            view.cue = .Finish
-        }
-        .OffCourse(back) => {
-            view.status = .OffCourse
-            view.target_m = back
-        }
-        .Next(cue, ahead) => {
-            view.status = .Following
-            view.cue = cue
-            view.target_m = ahead
+    view.target_m = (along - progress).to_u32_sat()
+    if view.target_m <= 300 {
+        view.cue = match cue {
+            .Left | .SharpLeft => .Left,
+            .Right | .SharpRight => .Right,
+            .UTurn => .UTurn,
+            .Finish => .Finish,
         }
     }
     view
-}
-
-@derive(Copy, Eq)
-pub enum Sign { Arrived, OffCourse(u32), Next(Cue, u32) }
-
-priv fn guidance(course: Course, here: Point) -> (Sign, Point) {
-    match course.place {
-        .Arrived(_) => (.Arrived, course.matched.at)
-        .Off => (.OffCourse(distance(here, course.matched.at).to_u32()), course.matched.at)
-        .On | .Leaving(_) => {
-            let (cue, next) = target(course)
-            let ahead = next.along - course.matched.along
-            let shown = if ahead <= 300.0 { cue } else { Cue.Straight }
-            (.Next(shown, ahead.to_u32_sat()), next.at)
-        }
-    }
-}
-
-/// Data pages only announce nearby cues and the first minute at the finish.
-pub fn Course.sign(course: Course, now_ms: u64) -> Option<Sign> {
-    if course.place is .Arrived(at) && now_ms.saturating_sub(at) >= 60000 { return .None }
-    let here = course.here?
-    let (sign, _) = guidance(course, here)
-    match sign {
-        .Next(.Straight, _) => .None
-        _ => .Some(sign)
-    }
 }

@@ -1,0 +1,589 @@
+namespace vana.ride
+
+priv const SANTIAGO_LAT: i32 = -334_500_000
+priv const SANTIAGO_LON: i32 = -706_600_000
+
+priv fn locate(origin: (i32, i32), east: f32, north: f32) -> (i32, i32) {
+    let scale = east_per_e7(origin.0)
+    let dlat = (north / M_PER_E7).to_i32_sat()
+    let dlon = (east / scale).to_i32_sat()
+    (origin.0.saturating_add(dlat), origin.1.saturating_add(dlon))
+}
+
+priv fn santiago(east: f32, north: f32) -> (i32, i32) {
+    locate((SANTIAGO_LAT, SANTIAGO_LON), east, north)
+}
+
+priv fn append_leg(mut out: Vec<(f32, f32)>, a: (f32, f32), b: (f32, f32), step: f32) {
+    let dx = b.0 - a.0
+    let dy = b.1 - a.1
+    let steps = ((dx * dx + dy * dy).sqrt() / step).ceil().to_u64()
+    for i in 1..=steps {
+        let t = i.to_f32() / steps.to_f32()
+        out.push((a.0 + t * dx, a.1 + t * dy))
+    }
+}
+
+priv fn trace_path(corners: [(f32, f32)], step: f32) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = [corners[0]]
+    for i in 1..corners.len() {
+        append_leg(mut out, corners[i - 1], corners[i], step)
+    }
+    out
+}
+
+priv fn loop_points(laps: u64) -> Vec<(f32, f32)> {
+    let corners: Vec<(f32, f32)> = [(0.0, 0.0)]
+    for _ in 0..laps {
+        corners.push((500.0, 0.0))
+        corners.push((500.0, 500.0))
+        corners.push((0.0, 500.0))
+        corners.push((0.0, 0.0))
+    }
+    corners.push((300.0, 0.0))
+    trace_path(corners, 7.0)
+}
+
+priv fn run_points(mut ride: Ride, points: [(f32, f32)], start_ms: u64, speed_mm_s: u32,
+                   jitter: f32, enabled: bool = true) -> (Vec<u64>, u64) {
+    let now = start_ms
+    let noise: u32 = 0x2545_f491
+    let speed = Motion.Measured(.Wheel, speed_mm_s)
+    let found: Vec<u64> = []
+    for i in 0..points.len() {
+        now += 1000
+        let _ = ride.step(now, .Tick, speed, false)
+        noise = noise ^ (noise << 13)
+        noise = noise ^ (noise >> 17)
+        noise = noise ^ (noise << 5)
+        let je = (noise % 2001).to_f32() / 1000.0 - 1.0
+        noise = noise ^ (noise << 13)
+        noise = noise ^ (noise >> 17)
+        noise = noise ^ (noise << 5)
+        let jn = (noise % 2001).to_f32() / 1000.0 - 1.0
+        let (e, n) = points[i]
+        let fix = santiago(e + je * jitter, n + jn * jitter)
+        if ride.position_lap(.Some(fix), enabled) { found.push(i) }
+    }
+    (found, now)
+}
+
+test "rust vectors match exact crossing indices across loops, jitter, off-road starts and waits" {
+    let p0 = santiago(500.0, 0.0)
+    let p1 = santiago(0.0, 500.0)
+    assert p0 == (-334_500_000, -706_546_108)
+    assert p1 == (-334_455_034, -706_600_000)
+
+    let ride = Ride.new()
+    assert ride.step(0, .Act, .Measured(.Wheel, 7000), false) == .Some(.Start)
+    let (clean, _) = run_points(mut ride, loop_points(3), 0, 7000, 0.0)
+    assert clean == [299, 587, 875] && ride.summary().laps == 3
+
+    let jitter_ride = Ride.new()
+    assert jitter_ride.step(0, .Act, .Measured(.Wheel, 7000), false) == .Some(.Start)
+    let pts: Vec<(f32, f32)> = []
+    for _ in 0..60 { pts.push((0.0, 0.0)) }
+    for p in loop_points(3) { pts.push(p) }
+    let (jittered, after) = run_points(mut jitter_ride, pts, 0, 7000, 12.0)
+    assert jittered == [354, 643, 929] && jitter_ride.summary().laps == 3
+    let idle: Vec<(f32, f32)> = []
+    for _ in 0..300 { idle.push((60.0, 0.0)) }
+    let (extra, _) = run_points(mut jitter_ride, idle, after, 7000, 12.0)
+    assert extra.is_empty() && jitter_ride.summary().laps == 3
+
+    let offsets: [(f32, Vec<u64>); 3] = [
+        (20.0, [309, 597, 885]),
+        (30.0, [310, 598, 886]),
+        (40.0, [311, 599, 887]),
+    ]
+    for case in offsets {
+        let (off, want) = case
+        let r = Ride.new()
+        assert r.step(0, .Act, .Measured(.Wheel, 7000), false) == .Some(.Start)
+        let route: Vec<(f32, f32)> = []
+        for _ in 0..10 { route.push((0.0, -off)) }
+        let corners: Vec<(f32, f32)> = [(0.0, -off), (0.0, 0.0)]
+        for _ in 0..3 {
+            corners.push((500.0, 0.0))
+            corners.push((500.0, 500.0))
+            corners.push((0.0, 500.0))
+            corners.push((0.0, 0.0))
+        }
+        corners.push((300.0, 0.0))
+        for p in trace_path(corners, 7.0) { route.push(p) }
+        let (found, _) = run_points(mut r, route, 0, 7000, 0.0)
+        assert found == want && r.summary().laps == 3
+    }
+
+    let wait_ride = Ride.new()
+    assert wait_ride.step(0, .Act, .Measured(.Wheel, 7000), false) == .Some(.Start)
+    let stop_route = trace_path([(0.0, 0.0), (500.0, 0.0), (500.0, 500.0), (0.0, 500.0), (0.0, 0.0)], 7.0)
+    for _ in 0..90 { stop_route.push((0.0, 0.0)) }
+    for p in loop_points(1) { stop_route.push(p) }
+    let (waited, _) = run_points(mut wait_ride, stop_route, 0, 7000, 0.0)
+    assert waited == [390, 678] && wait_ride.summary().laps == 2
+
+    let out_ride = Ride.new()
+    assert out_ride.step(0, .Act, .Measured(.Wheel, 7000), false) == .Some(.Start)
+    let out = trace_path([(0.0, 0.0), (3000.0, 0.0), (0.0, 0.0), (-300.0, 0.0)], 7.0)
+    let (out_found, _) = run_points(mut out_ride, out, 0, 7000, 0.0)
+    assert out_found == [863] && out_ride.summary().laps == 1
+}
+
+test "leaving, stopping at start, ending at start, and grazing 60 m away close no laps" {
+    let leaving = Ride.new()
+    assert leaving.step(0, .Act, .Measured(.Wheel, 7000), false) == .Some(.Start)
+    let pts: Vec<(f32, f32)> = []
+    for _ in 0..120 { pts.push((0.0, 0.0)) }
+    for p in trace_path([(0.0, 0.0), (800.0, 0.0)], 7.0) { pts.push(p) }
+    let (found, _) = run_points(mut leaving, pts, 0, 7000, 0.0)
+    assert found.is_empty()
+
+    let stopping = Ride.new()
+    assert stopping.step(0, .Act, .Measured(.Wheel, 7000), false) == .Some(.Start)
+    let stop_pts = trace_path([(0.0, 0.0), (500.0, 0.0), (500.0, 500.0), (0.0, 500.0), (0.0, 0.0)], 7.0)
+    for _ in 0..120 { stop_pts.push((0.0, 0.0)) }
+    let (stop_found, _) = run_points(mut stopping, stop_pts, 0, 7000, 0.0)
+    assert stop_found.is_empty()
+
+    let ending = Ride.new()
+    assert ending.step(0, .Act, .Measured(.Wheel, 7000), false) == .Some(.Start)
+    let end_pts = trace_path([(0.0, 0.0), (3000.0, 0.0), (0.0, 0.0)], 7.0)
+    let (end_found, _) = run_points(mut ending, end_pts, 0, 7000, 0.0)
+    assert end_found.is_empty()
+
+    let grazing = Ride.new()
+    assert grazing.step(0, .Act, .Measured(.Wheel, 7000), false) == .Some(.Start)
+    let graze_pts = trace_path([(0.0, 0.0), (500.0, 0.0), (500.0, 60.0), (-300.0, 60.0)], 7.0)
+    let (graze_found, _) = run_points(mut grazing, graze_pts, 0, 7000, 0.0)
+    assert graze_found.is_empty()
+}
+
+test "first pass enforces 500 m and 60 s active time while later short loops lap every time" {
+    let corners: Vec<(f32, f32)> = [(0.0, 0.0)]
+    for _ in 0..5 {
+        corners.push((100.0, 0.0))
+        corners.push((100.0, 100.0))
+        corners.push((0.0, 100.0))
+        corners.push((0.0, 0.0))
+    }
+    corners.push((200.0, 0.0))
+    let short = trace_path(corners, 7.0)
+
+    let fast = Ride.new()
+    assert fast.step(0, .Act, .Measured(.Wheel, 8000), false) == .Some(.Start)
+    let (fast_laps, _) = run_points(mut fast, short, 0, 8000, 0.0)
+    assert fast_laps == [71, 131, 191, 251, 311] && fast.summary().laps == 5
+
+    let slow = Ride.new()
+    assert slow.step(0, .Act, .Measured(.Wheel, 6000), false) == .Some(.Start)
+    let (slow_laps, _) = run_points(mut slow, short, 0, 6000, 0.0)
+    assert slow_laps == [131, 191, 251, 311] && slow.summary().laps == 4
+
+    // 59 s active time (even with 10 min paused) is still too short for lap 1; 60 s closes it.
+    let timed = Ride.new()
+    let ten_ms = Motion.Measured(.Wheel, 10_000)
+    assert timed.step(0, .Act, ten_ms, false) == .Some(.Start)
+    let t: u64 = 0
+    for s in 1..30 {
+        t += 1000
+        assert timed.step(t, .Tick, ten_ms, false) == .Some(.Sample)
+        assert !timed.position_lap(.Some(santiago(s.to_f32() * 10.0, 0.0)))
+    }
+    assert timed.step(t, .Act, ten_ms, false) == .Some(.Pause)
+    t += 600_000
+    assert timed.step(t, .Act, ten_ms, false) == .Some(.Resume)
+    for s in 30..59 {
+        t += 1000
+        assert timed.step(t, .Tick, ten_ms, false) == .Some(.Sample)
+        assert !timed.position_lap(.Some(santiago(150.0, 0.0)))
+    }
+    t += 1000
+    assert timed.step(t, .Tick, ten_ms, false) == .Some(.Sample)
+    assert timed.summary().active_ms == 59_000 && timed.summary().distance_mm == 590_000
+    assert !timed.position_lap(.Some(santiago(20.0, 0.0)))
+    assert !timed.position_lap(.Some(santiago(90.0, 0.0)))
+    assert timed.summary().laps == 0
+    // Re-arm and cross at 60 s active time.
+    t += 1000
+    assert timed.step(t, .Tick, ten_ms, false) == .Some(.Sample)
+    assert timed.summary().active_ms == 60_000
+    assert !timed.position_lap(.Some(santiago(150.0, 0.0)))
+    assert !timed.position_lap(.Some(santiago(20.0, 0.0)))
+    assert timed.position_lap(.Some(santiago(90.0, 0.0)))
+    assert timed.summary().laps == 1
+}
+
+test "antimeridian crossing measures the short arc and invalid fixes are ignored" {
+    let ride = Ride.new()
+    let speed = Motion.Measured(.Wheel, 10_000)
+    assert ride.step(0, .Act, speed, false) == .Some(.Start)
+    for s in 1..61 {
+        assert ride.step(s * 1000, .Tick, speed, false) == .Some(.Sample)
+    }
+    // Invalid coordinates before and during tracking cannot seed or advance state.
+    assert !ride.position_lap(.None)
+    assert !ride.position_lap(.Some((900_000_001, 0)))
+    assert !ride.position_lap(.Some((-900_000_001, 0)))
+    assert !ride.position_lap(.Some((0, 1_800_000_001)))
+    assert !ride.position_lap(.Some((0, -1_800_000_001)))
+    assert !ride.position_lap(.Some((std.i32.MIN, std.i32.MAX)))
+
+    // Start just west of +180 deg, step across the antimeridian to -180 deg (~44.5 m),
+    // arm at ~133 m east across the antimeridian, return inside, then exit > 50 m.
+    assert !ride.position_lap(.Some((0, 1_799_998_000)))
+    assert !ride.position_lap(.Some((0, -1_799_998_000)))
+    assert !ride.position_lap(.Some((900_000_001, -1_800_000_001)))
+    assert !ride.position_lap(.Some((0, -1_799_986_000)))
+    assert !ride.position_lap(.Some((0, -1_799_999_000)))
+    assert ride.position_lap(.Some((0, -1_799_992_000)))
+    assert ride.summary().laps == 1
+
+    // Exact pole and antimeridian boundaries are valid fixes.
+    let pole = Ride.new()
+    assert pole.step(0, .Act, speed, false) == .Some(.Start)
+    assert !pole.position_lap(.Some((900_000_000, -1_800_000_000)))
+    assert !pole.position_lap(.Some((-900_000_000, 1_800_000_000)))
+}
+
+test "manual debounce, distance reset, workouts, pauses and new rides match rust vana" {
+    let ride = Ride.new()
+    let speed = Motion.Measured(.Wheel, 10_000)
+    // Pre-ride fixes at Home are ignored.
+    assert !ride.position_lap(.Some(santiago(0.0, 0.0)))
+    assert !ride.position_lap(.Some(santiago(200.0, 0.0)))
+    assert ride.step(0, .Act, speed, false) == .Some(.Start)
+    for s in 1..61 {
+        assert ride.step(s * 1000, .Tick, speed, false) == .Some(.Sample)
+    }
+    // Establish start at (20, 0), arm at (150, 0), enter at (20, 0).
+    assert !ride.position_lap(.Some(santiago(0.0, 0.0)))
+    assert !ride.position_lap(.Some(santiago(20.0, 0.0)))
+    assert !ride.position_lap(.Some(santiago(150.0, 0.0)))
+    assert !ride.position_lap(.Some(santiago(20.0, 0.0)))
+    // Manual lap 300 ms before the start crossing keeps both laps.
+    assert ride.step(60_700, .Back, speed, false) == .Some(.Lap)
+    assert ride.summary().laps == 1
+    assert ride.step(61_000, .Tick, speed, false) == .Some(.Sample)
+    assert ride.position_lap(.Some(santiago(80.0, 0.0)))
+    assert ride.summary().laps == 2
+    // Position lap debounces a manual press for 3000 ms and resets open lap distance.
+    assert !ride.distance_lap(1)
+    assert ride.step(63_999, .Back, speed, false) == .Some(.Sample)
+    assert ride.summary().laps == 2
+    assert ride.step(64_000, .Back, speed, false) == .Some(.Lap)
+    assert ride.summary().laps == 3
+
+    // Workout / disabled consumes crossings without closing a lap and keeps tracking.
+    assert !ride.position_lap(.Some(santiago(150.0, 0.0)), false)
+    assert !ride.position_lap(.Some(santiago(20.0, 0.0)), false)
+    assert !ride.position_lap(.Some(santiago(80.0, 0.0)), false)
+    assert ride.summary().laps == 3
+    // Re-enabling without re-arming does not fire retroactively.
+    assert !ride.position_lap(.Some(santiago(85.0, 0.0)), true)
+    assert ride.summary().laps == 3
+    // Pause while inside preserves the pass until resuming and riding on.
+    assert !ride.position_lap(.Some(santiago(150.0, 0.0)))
+    assert !ride.position_lap(.Some(santiago(20.0, 0.0)))
+    assert ride.step(65_000, .Act, speed, false) == .Some(.Pause)
+    assert ride.step(95_000, .Tick, .Lost, false).is_none()
+    assert !ride.position_lap(.Some(santiago(20.0, 0.0)))
+    assert ride.step(96_000, .Act, speed, false) == .Some(.Resume)
+    assert ride.step(97_000, .Tick, speed, false) == .Some(.Sample)
+    assert !ride.position_lap(.Some(santiago(40.0, 0.0)))
+    assert ride.position_lap(.Some(santiago(80.0, 0.0)))
+    assert ride.summary().laps == 4
+
+    // Crossing while paused is consumed and cannot fire on resume.
+    assert !ride.position_lap(.Some(santiago(150.0, 0.0)))
+    assert !ride.position_lap(.Some(santiago(20.0, 0.0)))
+    assert ride.step(98_000, .Act, speed, false) == .Some(.Pause)
+    assert !ride.position_lap(.Some(santiago(80.0, 0.0)))
+    assert ride.step(99_000, .Act, speed, false) == .Some(.Resume)
+    assert !ride.position_lap(.Some(santiago(85.0, 0.0)))
+    assert ride.summary().laps == 4
+
+    // Finishing and resetting starts fresh for the next ride.
+    assert ride.step(100_000, .Act, speed, false) == .Some(.Pause)
+    assert ride.step(101_000, .Back, speed, false).is_none()
+    assert ride.step(102_000, .Act, speed, false) == .Some(.Finish)
+    assert !ride.position_lap(.Some(santiago(150.0, 0.0)))
+    assert ride.step(103_000, .Act, speed, false).is_none()
+    assert ride.summary().phase == .Home
+    assert ride.step(104_000, .Act, speed, false) == .Some(.Start)
+    assert !ride.position_lap(.Some(santiago(0.0, 0.0)))
+    assert ride.summary().laps == 0
+}
+
+test "identical fixes are throttled to 1 Hz and stale heading blocks motionless exit" {
+    let ride = Ride.new()
+    let speed = Motion.Measured(.Wheel, 10_000)
+    assert ride.step(0, .Act, speed, false) == .Some(.Start)
+    for s in 1..61 {
+        assert ride.step(s * 1000, .Tick, speed, false) == .Some(.Sample)
+    }
+    assert !ride.position_lap(.Some((0, 0)))
+    assert !ride.position_lap(.Some((0, 1800)))
+    assert !ride.position_lap(.Some((0, 13_500)))
+    // Enter Inside at start (20 m), then move 45 m to 65 m (45 m from start, still Inside,
+    // with heading_from anchored at 65 m and heading_ms = 61_000).
+    assert !ride.position_lap(.Some((0, 1800)))
+    assert ride.step(61_000, .Tick, speed, false) == .Some(.Sample)
+    assert !ride.position_lap(.Some((0, 5850)))
+    // At +15_000 ms heading is still fresh, so a 7 m exit to 52 m closes a lap.
+    assert ride.step(76_000, .Tick, .Lost, false) == .Some(.Sample)
+    assert !ride.position_lap(.Some((0, 5850)))
+    let fresh = ride.clone()
+    assert fresh.position_lap(.Some((0, 6480))) && fresh.summary().laps == 1
+    // At +500 ms the identical fix is throttled by STILL_MS (updated_ms and heading_ms stay unchanged).
+    assert ride.step(76_500, .Tick, .Lost, false).is_none()
+    assert !ride.position_lap(.Some((0, 5850)))
+    assert ride.start_pass is .Some(t) && t.updated_ms == 76_000 && t.heading_ms == .Some(61_000)
+    // At +1000 ms (16 s after heading_ms), the identical fix expires heading.
+    assert ride.step(77_000, .Tick, .Lost, false) == .Some(.Sample)
+    assert !ride.position_lap(.Some((0, 5850)))
+    assert ride.start_pass is .Some(t) && t.updated_ms == 77_000 && t.heading_ms.is_none()
+    // Moving >= 15 m past 50 m refreshes heading and completes the lap.
+    let resumed = ride.clone()
+    assert resumed.position_lap(.Some((0, 7650))) && resumed.summary().laps == 1
+    // A 7 m jitter step to 52 m (< 15 m from 65 m) while heading is stale exits without lapping.
+    assert !ride.position_lap(.Some((0, 6480)))
+    assert ride.summary().laps == 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn candidate_position_lap(saved: Ride, pos: Option<(i32, i32)>) -> (bool, Summary) {
+    let candidate = saved.clone()
+    let closed = candidate.position_lap(pos)
+    (closed, candidate.summary())
+}
+
+test "candidate position lap steps allocate nothing and survive retry" {
+    let ride = Ride.new()
+    let speed = Motion.Measured(.Wheel, 10_000)
+    assert ride.step(0, .Act, speed, false) == .Some(.Start)
+    for s in 1..61 {
+        assert ride.step(s * 1000, .Tick, speed, false) == .Some(.Sample)
+    }
+    assert !ride.position_lap(.Some((0, 0)))
+    assert !ride.position_lap(.Some((0, 1800)))
+    assert !ride.position_lap(.Some((0, 13_500)))
+    assert !ride.position_lap(.Some((0, 1800)))
+    let (closed1, s1) = candidate_position_lap(ride, .Some((0, 7200)))
+    let (closed2, s2) = candidate_position_lap(ride, .Some((0, 7200)))
+    assert closed1 && closed2 && s1.laps == 1 && s2 == s1 && ride.summary().laps == 0
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Band { Near, Exit, Mid, Far }
+
+@derive(Copy, Eq, Hash)
+priv enum Mode { Free, Loop(u8) }
+
+@derive(Copy, Eq, Hash)
+priv struct PosState {
+    priv pass: Pass = .Spent,
+    priv armed_oracle: bool = false,
+    priv inside_oracle: bool = false,
+    priv has_lap: bool = false,
+    priv lapped: bool = false,
+    priv mode: Mode = .Free,
+    priv unsafe_edge: bool = false,
+}
+
+@derive(Copy, Eq)
+priv struct PosInput {
+    priv band: Band,
+    priv moving: bool = true,
+    priv recording: bool = true,
+    priv enabled: bool = true,
+    priv first_ready: bool = true,
+    priv mode: Mode = .Free,
+}
+
+@derive(Copy)
+priv enum PosMutant { None, RearmAtEnd, DropWhenStopped, KeepBlockedPass }
+
+@derive(Copy)
+priv struct PositionModel { priv mutant: PosMutant = .None }
+
+priv fn band_pos(band: Band) -> (i32, i32) {
+    match band {
+        .Near => (0, 1800),
+        .Exit => (0, 4050),
+        .Mid => (0, 6750),
+        .Far => (0, 10_800),
+    }
+}
+
+impl verify.Named<PosInput> for PositionModel {
+    fn action_name(_m: Self, input: PosInput) -> str {
+        "${input.band} move=${input.moving} rec=${input.recording} en=${input.enabled} ready=${input.first_ready}"
+    }
+}
+
+impl verify.Model<PosState, PosInput> for PositionModel {
+    fn init(_m: Self, mut out: Vec<PosState>) { out.push(PosState {}) }
+
+    fn actions(_m: Self, state: PosState, mut out: Vec<PosInput>) {
+        match state.mode {
+            .Free => {
+                let bands: [Band; 4] = [.Near, .Exit, .Mid, .Far]
+                let flags: [bool; 2] = [false, true]
+                for band in bands {
+                    for moving in flags {
+                        out.push(.{ band, moving })
+                    }
+                    if state.pass == .Inside {
+                        out.push(.{ band, recording: false })
+                        out.push(.{ band, enabled: false })
+                        out.push(.{ band, first_ready: false })
+                    }
+                }
+                out.push(.{ band: .Far, mode: .Loop(0) })
+            },
+            .Loop(step) => {
+                let (band, next): (Band, u8) = match step {
+                    0 => (.Near, 1),
+                    1 => (.Mid, 2),
+                    _ => (.Far, 0),
+                }
+                out.push(.{ band, mode: .Loop(next) })
+            },
+        }
+    }
+
+    fn step(m: Self, state: PosState, input: PosInput) -> Option<PosState> {
+        let pos = band_pos(input.band)
+        let east_scale = east_per_e7(0)
+        let p = project((0, 0), east_scale, pos)
+        let track = Track {
+            origin: (0, 0),
+            east_per_e7: east_scale,
+            fed: (900_000_000, 0),
+            here: Point {},
+            updated_ms: 99_000,
+            heading_from: p,
+            heading_ms: if input.moving { .Some(100_000) } else { .None },
+            start: .Some(Point {}),
+            pass: state.pass,
+        }
+        let ride = Ride {
+            totals: .{
+                phase: if input.recording { .Recording } else { .Paused },
+                active_ms: if input.first_ready { AT_START_MIN_MS } else { AT_START_MIN_MS - 1 },
+                distance_mm: if input.first_ready { AT_START_MIN_MM } else { AT_START_MIN_MM - 1 },
+                laps: if state.has_lap { 1 } else { 0 },
+            },
+            last_ms: 100_000,
+            start_pass: .Some(track),
+        }
+        let lapped = ride.position_lap(.Some(pos), input.enabled)
+        let .Some(after) = ride.start_pass else { return .None }
+        let pass = after.pass
+        if m.mutant is .RearmAtEnd && pass == .Spent && input.band == .Mid {
+            pass = .Armed
+        }
+        if m.mutant is .DropWhenStopped && pass == .Inside && !input.moving {
+            pass = .Spent
+        }
+        if m.mutant is .KeepBlockedPass && state.pass == .Inside && !lapped
+            && (input.band == .Mid || input.band == .Far) && input.moving {
+            pass = .Inside
+        }
+
+        let exiting = input.band == .Mid || input.band == .Far
+        let want_crossing = state.inside_oracle && exiting
+        let want_lap = want_crossing && input.moving && input.recording && input.enabled
+            && (state.has_lap || input.first_ready)
+        let armed_oracle = if want_crossing { false }
+            else if state.armed_oracle { true }
+            else { input.band == .Far }
+        let inside_oracle = if want_crossing { false }
+            else if state.inside_oracle { true }
+            else { state.armed_oracle && input.band == .Near }
+
+        let safe = lapped == want_lap
+            && (!lapped || (state.armed_oracle && state.inside_oracle && exiting
+                && input.moving && input.recording && input.enabled))
+        .Some(.{
+            pass,
+            armed_oracle,
+            inside_oracle,
+            has_lap: state.has_lap || lapped,
+            lapped,
+            mode: input.mode,
+            unsafe_edge: !safe,
+        })
+    }
+
+    fn check(_m: Self, state: PosState, mut broken: Vec<verify.FailureId>) {
+        if state.unsafe_edge {
+            broken.push(verify.FailureId.invariant("position_lap", .Custom("illegal pass transition")))
+        }
+    }
+}
+
+@derive(Copy)
+priv enum PosPred { Looping, Lapped }
+
+impl verify.Temporal<PosState, PosInput, PosPred, bool> for PositionModel {
+    fn holds(_m: Self, pred: PosPred, state: PosState) -> bool {
+        match pred {
+            .Looping => state.mode is .Loop(_),
+            .Lapped => state.lapped,
+        }
+    }
+
+    fn properties(_m: Self, mut props: Vec<verify.Property<PosPred>>, mut _fair: Vec<verify.Fairness<bool>>) {
+        props.push(.LeadsTo { trigger: .Looping, response: .Lapped })
+    }
+}
+
+test "position lap crossing and rearming are safe and live across every band" {
+    let spec = verify.spec<PositionModel, PosState, PosInput>(PositionModel {})
+    let graph = spec.try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
+    let seen = Set.new<Pass>()
+    let lapped = false
+    for i in 0..graph.space.states_len() {
+        let assert .Some(state) = graph.space.get_cloned(i)
+        seen.insert(state.pass)
+        if state.lapped { lapped = true }
+    }
+    assert seen.len() == 3 && lapped
+    let live = spec.try_liveness(graph.space, .{})
+    live.assert_proved()
+    assert live is .Proved { stats: .Graph { sccs, .. } } && sccs > 0
+}
+
+test "rearming at the exit band allows jitter to fire a lap without reaching 100 m" {
+    let mutant = verify.spec<PositionModel, PosState, PosInput>(PositionModel { mutant: .RearmAtEnd })
+    let graph = mutant.try_explore(.{ deadlock: true })
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert id.op == "position_lap" && id.kind == .Custom("illegal pass transition")
+    assert steps.len() == 3
+    assert steps[0].band == .Mid && steps[1].band == .Near && steps[2].band == .Mid
+}
+
+test "clearing an inside pass when stopped loses the lap on riding away" {
+    let mutant = verify.spec<PositionModel, PosState, PosInput>(PositionModel { mutant: .DropWhenStopped })
+    let graph = mutant.try_explore(.{ deadlock: true })
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert id.op == "position_lap" && id.kind == .Custom("illegal pass transition")
+    assert steps.len() == 3
+    assert steps[0].band == .Far && steps[1].band == .Near && !steps[1].moving
+    assert steps[2].band == .Mid && steps[2].moving
+}
+
+test "keeping an unconsumed blocked pass fires a spurious lap after resuming or re-enabling" {
+    let mutant = verify.spec<PositionModel, PosState, PosInput>(PositionModel { mutant: .KeepBlockedPass })
+    let graph = mutant.try_explore(.{ deadlock: true })
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert id.op == "position_lap" && id.kind == .Custom("illegal pass transition")
+    assert steps.len() == 4
+    assert steps[0].band == .Far && steps[1].band == .Near
+    assert steps[2].band == .Mid && (!steps[2].recording || !steps[2].enabled || !steps[2].first_ready)
+    assert steps[3].band == .Mid && steps[3].recording && steps[3].enabled && steps[3].first_ready
+}

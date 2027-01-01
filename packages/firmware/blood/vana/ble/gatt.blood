@@ -1,0 +1,77 @@
+namespace vana.ble
+
+@derive(Copy, Eq)
+priv enum Gatt {
+    Services(Option<(u16, u16)>),
+    Characteristics(Declarations),
+    Descriptors { value: u16, end: u16, cccd: Option<u16> },
+    Subscribing(u16),
+    Streaming(u16),
+}
+
+@derive(Copy, Eq)
+priv struct Declarations {
+    priv previous: u16,
+    priv end: u16,
+    priv value: Option<u16> = .None,
+    priv limit: Option<u16> = .None,
+}
+
+@derive(Copy, Eq)
+priv enum Effect { Wait, Send(Request), Publish(Update), Abort }
+
+priv fn gatt_step(mut g: Gatt, profile: Profile, event: Event, bytes: [u8]) -> Effect {
+    match (g, event) {
+        (.Services(.None), .Service(start, end)) => {
+            if start == 0 || start >= end { return .Abort }
+            g = .Services(.Some((start, end)))
+        },
+        (.Services(found), .ServicesDone) => {
+            let .Some((start, end)) = found else { return .Abort }
+            g = .Characteristics(.{ previous: start, end })
+            return .Send(.Characteristics(start, end))
+        },
+        (.Characteristics(d), .Characteristic(def, value, uuid, properties)) => {
+            if def <= d.previous || value <= def || value > d.end { return .Abort }
+            let next = d
+            next.previous = value
+            // Even a vendor-specific declaration terminates this descriptor range.
+            if d.value.is_some() && d.limit.is_none() { next.limit = .Some(def - 1) }
+            if d.value.is_none() && uuid == measurement_uuid(profile) && properties & 0x10 != 0 {
+                next.value = .Some(value)
+            }
+            g = .Characteristics(next)
+        },
+        (.Characteristics(d), .CharacteristicsDone) => {
+            let .Some(value) = d.value else { return .Abort }
+            let end = d.limit.unwrap_or(d.end)
+            if value >= end { return .Abort }
+            g = .Descriptors { value, end, cccd: .None }
+            return .Send(.Descriptors(value, end))
+        },
+        (.Descriptors { value, end, cccd }, .Descriptor(handle, uuid)) => {
+            if handle <= value || handle > end { return .Abort }
+            if uuid == 0x2902 {
+                if cccd.is_some() { return .Abort }
+                g = .Descriptors { value, end, cccd: .Some(handle) }
+            }
+        },
+        (.Descriptors { value, cccd, .. }, .DescriptorsDone) => {
+            let .Some(handle) = cccd else { return .Abort }
+            g = .Subscribing(value)
+            return .Send(.Subscribe(handle))
+        },
+        (.Subscribing(value), .Subscribed) => {
+            g = .Streaming(value)
+            return .Publish(.Link(true))
+        },
+        (.Streaming(value), .Notification(handle, mtu, length)) if value == handle => {
+            let .Some(n) = Notification.new(mtu, length) else { return .Wait }
+            if length > bytes.len() { return .Wait }
+            n.append(bytes[..length])
+            if n.finish(measurement_uuid(profile)) is .Some(m) { return .Publish(.Reading(m)) }
+        },
+        _ => {},
+    }
+    .Wait
+}

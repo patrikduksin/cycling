@@ -7,7 +7,7 @@ pub enum Start { Pending, Started, Failed }
 pub enum Report { Data { length: u64, address: [u8; 6] }, Empty, Complete, Failed(i32) }
 
 /// A successful stop seals the queue. Unread reports and drops remain
-/// available until the next scan starts.
+/// available until the next scan starts. Complete and Failed are terminal.
 pub service Radio {
     fn scan(duration_ms: u32) -> Start
     fn next(mut out: [u8]) -> Report
@@ -18,7 +18,7 @@ pub service Radio {
 priv const WINDOW_MS: u32 = 5000
 
 @derive(Copy, Eq)
-priv enum Phase { Idle, Starting, Scanning, Draining, Done, Cancelled, Failed(Failure) }
+priv enum Phase { Idle, Starting, Scanning, Stopping, Draining, Done, Cancelled, Failed(Failure) }
 
 @derive(Copy, Eq, Show)
 priv enum Failure { Start, Read(i32), Stop, Timeout }
@@ -37,12 +37,13 @@ pub struct Scan {
 pub fn Scan.new(saved: Option<Selection> = .None) -> Scan { Scan { saved } }
 
 pub fn Scan.active(s: Scan) -> bool {
-    match s.phase { .Starting | .Scanning | .Draining => true, _ => false }
+    match s.phase { .Starting | .Scanning | .Stopping | .Draining => true, _ => false }
 }
 
 priv fn Scan.reply(s: Scan, status: str) -> vana.console.Reply {
     let state = match s.phase {
         .Idle => "idle", .Starting => "starting", .Scanning | .Draining => "scanning",
+        .Stopping => "failed reason=Failure.Stop",
         .Done => "done", .Cancelled => "cancelled", .Failed(reason) => "failed reason=$reason",
     }
     let a = s.services
@@ -61,7 +62,7 @@ pub fn Scan.command(mut s: Scan, text: str, now_ms: u64) -> vana.console.Reply n
             if s.phase is .Failed(_) { return s.reply("ERROR") }
         },
         "BLE CANCEL" => {
-            if s.phase is .Scanning {
+            if s.phase == .Scanning || s.phase == .Stopping {
                 let stopped = Radio.stop()
                 s.drops = Radio.drops()
                 if !stopped { return s.reply("ERROR") }
@@ -97,11 +98,27 @@ pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
         return
     }
     if !s.active() { return }
+    // A failed stop has not released the radio to the central or peripheral.
+    if s.phase == .Stopping {
+        if elapsed < 1000 { return }
+        s.since = now_ms
+        let discard: [u8; 31] = [0; 31]
+        if Radio.stop() {
+            s.phase = .Failed(.Stop)
+        } else {
+            match Radio.next(mut discard) {
+                .Failed(_) | .Complete => s.phase = .Failed(.Stop),
+                _ => {},
+            }
+        }
+        return
+    }
     // NimBLE may finish without a discovery-complete callback. A synchronous
     // stop closes the producer. Continue draining reports already queued.
     if s.phase is .Scanning && elapsed >= WINDOW_MS.to_u64() {
         if !Radio.stop() {
-            s.phase = .Failed(.Stop)
+            s.phase = .Stopping
+            s.since = now_ms
             s.drops = Radio.drops()
             return
         }

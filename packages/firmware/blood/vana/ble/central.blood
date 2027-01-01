@@ -1,0 +1,66 @@
+namespace vana.ble
+
+/// Discover starts an active scan. Connect stops it and uses the reported
+/// address and random flag. Service filters by UUID. Characteristics returns
+/// all declarations in order. Descriptors searches (value, end] and Subscribe
+/// writes 01 00 to the CCCD with response.
+@derive(Copy, Eq)
+pub enum Request {
+    Discover(u32), Connect([u8; 6], bool), Service(u16), Characteristics(u16, u16),
+    Descriptors(u16, u16), Subscribe(u16), Close,
+}
+
+/// Advertisement carries address, random flag and length. Characteristic
+/// carries declaration, value handle, UUID and properties. Descriptor carries
+/// handle and UUID. Use zero for non-16-bit UUIDs. Notification carries value
+/// handle, ATT MTU and length of one complete value.
+@derive(Copy, Eq)
+pub enum Event {
+    Advertisement([u8; 6], bool, u64), Connected,
+    Service(u16, u16), ServicesDone,
+    Characteristic(u16, u16, u16, u8), CharacteristicsDone,
+    Descriptor(u16, u16), DescriptorsDone,
+    Subscribed, Notification(u16, u16, u64), Dropped(u32), Failed, Closed,
+}
+
+@derive(Copy, Eq)
+pub struct Callback { pub generation: u32, pub event: Event }
+
+/// Only Started grants ownership. Pending permits retrying Discover during
+/// startup. Stamp callbacks at source. Report loss before subsequent data.
+/// Closed confirms the generation is quiescent and must survive queue loss.
+/// Close is idempotent, including after a spontaneous disconnect.
+pub service Central {
+    fn request(generation: u32, op: Request) -> Start
+    fn receive(mut out: [u8]) -> Option<Callback>
+}
+
+@derive(Copy, Eq)
+pub enum Update { Link(bool), Reading(Measurement) }
+
+@derive(Copy, Eq)
+priv enum Profile { Hr, Csc }
+
+priv fn service_uuid(p: Profile) -> u16 { match p { .Hr => 0x180d, .Csc => 0x1816 } }
+priv fn measurement_uuid(p: Profile) -> u16 { match p { .Hr => 0x2a37, .Csc => 0x2a5b } }
+
+@derive(Copy, Eq)
+priv struct Peer { priv address: [u8; 6], priv random: bool }
+
+@derive(Copy, Eq)
+priv struct Search {
+    priv named: Option<Peer> = .None,
+    priv advertised: Option<Peer> = .None,
+}
+
+// A scan response can carry the name separately from the service list.
+// Retain at most one candidate for each, scoped to this discovery attempt.
+priv fn matches(mut s: Search, target: Selection, profile: Profile, peer: Peer, bytes: [u8]) -> bool {
+    if target.address is .Some(address) && address != peer.address { return false }
+    let services = Services {}
+    let .Some(named) = parse_ad(mut services, .Some(target), bytes, false) else { return false }
+    if named || target.length == 0 { s.named = .Some(peer) }
+    let advertised = match profile { .Hr => services.hr, .Csc => services.csc }
+    if advertised { s.advertised = .Some(peer) }
+    s.named == .Some(peer) && s.advertised == .Some(peer)
+}

@@ -1,0 +1,94 @@
+namespace vana.ble
+
+@derive(Copy, Eq, Hash)
+priv enum Signal { Confirm, Value, Loss, Stop, Closed, OldConfirm, OldValue, OldClosed }
+
+@derive(Copy, Eq, Hash)
+priv struct Trace {
+    priv steps: [Signal; 4] = [.Stop; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Subscription { priv accept_old_close: bool }
+
+impl verify.Model<Trace, Signal> for Subscription {
+    fn init(_m: Self, mut out: Vec<Trace>) { out.push(Trace {}) }
+
+    fn actions(_m: Self, t: Trace, mut out: Vec<Signal>) {
+        if t.count == t.steps.len() { return }
+        for signal in [Signal.Confirm, .Value, .Loss, .Stop, .Closed, .OldConfirm, .OldValue, .OldClosed] {
+            out.push(signal)
+        }
+    }
+
+    fn step(_m: Self, t: Trace, signal: Signal) -> Option<Trace> {
+        if t.count == t.steps.len() { return .None }
+        let next = t
+        next.steps[t.count] = signal
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, t: Trace, mut broken: Vec<verify.FailureId>) {
+        provide { Bench, Sensor } {
+            if !safe_subscription(t, m.accept_old_close) {
+                broken.push(verify.FailureId.invariant("central", .Custom("ownership or delivery")))
+            }
+        }
+    }
+}
+
+// Begin with an outstanding CCCD write. Before any retry can become due,
+// only a current confirmation authorizes data. Stop and close are separate
+// obligations and either can arrive first.
+priv fn safe_subscription(t: Trace, accept_old_close: bool) -> bool needs { Central, Radio, Fixture } {
+    let c = strap()
+    let linked = false
+    let stopped = false
+    let lost = false
+    let closed = false
+    for i in 0..t.count {
+        let signal = t.steps[i]
+        let was_linked = linked
+        let now = 11 + i
+        if signal == .Stop {
+            stopped = true
+            let _ = c.command("BLE SENSOR DISCONNECT", now)
+        } else if !closed {
+            let event: Event = match signal {
+                .Confirm | .OldConfirm => .Subscribed,
+                .Value | .OldValue => .Notification(9, 23, 2),
+                .Closed | .OldClosed => .Closed,
+                .Loss => .Dropped(1),
+                .Stop => return false,
+            }
+            let generation: u32 = match signal {
+                .OldClosed if accept_old_close && stopped => 1,
+                .OldClosed | .OldConfirm | .OldValue => 0,
+                _ => 1,
+            }
+            Fixture.push(.{ generation, event }, [0, 76])
+            if signal == .Closed { closed = true }
+            if signal == .Loss { lost = true }
+        }
+        linked = (linked || signal == .Confirm) && !stopped && !closed && !lost
+        let expected: Option<Update> = if was_linked != linked { .Some(.Link(linked)) }
+            else if linked && signal == .Value { .Some(.Reading(.Heart(.{ bpm: 76 }))) }
+            else { .None }
+        if c.poll(now) != expected || c.active() != !(stopped && closed) { return false }
+        if Fixture.take() is .Some((generation, op)) {
+            if generation != 1 || op != .Close || !(lost || stopped) || closed { return false }
+        }
+    }
+    true
+}
+
+test "current confirmation gates readings and only current close releases the radio" {
+    let sound = verify.spec<Subscription, Trace, Signal>(Subscription { accept_old_close: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.is_exhausted() && sound.space.states_len() == 4681
+    let broken = verify.spec<Subscription, Trace, Signal>(Subscription { accept_old_close: true }).try_explore(.{})
+    verify.breaks("old close stamped current", broken.verdict,
+        op: .Some("central"), kind: .Some(.Custom("ownership or delivery"))).assert_caught()
+}

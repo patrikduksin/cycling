@@ -102,13 +102,13 @@ priv fn fit(app: vana.app.App, product: Option<vana.fit.Product>, bulk: bool) ->
     let start = uptime_us()
     let result = if bulk {
         let catalog = vana.card.inspect() catch { e => return .{ status: "ERROR", data: "card=$e" } }
-        provide { vana.app.Bulk(catalog) } { try vana.app.check_fit(catalog.slots, profile) }
+        provide { vana.app.Bulk(catalog) } { try vana.app.check_fit(catalog.slots, profile, app.rider()) }
     } else if internal_export(app) is .Some(log) {
         if log.open { return .{ status: "BUSY", data: "internal ride open" } }
-        provide { vana.app.InternalSlots, vana.app.Recorded } { try vana.app.check_fit(log.used, profile) }
+        provide { vana.app.InternalSlots, vana.app.Recorded } { try vana.app.check_fit(log.used, profile, app.rider()) }
     } else {
         if app.on_card() { return .{ status: "UNAVAILABLE", data: "use CARD FIT" } }
-        provide { vana.app.Recorded } { try vana.app.check_fit(app.used(), profile) }
+        provide { vana.app.Recorded } { try vana.app.check_fit(app.used(), profile, app.rider()) }
     }
     match result {
         .Ok((summary, checksum)) => {

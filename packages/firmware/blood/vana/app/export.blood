@@ -29,11 +29,11 @@ priv layer Checksum: vana.fit.Sink, Digest {
 }
 
 /// Run both passes on the target without retaining a second copy of the ride.
-pub fn check_fit(count: u32, product: vana.fit.Product) -> (vana.fit.Summary, u32)
+pub fn check_fit(count: u32, product: vana.fit.Product, rider: vana.ride.Rider) -> (vana.fit.Summary, u32)
     needs { vana.fit.Source } fails { vana.fit.Error } {
     let activity = vana.fit.Activity.latest(count)?
     provide { Checksum } {
-        let summary = activity.encode(product, .None)?
+        let summary = activity.encode(product, .None, rider)?
         (summary, Digest.crc32())
     }
 }

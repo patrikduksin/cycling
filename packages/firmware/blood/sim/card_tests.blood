@@ -5,7 +5,7 @@ test "a card ride appends to Rust's closed journal and survives a clean mount" {
         let before = fixtures.card()
         assert Image.load(before)
         let app = vana.app.App.empty()
-        let _ = replay(mut app, "0 CARD RECORD\n0 UTC 1793521800000\n0 ACT\n0 WHEEL 8540\n1000 ACT\n1200 MOVE\n1300 ACT\n")?
+        let _ = replay(mut app, "0 CARD RECORD\n0 PROFILE WEIGHT 70\n0 PROFILE AGE 35\n0 PROFILE SEX M\n0 UTC 1793521800000\n0 ACT\n0 WHEEL 8540\n0 HR 145\n1000 ACT\n1200 MOVE\n1300 ACT\n")?
         assert app.summary().phase == .Done && app.rides() == 3 && app.used() == 11
         let log = vana.card.Log.open()?
         assert log.rides() == 3 && log.slots() == 11 && log.recovery().is_none()
@@ -19,8 +19,11 @@ test "a card ride appends to Rust's closed journal and survives a clean mount" {
         assert bytes[8..12] == b".FIT"
         let catalog = vana.card.inspect()?
         provide { vana.app.Bulk(catalog) } {
-            let (summary, crc) = vana.app.check_fit(app.used(), .{ name: "VANA C606", fit_id: 606 })?
+            let product = vana.fit.Product { name: "VANA C606", fit_id: 606 }
+            let (summary, crc) = vana.app.check_fit(app.used(), product, app.rider())?
             assert summary.size.to_u64() == bytes.len() && crc == std.hash.crc32(bytes)
+            let (_, anonymous) = vana.app.check_fit(app.used(), product, vana.ride.Rider.new())?
+            assert anonymous != crc
         }
     }
 }

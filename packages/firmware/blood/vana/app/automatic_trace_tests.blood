@@ -1,0 +1,235 @@
+namespace vana.card
+
+priv fn settle_trace(mut r: vana.app.TraceRecorder, mut app: vana.app.App, now: u64, mode: vana.app.TraceMode)
+    needs { vana.trace.Sink, vana.trace.Spool, vana.trace.Memory, Blocks, Write, PackDiskCtl } {
+    for _ in 0..500 {
+        let before = PackDiskCtl.writes()
+        let done = r.service(now, mut app, mode)
+        let phase = app.summary().phase
+        let budget = if phase == .Home || phase == .Done { 16u32 } else { 1u32 }
+        assert PackDiskCtl.writes() <= before + budget
+        if done { return }
+    }
+    assert false
+}
+
+priv fn baseline_trace(now: u64) -> Vec<u8> {
+    provide { vana.trace.Buffer(8192, false) } {
+        let app = vana.app.App.empty()
+        assert app.start_trace(0x1af)
+        app.observe_trace(0, .Tick)
+        app.observe_trace(now, .Power(213))
+        let assert .Some(bytes) = app.stop_trace()
+        move bytes
+    }
+}
+
+test "automatic capture syncs the last interval before sleep and resumes the same file on wake" {
+    let expected = baseline_trace(130)
+    provide { PackMem(trace_disk(false)), vana.trace.Buffer(0, false), vana.trace.Ram(256 * 1024), vana.trace.Spooling } {
+        let app = vana.app.App.empty()
+        let r = vana.app.TraceRecorder.new()
+        r.boot(0x1af, 0, mut app)
+        assert !r.busy() && !r.saving() && app.tracing() && app.can_sleep()
+        assert r.source() is .Busy && r.status().starts_with("trace=prepared ")
+        settle_trace(mut r, mut app, 0, .Normal)
+        let assert .Open(name, size) = r.source()
+        assert name[..28] == NEW_TRACE && size == 35 && saved_trace().view_of() == expected[..size]
+        let reply = r.request("TRACE STATUS", 1, 0, mut app, .Ready)
+        assert reply.data.starts_with("state=idle trace=recording file=traces/000009-000001af.trace written=35")
+        app.observe_trace(130, .Power(213))
+        settle_trace(mut r, mut app, 130, .Sync)
+        assert saved_trace() == expected && r.status().starts_with("trace=synced ")
+        let writes = PackDiskCtl.writes()
+        assert r.service(131, mut app, .Sync)
+        assert PackDiskCtl.writes() == writes
+        app.observe_trace(10130, .Wake)
+        settle_trace(mut r, mut app, 10130, .Normal)
+        let resumed = saved_trace()
+        let assert .Open(same, written) = r.source()
+        assert same == name && written == resumed.len() && written > expected.len()
+        assert resumed[..expected.len()] == expected.view_of()
+        app.observe_trace(10135, .Tick)
+        settle_trace(mut r, mut app, 10135, .Sync)
+        assert saved_trace().len() > written && vana.trace.Spool.view().pending == 0
+    }
+}
+
+test "a transfer freezes STORE and an open ride gets one step per pass" {
+    provide { PackMem(trace_disk(false)), vana.trace.Buffer(0, false), vana.trace.Ram(8192), vana.trace.Spooling,
+              vana.app.Ram(64), vana.app.Storage.Ram } {
+        let app = vana.app.App.empty()
+        let r = vana.app.TraceRecorder.new()
+        r.boot(0x1af, 0, mut app)
+        let _ = app.pass(1, .Button(.Act))?
+        assert app.summary().phase == .Recording
+        for now in 1u64..=6000 {
+            app.observe_trace(now, .Tick)
+            assert !r.service(now, mut app, .Transfer)
+        }
+        assert PackDiskCtl.writes() == 0 && vana.trace.Spool.view().pending > 4096
+        assert !r.service(6001, mut app, .Normal)
+        settle_trace(mut r, mut app, 6002, .Normal)
+        assert saved_trace().len() > 6000 && !r.busy()
+        let writes = PackDiskCtl.writes()
+        r.formatted(mut app)
+        assert !app.tracing() && r.source() is .Off && vana.trace.Retained.cursor() == vana.trace.Cursor {}
+        settle_trace(mut r, mut app, 12000, .Normal)
+        assert PackDiskCtl.writes() == writes
+    }
+}
+
+priv fn burst(mut app: vana.app.App) needs { vana.trace.Sink } {
+    for now in 1u64..=300 { app.observe_trace(now, .Power(213)) }
+}
+
+priv fn burst_bytes(boot: u32) -> Vec<u8> {
+    provide { vana.trace.Buffer(16384, false) } {
+        let app = vana.app.App.empty()
+        assert app.start_trace(boot)
+        app.observe_trace(0, .Tick)
+        burst(mut app)
+        let assert .Some(bytes) = app.stop_trace()
+        move bytes
+    }
+}
+
+test "a warm boot keeps the previous seal and stages new observations until recovery completes" {
+    let expected = burst_bytes(0x1af)
+    let next_boot = burst_bytes(42)
+    provide { PackMem(trace_disk(false)), vana.trace.Buffer(0, false), vana.trace.Ram(8192) } {
+        provide { vana.trace.Spooling } {
+            let app = vana.app.App.empty()
+            let r = vana.app.TraceRecorder.new()
+            r.boot(0x1af, 0, mut app)
+            settle_trace(mut r, mut app, 0, .Normal)
+            burst(mut app)
+            assert !r.service(300, mut app, .Transfer)
+        }
+        let prior = vana.trace.Retained.cursor()
+        assert prior.written == 35 && prior.end > 4096 && prior.end < expected.len()
+        provide { vana.trace.Spooling } {
+            let app = vana.app.App.empty()
+            let r = vana.app.TraceRecorder.new()
+            r.boot(42, 0, mut app)
+            assert r.status().starts_with("trace=recovering ") && r.source() is .Busy
+            assert !r.service(1, mut app, .Transfer)
+            assert !r.service(2, mut app, .Normal)
+            burst(mut app)
+            assert vana.trace.Retained.cursor() == prior && app.tracing()
+            settle_trace(mut r, mut app, 300, .Sync)
+            assert saved_trace().view_of() == expected[..prior.end] && vana.trace.Retained.cursor().boot == 42
+            assert r.status().contains("salvaged=${prior.end - 35} ")
+            let assert .Open(next, _) = r.source()
+            assert next[..28] == b"traces/000010-0000002a.trace"
+            let assert .Some(saved) = trace_contents(next[..28])?
+            assert saved == next_boot
+            assert app.tracing() && !r.busy()
+        }
+    }
+}
+
+test "manual start takes over only when admitted and publishes after the automatic tail" {
+    provide { PackMem(trace_disk(false)), vana.trace.Buffer(8192, true), vana.trace.Ram(8192), vana.trace.Spooling } {
+        let app = vana.app.App.empty()
+        let r = vana.app.TraceRecorder.new()
+        r.boot(0x1af, 0, mut app)
+        assert r.request("TRACE START", 1, 77, mut app, .Busy).status == "BUSY"
+        assert r.request("TRACE CANCEL", 2, 0, mut app, .Ready).status == "OK"
+        assert app.tracing() && !r.busy()
+        assert r.request("TRACE START", 3, 77, mut app, .Ready).status == "OK"
+        assert r.busy() && !r.saving() && r.source() is .Busy
+        app.observe_trace(4, .Heart(121))
+        assert r.request("TRACE STOP", 5, 0, mut app, .Ready).status == "OK"
+        assert r.saving()
+        settle_trace(mut r, mut app, 6, .Normal)
+        assert !r.busy() && !app.tracing() && r.source() is .Off
+        let reply = r.request("TRACE STATUS", 6, 0, mut app, .Ready)
+        assert reply.data.starts_with("state=saved ") && reply.data.contains("path=traces/000010-0000004d.trace")
+        assert saved_trace().len() > 35
+        let assert .Some(bytes) = trace_contents(b"traces/000010-0000004d.trace")?
+        let header = vana.trace.header(77)
+        assert bytes[2..2 + header.body().len()] == header.body()
+    }
+}
+
+test "missing STORE and uncertain writes end only automatic recording and allow power to proceed" {
+    for missing in [true, false] {
+        let disk = if missing { pack_disk() } else { trace_disk(false) }
+        provide { PackMem(move disk), vana.trace.Buffer(8192, false), vana.trace.Ram(8192), vana.trace.Spooling } {
+            let app = vana.app.App.empty()
+            let r = vana.app.TraceRecorder.new()
+            r.boot(0x1af, 0, mut app)
+            if !missing {
+                settle_trace(mut r, mut app, 0, .Normal)
+                PackDiskCtl.interrupt(0, .LostReply)
+            }
+            settle_trace(mut r, mut app, 1, .Sync)
+            if missing { assert r.status().starts_with("trace=no_media ") }
+            else { assert r.status().starts_with("trace=failed why=Error.Io ") }
+            assert !r.busy() && r.source() is .Off && !app.tracing() && app.can_sleep()
+            assert vana.trace.Retained.cursor() == vana.trace.Cursor {}
+            let writes = PackDiskCtl.writes()
+            assert r.service(10000, mut app, .Normal) && PackDiskCtl.writes() == writes
+            assert r.request("TRACE START", 10001, 11, mut app, .Ready).status == "OK"
+        }
+    }
+}
+
+test "format or manual capture during recovery leaves only the admitted writer" {
+    for erase in [true, false] {
+        provide { PackMem(trace_disk(false)), vana.trace.Buffer(8192, false), vana.trace.Ram(8192) } {
+            let prior = provide { vana.trace.Spooling } { staged_trace(40) }
+            provide { vana.trace.Spooling } {
+                let app = vana.app.App.empty()
+                let r = vana.app.TraceRecorder.new()
+                r.boot(42, 0, mut app)
+                assert !r.service(1, mut app, .Normal)
+                let writes = PackDiskCtl.writes()
+                if erase {
+                    r.formatted(mut app)
+                    assert !app.tracing() && r.source() is .Off
+                    assert r.service(2, mut app, .Normal) && PackDiskCtl.writes() == writes
+                } else {
+                    assert r.request("TRACE START", 2, 77, mut app, .Ready).status == "OK"
+                    assert r.request("TRACE STOP", 3, 0, mut app, .Ready).status == "OK"
+                    assert vana.trace.Retained.cursor() == prior && r.saving()
+                    settle_trace(mut r, mut app, 4, .Normal)
+                    assert saved_trace() == flight_bytes(40)
+                    assert trace_contents(b"traces/000010-0000004d.trace")?.is_some()
+                }
+                assert vana.trace.Retained.cursor() == vana.trace.Cursor {}
+            }
+        }
+    }
+}
+
+test "a failed recovery releases its seal before a new recording and reports the failure" {
+    provide { PackMem(trace_disk(false)), vana.trace.Buffer(0, false), vana.trace.Ram(8192),
+              vana.app.Ram(64), vana.app.Storage.Ram } {
+        let prior = provide { vana.trace.Spooling } { staged_trace(40) }
+        provide { vana.trace.Spooling } {
+            let app = vana.app.App.empty()
+            let r = vana.app.TraceRecorder.new()
+            r.boot(42, 0, mut app)
+            let _ = app.pass(1, .Button(.Act))?
+            PackDiskCtl.read_fail(.Some(0))
+            assert !r.service(2, mut app, .Normal)
+            assert vana.trace.Retained.cursor().boot == 42 && r.status().contains("recovery=Error.Io")
+            PackDiskCtl.read_fail(.None)
+            settle_trace(mut r, mut app, 3, .Normal)
+            assert saved_trace().len() == prior.written && r.source() is .Open(_, _)
+        }
+    }
+}
+
+test "no retained memory leaves the manual buffer available" {
+    provide { PackMem(trace_disk(false)), vana.trace.Buffer(8192, false), vana.trace.Ram(0), vana.trace.Spooling } {
+        let app = vana.app.App.empty()
+        let r = vana.app.TraceRecorder.new()
+        r.boot(1, 0, mut app)
+        assert !app.tracing() && r.status().starts_with("trace=failed why=memory ")
+        assert r.service(1, mut app, .Sync) && PackDiskCtl.writes() == 0
+        assert r.request("TRACE START", 2, 77, mut app, .Ready).status == "OK"
+    }
+}

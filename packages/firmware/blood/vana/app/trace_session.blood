@@ -96,11 +96,11 @@ priv fn observe_pass(mut s: Flight, now: u64, event: Event, app: App) -> bool ne
     true
 }
 
-pub fn App.start_trace(mut app: App, boot: u32) -> bool needs { vana.trace.Sink } {
+pub fn App.start_trace(mut app: App, boot: u32, staging: bool = false) -> bool needs { vana.trace.Sink } {
     if app.flight.is_some() { return false }
     let boxed = open_session()
     let slot = boxed.view_of_mut()
-    if !slot[0].log.begin(boot) { return false }
+    if !slot[0].log.begin(boot, staging) { return false }
     // At Home the odometer already ticks once a second. Its most recent
     // pass anchors the first distance and grade interval after capture.
     let anchor = app.elevation.last_ms
@@ -110,6 +110,21 @@ pub fn App.start_trace(mut app: App, boot: u32) -> bool needs { vana.trace.Sink 
 }
 
 pub fn App.tracing(app: App) -> bool { app.flight.is_some() }
+
+@derive(Copy)
+priv enum TraceSeal { Handoff, Periodic, Power }
+
+priv fn flush_trace(mut app: App, seal: TraceSeal) -> bool needs { vana.trace.Sink } {
+    let .Some(boxed) = app.flight.take() else { return false }
+    let slot = boxed.view_of_mut()
+    let ok = !slot[0].failed && match seal {
+        .Handoff => slot[0].log.handoff(),
+        .Periodic => slot[0].log.flush(),
+        .Power => slot[0].log.flush(true),
+    }
+    app.flight = .Some(move boxed)
+    ok
+}
 
 priv fn trace_failed(app: App) -> bool {
     if app.flight is .Some(boxed) { boxed.view_of()[0].failed } else { false }

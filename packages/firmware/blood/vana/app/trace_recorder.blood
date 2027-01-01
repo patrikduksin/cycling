@@ -1,9 +1,13 @@
 namespace vana.app
 
-/// USB requests capture explicitly. Only a successful stop can hand the
-/// complete buffer to the single cooperative STORE writer.
+/// Only an explicit USB capture takes the foreground. The automatic trace
+/// shares its encoder and STORE, but never gates ride input or display.
 pub struct TraceRecorder {
     priv state: TraceState = .Idle,
+    priv automatic: Automatic = .Off,
+    priv drain: vana.trace.Drain = vana.trace.Drain.new(),
+    priv salvaged: u64 = 0,
+    priv recovery_error: Option<vana.card.Error> = .None,
 }
 
 priv enum TraceState {
@@ -37,10 +41,11 @@ priv fn describe(r: TraceRecorder, app: App) -> vana.console.Reply {
 }
 
 priv fn discard(mut r: TraceRecorder, mut app: App) {
-    app.flight = .None
+    if r.state is .Running(_) { app.flight = .None }
     r.state = .Idle
 }
 
+@derive(Copy)
 pub enum TraceAccess { Ready, Busy, ReadOnly, NoMemory }
 
 pub fn App.can_trace(app: App, start: bool) -> bool {

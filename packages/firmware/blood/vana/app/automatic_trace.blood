@@ -1,0 +1,168 @@
+namespace vana.app
+
+@derive(Copy, Eq)
+pub enum TraceMode { Normal, Transfer, Sync }
+
+priv enum Automatic {
+    Off,
+    Recovering(Option<u32>, vana.trace.Recovery),
+    Recording,
+    Syncing,
+    Synced,
+    Closing,
+    Manual,
+    NoMedia,
+    Failed(str),
+}
+
+/// One boot per Spooling layer. Only the retained ring spans a reset.
+pub fn TraceRecorder.boot(mut r: TraceRecorder, boot: u32, now: u64, mut app: App)
+    needs { vana.trace.Sink, vana.trace.Spool, vana.trace.Memory, vana.trace.Retained } {
+    let c = vana.trace.Retained.cursor()
+    if c.written != c.end {
+        if app.start_trace(boot, true) { app.observe_trace(now, .Tick) }
+        r.automatic = .Recovering(.Some(boot), vana.trace.Recovery.new(c))
+    } else {
+        r.begin(boot, now, mut app)
+    }
+}
+
+priv fn TraceRecorder.begin(mut r: TraceRecorder, boot: u32, now: u64, mut app: App)
+    needs { vana.trace.Sink, vana.trace.Spool, vana.trace.Memory } {
+    vana.trace.Memory.publish(vana.trace.Cursor {})
+    if !vana.trace.Spool.start(boot) {
+        app.flight = .None
+        r.automatic = .Failed("memory")
+        return
+    }
+    r.automatic = .Recording
+    let staged = app.tracing()
+    let started = if staged { flush_trace(mut app, .Handoff) } else { app.start_trace(boot) }
+    if !started {
+        r.formatted(mut app)
+        r.automatic = .Failed("encoder")
+        return
+    }
+    if !staged { app.observe_trace(now, .Tick) }
+}
+
+@inline(never)
+priv fn TraceRecorder.recover(mut r: TraceRecorder, now: u64, mut app: App)
+    needs { vana.trace.Sink, vana.trace.Spool, vana.trace.Memory, vana.card.Blocks, vana.card.Write } {
+    let assert .Recovering(boot, job) = std.mem.replace(mut r.automatic, .Off)
+    let more = job.step(mut r.drain) catch { error => { r.recovery_error = .Some(error); false } }
+    r.salvaged = job.salvaged()
+    if more { r.automatic = .Recovering(boot, move job); return }
+    // A USB capture can take the encoder during recovery, but it cannot
+    // publish until recovery releases STORE and the previous boot's seal.
+    if boot is .Some(id) { r.begin(id, now, mut app) }
+    else {
+        vana.trace.Spool.abort(mut r.drain)
+        r.automatic = .Manual
+    }
+}
+
+priv fn Automatic.recording(a: Automatic) -> bool {
+    a is .Recording | .Syncing | .Synced
+}
+
+/// Revoke the retained cursor before any destructive STORE work.
+pub fn TraceRecorder.formatted(mut r: TraceRecorder, mut app: App) needs { vana.trace.Spool } {
+    if r.automatic.recording() || r.automatic is .Recovering(.Some(_), _) { app.flight = .None }
+    vana.trace.Spool.abort(mut r.drain)
+    r.automatic = .Off
+}
+
+priv fn TraceRecorder.take_over(mut r: TraceRecorder, mut app: App) needs { vana.trace.Sink, vana.trace.Spool } {
+    if r.automatic is .Recovering(_, _) {
+        app.flight = .None
+        let assert .Recovering(_, job) = std.mem.replace(mut r.automatic, .Off)
+        r.automatic = .Recovering(.None, move job)
+    } else if r.automatic.recording() {
+        let _ = app.stop_trace()
+        vana.trace.Spool.stop()
+        r.automatic = .Closing
+    }
+}
+
+pub fn TraceRecorder.request(mut r: TraceRecorder, text: str, now: u64, boot: u32, mut app: App, access: TraceAccess)
+    -> vana.console.Reply needs { vana.trace.Sink, vana.trace.Spool } {
+    if text == "TRACE START" && !r.busy() && access is .Ready && app.can_trace(true) {
+        r.take_over(mut app)
+    }
+    let reply = r.command(text, now, boot, mut app, access)
+    if text == "TRACE" || text == "TRACE STATUS" { reply.data = "${reply.data} ${r.status()}" }
+    move reply
+}
+
+priv fn TraceRecorder.seal(mut r: TraceRecorder, now: u64, mut app: App, mode: TraceMode)
+    needs { vana.trace.Sink, vana.trace.Spool } {
+    if mode == .Normal { r.automatic = .Recording }
+    let force = mode == .Sync && r.automatic is .Recording
+    if force { r.automatic = .Syncing }
+    let seal: TraceSeal = if force { .Power } else { .Periodic }
+    if trace_failed(app) || (vana.trace.Spool.due(now, force) && !flush_trace(mut app, seal)) {
+        r.formatted(mut app)
+        r.automatic = .Failed("encoder")
+    }
+}
+
+/// Call after observations. Transfer holds STORE exclusively. Sync seals
+/// the last interval once and returns true when power can close the card.
+/// Normal resumes the same file and clock after wake.
+@inline(never)
+pub fn TraceRecorder.service(mut r: TraceRecorder, now: u64, mut app: App, mode: TraceMode) -> bool
+    needs { vana.trace.Sink, vana.trace.Spool, vana.trace.Memory, vana.card.Blocks, vana.card.Write } {
+    if mode == .Transfer { return false }
+    let phase = app.summary().phase
+    let budget = if phase == .Home || phase == .Done { vana.trace.IDLE_STEPS } else { 1u32 }
+    while budget > 0 && r.automatic is .Recovering(_, _) {
+        r.recover(now, mut app)
+        budget -= 1
+    }
+    if budget == 0 { return false }
+    if mode == .Sync && r.automatic is .Synced { return true }
+    if r.automatic.recording() { r.seal(now, mut app, mode) }
+    if !r.automatic.recording() && !(r.automatic is .Closing) {
+        r.poll(mut app)
+        return !r.saving()
+    }
+    for _ in 0..budget.to_u64() {
+        let more = vana.trace.Spool.poll(mut r.drain) catch { error => {
+            r.formatted(mut app)
+            r.automatic = if error == .Foreign || (error == .Range && vana.card.Blocks.sectors() < 2) { .NoMedia }
+                else { .Failed("$error") }
+            return !r.saving()
+        } }
+        if more { continue }
+        if r.automatic is .Closing { r.automatic = .Manual }
+        if r.automatic is .Syncing { r.automatic = .Synced }
+        return !r.saving()
+    }
+    false
+}
+
+pub fn TraceRecorder.source(r: TraceRecorder) -> vana.phone.TraceSource needs { vana.trace.Spool } {
+    if r.busy() || r.automatic is .Recovering(_, _) { return .Busy }
+    if !r.automatic.recording() && !(r.automatic is .Closing) { return .Off }
+    let s = vana.trace.Spool.view()
+    if s.written == 0 { .Busy } else { .Open(s.name, s.written) }
+}
+
+pub fn TraceRecorder.status(r: TraceRecorder) -> str needs { vana.trace.Spool } {
+    let s = vana.trace.Spool.view()
+    let file = if s.written == 0 { "-" } else { std.text.from_utf8_slice(s.name[..28]) ?? "-" }
+    let state = match r.automatic {
+        .Off => "off",
+        .Recovering(_, _) => "recovering",
+        .Recording => if s.written == 0 { "prepared" } else { "recording" },
+        .Syncing => "syncing",
+        .Synced => "synced",
+        .Closing => "closing",
+        .Manual => "manual",
+        .NoMedia => "no_media",
+        .Failed(reason) => "failed why=$reason",
+    }
+    let recovery = if r.recovery_error is .Some(error) { " recovery=$error" } else { "" }
+    "trace=$state file=$file written=${s.written} pending=${s.pending} salvaged=${r.salvaged} refused=${s.refused} peak=${s.peak}$recovery"
+}

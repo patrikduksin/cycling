@@ -23,13 +23,13 @@ pub struct Block {
     priv lost_bytes: u32 = 0,
     priv started: bool = false,
     priv stopped: bool = false,
+    priv staging: bool = false,
 }
 
 pub fn Block.new() -> Block { .{} }
 pub fn Block.sealed(b: Block) -> u64 { b.tape.view_of().len() }
 pub fn Block.finish(mut b: Block) -> Option<Vec<u8>> needs { Sink } {
-    if !b.seal(true) { return .None }
-    if b.lost_blocks != 0 && (!b.seal(true) || b.lost_blocks != 0) { return .None }
+    if !b.flush(true) { return .None }
     b.stopped = true
     let bytes = std.mem.replace(mut b.tape, std.bytes.Bytes.with_capacity(0))
     .Some(std.bytes.Bytes.into_vec(move bytes))
@@ -47,7 +47,26 @@ priv fn Block.append(mut b: Block, data: [u8]) {
     b.end += data.len()
 }
 
-pub fn Block.flush(mut b: Block) -> bool needs { Sink } { b.seal(false) }
+pub fn Block.flush(mut b: Block, final: bool = false) -> bool needs { Sink } {
+    if !b.seal(final) { return false }
+    !final || b.lost_blocks == 0 || (b.seal(true) && b.lost_blocks == 0)
+}
+
+/// During recovery the previous boot owns the ring. Keep a bounded prefix
+/// in the encoder until the new spool can accept it, header first.
+pub fn Block.handoff(mut b: Block) -> bool needs { Sink } {
+    if !b.staging || b.stopped { return false }
+    b.staging = false
+    let tape = std.mem.replace(mut b.tape, std.bytes.Bytes.with_capacity(0))
+    let bytes = tape.view_of()
+    let at: u64 = 0
+    while at < bytes.len() {
+        let next = at + std.bytes.load_u16_le(bytes, at).to_u64() + 6
+        if Sink.block(mut b.tape, bytes[at..next], false) != .Accepted { return stop_block(mut b) }
+        at = next
+    }
+    true
+}
 
 priv fn Block.open(mut b: Block) {
     let clock = Binary.new(0)
@@ -63,7 +82,9 @@ priv fn Block.seal(mut b: Block, final: bool) -> bool needs { Sink } {
     std.bytes.store_u16_le_slice(mut b.data, 0, (b.end - 2).to_u16())
     std.bytes.store_u32_le_slice(mut b.data, b.end, crc)
     let size = b.end + 4
-    let offer = Sink.block(mut b.tape, b.data[..size], final)
+    let offer: Offer = if !b.staging { Sink.block(mut b.tape, b.data[..size], final) }
+        else if b.sealed() + size > MIN_RING - FINAL_RESERVE { .Dropped }
+        else { b.tape.push_bytes(b.data[..size]); .Accepted }
     b.end = 2
     match offer {
         .Closed => return stop_block(mut b),
@@ -93,9 +114,10 @@ pub fn header(boot: u32) -> Binary {
     header
 }
 
-pub fn Block.begin(mut b: Block, boot: u32) -> bool needs { Sink } {
+pub fn Block.begin(mut b: Block, boot: u32, staging: bool = false) -> bool needs { Sink } {
     if b.started || b.stopped { return stop_block(mut b) }
     b.started = true
+    b.staging = staging
     let bytes = header(boot)
     b.append(bytes.body())
     if !b.flush() { return false }

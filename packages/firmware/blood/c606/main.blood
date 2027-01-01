@@ -149,8 +149,9 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             drive(mut device, now, .Tick)
             if !device.transfer.active() && !device.phone.busy() { device.app.look_ahead(now) }
             let after_input = uptime_us() / 1000
-            settle_power(mut device, after_input, writable)
+            // Let an automatic phone connection yield before testing standby eligibility.
             pump_phone(mut device, after_input, writable)
+            settle_power(mut device, after_input, writable)
             draw(mut device, after_input)
             Board.wait(if device.transfer.active() { 1 } else { 5 })
         }

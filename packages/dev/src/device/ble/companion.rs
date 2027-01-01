@@ -46,13 +46,20 @@ fn next(
     }
     let op = serde_json::from_slice(&line).map_err(|_| "invalid companion request")?;
     match op {
-        Operation::Exchange { channel, .. } if channel != 1 => {
-            Err("expected companion channel 1".into())
-        }
         Operation::Ack { revision: asked } if asked != revision => {
             Err("wrong companion revision".into())
         }
         _ => Ok(Some(op)),
+    }
+}
+
+fn reopen(current: u32, requested: u32) -> Result<bool> {
+    if requested == current {
+        Ok(false)
+    } else if current.checked_add(1) == Some(requested) {
+        Ok(true)
+    } else {
+        Err("unexpected companion channel".into())
     }
 }
 
@@ -110,11 +117,13 @@ pub(super) async fn run(device: &bluer::Device, peer: Peer, http: Http) -> Resul
     let ack = get("ack")?;
     let opened = usb_pair::channel(peer, http.mtu).await?;
     let rx_mtu = opened.recv_mtu().map_err(|_| "missing L2CAP receive MTU")?;
-    let piece = http
-        .request_piece(opened.send_mtu().ok())
-        .min(PHONE_FRAME)
-        .min(usize::from(http.mtu));
+    let piece = |opened: &SeqPacket| {
+        http.request_piece(opened.send_mtu().ok())
+            .min(PHONE_FRAME)
+            .min(usize::from(http.mtu))
+    };
     let mut channel = Channel::new(opened, http.reply);
+    let mut current = 1;
     let revision = u32::from_le_bytes(bytes);
 
     // Blocking stdio must not keep the runtime or pairing alive past the deadline.
@@ -143,12 +152,27 @@ pub(super) async fn run(device: &bluer::Device, peer: Peer, http: Http) -> Resul
         reply = match from_pipe.recv().await.ok_or("companion pipe closed")?? {
             None => return Ok(ExitCode::SUCCESS),
             Some(Operation::Exchange {
-                send, timeout_ms, ..
+                send,
+                timeout_ms,
+                channel: requested,
             }) => {
+                // A reminder after a partial listing opens another CoC on the same connection.
+                if reopen(current, requested)? {
+                    drop(channel);
+                    let reminder = within(ATT_REPLY, "activity reminder", subscription.recv())
+                        .await?
+                        .map_err(|_| "activity reminder failed")?;
+                    if reminder != bytes {
+                        return Err("revision changed while indexing".into());
+                    }
+                    channel = Channel::new(usb_pair::channel(peer, http.mtu).await?, http.reply);
+                    current = requested;
+                }
+                let size = piece(&channel.channel);
                 within(
                     Duration::from_millis(timeout_ms.into()),
                     "companion exchange",
-                    exchange(&mut channel, piece, &send),
+                    exchange(&mut channel, size, &send),
                 )
                 .await??
             }
@@ -244,6 +268,15 @@ mod tests {
             )
             .as_bytes()
         );
+    }
+
+    #[test]
+    fn only_a_new_pass_opens_the_next_channel() {
+        assert!(!reopen(1, 1).unwrap());
+        assert!(reopen(1, 2).unwrap());
+        for (active, incoming) in [(1, 0), (1, 3), (2, 1), (u32::MAX, 0)] {
+            assert!(reopen(active, incoming).is_err());
+        }
     }
 
     #[test]

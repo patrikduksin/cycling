@@ -15,6 +15,8 @@ pub(super) struct Peer {
     radio: bool,
     statuses: Vec<u16>,
     listed: Vec<Listed>,
+    indexing: bool,
+    prefixes: Vec<usize>,
 }
 
 impl Peer {
@@ -31,6 +33,8 @@ impl Peer {
             radio,
             statuses: Vec::new(),
             listed: Vec::new(),
+            indexing: false,
+            prefixes: Vec::new(),
         }
     }
 
@@ -88,6 +92,16 @@ impl Peer {
         if request[2..].starts_with(b"GET /api/activities ") {
             let body = crate::device::body(std::str::from_utf8(&plain).unwrap()).unwrap();
             let list: crate::sync::Activities = serde_json::from_str(body).unwrap();
+            if self.indexing {
+                assert!(
+                    list.activities.starts_with(&self.listed),
+                    "listing changed during indexing"
+                );
+            }
+            if list.indexing {
+                self.prefixes.push(list.activities.len());
+            }
+            self.indexing = list.indexing;
             self.listed = list.activities;
         }
         frames
@@ -135,6 +149,18 @@ fn first_pass(mut peer: Peer) -> Phone {
     }
     let view = phone.near().pass();
     assert!(view.connected && !view.failed, "{}", view.line);
+    for _ in 0..32 {
+        if !phone.bike.blood.as_ref().unwrap().indexing {
+            break;
+        }
+        assert!(phone.bike.acked.is_none(), "partial list acknowledged");
+        let view = phone.remind().pass();
+        assert!(view.connected && !view.failed, "{}", view.line);
+    }
+    assert!(
+        !phone.bike.blood.as_ref().unwrap().indexing,
+        "activity index did not finish"
+    );
     assert_eq!(phone.bike.acked, Some(revision));
     phone
 }
@@ -292,10 +318,16 @@ fn sync_export(command: &mut Command, radio: bool, card: &Path, internal: Option
         }
     }
     assert_eq!(phone.uploads(), uploads);
+    // Each partial prefix triggers another list request after its FITs.
+    for &prefix in peer.prefixes.iter().rev() {
+        statuses.insert(2 + prefix, 200);
+    }
+    let passes = peer.prefixes.len() as u32 + 1;
     phone.pass();
-    assert_eq!(phone.channels(), 1);
+    assert_eq!(phone.channels(), passes);
     assert_eq!(phone.uploads(), uploads);
     assert_eq!(phone.bike.blood.as_ref().unwrap().statuses, statuses);
+    println!("activity list passes {passes}");
     println!("{count} recent rides checked against USB, {bytes} FIT bytes");
 }
 

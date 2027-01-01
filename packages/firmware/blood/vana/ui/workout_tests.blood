@@ -143,6 +143,14 @@ test "workout screen renders empty, ready, paused, done, open, heart, cadence an
     assert has_text(done_hits.view_of(), "WORKOUT DONE")
     assert has_text(done_hits.view_of(), "2/2")
 
+    let alongside = screen.clone()
+    alongside.radar = .Some(radar_threats())
+    let (frame, _) = capture_workout_frame(alongside, dw.view(), 8)
+    for y in 34..60 {
+        let edge = frame[y * 240 + 239]
+        for x in 234..240 { assert frame[y * 240 + x] == edge }
+    }
+
     let assert .Ok(mix) = try vana.workout.Plan.build("MIX", [
         vana.workout.Step { intensity: .Work, length: .Open, target: .HeartZone(3) },
         vana.workout.Step { intensity: .Work, length: .Distance(1500), target: .Cadence { low: 85, high: 95 } },

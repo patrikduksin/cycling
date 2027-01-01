@@ -112,7 +112,8 @@ priv fn paint_workout_done(screen: Screen, t: vana.workout.View, theme: Theme, b
     let hdr_w: u32 = if left > 0 { 166 } else { 182 }
     fill_disc(band, mut pixels, (4 * icon_x).to_i32(), 200, 56, theme.good)
     draw_check_icon(band, mut pixels, icon_x, 50, theme.on_tone)
-    draw_text_raw(band, mut pixels, .Heading, hdr_x, 34, hdr_w, .Left, theme.text, "WORKOUT DONE")
+    let title: Face = if measure_str(.Heading, "WORKOUT DONE") <= hdr_w { .Heading } else { .Label }
+    draw_text_raw(band, mut pixels, title, hdr_x, 34, hdr_w, .Left, theme.text, "WORKOUT DONE")
     draw_text_raw(band, mut pixels, .Tag, hdr_x, 60, hdr_w, .Left, theme.sub, t.name.as_str())
     let (cl, cr, lx, lw, vx, vw): (u32, u32, u32, u32, u32, u32) =
         if left > 0 { (32, 234, 40, 96, 138, 88) } else { (10, 230, 20, 104, 128, 92) }

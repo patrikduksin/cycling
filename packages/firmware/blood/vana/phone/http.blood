@@ -146,8 +146,7 @@ priv fn Http.pump(mut h: Http, mut p: Peer, now: u64, info: Snapshot, product: v
         let activities = p.work is .Some(.List(_))
         let ok = send_step(p.out, mut p.work, mut session, product, control, mut h.pending, now)
         if !ok { return .Failed }
-        // The encoder has only handed the trailer to our queue. Publish the
-        // new receipt after the last byte crosses TCP, never on a short write.
+        // A short TCP write must leave the previous receipt in place.
         if session.delivery != h.session.delivery { p.delivery = .Some(session.delivery) }
         if activities && p.work is .Some(.Body(_, _)) { p.listing = true }
     }

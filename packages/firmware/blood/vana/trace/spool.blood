@@ -83,7 +83,7 @@ priv fn enqueue(mut q: Queue, bytes: [u8], final: bool) -> Offer needs { Memory 
     let n = std.num.min(bytes.len(), q.capacity - at)
     Memory.write(at, bytes[..n])
     if n < bytes.len() { Memory.write(0, bytes[n..]) }
-    if q.cursor.end == 0 { q.record = bytes.len() } // The header always syncs alone.
+    if q.cursor.end == 0 { q.record = bytes.len() }
     q.cursor.end += bytes.len()
     q.peak = std.num.max(q.peak, used + bytes.len())
     Memory.publish(q.cursor)

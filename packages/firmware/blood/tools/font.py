@@ -101,7 +101,6 @@ for name, charset in FACES:
         all_glyphs.append(packed)
     face_meta.append((name, h, cap, top, start_glyph, len(charset)))
 
-# Reuse the glyph painter for the four-bit icons.
 art = (ROOT / "packages/firmware/vana-draw/src/icons/art.rs").read_text()
 symbols = art.split("pub static SYMBOLS:", 1)[1]
 def add_icon(code, icon, x=0, y=0):

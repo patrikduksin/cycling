@@ -24,7 +24,6 @@ test "the first ready frame starts ten reveal frames and Home at 400 ms in eithe
                 app.render(.Volatile)?
                 let frame = Probe.frame()?
                 assert frame.labels[0].text == "VANA" && frame.labels[1].text == "LABS"
-                // The sweep reaches three o'clock at 100 ms and nine at 300 ms.
                 assert (std.bytes.load_u16_le(frame.pixels, 2 * (160 * 240 + 194)) != 0) == (i >= 3)
                 assert (std.bytes.load_u16_le(frame.pixels, 2 * (160 * 240 + 46)) != 0) == (i >= 8)
                 app.frame_drawn(at + 25)

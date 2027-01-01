@@ -106,7 +106,6 @@ priv layer HttpResponse(out: HttpOutput): Reply, Transfer, vana.fit.Sink, vana.f
         }
         if !http_append(out, bytes) { fail .Write }
     }
-    // Date the attachment from the encoder's sizing pass without a third scan.
     fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
         let entry = vana.fit.Source.read(index)?
         if entry.kind == .Samples && out.start.get().is_none() {

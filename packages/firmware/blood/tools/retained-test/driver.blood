@@ -6,7 +6,6 @@ priv layer Offline: vana.card.Blocks, vana.card.Write {
     fn write(_sector: u32, _data: [u8]) fails { vana.card.Error } { fail .Io }
 }
 
-// Each exported call installs a fresh layer, as a reboot does.
 @export("board_trace_record")
 pub fn record(boot: u32, at: u64) -> u64 {
     provide { TraceRam, Retained, Offline, vana.trace.Buffer(0, false), vana.trace.Spooling } {
@@ -54,7 +53,6 @@ pub fn wrap() -> u64 {
     }
 }
 
-// Give malformed inputs valid metadata and stream checksums.
 @export("board_trace_invalid")
 pub fn invalid(fault: u8) {
     provide { TraceRam, Retained, vana.trace.Buffer(4096, false) } {

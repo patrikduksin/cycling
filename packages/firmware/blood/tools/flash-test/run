@@ -28,7 +28,6 @@ for name, changes in [
         continue
     raise AssertionError((name, changes))
 
-# In the S3 shell exercise the pinned IDF callback and both predicates verbatim.
 if "IDF_PATH" in os.environ:
     components = Path(os.environ["IDF_PATH"], "components")
     def function(path, signature):

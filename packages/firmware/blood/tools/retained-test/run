@@ -4,7 +4,6 @@ cd "$(dirname "$(realpath "$0")")/../.."
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
-# Keep the firmware layer and its real FFI, with only the SDK replaced.
 mkdir "$work/c606"
 cp -R workspace.blood package.lock vana sim fixtures "$work/"
 cp c606/{package,retained}.blood tools/retained-test/driver.blood "$work/c606/"

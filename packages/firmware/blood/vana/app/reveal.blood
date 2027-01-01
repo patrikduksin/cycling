@@ -8,8 +8,6 @@ priv enum Reveal { Waiting, Showing(u64, u64), Done }
 
 pub fn App.power_on(mut app: App) { app.reveal = .Waiting }
 
-// The unlit boot image and USB charge screen precede the first VANA frame.
-// Both the sweep and the next deadline use frame start, before panel I/O.
 pub fn App.prepare_reveal(mut app: App, now: u64, ready: bool) {
     if app.reveal == .Done || app.standby() != .Awake { return }
     match app.reveal {

@@ -229,7 +229,6 @@ priv fn select_sensor(mut view: vana.ui.SensorView, mut menu: SensorMenu,
             let .Some(peer) = link.candidate(slot.to_u64(), now) else { return }
             if !link.pair(slot.to_u64(), now) { return }
             menu.added[view.added.to_u64()] = .Some(peer)
-            // Focus the next discovery in the displayed order, wrapping at the end.
             view.focus = if index + 1 < view.count { index + 1 } else { view.added }
         },
         .Detail => view = .{ page: .Forget, focus: 1 },

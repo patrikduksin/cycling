@@ -221,7 +221,6 @@ test "day and night C606 ground pixels match Rust through joining, turning and r
     frame.clear()
     frame.course(camera, course, place, turn, course.map_marker(place))
     rust_ground(frame, 0xdbebafbb, 0xa1b30887)
-    // The scan reports a turn at 199.5 m. Also check a turn on the vertex itself.
     let assert .Some(at) = course.vertex(place, 1)
     frame.clear()
     frame.course(camera, course, place, turn, .Some(.Turn { at, remaining: course.total_m() - at.1 }))

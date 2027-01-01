@@ -7,7 +7,6 @@ pub fn answer_at(x: u16, y: u16) -> Option<vana.ride.Action> {
     .None
 }
 
-/// A pending CLEAR asks the rider to discard unconfirmed rides with ACT or keep them with BACK.
 pub fn paint_lose_rides(unsaved: u8, light: bool, y: u32, mut pixels: [u16]) needs { Text } {
     let band = Band { y, rows: (pixels.len() / WIDTH.to_u64()).to_u32() }
     let theme = map_theme(light)

@@ -252,7 +252,6 @@ pub fn App.frame_due(app: App, now: u64) -> bool {
     let schedule = app.schedule.view()
     if app.standby() == .Awake && app.reveal is .Showing(first, _) {
         let elapsed = now.saturating_sub(first)
-        // Leave the last frame slot free for Home even if a pass ran late.
         if elapsed > BRAND_MS - MOTION_FRAME_MS { return elapsed >= BRAND_MS }
         return schedule.dirty || now >= schedule.next_ms
     }

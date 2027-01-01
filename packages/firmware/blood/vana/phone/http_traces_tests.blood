@@ -14,7 +14,6 @@ priv fn seal_trace_sector(mut out: [u8]) {
     std.bytes.store_u32_le_slice(mut out, 508, crc)
 }
 
-// The first file is outside traces/. The other slots each own one chunk.
 priv fn trace_metadata(count: u32) -> Vec<[u8; 512]> {
     let sectors = 130 + (count + 1) * 512
     let disk = Vec.filled<[u8; 512]>(19, [0; 512])
@@ -170,7 +169,6 @@ test "the newest 32 traces fit a fragmented listing without authorizing a RAM cl
         let reply = visit(mut h, "$TRACES$AUTH", .{ write: 7, pause: true }).to_str()?
         assert reply.contains("Content-Length: ${expected.len()}\r\n") && reply.ends_with(expected)
         assert visit(mut h, "DELETE /api/activities$AUTH").to_str()?.contains("indexing")
-        // A file outside the listing can still be fetched by exact name.
         let first = visit(mut h, "$TRACE_GET?length=0$AUTH").to_str()?
         assert first.starts_with("HTTP/1.1 200 ") && first.contains("X-Trace-Size: 3891")
     }

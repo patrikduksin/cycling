@@ -64,8 +64,6 @@ priv fn page_input(mut app: App, gesture: Gesture, phase: vana.ride.Phase) -> va
     if phase == .Recording || phase == .Home { ride_action(gesture) } else { .Tick }
 }
 
-// The workout, when chosen, precedes the three permanent ride pages.
-// Neither receiving a fix nor loading a course changes the deck.
 priv const RIDE: [Page; 3] = [.Main, .Climb, .Map]
 priv const TRAINING: [Page; 4] = [.Workout, .Main, .Climb, .Map]
 

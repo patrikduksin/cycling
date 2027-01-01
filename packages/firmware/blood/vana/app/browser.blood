@@ -11,7 +11,6 @@ pub enum Closed { Rider, Idle, Ride, Radio, Offline }
 @derive(Copy)
 priv enum Wanted { Start(NetworkMode), Stop }
 
-/// Only the USB status command returns the session secrets.
 @derive(Copy, std.Json)
 pub struct BrowserView {
     pub mode: Option<NetworkMode> = .None,

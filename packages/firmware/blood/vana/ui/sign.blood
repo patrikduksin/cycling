@@ -6,7 +6,6 @@ priv const TURN_FILL: u16 = rgb565(0x0a, 0x6f, 0xe0)
 priv const OFF_FILL: u16 = rgb565(0xd6, 0x74, 0)
 priv const ARRIVED_FILL: u16 = rgb565(0x1b, 0x9a, 0x45)
 
-// The built-in grid has no chip tile. Only full banners cover its fields.
 pub fn banner(sign: vana.course.NavSign) -> bool {
     sign != .None && !(sign is .Chip(_, _))
 }

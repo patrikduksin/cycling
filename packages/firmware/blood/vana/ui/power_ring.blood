@@ -26,8 +26,6 @@ priv fn ring_end(cx: i32, cy: i32, radius: i32, turn: u32) -> (i32, i32) {
      (cy.to_f32() - radius.to_f32() * ring_sine(turn + TURN / 4)).to_i32())
 }
 
-// Number of columns on either side of the centre whose pixel centres
-// are within the disc. Skip the hole and the rows outside this band.
 priv fn ring_span(radius: i32, dy: i32) -> u32 {
     let square = radius * radius - dy * dy
     if square <= 0 { return 0 }

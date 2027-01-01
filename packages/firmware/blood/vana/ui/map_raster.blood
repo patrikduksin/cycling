@@ -75,7 +75,6 @@ priv fn slab(k: (f32, f32), c: (f32, f32), half: f32) -> Slab {
     .{ centre: c.0 + ratio * c.1, slope: -ratio, half: half * per.abs() }
 }
 
-/// Intersect two perpendicular strips to give streets square ends.
 priv fn draw_street(mut frame: MapFrame, a: (f32, f32), b: (f32, f32), major: bool) {
     let half = if major { 4.5f32 } else { 2.5f32 }
     if !visible(a, b, half + 1.0) { return }

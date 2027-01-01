@@ -13,8 +13,6 @@ priv struct Request {
     status: Option<u16> = .None,
 }
 
-/// Exercise the same parser and byte stream as the device without opening
-/// a host socket. Only the HTTP status leaves the simulated connection.
 priv layer BrowserLab: HttpPeer, vana.phone.TcpListener, vana.phone.Tcp {
     let peer: std.sync.Mutex<Request> = std.sync.Mutex.new(Request {})
 

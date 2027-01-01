@@ -1,7 +1,5 @@
 namespace vana.ui
 
-/// Measure the bend along the projected route, then walk that same path
-/// for the shaft. Its last nontrivial segment orients the triangular head.
 priv fn turn_arrow(mut frame: MapFrame, c: Projection, course: vana.course.Course,
                    place: vana.course.Placement, start: vana.course.RouteStart,
                    turn: (f32, f32), remaining: f32) {

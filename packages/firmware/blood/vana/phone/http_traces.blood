@@ -216,8 +216,6 @@ priv fn TraceIndex.unsized(index: TraceIndex, source: TraceSource) -> Option<u64
     .None
 }
 
-// Do no media work until the first authorized trace request. Keep sizing
-// its file between retries, then size the rest of the listing newest first.
 @inline(never)
 priv fn index_traces(mut h: Http) needs { vana.card.Blocks } {
     if h.source is .Busy { return }
@@ -326,7 +324,6 @@ priv fn TraceIndex.send_records(mut index: TraceIndex, move body: TraceBody, mut
                 }
                 index.files[i].marks = []
                 index.files[i].last = .{}
-                // Flush the valid prefix, then close short of Content-Length.
                 return true
             },
             .Record(n) => {

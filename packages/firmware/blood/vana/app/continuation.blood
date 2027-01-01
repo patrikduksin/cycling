@@ -5,8 +5,6 @@ priv const CONTINUE_MS: u64 = 30 * 60_000
 @derive(Copy)
 priv enum Decision { Pending(Option<u64>), Decided }
 
-/// Boot already found the first slot. Read up to the moving journal head,
-/// including any new samples written while the recovered track loads.
 @derive(Copy)
 priv struct Rebuild {
     next: u32,

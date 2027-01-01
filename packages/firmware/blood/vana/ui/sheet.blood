@@ -67,7 +67,6 @@ pub fn sheet_at(x: u16, y: u16, phone: bool = false) -> Option<SheetControl> {
 
 priv fn draw_level(band: Band, mut pixels: [u16], theme: Theme, level: u8) {
     let split = BAR_LEFT + (BAR_RIGHT - BAR_LEFT) * min_u32(100, level.to_u32()) / 100
-    // One rounded bar with a square split at the current brightness.
     for y in max_u32(30, band.y)..min_u32(78, band_end(band)) {
         let cy = 4 * clamp_u32(y, 44, 64).to_i32()
         for x in BAR_LEFT..BAR_RIGHT {

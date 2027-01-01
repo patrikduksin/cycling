@@ -120,7 +120,6 @@ test('a full card seals its prefix and only verified NOR continues the same ride
   try {
     const card = join(dir, 'card')
     const disk = join(dir, 'internal')
-    // Seven slots used, START, 73 batches of four samples, one terminal.
     const trace = '0 UTC 1798761600000\n0 ACT\n1000 BACK\n290000 WHEEL 8000\n294000 SHOW\n295000 SHOW\n300000 SHOW\n'
     const [before, moved, running, saved] = run(trace + '301000 ACT\n301100 BACK\n301200 ACT\n301300 SHOW\n',
       '@blank', '--card', '@demo', '--save-card', card, '--save-internal', disk)

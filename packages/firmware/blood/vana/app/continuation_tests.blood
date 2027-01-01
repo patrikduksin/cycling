@@ -2,7 +2,6 @@ namespace vana.app
 
 priv const LAST_FIX: u64 = 1_798_761_600_000
 
-// The previous ride passed its moving start once and ended without GPS.
 priv fn interrupted(card: bool, batches: u64, dated: bool = true)
     needs { Storage, Internal, vana.card.Blocks, vana.card.Write } fails { MediaError } {
     let app = boot(card)?
@@ -138,7 +137,6 @@ test "long replays catch up to the new ride and settle on its first saved fix" {
                     if i < 4 { assert NorProbe.reads() - before == (if card { 0 } else { 32 }) }
                 }
                 assert app.summary().laps == 0 && app.summary().active_ms == 4000
-                // This live fix is outside the window. The first saved one was on the edge.
                 app.nmea(4050, "$$GNGGA,123521.00,4807.038,N,01131.000,E,1,08,0.9*47\r\n")
                 let _ = app.pass(4050, .Tick)?
                 let assert .Some(map) = app.map_report()

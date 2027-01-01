@@ -1,6 +1,5 @@
 namespace vana.ui
 
-/// The eight-field Main page shares its tile styles and top line with Climb.
 /// Three-second power is read from `Screen.power_w`.
 @derive(Copy, Eq)
 pub struct Stats {

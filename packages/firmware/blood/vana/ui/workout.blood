@@ -183,8 +183,6 @@ priv fn workout_preview(screen: Screen, t: vana.workout.View, theme: Theme, band
     }
 }
 
-// The Left tile spans the body. The narrow hero beside radar gives
-// the range its minimum height (50), otherwise the hero takes 60.
 priv fn reading_base(radar: bool) -> u32 { if radar { 90 } else { 100 } }
 
 pub fn on_remaining(x: u16, y: u16, radar: bool) -> bool {

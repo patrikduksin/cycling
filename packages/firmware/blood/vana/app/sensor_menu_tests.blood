@@ -306,7 +306,6 @@ impl verify.Model<NearbyHistory, NearbyStep> for NearbyModel {
             let now = 3500 + 400 * i
             let action = match h.steps[i] {
                 .Stronger => {
-                    // A report between the displayed frame and the next press.
                     feed_link(mut link, now, ant_frame(16, [0xf3, 3, 11, 2, 0, 1, 210, 15]))
                     if m.use_latest { app.menu.slots = link.nearby_slots(now) }
                     continue

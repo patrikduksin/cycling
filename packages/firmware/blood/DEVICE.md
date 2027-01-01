@@ -73,6 +73,11 @@ charging standby untouched. A physical startup from the companion needs
 no additional wake command. `COMPANION` reports `RunningDegraded` on a
 warm boot with partial sensor traffic and allows ANT+ connections.
 
+On the C606, VANA opens Home 400 ms after its first ready frame. Press
+any button during the reveal to skip it. The press leaves Home untouched.
+The simulator starts ready for input. Its [startup tests](sim/reveal_tests.blood)
+exercise the reveal, including wake from charging and the format prompt.
+
 At Home, BACK opens **Turn off** for eight seconds. Only the ACT button
 can confirm. During the last 30 seconds of 15 quiet minutes at Home on
 battery power, the ride image shows a countdown. Press a button to stay
@@ -343,6 +348,13 @@ level via `BLE SENSOR STATUS`, verifies two heart rates and disconnects.
 Use `csc` for cadence, or omit `--battery` to test a sensor without the
 service. One valid byte from 0 to 100 enables `battery_percent` until
 disconnect. A missing or invalid level leaves measurements available.
+
+On a shared BlueZ adapter, run the phone checks before advertising a test
+sensor. On the bench Mac, pairing sometimes failed after numeric comparison
+following a sensor advertisement. It recovered twice after about 15 minutes.
+Restarting the bike did not clear the first failure. With the Mac acting
+as a phone throughout, pairing succeeded before and after the C606 scanned
+for a sensor at both receive MTUs (23 and 512).
 
 Pull down and open **Sensors** to add or forget ANT+ peers.
 With no saved sensor the bike opens Nearby directly. Tap a result or

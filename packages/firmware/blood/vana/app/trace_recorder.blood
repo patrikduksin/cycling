@@ -52,7 +52,6 @@ pub fn App.can_trace(app: App, start: bool) -> bool {
     let phase = app.summary().phase
     if start { return phase == .Home && app.can_save() }
     if app.can_save() { return true }
-    // A durably closed prefix can run out of ride slots without filling STORE.
     phase == .Done && app.intent() == .Clear && app.standby() == .Awake
         && app.error() == .Some(.Full) && !app.journal.blocked() && app.journal.writer.reserve() == 0
 }

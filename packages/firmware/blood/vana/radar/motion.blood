@@ -44,7 +44,6 @@ pub fn Motion.take(mut m: Motion, radar: Radar, now: u64) {
             if m.seen.target(i) is .Some(previous) {
                 let drawn = range_mm(m, i, previous, now)
                 if (drawn.to_i32() - target.range_mm.to_i32()).abs() < 25000 {
-                    // Offset the new report's age so the first frame stays at the old marker.
                     from = drawn + closed(target, received, now)
                 }
             }

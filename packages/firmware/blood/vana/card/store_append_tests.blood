@@ -101,7 +101,6 @@ test "STORE refuses a stale end, wrong boot, deleted prefix, changed STORE or ol
 
 priv fn tight_store() -> PackDiskState {
     let disk = trace_disk(false)
-    // Four single-sector chunks, all occupied. Only slots 1 and 2 are traces.
     for base in [32u64, 96] {
         disk.sectors[base][20] = 1
         disk.sectors[base][44] = 0

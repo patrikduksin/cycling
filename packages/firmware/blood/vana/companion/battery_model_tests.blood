@@ -52,7 +52,6 @@ priv fn battery_handoff_agrees(trace: BatteryTrace, leak_on_switch: bool) -> boo
     let _ = feed(mut link, 3001, frame(1, OPENED))
     let _ = feed(mut link, 3002, common_battery_frame(120, 0, 0x80, 0x42))
     assert link.sensor_battery(HEART).map { move b => b.status } == .Some(.Low)
-    // Switch preference from HEART (Low) to OTHER_HEART.
     assert link.prefer(OTHER_HEART, 3003)
     assert transmit(mut link, 3003)[11] == 1
     let released = false
@@ -103,7 +102,6 @@ priv fn battery_handoff_agrees(trace: BatteryTrace, leak_on_switch: bool) -> boo
                 want = .None
             },
         }
-        // HEART is no longer selected, so its battery must always be None.
         if link.sensor_battery(HEART).is_some() { return false }
         let got_other = link.sensor_battery(OTHER_HEART).map { move b => b.status }
         let got_active = link.active_sensor_battery(120).map { move b => b.status }

@@ -374,21 +374,18 @@ test('ANT+ battery reports show in sensor list, detail and sheet glance, and cle
   expect(labels(sheetOffline)).toContain('Sensors')
   expect(sheetLive.rgb565_crc32).not.toBe(sheetOffline.rgb565_crc32)
 
-  // Saved sensor list shows battery warning + voltage on connected rows.
   expect(listDark.sensors.page).toBe('Saved')
   expect(listDark.sensors.rows[0].battery).toEqual({ status: 'Low', volts_tenths: 25 })
   expect(listDark.sensors.rows[1].battery).toEqual({ status: 'Critical', volts_tenths: 22 })
   expect(listDark.sensors.rows[2].battery).toBeNull()
   expect(labels(listDark)).toEqual(expect.arrayContaining(['BATTERY LOW', '2.5V', 'BATTERY CRITICAL', '2.2V']))
 
-  // Detail shows battery chip; Forget hides battery detail.
   expect(detailDark.sensors.page).toBe('Detail')
   expect(labels(detailDark)).toContain('BATTERY LOW · 2.5V')
   expect(forgetDark.sensors.page).toBe('Forget')
   expect(labels(forgetDark)).not.toContain('BATTERY LOW · 2.5V')
   expect(labels(forgetDark)).not.toContain('2.5V')
 
-  // Light theme updates live when battery improves to Good 3.0V.
   expect(listLight.sensors.rows[0].battery).toEqual({ status: 'Good', volts_tenths: 30 })
   expect(labels(listLight)).toEqual(expect.arrayContaining(['Live', '3.0V', 'BATTERY CRITICAL', '2.2V']))
 

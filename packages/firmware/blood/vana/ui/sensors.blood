@@ -78,7 +78,6 @@ priv fn row_height(v: SensorView, index: u8) -> u32 {
     if index < v.added { 34 } else { 55 }
 }
 
-/// Scroll just enough to reveal focus. Both input and painting use these boxes.
 priv fn sensor_first(v: SensorView) -> u8 {
     let focus = if v.count > 0 && v.added == v.count { v.count - 1 } else { v.focus }
     let first = focus

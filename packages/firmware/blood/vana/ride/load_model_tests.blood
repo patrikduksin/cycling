@@ -1,0 +1,86 @@
+namespace vana.ride
+
+@derive(Copy, Eq, Hash, Show)
+priv enum MeterEvent { Gap, Coast, Effort, Reset }
+
+@derive(Copy, Eq, Hash)
+priv struct MeterHistory {
+    priv events: [MeterEvent; 4] = [.Gap; 4],
+    priv len: u64 = 0,
+}
+
+@derive(Copy)
+priv struct MeterModel { priv fill_gaps: bool = false }
+
+impl verify.Named<MeterEvent> for MeterModel {
+    fn action_name(_model: Self, event: MeterEvent) -> str { "$event" }
+}
+
+impl verify.Model<MeterHistory, MeterEvent> for MeterModel {
+    fn init(_model: Self, mut out: Vec<MeterHistory>) { out.push(.{}) }
+
+    fn actions(_model: Self, h: MeterHistory, mut out: Vec<MeterEvent>) {
+        if h.len == h.events.len() { return }
+        out.push(.Gap)
+        out.push(.Coast)
+        out.push(.Effort)
+        out.push(.Reset)
+    }
+
+    fn step(_model: Self, h: MeterHistory, event: MeterEvent) -> Option<MeterHistory> {
+        let next = h
+        next.events[h.len] = event
+        next.len += 1
+        .Some(next)
+    }
+
+    fn check(model: Self, h: MeterHistory, mut broken: Vec<verify.FailureId>) {
+        // Start just before the first full window and cross its wrap point.
+        let m = Metrics.new()
+        for _ in 0..28 { m.advance(1000, .{ power_watts: .Some(0) }, .{}) }
+        let count = 28u64
+        let coast = 28_000u64
+        let effort = 0u64
+        for i in 0..h.len {
+            match h.events[i] {
+                .Gap => {
+                    let power_watts: Option<u16> = if model.fill_gaps { .Some(0) } else { .None }
+                    m.advance(3000, .{ power_watts }, .{})
+                },
+                .Coast => {
+                    m.advance(500, .{ power_watts: .Some(0) }, .{})
+                    coast += 500
+                    count += 1
+                },
+                .Effort => {
+                    m.advance(2000, .{ power_watts: .Some(300) }, .{})
+                    effort += 2000
+                    count += 1
+                },
+                .Reset => {
+                    m.reset()
+                    coast = 0
+                    effort = 0
+                    count = 0
+                },
+            }
+        }
+        let s = m.snapshot(0, 215)
+        if s.power_ms != coast + effort || s.zones.power_ms != [coast, 0, 0, 0, 0, effort, 0]
+            || s.normalized_power.is_some() != (count >= 30)
+            || (s.normalized_power == .Some(0)) != (count >= 30 && effort == 0) {
+            broken.push(verify.FailureId.invariant("power", .Custom("reading count or coverage")))
+        }
+    }
+}
+
+test "only measured watts fill the window and occupy zones across gaps and resets" {
+    let graph = verify.spec<MeterModel, MeterHistory, MeterEvent>(MeterModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 341
+
+    let mutant = MeterModel { fill_gaps: true }
+    let failure = verify.spec<MeterModel, MeterHistory, MeterEvent>(mutant).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = failure.verdict
+    assert steps.len() == 1 && steps[0] == .Gap
+}

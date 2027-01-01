@@ -1,0 +1,49 @@
+namespace vana.ride
+
+test "alternating minutes of effort and coasting match Rust normalized power and stress" {
+    let m = Metrics.new()
+    for _ in 0..20 {
+        for _ in 0..60 { m.advance(1000, .{ power_watts: .Some(400) }, .{}) }
+        for _ in 0..60 { m.advance(1000, .{ power_watts: .Some(0) }, .{}) }
+    }
+    let s = m.snapshot(0, 250)
+    assert s.avg_power == .Some(200) && s.normalized_power == .Some(308)
+    assert s.intensity_hundredths == .Some(123) && s.stress_score == .Some(101)
+    assert s.work_kj == .Some(480)
+}
+
+test "the current FTP sets intensity and stress and zero FTP leaves both unknown" {
+    let m = Metrics.new()
+    for _ in 0..30 { m.advance(600, .{ power_watts: .Some(215) }, .{}) }
+    assert m.snapshot(0, 215).stress_score == .Some(1)
+    let unknown = m.snapshot(0, 0)
+    assert unknown.intensity_hundredths.is_none() && unknown.stress_score.is_none()
+    m.advance(3_582_000, .{ power_watts: .Some(215) }, .{})
+    assert m.snapshot(0, 215).stress_score == .Some(100)
+    let stronger = m.snapshot(0, 430)
+    assert stronger.intensity_hundredths == .Some(50) && stronger.stress_score == .Some(25)
+}
+
+test "half-watt ties and rolling surges keep all four powers of the window sum" {
+    let m = Metrics.new()
+    for _ in 0..15 { m.advance(1000, .{ power_watts: .Some(65_534) }, .{}) }
+    for _ in 0..15 { m.advance(1000, .{ power_watts: .Some(65_535) }, .{}) }
+    let tie = m.snapshot(0, 600)
+    assert tie.normalized_power == .Some(65_535) && tie.avg_power == .Some(65_535)
+    assert tie.intensity_hundredths == .Some(10_923) && tie.stress_score == .Some(9942)
+    m.reset()
+    for i in 0u64..73 {
+        let watts: u16 = if i % 7 == 0 { 0 } else { 65_535 - i.to_u16() * 23 }
+        m.advance(1190, .{ power_watts: .Some(watts) }, .{})
+    }
+    let s = m.snapshot(0, 500)
+    assert s.avg_power == .Some(54_953) && s.normalized_power == .Some(55_470)
+    assert s.intensity_hundredths == .Some(11_094) && s.stress_score == .Some(29_699)
+    assert s.work_kj == .Some(4774)
+}
+
+test "a wide stress product can still give a score below the limit" {
+    let m = Metrics.new()
+    for _ in 0..30 { m.advance(1u64 << 34, .{ power_watts: .Some(10_000) }, .{}) }
+    assert m.snapshot(0, 600).stress_score == .Some(3_976_821_570)
+}

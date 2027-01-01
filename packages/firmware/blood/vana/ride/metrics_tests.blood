@@ -1,0 +1,59 @@
+namespace vana.ride
+
+test "committed intervals use actual time for power and zones but count heart and cadence readings" {
+    let m = Metrics.new()
+    let strong = vana.workout.Profile { ftp_watts: 300, lthr_bpm: 170 }
+    m.advance(1000, .{ speed_mm_s: .Some(499), power_watts: .Some(250),
+                       heart_bpm: .Some(170), cadence_tenths: .Some(864) }, .{})
+    m.advance(1500, .{ speed_mm_s: .Some(500), power_watts: .Some(250),
+                       heart_bpm: .Some(170), cadence_tenths: .Some(865) }, strong)
+    m.advance(8000, .{}, strong)
+    m.advance(500, .{ speed_mm_s: .Some(0), power_watts: .Some(0),
+                      heart_bpm: .Some(0), cadence_tenths: .Some(0) }, strong)
+    let s = m.snapshot(1249, 300)
+    assert s.moving_ms == 1500 && s.avg_speed_mm_s == .Some(832) && s.max_speed_mm_s == .Some(500)
+    assert s.power_ms == 3000 && s.avg_power == .Some(208) && s.max_power == .Some(250)
+    assert s.work_kj == .Some(1) && s.normalized_power.is_none()
+    assert s.avg_heart_bpm == .Some(113) && s.max_heart_bpm == .Some(170)
+    assert s.avg_cadence_rpm == .Some(87)
+    assert s.zones.power_ms == [500, 0, 1500, 0, 1000, 0, 0]
+    assert s.zones.heart_ms == [500, 0, 1000, 0, 1500]
+    m.reset()
+    assert m.snapshot(0, 300) == Metrics.new().snapshot(0, 300)
+}
+
+test "live metrics preserve zeros and missing readings in JSON" {
+    let m = Metrics.new()
+    m.advance(1000, .{ power_watts: .Some(0), cadence_tenths: .Some(0) }, .{})
+    let s = m.snapshot(0, 215)
+    assert s.avg_power == .Some(0) && s.work_kj == .Some(0) && s.avg_cadence_rpm.is_none()
+    let json = std.json.encode(s)
+    assert json.contains("\"power_ms\":[1000,0,0,0,0,0,0]")
+    assert std.json.decode<MetricsSnapshot>(json)? == s
+    assert (try std.json.decode<ZoneTime>("{\"power_ms\":[],\"heart_ms\":[]}")).is_err()
+}
+
+test "a zero duration reading advances the window but covers no work or time" {
+    let m = Metrics.new()
+    for _ in 0..30 { m.advance(0, .{ power_watts: .Some(215) }, .{}) }
+    let s = m.snapshot(0, 215)
+    assert s.power_ms == 0 && s.max_power == .Some(215) && s.avg_power.is_none() && s.work_kj.is_none()
+    assert s.normalized_power == .Some(215) && s.intensity_hundredths == .Some(100) && s.stress_score == .Some(0)
+}
+
+test "energy and speed saturate without losing the high part of the distance" {
+    let m = Metrics.new()
+    m.advance(1u64 << 50, .{ speed_mm_s: .Some(std.u32.MAX), power_watts: .Some(65_534) }, .{})
+    let s = m.snapshot(std.u64.MAX, 215)
+    assert s.avg_speed_mm_s == .Some(16_383_999) && s.avg_power == .Some(16_383)
+    assert s.work_kj == .Some(std.u32.MAX) && s.normalized_power.is_none()
+    for _ in 0..40 {
+        m.advance(std.u64.MAX, .{ power_watts: .Some(std.u16.MAX), heart_bpm: .Some(200),
+                                 speed_mm_s: .Some(500) }, .{})
+    }
+    let full = m.snapshot(std.u64.MAX, 1)
+    assert full.moving_ms == std.u64.MAX && full.avg_speed_mm_s == .Some(1000)
+    assert full.power_ms == std.u64.MAX && full.normalized_power == .Some(std.u16.MAX)
+    assert full.zones.power_ms[6] == std.u64.MAX && full.zones.heart_ms[4] == std.u64.MAX
+    assert full.intensity_hundredths == .Some(std.u16.MAX) && full.stress_score == .Some(std.u32.MAX)
+}

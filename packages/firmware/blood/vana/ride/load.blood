@@ -1,0 +1,72 @@
+namespace vana.ride
+
+/// One window entry per power reading, independent of the duration it covers.
+priv struct PowerLoad {
+    priv window: [u16; 30] = [0; 30],
+    priv next: u8 = 0,
+    priv normalized: Option<u16> = .None,
+    priv sum: u32 = 0,
+    priv fourth: std.u64.Wide = .{ hi: 0, lo: 0 },
+    priv windows: u32 = 0,
+    priv power_ms: u64 = 0,
+}
+
+priv fn add_power(mut load: PowerLoad, elapsed_ms: u64, watts: u16) {
+    load.power_ms = load.power_ms.saturating_add(elapsed_ms)
+    let i = load.next.to_u64()
+    load.sum = load.sum - load.window[i].to_u32() + watts.to_u32()
+    load.window[i] = watts
+    load.next = ((i + 1) % load.window.len()).to_u8()
+    if load.windows == 0 && load.next != 0 { return }
+
+    let square = load.sum.to_u64() * load.sum.to_u64()
+    let term = square.mul_wide(square)
+    let (lo, carry) = std.u64.add_carry(load.fourth.lo, term.lo, 0)
+    let (hi, overflow) = std.u64.add_carry(load.fourth.hi, term.hi, carry)
+    load.fourth = if overflow == 0 { .{ hi, lo } } else { .{ hi: std.u64.MAX, lo: std.u64.MAX } }
+    load.windows = load.windows.saturating_add(1)
+    load.normalized = .Some(normalized_power(load))
+}
+
+/// Round the fourth root of the mean to watts. Test the half-watt
+/// boundaries before division to keep ties exact even above 64 bits.
+priv fn normalized_power(load: PowerLoad) -> u16 {
+    let n = load.windows.to_u64()
+    let width = load.window.len()
+    let low: u64 = 0
+    let high = std.u16.MAX.to_u64()
+    while low < high {
+        let watts = (low + high + 1) / 2
+        let boundary = watts * width - width / 2
+        let square = boundary * boundary
+        let fourth = square.mul_wide(square)
+        // The window sum fits 21 bits, so its fourth power times n fits 116.
+        let product = fourth.lo.mul_wide(n)
+        let hi = fourth.hi * n + product.hi
+        if hi < load.fourth.hi || (hi == load.fourth.hi && product.lo <= load.fourth.lo) {
+            low = watts
+        } else {
+            high = watts - 1
+        }
+    }
+    low.to_u16()
+}
+
+/// Speed truncates, while stress rounds half up.
+priv fn scaled_u32(value: u64, factor: u64, scale: u64, round: bool) -> u32 requires scale > 0 {
+    let (q, r) = std.u64.div_rem_wide(value.mul_wide(factor), scale) ?? (std.u64.MAX, 0)
+    if q >= std.u32.MAX.to_u64() { return std.u32.MAX }
+    if round && r >= scale - r { q.to_u32() + 1 } else { q.to_u32() }
+}
+
+priv fn intensity(np: u16, ftp: u16) -> Option<u16> {
+    if ftp == 0 { return .None }
+    let ratio = (np.to_u32() * 100 + ftp.to_u32() / 2) / ftp.to_u32()
+    .Some(std.num.min(ratio, std.u16.MAX.to_u32()).to_u16())
+}
+
+priv fn stress(np: u16, power_ms: u64, ftp: u16) -> Option<u32> {
+    if ftp == 0 { return .None }
+    let scale = ftp.to_u64() * ftp.to_u64() * 36_000
+    .Some(scaled_u32(power_ms, np.to_u64() * np.to_u64(), scale, true))
+}

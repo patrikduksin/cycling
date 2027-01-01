@@ -150,7 +150,6 @@ test "Twenty rounding, FTP bounds, raw-vs-3s power, dropouts and multi-step spli
     let _ = wr.step_with(effort_rec(2000, 16000), .Some(.Sample), Reading { power_w: .Some(400) })
     assert wr.done() && wr.ftp() == .Some(285)
 
-    // FTP bounds 50..=600: 52W->49(None), 53W->50(Some), 632W->600(Some), 633W->601(None).
     let bounds: [(u16, Option<u16>); 4] = [(52, .None), (53, .Some(50)), (632, .Some(600)), (633, .None)]
     for (watts, want) in bounds {
         let wb = Workout.new()
@@ -160,21 +159,18 @@ test "Twenty rounding, FTP bounds, raw-vs-3s power, dropouts and multi-step spli
         assert wb.ftp() == want
     }
 
-    // Power dropouts count as 0 W in Twenty and still advance test_ms.
     let wdrop = Workout.new()
     let assert .Ok(_) = try wdrop.load(short2)
     let _ = wdrop.step_with(effort_rec(1000, 8000), .Some(.Sample), Reading { power_w: .Some(300) })
     let _ = wdrop.step_with(effort_rec(2000, 16000), .Some(.Sample), Reading { power_w: .None })
     assert wdrop.done() && wdrop.ftp() == .Some(143)
 
-    // Complete dropout yields 0 W -> None.
     let wzero = Workout.new()
     let assert .Ok(_) = try wzero.load(short2)
     let _ = wzero.step(effort_rec(1000, 8000), .Some(.Sample))
     let _ = wzero.step(effort_rec(2000, 16000), .Some(.Sample))
     assert wzero.done() && wzero.ftp().is_none()
 
-    // Multi-step boundary split in a single update isolates Test ms from Warmup and Cooldown.
     let assert .Ok(tri) = try Plan.build("SPLIT", [
         Step { intensity: .Warmup, length: .Time(2), target: .Free },
         Step { intensity: .Test, length: .Time(4), target: .Free },
@@ -235,7 +231,6 @@ test "FTP_RAMP failure, rider skip, ridden-time window and power dropouts match 
     assert coarse.skip() == .Some(.Finished)
     assert coarse.ftp() == .Some(83)
 
-    // Sub-second accumulation: 239 x 250ms = 59.75s (None); +250ms = 60.0s (Some(150)).
     let fine = Workout.from_preset(.FtpRamp)
     let _ = fine.skip()
     let (ms5, mm5): (u64, u64) = (0, 0)
@@ -282,7 +277,6 @@ test "Ramp dropout freezes ramp_low_ms after 3s window drains, recovery resets i
     let evs = effort_ride_secs(mut w, mut ms, mut mm, 1, .Some(50))
     assert evs.len() == 1 && evs[0] == .Finished && w.done() && w.ftp() == .Some(150)
 
-    // Recovery resets ramp_low_ms: 9s low + 3s high + 9s low stays alive.
     let rec = Workout.from_preset(.FtpRamp)
     let _ = rec.skip()
     let (ms2, mm2): (u64, u64) = (0, 0)
@@ -299,12 +293,10 @@ test "Ramp dropout freezes ramp_low_ms after 3s window drains, recovery resets i
     let (msr, mmr): (u64, u64) = (0, 0)
     let _ = effort_ride_secs(mut raw_ramp, mut msr, mut mmr, 59, .Some(200))
     let _ = effort_ride_secs(mut raw_ramp, mut msr, mut mmr, 1, .Some(500))
-    // Zero-delta update must not advance effort or add slots.
     let _ = raw_ramp.step_with(effort_rec(msr, mmr), .Some(.Sample), Reading { power_w: .Some(900) })
     assert raw_ramp.skip() == .Some(.Finished)
     assert raw_ramp.ftp() == .Some(154)
 
-    // Ramp followed by Cooldown: FTP locks when Test ends and survives an early ride ending in Cooldown.
     let assert .Ok(ramp_cd) = try Plan.build("RAMP CD", [
         Step { intensity: .Test, length: .Open, target: .Ramp { start: 100, step: 20, every: 60 } },
         Step { intensity: .Cooldown, length: .Time(300), target: .Free },
@@ -321,7 +313,6 @@ test "Ramp dropout freezes ramp_low_ms after 3s window drains, recovery resets i
     let _ = wrc.step(vana.ride.Summary { phase: .Done, active_ms: msrc, distance_mm: mmrc }, .Some(.Finish))
     assert !wrc.stats().finished && wrc.ftp() == .Some(150)
 
-    // FTP bounds on Ramp: 65->49(None), 66->50(Some), 800->600(Some), 801->601(None).
     let assert .Ok(abs_ramp) = try Plan.build("ABS RAMP", [
         Step { intensity: .Test, length: .Open, target: .Ramp { start: 100, step: 20, every: 60 } },
     ], [], .Some(.Ramp))
@@ -330,7 +321,6 @@ test "Ramp dropout freezes ramp_low_ms after 3s window drains, recovery resets i
         let wb = Workout.new()
         let assert .Ok(_) = try wb.load(abs_ramp)
         let (msb, mmb): (u64, u64) = (0, 0)
-        // Single 60s jump fills all 60 slots (capped at MINUTE_SECS).
         msb += 60_000
         mmb += 480_000
         let _ = wb.step_with(effort_rec(msb, mmb), .Some(.Sample), Reading { power_w: .Some(watts) })
@@ -351,7 +341,6 @@ test "regular workouts never produce FTP and non-test Ramp steps never auto-fail
         assert w.ftp().is_none()
     }
 
-    // A regular workout with Test intensity and Ramp target (test_kind == .None) produces no FTP and does not ramp-fail.
     let assert .Ok(reg_ramp) = try Plan.build("REG RAMP", [
         Step { intensity: .Test, length: .Open, target: .Ramp { start: 200, step: 20, every: 60 } },
         Step { intensity: .Test, length: .Time(60), target: .Free },
@@ -367,7 +356,6 @@ test "regular workouts never produce FTP and non-test Ramp steps never auto-fail
 }
 
 test "live Ride integration: simulator 10ms ticks, pauses, early endings and restarts" {
-    // 1) Ramp test via live Ride with 10ms ticks: complete, Finish, check FTP in Done, return Home, restart lower.
     let w = Workout.from_preset(.FtpRamp)
     assert w.set_profile(Profile { ftp_watts: 250, lthr_bpm: 170 })
     let ride = vana.ride.Ride.new()

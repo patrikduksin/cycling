@@ -77,12 +77,10 @@ test "stats grid renders all 8 fields, band parity and day/night themes accurate
         ] {
             assert has_text(hv, label)
         }
-        // Row 0 zone fills use exact Rust zone_fill colors; divider rule at x=119 stays theme.rule.
         let theme = theme_for(light)
         assert px8[30 * 240 + 2] == STATS_ZONE_FILL[3]
         assert px8[30 * 240 + 119] == theme.rule
         assert px8[30 * 240 + 122] == STATS_ZONE_FILL[2]
-        // Row 1 unfilled cells sit on theme.bg.
         assert px8[104 * 240 + 2] == theme.bg
     }
 }
@@ -90,7 +88,6 @@ test "stats grid renders all 8 fields, band parity and day/night themes accurate
 test "stats zone fills, foreground ink contrast and out-of-range zones match Rust" {
     for light in [false, true] {
         let theme = theme_for(light)
-        // Every zone fill Z1..Z7 keeps >= 5.0:1 contrast with black `theme.on_fill`.
         for z in 1u8..=7u8 {
             let fill = STATS_ZONE_FILL[(z - 1).to_u64()]
             assert contrast_x10(theme.on_fill, fill) >= 50
@@ -100,7 +97,6 @@ test "stats zone fills, foreground ink contrast and out-of-range zones match Rus
             let (px, hits) = capture_stats(screen, stats, 8)
             assert px[30 * 240 + 2] == fill
             assert has_text(hits.view_of(), STATS_ZONE_TAG[(z - 1).to_u64()])
-            // Solid black ink pixels appear inside the filled Power digit region.
             let found_ink = false
             for row in 50u64..88u64 {
                 for col in 8u64..90u64 {
@@ -109,12 +105,10 @@ test "stats zone fills, foreground ink contrast and out-of-range zones match Rus
             }
             assert found_ink
         }
-        // Unfilled metric inks keep strong contrast against theme.bg.
         let grade_ink = if light { theme.text } else { theme.warn }
         for ink in [theme.power, theme.heart, theme.speed, theme.cadence, grade_ink, theme.text] {
             assert contrast_x10(ink, theme.bg) >= 50
         }
-        // Out-of-range zones (0, 8 for power; 0, 6 for heart) stay unfilled with no Z tag.
         for bad in [(0u8, 0u8), (8u8, 6u8)] {
             let screen = sample_recording(.Ready, true, light)
             let stats = Stats { power_zone: .Some(bad.0), heart_zone: .Some(bad.1) }
@@ -144,7 +138,6 @@ test "stats retiles cleanly beside radar, overlays and control sheet in day and 
         assert has_text(hv, "STORAGE FULL") && !has_text(hv, "HR HIGH 180")
         assert has_text(hv, "DIST KM") && has_text(hv, "NP W")
 
-        // Radar divider columns 26..28 stay theme.bg; zone fill starts strictly at x=RADAR_WIDTH.
         for row in RADAR_TOP..NEWS_TOP {
             assert px8[row.to_u64() * 240 + 26] == theme.bg
             assert px8[row.to_u64() * 240 + 27] == theme.bg
@@ -152,13 +145,11 @@ test "stats retiles cleanly beside radar, overlays and control sheet in day and 
         assert px8[30 * 240 + RADAR_WIDTH.to_u64()] == STATS_ZONE_FILL[3]
         assert px8[radar_target_y(3125).to_u64() * 240 + RADAR_CENTRE.to_u64()] == theme.bad
 
-        // Notice overrides storage warning cleanly.
         screen.notice = .Some(.Lap(.{ number: 4, time_secs: 312, avg_power: .Some(248) }))
         let (_, nhits) = capture_stats(screen, stats, 8)
         assert_stats_hits_in_bounds(nhits.view_of(), true)
         assert has_text(nhits.view_of(), "LAP 4 05:12 248W") && !has_text(nhits.view_of(), "STORAGE FULL")
 
-        // Alert toast and battery news work when storage is ready.
         screen.notice = .None
         screen.storage = .Ready
         let (_, ahits) = capture_stats(screen, stats, 8)
@@ -167,7 +158,6 @@ test "stats retiles cleanly beside radar, overlays and control sheet in day and 
         let (_, bhits) = capture_stats(screen, stats, 8)
         assert has_text(bhits.view_of(), "LOW BATTERY 15%")
 
-        // Swipe-down control sheet composes cleanly over stats.
         let sheet = Sheet { level: 70, light, phone: true }
         screen.sheet = .Some(sheet)
         let composed = provide { Text.Silent } {
@@ -224,14 +214,12 @@ test "stats clamps huge values, handles missing metrics, respects bounds and all
         assert has_text(xhv, expected)
     }
 
-    // Zero heap allocations across all 40 bands in both dark and light modes.
     let band: [u16; 1920] = [0; 1920]
     paint_stats_all_bands_zero_alloc(extreme, extreme_stats, mut band)
     extreme.light = true
     extreme.notice = .Some(.AutoResume)
     paint_stats_all_bands_zero_alloc(extreme, extreme_stats, mut band)
 
-    // Partial tail band at y=316 only writes the remaining 4 rows.
     provide { Text.Silent } {
         let sentinel: [u16; 120] = [0x5a5a; 120]
         paint_stats(extreme, extreme_stats, 0, mut sentinel)
@@ -245,7 +233,6 @@ test "stats clamps huge values, handles missing metrics, respects bounds and all
         assert tail[4 * 240] == 0x2468
     }
 
-    // Narrower cell (e.g. wider radar rail) moves zone tag to the value baseline without overlap.
     let nhits_m = std.sync.Shared.new_mutex<Vec<TextHit>>([])
     let _ = provide { CaptureText(nhits_m) } {
         paint_bands(8, { y, mut buf =>

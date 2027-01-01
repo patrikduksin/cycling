@@ -75,7 +75,6 @@ test "halving boundary preserves open stretch and exact parity with Rust" {
     for i in 0u64..POWER_BARS {
         assert before.watts[i] == (105 + i * 20).to_u16()
     }
-    // Closing the 37th bucket triggers halve: 18 merged buckets + 5s open stretch at 10s span.
     trace.add(5_000, .Some(500))
     assert trace.len == POWER_BARS && trace.span_ms == 10_000 && trace.open_ms == 5_000
     let after = trace.bars()

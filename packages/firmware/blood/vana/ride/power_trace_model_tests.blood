@@ -70,7 +70,6 @@ priv fn trace_invariants_hold(m: TraceModel, state: TraceState) -> bool {
             if w > max_w { max_w = w }
         }
 
-        // Structural bounds
         if trace.len > POWER_BUCKETS { return false }
         if trace.open_ms >= trace.span_ms { return false }
         if trace.span_ms < FIRST_SPAN_MS || (trace.span_ms % FIRST_SPAN_MS) != 0 { return false }
@@ -78,14 +77,12 @@ priv fn trace_invariants_hold(m: TraceModel, state: TraceState) -> bool {
         if (ratio & (ratio - 1)) != 0 { return false }
         if trace.span_ms > FIRST_SPAN_MS && trace.len < POWER_BARS { return false }
 
-        // Exact conservation of active time and energy
         let kept_ms = trace.len * trace.span_ms + trace.open_ms
         if kept_ms != total_ms { return false }
         let kept_energy = trace.open_energy
         for b in 0u64..trace.len { kept_energy += trace.energy[b] }
         if kept_energy != total_energy { return false }
 
-        // Powered flag and bar bounds
         if trace.powered() != expected_powered { return false }
         let bars = trace.bars()
         let count = trace.len + (if trace.open_ms > 0 { 1u64 } else { 0u64 })

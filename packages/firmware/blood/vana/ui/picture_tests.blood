@@ -68,24 +68,20 @@ test "picture selects route over power, power over none, and none when neither" 
     let empty_crumbs: [vana.ride.Crumb; 0] = []
     let empty_power = vana.ride.PowerTrace.new()
 
-    // Neither trail nor power -> None
     let none_pic = Picture.new(empty_crumbs, empty_power, profile)
     assert none_pic.kind() == .None && !none_pic.is_some()
 
-    // Short trail (< 100 m) without power -> None
     let short_crumbs: [vana.ride.Crumb; 2] = [
         .{ east: 0.0, north: 0.0 },
         .{ east: 99.5, north: 50.0 },
     ]
     assert Picture.new(short_crumbs, empty_power, profile).kind() == .None
 
-    // Short trail with power -> Power
     let power = sample_power_trace()
     let power_pic = Picture.new(short_crumbs, power, profile)
     assert power_pic.kind() == .Power && power_pic.is_some()
     assert power_pic.count == 18
 
-    // Long trail (>= 100 m) with power -> Route takes precedence
     let long_crumbs = sample_route_crumbs()
     let route_pic = Picture.new(long_crumbs.view_of(), power, profile)
     assert route_pic.kind() == .Route && route_pic.is_some()
@@ -107,7 +103,6 @@ test "route picture stays inside 208x92, paints start dot and matches across ban
         assert full == banded8 && full == banded1
         let lit = assert_strictly_inside(full.view_of(), theme.bg, 16, 72)
         assert lit > 500
-        // Start dot center is painted in theme.good.
         let sx = 16 + (pic.xs[0].to_i32() / 4).to_u32()
         let sy = 72 + (pic.ys[0].to_i32() / 4).to_u32()
         assert full[sy.to_u64() * WIDTH.to_u64() + sx.to_u64()] == theme.good
@@ -131,7 +126,6 @@ test "power picture uses zone colors, stays inside 208x92, and matches across ba
         assert full == banded8 && full == banded13
         let lit = assert_strictly_inside(full.view_of(), theme.bg, 16, 72)
         assert lit > 1500
-        // Tallest bar (index 17, 372 W => zone 7 at 215 W FTP) mid-pixel matches zone 7 color.
         let bx = 16 + 17 * BAR_PITCH + 4
         let by = 72 + PICTURE_HEIGHT - 10
         assert full[by.to_u64() * WIDTH.to_u64() + bx.to_u64()] == zone_color(7, theme, light)
@@ -144,7 +138,6 @@ test "picture builds from real Trail crumbs and paints with zero heap allocation
     assert ride.step(0, .Act, .Lost, false) == .Some(.Start)
     for i in 0u64..40 {
         let _ = ride.step(i * 1000, .Tick, .Lost, false)
-        // L-shaped track (> 200 m east then > 200 m north) flushes trail crumbs.
         let lat: i32 = if i < 20 { 0 } else { ((i - 20) * 10_000).to_i32() }
         let lon: i32 = if i < 20 { (i * 10_000).to_i32() } else { 200_000 }
         let _ = ride.position_lap(.Some((lat, lon)), false, .None)
@@ -173,7 +166,6 @@ test "picture handles degenerate, zero-power, and clipped placements safely" {
     let single: [vana.ride.Crumb; 1] = [.{ east: 0.0, north: 0.0 }]
     assert Picture.new(single, zero_power, profile).kind() == .None
 
-    // Clipped placement near right/bottom edge and out-of-range y must not trap.
     let power_pic = Picture.new(empty_crumbs, sample_power_trace(), profile)
     let band: [u16; 1920] = [0x1234; 1920]
     power_pic.paint(200, 280, false, 280, mut band)

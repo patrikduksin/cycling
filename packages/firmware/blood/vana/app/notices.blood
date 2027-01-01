@@ -50,7 +50,7 @@ priv fn update_notices(mut n: Notices, now: u64, step: NoticeStep, journal: Jour
         _ => {},
     }
     if step.after.phase == .Home || step.after.phase == .Done { return }
-    if step.after.phase == .Recording && step.mark.is_some() {
+    if step.mark.is_some() {
         let free = Storage.capacity(journal).saturating_sub(journal.used())
         let left = journal.writer.remaining_secs(free)
         n.minutes_left = if left < LOW_STORAGE_S { .Some((left / 60).to_u8()) } else { .None }
@@ -115,8 +115,16 @@ pub fn App.notice(app: App) -> Option<vana.ui.Notice> {
         return .Some(.Transition(change))
     }
     let ride = app.summary()
-    if ride.phase != .Recording || app.error().is_some() { return .None }
+    if !ride_visible(app, ride.phase) { return .None }
+    if app.error() is .Some(error) {
+        return .Some(if error == .Full { .StorageFull } else { .StorageError })
+    }
     if app.notices.minutes_left is .Some(minutes) { return .Some(.RecordingLeft(minutes)) }
+    if app.startup().is_some() && app.holds_unsynced() { return .Some(.NotSaved) }
+    if app.on_internal() && app.startup() is .Some(boot) && boot.fallback.is_some() {
+        return .Some(.Internal)
+    }
+    if ride.phase != .Recording { return .None }
     if ride.active_ms < NO_SPEED_NOTE_MS && !(app.motion() is .Measured(_, _)) { return .Some(.NoSpeed) }
     .None
 }

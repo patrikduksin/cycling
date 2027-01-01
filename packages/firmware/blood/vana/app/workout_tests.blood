@@ -225,7 +225,7 @@ test "failed journal write never mutates workout, emits cues or leaves Workout" 
         let assert .Err(.Write) = try app.pass(1000, .Button(.Act))
         assert app.page() == .Workout
         assert app.training().position == 0 && app.training().steps_done == 0
-        assert app.notice().is_none()
+        assert app.notice() == .Some(.StorageError)
     }
 }
 

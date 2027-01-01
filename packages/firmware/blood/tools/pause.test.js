@@ -17,20 +17,23 @@ test('swipes inspect a paused ride and leave laps, resume and finish to ride con
   }
   for (const [row, page, label] of [[climb, 'climb', 'ASCENT M'], [main, 'main', 'SPD KM/H'], [map, 'map', 'NO GPS YET']]) {
     expect(row).toMatchObject({ phase: 'paused', page, active_ms: pause.active_ms, slots: pause.slots })
-    expect(labels(row)).toEqual(expect.arrayContaining([label, 'PAUSED']))
+    expect(labels(row)).toEqual(expect.arrayContaining([label, 'PAUSED 5M LEFT']))
     expect(labels(row)).not.toContain('END')
   }
   expect(riding).toMatchObject({ phase: 'recording', page: 'map' })
   expect(labels(auto)).toContain('Ride to resume')
   for (const [row, page] of [[trail, 'map'], [hill, 'climb']]) {
     expect(row).toMatchObject({ phase: 'auto_paused', page, active_ms: auto.active_ms, slots: auto.slots })
-    expect(labels(row)).toContain('AUTO PAUSED')
+    expect(labels(row)).toContain('PAUSED 5M LEFT')
   }
   expect(resumed).toMatchObject({ phase: 'recording', page: 'climb' })
   expect(labels(resumed)).toContain('AUTO RESUME')
   expect(ask.phase).toBe('confirm')
   expect(labels(ask)).toContain('End ride?')
   expect(done).toMatchObject({ phase: 'done', laps: 1, rides: 1, fault: null })
+  const roomy = await replay('pause')
+  for (const index of [3, 4, 6]) expect(labels(roomy[index])).toContain('PAUSED')
+  for (const index of [10, 11]) expect(labels(roomy[index])).toContain('AUTO PAUSED')
 })
 
 test('paused timer counts only the current pause across inspection, confirm, resume and auto-pause takeover', async () => {

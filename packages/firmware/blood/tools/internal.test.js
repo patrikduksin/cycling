@@ -125,9 +125,15 @@ test('a full card seals its prefix and only verified NOR continues the same ride
     const [before, moved, running, saved] = run(trace + '301000 ACT\n301100 BACK\n301200 ACT\n301300 SHOW\n',
       '@blank', '--card', '@demo', '--save-card', card, '--save-internal', disk)
     expect(before).toMatchObject({ medium: 'emmc', slots: 81, rides: 2, fault: null, laps: 1 })
-    expect(moved).toMatchObject({ medium: 'internal', phase: 'recording', active_ms: 295000,
+    expect(before.moved).toBe(false)
+    expect(before.labels.map(l => l.text)).toContain('REC 0M LEFT')
+    expect(moved).toMatchObject({ medium: 'internal', moved: true, phase: 'recording', active_ms: 295000,
       internal: { used: 1, open: true }, startup: { fallback: 'Full' }, fault: null })
     expect(running).toMatchObject({ active_ms: 300000, phase: 'recording', laps: 1, fault: null })
+    for (const step of [moved, running]) {
+      expect(step.labels.map(l => l.text)).toContain('RECORDING INT')
+      expect(step.labels.map(l => l.text)).not.toContain('REC 0M LEFT')
+    }
     expect(running.distance_mm).toBeGreaterThanOrEqual(before.distance_mm)
     expect(saved).toMatchObject({ medium: 'internal', phase: 'done', active_ms: 301000, rides: 1, fault: null })
     const bytes = Buffer.from(await Bun.file(disk).bytes())
@@ -155,4 +161,33 @@ test('a full card seals its prefix and only verified NOR continues the same ride
     expect(stopped.active_ms).toBe(full.active_ms)
     expect(Buffer.compare(bytes, await Bun.file(join(dir, 'untouched')).bytes())).toBe(0)
   } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test('a persistent fallback reports recording, pause, automatic pause and failed writes', () => {
+  const rows = run(`0 AUTO ON
+0 ACT
+100 WHEEL 5500
+2100 SHOW
+2200 ACT
+2250 DOWN 180 170
+2310 DOWN 40 170
+2340 UP
+2350 SHOW
+2400 ACT
+2500 WHEEL 0
+3600 DOWN 180 170
+3660 DOWN 40 170
+3690 UP
+3700 SHOW
+3800 WHEEL 5500
+8000 FAIL INTERNAL COMMIT
+14000 SHOW
+`, '@blank')
+  const labels = rows.map(r => r.labels.map(l => l.text))
+  expect(rows.every(row => row.moved === false)).toBe(true)
+  expect(labels[0]).toContain('RECORDING INT')
+  expect(labels[1]).toContain('PAUSED INT')
+  expect(labels[2]).toContain('AUTO PAUSED INT')
+  expect(labels[3]).toContain('STORAGE ERROR')
+  expect(labels[3]).not.toContain('RECORDING INT')
 })

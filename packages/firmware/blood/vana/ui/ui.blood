@@ -36,6 +36,7 @@ pub enum Transition { Recording, Resumed, Recovered, StorageNotReady }
 @derive(Copy, Eq, Hash, Show)
 pub enum Notice {
     Transition(Transition), RecordingLeft(u8), NoSpeed,
+    StorageError, StorageFull, NotSaved, Internal,
     Lap(LapNotice),
     AutoResume, Mark(u16), FollowingCourse, CourseOff, WheelSet(u16),
     ExtraMinute, ExtraDistance,

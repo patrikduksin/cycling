@@ -69,7 +69,7 @@ priv fn ride_info(app: vana.app.App) -> str {
     let speed = if app.motion() is .Measured(_, mm_s) { "$mm_s" } else { "-" }
     let heart = if app.heart() is .Some(bpm) { "$bpm" } else { "-" }
     let cadence = if app.cadence() is .Some(rpm) { "$rpm" } else { "-" }
-    "state=$state slot=${app.used()} rides=${app.rides()} active_ms=${summary.active_ms} paused_ms=${summary.paused_ms} laps=${summary.laps} distance_mm=${summary.distance_mm} source=$motion speed_mm_s=$speed medium=${medium(app)} heart_bpm=$heart cadence_rpm=$cadence"
+    "state=$state slot=${app.used()} rides=${app.rides()} active_ms=${summary.active_ms} paused_ms=${summary.paused_ms} laps=${summary.laps} distance_mm=${summary.distance_mm} source=$motion speed_mm_s=$speed medium=${medium(app)} moved=${app.moved()} heart_bpm=$heart cadence_rpm=$cadence"
 }
 
 priv fn export(app: vana.app.App, text: str) -> vana.console.Reply needs { vana.app.Slots, vana.app.Internal } {
@@ -172,7 +172,7 @@ priv fn storage_command(mut device: Device, now: u64, text: str) -> vana.console
                 let w = if f.workout is .Some(error) { "$error" } else { "ready" }
                 "course=$c workout=$w"
             } else { "files=skipped" }
-            .{ data: "mode=$mode intent=${device.app.intent()} medium=${medium(device.app)} recovered=$recovered fallback=$fallback $files" }
+            .{ data: "mode=$mode intent=${device.app.intent()} medium=${medium(device.app)} recovered=$recovered fallback=$fallback moved=${device.app.moved()} $files" }
         },
         "WORKOUT" | "WORKOUT STATUS" => .{ data: device.app.workout_status() },
         _ if text.starts_with("WORKOUT HISTORY ") => {

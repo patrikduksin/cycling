@@ -65,10 +65,18 @@ priv fn draw_notice(notice: Notice, screen: Screen, theme: Theme, band: Band, mu
         }),
         .NoSpeed => push_literal(mut text, "AUTO PAUSE OFF"),
         .RecordingLeft(minutes) => {
-            push_literal(mut text, "REC ")
+            push_literal(mut text, if screen.ride.phase == .Recording { "REC " } else { "PAUSED " })
             push_u64(mut text, minutes.to_u64())
             push_literal(mut text, "M LEFT")
         },
+        .StorageFull => push_literal(mut text, "STORAGE FULL"),
+        .StorageError => push_literal(mut text, "STORAGE ERROR"),
+        .NotSaved => push_literal(mut text, "NOT SAVED"),
+        .Internal => push_literal(mut text, match screen.ride.phase {
+            .AutoPaused => "AUTO PAUSED INT",
+            .Paused => "PAUSED INT",
+            _ => "RECORDING INT",
+        }),
         .Lap(lap) => text = fmt_lap_notice(lap),
         .Mark(count) => {
             push_literal(mut text, "MARK ")
@@ -90,9 +98,9 @@ priv fn draw_notice(notice: Notice, screen: Screen, theme: Theme, band: Band, mu
     let (bg, ink) = match notice {
         .Transition(.Recording | .Resumed) | .FollowingCourse | .WheelSet(_) | .WorkoutDone =>
             (theme.good, if light { theme.on_tone } else { theme.on_fill }),
-        .RecordingLeft(_) =>
+        .RecordingLeft(_) | .NotSaved | .Internal =>
             (theme.warn, if light { theme.on_tone } else { theme.on_fill }),
-        .Transition(.StorageNotReady) => (theme.bad, theme.on_tone),
+        .Transition(.StorageNotReady) | .StorageFull | .StorageError => (theme.bad, theme.on_tone),
         _ => (theme.info, theme.on_tone),
     }
     let y = NEWS_TOP + (HEIGHT - NEWS_TOP - face_header(.Label).height) / 2 + 1

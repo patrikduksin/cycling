@@ -473,6 +473,50 @@ test('pairing uses the tapped transmission, reconnects at boot and forgets only 
   expect(rows.every(r => r.phase === 'home')).toBe(true)
 })
 
+test('a missing workout directory cannot undo a saved ride or trigger a second finish', () => {
+  const result = fromStdin(`0 WORKOUT VO2
+0 ACT
+1010 ACT
+1100 MOVE
+1200 ACT
+1300 SHOW
+1400 BOOT
+1500 SHOW
+`, '--ride', '--card', '@demo')
+  expect(result.exitCode).toBe(0)
+  const [done, home] = result.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
+  expect(done).toMatchObject({
+    phase: 'done', fault: null, rides: 3, workout_save: { Failed: { 0: { Files: { 0: 'NoVolume' } } } },
+  })
+  expect(home).toMatchObject({
+    phase: 'home', rides: 3, slots: done.slots, startup: { recovered: null }, workout_save: null,
+  })
+})
+
+test('Add sensor waits out an absent saved meter and owns the next scan', async () => {
+  const setup = (await Bun.file('scenarios/pairing.trace').text()).split('14700 RX')[0]
+  const missing = fromStdin(setup + `14750 DOWN 120 4
+14790 DOWN 120 70
+14800 UP
+14850 DOWN 120 148
+14900 UP
+14950 MOVE
+14960 ACT
+14970 SHOW
+24610 SHOW
+24700 RX a50c6ff10410f3030b070001c30fef8a
+24730 SHOW
+24800 BACK
+24900 SHOW
+`, '--ride')
+  expect(missing.exitCode).toBe(0)
+  const rows = missing.stdout.toString().trim().split('\n').slice(-4).map(line => JSON.parse(line))
+  expect(rows.map(r => [r.sensors.page, r.sensors.count])).toEqual([
+    ['Searching', 0], ['Searching', 0], ['Searching', 1], ['Saved', 1],
+  ])
+  expect(rows.at(-1).sensors.rows[0].connected).toBe(false)
+})
+
 test('only the meter can confirm a zero and the rider cannot zero during recording', async () => {
   const rows = await replay('zero')
   expect(rows.map(r => r.sensors?.zero ?? null)).toEqual([

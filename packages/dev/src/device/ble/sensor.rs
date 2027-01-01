@@ -21,7 +21,11 @@ struct Profile {
     samples: &'static [Sample],
 }
 
-struct Sample(u64, &'static [u8], Option<u8>);
+struct Sample {
+    at_s: u64,
+    payload: &'static [u8],
+    expected: Option<u8>,
+}
 
 const HR: Profile = Profile {
     token: "HR",
@@ -29,8 +33,16 @@ const HR: Profile = Profile {
     measurement: 0x2a37,
     field: "heart_bpm",
     samples: &[
-        Sample(0, &[6, 136], Some(136)),
-        Sample(1, &[6, 137], Some(137)),
+        Sample {
+            at_s: 0,
+            payload: &[6, 136],
+            expected: Some(136),
+        },
+        Sample {
+            at_s: 1,
+            payload: &[6, 137],
+            expected: Some(137),
+        },
     ],
 };
 
@@ -41,9 +53,21 @@ const CSC: Profile = Profile {
     field: "cadence_rpm",
     // Crank-only CSC, cumulative revolutions and event time in 1/1024 s.
     samples: &[
-        Sample(0, &[2, 0, 0, 0, 0], None),
-        Sample(1, &[2, 1, 0, 0, 4], Some(60)),
-        Sample(3, &[2, 4, 0, 0, 12], Some(90)),
+        Sample {
+            at_s: 0,
+            payload: &[2, 0, 0, 0, 0],
+            expected: None,
+        },
+        Sample {
+            at_s: 1,
+            payload: &[2, 1, 0, 0, 4],
+            expected: Some(60),
+        },
+        Sample {
+            at_s: 3,
+            payload: &[2, 4, 0, 0, 12],
+            expected: Some(90),
+        },
     ],
 };
 
@@ -208,14 +232,14 @@ async fn check(
             let mut notifier = rx.recv().await.ok_or("notification channel closed")?;
             let mut readings = Vec::new();
             let start = tokio::time::Instant::now();
-            for (i, &Sample(second, bytes, expected)) in profile.samples.iter().enumerate() {
-                sleep_until(start + Duration::from_secs(second)).await;
+            for (i, sample) in profile.samples.iter().enumerate() {
+                sleep_until(start + Duration::from_secs(sample.at_s)).await;
                 notifier
-                    .notify(bytes.to_vec())
+                    .notify(sample.payload.to_vec())
                     .await
                     .map_err(|_| "sensor notification failed")?;
                 report["notifications_sent"] = json!(i + 1);
-                if let Some(value) = expected {
+                if let Some(value) = sample.expected {
                     report["expected"] = json!({"field": profile.field, "value": value});
                     wait_reading(command, profile, value).await?;
                     readings.push(value);
@@ -293,23 +317,23 @@ mod tests {
     #[test]
     fn packets_encode_both_readings_at_the_scheduled_times() {
         assert_eq!(HR.samples.len(), 2);
-        for (&Sample(_, bytes, expected), bpm) in HR.samples.iter().zip([136, 137]) {
-            assert_eq!(bytes, [6, bpm]);
-            assert_eq!(expected, Some(bpm));
+        for (sample, bpm) in HR.samples.iter().zip([136, 137]) {
+            assert_eq!(sample.payload, [6, bpm]);
+            assert_eq!(sample.expected, Some(bpm));
         }
         let mut rpm = Vec::new();
         for pair in CSC.samples.windows(2) {
             let crank = |s: &Sample| {
-                let &[2, a, b, c, d] = s.1 else {
+                let &[2, a, b, c, d] = s.payload else {
                     panic!("expected crank only")
                 };
                 (u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]))
             };
             let (before, start) = crank(&pair[0]);
             let (after, end) = crank(&pair[1]);
-            assert_eq!(u64::from(end - start), 1024 * (pair[1].0 - pair[0].0));
+            assert_eq!(u64::from(end - start), 1024 * (pair[1].at_s - pair[0].at_s));
             let rate = 60 * u32::from(after - before) * 1024 / u32::from(end - start);
-            assert_eq!(pair[1].2.map(u32::from), Some(rate));
+            assert_eq!(pair[1].expected.map(u32::from), Some(rate));
             rpm.push(rate);
         }
         assert_eq!(rpm, [60, 90]);

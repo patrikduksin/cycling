@@ -105,8 +105,9 @@ pub fn App.notice(app: App) -> Option<vana.ui.Notice> {
     if current_notice(app.notices, app.last_ms, app.summary().phase) is .Some(notice) {
         return .Some(notice)
     }
-    if app.controls.feedback is .Some((at, notice)) && app.last_ms.saturating_sub(at) < TOAST_MS {
-        return .Some(notice)
+    if app.controls.feedback is .Some((at, notice)) {
+        let duration = if notice is .FollowingCourse | .WheelSet(_) { 2 * TOAST_MS } else { TOAST_MS }
+        if app.last_ms.saturating_sub(at) < duration { return .Some(notice) }
     }
     if app.alert().is_some() || app.battery_status(app.last_ms).news.is_some() { return .None }
     if boot_announcement(app, app.last_ms) is .Shown(at, change) && app.last_ms.saturating_sub(at) < TOAST_MS

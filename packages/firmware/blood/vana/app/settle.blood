@@ -13,6 +13,7 @@ priv fn settle_wheel(mut app: App, phase: vana.ride.Phase) {
     app.sensors.calibrate(app.last_ms, phase, app.wheel)
     if phase != .Home && phase != .Done { return }
     let .Some(mm) = app.sensors.take_learned(app.wheel, app.locked) else { return }
+    if phase == .Done { app.controls.feedback = .Some((app.last_ms, .WheelSet(mm))) }
     app.wheel.mm = mm
     app.edits.wheel_mm = .Some(mm)
     app.edits.manual = .Some(false)

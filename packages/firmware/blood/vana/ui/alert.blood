@@ -75,14 +75,20 @@ priv fn draw_notice(notice: Notice, screen: Screen, theme: Theme, band: Band, mu
             push_u64(mut text, count.to_u64())
         },
         .AutoResume => push_literal(mut text, "AUTO RESUME"),
+        .FollowingCourse => push_literal(mut text, "FOLLOWING COURSE"),
         .CourseOff => push_literal(mut text, "COURSE OFF"),
+        .WheelSet(mm) => {
+            push_literal(mut text, "WHEEL SET ")
+            push_u64(mut text, mm.to_u64())
+            push_literal(mut text, " MM")
+        },
         .ExtraMinute => push_literal(mut text, "+1 MIN"),
         .ExtraDistance => push_literal(mut text, "+0.5 KM"),
         .WorkoutStep(step) => text = fmt_workout_step_notice(step),
         .WorkoutDone => push_literal(mut text, "WORKOUT DONE"),
     }
     let (bg, ink) = match notice {
-        .Transition(.Recording | .Resumed) | .WorkoutDone =>
+        .Transition(.Recording | .Resumed) | .FollowingCourse | .WheelSet(_) | .WorkoutDone =>
             (theme.good, if light { theme.on_tone } else { theme.on_fill }),
         .RecordingLeft(_) =>
             (theme.warn, if light { theme.on_tone } else { theme.on_fill }),

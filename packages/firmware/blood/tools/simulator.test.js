@@ -273,7 +273,7 @@ test('data pages warn after a sustained departure and clear stale or rejoined gu
   const rows = await replay('guidance')
   const signs = rows.map(({ at_ms, page, labels, navigation }) => {
     const text = labels.map(label => label.text)
-    expect(text).toContain('RAM ONLY')
+    expect(text).toContain(at_ms === 500 ? 'FOLLOWING COURSE' : 'RAM ONLY')
     if (navigation.distance) expect(text).toEqual(expect.arrayContaining([navigation.distance, 'M']))
     else expect(text).not.toContain('M')
     expect(text.includes('TURN BACK')).toBe(navigation.sign === 'OffCourse')
@@ -415,12 +415,19 @@ test('a learned wheel takes effect after the ride and still allows manual sizing
       trace.push(`${now} NMEA $${body}*${checksum.toString(16).padStart(2, '0')}`)
     }
   }
-  trace.push('320010 SHOW', '320060 ACT', '320100 MOVE', '320200 ACT', '320400 SHOW',
-    '322400 TICK', '322401 SHOW', '323000 BOOT', '323030 SHOW',
-    '323100 OPTION WHEEL 2110', '323200 SETTINGS SAVE', '323300 BOOT', '323400 SHOW')
-  const result = fromStdin(trace.join('\n'), '--ride')
-  expect(result.exitCode).toBe(0)
-  const [riding, done, saved, rebooted, manual] = result.stdout.toString().trim().split('\n').map(s => JSON.parse(s))
+  trace.push('320010 SHOW', '320060 ACT', '320100 MOVE', '320200 ACT', '320400 SHOW')
+  const replayWheel = (...events) => snapshots(events.join('\n'), '--ride')
+  const [riding, done, saved, last, expired, rebooted, manual] = replayWheel(...trace,
+    '322400 TICK', '322401 SHOW', '324190 SHOW', '324200 TICK', '324200 SHOW',
+    '325000 BOOT', '325030 SHOW', '325100 OPTION WHEEL 2110', '325200 SETTINGS SAVE', '325300 BOOT', '325400 SHOW')
+  const [, fixed] = replayWheel('0 OPTION WHEEL 2110', ...trace)
+  expect(fixed.options).toMatchObject({ wheel_mm: 2110, wheel_manual: true })
+  for (const row of [done, saved, last]) {
+    expect(row.labels.map(hit => hit.text)).toContain('WHEEL SET 2226 MM')
+  }
+  for (const row of [riding, expired, rebooted, manual, fixed]) {
+    expect(row.labels.some(hit => hit.text.startsWith('WHEEL SET'))).toBe(false)
+  }
   expect(riding.options).toMatchObject({ wheel_mm: 2136, calibration: { windows: 3, pending_mm: 2226 } })
   expect(done.options).toMatchObject({ wheel_mm: 2226, calibration: { pending_mm: null } })
   expect(saved.save).toBe('Saved')

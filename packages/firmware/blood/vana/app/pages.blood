@@ -130,7 +130,8 @@ pub fn App.training(app: App) -> vana.workout.View {
 }
 
 priv fn settle_pages(mut app: App, before: vana.ride.Phase, mark: Option<vana.ride.Mark>, gesture: Gesture) {
-    if mark == .Some(.Start) || mark == .Some(.Finish) || app.summary().phase == .Confirm {
+    if mark == .Some(.Start) || mark == .Some(.Finish) || app.summary().phase == .Confirm
+        || (mark == .Some(.Resume) && app.controls.feedback is .Some((_, .FollowingCourse))) {
         app.controls.feedback = .None
     }
     if mark == .Some(.Pause) {
@@ -173,7 +174,11 @@ priv fn follow(mut app: App, mark: Option<vana.ride.Mark>, gesture: Gesture) {
             fix = .Some(.{ taken_ms, position, heading, speed_mm_s: speed })
         }
         let mode: vana.course.FollowMode = if app.startup().is_none() { .Preview } else { .Ride }
+        let following = app.course.following()
         app.course.observe(app.last_ms, fix, mode, app.summary().phase != .Recording)
+        if !following && app.course.following() {
+            app.controls.feedback = .Some((app.last_ms, .FollowingCourse))
+        }
     }
     if !workout_active(app) { return }
     let summary = app.summary()

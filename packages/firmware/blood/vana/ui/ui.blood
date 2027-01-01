@@ -37,7 +37,8 @@ pub enum Transition { Recording, Resumed, Recovered, StorageNotReady }
 pub enum Notice {
     Transition(Transition), RecordingLeft(u8), NoSpeed,
     Lap(LapNotice),
-    AutoResume, Mark(u16), CourseOff, ExtraMinute, ExtraDistance,
+    AutoResume, Mark(u16), FollowingCourse, CourseOff, WheelSet(u16),
+    ExtraMinute, ExtraDistance,
     WorkoutStep(WorkoutStepNotice),
     WorkoutDone,
 }

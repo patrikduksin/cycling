@@ -1,7 +1,18 @@
 import { expect } from 'bun:test'
-import { replay, test } from './simulator.js'
+import { readFile } from 'node:fs/promises'
+import { replay, snapshots, test } from './simulator.js'
 
 const labels = row => row.labels.map(hit => hit.text)
+
+test('joining announces the course once for four seconds from the matching fix', async () => {
+  const trace = await readFile('scenarios/map-course.trace', 'utf8')
+  const start = trace.slice(0, trace.indexOf('7050 SHOW')).replace('6000 NMEA', '5990 SHOW\n6000 NMEA')
+  const [approaching, joined, last, expired] = snapshots(
+    start.replace('7000 NMEA', '6000 SHOW\n7000 NMEA') + '9990 SHOW\n10000 SHOW\n', '--ride')
+  expect(labels(approaching)).not.toContain('FOLLOWING COURSE')
+  for (const row of [joined, last]) expect(labels(row)).toContain('FOLLOWING COURSE')
+  expect(labels(expired)).not.toContain('FOLLOWING COURSE')
+})
 
 test('tap the ride sign, swipe back to Climb and follow the same course in preview and ride mode', async () => {
   const ride = await replay('map-course', '--ride')
@@ -26,6 +37,12 @@ test('tap the ride sign, swipe back to Climb and follow the same course in previ
   expect(labels(lost)).toEqual(expect.arrayContaining(['GPS', '0.59', 'KM']))
   for (const text of ['80', 'TURN BACK', 'M']) expect(labels(lost)).not.toContain(text)
   expect(back.phase).toBe('recording')
-  const frames = rows => rows.filter(row => row.page === 'map').map(row => row.rgb565_crc32)
-  expect(frames(ride)).toEqual(frames(preview))
+  for (const row of [main, turn, climb, map]) expect(labels(row)).toContain('FOLLOWING COURSE')
+  for (const row of [leaving, off, rejoined]) expect(labels(row)).not.toContain('FOLLOWING COURSE')
+  // Preview joins at the first fix, so only compare frames once both notices have expired.
+  for (const [i, row] of ride.entries()) {
+    if (row.page !== 'map') continue
+    expect(row.map).toEqual(preview[i].map)
+    if (row.at_ms >= 10000) expect(row.rgb565_crc32).toBe(preview[i].rgb565_crc32)
+  }
 })

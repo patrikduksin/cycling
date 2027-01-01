@@ -35,13 +35,17 @@ pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
     }
 }
 
-priv enum Content { Ride, Course(vana.course.View), Workout(vana.workout.View) }
+priv enum Content { Ride, Sheet, Black, Course(vana.course.View), Workout(vana.workout.View) }
 
 pub fn App.render(app: App, storage: vana.ui.Storage) needs { Display, vana.ui.Text } fails { PanelError } {
-    let content: Content = match app.page() {
-        .Course => .Course(app.route()),
-        .Workout => .Workout(app.training()),
-        .Main | .Detail => .Ride,
+    let content: Content = match app.standby() {
+        .Black => .Black,
+        .Sheet => .Sheet,
+        .Awake => match app.page() {
+            .Course => .Course(app.route()),
+            .Workout => .Workout(app.training()),
+            .Main | .Detail => .Ride,
+        },
     }
     paint(app.screen(storage), content)?
 }
@@ -51,6 +55,8 @@ priv fn paint(screen: vana.ui.Screen, content: Content) needs { Display, vana.ui
     let y: u32 = 0
     while y < vana.ui.HEIGHT {
         match content {
+            .Sheet => vana.ui.paint_standby(screen, y, mut pixels),
+            .Black => {},
             .Course(route) => vana.ui.paint_course(screen, route, y, mut pixels),
             .Workout(training) => vana.ui.paint_workout(screen, training, y, mut pixels),
             .Ride => vana.ui.paint(screen, y, mut pixels),

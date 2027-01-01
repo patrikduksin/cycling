@@ -1,0 +1,23 @@
+namespace vana.app
+
+@derive(Copy, Eq, Show)
+pub enum PowerRequest { Sleep, Wake }
+
+@derive(Copy, Eq, Show, Hash)
+pub enum Standby { Awake, Sheet, Black }
+
+priv const STANDBY_LIT_MS: u64 = 20_000
+
+pub fn App.standby(app: App) -> Standby {
+    let .Some(since) = app.sleep_since else { return .Awake }
+    if app.last_ms.saturating_sub(since) < STANDBY_LIT_MS { .Sheet } else { .Black }
+}
+
+pub fn App.can_sleep(app: App) -> bool {
+    app.summary().phase == .Home && app.error().is_none() && !app.journal.blocked() && !app.controls.touch.held()
+}
+
+priv fn wake(mut app: App, now: u64) {
+    app.sleep_since = .None
+    app.controls.activity(now)
+}

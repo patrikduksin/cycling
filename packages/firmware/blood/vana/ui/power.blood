@@ -1,0 +1,18 @@
+namespace vana.ui
+
+pub fn paint_standby(screen: Screen, y: u32, mut pixels: [u16]) needs { Text } {
+    let band = Band { y, rows: (pixels.len() / WIDTH.to_u64()).to_u32() }
+    let theme = theme_for(screen.light)
+    fill_bg(band, mut pixels, theme.bg)
+    let charging = screen.charge_step.is_some()
+    let title = if charging { "CHARGING" } else { "STANDBY" }
+    let ink = if charging { theme.good } else { theme.text }
+    draw_text_raw(band, mut pixels, .Heading, 0, 62, WIDTH, .Center, ink, title)
+    let level = if screen.battery is .Some(pct) { "$pct%" } else { "--%" }
+    draw_text_raw(band, mut pixels, .Digits40, 0, 132, WIDTH, .Center, theme.text, level)
+    fill_rounded(band, mut pixels, 45, 196, 195, 204, 4, theme.raised)
+    let percent = (screen.battery ?? 0).to_u32()
+    let fill = percent + (100 - percent) * (screen.charge_step ?? 0).to_u32() / 3
+    if fill > 0 { fill_rounded(band, mut pixels, 45, 196, 45 + (150 * fill + 99) / 100, 204, 4, ink) }
+    draw_text_raw(band, mut pixels, .Label, 0, 264, WIDTH, .Center, theme.sub, "TAP TO WAKE")
+}

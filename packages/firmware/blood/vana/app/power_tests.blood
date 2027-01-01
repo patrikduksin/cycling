@@ -1,0 +1,129 @@
+namespace vana.app
+
+test "power commands are distinct from watts" {
+    assert event("POWER SLEEP") == .Some(.Standby(.Sleep))
+    assert event("POWER WAKE") == .Some(.Standby(.Wake))
+    assert event("POWER 250") == .Some(.Power(250))
+    assert event("POWER SLEEP NOW").is_none() && event("POWER OFF").is_none()
+}
+
+test "standby stays awake for held input, recording, pause and confirmation" {
+    provide { Ram(16), Storage.Ram } {
+        let app = App.mount(50)?
+        let _ = app.pass(1_000_000, .Tick)?
+        assert app.standby() == .Awake && app.dimmed()
+        let _ = app.pass(1_000_001, .Wake)?
+        let _ = app.pass(1_000_002, .Contact(.Down { x: 90, y: 250 }))?
+        let _ = app.pass(1_000_003, .Standby(.Sleep))?
+        assert app.standby() == .Awake
+        assert app.pass(1_000_004, .Contact(.Up))? == .Some(.Start)
+        for phase in [vana.ride.Phase.Recording, .Paused, .Confirm] {
+            let _ = app.pass(1_000_005, .Standby(.Sleep))?
+            assert app.summary().phase == phase && app.standby() == .Awake
+            let _ = app.pass(1_000_005, .Button(if phase == .Paused { .Back } else { .Act }))?
+        }
+    }
+}
+
+test "a rejected start keeps the storage fault visible at Home" {
+    provide { Ram(1), Storage.Ram } {
+        let app = App.empty()
+        let _ = app.pass(0, .Button(.Act)) catch { MediaError.Full => .None, _ => ? }
+        assert app.error() == .Some(.Full) && app.summary().phase == .Home
+        let _ = app.pass(1, .Standby(.Sleep))?
+        assert app.standby() == .Awake
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum PowerStep { Sleep, Wake, Press, Tap, Wait, Edge, Noise }
+
+@derive(Copy, Eq, Hash)
+priv struct PowerHistory {
+    steps: [PowerStep; 4] = [.Wait; 4],
+    count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct PowerModel { leak_press: bool = false }
+
+impl verify.Model<PowerHistory, PowerStep> for PowerModel {
+    fn init(_m: Self, mut out: Vec<PowerHistory>) { out.push(PowerHistory {}) }
+
+    fn actions(_m: Self, h: PowerHistory, mut out: Vec<PowerStep>) {
+        if h.count == h.steps.len() { return }
+        for step in [PowerStep.Sleep, .Wake, .Press, .Tap, .Wait, .Edge, .Noise] { out.push(step) }
+    }
+
+    fn step(_m: Self, h: PowerHistory, step: PowerStep) -> Option<PowerHistory> {
+        let next = h
+        next.steps[h.count] = step
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: PowerHistory, mut broken: Vec<verify.FailureId>) {
+        let app = App.empty()
+        let until: Option<u64> = .None
+        for step in h.steps[..h.count] {
+            app.last_ms += match step { .Wait => 19_999, .Edge => 1, _ => 0 }
+            let now = app.last_ms
+            let asleep = until.is_some()
+            let action = match step {
+                .Sleep => {
+                    if !asleep { until = .Some(now + 20_000) }
+                    app.input(now, .Standby(.Sleep))
+                },
+                .Wake => {
+                    until = .None
+                    app.input(now, .Standby(.Wake))
+                },
+                .Press => {
+                    until = .None
+                    if asleep && m.leak_press { let _ = app.input(now, .Wake) }
+                    app.input(now, .Button(.Act))
+                },
+                .Tap => {
+                    until = .None
+                    let _ = app.input(now, .Contact(.Down { x: 90, y: 250 }))
+                    app.input(now, .Contact(.Up))
+                },
+                .Wait | .Edge => app.input(now, .Tick),
+                .Noise => app.input(now, .Contact(.Invalid)),
+            }
+            let expected: Standby = match until {
+                .None => .Awake,
+                .Some(end) if now < end => .Sheet,
+                .Some(_) => .Black,
+            }
+            if app.standby() != expected || (app.brightness() == 0) != (expected == .Black) {
+                broken.push(verify.FailureId.invariant("standby", .Custom("wrong display")))
+            }
+            if asleep && action != .Tick {
+                broken.push(verify.FailureId.invariant("standby", .Custom("wake started a ride")))
+            }
+        }
+    }
+}
+
+test "standby respects timer edges, ignores noise and consumes wake input" {
+    let graph = verify.spec<PowerModel, PowerHistory, PowerStep>(PowerModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 2801
+    let bad = verify.spec<PowerModel, PowerHistory, PowerStep>(PowerModel { leak_press: true }).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert id.kind == .Custom("wake started a ride")
+    assert steps.len() == 2 && steps[0] == .Sleep && steps[1] == .Press
+}
+
+test "automatic pause keeps standby inhibited" {
+    provide { Ram(16), Storage.Ram } {
+        let app = App.empty()
+        let _ = app.pass(0, .Automatic(true))?
+        let _ = app.pass(0, .Button(.Act))?
+        let _ = app.pass(1, .Speed(.Measured(.Wheel, 0)))?
+        assert app.pass(1001, .Tick)? == .Some(.Pause)
+        let _ = app.pass(1002, .Standby(.Sleep))?
+        assert app.summary().phase == .AutoPaused && app.standby() == .Awake
+    }
+}

@@ -39,11 +39,17 @@ pub fn App.configure(mut app: App, settings: vana.preferences.Settings) {
     let _ = app.training.set_profile(.{ ftp_watts: settings.ftp_watts, lthr_bpm: settings.lthr_bpm })
 }
 
-pub fn App.brightness(app: App) -> u8 { app.controls.effective(app.last_ms) }
+pub fn App.brightness(app: App) -> u8 {
+    match app.standby() {
+        .Awake => app.controls.effective(app.last_ms),
+        .Sheet => app.configured_brightness(),
+        .Black => 0,
+    }
+}
 pub fn App.configured_brightness(app: App) -> u8 { app.controls.brightness }
 pub fn App.dim_secs(app: App) -> u16 { (app.controls.timeout / 1000).to_u16() }
 pub fn App.dim_brightness(app: App) -> u8 { app.controls.dim }
-pub fn App.dimmed(app: App) -> bool { app.controls.dimmed(app.last_ms) }
+pub fn App.dimmed(app: App) -> bool { app.standby() == .Awake && app.controls.dimmed(app.last_ms) }
 pub fn App.inactive_ms(app: App, now: u64) -> u64 { app.controls.inactive_ms(now) }
 
 pub fn App.live_settings(app: App) -> str {

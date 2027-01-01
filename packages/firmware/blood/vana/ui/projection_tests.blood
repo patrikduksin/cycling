@@ -1,0 +1,116 @@
+namespace vana.ui
+
+priv fn map_pose(heading: Option<u16>) -> vana.ride.Pose {
+    vana.ride.Pose {
+        east: 40.0, north: 20.0, heading, origin: (0, 0),
+        east_per_e7: 0.011119508, taken_ms: 1,
+    }
+}
+
+test "heading turns the map around the live fix and radar shifts the rider" {
+    let north = Projection.new(Zoom.new(), map_pose(.None), 0)
+    assert north.rider() == (120, 222)
+    assert north.point((40.0, 320.0)) == .Some((120, 24))
+    assert north.clip((40.0, 320.0), (140.0, 320.0)) ==
+        .Some(Segment { a: (120, 24), b: (186, 24) })
+    assert north.point((40.0, -80.0)).is_none()
+    assert north.point((240.0, 20.0)).is_none()
+    let east = Projection.new(Zoom.new(), map_pose(.Some(1024)), 28)
+    assert east.rider() == (134, 222)
+    assert east.point((140.0, 20.0)) == .Some((134, 156))
+    assert east.point((40.0, 120.0)) == .Some((68, 222))
+    assert east.point((40.0, 190.0)).is_none()
+}
+
+test "segments crossing the ground retain direction and stop before the radar and chrome" {
+    let c = Projection.new(Zoom.new(), map_pose(.None), 28)
+    assert c.clip((100000.0, 20.0), (-100000.0, 20.0)) ==
+        .Some(Segment { a: (239, 222), b: (28, 222) })
+    assert c.clip((40.0, -500.0), (40.0, 500.0)) ==
+        .Some(Segment { a: (134, 287), b: (134, 24) })
+    assert c.clip((-460.0, -480.0), (540.0, 520.0)) ==
+        .Some(Segment { a: (69, 287), b: (239, 117) })
+    assert c.clip((-460.0, 20.0), (40.0, 520.0)).is_none()
+    assert c.clip((-130.0, 20.0), (-130.0, 100.0)).is_none()
+    assert c.clip((40.0, 20.0), (40.0, 20.0)) ==
+        .Some(Segment { a: (134, 222), b: (134, 222) })
+}
+
+test "overscan is clockwise in the ride frame and saturates at geographic limits" {
+    let pose = map_pose(.None)
+    pose.east = 0.0
+    pose.north = 0.0
+    let box = Projection.new(Zoom.new(), pose, 0).corners()
+    assert box[0].0 == box[1].0 && box[0].1 == box[3].1
+    assert box[0].0 > 31000 && box[0].0 < 31500 && box[0].1 < -20000
+    assert box[2].0 < -13000 && box[2].1 == -box[0].1
+    pose.origin = (0, 1_799_999_900)
+    pose.east = 500.0
+    let crossed = Projection.new(Zoom.new(), pose, 0).corners()
+    assert crossed[0].1 < crossed[1].1 && crossed[1].1 < -1_799_900_000
+    pose.east = 0.0
+    pose.east_per_e7 = 0.0
+    pose.origin = (900_000_000, 1_800_000_000)
+    assert Projection.new(Zoom.new(), pose, 28).corners()[1] == pose.origin
+    pose.origin = (-900_000_000, -1_800_000_000)
+    assert Projection.new(Zoom.new(), pose, 28).corners()[3] == pose.origin
+}
+
+test "steady speeds show forty seconds bounded by 150 m and one kilometre" {
+    let z = Zoom.new()
+    let pose = map_pose(.None)
+    for (speed, metres, bar) in [(1388u32, 150u16, (66u32, 50u32)),
+        (11100, 444, (45, 100)), (30000, 1000, (50, 250))] {
+        for _ in 0..60 { z.observe(speed) }
+        let c = Projection.new(z, pose, 0)
+        assert c.ahead_m() == metres && c.scale_bar() == bar
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Fixes {
+    speeds: [u32; 5] = [0; 5],
+    count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct ZoomModel {}
+
+impl verify.Model<Fixes, u32> for ZoomModel {
+    fn init(_m: Self, mut out: Vec<Fixes>) { out.push(.{}) }
+    fn actions(_m: Self, s: Fixes, mut out: Vec<u32>) {
+        if s.count < s.speeds.len() {
+            for speed in [1387u32, 1388, 13250, 30000] { out.push(speed) }
+        }
+    }
+    fn step(_m: Self, s: Fixes, speed: u32) -> Option<Fixes> {
+        let next = s
+        next.speeds[s.count] = speed
+        next.count += 1
+        .Some(next)
+    }
+    fn check(_m: Self, s: Fixes, mut broken: Vec<verify.FailureId>) {
+        // Exact fifths, retaining enough precision for all five steps.
+        let z = Zoom.new()
+        let ahead = 300u32 * 3125
+        let town = false
+        for i in 0..s.count {
+            let speed = s.speeds[i]
+            z.observe(speed)
+            if speed == 1387 { continue }
+            let target = match speed { 1388 => 150u32, 13250 => 530u32, _ => 1000u32 }
+            ahead = (4 * ahead + target * 3125) / 5
+            town = ahead > 560 * 3125 || (town && ahead >= 500 * 3125)
+        }
+        let c = Projection.new(z, map_pose(.None), 0)
+        if c.town() != town || c.ahead_m().to_u32() != (ahead + 1562) / 3125 {
+            broken.push(verify.FailureId.invariant("zoom", .Custom("reach or detail diverged")))
+        }
+    }
+}
+
+test "every five-fix history refines exact easing with held detail between thresholds" {
+    let graph = verify.spec<ZoomModel, Fixes, u32>(ZoomModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 1365
+}

@@ -72,11 +72,13 @@ priv fn arbitrate_pack(first: PackReplica, second: PackReplica) -> Option<PackHe
     }
 }
 
+priv fn pack_capacity(extent: Extent) -> u64 { (extent.sectors - PACK_DATA).to_u64() * 512 }
+
 /// A newer Writing header hides the previous Ready pack before any data changes.
 pub fn TerrainPack.open() -> Option<TerrainPack> needs { Blocks } fails { Error } {
     let .Some(extent) = volumes(.Read)?.terrain else { return .None }
     if extent.sectors < PACK_DATA { fail .Range }
-    let capacity = (extent.sectors - PACK_DATA).to_u64() * 512
+    let capacity = pack_capacity(extent)
     let sector: [u8; 512] = [0; 512]
     Blocks.read(extent.start, mut sector)?
     let first = decode_pack_header(sector, capacity)
@@ -90,25 +92,32 @@ pub fn TerrainPack.open() -> Option<TerrainPack> needs { Blocks } fails { Error 
 pub fn TerrainPack.header(pack: TerrainPack) -> PackHeader { pack.header.clone() }
 pub fn TerrainPack.len(pack: TerrainPack) -> u64 { pack.header.length }
 
+pub fn TerrainPack.capacity(pack: TerrainPack) -> u64 { pack_capacity(pack.extent) }
+pub fn TerrainPack.sectors(pack: TerrainPack) -> u64 { (pack.len() + 511) / 512 }
+
+/// The host compares whole sectors, including the actual padding of the last one.
+pub fn TerrainPack.read_sector(pack: TerrainPack, index: u64, mut out: [u8]) needs { Blocks } fails { Error } {
+    if out.len() != 512 || index >= pack.sectors()
+        || pack.extent.start.to_u64() + pack.extent.sectors.to_u64() > Blocks.sectors().to_u64() {
+        fail .Range
+    }
+    Blocks.read(pack.extent.start + PACK_DATA + index.to_u32(), mut out)?
+}
+
 /// At most 2 KiB per call, spanning up to five sectors when unaligned.
 pub fn TerrainPack.read_exact(pack: TerrainPack, offset: u64, mut out: [u8]) needs { Blocks } fails { Error } {
     if out.len() > 2048 || offset > pack.len() || out.len() > pack.len() - offset { fail .Range }
-    if pack.extent.start.to_u64() + pack.extent.sectors.to_u64() > Blocks.sectors().to_u64() {
-        fail .Range
-    }
-    let data_base = pack.extent.start + PACK_DATA
     let scratch: [u8; 512] = [0; 512]
     let done: u64 = 0
     while done < out.len() {
         let pos = offset + done
-        let rel = (pos / 512).to_u32()
+        let rel = pos / 512
         let within = pos % 512
         let chunk = std.num.min(512 - within, out.len() - done)
-        let at = data_base + rel
         if within == 0 && chunk == 512 {
-            Blocks.read(at, mut out[done..done + 512])?
+            pack.read_sector(rel, mut out[done..done + 512])?
         } else {
-            Blocks.read(at, mut scratch)?
+            pack.read_sector(rel, mut scratch)?
             let _ = std.slice.copy_bytes(mut out[done..done + chunk], scratch[within..within + chunk])
         }
         done += chunk

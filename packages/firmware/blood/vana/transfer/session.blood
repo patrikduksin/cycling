@@ -3,6 +3,7 @@ namespace vana.transfer
 /// One outstanding request. Keep the reply until USB accepts its last byte.
 pub struct Session {
     priv catalog: Option<vana.card.Catalog> = .None,
+    priv terrain: Terrain = .Closed,
     priv request: Request = Request {},
     priv last_id: u32 = 0,
     priv last_ms: u64 = 0,
@@ -43,6 +44,7 @@ pub fn Session.command(mut s: Session, now_ms: u64, text: str) -> vana.console.R
 
 pub fn Session.reset(mut s: Session) {
     s.catalog = .None
+    s.terrain = .Closed
     s.request.used = 0
     s.last_id = 0
     s.wake_hashes = 0
@@ -53,7 +55,7 @@ pub fn Session.reset(mut s: Session) {
 
 pub fn Session.expire(mut s: Session, now_ms: u64) {
     if !s.active() { return }
-    let limit: u64 = if s.end > 0 { 5000 } else { 30000 }
+    let limit: u64 = if s.end > 0 || s.terrain is .Reading(_, _) { 5000 } else { 30000 }
     if now_ms.saturating_sub(s.last_ms) >= limit { s.reset() }
     if now_ms.saturating_sub(s.request.since) >= 5000 { s.request.used = 0 }
 }
@@ -85,11 +87,7 @@ pub fn Session.push(mut s: Session, now_ms: u64, byte: u8) needs { vana.card.Blo
         s.reset()
         return
     }
-    if s.end > 0 || !receive(mut s.request, now_ms, byte) { return }
-    let .Some(catalog) = s.catalog else { return }
+    if s.end > 0 || s.terrain is .Reading(_, _) || !receive(mut s.request, now_ms, byte) { return }
     s.last_ms = now_ms
-    let result = serve(catalog, s.request, mut s.last_id, mut s.reply)
-    s.ending = result.ending
-    s.end = HEADER + result.length
-    s.request.used = 0
+    serve(mut s)
 }

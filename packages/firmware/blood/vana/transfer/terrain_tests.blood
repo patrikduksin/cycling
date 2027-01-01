@@ -1,0 +1,180 @@
+namespace vana.transfer
+
+// Rust volumes::terrain_verify through firmware_console::transfer on a
+// firmware_services pack of 131585 bytes (i % 251), stamped 1760000000.
+priv const STATUS: str = "433656510a00000002000000000000000000000000000000000000000000000071313ccf"
+priv const CHUNK: str = "433656511000000003000000000000000000000000010000000000000000000094480c9a"
+priv const TAIL: str = "4336565110000000040000000001000000000000020000000000000000000000e4be4351"
+priv const PACK: str = "4359434c494e472d5041434b00000000020002000000000002000000000000000102020000000000df55f38a00000000544553542d5041434b000000000000007afca89f436850437f152d2d463dbad523eec7643a2b64056363d956e994cbee0078e76800000000"
+priv const BASE: u32 = 2623488
+
+@derive(Copy, Eq)
+priv enum Fault { None, Writing, Foreign, Torn, Changed, Read, Padding }
+
+priv service Reads { fn data() -> u32 }
+
+priv layer PackDisk(fault: Fault): vana.card.Blocks, Reads {
+    let reads: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    fn data() -> u32 { reads.get() }
+    fn sectors() -> u32 { 7733248 }
+    fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
+        std.slice.fill(mut out, 0)
+        if sector < 100 {
+            fixtures.sector(sector, mut out)
+            if sector > 1 { return }
+            out[18] = 2
+            std.bytes.store_u64_le_slice(mut out, 32, 7733248)
+            let _ = std.slice.copy_bytes(mut out[96..103], b"TERRAIN")
+            std.bytes.store_u64_le_slice(mut out, 112, BASE.to_u64())
+            std.bytes.store_u64_le_slice(mut out, 120, 2621440)
+        } else if sector == BASE || sector == BASE + 1 {
+            let assert .Ok(_) = try std.enc.hex_decode(PACK, mut out)
+            if sector == BASE { out[18] = 1; out[24] = 1 }
+            else if fault == .Foreign { out[16] = 3 }
+            else if fault == .Torn { return }
+            else if fault == .Writing { out[18] = 1 }
+            else if fault == .Changed { out[24] = 4 }
+        } else {
+            assert sector >= BASE + 8 && sector < BASE + 8 + 258
+            if fault == .Read && sector == BASE + 8 + 9 { fail .Io }
+            reads.set(reads.get() + 1)
+            let at = (sector - BASE - 8).to_u64() * 512
+            for i in 0..std.num.min(512, 131585 - at) { out[i] = ((at + i) % 251).to_u8() }
+            if fault == .Padding && at == 131584 { out[511] = 1 }
+            return
+        }
+        let crc = std.hash.crc32(out[..508])
+        std.bytes.store_u32_le_slice(mut out, 508, crc)
+    }
+}
+
+priv fn selected() -> Session needs { vana.card.Blocks } {
+    let s = open()
+    send(mut s, HI)
+    assert s.pending().len() == 52 && std.bytes.load_u64_le(s.pending(), 36) == 7733248
+    s.sent(52)
+    send(mut s, STATUS)
+    assert std.enc.hex_str(s.pending()) == "4336565000000a00020000000000000000000000000000005d0000000fd8fd642c348b1c0202000000000000000102020000000000df55f38a544553542d5041434b000000000000007afca89f436850437f152d2d463dbad523eec7643a2b64056363d956e994cbee0078e7680000000000f0ff4f000000000000000000000000"
+    s.sent(129)
+    s
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pump(mut s: Session, now: u64) needs { vana.card.Blocks } { s.pump(now) }
+
+test "Rust --verify compares a full chunk and the padded tail without reading ahead" {
+    provide { PackDisk(.None) } {
+        let s = selected()
+        send(mut s, CHUNK)
+        for i in 0..32 {
+            assert s.pending().len() == 0 && Reads.data().to_u64() == i * 8
+            pump(mut s, 2 + i)
+        }
+        assert Reads.data() == 256
+        assert std.enc.hex_str(s.pending()) == "4336565000001000030000000000000000000000000100000400000052369bf2088ba84c38b1ed73"
+        s.sent(40)
+        send(mut s, TAIL)
+        pump(mut s, 34)
+        assert Reads.data() == 258
+        assert std.enc.hex_str(s.pending()) == "43365650000010000400000000010000000000000200000004000000612f47220fead0dd9342d84a"
+        s.sent(40)
+        send(mut s, TAIL)
+        refused(mut s, 1)
+        send(mut s, CHUNK)
+        refused(mut s, 1)
+        assert Reads.data() == 258
+    }
+}
+
+test "verification includes the on-card padding and refuses failed reads or a replaced pack" {
+    let s = provide { PackDisk(.None) } { selected() }
+    provide { PackDisk(.Read) } {
+        send(mut s, CHUNK)
+        pump(mut s, 2)
+        assert s.pending().len() == 0
+        pump(mut s, 3)
+        refused(mut s, 2)
+    }
+    provide { PackDisk(.Padding) } {
+        send(mut s, TAIL)
+        pump(mut s, 4)
+        assert s.pending().len() == 40 && std.bytes.load_u32_le(s.pending(), 36) != 0x4ad84293
+    }
+    for during in [false, true] {
+        let session = provide { PackDisk(.None) } { selected() }
+        if during { provide { PackDisk(.None) } { send(mut session, TAIL) } }
+        provide { PackDisk(.Changed) } {
+            if !during { send(mut session, TAIL) }
+            pump(mut session, 2)
+            refused(mut session, 6)
+        }
+    }
+}
+
+test "only status of an intact ready pack allows CRC requests" {
+    provide { Disk } {
+        let s = open()
+        send(mut s, STATUS)
+        refused(mut s, 3)
+        send(mut s, LAST)
+        records(s.pending(), 6, 1)
+    }
+    for fault in [Fault.Writing, Fault.Torn, Fault.Foreign] {
+        provide { PackDisk(fault) } {
+            let s = open()
+            send(mut s, STATUS)
+            refused(mut s, if fault == .Foreign { 9 } else { 3 })
+            send(mut s, CHUNK)
+            refused(mut s, 3)
+            assert Reads.data() == 0
+        }
+    }
+}
+
+priv fn request(op: u16, first: u64, count: u32, length: u32 = 0) -> [u8; 44] {
+    let frame: [u8; 44] = [0; 44]
+    let _ = std.slice.copy_bytes(mut frame[..4], b"C6VQ")
+    std.bytes.store_u16_le_slice(mut frame, 4, op)
+    std.bytes.store_u32_le_slice(mut frame, 8, 3)
+    std.bytes.store_u64_le_slice(mut frame, 12, first)
+    std.bytes.store_u32_le_slice(mut frame, 20, count)
+    std.bytes.store_u32_le_slice(mut frame, 24, length)
+    let payload_crc = std.hash.crc32(frame[36..36 + length.to_u64()])
+    std.bytes.store_u32_le_slice(mut frame, 28, payload_crc)
+    let seal = std.hash.crc32(frame[..32])
+    std.bytes.store_u32_le_slice(mut frame, 32, seal)
+    frame
+}
+
+test "empty, overflowing, oversized and out-of-pack CRC ranges read no data" {
+    provide { PackDisk(.None) } {
+        for (first, count) in [(0u64, 0u32), (0, 257), (0, std.u32.MAX), (257, 2), (258, 1), (std.u64.MAX, 1)] {
+            let s = selected()
+            feed(mut s, request(16, first, count)[..36])
+            refused(mut s, 4)
+        }
+        for op in [10u16, 11, 12, 13, 14, 15, 16] {
+            let s = selected()
+            feed(mut s, request(op, 0, 1, 4)[..40])
+            refused(mut s, 1)
+        }
+        assert Reads.data() == 0
+    }
+}
+
+test "no prefix or expired suffix of a terrain frame can start a read" {
+    provide { PackDisk(.None) } {
+        for hex in [STATUS, CHUNK] {
+            let assert .Ok(frame) = try std.enc.hex_decode_vec(hex)
+            for cut in 1..36 {
+                let s = if hex == STATUS { open() } else { selected() }
+                feed(mut s, frame[..cut])
+                s.expire(5001)
+                for byte in frame[cut..] { s.push(5002, byte) }
+                pump(mut s, 5003)
+                assert s.active() && s.pending().len() == 0
+            }
+        }
+        assert Reads.data() == 0
+    }
+}

@@ -1,0 +1,87 @@
+namespace vana.transfer
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Event { Pump, Replay, Send, Expire, Wake }
+
+@derive(Copy, Eq, Hash)
+priv struct History {
+    priv events: [Event; 4] = [.Pump; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct ScanModel { priv lose_reset: bool = false }
+
+impl verify.Named<Event> for ScanModel {
+    fn action_name(_m: Self, event: Event) -> str { "$event" }
+}
+
+impl verify.Model<History, Event> for ScanModel {
+    fn init(_m: Self, mut out: Vec<History>) { out.push(.{}) }
+    fn actions(_m: Self, h: History, mut out: Vec<Event>) {
+        if h.count == h.events.len() { return }
+        for event in [Event.Pump, .Replay, .Send, .Expire, .Wake] { out.push(event) }
+    }
+    fn step(_m: Self, h: History, event: Event) -> Option<History> {
+        let next = h
+        next.events[h.count] = event
+        next.count += 1
+        .Some(next)
+    }
+    fn check(m: Self, h: History, mut broken: Vec<verify.FailureId>) {
+        provide { PackDisk(.None) } {
+            if !check_history(h, m.lose_reset) {
+                broken.push(verify.FailureId.invariant("crc", .Custom("unexpected reads or reply")))
+            }
+        }
+    }
+}
+
+// Nine sectors need two passes. The host can drain the reply in two writes.
+priv fn check_history(h: History, lose_reset: bool) -> bool needs { vana.card.Blocks, Reads } {
+    let s = selected()
+    let frame = request(16, 0, 9)
+    feed(mut s, frame[..36])
+    let live = true
+    let reads: u32 = 0
+    let sent: u64 = 0
+    for event in h.events[..h.count] {
+        match event {
+            .Pump => {
+                if live { reads = std.num.min(9, reads + 8) }
+                s.pump(2)
+            },
+            .Replay => feed(mut s, frame[..36]),
+            .Send => {
+                if live && reads == 9 && sent < 40 {
+                    s.sent(20)
+                    sent += 20
+                }
+            },
+            .Expire => {
+                let saved = s.terrain.clone()
+                s.expire(5002)
+                if lose_reset { s.terrain = move saved }
+                live = false
+            },
+            .Wake => {
+                for _ in 0..257 { s.push(3, 35) }
+                s.push(3, 10)
+                live = false
+            },
+        }
+    }
+    if Reads.data() != reads || s.active() != live { return false }
+    if !live || reads < 9 || sent == 40 { return s.pending().len() == 0 }
+    s.pending().len() == 40 - sent && std.bytes.load_u32_le(s.pending(), 36 - sent) == 0xbf0efce6
+}
+
+test "only a complete, live request can publish its CRC once" {
+    let graph = verify.spec<ScanModel, History, Event>(ScanModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 781
+    let mutant = ScanModel { lose_reset: true }
+    let bad = verify.spec<ScanModel, History, Event>(mutant).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert steps == [Event.Expire, .Pump]
+}

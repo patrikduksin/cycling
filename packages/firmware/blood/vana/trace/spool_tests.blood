@@ -1,0 +1,169 @@
+namespace vana.card
+
+priv fn drain_spool(mut drain: vana.trace.Drain)
+    needs { vana.trace.Spool, PackDiskCtl } {
+    for _ in 0..1024 {
+        let before = PackDiskCtl.writes()
+        let assert .Ok(more) = try vana.trace.Spool.poll(mut drain)
+        assert PackDiskCtl.writes() <= before + 1
+        if !more { return }
+    }
+    assert false
+}
+
+priv fn saved_trace() -> Vec<u8> needs { Blocks } {
+    let assert .Ok(.Some(saved)) = try trace_contents(NEW_TRACE)
+    move saved
+}
+
+priv fn manual_sample() -> Vec<u8> needs { vana.trace.Sink } {
+    let b = vana.trace.Block.new()
+    assert b.begin(0x1af) && b.pass(5) && b.flush() && b.pass(6)
+    let assert .Some(bytes) = b.finish()
+    move bytes
+}
+
+test "spool delegates manual sessions and syncs header, five-second tail and stop separately" {
+    let expected = provide { vana.trace.Buffer(100, false) } { manual_sample() }
+    provide { PackMem(trace_disk(false)), vana.trace.Buffer(100, false), vana.trace.Ram(8192), vana.trace.Spooling } {
+        assert manual_sample() == expected
+        assert PackDiskCtl.writes() == 0 && !vana.trace.Spool.due(5000)
+        let drain = vana.trace.Drain.new()
+        assert vana.trace.Spool.start(0x1af) && !vana.trace.Spool.start(3)
+        let b = vana.trace.Block.new()
+        assert b.begin(0x1af) && b.pass(5) && b.flush()
+        drain_spool(mut drain)
+        assert saved_trace().view_of() == expected[..35]
+        assert !vana.trace.Spool.due(4999) && vana.trace.Spool.due(5000) && !vana.trace.Spool.due(5001)
+        assert b.flush()
+        drain_spool(mut drain)
+        let stop = expected.len() - 11
+        assert saved_trace().view_of() == expected[..stop]
+        assert b.pass(6)
+        let assert .Some(auto) = b.finish()
+        assert auto.is_empty()
+        vana.trace.Spool.stop()
+        assert vana.trace.Spool.view().active
+        drain_spool(mut drain)
+        let status = vana.trace.Spool.view()
+        assert !status.active && status.pending == 0 && status.written == expected.len()
+        assert status.name[..28] == NEW_TRACE && saved_trace() == expected
+        let c = vana.trace.Retained.cursor()
+        assert c.first == c.written && c.written == c.end && c.boot == 0x1af
+        assert manual_sample() == expected
+    }
+}
+
+priv fn bulk_events(mut b: vana.trace.Block, n: u64) needs { vana.trace.Sink } {
+    assert b.pass(n) && b.event(3, 2, [42; 3000]) && b.flush()
+}
+
+test "spool preserves partially written frames across wrap and metadata steps" {
+    let expected = provide { vana.trace.Buffer(30000, false) } {
+        let b = vana.trace.Block.new()
+        assert b.begin(0x1af)
+        for i in 1..=7 { bulk_events(mut b, i) }
+        let assert .Some(bytes) = b.finish()
+        move bytes
+    }
+    provide { PackMem(trace_disk(false)), vana.trace.Buffer(0, false), vana.trace.Ram(8192), vana.trace.Spooling } {
+        let drain = vana.trace.Drain.new()
+        let b = vana.trace.Block.new()
+        assert vana.trace.Spool.start(0x1af) && b.begin(0x1af)
+        for i in 1..=7 {
+            bulk_events(mut b, i)
+            drain_spool(mut drain)
+            let c = vana.trace.Retained.cursor()
+            assert c.first < c.written && c.written < c.end && c.end - c.written < 486
+            let bytes: [u8; 4096] = [0; 4096]
+            let n = c.end - c.first
+            let at = c.first % 8192
+            let first = std.num.min(n, 8192 - at)
+            vana.trace.Memory.read(at, mut bytes[..first])
+            if n > first { vana.trace.Memory.read(0, mut bytes[first..n]) }
+            assert bytes[..n] == expected[c.first..c.end]
+            assert saved_trace().view_of() == expected[..c.written]
+        }
+        assert b.finish().is_some()
+        vana.trace.Spool.stop()
+        drain_spool(mut drain)
+        assert saved_trace() == expected && vana.trace.Spool.view().refused == 0
+    }
+}
+
+test "spool never retries a lost reply and abort revokes the retained cursor" {
+    provide { PackMem(trace_disk(false)), vana.trace.Buffer(100, false), vana.trace.Ram(8192), vana.trace.Spooling } {
+        let drain = vana.trace.Drain.new()
+        let b = vana.trace.Block.new()
+        assert vana.trace.Spool.start(0x1af) && b.begin(0x1af)
+        drain_spool(mut drain)
+        bulk_events(mut b, 1)
+        let before = vana.trace.Retained.cursor()
+        PackDiskCtl.interrupt(0, .LostReply)
+        let assert .Err(.Io) = try vana.trace.Spool.poll(mut drain)
+        assert !vana.trace.Spool.view().active && b.pass(2) && !b.flush()
+        let writes = PackDiskCtl.writes()
+        let assert .Ok(false) = try vana.trace.Spool.poll(mut drain)
+        assert PackDiskCtl.writes() == writes && before == vana.trace.Retained.cursor()
+        assert saved_trace().len() == before.written + 486
+        vana.trace.Spool.abort(mut drain)
+        assert vana.trace.Retained.cursor() == vana.trace.Cursor {}
+        assert manual_sample().len() > 35
+    }
+}
+
+test "full spool reports each refused frame including repeated Lost bytes at the resumed clock" {
+    provide { PackMem(trace_disk(false)), vana.trace.Buffer(0, false), vana.trace.Ram(8192), vana.trace.Spooling } {
+        let drain = vana.trace.Drain.new()
+        let b = vana.trace.Block.new()
+        assert vana.trace.Spool.start(0x1af) && b.begin(0x1af)
+        for i in 1..=4 { bulk_events(mut b, i) }
+        let status = vana.trace.Spool.view()
+        assert status.refused == 2 && status.peak == 6070 && status.pending == 6070
+        drain_spool(mut drain)
+        assert b.pass(5) && b.flush() && b.pass(6) && b.finish().is_some()
+        vana.trace.Spool.stop()
+        drain_spool(mut drain)
+        let bytes = saved_trace()
+        // 3015 bytes in the first refusal, then 3021 including its Lost record.
+        assert bytes[6070..6083] == [11, 0, 0, 0, 1, 4, 0, 36, 3, 2, 148, 47, 129]
+        assert std.bytes.load_u32_le(bytes, 6083) == std.hash.crc32(bytes[6072..6083])
+        assert bytes[6087..6094] == [5, 0, 0, 0, 1, 5, 129] && bytes.len() == 6098
+    }
+}
+
+test "shutdown reports loss even when no further events arrive" {
+    provide { PackMem(trace_disk(false)), vana.trace.Buffer(0, false), vana.trace.Ram(8192), vana.trace.Spooling } {
+        let drain = vana.trace.Drain.new()
+        let b = vana.trace.Block.new()
+        assert vana.trace.Spool.start(0x1af) && b.begin(0x1af)
+        bulk_events(mut b, 1)
+        bulk_events(mut b, 2)
+        assert b.pass(3) && b.event(3, 2, [42; 3000]) && b.finish().is_some()
+        vana.trace.Spool.stop()
+        drain_spool(mut drain)
+        let bytes = saved_trace()
+        assert bytes[6070..6082] == [10, 0, 0, 0, 1, 3, 0, 36, 3, 1, 199, 23]
+        assert bytes.len() == 6086 && std.bytes.load_u32_le(bytes, 6082) == std.hash.crc32(bytes[6072..6082])
+    }
+}
+
+test "a short sync stays frozen while STORE links another chunk" {
+    provide { PackMem(trace_disk(false)), vana.trace.Buffer(0, false), vana.trace.Ram(8192), vana.trace.Spooling } {
+        let drain = vana.trace.Drain.new()
+        let b = vana.trace.Block.new()
+        assert vana.trace.Spool.start(0x1af) && b.begin(0x1af)
+        assert vana.trace.Spool.due(5000) && b.flush()
+        drain_spool(mut drain)
+        assert b.pass(5) && vana.trace.Spool.due(10000) && b.flush()
+        let assert .Ok(true) = try vana.trace.Spool.poll(mut drain)
+        bulk_events(mut b, 6)
+        assert b.finish().is_some()
+        vana.trace.Spool.stop()
+        drain_spool(mut drain)
+        let sector = PackDiskCtl.raw_read(TEST_DATA)
+        assert std.bytes.load_u16_le(sector, 20) == 11
+        assert sector[22..29] == [5, 0, 0, 0, 1, 0, 133]
+        assert saved_trace().len() == 35 + 15 + 11 + 3015
+    }
+}

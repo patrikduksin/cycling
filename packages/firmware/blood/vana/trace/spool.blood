@@ -1,0 +1,206 @@
+namespace vana.trace
+
+pub const IDLE_STEPS: u32 = 16
+priv const SYNC_MS: u64 = 5000
+priv const PAYLOAD: u64 = vana.card.STORE_PAYLOAD.to_u64()
+
+/// Absolute offsets in the trace, including the header. Each position maps to
+/// position % capacity. Retain the whole block straddling the durable frontier.
+@derive(Copy, Eq)
+pub struct Cursor {
+    pub boot: u32 = 0,
+    pub first: u64 = 0,
+    pub written: u64 = 0,
+    pub end: u64 = 0,
+}
+
+/// Keep capacity fixed for a recording. Publish the cursor only after its
+/// bytes reach retained memory. An all-zero cursor revokes recovery.
+pub service Memory {
+    fn capacity() -> u64
+    fn read(at: u64, mut out: [u8])
+    fn write(at: u64, data: [u8])
+    fn publish(cursor: Cursor)
+}
+
+pub struct SpoolStatus {
+    pub active: bool,
+    pub pending: u64,
+    pub written: u64,
+    pub refused: u32,
+    pub peak: u64,
+    pub name: [u8; 40],
+}
+
+/// One per Spooling layer. The app owns the non-copyable STORE writer.
+pub struct Drain { priv writer: Option<vana.card.StoreAppend> = .None }
+
+pub fn Drain.new() -> Drain { .{} }
+
+pub service Spool {
+    /// Call immediately before Block.begin with the same boot ID.
+    fn start(boot: u32) -> bool
+    /// Flush the open block when true, before polling.
+    fn due(now: u64) -> bool
+    /// After Block.finish, poll until false to close the file.
+    fn stop()
+    /// One STORE step, at most one sector written. True while more work is ready.
+    fn poll(mut drain: Drain) -> bool fails { vana.card.Error }
+    fn abort(mut drain: Drain)
+    fn view() -> SpoolStatus
+}
+
+@derive(Copy, Eq)
+priv enum Phase { Off, Recording, Closing, Failed }
+
+@derive(Copy)
+priv struct Queue {
+    priv cursor: Cursor = .{},
+    priv capacity: u64 = 0,
+    priv peak: u64 = 0,
+    priv refused: u32 = 0,
+    priv phase: Phase = .Off,
+    priv sync: bool = false,
+    priv record: u64 = 0,
+}
+
+priv fn pending(q: Queue) -> u64 { q.cursor.end - q.cursor.written }
+
+priv fn enqueue(mut q: Queue, bytes: [u8], final: bool) -> Offer needs { Memory } {
+    if q.phase != .Recording { return .Closed }
+    let used = q.cursor.end - q.cursor.first
+    // Keep room for a final RESUME and Lost even if shutdown meets a full ring.
+    let reserve: u64 = if final { 0 } else { 32 }
+    if bytes.len() + reserve > q.capacity - used {
+        q.refused = q.refused.saturating_add(1)
+        return .Dropped
+    }
+    let at = q.cursor.end % q.capacity
+    let n = std.num.min(bytes.len(), q.capacity - at)
+    Memory.write(at, bytes[..n])
+    if n < bytes.len() { Memory.write(0, bytes[n..]) }
+    if q.cursor.end == 0 { q.record = bytes.len() } // The header always syncs alone.
+    q.cursor.end += bytes.len()
+    q.peak = std.num.max(q.peak, used + bytes.len())
+    Memory.publish(q.cursor)
+    .Accepted
+}
+
+priv fn read_ring(q: Queue, position: u64, mut out: [u8]) needs { Memory } {
+    let at = position % q.capacity
+    let n = std.num.min(out.len(), q.capacity - at)
+    Memory.read(at, mut out[..n])
+    if n < out.len() { Memory.read(0, mut out[n..]) }
+}
+
+// Freeze a short record across metadata steps, even if another block arrives.
+// A short record always ends at the end of a sealed block.
+priv fn record_size(q: Queue) -> u64 {
+    if q.record != 0 { return q.record }
+    if pending(q) >= PAYLOAD { return PAYLOAD }
+    if q.sync || q.phase == .Closing { return pending(q) }
+    0
+}
+
+priv fn commit(mut q: Queue) needs { Memory } {
+    q.cursor.written += q.record
+    q.record = 0
+    while q.cursor.first < q.cursor.written {
+        let prefix: [u8; 2] = [0; 2]
+        read_ring(q, q.cursor.first, mut prefix)
+        let next = q.cursor.first + std.bytes.load_u16_le(prefix, 0).to_u64() + 6
+        if next > q.cursor.written { break }
+        q.cursor.first = next
+    }
+    Memory.publish(q.cursor)
+}
+
+@inline(never)
+priv fn append(mut q: Queue, mut drain: Drain, name: std.cell.Cell<[u8; 40]>) -> bool
+    needs { Memory, vana.card.Blocks, vana.card.Write } fails { vana.card.Error } {
+    q.record = record_size(q)
+    if q.record != 0 {
+        let bytes: [u8; 486] = [0; 486]
+        read_ring(q, q.cursor.written, mut bytes[..q.record])
+        let w = drain.writer.take() ?? vana.card.StoreAppend.start(q.cursor.boot)
+        let saved = w.step(bytes[..q.record])?
+        if saved {
+            if q.cursor.written == 0 { name.set(w.name()) }
+            commit(mut q)
+        }
+        drain.writer = .Some(move w)
+    }
+    if pending(q) == 0 {
+        q.sync = false
+        if q.phase == .Closing {
+            drain.writer = .None
+            q.phase = .Off
+        }
+    }
+    record_size(q) != 0
+}
+
+pub layer Spooling: Sink, Spool needs { Sink, Memory, vana.card.Blocks, vana.card.Write } {
+    let queue: std.cell.Cell<Queue> = std.cell.Cell.new(Queue {})
+    let name: std.cell.Cell<[u8; 40]> = std.cell.Cell.new([0u8; 40])
+    let flushed: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+
+    fn start(boot: u32) -> bool {
+        if queue.get().phase != .Off { return false }
+        let capacity = Memory.capacity()
+        if capacity < 8192 { return false }
+        name.set([0; 40])
+        flushed.set(0)
+        queue.set(Queue { phase: .Recording, capacity, cursor: .{ boot } })
+        true
+    }
+
+    fn block(mut tape: std.bytes.Bytes, bytes: [u8], final: bool) -> Offer {
+        let q = queue.get()
+        if q.phase == .Off { return Sink.block(mut tape, bytes, final) }
+        let result = enqueue(mut q, bytes, final)
+        queue.set(q)
+        result
+    }
+
+    fn due(now: u64) -> bool {
+        if now.saturating_sub(flushed.get()) < SYNC_MS { return false }
+        let q = queue.get()
+        if q.phase != .Recording { return false }
+        flushed.set(now)
+        q.sync = true
+        queue.set(q)
+        true
+    }
+
+    fn stop() {
+        let q = queue.get()
+        if q.phase == .Recording { q.phase = .Closing; queue.set(q) }
+    }
+
+    fn poll(mut drain: Drain) -> bool fails { vana.card.Error } {
+        let q = queue.get()
+        if q.phase == .Off || q.phase == .Failed { return false }
+        if q.phase == .Recording && !q.sync && record_size(q) == 0 { return false }
+        let more = append(mut q, mut drain, name) catch { e => {
+            q.phase = .Failed
+            queue.set(q)
+            fail e
+        } }
+        queue.set(q)
+        more
+    }
+
+    fn abort(mut drain: Drain) {
+        drain.writer = .None
+        name.set([0; 40])
+        queue.set(Queue {})
+        Memory.publish(Cursor {})
+    }
+
+    fn view() -> SpoolStatus {
+        let q = queue.get()
+        .{ active: q.phase == .Recording || q.phase == .Closing, pending: pending(q),
+           written: q.cursor.written, refused: q.refused, peak: q.peak, name: name.get() }
+    }
+}

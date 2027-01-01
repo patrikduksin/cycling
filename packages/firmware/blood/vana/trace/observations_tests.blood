@@ -37,7 +37,7 @@ priv const RUST_EDGE_CASES_BLOCK: [u8; 119] = [
 priv layer ExpectExact(second: [u8]): Sink, Count {
     let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
     fn blocks() -> u64 { count.with({ mut n => n }) }
-    fn block(mut _tape: std.bytes.Bytes, bytes: [u8]) -> bool {
+    fn block(mut _tape: std.bytes.Bytes, bytes: [u8], _final: bool) -> Offer {
         count.with { mut n =>
             match n {
                 0 => assert bytes == RUST_HDR,
@@ -46,7 +46,7 @@ priv layer ExpectExact(second: [u8]): Sink, Count {
             }
             n += 1
         }
-        true
+        .Accepted
     }
 }
 
@@ -143,10 +143,10 @@ test "every observation fails cleanly before begin without touching the sink" {
 priv layer RefuseAfter(limit: u64): Sink, Count {
     let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
     fn blocks() -> u64 { count.with({ mut n => n }) }
-    fn block(mut _tape: std.bytes.Bytes, _bytes: [u8]) -> bool {
+    fn block(mut _tape: std.bytes.Bytes, _bytes: [u8], _final: bool) -> Offer {
         count.with { mut n =>
             n += 1
-            n <= limit
+            if n <= limit { Offer.Accepted } else { Offer.Closed }
         }
     }
 }
@@ -183,12 +183,12 @@ test "sink refusal between sensor Loss records stops before the ambient record p
 priv layer AcceptAll: Sink, Count {
     let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
     fn blocks() -> u64 { count.with({ mut n => n }) }
-    fn block(mut _tape: std.bytes.Bytes, bytes: [u8]) -> bool {
+    fn block(mut _tape: std.bytes.Bytes, bytes: [u8], _final: bool) -> Offer {
         let end = bytes.len() - 4
         assert bytes.len() <= 4096 && std.bytes.load_u16_le(bytes, 0).to_u64() == end - 2
         assert std.bytes.load_u32_le(bytes, end) == std.hash.crc32(bytes[2..end])
         count.with({ mut n => n += 1 })
-        true
+        .Accepted
     }
 }
 

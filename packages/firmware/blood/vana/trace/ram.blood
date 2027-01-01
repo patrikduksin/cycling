@@ -1,0 +1,27 @@
+namespace vana.trace
+
+pub service Retained { fn cursor() -> Cursor }
+
+priv fn ram_ring(bytes: u64) -> Vec<std.cell.Cell<u8>> {
+    let ring = Vec.with_capacity<std.cell.Cell<u8>>(bytes)
+    for _ in 0..bytes { ring.push(std.cell.Cell.new(0u8)) }
+    ring
+}
+
+/// Host backing for a recording and the cursor a simulated reset can inspect.
+pub layer Ram(bytes: u64): Memory, Retained {
+    let ring: Vec<std.cell.Cell<u8>> = ram_ring(bytes)
+    let last: std.cell.Cell<Cursor> = std.cell.Cell.new(Cursor {})
+
+    fn capacity() -> u64 { bytes }
+    fn cursor() -> Cursor { last.get() }
+    fn publish(cursor: Cursor) { last.set(cursor) }
+
+    fn read(at: u64, mut out: [u8]) {
+        for i in 0..out.len() { out[i] = ring[at + i].get() }
+    }
+
+    fn write(at: u64, data: [u8]) {
+        for i in 0..data.len() { ring[at + i].set(data[i]) }
+    }
+}

@@ -1,0 +1,98 @@
+namespace vana.trace
+
+@derive(Copy, Eq, Hash)
+priv enum SpoolAction { Seal, Sync, Begin, Ack }
+
+@derive(Copy, Eq, Hash)
+priv struct Steps {
+    priv actions: [SpoolAction; 5] = [.Seal; 5],
+    priv len: u64 = 0,
+}
+
+@derive(Copy)
+priv struct SpoolModel { priv release_prefix: bool }
+
+// Two 300-byte blocks fit. A full record crosses a block boundary and
+// leaves the second block partially durable. A third block wraps the ring.
+priv fn retained_frames(steps: Steps, release_prefix: bool) -> bool needs { Memory, Retained } {
+    let q = Queue { phase: .Recording, capacity: Memory.capacity() }
+    let header: [u8; 11] = [0; 11]
+    header[0] = 5
+    assert enqueue(mut q, header, false) == .Accepted
+    commit(mut q)
+    let frozen: u64 = 0
+    for i in 0..steps.len {
+        let c = Retained.cursor()
+        match steps.actions[i] {
+            .Seal => {
+                let frame: [u8; 300] = [0; 300]
+                std.bytes.store_u16_le_slice(mut frame, 0, 294)
+                frame[2] = ((c.end - 11) / 300).to_u8()
+                let result = enqueue(mut q, frame, false)
+                if (result == .Accepted) != (c.end - c.first < 600) { return false }
+            },
+            .Sync => q.sync = true,
+            .Begin => {
+                q.record = record_size(q)
+                if frozen == 0 { frozen = q.record }
+                if q.record != frozen { return false }
+            },
+            .Ack => {
+                if frozen == 0 { continue }
+                if frozen < PAYLOAD && (c.written + frozen - 11) % 300 != 0 { return false }
+                commit(mut q)
+                if release_prefix {
+                    q.cursor.first = q.cursor.written
+                    Memory.publish(q.cursor)
+                }
+                if pending(q) == 0 { q.sync = false }
+                if Retained.cursor().written != c.written + frozen { return false }
+                frozen = 0
+            },
+        }
+        let after = Retained.cursor()
+        if after.first != 11 + (after.written - 11) / 300 * 300 || after.written > after.end { return false }
+        let prefix: [u8; 3] = [0; 3]
+        let at = after.first
+        while at < after.end {
+            read_ring(q, at, mut prefix)
+            if prefix != [38, 1, ((at - 11) / 300).to_u8()] { return false }
+            at += 300
+        }
+    }
+    true
+}
+
+impl verify.Model<Steps, SpoolAction> for SpoolModel {
+    fn init(_m: Self, mut out: Vec<Steps>) { out.push(Steps {}) }
+    fn actions(_m: Self, s: Steps, mut out: Vec<SpoolAction>) {
+        if s.len == s.actions.len() { return }
+        out.push(.Seal)
+        out.push(.Sync)
+        out.push(.Begin)
+        out.push(.Ack)
+    }
+    fn step(_m: Self, s: Steps, action: SpoolAction) -> Option<Steps> {
+        if s.len == s.actions.len() { return .None }
+        let next = s
+        next.actions[s.len] = action
+        next.len += 1
+        .Some(next)
+    }
+    fn check(m: Self, s: Steps, mut broken: Vec<verify.FailureId>) {
+        provide { Ram(700) } {
+            if !retained_frames(s, m.release_prefix) {
+                broken.push(verify.FailureId.invariant("spool", .Custom("retained frame")))
+            }
+        }
+    }
+}
+
+test "spool retains complete frames across short syncs, wrap, stalls and partial acknowledgements" {
+    let good = verify.spec<SpoolModel, Steps, SpoolAction>(SpoolModel { release_prefix: false }).try_explore(.{})
+    good.verdict.assert_proved()
+    assert good.space.is_exhausted() && good.space.states_len() == 1365
+    let bad = verify.spec<SpoolModel, Steps, SpoolAction>(SpoolModel { release_prefix: true }).try_explore(.{})
+    verify.breaks("release partial prefix", bad.verdict,
+        op: .Some("spool"), kind: .Some(.Custom("retained frame"))).assert_caught()
+}

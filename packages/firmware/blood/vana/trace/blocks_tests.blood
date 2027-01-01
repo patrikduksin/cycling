@@ -6,7 +6,7 @@ priv service Count { fn blocks() -> u64 }
 priv layer RustBlocks: Sink, Count {
     let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
     fn blocks() -> u64 { count.with({ mut n => n }) }
-    fn block(mut _tape: std.bytes.Bytes, bytes: [u8]) -> bool {
+    fn block(mut _tape: std.bytes.Bytes, bytes: [u8], _final: bool) -> Offer {
         count.with { mut n =>
             match n {
                 0 => assert bytes == [29, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -18,7 +18,7 @@ priv layer RustBlocks: Sink, Count {
             }
             n += 1
         }
-        true
+        .Accepted
     }
 }
 

@@ -1,0 +1,55 @@
+namespace vana.app
+
+// Automatic saves cover only edits made on the bike. USB experiments
+// remain in memory until the host requests SETTINGS SAVE.
+priv struct Deferred {
+    changed: Option<u64> = .None,
+    retry: u64 = 0,
+    day: bool = false,
+    brightness: bool = false,
+    wheel: bool = false,
+}
+
+priv fn settle_wheel(mut app: App, phase: vana.ride.Phase) {
+    app.sensors.calibrate(app.last_ms, phase, app.wheel)
+    if phase != .Home && phase != .Done { return }
+    let .Some(mm) = app.sensors.take_learned(app.wheel, app.locked) else { return }
+    app.wheel.mm = mm
+    app.edits.wheel_mm = .Some(mm)
+    app.edits.manual = .Some(false)
+    app.deferred.wheel = true
+    app.deferred.changed = .Some(app.last_ms)
+}
+
+pub fn App.autosave(mut app: App, mut journal: vana.preferences.Journal, now: u64) -> Option<vana.preferences.Save>
+    needs { vana.preferences.Reader, vana.preferences.Writer } {
+    let at = app.deferred.changed?
+    if app.startup().is_none() || now.saturating_sub(at) < 2000 || now < app.deferred.retry
+        || app.controls.touch.held() || !app.can_save() { return .None }
+    let changes = vana.preferences.Changes {}
+    if app.deferred.brightness { changes.brightness = app.edits.brightness }
+    if app.deferred.day { changes.day = app.edits.day }
+    if app.deferred.wheel {
+        changes.wheel_mm = app.edits.wheel_mm
+        changes.manual = app.edits.manual
+    }
+    if changes == (vana.preferences.Changes {}) {
+        app.deferred = .{}
+        return .None
+    }
+    let result = journal.save(changes)
+    match result {
+        .Saved | .Unchanged => {
+            if app.deferred.day { app.edits.day = .None }
+            if app.deferred.brightness { app.edits.brightness = .None }
+            if app.deferred.wheel {
+                app.edits.wheel_mm = .None
+                app.edits.manual = .None
+            }
+            app.deferred = .{}
+        },
+        .ReadError => app.deferred.retry = now.saturating_add(5000),
+        .Refused | .Uncertain | .Invalid => app.deferred.retry = std.u64.MAX,
+    }
+    .Some(result)
+}

@@ -7,6 +7,7 @@ priv struct Snapshot {
     page: str,
     backlight: u8,
     standby: vana.app.Standby,
+    sheet: bool,
     options: vana.app.Options,
     settings_source: vana.preferences.Status,
     save: Option<vana.preferences.Save>,
@@ -57,7 +58,7 @@ priv fn show(app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Capture
     let row = std.json.encode(Snapshot {
         at_ms: now, phase: vana.app.phase_name(ride.phase), active_ms: ride.active_ms, paused_ms: ride.paused_ms,
         page: vana.app.page_name(app.page()), backlight: app.brightness(),
-        standby: app.standby(), options: app.options(), settings_source: m.source, save: m.saved,
+        standby: app.standby(), sheet: app.sheet_open(), options: app.options(), settings_source: m.source, save: m.saved,
         wifi: m.wifi.status(), ble_sensor: m.ble.sensor_state(), sound: m.link.sound.snapshot(),
         alert: app.alert(), ant_auto: m.link.ride_sensors_enabled(),
         course_m: course.progress_m, course_total_m: course.total_m,
@@ -90,13 +91,24 @@ priv fn advance(mut app: vana.app.App, now: u64, event: vana.app.Event, injectio
     }
 }
 
+priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
+    needs { vana.preferences.Reader, vana.preferences.Writer } {
+    if m.ble.active() || m.wifi.active() { return }
+    if app.autosave(mut m.settings, now) is .Some(result) {
+        if result == .Saved { m.source = .Current }
+        m.saved = .Some(result)
+    }
+}
+
 priv fn ticks(mut app: vana.app.App, mut m: Machine, mut now: u64, through: u64, injected: bool)
-    needs { vana.app.Storage, vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central } fails { vana.app.MediaError } {
+    needs { vana.app.Storage, vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central,
+            vana.preferences.Reader, vana.preferences.Writer } fails { vana.app.MediaError } {
     while through - now >= 10 {
         now += 10
         radios(mut m, mut app, now, injected)?
         let _ = pump(mut m, mut app, now)
         advance(mut app, now, .Tick, injected)?
+        settle(mut m, mut app, now)
     }
 }
 
@@ -174,7 +186,10 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
                 std.Malformed { .. } => fail Bad { reason: "line $number: invalid RX hex" }
             }
             restart = receive(mut app, mut m, now, bytes, injected)?
-            if !restart { continue }
+            if !restart {
+                settle(mut m, mut app, now)
+                continue
+            }
         }
         if restart {
             if injected && !Media.fired() {
@@ -191,7 +206,10 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
             continue
         }
         if command != "RX LOSS" { let _ = pump(mut m, mut app, now) }
-        if devices(mut m, mut app, command, now, number)? { continue }
+        if devices(mut m, mut app, command, now, number)? {
+            settle(mut m, mut app, now)
+            continue
+        }
         match command {
             "FAIL SETTINGS ERASE" | "FAIL SETTINGS BODY" | "FAIL SETTINGS COMMIT" | "FAIL SETTINGS ACK" => {
                 if cut { fail Bad { reason: "line $number: BOOT before arming another settings fault" } }
@@ -235,6 +253,7 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
                 advance(mut app, now, event, injected)?
             },
         }
+        settle(mut m, mut app, now)
     }
     let last: Option<Capture> = .None
     for requested in pending {

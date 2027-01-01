@@ -12,7 +12,8 @@ pub fn App.startup(app: App) -> Option<Startup> { app.journal.startup }
 /// The ride image opens one append-validated log per boot. Close an
 /// interrupted ride before admitting new starts. Any failure leaves the
 /// recorder in RAM and bars further card writes until another mount at boot.
-pub fn App.prepare_ride(mut app: App, writable: bool, load_files: bool = true)
+@inline(never)
+pub fn App.prepare_ride(mut app: App, writable: bool, free_bytes: u32 = std.u32.MAX)
     needs { vana.card.Blocks, vana.card.Write } fails { MediaError } {
     if app.summary().phase != .Home || app.used() != 0 || app.on_card() || app.journal.blocked()
         || app.startup().is_some() || app.error().is_some() { fail .Busy }
@@ -20,7 +21,7 @@ pub fn App.prepare_ride(mut app: App, writable: bool, load_files: bool = true)
     mount_rides(mut app.journal, mut report, writable) catch {
         error => report.fallback = .Some(error)
     }
-    if load_files && vana.card.Blocks.sectors() > 0 { report.files = .Some(app.preload()) }
+    if free_bytes >= 48 * 1024 && vana.card.Blocks.sectors() > 0 { report.files = .Some(app.preload()) }
     app.journal.startup = .Some(report)
 }
 

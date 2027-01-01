@@ -22,6 +22,7 @@ pub struct Changes {
     pub sounds: Option<bool> = .None,
     pub alerts: Option<vana.alerts.Settings> = .None,
     pub wheel_mm: Option<u16> = .None,
+    pub manual: Option<bool> = .None,
     pub ftp_watts: Option<u16> = .None,
     pub lthr_bpm: Option<u16> = .None,
 }
@@ -126,6 +127,7 @@ priv fn patch(mut p: [u8], changes: Changes) -> bool {
         std.bytes.store_u16_le_slice(mut p, o + 14, mm)
         p[o + 16] = if mm == 0 { 0 } else { 1 }
     }
+    if changes.manual is .Some(manual) { p[o + 16] = if manual { 1 } else { 0 } }
     decode(p).status == .Current
 }
 

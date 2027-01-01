@@ -148,7 +148,7 @@ priv fn storage_command(mut device: Device, text: str) -> vana.console.Reply
 priv fn setting(mut device: Device, now: u64, text: str) -> vana.console.Reply
     needs { Board, vana.app.Storage, vana.preferences.Reader, vana.preferences.Writer } {
     match text {
-        "SETTINGS" => .{ data: "storage=${medium(device.app)} capacity=${device.app.capacity()} source=${device.settings_from} ${device.app.live_settings()} dim_level=${device.app.dim_brightness()} effective=${device.backlight} sounds=${device.app.sounds()} edited=${device.app.edited()} writable=${Board.config_writable() == 1}" },
+        "SETTINGS" => .{ data: "storage=${medium(device.app)} capacity=${device.app.capacity()} source=${device.settings_from} ${device.app.live_settings()} dim_level=${device.app.dim_brightness()} effective=${device.backlight} sounds=${device.app.sounds()} edited=${device.app.edited()} writable=${Board.config_writable() == 1} last=${device.last_save}" },
         "SETTINGS SAVE" => save_settings(mut device),
         "OPTION" => .{ data: device.app.option_report() },
         "POWER STATUS" | "POWER SLEEP" | "POWER WAKE" => power_command(mut device, now, text),
@@ -236,6 +236,7 @@ priv fn drain(mut transfer: vana.transfer.Session) -> bool needs { Board } {
     true
 }
 
+@inline(never)
 priv fn receive(mut device: Device, now: u64) -> bool
     needs { Board, Phone, vana.phone.Peripheral, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.preferences.Reader, vana.preferences.Writer } {
     device.transfer.expire(now)

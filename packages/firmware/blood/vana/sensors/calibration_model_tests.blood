@@ -45,7 +45,7 @@ impl verify.Model<Learning, Change> for LearningModel {
             .Replace => s.reset_calibration(),
             .Finish | .Manual | .Locked | .Unchanged => {
                 let manual = action == .Manual && !m.ignore_manual
-                applied = s.take_learned(manual, action == .Locked, if action == .Unchanged { 2000 } else { 2136 })
+                applied = s.take_learned(.{ manual, mm: if action == .Unchanged { 2000 } else { 2136 } }, action == .Locked)
             },
         }
         let windows = match action {

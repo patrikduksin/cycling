@@ -1,6 +1,12 @@
 namespace vana.sensors
 
 @derive(Copy)
+pub struct WheelSize {
+    pub mm: u16 = 2136,
+    pub manual: bool = false,
+}
+
+@derive(Copy, std.Json)
 pub struct Calibration {
     pub windows: u64 = 0,
     pub estimate_mm: Option<u16> = .None,
@@ -34,10 +40,10 @@ priv fn disconnect(mut l: Learner, source: WheelSource) {
 }
 
 /// Consume the proposal between rides, before applying the next wheel size.
-pub fn Sensors.take_learned(mut s: Sensors, manual: bool, locked: bool, current_mm: u16) -> Option<u16> {
+pub fn Sensors.take_learned(mut s: Sensors, wheel: WheelSize, locked: bool) -> Option<u16> {
     let mm = s.learner.result.pending_mm?
     s.learner.result.pending_mm = .None
-    if manual || locked || !worth_applying(current_mm, mm) { return .None }
+    if wheel.manual || locked || !worth_applying(wheel.mm, mm) { return .None }
     .Some(mm)
 }
 
@@ -47,7 +53,7 @@ priv fn worth_applying(current: u16, mm: u16) -> bool {
 
 /// Wait for GGA geometry before consuming an epoch. A carried speed is
 /// useful for display but only a speed from this fix enters the integral.
-pub fn Sensors.calibrate(mut s: Sensors, now: u64, recording: bool, manual: bool, current_mm: u16) {
+pub fn Sensors.calibrate(mut s: Sensors, now: u64, phase: vana.ride.Phase, wheel: WheelSize) {
     let .Some(latest) = s.gps.latest else {
         interrupt(mut s.learner)
         return
@@ -60,7 +66,7 @@ pub fn Sensors.calibrate(mut s: Sensors, now: u64, recording: bool, manual: bool
     let .Some(good) = s.gps.geometry else { return }
     if s.learner.epoch == .Some(fix.epoch) { return }
     s.learner.epoch = .Some(fix.epoch)
-    if !recording || manual || !good {
+    if phase != .Recording || wheel.manual || !good {
         s.learner.track = Track {}
         return
     }
@@ -73,7 +79,7 @@ pub fn Sensors.calibrate(mut s: Sensors, now: u64, recording: bool, manual: bool
     }
     let speed: Option<u32> = .None
     if s.gps.doppler is .Some(d) && d.epoch == fix.epoch { speed = .Some(d.speed) }
-    learn(mut s.learner, .{ at: now, position: fix.position, turns, speed }, current_mm)
+    learn(mut s.learner, .{ at: now, position: fix.position, turns, speed }, wheel.mm)
 }
 
 priv fn Sensors.counter(s: Sensors, now: u64) -> Option<(WheelSource, u64)> {

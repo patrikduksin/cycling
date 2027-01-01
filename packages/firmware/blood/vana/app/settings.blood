@@ -12,6 +12,8 @@ pub struct Options {
     pub dim_secs: u16,
     pub dim_level: u8,
     pub wheel_mm: u16,
+    pub wheel_manual: bool,
+    pub calibration: vana.sensors.Calibration,
     pub ftp_watts: u16,
     pub lthr_bpm: u16,
     pub zone: str,
@@ -23,7 +25,8 @@ pub fn App.options(app: App) -> Options {
         edited: app.edited(), auto_pause: app.automatic, light: app.light, sounds: app.sounds,
         alerts: app.limits, auto_lap: app.auto_lap,
         brightness: app.configured_brightness(), dim_secs: app.dim_secs(), dim_level: app.dim_brightness(),
-        wheel_mm: app.wheel_mm, ftp_watts: profile.ftp_watts, lthr_bpm: profile.lthr_bpm, zone: app.zone.label(),
+        wheel_mm: app.wheel.mm, wheel_manual: app.wheel.manual, calibration: app.sensors.calibration(),
+        ftp_watts: profile.ftp_watts, lthr_bpm: profile.lthr_bpm, zone: app.zone.label(),
     }
 }
 
@@ -39,6 +42,9 @@ pub fn App.save(mut app: App, mut journal: vana.preferences.Journal) -> vana.pre
     needs { vana.preferences.Reader, vana.preferences.Writer } {
     if !app.can_save() { return .Refused }
     let result = journal.save(app.edits)
-    if result == .Saved || result == .Unchanged { app.edits = vana.preferences.Changes {} }
+    if result == .Saved || result == .Unchanged {
+        app.edits = .{}
+        app.deferred = .{}
+    }
     result
 }

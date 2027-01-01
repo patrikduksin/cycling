@@ -22,7 +22,7 @@ test "only a downward pull from the top opens the sheet and the same contact can
     assert app.sheet_open()
     let _ = app.input(180, .Contact(.Down { x: 120, y: 36 }))
     assert app.input(200, .Contact(.Up)) == .Tick
-    assert !app.edited() && app.sheet_edited_at().is_none()
+    assert !app.edited() && app.deferred.changed.is_none()
     let _ = app.input(220, .Contact(.Down { x: 120, y: 250 }))
     assert app.input(240, .Contact(.Up)) == .Tick && !app.sheet_open()
 }
@@ -31,23 +31,23 @@ test "the bar tracks beyond both ends and only changed settings postpone saving"
     let app = App.empty()
     pull_sheet(mut app, 0)
     let _ = app.input(60, .Contact(.Down { x: 120, y: 36 }))
-    assert app.configured_brightness() == 50 && app.sheet_edited_at() == .Some(60)
+    assert app.configured_brightness() == 50 && app.deferred.changed == .Some(60)
     let _ = app.input(80, .Contact(.Down { x: 0, y: 130 }))
     assert app.brightness() == 10
     let _ = app.input(100, .Contact(.Down { x: 239, y: 150 }))
     assert app.brightness() == 100
     let _ = app.input(120, .Contact(.Down { x: 184, y: 36 }))
     assert app.input(140, .Contact(.Up)) == .Tick && app.sheet_open()
-    assert app.sheet_edited_at() == .Some(100) && app.edited()
-    app.sheet_saved()
+    assert app.deferred.changed == .Some(100) && app.edited()
+    app.deferred = .{}
     let _ = app.input(160, .Contact(.Down { x: 26, y: 36 }))
     assert app.sheet_view() is .Some(view) && view.pressed == .Some(.Dimmer)
-    assert app.brightness() == 100 && app.sheet_edited_at().is_none()
+    assert app.brightness() == 100 && app.deferred.changed.is_none()
     let _ = app.input(180, .Contact(.Up))
-    assert app.brightness() == 90 && app.sheet_edited_at() == .Some(180)
+    assert app.brightness() == 90 && app.deferred.changed == .Some(180)
     let _ = app.input(200, .Contact(.Down { x: 214, y: 36 }))
     let _ = app.input(220, .Contact(.Up))
-    assert app.brightness() == 100 && app.sheet_edited_at() == .Some(220)
+    assert app.brightness() == 100 && app.deferred.changed == .Some(220)
 }
 
 test "theme and sensor taps require a clean lift and an upward swipe takes the contact" {
@@ -61,7 +61,7 @@ test "theme and sensor taps require a clean lift and an upward swipe takes the c
     assert !app.edited()
     let _ = app.input(90, theme)
     let _ = app.input(100, .Contact(.Up))
-    assert app.light() && app.edited() && app.sheet_edited_at() == .Some(100)
+    assert app.light() && app.edited() && app.deferred.changed == .Some(100)
     let sensors = Event.Contact(.Down { x: 120, y: 148 })
     let _ = app.input(120, sensors)
     let _ = app.input(140, theme)
@@ -149,12 +149,12 @@ impl verify.Model<SheetHistory, SheetStep> for SheetModel {
                 .Lift => .Contact(.Up),
                 .Back => .Button(.Back),
             }
-            let before = app.sheet_edited_at()
+            let before = app.deferred.changed
             let action = app.input(60 + i * 20, event)
             if action != .Tick {
                 broken.push(verify.FailureId.invariant("sheet", .Custom("contact reached Home")))
             }
-            if cancelled && step != .Back && (app.sheet_open() != open || app.sheet_edited_at() != before) {
+            if cancelled && step != .Back && (app.sheet_open() != open || app.deferred.changed != before) {
                 broken.push(verify.FailureId.invariant("sheet", .Custom("cancelled contact acted")))
             }
             match step {

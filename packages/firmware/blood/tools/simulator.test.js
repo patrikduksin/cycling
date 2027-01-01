@@ -287,6 +287,63 @@ test('a torn start leaves the previous ride available by FIT and phone', async (
   }
 })
 
+test('sheet saves settle only between rides and exclude USB edits', async () => {
+  const rows = await replay('controls', '--ride', '--card', '@demo')
+  expect(rows.slice(0, 4).map(r => [r.sheet, r.options.brightness, r.options.light])).toEqual([
+    [true, 100, false], [true, 50, false], [true, 50, false], [true, 60, true],
+  ])
+  expect(rows[4].save).toBeNull()
+  expect(rows[5]).toMatchObject({ save: 'Saved', options: { sounds: false, edited: true } })
+  expect(rows[6].options).toMatchObject({ sounds: true, edited: false, light: true, brightness: 60 })
+  expect(rows[7]).toMatchObject({ sheet: true, phase: 'recording', options: { brightness: 50 } })
+  expect(rows[8]).toMatchObject({ sheet: false, phase: 'recording', save: null })
+  expect(rows[9]).toMatchObject({ phase: 'done', save: 'Saved', options: { edited: false } })
+  expect(rows[10]).toMatchObject({ phase: 'home', rides: 3, options: { brightness: 50 } })
+  const bench = await replay('controls')
+  expect(bench.every(r => r.save === null)).toBe(true)
+})
+
+test('a stream of events cannot starve the settings write or retry an uncertain commit', () => {
+  const trace = ['0 DOWN 120 4', '50 DOWN 120 70', '60 UP', '100 DOWN 120 36',
+    '150 UP', '160 BACK', '170 FAIL SETTINGS ACK']
+  for (let t = 180; t <= 2200; t += 10) trace.push(`${t} TICK`)
+  trace.push('2200 SHOW', '10000 TICK', '10000 SHOW', '10010 BOOT', '10020 SHOW')
+  const result = fromStdin(trace.join('\n'), '--ride')
+  expect(result.exitCode).toBe(0)
+  const [cut, later, boot] = result.stdout.toString().trim().split('\n').map(s => JSON.parse(s))
+  expect([cut.save, later.save]).toEqual(['Uncertain', 'Uncertain'])
+  expect(boot.options).toMatchObject({ brightness: 50, edited: false })
+})
+
+test('a learned wheel takes effect after the ride and still allows manual sizing', () => {
+  const trace = ['0 DIM 0', '0 BLE CONNECT', '0 ACT']
+  for (let i = 0; i <= 320; i++) {
+    const now = i * 1000
+    const t = 120000 + Math.floor(i / 60) * 100 + i % 60
+    const point = `00${(10.100 + i * 0.006).toFixed(3)},N,00000.0,E`
+    const bytes = Buffer.alloc(7)
+    bytes[0] = 1
+    bytes.writeUInt32LE(i * 5, 1)
+    bytes.writeUInt16LE(i * 1024 & 0xffff, 5)
+    trace.push(`${now} BLE CSC 23 ${bytes.toString('hex')}`)
+    for (const body of [`GNRMC,${t},A,${point},21.64,,010127`, `GNGGA,${t},${point},1,08,1.3`]) {
+      const checksum = Buffer.from(body).reduce((a, b) => a ^ b, 0)
+      trace.push(`${now} NMEA $${body}*${checksum.toString(16).padStart(2, '0')}`)
+    }
+  }
+  trace.push('320010 SHOW', '320060 ACT', '320100 MOVE', '320200 ACT', '320400 SHOW',
+    '322400 TICK', '322401 SHOW', '323000 BOOT', '323030 SHOW',
+    '323100 OPTION WHEEL 2110', '323200 SETTINGS SAVE', '323300 BOOT', '323400 SHOW')
+  const result = fromStdin(trace.join('\n'), '--ride')
+  expect(result.exitCode).toBe(0)
+  const [riding, done, saved, rebooted, manual] = result.stdout.toString().trim().split('\n').map(s => JSON.parse(s))
+  expect(riding.options).toMatchObject({ wheel_mm: 2136, calibration: { windows: 3, pending_mm: 2226 } })
+  expect(done.options).toMatchObject({ wheel_mm: 2226, calibration: { pending_mm: null } })
+  expect(saved.save).toBe('Saved')
+  expect(rebooted.options).toMatchObject({ wheel_mm: 2226, wheel_manual: false, edited: false })
+  expect(manual.options).toMatchObject({ wheel_mm: 2110, wheel_manual: true })
+})
+
 test('a saved lap interval closes once, then applies the manual debounce', async () => {
   const rows = await replay('laps')
   expect(rows.map(r => [r.distance_mm, r.laps])).toEqual([

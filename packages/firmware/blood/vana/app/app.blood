@@ -12,6 +12,7 @@ pub enum Event {
     Zone(vana.clock.Zone),
     Profile(vana.workout.Profile),
     WheelSize(u16),
+    WheelManual(bool),
     Course(bool),
     Workout(Option<vana.workout.Preset>),
     Speed(vana.ride.Motion),
@@ -63,7 +64,7 @@ pub struct App {
     priv alerts: vana.alerts.State = vana.alerts.State.new(),
     priv notice: Option<(u64, vana.alerts.Alert)> = .None,
     priv edits: vana.preferences.Changes = vana.preferences.Changes {},
-    priv sheet_edit: Option<u64> = .None,
+    priv deferred: Deferred = .{},
     priv light: bool = false,
     priv page: Page = .Main,
     priv choice: Option<vana.ui.Start> = .None,
@@ -71,7 +72,8 @@ pub struct App {
     priv sleep_since: Option<u64> = .None,
     priv switches: vana.companion.Switches,
     priv hold: vana.companion.HoldReboot,
-    priv wheel_mm: u16 = 2136,
+    priv wheel: vana.sensors.WheelSize = .{},
+    priv locked: bool = false,
     priv course: vana.course.Course,
     priv training: vana.workout.Workout,
     priv fault: Option<MediaError> = .None,
@@ -196,6 +198,7 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
         },
         .Brightness(level) => if app.controls.set_brightness(now, level) {
             app.edits.brightness = .Some(level)
+            app.deferred.brightness = false
         },
         .Idle { seconds, level } => if app.controls.set_idle(now, seconds, level) {
             app.edits.dim_secs = .Some(seconds)
@@ -214,8 +217,17 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
             app.edits.lthr_bpm = .Some(profile.lthr_bpm)
         },
         .WheelSize(mm) => if mm == 0 || vana.preferences.wheel_size(mm.to_u64()) {
-            app.wheel_mm = if mm == 0 { 2136 } else { mm }
+            app.wheel = if mm == 0 { .{} } else { .{ mm, manual: true } }
             app.edits.wheel_mm = .Some(mm)
+            app.edits.manual = .Some(app.wheel.manual)
+            app.deferred.wheel = false
+            app.sensors.reset_calibration()
+        },
+        .WheelManual(manual) => if manual != app.wheel.manual {
+            app.wheel.manual = manual
+            app.edits.manual = .Some(manual)
+            app.deferred.wheel = false
+            app.sensors.reset_calibration()
         },
         .Course(enabled) => {
             app.course = if enabled { vana.course.Course.demo() } else { vana.course.Course.new() }
@@ -234,7 +246,7 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
             }
         },
         .BleLink(connected) => app.sensors.link(connected),
-        .Notification(value) => app.sensors.notify(now, value, app.wheel_mm),
+        .Notification(value) => app.sensors.notify(now, value, app.wheel.mm),
         .Speed(motion) => app.sensors.measure(now, motion),
         .Heart(bpm) => app.heart = Gauge { value: .Some(bpm), measured_at: now },
         .Cadence(rpm) => app.cadence = Gauge { value: .Some(rpm), measured_at: now },
@@ -253,10 +265,11 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
                 app.ambient = .None
             },
         },
-        .Revolution { count, ticks } => app.sensors.revolution(now, count, ticks, app.wheel_mm),
+        .Revolution { count, ticks } => app.sensors.revolution(now, count, ticks, app.wheel.mm),
         .Light(on) => {
             app.light = on
             app.edits.day = .Some(on)
+            app.deferred.day = false
         },
         .AutoLap(choice) => {
             if choice is .Every(km) && (km == 0 || km > 100) { return .Button(.Tick) }
@@ -329,6 +342,7 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     settle_choice(mut app, phase, mark, gesture)
     follow(mut app, phase, mark, gesture)
     let after = app.summary().phase
+    settle_wheel(mut app, after)
     if skips_today(app) {
         app.battery.tick(app.last_ms, after, NO_WORKOUT)
     } else {

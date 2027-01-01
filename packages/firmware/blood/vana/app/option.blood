@@ -26,6 +26,11 @@ pub fn App.parse_event(app: App, command: str) -> Option<Event> {
             if !vana.preferences.wheel_size(mm.to_u64()) { return .None }
             return .Some(.WheelSize(mm))
         },
+        "WHEEL_MODE" => return match value {
+            "AUTO" => .Some(.WheelManual(false)),
+            "MANUAL" => .Some(.WheelManual(true)),
+            _ => .None,
+        },
         _ => {},
     }
     let limits = app.limits
@@ -52,5 +57,6 @@ pub fn App.option_report(app: App) -> str {
     let sounds = if app.sounds { "on" } else { "off" }
     let auto = if app.automatic { "on" } else { "off" }
     let lap = match app.auto_lap { .Off => "off", .AtStart => "start", .Every(km) => "$km" }
-    "auto_pause=$auto auto_lap=$lap sounds=$sounds wheel=${app.wheel_mm} hr_low=${a.heart_low_bpm} hr_high=${a.heart_high_bpm} power_low=${a.power_low_w} power_high=${a.power_high_w} cadence_low=${a.cadence_low_rpm} fuel=${a.fuel_every_min} theme=$theme brightness=${app.configured_brightness()} zone=${app.zone.label()} edited=${app.edited()}"
+    let mode = if app.wheel.manual { "manual" } else { "auto" }
+    "auto_pause=$auto auto_lap=$lap sounds=$sounds wheel=${app.wheel.mm} wheel_mode=$mode hr_low=${a.heart_low_bpm} hr_high=${a.heart_high_bpm} power_low=${a.power_low_w} power_high=${a.power_high_w} cadence_low=${a.cadence_low_rpm} fuel=${a.fuel_every_min} theme=$theme brightness=${app.configured_brightness()} zone=${app.zone.label()} edited=${app.edited()}"
 }

@@ -25,8 +25,8 @@ priv fn kilometre(mut s: Sensors, source: WheelSource) {
     for i in 0..=100 {
         turn(mut s, source, i)
         epoch(mut s, i)
-        s.calibrate(i * 1000, true, false, 2136)
-        s.calibrate(i * 1000 + 500, true, false, 2136)
+        s.calibrate(i * 1000, .Recording, .{})
+        s.calibrate(i * 1000 + 500, .Recording, .{})
     }
 }
 
@@ -51,11 +51,11 @@ test "GGA supplies strict geometry only for its own epoch, including after RMC" 
         let digits = std.text.show((i * 6 + 100) % 1000 + 1000)
         let fraction = digits[1..]
         sentence(mut s, now, "GNRMC,$time,A,00$minutes.$fraction,N,00000.0,E,21.64,,010127")
-        s.calibrate(now, true, false, 2136)
+        s.calibrate(now, .Recording, .{})
         if i < 100 { continue }
         let quality = if i < 200 { "05,3.0" } else if i < 300 { "06,3.1" } else { "06,3.0" }
         sentence(mut s, now, "GNGGA,$time,00$minutes.$fraction,N,00000.0,E,1,$quality")
-        s.calibrate(now, true, false, 2136)
+        s.calibrate(now, .Recording, .{})
         if i == 300 { assert s.calibration().windows == 0 }
     }
     assert s.calibration().windows == 1
@@ -72,14 +72,14 @@ test "missing geometry, stale observations, pauses and reconnects each break a p
             if !(gap && fault == 2) { epoch(mut s, i) }
             if gap && fault == 3 { s.gps.geometry = .None }
             if gap && fault == 4 { s.gps_loss() }
-            s.calibrate(now, !(gap && fault == 5), gap && fault == 6, 2136)
+            s.calibrate(now, if gap && fault == 5 { .Paused } else { .Recording }, .{ manual: gap && fault == 6 })
             if i == 140 { assert s.calibration().windows == 0 }
         }
         let status = s.calibration()
         assert status.windows == 3 && status.pending_mm == .Some(2000)
         assert s.motion(380000) == .Measured(.Wheel, 10680)
-        assert s.take_learned(false, false, 2136) == .Some(2000)
-        assert s.take_learned(false, false, 2136).is_none()
+        assert s.take_learned(.{}, false) == .Some(2000)
+        assert s.take_learned(.{}, false).is_none()
     }
 }
 
@@ -88,7 +88,7 @@ test "injected speeds alone never stand in for revolutions" {
     for i in 0..=400 {
         epoch(mut s, i)
         s.measure(i * 1000, .Measured(.Wheel, 10680))
-        s.calibrate(i * 1000, true, false, 2136)
+        s.calibrate(i * 1000, .Recording, .{})
     }
     assert s.calibration().windows == 0
 }

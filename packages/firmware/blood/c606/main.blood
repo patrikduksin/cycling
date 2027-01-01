@@ -13,6 +13,7 @@ priv struct Device {
     product: Option<vana.fit.Product>,
     wifi: vana.wifi.Client,
     settings_from: vana.preferences.Status,
+    last_save: Option<vana.preferences.Save> = .None,
     backlight: u8 = 0,
     harness: vana.harness.Harness,
     ports: u32,
@@ -33,11 +34,13 @@ priv struct Device {
     storage_fault: Option<vana.app.MediaError> = .None,
 }
 
+@inline(never)
 priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
     needs { vana.app.Storage } {
     if device.transfer.active() && (event is .Button(_) || event is .Contact(_)) { return }
     let existing = device.app.error()
     let before = device.app.summary().phase
+    let sheet = device.app.sheet_view()
     let power = device.app.standby()
     let _ = device.app.pass(now, event) catch {
         error => {
@@ -50,7 +53,7 @@ priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
         }
     }
     if before != device.app.summary().phase || power != device.app.standby()
-        || event is .Button(_) || event is .Light(_) {
+        || event is .Button(_) || event is .Light(_) || sheet != device.app.sheet_view() {
         device.next_frame = 0
     }
 }
@@ -122,9 +125,10 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             ports, buttons, touch, panel,
         }
         device.app.configure(settings)
+        let autosave = Board.sensors() && Board.config_writable() == 1
         if Board.sensors() {
             device.link.enable_ride_sensors()
-            if (try device.app.prepare_ride(vana.card.Access.writable(), Board.largest() >= 48 * 1024)).is_err() { return 1 }
+            if (try device.app.prepare_ride(vana.card.Access.writable(), Board.largest())).is_err() { return 1 }
         }
         while true {
             let now = uptime_us() / 1000
@@ -146,6 +150,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             }
             drive(mut device, now, .Tick)
             let after_input = uptime_us() / 1000
+            if autosave && !occupied(device) { flush_settings(mut device, after_input) }
             pump_phone(mut device, after_input)
             draw(mut device, after_input)
             Board.wait(if device.transfer.active() { 1 } else { 5 })

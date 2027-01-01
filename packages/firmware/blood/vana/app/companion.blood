@@ -73,7 +73,7 @@ pub fn App.companion(mut app: App, now: u64, event: vana.companion.Event) -> Del
         },
         .Wheel { count, ticks, crank } => {
             if crank is .Some(turn) { app.ant.combined.receive(now, turn) }
-            app.sensors.ant_wheel(now, count, ticks, app.wheel_mm, crank.is_some())
+            app.sensors.ant_wheel(now, count, ticks, app.wheel.mm, crank.is_some())
             .Drive(.Tick)
         },
         .Cadence(turn) => {

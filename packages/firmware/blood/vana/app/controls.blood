@@ -41,16 +41,14 @@ pub fn App.configure(mut app: App, settings: vana.preferences.Settings) {
     app.sounds = settings.sounds
     app.limits = settings.alerts
     app.edits = vana.preferences.Changes {}
-    app.sheet_saved()
-    app.wheel_mm = settings.wheel_mm
+    app.deferred = .{}
+    app.wheel = .{ mm: settings.wheel_mm, manual: settings.manual }
+    app.locked = match settings.status { .Empty | .Interrupted | .Current => false, _ => true }
+    app.sensors.reset_calibration()
     let _ = app.training.set_profile(.{ ftp_watts: settings.ftp_watts, lthr_bpm: settings.lthr_bpm })
 }
 
 pub fn App.sheet_open(app: App) -> bool { app.controls.sheet }
-pub fn App.sheet_edited_at(app: App) -> Option<u64> { app.sheet_edit }
-pub fn App.sheet_saved(mut app: App) { app.sheet_edit = .None }
-
-priv fn sheet_edited(mut app: App, now: u64) { app.sheet_edit = .Some(now) }
 
 pub fn App.take_sensor_request(mut app: App) -> bool {
     let requested = app.controls.sensor_request
@@ -80,7 +78,8 @@ priv fn sheet_act(mut app: App, now: u64, control: vana.ui.SheetControl) {
         .DayNight => {
             app.light = !app.light
             app.edits.day = .Some(app.light)
-            sheet_edited(mut app, now)
+            app.deferred.day = true
+            app.deferred.changed = .Some(now)
             return
         },
         .Dimmer => std.num.max(level, 20) - 10,
@@ -89,7 +88,8 @@ priv fn sheet_act(mut app: App, now: u64, control: vana.ui.SheetControl) {
     }
     if next != level && app.controls.set_brightness(now, next) {
         app.edits.brightness = .Some(next)
-        sheet_edited(mut app, now)
+        app.deferred.brightness = true
+        app.deferred.changed = .Some(now)
     }
 }
 
@@ -109,7 +109,7 @@ pub fn App.inactive_ms(app: App, now: u64) -> u64 { app.controls.inactive_ms(now
 
 pub fn App.live_settings(app: App) -> str {
     let profile = app.training.profile()
-    "auto_pause=${app.automatic} light=${app.light} brightness=${app.controls.brightness} dim_secs=${app.controls.timeout / 1000} wheel_mm=${app.wheel_mm} ftp=${profile.ftp_watts} lthr=${profile.lthr_bpm} zone=${app.zone}"
+    "auto_pause=${app.automatic} light=${app.light} brightness=${app.controls.brightness} dim_secs=${app.controls.timeout / 1000} wheel_mm=${app.wheel.mm} ftp=${profile.ftp_watts} lthr=${profile.lthr_bpm} zone=${app.zone}"
 }
 
 pub fn Controls.dimmed(c: Controls, now: u64) -> bool {

@@ -5,7 +5,7 @@ priv fn ahead_bands(s: Screen, m: vana.climb.Metrics, pin: vana.climb.Pinned, mu
     let assert .Some(ahead) = Ahead.prepare(pin, s.ride.distance_mm)
     provide { Text.Silent } {
         for i in 0u64..40 {
-            paint_ahead(s, m, ahead, (i * 8).to_u32(), mut frame[i * 1920..(i + 1) * 1920])
+            paint_ahead(s, m, ahead, pin, (i * 8).to_u32(), mut frame[i * 1920..(i + 1) * 1920])
         }
     }
 }
@@ -15,7 +15,7 @@ priv fn ahead_frame(s: Screen, m: vana.climb.Metrics, pin: vana.climb.Pinned) ->
     let full = Vec.filled<u16>(76800, 0)
     let bands = Vec.filled<u16>(76800, 1)
     let hits = std.sync.Shared.new_mutex<Vec<TextHit>>([])
-    provide { CaptureText(hits) } { paint_ahead(s, m, ahead, 0, mut full[..]) }
+    provide { CaptureText(hits) } { paint_ahead(s, m, ahead, pin, 0, mut full[..]) }
     ahead_bands(s, m, pin, mut bands[..])
     assert full == bands
     let labels = unwrap_hits(move hits)
@@ -36,17 +36,45 @@ priv fn ahead_frame(s: Screen, m: vana.climb.Metrics, pin: vana.climb.Pinned) ->
     (full, labels)
 }
 
-test "the approach counts down to the foot and only the climb contributes gain" {
-    assert std.mem.size_of<Ahead>() <= 64
-    let pin = vana.climb.Pinned.new()
-    assert Ahead.prepare(pin, 0).is_none()
+// Rust testing::ahead(1, 2, road) with a 200 m descent into 1 km at 8%.
+priv fn pin_road(mut pin: vana.climb.Pinned) {
     let f = vana.climb.Forecast.new()
-    let road = Vec.filled(81, 0i16)
+    let road = Vec.filled(101, 0i16)
     for i in 0..road.len() {
         road[i] = if i < 10 { (10 - i).to_i16() * 10 } else { std.num.min(i - 10, 50).to_i16() * 16 }
     }
     assert f.update(1, road, [], 0.0, 90)
     pin.follow(f, true, 0)
+}
+
+test "C606 pinned Climb matches Rust approaching, halfway, at and past the summit" {
+    let frames: [(u64, u64, u64); 4] = [
+        (0, 0xbac5624e71dd4bc0, 0x6174a177e7b5bd9e),
+        (700, 0x8fa4be32555eefc0, 0xc266f8e13d395c7b),
+        (1200, 0xc60987a9018a759c, 0xb1c5174ed0bf71db),
+        (1210, 0xff2180b578b243fc, 0x0fb2d1d8d7b75c23),
+    ]
+    let pin = vana.climb.Pinned.new()
+    pin_road(mut pin)
+    let m = vana.climb.Metrics.new()
+    m.power_3s_watts = .Some(232)
+    m.gradient_tenths = .Some(32)
+    let frame = Vec.filled<u16>(76800, 0)
+    for (metres, night, day) in frames {
+        for light in [false, true] {
+            let s = climb_gallery(light)
+            s.ride.distance_mm = metres * 1000
+            ahead_bands(s, m, pin, mut frame[..])
+            assert gallery_hash(frame.view_of()) == if light { day } else { night }
+        }
+    }
+}
+
+test "the approach counts down to the foot and only the climb contributes gain" {
+    assert std.mem.size_of<Ahead>() <= 64
+    let pin = vana.climb.Pinned.new()
+    assert Ahead.prepare(pin, 0).is_none()
+    pin_road(mut pin)
     let s = Screen { ride: vana.ride.Summary { phase: .Recording }, battery: .Some(17) }
     let m = vana.climb.Metrics.new()
     m.gradient_tenths = .Some(74)
@@ -71,7 +99,7 @@ test "the approach counts down to the foot and only the climb contributes gain" 
         let theme = theme_for(light)
         assert pixels[285 * 240 + 80] == mix565(theme.warn, theme.bg, 8)
         assert pixels[285 * 240 + 180] == theme.warn
-        assert pixels[272 * 240 + 133] == theme.focus
+        assert pixels[276 * 240 + 133] == theme.text
         assert pixels[100 * 240 + 12] == theme.info
     }
     s.ride.distance_mm = 1_210_000
@@ -106,7 +134,7 @@ test "a pinned road keeps the same fields and profile as the Rust climb tree" {
     s.light = true
     s.notice = .Some(.AutoResume)
     let (_, capped) = ahead_frame(s, m, pin)
-    assert has_text(capped, "CLIMB") && has_text(capped, "12 km") && has_text(capped, "9.0")
+    assert has_text(capped, "CLIMB") && has_text(capped, "13 km") && has_text(capped, "10.0")
     assert has_text(capped, "AVG") && has_text(capped, "MAX") && has_text(capped, "450")
     assert has_text(capped, "AUTO RESUME") && !has_text(capped, "LOW BATTERY 15%")
 }

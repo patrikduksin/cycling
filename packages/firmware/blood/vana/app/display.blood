@@ -120,7 +120,9 @@ priv fn paint(app: App, readout: Readout, screen: vana.ui.Screen, content: Conte
                 .Power(prompt) => vana.ui.paint_power_prompt(prompt, screen.light, y, mut pixels),
                 .Standby => vana.ui.paint_standby(screen, y, mut pixels),
                 .Black => {},
-                .Ahead(ahead) => vana.ui.paint_ahead(screen, metrics, ahead, y, mut pixels),
+                .Ahead(ahead) => if app.terrain.road is .Some(road) {
+                    vana.ui.paint_ahead(screen, metrics, ahead, road.view().pin, y, mut pixels)
+                },
                 .Climb => vana.ui.paint_climb(screen, metrics, app.climbs, y, mut pixels),
                 .Map => {
                     if app.navigation is .Some(boxed) {

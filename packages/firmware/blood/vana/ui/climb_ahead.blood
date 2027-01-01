@@ -1,90 +1,29 @@
 namespace vana.ui
 
-/// One frame of the pinned climb. Each interval spans 10 pixels beside radar, 11 otherwise.
 @derive(Copy)
 pub struct Ahead {
-    priv steepest: Option<i16>,
-    priv left_m: u16,
-    priv gain_dm: u16,
-    priv average: Option<i16>,
-    priv length_m: u16,
-    priv rider_permille: u16,
-    priv heights: [u8; 21] = [0; 21],
-    priv zones: [u8; 20] = [0; 20],
+    priv odometer_mm: u64,
+    priv start_mm: u64,
+    priv top_mm: u64,
+    priv length_mm: u64,
+    priv gain_dm: u32,
+    priv average: Option<i32>,
+    priv steepest: Option<i32>,
 }
 
 @budget(max_heap_allocs: 0)
 pub fn Ahead.prepare(pin: vana.climb.Pinned, odometer_mm: u64) -> Option<Ahead> {
     let s = pin.span()?
     let summary = pin.summary()?
-    let end = if s.open { std.num.min(s.end_mm, s.top_mm) } else { s.top_mm }
-    let start = std.num.min(odometer_mm, s.foot_mm)
-    let length = end.saturating_sub(s.foot_mm)
-    let rider = if end == s.top_mm { pin.done_permille(odometer_mm) } else {
-        let ridden = std.num.min(length, odometer_mm.saturating_sub(s.foot_mm))
-        (ridden * 1000 / std.num.max(1, length)).to_u32()
-    }
-    let rise = pin.altitude_dm(end) - pin.altitude_dm(std.num.max(s.foot_mm, odometer_mm))
-    let a = Ahead {
-        steepest: summary.steepest_tenths.map { move g => std.num.clamp(g, -32768, 32767).to_i16() },
-        average: summary.grade_tenths().map { move g => std.num.clamp(g, -32768, 32767).to_i16() },
-        left_m: (end.saturating_sub(odometer_mm) / 1000).to_u16(),
-        gain_dm: if odometer_mm >= end { 0 } else { std.num.max(0, rise).to_u16() },
-        length_m: (length / 1000).to_u16(), rider_permille: rider.to_u16(),
-    }
-    let heights: [i32; 21] = [0; 21]
-    let low = std.i32.MAX
-    let high = std.i32.MIN
-    let distance = end.saturating_sub(start)
-    let steps = a.zones.len()
-    for i in 0..=steps {
-        let at = start + i * distance / steps
-        let dm = pin.altitude_dm(at)
-        heights[i] = dm
-        low = std.num.min(low, dm)
-        high = std.num.max(high, dm)
-        if i < steps { a.zones[i] = road_zone(pin.steepness(at + distance / (2 * steps))) }
-    }
-    let range = high - low
-    let span = std.num.max(200, range)
-    let floor = low - (span - range) / 4
-    for i in 0..=steps { a.heights[i] = ((heights[i] - floor) * 255 / span).to_u8() }
-    .Some(a)
+    let rise = pin.altitude_dm(s.top_mm) - pin.altitude_dm(std.num.max(s.foot_mm, odometer_mm))
+    .Some(.{
+        odometer_mm, start_mm: std.num.min(odometer_mm, s.foot_mm), top_mm: s.top_mm,
+        length_mm: summary.length_mm, gain_dm: std.num.max(0, rise).to_u32(),
+        average: summary.grade_tenths(), steepest: summary.steepest_tenths,
+    })
 }
 
-priv fn draw_ahead_chart(a: Ahead, g: GridLayout, top: u32, bottom: u32,
-                         theme: Theme, light: bool, band: Band, mut pixels: [u16]) {
-    if band_end(band) <= top || band.y >= bottom { return }
-    let width = g.right - g.x0
-    let rider = a.rider_permille.to_u32() * (width - 1) / 1000
-    let step = width / a.zones.len().to_u32()
-    let height = bottom - top - 16
-    let previous = bottom
-    let marker = bottom
-    for i in 0..a.zones.len() {
-        let color = zone_color(a.zones[i], theme, light)
-        let behind = mix565(color, theme.bg, 8)
-        let left = a.heights[i].to_u32()
-        let right = a.heights[i + 1].to_u32()
-        let count = if i + 1 == a.zones.len() { width - i.to_u32() * step } else { step }
-        let run = if i + 1 == a.zones.len() { count - 1 } else { count }
-        for j in 0u32..count {
-            let col = i.to_u32() * step + j
-            let rise = (left * (run - j) + right * j) * height / (255 * run)
-            let y = bottom - 8 - rise
-            if col == 0 { previous = y }
-            if col == rider { marker = y }
-            road_column(g.x0 + col, y, previous, bottom, if col < rider { behind } else { color },
-                        theme.text, band, mut pixels)
-            previous = y
-        }
-    }
-    let x = g.x0 + rider
-    fill_rect(band, mut pixels, x - 1, marker, x + 1, bottom, theme.text)
-    road_rider(x, marker, theme, band, mut pixels)
-}
-
-pub fn paint_ahead(screen: Screen, metrics: vana.climb.Metrics, ahead: Ahead,
+pub fn paint_ahead(screen: Screen, metrics: vana.climb.Metrics, ahead: Ahead, pin: vana.climb.Pinned,
                    y: u32, mut pixels: [u16]) needs { Text } {
     let theme = theme_for(screen.light)
     let .Some(band) = content_band(screen, theme, y, mut pixels) else { return }
@@ -92,12 +31,19 @@ pub fn paint_ahead(screen: Screen, metrics: vana.climb.Metrics, ahead: Ahead,
     climb_header(screen, metrics, g, theme, band, mut pixels)
     if band_end(band) <= 149 { return }
     if y < 210 {
-        road_fields(g, theme, band, mut pixels, "TO TOP KM", ride_km(ahead.left_m.to_u64() * 1000),
-                    "TO TOP M", fmt_gain(ahead.gain_dm.to_u32()))
+        road_fields(g, theme, band, mut pixels, "TO TOP KM", ride_km(ahead.top_mm.saturating_sub(ahead.odometer_mm)),
+                    "TO TOP M", fmt_gain(ahead.gain_dm))
     }
     if band_end(band) > PROFILE_TOP && y < CHART_TOP {
-        draw_road_stats(fmt_road_length(ahead.length_m.to_u64() * 1000), ahead.average.map { move g => g.to_i32() }, ahead.steepest.map { move g => g.to_i32() },
+        draw_road_stats(fmt_road_length(ahead.length_mm), ahead.average, ahead.steepest,
                         true, g, theme, band, mut pixels)
     }
-    draw_ahead_chart(ahead, g, CHART_TOP, road_bottom(screen), theme, screen.light, band, mut pixels)
+    let last = (g.right - g.x0 - 1).to_u64()
+    let distance = std.num.max(20_000, ahead.top_mm - ahead.start_mm)
+    let rider = std.num.min(last, (ahead.odometer_mm - ahead.start_mm) * last / distance)
+    draw_road(g, road_bottom(screen), rider, theme, band, mut pixels) { i, _ =>
+        let at = ahead.start_mm + i * distance / last
+        let c = vana.climb.Column { altitude_dm: pin.altitude_dm(at), steepness: pin.steepness(at) }
+        (c, at < ahead.odometer_mm)
+    }
 }

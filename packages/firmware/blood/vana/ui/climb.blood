@@ -50,31 +50,40 @@ priv fn road_column(x: u32, y: u32, previous: u32, bottom: u32, color: u16, ink:
 priv fn road_rider(x: u32, y: u32, theme: Theme, band: Band, mut pixels: [u16]) {
     let cx = (4 * x + 2).to_i32()
     let cy = (4 * y + 2).to_i32()
-    fill_disc(band, mut pixels, cx, cy, 25, theme.text)
-    fill_disc(band, mut pixels, cx, cy, 17, theme.focus)
+    fill_disc(band, mut pixels, cx, cy, 28, theme.bg)
+    fill_disc(band, mut pixels, cx, cy, 20, theme.text)
 }
 
-priv fn draw_road(climbs: vana.climb.Climbs, p: vana.climb.Profile, g: GridLayout, bottom: u32,
-                  theme: Theme, light: bool, band: Band, mut pixels: [u16]) {
-    let top = CHART_TOP
-    if band_end(band) <= top || band.y >= bottom { return }
-    if p.len < 2 { return }
-    let range = p.high_dm - p.low_dm
+priv fn draw_road(g: GridLayout, bottom: u32, rider: u64, theme: Theme, band: Band, mut pixels: [u16],
+                  sample: (u64, Option<vana.climb.Steepness>) -> (vana.climb.Column, bool)) {
+    if band_end(band) <= CHART_TOP || band.y >= bottom { return }
+    let chart = Band { y: band.y, rows: min_u32(band.rows, bottom - band.y) }
+    let width = (g.right - g.x0).to_u64()
+    // Rust scales the displayed columns. A summit between pixels can be higher.
+    let low = std.i32.MAX
+    let high = std.i32.MIN
+    for i in 0..width {
+        let dm = sample(i, .None).0.altitude_dm
+        low = std.num.min(low, dm)
+        high = std.num.max(high, dm)
+    }
+    let range = high - low
     let span = std.num.max(200, range)
-    let floor = p.low_dm - (span - range) / 4
-    let width = g.right - g.x0
+    let floor = low - (span - range) / 4
     let slope: Option<vana.climb.Steepness> = .None
     let previous = bottom
-    for i in 0u32..width {
-        let c = climbs.column(p, i.to_u64(), width.to_u64(), slope)
+    let marker = bottom
+    for i in 0..width {
+        let (c, behind) = sample(i, slope)
         slope = .Some(c.steepness)
-        let x = g.x0 + i
-        let y = bottom - 7 - (c.altitude_dm - floor).to_u32() * (bottom - top - 14) / span.to_u32()
-        let color = mix565(zone_color(road_zone(c.steepness), theme, light), theme.bg, 8)
-        road_column(x, y, if i == 0 { y } else { previous }, bottom, color, theme.text, band, mut pixels)
+        let y = bottom - 1 - (c.altitude_dm - floor).to_u32() * (bottom - CHART_TOP - 8) / span.to_u32()
+        let color = workout_zone(road_zone(c.steepness), theme)
+        if behind { color = mix565(color, theme.bg, 8) }
+        road_column(g.x0 + i.to_u32(), y, if i == 0 { y } else { previous }, bottom, color, theme.text, chart, mut pixels)
+        if i == rider { marker = y }
         previous = y
     }
-    road_rider(g.right - 1, previous, theme, band, mut pixels)
+    road_rider(g.x0 + rider.to_u32(), marker, theme, chart, mut pixels)
 }
 
 priv fn fmt_road_length(mm: u64) -> FmtBuf {
@@ -102,7 +111,7 @@ priv fn draw_road_stats(length: FmtBuf, average: Option<i32>, steepest: Option<i
     draw_text_raw(band, mut pixels, .Tag, g.x0, 219, width, .Left, theme.sub, if active { "CLIMB" } else { "LAST" })
     draw_buf(band, mut pixels, .Digits19, g.x0, 235, width, .Left, theme.text, length)
     draw_text_raw(band, mut pixels, .Tag, g.x0, 219, width + 1, .Center, theme.sub, "AVG")
-    draw_buf(band, mut pixels, .Digits19, g.x0, 235, width, .Center, theme.text, fmt_grade(average, true))
+    draw_buf(band, mut pixels, .Digits19, g.x0, 235, width + 1, .Center, theme.text, fmt_grade(average, true))
     draw_text_raw(band, mut pixels, .Tag, g.x0, 219, width, .Right, theme.sub, "MAX")
     draw_buf(band, mut pixels, .Digits19, g.x0, 235, width, .Right, theme.text, fmt_grade(steepest, true))
 }
@@ -172,8 +181,12 @@ pub fn paint_climb(screen: Screen, metrics: vana.climb.Metrics, climbs: vana.cli
     if band_end(band) <= PROFILE_TOP { return }
     let p = climbs.profile(screen.ride.distance_mm, active)
     if y < CHART_TOP {
-        let length = if active.is_some() || p.len > 1 { fmt_road_length(p.length_mm) } else { fmt_opt_u16(.None) }
+        let length = if active.is_some() || p.len > 0 { fmt_road_length(p.length_mm) } else { fmt_opt_u16(.None) }
         draw_road_stats(length, p.average_tenths, p.steepest_tenths, active.is_some(), g, theme, band, mut pixels)
     }
-    draw_road(climbs, p, g, road_bottom(screen), theme, screen.light, band, mut pixels)
+    if p.len < 2 { return }
+    let width = (g.right - g.x0).to_u64()
+    draw_road(g, road_bottom(screen), width - 1, theme, band, mut pixels) { i, prior =>
+        (climbs.column(p, i, width, prior), true)
+    }
 }

@@ -71,3 +71,42 @@ test "the road summary fits its narrowest column without losing the unit" {
     }
     assert buf_to_str(fmt_road_length(2_000_000)) == "2 km"
 }
+
+// Rust screens/gallery.rs ride() on the C606, with the five-metre samples
+// from screens/ride/climb/tests.rs hill(). Hash all 240 x 320 RGB565 words.
+priv fn climb_gallery(light: bool) -> Screen {
+    Screen { ride: .{ phase: .Recording, active_ms: 2_832_000 }, light, gps_fix: true,
+        battery: .Some(64), heart_bpm: .Some(142), cadence_rpm: .Some(88),
+        power_zone: .Some(5), heart_zone: .Some(1) }
+}
+
+test "C606 Climb matches Rust from empty through the first sample, climb and descent" {
+    let frames: [(u64, Option<i16>, u64, u64); 5] = [
+        (0, .None, 0x63b8dc83714b3d4c, 0x397c8e6ed7953b34),
+        (5, .None, 0x36a41854a70d5a35, 0x0a0e9da19751d6e1),
+        (500, .Some(0), 0x660540fc6447fbfe, 0x0c596e25033df10a),
+        (2500, .Some(105), 0x05ef22b0f3320f06, 0x2cf670adb4ad71cd),
+        (3500, .Some(-50), 0x76dd7e60045d6eed, 0x880a147e0b739410),
+    ]
+    let c = vana.climb.Climbs.new()
+    let m = vana.climb.Metrics.new()
+    m.power_3s_watts = .Some(232)
+    let frame = Vec.filled<u16>(76800, 0)
+    let distance = 0u64
+    for (metres, grade, night, day) in frames {
+        while distance < metres {
+            distance += 5
+            let x = distance.to_i32()
+            let z = if x < 1000 { 0 } else if x < 2000 { (x - 1000) * 7 / 10 }
+                else if x < 3000 { 700 + x - 2000 } else { 1700 - (x - 3000) / 2 }
+            c.add(1000, 5000, .Some(z))
+        }
+        m.gradient_tenths = grade
+        for light in [false, true] {
+            let s = climb_gallery(light)
+            s.ride.distance_mm = metres * 1000
+            climb_bands(s, m, c, mut frame[..])
+            assert gallery_hash(frame.view_of()) == if light { day } else { night }
+        }
+    }
+}

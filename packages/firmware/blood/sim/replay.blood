@@ -90,7 +90,7 @@ priv struct Snapshot {
     labels: Vec<Label>,
 }
 
-priv fn show(app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Capture
+priv fn show(mut app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Capture
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe }
     fails { std.sys.IoError, image.Error, vana.app.PanelError } {
     app.render(.Volatile)?
@@ -233,7 +233,7 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
         let through = if command == "BOOT" || at == now { now } else { at - 1 }
         for requested in pending {
             ticks(mut app, mut m, mut now, std.num.min(requested, through), injected)?
-            let _ = show(app, m, now, quiet)?
+            let _ = show(mut app, m, now, quiet)?
         }
         pending.clear()
         ticks(mut app, mut m, mut now, through, injected)?
@@ -323,10 +323,10 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
     let last: Option<Capture> = .None
     for requested in pending {
         ticks(mut app, mut m, mut now, requested, injected)?
-        last = .Some(show(app, m, now, quiet)?)
+        last = .Some(show(mut app, m, now, quiet)?)
     }
     if injected && (!Media.fired() || !Nor.fired()) { fail Bad { reason: "unused write fault at end of trace" } }
     if cut && !Config.fired() { fail Bad { reason: "unused settings fault at end of trace" } }
     if last is .Some(frame) { return frame }
-    show(app, m, now, quiet)?
+    show(mut app, m, now, quiet)?
 }

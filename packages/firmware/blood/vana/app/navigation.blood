@@ -3,12 +3,44 @@ namespace vana.app
 priv struct Navigation {
     priv trail: vana.ride.Trail,
     priv zoom: vana.ui.Zoom = vana.ui.Zoom.new(),
+    priv before: vana.ui.Zoom = vana.ui.Zoom.new(),
+    priv zoom_at: Option<u64> = .None,
+    priv speed: Option<u32> = .None,
     priv fed: Option<(f32, f32)> = .None,
+    priv last: Option<vana.ride.Pose> = .None,
+    priv revision: u64 = 0,
+    priv frame: vana.ui.MapFrame,
+    priv view: Option<vana.ui.MapView> = .None,
+    priv drawn: Option<(ViewKey, u64)> = .None,
 }
 
 pub fn App.enable_map(mut app: App) {
     if app.navigation.is_none() {
-        app.navigation = .Some(std.Box.new(Navigation { trail: vana.ride.Trail.new() }))
+        app.navigation = .Some(std.Box.new(Navigation {
+            trail: vana.ride.Trail.new(), frame: vana.ui.MapFrame.new(),
+        }))
+    }
+}
+
+// GGA can precede the RMC speed for the same fix. If Doppler data changes
+// the estimate, apply it to the scale before this fix, never twice.
+priv fn update_zoom(mut track: Navigation, p: vana.ride.Pose, motion: vana.ride.Motion, riding: bool) {
+    let here = (p.east, p.north)
+    let moved = track.fed != .Some(here)
+    if moved {
+        track.fed = .Some(here)
+        track.revision += 1
+        track.before = track.zoom
+        track.zoom_at = if riding { .Some(p.taken_ms) } else { .None }
+        track.speed = .None
+    }
+    if riding && track.zoom_at == .Some(p.taken_ms) && motion is .Measured(source, speed)
+        && (moved || source == .Gps) && track.speed != .Some(speed) {
+        track.zoom = track.before
+        track.zoom.observe(speed)
+        track.speed = .Some(speed)
+        if source == .Wheel { track.zoom_at = .None }
+        if !moved { track.revision += 1 }
     }
 }
 
@@ -20,16 +52,15 @@ priv fn observe_track(mut app: App, motion: vana.ride.Motion, mark: Option<vana.
         track[0].trail.reset()
         track[0].zoom = vana.ui.Zoom.new()
         track[0].fed = .None
+        track[0].last = .None
+        track[0].drawn = .None
+        track[0].view = .None
     }
     let pose = app.ride.pose()
     track[0].trail.observe(pose)
     if pose is .Some(p) {
-        let here = (p.east, p.north)
-        if track[0].fed != .Some(here) && motion is .Measured(_, speed)
-            && app.summary().phase == .Recording {
-            track[0].zoom.observe(speed)
-        }
-        track[0].fed = .Some(here)
+        update_zoom(mut track[0], p, motion, app.summary().phase == .Recording)
+        track[0].last = pose
     } else { track[0].fed = .None }
     app.navigation = .Some(move boxed)
 }
@@ -51,6 +82,7 @@ pub fn App.map_report(app: App) -> Option<MapReport> {
     let ahead_m: Option<u16> = if app.ride.pose() is .Some(p) {
         .Some(vana.ui.Projection.new(track.zoom, p, 0).ahead_m())
     } else { .None }
-    .Some(.{ crumbs: track.trail.crumbs().len(), streets: 0, ahead_m, guide: track.trail.guide(),
+    let streets = if app.terrain.road is .Some(road) { road.view().streets.segments().len() } else { 0u64 }
+    .Some(.{ crumbs: track.trail.crumbs().len(), streets, ahead_m, guide: track.trail.guide(),
              direct_m: back.map { move d => d.0 }, trail_m: back.map { move d => d.1 } })
 }

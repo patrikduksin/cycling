@@ -1,6 +1,6 @@
 namespace vana.ui
 
-priv const RADAR_WIDTH: u32 = 28
+pub const RADAR_WIDTH: u32 = 28
 priv const RADAR_TOP: u32 = 27
 priv const RADAR_ARROW_TOP: u32 = RADAR_TOP + 8
 priv const RADAR_TRACK_TOP: u32 = RADAR_TOP + 22

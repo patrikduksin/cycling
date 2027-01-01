@@ -40,15 +40,16 @@ priv fn tiles_under(h: Header, corners: [(i32, i32); 4], mut keys: [TileKey; 16]
     let south = h.south.to_i64() * 10
     let west = h.west.to_i64() * 10
     let side = h.tile.to_i64() * 10
-    if side == 0 || b.south < south || b.west < west { return .None }
-    let first = (b.south - south) / side
-    let last = (b.north - south) / side
-    let left = (b.west - west) / side
-    let right = (b.east - west) / side
-    // Bound the search and both factors of every cross product, even for
-    // malformed views and the largest supported grid spacing.
-    if last >= h.rows.to_i64() || right >= h.cols.to_i64()
-        || last - first >= MAP_TILES.to_i64() || right - left >= MAP_TILES.to_i64() { return .None }
+    // Clip the tile scan, not the rotated view. A pack edge can cross the
+    // screen while the rider and some visible roads are still inside.
+    let span = side * MAP_TILES.to_i64()
+    if side == 0 || b.north - b.south >= span || b.east - b.west >= span
+        || b.north < south || b.east < west { return .None }
+    let first = std.num.max(0i64, (b.south - south) / side)
+    let last = std.num.min(h.rows.to_i64() - 1, (b.north - south) / side)
+    let left = std.num.max(0i64, (b.west - west) / side)
+    let right = std.num.min(h.cols.to_i64() - 1, (b.east - west) / side)
+    if first > last || left > right { return .None }
     let turn = cross(corners[0], corners[1], corners[2].0.to_i64(), corners[2].1.to_i64())
     if turn == 0 { return .None }
     let count: u64 = 0

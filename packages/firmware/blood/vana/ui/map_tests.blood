@@ -108,7 +108,7 @@ test "north and start point left when riding east and up without a heading" {
     assert has_text(arrived, "AT START") && !has_text(arrived, "TO START")
 }
 
-test "losing GPS drops the previous map and guidance but keeps wheel speed and storage faults" {
+test "without a previous view GPS loss still shows wheel speed and storage faults" {
     let s = sample_recording(.Fault, false, false)
     s.motion = .Measured(.Wheel, 5000)
     s.radar = .Some(radar_clear())
@@ -116,7 +116,7 @@ test "losing GPS drops the previous map and guidance but keeps wheel speed and s
     let frame = MapFrame.new()
     frame.line((28, 24), (239, 287), .Course)
     let (lost, labels) = capture_map(s, frame, .None)
-    assert has_text(labels, "NO GPS YET") && has_text(labels, "MAP STARTS WITH GPS")
+    assert has_text(labels, "GPS LOST") && has_text(labels, "WAITING FOR FIX")
     assert has_text(labels, "STORAGE FAULT") && has_text(labels, "18.0")
     assert !has_text(labels, "TO START") && !has_text(labels, "N") && !has_text(labels, "100 M")
     assert lost[222 * 240 + 134] == DARK.bg && lost[100 * 240 + 12] == DARK.info

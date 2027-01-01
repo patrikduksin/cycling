@@ -72,7 +72,7 @@ test "streets follow the complete shape and town keeps residential streets and c
     }
 }
 
-test "a rotated view excludes the corners of its bounding box and rejects partial pack coverage" {
+test "a rotated view excludes distant corners and clips its tile scan at the pack edge" {
     let h = GRID
     h.rows = 3
     h.cols = 3
@@ -84,8 +84,13 @@ test "a rotated view excludes the corners of its bounding box and rejects partia
         assert count == 5 && keys[0] == TileKey { row: 1, col: 1 }
         for key in keys[..count] { assert key.row == 1 || key.col == 1 }
     }
-    assert tiles_under(h, rectangle(-1, 200, 1500, 2000), mut keys).is_none()
-    assert tiles_under(h, rectangle(0, 0, 3000, 2000), mut keys).is_none()
+    let assert .Some((_, partial)) = tiles_under(h, rectangle(-1, 200, 1500, 1900), mut keys)
+    assert partial == 4
+    let assert .Some((_, all)) = tiles_under(h, rectangle(-500, -500, 3000, 3500), mut keys)
+    assert all == 9
+    for key in keys[..all] { assert key.row < 3 && key.col < 3 }
+    assert tiles_under(h, rectangle(-4000, 0, -1000, 2000), mut keys).is_none()
+    assert tiles_under(h, rectangle(3000, 0, 4500, 2000), mut keys).is_none()
     assert tiles_under(h, rectangle(std.i32.MIN, 0, std.i32.MAX, 1), mut keys).is_none()
 }
 

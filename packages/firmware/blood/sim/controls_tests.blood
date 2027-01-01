@@ -84,6 +84,8 @@ test "route and workout pages share controls and the recorder" {
         assert route.progress_m == 100 && route.cue == .Right && route.target_m == 100
         assert app.training().position == 1 && app.summary().laps == 1
         assert app.pass(600, .Button(.Move))? == .None
+        assert app.page() == .Map
+        assert app.pass(650, .Button(.Move))? == .None
         assert app.page() == .Workout
         assert app.pass(700, .Button(.Act))? == .Some(.Pause)
         assert app.page() == .Main && app.training().status == .Paused

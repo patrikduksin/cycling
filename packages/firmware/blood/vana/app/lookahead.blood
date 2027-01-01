@@ -16,6 +16,7 @@ pub enum MapError {
 }
 
 priv struct Terrain {
+    priv changes: u64 = 0,
     priv issue: Option<MapError> = .None,
     priv recheck: Option<u64> = .None,
     priv road: Option<std.Box<Lookahead>> = .None,
@@ -24,6 +25,8 @@ priv struct Terrain {
 priv struct Lookahead {
     priv pack: vana.card.TerrainPack,
     priv engine: vana.terrain.Engine,
+    priv streets: vana.terrain.Roads,
+    priv requested: Option<ViewKey> = .None,
     priv forecast: vana.climb.Forecast = vana.climb.Forecast.new(),
     priv pin: vana.climb.Pinned = vana.climb.Pinned.new(),
     priv status: vana.terrain.Status = .Working,
@@ -36,7 +39,9 @@ priv fn open_road(move pack: vana.card.TerrainPack) -> std.Box<Lookahead> needs 
     pack.read_exact(0, mut sector) catch { err => fail .Card(err) }
     let h = vana.terrain.Header.parse(sector) catch { err => fail .Header(err) }
     if h.total.to_u64() != pack.len() { fail .Length }
-    std.Box.new(Lookahead { pack: move pack, engine: vana.terrain.Engine.new(h, MAP_ARENA) })
+    std.Box.new(Lookahead {
+        pack: move pack, engine: vana.terrain.Engine.new(h, MAP_ARENA), streets: vana.terrain.Roads.new(),
+    })
 }
 
 priv fn check_pack(mut t: Terrain, now: u64) needs { vana.card.Blocks } {
@@ -55,7 +60,7 @@ priv fn check_pack(mut t: Terrain, now: u64) needs { vana.card.Blocks } {
 }
 
 priv fn Lookahead.step(mut map: Lookahead, fix: Option<(u64, vana.sensors.Position)>, now: u64,
-                       ride: vana.ride.Summary) needs { vana.card.Blocks } {
+                       ride: vana.ride.Summary) -> bool needs { vana.card.Blocks } {
     if fix is .Some((at, here)) {
         map.last_fix = .Some(now)
         map.engine.fix(.{ lat: here.lat_e7 / 10, lon: here.lon_e7 / 10 }, at)
@@ -64,10 +69,13 @@ priv fn Lookahead.step(mut map: Lookahead, fix: Option<(u64, vana.sensors.Positi
         map.engine.lost()
     }
     map.status = provide { PackSource(map.pack) } { map.engine.step() }
+    let changed = if map.requested.is_some() && fix.is_none() && map.status != .NoPack {
+        false
+    } else { map.streets.refresh(mut map.engine) }
     if map.status == .NoPack {
         map.forecast.forget()
         map.pin.reset()
-        return
+        return changed
     }
     let (behind_m, confidence): (f32, u8) = if map.engine.published() is .Some((_, p)) {
         (p.behind_m, p.confidence)
@@ -76,15 +84,21 @@ priv fn Lookahead.step(mut map: Lookahead, fix: Option<(u64, vana.sensors.Positi
                                     behind_m, confidence)
     if ride.phase == .Home || ride.phase == .Done { map.pin.reset() }
     else { map.pin.follow(map.forecast, fresh, ride.distance_mm) }
+    changed
 }
 
 /// The recorder and USB transfers take priority. The outer loop calls this
 /// at most once between input polls and never from the display renderer.
 pub fn App.look_ahead(mut app: App, now: u64) needs { vana.card.Blocks } {
-    if app.terrain.recheck is .Some(at) && now >= at { check_pack(mut app.terrain, now); return }
+    if app.terrain.recheck is .Some(at) && now >= at {
+        check_pack(mut app.terrain, now)
+        app.terrain.changes += 1
+        return
+    }
     let .Some(boxed) = app.terrain.road.take() else { return }
     let maps = boxed.view_of_mut()
-    maps[0].step(app.sensors.timed_position(now), now, app.summary())
+    request_streets(mut maps[0], app)
+    if maps[0].step(app.sensors.timed_position(now), now, app.summary()) { app.terrain.changes += 1 }
     app.terrain.road = .Some(move boxed)
 }
 

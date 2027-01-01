@@ -2,6 +2,7 @@ namespace vana.ui
 
 @derive(Copy)
 pub struct MapView {
+    pub live: bool = true,
     pub rider: (i32, i32),
     pub start: Option<(i32, i32)>,
     /// Scale width in pixels (up to 90) and the metres it represents.
@@ -32,12 +33,17 @@ pub fn paint_map(screen: Screen, frame: MapFrame, view: Option<MapView>,
             let ground = Band { y: top, rows: bottom - top }
             let offset = ((top - y) * WIDTH).to_u64()
             paint_ground(frame, left, screen.light, theme, ground, mut pixels[offset..])
-            map_markers(map, left, theme, ground, mut pixels[offset..])
             if y < 70 { map_north(map.guide, theme, band, mut pixels) }
-            if band_end(band) > 244 { map_return(map, left, theme, band, mut pixels) }
+            if map.live {
+                map_markers(map, left, theme, ground, mut pixels[offset..])
+                if band_end(band) > 244 { map_return(map, left, theme, band, mut pixels) }
+            } else if band_end(band) > 244 {
+                fill_rounded(band, mut pixels, left + 6, 244, 234, 283, 10, theme.bg)
+                draw_text_raw(band, mut pixels, .Label, left, 255, WIDTH - left, .Center, theme.warn, "GPS LOST")
+            }
         } else {
-            draw_text_raw(band, mut pixels, .Heading, left, 136, WIDTH - left, .Center, theme.text, "NO GPS YET")
-            draw_text_raw(band, mut pixels, .Tag, left, 164, WIDTH - left, .Center, theme.sub, "MAP STARTS WITH GPS")
+            draw_text_raw(band, mut pixels, .Heading, left, 136, WIDTH - left, .Center, theme.text, "GPS LOST")
+            draw_text_raw(band, mut pixels, .Tag, left, 164, WIDTH - left, .Center, theme.sub, "WAITING FOR FIX")
         }
         if left > 0 {
             fill_rect(band, mut pixels, 0, MAP_TOP, left, NEWS_TOP, theme.bg)

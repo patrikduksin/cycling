@@ -66,14 +66,17 @@ fi
 if $firmware; then
     nix develop .#blood-s3 -c bash -ec '
         cd packages/firmware/blood
-        ./build --out "$1/dev"
-        ./build --release --out "$1/release"
-        ./build --ride --out "$1/ride-dev"
-        ./build --ride --release --out "$1/ride-release"
+        for profile in dev release; do
+            flags=()
+            if [[ $profile == release ]]; then flags=(--release); fi
+            ./build "${flags[@]}" --out "$1/$profile"
+            ./build "${flags[@]}" --ride --out "$1/ride-$profile"
+            ./build "${flags[@]}" --ride --sensors --out "$1/sensors-$profile"
+        done
     ' bash "$work"
     nix develop -c bash -ec '
         unset CYCLING_DEVICE_HOST
-        for profile in dev release ride-dev ride-release; do
+        for profile in {,ride-,sensors-}{dev,release}; do
             cargo dev stack-frames --blood "$1/$profile/c606-firmware.elf"
         done
     ' bash "$work"

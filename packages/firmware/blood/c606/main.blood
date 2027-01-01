@@ -37,7 +37,7 @@ priv struct Device {
 @inline(never)
 priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
     needs { vana.app.Storage } {
-    if device.transfer.active() && (event is .Button(_) || event is .Contact(_)) { return }
+    if (device.transfer.active() || device.phone.active()) && (event is .Button(_) || event is .Contact(_)) { return }
     let existing = device.app.error()
     let before = device.app.summary().phase
     let sheet = device.app.sheet_view()
@@ -103,7 +103,7 @@ pub fn run(back: u8, next: u8, act: u8) -> u32 {
 priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap) -> u32 needs { Board, Ble, Phone, Wifi, Datagram, Sdmmc } {
     let packets: u32 = if slots == 0 { 0 } else { 16 }
     let intent = provide { IntentLog } { vana.intent.scan() }
-    let writable = Board.sensors() && intent == .Clear && Board.flash_writable() == 1
+    let writable = Board.ride() && intent == .Clear && Board.flash_writable() == 1
     provide { vana.app.Ram(slots), Data(writable), vana.app.Backed, Panel, vana.panel.Driver, vana.app.Snapshot(capture),
               Configuration, TouchPort, Card, vana.card.Emmc, Observer, Central, NimBLE, vana.phone.Buffered(packets),
               vana.app.Protected(intent), WifiStation, TimeServer, vana.ui.Text.Silent } {
@@ -129,7 +129,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
         }
         device.app.configure(settings)
         if Board.largest() >= 256 * 1024 { device.app.enable_map() }
-        if Board.sensors() {
+        if Board.ride() {
             device.link.enable_ride_sensors()
             if (try device.app.prepare_ride(vana.card.Access.writable(), Board.largest())).is_err() { return 1 }
             if (try device.app.prepare_internal(writable)).is_err() { return 1 }
@@ -154,7 +154,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
                 if device.buttons.role(id) is .Some(action) { drive(mut device, now, .Button(action)) }
             }
             drive(mut device, now, .Tick)
-            if Board.sensors() && !device.transfer.active() { device.app.look_ahead(now) }
+            if !device.transfer.active() && !device.phone.active() { device.app.look_ahead(now) }
             let after_input = uptime_us() / 1000
             if writable && !occupied(device) { flush_settings(mut device, after_input) }
             pump_phone(mut device, after_input)

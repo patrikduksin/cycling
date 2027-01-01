@@ -4,6 +4,7 @@ priv extern service Board {
     fn timer_us() -> i64 = "esp_timer_get_time"
     fn wait(ms: u32) = "board_wait"
     fn slot() -> u32 = "board_slot"
+    fn ride() -> bool = "board_ride"
     fn sensors() -> bool = "board_ble_sensors"
     fn revision(mut out: [u8]) -> u32 = "board_revision"
     fn fitted(mut out: [u8]) -> u32 = "board_fitted"

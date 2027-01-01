@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -7,6 +8,7 @@
 uint32_t board_open(void);
 void board_wait(uint32_t ms);
 uint32_t board_slot(void);
+bool board_ride(void);
 uint32_t board_revision(uint8_t *out, size_t capacity);
 uint32_t board_fitted(uint8_t *out, size_t capacity);
 uint32_t board_product(uint8_t *out, size_t capacity, uint16_t *fit_id);

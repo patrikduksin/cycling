@@ -8,7 +8,8 @@ priv fn info() -> str needs { Board } {
         std.text.from_utf8_slice(bytes[0..n]) ?? "invalid"
     } else { "unknown" }
     let role = if Board.sensors() { "sensors" } else { "phone" }
-    "slot=$slot commit=$rev runtime=blood ble=$role"
+    let mode = if Board.ride() { "ride" } else { "bench" }
+    "slot=$slot commit=$rev runtime=blood ble=$role mode=$mode"
 }
 
 priv fn status() -> str needs { Board } {
@@ -222,7 +223,14 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         _ if text == "WIFI" || std.text.starts_with(text, "WIFI ") => wifi_command(mut device, now, text),
         "VOLUME TRANSFER" if device.phone.active() => .{ status: "BUSY", data: "phone active" },
         _ if std.text.starts_with(text, "BLE ") => ble_command(mut device, text, now),
-        _ if std.text.starts_with(text, "PHONE ") => phone_command(mut device, uptime_us() / 1000, text),
+        _ if std.text.starts_with(text, "PHONE ") => {
+            let active = device.phone.active()
+            let reply = phone_command(mut device, uptime_us() / 1000, text)
+            if !active && device.phone.active() {
+                let _ = device.app.input(now, .Contact(.Invalid))
+            }
+            reply
+        },
         "SETTINGS" | "SETTINGS SAVE" | "OPTION" | "POWER STATUS" | "POWER SLEEP" | "POWER WAKE" => setting(mut device, now, text),
         _ if text.starts_with("BRIGHTNESS ") || text.starts_with("IDLE ")
             || text.starts_with("SOUND ") || text.starts_with("OPTION ") => setting(mut device, now, text),
@@ -244,6 +252,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         _ if std.text.starts_with(text, "EXPORT ") => export(device.app, text),
         _ if std.text.starts_with(text, "HARNESS ") => device.harness.command(now, text),
         _ if std.text.starts_with(text, "VANA ") => {
+            if device.phone.active() { return .{ status: "BUSY", data: "phone active" } }
             let payload = std.text.strip_prefix(text, "VANA ") ?? ""
             if (try std.text.strip_prefix(payload, "NMEA ")) is .Ok(sentence) {
                 let before = device.app.sentences()

@@ -75,19 +75,21 @@ extern const char c606_fitted[];
     return header.encode()
 
 
-def configure(out, device, csv, role):
+def configure(out, device, csv, ride, sensors):
     build = device["build"]
     flash = build["flash"]
     revision = subprocess.check_output(
         ["git", "describe", "--always", "--dirty", "--abbrev=12", "--match="], cwd=ROOT, text=True,
     ).strip()
-    # Link this one constant directly. Changing the revision in a component
-    # archive would rerun IDF's linker script generator on the first dirty edit.
-    constants = f'const char c606_revision[] = "{revision}";\n'
+    # Link these constants directly to avoid regenerating IDF's linker script.
+    constants = '#include "board.h"\n'
+    constants += f'bool board_ride(void) {{ return {json.dumps(ride)}; }}\n'
+    constants += f'const char c606_revision[] = "{revision}";\n'
     constants += f'const char c606_fitted[] = {json.dumps(fitted(device))};\n'
     update(out / "revision.c", constants.encode())
     update(out / "manifest.h", manifest_header(device))
     update(out / "partitions.csv", csv.encode())
+    role = "ride" if sensors else "phone"
     defaults = (PROJECT / "sdkconfig.defaults").read_text() + (PROJECT / f"sdkconfig.{role}").read_text() + f"""
 CONFIG_ESPTOOLPY_FLASHSIZE_{flash['size']}=y
 CONFIG_ESPTOOLPY_FLASHMODE_{flash['mode'].upper()}=y
@@ -143,15 +145,16 @@ def compile_blood(out, profile, target):
         update(out / name, (stage / name).read_bytes())
 
 
-def build(profile, snapshot, role):
-    out = ROOT.parents[2] / ".local/blood" / (profile if role == "phone" else f"{role}-{profile}")
+def build(profile, snapshot, ride, sensors):
+    prefix = "sensors-" if sensors else "ride-" if ride else ""
+    out = ROOT.parents[2] / ".local/blood" / (prefix + profile)
     out.mkdir(parents=True, exist_ok=True)
     with (out.parent / "lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        build_locked(out, profile, snapshot, role)
+        build_locked(out, profile, snapshot, ride, sensors)
 
 
-def build_locked(out, profile, snapshot, role):
+def build_locked(out, profile, snapshot, ride, sensors):
     started = time.monotonic()
     device = tomllib.loads(MANIFEST.read_text())
     chip = device["build"]["chip"]
@@ -159,7 +162,7 @@ def build_locked(out, profile, snapshot, role):
     cap, csv = layout(device)
     compile_blood(out, profile, "xtensa-" + chip)
     compiled = time.monotonic()
-    configure(out, device, csv, role)
+    configure(out, device, csv, ride, sensors)
     product = device["build"]["package"]
     binary = out / (product + ".bin")
     # IDF declares the stamp as Ninja's output, so a deleted image alone
@@ -197,13 +200,16 @@ def build_locked(out, profile, snapshot, role):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", action="store_true")
-    parser.add_argument("--ride", action="store_true", help="enable card recording, boot recovery and public ride sensors in place of phone sync")
+    parser.add_argument("--ride", action="store_true", help="enable boot recovery and persistent recording with phone sync")
+    parser.add_argument("--sensors", action="store_true", help="use public BLE sensors instead of phone sync (requires --ride)")
     parser.add_argument("--out", type=Path, help="copy the checked image, ELF and map into a new directory")
     args = parser.parse_args()
+    if args.sensors and not args.ride:
+        parser.error("--sensors requires --ride")
     profile = "release" if args.release else "dev"
     if "ESP_CLANG" not in os.environ:
         sys.exit("Run in nix develop .#blood-s3")
     try:
-        build(profile, args.out, "ride" if args.ride else "phone")
+        build(profile, args.out, args.ride, args.sensors)
     except subprocess.CalledProcessError as error:
         sys.exit(error.returncode)

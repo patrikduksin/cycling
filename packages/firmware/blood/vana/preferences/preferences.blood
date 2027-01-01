@@ -17,6 +17,7 @@ pub struct Settings {
     pub ftp_watts: u16 = 215,
     pub lthr_bpm: u16 = 185,
     pub sounds: bool = true,
+    pub alerts: vana.alerts.Settings = vana.alerts.Settings {},
     pub wheel_mm: u16 = 2136,
     pub wheel_set: bool = false,
     pub manual: bool = false,
@@ -114,6 +115,7 @@ priv fn decode(p: [u8]) -> Settings {
     result.zone = zone
     result.auto_pause = (o[0] & 1) != 0
     result.sounds = (o[0] & 2) != 0
+    result.alerts = vana.alerts.Settings.decode(o[2..11]) ?? vana.alerts.Settings {}
     let mm = std.bytes.load_u16_le(o, 14)
     result.wheel_set = mm != 0
     if result.wheel_set { result.wheel_mm = mm }

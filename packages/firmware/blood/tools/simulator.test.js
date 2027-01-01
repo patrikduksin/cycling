@@ -64,6 +64,25 @@ test('settings preserve the old record on a cut commit and the new record on a l
   }
 })
 
+test('rider alerts use saved bands, fresh samples, hold time and priority', async () => {
+  const rows = await replay('alerts')
+  expect(rows[0].options.alerts).toMatchObject({ heart_high_bpm: 155, power_high_w: 300, fuel_every_min: 20 })
+  expect(rows.map(r => [r.at_ms, r.alert, r.sound.state, r.sound.pattern])).toEqual([
+    [10000, null, 'Elapsed', 10],
+    [10020, { HeartHigh: { 0: 167 } }, 'Submitted', 10],
+    [13020, { PowerHigh: { 0: 315 } }, 'Submitted', 10],
+    [15100, null, 'Elapsed', 10],
+    [19010, 'Remind', 'Submitted', 0],
+    [20100, null, 'Submitted', 10],
+  ])
+  for (const [i, text] of [[1, 'HR HIGH 167'], [2, 'POWER HIGH 315W'], [4, 'Still paused']]) {
+    expect(rows[i].labels.filter(label => label.text === text)).toHaveLength(1)
+  }
+  for (const input of ['HR_LOW 251', 'CADENCE_LOW 201', 'FUEL 25', 'POWER_HIGH 2001', 'HR_LOW 160\n1 OPTION HR_HIGH 155']) {
+    expect(fromStdin(`0 OPTION ${input}\n`).exitCode).toBe(2)
+  }
+})
+
 test('wireless replay exercises the production clients and never prints credentials', async () => {
   const wifi = await replay('wifi')
   expect(wifi.map(r => r.wifi.link)).toEqual([

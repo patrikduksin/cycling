@@ -26,6 +26,7 @@ pub enum Event {
     Light(bool),
     Automatic(bool),
     Sounds(bool),
+    AlertSettings(vana.alerts.Settings),
     Clock(u64),
     Tick,
 }
@@ -56,6 +57,9 @@ pub struct App {
     priv zone: vana.clock.Zone = .Chile,
     priv automatic: bool = false,
     priv sounds: bool = true,
+    priv limits: vana.alerts.Settings = vana.alerts.Settings {},
+    priv alerts: vana.alerts.State = vana.alerts.State.new(),
+    priv notice: Option<(u64, vana.alerts.Alert)> = .None,
     priv edits: vana.preferences.Changes = vana.preferences.Changes {},
     priv light: bool = false,
     priv page: Page = .Main,
@@ -244,6 +248,10 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
             app.sounds = on
             app.edits.sounds = .Some(on)
         },
+        .AlertSettings(limits) => if limits.valid() && app.limits != limits {
+            app.limits = limits
+            app.edits.alerts = .Some(limits)
+        },
         .Clock(ms) => set_clock(mut app, now, ms),
         .Tick => {},
     }
@@ -302,5 +310,6 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     app.ride = next
     follow(mut app, mark)
     app.battery.tick(app.last_ms, app.ride.summary().phase, app.training)
+    update_alerts(mut app, mark)
     recorded
 }

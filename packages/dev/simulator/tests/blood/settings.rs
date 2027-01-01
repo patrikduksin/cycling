@@ -183,4 +183,27 @@ fn settings_journal() {
     Store::new(&mut rust).save(after).unwrap();
     check_saved(&mut blood, after, 3);
     assert!(blood.sectors == rust.sectors, "updated journal differs");
+
+    let (mut record, _) = decode_preferences(after.app.bytes());
+    let mut limits = alerts::Settings::decode(&record.options.alerts).unwrap();
+    limits.heart_high_bpm = 165;
+    limits.power_low_w = 124;
+    limits.cadence_low_rpm = 64;
+    limits.fuel_every_min = 45;
+    record.options.alerts = limits.encode();
+    let changed = Settings {
+        app: app(&record),
+        ..after
+    };
+    let trace = "\
+0 OPTION HR_HIGH 165
+1 OPTION POWER_LOW 124
+2 OPTION CADENCE_LOW 64
+3 OPTION FUEL 45
+4 SETTINGS SAVE
+";
+    let mut blood = blood_save(Some(&blood), trace);
+    Store::new(&mut rust).save(changed).unwrap();
+    check_saved(&mut blood, changed, 4);
+    assert!(blood.sectors == rust.sectors, "alert settings differ");
 }

@@ -13,6 +13,7 @@ pub struct Screen {
     pub battery: Option<u8> = .None,
     pub charge_step: Option<u8> = .None,
     pub battery_news: Option<vana.battery.News> = .None,
+    pub alert: Option<vana.alerts.Alert> = .None,
     pub storage: Storage = .Ready,
     pub sign: Option<vana.course.Sign> = .None,
     pub detail: bool = false,

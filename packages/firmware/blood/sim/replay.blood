@@ -13,6 +13,7 @@ priv struct Snapshot {
     wifi: vana.wifi.Connection,
     ble_sensor: str,
     sound: vana.sound.Snapshot,
+    alert: Option<vana.alerts.Alert>,
     course_m: u32,
     course_total_m: u32,
     workout_step: u8,
@@ -57,6 +58,7 @@ priv fn show(app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Capture
         page: vana.app.page_name(app.page()), backlight: app.brightness(),
         standby: app.standby(), options: app.options(), settings_source: m.source, save: m.saved,
         wifi: m.wifi.status(), ble_sensor: m.ble.sensor_state(), sound: m.link.sound.snapshot(),
+        alert: app.alert(),
         course_m: course.progress_m, course_total_m: course.total_m,
         workout_step: workout.position, workout_steps: workout.steps,
         workout_name: workout.name.as_str(),
@@ -226,7 +228,7 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
                 advance(mut app, now, .Tick, injected)?
             },
             _ => {
-                let .Some(event) = vana.app.event(command) else {
+                let .Some(event) = app.parse_event(command) else {
                     fail Bad { reason: "line $number: invalid event '$command'" }
                 }
                 advance(mut app, now, event, injected)?

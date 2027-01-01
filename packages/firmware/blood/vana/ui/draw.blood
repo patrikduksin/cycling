@@ -476,8 +476,14 @@ priv fn content_band(screen: Screen, theme: Theme, y: u32, mut pixels: [u16]) ->
     if y >= HEIGHT || pixels.len() < WIDTH.to_u64() { return .None }
     let rows = std.num.min(pixels.len() / WIDTH.to_u64(), (HEIGHT - y).to_u64())
     let band = Band { y, rows: rows.to_u32() }
-    if screen.battery_news is .Some(news) && band_end(band) > NEWS_TOP {
-        draw_news(news, theme, screen.light, band, mut pixels)
+    let toast = screen.alert.is_some() && screen.alert != .Some(.Remind)
+        && screen.storage != .Full && screen.storage != .Fault
+    if band_end(band) > NEWS_TOP && (screen.battery_news.is_some() || toast) {
+        if screen.battery_news is .Some(news) {
+            draw_news(news, theme, screen.light, band, mut pixels)
+        } else if screen.alert is .Some(alert) {
+            draw_alert(alert, theme, screen.light, band, mut pixels)
+        }
         if y >= NEWS_TOP { return .None }
         band.rows = NEWS_TOP - y
     }

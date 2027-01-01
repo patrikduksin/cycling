@@ -300,7 +300,7 @@ priv fn paint_paused(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]
     draw_pause_icon(band, mut pixels, 120, 48, theme.on_tone)
 
     let auto = screen.ride.phase == .AutoPaused
-    let title = if auto { "Auto paused" } else { "Paused" }
+    let title = if auto { "Auto paused" } else if screen.alert == .Some(.Remind) { "Still paused" } else { "Paused" }
     draw_text_raw(band, mut pixels, .Heading, 10, 77, 220, .Center, theme.text, title)
     if auto {
         draw_text_raw(band, mut pixels, .Label, 10, 102, 220, .Center, theme.sub, "Ride to resume")

@@ -1,0 +1,48 @@
+namespace vana.app
+
+pub fn App.parse_event(app: App, command: str) -> Option<Event> {
+    if !command.starts_with("OPTION ") { return event(command) }
+    let pair = std.text.split_once(command[7..], " ") ?? return .None
+    let value = pair.after
+    match pair.before {
+        "AUTO_PAUSE" => return .Some(.Automatic(flag(value)?)),
+        "SOUNDS" => return .Some(.Sounds(flag(value)?)),
+        "THEME" => return match value { "DAY" => .Some(.Light(true)), "NIGHT" => .Some(.Light(false)), _ => .None },
+        "BRIGHTNESS" => {
+            let percent = std.num.parse_u8(value) ?? return .None
+            if !valid_brightness(percent) || percent % 10 != 0 { return .None }
+            return .Some(.Brightness(percent))
+        },
+        "ZONE" => return .Some(.Zone(vana.clock.Zone.parse(value)?)),
+        "WHEEL" => {
+            let mm = std.num.parse_u16(value) ?? return .None
+            if !vana.preferences.wheel_size(mm.to_u64()) { return .None }
+            return .Some(.WheelSize(mm))
+        },
+        _ => {},
+    }
+    let limits = app.limits
+    match pair.before {
+        "HR_LOW" => limits.heart_low_bpm = std.num.parse_u8(value) ?? return .None,
+        "HR_HIGH" => limits.heart_high_bpm = std.num.parse_u8(value) ?? return .None,
+        "POWER_LOW" => limits.power_low_w = std.num.parse_u16(value) ?? return .None,
+        "POWER_HIGH" => limits.power_high_w = std.num.parse_u16(value) ?? return .None,
+        "CADENCE_LOW" => limits.cadence_low_rpm = std.num.parse_u8(value) ?? return .None,
+        "FUEL" => limits.fuel_every_min = std.num.parse_u8(value) ?? return .None,
+        _ => return .None,
+    }
+    if !limits.valid() { return .None }
+    .Some(.AlertSettings(limits))
+}
+
+priv fn flag(text: str) -> Option<bool> {
+    match text { "ON" => .Some(true), "OFF" => .Some(false), _ => .None }
+}
+
+pub fn App.option_report(app: App) -> str {
+    let a = app.limits
+    let theme = if app.light { "day" } else { "night" }
+    let sounds = if app.sounds { "on" } else { "off" }
+    let auto = if app.automatic { "on" } else { "off" }
+    "auto_pause=$auto sounds=$sounds wheel=${app.wheel_mm} hr_low=${a.heart_low_bpm} hr_high=${a.heart_high_bpm} power_low=${a.power_low_w} power_high=${a.power_high_w} cadence_low=${a.cadence_low_rpm} fuel=${a.fuel_every_min} theme=$theme brightness=${app.configured_brightness()} zone=${app.zone.label()} edited=${app.edited()}"
+}

@@ -7,6 +7,7 @@ priv const HIGH: u8 = 10
 @derive(Copy, Eq)
 priv enum Cue {
     Start, Lap, Pause, Resume, Saved, Countdown, Step, LowBattery,
+    Fuel, Band, StillPaused,
     OffCourse, OnCourse, TurnSoon(u64), TurnNow(u64), Arrived,
 }
 
@@ -18,7 +19,9 @@ priv fn Cue.play(cue: Cue, mut sound: vana.sound.Player, now: u64) {
         .Resume | .TurnNow(_) => sound.start([HIGH], now, true),
         .Saved => sound.start([LOW, MIDDLE, HIGH], now, true),
         .Countdown => sound.start([LOW], now, true),
-        .Step => sound.start([HIGH, HIGH], now, true),
+        .Step | .Band => sound.start([HIGH, HIGH], now, true),
+        .Fuel => sound.start([MIDDLE, MIDDLE], now, true),
+        .StillPaused => sound.start([MIDDLE, MIDDLE, HIGH], now, true),
         .LowBattery => sound.start([LOW, LOW], now, true),
         .OffCourse => sound.start([HIGH, LOW], now, true),
         .OnCourse => sound.start([LOW, HIGH], now, true),
@@ -33,11 +36,15 @@ priv struct Moment {
     steps: u16 = 0,
     countdown: Option<u8> = .None,
     news: Option<vana.battery.News> = .None,
+    alert: Option<vana.alerts.Alert> = .None,
 }
 
 priv fn Moment.change(after: Moment, before: Moment) -> Option<Cue> {
     let news = after.news != before.news
     if news && after.news is .Some(.Left { .. }) { return .Some(.LowBattery) }
+    if after.alert != before.alert && after.alert is .Some(alert) {
+        return .Some(match alert { .Fuel => Cue.Fuel, .Remind => Cue.StillPaused, _ => Cue.Band })
+    }
     if after.steps > before.steps { return .Some(.Step) }
     if after.countdown.is_some() && after.countdown != before.countdown { return .Some(.Countdown) }
     if after.phase == .Recording {
@@ -72,6 +79,7 @@ pub fn Cues.observe(mut cues: Cues, app: App, mut sound: vana.sound.Player, now_
     let after = Moment {
         phase: ride.phase, laps: ride.laps, steps: app.training.stats().steps_done,
         countdown: app.training.countdown(), news: app.battery_status(now_ms).news,
+        alert: app.alert(),
     }
     let change = after.change(cues.before)
     cues.before = after

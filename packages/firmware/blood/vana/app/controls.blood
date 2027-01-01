@@ -36,6 +36,7 @@ pub fn App.configure(mut app: App, settings: vana.preferences.Settings) {
     app.zone = settings.zone
     app.automatic = settings.auto_pause
     app.sounds = settings.sounds
+    app.limits = settings.alerts
     app.edits = vana.preferences.Changes {}
     app.wheel_mm = settings.wheel_mm
     let _ = app.training.set_profile(.{ ftp_watts: settings.ftp_watts, lthr_bpm: settings.lthr_bpm })

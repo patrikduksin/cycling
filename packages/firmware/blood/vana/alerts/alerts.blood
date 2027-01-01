@@ -8,7 +8,7 @@ pub struct Sample {
     pub motion: vana.ride.Motion = .Lost,
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Alert {
     HeartHigh(u16), HeartLow(u16), PowerHigh(u16), PowerLow(u16), CadenceLow(u16),
     Fuel, Remind,

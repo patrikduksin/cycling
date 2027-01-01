@@ -145,12 +145,13 @@ priv fn setting(mut device: Device, now: u64, text: str) -> vana.console.Reply
     match text {
         "SETTINGS" => .{ data: "storage=${medium(device.app)} capacity=${device.app.capacity()} source=${device.settings_from} ${device.app.live_settings()} dim_level=${device.app.dim_brightness()} effective=${device.backlight} sounds=${device.app.sounds()} edited=${device.app.edited()} writable=${Board.config_writable() == 1}" },
         "SETTINGS SAVE" => save_settings(mut device),
+        "OPTION" => .{ data: device.app.option_report() },
         "POWER STATUS" | "POWER SLEEP" | "POWER WAKE" => power_command(mut device, now, text),
         _ if std.text.starts_with(text, "BRIGHTNESS ") || std.text.starts_with(text, "IDLE ")
-            || std.text.starts_with(text, "OPTION SOUNDS ") => {
-            let payload = std.text.strip_prefix(text, "OPTION ") ?? text.clone()
-            let .Some(event) = vana.app.event(payload) else { return .{ status: "INVALID", data: "setting" } }
+            || std.text.starts_with(text, "OPTION ") => {
+            let .Some(event) = device.app.parse_event(text) else { return .{ status: "INVALID", data: "setting" } }
             drive(mut device, now, event)
+            if text.starts_with("OPTION ") { return .{ data: device.app.option_report() } }
             .{ data: "${device.app.live_settings()} dim_level=${device.app.dim_brightness()} sounds=${device.app.sounds()}" }
         },
         _ if std.text.starts_with(text, "SOUND ") => {
@@ -185,9 +186,9 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         "VOLUME TRANSFER" if device.phone.active() => .{ status: "BUSY", data: "phone active" },
         _ if std.text.starts_with(text, "BLE ") => ble_command(mut device, text, now),
         _ if std.text.starts_with(text, "PHONE ") => phone_command(mut device, uptime_us() / 1000, text),
-        "SETTINGS" | "SETTINGS SAVE" | "POWER STATUS" | "POWER SLEEP" | "POWER WAKE" => setting(mut device, now, text),
-        _ if text.starts_with("BRIGHTNESS ") || text.starts_with("IDLE ") || text.starts_with("OPTION SOUNDS ")
-            || text.starts_with("SOUND ") => setting(mut device, now, text),
+        "SETTINGS" | "SETTINGS SAVE" | "OPTION" | "POWER STATUS" | "POWER SLEEP" | "POWER WAKE" => setting(mut device, now, text),
+        _ if text.starts_with("BRIGHTNESS ") || text.starts_with("IDLE ")
+            || text.starts_with("SOUND ") || text.starts_with("OPTION ") => setting(mut device, now, text),
         "ACTIVITY" => {
             let _ = device.app.input(now, .Wake)
             device.next_frame = 0

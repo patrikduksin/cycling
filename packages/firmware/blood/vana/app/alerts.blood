@@ -1,0 +1,29 @@
+namespace vana.app
+
+priv fn update_alerts(mut app: App, mark: Option<vana.ride.Mark>) {
+    let ride = app.summary()
+    if mark == .Some(.Start) {
+        app.alerts = vana.alerts.State.new()
+        app.notice = .None
+    }
+    if ride.phase == .Home || ride.phase == .Done {
+        app.notice = .None
+        return
+    }
+    let sample = vana.alerts.Sample {
+        heart_bpm: app.heart(), power_watts: app.power(),
+        cadence_tenths: cadence_tenths(app), motion: app.motion(),
+    }
+    if app.alerts.update(app.last_ms, app.limits, ride.phase, ride.active_ms, sample) is .Some(alert) {
+        app.notice = .Some((app.last_ms, alert))
+    }
+}
+
+pub fn App.alert(app: App) -> Option<vana.alerts.Alert> {
+    let (at, alert) = app.notice?
+    if app.last_ms.saturating_sub(at) >= 2000 { return .None }
+    let phase = app.summary().phase
+    if alert == .Remind && phase != .Paused { return .None }
+    if alert != .Remind && phase != .Recording { return .None }
+    .Some(alert)
+}

@@ -1,0 +1,21 @@
+namespace vana.ui
+
+priv fn draw_alert(alert: vana.alerts.Alert, theme: Theme, light: bool, band: Band, mut pixels: [u16]) needs { Text } {
+    let (label, value): (str, Option<u16>) = match alert {
+        .HeartHigh(n) => ("HR HIGH ", .Some(n)),
+        .HeartLow(n) => ("HR LOW ", .Some(n)),
+        .PowerHigh(n) => ("POWER HIGH ", .Some(n)),
+        .PowerLow(n) => ("POWER LOW ", .Some(n)),
+        .CadenceLow(n) => ("CADENCE LOW ", .Some(n)),
+        .Fuel => ("EAT AND DRINK", .None),
+        .Remind => return,
+    }
+    let text = fmt_empty()
+    push_literal(mut text, label)
+    if value is .Some(n) { push_u64(mut text, n.to_u64()) }
+    if alert is .PowerHigh(_) || alert is .PowerLow(_) { push_byte(mut text, 'W') }
+    let bg = if alert == .Fuel { theme.info } else { theme.warn }
+    let ink = if alert == .Fuel || light { theme.on_tone } else { theme.on_fill }
+    fill_rect(band, mut pixels, 0, NEWS_TOP, WIDTH, HEIGHT, bg)
+    draw_fit_buf(band, mut pixels, .Label, .Tag, 10, NEWS_TOP + 7, 220, .Center, ink, text)
+}

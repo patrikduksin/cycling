@@ -1,7 +1,7 @@
 namespace vana.alerts
 
 /// Rust VANA alert record. Zero disables a limit.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show, std.Json)
 pub struct Settings {
     pub heart_low_bpm: u8 = 0,
     pub heart_high_bpm: u8 = 0,

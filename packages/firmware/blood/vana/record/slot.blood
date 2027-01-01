@@ -4,7 +4,7 @@ namespace vana.record
 @derive(Copy, Eq)
 pub enum Kind { Start, Samples, Pause, Resume, Finish, Recovered, Full }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Hash, Show)
 pub enum Lap { Ride, Manual, Distance, Step, DistanceStep, Position }
 
 @derive(Eq)

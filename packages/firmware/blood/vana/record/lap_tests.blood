@@ -1,0 +1,163 @@
+namespace vana.record
+
+test "a crossing sample that flushes a batch survives retry and the next sample starts the lap" {
+    let w = Writer.new(1)
+    let scan = Scanner.new()
+    let ride = vana.ride.Ride.new()
+    let speed = vana.ride.Motion.Measured(.Wheel, 250000)
+    let point = Sample { speed_mm_s: .Some(250000) }
+    assert ride.step(0, .Act, speed, false) == .Some(.Start)
+    assert record_step(mut scan, mut w, .Start, 0, .{})
+    for i in 1..4 {
+        assert ride.step(i * 1000, .Tick, speed, false) == .Some(.Sample)
+        assert record_step(mut scan, mut w, .Sample, i * 1000, point)
+        assert !ride.distance_lap(1)
+    }
+    for attempt in 0..2 {
+        let next = ride.clone()
+        let candidate = w.clone()
+        assert next.step(4000, .Tick, speed, false) == .Some(.Sample)
+        let assert .Some(writes) = candidate.push(.Sample, next.summary(), point)
+        assert next.distance_lap(1) && candidate.mark_lap(.Distance)
+        let assert .Some(batch) = writes.entries[0]
+        assert batch.count == 4 && batch.samples[3].active_ms == 4000 && batch.samples[3].lap.is_none()
+        assert ride.summary().laps == 0 && w.stop_sample() == .Hold
+        if attempt == 1 {
+            assert append(mut scan, batch)
+            w = candidate
+        }
+    }
+    assert w.mark_lap(.Step) && w.mark_lap(.DistanceStep)
+    assert w.push(.Sample, .{ active_ms: 5000 }, .{ battery_percent: .Some(101) }).is_none()
+    assert w.push(.Sample, .{ active_ms: 5000 }, point).is_some()
+    let assert .Some(stop) = w.push(.Pause, .{ active_ms: 5500 }, point)
+    let assert .Some(tail) = stop.entries[0]
+    assert tail.count == 3 && tail.samples[0].lap == .Some(.Distance)
+    assert tail.samples[1].lap == .Some(.Step) && tail.samples[2].lap == .Some(.DistanceStep)
+    let slot: [u8; 256] = [0; 256]
+    assert encode(tail, mut slot) && commit(mut slot)
+    assert slot[69] == 2 && slot[117] == 3 && slot[165] == 4
+    assert scan.accept(slot)
+    let assert .Some(open) = scan.open()
+    assert open.summary.laps == 3 && open.summary.distance_mm == 1375000
+}
+
+test "a pause crossing the distance threshold drains with the credited speed" {
+    let ride = vana.ride.Ride.new()
+    let w = Writer.new(1)
+    let scan = Scanner.new()
+    assert !w.mark_lap(.Step)
+    assert ride.step(0, .Act, .Lost, false) == .Some(.Start)
+    assert record_step(mut scan, mut w, .Start, 0, .{})
+    assert !w.mark_lap(.Ride) && !w.mark_lap(.Position)
+    assert ride.step(2000, .Tick, .Measured(.Wheel, 400000), false) == .Some(.Sample)
+    assert record_step(mut scan, mut w, .Sample, 2000, .{ speed_mm_s: .Some(400000) })
+    assert !ride.distance_lap(1)
+    assert ride.step(2500, .Act, .Lost, false, w.stop_sample()) == .Some(.Pause)
+    assert ride.distance_lap(1) && w.mark_lap(.Distance)
+    assert record_step(mut scan, mut w, .Pause, 2500, .{ speed_mm_s: ride.stop_speed() })
+    let assert .Some(open) = scan.open()
+    assert open.summary == ride.summary() && open.summary.distance_mm == 1000000
+    assert record_step(mut scan, mut w, .Finish, 2500, .{})
+    assert !w.mark_lap(.Distance)
+}
+
+test "finishing while paused never writes another sample into the terminal slot" {
+    let w = Writer.new(1)
+    let scan = Scanner.new()
+    assert record_step(mut scan, mut w, .Start, 0, .{})
+    assert record_step(mut scan, mut w, .Pause, 50, .{})
+    assert w.mark_lap(.Step) && w.reserve() == 1
+    assert record_step(mut scan, mut w, .Finish, 50, .{})
+    assert scan.open().is_none() && w.stop_sample() == .Hold
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Starts {
+    priv laps: [Lap; 5] = [.Ride; 5],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Drain { priv drop_overflow: bool = false }
+
+impl verify.Named<Lap> for Drain {
+    fn action_name(_m: Self, lap: Lap) -> str { "$lap" }
+}
+
+impl verify.Model<Starts, Lap> for Drain {
+    fn init(_m: Self, mut out: Vec<Starts>) { out.push(.{}) }
+
+    fn actions(_m: Self, starts: Starts, mut out: Vec<Lap>) {
+        if starts.count == starts.laps.len() { return }
+        out.push(.Manual)
+        out.push(.Distance)
+        out.push(.Step)
+        out.push(.DistanceStep)
+    }
+
+    fn step(_m: Self, starts: Starts, lap: Lap) -> Option<Starts> {
+        let next = starts
+        next.laps[next.count] = lap
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, starts: Starts, mut broken: Vec<verify.FailureId>) {
+        for buffered in 0..4 {
+            if !drains(m, starts, buffered, .Pause) || !drains(m, starts, buffered, .Finish) {
+                broken.push(verify.FailureId.invariant("laps", .Custom("wrong drain with $buffered samples")))
+            }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn drains(m: Drain, starts: Starts, buffered: u64, stop: vana.ride.Mark) -> bool {
+    let w = Writer.new(1)
+    if w.push(.Start, .{}, .{}).is_none() { return false }
+    for i in 0..buffered {
+        if w.push(.Sample, .{ active_ms: i }, .{}).is_none() { return false }
+    }
+    let room = if buffered == 0 { 3u64 } else { 4u64 }
+    for i in 0..starts.count {
+        if m.drop_overflow && i >= room { break }
+        if !w.mark_lap(starts.laps[i]) { return false }
+    }
+    let reserved = w.reserve()
+    let .Some(writes) = w.push(stop, .{ active_ms: 10 }, .{}) else { return false }
+    if writes.count + 1 != reserved { return false }
+    let first = std.num.max(1u64, buffered)
+    let total = if starts.count == 0 { buffered } else { first + std.num.min(room, starts.count) }
+    let seen = 0u64
+    for i in 0..writes.count.to_u64() {
+        let .Some(entry) = writes.entries[i] else { return false }
+        if entry.kind != .Samples {
+            if entry.kind != (if stop == .Pause { Kind.Pause } else { Kind.Finish }) { return false }
+            return seen == total && i + 1 == writes.count.to_u64()
+        }
+        for sample in entry.samples[..entry.count.to_u64()] {
+            if seen >= total { return false }
+            let expected: Option<Lap> = if seen == 0 { .Some(.Ride) }
+                else if seen < buffered { .None }
+                else if seen == total - 1 { .Some(starts.laps[starts.count - 1]) }
+                else { .Some(starts.laps[seen - first]) }
+            if sample.lap != expected || sample.active_ms != (if seen < buffered { seen } else { 10 }) { return false }
+            seen += 1
+        }
+    }
+    false
+}
+
+test "pause and finish keep the first three starts and the newest within the stop reserve" {
+    let graph = verify.spec<Drain, Starts, Lap>(Drain {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 1365
+}
+
+test "discarding overflow loses a fourth boundary before the first sample" {
+    let model = Drain { drop_overflow: true }
+    let graph = verify.spec<Drain, Starts, Lap>(model).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert id.op == "laps" && steps.len() == 4 && steps[2] != steps[3]
+}

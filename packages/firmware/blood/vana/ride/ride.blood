@@ -31,12 +31,35 @@ pub struct Ride {
     priv speed_mm_s: Option<u32> = .None,
     priv recovery_clock: Option<(u64, u64)> = .None,
     priv lap_ms: Option<u64> = .None,
+    priv lap_mm: u64 = 0,
     priv auto: Automation = .{},
 }
 
 pub fn Ride.new() -> Ride { Ride {} }
 
 pub fn Ride.summary(ride: Ride) -> Summary { ride.totals }
+
+/// Speed credited by the pause if a newly closed lap needs a drain sample.
+pub fn Ride.stop_speed(ride: Ride) -> Option<u32> { ride.speed_mm_s }
+
+priv fn close_lap(mut ride: Ride) {
+    ride.lap_ms = .Some(ride.last_ms)
+    ride.lap_mm = 0
+    ride.totals.laps = ride.totals.laps.saturating_add(1)
+}
+
+/// Check after a sample or pause credits distance. Zero disables distance
+/// laps, including while a workout closes laps at its own step boundaries.
+@budget(max_heap_allocs: 0)
+pub fn Ride.distance_lap(mut ride: Ride, km: u8) -> bool {
+    if km == 0 || ride.lap_mm < km.to_u64() * 1_000_000 { return false }
+    close_lap(mut ride)
+    true
+}
+
+/// Each completed workout step closes a lap, even within the same second.
+@budget(max_heap_allocs: 0)
+pub fn Ride.step_lap(mut ride: Ride) { close_lap(mut ride) }
 
 /// One recorded interval, with the same stall limit and rounding on replay.
 pub fn distance_mm(speed_mm_s: u32, elapsed_ms: u64) -> u64 {
@@ -105,6 +128,7 @@ pub fn Ride.step(mut ride: Ride, now_ms: u64, action: Action, motion: Motion, au
             if mark == .Some(.Sample) || mark == .Some(.Pause) {
                 let mm = distance_mm(ride.speed_mm_s ?? 0, now - ride.sample_ms)
                 ride.totals.distance_mm = ride.totals.distance_mm.saturating_add(mm)
+                ride.lap_mm = ride.lap_mm.saturating_add(mm)
                 ride.sample_ms = now
             }
         },
@@ -137,8 +161,7 @@ priv fn press(mut ride: Ride, action: Action, now: u64) -> Option<Mark> {
             }
             if action != .Back { return .None }
             if ride.lap_ms is .Some(at) && now - at < 3000 { return .None }
-            ride.lap_ms = .Some(now)
-            ride.totals.laps = ride.totals.laps.saturating_add(1)
+            close_lap(mut ride)
             .Some(.Lap)
         },
         .Paused | .AutoPaused => {

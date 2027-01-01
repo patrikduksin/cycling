@@ -1,0 +1,89 @@
+namespace vana.alerts
+
+@derive(Copy, Eq, Hash)
+priv enum Traffic { Vehicle, Empty, Stale, Reserved, Fault, Muted }
+
+priv fn snapshot(t: Traffic) -> vana.radar.Snapshot {
+    let radar = vana.radar.Radar.new()
+    let page: [u8; 8] = match t {
+        .Vehicle => [0x30, 1, 0, 32, 0, 0, 3, 0],
+        .Fault => [0x57, 0, 0, 0, 0, 0, 0, 0],
+        .Reserved => [0x31, 3, 0, 0, 0, 0, 0, 0],
+        .Stale => return radar.snapshot(0),
+        .Empty | .Muted => [0x30, 0, 0, 0, 0, 0, 0, 0],
+    }
+    radar.receive(page, 0)
+    radar.snapshot(0)
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Reports {
+    ticks: [Traffic; 4] = [.Stale; 4],
+    len: u64 = 0,
+}
+
+@derive(Copy)
+priv struct RadarModel { stale_as_empty: bool = false }
+
+impl verify.Model<Reports, Traffic> for RadarModel {
+    fn init(_m: Self, mut out: Vec<Reports>) { out.push(Reports {}) }
+
+    fn actions(_m: Self, h: Reports, mut out: Vec<Traffic>) {
+        if h.len == h.ticks.len() { return }
+        out.push(.Vehicle)
+        out.push(.Empty)
+        out.push(.Stale)
+        out.push(.Reserved)
+        out.push(.Fault)
+        out.push(.Muted)
+    }
+
+    fn step(_m: Self, h: Reports, t: Traffic) -> Option<Reports> {
+        if h.len == h.ticks.len() { return .None }
+        let next = h
+        next.ticks[h.len] = t
+        next.len += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: Reports, mut broken: Vec<verify.FailureId>) {
+        let s = State.new()
+        for i in 0..h.len {
+            let actual = h.ticks[i]
+            let input = if m.stale_as_empty && actual == .Stale { Traffic.Empty } else { actual }
+            let now = i * 1000
+            let due = s.update(now, .{ radar: actual != .Muted }, .Recording, now, .{ radar: snapshot(input) })
+            let clear = i == 3 && h.ticks[0] == .Vehicle && h.ticks[1] == .Empty
+                && h.ticks[2] == .Empty && h.ticks[3] == .Empty
+            if (due == .Some(.RadarClear)) != clear {
+                broken.push(verify.FailureId.invariant("road", .Custom("clear without two seconds of valid reports")))
+                return
+            }
+        }
+    }
+}
+
+test "all clear requires an observed target followed by uninterrupted fresh reports" {
+    let good = verify.spec<RadarModel, Reports, Traffic>(RadarModel {}).try_explore(.{})
+    good.verdict.assert_proved()
+    assert good.space.is_exhausted() && good.space.states_len() == 1555
+    let bad = verify.spec<RadarModel, Reports, Traffic>(RadarModel { stale_as_empty: true }).try_explore(.{})
+    verify.breaks("stale is empty", bad.verdict, op: .Some("road"),
+        kind: .Some(.Custom("clear without two seconds of valid reports"))).assert_caught()
+}
+
+test "a returning car cancels clear, which preempts a due fuel reminder exactly once" {
+    let s = State.new()
+    let limits = Settings { fuel_every_min: 20 }
+    let busy = Sample { radar: snapshot(.Vehicle) }
+    let quiet = Sample { radar: snapshot(.Empty) }
+    assert s.update(1195000, limits, .Recording, 1195000, busy).is_none()
+    assert s.update(1196000, limits, .Recording, 1196000, quiet).is_none()
+    assert s.update(1197999, limits, .Recording, 1197999, busy).is_none()
+    assert s.update(1198000, limits, .Recording, 1198000, quiet).is_none()
+    assert s.update(1199999, limits, .Recording, 1199999, quiet).is_none()
+    assert s.update(1200000, limits, .Recording, 1200000, quiet) == .Some(.RadarClear)
+    assert s.update(1202999, limits, .Recording, 1202999, quiet).is_none()
+    assert s.update(1203000, limits, .Recording, 1203000, quiet) == .Some(.Fuel)
+    assert s.update(1206000, limits, .Recording, 1206000, quiet).is_none()
+}

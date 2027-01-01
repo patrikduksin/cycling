@@ -41,6 +41,7 @@ pub fn App.parse_event(app: App, command: str) -> Option<Event> {
         "POWER_HIGH" => limits.power_high_w = std.num.parse_u16(value) ?? return .None,
         "CADENCE_LOW" => limits.cadence_low_rpm = std.num.parse_u8(value) ?? return .None,
         "FUEL" => limits.fuel_every_min = std.num.parse_u8(value) ?? return .None,
+        "RADAR" => limits.radar = flag(value)?,
         _ => return .None,
     }
     if !limits.valid() { return .None }
@@ -58,5 +59,5 @@ pub fn App.option_report(app: App) -> str {
     let auto = if app.automatic { "on" } else { "off" }
     let lap = match app.auto_lap { .Off => "off", .AtStart => "start", .Every(km) => "$km" }
     let mode = if app.wheel.manual { "manual" } else { "auto" }
-    "auto_pause=$auto auto_lap=$lap sounds=$sounds wheel=${app.wheel.mm} wheel_mode=$mode hr_low=${a.heart_low_bpm} hr_high=${a.heart_high_bpm} power_low=${a.power_low_w} power_high=${a.power_high_w} cadence_low=${a.cadence_low_rpm} fuel=${a.fuel_every_min} theme=$theme brightness=${app.configured_brightness()} zone=${app.zone.label()} edited=${app.edited()}"
+    "auto_pause=$auto auto_lap=$lap sounds=$sounds wheel=${app.wheel.mm} wheel_mode=$mode hr_low=${a.heart_low_bpm} hr_high=${a.heart_high_bpm} power_low=${a.power_low_w} power_high=${a.power_high_w} cadence_low=${a.cadence_low_rpm} fuel=${a.fuel_every_min} radar=${a.radar} theme=$theme brightness=${app.configured_brightness()} zone=${app.zone.label()} edited=${app.edited()}"
 }

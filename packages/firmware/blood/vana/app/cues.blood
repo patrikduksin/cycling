@@ -7,24 +7,25 @@ priv const HIGH: u8 = 10
 @derive(Copy, Eq)
 priv enum Cue {
     Start, Lap, Pause, Resume, Saved, Countdown, Step, LowBattery,
-    Fuel, Band, StillPaused,
+    Fuel, Band, StillPaused, Radar(vana.radar.Beep), RadarClear,
     OffCourse, OnCourse, TurnSoon(u64), TurnNow(u64), Arrived,
 }
 
 priv fn Cue.play(cue: Cue, mut sound: vana.sound.Player, now: u64) {
     let _ = match cue {
         .Start | .Arrived => sound.start([MIDDLE, HIGH], now, true),
-        .Lap => sound.start([MIDDLE], now, true),
+        .Radar(.Appeared) => sound.start([22], now, true),
+        .Lap | .Radar(.Close) => sound.start([MIDDLE], now, true),
         .Pause => sound.start([HIGH, MIDDLE], now, true),
-        .Resume | .TurnNow(_) => sound.start([HIGH], now, true),
+        .Resume | .TurnNow(_) | .Radar(.Passing) => sound.start([HIGH], now, true),
         .Saved => sound.start([LOW, MIDDLE, HIGH], now, true),
-        .Countdown => sound.start([LOW], now, true),
+        .Countdown | .Radar(.Near) => sound.start([LOW], now, true),
         .Step | .Band => sound.start([HIGH, HIGH], now, true),
         .Fuel => sound.start([MIDDLE, MIDDLE], now, true),
         .StillPaused => sound.start([MIDDLE, MIDDLE, HIGH], now, true),
         .LowBattery => sound.start([LOW, LOW], now, true),
         .OffCourse => sound.start([HIGH, LOW], now, true),
-        .OnCourse => sound.start([LOW, HIGH], now, true),
+        .OnCourse | .RadarClear => sound.start([LOW, HIGH], now, true),
         .TurnSoon(_) => sound.start([LOW, MIDDLE], now, true),
     }
 }
@@ -43,7 +44,9 @@ priv fn Moment.change(after: Moment, before: Moment) -> Option<Cue> {
     let news = after.news != before.news
     if news && after.news is .Some(.Left { .. }) { return .Some(.LowBattery) }
     if after.alert != before.alert && after.alert is .Some(alert) {
-        return .Some(match alert { .Fuel => Cue.Fuel, .Remind => Cue.StillPaused, _ => Cue.Band })
+        return .Some(match alert {
+            .Fuel => Cue.Fuel, .Remind => Cue.StillPaused, .RadarClear => Cue.RadarClear, _ => Cue.Band,
+        })
     }
     if after.steps > before.steps { return .Some(.Step) }
     if after.countdown.is_some() && after.countdown != before.countdown { return .Some(.Countdown) }
@@ -66,6 +69,7 @@ pub struct Cues {
     priv enabled: bool,
     priv before: Moment = Moment {},
     priv guide: Guide = Guide {},
+    priv traffic: vana.radar.Warning = vana.radar.Warning.new(),
     priv playing: Option<(Cue, u64)> = .None,
 }
 
@@ -82,6 +86,11 @@ pub fn Cues.observe(mut cues: Cues, app: App, mut sound: vana.sound.Player, now_
         alert: app.alert(),
     }
     let change = after.change(cues.before)
+    if ride.phase == .Home || ride.phase == .Done {
+        cues.traffic = vana.radar.Warning.new()
+    } else if cues.traffic.update(app.radar(), now_ms) is .Some(beep) {
+        change = .Some(.Radar(beep))
+    }
     cues.before = after
     cues.guide.update(app.course, ride.phase, now_ms)
     if !sound.playing() { cues.playing = .None }

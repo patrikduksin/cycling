@@ -24,6 +24,10 @@ priv fn ant_cadence(ant: Ant, now: u64) -> Option<u16> {
 
 pub fn App.radar(app: App) -> vana.radar.Snapshot { app.ant.radar.snapshot(app.last_ms) }
 
+pub fn App.traffic(app: App) -> Option<vana.radar.Snapshot> {
+    if app.radar_paired { .Some(app.radar()) } else { .None }
+}
+
 pub fn App.reconcile(mut app: App, mut link: vana.companion.Link) {
     if !link.channels_changed() { return }
     if !link.owns(11) {

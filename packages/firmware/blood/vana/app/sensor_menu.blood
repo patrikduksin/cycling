@@ -176,6 +176,7 @@ pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64)
             }
             app.reconcile(mut link)
             let current = link.saved()
+            app.radar_paired = current.active(40).is_some()
             if old != current {
                 if old.active(121) != current.active(121) || old.active(123) != current.active(123) {
                     app.sensors.reset_calibration()

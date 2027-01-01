@@ -29,6 +29,7 @@ pub struct Controls {
 }
 
 pub fn App.configure(mut app: App, settings: vana.preferences.Settings) {
+    app.radar_paired = settings.saved.active(40).is_some()
     if valid_brightness(settings.brightness) { app.controls.brightness = settings.brightness }
     if valid_idle(settings.dim_secs, settings.dim_brightness) {
         app.controls.dim = settings.dim_brightness

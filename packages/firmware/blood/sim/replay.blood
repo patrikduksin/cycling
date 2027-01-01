@@ -1,6 +1,21 @@
 namespace sim
 
 @derive(std.Json)
+priv struct Traffic {
+    status: vana.radar.Status,
+    targets: Vec<vana.radar.Target>,
+}
+
+priv fn traffic(app: vana.app.App) -> Option<Traffic> {
+    let radar = app.traffic()?
+    let targets: Vec<vana.radar.Target> = []
+    for i in 0..8 {
+        if radar.target(i) is .Some(target) { targets.push(target) }
+    }
+    .Some(.{ status: radar.status, targets })
+}
+
+@derive(std.Json)
 priv struct SensorPanel {
     page: vana.ui.SensorPage,
     zero: vana.ui.ZeroNote,
@@ -38,6 +53,7 @@ priv struct Snapshot {
     ant_auto: bool,
     sound: vana.sound.Snapshot,
     alert: Option<vana.alerts.Alert>,
+    radar: Option<Traffic>,
     course_m: u32,
     course_total_m: u32,
     workout_step: u8,
@@ -84,7 +100,7 @@ priv fn show(app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Capture
         sensors: sensor_panel(app),
         wifi: m.wifi.status(), ble_sensor: m.ble.sensor_state(), sound: m.link.sound.snapshot(),
         network_time: app.time_status(), time_source: app.time_source(), utc_ms: app.utc(now),
-        alert: app.alert(), ant_auto: m.link.ride_sensors_enabled(),
+        alert: app.alert(), radar: traffic(app), ant_auto: m.link.ride_sensors_enabled(),
         course_m: course.progress_m, course_total_m: course.total_m,
         workout_step: workout.position, workout_steps: workout.steps,
         workout_name: workout.name.as_str(),

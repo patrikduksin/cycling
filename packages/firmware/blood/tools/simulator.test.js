@@ -64,6 +64,18 @@ test('settings preserve the old record on a cut commit and the new record on a l
   }
 })
 
+test('paired radar distinguishes an empty road from lost and faulty reports', async () => {
+  const rows = await replay('radar', '--ride')
+  expect(rows[0].radar.status).toBe('Unavailable')
+  expect(rows.slice(1, 5).map(r => [r.radar.targets[0].range_mm, r.sound.pattern])).toEqual([
+    [100000, 22], [50000, 21], [25000, 0], [12500, 10],
+  ])
+  expect(rows[3].radar.targets[0]).toMatchObject({ threat: 'FastApproach', closing_speed_cm_s: 912 })
+  expect(rows.filter(r => r.alert).map(r => [r.at_ms, r.alert])).toEqual([[16000, 'RadarClear']])
+  expect(rows.filter(r => r.labels.some(l => l.text === 'ALL CLEAR')).map(r => r.at_ms)).toEqual([16000])
+  expect(rows.slice(-3).map(r => r.radar.status)).toEqual(['Error', 'Ready', 'Unavailable'])
+})
+
 test('rider alerts use saved bands, fresh samples, hold time and priority', async () => {
   const rows = await replay('alerts')
   expect(rows[0].options.alerts).toMatchObject({ heart_high_bpm: 155, power_high_w: 300, fuel_every_min: 20 })

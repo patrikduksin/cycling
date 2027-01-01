@@ -63,6 +63,7 @@ pub struct App {
     priv sounds: bool = true,
     priv limits: vana.alerts.Settings = vana.alerts.Settings {},
     priv alerts: vana.alerts.State = vana.alerts.State.new(),
+    priv radar_paired: bool = false,
     priv notice: Option<(u64, vana.alerts.Alert)> = .None,
     priv notices: Notices = .{},
     priv edits: vana.preferences.Changes = vana.preferences.Changes {},

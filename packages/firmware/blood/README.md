@@ -119,6 +119,7 @@ last column after the trace path.
 | Turn arrows, missed junctions, return and GPS expiry | [map-course](scenarios/map-course.trace) | `--ride` |
 | Approaching traffic and link faults | [radar](scenarios/radar.trace) | `--ride` |
 | Phone approval and disconnect | [phone](scenarios/phone.trace) | `--ride --card @demo` |
+| Resume a saved phone across boot, ride, save and standby | [reconnect](scenarios/reconnect.trace) | `--ride --card @demo` |
 | Power meter zero and companion packets | [zero](scenarios/zero.trace), [companion](scenarios/companion.trace) | Bench |
 | BLE heart rate and speed/cadence reconnect | [sensor](scenarios/sensor.trace) | Bench |
 | Wi-Fi association and network clock replies | [wifi](scenarios/wifi.trace), [time](scenarios/time.trace) | Bench |
@@ -161,14 +162,17 @@ running instant before a power cut. `BOOT` skips the intervening downtime.
   Console `NMEA` injection cannot establish live reception.
 - Use `ACT`, `MOVE` and `BACK` for button roles. Replay [raw switches](scenarios/switches.trace)
   for debounce and holds. Use [touch](scenarios/touch.trace) for contact loss.
+  The [MOVE hold tests](tools/move.test.js) show how to generate a 1.5 s
+  hold. `OPTION DISPLAY SAVER` slows routine ride redraws to once a second.
+  Inspect `frames` at fixed times or restore `OPTION DISPLAY NORMAL`.
 - Set FTP and threshold heart rate with `PROFILE 200 164`. Set wheel
   circumference in millimetres with `WHEEL_MM 2105`. `WHEEL 8540` supplies
   speed in mm/s. `NMEA` takes a full sentence with its checksum.
 - Feed companion UART chunks with `RX <hex>`. `RX LOSS` resets framing and
   drops ANT+ channels. Bench mode with empty settings and no `--settings`
   supplies five synthetic ANT+ peers. Ride mode reconnects saved sensors.
-  Use `PEER` for a BLE sensor, `AIR PHONE` for the phone and `AIR TIME`
-  for a network clock reply.
+  Use `BLE SCAN` and `BLE CANCEL` for passive discovery, `PEER` for a BLE
+  sensor, `AIR PHONE` for the phone and `AIR TIME` for a network clock reply.
 - Arm `FAIL BODY`, `FAIL COMMIT` or `FAIL ACK` before a RAM write as in
   [recovery](scenarios/recovery.trace). Use `FAIL INTERNAL COMMIT` for NOR
   or `FAIL SETTINGS COMMIT` for [configuration flash](scenarios/settings.trace).
@@ -183,6 +187,13 @@ over an assumed paired link. Use [phone.trace](scenarios/phone.trace)
 to exercise the pairing UI. After `AIR PHONE OPEN`, `AIR PHONE RX <hex>`
 delivers one packet of up to 256 bytes. See [pairing.test.js](tools/pairing.test.js)
 for split uploads and link loss.
+
+The [reconnection scenario](scenarios/reconnect.trace) stores a synthetic
+phone in the simulated settings journal. After `BOOT`, `AIR PHONE RESUME`
+models proof of that saved identity. `phone` describes the visible menu.
+`phone_link` describes the active session even when the menu is closed.
+Its revision stays stable on reconnect and changes when a ride is added.
+Use `AIR PHONE DROP` to test interruption. Keep raw settings images private.
 
 ```sh
 bun tools/phone.js "$out/sim" scenarios/ride.trace
@@ -260,6 +271,8 @@ when CPUs 0 through 3 are available.
 | `--reference` | Compare samples, FIT, laps, climbs, terrain, settings, ANT+ cadence and kept files. The [Rust volume client](../../dev/src/device/volumes/blood.rs) drives FILES and resumes an interrupted map upload over binary stdio. |
 | `--companion` | Run the Rust phone client against simulated RAM, NOR and card journals, including recent rides. Fetches the pinned Exact SDK. |
 | `--export=DIR` | Compare simulated recent rides against a private export with `ride-slots.bin`, `fit.json` and the reference FIT files. |
+| `--internal-export=DIR` | Add an internal USB export to `--export` or a [live recent-ride check](DEVICE.md#check-a-companion-sync-on-the-bench). Validates both manifests and compares the merged list with the Rust encoder. |
+| `--rider-file=PATH` | With both exports, use the three stored rider bytes for heart-rate calorie estimates. Omit for a blank profile. |
 | `--stress` | Run `blood test --release --guard`, ASan, UBSan, C adapter tests and [1,000 generated rides](tools/verify-rides.py) against Rust. |
 | `--firmware` | Build all three variants in dev and release and check Xtensa stack frames for each. |
 

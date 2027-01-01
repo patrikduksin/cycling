@@ -12,7 +12,7 @@ data in ignored `.local/`. Run examples from the root in the dev shell.
 | [Build](build) flags | `INFO` | Recording and Bluetooth |
 | --- | --- | --- |
 | Default | `ble=phone mode=bench` | Start in RAM. Select eMMC explicitly. USB approves phone sync. |
-| `--ride` | `ble=phone mode=ride` | Recover and record on persistent media when available. Start sync on the bike or over USB. |
+| `--ride` | `ble=phone mode=ride` | Recover and record on persistent media when available. Reconnect a remembered phone at rest, pair on the bike or run a temporary USB test. |
 | `--ride --sensors` | `ble=sensors mode=ride` | Same recorder. Connect one public BLE heart rate or speed and cadence sensor. No phone sync. |
 
 All builds support passive BLE discovery. Both ride builds preload courses
@@ -93,6 +93,7 @@ part of the running partition.
 | --- | --- |
 | `SETTINGS`, `OPTION` | Source, capacity, `writable`, live values, edits and last save. |
 | `BRIGHTNESS 70`, `IDLE 30 10`, `OPTION AUTO_PAUSE OFF`, `OPTION AUTO_LAP 5`, `OPTION SOUNDS ON` | Set brightness, dim delay and level, pause, lap distance in km and sounds. |
+| `OPTION DISPLAY NORMAL`, `OPTION DISPLAY SAVER` | Schedule routine ride updates after 250 or 1,000 ms. Controls and alerts can redraw sooner. Use the `frames` counter in `STATUS` to check cadence. |
 | `VANA PROFILE 200 164`, `VANA WHEEL_MM 2105` | Set FTP in watts, threshold heart rate in bpm and wheel circumference in mm. |
 | `PROFILE FTP 220`, `PROFILE LTHR 165`, `PROFILE WEIGHT 70`, `PROFILE AGE 35`, `PROFILE SEX F` | Edit one field. Zero clears weight or age. Sex accepts `M`, `F` or `-`. Keep profile replies private. |
 | `RIDE METRICS` | Inspect moving time, average and normalized power, work, heart rate, cadence and time in zones. While recording, MOVE from the main page shows the [live grid](scenarios/stats.trace). |
@@ -203,6 +204,12 @@ While recording, use MOVE to reach Climb, Course if loaded, then Map once
 the trail has a point. Map needs a 256 KiB free PSRAM block at boot. The
 trail works without a pack. Lookahead pauses during volume and phone transfers.
 
+Tap a turn sign to open Map. Hold still there for one second or hold
+MOVE for 1.5 s to stop directions and keep the route and trail. On the
+workout page a MOVE hold extends the current timed step by one minute
+or a distance step by 500 m. Outside these actions a hold marks the ride
+and plays three notes. It leaves the lap count alone.
+
 | Command | What to check |
 | --- | --- |
 | `MAP STATUS` | Crumbs, view distance, return guidance and direct and trail distances. Check street segments while Map is visible and **GPS LOST** on the last view when the pose expires. |
@@ -234,6 +241,8 @@ takes priority over ordinary chimes.
 | `BLE SENSOR STATUS`, `BLE SENSOR DISCONNECT` | Wait for `sensor=connected`, then check `RIDE STATUS`. The client makes up to three attempts. Active BLE blocks injected `VANA BLE` events. |
 
 Pull down and open **Sensors** to add, prefer or forget ANT+ peers.
+With no saved sensor the bike opens Nearby directly. Tap a result or
+press ACT to pair. After an empty scan, tap or press ACT to try again.
 **Zero meter** needs fresh readings from the preferred meter outside a ride.
 Bench needs manual connection. Ride builds can switch to another saved peer
 after silence without reordering. Acknowledgements must match the profile,
@@ -264,11 +273,26 @@ This selects `PHONE OPEN LIBRARY`. The two journals contribute up to 32 rides
 each. A ride stored in internal flash keeps its own `i<slot>-<ride>` ID and
 does not require the RAM receipt.
 
+To compare both journals, export `internal/rides/` with the same two
+`files get` commands to a separate directory, then run
+
+```sh
+packages/firmware/blood/check --c606-card=.local/bulk --activity=recent \
+  --internal-export=.local/internal
+```
+
+For a saved profile, pass `--rider-file=PATH` with the three private bytes
+used by [ride-fit](../vana/src/bin/ride-fit.rs), in order of weight in kg,
+age in years and sex (0 unset, 1 male, 2 female). Heart-rate calories can
+change the FIT bytes. Keep profiles and raw exports in ignored storage.
+
 The check runs `cargo dev ble-http --usb-pair --companion`. It sends
-`PHONE OPEN` for RAM or `PHONE OPEN CARD` with an optional ID or `RECENT`.
+`PHONE OPEN` for RAM, `PHONE OPEN CARD` with an optional ID or `RECENT`,
+or `PHONE OPEN LIBRARY` for the two journals.
 USB confirms the peer's number. GATT revision and acknowledgement, clock
 update and framed L2CAP traffic cross Bluetooth. The tool removes the
-temporary pairing on exit. The board keeps no persistent bond.
+temporary pairing on exit. The USB session uses a fresh identity, leaves
+the rider's saved phone alone and cannot forget it.
 
 On the `--ride` phone image, a paired peer can change plans while the bike
 is at Home with a writable card. To inspect both plans on the bench, run
@@ -302,13 +326,24 @@ press ACT if they agree. BACK cancels. The bike offers up to 32 recent rides
 from each readable journal. The screen blocks `VANA` and `HARNESS` input. USB cannot confirm a
 local comparison or read the peer.
 
-Each new attempt needs a fresh comparison. The board stops advertising,
-waits for the Bluetooth link to close, and clears temporary keys and queues
-before the next attempt. Failed key cleanup requires a reboot.
-Approve within 60 seconds. Sessions
-end within four minutes of opening. `PHONE CLOSE` stops one early. `PHONE STATUS`
-shows state, received bytes, revision notifications, minimum free host stack
-and `poll_gap_ms`. The longest gap between active polls survives disconnect.
+In slot A the first comparison saves one authenticated phone. A failed
+commit ends the session before the phone can access data. Slot B can
+reconnect a saved phone. With no saved phone it offers one session only.
+To remove a pairing in slot A, open **Sync with phone**, choose **Forget**,
+wait a second and confirm. Rides stay on the bike. The remembered phone
+can also remove itself with `DELETE /api/phone`.
+
+At Home and Done the bike advertises to the saved phone automatically.
+Starting a ride, entering standby or starting radio discovery suspends
+the listener. `PHONE CLOSE` stops it until the rider reopens the menu or
+the bike reboots. `PHONE STATUS` shows `paired`, `automatic`, received
+bytes, revision notifications, minimum free host stack and `poll_gap_ms`.
+The longest gap between active polls survives disconnect.
+
+Approve a new pairing within 60 seconds. Sessions end within four minutes
+of opening. Between attempts the board stops advertising, waits for link
+teardown and clears the SDK's temporary keys and queues. Failed cleanup
+requires a reboot.
 
 NimBLE queues 16 received packets and accepts one outgoing packet at a
 time. [Blood](vana/phone/stream.blood) fragments frames to fit one credit.

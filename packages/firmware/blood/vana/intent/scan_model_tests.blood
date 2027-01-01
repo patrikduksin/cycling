@@ -1,0 +1,58 @@
+namespace vana.intent
+
+@derive(Copy, Eq, Hash)
+priv struct Pair { a: Image = .Blank, b: Image = .Blank }
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Place { First(Image), Second(Image) }
+
+@derive(Copy)
+priv struct Guard { newest_only: bool = false }
+
+priv fn clear(image: Image) -> bool {
+    image == .Blank || image == .Idle || image == .Retired
+}
+
+impl verify.Named<Place> for Guard {
+    fn action_name(_m: Self, event: Place) -> str { "$event" }
+}
+
+impl verify.Model<Pair, Place> for Guard {
+    fn init(_m: Self, mut out: Vec<Pair>) { out.push(.{}) }
+
+    fn actions(_m: Self, pair: Pair, mut out: Vec<Place>) {
+        for image in [Image.Busy, .Idle, .Retired, .BodyCut, .CommitCut, .Tail, .Fault(3584)] {
+            if pair.a == .Blank { out.push(.First(image)) }
+            if pair.b == .Blank { out.push(.Second(image)) }
+        }
+    }
+
+    fn step(_m: Self, pair: Pair, event: Place) -> Option<Pair> {
+        match event {
+            .First(a) => .Some(.{ a, b: pair.b }),
+            .Second(b) => .Some(.{ a: pair.a, b }),
+        }
+    }
+
+    fn check(m: Self, pair: Pair, mut broken: Vec<verify.FailureId>) {
+        let status = inspect(pair.a, pair.b)
+        // Model the mistake of using the settings journal's newest record.
+        if m.newest_only && pair.b == .Idle { status = inspect(.Blank, pair.b) }
+        if (status == .Clear) != (clear(pair.a) && clear(pair.b)) {
+            broken.push(verify.FailureId.invariant("intent", .Custom("unsafe admission")))
+        }
+    }
+}
+
+test "persistence requires two independently clear sectors" {
+    let graph = verify.spec<Guard, Pair, Place>(Guard {}).try_explore(.{ deadlock: false })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 64
+}
+
+test "trusting a newer idle record hides the older pending wipe" {
+    let model = Guard { newest_only: true }
+    let graph = verify.spec<Guard, Pair, Place>(model).try_explore(.{ deadlock: false })
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert steps.len() == 2 && steps[0] == .First(.Busy) && steps[1] == .Second(.Idle)
+}

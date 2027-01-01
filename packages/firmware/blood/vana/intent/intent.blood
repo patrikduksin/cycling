@@ -1,0 +1,52 @@
+namespace vana.intent
+
+@derive(Copy, Eq, Show)
+pub enum Error { Read }
+
+/// Fill one aligned 512-byte page relative to the 8192-byte Intent reservation.
+pub service Reader {
+    fn read(offset: u32, mut out: [u8]) fails { Error }
+}
+
+/// Only Clear permits persistence. Pending carries Rust's union of store bits.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Status { Clear, Pending(u8), Foreign, ReadError }
+
+// Journal::held accepts any sequence. The CRC covers sequence, length and payload.
+priv fn record(page: [u8]) -> Status {
+    if std.bytes.load_u32_le(page, 0) != 0x36303643
+        || std.bytes.load_u32_le(page, 4) != 0x00180002
+        || std.bytes.load_u32_le(page, 12) != 2
+        || std.bytes.load_u32_le(page, 20) != 0x434f4d54
+        || page[24] != 1 || page[25] > 0x7f { return .Foreign }
+    let crc = std.hash.crc32_from(std.hash.crc32(page[8..16]), page[24..26])
+    if crc != std.bytes.load_u32_le(page, 16) { return .Foreign }
+    if page[25] == 0 { return .Clear }
+    .Pending(page[25])
+}
+
+priv fn sector(base: u32) -> Status needs { Reader } fails { Error } {
+    let page: [u8; 512] = [0; 512]
+    let status = Status.Foreign
+    let blank = true
+    for i in 0..8 {
+        Reader.read(base + i.to_u32() * 512, mut page)?
+        if i == 0 { status = record(page) }
+        blank = blank && std.slice.all(page, { byte => byte == 255 })
+    }
+    if blank { return .Clear }
+    status
+}
+
+/// An older wipe still counts until Rust retires it in both sectors.
+pub fn scan() -> Status needs { Reader } {
+    let .Ok(a) = try sector(0) else { return .ReadError }
+    let .Ok(b) = try sector(4096) else { return .ReadError }
+    match (a, b) {
+        (.Pending(x), .Pending(y)) => .Pending(x | y),
+        (.Pending(_), _) => a,
+        (_, .Pending(_)) => b,
+        (.Clear, .Clear) => .Clear,
+        _ => .Foreign,
+    }
+}

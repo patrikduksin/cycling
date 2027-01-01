@@ -1,184 +1,220 @@
 # Work on VANA in Blood
 
-This is the [C606 experiment](https://github.com/patrikduksin/cycling/issues/619).
-Rust remains the release firmware. Start at the repository root on Linux
-with Nix available.
+The [C606 experiment](https://github.com/patrikduksin/cycling/issues/619)
+runs the same VANA application in a headless simulator and on the board.
+Rust remains the release firmware.
 
-```sh
-packages/firmware/blood/check --reference
-```
+## Replay a ride
 
-The check fetches the locked packages, runs Blood tests and model checks,
-then exercises the simulator and the existing phone page's FIT reader.
-`--reference` compares the recorded samples and complete FIT bytes from
-the same ride in Rust and Blood. It also checks ANT+ cadence across
-counter wraps and reads a card made by Rust's course and workout writers.
-Add `--companion` to run a sync pass with the iPhone app's
-Rust code against both RAM and card journals. This fetches the pinned
-Exact SDK on first use. Add `--firmware` to build both C606 profiles
-and check Xtensa stack frames. Omit all flags for a Blood-only edit.
-These checks run locally and require no board, radio, or cloud account.
-
-`cargo ci` runs `--reference` for changes to Blood, its Rust comparisons
-or the phone page and for full test runs. A plain `cargo t` runs the Rust
-trace alone and marks the three comparisons ignored.
-
-Add `--stress` for a guarded release run, ASan and UBSan, and 47 cases
-that drive the C phone adapter with [mock SDK callbacks](tools/phone-test).
-It also runs [1,000 generated rides](tools/verify-rides.py), decodes the
-journals and FIT sessions independently and compares every FIT byte with
-Rust's exporter. Failures print the seed and the trace for replay.
-
-## Replay an edit
-
-Enter the host shell. Give each parallel run its own output directory.
+Start at the repository root on Linux. Use a separate worktree for each
+edit and a fresh output directory for each run. Each simulator process
+owns its clock, display, radios and storage.
 
 ```sh
 nix develop .#blood
 cd packages/firmware/blood
-blood test vana.ride
 out=$(mktemp -d)
+blood pkg fetch
 blood build sim.main -o "$out/sim"
-"$out/sim" scenarios/ride.trace --frames "$out/ride" --save "$out/ride.bin" --fit "$out/ride.fit"
-printf '0 ACT\n100 WHEEL 8540\n1000 SHOW\n4000 SHOW\n' | "$out/sim" -
+"$out/sim" --help
+"$out/sim" scenarios/ride-boot.trace --ride --card @demo \
+  --frames "$out/boot" --save-card "$out/card.img" --fit "$out/latest.fit" \
+  > "$out/boot.jsonl"
 ```
 
-Each process owns its clock, display, and storage. It reads a trace file
-or standard input. Each `SHOW` and the final event produce a JSON line
-with ride state, sensor values, text positions, and an RGB565 checksum.
-`--frames` creates a fresh directory with one PNG per JSON line, starting
-at `1.png`. Two snapshots at the same time keep separate files. Use
-`--png "$out/done.png"` for only the final frame. Rebuild after an edit.
+Open [ride-boot.trace](scenarios/ride-boot.trace) beside the JSON lines.
+The demo card starts with two rides. The first `BOOT` closes ride 3.
+Check `medium` for `emmc` and `startup.recovered` for `3`, then `null`
+after the next boot. The last row shows `phase` as `done` and four rides.
+The FIT contains ride 4.
 
-Use elapsed milliseconds and an [event](vana/app/script.blood) on each line.
-The simulator advances in 10 ms steps between events. `SHOW` reports the
-latest scheduled state and its time in `at_ms`. Observing a ride does not
-change its samples. Events with the same timestamp run in trace order.
-Use `TICK` for the last running instant before a power cut. `BOOT` skips
-the intervening downtime.
+Each `SHOW` emits one row. A trace that ends without `SHOW` gets a final
+row too. Compare `labels` and `rgb565_crc32` with the numbered PNGs in
+`$out/boot`, starting at `1.png`. Give `--frames` a new directory each time.
+Use `--png "$out/done.png"` for just the final frame.
 
-| What to check | Starting point |
+Keep this shell for the host examples. Rebuild the simulator after edits.
+Put the trace first, or use `-` for stdin.
+
+```sh
+printf '0 ACT\n100 WHEEL 8540\n1000 SHOW\n4000 SHOW\n' | "$out/sim" -
+"$out/sim" scenarios/ride.trace --frames "$out/ride" \
+  --save "$out/ride.bin" --fit "$out/ride.fit"
+```
+
+## Choose a recording mode
+
+- **Bench** is the default. Start in RAM or mount raw RIDE slots with
+  `--load "$out/ride.bin"`. With a card, issue `CARD RECORD` before `ACT`.
+  [card.trace](scenarios/card.trace) uses `--card @demo` and calls
+  `CARD RECOVER` after a power cut.
+- **Ride** uses `--ride`. Each boot checks persistent storage and recovers
+  interrupted rides automatically. Try eMMC with `--card @empty` or
+  `--card @demo`. Add `--internal @blank` for a 1 MiB NOR fallback.
+  Without usable persistent storage the ride stays in RAM and `BOOT`
+  loses it. Inspect `startup`, `internal`, `medium` and `fault`.
+  Manual card commands, `--load` and `--phone` require bench mode.
+
+Keep personal files in ignored `.local/` at the repository root. Work on
+copies. Give every output a new path, especially when replaying private
+settings, ride exports or card images. Keep traces and frames private too.
+
+```sh
+"$out/sim" /dev/null --ride --card "$out/card.img" --png "$out/reopened.png"
+"$out/sim" scenarios/ride-boot.trace --ride --internal @blank \
+  --save-internal "$out/nor.bin" --save "$out/used.bin"
+"$out/sim" scenarios/settings.trace --save-settings "$out/settings.bin"
+"$out/sim" /dev/null --ride --internal "$out/nor.bin" --settings "$out/settings.bin"
+```
+
+| Input | What to keep |
 | --- | --- |
-| Ride controls and samples | [Rust comparison](scenarios/reference.trace) and [recorder](vana/record/writer.blood) |
-| A torn body, commit, or lost reply | [Recovery](scenarios/recovery.trace) with `FAIL BODY`, `FAIL COMMIT`, or `FAIL ACK` |
-| An interrupted eMMC ride | [Card](scenarios/card.trace) with `--card @demo --save-card "$out/card.img"` |
-| Touch, interrupted contacts and wake | [Touch](scenarios/touch.trace) with `DOWN`, `TOUCH LOSS` and `UP` |
-| Local time, midnight and zone changes | [Home clock](scenarios/clock.trace) |
-| Physical buttons, holds and debounce | [Companion switches](scenarios/switches.trace) |
-| Charging, low battery and discharge estimates | [Battery](scenarios/battery.trace) |
-| GPS, course cues, and workouts | [Course](scenarios/course.trace) and [workout](scenarios/workout.trace) |
-| Turns, off-course warnings, stale fixes and rejoining on ride data pages | [Guidance](scenarios/guidance.trace) |
-| Companion UART loss, ANT+ connection, and wheel rollover | [Synthetic packets](scenarios/companion.trace) |
-| BLE heart rate and wheel counters | [Notifications at ATT MTU 23](scenarios/ble.trace) |
-| Climbing, descending, and stale pressure | [Barometer and altitude](scenarios/altitude.trace) |
+| `--card FILE` up to 128 MiB | `--save-card FILE` writes the whole simulated card. |
+| `--internal FILE` or `@blank` with `--ride` | `--save-internal FILE` writes the full NOR image. |
+| `--load FILE` with up to 32,768 raw slots, exclusive with `--card` | `--save FILE` writes used RIDE slots. `--fit FILE` exports a finished ride with intact samples and UTC. |
+| `--settings FILE` for 8 KiB of configuration flash | `SETTINGS SAVE` commits edits. `--save-settings FILE` exports the flash image. |
+| `--intent FILE` for the 8 KiB Rust wipe journal | Check `intent` for a pending or damaged journal that blocks persistent writes. |
 
-For parser tests, `RX <hex>` feeds one chunk to the companion link.
-Split a packet across lines or use `RX LOSS` to interrupt it. Use
-`NMEA <sentence>` for a GNSS line including its checksum. Simulate
-buttons by role with `ACT`, `MOVE`, or `BACK`. Use raw switch packets to
-exercise the hardware debounce and emergency hold. Ten seconds of continuous
-held reports for Back have the same effect as `BOOT` in the simulator.
+## Pick a scenario
 
-For ANT+ tests, replay the startup packets in [companion.trace](scenarios/companion.trace).
-The simulator has one synthetic sensor per supported profile, each with
-number `0x1234` and transmission type `5`. It accepts the same
-`ANT CONNECT POWER` command as the board. Send the channel acknowledgement
-with `RX` before sending readings. `RX LOSS` drops all channels.
+Use [scenarios](scenarios) as trace templates. Pass the flags in the
+last column after the trace path.
 
-To match a rider's settings, add `0 PROFILE 200 164` for FTP in watts
-and lactate threshold heart rate in beats per minute. Use `0 WHEEL_MM 2105`
-for wheel circumference in millimetres. `UTC` takes Unix milliseconds.
-Use `ZONE CHILE` for VANA's summer time rules or `ZONE UTC+2` for a
-fixed offset. Zones change the time shown on Home. Recorded times stay
-in UTC. Overrides last until reboot.
+| Exercise | Trace | Flags |
+| --- | --- | --- |
+| Settings sheet and saved edits | [controls](scenarios/controls.trace) | `--ride --card @demo` |
+| Saved workout with time and distance steps | [today](scenarios/today.trace) | `--ride --card @training` |
+| ANT+ selection, reconnect and forget | [pairing](scenarios/pairing.trace) | `--ride` |
+| Approaching traffic and link faults | [radar](scenarios/radar.trace) | `--ride` |
+| Phone approval and disconnect | [phone](scenarios/phone.trace) | `--ride --card @demo` |
+| Power meter zero and companion packets | [zero](scenarios/zero.trace), [companion](scenarios/companion.trace) | Bench |
+| BLE heart rate and speed/cadence reconnect | [sensor](scenarios/sensor.trace) | Bench |
+| Wi-Fi association and network clock replies | [wifi](scenarios/wifi.trace), [time](scenarios/time.trace) | Bench |
+| Wake input and sound | [standby](scenarios/standby.trace), [sounds](scenarios/sounds.trace) | Bench |
+| Lap distance and return to the start | [laps](scenarios/laps.trace), [loop](scenarios/loop.trace) | Bench |
+| Climb detection, alerts and route cues | [climb](scenarios/climb.trace), [alerts](scenarios/alerts.trace), [guidance](scenarios/guidance.trace) | Bench |
 
-Use `--load "$out/ride.bin"` to replay raw RIDE slots. Use
-`--card "$out/card.img"` to reopen a small card image. Only `--save-card`
-writes a card image. Use `--fit` on a finished ride with dated samples.
-Export checks the latest ride's sequence and timing. It skips unfinished
-NOR writes when all committed records still form a complete sequence.
-Use `--course` for a VCRS v2 file with 2 to 2,048 points and `--workout`
-for a VW v2 file. On a card image with a FILES volume, `COURSE LOAD` and
-`WORKOUT LOAD` load `course.dat` and `workouts/today.vw` at Home. The map
-preview uses up to 256 dots. Navigation uses the full route.
+For streets and climb predictions, use the [Farellones fixture](../terrain/tests/data/README.md).
+`--terrain` adds a regional pack to a demo card and takes the place of
+`--card`. Inspect `map` and `terrain` alongside the frames.
 
-## Exercise a phone download
+```sh
+pack=../terrain/tests/data/farellones.terrain
+"$out/sim" scenarios/map.trace --ride --terrain "$pack" --frames "$out/map"
+"$out/sim" scenarios/terrain.trace --ride --terrain "$pack" --save-card "$out/hills.img"
+```
+
+Supply a VCRS v2 route with 2 to 2,048 points via `--course FILE` or a VW v2
+plan via `--workout FILE`. At Home, `COURSE LOAD` and `WORKOUT LOAD` read
+`course.dat` and `workouts/today.vw` from the card's FILES volume.
+
+## Control time, inputs and failures
+
+Write elapsed milliseconds and an [event](vana/app/script.blood) per line.
+Advance by 0 to 86,400,000 ms per line. Ties run in trace order.
+The simulator ticks every 10 ms between events. `SHOW` reports the latest
+scheduled state at `at_ms` without adding a sample. Use `TICK` at the last
+running instant before a power cut. `BOOT` skips the intervening downtime.
+
+- Set Unix milliseconds with `UTC 1700000000000`. Use `ZONE CHILE` or
+  `ZONE UTC+2` for local display. Recorded times stay in UTC.
+- Use `ACT`, `MOVE` and `BACK` for button roles. Replay [raw switches](scenarios/switches.trace)
+  for debounce and holds. Use [touch](scenarios/touch.trace) for contact loss.
+- Set FTP and threshold heart rate with `PROFILE 200 164`. Set wheel
+  circumference in millimetres with `WHEEL_MM 2105`. `WHEEL 8540` supplies
+  speed in mm/s. `NMEA` takes a full sentence with its checksum.
+- Feed companion UART chunks with `RX <hex>`. `RX LOSS` resets framing and
+  drops ANT+ channels. Bench mode with empty settings and no `--settings`
+  supplies five synthetic ANT+ peers. Ride mode reconnects saved sensors.
+  Use `PEER` for a BLE sensor, `AIR PHONE` for the phone and `AIR TIME`
+  for a network clock reply.
+- Arm `FAIL BODY`, `FAIL COMMIT` or `FAIL ACK` before a RAM write as in
+  [recovery](scenarios/recovery.trace). Use `FAIL INTERNAL COMMIT` for NOR
+  or `FAIL SETTINGS COMMIT` for [configuration flash](scenarios/settings.trace).
+  An ACK failure loses the reply after the write. Trigger the fault before
+  `BOOT` or the end of the trace. Reboot before arming another ride fault or another settings fault.
+
+## Check phone sync
+
+[phone.js](tools/phone.js) adds `--phone` and lists activities. Give it a
+trace file. After replay, stdin and stdout carry the [framed HTTP session](../../companion/data/src/link.rs)
+over an assumed paired link. Use [phone.trace](scenarios/phone.trace)
+separately to exercise the pairing UI.
 
 ```sh
 bun tools/phone.js "$out/sim" scenarios/ride.trace
+bun tools/phone.js "$out/sim" scenarios/recent.trace --card @demo \
+  --save "$out/slots.bin" --activity recent
+"$out/sim" /dev/null --load "$out/slots.bin" --activity b7-3 --fit "$out/third.fit"
 BLOOD_SIM="$out/sim" bun test tools/simulator.test.js -t phone
 ```
 
-The [client](tools/phone.js) starts the simulator with `--phone`. After
-replay, stdin and stdout carry the [companion's framed HTTP](../../companion/data/src/link.rs).
-This assumes an already paired link and opens no sockets. List the latest
-finished ride, download its FIT or acknowledge a volatile ride. The
-[phone test](tools/simulator.test.js) runs the existing page against that
-session, corrupts a download, retries and checks the acknowledgement.
+The default offer is the latest ride. `--activity recent` offers up to
+32 closed card rides, newest first, from `--card` or unchanged `--load`
+slots. The example lists `b11-4`, `b7-3`, `b3-2` and `b0-1`. Only the first
+two have UTC. For one download or FIT export, use the exact
+`b<start_slot>-<ride_id>`. Stale IDs fail. The phone tests also check
+corrupt downloads, retries and acknowledgement of volatile rides.
 
-For a historical card ride, use its existing `b<start_slot>-<ride_id>`
-identifier. This example offers the second ride after recording a third.
-
-```sh
-bun tools/phone.js "$out/sim" scenarios/card.trace --card @demo --activity b3-2
-```
-
-Use the same `--activity` with `--fit` on a card image or with
-`--load /private/path/ride-slots.bin` on a raw card export. Stale IDs
-fail. The [live companion check](DEVICE.md#check-a-companion-sync-on-the-bench)
-requires an explicit USB reference file.
-
-## Change the application
+## Check an edit
 
 Start with [App.pass](vana/app/app.blood) for input and recording or
-[App.render](vana/app/display.blood) for the display. Keep product policy in
-`vana`. Bind services in [sim](sim) or [c606](c606/board.blood). Keep the C
-adapter limited to ESP-IDF and board operations.
+[App.render](vana/app/display.blood) for drawing. Keep policy in [vana](vana)
+and bind services in [sim](sim) or [c606](c606/board.blood).
 
-Use `blood test <namespace>` for focused checks or `blood test --release --guard`
-for the optimized suite. [Blood verify](https://github.com/anomalyco/blood/tree/v0.0.28/pkg/verify)
-runs inside these tests. Check the verdict and graph size on the production
-transitions, as in [ride controls](vana/ride/control_tests.blood). Include a
-broken case. The [storage model](vana/app/reserve_tests.blood) shows how
-counting one unavailable slot can strand a ride.
+```sh
+blood test vana.ride
+blood test vana/phone/recent_tests.blood -k 'card lookup'
+BLOOD_SIM="$out/sim" bun test tools/map.test.js
+./check --reference
+```
 
-Use the [Blood skill](https://github.com/anomalyco/blood/tree/dev/skills/blood)
-for language guidance. Check APIs against the pinned compiler with
-`blood map --sig` and `blood guide`.
+[Blood verify](https://github.com/anomalyco/blood/tree/v0.0.28/pkg/verify)
+runs inside `blood test`. Model production transitions and check the verdict
+and graph size. Include a broken case that yields a counterexample.
+See [ride control safety and progress](vana/ride/control_tests.blood),
+[recovery across boots](vana/card/startup_tests.blood),
+[the 32-ride lookup bound](vana/phone/recent_tests.blood) and
+[crash-safe map replacement](vana/card/terrain_writer_model_tests.blood).
+Use `blood map --sig` and `blood guide` to check the pinned APIs.
 
-## Build a C606 image
+From the repository root, `packages/firmware/blood/check` enters the Nix
+shell as needed. It fetches locked packages, checks and lints Blood, runs
+the tests, builds a private simulator and runs the Bun suites.
+On a shared Linux host, limit the run to available CPUs, for example
+`taskset -c 0-3 env CARGO_BUILD_JOBS=4 packages/firmware/blood/check --reference`
+when CPUs 0 through 3 are available.
 
-Start another shell at the repository root. The first build compiles ESP-IDF.
+| Add to `check` | Coverage |
+| --- | --- |
+| `--reference` | Compare Rust and Blood samples, FIT bytes, laps, climbs, terrain, settings, ANT+ cadence wraps and kept files. |
+| `--companion` | Run the Rust phone client against simulated RAM and card journals, including recent rides. Fetches the pinned Exact SDK. |
+| `--export=DIR` | Compare simulated recent rides against a private export with `ride-slots.bin`, `fit.json` and the reference FIT files. |
+| `--stress` | Run `blood test --release --guard`, ASan, UBSan, C adapter tests and [1,000 generated rides](tools/verify-rides.py) against Rust. |
+| `--firmware` | Build all three variants in dev and release and check Xtensa stack frames for each. |
+
+## Build without a board
+
+In a new shell at the repository root, choose the firmware role.
+The default bench build starts in RAM. Both ride builds enable persistent
+recording and ANT+ reconnect. `--ride` uses BLE for phone sync.
+`--ride --sensors` selects the BLE central for public sensors and disables
+phone sync. Only the firmware builder accepts `--sensors`.
 
 ```sh
 nix develop .#blood-s3
 cd packages/firmware/blood
-./build
-./build --release
-./tools/bench
+out=$(mktemp -d)
+./build --out "$out/bench"
+./build --release --ride --out "$out/ride"
+./build --release --ride --sensors --out "$out/sensors"
 ```
 
-Find the application image, ELF, and map in `.local/blood/dev` or
-`.local/blood/release` at the repository root. The shell shares compiled
-ESP-IDF objects between profiles and worktrees through local `ccache`.
-The default cache is `cycling/blood-s3` under the XDG cache directory
-and holds up to 512 MiB. The shell respects an existing `CCACHE_DIR`,
-`CCACHE_CONFIGPATH` or `CCACHE_MAXSIZE`. Set `CCACHE_DISABLE=1` to
-configure ESP-IDF with caching off. The benchmark uses
-a temporary copy. It compares each warm archive and image with a full
-rebuild using an empty Blood cache. It times five no-ops, five single-file
-edits and five two-file edits. It also checks that reverting a linker flag
-restores the original image. These commands run offline
-once the toolchain and packages are cached. They never access a device.
-
-To check an existing image, run the frame guard from the repository root.
-
-```sh
-nix develop -c cargo dev stack-frames --blood .local/blood/release/c606-firmware.elf
-```
-
-It checks each recognized Xtensa function against a size budget. Indirect
-calls prevent a whole-task bound. Check minimum free stack on the C606 too.
-
-Read the [device notes](DEVICE.md) and the [C606 procedure](../../../.agents/skills/c606/SKILL.md)
-before a hardware run.
+Each `--out` directory must be new. It keeps the checked image, ELF and
+linker map together across parallel builds. Use `./tools/bench` in the same
+shell to compare incremental builds with full rebuilds. From the repository
+root, check one ELF with
+`nix develop -c cargo dev stack-frames --blood "$out/ride/c606-firmware.elf"`.
+See [DEVICE.md](DEVICE.md)
+for board tools and the [C606 procedure](../../../.agents/skills/c606/SKILL.md)
+before any hardware work.

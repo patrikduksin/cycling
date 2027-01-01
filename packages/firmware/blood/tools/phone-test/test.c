@@ -648,7 +648,7 @@ static void restart_advertising(void)
     for (int i = 0; i < 32; i++) {
         board_phone_stop();
         assert(start() == 1 && !advertising);
-        board_phone_stop(); // Cancel a pending start.
+        board_phone_stop();
         pump_host();
         assert(!advertising && !phone_active());
         assert(!start() && advertising);

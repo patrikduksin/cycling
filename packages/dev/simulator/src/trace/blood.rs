@@ -121,7 +121,6 @@ pub fn translate(bytes: &[u8]) -> Result<Replay, String> {
             Event::Synthetic(_) => run.replay.coverage.skip("synthetic input"),
             Event::Forget(_) => run.replay.coverage.skip("external media change"),
             Event::PoweredOff => run.replay.coverage.skip("power off"),
-            // Recorder bookkeeping, diagnostics and the rest of the seen layer.
             _ => {}
         }
     }

@@ -1,6 +1,8 @@
 namespace vana.phone
 
 priv service Listener {
+    fn advertised() -> Option<Association>
+    fn report(proof: Proof)
     fn challenge(pending: Option<u32>, actual: Option<u32>)
     fn attempts() -> u32
     fn stopped() -> bool
@@ -10,6 +12,8 @@ priv service Listener {
 }
 
 priv layer Adapter(event: LinkEvent, payload: str): Peripheral, Listener, Stream {
+    let offer: std.sync.Mutex<Option<Association>> = std.sync.Mutex.new(Option.None)
+    let reported: std.sync.Mutex<Proof> = std.sync.Mutex.new(Proof.Waiting)
     let displayed: std.cell.Cell<Option<u32>> = std.cell.Cell.new(Option.Some(1234u32))
     let expected: std.cell.Cell<Option<u32>> = std.cell.Cell.new(Option.Some(1234u32))
     let calls: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
@@ -27,13 +31,16 @@ priv layer Adapter(event: LinkEvent, payload: str): Peripheral, Listener, Stream
         if value == .Sent { sent.set(sent.get() + 1) }
         value
     }
-    fn advertise(_revision: u32, pair_by: u64, close_at: u64, mut peer: [u8], _association: Association) -> Start {
+    fn advertise(_revision: u32, pair_by: u64, close_at: u64, mut peer: [u8], association: Association) -> Start {
         assert pair_by >= 60001 && close_at == pair_by + 180000
+        offer.with { mut value => value = .Some(association.clone()) }
         peer[0] = 192
         peer[5] = 5
         .Ready
     }
-    fn proof() -> Proof { .Waiting }
+    fn advertised() -> Option<Association> { offer.with { mut value => value.clone() } }
+    fn report(proof: Proof) { reported.with { mut p => p = proof.clone() } }
+    fn proof() -> Proof { reported.with { mut p => p.clone() } }
     fn challenge(pending: Option<u32>, actual: Option<u32>) {
         displayed.set(pending)
         expected.set(actual)

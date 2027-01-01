@@ -1,0 +1,75 @@
+namespace vana.app
+
+// Keep the revision a phone has acknowledged while reconnecting to the same
+// journals. A changed tail represents a new set of activities.
+priv struct Revision {
+    value: u32 = 0,
+    bulk: u32 = 0,
+    internal: u32 = 0,
+}
+
+priv fn revision_for(mut r: Revision, bulk: u32, internal: u32) -> u32 needs { Nonce } {
+    if r.value == 0 {
+        r.value = std.num.max(1, Nonce.random())
+    } else if (bulk, internal) != (r.bulk, r.internal) {
+        r.value = if r.value == std.u32.MAX { 1 } else { r.value + 1 }
+    }
+    r.bulk = bulk
+    r.internal = internal
+    r.value
+}
+
+@derive(Copy, Eq)
+priv enum Listener { Ready, Running, Retry(u64), Stopped }
+
+priv fn Listener.due(state: Listener, now: u64) -> bool {
+    match state {
+        .Ready => true,
+        .Retry(at) => now >= at,
+        .Stopped | .Running => false,
+    }
+}
+
+pub fn PhoneSync.exclusive(link: PhoneSync) -> bool {
+    link.active() && link.listener != .Running
+}
+
+pub fn PhoneSync.busy(link: PhoneSync) -> bool {
+    link.exclusive() || link.sync.remembered()
+}
+
+pub fn PhoneSync.report(link: PhoneSync) -> Option<vana.phone.LinkStatus> {
+    link.sync.report(link.listener == .Running)
+}
+
+pub fn PhoneSync.due(link: PhoneSync, app: App, now: u64) -> bool {
+    link.active() || app.phone.view.is_some() ||
+        (app.phone.enabled && link.known.is_some() && link.listener.due(now) && offerable(app, true))
+}
+
+priv fn automatic(app: App) -> bool {
+    app.phone.enabled && app.intent() == .Clear && app.error().is_none() && offerable(app, true)
+        && app.power_prompt().is_none() && app.sensor_view().is_none()
+}
+
+@inline(never)
+priv fn listen(mut link: PhoneSync, app: App, now: u64, available: bool)
+    needs { vana.card.Blocks, Internal, vana.phone.Peripheral, Nonce } {
+    if !available || !automatic(app) {
+        if link.listener == .Running {
+            link.sync.close()
+            link.listener = .Ready
+        }
+        return
+    }
+    if link.active() || !link.listener.due(now) { return }
+    let .Some(bond) = link.known else { return }
+    let result = try offer_stored(mut link, now, library(app), true, .Saved(bond.clone()))
+    link.listener = if result is .Ok(.Started) { .Running } else { .Retry(now.saturating_add(30000)) }
+}
+
+priv fn idle(mut link: PhoneSync, now: u64) {
+    if link.listener == .Running && !link.active() {
+        link.listener = .Retry(now.saturating_add(2000))
+    }
+}

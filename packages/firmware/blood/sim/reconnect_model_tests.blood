@@ -1,0 +1,94 @@
+namespace sim
+
+@derive(Copy, Eq, Hash)
+priv enum LinkStep { Resume, Drop, Almost, Retry, Busy, Close }
+
+@derive(Copy, Eq, Hash)
+priv struct LinkTrial {
+    steps: [LinkStep; 3] = [.Retry; 3],
+    count: u64 = 0,
+}
+
+@derive(Copy, Eq)
+priv enum ReconnectModel { Device, MissedClose }
+
+impl verify.Model<LinkTrial, LinkStep> for ReconnectModel {
+    fn init(_m: Self, mut out: Vec<LinkTrial>) { out.push(.{}) }
+
+    fn actions(_m: Self, t: LinkTrial, mut out: Vec<LinkStep>) {
+        if t.count < t.steps.len() {
+            for step in [LinkStep.Resume, .Drop, .Almost, .Retry, .Busy, .Close] { out.push(step) }
+        }
+    }
+
+    fn step(_m: Self, t: LinkTrial, input: LinkStep) -> Option<LinkTrial> {
+        let next = t
+        next.steps[t.count] = input
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(model: Self, t: LinkTrial, mut broken: Vec<verify.FailureId>) {
+        provide { vana.app.Ram(16), Interruptions, CardImage, vana.app.Drives, ConfigFlash, NorImage(false),
+                  WifiLab, PhoneLab, vana.phone.Buffered(16) } {
+            assert Image.load(fixtures.card())
+            if !respects_close(model, t) {
+                broken.push(verify.FailureId.invariant("reconnect", .Custom("unexpected access to the ride library")))
+            }
+        }
+    }
+}
+
+priv fn respects_close(model: ReconnectModel, t: LinkTrial) -> bool
+    needs { vana.app.Nonce, vana.app.Storage, vana.app.Slots, vana.app.Internal, vana.card.Blocks, vana.card.Write,
+            PhonePeer, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
+            vana.wifi.Radio, vana.wifi.Access, vana.preferences.Reader, vana.preferences.Writer } {
+    let phone = vana.app.PhoneSync.new(.Some(lab_phone()))
+    let settings = vana.preferences.Journal.new()
+    let wifi = vana.wifi.Client.new()
+    let app = vana.app.App.empty()
+    app.enable_phone()
+    let product = vana.fit.Product { name: "VANA", fit_id: 606 }
+    let now: u64 = 0
+    let retry: u64 = 0
+    let stopped = false
+    let serving = false
+    let _ = phone.poll(mut app, now, product, .{ available: true, writable_flash: true }, mut wifi, mut settings)
+    if !phone.active() || phone.exclusive() || phone.busy() { return false }
+    for i in 0..t.count {
+        let step = t.steps[i]
+        let free = step != .Busy
+        now += match step { .Almost => 1999, .Retry => 2000, _ => 1 }
+        match step {
+            .Resume if phone.active() && !serving => {
+                if !PhonePeer.input("AIR PHONE RESUME") { return false }
+                serving = true
+            },
+            .Drop if phone.active() => {
+                if !PhonePeer.input("AIR PHONE DROP") { return false }
+                serving = false
+                retry = now + 2000
+            },
+            .Close => {
+                stopped = true
+                serving = false
+                if model != .MissedClose { let _ = phone.command(app, now, "PHONE CLOSE", true) }
+            },
+            .Busy => serving = false,
+            _ => {},
+        }
+        let _ = phone.poll(mut app, now, product, .{ available: free, writable_flash: true }, mut wifi, mut settings)
+        if phone.exclusive() || phone.active() != (!stopped && free && now >= retry) ||
+            phone.busy() != serving || app.phone_view().is_some() { return false }
+    }
+    true
+}
+
+test "automatic sync respects a USB close, disconnection delay and competing work" {
+    let graph = verify.spec<ReconnectModel, LinkTrial, LinkStep>(.Device).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 259
+    let broken = verify.spec<ReconnectModel, LinkTrial, LinkStep>(.MissedClose).try_explore(.{})
+    verify.breaks("missed explicit close", broken.verdict,
+        op: .Some("reconnect"), kind: .Some(.Custom("unexpected access to the ride library"))).assert_caught()
+}

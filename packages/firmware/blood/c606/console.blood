@@ -126,7 +126,7 @@ priv fn storage_command(mut device: Device, now: u64, text: str) -> vana.console
     needs { Board, vana.app.Internal, vana.app.Slots, vana.card.Blocks, vana.card.Write, vana.card.Access } {
     match text {
         "VOLUME TRANSFER" if device.link.gnss_status().active() => .{ status: "BUSY", data: "GNSS transition" },
-        "VOLUME TRANSFER" if device.phone.active() || device.app.phone_view().is_some() =>
+        "VOLUME TRANSFER" if device.phone.busy() || device.app.phone_view().is_some() =>
             .{ status: "BUSY", data: "phone active" },
         "EXPORT BULK INFO" | "VOLUME STATUS" | "VOLUME TRANSFER" => {
             let phase = device.app.summary().phase
@@ -157,11 +157,11 @@ priv fn storage_command(mut device: Device, now: u64, text: str) -> vana.console
         },
         "WORKOUT" | "WORKOUT STATUS" => .{ data: device.app.workout_status() },
         _ if text.starts_with("WORKOUT HISTORY ") => {
-            if device.phone.active() { return .{ status: "BUSY", data: "phone active" } }
+            if device.phone.busy() { return .{ status: "BUSY", data: "phone active" } }
             vana.app.workout_history(text[16..])
         },
         "COURSE LOAD" | "WORKOUT LOAD" => {
-            if device.phone.active() { return .{ status: "BUSY", data: "phone active" } }
+            if device.phone.busy() { return .{ status: "BUSY", data: "phone active" } }
             if text == "COURSE LOAD" && Board.largest() < 48 * 1024 {
                 return .{ status: "UNAVAILABLE", data: "course memory" }
             }
@@ -169,7 +169,7 @@ priv fn storage_command(mut device: Device, now: u64, text: str) -> vana.console
             device.app.kept_command(if text == "COURSE LOAD" { .Course } else { .Workout })
         },
         "FIT CHECK" | "CARD FIT" => fit(device.app, device.product, text == "CARD FIT"),
-        "CARD RECORD" | "CARD RECOVER" if device.phone.active() => .{ status: "BUSY", data: "phone active" },
+        "CARD RECORD" | "CARD RECOVER" if device.phone.busy() => .{ status: "BUSY", data: "phone active" },
         "CARD RECORD" => {
             if !vana.card.Access.writable() { return .{ status: "ERROR", data: "card=readonly" } }
             device.app.attach_card() catch { e => return .{ status: "ERROR", data: "storage=$e" } }
@@ -226,7 +226,7 @@ priv fn setting(mut device: Device, now: u64, text: str) -> vana.console.Reply
 @inline(never)
 priv fn vana_command(mut device: Device, now: u64, payload: str) -> vana.console.Reply
     needs { Board, vana.app.Storage, vana.preferences.Reader, vana.preferences.Writer } {
-    if device.phone.active() { return .{ status: "BUSY", data: "phone active" } }
+    if device.phone.exclusive() { return .{ status: "BUSY", data: "phone active" } }
     if payload == "PROFILE" { return setting(mut device, now, payload) }
     if (try std.text.strip_prefix(payload, "NMEA ")) is .Ok(sentence) {
         if !device.app.inject_nmea(now, sentence) { return .{ status: "INVALID", data: "bad NMEA sentence" } }
@@ -276,7 +276,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
     needs { Board, Phone, vana.phone.Peripheral, vana.app.Nonce, vana.app.Internal, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
     match text {
         _ if text == "GNSS" || text.starts_with("GNSS ") => {
-            let busy = (device.ports & 3) != 3 || device.phone.active() || device.transfer.active()
+            let busy = (device.ports & 3) != 3 || device.phone.busy() || device.transfer.active()
             device.app.gnss_command(mut device.link, text, uptime_us() / 1000, busy)
         },
         _ if text == "TIME" || std.text.starts_with(text, "TIME ") => {
@@ -292,9 +292,9 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         _ if text == "WIFI" || std.text.starts_with(text, "WIFI ") => wifi_command(mut device, now, text),
         _ if std.text.starts_with(text, "BLE ") => ble_command(mut device, text, now),
         _ if std.text.starts_with(text, "PHONE ") => {
-            let active = device.phone.active()
+            let active = device.phone.busy()
             let reply = phone_command(mut device, uptime_us() / 1000, text)
-            if !active && device.phone.active() {
+            if !active && device.phone.busy() {
                 let _ = device.app.input(now, .Contact(.Invalid))
             }
             reply

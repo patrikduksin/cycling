@@ -23,7 +23,7 @@ priv fn phone_choice(mut menu: PhoneMenu, at: u64, accept: bool) {
         return
     }
     if !(menu.action is .None) { return }
-    if menu.view is .Some(.Known | .Offline) { menu.action = .Ask; return }
+    if menu.view is .Some(.Known | .Connected | .Offline) { menu.action = .Ask; return }
     let .Some(since) = menu.shown else { return }
     if at.saturating_sub(since) < 1000 { return }
     match menu.view {
@@ -50,6 +50,7 @@ priv fn status(link: PhoneSync, now: u64, writable: bool) -> vana.ui.PhoneView n
     match link.sync.screen(now) {
         .Waiting => waiting(link, writable),
         .Compare(code) => .Compare(code),
+        .Approved | .Serving if link.sync.reconnected() => .Connected,
         .Approved => .Approved,
         .Serving => .Serving,
         .Closed => .Closed,
@@ -63,6 +64,8 @@ pub service Nonce { fn random() -> u32 }
 
 pub struct PhoneSync {
     priv sync: vana.phone.Sync,
+    priv listener: Listener = .Ready,
+    priv revision: Revision = .{},
     priv known: Option<vana.preferences.Bond> = .None,
     priv occupied: bool = false,
     priv stored: Option<StoredRides> = .None,
@@ -76,6 +79,7 @@ priv fn PhoneSync.clear(mut link: PhoneSync) {
     link.occupied = false
 }
 pub fn PhoneSync.active(link: PhoneSync) -> bool { link.sync.active() }
+pub fn PhoneSync.paired(link: PhoneSync) -> bool { link.known.is_some() }
 
 priv fn offerable(app: App, card: bool) -> bool {
     if app.standby() != .Awake { return false }
@@ -103,7 +107,7 @@ priv fn bulk(offer: StoredRides) -> (u32, u32) {
 }
 
 @inline(never)
-priv fn PhoneSync.offer(mut link: PhoneSync, now: u64, choice: vana.phone.Selection, local: bool,
+priv fn offer_stored(mut link: PhoneSync, now: u64, choice: vana.phone.Selection, local: bool,
                         move association: vana.phone.Association = .Temporary)
     -> vana.phone.StartResult needs { vana.card.Blocks, Internal, Nonce } fails { CardOffer } {
     let internal = if choice is .Library(used, _) { used } else { 0u32 }
@@ -118,8 +122,9 @@ priv fn PhoneSync.offer(mut link: PhoneSync, now: u64, choice: vana.phone.Select
     let offer = StoredRides { card: move card, internal }
     let (slots, _) = bulk(offer)
     if slots == 0 && internal == 0 && (try vana.card.file_directory()).is_err() { return .Empty }
+    let revision = if local { revision_for(mut link.revision, slots, internal) } else { Nonce.random() }
     let result = provide { Bulk(offer.card), WithInternalRides(slots, internal) } {
-        link.sync.start(now, slots, Nonce.random(), Nonce.random(), choice, local, move association)
+        link.sync.start(now, slots, revision, Nonce.random(), choice, local, move association)
     }
     if result == .Started { link.stored = .Some(move offer) }
     result
@@ -130,10 +135,15 @@ pub fn PhoneSync.command(mut link: PhoneSync, app: App, now: u64, text: str, ava
     -> vana.console.Reply needs { Slots, Internal, vana.card.Blocks, vana.phone.Peripheral, Nonce } {
     let selected: Option<str> = try std.text.strip_prefix(text, "PHONE OPEN CARD ")
     let card = text == "PHONE OPEN CARD" || text == "PHONE OPEN LIBRARY" || selected.is_some()
+    if text == "PHONE CLOSE" { link.listener = .Stopped }
     if text == "PHONE OPEN" || card {
         if Slots.capacity() == 0 { return .{ status: "UNAVAILABLE", data: "no transfer buffers" } }
-        if link.active() || app.phone.view.is_some() || !available || !offerable(app, card) {
+        if link.exclusive() || app.phone.view.is_some() || !available || !offerable(app, card) {
             return .{ status: "BUSY", data: "finish recording and stop discovery or transfers" }
+        }
+        if link.listener == .Running {
+            link.sync.close()
+            link.listener = .Ready
         }
         if card {
             let choice: vana.phone.Selection = match selected {
@@ -142,7 +152,7 @@ pub fn PhoneSync.command(mut link: PhoneSync, app: App, now: u64, text: str, ava
                 .None if text == "PHONE OPEN LIBRARY" => library(app),
                 .None => .Latest(.Bulk),
             }
-            let result = link.offer(now, choice, false) catch {
+            let result = offer_stored(mut link, now, choice, false) catch {
                 CardOffer.Card(e) => return .{ status: "ERROR", data: "card=$e" },
                 CardOffer.OpenRide => return .{ status: "BUSY", data: "open ride" },
             }
@@ -178,6 +188,12 @@ priv fn pair(mut link: PhoneSync, mut app: App, now: u64, available: bool, writa
         },
         .Match(n) => link.sync.choose(now, .Match(.Compare(n)), allowed),
         .Open => {
+            if link.listener == .Running && link.active() && link.occupied && allowed {
+                link.listener = .Ready
+                present(mut app, .Some(status(link, now, writable)), now)
+                return
+            }
+            link.listener = .Ready
             if !allowed || link.active() { present(mut app, .Some(.Busy), now); return }
             let association: vana.phone.Association = match link.known {
                 .Some(bond) => .Saved(bond.clone()),
@@ -185,7 +201,7 @@ priv fn pair(mut link: PhoneSync, mut app: App, now: u64, available: bool, writa
                 .None if writable => .Enroll,
                 .None => .Temporary,
             }
-            let view: vana.ui.PhoneView = match try link.offer(now, library(app), true, move association) {
+            let view: vana.ui.PhoneView = match try offer_stored(mut link, now, library(app), true, move association) {
                 .Ok(.Started) => waiting(link, writable),
                 _ if link.occupied => .Offline,
                 .Ok(.Busy) | .Err(.OpenRide) => .Busy,
@@ -216,9 +232,13 @@ pub fn PhoneSync.poll(mut link: PhoneSync, mut app: App, now: u64, product: vana
     let available = access.available
     let visible = app.phone.view.is_some()
     let can_save = access.writable_flash && app.can_save() && !app.locked
-    if visible { pair(mut link, mut app, now, available, can_save, mut settings, mut saved) }
+    if visible {
+        pair(mut link, mut app, now, available, can_save, mut settings, mut saved)
+    } else {
+        listen(mut link, app, now, available)
+    }
     if !link.active() {
-        if app.phone.view is .Some(.Waiting | .Temporary | .Known | .Compare(_) | .Approved | .Serving) {
+        if app.phone.view is .Some(.Waiting | .Temporary | .Known | .Connected | .Compare(_) | .Approved | .Serving) {
             present(mut app, .Some(status(link, now, can_save)), now)
         }
         return saved
@@ -265,6 +285,7 @@ pub fn PhoneSync.poll(mut link: PhoneSync, mut app: App, now: u64, product: vana
         }
         if utc is .Some(ms) { set_clock(mut app, now, ms) }
     }
+    idle(mut link, now)
     if app.phone.view.is_some() && app.phone.view != .Some(.Forgotten) { present(mut app, .Some(status(link, now, can_save)), now) }
     saved
 }

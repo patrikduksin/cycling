@@ -14,7 +14,7 @@ priv struct Machine {
 }
 
 priv fn occupied(m: Machine) -> bool {
-    m.ble.active() || m.wifi.active() || m.phone.active() || m.link.gnss_status().active()
+    m.ble.active() || m.wifi.active() || m.phone.busy() || m.link.gnss_status().active()
 }
 
 priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
@@ -90,7 +90,7 @@ priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, l
             return true
         },
         _ if command == "GNSS" || command.starts_with("GNSS ") => {
-            let reply = app.gnss_command(mut m.link, command, now, m.phone.active())
+            let reply = app.gnss_command(mut m.link, command, now, m.phone.busy())
             if reply.status == "ACCEPTED" { return true }
             reply
         },
@@ -120,11 +120,12 @@ priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, l
             return true
         },
         _ if command.starts_with("WIFI ") => {
-            if !app.radio_ready(command, m.phone.active(), m.wifi, m.ble) { fail Bad { reason: "line $line: radio busy" } }
+            if !app.radio_ready(command, m.phone.busy(), m.wifi, m.ble) { fail Bad { reason: "line $line: radio busy" } }
             m.wifi.command(command, now)
         },
-        _ if command.starts_with("BLE SENSOR ") => {
-            if !app.radio_ready(command, m.phone.active(), m.wifi, m.ble) { fail Bad { reason: "line $line: radio busy" } }
+        _ if command.starts_with("BLE SENSOR ") || command == "BLE SCAN" ||
+            command == "BLE STATUS" || (command == "BLE CANCEL" && m.ble.scanning()) => {
+            if !app.radio_ready(command, m.phone.busy(), m.wifi, m.ble) { fail Bad { reason: "line $line: radio busy" } }
             m.ble.command(command, now)
         },
         _ if command.starts_with("BLE ") && m.ble.active() => fail Bad { reason: "line $line: live sensor" },

@@ -129,7 +129,7 @@ int32_t board_ble_scan(uint32_t duration_ms)
 #if CONFIG_BT_NIMBLE_ROLE_CENTRAL
     if (sensor_active()) return -1;
 #else
-    if (phone_active()) return -1;
+    if (phone_active()) return 1;
 #endif
 
     if (xSemaphoreTake(session, pdMS_TO_TICKS(10)) != pdTRUE) return -1;

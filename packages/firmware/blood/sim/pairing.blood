@@ -124,7 +124,7 @@ priv fn pairing(mut m: Machine, mut app: vana.app.App, now: u64)
             vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
             vana.wifi.Radio, vana.wifi.Access, vana.preferences.Reader, vana.preferences.Writer } {
     let before = app.phone_view()
-    if before.is_none() && !m.phone.active() { return }
+    if !m.phone.due(app, now) { return }
     let available = m.phone.radio_ready(m.wifi) && !m.ble.active() && !m.link.gnss_status().active()
     if m.phone.poll(mut app, now, .{ name: "VANA C606", fit_id: 606 },
                     .{ available, writable_flash: true }, mut m.wifi, mut m.settings) is .Some(saved) {

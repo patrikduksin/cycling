@@ -43,6 +43,8 @@ priv struct Snapshot {
     sheet: bool,
     sensors: Option<SensorPanel>,
     phone: Option<vana.ui.PhoneView>,
+    @std.Json(omit_empty)
+    phone_link: Option<vana.phone.LinkStatus>,
     options: vana.app.Options,
     settings_source: vana.preferences.Status,
     @std.Json(omit_empty)
@@ -134,7 +136,7 @@ priv fn show(mut app: vana.app.App, m: Machine, now: u64, quiet: bool, profile: 
         at_ms: now, phase: vana.app.phase_name(ride.phase), active_ms: ride.active_ms, paused_ms: ride.paused_ms,
         page: vana.app.page_name(app.page()), backlight: app.brightness(),
         standby: app.standby(), sheet: app.sheet_open(), options: app.options(), settings_source: m.source, save: m.saved,
-        sensors: sensor_panel(app), phone: app.phone_view(),
+        sensors: sensor_panel(app), phone: app.phone_view(), phone_link: m.phone.report(),
         wifi: m.wifi.status(), ble_sensor: m.ble.sensor_state(), sound: m.link.sound.snapshot(),
         gnss: m.link.gnss_status(),
         network_time: app.time_status(), time_source: app.time_source(), utc_ms: app.utc(now),
@@ -203,7 +205,7 @@ priv fn ticks(mut app: vana.app.App, mut m: Machine, mut now: u64, through: u64,
         radios(mut m, mut app, now, injected)?
         let _ = pump(mut m, mut app, now)
         advance(mut app, now, .Tick, injected)?
-        if !m.phone.active() { app.look_ahead(now) }
+        if !m.phone.busy() { app.look_ahead(now) }
         settle(mut m, mut app, now)
     }
 }

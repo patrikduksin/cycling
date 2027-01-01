@@ -35,7 +35,10 @@ pub fn Client.streaming(c: Client) -> bool {
     c.session is .Some(s) && s.state is .Gatt(.Streaming(_))
 }
 
+pub fn Client.scanning(c: Client) -> bool { c.scan.active() }
+
 pub fn Client.sensor_state(c: Client) -> str {
+    if c.scanning() { return "scanning" }
     let .Some(s) = c.session else { return "idle" }
     match s.state {
         .Idle => "idle", .Starting(_) => "starting", .Searching(_) => "scanning",

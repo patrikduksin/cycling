@@ -271,7 +271,7 @@ test('only the confirmed phone can reconnect after a boot and forget itself', ()
 3525 UP
 3570 SHOW
 `, ...training)
-  expect(states(rows)).toEqual(['Serving', 'Known', 'Serving', 'Forgotten', 'Forgotten', 'Waiting'])
+  expect(states(rows)).toEqual(['Serving', 'Known', 'Connected', 'Forgotten', 'Forgotten', 'Waiting'])
   expect(rows[0]).toMatchObject({ save: 'Saved', settings_source: 'Current' })
   expect(rows[3]).toMatchObject({ save: 'Saved', wifi: { link: 'Idle' } })
   expect(rows.every(row => row.phase === 'home' && row.rides === 2)).toBe(true)
@@ -381,4 +381,73 @@ test('an uncertain first bond never grants application access in that session', 
     expect(rows[0]).toMatchObject({ phone: 'Failed', save: 'Uncertain' })
     expect(rows[1]).toMatchObject({ settings_source: source, phone: null })
   }
+})
+
+test('only a remembered phone returns automatically and it yields to the rider', async () => {
+  const rows = await replay('reconnect', ...flags)
+  expect(states(rows)).toEqual(['Serving', ...Array(10).fill(null)])
+  const links = rows.map(row => row.phone_link)
+  expect(links[0]).toMatchObject({ automatic: false, state: 'Serving' })
+  expect(links.slice(1).map(link => link?.state ?? null)).toEqual([
+    'Proving', 'Serving', null, 'Proving', 'Serving', null, 'Proving', 'Serving', 'Serving', null,
+  ])
+  expect(links[1].automatic).toBe(true)
+  expect(rows[3]).toMatchObject({ phase: 'recording', medium: 'emmc' })
+  expect(rows[4]).toMatchObject({ phase: 'done', rides: 3 })
+  expect(links[4].revision).not.toBe(links[1].revision)
+  expect(links[7].revision).toBe(links[4].revision)
+  expect(rows[10].standby).toBe('Sheet')
+})
+
+test('an automatic connection commits complete requests and forgets only its own pairing', () => {
+  const forget = frameHex('DELETE /api/phone HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n')
+  const rows = snapshots(serving + `1500 BOOT
+1700 AIR PHONE RESUME
+1780 AIR PHONE RX ${forget + joinRequest}
+1900 SHOW
+5000 TICK
+5000 SHOW
+5200 BOOT
+5400 SHOW
+`, ...flags)
+  expect(states(rows)).toEqual([null, null, null])
+  expect(rows[0].save).toBe('Saved')
+  for (const row of rows.slice(1)) {
+    expect(row.phone_link).toBeUndefined()
+    expect(row.wifi.link).toBe('Idle')
+  }
+  expect(fromStdin('0 TICK\n200 AIR PHONE RESUME\n', ...flags).exitCode).toBe(2)
+})
+
+test('a connected phone cannot hide Forget by reconnecting before its page opens', () => {
+  const rows = snapshots(serving + reopen.replace('1800 BOOT', '1800 BOOT\n1850 AIR PHONE RESUME') + `2090 SHOW
+2150 DOWN 170 270
+2200 UP
+2250 SHOW
+2350 ACT
+2400 SHOW
+3500 ACT
+3570 SHOW
+3700 BOOT
+3800 SHOW
+`, ...flags)
+  expect(states(rows)).toEqual(['Connected', 'Forget', 'Forget', 'Forgotten', null])
+  expect(text(rows[0])).toContain('Forget')
+  expect(rows[0].phone_link).toMatchObject({ automatic: false, state: 'Serving' })
+  for (const row of rows.slice(1)) expect(row.phone_link).toBeUndefined()
+})
+
+test('idle advertisements yield to radio discovery and the bounded GNSS pause', () => {
+  const rows = snapshots(serving + `1500 BOOT
+1600 SHOW
+1700 BLE SCAN
+1800 SHOW
+1900 BLE CANCEL
+2000 SHOW
+2050 GPS UART 24474e524d432c3132303030302e30302c562c2c2c2c2c2c2c3031303132372c2c2c4e2a36350d0a
+2100 GNSS PAUSE 3000
+2200 SHOW
+`, ...flags)
+  expect(rows.map(row => row.phone_link?.state ?? null)).toEqual(['Proving', null, 'Proving', null])
+  expect(rows.map(row => row.ble_sensor)).toEqual(['idle', 'scanning', 'idle', 'idle'])
 })

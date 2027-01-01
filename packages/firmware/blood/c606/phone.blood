@@ -95,7 +95,8 @@ priv fn phone_command(mut device: Device, now: u64, text: str) -> vana.console.R
     let available = radio_free(device)
     let reply = device.phone.command(device.app, now, text, available)
     if text == "PHONE STATUS" {
-        return .{ data: "${reply.data} host_stack_free_min=${Phone.stack()}" }
+        let automatic = device.phone.active() && !device.phone.exclusive()
+        return .{ data: "${reply.data} paired=${device.phone.paired()} automatic=$automatic host_stack_free_min=${Phone.stack()}" }
     }
     reply
 }
@@ -105,7 +106,7 @@ priv fn pump_phone(mut device: Device, now: u64, writable: bool)
             vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
             vana.wifi.Radio, vana.wifi.Access, vana.preferences.Reader, vana.preferences.Writer } {
     let before = device.app.phone_view()
-    if before.is_none() && !device.phone.active() { return }
+    if !device.phone.due(device.app, now) { return }
     let .Some(profile) = device.product else { return }
     let available = radio_free(device)
     let access = vana.app.PhoneAccess { available, writable_flash: writable }

@@ -25,7 +25,7 @@ pub service Peripheral {
     fn stop()
 }
 
-@derive(Copy, Eq, Hash, Show)
+@derive(Copy, Eq, Hash, Show, std.Json)
 priv enum Stage { Idle, Starting, Pairable, Proving, Approved, Serving, Closed, Expired, Failed, Blocked }
 
 priv fn Stage.active(stage: Stage) -> bool {
@@ -65,6 +65,21 @@ pub struct Sync {
 
 pub fn Sync.new() -> Sync { Sync {} }
 pub fn Sync.active(s: Sync) -> bool { s.stage.active() }
+pub fn Sync.reconnected(s: Sync) -> bool { s.association is .Saved(_) && s.remembered() }
+
+@derive(std.Json)
+pub struct LinkStatus {
+    state: Stage,
+    automatic: bool,
+    revision: u32,
+    received: u32,
+    notices: u32,
+}
+
+pub fn Sync.report(s: Sync, automatic: bool) -> Option<LinkStatus> {
+    if !s.active() { return .None }
+    .Some(.{ state: s.stage, automatic, revision: s.revision, received: s.received, notices: s.notices })
+}
 
 priv fn Sync.end(mut s: Sync, stage: Stage) needs { Peripheral } {
     if !s.active() { return }

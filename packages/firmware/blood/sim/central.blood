@@ -102,8 +102,17 @@ priv layer SensorLab: vana.ble.Radio, vana.ble.Central, Peer {
         .Some(callback)
     }
 
-    fn scan(_duration_ms: u32) -> vana.ble.Start { .Failed }
-    fn next(mut _out: [u8]) -> vana.ble.Report { .Empty }
+    fn scan(duration_ms: u32) -> vana.ble.Start {
+        air.with { mut a => a.request(0, .Discover(duration_ms)) }
+    }
+    fn next(mut out: [u8]) -> vana.ble.Report {
+        let packet = air.with { mut a => a.pending.pop_front() }
+        let .Some((callback, bytes)) = packet else { return .Empty }
+        let .Advertisement(address, _, length) = callback.event else { return .Failed(-1) }
+        if length > out.len() || length != bytes.len() { return .Failed(-1) }
+        let _ = std.slice.copy_bytes(mut out, bytes)
+        .Data { address, length }
+    }
     fn drops() -> u32 { 0 }
     fn stop() -> bool { true }
 }

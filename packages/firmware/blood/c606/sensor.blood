@@ -4,7 +4,7 @@ priv fn ble_command(mut device: Device, text: str, now: u64) -> vana.console.Rep
     if text.starts_with("BLE SENSOR ") && !Board.sensors() {
         return .{ status: "UNAVAILABLE", data: "use --ride --sensors" }
     }
-    if !device.app.radio_ready(text, device.phone.active(), device.wifi, device.ble) {
+    if !device.app.radio_ready(text, device.phone.busy(), device.wifi, device.ble) {
         return .{ status: "BUSY", data: "radio unavailable" }
     }
     device.ble.command(text, now)

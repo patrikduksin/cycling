@@ -13,6 +13,7 @@ priv layer Limited(slots: u32, extra: u32): Storage {
     fn save_workout(_record: vana.workout.Record, _today: Option<vana.card.FileVersion>)
         fails { vana.workout.HistoryError } { fail .Files(.NoVolume) }
     fn capacity(_j: Journal) -> u32 { slots + extra }
+    fn entry(_j: Journal, _index: u32) -> Option<vana.record.Entry> { .None }
     fn persist(mut j: Journal, entry: vana.record.Entry) fails { MediaError } {
         if j.used() >= slots { fail .Write }
         if entry.sequence != j.used() || entry.ride_id != 1 { fail .Invalid }

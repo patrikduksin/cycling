@@ -1,0 +1,68 @@
+namespace vana.app
+
+priv const CONTINUE_MS: u64 = 30 * 60_000
+
+@derive(Copy)
+priv enum Decision { Pending(Option<u64>), Decided }
+
+/// Boot already found the first slot. Read up to the moving journal head,
+/// including any new samples written while the recovered track loads.
+@derive(Copy)
+priv struct Rebuild {
+    next: u32,
+    own: u32,
+    elapsed: u64 = 0,
+    decision: Decision = .Pending(.None),
+}
+
+priv fn rebuilding(app: App) -> bool {
+    app.navigation is .Some(nav) && (app.journal.recovered_from.is_some() || nav.view().rebuild.is_some())
+}
+
+priv fn settle_track(mut state: Rebuild, mut ride: vana.ride.Ride, mut trail: vana.ride.Trail, first: Option<u64>) {
+    let .Pending(last) = state.decision else { return }
+    state.decision = .Decided
+    if last is .Some(a) && first is .Some(b) && std.num.max(a, b) - std.num.min(a, b) <= CONTINUE_MS { return }
+    ride.reset_track(mut trail)
+}
+
+@inline(never)
+priv fn read_track(mut state: Rebuild, j: Journal, mut ride: vana.ride.Ride, mut trail: vana.ride.Trail)
+    needs { Storage } {
+    let budget = if j.on_card() { 8u32 } else { 32u32 }
+    let end = std.num.min(j.used(), state.next.saturating_add(budget))
+    while state.next < end {
+        let index = state.next
+        state.next += 1
+        let .Some(entry) = Storage.entry(j, index) else { continue }
+        for sample in entry.samples[..entry.count.to_u64()] {
+            state.elapsed += 1000
+            let .Some(pos) = sample.location_e7 else { continue }
+            if index < state.own {
+                if sample.utc_ms.is_some() { state.decision = .Pending(sample.utc_ms) }
+            } else {
+                settle_track(mut state, mut ride, mut trail, sample.utc_ms)
+            }
+            ride.replay_position(mut trail, pos, state.elapsed)
+        }
+    }
+}
+
+@inline(never)
+priv fn rebuild_track(mut app: App, mut nav: Navigation) needs { Storage } {
+    let .Some(state) = nav.rebuild.take() else { return }
+    let fix = app.sensors.timed_position(app.last_ms)
+    if !app.moved() {
+        read_track(mut state, app.journal, mut app.ride, mut nav.trail)
+        if state.next < app.used() || (state.decision is .Pending(_) && fix.is_none()) {
+            nav.rebuild = .Some(state)
+            return
+        }
+    }
+    // A paused ride may never journal a fix. A move to NOR ends card reads.
+    let utc: Option<u64> = if fix.is_some() { app.utc(app.last_ms) } else { .None }
+    settle_track(mut state, mut app.ride, mut nav.trail, utc)
+    if fix is .Some((at, p)) {
+        let _ = app.ride.position_lap(.Some((p.lat_e7, p.lon_e7)), false, .Some(at))
+    }
+}

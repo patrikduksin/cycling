@@ -89,7 +89,7 @@ pub fn Ride.position_lap(mut ride: Ride, position: Option<(i32, i32)>, enabled: 
                          taken_ms: Option<u64> = .None) -> bool {
     let phase = ride.totals.phase
     if phase == .Home || phase == .Done { return false }
-    if !observe_pass(mut ride.start_pass, position, ride.last_ms, taken_ms ?? ride.last_ms) { return false }
+    if !observe_pass(mut ride.start_pass, position, ride.last_ms, .Some(taken_ms ?? ride.last_ms)) { return false }
     if !enabled || phase != .Recording { return false }
     let long_enough = ride.totals.laps > 0
         || (ride.totals.distance_mm >= AT_START_MIN_MM && ride.totals.active_ms >= AT_START_MIN_MS)

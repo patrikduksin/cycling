@@ -2,6 +2,7 @@ namespace vana.app
 
 priv struct Navigation {
     priv trail: vana.ride.Trail,
+    priv rebuild: Option<Rebuild> = .None,
     priv zoom: vana.ui.Zoom = vana.ui.Zoom.new(),
     priv before: vana.ui.Zoom = vana.ui.Zoom.new(),
     priv zoom_at: Option<u64> = .None,
@@ -45,17 +46,21 @@ priv fn update_zoom(mut track: Navigation, p: vana.ride.Pose, motion: vana.ride.
 }
 
 @budget(max_heap_allocs: 0)
-priv fn observe_track(mut app: App, motion: vana.ride.Motion, mark: Option<vana.ride.Mark>) {
+priv fn observe_track(mut app: App, motion: vana.ride.Motion, mark: Option<vana.ride.Mark>) needs { Storage } {
+    let first: Option<u32> = if mark == .Some(.Start) { app.journal.recovered_from.take() } else { .None }
     let .Some(boxed) = app.navigation.take() else { return }
     let track = boxed.view_of_mut()
     if mark == .Some(.Start) {
         track[0].trail.reset()
+        track[0].rebuild = first.map { move next => Rebuild { next, own: app.used() - 1 } }
         track[0].zoom = vana.ui.Zoom.new()
         track[0].fed = .None
         track[0].last = .None
         track[0].drawn = .None
         track[0].view = .None
     }
+    if app.summary().phase == .Done { track[0].rebuild = .None }
+    if track[0].rebuild.is_some() { rebuild_track(mut app, mut track[0]) }
     let pose = app.ride.pose()
     track[0].trail.observe(pose)
     if pose is .Some(p) {

@@ -22,6 +22,12 @@ priv layer WithInternal: Storage needs { Storage, Internal } {
     fn capacity(j: Journal) -> u32 {
         if on_nor(j) { Internal.capacity() } else { Storage.capacity(j) }
     }
+    fn entry(j: Journal, index: u32) -> Option<vana.record.Entry> {
+        if !on_nor(j) { return Storage.entry(j, index) }
+        if index >= j.used() { return .None }
+        let .Ok(entry) = provide { InternalSlots } { try recorded(index) } else { return .None }
+        .Some(entry)
+    }
     fn persist(mut j: Journal, entry: vana.record.Entry) fails { MediaError } {
         if on_nor(j) {
             provide { InternalSlots } { program(j.cursor, entry)? }
@@ -66,16 +72,19 @@ pub fn App.internal(app: App) -> Option<InternalStatus> {
 pub fn App.prepare_internal(mut app: App, writable: bool) needs { Internal } fails { MediaError } {
     if !(app.journal.nor is .Pending) { fail .Busy }
     let status = InternalStatus {}
-    let next = provide { InternalSlots } {
+    let (next, first) = provide { InternalSlots } {
         inspect_internal(mut status, writable && app.intent() == .Clear) catch {
             error => {
                 status.issue = .Some(error)
-                0u32
+                (0u32, 0u32)
             }
         }
     }
     app.journal.nor = .Inspected(status, next)
-    if !app.on_card() { admit(mut app.journal) }
+    if !app.on_card() {
+        admit(mut app.journal)
+        if app.on_internal() && status.recovered.is_some() { app.journal.recovered_from = .Some(first) }
+    }
 }
 
 priv fn admit(mut j: Journal) {
@@ -99,16 +108,17 @@ pub fn inspect_read_only() -> InternalStatus needs { Internal } {
     let status = InternalStatus {}
     provide { InternalSlots } {
         let _ = inspect_internal(mut status, false) catch {
-            e => { status.issue = .Some(e); 0u32 }
+            e => { status.issue = .Some(e); (0u32, 0u32) }
         }
     }
     status
 }
 
 @inline(never)
-priv fn inspect_internal(mut status: InternalStatus, writable: bool) -> u32 needs { Slots } fails { MediaError } {
+priv fn inspect_internal(mut status: InternalStatus, writable: bool) -> (u32, u32) needs { Slots } fails { MediaError } {
     let capacity = Slots.capacity()
     let scan = vana.record.Scanner.new()
+    let first = 0u32
     let slot: [u8; 256] = [255; 256]
     for i in 0..capacity.to_u64() {
         let index = i.to_u32()
@@ -131,6 +141,7 @@ priv fn inspect_internal(mut status: InternalStatus, writable: bool) -> u32 need
             if status.issue.is_none() { status.issue = .Some(.Invalid) }
             continue
         }
+        if entry.kind == .Start { first = index }
         if status.open && scan.open().is_none() { status.rides += 1 }
         status.open = scan.open().is_some()
     }
@@ -145,5 +156,5 @@ priv fn inspect_internal(mut status: InternalStatus, writable: bool) -> u32 need
         status.recovered = .Some(open.ride_id)
     }
     if capacity - status.used < START_SLOTS { fail .Full }
-    scan.next_ride_id()
+    (scan.next_ride_id(), first)
 }

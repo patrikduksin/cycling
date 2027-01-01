@@ -21,6 +21,7 @@ pub struct Journal {
     priv invalid: u32 = 0,
     priv uncertain: bool = false,
     priv carried_ms: Option<u64> = .None,
+    priv recovered_from: Option<u32> = .None,
     priv startup: Option<Startup> = .None,
 }
 
@@ -52,6 +53,7 @@ priv fn use_card(mut j: Journal, move log: vana.card.Log) fails { MediaError } {
 
 pub service Storage {
     fn capacity(j: Journal) -> u32;
+    fn entry(j: Journal, index: u32) -> Option<vana.record.Entry>;
     fn persist(mut j: Journal, entry: vana.record.Entry) fails { MediaError };
     fn save_workout(record: vana.workout.Record, today: Option<vana.card.FileVersion>) fails { vana.workout.HistoryError };
 }
@@ -60,6 +62,11 @@ pub layer Storage.Ram: Storage needs { Slots } {
     fn save_workout(_record: vana.workout.Record, _today: Option<vana.card.FileVersion>)
         fails { vana.workout.HistoryError } { fail .Files(.NoVolume) }
     fn capacity(j: Journal) -> u32 { if j.on_card() || on_nor(j) { 0 } else { Slots.capacity() } }
+    fn entry(j: Journal, index: u32) -> Option<vana.record.Entry> {
+        if j.on_card() || on_nor(j) || index >= j.used() { return .None }
+        let .Ok(entry) = try recorded(index) else { return .None }
+        .Some(entry)
+    }
 
     fn persist(mut j: Journal, entry: vana.record.Entry) fails { MediaError } {
         if j.on_card() || on_nor(j) { fail .Busy }
@@ -72,6 +79,11 @@ pub layer Storage.WithCard: Storage needs { Storage, vana.card.Blocks, vana.card
         fails { vana.workout.HistoryError } { record.save(today)? }
     fn capacity(j: Journal) -> u32 {
         if j.card is .Some(log) { log.capacity() } else { Storage.capacity(j) }
+    }
+    fn entry(j: Journal, index: u32) -> Option<vana.record.Entry> {
+        let .Some(log) = j.card else { return Storage.entry(j, index) }
+        let .Ok(entry) = try log.entry(index) else { return .None }
+        .Some(entry)
     }
 
     fn persist(mut j: Journal, entry: vana.record.Entry) fails { MediaError } {

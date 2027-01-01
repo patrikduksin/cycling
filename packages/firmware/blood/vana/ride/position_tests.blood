@@ -436,6 +436,7 @@ impl verify.Model<PosState, PosInput> for PositionModel {
         let east_scale = east_per_e7(0)
         let p = project((0, 0), east_scale, pos)
         let track = Track {
+            taken_ms: .Some(99_000),
             origin: (0, 0),
             east_per_e7: east_scale,
             fed: (900_000_000, 0),

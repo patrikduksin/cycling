@@ -34,9 +34,12 @@ priv fn mount_rides(mut j: Journal, mut report: Startup, writable: bool)
     needs { vana.card.Blocks, vana.card.Write } fails { MediaError } {
     if !writable { fail .ReadOnly }
     let log = vana.card.Log.open() catch { e => fail .Card(e) }
+    let first: Option<u32> = .None
     if log.recovery() is .Some(open) {
         log.append(open.terminal()) catch { e => fail .Card(e) }
+        first = .Some(log.slots() - 1 - open.next_sequence)
         report.recovered = .Some(open.ride_id)
     }
     use_card(mut j, move log)?
+    j.recovered_from = first
 }

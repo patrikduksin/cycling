@@ -50,7 +50,7 @@ priv fn record(mut app: App, mut next: vana.ride.Ride, action: Option<vana.ride.
     }
     if pausing { sample.speed_mm_s = app.ride.stop_speed() }
     let workout = app.training.loaded() && !skips_today(app)
-    if next.summary().phase != .Home && next.summary().phase != .Done {
+    if next.summary().phase != .Home && next.summary().phase != .Done && !rebuilding(app) {
         let fix = app.sensors.timed_position(app.last_ms)
         let pos = fix.map { move item => (item.1.lat_e7, item.1.lon_e7) }
         let at = fix.map { move item => item.0 }

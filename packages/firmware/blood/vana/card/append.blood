@@ -29,6 +29,10 @@ pub fn Log.slots(log: Log) -> u32 { log.scan.catalog.slots }
 pub fn Log.capacity(log: Log) -> u32 { log.scan.catalog.capacity }
 pub fn Log.rides(log: Log) -> u32 { log.scan.catalog.rides }
 
+pub fn Log.entry(log: Log, index: u32) -> vana.record.Entry needs { Blocks } fails { Error } {
+    log.scan.catalog.entry(index)?
+}
+
 /// Enough to close the interrupted ride. Rust checkpoints omit lap and
 /// paused-time totals and the phase, so recovery always starts paused.
 pub fn Log.recovery(log: Log) -> Option<vana.record.Recovery> {
@@ -171,6 +175,7 @@ pub fn Log.append(mut log: Log, entry: vana.record.Entry) needs { Blocks, Write 
     let next = log.scan.clone()
     accept(mut next, entry)?
     next.catalog.slots += 1
+    next.catalog.limit = next.catalog.slots
     let saved = log.saved
     if overdue { saved = save(log.scan, saved)? }
     publish(at, mut b)?

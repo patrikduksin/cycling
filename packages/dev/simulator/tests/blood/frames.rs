@@ -41,8 +41,8 @@ fn frame_crc(path: &Path) -> Result<u32, Box<dyn std::error::Error>> {
     }
     reader.finish()?;
     let mut crc = Crc32::new();
-    for pixel in pixels.chunks_exact(3) {
-        crc = crc.update(&rgb(pixel[0], pixel[1], pixel[2]).to_le_bytes());
+    for &[r, g, b] in pixels.as_chunks::<3>().0 {
+        crc = crc.update(&rgb(r, g, b).to_le_bytes());
     }
     Ok(crc.finish())
 }

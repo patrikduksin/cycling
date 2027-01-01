@@ -163,7 +163,9 @@ pub fn PhoneSync.command(mut link: PhoneSync, app: App, now: u64, text: str, ava
             return link.sync.begin(now, app.used(), Nonce.random(), Nonce.random())
         }
     }
-    link.sync.command(now, text, available && offerable(app, link.stored.is_some()))
+    let reply = link.sync.command(now, text, available && offerable(app, link.stored.is_some()))
+    idle(mut link, now)
+    reply
 }
 
 priv fn pair(mut link: PhoneSync, mut app: App, now: u64, available: bool, writable: bool,
@@ -215,7 +217,7 @@ priv fn pair(mut link: PhoneSync, mut app: App, now: u64, available: bool, writa
 /// First association must settle before advertising. An authenticated peer
 /// can then scan, change or remove the network without closing its own link.
 pub fn PhoneSync.radio_ready(link: PhoneSync, wifi: vana.wifi.Client) -> bool {
-    link.active() || !wifi.active() || wifi.status().link == .Address || wifi.status().link == .Retrying
+    link.busy() || !wifi.active() || wifi.status().link == .Address || wifi.status().link == .Retrying
 }
 
 @derive(Copy)

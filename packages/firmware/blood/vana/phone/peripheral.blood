@@ -10,7 +10,8 @@ pub enum Notice { Sent, Skipped, Failed }
 pub enum LinkEvent { Idle, ChannelOpen, Data(u32), ChannelClosed, Disconnected, Failed }
 
 /// One ephemeral peer. ChannelOpen means the SDK verified this connection
-/// and admitted an authenticated CoC. Only the USB operator can confirm it.
+/// and admitted an authenticated CoC. Confirm rechecks the supplied number
+/// against the pending comparison before accepting it.
 pub service Peripheral {
     fn advertise(revision: u32, pair_by: u64, close_at: u64, mut peer: [u8]) -> Start
     fn number() -> Option<u32>
@@ -41,6 +42,7 @@ priv fn Stage.advance(stage: Stage, event: LinkEvent) -> Stage {
 
 pub struct Sync {
     priv stage: Stage = .Idle,
+    priv local: bool = false,
     priv pair_by: u64 = 0,
     priv close_at: u64 = 0,
     priv revision: u32 = 0,
@@ -72,9 +74,9 @@ priv fn Sync.reply(s: Sync, status: str) -> vana.console.Reply {
     .{ status: status.clone(), data: "phone=${s.stage} received=${s.received} notices=${s.notices} poll_gap_ms=${s.poll_gap_ms}" }
 }
 
-/// Keep the offered journal stable for the lifetime of this USB-approved session.
-pub fn Sync.begin(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32, choice: Selection = .Latest(.Internal))
-    -> vana.console.Reply needs { vana.fit.Source } {
+/// Bind the journal and the approval source for this boot's only attempt.
+pub fn Sync.begin(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32,
+    choice: Selection = .Latest(.Internal), local: bool = false) -> vana.console.Reply needs { vana.fit.Source } {
     if s.stage != .Idle { return s.reply("BUSY") }
     let session = choice.open(slots, seed) catch {
         e => return .{ status: "ERROR", data: "journal=$e" }
@@ -86,13 +88,59 @@ pub fn Sync.begin(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32, c
     s.close_at = s.pair_by.saturating_add(180000)
     s.slots = slots
     s.revision = std.num.max(1, revision) // Zero means no acknowledgement.
+    s.local = local
     s.stage = .Starting
     s.reply("ACCEPTED")
 }
 
-priv fn Sync.expire(mut s: Sync, now: u64) needs { Peripheral } {
+priv fn Sync.expired(s: Sync, now: u64) -> bool {
     let deadline = if s.stage == .Approved || s.stage == .Serving { s.close_at } else { s.pair_by }
-    if now >= deadline { s.end(.Expired) }
+    s.active() && now >= deadline
+}
+
+priv fn Sync.expire(mut s: Sync, now: u64) needs { Peripheral } {
+    if s.expired(now) { s.end(.Expired) }
+}
+
+/// Render Compare with six decimal digits, including leading zeroes.
+@derive(Copy, Eq)
+pub enum Pairing { Waiting, Compare(u32), Approved, Serving, Closed, Expired, Failed }
+
+pub fn Sync.screen(s: Sync, now: u64) -> Pairing needs { Peripheral } {
+    if !s.local { return .Closed }
+    if s.expired(now) { return .Expired }
+    match s.stage {
+        .Idle | .Closed => .Closed,
+        .Starting => .Waiting,
+        .Pairable => match Peripheral.number() {
+            .None => .Waiting,
+            .Some(n) if n < 1000000 => .Compare(n),
+            .Some(_) => .Failed,
+        },
+        .Approved => .Approved,
+        .Serving => .Serving,
+        .Expired => .Expired,
+        .Failed => .Failed,
+    }
+}
+
+/// Pass the last screen the rider saw, even if the radio has since changed.
+pub fn Sync.choose(mut s: Sync, now: u64, shown: Pairing, accept: bool, offered: bool) needs { Peripheral } {
+    if !s.local { return }
+    s.expire(now)
+    if !offered || !accept {
+        s.close()
+        return
+    }
+    if s.stage != .Pairable { return }
+    let .Compare(number) = shown else { return }
+    let current = s.screen(now)
+    s.confirm(number, shown == current)
+}
+
+priv fn Sync.confirm(mut s: Sync, number: u32, matched: bool) needs { Peripheral } {
+    if matched && Peripheral.confirm(number) { s.stage = .Approved }
+    else { s.end(.Failed) }
 }
 
 priv fn matches(digits: str, number: u32) -> bool {
@@ -113,6 +161,7 @@ pub fn Sync.command(mut s: Sync, now: u64, text: str, offered: bool) -> vana.con
         return s.reply("OK")
     }
     if text == "PHONE STATUS" { return s.reply("OK") }
+    if s.local { return s.reply("ERROR") }
     if text == "PHONE PEER" {
         if s.stage == .Starting { return s.reply("BUSY") }
         if s.stage != .Pairable { return s.reply("ERROR") }
@@ -121,12 +170,8 @@ pub fn Sync.command(mut s: Sync, now: u64, text: str, offered: bool) -> vana.con
     let digits = std.text.strip_prefix(text, "PHONE CONFIRM ") ?? return vana.console.unsupported()
     if s.stage != .Pairable { return s.reply("ERROR") }
     let .Some(number) = Peripheral.number() else { return s.reply("BUSY") }
-    if !matches(digits, number) || !Peripheral.confirm(number) {
-        s.end(.Failed)
-        return s.reply("ERROR")
-    }
-    s.stage = .Approved
-    s.reply("OK")
+    s.confirm(number, matches(digits, number))
+    s.reply(if s.stage == .Approved { "OK" } else { "ERROR" })
 }
 
 pub fn Sync.poll(mut s: Sync, now: u64, info: Snapshot, product: vana.fit.Product) -> Option<u64>

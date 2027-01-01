@@ -1,12 +1,19 @@
 namespace vana.phone
 
 priv service Listener {
+    fn challenge(pending: Option<u32>, actual: Option<u32>)
+    fn attempts() -> u32
+    fn stopped() -> bool
     fn listen(ack: Option<u32>)
     fn outcome(result: Notice)
     fn notifications() -> u32
 }
 
 priv layer Adapter(event: LinkEvent, payload: str): Peripheral, Listener, Stream {
+    let displayed: std.cell.Cell<Option<u32>> = std.cell.Cell.new(Option.Some(1234u32))
+    let expected: std.cell.Cell<Option<u32>> = std.cell.Cell.new(Option.Some(1234u32))
+    let calls: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    let closed: std.cell.Cell<bool> = std.cell.Cell.new(false)
     let next: std.cell.Cell<LinkEvent> = std.cell.Cell.new(event)
     let ack: std.cell.Cell<Option<u32>> = std.cell.Cell.new(Option.None)
     let sent: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
@@ -26,8 +33,17 @@ priv layer Adapter(event: LinkEvent, payload: str): Peripheral, Listener, Stream
         peer[5] = 5
         .Ready
     }
-    fn number() -> Option<u32> { .Some(1234) }
-    fn confirm(number: u32) -> bool { number == 1234 }
+    fn challenge(pending: Option<u32>, actual: Option<u32>) {
+        displayed.set(pending)
+        expected.set(actual)
+    }
+    fn number() -> Option<u32> { displayed.get() }
+    fn confirm(number: u32) -> bool {
+        calls.set(calls.get() + 1)
+        expected.get() == .Some(number)
+    }
+    fn attempts() -> u32 { calls.get() }
+    fn stopped() -> bool { closed.get() }
     fn room() -> u32 { 16 }
     fn receive(mut bytes: [u8]) -> LinkEvent {
         if bytes.len() == 0 && next.get() is .Data(_) { return .Idle }
@@ -37,7 +53,7 @@ priv layer Adapter(event: LinkEvent, payload: str): Peripheral, Listener, Stream
         }
         signal
     }
-    fn stop() {}
+    fn stop() { closed.set(true) }
 }
 
 priv fn radio_step(mut s: Sync, event: LinkEvent, payload: str, now: u64, slots: u32) -> Option<u64>
@@ -47,9 +63,9 @@ priv fn radio_step(mut s: Sync, event: LinkEvent, payload: str, now: u64, slots:
     }
 }
 
-priv fn begin_sync() -> Sync needs { vana.fit.Source, Channel } {
+priv fn begin_sync(local: bool = false) -> Sync needs { vana.fit.Source, Channel } {
     let s = Sync.new()
-    assert s.begin(1, 15, 123, 7).status == "ACCEPTED"
+    assert s.begin(1, 15, 123, 7, .Latest(.Internal), local).status == "ACCEPTED"
     assert radio_step(mut s, .Idle, "", 2, 15).is_none()
     assert s.stage == .Pairable
     s
@@ -275,38 +291,73 @@ test "channel replacement drops a partial request and keeps the latest complete 
 @derive(Copy, Eq, Hash)
 priv struct AccessState {
     priv stage: Stage = .Pairable,
+    priv local: bool = false,
+    priv current: u32 = 1234,
+    priv shown: Option<u32> = .None,
     priv confirmed: bool = false,
     priv connected: bool = false,
     priv broken: bool = false,
 }
 
 @derive(Copy, Eq, Show)
-priv enum Operation { Confirm, Withdraw, Reject, Open, Read, Close, Disconnect, Expire }
+priv enum Operation {
+    Confirm, Withdraw, Reject, Show, Change, Accept, AcceptWithdrawn, Decline, Open, Read, Close, Disconnect, Expire,
+}
 
 @derive(Copy, Eq)
-priv enum PairModel { Actual, MissClose, StaleOffer }
+priv enum PairModel { Actual, MissClose, StaleOffer, ApproveLatest }
 
 impl verify.Model<AccessState, Operation> for PairModel {
-    fn init(_m: Self, mut out: Vec<AccessState>) { out.push(AccessState {}) }
-    fn actions(_m: Self, _s: AccessState, mut out: Vec<Operation>) {
+    fn init(_m: Self, mut out: Vec<AccessState>) {
+        out.push(AccessState {})
+        out.push(AccessState { local: true })
+    }
+    fn actions(_m: Self, s: AccessState, mut out: Vec<Operation>) {
         for op in [Operation.Confirm, .Withdraw, .Reject, .Open, .Read, .Close, .Disconnect, .Expire] { out.push(op) }
+        if s.local {
+            out.push(.Accept)
+            out.push(.AcceptWithdrawn)
+            out.push(.Decline)
+            if s.stage == .Pairable {
+                out.push(.Show)
+                out.push(.Change)
+            }
+        }
     }
     fn step(m: Self, before: AccessState, op: Operation) -> Option<AccessState> {
         provide { Journal, Link(100), Adapter(.Idle, "") } {
             let after = before
-            let s = begin_sync()
+            let s = begin_sync(before.local)
             s.stage = before.stage
+            Listener.challenge(.Some(before.current), .Some(before.current))
             let packet = framed("$LIST$HEADERS").into_str() ?? return .None
             match op {
                 .Confirm | .Withdraw | .Reject => {
-                    let digits = if op == .Reject { "001235" } else { "001234" }
+                    let digits = if op == .Reject { "001235" } else { "00${before.current}" }
                     let offered = op != .Withdraw || m == .StaleOffer
                     let ok = s.command(3, "PHONE CONFIRM $digits", offered).status == "OK"
                     if op == .Withdraw && s.active() { after.broken = true }
                     if ok {
-                        after.broken = op != .Confirm || before.stage != .Pairable
+                        after.broken = before.local || op != .Confirm || before.stage != .Pairable
                         after.confirmed = true
                     }
+                },
+                .Show => {
+                    after.shown = match s.screen(3) { .Compare(n) => .Some(n), _ => .None }
+                    after.broken = after.shown != .Some(before.current)
+                },
+                .Change => after.current = 5678,
+                .Accept | .Decline | .AcceptWithdrawn => {
+                    let shown: Pairing = match before.shown {
+                        .None => .Waiting,
+                        .Some(_) if m == .ApproveLatest => s.screen(3),
+                        .Some(n) => .Compare(n),
+                    }
+                    s.choose(3, shown, op != .Decline, op != .AcceptWithdrawn || m == .StaleOffer)
+                    let valid = op == .Accept && before.stage == .Pairable && before.shown == .Some(before.current)
+                    let attempts: u32 = if valid { 1 } else { 0 }
+                    after.broken = Listener.attempts() != attempts || (op != .Accept && s.active())
+                    if valid { after.confirmed = true }
                 },
                 .Open => {
                     let _ = radio_step(mut s, .ChannelOpen, "", 3, 15)
@@ -332,7 +383,9 @@ impl verify.Model<AccessState, Operation> for PairModel {
         }
     }
     fn check(_m: Self, state: AccessState, mut broken: Vec<verify.FailureId>) {
-        if state.broken || (state.stage == .Serving) != (state.confirmed && state.connected) {
+        let approved = state.stage == .Approved || state.stage == .Serving
+        if state.broken || approved != state.confirmed ||
+            (state.stage == .Serving) != (state.confirmed && state.connected) {
             broken.push(verify.FailureId.invariant("peer", .Custom("unexpected access to the ride")))
         }
     }
@@ -341,11 +394,14 @@ impl verify.Model<AccessState, Operation> for PairModel {
 test "every delivery needs approval and an open channel, including after a channel closes" {
     let result = verify.spec<PairModel, AccessState, Operation>(.Actual).try_explore(.{})
     result.verdict.assert_proved()
-    assert result.space.is_exhausted() && result.space.states_len() == 6
+    assert result.space.is_exhausted() && result.space.states_len() == 30
     let broken = verify.spec<PairModel, AccessState, Operation>(.MissClose).try_explore(.{})
     let assert .Violated { witness: .Trace { steps, .. }, .. } = broken.verdict
     assert steps == [Operation.Confirm, .Open, .Close]
     let stale = verify.spec<PairModel, AccessState, Operation>(.StaleOffer).try_explore(.{})
     let assert .Violated { witness: .Trace { steps: trace, .. }, .. } = stale.verdict
     assert trace == [Operation.Withdraw]
+    let mixup = verify.spec<PairModel, AccessState, Operation>(.ApproveLatest).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps: wrong, .. }, .. } = mixup.verdict
+    assert wrong == [Operation.Show, .Change, .Accept]
 }

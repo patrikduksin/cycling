@@ -39,7 +39,6 @@ test "request-scoped Wi-Fi write and clear match Rust layout and preserve all ot
         let writes = Probe.writes()
         assert save_wifi(mut j, .Set(network.clone())) == .Unchanged && Probe.writes() == writes
 
-        // Shorter replacement zero-pads unused SSID and password bytes.
         let shorter = vana.wifi.parse_join(b"{\"ssid\":\"a\",\"password\":\"12345678\"}")?
         assert save_wifi(mut j, .Set(shorter.clone())) == .Saved
         Reader.read(0, mut page)?
@@ -49,12 +48,10 @@ test "request-scoped Wi-Fi write and clear match Rust layout and preserve all ot
         assert zero(page[24 + 58..24 + 113])
         assert load().wifi == .Some(shorter.clone())
 
-        // Changing only WPA3 flag or password still persists.
         let assert .Some(wpa3) = vana.wifi.Network.new(b"a", b"12345678", true)
         assert save_wifi(mut j, .Set(wpa3.clone())) == .Saved
         assert load().wifi == .Some(wpa3)
 
-        // Clearing zeroes all 98 Wi-Fi bytes and leaves all other fields intact.
         assert save_wifi(mut j, .Clear) == .Saved
         Reader.read(0, mut page)?
         assert zero(page[24 + 15..24 + 113])
@@ -85,7 +82,6 @@ test "Wi-Fi write on blank flash provisions Rust defaults and clear stays idempo
 test "Wi-Fi edits preserve unopened, readonly, foreign, reserved and invalid checks" {
     let assert .Some(network) = vana.wifi.Network.new(b"home", b"password", false)
 
-    // Unopened journal refuses both write and clear.
     provide { Nor } {
         let j = Journal.new()
         assert j.save(.{}, .None, .Set(network.clone())) == .Refused
@@ -93,7 +89,6 @@ test "Wi-Fi edits preserve unopened, readonly, foreign, reserved and invalid che
         assert Probe.writes() == 0
     }
 
-    // Foreign shell, ShellOnly, ForeignApp and dirty reserved byte refuse Wi-Fi edits.
     for case in 0..4 {
         provide { Nor } {
             let p = populated()
@@ -110,7 +105,6 @@ test "Wi-Fi edits preserve unopened, readonly, foreign, reserved and invalid che
         }
     }
 
-    // Invalid sibling change refuses the entire write before touching NOR.
     provide { Nor } {
         Probe.seed(0, 1, populated())
         let j = Journal.new()

@@ -108,7 +108,6 @@ test "inbound streams PUT and POST binary bodies across arbitrary frame and feed
     for i in 0..600 {
         payload.push_byte((i % 256).to_u8())
     }
-    // Embed HTTP header terminator bytes inside the binary body to verify raw streaming.
     payload.push_str("\r\n\r\nGET /evil HTTP/1.1\r\n\r\n")
     let body_bytes = payload.into_vec()
 
@@ -153,7 +152,6 @@ test "inbound enforces frame boundary with no trailing bytes in last frame" {
     let at: u64 = 0
     assert p.step(bad_stream, mut at) == .Head(InboundHead { method: .Put, path: "/api/workouts", query: "", content_length: 6 })
     assert p.step(bad_stream, mut at) is .Body { complete: false, .. }
-    // Reject the whole frame before yielding either remaining byte.
     assert p.step(bad_stream, mut at) == .Closed
     assert p.closed() && !p.idle()
 }
@@ -217,7 +215,6 @@ test "inbound rejects all invalid wire_tests heads, bad lengths, overlong bounds
         assert p.closed()
     }
 
-    // Bounded head: 254 zero bytes fit, 256 without CRLFCRLF closes.
     let p_full = Inbound.new()
     let full = std.bytes.Bytes.zeroed(256)
     full.put_u16_le(0, 254)
@@ -236,7 +233,6 @@ test "inbound accepts exact max path, query, head and 4 MiB content length and r
     for _ in 0..96 { q96.push("b") }
     assert p96.len() == 96 && q96.len() == 96
 
-    // Max path + max query + 4 MiB body fits in 256B head.
     let max_head = "PUT $p96?$q96 HTTP/1.1\r\nHost: vana\r\nContent-Length: 4194304\r\n\r\n"
     assert max_head.len() <= INBOUND_HEAD_MAX
     let p = Inbound.new()

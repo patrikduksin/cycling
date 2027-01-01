@@ -90,16 +90,13 @@ impl verify.Model<InboundPrefix, u64> for InboundModel {
 test "model: all read splits agree across head+body frame sharing and split headers, with negative control" {
     let body = [0x00u8, 0x01, 13, 10, 13, 10, 0xFF, 0x42, 0x10]
     let put_head = "PUT /api/course HTTP/1.1\r\nHost: vana\r\nContent-Length: 9\r\n\r\n"
-    // Frame 1 carries the entire PUT head plus the first 4 bytes of its binary body.
     let frame1 = std.bytes.Bytes.new()
     frame1.push_str(put_head)
     frame1.push_bytes(body[..4])
     let stream = frame_chunk(frame1)
     let first_head_end = 2 + put_head.len()
-    // Frame 2 carries the remaining 5 bytes of the PUT body, ending on a frame boundary.
     stream.push_bytes(frame_chunk(body[4..]))
     let boundary = stream.len()
-    // Request 2: DELETE split across two frames right inside CRLFCRLF.
     stream.push_bytes(frame_chunk("DELETE /api/phone HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r"))
     stream.push_bytes(frame_chunk("\n\r\n"))
 
@@ -113,7 +110,6 @@ test "model: all read splits agree across head+body frame sharing and split head
     graph.verdict.assert_proved()
     assert graph.space.is_exhausted() && graph.space.states_len() == model.bytes.len() + 1
 
-    // Negative control: dropping the first length byte must violate framing.
     model.drop_first_byte = true
     let broken = verify.spec<InboundModel, InboundPrefix, u64>(model).try_explore(.{})
     assert broken.verdict is .Violated { .. }
@@ -168,7 +164,6 @@ impl verify.Model<TrailingState, u64> for TrailingModel {
     fn check(m: Self, s: TrailingState, mut broken: Vec<verify.FailureId>) {
         let done = s.offset == m.bytes.len()
         if m.expect_fail {
-            // Never accept the trailing byte (body_bytes <= 2) or a second request, and close by end.
             if s.heads > 1 || s.body_bytes > 2 || (s.closed && !s.parser.closed()) || (done && !s.closed) {
                 broken.push(verify.FailureId.invariant("trailing", .Custom("accepted trailing bytes or failed to close")))
             }
@@ -180,7 +175,6 @@ impl verify.Model<TrailingState, u64> for TrailingModel {
 
 test "model: trailing byte in final body frame fails closed across all read splits, with negative control" {
     let stream = frame_chunk("PUT /api/workouts HTTP/1.1\r\nHost: vana\r\nContent-Length: 4\r\n\r\nab")
-    // Remaining body is 2 bytes, but this frame carries 3 bytes (1 trailing byte).
     stream.push_bytes(frame_chunk("cd!"))
     stream.push_bytes(frame_chunk("GET /api/status HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n"))
 
@@ -189,7 +183,6 @@ test "model: trailing byte in final body frame fails closed across all read spli
     graph.verdict.assert_proved()
     assert graph.space.is_exhausted()
 
-    // Negative control: asserting the trailing-byte stream stays open must be violated.
     model.expect_fail = false
     let broken = verify.spec<TrailingModel, TrailingState, u64>(model).try_explore(.{})
     assert broken.verdict is .Violated { .. }

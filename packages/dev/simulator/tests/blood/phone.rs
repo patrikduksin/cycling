@@ -151,7 +151,6 @@ fn gpx_over_phone() {
         write!(long, "<trkpt lat='1.{i:04}' lon='2'/>").unwrap();
     }
     long.push_str("</trk>");
-    // Two corners 20 m apart lose their directions if we scan the thinned VCRS.
     let mut corners = String::from("<trk>");
     for (x, y) in (0..40)
         .map(|i| (0, i * 450))
@@ -188,7 +187,6 @@ fn gpx_over_phone() {
         );
     }
 
-    // The second body already contains a complete track when the link drops.
     let partial = format!("{spur} ");
     let retained = compare_plan(
         "/api/course",
@@ -199,7 +197,6 @@ fn gpx_over_phone() {
     );
     assert_eq!(retained["turns"]["source"], "Stored");
 
-    // Repeated fixes exhaust the full-resolution finder. Keep only the new course.
     let stalled = format!(
         "<trk><trkpt lat='0' lon='0'/>{}<trkpt lat='.0035975' lon='.0036'/></trk>",
         "<trkpt lat='.0035975' lon='0'/>".repeat(2051)
@@ -278,7 +275,6 @@ fn compare_plan(
         input.pop();
     }
 
-    // @training adds a small formatted FILES volume beside the demo rides.
     let dir = env::temp_dir().join(format!("blood-plans-{chunk}-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("card.img");

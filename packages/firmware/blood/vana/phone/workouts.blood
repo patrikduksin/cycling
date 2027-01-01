@@ -19,14 +19,12 @@ priv fn workouts_reply(store: str, move workout: Option<WorkoutSummary> = .None)
     (200, std.json.encode(Workouts { store: store.clone(), workout }))
 }
 
-// FILES and the volume table share several errors. Inspect the layout only on failure.
 priv fn no_volume(error: vana.card.FileError) -> bool needs { vana.card.Blocks } {
     error == .NoVolume || !((try vana.card.layout()) is .Ok(.Volumes(_)))
 }
 
 @inline(never)
 pub fn read_workout() -> (u16, str) needs { vana.card.Blocks } {
-    // One byte beyond the limit distinguishes a long file in the same directory scan.
     let capacity = vana.workout.ENCODED_MAX + 1
     let bytes = Vec.filled<u8>(capacity, 0)
     let (n, crc) = vana.card.file_read(WORKOUT_PATH, 0, mut bytes.items.slice_mut(0, capacity)) catch {

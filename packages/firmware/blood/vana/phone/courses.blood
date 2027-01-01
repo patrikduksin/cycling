@@ -48,7 +48,6 @@ priv fn write_error_reply(err: vana.card.FileError) -> (u16, str) {
     }
 }
 
-// Only after course.dat commits. A missing or mismatched file falls back to a scan.
 priv fn update_course_turns(move data: Option<Vec<u8>>) -> bool needs { vana.card.Blocks, vana.card.Write } {
     match move data {
         .Some(bytes) => (try write_plan_file(b"course-turns.dat", bytes)).is_ok(),

@@ -8,8 +8,6 @@ pub enum JoinError { TooLarge, Json, Ssid, Password }
 @derive(Copy)
 priv enum FieldKind { Ssid, Password, Other }
 
-// The last occurrence wins. Missing, empty and oversized fields all fail
-// the same length check after the whole object has passed JSON validation.
 priv fn store_field(value: [u8], mut out: [u8]) -> u64 {
     std.slice.fill(mut out, 0)
     if value.len() > out.len() { return 0 }

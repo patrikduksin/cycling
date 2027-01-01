@@ -69,7 +69,6 @@ test "parse_join enforces body length up to 768 bytes and exact UTF-8 byte limit
     let over_pass = join_bytes(ssid32.view_of(), pass64.view_of())
     assert (try parse_join(over_pass.view_of())) == .Err(.Password)
 
-    // 8 four-byte emoji = 32 bytes; 2 four-byte emoji = 8 bytes.
     let utf8_ok = parse_join(b"{\"ssid\":\"\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\",\"password\":\"\xf0\x9f\x98\x80\xf0\x9f\x98\x80\"}")?
     assert utf8_ok.ssid() == "😀😀😀😀😀😀😀😀"
 

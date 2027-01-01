@@ -147,7 +147,6 @@ priv fn cut_phone(save: PhoneSave, commit: bool, n: u64) needs { Reader, Writer,
     let next = Journal.new()
     let recovered = next.open()
     let published = commit && n == 4
-    // Keep the journal's refusal for an unrecognizable shell or app version.
     let unknown = !commit && ((n > 12 && n < 39) || (n > 225 && n < 322))
     let header = !commit && n > 0 && n <= 12
     if published { assert recovered == expected }

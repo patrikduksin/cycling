@@ -39,8 +39,6 @@ fn course_signs_match_rust() {
     }
     builder.finish(&mut course, &mut ());
 
-    // One step is about 11 m at the equator. Lose GPS, then ride west
-    // off the approach and return before the two turns.
     let fixes = (0..=10)
         .map(|n| Some((n, 0)))
         .chain([None; 6])

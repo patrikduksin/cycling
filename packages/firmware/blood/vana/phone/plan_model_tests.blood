@@ -12,8 +12,6 @@ priv struct PlanModel {
     forget_denial: bool = false,
 }
 
-// Split the length prefix, header, header/body boundary and final body byte.
-// Every reachable prefix also represents a disconnect at that boundary.
 impl verify.Model<Authorizations, bool> for PlanModel {
     fn init(_m: Self, mut out: Vec<Authorizations>) { out.push(.{}) }
     fn actions(_m: Self, s: Authorizations, mut out: Vec<bool>) {

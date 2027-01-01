@@ -36,7 +36,6 @@ priv fn deliver(opts: Options, mut app: vana.app.App, mut m: Machine, now: u64,
     if opts.phone {
         phone(mut app, session, count, capacity, mut m, now) catch {
             error => {
-                // A later disconnect cannot undo previously committed requests.
                 save_images(opts)?
                 fail error
             },

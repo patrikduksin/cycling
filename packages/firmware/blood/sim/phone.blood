@@ -22,7 +22,6 @@ priv fn phone(mut app: vana.app.App, selected: vana.phone.Session, slots: u32, c
     provide { Pipe } {
         while std.sys.Stdio.read_in(mut input)? > 0 {
             let received = wire.receive(mut session, .Paired, product, input.view_of(), info) { op =>
-                // Advance between complete requests, independent of how stdin fragmented them.
                 for _ in 0..10 {
                     now = now.saturating_add(10)
                     m.wifi.poll(now)

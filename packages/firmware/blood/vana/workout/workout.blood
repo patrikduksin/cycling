@@ -3,8 +3,6 @@ namespace vana.workout
 pub const COUNTDOWN_S: u32 = 3
 pub const EXTEND_S: u32 = 60
 pub const EXTEND_M: u32 = 500
-priv const RAMP_FAIL_PCT: u32 = 90
-priv const RAMP_FAIL_MS: u64 = 10_000
 priv const OPEN_WEIGHT_S: u32 = 120
 
 @derive(Copy, Eq, Hash, Ord, Show)
@@ -65,7 +63,7 @@ pub struct Workout {
     priv status: Status = .Empty, priv steps: u8 = 0, priv position: u8 = 0,
     priv played: Played = Played { index: 0, repetition: 0, of: 1, step: Step {} },
     priv step_ms: u64 = 0, priv step_mm: u64 = 0, priv extra_s: u32 = 0, priv extra_m: u32 = 0,
-    priv ramp_low_ms: u64 = 0, priv last_active_ms: u64 = 0, priv last_distance_mm: u64 = 0,
+    priv effort: Effort = Effort {}, priv last_active_ms: u64 = 0, priv last_distance_mm: u64 = 0,
     priv power: Power3s = Power3s {}, priv last_reading: Reading = Reading {}, priv stats: Stats = Stats {},
 }
 
@@ -105,6 +103,7 @@ pub fn Workout.loaded(w: Workout) -> bool { w.loaded }
 pub fn Workout.planned_secs(w: Workout) -> u32 { w.plan.planned_secs() }
 pub fn Workout.done(w: Workout) -> bool { w.status == .Done }
 pub fn Workout.stats(w: Workout) -> Stats { w.stats }
+pub fn Workout.ftp(w: Workout) -> Option<u16> { w.effort.ftp }
 pub fn Workout.distance_step(w: Workout, index: u16) -> bool {
     w.plan.played_at(index.to_u64()) is .Some(played) && played.step.length is .Distance(_)
 }
@@ -135,7 +134,7 @@ priv fn Workout.reset_playback(mut w: Workout) {
     w.step_mm = 0
     w.extra_s = 0
     w.extra_m = 0
-    w.ramp_low_ms = 0
+    w.effort = Effort {}
     w.last_active_ms = 0
     w.last_distance_mm = 0
     w.power = Power3s {}
@@ -166,6 +165,7 @@ priv fn merge_event(prev: Option<Event>, next: Option<Event>) -> Option<Event> {
 }
 
 priv fn Workout.advance_step(mut w: Workout, skipped: bool) -> Event {
+    effort_finish_step(mut w.effort, w.plan.test_kind, w.played.step.intensity, w.duration_s(), skipped)
     w.stats.steps_done += 1
     if skipped { w.stats.skipped += 1 }
     w.position += 1
@@ -173,7 +173,6 @@ priv fn Workout.advance_step(mut w: Workout, skipped: bool) -> Event {
     w.step_mm = 0
     w.extra_s = 0
     w.extra_m = 0
-    w.ramp_low_ms = 0
     match w.plan.played_at(w.position.to_u64()) {
         .Some(next) => {
             w.played = next
@@ -195,13 +194,11 @@ priv fn Workout.account_part(mut w: Workout, elapsed_ms: u64, dist_mm: u64) -> O
     let before_ms = w.step_ms
     w.step_ms += elapsed_ms
     w.step_mm += dist_mm
-    if w.played.step.target.ramp_params(w.profile) is .Some((_, _, every)) {
-        let target_w = (w.played.step.target.ramp_watts(w.profile, (w.step_ms / 1000).to_u32()) ?? 0).to_u32()
-        if w.power.mean() is .Some(actual) {
-            if actual.to_u32() * 100 >= target_w * RAMP_FAIL_PCT { w.ramp_low_ms = 0 } else { w.ramp_low_ms += elapsed_ms }
-        }
-        if w.step_ms >= every.to_u64() * 1000 && w.ramp_low_ms >= RAMP_FAIL_MS { return .Some(w.advance_step(false)) }
-    }
+    let ramp_w = w.played.step.target.ramp_watts(w.profile, (w.step_ms / 1000).to_u32())
+    effort_measure(
+        mut w.effort, w.plan.test_kind, w.played.step.intensity, elapsed_ms,
+        w.last_reading.power_w, w.power.mean(), ramp_w,
+    )
     let ev: Option<Event> = .None
     if w.duration_s() is .Some(dur) {
         let end = dur.to_u64() * 1000
@@ -212,8 +209,14 @@ priv fn Workout.account_part(mut w: Workout, elapsed_ms: u64, dist_mm: u64) -> O
             n -= 1
         }
         if w.step_ms >= end { ev = merge_event(ev, .Some(w.advance_step(false))) }
-    } else if w.distance_m() is .Some(m) && w.step_mm >= m.to_u64() * 1000 {
-        ev = merge_event(ev, .Some(w.advance_step(false)))
+    } else if w.distance_m() is .Some(m) {
+        if w.step_mm >= m.to_u64() * 1000 { ev = merge_event(ev, .Some(w.advance_step(false))) }
+    } else {
+        let every: Option<u16> = match w.played.step.target.ramp_params(w.profile) {
+            .Some((_, _, e)) => .Some(e),
+            .None => .None,
+        }
+        if effort_ramp_failed(w.effort, w.step_ms, every) { ev = merge_event(ev, .Some(w.advance_step(false))) }
     }
     ev
 }
@@ -222,7 +225,10 @@ priv fn Workout.account_part(mut w: Workout, elapsed_ms: u64, dist_mm: u64) -> O
 pub fn Workout.step(mut w: Workout, summary: vana.ride.Summary, mark: Option<vana.ride.Mark>) -> Option<Event> {
     if !w.loaded { return .None }
     if summary.phase == .Home {
-        if w.status != .Ready || w.last_active_ms > 0 || w.last_distance_mm > 0 { w.reset_playback() }
+        if w.status != .Ready || w.position > 0 || w.step_ms > 0 || w.step_mm > 0
+            || w.last_active_ms > 0 || w.last_distance_mm > 0 || effort_active(w.effort) {
+            w.reset_playback()
+        }
         return .None
     }
     if mark is .Some(.Start) {

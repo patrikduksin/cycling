@@ -1,0 +1,504 @@
+namespace vana.workout
+
+@derive(Copy, Eq, Hash)
+priv enum TwentyAction { Start, TickHigh, TickLow, TickDropout, Pause, Resume, Lap, Finish, Home }
+
+@derive(Copy, Eq, Hash)
+priv enum TwentyMutant { None, AllowSkippedTwenty, LeakFtpOnRestart }
+
+@derive(Copy, Eq, Hash)
+priv struct TwentyState {
+    priv status: Status = .Ready,
+    priv position: u8 = 0,
+    priv step_s: u8 = 0,
+    priv steps_done: u8 = 0,
+    priv skipped: u8 = 0,
+    priv test_ms_s: u8 = 0,
+    priv test_mj_k: u16 = 0,
+    priv ftp: Option<u16> = .None,
+    priv oracle_ftp: Option<u16> = .None,
+    priv broken: bool = false,
+}
+
+@derive(Copy)
+priv struct TwentyModel {
+    priv test_kind: Option<TestKind> = .Some(.Twenty),
+    priv mutant: TwentyMutant = .None,
+}
+
+priv fn twenty_plan(test_kind: Option<TestKind>) -> Plan {
+    let p = Plan { name: Name.from_str("M20"), test_kind }
+    p.step_count = 3
+    p.steps[0] = Step { intensity: .Warmup, length: .Time(1), target: .Free }
+    p.steps[1] = Step { intensity: .Test, length: .Time(2), target: .Free }
+    p.steps[2] = Step { intensity: .Cooldown, length: .Time(1), target: .Free }
+    p
+}
+
+priv fn rebuild_twenty(plan: Plan, st: TwentyState) -> Workout {
+    let w = Workout.new()
+    w.loaded = true
+    w.plan = plan.clone()
+    w.steps = 3
+    w.status = st.status
+    w.position = st.position
+    w.played = plan.played_at(st.position.to_u64()) ?? Played { index: 0, repetition: 0, of: 1, step: Step {} }
+    w.step_ms = st.step_s.to_u64() * 1000
+    w.stats = Stats {
+        steps: 3,
+        steps_done: st.steps_done.to_u16(),
+        skipped: st.skipped.to_u16(),
+        finished: st.status == .Done,
+    }
+    w.effort.test_ms = st.test_ms_s.to_u64() * 1000
+    w.effort.test_mj = st.test_mj_k.to_u64() * 1000
+    w.effort.ftp = st.ftp
+    w
+}
+
+impl verify.Named<TwentyAction> for TwentyModel {
+    fn action_name(_m: Self, act: TwentyAction) -> str {
+        match act {
+            .Start => "Start", .TickHigh => "TickHigh", .TickLow => "TickLow",
+            .TickDropout => "TickDropout", .Pause => "Pause", .Resume => "Resume",
+            .Lap => "Lap", .Finish => "Finish", .Home => "Home",
+        }
+    }
+}
+
+impl verify.Model<TwentyState, TwentyAction> for TwentyModel {
+    fn init(_m: Self, mut out: Vec<TwentyState>) { out.push(TwentyState {}) }
+
+    fn actions(_m: Self, st: TwentyState, mut out: Vec<TwentyAction>) {
+        out.push(.Start)
+        out.push(.Home)
+        match st.status {
+            .Running => {
+                out.push(.TickHigh)
+                out.push(.TickLow)
+                out.push(.TickDropout)
+                out.push(.Pause)
+                out.push(.Lap)
+            },
+            .Paused => {
+                out.push(.TickHigh)
+                out.push(.Resume)
+                out.push(.Finish)
+            },
+            .Done => {
+                out.push(.TickHigh)
+                out.push(.Lap)
+            },
+            .Ready | .Empty => {},
+        }
+    }
+
+    fn step(m: Self, st: TwentyState, act: TwentyAction) -> Option<TwentyState> {
+        let plan = twenty_plan(m.test_kind)
+        let w = rebuild_twenty(plan, st)
+        let before_ftp = w.ftp()
+        let before_pos = w.position
+        let before_test_ms = w.effort.test_ms
+        let before_test_mj = w.effort.test_mj
+
+        let oracle_ftp = st.oracle_ftp
+        match act {
+            .Start => {
+                let _ = w.step(vana.ride.Summary { phase: .Recording }, .Some(.Start))
+                oracle_ftp = .None
+                if m.mutant == .LeakFtpOnRestart { w.effort.ftp = before_ftp }
+            },
+            .Home => {
+                let _ = w.step(vana.ride.Summary { phase: .Home }, .None)
+                oracle_ftp = .None
+                if m.mutant == .LeakFtpOnRestart { w.effort.ftp = before_ftp }
+            },
+            .TickHigh | .TickLow | .TickDropout => {
+                let pwr: Option<u16> = match act {
+                    .TickHigh => .Some(260),
+                    .TickLow => .Some(50),
+                    _ => .None,
+                }
+                if st.status == .Paused {
+                    let _ = w.step_with(vana.ride.Summary { phase: .Paused, active_ms: 1000 }, .None, Reading { power_w: pwr })
+                } else {
+                    let _ = w.step_with(vana.ride.Summary { phase: .Recording, active_ms: 1000, distance_mm: 8000 }, .Some(.Sample), Reading { power_w: pwr })
+                    if st.status == .Running && before_pos == 1 && st.step_s == 1 && m.test_kind == .Some(.Twenty) {
+                        let total_w = st.test_mj_k.to_u64() + (pwr ?? 0).to_u64()
+                        let avg = (total_w + 1) / 2
+                        let ftp = (avg * 95 + 50) / 100
+                        oracle_ftp = if ftp >= 50 && ftp <= 600 { .Some(ftp.to_u16()) } else { .None }
+                    }
+                }
+            },
+            .Pause => {
+                let _ = w.step(vana.ride.Summary { phase: .Paused }, .Some(.Pause))
+            },
+            .Resume => {
+                let _ = w.step(vana.ride.Summary { phase: .Recording }, .Some(.Resume))
+            },
+            .Lap => {
+                let _ = w.step(vana.ride.Summary { phase: .Recording }, .Some(.Lap))
+                if m.mutant == .AllowSkippedTwenty && st.status == .Running && before_pos == 1 && m.test_kind == .Some(.Twenty) && before_test_ms > 0 {
+                    let avg = (before_test_mj + before_test_ms / 2) / before_test_ms
+                    let ftp = (avg * 95 + 50) / 100
+                    if ftp >= 50 && ftp <= 600 { w.effort.ftp = .Some(ftp.to_u16()) }
+                }
+            },
+            .Finish => {
+                let _ = w.step(vana.ride.Summary { phase: .Done }, .Some(.Finish))
+            },
+        }
+
+        let ftp_ok = w.ftp() == oracle_ftp
+        let pre_test_ok = w.position > 1 || w.ftp().is_none()
+        let regular_ok = m.test_kind.is_some() || w.ftp().is_none()
+        let pause_ok = !(st.status == .Paused && (act == .TickHigh || act == .TickLow || act == .TickDropout))
+            || (w.effort.test_ms == before_test_ms && w.effort.test_mj == before_test_mj && w.ftp() == before_ftp)
+        let restart_ok = !(act == .Start || act == .Home)
+            || (w.ftp().is_none() && w.effort.test_ms == 0 && w.effort.test_mj == 0)
+
+        .Some(TwentyState {
+            status: w.status,
+            position: w.position,
+            step_s: (w.step_ms / 1000).to_u8(),
+            steps_done: w.stats.steps_done.to_u8(),
+            skipped: w.stats.skipped.to_u8(),
+            test_ms_s: (w.effort.test_ms / 1000).to_u8(),
+            test_mj_k: (w.effort.test_mj / 1000).to_u16(),
+            ftp: w.ftp(),
+            oracle_ftp,
+            broken: !(ftp_ok && pre_test_ok && regular_ok && pause_ok && restart_ok),
+        })
+    }
+
+    fn check(_m: Self, st: TwentyState, mut broken: Vec<verify.FailureId>) {
+        if st.broken {
+            broken.push(verify.FailureId.invariant("twenty_effort", .Custom("FTP invariant violated")))
+        }
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Slot { Empty, Zero, Low, High }
+
+priv fn slot_watts(s: Slot) -> u16 {
+    match s { .Empty | .Zero => 0, .Low => 100, .High => 240 }
+}
+
+priv fn slot_power(s: Slot) -> Option<u16> {
+    match s { .Empty | .Zero => .None, .Low => .Some(100), .High => .Some(240) }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum RampAction { Start, TickHigh30, TickLow30, TickDropout30, Pause, Resume, Lap, Finish, Home }
+
+@derive(Copy, Eq, Hash)
+priv enum RampMutant { None, DropoutFailsRamp, RampBeforeMinute }
+
+@derive(Copy, Eq, Hash)
+priv struct RampState {
+    priv status: Status = .Ready,
+    priv position: u8 = 0,
+    priv step_30s: u8 = 0,
+    priv half0: Slot = .Empty,
+    priv half1: Slot = .Empty,
+    priv best_minute: Option<u16> = .None,
+    priv p0: Slot = .Empty,
+    priv p1: Slot = .Empty,
+    priv p2: Slot = .Empty,
+    priv ftp: Option<u16> = .None,
+    priv oracle_ftp: Option<u16> = .None,
+    priv broken: bool = false,
+}
+
+@derive(Copy)
+priv struct RampModel {
+    priv test_kind: Option<TestKind> = .Some(.Ramp),
+    priv mutant: RampMutant = .None,
+}
+
+priv fn ramp_model_plan(test_kind: Option<TestKind>) -> Plan {
+    let p = Plan { name: Name.from_str("MRMP"), test_kind }
+    p.step_count = 2
+    p.steps[0] = Step { intensity: .Test, length: .Open, target: .Ramp { start: 200, step: 20, every: 30 } }
+    p.steps[1] = Step { intensity: .Cooldown, length: .Time(1), target: .Free }
+    p
+}
+
+priv fn rebuild_ramp(plan: Plan, st: RampState) -> Workout {
+    let w = Workout.new()
+    w.loaded = true
+    w.plan = plan.clone()
+    w.steps = 2
+    w.status = st.status
+    w.position = st.position
+    w.played = plan.played_at(st.position.to_u64()) ?? Played { index: 0, repetition: 0, of: 1, step: Step {} }
+    w.step_ms = st.step_30s.to_u64() * 30_000
+    w.stats = Stats { steps: 2, steps_done: st.position.to_u16(), finished: st.status == .Done }
+    if st.half0 != .Empty {
+        let w0 = slot_watts(st.half0)
+        for i in 0u64..30 { w.effort.minute[i] = w0 }
+        w.effort.minute_sum += w0.to_u32() * 30
+        w.effort.minute_len = 30
+        w.effort.minute_at = 30
+    }
+    if st.half1 != .Empty {
+        let w1 = slot_watts(st.half1)
+        for i in 30u64..60 { w.effort.minute[i] = w1 }
+        w.effort.minute_sum += w1.to_u32() * 30
+        w.effort.minute_len = 60
+        w.effort.minute_at = 0
+    }
+    w.effort.best_minute = st.best_minute
+    w.effort.ftp = st.ftp
+    w.power.watts[0] = slot_power(st.p0)
+    w.power.watts[1] = slot_power(st.p1)
+    w.power.watts[2] = slot_power(st.p2)
+    w.power.next = 0
+    w
+}
+
+priv fn ramp_ftp_from(best: Option<u16>) -> Option<u16> {
+    let .Some(b) = best else { return .None }
+    let f = (b.to_u64() * 75 + 50) / 100
+    if f >= 50 && f <= 600 { .Some(f.to_u16()) } else { .None }
+}
+
+impl verify.Named<RampAction> for RampModel {
+    fn action_name(_m: Self, act: RampAction) -> str {
+        match act {
+            .Start => "Start", .TickHigh30 => "TickHigh30", .TickLow30 => "TickLow30",
+            .TickDropout30 => "TickDropout30", .Pause => "Pause", .Resume => "Resume",
+            .Lap => "Lap", .Finish => "Finish", .Home => "Home",
+        }
+    }
+}
+
+impl verify.Model<RampState, RampAction> for RampModel {
+    fn init(_m: Self, mut out: Vec<RampState>) { out.push(RampState {}) }
+
+    fn actions(_m: Self, st: RampState, mut out: Vec<RampAction>) {
+        out.push(.Start)
+        out.push(.Home)
+        match st.status {
+            .Running => {
+                out.push(.TickHigh30)
+                out.push(.TickLow30)
+                out.push(.TickDropout30)
+                out.push(.Pause)
+                out.push(.Lap)
+            },
+            .Paused => {
+                out.push(.TickHigh30)
+                out.push(.Resume)
+                out.push(.Finish)
+            },
+            .Done => {
+                out.push(.TickHigh30)
+                out.push(.Lap)
+            },
+            .Ready | .Empty => {},
+        }
+    }
+
+    fn step(m: Self, st: RampState, act: RampAction) -> Option<RampState> {
+        let plan = ramp_model_plan(m.test_kind)
+        let w = rebuild_ramp(plan, st)
+        let before_ftp = w.ftp()
+        let before_pos = w.position
+        let before_best = w.effort.best_minute
+
+        let oracle_ftp = st.oracle_ftp
+        let oracle_best = st.best_minute
+        let next_half0 = st.half0
+        let next_half1 = st.half1
+        let next_p0 = st.p0
+        let next_p1 = st.p1
+        let next_p2 = st.p2
+
+        match act {
+            .Start => {
+                let _ = w.step(vana.ride.Summary { phase: .Recording }, .Some(.Start))
+                oracle_ftp = .None
+                oracle_best = .None
+                next_half0 = .Empty
+                next_half1 = .Empty
+                next_p0 = .Empty
+                next_p1 = .Empty
+                next_p2 = .Empty
+            },
+            .Home => {
+                let _ = w.step(vana.ride.Summary { phase: .Home }, .None)
+                oracle_ftp = .None
+                oracle_best = .None
+                next_half0 = .Empty
+                next_half1 = .Empty
+                next_p0 = .Empty
+                next_p1 = .Empty
+                next_p2 = .Empty
+            },
+            .TickHigh30 | .TickLow30 | .TickDropout30 => {
+                let sl: Slot = match act {
+                    .TickHigh30 => .High,
+                    .TickLow30 => .Low,
+                    _ => .Zero,
+                }
+                let pwr = slot_power(sl)
+                if st.status == .Paused {
+                    let _ = w.step_with(vana.ride.Summary { phase: .Paused, active_ms: 30_000 }, .None, Reading { power_w: pwr })
+                } else {
+                    let _ = w.step_with(vana.ride.Summary { phase: .Recording, active_ms: 30_000, distance_mm: 240_000 }, .Some(.Sample), Reading { power_w: pwr })
+                    if m.mutant == .DropoutFailsRamp && act == .TickDropout30 && st.status == .Running && before_pos == 0 && m.test_kind == .Some(.Ramp) {
+                        let _ = w.skip()
+                    }
+                    if st.status == .Running && before_pos == 0 {
+                        next_p0 = st.p1
+                        next_p1 = st.p2
+                        next_p2 = sl
+                        if m.test_kind == .Some(.Ramp) {
+                            if st.half0 == .Empty {
+                                next_half0 = sl
+                            } else if st.half1 == .Empty {
+                                next_half1 = sl
+                            } else {
+                                next_half0 = st.half1
+                                next_half1 = sl
+                            }
+                            if next_half0 != .Empty && next_half1 != .Empty {
+                                let mean = ((slot_watts(next_half0).to_u32() * 30 + slot_watts(next_half1).to_u32() * 30 + 30) / 60).to_u16()
+                                oracle_best = match oracle_best {
+                                    .Some(b) => .Some(std.num.max(b, mean)),
+                                    .None => .Some(mean),
+                                }
+                            }
+                            if w.position > 0 {
+                                oracle_ftp = ramp_ftp_from(oracle_best)
+                            }
+                        }
+                    }
+                }
+            },
+            .Pause => {
+                let _ = w.step(vana.ride.Summary { phase: .Paused }, .Some(.Pause))
+            },
+            .Resume => {
+                let _ = w.step(vana.ride.Summary { phase: .Recording }, .Some(.Resume))
+            },
+            .Lap => {
+                let _ = w.step(vana.ride.Summary { phase: .Recording }, .Some(.Lap))
+                if st.status == .Running && before_pos == 0 && m.test_kind == .Some(.Ramp) {
+                    oracle_ftp = ramp_ftp_from(before_best)
+                    if m.mutant == .RampBeforeMinute && before_best.is_none() && st.half0 != .Empty {
+                        let f = (slot_watts(st.half0).to_u64() * 75 + 50) / 100
+                        if f >= 50 && f <= 600 { w.effort.ftp = .Some(f.to_u16()) }
+                    }
+                }
+            },
+            .Finish => {
+                let _ = w.step(vana.ride.Summary { phase: .Done }, .Some(.Finish))
+            },
+        }
+
+        let ftp_ok = w.ftp() == oracle_ftp
+        let best_ok = w.position > 0 || w.effort.best_minute == oracle_best
+        let pre_test_ok = w.position > 0 || w.ftp().is_none()
+        let regular_ok = m.test_kind.is_some() || (w.ftp().is_none() && !(act == .TickLow30 && before_pos == 0 && w.position > 0))
+        let dropout_no_fail = !(act == .TickDropout30 && st.status == .Running && before_pos == 0
+            && slot_power(st.p1).is_none() && slot_power(st.p2).is_none())
+            || w.position == 0
+        let pause_ok = !(st.status == .Paused && act == .TickHigh30)
+            || (w.effort.best_minute == before_best && w.ftp() == before_ftp)
+        let restart_ok = !(act == .Start || act == .Home)
+            || (w.ftp().is_none() && w.effort.best_minute.is_none() && w.effort.minute_len == 0)
+
+        let keep_win = w.position == 0
+        let step_30s: u8 = if keep_win { std.num.min((w.step_ms / 30_000).to_u8(), 2u8) } else { 0 }
+        .Some(RampState {
+            status: w.status,
+            position: w.position,
+            step_30s,
+            half0: if keep_win { next_half0 } else { .Empty },
+            half1: if keep_win { next_half1 } else { .Empty },
+            best_minute: if keep_win { w.effort.best_minute } else { .None },
+            p0: if keep_win { next_p0 } else { .Empty },
+            p1: if keep_win { next_p1 } else { .Empty },
+            p2: if keep_win { next_p2 } else { .Empty },
+            ftp: w.ftp(),
+            oracle_ftp,
+            broken: !(ftp_ok && best_ok && pre_test_ok && regular_ok && dropout_no_fail && pause_ok && restart_ok),
+        })
+    }
+
+    fn check(_m: Self, st: RampState, mut broken: Vec<verify.FailureId>) {
+        if st.broken {
+            broken.push(verify.FailureId.invariant("ramp_effort", .Custom("Ramp FTP invariant violated")))
+        }
+    }
+}
+
+test "verify proves Twenty FTP safety across all reachable live transitions" {
+    let spec = verify.spec<TwentyModel, TwentyState, TwentyAction>(TwentyModel { test_kind: .Some(.Twenty) })
+    let graph = spec.try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() > 20
+}
+
+test "verify proves regular workout never produces FTP across all reachable transitions" {
+    let spec20 = verify.spec<TwentyModel, TwentyState, TwentyAction>(TwentyModel { test_kind: .None })
+    let g20 = spec20.try_explore(.{ deadlock: true })
+    g20.verdict.assert_proved()
+    assert g20.space.is_exhausted()
+
+    let spec_r = verify.spec<RampModel, RampState, RampAction>(RampModel { test_kind: .None })
+    let gr = spec_r.try_explore(.{ deadlock: true })
+    gr.verdict.assert_proved()
+    assert gr.space.is_exhausted()
+}
+
+test "verify proves Ramp FTP safety, dropout immunity and restarts across all reachable live transitions" {
+    let spec = verify.spec<RampModel, RampState, RampAction>(RampModel { test_kind: .Some(.Ramp) })
+    let graph = spec.try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() > 40
+}
+
+test "verify catches skipped Twenty emitting FTP with a concrete counterexample" {
+    let spec = verify.spec<TwentyModel, TwentyState, TwentyAction>(TwentyModel {
+        test_kind: .Some(.Twenty),
+        mutant: .AllowSkippedTwenty,
+    })
+    let graph = spec.try_explore(.{ deadlock: true })
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert id.op == "twenty_effort" && steps.len() >= 3
+}
+
+test "verify catches FTP leaking across restart with a concrete counterexample" {
+    let spec = verify.spec<TwentyModel, TwentyState, TwentyAction>(TwentyModel {
+        test_kind: .Some(.Twenty),
+        mutant: .LeakFtpOnRestart,
+    })
+    let graph = spec.try_explore(.{ deadlock: true })
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert id.op == "twenty_effort" && steps.len() >= 4
+}
+
+test "verify catches Ramp power dropout wrongly ending test with a concrete counterexample" {
+    let spec = verify.spec<RampModel, RampState, RampAction>(RampModel {
+        test_kind: .Some(.Ramp),
+        mutant: .DropoutFailsRamp,
+    })
+    let graph = spec.try_explore(.{ deadlock: true })
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert id.op == "ramp_effort" && steps.len() >= 2
+}
+
+test "verify catches Ramp emitting FTP before a full minute with a concrete counterexample" {
+    let spec = verify.spec<RampModel, RampState, RampAction>(RampModel {
+        test_kind: .Some(.Ramp),
+        mutant: .RampBeforeMinute,
+    })
+    let graph = spec.try_explore(.{ deadlock: true })
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert id.op == "ramp_effort" && steps.len() >= 3
+}

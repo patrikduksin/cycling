@@ -1,0 +1,110 @@
+namespace vana.workout
+
+priv const MINUTE_SECS: u64 = 60
+priv const RAMP_FAIL_PCT: u32 = 90
+priv const RAMP_FAIL_MS: u64 = 10_000
+priv const FTP_MIN_W: u64 = 50
+priv const FTP_MAX_W: u64 = 600
+
+@derive(Eq)
+priv struct Effort {
+    priv test_mj: u64 = 0,
+    priv test_ms: u64 = 0,
+    priv minute: [u16; 60] = [0; 60],
+    priv minute_sum: u32 = 0,
+    priv minute_rest_ms: u64 = 0,
+    priv minute_len: u8 = 0,
+    priv minute_at: u8 = 0,
+    priv best_minute: Option<u16> = .None,
+    priv ramp_low_ms: u64 = 0,
+    priv ftp: Option<u16> = .None,
+}
+
+priv fn effort_active(e: Effort) -> bool {
+    e.test_ms > 0 || e.minute_len > 0 || e.minute_rest_ms > 0 || e.ramp_low_ms > 0
+        || e.best_minute.is_some() || e.ftp.is_some()
+}
+
+priv fn effort_measure(
+    mut e: Effort,
+    test_kind: Option<TestKind>,
+    intensity: Intensity,
+    elapsed_ms: u64,
+    raw_power_w: Option<u16>,
+    smoothed_power_w: Option<u16>,
+    ramp_target_w: Option<u16>,
+) {
+    if intensity != .Test || elapsed_ms == 0 { return }
+    let watts = raw_power_w ?? 0
+    match test_kind {
+        .Some(.Twenty) => {
+            e.test_mj = e.test_mj.saturating_add(watts.to_u64().saturating_mul(elapsed_ms))
+            e.test_ms = e.test_ms.saturating_add(elapsed_ms)
+        },
+        .Some(.Ramp) => {
+            let total = e.minute_rest_ms.saturating_add(elapsed_ms)
+            e.minute_rest_ms = total % 1000
+            let slots = std.num.min(total / 1000, MINUTE_SECS)
+            for _ in 0u64..slots {
+                let idx = e.minute_at.to_u64()
+                e.minute_sum = e.minute_sum - e.minute[idx].to_u32() + watts.to_u32()
+                e.minute[idx] = watts
+                e.minute_at = ((idx + 1) % MINUTE_SECS).to_u8()
+                if e.minute_len < MINUTE_SECS.to_u8() { e.minute_len += 1 }
+                if e.minute_len == MINUTE_SECS.to_u8() {
+                    let mean = ((e.minute_sum + 30) / MINUTE_SECS.to_u32()).to_u16()
+                    e.best_minute = match e.best_minute {
+                        .Some(best) => .Some(std.num.max(best, mean)),
+                        .None => .Some(mean),
+                    }
+                }
+            }
+            let target = (ramp_target_w ?? 0).to_u32()
+            if smoothed_power_w is .Some(actual) {
+                if actual.to_u32() * 100 >= target * RAMP_FAIL_PCT {
+                    e.ramp_low_ms = 0
+                } else {
+                    e.ramp_low_ms = e.ramp_low_ms.saturating_add(elapsed_ms)
+                }
+            }
+        },
+        .None => {},
+    }
+}
+
+priv fn effort_ramp_failed(e: Effort, step_ms: u64, every_s: Option<u16>) -> bool {
+    let .Some(every) = every_s else { return false }
+    step_ms >= every.to_u64() * 1000 && e.ramp_low_ms >= RAMP_FAIL_MS
+}
+
+priv fn effort_estimate(e: Effort, test_kind: Option<TestKind>, duration_s: Option<u32>, skipped: bool) -> Option<u16> {
+    let .Some(kind) = test_kind else { return .None }
+    let ftp: u64 = match kind {
+        .Twenty => {
+            if skipped { return .None }
+            let .Some(dur) = duration_s else { return .None }
+            let required_ms = dur.to_u64() * 1000
+            if e.test_ms < required_ms || e.test_ms == 0 { return .None }
+            let avg = e.test_mj.saturating_add(e.test_ms / 2) / e.test_ms
+            (avg * 95 + 50) / 100
+        },
+        .Ramp => {
+            let .Some(best) = e.best_minute else { return .None }
+            (best.to_u64() * 75 + 50) / 100
+        },
+    }
+    if ftp >= FTP_MIN_W && ftp <= FTP_MAX_W { .Some(ftp.to_u16()) } else { .None }
+}
+
+priv fn effort_finish_step(
+    mut e: Effort,
+    test_kind: Option<TestKind>,
+    intensity: Intensity,
+    duration_s: Option<u32>,
+    skipped: bool,
+) {
+    if intensity != .Test { return }
+    if effort_estimate(e, test_kind, duration_s, skipped) is .Some(ftp) {
+        e.ftp = .Some(ftp)
+    }
+}

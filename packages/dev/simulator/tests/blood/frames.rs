@@ -47,15 +47,30 @@ fn frame_crc(path: &Path) -> Result<u32, Box<dyn std::error::Error>> {
     Ok(crc.finish())
 }
 
-fn check_trace(trace: &Path) {
-    let name = trace.file_stem().unwrap().to_str().unwrap();
-    let script = fs::read_to_string(trace).unwrap();
-    // The final event always emits a row, even without an explicit SHOW.
+fn frame_count(script: &str) -> usize {
     let mut events = script
         .lines()
-        .filter_map(|line| line.split_whitespace().nth(1));
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split_once(' ').map(|(_, command)| command.trim()));
+    // The final event always emits a row.
     events.next_back();
-    let expected = 1 + events.filter(|event| *event == "SHOW").count();
+    1 + events
+        .filter(|event| matches!(*event, "SHOW" | "PROFILE"))
+        .count()
+}
+
+#[test]
+fn count_explicit_frames_and_implicit_final_only_once() {
+    let trace = "0 PROFILE 200 160\n0 PROFILE\n1 SHOW\n  # 2 SHOW\n";
+    assert_eq!(frame_count(trace), 2);
+    assert_eq!(frame_count(&format!("{trace}10 TICK\n")), 3);
+    assert_eq!(frame_count(""), 1);
+}
+
+fn check_trace(trace: &Path) {
+    let name = trace.file_stem().unwrap().to_str().unwrap();
+    let expected = frame_count(&fs::read_to_string(trace).unwrap());
 
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -114,7 +129,13 @@ fn scenario_frames_match_json() {
         .collect();
     assert!(!traces.is_empty());
     traces.sort();
-    for trace in traces {
-        check_trace(&trace);
-    }
+    std::thread::scope(|scope| {
+        for batch in traces.chunks(traces.len().div_ceil(4)) {
+            scope.spawn(move || {
+                for trace in batch {
+                    check_trace(trace);
+                }
+            });
+        }
+    });
 }

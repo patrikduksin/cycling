@@ -28,10 +28,15 @@ Check `medium` for `emmc` and `startup.recovered` for `3`, then `null`
 after the next boot. The last row shows `phase` as `done` and four rides.
 The FIT contains ride 4.
 
-Each `SHOW` emits one row. A trace that ends without `SHOW` gets a final
-row too. Compare `labels` and `rgb565_crc32` with the numbered PNGs in
+Each `SHOW` or `PROFILE` emits one row. If the last command emits no row,
+the simulator adds a final one. Compare `labels` and `rgb565_crc32` with the numbered PNGs in
 `$out/boot`, starting at `1.png`. Give `--frames` a new directory each time.
 Use `--png "$out/done.png"` for just the final frame.
+
+`./check --reference` runs every scenario with and without frames, compares
+the JSON and verifies each PNG against its RGB565 checksum. Add new scenarios
+under [scenarios](scenarios). If one needs startup flags, add them to
+[`flags`](../../dev/simulator/tests/blood/frames.rs).
 
 Keep this shell for the host examples. Rebuild the simulator after edits.
 Put the trace first, or use `-` for stdin.

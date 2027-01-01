@@ -120,7 +120,7 @@ struct ble_gatt_error { int status; };
 struct ble_gatt_svc { uint16_t start_handle, end_handle; };
 struct ble_gatt_chr { uint16_t def_handle, val_handle; struct { uint16_t u; } uuid; uint8_t properties; };
 struct ble_gatt_dsc { uint16_t handle; struct { uint16_t u; } uuid; };
-struct ble_gatt_attr;
+struct ble_gatt_attr { uint16_t handle, offset; struct os_mbuf *om; };
 typedef int svc_fn(uint16_t, const struct ble_gatt_error *, const struct ble_gatt_svc *, void *);
 typedef int chr_fn(uint16_t, const struct ble_gatt_error *, const struct ble_gatt_chr *, void *);
 typedef int dsc_fn(uint16_t, const struct ble_gatt_error *, uint16_t, const struct ble_gatt_dsc *, void *);
@@ -128,11 +128,12 @@ typedef int write_fn(uint16_t, const struct ble_gatt_error *, struct ble_gatt_at
 static svc_fn *on_service;
 static chr_fn *on_chr;
 static dsc_fn *on_dsc;
-static write_fn *on_write;
+static write_fn *on_write, *on_read;
+static int read_rc;
 
 static int ble_gattc_disc_svc_by_uuid(uint16_t conn, const uint16_t *uuid, svc_fn *fn, void *arg)
 {
-    assert(conn == LINK && *uuid == 0x180d && arg == listener.arg);
+    assert(conn == LINK && (*uuid == 0x180d || *uuid == 0x180f) && arg == listener.arg);
     on_service = fn;
     return 0;
 }
@@ -157,4 +158,19 @@ static int ble_gattc_write_flat(uint16_t conn, uint16_t attr, const void *bytes,
     assert(conn == LINK && attr == 8 && n == 2 && !memcmp(bytes, "\x01\x00", 2) && arg == listener.arg);
     on_write = fn;
     return 0;
+}
+
+static int ble_gattc_disc_chrs_by_uuid(uint16_t conn, uint16_t start, uint16_t end, const uint16_t *uuid,
+                                      chr_fn *fn, void *arg)
+{
+    assert(conn == LINK && start == 13 && end == 16 && *uuid == 0x2a19 && arg == listener.arg);
+    on_chr = fn;
+    return 0;
+}
+
+static int ble_gattc_read(uint16_t conn, uint16_t attr, write_fn *fn, void *arg)
+{
+    assert(conn == LINK && attr == 15 && arg == listener.arg);
+    on_read = fn;
+    return read_rc;
 }

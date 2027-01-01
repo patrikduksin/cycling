@@ -121,6 +121,7 @@ test "saved selection joins name and service only on the same address and type" 
         assert Fixture.take() == .Some((1, .Connect(ADDRESS, false)))
         subscribe(mut c, false)
         assert deliver(mut c, .Subscribed) == .Some(.Link(true))
+        assert Fixture.take() == .Some((1, .FirstService(0x180f)))
         assert deliver(mut c, .Notification(9, 23, 5), [2, 7, 0, 0, 2]) ==
             .Some(.Reading(.Csc { wheel: .None, crank: .Some((7, 512)) }))
         assert c.command("BLE SENSOR STATUS", 11).data == "sensor=connected profile=CSC attempts=1 dropped=1"
@@ -137,6 +138,7 @@ test "only current subscribed values pass the handle, ATT and decoder guards" {
         assert deliver(mut c, heart, [0, 86]).is_none()
         assert deliver(mut c, .Subscribed, b"", 0).is_none()
         assert deliver(mut c, .Subscribed) == .Some(.Link(true))
+        assert Fixture.take() == .Some((1, .FirstService(0x180f)))
         assert deliver(mut c, heart, [0, 86], 0).is_none()
         assert deliver(mut c, .Notification(8, 23, 2), [0, 86]).is_none()
         assert deliver(mut c, .Notification(9, 23, 21)).is_none()
@@ -162,6 +164,7 @@ test "drops invalidate a subscription and each retry needs a fresh matching scan
     provide { Bench, Sensor } {
         let c = strap()
         assert deliver(mut c, .Subscribed) == .Some(.Link(true))
+        assert Fixture.take() == .Some((1, .FirstService(0x180f)))
         assert deliver(mut c, .Dropped(7)) == .Some(.Link(false))
         assert Fixture.take() == .Some((1, .Close))
         assert c.command("BLE SENSOR STATUS", 10).data == "sensor=closing profile=HR attempts=1 dropped=7"
@@ -196,6 +199,7 @@ test "startup and silent streaming have deadlines and late data cannot extend th
         Fixture.respond(.Started)
         let c = strap()
         assert deliver(mut c, .Subscribed) == .Some(.Link(true))
+        assert Fixture.take() == .Some((1, .FirstService(0x180f)))
         assert deliver(mut c, .Notification(9, 23, 2), [0, 86], 1, 10010) == .Some(.Link(false))
         assert c.active() && Fixture.take() == .Some((1, .Close))
         assert c.poll(30000).is_none() && c.active() && Fixture.take() == .Some((1, .Close))

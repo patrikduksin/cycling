@@ -1,0 +1,87 @@
+namespace vana.ble
+
+@derive(Copy, Eq, Hash)
+priv enum BatterySignal { Level, OldLevel, Failed, Timeout, Heart, Loss, Close }
+
+@derive(Copy, Eq, Hash)
+priv struct BatteryTrace {
+    priv steps: [BatterySignal; 3] = [.Heart; 3],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct BatteryModel { priv accept_old: bool }
+
+impl verify.Model<BatteryTrace, BatterySignal> for BatteryModel {
+    fn init(_m: Self, mut out: Vec<BatteryTrace>) { out.push(BatteryTrace {}) }
+
+    fn actions(_m: Self, t: BatteryTrace, mut out: Vec<BatterySignal>) {
+        if t.count == t.steps.len() { return }
+        for signal in [BatterySignal.Level, .OldLevel, .Failed, .Timeout, .Heart, .Loss, .Close] {
+            out.push(signal)
+        }
+    }
+
+    fn step(_m: Self, t: BatteryTrace, signal: BatterySignal) -> Option<BatteryTrace> {
+        if t.count == t.steps.len() { return .None }
+        let next = t
+        next.steps[t.count] = signal
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, t: BatteryTrace, mut broken: Vec<verify.FailureId>) {
+        provide { Bench, Sensor } {
+            if !battery_isolated(t, m.accept_old) {
+                broken.push(verify.FailureId.invariant("BAS", .Custom("reading or stream")))
+            }
+        }
+    }
+}
+
+priv fn battery_isolated(t: BatteryTrace, accept_old: bool) -> bool needs { Central, Radio, Fixture } {
+    let c = battery_read()
+    let now: u64 = 10
+    let pending = true
+    let expected: Option<u8> = .None
+    for i in 0..t.count {
+        let signal = t.steps[i]
+        let update = match signal {
+            .Level | .OldLevel => {
+                if signal == .Level && pending {
+                    expected = .Some(17)
+                    pending = false
+                }
+                let generation: u32 = if signal == .OldLevel && !accept_old { 0 } else { 1 }
+                deliver(mut c, .Read(27, 1), [17], generation, now)
+            },
+            .Failed => {
+                pending = false
+                deliver(mut c, .OptionalFailed, b"", 1, now)
+            },
+            .Timeout => {
+                pending = false
+                now += 2000
+                c.poll(now)
+            },
+            .Heart => deliver(mut c, .Notification(9, 23, 2), [0, 86], 1, now),
+            .Loss => deliver(mut c, .Dropped(1), b"", 1, now),
+            .Close => deliver(mut c, .Closed, b"", 1, now),
+        }
+        if signal is .Loss | .Close {
+            return update == .Some(.Link(false)) && !c.streaming() && c.battery().is_none() && c.battery_percent().is_none()
+        }
+        let want: Option<Update> = if signal == .Heart { .Some(.Reading(.Heart(.{ bpm: 86 }))) } else { .None }
+        if update != want || !c.streaming() || c.battery_percent() != expected || Fixture.take().is_some() { return false }
+    }
+    true
+}
+
+test "only current, in-time battery replies update the subscribed sensor while measurements continue" {
+    let sound = verify.spec<BatteryModel, BatteryTrace, BatterySignal>(BatteryModel { accept_old: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.is_exhausted() && sound.space.states_len() == 400
+    let broken = verify.spec<BatteryModel, BatteryTrace, BatterySignal>(BatteryModel { accept_old: true }).try_explore(.{})
+    verify.breaks("old read stamped current", broken.verdict,
+        op: .Some("BAS"), kind: .Some(.Custom("reading or stream"))).assert_caught()
+}

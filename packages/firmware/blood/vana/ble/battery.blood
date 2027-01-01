@@ -1,0 +1,71 @@
+namespace vana.ble
+
+@derive(Copy, Eq)
+priv enum BatteryStep {
+    Start, Service, Characteristic(u16, u16), Reading(u16), Due(u16), Off,
+}
+
+@derive(Copy)
+priv struct BatteryPoll {
+    priv step: BatteryStep = .Start,
+    priv since: u64 = 0,
+    priv tracker: vana.sensors.BleBattery = vana.sensors.BleBattery.new(),
+    priv percent: Option<u8> = .None,
+}
+
+// Only one optional GATT operation can be outstanding. A timeout retires
+// polling until reconnect so a late reply can never satisfy a later read.
+priv fn battery_step(mut b: BatteryPoll, generation: u32, now: u64, event: Option<Event>, bytes: [u8])
+    needs { Central } {
+    let elapsed = now.saturating_sub(b.since)
+    if (b.step is .Service | .Characteristic(_, _) | .Reading(_)) && elapsed >= vana.sensors.BLE_BATTERY_STEP_MS {
+        b.step = .Off
+        return
+    }
+    let op: Request = match (b.step, event) {
+        (.Start, .None) => {
+            b.tracker.update_link(true, generation)
+            b.step = .Service
+            .FirstService(vana.sensors.BLE_BATTERY_SERVICE_UUID)
+        },
+        (.Service, .Some(.Service(first, last))) => {
+            if first == 0 || first >= last {
+                b.step = .Off
+                return
+            }
+            b.step = .Characteristic(first, last)
+            .FirstCharacteristic(first, last, vana.sensors.BLE_BATTERY_LEVEL_UUID)
+        },
+        (.Characteristic(first, last), .Some(.Characteristic(def, value, uuid, properties))) => {
+            if def <= first || value <= def || value > last ||
+                uuid != vana.sensors.BLE_BATTERY_LEVEL_UUID || properties & 0x02 == 0 {
+                b.step = .Off
+                return
+            }
+            b.step = .Reading(value)
+            .Read(value)
+        },
+        (.Reading(value), .Some(.Read(handle, length))) => {
+            if handle == value && length <= bytes.len() && b.tracker.note_bytes(generation, bytes[..length]).is_some() {
+                b.percent = .Some(bytes[0])
+            }
+            b.step = .Due(value)
+            return
+        },
+        (.Due(value), .None) if elapsed >= vana.sensors.BLE_BATTERY_REREAD_MS => {
+            b.step = .Reading(value)
+            .Read(value)
+        },
+        (_, .Some(.OptionalFailed)) => {
+            b.failed()
+            return
+        },
+        _ => return,
+    }
+    b.since = now
+    if !(Central.request(generation, op) is .Started) { b.failed() }
+}
+
+priv fn BatteryPoll.failed(mut b: BatteryPoll) {
+    b.step = match b.step { .Reading(value) => .Due(value), _ => .Off }
+}

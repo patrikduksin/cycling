@@ -12,11 +12,17 @@ priv struct Air {
     priv generation: u32 = 0,
     priv service: u16 = 0,
     priv subscribed: bool = false,
+    priv percent: u8 = 75,
+    priv reply: Option<(vana.ble.Callback, Vec<u8>)> = .None,
     priv pending: std.VecDeque<(vana.ble.Callback, Vec<u8>)> = std.VecDeque.new(),
 }
 
 priv fn Air.emit(mut a: Air, event: vana.ble.Event, bytes: [u8] = b"") {
     a.pending.push_back((.{ generation: a.generation, event }, bytes.to_vec()))
+}
+
+priv fn Air.respond(mut a: Air, event: vana.ble.Event, bytes: [u8] = b"") {
+    a.reply = .Some((.{ generation: a.generation, event }, bytes.to_vec()))
 }
 
 priv fn Air.request(mut a: Air, generation: u32, op: vana.ble.Request) -> vana.ble.Start {
@@ -50,8 +56,13 @@ priv fn Air.request(mut a: Air, generation: u32, op: vana.ble.Request) -> vana.b
             a.emit(.DescriptorsDone)
         },
         .Subscribe(4) => a.emit(.Subscribed),
+        .FirstService(vana.sensors.BLE_BATTERY_SERVICE_UUID) => a.respond(.Service(5, 7)),
+        .FirstCharacteristic(5, 7, vana.sensors.BLE_BATTERY_LEVEL_UUID) =>
+            a.respond(.Characteristic(6, 7, vana.sensors.BLE_BATTERY_LEVEL_UUID, 0x02)),
+        .Read(7) => a.respond(.Read(7, 1), [a.percent]),
         .Close => {
             a.subscribed = false
+            a.reply = .None
             a.pending.clear()
             a.emit(.Closed)
         },
@@ -61,10 +72,17 @@ priv fn Air.request(mut a: Air, generation: u32, op: vana.ble.Request) -> vana.b
 }
 
 priv fn Air.input(mut a: Air, text: str) -> bool {
+    if text.starts_with("PEER BATTERY ") && a.service != 0 {
+        let percent = std.num.parse_u64(text["PEER BATTERY ".len()..]) ?? 256
+        if percent > 255 { return false }
+        a.percent = percent.to_u8()
+        return true
+    }
     if !a.subscribed || (a.pending.len() >= 16 && text != "PEER DROP") { return false }
     match text {
         "PEER DROP" => {
             a.subscribed = false
+            a.reply = .None
             a.emit(.Closed)
         },
         "PEER LOST" => a.emit(.Dropped(1)),
@@ -93,6 +111,7 @@ priv layer SensorLab: vana.ble.Radio, vana.ble.Central, Peer {
 
     fn receive(mut out: [u8]) -> Option<vana.ble.Callback> {
         let packet = air.with { mut a =>
+            if a.reply.is_some() { return a.reply.take() }
             let next = a.pending.pop_front()
             if next is .Some((callback, _)) && callback.event == .Subscribed { a.subscribed = true }
             next

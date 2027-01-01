@@ -12,10 +12,11 @@
 #error "The public measurement receiver is a client only"
 #endif
 
-enum request { DISCOVER = 1, CONNECT, SERVICE, CHARACTERISTICS, DESCRIPTORS, SUBSCRIBE, CLOSE };
+enum request { DISCOVER = 1, CONNECT, SERVICE, CHARACTERISTICS, DESCRIPTORS, SUBSCRIBE, CLOSE,
+               FIRST_SERVICE, FIRST_CHARACTERISTIC, READ_VALUE };
 enum kind {
     AD = 1, CONNECTED, SERVICE_FOUND, SERVICES_DONE, CHAR_FOUND, CHARS_DONE, DESC_FOUND, DESCS_DONE,
-    SUBSCRIBED, NOTIFICATION, DROPPED, FAILED, CLOSED
+    SUBSCRIBED, NOTIFICATION, DROPPED, FAILED, CLOSED, READ_RESULT, OPTIONAL_FAILED
 };
 
 typedef struct {
@@ -28,6 +29,10 @@ enum { DEPTH = 16 };
 static StaticQueue_t queue;
 static uint8_t storage[DEPTH * sizeof(report_t)];
 static QueueHandle_t reports;
+// A single outstanding optional request must not consume notification capacity.
+static StaticQueue_t reply_queue;
+static uint8_t reply_storage[sizeof(report_t)];
+static QueueHandle_t replies;
 static atomic_uint owner, drops;
 static atomic_bool closed, pending;
 static struct ble_npl_event work;
@@ -57,6 +62,11 @@ static void post(void *token, report_t report)
 {
     if (!current(token)) return;
     if (drops || xQueueSend(reports, &report, 0) != pdTRUE) drops++;
+}
+
+static void reply(void *token, report_t report)
+{
+    if (current(token)) xQueueSend(replies, &report, 0);
 }
 
 static int gap(struct ble_gap_event *event, void *token)
@@ -129,6 +139,38 @@ static int subscribed(uint16_t conn, const struct ble_gatt_error *err, struct bl
     return 0;
 }
 
+// A nonzero callback result stops NimBLE discovery at the first UUID match.
+static int first_service(uint16_t conn, const struct ble_gatt_error *err, const struct ble_gatt_svc *s, void *token)
+{
+    if (!err->status && s) reply(token, (report_t){.kind = SERVICE_FOUND, s->start_handle, s->end_handle});
+    else reply(token, (report_t){.kind = OPTIONAL_FAILED});
+    return 1;
+}
+
+static int first_chr(uint16_t conn, const struct ble_gatt_error *err, const struct ble_gatt_chr *c, void *token)
+{
+    if (!err->status && c) {
+        reply(token, (report_t){.kind = CHAR_FOUND, c->def_handle, c->val_handle, ble_uuid_u16(&c->uuid.u), c->properties});
+    } else reply(token, (report_t){.kind = OPTIONAL_FAILED});
+    return 1;
+}
+
+static int read_value(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *token)
+{
+    if (!current(token)) return 0;
+    report_t report = {.kind = OPTIONAL_FAILED};
+    if (!err->status && attr && attr->om && !attr->offset) {
+        uint16_t length = OS_MBUF_PKTLEN(attr->om);
+        if (length <= sizeof(report.data) && os_mbuf_copydata(attr->om, 0, length, report.data) == 0) {
+            report.kind = READ_RESULT;
+            report.a = attr->handle;
+            report.b = length;
+        }
+    }
+    reply(token, report);
+    return 0;
+}
+
 static int submit(void *token)
 {
     uint32_t a = request.a, b = request.b;
@@ -154,6 +196,12 @@ static int submit(void *token)
         static const uint8_t enabled[] = {1, 0};
         return ble_gattc_write_flat(handle, a, enabled, sizeof(enabled), subscribed, token);
     }
+    case FIRST_SERVICE:
+        return ble_gattc_disc_svc_by_uuid(handle, BLE_UUID16_DECLARE(a), first_service, token);
+    case FIRST_CHARACTERISTIC:
+        return ble_gattc_disc_chrs_by_uuid(handle, (uint16_t)a, a >> 16, BLE_UUID16_DECLARE(b), first_chr, token);
+    case READ_VALUE:
+        return ble_gattc_read(handle, a, read_value, token);
     case CLOSE:
         if (connecting) return ble_gap_conn_cancel();
         if (handle != BLE_HS_CONN_HANDLE_NONE) return ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
@@ -167,15 +215,20 @@ static int submit(void *token)
 static void run_request(struct ble_npl_event *unused)
 {
     void *token = (void *)(uintptr_t)request.generation;
-    if (current(token) && submit(token)) post(token, (report_t){.kind = FAILED});
+    if (current(token) && submit(token)) {
+        if (request.op == FIRST_SERVICE || request.op == FIRST_CHARACTERISTIC || request.op == READ_VALUE)
+            reply(token, (report_t){.kind = OPTIONAL_FAILED});
+        else post(token, (report_t){.kind = FAILED});
+    }
     pending = false;
 }
 
 int sensor_configure(void)
 {
     reports = xQueueCreateStatic(DEPTH, sizeof(report_t), storage, &queue);
+    replies = xQueueCreateStatic(1, sizeof(report_t), reply_storage, &reply_queue);
     ble_npl_event_init(&work, run_request, NULL);
-    return reports ? 0 : -1;
+    return reports && replies ? 0 : -1;
 }
 
 int32_t board_sensor_request(uint32_t generation, uint32_t op, uint32_t a, uint32_t b,
@@ -187,6 +240,7 @@ int32_t board_sensor_request(uint32_t generation, uint32_t op, uint32_t a, uint3
         if (rc != 0) return rc;
         if (owner || ble_gap_disc_active() || !a || a >= BLE_HS_FOREVER) return -1;
         xQueueReset(reports);
+        xQueueReset(replies);
         drops = 0;
         owner = generation;
         closed = false;
@@ -217,7 +271,7 @@ int32_t board_sensor_next(uint32_t *fields, size_t count, uint8_t *address, size
     }
     fields[1] = atomic_exchange(&drops, 0);
     if (fields[1]) return DROPPED;
-    if (xQueueReceive(reports, &item, 0) != pdTRUE) return 0;
+    if (xQueueReceive(replies, &item, 0) != pdTRUE && xQueueReceive(reports, &item, 0) != pdTRUE) return 0;
     fields[1] = item.a;
     fields[2] = item.b;
     fields[3] = item.c;

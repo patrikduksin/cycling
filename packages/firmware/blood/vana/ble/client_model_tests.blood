@@ -75,6 +75,7 @@ priv fn safe_subscription(t: Trace, accept_old_close: bool) -> bool needs { Cent
             else { .None }
         if c.poll(now) != expected || c.active() != !(stopped && closed) { return false }
         if Fixture.take() is .Some((generation, op)) {
+            if linked && !was_linked && generation == 1 && op == .FirstService(0x180f) { continue }
             if generation != 1 || op != .Close || !(lost || stopped) || closed { return false }
         }
     }

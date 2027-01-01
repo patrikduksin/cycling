@@ -3,17 +3,20 @@ namespace vana.ble
 /// Discover starts an active scan. Connect stops it and uses the reported
 /// address and random flag. Service filters by UUID. Characteristics returns
 /// all declarations in order. Descriptors searches (value, end] and Subscribe
-/// writes 01 00 to the CCCD with response.
+/// writes 01 00 to the CCCD with response. FirstService and FirstCharacteristic
+/// return just the first UUID match, without a Done event. These and Read
+/// report OptionalFailed on error or absence, independently of notification loss.
 @derive(Copy, Eq)
 pub enum Request {
     Discover(u32), Connect([u8; 6], bool), Service(u16), Characteristics(u16, u16),
     Descriptors(u16, u16), Subscribe(u16), Close,
+    FirstService(u16), FirstCharacteristic(u16, u16, u16), Read(u16),
 }
 
 /// Advertisement carries address, random flag and length. Characteristic
 /// carries declaration, value handle, UUID and properties. Descriptor carries
 /// handle and UUID. Use zero for non-16-bit UUIDs. Notification carries value
-/// handle, ATT MTU and length of one complete value.
+/// handle, ATT MTU and length of one complete value. Read carries handle and length.
 @derive(Copy, Eq)
 pub enum Event {
     Advertisement([u8; 6], bool, u64), Connected,
@@ -21,6 +24,7 @@ pub enum Event {
     Characteristic(u16, u16, u16, u8), CharacteristicsDone,
     Descriptor(u16, u16), DescriptorsDone,
     Subscribed, Notification(u16, u16, u64), Dropped(u32), Failed, Closed,
+    Read(u16, u64), OptionalFailed,
 }
 
 @derive(Copy, Eq)

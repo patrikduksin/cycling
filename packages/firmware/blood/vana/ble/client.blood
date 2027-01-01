@@ -21,6 +21,7 @@ priv struct Session {
     priv attempts: u8 = 1,
     priv drops: u32 = 0,
     priv unlink: bool = false,
+    priv battery: BatteryPoll = BatteryPoll {},
 }
 
 pub fn Client.new(saved: Option<Selection> = .None) -> Client { Client { scan: Scan.new(saved) } }
@@ -33,6 +34,16 @@ pub fn Client.active(c: Client) -> bool {
 
 pub fn Client.streaming(c: Client) -> bool {
     c.session is .Some(s) && s.state is .Gatt(.Streaming(_))
+}
+
+pub fn Client.battery(c: Client) -> Option<vana.sensors.Battery> {
+    let .Some(s) = c.session else { return .None }
+    s.battery.tracker.battery()
+}
+
+pub fn Client.battery_percent(c: Client) -> Option<u8> {
+    let .Some(s) = c.session else { return .None }
+    s.battery.percent
 }
 
 pub fn Client.scanning(c: Client) -> bool { c.scan.active() }
@@ -54,7 +65,9 @@ priv fn Client.status(c: Client, status: str) -> vana.console.Reply {
         return .{ status: status.clone(), data: "sensor=idle" }
     }
     let profile = match s.profile { .Hr => "HR", .Csc => "CSC" }
-    .{ status: status.clone(), data: "sensor=$state profile=$profile attempts=${s.attempts} dropped=${s.drops}" }
+    let data = "sensor=$state profile=$profile attempts=${s.attempts} dropped=${s.drops}"
+    if c.battery_percent() is .Some(percent) { data.push(" battery_percent=$percent") }
+    .{ status: status.clone(), data }
 }
 
 priv fn selection(text: str, saved: Option<Selection>) -> Option<(Profile, Selection)> {
@@ -97,6 +110,7 @@ pub fn Client.command(mut c: Client, text: str, now_ms: u64) -> vana.console.Rep
 
 priv fn Session.close(mut s: Session, retry: bool) {
     s.unlink = s.unlink || (s.state is .Gatt(.Streaming(_)))
+    s.battery = BatteryPoll {}
     s.state = .Closing { retry, next: 0 }
 }
 
@@ -105,10 +119,11 @@ priv fn Session.retry(mut s: Session, now: u64) {
     s.since = now
 }
 
-priv fn Session.step(mut s: Session, generation: u32, callback: Callback, bytes: [u8], now: u64) -> Effect {
+priv fn Session.step(mut s: Session, generation: u32, callback: Callback, bytes: [u8], now: u64) -> Effect needs { Central } {
     if callback.generation != generation { return .Wait }
     let event = callback.event
     if event is .Closed {
+        s.battery = BatteryPoll {}
         if s.state is .Closing { retry: false, .. } {
             s.state = .Idle
         } else {
@@ -145,6 +160,7 @@ priv fn Session.step(mut s: Session, generation: u32, callback: Callback, bytes:
             .Send(.Service(service_uuid(s.profile)))
         },
         (.Gatt(gatt), _) => {
+            if gatt is .Streaming(_) { battery_step(mut s.battery, generation, now, .Some(event), bytes) }
             let g = gatt
             let effect = gatt_step(mut g, s.profile, event, bytes)
             s.state = .Gatt(g)
@@ -225,6 +241,7 @@ pub fn Client.poll(mut c: Client, now_ms: u64) -> Option<Update> needs { Radio, 
     }
     let .Some(s) = std.mem.replace(mut c.session, .None) else { return .None }
     let update = s.poll(mut c.generation, now_ms)
+    if s.state is .Gatt(.Streaming(_)) { battery_step(mut s.battery, c.generation, now_ms, .None, b"") }
     c.session = .Some(s)
     update
 }

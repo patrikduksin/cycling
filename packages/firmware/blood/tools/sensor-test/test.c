@@ -78,7 +78,7 @@ static void find_service(void)
     assert(on_service && !next());
 }
 
-static void stream(void)
+static void subscribe(void)
 {
     find_service();
     void *arg = listener.arg;
@@ -105,7 +105,11 @@ static void stream(void)
     assert(!next());
     on_write(LINK, &ok, NULL, arg);
     assert(next() == SUBSCRIBED);
+}
 
+static void stream(void)
+{
+    subscribe();
     struct os_mbuf packet = {60, {0, 143, [59] = 99}};
     struct ble_gap_event rx = {.type = BLE_GAP_EVENT_NOTIFY_RX, .notify_rx = {LINK, 7, &packet, true}};
     emit(rx);
@@ -129,6 +133,57 @@ static void stream(void)
     emit(rx);
     emit((struct ble_gap_event){.type = BLE_GAP_EVENT_DISCONNECT});
     emit(rx);
+    expect_end();
+}
+
+static void optional_reads(void)
+{
+    subscribe();
+    void *arg = listener.arg;
+    issue(FIRST_SERVICE, 0x180f, 0);
+    assert(on_service(LINK, &ok, &(struct ble_gatt_svc){13, 16}, arg) != 0);
+    assert(next() == SERVICE_FOUND && fields[1] == 13 && fields[2] == 16);
+    issue(FIRST_CHARACTERISTIC, 13 | (16 << 16), 0x2a19);
+    assert(on_chr(LINK, &ok, &(struct ble_gatt_chr){14, 15, {0x2a19}, 2}, arg) != 0);
+    assert(next() == CHAR_FOUND && fields[1] == 14 && fields[2] == 15 && fields[3] == 0x2a19 && fields[4] == 2);
+
+    issue(READ_VALUE, 15, 0);
+    struct os_mbuf battery = {1, {17}}, packet = {2, {0, 143}};
+    struct ble_gatt_attr attr = {15, 0, &battery};
+    for (int i = 0; i < DEPTH; i++) {
+        emit((struct ble_gap_event){.type = BLE_GAP_EVENT_NOTIFY_RX, .notify_rx = {LINK, 7, &packet, false}});
+    }
+    on_read(LINK, &ok, &attr, arg);
+    assert(attr.om == &battery);
+    battery.bytes[0] = 0;
+    assert(next() == READ_RESULT && fields[1] == 15 && fields[2] == 1 && data[0] == 17);
+    for (int i = 0; i < DEPTH; i++) assert(next() == NOTIFICATION && data[1] == 143);
+    assert(!next());
+
+    issue(READ_VALUE, 15, 0);
+    battery.length = 61;
+    on_read(LINK, &ok, &attr, arg);
+    assert(next() == OPTIONAL_FAILED && !next());
+    issue(READ_VALUE, 15, 0);
+    on_read(LINK, &error, NULL, arg);
+    assert(next() == OPTIONAL_FAILED && !next());
+    read_rc = 1;
+    issue(READ_VALUE, 15, 0);
+    assert(next() == OPTIONAL_FAILED && !next());
+    read_rc = 0;
+
+    issue(READ_VALUE, 15, 0);
+    battery.length = 1;
+    on_read(LINK, &ok, &attr, arg);
+    emit((struct ble_gap_event){.type = BLE_GAP_EVENT_DISCONNECT});
+    expect_end();
+    subscribe();
+    on_read(LINK, &ok, &attr, arg);
+    assert(!next());
+    issue(FIRST_SERVICE, 0x180f, 0);
+    on_service(LINK, &done, NULL, listener.arg);
+    assert(next() == OPTIONAL_FAILED && !next());
+    emit((struct ble_gap_event){.type = BLE_GAP_EVENT_DISCONNECT});
     expect_end();
 }
 
@@ -214,6 +269,7 @@ int main(void)
     assert(!sensor_active() && !queued);
     scan_expired();
     stream();
+    optional_reads();
     close_connect();
     failure_paths();
     reset_during_close();

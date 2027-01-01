@@ -20,6 +20,10 @@ priv layer Central: vana.ble.Central needs { Ble } {
             .Descriptors(value, last) => Ble.request(generation, 5, value.to_u32(), last.to_u32(), b""),
             .Subscribe(cccd) => Ble.request(generation, 6, cccd.to_u32(), 0, b""),
             .Close => Ble.request(generation, 7, 0, 0, b""),
+            .FirstService(uuid) => Ble.request(generation, 8, uuid.to_u32(), 0, b""),
+            .FirstCharacteristic(first, last, uuid) =>
+                Ble.request(generation, 9, first.to_u32() | (last.to_u32() << 16), uuid.to_u32(), b""),
+            .Read(value) => Ble.request(generation, 10, value.to_u32(), 0, b""),
         }
         match rc { 0 => .Started, 1 => .Pending, _ => .Failed }
     }
@@ -50,6 +54,8 @@ priv fn sensor_event(kind: i32, fields: [u32; 5], address: [u8; 6]) -> vana.ble.
         9 => .Subscribed,
         10 if fields[3] <= 60 => .Notification(a, b, fields[3].to_u64()),
         13 => .Closed,
+        14 => .Read(a, b.to_u64()),
+        15 => .OptionalFailed,
         _ => .Failed,
     }
 }
@@ -64,4 +70,6 @@ test "NimBLE callbacks retain peer type, handles, notification bounds and queue 
     assert sensor_event(10, [2, 4, 99, 61, 0], addr) == .Failed
     assert sensor_event(11, [1, 70000, 0, 0, 0], addr) == .Dropped(70000)
     assert sensor_event(13, [1, 0, 0, 0, 0], addr) == .Closed
+    assert sensor_event(14, [1, 7, 1, 0, 0], addr) == .Read(7, 1)
+    assert sensor_event(15, [1, 0, 0, 0, 0], addr) == .OptionalFailed
 }

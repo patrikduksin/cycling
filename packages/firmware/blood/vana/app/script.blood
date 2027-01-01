@@ -83,7 +83,7 @@ pub fn event(text: str) -> Option<Event> {
 
 pub fn page_name(page: Page) -> str {
     match page {
-        .Main => "main", .Detail => "detail", .Climb => "climb", .Course => "course",
+        .Main => "main", .Detail => "detail", .Climb => "climb",
         .Map => "map", .Workout => "workout",
     }
 }

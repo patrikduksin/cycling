@@ -107,7 +107,7 @@ fn g21_and_lost_fix_through_the_mounted_pack() {
     writeln!(&mut trace, "{} SHOW", at + 8000).unwrap();
 
     let home = replay(&trace, &path);
-    trace.insert_str(first_fix.unwrap(), "1010 MOVE\n1020 MOVE\n1030 MOVE\n");
+    trace.insert_str(first_fix.unwrap(), "1010 MOVE\n1020 MOVE\n");
     trace.insert_str(0, "0 OPTION AUTO_PAUSE OFF\n0 ACT\n");
     let map = replay(&trace, &path);
     assert_eq!(home.len(), expected.len());

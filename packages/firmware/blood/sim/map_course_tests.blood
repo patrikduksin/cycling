@@ -17,6 +17,7 @@ test "ride map replaces the turn with the missed junction even when the pose sta
             assert app.page() == .Map
             match stop {
                 "7500 SHOW" => {
+                    assert map_pixel(frame, 120, 258) != blue
                     assert map_pixel(frame, 120, 186) == white && map_pixel(frame, 138, 179) == white
                 },
                 "12990 SHOW" => assert map_pixel(frame, 197, 179) == white,
@@ -27,7 +28,7 @@ test "ride map replaces the turn with the missed junction even when the pose sta
                 "15100 SHOW" => {
                     assert map_pixel(frame, 138, 152) == white && map_pixel(frame, 120, 220) == blue
                 },
-                _ => assert map_pixel(frame, 138, 152) == blue && map_pixel(frame, 120, 220) == blue,
+                _ => assert map_pixel(frame, 138, 152) == blue && map_pixel(frame, 120, 223) == 0x8c72,
             }
         }
     }

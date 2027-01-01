@@ -22,7 +22,7 @@ pub(super) fn summary(value: Option<Summary>) -> Value {
 #[test]
 #[ignore = "packages/firmware/blood/check --reference"]
 fn pressure_and_wheel_on_a_six_percent_hill() {
-    let mut trace = String::from("0 ACT\n20 MOVE\n30 MOVE\n");
+    let mut trace = String::from("0 ACT\n20 MOVE\n");
     let mut odo = Odometer::new();
     let mut totals = Totals::new();
     let mut grade = Gradient::new();

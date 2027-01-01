@@ -152,7 +152,7 @@ priv fn pick_ride(focus: bool, key: Pick, use_focus: bool) -> ChoiceState needs 
         let _ = app.pass(now + 60, .Button(.Move))?
     } else if app.training().status != .Empty { return .Wrong }
     if app.page() != .Main { return .Wrong }
-    for page in [Page.Detail, .Climb, .Course, if today { Page.Workout } else { Page.Main }] {
+    for page in [Page.Climb, .Map, if today { Page.Workout } else { Page.Main }] {
         let _ = app.pass(now + 70, .Button(.Move))?
         if app.page() != page { return .Wrong }
     }
@@ -168,7 +168,7 @@ test "Home taps choose their own card regardless of button focus" {
     assert steps.len() == 1 && steps[0] == .JustRide
 }
 
-test "guidance falls back to the course without a map buffer" {
+test "the sign opens Map even without a map buffer" {
     provide { Ram(16), Storage.Ram } {
         let app = today_app()
         app.course = vana.course.Course.demo()
@@ -177,8 +177,8 @@ test "guidance falls back to the course without a map buffer" {
         app.nmea(150, "$$GNRMC,123519.00,A,0000.054,N,00000.000,E,022.4,084.4,230394,,,A*4F\n")
         let _ = app.pass(150, .Tick)?
         assert app.screen(.Ready).sign == .Turn(.Right, vana.course.Distance.from_mm(90_000))
-        let _ = app.pass(200, .Contact(.Down { x: 100, y: 278 }))?
+        let _ = app.pass(200, .Contact(.Down { x: 100, y: 60 }))?
         let _ = app.pass(250, .Contact(.Up))?
-        assert app.page() == .Course && app.training().status == .Empty
+        assert app.page() == .Map && app.training().status == .Empty
     }
 }

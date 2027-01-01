@@ -79,3 +79,15 @@ priv fn map_course(map: MapView, theme: Theme, band: Band, mut pixels: [u16]) {
         },
     }
 }
+
+priv fn stroke(band: Band, mut pixels: [u16], x: i32, y: i32, ex: i32, ey: i32, r: i32, ink: u16) {
+    if std.num.max(y, ey) + r < band.y.to_i32()
+        || std.num.min(y, ey) - r >= band_end(band).to_i32() { return }
+    let dx = ex - x
+    let dy = ey - y
+    let n = std.num.max(dx.abs(), dy.abs())
+    if n == 0 { return }
+    for i in 0..=n {
+        fill_disc(band, mut pixels, 4 * x + 4 * dx * i / n, 4 * y + 4 * dy * i / n, 4 * r, ink)
+    }
+}

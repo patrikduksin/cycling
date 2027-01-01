@@ -1,11 +1,11 @@
 namespace vana.ui
 
 test "a radar shifts the workout tap box and excludes the rail from turn signs" {
-    assert on_remaining(10, 143, false) && !on_remaining(10, 143, true)
-    assert !on_remaining(33, 143, true) && on_remaining(34, 143, true)
-    assert on_remaining(151, 198, true) && !on_remaining(152, 198, true)
-    assert !on_remaining(144, 143, false) && !on_remaining(151, 199, true)
-    assert on_sign(10, 270, false) && !on_sign(27, 270, true) && on_sign(28, 270, true)
+    assert on_remaining(10, 150, false) && !on_remaining(10, 150, true)
+    assert !on_remaining(27, 140, true) && on_remaining(28, 140, true)
+    assert on_remaining(239, 171, true) && !on_remaining(152, 172, true)
+    assert !on_remaining(144, 149, false) && !on_remaining(151, 182, false)
+    assert on_sign(10, 60, false) && !on_sign(27, 60, true) && on_sign(28, 60, true)
 }
 
 priv fn radar_unavailable() -> vana.radar.Snapshot {
@@ -68,25 +68,6 @@ priv fn assert_text_clears_radar(hits: [TextHit]) {
         let h = hits[i]
         if h.y >= RADAR_TOP && h.y < NEWS_TOP {
             assert h.x >= RADAR_WIDTH
-        }
-    }
-}
-
-priv fn capture_course_frame(screen: Screen, route: vana.course.View, band_rows: u32) -> (Vec<u16>, Vec<TextHit>) {
-    let hits = std.sync.Shared.new_mutex<Vec<TextHit>>([])
-    let frame = provide { CaptureText(hits) } {
-        paint_bands(band_rows, { y, mut buf => paint_course(screen, route, y, mut buf) })
-    }
-    (frame, unwrap_hits(move hits))
-}
-
-@budget(max_heap_allocs: 0)
-priv fn paint_course_all_bands_zero_alloc(screen: Screen, route: vana.course.View, mut band: [u16]) {
-    provide { Text.Silent } {
-        let y: u32 = 0
-        while y < HEIGHT {
-            paint_course(screen, route, y, mut band)
-            y += 8
         }
     }
 }
@@ -177,7 +158,7 @@ priv fn capture_ride_page(screen: Screen, detail: bool, rows: u32) -> (Vec<u16>,
     capture_frame(screen, rows)
 }
 
-test "ride main and detail retile beside radar with signs, notices, storage pills and band parity" {
+test "Main with and without zones retile beside radar with signs, notices, storage pills and band parity" {
     let band: [u16; 1920] = [0; 1920]
     for light in [false, true] {
         for detail in [false, true] {
@@ -195,21 +176,18 @@ test "ride main and detail retile beside radar with signs, notices, storage pill
             assert_text_clears_radar(hits8.view_of())
 
             let hv = hits8.view_of()
-            assert has_text(hv, "248") && has_text(hv, "154") && has_text(hv, "91")
-            assert has_text(hv, "TURN RIGHT") && has_text(hv, "120 m")
+            assert !has_text(hv, "248") && !has_text(hv, "154") && has_text(hv, "GRADE")
+            assert has_text(hv, "120") && has_text(hv, "M")
             assert has_text(hv, "LAP 3 05:12 248W")
-            if detail { assert has_text(hv, "NP W") } else { assert has_text(hv, "SPEED KM/H") }
-            assert px8[268 * 240 + 12] == radar_track_color(.Ready, theme_for(light))
-            assert px8[268 * 240 + 28] == theme_for(light).focus
+            assert has_text(hv, "NP W") && has_text(hv, "DIST KM")
+            assert px8[160 * 240 + 12] == radar_track_color(.Ready, theme_for(light))
+            assert px8[60 * 240 + 28] == TURN_FILL
         }
     }
 }
 
-test "course and workout pages retile beside radar in day and night with zero heap allocations" {
+test "map and workout pages retile beside radar in day and night with zero heap allocations" {
     let band: [u16; 1920] = [0; 1920]
-    let course = vana.course.Course.demo()
-    course.step(0, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
-    let route = course.view()
     let training = active_vo2_view(280)
     let empty_training = vana.workout.Workout.new().view()
     let dw = vana.workout.Workout.from_preset(.FtpRamp)
@@ -225,13 +203,9 @@ test "course and workout pages retile beside radar in day and night with zero he
         screen.radar = .Some(radar_threats())
         screen.notice = .Some(.AutoResume)
 
-        paint_course_all_bands_zero_alloc(screen, route, mut band)
-        let (cpx8, chits) = capture_course_frame(screen, route, 8)
-        let (cpx_full, _) = capture_course_frame(screen, route, HEIGHT)
-        assert cpx8 == cpx_full
-        assert_text_clears_radar(chits.view_of())
-        assert has_text(chits.view_of(), "COURSE") && has_text(chits.view_of(), "TURN RIGHT")
-        assert has_text(chits.view_of(), "AUTO RESUME")
+        screen.sign = .Turn(.Right, vana.course.Distance.from_mm(120000))
+        let (cpx8, chits) = capture_map(screen, MapFrame.new(), .Some(riding_map()))
+        assert has_text(chits, "REC") && has_text(chits, "120") && has_text(chits, "AUTO RESUME")
         assert cpx8[radar_target_y(3125).to_u64() * 240 + 12] == theme.bad
         assert cpx8[160 * 240 + 12] == theme.info
 
@@ -272,10 +246,10 @@ test "extreme metrics, off-course signs and waiting course stay clear of radar s
         let (_, hits) = capture_ride_page(extreme, detail, 8)
         let hv = hits.view_of()
         assert_text_clears_radar(hv)
-        if !detail { assert has_text(hv, "-40.0%") }
-        assert has_text(hv, "119.9") && has_text(hv, "1999") && has_text(hv, "220")
-        assert has_text(hv, "180") && has_text(hv, "999.9")
-        assert has_text(hv, "OFF COURSE") && has_text(hv, "12 km")
+        if !detail { assert has_text(hv, "-40%") }
+        assert !has_text(hv, "1999") && !has_text(hv, "220")
+        assert has_text(hv, "999.9") && has_text(hv, "NP W")
+        assert has_text(hv, "TURN BACK") && has_text(hv, "12")
     }
     extreme.ride.phase = .Paused
     extreme.inspecting = true
@@ -283,10 +257,7 @@ test "extreme metrics, off-course signs and waiting course stay clear of radar s
     assert_text_clears_radar(phits.view_of())
     assert ppx[radar_target_y(3125).to_u64() * 240 + 12] == DARK.bad
 
-    let (_, whits) = capture_course_frame(extreme, vana.course.Course.demo().view(), 8)
-    assert_text_clears_radar(whits.view_of())
-    assert has_text(whits.view_of(), "WAITING FOR GPS")
-    let (_, ehits) = capture_course_frame(extreme, vana.course.Course.new().view(), 8)
-    assert_text_clears_radar(ehits.view_of())
-    assert has_text(ehits.view_of(), "NO COURSE")
+    let (_, whits) = capture_map(extreme, MapFrame.new(), .None)
+    assert_text_clears_radar(whits)
+    assert has_text(whits, "NO GPS YET") && has_text(whits, "MAP STARTS WITH GPS")
 }

@@ -36,8 +36,8 @@ priv fn current_page(app: App, phase: vana.ride.Phase) -> str {
         _ => {},
     }
     match app.page() {
-        .Main => "ride/main", .Detail => "ride/detail", .Map => "ride/map",
-        .Course => "ride/course", .Climb => "ride/climb", .Workout => "ride/workout",
+        .Main | .Detail => "ride/main", .Map => "ride/map",
+        .Climb => "ride/climb", .Workout => "ride/workout",
     }
 }
 

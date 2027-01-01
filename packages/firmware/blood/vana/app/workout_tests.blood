@@ -62,7 +62,7 @@ test "timed, distance, ramp and early-skip transitions show temporary cues and r
         let _ = pass_ok(mut app, 14000, .Tick)
         assert app.notice().is_none()
 
-        for page in [Page.Detail, .Climb, .Workout] {
+        for page in [Page.Climb, .Map, .Workout] {
             let _ = pass_ok(mut app, app.last_ms + 100, .Button(.Move))
             assert app.page() == page
         }
@@ -76,7 +76,6 @@ test "timed, distance, ramp and early-skip transitions show temporary cues and r
         let _ = pass_ok(mut app, 0, .Button(.Act))
         let _ = pass_ok(mut app, 100, .Button(.Move))
         let _ = pass_ok(mut app, 200, .Button(.Move))
-        let _ = pass_ok(mut app, 300, .Button(.Move))
         assert app.page() == .Climb
         let _ = pass_ok(mut app, 4000, .Button(.Back))
         assert app.page() == .Climb

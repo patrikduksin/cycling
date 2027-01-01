@@ -38,7 +38,6 @@ test('workout step transitions and completion show temporary cues and auto-retur
 0 ACT
 100 MOVE
 200 MOVE
-300 MOVE
 3500 BACK
 7000 BACK
 7100 SHOW
@@ -67,8 +66,9 @@ test('course guidance stays visible with WORKOUT DONE after returning to Main an
 9100 SHOW
 `, '--ride')
   expect(rows[0]).toMatchObject({ page: 'main', options: { display: 'Saver' } })
-  expect(labels(rows[0])).toEqual(expect.arrayContaining(['WORKOUT DONE', 'TURN RIGHT']))
-  expect(labels(rows[1])).toContain('TURN RIGHT')
+  expect(labels(rows[0])).toEqual(expect.arrayContaining(['WORKOUT DONE', '50', 'M']))
+  expect(rows[1].navigation.glyph).toBe('Right')
+  expect(labels(rows[1])).toContain('50')
   expect(labels(rows[1])).not.toContain('WORKOUT DONE')
   expect(rows[1].frames).toBeGreaterThan(rows[0].frames)
 })

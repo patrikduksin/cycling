@@ -139,7 +139,7 @@ test "SAVER redraws immediately on alerts, radar, transitions, interactions and 
         let _ = app.pass(11700, .Heart(152))?
         assert !app.frame_due(11700)
         let _ = app.pass(11750, .Button(.Move))?
-        assert app.page() == .Detail && app.frame_due(11750)
+        assert app.page() == .Climb && app.frame_due(11750)
         assert app.screen(.Volatile).heart_bpm == .Some(152)
         app.frame_drawn(11750)
 

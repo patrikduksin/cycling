@@ -54,9 +54,9 @@ priv fn two_step_plan_bytes(mut out: [u8]) -> u64 {
 
 priv fn next_ride_page(page: Page) -> Page {
     match page {
-        .Main => .Detail,
-        .Detail => .Climb,
-        .Climb => .Workout,
+        .Main => .Climb,
+        .Climb => .Map,
+        .Map => .Workout,
         _ => .Main,
     }
 }
@@ -72,7 +72,6 @@ priv fn check_workout_ui_history(h: WorkoutUiHistory, mutant: WorkoutUiMutant) -
     if h.start_on_climb {
         let _ = app.pass(10, .Button(.Move))?
         let _ = app.pass(20, .Button(.Move))?
-        let _ = app.pass(30, .Button(.Move))?
         if app.page() != .Climb { return false }
     } else if app.page() != .Workout { return false }
 

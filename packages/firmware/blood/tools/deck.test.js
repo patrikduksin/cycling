@@ -4,13 +4,14 @@ import { replay, snapshots, test } from './simulator.js'
 const flags = ['--ride', '--card', '@empty']
 const labels = row => row.labels.map(hit => hit.text)
 
-test('a first fix inserts Map before Workout and inspection wraps through Pause', async () => {
+test('the deck stays fixed across a first fix and inspection wraps through Pause', async () => {
   const rows = await replay('deck', ...flags)
-  const [home, start, main, stats, climb, course, empty, trail, map, day, pause, inspect, workout, wrapped] = rows
+  const [home, start, main, climb, cold, again, empty, trail, map, day, pause, inspect, wrapped, workout] = rows
   expect(home).toMatchObject({ phase: 'home', page: 'workout' })
-  expect([start, main, stats, climb, course, empty].map(row => row.page))
-    .toEqual(['workout', 'main', 'detail', 'climb', 'course', 'workout'])
-  expect(labels(stats)).toContain('NP W')
+  expect([start, main, climb, cold, again, empty].map(row => row.page))
+    .toEqual(['workout', 'main', 'climb', 'map', 'workout', 'workout'])
+  expect(labels(main)).toContain('NP W')
+  expect(labels(cold)).toContain('NO GPS YET')
   expect(empty.map.crumbs).toBe(0)
   expect(trail).toMatchObject({ page: 'workout', map: { crumbs: 1 } })
   expect(map.page).toBe('map')
@@ -21,11 +22,11 @@ test('a first fix inserts Map before Workout and inspection wraps through Pause'
   expect(workout).toMatchObject({ phase: 'paused', page: 'workout' })
 })
 
-test('MOVE skips missing pages and idle Home stays still', () => {
+test('only a workout changes the ride pages and idle Home stays still', () => {
   const cases = [
-    ['', ['main', 'detail', 'climb']],
-    ['310 COURSE DEMO', ['course', 'main', 'detail', 'climb']],
-    ['310 WORKOUT VO2', ['workout', 'main', 'detail', 'climb']],
+    ['', ['main', 'climb', 'map']],
+    ['310 COURSE DEMO', ['main', 'climb', 'map']],
+    ['310 WORKOUT VO2', ['workout', 'main', 'climb', 'map']],
   ]
   for (const [setup, pages] of cases) {
     const moves = pages.map((_, i) => `${340 + i * 10} MOVE\n${345 + i * 10} SHOW`)

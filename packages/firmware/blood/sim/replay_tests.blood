@@ -252,7 +252,7 @@ test "snapshot text and pixels come from the same paint" {
         let row = std.sys.Stdio.Capture.stdout_text()?
         assert frame.pixels.len() == 153600
         assert std.text.contains(row, "30.7")
-        assert std.text.contains(row, "ACT PAUSE")
+        assert std.text.contains(row, "SPD KM/H")
         assert std.text.contains(row, std.text.fmt_hex_u64(std.hash.crc32(frame.pixels).to_u64(), 8))
     }
 }

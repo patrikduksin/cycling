@@ -1,0 +1,100 @@
+namespace vana.ui
+
+// One column per display pixel. The low byte holds the height, the next
+// three bits the zone, and bit 11 marks steps already ridden.
+pub struct WorkoutChart {
+    priv columns: [u16; 220] = [0; 220],
+    priv now: u16 = 0,
+    priv next_zone: u8 = 0,
+}
+
+priv fn workout_zone(zone: u8, theme: Theme) -> u16 {
+    if zone == 0 || zone > 7 { return theme.off }
+    if theme == DARK { return STATS_ZONE_FILL[zone.to_u64() - 1] }
+    match zone {
+        1 => STATS_ZONE_FILL[0], 2 => theme.info, 3 => rgb565(0, 0x92, 0x18),
+        4 => rgb565(0xf2, 0xc2, 0), 5 => rgb565(0xb5, 0x55, 0),
+        6 => theme.bad, _ => rgb565(0x89, 0x44, 0xab),
+    }
+}
+
+// As in ride/workout.rs, show the ramp through its first stage at 150%
+// FTP or the current stage if the rider has gone further.
+priv fn chart_weight(step: vana.workout.Step, profile: vana.workout.Profile, elapsed: u32) -> (u64, u64) {
+    if step.target.ramp_params(profile) is .Some((start, increment, every)) {
+        let span = std.num.max(1, every.to_u64())
+        let top = (profile.ftp_watts.to_u64() * 150 + 99) / 100
+        let rise = std.num.max(1, increment.to_u64())
+        let reach = std.num.min(40, (top.saturating_sub(start.to_u64()) + rise - 1) / rise)
+        let stairs = std.num.max(reach, elapsed.to_u64() / span) + 1
+        return (stairs * span, stairs)
+    }
+    let weight: u64 = match step.length {
+        .Time(s) => s.to_u64(), .Distance(m) => std.num.max(m.to_u64() / 8, 60), .Open => 120,
+    }
+    (weight, 0)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn WorkoutChart.prepare(w: vana.workout.Workout, view: vana.workout.View, radar: bool) -> WorkoutChart {
+    let chart = WorkoutChart {}
+    if view.status == .Empty || view.status == .Ready { return chart }
+    let profile = w.profile()
+    let width: u64 = if radar { 192 } else { 220 }
+    let rows = 312 - (reading_base(radar) + 130)
+    let done = view.status == .Done
+    let at = view.position.to_u64()
+    let elapsed: u32 = if !done && view.left is .Open(s) { s } else { 0 }
+    let (total, peak): (u64, u32) = (0, 0)
+    for i in 0..view.steps.to_u64() {
+        let .Some(p) = w.played_at(i) else { break }
+        total += chart_weight(p.step, profile, if i == at { elapsed } else { 0 }).0
+        if p.step.target != .Free { peak = max_u32(peak, p.step.target.intensity_pct(profile)) }
+    }
+    if total == 0 { return chart }
+    let full = if peak == 0 { 150u32 } else { min_u32(150, peak + peak / 16) }
+    let start: u64 = 0
+    for i in 0..view.steps.to_u64() {
+        let .Some(p) = w.played_at(i) else { break }
+        let target = p.step.target
+        let (weight, stairs) = chart_weight(p.step, profile, if i == at { elapsed } else { 0 })
+        let from = start * width / total
+        start += weight
+        let last = start * width / total
+        let first = std.num.min(from + 1, last)
+        if i == at && !done {
+            let progress = if stairs > 0 { elapsed.to_u64() * 1000 / weight } else { view.progress.to_u64() }
+            chart.now = std.num.min(width - 1, first + (last - first) * progress / 1000).to_u16()
+        }
+        let zone = target.zone_of(profile, 0)
+        if i == at + 1 { chart.next_zone = zone }
+        let pct = target.intensity_pct(profile)
+        let dim: u16 = if done || i < at { 0x800 } else { 0 }
+        for col in first..last {
+            if stairs > 0 {
+                let stage = (col - first) * stairs / (last - first)
+                let watts = target.ramp_watts(profile, (stage * (weight / stairs)).to_u32()) ?? 0
+                zone = profile.power_zone(watts)
+                pct = watts.to_u32() * 100 / max_u32(1, profile.ftp_watts.to_u32())
+            }
+            let height = max_u32(3, min_u32(full, pct) * rows / full)
+            chart.columns[col] = dim | (zone.to_u16() << 8) | height.to_u16()
+        }
+    }
+    if done { chart.now = (width - 2).to_u16() }
+    chart
+}
+
+priv fn draw_workout_chart(chart: WorkoutChart, theme: Theme, band: Band, mut pixels: [u16], x: u32, top: u32) {
+    if band.y >= 312 || band_end(band) <= top { return }
+    for i in 0u32..230 - x {
+        let packed = chart.columns[i.to_u64()]
+        let y = 312 - (packed & 255).to_u32()
+        if y >= band_end(band) { continue }
+        let ink = workout_zone(((packed >> 8) & 7).to_u8(), theme)
+        if (packed & 0x800) != 0 { ink = mix565(ink, theme.bg, 5) }
+        fill_rect(band, mut pixels, x + i, y, x + i + 1, 312, ink)
+    }
+    let now = x + chart.now.to_u32()
+    fill_rect(band, mut pixels, now, top, min_u32(230, now + 2), 312, theme.text)
+}

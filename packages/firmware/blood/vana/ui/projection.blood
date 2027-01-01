@@ -34,7 +34,7 @@ pub struct Projection {
     priv town_detail: bool,
 }
 
-priv const AHEAD_PX: i32 = (288 - 24) * 3 / 4
+priv const AHEAD_PX: i32 = (MAP_BOTTOM.to_i32() - MAP_TOP.to_i32()) * 3 / 4
 
 pub fn Projection.new(zoom: Zoom, pose: vana.ride.Pose, left: u32) -> Projection {
     let heading = match pose.heading { .Some(h) => h, .None => 0u16 }
@@ -48,7 +48,13 @@ pub fn Projection.new(zoom: Zoom, pose: vana.ride.Pose, left: u32) -> Projection
 
 pub fn Projection.town(c: Projection) -> bool { c.town_detail }
 pub fn Projection.ahead_m(c: Projection) -> u16 { c.metres }
-pub fn Projection.rider(c: Projection) -> (i32, i32) { ((c.left + 240) / 2, 24 + AHEAD_PX) }
+pub fn Projection.rider(c: Projection) -> (i32, i32) { ((c.left + 240) / 2, MAP_TOP.to_i32() + AHEAD_PX) }
+
+pub fn Projection.mark_pitch_m(c: Projection) -> f32 {
+    let pitch = 25.0f32
+    while pitch * c.scale < 40.0 { pitch *= 2.0 }
+    pitch
+}
 
 pub fn Projection.scale_bar(c: Projection) -> (u32, u32) {
     for m in [250u32, 100] {
@@ -68,7 +74,7 @@ priv fn Projection.screen(c: Projection, p: (f32, f32)) -> (f32, f32) {
 
 pub fn Projection.point(c: Projection, p: (f32, f32)) -> Option<(i32, i32)> {
     let (x, y) = c.screen(p)
-    if x >= c.left.to_f32() && x < 240.0 && y >= 24.0 && y < 288.0 {
+    if x >= c.left.to_f32() && x < 240.0 && y >= MAP_TOP.to_f32() && y < MAP_BOTTOM.to_f32() {
         return .Some((x.to_i32(), y.to_i32()))
     }
     .None
@@ -94,8 +100,8 @@ pub fn Projection.corners(c: Projection) -> [(i32, i32); 4] {
     let lon = c.pose.origin.1.to_i64() + (c.pose.east / unit).round().to_i64()
     if lon > 1_800_000_000 { lon -= 3_600_000_000 }
     else if lon < -1_800_000_000 { lon += 3_600_000_000 }
-    [c.corner(lon, c.left - 32, -8), c.corner(lon, 272, -8),
-     c.corner(lon, 272, 320), c.corner(lon, c.left - 32, 320)]
+    [c.corner(lon, c.left - 32, -10), c.corner(lon, 272, -10),
+     c.corner(lon, 272, 322), c.corner(lon, c.left - 32, 322)]
 }
 
 priv fn across(a: (f32, f32), b: (f32, f32), lo: f32, hi: f32) -> (f32, f32) {
@@ -112,9 +118,9 @@ pub fn Projection.clip(c: Projection, a: (f32, f32), b: (f32, f32)) -> Option<Se
     if (p.0 < left && q.0 < left) || (p.0 > 239.0 && q.0 > 239.0) { return .None }
     let u = across(p, q, left, 239.0)
     let v = across(q, p, left, 239.0)
-    if (u.0 < 24.0 && v.0 < 24.0) || (u.0 > 287.0 && v.0 > 287.0) { return .None }
-    let start = across(u, v, 24.0, 287.0)
-    let end = across(v, u, 24.0, 287.0)
+    if (u.0 < MAP_TOP.to_f32() && v.0 < MAP_TOP.to_f32()) || (u.0 > (MAP_BOTTOM - 1).to_f32() && v.0 > (MAP_BOTTOM - 1).to_f32()) { return .None }
+    let start = across(u, v, MAP_TOP.to_f32(), (MAP_BOTTOM - 1).to_f32())
+    let end = across(v, u, MAP_TOP.to_f32(), (MAP_BOTTOM - 1).to_f32())
     .Some(Segment {
         a: (start.0.round().to_i16(), start.1.round().to_i16()),
         b: (end.0.round().to_i16(), end.1.round().to_i16()),

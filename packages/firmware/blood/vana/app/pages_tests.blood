@@ -17,18 +17,21 @@ test "both directions visit the same optional ride pages, including the placed c
         let _ = app.pass(0, .Button(.Act))?
         app.nmea(10, "$$GNRMC,123519.00,A,0000.054,N,00000.000,E,022.4,084.4,230394,,,A*4F\n")
         let _ = app.pass(10, .Speed(.Measured(.Wheel, 0)))?
-        for page in [Page.Map, .Course, .Climb, .Detail, .Main, .Workout] {
+        for page in [Page.Map, .Climb, .Main, .Workout] {
             swipe(mut app, app.last_ms + 10, .Previous)?
             assert app.page() == page
         }
         assert app.pass(1010, .Tick)? == .Some(.Pause)
         assert app.summary().phase == .AutoPaused && app.page() == .Workout
         assert app.training().status == .Paused
-        swipe(mut app, 1100, .Next)?
+        swipe(mut app, 1100, .Previous)?
         assert !app.screen(.Ready).inspecting
-        swipe(mut app, 1200, .Next)?
-        assert app.page() == .Main && app.screen(.Ready).inspecting
-        for page in [Page.Detail, .Climb, .Course, .Map, .Workout] {
+        swipe(mut app, 1200, .Previous)?
+        assert app.page() == .Map && app.screen(.Ready).inspecting
+        swipe(mut app, 1300, .Next)?
+        swipe(mut app, 1400, .Next)?
+        assert app.page() == .Workout
+        for page in [Page.Main, .Climb, .Map] {
             let _ = app.pass(app.last_ms + 10, .Button(.Move))?
             assert app.page() == page && app.screen(.Ready).inspecting
         }
@@ -52,13 +55,13 @@ test "inspection has no hidden end or resume targets and yields to the sheet and
         let _ = app.pass(300, .Button(.Back))?
         assert !app.sheet_open() && app.summary().phase == .Paused
         let _ = app.pass(310, .Button(.Move))?
-        assert app.page() == .Detail
+        assert app.page() == .Climb
         let _ = app.pass(320, .Button(.Back))?
         assert app.summary().phase == .Confirm
         let _ = app.pass(330, .Button(.Move))?
-        assert app.page() == .Detail && app.summary().phase == .Paused
+        assert app.page() == .Climb && app.summary().phase == .Paused
         assert app.pass(340, .Button(.Act))? == .Some(.Resume)
-        assert app.page() == .Detail && !app.screen(.Ready).inspecting
+        assert app.page() == .Climb && !app.screen(.Ready).inspecting
     }
 }
 
@@ -72,7 +75,7 @@ test "a swipe cannot outlive a change of page or an automatic resume" {
         let _ = app.pass(40, .Contact(.Down { x: 40, y: 140 }))?
         let _ = app.pass(50, .Button(.Move))?
         let _ = app.pass(60, .Contact(.Up))?
-        assert app.page() == .Detail
+        assert app.page() == .Climb
         assert app.pass(1010, .Tick)? == .Some(.Pause)
         swipe(mut app, 1020, .Previous)?
         let _ = app.pass(1100, .Speed(.Measured(.Wheel, 5000)))?
@@ -80,45 +83,28 @@ test "a swipe cannot outlive a change of page or an automatic resume" {
         let _ = app.pass(2090, .Contact(.Down { x: 180, y: 140 }))?
         assert app.pass(2100, .Tick)? == .Some(.Resume)
         let _ = app.pass(2110, .Contact(.Up))?
-        assert app.page() == .Detail && app.notice() == .Some(.AutoResume)
+        assert app.page() == .Climb && app.notice() == .Some(.AutoResume)
     }
 }
 
-priv layer DeckPanel(index: u64, light: bool): Display {
-    fn submit(y: u32, pixels: [u16]) fails { PanelError } {
-        let row: u32 = if index < 2 { 13 } else { 20 }
-        if y > row || y + 8 <= row { return }
-        let start = (row - y).to_u64() * 240 + 118
-        let active: u16 = if light { 0 } else { 0xffff }
-        let inactive = pixels[start + (if index == 0 { 8 } else { 0 })]
-        assert inactive != active && inactive != pixels[start - 5]
-        for i in 0u64..6 {
-            assert pixels[start + i * 8] == (if i == index { active } else { inactive })
-        }
-    }
-}
-
-test "all six ride headers light the current dot beside low battery in day and night" {
-    provide { Ram(16), Storage.Ram, vana.ui.Text.Silent } {
+test "workout starts the deck and a fix never reorders or renumbers it" {
+    provide { Ram(16), Storage.Ram } {
         let app = App.empty()
         app.enable_map()
-        let _ = app.pass(0, .Battery(.Level { percent: 15, millivolts: .None }))?
         let _ = app.pass(0, .Course(true))?
         let _ = app.pass(0, .Workout(.Some(.Threshold)))?
         assert app.screen(.Ready).pages.count == 0
         let _ = app.pass(0, .Button(.Act))?
-        let empty = app.screen(.Ready).pages
-        assert empty.index == 4 && empty.count == 5
-        app.nmea(10, "$$GNRMC,123519.00,A,0000.054,N,00000.000,E,022.4,084.4,230394,,,A*4F\n")
-        let _ = app.pass(10, .Speed(.Measured(.Wheel, 5000)))?
-        let order: [Page; 6] = [Page.Main, .Detail, .Climb, .Course, .Map, .Workout]
-        for light in [false, true] {
-            let _ = app.pass(app.last_ms + 10, .Light(light))?
+        let order: [Page; 4] = [.Workout, .Main, .Climb, .Map]
+        for fixed in [false, true] {
+            if fixed {
+                app.nmea(100, "$$GNRMC,123519.00,A,0000.054,N,00000.000,E,022.4,084.4,230394,,,A*4F\n")
+                let _ = app.pass(100, .Tick)?
+            }
             for i in 0..order.len() {
-                let _ = app.pass(app.last_ms + 10, .Button(.Move))?
                 let dots = app.screen(.Ready).pages
-                assert app.page() == order[i] && dots.count == 6 && dots.index.to_u64() == i
-                provide { DeckPanel(i, light) } { app.render(.Ready)? }
+                assert app.page() == order[i] && dots.count == 4 && dots.index.to_u64() == i
+                let _ = app.pass(app.last_ms + 10, .Button(.Move))?
             }
         }
     }

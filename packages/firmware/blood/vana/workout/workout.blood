@@ -32,6 +32,7 @@ pub struct View {
     pub status: Status = .Empty, pub name: Name = Name {}, pub position: u8 = 0, pub steps: u8 = 0,
     pub intensity: Intensity = .Work, pub repetition: u8 = 0, pub repeats: u8 = 1, pub note: Name = Name {},
     pub band: Option<Band> = .None, pub ramp_watts: Option<u16> = .None, pub zone: u8 = 0,
+    pub test_readout: Option<(TestKind, u16)> = .None,
     pub reading: Option<u16> = .None, pub compliance: Option<Compliance> = .None,
     pub left: Left = .Open(0), pub progress: u16 = 0, pub total_progress: u16 = 0, pub remaining_secs: Option<u32> = .None,
     pub next_intensity: Option<Intensity> = .None, pub next_length: Option<Length> = .None,
@@ -106,6 +107,7 @@ pub fn Workout.done(w: Workout) -> bool { w.status == .Done }
 pub fn Workout.current(w: Workout) -> Option<Played> {
     if !w.loaded || w.status == .Done { .None } else { .Some(w.played) }
 }
+pub fn Workout.played_at(w: Workout, i: u64) -> Option<Played> { w.plan.played_at(i) }
 pub fn Workout.stats(w: Workout) -> Stats { w.stats }
 pub fn Workout.ftp(w: Workout) -> Option<u16> { w.effort.ftp }
 pub fn Workout.distance_step(w: Workout, index: u16) -> bool {
@@ -342,6 +344,17 @@ priv fn step_weight(len: Length) -> u32 {
 pub fn Workout.view(w: Workout) -> View {
     if !w.loaded { return View {} }
     let secs = (w.step_ms / 1000).to_u32()
+    let test_readout: Option<(TestKind, u16)> = .None
+    if w.status != .Done && w.played.step.intensity == .Test {
+        match w.plan.test_kind {
+            .Some(.Twenty) if w.effort.test_ms > 0 => {
+                let average = w.effort.test_mj.saturating_add(w.effort.test_ms / 2) / w.effort.test_ms
+                test_readout = .Some((.Twenty, average.to_u16()))
+            },
+            .Some(.Ramp) => test_readout = w.effort.best_minute.map { move watts => (TestKind.Ramp, watts) },
+            _ => {},
+        }
+    }
     let band: Option<Band> = if w.status == .Done { .None } else { w.played.step.target.band(w.profile, secs) }
     let reading = match band { .Some(b) => w.metric_reading(b.metric), .None => w.power.mean() }
     let compliance: Option<Compliance> = match band { .Some(b) => w.compliance_for(b), .None => .None }
@@ -385,7 +398,7 @@ pub fn Workout.view(w: Workout) -> View {
         intensity: w.played.step.intensity, repetition: w.played.repetition, repeats: w.played.of, note: w.played.step.note,
         band, ramp_watts: if w.status == .Done { .None } else { w.played.step.target.ramp_watts(w.profile, secs) },
         zone: if w.status == .Done { 0 } else { w.played.step.target.zone_of(w.profile, secs) },
-        reading, compliance, left, progress, total_progress, remaining_secs: w.remaining_secs(),
+        reading, compliance, test_readout, left, progress, total_progress, remaining_secs: w.remaining_secs(),
         next_intensity, next_length, steps_done: w.stats.steps_done, skipped: w.stats.skipped,
         in_target_pct: w.stats.in_target_pct(), bar_count: 24, bars,
     }

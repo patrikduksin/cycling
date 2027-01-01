@@ -1,0 +1,61 @@
+namespace sim
+
+// RGB565 values from Rust's every_screen_paints_in_each_variant_on_each_panel_and_look
+// at 240x320. Compare the complete frame, including antialiasing between glyphs.
+priv fn gallery_crc(px: [u16]) -> u32 {
+    let rgb = Vec.filled<u8>(px.len() * 2, 0)
+    for i in 0..px.len() { std.bytes.store_u16_le_slice(mut rgb[..], i * 2, px[i]) }
+    std.hash.crc32(rgb)
+}
+
+test "ride pages match the C606 Rust gallery in both looks" {
+    for light in [false, true] {
+        let s = vana.ui.Screen { light, ride: .{ phase: .Recording, active_ms: 2832000 }, motion: .Measured(.Gps,8333),
+            power_w: .Some(232), heart_bpm: .Some(142), cadence_rpm: .Some(88),
+            power_zone: .Some(5), heart_zone: .Some(1), grade_tenths: .Some(32),
+            gps_fix: true, battery: .Some(64), storage: .Ready }
+        let m = vana.climb.Metrics.new()
+        m.gradient_tenths = .Some(32)
+        m.power_3s_watts = .Some(232)
+        let c = vana.climb.Climbs.new()
+        s.local = .Some(.{ weekday: 0, day: 1, month: 1, hour: 9, minute: 41 })
+        s.pages = .{ index: 2, count: 3 }
+        let map = Vec.filled<u16>(76800, 0)
+        provide { vana.ui.Text.Silent } { vana.ui.paint_no_track(s, 0, mut map[..]) }
+        assert gallery_crc(map) == (if light { 0x4af930d8 } else { 0xf5988f75 })
+
+        let main = Vec.filled<u16>(76800, 0)
+        provide { vana.ui.Text.Silent } { vana.ui.paint(s, 0, mut main[..]) }
+        assert gallery_crc(main) == (if light { 0xe4d547f0 } else { 0x6f3c7ca5 })
+
+        s.radar = .Some(vana.radar.Radar.new().snapshot(0))
+        let radar = Vec.filled<u16>(76800, 0)
+        provide { vana.ui.Text.Silent } { vana.ui.paint(s, 0, mut radar[..]) }
+        assert gallery_crc(radar) == (if light { 0xb3eca0f1 } else { 0x8460d1f6 })
+        s.radar = .None
+
+        let climb = Vec.filled<u16>(76800, 0)
+        provide { vana.ui.Text.Silent } { vana.ui.paint_climb(s, m, c, 0, mut climb[..]) }
+        assert gallery_crc(climb) == (if light { 0x75cbb2a0 } else { 0x38f26471 })
+
+        let assert .Ok(plan) = try vana.workout.Plan.build("FTP TEST 20 MIN", [
+            vana.workout.Step { intensity: .Warmup, length: .Time(600), target: .Ftp { low: 50, high: 65 } },
+            vana.workout.Step { intensity: .Work, length: .Time(60), target: .Ftp { low: 100, high: 110 }, note: vana.workout.Name.from_str("FAST SPIN") },
+            vana.workout.Step { intensity: .Recovery, length: .Time(60), target: .Ftp { low: 45, high: 55 } },
+            vana.workout.Step { intensity: .Warmup, length: .Time(180), target: .Ftp { low: 50, high: 60 } },
+            vana.workout.Step { intensity: .Work, length: .Time(300), target: .Ftp { low: 100, high: 110 }, note: vana.workout.Name.from_str("BLOW OUT") },
+            vana.workout.Step { intensity: .Recovery, length: .Time(300), target: .Ftp { low: 45, high: 55 } },
+            vana.workout.Step { intensity: .Test, length: .Time(1200), target: .Free, note: vana.workout.Name.from_str("ALL OUT, EVEN PACE") },
+            vana.workout.Step { intensity: .Cooldown, length: .Time(600), target: .Ftp { low: 40, high: 55 } },
+        ], [vana.workout.Block { first: 1, len: 2, count: 3 }], .Some(.Twenty))
+
+        let w = vana.workout.Workout.new()
+        let assert .Ok(_) = try w.load(plan)
+        let _ = w.step(s.ride, .Some(.Start))
+        let v = w.view()
+        let chart = vana.ui.WorkoutChart.prepare(w, v, false)
+        let frame = Vec.filled<u16>(76800, 0)
+        provide { vana.ui.Text.Silent } { vana.ui.paint_workout(s, v, chart, 0, mut frame[..]) }
+        assert gallery_crc(frame) == (if light { 0x0c8d7696 } else { 0xaa24eb1d })
+    }
+}

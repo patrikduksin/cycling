@@ -306,7 +306,7 @@ fn kept_files() {
     };
     let frames = replay("0 COURSE LOAD\n0 SHOW\n1 WORKOUT LOAD\n1 SHOW\n", &[]);
     let boot = replay(
-        "0 SHOW\n1 ACT\n2 SHOW\n10 MOVE\n20 MOVE\n30 MOVE\n30 SHOW\n40 MOVE\n40 SHOW\n",
+        "0 SHOW\n1 ACT\n2 SHOW\n10 MOVE\n20 MOVE\n30 SHOW\n40 MOVE\n40 SHOW\n",
         &["--ride"],
     );
     fs::remove_dir_all(&dir).unwrap();
@@ -315,10 +315,10 @@ fn kept_files() {
     assert_eq!(boot[1]["page"], "workout");
     assert_eq!(boot[1]["workout_name"], workout.name.as_str());
     assert_eq!(boot[2]["page"], "climb");
-    assert_eq!(boot[3]["page"], "course");
+    assert_eq!(boot[3]["page"], "map");
     assert_eq!(boot[3]["course_total_m"], frames[0]["course_total_m"]);
     assert_eq!(frames.len(), 2);
-    assert_eq!(frames[0]["page"], "course");
+    assert_eq!(frames[0]["page"], "main");
     let turns = serde_json::json!({"source":"Stored","count":1,"complete":true});
     assert_eq!(frames[0]["turns"], turns);
     assert_eq!(boot[0]["turns"], turns);

@@ -1,7 +1,7 @@
 namespace vana.app
 
 @derive(Copy, Eq, Show)
-pub enum Page { Main, Detail, Climb, Course, Map, Workout }
+pub enum Page { Main, Detail, Climb, Map, Workout }
 
 @derive(Copy, Eq, Hash)
 priv enum Direction { Next, Previous }
@@ -37,47 +37,41 @@ priv fn page_input(mut app: App, gesture: Gesture, phase: vana.ride.Phase) -> va
         .Button(.Move) if phase == .Home || phase == .Recording || inspecting(app) => Direction.Next,
         _ => return ride_action(gesture),
     }
-    if phase == .Home && app.choice is .Some(choice) {
-        if app.page == .Main {
-            app.choice = .Some(if choice == .Today { .JustRide } else { .Today })
+    if phase == .Home {
+        if app.choice is .Some(choice) {
+            if app.page == .Main {
+                app.choice = .Some(if choice == .Today { .JustRide } else { .Today })
+            }
+            app.page = .Main
+        } else if app.page == .Main {
+            app.page = .Detail
+        } else if app.page == .Detail && app.training.loaded() {
+            app.page = .Workout
+        } else {
+            app.page = .Main
         }
-        app.page = .Main
     } else {
         turn_page(mut app, phase, direction)
     }
     if phase == .Recording || phase == .Home { ride_action(gesture) } else { .Tick }
 }
 
-@derive(Copy)
-priv struct Deck {
-    pages: [Page; 6] = [.Main; 6],
-    position: vana.ui.PagePosition = .{},
-}
+// The workout, when chosen, precedes the three permanent ride pages.
+// Neither receiving a fix nor loading a course changes the deck.
+priv const RIDE: [Page; 3] = [.Main, .Climb, .Map]
+priv const TRAINING: [Page; 4] = [.Workout, .Main, .Climb, .Map]
 
-@budget(max_heap_allocs: 0)
-priv fn deck(app: App, phase: vana.ride.Phase) -> Deck {
-    let result = Deck {}
-    let order: [Page; 6] = [.Main, .Detail, .Climb, .Course, .Map, .Workout]
-    for page in order {
-        let available = match page {
-            .Main | .Detail => true,
-            .Climb => phase != .Home,
-            .Course => app.course.loaded(),
-            .Map => phase != .Home && has_trail(app),
-            .Workout => workout_active(app),
-        }
-        if !available { continue }
-        let index = result.position.count
-        result.pages[index.to_u64()] = page
-        if page == app.page { result.position.index = index }
-        result.position.count += 1
+priv fn position(pages: [Page], page: Page) -> vana.ui.PagePosition {
+    let index: u8 = 0
+    for i in 0..pages.len() {
+        if pages[i] == page { index = i.to_u8() }
     }
-    result
+    .{ index, count: pages.len().to_u8() }
 }
 
 priv fn ride_position(app: App, phase: vana.ride.Phase) -> vana.ui.PagePosition {
-    if phase == .Recording || inspecting(app) { return deck(app, phase).position }
-    .{}
+    if phase != .Recording && !inspecting(app) { return .{} }
+    if workout_active(app) { position(TRAINING, app.page) } else { position(RIDE, app.page) }
 }
 
 @budget(max_heap_allocs: 0)
@@ -87,25 +81,26 @@ priv fn turn_page(mut app: App, phase: vana.ride.Phase, direction: Direction) {
         app.pause = .Inspect
         return
     }
-    let available = deck(app, phase)
-    let count = available.position.count
-    let index = available.position.index
+    let pages: [Page] = if workout_active(app) { TRAINING[..] } else { RIDE[..] }
+    let at = position(pages, app.page)
+    let count = at.count
+    let index = at.index
     let next = direction == .Next
     let edge = if next { 0u8 } else { count - 1 }
     if paused && app.pause == .Wrapped {
-        app.page = available.pages[edge.to_u64()]
+        app.page = pages[edge.to_u64()]
         app.pause = .Inspect
     } else if (next && index + 1 == count) || (!next && index == 0) {
-        if paused { app.pause = .Wrapped } else { app.page = available.pages[edge.to_u64()] }
+        if paused { app.pause = .Wrapped } else { app.page = pages[edge.to_u64()] }
     } else {
         let target = if next { index + 1 } else { index - 1 }
-        app.page = available.pages[target.to_u64()]
+        app.page = pages[target.to_u64()]
     }
 }
 
 pub fn App.load_course(mut app: App, bytes: [u8]) -> bool {
     if !app.course.load(bytes) { return false }
-    app.page = .Course
+    app.page = .Main
     true
 }
 
@@ -140,7 +135,7 @@ priv fn settle_pages(mut app: App, before: vana.ride.Phase, mark: Option<vana.ri
         } else { .First }
     }
     match gesture {
-        .Map => app.page = if has_trail(app) { .Map } else { .Course },
+        .Map => app.page = .Map,
         .CourseOff => if app.course.stop_following() { app.controls.feedback = .Some((app.last_ms, .CourseOff)) },
         .Mark => {
             app.controls.marks = app.controls.marks.saturating_add(1)
@@ -157,18 +152,9 @@ priv fn settle_pages(mut app: App, before: vana.ride.Phase, mark: Option<vana.ri
         }
         return
     }
-    let .Some(focus) = app.choice else {
-        if mark == .Some(.Start) && app.training.loaded() && app.page != .Course { app.page = .Workout }
-        return
-    }
     if mark == .Some(.Start) {
-        let choice: vana.ui.Start = match gesture {
-            .Begin(tapped) => tapped,
-            _ if app.page == .Course => .JustRide,
-            _ => focus,
-        }
-        app.choice = .Some(choice)
-        if app.page != .Course { app.page = if choice == .Today { .Workout } else { .Main } }
+        if gesture is .Begin(tapped) { app.choice = .Some(tapped) }
+        app.page = if workout_active(app) { .Workout } else { .Main }
     }
 }
 

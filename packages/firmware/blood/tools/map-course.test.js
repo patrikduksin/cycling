@@ -3,28 +3,28 @@ import { replay, test } from './simulator.js'
 
 const labels = row => row.labels.map(hit => hit.text)
 
-test('tap the ride sign, swipe back to the course and follow the same course in preview and ride mode', async () => {
+test('tap the ride sign, swipe back to Climb and follow the same course in preview and ride mode', async () => {
   const ride = await replay('map-course', '--ride')
   const preview = await replay('map-course')
-  const [main, turn, course, map, leaving, off, rejoined, lost, back] = ride
+  const [main, turn, climb, map, leaving, off, rejoined, lost, back] = ride
   expect(ride.map(row => row.page)).toEqual([
-    'main', 'map', 'course', 'map', 'map', 'map', 'map', 'map', 'main',
+    'main', 'map', 'climb', 'map', 'map', 'map', 'map', 'map', 'main',
   ])
-  for (const row of [main, turn, course, map, leaving, rejoined]) {
+  for (const row of [main, turn, climb, map, leaving, rejoined]) {
     expect(row.navigation).toMatchObject({ following: true, glyph: 'Right' })
-    expect(labels(row)).toContain('TURN RIGHT')
+    expect(labels(row)).toEqual(expect.arrayContaining([row.navigation.distance, 'M']))
   }
-  expect(labels(turn)).toContain('50 m')
+  expect(labels(turn)).toContain('50')
   expect(off.map).toEqual(leaving.map)
   expect(off.navigation).toMatchObject({ sign: 'OffCourse', distance: '100' })
-  expect(labels(off)).toEqual(expect.arrayContaining(['OFF COURSE', '100 m', 'TO START', 'TRAIL']))
-  expect(labels(off)).not.toContain('TURN RIGHT')
-  expect(labels(rejoined)).toContain('80 m')
-  expect(labels(rejoined)).not.toContain('OFF COURSE')
+  expect(labels(off)).toEqual(expect.arrayContaining(['TURN BACK', '100', '0.50', 'KM']))
+  expect(labels(off)).not.toContain('50')
+  expect(labels(rejoined)).toContain('80')
+  expect(labels(rejoined)).not.toContain('TURN BACK')
   expect(lost.map.guide).toBeNull()
   expect(lost.navigation.sign).toBe('None')
-  expect(labels(lost)).toContain('GPS LOST')
-  for (const text of ['TURN RIGHT', 'OFF COURSE', 'TO START']) expect(labels(lost)).not.toContain(text)
+  expect(labels(lost)).toEqual(expect.arrayContaining(['GPS', '0.59', 'KM']))
+  for (const text of ['80', 'TURN BACK', 'M']) expect(labels(lost)).not.toContain(text)
   expect(back.phase).toBe('recording')
   const frames = rows => rows.filter(row => row.page === 'map').map(row => row.rgb565_crc32)
   expect(frames(ride)).toEqual(frames(preview))

@@ -17,6 +17,21 @@ FACES = [
     ("DIGITS_26", " -./0123456789:%"),
     ("DIGITS_40", " -./0123456789:%"),
     ("HERO",      " -.0123456789"),
+    ("DIGITS_17", " .0123456789:"),
+    ("DIGITS_19", " -.%0123456789km"),
+    ("DIGITS_22", " %"),
+    ("DIGITS_34", " -.0123456789"),
+    ("NOTE",      " 3NEXTs"),
+    ("LARGE",     " -0123456789"),
+    ("SIGN_50",   " .0123456789"),
+    ("SIGN_32",   " .0123456789"),
+    ("SIGN_27",   " ADEINORTUV"),
+    ("SIGN_20",   " ADEIKMNORTUV"),
+    ("SIGN_18",   " ABCKNRTU"),
+    ("SIGN_14",   " ABCKMNRTU"),
+    ("CAPTION",   " %0123456789ACDEGHIKMNOPRSTUWY"),
+    ("BODY",      " :0123456789ACEGKNOPRSTY"),
+    ("FOOT_20",   " .0123456789"),
 ]
 
 text = SRC.read_text()
@@ -62,9 +77,12 @@ for name, charset in FACES:
         code = ord(ch)
         idx = code - 0x20
         off, gx, gy, gw, gh, adv = glyphs[idx]
+        assert gx + gw <= adv + 1, f"{name} {ch} spills more than one column"
         stride = (gw + 1) // 2
         if gw > 0 and gh > 0:
-            new_off = len(all_bits)
+            if len(all_bits) % 2:
+                all_bits.append(0)
+            new_off = len(all_bits) // 2
             all_bits.extend(bits[off : off + gh * stride])
         else:
             new_off = 0
@@ -80,6 +98,45 @@ for name, charset in FACES:
         )
         all_glyphs.append(packed)
     face_meta.append((name, h, cap, top, start_glyph, len(charset)))
+
+# Reuse the glyph painter for the ride fields' four-bit symbols.
+art = (ROOT / "packages/firmware/vana-draw/src/icons/art.rs").read_text()
+symbols = art.split("pub static SYMBOLS:", 1)[1]
+def add_icon(code, icon, x=0, y=0):
+    width, height = map(int, re.findall(r"(?:width|height): (\d+)", icon))
+    data = bytes(int(x, 16) for x in re.findall(r"0x[0-9a-f]+", icon))
+    assert len(data) == ((width + 1) // 2) * height
+    if len(all_bits) % 2:
+        all_bits.append(0)
+    assert len(all_bits) // 2 < 65536
+    all_glyphs.append(len(all_bits) // 2 | x << 16 | y << 24 | width << 32 | height << 40 | width << 48 | ord(code) << 56)
+    all_bits.extend(data)
+
+
+start = len(all_glyphs)
+for code, name in zip("DFMPRSU", ["span", "flag", "peak", "power", "ramp", "satellite", "up"]):
+    icon = re.search(rf"// {name}\n\s*Icon \{{(.*?)\}}", symbols, re.S)
+    assert icon, name
+    add_icon(code, icon[1])
+puck = art.split("pub static PUCK: Icon = Icon {", 1)[1].split("}", 1)[0]
+left, top = map(int, re.findall(r"(?:left|top): (\d+)", puck))
+add_icon("v", puck, left, top)
+face_meta.append(("SYMBOL", 20, 20, 0, start, len(all_glyphs) - start))
+
+# SignArt lists banner, badge and chip in SignGlyph enum order. Each icon
+# is cropped within its square, itself offset from the sign's origin.
+names = re.search(r"pub enum SignGlyph \{(.*?)\}", art, re.S)[1]
+signs = art.split("static SIGN_GLYPHS:", 1)[1].split("SignArt {")[1:25]
+codes = {"Right": "R", "Left": "L", "SharpRight": "r", "SharpLeft": "l",
+         "UTurnLeft": "U", "Back": "B", "Flag": "F"}
+for form, (name, height) in enumerate([("BANNER", 82), ("BADGE", 60)]):
+    start = len(all_glyphs)
+    for glyph, code in sorted(codes.items(), key=lambda item: item[1]):
+        index = re.findall(r"(\w+),", names).index(glyph)
+        icon = signs[index * 3 + form].split("}", 1)[0]
+        x, y, left, top = map(int, re.findall(r"(?:left|top): (\d+)", icon))
+        add_icon(code, icon, x + left, y + top)
+    face_meta.append((name, height, height, 0, start, len(all_glyphs) - start))
 
 while len(all_bits) % 8 != 0:
     all_bits.append(0)
@@ -103,6 +160,7 @@ for name, h, cap, top, start, count in face_meta:
 
 out_lines = [
     "// Generated deterministically from `packages/firmware/shell/src/rendering/font/faces.rs`",
+    "// and the ride symbols in packages/firmware/vana-draw/src/icons/art.rs.",
     "// (Nunito, SIL Open Font License 1.1, `packages/firmware/shell/fonts/OFL.txt`).",
     "namespace vana.ui",
     "",

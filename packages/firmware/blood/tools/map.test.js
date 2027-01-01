@@ -24,7 +24,8 @@ test('a cold map finishes the committed view when NO FIX interrupts the first RM
     const [first, lost] = mapRide(start + events + '\n900 SHOW\n9000 SHOW\n')
     expect(first.terrain.generation).toBe(generation)
     expect(first.map.streets).toBe(reference.map.streets)
-    expect(first.rgb565_crc32).toBe(reference.rgb565_crc32)
+    expect(first.map.guide).toEqual(reference.map.guide)
+    expect(first.rgb565_crc32).not.toBe(reference.rgb565_crc32)
     expect(lost.map).toMatchObject({ streets: first.map.streets, guide: null })
   }
 })
@@ -61,7 +62,6 @@ test('a new ride hides streets from the old origin before lookahead runs', async
 1100 ACT
 1100 MOVE
 1100 MOVE
-1100 MOVE
 1100 SHOW
 1200 SHOW
 `)
@@ -75,17 +75,17 @@ test('the first view can straddle the pack edge, and the map survives loss of GP
   const [start, moving, dark, day, lost, main, saved] = await replay('map', ...flags)
   expect(start).toMatchObject({ page: 'map', map: { crumbs: 1, ahead_m: 306, direct_m: 0 } })
   expect(start.map.streets).toBeGreaterThan(0)
-  expect(labels(start)).toContain('AT START')
+  expect(labels(start)).toContain('DRAWS AS YOU RIDE')
   expect(moving.map.guide.heading).toBe(857)
   expect(moving.map.ahead_m).toBe(314)
   expect(dark.map).toMatchObject({ direct_m: 244, trail_m: 245 })
-  expect(labels(dark)).toContain('TO START')
+  expect(labels(dark)).not.toContain('DRAWS AS YOU RIDE')
   expect(day.map).toEqual(dark.map)
   expect(day.rgb565_crc32).not.toBe(dark.rgb565_crc32)
   expect(lost.map).toMatchObject({
     streets: day.map.streets, crumbs: day.map.crumbs, guide: null, direct_m: null, trail_m: null,
   })
-  expect(labels(lost)).toContain('GPS LOST')
+  expect(labels(lost)).toContain('GPS')
   expect(labels(lost)).not.toContain('TO START')
   expect(main).toMatchObject({ page: 'main', map: { streets: 0 } })
   expect(saved).toMatchObject({ phase: 'done', fault: null, rides: 3, medium: 'emmc' })
@@ -100,7 +100,7 @@ test('the first view can straddle the pack edge, and the map survives loss of GP
 test('the map still shows the recorded trail without a street pack', async () => {
   const [, , moving, , lost, , saved] = await replay('map', '--ride', '--card', '@demo')
   expect(moving.map).toMatchObject({ streets: 0, direct_m: 244, trail_m: 245 })
-  expect(labels(moving)).toContain('TRAIL')
-  expect(labels(lost)).toContain('GPS LOST')
+  expect(moving.map.crumbs).toBeGreaterThan(1)
+  expect(labels(lost)).toContain('GPS')
   expect(saved).toMatchObject({ phase: 'done', fault: null, rides: 3 })
 })

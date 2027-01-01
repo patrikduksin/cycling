@@ -60,7 +60,7 @@ test "noisy and held RX switches wake without starting and never cause extra lap
         assert app.brightness() == 100
         assert app.summary().phase == .Recording
         assert app.summary().laps == 1
-        assert app.page() == .Detail
+        assert app.page() == .Climb
     }
 }
 

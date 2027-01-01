@@ -1,9 +1,10 @@
 namespace vana.ui
 
-priv const MAP_TOP: u32 = 24
+priv const MAP_TOP: u32 = 22
+priv const MAP_BOTTOM: u32 = 290
 
 @derive(Copy, Eq)
-pub enum MapInk { Minor, Major, Course, Trail }
+pub enum MapInk { Minor, Major, Course, Trail, Direction }
 
 /// One byte per ground pixel. Higher indexes win at intersections, so tile
 /// order cannot bury a major road or cut across the course.
@@ -12,7 +13,7 @@ pub struct MapFrame {
 }
 
 pub fn MapFrame.new() -> MapFrame {
-    .{ raster: Vec.filled<u8>(((NEWS_TOP - MAP_TOP) * WIDTH).to_u64(), 0) }
+    .{ raster: Vec.filled<u8>(((MAP_BOTTOM - MAP_TOP) * WIDTH).to_u64(), 0) }
 }
 
 @budget(max_heap_allocs: 0)
@@ -33,7 +34,8 @@ pub fn MapFrame.line(mut frame: MapFrame, a: (i16, i16), b: (i16, i16), ink: Map
         .Minor => (1, MINOR),
         .Major => (3, MAJOR),
         .Trail => (2, TRAIL),
-        .Course => (6, CASING),
+        .Course => (9, CASING),
+        .Direction => (1, 12),
     }
     let ((x, y), (ex, ey)) = if a.1 <= b.1 { (a, b) } else { (b, a) }
     let x0 = x.to_i32()
@@ -43,7 +45,7 @@ pub fn MapFrame.line(mut frame: MapFrame, a: (i16, i16), b: (i16, i16), ink: Map
     let length2 = dx * dx + dy * dy
     let pad = radius + 1
     let top = std.num.max(MAP_TOP.to_i32(), y0 - radius)
-    let bottom = std.num.min(NEWS_TOP.to_i32(), ey.to_i32() + pad)
+    let bottom = std.num.min(MAP_BOTTOM.to_i32(), ey.to_i32() + pad)
     for row in top..bottom {
         let ry = row - y0
         let first = if dy == 0 { x0 } else { x0 + dx * std.num.max(0, ry - pad) / dy }
@@ -65,8 +67,8 @@ pub fn MapFrame.line(mut frame: MapFrame, a: (i16, i16), b: (i16, i16), ink: Map
                 (cross * cross, length2)
             }
             if d2 >= pad * pad * scale { continue }
-            let index = if color == CASING && d2 < 25 * scale {
-                if d2 <= 16 * scale { COURSE } else { COURSE - 1 }
+            let index = if color == CASING && d2 < 49 * scale {
+                if d2 <= 36 * scale { COURSE } else { COURSE - 1 }
             } else if d2 <= radius * radius * scale { color } else { color - 1 }
             let at = (base + col.to_u32()).to_u64()
             if frame.raster[at] < index { frame.raster[at] = index }
@@ -74,17 +76,31 @@ pub fn MapFrame.line(mut frame: MapFrame, a: (i16, i16), b: (i16, i16), ink: Map
     }
 }
 
+pub fn MapFrame.direction(mut frame: MapFrame, c: Projection, at: (f32, f32), tangent: (f32, f32)) {
+    let .Some((x, y)) = c.point(at) else { return }
+    let (rx, ry) = c.rider()
+    if (rx - x) * (rx - x) + (ry - y) * (ry - y) < 400 { return }
+    let dx = tangent.0 * c.cos - tangent.1 * c.sin
+    let dy = -(tangent.0 * c.sin + tangent.1 * c.cos)
+    let tip = ((x.to_f32() + 1.75 * dx).round().to_i16(), (y.to_f32() + 1.75 * dy).round().to_i16())
+    for side in [-3.5f32, 3.5] {
+        let a = (x.to_f32() - 1.75 * dx - side * dy).round().to_i16()
+        let b = (y.to_f32() - 1.75 * dy + side * dx).round().to_i16()
+        frame.line((a, b), tip, .Direction)
+    }
+}
+
 priv fn paint_ground(frame: MapFrame, left: u32, light: bool, theme: Theme,
                      band: Band, mut pixels: [u16]) {
-    let ground = if light { theme.card } else { rgb565(0x10, 0x10, 0x12) }
-    let minor = if light { rgb565(0xd0, 0xd3, 0xd9) } else { theme.raised }
-    let major = if light { rgb565(0xab, 0xaf, 0xb7) } else { theme.off }
-    let trail = if light { rgb565(0x00, 0x78, 0x83) } else { rgb565(0x4c, 0xcb, 0xc3) }
-    let casing = if light { theme.bg } else { rgb565(0x04, 0x26, 0x4c) }
-    let palette: [u16; 11] = [
+    let ground = map_ink(rgb565(0x10, 0x10, 0x12), light)
+    let minor = map_ink(rgb565(0x2a, 0x2a, 0x2d), light)
+    let major = map_ink(rgb565(0x44, 0x44, 0x48), light)
+    let trail = map_ink(rgb565(0x1f, 0x4a, 0x78), light)
+    let casing = map_ink(rgb565(0x04, 0x26, 0x4c), light)
+    let palette: [u16; 13] = [
         ground, mix565(minor, ground, 8), minor, mix565(major, ground, 8), major,
         mix565(trail, ground, 8), trail, mix565(casing, ground, 8), casing,
-        mix565(theme.focus, casing, 8), theme.focus,
+        mix565(theme.focus, casing, 8), theme.focus, mix565(casing, theme.focus, 8), casing,
     ]
     for row in band.y..band_end(band) {
         let src = (row - MAP_TOP) * WIDTH

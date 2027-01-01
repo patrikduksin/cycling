@@ -37,12 +37,11 @@ priv fn touch_surface(app: App, now: u64) -> Surface {
     if app.menu.view.is_some() { return .Sensors }
     if app.sheet_open() { return .Sheet(can_share(app)) }
     match (app.summary().phase, app.page) {
-        (.Home, .Workout | .Course) => .Preview,
+        (.Home, .Workout) => .Preview,
         (.Home, _) if app.choice.is_some() => .Choices,
         (.Home, .Detail) => .HomeDetail,
         (.Recording, .Workout) if !app.training.done() => .Step(app.training.stats().steps_done, app.radar_paired),
-        (.Recording, .Main | .Detail) if app.course.announcement(now) != .None => .Sign(app.page, app.radar_paired),
-        (.Recording, .Climb) if vana.ui.climb_sign(app.course.announcement(now)) => .Sign(app.page, app.radar_paired),
+        (.Recording, .Main | .Climb) if vana.ui.banner(app.course.announcement(now)) => .Sign(app.page, app.radar_paired),
         (.Recording, _) => .Ride(app.page),
         _ if inspecting(app) => .Ride(app.page),
         _ => .Plain,
@@ -168,7 +167,7 @@ priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.rid
                 return .Some(.SensorTap(x, y, end_x, end_y))
             }
             if phase == .Done { return .Some(.Button(.Act)) }
-            if x < 10 || x >= 230 { return .None }
+            if (x < 10 || x >= 230) && phase != .Recording { return .None }
             match surface {
                 .Preview => return .None,
                 .Choices => {

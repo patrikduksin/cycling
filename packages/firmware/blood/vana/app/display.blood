@@ -21,14 +21,18 @@ priv fn screen_with(app: App, readout: Readout, storage: vana.ui.Storage) -> van
         today = .Some(.{ focus, name: plan.name, steps: plan.steps, bars: plan.bars,
             minutes: plan.remaining_secs.map { move secs => (secs + 59) / 60 } })
     }
+    let profile = app.training.profile()
     vana.ui.Screen {
         sheet: app.sheet_view(),
         local, today, course: app.course.loaded(), countdown: app.training.countdown(),
         ride, current_pause_ms: readout.current_pause_ms, motion: readout.motion,
         heart_bpm: readout.heart_bpm, cadence_rpm: readout.cadence_rpm,
-        power_w: if ride.phase == .Home || app.page() == .Workout { readout.power_w }
+        power_w: if ride.phase == .Home { readout.power_w }
                  else { readout.power_3s_w },
-        grade_tenths: readout.grade_tenths,
+        grade_tenths: readout.grade_tenths, ascent_dm: readout.ascent_dm, normalized_power: readout.normalized_power,
+        power_zone: readout.power_3s_w.map { move power => profile.power_zone(power) },
+        heart_zone: readout.heart_bpm.map { move bpm => profile.heart_zone(bpm) },
+        gps_fix: app.sensors.timed_position(app.last_ms).is_some(),
         battery: battery.percent, battery_news: battery.news,
         alert: app.alert(),
         radar: if ride.phase == .Recording { app.traffic() } else { .None },
@@ -55,18 +59,8 @@ priv fn screen_with(app: App, readout: Readout, storage: vana.ui.Storage) -> van
 
 priv enum Content {
     Power(vana.ui.PowerPrompt),
-    Ride, Stats(vana.ui.Stats), Climb, Ahead(vana.ui.Ahead), Map, Standby, Black, Phone(vana.ui.PhoneView),
-    Course(vana.course.View), Workout(vana.workout.View), Sensors(vana.ui.SensorView),
-}
-
-priv fn stats_page(app: App, readout: Readout) -> Content {
-    let profile = app.training.profile()
-    .Stats(.{
-        grade_tenths: readout.grade_tenths, ascent_dm: readout.ascent_dm,
-        normalized_power: readout.normalized_power,
-        power_zone: readout.power_3s_w.map { move power => profile.power_zone(power) },
-        heart_zone: readout.heart_bpm.map { move bpm => profile.heart_zone(bpm) },
-    })
+    Ride, Climb, Ahead(vana.ui.Ahead), Map, Standby, Black, Phone(vana.ui.PhoneView),
+    Workout(vana.workout.View, vana.ui.WorkoutChart), Sensors(vana.ui.SensorView),
 }
 
 priv fn climb_page(app: App, readout: Readout) -> Content {
@@ -97,9 +91,11 @@ pub fn App.render(mut app: App, storage: vana.ui.Storage) needs { Display, vana.
             .None => match app.page() {
                 .Climb => climb_page(app, readout),
                 .Map => { prepare_map(mut app); .Map },
-                .Course => .Course(app.route()),
-                .Workout => .Workout(app.training()),
-                .Detail if readout.ride.phase != .Home => stats_page(app, readout),
+                .Workout => {
+                    let view = app.training()
+                    let radar = readout.ride.phase == .Recording && app.traffic().is_some()
+                    .Workout(view, vana.ui.WorkoutChart.prepare(app.training, view, radar))
+                },
                 .Main | .Detail => .Ride,
             },
         },
@@ -119,14 +115,13 @@ priv fn paint(app: App, readout: Readout, screen: vana.ui.Screen, content: Conte
                 .Black => {},
                 .Ahead(ahead) => vana.ui.paint_ahead(screen, metrics, ahead, y, mut pixels),
                 .Climb => vana.ui.paint_climb(screen, metrics, app.climbs, y, mut pixels),
-                .Stats(stats) => vana.ui.paint_stats(screen, stats, y, mut pixels),
                 .Map => {
-                    let .Some(boxed) = app.navigation else { fail PanelError { row: y } }
-                    let track = boxed.view()
-                    vana.ui.paint_map(screen, track.frame, track.view, y, mut pixels)
+                    if app.navigation is .Some(boxed) {
+                        let track = boxed.view()
+                        vana.ui.paint_map(screen, track.frame, track.view, y, mut pixels)
+                    } else { vana.ui.paint_no_track(screen, y, mut pixels) }
                 },
-                .Course(route) => vana.ui.paint_course(screen, route, y, mut pixels),
-                .Workout(training) => vana.ui.paint_workout(screen, training, y, mut pixels),
+                .Workout(training, chart) => vana.ui.paint_workout(screen, training, chart, y, mut pixels),
                 .Phone(view) => vana.ui.paint_phone(view, screen.light, y, mut pixels),
                 .Sensors(view) => vana.ui.paint_sensors(view, screen.light, y, mut pixels),
                 .Ride if screen.ride.phase == .Done => vana.ui.paint_finish(screen, app.stats.view().finish, y, mut pixels),

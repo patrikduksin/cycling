@@ -24,12 +24,13 @@ priv fn ahead_frame(s: Screen, m: vana.climb.Metrics, pin: vana.climb.Pinned) ->
     for hit in labels {
         if hit.y < RADAR_TOP || hit.y >= NEWS_TOP { continue }
         let face: Face = match hit.y {
-            48 | 104 => .Digits40,
-            59 | 115 => .Digits26,
-            163 => .Label,
+            51 | 113 | 175 => .Digits34,
+            57 | 119 | 181 => .Digits26,
+            235 => .Digits19,
             _ => .Tag,
         }
-        let right = if hit.y < 140 && hit.x < g.mid { g.mid } else { g.right }
+        let covered = banner(s.sign) && hit.y < SIGN_BOTTOM
+        let right = if !covered && hit.y < 210 && hit.x < g.mid { g.mid } else { WIDTH }
         assert hit.x + measure_str(face, hit.value) <= right
     }
     (full, labels)
@@ -51,9 +52,9 @@ test "the approach counts down to the foot and only the climb contributes gain" 
     m.gradient_tenths = .Some(74)
     m.power_3s_watts = .Some(245)
     let (_, approach) = ahead_frame(s, m, pin)
-    assert has_text(approach, "START IN") && has_text(approach, "200 m")
-    assert has_text(approach, "TO TOP KM") && has_text(approach, "1.20")
-    assert has_text(approach, "UP TO GO M") && has_text(approach, "80")
+    assert has_text(approach, "HEART BPM") && has_text(approach, "CAD RPM")
+    assert has_text(approach, "TO TOP KM") && has_text(approach, "1.2")
+    assert has_text(approach, "TO TOP M") && has_text(approach, "80")
     assert has_text(approach, "MAX") && has_text(approach, "8.0%")
     assert has_text(approach, "7.4%") && has_text(approach, "245") && has_text(approach, "17%")
 
@@ -64,24 +65,24 @@ test "the approach counts down to the foot and only the climb contributes gain" 
         s.storage = .Full
         s.alert = .Some(.HeartHigh(180))
         let (pixels, halfway) = ahead_frame(s, m, pin)
-        assert has_text(halfway, "DONE") && has_text(halfway, "50%") && !has_text(halfway, "START IN")
-        assert has_text(halfway, "TO TOP M") && has_text(halfway, "500") && has_text(halfway, "40")
+        assert has_text(halfway, "CLIMB") && has_text(halfway, "AVG") && has_text(halfway, "MAX")
+        assert has_text(halfway, "TO TOP M") && has_text(halfway, "0.5") && has_text(halfway, "40")
         assert has_text(halfway, "STORAGE FULL") && !has_text(halfway, "HR HIGH 180")
         let theme = theme_for(light)
         assert pixels[285 * 240 + 80] == mix565(theme.warn, theme.bg, 8)
         assert pixels[285 * 240 + 180] == theme.warn
-        assert pixels[237 * 240 + 133] == theme.focus
+        assert pixels[272 * 240 + 133] == theme.focus
         assert pixels[100 * 240 + 12] == theme.info
     }
     s.ride.distance_mm = 1_210_000
     s.storage = .Ready
     s.sign = .TurnAround
     let (_, past) = ahead_frame(s, m, pin)
-    assert has_text(past, "TURN AROUND")
-    assert has_text(past, "100%") && has_text(past, "0") && has_text(past, "HR HIGH 180")
+    assert has_text(past, "TURN") && has_text(past, "AROUND")
+    assert has_text(past, "0.0") && has_text(past, "0") && has_text(past, "HR HIGH 180")
 }
 
-test "an open climb shows the mapped rise and never claims a summit or percent done" {
+test "a pinned road keeps the same fields and profile as the Rust climb tree" {
     let pin = vana.climb.Pinned.new()
     let f = vana.climb.Forecast.new()
     let road = Vec.filled(501, 0i16)
@@ -94,9 +95,9 @@ test "an open climb shows the mapped rise and never claims a summit or percent d
     m.gradient_tenths = .Some(std.i16.MIN)
     m.power_3s_watts = .Some(65535)
     let (_, open) = ahead_frame(s, m, pin)
-    assert has_text(open, "TOP UNKNOWN") && has_text(open, "AHEAD KM") && has_text(open, "10.00")
-    assert has_text(open, "GAIN M") && has_text(open, "500") && !has_text(open, "TO TOP KM")
-    assert has_text(open, "LOW BATTERY 15%") && has_text(open, "-99.9%") && has_text(open, "65535")
+    assert has_text(open, "CLIMB") && has_text(open, "TO TOP KM") && has_text(open, "10.0")
+    assert has_text(open, "TO TOP M") && has_text(open, "500") && has_text(open, "CAD RPM")
+    assert has_text(open, "LOW BATTERY 15%") && has_text(open, "-100%") && has_text(open, "9999")
     assert !has_text(open, "DONE")
 
     assert f.update(2, road, [], 0.0, 90)
@@ -105,7 +106,7 @@ test "an open climb shows the mapped rise and never claims a summit or percent d
     s.light = true
     s.notice = .Some(.AutoResume)
     let (_, capped) = ahead_frame(s, m, pin)
-    assert has_text(capped, "MAPPED") && has_text(capped, "12 km") && has_text(capped, "9.00")
-    assert has_text(capped, "RIDDEN") && has_text(capped, "3 km") && has_text(capped, "450")
+    assert has_text(capped, "CLIMB") && has_text(capped, "12 km") && has_text(capped, "9.0")
+    assert has_text(capped, "AVG") && has_text(capped, "MAX") && has_text(capped, "450")
     assert has_text(capped, "AUTO RESUME") && !has_text(capped, "LOW BATTERY 15%")
 }

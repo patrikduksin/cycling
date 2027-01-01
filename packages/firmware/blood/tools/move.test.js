@@ -33,7 +33,7 @@ test('a Home mark restores Today and its feedback ends when the workout starts',
 test('release, UART loss, checksum failure and wake prevent a MOVE hold', () => {
   for (const end of [release, 'RX LOSS', 'RX a50c6ff104104901000000000480cf00']) {
     const [row] = snapshots('0 ACT\n' + move(100).replace(`1500 ${press}`, `1500 ${end}`) + '2100 SHOW\n')
-    expect(row.page).toBe('detail')
+    expect(row.page).toBe('climb')
     expect(labels(row)).not.toContain('MARK 1')
   }
   const [wake] = snapshots('0 DIM 1\n' + move(1100) + '3000 SHOW\n')
@@ -45,7 +45,7 @@ test('MOVE extends only the timed or distance step that was running at press', (
   const ride = at => snapshots('0 ACT\n' + move(at) + `${at + 1900} SHOW\n`, '--ride', '--card', '@training')[0]
   const timed = ride(100)
   expect(timed.page).toBe('workout')
-  expect(labels(timed)).toEqual(expect.arrayContaining(['01:08', '+1 MIN']))
+  expect(labels(timed)).toEqual(expect.arrayContaining(['1:08', '+1 MIN']))
   expect(labels(ride(9000))).toContain('1.00')
   expect(labels(ride(10100))).toEqual(expect.arrayContaining(['1.50', '+0.5 KM']))
 })
@@ -53,15 +53,16 @@ test('MOVE extends only the timed or distance step that was running at press', (
 test('signs open Map and either hold stops directions while keeping the route and trail', async () => {
   const trace = await readFile('scenarios/map-course.trace', 'utf8')
   const start = trace.slice(0, trace.indexOf('7250 DOWN'))
-  for (const taps of ['', '7050 MOVE\n', '7050 MOVE\n7050 MOVE\n']) {
+  for (const taps of ['', '7050 MOVE\n']) {
     const [before, after] = snapshots(start.replace('7050 SHOW', taps + '7050 SHOW'), '--ride')
-    expect(labels(before)).toContain('TURN RIGHT')
+    expect(before.navigation.glyph).toBe('Right')
+    expect(labels(before)).toContain('50')
     expect(after.page).toBe('map')
   }
   for (const hold of [move(7300), '7300 DOWN 100 150\n8300 UP\n']) {
     const [,, stopped, ...later] = snapshots(start + hold + '9300 SHOW\n' + trace.slice(trace.indexOf('10000 NMEA')), '--ride')
     expect(stopped.page).toBe('map')
-    expect(labels(stopped)).toEqual(expect.arrayContaining(['COURSE OFF', 'TRAIL']))
+    expect(labels(stopped)).toEqual(expect.arrayContaining(['COURSE OFF', 'GPS']))
     for (const row of later) {
       expect(row).toMatchObject({ course_total_m: 700, navigation: { following: false, sign: 'None' } })
       expect(row.sound.submitted_ms).toBe(stopped.sound.submitted_ms)

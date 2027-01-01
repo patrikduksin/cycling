@@ -15,7 +15,7 @@
 2500 ACT
 2510 SHOW
 
-# Either swipe uncovers Stats. Continue back through Main to Pause.
+# Either swipe uncovers Climb. Continue back through Main to Pause.
 2600 DOWN 40 270
 2660 DOWN 180 270
 2690 UP
@@ -28,7 +28,7 @@
 3060 DOWN 180 170
 3090 UP
 3100 SHOW
-# The previous page is now Climb. MOVE wraps back to Pause.
+# The previous page is now Map. MOVE wraps back to Pause.
 3200 DOWN 40 170
 3260 DOWN 180 170
 3290 UP

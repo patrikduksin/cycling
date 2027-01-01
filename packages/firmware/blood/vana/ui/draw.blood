@@ -334,11 +334,39 @@ priv fn draw_text_raw(
     paint_glyphs(band, mut pixels, face, draw_x, box_y, color, text)
 }
 
+@inline(always)
+priv fn glyph_coverage(row: u64, col: u32) -> u8 {
+    let byte = font_byte(row + (col / 2).to_u64())
+    if (col & 1) == 0 { byte >> 4 } else { byte & 0x0f }
+}
+
 priv fn paint_glyphs(band: Band, mut pixels: [u16], face: Face, draw_x: u32,
                      box_y: u32, color: u16, text: str) {
     let pen_x: i32 = draw_x.to_i32()
+    // As in the Rust label painter, take the maximum coverage where two
+    // letters touch. These faces spill at most one column into the next
+    // cell. Defer that column without holding a buffer for the band.
+    let spill = GLYPH_NONE
     for i in 0..text.len() {
         let g = lookup_glyph(face, text.byte(i))
+        let first = std.num.max(0, -g.x).to_u32()
+        let defer_edge = i + 1 < text.len() && g.x + g.w.to_i32() > g.advance.to_i32()
+        let end = if defer_edge { g.w - 1 } else { g.w }
+        let overlap = spill.w > 0 && g.x <= 0
+        if spill.w > 0 && pen_x >= 0 && pen_x < WIDTH.to_i32() {
+            let from = max_u32(box_y + spill.y, band.y)
+            let to = min_u32(box_y + spill.y + spill.h, band_end(band))
+            for row in from..to {
+                let base = spill.offset + ((row - box_y - spill.y) * ((spill.w + 1) / 2)).to_u64()
+                let cov = glyph_coverage(base, spill.w - 1)
+                if overlap && first < g.w && row >= box_y + g.y && row < box_y + g.y + g.h {
+                    let next = g.offset + ((row - box_y - g.y) * ((g.w + 1) / 2)).to_u64()
+                    cov = std.num.max(cov, glyph_coverage(next, first))
+                }
+                let index = ((row - band.y) * WIDTH + pen_x.to_u32()).to_u64()
+                pixels[index] = mix565(color, pixels[index], cov)
+            }
+        }
         if g.w > 0 && g.h > 0 {
             let gy_top = box_y + g.y
             let gy_bot = gy_top + g.h
@@ -351,11 +379,12 @@ priv fn paint_glyphs(band: Band, mut pixels: [u16], face: Face, draw_x: u32,
                     let gr: u64 = (row - gy_top).to_u64()
                     let row_off: u64 = g.offset + gr * stride
                     let pbase: u64 = (row - band.y).to_u64() * WIDTH.to_u64()
-                    for col in 0..g.w {
+                    let covered = overlap && row >= box_y + spill.y && row < box_y + spill.y + spill.h
+                    let start = if covered { first + 1 } else { first }
+                    for col in start..end {
                         let px_i: i32 = gx_start + col.to_i32()
                         if px_i >= 0 && px_i < WIDTH.to_i32() {
-                            let byte = font_byte(row_off + (col / 2).to_u64())
-                            let cov: u8 = if (col & 1) == 0 { byte >> 4 } else { byte & 0x0f }
+                            let cov = glyph_coverage(row_off, col)
                             if cov > 0 {
                                 let idx = pbase + px_i.to_u64()
                                 pixels[idx] = mix565(color, pixels[idx], cov)
@@ -365,6 +394,7 @@ priv fn paint_glyphs(band: Band, mut pixels: [u16], face: Face, draw_x: u32,
                 }
             }
         }
+        spill = if defer_edge { g } else { GLYPH_NONE }
         pen_x += g.advance.to_i32()
     }
 }

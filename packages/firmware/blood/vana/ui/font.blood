@@ -7,7 +7,8 @@ priv enum Face {
     Heading,
     Digits26,
     Digits40,
-    Hero,
+    Hero, Digits17, Digits19, Digits22, Digits34, Note, Large,
+    Sign50, Sign32, Sign27, Sign20, Sign18, Sign14, BodyCaption, Body, Foot20, Symbol, Banner, Badge,
 }
 
 @derive(Copy, Eq)
@@ -46,6 +47,24 @@ priv fn face_index(face: Face) -> u64 {
         .Digits26 => 3
         .Digits40 => 4
         .Hero => 5
+        .Digits17 => 6
+        .Digits19 => 7
+        .Digits22 => 8
+        .Digits34 => 9
+        .Note => 10
+        .Large => 11
+        .Sign50 => 12
+        .Sign32 => 13
+        .Sign27 => 14
+        .Sign20 => 15
+        .Sign18 => 16
+        .Sign14 => 17
+        .BodyCaption => 18
+        .Body => 19
+        .Foot20 => 20
+        .Symbol => 21
+        .Banner => 22
+        .Badge => 23
     }
 }
 
@@ -64,7 +83,7 @@ priv fn unpack_glyph(word: u64) -> Glyph {
     let raw_x: u32 = ((word >> 16) & 0xff).to_u32()
     let sx: i32 = if raw_x >= 128 { raw_x.to_i32() - 256 } else { raw_x.to_i32() }
     Glyph {
-        offset: word & 0xffff,
+        offset: (word & 0xffff) * 2,
         x: sx,
         y: ((word >> 24) & 0xff).to_u32(),
         w: ((word >> 32) & 0xff).to_u32(),

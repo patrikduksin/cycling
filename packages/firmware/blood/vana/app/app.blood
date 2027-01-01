@@ -310,7 +310,7 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
         },
         .Course(enabled) => {
             app.course = if enabled { vana.course.Course.demo() } else { vana.course.Course.new() }
-            app.page = if enabled { .Course } else { .Main }
+            if app.summary().phase == .Home { app.page = .Main }
         },
         .Workout(preset) => {
             clear_workout(mut app)

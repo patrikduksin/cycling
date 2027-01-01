@@ -286,7 +286,7 @@ test('independent processes replay the same frames, labels and ride state', asyn
   expect(a.map(row => row.phase)).toEqual(['home', 'recording', 'paused', 'confirm', 'done'])
   expect(a[1].labels.map(label => label.text)).toContain('30.7')
   expect(recovery.at(-1)).toMatchObject({ phase: 'done', rides: 1, gaps: 1 })
-  expect(course.at(-1)).toMatchObject({ page: 'course', course_m: 100 })
+  expect(course.at(-1)).toMatchObject({ page: 'main', course_m: 100 })
   expect(workout.at(-1)).toMatchObject({ page: 'workout', workout_step: 1 })
   expect(touch.map(row => [row.phase, row.backlight])).toEqual([
     ['home', 10], ['home', 10], ['home', 100], ['recording', 100],
@@ -306,20 +306,23 @@ test('Home shows local time across midnight and zone changes without resetting t
 
 test('data pages warn after a sustained departure and clear stale or rejoined guidance', async () => {
   const rows = await replay('guidance')
-  const signs = rows.map(({ at_ms, page, labels }) => {
+  const signs = rows.map(({ at_ms, page, labels, navigation }) => {
     const text = labels.map(label => label.text)
     expect(text).toContain('RAM ONLY')
-    return [at_ms, page, ...text.filter(value => ['TURN RIGHT', 'OFF COURSE', 'NO FIX'].includes(value))]
+    if (navigation.distance) expect(text).toEqual(expect.arrayContaining([navigation.distance, 'M']))
+    else expect(text).not.toContain('M')
+    expect(text.includes('TURN BACK')).toBe(navigation.sign === 'OffCourse')
+    return [at_ms, page, navigation.glyph ?? navigation.sign, navigation.distance]
   })
   expect(signs).toEqual([
-    [500, 'main', 'TURN RIGHT'],
-    [5990, 'main', 'TURN RIGHT'],
-    [6000, 'main', 'OFF COURSE'],
-    [6300, 'detail', 'OFF COURSE'],
-    [8100, 'detail', 'NO FIX'],
-    [8200, 'detail', 'OFF COURSE'],
-    [8300, 'detail', 'TURN RIGHT'],
-    [8400, 'detail', 'NO FIX'],
+    [500, 'main', 'Right', '90'],
+    [5990, 'main', 'Right', '90'],
+    [6000, 'main', 'OffCourse', '70'],
+    [6300, 'climb', 'OffCourse', '70'],
+    [8100, 'climb', 'None', null],
+    [8200, 'climb', 'OffCourse', '90'],
+    [8300, 'climb', 'Right', '80'],
+    [8400, 'climb', 'None', null],
   ])
 })
 
@@ -540,7 +543,7 @@ test('a saved plan opens from Home, extends by time or distance and clears on re
   expect(rows[0].startup.files).toEqual({ course: 'Missing', workout: null })
   expect(rows[0].page).toBe('main')
   expect(rows.map(r => r.laps)).toEqual([0, 0, 0, 0, 1, 1, 0])
-  for (const [i, value] of ['TEST SET', '00:10', '00:03', '01:03', '1.00', '1.50', 'Ride'].entries()) {
+  for (const [i, value] of ['TEST SET', '0:10', '0:03', '1:03', '1.00', '1.50', 'Ride'].entries()) {
     expect(rows[i].labels.map(label => label.text)).toContain(value)
   }
   expect(rows.at(-1)).toMatchObject({ phase: 'home', workout_steps: 0, rides: 3 })
@@ -818,7 +821,7 @@ test('OPTION DISPLAY SAVER persists across reboot, latches numbers once a second
     expect(saverRows[3].labels.some(l => l.text === '168')).toBe(true)
     expect(saverRows[3].frames).toBeGreaterThan(saverRows[2].frames)
 
-    expect(saverRows[4].page).toBe('detail')
+    expect(saverRows[4].page).toBe('climb')
     expect(saverRows[4].labels.some(l => l.text === '145')).toBe(true)
     expect(saverRows[4].frames).toBeGreaterThan(saverRows[3].frames)
 

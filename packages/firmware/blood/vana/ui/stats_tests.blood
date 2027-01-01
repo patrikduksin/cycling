@@ -73,7 +73,7 @@ test "stats grid renders all 8 fields, band parity and day/night themes accurate
             "PWR 3S W", "HEART BPM", "SPD KM/H", "CAD RPM",
             "GRADE", "CLIMB M", "DIST KM", "NP W",
             "Z4", "Z3",
-            "248", "154", "34.2", "91", "8.7%", "1245", "24.80", "236",
+            "248", "154", "34.2", "91", "8.7%", "1245", "24.8", "236",
         ] {
             assert has_text(hv, label)
         }
@@ -134,7 +134,7 @@ test "stats retiles cleanly beside radar, overlays and control sheet in day and 
         assert px8 == px_full
         let hv = hits8.view_of()
         assert_stats_hits_in_bounds(hv, true)
-        assert has_text(hv, "TURN RIGHT") && has_text(hv, "120 m")
+        assert has_text(hv, "120") && has_text(hv, "M")
         assert has_text(hv, "STORAGE FULL") && !has_text(hv, "HR HIGH 180")
         assert has_text(hv, "DIST KM") && has_text(hv, "NP W")
 
@@ -142,7 +142,7 @@ test "stats retiles cleanly beside radar, overlays and control sheet in day and 
             assert px8[row.to_u64() * 240 + 26] == theme.bg
             assert px8[row.to_u64() * 240 + 27] == theme.bg
         }
-        assert px8[30 * 240 + RADAR_WIDTH.to_u64()] == STATS_ZONE_FILL[3]
+        assert px8[30 * 240 + RADAR_WIDTH.to_u64()] == TURN_FILL
         assert px8[radar_target_y(3125).to_u64() * 240 + RADAR_CENTRE.to_u64()] == theme.bad
 
         screen.notice = .Some(.Lap(.{ number: 4, time_secs: 312, avg_power: .Some(248) }))
@@ -178,7 +178,7 @@ test "stats clamps huge values, handles missing metrics, respects bounds and all
     }
     let (_, ehits) = capture_stats(empty_screen, Stats {}, 8)
     assert_stats_hits_in_bounds(ehits.view_of(), false)
-    assert has_text(ehits.view_of(), "--") && has_text(ehits.view_of(), "0.00") && has_text(ehits.view_of(), "0")
+    assert has_text(ehits.view_of(), "--") && has_text(ehits.view_of(), "0.0") && has_text(ehits.view_of(), "0")
 
     let extreme = Screen {
         ride: vana.ride.Summary {
@@ -205,10 +205,13 @@ test "stats clamps huge values, handles missing metrics, respects bounds and all
         power_zone: .Some(7),
         heart_zone: .Some(5),
     }
+    let (_, covered) = capture_stats(extreme, extreme_stats, 8)
+    assert has_text(covered, "TURN BACK") && !has_text(covered, "Z7")
+    extreme.sign = .None
     let (_, xhits) = capture_stats(extreme, extreme_stats, 8)
     let xhv = xhits.view_of()
     assert_stats_hits_in_bounds(xhv, true)
-    for expected in ["99:59:59", "9999", "999", "144.0", "-100%", "999.9", "Z7", "Z5", "OFF COURSE", "RAM ONLY"] {
+    for expected in ["99:59:59", "9999", "999", "144", "-100%", "999.9", "Z7", "Z5", "RAM ONLY"] {
         assert has_text(xhv, expected)
     }
 

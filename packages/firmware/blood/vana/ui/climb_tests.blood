@@ -24,7 +24,7 @@ test "live climb changes the road fields and preserves the radar and storage war
     let c = vana.climb.Climbs.new()
     let m = vana.climb.Metrics.new()
     let empty = climb_frame(s, m, c)
-    assert has_text(empty, "NO PROFILE YET") && has_text(empty, "--")
+    assert has_text(empty, "--%") && has_text(empty, "--") && has_text(empty, "LAST")
     for i in 1..=400 { c.add(1000, 5000, .Some(6000)) }
     m.altitude_dm = .Some(-126)
     let flat = climb_frame(s, m, c)
@@ -44,11 +44,11 @@ test "live climb changes the road fields and preserves the radar and storage war
     assert has_text(hill, "8.7%") && has_text(hill, "245") && has_text(hill, "10%")
     assert has_text(hill, "STORAGE FULL")
     s.sign = .Chip(.Left, vana.course.Distance.from_mm(200_000))
-    assert !has_text(climb_frame(s, m, c), "TURN LEFT")
+    assert !has_text(climb_frame(s, m, c), "200")
     s.sign = .Turn(.Left, vana.course.Distance.from_mm(90_000))
     s.notice = .Some(.AutoResume)
     let notice = climb_frame(s, m, c)
-    assert has_text(notice, "TURN LEFT") && has_text(notice, "90 m")
+    assert has_text(notice, "90") && has_text(notice, "M")
     assert has_text(notice, "AUTO RESUME") && !has_text(notice, "STORAGE FULL")
 }
 
@@ -61,7 +61,7 @@ test "extreme climb readings fit beside the radar" {
         radar: .Some(radar_clear()), heart_bpm: .Some(65535), cadence_rpm: .Some(65535) }
     let hits = climb_frame(s, m, vana.climb.Climbs.new())
     assert_text_clears_radar(hits)
-    assert has_text(hits, "-999") && has_text(hits, "9999") && has_text(hits, "-99.9%")
+    assert has_text(hits, "-999") && has_text(hits, "9999") && has_text(hits, "-100%")
 }
 
 test "the road summary fits its narrowest column without losing the unit" {

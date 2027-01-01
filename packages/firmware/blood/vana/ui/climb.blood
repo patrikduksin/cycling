@@ -1,7 +1,11 @@
 namespace vana.ui
 
 priv fn fmt_grade(tenths: Option<i32>, compact: bool) -> FmtBuf {
-    let .Some(raw) = tenths else { return fmt_opt_u16(.None) }
+    let .Some(raw) = tenths else {
+        let missing = fmt_opt_u16(.None)
+        push_byte(mut missing, '%')
+        return missing
+    }
     let b = fmt_empty()
     let grade = std.num.clamp(raw, -999, 999)
     if grade < 0 { push_byte(mut b, '-') }
@@ -51,13 +55,10 @@ priv fn road_rider(x: u32, y: u32, theme: Theme, band: Band, mut pixels: [u16]) 
 }
 
 priv fn draw_road(climbs: vana.climb.Climbs, p: vana.climb.Profile, g: GridLayout, bottom: u32,
-                  theme: Theme, light: bool, band: Band, mut pixels: [u16]) needs { Text } {
-    let top: u32 = 236
+                  theme: Theme, light: bool, band: Band, mut pixels: [u16]) {
+    let top = CHART_TOP
     if band_end(band) <= top || band.y >= bottom { return }
-    if p.len < 2 {
-        draw_text_raw(band, mut pixels, .Tag, g.x0, (top + bottom) / 2 - 7, g.right - g.x0, .Center, theme.sub, "NO PROFILE YET")
-        return
-    }
+    if p.len < 2 { return }
     let range = p.high_dm - p.low_dm
     let span = std.num.max(200, range)
     let floor = p.low_dm - (span - range) / 4
@@ -92,74 +93,87 @@ priv fn fmt_road_length(mm: u64) -> FmtBuf {
     b
 }
 
-priv fn draw_road_stats(p: vana.climb.Profile, active: bool, g: GridLayout, theme: Theme,
-                        band: Band, mut pixels: [u16]) needs { Text } {
-    let third = (g.right - g.x0) / 3
-    let length = if active || p.len > 1 { fmt_road_length(p.length_mm) }
-        else { fmt_opt_u16(.None) }
-    draw_text_raw(band, mut pixels, .Tag, g.x0, 199, third, .Left, theme.sub, if active { "CLIMB" } else { "LAST" })
-    draw_buf(band, mut pixels, .Label, g.x0, 215, third, .Left, theme.text, length)
-    draw_text_raw(band, mut pixels, .Tag, g.x0, 199, g.right - g.x0, .Center, theme.sub, "AVG")
-    draw_buf(band, mut pixels, .Label, g.x0, 215, g.right - g.x0, .Center, theme.text, fmt_grade(p.average_tenths, true))
-    draw_text_raw(band, mut pixels, .Tag, g.right - third, 199, third, .Right, theme.sub, "MAX")
-    draw_buf(band, mut pixels, .Label, g.right - third, 215, third, .Right, theme.text, fmt_grade(p.steepest_tenths, true))
+priv const PROFILE_TOP: u32 = 211
+priv const CHART_TOP: u32 = 257
+
+priv fn draw_road_stats(length: FmtBuf, average: Option<i32>, steepest: Option<i32>, active: bool,
+                        g: GridLayout, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    let width = g.right - g.x0
+    draw_text_raw(band, mut pixels, .Tag, g.x0, 219, width, .Left, theme.sub, if active { "CLIMB" } else { "LAST" })
+    draw_buf(band, mut pixels, .Digits19, g.x0, 235, width, .Left, theme.text, length)
+    draw_text_raw(band, mut pixels, .Tag, g.x0, 219, width + 1, .Center, theme.sub, "AVG")
+    draw_buf(band, mut pixels, .Digits19, g.x0, 235, width, .Center, theme.text, fmt_grade(average, true))
+    draw_text_raw(band, mut pixels, .Tag, g.x0, 219, width, .Right, theme.sub, "MAX")
+    draw_buf(band, mut pixels, .Digits19, g.x0, 235, width, .Right, theme.text, fmt_grade(steepest, true))
 }
 
 priv fn climb_header(screen: Screen, metrics: vana.climb.Metrics, g: GridLayout, theme: Theme,
                      band: Band, mut pixels: [u16]) needs { Text } {
-    if band.y < RADAR_TOP {
-        let dot = if screen.ride.phase == .Recording { theme.bad } else { theme.warn }
-        fill_disc(band, mut pixels, 56, 52, 16, dot)
-        draw_buf(band, mut pixels, .Label, 24, 4, 90, .Left, theme.text, fmt_elapsed(std.num.min(screen.ride.active_ms, 359_999_999)))
-        draw_pages(screen, theme, band, mut pixels, "CLIMB")
-        draw_battery(band, mut pixels, theme, 13, screen)
-        fill_rect(band, mut pixels, 0, 26, WIDTH, 27, theme.rule)
-    }
+    ride_top_line(screen, theme, band, mut pixels)
     paint_radar(screen, theme, band, mut pixels)
-    if band.y < 84 {
-        let grade = metrics.gradient_tenths.map({ move v => v.to_i32() })
-        draw_grid_cell(band, mut pixels, g.x0, 26, g.c1_w, "GRADE", .Digits40, .Digits26, theme.text, fmt_grade(grade, false), theme)
-        draw_grid_cell(band, mut pixels, g.c2_x, 26, g.c2_w, "PWR 3S W", .Digits40, .Digits26, theme.power, fmt_opt_u16(metrics.power_3s_watts), theme)
-        fill_rect(band, mut pixels, g.left, 83, WIDTH, 84, theme.rule)
+    fill_rect(band, mut pixels, 0, 24, WIDTH, 25, theme.rule)
+    fill_rect(band, mut pixels, g.mid, 25, g.mid + 1, PROFILE_TOP, theme.rule)
+    for y in [86u32, 148, 210] { fill_rect(band, mut pixels, g.left, y, WIDTH, y + 1, theme.rule) }
+    if banner(screen.sign) {
+        ride_sign(screen, band, mut pixels, false)
+    } else {
+        if band.y < 86 {
+            let grade = metrics.gradient_tenths.map { move v => v.to_i32() }
+            let style = plain_style(if screen.light { theme.text } else { theme.warn }, theme, screen.light)
+            if grade is .Some(v) {
+                let i: u64 = if v < -15 { 1 } else if v < 30 { 2 } else if v < 60 { 3 }
+                    else if v < 90 { 4 } else if v < 120 { 5 } else { 6 }
+                style = .{ fill: .Some(STATS_ZONE_FILL[i]), zone: 0, title_ink: theme.on_fill, value_ink: theme.on_fill }
+            }
+            draw_stats_cell(band, mut pixels, .{ left: g.left, right: g.mid, top: 25, bottom: 86 },
+                            "GRADE", fmt_grade(grade, true), style, true)
+            draw_stats_cell(band, mut pixels, .{ left: g.mid + 1, right: WIDTH, top: 25, bottom: 86 },
+                            "PWR 3S W", fmt_opt_u16(clamp_opt_u16(metrics.power_3s_watts, 9999)),
+                            zone_style(screen.power_zone, 7, theme.power, theme, screen.light), true)
+        }
+        if band.y < 148 && band_end(band) > 87 {
+            draw_stats_cell(band, mut pixels, .{ left: g.left, right: g.mid, top: 87, bottom: 148 },
+                            "HEART BPM", fmt_opt_u16(clamp_opt_u16(screen.heart_bpm, 999)),
+                            zone_style(screen.heart_zone, 5, theme.heart, theme, screen.light), true)
+            draw_stats_cell(band, mut pixels, .{ left: g.mid + 1, right: WIDTH, top: 87, bottom: 148 },
+                            "CAD RPM", fmt_opt_u16(clamp_opt_u16(screen.cadence_rpm, 999)),
+                            plain_style(theme.cadence, theme, screen.light), true)
+        }
     }
+    draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 292)
 }
 
-pub fn climb_sign(sign: vana.course.NavSign) -> bool {
-    sign != .None && !(sign is .Chip(_, _))
+priv fn road_fields(g: GridLayout, theme: Theme, band: Band, mut pixels: [u16],
+                    first: str, a: FmtBuf, second: str, b: FmtBuf) needs { Text } {
+    let style = CellStyle { fill: .None, zone: 0, title_ink: theme.text, value_ink: theme.text }
+    draw_stats_cell(band, mut pixels, .{ left: g.left, right: g.mid, top: 149, bottom: 210 }, first, a, style, true)
+    draw_stats_cell(band, mut pixels, .{ left: g.mid + 1, right: WIDTH, top: 149, bottom: 210 }, second, b, style, true)
 }
 
 priv fn road_bottom(screen: Screen) -> u32 {
-    if climb_sign(screen.sign) { return SIGN_TOP }
     if screen.storage != .Ready || has_toast(screen) { NEWS_TOP } else { HEIGHT }
 }
 
-/// Paint the live readings and the road already ridden, one display band at a time.
 pub fn paint_climb(screen: Screen, metrics: vana.climb.Metrics, climbs: vana.climb.Climbs,
                    y: u32, mut pixels: [u16]) needs { Text } {
     let theme = theme_for(screen.light)
     let .Some(band) = content_band(screen, theme, y, mut pixels) else { return }
     let g = grid_layout(screen)
     climb_header(screen, metrics, g, theme, band, mut pixels)
+    if band_end(band) <= 149 { return }
     let active = climbs.climbing()
-    if y < 196 {
-        fill_rect(band, mut pixels, g.mid, 27, g.mid + 1, 195, theme.rule)
-        draw_grid_cell(band, mut pixels, g.x0, 82, g.c1_w, "HEART BPM", .Digits40, .Digits26, theme.heart, fmt_opt_u16(screen.heart_bpm), theme)
-        draw_grid_cell(band, mut pixels, g.c2_x, 82, g.c2_w, "CAD RPM", .Digits40, .Digits26, theme.cadence, fmt_opt_u16(screen.cadence_rpm), theme)
-        fill_rect(band, mut pixels, g.left, 139, WIDTH, 140, theme.rule)
+    if y < 210 {
         if active is .Some(c) {
-            draw_grid_cell(band, mut pixels, g.x0, 138, g.c1_w, "LENGTH KM", .Digits40, .Digits26, theme.text, fmt_distance(std.num.min(c.length_mm, 999_900_000)), theme)
-            draw_grid_cell(band, mut pixels, g.c2_x, 138, g.c2_w, "HEIGHT M", .Digits40, .Digits26, theme.text, fmt_gain(c.gain_dm), theme)
+            road_fields(g, theme, band, mut pixels, "LENGTH KM", ride_km(c.length_mm), "HEIGHT M", fmt_gain(c.gain_dm))
         } else {
-            draw_grid_cell(band, mut pixels, g.x0, 138, g.c1_w, "ALTITUDE M", .Digits40, .Digits26, theme.text, fmt_altitude(metrics.altitude_dm), theme)
-            draw_grid_cell(band, mut pixels, g.c2_x, 138, g.c2_w, "ASCENT M", .Digits40, .Digits26, theme.text, fmt_gain(metrics.ascent_dm), theme)
+            road_fields(g, theme, band, mut pixels, "ALTITUDE M", fmt_altitude(metrics.altitude_dm), "ASCENT M", fmt_gain(metrics.ascent_dm))
         }
-        fill_rect(band, mut pixels, g.left, 195, WIDTH, 196, theme.rule)
     }
-    if band_end(band) <= 196 { return }
+    if band_end(band) <= PROFILE_TOP { return }
     let p = climbs.profile(screen.ride.distance_mm, active)
-    if y < 236 { draw_road_stats(p, active.is_some(), g, theme, band, mut pixels) }
-    let bottom = road_bottom(screen)
-    draw_road(climbs, p, g, bottom, theme, screen.light, band, mut pixels)
-    if bottom == SIGN_TOP { ride_sign(screen, theme, band, mut pixels, .Data) }
-    draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 292)
+    if y < CHART_TOP {
+        let length = if active.is_some() || p.len > 1 { fmt_road_length(p.length_mm) } else { fmt_opt_u16(.None) }
+        draw_road_stats(length, p.average_tenths, p.steepest_tenths, active.is_some(), g, theme, band, mut pixels)
+    }
+    draw_road(climbs, p, g, road_bottom(screen), theme, screen.light, band, mut pixels)
 }

@@ -56,6 +56,11 @@ pub struct Screen {
     pub ride: vana.ride.Summary,
     pub current_pause_ms: u64 = 0,
     pub local: Option<vana.clock.Local> = .None,
+    pub ascent_dm: u32 = 0,
+    pub normalized_power: Option<u16> = .None,
+    pub power_zone: Option<u8> = .None,
+    pub heart_zone: Option<u8> = .None,
+    pub gps_fix: bool = false,
     pub motion: vana.ride.Motion = .Lost,
     pub heart_bpm: Option<u16> = .None,
     pub cadence_rpm: Option<u16> = .None,
@@ -89,18 +94,19 @@ pub layer Text.Silent: Text {
 
 /// Fill complete, full-width RGB565 rows starting at y. Submit bands in display order.
 pub fn paint(screen: Screen, y: u32, mut pixels: [u16]) needs { Text } {
+    if screen.ride.phase == .Recording || screen.inspecting {
+        paint_stats(screen, Stats {
+            grade_tenths: screen.grade_tenths, ascent_dm: screen.ascent_dm,
+            normalized_power: screen.normalized_power, power_zone: screen.power_zone, heart_zone: screen.heart_zone,
+        }, y, mut pixels)
+        return
+    }
     let theme = theme_for(screen.light)
     let .Some(band) = content_band(screen, theme, y, mut pixels) else { return }
 
     match screen.ride.phase {
         .Home => paint_home(screen, theme, band, mut pixels)
-        .Recording | .Paused | .AutoPaused => {
-            if screen.ride.phase == .Recording || screen.inspecting {
-                paint_ride_main(screen, theme, band, mut pixels)
-            } else {
-                paint_paused(screen, theme, band, mut pixels)
-            }
-        }
+        .Recording | .Paused | .AutoPaused => paint_paused(screen, theme, band, mut pixels),
         .Confirm => paint_confirm(screen, theme, band, mut pixels)
         .Done => paint_done(screen, Finish {}, theme, band, mut pixels)
     }

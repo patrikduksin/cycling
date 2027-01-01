@@ -45,7 +45,7 @@ priv fn inspect_history(h: PageHistory, forward_only: bool) -> bool needs { Stor
     let _ = app.pass(10, .Speed(.Measured(.Wheel, 0)))?
     let _ = app.pass(1010, if h.automatic { .Tick } else { .Button(.Act) })?
     let phase: vana.ride.Phase = if h.automatic { .AutoPaused } else { .Paused }
-    let pages: [Option<Page>; 4] = [.None, .Some(.Main), .Some(.Detail), .Some(.Climb)]
+    let pages: [Option<Page>; 4] = [.None, .Some(.Main), .Some(.Climb), .Some(.Map)]
     let index: u64 = 0
     for i in 0..h.count {
         let dir = h.steps[i]

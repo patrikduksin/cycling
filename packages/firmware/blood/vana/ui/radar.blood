@@ -1,11 +1,11 @@
 namespace vana.ui
 
 pub const RADAR_WIDTH: u32 = 28
-priv const RADAR_TOP: u32 = 27
-priv const RADAR_ARROW_TOP: u32 = RADAR_TOP + 8
-priv const RADAR_TRACK_TOP: u32 = RADAR_TOP + 22
+priv const RADAR_TOP: u32 = 25
+priv const RADAR_ARROW_TOP: u32 = 24 + 8
+priv const RADAR_TRACK_TOP: u32 = 24 + 22
 priv const RADAR_RADIUS: u32 = 5
-priv const RADAR_TRACK_BOTTOM: u32 = NEWS_TOP - 1 - RADAR_RADIUS
+priv const RADAR_TRACK_BOTTOM: u32 = 280 - 1 - RADAR_RADIUS
 priv const RADAR_CENTRE: u32 = 12
 priv const RADAR_RANGE_MM: u32 = 200_000
 
@@ -15,9 +15,6 @@ priv struct GridLayout {
     x0: u32,
     right: u32,
     mid: u32,
-    c1_w: u32,
-    c2_x: u32,
-    c2_w: u32,
 }
 
 priv fn radar_left(screen: Screen) -> u32 {
@@ -25,11 +22,8 @@ priv fn radar_left(screen: Screen) -> u32 {
 }
 
 priv fn grid_layout(screen: Screen) -> GridLayout {
-    if screen.radar.is_some() {
-        GridLayout { left: RADAR_WIDTH, x0: 34, right: 234, mid: 134, c1_w: 96, c2_x: 140, c2_w: 94 }
-    } else {
-        GridLayout { left: 0, x0: 10, right: 230, mid: 120, c1_w: 106, c2_x: 127, c2_w: 107 }
-    }
+    let left = radar_left(screen)
+    GridLayout { left, x0: left + 10, right: 230, mid: left + (WIDTH - left - 1) / 2 }
 }
 
 priv fn radar_track_color(status: vana.radar.Status, theme: Theme) -> u16 {

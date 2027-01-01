@@ -4,14 +4,14 @@ import { fromStdin, replay, snapshots, test } from './simulator.js'
 test('the ride grid uses averaged watts, current zones and independently expiring sensors', async () => {
   const [live, changed, lost] = await replay('stats', '--ride', '--card', '@empty')
   const labels = row => row.labels.map(l => l.text)
-  expect(live).toMatchObject({ page: 'detail', power_w: 240, power_3s_w: 200 })
+  expect(live).toMatchObject({ page: 'main', power_w: 240, power_3s_w: 200 })
   expect(labels(live)).toEqual(expect.arrayContaining([
     'PWR 3S W', '200', 'Z4', 'HEART BPM', '144', 'Z2', '34.3', '91', 'GRADE', 'CLIMB M', 'DIST KM', 'NP W',
   ]))
   expect(labels(changed)).toContain('Z5')
   expect(labels(changed)).not.toContain('Z2')
   expect(labels(lost)).not.toContain('Z5')
-  expect(labels(lost)).toContain('0.03')
+  expect(labels(lost)).toContain('0.0')
 })
 
 test('physical presses debounce across buttons and a continuous back hold reboots', () => {
@@ -121,7 +121,7 @@ test('malformed observations fail at the input line', () => {
   }
 })
 
-test('trace playback compares the same seven strings as the live ride page', () => {
+test('trace playback keeps hundredths of a kilometre while the ride grid uses tenths', () => {
   const script = `0 GPS_FIX 0 0 0 1 8100
 0 ANT_PAGE 11 1000005B00006400
 0 BUTTON 2 1
@@ -145,7 +145,7 @@ test('trace playback compares the same seven strings as the live ride page', () 
       hr: '151', cad: '91', dist: i === 0 ? '0.01' : '0.02', grade: '--%',
     }
     const labels = frames[i].labels.map(label => label.text)
-    expect(labels).toEqual(expect.arrayContaining(['PWR 3S W', ...Object.values(shown)]))
+    expect(labels).toEqual(expect.arrayContaining(['PWR 3S W', ...Object.values({ ...shown, dist: '0.0' })]))
     expect(row.shown).toEqual(shown)
   }
 })

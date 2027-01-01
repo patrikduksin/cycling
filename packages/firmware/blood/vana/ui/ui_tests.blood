@@ -1,7 +1,9 @@
 namespace vana.ui
 
 test "each packed glyph is reachable by its character code" {
-    let faces: [Face; 6] = [.Tag, .Label, .Heading, .Digits26, .Digits40, .Hero]
+    let faces: [Face; 24] = [.Tag, .Label, .Heading, .Digits26, .Digits40, .Hero,
+        .Digits17, .Digits19, .Digits22, .Digits34, .Note, .Large, .Sign50, .Sign32,
+        .Sign27, .Sign20, .Sign18, .Sign14, .BodyCaption, .Body, .Foot20, .Symbol, .Banner, .Badge]
     for face in faces {
         let header = face_header(face)
         for i in header.start..header.start + header.count {
@@ -193,7 +195,7 @@ test "8-row ordered bands match full-frame paint bit-for-bit and emit text once 
     }
 }
 
-test "recording main formats speed, distance, time, lap, sensors, and controls" {
+test "recording main formats speed, distance, time, and all eight Rust fields" {
     let screen = sample_recording(.Ready, false, false)
     let (px, hits) = capture_frame(screen, 8)
     let hv = hits.view_of()
@@ -205,16 +207,16 @@ test "recording main formats speed, distance, time, lap, sensors, and controls" 
     assert has_text(hv, "248")
     assert has_text(hv, "154")
     assert has_text(hv, "91")
-    assert has_text(hv, "24.80")
-    assert has_text(hv, "3")
-    assert has_text(hv, "GPS")
-    assert has_text(hv, "SPEED KM/H")
+    assert has_text(hv, "24.8")
+    assert has_text(hv, "CLIMB M")
+    assert has_text(hv, "GRADE")
+    assert has_text(hv, "SPD KM/H")
     assert has_text(hv, "PWR 3S W")
     assert has_text(hv, "--%")
     assert has_text(hv, "HEART BPM")
-    assert has_text(hv, "CADENCE RPM")
+    assert has_text(hv, "CAD RPM")
     assert has_text(hv, "DIST KM")
-    assert has_text(hv, "LAP")
+    assert has_text(hv, "NP W")
 }
 
 test "lost and unknown motion render speed as missing" {
@@ -224,7 +226,7 @@ test "lost and unknown motion render speed as missing" {
     }
     let (_, lost_hits) = capture_frame(lost_screen, 8)
     assert has_text(lost_hits.view_of(), "--")
-    assert has_text(lost_hits.view_of(), "NO FIX")
+    assert has_text(lost_hits.view_of(), "SPD KM/H")
 
     let unk_wheel = Screen {
         ride: vana.ride.Summary { phase: .Recording, active_ms: 10_000 },
@@ -232,7 +234,7 @@ test "lost and unknown motion render speed as missing" {
     }
     let (_, unk_hits) = capture_frame(unk_wheel, 8)
     assert has_text(unk_hits.view_of(), "--")
-    assert has_text(unk_hits.view_of(), "WHEEL")
+    assert has_text(unk_hits.view_of(), "SPD KM/H")
 
     let unk_gps = Screen {
         ride: vana.ride.Summary { phase: .Recording, active_ms: 10_000 },
@@ -240,7 +242,7 @@ test "lost and unknown motion render speed as missing" {
     }
     let (_, gps_hits) = capture_frame(unk_gps, 8)
     assert has_text(gps_hits.view_of(), "--")
-    assert has_text(gps_hits.view_of(), "GPS")
+    assert has_text(gps_hits.view_of(), "SPD KM/H")
 }
 
 test "volatile storage clearly indicates RAM only, and full or fault show alerts" {
@@ -257,7 +259,7 @@ test "volatile storage clearly indicates RAM only, and full or fault show alerts
     assert has_text_containing(fault_hits.view_of(), "STORAGE FAULT")
 }
 
-test "detail page and light mode paint distinct layouts and palettes" {
+test "ride zones and light mode paint distinct layouts and palettes" {
     let dark_main = sample_recording(.Ready, false, false)
     let dark_detail = sample_recording(.Ready, true, false)
     let light_detail = sample_recording(.Ready, true, true)
@@ -502,12 +504,12 @@ test "extreme metric values fit cleanly with no duplicate labels per band" {
     assert_no_duplicate_hits(hv)
     assert count_non_bg(px.view_of(), DARK.bg) > 2500
     assert has_text(hv, "99:59:59")
-    assert has_text(hv, "119.9")
+    assert has_text(hv, "119")
     assert has_text(hv, "1999")
     assert has_text(hv, "220")
     assert has_text(hv, "180")
     assert has_text(hv, "999.9")
-    assert has_text(hv, "99")
+    assert !has_text(hv, "99")
 
     let (px1, hits1) = capture_frame(extreme, 1)
     assert px1.len() == px.len()
@@ -517,11 +519,11 @@ test "extreme metric values fit cleanly with no duplicate labels per band" {
     assert hits1.len() == hits.len()
 }
 
-test "the recording controls name the actions they perform" {
+test "Main has no extra control footer and keeps the RAM warning" {
     let (_, ready) = capture_frame(sample_recording(.Ready, false, false), 8)
-    assert has_text(ready.view_of(), "ACT PAUSE · BACK LAP")
+    assert has_text(ready, "NP W") && !has_text(ready, "ACT PAUSE · BACK LAP")
     let (_, ram) = capture_frame(sample_recording(.Volatile, false, false), 8)
-    assert has_text(ram.view_of(), "ACT PAUSE")
+    assert has_text(ram, "RAM ONLY") && has_text(ram, "DIST KM")
 }
 
 test "Move reveals speed at Home even on volatile media" {
@@ -602,7 +604,7 @@ test "finalized lap and auto-resume notices format like Rust, outrank alerts and
             let (partial, _) = capture_frame(screen, 17)
             assert whole == partial
             assert has_text(hits.view_of(), label)
-            assert has_text(hits.view_of(), "TURN RIGHT")
+            assert has_text(hits.view_of(), "120") && has_text(hits.view_of(), "M")
             assert !has_text(hits.view_of(), "HR HIGH 175")
             assert !has_text(hits.view_of(), "LOW BATTERY 20%")
         }

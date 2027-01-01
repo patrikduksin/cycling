@@ -1,8 +1,7 @@
 namespace vana.ui
 
 priv fn riding_map() -> MapView {
-    .{ rider: (120, 222), start: .Some((48, 180)), bar: (64, 100),
-       guide: .{ bearing: 0, heading: .Some(1024) }, way_back: (182, 1760) }
+    .{ rider: (120, 223), bar: (64, 100) }
 }
 
 @budget(max_heap_allocs: 0)
@@ -44,13 +43,13 @@ test "map strokes keep their width and priority across tile seams in either them
         let trail = p[cross + 90]
         let course = p[cross + 150]
         assert bg != minor && minor != major && major != trail && trail != course
-        assert course == theme_for(light).focus
+        assert course == map_theme(light).focus
         assert p[road + 38] == major && p[road + 239] == major
         assert p[road + 150] == course && p[road + 90] == trail
         assert p[road + 3 * 240] == major && p[road + 4 * 240] == bg
         assert p[cross + 39] == minor && p[cross + 40] == bg
         assert p[cross + 92] == trail && p[cross + 93] == bg
-        assert p[cross + 154] == course && p[cross + 155] != course
+        assert p[cross + 156] == course && p[cross + 157] != course
         assert p[130 * 240 + 150] == course && p[130 * 240 + 90] == trail
     }
 }
@@ -59,7 +58,6 @@ test "round ends stay inside the ground and the start cannot cover the radar or 
     let frame = MapFrame.new()
     let s = sample_recording(.Ready, false, false)
     let map = riding_map()
-    map.start = .None
     let (empty, _) = capture_map(s, frame, .Some(map))
     frame.line((0, 24), (0, 24), .Course)
     frame.line((239, 287), (239, 24), .Major)
@@ -75,11 +73,9 @@ test "round ends stay inside the ground and the start cannot cover the radar or 
     s.radar = .Some(radar_threats())
     map.rider = (134, 222)
     let (before, _) = capture_map(s, frame, .Some(map))
-    map.start = .Some((28, 24))
     frame.line((0, 50), (0, 287), .Course)
     let (after, hits) = capture_map(s, frame, .Some(map))
-    assert has_text(hits, "TO START")
-    assert after[24 * 240 + 32] == DARK.good
+    assert has_text(hits, "KM")
     assert after[52 * 240 + 12] == DARK.bad
     assert after[222 * 240 + 134] == DARK.focus
     for i in 0..after.len() {
@@ -87,28 +83,21 @@ test "round ends stay inside the ground and the start cannot cover the radar or 
     }
 }
 
-test "north and start point left when riding east and up without a heading" {
+test "the map foot switches from ride distance to course remaining and holds the last pose on GPS loss" {
     let frame = MapFrame.new()
-    let s = sample_recording(.Volatile, false, true)
+    let s = sample_recording(.Ready, false, true)
     let map = riding_map()
     let (east, labels) = capture_map(s, frame, .Some(map))
-    assert has_text(labels, "MAP") && has_text(labels, "34.2") && has_text(labels, "KM/H")
-    assert has_text(labels, "RAM ONLY") && has_text(labels, "N") && has_text(labels, "100 M")
-    assert has_text(labels, "TO START") && has_text(labels, "182 m")
-    assert has_text(labels, "TRAIL") && has_text(labels, "1.76 km")
-    assert east[50 * 240 + 200] == LIGHT.bad && east[264 * 240 + 20] == LIGHT.good
-    assert east[180 * 240 + 52] == LIGHT.good
-    assert east[313 * 240 + 165] == LIGHT.bg && east[313 * 240 + 166] == LIGHT.text
-    map.guide.heading = .None
-    let (north, _) = capture_map(s, frame, .Some(map))
-    assert north[36 * 240 + 214] == LIGHT.bad && north[258 * 240 + 26] == LIGHT.good
-    assert north[50 * 240 + 200] != LIGHT.bad && north[264 * 240 + 20] != LIGHT.good
-    map.guide.at_start = true
-    let (_, arrived) = capture_map(s, frame, .Some(map))
-    assert has_text(arrived, "AT START") && !has_text(arrived, "TO START")
+    for label in ["REC", "24.80", "KM", "100 M"] { assert has_text(labels, label) }
+    assert east[304 * 240 + 75] == map_theme(true).sub && east[304 * 240 + 76] == LIGHT.bg
+    map.left_m = .Some(1540)
+    map.live = false
+    let (lost, left) = capture_map(s, frame, .Some(map))
+    assert has_text(left, "1.54") && !has_text(left, "24.80")
+    assert lost[222 * 240 + 120] == map_theme(true).sub && east[222 * 240 + 120] == map_theme(true).focus
 }
 
-test "without a previous view GPS loss still shows wheel speed and storage faults" {
+test "no fix and no track have distinct messages and keep storage faults" {
     let s = sample_recording(.Fault, false, false)
     s.motion = .Measured(.Wheel, 5000)
     s.radar = .Some(radar_clear())
@@ -116,13 +105,19 @@ test "without a previous view GPS loss still shows wheel speed and storage fault
     let frame = MapFrame.new()
     frame.line((28, 24), (239, 287), .Course)
     let (lost, labels) = capture_map(s, frame, .None)
-    assert has_text(labels, "GPS LOST") && has_text(labels, "WAITING FOR FIX")
-    assert has_text(labels, "STORAGE FAULT") && has_text(labels, "18.0")
+    assert has_text(labels, "NO GPS YET") && has_text(labels, "MAP STARTS WITH GPS")
+    assert has_text(labels, "STORAGE FAULT") && !has_text(labels, "18.0")
     assert !has_text(labels, "TO START") && !has_text(labels, "N") && !has_text(labels, "100 M")
     assert lost[222 * 240 + 134] == DARK.bg && lost[100 * 240 + 12] == DARK.info
     frame.clear()
     let (empty, _) = capture_map(s, frame, .None)
     assert lost == empty
+    let h = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    let _ = provide { CaptureText(h) } {
+        paint_bands(8, { y, mut buf => paint_no_track(s, y, mut buf) })
+    }
+    let missing = unwrap_hits(move h)
+    assert has_text(missing, "NO TRACK") && !has_text(missing, "NO GPS YET")
 }
 
 test "the map rotates the turn with the road and keeps it clear of the radar" {
@@ -142,9 +137,9 @@ test "the map rotates the turn with the road and keeps it clear of the radar" {
         s.radar = .Some(radar_threats())
         s.sign = .Turn(.Right, vana.course.Distance.from_mm(100000))
         let (p, labels) = capture_map(s, frame, .Some(map))
-        assert has_text(labels, "TURN RIGHT") && has_text(labels, "TO START")
+        assert has_text(labels, "100") && has_text(labels, "KM")
         let theme = theme_for(light)
-        assert p[222 * 240 + 76] == theme.on_tone && p[203 * 240 + 68] == theme.on_tone
+        assert p[222 * 240 + 76] == map_theme(light).on_tone && p[203 * 240 + 68] == map_theme(light).on_tone
         assert p[52 * 240 + 12] == theme.bad
     }
     pose.east = 1000.0
@@ -152,17 +147,36 @@ test "the map rotates the turn with the road and keeps it clear of the radar" {
     assert far.marker(course, place) is .None
 }
 
-test "a junction behind the rider stays visible beside the return guide" {
+test "a junction behind the rider stays visible on the map" {
     let frame = MapFrame.new()
     let map = riding_map()
     map.marker = .Junction { towards: (120, 268), visible: true }
     let s = sample_recording(.Ready, false, false)
     s.sign = .OffCourse(vana.course.Distance.from_mm(70000))
     let (p, labels) = capture_map(s, frame, .Some(map))
-    for label in ["OFF COURSE", "TO START", "TRAIL", "N"] { assert has_text(labels, label) }
+    for label in ["TURN BACK", "KM", "100 M"] { assert has_text(labels, label) }
     assert p[268 * 240 + 120] == DARK.on_tone && p[268 * 240 + 128] == DARK.warn
     assert p[247 * 240 + 120] == DARK.warn
     map.marker = .Junction { towards: (120, 287), visible: false }
     let (edge, _) = capture_map(s, frame, .Some(map))
     assert edge[247 * 240 + 120] == DARK.warn && edge[287 * 240 + 120] != DARK.on_tone
+}
+
+test "the route begins on the matched leg, even when another leg is nearer" {
+    let course = vana.course.Course.demo()
+    let place = course.place((9000, 0), 0.011119508)
+    let pose = map_pose(.Some(0))
+    pose.east = 0.0
+    pose.north = 0.0
+    let assert .Some(before) = course.route_start(place, pose)
+    assert before.joining && before.next == 1 && before.point.1.abs() < 0.1
+    assert before.remaining.round().to_u32() == 600
+    course.observe(0, .Some(.{ taken_ms: 0, position: .{ lat_e7: 9000, lon_e7: 0 } }), .Preview)
+    pose.east = 300.0
+    pose.north = 180.0
+    let assert .Some(following) = course.route_start(place, pose)
+    assert !following.joining && following.next == 1 && following.point.0 == 0.0
+    assert following.remaining.round().to_u32() == 600
+    assert course.stop_following()
+    assert course.route_start(place, pose).is_none()
 }

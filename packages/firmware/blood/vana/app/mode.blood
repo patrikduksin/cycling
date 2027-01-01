@@ -141,6 +141,7 @@ priv fn displayed_metrics(app: App, readout: Readout) -> vana.climb.Metrics {
 priv fn displayed_local(app: App, phase: vana.ride.Phase) -> Option<vana.clock.Local> {
     let utc: Option<u64> = match phase {
         .Home => app.utc(app.last_ms),
+        _ if app.page() == .Map => app.utc(app.last_ms),
         .Done => {
             let (_, start) = app.journal.writer.identity()
             start

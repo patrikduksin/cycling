@@ -199,6 +199,7 @@ const DEVICE_OPS: &[&str] = &[
     "format",
     "ble-http",
     "ble-security",
+    "ble-sensor",
 ];
 
 /// Run `op` if it is a device op; None leaves it to the caller.
@@ -302,7 +303,9 @@ fn local(paths: &Paths, op: &str, args: &[String]) -> Result<ExitCode> {
         return ops::run(paths, op, args, port, device.as_deref());
     }
     match op {
-        "ble-http" | "ble-security" => return ble::run(paths, op, args, port.as_deref()),
+        "ble-http" | "ble-security" | "ble-sensor" => {
+            return ble::run(paths, op, args, port.as_deref());
+        }
         "backtrace" => {
             let elf = args.take_value("elf")?.map(PathBuf::from);
             let logs: Vec<PathBuf> = args.rest()?.into_iter().map(PathBuf::from).collect();
@@ -464,6 +467,12 @@ fn local(paths: &Paths, op: &str, args: &[String]) -> Result<ExitCode> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ble_sensor_is_a_remote_routed_device_op() {
+        assert!(super::DEVICE_OPS.contains(&"ble-sensor"));
+        assert!(!super::host_only("ble-sensor", &["hr".into()]));
+    }
+
     #[test]
     fn an_export_read_stays_here_in_either_spelling() {
         use super::host_only;

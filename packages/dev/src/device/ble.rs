@@ -3,6 +3,7 @@
 //! the link's key size: 0 means unencrypted.
 
 mod companion;
+mod sensor;
 mod usb_pair;
 
 use std::future::Future;
@@ -40,7 +41,11 @@ pub const USAGE: &str = "  ble-security STEP          refused | pair [--forget-f
                              removes the temporary pairing afterwards
   ble-http --usb-pair --companion [--card [id]]
                              One native sync pass over JSON lines on stdin and stdout.
-                             --card offers a closed eMMC ride by id or the latest (default RAM)";
+                             --card offers a closed eMMC ride by id or the latest (default RAM)
+  ble-sensor hr|csc          Advertise one temporary public HR (180D/2A37) or CSC (1816/2A5B)
+                             test peripheral, connect the C606 over USB, send deterministic
+                             notifications, verify BLE SENSOR STATUS and SENSORS, and disconnect
+                             (--timeout S)";
 
 fn sync_service() -> Uuid {
     Uuid::parse_str(SYNC_SERVICE).expect("the sync service is a UUID")
@@ -817,6 +822,7 @@ pub fn run(paths: &Paths, op: &str, args: Args, port: Option<&str>) -> Result<Ex
         .map_err(|e| format!("tokio: {e}"))?;
     match op {
         "ble-security" => runtime.block_on(security(args)),
+        "ble-sensor" => runtime.block_on(sensor::run(args, paths, &lock, port)),
         _ => runtime.block_on(http(args, paths, &lock, port)),
     }
 }

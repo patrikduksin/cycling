@@ -295,7 +295,10 @@ packages/firmware/blood/check --c606-card=.local/bulk --activity=recent
 ```
 
 This checks the newest 32 rides or fewer, comparing dated FIT bytes and
-checking refusals for undated rides. For one ride use
+checking refusals for undated rides. A slow journal can return a partial
+list after six seconds. The client keeps the verified prefix and waits for
+the next revision notification before reopening the channel. It acknowledges
+only the complete list. For one ride use
 `--c606-card=.local/bulk/ride-3.fit --activity=b7-3`.
 Substitute `start_slot` and `ride_id` from the export. Omit `--activity` for
 the latest ride. For RAM, stay at Done, export `internal/rides/` in both

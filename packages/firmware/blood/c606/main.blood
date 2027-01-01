@@ -19,7 +19,6 @@ priv struct Device {
     buttons: vana.companion.SwitchMap,
     touch: TouchInput,
     panel: u32,
-    next_frame: u64 = 0,
     frame_us: u64 = 0,
     worst_us: u64 = 0,
     frames: u64 = 0,
@@ -42,14 +41,13 @@ priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
             if existing.is_none() {
                 device.storage_fault = .Some(error)
                 device.storage_errors = device.storage_errors.saturating_add(1)
-                device.next_frame = 0
+                device.app.request_redraw()
             }
             return
         }
     }
     if device.app.manage_sensors(mut device.link, now) {
         device.app.request_redraw()
-        device.next_frame = 0
     }
 }
 
@@ -61,7 +59,7 @@ priv fn draw(mut device: Device, now: u64)
         device.panel = vana.panel.Control.brightness(level)
         device.backlight = level
     }
-    if !capture && device.next_frame != 0 && !device.app.frame_due(now) { return }
+    if !capture && !device.app.frame_due(now) { return }
     let start = uptime_us()
     if capture { vana.app.Capture.begin() }
     if device.panel == 0 {
@@ -80,7 +78,6 @@ priv fn draw(mut device: Device, now: u64)
         device.worst_us = std.num.max(device.worst_us, device.frame_us)
     }
     device.app.frame_drawn(end / 1000)
-    device.next_frame = device.app.next_frame_ms()
 }
 
 @export("vana_run")

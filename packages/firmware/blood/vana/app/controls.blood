@@ -39,8 +39,8 @@ pub fn App.configure(mut app: App, settings: vana.preferences.Settings) {
     }
     app.light = settings.day
     app.display_mode = settings.display
-    app.shown = Shown {}
-    app.schedule = FrameSchedule {}
+    let schedule = app.schedule.view_of_mut()
+    schedule[0] = FrameSchedule {}
     app.zone = settings.zone
     app.rider = settings.rider
     app.automatic = settings.auto_pause

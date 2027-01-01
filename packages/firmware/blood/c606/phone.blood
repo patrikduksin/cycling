@@ -113,5 +113,5 @@ priv fn pump_phone(mut device: Device, now: u64, writable: bool)
         if saved == .Saved { device.settings_from = .Current }
         device.last_save = .Some(saved)
     }
-    if before != device.app.phone_view() { device.next_frame = 0 }
+    if before != device.app.phone_view() { device.app.request_redraw() }
 }

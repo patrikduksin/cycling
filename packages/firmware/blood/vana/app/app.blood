@@ -79,8 +79,7 @@ pub struct App {
     priv phone: PhoneMenu = .{},
     priv light: bool = false,
     priv display_mode: vana.preferences.DisplayMode = .Normal,
-    priv shown: Shown = Shown {},
-    priv schedule: FrameSchedule = FrameSchedule {},
+    priv schedule: std.Box<FrameSchedule>,
     priv page: Page = .Main,
     priv pause: PauseView = .First,
     priv choice: Option<vana.ui.Start> = .None,
@@ -105,7 +104,7 @@ pub fn App.empty(buttons: vana.companion.SwitchMap = vana.companion.C606_SWITCHE
         ride: vana.ride.Ride.new(), journal: Journal.empty(), sensors: vana.sensors.Sensors.new(), intent,
         switches: vana.companion.Switches.new(buttons), hold: vana.companion.HoldReboot.new(buttons.back),
         climbs: vana.climb.Climbs.new(), course: vana.course.Course.new(), training: vana.workout.Workout.new(),
-        stats: new_metrics(),
+        stats: new_metrics(), schedule: new_schedule(),
     }
 }
 
@@ -203,15 +202,15 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
 priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
     match event {
         .Switch(.MoveHeld) => {
-            app.schedule.dirty = true
+            app.request_redraw()
             return held_move(mut app, now)
         },
         .Switch(.Press(action)) | .Button(action) if app.rest.mode != .Awake => {
-            app.schedule.dirty = true
+            app.request_redraw()
             power_button(mut app, now, action)
         },
         .Switch(.Press(action)) | .Button(action) => {
-            app.schedule.dirty = true
+            app.request_redraw()
             let pressed = press_button(mut app.controls, now, action)
             if app.phone.view.is_some() {
                 if pressed == .Act || pressed == .Back { phone_choice(mut app.phone, now, pressed == .Act) }
@@ -259,7 +258,7 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
             }
         },
         .Wake | .Standby(.Wake) => {
-            app.schedule.dirty = true
+            app.request_redraw()
             wake(mut app, now)
         },
         .Standby(.Sleep) => {
@@ -271,7 +270,7 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
         .Brightness(level) => if app.controls.set_brightness(now, level) {
             app.edits.brightness = .Some(level)
             app.deferred.brightness = false
-            app.schedule.dirty = true
+            app.request_redraw()
         },
         .Idle { seconds, level } => if app.controls.set_idle(now, seconds, level) {
             app.edits.dim_secs = .Some(seconds)

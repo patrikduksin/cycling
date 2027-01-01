@@ -59,7 +59,13 @@ priv struct FrameTrigger {
     shown_moment: Option<DisplayMoment> = .None,
 }
 
+@inline(never)
+priv fn new_schedule() -> std.Box<FrameSchedule> {
+    std.Box.new(FrameSchedule {})
+}
+
 priv struct FrameSchedule {
+    shown: Shown = Shown {},
     last: Option<FrameTrigger> = .None,
     next_ms: u64 = 0,
     dirty: bool = true,
@@ -103,18 +109,20 @@ priv fn live_readout(app: App) -> Readout {
 
 @budget(max_heap_allocs: 0)
 priv fn latch_numbers(mut app: App) {
+    if app.display_mode.policy().numbers == .OnArrival { return }
     let moment = readout_moment(app, app.last_ms)
-    if app.display_mode.policy().numbers == .OnArrival || app.shown.taken != .Some(moment) {
-        app.shown.readout = live_readout(app)
-        app.shown.taken = .Some(moment)
-    }
+    if app.schedule.view().shown.taken == .Some(moment) { return }
+    let current = live_readout(app)
+    let schedule = app.schedule.view_of_mut()
+    schedule[0].shown = Shown { taken: .Some(moment), readout: move current }
 }
 
 @budget(max_heap_allocs: 0)
 priv fn displayed_readout(app: App) -> Readout {
     if app.display_mode.policy().numbers == .OnArrival { return live_readout(app) }
     let moment = readout_moment(app, app.last_ms)
-    if app.shown.taken == .Some(moment) { app.shown.readout.clone() } else { live_readout(app) }
+    let schedule = app.schedule.view()
+    if schedule.shown.taken == .Some(moment) { schedule.shown.readout.clone() } else { live_readout(app) }
 }
 
 @budget(max_heap_allocs: 0)
@@ -193,28 +201,28 @@ priv fn next_frame_at(app: App, now: u64) -> u64 {
 
 @budget(max_heap_allocs: 0)
 pub fn App.request_redraw(mut app: App) {
-    app.schedule.dirty = true
+    let schedule = app.schedule.view_of_mut()
+    schedule[0].dirty = true
 }
 
 @budget(max_heap_allocs: 0)
 pub fn App.frame_due(app: App, now: u64) -> bool {
     let trigger = frame_trigger(app, now)
-    let .Some(last) = app.schedule.last else { return true }
+    let schedule = app.schedule.view()
+    let .Some(last) = schedule.last else { return true }
     if last != trigger { return true }
     if trigger.standby == .Black { return false }
-    if app.schedule.dirty { return true }
-    now >= app.schedule.next_ms
+    if schedule.dirty { return true }
+    now >= schedule.next_ms
 }
 
 @budget(max_heap_allocs: 0)
 pub fn App.frame_drawn(mut app: App, now: u64) {
     latch_numbers(mut app)
-    app.schedule.last = .Some(frame_trigger(app, now))
-    app.schedule.dirty = false
-    app.schedule.next_ms = next_frame_at(app, now)
-}
-
-@budget(max_heap_allocs: 0)
-pub fn App.next_frame_ms(app: App) -> u64 {
-    app.schedule.next_ms
+    let trigger = frame_trigger(app, now)
+    let deadline = next_frame_at(app, now)
+    let schedule = app.schedule.view_of_mut()
+    schedule[0].last = .Some(move trigger)
+    schedule[0].dirty = false
+    schedule[0].next_ms = deadline
 }

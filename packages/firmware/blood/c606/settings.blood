@@ -14,7 +14,7 @@ priv fn settle_power(mut device: Device, now: u64, writable: bool) needs { vana.
         if result == .Saved { device.settings_from = .Current }
         device.last_save = .Some(result)
     }
-    if prompt != device.app.power_prompt() || before != device.app.standby() { device.next_frame = 0 }
+    if prompt != device.app.power_prompt() || before != device.app.standby() { device.app.request_redraw() }
 }
 
 priv fn save_settings(mut device: Device) -> vana.console.Reply

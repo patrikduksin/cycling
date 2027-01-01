@@ -13,6 +13,18 @@ priv enum Fault { None, Writing, Foreign, Torn, Changed, Read, Padding }
 
 priv service Reads { fn data() -> u32 }
 
+priv fn pack_table(sector: u32, mut out: [u8]) {
+    fixtures.sector(sector, mut out)
+    if sector > 1 { return }
+    out[18] = 2
+    std.bytes.store_u64_le_slice(mut out, 32, 7733248)
+    let _ = std.slice.copy_bytes(mut out[96..103], b"TERRAIN")
+    std.bytes.store_u64_le_slice(mut out, 112, BASE.to_u64())
+    std.bytes.store_u64_le_slice(mut out, 120, 2621440)
+    let crc = std.hash.crc32(out[..508])
+    std.bytes.store_u32_le_slice(mut out, 508, crc)
+}
+
 priv layer PackDisk(fault: Fault): vana.card.Blocks, Reads {
     let reads: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
     fn data() -> u32 { reads.get() }
@@ -20,13 +32,8 @@ priv layer PackDisk(fault: Fault): vana.card.Blocks, Reads {
     fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
         std.slice.fill(mut out, 0)
         if sector < 100 {
-            fixtures.sector(sector, mut out)
-            if sector > 1 { return }
-            out[18] = 2
-            std.bytes.store_u64_le_slice(mut out, 32, 7733248)
-            let _ = std.slice.copy_bytes(mut out[96..103], b"TERRAIN")
-            std.bytes.store_u64_le_slice(mut out, 112, BASE.to_u64())
-            std.bytes.store_u64_le_slice(mut out, 120, 2621440)
+            pack_table(sector, mut out)
+            return
         } else if sector == BASE || sector == BASE + 1 {
             let assert .Ok(_) = try std.enc.hex_decode(PACK, mut out)
             if sector == BASE { out[18] = 1; out[24] = 1 }
@@ -115,7 +122,7 @@ test "only status of an intact ready pack allows CRC requests" {
     provide { Disk, NoWrites } {
         let s = open()
         send(mut s, STATUS)
-        refused(mut s, 3)
+        refused(mut s, 10)
         send(mut s, LAST)
         records(s.pending(), 6, 1)
     }
@@ -123,7 +130,11 @@ test "only status of an intact ready pack allows CRC requests" {
         provide { PackDisk(fault), NoWrites } {
             let s = open()
             send(mut s, STATUS)
-            refused(mut s, if fault == .Foreign { 9 } else { 3 })
+            if fault == .Foreign { refused(mut s, 9) }
+            else {
+                assert s.pending().len() == 129 && s.pending()[36] == 1
+                s.sent(129)
+            }
             send(mut s, CHUNK)
             refused(mut s, 3)
             assert Reads.data() == 0

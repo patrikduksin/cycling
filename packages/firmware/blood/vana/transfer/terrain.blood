@@ -1,10 +1,13 @@
 namespace vana.transfer
 
-priv enum Terrain {
-    Closed,
-    Ready(vana.card.TerrainPack),
-    Reading(vana.card.TerrainPack, Scan),
-}
+priv const TERRAIN_STATUS: u16 = 10
+priv const TERRAIN_BEGIN: u16 = 11
+priv const TERRAIN_RESUME: u16 = 12
+priv const TERRAIN_WRITE: u16 = 13
+priv const TERRAIN_VERIFY: u16 = 14
+priv const TERRAIN_COMMIT: u16 = 15
+priv const TERRAIN_CRC: u16 = 16
+priv const BATCH: u32 = 8
 
 @derive(Copy)
 priv struct Scan {
@@ -14,59 +17,161 @@ priv struct Scan {
     priv crc: u32 = 0,
 }
 
-priv fn terrain_status(mut selected: Terrain, mut out: [u8]) -> Answer
-    needs { vana.card.Blocks } {
-    selected = .Closed
-    let current = vana.card.TerrainPack.open() catch { error => return card_error(error) }
-    let .Some(pack) = current else { return .{ status: 3 } }
-    let h = pack.header()
-    out[0] = 2
-    std.bytes.store_u64_le_slice(mut out, 1, h.generation)
-    std.bytes.store_u64_le_slice(mut out, 9, h.length)
-    std.bytes.store_u32_le_slice(mut out, 17, h.crc)
-    let _ = std.slice.copy_bytes(mut out[21..37], h.tag)
-    let _ = std.slice.copy_bytes(mut out[37..69], h.digest)
-    std.bytes.store_u64_le_slice(mut out, 69, h.stamp)
-    std.bytes.store_u64_le_slice(mut out, 77, pack.capacity())
-    std.bytes.store_u64_le_slice(mut out, 85, 0)
-    selected = .Ready(move pack)
-    .{ length: 93 }
+priv fn terrain_error(error: vana.card.TerrainError) -> Answer {
+    .{ status: match error {
+        .Io => 2, .State => 3, .Range => 4, .Mismatch => 5, .Stale => 6,
+        .Foreign => 9, .Uninitialized => 10, .Corrupt => 12, .Empty => 13,
+    } }
 }
 
-priv fn start_crc(mut selected: Terrain, first: u64, count: u32) -> Option<Answer>
-    needs { vana.card.Blocks } {
-    let .Ready(pack) = selected else { return .Some(.{ status: 3 }) }
-    if count == 0 || count > 256 || first >= pack.sectors() || count.to_u64() > pack.sectors() - first {
-        return .Some(.{ status: 4 })
+priv fn info(status: vana.card.PackStatus, cursor: u64, mut out: [u8]) -> Answer {
+    if status.header is .Some(h) {
+        out[0] = if h.state == .Writing { 1 } else { 2 }
+        std.bytes.store_u64_le_slice(mut out, 1, h.generation)
+        std.bytes.store_u64_le_slice(mut out, 9, h.length)
+        std.bytes.store_u32_le_slice(mut out, 17, h.crc)
+        let _ = std.slice.copy_bytes(mut out[21..37], h.tag)
+        let _ = std.slice.copy_bytes(mut out[37..69], h.digest)
+        std.bytes.store_u64_le_slice(mut out, 69, h.stamp)
+    } else {
+        std.slice.fill(mut out[..77], 0)
     }
-    if check_pack(pack) is .Some(error) { return .Some(error) }
-    selected = .Reading(move pack, .{ first, count })
-    .None
+    std.bytes.store_u64_le_slice(mut out, 77, status.capacity)
+    std.bytes.store_u64_le_slice(mut out, 85, cursor)
+    .{ next: cursor, length: 93 }
 }
 
-priv fn check_pack(pack: vana.card.TerrainPack) -> Option<Answer> needs { vana.card.Blocks } {
-    let current = vana.card.TerrainPack.open() catch { error => return .Some(card_error(error)) }
-    if current is .Some(found) && found == pack { return .None }
-    .Some(.{ status: 6 })
+priv fn spec(data: [u8]) -> vana.card.PackSpec {
+    let result = vana.card.PackSpec {
+        length: std.bytes.load_u64_le(data, 0),
+        crc: std.bytes.load_u32_le(data, 8),
+        stamp: std.bytes.load_u64_le(data, 60),
+    }
+    let _ = std.slice.copy_bytes(mut result.tag, data[12..28])
+    let _ = std.slice.copy_bytes(mut result.digest, data[28..60])
+    result
 }
 
-/// A Rust --verify request covers up to 128 KiB. Yield to input between batches.
+priv fn writing(writer: vana.card.TerrainWriter) -> vana.card.PackStatus {
+    .{ header: .Some(writer.header()), capacity: writer.capacity() }
+}
+
+// The Rust client decides whether to resume or replace from STATUS. Bind its
+// decision to that exact pack, even if the request itself carries no identity.
+priv fn terrain(mut active: Operation, writable: bool, op: u16, index: u64, count: u32,
+                length: u64, mut data: [u8]) -> Option<Answer>
+    needs { vana.card.Blocks, vana.card.Write } fails { vana.card.TerrainError } {
+    let no_args = index == 0 && count == 0
+    match op {
+        TERRAIN_STATUS if no_args && length == 0 => {
+            let status = vana.card.TerrainPack.status()?
+            if active is .Writing(writer) {
+                if status != writing(writer) { fail .Stale }
+                return .Some(info(status, writer.cursor(), mut data))
+            }
+            let answer = info(status, 0, mut data)
+            active = .Selected(move status)
+            .Some(answer)
+        },
+        TERRAIN_CRC if length == 0 => {
+            let .Selected(status) = active else { fail .State }
+            let .Some(h) = status.header else { fail .State }
+            if h.state != .Ready { fail .State }
+            if count == 0 || count > vana.card.PACK_MAX_VERIFY_SECTORS
+                || index >= h.sectors() || count.to_u64() > h.sectors() - index { fail .Range }
+            let current = vana.card.TerrainPack.open() catch { e => return .Some(card_error(e)) }
+            let .Some(pack) = current else { fail .Stale }
+            if pack.header() != h || pack.capacity() != status.capacity { fail .Stale }
+            active = .Reading(move pack, .{ first: index, count })
+            .None
+        },
+        _ if !writable => .Some(.{ status: 1 }),
+        TERRAIN_BEGIN | TERRAIN_RESUME if no_args => {
+            let expected: u64 = if op == TERRAIN_BEGIN { 68 } else { 0 }
+            if length != expected { return .Some(.{ status: 1 }) }
+            let status = match std.mem.replace(mut active, .Idle) {
+                .Selected(selected) => selected,
+                .Writing(previous) if op == TERRAIN_RESUME => writing(previous),
+                _ => fail .State,
+            }
+            let writer = if op == TERRAIN_BEGIN {
+                vana.card.TerrainWriter.begin(spec(data), .Some(status))?
+            } else {
+                let resumed = vana.card.TerrainWriter.resume()?
+                if writing(resumed) != status { fail .Stale }
+                resumed
+            }
+            let answer = info(writing(writer), 0, mut data)
+            active = .Writing(move writer)
+            .Some(answer)
+        },
+        TERRAIN_WRITE if count == 0 => {
+            let .Writing(writer) = active else { fail .State }
+            writer.write_chunk(index, data[..length])?
+            let next = writer.cursor()
+            active = .Writing(move writer)
+            .Some(.{ next })
+        },
+        TERRAIN_VERIFY if length == 4 => {
+            let .Writing(writer) = active else { fail .State }
+            let scan = writer.begin_verify(index, count, std.bytes.load_u32_le(data, 0))?
+            active = .Verifying(move writer, scan)
+            .None
+        },
+        TERRAIN_COMMIT if no_args && length == 0 => {
+            let .Writing(writer) = active else { fail .State }
+            let ready = vana.card.PackStatus { header: .Some(writer.commit()?), capacity: writer.capacity() }
+            let answer = info(ready, 0, mut data)
+            active = .Selected(move ready)
+            .Some(answer)
+        },
+        _ => .Some(.{ status: 1 }),
+    }
+}
+
+/// Both Rust scans cover up to 128 KiB. Yield to input between batches.
 pub fn Session.pump(mut s: Session, now_ms: u64) needs { vana.card.Blocks } {
-    let .Reading(pack, scan) = s.terrain else { return }
-    let result = read_batch(pack, mut scan, mut s.frame.bytes[HEADER..])
-    let .Some(answer) = result else {
-        s.terrain = .Reading(move pack, scan)
-        return
+    let (op, result): (u16, Option<Answer>) = match s.operation {
+        .Reading(pack, pending) => {
+            let scan = pending
+            let .Some(reply) = read_batch(pack, mut scan, mut s.frame.bytes[HEADER..]) else {
+                s.operation = .Reading(move pack, scan)
+                return
+            }
+            s.operation = .Selected(.{ header: .Some(pack.header()), capacity: pack.capacity() })
+            (TERRAIN_CRC, .Some(reply))
+        },
+        .Verifying(_, _) => {
+            let answer = verify_batch(mut s.operation, mut s.frame.bytes[HEADER..]) catch {
+                error => .Some(terrain_error(error))
+            }
+            (TERRAIN_VERIFY, answer)
+        },
+        _ => return,
     }
-    s.terrain = .Ready(move pack)
+    let .Some(answer) = result else { return }
     s.last_ms = now_ms
     let id = s.last_id
-    respond(mut s, TERRAIN_CRC, id, answer)
+    respond(mut s, op, id, answer)
+}
+
+priv fn verify_batch(mut active: Operation, mut out: [u8]) -> Option<Answer>
+    needs { vana.card.Blocks } fails { vana.card.TerrainError } {
+    let .Verifying(writer, scan) = active else { return .None }
+    let .Some(verified) = writer.step_verify(mut scan, BATCH)? else {
+        active = .Verifying(move writer, scan)
+        return .None
+    }
+    std.bytes.store_u32_le_slice(mut out, 0, verified.crc)
+    out[4] = if verified.advanced { 1 } else { 0 }
+    let reply = Answer { next: writer.cursor(), count: out[4].to_u32(), length: 5 }
+    active = .Writing(move writer)
+    .Some(reply)
 }
 
 priv fn read_batch(pack: vana.card.TerrainPack, mut scan: Scan, mut out: [u8]) -> Option<Answer>
     needs { vana.card.Blocks } {
-    for _ in 0..std.num.min(8u32, scan.count - scan.done).to_u64() {
+    for _ in 0..std.num.min(BATCH, scan.count - scan.done).to_u64() {
         pack.read_sector(scan.first + scan.done.to_u64(), mut out[..512]) catch {
             error => return .Some(card_error(error))
         }
@@ -74,7 +179,8 @@ priv fn read_batch(pack: vana.card.TerrainPack, mut scan: Scan, mut out: [u8]) -
         scan.done += 1
     }
     if scan.done < scan.count { return .None }
-    if check_pack(pack) is .Some(error) { return .Some(error) }
+    let current = vana.card.TerrainPack.open() catch { error => return .Some(card_error(error)) }
+    if !(current is .Some(found) && found == pack) { return .Some(.{ status: 6 }) }
     std.bytes.store_u32_le_slice(mut out, 0, scan.crc)
     .Some(.{ next: scan.first, count: scan.count, length: 4 })
 }

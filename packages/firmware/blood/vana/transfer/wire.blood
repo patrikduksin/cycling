@@ -4,8 +4,6 @@ priv const HEADER: u64 = 36
 priv const MAX_PAYLOAD: u32 = 4096
 priv const HELLO: u16 = 1
 priv const END: u16 = 2
-priv const TERRAIN_STATUS: u16 = 10
-priv const TERRAIN_CRC: u16 = 16
 priv const RIDES_READ: u16 = 40
 
 priv struct Frame {
@@ -70,11 +68,14 @@ priv fn serve(mut s: Session) needs { vana.card.Blocks, vana.card.Write } {
         let .Some(catalog) = s.catalog else { return }
         let store = std.bytes.load_u64_le(s.frame.bytes, HEADER)
         rides(catalog, store, index, count, mut s.frame.bytes[HEADER..])
-    } else if op == TERRAIN_CRC && used == HEADER {
-        let .Some(error) = start_crc(mut s.terrain, index, count) else { return }
-        error
+    } else if op >= TERRAIN_STATUS && op <= TERRAIN_CRC {
+        let result = terrain(mut s.operation, s.writable, op, index, count, used - HEADER, mut s.frame.bytes[HEADER..]) catch {
+            error => .Some(terrain_error(error))
+        }
+        let .Some(reply) = result else { return }
+        reply
     } else if op >= FILES_STATUS && op <= FILES_STAT {
-        files(mut s.upload, op, index, count, used - HEADER, mut s.frame.bytes[HEADER..]) catch {
+        files(mut s.operation, s.writable, op, index, count, used - HEADER, mut s.frame.bytes[HEADER..]) catch {
             error => file_error(error)
         }
     } else if used != HEADER || index != 0 || count != 0 {
@@ -83,7 +84,6 @@ priv fn serve(mut s: Session) needs { vana.card.Blocks, vana.card.Write } {
         match op {
             HELLO => hello(mut s.frame.bytes[HEADER..]),
             END => Answer { ending: true },
-            TERRAIN_STATUS => terrain_status(mut s.terrain, mut s.frame.bytes[HEADER..]),
             _ => Answer { status: 1 },
         }
     }
@@ -93,7 +93,7 @@ priv fn serve(mut s: Session) needs { vana.card.Blocks, vana.card.Write } {
 priv fn respond(mut s: Session, op: u16, id: u32, answer: Answer) {
     s.ending = answer.ending
     s.end = HEADER + answer.length
-    if answer.status != 0 && s.upload is .Writing(_) { s.upload = .Idle }
+    if answer.status != 0 && (s.writable || op != TERRAIN_CRC) { s.operation = .Idle }
     encode(mut s.frame.bytes, op, id, answer)
 }
 

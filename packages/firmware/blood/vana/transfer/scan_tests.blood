@@ -10,7 +10,7 @@ priv struct History {
 }
 
 @derive(Copy)
-priv struct ScanModel { priv lose_reset: bool = false }
+priv struct ScanModel { priv resume: bool, priv lose_reset: bool = false }
 
 impl verify.Named<Event> for ScanModel {
     fn action_name(_m: Self, event: Event) -> str { "$event" }
@@ -29,8 +29,9 @@ impl verify.Model<History, Event> for ScanModel {
         .Some(next)
     }
     fn check(m: Self, h: History, mut broken: Vec<verify.FailureId>) {
-        provide { PackDisk(.None), NoWrites } {
-            if !check_history(h, m.lose_reset) {
+        let fault = if m.resume { Fault.Writing } else { Fault.None }
+        provide { PackDisk(fault), NoWrites } {
+            if !check_history(h, m) {
                 broken.push(verify.FailureId.invariant("crc", .Custom("unexpected reads or reply")))
             }
         }
@@ -38,9 +39,10 @@ impl verify.Model<History, Event> for ScanModel {
 }
 
 // Nine sectors need two passes. The host can drain the reply in two writes.
-priv fn check_history(h: History, lose_reset: bool) -> bool needs { vana.card.Blocks, vana.card.Write, Reads } {
-    let s = selected()
-    let frame = request(16, 0, 9)
+priv fn check_history(h: History, model: ScanModel) -> bool needs { vana.card.Blocks, vana.card.Write, Reads } {
+    let s = if model.resume { resumed() } else { selected() }
+    let size: u64 = if model.resume { 41 } else { 40 }
+    let frame = if model.resume { request(14, 0, 9, [230u8, 252, 14, 191]) } else { request(16, 0, 9) }
     feed(mut s, frame)
     let live = true
     let reads: u32 = 0
@@ -53,15 +55,16 @@ priv fn check_history(h: History, lose_reset: bool) -> bool needs { vana.card.Bl
             },
             .Replay => feed(mut s, frame),
             .Send => {
-                if live && reads == 9 && sent < 40 {
-                    s.sent(20)
-                    sent += 20
+                if live && reads == 9 && sent < size {
+                    let n = if sent == 0 { 20 } else { size - sent }
+                    s.sent(n)
+                    sent += n
                 }
             },
             .Expire => {
-                let saved = s.terrain.clone()
+                let saved = s.operation.clone()
                 s.expire(5002)
-                if lose_reset { s.terrain = move saved }
+                if model.lose_reset { s.operation = move saved }
                 live = false
             },
             .Wake => {
@@ -72,16 +75,19 @@ priv fn check_history(h: History, lose_reset: bool) -> bool needs { vana.card.Bl
         }
     }
     if Reads.data() != reads || s.active() != live { return false }
-    if !live || reads < 9 || sent == 40 { return s.pending().len() == 0 }
-    s.pending().len() == 40 - sent && std.bytes.load_u32_le(s.pending(), 36 - sent) == 0xbf0efce6
+    if !live || reads < 9 || sent == size { return s.pending().len() == 0 }
+    s.pending().len() == size - sent && std.bytes.load_u32_le(s.pending(), 36 - sent) == 0xbf0efce6
+        && (!model.resume || s.pending()[40 - sent] == 1)
 }
 
 test "only a complete, live request can publish its CRC once" {
-    let graph = verify.spec<ScanModel, History, Event>(ScanModel {}).try_explore(.{})
-    graph.verdict.assert_proved()
-    assert graph.space.is_exhausted() && graph.space.states_len() == 781
-    let mutant = ScanModel { lose_reset: true }
-    let bad = verify.spec<ScanModel, History, Event>(mutant).try_explore(.{})
-    let assert .Violated { witness: .Trace { steps, .. }, .. } = bad.verdict
-    assert steps == [Event.Expire, .Pump]
+    for resume in [false, true] {
+        let graph = verify.spec<ScanModel, History, Event>(ScanModel { resume }).try_explore(.{})
+        graph.verdict.assert_proved()
+        assert graph.space.is_exhausted() && graph.space.states_len() == 781
+        let mutant = ScanModel { resume, lose_reset: true }
+        let bad = verify.spec<ScanModel, History, Event>(mutant).try_explore(.{})
+        let assert .Violated { witness: .Trace { steps, .. }, .. } = bad.verdict
+        assert steps == [Event.Expire, .Pump]
+    }
 }

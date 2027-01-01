@@ -10,8 +10,6 @@ priv const FILES_DELETE: u16 = 27
 priv const FILES_STAT: u16 = 28
 priv const ENTRY: u64 = 54
 
-priv enum Upload { ReadOnly, Idle, Writing(vana.card.FileWriter) }
-
 priv fn file_error(error: vana.card.FileError) -> Answer {
     .{ status: match error {
         .Name => 1,
@@ -66,7 +64,7 @@ priv fn directory(op: u16, first: u64, count: u32, mut out: [u8]) -> Answer
     reply
 }
 
-priv fn files(mut upload: Upload, op: u16, index: u64, count: u32, length: u64, mut data: [u8]) -> Answer
+priv fn files(mut active: Operation, writable: bool, op: u16, index: u64, count: u32, length: u64, mut data: [u8]) -> Answer
     needs { vana.card.Blocks, vana.card.Write } fails { vana.card.FileError } {
     match op {
         FILES_STATUS if index == 0 && count == 0 && length == 0 => directory(op, index, count, mut data)?,
@@ -85,22 +83,22 @@ priv fn files(mut upload: Upload, op: u16, index: u64, count: u32, length: u64, 
             let (n, crc) = vana.card.file_read(name[..length], index, mut data[..wanted])?
             .{ next: index, count: crc, length: n }
         },
-        _ if upload is .ReadOnly => .{ status: 1 },
+        _ if !writable => .{ status: 1 },
         FILES_BEGIN if index == 0 => {
             let writer = vana.card.file_begin(data[..length], count)?
-            upload = .Writing(move writer)
+            active = .File(move writer)
             .{ count }
         },
         FILES_WRITE if count == 0 && length > 0 => {
-            let .Writing(writer) = std.mem.replace(mut upload, .Idle) else { return .{ status: 3 } }
+            let .File(writer) = std.mem.replace(mut active, .Idle) else { return .{ status: 3 } }
             if index != writer.written().to_u64() { return .{ status: 4 } }
             writer.write(data[..length])?
             let next = writer.written().to_u64()
-            upload = .Writing(move writer)
+            active = .File(move writer)
             .{ next }
         },
         FILES_COMMIT if index == 0 && length == 0 => {
-            let .Writing(writer) = std.mem.replace(mut upload, .Idle) else { return .{ status: 3 } }
+            let .File(writer) = std.mem.replace(mut active, .Idle) else { return .{ status: 3 } }
             let e = writer.commit(count)?
             entry(e, 0, mut data)
             .{ length: ENTRY }

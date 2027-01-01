@@ -1,0 +1,137 @@
+namespace vana.transfer
+
+priv layer BlankPack(move image: Vec<u8>): vana.card.Blocks, vana.card.Write {
+    let disk: std.sync.Mutex<Vec<u8>> = std.sync.Mutex.new(move image)
+    fn sectors() -> u32 { 7733248 }
+    fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
+        if sector < 100 { pack_table(sector, mut out); return }
+        let at = (sector - BASE).to_u64() * 512
+        disk.with({ bytes => for i in 0..512 { out[i] = bytes[at + i] } })
+    }
+    fn write(sector: u32, data: [u8]) fails { vana.card.Error } {
+        assert sector == BASE || sector == BASE + 1 || sector >= BASE + 8
+        let at = (sector - BASE).to_u64() * 512
+        disk.with({ mut bytes => for i in 0..512 { bytes[at + i] = data[i] } })
+    }
+}
+
+priv fn verify_chunk(mut s: Session, id: u32, first: u64, count: u32, crc: u32)
+    needs { vana.card.Blocks, vana.card.Write } {
+    let expected: [u8; 4] = [0; 4]
+    std.bytes.store_u32_le_slice(mut expected, 0, crc)
+    feed(mut s, request(14, first, count, expected, id))
+}
+
+test "put terrain resumes at the first differing chunk and commits only the unpadded CRC" {
+    provide { BlankPack(Vec.filled(266 * 512, 0u8)) } {
+        let s = open(true)
+        let empty = call(mut s, 10, 1)
+        assert empty.len() == 93 && empty[0] == 0 && std.bytes.load_u64_le(empty, 77) == 0x4ffff000
+        let assert .Ok(raw) = try std.enc.hex_decode_vec(PACK)
+        let spec = raw[32..44].to_vec()
+        for b in raw[48..104] { spec.push(b) }
+        let started = call(mut s, 11, 2, 0, 0, spec)
+        assert started[0] == 1 && started[1] == 1 && started[9..77] == spec.view_of()
+        let bytes = Vec.filled(258 * 512, 0u8)
+        for i in 0..131585 { bytes[i] = (i % 251).to_u8() }
+        for i in 0..32 {
+            let at = i * 4096
+            let _ = call(mut s, 13, 3 + i.to_u32(), i * 8, 0, bytes[at..at + 4096], .{ next: i * 8 + 8 })
+        }
+        let current = call(mut s, 10, 35, 0, 0, b"", .{ next: 256 })
+        assert std.bytes.load_u64_le(current, 85) == 256
+        assert call(mut s, 12, 36) == started
+        let _ = call(mut s, 13, 37, 256, 0, bytes[131072..], .{ status: 4 })
+        let _ = call(mut s, 15, 38, 0, 0, b"", .{ status: 3 })
+        s.reset()
+        assert s.command(0, "VOLUME TRANSFER", true).status == "ACCEPTED"
+        assert call(mut s, 10, 1) == started && call(mut s, 12, 2) == started
+        verify_chunk(mut s, 3, 0, 256, 0x73edb138)
+        for i in 0..32 {
+            assert s.pending().is_empty()
+            feed(mut s, request(15, 0, 0, b"", 4))
+            pump(mut s, i + 2)
+        }
+        assert std.bytes.load_u64_le(s.pending(), 12) == 256 && std.bytes.load_u32_le(s.pending(), 20) == 1
+        assert std.enc.hex_str(s.pending()[36..]) == "38b1ed7301"
+        s.sent(41)
+        verify_chunk(mut s, 4, 256, 2, 0x4ad84293)
+        pump(mut s, 35)
+        assert std.bytes.load_u64_le(s.pending(), 12) == 256 && std.bytes.load_u32_le(s.pending(), 20) == 0
+        assert s.pending()[40] == 0
+        s.sent(41)
+        let _ = call(mut s, 13, 5, 256, 0, bytes[131072..], .{ next: 258 })
+        let ready = call(mut s, 15, 6)
+        assert ready[0] == 2 && ready[1] == 2 && ready[9..77] == spec.view_of()
+        assert call(mut s, 10, 7) == ready
+        feed(mut s, request(16, 256, 2, b"", 8))
+        pump(mut s, 36)
+        assert std.bytes.load_u32_le(s.pending(), 36) == 0x4ad84293
+    }
+}
+
+priv fn resumed() -> Session needs { vana.card.Blocks, vana.card.Write } {
+    let s = open(true)
+    let status = call(mut s, 10, 1)
+    assert status[0] == 1 && call(mut s, 12, 2) == status
+    s
+}
+
+test "selection binds begin and resume to the observed pack and protects read-only sessions" {
+    let spec = Vec.filled(68, 0u8)
+    provide { PackDisk(.Writing), NoWrites } {
+        let s = open()
+        assert call(mut s, 10, 1)[0] == 1
+        let _ = call(mut s, 11, 2, 0, 0, spec, .{ status: 1 })
+        let _ = call(mut s, 12, 3, 0, 0, b"", .{ status: 1 })
+        let writable = open(true)
+        let _ = call(mut writable, 11, 1, 0, 0, spec, .{ status: 3 })
+        let _ = call(mut writable, 12, 2, 0, 0, b"", .{ status: 3 })
+    }
+    for op in [11u16, 12] {
+        let s = provide { PackDisk(.None), NoWrites } {
+            let session = open(true)
+            let _ = call(mut session, 10, 1)
+            session
+        }
+        provide { PackDisk(.Writing), NoWrites } {
+            let _ = call(mut s, op, 2, 0, 0, spec[..if op == 11 { 68 } else { 0 }], .{ status: 6 })
+            let _ = call(mut s, 15, 3, 0, 0, b"", .{ status: 3 })
+        }
+    }
+}
+
+test "a changed header during resume, a broken frame or a timeout drops the writer" {
+    for fault in 0..4 {
+        let s = provide { PackDisk(.Writing), NoWrites } { resumed() }
+        provide { PackDisk(.Writing), NoWrites } {
+            if fault == 0 {
+                verify_chunk(mut s, 3, 0, 9, 0xbf0efce6)
+                pump(mut s, 2)
+            } else {
+                let frame = request(13, 0, 0, Vec.filled(512, 0u8), 3)
+                if fault == 1 { frame[36] ^= 1; feed(mut s, frame); refused(mut s, 1) }
+                if fault == 2 { feed(mut s, frame[..37]); s.expire(5001) }
+                if fault == 3 { frame[32] ^= 1; feed(mut s, frame) }
+            }
+        }
+        provide { PackDisk(.Changed), NoWrites } {
+            if fault == 0 { pump(mut s, 3); refused(mut s, 6) }
+            let _ = call(mut s, 15, 4, 0, 0, b"", .{ status: if fault < 2 { 3 } else { 1 } })
+        }
+    }
+}
+
+test "a sealed frame with wrong pack bytes cannot publish a ready header" {
+    provide { BlankPack(Vec.filled(9 * 512, 0u8)) } {
+        let s = open(true)
+        let spec = Vec.filled(68, 0u8)
+        spec[0] = 1
+        let _ = call(mut s, 10, 1)
+        let started = call(mut s, 11, 2, 0, 0, spec)
+        let _ = call(mut s, 13, 3, 0, 0, Vec.filled(512, 0u8), .{ next: 1 })
+        let _ = call(mut s, 15, 4, 0, 0, b"", .{ status: 5 })
+        let _ = call(mut s, 15, 5, 0, 0, b"", .{ status: 3 })
+        assert call(mut s, 10, 6) == started && started[0] == 1
+    }
+}

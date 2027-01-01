@@ -117,7 +117,7 @@ test "FILES status and sparse list advance in slots and stop at 75 entries" {
     }
 }
 
-test "FILES requires opt-in and never exposes format, STORE or terrain writes" {
+test "FILES requires opt-in and never exposes format or STORE writes" {
     provide { Disk, NoWrites } {
         let s = open()
         for op in [23u16, 24, 25, 27] {
@@ -125,7 +125,7 @@ test "FILES requires opt-in and never exposes format, STORE or terrain writes" {
         }
         s.reset()
         assert s.command(1, "VOLUME TRANSFER", true).status == "ACCEPTED"
-        for op in [11u16, 13, 15, 21, 30, 33, 65535] {
+        for op in [21u16, 30, 33, 65535] {
             let _ = call(mut s, op, op.to_u32(), 0, 0, b"", .{ status: 1 })
         }
     }

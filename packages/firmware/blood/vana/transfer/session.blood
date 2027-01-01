@@ -1,10 +1,19 @@
 namespace vana.transfer
 
+priv enum Operation {
+    Idle,
+    File(vana.card.FileWriter),
+    Selected(vana.card.PackStatus),
+    Reading(vana.card.TerrainPack, Scan),
+    Writing(vana.card.TerrainWriter),
+    Verifying(vana.card.TerrainWriter, vana.card.PackVerifyScan),
+}
+
 /// One outstanding request. Keep the reply until USB accepts its last byte.
 pub struct Session {
     priv catalog: Option<vana.card.Catalog> = .None,
-    priv terrain: Terrain = .Closed,
-    priv upload: Upload = .ReadOnly,
+    priv operation: Operation = .Idle,
+    priv writable: bool = false,
     priv frame: Frame,
     priv last_id: u32 = 0,
     priv last_ms: u64 = 0,
@@ -37,7 +46,7 @@ pub fn Session.command(mut s: Session, now_ms: u64, text: str, writable: bool = 
         "VOLUME STATUS" => .{ data: "layout=volumes rides=${catalog.start}+${catalog.sectors}" },
         "VOLUME TRANSFER" => {
             s.catalog = .Some(move catalog)
-            if writable { s.upload = .Idle }
+            s.writable = writable
             s.last_ms = now_ms
             .{ status: "ACCEPTED", data: "" }
         },
@@ -47,8 +56,7 @@ pub fn Session.command(mut s: Session, now_ms: u64, text: str, writable: bool = 
 
 pub fn Session.reset(mut s: Session) {
     s.catalog = .None
-    s.terrain = .Closed
-    s.upload = .ReadOnly
+    s.revoke()
     s.frame.used = 0
     s.last_id = 0
     s.wake_hashes = 0
@@ -57,15 +65,24 @@ pub fn Session.reset(mut s: Session) {
     s.ending = false
 }
 
+priv fn Session.revoke(mut s: Session) {
+    s.operation = .Idle
+    s.writable = false
+}
+
+priv fn Session.busy(s: Session) -> bool {
+    s.end > 0 || s.operation is .Reading(_, _) || s.operation is .Verifying(_, _)
+}
+
 pub fn Session.expire(mut s: Session, now_ms: u64) {
     if !s.active() { return }
-    let limit: u64 = if s.end > 0 || s.terrain is .Reading(_, _) { 5000 } else { 30000 }
+    let limit: u64 = if s.busy() { 5000 } else { 30000 }
     if now_ms.saturating_sub(s.last_ms) >= limit { s.reset() }
     // After losing frame boundaries a late payload can contain another request.
     // Allow resync for reads, but require a new session to authorize writes.
     if s.frame.used > 0 && now_ms.saturating_sub(s.frame.since) >= 5000 {
         s.frame.used = 0
-        s.upload = .ReadOnly
+        s.revoke()
     }
 }
 
@@ -96,10 +113,10 @@ pub fn Session.push(mut s: Session, now_ms: u64, byte: u8) needs { vana.card.Blo
         s.reset()
         return
     }
-    if s.end > 0 || s.terrain is .Reading(_, _) { return }
+    if s.busy() { return }
     match receive(mut s.frame, now_ms, byte) {
         .More => return,
-        .BadHeader => { s.upload = .ReadOnly; return },
+        .BadHeader => { s.revoke(); return },
         .Complete => {},
     }
     s.last_ms = now_ms

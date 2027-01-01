@@ -1,0 +1,174 @@
+namespace vana.preferences
+
+/// Synchronous, durable NOR operations on the same reservation as Reader.
+/// Erase one sector. Program either the aligned 324-byte body at its base
+/// or the four-byte commit word at offset 20. Programming only clears bits.
+pub service Writer {
+    fn erase(offset: u32) fails { Error }
+    fn program(offset: u32, bytes: [u8]) fails { Error }
+}
+
+/// An absent field leaves its bytes alone. A wheel of zero restores
+/// automatic calibration. An explicit size selects a manual wheel.
+@derive(Copy)
+pub struct Changes {
+    pub brightness: Option<u8> = .None,
+    pub dim_secs: Option<u16> = .None,
+    pub dim_brightness: Option<u8> = .None,
+    pub day: Option<bool> = .None,
+    pub zone: Option<vana.clock.Zone> = .None,
+    pub auto_pause: Option<bool> = .None,
+    pub sounds: Option<bool> = .None,
+    pub wheel_mm: Option<u16> = .None,
+    pub ftp_watts: Option<u16> = .None,
+    pub lthr_bpm: Option<u16> = .None,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Save { Saved, Unchanged, Refused, Invalid, ReadError, Uncertain }
+
+@derive(Copy)
+priv enum State { Closed, Open(Sector, Sector), Uncertain }
+
+/// Keep one journal from open through every save. A failed mutation
+/// requires a fresh boot to determine which record survived.
+pub struct Journal { priv state: State = .Closed }
+
+pub fn Journal.new() -> Journal { .{} }
+
+@derive(Copy)
+priv struct Plan {
+    target: u32,
+    sequence: u32,
+    keep: Sector,
+    replace: Sector,
+}
+
+priv fn plan(a: Sector, b: Sector) -> Option<Plan> {
+    let second = prefer_second(a, b) || (a == .Blank && b != .Blank)
+    let target: u32 = if second { 0 } else { 4096 }
+    let keep = if second { b } else { a }
+    let replace = if second { a } else { b }
+    match (keep, replace) {
+        (.Blank, .Blank) => .Some(.{ target: 0, sequence: 1, keep, replace }),
+        (.Torn, .Blank) | (.Pending(1, _), .Blank) => .Some(.{ target, sequence: 2, keep, replace }),
+        (.Committed(seq, _, .Current), _) => {
+            let after = match replace {
+                .Blank => seq,
+                .Committed(other, _, .Current) | .Pending(other, _) if newer(seq, other) => seq,
+                // A cut commit may have read whole on a previous boot.
+                // Its successor must still outrank the retained record.
+                .Pending(other, _) if newer(other, seq) && newer(other.wrapping_add(1), seq) => other,
+                _ => return .None,
+            }
+            .Some(.{ target, sequence: after.wrapping_add(1), keep, replace })
+        },
+        _ => .None,
+    }
+}
+
+priv fn initialize(mut p: [u8]) {
+    std.slice.fill(mut p, 0)
+    let _ = std.slice.copy_bytes(mut p[..7], b"cycling")
+    p[7] = 10
+    p[8] = 100
+    p[9] = 30
+    p[11] = 10
+    p[201] = 27
+    // Rust Record::default with no sensors, five km laps and radar alerts.
+    p[202] = 16
+    p[203] = 215
+    p[205] = 185
+    p[208] = 3
+    p[209] = 5
+    p[218] = 1
+}
+
+priv fn patch(mut p: [u8], changes: Changes) -> bool {
+    if changes.brightness is .Some(v) { p[8] = v }
+    if changes.dim_secs is .Some(v) { std.bytes.store_u16_le_slice(mut p, 9, v) }
+    if changes.dim_brightness is .Some(v) { p[11] = v }
+    if changes.ftp_watts is .Some(v) { std.bytes.store_u16_le_slice(mut p, 203, v) }
+    if changes.lthr_bpm is .Some(v) { std.bytes.store_u16_le_slice(mut p, 205, v) }
+    let o = 202 + p[201].to_u64() - 21
+    if changes.auto_pause is .Some(v) { p[o] = (p[o] & 2) | (if v { 1 } else { 0 }) }
+    if changes.sounds is .Some(v) { p[o] = (p[o] & 1) | (if v { 2 } else { 0 }) }
+    if changes.day is .Some(v) { p[o + 11] = if v { 1 } else { 0 } }
+    if changes.zone is .Some(zone) {
+        match zone {
+            .Chile => {
+                p[o + 12] = 0
+                p[o + 13] = 0
+            },
+            .Fixed(quarters) => {
+                p[o + 12] = 1
+                p[o + 13] = (quarters.to_i16() & 255).to_u8()
+            },
+        }
+    }
+    if changes.wheel_mm is .Some(mm) {
+        std.bytes.store_u16_le_slice(mut p, o + 14, mm)
+        p[o + 16] = if mm == 0 { 0 } else { 1 }
+    }
+    decode(p).status == .Current
+}
+
+priv fn verify_page(base: u32, expected: [u8]) needs { Reader } fails { Error } {
+    let page: [u8; 512] = [0; 512]
+    Reader.read(base, mut page)?
+    if page[..] != expected { fail .Write }
+}
+
+priv fn publish(p: Plan, original: [u8], mut page: [u8]) needs { Reader, Writer } fails { Error } {
+    let word: [u8; 4] = [0; 4]
+    std.bytes.store_u32_le_slice(mut word, 0, COMMIT)
+    if p.keep is .Committed(_, _, _) {
+        // Stabilize a marginal commit before erasing the fallback.
+        Writer.program(4096 - p.target + 20, word)?
+        verify_page(4096 - p.target, original)?
+    }
+    Writer.erase(p.target)?
+    let blank: [u8; 512] = [255; 512]
+    verify_page(p.target, blank)?
+    if !erased_tail(p.target)? { fail .Write }
+    Writer.program(p.target, page[..324])?
+    verify_page(p.target, page)?
+    Writer.program(p.target + 20, word)?
+    std.bytes.store_u32_le_slice(mut page, 20, COMMIT)
+    verify_page(p.target, page)?
+}
+
+priv fn matches(base: u32, want: Sector, mut page: [u8]) -> bool needs { Reader } fails { Error } {
+    if sector(base, mut page)? != want { return false }
+    if want == .Blank { return true }
+    erased(page[322..]) && erased_tail(base)?
+}
+
+pub fn Journal.save(mut j: Journal, changes: Changes) -> Save needs { Reader, Writer } {
+    if j.state is .Uncertain { return .Uncertain }
+    let .Open(a, b) = j.state else { return .Refused }
+    let .Some(p) = plan(a, b) else { return .Refused }
+    let original: [u8; 512] = [0; 512]
+    let .Ok(target) = try matches(p.target, p.replace, mut original) else { return .ReadError }
+    let .Ok(source) = try matches(4096 - p.target, p.keep, mut original) else { return .ReadError }
+    if !target || !source { return .Refused }
+    let page: [u8; 512] = [255; 512]
+    if p.keep is .Committed(_, _, _) {
+        let _ = std.slice.copy_bytes(mut page[24..322], original[24..322])
+    } else { initialize(mut page[24..322]) }
+    if !patch(mut page[24..322], changes) { return .Invalid }
+    // Even an identical payload must supersede a newer, marginal commit.
+    if p.keep is .Committed(seq, _, _) && p.sequence == seq.wrapping_add(1)
+        && page[24..322] == original[24..322] { return .Unchanged }
+    std.bytes.store_u32_le_slice(mut page, 0, MAGIC)
+    std.bytes.store_u32_le_slice(mut page, 4, FORMAT)
+    std.bytes.store_u32_le_slice(mut page, 8, p.sequence)
+    std.bytes.store_u32_le_slice(mut page, 12, 298)
+    let seal = checksum(page, 322)
+    std.bytes.store_u32_le_slice(mut page, 16, seal)
+    j.state = .Uncertain
+    if (try publish(p, original, mut page)).is_err() { return .Uncertain }
+    let saved = Sector.Committed(p.sequence, seal, .Current)
+    j.state = if p.target == 0 { .Open(saved, p.keep) } else { .Open(p.keep, saved) }
+    .Saved
+}

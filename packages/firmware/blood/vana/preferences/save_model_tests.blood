@@ -1,0 +1,121 @@
+namespace vana.preferences
+
+@derive(Copy, Eq, Hash, Show)
+priv struct Cut { at: u32, fault: Fault }
+
+@derive(Copy, Eq, Hash)
+priv struct Trial {
+    source: Option<u32>,
+    cut: Option<Cut> = .None,
+}
+
+@derive(Copy, Eq)
+priv enum Mutation { None, LoseField, Retry }
+
+@derive(Copy)
+priv struct Protocol { mutation: Mutation = .None }
+
+impl verify.Named<Cut> for Protocol {
+    fn action_name(_m: Self, cut: Cut) -> str { "$cut" }
+}
+
+impl verify.Model<Trial, Cut> for Protocol {
+    fn init(_m: Self, mut out: Vec<Trial>) {
+        out.push(.{ source: .None })
+        out.push(.{ source: .Some(0) })
+        out.push(.{ source: .Some(4096) })
+    }
+
+    fn actions(_m: Self, trial: Trial, mut out: Vec<Cut>) {
+        if trial.cut.is_some() { return }
+        let last: u32 = if trial.source.is_some() { 4 } else { 3 }
+        out.push(.{ at: last, fault: .Clean })
+        for i in 1..=last.to_u64() {
+            let at = i.to_u32()
+            for fault in [Fault.Cancel, .Torn, .Lost, .Mismatch, .Read] {
+                out.push(.{ at, fault })
+            }
+            if at >= last - 1 { out.push(.{ at, fault: .Silent }) }
+        }
+    }
+
+    fn step(_m: Self, trial: Trial, cut: Cut) -> Option<Trial> {
+        .Some(.{ source: trial.source, cut: .Some(cut) })
+    }
+
+    fn check(m: Self, trial: Trial, mut broken: Vec<verify.FailureId>) {
+        let .Some(cut) = trial.cut else { return }
+        provide { Nor } {
+            if !(survives(trial.source, cut, m.mutation) ?? false) {
+                broken.push(verify.FailureId.invariant("settings", .Custom("unsafe save or recovery")))
+            }
+        }
+    }
+}
+
+priv fn survives(source: Option<u32>, cut: Cut, mutation: Mutation) -> bool
+    needs { Reader, Writer, Probe } fails { Error } {
+    let j = Journal.new()
+    let target: u32 = 0
+    let before: [u8; 512] = [0; 512]
+    if source is .Some(base) {
+        target = 4096 - base
+        Probe.seed(base, 0xffffffff, populated())
+        Probe.seed(target, 0xfffffffe, payload(DEFAULTS))
+        Reader.read(base, mut before)?
+    }
+    let old = j.open()
+    Probe.interrupt(cut.at, cut.fault)
+    let change = Changes { day: .Some(!old.day) }
+    let result = j.save(change)
+    Probe.interrupt(0, .Clean)
+    if Probe.writes() != cut.at { return false }
+    if cut.fault == .Clean {
+        if result != .Saved { return false }
+        if mutation == .LoseField && source.is_some() {
+            let damaged = populated()
+            damaged[202 + 16 + 11] = 0
+            damaged[202 + 16 + 1] = 0
+            Probe.seed(target, 0, damaged)
+        }
+    } else {
+        if result != .Uncertain { return false }
+        if mutation == .Retry { j = Journal.new() }
+        let _ = j.open()
+        if j.save(change) != .Uncertain || Probe.writes() != cut.at { return false }
+    }
+
+    let last: u32 = if source.is_some() { 4 } else { 3 }
+    let committed = cut.at == last && match cut.fault {
+        .Clean | .Lost | .Read | .Mismatch => true,
+        _ => false,
+    }
+    let page: [u8; 512] = [0; 512]
+    let reboot = load()
+    if source is .Some(base) {
+        Reader.read(base, mut page)?
+        if page != before { return false }
+        if !committed { return reboot == old }
+        Reader.read(target, mut page)?
+        before[24 + 202 + 16 + 11] = 0
+        return page[24..322] == before[24..322] && reboot.status == .Current && !reboot.day
+    }
+    if committed { return reboot == Settings { status: .Current, day: true } }
+    reboot.status == .Empty || reboot.status == .Interrupted
+}
+
+test "every save interruption on blank or alternating NOR recovers only old or durable data" {
+    let graph = verify.spec<Protocol, Trial, Cut>(Protocol {}).try_explore(.{ deadlock: false })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 67
+}
+
+test "the save model catches a lost lap setting and a retry after an uncertain result" {
+    for mutation in [Mutation.LoseField, .Retry] {
+        let model = Protocol { mutation }
+        let graph = verify.spec<Protocol, Trial, Cut>(model).try_explore(.{ deadlock: false })
+        let assert .Violated { witness: .Trace { steps, .. }, .. } = graph.verdict
+        assert steps.len() == 1
+        assert (steps[0].fault == .Clean) == (mutation == .LoseField)
+    }
+}

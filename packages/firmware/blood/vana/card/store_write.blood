@@ -92,13 +92,13 @@ priv fn open_store_job(boot: u32, rotate: bool, length: u64) -> Box<StoreJob> ne
         let at = extent.start + i.to_u32() * 64
         Blocks.read(at, mut headers[i])?
         let b = headers[i][..]
-        if zero(b) || std.slice.all(b, { c => c == 255 }) { continue }
-        if b[..13] != b"CYCLING-STORE" || !zero(b[13..16]) || !sealed(b) { fail .Corrupt }
+        if !sealed(b) { continue }
+        if b[..13] != b"CYCLING-STORE" || !zero(b[13..16]) { fail .Corrupt }
         let s = decode_store(b, extent, at)?
         if s.generation == 0 || s.generation == generation { fail .Corrupt }
         if generation != 0 {
             let a = headers[current][..]
-            if a[24..32] != b[24..32] || a[48..56] != b[48..56]
+            if a[48..56] != b[48..56]
                 || std.num.max(generation, s.generation) - std.num.min(generation, s.generation) != 1 {
                 fail .Corrupt
             }
@@ -108,16 +108,29 @@ priv fn open_store_job(boot: u32, rotate: bool, length: u64) -> Box<StoreJob> ne
     if generation == 0 { fail .Corrupt }
     let b = headers[current][..]
     let file = std.bytes.load_u32_le(b, 40)
+    let cursor = std.bytes.load_u32_le(b, 44)
     if generation > std.u64.MAX - 2 || file == std.u32.MAX { fail .Range }
-    let other = headers[1 - current][..]
-    if sealed(other) && std.bytes.load_u32_le(other, 40) > file { fail .Corrupt }
     let scan = decode_store(b, extent, extent.start + current.to_u32() * 64)?
+    // Rust formats A first, then alternates copies. With next_id 1 the
+    // directory and chain checks require an all-zero body before any write.
+    let fresh = file == 1 && cursor == 0 && current == (generation - 1) % 2
+        && scan.chunk_sectors == 512 && scan.chunks == std.num.min((extent.sectors - STORE_DATA) / 512, 5120)
+    let other = headers[1 - current][..]
+    if sealed(other) {
+        if std.bytes.load_u64_le(other, 24) == scan.id {
+            if std.bytes.load_u32_le(other, 40) > file { fail .Corrupt }
+        } else if !fresh { fail .Corrupt }
+    } else if !zero(other) && !std.slice.all(other, { c => c == 255 }) {
+        // Only the first format leaves arbitrary bytes in B. Reject damaged
+        // magic and the provisional header Rust writes with its magic cleared.
+        if !fresh || generation != 1 || resembles(other, b"CYCL") || resembles(other[8..], b"STOR")
+            || other[16..22] == b[16..22] { fail .Corrupt }
+    }
     let records = ((length - 1) / STORE_PAYLOAD.to_u64() + 1).to_u32()
     let count = (records - 1) / scan.chunk_sectors + 1
     if count > scan.chunks { fail .Range }
     let body = Vec.filled<u8>((DIRECTORY + scan.tables).to_u64() * 512, 0)
     let seen = Vec.filled<bool>(scan.chunks.to_u64(), false)
-    let cursor = std.bytes.load_u32_le(b, 44)
     Box.new(StoreJob {
         boot, rotate, extent, layout: t.generation, sectors: t.planned.to_u32(),
         scan: move scan, headers: move headers, current, body: move body, file, cursor, records,

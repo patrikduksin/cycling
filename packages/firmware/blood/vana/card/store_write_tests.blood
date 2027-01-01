@@ -18,22 +18,27 @@ priv fn stored_sector(id: u32, record: u32, data: [u8]) -> [u8; 512] {
 }
 
 priv fn seal_directory(mut disk: PackDiskState, base: u64) {
-    for k in 0..17 {
+    for k in 0..(DIRECTORY.to_u64() + disk.sectors[base][20].to_u64()) {
         let crc = std.hash.crc32(disk.sectors[base + 1 + k])
         std.bytes.store_u32_le_slice(mut disk.sectors[base], 64 + k * 4, crc)
     }
     reseal(mut disk.sectors[base])
 }
 
-// Two-sector chunks, allocation starts at 128 and wraps past occupied 129.
-priv fn trace_disk(full: bool, flip: bool = false) -> PackDiskState {
-    let disk = blank_disk(420)
-    let table = writer_table(TEST_STORE, 388, 420)
+priv fn store_disk(total: u32) -> PackDiskState {
+    let disk = blank_disk(total)
+    let table = writer_table(TEST_STORE, total - TEST_STORE, total)
     std.slice.fill(mut table[96..104], 0)
     let _ = std.slice.copy_bytes(mut table[96..], b"STORE")
     reseal(mut table)
     disk.sectors[0] = table
     disk.sectors[1] = table
+    disk
+}
+
+// Two-sector chunks, allocation starts at 128 and wraps past occupied 129.
+priv fn trace_disk(full: bool, flip: bool = false) -> PackDiskState {
+    let disk = store_disk(420)
     let base = TEST_STORE.to_u64()
     let h: [u8; 512] = [0; 512]
     let _ = std.slice.copy_bytes(mut h, b"CYCLING-STORE")
@@ -78,7 +83,7 @@ priv fn trace_contents(path: [u8]) -> Option<Vec<u8>> needs { Blocks } fails { E
     let r = StoreReader.open(s, path, 0, .None)
     let bytes: Vec<u8> = []
     let b: [u8; 486] = [0; 486]
-    for _ in 0..100 {
+    for _ in 0..600 {
         match r.step(s, mut b)? {
             .Record(n) => { for c in b[..n] { bytes.push(c) } },
             .More => {},
@@ -252,6 +257,98 @@ test "STORE a cut after writing data consumes the ID and a shorter retry sees no
         let assert .Ok(.Some(saved)) = try trace_contents(NEW_TRACE)
         assert saved.view_of() == b"x"
         assert PackDiskCtl.raw_read(TEST_DATA + 256) == stored_sector(122, 0, b"x")
+    }
+}
+
+priv fn fresh_store_disk(reformatted: bool) -> PackDiskState {
+    let disk = store_disk(TEST_DATA + 2 * 512)
+    let h: [u8; 512] = [0; 512]
+    let _ = std.slice.copy_bytes(mut h, b"CYCLING-STORE")
+    h[16] = 3
+    h[18] = 15
+    h[20] = 1
+    h[24] = 17
+    h[32] = if reformatted { 3 } else { 1 }
+    h[40] = 1
+    h[48] = 2
+    std.bytes.store_u32_le_slice(mut h, 52, 512)
+    disk.sectors[32] = h
+    seal_directory(mut disk, 32)
+    if reformatted {
+        h[24] = 16
+        h[32] = 2
+        h[40] = 2
+        disk.sectors[96] = h
+        disk.sectors[97][0] = 'x'
+        disk.sectors[97][40] = 1
+        disk.sectors[112][0] = 1
+        seal_directory(mut disk, 96)
+    } else {
+        for i in 96..113 { disk.sectors[i] = [0xa5; 512] }
+    }
+    disk
+}
+
+test "STORE only accepts stale bytes or a previous store beside a verified Rust format" {
+    for fault in 0..17 {
+        let disk = fresh_store_disk(fault >= 7)
+        match fault {
+            0 => disk.sectors[32][32] = 3,
+            1 => disk.sectors[32][40] = 2,
+            2 => disk.sectors[32][44] = 1,
+            3 => disk.sectors[32][48] = 1,
+            4 => disk.sectors[32][53] = 1,
+            5 => reseal(mut disk.sectors[96]),
+            6 => { let _ = std.slice.copy_bytes(mut disk.sectors[96], b"CYCLING-STORE") },
+            7 => disk.sectors[32][40] = 2,
+            8 => disk.sectors[32][44] = 1,
+            9 => disk.sectors[32][32] = 5,
+            10 => disk.sectors[32][24] = 16,
+            11 => disk.sectors[48][0] = 1,
+            12 => disk.sectors[97][1] ^= 1,
+            13 => { disk.sectors[96][16] = 4; reseal(mut disk.sectors[96]) },
+            14 => disk.sectors[96][508] ^= 1,
+            15 => { disk.sectors[96][48] = 1; reseal(mut disk.sectors[96]) },
+            _ => {
+                disk.sectors[32][32] = 4
+                disk.sectors[96][32] = 3
+                reseal(mut disk.sectors[96])
+            },
+        }
+        seal_directory(mut disk, 32)
+        provide { PackMem(move disk) } {
+            assert (try save_trace(b"trace")).is_err()
+            assert PackDiskCtl.writes() == 0
+        }
+    }
+}
+
+test "STORE first save cuts never restore a superseded store or expose a partial trace" {
+    let path = b"traces/000001-000001af.trace"
+    for reformatted in [false, true] {
+        let writes = provide { PackMem(fresh_store_disk(reformatted)) } {
+            let assert .Ok(_) = try save_trace(b"trace")
+            PackDiskCtl.writes()
+        }
+        for after in 0..writes.to_u64() {
+            for cut in [Cut.Cancel, .Torn, .LostReply] {
+                provide { PackMem(fresh_store_disk(reformatted)) } {
+                    PackDiskCtl.interrupt(after.to_u32(), cut)
+                    let assert .Err(.Io) = try save_trace(b"trace")
+                    let assert .Ok(.Some(s)) = try store_scan()
+                    assert s.id == 17
+                    if !zero(PackDiskCtl.raw_read(TEST_DATA)) {
+                        assert std.bytes.load_u32_le(PackDiskCtl.raw_read(s.base), 40) == 2
+                    }
+                    let assert .Ok(.None) = try trace_contents(b"x")
+                    let assert .Ok(saved) = try trace_contents(path)
+                    if cut == .LostReply && after + 1 == writes.to_u64() {
+                        let assert .Some(bytes) = saved
+                        assert bytes.view_of() == b"trace"
+                    } else { assert saved.is_none() }
+                }
+            }
+        }
     }
 }
 

@@ -4,7 +4,8 @@ use firmware_console::transfer::{self, HEADER, MAX_PAYLOAD, Request, op, status}
 use firmware_services::checksum::crc32;
 use firmware_services::le::{put_u16, put_u32, put_u64};
 use firmware_services::store::{self, Name};
-use firmware_services::{sealed, testing::Media, trace, volume};
+use firmware_services::testing::{Media, Tear};
+use firmware_services::{sealed, trace, volume};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
@@ -16,6 +17,9 @@ use std::{env, fs};
 use vana_domain::ride::bulk;
 
 const STORE_START: u64 = volume::TABLE + 96;
+// In a small STORE, the provisional header, directory and one table sector
+// precede the final sealed format header.
+const FORMAT_SEAL: u64 = store::DIR_SECTORS as u64 + 2;
 
 struct Card {
     media: Media,
@@ -52,17 +56,17 @@ impl Card {
         let mut rides = volume::open(&mut media, &volume::RIDES, &mut sector).unwrap();
         bulk::start(&mut rides, 0x1001, &mut sector).unwrap();
 
-        if size > 0 {
+        if size > 0 && chunk_sectors == store::CHUNK {
+            let mut vol = volume::open(&mut media, &volume::STORE, &mut sector).unwrap();
+            store::format(&mut vol, 0x2002, &mut sector).unwrap();
+        } else if size > 0 {
             // Format the same number of chunks on sparse media. Only the chunk
             // length differs for small images that force fragmentation.
             let mut store = Media::new(store::DATA + u64::from(chunks * store::CHUNK));
-            store::erase(&mut store, &mut sector).unwrap();
             store::format(&mut store, 0x2002, &mut sector).unwrap();
-            if chunk_sectors != store::CHUNK {
-                let header = store.written.get_mut(&0).unwrap();
-                put_u32(header, 52, chunk_sectors);
-                sealed::seal(header);
-            }
+            let header = store.written.get_mut(&0).unwrap();
+            put_u32(header, 52, chunk_sectors);
+            sealed::seal(header);
             for (index, bytes) in store.written {
                 media.set(STORE_START + index, bytes);
             }
@@ -142,7 +146,12 @@ impl Card {
     }
 
     fn round_trip(&mut self, id: u32, sequence: u32, victim: Option<u32>) {
-        let dir = env::temp_dir().join(format!("blood-store-{}-{id}", std::process::id()));
+        let before = self.mount().0;
+        let dir = env::temp_dir().join(format!(
+            "blood-store-{}-{id}-{}",
+            std::process::id(),
+            before.generation()
+        ));
         fs::create_dir(&dir).unwrap();
         if let Some(oldest) = victim {
             assert_eq!(
@@ -154,6 +163,9 @@ impl Card {
         let bytes = self
             .ride(&dir, victim.is_some())
             .expect("Blood STORE trace");
+        let after = self.mount().0;
+        assert_eq!(after.store_id(), before.store_id());
+        assert_eq!(after.generation(), before.generation() + 2);
         let (header, _) = trace::decode(&bytes).unwrap();
         let name = Name::new(&format!("traces/{sequence:06}-{:08x}.trace", header.boot)).unwrap();
         self.files.insert(id, (name, bytes));
@@ -250,6 +262,59 @@ impl Card {
         drop(wire);
         assert!(child.wait().unwrap().success());
     }
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
+fn blood_store_trace_on_first_rust_format_with_stale_second_copy() {
+    let mut card = Card::new(3, store::CHUNK);
+    let unused = STORE_START + store::COPY_B;
+    assert_eq!(card.media.get(unused), Media::stale(unused));
+    card.round_trip(1, 1, None);
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
+fn blood_store_trace_after_rust_reformat_on_either_copy() {
+    for files in 1..=2 {
+        let mut card = Card::new(3, store::CHUNK);
+        for id in 1..=files {
+            card.write(id, &format!("old/{id}"), vec![7; 53]);
+        }
+        let old = card.mount().0;
+        if files == 2 {
+            card.media.cut = Some((FORMAT_SEAL, Tear::New));
+        }
+        let (_, mut vol, mut sector) = card.mount();
+        let result = store::format(&mut vol, 0x3003, &mut sector);
+        assert_eq!(result.is_err(), files == 2);
+        card.media.reboot();
+        let new = card.mount().0;
+        assert_ne!(new.store_id(), old.store_id());
+        assert_eq!(new.generation(), old.generation() + 1);
+        card.files.clear();
+        card.round_trip(1, 1, None);
+    }
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
+fn blood_store_trace_refuses_an_unfinished_rust_reformat() {
+    let dir = env::temp_dir().join(format!("blood-store-cut-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    for tear in [Tear::Old, Tear::Prefix(2), Tear::Prefix(12)] {
+        let mut card = Card::new(3, store::CHUNK);
+        card.media.cut = Some((FORMAT_SEAL, tear));
+        let (old, mut vol, mut sector) = card.mount();
+        assert!(store::format(&mut vol, 0x3003, &mut sector).is_err());
+        card.media.reboot();
+        assert_eq!(card.mount().0, old);
+        assert_eq!(
+            card.ride(&dir, false).unwrap_err(),
+            "STORE trace: Error.Corrupt"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

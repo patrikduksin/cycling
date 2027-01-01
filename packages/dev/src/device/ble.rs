@@ -44,7 +44,7 @@ pub const USAGE: &str = "  ble-security STEP          refused | pair [--forget-f
                              --card offers a closed eMMC ride by id or the latest (default RAM)
   ble-sensor hr|csc          Advertise one temporary public HR (180D/2A37) or CSC (1816/2A5B)
                              test peripheral, connect the C606 over USB, send deterministic
-                             notifications, verify BLE SENSOR STATUS and SENSORS, and disconnect
+                             notifications, verify BLE SENSOR STATUS and RIDE STATUS, and disconnect
                              (--timeout S)";
 
 fn sync_service() -> Uuid {

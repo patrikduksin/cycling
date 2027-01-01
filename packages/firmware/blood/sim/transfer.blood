@@ -1,15 +1,23 @@
 namespace sim
 
-priv fn transfer_card() -> Vec<u8> {
+priv fn transfer_card() -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails { Bad, std.sys.IoError } {
     let image = training_card()
     let start = image.len() / 512
-    let size = PACK_DATA + 512
-    image.resize_u8((start + size) * 512, 0)
+    let name = if std.sys.Env.var("BLOOD_TEST_STORE") is .Some(path) {
+        let store = read_image(path, MAX_CARD_BYTES - image.len())?
+        if store.is_empty() || store.len() % 512 != 0 { fail Bad { reason: "expected whole STORE sectors" } }
+        image.push_bytes(store)
+        "STORE"
+    } else {
+        image.resize_u8((start + PACK_DATA + 512) * 512, 0)
+        "TERRAIN"
+    }
+    let size = image.len() / 512 - start
     for i in 0..2 {
         let table = image.slice_mut(i * 512, (i + 1) * 512)
         std.bytes.store_u16_le_slice(mut table, 18, 3)
         std.bytes.store_u64_le_slice(mut table, 32, start + size)
-        let _ = std.slice.copy_bytes(mut table[128..135], b"TERRAIN")
+        let _ = std.slice.copy_bytes(mut table[128..136], name)
         std.bytes.store_u64_le_slice(mut table, 144, start)
         std.bytes.store_u64_le_slice(mut table, 152, size)
         let crc = std.hash.crc32(table[..508])
@@ -18,9 +26,9 @@ priv fn transfer_card() -> Vec<u8> {
     image
 }
 
-priv fn transfer_test() needs { std.sys.Stdio } fails { Bad, std.sys.IoError } {
+priv fn transfer_test() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Bad, std.sys.IoError } {
     provide { CardImage } {
-        let card = transfer_card()
+        let card = transfer_card()?
         Image.swap(mut card)
         let session = vana.transfer.Session.new()
         let input = std.bytes.Bytes.new()

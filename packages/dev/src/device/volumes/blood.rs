@@ -4,7 +4,9 @@ use std::os::unix::net::UnixStream;
 use std::process::Command;
 use std::{env, fs};
 
+use device_api::bulk;
 use firmware_console::transfer::request;
+use firmware_services::store;
 
 use super::*;
 use crate::transfer::{self, HEADER, REPLY_SECONDS};
@@ -43,14 +45,21 @@ impl Link for &mut Blood {
     }
 }
 
-#[test]
-#[ignore = "packages/firmware/blood/check --reference"]
-fn volume_transfer() -> Result<()> {
+fn with_sim(store: Option<&[u8]>, exercise: impl FnOnce(Blood, &Path) -> Result<()>) -> Result<()> {
     let sim = env::var_os("BLOOD_SIM").expect("run packages/firmware/blood/check --reference");
+    let dir = env::temp_dir().join(format!("blood-volumes-{}", crate::nanos()));
+    fs::create_dir(&dir).unwrap();
+    let mut command = Command::new(sim);
+    command.env_remove("BLOOD_TEST_STORE");
+    if let Some(bytes) = store {
+        let path = dir.join("store.img");
+        fs::write(&path, bytes).unwrap();
+        command.env("BLOOD_TEST_STORE", path);
+    }
     let (wire, peer) = UnixStream::pair().unwrap();
     wire.set_read_timeout(Some(REPLY_SECONDS)).unwrap();
     wire.set_write_timeout(Some(REPLY_SECONDS)).unwrap();
-    let mut child = Command::new(sim)
+    let mut child = command
         .arg("--transfer-test")
         .stdin(OwnedFd::from(peer.try_clone().unwrap()))
         .stdout(OwnedFd::from(peer))
@@ -61,8 +70,6 @@ fn volume_transfer() -> Result<()> {
         interrupt_at: Some(VERIFY_SECTORS as u64),
         writes: vec![],
     };
-    let dir = env::temp_dir().join(format!("blood-volumes-{}", crate::nanos()));
-    fs::create_dir(&dir).unwrap();
     let result = exercise(link, &dir);
     fs::remove_dir_all(dir).unwrap();
     if result.is_err() {
@@ -72,6 +79,12 @@ fn volume_transfer() -> Result<()> {
     result?;
     assert!(status.success(), "Blood exited with {status}");
     Ok(())
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
+fn volume_transfer() -> Result<()> {
+    with_sim(None, exercise)
 }
 
 fn exercise(mut link: Blood, dir: &Path) -> Result<()> {
@@ -141,4 +154,81 @@ fn exercise(mut link: Blood, dir: &Path) -> Result<()> {
         Ok(())
     })?;
     Ok(())
+}
+
+struct StoreImage(Vec<store::Sector>);
+
+impl bulk::ReadWrite for StoreImage {
+    fn entropy(&mut self) -> u64 {
+        7
+    }
+
+    fn owned_info(&mut self) -> std::result::Result<bulk::OwnedInfo, bulk::Error> {
+        Ok(bulk::OwnedInfo {
+            start_sector: 0,
+            sectors: self.0.len() as u64,
+            sector_size: bulk::SECTOR_SIZE as u16,
+        })
+    }
+
+    fn owned_read(
+        &mut self,
+        sector: u64,
+        output: &mut [u8],
+    ) -> std::result::Result<(), bulk::Error> {
+        let run = bulk::sectors_mut(output)?;
+        run.copy_from_slice(&self.0[sector as usize..][..run.len()]);
+        Ok(())
+    }
+
+    fn owned_write(&mut self, sector: u64, input: &[u8]) -> std::result::Result<(), bulk::Error> {
+        let run = bulk::sectors(input)?;
+        self.0[sector as usize..][..run.len()].copy_from_slice(run);
+        Ok(())
+    }
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
+fn store_transfer() -> Result<()> {
+    let sectors = store::DATA + 3 * u64::from(store::CHUNK);
+    let mut image = StoreImage(vec![[0; SECTOR]; sectors as usize]);
+    let mut sector = [0; SECTOR];
+    let mut store = store::format(&mut image, 42, &mut sector).unwrap();
+    let name = store::Name::new("traces/000001-12345678.trace").unwrap();
+    let trace: Vec<_> = (0..19 * store::PAYLOAD + 37)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    let (first, tail) = trace.split_at(17 * store::PAYLOAD);
+    let mut file = store.create(&mut image, &name, None, &mut sector).unwrap();
+    file.append(&mut store, &mut image, first, &mut sector)
+        .unwrap();
+
+    // Reserve the middle chunk. Reopening the trace seals its short first chunk.
+    let other = store::Name::new("other").unwrap();
+    store.create(&mut image, &other, None, &mut sector).unwrap();
+    let mut file = store
+        .open_append(&mut image, &name, None, &mut sector)
+        .unwrap();
+    file.append(&mut store, &mut image, tail, &mut sector)
+        .unwrap();
+    file.sync(&mut store, &mut image, &mut sector).unwrap();
+
+    with_sim(Some(image.0.as_flattened()), |mut link, dir| {
+        let output = dir.join("download.trace");
+        transfer::with(&mut link, |session| {
+            let listed = store_list(session, TRACES)?;
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0]["name"], name.as_str());
+            assert_eq!(listed[0]["chunks"], 2);
+            let report = store_get(session, name.as_str(), &output)?;
+            assert_eq!(
+                report,
+                json!({"name": name.as_str(), "records": 20, "bytes": trace.len()})
+            );
+            assert_eq!(fs::read(output).unwrap(), trace);
+            Ok(())
+        })?;
+        Ok(())
+    })
 }

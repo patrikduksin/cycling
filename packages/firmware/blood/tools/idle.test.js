@@ -191,3 +191,29 @@ test('an uncertain settings write leaves the edit available on wake', () => {
 `, '--ride')
   expect(wake).toMatchObject({ standby: 'Awake', save: 'Uncertain', options: { brightness: 90, edited: true } })
 })
+
+test('finishing from the stats page returns to Ride with the Home standby controls', () => {
+  const [detail, home, prompt, sheet] = snapshots(`0 AUTO OFF
+0 ACT
+300 MOVE
+500 ACT
+650 DOWN 190 190
+720 DOWN 40 170
+730 UP
+750 SHOW
+800 ACT
+1000 ACT
+1200 MOVE
+1500 ACT
+2000 ACT
+2010 SHOW
+2400 BACK
+2450 SHOW
+2700 ACT
+2800 SHOW
+`, '--ride', '--card', '@empty')
+  expect(detail).toMatchObject({ phase: 'paused', page: 'detail' })
+  expect(home).toMatchObject({ phase: 'home', page: 'main', rides: 1 })
+  expect(labels(prompt)).toContain('Standby?')
+  expect(sheet).toMatchObject({ phase: 'home', standby: 'Sheet', rides: 1 })
+})

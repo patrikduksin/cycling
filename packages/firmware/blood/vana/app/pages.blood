@@ -103,7 +103,7 @@ priv fn settle_pages(mut app: App, before: vana.ride.Phase, mark: Option<vana.ri
         } else { .First }
     }
     if gesture == .Map { app.page = .Course }
-    if before == .Done && (app.page == .Climb || app.page == .Map) { app.page = .Main }
+    if before == .Done && app.summary().phase == .Home { app.page = .Main }
     let .Some(focus) = app.choice else { return }
     if mark == .Some(.Start) {
         let choice: vana.ui.Start = match gesture {

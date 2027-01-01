@@ -13,6 +13,8 @@ test "each packed glyph is reachable by its character code" {
         assert lookup_glyph(face, 0) == lookup_glyph(face, ' ')
     }
     assert measure_str(.Label, "·") == lookup_glyph(.Label, '^').advance
+    assert lookup_glyph(.Tag, '+').w == 8
+    assert measure_str(.Tag, "ID 65535.255 · ANT+") == 132
 }
 
 priv struct TextHit {

@@ -49,6 +49,24 @@ test "discovery only selects visible candidates" {
     assert sensor_hit(v, 20, 290) == .Some(.Back)
 }
 
+test "ANT+ IDs match the Rust C606 Nearby and detail text" {
+    let view = SensorView { page: .Ready, count: 1 }
+    view.rows[0] = .{ kind: .Power, number: 65535, transmission: .Some(255), bars: 4 }
+    let pixels: [u16; 3840] = [0; 3840]
+    provide { Text.Silent } {
+        // Nearby starts at (40, 77). The plus ends with 2/15 coverage on the card.
+        paint_sensors(view, false, 77, mut pixels[..])
+        assert pixels[8 * 240 + 186] == mix565(DARK.sub, DARK.card, 2)
+        // Rust sensor_facts rows 217..233, with odd and even text advances.
+        view.page = .Detail
+        paint_sensors(view, false, 141, mut pixels[..])
+        assert gallery_hash(pixels[..]) == 0xdc3e70b9dda58203
+        view.rows[0] = .{ kind: .Heart, number: 100 }
+        paint_sensors(view, false, 141, mut pixels[..])
+        assert gallery_hash(pixels[..]) == 0x634d3b765c9e0079
+    }
+}
+
 test "sensor numbers distinguish peers and survive forget confirmation" {
     let v = SensorView { count: 2 }
     v.rows[0] = SensorRow { kind: .Combined, number: 65535, transmission: .Some(255), twin: true, connected: true, state: .Live }

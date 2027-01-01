@@ -263,19 +263,12 @@ priv fn row_name(row: SensorRow, room: u32) -> FmtBuf {
     name
 }
 
-priv fn draw_sensor_id(row: SensorRow, x: u32, y: u32, center: bool, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+priv fn sensor_id(row: SensorRow) -> FmtBuf {
     let text = fmt_empty()
     push_literal(mut text, "ID ")
     push_literal(mut text, buf_to_str(sensor_number(row)))
     push_literal(mut text, " · ANT+")
-    let label = buf_to_str(text)
-    // The tag face has no plus sign. Its fallback advances by a space.
-    let before = measure_str(.Tag, label[..label.len() - 1])
-    let left = if center { (WIDTH - before - 10) / 2 } else { x }
-    draw_text_raw(band, mut pixels, .Tag, left, y, before + 10, .Left, theme.sub, label)
-    let plus = left + before + 1
-    fill_rect(band, mut pixels, plus, y + 6, plus + 8, y + 8, theme.sub)
-    fill_rect(band, mut pixels, plus + 3, y + 3, plus + 5, y + 11, theme.sub)
+    text
 }
 
 priv fn sensor_status(row: SensorRow, theme: Theme) -> (FmtBuf, u16) {
@@ -331,8 +324,8 @@ priv fn draw_sensor_row(row: SensorRow, box: SensorBox, short: bool, theme: Them
     let mid = top + box.height / 2
     symbol(glance_icon(row.kind), 15, mid, glance_kind_tone(row.kind, theme), band, mut pixels)
     if row.bars > 0 {
-        draw_text_raw(band, mut pixels, .Label, 44, top + 8, 148, .Left, theme.text, kind_name(row.kind))
-        draw_sensor_id(row, 44, top + 31, false, theme, band, mut pixels)
+        draw_text_raw(band, mut pixels, .Label, 40, top + 5, 150, .Left, theme.text, kind_name(row.kind))
+        draw_buf(band, mut pixels, .Note, 40, top + 25, 150, .Left, theme.sub, sensor_id(row))
         draw_signal(row.bars, mid, theme, band, mut pixels)
         return
     }
@@ -443,7 +436,7 @@ priv fn draw_sensor_detail(view: SensorView, theme: Theme, band: Band, mut pixel
             draw_text_raw(band, mut pixels, .Label, 8, 115, 224, .Center, theme.sub, maker)
         }
     }
-    draw_sensor_id(row, 0, 141, true, theme, band, mut pixels)
+    draw_buf(band, mut pixels, .Note, 0, 141, WIDTH - 1, .Center, theme.sub, sensor_id(row))
 }
 
 priv fn sensor_header(view: SensorView, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {

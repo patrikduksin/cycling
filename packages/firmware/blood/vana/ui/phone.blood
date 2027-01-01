@@ -110,7 +110,8 @@ priv fn forget_buttons(confirm: bool, theme: Theme, light: bool, band: Band, mut
     fill_rounded(band, mut pixels, 165, 313, 209, 327, 7, map_ink(DARK.bad, light))
 }
 
-// The Rust text tile centres the advance after reserving two spill columns.
+// Rust centres at (WIDTH - 2) / 2, then subtracts text_width / 2.
+// WIDTH - 1 gives the same rounding when draw_text_raw divides the difference.
 priv fn phone_line(face: Face, top: u32, ink: u16, text: str, band: Band, mut pixels: [u16]) needs { Text } {
     draw_text_raw(band, mut pixels, face, 0, top, WIDTH - 1, .Center, ink, text)
 }

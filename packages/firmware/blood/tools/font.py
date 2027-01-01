@@ -11,7 +11,7 @@ SRC = ROOT / "packages/firmware/shell/src/rendering/font/faces.rs"
 OUT = ROOT / "packages/firmware/blood/vana/ui/font_data.blood"
 
 FACES = [
-    ("TAG",       " !%-./0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ^"),
+    ("TAG",       " !%+-./0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ^"),
     ("LABEL",     "".join(map(chr, range(32, 127)))),
     ("HEADING",   " !%'-./0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ^abcdefghijklmnopqrstuvwxyz"),
     ("DIGITS_26", " -./0123456789:%"),
@@ -21,7 +21,7 @@ FACES = [
     ("DIGITS_19", " -.%0123456789km"),
     ("DIGITS_22", " %"),
     ("DIGITS_34", " -.0123456789"),
-    ("NOTE",      " '0123456789:?ADEFGHIMNOPRSTVXacdefghiklnoprstuwy"),
+    ("NOTE",      " '+.0123456789:?ADEFGHIMNOPRSTVX^acdefghiklnoprstuwy"),
     ("LARGE",     " -%0123456789"),
     ("SIGN_50",   " .0123456789"),
     ("SIGN_32",   " .0123456789"),

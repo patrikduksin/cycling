@@ -74,3 +74,27 @@ test "the manifest assigns USB and physical roles including the emergency hold" 
     }
     assert app.companion(10000, .Button { id: 2, code: 4 }) is .Restart
 }
+
+test "a live GPS fix reaches this pass and only an empty ring ends the discard after reopen" {
+    let line: [u8] = b"$GNRMC,123519.00,A,4807.038,N,01131.000,E,022.4,084.4,230394,,,A*4C\r\n"
+    let n = line.len().to_i32()
+    let link = vana.companion.Link.new(0)
+    let app = vana.app.App.empty()
+    let rx = GpsRx { discard: true }
+    provide { vana.app.Ram(16), vana.app.Storage.Ram } {
+        for _ in 0..5 { assert receive_gps(mut rx, mut app, mut link, 900, line, n) }
+        assert !receive_gps(mut rx, mut app, mut link, 910, line, -8)
+        assert receive_gps(mut rx, mut app, mut link, 920, line, n)
+        assert app.sentences() == 0
+        assert !receive_gps(mut rx, mut app, mut link, 930, line, 0)
+        assert receive_gps(mut rx, mut app, mut link, 1000, line, n)
+        let _ = app.pass(1000, .Tick)?
+        assert app.sentences() == 1
+        assert app.motion() == .Measured(.Gps, 11523)
+        assert rx.bytes == 7 * line.len()
+        assert !receive_gps(mut rx, mut app, mut link, 1001, line, -16)
+        assert rx.flags == 24 && rx.loss == 2 && app.motion() == .Lost
+        assert !receive_gps(mut rx, mut app, mut link, 1002, line, n + 1)
+        assert rx.loss == 3 && app.sentences() == 1
+    }
+}

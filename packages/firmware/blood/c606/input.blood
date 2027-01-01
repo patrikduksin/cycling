@@ -42,10 +42,32 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Sto
     device.cues.observe(device.app, mut device.link.sound, at)
     if device.link.poll(at, drained && device.app.standby() == .Awake) is .Some(command) {
         let sent = Board.command(command) == 1
-        if device.link.gnss_boundary() { device.discard_gps = true }
+        if device.link.gnss_boundary() { device.gps.discard = true }
         device.app.gnss_submitted(mut device.link, uptime_us() / 1000, sent)
     }
     device.app.reconcile(mut device.link)
+}
+
+priv struct GpsRx {
+    bytes: u64 = 0,
+    loss: u32 = 0,
+    flags: u32 = 0,
+    discard: bool = false,
+}
+
+priv fn receive_gps(mut rx: GpsRx, mut app: vana.app.App, mut link: vana.companion.Link,
+                      now: u64, buf: [u8], n: i32) -> bool {
+    if n < 0 || n.to_u64() > buf.len() {
+        rx.loss = rx.loss.saturating_add(1)
+        if !app.replaying(now) { app.gps_loss() }
+        if n < 0 { rx.flags |= (-n.to_i64()).to_u32() }
+        return false
+    }
+    // A stream change only takes effect after the old ring drains.
+    if n == 0 { rx.discard = false; return false }
+    rx.bytes = rx.bytes.saturating_add(n.to_u64())
+    if !rx.discard { let _ = app.gnss_uart(mut link, now, buf[..n.to_u64()]) }
+    true
 }
 
 @inline(never)
@@ -55,21 +77,7 @@ priv fn pump_sensors(mut device: Device, now: u64) needs { Board, TouchBus, vana
         let bytes: [u8; 1024] = [0; 1024]
         for _ in 0..4 {
             let n = Board.gps(mut bytes)
-            if n < 0 || n.to_u64() > bytes.len() {
-                device.gps_loss = device.gps_loss.saturating_add(1)
-                if !device.app.replaying(now) { device.app.gps_loss() }
-                if n < 0 { device.gps_flags |= (-n).to_u32() }
-                break
-            }
-            if n == 0 {
-                device.discard_gps = false
-                break
-            }
-            device.gps_bytes = device.gps_bytes.saturating_add(n.to_u64())
-            // The ring can still contain complete sentences from before the write.
-            if !device.discard_gps {
-                let _ = device.app.gnss_uart(mut device.link, uptime_us() / 1000, bytes[..n.to_u64()])
-            }
+            if !receive_gps(mut device.gps, mut device.app, mut device.link, now, bytes, n) { break }
         }
     }
     if poll_touch(mut device.touch, now) is .Some(contact) {

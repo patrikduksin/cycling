@@ -2,6 +2,7 @@
 
 #include "driver/i2c_master.h"
 #include "driver/uart.h"
+#include "hal/uart_ll.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 
@@ -58,6 +59,16 @@ uint32_t board_serial_open(void)
 {
     bool companion = serial_open(UART_NUM_2, 115200, 41, 42, &companion_events);
     bool gps = serial_open(UART_NUM_0, 921600, 0, UART_PIN_NO_CHANGE, &gps_events);
+    // The receiver holds RX low while starting. A burst of break events can
+    // fill the queue before the first sentence. Keep framing and FIFO faults.
+    if (gps && (uart_disable_intr_mask(UART_NUM_0, UART_INTR_BRK_DET) != ESP_OK ||
+                uart_enable_intr_mask(UART_NUM_0, UART_INTR_FRAM_ERR) != ESP_OK ||
+                uart_set_rx_full_threshold(UART_NUM_0, 64) != ESP_OK ||
+                uart_set_rx_timeout(UART_NUM_0, 32) != ESP_OK)) {
+        uart_driver_delete(UART_NUM_0);
+        gps_events = NULL;
+        gps = false;
+    }
     return (companion ? 1 : 0) | (gps ? 2 : 0);
 }
 

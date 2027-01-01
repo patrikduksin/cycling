@@ -255,7 +255,7 @@ priv fn report(device: Device, now: u64, text: str) -> vana.console.Reply needs 
             let state = device.link.status()
             .{ data: "ports=${device.ports} power=${state.power} gnss=${state.gnss} retries=${state.retries} loss=${device.rx_loss} bytes=${device.rx_bytes} battery=${device.app.battery()}" }
         },
-        "GPS" => .{ data: "bytes=${device.gps_bytes} accepted=${device.app.sentences()} loss=${device.gps_loss} flags=${device.gps_flags} replay=${device.app.replaying(now)} source=${vana.app.motion_name(device.app.motion())}" },
+        "GPS" => .{ data: "bytes=${device.gps.bytes} accepted=${device.app.sentences()} loss=${device.gps.loss} flags=${device.gps.flags} replay=${device.app.replaying(now)} source=${vana.app.motion_name(device.app.motion())}" },
         "TERRAIN STATUS" => .{ data: std.json.encode(device.app.terrain_report()) },
         "MAP STATUS" => .{ data: std.json.encode(device.app.map_report()) },
         "TOUCH" => .{ data: touch_status(device.touch) },

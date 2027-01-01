@@ -172,7 +172,10 @@ from the UART must arrive within 5 s to confirm the reopen. Retry
 successful write measures electrical power.
 
 `GPS` reports UART bytes, loss, flags, accepted sentences, replay and motion
-source. Quote the whole command to preserve the dollar sign and checksum.
+source. UART0 ignores break events at startup and when the receiver reopens.
+Loss still invalidates the live fix on a full event queue or a framing,
+buffer or FIFO error. Live sentences use the current application pass time.
+Quote the whole command to preserve the dollar sign and checksum.
 
 ```sh
 cargo dev terminal 'VANA NMEA $GNRMC,120000.00,A,3322.033980,S,07029.967780,W,012.0,084.4,010127,,,A*48'

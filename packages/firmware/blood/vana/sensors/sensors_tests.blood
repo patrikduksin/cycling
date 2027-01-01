@@ -34,6 +34,31 @@ test "only a valid dated RMC can supply a clock and UART loss breaks a partial s
     assert s.motion(105) == .Lost && s.sentences() == 3
 }
 
+test "replay takes a fresh GPS baseline and returns the stream without splicing serial input" {
+    let s = Sensors.new()
+    let rmc: [u8] = "$$GNRMC,123519.00,A,4807.038,N,01131.000,E,022.4,084.4,230394,,,A*4C"
+    sentence(mut s, 0, "GNRMC,123519.00,A,4807.038,N,01131.000,E,022.4,084.4,290228,,,A")
+    let observed = s.utc()
+    assert !s.inject(50, rmc[1..]) && !s.replaying(50)
+    assert s.utc() == observed
+    s.feed(60, rmc[..10])
+    assert s.inject(100, rmc) && s.replaying(100)
+    assert s.utc() != observed
+    sentence(mut s, 600, "GNRMC,123520,V,,,,,,,230394")
+    assert !s.inject(1800, rmc[..rmc.len() - 1])
+    assert s.replaying(2100) && !s.replaying(2101)
+    assert s.motion(2100) == .Measured(.Gps, 11523) && s.sentences() == 2
+    s.feed(2101, rmc[10..])
+    s.feed(2102, "\r")
+    assert s.utc().is_none() && s.sentences() == 2
+    sentence(mut s, 2103, "GNRMC,123519.00,A,4807.038,N,01131.000,E,022.4,084.4,290228,,,A")
+    assert s.motion(2103) == .Measured(.Gps, 11523) && s.sentences() == 3
+    assert s.inject(2200, rmc) && s.inject(3200, rmc)
+    assert s.replaying(5200)
+    s.gps_loss()
+    assert !s.replaying(5200) && s.motion(5200) == .Lost
+}
+
 test "a checksummed RMC survives every chunk boundary and expires from arrival" {
     let bytes: [u8] = "$$GNRMC,123519.00,A,4807.038,N,01131.000,E,022.4,084.4,230394,,,A*4C\r"
     for split in 0..bytes.len() {

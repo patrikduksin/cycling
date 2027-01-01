@@ -160,6 +160,19 @@ pub fn App.power(app: App) -> Option<u16> {
 pub fn App.nmea(mut app: App, now: u64, bytes: [u8]) {
     let previous = app.sensors.utc()
     app.sensors.feed(now, bytes)
+    gnss_time(mut app, previous)
+}
+
+pub fn App.inject_nmea(mut app: App, now: u64, line: [u8]) -> bool {
+    let previous = app.sensors.utc()
+    if !app.sensors.inject(now, line) { return false }
+    gnss_time(mut app, previous)
+    true
+}
+
+pub fn App.replaying(app: App, now: u64) -> bool { app.sensors.replaying(now) }
+
+priv fn gnss_time(mut app: App, previous: Option<(u64, u64)>) {
     let received = app.sensors.utc()
     if previous != received && received is .Some((at, utc)) { set_clock(mut app, at, utc, .Gnss) }
 }

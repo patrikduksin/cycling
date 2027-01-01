@@ -52,7 +52,7 @@ priv fn pump_sensors(mut device: Device, now: u64) needs { Board, TouchBus, vana
             let n = Board.gps(mut bytes)
             if n < 0 || n.to_u64() > bytes.len() {
                 device.gps_loss = device.gps_loss.saturating_add(1)
-                device.app.gps_loss()
+                if !device.app.replaying(now) { device.app.gps_loss() }
                 if n < 0 { device.gps_flags |= (-n).to_u32() }
                 break
             }

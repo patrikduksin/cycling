@@ -214,7 +214,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
             .{ data: "ports=${device.ports} power=${state.power} gnss=${state.gnss} retries=${state.retries} loss=${device.rx_loss} bytes=${device.rx_bytes} battery=${device.app.battery()}" }
         },
         _ if std.text.starts_with(text, "ANT ") => device.app.ant_command(mut device.link, text, now),
-        "GPS" => .{ data: "bytes=${device.gps_bytes} accepted=${device.app.sentences()} loss=${device.gps_loss} flags=${device.gps_flags} source=${vana.app.motion_name(device.app.motion())}" },
+        "GPS" => .{ data: "bytes=${device.gps_bytes} accepted=${device.app.sentences()} loss=${device.gps_loss} flags=${device.gps_flags} replay=${device.app.replaying(now)} source=${vana.app.motion_name(device.app.motion())}" },
         "TERRAIN STATUS" => .{ data: std.json.encode(device.app.terrain_report()) },
         "MAP STATUS" => .{ data: std.json.encode(device.app.map_report()) },
         "TOUCH" => .{ data: touch_status(device.touch) },
@@ -259,9 +259,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
             if device.phone.active() { return .{ status: "BUSY", data: "phone active" } }
             let payload = std.text.strip_prefix(text, "VANA ") ?? ""
             if (try std.text.strip_prefix(payload, "NMEA ")) is .Ok(sentence) {
-                let before = device.app.sentences()
-                device.app.nmea(now, "$sentence\n")
-                if device.app.sentences() == before { return .{ status: "INVALID", data: "bad NMEA sentence" } }
+                if !device.app.inject_nmea(now, sentence) { return .{ status: "INVALID", data: "bad NMEA sentence" } }
                 drive(mut device, now, .Tick)
                 return .{ data: ride_info(device.app) }
             }

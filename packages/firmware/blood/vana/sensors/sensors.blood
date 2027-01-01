@@ -23,11 +23,14 @@ pub struct Sensors {
     priv ble: Ble = Ble {},
     priv ground: Reading = Reading {},
     priv sentences: u64 = 0,
+    priv replay_at: Option<u64> = .None,
 }
 
 pub fn Sensors.new() -> Sensors { Sensors {} }
 
 pub fn Sensors.feed(mut s: Sensors, now_ms: u64, bytes: [u8]) {
+    if s.replaying(now_ms) { return }
+    if s.replay_at.is_some() { s.gps_loss() }
     for byte in bytes {
         if byte == '$' {
             s.len = 0
@@ -52,9 +55,35 @@ pub fn Sensors.feed(mut s: Sensors, now_ms: u64, bytes: [u8]) {
 pub fn Sensors.sentences(s: Sensors) -> u64 { s.sentences }
 pub fn Sensors.utc(s: Sensors) -> Option<(u64, u64)> { s.gps.utc }
 
+pub fn Sensors.replaying(s: Sensors, now: u64) -> bool {
+    s.replay_at is .Some(at) && gps_fresh(at, now)
+}
+
+/// A checked replay owns the receiver until its last sentence goes stale.
+pub fn Sensors.inject(mut s: Sensors, now: u64, line: [u8]) -> bool {
+    if line.len() == 0 || line.len() > s.line.len() || line[0] != '$' { return false }
+    for byte in line[1..] {
+        if byte == '$' || byte < 32 || byte > 126 { return false }
+    }
+    if s.replaying(now) {
+        if !decode(mut s.gps, now, line) { return false }
+    } else {
+        let fresh = Gps {}
+        if !decode(mut fresh, now, line) { return false }
+        interrupt(mut s.learner)
+        s.gps = move fresh
+    }
+    s.len = 0
+    s.sentences = s.sentences.saturating_add(1)
+    s.ground = reading(s.gps)
+    s.replay_at = .Some(now)
+    true
+}
+
 pub fn Sensors.gps_loss(mut s: Sensors) {
     interrupt(mut s.learner)
     s.len = 0
+    s.replay_at = .None
     s.gps = Gps {}
     s.ground = Reading {}
 }

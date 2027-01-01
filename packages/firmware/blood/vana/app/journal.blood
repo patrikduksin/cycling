@@ -138,7 +138,8 @@ priv fn append(mut j: Journal, mark: vana.ride.Mark, summary: vana.ride.Summary,
 
 @inline(never)
 priv fn commit(mut j: Journal, mark: Option<vana.ride.Mark>, summary: vana.ride.Summary,
-               sample: vana.record.Sample, splits: [vana.record.Lap]) -> Append needs { Storage } fails { MediaError } {
+               sample: vana.record.Sample, splits: [vana.record.Lap], defer_pause: bool = false) -> Append
+    needs { Storage } fails { MediaError } {
     if j.uncertain { fail .Uncertain }
     if mark == .Some(.Start) { admit(mut j) }
     if j.truncated && splits.len() != 0 { return .NoRoomForSplit }
@@ -151,7 +152,7 @@ priv fn commit(mut j: Journal, mark: Option<vana.ride.Mark>, summary: vana.ride.
         if !writer.mark_lap(split) { fail .Invalid }
     }
     let writes = if mark is .Some(change) && change != .Lap {
-        writer.push(change, summary, sample) ?? fail .Invalid
+        writer.push(change, summary, sample, defer_pause) ?? fail .Invalid
     } else { vana.record.Writes {} }
     let needed = writes.count + writer.reserve()
     if mark == .Some(.Start) && (j.on_card() || on_nor(j)) { needed = std.num.max(needed, START_SLOTS) }

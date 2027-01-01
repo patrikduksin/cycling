@@ -108,6 +108,9 @@ impl verify.Model<Starts, Lap> for Drain {
             if !drains(m, starts, buffered, .Pause) || !drains(m, starts, buffered, .Finish) {
                 broken.push(verify.FailureId.invariant("laps", .Custom("wrong drain with $buffered samples")))
             }
+            if buffered > 0 && (!late_laps(starts, buffered, .Pause) || !late_laps(starts, buffered, .Resume)) {
+                broken.push(verify.FailureId.invariant("pause", .Custom("wrong lap order after flushing $buffered samples")))
+            }
         }
     }
 }
@@ -147,6 +150,40 @@ priv fn drains(m: Drain, starts: Starts, buffered: u64, stop: vana.ride.Mark) ->
         }
     }
     false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn late_laps(starts: Starts, buffered: u64, change: vana.ride.Mark) -> bool {
+    let w = Writer.new(1)
+    if w.push(.Start, .{}, .{}).is_none() { return false }
+    for i in 0..buffered {
+        if w.push(.Sample, .{ active_ms: i }, .{}).is_none() { return false }
+    }
+    let .Some(flush) = w.push(.Pause, .{ active_ms: 10 }, .{}, true) else { return false }
+    let .Some(batch) = flush.entries[0] else { return false }
+    if flush.count != 1 || batch.kind != .Samples || batch.count.to_u64() != buffered || w.reserve() != 2 { return false }
+    for lap in starts.laps[..starts.count] { if !w.mark_lap(lap) { return false } }
+    let reserved = w.reserve()
+    let .Some(writes) = w.push(change, .{ active_ms: 10 }, .{}) else { return false }
+    let events = if change == .Resume { 2u32 } else { 1u32 }
+    if writes.count + 2 != reserved + events || w.reserve() != events { return false }
+    let count = std.num.min(4u64, starts.count)
+    if count > 0 {
+        let .Some(laps) = writes.entries[0] else { return false }
+        if laps.kind != .Samples || laps.count.to_u64() != count { return false }
+        for i in 0..count {
+            let lap = starts.laps[if i + 1 == count { starts.count - 1 } else { i }]
+            if laps.samples[i].lap != .Some(lap) || laps.samples[i].active_ms != 10 { return false }
+        }
+    }
+    let index = if count == 0 { 0u64 } else { 1u64 }
+    let .Some(pause) = writes.entries[index] else { return false }
+    if pause.kind != .Pause || pause.active_ms != 10 { return false }
+    if change == .Resume {
+        let .Some(resume) = writes.entries[index + 1] else { return false }
+        if resume.kind != .Resume || resume.active_ms != 10 { return false }
+    }
+    writes.count.to_u64() == index + events.to_u64()
 }
 
 test "pause and finish keep the first three starts and the newest within the stop reserve" {

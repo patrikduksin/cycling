@@ -47,13 +47,17 @@ priv fn train(mut app: App, mut next: vana.ride.Ride, mark: Option<vana.ride.Mar
     result
 }
 
-priv fn record(mut app: App, mut next: vana.ride.Ride, mark: Option<vana.ride.Mark>,
+priv fn record(mut app: App, mut next: vana.ride.Ride, action: Option<vana.ride.Mark>,
                elevation: Elevation, interval: Option<OdometerStep>) -> Append
     needs { Storage } fails { MediaError } {
+    let pausing = app.journal.writer.pausing()
+    let mark: Option<vana.ride.Mark> = if pausing && action.is_none() { .Some(.Pause) } else { action }
     let sample = match mark {
         .Some(.Sample) | .Some(.Pause) | .Some(.Finish) => sample_now(app, elevation),
+        .Some(.Resume) if pausing => sample_now(app, elevation),
         _ => vana.record.Sample {},
     }
+    if pausing { sample.speed_mm_s = app.ride.stop_speed() }
     let workout = app.training.loaded() && !skips_today(app)
     if next.summary().phase != .Home && next.summary().phase != .Done {
         let fix = app.sensors.timed_position(app.last_ms)
@@ -72,6 +76,11 @@ priv fn record(mut app: App, mut next: vana.ride.Ride, mark: Option<vana.ride.Ma
     }
     if workout && (interval.is_some() || mark == .Some(.Lap)) {
         return train(mut app, mut next, mark, sample, interval)?
+    }
+    // Rust flushes the batch first. The next pass can still close a workout
+    // step at the frozen active time, before the pause event reaches storage.
+    if workout && !app.training.done() && elevation.draining {
+        return commit(mut app.journal, mark, next.summary(), sample, [], true)?
     }
     if !workout && (mark == .Some(.Sample) || mark == .Some(.Pause)) && app.auto_lap is .Every(km) {
         let candidate = next.clone()

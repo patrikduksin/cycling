@@ -13,7 +13,7 @@ priv fn Writes.add(mut writes: Writes, move entry: Entry) {
 }
 
 @derive(Copy, Eq)
-priv enum State { Ready, Running, Interrupted, Paused, Closed }
+priv enum State { Ready, Running, Pausing, Interrupted, Paused, Closed }
 
 pub struct Writer {
     priv state: State = .Ready,
@@ -29,6 +29,8 @@ pub fn Writer.new(ride_id: u32) -> Writer {
 
 /// The same key and first dated sample used by the ride summary.
 pub fn Writer.identity(w: Writer) -> (u32, Option<u64>) { (w.batch.ride_id, w.first_utc) }
+
+pub fn Writer.pausing(w: Writer) -> bool { w.state == .Pausing }
 
 /// Like Ride.recover, require an explicit resume after a power cut.
 pub fn Writer.from_recovery(recovery: Recovery) -> Writer {
@@ -56,7 +58,7 @@ pub fn Writer.flush(mut w: Writer) -> Option<Entry> {
 /// Queue on the candidate writer before servicing its next sample. When full,
 /// preserve the oldest three starts and replace the fourth with the newest.
 pub fn Writer.mark_lap(mut w: Writer, lap: Lap) -> bool {
-    if (w.state != .Running && w.state != .Paused) || lap == .Ride { return false }
+    if (w.state != .Running && !w.pausing() && w.state != .Paused) || lap == .Ride { return false }
     if w.pending < 4 { w.pending += 1 }
     w.starts[w.pending.to_u64() - 1] = lap
     true
@@ -71,7 +73,7 @@ pub fn Writer.reserve(w: Writer) -> u32 {
     match w.state {
         .Ready | .Closed => 0,
         .Paused | .Interrupted => 1,
-        .Running => {
+        .Running | .Pausing => {
             let marks = if w.stop_sample() == .Take { w.pending } else { 0u8 }
             2 + (w.batch.count + marks + 3).to_u32() / 4
         },
@@ -102,12 +104,13 @@ priv fn event(mut w: Writer, mut writes: Writes, kind: Kind, active_ms: u64) {
 }
 
 /// A lap has no event slot. Its first stored sample carries the mark.
-pub fn Writer.push(mut w: Writer, mark: vana.ride.Mark, summary: vana.ride.Summary, sample: Sample) -> Option<Writes> {
+pub fn Writer.push(mut w: Writer, mark: vana.ride.Mark, summary: vana.ride.Summary, sample: Sample,
+                   defer_pause: bool = false) -> Option<Writes> {
     let active_ms = summary.active_ms
     let writes = Writes {}
     if w.batch.ride_id == 0 || active_ms < w.batch.active_ms { return .None }
     let stopped = w.state == .Paused || w.state == .Interrupted
-    if stopped && active_ms != w.batch.active_ms { return .None }
+    if (stopped || w.pausing()) && active_ms != w.batch.active_ms { return .None }
     let (kind, state): (Kind, State) = match mark {
         .Start if w.state == .Ready => (.Start, .Running),
         .Lap => {
@@ -119,18 +122,23 @@ pub fn Writer.push(mut w: Writer, mark: vana.ride.Mark, summary: vana.ride.Summa
             take(mut w, mut writes, active_ms, sample)
             return .Some(writes)
         },
-        .Pause if w.state == .Running => (.Pause, .Paused),
-        .Resume if stopped => (.Resume, .Running),
+        .Pause if w.state == .Running || w.pausing() => (.Pause, .Paused),
+        .Resume if stopped || w.pausing() => (.Resume, .Running),
         .Finish if w.state == .Running || stopped => (.Finish, .Closed),
         _ => return .None,
     }
-    if !stopped && (kind == .Pause || kind == .Finish) && w.stop_sample() == .Take {
+    if !stopped && w.stop_sample() == .Take {
         if !valid(sample) { return .None }
         while w.pending > 0 { take(mut w, mut writes, active_ms, sample) }
     }
     if kind == .Finish { w.pending = 0 }
     if w.flush() is .Some(batch) { writes.add(move batch) }
-    if w.state == .Interrupted && kind == .Resume { event(mut w, mut writes, .Pause, active_ms) }
+    if defer_pause && kind == .Pause && w.state == .Running {
+        w.batch.active_ms = active_ms
+        w.state = .Pausing
+        return .Some(writes)
+    }
+    if (w.state == .Interrupted || w.pausing()) && kind == .Resume { event(mut w, mut writes, .Pause, active_ms) }
     event(mut w, mut writes, kind, active_ms)
     w.state = state
     .Some(writes)

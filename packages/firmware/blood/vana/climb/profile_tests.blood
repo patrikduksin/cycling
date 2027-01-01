@@ -1,0 +1,68 @@
+namespace vana.climb
+
+test "a long climb keeps all its gain but only the last 200 samples" {
+    let c = Climbs.new()
+    for i in 1..=10000 { c.add(1000, 5000, .Some(i.to_i32() * 5)) }
+    let p = c.profile(std.u64.MAX, c.climbing())
+    assert p.len == 200 && p.high_dm - p.low_dm == 3980
+    assert p.length_mm == 49_995_000 && p.average_tenths == .Some(99)
+    assert p.steepest_tenths == .Some(100) && c.vam_m_h() == .Some(1800)
+    let band: Option<Steepness> = .None
+    for i in 0..480 {
+        let col = c.column(p, i, 480, band)
+        assert col.steepness == .Hard
+        assert col.altitude_dm - p.low_dm == (3980 * i / 479).to_i32()
+        band = .Some(col.steepness)
+    }
+    assert c.profile(1_000_000, .None).len == 0
+    let flat = c.profile(std.u64.MAX, .None)
+    assert flat.len == 101 && flat.average_tenths == .Some(100) && flat.length_mm == 2_000_000
+}
+
+test "latched grades and chart heights ignore readings after the frame odometer" {
+    let c = Climbs.new()
+    c.add(1000, 5000, .Some(10))
+    c.add(2000, 40_000, .Some(50))
+    c.add(1000, 20_000, .Some(5))
+    let p = c.profile(64_999, .None)
+    assert p.len == 3 && p.low_dm == 0 && p.high_dm == 40
+    assert p.average_tenths == .Some(100) && p.steepest_tenths == .Some(100)
+    for i in 0..5 {
+        let col = c.column(p, i, 5, .None)
+        assert col.altitude_dm == i.to_i32() * 10 && col.steepness == .Hard
+    }
+    assert c.profile(65_000, .None).average_tenths == .Some(-8)
+}
+
+test "a chart band rises immediately but holds until more than half a percent below" {
+    let c = Climbs.new()
+    let band: Option<Steepness> = .None
+    for tenths in [61i32, 59, 57, 64, 58, 60, 55, 54, 60, 130, 56, -60, -15, -20, -21] {
+        c.reset()
+        c.add(1000, 0, .Some(0))
+        c.add(1000, 100_000, .Some(tenths))
+        let p = c.profile(std.u64.MAX, .None)
+        band = .Some(c.column(p, 0, 2, band).steepness)
+        let expected: Steepness = match tenths {
+            54 | 56 => .Moderate,
+            130 => .Severe,
+            -60 | -21 => .Descent,
+            -15 | -20 => .Easy,
+            _ => .Steep,
+        }
+        assert band == .Some(expected)
+    }
+}
+
+test "VAM needs thirty recorded seconds and spans a wrapping decisecond clock" {
+    let c = Climbs.new()
+    c.add(6_540_000, 0, .Some(0))
+    c.add(29_900, 0, .Some(29))
+    assert c.vam_m_h().is_none()
+    c.add(100, 0, .Some(30))
+    assert c.vam_m_h() == .Some(360)
+    c.add(0, 100_000, .Some(500))
+    let p = c.profile(std.u64.MAX, .None)
+    assert p.len == 1 && p.average_tenths.is_none() && p.steepest_tenths.is_none()
+    assert c.vam_m_h() == .Some(360)
+}

@@ -1,0 +1,116 @@
+namespace vana.climb
+
+// simulator/tests/ride_scenarios/climb.rs and world.rs at one second per step.
+// Exact checkpoints from Rust Totals, Gradient and Climbs at these rounded speeds.
+test "the barometer and wheel alone find the six percent hill and keep its peak" {
+    let c = Climbs.new()
+    let metrics = Metrics.new()
+    let mm: u64 = 0
+    let now: u64 = 0
+    let confirmed: u64 = 0
+    let finished: u64 = 0
+    while mm < 4_300_000 {
+        let (speed, power): (u32, u16) = if mm < 1_000_000 { (8333, 180) }
+            else if mm < 2_510_000 { (3889, 260) } else { (11111, 60) }
+        mm += speed.to_u64()
+        now += 1000
+        let metres = mm.to_f64() / 1000.0
+        let up = std.num.clamp(metres - 1000.0, 0.0, 1500.0)
+        let down = std.num.clamp(metres - 2500.0, 0.0, 1500.0)
+        let altitude = 600.0 + (up - down) * 0.06
+        let p = pressure((10132500.0 * (1.0 - 0.0000225577 * altitude).pow(5.25588)).to_u32())
+        metrics.update(now, p, .Some(speed), speed.to_u64(), .Some(power))
+        c.add(1000, speed.to_u64(), metrics.record(p))
+        if confirmed == 0 && c.climbing().is_some() { confirmed = mm }
+        if finished == 0 && c.last_climb().is_some() { finished = mm }
+        if mm == 808_301 {
+            assert metrics.altitude_dm == .Some(6001) && metrics.ascent_dm == 0
+            assert metrics.gradient_tenths == .Some(0) && metrics.power_3s_watts == .Some(180)
+        }
+        if mm == 1_751_092 {
+            assert metrics.gradient_tenths == .Some(60) && metrics.power_3s_watts == .Some(260)
+            assert c.vam_m_h() == .Some(846)
+            let assert .Some(live) = c.climbing()
+            assert live.gain_dm == 441 && live.length_mm == 762_759 && live.time_ms == 193_396
+            let profile = c.profile(mm, .Some(live))
+            assert profile.len == 39 && profile.length_mm == live.length_mm
+            assert profile.average_tenths == .Some(57) && profile.steepest_tenths == .Some(60)
+        }
+        if mm == 2_513_336 {
+            let assert .Some(live) = c.climbing()
+            assert live.gain_dm == 896 && live.length_mm == 1_525_003
+        }
+    }
+    assert confirmed == 1_350_525 && finished == 2_613_335
+    assert c.climbing().is_none() && c.vam_m_h() == .Some(0)
+    assert metrics.ascent_dm == 896 && metrics.altitude_dm == .Some(6001)
+    let assert .Some(last) = c.last_climb()
+    assert last == Summary {
+        start_mm: 988_333, start_altitude_dm: 6001, gain_dm: 896,
+        length_mm: 1_520_000, time_ms: 388_109, steepest_tenths: .Some(61),
+    }
+    assert last.vam_m_h() == .Some(831)
+}
+
+test "a gap bridges the profile but cannot start a climb or end one on a false flat" {
+    let c = Climbs.new()
+    for _ in 0..100 { c.add(1000, 4000, .None) }
+    assert c.profile(std.u64.MAX, .None).len == 0 && c.vam_m_h() == .None
+    c.add(1000, 0, .Some(0))
+    c.add(1000, 200_000, .None)
+    c.add(1000, 200_000, .Some(240))
+    assert c.climbing().is_none() && c.last_climb().is_none()
+    let bridge = c.profile(std.u64.MAX, .None)
+    assert bridge.len == 21 && bridge.average_tenths == .Some(60)
+    assert c.column(bridge, 1, 3, .None).altitude_dm == 120
+    for i in 1..=20 { c.add(1000, 20_000, .Some(240 + 12 * i.to_i32())) }
+    let assert .Some(before) = c.climbing()
+    for _ in 0..100 { c.add(1000, 4000, .None) }
+    let assert .Some(gap) = c.climbing()
+    assert gap.gain_dm == before.gain_dm && gap.length_mm == before.length_mm + 400_000
+    c.add(1000, 20_000, .Some(732))
+    for i in 1..=20 { c.add(1000, 20_000, .Some(732 + 12 * i.to_i32())) }
+    let assert .Some(after) = c.climbing()
+    assert after.gain_dm == 720 && after.steepest_tenths == .Some(60)
+    c.reset()
+    assert c.climbing().is_none() && c.last_climb().is_none() && c.vam_m_h().is_none()
+    assert c.profile(std.u64.MAX, .None).len == 0
+}
+
+test "short ramps and a steady 2.5 percent never qualify" {
+    let c = Climbs.new()
+    for i in 0..=50 {
+        c.add(1000, 20_000, .Some(std.num.min(150, i.to_i32() * 10)))
+        assert c.climbing().is_none()
+    }
+    assert c.last_climb().is_none()
+    c.reset()
+    for i in 0..=100 { c.add(1000, 20_000, .Some(i.to_i32() * 5)) }
+    assert c.climbing().is_none() && c.last_climb().is_none()
+}
+
+test "a ten metre drop ends a climb while the 200 m grade is still positive" {
+    let c = Climbs.new()
+    for i in 0..=20 { c.add(1000, 20_000, .Some(i.to_i32() * 20)) }
+    c.add(1000, 20_000, .Some(380))
+    c.add(1000, 20_000, .Some(301))
+    let assert .Some(live) = c.climbing()
+    assert live.gain_dm == 400 && live.length_mm == 440_000
+    c.add(1000, 20_000, .Some(300))
+    assert c.climbing().is_none()
+    let assert .Some(last) = c.last_climb()
+    assert last.gain_dm == 400 && last.length_mm == 400_000 && last.time_ms == 20_000
+    for _ in 0..10 { c.add(1000, 20_000, .Some(300)) }
+    assert c.last_climb() == .Some(last) && c.climbing().is_none()
+}
+
+test "a flattening grade holds at one percent and ends below it" {
+    let c = Climbs.new()
+    for i in 0..=25 { c.add(1000, 20_000, .Some(i.to_i32() * 10)) }
+    for _ in 0..8 { c.add(1000, 20_000, .Some(250)) }
+    assert c.climbing().is_some()
+    c.add(1000, 20_000, .Some(250))
+    assert c.climbing().is_none()
+    let assert .Some(last) = c.last_climb()
+    assert last.length_mm == 500_000 && last.gain_dm == 250
+}

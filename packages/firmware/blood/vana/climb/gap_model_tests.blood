@@ -1,0 +1,66 @@
+namespace vana.climb
+
+@derive(Copy, Eq, Hash)
+priv struct Trace {
+    fresh: [bool; 13] = [false; 13],
+    len: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Barometer { hold_stale: bool = false }
+
+impl verify.Named<bool> for Barometer {
+    fn action_name(_m: Self, fresh: bool) -> str { if fresh { "fresh" } else { "lost" } }
+}
+
+impl verify.Model<Trace, bool> for Barometer {
+    fn init(_m: Self, mut out: Vec<Trace>) { out.push(.{}) }
+
+    fn actions(_m: Self, trace: Trace, mut out: Vec<bool>) {
+        if trace.len < trace.fresh.len() {
+            out.push(true)
+            out.push(false)
+        }
+    }
+
+    fn step(_m: Self, trace: Trace, fresh: bool) -> Option<Trace> {
+        let next = trace
+        next.fresh[trace.len] = fresh
+        next.len += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, trace: Trace, mut broken: Vec<verify.FailureId>) {
+        // At 10%, the first full 200 m window already gains the required 20 m.
+        // After loss one fresh point bridges the gap, then eleven make a window.
+        let c = Climbs.new()
+        c.add(1000, 0, .Some(0))
+        let run = 1i32
+        let confirmed = false
+        let dm = 0i32
+        for i in 0..trace.len {
+            if trace.fresh[i] {
+                dm = (i.to_i32() + 1) * 20
+                run += 1
+            } else { run = -1 }
+            confirmed = confirmed || run >= 11
+            c.add(1000, 20_000, if trace.fresh[i] || m.hold_stale { .Some(dm) } else { .None })
+        }
+        if c.climbing().is_some() != confirmed || c.last_climb().is_some() {
+            broken.push(verify.FailureId.invariant("climb", .Custom("interrupted window")))
+        }
+    }
+}
+
+test "all thirteen step barometer interruptions preserve the confirmation window" {
+    let graph = verify.spec<Barometer, Trace, bool>(Barometer {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 16383
+}
+
+test "holding a stale altitude can confirm a climb across a gap" {
+    let mutant = Barometer { hold_stale: true }
+    let graph = verify.spec<Barometer, Trace, bool>(mutant).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert steps.len() == 10
+}

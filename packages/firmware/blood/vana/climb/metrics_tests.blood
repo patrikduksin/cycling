@@ -1,0 +1,81 @@
+namespace vana.climb
+
+priv fn pressure(centi_pa: u32) -> Option<vana.sensors.Pressure> {
+    vana.sensors.Pressure.new(centi_pa, 2000)
+}
+
+test "grade holds between 30 m baselines and resets on loss, low speed or a fault" {
+    let m = Metrics.new()
+    let sea = pressure(10_130_000)
+    let up = pressure(10_130_000 - 6080)
+    m.update(0, sea, .Some(5000), 0, .None)
+    m.update(1000, pressure(10_127_000), .Some(5000), 29_999, .None)
+    assert m.gradient_tenths == .None
+    m.update(2000, up, .Some(5000), 70_001, .None)
+    assert m.gradient_tenths == .Some(50)
+    m.update(3000, sea, .Some(5000), 100_000, .None)
+    m.update(4000, up, .Some(5000), 10_000, .None)
+    assert m.gradient_tenths == .Some(-50)
+    m.update(5000, sea, .Some(999), 1000, .None)
+    assert m.gradient_tenths == .None
+    m.update(6000, up, .Some(1000), 100_000, .None)
+    assert m.gradient_tenths == .None
+    m.update(7000, sea, .Some(5000), 100_000, .None)
+    assert m.gradient_tenths == .Some(-50)
+    m.update(8000, .None, .Some(5000), 1000, .None)
+    assert m.gradient_tenths == .None
+    m.update(9000, sea, .Some(5000), 100_000, .None)
+    m.update(10000, pressure(10_070_000), .Some(5000), 100_000, .None)
+    assert m.gradient_tenths == .None
+}
+
+test "three second power replaces readings within a second and forgets missed seconds" {
+    let m = Metrics.new()
+    m.update_power(0, .Some(300))
+    m.update_power(500, .Some(240))
+    assert m.power_3s_watts == .Some(240)
+    m.update_power(1000, .Some(120))
+    assert m.power_3s_watts == .Some(180)
+    m.update_power(2000, .Some(0))
+    assert m.power_3s_watts == .Some(120)
+    m.update_power(3000, .Some(600))
+    assert m.power_3s_watts == .Some(240)
+    m.update_power(3250, .Some(0))
+    assert m.power_3s_watts == .Some(40)
+    m.update_power(4000, .None)
+    assert m.power_3s_watts == .None
+    m.update_power(5000, .Some(200))
+    assert m.power_3s_watts == .Some(200)
+    m.update_power(10000, .Some(0))
+    m.update_power(12000, .Some(301))
+    assert m.power_3s_watts == .Some(151)
+    m.update_power(13000, .Some(301))
+    assert m.power_3s_watts == .Some(301)
+}
+
+test "negative altitude rounds down in the filter and to the nearest fifth in the journal" {
+    let m = Metrics.new()
+    assert m.record(pressure(10_200_000)) == .Some(-560)
+    assert m.record(pressure(10_200_200)) == .Some(-561)
+    assert m.recorded_altitude() == .Some(2220)
+    assert m.record(.None) == .None
+    assert m.recorded_altitude() == .None && m.altitude_dm == .Some(-561)
+    m.reset()
+    assert m.record(pressure(11_000_000)) == .Some(-6983)
+    assert m.recorded_altitude() == .Some(0)
+}
+
+test "ascent counts a whole rise only past the three metre turning band" {
+    let m = Metrics.new()
+    assert m.record(pressure(10_200_000)) == .Some(-560)
+    // The filter settles 30 dm above the start, then one decimetre further.
+    for _ in 0..40 { let _ = m.record(pressure(10_196_400)) }
+    assert m.altitude_dm == .Some(-530) && m.ascent_dm == 0
+    for _ in 0..40 { let _ = m.record(pressure(10_196_280)) }
+    assert m.altitude_dm == .Some(-529) && m.ascent_dm == 31
+    for _ in 0..40 { let _ = m.record(pressure(10_200_000)) }
+    for _ in 0..40 { let _ = m.record(pressure(10_196_280)) }
+    assert m.ascent_dm == 62
+    m.reset()
+    assert m.ascent_dm == 0 && m.altitude_dm == .None && m.recorded_altitude() == .None
+}

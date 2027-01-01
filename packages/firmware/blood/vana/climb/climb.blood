@@ -1,0 +1,205 @@
+namespace vana.climb
+
+priv const STEP_MM: u64 = 20_000
+priv const PROFILE_LEN: u64 = 200
+priv const WINDOW: u64 = 11 // 200 m between the first and last points
+priv const VAM_LEN: u64 = 61
+
+@derive(Copy, Eq, Show)
+pub struct Summary {
+    pub start_mm: u64,
+    pub start_altitude_dm: i32,
+    pub gain_dm: u32,
+    pub length_mm: u64,
+    pub time_ms: u64,
+    pub steepest_tenths: Option<i32>,
+}
+
+pub fn Summary.grade_tenths(s: Summary) -> Option<i32> {
+    if s.length_mm == 0 { return .None }
+    .Some((s.gain_dm.to_u64() * 100_000 / s.length_mm).to_i32())
+}
+
+pub fn Summary.vam_m_h(s: Summary) -> Option<u32> {
+    if s.time_ms == 0 { return .None }
+    .Some((s.gain_dm.to_u64() * 360_000 / s.time_ms).to_u32())
+}
+
+@derive(Copy)
+priv struct Point {
+    priv distance_mm: u64 = 0,
+    priv time_ms: u64 = 0,
+    priv altitude_dm: i32 = 0,
+}
+
+@derive(Copy)
+priv struct Climb {
+    priv start: Point,
+    priv peak: Point,
+    priv steepest: i32,
+}
+
+priv fn Climb.summary(c: Climb, distance_mm: u64, time_ms: u64) -> Option<Summary> {
+    let gain = c.peak.altitude_dm - c.start.altitude_dm
+    if gain < 200 { return .None }
+    .Some(.{
+        start_mm: c.start.distance_mm,
+        start_altitude_dm: c.start.altitude_dm,
+        gain_dm: gain.to_u32(),
+        length_mm: distance_mm - c.start.distance_mm,
+        time_ms: time_ms - c.start.time_ms,
+        steepest_tenths: .Some(c.steepest),
+    })
+}
+
+priv struct Ride {
+    priv distance_mm: u64 = 0,
+    priv time_ms: u64 = 0,
+    priv latest: Option<Point> = .None,
+    priv next_mm: u64 = 0,
+    priv base_dm: i32 = 0,
+    priv gap: bool = false,
+    priv samples: u64 = 0,
+    priv window_len: u64 = 0,
+    priv readings: u64 = 0,
+    priv current: Option<Climb> = .None,
+    priv last: Option<Summary> = .None,
+}
+
+priv struct History {
+    priv ride: Ride = .{},
+    priv profile: [i16; 200] = [0; 200],
+    priv window: [Point; 11] = [Point {}; 11],
+    priv vam: [(i16, u16); 61],
+}
+
+pub struct Climbs { priv history: Box<History> }
+
+@inline(never)
+pub fn Climbs.new() -> Climbs { .{ history: Box.new(History { vam: [(0, 0); 61] }) } }
+
+@budget(max_heap_allocs: 0)
+pub fn Climbs.reset(mut climbs: Climbs) {
+    let history = climbs.history.view_of_mut()
+    history[0].ride = Ride {}
+}
+
+/// Feed the credited time and distance deltas after the recording step succeeds.
+@budget(max_heap_allocs: 0)
+pub fn Climbs.add(mut climbs: Climbs, elapsed_ms: u64, distance_mm: u64, altitude_dm: Option<i32>) {
+    if elapsed_ms == 0 { return }
+    let history = climbs.history.view_of_mut()
+    history[0].advance(elapsed_ms, distance_mm, altitude_dm)
+}
+
+priv fn History.advance(mut h: History, elapsed_ms: u64, distance_mm: u64, altitude_dm: Option<i32>) {
+    h.ride.distance_mm = h.ride.distance_mm.saturating_add(distance_mm)
+    h.ride.time_ms = h.ride.time_ms.saturating_add(elapsed_ms)
+    let .Some(dm) = altitude_dm else {
+        h.ride.gap = h.ride.latest.is_some()
+        return
+    }
+    let now = Point { distance_mm: h.ride.distance_mm, time_ms: h.ride.time_ms, altitude_dm: dm }
+    let previous = h.ride.latest ?? now
+    if h.ride.latest.is_none() {
+        h.ride.base_dm = dm
+        h.ride.next_mm = now.distance_mm
+    }
+    h.ride.latest = .Some(now)
+    h.rebase(dm)
+    h.vam[h.ride.readings % VAM_LEN] = (relative(dm - h.ride.base_dm), ((now.time_ms / 100) & 0xffff).to_u16())
+    h.ride.readings += 1
+
+    // A gap bridges the chart only. Keep the candidate and restart its grade window.
+    if h.ride.gap { h.ride.window_len = 0 }
+    while h.ride.next_mm <= now.distance_mm {
+        let point = previous.toward(now, h.ride.next_mm)
+        h.profile[h.ride.samples % PROFILE_LEN] = relative(point.altitude_dm - h.ride.base_dm)
+        if !h.ride.gap { h.detect(point) }
+        h.ride.samples += 1
+        h.ride.next_mm += STEP_MM
+    }
+    h.ride.gap = false
+}
+
+priv fn Point.toward(p: Point, to: Point, distance_mm: u64) -> Point {
+    let span = to.distance_mm - p.distance_mm
+    if span == 0 { return to }
+    let into = distance_mm - p.distance_mm
+    let rise = (to.altitude_dm - p.altitude_dm).to_i64()
+    .{
+        distance_mm,
+        time_ms: p.time_ms + (to.time_ms - p.time_ms) * into / span,
+        altitude_dm: p.altitude_dm + (rise * into.to_i64() / span.to_i64()).to_i32(),
+    }
+}
+
+priv fn relative(dm: i32) -> i16 { std.num.clamp(dm, -32768, 32767).to_i16() }
+
+// Shift both rings together before a long climb reaches the i16 limit.
+priv fn History.rebase(mut h: History, dm: i32) {
+    let offset = dm - h.ride.base_dm
+    if offset >= -16383 && offset <= 16383 { return }
+    h.ride.base_dm = dm
+    for i in 0..PROFILE_LEN { h.profile[i] = relative(h.profile[i].to_i32() - offset) }
+    for i in 0..VAM_LEN {
+        let (alt, time) = h.vam[i]
+        h.vam[i] = (relative(alt.to_i32() - offset), time)
+    }
+}
+
+priv fn History.detect(mut h: History, point: Point) {
+    h.window[h.ride.samples % WINDOW] = point
+    h.ride.window_len = std.num.min(WINDOW, h.ride.window_len + 1)
+    let first = (h.ride.samples + 1) % WINDOW
+    let full = h.ride.window_len == WINDOW
+    // A decimetre over 200 m is half a tenth of a percent.
+    let grade = (point.altitude_dm - h.window[first].altitude_dm) / 2
+    let climb = if h.ride.current is .Some(c) { c } else {
+        if !full || grade < 30 { return }
+        // Ties go to the last low point and the last peak from there.
+        let start = h.window[first]
+        let peak = start
+        for i in 1..WINDOW {
+            let p = h.window[(first + i) % WINDOW]
+            if p.altitude_dm <= start.altitude_dm {
+                start = p
+                peak = p
+            }
+            if p.altitude_dm >= peak.altitude_dm { peak = p }
+        }
+        Climb { start, peak, steepest: grade }
+    }
+    if full { climb.steepest = std.num.max(climb.steepest, grade) }
+    if point.altitude_dm > climb.peak.altitude_dm { climb.peak = point }
+    if (full && grade < 10) || point.altitude_dm <= climb.peak.altitude_dm - 100 {
+        if climb.summary(climb.peak.distance_mm, climb.peak.time_ms) is .Some(finished) {
+            h.ride.last = .Some(finished)
+        }
+        h.ride.current = .None
+        h.ride.window_len = 1
+    } else {
+        h.ride.current = .Some(climb)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Climbs.climbing(climbs: Climbs) -> Option<Summary> {
+    let h = climbs.history.view()
+    h.ride.current?.summary(h.ride.distance_mm, h.ride.time_ms)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Climbs.last_climb(climbs: Climbs) -> Option<Summary> { climbs.history.view().ride.last }
+
+@budget(max_heap_allocs: 0)
+pub fn Climbs.vam_m_h(climbs: Climbs) -> Option<u32> {
+    let h = climbs.history.view()
+    let n = h.ride.readings
+    if n < 2 { return .None }
+    let (a, then) = h.vam[n.saturating_sub(VAM_LEN) % VAM_LEN]
+    let (b, now) = h.vam[(n - 1) % VAM_LEN]
+    let span = now.wrapping_sub(then)
+    if span < 300 { return .None }
+    .Some(std.num.max(0, b.to_i32() - a.to_i32()).to_u32() * 3600 / span.to_u32())
+}

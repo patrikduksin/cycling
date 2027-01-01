@@ -102,6 +102,14 @@ priv fn pass_spurs(mut s: Spurs, oldest: u64) {
     for i in 0..s.count { s.skips[i] = s.skips[i + n] }
 }
 
+// A return stride projects onto each outbound segment. Charge a step
+// per block of 64 so a dense trace cannot repeat a full search every step.
+priv fn spur_work(s: Spurs) -> u32 {
+    if s.walk.is_none() && s.queued == 0 { return 1 }
+    let span = s.chord.ahead.next.saturating_sub(s.trail.next)
+    1 + (span / 64).to_u32()
+}
+
 // A reversal can require many projections onto a dense outbound leg. Resume
 // the same chord after four strides so that even the final flush is bounded.
 priv fn scan_spurs(mut s: Spurs, line: ScanLine) {

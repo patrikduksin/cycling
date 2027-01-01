@@ -33,16 +33,16 @@ impl verify.Model<File, Segment> for Priority {
     }
 
     fn check(m: Self, s: File, mut broken: Vec<verify.FailureId>) {
-        let g = Gpx.new()
+        let g = Gpx.with_turns()
         let route = 0i32
         let track = 0i32
         for i in 0..s.len {
             let part = s.parts[i]
             let xml = match part {
-                .RouteA => "<rte><rtept lat='1' lon='0'/><rtept lat='1' lon='1'/></rte>",
-                .RouteB => "<rte><rtept lat='2' lon='0'/><rtept lat='2' lon='1'/></rte>",
-                .TrackA => "<trk><trkpt lat='3' lon='0'/><trkpt lat='3' lon='1'/></trk>",
-                .TrackB => "<trk><trkpt lat='4' lon='0'/><trkpt lat='4' lon='1'/></trk>",
+                .RouteA => "<rte><rtept lat='1' lon='0'/><rtept lat='1.001' lon='0'/></rte>",
+                .RouteB => "<rte><rtept lat='2' lon='0'/><rtept lat='2.001' lon='0'/><rtept lat='2.001' lon='0.001'/></rte>",
+                .TrackA => "<trk><trkpt lat='3' lon='0'/><trkpt lat='3.001' lon='0'/><trkpt lat='3.001' lon='0.001'/></trk>",
+                .TrackB => "<trk><trkpt lat='4' lon='0'/><trkpt lat='4.001' lon='0'/></trk>",
                 .Single => "<trk><trkpt lat='5' lon='0'/></trk>",
                 .Empty => "<trk></trk>",
             }
@@ -54,10 +54,18 @@ impl verify.Model<File, Segment> for Priority {
             assert (try g.feed(xml)).is_ok()
         }
         let want = if track > 0 { track } else { route }
-        let correct = match try Gpx.finish(move g) {
+        let correct = match try Gpx.finish_with_turns(move g) {
             .Err(.Empty) => want == 0,
             .Err(.Coordinates) => false,
-            .Ok(bytes) => bytes.len() == 54 && std.bytes.load_i32_le(bytes, 34) == want * 10_000_000,
+            .Ok((_, .None)) => false,
+            .Ok((bytes, .Some(turns))) => {
+                let corner = want == 2 || want == 3
+                let correct_turns = if corner {
+                    turns.list.len() == 1 && turns.list[0].kind == .Some(.Right)
+                } else { turns.list.is_empty() }
+                let size: u64 = if corner { 62 } else { 54 }
+                correct_turns && bytes.len() == size && std.bytes.load_i32_le(bytes, 34) == want * 10_000_000
+            },
         }
         if !correct { broken.push(verify.FailureId.invariant("GPX", .Custom("wrong path"))) }
     }

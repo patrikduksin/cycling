@@ -96,8 +96,8 @@ test "a four MiB body needs only the output allocation even with unbounded token
     assert bytes.len() == 54 && std.bytes.load_i32_le(bytes, 34) == 10_000_000
 }
 
-test "60000 streamed points keep Rust's sampled bends, endpoint and CRC" {
-    let g = Gpx.new()
+test "60000 streamed points keep Rust's sampled bends, endpoint and full turn prefix" {
+    let g = Gpx.with_turns()
     assert (try g.feed(b"<trk>")).is_ok()
     for i in 0u64..60000 {
         let lat = 1000000 + 100 * i
@@ -105,9 +105,12 @@ test "60000 streamed points keep Rust's sampled bends, endpoint and CRC" {
         assert (try g.feed("<trkpt lat='-33.$lat' lon='-70.$lon'/>")).is_ok()
     }
     assert (try g.feed(b"</trk>")).is_ok()
-    let assert .Ok(bytes) = try Gpx.finish(move g)
+    let assert .Ok((bytes, .Some(turns))) = try Gpx.finish_with_turns(move g)
     assert bytes.len() == 38 + 1648 * 8
     assert std.bytes.load_u32_le(bytes, bytes.len() - 4) == 0x0eecc62e
+    assert turns.full && turns.list.len() == TURNS_MAX
+    let sidecar = turns.encode(0x0eecc62e)
+    assert std.bytes.load_u32_le(sidecar, sidecar.len() - 4) == 0x8cf1e855
     let course = Course.new()
     assert course.load(bytes)
 }

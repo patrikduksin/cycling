@@ -56,14 +56,7 @@ priv fn scan_turns(mut scan: TurnScan, vertices: [Vertex], mut turns: Turns, bud
         }
         let oldest = scan_oldest(scan)
         pass_spurs(mut scan.spurs, oldest)
-        // Each return stride projects onto the outbound segments. Charge
-        // dense traces for blocks of 64 so a pass cannot repeat a full
-        // polyline search for every one of its ordinary chord steps.
-        left -= 1
-        if scan.spurs.walk.is_some() || scan.spurs.queued > 0 {
-            let span = scan.spurs.chord.ahead.next.saturating_sub(scan.spurs.trail.next)
-            left = left.saturating_sub((span / 64).to_u32())
-        }
+        left = left.saturating_sub(spur_work(scan.spurs))
         scan_spurs(mut scan.spurs, line)
         let front = scan.chord.s.max(HALF_CHORD_M) + HALF_CHORD_M + STEP_M
         if scan.spurs.phase != .Done && real_distance(scan.spurs, front) > scan.spurs.held_m { continue }

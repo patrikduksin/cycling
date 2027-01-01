@@ -3,10 +3,18 @@ namespace vana.course
 /// Sample in the VCRS buffer itself. A replacement track reuses the same allocation.
 priv struct Builder {
     priv bytes: Vec<u8>,
+    priv finder: Option<Box<Finder>> = .None,
     priv count: u64 = 0,
     priv scale: f32 = 0.0,
     priv tolerance: f32 = 4.0,
     priv last: Option<vana.sensors.Position> = .None,
+}
+
+priv fn Builder.follow(mut b: Builder, action: |mut Finder| -> ()) {
+    let .Some(boxed) = b.finder.take() else { return }
+    let f = boxed.view_of_mut()
+    action(mut f[0])
+    b.finder = .Some(move boxed)
 }
 
 priv fn start_path(mut b: Builder, first: vana.sensors.Position) {
@@ -14,10 +22,18 @@ priv fn start_path(mut b: Builder, first: vana.sensors.Position) {
     b.scale = east_scale(first)
     b.tolerance = 4.0
     b.last = .None
+    b.follow { mut f =>
+        if f.count > 0 { restart_finder(mut f) }
+        give_point(mut f, Point {})
+    }
     b.keep(first)
 }
 
 priv fn push_point(mut b: Builder, p: vana.sensors.Position) {
+    if b.finder.is_some() {
+        let at = metres(position(b.bytes, 0), p, b.scale)
+        b.follow { mut f => give_point(mut f, at) }
+    }
     let d = metres(position(b.bytes, b.count - 1), p, b.scale)
     b.last = .Some(p)
     if dot(d, d) >= 25.0 { b.keep(p) }
@@ -31,6 +47,11 @@ priv fn Builder.write(mut b: Builder, i: u64, p: vana.sensors.Position) {
 
 priv fn Builder.keep(mut b: Builder, p: vana.sensors.Position) {
     if b.count == MAX_POINTS { b.thin() }
+    let index = b.count
+    b.follow { mut f =>
+        f.kept_given.truncate(index)
+        f.kept_given.push((f.count - 1).to_u32())
+    }
     b.write(b.count, p)
     b.count += 1
 }
@@ -64,6 +85,10 @@ priv fn Builder.thin(mut b: Builder) {
             anchor = if rounds > 16 { std.num.min(anchor + 2, b.count - 1) } else { b.reach(anchor) }
             let p = position(b.bytes, anchor)
             b.write(kept, p)
+            b.follow { mut f =>
+                f.kept_given[kept] = f.kept_given[anchor]
+                f.kept_mm[kept] = f.kept_mm[anchor]
+            }
             kept += 1
         }
         b.count = kept
@@ -74,7 +99,7 @@ priv fn Builder.thin(mut b: Builder) {
     }
 }
 
-priv fn encode(move b: Builder, name: [u8]) -> Vec<u8> fails { Refusal } {
+priv fn encode(move b: Builder, name: [u8]) -> (Vec<u8>, Option<Turns>) fails { Refusal } {
     if b.last is .Some(last) && last != position(b.bytes, b.count - 1) { b.keep(last) }
     if b.count < 2 { fail .Empty }
     // Opposite spellings of the dateline can yield two points with no distance.
@@ -103,5 +128,9 @@ priv fn encode(move b: Builder, name: [u8]) -> Vec<u8> fails { Refusal } {
     let crc = std.hash.crc32(b.bytes[..end])
     std.bytes.store_u32_le_slice(mut b.bytes, end, crc)
     b.bytes.truncate(end + 4)
-    b.bytes
+    let turns: Option<Turns> = if b.finder.take() is .Some(boxed) {
+        let f = boxed.view_of_mut()
+        finish_finder(mut f[0], b.bytes, b.scale)
+    } else { .None }
+    (move b.bytes, move turns)
 }

@@ -23,7 +23,8 @@ priv enum Selection {
 @derive(Copy, Eq)
 priv enum Naming { Looking, Reading, Named }
 
-/// One GPX body. The caller limits its length. Only the VCRS output uses the heap.
+/// One GPX body. The caller limits its length. Allocate the VCRS buffer
+/// and optional turn finder before the first fragment.
 pub struct Gpx {
     priv scan: Scan = .Text,
     priv tag: Word = .{},
@@ -46,6 +47,14 @@ pub fn Gpx.new() -> Gpx {
     Gpx { builder: .{ bytes: Vec.filled(ENCODED_MAX.to_u64(), 0) } }
 }
 
+/// Also follow the unthinned track for a VTRN sidecar.
+@budget(max_heap_allocs: 8)
+pub fn Gpx.with_turns() -> Gpx {
+    let g = Gpx.new()
+    g.builder.finder = .Some(new_finder())
+    move g
+}
+
 /// A damaged point refuses the whole upload, including any earlier route.
 @budget(max_heap_allocs: 0)
 pub fn Gpx.feed(mut g: Gpx, bytes: [u8]) fails { Refusal } {
@@ -59,6 +68,15 @@ pub fn Gpx.feed(mut g: Gpx, bytes: [u8]) fails { Refusal } {
 /// Return the complete VCRS v2 file, or Empty when no sampled path has length.
 @budget(max_heap_allocs: 0)
 pub fn Gpx.finish(move g: Gpx) -> Vec<u8> fails { Refusal } {
+    let (bytes, _) = Gpx.finish_with_turns(move g)?
+    move bytes
+}
+
+/// None requests a placed scan when the finder was disabled or exceeded
+/// its buffer, distance or work limits.
+/// Some with an empty list means the full track had no turns.
+@budget(max_heap_allocs: 0)
+pub fn Gpx.finish_with_turns(move g: Gpx) -> (Vec<u8>, Option<Turns>) fails { Refusal } {
     if g.scan is .Refused { fail .Coordinates }
     encode(move g.builder, g.name[..g.len])?
 }

@@ -120,21 +120,14 @@ priv fn run_images(opts: Options, text: str, capacity: u32, intent: vana.intent.
                 .Image(path) => (path.clone(), match path {
                     "@demo" => fixtures.card(),
                     "@training" => training_card(),
-                    _ => std.sys.Fs.read(path)?,
+                    _ => read_image(path, MAX_CARD_BYTES)?,
                 }),
-                .Terrain(path) => {
-                    let pack = std.sys.Fs.read_regular_bounded(path, MAX_TERRAIN_BYTES) catch {
-                        std.sys.IoError { kind: .Invalid, .. } => fail Bad {
-                            reason: "$path: --terrain needs a regular file up to $MAX_TERRAIN_BYTES bytes",
-                        },
-                        error => fail error,
-                    }
-                    (path.clone(), terrain_card(pack))
-                },
+                .Terrain(path) => (path.clone(), terrain_card(read_image(path, MAX_TERRAIN_BYTES)?)),
             }
-            if bytes.len() < 1024 || !Image.load(bytes) {
-                fail Bad { reason: "$path: expected complete 512-byte sectors, up to 16 MiB" }
+            if bytes.len() < 1024 || bytes.len() % 512 != 0 {
+                fail Bad { reason: "$path: expected at least two complete 512-byte sectors" }
             }
+            Image.swap(mut bytes)
         }
         if opts.load is .Some(path) {
             let bytes = std.sys.Fs.read(path)?
@@ -166,7 +159,12 @@ priv fn run_images(opts: Options, text: str, capacity: u32, intent: vana.intent.
             if !app.on_card() && app.used() != 0 { fail Bad { reason: "RAM ride with --card: arm CARD RECORD before ACT" } }
             if opts.save.is_some() { read_card()? }
         }
-        if opts.save_card is .Some(path) { std.sys.Fs.write(path, Image.dump())? }
+        if opts.save_card is .Some(path) {
+            let bytes: Vec<u8> = []
+            Image.swap(mut bytes)
+            defer Image.swap(mut bytes)
+            std.sys.Fs.write(path, bytes)?
+        }
         if opts.save_internal is .Some(path) { save_private(path, Nor.dump(nor))? }
         if opts.save_settings is .Some(path) { save_private(path, Config.dump())? }
         if opts.png is .Some(path) {

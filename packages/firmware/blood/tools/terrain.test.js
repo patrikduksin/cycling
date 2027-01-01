@@ -1,5 +1,5 @@
 import { expect } from 'bun:test'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, replay, fromStdin } from './simulator.js'
@@ -48,6 +48,36 @@ test('the card fixture survives a read-only replay and a bad map never blocks re
     expect(rows[3].terrain.issue).toEqual({ Header: { '0': 'Corrupt' } })
     expect(labels(rows[3])).toContain('ALTITUDE M')
     expect(rows.at(-1)).toMatchObject({ phase: 'done', rides: 3, medium: 'emmc' })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('large terrain survives card export and reopen within the image budget', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vana-terrain-'))
+  try {
+    const input = join(dir, 'pack')
+    const card = join(dir, 'card')
+    const after = join(dir, 'after')
+    const offset = (100 + 8) * 512
+    const bytes = Buffer.alloc(16 * 1024 * 1024 + 1, await readFile(pack))
+    await writeFile(input, bytes)
+    const saved = fromStdin('0 SHOW\n', '--ride', '--terrain', input, '--save-card', card)
+    expect(saved.exitCode, saved.stderr.toString()).toBe(0)
+    const image = await readFile(card)
+    expect(image.subarray(offset, offset + bytes.length).equals(bytes)).toBe(true)
+    expect(image.subarray(offset + bytes.length).equals(Buffer.alloc(511))).toBe(true)
+    expect(image.subarray(102 * 512, offset).equals(Buffer.alloc(6 * 512))).toBe(true)
+    const reopened = fromStdin('0 SHOW\n', '--ride', '--card', card, '--save-card', after)
+    expect(reopened.exitCode, reopened.stderr.toString()).toBe(0)
+    expect((await readFile(after)).equals(image)).toBe(true)
+
+    for (const [flag, limit] of [['--terrain', 128 * 1024 * 1024 - offset], ['--card', 128 * 1024 * 1024]]) {
+      await truncate(input, limit + 1)
+      const rejected = fromStdin('0 SHOW\n', '--ride', flag, input)
+      expect(rejected.exitCode).not.toBe(0)
+      expect(rejected.stderr.toString()).toContain(`up to ${limit} bytes`)
+    }
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

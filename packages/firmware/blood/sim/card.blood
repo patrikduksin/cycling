@@ -14,7 +14,20 @@ priv fn ride_boot(mut app: vana.app.App) needs { vana.card.Blocks, vana.card.Wri
     if vana.app.Internal.capacity() > 0 { app.prepare_internal(true)? }
 }
 
+priv const MAX_CARD_BYTES: u64 = 128 * 1024 * 1024
+
+priv fn read_image(path: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, limit) catch {
+        std.sys.IoError { kind: .Invalid, .. } => fail Bad {
+            reason: "$path: expected a regular file up to $limit bytes",
+        },
+        error => fail error,
+    }
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
 priv service Image {
+    fn swap(mut bytes: Vec<u8>);
     fn load(bytes: [u8]) -> bool;
     fn dump() -> Vec<u8>;
 }
@@ -22,9 +35,13 @@ priv service Image {
 priv layer CardImage: vana.card.Blocks, vana.card.Write, Image {
     let data: std.sync.Mutex<Vec<u8>> = std.sync.Mutex.new<Vec<u8>>([])
 
+    fn swap(mut bytes: Vec<u8>) {
+        data.with { mut disk => std.mem.swap(mut disk, mut bytes) }
+    }
+
     fn load(bytes: [u8]) -> bool {
-        if bytes.len() % 512 != 0 || bytes.len() > 16777216 { return false }
-        data.with { mut disk => disk = Vec.from_fn<u8>(bytes.len()) { i => bytes[i] } }
+        if bytes.len() % 512 != 0 || bytes.len() > MAX_CARD_BYTES { return false }
+        data.with { mut disk => disk = bytes.to_vec() }
         true
     }
 

@@ -3,7 +3,8 @@ namespace sim
 test "a regional terrain card keeps the demo journal writable and the exact pack readable" {
     provide { CardImage } {
         let bytes = Vec.from_fn<u8>(603) { i => (i % 251).to_u8() }
-        assert Image.load(terrain_card(bytes))
+        let image = terrain_card(bytes.clone())
+        Image.swap(mut image)
         assert vana.card.Log.open()?.rides() == 2
         let assert .Some(pack) = vana.card.TerrainPack.open()?
         let header = pack.header()

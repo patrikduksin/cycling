@@ -49,7 +49,16 @@ priv fn trace_values(mut b: vana.trace.Block, app: App) -> bool needs { vana.tra
 }
 
 priv fn observe_pass(mut s: Flight, now: u64, event: Event, app: App) -> bool needs { vana.trace.Sink } {
-    if !pass_time(mut s, now) || !record_input(mut s, now, event) { return false }
+    if !pass_time(mut s, now) { return false }
+    if s.phase.is_empty() || event is .Idle { .. } || event is .Dim(_) {
+        let last_ms = app.controls.last
+        let seconds = app.dim_secs()
+        if last_ms != 0 || seconds != DEFAULT_DIM_SECS || !s.phase.is_empty() {
+            if !s.log.instrument(.Idle { last_ms, seconds, level: app.dim_brightness() }) { return false }
+        }
+        if s.phase.is_empty() && app.automatic && !s.log.instrument(.Automatic(true)) { return false }
+    }
+    if !record_input(mut s, now, event) { return false }
     s.pending = .None
     if app.utc(now) is .Some(utc) {
         let fresh = if s.clock is .Some((at, base)) { base.saturating_add(now - at) != utc } else { true }

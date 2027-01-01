@@ -120,7 +120,9 @@ pub fn translate(bytes: &[u8]) -> Result<Replay, String> {
             }
             Event::TooLarge { .. } => run.replay.coverage.oversized_records += 1,
             Event::Command(text) => {
-                if let Some((kind, value)) = telemetry::observation(text) {
+                if let Some((at, seconds, level)) = telemetry::idle(text, run.check.at_ms) {
+                    run.input(at, "IDLE", format!("{seconds} {level}"));
+                } else if let Some((kind, value)) = telemetry::observation(text) {
                     run.input(run.check.at_ms, kind, value);
                 } else {
                     run.replay.coverage.skip("command");

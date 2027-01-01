@@ -7,6 +7,8 @@ priv fn record_input(mut s: Flight, now: u64, event: Event) -> bool needs { vana
         .Contact(.Down { x, y }) => return edge(mut s, now, .Down(x, y)),
         .Contact(.Up) => return edge(mut s, now, .Up),
         .Contact(.Invalid) => return edge(mut s, now, .Cancel),
+        .Wake | .Standby(.Wake) | .Brightness(_) => s.log.instrument(.Activity),
+        .Automatic(on) => s.log.instrument(.Automatic(on)),
         .Button(action) => s.log.instrument(.Button(action)),
         .Speed(speed) => s.log.instrument(.Speed(speed)),
         .Power(value) => s.log.instrument(.Power(value)),

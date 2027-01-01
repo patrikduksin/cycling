@@ -2,6 +2,9 @@ namespace vana.trace
 
 /// The command record has a narrow, typed input. No transport text or credentials.
 pub enum Instrument {
+    Idle { last_ms: u64, seconds: u16, level: u8 },
+    Activity,
+    Automatic(bool),
     Button(vana.ride.Action),
     Speed(vana.ride.Motion),
     Heart(u16),
@@ -11,6 +14,9 @@ pub enum Instrument {
 
 pub fn Block.instrument(mut b: Block, event: Instrument) -> bool needs { Sink } {
     let scalar = match event {
+        .Idle { last_ms, seconds, level } => "VANA IDLE $last_ms $seconds $level",
+        .Activity => "VANA ACTIVITY",
+        .Automatic(on) => if on { "VANA AUTO ON" } else { "VANA AUTO OFF" },
         .Button(.Tick) => return true,
         .Button(.Act) => "VANA ACT",
         .Button(.Move) => "VANA MOVE",

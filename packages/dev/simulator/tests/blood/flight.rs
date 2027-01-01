@@ -55,6 +55,23 @@ fn record_with(script: &str, flags: &[&str]) -> Vec<u8> {
 
 #[test]
 #[ignore = "packages/firmware/blood/check --reference"]
+fn first_press_after_a_late_trace_start_has_the_same_wake_policy() {
+    for prelude in [
+        "31750 ACTIVITY",
+        "100 IDLE 0 10",
+        "0 TICK",
+        "31300 IDLE 1 10",
+    ] {
+        let bytes = record(&format!(
+            "{prelude}\n31920 TRACE START\n32000 WHEEL 9100\n33500 ACT\n34700 ACT\n35800 SHOW\n"
+        ));
+        let cmp = blood::compare(&bytes, blood_sim()).unwrap();
+        assert!(cmp.matched(), "after {prelude}: {cmp}");
+    }
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
 fn recording_between_odometer_ticks_keeps_the_existing_interval() {
     let bytes = record(
         "1010 AMBIENT 120\n1560 TRACE START\n1620 PRESSURE 10130000 2000\n\

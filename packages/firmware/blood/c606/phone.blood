@@ -54,7 +54,7 @@ priv fn can_offer(device: Device, card: bool) -> bool {
     if device.transfer.active() || device.ble.active() || device.wifi.active()
         || device.app.standby() != .Awake || device.product.is_none() { return false }
     let phase = device.app.summary().phase
-    if card { phase == .Home || phase == .Done } else { phase == .Done && !device.app.on_card() }
+    if card { phase == .Home || phase == .Done } else { phase == .Done && !device.app.on_card() && !device.app.on_internal() }
 }
 
 priv fn phone_command(mut device: Device, now: u64, text: str) -> vana.console.Reply

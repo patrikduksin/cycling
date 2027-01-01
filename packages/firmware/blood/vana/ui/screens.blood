@@ -21,6 +21,7 @@ priv fn motion_color(motion: vana.ride.Motion, theme: Theme) -> u16 {
 priv fn storage_banner_text(storage: Storage) -> str {
     match storage {
         .Ready => ""
+        .Internal => "INTERNAL"
         .Volatile => "RAM ONLY"
         .Full => "STORAGE FULL"
         .Fault => "STORAGE FAULT"
@@ -34,7 +35,7 @@ priv fn storage_pill_colors(storage: Storage, theme: Theme, light: bool) -> (u16
             (theme.warn, ink)
         }
         .Full | .Fault => (theme.bad, theme.on_tone)
-        .Ready => (theme.raised, theme.text)
+        .Ready | .Internal => (theme.raised, theme.text)
     }
 }
 
@@ -124,6 +125,7 @@ priv fn draw_facts_card(
         fill_rect(band, mut pixels, 20, r3, 220, r3 + 1, theme.rule)
         draw_text_raw(band, mut pixels, .Label, 20, r3 + 6, 95, .Left, theme.sub, "Storage")
         let (st_label, st_color) = match screen.storage {
+            .Internal => ("Internal", theme.good)
             .Volatile => ("RAM only", theme.warn)
             .Full => ("Full", theme.bad)
             .Fault => ("Fault", theme.bad)
@@ -222,12 +224,13 @@ priv fn paint_home(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) 
     }
     let sub_text = match screen.storage {
         .Ready => "Ready to ride"
+        .Internal => "Internal storage"
         .Volatile => "RAM only"
         .Full => "Storage full"
         .Fault => "Storage fault"
     }
     let sub_color = match screen.storage {
-        .Ready => theme.sub
+        .Ready | .Internal => theme.sub
         .Volatile => theme.warn
         .Full | .Fault => theme.bad
     }
@@ -408,6 +411,7 @@ priv fn paint_confirm(screen: Screen, theme: Theme, band: Band, mut pixels: [u16
     draw_text_raw(band, mut pixels, .Heading, 10, 77, 220, .Center, theme.text, "End ride?")
     let (sub, sub_col) = match screen.storage {
         .Ready => ("Ride will be saved", theme.sub)
+        .Internal => ("Save internally", theme.sub)
         .Volatile => ("RAM only · unsaved", theme.warn)
         .Full => ("Storage full", theme.bad)
         .Fault => ("Storage fault · unsaved", theme.bad)
@@ -430,12 +434,13 @@ priv fn paint_confirm(screen: Screen, theme: Theme, band: Band, mut pixels: [u16
 priv fn paint_done(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
     let (disc_col, title, sub, sub_col) = match screen.storage {
         .Ready => (theme.good, "Ride saved", "Complete", theme.sub)
+        .Internal => (theme.good, "Ride saved", "Internal storage", theme.sub)
         .Volatile => (theme.warn, "RAM only", "Not saved to storage", theme.warn)
         .Full => (theme.bad, "Incomplete", "Storage full", theme.bad)
         .Fault => (theme.bad, "Not saved", "Storage fault", theme.bad)
     }
     fill_disc(band, mut pixels, 104, 136, 56, disc_col)
-    if screen.storage == .Ready {
+    if screen.storage == .Ready || screen.storage == .Internal {
         draw_check_icon(band, mut pixels, 26, 34, theme.on_tone)
     } else {
         let icon_ink = if screen.storage == .Volatile && !screen.light { theme.on_fill } else { theme.on_tone }

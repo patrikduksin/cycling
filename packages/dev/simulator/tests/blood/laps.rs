@@ -41,11 +41,9 @@ fn check(trace: &str, args: &[&str], expected: &[(u64, LapStart)]) {
 fn saved_lap_boundaries() {
     use LapStart::*;
     check("loop", &[], &[(10, Ride), (72000, Position)]);
-    check(
-        "laps",
-        &[],
-        &[(10, Ride), (20000, Distance), (24000, Manual)],
-    );
+    let laps = [(10, Ride), (20000, Distance), (24000, Manual)];
+    check("laps", &[], &laps);
+    check("laps", &["--ride", "--internal", "@blank"], &laps);
     check(
         "today",
         &["--ride", "--card", "@training"],

@@ -45,7 +45,7 @@ blood lint
 blood test
 export BLOOD_SIM="$work/sim"
 blood build sim.main -o "$BLOOD_SIM"
-bun test tools/simulator.test.js
+bun test tools/*.test.js
 if $stress; then
     blood test --release --guard
     blood test --asan

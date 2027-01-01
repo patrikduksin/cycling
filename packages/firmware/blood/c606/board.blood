@@ -49,6 +49,17 @@ priv layer IntentLog: vana.intent.Reader needs { Board } {
     }
 }
 
+priv layer Data(enabled: bool): vana.app.Internal needs { Board } {
+    fn capacity() -> u32 { Board.data_slots() }
+    fn read(index: u32, mut slot: [u8]) fails { vana.app.MediaError } {
+        if Board.data_read(index, mut slot) != 1 { fail .Read }
+    }
+    fn program(index: u32, offset: u32, bytes: [u8]) fails { vana.app.MediaError } {
+        if !enabled { fail .ReadOnly }
+        if Board.data_program(index, offset, bytes) != 1 { fail .Write }
+    }
+}
+
 priv layer Configuration: vana.preferences.Reader, vana.preferences.Writer needs { Board } {
     fn read(offset: u32, mut out: [u8]) fails { vana.preferences.Error } {
         if Board.config(offset, mut out) != 1 { fail .Read }

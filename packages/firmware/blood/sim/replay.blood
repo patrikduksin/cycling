@@ -72,6 +72,7 @@ priv struct Snapshot {
     slots: u32,
     medium: str,
     startup: Option<vana.app.Startup>,
+    internal: Option<vana.app.InternalStatus>,
     intent: vana.intent.Status,
     rides: u32,
     gaps: u32,
@@ -109,7 +110,8 @@ priv fn show(app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Capture
         heart_bpm: app.heart(), power_w: app.power(), cadence_rpm: app.cadence(),
         battery: app.battery_status(now),
         slots: app.used(), rides: app.rides(), gaps: app.gaps(), fault,
-        medium: if app.on_card() { "emmc" } else { "ram" }, startup: app.startup(), intent: app.intent(),
+        medium: if app.on_card() { "emmc" } else if app.on_internal() { "internal" } else { "ram" },
+        startup: app.startup(), internal: app.internal(), intent: app.intent(),
         rgb565_crc32: std.text.fmt_hex_u64(crc.to_u64(), 8), labels: frame.labels.clone(),
     })
     std.sys.Stdio.write_out("$row\n")?
@@ -174,19 +176,19 @@ priv fn receive(mut app: vana.app.App, mut m: Machine, now: u64, bytes: [u8], in
 priv fn replay(mut app: vana.app.App, text: str, quiet: bool = false) -> Capture
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write }
     fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
-    provide { ConfigFlash } { replay_image(mut app, text, quiet, false)? }
+    provide { ConfigFlash, NorImage(false) } { replay_image(mut app, text, quiet, false)? }
 }
 
 priv fn replay_image(mut app: vana.app.App, text: str, quiet: bool, configured: bool) -> Capture
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write,
-            Config, vana.preferences.Reader, vana.preferences.Writer }
+            Nor, vana.app.Internal, Config, vana.preferences.Reader, vana.preferences.Writer }
     fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
     provide { WifiLab, SensorLab, TimeLab } { run_trace(mut app, text, quiet, configured)? }
 }
 
 priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: bool) -> Capture
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write,
-            Config, vana.preferences.Reader, vana.preferences.Writer, Peer, AccessPoint, vana.ble.Radio, vana.ble.Central,
+            Nor, vana.app.Internal, Config, vana.preferences.Reader, vana.preferences.Writer, Peer, AccessPoint, vana.ble.Radio, vana.ble.Central,
             vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, TimePeer }
     fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
     let injected = false
@@ -235,7 +237,7 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
         }
         if restart {
             vana.ntp.Udp.close()
-            if injected && !Media.fired() {
+            if injected && (!Media.fired() || !Nor.fired()) {
                 fail Bad { reason: "line $number: unused write fault before BOOT" }
             }
             let ride = app.startup().is_some()
@@ -269,10 +271,16 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
                     error => fail Bad { reason: "line $number: $command: $error" }
                 }
             },
-            "FAIL BODY" | "FAIL COMMIT" | "FAIL ACK" => {
+            "FAIL BODY" | "FAIL COMMIT" | "FAIL ACK"
+            | "FAIL INTERNAL BODY" | "FAIL INTERNAL COMMIT" | "FAIL INTERNAL ACK" => {
                 if injected { fail Bad { reason: "line $number: BOOT before arming another fault" } }
                 injected = true
-                Media.fault(match command { "FAIL BODY" => .Body, "FAIL COMMIT" => .Commit, _ => .LostReply })
+                let fault: Fault = match command {
+                    "FAIL BODY" | "FAIL INTERNAL BODY" => .Body,
+                    "FAIL COMMIT" | "FAIL INTERNAL COMMIT" => .Commit,
+                    _ => .LostReply,
+                }
+                if command.starts_with("FAIL INTERNAL ") { Nor.fault(fault) } else { Media.fault(fault) }
             },
             "RX LOSS" => {
                 m.link.loss(now)
@@ -303,7 +311,7 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
         ticks(mut app, mut m, mut now, requested, injected)?
         last = .Some(show(app, m, now, quiet)?)
     }
-    if injected && !Media.fired() { fail Bad { reason: "unused write fault at end of trace" } }
+    if injected && (!Media.fired() || !Nor.fired()) { fail Bad { reason: "unused write fault at end of trace" } }
     if cut && !Config.fired() { fail Bad { reason: "unused settings fault at end of trace" } }
     if last is .Some(frame) { return frame }
     show(app, m, now, quiet)?

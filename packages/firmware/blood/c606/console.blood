@@ -29,7 +29,20 @@ priv fn fitted(ready: bool) -> vana.console.Reply needs { Board } {
     .{ data: "$text width=${vana.ui.WIDTH} height=${vana.ui.HEIGHT} touch=$touch shutdown=unknown" }
 }
 
-priv fn medium(app: vana.app.App) -> str { if app.on_card() { "emmc" } else { "ram" } }
+priv fn medium(app: vana.app.App) -> str {
+    if app.on_card() { "emmc" } else if app.on_internal() { "internal" } else { "ram" }
+}
+
+priv fn internal_status(app: vana.app.App) -> vana.console.Reply needs { vana.app.Internal } {
+    let .Some(s) = app.internal() else { return .{ status: "UNAVAILABLE", data: "internal not mounted" } }
+    let issue = if s.issue is .Some(reason) { "$reason" } else { "none" }
+    .{ data: "slots=${s.used} rides=${s.rides} capacity=${vana.app.Internal.capacity()} open=${s.open} invalid=${s.invalid} recovered=${s.recovered.unwrap_or(0)} issue=$issue active=${app.on_internal()}" }
+}
+
+// Preserve the bench export for a RAM fallback ride until it is lost at reboot.
+priv fn internal_export(app: vana.app.App) -> Option<vana.app.InternalStatus> {
+    if app.on_card() || app.on_internal() || app.used() == 0 { app.internal() } else { .None }
+}
 
 priv fn ride_info(app: vana.app.App) -> str {
     let summary = app.summary()
@@ -41,20 +54,30 @@ priv fn ride_info(app: vana.app.App) -> str {
     "state=$state slot=${app.used()} rides=${app.rides()} active_ms=${summary.active_ms} paused_ms=${summary.paused_ms} laps=${summary.laps} distance_mm=${summary.distance_mm} source=$motion speed_mm_s=$speed medium=${medium(app)} heart_bpm=$heart cadence_rpm=$cadence"
 }
 
-priv fn export(app: vana.app.App, text: str) -> vana.console.Reply needs { vana.app.Slots } {
-    if app.on_card() { return .{ status: "UNAVAILABLE", data: "use EXPORT BULK INFO" } }
+priv fn export(app: vana.app.App, text: str) -> vana.console.Reply needs { vana.app.Slots, vana.app.Internal } {
     let phase = app.summary().phase
     if phase != .Home && phase != .Done {
         return .{ status: "BUSY", data: "ride open" }
     }
+    if internal_export(app) is .Some(log) {
+        if log.issue == .Some(.Read) || log.issue == .Some(.Write) || log.issue == .Some(.Uncertain) {
+            return .{ status: "ERROR", data: "restart before export" }
+        }
+        let state = if log.open { "open" } else if log.rides > 0 { "saved" } else { "ready" }
+        return provide { vana.app.InternalSlots } { export_slot(text, log.used, state) }
+    }
+    if app.on_card() { return .{ status: "UNAVAILABLE", data: "use EXPORT BULK INFO" } }
+    export_slot(text, app.used(), if phase == .Done { "saved" } else { "ready" })
+}
+
+priv fn export_slot(text: str, used: u32, state: str) -> vana.console.Reply needs { vana.app.Slots } {
     if text == "EXPORT INFO" {
-        let state = if phase == .Done { "saved" } else { "ready" }
-        return .{ data: "INFO 2 256 ${app.used()} $state" }
+        return .{ data: "INFO 2 256 $used $state" }
     }
     let invalid = vana.console.Reply { status: "INVALID", data: "slot outside recorded prefix" }
     let value = std.text.strip_prefix(text, "EXPORT SLOT ") ?? ""
     let index = std.num.parse_u32(value) ?? std.u32.MAX
-    if index >= app.used() { return invalid }
+    if index >= used { return invalid }
     let slot: [u8; 256] = [0; 256]
     vana.app.Slots.read(index, mut slot) catch {
         error => return .{ status: "ERROR", data: "read=$error" }
@@ -72,7 +95,7 @@ priv fn card(writing: bool) -> vana.console.Reply needs { vana.card.Blocks } {
 }
 
 priv fn fit(app: vana.app.App, product: Option<vana.fit.Product>, bulk: bool) -> vana.console.Reply
-    needs { Board, vana.app.Slots, vana.card.Blocks } {
+    needs { Board, vana.app.Internal, vana.app.Slots, vana.card.Blocks } {
     let phase = app.summary().phase
     if phase != .Home && phase != .Done { return .{ status: "BUSY", data: "ride open" } }
     let .Some(profile) = product else { return .{ status: "ERROR", data: "product" } }
@@ -80,6 +103,9 @@ priv fn fit(app: vana.app.App, product: Option<vana.fit.Product>, bulk: bool) ->
     let result = if bulk {
         let catalog = vana.card.inspect() catch { e => return .{ status: "ERROR", data: "card=$e" } }
         provide { vana.app.Bulk(catalog) } { try vana.app.check_fit(catalog.slots, profile) }
+    } else if internal_export(app) is .Some(log) {
+        if log.open { return .{ status: "BUSY", data: "internal ride open" } }
+        provide { vana.app.InternalSlots, vana.app.Recorded } { try vana.app.check_fit(log.used, profile) }
     } else {
         if app.on_card() { return .{ status: "UNAVAILABLE", data: "use CARD FIT" } }
         provide { vana.app.Recorded } { try vana.app.check_fit(app.used(), profile) }
@@ -96,9 +122,10 @@ priv fn fit(app: vana.app.App, product: Option<vana.fit.Product>, bulk: bool) ->
 
 @inline(never)
 priv fn storage_command(mut device: Device, text: str) -> vana.console.Reply
-    needs { Board, vana.app.Slots, vana.card.Blocks, vana.card.Write, vana.card.Access } {
+    needs { Board, vana.app.Internal, vana.app.Slots, vana.card.Blocks, vana.card.Write, vana.card.Access } {
     match text {
-        "CARD" => card(device.app.on_card()),
+        "CARD" | "RIDE BULK STATUS" => card(device.app.on_card()),
+        "RIDE INTERNAL STATUS" => internal_status(device.app),
         "CARD STATUS" => {
             let boot = device.app.startup()
             let report = boot.unwrap_or(.{})
@@ -168,7 +195,7 @@ priv fn setting(mut device: Device, now: u64, text: str) -> vana.console.Reply
 }
 
 priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
-    needs { Board, Phone, vana.phone.Peripheral, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
+    needs { Board, Phone, vana.phone.Peripheral, vana.app.Internal, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
     match text {
         "INFO" => .{ data: info() },
         "FITTED" => fitted(touch_ready(device.touch)),
@@ -189,7 +216,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         "GPS" => .{ data: "bytes=${device.gps_bytes} accepted=${device.app.sentences()} loss=${device.gps_loss} flags=${device.gps_flags} source=${vana.app.motion_name(device.app.motion())}" },
         "TOUCH" => .{ data: touch_status(device.touch) },
         "CARD" | "CARD STATUS" | "CARD FIT" | "CARD RECORD" | "CARD RECOVER" | "CARD CHECK"
-        | "FIT CHECK" | "COURSE LOAD" | "WORKOUT LOAD" => storage_command(mut device, text),
+        | "RIDE INTERNAL STATUS" | "RIDE BULK STATUS" | "FIT CHECK" | "COURSE LOAD" | "WORKOUT LOAD" => storage_command(mut device, text),
         _ if text == "WIFI" || std.text.starts_with(text, "WIFI ") => wifi_command(mut device, now, text),
         "VOLUME TRANSFER" if device.phone.active() => .{ status: "BUSY", data: "phone active" },
         _ if std.text.starts_with(text, "BLE ") => ble_command(mut device, text, now),
@@ -241,7 +268,7 @@ priv fn drain(mut transfer: vana.transfer.Session) -> bool needs { Board } {
 
 @inline(never)
 priv fn receive(mut device: Device, now: u64) -> bool
-    needs { Board, Phone, vana.phone.Peripheral, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
+    needs { Board, Phone, vana.phone.Peripheral, vana.app.Internal, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
     device.transfer.expire(now)
     if device.transfer.pending().len() > 0 { return drain(mut device.transfer) }
     let bytes: [u8; 384] = [0; 384]

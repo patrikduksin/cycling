@@ -103,7 +103,8 @@ pub fn run(back: u8, next: u8, act: u8) -> u32 {
 priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap) -> u32 needs { Board, Ble, Phone, Wifi, Datagram, Sdmmc } {
     let packets: u32 = if slots == 0 { 0 } else { 16 }
     let intent = provide { IntentLog } { vana.intent.scan() }
-    provide { vana.app.Ram(slots), vana.app.Drives, Panel, vana.panel.Driver, vana.app.Snapshot(capture),
+    let writable = Board.sensors() && intent == .Clear && Board.flash_writable() == 1
+    provide { vana.app.Ram(slots), Data(writable), vana.app.Backed, Panel, vana.panel.Driver, vana.app.Snapshot(capture),
               Configuration, TouchPort, Card, vana.card.Emmc, Observer, Central, NimBLE, vana.phone.Buffered(packets),
               vana.app.Protected(intent), WifiStation, TimeServer, vana.ui.Text.Silent } {
         let panel = vana.panel.Control.start()
@@ -127,10 +128,10 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             ports, buttons, touch, panel,
         }
         device.app.configure(settings)
-        let autosave = Board.sensors() && intent == .Clear && Board.flash_writable() == 1
         if Board.sensors() {
             device.link.enable_ride_sensors()
             if (try device.app.prepare_ride(vana.card.Access.writable(), Board.largest())).is_err() { return 1 }
+            if (try device.app.prepare_internal(writable)).is_err() { return 1 }
         }
         while true {
             let now = uptime_us() / 1000
@@ -153,7 +154,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             }
             drive(mut device, now, .Tick)
             let after_input = uptime_us() / 1000
-            if autosave && !occupied(device) { flush_settings(mut device, after_input) }
+            if writable && !occupied(device) { flush_settings(mut device, after_input) }
             pump_phone(mut device, after_input)
             draw(mut device, after_input)
             Board.wait(if device.transfer.active() { 1 } else { 5 })

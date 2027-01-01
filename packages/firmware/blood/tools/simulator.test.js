@@ -1,23 +1,9 @@
-import { expect, test as run } from 'bun:test'
+import { expect } from 'bun:test'
 import { mkdtemp, readdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { withPhone } from './phone.js'
-
-const test = run.skipIf(!process.env.BLOOD_SIM)
-
-async function replay(trace, ...args) {
-  const child = Bun.spawn([process.env.BLOOD_SIM, `scenarios/${trace}.trace`, ...args], {
-    stdin: 'ignore', stdout: 'pipe', stderr: 'inherit',
-  })
-  const output = await new Response(child.stdout).text()
-  expect(await child.exited).toBe(0)
-  return output.trim().split('\n').map(line => JSON.parse(line))
-}
-
-function fromStdin(trace, ...args) {
-  return Bun.spawnSync([process.env.BLOOD_SIM, '-', ...args], { stdin: Buffer.from(trace) })
-}
+import { test, replay, fromStdin } from './simulator.js'
 
 function distanceAt(mmPerSecond, ...sampleIntervalsMs) {
   return sampleIntervalsMs.reduce((mm, ms) => mm + Math.floor(mmPerSecond * ms / 1000), 0)
@@ -54,11 +40,12 @@ test('a stale Rust wipe intent blocks recovery, card recording and settings unti
     expect(fromStdin('0 ACT\n4000 TICK\n', '--ride', '--card', '@demo', '--save-card', card).exitCode).toBe(0)
     const source = ['--intent', intent, '--card', card]
     const result = fromStdin('0 OPTION BRIGHTNESS 60\n1 SETTINGS SAVE\n2 SHOW\n3 ACT\n4003 TICK\n4004 BOOT\n4005 SHOW\n',
-      ...source, '--ride', '--save-card', after, '--save-settings', settings)
+      ...source, '--ride', '--internal', '@blank', '--save-card', after, '--save-settings', settings)
     expect(result.exitCode).toBe(0)
     const [boot, next] = result.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
     expect(boot).toMatchObject({ intent: { Pending: { 0: 32 } }, save: 'Refused', medium: 'ram' })
     expect(next).toMatchObject({ intent: boot.intent, medium: 'ram', startup: { recovered: null }, phase: 'home' })
+    expect(next.internal).toMatchObject({ issue: 'ReadOnly', used: 0, rides: 0 })
     expect((await Bun.file(settings).bytes()).every(b => b === 255)).toBe(true)
     expect(Buffer.compare(await Bun.file(card).bytes(), await Bun.file(after).bytes())).toBe(0)
     for (const command of ['CARD RECORD', 'CARD RECOVER']) {

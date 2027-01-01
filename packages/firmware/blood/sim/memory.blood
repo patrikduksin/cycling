@@ -47,13 +47,15 @@ priv layer Interruptions: vana.app.Slots, Media needs { vana.app.Slots, vana.app
         count.set(n.to_u32())
         true
     }
-    fn dump() -> Vec<u8> {
-        let bytes = std.bytes.Bytes.with_capacity(count.get().to_u64() * 256)
-        let slot: [u8; 256] = [0; 256]
-        for i in 0..count.get().to_u64() {
-            let assert .Ok(_) = try vana.app.Slots.read(i.to_u32(), mut slot)
-            bytes.push_bytes(slot)
-        }
-        bytes.into_vec()
+    fn dump() -> Vec<u8> { dump_slots(count.get()) }
+}
+
+priv fn dump_slots(count: u32) -> Vec<u8> needs { vana.app.Slots } {
+    let bytes = std.bytes.Bytes.with_capacity(count.to_u64() * 256)
+    let slot: [u8; 256] = [0; 256]
+    for i in 0..count.to_u64() {
+        let assert .Ok(_) = try vana.app.Slots.read(i.to_u32(), mut slot)
+        bytes.push_bytes(slot)
     }
+    bytes.into_vec()
 }

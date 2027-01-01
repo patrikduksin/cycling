@@ -1,7 +1,7 @@
 namespace vana.ui
 
 @derive(Copy, Eq)
-pub enum Storage { Ready, Volatile, Full, Fault }
+pub enum Storage { Ready, Internal, Volatile, Full, Fault }
 
 @derive(Copy, Eq)
 pub enum Start { Today, JustRide }

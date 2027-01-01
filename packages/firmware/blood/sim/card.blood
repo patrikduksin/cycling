@@ -9,8 +9,9 @@ priv fn training_card() -> Vec<u8> {
     fixtures.card(bytes[..len])
 }
 
-priv fn ride_boot(mut app: vana.app.App) needs { vana.card.Blocks, vana.card.Write } fails { vana.app.MediaError } {
+priv fn ride_boot(mut app: vana.app.App) needs { vana.card.Blocks, vana.card.Write, vana.app.Internal } fails { vana.app.MediaError } {
     app.prepare_ride(vana.card.Blocks.sectors() > 0)?
+    if vana.app.Internal.capacity() > 0 { app.prepare_internal(true)? }
 }
 
 priv service Image {

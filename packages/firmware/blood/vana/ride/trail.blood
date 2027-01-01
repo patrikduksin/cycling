@@ -1,0 +1,167 @@
+namespace vana.ride
+
+priv const MIN_STEP_M: f32 = 5.0
+priv const TOLERANCE_M: f32 = 6.0
+priv const WINDOW: u64 = 48
+priv const SPAN: u64 = 256
+priv const ARRIVE_M: f32 = 30.0
+priv const LEAVE_M: f32 = 80.0
+priv const MIN_TRACK_M: f32 = 300.0
+
+/// Metres from the first fix and distance along the retained line.
+@derive(Copy)
+pub struct Crumb {
+    pub east: f32 = 0.0,
+    pub north: f32 = 0.0,
+    pub along: f32 = 0.0,
+}
+
+priv fn Crumb.point(c: Crumb) -> Point { .{ x: c.east, y: c.north } }
+
+/// Both angles are clockwise from north in 4096ths of a turn.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Guide {
+    pub at_start: bool = false,
+    pub bearing: u16 = 0,
+    pub heading: Option<u16> = .None,
+}
+
+/// The app owns the buffers across rides, outside the recorder's candidate copy.
+pub struct Trail {
+    priv points: Vec<Crumb>,
+    priv len: u64 = 0,
+    priv window: Vec<Point> = Vec.filled(WINDOW, Point {}),
+    priv pending: u64 = 0,
+    priv tolerance: f32 = TOLERANCE_M,
+    priv here: Option<Point> = .None,
+    priv guide: Guide = .{},
+}
+
+pub fn Trail.new(capacity: u32 = 4096) -> Trail requires capacity >= 8 {
+    Trail { points: Vec.filled(capacity.to_u64(), Crumb {}) }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Trail.reset(mut trail: Trail) {
+    trail.len = 0
+    trail.pending = 0
+    trail.tolerance = TOLERANCE_M
+    trail.here = .None
+    trail.guide = Guide {}
+}
+
+pub fn Trail.crumbs(trail: Trail) -> [Crumb] from { trail } { trail.points[..trail.len] }
+
+pub fn Trail.guide(trail: Trail) -> Option<Guide> {
+    if trail.here.is_some() { .Some(trail.guide) } else { .None }
+}
+
+priv fn recorded(trail: Trail, p: Point) -> f32 {
+    if trail.len == 0 { return 0.0 }
+    let end = trail.points[trail.len - 1]
+    end.along + distance(end.point(), p)
+}
+
+/// Straight-line metres to the start and metres back along the trail.
+@budget(max_heap_allocs: 0)
+pub fn Trail.way_back(trail: Trail) -> Option<(u32, u32)> {
+    let p = trail.here?
+    .Some((distance(p, trail.points[0].point()).to_u32_sat(), recorded(trail, p).to_u32_sat()))
+}
+
+/// Observe only the committed ride. A lost fix hides the guide until reacquisition.
+@budget(max_heap_allocs: 0)
+pub fn Trail.observe(mut trail: Trail, pose: Option<Pose>) {
+    let .Some(fix) = pose else {
+        trail.here = .None
+        return
+    }
+    trail.guide.heading = fix.heading
+    if trail.here is .Some(last) && last.x == fix.east && last.y == fix.north { return }
+    let p = Point { x: fix.east, y: fix.north }
+    trail.here = .Some(p)
+    add(mut trail, p)
+    let start = trail.points[0].point()
+    let direct = distance(p, start)
+    if direct > LEAVE_M { trail.guide.at_start = false }
+    else if direct < ARRIVE_M && trail.points[trail.len - 1].along >= MIN_TRACK_M {
+        trail.guide.at_start = true
+    }
+    trail.guide.bearing = bearing(p, start)
+}
+
+priv fn off_segment(p: Point, a: Point, b: Point) -> f32 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let length = dx * dx + dy * dy
+    if length == 0.0 { return distance(a, p) }
+    let t = std.num.clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / length, 0.0, 1.0)
+    distance(p, Point { x: a.x + t * dx, y: a.y + t * dy })
+}
+
+/// Keep the last fix before a chord would cut a corner.
+priv fn add(mut trail: Trail, p: Point) {
+    if trail.len == 0 {
+        keep(mut trail, p)
+        return
+    }
+    let anchor = trail.points[trail.len - 1].point()
+    let last = if trail.pending == 0 { anchor } else { trail.window[trail.pending - 1] }
+    if distance(last, p) < MIN_STEP_M { return }
+    for i in 0..trail.pending {
+        if trail.pending == WINDOW || off_segment(trail.window[i], anchor, p) > trail.tolerance {
+            keep(mut trail, last)
+            trail.pending = 0
+            break
+        }
+    }
+    trail.window[trail.pending] = p
+    trail.pending += 1
+}
+
+priv fn keep(mut trail: Trail, p: Point) {
+    if trail.len == trail.points.len() { thin(mut trail) }
+    let along = recorded(trail, p)
+    trail.points[trail.len] = Crumb { east: p.x, north: p.y, along }
+    trail.len += 1
+}
+
+priv fn reach(points: [Crumb], anchor: u64, tolerance: f32) -> u64 {
+    let a = points[anchor].point()
+    let end = anchor + 2
+    while end < points.len() && end - anchor <= SPAN {
+        let b = points[end].point()
+        for i in anchor + 1..end {
+            if off_segment(points[i].point(), a, b) > tolerance { return end - 1 }
+        }
+        end += 1
+    }
+    end - 1
+}
+
+/// Compact in place, keeping both ends. If 16 doublings still leave too
+/// little room, discard every other interior point on the next pass.
+priv fn thin(mut trail: Trail) {
+    let target = trail.points.len() * 3 / 4
+    let rounds = 0u32
+    while trail.len > target {
+        let kept = 1u64
+        let anchor = 0u64
+        while anchor < trail.len - 1 {
+            anchor = if rounds > 16 { std.num.min(anchor + 2, trail.len - 1) }
+                else { reach(trail.crumbs(), anchor, trail.tolerance) }
+            trail.points[kept] = trail.points[anchor]
+            kept += 1
+        }
+        trail.len = kept
+        if kept > target {
+            rounds += 1
+            trail.tolerance *= 2.0
+        }
+    }
+    for i in 1..trail.len {
+        let a = trail.points[i - 1]
+        let b = trail.points[i]
+        trail.points[i].along = a.along + distance(a.point(), b.point())
+    }
+}

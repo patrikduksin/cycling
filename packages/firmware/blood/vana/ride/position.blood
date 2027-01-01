@@ -5,6 +5,7 @@ priv const LAT_MAX_E7: i32 = 900_000_000
 priv const LON_MAX_E7: i32 = 1_800_000_000
 priv const HEADING_STEP_M: f32 = 15.0
 priv const HEADING_STALE_MS: u64 = 15_000
+priv const FIX_LOST_MS: u64 = 5_000
 priv const STILL_MS: u64 = 1_000
 priv const PASS_M: f32 = 40.0
 priv const PASS_END_M: f32 = 50.0
@@ -21,16 +22,46 @@ priv struct Point {
     priv y: f32 = 0.0,
 }
 
+/// Metres from the ride's first fix. Heading is clockwise from north in 4096ths of a turn.
+@derive(Copy)
+pub struct Pose {
+    pub east: f32,
+    pub north: f32,
+    pub heading: Option<u16>,
+    pub origin: (i32, i32),
+    pub east_per_e7: f32,
+    pub taken_ms: u64,
+}
+
 priv struct Track {
     priv origin: (i32, i32),
     priv east_per_e7: f32,
     priv fed: (i32, i32),
     priv here: Point,
     priv updated_ms: u64,
+    priv taken_ms: u64 = 0,
     priv heading_from: Point,
     priv heading_ms: Option<u64> = .None,
     priv start: Option<Point> = .None,
+    priv heading: u16 = 0,
     priv pass: Pass = .Spent,
+}
+
+priv fn Track.live_heading(track: Track, now: u64) -> Option<u16> {
+    let at = track.heading_ms?
+    if now.saturating_sub(at) <= HEADING_STALE_MS { .Some(track.heading) } else { .None }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Ride.pose(ride: Ride) -> Option<Pose> {
+    let .Some(track) = ride.start_pass else { return .None }
+    if ride.totals.phase == .Done || ride.last_ms.saturating_sub(track.taken_ms) > FIX_LOST_MS {
+        return .None
+    }
+    .Some(Pose {
+        east: track.here.x, north: track.here.y, heading: track.live_heading(ride.last_ms),
+        origin: track.origin, east_per_e7: track.east_per_e7, taken_ms: track.taken_ms,
+    })
 }
 
 priv fn valid_position(pos: (i32, i32)) -> bool {
@@ -57,6 +88,12 @@ priv fn distance(a: Point, b: Point) -> f32 {
     (east * east + north * north).sqrt()
 }
 
+priv fn bearing(a: Point, b: Point) -> u16 {
+    let turns = (b.x - a.x).atan2(b.y - a.y) / std.f32.TAU
+    if turns < 0.0 { turns += 1.0 }
+    (turns * 4096.0).to_u16() % 4096
+}
+
 priv fn pass_step(mut pass: Pass, direct_m: f32, moving: bool) -> bool {
     match pass {
         .Spent => {
@@ -77,9 +114,9 @@ priv fn pass_step(mut pass: Pass, direct_m: f32, moving: bool) -> bool {
     }
 }
 
-priv fn observe_pass(mut state: Option<Track>, position: Option<(i32, i32)>, now: u64) -> bool {
+priv fn observe_pass(mut state: Option<Track>, position: Option<(i32, i32)>, now: u64, taken_ms: u64) -> bool {
     let .Some(pos) = position else { return false }
-    if !valid_position(pos) { return false }
+    if !valid_position(pos) || taken_ms > now || now - taken_ms > FIX_LOST_MS { return false }
     let track = match std.mem.replace(mut state, .None) {
         .Some(existing) => existing,
         .None => {
@@ -89,11 +126,13 @@ priv fn observe_pass(mut state: Option<Track>, position: Option<(i32, i32)>, now
                 fed: pos,
                 here: Point {},
                 updated_ms: now,
+                taken_ms,
                 heading_from: Point {},
             })
             return false
         },
     }
+    track.taken_ms = taken_ms
     let p = if track.fed == pos {
         if now.saturating_sub(track.updated_ms) < STILL_MS {
             state = .Some(track)
@@ -108,9 +147,10 @@ priv fn observe_pass(mut state: Option<Track>, position: Option<(i32, i32)>, now
     }
     track.updated_ms = now
     if distance(track.heading_from, p) >= HEADING_STEP_M {
+        track.heading = bearing(track.heading_from, p)
         track.heading_ms = .Some(now)
         track.heading_from = p
-    } else if track.heading_ms is .Some(at) && now.saturating_sub(at) > HEADING_STALE_MS {
+    } else if track.live_heading(now).is_none() {
         track.heading_ms = .None
     }
     let moving = track.heading_ms.is_some()

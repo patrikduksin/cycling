@@ -1,0 +1,66 @@
+namespace vana.app
+
+priv service CardFault {
+    fn lose(after: u32, ack: bool);
+    fn attempts() -> u32;
+}
+
+priv layer FailingCard: vana.card.Write, CardFault needs { vana.card.Write } {
+    let count: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    let cut: std.cell.Cell<u32> = std.cell.Cell.new(std.u32.MAX)
+    let committed: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    fn lose(after: u32, ack: bool) {
+        cut.set(count.get() + after)
+        committed.set(ack)
+    }
+    fn attempts() -> u32 { count.get() }
+    fn write(sector: u32, bytes: [u8]) fails { vana.card.Error } {
+        let n = count.get()
+        count.set(n + 1)
+        if n < cut.get() || (n == cut.get() && committed.get()) { vana.card.Write.write(sector, bytes)? }
+        if n >= cut.get() { fail .Io }
+    }
+}
+
+test "a failed card batch keeps the live track, laps and totals but gives NOR its own clock" {
+    for ack in [false, true] {
+        provide { Ram(16), Flash, RideCard } {
+            provide { Ram(8), FailingCard, Backed } {
+                let app = boot(true)?
+                app.enable_map()
+                track_point(mut app, 0, "120000", "0010.1000")
+                assert app.pass(0, .Button(.Act))? == .Some(.Start)
+                let _ = app.pass(10, .Power(200))?
+                let _ = app.pass(500, .Button(.Back))?
+                track_point(mut app, 1000, "120001", "0010.1200")
+                for i in 1..7 { let _ = app.pass(1000 * i, .Speed(.Measured(.Wheel, 8000)))? }
+                let before = app.summary()
+                let assert .Some(track) = app.map_report()
+                CardFault.lose(0, ack)
+                let _ = app.pass(7000, .Tick)?
+                assert app.on_internal() && app.error().is_none() && app.used() == 1
+                assert app.summary().phase == .Recording && app.summary().active_ms == 7000
+                assert app.summary().laps == 1 && app.summary().distance_mm == before.distance_mm + 8000
+                let assert .Some(continued) = app.map_report()
+                assert continued.crumbs == track.crumbs && continued.trail_m == .Some(37)
+                assert app.ride_metrics().power_ms > 0 && app.odometer_mm() > 0
+                let attempts = CardFault.attempts()
+                for i in 8..12 { let _ = app.pass(1000 * i, .Tick)? }
+                assert app.pass(12000, .Button(.Act))? == .Some(.Pause)
+                let _ = app.pass(12100, .Button(.Back))?
+                assert app.pass(12200, .Button(.Act))? == .Some(.Finish)
+                assert app.summary().active_ms == 12000 && app.rides() == 1
+                assert CardFault.attempts() == attempts && App.mount(0)?.used() == 0
+                CardFault.lose(100, false)
+                let assert .Some(report) = boot(true)?.startup()
+                assert report.recovered == .Some(3)
+                let assert .Some(again) = boot(true)?.startup()
+                assert again.recovered.is_none()
+            }
+            assert recorded(0)? == vana.record.Entry { kind: .Start, ride_id: 1, sequence: 0, active_ms: 0 }
+            let batch = recorded(1)?
+            assert batch.kind == .Samples && batch.count == 4 && batch.active_ms == 4000
+            assert recorded(2)?.kind == .Pause && recorded(3)?.kind == .Finish && recorded(3)?.active_ms == 5000
+        }
+    }
+}

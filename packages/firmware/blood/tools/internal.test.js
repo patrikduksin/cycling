@@ -114,3 +114,44 @@ test('a phone merges durable journals by start time and never recovers an open r
     expect(Buffer.compare(bytes, await Bun.file(disk).bytes())).toBe(0)
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
+
+test('a full card seals its prefix and only verified NOR continues the same ride', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vana-continue-'))
+  try {
+    const card = join(dir, 'card')
+    const disk = join(dir, 'internal')
+    // Seven slots used, START, 73 batches of four samples, one terminal.
+    const trace = '0 UTC 1798761600000\n0 ACT\n1000 BACK\n290000 WHEEL 8000\n294000 SHOW\n295000 SHOW\n300000 SHOW\n'
+    const [before, moved, running, saved] = run(trace + '301000 ACT\n301100 BACK\n301200 ACT\n301300 SHOW\n',
+      '@blank', '--card', '@demo', '--save-card', card, '--save-internal', disk)
+    expect(before).toMatchObject({ medium: 'emmc', slots: 81, rides: 2, fault: null, laps: 1 })
+    expect(moved).toMatchObject({ medium: 'internal', phase: 'recording', active_ms: 295000,
+      internal: { used: 1, open: true }, startup: { fallback: 'Full' }, fault: null })
+    expect(running).toMatchObject({ active_ms: 300000, phase: 'recording', laps: 1, fault: null })
+    expect(running.distance_mm).toBeGreaterThanOrEqual(before.distance_mm)
+    expect(saved).toMatchObject({ medium: 'internal', phase: 'done', active_ms: 301000, rides: 1, fault: null })
+    const bytes = Buffer.from(await Bun.file(disk).bytes())
+    const end = (saved.slots - 1) * 256
+    expect(bytes[5]).toBe(1)
+    expect(bytes.readBigUInt64LE(16)).toBe(0n)
+    expect(bytes[end + 5]).toBe(5)
+    expect(bytes.readBigUInt64LE(end + 16)).toBe(6000n)
+    const bulk = Buffer.from(await Bun.file(card).bytes())
+    const last = (18 + 81) * 512 + 32
+    expect(bulk[last + 5]).toBe(7)
+    expect(bulk.readBigUInt64LE(last + 16)).toBe(295000n)
+    expect(run('0 SHOW\n', disk, '--card', card)[0]).toMatchObject({
+      internal: { open: false, recovered: null, rides: 1, issue: null },
+      startup: { recovered: null, fallback: 'Full' },
+    })
+
+    const foreign = join(dir, 'foreign')
+    bytes[4] ^= 1
+    await Bun.write(foreign, bytes)
+    const [, full, stopped] = run(trace, foreign, '--card', '@demo', '--save-internal', join(dir, 'untouched'))
+    expect(full).toMatchObject({ medium: 'emmc', phase: 'done', fault: 'MediaError.Full',
+      internal: { issue: 'Foreign' }, slots: 82, rides: 3, active_ms: 295000 })
+    expect(stopped.active_ms).toBe(full.active_ms)
+    expect(Buffer.compare(bytes, await Bun.file(join(dir, 'untouched')).bytes())).toBe(0)
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})

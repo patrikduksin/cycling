@@ -1,0 +1,77 @@
+namespace vana.radar
+
+@derive(Copy, Eq, Hash)
+priv enum Input { First, Second, Quiet, Background, Shutdown, Error }
+
+@derive(Copy, Eq, Hash)
+priv struct History {
+    priv steps: [Input; 4] = [.Quiet; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Model { priv skip_quiet_tick: bool }
+
+impl verify.Model<History, Input> for Model {
+    fn init(_m: Self, mut out: Vec<History>) { out.push(.{}) }
+
+    fn actions(_m: Self, h: History, mut out: Vec<Input>) {
+        if h.count == h.steps.len() { return }
+        out.push(.First)
+        out.push(.Second)
+        out.push(.Quiet)
+        out.push(.Background)
+        out.push(.Shutdown)
+        out.push(.Error)
+    }
+
+    fn step(_m: Self, h: History, input: Input) -> Option<History> {
+        let next = h
+        next.steps[h.count] = input
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: History, mut broken: Vec<verify.FailureId>) {
+        let r = Radar.new()
+        let fault = false
+        let first = false
+        let second = false
+        // At one-second intervals only this tick and the previous tick
+        // can contribute. A reset on either tick invalidates older reports.
+        let previous: Input = .Quiet
+        for i in 0..h.count {
+            let input = h.steps[i]
+            let now = i * 1000
+            match input {
+                .First => r.receive([0x30, 1, 0, 0, 0, 0, 0, 0], now),
+                .Second => r.receive([0x31, 1, 0, 0, 0, 0, 0, 0], now),
+                .Quiet => {},
+                .Background => r.receive([0x50, 0, 0, 0, 0, 0, 0, 0], now),
+                .Shutdown => r.receive([1, 1, 0, 0, 0, 0, 0, 255], now),
+                .Error => r.receive([0x57, 0, 0, 0, 0, 0, 0, 0], now),
+            }
+            let reset = input == .Shutdown || input == .Error
+            first = !reset && (input == .First || previous == .First)
+            second = !reset && (input == .Second || previous == .Second)
+            if input == .Error { fault = true }
+            if input == .First || input == .Second { fault = false }
+            previous = input
+        }
+        let now = h.count.saturating_sub(1) * 1000
+        let s = r.snapshot(if m.skip_quiet_tick && previous == .Quiet { now.saturating_sub(1000) } else { now })
+        let status: Status = if fault { .Error } else if first || second { .Ready } else { .Unavailable }
+        if s.status != status || s.target(0).is_some() != first || s.target(4).is_some() != second {
+            broken.push(verify.FailureId.invariant("radar", .Custom("wrong snapshot")))
+        }
+    }
+}
+
+test "all four-tick histories keep only independent fresh pages and latch faults" {
+    let good = verify.spec<Model, History, Input>(Model { skip_quiet_tick: false }).try_explore(.{})
+    good.verdict.assert_proved()
+    assert good.space.is_exhausted() && good.space.states_len() == 1555
+    let bad = verify.spec<Model, History, Input>(Model { skip_quiet_tick: true }).try_explore(.{})
+    verify.breaks("skipped quiet tick", bad.verdict,
+        op: .Some("radar"), kind: .Some(.Custom("wrong snapshot"))).assert_caught()
+}

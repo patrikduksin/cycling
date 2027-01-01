@@ -33,7 +33,7 @@ pub struct Link {
 
 priv struct Receiver {
     priv saved: Saved,
-    priv fallback: [Option<Peer>; 5] = [.None; 5],
+    priv fallback: [Option<Peer>; 6] = [.None; 6],
     priv search: Search = Search {},
     priv automatic: bool = false,
     priv next_channel: u8 = 0,
@@ -41,7 +41,7 @@ priv struct Receiver {
     priv changed: bool = false,
     priv dirty: bool = false,
     priv choice_due: u64 = 0,
-    priv channels: [Channel; 5] = [Channel.new(); 5],
+    priv channels: [Channel; 6] = [Channel.new(); 6],
     priv zero: Zero = Zero {},
     priv status: Status = Status {},
     priv since: u64,

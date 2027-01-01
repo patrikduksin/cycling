@@ -11,7 +11,7 @@ test "only explicit ride peers can queue commands" {
     assert !c.disconnect(0)
     for kind in 0..256 {
         let peer = Peer { device_type: kind.to_u8(), number: 0x100, transmission: 1 }
-        let supported = kind == 11 || (kind >= 120 && kind <= 123)
+        let supported = kind == 11 || kind == 40 || (kind >= 120 && kind <= 123)
         assert peer.valid() == supported
         let trial = c
         assert trial.connect(peer, 0) == supported

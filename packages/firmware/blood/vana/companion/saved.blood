@@ -105,7 +105,7 @@ pub fn Link.forget(mut link: Link, peer: Peer, now: u64) -> bool {
     true
 }
 
-priv const TYPES: [u8; 5] = [11, 120, 121, 122, 123]
+priv const TYPES: [u8; 6] = [11, 120, 121, 122, 123, 40]
 
 priv fn index_of(kind: u8) -> Option<u64> {
     std.slice.find_index(TYPES[..], { t => t == kind })
@@ -132,7 +132,7 @@ priv fn request(mut link: Link, text: str, now: u64) -> vana.console.Reply {
     }
     let verb = parts.before
     let kind: u8 = match parts.after {
-        "POWER" => 11, "HR" => 120, "CSC" => 121, "CADENCE" => 122, "SPEED" => 123,
+        "POWER" => 11, "HR" => 120, "CSC" => 121, "CADENCE" => 122, "SPEED" => 123, "RADAR" => 40,
         _ => return vana.console.unsupported(),
     }
     let .Some(i) = index_of(kind) else { return vana.console.unsupported() }

@@ -20,6 +20,7 @@ priv struct Scan {
     priv power: bool = false,
     priv cadence: bool = false,
     priv speed: bool = false,
+    priv radar: bool = false,
     // Passive scans retain only signed RSSI by saved slot.
     priv heard: [i16; 10] = [-129; 10],
 }
@@ -76,6 +77,7 @@ priv fn note(mut scan: Scan, kind: u8, rssi: i32) {
         },
         122 => scan.cadence = true,
         123 => scan.speed = true,
+        40 => scan.radar = true,
         _ => {},
     }
 }
@@ -111,5 +113,5 @@ pub fn Link.ant_command(mut link: Link, text: str, now_ms: u64) -> vana.console.
     }
     let s = link.rx.scan
     let peak = if s.reports == 0 { "none" } else { "${s.peak}" }
-    .{ data: "passive=${scan_name(s.phase)} reports=${s.reports} peak_rssi=$peak hr=${s.heart} power=${s.power} cadence=${s.cadence} speed=${s.speed}" }
+    .{ data: "passive=${scan_name(s.phase)} reports=${s.reports} peak_rssi=$peak hr=${s.heart} power=${s.power} cadence=${s.cadence} speed=${s.speed} radar=${s.radar}" }
 }

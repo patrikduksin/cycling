@@ -103,7 +103,7 @@ test "only anonymous discovery aggregates survive alongside live sensor pages" {
     let _ = link.ant_command("ANT SCAN", 3000)
     listen(mut link)
     let reply = link.ant_command("ANT STATUS", 3200)
-    assert reply.data == "passive=listening reports=3 peak_rssi=-56 hr=true power=false cadence=true speed=true"
+    assert reply.data == "passive=listening reports=3 peak_rssi=-56 hr=true power=false cadence=true speed=true radar=true"
     let end = frame(16, [0xf3, 3, 0, 0, 0, 0, 0, 0])
     let _ = feed(mut link, 9099, end)
     assert link.ant_command("ANT SCAN", 9099).status == "BUSY"

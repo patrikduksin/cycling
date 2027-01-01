@@ -4,6 +4,7 @@ namespace vana.app
 pub enum Delivery { Idle, Drive(Event), Restart }
 
 priv struct Ant {
+    priv radar: vana.radar.Radar = vana.radar.Radar.new(),
     priv heart: Gauge = Gauge {},
     priv power: Gauge = Gauge {},
     priv pedal: vana.sensors.Cadence = vana.sensors.Cadence.new(),
@@ -21,12 +22,15 @@ priv fn ant_cadence(ant: Ant, now: u64) -> Option<u16> {
     .Some(recent(ant.meter, now)? * 10)
 }
 
+pub fn App.radar(app: App) -> vana.radar.Snapshot { app.ant.radar.snapshot(app.last_ms) }
+
 pub fn App.reconcile(mut app: App, mut link: vana.companion.Link) {
     if !link.channels_changed() { return }
     if !link.owns(11) {
         app.ant.power = Gauge {}
         app.ant.meter = Gauge {}
     }
+    if !link.owns(40) { app.ant.radar = vana.radar.Radar.new() }
     if !link.owns(120) { app.ant.heart = Gauge {} }
     if !link.owns(121) {
         app.ant.combined = vana.sensors.Cadence.new()
@@ -61,6 +65,10 @@ pub fn App.companion(mut app: App, now: u64, event: vana.companion.Event) -> Del
         .Sensor(report) => {
             let _ = app.input(now, .Sensor(report))
             .Idle
+        },
+        .Radar(data) => {
+            app.ant.radar.receive(data, now)
+            .Drive(.Tick)
         },
         .Heart { bpm } => {
             app.ant.heart = Gauge { value: if bpm == 0 { .None } else { .Some(bpm.to_u16()) }, measured_at: now }

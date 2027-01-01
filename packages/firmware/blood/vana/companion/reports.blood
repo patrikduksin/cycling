@@ -7,6 +7,7 @@ pub enum Event {
     PowerStatus { status: u8 },
     Sensor(vana.sensors.Report),
     Heart { bpm: u8 },
+    Radar([u8; 8]),
     Power { watts: u16, cadence_rpm: Option<u8> },
     Cadence(vana.sensors.Crank),
     /// Wheel ticks are in 1/1024 s. Only ANT type 121 also carries a crank.
@@ -74,6 +75,8 @@ priv fn report(mut rx: Receiver, group: u8, p: [u8], now: u64) -> Option<Event> 
             return .Some(.Battery { percent: p[6], millivolts: mv })
         }
         rx.status.fault = .Some(.InvalidReport)
+    } else if group == 40 {
+        return .Some(.Radar([p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]]))
     } else if group == 120 && (p[0] & 0x7f) != 0x52 {
         return .Some(.Heart { bpm: p[7] })
     } else if group == 11 && p[0] == 1 {

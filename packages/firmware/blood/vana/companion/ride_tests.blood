@@ -30,8 +30,8 @@ priv fn transmit(mut link: Link, now: u64, ok: bool = true) -> [u8; 16] {
 @budget(max_heap_allocs: 0)
 priv fn all_profiles() {
     let saved = Saved.new()
-    let kinds: [u8; 5] = [11, 120, 121, 122, 123]
-    for i in 0..5 {
+    let kinds: [u8; 6] = [11, 120, 121, 122, 123, 40]
+    for i in 0..kinds.len() {
         saved.remember(i.to_u8(), .{ device_type: kinds[i], number: (0x1234 + i).to_u16(), transmission: 5 })
     }
     let link = ride_link(saved)
@@ -43,7 +43,7 @@ priv fn all_profiles() {
     assert link.sound.play(10, 3003)
     let sound = transmit(mut link, 3003)
     assert sound[5..9] == [16, 0xe2, 1, 10]
-    for i in 0..5 {
+    for i in 0..kinds.len() {
         let bytes = transmit(mut link, 3004 + i, i != 0)
         assert bytes[6..14] == [0x17, kinds[i], (0x34 + i).to_u8(), 0x12, 5, 0, 10, 0]
     }
@@ -60,7 +60,7 @@ test "unsaved, invalid and unsupported peers cannot initiate ride traffic" {
     let saved = Saved.new()
     saved.remember(0, .{ device_type: 120, number: 0, transmission: 3 })
     saved.remember(1, .{ device_type: 121, number: 7, transmission: 0 })
-    saved.remember(2, .{ device_type: 40, number: 2, transmission: 1 })
+    saved.remember(2, .{ device_type: 34, number: 2, transmission: 1 })
     let link = ride_link(saved)
     assert link.ant_command("ANT STATUS HR", 3000).data == "saved=false channel=idle auto=false state=unsaved"
     assert link.ant_command("ANT CONNECT HR", 3000).status == "UNAVAILABLE"

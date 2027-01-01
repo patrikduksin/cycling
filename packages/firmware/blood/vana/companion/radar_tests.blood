@@ -1,0 +1,48 @@
+namespace vana.companion
+
+@budget(max_heap_allocs: 0)
+priv fn radar_channel() {
+    let link = searching()
+    // Fixtures from c606/src/drivers/ant_protocol.rs. The discovery
+    // includes the high byte that the installed bridge loses on open.
+    let peer = Peer { device_type: 40, number: 0x1234, transmission: 5 }
+    let _ = feed(mut link, 3002, frame(16, [0xf3, 3, 40, 0x34, 0x12, 5, 200, 1]))
+    assert link.candidate(0, 3002) == .Some(peer) && link.pair(0, 3002)
+    deliver(mut link, 9001, .End, false)
+    assert transmit(mut link, 9001)[6..14] == [0x17, 40, 0x34, 0x12, 5, 0, 10, 0]
+    let data: [u8; 8] = [0x30, 0x99, 0xe4, 0x81, 0xf0, 0xfd, 0x21, 0xfe]
+    let page = frame(40, data)
+    assert feed(mut link, 9002, page).is_none()
+    let _ = feed(mut link, 9003, frame(1, [0x17, 40, 0x34, 0, 5, 3, 0, 0]))
+    assert link.connected(peer)
+    let reply = page
+    reply[4] = 5
+    seal(mut reply, 14)
+    assert feed(mut link, 9004, reply).is_none()
+    let assert .Some(.Radar(payload)) = feed(mut link, 9005, page)
+    assert payload == data
+    let _ = feed(mut link, 9006, frame(1, [0x17, 40, 0x34, 0, 6, 3, 0, 0]))
+    assert !link.owns(40) && feed(mut link, 9007, page).is_none()
+}
+
+test "only a matching radar channel delivers class-four data" { radar_channel() }
+
+test "a saved radar fallback waits for the old peer to close and preserves the preference" {
+    let saved = Saved.new()
+    let spare = Peer { device_type: 40, number: 14, transmission: 2 }
+    saved.remember(0, RADAR)
+    saved.remember(1, spare)
+    let link = ride_link(saved)
+    assert link.ant_command("ANT CONNECT RADAR", 3000).status == "OK"
+    assert transmit(mut link, 3000)[7..11] == [40, 13, 0, 2]
+    assert transmit(mut link, 33000) == SCAN
+    found(mut link, 33001, spare)
+    deliver(mut link, 39000, .End, false)
+    assert transmit(mut link, 39000)[7..12] == [40, 0, 0, 0, 1]
+    let _ = feed(mut link, 39001, frame(1, [0x17, 40, 13, 0, 2, 4, 0, 0]))
+    assert transmit(mut link, 39001)[7..11] == [40, 14, 0, 2]
+    let _ = feed(mut link, 39002, frame(1, [0x17, 40, 14, 0, 2, 3, 0, 0]))
+    assert link.connected(spare) && !link.connected(RADAR) && link.saved() == saved
+    assert link.ant_command("ANT DISCONNECT RADAR", 39003).status == "OK"
+    assert !link.owns(40)
+}

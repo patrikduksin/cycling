@@ -161,7 +161,8 @@ test('done screen honestly reflects durable, internal, volatile RAM and full sto
     const slots = Buffer.alloc(32765 * 256, 255)
     slots.set([82, 73, 68, 69, 2], 32764 * 256)
     await Bun.write(nearlyFull, slots)
-    const fullRun = fromStdin(baseFinish, '--load', nearlyFull)
+    const overflow = '0 UTC 1798761600000\n0 BATTERY 15\n0 WHEEL 6000\n0 ACT\n7100 SHOW\n7200 LIGHT ON\n7300 SHOW\n'
+    const fullRun = fromStdin(overflow, '--load', nearlyFull)
     expect(fullRun.exitCode, fullRun.stderr.toString()).toBe(0)
     const [fullDark, fullLight] = fullRun.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
     for (const row of [fullDark, fullLight]) {

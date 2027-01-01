@@ -148,7 +148,8 @@ test('a full card seals its prefix and only verified NOR continues the same ride
     const foreign = join(dir, 'foreign')
     bytes[4] ^= 1
     await Bun.write(foreign, bytes)
-    const [, full, stopped] = run(trace, foreign, '--card', '@demo', '--save-internal', join(dir, 'untouched'))
+    const decline = '300 BACK\n1000 ACT\n295000 SHOW\n296000 SHOW\n301000 SHOW\n'
+    const [, full, stopped] = run(decline, foreign, '--card', '@demo', '--save-internal', join(dir, 'untouched'))
     expect(full).toMatchObject({ medium: 'emmc', phase: 'done', fault: 'MediaError.Full',
       internal: { issue: 'Foreign' }, slots: 82, rides: 3, active_ms: 295000 })
     expect(stopped.active_ms).toBe(full.active_ms)

@@ -89,7 +89,6 @@ priv fn admit(mut j: Journal) {
     j.cursor = status.used
     j.closed = status.rides
     j.invalid = status.invalid
-    j.truncated = false
 }
 
 pub fn InternalStatus.shareable(status: InternalStatus) -> bool {

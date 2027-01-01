@@ -20,7 +20,7 @@ pub struct Journal {
     priv saved: u16 = 0,
     priv invalid: u32 = 0,
     priv uncertain: bool = false,
-    priv truncated: bool = false,
+    priv carried_ms: Option<u64> = .None,
     priv startup: Option<Startup> = .None,
 }
 
@@ -132,23 +132,43 @@ priv fn program(index: u32, entry: vana.record.Entry) needs { Slots } fails { Me
 }
 
 @derive(Copy, Eq)
-priv enum Append { Recorded, DroppedSample, NoRoomForSplit }
+priv enum Append { Recorded, Moved, Exhausted }
 
 priv fn append(mut j: Journal, mark: vana.ride.Mark, summary: vana.ride.Summary,
                sample: vana.record.Sample) -> Append needs { Storage } fails { MediaError } {
     commit(mut j, .Some(mark), summary, sample, [])?
 }
 
-@inline(never)
 priv fn commit(mut j: Journal, mark: Option<vana.ride.Mark>, summary: vana.ride.Summary,
                sample: vana.record.Sample, splits: [vana.record.Lap], defer_pause: bool = false) -> Append
     needs { Storage } fails { MediaError } {
     if j.uncertain { fail .Uncertain }
     if mark == .Some(.Start) { admit(mut j) }
-    if mark == .Some(.Start) && j.startup.is_some() && !j.on_card() && !on_nor(j) && j.closed >= 16 { fail .Full }
-    if j.truncated && splits.len() != 0 { return .NoRoomForSplit }
-    if j.truncated && mark == .Some(.Sample) { return .DroppedSample }
-    if j.truncated && mark != .Some(.Pause) && mark != .Some(.Finish) { fail .Full }
+    let segment = summary
+    if mark != .Some(.Start) { segment.active_ms -= j.carried_ms ?? 0 }
+    write_mark(mut j, mark, segment, sample, splits, defer_pause) catch {
+        error => {
+            if mark == .Some(.Start) || mark == .Some(.Finish) { fail error }
+            if j.on_card() && error is .Card(_) | .Full && continue_internal(mut j, summary, error)? {
+                return .Moved
+            }
+            if error == .Full { return .Exhausted }
+            fail error
+        }
+    }
+    .Recorded
+}
+
+@inline(never)
+priv fn write_mark(mut j: Journal, mark: Option<vana.ride.Mark>, summary: vana.ride.Summary,
+                   sample: vana.record.Sample, splits: [vana.record.Lap], defer_pause: bool = false)
+    needs { Storage } fails { MediaError } {
+    let capacity = Storage.capacity(j)
+    if mark == .Some(.Start) {
+        let durable = j.on_card() || on_nor(j)
+        if !durable && j.startup.is_some() && j.closed >= 16 { fail .Full }
+        if capacity.saturating_sub(j.cursor) < (if durable { START_SLOTS } else { 3u32 }) { fail .Full }
+    }
     let writer = if mark == .Some(.Start) { vana.record.Writer.new(j.next_id) } else { j.writer.clone() }
     if mark == .Some(.Lap) { let _ = writer.push(.Lap, summary, sample) ?? fail .Invalid }
     for split in splits {
@@ -157,25 +177,29 @@ priv fn commit(mut j: Journal, mark: Option<vana.ride.Mark>, summary: vana.ride.
     let writes = if mark is .Some(change) && change != .Lap {
         writer.push(change, summary, sample, defer_pause) ?? fail .Invalid
     } else { vana.record.Writes {} }
-    let needed = writes.count + writer.reserve()
-    if mark == .Some(.Start) && (j.on_card() || on_nor(j)) { needed = std.num.max(needed, START_SLOTS) }
-    if Storage.capacity(j).saturating_sub(j.cursor) < needed {
-        if splits.len() != 0 { return .NoRoomForSplit }
-        if mark != .Some(.Sample) { fail .Full }
-        j.truncated = true
-        return .DroppedSample
-    }
-    j.uncertain = true
     for i in 0..writes.count.to_u64() {
         let .Some(entry) = std.mem.replace(mut writes.entries[i], .None) else { fail .Invalid }
-        if j.truncated && entry.kind == .Finish { entry.kind = .Full }
+        if j.cursor >= capacity { fail .Full }
+        // Rust reserves the last slot for a terminal. Only a batch flush
+        // substitutes Full. A refused pause or resume leaves recovery to boot.
+        if j.cursor + 1 == capacity && entry.kind != .Finish {
+            if entry.kind != .Samples { fail .Full }
+            entry = .{ kind: .Full, ride_id: entry.ride_id, sequence: entry.sequence, active_ms: summary.active_ms }
+        }
+        j.uncertain = true
         Storage.persist(mut j, entry)?
+        j.uncertain = false
         j.cursor += 1
+        if entry.kind == .Full {
+            writer.seal()
+            j.writer = writer
+            j.closed += 1
+            fail .Full
+        }
     }
-    j.uncertain = false
     j.writer = writer
     if mark == .Some(.Start) {
+        j.carried_ms = .None
         j.next_id = if j.next_id == std.u32.MAX { 1 } else { j.next_id + 1 }
     } else if mark == .Some(.Finish) { j.closed += 1 }
-    .Recorded
 }

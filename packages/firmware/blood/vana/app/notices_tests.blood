@@ -324,11 +324,9 @@ test "full storage explains a refused start or an incomplete ride without promis
         let _ = app.pass(0, .Button(.Act))?
         for s in 1u64..=4 { let _ = app.pass(s * 1000, .Tick)? }
         assert app.notice() == .Some(.RecordingLeft(0))
-        let _ = app.pass(5000, .Tick)?
-        assert app.notice().is_none() && app.screen(.Volatile).storage == .Full
-        let _ = app.pass(5100, .Button(.Act))?
-        let _ = app.pass(5200, .Button(.Back))?
-        assert app.pass(5300, .Button(.Act))? == .Some(.Finish)
+        for s in 5u64..=11 { let _ = app.pass(s * 1000, .Tick)? }
+        assert app.notice() == .Some(.RecordingLeft(0))
+        assert app.pass(12000, .Tick)?.is_none() && app.summary().phase == .Done
         assert app.notice().is_none() && app.screen(.Volatile).storage == .Full
     }
 }

@@ -32,8 +32,9 @@ test "a failed card batch keeps the live track, laps and totals but gives NOR it
                 assert app.pass(0, .Button(.Act))? == .Some(.Start)
                 let _ = app.pass(10, .Power(200))?
                 let _ = app.pass(500, .Button(.Back))?
-                track_point(mut app, 1000, "120001", "0010.1200")
-                for i in 1..7 { let _ = app.pass(1000 * i, .Speed(.Measured(.Wheel, 8000)))? }
+                for i in 1..3 { let _ = app.pass(1000 * i, .Speed(.Measured(.Wheel, 8000)))? }
+                track_point(mut app, 3000, "120003", "0010.1200")
+                for i in 3..7 { let _ = app.pass(1000 * i, .Speed(.Measured(.Wheel, 8000)))? }
                 let before = app.summary()
                 let assert .Some(track) = app.map_report()
                 CardFault.lose(0, ack)
@@ -50,10 +51,16 @@ test "a failed card batch keeps the live track, laps and totals but gives NOR it
                 let _ = app.pass(12100, .Button(.Back))?
                 assert app.pass(12200, .Button(.Act))? == .Some(.Finish)
                 assert app.summary().active_ms == 12000 && app.rides() == 1
+                assert app.moved()
+                let _ = app.pass(12300, .Button(.Act))?
+                assert app.pass(12400, .Button(.Act))? == .Some(.Start)
+                assert !app.moved() && app.summary().active_ms == 0 && app.summary().laps == 0
                 assert CardFault.attempts() == attempts && App.mount(0)?.used() == 0
                 CardFault.lose(100, false)
                 let assert .Some(report) = boot(true)?.startup()
                 assert report.recovered == .Some(3)
+                let assert .Some(prefix) = vana.card.Log.open()?.last()
+                assert prefix.recovered && prefix.active_ms == (if ack { 7000 } else { 3000 })
                 let assert .Some(again) = boot(true)?.startup()
                 assert again.recovered.is_none()
             }
@@ -61,6 +68,128 @@ test "a failed card batch keeps the live track, laps and totals but gives NOR it
             let batch = recorded(1)?
             assert batch.kind == .Samples && batch.count == 4 && batch.active_ms == 4000
             assert recorded(2)?.kind == .Pause && recorded(3)?.kind == .Finish && recorded(3)?.active_ms == 5000
+        }
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Loss { Start, Drain, Pause, Resume, Finish }
+
+@derive(Copy, Eq, Hash)
+priv struct Transfer {
+    loss: Option<Loss> = .None,
+    ack: bool = false,
+    nor: Interruption = .Clean,
+}
+
+@derive(Copy)
+priv struct Failover { forget_pause: bool = false }
+
+impl verify.Model<Transfer, Loss> for Failover {
+    fn init(_m: Self, mut out: Vec<Transfer>) {
+        for ack in [false, true] {
+            for nor in [Interruption.Clean, .ReadOnly, .Body, .Commit, .Lost] {
+                out.push(.{ ack, nor })
+            }
+        }
+    }
+
+    fn actions(_m: Self, t: Transfer, mut out: Vec<Loss>) {
+        if t.loss.is_none() {
+            for loss in [Loss.Start, .Drain, .Pause, .Resume, .Finish] { out.push(loss) }
+        }
+    }
+
+    fn step(_m: Self, t: Transfer, loss: Loss) -> Option<Transfer> {
+        .Some(.{ loss: .Some(loss), ..t })
+    }
+
+    fn check(m: Self, t: Transfer, mut broken: Vec<verify.FailureId>) {
+        let .Some(loss) = t.loss else { return }
+        provide { Ram(8), Flash, RideCard } {
+            provide { Ram(8), FailingCard, Backed } {
+                if !(check_transfer(loss, t, m.forget_pause) ?? false) {
+                    broken.push(verify.FailureId.invariant("failover", .Custom("wrong medium, phase or retry")))
+                }
+            }
+        }
+    }
+}
+
+priv fn check_transfer(loss: Loss, t: Transfer, forget_pause: bool) -> bool
+    needs { Storage, Slots, Internal, NorProbe, CardFault, vana.card.Blocks, vana.card.Write }
+    fails { MediaError } {
+    let app = boot(true, t.nor != .ReadOnly)?
+    if loss != .Start {
+        let _ = app.pass(0, .Button(.Act))?
+        let _ = app.pass(100, .Tick)?
+    }
+    if loss == .Resume || loss == .Finish { let _ = app.pass(500, .Button(.Act))? }
+    if loss == .Finish { let _ = app.pass(600, .Button(.Back))? }
+    CardFault.lose(if loss == .Pause { 1 } else { 0 }, t.ack)
+    NorProbe.interrupt(t.nor)
+    let result = try app.pass(1000, .Button(.Act))
+    let card_writes = CardFault.attempts()
+    let eligible = loss != .Start && loss != .Finish
+    if !eligible || t.nor != .Clean {
+        if result != .Err(.Card(.Io)) || app.moved() || !app.on_card() { return false }
+        let writes = NorProbe.writes()
+        if !eligible || t.nor == .ReadOnly {
+            if writes != 0 { return false }
+        } else {
+            let .Some(info) = app.internal() else { return false }
+            if info.issue != (if t.nor == .Lost { .Some(.Uncertain) } else { .Some(.Write) }) { return false }
+            if writes != (if t.nor == .Body { 1 } else { 2 }) { return false }
+        }
+        if (try app.pass(1500, .Button(.Act))) != .Err(.Uncertain) || NorProbe.writes() != writes { return false }
+    } else {
+        if !app.moved() || !app.on_internal() || app.error().is_some() { return false }
+        let .Some(report) = app.startup() else { return false }
+        if report.fallback != .Some(.Card(.Io)) { return false }
+        if forget_pause && app.summary().phase == .Paused { let _ = app.pass(1000, .Button(.Act))? }
+        let _ = app.pass(1500, .Tick)?
+        if app.summary().active_ms != 1000 { return false }
+        if loss == .Resume {
+            if app.summary().phase != .Recording || app.used() != 1 { return false }
+        } else {
+            if app.summary().phase != .Paused || app.used() != 2 { return false }
+            let _ = app.pass(1600, .Button(.Act))?
+        }
+        NorProbe.interrupt(.Lost)
+        if (try app.pass(1700, .Button(.Act))) != .Err(.Uncertain) { return false }
+        if app.screen(.Volatile).storage != .Fault || !app.on_internal() { return false }
+    }
+    CardFault.attempts() == card_writes && App.mount(0)?.used() == 0
+}
+
+test "only an open card ride moves and only a verified NOR start can carry its phase" {
+    let graph = verify.spec<Failover, Transfer, Loss>(Failover {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 60
+    let bad = verify.spec<Failover, Transfer, Loss>(Failover { forget_pause: true }).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert steps.len() == 1 && (steps[0] == .Drain || steps[0] == .Pause)
+}
+
+test "a failed automatic pause remains automatic on NOR and resumes when the wheel rolls" {
+    for skip in 0..2 {
+        provide { Ram(16), Flash, RideCard } {
+            provide { Ram(8), FailingCard, Backed } {
+                let app = boot(true)?
+                let _ = app.pass(0, .Automatic(true))?
+                let _ = app.pass(0, .Button(.Act))?
+                let _ = app.pass(100, .Speed(.Measured(.Wheel, 0)))?
+                CardFault.lose(skip.to_u32(), false)
+                assert app.pass(1100, .Tick)? == .Some(.Pause)
+                assert app.on_internal() && app.summary().phase == .AutoPaused
+                let _ = app.pass(2100, .Speed(.Measured(.Wheel, 8000)))?
+                assert app.pass(3100, .Tick)? == .Some(.Resume)
+                assert app.summary().phase == .Recording && app.summary().active_ms == 1100
+                let _ = app.pass(4100, .Tick)?
+                assert app.summary().active_ms == 2100 && app.summary().paused_ms == 2000
+            }
+            assert recorded(1)?.kind == .Pause && recorded(1)?.active_ms == 0
+            assert recorded(2)?.kind == .Resume && recorded(2)?.active_ms == 0
         }
     }
 }

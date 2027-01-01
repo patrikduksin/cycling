@@ -46,8 +46,11 @@ display composition and media formats in `blood/vana`. Blood owns the
 order of each pass. SDK callbacks copy bounded reports into queues. Only
 the main task calls Blood. The C adapter owns the SDK handles and DMA buffers.
 
-A ride keeps its chosen journal until it ends. An interrupted append
-requires recovery before further writes. One USB session owns the volume
+If the card fails or fills during a ride, VANA can continue on verified
+internal flash. The live ride keeps its totals and track. Each journal
+stores its own segment with a separate clock and sequence. An interrupted
+append requires recovery before further writes to that journal.
+One USB session owns the volume
 writer and suspends the map reader while sectors can change. Phone sync
 reads a closed journal. The [device guide](../packages/firmware/blood/DEVICE.md)
 lists which builds can write each medium.

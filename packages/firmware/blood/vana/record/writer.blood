@@ -32,6 +32,13 @@ pub fn Writer.identity(w: Writer) -> (u32, Option<u64>) { (w.batch.ride_id, w.fi
 
 pub fn Writer.pausing(w: Writer) -> bool { w.state == .Pausing }
 
+/// Discard the batch that could not fit after writing its Full terminal.
+pub fn Writer.seal(mut w: Writer) {
+    w.state = .Closed
+    w.batch.count = 0
+    w.pending = 0
+}
+
 /// Optimistic recording time at 1 Hz. Keep a terminal slot and count
 /// samples in the current batch even before the batch reaches the journal.
 pub fn Writer.remaining_secs(w: Writer, free_slots: u32) -> u32 {

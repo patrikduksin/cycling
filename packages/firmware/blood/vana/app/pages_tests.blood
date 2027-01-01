@@ -152,16 +152,14 @@ test "screen exposes current pause across inspection and confirm, and Done shows
         let _ = app.pass(app.last_ms + 50, .Contact(.Up))?
         assert app.summary().phase == .Home
     }
-    // Truncated storage fills up mid-ride and closes Done with storage == .Full (partial write).
+    // The full journal stops on its own.
     provide { Ram(3), Storage.Ram } {
         let app = App.empty()
         let _ = app.pass(0, .Button(.Act))?
         let _ = app.pass(1000, .Tick)?
         let _ = app.pass(2000, .Tick)?
-        let _ = app.pass(3000, .Button(.Act))?
-        let _ = app.pass(3100, .Button(.Move))?
-        let _ = app.pass(3200, .Button(.Act))?
-        assert app.summary().phase == .Done
+        for s in 3..9 { let _ = app.pass(s * 1000, .Tick)? }
+        assert app.summary().phase == .Done && app.rides() == 1
         assert app.screen(.Volatile).storage == .Full
     }
 }

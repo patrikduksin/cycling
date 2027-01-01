@@ -46,6 +46,18 @@ pub fn Ride.summary(ride: Ride) -> Summary { ride.totals }
 
 pub fn Ride.current_pause_ms(ride: Ride) -> u64 { ride.current_pause_ms }
 
+pub fn Ride.exhausted(mut ride: Ride) {
+    ride.totals.phase = .Done
+    ride.current_pause_ms = 0
+}
+
+pub fn Ride.begin_segment(mut ride: Ride) {
+    ride.first = true
+    ride.speed_mm_s = .None
+    ride.sample_ms = ride.last_ms
+    ride.interval_ms = ride.last_ms
+}
+
 /// Speed credited by the pause if a newly closed lap needs a drain sample.
 pub fn Ride.stop_speed(ride: Ride) -> Option<u32> { ride.speed_mm_s }
 
@@ -170,10 +182,7 @@ pub fn Ride.step(mut ride: Ride, now_ms: u64, action: Action, motion: Motion, au
         },
     }
     if before != .Recording && ride.totals.phase == .Recording {
-        ride.first = true
-        ride.speed_mm_s = .None
-        ride.sample_ms = now
-        ride.interval_ms = now
+        ride.begin_segment()
     }
     mark
 }

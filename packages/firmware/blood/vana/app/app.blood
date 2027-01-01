@@ -431,10 +431,15 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
             fail error
         }
     }
-    if mark.is_some() { app.fault = if app.journal.truncated { .Some(.Full) } else { .None } }
+    if result == .Exhausted {
+        next.exhausted()
+        app.fault = .Some(.Full)
+        mark = .None
+    } else if mark.is_some() { app.fault = .None }
+    if result == .Moved && next.summary().phase == .Recording { next.begin_segment() }
     if mark == .Some(.Start) { reset_metrics(mut app) }
     if interval is .Some(step) { count_step(mut app, step) }
-    if mark == .Some(.Start) || mark == .Some(.Resume) { begin_interval(mut app, elevation) }
+    if mark == .Some(.Start) || mark == .Some(.Resume) || result == .Moved { begin_interval(mut app, elevation) }
     app.elevation = elevation
     app.ride = next
     observe_track(mut app, motion, mark)
@@ -442,10 +447,8 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     follow(mut app, mark, gesture)
     apply_workout_ui(mut app, steps_before)
     if mark == .Some(.Start) { app.history = .None }
-    if mark == .Some(.Finish) {
-        app.history = keep_workout(app)
-        finish_picture(mut app)
-    }
+    if mark == .Some(.Finish) { app.history = keep_workout(app) }
+    if mark == .Some(.Finish) || result == .Exhausted { finish_picture(mut app) }
     let after = app.summary().phase
     settle_wheel(mut app, after)
     if skips_today(app) {
@@ -458,5 +461,5 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
         before, after: app.summary(), mark, action, power_w: app.power(),
         workout_lap: app.training.stats().steps_done > steps_before,
     }, app.journal)
-    if result == .DroppedSample { .None } else { mark }
+    mark
 }

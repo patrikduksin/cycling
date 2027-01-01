@@ -142,8 +142,14 @@ back. Remount after an ambiguous write.
 [Ride startup](vana/app/startup.blood) tries RIDES first and scans internal
 flash even with a healthy card. Both can recover interrupted rides. A persistent
 ride needs four free slots to start. At boot, fallback goes to verified flash
-in A, then RAM if PSRAM permits. Check `medium` again after starting. The
-recorder never changes media mid-ride.
+in A, then RAM if PSRAM permits.
+
+If eMMC fails or fills during recording, check `medium` again. The ride
+can continue on verified internal flash. The display keeps the totals,
+track and pause state. Export the two segments separately. An interrupted
+card segment needs recovery at boot. The recorder never moves an open
+ride to RAM. If a sample batch no longer fits, the recorder writes
+`Full` in the last slot and stops unless it can continue on flash.
 
 For a dated bench ride, check `TIME` and use `TIME SET 1798761600` if
 needed. At Home send `ACTIVITY`, `VANA ACT`, then `VANA WHEEL 8540` for

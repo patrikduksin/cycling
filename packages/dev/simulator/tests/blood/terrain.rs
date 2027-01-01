@@ -112,6 +112,11 @@ fn g21_and_lost_fix_through_the_mounted_pack() {
     let map = replay(&trace, &path);
     assert_eq!(home.len(), expected.len());
     assert_eq!(map.len(), expected.len());
+    // The demo card fills on the climb. Keep comparing the same trail on NOR.
+    assert_eq!(map[0]["medium"], "emmc");
+    let last = map.last().unwrap();
+    assert_eq!(last["medium"], "internal");
+    assert_eq!(last["startup"]["fallback"], "Full");
     assert!(
         map.iter()
             .any(|r| r["map"]["streets"].as_u64().unwrap() > 0)
@@ -120,6 +125,9 @@ fn g21_and_lost_fix_through_the_mounted_pack() {
         let at = idle["at_ms"].as_u64().unwrap();
         assert_eq!(idle["terrain"], terrain, "at {at} ms");
         assert_eq!(active["page"], "map", "at {at} ms");
+        assert_eq!(active["phase"], "recording", "at {at} ms");
+        assert_eq!(active["active_ms"], at, "at {at} ms");
+        assert!(active["fault"].is_null(), "at {at} ms");
         for (field, value) in route.as_object().unwrap() {
             assert_eq!(active["map"][field], *value, "map {field} at {at} ms");
         }
@@ -133,7 +141,7 @@ fn g21_and_lost_fix_through_the_mounted_pack() {
 
 fn replay(trace: &str, path: &str) -> Vec<Value> {
     let mut child = Command::new(blood_sim())
-        .args(["-", "--ride", "--terrain", path])
+        .args(["-", "--ride", "--terrain", path, "--internal", "@blank"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

@@ -3,17 +3,9 @@ namespace vana.app
 priv fn service(mut j: Journal, mark: Option<vana.ride.Mark>, next: vana.ride.Ride,
                 sample: vana.record.Sample, splits: [vana.record.Lap]) -> Append
     needs { Storage } fails { MediaError } {
-    if splits.len() != 0 {
-        let point = sample
-        if mark == .Some(.Pause) { point.speed_mm_s = next.stop_speed() }
-        let result = commit(mut j, mark, next.summary(), point, splits)?
-        if result != .NoRoomForSplit { return result }
-    }
-    if mark is .Some(change) {
-        let result = append(mut j, change, next.summary(), sample)?
-        if result != .Recorded { return result }
-    }
-    if splits.len() == 0 { .Recorded } else { .NoRoomForSplit }
+    let point = sample
+    if mark == .Some(.Pause) { point.speed_mm_s = next.stop_speed() }
+    commit(mut j, mark, next.summary(), point, splits)?
 }
 
 @inline(never)
@@ -38,7 +30,7 @@ priv fn train(mut app: App, mut next: vana.ride.Ride, mark: Option<vana.ride.Mar
         if candidate.distance_step(step) { splits[i] = .DistanceStep }
     }
     let result = service(mut app.journal, mark, next, sample, splits[..saved])?
-    if result == .Recorded {
+    if result != .Exhausted {
         for _ in 0..count { next.step_lap() }
     }
     app.training = candidate
@@ -48,6 +40,7 @@ priv fn train(mut app: App, mut next: vana.ride.Ride, mark: Option<vana.ride.Mar
 priv fn record(mut app: App, mut next: vana.ride.Ride, action: Option<vana.ride.Mark>,
                elevation: Elevation, interval: Option<OdometerStep>) -> Append
     needs { Storage } fails { MediaError } {
+    if action.is_none() && next.summary().phase is .Home | .Done { return .Recorded }
     let pausing = app.journal.writer.pausing()
     let mark: Option<vana.ride.Mark> = if pausing && action.is_none() { .Some(.Pause) } else { action }
     let sample = match mark {
@@ -65,7 +58,7 @@ priv fn record(mut app: App, mut next: vana.ride.Ride, action: Option<vana.ride.
             let candidate = next.clone()
             if candidate.position_lap(pos, true, at) {
                 let result = service(mut app.journal, mark, candidate, sample, [.Position])?
-                if result == .Recorded { next = candidate }
+                if result != .Exhausted { next = candidate }
                 else { let _ = next.position_lap(pos, false, at) }
                 return result
             }
@@ -84,7 +77,7 @@ priv fn record(mut app: App, mut next: vana.ride.Ride, action: Option<vana.ride.
         let candidate = next.clone()
         if candidate.distance_lap(km) {
             let result = service(mut app.journal, mark, candidate, sample, [.Distance])?
-            if result == .Recorded { next = candidate }
+            if result != .Exhausted { next = candidate }
             return result
         }
     }

@@ -1,0 +1,126 @@
+namespace vana.ui
+
+priv fn riding_map() -> MapView {
+    .{ rider: (120, 222), start: .Some((48, 180)), bar: (64, 100),
+       guide: .{ bearing: 0, heading: .Some(1024) }, way_back: (182, 1760) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn map_bands(screen: Screen, frame: MapFrame, view: Option<MapView>, mut pixels: [u16]) {
+    provide { Text.Silent } {
+        for i in 0u64..40 {
+            paint_map(screen, frame, view, (i * 8).to_u32(), mut pixels[i * 1920..(i + 1) * 1920])
+        }
+    }
+}
+
+priv fn capture_map(screen: Screen, frame: MapFrame, view: Option<MapView>) -> (Vec<u16>, Vec<TextHit>) {
+    let full = Vec.filled<u16>(76800, 0)
+    let bands = Vec.filled<u16>(76800, 1)
+    let hits = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    provide { CaptureText(hits) } { paint_map(screen, frame, view, 0, mut full[..]) }
+    map_bands(screen, frame, view, mut bands[..])
+    assert full == bands
+    let labels = unwrap_hits(move hits)
+    if screen.radar.is_some() { assert_text_clears_radar(labels) }
+    (full, labels)
+}
+
+test "map strokes keep their width and priority across tile seams in either theme" {
+    let frame = MapFrame.new()
+    frame.line((0, 100), (239, 100), .Major)
+    frame.line((38, 24), (38, 287), .Minor)
+    frame.line((90, 287), (90, 24), .Trail)
+    frame.line((150, 24), (150, 287), .Course)
+    frame.line((239, 130), (0, 130), .Minor)
+    for light in [false, true] {
+        let s = sample_recording(.Ready, false, light)
+        let (p, _) = capture_map(s, frame, .Some(riding_map()))
+        let road = 100u64 * 240
+        let cross = 120u64 * 240
+        let bg = p[cross]
+        let minor = p[cross + 38]
+        let major = p[road]
+        let trail = p[cross + 90]
+        let course = p[cross + 150]
+        assert bg != minor && minor != major && major != trail && trail != course
+        assert course == theme_for(light).focus
+        assert p[road + 38] == major && p[road + 239] == major
+        assert p[road + 150] == course && p[road + 90] == trail
+        assert p[road + 3 * 240] == major && p[road + 4 * 240] == bg
+        assert p[cross + 39] == minor && p[cross + 40] == bg
+        assert p[cross + 92] == trail && p[cross + 93] == bg
+        assert p[cross + 154] == course && p[cross + 155] != course
+        assert p[130 * 240 + 150] == course && p[130 * 240 + 90] == trail
+    }
+}
+
+test "round ends stay inside the ground and the start cannot cover the radar or time" {
+    let frame = MapFrame.new()
+    let s = sample_recording(.Ready, false, false)
+    let map = riding_map()
+    map.start = .None
+    let (empty, _) = capture_map(s, frame, .Some(map))
+    frame.line((0, 24), (0, 24), .Course)
+    frame.line((239, 287), (239, 24), .Major)
+    frame.line((239, 24), (0, 287), .Trail)
+    let (marked, _) = capture_map(s, frame, .Some(map))
+    assert marked[24 * 240] == DARK.focus
+    assert marked[287 * 240 + 239] != empty[287 * 240 + 239]
+    assert marked[287 * 240] != empty[287 * 240]
+    frame.clear()
+    let (cleared, _) = capture_map(s, frame, .Some(map))
+    assert empty == cleared
+
+    s.radar = .Some(radar_threats())
+    map.rider = (134, 222)
+    let (before, _) = capture_map(s, frame, .Some(map))
+    map.start = .Some((28, 24))
+    frame.line((0, 50), (0, 287), .Course)
+    let (after, hits) = capture_map(s, frame, .Some(map))
+    assert has_text(hits, "TO START")
+    assert after[24 * 240 + 32] == DARK.good
+    assert after[52 * 240 + 12] == DARK.bad
+    assert after[222 * 240 + 134] == DARK.focus
+    for i in 0..after.len() {
+        if i < 24 * 240 || i % 240 < 28 { assert before[i] == after[i] }
+    }
+}
+
+test "north and start point left when riding east and up without a heading" {
+    let frame = MapFrame.new()
+    let s = sample_recording(.Volatile, false, true)
+    let map = riding_map()
+    let (east, labels) = capture_map(s, frame, .Some(map))
+    assert has_text(labels, "MAP") && has_text(labels, "34.2") && has_text(labels, "KM/H")
+    assert has_text(labels, "RAM ONLY") && has_text(labels, "N") && has_text(labels, "100 M")
+    assert has_text(labels, "TO START") && has_text(labels, "182 m")
+    assert has_text(labels, "TRAIL") && has_text(labels, "1.76 km")
+    assert east[50 * 240 + 200] == LIGHT.bad && east[264 * 240 + 20] == LIGHT.good
+    assert east[180 * 240 + 52] == LIGHT.good
+    assert east[313 * 240 + 165] == LIGHT.bg && east[313 * 240 + 166] == LIGHT.text
+    map.guide.heading = .None
+    let (north, _) = capture_map(s, frame, .Some(map))
+    assert north[36 * 240 + 214] == LIGHT.bad && north[258 * 240 + 26] == LIGHT.good
+    assert north[50 * 240 + 200] != LIGHT.bad && north[264 * 240 + 20] != LIGHT.good
+    map.guide.at_start = true
+    let (_, arrived) = capture_map(s, frame, .Some(map))
+    assert has_text(arrived, "AT START") && !has_text(arrived, "TO START")
+}
+
+test "losing GPS drops the previous map and guidance but keeps wheel speed and storage faults" {
+    let s = sample_recording(.Fault, false, false)
+    s.motion = .Measured(.Wheel, 5000)
+    s.radar = .Some(radar_clear())
+    s.alert = .Some(.HeartHigh(180))
+    let frame = MapFrame.new()
+    frame.line((28, 24), (239, 287), .Course)
+    let (lost, labels) = capture_map(s, frame, .None)
+    assert has_text(labels, "NO GPS YET") && has_text(labels, "MAP STARTS WITH GPS")
+    assert has_text(labels, "STORAGE FAULT") && has_text(labels, "18.0")
+    assert !has_text(labels, "TO START") && !has_text(labels, "N") && !has_text(labels, "100 M")
+    assert lost[222 * 240 + 134] == DARK.bg && lost[100 * 240 + 12] == DARK.info
+    frame.clear()
+    let (empty, _) = capture_map(s, frame, .None)
+    assert lost == empty
+}

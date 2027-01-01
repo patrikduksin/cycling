@@ -1,0 +1,148 @@
+namespace vana.ui
+
+@derive(Copy)
+pub struct MapView {
+    pub rider: (i32, i32),
+    pub start: Option<(i32, i32)>,
+    /// Scale width in pixels (up to 90) and the metres it represents.
+    pub bar: (u32, u32),
+    pub guide: vana.ride.Guide,
+    /// Metres directly to the start and back along the trail.
+    pub way_back: (u32, u32),
+}
+
+/// The app freezes the raster and view together before submitting bands.
+pub fn paint_map(screen: Screen, frame: MapFrame, view: Option<MapView>,
+                 y: u32, mut pixels: [u16]) needs { Text } {
+    let theme = theme_for(screen.light)
+    let .Some(band) = content_band(screen, theme, y, mut pixels) else { return }
+    let left = radar_left(screen)
+    if y < MAP_TOP {
+        let dot = if screen.ride.phase == .Recording { theme.bad } else { theme.warn }
+        fill_disc(band, mut pixels, 56, 48, 16, dot)
+        let elapsed = fmt_elapsed(std.num.min(screen.ride.active_ms, 359_999_999))
+        draw_buf(band, mut pixels, .Label, 24, 3, 90, .Left, theme.text, elapsed)
+        draw_text_raw(band, mut pixels, .Tag, 114, 5, 50, .Center, theme.sub, "MAP")
+        draw_battery(band, mut pixels, theme, 12, screen)
+    }
+    if band_end(band) > MAP_TOP && y < NEWS_TOP {
+        if view is .Some(map) {
+            let top = max_u32(y, MAP_TOP)
+            let bottom = min_u32(band_end(band), NEWS_TOP)
+            let ground = Band { y: top, rows: bottom - top }
+            let offset = ((top - y) * WIDTH).to_u64()
+            paint_ground(frame, left, screen.light, theme, ground, mut pixels[offset..])
+            map_markers(map, left, theme, ground, mut pixels[offset..])
+            if y < 70 { map_north(map.guide, theme, band, mut pixels) }
+            if band_end(band) > 244 { map_return(map, left, theme, band, mut pixels) }
+        } else {
+            draw_text_raw(band, mut pixels, .Heading, left, 136, WIDTH - left, .Center, theme.text, "NO GPS YET")
+            draw_text_raw(band, mut pixels, .Tag, left, 164, WIDTH - left, .Center, theme.sub, "MAP STARTS WITH GPS")
+        }
+        if left > 0 {
+            fill_rect(band, mut pixels, 0, MAP_TOP, left, NEWS_TOP, theme.bg)
+            paint_radar(screen, theme, band, mut pixels)
+        }
+        if y < 66 {
+            let speed = fmt_speed(screen.motion)
+            let width = measure_str(.Digits26, buf_to_str(speed))
+            let x = left + 6
+            fill_rounded(band, mut pixels, x, 30, x + width + 60, 66, 10, theme.bg)
+            draw_buf(band, mut pixels, .Digits26, x + 8, 37, width, .Left, theme.speed, speed)
+            draw_text_raw(band, mut pixels, .Tag, x + width + 14, 45, 40, .Left, theme.sub, "KM/H")
+        }
+    }
+    if band_end(band) <= NEWS_TOP { return }
+    let .Some(map) = view else {
+        draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 292)
+        return
+    }
+    if screen.storage == .Ready {
+        draw_fit_buf(band, mut pixels, .Label, .Tag, 10, 295, 114, .Left, theme.text,
+                     fmt_distance_km(screen.ride.distance_mm))
+    } else {
+        draw_storage_chip(band, mut pixels, screen.storage, theme, screen.light, 295)
+    }
+    let (width, metres) = map.bar
+    if width == 0 || width > 90 { return }
+    let x = 230 - width
+    let label = fmt_u32(metres)
+    push_literal(mut label, " M")
+    let room = max_u32(width, measure_str(.Tag, buf_to_str(label)))
+    draw_buf(band, mut pixels, .Tag, 230 - room, 290, room, .Center, theme.sub, label)
+    fill_rect(band, mut pixels, x, 312, 230, 315, theme.text)
+    fill_rect(band, mut pixels, x, 308, x + 2, 312, theme.text)
+    fill_rect(band, mut pixels, 228, 308, 230, 312, theme.text)
+}
+
+priv fn map_markers(map: MapView, left: u32, theme: Theme, band: Band, mut pixels: [u16]) {
+    if map.start is .Some((x, y)) && x >= left.to_i32() && x < WIDTH.to_i32()
+        && y >= MAP_TOP.to_i32() && y < NEWS_TOP.to_i32() {
+        fill_disc(band, mut pixels, 4 * x, 4 * y, 34, theme.bg)
+        fill_disc(band, mut pixels, 4 * x, 4 * y, 27, theme.good)
+        fill_disc(band, mut pixels, 4 * x, 4 * y, 11, theme.bg)
+    }
+    let (x, y) = map.rider
+    fill_disc(band, mut pixels, 4 * x, 4 * y, 58, theme.on_fill)
+    fill_disc(band, mut pixels, 4 * x, 4 * y, 50, theme.on_tone)
+    if map.guide.heading.is_some() {
+        map_arrow(x, y, 0, false, theme.focus, band, mut pixels)
+    } else {
+        fill_disc(band, mut pixels, 4 * x, 4 * y, 32, theme.focus)
+    }
+}
+
+// Rotate pixel centres into the arrow's local coordinates. The two sloping
+// sides and the notch at the tail each have a one-pixel antialiased edge.
+priv fn map_arrow(cx: i32, cy: i32, angle: i32, north: bool, ink: u16, band: Band, mut pixels: [u16]) {
+    let size: i32 = if north { 20 } else { 12 }
+    if cy - size >= band_end(band).to_i32() || cy + size <= band.y.to_i32() { return }
+    let radians = angle.to_f32() * (std.f32.TAU / 4096.0)
+    let sin = (128.0 * radians.sin()).to_i32()
+    let cos = (128.0 * radians.cos()).to_i32()
+    for row in std.num.max(cy - size, band.y.to_i32())..std.num.min(cy + size, band_end(band).to_i32()) {
+        let dy = 2 * (row - cy) + 1
+        for col in cx - size..cx + size {
+            let dx = 2 * (col - cx) + 1
+            let along = dx * sin - dy * cos
+            let side = (dx * cos + dy * sin).abs()
+            let edge = if north {
+                std.num.min((20 * 256 - along - 2 * side) / 2, along - 10 * 256)
+            } else {
+                std.num.min((10 * 256 - along - 2 * side) / 2, along + 4 * 256 + side / 2)
+            }
+            if edge <= -128 { continue }
+            let at = ((row.to_u32() - band.y) * WIDTH + col.to_u32()).to_u64()
+            let cov = std.num.min(15, (edge + 128) / 16).to_u8()
+            pixels[at] = mix565(ink, pixels[at], cov)
+        }
+    }
+}
+
+priv fn map_north(guide: vana.ride.Guide, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    fill_disc(band, mut pixels, 4 * 214, 4 * 50, 80, theme.bg)
+    fill_ring(band, mut pixels, 214, 50, 15, 2, theme.rule)
+    map_arrow(214, 50, -(guide.heading ?? 0).to_i32(), true, theme.bad, band, mut pixels)
+    draw_text_raw(band, mut pixels, .Tag, 204, 43, 20, .Center, theme.text, "N")
+}
+
+priv fn map_return(map: MapView, left: u32, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    let (direct, trail) = map.way_back
+    let here = map.guide.at_start || direct == 0
+    let cx = left + 26
+    fill_rounded(band, mut pixels, left + 6, 244, 234, 284, 10, theme.bg)
+    if here {
+        draw_check_icon(band, mut pixels, cx, 264, theme.good)
+    } else {
+        let angle = map.guide.bearing.to_i32() - (map.guide.heading ?? 0).to_i32()
+        map_arrow(cx.to_i32(), 264, angle, false, theme.good, band, mut pixels)
+    }
+    let x = cx + 18
+    let split = (x + 226) / 2
+    fill_rect(band, mut pixels, split, 251, split + 1, 277, theme.rule)
+    draw_text_raw(band, mut pixels, .Tag, x, 247, split - x, .Left, theme.sub,
+                  if here { "AT START" } else { "TO START" })
+    draw_fit_buf(band, mut pixels, .Label, .Tag, x, 262, split - x - 4, .Left, theme.text, range_text(direct))
+    draw_text_raw(band, mut pixels, .Tag, split, 247, 226 - split, .Right, theme.sub, "TRAIL")
+    draw_fit_buf(band, mut pixels, .Label, .Tag, split + 4, 262, 222 - split, .Right, theme.text, range_text(trail))
+}

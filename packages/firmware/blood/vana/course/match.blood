@@ -79,6 +79,7 @@ priv enum MatchPhase {
     Joining(MatchJoining),
     Starting,
     Following(MatchFollowing),
+    Stopped,
     Arrived,
 }
 
@@ -104,7 +105,7 @@ priv fn matcher_joining(m: Matcher) -> bool {
 priv fn matcher_following(m: Matcher) -> bool {
     match m.phase {
         .Starting | .Following(_) => true,
-        .Joining(_) | .Arrived => false,
+        .Joining(_) | .Stopped | .Arrived => false,
     }
 }
 
@@ -115,7 +116,7 @@ priv fn matcher_arrived(m: Matcher) -> bool {
 priv fn matcher_against_fixes(m: Matcher) -> u8 {
     match m.phase {
         .Joining(j) => j.against_fixes,
-        .Starting | .Following(_) | .Arrived => 0,
+        .Starting | .Following(_) | .Stopped | .Arrived => 0,
     }
 }
 
@@ -413,7 +414,7 @@ priv fn match_fix(
     }
 
     match m.phase {
-        .Joining(_) | .Arrived => .None,
+        .Joining(_) | .Stopped | .Arrived => .None,
         .Starting => {
             let .Some(near) = match_nearest_within(
                 line, here, heading, 1, len - 1, std.f32.NEG_INFINITY, std.f32.INFINITY, 0.0, .Plain,

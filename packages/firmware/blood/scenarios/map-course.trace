@@ -1,4 +1,4 @@
-# Tap the ride sign, then swipe from the course overview to the heading-up map.
+# Tap the ride sign to open the heading-up map, then swipe back to the course and return.
 0 OPTION AUTO_PAUSE OFF
 0 COURSE DEMO
 0 ACT
@@ -14,9 +14,11 @@
 7100 DOWN 100 276
 7150 UP
 7200 SHOW
-7250 DOWN 180 140
-7350 DOWN 40 140
+7250 DOWN 40 140
+7350 DOWN 180 140
 7400 UP
+7410 SHOW
+7450 MOVE
 7500 SHOW
 # Leave just before the turn. Hold the same fix through confirmation.
 8000 NMEA $GNRMC,120008.00,A,0000.060,N,00000.048,W,012.0,000.0,010127,,,A*55

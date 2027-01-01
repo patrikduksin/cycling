@@ -66,7 +66,7 @@ priv fn run_passes(text: str)
             vana.app.event(command) ?? fail Bad { reason: "line $number: invalid observation" }
         }
         match event {
-            .Contact(_) | .Button(_) => pending.push(event),
+            .Contact(_) | .Button(_) | .Switch(_) => pending.push(event),
             .Tick => {},
             .Battery(_) | .Sensor(_) | .Clock(_) => { let _ = app.input(now, event) },
             _ => fail Bad { reason: "line $number: not a recorded input" },

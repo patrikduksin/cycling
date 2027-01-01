@@ -302,6 +302,10 @@ pub fn Workout.skip(mut w: Workout) -> Option<Event> {
     if !w.loaded || w.status == .Done { .None } else { .Some(w.advance_step(true)) }
 }
 
+pub fn Workout.extendable(w: Workout) -> bool {
+    w.loaded && w.status != .Done && !(w.played.step.length is .Open)
+}
+
 pub fn Workout.extend(mut w: Workout) -> bool {
     if !w.loaded || w.status == .Done { return false }
     match w.played.step.length {

@@ -25,7 +25,11 @@ pub fn SwitchMap.role(map: SwitchMap, id: u8) -> Option<vana.ride.Action> {
     .None
 }
 
+@derive(Copy, Eq)
+pub enum Switch { Press(vana.ride.Action), MoveHeld }
+
 pub struct Switches {
+    priv move_since: Option<u64> = .None,
     priv map: SwitchMap = C606_SWITCHES,
     priv last_press: Option<u64> = .None,
     priv last_report: [Option<u64>; 3] = [.None; 3],
@@ -38,35 +42,43 @@ pub fn Switches.new(map: SwitchMap = C606_SWITCHES) -> Switches {
 /// UART or checksum loss may have dropped a press or release; treat immediate
 /// post-loss reports as continuing a hold until a quiet gap or release.
 pub fn Switches.loss(mut switches: Switches, now_ms: u64) {
+    switches.move_since = .None
     switches.last_report = [.Some(now_ms); 3]
 }
 
-/// Filter physical 0x49 switch reports (hold repeats and debounce) before dim/wake.
-pub fn Switches.report(mut switches: Switches, now_ms: u64, id: u8, code: u16) -> Option<vana.ride.Action> {
+/// Only an accepted press can start a hold. The companion repeats both
+/// code 1 and code 4 while the switch stays down.
+@budget(max_heap_allocs: 0)
+pub fn Switches.report(mut switches: Switches, now_ms: u64, id: u8, code: u16) -> Option<Switch> {
     if id > 2 { return .None }
     let .Some(role) = switches.map.role(id) else { return .None }
     let index = id.to_u64()
-    if code == HELD_CODE {
-        switches.last_report[index] = .Some(now_ms)
-        return .None
-    }
     if code == RELEASE_CODE {
+        if role == .Move { switches.move_since = .None }
         switches.last_report[index] = .None
         return .None
     }
-    if code != PRESS_CODE { return .None }
+    if code != PRESS_CODE && code != HELD_CODE { return .None }
     let held = if switches.last_report[index] is .Some(at) {
         now_ms.saturating_sub(at) < HOLD_GAP_MS
     } else {
         false
     }
     switches.last_report[index] = .Some(now_ms)
-    if held { return .None }
+    if role == .Move {
+        if !held { switches.move_since = .None }
+        if switches.move_since is .Some(since) && now_ms.saturating_sub(since) >= 1500 {
+            switches.move_since = .None
+            return .Some(.MoveHeld)
+        }
+    }
+    if held || code == HELD_CODE { return .None }
     if switches.last_press is .Some(prev) && now_ms.saturating_sub(prev) < DEBOUNCE_MS {
         return .None
     }
     switches.last_press = .Some(now_ms)
-    .Some(role)
+    if role == .Move { switches.move_since = .Some(now_ms) }
+    .Some(.Press(role))
 }
 
 @derive(Copy, Eq, Hash)

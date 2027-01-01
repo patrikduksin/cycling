@@ -3,14 +3,14 @@ import { replay, test } from './simulator.js'
 
 const labels = row => row.labels.map(hit => hit.text)
 
-test('tap the ride sign, swipe to the map and follow the same course in preview and ride mode', async () => {
+test('tap the ride sign, swipe back to the course and follow the same course in preview and ride mode', async () => {
   const ride = await replay('map-course', '--ride')
   const preview = await replay('map-course')
-  const [main, course, turn, leaving, off, rejoined, lost, back] = ride
+  const [main, turn, course, map, leaving, off, rejoined, lost, back] = ride
   expect(ride.map(row => row.page)).toEqual([
-    'main', 'course', 'map', 'map', 'map', 'map', 'map', 'main',
+    'main', 'map', 'course', 'map', 'map', 'map', 'map', 'map', 'main',
   ])
-  for (const row of [main, course, turn, leaving, rejoined]) {
+  for (const row of [main, turn, course, map, leaving, rejoined]) {
     expect(row.navigation).toMatchObject({ following: true, glyph: 'Right' })
     expect(labels(row)).toContain('TURN RIGHT')
   }

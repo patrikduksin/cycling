@@ -390,7 +390,7 @@ test "2048-vertex course matches cleanly without allocating" {
 }
 
 @derive(Copy, Eq, Hash)
-priv enum MatchModelTag { Joining, Starting, Following, Arrived }
+priv enum MatchModelTag { Joining, Starting, Following, Arrived, Stopped }
 
 @derive(Copy, Eq, Hash)
 priv struct MatchModelState {
@@ -451,6 +451,7 @@ priv fn match_model_reconstruct(s: MatchModelState) -> Matcher {
             search_whole_course: s.whole,
         }),
         .Arrived => .Arrived,
+        .Stopped => .Stopped,
     }
     Matcher {
         phase,
@@ -465,12 +466,14 @@ priv fn match_model_tag(m: Matcher) -> MatchModelTag {
         .Starting => .Starting,
         .Following(_) => .Following,
         .Arrived => .Arrived,
+        .Stopped => .Stopped,
     }
 }
 
 impl verify.Model<MatchModelState, MatchModelInput> for MatchModel {
     fn init(_m: Self, mut out: Vec<MatchModelState>) {
         out.push(MatchModelState {})
+        out.push(MatchModelState { tag: .Stopped })
     }
 
     fn actions(_m: Self, _s: MatchModelState, mut out: Vec<MatchModelInput>) {
@@ -520,13 +523,13 @@ impl verify.Model<MatchModelState, MatchModelInput> for MatchModel {
         }
         let after = match_model_tag(m)
         let ok = match res {
-            .None => after == .Joining || before == .Arrived,
+            .None => after == .Joining || before == .Arrived || (before == .Stopped && after == .Stopped),
             .Some(hit) => {
                 let joined_ok = hit.joined == (before == .Joining)
                 let arrived_ok = hit.arrived == (after == .Arrived)
-                let not_from_arrived = before != .Arrived
+                let active = before != .Arrived && before != .Stopped
                 let end_ok = hit.end >= 1 && hit.end < line.len()
-                joined_ok && arrived_ok && not_from_arrived && end_ok
+                joined_ok && arrived_ok && active && end_ok
             }
         }
         let ta_ok = if after == .Joining {
@@ -541,7 +544,7 @@ impl verify.Model<MatchModelState, MatchModelInput> for MatchModel {
                 false,
             ),
             .Following(f) => (0, 0, f.search_whole_course),
-            .Starting | .Arrived => (0, 0, false),
+            .Starting | .Stopped | .Arrived => (0, 0, false),
         }
         .Some(MatchModelState {
             tag: after,
@@ -571,7 +574,7 @@ test "matcher state transitions satisfy safety invariants across all reachable p
         let assert .Some(st) = graph.space.get_cloned(i)
         tags.insert(st.tag)
     }
-    assert tags.len() == 4
+    assert tags.len() == 5
 }
 
 test "emitting a match after arrival yields a concrete counterexample" {

@@ -35,7 +35,7 @@ priv struct Device {
 priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
     needs { vana.app.Storage } {
     if (device.transfer.active() || (device.phone.active() && device.app.phone_view().is_none()))
-        && (event is .Button(_) || event is .Contact(_)) { return }
+        && (event is .Button(_) || event is .Switch(_) || event is .Contact(_)) { return }
     let existing = device.app.error()
     let before = device.app.summary().phase
     let sheet = device.app.sheet_view()
@@ -53,7 +53,7 @@ priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
     }
     if device.app.manage_sensors(mut device.link, now)
         || before != device.app.summary().phase || power != device.app.standby() || prompt != device.app.power_prompt()
-        || event is .Button(_) || event is .Light(_) || sheet != device.app.sheet_view() {
+        || event is .Button(_) || event is .Switch(_) || event is .Light(_) || sheet != device.app.sheet_view() {
         device.next_frame = 0
     }
 }

@@ -355,3 +355,22 @@ test "a course crossing the dateline stays near the rider" {
     let assert .Some((east, _)) = route.vertex(place, 1)
     assert west < -11.0 && west > -12.0 && east > 11.0 && east < 12.0
 }
+
+test "letting go clears pending directions and keeps the course for a new ride" {
+    let course = Course.demo()
+    assert !course.stop_following()
+    let fix = vana.sensors.Position { lat_e7: 9000, lon_e7: 0 }
+    course.step(10, .Some(fix))
+    let turns = course.turns()
+    assert course.announcement(10) != .None && course.stop_following()
+    assert !course.stop_following() && course.take_event().is_none()
+    for event in [NavEvent.Following, .TurnSoon, .TurnNow, .OffCourse, .StillOff, .OnCourse, .Arrived] {
+        assert !course.still_due(event, 10)
+    }
+    course.step(20, .Some(.{ lat_e7: 11000, lon_e7: 0 }))
+    assert course.view().status == .Stopped && course.view().line().len() == 4 && course.turns() == turns
+    assert course.announcement(20) == .None && course.take_event().is_none()
+    course.restart()
+    course.step(30, .Some(fix))
+    assert course.following() && course.announcement(30) != .None
+}

@@ -1,7 +1,7 @@
 namespace vana.course
 
 @derive(Copy, Eq)
-pub enum Status { Empty, Waiting, Following, OffCourse, Arrived }
+pub enum Status { Empty, Waiting, Following, OffCourse, Arrived, Stopped }
 
 @derive(Copy, Eq, Show, std.Json)
 pub enum Cue { Straight, Left, Right, UTurn, Finish }

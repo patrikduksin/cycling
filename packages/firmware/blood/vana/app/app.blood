@@ -3,6 +3,7 @@ namespace vana.app
 @derive(Copy, Eq)
 pub enum Event {
     Button(vana.ride.Action),
+    Switch(vana.companion.Switch),
     Contact(Contact),
     Wake,
     Standby(PowerRequest),
@@ -196,8 +197,9 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
 
 priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
     match event {
-        .Button(action) if app.rest.mode != .Awake => power_button(mut app, now, action),
-        .Button(action) => {
+        .Switch(.MoveHeld) => return held_move(mut app, now),
+        .Switch(.Press(action)) | .Button(action) if app.rest.mode != .Awake => power_button(mut app, now, action),
+        .Switch(.Press(action)) | .Button(action) => {
             let pressed = press_button(mut app.controls, now, action)
             if app.phone.view.is_some() {
                 if pressed == .Act || pressed == .Back { phone_choice(mut app.phone, now, pressed == .Act) }
@@ -382,7 +384,9 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     let before = app.ride.summary()
     let phase = before.phase
     let steps_before = app.training.stats().steps_done
-    let action = page_input(mut app, gesture, phase)
+    let action = if event == .Switch(.Press(.Move)) {
+        move_press(mut app, gesture, phase)
+    } else { page_input(mut app, gesture, phase) }
     let next = app.ride.clone()
     let motion = app.motion()
     let mark = next.step(app.last_ms, action, motion, app.automatic, app.journal.writer.stop_sample())

@@ -68,7 +68,7 @@ test "the manifest assigns USB and physical roles including the emergency hold" 
     let app = vana.app.App.empty(buttons)
     assert buttons.role(2) == .Some(.Back)
     assert buttons.role(3).is_none()
-    assert app.companion(0, .Button { id: 1, code: 1 }) is .Drive(.Button(.Act))
+    assert app.companion(0, .Button { id: 1, code: 1 }) is .Drive(.Switch(.Press(.Act)))
     for i in 0..40 {
         assert app.companion(i * 250, .Button { id: 2, code: 4 }) is .Idle
     }

@@ -92,7 +92,7 @@ pub fn Course.view(course: Course) -> View {
     }
     view.points[view.count - 1] = next
     let .Some(here) = course.here else {
-        view.status = .Waiting
+        view.status = if course.directions.view().matcher.phase is .Stopped { .Stopped } else { .Waiting }
         return view
     }
     view.rider = .Some(plot(centre, scale, here))

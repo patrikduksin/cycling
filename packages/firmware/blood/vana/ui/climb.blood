@@ -124,8 +124,12 @@ priv fn climb_header(screen: Screen, metrics: vana.climb.Metrics, g: GridLayout,
     }
 }
 
+pub fn climb_sign(sign: vana.course.NavSign) -> bool {
+    sign != .None && !(sign is .Chip(_, _))
+}
+
 priv fn road_bottom(screen: Screen) -> u32 {
-    if screen.sign != .None && !(screen.sign is .Chip(_, _)) { return SIGN_TOP }
+    if climb_sign(screen.sign) { return SIGN_TOP }
     if screen.storage != .Ready || has_toast(screen) { NEWS_TOP } else { HEIGHT }
 }
 

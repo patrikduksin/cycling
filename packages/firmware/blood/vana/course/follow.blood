@@ -23,10 +23,25 @@ pub struct GuidanceReport {
     pub unit: Option<Unit> = .None,
 }
 
+pub fn Course.following(course: Course) -> bool {
+    matcher_following(course.directions.view().matcher)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Course.stop_following(mut course: Course) -> bool {
+    if !course.following() { return false }
+    let d = course.directions.view_of_mut()
+    d[0].matcher = Matcher { phase: .Stopped }
+    d[0].nav = .{}
+    d[0].event = .None
+    course.here = .None
+    true
+}
+
 pub fn Course.guidance(course: Course, now: u64) -> Option<GuidanceReport> {
     if !course.loaded() { return .None }
     let sign = course.announcement(now)
-    let following = matcher_following(course.directions.view().matcher)
+    let following = course.following()
     let result = GuidanceReport { following, sign: .None }
     let range: Option<Distance> = .None
     match sign {
@@ -57,7 +72,7 @@ pub fn Course.take_event(mut course: Course) -> Option<NavEvent> {
 pub fn Course.still_due(course: Course, event: NavEvent, now_ms: u64) -> bool {
     let d = course.directions.view()
     if matcher_arrived(d.matcher) && event != .Arrived { return false }
-    if d.nav.lost || matcher_joining(d.matcher) { return false }
+    if d.matcher.phase is .Stopped || d.nav.lost || matcher_joining(d.matcher) { return false }
     nav_still_due(d.nav, event, d.turns.list, now_ms)
 }
 
@@ -81,7 +96,7 @@ priv fn same(a: Point, b: Point) -> bool { a.x == b.x && a.y == b.y }
 @inline(never)
 priv fn follow_fix(mut d: Directions, line: [Vertex], now: u64,
                    fix: Option<Observation>, paused: bool, preview: bool) -> Option<Match> {
-    if matcher_arrived(d.matcher) { return .None }
+    if d.matcher.phase is .Stopped || matcher_arrived(d.matcher) { return .None }
     let last = matcher_last_fix_ms(d.matcher)
     let .Some(sample) = fix else {
         if last is .Some(at) && (preview || now.saturating_sub(at) > NAV_LOST_MS) && !d.nav.lost {

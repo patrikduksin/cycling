@@ -168,7 +168,7 @@ test "Home taps choose their own card regardless of button focus" {
     assert steps.len() == 1 && steps[0] == .JustRide
 }
 
-test "a tap on guidance opens the course during a free ride" {
+test "guidance falls back to the course without a map buffer" {
     provide { Ram(16), Storage.Ram } {
         let app = today_app()
         app.course = vana.course.Course.demo()

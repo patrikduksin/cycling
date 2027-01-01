@@ -16,7 +16,7 @@ pub fn contact(bytes: [u8]) -> Contact {
 
 @derive(Copy, Eq)
 priv enum Gesture {
-    Button(vana.ride.Action), Swipe(Direction), Begin(vana.ui.Start), Extend(u16), Map,
+    Button(vana.ride.Action), Swipe(Direction), Begin(vana.ui.Start), Extend(u16), Map, CourseOff, Mark,
     OpenSheet, OpenSensors, Sheet(vana.ui.SheetControl),
     SensorTap(u16, u16, u16, u16),
     PhoneTap(u64, bool),
@@ -41,6 +41,7 @@ priv fn touch_surface(app: App, now: u64) -> Surface {
         (.Home, _) if app.choice.is_some() => .Choices,
         (.Recording, .Workout) if !app.training.done() => .Step(app.training.stats().steps_done, app.radar_paired),
         (.Recording, .Main | .Detail) if app.course.announcement(now) != .None => .Sign(app.page, app.radar_paired),
+        (.Recording, .Climb) if vana.ui.climb_sign(app.course.announcement(now)) => .Sign(app.page, app.radar_paired),
         (.Recording, _) => .Ride(app.page),
         _ if inspecting(app) => .Ride(app.page),
         _ => .Plain,
@@ -82,13 +83,14 @@ priv fn track_pull(mut touch: Touch, x: u16, y: u16) -> Option<Gesture> {
     if touch.surface == .Standby || touch.surface == .Sensors || touch.surface is .Phone(_) { return .None }
     let (left, top) = touch.held?
     let open = touch.surface is .Sheet(_)
-    if !open && (top >= 24 || touch.phase == .Confirm || touch.phase == .Done) { return .None }
+    let pull_down = top < 24 && touch.phase != .Confirm && touch.phase != .Done
+    if !open && !pull_down && touch.surface != .Ride(.Map) { return .None }
     if open && vana.ui.sheet_at(left, top) is .Some(.Level(_)) {
         return .Some(.Sheet(.Level(vana.ui.sheet_level(x))))
     }
     let dx = std.num.max(left, x) - std.num.min(left, x)
     let dy = std.num.max(top, y) - std.num.min(top, y)
-    let pulling = if open { y < top } else { y > top }
+    let pulling = if open { y < top } else { pull_down && y > top }
     if touch.claim == .Free {
         if pulling && dy >= 10 && dy > dx {
             touch.claim = .Pull
@@ -135,7 +137,11 @@ priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.rid
             let changed = phase != touch.phase || touch.cancelled || surface != touch.surface
             let claim = touch.claim
             touch = Touch.new()
-            if changed || age > 1000 || claim == .Spent || claim == .Pull { return .None }
+            if changed || claim == .Spent || claim == .Pull { return .None }
+            if surface == .Ride(.Map) && claim == .Free && age > 600 {
+                return if age >= 1000 { .Some(.CourseOff) } else { .None }
+            }
+            if age > 1000 { return .None }
             if surface is .Sheet(phone) {
                 let control = vana.ui.sheet_at(x, y, phone)?
                 if age > 600 || control is .Level(_) || vana.ui.sheet_at(end_x, end_y, phone) != .Some(control) {
@@ -180,7 +186,10 @@ priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.rid
                     if !vana.ui.on_remaining(end_x, end_y, radar) { return .None }
                     return .Some(.Extend(step))
                 },
-                .Sign(_, radar) if vana.ui.on_sign(x, y, radar) && vana.ui.on_sign(end_x, end_y, radar) => return .Some(.Map),
+                .Sign(_, radar) if vana.ui.on_sign(x, y, radar) => {
+                    if age > 600 || !vana.ui.on_sign(end_x, end_y, radar) { return .None }
+                    return .Some(.Map)
+                },
                 .Ride(_) if phase != .Recording => return .None,
                 _ => {},
             }

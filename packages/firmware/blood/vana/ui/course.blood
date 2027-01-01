@@ -104,9 +104,9 @@ priv fn cue_label(cue: vana.course.Cue) -> str {
 
 priv fn sign(band: Band, mut pixels: [u16], route: vana.course.View, theme: Theme, left: u32) needs { Text } {
     if band.y >= 97 { return }
-    if route.status == .Waiting || route.status == .Arrived {
+    if route.status == .Waiting || route.status == .Stopped || route.status == .Arrived {
         let arrived = route.status == .Arrived
-        let text = if arrived { "ARRIVED" } else { "WAITING FOR GPS" }
+        let text = if arrived { "ARRIVED" } else if route.status == .Stopped { "COURSE OFF" } else { "WAITING FOR GPS" }
         let ink = if arrived { theme.good } else { theme.warn }
         let sx: u32 = if left > 0 { 32 } else { 8 }
         let sw: u32 = if left > 0 { 204 } else { 224 }

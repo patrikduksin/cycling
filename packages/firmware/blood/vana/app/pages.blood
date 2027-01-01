@@ -95,12 +95,21 @@ pub fn App.training(app: App) -> vana.workout.View {
 }
 
 priv fn settle_pages(mut app: App, before: vana.ride.Phase, mark: Option<vana.ride.Mark>, gesture: Gesture) {
+    if mark == .Some(.Start) || mark == .Some(.Finish) { app.controls.feedback = .None }
     if mark == .Some(.Pause) {
         app.pause = if app.summary().phase == .AutoPaused && app.course.loaded() && has_trail(app) {
             .Inspect
         } else { .First }
     }
-    if gesture == .Map { app.page = .Course }
+    match gesture {
+        .Map => app.page = if has_trail(app) { .Map } else { .Course },
+        .CourseOff => if app.course.stop_following() { app.controls.feedback = .Some((app.last_ms, .CourseOff)) },
+        .Mark => {
+            app.controls.marks = app.controls.marks.saturating_add(1)
+            app.controls.feedback = .Some((app.last_ms, .Mark(app.controls.marks)))
+        },
+        _ => {},
+    }
     if before == .Done && app.summary().phase == .Home { app.page = .Main }
     let .Some(focus) = app.choice else { return }
     if mark == .Some(.Start) {
@@ -140,6 +149,9 @@ priv fn follow(mut app: App, mark: Option<vana.ride.Mark>, gesture: Gesture) {
     let summary = app.summary()
     app.training.control(summary.phase, mark)
     if gesture is .Extend(step) && summary.phase == .Recording && app.training.stats().steps_done == step {
-        let _ = app.training.extend()
+        if app.training.extend() {
+            let distance = app.training.distance_step(step)
+            app.controls.feedback = .Some((app.last_ms, if distance { .ExtraDistance } else { .ExtraMinute }))
+        }
     }
 }

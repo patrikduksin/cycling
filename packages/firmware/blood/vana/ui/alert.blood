@@ -26,13 +26,17 @@ priv fn fmt_lap_notice(lap: LapNotice) -> FmtBuf {
 }
 
 priv fn draw_notice(notice: Notice, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
-    let text = match notice {
-        .Lap(lap) => fmt_lap_notice(lap),
-        .AutoResume => {
-            let b = fmt_empty()
-            push_literal(mut b, "AUTO RESUME")
-            b
+    let text = fmt_empty()
+    match notice {
+        .Lap(lap) => text = fmt_lap_notice(lap),
+        .Mark(count) => {
+            push_literal(mut text, "MARK ")
+            push_u64(mut text, count.to_u64())
         },
+        .AutoResume => push_literal(mut text, "AUTO RESUME"),
+        .CourseOff => push_literal(mut text, "COURSE OFF"),
+        .ExtraMinute => push_literal(mut text, "+1 MIN"),
+        .ExtraDistance => push_literal(mut text, "+0.5 KM"),
     }
     fill_rect(band, mut pixels, 0, NEWS_TOP, WIDTH, HEIGHT, theme.info)
     draw_fit_buf(band, mut pixels, .Label, .Tag, 10, NEWS_TOP + 7, 220, .Center, theme.on_tone, text)

@@ -87,5 +87,8 @@ priv fn current_notice(n: Notices, now: u64, phase: vana.ride.Phase) -> Option<v
 }
 
 pub fn App.notice(app: App) -> Option<vana.ui.Notice> {
+    if app.controls.feedback is .Some((at, notice)) && app.last_ms.saturating_sub(at) < 2000 {
+        return .Some(notice)
+    }
     current_notice(app.notices, app.last_ms, app.summary().phase)
 }

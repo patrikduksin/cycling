@@ -6,7 +6,7 @@ priv const HIGH: u8 = 10
 
 @derive(Copy, Eq)
 priv enum Cue {
-    Start, Lap, Pause, Resume, Saved, Countdown, Step, LowBattery,
+    Start, Lap, Mark, Pause, Resume, Saved, Countdown, Step, LowBattery,
     Fuel, Band, StillPaused, Radar(vana.radar.Beep), RadarClear,
     Nav(NavCue),
 }
@@ -52,6 +52,7 @@ priv fn Cue.play(cue: Cue, mut sound: vana.sound.Player, now: u64) {
         .Saved => sound.start([LOW, MIDDLE, HIGH], now, true),
         .Countdown | .Radar(.Near) => sound.start([LOW], now, true),
         .Step | .Band => sound.start([HIGH, HIGH], now, true),
+        .Mark => sound.start([MIDDLE, MIDDLE, MIDDLE], now, true),
         .Fuel => sound.start([MIDDLE, MIDDLE], now, true),
         .StillPaused => sound.start([MIDDLE, MIDDLE, HIGH], now, true),
         .LowBattery => sound.start([LOW, LOW], now, true),
@@ -93,6 +94,7 @@ priv fn NavQueue.take(mut q: NavQueue, still_due: (vana.course.NavEvent) -> bool
 priv struct Moment {
     phase: vana.ride.Phase = .Home,
     laps: u32 = 0,
+    marks: u16 = 0,
     steps: u16 = 0,
     countdown: Option<u8> = .None,
     news: Option<vana.battery.News> = .None,
@@ -107,6 +109,7 @@ priv fn Moment.change(after: Moment, before: Moment) -> Option<Cue> {
             .Fuel => Cue.Fuel, .Remind => Cue.StillPaused, .RadarClear => Cue.RadarClear, _ => Cue.Band,
         })
     }
+    if after.marks > before.marks { return .Some(.Mark) }
     if after.steps > before.steps { return .Some(.Step) }
     if after.countdown.is_some() && after.countdown != before.countdown { return .Some(.Countdown) }
     if after.phase == .Recording {
@@ -137,7 +140,7 @@ pub fn Cues.new() -> Cues { Cues {} }
 pub fn Cues.observe(mut cues: Cues, mut app: App, mut sound: vana.sound.Player, now_ms: u64) {
     let ride = app.summary()
     let after = Moment {
-        phase: ride.phase, laps: ride.laps, steps: app.training.stats().steps_done,
+        phase: ride.phase, laps: ride.laps, marks: app.controls.marks, steps: app.training.stats().steps_done,
         countdown: app.training.countdown(), news: app.battery_status(now_ms).news,
         alert: app.alert(),
     }

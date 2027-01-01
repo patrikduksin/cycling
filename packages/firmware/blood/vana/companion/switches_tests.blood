@@ -3,11 +3,11 @@ namespace vana.companion
 @budget(max_heap_allocs: 0)
 priv fn exercise_switches() -> bool {
     let sw = Switches.new()
-    let ok1 = sw.report(0, 2, PRESS_CODE) == .Some(.Act)
+    let ok1 = sw.report(0, 2, PRESS_CODE) == .Some(.Press(.Act))
     let ok2 = sw.report(100, 2, PRESS_CODE) is .None
     let ok3 = sw.report(250, 2, HELD_CODE) is .None
     let ok4 = sw.report(350, 2, RELEASE_CODE) is .None
-    let ok5 = sw.report(400, 0, PRESS_CODE) == .Some(.Back)
+    let ok5 = sw.report(400, 0, PRESS_CODE) == .Some(.Press(.Back))
     let hold = HoldReboot.new()
     let ok6 = !hold.report(0, 0, HELD_CODE) && !hold.report(500, 0, HELD_CODE)
     ok1 && ok2 && ok3 && ok4 && ok5 && ok6
@@ -19,25 +19,25 @@ test "switch filter and reboot hold operate without heap storage" {
 
 test "switch map follows device IDs and ignores unmapped IDs" {
     let custom = Switches.new(.{ back: 2, next: 0, act: 1 })
-    assert custom.report(0, 2, PRESS_CODE) == .Some(.Back)
-    assert custom.report(350, 0, PRESS_CODE) == .Some(.Move)
-    assert custom.report(700, 1, PRESS_CODE) == .Some(.Act)
+    assert custom.report(0, 2, PRESS_CODE) == .Some(.Press(.Back))
+    assert custom.report(350, 0, PRESS_CODE) == .Some(.Press(.Move))
+    assert custom.report(700, 1, PRESS_CODE) == .Some(.Press(.Act))
     assert custom.report(1050, 3, PRESS_CODE) is .None
 }
 
 test "debounce applies across buttons and dropped presses do not extend it" {
     let sw = Switches.new()
-    assert sw.report(0, 2, PRESS_CODE) == .Some(.Act)
+    assert sw.report(0, 2, PRESS_CODE) == .Some(.Press(.Act))
     assert sw.report(100, 0, PRESS_CODE) is .None
     assert sw.report(349, 1, PRESS_CODE) is .None
-    assert sw.report(350, 0, PRESS_CODE) == .Some(.Back)
+    assert sw.report(350, 0, PRESS_CODE) == .Some(.Press(.Back))
     assert sw.report(699, 1, PRESS_CODE) is .None
-    assert sw.report(700, 2, PRESS_CODE) == .Some(.Act)
+    assert sw.report(700, 2, PRESS_CODE) == .Some(.Press(.Act))
 }
 
 test "hold repeats and non-press codes stay filtered past debounce" {
     let sw = Switches.new()
-    assert sw.report(0, 2, PRESS_CODE) == .Some(.Act)
+    assert sw.report(0, 2, PRESS_CODE) == .Some(.Press(.Act))
     let repeats: [u64; 6] = [100, 200, 300, 400, 500, 600]
     for t in repeats {
         assert sw.report(t, 2, PRESS_CODE) is .None
@@ -46,28 +46,28 @@ test "hold repeats and non-press codes stay filtered past debounce" {
     assert sw.report(850, 2, PRESS_CODE) is .None
     assert sw.report(900, 2, 2) is .None
     assert sw.report(950, 2, RELEASE_CODE) is .None
-    assert sw.report(960, 2, PRESS_CODE) == .Some(.Act)
+    assert sw.report(960, 2, PRESS_CODE) == .Some(.Press(.Act))
     assert sw.report(1100, 2, RELEASE_CODE) is .None
     assert sw.report(1200, 2, PRESS_CODE) is .None
     assert sw.report(1310, 2, PRESS_CODE) is .None
-    assert sw.report(1560, 2, PRESS_CODE) == .Some(.Act)
+    assert sw.report(1560, 2, PRESS_CODE) == .Some(.Press(.Act))
 }
 
 test "UART loss suppresses immediate post-loss hold repeats without losing debounce" {
     let sw = Switches.new()
-    assert sw.report(0, 2, PRESS_CODE) == .Some(.Act)
+    assert sw.report(0, 2, PRESS_CODE) == .Some(.Press(.Act))
     assert sw.report(100, 2, PRESS_CODE) is .None
     assert sw.report(200, 2, PRESS_CODE) is .None
     sw.loss(300)
     assert sw.report(400, 2, PRESS_CODE) is .None
     assert sw.report(500, 2, PRESS_CODE) is .None
     assert sw.report(749, 2, PRESS_CODE) is .None
-    assert sw.report(999, 2, PRESS_CODE) == .Some(.Act)
+    assert sw.report(999, 2, PRESS_CODE) == .Some(.Press(.Act))
     sw.loss(1000)
     assert sw.report(1250, 1, PRESS_CODE) is .None
     assert sw.report(1300, 1, PRESS_CODE) is .None
     assert sw.report(1350, 1, RELEASE_CODE) is .None
-    assert sw.report(1360, 1, PRESS_CODE) == .Some(.Move)
+    assert sw.report(1360, 1, PRESS_CODE) == .Some(.Press(.Move))
 }
 
 test "reboot hold requires ten unbroken seconds of back held reports" {

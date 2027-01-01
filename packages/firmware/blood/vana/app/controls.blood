@@ -18,6 +18,9 @@ pub fn valid_idle(seconds: u16, level: u8) -> bool {
 
 pub struct Controls {
     priv last: u64 = 0,
+    priv pressed: Option<MovePress> = .None,
+    priv marks: u16 = 0,
+    priv feedback: Option<(u64, vana.ui.Notice)> = .None,
     priv brightness: u8 = DEFAULT_BRIGHTNESS,
     priv dim: u8 = DEFAULT_DIM_BRIGHTNESS,
     priv timeout: u64 = DEFAULT_DIM_MS,

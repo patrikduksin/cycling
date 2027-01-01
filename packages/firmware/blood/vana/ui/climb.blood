@@ -1,0 +1,145 @@
+namespace vana.ui
+
+priv fn fmt_grade(tenths: Option<i32>, compact: bool) -> FmtBuf {
+    let .Some(raw) = tenths else { return fmt_opt_u16(.None) }
+    let b = fmt_empty()
+    let grade = std.num.clamp(raw, -999, 999)
+    if grade < 0 { push_byte(mut b, '-') }
+    let magnitude = grade.abs().to_u64()
+    if !compact || magnitude < 100 {
+        push_u64(mut b, magnitude / 10)
+        push_byte(mut b, '.')
+        push_byte(mut b, digit_byte(magnitude % 10))
+    } else {
+        push_u64(mut b, (magnitude + 5) / 10)
+    }
+    push_byte(mut b, '%')
+    b
+}
+
+priv fn fmt_altitude(dm: Option<i32>) -> FmtBuf {
+    let .Some(raw) = dm else { return fmt_opt_u16(.None) }
+    let metres = (std.num.clamp(raw, -9990, 99990) + if raw < 0 { -4 } else { 5 }) / 10
+    let b = fmt_empty()
+    if metres < 0 { push_byte(mut b, '-') }
+    push_u64(mut b, metres.abs().to_u64())
+    b
+}
+
+priv fn fmt_gain(dm: u32) -> FmtBuf {
+    fmt_u32((min_u32(dm, 99990) + 5) / 10)
+}
+
+priv fn road_color(slope: vana.climb.Steepness, theme: Theme, light: bool) -> u16 {
+    let zone: u8 = match slope {
+        .Descent => 2, .Easy => 3, .Moderate => 4, .Steep => 5, .Hard => 6, .Severe => 7,
+    }
+    mix565(zone_color(zone, theme, light), theme.bg, 8)
+}
+
+priv fn draw_road(climbs: vana.climb.Climbs, p: vana.climb.Profile, g: GridLayout, bottom: u32,
+                  theme: Theme, light: bool, band: Band, mut pixels: [u16]) needs { Text } {
+    let top: u32 = 236
+    if band_end(band) <= top || band.y >= bottom { return }
+    if p.len < 2 {
+        draw_text_raw(band, mut pixels, .Tag, g.x0, (top + bottom) / 2 - 7, g.right - g.x0, .Center, theme.sub, "NO PROFILE YET")
+        return
+    }
+    // A flat road sits a quarter of the way up a minimum 20 m span.
+    let range = p.high_dm - p.low_dm
+    let span = std.num.max(200, range)
+    let floor = p.low_dm - (span - range) / 4
+    let width = g.right - g.x0
+    let slope: Option<vana.climb.Steepness> = .None
+    let previous = bottom
+    for i in 0u32..width {
+        let c = climbs.column(p, i.to_u64(), width.to_u64(), slope)
+        slope = .Some(c.steepness)
+        let x = g.x0 + i
+        let y = bottom - 7 - (c.altitude_dm - floor).to_u32() * (bottom - top - 14) / span.to_u32()
+        fill_rect(band, mut pixels, x, y, x + 1, bottom, road_color(c.steepness, theme, light))
+        // Join steep steps on the higher column so the outline stays continuous.
+        if i > 0 && y > previous {
+            fill_rect(band, mut pixels, x - 1, previous, x, y, theme.text)
+        }
+        let end = if i == 0 { y + 2 } else { max_u32(previous, y + 2) }
+        fill_rect(band, mut pixels, x, y, x + 1, end, theme.text)
+        previous = y
+    }
+    let cx = (4 * (g.right - 1) + 2).to_i32()
+    let cy = (4 * previous + 2).to_i32()
+    fill_disc(band, mut pixels, cx, cy, 25, theme.text)
+    fill_disc(band, mut pixels, cx, cy, 17, theme.focus)
+}
+
+priv fn fmt_road_length(mm: u64) -> FmtBuf {
+    if mm < 995_000 { return fmt_distance_km(mm) }
+    let bounded = std.num.min(mm, 999_000_000)
+    let tenths = (bounded + 50_000) / 100_000
+    let b = fmt_empty()
+    if tenths < 1000 && tenths % 10 != 0 {
+        push_u64(mut b, tenths / 10)
+        push_byte(mut b, '.')
+        push_byte(mut b, digit_byte(tenths % 10))
+    } else {
+        push_u64(mut b, (bounded + 500_000) / 1_000_000)
+    }
+    push_literal(mut b, " km")
+    b
+}
+
+priv fn draw_road_stats(p: vana.climb.Profile, active: bool, g: GridLayout, theme: Theme,
+                        band: Band, mut pixels: [u16]) needs { Text } {
+    let third = (g.right - g.x0) / 3
+    let length = if active || p.len > 1 { fmt_road_length(p.length_mm) }
+        else { fmt_opt_u16(.None) }
+    draw_text_raw(band, mut pixels, .Tag, g.x0, 199, third, .Left, theme.sub, if active { "CLIMB" } else { "LAST" })
+    draw_buf(band, mut pixels, .Label, g.x0, 215, third, .Left, theme.text, length)
+    draw_text_raw(band, mut pixels, .Tag, g.x0, 199, g.right - g.x0, .Center, theme.sub, "AVG")
+    draw_buf(band, mut pixels, .Label, g.x0, 215, g.right - g.x0, .Center, theme.text, fmt_grade(p.average_tenths, true))
+    draw_text_raw(band, mut pixels, .Tag, g.right - third, 199, third, .Right, theme.sub, "MAX")
+    draw_buf(band, mut pixels, .Label, g.right - third, 215, third, .Right, theme.text, fmt_grade(p.steepest_tenths, true))
+}
+
+/// Paint the live readings and the road already ridden, one display band at a time.
+pub fn paint_climb(screen: Screen, metrics: vana.climb.Metrics, climbs: vana.climb.Climbs,
+                   y: u32, mut pixels: [u16]) needs { Text } {
+    let theme = theme_for(screen.light)
+    let .Some(band) = content_band(screen, theme, y, mut pixels) else { return }
+    let g = grid_layout(screen)
+    if y < RADAR_TOP {
+        let dot = if screen.ride.phase == .Recording { theme.bad } else { theme.warn }
+        fill_disc(band, mut pixels, 56, 52, 16, dot)
+        draw_buf(band, mut pixels, .Label, 24, 4, 90, .Left, theme.text, fmt_elapsed(std.num.min(screen.ride.active_ms, 359_999_999)))
+        draw_text_raw(band, mut pixels, .Tag, 114, 6, 50, .Center, theme.sub, "CLIMB")
+        draw_battery(band, mut pixels, theme, 13, screen)
+        fill_rect(band, mut pixels, 0, 26, WIDTH, 27, theme.rule)
+    }
+    paint_radar(screen, theme, band, mut pixels)
+    let active = climbs.climbing()
+    if y < 196 {
+        fill_rect(band, mut pixels, g.mid, 27, g.mid + 1, 195, theme.rule)
+        let grade = metrics.gradient_tenths.map({ move v => v.to_i32() })
+        draw_grid_cell(band, mut pixels, g.x0, 26, g.c1_w, "GRADE", .Digits40, .Digits26, theme.text, fmt_grade(grade, false), theme)
+        draw_grid_cell(band, mut pixels, g.c2_x, 26, g.c2_w, "PWR 3S W", .Digits40, .Digits26, theme.power, fmt_opt_u16(metrics.power_3s_watts), theme)
+        fill_rect(band, mut pixels, g.left, 83, WIDTH, 84, theme.rule)
+        draw_grid_cell(band, mut pixels, g.x0, 82, g.c1_w, "HEART BPM", .Digits40, .Digits26, theme.heart, fmt_opt_u16(screen.heart_bpm), theme)
+        draw_grid_cell(band, mut pixels, g.c2_x, 82, g.c2_w, "CAD RPM", .Digits40, .Digits26, theme.cadence, fmt_opt_u16(screen.cadence_rpm), theme)
+        fill_rect(band, mut pixels, g.left, 139, WIDTH, 140, theme.rule)
+        if active is .Some(c) {
+            draw_grid_cell(band, mut pixels, g.x0, 138, g.c1_w, "LENGTH KM", .Digits40, .Digits26, theme.text, fmt_distance(std.num.min(c.length_mm, 999_900_000)), theme)
+            draw_grid_cell(band, mut pixels, g.c2_x, 138, g.c2_w, "HEIGHT M", .Digits40, .Digits26, theme.text, fmt_gain(c.gain_dm), theme)
+        } else {
+            draw_grid_cell(band, mut pixels, g.x0, 138, g.c1_w, "ALTITUDE M", .Digits40, .Digits26, theme.text, fmt_altitude(metrics.altitude_dm), theme)
+            draw_grid_cell(band, mut pixels, g.c2_x, 138, g.c2_w, "ASCENT M", .Digits40, .Digits26, theme.text, fmt_gain(metrics.ascent_dm), theme)
+        }
+        fill_rect(band, mut pixels, g.left, 195, WIDTH, 196, theme.rule)
+    }
+    if band_end(band) <= 196 { return }
+    let p = climbs.profile(screen.ride.distance_mm, active)
+    if y < 236 { draw_road_stats(p, active.is_some(), g, theme, band, mut pixels) }
+    let footer = screen.storage != .Ready || screen.notice.is_some() || screen.battery_news.is_some()
+        || (screen.alert.is_some() && screen.alert != .Some(.Remind))
+    draw_road(climbs, p, g, if footer { NEWS_TOP } else { HEIGHT }, theme, screen.light, band, mut pixels)
+    draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 292)
+}

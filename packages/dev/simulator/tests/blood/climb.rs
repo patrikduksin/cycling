@@ -33,7 +33,7 @@ fn pressure_and_wheel_on_a_six_percent_hill() {
     while odo.distance_mm() < 4_300_000 {
         let (speed, watts) = match odo.distance_mm() {
             ..1_000_000 => (8333, 180),
-            ..2_510_000 => (3889, 260),
+            1_000_000..2_510_000 => (3889, 260),
             _ => (11111, 60),
         };
         now += 1000;

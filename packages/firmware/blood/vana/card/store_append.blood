@@ -95,10 +95,45 @@ priv fn verify_store_tail(mut j: StoreJob, last: LastChunk, index: u32) needs { 
         Blocks.read(j.scan.data + last.chunk * width + i.to_u32(), mut b)?
         let valid = store_record(b, j.scan.id, j.file, last.position * width + i.to_u32())
         if valid != (i < last.used.to_u64()) { fail .Corrupt }
+        // A torn sector may be retried. A sealed record for this file at
+        // the wrong position means the apparent end is ambiguous.
+        if !valid && b[..4] == b"CSRD" && std.bytes.load_u64_le(b, 4) == j.scan.id
+            && std.bytes.load_u32_le(b, 12) == j.file && sealed(b) { fail .Corrupt }
     }
     if stop < width { j.phase = .VerifyTail(last, stop) }
     else if last.used == 0 {
         j.chunks.push(last.chunk.to_u16())
         j.phase = .Append(last.position * width)
     } else { j.phase = .Allocate(0, .Link(last)) }
+}
+
+/// Rank the six-digit prefixes as for allocation. Only one canonical
+/// session for this boot can claim the newest sequence.
+@derive(Copy)
+pub struct PreviousTrace {
+    priv highest: u32 = 0,
+    priv matching: u32 = 0,
+}
+
+pub fn PreviousTrace.new() -> PreviousTrace { .{} }
+
+pub fn PreviousTrace.step(mut p: PreviousTrace, mut scan: StoreScan, boot: u32) -> Option<StoreReader>
+    needs { Blocks } fails { Error } {
+    let entries: [StoreEntry; 8] = [StoreEntry {}; 8]
+    let count = scan.step(mut entries)?
+    for entry in entries[..count] {
+        let path = entry.name
+        if path[..7] != b"traces/" || !std.slice.all(path[7..13], { c => std.text.is_ascii_digit(c) }) { continue }
+        let sequence: u32 = 0
+        for c in path[7..13] { sequence = sequence * 10 + (c - '0').to_u32() }
+        if sequence == 0 { continue }
+        if sequence == p.matching { fail .Corrupt }
+        if path == trace_name(sequence, boot) {
+            if sequence == p.highest || p.matching != 0 { fail .Corrupt }
+            p.matching = sequence
+        }
+        p.highest = std.num.max(p.highest, sequence)
+    }
+    if !scan.done() || p.matching == 0 || p.matching != p.highest { return .None }
+    .Some(StoreReader.open(scan, trace_name(p.matching, boot), 0, .None))
 }

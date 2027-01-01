@@ -1,0 +1,123 @@
+namespace vana.trace
+
+/// Run before starting a new spool, with exclusive access to STORE and
+/// the validated ring. Leave the seal intact until boot hands off the ring.
+pub struct Recovery {
+    priv cursor: Cursor,
+    priv phase: RecoveryPhase,
+    priv salvaged: u64 = 0,
+}
+
+priv enum RecoveryPhase { Mount, Inspect(Box<Previous>), Append(u64), Done }
+
+priv struct Previous {
+    scan: vana.card.StoreScan,
+    path: vana.card.PreviousTrace = vana.card.PreviousTrace.new(),
+    reader: Option<vana.card.StoreReader> = .None,
+    length: u64 = 0,
+    boundary: u64,
+    prefix: u32 = 0,
+}
+
+pub fn Recovery.new(cursor: Cursor) -> Recovery { .{ cursor, phase: .Mount } }
+
+/// Bytes acknowledged this boot, excluding records already on STORE.
+pub fn Recovery.salvaged(r: Recovery) -> u64 { r.salvaged }
+
+priv fn valid_header(bytes: [u8], boot: u32) -> bool {
+    let h = header(boot)
+    let n = h.body().len()
+    bytes.len() == n + 6 && std.bytes.load_u16_le(bytes, 0).to_u64() == n
+        && bytes[2..2 + n] == h.body() && std.bytes.load_u32_le(bytes, n + 2) == std.hash.crc32(h.body())
+}
+
+// STORE can be ahead of the published cursor after a lost reply or
+// another reset during salvage. Compare every byte still in the ring.
+priv fn Previous.record(mut p: Previous, c: Cursor, bytes: [u8])
+    needs { Memory } fails { vana.card.Error } {
+    let end = p.length + bytes.len()
+    if end > c.end || (p.length < c.written && end > c.written) { fail .Corrupt }
+    if p.length == 0 && !valid_header(bytes, c.boot) { fail .Corrupt }
+    let before = std.num.min(c.first.saturating_sub(p.length), bytes.len())
+    if before != 0 {
+        p.prefix = std.hash.crc32c_from(p.prefix, bytes[..before])
+        if end >= c.first && p.prefix != c.prefix { fail .Corrupt }
+    }
+    if before < bytes.len() {
+        let ring: [u8; 486] = [0; 486]
+        let n = bytes.len() - before
+        read_ring(Memory.capacity(), p.length + before, mut ring[..n])
+        if ring[..n] != bytes[before..] { fail .Corrupt }
+        // A short sync can only end at a sealed frame boundary.
+        while p.boundary < end {
+            let len: [u8; 2] = [0; 2]
+            read_ring(Memory.capacity(), p.boundary, mut len)
+            p.boundary += std.bytes.load_u16_le(len, 0).to_u64() + 6
+        }
+        if bytes.len() < PAYLOAD && p.boundary != end { fail .Corrupt }
+    }
+    p.length = end
+}
+
+@inline(never)
+priv fn Previous.step(mut p: Previous, c: Cursor, mut drain: Drain) -> bool
+    needs { Memory, vana.card.Blocks } fails { vana.card.Error } {
+    if !p.scan.done() {
+        p.reader = p.path.step(mut p.scan, c.boot)?
+        return !p.scan.done() || p.reader.is_some()
+    }
+    let .Some(reader) = p.reader.take() else { fail .Corrupt }
+    let bytes: [u8; 486] = [0; 486]
+    match reader.step(p.scan, mut bytes)? {
+        .More => {},
+        .Record(n) => p.record(c, bytes[..n])?,
+        .End => {
+            if p.length == 0 || p.length < c.written { fail .Corrupt }
+            if p.length < c.end {
+                drain.writer = .Some(vana.card.StoreAppend.resume(c.boot, reader)?)
+            }
+            return false
+        },
+        .Missing | .Stale | .Hole(_, _) => fail .Corrupt,
+    }
+    p.reader = .Some(move reader)
+    true
+}
+
+/// One reader or writer step. Stop on false or error and revoke the seal
+/// with Memory.publish(Cursor {}) before recording the new boot.
+@inline(never)
+pub fn Recovery.step(mut r: Recovery, mut drain: Drain) -> bool
+    needs { Memory, vana.card.Blocks, vana.card.Write } fails { vana.card.Error } {
+    let c = r.cursor
+    match move std.mem.replace(mut r.phase, .Done) {
+        .Done => return false,
+        .Mount => {
+            if c.written == c.end { return false }
+            if c.first > c.written || c.written > c.end || c.end - c.first > Memory.capacity()
+                || drain.writer.is_some() { fail .Range }
+            let .Some(scan) = vana.card.store_scan()? else { return false }
+            r.phase = .Inspect(Box.new(Previous { scan: move scan, boundary: c.first }))
+        },
+        .Inspect(boxed) => {
+            let p = boxed.view_of_mut()
+            if p[0].step(c, mut drain)? {
+                r.phase = .Inspect(move boxed)
+            } else if drain.writer.is_some() {
+                r.phase = .Append(p[0].length)
+            } else { return false }
+        },
+        .Append(at) => {
+            let .Some(w) = drain.writer.take() else { fail .Range }
+            let n = std.num.min(c.end - at, PAYLOAD)
+            let bytes: [u8; 486] = [0; 486]
+            read_ring(Memory.capacity(), at, mut bytes[..n])
+            let next = at
+            if w.step(bytes[..n])? { next += n; r.salvaged += n }
+            if next == c.end { return false }
+            drain.writer = .Some(move w)
+            r.phase = .Append(next)
+        },
+    }
+    true
+}

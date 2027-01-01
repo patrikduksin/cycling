@@ -9,6 +9,8 @@ priv const PAYLOAD: u64 = vana.card.STORE_PAYLOAD.to_u64()
 @derive(Copy, Eq)
 pub struct Cursor {
     pub boot: u32 = 0,
+    /// CRC-32C of the stream before first, including its framing.
+    pub prefix: u32 = 0,
     pub first: u64 = 0,
     pub written: u64 = 0,
     pub end: u64 = 0,
@@ -86,9 +88,9 @@ priv fn enqueue(mut q: Queue, bytes: [u8], final: bool) -> Offer needs { Memory 
     .Accepted
 }
 
-priv fn read_ring(q: Queue, position: u64, mut out: [u8]) needs { Memory } {
-    let at = position % q.capacity
-    let n = std.num.min(out.len(), q.capacity - at)
+priv fn read_ring(capacity: u64, position: u64, mut out: [u8]) needs { Memory } {
+    let at = position % capacity
+    let n = std.num.min(out.len(), capacity - at)
     Memory.read(at, mut out[..n])
     if n < out.len() { Memory.read(0, mut out[n..]) }
 }
@@ -107,10 +109,16 @@ priv fn commit(mut q: Queue) needs { Memory } {
     q.record = 0
     while q.cursor.first < q.cursor.written {
         let prefix: [u8; 2] = [0; 2]
-        read_ring(q, q.cursor.first, mut prefix)
+        read_ring(q.capacity, q.cursor.first, mut prefix)
         let next = q.cursor.first + std.bytes.load_u16_le(prefix, 0).to_u64() + 6
         if next > q.cursor.written { break }
-        q.cursor.first = next
+        let buffer: [u8; 256] = [0; 256]
+        while q.cursor.first < next {
+            let n = std.num.min(next - q.cursor.first, buffer.len())
+            read_ring(q.capacity, q.cursor.first, mut buffer[..n])
+            q.cursor.prefix = std.hash.crc32c_from(q.cursor.prefix, buffer[..n])
+            q.cursor.first += n
+        }
     }
     Memory.publish(q.cursor)
 }
@@ -121,7 +129,7 @@ priv fn append(mut q: Queue, mut drain: Drain, name: std.cell.Cell<[u8; 40]>) ->
     q.record = record_size(q)
     if q.record != 0 {
         let bytes: [u8; 486] = [0; 486]
-        read_ring(q, q.cursor.written, mut bytes[..q.record])
+        read_ring(q.capacity, q.cursor.written, mut bytes[..q.record])
         let w = drain.writer.take() ?? vana.card.StoreAppend.start(q.cursor.boot)
         let saved = w.step(bytes[..q.record])?
         if saved {

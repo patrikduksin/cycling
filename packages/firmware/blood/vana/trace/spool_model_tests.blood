@@ -55,7 +55,7 @@ priv fn retained_frames(steps: Steps, release_prefix: bool) -> bool needs { Memo
         let prefix: [u8; 3] = [0; 3]
         let at = after.first
         while at < after.end {
-            read_ring(q, at, mut prefix)
+            read_ring(q.capacity, at, mut prefix)
             if prefix != [38, 1, ((at - 11) / 300).to_u8()] { return false }
             at += 300
         }

@@ -22,7 +22,8 @@ pub fn record(boot: u32, at: u64) -> u64 {
 @export("board_trace_restore")
 pub fn restore(boot: u32, first: u64, written: u64, end: u64) -> bool {
     provide { TraceRam, Retained } {
-        vana.trace.Retained.cursor() == vana.trace.Cursor { boot, first, written, end }
+        let prefix: u32 = if first == 0 { 0 } else { std.hash.crc32c_from(0, Vec.filled<u8>(first, 0)) }
+        vana.trace.Retained.cursor() == vana.trace.Cursor { boot, first, written, end, prefix }
     }
 }
 
@@ -42,12 +43,13 @@ pub fn wrap() -> u64 {
         let tail = bytes[51..]
         let first = vana.trace.Memory.capacity() - 3
         let discarded = Vec.filled<u8>(first, 0)
+        let prefix = std.hash.crc32c_from(0, discarded)
         vana.trace.Memory.write(0, discarded)
-        vana.trace.Memory.publish(.{ boot: 606, first, written: first, end: first })
+        vana.trace.Memory.publish(.{ boot: 606, first, prefix, written: first, end: first })
         vana.trace.Memory.write(first, tail[..3])
         vana.trace.Memory.write(0, tail[3..])
         let end = first + tail.len()
-        vana.trace.Memory.publish(.{ boot: 606, first, written: first + 4, end })
+        vana.trace.Memory.publish(.{ boot: 606, first, prefix, written: first + 4, end })
         end
     }
 }

@@ -14,7 +14,6 @@ priv extern service TraceRam {
 priv struct Span {
     boot: Option<u32> = .None,
     first: u64 = 0,
-    prefix: u32 = 0,
     end: u32 = 0,
     failed: bool = false,
 }
@@ -29,23 +28,13 @@ priv fn read_ring(position: u64, mut out: [u8]) needs { TraceRam } {
     if n < out.len() { TraceRam.read(0, mut out[n..]) }
 }
 
-priv fn advance(mut span: Span, first: u64) needs { TraceRam } {
-    let bytes: [u8; 256] = [0; 256]
-    while span.first < first {
-        let n = std.num.min(bytes.len(), first - span.first)
-        read_ring(span.first, mut bytes[..n])
-        span.prefix = std.hash.crc32c_from(span.prefix, bytes[..n])
-        span.first += n
-    }
-}
-
 priv fn save(c: vana.trace.Cursor, span: Span) needs { TraceRam } {
     let data: [u8; 36] = [0; 36]
     std.bytes.store_u32_le_slice(mut data, 0, c.boot)
     std.bytes.store_u64_le_slice(mut data, 4, c.first)
     std.bytes.store_u64_le_slice(mut data, 12, c.written)
     std.bytes.store_u64_le_slice(mut data, 20, c.end)
-    std.bytes.store_u32_le_slice(mut data, 28, span.prefix)
+    std.bytes.store_u32_le_slice(mut data, 28, c.prefix)
     std.bytes.store_u32_le_slice(mut data, 32, span.end)
     TraceRam.publish(data, seal(data))
 }
@@ -187,18 +176,18 @@ priv fn events(data: [u8], previous: Option<u64>, initial: bool) -> Option<u64> 
 }
 
 @inline(never)
-priv fn validate(c: vana.trace.Cursor, prefix: u32, end: u32) -> bool needs { TraceRam } {
+priv fn validate(c: vana.trace.Cursor, end: u32) -> bool needs { TraceRam } {
     let size = TraceRam.capacity().to_u64()
     if size < 4096 || c.first > c.written || c.written >= c.end || c.end - c.first > size
         || c.end > std.u32.MAX.to_u64() * vana.card.STORE_PAYLOAD.to_u64() { return false }
     let header = vana.trace.header(c.boot)
     let begin = header.body().len() + 6
     if c.first == 0 {
-        if c.written != 0 || prefix != 0 { return false }
+        if c.written != 0 || c.prefix != 0 { return false }
     } else if c.first < begin { return false }
     let frame: [u8; 4096] = [0; 4096]
     let at = c.first
-    let crc = prefix
+    let crc = c.prefix
     let previous: Option<u64> = .None
     while at < c.end {
         if c.end - at < 6 { return false }
@@ -226,9 +215,10 @@ priv fn load_cursor() -> Option<vana.trace.Cursor> needs { TraceRam } {
     if saved == 0 || saved != seal(data) { return .None }
     let c = vana.trace.Cursor {
         boot: std.bytes.load_u32_le(data, 0), first: std.bytes.load_u64_le(data, 4),
+        prefix: std.bytes.load_u32_le(data, 28),
         written: std.bytes.load_u64_le(data, 12), end: std.bytes.load_u64_le(data, 20),
     }
-    if !validate(c, std.bytes.load_u32_le(data, 28), std.bytes.load_u32_le(data, 32)) { return .None }
+    if !validate(c, std.bytes.load_u32_le(data, 32)) { return .None }
     .Some(c)
 }
 
@@ -255,7 +245,7 @@ priv layer Retained: vana.trace.Memory, vana.trace.Retained needs { TraceRam } {
             return
         }
         s.boot = .Some(cursor.boot)
-        advance(mut s, cursor.first)
+        s.first = cursor.first
         save(cursor, s)
         span.set(s)
     }

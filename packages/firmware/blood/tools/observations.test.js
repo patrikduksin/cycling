@@ -55,6 +55,39 @@ test('received ANT data uses profile decoding and expires without UART peers', (
   expect(expired).toMatchObject({ heart_bpm: null, power_w: null, cadence_rpm: null })
 })
 
+test('a disconnect clears only its channel and breaks a wheel count interval', () => {
+  const [disconnected, waiting, live] = rows(`0 ANT_PAGE 120 0000000000000096
+0 ANT_PAGE 11 1000005A0000F000
+0 ANT_PAGE 123 0000000000040100
+1000 ANT_LOST 11
+1000 ANT_LOST 123
+1000 SHOW
+1020 ANT_PAGE 123 0000000000080200
+1020 SHOW
+2020 ANT_PAGE 123 00000000000C0300
+2020 SHOW`, '--ride')
+  expect(disconnected).toMatchObject({ heart_bpm: 150, power_w: null, cadence_rpm: null })
+  expect(waiting.speed_mm_s).toBeNull()
+  expect(live.speed_mm_s).toBe(2136)
+})
+
+test('the sensor display on Home accepts buttons or a tap without starting a ride', () => {
+  const [focus, opened, closed, tapped] = rows(`0 MOVE
+0 SHOW
+500 ACT
+500 SHOW
+1000 BACK
+1000 SHOW
+1500 DOWN 50 125
+1540 UP
+1540 SHOW`, '--ride')
+  expect(focus.labels.map(l => l.text)).toContain('ACT SENSORS · BACK RIDE')
+  for (const row of [opened, tapped]) {
+    expect(row).toMatchObject({ phase: 'home', sensors: { page: 'Saved' }, slots: 0 })
+  }
+  expect(closed).toMatchObject({ phase: 'home', page: 'main', sensors: null })
+})
+
 test('level and power reports retain independent ages and optional voltage', () => {
   const [battery, charging] = rows(`0 POWER_STATUS 255
 10 BATTERY 80 3850

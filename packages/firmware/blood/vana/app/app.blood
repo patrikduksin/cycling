@@ -200,6 +200,9 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
                 sensor_button(mut app.menu, pressed)
             } else if app.sheet_open() {
                 sheet_button(mut app, now, pressed)
+            } else if app.summary().phase == .Home && app.page == .Detail && (pressed == .Act || pressed == .Back) {
+                app.page = .Main
+                app.controls.sensor_request = pressed == .Act
             } else {
                 return .Button(pressed)
             }
@@ -215,9 +218,17 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
             let gesture = move_contact(mut app.controls, now, point, phase, surface) ?? .Button(.Tick)
             match gesture {
                 .OpenSheet => app.controls.sheet = true,
+                .OpenSensors => {
+                    app.page = .Main
+                    app.controls.sensor_request = true
+                },
                 .Sheet(control) => sheet_act(mut app, now, control),
                 .SensorTap(x, y, end_x, end_y) => sensor_tap(mut app.menu, x, y, end_x, end_y),
                 .PhoneTap(at, accept) => phone_choice(mut app.phone, at, accept),
+                .Button(.Act) if phase == .Home && app.page == .Detail => {
+                    app.page = .Main
+                    return gesture
+                },
                 _ => return gesture,
             }
         },
@@ -348,6 +359,10 @@ priv const NO_WORKOUT: vana.workout.Workout = vana.workout.Workout.new()
 pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     needs { Storage } fails { MediaError } {
     app.last_ms = std.num.max(now, app.last_ms)
+    match app.summary().phase {
+        .Recording | .Paused | .AutoPaused => app.controls.activity(app.last_ms),
+        _ => {},
+    }
     let gesture = app.dispatch(app.last_ms, event)
     let action = ride_action(gesture)
     if app.journal.blocked() { fail .Uncertain }
@@ -368,10 +383,8 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     }
     if mark.is_some() { app.fault = if app.journal.truncated { .Some(.Full) } else { .None } }
     if mark == .Some(.Start) { reset_metrics(mut app) }
-    if climb is .Some(step) {
-        let reading = sample_now(app, elevation)
-        count_step(mut app, step, reading)
-    }
+    if climb is .Some(step) { count_step(mut app, step, elevation) }
+    if mark == .Some(.Start) || mark == .Some(.Resume) { begin_interval(mut app, elevation) }
     app.elevation = elevation
     app.ride = next
     observe_track(mut app, motion, mark)

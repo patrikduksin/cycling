@@ -1,5 +1,20 @@
 namespace vana.app
 
+test "a long ride keeps its buttons active until saved" {
+    provide { Ram(16), Storage.Ram } {
+        let app = App.empty()
+        assert app.pass(0, .Button(.Act))? == .Some(.Start)
+        let _ = app.pass(60000, .Tick)?
+        assert app.brightness() == 100
+        assert app.pass(61000, .Button(.Act))? == .Some(.Pause)
+        let _ = app.pass(121000, .Button(.Move))?
+        assert app.summary().phase == .Confirm
+        assert app.pass(122000, .Button(.Act))? == .Some(.Finish)
+        let _ = app.pass(153000, .Tick)?
+        assert app.dimmed()
+    }
+}
+
 test "defaults match Rust shell preferences and mount resets the idle clock" {
     provide { Ram(8), Storage.Ram } {
         let app = App.empty()

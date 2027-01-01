@@ -36,9 +36,11 @@ fn ride(card: Option<&Media>, script: &str) -> (Media, Value) {
         String::from_utf8_lossy(&output.stderr)
     );
     let image = image.unwrap();
-    let mut media = Media::new(image.len() as u64 / 512);
-    for (i, sector) in image.chunks_exact(512).enumerate() {
-        media.set(i as u64, sector.try_into().unwrap());
+    let (sectors, tail) = image.as_chunks::<512>();
+    assert!(tail.is_empty());
+    let mut media = Media::new(sectors.len() as u64);
+    for (i, sector) in sectors.iter().enumerate() {
+        media.set(i as u64, *sector);
     }
     let text = std::str::from_utf8(&output.stdout).unwrap();
     (
@@ -73,7 +75,7 @@ fn saved_workouts_survive_a_return_to_rust() {
     let mut files = files_card();
     today::store(&mut files, &codec::encode(&FTP_RAMP)).unwrap();
     let mut script =
-        String::from("0 DIM 0\n0 OPTION AUTO_PAUSE OFF\n0 UTC 1700000000000\n0 ACT\n3000 BACK\n");
+        String::from("0 OPTION AUTO_PAUSE OFF\n0 UTC 1700000000000\n0 ACT\n3000 BACK\n");
     let mut player = Player::new(FTP_RAMP);
     player.add(3000, 0, &Sample::new(), &TrainingProfile::default());
     player.skip();

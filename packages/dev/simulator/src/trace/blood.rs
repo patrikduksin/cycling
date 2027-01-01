@@ -5,12 +5,16 @@ use crate::twin::script::{Hex, Named, declared};
 use device_api::gps::FixState;
 use device_api::input::Input;
 use device_api::observation::{Observation, observation};
-use device_api::{positioning, sensors};
+use device_api::{ant, positioning, sensors};
 use firmware_services::trace::{self, Call, End, Event};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use vana_domain::ride::gps_speed::{MAX_HDOP_TENTHS, MIN_SATELLITES};
+use vana_domain::sensors::ant::Epoch;
+
+mod compare;
+pub use compare::{Comparison, compare};
 
 #[derive(Default)]
 pub struct Replay {
@@ -41,6 +45,8 @@ pub struct Coverage {
     /// Highest cumulative input queue loss reported by the companion.
     pub input_lost: u32,
     pub settings_replayed: bool,
+    /// Received before the previous pass but delivered on this one.
+    pub delayed_inputs: usize,
 }
 
 /// Translate one power-on session. Uptime starts at zero, including any
@@ -147,8 +153,10 @@ fn shown_field(field: &str) -> bool {
 struct Run {
     replay: Replay,
     check: Check,
-    pending: Vec<(u64, &'static str, String)>,
     last_ms: u64,
+    gated: bool,
+    channels: [Option<u8>; ant::CHANNEL_CAPACITY],
+    epochs: BTreeMap<u8, Epoch>,
     utc_anchor: Option<(u64, u64)>,
     battery: Option<(u64, (u8, u16))>,
     power: Option<(u64, u8)>,
@@ -184,50 +192,47 @@ impl Run {
         if now_ms < self.check.at_ms {
             return Err("trace pass clock went backwards".into());
         }
-        self.finish_pass(false)?;
+        if self.replay.coverage.passes > 0 {
+            self.finish_pass(false)?;
+        }
         self.check.at_ms = now_ms;
         Ok(())
     }
 
-    fn input(&mut self, at: u64, verb: &'static str, args: impl Into<String>) {
-        let at_ms = at.clamp(self.last_ms, self.check.at_ms);
+    fn input(&mut self, at: u64, verb: &'static str, args: impl AsRef<str>) {
+        let at_ms = at.min(self.check.at_ms);
         if at_ms != at {
             self.replay.coverage.skip("receipt outside replay window");
+        } else if at < self.last_ms {
+            self.replay.coverage.delayed_inputs += 1;
         }
-        self.pending.push((at_ms, verb, args.into()));
+        // Keep delivery order even when a queued packet predates a reconnect
+        // reported in the same pass. Its receipt time only controls freshness.
+        let args = args.as_ref();
+        *self.replay.coverage.inputs.entry(verb).or_default() += 1;
+        write!(self.replay.script, "{at_ms} {verb}").unwrap();
+        if !args.is_empty() {
+            write!(self.replay.script, " {args}").unwrap();
+        }
+        self.replay.script.push('\n');
     }
 
     fn finish_pass(&mut self, last: bool) -> Result<(), String> {
         let now = self.check.at_ms;
-        // Calls read independent queues. Order by receipt within this pass,
-        // keeping the order of the calls on ties. Never cross an earlier SHOW.
-        self.pending.sort_by_key(|line| line.0);
-        for (at_ms, verb, args) in self.pending.drain(..) {
-            if at_ms - self.last_ms > 86_400_000 {
-                return Err("Blood cannot advance over a day per event".into());
-            }
-            self.last_ms = at_ms;
-            *self.replay.coverage.inputs.entry(verb).or_default() += 1;
-            write!(self.replay.script, "{at_ms} {verb}").unwrap();
-            if !args.is_empty() {
-                write!(self.replay.script, " {args}").unwrap();
-            }
-            self.replay.script.push('\n');
+        // Recorded passes are the odometer clock. An extra tick can move a
+        // reading across a one-second step.
+        if now.saturating_sub(self.last_ms) > 86_400_000 {
+            return Err("Blood cannot advance over a day per event".into());
         }
+        let boundary = if self.gated { "WAIT" } else { "TICK" };
+        writeln!(self.replay.script, "{now} {boundary}").unwrap();
+        self.last_ms = now;
         if last
             || self.check.ride.is_some()
             || self.check.shown.is_some()
             || !self.check.buttons.is_empty()
         {
-            if now - self.last_ms > 86_400_000 {
-                return Err("Blood cannot advance over a day per event".into());
-            }
-            if now != self.last_ms {
-                // SHOW alone reports the previous scheduled 10 ms tick.
-                writeln!(self.replay.script, "{now} TICK").unwrap();
-            }
             writeln!(self.replay.script, "{now} SHOW").unwrap();
-            self.last_ms = now;
             self.replay.checks.push(std::mem::take(&mut self.check));
             self.check.at_ms = now;
         }
@@ -252,6 +257,7 @@ impl Run {
         };
         let invalid = || format!("invalid {} observation", Named(call.method));
         match world::read(&call).ok_or_else(invalid)? {
+            World::PowerControl(status) => self.gated = !status.ready,
             World::Edge(edge) => match edge.input {
                 Input::Button { id, code } if id < 3 && (1..=32767).contains(&code) => {
                     self.input(edge.received_ms, "BUTTON", format!("{id} {code}"));
@@ -264,9 +270,39 @@ impl Run {
                 Input::Cancel => self.input(edge.received_ms, "TOUCH", "LOSS"),
                 _ => self.replay.coverage.skip("invalid C606 input"),
             },
+            World::AntLink { channel, snapshot } => {
+                let slot = self
+                    .channels
+                    .get_mut(usize::from(channel))
+                    .ok_or_else(invalid)?;
+                let selected = snapshot.and_then(|s| s.selected).map(|p| p.device_type);
+                let previous = std::mem::replace(slot, selected);
+                if let Some(kind) = previous.or(selected)
+                    && let Some(epoch) = self.epochs.get(&kind)
+                    && snapshot.is_none_or(|s| {
+                        selected != Some(kind)
+                            || s.link != ant::LinkState::Connected
+                            || s.generation != epoch.generation
+                    })
+                {
+                    self.epochs.remove(&kind);
+                    self.input(call.now_ms, "ANT_LOST", kind.to_string());
+                }
+            }
             World::AntPacket(packet) => {
                 let kind = packet.identity.device_type;
-                // Blood accepts all eight-byte pages but ignores unknown profiles.
+                if !matches!(kind, 11 | 40 | 120..=123) {
+                    self.replay.coverage.skip("unhandled ANT profile");
+                    return Ok(());
+                }
+                let epoch = Epoch::of(&packet);
+                if self
+                    .epochs
+                    .insert(kind, epoch)
+                    .is_some_and(|old| old != epoch)
+                {
+                    self.input(packet.received_ms, "ANT_LOST", kind.to_string());
+                }
                 let supported = match kind {
                     11 => packet.data[0] == 0x10,
                     120 => packet.data[0] & 0x7f != 0x52,

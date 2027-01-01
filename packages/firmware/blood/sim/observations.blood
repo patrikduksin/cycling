@@ -24,6 +24,12 @@ priv fn observation(mut app: vana.app.App, now: u64, command: str) -> Option<van
             if !app.gps_fix(now, .{ lat_e7, lon_e7 }, epoch, good, speed) { return .None }
             return .Some(.Drive(.Tick))
         },
+        "ANT_LOST" if fields.len() == 2 => {
+            let kind = std.num.parse_u8(fields[1]) ?? return .None
+            if kind != 11 && kind != 40 && (kind < 120 || kind > 123) { return .None }
+            app.ant_lost(kind)
+            return .Some(.Drive(.Tick))
+        },
         "ANT_PAGE" if fields.len() == 3 => {
             let kind = std.num.parse_u8(fields[1]) ?? return .None
             let page: [u8; 8] = [0; 8]

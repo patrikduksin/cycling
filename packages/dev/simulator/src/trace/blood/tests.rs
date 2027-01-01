@@ -80,8 +80,10 @@ fn both_recordings_keep_every_packet_button_and_ride_transition() {
         for line in run.script.lines() {
             let (time, command) = line.split_once(' ').unwrap();
             let at_ms = time.parse::<u64>().unwrap();
-            assert!(at_ms >= last);
-            last = at_ms;
+            if matches!(command, "TICK" | "WAIT" | "SHOW") {
+                assert!(at_ms >= last);
+                last = at_ms;
+            }
             if command == "SHOW" {
                 assert_eq!(shows.next().unwrap().at_ms, at_ms);
             } else if command.starts_with("ANT_PAGE ") {
@@ -137,7 +139,7 @@ fn receipt_times_ties_and_repeated_reports_survive_identical_pass_times() {
     let run = translate(&bytes).unwrap();
     assert_eq!(
         run.script,
-        "41 BUTTON 2 1\n41 BUTTON 2 1\n41 DOWN 239 319\n41 TOUCH LOSS\n41 UP\n47 TICK\n47 SHOW\n47 SHOW\n"
+        "41 BUTTON 2 1\n41 BUTTON 2 1\n41 DOWN 239 319\n41 TOUCH LOSS\n41 UP\n47 TICK\n47 SHOW\n47 TICK\n47 SHOW\n"
     );
     assert_eq!(run.checks[0].buttons, [(2, 1), (2, 1)]);
     assert_eq!(run.checks[1].ride.as_deref(), Some("paused"));
@@ -191,7 +193,7 @@ fn gps_preserves_quality_and_optional_speed_without_refreshing_an_old_fix() {
     ]);
     assert_eq!(
         translate(&bytes).unwrap().script,
-        "98 GPS_FIX -23 34 300 0\n98 GPS_FIX -23 34 300 1 0\n100 UTC 1790000000100\n150 GPS_LOST\n150 SHOW\n"
+        "100 UTC 1790000000100\n98 GPS_FIX -23 34 300 0\n98 GPS_FIX -23 34 300 1 0\n100 TICK\n150 GPS_LOST\n150 TICK\n150 SHOW\n"
     );
 }
 
@@ -238,7 +240,7 @@ fn the_two_battery_readers_share_one_sample_and_only_real_refreshes_extend_it() 
     let run = translate(&bytes).unwrap();
     assert_eq!(
         run.script,
-        "60 AMBIENT 231\n70 POWER_STATUS 7\n80 BATTERY 60 3770\n101 BATTERY 60 3770\n110 TICK\n110 SHOW\n"
+        "80 BATTERY 60 3770\n70 POWER_STATUS 7\n60 AMBIENT 231\n100 TICK\n101 BATTERY 60 3770\n110 TICK\n110 SHOW\n"
     );
     assert_eq!(run.coverage.input_lost, 3);
     assert_eq!(run.coverage.unsupported["invalid battery"], 1);
@@ -264,7 +266,7 @@ fn coverage_counts_gaps_without_copying_private_text() {
         Event::RideState("ready"),
     ]);
     let run = translate(&bytes).unwrap();
-    assert_eq!(run.script, "20 TICK\n20 SHOW\n");
+    assert_eq!(run.script, "10 TICK\n20 TICK\n20 SHOW\n");
     assert_eq!(run.coverage.lost_blocks, 2);
     assert_eq!(run.coverage.lost_bytes, 42);
     assert_eq!(run.coverage.unsupported.len(), 5);
@@ -307,9 +309,9 @@ fn after_a_lost_block_resume_on_the_recorded_clock_and_flag_late_inputs() {
     let run = translate(&bytes).unwrap();
     assert_eq!(
         run.script,
-        "20 TICK\n20 SHOW\n20 BUTTON 2 1\n390 BUTTON 2 1\n400 TICK\n400 SHOW\n"
+        "20 TICK\n20 SHOW\n10 BUTTON 2 1\n390 BUTTON 2 1\n400 TICK\n400 SHOW\n"
     );
-    assert_eq!(run.coverage.unsupported["receipt outside replay window"], 1);
+    assert_eq!(run.coverage.delayed_inputs, 1);
     assert_eq!(run.coverage.lost_blocks, 1);
 }
 
@@ -333,4 +335,88 @@ fn rejects_broken_framing_body_and_clock() {
         body: &[],
     });
     assert!(translate(&session([Event::Pass { now_ms: 0 }, bad])).is_err());
+}
+
+#[test]
+fn reconnect_and_loss_reset_only_the_affected_profile_before_queued_packets() {
+    let identity = ant::Identity {
+        device_type: 123,
+        device_number: 1,
+        transmission_type: 1,
+    };
+    let packet = ant::Packet {
+        identity,
+        data: [0; 8],
+        received_ms: 100,
+        generation: 1,
+        loss_count: 0,
+    };
+    let connected = ant::Snapshot {
+        scanning: false,
+        link: ant::LinkState::Connected,
+        selected: Some(identity),
+        generation: 1,
+        packets: 0,
+        dropped_packets: 0,
+        discovery_overflows: 0,
+        transport_losses: 0,
+        tx_failures: 0,
+        age_ms: None,
+        stale: false,
+    };
+    let bytes = session([
+        Event::Pass { now_ms: 100 },
+        call(&mut [0; 64], 100, "Ant", "channels", (0u8, Some(connected))),
+        call(&mut [0; 64], 100, "Ant", "take_packet", packet),
+        Event::Pass { now_ms: 200 },
+        call(
+            &mut [0; 64],
+            200,
+            "Ant",
+            "channels",
+            (
+                0u8,
+                Some(ant::Snapshot {
+                    generation: 2,
+                    ..connected
+                }),
+            ),
+        ),
+        call(
+            &mut [0; 64],
+            200,
+            "Ant",
+            "take_packet",
+            ant::Packet {
+                received_ms: 98,
+                generation: 2,
+                ..packet
+            },
+        ),
+        call(
+            &mut [0; 64],
+            200,
+            "Ant",
+            "take_packet",
+            ant::Packet {
+                received_ms: 188,
+                generation: 2,
+                loss_count: 1,
+                ..packet
+            },
+        ),
+        call(
+            &mut [0; 64],
+            200,
+            "Ant",
+            "channels",
+            (0u8, None::<ant::Snapshot>),
+        ),
+    ]);
+    let run = translate(&bytes).unwrap();
+    assert_eq!(
+        run.script,
+        "100 ANT_PAGE 123 0000000000000000\n100 TICK\n200 ANT_LOST 123\n98 ANT_PAGE 123 0000000000000000\n188 ANT_LOST 123\n188 ANT_PAGE 123 0000000000000000\n200 ANT_LOST 123\n200 TICK\n200 SHOW\n"
+    );
+    assert_eq!(run.coverage.delayed_inputs, 1);
 }

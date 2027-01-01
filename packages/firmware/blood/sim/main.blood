@@ -73,6 +73,18 @@ priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
 
 priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     fails { Bad, std.sys.IoError, std.Malformed, image.Error, vana.fit.Error, vana.app.PanelError, vana.app.MediaError } {
+    if std.sys.Env.arg(0) == .Some("--passes") {
+        if std.sys.Env.arg(1).is_some() { fail Bad { reason: "--passes takes no arguments" } }
+        let bytes = std.sys.Stdio.read_all_bytes(67108864)?
+        let text = bytes.into_str()?
+        provide { vana.app.Ram(0), Interruptions, NorImage(false) } {
+            provide { ConfigFlash, CardImage, vana.app.Ram(32768), Interruptions, vana.app.Backed,
+                      WifiLab, SensorLab, PhoneLab } {
+                run_passes(text)?
+            }
+        }
+        return
+    }
     if std.sys.Env.arg(0) == .Some("--transfer-test") {
         if std.sys.Env.arg(1).is_some() { fail Bad { reason: "--transfer-test takes no arguments" } }
         transfer_test()?
@@ -214,6 +226,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("--ride --internal @blank|image.bin adds a persistent 1 MiB fallback. --save-internal writes the full image.")
         std.sys.Stdio.eprintln("--intent image.bin checks an 8 KiB Rust wipe journal before enabling persistent writes.")
         std.sys.Stdio.eprintln("With a trace file, --phone reserves stdin and stdout for the companion's framed HTTP byte stream.")
+        std.sys.Stdio.eprintln("For binary C606 traces, set BLOOD_SIM to this binary and run cargo dev trace blood <trace> [--json].")
         std.sys.Stdio.eprintln("--activity b<first_slot>-<ride> selects one closed card ride from --card or a raw --load export for --fit and --phone.")
         std.sys.Stdio.eprintln("--phone --activity recent offers the newest 32 rides from --card or unchanged --load slots, newest first.")
         return 0

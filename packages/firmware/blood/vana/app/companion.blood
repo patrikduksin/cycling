@@ -30,18 +30,29 @@ pub fn App.traffic(app: App) -> Option<vana.radar.Snapshot> {
 
 pub fn App.reconcile(mut app: App, mut link: vana.companion.Link) {
     if !link.channels_changed() { return }
-    if !link.owns(11) {
-        app.ant.power = Gauge {}
-        app.ant.meter = Gauge {}
+    let kinds: [u8; 6] = [11, 40, 120, 121, 122, 123]
+    for kind in kinds {
+        if !link.owns(kind) { app.ant_lost(kind) }
     }
-    if !link.owns(40) { app.ant.radar = vana.radar.Radar.new() }
-    if !link.owns(120) { app.ant.heart = Gauge {} }
-    if !link.owns(121) {
-        app.ant.combined = vana.sensors.Cadence.new()
-        app.sensors.forget_wheel(true)
+}
+
+/// A new connection cannot inherit a reading or a revolution counter.
+pub fn App.ant_lost(mut app: App, kind: u8) {
+    match kind {
+        11 => {
+            app.ant.power = Gauge {}
+            app.ant.meter = Gauge {}
+        },
+        40 => app.ant.radar = vana.radar.Radar.new(),
+        120 => app.ant.heart = Gauge {},
+        121 => {
+            app.ant.combined = vana.sensors.Cadence.new()
+            app.sensors.forget_wheel(true)
+        },
+        122 => app.ant.pedal = vana.sensors.Cadence.new(),
+        123 => app.sensors.forget_wheel(false),
+        _ => {},
     }
-    if !link.owns(122) { app.ant.pedal = vana.sensors.Cadence.new() }
-    if !link.owns(123) { app.sensors.forget_wheel(false) }
 }
 
 pub fn App.ant_command(mut app: App, mut link: vana.companion.Link, text: str, now: u64) -> vana.console.Reply {

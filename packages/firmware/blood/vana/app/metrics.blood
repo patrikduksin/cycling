@@ -2,9 +2,17 @@ namespace vana.app
 
 priv struct RideMetrics {
     priv totals: vana.ride.Metrics,
+    priv settled: Settled = .{},
     priv distance_mm: u64 = 0,
     priv power: vana.ride.PowerTrace,
     priv finish: vana.ui.Finish = vana.ui.Finish.empty(),
+}
+
+priv struct Settled {
+    priv sample: vana.record.Sample = .{},
+    priv elapsed: u64 = 1000,
+    priv distance: u64 = 0,
+    priv pressure: Option<vana.sensors.Pressure> = .None,
 }
 
 @inline(never)
@@ -34,13 +42,31 @@ pub fn App.power_bars(app: App) -> vana.ride.PowerBars {
 // Count once per odometer interval, independently of journal batching.
 // A rejected write leaves the metrics, climbs and power trace untouched.
 @budget(max_heap_allocs: 0)
-priv fn count_step(mut app: App, step: ClimbStep, sample: vana.record.Sample) {
+priv fn count_step(mut app: App, step: ClimbStep, elevation: Elevation) {
     let profile = app.training.profile()
+    if !step.cut_short {
+        let current = Settled {
+            elapsed: step.elapsed, distance: step.distance,
+            sample: sample_now(app, elevation), pressure: pressure_at(app, app.last_ms),
+        }
+        let live = app.stats.view_of_mut()
+        live[0].settled = current
+    }
     let ride = app.stats.view_of_mut()
-    ride[0].distance_mm = ride[0].distance_mm.saturating_add(step.mm)
-    ride[0].totals.advance(step.ms, sample, profile)
-    ride[0].power.add(step.ms, sample.power_watts)
-    app.climbs.add(step.ms, step.mm, step.altitude_dm)
+    let mm = ride[0].settled.distance * step.ms / ride[0].settled.elapsed
+    ride[0].distance_mm = ride[0].distance_mm.saturating_add(mm)
+    let reading = ride[0].settled.sample.clone()
+    ride[0].totals.advance(step.ms, reading, profile)
+    ride[0].power.add(step.ms, reading.power_watts)
+    app.climbs.add(step.ms, mm, step.altitude_dm)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn begin_interval(mut app: App, elevation: Elevation) {
+    let sample = sample_now(app, elevation)
+    let distance = (sample.speed_mm_s ?? 0).to_u64()
+    let live = app.stats.view_of_mut()
+    live[0].settled = Settled { sample, distance }
 }
 
 @budget(max_heap_allocs: 0)

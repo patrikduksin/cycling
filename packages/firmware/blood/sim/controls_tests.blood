@@ -13,9 +13,8 @@ test "a wake touch is consumed through release and does not start a ride" {
         assert app.pass(1400, down)? == .None
         assert app.pass(1450, .Contact(.Up))? == .Some(.Start)
         assert app.pass(1500, .Tick)? == .Some(.Sample)
-        assert app.pass(2450, .Button(.Act))? == .Some(.Sample)
-        assert app.summary().phase == .Recording
-        assert app.pass(2500, .Button(.Act))? == .Some(.Pause)
+        assert app.pass(2450, .Button(.Act))? == .Some(.Pause)
+        assert app.summary().phase == .Paused
     }
 }
 

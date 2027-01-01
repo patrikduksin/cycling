@@ -34,6 +34,12 @@ runs only while a ride records; every line starts
 `<session> ride <ride>`. Time options take 40:00, 1:02:03, 90s, 40m or 2500ms,
 and r40:00 for a ride time.
 
+blood <trace>  Compare recorded ride states and readings with BLOOD_SIM.
+  Uses typed inputs, a fresh rider profile and an in-memory journal. Lists
+  unsupported inputs and the first difference for each field. No files are
+  written. This covers the reported readings only. Lost inputs, differences
+  and traces without comparable observations exit 1.
+
 --json, on any command, prints one JSON document instead of the text, and
 {error} with exit status 2 when the command fails: with left, why, for a
 replay that left the recorded world at boot, and no_pack, the pack's
@@ -516,6 +522,16 @@ fn run(args: &[String]) -> Result<Ran, Failed> {
     let mut decoded = None;
     let mut held = true;
     let printed = match command.as_str() {
+        "blood" => {
+            if options.positional.len() != 1 || options.flags.keys().any(|key| key != "json") {
+                return Err("usage: cargo dev trace blood <trace> [--json]".into());
+            }
+            let sim = std::env::var_os("BLOOD_SIM")
+                .ok_or("set BLOOD_SIM to the compiled sim.main executable")?;
+            let comparison = shell_simulator::trace::blood::compare(&trace, sim)?;
+            held = comparison.matched();
+            render(json, &comparison)
+        }
         "summary" => {
             let timeline = decode(&mut decoded, &trace)?;
             render(json, &Summary::of(&path, timeline))

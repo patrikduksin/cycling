@@ -17,7 +17,7 @@ pub fn contact(bytes: [u8]) -> Contact {
 @derive(Copy, Eq)
 priv enum Gesture {
     Button(vana.ride.Action), Begin(vana.ui.Start), Extend(u16), Map,
-    OpenSheet, Sheet(vana.ui.SheetControl),
+    OpenSheet, OpenSensors, Sheet(vana.ui.SheetControl),
     SensorTap(u16, u16, u16, u16),
     PhoneTap(u64, bool),
 }
@@ -169,6 +169,9 @@ priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.rid
                 _ => {},
             }
             match phase {
+                .Home if vana.ui.home_sensor_hit(x, y) && vana.ui.home_sensor_hit(end_x, end_y) => {
+                    return .Some(.OpenSensors)
+                },
                 .Home if y >= 222 && y < 288 => return .Some(.Button(.Act)),
                 .Recording => return .Some(.Button(.Move)),
                 .Paused | .AutoPaused | .Confirm => {

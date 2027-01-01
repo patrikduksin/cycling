@@ -1,0 +1,88 @@
+namespace sim
+
+// Recorded observations keep their original freshness clocks. Only the
+// recorder's pass boundaries may advance the odometer and journal.
+@derive(std.Json)
+priv struct Reading {
+    at_ms: u64,
+    phase: str,
+    active_ms: u64,
+    odometer_mm: u64,
+    speed_mm_s: Option<u32>,
+    power_3s_w: Option<u16>,
+    heart_bpm: Option<u16>,
+    cadence_rpm: Option<u16>,
+    gradient_tenths: Option<i16>,
+}
+
+priv fn reading(app: vana.app.App, now: u64) -> Reading {
+    let ride = app.summary()
+    let metrics = app.metrics()
+    .{
+        at_ms: now, phase: vana.app.phase_name(ride.phase), active_ms: ride.active_ms,
+        odometer_mm: app.odometer_mm(), heart_bpm: app.heart(), cadence_rpm: app.cadence(),
+        speed_mm_s: if app.motion() is .Measured(_, speed) { .Some(speed) } else { .None },
+        power_3s_w: metrics.power_3s_watts, gradient_tenths: metrics.gradient_tenths,
+    }
+}
+
+priv fn run_passes(text: str)
+    needs { std.sys.Stdio, vana.app.Storage, vana.app.Internal, vana.card.Blocks, vana.card.Write,
+            vana.preferences.Reader, AccessPoint, Peer, PhonePeer }
+    fails { Bad, vana.app.MediaError, std.sys.IoError } {
+    let app = vana.app.App.empty(vana.companion.C606_SWITCHES, .Clear)
+    ride_boot(mut app)?
+    let m = boot(mut app, 0, false)
+    let pending: Vec<vana.app.Event> = []
+    let previous: u64 = 0
+    let number: u64 = 0
+    for line in std.text.lines(text) {
+        number += 1
+        if line.is_empty() { continue }
+        let parts = std.text.split_once(line, " ") catch {
+            std.NotFound { .. } => fail Bad { reason: "line $number: expected milliseconds and observation" }
+        }
+        let now = timestamp(parts.before, number)?
+        let command = parts.after
+        if command == "TICK" || command == "WAIT" || command == "SHOW" {
+            if now < previous { fail Bad { reason: "line $number: pass clock went backwards" } }
+            previous = now
+        }
+        if command == "SHOW" {
+            let row = std.json.encode(reading(app, now))
+            std.sys.Stdio.write_out("$row\n")?
+            continue
+        }
+        if command == "WAIT" {
+            pending.clear()
+            continue
+        }
+        if command == "TICK" {
+            let _ = pump(mut m, mut app, now)
+            if pending.is_empty() { advance(mut app, now, .Tick, false)? }
+            for edge in pending {
+                advance(mut app, now, edge, false)?
+                let _ = app.manage_sensors(mut m.link, now)
+            }
+            pending.clear()
+            let _ = app.manage_sensors(mut m.link, now)
+            continue
+        }
+        let event = if observation(mut app, now, command) is .Some(delivery) {
+            match delivery {
+                .Drive(input) => input,
+                .Idle => continue,
+                .Restart => fail Bad { reason: "line $number: unexpected reboot" },
+            }
+        } else {
+            vana.app.event(command) ?? fail Bad { reason: "line $number: invalid observation" }
+        }
+        match event {
+            .Contact(_) | .Button(_) => pending.push(event),
+            .Tick => {},
+            .Battery(_) | .Sensor(_) | .Clock(_) => { let _ = app.input(now, event) },
+            _ => fail Bad { reason: "line $number: not a recorded input" },
+        }
+    }
+    if !pending.is_empty() { fail Bad { reason: "input without a pass" } }
+}

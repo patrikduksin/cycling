@@ -42,6 +42,35 @@ printf '0 ACT\n100 WHEEL 8540\n1000 SHOW\n4000 SHOW\n' | "$out/sim" -
   --save "$out/ride.bin" --fit "$out/ride.fit"
 ```
 
+## Compare a C606 recording
+
+The [Rust trace tool](../../dev/simulator/src/trace/blood.rs) can pipe a
+binary C606 trace to the same host build. Run this from the Blood directory
+after building `$out/sim`.
+
+```sh
+(
+  cd ../../..
+  BLOOD_SIM="$out/sim" nix develop -c cargo dev trace blood \
+    packages/dev/simulator/tests/traces/laps-and-a-menu.trace --json
+)
+```
+
+The adapter keeps input order, receipt times and the original application
+ticks. It compares each recorded ride state and the displayed time, speed,
+three-second power, heart rate, cadence, distance and grade with Rust’s
+rounding. `differences` gives counts and the first mismatch per field.
+Missing input, lost blocks, no comparable fields or a mismatch fail the
+command. The two public [recordings](../../dev/simulator/tests/traces) run
+in `check --reference`.
+
+Inspect `coverage` before drawing conclusions. The simulator starts with a
+fresh profile and RAM journal. It skips settings, raw console commands,
+BLE and media operations. Older observations keep their original age.
+Receipts ahead of the pass clock are capped at that pass and counted.
+Only the selected readings and transitions are compared. Keep private
+traces and reports under the repository’s ignored `.local/` directory.
+
 ## Choose a recording mode
 
 - **Bench** is the default. Start in RAM or mount raw RIDE slots with

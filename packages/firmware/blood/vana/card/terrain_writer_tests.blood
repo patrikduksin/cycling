@@ -1,0 +1,1176 @@
+namespace vana.card
+
+priv const WRITER_SECTORS: u32 = 80
+priv const WRITER_START: u32 = 16
+priv const WRITER_VOLUME_SECTORS: u32 = 64
+
+priv fn writer_table(total_sectors: u32, terrain_start: u32, terrain_sectors: u32, has_terrain: bool, mut out: [u8]) {
+    std.slice.fill(mut out, 0)
+    let _ = std.slice.copy_bytes(mut out[0..15], b"CYCLING-VOLUMES")
+    out[16] = 2
+    std.bytes.store_u16_le_slice(mut out, 18, if has_terrain { 2 } else { 1 })
+    std.bytes.store_u32_le_slice(mut out, 20, 512)
+    std.bytes.store_u64_le_slice(mut out, 24, 1)
+    std.bytes.store_u64_le_slice(mut out, 32, total_sectors.to_u64())
+    let _ = std.slice.copy_bytes(mut out[64..69], b"RIDES")
+    std.bytes.store_u64_le_slice(mut out, 80, 2)
+    std.bytes.store_u64_le_slice(mut out, 88, 14)
+    if has_terrain {
+        let _ = std.slice.copy_bytes(mut out[96..103], b"TERRAIN")
+        std.bytes.store_u64_le_slice(mut out, 112, terrain_start.to_u64())
+        std.bytes.store_u64_le_slice(mut out, 120, terrain_sectors.to_u64())
+    }
+    reseal(mut out)
+}
+
+priv struct PackDiskState {
+    priv sectors: Vec<[u8; 512]> = [],
+    priv total_sectors: u32 = WRITER_SECTORS,
+    priv writes: u32 = 0,
+    priv fault: Cut = .Clean,
+    priv fault_at: u32 = 0,
+    priv read_io_at: Option<u32> = .None,
+    priv mismatch: bool = false,
+}
+
+priv fn blank_pack_disk(total_sectors: u32, terrain_start: u32, terrain_sectors: u32, has_terrain: bool)
+    -> PackDiskState {
+    let disk = PackDiskState { total_sectors }
+    for _ in 0..total_sectors.to_u64() {
+        disk.sectors.push([0u8; 512])
+    }
+    if total_sectors >= 2 {
+        let t: [u8; 512] = [0; 512]
+        writer_table(total_sectors, terrain_start, terrain_sectors, has_terrain, mut t)
+        disk.sectors[0] = t
+        disk.sectors[1] = t
+    }
+    disk
+}
+
+priv service PackDiskCtl {
+    fn writes() -> u32;
+    fn interrupt(after: u32, cut: Cut);
+    fn clear_interrupt();
+    fn read_fail(sector: Option<u32>);
+    fn raw_read(sector: u32, mut out: [u8]);
+    fn raw_write(sector: u32, data: [u8]);
+    fn set_total_sectors(total: u32);
+}
+
+priv layer PackMem(move initial: PackDiskState): Blocks, Write, PackDiskCtl {
+    let state: std.sync.Mutex<PackDiskState> = std.sync.Mutex.new(move initial)
+    fn sectors() -> u32 { state.with({ disk => disk.total_sectors }) }
+
+    fn read(sector: u32, mut out: [u8]) fails { Error } {
+        assert out.len() == 512
+        let fetched: Option<[u8; 512]> = state.with({ mut disk =>
+            if sector >= disk.total_sectors || disk.read_io_at == .Some(sector) { return .None }
+            let buf = disk.sectors[sector.to_u64()]
+            if disk.mismatch {
+                buf[17] ^= 1
+                disk.mismatch = false
+            }
+            .Some(buf)
+        })
+        let .Some(buf) = fetched else { fail .Io }
+        let _ = std.slice.copy_bytes(mut out, buf)
+    }
+
+    fn write(sector: u32, data: [u8]) fails { Error } {
+        assert data.len() == 512 && sector >= 2
+        let cut = state.with({ mut disk =>
+            assert sector < disk.total_sectors
+            disk.writes += 1
+            let fault: Cut = if disk.fault_at != 0 && disk.writes == disk.fault_at {
+                disk.fault
+            } else {
+                .Clean
+            }
+            disk.mismatch = fault == .BadReadback
+            let n: u64 = if fault == .Cancel { 0 } else if fault == .Torn { 200 } else { 512 }
+            for i in 0..n { disk.sectors[sector.to_u64()][i] = data[i] }
+            fault
+        })
+        if cut != .Clean && cut != .BadReadback { fail .Io }
+    }
+
+    fn writes() -> u32 { state.with({ disk => disk.writes }) }
+
+    fn interrupt(after: u32, cut: Cut) {
+        state.with({ mut disk =>
+            disk.fault_at = disk.writes + after + 1
+            disk.fault = cut
+        })
+    }
+
+    fn clear_interrupt() {
+        state.with({ mut disk =>
+            disk.fault_at = 0
+            disk.fault = .Clean
+            disk.mismatch = false
+        })
+    }
+
+    fn read_fail(sector: Option<u32>) {
+        state.with({ mut disk => disk.read_io_at = sector })
+    }
+
+    fn raw_read(sector: u32, mut out: [u8]) {
+        let buf = state.with({ disk => disk.sectors[sector.to_u64()] })
+        let _ = std.slice.copy_bytes(mut out, buf)
+    }
+
+    fn raw_write(sector: u32, data: [u8]) {
+        state.with({ mut disk =>
+            for i in 0..512 { disk.sectors[sector.to_u64()][i] = data[i] }
+        })
+    }
+
+    fn set_total_sectors(total: u32) {
+        state.with({ mut disk => disk.total_sectors = total })
+    }
+}
+
+priv fn make_payload(length: u64, seed: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(length)
+    for i in 0..length {
+        out.push(((i * (seed * 2 + 131) + seed * 19 + 17) & 255).to_u8())
+    }
+    out
+}
+
+priv fn spec_for(data: [u8], tag: [u8], stamp: u64) -> PackSpec {
+    let s = PackSpec {
+        length: data.len(),
+        crc: std.hash.crc32(data),
+        stamp,
+    }
+    let _ = std.slice.copy_bytes(mut s.tag[..tag.len()], tag)
+    let digest = std.crypto.sha256(data)
+    let _ = std.slice.copy_bytes(mut s.digest, digest)
+    s
+}
+
+priv fn sample_rust_spec() -> PackSpec {
+    let s = PackSpec {
+        length: TEST_PACK_LEN,
+        crc: TEST_PACK_CRC,
+        stamp: TEST_PACK_STAMP,
+    }
+    let _ = std.slice.copy_bytes(mut s.tag, b"CHILE-TERRAIN-V1")
+    for i in 0..32 { s.digest[i] = (0x10 + i).to_u8() }
+    s
+}
+
+priv fn padded_run(data: [u8], first_sector: u64, count: u64) -> Vec<u8> {
+    let buf = Vec.filled<u8>(count * 512, 0)
+    let start = first_sector * 512
+    if start < data.len() {
+        let take = std.num.min(count * 512, data.len() - start)
+        let _ = std.slice.copy_bytes(mut buf[0..take], data[start..start + take])
+    }
+    buf
+}
+
+priv fn run_crc(data: [u8], first_sector: u64, count: u64) -> u32 {
+    let buf = padded_run(data, first_sector, count)
+    std.hash.crc32(buf)
+}
+
+priv fn read_whole_pack(pack: TerrainPack) -> Vec<u8> needs { Blocks } {
+    let out = Vec.filled<u8>(pack.len(), 0)
+    let pos: u64 = 0
+    while pos < pack.len() {
+        let n = std.num.min(2048u64, pack.len() - pos)
+        let assert .Ok(_) = try pack.read_exact(pos, mut out[pos..pos + n])
+        pos += n
+    }
+    out
+}
+
+priv fn install_pack(data: [u8], spec: PackSpec) -> PackHeader needs { Blocks, Write } {
+    let assert .Ok(w) = try TerrainWriter.begin(spec)
+    let total = w.sectors()
+    let index: u64 = 0
+    while index < total {
+        let count = std.num.min(PACK_MAX_WRITE_SECTORS.to_u64(), total - index)
+        let chunk = padded_run(data, index, count)
+        let assert .Ok(_) = try w.write_chunk(index, chunk)
+        index += count
+    }
+    let assert .Ok(ready) = try w.commit()
+    ready
+}
+
+@budget(max_heap_allocs: 0)
+priv fn write_sample_zero_alloc(spec: PackSpec, chunk0: [u8], chunk1: [u8]) -> PackHeader
+    needs { Blocks, Write } fails { TerrainError } {
+    let w = TerrainWriter.begin(spec)?
+    w.write_chunk(0, chunk0)?
+    w.write_chunk(8, chunk1)?
+    w.commit()?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn status_resume_verify_zero_alloc(expected_crc: u32) -> (PackStatus, PackVerified)
+    needs { Blocks } fails { TerrainError } {
+    let st = TerrainPack.status()?
+    let w = TerrainWriter.resume()?
+    let scan = w.begin_verify(0, 8, expected_crc)?
+    let assert .None = w.step_verify(mut scan, 4)?
+    let assert .Some(v) = w.step_verify(mut scan, 4)?
+    (st, v)
+}
+
+test "streaming writer matches Rust v2 pack seals, zero-alloc writes and readback" {
+    let payload = Vec.with_capacity<u8>(TEST_PACK_LEN)
+    for i in 0..TEST_PACK_LEN { payload.push(test_payload_byte(i)) }
+    let spec = sample_rust_spec()
+    let chunk0 = padded_run(payload, 0, 8)
+    let chunk1 = padded_run(payload, 8, 2)
+    let disk = blank_pack_disk(WRITER_SECTORS, WRITER_START, WRITER_VOLUME_SECTORS, true)
+    provide { PackMem(move disk) } {
+        let assert .Ok(st) = try TerrainPack.status()
+        assert st.header.is_none() && st.capacity == (WRITER_VOLUME_SECTORS - 8).to_u64() * 512
+        let assert .Ok(.None) = try TerrainPack.open()
+        let assert .Err(.Empty) = try TerrainWriter.resume()
+
+        let assert .Ok(ready) = try write_sample_zero_alloc(spec, chunk0, chunk1)
+        assert ready == sample_header(.Ready, 2)
+
+        let raw: [u8; 512] = [0; 512]
+        PackDiskCtl.raw_read(WRITER_START, mut raw)
+        assert std.bytes.load_u32_le(raw, 508) == 0x29d2ba82
+        PackDiskCtl.raw_read(WRITER_START + 1, mut raw)
+        assert std.bytes.load_u32_le(raw, 508) == 0x2f1334fc
+
+        let assert .Ok(st_after) = try TerrainPack.status()
+        assert st_after.header == .Some(ready.clone())
+        let assert .Ok(.Some(pack)) = try TerrainPack.open()
+        assert pack.header() == ready && read_whole_pack(pack) == payload
+
+        let assert .Ok(w_res) = try TerrainWriter.begin(spec)
+        let assert .Ok(_) = try w_res.write_chunk(0, chunk0)
+        let assert .Ok((st_mid, verified)) = try status_resume_verify_zero_alloc(std.hash.crc32(chunk0))
+        assert st_mid.header == .Some(w_res.header()) && verified.advanced && verified.crc == std.hash.crc32(chunk0)
+        let assert .Ok(_) = try w_res.write_chunk(8, chunk1)
+        let assert .Ok(ready2) = try w_res.commit()
+        assert ready2.generation == 4 && ready2.state == .Ready
+    }
+}
+
+test "replacing a Ready pack hides it at begin and alternates header copies on commit" {
+    let old_data = make_payload(1800, 3)
+    let old_spec = spec_for(old_data, b"OLD-V1", 100)
+    let new_data = make_payload(2900, 7)
+    let new_spec = spec_for(new_data, b"NEW-V2", 200)
+    let disk = blank_pack_disk(WRITER_SECTORS, WRITER_START, WRITER_VOLUME_SECTORS, true)
+    provide { PackMem(move disk) } {
+        let first = install_pack(old_data, old_spec)
+        assert first.generation == 2 && first.state == .Ready
+        let assert .Err(.State) = try TerrainWriter.resume()
+
+        let assert .Ok(w) = try TerrainWriter.begin(new_spec)
+        assert w.header().generation == 3 && w.header().state == .Writing
+        assert w.header().spec() == new_spec && w.cursor() == 0 && w.is_open()
+        let assert .Ok(.None) = try TerrainPack.open()
+        let assert .Ok(st) = try TerrainPack.status()
+        assert st.header == .Some(w.header())
+
+        let total = w.sectors()
+        for i in 0..total {
+            let chunk = padded_run(new_data, i, 1)
+            let assert .Ok(_) = try w.write_chunk(i, chunk)
+            assert w.cursor() == i + 1
+        }
+        let assert .Ok(done) = try w.commit()
+        assert done.generation == 4 && done.state == .Ready && !w.is_open()
+
+        let writes_after = PackDiskCtl.writes()
+        let dummy: [u8; 512] = [0; 512]
+        let assert .Err(.State) = try w.write_chunk(w.cursor(), dummy)
+        let assert .Err(.State) = try w.verify(w.cursor(), 1, 0)
+        let assert .Err(.State) = try w.commit()
+        assert PackDiskCtl.writes() == writes_after
+
+        let assert .Ok(.Some(pack)) = try TerrainPack.open()
+        assert pack.header() == done && read_whole_pack(pack) == new_data
+    }
+}
+
+test "empty 0-byte pack commits only with zero CRC and fits a minimum 8-sector volume" {
+    let disk = blank_pack_disk(24, 16, 8, true)
+    provide { PackMem(move disk) } {
+        let assert .Ok(st) = try TerrainPack.status()
+        assert st.capacity == 0 && st.header.is_none()
+
+        let too_big = spec_for([1u8], b"TOO-BIG", 1)
+        let assert .Err(.Range) = try TerrainWriter.begin(too_big)
+        assert PackDiskCtl.writes() == 0
+
+        let bad_crc = PackSpec { length: 0, crc: 1, stamp: 2 }
+        let assert .Ok(w_bad) = try TerrainWriter.begin(bad_crc)
+        let sector: [u8; 512] = [0; 512]
+        let assert .Err(.Range) = try w_bad.write_chunk(0, sector)
+        let assert .Err(.Range) = try w_bad.verify(0, 1, 0)
+        let assert .Err(.Mismatch) = try w_bad.commit()
+        let assert .Ok(.None) = try TerrainPack.open()
+
+        let good = PackSpec { length: 0, crc: 0, stamp: 3 }
+        let assert .Ok(w_good) = try TerrainWriter.begin(good)
+        let assert .Ok(done) = try w_good.commit()
+        assert done.generation == 3 && done.length == 0 && done.state == .Ready
+        let assert .Ok(.Some(pack)) = try TerrainPack.open()
+        assert pack.len() == 0 && pack.sectors() == 0
+    }
+}
+
+test "write boundaries, ordering, tail padding, CRC mismatch and generation overflow fail closed" {
+    let data = make_payload(1000, 11)
+    let spec = spec_for(data, b"BOUNDS", 42)
+    let disk = blank_pack_disk(WRITER_SECTORS, WRITER_START, WRITER_VOLUME_SECTORS, true)
+    provide { PackMem(move disk) } {
+        let cap = (WRITER_VOLUME_SECTORS - 8).to_u64() * 512
+        let over = PackSpec { length: cap + 1, crc: 0, stamp: 1 }
+        let assert .Err(.Range) = try TerrainWriter.begin(over)
+        assert PackDiskCtl.writes() == 0
+
+        let assert .Ok(w) = try TerrainWriter.begin(spec)
+        let before = PackDiskCtl.writes()
+        let empty: [u8; 0] = []
+        let odd: [u8; 513] = [0; 513]
+        let nine: [u8; 4608] = [0; 4608]
+        let three: [u8; 1536] = [0; 1536]
+        let s0 = padded_run(data, 0, 1)
+        let s1 = padded_run(data, 1, 1)
+
+        let assert .Err(.Range) = try w.write_chunk(0, empty)
+        let assert .Err(.Range) = try w.write_chunk(0, odd)
+        let assert .Err(.Range) = try w.write_chunk(0, nine)
+        let assert .Err(.Range) = try w.write_chunk(0, three)
+        let assert .Err(.Range) = try w.write_chunk(1, s1)
+        let assert .Err(.Range) = try w.write_chunk(std.u64.MAX, s0)
+        let assert .Err(.Range) = try w.commit()
+
+        // Multi-sector chunk with bad padding in the tail writes nothing at all.
+        let both = padded_run(data, 0, 2)
+        both[512 + 488] = 1
+        let assert .Err(.Mismatch) = try w.write_chunk(0, both)
+        both[512 + 488] = 0
+        both[1023] = 1
+        let assert .Err(.Mismatch) = try w.write_chunk(0, both)
+        assert PackDiskCtl.writes() == before && w.cursor() == 0 && w.is_open()
+
+        let assert .Ok(_) = try w.write_chunk(0, s0)
+        let assert .Err(.Range) = try w.write_chunk(0, s0)
+        let assert .Err(.Range) = try w.commit()
+        let assert .Ok(_) = try w.write_chunk(1, s1)
+        let assert .Err(.Range) = try w.write_chunk(2, s0)
+        let assert .Ok(ready) = try w.commit()
+        assert ready.state == .Ready
+
+        // Wrong expected CRC never commits as Ready.
+        let bad_spec = PackSpec {
+            length: spec.length,
+            crc: spec.crc ^ 1,
+            tag: spec.tag,
+            digest: spec.digest,
+            stamp: spec.stamp,
+        }
+        let assert .Ok(w_wrong) = try TerrainWriter.begin(bad_spec)
+        let assert .Ok(_) = try w_wrong.write_chunk(0, padded_run(data, 0, 2))
+        let writes_before_commit = PackDiskCtl.writes()
+        let assert .Err(.Mismatch) = try w_wrong.commit()
+        assert PackDiskCtl.writes() == writes_before_commit
+        let assert .Ok(.None) = try TerrainPack.open()
+
+        // Generation u64::MAX cannot advance without overflow.
+        let max_hdr = PackHeader {
+            state: .Ready,
+            generation: std.u64.MAX,
+            length: spec.length,
+            crc: spec.crc,
+            tag: spec.tag,
+            digest: spec.digest,
+            stamp: spec.stamp,
+        }
+        let raw: [u8; 512] = [0; 512]
+        encode_pack_header(max_hdr, mut raw)
+        PackDiskCtl.raw_write(WRITER_START + 1, raw)
+        let w0 = PackDiskCtl.writes()
+        let assert .Err(.Range) = try TerrainWriter.begin(spec)
+        assert PackDiskCtl.writes() == w0
+
+        max_hdr.state = .Writing
+        encode_pack_header(max_hdr, mut raw)
+        PackDiskCtl.raw_write(WRITER_START + 1, raw)
+        let assert .Ok(w_max) = try TerrainWriter.resume()
+        let assert .Ok(_) = try w_max.write_chunk(0, padded_run(data, 0, 2))
+        let w1 = PackDiskCtl.writes()
+        let assert .Err(.Range) = try w_max.commit()
+        assert PackDiskCtl.writes() == w1
+    }
+}
+
+test "resume stepped and single-shot verify advance to the first gap and reject bad padding" {
+    let data = make_payload(30 * 512 - 19, 13)
+    let spec = spec_for(data, b"RESUME-V1", 555)
+    let disk = blank_pack_disk(WRITER_SECTORS, WRITER_START, WRITER_VOLUME_SECTORS, true)
+    provide { PackMem(move disk) } {
+        let assert .Ok(w) = try TerrainWriter.begin(spec)
+        let assert .Ok(_) = try w.write_chunk(0, padded_run(data, 0, 8))
+        let assert .Ok(_) = try w.write_chunk(8, padded_run(data, 8, 8))
+        let assert .Ok(_) = try w.write_chunk(16, padded_run(data, 16, 4))
+
+        // Reboot: resume starts at cursor 0.
+        let assert .Ok(r) = try TerrainWriter.resume()
+        assert r.cursor() == 0 && r.header().generation == 1
+
+        // Range checks on verify.
+        let assert .Err(.Range) = try r.verify(0, 0, 0)
+        let assert .Err(.Range) = try r.verify(0, PACK_MAX_VERIFY_SECTORS + 1, 0)
+        let assert .Err(.Range) = try r.verify(1, 1, 0)
+        let assert .Err(.Range) = try r.verify(0, 31, 0)
+
+        // Stepped verification in batches of 3 across 8-sector chunks.
+        let assert .Ok(scan0) = try r.begin_verify(0, 8, run_crc(data, 0, 8))
+        let assert .Err(.Range) = try r.step_verify(mut scan0, 0)
+        let assert .Ok(.None) = try r.step_verify(mut scan0, 3)
+        let assert .Ok(.None) = try r.step_verify(mut scan0, 3)
+        let assert .Ok(.Some(v0)) = try r.step_verify(mut scan0, 3)
+        assert v0.advanced && v0.crc == run_crc(data, 0, 8) && r.cursor() == 8
+        let assert .Err(.State) = try r.step_verify(mut scan0, 1)
+
+        // Single-shot verify on sectors 8..16 and mismatch on 16..24.
+        let assert .Ok(v1) = try r.verify(8, 8, run_crc(data, 8, 8))
+        assert v1.advanced && r.cursor() == 16
+        let assert .Ok(v2) = try r.verify(16, 8, run_crc(data, 16, 8))
+        assert !v2.advanced && r.cursor() == 16
+        let assert .Ok(v3) = try r.verify(16, 4, run_crc(data, 16, 4))
+        assert v3.advanced && r.cursor() == 20
+
+        // Finish writing remaining 10 sectors.
+        let assert .Ok(_) = try r.write_chunk(20, padded_run(data, 20, 8))
+        let assert .Ok(_) = try r.write_chunk(28, padded_run(data, 28, 2))
+
+        // Corrupt padding byte in the last sector on disk: resume verify must NOT advance even with matching whole-sector CRC.
+        let tail: [u8; 512] = [0; 512]
+        PackDiskCtl.raw_read(WRITER_START + PACK_DATA + 29, mut tail)
+        tail[511] = 0x42
+        PackDiskCtl.raw_write(WRITER_START + PACK_DATA + 29, tail)
+        let bad_tail_crc = std.hash.crc32(tail)
+
+        let assert .Ok(r2) = try TerrainWriter.resume()
+        let assert .Ok(va) = try r2.verify(0, 29, run_crc(data, 0, 29))
+        assert va.advanced && r2.cursor() == 29
+        let assert .Ok(vb) = try r2.verify(29, 1, bad_tail_crc)
+        assert vb.crc == bad_tail_crc && !vb.advanced && r2.cursor() == 29
+
+        // Rewriting sector 29 fixes the padding and commits cleanly.
+        let assert .Ok(_) = try r2.write_chunk(29, padded_run(data, 29, 1))
+        let assert .Ok(done) = try r2.commit()
+        assert done.generation == 2 && done.state == .Ready
+        let assert .Ok(.Some(pack)) = try TerrainPack.open()
+        assert read_whole_pack(pack) == data
+    }
+}
+
+test "read IO failures, mismatched verify scans and shrinking media fail closed" {
+    let data = make_payload(1500, 23)
+    let spec = spec_for(data, b"IO-ERR", 88)
+    let disk = blank_pack_disk(WRITER_SECTORS, WRITER_START, WRITER_VOLUME_SECTORS, true)
+    provide { PackMem(move disk) } {
+        // Read failure on volume table propagates as Io with zero writes.
+        PackDiskCtl.read_fail(.Some(0))
+        let assert .Err(.Io) = try TerrainPack.status()
+        let assert .Err(.Io) = try TerrainWriter.begin(spec)
+        let assert .Err(.Io) = try TerrainWriter.resume()
+        assert PackDiskCtl.writes() == 0
+        PackDiskCtl.read_fail(.None)
+
+        let assert .Ok(w) = try TerrainWriter.begin(spec)
+        let assert .Ok(_) = try w.write_chunk(0, padded_run(data, 0, 2))
+        // Read failure during data verify leaves cursor untouched and writer open.
+        let assert .Ok(r) = try TerrainWriter.resume()
+        PackDiskCtl.read_fail(.Some(WRITER_START + PACK_DATA + 1))
+        let assert .Err(.Io) = try r.verify(0, 2, run_crc(data, 0, 2))
+        assert r.cursor() == 0 && r.is_open()
+        PackDiskCtl.read_fail(.None)
+
+        // Scan started at cursor 0 cannot be stepped after writer advances cursor via write_chunk.
+        let assert .Ok(scan) = try r.begin_verify(0, 2, run_crc(data, 0, 2))
+        let assert .Ok(.None) = try r.step_verify(mut scan, 1)
+        let assert .Ok(_) = try r.write_chunk(0, padded_run(data, 0, 1))
+        let assert .Err(.State) = try r.step_verify(mut scan, 1)
+
+        // Scan from an earlier generation cannot be stepped on a newer writer.
+        let assert .Ok(w2) = try TerrainWriter.begin(spec)
+        let assert .Ok(scan2) = try w2.begin_verify(0, 2, run_crc(data, 0, 2))
+        let assert .Ok(w3) = try TerrainWriter.begin(spec)
+        let assert .Err(.State) = try w3.step_verify(mut scan2, 1)
+
+        // Medium shrinking mid-scan fails Stale and latches the writer closed.
+        let assert .Ok(scan3) = try w3.begin_verify(0, 2, run_crc(data, 0, 2))
+        PackDiskCtl.set_total_sectors(WRITER_START + PACK_DATA)
+        let assert .Err(.Stale) = try w3.step_verify(mut scan3, 1)
+        assert !w3.is_open()
+    }
+}
+
+test "stale writers fail closed with zero writes across begin, verify, commit and table move" {
+    let data = make_payload(1200, 17)
+    let spec_a = spec_for(data, b"A", 1)
+    let spec_b = spec_for(data, b"B", 2)
+    let disk = blank_pack_disk(WRITER_SECTORS, WRITER_START, WRITER_VOLUME_SECTORS, true)
+    provide { PackMem(move disk) } {
+        let assert .Ok(w1) = try TerrainWriter.begin(spec_a)
+        let assert .Ok(w1_commit) = try TerrainWriter.resume()
+        let assert .Ok(_) = try w1_commit.write_chunk(0, padded_run(data, 0, 3))
+        let assert .Ok(w1_scan_owner) = try TerrainWriter.resume()
+        let assert .Ok(mid_scan) = try w1_scan_owner.begin_verify(0, 3, run_crc(data, 0, 3))
+        let assert .Ok(.None) = try w1_scan_owner.step_verify(mut mid_scan, 1)
+
+        // Supersede with a new begin.
+        let assert .Ok(w2) = try TerrainWriter.begin(spec_b)
+        assert w2.header().generation == 2
+        let writes_before = PackDiskCtl.writes()
+
+        let assert .Err(.Stale) = try w1.write_chunk(0, padded_run(data, 0, 1))
+        assert !w1.is_open()
+        let assert .Err(.Stale) = try w1.write_chunk(0, padded_run(data, 0, 1))
+        let assert .Err(.Stale) = try w1_commit.commit()
+        let assert .Err(.Stale) = try w1_scan_owner.step_verify(mut mid_scan, 2)
+        assert w1_scan_owner.cursor() == 0 && !w1_scan_owner.is_open()
+        assert PackDiskCtl.writes() == writes_before
+
+        // Moving the TERRAIN extent in the volume table makes w2 stale.
+        let moved: [u8; 512] = [0; 512]
+        writer_table(WRITER_SECTORS, WRITER_START + 2, WRITER_VOLUME_SECTORS - 2, true, mut moved)
+        PackDiskCtl.raw_write(0, moved)
+        PackDiskCtl.raw_write(1, moved)
+        let assert .Err(.Stale) = try w2.write_chunk(0, padded_run(data, 0, 1))
+        assert !w2.is_open() && PackDiskCtl.writes() == writes_before
+    }
+}
+
+test "foreign, damaged and uninitialized containers are never written or formatted" {
+    let data = make_payload(700, 19)
+    let spec = spec_for(data, b"SAFE", 99)
+
+    // Uninitialized blank card (all zeros) vs tiny disk (< 2 sectors) vs non-zero damaged table.
+    let tiny_disk = blank_pack_disk(1, 0, 0, false)
+    provide { PackMem(move tiny_disk) } {
+        let assert .Err(.Range) = try TerrainPack.status()
+        let assert .Err(.Range) = try TerrainWriter.begin(spec)
+        let assert .Err(.Range) = try TerrainWriter.resume()
+        assert PackDiskCtl.writes() == 0
+    }
+
+    let garbage = PackDiskState {
+        sectors: Vec.filled<[u8; 512]>(WRITER_SECTORS.to_u64(), [0; 512]),
+        total_sectors: WRITER_SECTORS,
+    }
+    garbage.sectors[0][0] = 0x55
+    provide { PackMem(move garbage) } {
+        let assert .Err(.Corrupt) = try TerrainPack.status()
+        let assert .Err(.Corrupt) = try TerrainWriter.begin(spec)
+        let assert .Err(.Corrupt) = try TerrainWriter.resume()
+        assert PackDiskCtl.writes() == 0
+    }
+
+    let blank = PackDiskState {
+        sectors: Vec.filled<[u8; 512]>(WRITER_SECTORS.to_u64(), [0; 512]),
+        total_sectors: WRITER_SECTORS,
+    }
+    provide { PackMem(move blank) } {
+        let assert .Err(.Uninitialized) = try TerrainPack.status()
+        let assert .Err(.Uninitialized) = try TerrainWriter.begin(spec)
+        let assert .Err(.Uninitialized) = try TerrainWriter.resume()
+        assert PackDiskCtl.writes() == 0
+    }
+
+    // Valid table without a TERRAIN volume.
+    let no_terrain = blank_pack_disk(WRITER_SECTORS, WRITER_START, WRITER_VOLUME_SECTORS, false)
+    provide { PackMem(move no_terrain) } {
+        let assert .Err(.Uninitialized) = try TerrainPack.status()
+        let assert .Err(.Uninitialized) = try TerrainWriter.begin(spec)
+        let assert .Err(.Uninitialized) = try TerrainWriter.resume()
+        assert PackDiskCtl.writes() == 0
+    }
+
+    // Undersized TERRAIN volume (< 8 sectors).
+    let tiny = blank_pack_disk(WRITER_SECTORS, WRITER_START, 7, true)
+    provide { PackMem(move tiny) } {
+        let assert .Err(.Range) = try TerrainPack.status()
+        let assert .Err(.Range) = try TerrainWriter.begin(spec)
+        let assert .Err(.Range) = try TerrainWriter.resume()
+        assert PackDiskCtl.writes() == 0
+    }
+
+    // Foreign volume table (version 3).
+    let foreign_tbl = blank_pack_disk(WRITER_SECTORS, WRITER_START, WRITER_VOLUME_SECTORS, true)
+    provide { PackMem(move foreign_tbl) } {
+        let t: [u8; 512] = [0; 512]
+        PackDiskCtl.raw_read(0, mut t)
+        t[16] = 3
+        reseal(mut t)
+        PackDiskCtl.raw_write(0, t)
+        let assert .Err(.Foreign) = try TerrainPack.status()
+        let assert .Err(.Foreign) = try TerrainWriter.begin(spec)
+        let assert .Err(.Foreign) = try TerrainWriter.resume()
+        assert PackDiskCtl.writes() == 0
+    }
+
+    // Damaged volume table: one torn copy, geometry mismatch, or generation 0 refuses writes.
+    for kind in [0u32, 1, 2] {
+        let damaged = blank_pack_disk(WRITER_SECTORS, WRITER_START, WRITER_VOLUME_SECTORS, true)
+        provide { PackMem(move damaged) } {
+            let t: [u8; 512] = [0; 512]
+            PackDiskCtl.raw_read(0, mut t)
+            match kind {
+                0 => {
+                    t[508] ^= 1
+                    PackDiskCtl.raw_write(0, t)
+                    // Read-only status still succeeds via intact replica 1, while writes fail closed.
+                    let assert .Ok(_) = try TerrainPack.status()
+                },
+                1 => {
+                    std.bytes.store_u64_le_slice(mut t, 32, (WRITER_SECTORS - 1).to_u64())
+                    reseal(mut t)
+                    PackDiskCtl.raw_write(0, t)
+                    PackDiskCtl.raw_write(1, t)
+                },
+                _ => {
+                    std.bytes.store_u64_le_slice(mut t, 24, 0)
+                    reseal(mut t)
+                    PackDiskCtl.raw_write(0, t)
+                    PackDiskCtl.raw_write(1, t)
+                },
+            }
+            let assert .Err(.Corrupt) = try TerrainWriter.begin(spec)
+            let assert .Err(.Corrupt) = try TerrainWriter.resume()
+            assert PackDiskCtl.writes() == 0
+        }
+    }
+
+    // Foreign pack header (any unsupported version, state or reserved byte) vetoes even a valid peer.
+    for offset in [16u64, 17, 18, 19, 23, 44, 47, 104, 507] {
+        let foreign_pack = blank_pack_disk(WRITER_SECTORS, WRITER_START, WRITER_VOLUME_SECTORS, true)
+        provide { PackMem(move foreign_pack) } {
+            let _ = install_pack(data, spec)
+            let writes_before = PackDiskCtl.writes()
+            let h: [u8; 512] = [0; 512]
+            PackDiskCtl.raw_read(WRITER_START, mut h)
+            h[offset] ^= 1
+            reseal(mut h)
+            PackDiskCtl.raw_write(WRITER_START, h)
+            let assert .Err(.Foreign) = try TerrainPack.status()
+            let assert .Err(.Foreign) = try TerrainWriter.begin(spec)
+            let assert .Err(.Foreign) = try TerrainWriter.resume()
+            assert PackDiskCtl.writes() == writes_before
+        }
+    }
+
+    // Corrupt pack header: oversized length, conflicting same generation, or generation 0.
+    for kind in [0u32, 1, 2] {
+        let corrupt_pack = blank_pack_disk(WRITER_SECTORS, WRITER_START, WRITER_VOLUME_SECTORS, true)
+        provide { PackMem(move corrupt_pack) } {
+            let _ = install_pack(data, spec)
+            let writes_before = PackDiskCtl.writes()
+            let h: [u8; 512] = [0; 512]
+            PackDiskCtl.raw_read(WRITER_START, mut h)
+            match kind {
+                0 => {
+                    let cap = (WRITER_VOLUME_SECTORS - 8).to_u64() * 512
+                    std.bytes.store_u64_le_slice(mut h, 32, cap + 1)
+                    reseal(mut h)
+                    PackDiskCtl.raw_write(WRITER_START, h)
+                },
+                1 => {
+                    PackDiskCtl.raw_read(WRITER_START + 1, mut h)
+                    h[96] ^= 1
+                    reseal(mut h)
+                    PackDiskCtl.raw_write(WRITER_START, h)
+                },
+                _ => {
+                    std.bytes.store_u64_le_slice(mut h, 24, 0)
+                    reseal(mut h)
+                    PackDiskCtl.raw_write(WRITER_START, h)
+                },
+            }
+            let assert .Err(.Corrupt) = try TerrainPack.status()
+            let assert .Err(.Corrupt) = try TerrainWriter.begin(spec)
+            let assert .Err(.Corrupt) = try TerrainWriter.resume()
+            assert PackDiskCtl.writes() == writes_before
+        }
+    }
+}
+
+priv fn run_replace_with_cut(old_data: [u8], old_spec: PackSpec, new_data: [u8], new_spec: PackSpec, cut_at: u32, cut: Cut) {
+    let disk = blank_pack_disk(WRITER_SECTORS, WRITER_START, WRITER_VOLUME_SECTORS, true)
+    provide { PackMem(move disk) } {
+        let _ = install_pack(old_data, old_spec)
+        PackDiskCtl.interrupt(cut_at, cut)
+        let succeeded = match try TerrainWriter.begin(new_spec) {
+            .Err(.Io) => false,
+            .Ok(w) => {
+                let ok = true
+                let total = w.sectors()
+                let idx: u64 = 0
+                while idx < total {
+                    let count = std.num.min(3u64, total - idx)
+                    let chunk = padded_run(new_data, idx, count)
+                    match try w.write_chunk(idx, chunk) {
+                        .Ok(_) => { idx += count },
+                        .Err(.Io) => {
+                            assert w.cursor() == idx && !w.is_open()
+                            let assert .Err(.State) = try w.write_chunk(idx, chunk)
+                            let assert .Err(.State) = try w.commit()
+                            ok = false
+                            break
+                        },
+                        .Err(_) => assert false,
+                    }
+                }
+                if ok {
+                    match try w.commit() {
+                        .Ok(_) => true,
+                        .Err(.Io) => {
+                            assert !w.is_open()
+                            let assert .Err(.State) = try w.commit()
+                            false
+                        },
+                        .Err(_) => {
+                            assert false
+                            false
+                        },
+                    }
+                } else {
+                    false
+                }
+            },
+            .Err(_) => {
+                assert false
+                false
+            },
+        }
+        assert !succeeded
+        PackDiskCtl.clear_interrupt()
+
+        // After reboot, open() sees either exact old_data, exact new_data, or None (Writing).
+        match try TerrainPack.open() {
+            .Ok(.Some(pack)) => {
+                let bytes = read_whole_pack(pack)
+                assert bytes == old_data || bytes == new_data
+            },
+            .Ok(.None) => {
+                let assert .Ok(st) = try TerrainPack.status()
+                let assert .Some(hdr) = st.header
+                assert hdr.state == .Writing && hdr.spec() == new_spec
+                // Resume, verify chunks, write remaining sectors, commit.
+                let assert .Ok(r) = try TerrainWriter.resume()
+                let total = r.sectors()
+                let at: u64 = 0
+                while at < total {
+                    let count = std.num.min(2u64, total - at).to_u32()
+                    let assert .Ok(v) = try r.verify(at, count, run_crc(new_data, at, count.to_u64()))
+                    if !v.advanced { break }
+                    at += count.to_u64()
+                }
+                assert r.cursor() == at
+                while at < total {
+                    let count = std.num.min(3u64, total - at)
+                    let assert .Ok(_) = try r.write_chunk(at, padded_run(new_data, at, count))
+                    at += count
+                }
+                let assert .Ok(done) = try r.commit()
+                assert done.state == .Ready
+                let assert .Ok(.Some(final_pack)) = try TerrainPack.open()
+                assert read_whole_pack(final_pack) == new_data
+            },
+            .Err(_) => assert false,
+        }
+    }
+}
+
+test "power cuts and bad readbacks at every write step never expose mixed or unverified bytes" {
+    let old_data = make_payload(3 * 512 + 9, 21)
+    let old_spec = spec_for(old_data, b"OLD-CUT", 10)
+    let new_data = make_payload(4 * 512 + 100, 29)
+    let new_spec = spec_for(new_data, b"NEW-CUT", 20)
+    // Writes in replacement: 1 (begin) + 5 (data sectors) + 1 (commit) = 7 writes (indices 0..7).
+    for cut_at in 0u32..7 {
+        for cut in [Cut.Cancel, Cut.Torn, Cut.LostReply, Cut.BadReadback] {
+            run_replace_with_cut(old_data, old_spec, new_data, new_spec, cut_at, cut)
+        }
+    }
+}
+
+test "cut during first begin on empty volume recovers cleanly, and lost ACKs converge" {
+    let data = make_payload(2 * 512 + 50, 31)
+    let spec = spec_for(data, b"FIRST-ACK", 77)
+
+    // Cut during the very first begin on an empty volume.
+    for cut in [Cut.Cancel, Cut.Torn] {
+        let disk = blank_pack_disk(WRITER_SECTORS, WRITER_START, WRITER_VOLUME_SECTORS, true)
+        provide { PackMem(disk) } {
+            PackDiskCtl.interrupt(0, cut)
+            let assert .Err(.Io) = try TerrainWriter.begin(spec)
+            PackDiskCtl.clear_interrupt()
+            let assert .Ok(st) = try TerrainPack.status()
+            assert st.header.is_none()
+            let assert .Ok(.None) = try TerrainPack.open()
+            let done = install_pack(data, spec)
+            assert done.generation == 2 && done.state == .Ready
+        }
+    }
+
+    // Lost ACK on begin, write_chunk, verify, and commit.
+    let disk = blank_pack_disk(WRITER_SECTORS, WRITER_START, WRITER_VOLUME_SECTORS, true)
+    provide { PackMem(move disk) } {
+        // 1. Lost ACK on begin: Writing(1) landed on disk, host reconnects via status + resume.
+        let assert .Ok(_) = try TerrainWriter.begin(spec)
+        let assert .Ok(st1) = try TerrainPack.status()
+        assert st1.header is .Some(h) && h.state == .Writing && h.generation == 1
+        let assert .Ok(w) = try TerrainWriter.resume()
+
+        // 2. Lost ACK on write_chunk(0..2): duplicate write at 0 fails Range with 0 writes;
+        //    reconnect via resume + verify advances past sectors 0..2 without rewriting.
+        let assert .Ok(_) = try w.write_chunk(0, padded_run(data, 0, 2))
+        let writes_now = PackDiskCtl.writes()
+        let assert .Err(.Range) = try w.write_chunk(0, padded_run(data, 0, 2))
+        assert PackDiskCtl.writes() == writes_now
+
+        let assert .Ok(r) = try TerrainWriter.resume()
+        let assert .Ok(v) = try r.verify(0, 2, run_crc(data, 0, 2))
+        assert v.advanced && r.cursor() == 2
+
+        // 3. Lost ACK on verify: fresh resume + verify is idempotent.
+        let assert .Ok(r2) = try TerrainWriter.resume()
+        let assert .Ok(v2) = try r2.verify(0, 2, run_crc(data, 0, 2))
+        assert v2.advanced && r2.cursor() == 2
+        let assert .Ok(_) = try r2.write_chunk(2, padded_run(data, 2, 1))
+
+        // 4. Lost ACK on commit: Ready(2) landed on disk; status reports Ready, open reads exact pack, resume fails State.
+        let assert .Ok(committed) = try r2.commit()
+        assert committed.generation == 2 && committed.state == .Ready
+        let assert .Ok(st2) = try TerrainPack.status()
+        assert st2.header == .Some(committed.clone())
+        let assert .Err(.State) = try TerrainWriter.resume()
+        let assert .Ok(.Some(pack)) = try TerrainPack.open()
+        assert read_whole_pack(pack) == data
+    }
+}
+
+// Production-backed Blood verify model driving real TerrainWriter + TerrainPack
+// across replacement (pack A -> pack B, 2 data sectors each), power cuts, lost ACKs,
+// reboot+resume+verify, and stale writer attempts.
+@derive(Copy, Eq, Hash)
+priv struct StreamState {
+    // 0 = old Ready(2), 1 = Writing(3) in copy0, 2 = Ready(4) in copy1
+    priv phase: u8 = 0,
+    // 0 = none, 1 = Torn, 2 = Ready(2) intact, 3 = Writing(3) intact, 4 = Ready(4) intact
+    priv copy0: u8 = 1,
+    priv copy1: u8 = 2,
+    // Sector content: 0 = pack A, 1 = torn, 2 = pack B
+    priv sec0: u8 = 0,
+    priv sec1: u8 = 0,
+    // Active writer cursor in session: 0..=2, or 255 = no writer (e.g. after reboot / lost ACK / failed)
+    priv cursor: u8 = 255,
+    priv stale_checked: bool = false,
+}
+
+@derive(Copy, Eq, Show)
+priv enum StreamAction {
+    Begin,
+    CutBeginTorn,
+    BeginLostAck,
+    WriteNext,
+    CutWriteTorn,
+    WriteLostAck,
+    RebootResumeVerify,
+    Commit,
+    CutCommitTorn,
+    CommitLostAck,
+    StaleAttempt,
+}
+
+@derive(Copy)
+priv struct StreamModel {
+    // Mutant: skip writing the Writing header before overwriting sector 0, exposing mixed bytes under old Ready(2).
+    priv mutate_skip_begin: bool = false,
+}
+
+priv fn model_pack_a() -> Vec<u8> { make_payload(700, 41) }
+priv fn model_pack_b() -> Vec<u8> { make_payload(820, 53) }
+
+priv fn materialize_model(s: StreamState, data_a: [u8], spec_a: PackSpec, data_b: [u8], spec_b: PackSpec)
+    -> PackDiskState {
+    let disk = blank_pack_disk(WRITER_SECTORS, WRITER_START, WRITER_VOLUME_SECTORS, true)
+    let h_a_writing = PackHeader {
+        state: .Writing, generation: 1, length: spec_a.length, crc: spec_a.crc,
+        tag: spec_a.tag, digest: spec_a.digest, stamp: spec_a.stamp,
+    }
+    let h_a_ready = PackHeader {
+        state: .Ready, generation: 2, length: spec_a.length, crc: spec_a.crc,
+        tag: spec_a.tag, digest: spec_a.digest, stamp: spec_a.stamp,
+    }
+    let h_b_writing = PackHeader {
+        state: .Writing, generation: 3, length: spec_b.length, crc: spec_b.crc,
+        tag: spec_b.tag, digest: spec_b.digest, stamp: spec_b.stamp,
+    }
+    let h_b_ready = PackHeader {
+        state: .Ready, generation: 4, length: spec_b.length, crc: spec_b.crc,
+        tag: spec_b.tag, digest: spec_b.digest, stamp: spec_b.stamp,
+    }
+    let raw: [u8; 512] = [0; 512]
+    match s.copy0 {
+        1 => { encode_pack_header(h_a_writing, mut raw) },
+        3 => { encode_pack_header(h_b_writing, mut raw) },
+        _ => { encode_pack_header(h_b_writing, mut raw); raw[508] ^= 1 },
+    }
+    disk.sectors[WRITER_START.to_u64()] = raw
+
+    match s.copy1 {
+        2 => { encode_pack_header(h_a_ready, mut raw) },
+        4 => { encode_pack_header(h_b_ready, mut raw) },
+        _ => { encode_pack_header(h_b_ready, mut raw); raw[508] ^= 1 },
+    }
+    disk.sectors[WRITER_START.to_u64() + 1] = raw
+
+    for (i, tag) in [(0u64, s.sec0), (1u64, s.sec1)] {
+        let chunk = match tag {
+            0 => padded_run(data_a, i, 1),
+            2 => padded_run(data_b, i, 1),
+            _ => {
+                let torn = padded_run(data_b, i, 1)
+                torn[0] ^= 0xff
+                torn
+            },
+        }
+        let sec: [u8; 512] = [0; 512]
+        let _ = std.slice.copy_bytes(mut sec, chunk)
+        disk.sectors[WRITER_START.to_u64() + PACK_DATA.to_u64() + i] = sec
+    }
+    disk
+}
+
+impl verify.Named<StreamAction> for StreamModel {
+    fn action_name(_m: Self, a: StreamAction) -> str { "$a" }
+}
+
+impl verify.Model<StreamState, StreamAction> for StreamModel {
+    fn init(_m: Self, mut out: Vec<StreamState>) {
+        out.push(.{})
+    }
+
+    fn actions(m: Self, s: StreamState, mut out: Vec<StreamAction>) {
+        if s.phase == 0 {
+            out.push(.Begin)
+            out.push(.CutBeginTorn)
+            out.push(.BeginLostAck)
+            if m.mutate_skip_begin && s.sec0 == 0 {
+                out.push(.WriteNext)
+            }
+        } else if s.phase == 1 {
+            if s.cursor == 255 {
+                out.push(.RebootResumeVerify)
+            } else if s.cursor < 2 {
+                out.push(.WriteNext)
+                out.push(.CutWriteTorn)
+                out.push(.WriteLostAck)
+                if !s.stale_checked { out.push(.StaleAttempt) }
+            } else {
+                out.push(.Commit)
+                out.push(.CutCommitTorn)
+                out.push(.CommitLostAck)
+                if !s.stale_checked { out.push(.StaleAttempt) }
+            }
+        }
+    }
+
+    fn step(m: Self, s: StreamState, a: StreamAction) -> Option<StreamState> {
+        let data_a = model_pack_a()
+        let spec_a = spec_for(data_a, b"MOD-A", 1)
+        let data_b = model_pack_b()
+        let spec_b = spec_for(data_b, b"MOD-B", 2)
+        let disk = materialize_model(s, data_a, spec_a, data_b, spec_b)
+        let next = s
+        provide { PackMem(move disk) } {
+            match a {
+                .Begin => {
+                    let assert .Ok(w) = try TerrainWriter.begin(spec_b)
+                    assert w.header().generation == 3
+                    next.phase = 1
+                    next.copy0 = 3
+                    next.cursor = 0
+                },
+                .CutBeginTorn => {
+                    PackDiskCtl.interrupt(0, .Torn)
+                    let assert .Err(.Io) = try TerrainWriter.begin(spec_b)
+                    next.copy0 = 0
+                },
+                .BeginLostAck => {
+                    let assert .Ok(_) = try TerrainWriter.begin(spec_b)
+                    next.phase = 1
+                    next.copy0 = 3
+                    next.cursor = 255
+                },
+                .WriteNext if m.mutate_skip_begin && s.phase == 0 => {
+                    // Mutant bug: overwrite data sector 0 without publishing Writing first!
+                    PackDiskCtl.raw_write(WRITER_START + PACK_DATA, padded_run(data_b, 0, 1))
+                    next.sec0 = 2
+                },
+                .WriteNext => {
+                    let assert .Ok(w) = try TerrainWriter.resume()
+                    for i in 0..s.cursor.to_u64() {
+                        let assert .Ok(v) = try w.verify(i, 1, run_crc(data_b, i, 1))
+                        assert v.advanced
+                    }
+                    let idx = s.cursor.to_u64()
+                    let assert .Ok(_) = try w.write_chunk(idx, padded_run(data_b, idx, 1))
+                    if idx == 0 { next.sec0 = 2 } else { next.sec1 = 2 }
+                    next.cursor = s.cursor + 1
+                },
+                .CutWriteTorn => {
+                    let assert .Ok(w) = try TerrainWriter.resume()
+                    for i in 0..s.cursor.to_u64() {
+                        let assert .Ok(v) = try w.verify(i, 1, run_crc(data_b, i, 1))
+                        assert v.advanced
+                    }
+                    let idx = s.cursor.to_u64()
+                    PackDiskCtl.interrupt(0, .Torn)
+                    let assert .Err(.Io) = try w.write_chunk(idx, padded_run(data_b, idx, 1))
+                    assert !w.is_open()
+                    if idx == 0 { next.sec0 = 1 } else { next.sec1 = 1 }
+                    next.cursor = 255
+                },
+                .WriteLostAck => {
+                    let assert .Ok(w) = try TerrainWriter.resume()
+                    for i in 0..s.cursor.to_u64() {
+                        let assert .Ok(v) = try w.verify(i, 1, run_crc(data_b, i, 1))
+                        assert v.advanced
+                    }
+                    let idx = s.cursor.to_u64()
+                    let assert .Ok(_) = try w.write_chunk(idx, padded_run(data_b, idx, 1))
+                    if idx == 0 { next.sec0 = 2 } else { next.sec1 = 2 }
+                    next.cursor = 255
+                },
+                .RebootResumeVerify => {
+                    let assert .Ok(w) = try TerrainWriter.resume()
+                    let at: u64 = 0
+                    while at < 2 {
+                        let assert .Ok(v) = try w.verify(at, 1, run_crc(data_b, at, 1))
+                        if !v.advanced { break }
+                        at += 1
+                    }
+                    next.cursor = at.to_u8()
+                },
+                .Commit => {
+                    let assert .Ok(w) = try TerrainWriter.resume()
+                    let assert .Ok(v) = try w.verify(0, 2, run_crc(data_b, 0, 2))
+                    assert v.advanced
+                    let assert .Ok(ready) = try w.commit()
+                    assert ready.generation == 4 && ready.state == .Ready
+                    next.phase = 2
+                    next.copy1 = 4
+                    next.cursor = 255
+                },
+                .CutCommitTorn => {
+                    let assert .Ok(w) = try TerrainWriter.resume()
+                    let assert .Ok(v) = try w.verify(0, 2, run_crc(data_b, 0, 2))
+                    assert v.advanced
+                    PackDiskCtl.interrupt(0, .Torn)
+                    let assert .Err(.Io) = try w.commit()
+                    assert !w.is_open()
+                    next.copy1 = 0
+                    next.cursor = 255
+                },
+                .CommitLostAck => {
+                    let assert .Ok(w) = try TerrainWriter.resume()
+                    let assert .Ok(v) = try w.verify(0, 2, run_crc(data_b, 0, 2))
+                    assert v.advanced
+                    let assert .Ok(ready) = try w.commit()
+                    assert ready.generation == 4 && ready.state == .Ready
+                    next.phase = 2
+                    next.copy1 = 4
+                    next.cursor = 255
+                },
+                .StaleAttempt => {
+                    let assert .Ok(old_w) = try TerrainWriter.resume()
+                    for i in 0..s.cursor.to_u64() {
+                        let assert .Ok(v) = try old_w.verify(i, 1, run_crc(data_b, i, 1))
+                        assert v.advanced
+                    }
+                    let assert .Ok(_) = try TerrainWriter.begin(spec_b)
+                    let writes_before = PackDiskCtl.writes()
+                    if s.cursor < 2 {
+                        let assert .Err(.Stale) = try old_w.write_chunk(s.cursor.to_u64(), padded_run(data_b, s.cursor.to_u64(), 1))
+                    } else {
+                        let assert .Err(.Stale) = try old_w.commit()
+                    }
+                    assert PackDiskCtl.writes() == writes_before && !old_w.is_open()
+                    next.stale_checked = true
+                },
+            }
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: StreamState, mut broken: Vec<verify.FailureId>) {
+        let data_a = model_pack_a()
+        let spec_a = spec_for(data_a, b"MOD-A", 1)
+        let data_b = model_pack_b()
+        let spec_b = spec_for(data_b, b"MOD-B", 2)
+        let disk = materialize_model(s, data_a, spec_a, data_b, spec_b)
+        provide { PackMem(move disk) } {
+            let opened = try TerrainPack.open()
+            let st = try TerrainPack.status()
+            match s.phase {
+                0 => {
+                    let .Ok(.Some(pack)) = opened else {
+                        broken.push(verify.FailureId.invariant("terrain", .Custom("lost old ready pack")))
+                        return
+                    }
+                    if pack.header().generation != 2 || read_whole_pack(pack) != data_a {
+                        broken.push(verify.FailureId.invariant("terrain", .Custom("old ready pack bytes corrupted")))
+                    }
+                },
+                1 => {
+                    if !(opened is .Ok(.None)) {
+                        broken.push(verify.FailureId.invariant("terrain", .Custom("opened ready pack while writing")))
+                        return
+                    }
+                    let .Ok(info) = st else {
+                        broken.push(verify.FailureId.invariant("terrain", .Custom("status failed while writing")))
+                        return
+                    }
+                    if !(info.header is .Some(h) && h.state == .Writing && h.generation == 3) {
+                        broken.push(verify.FailureId.invariant("terrain", .Custom("wrong writing header")))
+                    }
+                },
+                _ => {
+                    let .Ok(.Some(pack)) = opened else {
+                        broken.push(verify.FailureId.invariant("terrain", .Custom("committed pack failed to open")))
+                        return
+                    }
+                    if pack.header().generation != 4 || read_whole_pack(pack) != data_b {
+                        broken.push(verify.FailureId.invariant("terrain", .Custom("committed pack bytes mismatch")))
+                    }
+                },
+            }
+        }
+    }
+}
+
+test "production streaming writer model proves crash-safe replacement and mutant violates it" {
+    let graph = verify.spec<StreamModel, StreamState, StreamAction>(StreamModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 27
+
+    let mutant = StreamModel { mutate_skip_begin: true }
+    let bad = verify.spec<StreamModel, StreamState, StreamAction>(mutant).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert id.op == "terrain" && steps.len() == 1 && steps[0] == .WriteNext
+}

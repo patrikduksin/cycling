@@ -274,41 +274,43 @@ priv fn paint_home(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) 
 
 priv fn paint_ride_main(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
     draw_ride_top_line(screen, theme, band, mut pixels)
+    paint_radar(screen, theme, band, mut pixels)
+    let g = grid_layout(screen)
 
-    draw_text_raw(band, mut pixels, .Tag, 10, 33, 120, .Left, theme.sub, "SPEED KM/H")
+    draw_text_raw(band, mut pixels, .Tag, g.x0, 33, 120, .Left, theme.sub, "SPEED KM/H")
     let m_col = motion_color(screen.motion, theme)
     let m_lbl = motion_tag(screen.motion)
     let mw = measure_str(.Tag, m_lbl)
-    let dot_x = 230 - mw - 10
+    let dot_x = g.right - mw - 10
     fill_disc(band, mut pixels, (4 * dot_x).to_i32(), 156, 12, m_col)
-    draw_text_raw(band, mut pixels, .Tag, 230 - mw, 33, mw, .Right, theme.sub, m_lbl)
+    draw_text_raw(band, mut pixels, .Tag, g.right - mw, 33, mw, .Right, theme.sub, m_lbl)
 
     let spd = fmt_speed(screen.motion)
-    draw_fit_buf(band, mut pixels, .Hero, .Digits40, 10, 50, 220, .Left, theme.speed, spd)
+    draw_fit_buf(band, mut pixels, .Hero, .Digits40, g.x0, 50, g.right - g.x0, .Left, theme.speed, spd)
 
-    fill_rect(band, mut pixels, 0, 125, WIDTH, 126, theme.rule)
+    fill_rect(band, mut pixels, g.left, 125, WIDTH, 126, theme.rule)
 
-    draw_grid_cell(band, mut pixels, 10, 127, 106, "POWER W", .Digits40, .Digits26, theme.power, fmt_opt_u16(screen.power_w), theme)
-    fill_rect(band, mut pixels, 120, 126, 121, 264, theme.rule)
-    draw_grid_cell(band, mut pixels, 127, 127, 107, "HEART BPM", .Digits40, .Digits26, theme.heart, fmt_opt_u16(screen.heart_bpm), theme)
+    draw_grid_cell(band, mut pixels, g.x0, 127, g.c1_w, "POWER W", .Digits40, .Digits26, theme.power, fmt_opt_u16(screen.power_w), theme)
+    fill_rect(band, mut pixels, g.mid, 126, g.mid + 1, 264, theme.rule)
+    draw_grid_cell(band, mut pixels, g.c2_x, 127, g.c2_w, "HEART BPM", .Digits40, .Digits26, theme.heart, fmt_opt_u16(screen.heart_bpm), theme)
 
-    fill_rect(band, mut pixels, 0, 194, WIDTH, 195, theme.rule)
+    fill_rect(band, mut pixels, g.left, 194, WIDTH, 195, theme.rule)
 
-    draw_grid_cell(band, mut pixels, 10, 196, 106, "CADENCE RPM", .Digits40, .Digits26, theme.cadence, fmt_opt_u16(screen.cadence_rpm), theme)
-    draw_grid_cell(band, mut pixels, 127, 196, 107, "DIST KM", .Digits40, .Digits26, theme.text, fmt_distance(screen.ride.distance_mm), theme)
+    draw_grid_cell(band, mut pixels, g.x0, 196, g.c1_w, "CADENCE RPM", .Digits40, .Digits26, theme.cadence, fmt_opt_u16(screen.cadence_rpm), theme)
+    draw_grid_cell(band, mut pixels, g.c2_x, 196, g.c2_w, "DIST KM", .Digits40, .Digits26, theme.text, fmt_distance(screen.ride.distance_mm), theme)
 
-    fill_rect(band, mut pixels, 0, 264, WIDTH, 265, theme.rule)
+    fill_rect(band, mut pixels, g.left, 264, WIDTH, 265, theme.rule)
 
     if screen.sign is .Some(sign) {
         ride_sign(screen, theme, band, mut pixels, sign)
     } else if screen.storage != .Ready {
-        draw_text_raw(band, mut pixels, .Tag, 10, 271, 34, .Left, theme.sub, "LAP")
-        draw_buf(band, mut pixels, .Tag, 46, 271, 44, .Left, theme.text, fmt_u32(screen.ride.laps))
-        draw_text_raw(band, mut pixels, .Tag, 100, 271, 130, .Right, theme.sub, "ACT PAUSE")
+        draw_text_raw(band, mut pixels, .Tag, g.x0, 271, 34, .Left, theme.sub, "LAP")
+        draw_buf(band, mut pixels, .Tag, g.x0 + 36, 271, 44, .Left, theme.text, fmt_u32(screen.ride.laps))
+        draw_text_raw(band, mut pixels, .Tag, g.x0 + 90, 271, g.right - g.x0 - 90, .Right, theme.sub, "ACT PAUSE")
     } else {
-        draw_text_raw(band, mut pixels, .Tag, 10, 274, 34, .Left, theme.sub, "LAP")
-        draw_buf(band, mut pixels, .Digits26, 46, 270, 54, .Left, theme.text, fmt_u32(screen.ride.laps))
-        draw_text_raw(band, mut pixels, .Tag, 106, 274, 124, .Right, theme.sub, "MOVE DETAIL")
+        draw_text_raw(band, mut pixels, .Tag, g.x0, 274, 34, .Left, theme.sub, "LAP")
+        draw_buf(band, mut pixels, .Digits26, g.x0 + 36, 270, 54, .Left, theme.text, fmt_u32(screen.ride.laps))
+        draw_text_raw(band, mut pixels, .Tag, g.x0 + 96, 274, g.right - g.x0 - 96, .Right, theme.sub, "MOVE DETAIL")
     }
     if screen.storage != .Ready {
         draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 290)
@@ -319,42 +321,45 @@ priv fn paint_ride_main(screen: Screen, theme: Theme, band: Band, mut pixels: [u
 
 priv fn paint_ride_detail(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
     draw_ride_top_line(screen, theme, band, mut pixels)
+    paint_radar(screen, theme, band, mut pixels)
+    let g = grid_layout(screen)
 
-    fill_rect(band, mut pixels, 120, 27, 121, 267, theme.rule)
+    fill_rect(band, mut pixels, g.mid, 27, g.mid + 1, 267, theme.rule)
 
-    draw_grid_cell(band, mut pixels, 10, 28, 106, "SPEED KM/H", .Digits40, .Digits26, theme.speed, fmt_speed(screen.motion), theme)
-    draw_grid_cell(band, mut pixels, 127, 28, 107, "AVG KM/H", .Digits40, .Digits26, theme.text, fmt_avg_speed(screen.ride.distance_mm, screen.ride.active_ms), theme)
-    fill_rect(band, mut pixels, 0, 87, WIDTH, 88, theme.rule)
+    draw_grid_cell(band, mut pixels, g.x0, 28, g.c1_w, "SPEED KM/H", .Digits40, .Digits26, theme.speed, fmt_speed(screen.motion), theme)
+    draw_grid_cell(band, mut pixels, g.c2_x, 28, g.c2_w, "AVG KM/H", .Digits40, .Digits26, theme.text, fmt_avg_speed(screen.ride.distance_mm, screen.ride.active_ms), theme)
+    fill_rect(band, mut pixels, g.left, 87, WIDTH, 88, theme.rule)
 
-    draw_grid_cell(band, mut pixels, 10, 88, 106, "POWER W", .Digits40, .Digits26, theme.power, fmt_opt_u16(screen.power_w), theme)
-    draw_grid_cell(band, mut pixels, 127, 88, 107, "HEART BPM", .Digits40, .Digits26, theme.heart, fmt_opt_u16(screen.heart_bpm), theme)
-    fill_rect(band, mut pixels, 0, 147, WIDTH, 148, theme.rule)
+    draw_grid_cell(band, mut pixels, g.x0, 88, g.c1_w, "POWER W", .Digits40, .Digits26, theme.power, fmt_opt_u16(screen.power_w), theme)
+    draw_grid_cell(band, mut pixels, g.c2_x, 88, g.c2_w, "HEART BPM", .Digits40, .Digits26, theme.heart, fmt_opt_u16(screen.heart_bpm), theme)
+    fill_rect(band, mut pixels, g.left, 147, WIDTH, 148, theme.rule)
 
-    draw_grid_cell(band, mut pixels, 10, 148, 106, "CADENCE RPM", .Digits40, .Digits26, theme.cadence, fmt_opt_u16(screen.cadence_rpm), theme)
-    draw_grid_cell(band, mut pixels, 127, 148, 107, "DIST KM", .Digits40, .Digits26, theme.text, fmt_distance(screen.ride.distance_mm), theme)
-    fill_rect(band, mut pixels, 0, 207, WIDTH, 208, theme.rule)
+    draw_grid_cell(band, mut pixels, g.x0, 148, g.c1_w, "CADENCE RPM", .Digits40, .Digits26, theme.cadence, fmt_opt_u16(screen.cadence_rpm), theme)
+    draw_grid_cell(band, mut pixels, g.c2_x, 148, g.c2_w, "DIST KM", .Digits40, .Digits26, theme.text, fmt_distance(screen.ride.distance_mm), theme)
+    fill_rect(band, mut pixels, g.left, 207, WIDTH, 208, theme.rule)
 
-    draw_grid_cell(band, mut pixels, 10, 208, 106, "LAP", .Digits26, .Label, theme.text, fmt_u32(screen.ride.laps), theme)
+    draw_grid_cell(band, mut pixels, g.x0, 208, g.c1_w, "LAP", .Digits26, .Label, theme.text, fmt_u32(screen.ride.laps), theme)
     let right_title = match screen.ride.phase {
         .Paused => "PAUSED"
         .AutoPaused => "AUTO PAUSE"
         _ => "PAUSED"
     }
-    draw_grid_cell(band, mut pixels, 127, 208, 107, right_title, .Digits26, .Label, theme.sub, fmt_short_time(screen.ride.paused_ms), theme)
-    fill_rect(band, mut pixels, 0, 267, WIDTH, 268, theme.rule)
+    draw_grid_cell(band, mut pixels, g.c2_x, 208, g.c2_w, right_title, .Digits26, .Label, theme.sub, fmt_short_time(screen.ride.paused_ms), theme)
+    fill_rect(band, mut pixels, g.left, 267, WIDTH, 268, theme.rule)
 
     if screen.sign is .Some(sign) {
         ride_sign(screen, theme, band, mut pixels, sign)
     } else if screen.storage != .Ready {
-        draw_text_raw(band, mut pixels, .Tag, 10, 272, 100, .Left, theme.sub, motion_tag(screen.motion))
+        let lw = g.c1_w - 6
+        draw_text_raw(band, mut pixels, .Tag, g.x0, 272, lw, .Left, theme.sub, motion_tag(screen.motion))
         let next = if screen.extra_pages { "MOVE NEXT" } else { "MOVE MAIN" }
-        draw_text_raw(band, mut pixels, .Tag, 114, 272, 116, .Right, theme.sub, next)
+        draw_text_raw(band, mut pixels, .Tag, g.x0 + lw + 4, 272, g.right - (g.x0 + lw + 4), .Right, theme.sub, next)
     } else {
         let m_col = motion_color(screen.motion, theme)
-        fill_disc(band, mut pixels, 60, 1118, 12, m_col)
-        draw_text_raw(band, mut pixels, .Tag, 24, 273, 86, .Left, theme.text, motion_tag(screen.motion))
+        fill_disc(band, mut pixels, (4 * (g.x0 + 5)).to_i32(), 1118, 12, m_col)
+        draw_text_raw(band, mut pixels, .Tag, g.x0 + 14, 273, g.c1_w - 20, .Left, theme.text, motion_tag(screen.motion))
         let next = if screen.extra_pages { "MOVE NEXT" } else { "MOVE MAIN" }
-        draw_text_raw(band, mut pixels, .Tag, 116, 273, 114, .Right, theme.sub, next)
+        draw_text_raw(band, mut pixels, .Tag, g.x0 + g.c1_w, 273, g.right - g.x0 - g.c1_w, .Right, theme.sub, next)
     }
     if screen.storage != .Ready {
         draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 291)

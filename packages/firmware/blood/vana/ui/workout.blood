@@ -69,88 +69,109 @@ priv fn resolve_reading(screen: Screen, t: vana.workout.View) -> (Option<u16>, O
     (live, comp)
 }
 
-priv fn draw_profile_chart(t: vana.workout.View, theme: Theme, light: bool, band: Band, mut pixels: [u16], top: u32, bottom: u32) {
+priv fn draw_profile_chart(t: vana.workout.View, theme: Theme, light: bool, band: Band, mut pixels: [u16], left: u32, top: u32, bottom: u32) {
     let count = std.num.min(t.bar_count.to_u32(), 24u32)
     if count == 0 || bottom <= top + 6 { return }
-    let (chart_h, span) = (bottom - top - 4, count * 9)
-    let now_x = 12 + std.num.min(span * t.total_progress.to_u32() / 1000, span - 2)
+    let start_x: u32 = if left > 0 { 32 } else { 12 }
+    let step: u32 = if left > 0 { 8 } else { 9 }
+    let bar_w = step - 1
+    let (chart_h, span) = (bottom - top - 4, count * step)
+    let now_x = start_x + std.num.min(span * t.total_progress.to_u32() / 1000, span - 2)
     for i in 0u32..count {
         let packed = t.bars[i.to_u64()]
         let bar_h = std.num.clamp((packed & 31).to_u32() * chart_h / 30, 3u32, chart_h)
-        let bx = 12 + i * 9
+        let bx = start_x + i * step
         let base = zone_color(packed >> 5, theme, light)
-        let col = if t.status == .Done || bx + 4 < now_x { mix565(base, theme.bg, 5) } else { base }
-        fill_rect(band, mut pixels, bx, bottom - bar_h, bx + 8, bottom, col)
+        let col = if t.status == .Done || bx + bar_w / 2 < now_x { mix565(base, theme.bg, 5) } else { base }
+        fill_rect(band, mut pixels, bx, bottom - bar_h, bx + bar_w, bottom, col)
     }
     fill_rect(band, mut pixels, now_x, top + 2, now_x + 2, bottom, theme.text)
 }
 
-priv fn paint_workout_empty(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
-    fill_rounded(band, mut pixels, 10, 64, 230, 174, 14, theme.card)
-    draw_text_raw(band, mut pixels, .Heading, 18, 86, 204, .Center, theme.text, "No workout")
-    draw_text_raw(band, mut pixels, .Label, 18, 122, 204, .Center, theme.sub, "Load a plan to train")
-    fill_rounded(band, mut pixels, 10, 194, 230, 260, 14, theme.raised)
-    draw_text_raw(band, mut pixels, .Tag, 18, 202, 64, .Left, theme.sub, "PWR")
-    draw_buf(band, mut pixels, .Digits26, 18, 222, 64, .Left, theme.power, fmt_opt_u16(screen.power_w))
-    draw_text_raw(band, mut pixels, .Tag, 92, 202, 60, .Left, theme.sub, "HR")
-    draw_buf(band, mut pixels, .Digits26, 92, 222, 60, .Left, theme.heart, fmt_opt_u16(screen.heart_bpm))
-    draw_text_raw(band, mut pixels, .Tag, 164, 202, 58, .Left, theme.sub, "CAD")
-    draw_buf(band, mut pixels, .Digits26, 164, 222, 58, .Left, theme.cadence, fmt_opt_u16(screen.cadence_rpm))
+priv fn paint_workout_empty(screen: Screen, theme: Theme, band: Band, mut pixels: [u16], left: u32) needs { Text } {
+    let (cl, cr, tx, tw): (u32, u32, u32, u32) = if left > 0 { (32, 234, 38, 190) } else { (10, 230, 18, 204) }
+    fill_rounded(band, mut pixels, cl, 64, cr, 174, 14, theme.card)
+    draw_text_raw(band, mut pixels, .Heading, tx, 86, tw, .Center, theme.text, "No workout")
+    draw_text_raw(band, mut pixels, .Label, tx, 122, tw, .Center, theme.sub, "Load a plan to train")
+    fill_rounded(band, mut pixels, cl, 194, cr, 260, 14, theme.raised)
+    let (p_x, p_w, h_x, h_w, c_x, c_w): (u32, u32, u32, u32, u32, u32) =
+        if left > 0 { (38, 60, 102, 60, 166, 62) } else { (18, 64, 92, 60, 164, 58) }
+    draw_text_raw(band, mut pixels, .Tag, p_x, 202, p_w, .Left, theme.sub, "PWR")
+    draw_buf(band, mut pixels, .Digits26, p_x, 222, p_w, .Left, theme.power, fmt_opt_u16(screen.power_w))
+    draw_text_raw(band, mut pixels, .Tag, h_x, 202, h_w, .Left, theme.sub, "HR")
+    draw_buf(band, mut pixels, .Digits26, h_x, 222, h_w, .Left, theme.heart, fmt_opt_u16(screen.heart_bpm))
+    draw_text_raw(band, mut pixels, .Tag, c_x, 202, c_w, .Left, theme.sub, "CAD")
+    draw_buf(band, mut pixels, .Digits26, c_x, 222, c_w, .Left, theme.cadence, fmt_opt_u16(screen.cadence_rpm))
     if screen.storage != .Ready { draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 288) }
     else { draw_text_raw(band, mut pixels, .Tag, 10, 298, 220, .Center, theme.sub, "MOVE VIEW") }
 }
 
-priv fn paint_workout_done(screen: Screen, t: vana.workout.View, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
-    fill_disc(band, mut pixels, 104, 200, 56, theme.good)
-    draw_check_icon(band, mut pixels, 26, 50, theme.on_tone)
-    draw_text_raw(band, mut pixels, .Heading, 48, 34, 182, .Left, theme.text, "WORKOUT DONE")
-    draw_text_raw(band, mut pixels, .Tag, 48, 60, 182, .Left, theme.sub, t.name.as_str())
-    fill_rounded(band, mut pixels, 10, 84, 230, 180, 12, theme.raised)
-    draw_text_raw(band, mut pixels, .Label, 20, 92, 104, .Left, theme.sub, "Steps")
-    draw_buf(band, mut pixels, .Label, 128, 92, 92, .Right, theme.text, fmt_ratio(t.steps_done.to_u64(), t.steps.to_u64()))
-    fill_rect(band, mut pixels, 20, 116, 220, 117, theme.rule)
-    draw_text_raw(band, mut pixels, .Label, 20, 124, 104, .Left, theme.sub, "On target")
-    draw_buf(band, mut pixels, .Label, 128, 124, 92, .Right, theme.good, match t.in_target_pct { .Some(p) => fmt_pct(p), .None => fmt_opt_u16(.None) })
-    fill_rect(band, mut pixels, 20, 148, 220, 149, theme.rule)
-    draw_text_raw(band, mut pixels, .Label, 20, 156, 104, .Left, theme.sub, "Skipped")
-    draw_buf(band, mut pixels, .Label, 128, 156, 92, .Right, theme.text, fmt_u32(t.skipped.to_u32()))
-    draw_profile_chart(t, theme, screen.light, band, mut pixels, 192, 266)
-    fill_rect(band, mut pixels, 0, 276, WIDTH, 277, theme.rule)
+priv fn paint_workout_done(screen: Screen, t: vana.workout.View, theme: Theme, band: Band, mut pixels: [u16], left: u32) needs { Text } {
+    let icon_x: u32 = if left > 0 { 46 } else { 26 }
+    let hdr_x: u32 = if left > 0 { 68 } else { 48 }
+    let hdr_w: u32 = if left > 0 { 166 } else { 182 }
+    fill_disc(band, mut pixels, (4 * icon_x).to_i32(), 200, 56, theme.good)
+    draw_check_icon(band, mut pixels, icon_x, 50, theme.on_tone)
+    draw_text_raw(band, mut pixels, .Heading, hdr_x, 34, hdr_w, .Left, theme.text, "WORKOUT DONE")
+    draw_text_raw(band, mut pixels, .Tag, hdr_x, 60, hdr_w, .Left, theme.sub, t.name.as_str())
+    let (cl, cr, lx, lw, vx, vw): (u32, u32, u32, u32, u32, u32) =
+        if left > 0 { (32, 234, 40, 96, 138, 88) } else { (10, 230, 20, 104, 128, 92) }
+    fill_rounded(band, mut pixels, cl, 84, cr, 180, 12, theme.raised)
+    draw_text_raw(band, mut pixels, .Label, lx, 92, lw, .Left, theme.sub, "Steps")
+    draw_buf(band, mut pixels, .Label, vx, 92, vw, .Right, theme.text, fmt_ratio(t.steps_done.to_u64(), t.steps.to_u64()))
+    fill_rect(band, mut pixels, lx, 116, cr - (lx - cl), 117, theme.rule)
+    draw_text_raw(band, mut pixels, .Label, lx, 124, lw, .Left, theme.sub, "On target")
+    draw_buf(band, mut pixels, .Label, vx, 124, vw, .Right, theme.good, match t.in_target_pct { .Some(p) => fmt_pct(p), .None => fmt_opt_u16(.None) })
+    fill_rect(band, mut pixels, lx, 148, cr - (lx - cl), 149, theme.rule)
+    draw_text_raw(band, mut pixels, .Label, lx, 156, lw, .Left, theme.sub, "Skipped")
+    draw_buf(band, mut pixels, .Label, vx, 156, vw, .Right, theme.text, fmt_u32(t.skipped.to_u32()))
+    draw_profile_chart(t, theme, screen.light, band, mut pixels, left, 192, 266)
+    fill_rect(band, mut pixels, left, 276, WIDTH, 277, theme.rule)
     if screen.storage != .Ready { draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 288) }
     else { draw_text_raw(band, mut pixels, .Tag, 10, 294, 220, .Center, theme.sub, "FREE RIDE · ACT PAUSE") }
 }
 
 pub fn on_remaining(x: u16, y: u16) -> bool { x >= 10 && x < 144 && y >= 143 && y < 199 }
 
-priv fn paint_workout_active(screen: Screen, t: vana.workout.View, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+priv fn paint_workout_active(screen: Screen, t: vana.workout.View, theme: Theme, band: Band, mut pixels: [u16], left: u32) needs { Text } {
     let (live, comp) = resolve_reading(screen, t)
     let zcol = zone_color(t.zone, theme, screen.light)
     let hdr_col = if t.status == .Paused { theme.warn } else if screen.light || t.zone == 0 { theme.text } else { zcol }
-    draw_buf(band, mut pixels, .Tag, 10, 31, 148, .Left, hdr_col, fmt_step_header(t.intensity, t.repetition, t.repeats))
+    let x0: u32 = if left > 0 { 34 } else { 10 }
+    let right: u32 = if left > 0 { 234 } else { 230 }
+    let hdr_w: u32 = if left > 0 { 128 } else { 148 }
+    let unit_x: u32 = if left > 0 { 164 } else { 160 }
+    draw_buf(band, mut pixels, .Tag, x0, 31, hdr_w, .Left, hdr_col, fmt_step_header(t.intensity, t.repetition, t.repeats))
     let unit_lbl = match t.band { .Some(b) => match b.metric { .Power => "POWER W", .Heart => "HEART BPM", .Cadence => "CAD RPM" }, .None => "POWER W" }
-    draw_text_raw(band, mut pixels, .Tag, 160, 31, 70, .Right, theme.sub, unit_lbl)
+    draw_text_raw(band, mut pixels, .Tag, unit_x, 31, 70, .Right, theme.sub, unit_lbl)
+    let bar_x: u32 = if left > 0 { 94 } else { 78 }
     if t.band is .Some(b) {
-        draw_buf(band, mut pixels, .Digits26, 10, 52, 66, .Left, theme.sub, fmt_u32(b.high.to_u32()))
-        draw_buf(band, mut pixels, .Digits26, 10, 92, 66, .Left, theme.sub, fmt_u32(b.low.to_u32()))
-        fill_rounded(band, mut pixels, 78, 54, 83, 114, 2, zcol)
+        let bw: u32 = if left > 0 { 58 } else { 66 }
+        draw_buf(band, mut pixels, .Digits26, x0, 52, bw, .Left, theme.sub, fmt_u32(b.high.to_u32()))
+        draw_buf(band, mut pixels, .Digits26, x0, 92, bw, .Left, theme.sub, fmt_u32(b.low.to_u32()))
+        fill_rounded(band, mut pixels, bar_x, 54, bar_x + 5, 114, 2, zcol)
     } else {
-        draw_text_raw(band, mut pixels, .Tag, 10, 59, 72, .Left, theme.sub, "HR BPM")
-        draw_buf(band, mut pixels, .Digits26, 10, 82, 72, .Left, theme.heart, fmt_opt_u16(screen.heart_bpm))
+        let hw: u32 = if left > 0 { 64 } else { 72 }
+        draw_text_raw(band, mut pixels, .Tag, x0, 59, hw, .Left, theme.sub, "HR BPM")
+        draw_buf(band, mut pixels, .Digits26, x0, 82, hw, .Left, theme.heart, fmt_opt_u16(screen.heart_bpm))
     }
     let val_col = if screen.light { theme.text } else { match t.band { .Some(b) => match b.metric { .Power => theme.power, .Heart => theme.heart, .Cadence => theme.cadence }, .None => theme.power } }
-    draw_fit_buf(band, mut pixels, .Hero, .Digits40, 88, 50, 142, .Right, val_col, fmt_opt_u16(live))
-    fill_rounded(band, mut pixels, 10, 124, 230, 136, 6, theme.card)
+    let val_x: u32 = if left > 0 { 102 } else { 88 }
+    draw_fit_buf(band, mut pixels, .Hero, .Digits40, val_x, 50, right - val_x, .Right, val_col, fmt_opt_u16(live))
+    let gauge_w = right - x0
+    fill_rounded(band, mut pixels, x0, 124, right, 136, 6, theme.card)
     if t.band is .Some(b) {
-        fill_rect(band, mut pixels, 78, 124, 162, 136, mix565(zcol, theme.bg, 7))
+        let (zl, zr): (u32, u32) = if left > 0 { (96, 172) } else { (78, 162) }
+        fill_rect(band, mut pixels, zl, 124, zr, 136, mix565(zcol, theme.bg, 7))
         if live is .Some(v) {
             let span = if b.high > b.low { (b.high - b.low).to_u32() } else { 1u32 }
             let (lo, hi) = (b.low.to_u32().saturating_sub(span), b.high.to_u32() + span)
-            let mx = 14 + (std.num.clamp(v.to_u32(), lo, hi) - lo) * 204 / std.num.max(hi - lo, 1u32)
+            let mx = x0 + 4 + (std.num.clamp(v.to_u32(), lo, hi) - lo) * (gauge_w - 16) / std.num.max(hi - lo, 1u32)
             let mcol = match comp { .Some(.In) => theme.good, .Some(.Under) => theme.info, .Some(.Over) => theme.bad, .None => theme.text }
             fill_rounded(band, mut pixels, mx, 122, mx + 8, 138, 4, mcol)
         }
-    } else if t.progress > 0 { fill_rounded(band, mut pixels, 10, 124, 10 + t.progress.to_u32() * 220 / 1000, 136, 6, theme.good) }
-    fill_rect(band, mut pixels, 0, 142, WIDTH, 143, theme.rule)
+    } else if t.progress > 0 { fill_rounded(band, mut pixels, x0, 124, x0 + t.progress.to_u32() * gauge_w / 1000, 136, 6, theme.good) }
+    fill_rect(band, mut pixels, left, 142, WIDTH, 143, theme.rule)
     let (left_buf, left_tag): (FmtBuf, str) = match t.left {
         .Secs(s) => (fmt_short_time(s.to_u64() * 1000), "LEFT"),
         .Metres(m) => (fmt_distance(m.to_u64() * 1000), "LEFT KM"),
@@ -159,11 +180,19 @@ priv fn paint_workout_active(screen: Screen, t: vana.workout.View, theme: Theme,
     let running = t.status == .Running && screen.ride.phase == .Recording
     let urgent = running && screen.countdown.is_some()
     let ink = if urgent { theme.warn } else { theme.text }
-    draw_fit_buf(band, mut pixels, .Digits40, .Digits26, 10, 146, 134, .Left, ink, left_buf)
-    draw_text_raw(band, mut pixels, .Tag, 10, 183, 66, .Left, theme.sub, left_tag)
+    let rem_w: u32 = if left > 0 { 118 } else { 134 }
+    let pill_x: u32 = if left > 0 { 156 } else { 148 }
+    let pill_w = right - pill_x
+    draw_fit_buf(band, mut pixels, .Digits40, .Digits26, x0, 146, rem_w, .Left, ink, left_buf)
     if running && !(t.left is .Open(_)) {
+        let tag_w: u32 = if left > 0 { 54 } else { 66 }
+        let add_x: u32 = if left > 0 { 88 } else { 74 }
+        let add_w: u32 = if left > 0 { 64 } else { 70 }
+        draw_text_raw(band, mut pixels, .Tag, x0, 183, tag_w, .Left, theme.sub, left_tag)
         let add = if t.left is .Secs(_) { "ADD 1 MIN" } else { "ADD 500 M" }
-        draw_text_raw(band, mut pixels, .Tag, 74, 183, 70, .Right, if screen.light { theme.info } else { theme.speed }, add)
+        draw_text_raw(band, mut pixels, .Tag, add_x, 183, add_w, .Right, if screen.light { theme.info } else { theme.speed }, add)
+    } else {
+        draw_text_raw(band, mut pixels, .Tag, x0, 183, rem_w, .Left, theme.sub, left_tag)
     }
     let (pill_bg, pill_ink, pill_txt): (u16, u16, str) = if t.status == .Paused {
         (theme.warn, if screen.light { theme.on_tone } else { theme.on_fill }, "PAUSED")
@@ -176,22 +205,24 @@ priv fn paint_workout_active(screen: Screen, t: vana.workout.View, theme: Theme,
             .None => (theme.raised, theme.text, "NO TARGET"),
         }
     }
-    fill_rounded(band, mut pixels, 148, 150, 230, 172, 10, pill_bg)
-    draw_text_raw(band, mut pixels, .Tag, 148, 155, 82, .Center, pill_ink, pill_txt)
-    if t.in_target_pct is .Some(pct) { draw_buf(band, mut pixels, .Tag, 148, 183, 82, .Right, theme.sub, fmt_pct(pct)) }
-    else if t.note.len > 0 { draw_text_raw(band, mut pixels, .Tag, 148, 183, 82, .Right, theme.sub, t.note.as_str()) }
-    fill_rect(band, mut pixels, 0, 199, WIDTH, 200, theme.rule)
-    draw_text_raw(band, mut pixels, .Tag, 10, 203, 38, .Left, theme.sub, "NEXT")
-    draw_buf(band, mut pixels, .Tag, 50, 203, 180, .Left, theme.text, fmt_next_step(t.next_intensity, t.next_length))
-    draw_profile_chart(t, theme, screen.light, band, mut pixels, 220, 276)
-    fill_rect(band, mut pixels, 0, 280, WIDTH, 281, theme.rule)
+    fill_rounded(band, mut pixels, pill_x, 150, right, 172, 10, pill_bg)
+    draw_text_raw(band, mut pixels, .Tag, pill_x, 155, pill_w, .Center, pill_ink, pill_txt)
+    if t.in_target_pct is .Some(pct) { draw_buf(band, mut pixels, .Tag, pill_x, 183, pill_w, .Right, theme.sub, fmt_pct(pct)) }
+    else if t.note.len > 0 { draw_text_raw(band, mut pixels, .Tag, pill_x, 183, pill_w, .Right, theme.sub, t.note.as_str()) }
+    fill_rect(band, mut pixels, left, 199, WIDTH, 200, theme.rule)
+    draw_text_raw(band, mut pixels, .Tag, x0, 203, 38, .Left, theme.sub, "NEXT")
+    draw_buf(band, mut pixels, .Tag, x0 + 40, 203, right - (x0 + 40), .Left, theme.text, fmt_next_step(t.next_intensity, t.next_length))
+    draw_profile_chart(t, theme, screen.light, band, mut pixels, left, 220, 276)
+    fill_rect(band, mut pixels, left, 280, WIDTH, 281, theme.rule)
     if screen.storage != .Ready { draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 288) } else {
-        draw_text_raw(band, mut pixels, .Tag, 10, 284, 168, .Left, theme.sub, t.name.as_str())
+        let name_w: u32 = if left > 0 { 148 } else { 168 }
+        let zone_x: u32 = if left > 0 { 186 } else { 182 }
+        draw_text_raw(band, mut pixels, .Tag, x0, 284, name_w, .Left, theme.sub, t.name.as_str())
         if t.zone > 0 {
             let zb = fmt_empty()
             push_byte(mut zb, 'Z')
             push_u64(mut zb, t.zone.to_u64())
-            draw_buf(band, mut pixels, .Tag, 182, 284, 48, .Right, hdr_col, zb)
+            draw_buf(band, mut pixels, .Tag, zone_x, 284, 48, .Right, hdr_col, zb)
         }
         let cue = if t.status == .Paused { "PAUSED · ACT RESUME" } else if t.status == .Ready { "ACT START · MOVE VIEW" } else { "ACT PAUSE · BACK SKIP" }
         draw_text_raw(band, mut pixels, .Tag, 10, 301, 220, .Center, theme.sub, cue)
@@ -209,9 +240,11 @@ pub fn paint_workout(screen: Screen, training: vana.workout.View, y: u32, mut pi
     else { draw_text_raw(band, mut pixels, .Tag, 114, 6, 68, .Center, theme.sub, "WORKOUT") }
     draw_battery(band, mut pixels, theme, 13, screen)
     fill_rect(band, mut pixels, 0, 26, WIDTH, 27, theme.rule)
+    paint_radar(screen, theme, band, mut pixels)
+    let left = radar_left(screen)
     match training.status {
-        .Empty => paint_workout_empty(screen, theme, band, mut pixels),
-        .Done => paint_workout_done(screen, training, theme, band, mut pixels),
-        .Ready | .Running | .Paused => paint_workout_active(screen, training, theme, band, mut pixels),
+        .Empty => paint_workout_empty(screen, theme, band, mut pixels, left),
+        .Done => paint_workout_done(screen, training, theme, band, mut pixels, left),
+        .Ready | .Running | .Paused => paint_workout_active(screen, training, theme, band, mut pixels, left),
     }
 }

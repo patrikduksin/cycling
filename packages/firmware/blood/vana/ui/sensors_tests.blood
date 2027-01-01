@@ -78,6 +78,27 @@ test "the selected meter shows the whole signed offset and no stale value on con
     assert !has_text(sensor_labels(view), "Zeroed, offset -32768")
 }
 
+test "radar sensors show Radar label and share list, detail and forget hit behavior" {
+    let v = SensorView { count: 2 }
+    v.rows[0] = SensorRow { kind: .Radar, number: 4040, transmission: .Some(5), connected: true }
+    v.rows[1] = SensorRow { kind: .Heart, number: 1234, active: true }
+    let list = sensor_labels(v)
+    assert has_text(list, "Radar") && has_text(list, "4040.5") && has_text(list, "CONNECTED")
+    assert_no_duplicate_hits(list)
+    assert sensor_hit(v, 120, 80) == .Some(.Select(0))
+    assert sensor_hit(v, 120, 135) == .Some(.Select(1))
+    assert sensor_hit(v, 120, 190) == .Some(.Select(2))
+    v.page = .Detail
+    let detail = sensor_labels(v)
+    assert has_text(detail, "Radar") && has_text(detail, "Use") && has_text(detail, "Forget")
+    assert !has_text(detail, "Zero meter")
+    assert sensor_hit(v, 120, 190) == .Some(.Select(0))
+    assert sensor_hit(v, 120, 245) == .Some(.Select(1))
+    v.page = .Forget
+    let forget = sensor_labels(v)
+    assert has_text(forget, "Radar") && has_text(forget, "Cancel") && has_text(forget, "Forget")
+}
+
 @budget(max_heap_allocs: 0)
 priv fn paint_sensor_bands(v: SensorView, light: bool, mut pixels: [u16]) {
     provide { Text.Silent } {

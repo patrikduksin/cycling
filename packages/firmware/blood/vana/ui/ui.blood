@@ -46,6 +46,7 @@ pub struct Screen {
     pub notice: Option<Notice> = .None,
     pub storage: Storage = .Ready,
     pub sign: Option<vana.course.Sign> = .None,
+    pub radar: Option<vana.radar.Snapshot> = .None,
     pub detail: bool = false,
     pub extra_pages: bool = false,
     pub light: bool = false,

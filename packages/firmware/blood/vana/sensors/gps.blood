@@ -20,7 +20,7 @@ priv struct Doppler {
 }
 
 priv struct Gps {
-    priv utc: Option<(u64, u64)> = .None,
+    priv clock: Option<ReceiverClock> = .None,
     priv latest: Option<Latest> = .None,
     priv geometry: Option<bool> = .None,
     priv doppler: Option<Doppler> = .None,

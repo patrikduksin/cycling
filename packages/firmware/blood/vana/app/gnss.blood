@@ -42,6 +42,6 @@ pub fn App.gnss_uart(mut app: App, mut link: vana.companion.Link, now: u64, byte
 
 /// Complete any companion write. An uncertain stream change also breaks framing.
 pub fn App.gnss_submitted(mut app: App, mut link: vana.companion.Link, now: u64, ok: bool) {
-    if link.gnss_boundary() { app.gps_loss() }
+    if link.gnss_boundary() { app.sensors.gps_boundary() }
     link.submitted(now, ok)
 }

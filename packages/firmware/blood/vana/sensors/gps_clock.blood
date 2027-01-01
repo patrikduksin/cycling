@@ -1,0 +1,32 @@
+namespace vana.sensors
+
+@derive(Copy, Eq, Hash)
+priv struct ReceiverClock {
+    priv at: u64,
+    priv at_zero_ms: u64,
+    priv behind: u8 = 0,
+    priv behind_at: u64 = 0,
+}
+
+pub fn Sensors.utc(s: Sensors) -> Option<(u64, u64)> {
+    let clock = s.gps.clock?
+    .Some((clock.at, clock.at_zero_ms + clock.at))
+}
+
+// Each dated RMC gives a lower bound on UTC at uptime zero. A backlog can
+// look like a correction, so count late readings at least 500 ms apart.
+priv fn read_clock(previous: Option<ReceiverClock>, now: u64, utc: u64) -> Option<ReceiverClock> {
+    if utc < now { return previous }
+    let observed = utc - now
+    let .Some(clock) = previous else { return .Some(.{ at: now, at_zero_ms: observed }) }
+    if clock.at_zero_ms.saturating_sub(observed) < 1000 {
+        return .Some(.{ at: now, at_zero_ms: std.num.max(clock.at_zero_ms, observed) })
+    }
+    clock.at = now
+    if clock.behind == 0 || now >= clock.behind_at + 500 {
+        clock.behind += 1
+        clock.behind_at = now
+        if clock.behind == 3 { return .Some(.{ at: now, at_zero_ms: observed }) }
+    }
+    .Some(clock)
+}

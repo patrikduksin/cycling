@@ -30,7 +30,7 @@ pub fn Sensors.new() -> Sensors { Sensors {} }
 
 pub fn Sensors.feed(mut s: Sensors, now_ms: u64, bytes: [u8]) {
     if s.replaying(now_ms) { return }
-    if s.replay_at.is_some() { s.gps_loss() }
+    if s.replay_at.is_some() { s.gps_boundary() }
     for byte in bytes {
         if byte == '$' {
             s.len = 0
@@ -53,7 +53,6 @@ pub fn Sensors.feed(mut s: Sensors, now_ms: u64, bytes: [u8]) {
 }
 
 pub fn Sensors.sentences(s: Sensors) -> u64 { s.sentences }
-pub fn Sensors.utc(s: Sensors) -> Option<(u64, u64)> { s.gps.utc }
 
 pub fn Sensors.replaying(s: Sensors, now: u64) -> bool {
     s.replay_at is .Some(at) && gps_fresh(at, now)
@@ -80,11 +79,17 @@ pub fn Sensors.inject(mut s: Sensors, now: u64, line: [u8]) -> bool {
     true
 }
 
+pub fn Sensors.gps_boundary(mut s: Sensors) {
+    s.gps_loss()
+    s.gps.clock = .None
+}
+
 pub fn Sensors.gps_loss(mut s: Sensors) {
     interrupt(mut s.learner)
     s.len = 0
+    let clock: Option<ReceiverClock> = if s.replay_at.is_some() { .None } else { s.gps.clock }
     s.replay_at = .None
-    s.gps = Gps {}
+    s.gps = Gps { clock }
     s.ground = Reading {}
 }
 
@@ -93,7 +98,7 @@ pub fn Sensors.measure(mut s: Sensors, now_ms: u64, motion: vana.ride.Motion) {
     let sample = Reading { at: now_ms, motion }
     match motion {
         .Lost => {
-            s.gps_loss()
+            s.gps_boundary()
             s.sentences = 0
             s.wheel = Wheel {}
             s.speed = Wheel {}

@@ -51,7 +51,7 @@ priv fn decode(mut gps: Gps, now: u64, line: [u8]) -> bool {
         let mode = field(line, fields, 12)
         if !field(line, fields, 2).eq("A") || !(mode.len() == 0 || mode.eq("A")
             || mode.eq("D") || mode.eq("R") || mode.eq("F")) {
-            gps = Gps {}
+            gps = Gps { clock: gps.clock }
             return true
         }
         let date = field(line, fields, 9)
@@ -61,7 +61,7 @@ priv fn decode(mut gps: Gps, now: u64, line: [u8]) -> bool {
         if fields.count < 7 { return false }
         let .Some(quality) = small_number(field(line, fields, 6)) else { return false }
         if quality != 1 && quality != 2 && quality != 4 && quality != 5 {
-            gps = Gps {}
+            gps = Gps { clock: gps.clock }
             return true
         }
         let satellites = small_number(field(line, fields, 7))
@@ -83,7 +83,7 @@ priv fn decode(mut gps: Gps, now: u64, line: [u8]) -> bool {
     ) else { return false }
     let fix = Fix { epoch, position: Position { lat_e7, lon_e7 } }
     if rmc && utc_ms(field(line, fields, 9), epoch) is .Some(ms) {
-        gps.utc = .Some((now, ms))
+        gps.clock = read_clock(gps.clock, now, ms)
     }
     observe(mut gps, fix, now, good, speed)
     if geometry.is_some() { gps.geometry = geometry }
@@ -94,7 +94,7 @@ priv fn utc_ms(date: [u8], epoch: u32) -> Option<u64> {
     let d = digits(date[..2])?.to_u8()
     let m = digits(date[2..4])?.to_u8()
     let y = 2000 + digits(date[4..])?.to_i32()
-    if d == 0 || d > 31 || m == 0 || m > 12 || y < 2026 { return .None }
+    if d == 0 || d > 31 || m == 0 || m > 12 || y < 2026 || y > 2079 { return .None }
     let day = std.time.date(y, std.time.Month(m), std.time.Day(d)) catch {
         std.Malformed { .. } => return .None
     }

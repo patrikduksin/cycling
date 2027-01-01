@@ -280,6 +280,15 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
         pending.clear()
         ticks(mut app, mut m, mut now, through, injected)?
         now = at
+        if command == "TRACE START" {
+            if !app.can_save() { fail Bad { reason: "line $number: start capture at rest" } }
+            if app.tracing() && (app.stop_trace().is_none() || !app.start_trace(1)) {
+                fail Bad { reason: "line $number: cannot restart capture" }
+            }
+            advance(mut app, now, .Tick, injected)?
+            settle(mut m, mut app, now)
+            continue
+        }
         let restart = command == "BOOT"
         if observation(mut app, now, command) is .Some(delivery) {
             if delivery is .Restart {

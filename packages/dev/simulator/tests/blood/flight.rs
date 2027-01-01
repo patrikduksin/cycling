@@ -55,6 +55,21 @@ fn record_with(script: &str, flags: &[&str]) -> Vec<u8> {
 
 #[test]
 #[ignore = "packages/firmware/blood/check --reference"]
+fn recording_between_odometer_ticks_keeps_the_existing_interval() {
+    let bytes = record(
+        "1010 AMBIENT 120\n1560 TRACE START\n1620 PRESSURE 10130000 2000\n\
+         1630 WHEEL 9100\n1700 ACT\n3300 WHEEL 9900\n4000 PRESSURE 10129900 2000\n\
+         5900 WHEEL 9300\n6410 ACT\n6520 BACK\n6610 ACT\n6750 SHOW\n",
+    );
+    let replay = blood::translate(&bytes).unwrap();
+    assert!(!replay.script.contains("1010 AMBIENT 120"));
+    let cmp = blood::compare(&bytes, blood_sim()).unwrap();
+    assert!(cmp.matched(), "{cmp}");
+    assert!(replay.checks.iter().filter(|c| c.shown.is_some()).count() >= 5);
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
 fn ant_loss_clears_the_display_before_expiry_and_starts_a_new_generation() {
     let bytes = record(
         "0 ACT\n100 ANT_PAGE 120 0000000000000096\n200 ANT_PAGE 123 0000000000040100\n\

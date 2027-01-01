@@ -92,6 +92,10 @@ pub fn App.start_trace(mut app: App, boot: u32) -> bool needs { vana.trace.Sink 
     let boxed = open_session()
     let slot = boxed.view_of_mut()
     if !slot[0].log.begin(boot) { return false }
+    // At Home the odometer already ticks once a second. Its most recent
+    // pass anchors the first distance and grade interval after capture.
+    let anchor = app.elevation.last_ms
+    if anchor > 0 && !slot[0].log.pass(anchor) { return false }
     app.flight = .Some(move boxed)
     true
 }

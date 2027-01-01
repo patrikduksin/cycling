@@ -74,7 +74,7 @@ priv fn plays_marks(h: CueHistory, skip_muted: bool) -> bool needs { Storage } f
                 .Sample => {},
             }
         }
-        if enabled || !skip_muted { cues.observe(app, mut player, now) }
+        if enabled || !skip_muted { cues.observe(mut app, mut player, now) }
         if h.steps[i] == .Alarm {
             schedule(mut cues, .Some(.Radar(.Appeared)), .None, { _ => false }, mut player, now, true, enabled)
         }

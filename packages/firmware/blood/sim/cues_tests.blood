@@ -8,7 +8,7 @@ priv struct Rider {
 
 @budget(max_heap_allocs: 0)
 priv fn Rider.hear(mut r: Rider, now: u64) -> Option<u8> {
-    r.cues.observe(r.app, mut r.sound, now)
+    r.cues.observe(mut r.app, mut r.sound, now)
     let command = r.sound.poll(now)?
     let assert .Play(note) = command
     r.sound.submitted(command, now, true)
@@ -192,11 +192,13 @@ test "off course sounds once, reminds once after 15 seconds and chimes on rejoin
         for t in 1..=37 {
             let at = t * 1000
             r.fix(at, OFF_ROUTE)
+            let _ = r.app.pass(at, .Contact(.Idle))?
             let warn = t == 6 || t == 21
             assert r.pass(at)? == (if warn { .Some(10) } else { .None })
             assert r.pass(at + 500)? == (if warn { .Some(21) } else { .None })
         }
         r.fix(38000, REJOIN)
+        let _ = r.app.pass(38000, .Contact(.Idle))?
         assert r.pass(38000)? == .Some(21)
         assert r.pass(38500)? == .Some(10)
         assert r.pass(39000)?.is_none()
@@ -239,7 +241,7 @@ test "directions expire while the companion is busy and do not replay after unmu
         assert r.pass(500)?.is_none()
         r.fix(1000, CORNER)
         let _ = r.app.pass(1000, .Tick)?
-        r.cues.observe(r.app, mut r.sound, 1000)
+        r.cues.observe(mut r.app, mut r.sound, 1000)
         r.fix(1100, PAST)
         assert r.pass(1100)?.is_none()
         r.fix(2000, FINISH)

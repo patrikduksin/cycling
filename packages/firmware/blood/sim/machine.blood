@@ -49,7 +49,7 @@ priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
 }
 
 priv fn pump(mut m: Machine, mut app: vana.app.App, now: u64) -> bool {
-    m.cues.observe(app, mut m.link.sound, now)
+    m.cues.observe(mut app, mut m.link.sound, now)
     let sent = m.link.poll(now, app.standby() == .Awake).is_some()
     if sent {
         let failed = m.fail_gnss && m.link.gnss_boundary()

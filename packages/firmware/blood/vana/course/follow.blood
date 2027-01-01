@@ -47,7 +47,12 @@ pub fn Course.announcement(course: Course, now: u64) -> NavSign {
     nav_sign(d.nav, d.turns.list, now)
 }
 
-pub fn Course.event(course: Course) -> Option<NavEvent> { course.directions.view().event }
+/// Several input passes can precede one sound poll, including idle touch
+/// reports and ticks with the same fix.
+pub fn Course.take_event(mut course: Course) -> Option<NavEvent> {
+    let d = course.directions.view_of_mut()
+    std.mem.replace(mut d[0].event, .None)
+}
 
 pub fn Course.still_due(course: Course, event: NavEvent, now_ms: u64) -> bool {
     let d = course.directions.view()
@@ -76,7 +81,6 @@ priv fn same(a: Point, b: Point) -> bool { a.x == b.x && a.y == b.y }
 @inline(never)
 priv fn follow_fix(mut d: Directions, line: [Vertex], now: u64,
                    fix: Option<Observation>, paused: bool, preview: bool) -> Option<Match> {
-    d.event = .None
     if matcher_arrived(d.matcher) { return .None }
     let last = matcher_last_fix_ms(d.matcher)
     let .Some(sample) = fix else {
@@ -115,7 +119,7 @@ priv fn follow_fix(mut d: Directions, line: [Vertex], now: u64,
         }
         if matched.joined || (preview && last.is_none()) { .Joined(reading) } else { .Fix(reading) }
     }
-    d.event = nav_step(mut d.nav, seen, d.turns.list, line)
+    if nav_step(mut d.nav, seen, d.turns.list, line) is .Some(event) { d.event = .Some(event) }
     .Some(matched)
 }
 

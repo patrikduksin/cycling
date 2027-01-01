@@ -39,7 +39,7 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Sto
     // An RX fault or a full queue cannot defer a scheduled GNSS reopen.
     if !drained && !device.link.gnss_status().active() { return }
     let at = uptime_us() / 1000
-    device.cues.observe(device.app, mut device.link.sound, at)
+    device.cues.observe(mut device.app, mut device.link.sound, at)
     if device.link.poll(at, drained && device.app.standby() == .Awake) is .Some(command) {
         let sent = Board.command(command) == 1
         if device.link.gnss_boundary() { device.gps.discard = true }

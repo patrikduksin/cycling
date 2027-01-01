@@ -134,7 +134,7 @@ pub struct Cues {
 pub fn Cues.new() -> Cues { Cues {} }
 
 /// Observe committed changes before polling the link, even while muted.
-pub fn Cues.observe(mut cues: Cues, app: App, mut sound: vana.sound.Player, now_ms: u64) {
+pub fn Cues.observe(mut cues: Cues, mut app: App, mut sound: vana.sound.Player, now_ms: u64) {
     let ride = app.summary()
     let after = Moment {
         phase: ride.phase, laps: ride.laps, steps: app.training.stats().steps_done,
@@ -150,8 +150,8 @@ pub fn Cues.observe(mut cues: Cues, app: App, mut sound: vana.sound.Player, now_
     cues.before = after
     let riding = ride.phase != .Home && ride.phase != .Done && app.course.loaded()
     if !riding { cues.nav.clear() }
-    let nav_event: Option<vana.course.NavEvent> = if riding { app.course.event() } else { .None }
-    schedule(mut cues, change, nav_event, { e => riding && app.course.still_due(e, now_ms) },
+    let event = app.course.take_event()
+    schedule(mut cues, change, if riding { event } else { .None }, { e => riding && app.course.still_due(e, now_ms) },
              mut sound, now_ms, app.standby() == .Awake, app.sounds())
 }
 

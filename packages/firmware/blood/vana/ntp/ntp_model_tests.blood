@@ -1,0 +1,186 @@
+namespace vana.ntp
+
+@derive(Copy, Eq, Hash)
+priv struct ExchangeState {
+    priv phase: Phase = .Idle,
+    priv attempt: u8 = 0,
+    priv stale: u8 = 0,
+    priv open: bool = false,
+    priv violated: bool = false,
+}
+
+@derive(Copy, Eq, std.Show)
+priv enum Action {
+    Start, Cancel, SendPending, SendOk, SendFail,
+    RecvValid, RecvStale, RecvWrongSource, RecvKodDenied, Expire,
+}
+
+@derive(Copy)
+priv struct ExchangeModel { priv reuse_origin: bool = false }
+
+impl verify.Named<Action> for ExchangeModel {
+    fn action_name(_m: Self, a: Action) -> str { "$a" }
+}
+
+priv fn attempt_origin(attempt: u8) -> u64 {
+    if attempt == 0 { 0 } else { attempt.to_u64() << 32 }
+}
+
+impl verify.Model<ExchangeState, Action> for ExchangeModel {
+    fn init(_m: Self, mut out: Vec<ExchangeState>) { out.push(ExchangeState {}) }
+
+    fn actions(_m: Self, _s: ExchangeState, mut out: Vec<Action>) {
+        out.push(.Start)
+        out.push(.Cancel)
+        out.push(.SendPending)
+        out.push(.SendOk)
+        out.push(.SendFail)
+        out.push(.RecvValid)
+        out.push(.RecvStale)
+        out.push(.RecvWrongSource)
+        out.push(.RecvKodDenied)
+        out.push(.Expire)
+    }
+
+    fn step(m: Self, s: ExchangeState, a: Action) -> Option<ExchangeState> {
+        provide { Bench } {
+            let c = Client {
+                phase: s.phase,
+                origin: attempt_origin(s.attempt),
+                sent_at: 100,
+                deadline: 1100,
+            }
+            let open = s.open
+            let attempt = s.attempt
+            let stale = s.stale
+            let violated = s.violated
+
+            match a {
+                .Start => {
+                    if m.reuse_origin && !c.active() { c.origin = 0 }
+                    let started = c.start(100, 0, 1000)
+                    if started != (s.phase == .Idle) { violated = true }
+                    if started {
+                        let next_seq = (c.origin >> 32).to_u8()
+                        if next_seq <= 2 {
+                            attempt = next_seq
+                        } else {
+                            // Project monotonic seq >= 3 onto (attempt=2, stale<=1) while preserving distinctness.
+                            attempt = 2
+                            if stale == 2 { stale = 1 }
+                        }
+                        c.origin = attempt_origin(attempt)
+                    }
+                },
+                .Cancel => {
+                    if s.phase == .Waiting { stale = s.attempt }
+                    c.cancel()
+                    let closes = Mock.stats().closes
+                    if s.phase == .Idle && closes != 0 { violated = true }
+                    if s.phase != .Idle && closes != 1 { violated = true }
+                    if closes > 0 { open = false }
+                },
+                .SendPending | .SendOk | .SendFail => {
+                    Mock.set_send(match a {
+                        .SendPending => .Pending,
+                        .SendOk => .Sent,
+                        _ => .Failed,
+                    })
+                    let r = c.poll(200)
+                    let after = Mock.stats()
+                    if s.phase == .Idle && (r != .Idle || after.sends != 0 || after.receives != 0 || after.closes != 0) {
+                        violated = true
+                    }
+                    if s.phase == .Sending {
+                        if a == .SendOk {
+                            if r != .Pending || c.phase() != .Waiting || after.sends != 1 || after.closes != 0 {
+                                violated = true
+                            }
+                            open = true
+                        } else if a == .SendPending {
+                            if r != .Pending || c.phase() != .Sending || after.closes != 0 { violated = true }
+                            open = true
+                        } else {
+                            if r != .Failed(.Send) || c.active() || after.closes != 1 { violated = true }
+                            open = false
+                        }
+                    }
+                },
+                .RecvValid | .RecvStale | .RecvWrongSource | .RecvKodDenied => {
+                    let pkt_origin = match a {
+                        .RecvStale => if stale > 0 { attempt_origin(stale) } else { 0xdeadbeef00000001 },
+                        _ => attempt_origin(attempt),
+                    }
+                    let bytes = make_response(pkt_origin, T_SAMPLE_NTP, 0x80000000)
+                    if a == .RecvKodDenied {
+                        bytes[0] = bytes[0] | 0xc0
+                        bytes[1] = 0
+                        std.bytes.store_u32_be_slice(mut bytes, 12, 0x44454e59)
+                    }
+                    Mock.push(Packet { bytes, from_server: a != .RecvWrongSource })
+                    let r = c.poll(250)
+                    let after = Mock.stats()
+                    if s.phase == .Idle && (r != .Idle || after.receives != 0 || after.closes != 0) {
+                        violated = true
+                    }
+                    if s.phase == .Waiting {
+                        match a {
+                            .RecvValid => {
+                                if !(r is .Sample(_)) || c.active() || after.closes != 1 { violated = true }
+                                open = false
+                            },
+                            .RecvStale => {
+                                if r != .Pending || !c.active() || after.closes != 0 { violated = true }
+                            },
+                            .RecvWrongSource => {
+                                if r != .Pending || !c.active() || after.closes != 0 { violated = true }
+                            },
+                            .RecvKodDenied => {
+                                if r != .Failed(.Denied) || c.active() || after.closes != 1 { violated = true }
+                                open = false
+                            },
+                            _ => {},
+                        }
+                    }
+                    if s.phase == .Sending {
+                        if r != .Pending || c.phase() != .Waiting { violated = true }
+                        open = true
+                    }
+                },
+                .Expire => {
+                    if s.phase == .Waiting { stale = s.attempt }
+                    let r = c.poll(1100)
+                    let after = Mock.stats()
+                    if s.phase == .Idle {
+                        if r != .Idle || after.closes != 0 { violated = true }
+                    } else {
+                        if r != .Failed(.Timeout) || c.active() || after.closes != 1 { violated = true }
+                        open = false
+                    }
+                },
+            }
+
+            if !c.active() && open { violated = true }
+            .Some(ExchangeState { phase: c.phase(), attempt, stale, open, violated })
+        }
+    }
+
+    fn check(_m: Self, s: ExchangeState, mut broken: Vec<verify.FailureId>) {
+        if s.violated {
+            broken.push(verify.FailureId.invariant("ntp_exchange", .Custom("origin correlation and socket cleanup")))
+        }
+    }
+}
+
+test "all reachable one-shot SNTP exchanges enforce originate correlation, timeouts, and cleanup" {
+    let graph = verify.spec<ExchangeModel, ExchangeState, Action>(ExchangeModel {}).try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 15
+}
+
+test "reusing an originate token across cancel and restart violates correlation" {
+    let graph = verify.spec<ExchangeModel, ExchangeState, Action>(ExchangeModel { reuse_origin: true })
+        .try_explore(.{ deadlock: true })
+    verify.breaks("origin reuse", graph.verdict,
+        op: .Some("ntp_exchange"), kind: .Some(.Custom("origin correlation and socket cleanup"))).assert_caught()
+}

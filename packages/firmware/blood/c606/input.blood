@@ -12,6 +12,8 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Sto
         }
         if n == 0 {
             let drained = uptime_us() / 1000
+            device.cues.set_enabled(device.app.sounds() && device.app.standby() == .Awake)
+            device.cues.observe(device.app, mut device.link.sound, drained)
             if device.link.poll(drained) is .Some(command) {
                 let sent = Board.command(command) == 1
                 device.link.submitted(drained, sent)

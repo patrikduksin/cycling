@@ -1,0 +1,18 @@
+namespace vana.app
+
+pub fn App.edited(app: App) -> bool { app.edits != vana.preferences.Changes {} }
+
+pub fn App.can_save(app: App) -> bool {
+    let phase = app.summary().phase
+    (phase == .Home || phase == .Done) && app.error().is_none()
+        && !app.journal.blocked() && app.standby() == .Awake
+}
+
+pub fn App.save(mut app: App, mut journal: vana.preferences.Journal) -> vana.preferences.Save
+    needs { vana.preferences.Reader, vana.preferences.Writer } {
+    if !app.can_save() { return .Refused }
+    if !app.edited() { return .Unchanged }
+    let result = journal.save(app.edits)
+    if result == .Saved || result == .Unchanged { app.edits = vana.preferences.Changes {} }
+    result
+}

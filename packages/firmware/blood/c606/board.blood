@@ -23,6 +23,9 @@ priv extern service Board {
     fn panel_command(op: u32, data: [u8]) -> u32 = "board_panel_command"
     fn brightness(duty: u32) -> u32 = "panel_brightness"
     fn config(offset: u32, mut bytes: [u8]) -> u32 = "board_config"
+    fn config_writable() -> u32 = "board_config_writable"
+    fn config_erase(offset: u32) -> u32 = "board_config_erase"
+    fn config_program(offset: u32, bytes: [u8]) -> u32 = "board_config_program"
     fn write(op: u32, timeout_ms: u32, pixels: [u16]) -> u32 = "panel_write"
     fn open_ports() -> u32 = "board_serial_open"
     fn open_touch() -> u32 = "board_touch_open"
@@ -35,9 +38,15 @@ priv extern service Board {
 
 priv fn uptime_us() -> u64 needs { Board } { Board.timer_us().to_u64() }
 
-priv layer Configuration: vana.preferences.Reader needs { Board } {
+priv layer Configuration: vana.preferences.Reader, vana.preferences.Writer needs { Board } {
     fn read(offset: u32, mut out: [u8]) fails { vana.preferences.Error } {
         if Board.config(offset, mut out) != 1 { fail .Read }
+    }
+    fn erase(offset: u32) fails { vana.preferences.Error } {
+        if Board.config_erase(offset) != 1 { fail .Write }
+    }
+    fn program(offset: u32, bytes: [u8]) fails { vana.preferences.Error } {
+        if Board.config_program(offset, bytes) != 1 { fail .Write }
     }
 }
 

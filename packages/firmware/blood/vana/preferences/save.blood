@@ -10,7 +10,7 @@ pub service Writer {
 
 /// An absent field leaves its bytes alone. A wheel of zero restores
 /// automatic calibration. An explicit size selects a manual wheel.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Changes {
     pub brightness: Option<u8> = .None,
     pub dim_secs: Option<u16> = .None,

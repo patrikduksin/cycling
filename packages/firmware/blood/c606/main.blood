@@ -5,6 +5,8 @@ priv struct Device {
     lines: vana.console.Lines,
     transfer: vana.transfer.Session,
     link: vana.companion.Link,
+    cues: vana.app.Cues,
+    settings: vana.preferences.Journal,
     scan: vana.ble.Scan,
     phone: vana.phone.Sync,
     phone_card: Option<vana.card.Catalog> = .None,
@@ -36,6 +38,7 @@ priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
     if device.transfer.active() && (event is .Button(_) || event is .Contact(_)) { return }
     let existing = device.app.error()
     let before = device.app.summary().phase
+    let power = device.app.standby()
     let _ = device.app.pass(now, event) catch {
         error => {
             if existing.is_none() {
@@ -46,7 +49,8 @@ priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
             return
         }
     }
-    if before != device.app.summary().phase || event is .Button(_) || event is .Light(_) {
+    if before != device.app.summary().phase || power != device.app.standby()
+        || event is .Button(_) || event is .Light(_) {
         device.next_frame = 0
     }
 }
@@ -78,7 +82,7 @@ priv fn draw(mut device: Device, now: u64)
         device.worst_us = std.num.max(device.worst_us, device.frame_us)
     }
     let period: u64 = if device.app.summary().phase == .Recording { 250 } else { 1000 }
-    device.next_frame = end / 1000 + period
+    device.next_frame = if device.app.standby() == .Black { std.u64.MAX } else { end / 1000 + period }
 }
 
 @export("vana_run")
@@ -100,9 +104,12 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
         let panel = vana.panel.Control.start()
         let touch = open_touch()
         let ports = Board.open_ports()
-        let settings = vana.preferences.load()
+        let journal = vana.preferences.Journal.new()
+        let settings = journal.open()
         let device = Device {
             app: vana.app.App.empty(buttons),
+            cues: vana.app.Cues.new(settings.sounds),
+            settings: move journal,
             scan: vana.ble.Scan.new(settings.ble),
             phone: vana.phone.Sync.new(),
             product: product(),

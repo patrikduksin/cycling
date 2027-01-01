@@ -1,0 +1,39 @@
+namespace c606
+
+priv fn occupied(device: Device) -> bool {
+    device.transfer.active() || device.phone.active() || device.scan.active() || device.wifi.active()
+}
+
+priv fn save_settings(mut device: Device) -> vana.console.Reply
+    needs { Board, vana.preferences.Reader, vana.preferences.Writer } {
+    if Board.config_writable() != 1 { return .{ status: "READONLY", data: "settings require slot A" } }
+    if occupied(device) || !device.app.can_save() { return .{ status: "BUSY", data: "settings locked" } }
+    let result = device.app.save(mut device.settings)
+    if result == .Saved { device.settings_from = .Current }
+    let status = match result {
+        .Saved | .Unchanged => "OK",
+        .Invalid => "INVALID",
+        .Refused => "READONLY",
+        .ReadError | .Uncertain => "ERROR",
+    }
+    .{ status, data: "save=$result edited=${device.app.edited()}" }
+}
+
+priv fn power_command(mut device: Device, now: u64, text: str) -> vana.console.Reply needs { vana.app.Storage } {
+    if text == "POWER SLEEP" {
+        if occupied(device) || !device.app.can_sleep() { return .{ status: "BUSY", data: "standby locked" } }
+        drive(mut device, now, .Standby(.Sleep))
+    } else if text == "POWER WAKE" {
+        drive(mut device, now, .Standby(.Wake))
+    }
+    .{ data: "standby=${device.app.standby()} dimmed=${device.app.dimmed()} brightness=${device.app.brightness()} idle_ms=${device.app.inactive_ms(now)}" }
+}
+
+priv fn wifi_command(mut device: Device, now: u64, text: str) -> vana.console.Reply
+    needs { vana.wifi.Radio, vana.wifi.Access } {
+    if (text == "WIFI CONNECT" || text == "WIFI SCAN" || text.starts_with("WIFI JOIN "))
+        && (device.phone.active() || device.scan.active() || device.app.standby() != .Awake) {
+        return .{ status: "BUSY", data: "radio unavailable" }
+    }
+    device.wifi.command(text, now)
+}

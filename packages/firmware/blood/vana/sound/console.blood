@@ -1,0 +1,43 @@
+namespace vana.sound
+
+pub fn Player.command(mut p: Player, text: str, now: u64) -> vana.console.Reply {
+    p.tick(now)
+    let accepted = match text {
+        "SOUND STATUS" => true,
+        "SOUND STOP" => p.stop(now),
+        "SOUND LIST" => {
+            let ids: Vec<str> = []
+            for item in PATTERNS {
+                ids.push("${item.id}:${item.frequency_hz}:${item.nominal_ms}")
+            }
+            return .{ data: std.text.join(ids, " ") }
+        },
+        _ => {
+            let raw = std.text.strip_prefix(text, "SOUND PLAY ") ?? return vana.console.unsupported()
+            let id = std.num.parse_u8(raw) ?? 255
+            if lookup(id).is_none() { return .{ status: "INVALID", data: "unknown pattern" } }
+            p.play(id, now)
+        },
+    }
+    let s = p.snapshot()
+    .{
+        status: if accepted { "OK" } else { "BUSY" },
+        data: "state=${s.state} pattern=${s.pattern} requested_ms=${s.requested_ms} submitted_ms=${s.submitted_ms} until_ms=${s.until_ms} more=${p.playing()}",
+    }
+}
+
+test "the console exposes only finite patterns and cannot queue a second note during the guard" {
+    let p = Player.new()
+    assert p.command("SOUND LIST", 0).data == "0:3000:75 10:4000:100 21:2500:150 22:3000:300"
+    for text in ["SOUND PLAY 19", "SOUND PLAY 11", "SOUND PLAY 256", "SOUND PLAY -1", "SOUND PLAY 0 1"] {
+        assert p.command(text, 0).status == "INVALID"
+    }
+    assert p.command("SOUND PLAY 10", 0).status == "OK"
+    let assert .Some(command) = p.poll(0)
+    p.submitted(command, 0, true)
+    assert p.command("SOUND PLAY 0", 400).status == "BUSY"
+    assert p.command("SOUND STATUS", 499).data.contains("Submitted")
+    assert p.command("SOUND STATUS", 500).data.contains("Elapsed")
+    assert p.command("SOUND STOP", 510).status == "OK"
+    assert p.poll(510) is .Some(.Stop)
+}

@@ -27,6 +27,9 @@ pub fn event(text: str) -> Option<Event> {
         "LIGHT OFF" => return .Some(.Light(false)),
         "AUTO ON" => return .Some(.Automatic(true)),
         "AUTO OFF" => return .Some(.Automatic(false)),
+        "SOUNDS ON" => return .Some(.Sounds(true)),
+        "SOUNDS OFF" => return .Some(.Sounds(false)),
+        "WHEEL_MM AUTO" => return .Some(.WheelSize(0)),
         _ => {},
     }
     if text.starts_with("BLE ") { return notification(text) }

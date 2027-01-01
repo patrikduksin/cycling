@@ -25,6 +25,7 @@ pub enum Event {
     Revolution { count: u16, ticks: u16 },
     Light(bool),
     Automatic(bool),
+    Sounds(bool),
     Clock(u64),
     Tick,
 }
@@ -54,6 +55,8 @@ pub struct App {
     priv clock: Option<(u64, u64)> = .None,
     priv zone: vana.clock.Zone = .Chile,
     priv automatic: bool = false,
+    priv sounds: bool = true,
+    priv edits: vana.preferences.Changes = vana.preferences.Changes {},
     priv light: bool = false,
     priv page: Page = .Main,
     priv controls: Controls = Controls {},
@@ -170,12 +173,29 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
         .Standby(.Sleep) => {
             if app.sleep_since.is_none() && app.can_sleep() { app.sleep_since = .Some(now) }
         },
-        .Brightness(level) => { let _ = app.controls.set_brightness(now, level) },
-        .Idle { seconds, level } => { let _ = app.controls.set_idle(now, seconds, level) },
-        .Dim(seconds) => if seconds <= MAX_DIM_SECS { app.controls.timeout = seconds.to_u64() * 1000 },
-        .Zone(zone) => app.zone = zone,
-        .Profile(profile) => { let _ = app.training.set_profile(profile) },
-        .WheelSize(mm) => app.wheel_mm = mm,
+        .Brightness(level) => if app.controls.set_brightness(now, level) {
+            app.edits.brightness = .Some(level)
+        },
+        .Idle { seconds, level } => if app.controls.set_idle(now, seconds, level) {
+            app.edits.dim_secs = .Some(seconds)
+            app.edits.dim_brightness = .Some(level)
+        },
+        .Dim(seconds) => if seconds <= MAX_DIM_SECS {
+            app.controls.timeout = seconds.to_u64() * 1000
+            app.edits.dim_secs = .Some(seconds)
+        },
+        .Zone(zone) => {
+            app.zone = zone
+            app.edits.zone = .Some(zone)
+        },
+        .Profile(profile) => if app.training.set_profile(profile) {
+            app.edits.ftp_watts = .Some(profile.ftp_watts)
+            app.edits.lthr_bpm = .Some(profile.lthr_bpm)
+        },
+        .WheelSize(mm) => if mm == 0 || vana.preferences.wheel_size(mm.to_u64()) {
+            app.wheel_mm = if mm == 0 { 2136 } else { mm }
+            app.edits.wheel_mm = .Some(mm)
+        },
         .Course(enabled) => {
             app.course = if enabled { vana.course.Course.demo() } else { vana.course.Course.new() }
             app.page = if enabled { .Course } else { .Main }
@@ -212,8 +232,18 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
             },
         },
         .Revolution { count, ticks } => app.sensors.revolution(now, count, ticks, app.wheel_mm),
-        .Light(on) => app.light = on,
-        .Automatic(on) => app.automatic = on,
+        .Light(on) => {
+            app.light = on
+            app.edits.day = .Some(on)
+        },
+        .Automatic(on) => {
+            app.automatic = on
+            app.edits.auto_pause = .Some(on)
+        },
+        .Sounds(on) => {
+            app.sounds = on
+            app.edits.sounds = .Some(on)
+        },
         .Clock(ms) => set_clock(mut app, now, ms),
         .Tick => {},
     }

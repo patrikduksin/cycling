@@ -7,7 +7,7 @@ pub struct Session {
     priv last_id: u32 = 0,
     priv last_ms: u64 = 0,
     priv wake_hashes: u32 = 0,
-    priv reply: [u8; 1584] = [0; 1584],
+    priv reply: Vec<u8> = Vec.filled(1584, 0u8),
     priv offset: u64 = 0,
     priv end: u64 = 0,
     priv ending: bool = false,

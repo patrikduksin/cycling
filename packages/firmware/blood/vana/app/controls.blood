@@ -35,6 +35,8 @@ pub fn App.configure(mut app: App, settings: vana.preferences.Settings) {
     app.light = settings.day
     app.zone = settings.zone
     app.automatic = settings.auto_pause
+    app.sounds = settings.sounds
+    app.edits = vana.preferences.Changes {}
     app.wheel_mm = settings.wheel_mm
     let _ = app.training.set_profile(.{ ftp_watts: settings.ftp_watts, lthr_bpm: settings.lthr_bpm })
 }
@@ -47,6 +49,7 @@ pub fn App.brightness(app: App) -> u8 {
     }
 }
 pub fn App.configured_brightness(app: App) -> u8 { app.controls.brightness }
+pub fn App.sounds(app: App) -> bool { app.sounds }
 pub fn App.dim_secs(app: App) -> u16 { (app.controls.timeout / 1000).to_u16() }
 pub fn App.dim_brightness(app: App) -> u8 { app.controls.dim }
 pub fn App.dimmed(app: App) -> bool { app.standby() == .Awake && app.controls.dimmed(app.last_ms) }

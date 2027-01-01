@@ -51,7 +51,8 @@ priv fn product() -> Option<vana.fit.Product> needs { Board } {
 }
 
 priv fn can_offer(device: Device, card: bool) -> bool {
-    if device.transfer.active() || device.scan.active() || device.product.is_none() { return false }
+    if device.transfer.active() || device.scan.active() || device.wifi.active()
+        || device.app.standby() != .Awake || device.product.is_none() { return false }
     let phase = device.app.summary().phase
     if card { phase == .Home || phase == .Done } else { phase == .Done && !device.app.on_card() }
 }

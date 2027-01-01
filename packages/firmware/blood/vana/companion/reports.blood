@@ -71,16 +71,28 @@ priv fn report(mut rx: Receiver, group: u8, p: [u8], now: u64) -> Option<Event> 
         }
     } else if group == 0 && p[0] == 0x52 {
         let mv = std.bytes.load_u16_le(p, 4)
-        if p[6] <= 100 && mv >= 2000 && mv <= 5000 {
-            return .Some(.Battery { percent: p[6], millivolts: mv })
-        }
+        if battery(p[6], mv) is .Some(event) { return .Some(event) }
         rx.status.fault = .Some(.InvalidReport)
-    } else if group == 40 {
+    } else if group == 11 && p[0] == 1 {
+        zero_answer(mut rx.zero, p, now)
+    } else if radio {
+        return ant_page(group, p)
+    }
+    .None
+}
+
+pub fn battery(percent: u8, millivolts: u16) -> Option<Event> {
+    if percent > 100 || millivolts < 2000 || millivolts > 5000 { return .None }
+    .Some(.Battery { percent, millivolts })
+}
+
+/// Decode data after channel selection. Control replies belong to the live receiver.
+pub fn ant_page(group: u8, p: [u8]) -> Option<Event> {
+    if p.len() != 8 { return .None }
+    if group == 40 {
         return .Some(.Radar([p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]]))
     } else if group == 120 && (p[0] & 0x7f) != 0x52 {
         return .Some(.Heart { bpm: p[7] })
-    } else if group == 11 && p[0] == 1 {
-        zero_answer(mut rx.zero, p, now)
     } else if group == 11 && p[0] == 0x10 {
         let cadence_rpm: Option<u8> = if p[3] == 255 { .None } else { .Some(p[3]) }
         return .Some(.Power { watts: std.bytes.load_u16_le(p, 6), cadence_rpm })

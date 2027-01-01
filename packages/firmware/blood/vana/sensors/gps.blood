@@ -125,3 +125,11 @@ priv fn distance_mm(a: Position, b: Position) -> u64 {
     let (north, east) = offset_e7(a, b)
     (north * north + east * east).to_u64().isqrt() * 11131949 / 1000000
 }
+
+pub fn Sensors.gps_fix(mut s: Sensors, now: u64, position: Position, epoch: u32, good: bool, speed: Option<u32>) -> bool {
+    if position.lat_e7 < -900000000 || position.lat_e7 > 900000000
+        || position.lon_e7 < -1800000000 || position.lon_e7 > 1800000000 || epoch >= 86401000 { return false }
+    observe(mut s.gps, Fix { epoch, position }, now, good, speed)
+    s.ground = reading(s.gps)
+    true
+}

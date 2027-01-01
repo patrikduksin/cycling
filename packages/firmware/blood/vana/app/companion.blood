@@ -94,3 +94,7 @@ pub fn App.companion(mut app: App, now: u64, event: vana.companion.Event) -> Del
         },
     }
 }
+
+pub fn App.gps_fix(mut app: App, now: u64, position: vana.sensors.Position, epoch: u32, good: bool, speed: Option<u32>) -> bool {
+    app.sensors.gps_fix(now, position, epoch, good, speed)
+}

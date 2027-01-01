@@ -1,0 +1,29 @@
+namespace sim
+
+test "typed fixes retain the original age, lose poor geometry and never manufacture a clock" {
+    let sensors = vana.sensors.Sensors.new()
+    let position = vana.sensors.Position { lat_e7: -900000000, lon_e7: 1800000000 }
+    assert sensors.gps_fix(10, position, 86400999, true, .None)
+    assert sensors.position(10) == .Some(position)
+    assert sensors.motion(10) == .Unknown(.Gps)
+    assert sensors.gps_fix(20, position, 86400999, true, .Some(8000))
+    assert sensors.motion(2010) == .Measured(.Gps, 8000)
+    assert sensors.motion(2011) == .Lost
+    assert sensors.gps_fix(2020, position, 0, false, .Some(8000))
+    assert sensors.position(2020).is_none()
+    assert sensors.motion(2020) == .Unknown(.Gps)
+    assert sensors.utc().is_none() && sensors.sentences() == 0
+}
+
+test "typed fixes calculate speed from positions and loss drops the baseline" {
+    let sensors = vana.sensors.Sensors.new()
+    for i in 0..3 {
+        let point = vana.sensors.Position { lat_e7: i.to_i32() * 500, lon_e7: 0 }
+        assert sensors.gps_fix(i * 1000, point, i.to_u32() * 1000, true, .None)
+    }
+    assert sensors.motion(2000) == .Measured(.Gps, 5565)
+    sensors.gps_loss()
+    assert sensors.position(2000).is_none() && sensors.motion(2000) == .Lost
+    assert sensors.gps_fix(3000, .{ lat_e7: 1500, lon_e7: 0 }, 3000, true, .None)
+    assert sensors.motion(3000) == .Unknown(.Gps)
+}

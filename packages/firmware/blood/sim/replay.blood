@@ -246,6 +246,17 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
         ticks(mut app, mut m, mut now, through, injected)?
         now = at
         let restart = command == "BOOT"
+        if observation(mut app, now, command) is .Some(delivery) {
+            if delivery is .Restart {
+                restart = true
+            } else {
+                let _ = pump(mut m, mut app, now)
+                let event = if delivery is .Drive(input) { input } else { vana.app.Event.Tick }
+                advance(mut app, now, event, injected)?
+                settle(mut m, mut app, now)
+                continue
+            }
+        }
         if command.starts_with("RX ") && command != "RX LOSS" {
             let bytes = std.enc.hex_decode_vec(command[3..]) catch {
                 std.Malformed { .. } => fail Bad { reason: "line $number: invalid RX hex" }

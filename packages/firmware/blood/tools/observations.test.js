@@ -1,0 +1,82 @@
+import { expect } from 'bun:test'
+import { fromStdin, test } from './simulator.js'
+
+function rows(trace, ...args) {
+  const result = fromStdin(trace, ...args)
+  expect(result.exitCode).toBe(0)
+  return result.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
+}
+
+test('physical presses debounce across buttons and a continuous back hold reboots', () => {
+  const hold = Array.from({ length: 21 }, (_, i) => `${1000 + i * 500} BUTTON 0 4`).join('\n')
+  const [pressed, held, paused, restarted] = rows(`0 BUTTON 2 1
+100 BUTTON 0 1
+100 SHOW
+200 BUTTON 2 4
+400 BUTTON 2 1
+400 SHOW
+410 BUTTON 2 5
+500 BUTTON 2 1
+500 SHOW
+${hold}
+11000 SHOW`, '--ride')
+  expect(pressed).toMatchObject({ phase: 'recording', laps: 0 })
+  expect(held.phase).toBe('recording')
+  expect(paused.phase).toBe('paused')
+  expect(restarted.phase).toBe('home')
+})
+
+test('GPS geometry, missing Doppler and loss preserve wheel priority', () => {
+  const [fix, bad, lost, unknown, wheel] = rows(`0 GPS_FIX -123456789 987654321 1000 1 8000
+0 SHOW
+10 GPS_FIX -123456789 987654321 1000 0
+10 SHOW
+20 GPS_LOST
+20 SHOW
+30 GPS_FIX 0 0 2000 1
+30 SHOW
+40 WHEEL 9000
+50 GPS_LOST
+50 SHOW`)
+  expect(fix).toMatchObject({ motion: 'gps', speed_mm_s: 8000, utc_ms: null })
+  expect(bad.motion).toBe('gps_unknown')
+  expect(lost.motion).toBe('lost')
+  expect(unknown).toMatchObject({ motion: 'gps_unknown', speed_mm_s: null })
+  expect(wheel).toMatchObject({ motion: 'wheel', speed_mm_s: 9000 })
+})
+
+test('received ANT data uses profile decoding and expires without UART peers', () => {
+  const [live, expired] = rows(`0 ANT_PAGE 120 0000000000000096
+0 ANT_PAGE 11 1000005A0000F000
+0 ANT_PAGE 120 52000000000000ff
+0 SHOW
+3010 SHOW`, '--ride')
+  expect(live).toMatchObject({ heart_bpm: 150, power_w: 240, cadence_rpm: 90 })
+  expect(expired).toMatchObject({ heart_bpm: null, power_w: null, cadence_rpm: null })
+})
+
+test('level and power reports retain independent ages and optional voltage', () => {
+  const [battery, charging] = rows(`0 POWER_STATUS 255
+10 BATTERY 80 3850
+10 SHOW
+20 POWER_STATUS 0
+30 BATTERY 81
+30 SHOW`)
+  expect(battery.battery).toMatchObject({ percent: 80, millivolts: 3850, power_status: 255, power_age_ms: 10 })
+  expect(charging.battery).toMatchObject({ percent: 81, millivolts: null, power_status: 0, charging: true })
+})
+
+test('malformed observations fail at the input line', () => {
+  for (const command of [
+    'BUTTON 3 1', 'BUTTON 0 0', 'BUTTON 1 32768', 'BUTTON 1', 'BUTTON 2 1 extra',
+    'GPS_FIX -900000001 0 0 1', 'GPS_FIX 0 1800000001 0 1', 'GPS_FIX 0 0 86401000 1',
+    'GPS_FIX 0 0 0 2', 'GPS_FIX 0 0 0 1 -1', 'GPS_FIX 0 0 0 1 4294967296', 'GPS_LOST 0',
+    'ANT_PAGE 256 0000000000000000', 'ANT_PAGE 11 00', 'ANT_PAGE 11 000000000000000g',
+    'ANT_PAGE 11 000000000000000000', 'BATTERY 101 4000', 'BATTERY 1 1999', 'BATTERY 1 5001',
+    'POWER_STATUS 256', 'POWER_STATUS 0xff', 'POWER_STATUS 0 1',
+  ]) {
+    const result = fromStdin(`0 TICK\n10 ${command}\n`)
+    expect(result.exitCode, command).toBe(2)
+    expect(result.stderr.toString()).toContain('line 2')
+  }
+})

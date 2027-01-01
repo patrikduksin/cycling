@@ -24,6 +24,7 @@ pub struct Status {
 
 pub struct Link {
     pub sound: vana.sound.Player = vana.sound.Player.new(),
+    priv stream: Gnss = Gnss {},
     priv sounding: Option<vana.sound.Command> = .None,
     priv bytes: [u8; 256] = [0; 256],
     priv used: u64 = 0,
@@ -96,7 +97,7 @@ priv fn Link.waiting_for_frame(link: Link, now: u64, overdue_ms: u64) -> bool {
 pub fn Link.poll(mut link: Link, now_ms: u64, awake: bool = true) -> Option<[u8; 16]> {
     link.sound.tick(now_ms)
     expire(mut link.rx, now_ms)
-    if link.sounding.is_some() || link.rx.pending.is_some() || link.rx.zero.wire is .Pending
+    if link.gnss_boundary() || link.sounding.is_some() || link.rx.pending.is_some() || link.rx.zero.wire is .Pending
         || link.rx.scan.phase is .Pending
         || link.rx.status.gnss is .Pending || link.rx.status.power is .Pending { return .None }
     if link.control(now_ms) is .Some(bytes) { return .Some(bytes) }
@@ -123,6 +124,7 @@ priv fn Link.control(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
         link.rx.status.gnss = .Pending
         return .Some(GNSS)
     }
+    if poll_gnss(mut link.stream, now_ms) is .Some(bytes) { return .Some(bytes) }
     queue_pairing(mut link.rx, now_ms)
     if link.rx.scan.phase is .Queued && link.used == 0 {
         link.rx.scan.phase = .Pending
@@ -165,7 +167,9 @@ priv fn Link.control(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
 /// Call once immediately after each poll that produced a command. Only a
 /// complete write is successful. Either outcome consumes this attempt.
 pub fn Link.submitted(mut link: Link, now_ms: u64, ok: bool) {
-    if link.sounding is .Some(command) {
+    if link.gnss_boundary() {
+        gnss_submitted(mut link.stream, now_ms, ok)
+    } else if link.sounding is .Some(command) {
         link.sound.submitted(command, now_ms, ok)
         link.sounding = .None
     } else if link.rx.status.gnss is .Pending {

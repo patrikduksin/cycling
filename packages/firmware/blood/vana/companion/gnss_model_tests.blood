@@ -1,0 +1,84 @@
+namespace vana.companion
+
+@derive(Copy, Eq, Hash)
+priv enum GnssStep { Sent, Short, Quiet, Byte, Sentence }
+
+@derive(Copy, Eq, Hash)
+priv struct GnssTrace {
+    priv steps: [GnssStep; 5] = [.Quiet; 5],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct GnssModel { priv lose_lease: bool }
+
+impl verify.Model<GnssTrace, GnssStep> for GnssModel {
+    fn init(_m: Self, mut out: Vec<GnssTrace>) { out.push(GnssTrace {}) }
+
+    fn actions(_m: Self, s: GnssTrace, mut out: Vec<GnssStep>) {
+        if s.count == 5 { return }
+        if s.count == 0 || s.count == 2 {
+            out.push(.Sent)
+            out.push(.Short)
+        } else {
+            out.push(.Quiet)
+            out.push(.Byte)
+            out.push(.Sentence)
+        }
+    }
+
+    fn step(_m: Self, s: GnssTrace, a: GnssStep) -> Option<GnssTrace> {
+        let next = s
+        next.steps[s.count] = a
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: GnssTrace, mut broken: Vec<verify.FailureId>) {
+        if !gnss_agrees(s, m.lose_lease) {
+            broken.push(verify.FailureId.invariant("gnss", .Custom("wrong stream command or evidence")))
+        }
+    }
+}
+
+// Exercise the wire at close and expiry. Vary traffic at the silence
+// threshold, at the last timely recovery instant and just beyond it.
+priv fn gnss_agrees(s: GnssTrace, lose_lease: bool) -> bool {
+    let link = running()
+    link.gnss_rx(3000, true)
+    if link.gnss_pause(3000, 2000) != .Accepted { return false }
+    let times: [u64; 5] = [3000, 4500, 5000, 10000, 10001]
+    for i in 0..s.count {
+        let now = times[i]
+        let step = s.steps[i]
+        if step == .Sent || step == .Short {
+            let cmd = link.poll(now, false)
+            if cmd != .Some(if i == 0 { GNSS_CLOSE } else { GNSS }) { return false }
+            if !link.gnss_boundary() || link.poll(now).is_some() { return false }
+            link.submitted(now, step == .Sent)
+            if lose_lease && i == 0 && step == .Short { link.stream.status.resume_at_ms = .None }
+        } else {
+            if step != .Quiet { link.gnss_rx(now, step == .Sentence) }
+            if link.poll(now).is_some() { return false }
+        }
+        let expected: GnssState = if i < 2 {
+            if s.steps[0] == .Short { .CloseUncertain }
+            else if i == 1 && step == .Quiet { .SilenceObserved }
+            else { .PauseSubmitted }
+        } else if s.steps[2] == .Short { .OpenUncertain }
+        else if i >= 3 && s.steps[3] == .Sentence { .Receiving }
+        else if i == 4 { .TimedOut }
+        else { .ResumeSubmitted }
+        if link.gnss_status().state != expected { return false }
+    }
+    true
+}
+
+test "every close attempt restores once and only timely live evidence confirms recovery" {
+    let sound = verify.spec<GnssModel, GnssTrace, GnssStep>(GnssModel { lose_lease: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.states_len() == 165
+    let broken = verify.spec<GnssModel, GnssTrace, GnssStep>(GnssModel { lose_lease: true }).try_explore(.{})
+    verify.breaks("uncertain close drops automatic resume", broken.verdict,
+        op: .Some("gnss"), kind: .Some(.Custom("wrong stream command or evidence"))).assert_caught()
+}

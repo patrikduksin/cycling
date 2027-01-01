@@ -1,0 +1,112 @@
+namespace vana.companion
+
+// The recovered stream pair differs only in the open bit and its CRC.
+priv const GNSS_CLOSE: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 2, 7, 0, 0, 0, 0, 0, 0xb9, 0xd2]
+priv const GNSS_VALID_MS: u64 = 5000
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum GnssRequest { Accepted, Invalid, Unavailable }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum GnssState {
+    Waiting, Receiving, PauseQueued, PauseSubmitted, SilenceObserved, CloseUncertain,
+    ResumeQueued, ResumeSubmitted, OpenUncertain, TimedOut,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct GnssStatus {
+    pub state: GnssState = .Waiting,
+    /// Last valid sentence while receiving, otherwise the request or write time.
+    pub at_ms: u64 = 0,
+    pub resume_at_ms: Option<u64> = .None,
+}
+
+pub fn GnssStatus.active(s: GnssStatus) -> bool {
+    match s.state {
+        .Waiting | .Receiving | .OpenUncertain | .TimedOut => false,
+        .PauseQueued | .PauseSubmitted | .SilenceObserved | .CloseUncertain
+        | .ResumeQueued | .ResumeSubmitted => true,
+    }
+}
+
+@derive(Copy)
+priv struct Gnss {
+    priv status: GnssStatus = GnssStatus {},
+    priv last_byte: u64 = 0,
+    priv pending: bool = false,
+}
+
+pub fn Link.gnss_status(link: Link) -> GnssStatus { link.stream.status }
+
+/// Read between poll and submitted. Invalidate GPS on either write outcome.
+pub fn Link.gnss_boundary(link: Link) -> bool { link.stream.pending }
+
+/// One event per nonempty live UART chunk. Valid means the parser completed
+/// a checksum-valid sentence in this chunk, even without a position fix.
+pub fn Link.gnss_rx(mut link: Link, now_ms: u64, valid: bool) {
+    let s = link.stream.status
+    if now_ms < s.at_ms { return }
+    match s.state {
+        .Waiting | .Receiving | .ResumeSubmitted => {
+            if s.state == .ResumeSubmitted && now_ms - s.at_ms > GNSS_VALID_MS {
+                link.stream.status.state = .TimedOut
+            } else if valid {
+                link.stream.status = .{ state: .Receiving, at_ms: now_ms }
+            }
+        },
+        .PauseSubmitted | .SilenceObserved => {
+            link.stream.last_byte = now_ms
+            link.stream.status.state = .PauseSubmitted
+        },
+        .PauseQueued | .CloseUncertain | .ResumeQueued | .OpenUncertain | .TimedOut => {},
+    }
+}
+
+pub fn Link.gnss_pause(mut link: Link, now_ms: u64, duration_ms: u64) -> GnssRequest {
+    if duration_ms < 2000 || duration_ms > 10000 { return .Invalid }
+    let s = link.stream.status
+    if !(link.rx.status.gnss is .Sent) || s.state != .Receiving
+        || now_ms < s.at_ms || now_ms - s.at_ms > GNSS_VALID_MS { return .Unavailable }
+    link.stream.status = .{
+        state: .PauseQueued, at_ms: now_ms, resume_at_ms: .Some(now_ms.saturating_add(duration_ms)),
+    }
+    .Accepted
+}
+
+pub fn Link.gnss_resume(mut link: Link, now_ms: u64) -> GnssRequest {
+    if link.rx.status.gnss is .Idle || link.rx.status.gnss is .Pending || link.gnss_boundary()
+        || link.stream.status.state == .ResumeQueued || link.stream.status.state == .ResumeSubmitted {
+        return .Unavailable
+    }
+    link.stream.status = .{ state: .ResumeQueued, at_ms: now_ms }
+    .Accepted
+}
+
+priv fn poll_gnss(mut g: Gnss, now: u64) -> Option<[u8; 16]> {
+    // The request owns the deadline, including after an uncertain close.
+    // A delayed poll must never issue an already expired close.
+    if g.status.resume_at_ms is .Some(due) && now >= due {
+        g.status = .{ state: .ResumeQueued, at_ms: now }
+    }
+    match g.status.state {
+        .PauseQueued | .ResumeQueued => {
+            g.pending = true
+            return .Some(if g.status.state == .PauseQueued { GNSS_CLOSE } else { GNSS })
+        },
+        .PauseSubmitted if now.saturating_sub(g.last_byte) >= 1500 => g.status.state = .SilenceObserved,
+        .ResumeSubmitted if now.saturating_sub(g.status.at_ms) > GNSS_VALID_MS => g.status.state = .TimedOut,
+        _ => {},
+    }
+    .None
+}
+
+priv fn gnss_submitted(mut g: Gnss, now: u64, ok: bool) {
+    g.pending = false
+    g.status.at_ms = now
+    if g.status.state == .PauseQueued {
+        g.last_byte = now
+        g.status.state = if ok { .PauseSubmitted } else { .CloseUncertain }
+    } else {
+        g.status.state = if ok { .ResumeSubmitted } else { .OpenUncertain }
+    }
+}

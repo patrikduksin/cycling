@@ -1,0 +1,194 @@
+namespace vana.workout
+
+priv fn history_disk() -> std.sync.Mutex<Vec<u8>> { std.sync.Mutex.new(fixtures.card(b"VW")) }
+
+priv layer HistoryCard(read_only: bool): vana.card.Blocks, vana.card.Write {
+    let disk: std.sync.Mutex<Vec<u8>> = history_disk()
+    fn sectors() -> u32 { 198 }
+    fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
+        let at = sector.to_u64() * 512
+        disk.with({ bytes => for i in 0..512 { out[i] = bytes[at + i] } })
+    }
+    fn write(sector: u32, data: [u8]) fails { vana.card.Error } {
+        assert sector >= 100 && sector < 198
+        if read_only { fail .Io }
+        let at = sector.to_u64() * 512
+        disk.with({ mut bytes => for i in 0..512 { bytes[at + i] = data[i] } })
+    }
+}
+
+priv fn put_history(path: [u8], data: [u8]) needs { vana.card.Blocks, vana.card.Write } {
+    let assert .Ok(w) = try vana.card.file_begin(path, data.len().to_u32())
+    let assert .Ok(_) = try w.write(data)
+    let assert .Ok(_) = try vana.card.FileWriter.commit(move w, std.hash.crc32(data))
+}
+
+priv fn bulk(id: u32) -> Record {
+    Record {
+        journal: 'b', ride_id: id, started_utc_ms: .Some(1_760_000_000_000),
+        name: Name.from_str("FTP 20 MIN TEST"), test_kind: .Some(.Twenty), ftp: .Some(247),
+        stats: Stats { steps_done: 11, steps: 12, skipped: 10, targeted_ms: 1_200_000,
+            in_ms: 1_100_000, under_ms: 60_000, over_ms: 40_000, finished: true },
+    }
+}
+
+priv const TWENTY_FILE: str = "56574b4f020062070300000000c02cc8990100000f465450203230204d494e20544553540000000000010b000c000a00804f1200e0c8100060ea0000409c0000f700e94be29e"
+priv const RAMP_FILE: str = "56574b4f02006900ffffffff00000000000000000d575757575757575757575757570000000000000002000000000000ffffffff00000000ffffffff000000000000cd861d6b"
+
+test "VWKO v2 files match Rust history::encode including measured FTP, name width and saturated times" {
+    provide { HistoryCard(false) } {
+        let assert .Ok(twenty) = try std.enc.hex_decode_vec(TWENTY_FILE)
+        let assert .Ok(_) = try bulk(3).save()
+        let assert .Ok(.Some(bytes)) = try vana.card.read_kept("rides/b3.workout", 70)
+        assert bytes == twenty
+        let assert .Ok(.Some(record)) = try Record.load('b', 3)
+        assert record == bulk(3)
+
+        let assert .Ok(ramp) = try std.enc.hex_decode_vec(RAMP_FILE)
+        let internal = Record {
+            journal: 'i', ride_id: std.u32.MAX, started_utc_ms: .None, test_kind: .Some(.Ramp),
+            name: Name.from_str("WWWWWWWWWWWWWWWWWWWW"), stats: Stats { targeted_ms: std.u64.MAX, under_ms: std.u64.MAX },
+        }
+        let assert .Ok(_) = try internal.save()
+        let assert .Ok(.Some(saved)) = try vana.card.read_kept("rides/i4294967295.workout", 70)
+        assert saved == ramp
+        let assert .Ok(.Some(loaded)) = try Record.load('i', std.u32.MAX)
+        assert loaded.name.as_str() == "WWWWWWWWWWWWW" && loaded.test_kind == .Some(.Ramp)
+        assert loaded.stats.under_ms == 0xffffffff && loaded.ftp.is_none() && loaded.started_utc_ms.is_none()
+    }
+}
+
+test "history snapshots running, paused and finished playback until Home" {
+    let w = Workout.new()
+    assert w.snapshot('i', 1, .None).is_none()
+    let assert .Ok(plan) = try Plan.build("A", [Step { length: .Time(1), target: .Watts { low: 100, high: 200 } }], [], .None)
+    let assert .Ok(_) = try w.load(plan)
+    assert w.snapshot('i', 1, .None).is_none()
+    let _ = w.step(rec_summary(0, 0), .Some(.Start))
+    let _ = w.step_with(rec_summary(400, 0), .None, Reading { power_w: .Some(150) })
+    let assert .Some(running) = w.snapshot('i', 1, .Some(0))
+    assert w.snapshot('x', 1, .None).is_none()
+    assert running.stats.in_ms == 400 && !running.stats.finished && running.name.as_str() == "A"
+    let _ = w.step(vana.ride.Summary { phase: .Paused, active_ms: 400 }, .Some(.Pause))
+    assert w.snapshot('i', 1, .Some(0)) == .Some(running)
+    let _ = w.step(rec_summary(400, 0), .Some(.Resume))
+    let _ = w.step(rec_summary(1000, 0), .None)
+    let assert .Some(done) = w.snapshot('i', 1, .Some(0))
+    assert done.stats.finished && done.stats.steps_done == 1 && done.stats.in_ms == 1000
+    let _ = w.step(vana.ride.Summary {}, .None)
+    assert w.snapshot('i', 1, .None).is_none()
+    provide { HistoryCard(false) } {
+        let assert .Ok(_) = try done.save()
+        let assert .Ok(.Some(saved)) = try Record.load('i', 1)
+        assert saved == done && saved.started_utc_ms == .Some(0) && saved.test_kind.is_none()
+    }
+}
+
+test "history rejects wrong keys, lengths, checksum and invalid fields and propagates card failures" {
+    provide { HistoryCard(true) } {
+        let assert .Err(.Files(.Io)) = try bulk(3).save()
+        let assert .Ok(.None) = try Record.load('b', 3)
+    }
+    provide { HistoryCard(false) } {
+        let invalid = bulk(3)
+        invalid.name.len = 21
+        let assert .Err(.Damaged) = try invalid.save()
+        let assert .Err(.Files(.Name)) = try Record.load('x', 3)
+        let b: [u8; 70] = [0; 70]
+        let assert .Ok(70) = try std.enc.hex_decode(TWENTY_FILE, mut b)
+        put_history(b"rides/i3.workout", b)
+        let assert .Err(.Damaged) = try Record.load('i', 3)
+        put_history(b"rides/b4.workout", b)
+        let assert .Err(.Damaged) = try Record.load('b', 4)
+        let path = b"rides/b3.workout"
+        let long: [u8; 71] = [0; 71]
+        let _ = std.slice.copy_bytes(mut long, b)
+        put_history(path, long)
+        let assert .Err(.Damaged) = try Record.load('b', 3)
+        long[4] = 3
+        put_history(path, long)
+        let assert .Err(.Foreign) = try bulk(3).save()
+        let assert .Ok(.Some(kept)) = try vana.card.read_kept("rides/b3.workout", 71)
+        assert kept.view_of() == long[..]
+        put_history(path, b[..69])
+        let assert .Err(.Damaged) = try Record.load('b', 3)
+        b[30] ^= 1
+        put_history(path, b)
+        let assert .Err(.Damaged) = try Record.load('b', 3)
+        b[30] ^= 1
+        for (at, value) in [(0u64, 0u8), (5, 1), (20, 21), (41, 3)] {
+            let bad = b
+            bad[at] = value
+            let crc = std.hash.crc32(bad[..66])
+            std.bytes.store_u32_le_slice(mut bad, 66, crc)
+            put_history(path, bad)
+            let assert .Err(.Damaged) = try Record.load('b', 3)
+        }
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Folder { Current, Damaged, Foreign, Safe, Wrong }
+@derive(Copy, Eq, Show)
+priv enum Save { ReplaceOldest, ReplaceOther, Append }
+@derive(Copy)
+priv struct Rotation { skip_foreign: bool = false }
+
+priv fn rotate(folder: Folder, action: Save, skip_foreign: bool) -> Folder
+    needs { vana.card.Blocks, vana.card.Write } fails { HistoryError } {
+    // Replace b2 after b1 so the first directory slot is newer than the oldest record.
+    bulk(2).save()?
+    match folder {
+        .Current => bulk(1).save()?,
+        .Damaged => put_history(b"rides/b1.workout", b"VWKO\x02"),
+        .Foreign => put_history(b"rides/b1.workout", b"VWKO\x03"),
+        _ => return .Wrong,
+    }
+    for id in 2u32..=32 { bulk(id).save()? }
+    let updated = bulk(if action == .ReplaceOther { 2 } else { 1 })
+    if action == .Append { updated.journal = 'i' }
+    updated.stats.skipped = 0
+    let result = try updated.save()
+    let refused = folder == .Foreign && action != .ReplaceOther && !(skip_foreign && action == .Append)
+    if refused {
+        if !(result is .Err(.Foreign)) || Record.load('i', 1)?.is_some() { return .Wrong }
+    } else {
+        if result.is_err() || Record.load(updated.journal, updated.ride_id)? != .Some(updated) { return .Wrong }
+    }
+    if folder == .Foreign {
+        if !((try Record.load('b', 1)) is .Err(.Foreign)) { return .Wrong }
+    } else if action == .Append && Record.load('b', 1)?.is_some() { return .Wrong }
+    if action != .ReplaceOther && Record.load('b', 2)? != .Some(bulk(2)) { return .Wrong }
+    let assert .Ok(dir) = try vana.card.file_directory()
+    let assert .Ok(.Some(today)) = try vana.card.read_kept("workouts/today.vw", 2)
+    if dir.entries.len() == 33 && today.view_of() == b"VW" { .Safe } else { .Wrong }
+}
+
+impl verify.Named<Save> for Rotation {
+    fn action_name(_m: Self, action: Save) -> str { "$action" }
+}
+
+impl verify.Model<Folder, Save> for Rotation {
+    fn init(_m: Self, mut out: Vec<Folder>) {
+        for folder in [Folder.Current, .Damaged, .Foreign] { out.push(folder) }
+    }
+    fn actions(_m: Self, folder: Folder, mut out: Vec<Save>) {
+        if folder == .Safe || folder == .Wrong { return }
+        for action in [Save.ReplaceOldest, .ReplaceOther, .Append] { out.push(action) }
+    }
+    fn step(m: Self, folder: Folder, action: Save) -> Option<Folder> {
+        provide { HistoryCard(false) } { .Some(rotate(folder, action, m.skip_foreign) ?? .Wrong) }
+    }
+    fn check(_m: Self, folder: Folder, mut broken: Vec<verify.FailureId>) {
+        if folder == .Wrong { broken.push(verify.FailureId.invariant("history", .Custom("wrong record displaced"))) }
+    }
+}
+
+test "history keeps 32 across journals and refuses to replace or rotate a foreign version" {
+    let graph = verify.spec<Rotation, Folder, Save>(Rotation {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 4
+    let broken = verify.spec<Rotation, Folder, Save>(Rotation { skip_foreign: true }).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = broken.verdict
+    assert steps.len() == 1 && steps[0] == .Append
+}

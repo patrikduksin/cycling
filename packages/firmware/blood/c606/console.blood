@@ -294,27 +294,34 @@ priv fn receive(mut device: Device, now: u64) -> bool
     device.transfer.pump(now)
     if device.transfer.pending().len() > 0 { return drain(mut device.transfer) }
     let bytes: [u8; 384] = [0; 384]
-    let n = Board.read(mut bytes)
-    if n < 0 || n.to_u64() > bytes.len() { return false }
-    for i in 0..n.to_u64() {
-        let line = if device.transfer.active() {
-            device.transfer.push(now, bytes[i])
-            if device.transfer.active() { continue }
-            vana.console.Line.Overlong
-        } else {
-            let .Some(parsed) = device.lines.push(bytes[i]) else { continue }
-            parsed
+    let remaining = vana.transfer.frame_bytes().to_u64()
+    while remaining > 0 {
+        let cap = std.num.min(bytes.len(), remaining)
+        let n = Board.read(mut bytes[..cap])
+        if n == 0 { break }
+        if n < 0 || n.to_u64() > cap { return false }
+        remaining -= n.to_u64()
+        for i in 0..n.to_u64() {
+            let line = if device.transfer.active() {
+                device.transfer.push(now, bytes[i])
+                if device.transfer.active() { continue }
+                vana.console.Line.Overlong
+            } else {
+                let .Some(parsed) = device.lines.push(bytes[i]) else { continue }
+                parsed
+            }
+            let restart = line is .Command { text, .. } && text == "RESTART"
+            let message = match line {
+                .Overlong => vana.console.Reply { status: "OVERLONG", data: "line exceeds 256 bytes" }.line(0),
+                .Invalid => vana.console.Reply { status: "INVALID", data: "expected CMD id command" }.line(0),
+                .Command { id, .. } if restart => vana.console.Reply { data: "restarting" }.line(id),
+                .Command { id, text } => command(mut device, now, text).line(id)
+            }
+            let sent = Board.send(message)
+            if sent < 0 || sent.to_u64() != message.len() { return false }
+            if restart { Board.restart() }
         }
-        let restart = line is .Command { text, .. } && text == "RESTART"
-        let message = match line {
-            .Overlong => vana.console.Reply { status: "OVERLONG", data: "line exceeds 256 bytes" }.line(0),
-            .Invalid => vana.console.Reply { status: "INVALID", data: "expected CMD id command" }.line(0),
-            .Command { id, .. } if restart => vana.console.Reply { data: "restarting" }.line(id),
-            .Command { id, text } => command(mut device, now, text).line(id)
-        }
-        let sent = Board.send(message)
-        if sent < 0 || sent.to_u64() != message.len() { return false }
-        if restart { Board.restart() }
+        if !device.transfer.active() || device.transfer.pending().len() > 0 { break }
     }
     drain(mut device.transfer)
 }

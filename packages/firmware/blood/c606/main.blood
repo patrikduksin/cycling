@@ -92,6 +92,7 @@ priv fn draw(mut device: Device, now: u64)
 @export("vana_run")
 pub fn run(back: u8, next: u8, act: u8) -> u32 {
     provide { Board, Ble, Phone, Wifi, Datagram, Sdmmc } {
+        if Board.open_usb(vana.transfer.frame_bytes()) != 0 { return 1 }
         let block = Board.largest()
         let frame = vana.ui.WIDTH * vana.ui.HEIGHT * 2
         let capture = block >= frame + 1024

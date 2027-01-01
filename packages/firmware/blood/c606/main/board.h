@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 // app_main is the only caller. All pointers are borrowed for one call.
-uint32_t board_open(void);
+uint32_t board_open(uint32_t frame_bytes);
 void board_wait(uint32_t ms);
 uint32_t board_slot(void);
 bool board_ride(void);

@@ -15,6 +15,7 @@ priv extern service Board {
     fn psram() -> u32 = "board_psram"
     fn largest() -> u32 = "board_largest"
     fn random() -> u32 = "esp_random"
+    fn open_usb(frame_bytes: u32) -> u32 = "board_open"
     fn read(mut bytes: [u8]) -> i32 = "board_read"
     fn send(bytes: [u8]) -> i32 = "board_send"
     fn restart() = "board_restart"

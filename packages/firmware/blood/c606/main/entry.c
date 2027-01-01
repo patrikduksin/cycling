@@ -1,5 +1,4 @@
 #include "vana.h"
-#include "board.h"
 #include "manifest.h"
 #include <stdlib.h>
 
@@ -13,5 +12,5 @@ void app_main(void)
         vana_abi(-606, total, bytes, 3, pixels, 2) != 0) {
         abort();
     }
-    if (board_open() != 0 || vana_run(C606_BACK, C606_MOVE, C606_ACT) != 0) abort();
+    if (vana_run(C606_BACK, C606_MOVE, C606_ACT) != 0) abort();
 }

@@ -24,7 +24,7 @@ pub struct Session {
 }
 
 pub fn Session.new() -> Session {
-    .{ frame: .{ bytes: Vec.filled(HEADER + MAX_PAYLOAD.to_u64(), 0u8) } }
+    .{ frame: .{ bytes: Vec.filled(frame_bytes().to_u64(), 0u8) } }
 }
 
 pub fn Session.active(s: Session) -> bool { s.catalog.is_some() }

@@ -6,6 +6,9 @@ priv const HELLO: u16 = 1
 priv const END: u16 = 2
 priv const RIDES_READ: u16 = 40
 
+/// One full request or reply must fit even during a blocking display pass.
+pub fn frame_bytes() -> u32 { HEADER.to_u32() + MAX_PAYLOAD }
+
 priv struct Frame {
     priv bytes: Vec<u8>,
     priv used: u64 = 0,

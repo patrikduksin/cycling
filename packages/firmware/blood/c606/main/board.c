@@ -17,9 +17,9 @@ _Static_assert(CONFIG_ESP_COREDUMP_ENABLE_TO_NONE, "crash and intent share the c
 _Static_assert(CONFIG_SPIRAM_USE_MALLOC && CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL <= 16384,
                "large Blood allocations must prefer PSRAM");
 
-uint32_t board_open(void)
+uint32_t board_open(uint32_t frame_bytes)
 {
-    usb_serial_jtag_driver_config_t config = {.rx_buffer_size = 2048, .tx_buffer_size = 2048};
+    usb_serial_jtag_driver_config_t config = {.rx_buffer_size = frame_bytes, .tx_buffer_size = frame_bytes};
     return usb_serial_jtag_driver_install(&config);
 }
 

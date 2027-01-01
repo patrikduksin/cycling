@@ -49,6 +49,7 @@ pub struct Screen {
     pub sign: vana.course.NavSign = .None,
     pub radar: Option<vana.radar.Snapshot> = .None,
     pub detail: bool = false,
+    pub inspecting: bool = false,
     pub extra_pages: bool = false,
     pub light: bool = false,
 }
@@ -72,16 +73,11 @@ pub fn paint(screen: Screen, y: u32, mut pixels: [u16]) needs { Text } {
 
     match screen.ride.phase {
         .Home => paint_home(screen, theme, band, mut pixels)
-        .Recording => {
+        .Recording | .Paused | .AutoPaused => {
             if screen.detail {
                 paint_ride_detail(screen, theme, band, mut pixels)
-            } else {
+            } else if screen.ride.phase == .Recording || screen.inspecting {
                 paint_ride_main(screen, theme, band, mut pixels)
-            }
-        }
-        .Paused | .AutoPaused => {
-            if screen.detail {
-                paint_ride_detail(screen, theme, band, mut pixels)
             } else {
                 paint_paused(screen, theme, band, mut pixels)
             }

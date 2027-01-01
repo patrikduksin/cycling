@@ -16,7 +16,7 @@ pub fn contact(bytes: [u8]) -> Contact {
 
 @derive(Copy, Eq)
 priv enum Gesture {
-    Button(vana.ride.Action), Begin(vana.ui.Start), Extend(u16), Map,
+    Button(vana.ride.Action), Swipe(Direction), Begin(vana.ui.Start), Extend(u16), Map,
     OpenSheet, OpenSensors, Sheet(vana.ui.SheetControl),
     SensorTap(u16, u16, u16, u16),
     PhoneTap(u64, bool),
@@ -27,7 +27,10 @@ priv fn ride_action(g: Gesture) -> vana.ride.Action {
 }
 
 @derive(Copy, Eq)
-priv enum Surface { Plain, Choices, Preview, Step(u16, bool), Sign(bool), Sheet(bool), Sensors, Phone(vana.ui.PhoneView) }
+priv enum Surface {
+    Plain, Choices, Preview, Ride(Page), Step(u16, bool), Sign(Page, bool),
+    Sheet(bool), Sensors, Phone(vana.ui.PhoneView),
+}
 
 priv fn touch_surface(app: App, now: u64) -> Surface {
     if app.phone.view is .Some(view) { return .Phone(view) }
@@ -37,7 +40,9 @@ priv fn touch_surface(app: App, now: u64) -> Surface {
         (.Home, .Workout | .Course) => .Preview,
         (.Home, _) if app.choice.is_some() => .Choices,
         (.Recording, .Workout) if !app.training.done() => .Step(app.training.stats().steps_done, app.radar_paired),
-        (.Recording, .Main | .Detail) if app.course.announcement(now) != .None => .Sign(app.radar_paired),
+        (.Recording, .Main | .Detail) if app.course.announcement(now) != .None => .Sign(app.page, app.radar_paired),
+        (.Recording, _) => .Ride(app.page),
+        _ if inspecting(app) => .Ride(app.page),
         _ => .Plain,
     }
 }
@@ -150,8 +155,12 @@ priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.rid
                 if dx > 16 || dy > 16 || age > 600 { return .None }
                 return .Some(.SensorTap(x, y, end_x, end_y))
             }
-            if dx > 48 && dx > dy && (phase == .Recording || phase == .Home) {
-                return .Some(.Button(.Move))
+            if dx > 48 && dx > dy {
+                match phase {
+                    .Recording | .Paused | .AutoPaused => return .Some(.Swipe(if end_x < x { .Next } else { .Previous })),
+                    .Home => return .Some(.Button(.Move)),
+                    .Confirm | .Done => return .None,
+                }
             }
             if claim == .Sideways || dx > 16 || dy > 16 || x < 10 || x >= 230 { return .None }
             match surface {
@@ -165,7 +174,8 @@ priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.rid
                     if !vana.ui.on_remaining(end_x, end_y, radar) { return .None }
                     return .Some(.Extend(step))
                 },
-                .Sign(radar) if vana.ui.on_sign(x, y, radar) && vana.ui.on_sign(end_x, end_y, radar) => return .Some(.Map),
+                .Sign(_, radar) if vana.ui.on_sign(x, y, radar) && vana.ui.on_sign(end_x, end_y, radar) => return .Some(.Map),
+                .Ride(_) if phase != .Recording => return .None,
                 _ => {},
             }
             match phase {

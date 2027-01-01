@@ -1,0 +1,63 @@
+# Swipe back through the first page, then forward. BACK alone takes a lap.
+0 AUTO ON
+0 ACT
+10 WHEEL 5200
+100 DOWN 40 170
+160 DOWN 180 170
+190 UP
+200 SHOW
+300 DOWN 180 170
+360 DOWN 40 170
+390 UP
+400 BACK
+410 SHOW
+500 MOVE
+2500 ACT
+2510 SHOW
+
+# Either swipe uncovers Stats. Continue back through Main to Pause.
+2600 DOWN 40 270
+2660 DOWN 180 270
+2690 UP
+2700 SHOW
+2800 DOWN 40 170
+2860 DOWN 180 170
+2890 UP
+2900 SHOW
+3000 DOWN 40 170
+3060 DOWN 180 170
+3090 UP
+3100 SHOW
+# The previous page is now Climb. MOVE wraps back to Pause.
+3200 DOWN 40 170
+3260 DOWN 180 170
+3290 UP
+3300 SHOW
+3400 MOVE
+3410 SHOW
+3500 ACT
+3510 SHOW
+
+# Inspect while the wheel is stopped. Resume automatically on the inspected page.
+3600 WHEEL 0
+4610 SHOW
+4700 DOWN 180 170
+4760 DOWN 40 170
+4790 UP
+4800 SHOW
+4900 DOWN 40 170
+4960 DOWN 180 170
+4990 UP
+5000 WHEEL 5200
+5010 SHOW
+6010 SHOW
+
+# A new pause shows the buttons again. A swipe cannot answer End ride?
+6200 ACT
+6300 MOVE
+6400 DOWN 40 270
+6460 DOWN 180 270
+6490 UP
+6500 SHOW
+6600 ACT
+6610 SHOW

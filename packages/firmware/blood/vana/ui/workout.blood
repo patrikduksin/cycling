@@ -217,8 +217,12 @@ priv fn paint_workout_active(screen: Screen, t: vana.workout.View, theme: Theme,
             .None => (theme.raised, theme.text, "NO TARGET"),
         }
     }
-    fill_rounded(band, mut pixels, pill_x, 150, right, 172, 10, pill_bg)
-    draw_text_raw(band, mut pixels, .Tag, pill_x, 155, pill_w, .Center, pill_ink, pill_txt)
+    if screen.inspecting {
+        draw_text_raw(band, mut pixels, .Tag, pill_x, 155, pill_w, .Right, theme.sub, "ACT RESUME")
+    } else {
+        fill_rounded(band, mut pixels, pill_x, 150, right, 172, 10, pill_bg)
+        draw_text_raw(band, mut pixels, .Tag, pill_x, 155, pill_w, .Center, pill_ink, pill_txt)
+    }
     if t.in_target_pct is .Some(pct) { draw_buf(band, mut pixels, .Tag, pill_x, 183, pill_w, .Right, theme.sub, fmt_pct(pct)) }
     else if t.note.len > 0 { draw_text_raw(band, mut pixels, .Tag, pill_x, 183, pill_w, .Right, theme.sub, t.note.as_str()) }
     fill_rect(band, mut pixels, left, 199, WIDTH, 200, theme.rule)
@@ -226,6 +230,7 @@ priv fn paint_workout_active(screen: Screen, t: vana.workout.View, theme: Theme,
     draw_buf(band, mut pixels, .Tag, x0 + 40, 203, right - (x0 + 40), .Left, theme.text, fmt_next_step(t.next_intensity, t.next_length))
     draw_profile_chart(t, theme, screen.light, band, mut pixels, left, 220, 276)
     fill_rect(band, mut pixels, left, 280, WIDTH, 281, theme.rule)
+    if screen.inspecting && screen.storage == .Ready { return }
     if screen.storage != .Ready { draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 288) } else {
         let name_w: u32 = if left > 0 { 148 } else { 168 }
         let zone_x: u32 = if left > 0 { 186 } else { 182 }

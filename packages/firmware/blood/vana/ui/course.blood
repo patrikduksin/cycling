@@ -145,7 +145,7 @@ pub fn paint_course(screen: Screen, route: vana.course.View, y: u32, mut pixels:
     let theme = theme_for(screen.light)
     let .Some(band) = content_band(screen, theme, y, mut pixels) else { return }
     if y < 27 {
-        let dot = if screen.ride.phase == .Recording { theme.bad } else { theme.off }
+        let dot = if screen.inspecting { theme.warn } else if screen.ride.phase == .Recording { theme.bad } else { theme.off }
         fill_disc(band, mut pixels, 56, 52, 16, dot)
         draw_text_raw(band, mut pixels, .Tag, 24, 6, 72, .Left, theme.sub, "COURSE")
         draw_buf(band, mut pixels, .Label, 96, 4, 98, .Left, theme.text, fmt_elapsed(screen.ride.active_ms))

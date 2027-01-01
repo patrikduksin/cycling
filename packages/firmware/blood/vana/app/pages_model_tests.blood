@@ -1,0 +1,67 @@
+namespace vana.app
+
+@derive(Copy, Eq, Hash)
+priv struct PageHistory {
+    automatic: bool,
+    steps: [Direction; 5] = [.Next; 5],
+    count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct PageModel { forward_only: bool = false }
+
+impl verify.Model<PageHistory, Direction> for PageModel {
+    fn init(_m: Self, mut out: Vec<PageHistory>) {
+        for automatic in [false, true] { out.push(.{ automatic }) }
+    }
+
+    fn actions(_m: Self, h: PageHistory, mut out: Vec<Direction>) {
+        if h.count == h.steps.len() { return }
+        out.push(.Next)
+        out.push(.Previous)
+    }
+
+    fn step(_m: Self, h: PageHistory, direction: Direction) -> Option<PageHistory> {
+        let next = h
+        next.steps[h.count] = direction
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: PageHistory, mut broken: Vec<verify.FailureId>) {
+        provide { Ram(16), Storage.Ram } {
+            if !(inspect_history(h, m.forward_only) ?? false) {
+                broken.push(verify.FailureId.invariant("pause", .Custom("swipe changed the ride or showed the wrong page")))
+            }
+        }
+    }
+}
+
+priv fn inspect_history(h: PageHistory, forward_only: bool) -> bool needs { Storage } fails { MediaError } {
+    let app = App.empty()
+    let _ = app.pass(0, .Automatic(h.automatic))?
+    let _ = app.pass(0, .Button(.Act))?
+    let _ = app.pass(0, .Button(.Move))?
+    let _ = app.pass(10, .Speed(.Measured(.Wheel, 0)))?
+    let _ = app.pass(1010, if h.automatic { .Tick } else { .Button(.Act) })?
+    let phase: vana.ride.Phase = if h.automatic { .AutoPaused } else { .Paused }
+    let pages: [Option<Page>; 4] = [.None, .Some(.Main), .Some(.Detail), .Some(.Climb)]
+    let index: u64 = 0
+    for i in 0..h.count {
+        let dir = h.steps[i]
+        swipe(mut app, 1100 + i * 60, if forward_only { .Next } else { dir })?
+        index = if i == 0 { 2 } else { (index + (if dir == .Next { 1 } else { 3 })) % 4 }
+    }
+    let visible: Option<Page> = if app.screen(.Ready).inspecting { .Some(app.page()) } else { .None }
+    let ride = app.summary()
+    visible == pages[index] && ride.phase == phase && ride.laps == 0 && ride.active_ms == 1010
+}
+
+test "all five-swipe histories keep manual and automatic pauses and wrap through the pause screen" {
+    let graph = verify.spec<PageModel, PageHistory, Direction>(PageModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 126
+    let bad = verify.spec<PageModel, PageHistory, Direction>(PageModel { forward_only: true }).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert id.op == "pause" && steps.len() == 2 && steps[1] == .Previous
+}

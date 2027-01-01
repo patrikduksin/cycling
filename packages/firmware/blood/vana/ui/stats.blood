@@ -70,16 +70,10 @@ priv fn clamp_motion(motion: vana.ride.Motion) -> vana.ride.Motion {
     }
 }
 
-priv fn stats_has_toast(screen: Screen) -> bool {
-    let alert_toast = screen.alert.is_some() && screen.alert != .Some(.Remind)
-        && screen.storage != .Full && screen.storage != .Fault
-    screen.notice.is_some() || screen.battery_news.is_some() || alert_toast
-}
-
 priv fn stats_grid_bottom(screen: Screen) -> u32 {
     if screen.sign != .None {
         SIGN_TOP
-    } else if stats_has_toast(screen) {
+    } else if has_toast(screen) {
         NEWS_TOP
     } else if screen.storage != .Ready {
         NEWS_TOP - 1
@@ -315,7 +309,7 @@ pub fn paint_stats(screen: Screen, stats: Stats, y: u32, mut pixels: [u16]) need
     }
 
     if screen.storage != .Ready {
-        if screen.sign == .None && !stats_has_toast(screen) {
+        if screen.sign == .None && !has_toast(screen) {
             fill_rect(band, mut pixels, left, grid_bottom, WIDTH, NEWS_TOP, theme.rule)
         }
         draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 292)

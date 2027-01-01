@@ -3,30 +3,77 @@ namespace vana.app
 @derive(Copy, Eq, Show)
 pub enum Page { Main, Detail, Climb, Course, Map, Workout }
 
+@derive(Copy, Eq, Hash)
+priv enum Direction { Next, Previous }
+
+@derive(Copy, Eq)
+priv enum PauseView { First, Inspect, Wrapped }
+
+priv fn inspecting(app: App) -> bool {
+    let phase = app.summary().phase
+    app.pause == .Inspect && (phase == .Paused || phase == .AutoPaused)
+}
+
 pub fn App.page(app: App) -> Page {
-    match app.summary().phase { .Home | .Recording => app.page, _ => .Main }
+    match app.summary().phase {
+        .Home | .Recording => app.page,
+        .Paused | .AutoPaused if app.pause == .Inspect => app.page,
+        _ => .Main,
+    }
 }
 
 priv fn skips_today(app: App) -> bool {
     app.choice == .Some(.JustRide) && app.summary().phase != .Home
 }
 
-priv fn next_page(mut app: App) {
-    if app.summary().phase == .Home && app.choice is .Some(choice) {
+priv fn page_input(mut app: App, gesture: Gesture, phase: vana.ride.Phase) -> vana.ride.Action {
+    let direction = match gesture {
+        .Swipe(direction) => direction,
+        .Button(.Move) if phase == .Home || phase == .Recording || inspecting(app) => Direction.Next,
+        _ => return ride_action(gesture),
+    }
+    if phase == .Home && app.choice is .Some(choice) {
         if app.page == .Main {
             app.choice = .Some(if choice == .Today { .JustRide } else { .Today })
         }
         app.page = .Main
+    } else {
+        turn_page(mut app, phase, direction)
+    }
+    if phase == .Recording || phase == .Home { ride_action(gesture) } else { .Tick }
+}
+
+// The first swipe uncovers the page under Pause. After wrapping, Pause
+// sits between the first and last available pages in either direction.
+@budget(max_heap_allocs: 0)
+priv fn turn_page(mut app: App, phase: vana.ride.Phase, direction: Direction) {
+    let paused = phase == .Paused || phase == .AutoPaused
+    if paused && app.pause == .First {
+        app.pause = .Inspect
         return
     }
-    app.page = match app.page {
-        .Main => .Detail,
-        .Detail if app.summary().phase == .Recording => .Climb,
-        .Detail | .Climb if app.course.loaded() => .Course,
-        .Climb | .Course if has_trail(app) && app.summary().phase == .Recording => .Map,
-        .Detail | .Climb | .Course | .Map if app.training.loaded() && !skips_today(app) => .Workout,
-        _ => .Main,
+    let order: [Page; 6] = [.Main, .Detail, .Climb, .Course, .Map, .Workout]
+    let first: Option<Page> = .None
+    let take = paused && app.pause == .Wrapped
+    for i in 0..order.len() {
+        let page = order[if direction == .Next { i } else { order.len() - 1 - i }]
+        let available = match page {
+            .Main | .Detail => true,
+            .Climb => phase != .Home,
+            .Course => app.course.loaded(),
+            .Map => phase != .Home && has_trail(app),
+            .Workout => app.training.loaded() && !skips_today(app),
+        }
+        if !available { continue }
+        if first.is_none() { first = .Some(page) }
+        if take {
+            app.page = page
+            if paused { app.pause = .Inspect }
+            return
+        }
+        take = page == app.page
     }
+    if paused { app.pause = .Wrapped } else { app.page = first ?? .Main }
 }
 
 pub fn App.load_course(mut app: App, bytes: [u8]) -> bool {
@@ -49,7 +96,12 @@ pub fn App.training(app: App) -> vana.workout.View {
     app.training.view()
 }
 
-priv fn settle_choice(mut app: App, before: vana.ride.Phase, mark: Option<vana.ride.Mark>, gesture: Gesture) {
+priv fn settle_pages(mut app: App, before: vana.ride.Phase, mark: Option<vana.ride.Mark>, gesture: Gesture) {
+    if mark == .Some(.Pause) {
+        app.pause = if app.summary().phase == .AutoPaused && app.course.loaded() && has_trail(app) {
+            .Inspect
+        } else { .First }
+    }
     if gesture == .Map { app.page = .Course }
     if before == .Done && (app.page == .Climb || app.page == .Map) { app.page = .Main }
     let .Some(focus) = app.choice else { return }

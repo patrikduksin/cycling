@@ -46,10 +46,12 @@ pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
             .None => storage,
         },
         detail: app.page() == .Detail,
+        inspecting: inspecting(app),
         sign: if ride.phase == .Recording {
             app.course.announcement(app.last_ms)
         } else { .None },
-        extra_pages: ride.phase == .Recording || app.course.loaded() || (app.training.loaded() && !skips_today(app)),
+        extra_pages: ride.phase == .Recording || inspecting(app) || app.course.loaded()
+            || (app.training.loaded() && !skips_today(app)),
         light: app.light(),
     }
 }
@@ -94,7 +96,7 @@ pub fn App.render(mut app: App, storage: vana.ui.Storage) needs { Display, vana.
                 .Map => { prepare_map(mut app); .Map },
                 .Course => .Course(app.route()),
                 .Workout => .Workout(app.training()),
-                .Detail if app.summary().phase == .Recording => stats_page(app),
+                .Detail if app.summary().phase != .Home => stats_page(app),
                 .Main | .Detail => .Ride,
             },
         },

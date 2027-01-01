@@ -314,6 +314,8 @@ priv fn paint_ride_main(screen: Screen, theme: Theme, band: Band, mut pixels: [u
 
     if screen.sign != .None {
         ride_sign(screen, theme, band, mut pixels, .Main)
+    } else if screen.inspecting {
+        draw_text_raw(band, mut pixels, .Tag, 10, 271, 220, .Center, theme.sub, "ACT RESUME · MOVE VIEW")
     } else if screen.storage != .Ready {
         draw_text_raw(band, mut pixels, .Tag, g.x0, 271, 34, .Left, theme.sub, "LAP")
         draw_buf(band, mut pixels, .Tag, g.x0 + 36, 271, 44, .Left, theme.text, fmt_u32(screen.ride.laps))

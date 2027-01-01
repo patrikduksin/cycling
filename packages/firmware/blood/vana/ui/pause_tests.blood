@@ -1,0 +1,24 @@
+namespace vana.ui
+
+test "inspection shows reminders and leaves the footer to warnings and lap notices" {
+    let screen = sample_recording(.Volatile, false, false)
+    screen.ride.phase = .Paused
+    screen.inspecting = true
+    screen.alert = .Some(.Remind)
+    let (_, reminder) = capture_frame(screen, 8)
+    assert has_text(reminder.view_of(), "STILL PAUSED") && has_text(reminder.view_of(), "RAM ONLY")
+    assert !has_text(reminder.view_of(), "ACT PAUSE")
+    screen.storage = .Fault
+    let (_, fault) = capture_frame(screen, 8)
+    assert has_text(fault.view_of(), "STORAGE FAULT") && !has_text(fault.view_of(), "STILL PAUSED")
+    screen.storage = .Ready
+    screen.alert = .Some(.RadarClear)
+    let (_, radar) = capture_frame(screen, 8)
+    assert has_text(radar.view_of(), "ALL CLEAR") && !has_text(radar.view_of(), "PAUSED")
+    screen.battery_news = .Some(.Critical { percent: 5 })
+    let (_, battery) = capture_frame(screen, 8)
+    assert has_text(battery.view_of(), "CHARGE SOON 5%") && !has_text(battery.view_of(), "ALL CLEAR")
+    screen.notice = .Some(.Lap(.{ number: 2, time_secs: 20 }))
+    let (_, lap) = capture_frame(screen, 8)
+    assert has_text(lap.view_of(), "LAP 2 00:20 --W") && !has_text(lap.view_of(), "CHARGE SOON 5%")
+}

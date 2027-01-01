@@ -126,9 +126,7 @@ priv fn climb_header(screen: Screen, metrics: vana.climb.Metrics, g: GridLayout,
 
 priv fn road_bottom(screen: Screen) -> u32 {
     if screen.sign != .None && !(screen.sign is .Chip(_, _)) { return SIGN_TOP }
-    let footer = screen.storage != .Ready || screen.notice.is_some() || screen.battery_news.is_some()
-        || (screen.alert.is_some() && screen.alert != .Some(.Remind))
-    if footer { NEWS_TOP } else { HEIGHT }
+    if screen.storage != .Ready || has_toast(screen) { NEWS_TOP } else { HEIGHT }
 }
 
 /// Paint the live readings and the road already ridden, one display band at a time.

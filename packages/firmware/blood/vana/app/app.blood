@@ -77,6 +77,7 @@ pub struct App {
     priv phone: PhoneMenu = .{},
     priv light: bool = false,
     priv page: Page = .Main,
+    priv pause: PauseView = .First,
     priv choice: Option<vana.ui.Start> = .None,
     priv controls: Controls = Controls {},
     priv sleep_since: Option<u64> = .None,
@@ -370,12 +371,11 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
         _ => {},
     }
     let gesture = app.dispatch(app.last_ms, event)
-    let action = ride_action(gesture)
     if app.journal.blocked() { fail .Uncertain }
     let before = app.ride.summary()
     let phase = before.phase
     let steps_before = app.training.stats().steps_done
-    if action == .Move && (phase == .Recording || phase == .Home) { next_page(mut app) }
+    let action = page_input(mut app, gesture, phase)
     let next = app.ride.clone()
     let motion = app.motion()
     let mark = next.step(app.last_ms, action, motion, app.automatic, app.journal.writer.stop_sample())
@@ -394,7 +394,7 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     app.elevation = elevation
     app.ride = next
     observe_track(mut app, motion, mark)
-    settle_choice(mut app, phase, mark, gesture)
+    settle_pages(mut app, phase, mark, gesture)
     follow(mut app, mark, gesture)
     if mark == .Some(.Start) { app.history = .None }
     if mark == .Some(.Finish) {

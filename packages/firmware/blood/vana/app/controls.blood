@@ -98,10 +98,11 @@ priv fn press_button(mut c: Controls, now: u64, action: vana.ride.Action) -> van
     if wake { .Tick } else { action }
 }
 
-priv fn move_contact(mut c: Controls, now: u64, point: Contact, phase: vana.ride.Phase) -> vana.ride.Action {
+priv fn move_contact(mut c: Controls, now: u64, point: Contact, phase: vana.ride.Phase,
+                     surface: Surface = .Plain) -> Option<Gesture> {
     let held = c.touch.held()
     let wake = c.dimmed(now)
-    let event = c.touch.push(now, point, phase)
+    let event = push_contact(mut c.touch, now, point, phase, surface)
     if point is .Down { .. } && c.touch.held() {
         if wake { c.waking = true }
         c.last = now
@@ -111,6 +112,5 @@ priv fn move_contact(mut c: Controls, now: u64, point: Contact, phase: vana.ride
         c.last = now
         c.waking = false
     }
-    if !consumed && event is .Some(.Button(action)) { return action }
-    .Tick
+    if consumed { .None } else { event }
 }

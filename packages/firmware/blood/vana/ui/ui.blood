@@ -3,7 +3,22 @@ namespace vana.ui
 @derive(Copy, Eq)
 pub enum Storage { Ready, Volatile, Full, Fault }
 
+@derive(Copy, Eq)
+pub enum Start { Today, JustRide }
+
+@derive(Copy)
+pub struct Today {
+    pub focus: Start,
+    pub name: vana.workout.Name,
+    pub minutes: Option<u32>,
+    pub steps: u8,
+    pub bars: [u8; 24],
+}
+
 pub struct Screen {
+    pub today: Option<Today> = .None,
+    pub course: bool = false,
+    pub countdown: Option<u8> = .None,
     pub ride: vana.ride.Summary,
     pub local: Option<vana.clock.Local> = .None,
     pub motion: vana.ride.Motion = .Lost,

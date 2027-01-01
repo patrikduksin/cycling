@@ -137,6 +137,70 @@ priv const HOME_CLOCK_X: u32 = 132
 priv const HOME_CLOCK_WIDTH: u32 = WIDTH - 14 - HOME_CLOCK_X
 priv const HOME_STATUS_WIDTH: u32 = HOME_CLOCK_X - 14 - 4
 
+priv const TODAY_TOP: u32 = 114
+priv const TODAY_END: u32 = 222
+priv const JUST_RIDE_TOP: u32 = 232
+priv const JUST_RIDE_END: u32 = 284
+
+pub fn start_at(x: u16, y: u16) -> Option<Start> {
+    if x < 10 || x >= 230 { return .None }
+    let row = y.to_u32()
+    if row >= TODAY_TOP && row < TODAY_END { return .Some(.Today) }
+    if row >= JUST_RIDE_TOP && row < JUST_RIDE_END { return .Some(.JustRide) }
+    .None
+}
+
+priv fn start_card(theme: Theme, band: Band, mut pixels: [u16], top: u32, bottom: u32, focused: bool) {
+    if focused {
+        fill_focused_card(band, mut pixels, 12, top, 228, bottom, 14, theme.card, theme)
+    } else {
+        fill_rounded(band, mut pixels, 12, top, 228, bottom, 14, theme.card)
+    }
+}
+
+priv fn paint_today(today: Today, light: bool, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    start_card(theme, band, mut pixels, TODAY_TOP, TODAY_END, today.focus == .Today)
+    start_card(theme, band, mut pixels, JUST_RIDE_TOP, JUST_RIDE_END, today.focus == .JustRide)
+    if band_end(band) > TODAY_TOP && band.y < TODAY_END {
+        let ink = if light { theme.focus } else { theme.speed }
+        draw_text_raw(band, mut pixels, .Tag, 24, 125, 55, .Left, ink, "TODAY")
+        let info = fmt_empty()
+        if today.minutes is .Some(minutes) {
+            push_u64(mut info, minutes.to_u64())
+            push_literal(mut info, " MIN / ")
+        }
+        push_u64(mut info, today.steps.to_u64())
+        push_literal(mut info, if today.steps == 1 { " STEP" } else { " STEPS" })
+        draw_buf(band, mut pixels, .Tag, 80, 125, 136, .Right, theme.sub, info)
+
+        fill_disc(band, mut pixels, 144, 636, 48, theme.good)
+        draw_play_icon(band, mut pixels, 37, 159, 9, 11, theme.on_tone)
+        let name = if today.name.len > 0 { today.name.as_str() } else { "Workout" }
+        let face: Face = if measure_str(.Label, name) <= 160 { .Label } else { .Tag }
+        let title = fmt_empty()
+        let width: u32 = 0
+        for i in 0..name.len() {
+            width += lookup_glyph(face, name.byte(i)).advance
+            if width > 150 && measure_str(face, name) > 160 {
+                push_literal(mut title, "...")
+                break
+            }
+            push_byte(mut title, name.byte(i))
+        }
+        draw_buf(band, mut pixels, face, 56, if face == .Label { 150 } else { 152 }, 160, .Left, theme.text, title)
+        for i in 0u64..24 {
+            let bar = today.bars[i]
+            let x = 24 + i.to_u32() * 8
+            let col = zone_color(bar >> 5, theme, light)
+            fill_rect(band, mut pixels, x, 210 - (bar & 31).to_u32(), x + 7, 210, col)
+        }
+    }
+    fill_disc(band, mut pixels, 144, 1032, 48, theme.good)
+    draw_play_icon(band, mut pixels, 37, 258, 9, 11, theme.on_tone)
+    draw_text_raw(band, mut pixels, .Heading, 56, 247, 160, .Left, theme.text, "Just ride")
+    draw_text_raw(band, mut pixels, .Tag, 10, 300, 220, .Center, theme.sub, "MOVE SELECT · ACT START")
+}
+
 priv fn paint_home(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
 
     let m_col = motion_color(screen.motion, theme)
@@ -145,6 +209,9 @@ priv fn paint_home(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) 
     fill_rounded(band, mut pixels, 10, 8, 10 + pill_w, 28, 10, theme.card)
     fill_disc(band, mut pixels, 80, 72, 14, m_col)
     draw_text_raw(band, mut pixels, .Tag, 28, 12, pill_w - 22, .Left, theme.text, m_lbl)
+    if screen.course {
+        draw_text_raw(band, mut pixels, .Tag, 92, 12, 72, .Center, theme.focus, "COURSE")
+    }
     draw_battery(band, mut pixels, theme, 18, screen)
 
     fill_ring(band, mut pixels, 30, 62, 15, 4, theme.focus)
@@ -165,6 +232,11 @@ priv fn paint_home(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) 
         .Full | .Fault => theme.bad
     }
     draw_text_raw(band, mut pixels, .Label, 14, 86, HOME_STATUS_WIDTH, .Left, sub_color, sub_text)
+
+    if screen.today is .Some(today) {
+        paint_today(today, screen.light, theme, band, mut pixels)
+        return
+    }
 
     fill_rounded(band, mut pixels, 10, 114, 230, 176, 14, theme.card)
     let p_dot = if screen.power_w is .Some(_) { if screen.light { theme.good } else { theme.power } } else { theme.off }

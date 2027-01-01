@@ -255,7 +255,7 @@ impl verify.Model<ControlState, ControlAction> for ControlModel {
             },
             .TouchDown => {
                 let result = move_contact(mut c, now, .Down { x: 90, y: 250 }, .Home)
-                ok = result == .Tick
+                ok = result.is_none()
                 if state.touch == .Idle && was_dimmed {
                     ok = ok && !c.dimmed(now) && c.waking && c.inactive_ms(now) == 0
                 }
@@ -263,15 +263,15 @@ impl verify.Model<ControlState, ControlAction> for ControlModel {
             .TouchUp => {
                 let result = move_contact(mut c, now, .Up, .Home)
                 if state.touch == .HeldWaking || state.touch == .Cancelled || state.touch == .Idle {
-                    ok = result == .Tick
+                    ok = result.is_none()
                 }
                 if state.touch == .HeldNormal && now <= 1000 {
-                    ok = result == .Act
+                    ok = result == .Some(.Button(.Act))
                 }
             },
             .TouchInvalid => {
                 let result = move_contact(mut c, now, .Invalid, .Home)
-                ok = result == .Tick && !c.touch.held() && !c.waking
+                ok = result.is_none() && !c.touch.held() && !c.waking
             },
         }
         let dimmed = c.dimmed(now)

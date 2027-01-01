@@ -92,6 +92,8 @@ priv fn cue_label(cue: vana.course.Cue) -> str {
     }
 }
 
+pub fn on_sign(y: u16) -> bool { y >= 268 && y.to_u32() < NEWS_TOP }
+
 priv fn ride_sign(screen: Screen, theme: Theme, band: Band, mut pixels: [u16], sign: vana.course.Sign) needs { Text } {
     if band_end(band) <= 268 || band.y >= NEWS_TOP { return }
     let (label, distance, fill) = match sign {

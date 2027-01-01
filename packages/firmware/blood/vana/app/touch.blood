@@ -14,8 +14,29 @@ pub fn contact(bytes: [u8]) -> Contact {
     if x >= 240 || y >= 320 { .Invalid } else { .Down { x, y } }
 }
 
+@derive(Copy, Eq)
+priv enum Gesture { Button(vana.ride.Action), Begin(vana.ui.Start), Extend(u16), Map }
+
+priv fn ride_action(g: Gesture) -> vana.ride.Action {
+    match g { .Button(action) => action, .Begin(_) => .Act, .Extend(_) | .Map => .Tick }
+}
+
+@derive(Copy, Eq)
+priv enum Surface { Plain, Choices, Preview, Step(u16), Sign }
+
+priv fn touch_surface(app: App, now: u64) -> Surface {
+    match (app.summary().phase, app.page) {
+        (.Home, .Workout | .Course) => .Preview,
+        (.Home, _) if app.choice.is_some() => .Choices,
+        (.Recording, .Workout) if !app.training.done() => .Step(app.training.stats().steps_done),
+        (.Recording, .Main | .Detail) if app.course.sign(now).is_some() => .Sign,
+        _ => .Plain,
+    }
+}
+
 @derive(Copy)
 pub struct Touch {
+    priv surface: Surface = .Plain,
     priv held: Option<(u16, u16)> = .None,
     priv phase: vana.ride.Phase = .Home,
     priv last: Option<(u16, u16)> = .None,
@@ -29,6 +50,12 @@ pub fn Touch.new() -> Touch { Touch {} }
 pub fn Touch.held(touch: Touch) -> bool { touch.held.is_some() && !touch.cancelled }
 
 pub fn Touch.push(mut touch: Touch, now: u64, point: Contact, phase: vana.ride.Phase) -> Option<Event> {
+    let .Button(action) = push_contact(mut touch, now, point, phase, .Plain)? else { return .None }
+    .Some(.Button(action))
+}
+
+priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.ride.Phase,
+                     surface: Surface) -> Option<Gesture> {
     match point {
         .Idle => if now.saturating_sub(touch.last_down) > 250 { touch = Touch.new() },
         .Invalid => if touch.held.is_some() { touch.cancelled = true },
@@ -37,6 +64,7 @@ pub fn Touch.push(mut touch: Touch, now: u64, point: Contact, phase: vana.ride.P
             if touch.held.is_none() {
                 touch.held = .Some((x, y))
                 touch.phase = phase
+                touch.surface = surface
                 touch.since = now
             }
             touch.last = .Some((x, y))
@@ -45,7 +73,7 @@ pub fn Touch.push(mut touch: Touch, now: u64, point: Contact, phase: vana.ride.P
             let .Some((x, y)) = touch.held else { return .None }
             let .Some((end_x, end_y)) = touch.last else { return .None }
             let age = now.saturating_sub(touch.since)
-            let changed = phase != touch.phase || touch.cancelled
+            let changed = phase != touch.phase || touch.cancelled || surface != touch.surface
             touch = Touch.new()
             if changed || age > 1000 { return .None }
             let dx = std.num.max(x, end_x) - std.num.min(x, end_x)
@@ -54,6 +82,20 @@ pub fn Touch.push(mut touch: Touch, now: u64, point: Contact, phase: vana.ride.P
                 return .Some(.Button(.Move))
             }
             if dx > 16 || dy > 16 || x < 10 || x >= 230 { return .None }
+            match surface {
+                .Preview => return .None,
+                .Choices => {
+                    let choice = vana.ui.start_at(x, y)?
+                    if vana.ui.start_at(end_x, end_y) != .Some(choice) { return .None }
+                    return .Some(.Begin(choice))
+                },
+                .Step(step) if vana.ui.on_remaining(x, y) => {
+                    if !vana.ui.on_remaining(end_x, end_y) { return .None }
+                    return .Some(.Extend(step))
+                },
+                .Sign if vana.ui.on_sign(y) && vana.ui.on_sign(end_y) => return .Some(.Map),
+                _ => {},
+            }
             match phase {
                 .Home if y >= 222 && y < 288 => return .Some(.Button(.Act)),
                 .Recording => return .Some(.Button(.Move)),

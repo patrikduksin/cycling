@@ -6,8 +6,31 @@ pub enum Kept { Course, Workout }
 @derive(Copy, Eq, Show)
 pub enum LoadError { Busy, Card(vana.card.Error), Missing, Course, Workout(vana.workout.DecodeError) }
 
-/// An explicit load may replace the active plan or course only at Home.
-/// Both decoders validate the replacement before changing the current selection.
+@derive(Copy, Eq, Show)
+pub struct Preload {
+    pub course: Option<LoadError>,
+    pub workout: Option<LoadError>,
+}
+
+/// At boot, offer each valid file independently without opening a preview.
+/// None means loaded. Missing and read or decode failures stay distinct.
+pub fn App.preload(mut app: App) -> Preload needs { vana.card.Blocks } {
+    if app.summary().phase != .Home || app.page != .Main || app.training.loaded() || app.course.loaded() {
+        return .{ course: .Some(.Busy), workout: .Some(.Busy) }
+    }
+    let course = offer(mut app, .Course)
+    let workout = offer(mut app, .Workout)
+    .{ course, workout }
+}
+
+priv fn offer(mut app: App, file: Kept) -> Option<LoadError> needs { vana.card.Blocks } {
+    app.load_kept(file) catch { error => return .Some(error) }
+    app.page = .Main
+    if file == .Workout { app.choice = .Some(.Today) }
+    .None
+}
+
+/// Both decoders validate a replacement before changing the current preview.
 pub fn App.load_kept(mut app: App, file: Kept) needs { vana.card.Blocks } fails { LoadError } {
     if app.summary().phase != .Home { fail .Busy }
     let (name, limit) = match file {

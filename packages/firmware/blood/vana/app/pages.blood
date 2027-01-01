@@ -7,11 +7,22 @@ pub fn App.page(app: App) -> Page {
     match app.summary().phase { .Home | .Recording => app.page, _ => .Main }
 }
 
+priv fn skips_today(app: App) -> bool {
+    app.choice == .Some(.JustRide) && app.summary().phase != .Home
+}
+
 priv fn next_page(mut app: App) {
+    if app.summary().phase == .Home && app.choice is .Some(choice) {
+        if app.page == .Main {
+            app.choice = .Some(if choice == .Today { .JustRide } else { .Today })
+        }
+        app.page = .Main
+        return
+    }
     app.page = match app.page {
         .Main => .Detail,
         .Detail if app.course.loaded() => .Course,
-        .Detail | .Course if app.training.loaded() => .Workout,
+        .Detail | .Course if app.training.loaded() && !skips_today(app) => .Workout,
         _ => .Main,
     }
 }
@@ -24,24 +35,56 @@ pub fn App.load_course(mut app: App, bytes: [u8]) -> bool {
 
 pub fn App.load_workout(mut app: App, bytes: [u8]) fails { vana.workout.DecodeError } {
     app.training.load_bytes(bytes)?
+    app.choice = .None
     let state = app.summary()
     app.training.sync(state)
     app.page = .Workout
 }
 
 pub fn App.route(app: App) -> vana.course.View { app.course.view() }
-pub fn App.training(app: App) -> vana.workout.View { app.training.view() }
+pub fn App.training(app: App) -> vana.workout.View {
+    if skips_today(app) { return .{} }
+    app.training.view()
+}
 
-priv fn follow(mut app: App, mark: Option<vana.ride.Mark>) {
+// The Home focus becomes the rider's choice only once Start has been persisted.
+priv fn settle_choice(mut app: App, before: vana.ride.Phase, mark: Option<vana.ride.Mark>, gesture: Gesture) {
+    if gesture == .Map { app.page = .Course }
+    let .Some(focus) = app.choice else { return }
+    if mark == .Some(.Start) {
+        let choice: vana.ui.Start = match gesture {
+            .Begin(tapped) => tapped,
+            _ if app.page == .Course => .JustRide,
+            _ => focus,
+        }
+        app.choice = .Some(choice)
+        if app.page != .Course { app.page = if choice == .Today { .Workout } else { .Main } }
+    }
+    if before == .Done && app.summary().phase == .Home {
+        app.page = .Main
+        if focus == .Today {
+            app.training.clear()
+            app.choice = .None
+        } else {
+            app.choice = .Some(.Today)
+        }
+    }
+}
+
+priv fn follow(mut app: App, mark: Option<vana.ride.Mark>, gesture: Gesture) {
     if app.course.loaded() {
         if mark == .Some(.Start) { app.course.restart() }
         app.course.step(app.last_ms, app.sensors.position(app.last_ms))
     }
-    if !app.training.loaded() { return }
+    if !app.training.loaded() || skips_today(app) { return }
     if mark == .Some(.Sample) {
         let r = vana.workout.Reading { power_w: app.power(), heart_bpm: app.heart(), cadence_rpm: app.cadence() }
         app.training.sample(r)
     }
     let summary = app.summary()
     let _ = app.training.step(summary, mark)
+    // The step can end on this very pass, between the last touch report and lift.
+    if gesture is .Extend(step) && summary.phase == .Recording && app.training.stats().steps_done == step {
+        let _ = app.training.extend()
+    }
 }

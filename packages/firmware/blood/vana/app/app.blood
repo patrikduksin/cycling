@@ -63,6 +63,7 @@ pub struct App {
     priv edits: vana.preferences.Changes = vana.preferences.Changes {},
     priv light: bool = false,
     priv page: Page = .Main,
+    priv choice: Option<vana.ui.Start> = .None,
     priv controls: Controls = Controls {},
     priv sleep_since: Option<u64> = .None,
     priv switches: vana.companion.Switches,
@@ -155,9 +156,13 @@ pub fn App.utc(app: App, now: u64) -> Option<u64> {
 }
 
 pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
+    ride_action(app.dispatch(now, event))
+}
+
+priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
     match event {
         .Button(action) => {
-            if app.sleep_since.is_none() { return press_button(mut app.controls, now, action) }
+            if app.sleep_since.is_none() { return .Button(press_button(mut app.controls, now, action)) }
             wake(mut app, now)
         },
         .Contact(point) => {
@@ -167,11 +172,8 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
                 app.controls.waking = true
             }
             let phase = app.summary().phase
-            let action = move_contact(mut app.controls, now, point, phase)
-            if phase == .Home && (app.page == .Workout || app.page == .Course) && action == .Act {
-                return .Tick
-            }
-            return action
+            let surface = touch_surface(app, now)
+            return move_contact(mut app.controls, now, point, phase, surface) ?? .Button(.Tick)
         },
         .Wake | .Standby(.Wake) => wake(mut app, now),
         .Standby(.Sleep) => {
@@ -205,6 +207,7 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
             app.page = if enabled { .Course } else { .Main }
         },
         .Workout(preset) => {
+            app.choice = .None
             if preset is .Some(p) {
                 app.training.select(p)
                 let state = app.summary()
@@ -255,7 +258,7 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
         .Clock(ms) => set_clock(mut app, now, ms),
         .Tick => {},
     }
-    .Tick
+    .Button(.Tick)
 }
 
 priv fn sample_now(app: App, elevation: Elevation) -> vana.record.Sample {
@@ -275,10 +278,13 @@ priv fn sample_now(app: App, elevation: Elevation) -> vana.record.Sample {
     point
 }
 
+priv const NO_WORKOUT: vana.workout.Workout = vana.workout.Workout.new()
+
 pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     needs { Storage } fails { MediaError } {
     app.last_ms = std.num.max(now, app.last_ms)
-    let action = app.input(app.last_ms, event)
+    let gesture = app.dispatch(app.last_ms, event)
+    let action = ride_action(gesture)
     if app.journal.blocked() { fail .Uncertain }
     let phase = app.ride.summary().phase
     if action == .Move && (phase == .Recording || phase == .Home) { next_page(mut app) }
@@ -308,8 +314,14 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     }
     app.elevation = elevation
     app.ride = next
-    follow(mut app, mark)
-    app.battery.tick(app.last_ms, app.ride.summary().phase, app.training)
+    settle_choice(mut app, phase, mark, gesture)
+    follow(mut app, mark, gesture)
+    let after = app.summary().phase
+    if skips_today(app) {
+        app.battery.tick(app.last_ms, after, NO_WORKOUT)
+    } else {
+        app.battery.tick(app.last_ms, after, app.training)
+    }
     update_alerts(mut app, mark)
     recorded
 }

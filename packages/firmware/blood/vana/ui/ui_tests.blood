@@ -476,3 +476,29 @@ test "battery toasts paint in the fixed display band without heap allocation" {
         assert whole == partial
     }
 }
+
+test "Today and Just ride show their touch targets and button focus on both themes" {
+    let band: [u16; 1920] = [0; 1920]
+    for light in [false, true] {
+        let focus: Start = if light { .JustRide } else { .Today }
+        let screen = Screen {
+            ride: .{}, light, course: true, storage: .Volatile,
+            today: .Some(.{ focus, name: vana.workout.Name.from_str("VO2 MAX"),
+                minutes: .Some(32), steps: 12, bars: [16; 24] }),
+        }
+        paint_all_bands_silent_zero_alloc(screen, mut band)
+        let (frame, hits) = capture_frame(screen, 8)
+        let theme = theme_for(light)
+        assert (frame[111 * 240 + 120] == theme.focus) == (focus == .Today)
+        assert (frame[229 * 240 + 120] == theme.focus) == (focus == .JustRide)
+        assert has_text(hits.view_of(), "COURSE") && has_text(hits.view_of(), "RAM only")
+        assert has_text(hits.view_of(), "TODAY") && has_text(hits.view_of(), "32 MIN / 12 STEPS")
+        assert has_text(hits.view_of(), "VO2 MAX") && has_text(hits.view_of(), "Just ride")
+        for hit in hits {
+            if hit.value == "TODAY" || hit.value == "VO2 MAX" || hit.value == "Just ride" {
+                let target: Start = if hit.value == "Just ride" { .JustRide } else { .Today }
+                assert start_at(hit.x.to_u16(), hit.y.to_u16()) == .Some(target)
+            }
+        }
+    }
+}

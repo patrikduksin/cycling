@@ -49,7 +49,7 @@ impl verify.Model<TouchHistory, TouchStep> for TouchModel {
                 },
                 .Up => {
                     let result = move_contact(mut c, now, .Up, .Home)
-                    if interrupted && result != .Tick {
+                    if interrupted && result.is_some() {
                         broken.push(verify.FailureId.invariant("touch", .Custom("started a ride after a failed read")))
                     }
                     down = false

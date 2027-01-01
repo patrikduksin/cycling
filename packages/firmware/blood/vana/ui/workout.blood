@@ -2,7 +2,7 @@ namespace vana.ui
 
 priv fn zone_color(zone: u8, theme: Theme, light: bool) -> u16 {
     match zone {
-        0 => theme.off, 1 => theme.sub, 2 => theme.info, 3 => theme.good,
+        0 | 1 => theme.sub, 2 => theme.info, 3 => theme.good,
         4 => if light { 0xbc00 } else { theme.power }, 5 => theme.warn, 6 => theme.bad,
         _ => if light { 0x9010 } else { theme.heart },
     }
@@ -120,20 +120,22 @@ priv fn paint_workout_done(screen: Screen, t: vana.workout.View, theme: Theme, b
     else { draw_text_raw(band, mut pixels, .Tag, 10, 294, 220, .Center, theme.sub, "FREE RIDE · ACT PAUSE") }
 }
 
+pub fn on_remaining(x: u16, y: u16) -> bool { x >= 10 && x < 144 && y >= 143 && y < 199 }
+
 priv fn paint_workout_active(screen: Screen, t: vana.workout.View, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
     let (live, comp) = resolve_reading(screen, t)
     let zcol = zone_color(t.zone, theme, screen.light)
-    let hdr_col = if t.status == .Paused { theme.warn } else if screen.light { theme.text } else { zcol }
+    let hdr_col = if t.status == .Paused { theme.warn } else if screen.light || t.zone == 0 { theme.text } else { zcol }
     draw_buf(band, mut pixels, .Tag, 10, 31, 148, .Left, hdr_col, fmt_step_header(t.intensity, t.repetition, t.repeats))
-    let unit_lbl = match t.band { .Some(b) => match b.metric { .Power => "POWER W", .Heart => "HEART BPM", .Cadence => "CAD RPM" }, .None => "FREE RIDE" }
+    let unit_lbl = match t.band { .Some(b) => match b.metric { .Power => "POWER W", .Heart => "HEART BPM", .Cadence => "CAD RPM" }, .None => "POWER W" }
     draw_text_raw(band, mut pixels, .Tag, 160, 31, 70, .Right, theme.sub, unit_lbl)
     if t.band is .Some(b) {
         draw_buf(band, mut pixels, .Digits26, 10, 52, 66, .Left, theme.sub, fmt_u32(b.high.to_u32()))
         draw_buf(band, mut pixels, .Digits26, 10, 92, 66, .Left, theme.sub, fmt_u32(b.low.to_u32()))
         fill_rounded(band, mut pixels, 78, 54, 83, 114, 2, zcol)
     } else {
-        draw_text_raw(band, mut pixels, .Label, 10, 62, 72, .Left, theme.sub, "FREE")
-        draw_text_raw(band, mut pixels, .Tag, 10, 88, 72, .Left, theme.sub, "NO TARGET")
+        draw_text_raw(band, mut pixels, .Tag, 10, 59, 72, .Left, theme.sub, "HR BPM")
+        draw_buf(band, mut pixels, .Digits26, 10, 82, 72, .Left, theme.heart, fmt_opt_u16(screen.heart_bpm))
     }
     let val_col = if screen.light { theme.text } else { match t.band { .Some(b) => match b.metric { .Power => theme.power, .Heart => theme.heart, .Cadence => theme.cadence }, .None => theme.power } }
     draw_fit_buf(band, mut pixels, .Hero, .Digits40, 88, 50, 142, .Right, val_col, fmt_opt_u16(live))
@@ -154,12 +156,25 @@ priv fn paint_workout_active(screen: Screen, t: vana.workout.View, theme: Theme,
         .Metres(m) => (fmt_distance(m.to_u64() * 1000), "LEFT KM"),
         .Open(s) => (fmt_short_time(s.to_u64() * 1000), "LAP TO END"),
     }
-    draw_fit_buf(band, mut pixels, .Digits40, .Digits26, 10, 146, 134, .Left, theme.text, left_buf)
-    draw_text_raw(band, mut pixels, .Tag, 10, 183, 134, .Left, theme.sub, left_tag)
+    let running = t.status == .Running && screen.ride.phase == .Recording
+    let urgent = running && screen.countdown.is_some()
+    let ink = if urgent { theme.warn } else { theme.text }
+    draw_fit_buf(band, mut pixels, .Digits40, .Digits26, 10, 146, 134, .Left, ink, left_buf)
+    draw_text_raw(band, mut pixels, .Tag, 10, 183, 66, .Left, theme.sub, left_tag)
+    if running && !(t.left is .Open(_)) {
+        let add = if t.left is .Secs(_) { "ADD 1 MIN" } else { "ADD 500 M" }
+        draw_text_raw(band, mut pixels, .Tag, 74, 183, 70, .Right, if screen.light { theme.info } else { theme.speed }, add)
+    }
     let (pill_bg, pill_ink, pill_txt): (u16, u16, str) = if t.status == .Paused {
         (theme.warn, if screen.light { theme.on_tone } else { theme.on_fill }, "PAUSED")
     } else if t.status == .Ready { (theme.raised, theme.text, "READY") } else {
-        match comp { .Some(.In) => (theme.good, theme.on_tone, "ON TARGET"), .Some(.Under) => (theme.info, theme.on_tone, "PUSH"), .Some(.Over) => (theme.bad, theme.on_tone, "EASE"), .None => (theme.raised, theme.sub, "FREE") }
+        match comp {
+            .Some(.In) => (theme.good, theme.on_tone, "ON TARGET"),
+            .Some(.Under) => (theme.info, theme.on_tone, "PUSH"),
+            .Some(.Over) => (theme.bad, theme.on_tone, "EASE"),
+            .None if t.band.is_some() => (theme.raised, theme.sub, "NO DATA"),
+            .None => (theme.raised, theme.text, "NO TARGET"),
+        }
     }
     fill_rounded(band, mut pixels, 148, 150, 230, 172, 10, pill_bg)
     draw_text_raw(band, mut pixels, .Tag, 148, 155, 82, .Center, pill_ink, pill_txt)

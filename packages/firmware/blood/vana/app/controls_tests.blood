@@ -280,8 +280,8 @@ impl verify.Model<ControlState, ControlAction> for ControlModel {
                 if state.touch == .HeldWaking || state.touch == .Cancelled || state.touch == .Idle {
                     ok = result.is_none()
                 }
-                if state.touch == .HeldNormal && now <= 1000 {
-                    ok = result == .Some(.Button(.Act))
+                if state.touch == .HeldNormal {
+                    ok = result == (if now <= 600 { .Some(.Button(.Act)) } else { .None })
                 }
             },
             .TouchInvalid => {

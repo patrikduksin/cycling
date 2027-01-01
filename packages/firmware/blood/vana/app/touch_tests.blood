@@ -51,3 +51,31 @@ test "a repeated D000 acknowledgement is neither a tap nor an I2C error" {
         assert touch.push(380, .Up, .Home).is_none()
     }
 }
+
+test "a claimed drag cannot become a workout tap or a map hold on returning" {
+    for surface in [Surface.Step(0, false), .Ride(.Map)] {
+        let touch = Touch.new()
+        let origin = Contact.Down { x: 65, y: 170 }
+        let age: u64 = if surface == .Ride(.Map) { 1000 } else { 600 }
+        for point in [origin, .Down { x: 75, y: 170 }, .Down { x: 65, y: 186 }] {
+            assert push_contact(mut touch, 0, origin, .Recording, surface).is_none()
+            assert push_contact(mut touch, 30, point, .Recording, surface).is_none()
+            assert push_contact(mut touch, 60, origin, .Recording, surface).is_none()
+            let result = push_contact(mut touch, age, .Up, .Recording, surface)
+            if point != origin { assert result.is_none() }
+            else if surface == .Ride(.Map) { assert result == .Some(.CourseOff) }
+            else { assert result == .Some(.Extend(0)) }
+        }
+    }
+}
+
+test "vertical travel spends a ride contact and a late swipe cannot turn a page" {
+    for (y, age) in [(176u16, 100u64), (160, 1001), (175, 1000)] {
+        let touch = Touch.new()
+        let _ = push_contact(mut touch, 0, .Down { x: 160, y: 160 }, .Recording, .Ride(.Main))
+        let _ = push_contact(mut touch, 20, .Down { x: 160, y }, .Recording, .Ride(.Main))
+        let _ = push_contact(mut touch, 50, .Down { x: 40, y: 160 }, .Recording, .Ride(.Main))
+        let result = push_contact(mut touch, age, .Up, .Recording, .Ride(.Main))
+        if y == 175 { assert result == .Some(.Swipe(.Next)) } else { assert result.is_none() }
+    }
+}

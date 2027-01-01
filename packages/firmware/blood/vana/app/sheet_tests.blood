@@ -14,7 +14,7 @@ test "only a downward pull from the top opens the sheet and the same contact can
     assert app.input(40, .Contact(.Up)) == .Tick && !app.sheet_open()
     let _ = app.input(60, .Contact(.Down { x: 100, y: 4 }))
     let _ = app.input(80, .Contact(.Down { x: 160, y: 8 }))
-    assert app.input(100, .Contact(.Up)) == .Move && !app.sheet_open()
+    assert app.input(100, .Contact(.Up)) == .Tick && !app.sheet_open()
     let _ = app.input(120, .Contact(.Down { x: 100, y: 23 }))
     let _ = app.input(140, .Contact(.Down { x: 100, y: 62 }))
     assert !app.sheet_open()

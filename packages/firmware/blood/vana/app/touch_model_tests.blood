@@ -1,7 +1,7 @@
 namespace vana.app
 
 @derive(Copy, Eq, Hash)
-priv enum TouchStep { Down, Up, Failure, Timeout }
+priv enum TouchStep { Down, Slide, Up, Failure, Timeout }
 
 @derive(Copy, Eq, Hash)
 priv struct TouchHistory {
@@ -18,6 +18,7 @@ impl verify.Model<TouchHistory, TouchStep> for TouchModel {
     fn actions(_m: Self, h: TouchHistory, mut out: Vec<TouchStep>) {
         if h.count == h.steps.len() { return }
         out.push(.Down)
+        out.push(.Slide)
         out.push(.Up)
         out.push(.Failure)
         out.push(.Timeout)
@@ -33,29 +34,49 @@ impl verify.Model<TouchHistory, TouchStep> for TouchModel {
 
     fn check(m: Self, h: TouchHistory, mut broken: Vec<verify.FailureId>) {
         let c = Controls { timeout: 1000 }
+        let ride = Controls {}
+        let start: Option<u16> = .None
+        let last: u16 = 0
+        let slow = false
         let now: u64 = 0
-        let down = false
         let interrupted = false
         for step in h.steps[..h.count] {
             now += 30
             match step {
-                .Down => {
-                    down = true
-                    let _ = move_contact(mut c, now, .Down { x: 90, y: 250 }, .Home)
+                .Down | .Slide => {
+                    last = if step == .Down { 90 } else { 150 }
+                    if start.is_none() { start = .Some(last) }
+                    let point = Contact.Down { x: last, y: 250 }
+                    let _ = move_contact(mut c, now, point, .Home)
+                    if move_contact(mut ride, now, point, .Recording, .Ride(.Main)).is_some() {
+                        broken.push(verify.FailureId.invariant("touch", .Custom("changed page before lift")))
+                    }
                 },
                 .Failure => {
-                    interrupted = down
-                    if !m.miss_failure { let _ = move_contact(mut c, now, .Invalid, .Home) }
+                    interrupted = start.is_some()
+                    if !m.miss_failure {
+                        let _ = move_contact(mut c, now, .Invalid, .Home)
+                        let _ = move_contact(mut ride, now, .Invalid, .Recording, .Ride(.Main))
+                    }
                 },
                 .Up => {
                     let result = move_contact(mut c, now, .Up, .Home)
                     if interrupted && result.is_some() {
                         broken.push(verify.FailureId.invariant("touch", .Custom("started a ride after a failed read")))
                     }
-                    down = false
+                    let expected: Option<Gesture> = .None
+                    if !interrupted && !slow && start is .Some(first) && first != last {
+                        expected = .Some(.Swipe(if first > last { .Next } else { .Previous }))
+                    }
+                    if move_contact(mut ride, now, .Up, .Recording, .Ride(.Main)) != expected {
+                        broken.push(verify.FailureId.invariant("touch", .Custom("wrong ride page gesture")))
+                    }
+                    start = .None
+                    slow = false
                     interrupted = false
                 },
                 .Timeout => {
+                    slow = start.is_some()
                     now += 1000
                     if interrupted && press_button(mut c, now, .Act) != .Tick {
                         broken.push(verify.FailureId.invariant("touch", .Custom("missed dim or wake after a failed read")))
@@ -66,10 +87,10 @@ impl verify.Model<TouchHistory, TouchStep> for TouchModel {
     }
 }
 
-test "all five-step touch histories cancel a failed gesture without preventing dim and wake" {
+test "five-step touch histories page only on a clean swipe and allow dim and wake after failure" {
     let graph = verify.spec<TouchModel, TouchHistory, TouchStep>(TouchModel {}).try_explore(.{})
     graph.verdict.assert_proved()
-    assert graph.space.is_exhausted() && graph.space.states_len() == 1365
+    assert graph.space.is_exhausted() && graph.space.states_len() == 3906
     let broken = verify.spec<TouchModel, TouchHistory, TouchStep>(TouchModel { miss_failure: true }).try_explore(.{})
     let assert .Violated { id, witness: .Trace { steps, .. }, .. } = broken.verdict
     assert id.op == "touch" && steps.len() == 3

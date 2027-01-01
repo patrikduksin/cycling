@@ -44,7 +44,7 @@ test "invalid coordinates never narrow or turn into button presses" {
     assert vana.app.event("DOWN 130 260 extra").is_none()
 }
 
-test "course and workout previews have no hidden start button" {
+test "taps and swipes leave Home previews in place" {
     provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
         let app = vana.app.App.empty()
         let _ = replay(mut app, "0 COURSE DEMO\n100 DOWN 90 255\n150 UP\n200 WORKOUT VO2\n250 DOWN 90 255\n300 UP\n")?
@@ -52,7 +52,7 @@ test "course and workout previews have no hidden start button" {
         let _ = app.pass(400, .Contact(.Down { x: 90, y: 255 }))?
         let _ = app.pass(410, .Contact(.Down { x: 160, y: 255 }))?
         let _ = app.pass(420, .Contact(.Up))?
-        assert app.page() == .Main && app.summary().phase == .Home
+        assert app.page() == .Workout && app.summary().phase == .Home
     }
 }
 

@@ -1,0 +1,49 @@
+# A swipe on Home leaves Ride focused.
+0 DOWN 180 250
+50 DOWN 40 250
+80 UP
+90 SHOW
+100 ACT
+# Rain on the data page, then a short drag and a diagonal.
+120 DOWN 120 160
+150 UP
+160 SHOW
+180 DOWN 160 160
+210 DOWN 113 160
+240 UP
+250 SHOW
+260 DOWN 160 160
+290 DOWN 112 185
+320 UP
+330 SHOW
+# A failed report cancels the entire swipe, including subsequent motion.
+340 DOWN 160 160
+350 TOUCH LOSS
+360 DOWN 60 160
+380 UP
+390 SHOW
+# At both distance boundaries, turn once on lift and swipe back.
+400 DOWN 160 160
+450 DOWN 112 184
+460 SHOW
+1400 UP
+1410 SHOW
+1420 DOWN 40 150
+1450 DOWN 180 150
+1480 UP
+1490 SHOW
+1500 ACT
+1600 BACK
+1700 ACT
+1710 SHOW
+# The sheet consumes the first tap. The far corner then dismisses Done.
+1800 DOWN 120 4
+1850 DOWN 120 70
+1880 UP
+1890 SHOW
+1900 DOWN 120 250
+1940 UP
+1950 SHOW
+2000 DOWN 239 0
+2050 UP
+2060 SHOW

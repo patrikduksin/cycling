@@ -112,7 +112,8 @@ priv fn TraceIndex.list_step(mut index: TraceIndex) needs { vana.card.Blocks } f
         }
         if index.scan.done() {
             index.prior = []
-            std.sort.sort_by_key(mut index.files.view_of_mut(), { file => std.u32.MAX - file.id })
+            // STORE ids are unique. A comparison sort avoids radix buckets on the C606 stack.
+            index.files.sort_unstable_by { a, b => b.id.cmp(a.id) }
             return
         }
     }

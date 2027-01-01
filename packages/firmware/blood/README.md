@@ -218,6 +218,14 @@ models proof of that saved identity. `phone` describes the visible menu.
 Its revision stays stable on reconnect and changes when a ride is added.
 Use `AIR PHONE DROP` to test interruption. Keep raw settings images private.
 
+To exercise the browser, open a session with `PHONE START` or, after the
+station has an address, `PHONE START HOME`. Send an authenticated request
+with `AIR HTTP GET /api/activities`. Insert `GUEST` after `HTTP` to omit the
+session header. Use `SHOW` to inspect `browser`, `http_status` and any
+`lose_rides` prompt, then `PHONE STOP`. The [browser tests](tools/browser.test.js)
+drive the device parser and connection lifecycle in memory. Each process owns
+its radio and TCP peer. No host port or credentials are needed.
+
 ```sh
 bun tools/phone.js "$out/sim" scenarios/ride.trace
 bun tools/phone.js "$out/sim" scenarios/recent.trace --card @demo \

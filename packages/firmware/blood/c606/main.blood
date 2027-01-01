@@ -10,6 +10,7 @@ priv struct Device {
     settings: vana.preferences.Journal,
     ble: vana.ble.Client,
     phone: vana.app.PhoneSync,
+    browser: vana.app.Browser = vana.app.Browser.new(),
     product: Option<vana.fit.Product>,
     wifi: vana.wifi.Client,
     settings_from: vana.preferences.Status,
@@ -86,7 +87,7 @@ priv fn draw(mut device: Device, now: u64)
 
 @export("vana_run")
 pub fn run(back: u8, next: u8, act: u8) -> u32 {
-    provide { Board, Ble, Phone, Wifi, Datagram, Sdmmc } {
+    provide { Board, Ble, Phone, Wifi, Datagram, Socket, Sdmmc } {
         if Board.open_usb(vana.transfer.frame_bytes()) != 0 { return 1 }
         let block = Board.largest()
         let frame = vana.ui.WIDTH * vana.ui.HEIGHT * 2
@@ -101,13 +102,13 @@ priv fn open_link(saved: vana.companion.Saved) -> std.Box<vana.companion.Link> n
     std.Box.new(vana.companion.Link.new(uptime_us() / 1000, saved))
 }
 
-priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap) -> u32 needs { Board, Ble, Phone, Wifi, Datagram, Sdmmc } {
+priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap) -> u32 needs { Board, Ble, Phone, Wifi, Datagram, Socket, Sdmmc } {
     let packets: u32 = if slots == 0 { 0 } else { 16 }
     let verified = Board.ride() && Board.flash_writable() == 1
     provide { Panel, vana.panel.Driver, vana.app.Snapshot(capture),
               Configuration, Random, TouchPort, Card, vana.card.Emmc, Observer, Central, NimBLE, vana.phone.Buffered(packets),
               IntentLog, IntentWriter, WipeData, ReplaceTable, vana.card.EmmcTable, vana.app.Protected(verified),
-              vana.trace.Buffer(TRACE_CAPACITY, true), WifiStation, TimeServer, vana.ui.Text.Silent } {
+              vana.trace.Buffer(TRACE_CAPACITY, true), WifiStation, TimeServer, TcpServer, vana.ui.Text.Silent } {
         let (intent, wipe) = vana.app.Maintenance.open()
         let writable = verified && intent == .Clear
         let panel = vana.panel.Control.start()
@@ -161,6 +162,7 @@ priv fn prepare(mut device: Device, settings: vana.preferences.Settings, can_pai
 
 priv fn run_passes(mut device: Device, writable: bool) -> u32
     needs { Board, Phone, TouchBus, vana.app.Storage, vana.app.Slots, vana.app.Internal, vana.app.Nonce, vana.app.Maintenance,
+            vana.app.RamPower, vana.phone.TcpListener, vana.phone.Tcp,
             vana.app.Display, vana.app.Capture, vana.ui.Text, vana.harness.Frame, vana.panel.Control, vana.trace.Sink,
             vana.card.Blocks, vana.card.Write, vana.card.Access, vana.preferences.Reader, vana.preferences.Writer,
             vana.ble.Radio, vana.ble.Central, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
@@ -198,11 +200,11 @@ priv fn run_passes(mut device: Device, writable: bool) -> u32
             Board.wait(5)
             continue
         }
-        if !device.transfer.active() && !device.phone.busy() { device.app.look_ahead(now) }
+        if !device.transfer.active() && !sharing(device) { device.app.look_ahead(now) }
         device.trace.poll(mut device.app)
         let after_input = uptime_us() / 1000
-        // Let an automatic phone connection yield before testing standby eligibility.
-        if !device.app.power_locked() { pump_phone(mut device, after_input, writable) }
+        if device.browser.active() { pump_browser(mut device, after_input, writable) }
+        else if !device.app.power_locked() { pump_phone(mut device, after_input, writable) }
         settle_power(mut device, after_input, writable)
         draw(mut device, after_input)
         Board.wait(if device.transfer.active() || device.trace.saving() { 1 } else { 5 })

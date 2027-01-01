@@ -1,5 +1,11 @@
 namespace vana.phone
 
+/// Bind only to this session's interface. Stop also closes the accepted peer.
+pub service TcpListener {
+    fn listen(address: [u8; 4]) -> bool
+    fn stop()
+}
+
 /// A nonblocking listener with one peer. Zero means would block, negative
 /// means EOF or failure. close releases only the accepted peer.
 pub service Tcp {

@@ -12,11 +12,15 @@ priv struct Machine {
     wifi: vana.wifi.Client,
     ble: vana.ble.Client,
     phone: vana.app.PhoneSync,
+    browser: vana.app.Browser = vana.app.Browser.new(),
+    http_status: Option<u16> = .None,
     frames: u64 = 0,
 }
 
+priv fn sharing(m: Machine) -> bool { m.phone.busy() || m.browser.active() }
+
 priv fn occupied(m: Machine) -> bool {
-    m.ble.scanning() || m.wifi.holds_settings() || m.phone.busy() || m.link.gnss_status().active()
+    m.ble.scanning() || m.wifi.holds_settings() || sharing(m) || m.link.gnss_status().active()
 }
 
 priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
@@ -88,16 +92,29 @@ priv fn radios(mut m: Machine, mut app: vana.app.App, now: u64, injected: bool)
 
 priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, line: u64) -> bool
     needs { vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.preferences.Reader, vana.preferences.Writer,
-            Peer, AccessPoint, vana.ntp.Udp, TimePeer, PhonePeer }
+            Peer, AccessPoint, vana.ntp.Udp, TimePeer, PhonePeer, vana.phone.Peripheral, HttpPeer }
     fails { Bad } {
     let reply: vana.console.Reply = match command {
+        "PHONE" | "PHONE START" | "PHONE START HOME" | "PHONE STOP" => {
+            let available = !m.phone.busy() && app.phone_view().is_none() && !m.ble.scanning()
+                && !m.link.gnss_status().active() && !app.power_locked() && !app.format_locked()
+            let reply = m.browser.command(command, m.wifi, available)
+            if m.browser.active() { m.phone.suspend() }
+            if reply.status == "OK" || reply.status == "ACCEPTED" { return true }
+            reply
+        },
+        _ if command.starts_with("AIR HTTP ") => {
+            if !browser_request(mut m, command) { fail Bad { reason: "line $line: invalid HTTP request or no listener" } }
+            m.http_status = .None
+            return true
+        },
         "FAIL GNSS" => {
             if m.fail_gnss { fail Bad { reason: "line $line: GNSS fault already armed" } }
             m.fail_gnss = true
             return true
         },
         _ if command == "GNSS" || command.starts_with("GNSS ") => {
-            let reply = app.gnss_command(mut m.link, command, now, m.phone.busy())
+            let reply = app.gnss_command(mut m.link, command, now, sharing(m))
             if reply.status == "ACCEPTED" { return true }
             reply
         },
@@ -127,11 +144,11 @@ priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, l
             return true
         },
         _ if command.starts_with("WIFI ") => {
-            if !app.radio_ready(command, m.phone.busy(), m.wifi, m.ble) { fail Bad { reason: "line $line: radio busy" } }
+            if !app.radio_ready(command, sharing(m), m.wifi, m.ble) { fail Bad { reason: "line $line: radio busy" } }
             m.wifi.command(command, now)
         },
         _ if command.starts_with("BLE SELECT") || command.starts_with("BLE FORGET") => {
-            if m.phone.busy() { fail Bad { reason: "line $line: radio busy" } }
+            if sharing(m) { fail Bad { reason: "line $line: radio busy" } }
             let reply = app.select_ble(mut m.ble, mut m.settings, command, mut m.saved)
             if m.saved == .Some(.Saved) { m.source = .Current }
             reply
@@ -140,7 +157,7 @@ priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, l
             (command == "BLE DISCONNECT" && (m.ble.active() || m.ble.configured())) ||
             command.starts_with("BLE SENSOR ") || command == "BLE SCAN" ||
             command == "BLE STATUS" || (command == "BLE CANCEL" && m.ble.scanning()) => {
-            if !app.radio_ready(command, m.phone.busy(), m.wifi, m.ble) { fail Bad { reason: "line $line: radio busy" } }
+            if !app.radio_ready(command, sharing(m), m.wifi, m.ble) { fail Bad { reason: "line $line: radio busy" } }
             m.ble.command(command, now)
         },
         _ if command.starts_with("BLE ") && m.ble.active() => fail Bad { reason: "line $line: live sensor" },

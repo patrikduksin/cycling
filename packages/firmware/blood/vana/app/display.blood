@@ -59,6 +59,7 @@ priv fn screen_with(app: App, readout: Readout, storage: vana.ui.Storage) -> van
 }
 
 priv enum Content {
+    LoseRides(u8),
     Format(vana.ui.FormatView),
     Power(vana.ui.PowerPrompt),
     Ride, Climb, Ahead(vana.ui.Ahead), Map, Standby, Black, Phone(vana.ui.PhoneView),
@@ -78,6 +79,10 @@ pub fn App.render(mut app: App, storage: vana.ui.Storage) needs { Display, vana.
     let readout = displayed_readout(app)
     if format_view(app) is .Some(view) {
         paint(app, readout, screen_with(app, readout, storage), .Format(view))?
+        return
+    }
+    if app.losing_rides() {
+        paint(app, readout, screen_with(app, readout, storage), .LoseRides(app.unsaved()))?
         return
     }
     if app.phone.view is .Some(view) {
@@ -117,6 +122,7 @@ priv fn paint(app: App, readout: Readout, screen: vana.ui.Screen, content: Conte
         if screen.sheet.is_none() || y + 8 > vana.ui.SHEET_SOLID {
             match content {
                 .Format(view) => vana.ui.paint_format(view, screen.light, y, mut pixels),
+                .LoseRides(count) => vana.ui.paint_lose_rides(count, screen.light, y, mut pixels),
                 .Power(prompt) => vana.ui.paint_power_prompt(prompt, screen.light, y, mut pixels),
                 .Standby => vana.ui.paint_standby(screen, y, mut pixels),
                 .Black => {},

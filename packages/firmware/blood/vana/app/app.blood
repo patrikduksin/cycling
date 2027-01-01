@@ -77,6 +77,7 @@ pub struct App {
     priv deferred: Deferred = .{},
     priv menu: SensorMenu = .{},
     priv phone: PhoneMenu = .{},
+    priv clear: Option<ClearRequest> = .None,
     priv light: bool = false,
     priv display_mode: vana.preferences.DisplayMode = .Normal,
     priv schedule: std.Box<FrameSchedule>,
@@ -203,6 +204,7 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
 
 priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
     if format_input(mut app, now, event) { return .Button(.Tick) }
+    if clear_input(mut app, now, event) { return .Button(.Tick) }
     if app.power_prompt().is_some() && event is .Contact(_) | .Switch(.MoveHeld) {
         if app.rest.mode is .Warning(_) && event is .Contact(.Down { .. }) | .Switch(.MoveHeld) {
             app.controls.activity(now)

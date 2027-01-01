@@ -67,6 +67,23 @@ pub struct Sync {
 pub fn Sync.new() -> Sync { Sync {} }
 pub fn Sync.active(s: Sync) -> bool { s.stage.active() }
 
+/// USB PHONE status follows the radio. Reading a comparison cannot approve it.
+pub fn Sync.usb_link(s: Sync) -> str needs { Peripheral } {
+    match s.stage {
+        .Pairable => {
+            if Peripheral.number() is .Some(n) && n < 1000000 {
+                let padded = "${1000000 + n}"
+                return "confirming digits=${padded[1..]}"
+            }
+            "advertising"
+        },
+        .Proving if s.association is .Saved(_) => "advertising",
+        .Proving | .Approved | .Serving => "connected",
+        .Failed => "failed",
+        _ => "off",
+    }
+}
+
 pub fn Sync.mark_saved(mut s: Sync) {
     let .Some(session) = s.session else { return }
     if session.medium != .Internal { return }

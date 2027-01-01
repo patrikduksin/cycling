@@ -85,7 +85,7 @@ priv layer Random: vana.app.Nonce needs { Board } {
 }
 
 priv fn radio_free(device: Device) -> bool {
-    device.product.is_some() && !device.trace.busy() && !device.transfer.active() && !device.ble.active() && device.phone.radio_ready(device.wifi)
+    !device.browser.active() && device.product.is_some() && !device.trace.busy() && !device.transfer.active() && !device.ble.active() && device.phone.radio_ready(device.wifi)
         && !device.link.view().gnss_status().active()
 }
 

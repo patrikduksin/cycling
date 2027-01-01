@@ -45,6 +45,12 @@ priv struct Snapshot {
     phone: Option<vana.ui.PhoneView>,
     @std.Json(omit_empty)
     phone_link: Option<vana.phone.LinkStatus>,
+    @std.Json(omit_empty)
+    browser: Option<vana.app.BrowserView>,
+    @std.Json(omit_empty)
+    http_status: Option<u16>,
+    @std.Json(omit_empty)
+    lose_rides: Option<u8>,
     options: vana.app.Options,
     settings_source: vana.preferences.Status,
     @std.Json(omit_empty)
@@ -145,6 +151,8 @@ priv fn show(mut app: vana.app.App, m: Machine, now: u64, quiet: bool, profile: 
         page: vana.app.page_name(app.page()), backlight: app.brightness(),
         standby: app.standby(), sheet: app.sheet_open(), options: app.options(), settings_source: m.source, save: m.saved,
         sensors: sensor_panel(app), phone: app.phone_view(), phone_link: m.phone.report(),
+        browser: if m.browser.active() || m.browser.view().closed.is_some() { .Some(m.browser.view()) } else { .None },
+        http_status: m.http_status, lose_rides: if app.losing_rides() { .Some(app.unsaved()) } else { .None },
         wifi: m.wifi.status(), ble_sensor: m.ble.sensor_state(),
         ble_battery_percent: m.ble.battery_percent(), sound: m.link.sound.snapshot(),
         gnss: m.link.gnss_status(),
@@ -195,6 +203,7 @@ priv fn advance(mut app: vana.app.App, now: u64, event: vana.app.Event, injectio
 priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
     needs { vana.trace.Sink, vana.preferences.Reader, vana.preferences.Writer, vana.app.Nonce, vana.app.Storage, vana.app.Slots, vana.app.Internal,
             vana.card.Blocks, vana.card.Write, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
+            vana.app.RamPower, vana.phone.TcpListener, vana.phone.Tcp, HttpPeer,
             vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ntp.Udp } {
     if app.format_locked() {
         m.phone.suspend()
@@ -202,7 +211,8 @@ priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
         return
     }
     if app.manage_sensors(mut m.link, now, m.ble.observation()) { app.request_redraw() }
-    if !app.power_locked() { pairing(mut m, mut app, now) }
+    if m.browser.active() { browser_step(mut m, mut app, now) }
+    else if !app.power_locked() { pairing(mut m, mut app, now) }
     let dark = app.brightness() == 0
     app.service_power(mut m.link, mut m.wifi, mut m.ble, mut m.phone, now,
         .{ central: true, drained: true, dark, panel_ok: true })
@@ -223,7 +233,8 @@ priv fn ticks(mut app: vana.app.App, mut m: Machine, mut now: u64, through: u64,
     needs { vana.app.Maintenance, Media, AccessPoint, Peer, PhonePeer,
             vana.trace.Sink, vana.app.Storage, vana.card.Blocks, vana.card.Write, vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central, vana.ntp.Udp,
             vana.preferences.Reader, vana.preferences.Writer, vana.app.Nonce, vana.app.Slots, vana.app.Internal,
-            vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel } fails { vana.app.MediaError } {
+            vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
+            vana.app.RamPower, vana.phone.TcpListener, vana.phone.Tcp, HttpPeer } fails { vana.app.MediaError } {
     while through - now >= 10 {
         now += 10
         if app.formatting() {
@@ -241,7 +252,7 @@ priv fn ticks(mut app: vana.app.App, mut m: Machine, mut now: u64, through: u64,
         radios(mut m, mut app, now, injected)?
         let _ = pump(mut m, mut app, now)
         advance(mut app, now, .Tick, injected)?
-        if !app.format_locked() && !m.phone.busy() { app.look_ahead(now) }
+        if !app.format_locked() && !sharing(m) { app.look_ahead(now) }
         settle(mut m, mut app, now)
     }
 }
@@ -276,14 +287,15 @@ priv fn replay_image(mut app: vana.app.App, text: str, quiet: bool, configured: 
     needs { vana.trace.Sink, std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write,
             Nor, vana.app.Internal, vana.app.Maintenance, Config, vana.preferences.Reader, vana.preferences.Writer, AccessPoint, vana.wifi.Radio, vana.wifi.Access }
     fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
-    provide { SensorLab, TimeLab, PhoneLab, vana.phone.Buffered(16) } { run_trace(mut app, text, quiet, configured)? }
+    provide { SensorLab, TimeLab, PhoneLab, BrowserLab, ResetSlots, vana.phone.Buffered(16) } { run_trace(mut app, text, quiet, configured)? }
 }
 
 priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: bool) -> (Capture, Machine, u64)
     needs { vana.trace.Sink, std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write,
             Nor, vana.app.Internal, vana.app.Maintenance, Config, vana.preferences.Reader, vana.preferences.Writer, Peer, AccessPoint, vana.ble.Radio, vana.ble.Central,
             vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, TimePeer, PhonePeer, vana.app.Nonce,
-            vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel }
+            vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
+            vana.app.RamPower, vana.phone.TcpListener, vana.phone.Tcp, HttpPeer }
     fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
     let injected = false
     let now: u64 = 0
@@ -319,7 +331,7 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
         ticks(mut app, mut m, mut now, through, injected)?
         now = at
         if command == "FORMAT" || command.starts_with("FORMAT ") {
-            let reply = app.format_command(command, m.phone.busy() || app.tracing())
+            let reply = app.format_command(command, sharing(m) || app.tracing())
             if reply.status != "OK" && reply.status != "ACCEPTED" {
                 fail Bad { reason: "line $number: FORMAT: ${reply.status}" }
             }
@@ -376,6 +388,7 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
             app = vana.app.App.mount(at, intent)?
             if ride { ride_boot(mut app, move wipe)? }
             if cut && !Config.fired() { fail Bad { reason: "line $number: unused settings fault before BOOT" } }
+            HttpPeer.reset()
             m = boot(mut app, at, configured)
             cut = false
             injected = false

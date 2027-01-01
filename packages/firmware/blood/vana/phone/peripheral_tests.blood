@@ -1,5 +1,20 @@
 namespace vana.phone
 
+test "reading USB phone status neither accepts nor changes a local comparison" {
+    provide { Adapter(.Idle, "") } {
+        let s = Sync { stage: .Pairable, local: true }
+        assert s.usb_link() == "confirming digits=001234"
+        assert Listener.attempts() == 0
+        Listener.challenge(.None, .None)
+        assert s.usb_link() == "advertising"
+        assert Listener.attempts() == 0
+        let reconnect = Sync { stage: .Proving, association: .Saved(test_bond()) }
+        assert reconnect.usb_link() == "advertising"
+        reconnect.stage = .Approved
+        assert reconnect.usb_link() == "connected"
+    }
+}
+
 priv service Listener {
     fn advertised() -> Option<Association>
     fn report(proof: Proof)

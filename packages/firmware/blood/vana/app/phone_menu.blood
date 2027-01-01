@@ -107,9 +107,8 @@ priv fn bulk(offer: StoredRides) -> (u32, u32) {
 }
 
 @inline(never)
-priv fn offer_stored(mut link: PhoneSync, now: u64, choice: vana.phone.Selection, local: bool,
-                        move association: vana.phone.Association = .Temporary)
-    -> vana.phone.StartResult needs { vana.card.Blocks, Internal, Nonce } fails { CardOffer } {
+priv fn stored_rides(choice: vana.phone.Selection) -> StoredRides
+    needs { vana.card.Blocks } fails { CardOffer } {
     let internal = if choice is .Library(used, _) { used } else { 0u32 }
     let card: Option<vana.card.Catalog> = match try vana.card.inspect() {
         .Ok(catalog) => {
@@ -119,7 +118,15 @@ priv fn offer_stored(mut link: PhoneSync, now: u64, choice: vana.phone.Selection
         .Err(_) if internal > 0 => .None,
         .Err(e) => fail .Card(e),
     }
-    let offer = StoredRides { card: move card, internal }
+    StoredRides { card: move card, internal }
+}
+
+@inline(never)
+priv fn offer_stored(mut link: PhoneSync, now: u64, choice: vana.phone.Selection, local: bool,
+                        move association: vana.phone.Association = .Temporary)
+    -> vana.phone.StartResult needs { vana.card.Blocks, Internal, Nonce } fails { CardOffer } {
+    let offer = stored_rides(choice)?
+    let internal = offer.internal
     let (slots, _) = bulk(offer)
     if slots == 0 && internal == 0 && (try vana.card.file_directory()).is_err() { return .Empty }
     let revision = if local { revision_for(mut link.revision, slots, internal) } else { Nonce.random() }

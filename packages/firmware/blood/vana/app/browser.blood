@@ -1,0 +1,190 @@
+namespace vana.app
+
+priv const WEB_IDLE: u64 = 10 * 60 * 1000
+
+@derive(Copy, Eq, std.Json)
+pub enum NetworkMode { AccessPoint, Home }
+
+@derive(Copy, Eq, std.Json)
+pub enum Closed { Rider, Idle, Ride, Radio, Offline }
+
+@derive(Copy)
+priv enum Wanted { Start(NetworkMode), Stop }
+
+/// Only the USB status command returns the session secrets.
+@derive(Copy, std.Json)
+pub struct BrowserView {
+    pub mode: Option<NetworkMode> = .None,
+    pub closed: Option<Closed> = .None,
+    pub listening: bool = false,
+    pub requests: u32 = 0,
+    pub downloads: u32 = 0,
+}
+
+pub struct Browser {
+    priv wanted: Option<Wanted> = .None,
+    priv server: Option<Box<Web>> = .None,
+    priv closing: Option<u64> = .None,
+    priv report: BrowserView = .{},
+}
+
+priv struct Web {
+    mode: NetworkMode,
+    login: std.Redacted<Login>,
+    ap: Option<u64> = .None,
+    bound: Option<[u8; 4]> = .None,
+    last: u64,
+    http: vana.phone.Http,
+    offer: Option<StoredRides>,
+}
+
+priv struct Login {
+    ssid: [u8; 9] = [0; 9],
+    password: [u8; 12] = [0; 12],
+    token: [u8; 16] = [0; 16],
+}
+
+priv fn random_text(mut out: [u8], alphabet: str) needs { Nonce } {
+    let word = 0u32
+    for i in 0..out.len() {
+        if i % 4 == 0 { word = Nonce.random() }
+        out[i] = alphabet.byte((word & 255).to_u64() % alphabet.len())
+        word = word >> 8
+    }
+}
+
+priv fn credentials() -> Login needs { Nonce } {
+    let login = Login {}
+    let _ = std.slice.copy_bytes(mut login.ssid, b"VANA-")
+    random_text(mut login.ssid[5..], "0123456789ABCDEF")
+    random_text(mut login.password, "ABCDEFGHJKMNPQRSTUVWXYZ23456789")
+    random_text(mut login.token, "0123456789abcdef")
+    login
+}
+
+pub fn Browser.new() -> Browser { .{} }
+pub fn Browser.view(b: Browser) -> BrowserView { b.report }
+pub fn Browser.active(b: Browser) -> bool { b.wanted.is_some() || b.server.is_some() || b.closing.is_some() }
+
+priv fn reason(closed: Option<Closed>) -> str {
+    match closed {
+        .Some(.Rider) => "rider", .Some(.Idle) => "idle", .Some(.Ride) => "ride",
+        .Some(.Radio) => "radio", .Some(.Offline) => "offline", .None => "none",
+    }
+}
+
+priv fn web_status(b: Browser, state: vana.wifi.ApState) -> str {
+    let .Some(boxed) = b.server else { return "state=closed reason=${reason(b.report.closed)}" }
+    let server = boxed.view_of()
+    let login = server[0].login.expose()
+    let mode = if server[0].mode == .Home { "home" } else { "access_point" }
+    let ssid = std.text.from_utf8_slice(login.ssid) ?? ""
+    let password = std.text.from_utf8_slice(login.password) ?? ""
+    let token = std.text.from_utf8_slice(login.token) ?? ""
+    let url = if server[0].bound is .Some(ip) {
+        "http://${ip[0]}.${ip[1]}.${ip[2]}.${ip[3]}/?t=$token"
+    } else { "pending" }
+    let ap = match state {
+        .Off => "off", .Starting => "starting", .Up => "up", .Stopping => "stopping", .Failed => "failed",
+    }
+    "state=open mode=$mode ssid=$ssid password=$password url=$url ap=$ap requests=${b.report.requests} downloads=${b.report.downloads}"
+}
+
+pub fn Browser.command(mut b: Browser, text: str, wifi: vana.wifi.Client, available: bool) -> vana.console.Reply {
+    let op: Option<Wanted> = match text {
+        "PHONE" => .None,
+        "PHONE START" => .Some(.Start(.AccessPoint)),
+        "PHONE START HOME" => .Some(.Start(.Home)),
+        "PHONE STOP" => .Some(.Stop),
+        _ => return .{ status: "INVALID", data: "" },
+    }
+    if op is .Some(.Start(_)) && !available { return .{ status: "BUSY", data: "" } }
+    if op.is_some() { b.wanted = op }
+    .{ status: if op.is_some() { "ACCEPTED" } else { "OK" }, data: web_status(b, wifi.ap_state()) }
+}
+
+priv fn Browser.end(mut b: Browser, why: Closed) needs { vana.phone.TcpListener } {
+    if b.server.take() is .Some(boxed) {
+        vana.phone.TcpListener.stop()
+        b.closing = boxed.view_of()[0].ap
+    }
+    b.report = BrowserView { closed: .Some(why) }
+}
+
+priv fn bind_web(mut w: Web, mut wifi: vana.wifi.Client, now: u64)
+    needs { vana.phone.TcpListener, vana.wifi.Radio, vana.wifi.Access } fails { Closed } {
+    let address: Option<[u8; 4]> = match w.mode {
+        .Home => .Some(wifi.station_ipv4() ?? fail .Offline),
+        .AccessPoint => {
+            if w.ap.is_none() {
+                let key = w.login.expose()
+                w.ap = wifi.start_ap(now, key.ssid, key.password)
+            }
+            let .Some(id) = w.ap else { return }
+            if wifi.ap_state() == .Failed { fail .Radio }
+            wifi.ap_ipv4(id)
+        },
+    }
+    if address == w.bound { return }
+    if w.bound.is_some() { fail .Offline }
+    if address is .Some(ip) && !vana.phone.TcpListener.listen(ip) { fail .Radio }
+    w.bound = address
+}
+
+priv fn web_allowed(app: App) -> bool {
+    offerable(app, true) && app.phone.view.is_none() && !app.locked && !app.journal.blocked()
+}
+
+@inline(never)
+pub fn Browser.poll(mut b: Browser, mut app: App, now: u64, product: vana.fit.Product,
+                    mut wifi: vana.wifi.Client, mut settings: vana.preferences.Journal, writable: bool,
+                    trace: vana.phone.TraceSource) -> Option<vana.preferences.Save>
+    needs { vana.phone.TcpListener, vana.phone.Tcp, Slots, Internal, Storage, RamPower, Nonce,
+            vana.card.Blocks, vana.card.Write, vana.wifi.Radio, vana.wifi.Access,
+            vana.preferences.Reader, vana.preferences.Writer } {
+    if b.closing is .Some(id) {
+        if wifi.ap_state() != .Off {
+            let _ = wifi.stop_ap(now, id)
+            if wifi.ap_state() != .Off { return .None }
+        }
+        b.closing = .None
+    }
+    match b.wanted.take() {
+        .Some(.Start(mode)) if b.server.is_none() => {
+            if !web_allowed(app) { b.end(.Ride); return .None }
+            let .Some(web) = web_open(app, mode, now) else { b.end(.Offline); return .None }
+            b.server = .Some(move web)
+            b.report = BrowserView { mode: .Some(mode) }
+        },
+        .Some(.Stop) if b.server.is_some() => b.end(.Rider),
+        _ => {},
+    }
+    let .Some(owner) = b.server.take() else {
+        if app.clear.take().is_some() { app.request_redraw() }
+        return .None
+    }
+    apply_clear(mut app)
+    let web = owner.view_of_mut()
+    let saved: Option<vana.preferences.Save> = .None
+    let close: Option<Closed> = if !web_allowed(app) { .Some(Closed.Ride) }
+        else if now.saturating_sub(web[0].last) > WEB_IDLE { .Some(Closed.Idle) }
+        else if (try bind_web(mut web[0], mut wifi, now)) is .Err(why) { .Some(why) }
+        else if web[0].bound.is_some() {
+            b.report.listening = true
+            let event = serve_web(mut web[0], mut app, now, product, mut wifi, mut settings,
+                                  writable, mut saved, trace)
+            if event.request {
+                web[0].last = now
+                b.report.requests = b.report.requests.saturating_add(1)
+            }
+            if event.download { b.report.downloads = b.report.downloads.saturating_add(1) }
+            if event.clock is .Some(ms) { set_clock(mut app, now, ms) }
+            if event.close { .Some(Closed.Rider) } else { .None }
+        } else { .None }
+    b.server = .Some(move owner)
+    if close is .Some(why) {
+        b.end(why)
+        if app.clear.take().is_some() { app.request_redraw() }
+    }
+    saved
+}

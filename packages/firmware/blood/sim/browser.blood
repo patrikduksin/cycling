@@ -1,0 +1,97 @@
+namespace sim
+
+priv service HttpPeer {
+    fn request(text: str) -> bool
+    fn result() -> Option<u16>
+    fn reset()
+}
+
+priv struct Request {
+    listening: bool = false,
+    accepted: bool = false,
+    head: str = "",
+    status: Option<u16> = .None,
+}
+
+/// Exercise the same parser and byte stream as the device without opening
+/// a host socket. Only the HTTP status leaves the simulated connection.
+priv layer BrowserLab: HttpPeer, vana.phone.TcpListener, vana.phone.Tcp {
+    let peer: std.sync.Mutex<Request> = std.sync.Mutex.new(Request {})
+
+    fn reset() { peer.with { mut p => p = Request {} } }
+    fn listen(_ip: [u8; 4]) -> bool {
+        peer.with { mut p => p = Request { listening: true } }
+        true
+    }
+    fn stop() { peer.with { mut p => p = Request { status: p.status } } }
+    fn request(text: str) -> bool {
+        peer.with { mut p =>
+            if !p.listening || p.accepted || !p.head.is_empty() || text.len() > 1024 { return false }
+            p.head = text.clone()
+            p.status = .None
+            true
+        }
+    }
+    fn result() -> Option<u16> { peer.with { mut p => p.status } }
+    fn accept() -> bool {
+        peer.with { mut p =>
+            if !p.listening || p.head.is_empty() || p.accepted { return false }
+            p.accepted = true
+            true
+        }
+    }
+    fn read(mut bytes: [u8]) -> i32 {
+        peer.with { mut p =>
+            if !p.accepted { return -1 }
+            let n = std.num.min(bytes.len(), p.head.len())
+            for i in 0..n { bytes[i] = p.head.byte(i) }
+            p.head = p.head[n..].clone()
+            n.to_i32()
+        }
+    }
+    fn write(bytes: [u8]) -> i32 {
+        peer.with { mut p =>
+            if !p.accepted { return -1 }
+            if p.status.is_none() {
+                if bytes.len() < 12 || !std.bytes.starts_with(bytes, b"HTTP/1.1 ") { return -1 }
+                let code = 0u16
+                for c in bytes[9..12] {
+                    if c < 48 || c > 57 { return -1 }
+                    code = 10 * code + (c - 48).to_u16()
+                }
+                p.status = .Some(code)
+            }
+            bytes.len().to_i32()
+        }
+    }
+    fn close() { peer.with { mut p => p = Request { listening: p.listening, status: p.status } } }
+}
+
+priv layer ResetSlots: vana.app.RamPower needs { Media } {
+    fn reset() { Media.power_cut() }
+}
+
+priv fn browser_request(mut m: Machine, text: str) -> bool needs { HttpPeer } {
+    let line = std.text.strip_prefix(text, "AIR HTTP ") ?? return false
+    let guest = line.starts_with("GUEST ")
+    let request = if guest { line[6..].clone() } else { line.clone() }
+    let parts = std.text.split_once(request, " ") ?? return false
+    if !parts.after.starts_with("/") || parts.after.contains(" ") { return false }
+    let report = m.browser.command("PHONE", m.wifi, true)
+    let query = std.text.split_once(report.data, "?t=") ?? return false
+    let token = std.text.split_once(query.after, " ") ?? return false
+    let auth = if guest { "" } else { "X-Session: ${token.before}\r\n" }
+    HttpPeer.request("$request HTTP/1.1\r\n${auth}\r\n")
+}
+
+priv fn browser_step(mut m: Machine, mut app: vana.app.App, now: u64)
+    needs { vana.app.Nonce, vana.app.Storage, vana.app.Slots, vana.app.Internal, vana.app.RamPower,
+            vana.card.Blocks, vana.card.Write, vana.phone.Tcp, vana.phone.TcpListener, HttpPeer, vana.wifi.Radio,
+            vana.wifi.Access, vana.preferences.Reader, vana.preferences.Writer } {
+    if m.browser.poll(mut app, now, .{ name: "VANA C606", fit_id: 606 }, mut m.wifi, mut m.settings,
+                      true, .Off) is .Some(saved) {
+        if saved == .Saved { m.source = .Current }
+        m.saved = .Some(saved)
+    }
+    m.http_status = HttpPeer.result()
+}

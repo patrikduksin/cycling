@@ -4,7 +4,7 @@ priv fn ble_command(mut device: Device, text: str, now: u64) -> vana.console.Rep
     needs { Board, vana.ble.Radio, vana.preferences.Reader, vana.preferences.Writer } {
     if text.starts_with("BLE SELECT") || text.starts_with("BLE FORGET") {
         if Board.flash_writable() != 1 { return .{ status: "READONLY", data: "settings locked" } }
-        if device.transfer.active() || device.phone.busy() { return .{ status: "BUSY", data: "radio unavailable" } }
+        if device.transfer.active() || sharing(device) { return .{ status: "BUSY", data: "radio unavailable" } }
         let reply = device.app.select_ble(mut device.ble, mut device.settings, text, mut device.last_save)
         if device.last_save == .Some(.Saved) { device.settings_from = .Current }
         return reply
@@ -12,7 +12,7 @@ priv fn ble_command(mut device: Device, text: str, now: u64) -> vana.console.Rep
     if (text.starts_with("BLE SENSOR ") || text == "BLE CONNECT" || text == "BLE RECONNECT") && !Board.sensors() {
         return .{ status: "UNAVAILABLE", data: "use --ride --sensors" }
     }
-    if !device.app.radio_ready(text, device.phone.busy(), device.wifi, device.ble) {
+    if !device.app.radio_ready(text, sharing(device), device.wifi, device.ble) {
         return .{ status: "BUSY", data: "radio unavailable" }
     }
     device.ble.command(text, now)

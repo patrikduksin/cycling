@@ -1,0 +1,69 @@
+namespace vana.app
+
+/// A DELETE is bound to the exact volatile journal whose listing was sent.
+/// The rider can decline without losing a single slot or saved receipt.
+@derive(Copy)
+priv struct ClearRequest {
+    bound: u32,
+    result: vana.phone.Clear,
+    drawn: bool = false,
+}
+
+pub fn App.losing_rides(app: App) -> bool {
+    app.clear is .Some(request) && request.result == .Asking
+}
+
+priv fn clear_input(mut app: App, now: u64, event: Event) -> bool {
+    let .Some(request) = app.clear else { return false }
+    if !(event is .Switch(_) | .Contact(_) | .Button(_)) { return false }
+    if request.result == .Clearing { return true }
+    if request.result != .Asking { return false }
+    if !request.drawn { return true }
+    match answer_input(mut app.controls, now, event) {
+        .Act => request.result = .Clearing,
+        .Back => request.result = .Kept,
+        _ => return true,
+    }
+    app.clear = .Some(request)
+    app.request_redraw()
+    true
+}
+
+priv fn volatile_bound(app: App, bound: u32) -> bool {
+    !app.on_card() && !app.on_internal() && app.used() == bound && app.journal.writer.reserve() == 0
+        && web_allowed(app) && app.intent() == .Clear
+}
+
+priv fn clear_rides(mut app: App, op: vana.phone.ClearOp) -> vana.phone.Clear {
+    if op is .Request(bound, _) {
+        if app.clear.is_some() || app.sensor_view().is_some() || app.controls.touch.held() { return .Busy }
+        if !volatile_bound(app, bound) { return .State }
+        let result: vana.phone.Clear = if app.holds_unsynced() { .Asking } else { .Clearing }
+        app.clear = .Some(ClearRequest { bound, result })
+        app.controls.sheet = false
+        app.controls.activity(app.last_ms)
+        app.request_redraw()
+        return result
+    }
+    let .Some(request) = app.clear else { return .State }
+    if !(request.result is .Asking | .Clearing) { app.clear = .None }
+    request.result
+}
+
+priv fn apply_clear(mut app: App) needs { RamPower } {
+    let .Some(request) = app.clear else { return }
+    if request.result != .Clearing { return }
+    if volatile_bound(app, request.bound) {
+        RamPower.reset()
+        let journal = Journal.empty()
+        journal.startup = app.journal.startup
+        journal.nor = app.journal.nor
+        app.journal = move journal
+        app.fault = .None
+        app.ride = vana.ride.Ride.new()
+        app.page = .Main
+        request.result = .Cleared
+    } else { request.result = .Failed }
+    app.clear = .Some(request)
+    app.request_redraw()
+}

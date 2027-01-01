@@ -84,7 +84,10 @@ Only a healthy idle recorder can start a power transition. Return to Home
 and finish active transfers, pairing, scans and GNSS control first. The
 device drains accepted work, closes the radios and GNSS stream and stops
 sound before sleeping or requesting power off. Check `ready=true` after
-a timer wake. Fresh motion, pressure and GPS traffic must return.
+a timer wake. Use a fresh `cargo dev terminal 'POWER STATUS'` after
+wake. An open USB session can stop answering during light sleep. Verify
+the same sequence, `PowerState.Completed` and `ready=true`. Fresh motion,
+pressure and GPS traffic must return.
 A shutdown request that cannot be confirmed stays uncertain without
 a second attempt. Holding physical Back for
 ten seconds restarts even during a transfer. Release, a one-second gap
@@ -317,6 +320,22 @@ Bench needs manual connection. Ride builds can switch to another saved peer
 after silence without reordering. Acknowledgements must match the profile,
 low byte of the number, transmission type and any high byte the bridge
 supplies. Losing the channel clears its readings.
+
+## Open a browser session
+
+At Home or Done, send `PHONE START` to start the bike's Wi-Fi access point.
+Alternatively, wait for `WIFI STATUS` to show an address on a trusted network
+and send `PHONE START HOME`. Read `PHONE` for the current state and URL.
+On the access point, join the reported network first. A pending URL means
+the address is still being assigned. Keep the password, link and pairing
+details private. The page uses plain HTTP on the selected interface.
+
+The access point serves one connection at a time. `PHONE STOP`, starting
+a ride or ten minutes without requests closes the session. Losing the
+station address closes a home session. The page can clear a listed RAM
+journal. If rides are unsaved, wait for the confirmation on the bike.
+Back keeps the rides. Durable rides on the card or internal flash cannot
+be cleared through the page.
 
 ## Check a companion sync on the bench
 

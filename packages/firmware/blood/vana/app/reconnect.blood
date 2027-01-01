@@ -47,6 +47,14 @@ pub fn PhoneSync.report(link: PhoneSync) -> Option<vana.phone.LinkStatus> {
     link.sync.report(link.listener == .Running)
 }
 
+pub fn PhoneSync.usb_bond(link: PhoneSync, central: bool, source: vana.preferences.Status) -> str
+    needs { vana.phone.Peripheral } {
+    let paired = if link.paired() { "yes" } else { "none" }
+    let state = if central { "unsupported" } else { link.sync.usb_link() }
+    let foreign = if source is .Foreign | .ForeignApp { " settings=foreign" } else { "" }
+    " paired=$paired link=$state$foreign"
+}
+
 pub fn PhoneSync.due(link: PhoneSync, app: App, now: u64) -> bool {
     link.active() || app.phone.view.is_some() ||
         (app.phone.enabled && link.known.is_some() && link.listener.due(now) && offerable(app, true))

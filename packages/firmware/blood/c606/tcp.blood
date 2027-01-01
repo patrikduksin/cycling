@@ -8,11 +8,6 @@ priv extern service Socket {
     fn close(fd: i32) = "board_tcp_close"
 }
 
-priv service Listener {
-    fn listen(address: [u8; 4]) -> bool
-    fn stop()
-}
-
 priv fn release_socket(fd: std.cell.Cell<i32>) needs { Socket } {
     if fd.get() >= 0 {
         Socket.close(fd.get())
@@ -20,7 +15,7 @@ priv fn release_socket(fd: std.cell.Cell<i32>) needs { Socket } {
     }
 }
 
-priv layer TcpServer: vana.phone.Tcp, Listener needs { Socket } {
+priv layer TcpServer: vana.phone.Tcp, vana.phone.TcpListener needs { Socket } {
     let listener: std.cell.Cell<i32> = std.cell.Cell.new(-1)
     let peer: std.cell.Cell<i32> = std.cell.Cell.new(-1)
 

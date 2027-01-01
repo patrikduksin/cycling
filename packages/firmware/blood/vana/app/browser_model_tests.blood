@@ -1,0 +1,87 @@
+namespace vana.app
+
+@derive(Copy, Eq, Hash)
+priv enum ClearStep { Frame, Act, Back, Drift, Commit }
+
+@derive(Copy, Eq, Hash)
+priv struct ClearHistory {
+    input: [ClearStep; 4] = [.Frame; 4],
+    len: u64 = 0,
+}
+
+@derive(Copy)
+priv struct ClearModel { trust_unseen: bool = false }
+
+impl verify.Model<ClearHistory, ClearStep> for ClearModel {
+    fn init(_m: Self, mut out: Vec<ClearHistory>) { out.push(.{}) }
+    fn actions(_m: Self, h: ClearHistory, mut out: Vec<ClearStep>) {
+        if h.len == h.input.len() { return }
+        out.push(.Frame)
+        out.push(.Act)
+        out.push(.Back)
+        out.push(.Drift)
+        out.push(.Commit)
+    }
+
+    fn step(_m: Self, h: ClearHistory, input: ClearStep) -> Option<ClearHistory> {
+        let next = h
+        next.input[h.len] = input
+        next.len += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: ClearHistory, mut broken: Vec<verify.FailureId>) {
+        provide { Ram(16), Storage.Ram } {
+            if !(clear_matches(h, m.trust_unseen) ?? false) {
+                broken.push(verify.FailureId.invariant("clear", .Custom("changed an unapproved journal")))
+            }
+        }
+    }
+}
+
+priv fn clear_matches(h: ClearHistory, trust_unseen: bool) -> bool
+    needs { Storage, RamPower } fails { MediaError } {
+    let app = App.empty()
+    close_volatile(mut app, 0)?
+    let slots = app.used()
+    if clear_rides(mut app, .Request(slots, true)) != .Asking { return false }
+    let shown = false
+    let agreed: Option<bool> = .None
+    let current = true
+    if trust_unseen { app.frame_drawn(800) }
+    for i in 0..h.len {
+        let now = 1000 + 300 * i
+        let input = h.input[i]
+        match input {
+            .Frame => { app.frame_drawn(now); shown = true },
+            .Act | .Back => {
+                if shown && agreed.is_none() { agreed = .Some(input == .Act) }
+                let _ = clear_input(mut app, now, .Button(if input == .Act { .Act } else { .Back }))
+            },
+            .Drift => {
+                if app.clear is .Some(request) {
+                    app.clear = .Some(ClearRequest { bound: slots + 1, result: request.result, drawn: request.drawn })
+                }
+                current = false
+            },
+            .Commit => {
+                apply_clear(mut app)
+                if agreed == .Some(true) {
+                    return if current { app.used() == 0 && app.rides() == 0 }
+                        else { app.used() == slots && app.rides() == 1 }
+                }
+            },
+        }
+        if app.used() != slots || app.rides() != 1 { return false }
+    }
+    true
+}
+
+test "only a drawn and accepted browser prompt can clear its volatile journal" {
+    let model = verify.spec<ClearModel, ClearHistory, ClearStep>(ClearModel {}).try_explore(.{})
+    model.verdict.assert_proved()
+    assert model.space.is_exhausted() && model.space.states_len() == 781
+    let bad = verify.spec<ClearModel, ClearHistory, ClearStep>(ClearModel { trust_unseen: true }).try_explore(.{})
+    verify.breaks("answering before the prompt is visible", bad.verdict,
+        op: .Some("clear"), kind: .Some(.Custom("changed an unapproved journal"))).assert_caught()
+}

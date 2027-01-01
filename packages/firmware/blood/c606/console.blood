@@ -8,7 +8,7 @@ priv fn trace_command(mut device: Device, now: u64, text: str) -> vana.console.R
     let start = text == "TRACE START"
     let access: vana.app.TraceAccess = if !Board.ride() || device.app.intent() != .Clear || !vana.card.Access.writable() {
         .ReadOnly
-    } else if device.phone.busy() || device.app.phone_view().is_some() || device.transfer.active() {
+    } else if sharing(device) || device.app.phone_view().is_some() || device.transfer.active() {
         .Busy
     } else if start && Board.largest().to_u64() < TRACE_CAPACITY + 128 * 1024 {
         .NoMemory
@@ -144,7 +144,7 @@ priv fn storage_command(mut device: Device, now: u64, text: str) -> vana.console
     needs { Board, vana.app.Internal, vana.app.Slots, vana.card.Blocks, vana.card.Write, vana.card.Access } {
     match text {
         "VOLUME TRANSFER" if device.link.view().gnss_status().active() => .{ status: "BUSY", data: "GNSS transition" },
-        "VOLUME TRANSFER" if device.phone.busy() || device.app.phone_view().is_some() =>
+        "VOLUME TRANSFER" if sharing(device) || device.app.phone_view().is_some() =>
             .{ status: "BUSY", data: "phone active" },
         "EXPORT BULK INFO" | "VOLUME STATUS" | "VOLUME TRANSFER" => {
             let phase = device.app.summary().phase
@@ -175,11 +175,11 @@ priv fn storage_command(mut device: Device, now: u64, text: str) -> vana.console
         },
         "WORKOUT" | "WORKOUT STATUS" => .{ data: device.app.workout_status() },
         _ if text.starts_with("WORKOUT HISTORY ") => {
-            if device.phone.busy() { return .{ status: "BUSY", data: "phone active" } }
+            if sharing(device) { return .{ status: "BUSY", data: "phone active" } }
             vana.app.workout_history(text[16..])
         },
         "COURSE LOAD" | "WORKOUT LOAD" => {
-            if device.phone.busy() { return .{ status: "BUSY", data: "phone active" } }
+            if sharing(device) { return .{ status: "BUSY", data: "phone active" } }
             if text == "COURSE LOAD" && Board.largest() < 48 * 1024 {
                 return .{ status: "UNAVAILABLE", data: "course memory" }
             }
@@ -187,7 +187,7 @@ priv fn storage_command(mut device: Device, now: u64, text: str) -> vana.console
             device.app.kept_command(if text == "COURSE LOAD" { .Course } else { .Workout })
         },
         "FIT CHECK" | "CARD FIT" => fit(device.app, device.product, text == "CARD FIT"),
-        "CARD RECORD" | "CARD RECOVER" if device.phone.busy() => .{ status: "BUSY", data: "phone active" },
+        "CARD RECORD" | "CARD RECOVER" if sharing(device) => .{ status: "BUSY", data: "phone active" },
         "CARD RECORD" => {
             if !vana.card.Access.writable() { return .{ status: "ERROR", data: "card=readonly" } }
             device.app.attach_card() catch { e => return .{ status: "ERROR", data: "storage=$e" } }
@@ -304,7 +304,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
             .{ status: "BUSY", data: "power transition" }
         },
         _ if text == "FORMAT" || text.starts_with("FORMAT ") => {
-            let busy = device.trace.busy() || device.transfer.active() || device.phone.busy()
+            let busy = device.trace.busy() || device.transfer.active() || sharing(device)
             device.app.format_command(text, busy)
         },
         _ if device.app.format_locked() => {
@@ -317,7 +317,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         _ if device.trace.saving() && (text.starts_with("VANA ") || text.starts_with("HARNESS ")) =>
             .{ status: "BUSY", data: "publishing trace" },
         _ if text == "GNSS" || text.starts_with("GNSS ") => {
-            let busy = (device.ports & 3) != 3 || device.phone.busy() || device.transfer.active()
+            let busy = (device.ports & 3) != 3 || sharing(device) || device.transfer.active()
             let link = device.link.view_of_mut()
             device.app.gnss_command(mut link[0], text, uptime_us() / 1000, busy)
         },
@@ -336,10 +336,11 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         _ if text.starts_with("WORKOUT HISTORY ") => storage_command(mut device, now, text),
         _ if text == "WIFI" || std.text.starts_with(text, "WIFI ") => wifi_command(mut device, now, text),
         _ if std.text.starts_with(text, "BLE ") => ble_command(mut device, text, now),
+        "PHONE" | "PHONE START" | "PHONE START HOME" | "PHONE STOP" => browser_command(mut device, text),
         _ if std.text.starts_with(text, "PHONE ") => {
-            let active = device.phone.busy()
+            let active = sharing(device)
             let reply = phone_command(mut device, uptime_us() / 1000, text)
-            if !active && device.phone.busy() {
+            if !active && sharing(device) {
                 let _ = device.app.input(now, .Contact(.Invalid))
             }
             reply
@@ -393,7 +394,7 @@ priv fn receive(mut device: Device, now: u64) -> bool
                 let .Some(parsed) = device.lines.push(bytes[i]) else { continue }
                 parsed
             }
-            let restart = !device.trace.busy() && !device.app.formatting() && !device.app.holds_unsynced() && !device.app.power_locked()
+            let restart = !device.browser.active() && !device.trace.busy() && !device.app.formatting() && !device.app.holds_unsynced() && !device.app.power_locked()
                 && line is .Command { text, .. } && text == "RESTART"
             let message = match line {
                 .Overlong => vana.console.Reply { status: "OVERLONG", data: "line exceeds 256 bytes" }.line(0),

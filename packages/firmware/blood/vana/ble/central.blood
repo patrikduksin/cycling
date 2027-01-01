@@ -43,7 +43,7 @@ pub service Central {
 pub enum Update { Link(bool), Reading(Measurement) }
 
 @derive(Copy, Eq)
-priv enum Profile { Hr, Csc }
+pub enum Profile { Hr, Csc }
 
 priv fn service_uuid(p: Profile) -> u16 { match p { .Hr => 0x180d, .Csc => 0x1816 } }
 priv fn measurement_uuid(p: Profile) -> u16 { match p { .Hr => 0x2a37, .Csc => 0x2a5b } }

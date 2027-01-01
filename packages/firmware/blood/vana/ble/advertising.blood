@@ -9,6 +9,7 @@ pub struct Selection {
 
 pub fn Selection.new(name: [u8], address: Option<[u8; 6]>) -> Option<Selection> {
     if name.len() > 32 || (name.is_empty() && address.is_none()) { return .None }
+    if std.slice.any(name, { b => b == 0 }) || (try std.bytes.validate_utf8(name)).is_err() { return .None }
     let selected = Selection { length: name.len().to_u8(), address }
     let _ = std.slice.copy_bytes(mut selected.name, name)
     .Some(selected)

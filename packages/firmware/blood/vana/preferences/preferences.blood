@@ -26,6 +26,7 @@ pub struct Settings {
     pub rider: vana.ride.Rider = vana.ride.Rider.new(),
     pub saved: vana.companion.Saved = vana.companion.Saved.new(),
     pub ble: Option<vana.ble.Selection> = .None,
+    pub ble_profile: Option<vana.ble.Profile> = .None,
     pub wifi: Option<vana.wifi.Network> = .None,
     /// An occupied slot must be forgotten even when its bytes are unusable.
     pub bond_present: bool = false,
@@ -101,6 +102,7 @@ priv fn decode(p: [u8]) -> Settings {
         result.wifi = vana.wifi.Network.new(p[17..17 + p[16].to_u64()], p[50..50 + p[49].to_u64()], p[15] == 2)
     }
     if p[113] == 1 && (p[114] == 1 || p[114] == 2) {
+        result.ble_profile = if p[114] == 1 { .Some(.Hr) } else { .Some(.Csc) }
         let address: [u8; 6] = [0; 6]
         let _ = std.slice.copy_bytes(mut address, p[149..155])
         result.ble = vana.ble.Selection.new(p[116..116 + p[115].to_u64()],

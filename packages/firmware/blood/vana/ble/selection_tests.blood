@@ -1,0 +1,23 @@
+namespace vana.ble
+
+test "BLE selection accepts the Rust console forms in wire address order" {
+    let address: [u8; 6] = [6, 5, 4, 3, 2, 1]
+    let assert .Some(.Some((profile, both))) = selection_command("BLE SELECT CSC 54657374 060504030201")
+    assert profile == .Csc && Selection.new(b"Test", .Some(address)) == .Some(both)
+    let assert .Some(.Some((heart, named))) = selection_command(" BLE  SELECT\tHRS 506F64 - ")
+    assert heart == .Hr && Selection.new(b"Pod", .None) == .Some(named)
+    let assert .Some(.Some((_, pinned))) = selection_command("BLE SELECT HRS - 060504030201")
+    assert Selection.new(b"", .Some(address)) == .Some(pinned)
+    assert selection_command("BLE SELECT CSC 616161616161616161616161616161616161616161616161616161616161c3a9 -").is_some()
+    assert selection_command("BLE FORGET") is .Some(.None)
+}
+
+test "malformed and unrelated commands never select or forget a sensor" {
+    for text in [
+        "", "BLE", "BLE SCAN", "BLE SENSOR CONNECT HR", "BLE FORGET now", "FORGET",
+        "BLE SELECT HR 61 -", "BLE SELECT CSC - -", "BLE SELECT CSC 61", "BLE SELECT HRS 61 - extra",
+        "BLE SELECT HRS 6 -", "BLE SELECT HRS GG -", "BLE SELECT HRS 6100 -", "BLE SELECT HRS ff -",
+        "BLE SELECT CSC 61616161616161616161616161616161616161616161616161616161616161c3a9 -",
+        "BLE SELECT HRS - abcdef", "BLE SELECT CSC - 01020304050607", "BLE SELECT CSC - 01020304050x",
+    ] { assert selection_command(text).is_none() }
+}

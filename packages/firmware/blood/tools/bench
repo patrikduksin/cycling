@@ -27,10 +27,13 @@ def build(root, profile, *extra, env=None):
 
 def measure(root, profile):
     ui = root / "vana/ui"
-    screen = ui / "screens.blood"
+    screen = ui / "home.blood"
     workout = ui / "workout.blood"
     home_source = screen.read_text()
     workout_source = workout.read_text()
+    for path, source, label in ((screen, home_source, '"Ride"'), (workout, workout_source, '"No workout"')):
+        if source.count(label) != 1:
+            raise SystemExit(f"Expected one {label} edit site in {path}")
     out = root.parents[2] / ".local/blood" / profile
     log = out / ".ninja_log"
     print(f"{profile} warming up", flush=True)
@@ -52,8 +55,8 @@ def measure(root, profile):
         for case, rows in samples.items():
             labels = []
             if case != "no-op":
-                home = "Ready " + secrets.token_hex(4)
-                screen.write_text(home_source.replace('"Ready to ride"', f'"{home}"'))
+                home = "Ride " + secrets.token_hex(4)
+                screen.write_text(home_source.replace('"Ride"', f'"{home}"'))
                 labels.append(home)
             if case == "home + workout":
                 plan = "Plan " + secrets.token_hex(4)

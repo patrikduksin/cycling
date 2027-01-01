@@ -6,6 +6,8 @@ use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod wifi;
+
 pub(super) struct Peer {
     child: Child,
     out: BufReader<ChildStdout>,
@@ -287,6 +289,7 @@ fn sync_a_blood_ride() {
         "--phone",
     ]);
     sync_recent(Peer::open(&mut command, false));
+    wifi::exercise(Path::new(&sim));
 }
 
 #[test]

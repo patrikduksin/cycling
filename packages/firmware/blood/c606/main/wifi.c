@@ -109,14 +109,16 @@ int32_t board_wifi_scan(uint32_t dwell_ms)
     return err == ESP_ERR_WIFI_STATE ? -2 : err;
 }
 
-int32_t board_wifi_read(uint8_t *channel, int32_t *rssi, uint32_t *auth)
+int32_t board_wifi_read(uint8_t *channel, int32_t *rssi, uint32_t *auth, uint8_t *ssid, size_t capacity)
 {
-    wifi_ap_record_t ap;
+    wifi_ap_record_t ap = {0};
+    if (capacity != sizeof(ap.ssid) - 1) return ESP_ERR_INVALID_ARG;
     esp_err_t err = esp_wifi_scan_get_ap_record(&ap);
     if (err == ESP_OK) {
         *channel = ap.primary;
         *rssi = ap.rssi;
         *auth = ap.authmode;
+        memcpy(ssid, ap.ssid, capacity);
     }
     return err;
 }

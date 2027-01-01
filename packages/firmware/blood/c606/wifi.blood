@@ -19,7 +19,7 @@ priv extern service Wifi {
     fn scan(dwell_ms: u32) -> i32 = "board_wifi_scan"
     fn cancel() -> i32 = "esp_wifi_scan_stop"
     fn count(mut count: u16) -> i32 = "esp_wifi_scan_get_ap_num"
-    fn read(mut channel: u8, mut rssi: i32, mut auth: u32) -> i32 = "board_wifi_read"
+    fn read(mut channel: u8, mut rssi: i32, mut auth: u32, mut ssid: [u8]) -> i32 = "board_wifi_read"
     fn clear() -> i32 = "esp_wifi_clear_ap_list"
 }
 
@@ -54,11 +54,11 @@ priv layer WifiStation: vana.wifi.Radio, vana.wifi.Access needs { Wifi } {
         if Wifi.count(mut n) != 0 { return .None }
         .Some(n.to_u32())
     }
-    fn read() -> Option<vana.wifi.Observation> {
+    fn read(mut ssid: [u8]) -> Option<vana.wifi.Observation> {
         let channel: u8 = 0
         let rssi: i32 = 0
         let auth: u32 = 0
-        if Wifi.read(mut channel, mut rssi, mut auth) != 0 { return .None }
+        if Wifi.read(mut channel, mut rssi, mut auth, mut ssid) != 0 { return .None }
         .Some(.{ channel, rssi, auth: wifi_auth(auth) })
     }
     fn clear() -> bool { Wifi.clear() == 0 }

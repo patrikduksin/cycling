@@ -16,7 +16,8 @@ pub service Radio {
     fn cancel() -> bool;
     fn stop() -> bool;
     fn count() -> Option<u32>;
-    fn read() -> Option<Observation>;
+    // The caller supplies 32 zeroed bytes for the raw SSID.
+    fn read(mut ssid: [u8]) -> Option<Observation>;
     fn clear() -> bool;
 }
 

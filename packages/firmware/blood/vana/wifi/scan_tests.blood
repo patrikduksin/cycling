@@ -139,7 +139,9 @@ priv layer Bench: Radio, Access, Control {
             if d.count_fails { .None } else { .Some(d.remaining) }
         }
     }
-    fn read() -> Option<Observation> {
+    fn read(mut ssid: [u8]) -> Option<Observation> {
+        let first = state.with { mut d => d.scans == 1 }
+        let _ = std.slice.copy_bytes(mut ssid, if first { "First" } else { "Next" })
         state.with { mut d =>
             if d.read_fails || d.remaining == 0 { return .None }
             d.reads += 1
@@ -385,5 +387,55 @@ test "a failed fallback stops polling until an explicit retry can settle the old
         Control.send(.Failed, 4)
         assert s.command("WIFI SCAN", 504).data.contains("passive=scanning")
         assert !Control.snapshot().overlap
+    }
+}
+
+priv fn report(mut s: Scan, name: [u8], rssi: i32, auth: Auth = .Wpa2) {
+    let ssid: [u8; 32] = [0; 32]
+    let _ = std.slice.copy_bytes(mut ssid, name)
+    keep(mut s.found, ssid, .{ channel: 6, rssi, auth })
+}
+
+test "only eight strongest distinct names survive, with security from the strongest report" {
+    let s = Scan { phase: .Done }
+    report(mut s, "", -1)
+    report(mut s, [255], -2)
+    assert s.networks() == "[]"
+    for i in 0..9 { report(mut s, [65 + i.to_u8()], -80 + i.to_i32()) }
+    report(mut s, "B", -20, .Open)
+    report(mut s, "B", -30)
+    report(mut s, "J", -99)
+    let names = "BIHGFEDC"
+    for i in 0..8 {
+        assert s.found[i].ssid[0] == names.byte(i)
+        assert s.found[i].secure == (i != 0)
+    }
+}
+
+test "full length and escaped UTF-8 names serialize as JSON" {
+    let s = Scan { phase: .Done }
+    report(mut s, "01234567890123456789012345678901", -127)
+    report(mut s, "café\"\\\n", -25, .Open)
+    assert s.networks() == "[{\"ssid\":\"café\\\"\\\\\\n\",\"rssi\":-25,\"secure\":false},{\"ssid\":\"01234567890123456789012345678901\",\"rssi\":-127,\"secure\":true}]"
+}
+
+test "only completed scans expose names and console replies remain anonymous" {
+    provide { Bench } {
+        let s = scanning()
+        Control.send(.Done, 5)
+        s.poll(2)
+        assert s.active() && s.networks() == "[]"
+        s.poll(3)
+        assert !s.active() && s.networks().contains("First")
+        assert !s.command("WIFI STATUS", 4).data.contains("First")
+        assert s.command("WIFI SCAN", 5).status == "OK"
+        assert s.active() && s.networks() == "[]"
+        let d = Control.snapshot()
+        d.clear_fails = true
+        Control.set(d)
+        Control.send(.Done, 1)
+        s.poll(6)
+        assert s.status().phase == .Failed && s.networks() == "[]"
+        assert !s.command("WIFI STATUS", 7).data.contains("Next")
     }
 }

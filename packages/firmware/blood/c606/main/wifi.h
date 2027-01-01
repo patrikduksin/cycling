@@ -14,4 +14,4 @@ int32_t board_wifi_forget(void);
 int32_t board_wifi_address(void);
 uint32_t board_wifi_events(void);
 int32_t board_wifi_scan(uint32_t dwell_ms);
-int32_t board_wifi_read(uint8_t *channel, int32_t *rssi, uint32_t *auth);
+int32_t board_wifi_read(uint8_t *channel, int32_t *rssi, uint32_t *auth, uint8_t *ssid, size_t capacity);

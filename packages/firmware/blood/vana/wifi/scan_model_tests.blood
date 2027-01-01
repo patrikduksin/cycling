@@ -1,7 +1,7 @@
 namespace vana.wifi
 
 @derive(Copy, Eq, Hash)
-priv enum Input { Done, Invalid, Failed, Poll, Cancel, Start, Expire }
+priv enum Input { Done, Short, Invalid, Failed, Poll, Cancel, Start, Expire }
 
 @derive(Copy, Eq, Hash)
 priv struct History {
@@ -18,6 +18,7 @@ impl verify.Model<History, Input> for Model {
     fn actions(_m: Self, s: History, mut out: Vec<Input>) {
         if s.count == s.inputs.len() { return }
         out.push(.Done)
+        out.push(.Short)
         out.push(.Invalid)
         out.push(.Failed)
         out.push(.Poll)
@@ -71,7 +72,7 @@ priv fn agrees(h: History, early_reuse: bool) -> bool needs { Radio, Control } {
                     invalid = false
                 }
             },
-            .Done | .Invalid | .Failed | .Poll | .Expire => {
+            .Done | .Short | .Invalid | .Failed | .Poll | .Expire => {
                 if action == .Expire {
                     now += 500
                     if early_reuse && s.station is .Cancelling(_) { s.station = .Ready }
@@ -80,7 +81,7 @@ priv fn agrees(h: History, early_reuse: bool) -> bool needs { Radio, Control } {
                 } else if d.pending {
                     d.invalid = action == .Invalid
                     d.event = if action == .Failed { .Failed } else { .Done }
-                    d.remaining = if d.invalid { 7 } else { 260 }
+                    d.remaining = if d.invalid { 7 } else if action == .Short { 2 } else { 260 }
                     Control.set(d)
                     if before.phase == .Scanning && action != .Failed {
                         invalid = d.invalid
@@ -104,6 +105,11 @@ priv fn agrees(h: History, early_reuse: bool) -> bool needs { Radio, Control } {
         if after.scans == 1 && a.ch1 != a.valid { return false }
         if after.scans > 1 && a.ch6 != a.valid { return false }
         if st.phase == .Done && (owed > 0 || after.remaining > 0) { return false }
+        let networks = s.networks()
+        if st.phase == .Done && a.valid > 0 {
+            let name = if after.scans == 1 { "First" } else { "Next" }
+            if networks != "[{\"ssid\":\"$name\",\"rssi\":-50,\"secure\":true}]" { return false }
+        } else if networks != "[]" { return false }
     }
     true
 }
@@ -111,7 +117,7 @@ priv fn agrees(h: History, early_reuse: bool) -> bool needs { Radio, Control } {
 test "all four-event histories conserve observations and fence cancelled scans" {
     let sound = verify.spec<Model, History, Input>(Model { early_reuse: false }).try_explore(.{})
     sound.verdict.assert_proved()
-    assert sound.space.is_exhausted() && sound.space.states_len() == 2801
+    assert sound.space.is_exhausted() && sound.space.states_len() == 4681
     let broken = verify.spec<Model, History, Input>(Model { early_reuse: true }).try_explore(.{})
     verify.breaks("reuse on timer alone", broken.verdict,
         op: .Some("wifi_scan"), kind: .Some(.Custom("scan ownership"))).assert_caught()

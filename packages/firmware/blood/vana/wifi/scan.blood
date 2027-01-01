@@ -38,6 +38,7 @@ pub struct Scan {
     priv drops: u32 = 0,
     priv retries: u32 = 0,
     priv summary: Summary = Summary {},
+    priv found: [Discovery; 8] = [Discovery {}; 8],
 }
 
 pub fn Scan.new() -> Scan { Scan {} }
@@ -93,6 +94,8 @@ priv fn scan_reply(s: Scan, status: str) -> vana.console.Reply {
         data: "passive=${phase_name(st.phase)} fault=${fault_name(st.fault)} backpressure=${backpressure_name(st.backpressure)} reports=${st.reports} dropped=${st.drops} invalid=${st.invalid} valid=${a.valid} open=${a.open} wpa2=${a.wpa2} wpa3=${a.wpa3} other=${a.other_auth} strong=${a.strong} mid=${a.medium} weak=${a.weak} ch1=${a.ch1} ch6=${a.ch6} ch11=${a.ch11} ch_other=${a.ch_other}",
     }
 }
+
+pub fn Scan.active(s: Scan) -> bool { scan_active(s) }
 
 priv fn scan_active(s: Scan) -> bool {
     s.phase is .Recovering || s.phase is .Starting || s.phase is .Scanning
@@ -172,13 +175,14 @@ pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
         let limit = std.num.min(count, MAX_REPORTS)
         for _ in 0..DRAIN_LIMIT {
             if s.reports == limit { break }
-            let .Some(ap) = Radio.read() else {
+            let ssid: [u8; 32] = [0; 32]
+            let .Some(ap) = Radio.read(mut ssid) else {
                 let _ = clear(mut s.station)
                 s.fail_with(.RadioError)
                 return
             }
             s.reports += 1
-            if !observe(mut s.summary, ap) { s.invalid += 1 }
+            if observe(mut s.summary, ap) { keep(mut s.found, ssid, ap) } else { s.invalid += 1 }
         }
         if s.reports == limit {
             if !clear(mut s.station) {

@@ -53,10 +53,11 @@ priv layer WifiLab: vana.wifi.Radio, vana.wifi.Access, AccessPoint {
         true
     }
     fn count() -> Option<u32> { .Some(remaining.get()) }
-    fn read() -> Option<vana.wifi.Observation> {
+    fn read(mut ssid: [u8]) -> Option<vana.wifi.Observation> {
         let n = remaining.get()
         if n == 0 { return .None }
         remaining.set(n - 1)
+        let _ = std.slice.copy_bytes(mut ssid, if n == 2 { "Workshop" } else { "Cafe" })
         if n == 2 { .Some(.{ channel: 6, rssi: -50, auth: .Wpa2 }) }
         else { .Some(.{ channel: 11, rssi: -80, auth: .Wpa3 }) }
     }
@@ -70,4 +71,17 @@ priv layer WifiLab: vana.wifi.Radio, vana.wifi.Access, AccessPoint {
     fn connect() -> bool { ready.get() }
     fn address() -> bool { up.get() }
     fn forget() -> bool { ready.set(false); true }
+}
+
+test "the simulated scan returns two names to the phone and only counts to the console" {
+    provide { WifiLab } {
+        let scan = vana.wifi.Scan.new()
+        assert scan.command("WIFI SCAN", 0).status == "OK"
+        scan.poll(10)
+        scan.poll(20)
+        assert scan.networks() == "[{\"ssid\":\"Workshop\",\"rssi\":-50,\"secure\":true},{\"ssid\":\"Cafe\",\"rssi\":-80,\"secure\":true}]"
+        let data = scan.command("WIFI STATUS", 20).data
+        assert data.contains("valid=2 open=0 wpa2=1 wpa3=1")
+        assert !data.contains("Workshop") && !data.contains("Cafe")
+    }
 }

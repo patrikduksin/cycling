@@ -14,14 +14,19 @@ priv layer File: vana.fit.Sink, Output {
     }
 }
 
+priv fn recording(app: vana.app.App) -> bool {
+    let phase = app.summary().phase
+    phase != .Home && phase != .Done
+}
+
 priv fn deliver(opts: Options, mut app: vana.app.App, medium: vana.phone.Medium, count: u32, capacity: u32)
     needs { vana.fit.Source, std.sys.Fs, std.sys.Stdio } fails { vana.fit.Error, std.sys.IoError, Bad } {
     let choice: vana.phone.Selection = match opts.activity {
+        .Some("recent") => .Recent,
         .Some(id) => .Card(id.clone()),
         .None => .Latest(medium),
     }
-    let phase = app.summary().phase
-    let session = choice.open(count, 1, phase != .Home && phase != .Done)?
+    let session = choice.open(count, 1, recording(app))?
     if opts.fit is .Some(path) {
         let .Some(activity) = session.activity() else { fail vana.fit.Error.Empty }
         std.sys.Fs.write(path, export(activity)?)?

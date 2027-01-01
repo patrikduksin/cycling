@@ -1,4 +1,4 @@
-use super::{kept, Bike, Json, Phone, B64};
+use super::{kept, Bike, Json, Phone, RideEntry, B64};
 use base64::Engine;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -9,6 +9,7 @@ pub(super) struct Peer {
     out: BufReader<ChildStdout>,
     radio: bool,
     statuses: Vec<u16>,
+    listed: Vec<String>,
 }
 
 impl Peer {
@@ -24,6 +25,7 @@ impl Peer {
             out,
             radio,
             statuses: Vec::new(),
+            listed: Vec::new(),
         }
     }
 
@@ -78,6 +80,11 @@ impl Peer {
         let plain = crate::link::response(&frames).unwrap();
         let status = std::str::from_utf8(&plain[9..12]).unwrap();
         self.statuses.push(status.parse().unwrap());
+        if request[2..].starts_with(b"GET /api/activities ") {
+            let body = crate::device::body(std::str::from_utf8(&plain).unwrap()).unwrap();
+            let list: crate::sync::Activities = serde_json::from_str(body).unwrap();
+            self.listed = list.activities.into_iter().map(|ride| ride.id).collect();
+        }
         frames
     }
 }
@@ -92,8 +99,9 @@ impl Drop for Peer {
     }
 }
 
-fn sync(mut peer: Peer, expected: Option<&[u8]>, card: bool) {
-    let revision = if peer.radio {
+fn first_pass(mut peer: Peer) -> Phone {
+    let radio = peer.radio;
+    let revision = if radio {
         let link = peer.reply();
         let att = link["att_mtu"].as_u64().expect("negotiated ATT MTU");
         let rx = link["rx_mtu"].as_u64().expect("L2CAP receive MTU");
@@ -114,7 +122,7 @@ fn sync(mut peer: Peer, expected: Option<&[u8]>, card: bool) {
         ..Bike::default()
     };
     let mut phone = Phone::new(bike, true);
-    if expected.is_some() {
+    if radio {
         phone.clock = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -122,6 +130,12 @@ fn sync(mut peer: Peer, expected: Option<&[u8]>, card: bool) {
     }
     let view = phone.near().pass();
     assert!(view.connected && !view.failed, "{}", view.line);
+    assert_eq!(phone.bike.acked, Some(revision));
+    phone
+}
+
+fn sync(peer: Peer, expected: Option<&[u8]>, card: bool) {
+    let mut phone = first_pass(peer);
     let manifest = phone.manifest();
     assert_eq!(manifest.rides.len(), 1);
     let name = manifest.rides.keys().next().unwrap();
@@ -139,7 +153,6 @@ fn sync(mut peer: Peer, expected: Option<&[u8]>, card: bool) {
     }
     assert_eq!(kept(&manifest, name), (None, false));
     assert_eq!(phone.uploads(), [format!("domain:one:{name}")]);
-    assert_eq!(phone.bike.acked, Some(revision));
     phone.pass();
     assert_eq!(phone.channels(), 1);
     assert_eq!(phone.uploads().len(), 1);
@@ -153,6 +166,35 @@ fn sync(mut peer: Peer, expected: Option<&[u8]>, card: bool) {
             "clock, activity list, FIT, receipt"
         );
     }
+}
+
+fn sync_recent(peer: Peer) {
+    let mut phone = first_pass(peer);
+    let manifest = phone.manifest();
+    assert_eq!(manifest.rides.len(), 4);
+    let dated = ["ride4-1700000100", "ride3-1700000000"];
+    for name in dated {
+        assert_eq!(kept(&manifest, name), (None, false));
+        let fit = &phone.files[&format!("app:/data/ride-{name}.fit")];
+        assert_eq!(fit.get(8..12), Some(b".FIT".as_slice()));
+    }
+    for name in ["ride2-b3-2", "ride1-b0-1"] {
+        assert_eq!(
+            manifest.rides[name],
+            RideEntry::Refused { why: "422".into() }
+        );
+        assert!(!phone
+            .files
+            .contains_key(&format!("app:/data/ride-{name}.fit")));
+    }
+    let uploads = dated.map(|name| format!("domain:one:{name}"));
+    assert_eq!(phone.uploads(), uploads);
+    phone.pass();
+    assert_eq!(phone.channels(), 1);
+    assert_eq!(phone.uploads(), uploads);
+    let peer = phone.bike.blood.as_ref().unwrap();
+    assert_eq!(peer.listed, ["b11-4", "b7-3", "b3-2", "b0-1"]);
+    assert_eq!(peer.statuses, [204, 200, 200, 200, 422, 422]);
 }
 
 #[test]
@@ -170,6 +212,16 @@ fn sync_a_blood_ride() {
         "--phone",
     ]);
     sync(Peer::open(&mut command, false), None, true);
+    let mut command = Command::new(&sim);
+    command.args([
+        "../../firmware/blood/scenarios/recent.trace",
+        "--card",
+        "@demo",
+        "--activity",
+        "recent",
+        "--phone",
+    ]);
+    sync_recent(Peer::open(&mut command, false));
 }
 
 #[test]

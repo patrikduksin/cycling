@@ -516,12 +516,69 @@ test('phone status distinguishes an empty journal, a busy recorder and a finishe
   })
 })
 
-test('the existing phone page reads a Blood FIT and acknowledges only a complete download', async () => {
+async function phonePage(fetch, api) {
   const html = await Bun.file(new URL('../../vana/web/src/index.html', import.meta.url)).text()
   const between = (from, to) => html.slice(html.indexOf(from), html.indexOf(to))
   const reader = between('const SEMI', 'function range(')
   const crc = between('const FIT_CRC', 'function download(')
   const save = between('async function keepRide(', 'function keepButton(')
+  return new Function(
+    'fetch', 'api', 'token', 'download', 'setTimeout',
+    crc + reader + save + '\nreturn { readFit, keepRide }',
+  )(fetch, api, 'test', () => {}, callback => callback())
+}
+
+test('the phone reads recent card rides newest first from an image or raw slots', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vana-recent-'))
+  try {
+    const sim = process.env.BLOOD_SIM
+    const raw = join(dir, 'rides.bin')
+    const { readFit } = await phonePage()
+    const card = ['scenarios/recent.trace', '--card', '@demo', '--save', raw]
+    for (const args of [card, ['/dev/null', '--load', raw]]) {
+      await withPhone([sim, ...args, '--activity', 'recent'], async request => {
+        const { activities } = await (await request('/api/activities')).json()
+        expect(activities.map(r => [r.id, r.start])).toEqual([
+          ['b11-4', 1700000100], ['b7-3', 1700000000], ['b3-2', null], ['b0-1', null],
+        ])
+        for (const id of ['b11-3', 'b7-4', 'i7-3']) {
+          expect((await request(`/api/activities/${id}.fit`)).status).toBe(404)
+        }
+        for (const ride of activities) {
+          expect(ride).toMatchObject({ medium: 'bulk', unsaved: false })
+          const fit = await request(`/api/activities/${ride.id}.fit`)
+          expect(fit.headers.has('X-Receipt')).toBe(false)
+          expect(fit.status).toBe(ride.start === null ? 422 : 200)
+          if (fit.ok) {
+            const view = readFit(await fit.arrayBuffer())
+            expect(view).toMatchObject({ truncated: false, n: ride.samples, timer: ride.ride === 4 ? 3.5 : 2.5 })
+          }
+        }
+      })
+    }
+    const fit = join(dir, 'ambiguous.fit')
+    for (const output of [['--fit', fit], ['--phone', '--fit', fit]]) {
+      expect(Bun.spawnSync([sim, '/dev/null', '--load', raw, '--activity', 'recent', ...output]).exitCode).toBe(2)
+    }
+    expect(await Bun.file(fit).exists()).toBe(false)
+    const active = join(dir, 'active.trace')
+    await Bun.write(active, '0 CARD RECORD\n0 ACT\n')
+    for (const [trace, ...source] of [[active, '--card', '@demo'], ['scenarios/course.trace', '--load', raw]]) {
+      await withPhone([sim, trace, ...source, '--activity', 'recent'], async request => {
+        expect((await request('/api/activities')).status).toBe(503)
+        expect((await request('/api/activities/b3-2.fit')).status).toBe(503)
+      })
+      const mixed = join(dir, 'mixed.bin')
+      const args = [sim, 'scenarios/ride.trace', ...source, '--activity', 'recent', '--phone', '--save', mixed]
+      expect(Bun.spawnSync(args).exitCode).toBe(2)
+      expect(await Bun.file(mixed).exists()).toBe(false)
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('the existing phone page reads a Blood FIT and acknowledges only a complete download', async () => {
   await withPhone([process.env.BLOOD_SIM, 'scenarios/ride.trace'], async request => {
     async function activity() {
       const list = await (await request('/api/activities')).json()
@@ -547,10 +604,7 @@ test('the existing phone page reads a Blood FIT and acknowledges only a complete
       if (receipts.length === 1) bytes[100] ^= 1
       return new Response(bytes, { status: get.status, headers: get.headers })
     }
-    const { readFit, keepRide } = new Function(
-      'fetch', 'api', 'token', 'download', 'setTimeout',
-      crc + reader + save + '\nreturn { readFit, keepRide }',
-    )(fetch, api, 'test', () => {}, callback => callback())
+    const { readFit, keepRide } = await phonePage(fetch, api)
     const path = `/api/activities/${ride.id}.fit`
     const note = {}
     await keepRide(ride, path, note)

@@ -76,6 +76,9 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     if opts.activity.is_some() && ((opts.card.is_none() && opts.load.is_none()) || (opts.fit.is_none() && !opts.phone)) {
         fail Bad { reason: "--activity needs --card or --load and a --fit or --phone output" }
     }
+    if opts.activity == .Some("recent") && opts.fit.is_some() {
+        fail Bad { reason: "--activity recent is for --phone only. Select one ride for --fit" }
+    }
     let capacity: u32 = if opts.card.is_some() || opts.load.is_some() { 32768 } else { 4096 }
     provide { ConfigFlash, CardImage, vana.app.Ram(capacity), Interruptions, vana.app.Drives, Screen } {
         if opts.settings is .Some(path) {
@@ -96,6 +99,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             if !Media.load(bytes) { fail Bad { reason: "expected up to 32768 complete RIDE slots" } }
         }
         let app = if opts.load.is_some() { vana.app.App.mount(0)? } else { vana.app.App.empty() }
+        let loaded = app.used()
         if opts.ride { ride_boot(mut app)? }
         if opts.course is .Some(path) {
             let bytes = std.sys.Fs.read(path)?
@@ -112,6 +116,9 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             std.sys.Fs.create_dir_mode(dir, 0o700)?
             provide { FrameFiles(dir) } { replay_image(mut app, text, opts.phone, configured)? }
         } else { replay_image(mut app, text, opts.phone, configured)? }
+        if opts.load.is_some() && opts.activity == .Some("recent") && app.used() != loaded && !recording(app) {
+            fail Bad { reason: "RAM ride appended to --load card slots" }
+        }
         let export_card = opts.card.is_some() && (!opts.ride || app.on_card())
         if export_card && (opts.save.is_some() || opts.fit.is_some() || opts.phone) {
             if !app.on_card() && app.used() != 0 { fail Bad { reason: "RAM ride with --card: arm CARD RECORD before ACT" } }
@@ -152,6 +159,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("Use --settings input.bin and --save-settings output.bin for the simulated 8 KiB flash. SETTINGS SAVE commits pending edits.")
         std.sys.Stdio.eprintln("With a trace file, --phone reserves stdin and stdout for the companion's framed HTTP byte stream.")
         std.sys.Stdio.eprintln("--activity b<first_slot>-<ride> selects one closed card ride from --card or a raw --load export for --fit and --phone.")
+        std.sys.Stdio.eprintln("--phone --activity recent offers the newest 32 rides from --card or unchanged --load slots, newest first.")
         return 0
     }
     run() catch {

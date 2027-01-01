@@ -132,12 +132,12 @@ priv fn offer_stored(mut link: PhoneSync, now: u64, choice: vana.phone.Selection
 
 @inline(never)
 pub fn PhoneSync.command(mut link: PhoneSync, app: App, now: u64, text: str, available: bool)
-    -> vana.console.Reply needs { Slots, Internal, vana.card.Blocks, vana.phone.Peripheral, Nonce } {
+    -> vana.console.Reply needs { Slots, Internal, vana.card.Blocks, vana.phone.Peripheral, vana.phone.Stream, Nonce } {
     let selected: Option<str> = try std.text.strip_prefix(text, "PHONE OPEN CARD ")
     let card = text == "PHONE OPEN CARD" || text == "PHONE OPEN LIBRARY" || selected.is_some()
     if text == "PHONE CLOSE" { link.listener = .Stopped }
     if text == "PHONE OPEN" || card {
-        if Slots.capacity() == 0 { return .{ status: "UNAVAILABLE", data: "no transfer buffers" } }
+        if vana.phone.Stream.room() == 0 { return .{ status: "UNAVAILABLE", data: "no transfer buffers" } }
         if link.exclusive() || app.phone.view.is_some() || !available || !offerable(app, card) {
             return .{ status: "BUSY", data: "finish recording and stop discovery or transfers" }
         }

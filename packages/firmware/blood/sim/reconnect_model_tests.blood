@@ -103,3 +103,18 @@ test "automatic sync respects a USB close, disconnection delay and competing wor
     verify.breaks("missed explicit close", broken.verdict,
         op: .Some("reconnect"), kind: .Some(.Custom("unexpected access to the ride library"))).assert_caught()
 }
+
+test "a durable library needs phone buffers even when no RAM ride slots are allocated" {
+    provide { vana.app.Ram(0), Interruptions, CardImage, NorImage(false), PhoneLab } {
+        assert Image.load(fixtures.card())
+        let app = vana.app.App.empty()
+        let phone = vana.app.PhoneSync.new()
+        provide { vana.phone.Buffered(0) } {
+            assert phone.command(app, 0, "PHONE OPEN LIBRARY", true).status == "UNAVAILABLE"
+        }
+        provide { vana.phone.Buffered(16) } {
+            assert phone.command(app, 1, "PHONE OPEN LIBRARY", true).status == "ACCEPTED"
+            assert phone.active()
+        }
+    }
+}

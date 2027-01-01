@@ -14,6 +14,7 @@ use vana_domain::ride::gps_speed::{MAX_HDOP_TENTHS, MIN_SATELLITES};
 use vana_domain::sensors::ant::Epoch;
 
 mod compare;
+mod telemetry;
 pub use compare::{Comparison, compare};
 
 #[derive(Default)]
@@ -118,7 +119,13 @@ pub fn translate(bytes: &[u8]) -> Result<Replay, String> {
                 *run.replay.coverage.unsupported.entry(name).or_default() += usize::from(count);
             }
             Event::TooLarge { .. } => run.replay.coverage.oversized_records += 1,
-            Event::Command(_) => run.replay.coverage.skip("command"),
+            Event::Command(text) => {
+                if let Some((kind, value)) = telemetry::observation(text) {
+                    run.input(run.check.at_ms, kind, value);
+                } else {
+                    run.replay.coverage.skip("command");
+                }
+            }
             Event::Synthetic(_) => run.replay.coverage.skip("synthetic input"),
             Event::Forget(_) => run.replay.coverage.skip("external media change"),
             Event::PoweredOff => run.replay.coverage.skip("power off"),

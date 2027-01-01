@@ -37,7 +37,7 @@ priv const RUST_EDGE_CASES_BLOCK: [u8; 119] = [
 priv layer ExpectExact(second: [u8]): Sink, Count {
     let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
     fn blocks() -> u64 { count.with({ mut n => n }) }
-    fn block(bytes: [u8]) -> bool {
+    fn block(mut _tape: std.bytes.Bytes, bytes: [u8]) -> bool {
         count.with { mut n =>
             match n {
                 0 => assert bytes == RUST_HDR,
@@ -54,10 +54,10 @@ priv layer ExpectExact(second: [u8]): Sink, Count {
 priv fn emit_all_observations(mut b: Block) needs { Sink } {
     assert b.begin(7)
     assert b.pass(100)
-    assert b.edge(100, 1, 95, .Down(239, 319))
-    assert b.edge(100, 2, 100, .Up)
-    assert b.edge(100, 3, 100, .Cancel)
-    assert b.edge(100, 300, 98, .Button(2, 1))
+    assert b.edge(1, 95, .Down(239, 319))
+    assert b.edge(2, 100, .Up)
+    assert b.edge(3, 100, .Cancel)
+    assert b.edge(300, 98, .Button(2, 1))
     assert b.clock(1_798_804_800_250)
     assert b.battery(96, .Level { percent: 87, millivolts: .Some(3940) })
     assert b.battery(100, .Power(0))
@@ -98,7 +98,7 @@ test "all observation methods match Rust v10 bytes with zero heap allocations" {
 priv fn emit_edge_cases(mut b: Block) needs { Sink } {
     assert b.begin(7)
     assert b.pass(50)
-    assert b.edge(50, 0, 55, .Button(0, 32767))
+    assert b.edge(0, 55, .Button(0, 32767))
     assert b.clock(0)
     assert b.clock(std.u64.MAX)
     assert b.battery(50, .Level { percent: 50, millivolts: .None })
@@ -125,7 +125,7 @@ test "edge cases for future timestamps, extreme clocks and absent readings match
 priv layer DenyAll: Sink, Count {
     let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
     fn blocks() -> u64 { count.with({ mut n => n }) }
-    fn block(_bytes: [u8]) -> bool {
+    fn block(mut _tape: std.bytes.Bytes, _bytes: [u8]) -> bool {
         count.with({ mut n => n += 1 })
         false
     }
@@ -134,7 +134,7 @@ priv layer DenyAll: Sink, Count {
 test "every observation fails cleanly before begin without touching the sink" {
     provide { DenyAll } {
         let a = Block.new()
-        assert !a.edge(0, 1, 0, .Up) && a.failed()
+        assert !a.edge(1, 0, .Up) && a.failed()
         let b = Block.new()
         assert !b.clock(1_798_804_800_000) && b.failed()
         let c = Block.new()
@@ -152,7 +152,7 @@ test "every observation fails cleanly before begin without touching the sink" {
 priv layer RefuseAfter(limit: u64): Sink, Count {
     let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
     fn blocks() -> u64 { count.with({ mut n => n }) }
-    fn block(_bytes: [u8]) -> bool {
+    fn block(mut _tape: std.bytes.Bytes, _bytes: [u8]) -> bool {
         count.with { mut n =>
             n += 1
             n <= limit
@@ -166,7 +166,7 @@ test "sink refusal on rollover stops sensor Loss mid-pair and blocks later obser
         assert b.begin(1) && b.pass(300) && b.event(3, 2, FILL)
         // First data block is full; sensor(.Loss) must fail on rollover and never emit again.
         assert !b.sensor(300, .Loss) && b.failed()
-        assert !b.edge(300, 1, 300, .Cancel)
+        assert !b.edge(1, 300, .Cancel)
         assert !b.clock(1_798_804_800_000)
         assert !b.battery(300, .Power(7))
         assert !b.ant(300, 11, [0x10, 0, 0, 90, 0, 0, 200, 0], 1)
@@ -192,7 +192,7 @@ test "sink refusal between sensor Loss records stops before the ambient record p
 priv layer AcceptAll: Sink, Count {
     let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
     fn blocks() -> u64 { count.with({ mut n => n }) }
-    fn block(bytes: [u8]) -> bool {
+    fn block(mut _tape: std.bytes.Bytes, bytes: [u8]) -> bool {
         let end = bytes.len() - 4
         assert bytes.len() <= 4096 && std.bytes.load_u16_le(bytes, 0).to_u64() == end - 2
         assert std.bytes.load_u32_le(bytes, end) == std.hash.crc32(bytes[2..end])
@@ -205,8 +205,8 @@ priv layer AcceptAll: Sink, Count {
 priv fn emit_extremes(mut b: Block) needs { Sink } {
     assert b.begin(std.u32.MAX)
     assert b.pass(std.u64.MAX)
-    assert b.edge(std.u64.MAX, std.u32.MAX, 0, .Down(std.u16.MAX, std.u16.MAX))
-    assert b.edge(std.u64.MAX, std.u32.MAX, std.u64.MAX, .Button(std.u8.MAX, std.u16.MAX))
+    assert b.edge(std.u32.MAX, 0, .Down(std.u16.MAX, std.u16.MAX))
+    assert b.edge(std.u32.MAX, std.u64.MAX, .Button(std.u8.MAX, std.u16.MAX))
     assert b.clock(std.u64.MAX)
     assert b.battery(0, .Level { percent: std.u8.MAX, millivolts: .Some(std.u16.MAX) })
     assert b.battery(std.u64.MAX, .Power(std.u8.MAX))
@@ -235,4 +235,3 @@ test "extreme numeric bounds fit in bounded frames with zero allocations and val
         assert Count.blocks() == 2
     }
 }
-

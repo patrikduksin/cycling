@@ -1,0 +1,41 @@
+namespace vana.trace
+
+/// The command record has a narrow, typed input. No transport text or credentials.
+pub enum Instrument {
+    Button(vana.ride.Action),
+    Speed(vana.ride.Motion),
+    Heart(u16),
+    Power(u16),
+    Cadence(u16),
+}
+
+pub fn Block.instrument(mut b: Block, event: Instrument) -> bool needs { Sink } {
+    let scalar = match event {
+        .Button(.Tick) => return true,
+        .Button(.Act) => "VANA ACT",
+        .Button(.Move) => "VANA MOVE",
+        .Button(.Back) => "VANA BACK",
+        .Speed(.Lost) => "VANA LOST",
+        .Speed(.Unknown(.Gps)) => "VANA GPS ?",
+        .Speed(.Unknown(.Wheel)) => "VANA WHEEL ?",
+        .Speed(.Measured(.Gps, n)) => "VANA GPS $n",
+        .Speed(.Measured(.Wheel, n)) => "VANA WHEEL $n",
+        .Heart(n) => "VANA HR $n",
+        .Power(n) => "VANA POWER $n",
+        .Cadence(n) => "VANA CADENCE $n",
+    }
+    let body = Binary.new(b.now)
+    body.varint(scalar.len())
+    body.bytes(std.bytes.of_str(scalar))
+    !body.failed() && write_record(mut b, 0, 18, body.body())
+}
+
+pub enum Marker { Page, Ride, Display }
+
+pub fn Block.mark(mut b: Block, marker: Marker, value: str) -> bool needs { Sink } {
+    let tag: u8 = match marker { .Page => 64, .Ride => 67, .Display => 68 }
+    let body = Binary.new(0)
+    body.varint(value.len())
+    body.bytes(std.bytes.of_str(value))
+    b.record(0, tag, body)
+}

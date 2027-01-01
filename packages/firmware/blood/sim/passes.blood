@@ -15,7 +15,7 @@ priv fn reading(app: vana.app.App, now: u64) -> Reading {
 }
 
 priv fn run_passes(text: str)
-    needs { std.sys.Stdio, vana.app.Storage, vana.app.Internal, vana.card.Blocks, vana.card.Write,
+    needs { vana.trace.Sink, std.sys.Stdio, vana.app.Storage, vana.app.Internal, vana.card.Blocks, vana.card.Write,
             vana.preferences.Reader, AccessPoint, Peer, PhonePeer }
     fails { Bad, vana.app.MediaError, std.sys.IoError } {
     let app = vana.app.App.empty(vana.companion.C606_SWITCHES, .Clear)
@@ -66,7 +66,7 @@ priv fn run_passes(text: str)
             vana.app.event(command) ?? fail Bad { reason: "line $number: invalid observation" }
         }
         match event {
-            .Contact(_) | .Button(_) | .Switch(_) => pending.push(event),
+            .Contact(_) | .Button(_) | .Switch(_) | .Power(_) | .Speed(_) | .Heart(_) | .Cadence(_) => pending.push(event),
             .Tick => {},
             .Battery(_) | .Sensor(_) | .Clock(_) => { let _ = app.input(now, event) },
             _ => fail Bad { reason: "line $number: not a recorded input" },

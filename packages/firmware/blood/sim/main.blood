@@ -4,6 +4,9 @@ priv enum CardSource { Image(str), Terrain(str) }
 
 priv struct Options {
     trace: str = "-",
+    binary: Option<str> = .None,
+    store: bool = false,
+    rotate: bool = false,
     png: Option<str> = .None,
     frames: Option<str> = .None,
     save: Option<str> = .None,
@@ -33,6 +36,11 @@ priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
         i = 1
     }
     while std.sys.Env.arg(i) is .Some(flag) {
+        if flag == "--store-trace" || flag == "--rotate-traces" {
+            if flag == "--store-trace" { opts.store = true } else { opts.rotate = true }
+            i += 1
+            continue
+        }
         if flag == "--ride" {
             opts.ride = true
             i += 1
@@ -46,6 +54,7 @@ priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
         let .Some(path) = std.sys.Env.arg(i + 1) else { fail Bad { reason: "missing path after $flag" } }
         match flag {
             "--png" => opts.png = .Some(path),
+            "--write-trace" => opts.binary = .Some(path),
             "--frames" => opts.frames = .Some(path),
             "--save" => opts.save = .Some(path),
             "--load" => opts.load = .Some(path),
@@ -80,7 +89,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
         provide { vana.app.Ram(0), Interruptions, NorImage(false) } {
             provide { ConfigFlash, CardImage, vana.app.Ram(32768), Interruptions, vana.app.Backed,
                       WifiLab, SensorLab, PhoneLab } {
-                run_passes(text)?
+                provide { vana.trace.Buffer(0, false) } { run_passes(text)? }
             }
         }
         return
@@ -102,6 +111,17 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
         if !opts.phone { fail Bad { reason: "--internal needs --ride or --phone" } }
         if opts.fit.is_some() || (opts.activity.is_some() && opts.activity != .Some("recent")) {
             fail Bad { reason: "--phone --internal shares recent durable rides only" }
+        }
+    }
+    if opts.rotate && !opts.store { fail Bad { reason: "--rotate-traces requires --store-trace" } }
+    if opts.store && (!opts.ride || !(opts.card is .Some(.Image(_))) || opts.binary.is_none() || opts.save_card.is_none()) {
+        fail Bad { reason: "--store-trace needs --ride --card --save-card --write-trace" }
+    }
+    if opts.binary is .Some(path) {
+        if opts.binary == opts.save_card || opts.binary == opts.save || opts.binary == opts.png
+            || opts.binary == opts.frames || opts.binary == opts.save_settings || opts.binary == opts.save_internal
+            || opts.binary == opts.fit || std.sys.Fs.exists(path)? {
+            fail Bad { reason: "--write-trace requires a new, separate file" }
         }
     }
     if opts.save_internal.is_some() && opts.internal.is_none() { fail Bad { reason: "--save-internal needs --internal" } }
@@ -130,7 +150,8 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
 priv fn run_images(opts: Options, text: str, capacity: u32, intent: vana.intent.Status, nor: u32)
     needs { std.sys.Fs, std.sys.Stdio, vana.app.Internal, Nor }
     fails { Bad, std.sys.IoError, image.Error, vana.fit.Error, vana.app.PanelError, vana.app.MediaError } {
-    provide { ConfigFlash, CardImage, vana.app.Protected(intent), vana.app.Ram(capacity), Interruptions, vana.app.Backed, Screen, WifiLab } {
+    provide { ConfigFlash, CardImage, vana.app.Protected(intent), vana.app.Ram(capacity), Interruptions, vana.app.Backed, Screen, WifiLab,
+              vana.trace.Buffer(64 * 1024 * 1024, false) } {
         if opts.internal is .Some(path) && path != "@blank" {
             if !Nor.load(std.sys.Fs.read(path)?) { fail Bad { reason: "$path: expected 1048576 internal journal bytes" } }
         }
@@ -170,10 +191,22 @@ priv fn run_images(opts: Options, text: str, capacity: u32, intent: vana.intent.
             }
         }
         let configured = opts.settings.is_some()
+        if opts.binary.is_some() {
+            if !app.start_trace(1) { fail Bad { reason: "cannot start recording" } }
+            app.observe_trace(0, .Tick)
+        }
         let (final, machine, now) = if opts.frames is .Some(dir) {
             std.sys.Fs.create_dir_mode(dir, 0o700)?
             provide { FrameFiles(dir) } { replay_image(mut app, text, opts.phone, configured)? }
         } else { replay_image(mut app, text, opts.phone, configured)? }
+        let recording_bytes: Option<Vec<u8>> = if opts.binary.is_some() {
+            let .Some(capture) = app.stop_trace() else { fail Bad { reason: "trace recording failed or exceeded 64 MiB" } }
+            if opts.store {
+                if intent != .Clear { fail Bad { reason: "cannot save a trace during a pending wipe" } }
+                publish_trace(capture, opts.rotate) catch { error => fail Bad { reason: "STORE trace: $error" } }
+            }
+            .Some(move capture)
+        } else { .None }
         if opts.load.is_some() && opts.activity == .Some("recent") && app.used() != loaded && !recording(app) {
             fail Bad { reason: "RAM ride appended to --load card slots" }
         }
@@ -225,7 +258,21 @@ priv fn run_images(opts: Options, text: str, capacity: u32, intent: vana.intent.
             }
         }
         save_images(opts)?
+        if opts.binary is .Some(path) && recording_bytes is .Some(bytes) { write_new_trace(path, bytes)? }
     }
+}
+
+// Publish last and exclusively so aliases and concurrent replays cannot replace another output.
+priv fn write_new_trace(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.AtomicFile.create(path, 0o600)?
+    defer file.abort()
+    file.write_all(bytes)?
+    std.sys.Fs.link_os(file.temp_path(), std.path.OsPath.from_str(path))?
+}
+
+priv fn publish_trace(capture: [u8], rotate: bool) needs { vana.card.Blocks, vana.card.Write } fails { vana.card.Error } {
+    let save = vana.card.StoreWriter.start(1, capture.len(), rotate)?
+    while !save.step(capture)? {}
 }
 
 priv fn save_images(opts: Options) needs { std.sys.Fs, Image, Config } fails { std.sys.IoError } {
@@ -255,6 +302,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("Use --card @empty, @demo, @training or an input.img [--save-card output.img]. CARD RECORD arms eMMC. CARD RECOVER closes an interrupted ride.")
         std.sys.Stdio.eprintln("--ride --terrain PACK adds a regional .terrain file to @demo instead of --card. Use --save-card to keep the image.")
         std.sys.Stdio.eprintln("--ride mounts the card and closes an interrupted ride at each boot. RAM fallback is lost on BOOT.")
+        std.sys.Stdio.eprintln("--write-trace ride.trace records a single boot for cargo dev trace blood. Keep the output private.")
+        std.sys.Stdio.eprintln("--store-trace also publishes it in --ride --card image --save-card copy. Add --rotate-traces to allow replacement when full.")
         std.sys.Stdio.eprintln("Use --settings input.bin and --save-settings output.bin for the simulated 8 KiB flash. SETTINGS SAVE commits pending edits.")
         std.sys.Stdio.eprintln("--ride --internal @blank|image.bin adds a persistent 1 MiB fallback. --save-internal writes the full image.")
         std.sys.Stdio.eprintln("--intent image.bin checks an 8 KiB Rust wipe journal before enabling persistent writes.")

@@ -1,6 +1,6 @@
 namespace sim
 
-priv fn observation(mut app: vana.app.App, now: u64, command: str) -> Option<vana.app.Delivery> {
+priv fn observation(mut app: vana.app.App, now: u64, command: str) -> Option<vana.app.Delivery> needs { vana.trace.Sink } {
     if command == "GPS_LOST" {
         app.gps_loss()
         return .Some(.Drive(.Tick))
@@ -48,5 +48,5 @@ priv fn observation(mut app: vana.app.App, now: u64, command: str) -> Option<van
         },
         _ => return .None,
     }
-    .Some(app.companion(now, event))
+    .Some(app.deliver(now, event))
 }

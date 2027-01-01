@@ -48,6 +48,7 @@ priv fn Gauge.at(gauge: Gauge, now: u64) -> Option<u16> {
 
 pub struct App {
     priv ride: vana.ride.Ride,
+    priv flight: Option<std.Box<Flight>> = .None,
     priv journal: Journal,
     priv sensors: vana.sensors.Sensors,
     priv heart: Gauge = Gauge {},

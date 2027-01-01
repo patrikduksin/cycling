@@ -1,5 +1,22 @@
 namespace c606
 
+priv const TRACE_CAPACITY: u64 = 512 * 1024
+
+@inline(never)
+priv fn trace_command(mut device: Device, now: u64, text: str) -> vana.console.Reply
+    needs { Board, vana.card.Access, vana.trace.Sink } {
+    let start = text == "TRACE START"
+    let access: vana.app.TraceAccess = if !Board.ride() || device.app.intent() != .Clear || !vana.card.Access.writable() {
+        .ReadOnly
+    } else if device.phone.busy() || device.app.phone_view().is_some() || !device.app.can_save() || device.transfer.active() {
+        .Busy
+    } else if start && Board.largest().to_u64() < TRACE_CAPACITY + 128 * 1024 {
+        .NoMemory
+    } else { .Ready }
+    let seed = if start { Board.random() } else { 0 }
+    device.trace.command(text, now, seed, mut device.app, access)
+}
+
 priv fn info() -> str needs { Board } {
     let slot = match Board.slot() { 16 => "A", 17 => "B", _ => "unknown" }
     let bytes: [u8; 32] = [0; 32]
@@ -18,7 +35,8 @@ priv fn status() -> str needs { Board } {
     let heap = Board.heap()
     let low = Board.low_heap()
     let psram = Board.psram()
-    "uptime_ms=$uptime stack_free_min=$stack heap_free=$heap heap_free_min=$low psram_free=$psram"
+    let largest = Board.largest()
+    "uptime_ms=$uptime stack_free_min=$stack heap_free=$heap heap_free_min=$low psram_free=$psram psram_largest=$largest"
 }
 
 priv fn fitted(ready: bool) -> vana.console.Reply needs { Board } {
@@ -194,7 +212,7 @@ priv fn storage_command(mut device: Device, now: u64, text: str) -> vana.console
 
 @inline(never)
 priv fn setting(mut device: Device, now: u64, text: str) -> vana.console.Reply
-    needs { Board, vana.app.Storage, vana.preferences.Reader, vana.preferences.Writer } {
+    needs { Board, vana.trace.Sink, vana.app.Storage, vana.preferences.Reader, vana.preferences.Writer } {
     match text {
         "SETTINGS" => .{ data: "storage=${medium(device.app)} capacity=${device.app.capacity()} source=${device.settings_from} ${device.app.live_settings()} dim_level=${device.app.dim_brightness()} effective=${device.backlight} sounds=${device.app.sounds()} display=${device.app.display_mode().label()} edited=${device.app.edited()} writable=${device.app.intent() == .Clear && Board.flash_writable() == 1} last=${device.last_save}" },
         "SETTINGS SAVE" => save_settings(mut device),
@@ -225,7 +243,7 @@ priv fn setting(mut device: Device, now: u64, text: str) -> vana.console.Reply
 
 @inline(never)
 priv fn vana_command(mut device: Device, now: u64, payload: str) -> vana.console.Reply
-    needs { Board, vana.app.Storage, vana.preferences.Reader, vana.preferences.Writer } {
+    needs { Board, vana.trace.Sink, vana.app.Storage, vana.preferences.Reader, vana.preferences.Writer } {
     if device.phone.exclusive() { return .{ status: "BUSY", data: "phone active" } }
     if payload == "PROFILE" { return setting(mut device, now, payload) }
     if (try std.text.strip_prefix(payload, "NMEA ")) is .Ok(sentence) {
@@ -273,8 +291,12 @@ priv fn report(device: Device, now: u64, text: str) -> vana.console.Reply needs 
 }
 
 priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
-    needs { Board, Phone, vana.phone.Peripheral, vana.app.Nonce, vana.app.Internal, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
+    needs { Board, Phone, vana.phone.Peripheral, vana.phone.Stream, vana.app.Nonce, vana.app.Internal, vana.app.Slots, vana.trace.Sink, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
     match text {
+        _ if text == "TRACE" || text.starts_with("TRACE ") => trace_command(mut device, now, text),
+        "VOLUME TRANSFER" if device.trace.busy() => .{ status: "BUSY", data: "trace active" },
+        _ if device.trace.saving() && (text.starts_with("VANA ") || text.starts_with("HARNESS ")) =>
+            .{ status: "BUSY", data: "publishing trace" },
         _ if text == "GNSS" || text.starts_with("GNSS ") => {
             let busy = (device.ports & 3) != 3 || device.phone.busy() || device.transfer.active()
             device.app.gnss_command(mut device.link, text, uptime_us() / 1000, busy)
@@ -326,7 +348,7 @@ priv fn drain(mut transfer: vana.transfer.Session) -> bool needs { Board } {
 
 @inline(never)
 priv fn receive(mut device: Device, now: u64) -> bool
-    needs { Board, Phone, vana.phone.Peripheral, vana.app.Nonce, vana.app.Internal, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
+    needs { Board, Phone, vana.phone.Peripheral, vana.phone.Stream, vana.app.Nonce, vana.app.Internal, vana.app.Slots, vana.trace.Sink, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
     device.transfer.expire(now)
     device.transfer.pump(now)
     if device.transfer.pending().len() > 0 { return drain(mut device.transfer) }
@@ -347,11 +369,12 @@ priv fn receive(mut device: Device, now: u64) -> bool
                 let .Some(parsed) = device.lines.push(bytes[i]) else { continue }
                 parsed
             }
-            let restart = line is .Command { text, .. } && text == "RESTART"
+            let restart = !device.trace.busy() && line is .Command { text, .. } && text == "RESTART"
             let message = match line {
                 .Overlong => vana.console.Reply { status: "OVERLONG", data: "line exceeds 256 bytes" }.line(0),
                 .Invalid => vana.console.Reply { status: "INVALID", data: "expected CMD id command" }.line(0),
                 .Command { id, .. } if restart => vana.console.Reply { data: "restarting" }.line(id),
+                .Command { id, text } if text == "RESTART" => vana.console.Reply { status: "BUSY", data: "finish or cancel trace" }.line(id),
                 .Command { id, text } => command(mut device, now, text).line(id)
             }
             let sent = Board.send(message)

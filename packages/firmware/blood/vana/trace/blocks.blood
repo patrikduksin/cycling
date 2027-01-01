@@ -2,7 +2,7 @@ namespace vana.trace
 
 /// Accept a complete v10 block, including its length and CRC, or stop recording.
 pub service Sink {
-    fn block(bytes: [u8]) -> bool
+    fn block(mut tape: std.bytes.Bytes, bytes: [u8]) -> bool
 }
 
 priv const END: u64 = 4096 - 4 // Reserve the CRC.
@@ -11,6 +11,7 @@ priv const SESSION: u8 = 44
 
 /// One boot. A refused block or invalid record closes the session permanently.
 pub struct Block {
+    priv tape: std.bytes.Bytes = std.bytes.Bytes.with_capacity(0),
     priv data: [u8; 4096] = [0; 4096],
     priv end: u64 = 2,
     priv now: u64 = 0,
@@ -19,6 +20,14 @@ pub struct Block {
 }
 
 pub fn Block.new() -> Block { .{} }
+pub fn Block.sealed(b: Block) -> u64 { b.tape.view_of().len() }
+pub fn Block.finish(mut b: Block) -> Option<Vec<u8>> needs { Sink } {
+    if !b.flush() { return .None }
+    b.stopped = true
+    let bytes = std.mem.replace(mut b.tape, std.bytes.Bytes.with_capacity(0))
+    .Some(std.bytes.Bytes.into_vec(move bytes))
+}
+
 pub fn Block.failed(b: Block) -> bool { b.stopped }
 
 priv fn Block.stop(mut b: Block) -> bool {
@@ -37,7 +46,7 @@ pub fn Block.flush(mut b: Block) -> bool needs { Sink } {
     let crc = std.hash.crc32(b.data[2..b.end])
     std.bytes.store_u16_le_slice(mut b.data, 0, (b.end - 2).to_u16())
     std.bytes.store_u32_le_slice(mut b.data, b.end, crc)
-    if !Sink.block(b.data[..b.end + 4]) { return b.stop() }
+    if !Sink.block(mut b.tape, b.data[..b.end + 4]) { return b.stop() }
     b.end = 2
     true
 }
@@ -72,7 +81,7 @@ priv fn Block.reserve(mut b: Block, size: u64) -> bool needs { Sink } {
     true
 }
 
-priv fn Block.write(mut b: Block, cap: u8, op: u8, body: [u8]) -> bool needs { Sink } {
+priv fn write_record(mut b: Block, cap: u8, op: u8, body: [u8]) -> bool needs { Sink } {
     let prefix = Binary.new(0)
     prefix.byte(cap)
     prefix.byte(op)
@@ -86,7 +95,7 @@ priv fn Block.write(mut b: Block, cap: u8, op: u8, body: [u8]) -> bool needs { S
 /// Only sanitized records. RESUME, PASS and command text are not caller events.
 pub fn Block.event(mut b: Block, cap: u8, op: u8, body: [u8]) -> bool needs { Sink } {
     if cap >= 128 || (cap == 0 && (op <= PASS || op == 18)) { return b.stop() }
-    b.write(cap, op, body)
+    write_record(mut b, cap, op, body)
 }
 
 pub fn Block.record(mut b: Block, cap: u8, op: u8, body: Binary) -> bool needs { Sink } {
@@ -102,7 +111,7 @@ pub fn Block.pass(mut b: Block, now_ms: u64) -> bool needs { Sink } {
     } else {
         let body = Binary.new(now_ms)
         body.time(b.now)
-        if !b.write(0, PASS, body.body()) { return false }
+        if !write_record(mut b, 0, PASS, body.body()) { return false }
     }
     b.now = now_ms
     true

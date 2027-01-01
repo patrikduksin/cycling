@@ -1,0 +1,96 @@
+namespace vana.app
+
+/// USB requests capture explicitly. Only a successful stop can hand the
+/// complete buffer to the single cooperative STORE writer.
+pub struct TraceRecorder {
+    priv state: TraceState = .Idle,
+}
+
+priv enum TraceState {
+    Idle,
+    Running(u32),
+    Publishing(vana.card.StoreWriter, Vec<u8>),
+    Saved(str, u64),
+    Full,
+    Failed(vana.card.Error),
+}
+
+pub fn TraceRecorder.new() -> TraceRecorder { .{} }
+
+pub fn TraceRecorder.saving(r: TraceRecorder) -> bool { r.state is .Publishing(_, _) }
+
+pub fn TraceRecorder.busy(r: TraceRecorder) -> bool { r.saving() || r.state is .Running(_) }
+
+priv fn describe(r: TraceRecorder, app: App) -> vana.console.Reply {
+    match r.state {
+        .Idle => .{ data: "state=idle" },
+        .Running(_) => .{ data: "state=recording sealed=${sealed_bytes(app)}" },
+        .Publishing(_, data) => .{ data: "state=saving bytes=${data.len()}" },
+        .Saved(path, bytes) => .{ data: "state=saved bytes=$bytes path=$path" },
+        .Full => .{ status: "ERROR", data: "state=failed reason=capacity" },
+        .Failed(reason) => .{ status: "ERROR", data: "state=failed reason=$reason" },
+    }
+}
+
+priv fn discard(mut r: TraceRecorder, mut app: App) {
+    app.flight = .None
+    r.state = .Idle
+}
+
+pub enum TraceAccess { Ready, Busy, ReadOnly, NoMemory }
+
+@inline(never)
+pub fn TraceRecorder.command(mut r: TraceRecorder, text: str, now: u64, boot: u32, mut app: App, access: TraceAccess)
+    -> vana.console.Reply needs { vana.trace.Sink } {
+    if text == "TRACE" || text == "TRACE STATUS" { return describe(r, app) }
+    if r.saving() { return .{ status: "BUSY", data: "publishing trace" } }
+    if text == "TRACE CANCEL" {
+        discard(mut r, mut app)
+        return describe(r, app)
+    }
+    let start = text == "TRACE START"
+    if !start && text != "TRACE STOP" && text != "TRACE STOP ROLL" { return vana.console.unsupported() }
+    if start && r.busy() { return .{ status: "BUSY", data: "already recording" } }
+    match access {
+        .Busy => return .{ status: "BUSY", data: "finish the ride and close transfers" },
+        .ReadOnly => return .{ status: "UNAVAILABLE", data: "writable ride build required" },
+        .NoMemory => return .{ status: "UNAVAILABLE", data: "trace buffer" },
+        .Ready => {},
+    }
+    if start {
+        if !app.start_trace(boot) { return .{ status: "ERROR", data: "trace start" } }
+        app.observe_trace(now, .Tick)
+        r.state = .Running(boot)
+        return describe(r, app)
+    }
+    let .Running(id) = r.state else { return .{ status: "INVALID", data: "no active trace" } }
+    app.observe_trace(now, .Tick)
+    let .Some(bytes) = app.stop_trace() else {
+        r.state = .Full
+        return describe(r, app)
+    }
+    let job = vana.card.StoreWriter.start(id, bytes.len(), text == "TRACE STOP ROLL") catch {
+        error => { r.state = .Failed(error); return describe(r, app) }
+    }
+    r.state = .Publishing(move job, move bytes)
+    describe(r, app)
+}
+
+@inline(never)
+pub fn TraceRecorder.poll(mut r: TraceRecorder, mut app: App) needs { vana.card.Blocks, vana.card.Write } {
+    if r.state is .Running(_) && trace_failed(app) {
+        discard(mut r, mut app)
+        r.state = .Full
+    }
+    if !r.saving() { return }
+    let previous = std.mem.replace(mut r.state, .Idle)
+    let assert .Publishing(writer, bytes) = move previous
+    let done = writer.step(bytes) catch { error => { r.state = .Failed(error); return } }
+    if done {
+        let name = writer.name()
+        let path = std.text.from_utf8_slice(name[..28]) ?? ""
+        r.state = .Saved(path, bytes.len())
+    } else {
+        r.state = .Publishing(move writer, move bytes)
+    }
+}

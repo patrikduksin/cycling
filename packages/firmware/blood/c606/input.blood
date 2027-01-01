@@ -1,20 +1,20 @@
 namespace c606
 
-priv fn pump_harness(mut device: Device, now: u64) needs { vana.app.Storage } {
+priv fn pump_harness(mut device: Device, now: u64) needs { vana.trace.Sink, vana.app.Storage } {
     if device.app.phone_view().is_some() { device.harness.cancel(); return }
     if device.harness.take_button(now) is .Some(id) {
         if device.buttons.role(id) is .Some(action) { drive(mut device, now, .Button(action)) }
     }
 }
 
-priv fn drain_reports(mut device: Device, now: u64) -> bool needs { Board, vana.app.Storage } {
+priv fn drain_reports(mut device: Device, now: u64) -> bool needs { Board, vana.trace.Sink, vana.app.Storage } {
     let bytes: [u8; 256] = [0; 256]
     for _ in 0..8 {
         let n = Board.companion(mut bytes)
         if n < 0 || n.to_u64() > bytes.len() {
             device.link.loss(now)
             device.app.reconcile(mut device.link)
-            let _ = device.app.input(now, .Sensor(.Loss))
+            let _ = device.app.deliver(now, .Sensor(.Loss))
             device.rx_loss = device.rx_loss.saturating_add(1)
             return false
         }
@@ -34,7 +34,7 @@ priv fn drain_reports(mut device: Device, now: u64) -> bool needs { Board, vana.
     false
 }
 
-priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Storage } {
+priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.trace.Sink, vana.app.Storage } {
     let drained = drain_reports(mut device, now)
     // An RX fault or a full queue cannot defer a scheduled GNSS reopen.
     if !drained && !device.link.gnss_status().active() { return }
@@ -71,7 +71,7 @@ priv fn receive_gps(mut rx: GpsRx, mut app: vana.app.App, mut link: vana.compani
 }
 
 @inline(never)
-priv fn pump_sensors(mut device: Device, now: u64) needs { Board, TouchBus, vana.app.Storage } {
+priv fn pump_sensors(mut device: Device, now: u64) needs { Board, TouchBus, vana.trace.Sink, vana.app.Storage } {
     if (device.ports & 1) != 0 { pump_companion(mut device, now) }
     if (device.ports & 2) != 0 {
         let bytes: [u8; 1024] = [0; 1024]

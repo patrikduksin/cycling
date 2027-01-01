@@ -85,12 +85,12 @@ priv layer Random: vana.app.Nonce needs { Board } {
 }
 
 priv fn radio_free(device: Device) -> bool {
-    device.product.is_some() && !device.transfer.active() && !device.ble.active() && device.phone.radio_ready(device.wifi)
+    device.product.is_some() && !device.trace.busy() && !device.transfer.active() && !device.ble.active() && device.phone.radio_ready(device.wifi)
         && !device.link.gnss_status().active()
 }
 
 priv fn phone_command(mut device: Device, now: u64, text: str) -> vana.console.Reply
-    needs { Board, Phone, vana.app.Slots, vana.app.Internal, vana.card.Blocks, vana.phone.Peripheral, vana.app.Nonce } {
+    needs { Board, Phone, vana.app.Slots, vana.app.Internal, vana.card.Blocks, vana.phone.Peripheral, vana.phone.Stream, vana.app.Nonce } {
     if Board.sensors() && text.starts_with("PHONE OPEN") { return .{ status: "UNAVAILABLE", data: "use the phone image" } }
     let available = radio_free(device)
     let reply = device.phone.command(device.app, now, text, available)

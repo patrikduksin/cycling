@@ -51,11 +51,14 @@ printf '0 ACT\n100 WHEEL 8540\n1000 SHOW\n4000 SHOW\n' | "$out/sim" -
 
 The [Rust trace tool](../../dev/simulator/src/trace/blood.rs) can pipe a
 binary C606 trace to the same host build. Run this from the Blood directory
-after building `$out/sim`.
+after building `$out/sim`. The first run records a synthetic ride, the
+second checks it, and the third checks a public Rust recording.
 
 ```sh
+"$out/sim" scenarios/ride.trace --ride --write-trace "$out/ride.trace" > "$out/ride.jsonl"
 (
   cd ../../..
+  BLOOD_SIM="$out/sim" nix develop -c cargo dev trace blood "$out/ride.trace" --json
   BLOOD_SIM="$out/sim" nix develop -c cargo dev trace blood \
     packages/dev/simulator/tests/traces/laps-and-a-menu.trace --json
 )
@@ -69,9 +72,16 @@ Missing input, lost blocks, no comparable fields or a mismatch fail the
 command. The two public [recordings](../../dev/simulator/tests/traces) run
 in `check --reference`.
 
+Use a new output path and a single boot for `--write-trace`. The binary
+format is v10. The simulator rejects captures over 64 MiB. On a raw card
+image with STORE, add `--ride --card input.img --save-card copy.img --store-trace`
+to publish the same bytes in the copy. Add `--rotate-traces` to allow a
+full directory to replace its oldest canonical trace.
+
 Inspect `coverage` before drawing conclusions. The simulator starts with a
-fresh profile and RAM journal. It skips settings, raw console commands,
-BLE and media operations. Older observations keep their original age.
+fresh profile and RAM journal. It accepts a [short list of bench inputs](../../dev/simulator/src/trace/blood/telemetry.rs)
+and skips other console commands, settings, BLE and media operations.
+Older observations keep their original age.
 Receipts ahead of the pass clock are capped at that pass and counted.
 Only the selected readings and transitions are compared. Keep private
 traces and reports under the repository’s ignored `.local/` directory.

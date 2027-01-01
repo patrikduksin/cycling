@@ -170,13 +170,14 @@ priv fn timestamp(value: str, line: u64) -> u64 fails { Bad } {
 }
 
 priv fn advance(mut app: vana.app.App, now: u64, event: vana.app.Event, injection: bool)
-    needs { vana.app.Storage } fails { vana.app.MediaError } {
+    needs { vana.trace.Sink, vana.app.Storage } fails { vana.app.MediaError } {
     let _ = app.pass(now, event) catch {
         error => {
             if !injection || (error != .Write && error != .Uncertain) { fail error }
             .None
         }
     }
+    app.observe_trace(now, event)
 }
 
 priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
@@ -194,7 +195,7 @@ priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
 }
 
 priv fn ticks(mut app: vana.app.App, mut m: Machine, mut now: u64, through: u64, injected: bool)
-    needs { vana.app.Storage, vana.card.Blocks, vana.card.Write, vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central, vana.ntp.Udp,
+    needs { vana.trace.Sink, vana.app.Storage, vana.card.Blocks, vana.card.Write, vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central, vana.ntp.Udp,
             vana.preferences.Reader, vana.preferences.Writer, vana.app.Nonce, vana.app.Slots, vana.app.Internal,
             vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel } fails { vana.app.MediaError } {
     while through - now >= 10 {
@@ -208,7 +209,7 @@ priv fn ticks(mut app: vana.app.App, mut m: Machine, mut now: u64, through: u64,
 }
 
 priv fn receive(mut app: vana.app.App, mut m: Machine, now: u64, bytes: [u8], injected: bool) -> bool
-    needs { vana.app.Storage } fails { vana.app.MediaError } {
+    needs { vana.trace.Sink, vana.app.Storage } fails { vana.app.MediaError } {
     for byte in bytes {
         m.link.push(now, byte)
         while app.next_report(mut m.link, now) is .Some(delivery) {
@@ -227,21 +228,21 @@ priv fn receive(mut app: vana.app.App, mut m: Machine, now: u64, bytes: [u8], in
 priv fn replay(mut app: vana.app.App, text: str, quiet: bool = false) -> Capture
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write }
     fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
-    provide { ConfigFlash, NorImage(false), WifiLab } {
+    provide { ConfigFlash, NorImage(false), WifiLab, vana.trace.Buffer(0, false) } {
         let (frame, _, _) = replay_image(mut app, text, quiet, false)?
         frame
     }
 }
 
 priv fn replay_image(mut app: vana.app.App, text: str, quiet: bool, configured: bool) -> (Capture, Machine, u64)
-    needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write,
+    needs { vana.trace.Sink, std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write,
             Nor, vana.app.Internal, Config, vana.preferences.Reader, vana.preferences.Writer, AccessPoint, vana.wifi.Radio, vana.wifi.Access }
     fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
     provide { SensorLab, TimeLab, PhoneLab, vana.phone.Buffered(16) } { run_trace(mut app, text, quiet, configured)? }
 }
 
 priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: bool) -> (Capture, Machine, u64)
-    needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write,
+    needs { vana.trace.Sink, std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write,
             Nor, vana.app.Internal, Config, vana.preferences.Reader, vana.preferences.Writer, Peer, AccessPoint, vana.ble.Radio, vana.ble.Central,
             vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, TimePeer, PhonePeer, vana.app.Nonce,
             vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel }
@@ -302,6 +303,7 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
             }
         }
         if restart {
+            if app.tracing() { fail Bad { reason: "a binary trace covers one boot" } }
             if m.fail_gnss { fail Bad { reason: "line $number: unused GNSS fault before BOOT" } }
             vana.ntp.Udp.close()
             if injected && (!Media.fired() || !Nor.fired()) {

@@ -1,0 +1,11 @@
+namespace vana.trace
+
+/// PSRAM is reserved at start. Host recordings grow with the input.
+pub layer Buffer(limit: u64, reserve: bool): Sink {
+    fn block(mut tape: std.bytes.Bytes, bytes: [u8]) -> bool {
+        if tape.view_of().len() + bytes.len() > limit { return false }
+        if reserve && tape.view_of().len() == 0 { tape = std.bytes.Bytes.with_capacity(limit) }
+        tape.push_bytes(bytes)
+        true
+    }
+}

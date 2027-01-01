@@ -61,10 +61,15 @@ pub fn App.ant_command(mut app: App, mut link: vana.companion.Link, text: str, n
     response
 }
 
-pub fn App.next_report(mut app: App, mut link: vana.companion.Link, now: u64) -> Option<Delivery> {
+pub fn App.next_report(mut app: App, mut link: vana.companion.Link, now: u64) -> Option<Delivery> needs { vana.trace.Sink } {
     let event = link.next()
     app.reconcile(mut link)
-    .Some(app.companion(now, event?))
+    .Some(app.deliver(now, event?))
+}
+
+pub fn App.deliver(mut app: App, now: u64, event: vana.companion.Event) -> Delivery needs { vana.trace.Sink } {
+    trace_received(mut app, now, event)
+    app.companion(now, event)
 }
 
 /// Check the emergency hold before wake, debounce or transfer suppression.

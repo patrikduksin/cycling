@@ -45,8 +45,7 @@ pub enum Gps {
     Lost,
 }
 
-pub fn Block.edge(mut b: Block, now: u64, sequence: u32, at: u64, edge: Edge) -> bool needs { Sink } {
-    let _ = now
+pub fn Block.edge(mut b: Block, sequence: u32, at: u64, edge: Edge) -> bool needs { Sink } {
     let w = Binary.new(b.now)
     w.varint(sequence.to_u64())
     w.time(at)

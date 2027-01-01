@@ -70,7 +70,7 @@ priv fn pump(mut m: Machine, mut app: vana.app.App, now: u64) -> bool {
 }
 
 priv fn radios(mut m: Machine, mut app: vana.app.App, now: u64, injected: bool)
-    needs { vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central, vana.ntp.Udp, vana.app.Storage }
+    needs { vana.trace.Sink, vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central, vana.ntp.Udp, vana.app.Storage }
     fails { vana.app.MediaError } {
     m.wifi.poll(now)
     app.poll_time(now, m.wifi.status().link == .Address)

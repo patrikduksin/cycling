@@ -133,3 +133,22 @@ pub fn Sensors.gps_fix(mut s: Sensors, now: u64, position: Position, epoch: u32,
     s.ground = reading(s.gps)
     true
 }
+
+@derive(Copy, Eq)
+pub struct GpsReading {
+    pub at: u64,
+    pub position: Position,
+    pub epoch: u32,
+    pub good: bool,
+    pub speed: Option<u32>,
+}
+
+pub fn Sensors.observation(s: Sensors) -> Option<GpsReading> {
+    let latest = s.gps.latest?
+    let epoch = latest.fix.epoch
+    let speed: Option<u32> = match s.gps.doppler {
+        .Some(d) if d.epoch == epoch => .Some(d.speed),
+        _ => .None,
+    }
+    .Some(.{ at: latest.at, position: latest.fix.position, epoch, good: latest.good, speed })
+}

@@ -1,0 +1,68 @@
+namespace vana.app
+
+priv fn record_input(mut s: Flight, now: u64, event: Event) -> bool needs { vana.trace.Sink } {
+    match event {
+        .Battery(value) => return s.log.battery(now, value),
+        .Sensor(report) => return s.log.sensor(now, report),
+        .Contact(.Down { x, y }) => return edge(mut s, now, .Down(x, y)),
+        .Contact(.Up) => return edge(mut s, now, .Up),
+        .Contact(.Invalid) => return edge(mut s, now, .Cancel),
+        .Button(action) => s.log.instrument(.Button(action)),
+        .Speed(speed) => s.log.instrument(.Speed(speed)),
+        .Power(value) => s.log.instrument(.Power(value)),
+        .Heart(value) => s.log.instrument(.Heart(value)),
+        .Cadence(value) => s.log.instrument(.Cadence(value)),
+        _ => true,
+    }
+}
+
+priv fn pass_time(mut s: Flight, now: u64) -> bool needs { vana.trace.Sink } {
+    if s.pending == .Some(now) { return true }
+    if !s.log.pass(now) { return false }
+    s.pending = .Some(now)
+    true
+}
+
+priv fn edge(mut s: Flight, now: u64, value: vana.trace.Edge) -> bool needs { vana.trace.Sink } {
+    s.sequence += 1
+    s.log.edge(s.sequence, now, value)
+}
+
+priv fn put_crank(mut data: [u8], crank: vana.sensors.Crank) {
+    std.bytes.store_u16_le_slice(mut data, 0, crank.ticks)
+    std.bytes.store_u16_le_slice(mut data, 2, crank.count)
+}
+
+// Rebuild only data pages. Receiver addresses and pairing exchanges stay outside the trace.
+priv fn received_event(mut s: Flight, now: u64, event: vana.companion.Event) -> bool needs { vana.trace.Sink } {
+    if !pass_time(mut s, now) { return false }
+    let data: [u8; 8] = [0; 8]
+    let kind: u8 = match event {
+        .Button { id, code } => return edge(mut s, now, .Button(id, code)),
+        .Battery { .. } | .PowerStatus { .. } => return true,
+        .Sensor(report) => return s.log.sensor(now, report),
+        .Radar(page) => {
+            match page[0] {
+                0x30 | 0x31 => data = page,
+                0x57 => data[0] = 0x57,
+                0x01 => { data[0] = 1; data[1] = page[1] & 1; data[7] = page[7] & 1 },
+                _ => return true,
+            }
+            40
+        },
+        .Heart { bpm } => { data[7] = bpm; 120 },
+        .Power { watts, cadence_rpm } => {
+            data[0] = 0x10
+            data[3] = cadence_rpm ?? 255
+            std.bytes.store_u16_le_slice(mut data, 6, watts)
+            11
+        },
+        .Cadence(crank) => { put_crank(mut data[4..8], crank); 122 },
+        .Wheel { count, ticks, crank } => {
+            std.bytes.store_u16_le_slice(mut data, 4, ticks)
+            std.bytes.store_u16_le_slice(mut data, 6, count)
+            if crank is .Some(turn) { put_crank(mut data, turn); 121 } else { 123 }
+        },
+    }
+    s.log.ant(now, kind, data, 0)
+}

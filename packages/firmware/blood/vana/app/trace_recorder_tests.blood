@@ -1,0 +1,58 @@
+namespace vana.app
+
+priv layer Offline: vana.card.Blocks, vana.card.Write {
+    fn sectors() -> u32 { 512 }
+    fn read(_sector: u32, mut _out: [u8]) fails { vana.card.Error } { fail .Io }
+    fn write(_sector: u32, _data: [u8]) fails { vana.card.Error } { assert false }
+}
+
+test "a rejected request leaves no capture, cancel forgets it without touching STORE" {
+    let r = TraceRecorder.new()
+    let app = App.empty()
+    provide { vana.trace.Buffer(8192, false) } {
+        assert r.command("TRACE STATUS", 0, 0, mut app, .ReadOnly).data == "state=idle"
+        assert r.command("TRACE START", 1, 1, mut app, .Busy).status == "BUSY"
+        assert r.command("TRACE START", 2, 1, mut app, .ReadOnly).status == "UNAVAILABLE"
+        assert r.command("TRACE START", 3, 1, mut app, .NoMemory).status == "UNAVAILABLE"
+        assert r.command("TRACE STOP", 4, 1, mut app, .Ready).status == "INVALID"
+        assert !r.busy() && !app.tracing() && sealed_bytes(app) == 0
+        assert r.command("TRACE START", 5, 1, mut app, .Ready).status == "OK"
+        assert r.command("TRACE START", 6, 2, mut app, .Ready).status == "BUSY"
+        assert r.command("TRACE STOP", 7, 0, mut app, .Busy).status == "BUSY"
+        assert r.busy() && !r.saving() && app.tracing()
+        assert r.command("TRACE CANCEL", 8, 0, mut app, .Busy).status == "OK"
+        assert !r.busy() && !app.tracing() && sealed_bytes(app) == 0
+    }
+}
+
+test "stopping freezes bytes, rejects reentrancy, and never reports a failed card as saved" {
+    provide { vana.trace.Buffer(8192, true), Offline } {
+        let r = TraceRecorder.new()
+        let app = App.empty()
+        assert r.command("TRACE START", 100, 8, mut app, .Ready).status == "OK"
+        app.observe_trace(110, .Tick)
+        assert r.command("TRACE STOP ROLL", 130, 9, mut app, .Ready).data.starts_with("state=saving ")
+        assert r.busy() && r.saving() && !app.tracing() && sealed_bytes(app) == 0
+        for request in ["TRACE STOP", "TRACE CANCEL", "TRACE START"] {
+            assert r.command(request, 150, 0, mut app, .Ready).status == "BUSY"
+        }
+        r.poll(mut app)
+        assert !r.busy()
+        assert r.command("TRACE STATUS", 200, 0, mut app, .Ready).data == "state=failed reason=Error.Io"
+        assert r.command("TRACE START", 220, 7, mut app, .Ready).status == "OK"
+        assert r.command("TRACE CANCEL", 230, 0, mut app, .Ready).status == "OK"
+    }
+}
+
+test "an overfull recorder releases the buffer and never sends its prefix to STORE" {
+    provide { vana.trace.Buffer(4200, true), Offline } {
+        let r = TraceRecorder.new()
+        let app = App.empty()
+        assert r.command("TRACE START", 0, 8, mut app, .Ready).status == "OK"
+        for t in 0u64..10000 { app.observe_trace(t, .Tick) }
+        assert trace_failed(app)
+        r.poll(mut app)
+        assert !r.busy() && !app.tracing() && sealed_bytes(app) == 0
+        assert r.command("TRACE STATUS", 11000, 0, mut app, .Ready).data == "state=failed reason=capacity"
+    }
+}

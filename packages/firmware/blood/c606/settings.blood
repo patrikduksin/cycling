@@ -1,7 +1,7 @@
 namespace c606
 
 priv fn occupied(device: Device) -> bool {
-    device.transfer.active() || device.phone.busy() || device.ble.active() || device.wifi.active()
+    device.trace.saving() || device.transfer.active() || device.phone.busy() || device.ble.active() || device.wifi.active()
         || device.link.gnss_status().active()
 }
 
@@ -31,7 +31,7 @@ priv fn save_settings(mut device: Device) -> vana.console.Reply
     .{ status, data: "save=$result edited=${device.app.edited()}" }
 }
 
-priv fn power_command(mut device: Device, now: u64, text: str) -> vana.console.Reply needs { vana.app.Storage } {
+priv fn power_command(mut device: Device, now: u64, text: str) -> vana.console.Reply needs { vana.trace.Sink, vana.app.Storage } {
     if text == "POWER SLEEP" {
         if occupied(device) || !device.app.can_sleep() { return .{ status: "BUSY", data: "standby locked" } }
         drive(mut device, now, .Standby(.Sleep))

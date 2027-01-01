@@ -54,6 +54,7 @@ priv fn store_pending(state: StoreState) -> bool {
     state is .List(_) || state is .Read(_, _, _, _)
 }
 
+@inline(never)
 priv fn begin_store(mut state: StoreState, op: u16, skip: u64, count: u32, prefix: [u8])
     -> Option<Answer> needs { vana.card.Blocks } {
     if op == STORE_READ {

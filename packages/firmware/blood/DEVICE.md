@@ -131,8 +131,8 @@ with records takes precedence until reboot. Use `rides/` for eMMC.
 
 `cargo dev files ls` reports the layout, both ride journals and storage use.
 Use `cargo dev files ls terrain` for the installed pack or
-`cargo dev files ls traces/` for the paged STORE directory. Blood reads
-STORE metadata only.
+`cargo dev files ls traces/` for the paged STORE directory. Use
+`cargo dev files get traces/NAME.trace .local/trial.trace` to copy a recording.
 
 Use [named paths](../../dev/src/device/tree.rs) at Home or Done with phone sync
 closed. Transfers need a readable RIDES catalog and suppress buttons and touch.
@@ -171,6 +171,30 @@ and a new upload to the same path leave Today intact. If the device loses
 the final write acknowledgement, remount to check which update took effect.
 Read the saved summary with `WORKOUT HISTORY BULK <id>` or
 `WORKOUT HISTORY INTERNAL <id>` according to the ride journal.
+
+## Record a short diagnostic trace
+
+On a ride image, use `cargo dev terminal`. At Home send `ACTIVITY`, then
+`TRACE START`. Exercise the ride, finish it and send `TRACE STOP` at Done.
+Check `TRACE STATUS` until `state=saved` gives the STORE path or an error.
+Exit the terminal and copy the file with `cargo dev files get`. Compare it
+with the [host simulator](README.md#compare-a-c606-recording).
+
+The recorder reserves 512 KiB of PSRAM. `sealed` counts complete blocks.
+A full buffer discards the capture and reports `reason=capacity`. Use
+`TRACE CANCEL` to discard an active capture. Restart, phone sync and USB
+volume transfers are blocked through publication. A power cut loses the
+unpublished capture. Ride recording uses its own journal.
+
+The default stop needs a free directory slot and free chunks. When the
+directory is full, `TRACE STOP ROLL` explicitly allows the oldest canonical
+trace to be replaced after the new data is written. Other files stay in
+place. A failed stop discards the buffer. After an uncertain write, check the
+directory before trying again.
+
+Keep the trace private. It can contain locations, timestamps and readings.
+It records selected, typed inputs and display values. It omits network and
+pairing credentials, raw console lines, BLE measurements and storage traffic.
 
 ## Replace the terrain pack
 

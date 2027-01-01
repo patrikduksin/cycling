@@ -31,7 +31,7 @@ priv layer Audit(hide_loss: bool): Sink, Watch {
     fn refuse() { state.with({ mut s => s.reject = true }) }
     fn read() -> Observer { state.with({ mut s => s }) }
 
-    fn block(bytes: [u8]) -> bool {
+    fn block(mut _tape: std.bytes.Bytes, bytes: [u8]) -> bool {
         state.with { mut s =>
             let end = bytes.len() - 4
             assert bytes.len() <= 4096 && std.bytes.load_u16_le(bytes, 0).to_u64() == end - 2

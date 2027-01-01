@@ -10,6 +10,7 @@ use vana_domain::ride::log::{Kind, LapStart, SLOT_SIZE};
 mod blood {
     mod climb;
     mod course;
+    mod flight;
     mod frames;
     mod gnss;
     mod laps;
@@ -17,6 +18,7 @@ mod blood {
     mod phone;
     mod replay;
     mod settings;
+    mod store_writer;
     mod terrain;
     mod workouts;
 }

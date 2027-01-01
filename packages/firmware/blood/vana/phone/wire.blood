@@ -32,8 +32,9 @@ pub fn Wire.receive(mut wire: Wire, mut session: Session, access: Access, produc
     while at < bytes.len() {
         let work = decode(mut wire, mut session, access, product, bytes, mut at, info)
         let out = Output {}
+        let pending: Option<std.Box<Index>> = .None
         while work.is_some() {
-            if !serve(mut work, out, mut session, product, std.u32.MAX, control) {
+            if !serve(mut work, out, mut session, product, std.u32.MAX, control, mut pending, 0) {
                 wire.inbound.close()
                 return false
             }
@@ -43,7 +44,7 @@ pub fn Wire.receive(mut wire: Wire, mut session: Session, access: Access, produc
     !wire.inbound.closed()
 }
 
-priv enum Work { Control(Control), Text(u16, str), List(std.Box<Index>), Body(str, u64), Find(Lookup, vana.ride.Rider), Fit(std.Box<Download>) }
+priv enum Work { Control(Control), Text(u16, str), List(Option<u64>), Body(str, u64), Find(Lookup, vana.ride.Rider), Fit(std.Box<Download>) }
 
 priv fn decode(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
                bytes: [u8], mut at: u64, info: Snapshot) -> Option<Work> needs { Plans } {
@@ -90,7 +91,7 @@ priv fn route(mut session: Session, access: Access, product: vana.fit.Product, r
     if busy(session) { return .Text(503, "{\"error\":\"ride\"}") }
     if method == .Head { return .Text(405, "") }
     if plan_file(path) is .Some(file) { return plan_request(method, file) }
-    if method == .Get && path == "/api/activities" { return .List(std.Box.new(indexer(session))) }
+    if method == .Get && path == "/api/activities" { return .List(.None) }
     if method == .Delete {
         if path == "/api/phone" { return .Control(.ForgetPhone) }
         if path == "/api/activities" {
@@ -114,8 +115,12 @@ priv fn routed(move job: Plan, rider: vana.ride.Rider) -> Work {
     }
 }
 
+// Leave room for framing and backpressure inside the phone's 15 s timeout.
+priv const LIST_SCAN_MS: u64 = 6000
+
 priv fn serve(mut work: Option<Work>, out: Output, mut session: Session, product: vana.fit.Product,
-              budget: u32, control: Control -> (u16, str)) -> bool needs { Channel, vana.fit.Source } {
+              budget: u32, control: Control -> (u16, str), mut pending: Option<std.Box<Index>>,
+              now: u64) -> bool needs { Channel, vana.fit.Source } {
     provide { Response(out) } {
         let current = move work
         work = .None
@@ -126,15 +131,15 @@ priv fn serve(mut work: Option<Work>, out: Output, mut session: Session, product
                 Reply.plain(code, body)
             },
             .Some(.Text(code, body)) => Reply.plain(code, body),
-            .Some(.List(cursor)) => {
-                let index = cursor.view_of_mut()
-                let listing = step_index(mut index[0], budget) ?? return Reply.plain(503, "")
-                if listing is .Some(json) {
-                    if !out.begin(200, json.len(), false) { return false }
-                    work = .Some(.Body(move json, 0))
-                } else {
-                    work = .Some(.List(move cursor))
+            .Some(.List(deadline)) => {
+                let until = deadline ?? now.saturating_add(LIST_SCAN_MS)
+                let result = list_step(mut pending, session, budget, now >= until) ?? return Reply.plain(503, "")
+                let .Some(json) = result else {
+                    work = .Some(.List(.Some(until)))
+                    return true
                 }
+                if !out.begin(200, json.len(), false) { return false }
+                work = .Some(.Body(move json, 0))
                 true
             },
             .Some(.Body(json, at)) => {

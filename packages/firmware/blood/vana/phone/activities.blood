@@ -32,8 +32,6 @@ priv struct ListedActivity {
     unsaved: bool,
 }
 
-priv const LIST_START: str = r#"{"indexing":false,"activities":["#
-
 priv fn medium_name(medium: Medium) -> str {
     if medium == .Internal { "internal" } else { "bulk" }
 }
@@ -52,6 +50,7 @@ priv struct Row {
 }
 
 priv struct Index {
+    offer: Offer,
     bulk: Rides,
     internal: Rides,
     card_head: Option<Row> = .None,
@@ -62,12 +61,12 @@ priv struct Index {
     scanner: vana.record.Scanner,
     next: u32 = 0,
     info: RideInfo = .{},
-    body: str = LIST_START,
+    rows: str = "",
 }
 
 priv fn indexer(s: Session) -> Index {
     let index = Index {
-        bulk: rides(.Direct, 0), internal: rides(.Direct, 0),
+        offer: s.offer, bulk: rides(.Direct, 0), internal: rides(.Direct, 0),
         unsaved: s.unsaved(), busy: busy(s), scanner: vana.record.Scanner.new(),
     }
     match s.offer {
@@ -176,6 +175,27 @@ priv fn merge(internal: Front, bulk: Front) -> Merge {
     }
 }
 
+// Only Emit appends rows. A partial reply excludes both unmerged heads
+// and the ride whose samples the scanner is still validating.
+priv fn listing_json(index: Index, indexing: bool) -> str {
+    "{\"indexing\":$indexing,\"activities\":[${index.rows}]}"
+}
+
+// Drop the cursor on completion or error. The companion forgets missing
+// rides only when indexing is false.
+priv fn list_step(mut pending: Option<std.Box<Index>>, session: Session, budget: u32, due: bool)
+    -> Option<str> needs { vana.fit.Source } fails { vana.fit.Error } {
+    let cursor = pending.take() ?? std.Box.new(indexer(session))
+    let index = cursor.view_of_mut()
+    // A RAM ride may have received its receipt between list requests.
+    index[0].unsaved = session.unsaved()
+    let result = step_index(mut index[0], budget)?
+    if result.is_some() { return result }
+    if due { result = .Some(listing_json(index[0], true)) }
+    pending = .Some(move cursor)
+    result
+}
+
 priv fn step_index(mut index: Index, budget: u32) -> Option<str>
     needs { vana.fit.Source } fails { vana.fit.Error } {
     if index.busy { fail .BadEntry }
@@ -207,14 +227,10 @@ priv fn step_index(mut index: Index, budget: u32) -> Option<str>
             .Emit(medium) => {
                 let row = if medium == .Internal { index.internal_head.take() } else { index.card_head.take() }
                 let .Some(item) = row else { fail .BadEntry }
-                if index.body.len() > LIST_START.len() { index.body.push(",") }
-                index.body.push(std.json.encode(listed(item, medium, index.unsaved)))
+                if index.rows.len() > 0 { index.rows.push(",") }
+                index.rows.push(std.json.encode(listed(item, medium, index.unsaved)))
             },
-            .Done => {
-                // The phone clears retries and confirmations for rides missing from a complete list.
-                index.body.push("]}")
-                return .Some(std.mem.take(mut index.body))
-            },
+            .Done => return .Some(listing_json(index, false)),
         }
     }
 }

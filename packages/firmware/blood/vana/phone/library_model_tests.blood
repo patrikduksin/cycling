@@ -58,3 +58,83 @@ test "library waits for both heads, preserves ties and rejects premature timesta
     let assert .Violated { witness: .Trace { steps, .. }, .. } = broken.verdict
     assert steps.len() == 3
 }
+
+@derive(Copy, Eq, Hash)
+priv enum Retry { Same, Channel, Reconnect, Revision, Internal }
+
+@derive(Copy, Eq, Hash)
+priv enum ListingTrial { Begin, Prefix, Retried(Retry) }
+
+@derive(Copy)
+priv struct ListingModel { reuse_revision: bool = false }
+
+// Two polls at the deadline validate one of two card rides. A second
+// request can finish only if it resumes the same pair of journals.
+priv fn two_polls(mut sync: Sync, now: u64) -> bool needs { vana.fit.Source, Channel } {
+    let packet = framed("$LIST$HEADERS").to_str() ?? return false
+    let _ = radio_step(mut sync, .Data(packet.len().to_u32()), packet, now, 6)
+    let _ = radio_step(mut sync, .Idle, "", now + LIST_SCAN_MS, 6)
+    let _ = radio_step(mut sync, .Idle, "", now + LIST_SCAN_MS + 1, 6)
+    sync.active()
+}
+
+priv fn retry_listing(m: ListingModel, trial: ListingTrial) -> bool {
+    provide { SavedRides(6, 4), Adapter(.Idle, ""), Link(20) } {
+        let sync = Sync.new()
+        open_library(mut sync, 1, 123, 6, 0)
+        if trial == .Begin { return Received.sends() == 0 }
+        if !two_polls(mut sync, 5) { return false }
+        let .Retried(retry) = trial else {
+            let replies = Received.replies()
+            let prefix = replies[0].to_str() ?? return false
+            return prefix.contains("\"indexing\":true") && prefix.contains("b3-2") && !prefix.contains("b0-1")
+        }
+        match retry {
+            .Same => {},
+            .Channel => {
+                let _ = radio_step(mut sync, .ChannelClosed, "", 10000, 6)
+                let _ = radio_step(mut sync, .ChannelOpen, "", 10001, 6)
+            },
+            .Reconnect | .Revision | .Internal => {
+                let _ = radio_step(mut sync, .Disconnected, "", 10000, 6)
+                let revision = if retry == .Revision && !m.reuse_revision { 124u32 } else { 123u32 }
+                open_library(mut sync, 10001, revision, 6, if retry == .Internal { 4 } else { 0 })
+            },
+        }
+        if !two_polls(mut sync, 10010) { return false }
+        let replies = Received.replies()
+        if replies.len() != 3 { return false }
+        let body = replies[1].to_str() ?? return false
+        let fresh = retry == .Revision || retry == .Internal
+        body.contains("\"indexing\":$fresh") && body.contains("b0-1") == !fresh &&
+            body.contains("b3-2") == (retry != .Internal)
+    }
+}
+
+impl verify.Model<ListingTrial, Retry> for ListingModel {
+    fn init(_m: Self, mut out: Vec<ListingTrial>) { out.push(.Begin) }
+    fn actions(_m: Self, s: ListingTrial, mut out: Vec<Retry>) {
+        match s {
+            .Begin => out.push(.Same),
+            .Prefix => for retry in [Retry.Same, .Channel, .Reconnect, .Revision, .Internal] { out.push(retry) },
+            .Retried(_) => {},
+        }
+    }
+    fn step(_m: Self, s: ListingTrial, retry: Retry) -> Option<ListingTrial> {
+        if s == .Begin { .Some(.Prefix) } else { .Some(.Retried(retry)) }
+    }
+    fn check(m: Self, s: ListingTrial, mut broken: Vec<verify.FailureId>) {
+        if !retry_listing(m, s) {
+            broken.push(verify.FailureId.invariant("retry", .Custom("lost or stale list progress")))
+        }
+    }
+}
+
+test "listing retries retain a validated prefix only for the same journals and revision" {
+    let graph = verify.spec<ListingModel, ListingTrial, Retry>(ListingModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 7
+    let broken = verify.spec<ListingModel, ListingTrial, Retry>(ListingModel { reuse_revision: true }).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = broken.verdict
+    assert steps.len() == 2
+}

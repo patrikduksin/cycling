@@ -2,16 +2,16 @@ namespace vana.phone
 
 // Twelve hours on eMMC and four on NOR. Use the same ride numbers on
 // both media and a real four-sample RIDE v2 slot for every four seconds.
-priv const CARD_HOURS: u32 = 12 * 902
-priv const NOR_HOURS: u32 = 4 * 902
+priv const HOUR_CARD_SLOTS: u32 = 12 * 902
+priv const HOUR_NOR_SLOTS: u32 = 4 * 902
 
 priv layer HourRides: vana.fit.Source, SlotReads {
     let reads: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
     fn take() -> u32 { reads.replace(0) }
     fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
         reads.set(reads.get() + 1)
-        if index >= CARD_HOURS + NOR_HOURS { fail .Read }
-        let slot = if index < CARD_HOURS { index } else { index - CARD_HOURS }
+        if index >= HOUR_CARD_SLOTS + HOUR_NOR_SLOTS { fail .Read }
+        let slot = if index < HOUR_CARD_SLOTS { index } else { index - HOUR_CARD_SLOTS }
         let entry = provide { HourJournal } { vana.fit.Source.read(slot % 902)? }
         entry.ride_id = slot / 902 + 1
         let bytes: [u8; 256] = [0; 256]
@@ -21,11 +21,11 @@ priv layer HourRides: vana.fit.Source, SlotReads {
     }
 }
 
-priv fn open_hours(mut sync: Sync, now: u64, revision: u32) needs { vana.fit.Source, Channel, Peripheral } {
-    assert sync.begin(now, CARD_HOURS, revision, 7, .Library(NOR_HOURS, 4096)).status == "ACCEPTED"
-    let _ = radio_step(mut sync, .Idle, "", now + 1, CARD_HOURS)
+priv fn open_library(mut sync: Sync, now: u64, revision: u32, bulk: u32, internal: u32) needs { vana.fit.Source, Channel, Peripheral } {
+    assert sync.begin(now, bulk, revision, 7, .Library(internal, 4096)).status == "ACCEPTED"
+    let _ = radio_step(mut sync, .Idle, "", now + 1, bulk)
     assert sync.command(now + 2, "PHONE CONFIRM 001234", true).status == "OK"
-    let _ = radio_step(mut sync, .ChannelOpen, "", now + 3, CARD_HOURS)
+    let _ = radio_step(mut sync, .ChannelOpen, "", now + 3, bulk)
 }
 
 priv fn timed_request(mut sync: Sync, line: str, now: u64) -> (u64, u32)
@@ -35,7 +35,7 @@ priv fn timed_request(mut sync: Sync, line: str, now: u64) -> (u64, u32)
     let reads: u32 = 0
     for poll in 0..5000 {
         let event: LinkEvent = if poll == 0 { .Data(packet.len().to_u32()) } else { .Idle }
-        let _ = radio_step(mut sync, event, packet, now + 5 * poll, CARD_HOURS)
+        let _ = radio_step(mut sync, event, packet, now + 5 * poll, HOUR_CARD_SLOTS)
         let count = SlotReads.take()
         assert count <= 4 && sync.active()
         reads += count
@@ -50,10 +50,10 @@ test "hour rides return a validated prefix before the list deadline and finish a
         let previous: u64 = 0
         for pass in 0..5 {
             let now = 1 + pass * 30000
-            open_hours(mut sync, now, 123)
+            open_library(mut sync, now, 123, HOUR_CARD_SLOTS, HOUR_NOR_SLOTS)
             let (polls, reads) = timed_request(mut sync, LIST, now + 5)
             assert polls < 2000 && reads > 0
-            for i in 1..5 { let _ = radio_step(mut sync, .Idle, "", now + 5 + (polls + i) * 5, CARD_HOURS) }
+            for i in 1..5 { let _ = radio_step(mut sync, .Idle, "", now + 5 + (polls + i) * 5, HOUR_CARD_SLOTS) }
             let replies = Received.replies()
             assert replies.len() == pass + 2
             let response = replies[pass].to_str()?
@@ -61,6 +61,7 @@ test "hour rides return a validated prefix before the list deadline and finish a
             let list = std.json.decode<ActivitiesResponse>(std.text.split_once(response, "\r\n\r\n")?.after)?
             assert list.activities.len() > previous
             previous = list.activities.len()
+            assert list.indexing == (previous < 16)
             for i in 0..previous {
                 let item = list.activities[i]
                 let ride = if i < 12 { 12 - i } else { 16 - i }
@@ -70,8 +71,54 @@ test "hour rides return a validated prefix before the list deadline and finish a
                 assert item.gps && item.heart && item.power && item.distance_m == .Some(28800)
             }
             if !list.indexing { break }
-            let _ = radio_step(mut sync, .Disconnected, "", now + 25000, CARD_HOURS)
+            let _ = radio_step(mut sync, .Disconnected, "", now + 25000, HOUR_CARD_SLOTS)
         }
         assert previous == 16
+    }
+}
+
+test "historical hour FIT downloads fit the deadline even before listing either journal" {
+    for id in ["b0-1", "i0-1"] {
+        provide { HourRides, Adapter(.Idle, ""), Link(2048) } {
+            let sync = Sync.new()
+            open_library(mut sync, 1, 123, HOUR_CARD_SLOTS, HOUR_NOR_SLOTS)
+            let (polls, reads) = timed_request(mut sync, "GET /api/activities/$id.fit", 5)
+            assert polls < 1500 && reads <= 4510
+            for i in 1..300 {
+                let _ = radio_step(mut sync, .Idle, "", 5 + (polls + i) * 5, HOUR_CARD_SLOTS)
+                let count = SlotReads.take()
+                assert count <= 4 && sync.active()
+                if count == 0 { break }
+            }
+            let replies = Received.replies()
+            assert replies.len() == 2 && replies[0].len() > 100000
+            assert std.bytes.starts_with(replies[0], b"HTTP/1.1 200 OK")
+            assert std.bytes.rfind(replies[0], b"X-Receipt").is_none()
+        }
+    }
+}
+
+test "a resumed scan refuses a torn card slot or corrupt NOR sample and discards the cursor" {
+    for (internal, bad, fault) in [(0u32, 1u32, vana.fit.Error.Torn), (4, 8, .BadEntry)] {
+        provide { SavedRides(6, internal), Adapter(.Idle, ""), Link(20) } {
+            let sync = Sync.new()
+            open_library(mut sync, 1, 123, 6, internal)
+            assert two_polls(mut sync, 5)
+            let first = Received.replies()[0].to_str()?
+            assert first.contains("\"indexing\":true") && !first.contains("b0-1")
+            provide { DropSlot(bad, fault) } {
+                assert two_polls(mut sync, 10000)
+                assert Received.replies()[1].to_str()?.starts_with("HTTP/1.1 503 ")
+            }
+            assert two_polls(mut sync, 20000)
+            assert Received.replies()[2].to_str()? == first
+            if internal > 0 {
+                // A genuine torn NOR slot consumes space without a sequence.
+                assert two_polls(mut sync, 30000)
+                assert two_polls(mut sync, 40000)
+                let complete = Received.replies()[4].to_str()?
+                assert complete.contains("\"indexing\":false") && complete.contains("i0-1")
+            }
+        }
     }
 }

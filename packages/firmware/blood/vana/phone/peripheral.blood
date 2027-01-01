@@ -60,6 +60,7 @@ pub struct Sync {
     priv slots: u32 = 0,
     priv received: u32 = 0,
     priv session: Option<Session> = .None,
+    priv pending: Option<std.Box<Index>> = .None,
     priv exchange: Option<std.Box<Exchange>> = .None,
 }
 
@@ -123,9 +124,14 @@ pub fn Sync.start(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32,
     }
     if session.offer == .Empty && session.medium == .Internal { return .Empty }
     let pair_by = now.saturating_add(60000)
+    // Closed journals are append-only. A reconnect may resume the same
+    // library, but never a RAM receipt, channel, or authenticated session.
+    let pending = s.pending.take()
+    if pending is .Some(cursor) && (revision != s.revision || !(session.offer is .Library(_))
+        || cursor.view_of()[0].offer != session.offer) { pending = .None }
     s = Sync {
         stage: .Starting, local, association: move association, slots, pair_by, close_at: pair_by.saturating_add(180000),
-        revision: std.num.max(1, revision), session: .Some(session), exchange: .Some(open_exchange()),
+        revision: std.num.max(1, revision), session: .Some(session), pending: move pending, exchange: .Some(open_exchange()),
     }
     .Started
 }
@@ -298,7 +304,7 @@ priv fn Sync.pump(mut s: Sync, mut exchange: Exchange, now: u64, info: Snapshot,
         if s.stage != .Serving || !exchange.waiting() || Stream.room() < 10 { return .None }
         let .Some(session) = s.session else { return .None }
         let current = session
-        let result = exchange.step(mut current, product, info, control)
+        let result = exchange.step(mut current, product, info, control, mut s.pending, now)
         let utc = current.take_clock()
         s.session = .Some(current)
         match result {
@@ -325,7 +331,7 @@ priv enum PacketStep { Failed, Served, More }
 
 @inline(never)
 priv fn Exchange.step(mut e: Exchange, mut session: Session, product: vana.fit.Product, info: Snapshot,
-                      control: Control -> (u16, str)) -> PacketStep
+                      control: Control -> (u16, str), mut pending: Option<std.Box<Index>>, now: u64) -> PacketStep
     needs { Channel, vana.fit.Source, Plans } {
     while e.work.is_none() && e.at < e.used {
         e.work = decode(mut e.wire, mut session, .Paired, product, e.input[..e.used], mut e.at, info)
@@ -333,7 +339,7 @@ priv fn Exchange.step(mut e: Exchange, mut session: Session, product: vana.fit.P
         e.out = Output {}
     }
     if e.work.is_none() { return .More }
-    if serve(mut e.work, e.out, mut session, product, 4, control) { .Served } else { .Failed }
+    if serve(mut e.work, e.out, mut session, product, 4, control, mut pending, now) { .Served } else { .Failed }
 }
 
 // Notifying inside the CCCD write callback can outrun the client's subscription.

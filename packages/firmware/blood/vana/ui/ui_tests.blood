@@ -502,3 +502,36 @@ test "Today and Just ride show their touch targets and button focus on both them
         }
     }
 }
+
+test "finalized lap and auto-resume notices format like Rust, outrank alerts and preserve guidance" {
+    let band: [u16; 1920] = [0; 1920]
+    let cases: [(Notice, str); 5] = [
+        (.Lap(.{ number: 1, time_secs: 20, avg_power: .Some(250) }), "LAP 1 00:20 250W"),
+        (.Lap(.{ number: 2, time_secs: 75, avg_power: .None }), "LAP 2 01:15 --W"),
+        (.Lap(.{ number: 99, time_secs: 3600, avg_power: .Some(250) }), "LAP 99 1:00:00 250W"),
+        (.Lap(.{ number: 100, time_secs: 3600, avg_power: .Some(250) }), "LAP 100 1:00:00"),
+        (.AutoResume, "AUTO RESUME"),
+    ]
+    for light in [false, true] {
+        for (notice, label) in cases {
+            let screen = sample_recording(.Ready, false, light)
+            screen.notice = .Some(notice)
+            screen.alert = .Some(.HeartHigh(175))
+            screen.battery_news = .Some(.Low { percent: 20 })
+            screen.sign = .Some(.Next(.Right, 120))
+            paint_all_bands_silent_zero_alloc(screen, mut band)
+            let (whole, hits) = capture_frame(screen, HEIGHT)
+            let (partial, _) = capture_frame(screen, 17)
+            assert whole == partial
+            assert has_text(hits.view_of(), label)
+            assert has_text(hits.view_of(), "TURN RIGHT")
+            assert !has_text(hits.view_of(), "HR HIGH 175")
+            assert !has_text(hits.view_of(), "LOW BATTERY 20%")
+        }
+    }
+    let paused = sample_recording(.Ready, false, false)
+    paused.ride.phase = .Paused
+    paused.alert = .Some(.Remind)
+    let (_, paused_hits) = capture_frame(paused, 8)
+    assert has_text(paused_hits.view_of(), "Still paused")
+}

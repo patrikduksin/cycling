@@ -64,6 +64,7 @@ pub struct App {
     priv limits: vana.alerts.Settings = vana.alerts.Settings {},
     priv alerts: vana.alerts.State = vana.alerts.State.new(),
     priv notice: Option<(u64, vana.alerts.Alert)> = .None,
+    priv notices: Notices = .{},
     priv edits: vana.preferences.Changes = vana.preferences.Changes {},
     priv deferred: Deferred = .{},
     priv menu: SensorMenu = .{},
@@ -97,6 +98,7 @@ pub fn App.mount(now: u64) -> App needs { Slots } fails { MediaError } {
     app.last_ms = now
     app.controls.activity(now)
     app.ride = ride
+    if app.ride.summary().laps > 0 { app.notices.lap_start_ms = app.ride.summary().active_ms }
     app
 }
 
@@ -319,7 +321,9 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     let gesture = app.dispatch(app.last_ms, event)
     let action = ride_action(gesture)
     if app.journal.blocked() { fail .Uncertain }
-    let phase = app.ride.summary().phase
+    let before = app.ride.summary()
+    let phase = before.phase
+    let steps_before = app.training.stats().steps_done
     if action == .Move && (phase == .Recording || phase == .Home) { next_page(mut app) }
     let next = app.ride.clone()
     let motion = app.motion()
@@ -349,5 +353,9 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
         app.battery.tick(app.last_ms, after, app.training)
     }
     update_alerts(mut app, mark)
+    update_notices(mut app.notices, app.last_ms, .{
+        before, after: app.summary(), mark, action, power_w: app.power(),
+        workout_lap: app.training.stats().steps_done > steps_before,
+    })
     if result == .DroppedSample { .None } else { mark }
 }

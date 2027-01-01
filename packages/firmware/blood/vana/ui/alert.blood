@@ -1,5 +1,54 @@
 namespace vana.ui
 
+priv const LAP_TOAST_MAX: u8 = 19
+
+priv fn fmt_lap_notice(lap: LapNotice) -> FmtBuf {
+    let base = fmt_empty()
+    push_literal(mut base, "LAP ")
+    push_u64(mut base, lap.number.to_u64())
+    push_byte(mut base, ' ')
+    let secs = lap.time_secs.to_u64()
+    if secs < 3600 {
+        push_u64_2d(mut base, secs / 60)
+        push_byte(mut base, ':')
+        push_u64_2d(mut base, secs % 60)
+    } else {
+        push_u64(mut base, secs / 3600)
+        push_byte(mut base, ':')
+        push_u64_2d(mut base, (secs / 60) % 60)
+        push_byte(mut base, ':')
+        push_u64_2d(mut base, secs % 60)
+    }
+    let power = fmt_empty()
+    match lap.avg_power {
+        .Some(watts) => {
+            push_u64(mut power, watts.to_u64())
+            push_byte(mut power, 'W')
+        },
+        .None => push_literal(mut power, "--W"),
+    }
+    if base.len.to_u64() + 1 + power.len.to_u64() <= LAP_TOAST_MAX.to_u64() {
+        push_byte(mut base, ' ')
+        for i in 0..power.len.to_u64() {
+            push_byte(mut base, power.bytes[i])
+        }
+    }
+    base
+}
+
+priv fn draw_notice(notice: Notice, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    let text = match notice {
+        .Lap(lap) => fmt_lap_notice(lap),
+        .AutoResume => {
+            let b = fmt_empty()
+            push_literal(mut b, "AUTO RESUME")
+            b
+        },
+    }
+    fill_rect(band, mut pixels, 0, NEWS_TOP, WIDTH, HEIGHT, theme.info)
+    draw_fit_buf(band, mut pixels, .Label, .Tag, 10, NEWS_TOP + 7, 220, .Center, theme.on_tone, text)
+}
+
 priv fn draw_alert(alert: vana.alerts.Alert, theme: Theme, light: bool, band: Band, mut pixels: [u16]) needs { Text } {
     let (label, value): (str, Option<u16>) = match alert {
         .HeartHigh(n) => ("HR HIGH ", .Some(n)),

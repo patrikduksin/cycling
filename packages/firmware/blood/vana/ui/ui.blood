@@ -15,6 +15,19 @@ pub struct Today {
     pub bars: [u8; 24],
 }
 
+@derive(Copy, Eq, Show)
+pub struct LapNotice {
+    pub number: u16,
+    pub time_secs: u32,
+    pub avg_power: Option<u16> = .None,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Notice {
+    Lap(LapNotice),
+    AutoResume,
+}
+
 pub struct Screen {
     pub sheet: Option<Sheet> = .None,
     pub today: Option<Today> = .None,
@@ -30,6 +43,7 @@ pub struct Screen {
     pub charge_step: Option<u8> = .None,
     pub battery_news: Option<vana.battery.News> = .None,
     pub alert: Option<vana.alerts.Alert> = .None,
+    pub notice: Option<Notice> = .None,
     pub storage: Storage = .Ready,
     pub sign: Option<vana.course.Sign> = .None,
     pub detail: bool = false,

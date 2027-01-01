@@ -1,6 +1,6 @@
 namespace vana.workout
 
-@derive(Copy, Eq, Hash)
+@derive(Copy, Eq, Hash, Show)
 priv enum TwentyAction { Start, TickHigh, TickLow, TickDropout, Pause, Resume, Lap, Finish, Home }
 
 @derive(Copy, Eq, Hash)
@@ -57,13 +57,7 @@ priv fn rebuild_twenty(plan: Plan, st: TwentyState) -> Workout {
 }
 
 impl verify.Named<TwentyAction> for TwentyModel {
-    fn action_name(_m: Self, act: TwentyAction) -> str {
-        match act {
-            .Start => "Start", .TickHigh => "TickHigh", .TickLow => "TickLow",
-            .TickDropout => "TickDropout", .Pause => "Pause", .Resume => "Resume",
-            .Lap => "Lap", .Finish => "Finish", .Home => "Home",
-        }
-    }
+    fn action_name(_m: Self, act: TwentyAction) -> str { "$act" }
 }
 
 impl verify.Model<TwentyState, TwentyAction> for TwentyModel {
@@ -190,7 +184,7 @@ priv fn slot_power(s: Slot) -> Option<u16> {
     match s { .Empty | .Zero => .None, .Low => .Some(100), .High => .Some(240) }
 }
 
-@derive(Copy, Eq, Hash)
+@derive(Copy, Eq, Hash, Show)
 priv enum RampAction { Start, TickHigh30, TickLow30, TickDropout30, Pause, Resume, Lap, Finish, Home }
 
 @derive(Copy, Eq, Hash)
@@ -266,13 +260,7 @@ priv fn ramp_ftp_from(best: Option<u16>) -> Option<u16> {
 }
 
 impl verify.Named<RampAction> for RampModel {
-    fn action_name(_m: Self, act: RampAction) -> str {
-        match act {
-            .Start => "Start", .TickHigh30 => "TickHigh30", .TickLow30 => "TickLow30",
-            .TickDropout30 => "TickDropout30", .Pause => "Pause", .Resume => "Resume",
-            .Lap => "Lap", .Finish => "Finish", .Home => "Home",
-        }
-    }
+    fn action_name(_m: Self, act: RampAction) -> str { "$act" }
 }
 
 impl verify.Model<RampState, RampAction> for RampModel {
@@ -318,18 +306,13 @@ impl verify.Model<RampState, RampAction> for RampModel {
         let next_p2 = st.p2
 
         match act {
-            .Start => {
-                let _ = w.step(vana.ride.Summary { phase: .Recording }, .Some(.Start))
-                oracle_ftp = .None
-                oracle_best = .None
-                next_half0 = .Empty
-                next_half1 = .Empty
-                next_p0 = .Empty
-                next_p1 = .Empty
-                next_p2 = .Empty
-            },
-            .Home => {
-                let _ = w.step(vana.ride.Summary { phase: .Home }, .None)
+            .Start | .Home => {
+                let (phase, mark): (vana.ride.Phase, Option<vana.ride.Mark>) = if act == .Start {
+                    (.Recording, .Some(.Start))
+                } else {
+                    (.Home, .None)
+                }
+                let _ = w.step(vana.ride.Summary { phase }, mark)
                 oracle_ftp = .None
                 oracle_best = .None
                 next_half0 = .Empty

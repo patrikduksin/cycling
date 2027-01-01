@@ -5,7 +5,6 @@ pub const PICTURE_HEIGHT: u32 = 92
 
 priv const ROUTE_POINTS: u64 = 40
 priv const ROUTE_MIN_M: f32 = 100.0
-priv const STROKE_HALF4: i32 = 10
 priv const STROKE_REACH4: i32 = 12
 priv const STROKE_INNER2: i64 = 64
 priv const STROKE_OUTER2: i64 = 144
@@ -81,19 +80,7 @@ pub fn Picture.paint(
     }
     let rows = std.num.min(pixels.len() / WIDTH.to_u64(), (HEIGHT - y).to_u64())
     let band = Band { y, rows: rows.to_u32() }
-    paint_picture(picture, left, top, light, theme_for(light), band, mut pixels)
-}
-
-@budget(max_heap_allocs: 0)
-priv fn paint_picture(
-    picture: Picture,
-    left: u32,
-    top: u32,
-    light: bool,
-    theme: Theme,
-    band: Band,
-    mut pixels: [u16],
-) {
+    let theme = theme_for(light)
     match picture.kind {
         .None => {}
         .Route => paint_route(picture, left, top, theme, band, mut pixels),
@@ -136,6 +123,21 @@ priv fn route_span(crumbs: [vana.ride.Crumb]) -> Option<RouteSpan> {
     .Some(RouteSpan { west, south, east, north })
 }
 
+priv fn store_route_point(
+    mut pic: Picture,
+    at: u64,
+    c: vana.ride.Crumb,
+    span: RouteSpan,
+    ox: f32,
+    oy: f32,
+    scale: f32,
+) {
+    let px = ox + (c.east - span.west) * scale
+    let py = oy - (c.north - span.south) * scale
+    pic.xs[at] = std.num.clamp((px * 4.0 + 0.5).to_i32(), ROUTE_MIN_X4, ROUTE_MAX_X4).to_i16()
+    pic.ys[at] = std.num.clamp((py * 4.0 + 0.5).to_i32(), ROUTE_MIN_Y4, ROUTE_MAX_Y4).to_i16()
+}
+
 priv fn build_route(crumbs: [vana.ride.Crumb], span: RouteSpan) -> Picture {
     let pic = Picture { kind: .Route }
     let inner_w: f32 = PICTURE_WIDTH.to_f32() - 2.0 * ROUTE_INSET
@@ -154,21 +156,13 @@ priv fn build_route(crumbs: [vana.ride.Crumb], span: RouteSpan) -> Picture {
     let idx: u64 = 0
     let last_sampled: u64 = 0
     while idx < n && out < ROUTE_POINTS - 1 {
-        let c = crumbs[idx]
-        let px = ox + (c.east - span.west) * scale
-        let py = oy - (c.north - span.south) * scale
-        pic.xs[out] = std.num.clamp((px * 4.0 + 0.5).to_i32(), ROUTE_MIN_X4, ROUTE_MAX_X4).to_i16()
-        pic.ys[out] = std.num.clamp((py * 4.0 + 0.5).to_i32(), ROUTE_MIN_Y4, ROUTE_MAX_Y4).to_i16()
+        store_route_point(mut pic, out, crumbs[idx], span, ox, oy, scale)
         last_sampled = idx
         out += 1
         idx += step
     }
-    if last_sampled < n - 1 && out < ROUTE_POINTS {
-        let c = crumbs[n - 1]
-        let px = ox + (c.east - span.west) * scale
-        let py = oy - (c.north - span.south) * scale
-        pic.xs[out] = std.num.clamp((px * 4.0 + 0.5).to_i32(), ROUTE_MIN_X4, ROUTE_MAX_X4).to_i16()
-        pic.ys[out] = std.num.clamp((py * 4.0 + 0.5).to_i32(), ROUTE_MIN_Y4, ROUTE_MAX_Y4).to_i16()
+    if last_sampled < n - 1 {
+        store_route_point(mut pic, out, crumbs[n - 1], span, ox, oy, scale)
         out += 1
     }
     pic.count = out.to_u8()
@@ -264,17 +258,14 @@ priv fn paint_route(
                 }
             }
         }
-        if min_x < max_x {
+        let end_x = min_u32(max_x, WIDTH.saturating_sub(left))
+        if min_x < end_x {
             let base: u64 = (row - band.y).to_u64() * WIDTH.to_u64()
-            for lx in min_x..max_x {
-                let gx = left + lx
-                if gx < WIDTH {
-                    let c = cov[lx.to_u64()]
-                    if c > 0 {
-                        let idx = base + gx.to_u64()
-                        pixels[idx] = mix565(theme.info, pixels[idx], c)
-                    }
-                }
+            for lx in min_x..end_x {
+                let c = cov[lx.to_u64()]
+                if c == 0 { continue }
+                let idx = base + (left + lx).to_u64()
+                pixels[idx] = mix565(theme.info, pixels[idx], c)
             }
         }
     }

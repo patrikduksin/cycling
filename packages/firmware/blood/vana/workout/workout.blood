@@ -212,12 +212,9 @@ priv fn Workout.account_part(mut w: Workout, elapsed_ms: u64, dist_mm: u64) -> O
         if w.step_ms >= end { ev = merge_event(ev, .Some(w.advance_step(false))) }
     } else if w.distance_m() is .Some(m) {
         if w.step_mm >= m.to_u64() * 1000 { ev = merge_event(ev, .Some(w.advance_step(false))) }
-    } else {
-        let every: Option<u16> = match w.played.step.target.ramp_params(w.profile) {
-            .Some((_, _, e)) => .Some(e),
-            .None => .None,
-        }
-        if effort_ramp_failed(w.effort, w.step_ms, every) { ev = merge_event(ev, .Some(w.advance_step(false))) }
+    } else if w.played.step.target.ramp_params(w.profile) is .Some((_, _, every))
+        && effort_ramp_failed(w.effort, w.step_ms, every) {
+        ev = merge_event(ev, .Some(w.advance_step(false)))
     }
     ev
 }

@@ -35,13 +35,14 @@ priv fn effort_measure(
     ramp_target_w: Option<u16>,
 ) {
     if intensity != .Test || elapsed_ms == 0 { return }
+    let .Some(kind) = test_kind else { return }
     let watts = raw_power_w ?? 0
-    match test_kind {
-        .Some(.Twenty) => {
+    match kind {
+        .Twenty => {
             e.test_mj = e.test_mj.saturating_add(watts.to_u64().saturating_mul(elapsed_ms))
             e.test_ms = e.test_ms.saturating_add(elapsed_ms)
         },
-        .Some(.Ramp) => {
+        .Ramp => {
             let total = e.minute_rest_ms.saturating_add(elapsed_ms)
             e.minute_rest_ms = total % 1000
             let slots = std.num.min(total / 1000, MINUTE_SECS)
@@ -53,10 +54,7 @@ priv fn effort_measure(
                 if e.minute_len < MINUTE_SECS.to_u8() { e.minute_len += 1 }
                 if e.minute_len == MINUTE_SECS.to_u8() {
                     let mean = ((e.minute_sum + 30) / MINUTE_SECS.to_u32()).to_u16()
-                    e.best_minute = match e.best_minute {
-                        .Some(best) => .Some(std.num.max(best, mean)),
-                        .None => .Some(mean),
-                    }
+                    e.best_minute = .Some(std.num.max(e.best_minute ?? 0, mean))
                 }
             }
             let target = (ramp_target_w ?? 0).to_u32()
@@ -68,13 +66,11 @@ priv fn effort_measure(
                 }
             }
         },
-        .None => {},
     }
 }
 
-priv fn effort_ramp_failed(e: Effort, step_ms: u64, every_s: Option<u16>) -> bool {
-    let .Some(every) = every_s else { return false }
-    step_ms >= every.to_u64() * 1000 && e.ramp_low_ms >= RAMP_FAIL_MS
+priv fn effort_ramp_failed(e: Effort, step_ms: u64, every_s: u16) -> bool {
+    step_ms >= every_s.to_u64() * 1000 && e.ramp_low_ms >= RAMP_FAIL_MS
 }
 
 priv fn effort_estimate(e: Effort, test_kind: Option<TestKind>, duration_s: Option<u32>, skipped: bool) -> Option<u16> {

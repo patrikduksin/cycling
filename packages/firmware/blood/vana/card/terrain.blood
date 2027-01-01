@@ -1,16 +1,13 @@
 namespace vana.card
 
-/// Maximum bytes transferred in one bounded terrain pack read (2 KiB).
-pub const TERRAIN_READ_MAX: u64 = 2048
-
 priv const PACK_DATA: u32 = 8
 
-@derive(Copy, Eq, Show)
-pub enum PackState { Writing, Ready }
+@derive(Copy, Eq)
+priv enum PackState { Writing, Ready }
 
 @derive(Eq)
 pub struct PackHeader {
-    pub state: PackState,
+    priv state: PackState,
     pub generation: u64,
     pub length: u64,
     pub crc: u32,
@@ -19,20 +16,10 @@ pub struct PackHeader {
     pub stamp: u64,
 }
 
-/// Verified handle to a ready CYCLING-PACK v2 pack in the TERRAIN volume.
-/// Equality compares both the TERRAIN volume extent and the full pack header.
 @derive(Eq)
 pub struct TerrainPack {
     priv extent: Extent,
     priv header: PackHeader,
-}
-
-@derive(Eq)
-pub enum TerrainStatus {
-    NoVolume,
-    Empty,
-    Writing(PackHeader),
-    Ready(TerrainPack),
 }
 
 priv enum PackReplica {
@@ -40,10 +27,6 @@ priv enum PackReplica {
     Foreign,
     Corrupt,
     Valid(PackHeader),
-}
-
-priv fn pack_capacity(extent: Extent) -> u64 {
-    (extent.sectors - PACK_DATA).to_u64() * 512
 }
 
 priv fn decode_pack_header(b: [u8], capacity: u64) -> PackReplica {
@@ -89,62 +72,38 @@ priv fn arbitrate_pack(first: PackReplica, second: PackReplica) -> Option<PackHe
     }
 }
 
-/// Inspect the TERRAIN volume and both CYCLING-PACK v2 header copies.
-/// Reads 2 sectors when TERRAIN is absent from the volume table, or 4 when present.
-pub fn inspect_terrain() -> TerrainStatus needs { Blocks } fails { Error } {
-    let .Some(extent) = volumes(.Read)?.terrain else { return .NoVolume }
+/// A newer Writing header hides the previous Ready pack before any data changes.
+pub fn TerrainPack.open() -> Option<TerrainPack> needs { Blocks } fails { Error } {
+    let .Some(extent) = volumes(.Read)?.terrain else { return .None }
     if extent.sectors < PACK_DATA { fail .Range }
-    let capacity = pack_capacity(extent)
+    let capacity = (extent.sectors - PACK_DATA).to_u64() * 512
     let sector: [u8; 512] = [0; 512]
     Blocks.read(extent.start, mut sector)?
     let first = decode_pack_header(sector, capacity)
     Blocks.read(extent.start + 1, mut sector)?
     let second = decode_pack_header(sector, capacity)
-    let .Some(header) = arbitrate_pack(first, second)? else { return .Empty }
-    match header.state {
-        .Writing => .Writing(header),
-        .Ready => .Ready(TerrainPack { extent, header }),
-    }
-}
-
-/// Open the ready terrain pack if present.
-/// Reads 2 sectors when TERRAIN is absent, or 4 sectors when present.
-pub fn TerrainPack.open() -> Option<TerrainPack> needs { Blocks } fails { Error } {
-    match inspect_terrain()? {
-        .Ready(pack) => .Some(pack),
-        .NoVolume | .Empty | .Writing(_) => .None,
-    }
+    let .Some(header) = arbitrate_pack(first, second)? else { return .None }
+    if header.state == .Writing { return .None }
+    .Some(TerrainPack { extent, header })
 }
 
 pub fn TerrainPack.header(pack: TerrainPack) -> PackHeader { pack.header.clone() }
 pub fn TerrainPack.len(pack: TerrainPack) -> u64 { pack.header.length }
-pub fn TerrainPack.is_empty(pack: TerrainPack) -> bool { pack.header.length == 0 }
-pub fn TerrainPack.sectors(pack: TerrainPack) -> u32 {
-    if pack.header.length == 0 { 0 } else { ((pack.header.length - 1) / 512 + 1).to_u32() }
-}
-pub fn TerrainPack.capacity(pack: TerrainPack) -> u64 { pack_capacity(pack.extent) }
-pub fn TerrainPack.volume_start(pack: TerrainPack) -> u32 { pack.extent.start }
-pub fn TerrainPack.volume_sectors(pack: TerrainPack) -> u32 { pack.extent.sectors }
 
-/// Copy up to `TERRAIN_READ_MAX` (2 KiB) pack bytes from `offset` into `out`,
-/// returning how many bytes were copied (fewer at the end of the pack).
-pub fn TerrainPack.read(pack: TerrainPack, offset: u64, mut out: [u8]) -> u64 needs { Blocks } fails { Error } {
-    if out.len() > TERRAIN_READ_MAX || offset > pack.header.length { fail .Range }
+/// At most 2 KiB per call, spanning up to five sectors when unaligned.
+pub fn TerrainPack.read_exact(pack: TerrainPack, offset: u64, mut out: [u8]) needs { Blocks } fails { Error } {
+    if out.len() > 2048 || offset > pack.len() || out.len() > pack.len() - offset { fail .Range }
     if pack.extent.start.to_u64() + pack.extent.sectors.to_u64() > Blocks.sectors().to_u64() {
         fail .Range
     }
-    let wanted = std.num.min(out.len(), pack.header.length - offset)
-    if wanted == 0 { return 0 }
     let data_base = pack.extent.start + PACK_DATA
-    let data_limit = pack.extent.sectors - PACK_DATA
     let scratch: [u8; 512] = [0; 512]
     let done: u64 = 0
-    while done < wanted {
+    while done < out.len() {
         let pos = offset + done
         let rel = (pos / 512).to_u32()
-        if rel >= data_limit { fail .Range }
         let within = pos % 512
-        let chunk = std.num.min(512 - within, wanted - done)
+        let chunk = std.num.min(512 - within, out.len() - done)
         let at = data_base + rel
         if within == 0 && chunk == 512 {
             Blocks.read(at, mut out[done..done + 512])?
@@ -154,15 +113,4 @@ pub fn TerrainPack.read(pack: TerrainPack, offset: u64, mut out: [u8]) -> u64 ne
         }
         done += chunk
     }
-    wanted
-}
-
-/// Fill `out` (up to `TERRAIN_READ_MAX`, 2 KiB) from `offset`.
-/// Fails with `Range` before any media read if fewer than `out.len()` bytes remain.
-pub fn TerrainPack.read_exact(pack: TerrainPack, offset: u64, mut out: [u8]) needs { Blocks } fails { Error } {
-    if out.len() > TERRAIN_READ_MAX || offset > pack.header.length || out.len() > pack.header.length - offset {
-        fail .Range
-    }
-    let got = pack.read(offset, mut out)?
-    if got != out.len() { fail .Range }
 }

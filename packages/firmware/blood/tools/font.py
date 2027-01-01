@@ -11,17 +11,17 @@ SRC = ROOT / "packages/firmware/shell/src/rendering/font/faces.rs"
 OUT = ROOT / "packages/firmware/blood/vana/ui/font_data.blood"
 
 FACES = [
-    ("TAG",       " !%+-./0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ^"),
+    ("TAG",       " !%+,-./0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ^"),
     ("LABEL",     "".join(map(chr, range(32, 127)))),
     ("HEADING",   " !%'-./0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ^abcdefghijklmnopqrstuvwxyz"),
     ("DIGITS_26", " -./0123456789:%"),
     ("DIGITS_40", " -./0123456789:%"),
     ("HERO",      " -.%0123456789"),
-    ("DIGITS_17", " .0123456789:"),
+    ("DIGITS_17", " -.0123456789:"),
     ("DIGITS_19", " -.%0123456789km"),
     ("DIGITS_22", " %"),
-    ("DIGITS_34", " -.0123456789"),
-    ("NOTE",      " '+.0123456789:?ADEFGHIMNOPRSTVX^acdefghiklnoprstuwy"),
+    ("DIGITS_34", " -.0123456789:"),
+    ("NOTE",      " '+,-./0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ^abcdefghiklmnoprstuvwxyz"),
     ("LARGE",     " -%0123456789"),
     ("SIGN_50",   " .0123456789"),
     ("SIGN_32",   " .0123456789"),
@@ -116,6 +116,8 @@ def add_icon(code, icon, x=0, y=0):
 
 start = len(all_glyphs)
 marks = {
+    "1": "bars-1", "2": "bars-2", "3": "bars-3", "4": "bars",
+    "A": "check-disc", "E": "stop", "G": "target", "I": "play", "J": "check", "K": "pause",
     "B": "chevron", "C": "chevron-right", "D": "span", "F": "flag",
     "H": "phone", "L": "sun-large", "M": "peak", "N": "moon", "P": "power",
     "R": "ramp", "S": "satellite", "T": "tick", "U": "up", "W": "satellite-wide", "X": "trash",
@@ -126,7 +128,10 @@ small = {
     "c": "cadence", "g": "generic", "h": "heart", "p": "power",
     "r": "radar", "s": "speed", "t": "speed-cadence",
 }
-for source, codes in [(symbols, marks), (sensors, small)]:
+large_sensors = art.split("pub static SENSORS_34:", 1)[1].split("pub static PLUS:", 1)[0]
+large = dict(zip("abdefij", small.values(), strict=True))
+add_icon("+", art.split("pub static PLUS: Icon = Icon {", 1)[1].split("}", 1)[0])
+for source, codes in [(symbols, marks), (sensors, small), (large_sensors, large)]:
     for code, name in sorted(codes.items()):
         icon = re.search(rf"// {name}\n\s*Icon \{{(.*?)\}}", source, re.S)
         assert icon, name
@@ -134,7 +139,9 @@ for source, codes in [(symbols, marks), (sensors, small)]:
 puck = art.split("pub static PUCK: Icon = Icon {", 1)[1].split("}", 1)[0]
 left, top = map(int, re.findall(r"(?:left|top): (\d+)", puck))
 add_icon("v", puck, left, top)
-face_meta.append(("SYMBOL", 22, 22, 0, start, len(all_glyphs) - start))
+all_glyphs[start:] = sorted(all_glyphs[start:])
+assert len({word >> 56 for word in all_glyphs[start:]}) == len(all_glyphs) - start
+face_meta.append(("SYMBOL", 34, 34, 0, start, len(all_glyphs) - start))
 
 # SignArt lists banner, badge and chip in SignGlyph enum order. Each icon
 # is cropped within its square, itself offset from the sign's origin.

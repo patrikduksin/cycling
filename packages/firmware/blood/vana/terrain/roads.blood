@@ -29,7 +29,11 @@ pub struct Roads {
 
 pub fn Roads.new() -> Roads { .{} }
 
-pub fn Roads.segments(roads: Roads) -> [Street] from { roads } { roads.lines.view_of() }
+/// A frame can precede the first lookahead pass of a new ride.
+pub fn Roads.segments(roads: Roads, origin: Option<(i32, i32)> = .None) -> [Street] from { roads } {
+    if origin is .Some(at) && roads.view is .Some(view) && view.origin != at { return roads.lines[..0] }
+    roads.lines.view_of()
+}
 
 priv fn Roads.clear_lines(mut roads: Roads) {
     roads.lines.clear()

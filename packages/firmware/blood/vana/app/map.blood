@@ -57,7 +57,7 @@ priv fn draw_ground(mut nav: Navigation, app: App, pose: vana.ride.Pose, left: u
     let camera = vana.ui.Projection.new(nav.zoom, pose, left)
     nav.frame.clear()
     if app.terrain.road is .Some(road) {
-        for s in road.view().streets.segments() {
+        for s in road.view().streets.segments(.Some(pose.origin)) {
             segment(mut nav.frame, camera, s.a, s.b, if s.major { .Major } else { .Minor })
         }
     }

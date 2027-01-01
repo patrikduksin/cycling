@@ -8,13 +8,15 @@ priv struct Machine {
     saved: Option<vana.preferences.Save> = .None,
     wifi: vana.wifi.Client,
     ble: vana.ble.Client,
+    phone: vana.app.PhoneSync,
 }
 
 // Bench traces use five synthetic ANT+ peers unless a settings image is supplied.
 priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
-    needs { vana.preferences.Reader, AccessPoint, Peer } {
+    needs { vana.preferences.Reader, AccessPoint, Peer, PhonePeer } {
     AccessPoint.reset()
     Peer.reset()
+    PhonePeer.reset()
     let journal = vana.preferences.Journal.new()
     let settings = journal.open()
     app.configure(settings)
@@ -32,8 +34,12 @@ priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
         settings: move journal, source: settings.status,
         wifi: vana.wifi.Client.new(std.mem.replace(mut settings.wifi, .None)),
         ble: vana.ble.Client.new(settings.ble),
+        phone: vana.app.PhoneSync.new(),
     }
-    if ride { m.link.enable_ride_sensors() }
+    if ride {
+        app.enable_phone()
+        m.link.enable_ride_sensors()
+    }
     let _ = pump(mut m, mut app, now)
     m
 }
@@ -63,11 +69,11 @@ priv fn radios(mut m: Machine, mut app: vana.app.App, now: u64, injected: bool)
 
 priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, line: u64) -> bool
     needs { vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.preferences.Reader, vana.preferences.Writer,
-            Peer, AccessPoint, vana.ntp.Udp, TimePeer }
+            Peer, AccessPoint, vana.ntp.Udp, TimePeer, PhonePeer }
     fails { Bad } {
     let reply: vana.console.Reply = match command {
         "SETTINGS SAVE" => {
-            if m.ble.active() || m.wifi.active() { fail Bad { reason: "line $line: radio active" } }
+            if m.ble.active() || m.wifi.active() || m.phone.active() { fail Bad { reason: "line $line: radio active" } }
             let result = app.save(mut m.settings, m.link)
             m.saved = .Some(result)
             if result == .Saved { m.source = .Current }
@@ -75,6 +81,10 @@ priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, l
         },
         _ if command.starts_with("PEER ") => {
             if !Peer.input(command) { fail Bad { reason: "line $line: invalid sensor event" } }
+            return true
+        },
+        _ if command.starts_with("AIR PHONE ") => {
+            if !PhonePeer.input(command) { fail Bad { reason: "line $line: invalid phone event" } }
             return true
         },
         _ if command.starts_with("AIR TIME ") => {
@@ -88,11 +98,11 @@ priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, l
             return true
         },
         _ if command.starts_with("WIFI ") => {
-            if m.ble.active() || app.standby() != .Awake { fail Bad { reason: "line $line: radio busy" } }
+            if m.ble.active() || m.phone.active() || app.standby() != .Awake { fail Bad { reason: "line $line: radio busy" } }
             m.wifi.command(command, now)
         },
         _ if command.starts_with("BLE SENSOR ") => {
-            if m.wifi.active() || app.standby() != .Awake { fail Bad { reason: "line $line: radio busy" } }
+            if m.wifi.active() || m.phone.active() || app.standby() != .Awake { fail Bad { reason: "line $line: radio busy" } }
             m.ble.command(command, now)
         },
         _ if command.starts_with("BLE ") && m.ble.active() => fail Bad { reason: "line $line: live sensor" },

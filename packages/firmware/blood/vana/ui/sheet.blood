@@ -1,12 +1,13 @@
 namespace vana.ui
 
 @derive(Copy, Eq)
-pub enum SheetControl { Dimmer, Brighter, Level(u8), DayNight, Sensors, Close }
+pub enum SheetControl { Dimmer, Brighter, Level(u8), DayNight, Sensors, Phone, Close }
 
 @derive(Copy, Eq)
 pub struct Sheet {
     pub level: u8,
     pub light: bool,
+    pub phone: bool = false,
     pub pressed: Option<SheetControl> = .None,
 }
 
@@ -22,8 +23,12 @@ pub fn sheet_level(x: u16) -> u8 {
     (max_u32(1, (along * 10 + width / 2) / width) * 10).to_u8()
 }
 
-pub fn sheet_at(x: u16, y: u16) -> Option<SheetControl> {
-    if y.to_u32() >= SHEET_BOTTOM { return .Some(.Close) }
+priv fn sheet_bottom(phone: bool) -> u32 {
+    if phone { SHEET_BOTTOM + 56 } else { SHEET_BOTTOM }
+}
+
+pub fn sheet_at(x: u16, y: u16, phone: bool = false) -> Option<SheetControl> {
+    if y.to_u32() >= sheet_bottom(phone) { return .Some(.Close) }
     if y < 64 {
         if x < 50 { return .Some(.Dimmer) }
         if x >= 190 { return .Some(.Brighter) }
@@ -31,6 +36,7 @@ pub fn sheet_at(x: u16, y: u16) -> Option<SheetControl> {
     }
     if y < 120 { return .Some(.DayNight) }
     if y < 176 { return .Some(.Sensors) }
+    if phone && y < 232 { return .Some(.Phone) }
     .None
 }
 
@@ -99,15 +105,25 @@ pub fn paint_sheet(screen: Screen, sheet: Sheet, y: u32, mut pixels: [u16]) need
     let rows = std.num.min(pixels.len() / WIDTH.to_u64(), (HEIGHT - y).to_u64())
     let band = Band { y, rows: rows.to_u32() }
     let theme = theme_for(sheet.light)
-    let start = max_u32(y, SHEET_SOLID) - y
+    let bottom = sheet_bottom(sheet.phone)
+    let solid = bottom - SHEET_RADIUS
+    let start = max_u32(y, solid) - y
     for i in start.to_u64() * WIDTH.to_u64()..rows * WIDTH.to_u64() {
         pixels[i] = mix565(pixels[i], 0, 8)
     }
-    if y >= SHEET_BOTTOM { return }
-    fill_rect(band, mut pixels, 0, 0, WIDTH, SHEET_SOLID, theme.card)
-    fill_rounded(band, mut pixels, 0, SHEET_SOLID - SHEET_RADIUS, WIDTH, SHEET_BOTTOM, SHEET_RADIUS, theme.card)
+    if y >= bottom { return }
+    fill_rect(band, mut pixels, 0, 0, WIDTH, solid, theme.card)
+    fill_rounded(band, mut pixels, 0, solid - SHEET_RADIUS, WIDTH, bottom, SHEET_RADIUS, theme.card)
     if y < 64 { draw_level(band, mut pixels, theme, sheet) }
     if y < 120 && band_end(band) > 64 { draw_look(band, mut pixels, theme, sheet) }
     if y < 176 && band_end(band) > 120 { draw_glance(band, mut pixels, theme, sheet, screen) }
-    fill_rounded(band, mut pixels, 102, 185, 138, 190, 2, theme.sub)
+    if sheet.phone && y < 232 && band_end(band) > 176 {
+        let held = sheet.pressed == .Some(.Phone)
+        let fill = if held { theme.focus } else { theme.raised }
+        let ink = if held { theme.on_tone } else { theme.text }
+        fill_rounded(band, mut pixels, 10, 180, 230, 228, 14, fill)
+        draw_text_raw(band, mut pixels, .Label, 23, 195, 175, .Left, ink, "Sync with phone")
+        draw_play_icon(band, mut pixels, 219, 204, 6, 12, ink)
+    }
+    fill_rounded(band, mut pixels, 102, bottom - 15, 138, bottom - 10, 2, theme.sub)
 }

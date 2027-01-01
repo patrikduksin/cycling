@@ -353,7 +353,8 @@ impl verify.Model<AccessState, Operation> for PairModel {
                         .Some(_) if m == .ApproveLatest => s.screen(3),
                         .Some(n) => .Compare(n),
                     }
-                    s.choose(3, shown, op != .Decline, op != .AcceptWithdrawn || m == .StaleOffer)
+                    let choice: Decision = if op == .Decline { .Cancel } else { .Match(shown) }
+                    s.choose(3, choice, op != .AcceptWithdrawn || m == .StaleOffer)
                     let valid = op == .Accept && before.stage == .Pairable && before.shown == .Some(before.current)
                     let attempts: u32 = if valid { 1 } else { 0 }
                     after.broken = Listener.attempts() != attempts || (op != .Accept && s.active())

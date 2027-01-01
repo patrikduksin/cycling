@@ -119,6 +119,7 @@ priv fn run_images(opts: Options, text: str, capacity: u32, intent: vana.intent.
             let (path, bytes) = match source {
                 .Image(path) => (path.clone(), match path {
                     "@demo" => fixtures.card(),
+                    "@empty" => fixtures.card([], true),
                     "@training" => training_card(),
                     _ => read_image(path, MAX_CARD_BYTES)?,
                 }),
@@ -201,7 +202,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("Lines contain milliseconds and an event. Try 0 ACT, 100 WHEEL 8540, 1000 SHOW. Snapshots are JSONL.")
         std.sys.Stdio.eprintln("Replay device input with RX <hex>, RX LOSS, or NMEA <sentence>. For buttons use ACT, MOVE, or BACK.")
         std.sys.Stdio.eprintln("--frames DIR creates a new directory with 1.png, 2.png, ... in JSON snapshot order. --png saves just the final frame.")
-        std.sys.Stdio.eprintln("Use --card @demo or --card input.img [--save-card output.img]. CARD RECORD arms eMMC. CARD RECOVER closes an interrupted ride.")
+        std.sys.Stdio.eprintln("Use --card @empty, @demo, @training or an input.img [--save-card output.img]. CARD RECORD arms eMMC. CARD RECOVER closes an interrupted ride.")
         std.sys.Stdio.eprintln("--ride --terrain PACK adds a regional .terrain file to @demo instead of --card. Use --save-card to keep the image.")
         std.sys.Stdio.eprintln("--ride mounts the card and closes an interrupted ride at each boot. RAM fallback is lost on BOOT.")
         std.sys.Stdio.eprintln("Use --settings input.bin and --save-settings output.bin for the simulated 8 KiB flash. SETTINGS SAVE commits pending edits.")

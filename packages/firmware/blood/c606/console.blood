@@ -196,7 +196,7 @@ priv fn setting(mut device: Device, now: u64, text: str) -> vana.console.Reply
 }
 
 priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
-    needs { Board, Phone, vana.phone.Peripheral, vana.app.Internal, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
+    needs { Board, Phone, vana.phone.Peripheral, vana.app.Nonce, vana.app.Internal, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
     match text {
         "INFO" => .{ data: info() },
         "FITTED" => fitted(touch_ready(device.touch)),
@@ -221,7 +221,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         "CARD" | "CARD STATUS" | "CARD FIT" | "CARD RECORD" | "CARD RECOVER" | "CARD CHECK"
         | "RIDE INTERNAL STATUS" | "RIDE BULK STATUS" | "FIT CHECK" | "COURSE LOAD" | "WORKOUT LOAD" => storage_command(mut device, text),
         _ if text == "WIFI" || std.text.starts_with(text, "WIFI ") => wifi_command(mut device, now, text),
-        "VOLUME TRANSFER" if device.phone.active() => .{ status: "BUSY", data: "phone active" },
+        "VOLUME TRANSFER" if device.phone.active() || device.app.phone_view().is_some() => .{ status: "BUSY", data: "phone active" },
         _ if std.text.starts_with(text, "BLE ") => ble_command(mut device, text, now),
         _ if std.text.starts_with(text, "PHONE ") => {
             let active = device.phone.active()
@@ -243,13 +243,17 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         "EXPORT BULK INFO" | "VOLUME STATUS" | "VOLUME TRANSFER" => {
             let phase = device.app.summary().phase
             if phase != .Home && phase != .Done { return .{ status: "BUSY", data: "ride open" } }
-            let reply = device.transfer.command(now, text)
+            let writable = text == "VOLUME TRANSFER" && Board.ride()
+                && device.app.intent() == .Clear && vana.card.Access.writable()
+            let reply = device.transfer.command(now, text, writable)
             if device.transfer.active() {
                 let _ = device.app.input(now, .Contact(.Invalid))
             }
             reply
         },
         _ if std.text.starts_with(text, "EXPORT ") => export(device.app, text),
+        _ if device.app.phone_view().is_some() && (text.starts_with("HARNESS ") || text.starts_with("VANA ")) =>
+            .{ status: "BUSY", data: "local pairing" },
         _ if std.text.starts_with(text, "HARNESS ") => device.harness.command(now, text),
         _ if std.text.starts_with(text, "VANA ") => {
             if device.phone.active() { return .{ status: "BUSY", data: "phone active" } }
@@ -286,7 +290,7 @@ priv fn drain(mut transfer: vana.transfer.Session) -> bool needs { Board } {
 
 @inline(never)
 priv fn receive(mut device: Device, now: u64) -> bool
-    needs { Board, Phone, vana.phone.Peripheral, vana.app.Internal, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
+    needs { Board, Phone, vana.phone.Peripheral, vana.app.Nonce, vana.app.Internal, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
     device.transfer.expire(now)
     device.transfer.pump(now)
     if device.transfer.pending().len() > 0 { return drain(mut device.transfer) }

@@ -1,5 +1,12 @@
 namespace c606
 
+priv fn pump_harness(mut device: Device, now: u64) needs { vana.app.Storage } {
+    if device.app.phone_view().is_some() { device.harness.cancel(); return }
+    if device.harness.take_button(now) is .Some(id) {
+        if device.buttons.role(id) is .Some(action) { drive(mut device, now, .Button(action)) }
+    }
+}
+
 priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Storage } {
     let bytes: [u8; 256] = [0; 256]
     for _ in 0..8 {

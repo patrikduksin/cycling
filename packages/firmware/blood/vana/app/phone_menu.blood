@@ -1,0 +1,161 @@
+namespace vana.app
+
+@derive(Copy)
+priv enum PhoneAction { None, Open, Cancel, Match(u32) }
+
+priv struct PhoneMenu {
+    enabled: bool = false,
+    view: Option<vana.ui.PhoneView> = .None,
+    shown: Option<u64> = .None,
+    action: PhoneAction = .None,
+}
+
+pub fn App.enable_phone(mut app: App) { app.phone.enabled = true }
+pub fn App.phone_view(app: App) -> Option<vana.ui.PhoneView> { app.phone.view }
+
+priv fn can_share(app: App) -> bool {
+    app.phone.enabled && app.summary().phase == .Home
+}
+
+priv fn phone_choice(mut menu: PhoneMenu, at: u64, accept: bool) {
+    if !accept {
+        menu.action = .Cancel
+        return
+    }
+    let .Some(.Compare(code)) = menu.view else { return }
+    let .Some(since) = menu.shown else { return }
+    if at.saturating_sub(since) >= 1000 && menu.action is .None { menu.action = .Match(code) }
+}
+
+priv fn present(mut app: App, view: Option<vana.ui.PhoneView>, now: u64) {
+    if view == app.phone.view { return }
+    app.phone.view = view
+    app.phone.shown = .None
+    app.controls.activity(now)
+    if app.controls.touch.held() { app.controls.touch.cancelled = true }
+}
+
+priv fn status(screen: vana.phone.Pairing) -> vana.ui.PhoneView {
+    match screen {
+        .Waiting => .Waiting,
+        .Compare(code) => .Compare(code),
+        .Approved => .Approved,
+        .Serving => .Serving,
+        .Closed => .Closed,
+        .Expired => .Expired,
+        .Failed => .Failed,
+    }
+}
+
+pub service Nonce { fn random() -> u32 }
+
+pub struct PhoneSync {
+    priv sync: vana.phone.Sync,
+    priv card: Option<vana.card.Catalog> = .None,
+}
+
+pub fn PhoneSync.new() -> PhoneSync { PhoneSync { sync: vana.phone.Sync.new() } }
+pub fn PhoneSync.active(link: PhoneSync) -> bool { link.sync.active() }
+
+priv fn offerable(app: App, card: bool) -> bool {
+    if app.standby() != .Awake { return false }
+    let phase = app.summary().phase
+    if card { phase == .Home || phase == .Done } else { phase == .Done && !app.on_card() && !app.on_internal() }
+}
+
+@derive(Copy)
+priv enum CardOffer { OpenRide, Card(vana.card.Error) }
+
+@inline(never)
+priv fn PhoneSync.offer(mut link: PhoneSync, now: u64, choice: vana.phone.Selection, local: bool)
+    -> vana.phone.StartResult needs { vana.card.Blocks, Nonce } fails { CardOffer } {
+    let catalog = vana.card.inspect() catch { e => fail .Card(e) }
+    if catalog.open.is_some() { fail .OpenRide }
+    let result = provide { Bulk(catalog) } {
+        link.sync.start(now, catalog.slots, Nonce.random(), Nonce.random(), choice, local)
+    }
+    if result == .Started { link.card = .Some(move catalog) }
+    result
+}
+
+@inline(never)
+pub fn PhoneSync.command(mut link: PhoneSync, app: App, now: u64, text: str, available: bool)
+    -> vana.console.Reply needs { Slots, vana.card.Blocks, vana.phone.Peripheral, Nonce } {
+    let selected: Option<str> = try std.text.strip_prefix(text, "PHONE OPEN CARD ")
+    let card = text == "PHONE OPEN CARD" || selected.is_some()
+    if text == "PHONE OPEN" || card {
+        if Slots.capacity() == 0 { return .{ status: "UNAVAILABLE", data: "no transfer buffers" } }
+        if link.active() || app.phone.view.is_some() || !available || !offerable(app, card) {
+            return .{ status: "BUSY", data: "finish recording and stop discovery or transfers" }
+        }
+        if card {
+            let choice: vana.phone.Selection = match selected {
+                .Some(id) if id == "RECENT" => .Recent,
+                .Some(id) => .Card(id.clone()),
+                .None => .Latest(.Bulk),
+            }
+            let result = link.offer(now, choice, false) catch {
+                CardOffer.Card(e) => return .{ status: "ERROR", data: "card=$e" },
+                CardOffer.OpenRide => return .{ status: "BUSY", data: "open ride" },
+            }
+            return link.sync.open_reply(result)
+        }
+        provide { Recorded } {
+            return link.sync.begin(now, app.used(), Nonce.random(), Nonce.random())
+        }
+    }
+    link.sync.command(now, text, available && offerable(app, link.card.is_some()))
+}
+
+priv fn pair(mut link: PhoneSync, mut app: App, now: u64, available: bool)
+    needs { vana.card.Blocks, vana.phone.Peripheral, Nonce } {
+    let allowed = available && offerable(app, true)
+    match std.mem.replace(mut app.phone.action, .None) {
+        .None => {},
+        .Cancel => {
+            link.sync.close()
+            present(mut app, .None, now)
+        },
+        .Match(n) => link.sync.choose(now, .Match(.Compare(n)), allowed),
+        .Open => {
+            if !allowed || link.active() { present(mut app, .Some(.Busy), now); return }
+            let result = link.offer(now, .Recent, true) catch {
+                CardOffer.Card(_) => { present(mut app, .Some(.Failed), now); return },
+                CardOffer.OpenRide => { present(mut app, .Some(.Busy), now); return },
+            }
+            let view: vana.ui.PhoneView = match result {
+                .Started => .Waiting,
+                .Used => .Unavailable,
+                .Empty => .Empty,
+                .Unreadable(_) => .Failed,
+            }
+            present(mut app, .Some(view), now)
+        },
+    }
+}
+
+@inline(never)
+pub fn PhoneSync.poll(mut link: PhoneSync, mut app: App, now: u64, product: vana.fit.Product, available: bool)
+    needs { Nonce, Storage, Slots, vana.card.Blocks, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel } {
+    let visible = app.phone.view.is_some()
+    if visible { pair(mut link, mut app, now, available) }
+    if !link.active() {
+        if app.phone.view is .Some(.Waiting | .Compare(_) | .Approved | .Serving) {
+            present(mut app, .Some(status(link.sync.screen(now))), now)
+        }
+        return
+    }
+    if !available || !offerable(app, link.card.is_some()) {
+        link.sync.close()
+    } else {
+        let utc = if link.card is .Some(catalog) {
+            let info = app.phone_snapshot(catalog.slots, catalog.capacity)
+            provide { Bulk(catalog) } { link.sync.poll(now, info, product) }
+        } else {
+            let info = app.phone_snapshot(app.used(), app.capacity())
+            provide { Recorded } { link.sync.poll(now, info, product) }
+        }
+        if utc is .Some(ms) { set_clock(mut app, now, ms) }
+    }
+    if app.phone.view.is_some() { present(mut app, .Some(status(link.sync.screen(now))), now) }
+}

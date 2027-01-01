@@ -1,6 +1,6 @@
 namespace vana.ui
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub enum PhoneView {
     Waiting,
     Compare(u32),

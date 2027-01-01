@@ -22,7 +22,7 @@ priv fn live(h: Harness, now: u64) -> bool {
     h.session != 0 && now >= h.renewed && now - h.renewed < h.lease
 }
 
-priv fn close(mut h: Harness) {
+pub fn Harness.cancel(mut h: Harness) {
     h.session = 0
     h.sequence = 0
     h.input = .Idle
@@ -41,7 +41,7 @@ priv fn number(word: str) -> Option<u32> {
 }
 
 pub fn Harness.command(mut h: Harness, now_ms: u64, text: str) -> vana.console.Reply needs { Frame } {
-    if !live(h, now_ms) { close(mut h) }
+    if !live(h, now_ms) { h.cancel() }
     if text.len() > 256 || !text.starts_with("HARNESS ") { return reply("INVALID") }
     let result = dispatch(mut h, now_ms, text.split(" "))
     result.data.push(" boot=${h.boot} session=${h.session}")
@@ -72,7 +72,7 @@ priv fn dispatch(mut h: Harness, now: u64, w: [str]) -> vana.console.Reply needs
     let result = match w[2] {
         "PING" if w.len() == 3 => reply("OK"),
         "CLOSE" if w.len() == 3 => {
-            close(mut h)
+            h.cancel()
             reply("OK")
         },
         "INPUT" if w.len() >= 4 => press(mut h, now, w),

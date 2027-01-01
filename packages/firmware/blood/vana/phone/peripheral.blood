@@ -74,14 +74,32 @@ priv fn Sync.reply(s: Sync, status: str) -> vana.console.Reply {
     .{ status: status.clone(), data: "phone=${s.stage} received=${s.received} notices=${s.notices} poll_gap_ms=${s.poll_gap_ms}" }
 }
 
-/// Bind the journal and the approval source for this boot's only attempt.
+@derive(Copy, Eq)
+pub enum StartResult { Started, Used, Empty, Unreadable(vana.fit.Error) }
+
 pub fn Sync.begin(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32,
     choice: Selection = .Latest(.Internal), local: bool = false) -> vana.console.Reply needs { vana.fit.Source } {
-    if s.stage != .Idle { return s.reply("BUSY") }
-    let session = choice.open(slots, seed) catch {
-        e => return .{ status: "ERROR", data: "journal=$e" }
+    let result = s.start(now, slots, revision, seed, choice, local)
+    s.open_reply(result)
+}
+
+pub fn Sync.open_reply(s: Sync, result: StartResult) -> vana.console.Reply {
+    match result {
+        .Started => s.reply("ACCEPTED"),
+        .Used => s.reply("BUSY"),
+        .Empty => .{ status: "INVALID", data: "no ride" },
+        .Unreadable(e) => .{ status: "ERROR", data: "journal=$e" },
     }
-    if session.offer == .Empty { return .{ status: "INVALID", data: "no ride" } }
+}
+
+/// Bind the journal and the approval source for this boot's only attempt.
+pub fn Sync.start(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32,
+    choice: Selection, local: bool) -> StartResult needs { vana.fit.Source } {
+    if s.stage != .Idle { return .Used }
+    let session = choice.open(slots, seed) catch {
+        e => return .Unreadable(e)
+    }
+    if session.offer == .Empty { return .Empty }
     s.session = .Some(session)
     s.exchange = .Some(open_exchange())
     s.pair_by = now.saturating_add(60000)
@@ -90,7 +108,7 @@ pub fn Sync.begin(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32,
     s.revision = std.num.max(1, revision) // Zero means no acknowledgement.
     s.local = local
     s.stage = .Starting
-    s.reply("ACCEPTED")
+    .Started
 }
 
 priv fn Sync.expired(s: Sync, now: u64) -> bool {
@@ -124,18 +142,21 @@ pub fn Sync.screen(s: Sync, now: u64) -> Pairing needs { Peripheral } {
     }
 }
 
+@derive(Copy, Eq)
+pub enum Decision { Cancel, Match(Pairing) }
+
 /// Pass the last screen the rider saw, even if the radio has since changed.
-pub fn Sync.choose(mut s: Sync, now: u64, shown: Pairing, accept: bool, offered: bool) needs { Peripheral } {
+pub fn Sync.choose(mut s: Sync, now: u64, decision: Decision, offered: bool) needs { Peripheral } {
     if !s.local { return }
     s.expire(now)
-    if !offered || !accept {
+    if !offered || decision == .Cancel {
         s.close()
         return
     }
     if s.stage != .Pairable { return }
-    let .Compare(number) = shown else { return }
+    let .Match(.Compare(number)) = decision else { return }
     let current = s.screen(now)
-    s.confirm(number, shown == current)
+    s.confirm(number, current == .Compare(number))
 }
 
 priv fn Sync.confirm(mut s: Sync, number: u32, matched: bool) needs { Peripheral } {

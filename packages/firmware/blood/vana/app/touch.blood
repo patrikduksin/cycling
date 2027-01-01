@@ -19,6 +19,7 @@ priv enum Gesture {
     Button(vana.ride.Action), Begin(vana.ui.Start), Extend(u16), Map,
     OpenSheet, Sheet(vana.ui.SheetControl),
     SensorTap(u16, u16, u16, u16),
+    PhoneTap(u64, bool),
 }
 
 priv fn ride_action(g: Gesture) -> vana.ride.Action {
@@ -26,11 +27,12 @@ priv fn ride_action(g: Gesture) -> vana.ride.Action {
 }
 
 @derive(Copy, Eq)
-priv enum Surface { Plain, Choices, Preview, Step(u16, bool), Sign(bool), Sheet, Sensors }
+priv enum Surface { Plain, Choices, Preview, Step(u16, bool), Sign(bool), Sheet(bool), Sensors, Phone(vana.ui.PhoneView) }
 
 priv fn touch_surface(app: App, now: u64) -> Surface {
+    if app.phone.view is .Some(view) { return .Phone(view) }
     if app.menu.view.is_some() { return .Sensors }
-    if app.sheet_open() { return .Sheet }
+    if app.sheet_open() { return .Sheet(can_share(app)) }
     match (app.summary().phase, app.page) {
         (.Home, .Workout | .Course) => .Preview,
         (.Home, _) if app.choice.is_some() => .Choices,
@@ -63,17 +65,18 @@ pub fn App.sheet_view(app: App) -> Option<vana.ui.Sheet> {
     if !app.sheet_open() { return .None }
     let touch = app.controls.touch
     let pressed: Option<vana.ui.SheetControl> = .None
-    if !app.controls.waking && touch.held() && touch.surface == .Sheet && touch.claim == .Free
+    let phone = can_share(app)
+    if !app.controls.waking && touch.held() && touch.surface == .Sheet(phone) && touch.claim == .Free
         && touch.phase == app.summary().phase && touch.held is .Some((x, y)) {
-        pressed = vana.ui.sheet_at(x, y)
+        pressed = vana.ui.sheet_at(x, y, phone)
     }
-    .Some(.{ level: app.configured_brightness(), light: app.light, pressed })
+    .Some(.{ level: app.configured_brightness(), light: app.light, pressed, phone })
 }
 
 priv fn track_pull(mut touch: Touch, x: u16, y: u16) -> Option<Gesture> {
-    if touch.surface == .Sensors { return .None }
+    if touch.surface == .Sensors || touch.surface is .Phone(_) { return .None }
     let (left, top) = touch.held?
-    let open = touch.surface == .Sheet
+    let open = touch.surface is .Sheet(_)
     if !open && (top >= 24 || touch.phase == .Confirm || touch.phase == .Done) { return .None }
     if open && vana.ui.sheet_at(left, top) is .Some(.Level(_)) {
         return .Some(.Sheet(.Level(vana.ui.sheet_level(x))))
@@ -123,19 +126,26 @@ priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.rid
             let .Some((x, y)) = touch.held else { return .None }
             let .Some((end_x, end_y)) = touch.last else { return .None }
             let age = now.saturating_sub(touch.since)
+            let since = touch.since
             let changed = phase != touch.phase || touch.cancelled || surface != touch.surface
             let claim = touch.claim
             touch = Touch.new()
             if changed || age > 1000 || claim == .Spent || claim == .Pull { return .None }
-            if surface == .Sheet {
-                let control = vana.ui.sheet_at(x, y)?
-                if age > 600 || control is .Level(_) || vana.ui.sheet_at(end_x, end_y) != .Some(control) {
+            if surface is .Sheet(phone) {
+                let control = vana.ui.sheet_at(x, y, phone)?
+                if age > 600 || control is .Level(_) || vana.ui.sheet_at(end_x, end_y, phone) != .Some(control) {
                     return .None
                 }
                 return .Some(.Sheet(control))
             }
             let dx = std.num.max(x, end_x) - std.num.min(x, end_x)
             let dy = std.num.max(y, end_y) - std.num.min(y, end_y)
+            if surface is .Phone(view) {
+                if dx > 16 || dy > 16 || age > 600 { return .None }
+                let accept = vana.ui.phone_at(view, x, y)?
+                if vana.ui.phone_at(view, end_x, end_y) != .Some(accept) { return .None }
+                return .Some(.PhoneTap(since, accept))
+            }
             if surface == .Sensors {
                 if dx > 16 || dy > 16 || age > 600 { return .None }
                 return .Some(.SensorTap(x, y, end_x, end_y))

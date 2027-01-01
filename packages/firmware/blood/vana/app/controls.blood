@@ -16,7 +16,6 @@ pub fn valid_idle(seconds: u16, level: u8) -> bool {
     seconds <= MAX_DIM_SECS && valid_brightness(level)
 }
 
-@derive(Copy)
 pub struct Controls {
     priv last: u64 = 0,
     priv brightness: u8 = DEFAULT_BRIGHTNESS,
@@ -71,9 +70,13 @@ priv fn sheet_button(mut app: App, now: u64, action: vana.ride.Action) -> Gestur
 priv fn sheet_act(mut app: App, now: u64, control: vana.ui.SheetControl) {
     let level = app.configured_brightness()
     let next = match control {
-        .Close | .Sensors => {
+        .Close | .Sensors | .Phone => {
             app.controls.sheet = false
             if control == .Sensors { app.controls.sensor_request = true }
+            if control == .Phone && can_share(app) {
+                app.phone.action = .Open
+                app.phone.view = .Some(.Waiting)
+            }
             return
         },
         .DayNight => {

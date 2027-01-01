@@ -1,0 +1,80 @@
+namespace sim
+
+priv service PhonePeer {
+    fn reset()
+    fn input(text: str) -> bool
+}
+
+@derive(Copy, Eq)
+priv enum PhoneState { Idle, Ready, Code(u32), Approved, Serving }
+
+priv layer PhoneLab: PhonePeer, vana.phone.Peripheral, vana.phone.Bearer, vana.app.Nonce {
+    let state: std.cell.Cell<PhoneState> = std.cell.Cell.new(PhoneState.Idle)
+    let pending: std.cell.Cell<vana.phone.LinkEvent> = std.cell.Cell.new(vana.phone.LinkEvent.Idle)
+
+    fn random() -> u32 { 606 }
+    fn reset() { state.set(.Idle); pending.set(.Idle) }
+    fn input(command: str) -> bool {
+        let text = std.text.strip_prefix(command, "AIR PHONE ") ?? return false
+        if state.get() == .Idle || pending.get() != .Idle { return false }
+        let event: vana.phone.LinkEvent = match text {
+            "OPEN" if state.get() == .Approved => { state.set(.Serving); .ChannelOpen },
+            "DROP" => .Disconnected,
+            "ERROR" => .Failed,
+            _ if state.get() == .Ready || state.get() is .Code(_) => {
+                if text.len() != 6 { return false }
+                for i in 0..6 {
+                    if !std.text.is_ascii_digit(text.byte(i)) { return false }
+                }
+                state.set(.Code(std.num.parse_u32(text) ?? return false))
+                .Idle
+            },
+            _ => return false,
+        }
+        pending.set(event)
+        true
+    }
+
+    fn advertise(_revision: u32, _pair_by: u64, _close_at: u64, mut _peer: [u8]) -> vana.phone.Start {
+        state.set(.Ready)
+        .Ready
+    }
+    fn number() -> Option<u32> {
+        if state.get() is .Code(n) { .Some(n) } else { .None }
+    }
+    fn confirm(number: u32) -> bool {
+        if state.get() != .Code(number) { return false }
+        state.set(.Approved)
+        true
+    }
+    fn subscription() -> Option<u32> { .None }
+    fn notify() -> vana.phone.Notice { .Skipped }
+    fn stop() { state.set(.Idle); pending.set(.Idle) }
+
+    fn next(mut _bytes: [u8], mut mtu: u16, mut mps: u16) -> vana.phone.LinkEvent {
+        let event = pending.get()
+        pending.set(.Idle)
+        mtu = 256
+        mps = 256
+        event
+    }
+    fn post(_frame: [u8]) -> vana.phone.Post { .Failed }
+}
+
+priv layer Preview: vana.app.Display {
+    fn submit(_y: u32, _pixels: [u16]) fails { vana.app.PanelError } {}
+}
+
+priv fn pairing(mut m: Machine, mut app: vana.app.App, now: u64)
+    needs { vana.app.Nonce, vana.app.Storage, vana.app.Slots, vana.card.Blocks,
+            vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel } {
+    let before = app.phone_view()
+    if before.is_none() && !m.phone.active() { return }
+    m.phone.poll(mut app, now, .{ name: "VANA C606", fit_id: 606 }, !m.wifi.active() && !m.ble.active())
+    // SHOW must never be what arms the rider's approval.
+    if app.phone_view() != before && app.phone_view() is .Some(.Compare(_)) {
+        provide { Preview, vana.ui.Text.Silent } {
+            let assert .Ok(_) = try app.render(.Volatile)
+        }
+    }
+}

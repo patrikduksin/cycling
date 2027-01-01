@@ -72,6 +72,7 @@ pub struct App {
     priv edits: vana.preferences.Changes = vana.preferences.Changes {},
     priv deferred: Deferred = .{},
     priv menu: SensorMenu = .{},
+    priv phone: PhoneMenu = .{},
     priv light: bool = false,
     priv page: Page = .Main,
     priv choice: Option<vana.ui.Start> = .None,
@@ -175,6 +176,10 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
         .Button(action) => {
             if app.sleep_since.is_none() {
                 let pressed = press_button(mut app.controls, now, action)
+                if app.phone.view.is_some() {
+                    if pressed == .Act || pressed == .Back { phone_choice(mut app.phone, now, pressed == .Act) }
+                    return .Button(.Tick)
+                }
                 if app.menu.view.is_some() {
                     sensor_button(mut app.menu, pressed)
                     return .Button(.Tick)
@@ -197,6 +202,7 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
                 .OpenSheet => app.controls.sheet = true,
                 .Sheet(control) => sheet_act(mut app, now, control),
                 .SensorTap(x, y, end_x, end_y) => sensor_tap(mut app.menu, x, y, end_x, end_y),
+                .PhoneTap(at, accept) => phone_choice(mut app.phone, at, accept),
                 _ => return gesture,
             }
         },

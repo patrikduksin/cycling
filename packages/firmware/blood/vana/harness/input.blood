@@ -12,7 +12,7 @@ priv enum Input {
 /// The consumer takes the single synthetic press exactly once. RUN only queues it.
 pub fn Harness.take_button(mut h: Harness, now_ms: u64) -> Option<u8> {
     if !live(h, now_ms) {
-        close(mut h)
+        h.cancel()
         return .None
     }
     let .Running { button, started } = h.input else { return .None }

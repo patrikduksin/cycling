@@ -1,0 +1,77 @@
+namespace vana.phone
+
+// Twelve hours on eMMC and four on NOR. Use the same ride numbers on
+// both media and a real four-sample RIDE v2 slot for every four seconds.
+priv const CARD_HOURS: u32 = 12 * 902
+priv const NOR_HOURS: u32 = 4 * 902
+
+priv layer HourRides: vana.fit.Source, SlotReads {
+    let reads: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    fn take() -> u32 { reads.replace(0) }
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        reads.set(reads.get() + 1)
+        if index >= CARD_HOURS + NOR_HOURS { fail .Read }
+        let slot = if index < CARD_HOURS { index } else { index - CARD_HOURS }
+        let entry = provide { HourJournal } { vana.fit.Source.read(slot % 902)? }
+        entry.ride_id = slot / 902 + 1
+        let bytes: [u8; 256] = [0; 256]
+        assert vana.record.encode(entry, mut bytes) && vana.record.commit(mut bytes)
+        let .Some(decoded) = vana.record.decode(bytes) else { fail .BadEntry }
+        decoded
+    }
+}
+
+priv fn open_hours(mut sync: Sync, now: u64, revision: u32) needs { vana.fit.Source, Channel, Peripheral } {
+    assert sync.begin(now, CARD_HOURS, revision, 7, .Library(NOR_HOURS, 4096)).status == "ACCEPTED"
+    let _ = radio_step(mut sync, .Idle, "", now + 1, CARD_HOURS)
+    assert sync.command(now + 2, "PHONE CONFIRM 001234", true).status == "OK"
+    let _ = radio_step(mut sync, .ChannelOpen, "", now + 3, CARD_HOURS)
+}
+
+priv fn timed_request(mut sync: Sync, line: str, now: u64) -> (u64, u32)
+    needs { vana.fit.Source, Channel, Received, SlotReads } {
+    let assert .Ok(packet) = try framed("$line$HEADERS").to_str()
+    let before = Received.sends()
+    let reads: u32 = 0
+    for poll in 0..5000 {
+        let event: LinkEvent = if poll == 0 { .Data(packet.len().to_u32()) } else { .Idle }
+        let _ = radio_step(mut sync, event, packet, now + 5 * poll, CARD_HOURS)
+        let count = SlotReads.take()
+        assert count <= 4 && sync.active()
+        reads += count
+        if Received.sends() != before { return (poll, reads) }
+    }
+    (std.u64.MAX, reads)
+}
+
+test "hour rides return a validated prefix before the list deadline and finish across reconnects" {
+    provide { HourRides, Adapter(.Idle, ""), Link(100) } {
+        let sync = Sync.new()
+        let previous: u64 = 0
+        for pass in 0..5 {
+            let now = 1 + pass * 30000
+            open_hours(mut sync, now, 123)
+            let (polls, reads) = timed_request(mut sync, LIST, now + 5)
+            assert polls < 2000 && reads > 0
+            for i in 1..5 { let _ = radio_step(mut sync, .Idle, "", now + 5 + (polls + i) * 5, CARD_HOURS) }
+            let replies = Received.replies()
+            assert replies.len() == pass + 2
+            let response = replies[pass].to_str()?
+            assert response.starts_with("HTTP/1.1 200 OK")
+            let list = std.json.decode<ActivitiesResponse>(std.text.split_once(response, "\r\n\r\n")?.after)?
+            assert list.activities.len() > previous
+            previous = list.activities.len()
+            for i in 0..previous {
+                let item = list.activities[i]
+                let ride = if i < 12 { 12 - i } else { 16 - i }
+                let prefix = if i < 12 { "b" } else { "i" }
+                assert item.id == "$prefix${(ride - 1) * 902}-$ride" && !item.unsaved
+                assert item.samples == 3600 && item.duration_s == 3600 && item.start == .Some(1789000000)
+                assert item.gps && item.heart && item.power && item.distance_m == .Some(28800)
+            }
+            if !list.indexing { break }
+            let _ = radio_step(mut sync, .Disconnected, "", now + 25000, CARD_HOURS)
+        }
+        assert previous == 16
+    }
+}

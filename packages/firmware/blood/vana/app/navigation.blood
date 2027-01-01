@@ -1,0 +1,56 @@
+namespace vana.app
+
+priv struct Navigation {
+    priv trail: vana.ride.Trail,
+    priv zoom: vana.ui.Zoom = vana.ui.Zoom.new(),
+    priv fed: Option<(f32, f32)> = .None,
+}
+
+pub fn App.enable_map(mut app: App) {
+    if app.navigation.is_none() {
+        app.navigation = .Some(std.Box.new(Navigation { trail: vana.ride.Trail.new() }))
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn observe_track(mut app: App, motion: vana.ride.Motion, mark: Option<vana.ride.Mark>) {
+    let .Some(boxed) = app.navigation.take() else { return }
+    let track = boxed.view_of_mut()
+    if mark == .Some(.Start) {
+        track[0].trail.reset()
+        track[0].zoom = vana.ui.Zoom.new()
+        track[0].fed = .None
+    }
+    let pose = app.ride.pose()
+    track[0].trail.observe(pose)
+    if pose is .Some(p) {
+        let here = (p.east, p.north)
+        if track[0].fed != .Some(here) && motion is .Measured(_, speed)
+            && app.summary().phase == .Recording {
+            track[0].zoom.observe(speed)
+        }
+        track[0].fed = .Some(here)
+    } else { track[0].fed = .None }
+    app.navigation = .Some(move boxed)
+}
+
+@derive(Copy, std.Json)
+pub struct MapReport {
+    pub crumbs: u64,
+    pub streets: u64,
+    pub ahead_m: Option<u16>,
+    pub direct_m: Option<u32>,
+    pub trail_m: Option<u32>,
+    pub guide: Option<vana.ride.Guide>,
+}
+
+pub fn App.map_report(app: App) -> Option<MapReport> {
+    let .Some(boxed) = app.navigation else { return .None }
+    let track = boxed.view()
+    let back = track.trail.way_back()
+    let ahead_m: Option<u16> = if app.ride.pose() is .Some(p) {
+        .Some(vana.ui.Projection.new(track.zoom, p, 0).ahead_m())
+    } else { .None }
+    .Some(.{ crumbs: track.trail.crumbs().len(), streets: 0, ahead_m, guide: track.trail.guide(),
+             direct_m: back.map { move d => d.0 }, trail_m: back.map { move d => d.1 } })
+}

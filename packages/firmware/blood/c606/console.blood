@@ -215,6 +215,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         _ if std.text.starts_with(text, "ANT ") => device.app.ant_command(mut device.link, text, now),
         "GPS" => .{ data: "bytes=${device.gps_bytes} accepted=${device.app.sentences()} loss=${device.gps_loss} flags=${device.gps_flags} source=${vana.app.motion_name(device.app.motion())}" },
         "TERRAIN STATUS" => .{ data: std.json.encode(device.app.terrain_report()) },
+        "MAP STATUS" => .{ data: std.json.encode(device.app.map_report()) },
         "TOUCH" => .{ data: touch_status(device.touch) },
         "CARD" | "CARD STATUS" | "CARD FIT" | "CARD RECORD" | "CARD RECOVER" | "CARD CHECK"
         | "RIDE INTERNAL STATUS" | "RIDE BULK STATUS" | "FIT CHECK" | "COURSE LOAD" | "WORKOUT LOAD" => storage_command(mut device, text),

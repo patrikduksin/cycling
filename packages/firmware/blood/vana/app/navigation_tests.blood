@@ -1,0 +1,50 @@
+namespace vana.app
+
+priv fn track_point(mut app: App, now: u64, time: str, latitude: str) {
+    let line = nmea_rmc(time, latitude, "00000.000")
+    app.nmea(now, std.bytes.of_str(line).view_of())
+}
+
+test "the map follows committed fixes and loses guidance at the receiver deadline" {
+    provide { Ram(64), Storage.Ram } {
+        let app = App.empty()
+        app.enable_map()
+        track_point(mut app, 0, "120000", "0010.1000")
+        assert app.pass(0, .Button(.Act))? == .Some(.Start)
+        let assert .Some(first) = app.map_report()
+        assert first.crumbs == 1 && first.ahead_m == .Some(289)
+        track_point(mut app, 1000, "120001", "0010.1200")
+        let _ = app.pass(1000, .Tick)?
+        let assert .Some(north) = app.map_report()
+        assert north.direct_m == .Some(37) && north.trail_m == .Some(37)
+        assert north.guide is .Some(g) && g.heading == .Some(0) && g.bearing == 2048
+        let _ = app.pass(2900, .Tick)?
+        let _ = app.pass(6000, .Tick)?
+        let assert .Some(still) = app.map_report()
+        assert still.ahead_m == north.ahead_m && still.guide == north.guide
+        let _ = app.pass(6001, .Tick)?
+        let assert .Some(lost) = app.map_report()
+        assert lost.crumbs == north.crumbs && lost.guide.is_none() && lost.trail_m.is_none()
+        track_point(mut app, 7000, "120007", "0010.3000")
+        let _ = app.pass(7000, .Tick)?
+        let assert .Some(back) = app.map_report()
+        assert back.direct_m == .Some(370) && back.trail_m == .Some(370)
+    }
+}
+
+test "a rejected pause cannot move the map beyond the saved position" {
+    provide { Limited(1, 24) } {
+        let app = App.empty()
+        app.enable_map()
+        track_point(mut app, 0, "120000", "0010.1000")
+        let _ = app.pass(0, .Button(.Act))?
+        track_point(mut app, 1000, "120001", "0010.1200")
+        let _ = app.pass(1000, .Tick)?
+        let assert .Some(north) = app.map_report()
+        track_point(mut app, 2000, "120002", "0010.3000")
+        assert (try app.pass(2000, .Button(.Act))) == .Err(.Write)
+        let assert .Some(held) = app.map_report()
+        assert held.crumbs == north.crumbs && held.trail_m == .Some(37)
+        assert app.summary().phase == .Recording
+    }
+}

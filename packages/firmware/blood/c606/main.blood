@@ -128,6 +128,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             ports, buttons, touch, panel,
         }
         device.app.configure(settings)
+        if Board.largest() >= 256 * 1024 { device.app.enable_map() }
         if Board.sensors() {
             device.link.enable_ride_sensors()
             if (try device.app.prepare_ride(vana.card.Access.writable(), Board.largest())).is_err() { return 1 }

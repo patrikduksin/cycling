@@ -57,6 +57,7 @@ pub struct App {
     priv elevation: Elevation = Elevation {},
     priv climbs: vana.climb.Climbs,
     priv terrain: Terrain = .{},
+    priv navigation: Option<std.Box<Navigation>> = .None,
     priv clock: Option<Anchor> = .None,
     priv network_time: NetworkTime = .{},
     priv zone: vana.clock.Zone = .Chile,
@@ -349,6 +350,7 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     if climb is .Some(step) { app.climbs.add(step.ms, step.mm, step.altitude_dm) }
     app.elevation = elevation
     app.ride = next
+    observe_track(mut app, motion, mark)
     settle_choice(mut app, phase, mark, gesture)
     follow(mut app, phase, mark, gesture)
     let after = app.summary().phase

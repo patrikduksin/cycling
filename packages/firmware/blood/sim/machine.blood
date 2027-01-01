@@ -18,6 +18,7 @@ priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
     let journal = vana.preferences.Journal.new()
     let settings = journal.open()
     app.configure(settings)
+    app.enable_map()
     let ride = app.startup().is_some()
     if !ride && !configured && settings.status == .Empty {
         let profiles: [u8; 5] = [11, 120, 121, 122, 123]

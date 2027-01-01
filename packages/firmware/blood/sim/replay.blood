@@ -80,6 +80,7 @@ priv struct Snapshot {
     medium: str,
     startup: Option<vana.app.Startup>,
     terrain: Option<vana.app.TerrainReport>,
+    map: Option<vana.app.MapReport>,
     internal: Option<vana.app.InternalStatus>,
     intent: vana.intent.Status,
     rides: u32,
@@ -122,7 +123,8 @@ priv fn show(app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Capture
         medium: if app.on_card() { "emmc" } else if app.on_internal() { "internal" } else { "ram" },
         altitude_dm: metrics.altitude_dm, ascent_dm: metrics.ascent_dm, gradient_tenths: metrics.gradient_tenths,
         power_3s_w: metrics.power_3s_watts, climb: app.climbing(), last_climb: app.last_climb(), vam_m_h: app.vam_m_h(),
-        startup: app.startup(), terrain: app.terrain_report(), internal: app.internal(), intent: app.intent(),
+        startup: app.startup(), terrain: app.terrain_report(), map: app.map_report(),
+        internal: app.internal(), intent: app.intent(),
         rgb565_crc32: std.text.fmt_hex_u64(crc.to_u64(), 8), labels: frame.labels.clone(),
     })
     std.sys.Stdio.write_out("$row\n")?

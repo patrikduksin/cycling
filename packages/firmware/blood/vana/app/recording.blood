@@ -51,17 +51,19 @@ priv fn record(mut app: App, mut next: vana.ride.Ride, mark: Option<vana.ride.Ma
     }
     let workout = app.training.loaded() && !skips_today(app)
     if next.summary().phase != .Home && next.summary().phase != .Done {
-        let pos = app.sensors.position(app.last_ms).map { move p => (p.lat_e7, p.lon_e7) }
+        let fix = app.sensors.timed_position(app.last_ms)
+        let pos = fix.map { move item => (item.1.lat_e7, item.1.lon_e7) }
+        let at = fix.map { move item => item.0 }
         if app.auto_lap == .AtStart && !workout && mark != .Some(.Lap) {
             let candidate = next.clone()
-            if candidate.position_lap(pos) {
+            if candidate.position_lap(pos, true, at) {
                 let result = service(mut app.journal, mark, candidate, sample, [.Position])?
                 if result == .Recorded { next = candidate }
-                else { let _ = next.position_lap(pos, false) }
+                else { let _ = next.position_lap(pos, false, at) }
                 return result
             }
             next = candidate
-        } else { let _ = next.position_lap(pos, false) }
+        } else { let _ = next.position_lap(pos, false, at) }
     }
     if app.summary().phase == .Recording && workout {
         return train(mut app, mut next, mark, sample)?

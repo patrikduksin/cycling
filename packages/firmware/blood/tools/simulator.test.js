@@ -438,7 +438,7 @@ test('a learned wheel takes effect after the ride and still allows manual sizing
 test('pairing uses the tapped transmission, reconnects at boot and forgets only on confirmation', async () => {
   const rows = await replay('pairing', '--ride')
   expect(rows.map(r => r.sensors?.page ?? null)).toEqual([
-    'Searching', 'Searching', 'Searching', 'Ready', 'Saved', 'Saved', 'Saved', 'Saved',
+    'Searching', 'Searching', 'Searching', 'Ready', 'Ready', 'Ready', 'Ready', 'Saved',
     'Detail', 'Forget', 'Detail', 'Saved', 'Saved', 'Failed', null,
   ])
   expect(rows[2].sensors.rows.map(peer => [peer.kind, peer.number, peer.transmission]))

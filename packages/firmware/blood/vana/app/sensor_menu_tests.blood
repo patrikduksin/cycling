@@ -128,6 +128,7 @@ priv fn ready_ride_link(saved: vana.companion.Saved) -> vana.companion.Link {
         feed_link(mut link, now, ant_frame(16, [0xf1, 2, 0, 0, 0, 0, 0x96, 0]))
         feed_link(mut link, now, ant_frame(16, [0xf1, 3, 0x2e, 0xfb, 0x15, 0x9c, 0x9a, 0]))
     }
+    assert link.poll(3000, false).is_none()
     link
 }
 
@@ -183,9 +184,9 @@ test "sensor menu and sheet glance reflect ANT+ battery reports, channel loss an
     assert link.prefer(power_b, 3080)
     manage_menu(mut app, mut link, 3080)
     let assert .Some(switched) = app.sensor_view()
-    assert switched.rows[0].number == power_b.number && switched.rows[0].battery.is_none()
-    assert switched.rows[1].number == power_a.number && switched.rows[1].battery.is_none()
-    assert switched.rows[2].number == heart.number && switched.rows[2].battery == .Some(.{ status: .Critical, volts_tenths: .Some(22) })
+    assert switched.rows[0].number == power_a.number && !switched.rows[0].active && switched.rows[0].battery.is_none()
+    assert switched.rows[1].number == heart.number && switched.rows[1].battery == .Some(.{ status: .Critical, volts_tenths: .Some(22) })
+    assert switched.rows[2].number == power_b.number && switched.rows[2].active && switched.rows[2].battery.is_none()
 
     link.loss(3090)
     manage_menu(mut app, mut link, 3090)
@@ -200,4 +201,166 @@ test "sensor menu and sheet glance reflect ANT+ battery reports, channel loss an
     let assert .Some(reopened) = app.sheet_view()
     assert reopened.glance.items[0] == .{ kind: .Power, live: false, battery: .None }
     assert reopened.glance.items[1] == .{ kind: .Heart, live: false, battery: .None }
+}
+
+test "locked settings keep the save notice through search progress and Back" {
+    let saved = vana.companion.Saved.new()
+    saved.remember(0, .{ device_type: 120, number: 7, transmission: 1 })
+    let link = ready_ride_link(saved)
+    let app = App.empty()
+    app.configure(.{ status: .ReadError })
+    app.controls.sensor_request = true
+    manage_menu(mut app, mut link, 3010)
+    let assert .Some(first) = app.sensor_view()
+    assert first.page == .Saved && first.not_saved
+    let _ = app.input(3400, .Button(.Move))
+    manage_menu(mut app, mut link, 3400)
+    let _ = app.input(3800, .Button(.Act))
+    manage_menu(mut app, mut link, 3800)
+    let assert .Some(search) = app.sensor_view()
+    assert search.page == .Searching && search.not_saved
+    let _ = app.input(4200, .Button(.Back))
+    manage_menu(mut app, mut link, 4200)
+    let assert .Some(back) = app.sensor_view()
+    assert back.page == .Saved && back.not_saved
+    app.configure(.{ status: .Current })
+    manage_menu(mut app, mut link, 4600)
+    let assert .Some(clear) = app.sensor_view()
+    assert !clear.not_saved
+}
+
+@derive(Copy, Eq, Hash)
+priv enum NearbyStep { Stronger, Move, Act }
+
+@derive(Copy, Eq, Hash)
+priv struct NearbyHistory {
+    steps: [NearbyStep; 3] = [.Act; 3],
+    count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct NearbyModel { use_latest: bool = false }
+
+impl verify.Model<NearbyHistory, NearbyStep> for NearbyModel {
+    fn init(_m: Self, mut out: Vec<NearbyHistory>) { out.push(.{}) }
+
+    fn actions(_m: Self, h: NearbyHistory, mut out: Vec<NearbyStep>) {
+        if h.count == h.steps.len() { return }
+        for step in [NearbyStep.Stronger, .Move, .Act] { out.push(step) }
+    }
+
+    fn step(_m: Self, h: NearbyHistory, step: NearbyStep) -> Option<NearbyHistory> {
+        let next = h
+        next.steps[h.count] = step
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: NearbyHistory, mut broken: Vec<verify.FailureId>) {
+        let link = ready_ride_link(vana.companion.Saved.new())
+        let app = App.empty()
+        app.controls.sensor_request = true
+        manage_menu(mut app, mut link, 3010)
+        let assert .Some(_) = link.poll(3020)
+        link.submitted(3020, true)
+        for id in 1u8..=2 {
+            feed_link(mut link, 3030, ant_frame(16, [0xf3, 3, 11, id, 0, 1, 180, 15]))
+        }
+        manage_menu(mut app, mut link, 3040)
+        for i in 0..h.count {
+            let assert .Some(view) = app.sensor_view()
+            assert view.count == 2
+            let now = 3500 + 400 * i
+            let action = match h.steps[i] {
+                .Stronger => {
+                    // A report between the displayed frame and the next press.
+                    feed_link(mut link, now, ant_frame(16, [0xf3, 3, 11, 2, 0, 1, 210, 15]))
+                    if m.use_latest { app.menu.slots = link.nearby_slots(now) }
+                    continue
+                },
+                .Move => vana.ride.Action.Move,
+                .Act => vana.ride.Action.Act,
+            }
+            let _ = app.input(now, .Button(action))
+            manage_menu(mut app, mut link, now)
+            if action == .Act && view.focus < view.count {
+                let chosen = view.rows[view.focus.to_u64()].number
+                let assert .Some(saved) = link.saved().active(11)
+                if saved.number != chosen || link.saved().count() != view.added.to_u64() + 1 {
+                    broken.push(verify.FailureId.invariant("nearby", .Custom("wrong sensor")))
+                    return
+                }
+            }
+        }
+    }
+}
+
+test "ACT saves the displayed sensor even when a stronger signal arrives first" {
+    let graph = verify.spec<NearbyModel, NearbyHistory, NearbyStep>(NearbyModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 40
+    let bad = verify.spec<NearbyModel, NearbyHistory, NearbyStep>(NearbyModel { use_latest: true }).try_explore(.{})
+    verify.breaks("using updated order", bad.verdict,
+        op: .Some("nearby"), kind: .Some(.Custom("wrong sensor"))).assert_caught()
+}
+
+test "saved rows use each ANT sensor's own heart rate, crank and wheel" {
+    let saved = vana.companion.Saved.new()
+    let kinds: [u8; 4] = [120, 121, 122, 123]
+    for i in 0..4 {
+        saved.remember(i.to_u8(), .{ device_type: kinds[i], number: 7, transmission: 1 })
+    }
+    let link = ready_ride_link(saved)
+    let app = App.empty()
+    for i in 0..4 {
+        let assert .Some(peer) = saved.get(i)
+        connect_peer(mut link, peer, 3010 + 10 * i)
+    }
+    app.controls.sensor_request = true
+    manage_menu(mut app, mut link, 3100)
+    let assert .Some(waiting) = app.sensor_view()
+    for i in 0..4 { assert waiting.rows[i].state == .WaitingForData && waiting.rows[i].reading.is_none() }
+    for turn in 1u8..=3 {
+        let now = 3100 + turn.to_u64() * 500
+        let pages: [[u8; 8]; 4] = [
+            [0, 0, 0, 0, 0, 0, turn, 135],
+            [0, turn * 2, turn, 0, 0, turn, turn, 0],
+            [0, 0, 0, 0, 0, turn * 4, turn, 0],
+            [0, 0, 0, 0, 0, turn * 2, turn, 0],
+        ]
+        for i in 0..4 {
+            for b in ant_frame(kinds[i], pages[i]) { link.push(now, b) }
+            provide { vana.trace.Buffer(0, false) } {
+                let assert .Some(_) = app.next_report(mut link, now)
+            }
+        }
+    }
+    let _ = app.input(4700, .Heart(80))
+    let _ = app.input(4700, .Cadence(100))
+    let _ = app.input(4700, .Speed(.Measured(.Wheel, 8000)))
+    manage_menu(mut app, mut link, 4700)
+    let assert .Some(live) = app.sensor_view()
+    assert live.rows[0].reading == .Some(135)
+    assert live.rows[1].reading == .Some(120)
+    assert live.rows[2].reading == .Some(60)
+    assert live.rows[3].reading == .Some(4272)
+    manage_menu(mut app, mut link, 7600)
+    let assert .Some(stale) = app.sensor_view()
+    for i in 0..4 { assert stale.rows[i].state == .DataLost && stale.rows[i].reading.is_none() }
+}
+
+test "a touch on the saved list cannot become a detail action when a button changes pages" {
+    let saved = vana.companion.Saved.new()
+    saved.remember(0, .{ device_type: 120, number: 7, transmission: 1 })
+    let link = ready_ride_link(saved)
+    let app = App.empty()
+    app.controls.sensor_request = true
+    manage_menu(mut app, mut link, 3010)
+    let _ = app.input(3100, .Contact(.Down { x: 120, y: 240 }))
+    let _ = app.input(3200, .Button(.Act))
+    manage_menu(mut app, mut link, 3200)
+    let _ = app.input(3300, .Contact(.Up))
+    manage_menu(mut app, mut link, 3300)
+    let assert .Some(detail) = app.sensor_view()
+    assert detail.page == .Detail
 }

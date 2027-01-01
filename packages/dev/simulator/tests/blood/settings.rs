@@ -302,6 +302,28 @@ fn settings_journal() {
 
 #[test]
 #[ignore = "packages/firmware/blood/check --reference"]
+fn two_meters_from_one_search_keep_rust_slots_and_preference_order() {
+    let trace = include_str!("../../../../firmware/blood/scenarios/pairing.trace");
+    let (first, _) = trace.split_once("11500 TICK").unwrap();
+    let mut blood = blood_save(None, &format!("{first}9800 ACT\n10200 BACK\n12000 TICK\n"));
+    let mut record = PreferencesRecord::default();
+    for transmission in [2, 1] {
+        let mut meter = AntSensor::new(POWER, 7).identity;
+        meter.transmission_type = transmission;
+        record.sensors.add(meter).unwrap();
+    }
+    let settings = Settings {
+        app: app(&record),
+        ..defaults()
+    };
+    let mut rust = Memory::default();
+    Store::new(&mut rust).save(settings).unwrap();
+    check_saved(&mut blood, settings, 1);
+    assert!(blood.sectors == rust.sectors, "two-meter settings differ");
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
 fn display_mode_round_trips_with_rust_settings() {
     let mut sim = shell_simulator::sim::Sim::new().boot();
     sim.option("DISPLAY", "SAVER");

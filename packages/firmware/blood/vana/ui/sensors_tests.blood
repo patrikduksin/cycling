@@ -9,7 +9,7 @@ priv fn sensor_labels(v: SensorView) -> Vec<TextHit> {
     unwrap_hits(move hits)
 }
 
-test "saved sensor pages put Add after the last sensor until full" {
+test "saved sensor pages put Add after the last sensor even when full" {
     let v = SensorView {}
     let empty = sensor_labels(v)
     assert has_text(empty, "No saved sensors") && has_text(empty, "Add sensor")
@@ -18,14 +18,14 @@ test "saved sensor pages put Add after the last sensor until full" {
     assert sensor_hit(v, 200, 290) == .None
     v.count = 8
     v.focus = 8
-    assert sensor_hit(v, 120, 80) == .Some(.Select(8))
+    assert sensor_hit(v, 120, 245) == .Some(.Select(8))
     assert has_text(sensor_labels(v), "Add sensor")
     v.count = 10
+    v.focus = 10
     let full = sensor_labels(v)
-    assert has_text(full, "FULL") && has_text(full, "3/3")
-    assert !has_text(full, "Add sensor")
-    assert sensor_hit(v, 120, 135) == .Some(.Select(9))
-    assert sensor_hit(v, 120, 190) == .None
+    assert has_text(full, "11/11") && has_text(full, "Add sensor")
+    assert sensor_hit(v, 120, 190) == .Some(.Select(9))
+    assert sensor_hit(v, 120, 245) == .Some(.Select(10))
     assert sensor_hit(v, 200, 290) == .Some(.Move)
     assert sensor_hit(v, 20, 290) == .Some(.Back)
     assert sensor_hit(v, 240, 80) == .None
@@ -34,15 +34,15 @@ test "saved sensor pages put Add after the last sensor until full" {
 
 test "discovery only selects visible candidates" {
     let v = SensorView { page: .Searching }
-    assert has_text(sensor_labels(v), "Searching")
+    assert has_text(sensor_labels(v), "SEARCHING")
     assert sensor_hit(v, 120, 80) == .None
     v.focus = 5
     v.count = 6
-    assert sensor_hit(v, 120, 80) == .Some(.Select(4))
+    assert sensor_hit(v, 120, 80) == .Some(.Select(2))
     v.page = .Ready
-    assert sensor_hit(v, 120, 135) == .Some(.Select(5))
-    assert sensor_hit(v, 120, 190) == .None
-    v.page = .Failed
+    assert sensor_hit(v, 120, 245) == .Some(.Select(5))
+    assert sensor_hit(v, 120, 40) == .Some(.Retry)
+    v = .{ page: .Failed }
     assert has_text(sensor_labels(v), "Search failed")
     assert sensor_hit(v, 120, 80) == .None
     assert sensor_hit(v, 200, 290) == .Some(.Retry)
@@ -51,17 +51,17 @@ test "discovery only selects visible candidates" {
 
 test "sensor numbers distinguish peers and survive forget confirmation" {
     let v = SensorView { count: 2 }
-    v.rows[0] = SensorRow { kind: .Combined, number: 65535, transmission: .Some(255), connected: true }
-    v.rows[1] = SensorRow { kind: .Combined, number: 65535, transmission: .Some(5), active: true }
+    v.rows[0] = SensorRow { kind: .Combined, number: 65535, transmission: .Some(255), twin: true, connected: true, state: .Live }
+    v.rows[1] = SensorRow { kind: .Combined, number: 65535, transmission: .Some(5), twin: true, active: true, state: .Searching }
     let list = sensor_labels(v)
-    assert has_text(list, "65535.255") && has_text(list, "65535.5")
-    assert has_text(list, "CONNECTED") && has_text(list, "PREFERRED")
+    assert has_text(list, "Speed/cad 65535.255") && has_text(list, "Speed/cad 65535.5")
+    assert has_text(list, "Live") && has_text(list, "Searching")
     assert_no_duplicate_hits(list)
     v.page = .Detail
-    assert has_text(sensor_labels(v), "Use")
+    assert has_text(sensor_labels(v), "Forget")
     v.page = .Forget
     let confirm = sensor_labels(v)
-    assert has_text(confirm, "65535.255") && !has_text(confirm, "65535.5")
+    assert has_text(confirm, "ID 65535.255 · ANT+") && !has_text(confirm, "ID 65535.5 · ANT+")
     assert has_text(confirm, "Cancel") && has_text(confirm, "Forget")
     assert sensor_hit(v, 120, 80) == .None
     assert sensor_hit(v, 120, 190) == .Some(.Select(0))
@@ -80,19 +80,19 @@ test "the selected meter shows the whole signed offset and no stale value on con
 
 test "radar sensors show Radar label and share list, detail and forget hit behavior" {
     let v = SensorView { count: 2 }
-    v.rows[0] = SensorRow { kind: .Radar, number: 4040, transmission: .Some(5), connected: true }
+    v.rows[0] = SensorRow { kind: .Radar, number: 4040, transmission: .Some(5), connected: true, state: .Live }
     v.rows[1] = SensorRow { kind: .Heart, number: 1234, active: true }
     let list = sensor_labels(v)
-    assert has_text(list, "Radar") && has_text(list, "4040.5") && has_text(list, "CONNECTED")
+    assert has_text(list, "Radar") && has_text(list, "Live")
     assert_no_duplicate_hits(list)
     assert sensor_hit(v, 120, 80) == .Some(.Select(0))
     assert sensor_hit(v, 120, 135) == .Some(.Select(1))
     assert sensor_hit(v, 120, 190) == .Some(.Select(2))
     v.page = .Detail
     let detail = sensor_labels(v)
-    assert has_text(detail, "Radar") && has_text(detail, "Use") && has_text(detail, "Forget")
+    assert has_text(detail, "Radar") && has_text(detail, "ID 4040.5 · ANT+") && has_text(detail, "Forget")
     assert !has_text(detail, "Zero meter")
-    assert sensor_hit(v, 120, 190) == .Some(.Select(0))
+    assert sensor_hit(v, 120, 190) == .None
     assert sensor_hit(v, 120, 245) == .Some(.Select(1))
     v.page = .Forget
     let forget = sensor_labels(v)
@@ -107,7 +107,7 @@ priv fn paint_sensor_bands(v: SensorView, light: bool, mut pixels: [u16]) {
 }
 
 test "sensor views fit the panel budget in either theme" {
-    assert std.mem.size_of<SensorView>() <= 64
+    assert std.mem.size_of<SensorView>() <= 128
     let pixels: [u16; 1920] = [0; 1920]
     let pages: [SensorPage; 7] = [.Saved, .Searching, .Ready, .Failed, .RetryFailed, .Detail, .Forget]
     for page in pages {
@@ -126,8 +126,9 @@ test "sensor battery labels never clip and distinguish healthy, low, critical, o
     // Check widest text fits every allocated box without clipping.
     let kinds: [str; 7] = ["Heart rate", "Power", "Speed", "Cadence", "Speed / cadence", "Radar", "Other sensor"]
     for kind in kinds { assert measure_str(.Label, kind) <= 132 }
-    let statuses: [str; 7] = ["TAP TO ADD", "CONNECTED", "PREFERRED", "SAVED", "RETRY IN 30s", "BATTERY LOW", "BATTERY CRITICAL"]
-    for status in statuses { assert measure_str(.Tag, status) <= 126 }
+    for status in ["Waiting for data", "Type unsupported", "Radio unavailable", "RETRY IN 30s", "BATTERY CRITICAL"] {
+        assert measure_str(.Tag, status) <= 179
+    }
     assert measure_str(.Tag, "65535.255") <= 69
     for top_right in ["14.9V", "NEW", "GOOD", "OK"] { assert measure_str(.Tag, top_right) <= 42 }
     let all_bats: [SensorBattery; 6] = [
@@ -146,26 +147,26 @@ test "sensor battery labels never clip and distinguish healthy, low, critical, o
     // List view: connected healthy with voltage, connected low with voltage, connected critical without voltage, offline preferred.
     let v = SensorView { count: 4 }
     v.rows[0] = SensorRow {
-        kind: .Power, number: 1001, active: true, connected: true,
+        kind: .Power, number: 1001, active: true, connected: true, state: .Live,
         battery: .Some(SensorBattery.from_battery(.{ status: .Good, millivolts: .Some(2949) })),
     }
     v.rows[1] = SensorRow {
-        kind: .Heart, number: 1002, active: true, connected: true,
+        kind: .Heart, number: 1002, active: true, connected: true, state: .Live,
         battery: .Some(SensorBattery.from_battery(.{ status: .Low, millivolts: .Some(2449) })),
     }
     v.rows[2] = SensorRow {
-        kind: .Radar, number: 1003, active: true, connected: true,
+        kind: .Radar, number: 1003, active: true, connected: true, state: .Live,
         battery: .Some(SensorBattery.from_battery(.{ status: .Critical, millivolts: .None })),
     }
     v.rows[3] = SensorRow {
-        kind: .Speed, number: 1004, active: true, connected: false,
+        kind: .Speed, number: 1004, active: true, connected: false, state: .Searching,
         battery: .Some(.{ status: .Good, volts_tenths: .Some(30) }),
     }
     let list = sensor_labels(v)
-    assert has_text(list, "CONNECTED") && has_text(list, "2.9V")
+    assert has_text(list, "Live") && has_text(list, "2.9V")
     assert has_text(list, "BATTERY LOW") && has_text(list, "2.4V")
     assert has_text(list, "BATTERY CRITICAL")
-    assert has_text(list, "PREFERRED") && !has_text(list, "3.0V")
+    assert has_text(list, "Searching") && !has_text(list, "3.0V")
     assert_no_duplicate_hits(list)
 
     // Detail view shows battery chip alongside zero note; Forget hides both.
@@ -185,19 +186,43 @@ test "sensor battery labels never clip and distinguish healthy, low, critical, o
 
 test "sensor battery glyph renders identically in bands in light and dark themes" {
     for light in [true, false] {
-        let v = SensorView { page: .Detail }
-        v.rows[0] = SensorRow {
-            kind: .Power, number: 7, active: true, connected: true,
-            battery: .Some(.{ status: .Low, volts_tenths: .Some(25) }),
-        }
-        let full = Vec.filled<u16>(WIDTH.to_u64() * HEIGHT.to_u64(), 0)
-        provide { Text.Silent } { paint_sensors(v, light, 0, mut full) }
-        let bands = Vec.filled<u16>(WIDTH.to_u64() * HEIGHT.to_u64(), 0)
-        provide { Text.Silent } {
-            for i in 0..40 {
-                paint_sensors(v, light, i.to_u32() * 8, mut bands.items.slice_mut(i * 1920, (i + 1) * 1920))
+        for page in [SensorPage.Detail, .Saved, .Ready, .Forget] {
+            let v = SensorView { page, count: 2 }
+            v.rows[0] = SensorRow {
+                kind: .Power, number: 7, active: true, connected: true, state: .Live, reading: .Some(249),
+                battery: .Some(.{ status: .Low, volts_tenths: .Some(25) }),
             }
+            if page == .Ready {
+                v.added = 1
+                v.focus = 1
+                v.rows[1] = .{ kind: .Heart, number: 8, bars: 3 }
+            }
+            let full = Vec.filled<u16>(WIDTH.to_u64() * HEIGHT.to_u64(), 0)
+            provide { Text.Silent } { paint_sensors(v, light, 0, mut full) }
+            let bands = Vec.filled<u16>(WIDTH.to_u64() * HEIGHT.to_u64(), 0)
+            provide { Text.Silent } {
+                for i in 0..40 {
+                    paint_sensors(v, light, i.to_u32() * 8, mut bands.items.slice_mut(i * 1920, (i + 1) * 1920))
+                }
+            }
+            assert full == bands
         }
-        assert full == bands
     }
+}
+
+test "nearby short rows never select a saved sensor and a full roster explains the limit" {
+    let v = SensorView { page: .Ready, added: 2, focus: 2, count: 4, full: true }
+    v.rows[0] = .{ kind: .Heart, number: 65535, transmission: .Some(255), twin: true, state: .WaitingForData }
+    v.rows[1] = .{ kind: .Power, number: 12345, state: .Live }
+    v.rows[2] = .{ kind: .Speed, number: 3, bars: 4 }
+    v.rows[3] = .{ kind: .Radar, number: 4, bars: 1 }
+    let labels = sensor_labels(v)
+    assert has_text(labels, "2 ADDED") && has_text(labels, "FULL - FORGET ONE")
+    assert has_text(labels, "Waiting for data") && has_text(labels, "ID 3 · ANT+")
+    assert sensor_hit(v, 120, 70).is_none() && sensor_hit(v, 120, 105).is_none()
+    assert sensor_hit(v, 120, 121) == .Some(.Select(2))
+    assert sensor_hit(v, 120, 176) == .Some(.Select(3))
+    assert sensor_hit(v, 120, 245).is_none()
+    v.not_saved = true
+    assert has_text(sensor_labels(v), "NOT SAVED")
 }

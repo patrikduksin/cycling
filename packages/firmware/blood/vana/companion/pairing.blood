@@ -9,6 +9,7 @@ priv enum SearchPhase { Idle, Waiting, Searching, Ready, Failed }
 priv struct Search {
     priv phase: SearchPhase = .Idle,
     priv until: u64 = 0,
+    priv signal: [i16; 10] = [-129; 10],
     priv candidates: [Option<Peer>; 10] = [.None; 10],
 }
 
@@ -72,11 +73,11 @@ pub fn Link.pairing(link: Link, now: u64) -> Pairing {
     }
 }
 
-priv fn offer(mut search: Search, peer: Peer) {
+priv fn offer(mut search: Search, peer: Peer, rssi: i32) {
     if !peer.valid() { return }
     for i in 0..search.candidates.len() {
-        if search.candidates[i] == .Some(peer) { return }
-        if search.candidates[i].is_none() {
+        if search.candidates[i].is_none() || search.candidates[i] == .Some(peer) {
+            search.signal[i] = rssi.to_i16()
             search.candidates[i] = .Some(peer)
             return
         }
@@ -89,14 +90,28 @@ pub fn Link.candidate(link: Link, index: u64, now: u64) -> Option<Peer> {
     link.rx.search.candidates[index]
 }
 
-/// Menu rows omit saved identities. Keep the original slot for pairing.
+pub fn Link.signal_bars(link: Link, index: u64) -> u8 {
+    if index >= link.rx.search.signal.len() { return 0 }
+    let rssi = link.rx.search.signal[index]
+    if rssi >= -60 { 4 } else if rssi >= -70 { 3 } else if rssi >= -80 { 2 } else if rssi >= -128 { 1 } else { 0 }
+}
+
+/// Sort by displayed strength, breaking ties in discovery order. The
+/// discovery slot remains the selection key even when the signal changes.
 pub fn Link.nearby_slots(link: Link, now: u64) -> [Option<u8>; 10] {
     let slots: [Option<u8>; 10] = [.None; 10]
     let visible: u64 = 0
     for i in 0..slots.len() {
         let .Some(peer) = link.candidate(i, now) else { break }
         if slot_of(link.rx.saved, peer).is_some() { continue }
-        slots[visible] = .Some(i.to_u8())
+        let at = visible
+        while at > 0 {
+            let assert .Some(prev) = slots[at - 1]
+            if link.signal_bars(prev.to_u64()) >= link.signal_bars(i) { break }
+            slots[at] = .Some(prev)
+            at -= 1
+        }
+        slots[at] = .Some(i.to_u8())
         visible += 1
     }
     slots
@@ -108,7 +123,7 @@ pub fn Link.pair(mut link: Link, index: u64, now: u64) -> bool {
     let .Some(peer) = link.candidate(index, now) else { return false }
     let slot = slot_of(link.rx.saved, peer) ?? vacant(link.rx.saved) ?? return false
     promote(mut link.rx, slot, peer)
-    link.cancel_pairing()
+    link.rx.scan.heard[slot] = link.rx.search.signal[index]
     reselect(mut link.rx, peer.device_type, now)
     true
 }

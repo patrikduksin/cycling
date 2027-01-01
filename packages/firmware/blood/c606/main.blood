@@ -53,7 +53,7 @@ priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
     }
     device.app.observe_trace(now, event)
     let link = device.link.view_of_mut()
-    if !device.app.format_locked() && device.app.manage_sensors(mut link[0], now, device.ble.observation()) {
+    if !device.app.format_locked() && device.app.manage_sensors(mut link[0], now, device.ble.observation(), device.last_save) {
         device.app.request_redraw()
     }
 }

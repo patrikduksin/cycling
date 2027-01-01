@@ -31,6 +31,18 @@ priv fn profile_event(app: App, command: str) -> Option<Event> {
     .Some(.Rider(vana.ride.Rider.decode(body)?))
 }
 
+@derive(Copy)
+priv enum Persistence { Locked, Saved, Pending, Failed }
+
+priv fn persistence(app: App, last: Option<vana.preferences.Save>) -> Persistence {
+    match last {
+        _ if app.locked || app.intent != .Clear => .Locked,
+        _ if !app.edited() => .Saved,
+        .None | .Some(.Saved) | .Some(.Unchanged) => .Pending,
+        _ => .Failed,
+    }
+}
+
 pub fn App.profile_report(app: App, source: vana.preferences.Status, last: Option<vana.preferences.Save>) -> str {
     let profile = app.training.profile()
     let body = app.rider.encode()
@@ -40,11 +52,8 @@ pub fn App.profile_report(app: App, source: vana.preferences.Status, last: Optio
         .Empty | .Interrupted | .ShellOnly => "missing",
         .Foreign | .ForeignApp | .ReadError => "foreign",
     }
-    let persistence = match last {
-        _ if app.locked || app.intent != .Clear => "locked",
-        _ if !app.edited() => "saved",
-        .None | .Some(.Saved) | .Some(.Unchanged) => "pending",
-        _ => "failed",
+    let status = match persistence(app, last) {
+        .Locked => "locked", .Saved => "saved", .Pending => "pending", .Failed => "failed",
     }
-    "ftp=${profile.ftp_watts} lthr=${profile.lthr_bpm} weight=${body[0]} age=${body[1]} sex=$sex stored=$stored persistence=$persistence"
+    "ftp=${profile.ftp_watts} lthr=${profile.lthr_bpm} weight=${body[0]} age=${body[1]} sex=$sex stored=$stored persistence=$status"
 }

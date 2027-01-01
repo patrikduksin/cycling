@@ -3,8 +3,8 @@ namespace vana.companion
 priv const POWER: Peer = Peer { device_type: 11, number: 7, transmission: 1 }
 priv const RADAR: Peer = Peer { device_type: 40, number: 13, transmission: 2 }
 
-priv fn found(mut link: Link, now: u64, p: Peer) {
-    let report: [u8; 8] = [0xf3, 3, p.device_type, 0, 0, p.transmission, 195, 15]
+priv fn found(mut link: Link, now: u64, p: Peer, signal: u8 = 195) {
+    let report: [u8; 8] = [0xf3, 3, p.device_type, 0, 0, p.transmission, signal, 15]
     std.bytes.store_u16_le_slice(mut report, 3, p.number)
     let _ = feed(mut link, now, frame(16, report))
 }
@@ -54,7 +54,7 @@ priv fn pick_second() {
     assert link.candidate(2, 8001).is_none()
     assert !link.pair(std.u64.MAX, 8001)
     assert link.pair(1, 8001)
-    assert link.pairing(8001) == .Idle && link.candidate(0, 8001).is_none()
+    assert link.pairing(8001) == .Searching && link.candidate(0, 8001) == .Some(HEART)
     assert link.saved().count() == 1 && link.saved().get(0) == .Some(OTHER_HEART)
     assert link.poll(9000).is_none()
     deliver(mut link, 9001, .End, false)
@@ -148,6 +148,24 @@ test "ten peers fit, overflow never evicts, pairing a saved peer still promotes 
         let rank: u64 = if i < 6 { i + 1 } else if i == 6 { 0 } else { i }
         assert link.saved().rank(i) == .Some(rank.to_u8())
     }
+}
+
+test "nearby ranks by bars, keeps ties stable, and permits multiple additions until cancelled" {
+    let link = searching()
+    found(mut link, 3002, HEART, 175)
+    found(mut link, 3003, OTHER_HEART, 176)
+    found(mut link, 3004, RADAR, 186)
+    found(mut link, 3005, POWER, 196)
+    assert link.nearby_slots(3005)[..4] == [.Some(3), .Some(2), .Some(1), .Some(0)]
+    for i in 0..4 { assert link.signal_bars(i) == i.to_u8() + 1 }
+    found(mut link, 3006, HEART, 196)
+    assert link.nearby_slots(3006)[..4] == [.Some(0), .Some(3), .Some(2), .Some(1)]
+    assert link.pair(3, 3007)
+    deliver(mut link, 9001, .End, false)
+    assert link.pair(0, 9002)
+    assert link.nearby_slots(9002)[..3] == [.Some(2), .Some(1), .None]
+    link.cancel_pairing()
+    assert !link.pair(2, 9003) && link.saved().count() == 2
 }
 
 test "a saved manufacturer's name follows the peer through promotion and clears on slot reuse" {

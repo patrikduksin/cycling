@@ -343,9 +343,11 @@ Use `csc` for cadence, or omit `--battery` to test a sensor without the
 service. One valid byte from 0 to 100 enables `battery_percent` until
 disconnect. A missing or invalid level leaves measurements available.
 
-Pull down and open **Sensors** to add, prefer or forget ANT+ peers.
+Pull down and open **Sensors** to add or forget ANT+ peers.
 With no saved sensor the bike opens Nearby directly. Tap a result or
-press ACT to pair. After an empty scan, tap or press ACT to try again.
+press ACT to pair. Keep adding from the same search, then press BACK to see
+the saved sensors. Tap the search line to scan again, or press ACT when no
+unpaired results remain.
 **Zero meter** needs fresh readings from the preferred meter outside a ride.
 Bench needs manual connection. After silence, ride builds can switch to
 another saved peer of the same type. Autosave keeps that preference across

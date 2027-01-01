@@ -62,7 +62,8 @@ priv fn discovery(mut rx: Receiver, p: [u8], now: u64) {
     let rssi = if raw >= 128 { raw - 256 } else { raw }
     let peer = Peer { device_type: p[2], number: std.bytes.load_u16_le(p, 3), transmission: p[5] }
     if rx.search.phase == .Searching {
-        offer(mut rx.search, peer)
+        offer(mut rx.search, peer, rssi)
+        if slot_of(rx.saved, peer) is .Some(i) { rx.scan.heard[i] = rssi.to_i16() }
     } else if rx.scan.stop_replies == 0 && !rx.scan.pairing && rx.automatic && slot_of(rx.saved, peer) is .Some(i) {
         rx.scan.heard[i] = rssi.to_i16()
     }

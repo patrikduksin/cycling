@@ -32,59 +32,111 @@ pub struct SensorRow {
     pub active: bool = false,
     pub connected: bool = false,
     pub battery: Option<SensorBattery> = .None,
+    pub state: vana.companion.SensorState = .Unsaved,
+    pub reading: Option<u16> = .None,
+    pub manufacturer: u16 = 0,
+    pub twin: bool = false,
+    pub new: bool = false,
+    pub bars: u8 = 0,
 }
 
-/// Count excludes Add. Focus is absolute. Lists start at focus / 4 * 4.
-/// Detail and Forget show rows[0], with the destructive action at index 1.
-@derive(Copy, Eq)
+/// Count includes the short, non-selectable rows at the start of Nearby.
+/// The saved list has an extra Add action. Detail and Forget use rows[0].
+@derive(Eq)
 pub struct SensorView {
     pub page: SensorPage = .Saved,
     pub focus: u8 = 0,
     pub count: u8 = 0,
+    pub added: u8 = 0,
+    pub full: bool = false,
+    pub not_saved: bool = false,
     pub needs_move: bool = false,
     pub restart: bool = false,
     pub zero: ZeroNote = .Idle,
-    pub rows: [SensorRow; 4] = [SensorRow {}; 4],
+    pub rows: [SensorRow; 5] = [SensorRow {}; 5],
 }
 
 @derive(Copy, Eq)
 pub enum SensorHit { Back, Move, Retry, Select(u8) }
 
 priv const SENSOR_TOP: u32 = 52
-priv const SENSOR_STEP: u32 = 55
-priv const SENSOR_FOOT: u32 = SENSOR_TOP + 4 * SENSOR_STEP
+priv const SENSOR_FOOT: u32 = 272
 
 pub fn sensor_retry(v: SensorView) -> bool {
-    (v.page == .Ready && v.count == 0) || ((v.page == .Failed || v.page == .RetryFailed) && !v.restart)
+    (v.page == .Ready && v.count == v.added) || ((v.page == .Failed || v.page == .RetryFailed) && !v.restart)
 }
 
 pub fn sensor_choices(v: SensorView) -> u8 {
     match v.page {
-        .Saved => if v.count < 10 { v.count + 1 } else { 10 }
-        .Searching | .Ready => v.count
-        .Failed | .RetryFailed => 0
+        .Saved => v.count + 1
+        .Searching | .Ready | .Failed | .RetryFailed => v.count
         .Detail | .Forget => 2
     }
 }
 
-priv fn sensor_index(v: SensorView, slot: u8) -> Option<u8> {
-    if v.page == .Detail || v.page == .Forget {
-        return if slot >= 2 { .Some(slot - 2) } else { .None }
+priv fn row_height(v: SensorView, index: u8) -> u32 {
+    if index < v.added { 34 } else { 55 }
+}
+
+/// Scroll just enough to reveal focus. Both input and painting use these boxes.
+priv fn sensor_first(v: SensorView) -> u8 {
+    let focus = if v.count > 0 && v.added == v.count { v.count - 1 } else { v.focus }
+    let first = focus
+    let used = row_height(v, first)
+    while first > 0 && focus - first < 4 {
+        used += row_height(v, first - 1)
+        if used > SENSOR_FOOT - SENSOR_TOP { break }
+        first -= 1
     }
-    let index = v.focus / 4 * 4 + slot
-    if index < sensor_choices(v) { .Some(index) } else { .None }
+    first
+}
+
+@derive(Copy)
+pub struct SensorBox {
+    pub index: u8,
+    pub top: u32,
+    pub height: u32,
+}
+
+pub fn sensor_box(v: SensorView, slot: u8) -> Option<SensorBox> {
+    if v.page == .Detail || v.page == .Forget {
+        if slot >= 2 || (slot == 0 && v.page == .Detail && v.rows[0].kind != .Power) { return .None }
+        return .Some(.{ index: slot, top: 162 + slot.to_u32() * 55, height: 55 })
+    }
+    let first = sensor_first(v)
+    let index = first + slot
+    if index >= sensor_choices(v) { return .None }
+    let top = SENSOR_TOP
+    for i in first..index { top += row_height(v, i) }
+    let height = row_height(v, index)
+    if top + height > SENSOR_FOOT { return .None }
+    .Some(.{ index, top, height })
+}
+
+priv fn shows_hint(view: SensorView) -> bool {
+    (view.page == .Ready || view.page == .Searching) && (view.count > 0 || !sensor_retry(view))
 }
 
 pub fn sensor_hit(view: SensorView, x: u32, y: u32) -> Option<SensorHit> {
-    if x >= WIDTH || y >= HEIGHT || y < SENSOR_TOP { return .None }
+    if x >= WIDTH || y >= HEIGHT { return .None }
+    if y < 30 && view.page != .Forget { return .Some(.Back) }
+    if y < SENSOR_TOP {
+        if view.page == .Ready || sensor_retry(view) { return .Some(.Retry) }
+        return .None
+    }
     if y >= SENSOR_FOOT {
+        if shows_hint(view) { return .None }
         if x < WIDTH / 2 { return .Some(.Back) }
         if sensor_retry(view) { return .Some(.Retry) }
-        return if sensor_choices(view) > 1 { .Some(.Move) } else { .None }
+        if view.page == .Forget { return .Some(.Select(0)) }
+        if view.page == .Detail { return .Some(.Select(1)) }
+        return if sensor_choices(view) > view.added + 1 { .Some(.Move) } else { .None }
     }
-    let slot = ((y - SENSOR_TOP) / SENSOR_STEP).to_u8()
-    let .Some(index) = sensor_index(view, slot) else { return .None }
-    .Some(.Select(index))
+    for slot in 0u8..5 {
+        let .Some(box) = sensor_box(view, slot) else { continue }
+        if box.index >= view.added && y >= box.top && y < box.top + box.height { return .Some(.Select(box.index)) }
+    }
+    .None
 }
 
 priv fn sensor_number(row: SensorRow) -> FmtBuf {
@@ -188,49 +240,154 @@ priv fn fmt_battery_detail(bat: SensorBattery) -> FmtBuf {
     b
 }
 
-priv fn sensor_identity(row: SensorRow, nearby: bool, show_battery: bool, top: u32, theme: Theme, bg: u16, band: Band, mut pixels: [u16]) needs { Text } {
-    let kind = match row.kind {
-        .Heart => "Heart rate"
-        .Power => "Power"
-        .Speed => "Speed"
-        .Cadence => "Cadence"
-        .Combined => "Speed / cadence"
-        .Radar => "Radar"
-        .Other => "Other sensor"
+priv fn kind_name(kind: SensorKind) -> str {
+    match kind {
+        .Heart => "Heart rate", .Power => "Power", .Speed => "Speed", .Cadence => "Cadence",
+        .Combined => "Speed/cad", .Radar => "Radar", .Other => "Sensor",
     }
-    let battery: Option<SensorBattery> = if show_battery && !nearby && row.connected { row.battery } else { .None }
-    let title_w: u32 = if battery.is_some() { 132 } else { 198 }
-    draw_text_raw(band, mut pixels, .Label, 21, top + 5, title_w, .Left, theme.text, kind)
-    if battery is .Some(bat) {
-        let tone = battery_tone(bat.status, theme)
-        draw_sensor_battery(band, mut pixels, theme, bg, 219, top + 12, bat.status)
-        if bat.volts_tenths is .Some(tenths) {
-            draw_buf(band, mut pixels, .Tag, 154, top + 7, 42, .Right, tone, fmt_volts(tenths))
-        } else if !bat.status.is_low() {
-            draw_text_raw(band, mut pixels, .Tag, 154, top + 7, 42, .Right, tone, bat.status.text())
+}
+
+priv fn row_name(row: SensorRow, room: u32) -> FmtBuf {
+    let name = fmt_empty()
+    let maker = vana.sensors.maker(row.manufacturer)
+    if row.twin && !maker.is_empty() {
+        push_literal(mut name, maker)
+    } else {
+        push_literal(mut name, kind_name(row.kind))
+        if row.twin {
+            push_byte(mut name, ' ')
+            let id = sensor_number(row)
+            push_literal(mut name, buf_to_str(id))
+            if measure_str(.Tag, buf_to_str(name)) > room { return id }
         }
     }
-    let num = sensor_number(row)
-    let status_w: u32 = if battery.is_some() { 126 } else { 105 }
+    name
+}
+
+priv fn draw_sensor_id(row: SensorRow, x: u32, y: u32, center: bool, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    let text = fmt_empty()
+    push_literal(mut text, "ID ")
+    push_literal(mut text, buf_to_str(sensor_number(row)))
+    push_literal(mut text, " · ANT+")
+    let label = buf_to_str(text)
+    // The tag face has no plus sign. Its fallback advances by a space.
+    let before = measure_str(.Tag, label[..label.len() - 1])
+    let left = if center { (WIDTH - before - 10) / 2 } else { x }
+    draw_text_raw(band, mut pixels, .Tag, left, y, before + 10, .Left, theme.sub, label)
+    let plus = left + before + 1
+    fill_rect(band, mut pixels, plus, y + 6, plus + 8, y + 8, theme.sub)
+    fill_rect(band, mut pixels, plus + 3, y + 3, plus + 5, y + 11, theme.sub)
+}
+
+priv fn sensor_status(row: SensorRow, theme: Theme) -> (FmtBuf, u16) {
+    let text = fmt_empty()
     if row.retry_seconds > 0 {
-        let retry = fmt_empty()
-        push_literal(mut retry, "RETRY IN ")
-        push_u64(mut retry, row.retry_seconds.to_u64())
-        push_literal(mut retry, "s")
-        draw_buf(band, mut pixels, .Tag, 21, top + 27, status_w, .Left, theme.warn, retry)
-    } else if battery is .Some(bat) && bat.status == .Critical {
-        draw_text_raw(band, mut pixels, .Tag, 21, top + 27, status_w, .Left, theme.bad, "BATTERY CRITICAL")
-    } else if battery is .Some(bat) && bat.status == .Low {
-        draw_text_raw(band, mut pixels, .Tag, 21, top + 27, status_w, .Left, theme.warn, "BATTERY LOW")
-    } else {
-        let status = if nearby { "TAP TO ADD" }
-            else if row.connected { "CONNECTED" }
-            else if row.active { "PREFERRED" }
-            else { "SAVED" }
-        let ink = if row.connected { theme.good } else if row.active { theme.info } else { theme.sub }
-        draw_text_raw(band, mut pixels, .Tag, 21, top + 27, status_w, .Left, ink, status)
+        push_literal(mut text, "RETRY IN ")
+        push_u64(mut text, row.retry_seconds.to_u64())
+        push_literal(mut text, "s")
+        return (text, theme.warn)
     }
-    draw_buf(band, mut pixels, .Tag, 150, top + 27, 69, .Right, theme.text, num)
+    let (label, tone) = match row.state {
+        .Live => ("Live", theme.good),
+        .WaitingForData => ("Waiting for data", theme.warn),
+        .DataLost => ("Data lost", theme.warn),
+        .Searching => ("Searching", theme.warn),
+        .Retry => ("Not found yet", theme.warn),
+        .Ready | .WaitingForRadio => ("Waiting for radio", theme.warn),
+        .Switching | .Closing => ("Switching", theme.warn),
+        .RadioUnavailable => ("Radio unavailable", theme.bad),
+        .Unsupported => ("Type unsupported", theme.bad),
+        .InRange => ("In range", theme.sub),
+        .NotInRange => ("Not in range", theme.sub),
+        .Paused => ("Paused", theme.sub),
+        .Unsaved => ("", theme.sub),
+    }
+    push_literal(mut text, label)
+    (text, tone)
+}
+
+priv fn sensor_value(row: SensorRow, theme: Theme) -> (FmtBuf, str, u16) {
+    let (unit, tone) = match row.kind {
+        .Heart => ("BPM", theme.heart),
+        .Power => ("W", theme.power),
+        .Speed => ("KM/H", theme.speed),
+        .Combined | .Cadence => ("RPM", theme.cadence),
+        .Radar | .Other => return (fmt_empty(), "", theme.sub),
+    }
+    let .Some(value) = row.reading else { return (fmt_opt_u16(.None), "", theme.sub) }
+    let number = if row.kind == .Speed { fmt_speed(.Measured(.Wheel, value.to_u32())) } else { fmt_opt_u16(row.reading) }
+    (number, unit, tone)
+}
+
+priv fn draw_signal(bars: u8, middle: u32, theme: Theme, band: Band, mut pixels: [u16]) {
+    for i in 0u32..4 {
+        let x = 196 + i * 7
+        let color = if i < bars.to_u32() { theme.text } else { theme.off }
+        fill_rounded(band, mut pixels, x, middle + 4 - 5 * i, x + 5, middle + 10, 2, color)
+    }
+}
+
+priv fn draw_sensor_row(row: SensorRow, box: SensorBox, short: bool, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    let top = box.top
+    let mid = top + box.height / 2
+    symbol(glance_icon(row.kind), 15, mid, glance_kind_tone(row.kind, theme), band, mut pixels)
+    if row.bars > 0 {
+        draw_text_raw(band, mut pixels, .Label, 44, top + 8, 148, .Left, theme.text, kind_name(row.kind))
+        draw_sensor_id(row, 44, top + 31, false, theme, band, mut pixels)
+        draw_signal(row.bars, mid, theme, band, mut pixels)
+        return
+    }
+    let (status, ink) = sensor_status(row, theme)
+    if short {
+        let width = measure_str(.Tag, buf_to_str(status))
+        let right: u32 = if row.state == .Live { 198 } else { 223 }
+        if row.state == .Live { symbol("T", 203, mid, theme.good, band, mut pixels) }
+        let room = right - 50 - width
+        let name = row_name(row, room)
+        if measure_str(.Tag, buf_to_str(name)) <= room || measure_str(.Label, buf_to_str(name)) <= room {
+            draw_fit_buf(band, mut pixels, .Label, .Tag, 44, mid - 10, room, .Left, theme.text, name)
+            draw_buf(band, mut pixels, .Tag, right - width, mid - 7, width, .Right, ink, status)
+        } else {
+            draw_buf(band, mut pixels, .Tag, 44, mid - 14, 179, .Left, theme.text, row_name(row, 179))
+            draw_buf(band, mut pixels, .Tag, 44, mid, 179, .Left, ink, status)
+        }
+        return
+    }
+    let (value, unit, color) = sensor_value(row, theme)
+    let unit_w = measure_str(.Tag, unit)
+    let digits_w = measure_str(.Digits19, buf_to_str(value))
+    let right = if unit_w > 0 { 219 - unit_w } else { 223 }
+    draw_text_raw(band, mut pixels, .Tag, 223 - unit_w, top + 12, unit_w, .Right, theme.sub, unit)
+    draw_buf(band, mut pixels, .Digits19, right - digits_w, top + 9, digits_w, .Right, color, value)
+    let room = right - digits_w - 50
+    draw_fit_buf(band, mut pixels, .Label, .Tag, 44, top + 7, room, .Left, theme.text, row_name(row, room))
+    let line = status
+    let tone = ink
+    let available: u32 = 179
+    if row.state == .Live && row.battery is .Some(bat) {
+        tone = battery_tone(bat.status, theme)
+        draw_sensor_battery(band, mut pixels, theme, theme.card, 223, top + 38, bat.status)
+        available -= 23
+        if bat.status.is_low() {
+            line = fmt_empty()
+            push_literal(mut line, if bat.status == .Low { "BATTERY LOW" } else { "BATTERY CRITICAL" })
+        } else { tone = ink }
+        if bat.volts_tenths is .Some(tenths) {
+            let volts = fmt_volts(tenths)
+            let width = measure_str(.Tag, buf_to_str(volts))
+            if measure_str(.Tag, buf_to_str(line)) + width + 4 <= available {
+                draw_buf(band, mut pixels, .Tag, 200 - width, top + 31, width, .Right, battery_tone(bat.status, theme), volts)
+                available -= width + 4
+            }
+        }
+    }
+    if row.new && !(row.state == .Live && row.battery is .Some(b) && b.status.is_low()) {
+        let prefix = fmt_empty()
+        push_literal(mut prefix, "New · ")
+        push_literal(mut prefix, buf_to_str(line))
+        if measure_str(.Tag, buf_to_str(prefix)) <= available { line = prefix }
+    }
+    draw_buf(band, mut pixels, .Tag, 44, top + 31, available, .Left, tone, line)
 }
 
 priv fn draw_battery_detail(bat: SensorBattery, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
@@ -246,81 +403,131 @@ priv fn draw_battery_detail(bat: SensorBattery, theme: Theme, band: Band, mut pi
     draw_text_raw(band, mut pixels, .Tag, start + glyph_w + gap, 117, 218 - (start + glyph_w + gap), .Left, battery_tone(bat.status, theme), text)
 }
 
+priv fn draw_sensor_detail(view: SensorView, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    let row = view.rows[0]
+    let name = kind_name(row.kind)
+    let maker = vana.sensors.maker(row.manufacturer)
+    if view.page == .Forget {
+        fill_disc(band, mut pixels, 480, 116, 88, theme.bad)
+        symbol("X", 120 - lookup_glyph(.Symbol, 'X').w / 2, 29, theme.on_tone, band, mut pixels)
+        draw_text_raw(band, mut pixels, .Heading, 8, 56, 224, .Center, theme.text, "Forget sensor?")
+        draw_text_raw(band, mut pixels, .Label, 8, 83, 224, .Center, theme.sub, "It stops reconnecting")
+        draw_text_raw(band, mut pixels, .Label, 18, 110, 108, .Left, theme.text, name)
+        draw_text_raw(band, mut pixels, .Tag, 125, 114, 97, .Right, theme.text, maker)
+    } else {
+        let (status, ink) = sensor_status(row, theme)
+        draw_chevron_left(band, mut pixels, 17, 16, theme.sub)
+        draw_text_raw(band, mut pixels, .Heading, 32, 4, 192, .Center, theme.text, name)
+        fill_disc(band, mut pixels, 480, 206, 84, ink)
+        fill_disc(band, mut pixels, 480, 206, 76, theme.raised)
+        let code = glance_icon(row.kind)
+        symbol(code, 120 - lookup_glyph(.Symbol, code.byte(0)).w / 2, 51, glance_kind_tone(row.kind, theme), band, mut pixels)
+        let (number, unit, tone) = sensor_value(row, theme)
+        let digits = measure_str(.Digits26, buf_to_str(number))
+        let width = measure_str(.Tag, unit)
+        let left = (240 - digits - width - 4) / 2
+        draw_buf(band, mut pixels, .Digits26, left, 75, digits, .Left, tone, number)
+        draw_text_raw(band, mut pixels, .Tag, left + digits + 4, 82, width, .Left, theme.sub, unit)
+        if view.zero == .Idle {
+            draw_buf(band, mut pixels, .Tag, 8, 98, 224, .Center, ink, status)
+        } else {
+            let color = match view.zero {
+                .Done(_) => theme.good,
+                .Requested | .Waiting => theme.info,
+                _ => theme.warn,
+            }
+            draw_buf(band, mut pixels, .Tag, 8, 98, 224, .Center, color, zero_label(view.zero))
+        }
+        if row.connected && row.battery is .Some(bat) {
+            draw_battery_detail(bat, theme, band, mut pixels)
+        } else {
+            draw_text_raw(band, mut pixels, .Label, 8, 115, 224, .Center, theme.sub, maker)
+        }
+    }
+    draw_sensor_id(row, 0, 141, true, theme, band, mut pixels)
+}
+
+priv fn sensor_header(view: SensorView, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    let saved = view.page == .Saved
+    let title = if saved && view.not_saved { "NOT SAVED" } else if saved { "Sensors" } else { "Nearby" }
+    draw_chevron_left(band, mut pixels, 17, 16, theme.sub)
+    draw_text_raw(band, mut pixels, .Heading, 32, 4, 185, .Left, if saved && view.not_saved { theme.warn } else { theme.text }, title)
+    if sensor_choices(view) > 4 && view.focus < sensor_choices(view) {
+        let pos = fmt_ratio(view.focus.to_u64() + 1, sensor_choices(view).to_u64())
+        draw_buf(band, mut pixels, .Tag, 165, 9, 60, .Right, theme.sub, pos)
+    }
+    if saved { return }
+    let (message, ink) = match view.page {
+        _ if view.not_saved => ("NOT SAVED", theme.warn),
+        _ if view.full => ("FULL - FORGET ONE", theme.warn),
+        .Searching => ("SEARCHING", theme.info),
+        .Ready if view.count == 0 => ("NO SENSORS FOUND", theme.sub),
+        .Ready if view.added > 0 => ("TAP TO SEARCH", theme.sub),
+        .Ready => ("SCAN DONE - PICK", theme.info),
+        .RetryFailed => ("Retry failed", theme.warn),
+        .Failed if view.restart => ("Restart to search", theme.warn),
+        _ => ("Search failed", theme.warn),
+    }
+    fill_disc(band, mut pixels, 48, 162, 14, ink)
+    draw_text_raw(band, mut pixels, .Tag, 20, 33, 200, .Left, ink, message)
+    if view.added > 0 {
+        let label = fmt_empty()
+        push_u64(mut label, view.added.to_u64())
+        push_literal(mut label, " ADDED")
+        draw_buf(band, mut pixels, .Tag, 157, 33, 76, .Right, theme.good, label)
+    } else if message == "SEARCHING" {
+        draw_text_raw(band, mut pixels, .Tag, 108, 33, 120, .Right, theme.sub, "WAKE A SENSOR")
+    }
+}
+
 pub fn paint_sensors(view: SensorView, light: bool, y: u32, mut pixels: [u16]) needs { Text } {
     if y >= HEIGHT || pixels.len() < WIDTH.to_u64() { return }
     let rows = std.num.min(pixels.len() / WIDTH.to_u64(), (HEIGHT - y).to_u64())
     let band = Band { y, rows: rows.to_u32() }
     let theme = theme_for(light)
     fill_bg(band, mut pixels, theme.bg)
-    let title = match view.page {
-        .Saved => "Sensors"
-        .Searching => "Searching"
-        .Ready => "Nearby"
-        .Failed => "Search failed"
-        .RetryFailed => "Retry failed"
-        .Detail => "Sensor"
-        .Forget => "Forget sensor?"
-    }
-    draw_text_raw(band, mut pixels, .Heading, 12, 14, 175, .Left, theme.text, title)
     let detail = view.page == .Detail || view.page == .Forget
-    if detail {
-        let top: u32 = if view.page == .Detail { 60 } else { 69 }
-        sensor_identity(view.rows[0], false, false, top, theme, theme.bg, band, mut pixels)
-        if view.page == .Detail && view.rows[0].connected && view.rows[0].battery is .Some(bat) {
-            draw_battery_detail(bat, theme, band, mut pixels)
-        }
-        if view.page == .Detail && view.zero != .Idle {
-            let ink = match view.zero {
-                .Done(_) => theme.good,
-                .Requested | .Waiting => theme.info,
-                _ => theme.warn,
-            }
-            draw_buf(band, mut pixels, .Label, 10, 138, 220, .Center, ink, zero_label(view.zero))
-        }
-    } else if sensor_choices(view) > 4 {
-        let pages = fmt_ratio(view.focus.to_u64() / 4 + 1, (sensor_choices(view).to_u64() + 3) / 4)
-        draw_buf(band, mut pixels, .Label, 173, 16, 55, .Right, theme.sub, pages)
+    if detail { draw_sensor_detail(view, theme, band, mut pixels) }
+    else { sensor_header(view, theme, band, mut pixels) }
+    if view.page == .Saved && view.count == 0 {
+        draw_text_raw(band, mut pixels, .Label, 10, 146, 220, .Center, theme.sub, "No saved sensors")
     }
-    if view.page == .Saved && view.count == 10 {
-        draw_text_raw(band, mut pixels, .Tag, 115, 19, 53, .Right, theme.warn, "FULL")
-    }
-    let hint = match view.page {
-        .Saved => if view.count == 0 { "No saved sensors" } else { "" }
-        .Searching => if view.count == 0 { "Wake your sensor" } else { "" }
-        .Ready => if view.count == 0 { "No sensors found" } else { "" }
-        .RetryFailed => "Check the radio"
-        .Failed => if view.restart { "Restart to search" } else { "Radio unavailable" }
-        .Detail | .Forget => ""
-    }
-    draw_text_raw(band, mut pixels, .Label, 10, 146, 220, .Center, theme.sub, hint)
-    for slot in 0u8..4 {
-        let .Some(index) = sensor_index(view, slot) else { continue }
-        let top = SENSOR_TOP + SENSOR_STEP * slot.to_u32() + 4
-        if index == view.focus {
-            fill_focused_card(band, mut pixels, 10, top, 230, top + 47, 10, theme.card, theme)
+    for slot in 0u8..5 {
+        let .Some(box) = sensor_box(view, slot) else { continue }
+        let index = box.index
+        let top = box.top + 3
+        let bottom = box.top + box.height - 3
+        if band.y >= bottom + 4 || band_end(band) <= top - 4 { continue }
+        let short = index < view.added
+        if !short && (index == view.focus || (view.page == .Detail && view.rows[0].kind != .Power)) {
+            fill_focused_card(band, mut pixels, 8, top, 232, bottom, 10, theme.card, theme)
         } else {
-            fill_rounded(band, mut pixels, 10, top, 230, top + 47, 10, theme.card)
+            fill_rounded(band, mut pixels, 8, top, 232, bottom, 10, theme.card)
         }
-        if detail || index == view.count {
-            let label = if !detail { "Add sensor" } else if index == 1 { "Forget" }
-                else if view.page == .Forget { "Cancel" }
-                else if view.rows[0].kind == .Power && view.rows[0].active { "Zero meter" }
-                else { "Use" }
-            let ink = if detail && index == 1 { theme.bad } else { theme.text }
-            draw_text_raw(band, mut pixels, .Label, 10, top + 14, 220, .Center, ink, label)
+        if detail {
+            let label = if index == 1 { "Forget" } else if view.page == .Forget { "Cancel" } else { "Zero meter" }
+            draw_text_raw(band, mut pixels, .Label, 10, top + 15, 220, .Center, if index == 1 { theme.bad } else { theme.text }, label)
+        } else if view.page == .Saved && index == view.count {
+            fill_rect(band, mut pixels, 17, top + 23, 35, top + 26, theme.good)
+            fill_rect(band, mut pixels, 25, top + 16, 28, top + 33, theme.good)
+            draw_text_raw(band, mut pixels, .Label, 44, top + 15, 180, .Left, theme.good, "Add sensor")
         } else {
-            sensor_identity(view.rows[slot.to_u64()], view.page != .Saved, view.page == .Saved, top, theme, theme.card, band, mut pixels)
+            draw_sensor_row(view.rows[slot.to_u64()], box, short, theme, band, mut pixels)
         }
     }
     fill_rect(band, mut pixels, 10, SENSOR_FOOT + 3, 230, SENSOR_FOOT + 4, theme.rule)
-    draw_chevron_left(band, mut pixels, 18, 297, theme.sub)
-    draw_text_raw(band, mut pixels, .Label, 32, 287, 80, .Left, theme.text, "Back")
     if view.needs_move {
-        draw_text_raw(band, mut pixels, .Tag, 8, 37, 224, .Center, theme.warn, "INPUT LOST - MOVE OR TAP")
-    }
-    if sensor_retry(view) {
-        draw_text_raw(band, mut pixels, .Label, 104, 287, 124, .Right, theme.text, "ACT Retry")
-    } else if sensor_choices(view) > 1 {
-        draw_text_raw(band, mut pixels, .Label, 120, 287, 108, .Right, theme.text, "Move")
+        draw_text_raw(band, mut pixels, .Tag, 8, 289, 224, .Center, theme.warn, "INPUT LOST - MOVE OR TAP")
+    } else if shows_hint(view) {
+        let hint = if view.full { "BACK THEN FORGET ONE" } else if view.added > 0 { "BACK WHEN DONE" } else { "TAP TO ADD ONE OR MORE" }
+        draw_text_raw(band, mut pixels, .Tag, 8, 289, 224, .Center, theme.sub, hint)
+    } else {
+        draw_chevron_left(band, mut pixels, 18, 297, theme.sub)
+        draw_text_raw(band, mut pixels, .Label, 32, 287, 80, .Left, theme.text, "Back")
+        if sensor_retry(view) {
+            draw_text_raw(band, mut pixels, .Label, 104, 287, 124, .Right, theme.text, "ACT Retry")
+        } else if sensor_choices(view) > 1 {
+            draw_text_raw(band, mut pixels, .Label, 120, 287, 108, .Right, theme.text, "Move")
+        }
     }
 }

@@ -40,6 +40,7 @@ fn check(trace: &str, args: &[&str], expected: &[(u64, LapStart)]) {
 #[ignore = "packages/firmware/blood/check --reference"]
 fn saved_lap_boundaries() {
     use LapStart::*;
+    check("loop", &[], &[(10, Ride), (72000, Position)]);
     check(
         "laps",
         &[],

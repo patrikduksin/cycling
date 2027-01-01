@@ -52,7 +52,7 @@ pub struct Sync {
     priv slots: u32 = 0,
     priv received: u32 = 0,
     priv session: Option<Session> = .None,
-    priv exchange: Exchange = .{},
+    priv exchange: Option<std.Box<Exchange>> = .None,
 }
 
 pub fn Sync.new() -> Sync { Sync {} }
@@ -63,7 +63,7 @@ priv fn Sync.end(mut s: Sync, stage: Stage) needs { Peripheral } {
     s.stage = stage
     s.last_poll = .None
     s.session = .None
-    s.exchange = Exchange {}
+    s.exchange = .None
     s.peer = [0; 6]
     Peripheral.stop()
 }
@@ -81,6 +81,7 @@ pub fn Sync.begin(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32, c
     }
     if session.offer == .Empty { return .{ status: "INVALID", data: "no ride" } }
     s.session = .Some(session)
+    s.exchange = .Some(open_exchange())
     s.pair_by = now.saturating_add(60000)
     s.close_at = s.pair_by.saturating_add(180000)
     s.slots = slots
@@ -148,8 +149,25 @@ pub fn Sync.poll(mut s: Sync, now: u64, info: Snapshot, product: vana.fit.Produc
         }
         return .None
     }
-    let size: u64 = if s.exchange.waiting() { 0 } else { FRAME_BYTES }
-    let event = Stream.receive(mut s.exchange.input[..size])
+    let .Some(boxed) = s.exchange.take() else {
+        s.end(.Failed)
+        return .None
+    }
+    let frames = boxed.view_of_mut()
+    let clock = s.pump(mut frames[0], now, info, product)
+    if s.active() { s.exchange = .Some(move boxed) }
+    clock
+}
+
+// Only a phone session needs the frame buffers and resumable FIT encoder.
+@inline(never)
+priv fn open_exchange() -> std.Box<Exchange> { std.Box.new(Exchange {}) }
+
+@inline(never)
+priv fn Sync.pump(mut s: Sync, mut exchange: Exchange, now: u64, info: Snapshot, product: vana.fit.Product) -> Option<u64>
+    needs { Peripheral, Stream, Channel, vana.fit.Source } {
+    let size: u64 = if exchange.waiting() { 0 } else { FRAME_BYTES }
+    let event = Stream.receive(mut exchange.input[..size])
     let next = s.stage.advance(event)
     if !next.active() {
         s.end(next)
@@ -158,19 +176,19 @@ pub fn Sync.poll(mut s: Sync, now: u64, info: Snapshot, product: vana.fit.Produc
     s.stage = next
     match event {
         .Idle => s.remind(now),
-        .ChannelClosed => s.exchange = Exchange {},
+        .ChannelClosed => exchange = Exchange {},
         .Data(n) => {
             if n.to_u64() > size { s.end(.Failed); return .None }
             s.received = s.received.saturating_add(n)
-            s.exchange.at = 0
-            s.exchange.used = n.to_u64()
+            exchange.at = 0
+            exchange.used = n.to_u64()
         },
         _ => {},
     }
-    if s.stage != .Serving || !s.exchange.waiting() || Stream.room() < 10 { return .None }
+    if s.stage != .Serving || !exchange.waiting() || Stream.room() < 10 { return .None }
     let .Some(session) = s.session else { return .None }
     let current = session
-    if !s.exchange.step(mut current, product, info) {
+    if !exchange.step(mut current, product, info) {
         s.end(.Failed)
         return .None
     }
@@ -190,6 +208,7 @@ priv struct Exchange {
 
 priv fn Exchange.waiting(e: Exchange) -> bool { e.at < e.used || e.work.is_some() }
 
+@inline(never)
 priv fn Exchange.step(mut e: Exchange, mut session: Session, product: vana.fit.Product, info: Snapshot) -> bool
     needs { Channel, vana.fit.Source } {
     if e.work.is_none() {

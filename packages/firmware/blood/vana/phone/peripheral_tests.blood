@@ -171,7 +171,9 @@ test "a slow channel streams a listing and a lap per sample through sixteen fram
                     Trace.answer(if i % 4 == 0 { .Busy } else { .Copied })
                     let _ = s.poll(5 + i * 5, info, product)
                     assert s.active()
-                    if s.exchange.work.is_none() && s.exchange.at == s.exchange.used &&
+                    let assert .Some(exchange) = s.exchange
+                    let pending = exchange.view_of()
+                    if pending[0].work.is_none() && pending[0].at == pending[0].used &&
                         Stream.room() == 16 { break }
                 }
                 let actual = Trace.data()
@@ -265,7 +267,7 @@ test "channel replacement drops a partial request and keeps the latest complete 
         let assert .Some(session) = s.session
         assert !session.unsaved() && Received.replies().len() == 4
         let _ = radio_step(mut s, .Disconnected, "", 10, 15)
-        assert !s.active() && s.session.is_none()
+        assert !s.active() && s.session.is_none() && s.exchange.is_none()
         assert s.command(11, "PHONE CLOSE", true).status == "OK"
     }
 }

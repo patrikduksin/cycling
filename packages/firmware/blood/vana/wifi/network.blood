@@ -20,6 +20,23 @@ pub fn Network.new(ssid: [u8], password: [u8], wpa3: bool) -> Option<Network> {
     .Some(network)
 }
 
+/// Configured SSID for authenticated phone status replies only.
+pub fn Network.ssid(n: Network) -> str {
+    std.text.from_utf8_slice(n.ssid[0..n.name_len.to_u64()]) ?? ""
+}
+
+/// Writes the 98-byte Rust shell Wi-Fi record with zero-padded fields.
+pub fn Network.encode(n: Network, mut out: [u8]) -> bool {
+    if out.len() != 98 { return false }
+    std.slice.fill(mut out, 0)
+    out[0] = if n.wpa3 { 2 } else { 1 }
+    out[1] = n.name_len
+    let _ = std.slice.copy_bytes(mut out[2..2 + n.name_len.to_u64()], n.ssid[0..n.name_len.to_u64()])
+    out[34] = n.pass_len
+    let _ = std.slice.copy_bytes(mut out[35..35 + n.pass_len.to_u64()], n.password[0..n.pass_len.to_u64()])
+    true
+}
+
 priv fn credentials(text: str) -> Option<Network> {
     let parts = std.text.split_once(text, " ") ?? return .None
     let wpa3 = match parts.before { "WPA2" => false, "WPA3" => true, _ => return .None }

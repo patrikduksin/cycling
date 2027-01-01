@@ -44,12 +44,13 @@ priv fn shell_header(p: [u8]) -> bool {
         && p[11] >= 5 && p[11] <= 100 && zone >= -720 && zone <= 840 && zone % 30 == 0
 }
 
+priv fn wifi_field(w: [u8]) -> bool {
+    if w[0] == 0 { return zero(w[1..98]) }
+    w[0] <= 2 && w[1] != 0 && w[34] >= 8 && text_field(w[1..34]) && text_field(w[34..98])
+}
+
 priv fn envelope(p: [u8]) -> bool {
-    if p.len() != 298 || !shell_header(p) { return false }
-    if p[15] == 0 {
-        if !zero(p[16..113]) { return false }
-    } else if p[15] > 2 || p[16] == 0 || p[49] < 8
-        || !text_field(p[16..49]) || !text_field(p[49..113]) { return false }
+    if p.len() != 298 || !shell_header(p) || !wifi_field(p[15..113]) { return false }
     if p[113] == 0 {
         if !zero(p[114..159]) { return false }
     } else if p[113] != 1 || !text_field(p[115..148]) || p[148] > 1

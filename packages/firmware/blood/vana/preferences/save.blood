@@ -28,6 +28,11 @@ pub struct Changes {
     pub lthr_bpm: Option<u16> = .None,
 }
 
+/// Request-scoped Wi-Fi credential edit. Kept outside `Changes` so credentials
+/// never stay in `App.edits` and `Changes` stays small.
+@derive(Eq)
+pub enum WifiEdit { Keep, Set(vana.wifi.Network), Clear }
+
 @derive(Copy, Eq, Show, std.Json)
 pub enum Save { Saved, Unchanged, Refused, Invalid, ReadError, Uncertain }
 
@@ -189,13 +194,34 @@ priv fn matches(base: u32, want: Sector, mut page: [u8]) -> bool needs { Reader 
     erased(page[322..]) && erased_tail(base)?
 }
 
+priv fn replace_wifi(mut p: [u8], wifi: WifiEdit) -> bool {
+    match wifi {
+        .Keep => true,
+        .Clear => {
+            std.slice.fill(mut p[15..113], 0)
+            true
+        },
+        .Set(network) => network.encode(mut p[15..113]),
+    }
+}
+
 priv fn shell_prefix(partial: [u8], source: [u8]) -> bool {
-    let n = std.bytes.common_prefix_len(partial[12..201], source[12..201])
-    erased(partial[12 + n..201])
+    if partial[12..15] != source[12..15] { return false }
+    let n = std.bytes.common_prefix_len(partial[15..201], source[15..201])
+    if erased(partial[15 + n..201]) { return true }
+    if !wifi_field(partial[15..113]) { return false }
+    let m = std.bytes.common_prefix_len(partial[113..201], source[113..201])
+    erased(partial[113 + m..201])
 }
 
 /// Some replaces the entire ANT roster, including peers of unknown types.
-pub fn Journal.save(mut j: Journal, changes: Changes, peers: Option<vana.companion.Saved> = .None) -> Save needs { Reader, Writer } {
+/// `wifi` applies a request-scoped Wi-Fi write or clear without holding credentials in `Changes`.
+pub fn Journal.save(
+    mut j: Journal,
+    changes: Changes,
+    peers: Option<vana.companion.Saved> = .None,
+    wifi: WifiEdit = .Keep,
+) -> Save needs { Reader, Writer } {
     if j.state is .Uncertain { return .Uncertain }
     let .Open(a, b) = j.state else { return .Refused }
     let .Some(p) = plan(a, b) else { return .Refused }
@@ -213,6 +239,7 @@ pub fn Journal.save(mut j: Journal, changes: Changes, peers: Option<vana.compani
         if p.keep is .Prefix(_, _) && !shell_prefix(original[24..322], page[24..322]) { return .Refused }
     }
     if peers is .Some(saved) && !replace_peers(mut page[24..322], saved) { return .Invalid }
+    if !replace_wifi(mut page[24..322], wifi) { return .Invalid }
     if !patch(mut page[24..322], changes) { return .Invalid }
     // Even an identical payload must supersede a newer, marginal commit.
     if p.keep is .Committed(seq, _, _) && p.sequence == seq.wrapping_add(1)

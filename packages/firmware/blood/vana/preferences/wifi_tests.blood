@@ -1,0 +1,225 @@
+namespace vana.preferences
+
+@budget(max_heap_allocs: 0)
+priv fn save_wifi(mut j: Journal, wifi: WifiEdit) -> Save needs { Reader, Writer } {
+    j.save(.{}, .None, wifi)
+}
+
+test "request-scoped Wi-Fi write and clear match Rust layout and preserve all other bytes" {
+    assert std.mem.size_of<Changes>() < 64
+    provide { Nor } {
+        let original = populated()
+        Probe.seed(0, 1, original)
+        let j = Journal.new()
+        let before = j.open()
+        assert before.status == .Current && before.wifi.is_some()
+
+        let network = vana.wifi.parse_join(b"{\"ssid\":\"home\",\"password\":\"secret-pass\"}")?
+        let copy = network.clone()
+        assert save_wifi(mut j, .Set(move copy)) == .Saved
+
+        let expected = original
+        std.slice.fill(mut expected[15..113], 0)
+        expected[15] = 1
+        expected[16] = 4
+        let _ = std.slice.copy_bytes(mut expected[17..21], b"home")
+        expected[49] = 11
+        let _ = std.slice.copy_bytes(mut expected[50..61], b"secret-pass")
+
+        let page: [u8; 512] = [0; 512]
+        Reader.read(4096, mut page)?
+        assert page[24..322] == expected[..]
+        assert page[24..39] == original[..15] && page[24 + 113..322] == original[113..]
+
+        let loaded = load()
+        assert loaded.status == .Current && loaded.wifi == .Some(network.clone())
+        let assert .Some(saved_net) = loaded.wifi
+        assert saved_net.ssid() == "home"
+
+        let writes = Probe.writes()
+        assert save_wifi(mut j, .Set(network.clone())) == .Unchanged && Probe.writes() == writes
+
+        // Shorter replacement zero-pads unused SSID and password bytes.
+        let shorter = vana.wifi.parse_join(b"{\"ssid\":\"a\",\"password\":\"12345678\"}")?
+        assert save_wifi(mut j, .Set(shorter.clone())) == .Saved
+        Reader.read(0, mut page)?
+        assert page[24 + 15] == 1 && page[24 + 16] == 1 && page[24 + 17] == 'a'
+        assert zero(page[24 + 18..24 + 49])
+        assert page[24 + 49] == 8 && page[24 + 50..24 + 58] == b"12345678"
+        assert zero(page[24 + 58..24 + 113])
+        assert load().wifi == .Some(shorter.clone())
+
+        // Changing only WPA3 flag or password still persists.
+        let assert .Some(wpa3) = vana.wifi.Network.new(b"a", b"12345678", true)
+        assert save_wifi(mut j, .Set(wpa3.clone())) == .Saved
+        assert load().wifi == .Some(wpa3)
+
+        // Clearing zeroes all 98 Wi-Fi bytes and leaves all other fields intact.
+        assert save_wifi(mut j, .Clear) == .Saved
+        Reader.read(0, mut page)?
+        assert zero(page[24 + 15..24 + 113])
+        assert page[24..39] == original[..15] && page[24 + 113..322] == original[113..]
+        assert load().wifi.is_none()
+
+        let writes_after_clear = Probe.writes()
+        assert save_wifi(mut j, .Clear) == .Unchanged && Probe.writes() == writes_after_clear
+    }
+}
+
+test "Wi-Fi write on blank flash provisions Rust defaults and clear stays idempotent" {
+    provide { Nor } {
+        let j = Journal.new()
+        assert j.open().status == .Empty
+        let network = vana.wifi.parse_join(b"{\"ssid\":\"caf\\u00e9\",\"password\":\"12345678\"}")?
+        assert save_wifi(mut j, .Set(network.clone())) == .Saved
+        let loaded = load()
+        assert loaded.status == .Current && loaded.brightness == 100 && loaded.wifi == .Some(network)
+        let assert .Some(net) = loaded.wifi
+        assert net.ssid() == "café"
+        assert save_wifi(mut j, .Clear) == .Saved && load().wifi.is_none()
+        let writes = Probe.writes()
+        assert save_wifi(mut j, .Clear) == .Unchanged && Probe.writes() == writes
+    }
+}
+
+test "Wi-Fi edits preserve unopened, readonly, foreign, reserved and invalid checks" {
+    let assert .Some(network) = vana.wifi.Network.new(b"home", b"password", false)
+
+    // Unopened journal refuses both write and clear.
+    provide { Nor } {
+        let j = Journal.new()
+        assert j.save(.{}, .None, .Set(network.clone())) == .Refused
+        assert j.save(.{}, .None, .Clear) == .Refused
+        assert Probe.writes() == 0
+    }
+
+    // Foreign shell, ShellOnly, ForeignApp and dirty reserved byte refuse Wi-Fi edits.
+    for case in 0..4 {
+        provide { Nor } {
+            let p = populated()
+            if case == 0 { p[14] = 1 }
+            if case == 1 { p[7] = 11 }
+            if case == 2 { p = payload(b"") }
+            if case == 3 { p[202] = 17 }
+            Probe.seed(0, 1, p)
+            let j = Journal.new()
+            let _ = j.open()
+            assert j.save(.{}, .None, .Set(network.clone())) == .Refused
+            assert j.save(.{}, .None, .Clear) == .Refused
+            assert Probe.writes() == 0
+        }
+    }
+
+    // Invalid sibling change refuses the entire write before touching NOR.
+    provide { Nor } {
+        Probe.seed(0, 1, populated())
+        let j = Journal.new()
+        let before = j.open()
+        assert j.save(.{ brightness: .Some(4) }, .None, .Set(network.clone())) == .Invalid
+        assert j.save(.{ brightness: .Some(4) }, .None, .Clear) == .Invalid
+        assert Probe.writes() == 0 && load() == before
+    }
+}
+
+test "a torn mid-body Wi-Fi save recovers old state and allows rotation on next boot" {
+    let assert .Some(network) = vana.wifi.Network.new(b"joined", b"new-password", false)
+
+    // Cut during first save on blank flash.
+    provide { Nor } {
+        let j = Journal.new()
+        assert j.open().status == .Empty
+        Probe.interrupt(2, .Torn)
+        assert j.save(.{}, .None, .Set(network.clone())) == .Uncertain
+        let reboot = Journal.new()
+        assert reboot.open().status == .Interrupted
+        assert reboot.save(.{}, .None, .Set(network.clone())) == .Saved
+        assert load().wifi == .Some(network.clone())
+        assert reboot.save(.{}, .None, .Clear) == .Saved
+        assert load().wifi.is_none()
+    }
+
+    // Cut during replacement over existing committed record.
+    provide { Nor } {
+        Probe.seed(0, 1, populated())
+        let j = Journal.new()
+        let before = j.open()
+        assert before.status == .Current
+        Probe.interrupt(3, .Torn)
+        assert j.save(.{}, .None, .Set(network.clone())) == .Uncertain
+        let reboot = Journal.new()
+        assert reboot.open() == before
+        assert reboot.save(.{}, .None, .Set(network.clone())) == .Saved
+        assert load().wifi == .Some(network)
+        assert reboot.save(.{ brightness: .Some(60) }) == .Saved
+        assert load().brightness == 60
+    }
+}
+
+test "pinned Rust shell record bytes round-trip through parse_join, save and clear" {
+    // Matches `firmware_shell::preferences::tests::the_layout_is_pinned_and_padding_must_be_zero`
+    // for the shell Wi-Fi section (`15..113`) while preserving BLE, bond and VANA app bytes.
+    provide { Nor } {
+        let base = populated()
+        std.slice.fill(mut base[15..113], 0)
+        Probe.seed(0, 1, base)
+        let j = Journal.new()
+        assert j.open().wifi.is_none()
+
+        let joined = vana.wifi.parse_join(b"{\"ssid\":\"ssid\",\"password\":\"password\"}")?
+        assert j.save(.{}, .None, .Set(joined.clone())) == .Saved
+
+        let page: [u8; 512] = [0; 512]
+        Reader.read(4096, mut page)?
+        assert page[24 + 15] == 1
+        assert page[24 + 16] == 4 && page[24 + 17..24 + 21] == b"ssid"
+        assert zero(page[24 + 21..24 + 49])
+        assert page[24 + 49] == 8 && page[24 + 50..24 + 58] == b"password"
+        assert zero(page[24 + 58..24 + 113])
+        assert page[24..24 + 15] == base[..15] && page[24 + 113..322] == base[113..]
+
+        let loaded = load()
+        assert loaded.wifi == .Some(joined)
+        assert j.save(.{}, .None, .Clear) == .Saved
+        Reader.read(0, mut page)?
+        assert page[24..322] == base[..]
+    }
+}
+
+test "every NOR fault during Wi-Fi write or clear leaves only old or durable state and keeps rotation open" {
+    let assert .Some(network) = vana.wifi.Network.new(b"home", b"password", false)
+    for clear in [false, true] {
+        for at in 1u32..=4 {
+            for fault in [Fault.Cancel, .Torn, .Lost, .Mismatch, .Read, .Silent] {
+                if fault == .Silent && at < 3 { continue }
+                provide { Nor } {
+                    Probe.seed(0, 1, populated())
+                    let j = Journal.new()
+                    let old = j.open()
+                    assert old.status == .Current && old.wifi.is_some()
+                    Probe.interrupt(at, fault)
+                    let edit = if clear { WifiEdit.Clear } else { WifiEdit.Set(network.clone()) }
+                    assert j.save(.{}, .None, edit) == .Uncertain
+                    Probe.interrupt(0, .Clean)
+                    let retry_edit = if clear { WifiEdit.Clear } else { WifiEdit.Set(network.clone()) }
+                    assert j.save(.{}, .None, retry_edit) == .Uncertain
+
+                    let committed = at == 4 && match fault {
+                        .Lost | .Read | .Mismatch => true,
+                        _ => false,
+                    }
+                    let next = Journal.new()
+                    let reboot = next.open()
+                    assert reboot.status == .Current
+                    if committed {
+                        let expected_wifi: Option<vana.wifi.Network> = if clear { .None } else { .Some(network.clone()) }
+                        assert reboot.wifi == expected_wifi
+                    } else {
+                        assert reboot == old
+                    }
+                    assert next.save(.{ brightness: .Some(60) }) == .Saved && load().brightness == 60
+                    assert next.save(.{ brightness: .Some(70) }) == .Saved && load().brightness == 70
+                }
+            }
+        }
+    }
+}

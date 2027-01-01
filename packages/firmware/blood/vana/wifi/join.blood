@@ -1,0 +1,105 @@
+namespace vana.wifi
+
+pub const JOIN_BODY_MAX: u64 = 768
+
+@derive(Copy, Eq, Show)
+pub enum JoinError { TooLarge, Json, Ssid, Password }
+
+priv fn has_nul(bytes: [u8]) -> bool {
+    std.slice.any(bytes, { b => b == 0 })
+}
+
+@derive(Copy)
+priv enum FieldKind { Ssid, Password, Other }
+
+priv fn store_field(value: [u8], mut out: [u8], mut length: u64, mut seen: bool, mut too_long: bool) {
+    seen = true
+    if value.len() > out.len() {
+        too_long = true
+        length = 0
+        std.slice.fill(mut out, 0)
+        return
+    }
+    too_long = false
+    length = value.len()
+    std.slice.fill(mut out, 0)
+    let _ = std.slice.copy_bytes(mut out[0..length], value)
+}
+
+priv fn parse_fields(
+    bytes: [u8],
+    mut ssid: [u8],
+    mut ssid_len: u64,
+    mut ssid_seen: bool,
+    mut ssid_long: bool,
+    mut password: [u8],
+    mut pass_len: u64,
+    mut pass_seen: bool,
+    mut pass_long: bool,
+    mut scratch: std.bytes.Bytes,
+) fails { JoinError } {
+    let pull = std.json.Pull.with_surrogates(bytes, .Reject)
+    pull.enter_object() catch { _ => fail .Json }
+    while true {
+        let field: FieldKind = {
+            let key = pull.next_field_key() catch { _ => fail .Json }
+            let .Some(raw_key) = key else { break }
+            if std.json.key_eq(raw_key, "ssid") {
+                FieldKind.Ssid
+            } else if std.json.key_eq(raw_key, "password") {
+                FieldKind.Password
+            } else {
+                FieldKind.Other
+            }
+        }
+        let value = pull.read_str_bytes(mut scratch) catch { _ => fail .Json }
+        match field {
+            .Ssid => store_field(value, mut ssid, mut ssid_len, mut ssid_seen, mut ssid_long),
+            .Password => store_field(value, mut password, mut pass_len, mut pass_seen, mut pass_long),
+            .Other => {},
+        }
+    }
+    if !pull.at_end() { fail .Json }
+}
+
+/// Parses a strict Rust-compatible phone `PUT /api/wifi` JSON string object.
+pub fn parse_join(bytes: [u8]) -> Network fails { JoinError } {
+    if bytes.len() > JOIN_BODY_MAX { fail .TooLarge }
+    if bytes.is_empty() { fail .Json }
+    let scratch = std.bytes.Bytes.new()
+    let ssid: [u8; 32] = [0; 32]
+    let ssid_len: u64 = 0
+    let ssid_seen = false
+    let ssid_long = false
+    let password: [u8; 63] = [0; 63]
+    let pass_len: u64 = 0
+    let pass_seen = false
+    let pass_long = false
+    let parsed = try parse_fields(
+        bytes,
+        mut ssid, mut ssid_len, mut ssid_seen, mut ssid_long,
+        mut password, mut pass_len, mut pass_seen, mut pass_long,
+        mut scratch,
+    )
+    if scratch.len() > 0 { std.slice.fill(mut scratch.slice_mut(0, scratch.len()), 0) }
+    if parsed is .Err(err) {
+        std.slice.fill(mut ssid, 0)
+        std.slice.fill(mut password, 0)
+        fail err
+    }
+    let result: Result<Network, JoinError> = if !ssid_seen || ssid_long || ssid_len == 0 || has_nul(ssid[0..ssid_len]) {
+        .Err(.Ssid)
+    } else if !pass_seen || pass_long || pass_len < 8 || has_nul(password[0..pass_len]) {
+        .Err(.Password)
+    } else if Network.new(ssid[0..ssid_len], password[0..pass_len], false) is .Some(network) {
+        .Ok(move network)
+    } else {
+        .Err(.Password)
+    }
+    std.slice.fill(mut ssid, 0)
+    std.slice.fill(mut password, 0)
+    match result {
+        .Ok(network) => network,
+        .Err(err) => fail err,
+    }
+}

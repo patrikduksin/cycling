@@ -37,79 +37,52 @@ priv fn glyph_exists(face: Face, raw: u8) -> bool {
 }
 
 priv fn hit_face(view: PhoneView, hit: TextHit) -> Face {
-    if hit.y == 10 || hit.y == PHONE_KEY_Y || hit.y == 135 { return .Tag }
-    if hit.y == 132 && effective_phone_view(view) is .Compare(_) { return .Tag }
-    if hit.y == 87 { return .Heading }
-    if hit.y == 154 && effective_phone_view(view) is .Compare(_) { return .Digits40 }
-    .Label
-}
-
-priv fn assert_centered(x: u32, width: u32, box_x: u32, box_w: u32) {
-    assert width <= box_w
-    assert x == box_x + (box_w - width) / 2
+    match view {
+        .Waiting | .Foreign => if hit.y == 167 { .Heading } else { .Note },
+        .Paired => .Heading,
+        .Known | .Connected | .Forget => {
+            if hit.y == 84 { return .Heading }
+            if hit.y == 123 || hit.y == 275 { return .Label }
+            .Note
+        },
+        .Compare(_) if hit.y == 131 => .Digits40,
+        .Compare(_) if hit.y == 175 => .Note,
+        _ if hit.y == 10 || hit.y == PHONE_KEY_Y || hit.y == 135 => .Tag,
+        _ if hit.y == 87 => .Heading,
+        _ => .Label,
+    }
 }
 
 priv fn assert_hits_in_bounds(view: PhoneView, hits: [TextHit]) {
     assert_no_duplicate_hits(hits)
     let shown = effective_phone_view(view)
-    let two = has_two_actions(shown)
-    let card_bot: u32 = if shown is .Waiting | .Temporary { 236 } else { 232 }
     for i in 0..hits.len() {
         let hit = hits[i]
         let face = hit_face(shown, hit)
-        let s = hit.value
-        for k in 0..s.len() {
-            assert glyph_exists(face, s.byte(k))
+        for k in 0..hit.value.len() {
+            assert glyph_exists(face, hit.value.byte(k))
         }
-        let w = measure_str(face, s)
-        let h = face_header(face).height
+        let w = measure_str(face, hit.value)
+        let font = face_header(face)
         assert hit.x + w <= WIDTH
-        assert hit.y + h <= HEIGHT
-        if hit.y == 10 || hit.y == 87 {
-            assert_centered(hit.x, w, 10, 220)
-        } else if hit.y >= 120 && hit.y < card_bot {
-            assert_centered(hit.x, w, 20, 200)
-            assert hit.y + h <= card_bot
-        } else if hit.y == 263 {
-            assert hit.y >= PHONE_BTN_TOP && hit.y + h <= PHONE_BTN_BOT
-            if two {
-                let in_left = hit.x >= PHONE_CANCEL_LEFT + 4 && hit.x + w <= PHONE_CANCEL_RIGHT - 4
-                let in_right = hit.x >= PHONE_MATCH_LEFT + 4 && hit.x + w <= PHONE_MATCH_RIGHT - 4
-                assert in_left || in_right
-                if (shown is .Known | .Connected | .Offline | .Forget) && hit.x >= PHONE_MATCH_LEFT {
-                    assert_centered(hit.x, w, PHONE_MATCH_LEFT, PHONE_MATCH_RIGHT - PHONE_MATCH_LEFT)
-                }
-            } else {
-                assert hit.x >= PHONE_SINGLE_LEFT + 4 && hit.x + w <= PHONE_SINGLE_RIGHT - 4
-            }
-        } else if hit.y == PHONE_KEY_Y {
-            if two {
-                if hit.x < 120 {
-                    assert_centered(hit.x, w, PHONE_CANCEL_LEFT, PHONE_CANCEL_RIGHT - PHONE_CANCEL_LEFT)
-                } else {
-                    assert_centered(hit.x, w, PHONE_MATCH_LEFT, PHONE_MATCH_RIGHT - PHONE_MATCH_LEFT)
-                }
-            } else {
-                assert_centered(hit.x, w, PHONE_SINGLE_LEFT, PHONE_SINGLE_RIGHT - PHONE_SINGLE_LEFT)
-            }
-        } else {
-            assert false
-        }
+        assert hit.y + font.height <= HEIGHT
         for j in (i + 1)..hits.len() {
             let other = hits[j]
             let other_face = hit_face(shown, other)
             let ow = measure_str(other_face, other.value)
-            let oh = face_header(other_face).height
+            let oh = face_header(other_face)
             let horiz = hit.x < other.x + ow && other.x < hit.x + w
-            let vert = hit.y < other.y + oh && other.y < hit.y + h
+            let vert = hit.y + font.top < other.y + oh.height && other.y + oh.top < hit.y + font.height
             assert !(horiz && vert)
         }
     }
 }
 
-priv fn all_phone_views() -> [PhoneView; 17] {
+priv fn all_phone_views() -> [PhoneView; 19] {
     [
         .Waiting,
+        .Foreign,
+        .Paired,
         .Temporary,
         .Known,
         .Connected,
@@ -129,9 +102,8 @@ priv fn all_phone_views() -> [PhoneView; 17] {
     ]
 }
 
-priv fn single_action_phone_views() -> [PhoneView; 12] {
+priv fn single_action_phone_views() -> [PhoneView; 11] {
     [
-        .Waiting,
         .Temporary,
         .Forgotten,
         .ReadOnly,
@@ -146,14 +118,27 @@ priv fn single_action_phone_views() -> [PhoneView; 12] {
     ]
 }
 
-priv fn box_has_color(pixels: [u16], left: u32, top: u32, right: u32, bottom: u32, color: u16) -> bool {
-    for row in top..bottom {
-        let base = row.to_u64() * WIDTH.to_u64()
-        for col in left..right {
-            if pixels[base + col.to_u64()] == color { return true }
+test "C606 phone pages match the Rust gallery in both themes" {
+    let pages: [(PhoneView, u64, u64); 6] = [
+        (.Waiting, 0x794c44300106f9ce, 0xc05b40d483059146),
+        (.Foreign, 0x94689680fb9b7e73, 0x3df51c006be9d4fa),
+        (.Paired, 0x05919e9c2594d093, 0xd3bc0d133dbb87b9),
+        (.Known, 0x0b76938537ee8dca, 0x57f5eb7bc0a04ab3),
+        (.Connected, 0x018f9fa8182c1d8f, 0x8c638d89c7e13657),
+        (.Forget, 0x4f08ba107929f010, 0x6392e97f844c26d5),
+    ]
+    for light in [false, true] {
+        for (view, night, day) in pages {
+            let (frame, _) = capture_phone(view, light, 8)
+            assert gallery_hash(frame.view_of()) == if light { day } else { night }
         }
+        // Only the digits match the gallery. The bike asks for its own decision below.
+        let (digits, hits) = capture_phone(.Compare(482913), light, 8)
+        let hash = gallery_hash(digits.view_of()[0..175 * 240])
+        assert hash == if light { 0x694742c8734430d6 } else { 0xf133c3cce694d832 }
+        assert has_text(hits.view_of(), "Matches your phone?")
+        assert !has_text(hits.view_of(), "Confirm on the iPhone")
     }
-    false
 }
 
 @budget(max_heap_allocs: 0)
@@ -168,19 +153,7 @@ priv fn paint_phone_bands_zero_alloc(view: PhoneView, light: bool, mut band: [u1
 }
 
 test "phone tiling matches full-frame paint bit-for-bit across band heights and bounds" {
-    let views: [PhoneView; 10] = [
-        .Waiting,
-        .Temporary,
-        .Known,
-        .Connected,
-        .Offline,
-        .Forget,
-        .Forgotten,
-        .ReadOnly,
-        .Compare(4219),
-        .Unavailable,
-    ]
-    for view in views {
+    for view in all_phone_views() {
         for light in [false, true] {
             let (full_px, full_hits) = capture_phone(view, light, HEIGHT)
             for step in [1u32, 7u32, 8u32, 16u32] {
@@ -256,14 +229,10 @@ test "compare zero-pads six digits and no other state shows pairing digits" {
         assert !has_text(hv, "Match")
     }
 
-    for view in [PhoneView.Known, .Connected, .Offline, .Forget] {
+    for view in [PhoneView.Waiting, .Foreign, .Paired, .Known, .Connected, .Offline, .Forget] {
         let (_, hits) = capture_phone(view, false, 8)
-        let hv = hits.view_of()
-        assert_hits_in_bounds(view, hv)
-        assert !has_six_digits(hv)
-        assert has_text(hv, "BACK")
-        assert has_text(hv, "ACT")
-        assert !has_text(hv, "Match")
+        assert !has_six_digits(hits.view_of())
+        assert !has_text(hits.view_of(), "Match")
     }
 }
 
@@ -298,12 +267,15 @@ test "invalid compare numbers are rejected in paint and touch targets" {
 
 test "phone copy covers every state accurately without overclaiming closure success" {
     let (_, wait_hits) = capture_phone(.Waiting, false, 8)
-    let wv = wait_hits.view_of()
-    assert has_text(wv, "Cycling companion")
-    assert has_text_containing(wv, "remembered")
-    assert has_text_containing(wv, "matching")
-    assert !has_text_containing(wv, "32")
-    assert has_text(wv, "Cancel")
+    assert has_text(wait_hits.view_of(), "Open VANA on iPhone")
+    assert has_text(wait_hits.view_of(), "Hold it close to pair")
+
+    let (_, foreign) = capture_phone(.Foreign, false, 8)
+    assert has_text(foreign.view_of(), "Can't pair now")
+    assert has_text(foreign.view_of(), "Run FORMAT FOREIGN")
+
+    let (_, tick) = capture_phone(.Paired, false, 8)
+    assert has_text(tick.view_of(), "iPhone paired") && tick.len() == 1
 
     let (_, temp_hits) = capture_phone(.Temporary, false, 8)
     let tv = temp_hits.view_of()
@@ -315,20 +287,18 @@ test "phone copy covers every state accurately without overclaiming closure succ
     assert has_text(tv, "BACK")
     assert !has_text(tv, "ACT")
 
-    let (_, known_hits) = capture_phone(.Known, false, 8)
-    let kv = known_hits.view_of()
-    assert has_text(kv, "REMEMBERED")
-    assert has_text_containing(kv, "Waiting")
-    assert has_text_containing(kv, "reconnect")
-    assert has_text(kv, "Back") && has_text(kv, "BACK")
-    assert has_text(kv, "Forget") && has_text(kv, "ACT")
-
+    for view in [PhoneView.Known, .Connected] {
+        let (_, hits) = capture_phone(view, false, 8)
+        let status = if view == .Connected { "Connected" } else { "Not connected" }
+        assert has_text(hits.view_of(), "iPhone paired")
+        assert has_text(hits.view_of(), "Status") && has_text(hits.view_of(), status)
+        assert has_text(hits.view_of(), "FORGET")
+    }
     let (_, forget_hits) = capture_phone(.Forget, false, 8)
     let fv = forget_hits.view_of()
-    assert has_text_containing(fv, "Forget phone?")
-    assert has_text_containing(fv, "rides stay")
-    assert has_text(fv, "Cancel") && has_text(fv, "BACK")
-    assert has_text(fv, "Forget") && has_text(fv, "ACT")
+    for word in ["Forget iPhone?", "It stops connecting", "Also forget VANA", "in iOS Settings", "BACK", "FORGET"] {
+        assert has_text(fv, word)
+    }
 
     let (_, forgotten_hits) = capture_phone(.Forgotten, false, 8)
     let fgv = forgotten_hits.view_of()
@@ -380,7 +350,7 @@ test "phone copy covers every state accurately without overclaiming closure succ
     assert has_text_containing(bv, "active")
 }
 
-test "phone palettes keep contrast, clipping and destructive styling legible" {
+test "phone palettes keep contrast and labels fit the panel" {
     for light in [false, true] {
         let theme = theme_for(light)
         let tone_ink = if light { theme.on_tone } else { theme.on_fill }
@@ -400,17 +370,6 @@ test "phone palettes keep contrast, clipping and destructive styling legible" {
             let (_, hits) = capture_phone(view, light, 8)
             assert_hits_in_bounds(view, hits.view_of())
         }
-
-        let (known_px, _) = capture_phone(.Known, light, 8)
-        assert box_has_color(known_px.view_of(), PHONE_MATCH_LEFT + 6, PHONE_BTN_TOP + 6, PHONE_MATCH_RIGHT - 6, PHONE_BTN_BOT - 6, theme.raised)
-        assert box_has_color(known_px.view_of(), PHONE_MATCH_LEFT + 6, PHONE_BTN_TOP + 6, PHONE_MATCH_RIGHT - 6, PHONE_BTN_BOT - 6, theme.text)
-        assert !box_has_color(known_px.view_of(), PHONE_MATCH_LEFT, PHONE_BTN_TOP, PHONE_MATCH_RIGHT, PHONE_BTN_BOT, theme.bad)
-
-        let (forget_px, _) = capture_phone(.Forget, light, 8)
-        assert box_has_color(forget_px.view_of(), PHONE_MATCH_LEFT + 6, PHONE_BTN_TOP + 6, PHONE_MATCH_RIGHT - 6, PHONE_BTN_BOT - 6, theme.bad)
-        assert box_has_color(forget_px.view_of(), PHONE_MATCH_LEFT + 6, PHONE_BTN_TOP + 6, PHONE_MATCH_RIGHT - 6, PHONE_BTN_BOT - 6, tone_ink)
-        assert box_has_color(forget_px.view_of(), PHONE_CANCEL_LEFT + 6, PHONE_BTN_TOP + 6, PHONE_CANCEL_RIGHT - 6, PHONE_BTN_BOT - 6, theme.raised)
-        assert box_has_color(forget_px.view_of(), PHONE_CANCEL_LEFT + 6, PHONE_BTN_TOP + 6, PHONE_CANCEL_RIGHT - 6, PHONE_BTN_BOT - 6, theme.text)
     }
 }
 
@@ -428,8 +387,9 @@ test "day and night themes render distinct palettes with zero heap allocations" 
         assert dark_px[0] == DARK.bg
         assert light_px[0] == LIGHT.bg
         assert dark_px != light_px
-        assert count_non_bg(dark_px.view_of(), DARK.bg) > 5000
-        assert count_non_bg(light_px.view_of(), LIGHT.bg) > 5000
+        let minimum = if view is .Waiting | .Foreign | .Paired { 2000u64 } else { 5000u64 }
+        assert count_non_bg(dark_px.view_of(), DARK.bg) > minimum
+        assert count_non_bg(light_px.view_of(), LIGHT.bg) > minimum
         assert dark_hits.len() == light_hits.len()
         dark_frames.push(move dark_px)
         light_frames.push(move light_px)
@@ -445,7 +405,7 @@ test "day and night themes render distinct palettes with zero heap allocations" 
 }
 
 test "phone_at exposes right actions only for comparison and phone removal" {
-    let two_action: [PhoneView; 5] = [.Compare(42), .Known, .Connected, .Offline, .Forget]
+    let two_action: [PhoneView; 2] = [.Compare(42), .Offline]
     for view in two_action {
         assert phone_at(view, 10, 250) == .Some(false)
         assert phone_at(view, 62, 272) == .Some(false)
@@ -484,4 +444,38 @@ test "phone_at exposes right actions only for comparison and phone removal" {
             y += 8
         }
     }
+}
+
+test "the C606 phone page buttons and their key cues share actions" {
+    for view in [PhoneView.Waiting, .Foreign] {
+        assert phone_at(view, 120, 272) == .None
+        assert phone_at(view, 187, 315) == .None
+    }
+    assert phone_at(.Paired, 0, 0) == .Some(false)
+    assert phone_at(.Paired, 239, 319) == .Some(false)
+    assert phone_at(.Paired, 240, 319) == .None
+    for view in [PhoneView.Known, .Connected, .Forget] {
+        assert phone_at(view, 5, 270) == .None
+        assert phone_at(view, 120, 261) == .None
+        assert phone_at(view, 123, 262) == .Some(true)
+        assert phone_at(view, 233, 306) == .Some(true)
+        assert phone_at(view, 234, 306) == .None
+        assert phone_at(view, 156, 307) == .None
+        assert phone_at(view, 157, 307) == .Some(true)
+        assert phone_at(view, 216, 319) == .Some(true)
+        assert phone_at(view, 217, 319) == .None
+        assert phone_at(view, 180, 320) == .None
+    }
+    for view in [PhoneView.Known, .Connected] {
+        assert phone_at(view, 6, 262) == .Some(true)
+        assert phone_at(view, 120, 284) == .Some(true)
+        assert phone_at(view, 52, 315) == .None
+    }
+    assert phone_at(.Forget, 6, 262) == .Some(false)
+    assert phone_at(.Forget, 116, 306) == .Some(false)
+    assert phone_at(.Forget, 117, 284) == .None
+    assert phone_at(.Forget, 122, 284) == .None
+    assert phone_at(.Forget, 22, 319) == .Some(false)
+    assert phone_at(.Forget, 81, 307) == .Some(false)
+    assert phone_at(.Forget, 82, 307) == .None
 }

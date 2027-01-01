@@ -29,14 +29,18 @@ pub fn SheetGlance.push(mut g: SheetGlance, sensor: SheetSensor) {
 pub struct Sheet {
     pub level: u8,
     pub light: bool,
+    /// Whether a tap on the phone row can open its page.
     pub phone: bool = false,
+    pub paired: bool = false,
+    pub connected: bool = false,
+    pub recording: bool = false,
     pub pressed: Option<SheetControl> = .None,
     pub glance: SheetGlance = .{},
 }
 
-priv const BAR_LEFT: u32 = 56
+priv const BAR_LEFT: u32 = 10
 priv const BAR_RIGHT: u32 = WIDTH - BAR_LEFT
-priv const SHEET_BOTTOM: u32 = 200
+priv const SHEET_BOTTOM: u32 = 211
 priv const SHEET_RADIUS: u32 = 22
 pub const SHEET_SOLID: u32 = SHEET_BOTTOM - SHEET_RADIUS
 
@@ -46,74 +50,63 @@ pub fn sheet_level(x: u16) -> u8 {
     (max_u32(1, (along * 10 + width / 2) / width) * 10).to_u8()
 }
 
-priv fn sheet_bottom(phone: bool) -> u32 {
-    if phone { SHEET_BOTTOM + 56 } else { SHEET_BOTTOM }
-}
-
+// C606 control_sheet tiles and the two bottom key targets.
 pub fn sheet_at(x: u16, y: u16, phone: bool = false) -> Option<SheetControl> {
-    if y.to_u32() >= sheet_bottom(phone) { return .Some(.Close) }
-    if y < 64 {
-        if x < 50 { return .Some(.Dimmer) }
-        if x >= 190 { return .Some(.Brighter) }
-        return .Some(.Level(sheet_level(x)))
+    if x >= 240 || y >= 320 { return .None }
+    if y >= 280 {
+        if x >= 28 && x < 76 { return .Some(.Dimmer) }
+        if x >= 163 && x < 211 { return .Some(.Brighter) }
     }
-    if y < 120 { return .Some(.DayNight) }
-    if y < 176 { return .Some(.Sensors) }
-    if phone && y < 232 { return .Some(.Phone) }
+    if y.to_u32() >= SHEET_BOTTOM { return .Some(.Close) }
+    if x < 10 || x >= 230 { return .None }
+    if y >= 30 && y < 78 { return .Some(.Level(sheet_level(x))) }
+    if y >= 86 && y < 138 {
+        if x < 170 { return .Some(.Sensors) }
+        if x >= 178 { return .Some(.DayNight) }
+    }
+    if phone && y >= 146 && y < 186 { return .Some(.Phone) }
     .None
 }
 
-priv fn step_button(band: Band, mut pixels: [u16], theme: Theme, sheet: Sheet, x: u32, control: SheetControl) {
-    let pressed = sheet.pressed == .Some(control)
-    let ink = if pressed { theme.on_tone } else { theme.text }
-    let fill = if pressed { theme.focus } else { theme.raised }
-    fill_rounded(band, mut pixels, x - 21, 14, x + 21, 56, 21, fill)
-    fill_rounded(band, mut pixels, x - 9, 33, x + 9, 37, 2, ink)
-    if control == .Brighter { fill_rounded(band, mut pixels, x - 2, 26, x + 2, 44, 2, ink) }
-}
-
-priv fn draw_level(band: Band, mut pixels: [u16], theme: Theme, sheet: Sheet) needs { Text } {
-    step_button(band, mut pixels, theme, sheet, 26, .Dimmer)
-    step_button(band, mut pixels, theme, sheet, 214, .Brighter)
-    let width = BAR_RIGHT - BAR_LEFT
-    draw_text_raw(band, mut pixels, .Tag, BAR_LEFT, 12, width, .Left, theme.sub, "BRIGHTNESS")
-    draw_buf(band, mut pixels, .Tag, BAR_LEFT, 12, width, .Right, theme.text, fmt_pct(sheet.level))
-    let thumb = BAR_LEFT + width * sheet.level.to_u32() / 100
-    fill_rounded(band, mut pixels, BAR_LEFT, 38, BAR_RIGHT, 48, 5, theme.off)
-    fill_rounded(band, mut pixels, BAR_LEFT, 38, thumb, 48, 5, theme.focus)
-    let radius = if sheet.pressed is .Some(.Level(_)) { 44 } else { 34 }
-    fill_disc(band, mut pixels, (4 * thumb).to_i32(), 172, radius, theme.text)
-}
-
-priv fn draw_look(band: Band, mut pixels: [u16], theme: Theme, sheet: Sheet) needs { Text } {
-    let held = sheet.pressed == .Some(.DayNight)
-    let fill = if held { theme.focus } else { theme.raised }
-    let ink = if held { theme.on_tone } else { theme.text }
-    fill_rounded(band, mut pixels, 10, 68, 230, 116, 14, fill)
-    draw_text_raw(band, mut pixels, .Label, 23, 83, 90, .Left, ink, "Theme")
-    draw_text_raw(band, mut pixels, .Label, 119, 83, 68, .Right, ink, if sheet.light { "Day" } else { "Night" })
-    if sheet.light {
-        fill_disc(band, mut pixels, 820, 368, 23, ink)
-        let rays: [(i32, i32); 4] = [(0, 10), (7, 7), (10, 0), (7, -7)]
-        for (x, y) in rays {
-            fill_disc(band, mut pixels, 820 + x * 4, 368 + y * 4, 6, ink)
-            fill_disc(band, mut pixels, 820 - x * 4, 368 - y * 4, 6, ink)
+priv fn draw_level(band: Band, mut pixels: [u16], theme: Theme, level: u8) {
+    let split = BAR_LEFT + (BAR_RIGHT - BAR_LEFT) * min_u32(100, level.to_u32()) / 100
+    // One rounded bar with a square split at the current brightness.
+    for y in max_u32(30, band.y)..min_u32(78, band_end(band)) {
+        let cy = 4 * clamp_u32(y, 44, 64).to_i32()
+        for x in BAR_LEFT..BAR_RIGHT {
+            let color = if x < split { theme.info } else { theme.raised }
+            let i = ((y - band.y) * WIDTH + x).to_u64()
+            if (x < 24 || x >= 216) && (y < 44 || y >= 64) {
+                let cx = if x < 24 { 4 * 24 } else { 4 * 216 }
+                pixels[i] = mix565(color, pixels[i], disc_cov(x, y, cx, cy, 56))
+            } else {
+                pixels[i] = color
+            }
         }
-    } else {
-        fill_disc(band, mut pixels, 820, 368, 39, ink)
-        fill_disc(band, mut pixels, 836, 352, 32, fill)
     }
+    symbol("Z", 22, 54, theme.text, band, mut pixels)
+    symbol("L", 196, 54, theme.text, band, mut pixels)
 }
 
-priv fn glance_tag(kind: SensorKind) -> str {
+priv fn draw_look(band: Band, mut pixels: [u16], theme: Theme, light: bool) needs { Text } {
+    fill_rounded(band, mut pixels, 178, 86, 230, 138, 18, theme.raised)
+    let (code, word) = if light { ("Y", "Day") } else { ("N", "Night") }
+    let g = lookup_glyph(.Symbol, code.byte(0))
+    let note = face_header(.Note)
+    let top = 86 + (52 - g.h - 5 - note.cap) / 2
+    paint_glyphs(band, mut pixels, .Symbol, 204 - g.w / 2, top, theme.text, code)
+    draw_text_raw(band, mut pixels, .Note, 178, top + g.h + 5 - note.top, 53, .Center, theme.sub, word)
+}
+
+priv fn glance_icon(kind: SensorKind) -> str {
     match kind {
-        .Heart => "HR",
-        .Power => "PWR",
-        .Speed => "SPD",
-        .Cadence => "CAD",
-        .Combined => "CSC",
-        .Radar => "RDR",
-        .Other => "ANT",
+        .Heart => "h",
+        .Power => "p",
+        .Speed => "s",
+        .Cadence => "c",
+        .Combined => "t",
+        .Radar => "r",
+        .Other => "g",
     }
 }
 
@@ -136,75 +129,92 @@ priv fn glance_dot_tone(item: SheetSensor, theme: Theme) -> u16 {
     }
 }
 
-priv fn glance_status(item: SheetSensor, theme: Theme) -> (str, u16) {
-    if !item.live { return ("OFF", theme.sub) }
-    match item.battery {
-        .Some(.New) => ("NEW", theme.good),
-        .Some(.Good) => ("GOOD", theme.good),
-        .Some(.Ok) => ("OK", theme.good),
-        .Some(.Low) => ("LOW", theme.warn),
-        .Some(.Critical) => ("CRIT", theme.bad),
-        .None => ("LIVE", theme.good),
+priv fn draw_glance(band: Band, mut pixels: [u16], theme: Theme, glance: SheetGlance) needs { Text } {
+    fill_rounded(band, mut pixels, 10, 86, 170, 138, 18, theme.raised)
+    let x: u32 = 20
+    for i in 0..std.num.min(glance.count.to_u64(), 3) {
+        let item = glance.items[i]
+        let code = glance_icon(item.kind)
+        let g = lookup_glyph(.Symbol, code.byte(0))
+        let ink = if item.live { glance_kind_tone(item.kind, theme) } else { theme.sub }
+        symbol(code, x, 112, ink, band, mut pixels)
+        x += g.w
+        fill_disc(band, mut pixels, 4 * x.to_i32(), 4 * (112 - g.h / 2).to_i32(), 12, glance_dot_tone(item, theme))
+        x += 8
     }
-}
-
-priv fn draw_glance(band: Band, mut pixels: [u16], theme: Theme, sheet: Sheet, screen: Screen) needs { Text } {
-    let held = sheet.pressed == .Some(.Sensors)
-    let fill = if held { theme.focus } else { theme.raised }
-    let ink = if held { theme.on_tone } else { theme.text }
-    fill_rounded(band, mut pixels, 10, 124, 230, 172, 14, fill)
-    if sheet.glance.count > 0 {
-        let count = std.num.min(sheet.glance.count, 3u8)
-        for i in 0u8..count {
-            let item = sheet.glance.items[i.to_u64()]
-            let sx: u32 = 18 + i.to_u32() * 63
-            let dot = if held { ink } else { glance_dot_tone(item, theme) }
-            let kind_color = if held { ink } else if item.live { glance_kind_tone(item.kind, theme) } else { theme.sub }
-            let (word, word_tone) = glance_status(item, theme)
-            let status_color = if held { ink } else { word_tone }
-            fill_disc(band, mut pixels, (4 * (sx + 10)).to_i32(), 4 * 136, 12, dot)
-            draw_text_raw(band, mut pixels, .Tag, sx + 16, 131, 45, .Left, kind_color, glance_tag(item.kind))
-            draw_text_raw(band, mut pixels, .Tag, sx + 16, 150, 45, .Left, status_color, word)
-        }
+    if glance.count > 0 { x += 2 }
+    symbol("C", 151, 112, theme.sub, band, mut pixels)
+    let room = 151 - x - 2
+    let label = "Sensors"
+    if measure_str(.Label, label) <= room {
+        draw_text_raw(band, mut pixels, .Label, x, 103, room, .Left, theme.text, label)
     } else {
-        draw_text_raw(band, mut pixels, .Label, 23, 139, 84, .Left, ink, "Sensors")
-        let sensors = [(screen.heart_bpm, "HR", theme.heart), (screen.cadence_rpm, "RPM", theme.cadence),
-                       (screen.power_w, "W", theme.power)]
-        let x: u32 = 88
-        for (value, label, tone) in sensors {
-            let color = if held { ink } else if value.is_some() { tone } else { theme.sub }
-            draw_text_raw(band, mut pixels, .Tag, x, 131, 42, .Center, color, label)
-            draw_buf(band, mut pixels, .Tag, x, 150, 42, .Center, color, fmt_opt_u16(value))
-            x += 42
+        let buf = fmt_empty()
+        let width: u32 = 0
+        for i in 0..label.len() {
+            width += lookup_glyph(.Note, label.byte(i)).advance
+            if width > room { break }
+            push_byte(mut buf, label.byte(i))
         }
+        draw_buf(band, mut pixels, .Note, x, 105, room, .Left, theme.text, buf)
     }
-    draw_play_icon(band, mut pixels, 219, 148, 6, 12, ink)
 }
 
-pub fn paint_sheet(screen: Screen, sheet: Sheet, y: u32, mut pixels: [u16]) needs { Text } {
+priv fn sheet_phone(band: Band, mut pixels: [u16], theme: Theme, sheet: Sheet) needs { Text } {
+    fill_rounded(band, mut pixels, 10, 146, 230, 186, 18, theme.raised)
+    let ink = if sheet.recording { theme.sub } else { theme.text }
+    let sub = if sheet.recording { theme.rule } else { theme.sub }
+    symbol("H", 20, 166, ink, band, mut pixels)
+    symbol("C", 211, 166, sub, band, mut pixels)
+    draw_text_raw(band, mut pixels, .Label, 42, 157, 80, .Left, ink, "Phone")
+    if sheet.paired && sheet.connected {
+        fill_disc(band, mut pixels, 4 * 34, 4 * 155, 12, theme.good)
+    } else {
+        let state = if sheet.paired { "Paired" } else { "Not paired" }
+        draw_text_raw(band, mut pixels, .Note, 110, 158, 93, .Right, sub, state)
+    }
+}
+
+priv fn level_cue(band: Band, mut pixels: [u16], cx: u32, plus: bool, light: bool) {
+    let ink = map_ink(DARK.text, light)
+    fill_rounded(band, mut pixels, cx - 16, 300, cx + 16, 329, 9, map_ink(DARK.raised, light))
+    // Distance from the two 8 px strokes in quarter pixels, as in cue::icon.
+    for y in max_u32(304, band.y)..min_u32(316, band_end(band)) {
+        let dy = (4 * (y.to_i32() - 310) + 2).abs()
+        for x in cx - 6..cx + 6 {
+            let dx = (4 * (x.to_i32() - cx.to_i32()) + 2).abs()
+            let ex = std.num.max(0, dx - 16)
+            let ey = std.num.max(0, dy - 16)
+            let d2 = ex * ex + dy * dy
+            if plus { d2 = std.num.min(d2, dx * dx + ey * ey) }
+            let cov = std.num.clamp((8 - d2.to_u32().isqrt().to_i32()) * 15 / 4, 0, 15)
+            let i = ((y - band.y) * WIDTH + x).to_u64()
+            pixels[i] = mix565(ink, pixels[i], cov.to_u8())
+        }
+    }
+}
+
+pub fn paint_sheet(_screen: Screen, sheet: Sheet, y: u32, mut pixels: [u16]) needs { Text } {
     if y >= HEIGHT { return }
     let rows = std.num.min(pixels.len() / WIDTH.to_u64(), (HEIGHT - y).to_u64())
     let band = Band { y, rows: rows.to_u32() }
     let theme = theme_for(sheet.light)
-    let bottom = sheet_bottom(sheet.phone)
-    let solid = bottom - SHEET_RADIUS
-    let start = max_u32(y, solid) - y
+    let start = max_u32(y, SHEET_SOLID) - y
     for i in start.to_u64() * WIDTH.to_u64()..rows * WIDTH.to_u64() {
         pixels[i] = mix565(pixels[i], 0, 8)
     }
-    if y >= bottom { return }
-    fill_rect(band, mut pixels, 0, 0, WIDTH, solid, theme.card)
-    fill_rounded(band, mut pixels, 0, solid - SHEET_RADIUS, WIDTH, bottom, SHEET_RADIUS, theme.card)
-    if y < 64 { draw_level(band, mut pixels, theme, sheet) }
-    if y < 120 && band_end(band) > 64 { draw_look(band, mut pixels, theme, sheet) }
-    if y < 176 && band_end(band) > 120 { draw_glance(band, mut pixels, theme, sheet, screen) }
-    if sheet.phone && y < 232 && band_end(band) > 176 {
-        let held = sheet.pressed == .Some(.Phone)
-        let fill = if held { theme.focus } else { theme.raised }
-        let ink = if held { theme.on_tone } else { theme.text }
-        fill_rounded(band, mut pixels, 10, 180, 230, 228, 14, fill)
-        draw_text_raw(band, mut pixels, .Label, 23, 195, 175, .Left, ink, "Sync with phone")
-        draw_play_icon(band, mut pixels, 219, 204, 6, 12, ink)
+    if band_end(band) > 300 {
+        level_cue(band, mut pixels, 52, false, sheet.light)
+        level_cue(band, mut pixels, 187, true, sheet.light)
     }
-    fill_rounded(band, mut pixels, 102, bottom - 15, 138, bottom - 10, 2, theme.sub)
+    if y >= SHEET_BOTTOM { return }
+    fill_rect(band, mut pixels, 0, 0, WIDTH, SHEET_SOLID, theme.card)
+    fill_rounded(band, mut pixels, 0, SHEET_SOLID - SHEET_RADIUS, WIDTH, SHEET_BOTTOM, SHEET_RADIUS, theme.card)
+    if y < 78 && band_end(band) > 30 { draw_level(band, mut pixels, theme, sheet.level) }
+    if y < 138 && band_end(band) > 86 {
+        draw_glance(band, mut pixels, theme, sheet.glance)
+        draw_look(band, mut pixels, theme, sheet.light)
+    }
+    if y < 186 && band_end(band) > 146 { sheet_phone(band, mut pixels, theme, sheet) }
+    fill_rounded(band, mut pixels, 102, 196, 138, 201, 2, theme.rule)
 }

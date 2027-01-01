@@ -13,7 +13,7 @@ OUT = ROOT / "packages/firmware/blood/vana/ui/font_data.blood"
 FACES = [
     ("TAG",       " !%-./0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ^"),
     ("LABEL",     " !%-./0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ^abcdefghijklmnopqrstuvwxyz"),
-    ("HEADING",   " !%-./0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ^abcdefghijklmnopqrstuvwxyz"),
+    ("HEADING",   " !%'-./0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ^abcdefghijklmnopqrstuvwxyz"),
     ("DIGITS_26", " -./0123456789:%"),
     ("DIGITS_40", " -./0123456789:%"),
     ("HERO",      " -.%0123456789"),
@@ -21,7 +21,7 @@ FACES = [
     ("DIGITS_19", " -.%0123456789km"),
     ("DIGITS_22", " %"),
     ("DIGITS_34", " -.0123456789"),
-    ("NOTE",      " 3NEXTs"),
+    ("NOTE",      " 3?ADEFGHIMNOPRSTVXacdefghilnoprstuy"),
     ("LARGE",     " -%0123456789"),
     ("SIGN_50",   " .0123456789"),
     ("SIGN_32",   " .0123456789"),
@@ -100,7 +100,7 @@ for name, charset in FACES:
         all_glyphs.append(packed)
     face_meta.append((name, h, cap, top, start_glyph, len(charset)))
 
-# Reuse the glyph painter for the ride fields' four-bit symbols.
+# Reuse the glyph painter for the four-bit icons.
 art = (ROOT / "packages/firmware/vana-draw/src/icons/art.rs").read_text()
 symbols = art.split("pub static SYMBOLS:", 1)[1]
 def add_icon(code, icon, x=0, y=0):
@@ -115,14 +115,26 @@ def add_icon(code, icon, x=0, y=0):
 
 
 start = len(all_glyphs)
-for code, name in zip("DFMPRSU", ["span", "flag", "peak", "power", "ramp", "satellite", "up"]):
-    icon = re.search(rf"// {name}\n\s*Icon \{{(.*?)\}}", symbols, re.S)
-    assert icon, name
-    add_icon(code, icon[1])
+marks = {
+    "B": "chevron", "C": "chevron-right", "D": "span", "F": "flag",
+    "H": "phone", "L": "sun-large", "M": "peak", "N": "moon", "P": "power",
+    "R": "ramp", "S": "satellite", "T": "tick", "U": "up", "X": "trash",
+    "Y": "sun", "Z": "sun-small",
+}
+sensors = art.split("pub static SENSORS_22:", 1)[1].split("pub static SENSORS_26:", 1)[0]
+small = {
+    "c": "cadence", "g": "generic", "h": "heart", "p": "power",
+    "r": "radar", "s": "speed", "t": "speed-cadence",
+}
+for source, codes in [(symbols, marks), (sensors, small)]:
+    for code, name in sorted(codes.items()):
+        icon = re.search(rf"// {name}\n\s*Icon \{{(.*?)\}}", source, re.S)
+        assert icon, name
+        add_icon(code, icon[1])
 puck = art.split("pub static PUCK: Icon = Icon {", 1)[1].split("}", 1)[0]
 left, top = map(int, re.findall(r"(?:left|top): (\d+)", puck))
 add_icon("v", puck, left, top)
-face_meta.append(("SYMBOL", 20, 20, 0, start, len(all_glyphs) - start))
+face_meta.append(("SYMBOL", 22, 22, 0, start, len(all_glyphs) - start))
 
 # SignArt lists banner, badge and chip in SignGlyph enum order. Each icon
 # is cropped within its square, itself offset from the sign's origin.
@@ -161,7 +173,7 @@ for name, h, cap, top, start, count in face_meta:
 
 out_lines = [
     "// Generated deterministically from `packages/firmware/shell/src/rendering/font/faces.rs`",
-    "// and the ride symbols in packages/firmware/vana-draw/src/icons/art.rs.",
+    "// and the symbols in packages/firmware/vana-draw/src/icons/art.rs.",
     "// (Nunito, SIL Open Font License 1.1, `packages/firmware/shell/fonts/OFL.txt`).",
     "namespace vana.ui",
     "",

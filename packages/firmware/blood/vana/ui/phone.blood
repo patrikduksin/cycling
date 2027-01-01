@@ -19,6 +19,8 @@ pub enum PhoneView {
     Unavailable,
     Empty,
     Busy,
+    Foreign,
+    Paired,
 }
 
 priv const MAX_PAIR_CODE: u32 = 999999
@@ -43,24 +45,33 @@ priv fn effective_phone_view(view: PhoneView) -> PhoneView {
     }
 }
 
-priv fn has_two_actions(view: PhoneView) -> bool {
-    match view {
-        .Compare(_) | .Known | .Connected | .Offline | .Forget => true
-        _ => false
-    }
-}
+// Paired and Forget reserve the bottom seven rows for the C606 key cues.
+priv const FORGET_TOP: u32 = 262
+priv const FORGET_BOTTOM: u32 = 307
 
-/// Touch hit-testing for the phone pairing and sync status page.
-/// `.Some(true)` confirms a valid pairing code match, opens forget confirmation
-/// for a remembered phone, or confirms forgetting on `.Forget`. `.Some(false)` cancels
-/// or dismisses the page; `.None` ignores taps outside action targets.
+/// True opens or confirms Forget, or accepts the displayed comparison.
+/// False backs out or dismisses the pairing tick.
 pub fn phone_at(view: PhoneView, x: u16, y: u16) -> Option<bool> {
     let px = x.to_u32()
     let py = y.to_u32()
-    if px >= WIDTH || py >= HEIGHT || py < PHONE_BTN_TOP || py >= PHONE_BTN_BOT {
+    if px >= WIDTH || py >= HEIGHT { return .None }
+    let shown = effective_phone_view(view)
+    if shown is .Waiting | .Foreign { return .None }
+    if shown is .Paired { return .Some(false) }
+    if shown is .Known | .Connected | .Forget {
+        let confirm = shown == .Forget
+        if py >= FORGET_TOP && py < FORGET_BOTTOM && px >= 6 && px < 234 {
+            if !confirm || px >= 123 { return .Some(true) }
+            if px < 117 { return .Some(false) }
+        }
+        if py >= 280 {
+            if px >= 157 && px < 217 { return .Some(true) }
+            if confirm && px >= 22 && px < 82 { return .Some(false) }
+        }
         return .None
     }
-    if has_two_actions(effective_phone_view(view)) {
+    if py < PHONE_BTN_TOP || py >= PHONE_BTN_BOT { return .None }
+    if shown is .Compare(_) | .Offline {
         if px >= PHONE_CANCEL_LEFT && px < PHONE_CANCEL_RIGHT { return .Some(false) }
         if px >= PHONE_MATCH_LEFT && px < PHONE_MATCH_RIGHT { return .Some(true) }
         return .None
@@ -72,19 +83,39 @@ pub fn phone_at(view: PhoneView, x: u16, y: u16) -> Option<bool> {
 priv fn fmt_pair_code(code: u32) -> FmtBuf {
     let b = fmt_empty()
     let v = code.to_u64()
-    push_byte(mut b, digit_byte(v / 100000))
-    push_byte(mut b, digit_byte((v / 10000) % 10))
-    push_byte(mut b, digit_byte((v / 1000) % 10))
-    push_byte(mut b, digit_byte((v / 100) % 10))
-    push_byte(mut b, digit_byte((v / 10) % 10))
-    push_byte(mut b, digit_byte(v % 10))
+    push_u64_2d(mut b, v / 10000)
+    push_u64_2d(mut b, v / 100)
+    push_u64_2d(mut b, v)
     b
 }
 
-priv fn draw_phone_icon(band: Band, mut pixels: [u16], cx: u32, cy: u32, ink: u16, cut: u16) {
-    fill_rounded(band, mut pixels, cx - 7, cy - 11, cx + 7, cy + 11, 3, ink)
-    fill_rounded(band, mut pixels, cx - 5, cy - 8, cx + 5, cy + 6, 1, cut)
-    fill_rect(band, mut pixels, cx - 2, cy + 8, cx + 2, cy + 9, cut)
+priv fn phone_mark(code: str, cy: u32, color: u16, band: Band, mut pixels: [u16]) {
+    fill_disc(band, mut pixels, 480, 4 * cy.to_i32(), 92, color)
+    let g = lookup_glyph(.Symbol, code.byte(0))
+    paint_glyphs(band, mut pixels, .Symbol, (WIDTH - g.w) / 2, cy - g.h / 2, DARK.on_tone, code)
+}
+
+priv fn forget_buttons(confirm: bool, theme: Theme, light: bool, band: Band, mut pixels: [u16]) needs { Text } {
+    if band_end(band) <= FORGET_TOP { return }
+    if confirm {
+        fill_rounded(band, mut pixels, 6, FORGET_TOP, 117, FORGET_BOTTOM, 14, theme.raised)
+        symbol("B", 29, 284, theme.sub, band, mut pixels)
+        draw_text_raw(band, mut pixels, .Label, 42, 275, 70, .Left, theme.text, "BACK")
+        fill_rounded(band, mut pixels, 30, 313, 74, 327, 7, map_ink(DARK.sub, light))
+    }
+    let left = if confirm { 123u32 } else { 6u32 }
+    let fill = if confirm { theme.bad } else { theme.raised }
+    let ink = if confirm { theme.on_tone } else { theme.bad }
+    let x = if confirm { 131u32 } else { 73u32 }
+    fill_rounded(band, mut pixels, left, FORGET_TOP, 234, FORGET_BOTTOM, 14, fill)
+    symbol("X", x, 284, ink, band, mut pixels)
+    draw_text_raw(band, mut pixels, .Label, x + 22, 275, 72, .Left, ink, "FORGET")
+    fill_rounded(band, mut pixels, 165, 313, 209, 327, 7, map_ink(DARK.bad, light))
+}
+
+// The Rust text tile centres the advance after reserving two spill columns.
+priv fn phone_line(face: Face, top: u32, ink: u16, text: str, band: Band, mut pixels: [u16]) needs { Text } {
+    draw_text_raw(band, mut pixels, face, 0, top, WIDTH - 1, .Center, ink, text)
 }
 
 priv fn draw_left_arrow_head(band: Band, mut pixels: [u16], tip_x: u32, cy: u32, w: u32, h: u32, color: u16) {
@@ -132,25 +163,26 @@ priv fn draw_busy_icon(band: Band, mut pixels: [u16], cx: u32, cy: u32, ink: u16
 priv fn draw_phone_badge(view: PhoneView, theme: Theme, light: bool, band: Band, mut pixels: [u16]) {
     let tone_ink = if light { theme.on_tone } else { theme.on_fill }
     let disc = match view {
-        .Waiting | .Known | .Compare(_) | .Serving => theme.info
-        .Approved | .Connected | .Forgotten => theme.good
+        .Serving => theme.info
+        .Approved | .Forgotten => theme.good
         .Closed | .Empty => theme.raised
         .Temporary | .Offline | .ReadOnly | .Expired | .Unavailable | .Busy => theme.warn
-        .Forget | .Failed => theme.bad
+        .Failed => theme.bad
+        _ => return
     }
     fill_disc(band, mut pixels, (4 * PHONE_BADGE_CX).to_i32(), (4 * PHONE_BADGE_CY).to_i32(), 92, disc)
     match view {
-        .Waiting | .Known | .Compare(_) => draw_phone_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, theme.on_tone, disc)
-        .Temporary => draw_phone_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, tone_ink, disc)
-        .Approved | .Connected => draw_check_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, theme.on_tone)
+        .Temporary => symbol("H", 113, PHONE_BADGE_CY, tone_ink, band, mut pixels)
+        .Approved => draw_check_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, theme.on_tone)
         .Forgotten => draw_check_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, tone_ink)
         .Serving => draw_sync_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, theme.on_tone)
         .Closed => draw_stop_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, 6, theme.text)
         .Expired => draw_clock_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, tone_ink)
         .Failed => draw_alert_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, theme.on_tone)
-        .Offline | .Forget | .ReadOnly | .Unavailable => draw_alert_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, tone_ink)
+        .Offline | .ReadOnly | .Unavailable => draw_alert_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, tone_ink)
         .Empty => fill_rounded(band, mut pixels, PHONE_BADGE_CX - 8, PHONE_BADGE_CY - 2, PHONE_BADGE_CX + 8, PHONE_BADGE_CY + 2, 2, theme.text)
         .Busy => draw_busy_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, tone_ink)
+        _ => {}
     }
 }
 
@@ -170,37 +202,20 @@ priv fn draw_status_card(
     draw_text_raw(band, mut pixels, .Label, 20, 197, 200, .Center, theme.sub, line2)
 }
 
-priv fn draw_waiting_card(
-    band: Band,
-    mut pixels: [u16],
-    theme: Theme,
-    note1: str,
-    note2: str,
-) needs { Text } {
-    fill_rounded(band, mut pixels, 12, 120, 228, 236, 14, theme.card)
-    draw_text_raw(band, mut pixels, .Label, 20, 131, 200, .Center, theme.text, "Connect from")
-    draw_text_raw(band, mut pixels, .Label, 20, 152, 200, .Center, theme.text, "Cycling companion")
-    fill_rect(band, mut pixels, 24, 179, 216, 180, theme.rule)
-    draw_text_raw(band, mut pixels, .Label, 20, 188, 200, .Center, theme.sub, note1)
-    draw_text_raw(band, mut pixels, .Label, 20, 209, 200, .Center, theme.sub, note2)
-}
-
 priv fn draw_phone_body(view: PhoneView, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
     match view {
-        .Waiting => draw_waiting_card(band, mut pixels, theme, "Phone remembered", "after matching")
-        .Temporary => draw_waiting_card(band, mut pixels, theme, "One session only", "Not remembered")
-        .Known => draw_status_card(band, mut pixels, theme, "REMEMBERED", theme.info, "Waiting for companion", "to reconnect")
+        .Temporary => {
+            fill_rounded(band, mut pixels, 12, 120, 228, 236, 14, theme.card)
+            draw_text_raw(band, mut pixels, .Label, 20, 131, 200, .Center, theme.text, "Connect from")
+            draw_text_raw(band, mut pixels, .Label, 20, 152, 200, .Center, theme.text, "Cycling companion")
+            fill_rect(band, mut pixels, 24, 179, 216, 180, theme.rule)
+            draw_text_raw(band, mut pixels, .Label, 20, 188, 200, .Center, theme.sub, "One session only")
+            draw_text_raw(band, mut pixels, .Label, 20, 209, 200, .Center, theme.sub, "Not remembered")
+        }
         .Offline => draw_status_card(band, mut pixels, theme, "SYNC UNAVAILABLE", theme.warn, "Back keeps pairing", "Forget removes it")
-        .Forget => draw_status_card(band, mut pixels, theme, "REMOVE PAIRING", theme.bad, "Needs new pairing", "Saved rides stay")
         .Forgotten => draw_status_card(band, mut pixels, theme, "FORGOTTEN", theme.good, "Pairing removed", "Saved rides kept")
         .ReadOnly => draw_status_card(band, mut pixels, theme, "READ ONLY", theme.warn, "Phone settings", "cannot be saved")
-        .Compare(code) => {
-            fill_rounded(band, mut pixels, 12, 120, 228, 232, 14, theme.card)
-            draw_text_raw(band, mut pixels, .Tag, 20, 132, 200, .Center, theme.sub, "PAIRING CODE")
-            draw_buf(band, mut pixels, .Digits40, 20, 154, 200, .Center, theme.text, fmt_pair_code(code))
-            draw_text_raw(band, mut pixels, .Label, 20, 198, 200, .Center, theme.sub, "Matches your phone?")
-        }
-        .Approved | .Connected => draw_status_card(band, mut pixels, theme, "CONNECTED", theme.good, "Ready for sync", "Keep phone nearby")
+        .Approved => draw_status_card(band, mut pixels, theme, "CONNECTED", theme.good, "Ready for sync", "Keep phone nearby")
         .Serving => draw_status_card(band, mut pixels, theme, "TRANSFERRING", theme.info, "Transferring rides", "Keep phone nearby")
         .Closed => draw_status_card(band, mut pixels, theme, "CLOSED", theme.sub, "Phone session ended", "Check app for status")
         .Expired => draw_status_card(band, mut pixels, theme, "TIMED OUT", theme.warn, "Session timed out", "Close to return")
@@ -208,10 +223,11 @@ priv fn draw_phone_body(view: PhoneView, theme: Theme, band: Band, mut pixels: [
         .Unavailable => draw_status_card(band, mut pixels, theme, "REBOOT NEEDED", theme.warn, "Reboot before", "next pairing")
         .Empty => draw_status_card(band, mut pixels, theme, "EMPTY", theme.sub, "No rides to share", "Finish a ride first")
         .Busy => draw_status_card(band, mut pixels, theme, "BUSY", theme.warn, "Another operation", "is active")
+        _ => {}
     }
 }
 
-priv fn draw_phone_footer(view: PhoneView, theme: Theme, light: bool, band: Band, mut pixels: [u16]) needs { Text } {
+priv fn draw_phone_footer(view: PhoneView, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
     if view is .Compare(_) {
         fill_rounded(band, mut pixels, PHONE_CANCEL_LEFT, PHONE_BTN_TOP, PHONE_CANCEL_RIGHT, PHONE_BTN_BOT, 14, theme.raised)
         draw_chevron_left(band, mut pixels, 29, 272, theme.sub)
@@ -224,7 +240,7 @@ priv fn draw_phone_footer(view: PhoneView, theme: Theme, light: bool, band: Band
         draw_text_raw(band, mut pixels, .Tag, PHONE_MATCH_LEFT, PHONE_KEY_Y, PHONE_MATCH_RIGHT - PHONE_MATCH_LEFT, .Center, theme.sub, "ACT")
         return
     }
-    if view is .Known | .Connected | .Offline {
+    if view is .Offline {
         let left_w = PHONE_CANCEL_RIGHT - PHONE_CANCEL_LEFT
         let back_w = measure_str(.Label, "Back")
         let left_cx = PHONE_CANCEL_LEFT + (left_w - back_w - 14) / 2 + 3
@@ -239,22 +255,8 @@ priv fn draw_phone_footer(view: PhoneView, theme: Theme, light: bool, band: Band
         draw_text_raw(band, mut pixels, .Tag, PHONE_MATCH_LEFT, PHONE_KEY_Y, right_w, .Center, theme.sub, "ACT")
         return
     }
-    if view is .Forget {
-        let left_w = PHONE_CANCEL_RIGHT - PHONE_CANCEL_LEFT
-        fill_rounded(band, mut pixels, PHONE_CANCEL_LEFT, PHONE_BTN_TOP, PHONE_CANCEL_RIGHT, PHONE_BTN_BOT, 14, theme.raised)
-        draw_chevron_left(band, mut pixels, 29, 272, theme.sub)
-        draw_text_raw(band, mut pixels, .Label, 40, 263, 66, .Left, theme.text, "Cancel")
-        draw_text_raw(band, mut pixels, .Tag, PHONE_CANCEL_LEFT, PHONE_KEY_Y, left_w, .Center, theme.sub, "BACK")
-
-        let right_w = PHONE_MATCH_RIGHT - PHONE_MATCH_LEFT
-        let bad_ink = if light { theme.on_tone } else { theme.on_fill }
-        fill_focused_card(band, mut pixels, PHONE_MATCH_LEFT, PHONE_BTN_TOP, PHONE_MATCH_RIGHT, PHONE_BTN_BOT, 14, theme.bad, theme)
-        draw_text_raw(band, mut pixels, .Label, PHONE_MATCH_LEFT, 263, right_w, .Center, bad_ink, "Forget")
-        draw_text_raw(band, mut pixels, .Tag, PHONE_MATCH_LEFT, PHONE_KEY_Y, right_w, .Center, theme.sub, "ACT")
-        return
-    }
     let label = match view {
-        .Waiting | .Temporary | .Approved | .Serving => "Cancel"
+        .Temporary | .Approved | .Serving => "Cancel"
         .Forgotten | .ReadOnly => "Back"
         _ => "Close"
     }
@@ -276,18 +278,51 @@ pub fn paint_phone(view: PhoneView, light: bool, y: u32, mut pixels: [u16]) need
     let shown = effective_phone_view(view)
 
     fill_bg(band, mut pixels, theme.bg)
-    draw_text_raw(band, mut pixels, .Tag, 10, 10, 220, .Center, theme.sub, "PHONE SYNC")
-    draw_phone_badge(shown, theme, light, band, mut pixels)
-
     let title = match shown {
-        .Waiting => "Pair phone"
+        .Waiting | .Foreign => {
+            let foreign = shown == .Foreign
+            let heading = if foreign { "Can't pair now" } else { "Open VANA on iPhone" }
+            let note = if foreign { "Run FORMAT FOREIGN" } else { "Hold it close to pair" }
+            phone_mark("H", 137, theme.info, band, mut pixels)
+            phone_line(.Heading, 167, theme.text, heading, band, mut pixels)
+            phone_line(.Note, 192, theme.sub, note, band, mut pixels)
+            return
+        }
+        .Compare(code) => {
+            // Numeric Comparison still requires explicit approval on the bike.
+            draw_buf(band, mut pixels, .Digits40, 0, 131, WIDTH + 1, .Center, theme.text, fmt_pair_code(code))
+            phone_line(.Note, 175, theme.sub, "Matches your phone?", band, mut pixels)
+            draw_phone_footer(shown, theme, band, mut pixels)
+            return
+        }
+        .Paired => {
+            phone_mark("T", 147, theme.good, band, mut pixels)
+            phone_line(.Heading, 177, theme.text, "iPhone paired", band, mut pixels)
+            return
+        }
+        .Known | .Connected => {
+            phone_mark("H", 54, theme.info, band, mut pixels)
+            phone_line(.Heading, 84, theme.text, "iPhone paired", band, mut pixels)
+            fill_rounded(band, mut pixels, 8, 117, 232, 147, 12, theme.raised)
+            let status = if shown == .Connected { "Connected" } else { "Not connected" }
+            draw_text_raw(band, mut pixels, .Note, 18, 124, 80, .Left, theme.sub, "Status")
+            draw_text_raw(band, mut pixels, .Label, 98, 123, 124, .Right, theme.text, status)
+            forget_buttons(false, theme, light, band, mut pixels)
+            return
+        }
+        .Forget => {
+            phone_mark("X", 54, theme.bad, band, mut pixels)
+            phone_line(.Heading, 84, theme.text, "Forget iPhone?", band, mut pixels)
+            phone_line(.Note, 109, theme.sub, "It stops connecting", band, mut pixels)
+            phone_line(.Note, 129, theme.sub, "Also forget VANA", band, mut pixels)
+            phone_line(.Note, 143, theme.sub, "in iOS Settings", band, mut pixels)
+            forget_buttons(true, theme, light, band, mut pixels)
+            return
+        }
         .Temporary => "One-time pair"
-        .Known | .Connected => "Paired phone"
         .Offline => "Saved pairing"
-        .Forget => "Forget phone?"
         .Forgotten => "Phone forgotten"
         .ReadOnly => "Read-only"
-        .Compare(_) => "Check code"
         .Approved => "Approved"
         .Serving => "Syncing"
         .Closed => "Session ended"
@@ -297,7 +332,9 @@ pub fn paint_phone(view: PhoneView, light: bool, y: u32, mut pixels: [u16]) need
         .Empty => "No saved rides"
         .Busy => "Device busy"
     }
+    draw_text_raw(band, mut pixels, .Tag, 10, 10, 220, .Center, theme.sub, "PHONE SYNC")
+    draw_phone_badge(shown, theme, light, band, mut pixels)
     draw_text_raw(band, mut pixels, .Heading, 10, 87, 220, .Center, theme.text, title)
     draw_phone_body(shown, theme, band, mut pixels)
-    draw_phone_footer(shown, theme, light, band, mut pixels)
+    draw_phone_footer(shown, theme, band, mut pixels)
 }

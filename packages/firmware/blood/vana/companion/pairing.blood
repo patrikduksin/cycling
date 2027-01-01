@@ -3,8 +3,11 @@ namespace vana.companion
 @derive(Copy, Eq)
 pub enum Pairing { Idle, Searching, Ready, Failed }
 
+@derive(Copy, Eq)
+priv enum SearchPhase { Idle, Waiting, Searching, Ready, Failed }
+
 priv struct Search {
-    priv phase: Pairing = .Idle,
+    priv phase: SearchPhase = .Idle,
     priv until: u64 = 0,
     priv candidates: [Option<Peer>; 10] = [.None; 10],
 }
@@ -20,15 +23,26 @@ priv fn expire_search(mut rx: Receiver, now: u64) {
     }
 }
 
+// Keep the previous scan's ownership until its untagged end arrives.
+priv fn queue_pairing(mut rx: Receiver, now: u64) {
+    if rx.search.phase != .Waiting || blocks_connect(rx.scan) || settling(mut rx, now) { return }
+    rx.scan = Scan { phase: .Queued, since: now, pairing: true }
+    rx.search.phase = .Searching
+    rx.search.until = now.saturating_add(60000)
+}
+
 pub fn Link.start_pairing(mut link: Link, now: u64) -> bool {
     expire(mut link.rx, now)
-    if !radio_ready(link.status()) || settling(mut link.rx, now) { return false }
-    match link.rx.scan.phase {
-        .Idle | .Done | .NotSent => {},
-        _ => return false,
+    if !radio_ready(link.status()) || link.rx.search.phase == .Waiting || link.rx.search.phase == .Searching {
+        return false
     }
-    link.rx.scan = Scan { phase: .Queued, since: now, pairing: true }
-    link.rx.search = Search { phase: .Searching, until: now.saturating_add(60000) }
+    match link.rx.scan.phase {
+        .Expired | .Uncertain | .Queued => return false,
+        .NotSent => link.rx.scan = Scan {},
+        .Idle | .Done | .Pending | .Listening | .Draining => {},
+    }
+    link.rx.search = Search { phase: .Waiting, until: now.saturating_add(15000) }
+    queue_pairing(mut link.rx, now)
     true
 }
 
@@ -43,7 +57,12 @@ pub fn Link.cancel_pairing(mut link: Link) {
 pub fn Link.pairing(link: Link, now: u64) -> Pairing {
     if link.rx.search.phase == .Idle { return .Idle }
     if now >= link.rx.search.until || failed(scan_phase(link.rx.scan, now)) { return .Failed }
-    link.rx.search.phase
+    match link.rx.search.phase {
+        .Waiting | .Searching => .Searching,
+        .Ready => .Ready,
+        .Failed => .Failed,
+        .Idle => .Idle,
+    }
 }
 
 priv fn offer(mut search: Search, peer: Peer) {

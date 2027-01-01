@@ -22,11 +22,11 @@ test "passive reports never become pairing candidates or reveal the selected add
     assert link.ant_command("ANT SCAN", 3000).status == "OK"
     assert transmit(mut link, 3001) == SCAN
     found(mut link, 3002, HEART)
-    assert !link.start_pairing(3003)
-    assert link.pairing(3003) == .Idle && link.candidate(0, 3003).is_none()
+    assert link.start_pairing(3003)
+    assert link.pairing(3003) == .Searching && link.candidate(0, 3003).is_none()
     assert !link.pair(0, 3003)
     deliver(mut link, 9001, .End, false)
-    assert link.start_pairing(9002)
+    assert link.pairing(9002) == .Searching
     found(mut link, 9003, HEART)
     assert link.candidate(0, 9003).is_none()
     assert transmit(mut link, 9004) == SCAN
@@ -81,7 +81,6 @@ test "cancel, failure and timeout revoke access even across an outstanding scan"
         if scenario == 0 {
             link.cancel_pairing()
             found(mut link, 3003, POWER)
-            assert !link.start_pairing(3003)
             assert link.pairing(3003) == .Idle
         } else if scenario == 1 {
             link.loss(3003)

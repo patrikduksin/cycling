@@ -123,6 +123,7 @@ priv fn Link.control(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
         link.rx.status.gnss = .Pending
         return .Some(GNSS)
     }
+    queue_pairing(mut link.rx, now_ms)
     if link.rx.scan.phase is .Queued && link.used == 0 {
         link.rx.scan.phase = .Pending
         return .Some(SCAN)

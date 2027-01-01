@@ -124,7 +124,7 @@ priv fn need(c: Channel, target: Option<Peer>, now: u64) -> Need {
 }
 
 priv fn ride_command(mut rx: Receiver, now: u64) -> Option<[u8; 16]> {
-    if blocks_connect(rx.scan) { return .None }
+    if rx.search.phase == .Waiting || blocks_connect(rx.scan) { return .None }
     let busy = settling(mut rx, now)
     if !busy && needs_scan(rx, now) {
         rx.scan = Scan { phase: .Pending, since: now }

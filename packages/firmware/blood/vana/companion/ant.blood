@@ -95,7 +95,9 @@ pub fn Link.ant_command(mut link: Link, text: str, now_ms: u64) -> vana.console.
         if !radio_ready(state) {
             return .{ status: "UNAVAILABLE", data: "power=${state.power} gnss=${state.gnss}" }
         }
-        if link.rx.search.phase == .Ready { return .{ status: "BUSY", data: "pairing=true" } }
+        if link.rx.search.phase == .Waiting || link.rx.search.phase == .Ready {
+            return .{ status: "BUSY", data: "pairing=true" }
+        }
         if link.rx.automatic && settling(mut link.rx, now_ms) {
             return .{ status: "BUSY", data: "channels=settling" }
         }

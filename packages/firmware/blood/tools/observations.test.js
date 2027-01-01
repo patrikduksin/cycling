@@ -1,5 +1,18 @@
 import { expect } from 'bun:test'
-import { fromStdin, test } from './simulator.js'
+import { fromStdin, replay, test } from './simulator.js'
+
+test('the ride grid uses averaged watts, current zones and independently expiring sensors', async () => {
+  const [live, changed, lost] = await replay('stats', '--ride', '--card', '@empty')
+  const labels = row => row.labels.map(l => l.text)
+  expect(live).toMatchObject({ page: 'detail', power_w: 240, power_3s_w: 200 })
+  expect(labels(live)).toEqual(expect.arrayContaining([
+    'PWR 3S W', '200', 'Z4', 'HEART BPM', '144', 'Z2', '34.3', '91', 'GRADE', 'CLIMB M', 'DIST KM', 'NP W',
+  ]))
+  expect(labels(changed)).toContain('Z5')
+  expect(labels(changed)).not.toContain('Z2')
+  expect(labels(lost)).not.toContain('Z5')
+  expect(labels(lost)).toContain('0.03')
+})
 
 function rows(trace, ...args) {
   const result = fromStdin(trace, ...args)

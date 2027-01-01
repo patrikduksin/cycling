@@ -288,7 +288,8 @@ pub fn paint_stats(screen: Screen, stats: Stats, y: u32, mut pixels: [u16]) need
         "HEART BPM", fmt_opt_u16(clamp_opt_u16(screen.heart_bpm, STATS_MAX_SMALL)), hr_style, compact)
 
     draw_stats_cell(band, mut pixels, CellRect { left, top: r1_t, right: mid, bottom: r1_b },
-        "SPD KM/H", fmt_speed(clamp_motion(screen.motion)), plain_style(theme.speed, theme, screen.light), compact)
+        if screen.motion == .Lost { "NO FIX" } else { "SPD KM/H" },
+        fmt_speed(clamp_motion(screen.motion)), plain_style(theme.speed, theme, screen.light), compact)
     draw_stats_cell(band, mut pixels, CellRect { left: c1_l, top: r1_t, right: WIDTH, bottom: r1_b },
         "CAD RPM", fmt_opt_u16(clamp_opt_u16(screen.cadence_rpm, STATS_MAX_SMALL)), plain_style(theme.cadence, theme, screen.light), compact)
 

@@ -27,7 +27,10 @@ pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
         sheet: app.sheet_view(),
         local, today, course: app.course.loaded(), countdown: app.training.countdown(),
         ride, motion: app.motion(),
-        heart_bpm: app.heart(), cadence_rpm: app.cadence(), power_w: app.power(),
+        heart_bpm: app.heart(), cadence_rpm: app.cadence(),
+        power_w: if ride.phase == .Recording && app.page == .Detail {
+            app.metrics().power_3s_watts
+        } else { app.power() },
         battery: battery.percent, battery_news: battery.news,
         alert: app.alert(),
         radar: if ride.phase == .Recording { app.traffic() } else { .None },
@@ -52,8 +55,19 @@ pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
 }
 
 priv enum Content {
-    Ride, Climb, Ahead(vana.ui.Ahead), Map, Standby, Black, Phone(vana.ui.PhoneView),
+    Ride, Stats(vana.ui.Stats), Climb, Ahead(vana.ui.Ahead), Map, Standby, Black, Phone(vana.ui.PhoneView),
     Course(vana.course.View), Workout(vana.workout.View), Sensors(vana.ui.SensorView),
+}
+
+priv fn stats_page(app: App) -> Content {
+    let m = app.metrics()
+    let profile = app.training.profile()
+    .Stats(.{
+        grade_tenths: m.gradient_tenths, ascent_dm: m.ascent_dm,
+        normalized_power: app.ride_metrics().normalized_power,
+        power_zone: m.power_3s_watts.map { move power => profile.power_zone(power) },
+        heart_zone: app.heart().map { move bpm => profile.heart_zone(bpm) },
+    })
 }
 
 priv fn climb_page(app: App) -> Content {
@@ -80,6 +94,7 @@ pub fn App.render(mut app: App, storage: vana.ui.Storage) needs { Display, vana.
                 .Map => { prepare_map(mut app); .Map },
                 .Course => .Course(app.route()),
                 .Workout => .Workout(app.training()),
+                .Detail if app.summary().phase == .Recording => stats_page(app),
                 .Main | .Detail => .Ride,
             },
         },
@@ -97,6 +112,7 @@ priv fn paint(app: App, screen: vana.ui.Screen, content: Content) needs { Displa
                 .Black => {},
                 .Ahead(ahead) => vana.ui.paint_ahead(screen, app.metrics(), ahead, y, mut pixels),
                 .Climb => vana.ui.paint_climb(screen, app.metrics(), app.climbs, y, mut pixels),
+                .Stats(stats) => vana.ui.paint_stats(screen, stats, y, mut pixels),
                 .Map => {
                     let .Some(boxed) = app.navigation else { fail PanelError { row: y } }
                     let track = boxed.view()

@@ -53,7 +53,7 @@ pub const USAGE: &str = "  ble-security STEP          refused | pair [--forget-f
   ble-sensor hr|csc          Advertise one temporary public HR (180D/2A37) or CSC (1816/2A5B)
                              test peripheral, connect the C606 over USB, send deterministic
                              notifications, verify BLE SENSOR STATUS and RIDE STATUS, and disconnect
-                             (--timeout S)";
+                             (--timeout S). Add --battery PCT to expose 180F/2A19 and check the read";
 
 fn sync_service() -> Uuid {
     Uuid::parse_str(SYNC_SERVICE).expect("the sync service is a UUID")

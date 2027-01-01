@@ -4,7 +4,7 @@ use bluer::UuidExt as _;
 use bluer::adv::Advertisement;
 use bluer::gatt::local::{
     Application, Characteristic, CharacteristicNotifier, CharacteristicNotify,
-    CharacteristicNotifyMethod, Service,
+    CharacteristicNotifyMethod, CharacteristicRead, Service,
 };
 use tokio::sync::mpsc;
 use tokio::time::{sleep, sleep_until};
@@ -81,11 +81,16 @@ pub(super) async fn run(
         .seconds("timeout")?
         .unwrap_or(Duration::from_secs(30))
         .clamp(Duration::from_secs(5), Duration::from_secs(120));
+    let battery = args
+        .take_value("battery")?
+        .as_deref()
+        .map(sensor_charge)
+        .transpose()?;
     let words = args.rest()?;
     let profile = match words.as_slice() {
         [kind] if kind == "hr" => &HR,
         [kind] if kind == "csc" => &CSC,
-        _ => return Err("usage: cargo dev ble-sensor hr|csc [--timeout S]".into()),
+        _ => return Err("usage: cargo dev ble-sensor hr|csc [--battery PCT] [--timeout S]".into()),
     };
     let port = lock
         .port(port, paths)
@@ -98,8 +103,13 @@ pub(super) async fn run(
             "characteristic": format!("{:04x}", profile.measurement),
             "notifications_sent": 0, "disconnected": false,
         });
-        let result =
-            tokio::runtime::Handle::current().block_on(fixture(&port, profile, limit, &mut report));
+        let result = tokio::runtime::Handle::current().block_on(fixture(
+            &port,
+            profile,
+            battery,
+            limit,
+            &mut report,
+        ));
         report["passed"] = json!(result.is_ok());
         if let Err(error) = &result {
             report["error"] = json!(error);
@@ -114,6 +124,7 @@ pub(super) async fn run(
 async fn fixture(
     port: &usb::Port,
     profile: &Profile,
+    battery: Option<u8>,
     limit: Duration,
     report: &mut Value,
 ) -> Result<()> {
@@ -135,8 +146,12 @@ async fn fixture(
     }
     let name = format!("C606-{}-{:08x}", profile.token, console::random_u32());
     let (tx, rx) = mpsc::channel(1);
+    let mut app = application(profile, tx);
+    if let Some(percent) = battery {
+        app.services.push(battery_service(percent));
+    }
     let _app = adapter
-        .serve_gatt_application(application(profile, tx))
+        .serve_gatt_application(app)
         .await
         .map_err(|_| "cannot register the sensor service")?;
     let _adv = adapter
@@ -151,7 +166,54 @@ async fn fixture(
         .map_err(|_| "cannot advertise the sensor")?;
 
     let mut command = |line: &str| console.command(line, Duration::from_secs(2));
-    check(profile, &name, &mut command, rx, limit, report).await
+    check(profile, &name, &mut command, rx, battery, limit, report).await
+}
+
+fn sensor_charge(level: &str) -> Result<u8> {
+    level
+        .parse::<u8>()
+        .ok()
+        .filter(|&n| n <= 100)
+        .ok_or_else(|| "--battery expects a percentage from 0 to 100".into())
+}
+
+fn battery_service(percent: u8) -> Service {
+    Service {
+        uuid: Uuid::from_u16(0x180f),
+        primary: true,
+        characteristics: vec![Characteristic {
+            uuid: Uuid::from_u16(0x2a19),
+            read: Some(CharacteristicRead {
+                read: true,
+                fun: Box::new(move |req| {
+                    let bytes = [percent].get(usize::from(req.offset)..).map(<[u8]>::to_vec);
+                    Box::pin(
+                        async move { bytes.ok_or(bluer::gatt::local::ReqError::InvalidOffset) },
+                    )
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+async fn wait_battery(command: &mut Command<'_>, profile: &Profile, expected: u8) -> Result<()> {
+    loop {
+        let reply = command(STATUS).map_err(|_| "USB sensor status failed")?;
+        let fields = reply.fields();
+        if status(Ok(reply), profile)? != State::Connected {
+            return Err("sensor disconnected before the battery read".into());
+        }
+        if let Some(raw) = fields.get("battery_percent") {
+            if raw.parse() != Ok(expected) {
+                return Err("sensor returned a different battery level".into());
+            }
+            return Ok(());
+        }
+        sleep(POLL).await;
+    }
 }
 
 fn application(profile: &Profile, tx: mpsc::Sender<CharacteristicNotifier>) -> Application {
@@ -211,6 +273,7 @@ async fn check(
     name: &str,
     command: &mut Command<'_>,
     mut rx: mpsc::Receiver<CharacteristicNotifier>,
+    battery: Option<u8>,
     limit: Duration,
     report: &mut Value,
 ) -> Result<()> {
@@ -247,6 +310,10 @@ async fn check(
                     report["observed"] = json!(value);
                     report["observed_from"] = json!("RIDE STATUS");
                 }
+            }
+            if let Some(percent) = battery {
+                wait_battery(command, profile, percent).await?;
+                report["battery_percent"] = json!(percent);
             }
             if notifier.is_stopped() || status(command(STATUS), profile)? != State::Connected {
                 return Err("sensor subscription lost".into());
@@ -315,6 +382,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn battery_is_a_single_public_readable_percent() {
+        for pct in [0, 4, 17, 100] {
+            assert_eq!(sensor_charge(&pct.to_string()), Ok(pct));
+            let svc = battery_service(pct);
+            assert!(svc.primary);
+            assert_eq!(svc.uuid, Uuid::from_u16(0x180f));
+            let [item] = &svc.characteristics[..] else {
+                panic!("expected only Battery Level")
+            };
+            assert_eq!(item.uuid, Uuid::from_u16(0x2a19));
+            assert!(
+                item.read
+                    .as_ref()
+                    .is_some_and(|r| r.read && !r.encrypt_read)
+            );
+            assert!(item.notify.is_none() && item.write.is_none());
+        }
+        for bad in ["", "-1", "101", "256", "5.5"] {
+            assert!(sensor_charge(bad).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn battery_follows_subscription_and_never_uses_another_profile() {
+        let mut replies = [ACTIVE, "sensor=connected profile=HR battery_percent=0"].into_iter();
+        wait_battery(
+            &mut |cmd| {
+                assert_eq!(cmd, STATUS);
+                reply(replies.next().unwrap())
+            },
+            &HR,
+            0,
+        )
+        .await
+        .unwrap();
+        for bad in [
+            "sensor=connected profile=CSC battery_percent=0",
+            "sensor=connected profile=HR battery_percent=15",
+            "sensor=idle battery_percent=0",
+        ] {
+            assert!(wait_battery(&mut |_| reply(bad), &HR, 0).await.is_err());
+        }
+    }
+
+    #[test]
     fn packets_encode_both_readings_at_the_scheduled_times() {
         assert_eq!(HR.samples.len(), 2);
         for (sample, bpm) in HR.samples.iter().zip([136, 137]) {
@@ -364,7 +476,7 @@ mod tests {
         };
         let (_tx, rx) = mpsc::channel(1);
         let limit = Duration::from_millis(5);
-        let error = check(&HR, "Test", &mut command, rx, limit, &mut json!({}))
+        let error = check(&HR, "Test", &mut command, rx, None, limit, &mut json!({}))
             .await
             .unwrap_err();
         assert!(!error.contains("private"));

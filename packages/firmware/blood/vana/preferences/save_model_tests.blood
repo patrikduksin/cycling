@@ -67,22 +67,24 @@ priv fn survives(source: Option<u32>, cut: Cut, mutation: Mutation) -> bool
     let old = j.open()
     Probe.interrupt(cut.at, cut.fault)
     let change = Changes { day: .Some(!old.day) }
-    let result = j.save(change)
+    let peers = old.saved
+    peers.remember(peers.count().to_u8(), EXTRA)
+    let result = j.save(change, .Some(peers))
     Probe.interrupt(0, .Clean)
     if Probe.writes() != cut.at { return false }
     if cut.fault == .Clean {
         if result != .Saved { return false }
         if mutation == .LoseField && source.is_some() {
-            let damaged = populated()
-            damaged[202 + 16 + 11] = 0
-            damaged[202 + 16 + 1] = 0
+            let damaged = expanded()
+            damaged[202 + 21 + 11] = 0
+            damaged[202 + 21 + 1] = 0
             Probe.seed(target, 0, damaged)
         }
     } else {
         if result != .Uncertain { return false }
         if mutation == .Retry { j = Journal.new() }
         let _ = j.open()
-        if j.save(change) != .Uncertain || Probe.writes() != cut.at { return false }
+        if j.save(change, .Some(peers)) != .Uncertain || Probe.writes() != cut.at { return false }
     }
 
     let last: u32 = if source.is_some() { 4 } else { 3 }
@@ -98,11 +100,12 @@ priv fn survives(source: Option<u32>, cut: Cut, mutation: Mutation) -> bool
         if page != before { return false }
         if committed {
             Reader.read(target, mut page)?
-            before[24 + 202 + 16 + 11] = 0
-            if page[24..322] != before[24..322] || reboot.status != .Current || reboot.day { return false }
+            let expected = expanded()
+            expected[202 + 21 + 11] = 0
+            if page[24..322] != expected[..] || reboot.status != .Current || reboot.day { return false }
         } else if reboot != old { return false }
     } else if committed {
-        if reboot != (Settings { status: .Current, day: true }) { return false }
+        if reboot != (Settings { status: .Current, day: true, saved: peers }) { return false }
     } else if reboot.status != .Empty && reboot.status != .Interrupted { return false }
 
     // The second save must be able to reuse a torn first sector.
@@ -128,4 +131,13 @@ test "the save model catches a lost lap setting, uncertain retry and blocked rot
         assert (steps[0].fault == .Clean) == (mutation == .LoseField)
         if mutation == .BlockRotation { assert steps[0] == Cut { at: 2, fault: .Torn } }
     }
+}
+
+priv fn expanded() -> [u8; 298] {
+    let p = populated()
+    p[201] = 42
+    p[207] = 3
+    let _ = std.slice.copy_bytes(mut p[223..244], CHOSEN[16..])
+    let _ = std.slice.copy_bytes(mut p[218..223], [120, 0xcd, 0xab, 9, 2])
+    p
 }

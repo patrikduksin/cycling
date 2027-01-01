@@ -89,13 +89,37 @@ priv fn initialize(mut p: [u8]) {
     p[218] = 1
 }
 
+priv fn replace_peers(mut p: [u8], peers: vana.companion.Saved) -> bool {
+    let count = peers.count()
+    if count > SENSOR_SLOTS { return false }
+    let options = sensor_at(count)
+    let length = options + OPTIONS_LENGTH
+    let old_options = p[201].to_u64() - OPTIONS_LENGTH
+    p[201] = length.to_u8()
+    std.slice.copy_within(mut p[202..], options, old_options, OPTIONS_LENGTH)
+    std.slice.fill(mut p[202 + length..], 0)
+    p[202 + 5] = count.to_u8()
+    let written: u64 = 0
+    for slot in 0..SENSOR_SLOTS {
+        let .Some(peer) = peers.get(slot) else { continue }
+        let .Some(rank) = peers.rank(slot) else { return false }
+        let at = 202 + sensor_at(written)
+        p[at] = peer.device_type
+        std.bytes.store_u16_le_slice(mut p, at + 1, peer.number)
+        p[at + 3] = peer.transmission
+        p[at + 4] = rank
+        written += 1
+    }
+    written == count
+}
+
 priv fn patch(mut p: [u8], changes: Changes) -> bool {
     if changes.brightness is .Some(v) { p[8] = v }
     if changes.dim_secs is .Some(v) { std.bytes.store_u16_le_slice(mut p, 9, v) }
     if changes.dim_brightness is .Some(v) { p[11] = v }
     if changes.ftp_watts is .Some(v) { std.bytes.store_u16_le_slice(mut p, 203, v) }
     if changes.lthr_bpm is .Some(v) { std.bytes.store_u16_le_slice(mut p, 205, v) }
-    let o = 202 + p[201].to_u64() - 21
+    let o = 202 + p[201].to_u64() - OPTIONS_LENGTH
     if changes.auto_pause is .Some(v) { p[o] = (p[o] & 2) | (if v { 1 } else { 0 }) }
     if changes.auto_lap is .Some(lap) {
         p[o + 1] = match lap {
@@ -169,7 +193,8 @@ priv fn shell_prefix(partial: [u8], source: [u8]) -> bool {
     erased(partial[12 + n..201])
 }
 
-pub fn Journal.save(mut j: Journal, changes: Changes) -> Save needs { Reader, Writer } {
+/// Some replaces the entire ANT roster, including peers of unknown types.
+pub fn Journal.save(mut j: Journal, changes: Changes, peers: Option<vana.companion.Saved> = .None) -> Save needs { Reader, Writer } {
     if j.state is .Uncertain { return .Uncertain }
     let .Open(a, b) = j.state else { return .Refused }
     let .Some(p) = plan(a, b) else { return .Refused }
@@ -186,6 +211,7 @@ pub fn Journal.save(mut j: Journal, changes: Changes) -> Save needs { Reader, Wr
         initialize(mut page[24..322])
         if p.keep is .Prefix(_, _) && !shell_prefix(original[24..322], page[24..322]) { return .Refused }
     }
+    if peers is .Some(saved) && !replace_peers(mut page[24..322], saved) { return .Invalid }
     if !patch(mut page[24..322], changes) { return .Invalid }
     // Even an identical payload must supersede a newer, marginal commit.
     if p.keep is .Committed(seq, _, _) && p.sequence == seq.wrapping_add(1)

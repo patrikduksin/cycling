@@ -59,22 +59,27 @@ priv fn envelope(p: [u8]) -> bool {
 
 pub fn wheel_size(mm: u64) -> bool { mm >= 1500 && mm <= 2400 }
 
+priv const SENSOR_SLOTS: u64 = 10
+priv const OPTIONS_LENGTH: u64 = 21
+
+priv fn sensor_at(index: u64) -> u64 { 6 + 5 * index }
+
 priv fn current(app: [u8]) -> bool {
-    if app.len() < 27 || app[0] != 16 || app[5] > 10 { return false }
+    if app.len() < 27 || app[0] != 16 || app[5].to_u64() > SENSOR_SLOTS { return false }
     let count = app[5].to_u64()
     let ftp = std.bytes.load_u16_le(app, 1)
     let lthr = std.bytes.load_u16_le(app, 3)
-    if app.len() != 27 + 5 * count || vana.workout.Profile.new(ftp, lthr).is_none() { return false }
+    if app.len() != sensor_at(count) + OPTIONS_LENGTH || vana.workout.Profile.new(ftp, lthr).is_none() { return false }
     for i in 0..count {
-        let at = 6 + 5 * i
+        let at = sensor_at(i)
         if app[at] == 0 || std.bytes.load_u16_le(app, at + 1) == 0
             || app[at + 3] == 0 || app[at + 4] >= app[5] { return false }
         for j in 0..i {
-            let prev = 6 + 5 * j
+            let prev = sensor_at(j)
             if app[at + 4] == app[prev + 4] || app[at..at + 4] == app[prev..prev + 4] { return false }
         }
     }
-    let o = app[6 + 5 * count..app.len()]
+    let o = app[sensor_at(count)..app.len()]
     let mm = std.bytes.load_u16_le(o, 14)
     o[0] <= 3 && (o[1] <= 100 || o[1] == 255) && o[11] <= 1
         && (mm == 0 || wheel_size(mm.to_u64())) && o[16] <= 1
@@ -101,13 +106,13 @@ priv fn decode(p: [u8]) -> Settings {
     let app = p[202..202 + p[201].to_u64()]
     result.status = .ForeignApp
     if !current(app) { return result }
-    let o = app[app.len() - 21..app.len()]
+    let o = app[app.len() - OPTIONS_LENGTH..app.len()]
     let .Some(zone) = vana.clock.Zone.decode(o[12], o[13]) else { return result }
     result.status = .Current
     result.ftp_watts = std.bytes.load_u16_le(app, 1)
     result.lthr_bpm = std.bytes.load_u16_le(app, 3)
     for i in 0..app[5].to_u64() {
-        let at = 6 + 5 * i
+        let at = sensor_at(i)
         result.saved.remember(app[at + 4], .{
             device_type: app[at], number: std.bytes.load_u16_le(app, at + 1), transmission: app[at + 3],
         })

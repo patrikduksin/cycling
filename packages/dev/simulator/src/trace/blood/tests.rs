@@ -269,7 +269,8 @@ fn coverage_counts_gaps_without_copying_private_text() {
     assert_eq!(run.script, "10 TICK\n20 TICK\n20 SHOW\n");
     assert_eq!(run.coverage.lost_blocks, 2);
     assert_eq!(run.coverage.lost_bytes, 42);
-    assert_eq!(run.coverage.unsupported.len(), 5);
+    assert_eq!(run.coverage.unsupported.len(), 4);
+    assert_eq!(run.coverage.oversized_records, 1);
     assert!(
         !serde_json::to_string(&(run.checks, run.coverage))
             .unwrap()

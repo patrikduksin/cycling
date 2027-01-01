@@ -48,6 +48,11 @@ fn an_empty_comparison_a_lost_block_and_a_wrong_recording_each_fail() {
         bytes: 42,
     };
     assert!(!compare(&[pass, lost, Event::RideState("ready")]).matched());
+    let omitted = Event::TooLarge {
+        capability: 1,
+        operation: 2,
+    };
+    assert!(!compare(&[pass, omitted, Event::RideState("ready")]).matched());
     let wrong = compare(&[pass, Event::RideState("recording")]);
     assert!(!wrong.matched());
     assert_eq!(

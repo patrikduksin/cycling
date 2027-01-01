@@ -41,6 +41,7 @@ impl Comparison {
     pub fn matched(&self) -> bool {
         !self.compared.is_empty()
             && self.differences.is_empty()
+            && self.coverage.oversized_records == 0
             && self.coverage.lost_blocks == 0
             && self.coverage.lost_bytes == 0
             && self.coverage.input_lost == 0
@@ -129,8 +130,8 @@ impl fmt::Display for Comparison {
         writeln!(out, "Outside the comparison {:?}", c.unsupported)?;
         writeln!(
             out,
-            "Lost {} blocks, {} bytes, {} inputs",
-            c.lost_blocks, c.lost_bytes, c.input_lost
+            "Lost {} blocks, {} bytes, {} inputs, {} oversized records",
+            c.lost_blocks, c.lost_bytes, c.input_lost, c.oversized_records
         )?;
         writeln!(
             out,

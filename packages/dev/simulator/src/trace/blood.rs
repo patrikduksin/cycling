@@ -40,6 +40,7 @@ pub struct Coverage {
     pub inputs: BTreeMap<&'static str, usize>,
     /// Keys come only from the compiled method tables or fixed labels.
     pub unsupported: BTreeMap<String, usize>,
+    pub oversized_records: u64,
     pub lost_blocks: u64,
     pub lost_bytes: u64,
     /// Highest cumulative input queue loss reported by the companion.
@@ -116,7 +117,7 @@ pub fn translate(bytes: &[u8]) -> Result<Replay, String> {
                 };
                 *run.replay.coverage.unsupported.entry(name).or_default() += usize::from(count);
             }
-            Event::TooLarge { .. } => run.replay.coverage.skip("oversized record"),
+            Event::TooLarge { .. } => run.replay.coverage.oversized_records += 1,
             Event::Command(_) => run.replay.coverage.skip("command"),
             Event::Synthetic(_) => run.replay.coverage.skip("synthetic input"),
             Event::Forget(_) => run.replay.coverage.skip("external media change"),

@@ -1,0 +1,81 @@
+namespace vana.terrain
+
+priv const MAP_TILES: u64 = 16
+
+/// Latitude and longitude in E7. Keep the arithmetic wide across the date line.
+@derive(Copy)
+priv struct Bounds { priv south: i64, priv west: i64, priv north: i64, priv east: i64 }
+
+priv fn contains_view(b: Bounds, other: Bounds) -> bool {
+    b.south <= other.south && b.west <= other.west && b.north >= other.north && b.east >= other.east
+}
+
+priv fn cross(a: (i32, i32), b: (i32, i32), lat: i64, lon: i64) -> i64 {
+    (b.0.to_i64() - a.0.to_i64()) * (lon - a.1.to_i64())
+        - (b.1.to_i64() - a.1.to_i64()) * (lat - a.0.to_i64())
+}
+
+/// The bounding rows and columns already test the tile axes. On each view
+/// axis it suffices to test the tile corner furthest inside that edge.
+priv fn touches(corners: [(i32, i32); 4], south: i64, west: i64, side: i64, positive: bool) -> bool {
+    for i in 0..4 {
+        let a = corners[i]
+        let b = corners[(i + 1) % 4]
+        let lat = if (a.1 > b.1) == positive { south + side } else { south }
+        let lon = if (a.0 < b.0) == positive { west + side } else { west }
+        let d = cross(a, b, lat, lon)
+        if (positive && d < 0) || (!positive && d > 0) { return false }
+    }
+    true
+}
+
+priv fn tiles_under(h: Header, corners: [(i32, i32); 4], mut keys: [TileKey; 16]) -> Option<(Bounds, u64)> {
+    let b = Bounds { south: std.i64.MAX, west: std.i64.MAX, north: std.i64.MIN, east: std.i64.MIN }
+    for (lat, lon) in corners {
+        b.south = std.num.min(b.south, lat.to_i64())
+        b.west = std.num.min(b.west, lon.to_i64())
+        b.north = std.num.max(b.north, lat.to_i64())
+        b.east = std.num.max(b.east, lon.to_i64())
+    }
+    let south = h.south.to_i64() * 10
+    let west = h.west.to_i64() * 10
+    let side = h.tile.to_i64() * 10
+    if side == 0 || b.south < south || b.west < west { return .None }
+    let first = (b.south - south) / side
+    let last = (b.north - south) / side
+    let left = (b.west - west) / side
+    let right = (b.east - west) / side
+    // Bound the search and both factors of every cross product, even for
+    // malformed views and the largest supported grid spacing.
+    if last >= h.rows.to_i64() || right >= h.cols.to_i64()
+        || last - first >= MAP_TILES.to_i64() || right - left >= MAP_TILES.to_i64() { return .None }
+    let turn = cross(corners[0], corners[1], corners[2].0.to_i64(), corners[2].1.to_i64())
+    if turn == 0 { return .None }
+    let count: u64 = 0
+    let distances: [i64; 16] = [0; 16]
+    for row in first..last + 1 {
+        for col in left..right + 1 {
+            let lat = south + row * side
+            let lon = west + col * side
+            if !touches(corners, lat, lon, side, turn > 0) { continue }
+            // Nearest tiles first, so an overscan tile cannot crowd out the centre.
+            let dy = 2 * lat + side - b.south - b.north
+            let dx = 2 * lon + side - b.west - b.east
+            let distance = dx * dx + dy * dy
+            let at = count
+            while at > 0 && distances[at - 1] > distance {
+                if at < MAP_TILES {
+                    distances[at] = distances[at - 1]
+                    keys[at] = keys[at - 1]
+                }
+                at -= 1
+            }
+            if at < MAP_TILES {
+                distances[at] = distance
+                keys[at] = TileKey { row: row.to_u16(), col: col.to_u16() }
+                if count < MAP_TILES { count += 1 }
+            }
+        }
+    }
+    .Some((b, count))
+}

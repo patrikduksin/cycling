@@ -1,0 +1,87 @@
+namespace vana.terrain
+
+@derive(Copy, Eq, Hash)
+priv enum MapEvent { Poll, Fault, Move, Lost, Outside }
+
+@derive(Copy, Eq, Hash)
+priv struct MapTrace {
+    priv steps: [MapEvent; 4] = [.Poll; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct MapModel { priv skip_loss: bool = false }
+
+impl verify.Model<MapTrace, MapEvent> for MapModel {
+    fn init(_m: Self, mut out: Vec<MapTrace>) { out.push(.{}) }
+
+    fn actions(_m: Self, s: MapTrace, mut out: Vec<MapEvent>) {
+        if s.count == s.steps.len() { return }
+        for event in [MapEvent.Poll, .Fault, .Move, .Lost, .Outside] { out.push(event) }
+    }
+
+    fn step(_m: Self, s: MapTrace, event: MapEvent) -> Option<MapTrace> {
+        let next = s
+        next.steps[s.count] = event
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: MapTrace, mut broken: Vec<verify.FailureId>) {
+        let (h, bytes) = streets_pack(SERVICE)
+        provide { CacheImage(bytes) } {
+            if !map_agrees(h, s, m.skip_loss) {
+                broken.push(verify.FailureId.invariant("map", .Custom("stale streets or delayed forecast")))
+            }
+        }
+    }
+}
+
+/// Interrupt a side tile while the matched junction stays resident. Run the
+/// same fixes through a second engine with no map and compare every pass.
+priv fn map_agrees(h: Header, s: MapTrace, skip_loss: bool) -> bool needs { Source, CacheReads } {
+    let e = Engine.new(h, 16384)
+    let reference = Engine.new(h, 16384)
+    let roads = Roads.new()
+    let corners = rectangle(SIDE.0, SIDE.1 + 80000, SIDE.0 + 60000, SIDE.1 + 260000)
+    e.fix(position(h, 3000, 1300), 0)
+    reference.fix(position(h, 3000, 1300), 0)
+    roads.request(mut e, SIDE, 0.01, corners, false)
+    if settle(mut reference) != .Idle || settle(mut e) != .Idle { return false }
+    if !roads.refresh(mut e) || roads.segments().len() != 4 { return false }
+    if map_pass(mut e, mut roads) { return false }
+    let here = true
+    for i in 0..s.count {
+        let event = s.steps[i]
+        match event {
+            .Poll => {},
+            .Fault => CacheReads.stall(),
+            .Move | .Outside => {
+                here = event == .Move
+                let p = if here { position(h, 3000, 1500 + i.to_u16() * 200) } else { Point { lat: 0, lon: 0 } }
+                e.fix(p, (i + 1) * 2000)
+                reference.fix(p, (i + 1) * 2000)
+                if here { roads.request(mut e, SIDE, 0.01, corners, false) }
+            },
+            .Lost => { here = false; e.lost(); reference.lost() },
+        }
+        let status = one_step(mut reference)
+        let before = CacheReads.count()
+        let _ = one_step(mut e)
+        if !(skip_loss && !here) { let _ = roads.refresh(mut e) }
+        if (!here || status != .Idle) && CacheReads.count() != before { return false }
+        if !here && !roads.segments().is_empty() { return false }
+        if e.generation() != reference.generation() || e.published().is_some() != reference.published().is_some()
+            || e.heights() != reference.heights() || e.behind() != reference.behind() { return false }
+    }
+    true
+}
+
+test "background reads yield to forecasts and stop when the rider leaves the map" {
+    let graph = verify.spec<MapModel, MapTrace, MapEvent>(MapModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 781
+    let broken = verify.spec<MapModel, MapTrace, MapEvent>(MapModel { skip_loss: true }).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = broken.verdict
+    assert steps.len() == 1
+}

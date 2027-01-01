@@ -1,0 +1,143 @@
+namespace vana.terrain
+
+priv fn rectangle(s: i32, w: i32, n: i32, e: i32) -> [(i32, i32); 4] {
+    [(s, w), (n, w), (n, e), (s, e)]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn map_pass(mut e: Engine, mut roads: Roads) -> bool needs { Source, CacheReads } {
+    let _ = one_step(mut e)
+    let before = CacheReads.count()
+    let changed = roads.refresh(mut e)
+    assert CacheReads.count() == before
+    changed
+}
+
+/// The junction in KEY and a separate road in the tile immediately west.
+priv const SIDE: (i32, i32) = (-333906250, -704687500)
+
+priv fn streets_pack(class: u8, vertices: u16 = 1) -> (Header, Vec<u8>) {
+    let (h, bytes) = junction_pack()
+    let base = bytes.len()
+    let length = 68 + vertices.to_u64() * 6
+    bytes.resize_u8(base + length, 0)
+    h.total = bytes.len().to_u32()
+    h.tiles = 2
+    let assert .Some(entry) = h.entry(TileKey { row: 1, col: 1 })
+    std.bytes.store_u32_le_slice(mut bytes, entry, base.to_u32())
+    std.bytes.store_u32_le_slice(mut bytes, entry + 4, length.to_u32())
+    let b = bytes.slice_mut(base, base + length)
+    let _ = std.slice.copy_bytes(mut b[..68], ROAD[..68])
+    b[6] = 1
+    std.bytes.store_u32_le_slice(mut b, 12, vertices.to_u32())
+    std.bytes.store_u16_le_slice(mut b, 60, vertices)
+    b[62] = class
+    for i in 0..vertices.to_u64() {
+        let _ = std.slice.copy_bytes(mut b[68 + i * 6..74 + i * 6], ROAD[68..])
+        std.bytes.store_u16_le_slice(mut b, 68 + i * 6, 7000 + i.to_u16())
+    }
+    std.bytes.store_u32_le_slice(mut b, 24, 0)
+    let crc = std.hash.crc32(b)
+    std.bytes.store_u32_le_slice(mut b, 24, crc)
+    (h, move bytes)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn want_side(mut roads: Roads, mut e: Engine, town: bool = false) {
+    roads.request(mut e, SIDE, 0.01, rectangle(SIDE.0, SIDE.1, SIDE.0 + 50000, SIDE.1 + 156249), town)
+}
+
+test "streets follow the complete shape and town keeps residential streets and cycleways" {
+    for class in [0u8, TRUNK, PRIMARY, SECONDARY, TERTIARY, UNCLASSIFIED, RESIDENTIAL, SERVICE, TRACK, CYCLEWAY, PATH, 255] {
+        let (h, bytes) = streets_pack(class)
+        let e = Engine.new(h, 16384)
+        let roads = Roads.new()
+        provide { CacheImage(bytes) } {
+            e.fix(position(h, 3000, 1300), 0)
+            want_side(mut roads, mut e)
+            for _ in 0..12 { let _ = map_pass(mut e, mut roads) }
+            let lines = roads.segments()
+            assert lines.len() == 2 && lines[0].major == (class >= 1 && class <= 3)
+            assert lines[0].a == (0.0, 0.11119508) && lines[0].b == lines[1].a
+            assert lines[0].b == (700.0, 11.119508) && lines[1].b.0 == 1562.5
+            let before = CacheReads.count()
+            want_side(mut roads, mut e)
+            assert !map_pass(mut e, mut roads)
+            want_side(mut roads, mut e, true)
+            assert map_pass(mut e, mut roads)
+            let keep = (class >= 1 && class <= 6) || class == 9
+            assert roads.segments().len() == (if keep { 2 } else { 0 })
+            assert CacheReads.count() == before
+        }
+    }
+}
+
+test "a rotated view excludes the corners of its bounding box and rejects partial pack coverage" {
+    let h = GRID
+    h.rows = 3
+    h.cols = 3
+    h.tile = 100
+    let diamond: [(i32, i32); 4] = [(800, 1500), (1500, 800), (2200, 1500), (1500, 2200)]
+    let keys: [TileKey; 16] = [KEY; 16]
+    for corners in [diamond, [diamond[3], diamond[2], diamond[1], diamond[0]]] {
+        let assert .Some((_, count)) = tiles_under(h, corners, mut keys)
+        assert count == 5 && keys[0] == TileKey { row: 1, col: 1 }
+        for key in keys[..count] { assert key.row == 1 || key.col == 1 }
+    }
+    assert tiles_under(h, rectangle(-1, 200, 1500, 2000), mut keys).is_none()
+    assert tiles_under(h, rectangle(0, 0, 3000, 2000), mut keys).is_none()
+    assert tiles_under(h, rectangle(std.i32.MIN, 0, std.i32.MAX, 1), mut keys).is_none()
+}
+
+test "later major roads displace detail in a full view and drawing survives tile eviction" {
+    let (h, bytes) = streets_pack(RESIDENTIAL, 2300)
+    let e = Engine.new(h, 2 * 8192)
+    let roads = Roads.new()
+    provide { CacheImage(bytes) } {
+        e.fix(position(h, 3000, 1300), 0)
+        roads.request(mut e, SIDE, 0.01, rectangle(SIDE.0, SIDE.1, SIDE.0 + 60000, SIDE.1 + 220000), false)
+        for _ in 0..25 { let _ = map_pass(mut e, mut roads) }
+        let lines = roads.segments()
+        assert lines.len() == 2048 && e.loads() == 3
+        let major: u64 = 0
+        for line in lines { if line.major { major += 1 } }
+        assert major == 4 && lines[2043].a.0 > 900.0
+        assert e.published().is_some() && e.generation() == 1
+        e.lost()
+        assert map_pass(mut e, mut roads) && roads.segments().is_empty()
+        assert !map_pass(mut e, mut roads)
+    }
+}
+
+test "a failed or cancelled background chunk cannot publish partial streets or retire the pack" {
+    let (h, bytes) = streets_pack(CYCLEWAY, 340)
+    let e = Engine.new(h, 16384)
+    let roads = Roads.new()
+    provide { CacheImage(bytes) } {
+        e.fix(position(h, 3000, 1300), 0)
+        assert settle(mut e) == .Idle && e.published().is_some()
+        let before = CacheReads.count()
+        for attempt in 0..10 {
+            want_side(mut roads, mut e, attempt % 2 == 0)
+            for _ in 0..3 { assert !map_pass(mut e, mut roads) }
+            assert CacheReads.last().1 == 2048
+            CacheReads.stall()
+            assert !map_pass(mut e, mut roads)
+            assert CacheReads.last().1 == 60
+            assert one_step(mut e) == .Idle && !roads.refresh(mut e)
+            assert roads.segments().is_empty() && e.generation() == 1
+        }
+        assert CacheReads.count() == before + 30 && e.loads() == 1 && e.published().is_some()
+        want_side(mut roads, mut e, true)
+        for _ in 0..3 { assert !map_pass(mut e, mut roads) }
+        let calls = CacheReads.count()
+        roads.request(mut e, SIDE, 0.01, rectangle(SIDE.0, SIDE.1, 0, 0), true)
+        for _ in 0..3 { assert !map_pass(mut e, mut roads) }
+        assert CacheReads.count() == calls && roads.segments().is_empty()
+        want_side(mut roads, mut e)
+        for _ in 0..6 { let _ = map_pass(mut e, mut roads) }
+        assert roads.segments().len() == 341 && e.loads() == 2
+        e.fix(position(h, 3000, 1700), 4000)
+        assert settle(mut e) == .Idle && e.generation() == 2
+    }
+}

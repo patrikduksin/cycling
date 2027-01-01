@@ -1,0 +1,35 @@
+namespace vana.course
+
+test "map turns share the route placement and follow the current leg" {
+    let course = Course.demo()
+    let place = course.place((9000, -9000), 0.005)
+    assert course.map_marker(place, 10000).is_none()
+    course.step(0, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
+    let assert .Some(.Turn { before, at, after }) = course.map_marker(place, 10000)
+    let assert .Some(vertex) = course.vertex(place, 1)
+    assert (at.0 - vertex.0).abs() < 1.0 && (at.1 - vertex.1).abs() < 1.0
+    assert before.1 < at.1 - 9.0 && after.0 > at.0 + 8.0
+    course.step(1000, .Some(.{ lat_e7: 18000, lon_e7: 9000 }))
+    let assert .Some(.Turn { before: west, at: left, after: north }) = course.map_marker(place, 10000)
+    assert west.0 < left.0 && north.1 > left.1
+    course.step(2000, .Some(.{ lat_e7: 27000, lon_e7: 27000 }))
+    assert course.map_marker(place, 10000).is_none()
+}
+
+test "the map keeps the missed corner through GPS loss and clears it on a forward rejoin" {
+    let course = Course.demo()
+    let place = course.place((0, 0), M_PER_E7)
+    course.step(0, .Some(.{ lat_e7: 15000, lon_e7: 0 }))
+    let assert .Some(.Turn { at, .. }) = course.map_marker(place, 10000)
+    course.step(1000, .Some(.{ lat_e7: 15000, lon_e7: -6000 }))
+    course.step(6000, .Some(.{ lat_e7: 11000, lon_e7: -6000 }))
+    let assert .Some(.Junction(back)) = course.map_marker(place, 10000)
+    assert back == at
+    course.step(7000, .None)
+    assert course.map_marker(place, 10000).is_none()
+    course.step(8000, .Some(.{ lat_e7: 13000, lon_e7: -6000 }))
+    let assert .Some(.Junction(still)) = course.map_marker(place, 10000)
+    assert still == at
+    course.step(9000, .Some(.{ lat_e7: 16000, lon_e7: 0 }))
+    assert course.map_marker(place, 10000) is .Some(.Turn { .. })
+}

@@ -1,0 +1,25 @@
+namespace vana.course
+
+/// Metres from the ride origin, in the same frame as Course.vertex.
+@derive(Copy)
+pub enum MapMarker {
+    Turn { before: (f32, f32), at: (f32, f32), after: (f32, f32) },
+    Junction((f32, f32)),
+}
+
+priv fn Placement.spot(place: Placement, spot: Spot) -> (f32, f32) {
+    (place.east + spot.at.x * place.scale, place.north + spot.at.y)
+}
+
+/// Sample both legs of the bend at the map's current scale.
+@budget(max_heap_allocs: 0)
+pub fn Course.map_marker(course: Course, place: Placement, arm_mm: u32) -> Option<MapMarker> {
+    let d = course.directions.view()
+    if !matcher_following(d.matcher) { return .None }
+    let guide = nav_guidance(d.nav, d.turns.list, course.last_ms, course.line)?
+    if guide.junction is .Some(junction) { return .Some(.Junction(place.spot(junction))) }
+    let (corner, _) = guide.turn?
+    let before = nav_spot(course.line, corner.along_mm.saturating_sub(arm_mm))
+    let after = nav_spot(course.line, corner.along_mm.saturating_add(arm_mm.saturating_mul(2)))
+    .Some(.Turn { before: place.spot(before), at: place.spot(corner), after: place.spot(after) })
+}

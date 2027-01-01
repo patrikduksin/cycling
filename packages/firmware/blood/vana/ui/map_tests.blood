@@ -124,3 +124,45 @@ test "without a previous view GPS loss still shows wheel speed and storage fault
     let (empty, _) = capture_map(s, frame, .None)
     assert lost == empty
 }
+
+test "the map rotates the turn with the road and keeps it clear of the radar" {
+    let course = vana.course.Course.demo()
+    course.observe(0, .Some(.{ taken_ms: 0, position: .{ lat_e7: 9000, lon_e7: 0 } }), false, true)
+    let place = course.place((9000, 0), 0.011119508)
+    let pose = map_pose(.Some(1024))
+    pose.east = 0.0
+    pose.north = 0.0
+    let camera = Projection.new(Zoom.new(), pose, RADAR_WIDTH)
+    let map = riding_map()
+    map.rider = camera.rider()
+    map.marker = camera.marker(course, place)
+    let frame = MapFrame.new()
+    for light in [false, true] {
+        let s = sample_recording(.Ready, false, light)
+        s.radar = .Some(radar_threats())
+        s.sign = .Turn(.Right, vana.course.Distance.from_mm(100000))
+        let (p, labels) = capture_map(s, frame, .Some(map))
+        assert has_text(labels, "TURN RIGHT") && has_text(labels, "TO START")
+        let theme = theme_for(light)
+        assert p[222 * 240 + 76] == theme.on_tone && p[203 * 240 + 68] == theme.on_tone
+        assert p[52 * 240 + 12] == theme.bad
+    }
+    pose.east = 1000.0
+    let far = Projection.new(Zoom.new(), pose, RADAR_WIDTH)
+    assert far.marker(course, place) is .None
+}
+
+test "a junction behind the rider stays visible beside the return guide" {
+    let frame = MapFrame.new()
+    let map = riding_map()
+    map.marker = .Junction { towards: (120, 268), visible: true }
+    let s = sample_recording(.Ready, false, false)
+    s.sign = .OffCourse(vana.course.Distance.from_mm(70000))
+    let (p, labels) = capture_map(s, frame, .Some(map))
+    for label in ["OFF COURSE", "TO START", "TRAIL", "N"] { assert has_text(labels, label) }
+    assert p[268 * 240 + 120] == DARK.on_tone && p[268 * 240 + 128] == DARK.warn
+    assert p[247 * 240 + 120] == DARK.warn
+    map.marker = .Junction { towards: (120, 287), visible: false }
+    let (edge, _) = capture_map(s, frame, .Some(map))
+    assert edge[247 * 240 + 120] == DARK.warn && edge[287 * 240 + 120] != DARK.on_tone
+}

@@ -1,0 +1,82 @@
+namespace vana.ui
+
+@derive(Copy)
+pub enum MapMarker {
+    None,
+    Turn { stem: Segment, tip: (i16, i16) },
+    Junction { towards: (i16, i16), visible: bool },
+}
+
+pub fn Projection.marker(c: Projection, course: vana.course.Course, place: vana.course.Placement) -> MapMarker {
+    // Trace 12 pixels of the approach and 24 pixels past the corner.
+    let arm_mm = (12_000.0 / c.scale).to_u32()
+    let .Some(marker) = course.map_marker(place, arm_mm) else { return .None }
+    match marker {
+        .Turn { before, at, after } => {
+            if c.point(at).is_none() { return .None }
+            let .Some(stem) = c.clip(before, at) else { return .None }
+            let .Some(head) = c.clip(at, after) else { return .None }
+            .Turn { stem, tip: head.b }
+        },
+        .Junction(at) => {
+            let .Some(line) = c.clip((c.pose.east, c.pose.north), at) else { return .None }
+            .Junction { towards: line.b, visible: c.point(at).is_some() }
+        },
+    }
+}
+
+priv fn wings(band: Band, mut pixels: [u16], tip: (i32, i32), dx: f32, dy: f32,
+              size: f32, radius: i32, ink: u16) {
+    for side in [-1.0f32, 1.0] {
+        let x = tip.0 - (size * (dx + dy * side)).round().to_i32()
+        let y = tip.1 - (size * (dy - dx * side)).round().to_i32()
+        stroke(band, mut pixels, x, y, tip.0, tip.1, radius, ink)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn map_course(map: MapView, theme: Theme, band: Band, mut pixels: [u16]) {
+    match map.marker {
+        .None => {},
+        .Turn { stem, tip } => {
+            let (x, y) = (stem.b.0.to_i32(), stem.b.1.to_i32())
+            let (tx, ty) = (tip.0.to_i32(), tip.1.to_i32())
+            let sy = stem.a.1.to_i32()
+            if std.num.min(sy, std.num.min(y, ty)) - 16 >= band_end(band).to_i32()
+                || std.num.max(sy, std.num.max(y, ty)) + 16 < band.y.to_i32() { return }
+            let dx = (tx - x).to_f32()
+            let dy = (ty - y).to_f32()
+            let length = (dx * dx + dy * dy).sqrt()
+            if length < 1.0 { return }
+            for (r, ink) in [(4i32, theme.on_fill), (2, theme.on_tone)] {
+                stroke(band, mut pixels, stem.a.0.to_i32(), sy, x, y, r, ink)
+                stroke(band, mut pixels, x, y, tx, ty, r, ink)
+                wings(band, mut pixels, (tx, ty), dx / length, dy / length, 8.0, r, ink)
+            }
+        },
+        .Junction { towards, visible } => {
+            let (x, y) = (towards.0.to_i32(), towards.1.to_i32())
+            let (rx, ry) = map.rider
+            if std.num.min(ry, y) - 13 >= band_end(band).to_i32()
+                || std.num.max(ry, y) + 13 < band.y.to_i32() { return }
+            if visible {
+                fill_disc(band, mut pixels, 4 * x, 4 * y, 48, theme.bg)
+                fill_disc(band, mut pixels, 4 * x, 4 * y, 40, theme.warn)
+                fill_disc(band, mut pixels, 4 * x, 4 * y, 22, theme.on_fill)
+                fill_disc(band, mut pixels, 4 * x, 4 * y, 14, theme.on_tone)
+            }
+            let dx = (x - rx).to_f32()
+            let dy = (y - ry).to_f32()
+            let length = (dx * dx + dy * dy).sqrt()
+            let along = (length / 2.0 - 15.0).max(25.0)
+            let end = length - if visible { 14.0 } else { 2.0 }
+            for _ in 0..3 {
+                if along > end { break }
+                let tip = (rx + (along * dx / length).round().to_i32(),
+                           ry + (along * dy / length).round().to_i32())
+                wings(band, mut pixels, tip, dx / length, dy / length, 5.0, 2, theme.warn)
+                along += 15.0
+            }
+        },
+    }
+}

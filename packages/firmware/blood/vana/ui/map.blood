@@ -3,6 +3,7 @@ namespace vana.ui
 @derive(Copy)
 pub struct MapView {
     pub live: bool = true,
+    pub marker: MapMarker = .None,
     pub rider: (i32, i32),
     pub start: Option<(i32, i32)>,
     /// Scale width in pixels (up to 90) and the metres it represents.
@@ -33,14 +34,14 @@ pub fn paint_map(screen: Screen, frame: MapFrame, view: Option<MapView>,
             let ground = Band { y: top, rows: bottom - top }
             let offset = ((top - y) * WIDTH).to_u64()
             paint_ground(frame, left, screen.light, theme, ground, mut pixels[offset..])
-            if y < 70 { map_north(map.guide, theme, band, mut pixels) }
             if map.live {
                 map_markers(map, left, theme, ground, mut pixels[offset..])
-                if band_end(band) > 244 { map_return(map, left, theme, band, mut pixels) }
+                map_return(map, left, theme, band, mut pixels)
             } else if band_end(band) > 244 {
                 fill_rounded(band, mut pixels, left + 6, 244, 234, 283, 10, theme.bg)
                 draw_text_raw(band, mut pixels, .Label, left, 255, WIDTH - left, .Center, theme.warn, "GPS LOST")
             }
+            if y < 70 { map_north(map.guide, theme, band, mut pixels) }
         } else {
             draw_text_raw(band, mut pixels, .Heading, left, 136, WIDTH - left, .Center, theme.text, "GPS LOST")
             draw_text_raw(band, mut pixels, .Tag, left, 164, WIDTH - left, .Center, theme.sub, "WAITING FOR FIX")
@@ -89,13 +90,15 @@ priv fn map_markers(map: MapView, left: u32, theme: Theme, band: Band, mut pixel
         fill_disc(band, mut pixels, 4 * x, 4 * y, 27, theme.good)
         fill_disc(band, mut pixels, 4 * x, 4 * y, 11, theme.bg)
     }
+    map_course(map, theme, band, mut pixels)
     let (x, y) = map.rider
+    let ink = if map.marker is .Junction { .. } { theme.warn } else { theme.focus }
     fill_disc(band, mut pixels, 4 * x, 4 * y, 58, theme.on_fill)
     fill_disc(band, mut pixels, 4 * x, 4 * y, 50, theme.on_tone)
     if map.guide.heading.is_some() {
-        map_arrow(x, y, 0, false, theme.focus, band, mut pixels)
+        map_arrow(x, y, 0, false, ink, band, mut pixels)
     } else {
-        fill_disc(band, mut pixels, 4 * x, 4 * y, 32, theme.focus)
+        fill_disc(band, mut pixels, 4 * x, 4 * y, 32, ink)
     }
 }
 
@@ -132,22 +135,25 @@ priv fn map_north(guide: vana.ride.Guide, theme: Theme, band: Band, mut pixels: 
 }
 
 priv fn map_return(map: MapView, left: u32, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    // Keep the way back to the start clear of a missed junction behind the rider.
+    let top: u32 = if map.marker is .Junction { towards, .. } && towards.1 >= 232 { 110 } else { 244 }
+    if band_end(band) <= top || band.y >= top + 40 { return }
     let (direct, trail) = map.way_back
     let here = map.guide.at_start || direct == 0
     let cx = left + 26
-    fill_rounded(band, mut pixels, left + 6, 244, 234, 284, 10, theme.bg)
+    fill_rounded(band, mut pixels, left + 6, top, 234, top + 40, 10, theme.bg)
     if here {
-        draw_check_icon(band, mut pixels, cx, 264, theme.good)
+        draw_check_icon(band, mut pixels, cx, top + 20, theme.good)
     } else {
         let angle = map.guide.bearing.to_i32() - (map.guide.heading ?? 0).to_i32()
-        map_arrow(cx.to_i32(), 264, angle, false, theme.good, band, mut pixels)
+        map_arrow(cx.to_i32(), (top + 20).to_i32(), angle, false, theme.good, band, mut pixels)
     }
     let x = cx + 18
     let split = (x + 226) / 2
-    fill_rect(band, mut pixels, split, 251, split + 1, 277, theme.rule)
-    draw_text_raw(band, mut pixels, .Tag, x, 247, split - x, .Left, theme.sub,
+    fill_rect(band, mut pixels, split, top + 7, split + 1, top + 33, theme.rule)
+    draw_text_raw(band, mut pixels, .Tag, x, top + 3, split - x, .Left, theme.sub,
                   if here { "AT START" } else { "TO START" })
-    draw_fit_buf(band, mut pixels, .Label, .Tag, x, 262, split - x - 4, .Left, theme.text, range_text(direct))
-    draw_text_raw(band, mut pixels, .Tag, split, 247, 226 - split, .Right, theme.sub, "TRAIL")
-    draw_fit_buf(band, mut pixels, .Label, .Tag, split + 4, 262, 222 - split, .Right, theme.text, range_text(trail))
+    draw_fit_buf(band, mut pixels, .Label, .Tag, x, top + 18, split - x - 4, .Left, theme.text, range_text(direct))
+    draw_text_raw(band, mut pixels, .Tag, split, top + 3, 226 - split, .Right, theme.sub, "TRAIL")
+    draw_fit_buf(band, mut pixels, .Label, .Tag, split + 4, top + 18, 222 - split, .Right, theme.text, range_text(trail))
 }

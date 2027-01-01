@@ -1,52 +1,21 @@
 namespace vana.app
 
-@derive(Copy, Eq)
-priv enum WorkoutTransition {
-    None,
-    Started(vana.ui.WorkoutStepNotice),
-    Finished,
-}
-
-@derive(Copy, Eq)
-priv struct WorkoutUi {
-    page: Page,
-    notice: Option<vana.ui.Notice>,
-}
-
 @budget(max_heap_allocs: 0)
-priv fn workout_transition(steps_before: u16, training: vana.workout.Workout, active: bool) -> WorkoutTransition {
-    if !active || training.stats().steps_done <= steps_before { return .None }
-    if training.current() is .Some(played) {
-        return .Started(.{
+priv fn apply_workout_ui(mut app: App, steps_before: u16) {
+    if !workout_active(app) || app.training.stats().steps_done <= steps_before { return }
+    let notice: vana.ui.Notice = if app.training.current() is .Some(played) {
+        .WorkoutStep(.{
             intensity: played.step.intensity,
             repetition: played.repetition,
             repeats: played.of,
             length: played.step.length,
         })
+    } else {
+        if app.page == .Workout { app.page = .Main }
+        .WorkoutDone
     }
-    .Finished
-}
-
-@budget(max_heap_allocs: 0)
-priv fn step_workout_ui(page: Page, phase: vana.ride.Phase, transition: WorkoutTransition) -> WorkoutUi {
-    let show = phase == .Recording || phase == .Paused || phase == .AutoPaused
-    match transition {
-        .None => .{ page, notice: .None },
-        .Started(step) => .{ page, notice: if show { .Some(.WorkoutStep(step)) } else { .None } },
-        .Finished => .{
-            page: if page == .Workout { .Main } else { page },
-            notice: if show { .Some(.WorkoutDone) } else { .None },
-        },
-    }
-}
-
-@budget(max_heap_allocs: 0)
-priv fn apply_workout_ui(mut app: App, steps_before: u16) {
-    let active = app.training.loaded() && !skips_today(app)
-    let transition = workout_transition(steps_before, app.training, active)
-    let next = step_workout_ui(app.page, app.summary().phase, transition)
-    app.page = next.page
-    if next.notice is .Some(notice) {
+    let phase = app.summary().phase
+    if phase == .Recording || phase == .Paused || phase == .AutoPaused {
         app.controls.feedback = .Some((app.last_ms, notice))
     }
 }

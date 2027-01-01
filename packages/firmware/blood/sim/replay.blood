@@ -190,10 +190,7 @@ priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
         if result == .Saved { m.source = .Current }
         m.saved = .Some(result)
     }
-    if app.frame_due(now) {
-        app.frame_drawn(now)
-        m.frames += 1
-    }
+    draw_frame(mut m, mut app, now)
 }
 
 priv fn ticks(mut app: vana.app.App, mut m: Machine, mut now: u64, through: u64, injected: bool)

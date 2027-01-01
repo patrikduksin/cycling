@@ -16,23 +16,6 @@ priv fn load_short_workout(mut app: App) {
     let assert .Ok(_) = try app.load_workout(bytes[..n])
 }
 
-priv layer FailAfterOneSlot(mem: std.sync.Shared<std.sync.Mutex<Vec<u8>>>): Slots {
-    fn capacity() -> u32 { 64 }
-    fn read(index: u32, mut slot: [u8]) fails { MediaError } {
-        std.sync.Shared.with_mutex<Vec<u8>, ()>(mem, { buf =>
-            let base = index.to_u64() * 256
-            for i in 0..slot.len() { slot[i] = buf[base + i] }
-        })
-    }
-    fn program(index: u32, offset: u32, bytes: [u8]) fails { MediaError } {
-        if index >= 1 { fail .Write }
-        std.sync.Shared.with_mutex<Vec<u8>, ()>(mem, { mut buf =>
-            let base = index.to_u64() * 256 + offset.to_u64()
-            for i in 0..bytes.len() { buf[base + i] = buf[base + i] & bytes[i] }
-        })
-    }
-}
-
 test "timed, distance, ramp and early-skip transitions show temporary cues and return only from Workout" {
     provide { Ram(128), Storage.Ram } {
         let app = App.empty()
@@ -230,8 +213,7 @@ test "SAVER mode redraws immediately on step change, WORKOUT DONE page return an
 }
 
 test "failed journal write never mutates workout, emits cues or leaves Workout" {
-    let mem = std.sync.Shared.new_mutex<Vec<u8>>(Vec.filled<u8>(64 * 256, 255))
-    provide { FailAfterOneSlot(mem), Storage.Ram } {
+    provide { Limited(1, 16) } {
         let app = App.empty()
         let bytes: [u8; 475] = [0; 475]
         let assert .Ok(plan) = try vana.workout.Plan.build("ONE", [
@@ -246,10 +228,6 @@ test "failed journal write never mutates workout, emits cues or leaves Workout" 
         assert app.page() == .Workout
         assert app.training().position == 0 && app.training().steps_done == 0
         assert app.notice().is_none()
-    }
-    match std.sync.Shared.try_unwrap_mutex<Vec<u8>>(move mem) {
-        .Ok(_) => {},
-        .Err(rem) => std.sync.Shared.release_mutex<Vec<u8>>(move rem),
     }
 }
 

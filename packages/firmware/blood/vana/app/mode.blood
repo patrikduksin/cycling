@@ -136,17 +136,21 @@ priv fn displayed_metrics(app: App, readout: Readout) -> vana.climb.Metrics {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn local_minute(app: App) -> Option<u16> {
-    let phase = app.summary().phase
-    let utc: Option<u64> = if phase == .Home {
-        app.utc(app.last_ms)
-    } else if phase == .Done {
-        let (_, start) = app.journal.writer.identity()
-        start
-    } else {
-        .None
+priv fn displayed_local(app: App, phase: vana.ride.Phase) -> Option<vana.clock.Local> {
+    let utc: Option<u64> = match phase {
+        .Home => app.utc(app.last_ms),
+        .Done => {
+            let (_, start) = app.journal.writer.identity()
+            start
+        },
+        _ => .None,
     }
-    let clock = app.zone.local(utc?)?
+    app.zone.local(utc?)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn local_minute(app: App, phase: vana.ride.Phase) -> Option<u16> {
+    let clock = displayed_local(app, phase)?
     .Some(clock.hour.to_u16() * 60 + clock.minute.to_u16())
 }
 
@@ -179,9 +183,9 @@ priv fn frame_trigger(app: App, now: u64) -> FrameTrigger {
         sign: if ride.phase == .Recording { app.course.announcement(app.last_ms) } else { .None },
         countdown: app.training.countdown(),
         radar: if ride.phase == .Recording { app.traffic() } else { .None },
-        local_minute: local_minute(app),
+        local_minute: local_minute(app, ride.phase),
         course_loaded: app.course.loaded(),
-        workout_loaded: app.training.loaded() && !skips_today(app),
+        workout_loaded: workout_active(app),
         workout_steps: app.training.stats().steps_done,
         on_card: app.on_card(),
         on_internal: app.on_internal(),

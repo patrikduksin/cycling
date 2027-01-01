@@ -26,6 +26,11 @@ priv fn skips_today(app: App) -> bool {
     app.choice == .Some(.JustRide) && app.summary().phase != .Home
 }
 
+@budget(max_heap_allocs: 0)
+priv fn workout_active(app: App) -> bool {
+    app.training.loaded() && !skips_today(app)
+}
+
 priv fn page_input(mut app: App, gesture: Gesture, phase: vana.ride.Phase) -> vana.ride.Action {
     let direction = match gesture {
         .Swipe(direction) => direction,
@@ -60,7 +65,7 @@ priv fn turn_page(mut app: App, phase: vana.ride.Phase, direction: Direction) {
             .Climb => phase != .Home,
             .Course => app.course.loaded(),
             .Map => phase != .Home && has_trail(app),
-            .Workout => app.training.loaded() && !skips_today(app),
+            .Workout => workout_active(app),
         }
         if !available { continue }
         if first.is_none() { first = .Some(page) }
@@ -156,7 +161,7 @@ priv fn follow(mut app: App, mark: Option<vana.ride.Mark>, gesture: Gesture) {
         let mode: vana.course.FollowMode = if app.startup().is_none() { .Preview } else { .Ride }
         app.course.observe(app.last_ms, fix, mode, app.summary().phase != .Recording)
     }
-    if !app.training.loaded() || skips_today(app) { return }
+    if !workout_active(app) { return }
     let summary = app.summary()
     app.training.control(summary.phase, mark)
     if gesture is .Extend(step) && summary.phase == .Recording && app.training.stats().steps_done == step {

@@ -14,12 +14,7 @@ pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
 priv fn screen_with(app: App, readout: Readout, storage: vana.ui.Storage) -> vana.ui.Screen {
     let ride = readout.ride
     let battery = app.battery_status(app.last_ms)
-    let local: Option<vana.clock.Local> = .None
-    if ride.phase == .Home && app.utc(app.last_ms) is .Some(utc) { local = app.zone.local(utc) }
-    if ride.phase == .Done {
-        let (_, start) = app.journal.writer.identity()
-        if start is .Some(utc) { local = app.zone.local(utc) }
-    }
+    let local = displayed_local(app, ride.phase)
     let today: Option<vana.ui.Today> = .None
     if ride.phase == .Home && app.page == .Main && app.choice is .Some(focus) {
         let plan = app.training()
@@ -53,8 +48,7 @@ priv fn screen_with(app: App, readout: Readout, storage: vana.ui.Storage) -> van
         sign: if ride.phase == .Recording {
             app.course.announcement(app.last_ms)
         } else { .None },
-        extra_pages: ride.phase == .Recording || inspecting(app) || app.course.loaded()
-            || (app.training.loaded() && !skips_today(app)),
+        extra_pages: ride.phase == .Recording || inspecting(app) || app.course.loaded() || workout_active(app),
         light: app.light(),
     }
 }

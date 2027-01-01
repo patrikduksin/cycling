@@ -46,11 +46,15 @@ priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
         m.link.enable_ride_sensors()
     }
     let _ = pump(mut m, mut app, now)
+    draw_frame(mut m, mut app, now)
+    m
+}
+
+priv fn draw_frame(mut m: Machine, mut app: vana.app.App, now: u64) {
     if app.frame_due(now) {
         app.frame_drawn(now)
         m.frames += 1
     }
-    m
 }
 
 priv fn pump(mut m: Machine, mut app: vana.app.App, now: u64) -> bool {

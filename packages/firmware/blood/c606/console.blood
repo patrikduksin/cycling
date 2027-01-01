@@ -304,7 +304,6 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
             || text.starts_with("SOUND ") || text.starts_with("OPTION ") || text.starts_with("PROFILE ") => setting(mut device, now, text),
         "ACTIVITY" => {
             let _ = device.app.input(now, .Wake)
-            device.app.request_redraw()
             .{ data: "awake" }
         },
         _ if std.text.starts_with(text, "EXPORT ") => export(device.app, text),

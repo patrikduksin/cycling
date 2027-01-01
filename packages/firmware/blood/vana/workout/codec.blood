@@ -4,7 +4,7 @@ pub const CODEC_VERSION: u8 = 2
 pub const ENCODED_MAX: u64 = 475
 priv const STEP_FIXED: u64 = 15
 
-@derive(Copy, Eq, Hash, Show)
+@derive(Copy, Eq, Hash, Show, std.Json)
 pub enum DecodeError { Magic, Version, Length, Checksum, Field, Invalid(Invalid) }
 
 priv fn small_u8(v: u16) -> u8 fails { DecodeError } {

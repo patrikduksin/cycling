@@ -21,7 +21,7 @@ priv fn ant_cadence(ant: Ant, now: u64) -> Option<u16> {
     .Some(recent(ant.meter, now)? * 10)
 }
 
-priv fn invalidate(mut app: App, mut link: vana.companion.Link) {
+pub fn App.reconcile(mut app: App, mut link: vana.companion.Link) {
     if !link.channels_changed() { return }
     if !link.owns(11) {
         app.ant.power = Gauge {}
@@ -38,13 +38,13 @@ priv fn invalidate(mut app: App, mut link: vana.companion.Link) {
 
 pub fn App.ant_command(mut app: App, mut link: vana.companion.Link, text: str, now: u64) -> vana.console.Reply {
     let response = link.ant_command(text, now)
-    invalidate(mut app, mut link)
+    app.reconcile(mut link)
     response
 }
 
 pub fn App.next_report(mut app: App, mut link: vana.companion.Link, now: u64) -> Option<Delivery> {
     let event = link.next()
-    invalidate(mut app, mut link)
+    app.reconcile(mut link)
     .Some(app.companion(now, event?))
 }
 

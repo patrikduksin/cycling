@@ -3,10 +3,10 @@ namespace vana.app
 @derive(Copy, Eq)
 pub enum Kept { Course, Workout }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum LoadError { Busy, Card(vana.card.Error), Missing, Course, Workout(vana.workout.DecodeError) }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct Preload {
     pub course: Option<LoadError>,
     pub workout: Option<LoadError>,

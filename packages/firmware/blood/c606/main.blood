@@ -123,7 +123,8 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
         }
         device.app.configure(settings)
         if Board.sensors() {
-            if (try device.app.prepare_ride(vana.card.Access.writable())).is_err() { return 1 }
+            device.link.enable_ride_sensors()
+            if (try device.app.prepare_ride(vana.card.Access.writable(), Board.largest() >= 48 * 1024)).is_err() { return 1 }
         }
         while true {
             let now = uptime_us() / 1000

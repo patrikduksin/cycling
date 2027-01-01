@@ -12,6 +12,7 @@ priv struct Snapshot {
     save: Option<vana.preferences.Save>,
     wifi: vana.wifi.Connection,
     ble_sensor: str,
+    ant_auto: bool,
     sound: vana.sound.Snapshot,
     alert: Option<vana.alerts.Alert>,
     course_m: u32,
@@ -58,7 +59,7 @@ priv fn show(app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Capture
         page: vana.app.page_name(app.page()), backlight: app.brightness(),
         standby: app.standby(), options: app.options(), settings_source: m.source, save: m.saved,
         wifi: m.wifi.status(), ble_sensor: m.ble.sensor_state(), sound: m.link.sound.snapshot(),
-        alert: app.alert(),
+        alert: app.alert(), ant_auto: m.link.ride_sensors_enabled(),
         course_m: course.progress_m, course_total_m: course.total_m,
         workout_step: workout.position, workout_steps: workout.steps,
         workout_name: workout.name.as_str(),
@@ -94,7 +95,7 @@ priv fn ticks(mut app: vana.app.App, mut m: Machine, mut now: u64, through: u64,
     while through - now >= 10 {
         now += 10
         radios(mut m, mut app, now, injected)?
-        let _ = pump(mut m, app, now)
+        let _ = pump(mut m, mut app, now)
         advance(mut app, now, .Tick, injected)?
     }
 }
@@ -111,7 +112,7 @@ priv fn receive(mut app: vana.app.App, mut m: Machine, now: u64, bytes: [u8], in
             }
         }
     }
-    let _ = pump(mut m, app, now)
+    let _ = pump(mut m, mut app, now)
     advance(mut app, now, .Tick, injected)?
     false
 }
@@ -189,7 +190,7 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
             injected = false
             continue
         }
-        if command != "RX LOSS" { let _ = pump(mut m, app, now) }
+        if command != "RX LOSS" { let _ = pump(mut m, mut app, now) }
         if devices(mut m, mut app, command, now, number)? { continue }
         match command {
             "FAIL SETTINGS ERASE" | "FAIL SETTINGS BODY" | "FAIL SETTINGS COMMIT" | "FAIL SETTINGS ACK" => {
@@ -219,7 +220,7 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
             _ if command.starts_with("ANT CONNECT ") || command.starts_with("ANT DISCONNECT ") => {
                 let reply = app.ant_command(mut m.link, command, now)
                 if reply.status != "OK" { fail Bad { reason: "line $number: $command: ${reply.status}" } }
-                if !pump(mut m, app, now) { fail Bad { reason: "line $number: companion busy" } }
+                if !pump(mut m, mut app, now) { fail Bad { reason: "line $number: companion busy" } }
                 advance(mut app, now, .Tick, injected)?
             },
             _ if std.text.starts_with(command, "NMEA ") => {

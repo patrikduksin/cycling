@@ -1,5 +1,14 @@
 namespace sim
 
+priv fn training_card() -> Vec<u8> {
+    let assert .Ok(plan) = try vana.workout.Plan.build("TEST SET", [
+        .{ length: .Time(10) }, .{ length: .Distance(1000) }, .{ length: .Open },
+    ], [], .None)
+    let bytes: [u8; 512] = [0; 512]
+    let assert .Some(len) = vana.workout.encode(plan, mut bytes)
+    fixtures.card(bytes[..len])
+}
+
 priv fn ride_boot(mut app: vana.app.App) needs { vana.card.Blocks, vana.card.Write } fails { vana.app.MediaError } {
     app.prepare_ride(vana.card.Blocks.sectors() > 0)?
 }

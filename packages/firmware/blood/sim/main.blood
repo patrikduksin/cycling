@@ -82,7 +82,11 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             if !Config.load(std.sys.Fs.read(path)?) { fail Bad { reason: "$path: expected 8192 settings bytes" } }
         }
         if opts.card is .Some(path) {
-            let bytes = if path == "@demo" { fixtures.card() } else { std.sys.Fs.read(path)? }
+            let bytes = match path {
+                "@demo" => fixtures.card(),
+                "@training" => training_card(),
+                _ => std.sys.Fs.read(path)?,
+            }
             if bytes.len() < 1024 || !Image.load(bytes) {
                 fail Bad { reason: "$path: expected complete 512-byte sectors, up to 16 MiB" }
             }

@@ -10,8 +10,7 @@ priv struct Machine {
     ble: vana.ble.Client,
 }
 
-// Unconfigured ride fixtures use the same five ANT+ profiles as the
-// original simulator. An explicit settings image replaces those fixtures.
+// Bench traces use five synthetic ANT+ peers unless a settings image is supplied.
 priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
     needs { vana.preferences.Reader, AccessPoint, Peer } {
     AccessPoint.reset()
@@ -19,7 +18,8 @@ priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
     let journal = vana.preferences.Journal.new()
     let settings = journal.open()
     app.configure(settings)
-    if !configured && settings.status == .Empty {
+    let ride = app.startup().is_some()
+    if !ride && !configured && settings.status == .Empty {
         let profiles: [u8; 5] = [11, 120, 121, 122, 123]
         for i in 0..profiles.len() {
             settings.saved.remember(i.to_u8(), .{ device_type: profiles[i], number: 0x1234, transmission: 5 })
@@ -32,16 +32,18 @@ priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
         wifi: vana.wifi.Client.new(std.mem.replace(mut settings.wifi, .None)),
         ble: vana.ble.Client.new(settings.ble),
     }
-    let _ = pump(mut m, app, now)
+    if ride { m.link.enable_ride_sensors() }
+    let _ = pump(mut m, mut app, now)
     m
 }
 
-priv fn pump(mut m: Machine, app: vana.app.App, now: u64) -> bool {
+priv fn pump(mut m: Machine, mut app: vana.app.App, now: u64) -> bool {
     m.cues.set_enabled(app.sounds() && app.standby() == .Awake)
     m.cues.observe(app, mut m.link.sound, now)
-    if m.link.poll(now).is_none() { return false }
-    m.link.submitted(now, true)
-    true
+    let sent = m.link.poll(now, app.standby() == .Awake).is_some()
+    if sent { m.link.submitted(now, true) }
+    app.reconcile(mut m.link)
+    sent
 }
 
 priv fn radios(mut m: Machine, mut app: vana.app.App, now: u64, injected: bool)

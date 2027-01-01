@@ -105,7 +105,12 @@ priv fn storage_command(mut device: Device, text: str) -> vana.console.Reply
             let mode = if boot.is_some() { "ride" } else { "bench" }
             let recovered = report.recovered.unwrap_or(0)
             let fallback = if report.fallback is .Some(reason) { "$reason" } else { "none" }
-            .{ data: "mode=$mode medium=${medium(device.app)} recovered=$recovered fallback=$fallback" }
+            let files = if report.files is .Some(f) {
+                let c = if f.course is .Some(error) { "$error" } else { "ready" }
+                let w = if f.workout is .Some(error) { "$error" } else { "ready" }
+                "course=$c workout=$w"
+            } else { "files=skipped" }
+            .{ data: "mode=$mode medium=${medium(device.app)} recovered=$recovered fallback=$fallback $files" }
         },
         "COURSE LOAD" | "WORKOUT LOAD" => {
             if device.phone.active() { return .{ status: "BUSY", data: "phone active" } }

@@ -10,33 +10,11 @@ priv fn plan_bytes(mut out: [u8]) -> u64 {
 
 // A FILES directory with one workout and no route.
 priv layer TodayCard: vana.card.Blocks {
-    fn sectors() -> u32 { 100 }
+    fn sectors() -> u32 { 198 }
     fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
-        std.slice.fill(mut out, 0)
-        if sector < 2 {
-            fixtures.sector(sector, mut out)
-            let _ = std.slice.copy_bytes(mut out[64..69], b"FILES")
-        } else if sector == 2 || sector == 3 {
-            let bytes: [u8; 512] = [0; 512]
-            let n = plan_bytes(mut bytes)
-            let _ = std.slice.copy_bytes(mut out[..40], b"workouts/today.vw")
-            std.bytes.store_u32_le_slice(mut out, 40, n.to_u32())
-            std.bytes.store_u32_le_slice(mut out, 48, std.hash.crc32(bytes[..n]))
-            if sector == 3 { return }
-            let entries = std.hash.crc32(out)
-            std.slice.fill(mut out, 0)
-            let empty = std.hash.crc32(out)
-            let _ = std.slice.copy_bytes(mut out[..13], b"CYCLING-FILES")
-            out[16] = 2
-            out[18] = 1
-            std.bytes.store_u32_le_slice(mut out, 64, entries)
-            for i in 1..16 { std.bytes.store_u32_le_slice(mut out, 64 + i * 4, empty) }
-        } else {
-            if sector == 66 { let _ = plan_bytes(mut out) }
-            return
-        }
-        let crc = std.hash.crc32(out[..508])
-        std.bytes.store_u32_le_slice(mut out, 508, crc)
+        let bytes: [u8; 512] = [0; 512]
+        let n = plan_bytes(mut bytes)
+        fixtures.training_sector(sector, bytes[..n], mut out)
     }
 }
 

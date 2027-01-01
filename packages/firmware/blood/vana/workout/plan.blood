@@ -151,7 +151,7 @@ pub struct Block { pub first: u8 = 0, pub len: u8 = 0, pub count: u8 = 0 }
 pub enum TestKind { Twenty, Ramp }
 @derive(Copy, Eq, Hash)
 pub struct Played { pub index: u8, pub repetition: u8, pub of: u8, pub step: Step }
-@derive(Copy, Eq, Hash, Ord, Show)
+@derive(Copy, Eq, Hash, Ord, Show, std.Json)
 pub enum Invalid { NoSteps, TooManySteps, TooManyBlocks, Block, Step, TooLong }
 
 @derive(Eq)

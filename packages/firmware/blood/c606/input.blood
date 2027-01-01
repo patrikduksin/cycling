@@ -6,6 +6,7 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Sto
         let n = Board.companion(mut bytes)
         if n < 0 || n.to_u64() > bytes.len() {
             device.link.loss(now)
+            device.app.reconcile(mut device.link)
             let _ = device.app.input(now, .Sensor(.Loss))
             device.rx_loss = device.rx_loss.saturating_add(1)
             return
@@ -14,10 +15,11 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.app.Sto
             let drained = uptime_us() / 1000
             device.cues.set_enabled(device.app.sounds() && device.app.standby() == .Awake)
             device.cues.observe(device.app, mut device.link.sound, drained)
-            if device.link.poll(drained) is .Some(command) {
+            if device.link.poll(drained, device.app.standby() == .Awake) is .Some(command) {
                 let sent = Board.command(command) == 1
                 device.link.submitted(drained, sent)
             }
+            device.app.reconcile(mut device.link)
             return
         }
         device.rx_bytes = device.rx_bytes.saturating_add(n.to_u64())

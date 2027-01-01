@@ -255,32 +255,42 @@ fn kept_files() {
     fs::create_dir(&dir).unwrap();
     let image: Vec<_> = (0..media.sectors).flat_map(|i| media.get(i)).collect();
     fs::write(dir.join("card.img"), &image).unwrap();
-    fs::write(
-        dir.join("kept.trace"),
-        "0 COURSE LOAD\n0 SHOW\n1 WORKOUT LOAD\n1 SHOW\n",
-    )
-    .unwrap();
-    let output = Command::new(binary)
-        .arg(dir.join("kept.trace"))
-        .arg("--card")
-        .arg(dir.join("card.img"))
-        .arg("--save-card")
-        .arg(dir.join("after.img"))
-        .output();
-    let after = fs::read(dir.join("after.img"));
-    fs::remove_dir_all(&dir).unwrap();
-    let output = output.expect("run BLOOD_SIM");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    let replay = |trace: &str, flags: &[&str]| {
+        fs::write(dir.join("kept.trace"), trace).unwrap();
+        let output = Command::new(&binary)
+            .arg(dir.join("kept.trace"))
+            .args(flags)
+            .arg("--card")
+            .arg(dir.join("card.img"))
+            .arg("--save-card")
+            .arg(dir.join("after.img"))
+            .output()
+            .unwrap();
+        let after = fs::read(dir.join("after.img")).unwrap();
+        assert!(after == image, "loading a file changed the card");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect::<Vec<Value>>()
+    };
+    let frames = replay("0 COURSE LOAD\n0 SHOW\n1 WORKOUT LOAD\n1 SHOW\n", &[]);
+    let boot = replay(
+        "0 SHOW\n1 ACT\n2 SHOW\n10 MOVE\n20 MOVE\n30 MOVE\n40 SHOW\n",
+        &["--ride"],
     );
-    assert!(after.unwrap() == image, "loading a file changed the card");
-    let text = String::from_utf8(output.stdout).unwrap();
-    let frames: Vec<Value> = text
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(boot[0]["medium"], "ram");
+    assert_eq!(boot[0]["page"], "main");
+    assert_eq!(boot[1]["page"], "workout");
+    assert_eq!(boot[1]["workout_name"], workout.name.as_str());
+    assert_eq!(boot[2]["page"], "course");
+    assert_eq!(boot[2]["course_total_m"], frames[0]["course_total_m"]);
     assert_eq!(frames.len(), 2);
     assert_eq!(frames[0]["page"], "course");
     let distance = frames[0]["course_total_m"].as_u64().unwrap();

@@ -30,13 +30,46 @@ pub fn sector(sector: u32, mut out: [u8]) {
     std.bytes.store_u32_le_slice(mut out, 508, crc)
 }
 
+/// Attach a FILES volume after the 100-sector RIDES fixture.
+pub fn training_sector(index: u32, workout: [u8], mut out: [u8]) {
+    if index < 100 {
+        sector(index, mut out)
+        if index > 1 { return }
+        out[18] = 2
+        out[32] = 198
+        let _ = std.slice.copy_bytes(mut out[96..101], b"FILES")
+        out[112] = 100
+        out[120] = 98
+    } else {
+        std.slice.fill(mut out, 0)
+        if index == 164 { let _ = std.slice.copy_bytes(mut out, workout) }
+        if index > 101 { return }
+        let _ = std.slice.copy_bytes(mut out[..40], b"workouts/today.vw")
+        std.bytes.store_u32_le_slice(mut out, 40, workout.len().to_u32())
+        std.bytes.store_u32_le_slice(mut out, 48, std.hash.crc32(workout))
+        if index == 101 { return }
+        let entries = std.hash.crc32(out)
+        std.slice.fill(mut out, 0)
+        let empty = std.hash.crc32(out)
+        let _ = std.slice.copy_bytes(mut out[..13], b"CYCLING-FILES")
+        out[16] = 2
+        out[18] = 1
+        std.bytes.store_u32_le_slice(mut out, 64, entries)
+        for i in 1..16 { std.bytes.store_u32_le_slice(mut out, 64 + i * 4, empty) }
+    }
+    let crc = std.hash.crc32(out[..508])
+    std.bytes.store_u32_le_slice(mut out, 508, crc)
+}
+
 /// A miniature formatted card with two rides and uninitialized free space.
-pub fn card() -> Vec<u8> {
-    let data = std.bytes.Bytes.with_capacity(51200)
+pub fn card(workout: [u8] = []) -> Vec<u8> {
+    let count: u64 = if workout.len() == 0 { 100 } else { 198 }
+    let data = std.bytes.Bytes.with_capacity(count * 512)
     let b: [u8; 512] = [0; 512]
-    for i in 0..100 {
-        sector(i.to_u32(), mut b)
-        if i >= 25 {
+    for i in 0..count {
+        if workout.len() == 0 { sector(i.to_u32(), mut b) }
+        else { training_sector(i.to_u32(), workout, mut b) }
+        if i >= 25 && i < 100 {
             for j in 0..512 { b[j] = ((i * 31 + j * 7) & 255).to_u8() }
         }
         data.push_bytes(b)

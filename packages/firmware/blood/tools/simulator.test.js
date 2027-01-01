@@ -287,6 +287,17 @@ test('a torn start leaves the previous ride available by FIT and phone', async (
   }
 })
 
+test('a saved plan opens from Home, extends by time or distance and clears on return', async () => {
+  const rows = await replay('today', '--ride', '--card', '@training')
+  expect(rows.every(r => r.medium === 'emmc' && r.ant_auto)).toBe(true)
+  expect(rows[0].startup.files).toEqual({ course: 'Missing', workout: null })
+  expect(rows[0].page).toBe('main')
+  for (const [i, value] of ['TEST SET', '00:10', '00:03', '01:03', '1.00', '1.50', 'Ride'].entries()) {
+    expect(rows[i].labels.map(label => label.text)).toContain(value)
+  }
+  expect(rows.at(-1)).toMatchObject({ phase: 'home', workout_steps: 0, rides: 3 })
+})
+
 test('ride mode recovers once, starts again and loses only volatile slots on BOOT', async () => {
   const rows = await replay('ride-boot', '--ride', '--card', '@demo')
   expect(rows.every(r => r.medium === 'emmc' && r.startup.fallback === null)).toBe(true)

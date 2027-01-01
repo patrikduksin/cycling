@@ -1,0 +1,68 @@
+namespace vana.alerts
+
+@derive(Copy, Eq, Hash)
+priv enum Input { High, Normal, Missing, Paused }
+
+@derive(Copy, Eq, Hash)
+priv struct History {
+    priv ticks: [Input; 5] = [.Missing; 5],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Model { priv skip_missing: bool }
+
+impl verify.Model<History, Input> for Model {
+    fn init(_m: Self, mut out: Vec<History>) { out.push(History {}) }
+
+    fn actions(_m: Self, h: History, mut out: Vec<Input>) {
+        if h.count == h.ticks.len() { return }
+        out.push(.High)
+        out.push(.Normal)
+        out.push(.Missing)
+        out.push(.Paused)
+    }
+
+    fn step(_m: Self, h: History, input: Input) -> Option<History> {
+        if h.count == h.ticks.len() { return .None }
+        let next = h
+        next.ticks[h.count] = input
+        next.count += 1
+        .Some(next)
+    }
+
+    // Five-second ticks require three consecutive highs. The remaining two
+    // ticks cannot fit a recovery and a new hold, or a two-minute repeat.
+    fn check(m: Self, h: History, mut broken: Vec<verify.FailureId>) {
+        let s = State.new()
+        let limits = Settings { heart_high_bpm: 170 }
+        let fired = false
+        for i in 0..h.count {
+            let input = h.ticks[i]
+            if m.skip_missing && input == .Missing { continue }
+            let phase: vana.ride.Phase = if input == .Paused { .Paused } else { .Recording }
+            let bpm: Option<u16> = match input {
+                .High | .Paused => .Some(171),
+                .Normal => .Some(170),
+                .Missing => .None,
+            }
+            let alert = s.update(i * 5000, limits, phase, 0, .{ heart_bpm: bpm })
+            let due = !fired && i >= 2 && input == .High
+                && h.ticks[i - 1] == .High && h.ticks[i - 2] == .High
+            if (due && alert != .Some(.HeartHigh(171))) || (!due && alert.is_some()) {
+                broken.push(verify.FailureId.invariant("heart", .Custom("broken hold")))
+                return
+            }
+            fired = fired || due
+        }
+    }
+}
+
+test "all five-tick heart histories respect the hold unless the caller hides dropouts" {
+    let good = verify.spec<Model, History, Input>(Model { skip_missing: false }).try_explore(.{})
+    good.verdict.assert_proved()
+    assert good.space.is_exhausted() && good.space.states_len() == 1365
+    let bad = verify.spec<Model, History, Input>(Model { skip_missing: true }).try_explore(.{})
+    verify.breaks("skipped dropout", bad.verdict,
+        op: .Some("heart"), kind: .Some(.Custom("broken hold"))).assert_caught()
+}

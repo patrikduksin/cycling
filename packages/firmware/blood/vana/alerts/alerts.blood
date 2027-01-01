@@ -1,0 +1,133 @@
+namespace vana.alerts
+
+@derive(Copy, Eq)
+pub struct Sample {
+    pub heart_bpm: Option<u16> = .None,
+    pub power_watts: Option<u16> = .None,
+    pub cadence_tenths: Option<u16> = .None,
+    pub motion: vana.ride.Motion = .Lost,
+}
+
+@derive(Copy, Eq)
+pub enum Alert {
+    HeartHigh(u16), HeartLow(u16), PowerHigh(u16), PowerLow(u16), CadenceLow(u16),
+    Fuel, Remind,
+}
+
+priv const HOLD_MS: u32 = 10000
+priv const REPEAT_MS: u32 = 120000
+priv const SPACING_MS: u64 = 3000
+
+// Low clock words wrap as in Rust. Only recovery needs both timestamps.
+@derive(Copy)
+priv enum Limit { Armed, Holding(u32), Fired(u32), Recovering(u32, u32) }
+
+priv fn Limit.update(mut limit: Limit, now: u32, reading: Option<u16>, threshold: u16,
+                     high: bool, available: bool) -> bool {
+    let value = reading ?? 0
+    let known = reading.is_some() && threshold != 0
+    let outside = known && (if high { value > threshold } else { value < threshold })
+    match limit {
+        .Armed => {
+            if outside { limit = .Holding(now) }
+            return false
+        },
+        .Holding(since) => {
+            if !outside { limit = .Armed }
+            if !outside || now.wrapping_sub(since) < HOLD_MS { return false }
+        },
+        .Fired(at) | .Recovering(at, _) => {
+            if !known {
+                limit = .Fired(at)
+                return false
+            }
+            if !outside {
+                let since = if limit is .Recovering(_, start) { start } else { now }
+                limit = if now.wrapping_sub(since) >= HOLD_MS { .Armed } else { .Recovering(at, since) }
+                return false
+            }
+            limit = .Fired(at)
+            if now.wrapping_sub(at) < REPEAT_MS { return false }
+        },
+    }
+    if available { limit = .Fired(now) }
+    available
+}
+
+pub struct State {
+    priv heart_high: Limit = .Armed,
+    priv heart_low: Limit = .Armed,
+    priv power_high: Limit = .Armed,
+    priv power_low: Limit = .Armed,
+    priv cadence_low: Limit = .Armed,
+    priv active_ms: u64 = 0,
+    priv fuel_at_ms: u64 = 0,
+    priv last_ms: Option<u64> = .None,
+    priv moving: Option<(vana.ride.Source, u64)> = .None,
+    priv reminded_ms: Option<u64> = .None,
+}
+
+pub fn State.new() -> State { State {} }
+
+/// Call once per tick, including pauses and missing readings. Pass the current
+/// recorded time, which rolls back at ride start. Only emitted alerts count.
+@budget(max_heap_allocs: 0)
+pub fn State.update(mut s: State, now: u64, settings: Settings, phase: vana.ride.Phase,
+                    active_ms: u64, sample: Sample) -> Option<Alert> {
+    if active_ms < s.active_ms { s = State {} }
+    s.active_ms = active_ms
+    let recording = phase == .Recording
+    let heart: Option<u16> = if recording { sample.heart_bpm } else { .None }
+    let power: Option<u16> = if recording { sample.power_watts } else { .None }
+    let cadence: Option<u16> = .None
+    if recording && sample.cadence_tenths is .Some(t) && t != 0 { cadence = .Some(t / 10) }
+
+    // Advance every hold even when another alert takes this tick.
+    let ready = !(s.last_ms is .Some(last) && now.saturating_sub(last) < SPACING_MS)
+    let tick = (now & 0xffffffff).to_u32()
+    let due: Option<Alert> = .None
+    if s.heart_high.update(tick, heart, settings.heart_high_bpm.to_u16(), true, ready) {
+        due = .Some(.HeartHigh(heart ?? 0))
+    }
+    if s.heart_low.update(tick, heart, settings.heart_low_bpm.to_u16(), false, ready && due.is_none()) {
+        due = .Some(.HeartLow(heart ?? 0))
+    }
+    if s.power_high.update(tick, power, settings.power_high_w, true, ready && due.is_none()) {
+        due = .Some(.PowerHigh(power ?? 0))
+    }
+    if s.power_low.update(tick, power, settings.power_low_w, false, ready && due.is_none()) {
+        due = .Some(.PowerLow(power ?? 0))
+    }
+    if s.cadence_low.update(tick, cadence, settings.cadence_low_rpm.to_u16(), false, ready && due.is_none()) {
+        due = .Some(.CadenceLow(cadence ?? 0))
+    }
+    let every = settings.fuel_every_min.to_u64() * 60000
+    if ready && due.is_none() && recording && every != 0 && active_ms >= s.fuel_at_ms.saturating_add(every) {
+        due = .Some(.Fuel)
+        s.fuel_at_ms = active_ms
+    }
+    if due.is_some() { s.last_ms = .Some(now) }
+    if phase == .Paused { return s.remind(now, sample.motion) }
+    s.moving = .None
+    s.reminded_ms = .None
+    due
+}
+
+// A manual pause has its own cooldown. Changing speed source restarts the hold.
+priv fn State.remind(mut s: State, now: u64, motion: vana.ride.Motion) -> Option<Alert> {
+    if motion is .Measured(source, speed) {
+        let wheel = source == .Wheel
+        if speed >= (if wheel { 1667 } else { 2778 }) {
+            if s.moving is .Some((by, since)) && by == source {
+                if now.saturating_sub(since) < (if wheel { 3000 } else { 5000 }) { return .None }
+                if s.reminded_ms is .Some(last) && now.saturating_sub(last) < 30000 { return .None }
+                s.reminded_ms = .Some(now)
+                return .Some(.Remind)
+            }
+            s.moving = .Some((source, now))
+            return .None
+        }
+    }
+    s.moving = .None
+    .None
+}

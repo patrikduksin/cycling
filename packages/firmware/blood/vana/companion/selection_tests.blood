@@ -69,7 +69,7 @@ test "forgetting the last sensor revokes pages and bounds cleanup after failed w
     assert link.poll(60000).is_none()
 }
 
-test "a fallback is temporary and choosing the persisted preference switches the live peer" {
+test "a completed scan promotes the spare and the rider can switch back" {
     let saved = two_hearts()
     let link = ride_link(saved)
     let _ = transmit(mut link, 3000)
@@ -81,7 +81,8 @@ test "a fallback is temporary and choosing the persisted preference switches the
     let _ = feed(mut link, 39001, frame(1, CLOSED))
     assert transmit(mut link, 39001)[7..11] == [120, 0x34, 0x13, 5]
     let _ = feed(mut link, 39002, frame(1, OPENED))
-    assert link.connected(OTHER_HEART) && link.saved() == saved
+    assert link.connected(OTHER_HEART) && link.saved().active(120) == .Some(OTHER_HEART)
+    assert link.saved().count() == 2
     assert link.prefer(HEART, 39003) && !link.owns(120)
     assert transmit(mut link, 39003)[11] == 1
     let _ = feed(mut link, 39004, frame(1, CLOSED))

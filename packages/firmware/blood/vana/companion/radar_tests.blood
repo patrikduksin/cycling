@@ -25,7 +25,7 @@ priv fn radar_channel() {
 
 test "only a matching radar channel delivers class-four data" { radar_channel() }
 
-test "a saved radar fallback waits for the old peer to close and preserves the preference" {
+test "the preferred radar changes after discovery and waits for the old peer to close" {
     let saved = Saved.new()
     let spare = Peer { device_type: 40, number: 14, transmission: 2 }
     saved.remember(0, RADAR)
@@ -40,7 +40,8 @@ test "a saved radar fallback waits for the old peer to close and preserves the p
     let _ = feed(mut link, 39001, frame(1, [0x17, 40, 13, 0, 2, 4, 0, 0]))
     assert transmit(mut link, 39001)[7..11] == [40, 14, 0, 2]
     let _ = feed(mut link, 39002, frame(1, [0x17, 40, 14, 0, 2, 3, 0, 0]))
-    assert link.connected(spare) && !link.connected(RADAR) && link.saved() == saved
+    assert link.connected(spare) && !link.connected(RADAR)
+    assert link.saved().active(40) == .Some(spare)
     assert link.ant_command("ANT DISCONNECT RADAR", 39003).status == "OK"
     assert !link.owns(40)
 }

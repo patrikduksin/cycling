@@ -188,11 +188,14 @@ test "a saved alternative needs a complete scan, a full match and confirmation t
         if scenario == 1 { deliver(mut link, 33005, .Found, false) }
         assert link.poll(38999).is_none()
         if scenario == 2 {
+            deliver(mut link, 41000, .End, false)
+            assert link.saved() == saved
             assert transmit(mut link, 41000) == open
             continue
         }
         deliver(mut link, 39000, .End, false)
         if scenario < 2 {
+            assert link.saved() == saved
             assert transmit(mut link, 39000) == open
             continue
         }

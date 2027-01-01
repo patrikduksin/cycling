@@ -295,3 +295,71 @@ test('a BLE battery level belongs to the active peer and refreshes independently
   expect(rows.map(row => row.ble_battery_percent)).toEqual([17, 17, 90, null, null])
   expect(rows.at(-1).cadence_rpm).toBe(60)
 })
+
+test('one background scan promotes the spare meter and the next boot connects to it', async () => {
+  const channel = (tx, status) => antFrame(1, [0x17, 11, 7, 0, tx, status, 0, 0])
+  const power = antFrame(11, [0x10, 0, 0, 90, 0, 0, 199, 0])
+  const spare = antFrame(16, [0xf3, 3, 11, 7, 0, 2, 195, 15])
+  const [first, switched, saved, rebooted] = snapshots(`${await twoMeters()}15700 ACT
+16100 BACK
+17900 TICK
+18000 BOOT
+18100 RX ${streams}
+21000 RX ${streams}
+21100 RX ${channel(1, 3)}
+21120 RX ${power}
+21200 SHOW
+51200 RX ${channel(1, 4)}
+51300 RX ${spare}
+57300 RX ${end}
+57400 RX ${channel(2, 3)}
+57420 RX ${power}
+57440 ACTIVITY
+57500 DOWN 50 125
+57550 UP
+57600 SHOW
+59500 TICK
+59500 SHOW
+59600 BOOT
+59700 RX ${streams}
+62600 RX ${streams}
+62700 RX ${channel(2, 3)}
+62720 RX ${power}
+62800 DOWN 50 125
+62850 UP
+62900 SHOW`, '--ride').slice(-4)
+  expect(first.power_w).toBe(199)
+  for (const row of [switched, rebooted]) {
+    expect(row.power_w).toBe(199)
+    expect(row.sensors).toMatchObject({
+      count: 2,
+      rows: [{ transmission: 2, active: true, connected: true }, { transmission: 1, active: false, connected: false }],
+    })
+  }
+  expect(switched.options.edited).toBe(true)
+  expect(saved.options.edited).toBe(false)
+  expect(saved.save).toBe('Saved')
+})
+
+for (const light of ['ON', 'OFF']) {
+  test(`Home shows ANT+ battery warnings only while fresh with LIGHT ${light}`, () => {
+    const home = status => snapshots(`0 LIGHT ${light}
+100 RX ${streams}
+3000 RX ${streams}
+3100 ANT CONNECT POWER
+3110 RX ${antFrame(1, [0x17, 11, 0x34, 0x12, 5, 3, 0, 0])}
+3120 RX ${antFrame(11, [0x10, 0, 0, 90, 0, 0, 199, 0])}
+3130 RX ${antFrame(11, [0x52, 0xff, 2, 0, 0, 0, 0x80, status])}
+4100 SHOW
+7100 SHOW
+7200 RX ${antFrame(11, [0x10, 0, 0, 90, 0, 0, 199, 0])}
+8100 SHOW
+8200 RX LOSS
+9100 SHOW`).map(row => row.rgb565_crc32)
+    const good = home(0x22)
+    const low = home(0x42)
+    const critical = home(0x52)
+    for (const i of [0, 2]) expect(new Set([good[i], low[i], critical[i]]).size).toBe(3)
+    for (const i of [1, 3]) expect(new Set([good[i], low[i], critical[i]]).size).toBe(1)
+  })
+}

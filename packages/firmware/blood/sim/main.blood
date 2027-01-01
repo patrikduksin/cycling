@@ -94,10 +94,11 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
                 error => fail Bad { reason: "$path: invalid VW v2 workout ($error)" }
             }
         }
+        let configured = opts.settings.is_some() || opts.save_settings.is_some()
         let final = if opts.frames is .Some(dir) {
             std.sys.Fs.create_dir_mode(dir, 0o700)?
-            provide { FrameFiles(dir) } { replay_image(mut app, text, opts.phone, opts.settings.is_some())? }
-        } else { replay_image(mut app, text, opts.phone, opts.settings.is_some())? }
+            provide { FrameFiles(dir) } { replay_image(mut app, text, opts.phone, configured)? }
+        } else { replay_image(mut app, text, opts.phone, configured)? }
         if opts.card.is_some() && (opts.save.is_some() || opts.fit.is_some() || opts.phone) {
             if !app.on_card() && app.used() != 0 { fail Bad { reason: "RAM ride with --card: arm CARD RECORD before ACT" } }
             if opts.save.is_some() { read_card()? }

@@ -357,6 +357,7 @@ fn ci_checks_blood_when_its_sources_or_comparisons_change() {
         ("packages/firmware/blood/vana/ride/control.blood", true),
         ("packages/firmware/blood/tools/simulator.test.js", true),
         ("packages/dev/simulator/tests/blood.rs", true),
+        ("packages/dev/simulator/tests/blood/settings.rs", true),
         ("packages/firmware/vana/web/src/index.html", true),
         ("nix/blood.nix", true),
         ("docs/dev-setup.md", false),

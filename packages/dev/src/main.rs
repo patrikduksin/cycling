@@ -84,6 +84,7 @@ fn jobs(tests: &affected::Tests) -> Vec<Job> {
         affected::Tests::Affected { changes, .. } => changes.iter().any(|(path, _)| {
             path.starts_with("packages/firmware/blood/")
                 || path == "packages/dev/simulator/tests/blood.rs"
+                || path.starts_with("packages/dev/simulator/tests/blood/")
                 || path == "packages/firmware/vana/web/src/index.html"
         }),
     };

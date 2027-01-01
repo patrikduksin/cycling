@@ -1,0 +1,70 @@
+namespace vana.ui
+
+test "a battery notice floats above unchanged Home and ride pages" {
+    for light in [false, true] {
+        for ride in [false, true] {
+            let screen = if ride { climb_gallery(light) } else { gallery_home(light) }
+            let (page, _) = capture_frame(screen, 17)
+            screen.battery_news = .Some(.Low { percent: 15 })
+            let (frame, hits) = capture_frame(screen, 8)
+            assert has_text(hits.view_of(), "LOW BATTERY 15%")
+            for i in 0..page.len() {
+                let x = i % 240
+                let y = i / 240
+                if y < 282 || y >= 312 || x < 2 || x >= 238 { assert frame[i] == page[i] }
+            }
+        }
+    }
+}
+
+test "Home and ride notices match both C606 gallery themes" {
+    for light in [false, true] {
+        let home = gallery_home(light)
+        let ride = climb_gallery(light)
+        ride.motion = .Measured(.Gps, 8_333)
+        ride.power_w = .Some(232)
+        ride.grade_tenths = .Some(32)
+        let (page, _) = capture_frame(ride, 8)
+        assert gallery_hash(page) == if light { 0xa097a9d794b0b412 } else { 0x04476c415cfb3581 }
+        provide { Text.Silent } {
+            let frame = paint_bands(7, { y, mut pixels =>
+                paint(home, y, mut pixels)
+                let band = Band { y, rows: (pixels.len() / 240).to_u32() }
+                draw_toast(band, mut pixels, "RIDE SAVED", DARK.good, light)
+            })
+            assert gallery_hash(frame) == if light { 0x5d447ca49ddd95e5 } else { 0xe093c69ebfff67f4 }
+            let lap = paint_bands(13, { y, mut pixels =>
+                paint(ride, y, mut pixels)
+                let band = Band { y, rows: (pixels.len() / 240).to_u32() }
+                draw_toast(band, mut pixels, "LAP 2 10:04", DARK.info, light)
+            })
+            assert gallery_hash(lap) == if light { 0xee6c86c5a395eed5 } else { 0x68a2923c53a9a6ea }
+        }
+    }
+}
+
+test "the recording source stays beside the notice and clear of the distance and power cells" {
+    for light in [false, true] {
+        for storage in [Storage.Volatile, .Internal] {
+            let screen = sample_recording(storage, false, light)
+            let (page, _) = capture_frame(screen, 17)
+            for notice in [Notice.Transition(.Recording), .NoSpeed, .RecordingLeft(59)] {
+                screen.notice = .Some(notice)
+                let (frame, hits) = capture_frame(screen, 8)
+                for i in 0..282u64 * 240 { assert frame[i] == page[i] }
+                let source = storage_banner_text(storage)
+                assert has_text(hits.view_of(), source)
+                let label = match notice {
+                    .NoSpeed => "AUTO PAUSE OFF",
+                    .RecordingLeft(_) => "REC 59M LEFT",
+                    _ => "RECORDING",
+                }
+                assert has_text(hits.view_of(), label)
+                for hit in hits.view_of() {
+                    if hit.y < 282 || hit.value == source { continue }
+                    assert hit.x > 24 + measure_str(.Tag, source)
+                }
+            }
+        }
+    }
+}

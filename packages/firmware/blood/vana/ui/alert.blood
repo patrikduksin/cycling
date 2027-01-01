@@ -53,7 +53,7 @@ priv fn fmt_workout_step_notice(step: WorkoutStepNotice) -> FmtBuf {
     text
 }
 
-priv fn draw_notice(notice: Notice, screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+priv fn draw_notice(notice: Notice, screen: Screen, band: Band, mut pixels: [u16]) needs { Text } {
     let light = screen.light
     let text = fmt_empty()
     match notice {
@@ -95,27 +95,18 @@ priv fn draw_notice(notice: Notice, screen: Screen, theme: Theme, band: Band, mu
         .WorkoutStep(step) => text = fmt_workout_step_notice(step),
         .WorkoutDone => push_literal(mut text, "WORKOUT DONE"),
     }
-    let (bg, ink) = match notice {
-        .Transition(.Recording | .Resumed) | .FollowingCourse | .WheelSet(_) | .WorkoutDone =>
-            (theme.good, if light { theme.on_tone } else { theme.on_fill }),
-        .RecordingLeft(_) | .NotSaved | .Internal =>
-            (theme.warn, if light { theme.on_tone } else { theme.on_fill }),
-        .Transition(.StorageNotReady) | .StorageFull | .StorageError => (theme.bad, theme.on_tone),
-        _ => (theme.info, theme.on_tone),
+    let tone = match notice {
+        .Transition(.Recording | .Resumed) | .FollowingCourse | .WheelSet(_) | .WorkoutDone => DARK.good,
+        .RecordingLeft(_) | .NotSaved | .Internal => DARK.warn,
+        .Transition(.StorageNotReady) | .StorageFull | .StorageError => DARK.bad,
+        _ => DARK.info,
     }
-    let y = NEWS_TOP + (HEIGHT - NEWS_TOP - face_header(.Label).height) / 2 + 1
-    let left = if screen.ride.phase == .Recording && screen.storage != .Ready
-        && notice is .Transition(_) | .NoSpeed | .RecordingLeft(_) { 96u32 } else { 0u32 }
-    if left > 0 {
-        fill_rect(band, mut pixels, 0, NEWS_TOP, left, HEIGHT, theme.bg)
-        draw_storage_chip(band, mut pixels, screen.storage, theme, light, y)
-    }
-    fill_rect(band, mut pixels, left, NEWS_TOP, WIDTH, HEIGHT, bg)
-    let padding = if left > 0 { 4u32 } else { 10u32 }
-    draw_fit_buf(band, mut pixels, .Label, .Tag, left + padding, y, WIDTH - left - 2 * padding, .Center, ink, text)
+    let storage: Storage = if screen.ride.phase == .Recording && screen.storage is .Internal | .Volatile
+            && notice is .Transition(_) | .NoSpeed | .RecordingLeft(_) { screen.storage } else { .Ready }
+    draw_toast(band, mut pixels, buf_to_str(text), tone, light, storage)
 }
 
-priv fn draw_alert(alert: vana.alerts.Alert, theme: Theme, light: bool, band: Band, mut pixels: [u16]) needs { Text } {
+priv fn draw_alert(alert: vana.alerts.Alert, light: bool, band: Band, mut pixels: [u16]) needs { Text } {
     let (label, value): (str, Option<u16>) = match alert {
         .HeartHigh(n) => ("HR HIGH ", .Some(n)),
         .HeartLow(n) => ("HR LOW ", .Some(n)),
@@ -131,8 +122,5 @@ priv fn draw_alert(alert: vana.alerts.Alert, theme: Theme, light: bool, band: Ba
     if value is .Some(n) { push_u64(mut text, n.to_u64()) }
     if alert is .PowerHigh(_) || alert is .PowerLow(_) { push_byte(mut text, 'W') }
     let info = alert == .Fuel || alert == .RadarClear
-    let bg = if info { theme.info } else { theme.warn }
-    let ink = if info || light { theme.on_tone } else { theme.on_fill }
-    fill_rect(band, mut pixels, 0, NEWS_TOP, WIDTH, HEIGHT, bg)
-    draw_fit_buf(band, mut pixels, .Label, .Tag, 10, NEWS_TOP + 7, 220, .Center, ink, text)
+    draw_toast(band, mut pixels, buf_to_str(text), if info { DARK.info } else { DARK.warn }, light)
 }

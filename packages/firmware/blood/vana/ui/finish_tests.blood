@@ -7,7 +7,7 @@ test "Ride Done matches the pending distance frame in both Rust C606 galleries" 
             let theme = theme_for(light)
             let finish = Finish.empty()
             let frame = paint_bands(8, { y, mut pixels =>
-                let .Some(band) = content_band(screen, theme, y, mut pixels) else { return }
+                let .Some(band) = content_band(theme, y, mut pixels) else { return }
                 draw_done(screen, finish, .None, theme, band, mut pixels)
             })
             assert gallery_hash(frame) == if light { 0x6f6a2230afb4ebb3 } else { 0x68a64085f4c788da }

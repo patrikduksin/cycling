@@ -96,21 +96,23 @@ priv fn map_header(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) 
 
 pub fn paint_no_track(screen: Screen, y: u32, mut pixels: [u16]) needs { Text } {
     let ui = theme_for(screen.light)
-    let .Some(band) = content_band(screen, ui, y, mut pixels) else { return }
+    let .Some(band) = content_band(ui, y, mut pixels) else { return }
+    defer overlay(screen, band, mut pixels)
     let theme = map_theme(screen.light)
     map_header(screen, theme, band, mut pixels)
     let left = radar_left(screen)
     draw_text_raw(band, mut pixels, .Body, left, 140, WIDTH - left + 1, .Center, theme.text, "NO TRACK")
     paint_radar(screen, ui, band, mut pixels)
     ride_sign(screen, band, mut pixels, true)
-    draw_storage_pill(band, mut pixels, screen.storage, ui, screen.light, 292)
+    draw_storage_pill(band, mut pixels, screen, ui, 292)
 }
 
 /// The app freezes the raster and view together before submitting bands.
 pub fn paint_map(screen: Screen, frame: MapFrame, view: Option<MapView>,
                  y: u32, mut pixels: [u16]) needs { Text } {
     let ui = theme_for(screen.light)
-    let .Some(band) = content_band(screen, ui, y, mut pixels) else { return }
+    let .Some(band) = content_band(ui, y, mut pixels) else { return }
+    defer overlay(screen, band, mut pixels)
     let theme = map_theme(screen.light)
     let left = radar_left(screen)
     map_header(screen, theme, band, mut pixels)
@@ -137,7 +139,7 @@ pub fn paint_map(screen: Screen, frame: MapFrame, view: Option<MapView>,
     }
     ride_sign(screen, band, mut pixels, true)
     if band_end(band) <= MAP_BOTTOM { return }
-    if screen.storage != .Ready {
+    if screen.storage != .Ready && !has_toast(screen) {
         draw_storage_chip(band, mut pixels, screen.storage, ui, screen.light, 295)
     }
     let .Some(map) = view else { return }

@@ -28,7 +28,8 @@ pub fn Finish.prepare(move picture: Picture, metrics: vana.ride.MetricsSnapshot,
 
 pub fn paint_finish(screen: Screen, finish: Finish, y: u32, mut pixels: [u16]) needs { Text } {
     let theme = theme_for(screen.light)
-    let .Some(band) = content_band(screen, theme, y, mut pixels) else { return }
+    let .Some(band) = content_band(theme, y, mut pixels) else { return }
+    defer overlay(screen, band, mut pixels)
     paint_done(screen, finish, theme, band, mut pixels)
 }
 

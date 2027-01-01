@@ -194,7 +194,6 @@ test "workout step and completion notices format like Rust, use info/good tones 
     ]
     let training = active_vo2_view(280)
     for light in [false, true] {
-        let theme = theme_for(light)
         for (notice, label, good) in cases {
             let screen = sample_recording(.Ready, false, light)
             screen.notice = .Some(notice)
@@ -206,8 +205,9 @@ test "workout step and completion notices format like Rust, use info/good tones 
             assert whole == partial
             assert has_text(hits.view_of(), label)
             assert has_text(hits.view_of(), "120") && has_text(hits.view_of(), "M")
-            let bg = whole[NEWS_TOP.to_u64() * WIDTH.to_u64() + 2]
-            assert bg == (if good { theme.good } else { theme.info })
+            let left = (WIDTH - (measure_str(.Body, label) + 40)) / 2
+            let dot = whole[297 * 240 + left.to_u64() + 16]
+            assert dot == map_ink(if good { DARK.good } else { DARK.info }, light)
             let (_, workout_hits) = capture_workout_frame(screen, training, 8)
             assert has_text(workout_hits.view_of(), label)
         }

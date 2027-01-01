@@ -1,0 +1,72 @@
+namespace vana.ui
+
+// Rust draws the fringe against the background but leaves uncovered page pixels untouched.
+priv fn draw_toast(band: Band, mut pixels: [u16], message: str, tone: u16, light: bool,
+                   storage: Storage = .Ready) needs { Text } {
+    if band.y >= 312 || band_end(band) <= 282 { return }
+    let theme = theme_for(light)
+    let raised = map_ink(DARK.raised, light)
+    let start = if storage == .Ready { 0u32 } else {
+        draw_storage_chip(band, mut pixels, storage, theme, light, 288)
+        28 + measure_str(.Tag, storage_banner_text(storage))
+    }
+    let face: Face = if start > 0 { .Tag } else { .Body }
+    let room = WIDTH - start
+    let end = message.floor_char_boundary(std.num.min(message.len(), 20))
+    while end > 0 && measure_str(face, message[0..end]) + 24 > room - 4 {
+        end = message.floor_char_boundary(end - 1)
+    }
+    let text = message[0..end]
+    let width = measure_str(face, text)
+    let dot = width + 40 <= room - 4
+    let size = width + if dot { 40u32 } else { 24u32 }
+    let left = start + (room - size) / 2
+    let right = left + size
+    for row in max_u32(band.y, 282)..min_u32(band_end(band), 312) {
+        for x in left..right {
+            let cx = clamp_u32(x, left + 15, right - 15)
+            let cov = if x >= left + 15 && x < right - 15 { 15u8 }
+                else { disc_cov(x, row, 4 * cx.to_i32(), 4 * 297, 60) }
+            if cov > 0 { pixels[((row - band.y) * WIDTH + x).to_u64()] = mix565(raised, theme.bg, cov) }
+        }
+    }
+    if dot { fill_disc(band, mut pixels, 4 * (left + 16).to_i32(), 4 * 297, 16, map_ink(tone, light)) }
+    let x = left + if dot { 26u32 } else { 12u32 }
+    let font = face_header(face)
+    let top = 297 - font.top - font.cap / 2
+    draw_text_raw(band, mut pixels, face, x, top, width, .Left, theme.text, text)
+}
+
+priv fn draw_news(news: vana.battery.News, light: bool, band: Band, mut pixels: [u16]) needs { Text } {
+    let (color, text) = match news {
+        .Charging { percent } => (DARK.good, "CHARGING $percent%"),
+        .Low { percent } => (DARK.warn, "LOW BATTERY $percent%"),
+        .Critical { percent } => (DARK.bad, "CHARGE SOON $percent%"),
+        .Left { minutes } => {
+            let about = if minutes < 60 { "${std.num.max(5u16, minutes / 5 * 5)} MIN" } else { "${minutes / 60} H" }
+            (DARK.warn, "BATTERY $about LEFT")
+        },
+    }
+    draw_toast(band, mut pixels, text, color, light)
+}
+
+priv fn has_toast(screen: Screen) -> bool {
+    if screen.notice.is_some() || screen.battery_news.is_some() { return true }
+    if screen.storage == .Full || screen.storage == .Fault { return false }
+    screen.inspecting || (screen.alert.is_some() && screen.alert != .Some(.Remind))
+}
+
+priv fn overlay(screen: Screen, band: Band, mut pixels: [u16]) needs { Text } {
+    if band.y >= 312 || band_end(band) <= 282 || !has_toast(screen) { return }
+    if screen.notice is .Some(notice) {
+        draw_notice(notice, screen, band, mut pixels)
+    } else if screen.battery_news is .Some(news) {
+        draw_news(news, screen.light, band, mut pixels)
+    } else if screen.alert is .Some(alert) && alert != .Remind {
+        draw_alert(alert, screen.light, band, mut pixels)
+    } else {
+        let text = if screen.ride.phase == .AutoPaused { "AUTO PAUSED" }
+            else if screen.alert == .Some(.Remind) { "STILL PAUSED" } else { "PAUSED" }
+        draw_toast(band, mut pixels, text, DARK.info, screen.light, screen.storage)
+    }
+}

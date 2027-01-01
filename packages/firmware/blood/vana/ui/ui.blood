@@ -97,7 +97,8 @@ pub fn paint(screen: Screen, y: u32, mut pixels: [u16]) needs { Text } {
         return
     }
     let theme = theme_for(screen.light)
-    let .Some(band) = content_band(screen, theme, y, mut pixels) else { return }
+    let .Some(band) = content_band(theme, y, mut pixels) else { return }
+    defer overlay(screen, band, mut pixels)
 
     match screen.ride.phase {
         .Home => paint_home(screen, theme, band, mut pixels)

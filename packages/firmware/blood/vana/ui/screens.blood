@@ -21,11 +21,12 @@ priv fn storage_pill_colors(storage: Storage, theme: Theme, light: bool) -> (u16
     }
 }
 
-priv fn draw_storage_pill(band: Band, mut pixels: [u16], storage: Storage, theme: Theme, light: bool, y: u32) needs { Text } {
-    if storage == .Ready {
+priv fn draw_storage_pill(band: Band, mut pixels: [u16], screen: Screen, theme: Theme, y: u32) needs { Text } {
+    let storage = screen.storage
+    if storage == .Ready || has_toast(screen) {
         return
     }
-    let (fill, ink) = storage_pill_colors(storage, theme, light)
+    let (fill, ink) = storage_pill_colors(storage, theme, screen.light)
     fill_rounded(band, mut pixels, 10, y, 230, y + 24, 12, fill)
     draw_text_raw(band, mut pixels, .Tag, 10, y + 6, 220, .Center, ink, storage_banner_text(storage))
 }

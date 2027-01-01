@@ -174,14 +174,15 @@ priv fn zone_style(zone: Option<u8>, max_zones: u8, fallback_ink: u16, theme: Th
 /// storage warning pill, and composes cleanly under the swipe-down control sheet.
 pub fn paint_stats(screen: Screen, stats: Stats, y: u32, mut pixels: [u16]) needs { Text } {
     let theme = theme_for(screen.light)
-    let .Some(band) = content_band(screen, theme, y, mut pixels) else { return }
+    let .Some(band) = content_band(theme, y, mut pixels) else { return }
+    defer overlay(screen, band, mut pixels)
 
     ride_top_line(screen, theme, band, mut pixels)
     fill_rect(band, mut pixels, 0, 24, WIDTH, STATS_TOP, theme.rule)
     paint_radar(screen, theme, band, mut pixels)
 
     let left = radar_left(screen)
-    let grid_bottom = if screen.storage != .Ready || has_toast(screen) { NEWS_TOP } else { HEIGHT }
+    let grid_bottom = if screen.storage != .Ready { NEWS_TOP } else { HEIGHT }
     let (r0_t, r0_b): (u32, u32) = (STATS_TOP, 98)
     let (r1_t, r1_b): (u32, u32) = (99, 172)
     let (r2_t, r2_b): (u32, u32) = (173, 246)
@@ -222,5 +223,5 @@ pub fn paint_stats(screen: Screen, stats: Stats, y: u32, mut pixels: [u16]) need
     fill_rect(band, mut pixels, left, r2_b, WIDTH, r3_t, theme.rule)
 
     if banner(screen.sign) { ride_sign(screen, band, mut pixels, false) }
-    draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 292)
+    draw_storage_pill(band, mut pixels, screen, theme, 292)
 }

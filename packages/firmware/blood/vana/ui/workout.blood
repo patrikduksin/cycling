@@ -94,7 +94,7 @@ priv fn paint_workout_empty(screen: Screen, theme: Theme, band: Band, mut pixels
     draw_buf(band, mut pixels, .Digits26, h_x, 222, h_w, .Left, theme.heart, fmt_opt_u16(screen.heart_bpm))
     draw_text_raw(band, mut pixels, .Tag, c_x, 202, c_w, .Left, theme.sub, "CAD")
     draw_buf(band, mut pixels, .Digits26, c_x, 222, c_w, .Left, theme.cadence, fmt_opt_u16(screen.cadence_rpm))
-    if screen.storage != .Ready { draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 288) }
+    if screen.storage != .Ready { draw_storage_pill(band, mut pixels, screen, theme, 288) }
     else if screen.sheet.is_none() { draw_text_raw(band, mut pixels, .Tag, 10, 298, 220, .Center, theme.sub, "MOVE VIEW") }
 }
 
@@ -159,7 +159,7 @@ priv fn workout_preview(screen: Screen, t: vana.workout.View, theme: Theme, band
     draw_buf(band, mut pixels, .Tag, x0 + 40, 203, right - (x0 + 40), .Left, theme.text, fmt_next_step(t.next_intensity, t.next_length))
     draw_profile_chart(t, theme, screen.light, band, mut pixels, left, 220, 276)
     fill_rect(band, mut pixels, left, 280, WIDTH, 281, theme.rule)
-    if screen.storage != .Ready { draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 288) } else {
+    if screen.storage != .Ready { draw_storage_pill(band, mut pixels, screen, theme, 288) } else {
         let name_w: u32 = if left > 0 { 148 } else { 168 }
         let zone_x: u32 = if left > 0 { 186 } else { 182 }
         draw_text_raw(band, mut pixels, .Tag, x0, 284, name_w, .Left, theme.sub, t.name.as_str())
@@ -294,7 +294,8 @@ priv fn step_next(t: vana.workout.View, next_zone: u8, x: u32, base: u32, theme:
 
 pub fn paint_workout(screen: Screen, training: vana.workout.View, chart: WorkoutChart, y: u32, mut pixels: [u16]) needs { Text } {
     let theme = theme_for(screen.light)
-    let .Some(band) = content_band(screen, theme, y, mut pixels) else { return }
+    let .Some(band) = content_band(theme, y, mut pixels) else { return }
+    defer overlay(screen, band, mut pixels)
     ride_top_line(screen, theme, band, mut pixels)
     paint_radar(screen, theme, band, mut pixels)
     let left = radar_left(screen)
@@ -332,5 +333,5 @@ pub fn paint_workout(screen: Screen, training: vana.workout.View, chart: Workout
         step_left(training, x, base + 82, theme, band, mut pixels)
     }
     draw_workout_chart(chart, theme, band, mut pixels, x, base + 130)
-    draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 292)
+    draw_storage_pill(band, mut pixels, screen, theme, 292)
 }

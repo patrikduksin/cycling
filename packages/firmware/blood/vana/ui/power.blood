@@ -113,27 +113,7 @@ pub fn paint_standby(screen: Screen, y: u32, mut pixels: [u16]) needs { Text } {
     sheet_line(band, mut pixels, .Body, 259, ink, state)
 }
 
-// Alert toast over Home. Rust blends the pill's fringe against the
-// background, leaving the page untouched wherever the coverage is zero.
 pub fn paint_power_notice(text: str, light: bool, y: u32, mut pixels: [u16]) needs { Text } {
     let band = Band { y, rows: (pixels.len() / WIDTH.to_u64()).to_u32() }
-    if y >= 312 || band_end(band) <= 282 { return }
-    let theme = map_theme(light)
-    let raised = map_ink(DARK.raised, light)
-    let width = measure_str(.Body, text)
-    let dot = width + 40 <= WIDTH - 4
-    let size = width + if dot { 40u32 } else { 24u32 }
-    let left = WIDTH.saturating_sub(size) / 2
-    let right = min_u32(left + size, WIDTH)
-    for row in max_u32(y, 282)..min_u32(band_end(band), 312) {
-        for x in left..right {
-            let cx = clamp_u32(x, left + 15, right - 15)
-            let cov = if x >= left + 15 && x < right - 15 { 15u8 }
-                else { disc_cov(x, row, 4 * cx.to_i32(), 4 * 297, 60) }
-            if cov > 0 { pixels[((row - y) * WIDTH + x).to_u64()] = mix565(raised, theme.bg, cov) }
-        }
-    }
-    if dot { fill_disc(band, mut pixels, 4 * (left + 16).to_i32(), 4 * 297, 16, theme.bad) }
-    let x = left + if dot { 26u32 } else { 12u32 }
-    draw_text_raw(band, mut pixels, .Body, x, 288, width, .Left, theme.text, text)
+    draw_toast(band, mut pixels, text, DARK.bad, light)
 }

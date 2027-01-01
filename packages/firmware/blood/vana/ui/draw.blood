@@ -491,53 +491,10 @@ priv fn draw_battery(
 
 priv const NEWS_TOP: u32 = 288
 
-priv fn draw_news(news: vana.battery.News, theme: Theme, light: bool, band: Band, mut pixels: [u16]) needs { Text } {
-    let (color, text) = match news {
-        .Charging { percent } => (theme.good, "CHARGING $percent%"),
-        .Low { percent } => (theme.warn, "LOW BATTERY $percent%"),
-        .Critical { percent } => (theme.bad, "CHARGE SOON $percent%"),
-        .Left { minutes } => {
-            let about = if minutes < 60 { "${std.num.max(5u16, minutes / 5 * 5)} MIN" } else { "${minutes / 60} H" }
-            (theme.warn, "BATTERY $about LEFT")
-        },
-    }
-    fill_rect(band, mut pixels, 0, NEWS_TOP, WIDTH, HEIGHT, color)
-    let ink = if light { theme.on_tone } else { theme.on_fill }
-    draw_text_raw(band, mut pixels, .Label, 10, NEWS_TOP + 7, 220, .Center, ink, text)
-}
-
-priv fn has_toast(screen: Screen) -> bool {
-    if screen.notice.is_some() || screen.battery_news.is_some() { return true }
-    if screen.storage == .Full || screen.storage == .Fault { return false }
-    screen.inspecting || (screen.alert.is_some() && screen.alert != .Some(.Remind))
-}
-
-priv fn draw_pause_status(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
-    let text = if screen.ride.phase == .AutoPaused { "AUTO PAUSED" }
-        else if screen.alert == .Some(.Remind) { "STILL PAUSED" } else { "PAUSED" }
-    fill_rect(band, mut pixels, 0, NEWS_TOP, WIDTH, HEIGHT, theme.bg)
-    draw_storage_chip(band, mut pixels, screen.storage, theme, screen.light, 295)
-    let left = if screen.storage == .Ready { 0u32 } else { 96u32 }
-    draw_text_raw(band, mut pixels, .Label, left, NEWS_TOP + 7, WIDTH - left, .Center, theme.warn, text)
-}
-
-priv fn content_band(screen: Screen, theme: Theme, y: u32, mut pixels: [u16]) -> Option<Band> needs { Text } {
+priv fn content_band(theme: Theme, y: u32, mut pixels: [u16]) -> Option<Band> {
     if y >= HEIGHT || pixels.len() < WIDTH.to_u64() { return .None }
     let rows = std.num.min(pixels.len() / WIDTH.to_u64(), (HEIGHT - y).to_u64())
     let band = Band { y, rows: rows.to_u32() }
-    if band_end(band) > NEWS_TOP && has_toast(screen) {
-        if screen.notice is .Some(notice) {
-            draw_notice(notice, screen, theme, band, mut pixels)
-        } else if screen.battery_news is .Some(news) {
-            draw_news(news, theme, screen.light, band, mut pixels)
-        } else if screen.alert is .Some(alert) && alert != .Remind {
-            draw_alert(alert, theme, screen.light, band, mut pixels)
-        } else {
-            draw_pause_status(screen, theme, band, mut pixels)
-        }
-        if y >= NEWS_TOP { return .None }
-        band.rows = NEWS_TOP - y
-    }
     fill_bg(band, mut pixels, theme.bg)
     .Some(band)
 }

@@ -24,7 +24,7 @@ fn flags(name: &str) -> &'static [&'static str] {
             &["--ride", "--card", "@demo"]
         }
         "today" => &["--ride", "--card", "@training"],
-        "stats" => &["--ride", "--card", "@empty"],
+        "stats" | "gestures" => &["--ride", "--card", "@empty"],
         _ => &[],
     }
 }

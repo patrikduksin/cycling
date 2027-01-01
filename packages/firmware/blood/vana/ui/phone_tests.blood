@@ -1,0 +1,317 @@
+namespace vana.ui
+
+priv fn capture_phone(view: PhoneView, light: bool, band_rows: u32) -> (Vec<u16>, Vec<TextHit>) {
+    let frame = Vec.filled<u16>(WIDTH.to_u64() * HEIGHT.to_u64(), 0)
+    let hits_shared = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    let band_len = WIDTH.to_u64() * band_rows.to_u64()
+    let band_buf = Vec.filled<u16>(band_len, 0)
+    provide { CaptureText(hits_shared) } {
+        let y: u32 = 0
+        while y < HEIGHT {
+            let remain = HEIGHT - y
+            let rows = if band_rows < remain { band_rows } else { remain }
+            let slice_len = WIDTH.to_u64() * rows.to_u64()
+            paint_phone(view, light, y, mut band_buf.items.slice_mut(0, slice_len))
+            let dst = y.to_u64() * WIDTH.to_u64()
+            for i in 0..slice_len {
+                frame[dst + i] = band_buf[i]
+            }
+            y += rows
+        }
+    }
+    let hits = unwrap_hits(move hits_shared)
+    (frame, hits)
+}
+
+priv fn has_six_digits(hits: [TextHit]) -> bool {
+    for i in 0..hits.len() {
+        let s = hits[i].value
+        if s.len() == 6 {
+            let all_digits = true
+            for k in 0..6 {
+                if !std.text.is_ascii_digit(s.byte(k)) {
+                    all_digits = false
+                }
+            }
+            if all_digits { return true }
+        }
+    }
+    false
+}
+
+priv fn glyph_exists(face: Face, raw: u8) -> bool {
+    if raw == ' ' || raw == "·".byte(0) || raw == "·".byte(1) { return true }
+    let ch: u8 = if face == .Tag && raw >= 'a' && raw <= 'z' { raw - 32 } else { raw }
+    let hdr = face_header(face)
+    for i in hdr.start..hdr.start + hdr.count {
+        if ((FONT_GLYPHS[i] >> 56) & 0xff).to_u8() == ch {
+            return true
+        }
+    }
+    false
+}
+
+priv fn assert_hits_in_bounds(hits: [TextHit]) {
+    assert_no_duplicate_hits(hits)
+    for i in 0..hits.len() {
+        let s = hits[i].value
+        for k in 0..s.len() {
+            assert glyph_exists(.Label, s.byte(k))
+        }
+        assert hits[i].x + measure_str(.Tag, s) <= WIDTH
+    }
+}
+
+priv fn all_phone_views() -> [PhoneView; 10] {
+    [
+        .Waiting,
+        .Compare(4219),
+        .Approved,
+        .Serving,
+        .Closed,
+        .Expired,
+        .Failed,
+        .Unavailable,
+        .Empty,
+        .Busy,
+    ]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_phone_bands_zero_alloc(view: PhoneView, light: bool, mut band: [u16]) {
+    provide { Text.Silent } {
+        let y: u32 = 0
+        while y < HEIGHT {
+            paint_phone(view, light, y, mut band)
+            y += 8
+        }
+    }
+}
+
+test "phone tiling matches full-frame paint bit-for-bit across band heights and bounds" {
+    let views: [PhoneView; 4] = [.Waiting, .Compare(4219), .Serving, .Unavailable]
+    for view in views {
+        for light in [false, true] {
+            let (full_px, full_hits) = capture_phone(view, light, HEIGHT)
+            for step in [1u32, 7u32, 8u32, 16u32] {
+                let (banded_px, banded_hits) = capture_phone(view, light, step)
+                assert banded_px == full_px
+                assert banded_hits.len() == full_hits.len()
+                assert_hits_in_bounds(banded_hits.view_of())
+                for i in 0..banded_hits.len() {
+                    let found = false
+                    for j in 0..full_hits.len() {
+                        if banded_hits[i].x == full_hits[j].x
+                            && banded_hits[i].y == full_hits[j].y
+                            && banded_hits[i].value == full_hits[j].value
+                        {
+                            found = true
+                        }
+                    }
+                    assert found
+                }
+            }
+        }
+    }
+
+    let empty: [u16; 0] = []
+    let short: [u16; 120] = [0x1234; 120]
+    provide { Text.Silent } {
+        paint_phone(.Waiting, false, 0, mut empty)
+        paint_phone(.Compare(123456), false, 0, mut short)
+    }
+    assert short[0] == 0x1234 && short[119] == 0x1234
+
+    let oob: [u16; 1920] = [0x5555; 1920]
+    let hits_shared = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    provide { CaptureText(hits_shared) } {
+        paint_phone(.Waiting, false, HEIGHT, mut oob)
+        paint_phone(.Compare(123456), true, 1000, mut oob)
+    }
+    assert oob[0] == 0x5555 && oob[1919] == 0x5555
+    assert unwrap_hits(move hits_shared).len() == 0
+
+    let bottom: [u16; 1920] = [0x7777; 1920]
+    provide { Text.Silent } { paint_phone(.Waiting, true, 316, mut bottom) }
+    assert bottom[0] == LIGHT.bg
+    assert bottom[4 * 240] == 0x7777
+    assert bottom[1919] == 0x7777
+}
+
+test "compare zero-pads six digits and no other state shows pairing digits" {
+    let cases: [(u32, str); 6] = [
+        (0, "000000"),
+        (7, "000007"),
+        (42, "000042"),
+        (1234, "001234"),
+        (99999, "099999"),
+        (999999, "999999"),
+    ]
+    for (num, expected) in cases {
+        let (_, hits) = capture_phone(.Compare(num), false, 8)
+        let hv = hits.view_of()
+        assert_hits_in_bounds(hv)
+        assert has_text(hv, expected)
+        assert has_text(hv, "Cancel") && has_text(hv, "BACK")
+        assert has_text(hv, "Match") && has_text(hv, "ACT")
+    }
+
+    let others: [PhoneView; 9] = [
+        .Waiting, .Approved, .Serving, .Closed, .Expired, .Failed, .Unavailable, .Empty, .Busy,
+    ]
+    for view in others {
+        let (_, hits) = capture_phone(view, false, 8)
+        let hv = hits.view_of()
+        assert_hits_in_bounds(hv)
+        assert !has_six_digits(hv)
+        assert has_text(hv, "BACK")
+        assert !has_text(hv, "ACT")
+        assert !has_text(hv, "Match")
+    }
+}
+
+test "invalid compare numbers are rejected in paint and touch targets" {
+    let (failed_px, failed_hits) = capture_phone(.Failed, false, 8)
+    let bad_codes: [u32; 3] = [1000000, 1234567, std.u32.MAX]
+    for bad in bad_codes {
+        let (px, hits) = capture_phone(.Compare(bad), false, 8)
+        let hv = hits.view_of()
+        assert_hits_in_bounds(hv)
+        assert !has_six_digits(hv)
+        assert !has_text(hv, "Match")
+        assert !has_text(hv, "ACT")
+        assert has_text(hv, "BACK")
+        assert px == failed_px
+        assert hv.len() == failed_hits.len()
+
+        // No coordinate anywhere confirms an invalid number.
+        let y: u16 = 0
+        while y < 320 {
+            let x: u16 = 0
+            while x < 240 {
+                assert phone_at(.Compare(bad), x, y) != .Some(true)
+                x += 8
+            }
+            y += 8
+        }
+        assert phone_at(.Compare(bad), 178, 272) == .Some(false)
+        assert phone_at(.Compare(bad), 60, 272) == .Some(false)
+        assert phone_at(.Compare(bad), 120, 170) == .None
+    }
+}
+
+test "phone copy covers every state accurately without overclaiming closure success" {
+    let (_, wait_hits) = capture_phone(.Waiting, false, 8)
+    let wv = wait_hits.view_of()
+    assert has_text(wv, "Cycling companion")
+    assert has_text_containing(wv, "32")
+    assert has_text(wv, "recent rides")
+    assert has_text(wv, "Cancel")
+
+    let (_, app_hits) = capture_phone(.Approved, false, 8)
+    assert has_text(app_hits.view_of(), "Ready for sync")
+
+    let (_, srv_hits) = capture_phone(.Serving, false, 8)
+    assert has_text(srv_hits.view_of(), "TRANSFERRING")
+    assert has_text_containing(srv_hits.view_of(), "Transferring")
+
+    let (_, cls_hits) = capture_phone(.Closed, false, 8)
+    let cv = cls_hits.view_of()
+    assert has_text(cv, "Session ended")
+    assert !has_text_containing(cv, "Complete")
+    assert !has_text_containing(cv, "Synced")
+    assert !has_text_containing(cv, "Saved")
+    assert !has_text_containing(cv, "Success")
+
+    let (_, exp_hits) = capture_phone(.Expired, false, 8)
+    assert has_text(exp_hits.view_of(), "Session expired")
+
+    let (_, fail_hits) = capture_phone(.Failed, false, 8)
+    assert has_text(fail_hits.view_of(), "Sync failed")
+
+    let (_, unavail_hits) = capture_phone(.Unavailable, false, 8)
+    let uv = unavail_hits.view_of()
+    assert has_text_containing(uv, "Reboot")
+    assert has_text_containing(uv, "pairing")
+
+    let (_, empty_hits) = capture_phone(.Empty, false, 8)
+    assert has_text(empty_hits.view_of(), "No saved rides")
+
+    let (_, busy_hits) = capture_phone(.Busy, false, 8)
+    let bv = busy_hits.view_of()
+    assert has_text_containing(bv, "Another operation")
+    assert has_text_containing(bv, "active")
+}
+
+test "day and night themes render distinct palettes with zero heap allocations" {
+    let band: [u16; 1920] = [0; 1920]
+    let views = all_phone_views()
+    let dark_frames: Vec<Vec<u16>> = []
+    for view in views {
+        paint_phone_bands_zero_alloc(view, false, mut band[..])
+        paint_phone_bands_zero_alloc(view, true, mut band[..])
+
+        let (dark_px, dark_hits) = capture_phone(view, false, 8)
+        let (light_px, light_hits) = capture_phone(view, true, 8)
+        assert dark_px[0] == DARK.bg
+        assert light_px[0] == LIGHT.bg
+        assert dark_px != light_px
+        assert count_non_bg(dark_px.view_of(), DARK.bg) > 5000
+        assert count_non_bg(light_px.view_of(), LIGHT.bg) > 5000
+        assert dark_hits.len() == light_hits.len()
+        dark_frames.push(move dark_px)
+    }
+    for i in 0..dark_frames.len() {
+        for j in (i + 1)..dark_frames.len() {
+            assert dark_frames[i] != dark_frames[j]
+        }
+    }
+    paint_phone_bands_zero_alloc(.Compare(1000000), false, mut band[..])
+    paint_phone_bands_zero_alloc(.Compare(1000000), true, mut band[..])
+}
+
+test "phone_at exposes confirm only on valid compare and cancel targets on all states" {
+    // Valid Compare has separate Cancel (false) and Match (true) targets with dead gutter.
+    let cmp = PhoneView.Compare(42)
+    assert phone_at(cmp, 10, 250) == .Some(false)
+    assert phone_at(cmp, 62, 272) == .Some(false)
+    assert phone_at(cmp, 113, 293) == .Some(false)
+    assert phone_at(cmp, 114, 272) == .None
+    assert phone_at(cmp, 120, 272) == .None
+    assert phone_at(cmp, 125, 272) == .None
+    assert phone_at(cmp, 126, 250) == .Some(true)
+    assert phone_at(cmp, 178, 272) == .Some(true)
+    assert phone_at(cmp, 229, 293) == .Some(true)
+    // Tapping outside button band or on the code card is ignored.
+    assert phone_at(cmp, 9, 272) == .None
+    assert phone_at(cmp, 230, 272) == .None
+    assert phone_at(cmp, 178, 249) == .None
+    assert phone_at(cmp, 178, 294) == .None
+    assert phone_at(cmp, 120, 170) == .None
+    assert phone_at(cmp, 240, 272) == .None
+    assert phone_at(cmp, 178, 320) == .None
+
+    // Every non-Compare state never confirms and exposes only cancel/dismiss.
+    let others: [PhoneView; 9] = [
+        .Waiting, .Approved, .Serving, .Closed, .Expired, .Failed, .Unavailable, .Empty, .Busy,
+    ]
+    for view in others {
+        assert phone_at(view, 14, 250) == .Some(false)
+        assert phone_at(view, 120, 272) == .Some(false)
+        assert phone_at(view, 225, 293) == .Some(false)
+        assert phone_at(view, 13, 272) == .None
+        assert phone_at(view, 226, 272) == .None
+        assert phone_at(view, 120, 249) == .None
+        assert phone_at(view, 120, 294) == .None
+        assert phone_at(view, 120, 160) == .None
+        let y: u16 = 0
+        while y < 320 {
+            let x: u16 = 0
+            while x < 240 {
+                assert phone_at(view, x, y) != .Some(true)
+                x += 8
+            }
+            y += 8
+        }
+    }
+}

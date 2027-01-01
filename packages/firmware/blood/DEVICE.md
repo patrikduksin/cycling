@@ -253,6 +253,21 @@ USB confirms the peer's number. GATT revision and acknowledgement, clock
 update and framed L2CAP traffic cross Bluetooth. The tool removes the
 temporary pairing on exit. The board keeps no persistent bond.
 
+On the `--ride` phone image, a paired peer can change plans while the bike
+is at Home with a writable card. To inspect both plans on the bench, run
+
+```sh
+cargo dev ble-http --usb-pair --card GET /api/course GET /api/workouts
+```
+
+In the same command, `PUT /api/course @route.gpx` replaces the course and
+`PUT /api/workouts @today.vw` replaces today's workout. POST also replaces
+the file. DELETE removes it. At Done the plans are read-only. Verify writes
+with `cargo dev files get course.dat .local/course.dat` or
+`cargo dev files get workouts/today.vw .local/today.vw`. The app refreshes
+the changed plan immediately. A disconnect after commit can lose the reply,
+so read the plan before retrying.
+
 For local approval on `--ride`, pull down at Home and tap **Sync with phone**.
 Compare all six digits. Wait one second after display, then tap **Match** or
 press ACT if they agree. BACK cancels. The bike offers up to 32 recent card

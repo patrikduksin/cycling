@@ -110,7 +110,10 @@ pub(super) async fn run(device: &bluer::Device, peer: Peer, http: Http) -> Resul
     let ack = get("ack")?;
     let opened = usb_pair::channel(peer, http.mtu).await?;
     let rx_mtu = opened.recv_mtu().map_err(|_| "missing L2CAP receive MTU")?;
-    let piece = http.piece.min(PHONE_FRAME).min(usize::from(http.mtu));
+    let piece = http
+        .request_piece(opened.send_mtu().ok())
+        .min(PHONE_FRAME)
+        .min(usize::from(http.mtu));
     let mut channel = Channel::new(opened, http.reply);
     let revision = u32::from_le_bytes(bytes);
 

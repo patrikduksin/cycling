@@ -758,7 +758,7 @@ async fn http(
         return Ok(ExitCode::SUCCESS);
     }
     let http = Http {
-        piece: number(&mut args, "piece", 48usize)?.max(1),
+        piece: number(&mut args, "piece", PHONE_FRAME)?.max(1),
         mtu: number(&mut args, "mtu", HTTP_MTU)?,
         reply: Duration::try_from_secs_f64(number(&mut args, "timeout", 20.0f64)?)
             .map_err(|_| "invalid --timeout")?
@@ -801,12 +801,19 @@ async fn http(
     Ok(code)
 }
 
+impl Http {
+    fn request_piece(&self, mtu: Option<usize>) -> usize {
+        self.piece.min(mtu.filter(|&n| n > 0).unwrap_or(48))
+    }
+}
+
 async fn send(
     opened: SeqPacket,
     http: Http,
     requests: &[Request],
     mut emit: impl FnMut(Value),
 ) -> ExitCode {
+    let piece = http.request_piece(opened.send_mtu().ok());
     let mut channel = Channel::new(opened, http.reply);
     let mut code = ExitCode::SUCCESS;
     for (method, path, body) in requests {
@@ -816,8 +823,9 @@ async fn send(
         }
         let frames =
             |channel: &Channel| json!({"sent": channel.sent, "received": channel.received});
+        let start = Instant::now();
         let (response, sdus, took) = match channel
-            .exchange(&request_bytes(method, path, body), http.piece)
+            .exchange(&request_bytes(method, path, body), piece)
             .await
         {
             Ok(exchanged) => exchanged,
@@ -829,6 +837,8 @@ async fn send(
                 break;
             }
         };
+        report["total_ms"] = json!(start.elapsed().as_millis());
+        report["piece"] = json!(piece);
         let split = response.windows(4).position(|w| w == b"\r\n\r\n");
         let (head, body) = match split {
             Some(at) => (&response[..at], &response[at + 4..]),
@@ -909,6 +919,22 @@ mod tests {
         }
         assert!(wire.is_empty());
         assert_eq!(read, request);
+    }
+
+    #[test]
+    fn phone_request_fragments_follow_the_send_mtu_and_piece_limit() {
+        let mut http = Http {
+            piece: PHONE_FRAME,
+            mtu: 23,
+            reply: Duration::from_secs(1),
+            whole: false,
+        };
+        assert_eq!(http.request_piece(None), 48);
+        assert_eq!(http.request_piece(Some(0)), 48);
+        assert_eq!(http.request_piece(Some(23)), 23);
+        assert_eq!(http.request_piece(Some(512)), PHONE_FRAME);
+        http.piece = 17;
+        assert_eq!(http.request_piece(Some(512)), 17);
     }
 
     #[test]

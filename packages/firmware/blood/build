@@ -189,13 +189,13 @@ def build_locked(out, profile, snapshot, role):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", action="store_true")
-    parser.add_argument("--sensors", action="store_true", help="build the public sports sensor receiver without the phone server")
+    parser.add_argument("--ride", action="store_true", help="enable card recording, boot recovery and public ride sensors in place of phone sync")
     parser.add_argument("--out", type=Path, help="copy the checked image, ELF and map into a new directory")
     args = parser.parse_args()
     profile = "release" if args.release else "dev"
     if "ESP_CLANG" not in os.environ:
         sys.exit("Run in nix develop .#blood-s3")
     try:
-        build(profile, args.out, "sensors" if args.sensors else "phone")
+        build(profile, args.out, "ride" if args.ride else "phone")
     except subprocess.CalledProcessError as error:
         sys.exit(error.returncode)

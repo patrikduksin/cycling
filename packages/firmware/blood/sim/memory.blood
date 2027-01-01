@@ -4,15 +4,22 @@ namespace sim
 priv enum Fault { None, Body, Commit, LostReply }
 
 priv service Media {
+    fn power_cut()
     fn fault(next: Fault)
     fn fired() -> bool
     fn load(bytes: [u8]) -> bool
     fn dump() -> Vec<u8>
 }
 
-priv layer Interruptions: vana.app.Slots, Media needs { vana.app.Slots } {
+priv layer Interruptions: vana.app.Slots, Media needs { vana.app.Slots, vana.app.RamPower } {
     let count: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
     let cut: std.cell.Cell<Fault> = std.cell.Cell.new(Fault.None)
+
+    fn power_cut() {
+        if count.get() != 0 { vana.app.RamPower.reset() }
+        count.set(0)
+        cut.set(.None)
+    }
 
     fn capacity() -> u32 { vana.app.Slots.capacity() }
     fn read(index: u32, mut slot: [u8]) fails { vana.app.MediaError } {

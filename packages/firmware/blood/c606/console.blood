@@ -99,6 +99,14 @@ priv fn storage_command(mut device: Device, text: str) -> vana.console.Reply
     needs { Board, vana.app.Slots, vana.card.Blocks, vana.card.Write, vana.card.Access } {
     match text {
         "CARD" => card(device.app.on_card()),
+        "CARD STATUS" => {
+            let boot = device.app.startup()
+            let report = boot.unwrap_or(.{})
+            let mode = if boot.is_some() { "ride" } else { "bench" }
+            let recovered = report.recovered.unwrap_or(0)
+            let fallback = if report.fallback is .Some(reason) { "$reason" } else { "none" }
+            .{ data: "mode=$mode medium=${medium(device.app)} recovered=$recovered fallback=$fallback" }
+        },
         "COURSE LOAD" | "WORKOUT LOAD" => {
             if device.phone.active() { return .{ status: "BUSY", data: "phone active" } }
             if text == "COURSE LOAD" && Board.largest() < 48 * 1024 {
@@ -171,7 +179,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         _ if std.text.starts_with(text, "ANT ") => device.app.ant_command(mut device.link, text, now),
         "GPS" => .{ data: "bytes=${device.gps_bytes} accepted=${device.app.sentences()} loss=${device.gps_loss} flags=${device.gps_flags} source=${vana.app.motion_name(device.app.motion())}" },
         "TOUCH" => .{ data: touch_status(device.touch) },
-        "CARD" | "CARD FIT" | "CARD RECORD" | "CARD RECOVER" | "CARD CHECK"
+        "CARD" | "CARD STATUS" | "CARD FIT" | "CARD RECORD" | "CARD RECOVER" | "CARD CHECK"
         | "FIT CHECK" | "COURSE LOAD" | "WORKOUT LOAD" => storage_command(mut device, text),
         _ if text == "WIFI" || std.text.starts_with(text, "WIFI ") => wifi_command(mut device, now, text),
         "VOLUME TRANSFER" if device.phone.active() => .{ status: "BUSY", data: "phone active" },

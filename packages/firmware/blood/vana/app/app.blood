@@ -100,7 +100,7 @@ pub fn App.attach_card(mut app: App) needs { vana.card.Blocks } fails { MediaErr
 }
 
 pub fn App.recover_card(app: App) needs { vana.card.Blocks, vana.card.Write } fails { MediaError } {
-    if app.summary().phase != .Home || app.used() != 0 || app.on_card() { fail .Busy }
+    if app.summary().phase != .Home || app.used() != 0 || app.on_card() || app.startup().is_some() { fail .Busy }
     let log = vana.card.Log.open() catch { e => fail .Card(e) }
     let .Some(open) = log.recovery() else { fail .Invalid }
     log.append(open.terminal()) catch { e => fail .Card(e) }

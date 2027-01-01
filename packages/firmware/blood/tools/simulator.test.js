@@ -268,6 +268,20 @@ test('a torn start leaves the previous ride available by FIT and phone', async (
   }
 })
 
+test('ride mode recovers once, starts again and loses only volatile slots on BOOT', async () => {
+  const rows = await replay('ride-boot', '--ride', '--card', '@demo')
+  expect(rows.every(r => r.medium === 'emmc' && r.startup.fallback === null)).toBe(true)
+  expect(rows.map(r => [r.phase, r.rides, r.slots, r.startup.recovered])).toEqual([
+    ['home', 2, 7, null], ['recording', 2, 9, null], ['home', 3, 10, 3],
+    ['home', 3, 10, null], ['done', 4, 14, null],
+  ])
+  const ram = await replay('ride-boot', '--ride')
+  expect(ram.every(r => r.medium === 'ram' && r.startup.fallback === 'ReadOnly')).toBe(true)
+  expect(ram.map(r => r.slots)).toEqual([0, 2, 0, 0, 4])
+  expect(fromStdin('0 CARD RECORD\n', '--ride', '--card', '@demo').exitCode).not.toBe(0)
+  expect(fromStdin('0 CARD RECOVER\n', '--ride', '--card', '@demo').exitCode).not.toBe(0)
+})
+
 test('a saved card exports the recovered ride even with damage to an older ride', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'vana-card-'))
   try {

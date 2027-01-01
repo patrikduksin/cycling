@@ -15,6 +15,7 @@ priv struct Options {
     fit: Option<str> = .None,
     activity: Option<str> = .None,
     phone: bool = false,
+    ride: bool = false,
 }
 
 priv struct Bad { reason: str }
@@ -27,6 +28,11 @@ priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
         i = 1
     }
     while std.sys.Env.arg(i) is .Some(flag) {
+        if flag == "--ride" {
+            opts.ride = true
+            i += 1
+            continue
+        }
         if flag == "--phone" {
             opts.phone = true
             i += 1
@@ -65,6 +71,8 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     } else { std.sys.Fs.read_text(opts.trace)? }
     if opts.save_card.is_some() && opts.card.is_none() { fail Bad { reason: "--save-card needs --card" } }
     if opts.load.is_some() && opts.card.is_some() { fail Bad { reason: "choose --load or --card" } }
+    if opts.ride && opts.load.is_some() { fail Bad { reason: "--ride boots with empty RAM. Use --card for a persistent image" } }
+    if opts.ride && opts.phone { fail Bad { reason: "use the phone profile for --phone" } }
     if opts.activity.is_some() && ((opts.card.is_none() && opts.load.is_none()) || (opts.fit.is_none() && !opts.phone)) {
         fail Bad { reason: "--activity needs --card or --load and a --fit or --phone output" }
     }
@@ -84,6 +92,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             if !Media.load(bytes) { fail Bad { reason: "expected up to 32768 complete RIDE slots" } }
         }
         let app = if opts.load.is_some() { vana.app.App.mount(0)? } else { vana.app.App.empty() }
+        if opts.ride { ride_boot(mut app)? }
         if opts.course is .Some(path) {
             let bytes = std.sys.Fs.read(path)?
             if !app.load_course(bytes) { fail Bad { reason: "$path: expected a VCRS v2 course with 2 to 2048 points" } }
@@ -99,7 +108,8 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             std.sys.Fs.create_dir_mode(dir, 0o700)?
             provide { FrameFiles(dir) } { replay_image(mut app, text, opts.phone, configured)? }
         } else { replay_image(mut app, text, opts.phone, configured)? }
-        if opts.card.is_some() && (opts.save.is_some() || opts.fit.is_some() || opts.phone) {
+        let export_card = opts.card.is_some() && (!opts.ride || app.on_card())
+        if export_card && (opts.save.is_some() || opts.fit.is_some() || opts.phone) {
             if !app.on_card() && app.used() != 0 { fail Bad { reason: "RAM ride with --card: arm CARD RECORD before ACT" } }
             if opts.save.is_some() { read_card()? }
         }
@@ -117,7 +127,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
         }
         if opts.save is .Some(path) { std.sys.Fs.write(path, Media.dump())? }
         if opts.fit.is_none() && !opts.phone { return }
-        if opts.card.is_some() {
+        if export_card {
             let catalog = vana.card.inspect() catch { e => fail Bad { reason: "card mount: $e" } }
             provide { vana.app.Bulk(catalog) } { deliver(opts, mut app, .Bulk, catalog.slots, catalog.capacity)? }
         } else {
@@ -134,6 +144,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("Replay device input with RX <hex>, RX LOSS, or NMEA <sentence>. For buttons use ACT, MOVE, or BACK.")
         std.sys.Stdio.eprintln("--frames DIR creates a new directory with 1.png, 2.png, ... in JSON snapshot order. --png saves just the final frame.")
         std.sys.Stdio.eprintln("Use --card @demo or --card input.img [--save-card output.img]. CARD RECORD arms eMMC. CARD RECOVER closes an interrupted ride.")
+        std.sys.Stdio.eprintln("--ride mounts the card and closes an interrupted ride at each boot. RAM fallback is lost on BOOT.")
         std.sys.Stdio.eprintln("Use --settings input.bin and --save-settings output.bin for the simulated 8 KiB flash. SETTINGS SAVE commits pending edits.")
         std.sys.Stdio.eprintln("With a trace file, --phone reserves stdin and stdout for the companion's framed HTTP byte stream.")
         std.sys.Stdio.eprintln("--activity b<first_slot>-<ride> selects one closed card ride from --card or a raw --load export for --fit and --phone.")

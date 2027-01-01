@@ -2,7 +2,7 @@ namespace c606
 
 priv fn ble_command(mut device: Device, text: str, now: u64) -> vana.console.Reply needs { Board, vana.ble.Radio } {
     if text.starts_with("BLE SENSOR ") && !Board.sensors() {
-        return .{ status: "UNAVAILABLE", data: "use the sensor image" }
+        return .{ status: "UNAVAILABLE", data: "use the ride image" }
     }
     if (text == "BLE SCAN" || text.starts_with("BLE SENSOR CONNECT "))
         && (device.phone.active() || device.wifi.active() || device.app.standby() != .Awake) {

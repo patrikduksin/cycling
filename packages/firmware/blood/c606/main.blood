@@ -122,6 +122,9 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             ports, buttons, touch, panel,
         }
         device.app.configure(settings)
+        if Board.sensors() {
+            if (try device.app.prepare_ride(vana.card.Access.writable())).is_err() { return 1 }
+        }
         while true {
             let now = uptime_us() / 1000
             pump_sensors(mut device, now)

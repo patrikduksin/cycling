@@ -1,7 +1,7 @@
 namespace vana.app
 
-@derive(Copy, Eq, Show)
-pub enum MediaError { Full, Read, Write, Invalid, Foreign, Uncertain, Card(vana.card.Error), OpenRide, Busy }
+@derive(Copy, Eq, Show, std.Json)
+pub enum MediaError { Full, Read, Write, Invalid, Foreign, Uncertain, Card(vana.card.Error), OpenRide, Busy, ReadOnly }
 
 /// An erased slot is all 0xff. A failed program can still have changed media.
 pub service Slots {
@@ -19,6 +19,7 @@ pub struct Journal {
     priv invalid: u32 = 0,
     priv uncertain: bool = false,
     priv truncated: bool = false,
+    priv startup: Option<Startup> = .None,
 }
 
 pub fn Journal.used(j: Journal) -> u32 { j.cursor }
@@ -31,10 +32,14 @@ pub fn Journal.empty() -> Journal {
     Journal { writer: vana.record.Writer.new(1) }
 }
 
-/// Recording is opt-in after each boot. Opening never repairs a torn log.
+/// A manual mount never writes a recovery record.
 pub fn Journal.attach(mut j: Journal) needs { vana.card.Blocks } fails { MediaError } {
-    if j.uncertain || j.cursor != 0 || j.on_card() { fail .Busy }
+    if j.uncertain || j.cursor != 0 || j.on_card() || j.startup.is_some() { fail .Busy }
     let log = vana.card.Log.open() catch { e => fail .Card(e) }
+    use_card(mut j, move log)?
+}
+
+priv fn use_card(mut j: Journal, move log: vana.card.Log) fails { MediaError } {
     if log.recovery().is_some() { fail .OpenRide }
     if log.capacity() - log.slots() < 4 { fail .Full }
     j.next_id = log.next_ride_id()

@@ -6,9 +6,15 @@ priv fn erased_slots(count: u32) -> Vec<std.cell.Cell<[u8; 256]>> {
     slots
 }
 
+/// Simulate loss of volatile storage, without giving the recorder an erase operation.
+pub service RamPower { fn reset() }
+
 /// A single owner programs bits from one to zero, including the commit word.
-pub layer Ram(limit: u32): Slots {
+pub layer Ram(limit: u32): Slots, RamPower {
     let slots: Vec<std.cell.Cell<[u8; 256]>> = erased_slots(limit)
+    fn reset() {
+        for i in 0..limit.to_u64() { slots[i].set([255; 256]) }
+    }
     fn capacity() -> u32 { limit }
     fn read(index: u32, mut slot: [u8]) fails { MediaError } {
         if index >= limit || slot.len() != 256 { fail .Read }

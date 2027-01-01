@@ -1,6 +1,6 @@
 namespace vana.card
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Error { Io, Foreign, Corrupt, Range }
 
 /// A successful read fills exactly one 512-byte sector of the owned region.

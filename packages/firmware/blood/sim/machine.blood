@@ -84,6 +84,7 @@ priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, l
             if m.wifi.active() || app.standby() != .Awake { fail Bad { reason: "line $line: radio busy" } }
             m.ble.command(command, now)
         },
+        _ if command.starts_with("BLE ") && m.ble.active() => fail Bad { reason: "line $line: live sensor" },
         _ if command.starts_with("SOUND ") => m.link.sound.command(command, now),
         "POWER SLEEP" if m.ble.active() || m.wifi.active() => return true,
         _ => return false,

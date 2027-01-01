@@ -29,6 +29,8 @@ priv struct Snapshot {
     battery: vana.battery.Status,
     cadence_rpm: Option<u16>,
     slots: u32,
+    medium: str,
+    startup: Option<vana.app.Startup>,
     rides: u32,
     gaps: u32,
     fault: Option<str>,
@@ -62,6 +64,7 @@ priv fn show(app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Capture
         heart_bpm: app.heart(), power_w: app.power(), cadence_rpm: app.cadence(),
         battery: app.battery_status(now),
         slots: app.used(), rides: app.rides(), gaps: app.gaps(), fault,
+        medium: if app.on_card() { "emmc" } else { "ram" }, startup: app.startup(),
         rgb565_crc32: std.text.fmt_hex_u64(crc.to_u64(), 8), labels: frame.labels.clone(),
     })
     std.sys.Stdio.write_out("$row\n")?
@@ -174,7 +177,10 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
             if injected && !Media.fired() {
                 fail Bad { reason: "line $number: unused write fault before BOOT" }
             }
+            let ride = app.startup().is_some()
+            if ride { Media.power_cut() }
             app = vana.app.App.mount(at)?
+            if ride { ride_boot(mut app)? }
             if cut && !Config.fired() { fail Bad { reason: "line $number: unused settings fault before BOOT" } }
             m = boot(mut app, at, configured)
             cut = false

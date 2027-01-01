@@ -1,5 +1,29 @@
 namespace vana.app
 
+@derive(std.Json)
+pub struct Options {
+    pub edited: bool,
+    pub auto_pause: bool,
+    pub light: bool,
+    pub sounds: bool,
+    pub brightness: u8,
+    pub dim_secs: u16,
+    pub dim_level: u8,
+    pub wheel_mm: u16,
+    pub ftp_watts: u16,
+    pub lthr_bpm: u16,
+    pub zone: str,
+}
+
+pub fn App.options(app: App) -> Options {
+    let profile = app.training.profile()
+    .{
+        edited: app.edited(), auto_pause: app.automatic, light: app.light, sounds: app.sounds,
+        brightness: app.configured_brightness(), dim_secs: app.dim_secs(), dim_level: app.dim_brightness(),
+        wheel_mm: app.wheel_mm, ftp_watts: profile.ftp_watts, lthr_bpm: profile.lthr_bpm, zone: app.zone.label(),
+    }
+}
+
 pub fn App.edited(app: App) -> bool { app.edits != vana.preferences.Changes {} }
 
 pub fn App.can_save(app: App) -> bool {

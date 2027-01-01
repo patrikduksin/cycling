@@ -2,7 +2,7 @@ namespace vana.preferences
 
 /// The shell owns the backlight and selected BLE sensor. Only Current
 /// supplies VANA's training, display, time zone and ANT+ settings.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Status { Empty, Interrupted, Foreign, ReadError, ShellOnly, ForeignApp, Current }
 
 @derive(Eq)

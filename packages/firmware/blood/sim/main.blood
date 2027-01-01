@@ -8,6 +8,8 @@ priv struct Options {
     load: Option<str> = .None,
     card: Option<str> = .None,
     save_card: Option<str> = .None,
+    settings: Option<str> = .None,
+    save_settings: Option<str> = .None,
     course: Option<str> = .None,
     workout: Option<str> = .None,
     fit: Option<str> = .None,
@@ -38,6 +40,8 @@ priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
             "--load" => opts.load = .Some(path),
             "--card" => opts.card = .Some(path),
             "--save-card" => opts.save_card = .Some(path),
+            "--settings" => opts.settings = .Some(path),
+            "--save-settings" => opts.save_settings = .Some(path),
             "--course" => opts.course = .Some(path),
             "--workout" => opts.workout = .Some(path),
             "--fit" => opts.fit = .Some(path),
@@ -65,7 +69,10 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
         fail Bad { reason: "--activity needs --card or --load and a --fit or --phone output" }
     }
     let capacity: u32 = if opts.card.is_some() || opts.load.is_some() { 32768 } else { 4096 }
-    provide { CardImage, vana.app.Ram(capacity), Interruptions, vana.app.Drives, Screen } {
+    provide { ConfigFlash, CardImage, vana.app.Ram(capacity), Interruptions, vana.app.Drives, Screen } {
+        if opts.settings is .Some(path) {
+            if !Config.load(std.sys.Fs.read(path)?) { fail Bad { reason: "$path: expected 8192 settings bytes" } }
+        }
         if opts.card is .Some(path) {
             let bytes = if path == "@demo" { fixtures.card() } else { std.sys.Fs.read(path)? }
             if bytes.len() < 1024 || !Image.load(bytes) {
@@ -89,13 +96,20 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
         }
         let final = if opts.frames is .Some(dir) {
             std.sys.Fs.create_dir_mode(dir, 0o700)?
-            provide { FrameFiles(dir) } { replay(mut app, text, opts.phone)? }
-        } else { replay(mut app, text, opts.phone)? }
+            provide { FrameFiles(dir) } { replay_image(mut app, text, opts.phone, opts.settings.is_some())? }
+        } else { replay_image(mut app, text, opts.phone, opts.settings.is_some())? }
         if opts.card.is_some() && (opts.save.is_some() || opts.fit.is_some() || opts.phone) {
             if !app.on_card() && app.used() != 0 { fail Bad { reason: "RAM ride with --card: arm CARD RECORD before ACT" } }
             if opts.save.is_some() { read_card()? }
         }
         if opts.save_card is .Some(path) { std.sys.Fs.write(path, Image.dump())? }
+        if opts.save_settings is .Some(path) {
+            let file = std.sys.AtomicFile.create(path, 0o600)?
+            file.write_all(Config.dump()) catch {
+                error => { file.abort(); fail error }
+            }
+            file.commit()?
+        }
         if opts.png is .Some(path) {
             let png = image.png_encode(rgb565(final.pixels))?
             std.sys.Fs.write(path, png)?
@@ -119,6 +133,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("Replay device input with RX <hex>, RX LOSS, or NMEA <sentence>. For buttons use ACT, MOVE, or BACK.")
         std.sys.Stdio.eprintln("--frames DIR creates a new directory with 1.png, 2.png, ... in JSON snapshot order. --png saves just the final frame.")
         std.sys.Stdio.eprintln("Use --card @demo or --card input.img [--save-card output.img]. CARD RECORD arms eMMC. CARD RECOVER closes an interrupted ride.")
+        std.sys.Stdio.eprintln("Use --settings input.bin and --save-settings output.bin for the simulated 8 KiB flash. SETTINGS SAVE commits pending edits.")
         std.sys.Stdio.eprintln("With a trace file, --phone reserves stdin and stdout for the companion's framed HTTP byte stream.")
         std.sys.Stdio.eprintln("--activity b<first_slot>-<ride> selects one closed card ride from --card or a raw --load export for --fit and --phone.")
         return 0

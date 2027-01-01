@@ -3,7 +3,7 @@ namespace vana.app
 @derive(Copy, Eq, Show)
 pub enum PowerRequest { Sleep, Wake }
 
-@derive(Copy, Eq, Show, Hash)
+@derive(Copy, Eq, Show, Hash, std.Json)
 pub enum Standby { Awake, Sheet, Black }
 
 priv const STANDBY_LIT_MS: u64 = 20_000

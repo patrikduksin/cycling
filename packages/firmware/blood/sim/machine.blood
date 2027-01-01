@@ -1,0 +1,94 @@
+namespace sim
+
+priv struct Machine {
+    link: vana.companion.Link,
+    cues: vana.app.Cues,
+    settings: vana.preferences.Journal,
+    source: vana.preferences.Status,
+    saved: Option<vana.preferences.Save> = .None,
+    wifi: vana.wifi.Client,
+    ble: vana.ble.Client,
+}
+
+// Unconfigured ride fixtures use the same five ANT+ profiles as the
+// original simulator. An explicit settings image replaces those fixtures.
+priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
+    needs { vana.preferences.Reader, AccessPoint, Peer } {
+    AccessPoint.reset()
+    Peer.reset()
+    let journal = vana.preferences.Journal.new()
+    let settings = journal.open()
+    if configured || settings.status != .Empty {
+        app.configure(settings)
+    } else {
+        let profiles: [u8; 5] = [11, 120, 121, 122, 123]
+        for i in 0..profiles.len() {
+            settings.saved.remember(i.to_u8(), .{ device_type: profiles[i], number: 0x1234, transmission: 5 })
+        }
+    }
+    let m = Machine {
+        link: vana.companion.Link.new(now, settings.saved),
+        cues: vana.app.Cues.new(app.sounds()),
+        settings: move journal, source: settings.status,
+        wifi: vana.wifi.Client.new(std.mem.replace(mut settings.wifi, .None)),
+        ble: vana.ble.Client.new(settings.ble),
+    }
+    let _ = pump(mut m, app, now)
+    m
+}
+
+priv fn pump(mut m: Machine, app: vana.app.App, now: u64) -> bool {
+    m.cues.set_enabled(app.sounds() && app.standby() == .Awake)
+    m.cues.observe(app, mut m.link.sound, now)
+    if m.link.poll(now).is_none() { return false }
+    m.link.submitted(now, true)
+    true
+}
+
+priv fn radios(mut m: Machine, mut app: vana.app.App, now: u64, injected: bool)
+    needs { vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central, vana.app.Storage }
+    fails { vana.app.MediaError } {
+    m.wifi.poll(now)
+    if m.ble.poll(now) is .Some(update) {
+        let input: vana.app.Event = match update {
+            .Link(up) => .BleLink(up),
+            .Reading(value) => .Notification(value),
+        }
+        advance(mut app, now, input, injected)?
+    }
+}
+
+priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, line: u64) -> bool
+    needs { vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.preferences.Reader, vana.preferences.Writer, Peer, AccessPoint }
+    fails { Bad } {
+    let reply: vana.console.Reply = match command {
+        "SETTINGS SAVE" => {
+            if m.ble.active() || m.wifi.active() { fail Bad { reason: "line $line: radio active" } }
+            let result = app.save(mut m.settings)
+            m.saved = .Some(result)
+            if result == .Saved { m.source = .Current }
+            return true
+        },
+        _ if command.starts_with("PEER ") => {
+            if !Peer.input(command) { fail Bad { reason: "line $line: invalid sensor event" } }
+            return true
+        },
+        _ if command.starts_with("AIR ") => {
+            if !AccessPoint.input(command) { fail Bad { reason: "line $line: invalid network event" } }
+            return true
+        },
+        _ if command.starts_with("WIFI ") => {
+            if m.ble.active() || app.standby() != .Awake { fail Bad { reason: "line $line: radio busy" } }
+            m.wifi.command(command, now)
+        },
+        _ if command.starts_with("BLE SENSOR ") => {
+            if m.wifi.active() || app.standby() != .Awake { fail Bad { reason: "line $line: radio busy" } }
+            m.ble.command(command, now)
+        },
+        _ if command.starts_with("SOUND ") => m.link.sound.command(command, now),
+        "POWER SLEEP" if m.ble.active() || m.wifi.active() => return true,
+        _ => return false,
+    }
+    if reply.status != "OK" { fail Bad { reason: "line $line: device command returned ${reply.status}" } }
+    true
+}

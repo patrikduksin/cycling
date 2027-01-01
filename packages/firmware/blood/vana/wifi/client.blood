@@ -1,12 +1,12 @@
 namespace vana.wifi
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Link { Idle, Starting, Associating, Dhcp, Address, Stopping, Retrying, Blocked }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Issue { None, Start, Configure, Connect, Authentication, NoAccessPoint, Lost, Address, Stop, Forget }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct Connection {
     pub link: Link = .Idle,
     pub issue: Issue = .None,

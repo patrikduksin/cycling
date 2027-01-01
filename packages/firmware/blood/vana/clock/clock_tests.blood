@@ -1,5 +1,12 @@
 namespace vana.clock
 
+test "time zone labels keep fractional offsets and the sign west of UTC" {
+    assert Zone.Chile.label() == "CHILE"
+    assert Zone.Fixed(-1).label() == "UTC-0:15"
+    assert Zone.Fixed(-48).label() == "UTC-12"
+    assert Zone.Fixed(23).label() == "UTC+5:45"
+}
+
 test "saved zones accept Chile and signed quarters from UTC-12 through UTC+14" {
     assert Zone.decode(0, 0) == .Some(.Chile)
     assert Zone.decode(0, 1) is .None

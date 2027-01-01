@@ -24,7 +24,7 @@ pub struct Changes {
     pub lthr_bpm: Option<u16> = .None,
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Save { Saved, Unchanged, Refused, Invalid, ReadError, Uncertain }
 
 @derive(Copy)

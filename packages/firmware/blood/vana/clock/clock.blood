@@ -3,6 +3,14 @@ namespace vana.clock
 @derive(Copy, Eq, Show)
 pub enum Zone { Chile, Fixed(i8) }
 
+pub fn Zone.label(zone: Zone) -> str {
+    let .Fixed(quarters) = zone else { return "CHILE" }
+    let sign = if quarters < 0 { "-" } else { "+" }
+    let n = if quarters < 0 { -quarters.to_i16() } else { quarters.to_i16() }
+    let fraction = match n % 4 { 1 => ":15", 2 => ":30", 3 => ":45", _ => "" }
+    "UTC$sign${n / 4}$fraction"
+}
+
 pub fn plausible_utc(ms: u64) -> bool { ms >= 1767225600000 && ms < 4102444800000 }
 
 @derive(Copy, Eq)

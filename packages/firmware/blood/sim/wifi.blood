@@ -1,0 +1,73 @@
+namespace sim
+
+priv service AccessPoint {
+    fn reset()
+    fn input(text: str) -> bool
+}
+
+priv layer WifiLab: vana.wifi.Radio, vana.wifi.Access, AccessPoint {
+    let next: std.cell.Cell<vana.wifi.Event> = std.cell.Cell.new(vana.wifi.Event.None)
+    let up: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let ready: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let remaining: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+
+    fn reset() {
+        next.set(.None)
+        up.set(false)
+        ready.set(false)
+        remaining.set(0)
+    }
+    fn input(text: str) -> bool {
+        match text {
+            "AIR JOINED" => next.set(.Joined),
+            "AIR ADDRESS" => up.set(true),
+            "AIR EXPIRED" => up.set(false),
+            "AIR LOST" => { up.set(false); next.set(.Left(200)) },
+            "AIR NO_AP" => next.set(.Left(201)),
+            "AIR AUTH" => next.set(.Left(202)),
+            _ => return false,
+        }
+        true
+    }
+
+    fn setup(step: vana.wifi.Setup) -> bool {
+        if step == .Start { next.set(.Started) }
+        true
+    }
+    fn event() -> vana.wifi.Event {
+        let value = next.get()
+        next.set(.None)
+        value
+    }
+    fn scan(dwell_ms: u32) -> vana.wifi.Start {
+        if ready.get() || dwell_ms != 250 { return .Failed }
+        remaining.set(2)
+        next.set(.Done)
+        .Started
+    }
+    fn cancel() -> bool { next.set(.Failed); true }
+    fn stop() -> bool {
+        next.set(.Stopped)
+        remaining.set(0)
+        up.set(false)
+        true
+    }
+    fn count() -> Option<u32> { .Some(remaining.get()) }
+    fn read() -> Option<vana.wifi.Observation> {
+        let n = remaining.get()
+        if n == 0 { return .None }
+        remaining.set(n - 1)
+        if n == 2 { .Some(.{ channel: 6, rssi: -50, auth: .Wpa2 }) }
+        else { .Some(.{ channel: 11, rssi: -80, auth: .Wpa3 }) }
+    }
+    fn clear() -> bool { remaining.set(0); true }
+
+    fn install(ssid: [u8], password: [u8], _wpa3: bool) -> bool {
+        if ssid.is_empty() || password.is_empty() || ready.get() { return false }
+        ready.set(true)
+        true
+    }
+    fn connect() -> bool { ready.get() }
+    fn address() -> bool { up.get() }
+    fn forget() -> bool { ready.set(false); true }
+}

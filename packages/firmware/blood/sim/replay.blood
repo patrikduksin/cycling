@@ -6,6 +6,13 @@ priv struct Snapshot {
     phase: str,
     page: str,
     backlight: u8,
+    standby: vana.app.Standby,
+    options: vana.app.Options,
+    settings_source: vana.preferences.Status,
+    save: Option<vana.preferences.Save>,
+    wifi: vana.wifi.Connection,
+    ble_sensor: str,
+    sound: vana.sound.Snapshot,
     course_m: u32,
     course_total_m: u32,
     workout_step: u8,
@@ -29,7 +36,7 @@ priv struct Snapshot {
     labels: Vec<Label>,
 }
 
-priv fn show(app: vana.app.App, now: u64, quiet: bool) -> Capture
+priv fn show(app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Capture
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe }
     fails { std.sys.IoError, image.Error, vana.app.PanelError } {
     app.render(.Volatile)?
@@ -46,6 +53,8 @@ priv fn show(app: vana.app.App, now: u64, quiet: bool) -> Capture
     let row = std.json.encode(Snapshot {
         at_ms: now, phase: vana.app.phase_name(ride.phase), active_ms: ride.active_ms, paused_ms: ride.paused_ms,
         page: vana.app.page_name(app.page()), backlight: app.brightness(),
+        standby: app.standby(), options: app.options(), settings_source: m.source, save: m.saved,
+        wifi: m.wifi.status(), ble_sensor: m.ble.sensor_state(), sound: m.link.sound.snapshot(),
         course_m: course.progress_m, course_total_m: course.total_m,
         workout_step: workout.position, workout_steps: workout.steps,
         workout_name: workout.name.as_str(),
@@ -75,26 +84,21 @@ priv fn advance(mut app: vana.app.App, now: u64, event: vana.app.Event, injectio
     }
 }
 
-priv fn transmit(mut link: vana.companion.Link, now: u64) -> bool {
-    if link.poll(now).is_none() { return false }
-    link.submitted(now, true)
-    true
-}
-
-priv fn ticks(mut app: vana.app.App, mut link: vana.companion.Link, mut now: u64, through: u64, injected: bool)
-    needs { vana.app.Storage } fails { vana.app.MediaError } {
+priv fn ticks(mut app: vana.app.App, mut m: Machine, mut now: u64, through: u64, injected: bool)
+    needs { vana.app.Storage, vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central } fails { vana.app.MediaError } {
     while through - now >= 10 {
         now += 10
-        let _ = transmit(mut link, now)
+        radios(mut m, mut app, now, injected)?
+        let _ = pump(mut m, app, now)
         advance(mut app, now, .Tick, injected)?
     }
 }
 
-priv fn receive(mut app: vana.app.App, mut link: vana.companion.Link, now: u64, bytes: [u8], injected: bool) -> bool
+priv fn receive(mut app: vana.app.App, mut m: Machine, now: u64, bytes: [u8], injected: bool) -> bool
     needs { vana.app.Storage } fails { vana.app.MediaError } {
     for byte in bytes {
-        link.push(now, byte)
-        while app.next_report(mut link, now) is .Some(delivery) {
+        m.link.push(now, byte)
+        while app.next_report(mut m.link, now) is .Some(delivery) {
             match delivery {
                 .Drive(event) => advance(mut app, now, event, injected)?,
                 .Restart => return true,
@@ -102,28 +106,33 @@ priv fn receive(mut app: vana.app.App, mut link: vana.companion.Link, now: u64, 
             }
         }
     }
-    let _ = transmit(mut link, now)
+    let _ = pump(mut m, app, now)
     advance(mut app, now, .Tick, injected)?
     false
-}
-
-priv fn replay_link(now: u64) -> vana.companion.Link {
-    let saved = vana.companion.Saved.new()
-    let profiles: [u8; 5] = [11, 120, 121, 122, 123]
-    for i in 0..profiles.len() {
-        saved.remember(i.to_u8(), .{ device_type: profiles[i], number: 0x1234, transmission: 5 })
-    }
-    let link = vana.companion.Link.new(now, saved)
-    let _ = transmit(mut link, now)
-    link
 }
 
 priv fn replay(mut app: vana.app.App, text: str, quiet: bool = false) -> Capture
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write }
     fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
+    provide { ConfigFlash } { replay_image(mut app, text, quiet, false)? }
+}
+
+priv fn replay_image(mut app: vana.app.App, text: str, quiet: bool, configured: bool) -> Capture
+    needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write,
+            Config, vana.preferences.Reader, vana.preferences.Writer }
+    fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
+    provide { WifiLab, SensorLab } { run_trace(mut app, text, quiet, configured)? }
+}
+
+priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: bool) -> Capture
+    needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write,
+            Config, vana.preferences.Reader, vana.preferences.Writer, Peer, AccessPoint, vana.ble.Radio, vana.ble.Central,
+            vana.wifi.Radio, vana.wifi.Access }
+    fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
     let injected = false
     let now: u64 = 0
-    let link = replay_link(now)
+    let m = boot(mut app, now, configured)
+    let cut = false
     let number: u64 = 0
     let previous: u64 = 0
     let pending: Vec<u64> = []
@@ -147,18 +156,18 @@ priv fn replay(mut app: vana.app.App, text: str, quiet: bool = false) -> Capture
 
         let through = if command == "BOOT" || at == now { now } else { at - 1 }
         for requested in pending {
-            ticks(mut app, mut link, mut now, std.num.min(requested, through), injected)?
-            let _ = show(app, now, quiet)?
+            ticks(mut app, mut m, mut now, std.num.min(requested, through), injected)?
+            let _ = show(app, m, now, quiet)?
         }
         pending.clear()
-        ticks(mut app, mut link, mut now, through, injected)?
+        ticks(mut app, mut m, mut now, through, injected)?
         now = at
         let restart = command == "BOOT"
         if command.starts_with("RX ") && command != "RX LOSS" {
             let bytes = std.enc.hex_decode_vec(command[3..]) catch {
                 std.Malformed { .. } => fail Bad { reason: "line $number: invalid RX hex" }
             }
-            restart = receive(mut app, mut link, now, bytes, injected)?
+            restart = receive(mut app, mut m, now, bytes, injected)?
             if !restart { continue }
         }
         if restart {
@@ -166,12 +175,23 @@ priv fn replay(mut app: vana.app.App, text: str, quiet: bool = false) -> Capture
                 fail Bad { reason: "line $number: unused write fault before BOOT" }
             }
             app = vana.app.App.mount(at)?
-            link = replay_link(at)
+            if cut && !Config.fired() { fail Bad { reason: "line $number: unused settings fault before BOOT" } }
+            m = boot(mut app, at, configured)
+            cut = false
             injected = false
             continue
         }
-        if command != "RX LOSS" { let _ = transmit(mut link, now) }
+        if command != "RX LOSS" { let _ = pump(mut m, app, now) }
+        if devices(mut m, mut app, command, now, number)? { continue }
         match command {
+            "FAIL SETTINGS ERASE" | "FAIL SETTINGS BODY" | "FAIL SETTINGS COMMIT" | "FAIL SETTINGS ACK" => {
+                if cut { fail Bad { reason: "line $number: BOOT before arming another settings fault" } }
+                cut = true
+                Config.arm(match command {
+                    "FAIL SETTINGS ERASE" => .Erase, "FAIL SETTINGS BODY" => .Body,
+                    "FAIL SETTINGS COMMIT" => .Commit, _ => .Ack,
+                })
+            },
             "CARD RECORD" => app.attach_card()?,
             "CARD RECOVER" => app.recover_card()?,
             "COURSE LOAD" | "WORKOUT LOAD" => {
@@ -185,13 +205,13 @@ priv fn replay(mut app: vana.app.App, text: str, quiet: bool = false) -> Capture
                 Media.fault(match command { "FAIL BODY" => .Body, "FAIL COMMIT" => .Commit, _ => .LostReply })
             },
             "RX LOSS" => {
-                link.loss(now)
+                m.link.loss(now)
                 advance(mut app, now, .Sensor(.Loss), injected)?
             },
             _ if command.starts_with("ANT CONNECT ") || command.starts_with("ANT DISCONNECT ") => {
-                let reply = app.ant_command(mut link, command, now)
+                let reply = app.ant_command(mut m.link, command, now)
                 if reply.status != "OK" { fail Bad { reason: "line $number: $command: ${reply.status}" } }
-                if !transmit(mut link, now) { fail Bad { reason: "line $number: companion busy" } }
+                if !pump(mut m, app, now) { fail Bad { reason: "line $number: companion busy" } }
                 advance(mut app, now, .Tick, injected)?
             },
             _ if std.text.starts_with(command, "NMEA ") => {
@@ -209,10 +229,11 @@ priv fn replay(mut app: vana.app.App, text: str, quiet: bool = false) -> Capture
     }
     let last: Option<Capture> = .None
     for requested in pending {
-        ticks(mut app, mut link, mut now, requested, injected)?
-        last = .Some(show(app, now, quiet)?)
+        ticks(mut app, mut m, mut now, requested, injected)?
+        last = .Some(show(app, m, now, quiet)?)
     }
     if injected && !Media.fired() { fail Bad { reason: "unused write fault at end of trace" } }
+    if cut && !Config.fired() { fail Bad { reason: "unused settings fault at end of trace" } }
     if last is .Some(frame) { return frame }
-    show(app, now, quiet)?
+    show(app, m, now, quiet)?
 }

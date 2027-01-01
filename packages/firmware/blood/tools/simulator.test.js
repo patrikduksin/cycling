@@ -1,5 +1,5 @@
 import { expect, test as run } from 'bun:test'
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { withPhone } from './phone.js'
@@ -23,6 +23,62 @@ function distanceAt(mmPerSecond, ...sampleIntervalsMs) {
   return sampleIntervalsMs.reduce((mm, ms) => mm + Math.floor(mmPerSecond * ms / 1000), 0)
 }
 
+test('settings preserve the old record on a cut commit and the new record on a lost acknowledgement', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vana-settings-'))
+  try {
+    const saved = join(dir, 'config.bin')
+    const rows = await replay('settings', '--save-settings', saved)
+    expect(rows.map(r => [r.save, r.options.brightness, r.options.edited])).toEqual([
+      [null, 77, true], ['Saved', 77, false], [null, 77, false],
+      ['Uncertain', 61, true], [null, 77, false], ['Uncertain', 64, true], [null, 64, false],
+    ])
+    const file = await stat(saved)
+    expect(file.size).toBe(8192)
+    expect(file.mode & 0o077).toBe(0)
+    const fresh = fromStdin('0 SHOW\n', '--settings', saved)
+    expect(fresh.exitCode).toBe(0)
+    expect(JSON.parse(fresh.stdout.toString()).options).toEqual(rows.at(-1).options)
+    const blocked = fromStdin('0 ACT\n1 BRIGHTNESS 42\n2 SETTINGS SAVE\n3 SHOW\n', '--settings', saved)
+    expect(JSON.parse(blocked.stdout.toString()).save).toBe('Refused')
+    expect(fromStdin('0 FAIL SETTINGS BODY\n1 BOOT\n').exitCode).toBe(2)
+    expect(fromStdin('', '--settings', 'scenarios/settings.trace').exitCode).toBe(2)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('wireless replay exercises the production clients and never prints credentials', async () => {
+  const wifi = await replay('wifi')
+  expect(wifi.map(r => r.wifi.link)).toEqual([
+    'Idle', 'Associating', 'Dhcp', 'Address', 'Retrying', 'Associating', 'Address', 'Idle', 'Idle',
+  ])
+  expect(wifi[6].wifi.attempts).toBe(2)
+  expect(wifi.at(-1).wifi.requested).toBe(false)
+  expect(JSON.stringify(wifi)).not.toMatch(/guest|synthetic|73796e746865746963/)
+  const invalid = fromStdin('0 WIFI JOIN WPA2 00 73796e746865746963\n')
+  expect(invalid.exitCode).toBe(2)
+  expect(invalid.stderr.toString()).not.toContain('73796e746865746963')
+  const ble = await replay('sensor')
+  expect(ble.map(r => [r.ble_sensor, r.heart_bpm, r.cadence_rpm])).toEqual([
+    ['connected', 137, null], ['retry', null, null], ['connected', 141, null],
+    ['idle', null, null], ['connected', null, 60], ['retry', null, null],
+  ])
+})
+
+test('standby consumes wake input and sound uses the companion clock', async () => {
+  const standby = await replay('standby')
+  expect(standby.filter(r => r.standby === 'Black').map(r => [r.at_ms, r.backlight])).toEqual([
+    [21100, 0], [21120, 0],
+  ])
+  expect(standby.slice(-5).map(r => [r.standby, r.phase])).toEqual([
+    ['Awake', 'home'], ['Awake', 'home'], ['Awake', 'home'], ['Awake', 'home'], ['Awake', 'recording'],
+  ])
+  const sounds = await replay('sounds')
+  expect(sounds.map(r => r.sound.pattern)).toEqual([0, 10, 0, 10, 0, 0, 10, 0, 21, 0, 10])
+  expect(sounds[5].options.sounds).toBe(false)
+  expect(sounds[5].sound.submitted_ms).toBe(sounds[4].sound.submitted_ms)
+})
+
 test('SHOW leaves distance, recorded samples and FIT unchanged', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'vana-show-'))
   try {
@@ -41,7 +97,9 @@ test('SHOW leaves distance, recorded samples and FIT unchanged', async () => {
     expect(await ride('505 SHOW\n', [[500, null]])).toEqual(await ride(''))
     const observed = await ride('1000 SHOW\n1000 HR 147\n1000 SHOW\n', [[990, null], [1000, 147]])
     expect(observed).toEqual(await ride('1000 HR 147\n'))
-    expect(await ride('200 ZONE UTC+14\n2100 ZONE UTC-12\n')).toEqual(await ride(''))
+    const baseline = await ride('')
+    baseline.final.options = { ...baseline.final.options, edited: true, zone: 'UTC-12' }
+    expect(await ride('200 ZONE UTC+14\n2100 ZONE UTC-12\n')).toEqual(baseline)
   } finally {
     await rm(dir, { recursive: true })
   }

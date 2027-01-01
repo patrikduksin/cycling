@@ -23,10 +23,10 @@ priv fn lookup(id: u8) -> Option<Pattern> {
     .None
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum State { Idle, Queued, Submitted, Elapsed, StopQueued, StopSubmitted, Failed }
 
-@derive(Copy, Show)
+@derive(Copy, Show, std.Json)
 pub struct Snapshot {
     pub state: State = .Idle,
     pub pattern: Option<u8> = .None,

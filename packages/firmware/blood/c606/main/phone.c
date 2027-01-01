@@ -259,7 +259,7 @@ static int gap(struct ble_gap_event *event, void *arg)
         advance(KEY_CHECKED, PENDING);
         break;
     case BLE_GAP_EVENT_ENC_CHANGE:
-        // BlueZ refreshes encryption when opening an authenticated CoC after reconnect.
+        // A refresh on an established link must recheck security without repeating pairing.
         if (event->enc_change.status || !secure(event->enc_change.conn_handle) ||
             (phase < VERIFIED && !advance(policy == RECONNECT ? PAIRABLE : CONFIRMED, VERIFIED))) phone_reset();
         break;

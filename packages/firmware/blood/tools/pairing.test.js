@@ -25,7 +25,7 @@ test('only an explicit match for the displayed number opens the phone session', 
   const rows = await replay('phone', ...flags)
   expect(states(rows)).toEqual([
     null, 'Waiting', compare(42), compare(42), compare(12345), compare(12345),
-    'Approved', 'Serving', 'Closed', null, 'Unavailable', null,
+    'Approved', 'Serving', 'Closed', null, 'Waiting', null,
   ])
   expect(text(rows[0])).toContain('Sync with phone')
   expect(text(rows[2])).toContain('000042')
@@ -61,21 +61,26 @@ test('an expired or interrupted offer never turns ACT into a ride start', () => 
   expect(states(lost)).toEqual([compare(42), null])
 })
 
-test('a button can approve a stable code and only a new boot can reopen pairing', () => {
+test('a failed attempt can reopen without reusing the previous approval', () => {
   const rows = run(open + `200 AIR PHONE 000000
 1250 ACT
 1300 SHOW
 1350 AIR PHONE ERROR
 1400 SHOW
-1450 BOOT
+1450 BACK
 1500 DOWN 120 4
 1530 DOWN 120 70
 1545 UP
 1600 DOWN 85 206
 1625 UP
 1650 SHOW
+1700 AIR PHONE 000000
+1720 ACT
+1730 SHOW
+2800 ACT
+2810 SHOW
 `, ...flags)
-  expect(states(rows)).toEqual(['Approved', 'Failed', 'Waiting'])
+  expect(states(rows)).toEqual(['Approved', 'Failed', 'Waiting', compare(0), 'Approved'])
 })
 
 test('an empty card, a busy radio and a bench build never advertise rider sync', () => {

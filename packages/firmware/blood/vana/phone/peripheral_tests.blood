@@ -28,7 +28,7 @@ priv layer Adapter(event: LinkEvent, payload: str): Peripheral, Listener, Stream
         value
     }
     fn advertise(_revision: u32, pair_by: u64, close_at: u64, mut peer: [u8]) -> Start {
-        assert pair_by == 60001 && close_at == 240001
+        assert pair_by >= 60001 && close_at == pair_by + 180000
         peer[0] = 192
         peer[5] = 5
         .Ready
@@ -81,6 +81,11 @@ test "phone status keeps the longest interval between active polls through disco
         let _ = radio_step(mut s, .Disconnected, "", 630, 15)
         let _ = radio_step(mut s, .Idle, "", 3000, 15)
         assert s.command(4000, "PHONE STATUS", true).data.contains("poll_gap_ms=122")
+        assert s.begin(4100, 15, 456, 8).status == "ACCEPTED"
+        assert s.command(4200, "PHONE STATUS", true).data.contains("poll_gap_ms=0")
+        assert s.revision == 456 && s.notices == 0 && s.received == 0 && s.remind_at == 0
+        assert s.peer == [0; 6] && s.last_poll.is_none()
+        s.close()
     }
 }
 
@@ -250,7 +255,9 @@ test "USB approval follows the current six digits, the deadline and the bound jo
         assert s.command(14, "PHONE PEER", true).data == "peer=c00000000005"
         assert !s.command(14, "PHONE STATUS", true).data.contains("peer=")
         assert s.command(60001, "PHONE CONFIRM 001234", true).status == "ERROR"
-        assert s.stage == .Expired && s.begin(60100, 15, 111, 7).status == "BUSY"
+        assert s.stage == .Expired && s.begin(60100, 15, 111, 7).status == "ACCEPTED"
+        assert s.stage == .Starting && s.pair_by == 120100 && s.close_at == 300100
+        s.close()
         let active = begin_sync()
         assert active.command(3, "PHONE CONFIRM 001234", true).status == "OK"
         let _ = radio_step(mut active, .ChannelOpen, "", 4, 15)
@@ -301,11 +308,11 @@ priv struct AccessState {
 
 @derive(Copy, Eq, Show)
 priv enum Operation {
-    Confirm, Withdraw, Reject, Show, Change, Accept, AcceptWithdrawn, Decline, Open, Read, Close, Disconnect, Expire,
+    Confirm, Withdraw, Reject, Show, Change, Accept, AcceptWithdrawn, Decline, Open, Read, Close, Disconnect, Expire, Reopen,
 }
 
 @derive(Copy, Eq)
-priv enum PairModel { Actual, MissClose, StaleOffer, ApproveLatest }
+priv enum PairModel { Actual, MissClose, StaleOffer, ApproveLatest, ReuseApproval }
 
 impl verify.Model<AccessState, Operation> for PairModel {
     fn init(_m: Self, mut out: Vec<AccessState>) {
@@ -313,6 +320,7 @@ impl verify.Model<AccessState, Operation> for PairModel {
         out.push(AccessState { local: true })
     }
     fn actions(_m: Self, s: AccessState, mut out: Vec<Operation>) {
+        if s.stage is .Closed | .Expired | .Failed { out.push(.Reopen) }
         for op in [Operation.Confirm, .Withdraw, .Reject, .Open, .Read, .Close, .Disconnect, .Expire] { out.push(op) }
         if s.local {
             out.push(.Accept)
@@ -374,6 +382,14 @@ impl verify.Model<AccessState, Operation> for PairModel {
                 },
                 .Disconnect => { let _ = radio_step(mut s, .Disconnected, "", 3, 15) },
                 .Expire => { let _ = radio_step(mut s, .Idle, "", 60001, 15) },
+                .Reopen => {
+                    after = AccessState { local: !before.local }
+                    let result = s.start(70000, 15, 789, 8, .Latest(.Internal), after.local)
+                    after.broken = result != .Started || s.stage != .Starting || s.local != after.local
+                    let _ = radio_step(mut s, .Idle, "", 70001, 15)
+                    if m == .ReuseApproval { s.stage = .Approved }
+                    if s.stage != .Pairable { after.broken = true }
+                },
             }
             if !s.active() {
                 after.connected = false
@@ -405,4 +421,7 @@ test "every delivery needs approval and an open channel, including after a chann
     let mixup = verify.spec<PairModel, AccessState, Operation>(.ApproveLatest).try_explore(.{})
     let assert .Violated { witness: .Trace { steps: wrong, .. }, .. } = mixup.verdict
     assert wrong == [Operation.Show, .Change, .Accept]
+    let reused = verify.spec<PairModel, AccessState, Operation>(.ReuseApproval).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps: leaked, .. }, .. } = reused.verdict
+    assert leaked.len() == 2 && leaked[1] == .Reopen
 }

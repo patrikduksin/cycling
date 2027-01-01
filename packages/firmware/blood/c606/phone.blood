@@ -14,7 +14,9 @@ priv extern service Phone {
 
 priv layer NimBLE: vana.phone.Peripheral, vana.phone.Bearer needs { Phone } {
     fn advertise(revision: u32, pair_by: u64, close_at: u64, mut peer: [u8]) -> vana.phone.Start {
-        match Phone.start(revision, pair_by, close_at, mut peer) { 0 => .Ready, 1 => .Pending, _ => .Failed }
+        match Phone.start(revision, pair_by, close_at, mut peer) {
+            0 => .Ready, 1 => .Pending, -2 => .Blocked, _ => .Failed,
+        }
     }
     fn number() -> Option<u32> {
         let n = Phone.number()

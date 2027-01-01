@@ -638,9 +638,9 @@ static void clear_failed(void)
     clear_error = BLE_HS_EBUSY;
     drop();
     assert(poll_app() == -2 && stored_keys);
-    assert(start() == -1 && !advertising);
+    assert(start() == -2 && !advertising);
     board_phone_stop();
-    assert(start() == -1 && !advertising);
+    assert(start() == -2 && !advertising);
 }
 
 static void restart_advertising(void)

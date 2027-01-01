@@ -414,6 +414,7 @@ int32_t board_phone_start(uint32_t value, uint64_t pair_by, uint64_t close_at, u
         if (p == WAIT_LINK && ble_hs_atomic_first_conn_handle() == BLE_HS_CONN_HANDLE_NONE) resume_drain();
         return 1;
     }
+    if (p == BLOCKED) return -2;
     if (p != OFF) return -1;
     int32_t status = ble_ready();
     if (status != 0) return status;

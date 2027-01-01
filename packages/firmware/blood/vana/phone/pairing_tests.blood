@@ -25,7 +25,10 @@ test "USB and rider approvals cannot cross sessions" {
         assert s.screen(8) == .Approved && Listener.attempts() == 1
         assert s.command(9, "PHONE CLOSE", true).status == "OK"
         assert s.screen(9) == .Closed && Listener.stopped()
-        assert s.begin(10, 15, 123, 7).status == "BUSY"
+        assert s.begin(10, 15, 456, 8).status == "ACCEPTED"
+        assert s.screen(11) == .Closed && s.command(12, "PHONE PEER", true).status == "BUSY"
+        assert s.command(13, "PHONE CONFIRM 001234", true).status == "ERROR"
+        s.close()
     }
 }
 

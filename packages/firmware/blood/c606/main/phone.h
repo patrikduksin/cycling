@@ -5,7 +5,7 @@
 #include <stdbool.h>
 
 // app_main only. Poll until advertising (0, six address bytes MSB first),
-// starting or draining the previous link (1), or refused (-1).
+// starting or draining the previous link (1), refused (-1), or blocked until reboot (-2).
 // Stop on every exit. Only a new start can advertise again.
 int32_t board_phone_start(uint32_t revision, uint64_t pair_by, uint64_t close_at, uint8_t *peer, size_t capacity);
 int32_t board_phone_passkey(void); // -1 or a pending comparison (0..999999).

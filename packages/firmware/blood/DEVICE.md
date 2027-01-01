@@ -236,7 +236,10 @@ press ACT if they agree. BACK cancels. The bike offers up to 32 recent card
 rides. The screen blocks `VANA` and `HARNESS` input. USB cannot confirm a
 local comparison or read the peer.
 
-Both paths share one attempt per boot. Approve within 60 seconds. Sessions
+Each new attempt needs a fresh comparison. The board stops advertising,
+waits for the Bluetooth link to close, and clears temporary keys and queues
+before the next attempt. Failed key cleanup requires a reboot.
+Approve within 60 seconds. Sessions
 end within four minutes of opening. `PHONE CLOSE` stops one early. `PHONE STATUS`
 shows state, received bytes, revision notifications, minimum free host stack
 and `poll_gap_ms`. The longest gap between active polls survives disconnect.

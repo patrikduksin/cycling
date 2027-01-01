@@ -113,7 +113,7 @@ pub fn App.mount(now: u64, intent: vana.intent.Status = .Clear) -> App needs { S
     app.ride = ride
     app.elevation.counted_ms = app.ride.summary().active_ms
     let stats = app.stats.view_of_mut()
-    stats[0].distance_mm = app.ride.summary().distance_mm
+    stats[0].recovered_mm = app.ride.summary().distance_mm
     if app.ride.summary().laps > 0 { app.notices.lap_start_ms = app.ride.summary().active_ms }
     app
 }

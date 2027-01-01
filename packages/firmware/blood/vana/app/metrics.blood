@@ -3,6 +3,7 @@ namespace vana.app
 priv struct RideMetrics {
     priv totals: vana.ride.Metrics,
     priv settled: Settled = .{},
+    priv recovered_mm: u64 = 0,
     priv distance_mm: u64 = 0,
     priv power: vana.ride.PowerTrace,
     priv finish: vana.ui.Finish = vana.ui.Finish.empty(),
@@ -31,7 +32,8 @@ pub fn App.ride_metrics(app: App) -> vana.ride.MetricsSnapshot {
 /// credits the final fraction at a pause so recovery keeps its precision.
 pub fn App.odometer_mm(app: App) -> u64 {
     if app.summary().phase == .Home { return 0 }
-    app.stats.view().distance_mm
+    let ride = app.stats.view()
+    ride.recovered_mm.saturating_add(ride.distance_mm)
 }
 
 pub fn App.power_bars(app: App) -> vana.ride.PowerBars {
@@ -63,6 +65,7 @@ priv fn begin_interval(mut app: App, elevation: Elevation) {
 @budget(max_heap_allocs: 0)
 priv fn reset_metrics(mut app: App) {
     let ride = app.stats.view_of_mut()
+    ride[0].recovered_mm = 0
     ride[0].distance_mm = 0
     ride[0].totals.reset()
     ride[0].power.reset()

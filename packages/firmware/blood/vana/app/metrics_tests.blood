@@ -8,11 +8,13 @@ test "a mid-second resume after mounting RAM credits only new active time" {
         assert app.pass(1500, .Button(.Act))? == .Some(.Pause)
         let restored = App.mount(0)?
         assert restored.summary().active_ms == 1500 && restored.odometer_mm() == 12000
+        assert restored.ride_metrics().avg_speed_mm_s.is_none()
         let _ = restored.pass(400, .Speed(.Measured(.Wheel, 10000)))?
         assert restored.pass(500, .Button(.Act))? == .Some(.Resume)
         let _ = restored.pass(1000, .Power(200))?
         assert restored.summary().active_ms == 2000
         assert restored.odometer_mm() == 17000
+        assert restored.ride_metrics().avg_speed_mm_s == .Some(10000)
         assert restored.ride_metrics().power_ms == 500 && restored.ride_metrics().moving_ms == 500
     }
 }
@@ -169,5 +171,29 @@ test "the drained part of a moving step saves its lap before resume" {
         let _ = app.pass(3020, .Button(.Act))?
         let restored = App.mount(4000)?
         assert restored.summary().laps == 1
+    }
+}
+
+test "recovered distance stays on the odometer until the next ride" {
+    provide { Ram(24), Storage.Ram } {
+        let app = App.empty()
+        let _ = app.pass(0, .Speed(.Measured(.Wheel, 9000)))?
+        let _ = app.pass(0, .Button(.Act))?
+        let _ = app.pass(1000, .Tick)?
+        assert app.pass(1500, .Button(.Back))? == .Some(.Lap)
+        let _ = app.pass(2000, .Button(.Act))?
+        let restored = App.mount(0)?
+        let _ = restored.pass(0, .Speed(.Measured(.Wheel, 9000)))?
+        assert restored.pass(0, .Button(.Act))? == .Some(.Resume)
+        let _ = restored.pass(1000, .Tick)?
+        assert restored.summary().distance_mm == 27000 && restored.summary().laps == 1
+        assert restored.odometer_mm() == 27000
+        assert restored.ride_metrics().avg_speed_mm_s == .Some(9000)
+        let _ = restored.pass(1100, .Button(.Act))?
+        let _ = restored.pass(1200, .Button(.Move))?
+        assert restored.pass(1300, .Button(.Act))? == .Some(.Finish)
+        let _ = restored.pass(1400, .Button(.Act))?
+        assert restored.pass(1500, .Button(.Act))? == .Some(.Start)
+        assert restored.odometer_mm() == 0 && restored.ride_metrics().avg_speed_mm_s.is_none()
     }
 }

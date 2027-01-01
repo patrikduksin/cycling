@@ -294,6 +294,15 @@ priv fn report(device: Device, now: u64, text: str) -> vana.console.Reply needs 
 priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
     needs { Board, Phone, vana.phone.Peripheral, vana.phone.Stream, vana.app.Nonce, vana.app.Internal, vana.app.Slots, vana.trace.Sink, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
     match text {
+        _ if text == "FORMAT" || text.starts_with("FORMAT ") => {
+            let busy = device.trace.busy() || device.transfer.active() || device.phone.busy()
+            device.app.format_command(text, busy)
+        },
+        _ if device.app.format_locked() => {
+            let reply = report(device, now, text)
+            if reply.status == "OK" { return reply }
+            .{ status: "BUSY", data: "format owns storage" }
+        },
         _ if text == "TRACE" || text.starts_with("TRACE ") => trace_command(mut device, now, text),
         "VOLUME TRANSFER" if device.trace.busy() => .{ status: "BUSY", data: "trace active" },
         _ if device.trace.saving() && (text.starts_with("VANA ") || text.starts_with("HARNESS ")) =>
@@ -375,7 +384,8 @@ priv fn receive(mut device: Device, now: u64) -> bool
                 let .Some(parsed) = device.lines.push(bytes[i]) else { continue }
                 parsed
             }
-            let restart = !device.trace.busy() && line is .Command { text, .. } && text == "RESTART"
+            let restart = !device.trace.busy() && !device.app.formatting()
+                && line is .Command { text, .. } && text == "RESTART"
             let message = match line {
                 .Overlong => vana.console.Reply { status: "OVERLONG", data: "line exceeds 256 bytes" }.line(0),
                 .Invalid => vana.console.Reply { status: "INVALID", data: "expected CMD id command" }.line(0),

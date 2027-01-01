@@ -9,9 +9,14 @@ priv fn training_card() -> Vec<u8> {
     fixtures.card(bytes[..len])
 }
 
-priv fn ride_boot(mut app: vana.app.App) needs { vana.card.Blocks, vana.card.Write, vana.app.Internal } fails { vana.app.MediaError } {
+priv fn ride_boot(mut app: vana.app.App, move wipe: Option<vana.erase.Format> = .None)
+    needs { vana.card.Blocks, vana.card.Write, vana.app.Internal, vana.preferences.Reader } fails { vana.app.MediaError } {
     app.prepare_ride(vana.card.Blocks.sectors() > 0)?
     if vana.app.Internal.capacity() > 0 { app.prepare_internal(true)? }
+    if wipe.is_some() {
+        let journal = vana.preferences.Journal.new()
+        app.check_storage(move wipe, vana.card.Blocks.sectors() > 0, journal.open().status)
+    }
 }
 
 priv const MAX_CARD_BYTES: u64 = 128 * 1024 * 1024
@@ -32,7 +37,7 @@ priv service Image {
     fn dump() -> Vec<u8>;
 }
 
-priv layer CardImage: vana.card.Blocks, vana.card.Write, Image {
+priv layer CardImage: vana.card.Blocks, vana.card.Write, vana.card.Access, vana.card.TableWriter, Image {
     let data: std.sync.Mutex<Vec<u8>> = std.sync.Mutex.new<Vec<u8>>([])
 
     fn swap(mut bytes: Vec<u8>) {
@@ -48,6 +53,16 @@ priv layer CardImage: vana.card.Blocks, vana.card.Write, Image {
     fn dump() -> Vec<u8> { data.with { mut disk => disk.clone() } }
 
     fn sectors() -> u32 { data.with { mut disk => (disk.len() / 512).to_u32() } }
+    fn writable() -> bool { data.with { mut disk => disk.len() >= 1024 } }
+    fn replace(copy: u32, bytes: [u8]) fails { vana.card.Error } {
+        if copy > 1 || bytes.len() != 512 { fail .Range }
+        let ok = data.with { mut disk =>
+            if disk.len() < 1024 { return false }
+            for i in 0..512 { disk[copy.to_u64() * 512 + i] = bytes[i] }
+            true
+        }
+        if !ok { fail .Io }
+    }
 
     fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
         let at = sector.to_u64() * 512

@@ -33,7 +33,7 @@ pub fn App.standby(app: App) -> Standby {
 }
 
 pub fn App.can_sleep(app: App) -> bool {
-    app.summary().phase == .Home && app.error().is_none() && !app.journal.blocked()
+    app.summary().phase == .Home && app.error().is_none() && !app.journal.blocked() && !app.format_locked()
         && !app.controls.touch.held() && app.phone.view.is_none()
 }
 

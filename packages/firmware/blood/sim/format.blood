@@ -1,0 +1,60 @@
+namespace sim
+
+priv service IntentFile {
+    fn load(bytes: [u8]) -> bool
+    fn dump() -> Vec<u8>
+}
+
+priv layer IntentImage: vana.intent.Reader, vana.intent.Writer, IntentFile {
+    let image: std.sync.Mutex<Vec<u8>> = std.sync.Mutex.new(Vec.filled(8192, 255u8))
+    fn load(bytes: [u8]) -> bool {
+        if bytes.len() != 8192 { return false }
+        image.with { mut data => data = bytes.to_vec() }
+        true
+    }
+    fn dump() -> Vec<u8> { image.with { mut data => data.clone() } }
+    fn read(offset: u32, mut out: [u8]) fails { vana.intent.Error } {
+        if offset >= 8192 || offset % 512 != 0 || out.len() != 512 { fail .Read }
+        image.with { mut data =>
+            for i in 0..512 { out[i] = data[offset.to_u64() + i] }
+        }
+    }
+    fn erase(offset: u32) fails { vana.intent.Error } {
+        if offset >= 8192 || offset % 4096 != 0 { fail .Write }
+        image.with { mut data =>
+            for i in 0..4096 { data[offset.to_u64() + i] = 255 }
+        }
+    }
+    fn program(offset: u32, bytes: [u8]) fails { vana.intent.Error } {
+        let body = offset % 4096 == 0 && bytes.len() == 28 && all_erased(bytes[20..24])
+        let commit = offset % 4096 == 20 && bytes == b"TMOC"
+        if offset >= 8192 || !(body || commit) { fail .Write }
+        let ok = image.with { mut data =>
+            let base = offset.to_u64()
+            for i in 0..bytes.len() {
+                if data[base + i] & bytes[i] != bytes[i] { return false }
+            }
+            for i in 0..bytes.len() { data[base + i] = bytes[i] }
+            true
+        }
+        if !ok { fail .Write }
+    }
+}
+
+priv layer WipeNor: vana.erase.Data needs { vana.app.Slots, vana.app.RamErase } {
+    fn slots() -> u32 { INTERNAL_SLOTS }
+    fn read(index: u32, mut slot: [u8]) fails { vana.erase.Error } {
+        if index >= INTERNAL_SLOTS || slot.len() != 256 { fail .Io }
+        if vana.app.Slots.capacity() == 0 { std.slice.fill(mut slot, 255); return }
+        vana.app.Slots.read(index, mut slot) catch { _ => fail .Io }
+    }
+    fn erase(sector: u32) fails { vana.erase.Error } {
+        if sector >= INTERNAL_SLOTS { fail .Io }
+        if vana.app.Slots.capacity() != 0 && !vana.app.RamErase.erase_sector(sector) { fail .Io }
+    }
+}
+
+priv layer NoWipes: vana.app.Maintenance {
+    fn open() -> (vana.intent.Status, Option<vana.erase.Format>) { (.Clear, .None) }
+    fn step(mut _wipe: vana.erase.Format, _card: bool, _seed: u64, _random: u64) -> vana.erase.Result { .Failed }
+}

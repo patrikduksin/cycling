@@ -225,6 +225,7 @@ pub fn App.frame_due(app: App, now: u64) -> bool {
 
 @budget(max_heap_allocs: 0)
 pub fn App.frame_drawn(mut app: App, now: u64) {
+    if app.storage.answer == .Offered && app.storage.drawn.is_none() { app.storage.drawn = .Some(now) }
     app.notices.announcement = boot_announcement(app, now)
     latch_numbers(mut app)
     let trigger = frame_trigger(app)

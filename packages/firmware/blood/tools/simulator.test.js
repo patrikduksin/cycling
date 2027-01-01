@@ -45,41 +45,6 @@ test('a blank first save and an output path leave the rider defaults alone', asy
   }
 })
 
-test('a stale Rust wipe intent blocks recovery, card recording and settings until both copies retire', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'vana-intent-'))
-  try {
-    const intent = join(dir, 'intent.bin')
-    const card = join(dir, 'open.bin')
-    const after = join(dir, 'after.bin')
-    const settings = join(dir, 'config.bin')
-    const held = Buffer.alloc(8192, 255)
-    held.set(Buffer.from('43363036020018000100000002000000cab3f563544d4f430120', 'hex'))
-    held.set(Buffer.from('433630360200180002000000020000000128acb3544d4f430100', 'hex'), 4096)
-    await Bun.write(intent, held)
-    expect(fromStdin('0 ACT\n4000 TICK\n', '--ride', '--card', '@demo', '--save-card', card).exitCode).toBe(0)
-    const source = ['--intent', intent, '--card', card]
-    const result = fromStdin('0 OPTION BRIGHTNESS 60\n1 SETTINGS SAVE\n2 SHOW\n3 ACT\n4003 TICK\n4004 BOOT\n4005 SHOW\n',
-      ...source, '--ride', '--internal', '@blank', '--save-card', after, '--save-settings', settings)
-    expect(result.exitCode).toBe(0)
-    const [boot, next] = result.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
-    expect(boot).toMatchObject({ intent: { Pending: { 0: 32 } }, save: 'Refused', medium: 'ram' })
-    expect(next).toMatchObject({ intent: boot.intent, medium: 'ram', startup: { recovered: null }, phase: 'home' })
-    expect(next.internal).toMatchObject({ issue: 'ReadOnly', used: 0, rides: 0 })
-    expect((await Bun.file(settings).bytes()).every(b => b === 255)).toBe(true)
-    expect(Buffer.compare(await Bun.file(card).bytes(), await Bun.file(after).bytes())).toBe(0)
-    for (const command of ['CARD RECORD', 'CARD RECOVER']) {
-      expect(fromStdin(`0 ${command}\n`, ...source).exitCode).not.toBe(0)
-    }
-    held.set(Buffer.from('433630360200180003000000020000003f436e5c544d4f430100', 'hex'))
-    await Bun.write(intent, held)
-    const clear = fromStdin('0 SHOW\n', ...source, '--ride')
-    expect(clear.exitCode).toBe(0)
-    expect(JSON.parse(clear.stdout.toString())).toMatchObject({ intent: 'Clear', medium: 'emmc', startup: { recovered: 3 } })
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
-})
-
 test('settings preserve the old record on a cut commit and the new record on a lost acknowledgement', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'vana-settings-'))
   try {

@@ -17,6 +17,7 @@ priv struct Options {
     save_internal: Option<str> = .None,
     settings: Option<str> = .None,
     intent: Option<str> = .None,
+    save_intent: Option<str> = .None,
     save_settings: Option<str> = .None,
     course: Option<str> = .None,
     workout: Option<str> = .None,
@@ -67,6 +68,7 @@ priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
             "--save-internal" => opts.save_internal = .Some(path),
             "--settings" => opts.settings = .Some(path),
             "--intent" => opts.intent = .Some(path),
+            "--save-intent" => opts.save_intent = .Some(path),
             "--save-settings" => opts.save_settings = .Some(path),
             "--course" => opts.course = .Some(path),
             "--workout" => opts.workout = .Some(path),
@@ -120,7 +122,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     if opts.binary is .Some(path) {
         if opts.binary == opts.save_card || opts.binary == opts.save || opts.binary == opts.png
             || opts.binary == opts.frames || opts.binary == opts.save_settings || opts.binary == opts.save_internal
-            || opts.binary == opts.fit || std.sys.Fs.exists(path)? {
+            || opts.binary == opts.save_intent || opts.binary == opts.fit || std.sys.Fs.exists(path)? {
             fail Bad { reason: "--write-trace requires a new, separate file" }
         }
     }
@@ -136,22 +138,21 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
         fail Bad { reason: "--activity recent is for --phone only. Select one ride for --fit" }
     }
     let capacity: u32 = if opts.card.is_some() || opts.load.is_some() { 32768 } else { 4096 }
-    let intent = if opts.intent is .Some(path) {
-        let bytes = std.sys.Fs.read(path)?
-        if bytes.len() != 8192 { fail Bad { reason: "$path: expected 8192 wipe intent bytes" } }
-        provide { IntentImage(bytes) } { vana.intent.scan() }
-    } else { vana.intent.Status.Clear }
     let nor: u32 = if opts.internal.is_some() { INTERNAL_SLOTS } else { 0 }
-    provide { vana.app.Ram(nor), Interruptions, NorImage(nor > 0) } {
-        run_images(opts, text, capacity, intent, nor)?
+    provide { vana.app.Ram(nor), Interruptions, NorImage(nor > 0), WipeNor } {
+        run_images(opts, text, capacity, nor)?
     }
 }
 
-priv fn run_images(opts: Options, text: str, capacity: u32, intent: vana.intent.Status, nor: u32)
-    needs { std.sys.Fs, std.sys.Stdio, vana.app.Internal, Nor }
+priv fn run_images(opts: Options, text: str, capacity: u32, nor: u32)
+    needs { std.sys.Fs, std.sys.Stdio, vana.app.Internal, Nor, vana.erase.Data }
     fails { Bad, std.sys.IoError, image.Error, vana.fit.Error, vana.app.PanelError, vana.app.MediaError } {
-    provide { ConfigFlash, CardImage, vana.app.Protected(intent), vana.app.Ram(capacity), Interruptions, vana.app.Backed, Screen, WifiLab,
+    provide { ConfigFlash, IntentImage, CardImage, vana.app.Protected(opts.ride), vana.app.Ram(capacity), Interruptions, vana.app.Backed, Screen, WifiLab,
               vana.trace.Buffer(64 * 1024 * 1024, false) } {
+        if opts.intent is .Some(path) && !IntentFile.load(std.sys.Fs.read(path)?) {
+            fail Bad { reason: "$path: expected 8192 wipe intent bytes" }
+        }
+        let (intent, wipe) = vana.app.Maintenance.open()
         if opts.internal is .Some(path) && path != "@blank" {
             if !Nor.load(std.sys.Fs.read(path)?) { fail Bad { reason: "$path: expected 1048576 internal journal bytes" } }
         }
@@ -179,7 +180,7 @@ priv fn run_images(opts: Options, text: str, capacity: u32, intent: vana.intent.
         }
         let app = if opts.load.is_some() { vana.app.App.mount(0, intent)? } else { vana.app.App.empty(vana.companion.C606_SWITCHES, intent) }
         let loaded = app.used()
-        if opts.ride { ride_boot(mut app)? }
+        if opts.ride { ride_boot(mut app, move wipe)? }
         if opts.course is .Some(path) {
             let bytes = std.sys.Fs.read(path)?
             if !app.load_course(bytes) { fail Bad { reason: "$path: expected a VCRS v2 course with 2 to 2048 points" } }
@@ -202,7 +203,7 @@ priv fn run_images(opts: Options, text: str, capacity: u32, intent: vana.intent.
         let recording_bytes: Option<Vec<u8>> = if opts.binary.is_some() {
             let .Some(capture) = app.stop_trace() else { fail Bad { reason: "trace recording failed or exceeded 64 MiB" } }
             if opts.store {
-                if intent != .Clear { fail Bad { reason: "cannot save a trace during a pending wipe" } }
+                if app.intent() != .Clear || app.format_locked() { fail Bad { reason: "cannot save a trace during a pending wipe" } }
                 publish_trace(capture, opts.rotate) catch { error => fail Bad { reason: "STORE trace: $error" } }
             }
             .Some(move capture)
@@ -281,7 +282,8 @@ priv fn publish_trace(capture: [u8], rotate: bool) needs { vana.card.Blocks, van
     }
 }
 
-priv fn save_images(opts: Options) needs { std.sys.Fs, Image, Config } fails { std.sys.IoError } {
+priv fn save_images(opts: Options) needs { std.sys.Fs, Image, Config, IntentFile } fails { std.sys.IoError } {
+    if opts.save_intent is .Some(path) { save_private(path, IntentFile.dump())? }
     if opts.save_card is .Some(path) { save_card(path)? }
     if opts.save_settings is .Some(path) { save_private(path, Config.dump())? }
 }

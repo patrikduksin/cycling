@@ -1,0 +1,159 @@
+namespace vana.app
+
+@derive(Copy, Eq)
+priv enum Offer { None, Offered, Declined }
+
+priv struct StorageCheck {
+    wipe: Option<vana.erase.Format> = .None,
+    health: vana.erase.HealthReport = .{},
+    card: bool = false,
+    answer: Offer = .None,
+    drawn: Option<u64> = .None,
+}
+
+@derive(std.Json)
+pub struct FormatStatus {
+    pub state: str,
+    pub scope: u8,
+    pub health: vana.erase.HealthReport,
+}
+
+priv fn journal_health(app: App) -> vana.erase.Health {
+    let .Some(log) = app.internal() else { return .Unusable }
+    match log.issue {
+        .Some(.Foreign) => .Foreign,
+        .None | .Some(.Full | .ReadOnly) => if log.used == 0 { .Blank } else { .Current },
+        _ => .Unusable,
+    }
+}
+
+priv fn settings_health(status: vana.preferences.Status) -> vana.erase.Health {
+    match status {
+        .Empty | .Interrupted | .ShellOnly => .Blank,
+        .Foreign | .ForeignApp => .Foreign,
+        .ReadError => .Unusable,
+        .Current => .Current,
+    }
+}
+
+pub fn App.check_storage(mut app: App, move format: Option<vana.erase.Format>, card: bool,
+                         source: vana.preferences.Status) needs { vana.card.Blocks } {
+    let .Some(wipe) = move format else { return }
+    let health = vana.erase.probe(card, journal_health(app), settings_health(source))
+    wipe.resume(card)
+    let offer = wipe.state() == .Idle && health.foreign() != 0 && app.summary().phase == .Home
+    app.storage = StorageCheck {
+        wipe: .Some(move wipe), card, health, answer: if offer { .Offered } else { .None },
+    }
+    app.request_redraw()
+}
+
+pub fn App.formatting(app: App) -> bool {
+    app.storage.wipe is .Some(wipe) && wipe.state() == .Running
+}
+
+pub fn App.format_locked(app: App) -> bool {
+    app.storage.answer == .Offered || (app.storage.wipe is .Some(wipe) && wipe.state() != .Idle)
+}
+
+priv fn format_view(app: App) -> Option<vana.ui.FormatView> {
+    if app.storage.answer == .Offered { return .Some(.Question(app.storage.health.foreign())) }
+    if app.formatting() { return .Some(.Wait) }
+    if app.storage.wipe is .Some(wipe) && wipe.state() == .Failed { return .Some(.Failed) }
+    .None
+}
+
+pub fn App.format_status(app: App) -> Option<FormatStatus> {
+    let .Some(wipe) = app.storage.wipe else { return .None }
+    let state = match app.storage.answer {
+        .Offered => "offered",
+        .Declined => "declined",
+        .None => match wipe.state() {
+            .Idle => "idle", .Resuming => "resuming", .Running => "running",
+            .Failed => "failed", .Done => "done",
+        },
+    }
+    let scope = if app.storage.answer == .Offered { app.storage.health.foreign() } else { wipe.scope() }
+    .Some(.{ state, scope, health: app.storage.health })
+}
+
+priv fn confirm_format(mut app: App, bits: u8) -> bool {
+    let phase = app.summary().phase
+    let ride = phase != .Home && phase != .Done
+    let unsynced = app.holds_unsynced()
+    let .Some(wipe) = std.mem.replace(mut app.storage.wipe, .None) else { return false }
+    let accepted = wipe.confirm(bits, ride, unsynced)
+    app.storage.wipe = .Some(move wipe)
+    if accepted {
+        app.storage.answer = .None
+        app.request_redraw()
+    }
+    accepted
+}
+
+priv fn format_input(mut app: App, now: u64, event: Event) -> bool {
+    if !app.format_locked() { return false }
+    if app.storage.answer != .Offered { return true }
+    let .Some(drawn) = app.storage.drawn else { return true }
+    if now.saturating_sub(drawn) < 250 { return true }
+    let pressed = match event {
+        .Button(action) | .Switch(.Press(action)) => press_button(mut app.controls, now, action),
+        _ => return true,
+    }
+    if pressed == .Act {
+        let scope = app.storage.health.foreign()
+        let _ = confirm_format(mut app, scope)
+    } else if pressed == .Back {
+        app.storage.answer = .Declined
+        app.request_redraw()
+    }
+    true
+}
+
+pub fn App.holds_unsynced(app: App) -> bool {
+    !app.on_card() && !app.on_internal() && app.used() > 0
+}
+
+@inline(never)
+pub fn App.format_command(mut app: App, text: str, busy: bool) -> vana.console.Reply {
+    let .Some(status) = app.format_status() else {
+        return .{ status: "UNAVAILABLE", data: "verified ride image required" }
+    }
+    if text == "FORMAT" {
+        let h = status.health
+        let card = "table=${health_text(h.table)} rides=${health_text(h.rides)} files=${health_text(h.files)}"
+        let store = "records=${health_text(h.records)} traces=${health_text(h.traces)}"
+        return .{ data: "state=${status.state} $card $store internal=${health_text(h.internal)} settings=${health_text(h.settings)}" }
+    }
+    let bits = match text {
+        "FORMAT CONFIRM" => vana.erase.every(app.storage.card),
+        "FORMAT FOREIGN" => app.storage.health.foreign(),
+        _ => return .{ status: "INVALID", data: "" },
+    }
+    if bits == 0 { return .{ status: "NONE", data: "" } }
+    if app.holds_unsynced() { return .{ status: "UNSYNCED", data: "" } }
+    if busy || app.standby() != .Awake || app.phone_view().is_some() || !confirm_format(mut app, bits) {
+        return .{ status: "STATE", data: "" }
+    }
+    .{ status: "ACCEPTED", data: "" }
+}
+
+priv fn health_text(h: vana.erase.Health) -> str {
+    match h {
+        .Unread => "unread", .Blank => "blank", .Current => "current", .Foreign => "foreign", .Unusable => "unusable",
+    }
+}
+
+/// Drive one durable stage at a time. Remount all owners after success so
+/// even an internal-only erase cannot leave a previous journal cursor live.
+pub fn App.format_step(mut app: App, now: u64) -> bool needs { Maintenance, Nonce } {
+    if !app.formatting() { return false }
+    let .Some(wipe) = std.mem.replace(mut app.storage.wipe, .None) else { return false }
+    let seed = (Nonce.random().to_u64() << 32) | Nonce.random().to_u64()
+    let random = (Nonce.random().to_u64() << 32) | Nonce.random().to_u64()
+    let result = Maintenance.step(mut wipe, app.storage.card, seed ^ now, random)
+    app.intent = wipe.status()
+    app.storage.wipe = .Some(move wipe)
+    if result != .Stay { app.request_redraw() }
+    result == .Restart || result == .JournalEmptied
+}

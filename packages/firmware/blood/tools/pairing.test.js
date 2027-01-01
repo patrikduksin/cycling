@@ -313,7 +313,9 @@ test('a saved phone can be forgotten locally without a usable bond or ride libra
     page[24 + 200] = 1
     page.writeUInt32LE(crc32(page.subarray(24, 322), crc32(page.subarray(8, 16))), 16)
     await Bun.write(legacy, page)
-    await Bun.write(intent, Buffer.alloc(8192))
+    const pending = Buffer.alloc(8192, 255)
+    pending.set(Buffer.from('43363036020018000100000002000000cab3f563544d4f430120', 'hex'))
+    await Bun.write(intent, pending)
     await Bun.write(broken, Buffer.alloc(1024))
 
     for (const args of [
@@ -343,7 +345,8 @@ test('a saved phone can be forgotten locally without a usable bond or ride libra
       expect(radio.exitCode).not.toBe(0)
       expect(radio.stderr.toString()).toContain('invalid phone event')
       const [locked] = snapshots(open + '200 ACT\n250 SHOW\n', ...args, '--intent', intent)
-      expect(locked).toMatchObject({ phone: 'ReadOnly', save: null })
+      expect(locked).toMatchObject({ phone: null, save: null, format: { state: 'running', scope: 32 } })
+      expect(locked.phone_link).toBeUndefined()
     }
   } finally {
     await rm(dir, { recursive: true, force: true })

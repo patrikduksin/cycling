@@ -38,6 +38,11 @@ pub fn PhoneSync.busy(link: PhoneSync) -> bool {
     link.exclusive() || link.sync.remembered()
 }
 
+pub fn PhoneSync.suspend(mut link: PhoneSync) needs { vana.phone.Peripheral } {
+    if link.active() { link.sync.close() }
+    if link.listener == .Running { link.listener = .Ready }
+}
+
 pub fn PhoneSync.report(link: PhoneSync) -> Option<vana.phone.LinkStatus> {
     link.sync.report(link.listener == .Running)
 }
@@ -56,10 +61,7 @@ priv fn automatic(app: App) -> bool {
 priv fn listen(mut link: PhoneSync, app: App, now: u64, available: bool)
     needs { vana.card.Blocks, Internal, vana.phone.Peripheral, Nonce } {
     if !available || !automatic(app) {
-        if link.listener == .Running {
-            link.sync.close()
-            link.listener = .Ready
-        }
+        if link.listener == .Running { link.suspend() }
         return
     }
     if link.active() || !link.listener.due(now) { return }

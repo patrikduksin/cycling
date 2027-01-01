@@ -1,0 +1,38 @@
+namespace vana.ui
+
+@derive(Copy, Eq)
+pub enum FormatView { Question(u8), Wait, Failed }
+
+priv fn goes(bits: u8) -> str {
+    let rides = bits & (vana.erase.TABLE | vana.erase.RIDES) != 0
+    let settings = bits & vana.erase.SETTINGS != 0
+    let files = vana.erase.FILES | vana.erase.RECORDS
+    if rides && settings { return "RIDES AND SETTINGS GO" }
+    if bits == vana.erase.TABLE { return "WHOLE CARD GOES" }
+    if bits == vana.erase.RIDES { return "CARD RIDES GO" }
+    if bits == vana.erase.SETTINGS { return "SETTINGS GO" }
+    if bits & files == bits { return "CARD FILES GO" }
+    if bits == vana.erase.INTERNAL { return "DEVICE RIDE LOG GOES" }
+    if bits == vana.erase.TRACES { return "TRACES GO" }
+    if rides { return "RIDES AND MORE GO" }
+    if settings { return "SETTINGS AND MORE GO" }
+    if bits & files != 0 { return "FILES AND MORE GO" }
+    "RIDE LOG AND MORE GO"
+}
+
+pub fn paint_format(prompt: FormatView, light: bool, y: u32, mut pixels: [u16]) needs { Text } {
+    let band = Band { y, rows: (pixels.len() / WIDTH.to_u64()).to_u32() }
+    let theme = theme_for(light)
+    fill_bg(band, mut pixels, theme.bg)
+    match prompt {
+        .Question(scope) => {
+            draw_text_raw(band, mut pixels, .Sign20, 0, 76, WIDTH, .Center, theme.text, "FORMAT STORAGE?")
+            draw_text_raw(band, mut pixels, .Tag, 0, 140, WIDTH, .Center, theme.sub, "MADE BY ANOTHER VERSION")
+            draw_text_raw(band, mut pixels, .Label, 0, 187, WIDTH, .Center, theme.warn, goes(scope))
+            draw_text_raw(band, mut pixels, .Label, 8, 274, 105, .Center, theme.text, "BACK")
+            draw_text_raw(band, mut pixels, .Label, 126, 274, 106, .Center, theme.bad, "ACT")
+        },
+        .Wait => draw_text_raw(band, mut pixels, .Label, 0, 148, WIDTH, .Center, theme.text, "CHECKING STORAGE"),
+        .Failed => draw_text_raw(band, mut pixels, .Label, 0, 148, WIDTH, .Center, theme.bad, "FORMAT FAILED"),
+    }
+}

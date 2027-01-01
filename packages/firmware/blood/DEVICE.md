@@ -89,9 +89,12 @@ reuse. Blood freezes the submitted frame until the next capture request.
 
 ## Protect settings and rides
 
-Check `CARD STATUS` first. Both erase intent sectors must be clear. Pending,
-foreign or unreadable intent blocks all persistence for the boot, including
-recovery. Blood never formats volumes or clears ride journals.
+Check `CARD STATUS` and `FORMAT` first. A verified ride image finishes a
+recorded erase before ordinary writes or ride recovery. It clears incompatible
+intent metadata without erasing any store. On foreign data the
+display names what would be lost. BACK declines, a fresh ACT confirms after
+the question has been visible for 250 ms. Touch cannot confirm. A failed
+erase leaves ordinary writers blocked.
 
 Both slots can save settings. Ride builds can append to the 1 MiB internal
 journal. [The flash adapter](c606/main/flash.c) verifies the partition layout
@@ -105,9 +108,11 @@ If verification fails, the journals are read-only for this boot.
 | `OPTION DISPLAY NORMAL`, `OPTION DISPLAY SAVER` | Schedule routine ride updates after 250 or 1,000 ms. Controls and alerts can redraw sooner. Use the `frames` counter in `STATUS` to check cadence. |
 | `VANA PROFILE 200 164`, `VANA WHEEL_MM 2105` | Set FTP in watts, threshold heart rate in bpm and wheel circumference in mm. |
 | `PROFILE FTP 220`, `PROFILE LTHR 165`, `PROFILE WEIGHT 70`, `PROFILE AGE 35`, `PROFILE SEX F` | Edit one field. Zero clears weight or age. Sex accepts `M`, `F` or `-`. Keep profile replies private. |
-| `RIDE METRICS` | Inspect moving time, average and normalized power, work, heart rate, cadence and time in zones. While recording, MOVE from the main page shows the [live grid](scenarios/stats.trace). |
+| `RIDE METRICS` | Inspect moving time, average and normalized power, work, heart rate, cadence and time in zones. While recording, the [main page](scenarios/stats.trace) shows eight live fields. MOVE opens Climb. |
 | `SETTINGS SAVE` | Persist USB edits. Save awake at Home or Done with a healthy recorder and idle USB volume, phone, BLE and Wi-Fi services. Restart and inspect after an uncertain save. |
 | `CARD STATUS` | Boot mode, intent, selected medium, recovered card ride ID, fallback reason and FILES preload results. |
+| `FORMAT` | Read storage health. This command alone erases nothing. |
+| `FORMAT FOREIGN`, `FORMAT CONFIRM` | Destructive. The first targets incompatible stores. The second clears settings, internal rides and all supported card volumes on a writable card. Both refuse open rides and unsynced RAM. The device restarts on completion. |
 | `CARD` or `RIDE BULK STATUS` | RIDES catalog, open ride, slots and capacity. |
 | `CARD CHECK` | Check the append journal, next ride ID and card write readiness. `readonly` reports whether the recorder is off the card. |
 | `RIDE INTERNAL STATUS` | Ride builds report flash usage, invalid slots, recovery, issue and whether flash is active. |

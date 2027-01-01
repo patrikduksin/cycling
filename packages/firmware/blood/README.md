@@ -118,7 +118,13 @@ settings, ride exports or card images. Keep traces and frames private too.
 | `--internal FILE` or `@blank` | `--ride` records to internal flash when needed. `--save-internal FILE` writes a 1 MiB image. `--phone` reads a closed image. |
 | `--load FILE` with up to 32,768 raw slots, exclusive with `--card` | `--save FILE` writes used RIDE slots. `--fit FILE` exports a finished ride with intact samples and UTC. |
 | `--settings FILE` for 8 KiB of configuration flash | `SETTINGS SAVE` commits edits. `--save-settings FILE` exports the flash image. |
-| `--intent FILE` for the 8 KiB Rust wipe journal | Check `intent` for a pending or damaged journal that blocks persistent writes. |
+| `--intent FILE` for the 8 KiB Rust wipe journal | `--save-intent FILE` exports the two sectors. Replay a power cut by passing all saved images to a new `--ride` run. |
+
+With `--ride`, `SHOW` reports `format.health`, `format.state` and the selected
+scope. `FORMAT FOREIGN` clears incompatible stores and `FORMAT CONFIRM`
+clears all writable stores. Interrupt either with `BOOT` or end the script
+before the wipe finishes. [Format tests](tools/format.test.js) cover both
+cases and verify that normal recovery waits for the recorded wipe.
 
 ## Pick a scenario
 

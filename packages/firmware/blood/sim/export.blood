@@ -22,7 +22,7 @@ priv fn recording(app: vana.app.App) -> bool {
 priv fn deliver(opts: Options, mut app: vana.app.App, mut m: Machine, now: u64,
                 medium: vana.phone.Medium, count: u32, capacity: u32, internal: Option<u32> = .None)
     needs { vana.fit.Source, vana.phone.Plans, std.sys.Fs, std.sys.Stdio, AccessPoint, vana.wifi.Radio, vana.wifi.Access,
-            vana.preferences.Reader, vana.preferences.Writer, Config, Image } fails { vana.fit.Error, std.sys.IoError, Bad } {
+            vana.preferences.Reader, vana.preferences.Writer, IntentFile, Config, Image } fails { vana.fit.Error, std.sys.IoError, Bad } {
     let choice: vana.phone.Selection = if internal is .Some(used) {
         .Library(used, INTERNAL_SLOTS)
     } else { match opts.activity {

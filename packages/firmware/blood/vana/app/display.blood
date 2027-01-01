@@ -58,6 +58,7 @@ priv fn screen_with(app: App, readout: Readout, storage: vana.ui.Storage) -> van
 }
 
 priv enum Content {
+    Format(vana.ui.FormatView),
     Power(vana.ui.PowerPrompt),
     Ride, Climb, Ahead(vana.ui.Ahead), Map, Standby, Black, Phone(vana.ui.PhoneView),
     Workout(vana.workout.View, vana.ui.WorkoutChart), Sensors(vana.ui.SensorView),
@@ -74,6 +75,10 @@ priv fn climb_page(app: App, readout: Readout) -> Content {
 pub fn App.render(mut app: App, storage: vana.ui.Storage) needs { Display, vana.ui.Text } fails { PanelError } {
     latch_numbers(mut app)
     let readout = displayed_readout(app)
+    if format_view(app) is .Some(view) {
+        paint(app, readout, screen_with(app, readout, storage), .Format(view))?
+        return
+    }
     if app.phone.view is .Some(view) {
         paint(app, readout, screen_with(app, readout, storage), .Phone(view))?
         if app.phone.shown.is_none() { app.phone.shown = .Some(app.last_ms) }
@@ -110,6 +115,7 @@ priv fn paint(app: App, readout: Readout, screen: vana.ui.Screen, content: Conte
     while y < vana.ui.HEIGHT {
         if screen.sheet.is_none() || y + 8 > vana.ui.SHEET_SOLID {
             match content {
+                .Format(view) => vana.ui.paint_format(view, screen.light, y, mut pixels),
                 .Power(prompt) => vana.ui.paint_power_prompt(prompt, screen.light, y, mut pixels),
                 .Standby => vana.ui.paint_standby(screen, y, mut pixels),
                 .Black => {},

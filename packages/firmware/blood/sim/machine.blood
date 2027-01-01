@@ -14,7 +14,7 @@ priv struct Machine {
 }
 
 priv fn occupied(m: Machine) -> bool {
-    m.ble.active() || m.wifi.active() || m.phone.busy() || m.link.gnss_status().active()
+    m.ble.scanning() || m.wifi.holds_settings() || m.phone.busy() || m.link.gnss_status().active()
 }
 
 priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
@@ -42,7 +42,7 @@ priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
         phone: vana.app.PhoneSync.new(std.mem.replace(mut settings.bond, .None), settings.bond_present),
     }
     if ride {
-        if app.intent() == .Clear { let _ = m.ble.connect(now) }
+        if app.intent() == .Clear && !app.format_locked() { let _ = m.ble.connect(now) }
         app.enable_phone()
         m.link.enable_ride_sensors()
     }

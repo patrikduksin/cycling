@@ -50,7 +50,7 @@ priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
     }
     device.app.observe_trace(now, event)
     let link = device.link.view_of_mut()
-    if device.app.manage_sensors(mut link[0], now, device.ble.observation()) {
+    if !device.app.format_locked() && device.app.manage_sensors(mut link[0], now, device.ble.observation()) {
         device.app.request_redraw()
     }
 }
@@ -80,8 +80,8 @@ priv fn draw(mut device: Device, now: u64)
         device.frames = device.frames.saturating_add(1)
         device.frame_us = end.saturating_sub(start)
         device.worst_us = std.num.max(device.worst_us, device.frame_us)
+        device.app.frame_drawn(end / 1000)
     }
-    device.app.frame_drawn(end / 1000)
 }
 
 @export("vana_run")
@@ -103,11 +103,13 @@ priv fn open_link(saved: vana.companion.Saved) -> std.Box<vana.companion.Link> n
 
 priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap) -> u32 needs { Board, Ble, Phone, Wifi, Datagram, Sdmmc } {
     let packets: u32 = if slots == 0 { 0 } else { 16 }
-    let intent = provide { IntentLog } { vana.intent.scan() }
-    let writable = Board.ride() && intent == .Clear && Board.flash_writable() == 1
-    provide { Data(writable), Panel, vana.panel.Driver, vana.app.Snapshot(capture),
+    let verified = Board.ride() && Board.flash_writable() == 1
+    provide { Panel, vana.panel.Driver, vana.app.Snapshot(capture),
               Configuration, Random, TouchPort, Card, vana.card.Emmc, Observer, Central, NimBLE, vana.phone.Buffered(packets),
-              vana.trace.Buffer(TRACE_CAPACITY, true), vana.app.Protected(intent), WifiStation, TimeServer, vana.ui.Text.Silent } {
+              IntentLog, IntentWriter, WipeData, ReplaceTable, vana.card.EmmcTable, vana.app.Protected(verified),
+              vana.trace.Buffer(TRACE_CAPACITY, true), WifiStation, TimeServer, vana.ui.Text.Silent } {
+        let (intent, wipe) = vana.app.Maintenance.open()
+        let writable = verified && intent == .Clear
         let panel = vana.panel.Control.start()
         let touch = open_touch()
         let ports = Board.open_ports()
@@ -132,13 +134,17 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             ports, buttons, touch, panel,
         })
         let device = owned.view_of_mut()
-        if !prepare(mut device[0], settings, can_pair, writable) { return 1 }
-        if Board.ride() && Board.sensors() && intent == .Clear { let _ = device[0].ble.connect(uptime_us() / 1000) }
+        let ready = provide { Data(writable) } { prepare(mut device[0], settings, can_pair, writable) }
+        if !ready { return 1 }
+        if verified { device[0].app.check_storage(move wipe, vana.card.Access.writable(), settings.status) }
+        if Board.ride() && Board.sensors() && intent == .Clear && !device[0].app.format_locked() {
+            let _ = device[0].ble.connect(uptime_us() / 1000)
+        }
         // Once mounted, the journal never falls back to RAM during this boot.
         let ram: u32 = if device[0].app.on_card() || device[0].app.on_internal() { 0 }
             else if Board.largest() >= (slots + 16) * 256 { slots }
             else { 0 }
-        provide { vana.app.Ram(ram), vana.app.Backed } { run_passes(mut device[0], writable) }
+        provide { Data(writable), vana.app.Ram(ram), vana.app.Backed } { run_passes(mut device[0], writable) }
     }
 }
 
@@ -157,7 +163,7 @@ priv fn prepare(mut device: Device, settings: vana.preferences.Settings, can_pai
 }
 
 priv fn run_passes(mut device: Device, writable: bool) -> u32
-    needs { Board, Phone, TouchBus, vana.app.Storage, vana.app.Slots, vana.app.Internal, vana.app.Nonce,
+    needs { Board, Phone, TouchBus, vana.app.Storage, vana.app.Slots, vana.app.Internal, vana.app.Nonce, vana.app.Maintenance,
             vana.app.Display, vana.app.Capture, vana.ui.Text, vana.harness.Frame, vana.panel.Control, vana.trace.Sink,
             vana.card.Blocks, vana.card.Write, vana.card.Access, vana.preferences.Reader, vana.preferences.Writer,
             vana.ble.Radio, vana.ble.Central, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
@@ -180,6 +186,13 @@ priv fn run_passes(mut device: Device, writable: bool) -> u32
         }
         pump_harness(mut device, now)
         drive(mut device, now, .Tick)
+        if device.app.format_locked() {
+            device.phone.suspend()
+            draw(mut device, now)
+            if device.app.format_step(now) { Board.restart() }
+            Board.wait(5)
+            continue
+        }
         if !device.transfer.active() && !device.phone.busy() { device.app.look_ahead(now) }
         device.trace.poll(mut device.app)
         let after_input = uptime_us() / 1000

@@ -39,7 +39,7 @@ priv fn edited_peers(app: App, link: vana.companion.Link) -> Option<vana.compani
 
 pub fn App.can_save(app: App) -> bool {
     let phase = app.summary().phase
-    app.intent == .Clear && (phase == .Home || phase == .Done) && app.error().is_none()
+    app.intent == .Clear && !app.format_locked() && (phase == .Home || phase == .Done) && app.error().is_none()
         && !app.journal.blocked() && app.standby() == .Awake
 }
 

@@ -114,8 +114,9 @@ fn refused_history_keeps_today_and_the_finished_ride() {
     .unwrap();
     let (mut media, done, rides) = ride(
         Some(&card),
-        "0 ACT\n1010 ACT\n1100 MOVE\n1200 ACT\n1300 SHOW\n",
+        "300 BACK\n500 ACT\n1510 ACT\n1600 MOVE\n1700 ACT\n1800 SHOW\n",
     );
+    assert_eq!(done["format"]["state"], "declined");
     assert_eq!(done["phase"], "done");
     assert_eq!(done["workout_save"], json!({"Failed":{"0":"Foreign"}}));
     assert!(

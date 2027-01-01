@@ -37,6 +37,11 @@ pub fn Client.busy(c: Client) -> bool {
     c.suspended || pending(c.op) || c.temporary.is_some() || (c.state.link != .Address && c.active())
 }
 
+/// Reconnecting to a remembered network never edits its journal.
+pub fn Client.holds_settings(c: Client) -> bool {
+    pending(c.op) || c.temporary.is_some() || c.scan.active() || !(c.ap is .Off)
+}
+
 priv fn Client.accept(mut c: Client) -> Option<u32> {
     if c.op is .Failed(_) { return .None }
     c.seq = c.seq.wrapping_add(1)

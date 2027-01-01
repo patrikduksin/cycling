@@ -1,7 +1,7 @@
 namespace c606
 
 priv fn pump_harness(mut device: Device, now: u64) needs { vana.trace.Sink, vana.app.Storage } {
-    if device.app.phone_view().is_some() { device.harness.cancel(); return }
+    if device.app.phone_view().is_some() || device.app.format_locked() { device.harness.cancel(); return }
     if device.harness.take_button(now) is .Some(id) {
         if device.buttons.role(id) is .Some(action) { drive(mut device, now, .Button(action)) }
     }

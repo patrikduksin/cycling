@@ -1,7 +1,7 @@
 namespace c606
 
 priv fn occupied(device: Device) -> bool {
-    device.trace.saving() || device.transfer.active() || device.phone.busy() || device.ble.active() || device.wifi.active()
+    device.trace.saving() || device.transfer.active() || device.phone.busy() || device.ble.scanning() || device.wifi.holds_settings()
         || device.link.view().gnss_status().active()
 }
 

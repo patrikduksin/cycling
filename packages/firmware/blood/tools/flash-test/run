@@ -16,6 +16,9 @@ for name, changes in [
     ("data", {"offset": device["owned"]["screens"]["offset"]}),
     ("configuration", {"size": 12288}),
     ("screens", {"size": 0}),
+    ("intent", {"offset": 0x1e000}),
+    ("intent", {"size": 12288}),
+    ("crash", {"within": "ota_1"}),
 ]:
     bad = copy.deepcopy(device)
     bad["owned"][name].update(changes)

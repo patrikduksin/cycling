@@ -6,8 +6,17 @@ priv extern service Sdmmc {
     fn sector_mode() -> bool = "card_sector_mode"
     fn ext_csd(mut out: [u8], mut r1: u32) -> bool = "card_ext_csd"
     fn write(sector: u32, data: [u8], mut r1: u32) -> bool = "card_write"
+    fn table(copy: u32, data: [u8], mut r1: u32) -> bool = "card_replace_table"
     fn status(mut r1: u32) -> bool = "card_status"
     fn backoff(delay_us: u32) -> u32 = "card_backoff"
+}
+
+priv layer ReplaceTable: vana.card.TablePort needs { Sdmmc } {
+    fn submit(copy: u32, bytes: [u8]) -> u32 fails { vana.card.Error } {
+        let r1: u32 = 0
+        if !Sdmmc.table(copy, bytes, mut r1) { fail .Io }
+        r1
+    }
 }
 
 priv layer Card: vana.card.Blocks, vana.card.Mmc needs { Sdmmc, Board } {

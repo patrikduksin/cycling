@@ -6,6 +6,7 @@ Package {
         symbols: [
             "vana_run", "vana_abi", "board_*", "panel_init", "panel_brightness", "panel_write",
             "card_open", "card_read", "card_sector_mode", "card_ext_csd", "card_write", "card_status", "card_backoff",
+            "card_replace_table",
             "esp_timer_get_time", "esp_random", "esp_rom_delay_us", "esp_wifi_start", "esp_wifi_stop",
             "esp_wifi_scan_stop", "esp_wifi_scan_get_ap_num", "esp_wifi_clear_ap_list",
             "esp_netif_init", "esp_wifi_set_default_wifi_sta_handlers", "esp_wifi_connect",

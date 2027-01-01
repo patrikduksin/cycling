@@ -25,6 +25,14 @@ def update(path, data):
 
 def layout(device):
     rows = device["partitions"]["rows"]
+    dump = next(row for row in rows if row["name"] == "coredump")
+    intent, crash = (device["owned"][name] for name in ("intent", "crash"))
+    if (dump["type"] != "data" or dump["subtype"] != "coredump" or
+            any(r["within"] != "coredump" or r["size"] != 8192 for r in (intent, crash)) or
+            intent["offset"] < dump["offset"] or intent["offset"] % 4096 or
+            intent["offset"] + intent["size"] != crash["offset"] or
+            crash["offset"] + crash["size"] != dump["offset"] + dump["size"]):
+        raise ValueError("invalid intent and crash reservations")
     apps = {row["name"]: row for row in rows if row["type"] == "app"}
     a, b = apps["ota_0"], apps["ota_1"]
     if (a["size"] != b["size"] or a["offset"] + a["size"] > b["offset"] or

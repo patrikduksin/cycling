@@ -27,8 +27,11 @@ priv extern service Board {
     fn brightness(duty: u32) -> u32 = "panel_brightness"
     fn config(offset: u32, mut bytes: [u8]) -> u32 = "board_config"
     fn intent(offset: u32, mut bytes: [u8]) -> u32 = "board_intent"
+    fn intent_erase(offset: u32) -> u32 = "board_intent_erase"
+    fn intent_program(offset: u32, bytes: [u8]) -> u32 = "board_intent_program"
     fn flash_writable() -> u32 = "board_flash_writable"
     fn data_slots() -> u32 = "board_data_slots"
+    fn data_erase(sector: u32) -> u32 = "board_data_erase"
     fn data_read(index: u32, mut out: [u8]) -> u32 = "board_data_read"
     fn data_program(index: u32, offset: u32, bytes: [u8]) -> u32 = "board_data_program"
     fn config_erase(offset: u32) -> u32 = "board_config_erase"
@@ -48,6 +51,25 @@ priv fn uptime_us() -> u64 needs { Board } { Board.timer_us().to_u64() }
 priv layer IntentLog: vana.intent.Reader needs { Board } {
     fn read(offset: u32, mut out: [u8]) fails { vana.intent.Error } {
         if Board.intent(offset, mut out) != 1 { fail .Read }
+    }
+}
+
+priv layer IntentWriter: vana.intent.Writer needs { Board } {
+    fn erase(offset: u32) fails { vana.intent.Error } {
+        if Board.intent_erase(offset) != 1 { fail .Write }
+    }
+    fn program(offset: u32, bytes: [u8]) fails { vana.intent.Error } {
+        if Board.intent_program(offset, bytes) != 1 { fail .Write }
+    }
+}
+
+priv layer WipeData: vana.erase.Data needs { Board } {
+    fn slots() -> u32 { Board.data_slots() }
+    fn read(index: u32, mut slot: [u8]) fails { vana.erase.Error } {
+        if Board.data_read(index, mut slot) != 1 { fail .Io }
+    }
+    fn erase(sector: u32) fails { vana.erase.Error } {
+        if Board.data_erase(sector) != 1 { fail .Io }
     }
 }
 

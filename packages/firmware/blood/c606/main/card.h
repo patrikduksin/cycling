@@ -19,6 +19,7 @@ bool card_sector_mode(void);
 // Blood checks each R1 and polls CMD13 after EXT_CSD and each write.
 bool card_ext_csd(uint8_t *out, size_t count, uint32_t *r1);
 bool card_write(uint32_t sector, const uint8_t *data, size_t count, uint32_t *r1);
+bool card_replace_table(uint32_t copy, const uint8_t *data, size_t count, uint32_t *r1);
 bool card_status(uint32_t *r1);
 
 // Delay once and return the next period. Zero starts the SDK backoff.

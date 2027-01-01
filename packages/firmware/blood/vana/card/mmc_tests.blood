@@ -19,7 +19,7 @@ priv fn response(fault: MmcFault) -> u32 fails { Error } {
     }
 }
 
-priv layer Bus(at: u32, fault: MmcFault, hide_error: bool): Blocks, Mmc, Commands {
+priv layer Bus(at: u32, fault: MmcFault, hide_error: bool): Blocks, Mmc, Commands, TablePort {
     let count: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
     let polled: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
     let clock: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
@@ -47,6 +47,12 @@ priv layer Bus(at: u32, fault: MmcFault, hide_error: bool): Blocks, Mmc, Command
         response(if index == at { fault } else { .Clean })?
     }
 
+    fn submit(copy: u32, bytes: [u8]) -> u32 fails { Error } {
+        assert copy < 2 && bytes.len() == 512
+        polled.set(0)
+        let index = count.replace(count.get() + 1)
+        response(if index == at { fault } else { .Clean })?
+    }
     fn status() -> u32 fails { Error } {
         polled.set(polled.get() + 1)
         assert polled.get() <= 5
@@ -63,6 +69,31 @@ priv layer Bus(at: u32, fault: MmcFault, hide_error: bool): Blocks, Mmc, Command
     fn backoff(delay_us: u32) -> u32 {
         clock.set(clock.get() + 100000)
         delay_us + 1
+    }
+}
+
+test "only the format writer may program a table copy, after probing and before CMD13 completion" {
+    let data: [u8; 512] = [0; 512]
+    provide { Bus(0, .Clean, false), Emmc, EmmcTable } {
+        assert (try TableWriter.replace(2, data)).is_err()
+        assert (try TableWriter.replace(0, data[..511])).is_err()
+        assert Commands.issued() == 0
+        for copy in [0u32, 1] {
+            assert (try TableWriter.replace(copy, data)).is_ok()
+            assert Commands.polls() == 3
+            assert (try Write.write(copy, data)).is_err()
+        }
+        assert Commands.issued() == 3
+    }
+    for fault in [MmcFault.Rejected(0x80), .Transport, .LostStatus, .StatusError(8), .Busy(0)] {
+        provide { Bus(1, fault, false), Emmc, EmmcTable } {
+            assert (try TableWriter.replace(1, data)).is_err()
+            assert Commands.issued() == 2
+        }
+    }
+    provide { Bus(0, .Cache, false), Emmc, EmmcTable } {
+        assert (try TableWriter.replace(0, data)).is_err()
+        assert Commands.issued() == 1
     }
 }
 

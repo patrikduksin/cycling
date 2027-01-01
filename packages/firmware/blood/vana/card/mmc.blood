@@ -12,6 +12,8 @@ pub service Mmc {
 
 pub service Access { fn writable() -> bool }
 
+pub service TablePort { fn submit(copy: u32, bytes: [u8]) -> u32 fails { Error } }
+
 @derive(Copy)
 priv enum WriteState { Unchecked, Ready(u32), Failed }
 
@@ -42,6 +44,13 @@ priv fn probe() -> u32 needs { Blocks, Mmc } fails { Error } {
     let sec_count = std.bytes.load_u32_le(ext, 212)
     if cache_ctrl != 0 || sec_count != sectors { fail .Io }
     sectors
+}
+
+pub layer EmmcTable: TableWriter needs { Access, Mmc, TablePort } {
+    fn replace(copy: u32, bytes: [u8]) fails { Error } {
+        if copy >= 2 || bytes.len() != 512 || !Access.writable() { fail .Io }
+        complete(TablePort.submit(copy, bytes)?)?
+    }
 }
 
 pub layer Emmc: Access, Write needs { Blocks, Mmc } {

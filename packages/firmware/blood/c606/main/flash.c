@@ -36,10 +36,22 @@ static bool image_fits(const esp_partition_t *slot)
 static bool journals_owned(const esp_partition_t *app)
 {
     const esp_partition_t *a = NULL, *b = NULL;
+    bool intent = false;
     esp_partition_iterator_t it = esp_partition_find(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, NULL);
     for (; it; it = esp_partition_next(it)) {
         const esp_partition_t *p = esp_partition_get(it);
         if (p->flash_chip != esp_flash_default_chip) continue;
+        if (p->address < C606_INTENT_OFFSET + C606_INTENT_SIZE &&
+            (uint64_t)p->address + p->size > C606_INTENT_OFFSET) {
+            if (intent || p->type != ESP_PARTITION_TYPE_DATA || p->subtype != ESP_PARTITION_SUBTYPE_DATA_COREDUMP ||
+                p->encrypted || p->readonly || p->erase_size != 4096 || p->address > C606_INTENT_OFFSET ||
+                (uint64_t)p->address + p->size != C606_INTENT_OFFSET + C606_INTENT_SIZE + 8192) {
+                esp_partition_iterator_release(it);
+                return false;
+            }
+            intent = true;
+            continue;
+        }
         if (p->type == ESP_PARTITION_TYPE_APP && !p->encrypted && !p->readonly &&
             p->size == C606_OTA_SIZE && p->erase_size == 4096) {
             if (!a && p->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0 && p->address == C606_OTA_0_OFFSET) {
@@ -58,7 +70,7 @@ static bool journals_owned(const esp_partition_t *app)
         }
     }
     // The journals are in B even when A is running.
-    return a && b && (app == a || app == b) && image_fits(b) && (app == b || image_fits(a));
+    return intent && a && b && (app == a || app == b) && image_fits(b) && (app == b || image_fits(a));
 }
 
 uint32_t board_flash_writable(void)
@@ -125,6 +137,26 @@ uint32_t board_intent(uint32_t offset, uint8_t *out, size_t count)
 }
 
 uint32_t board_data_slots(void) { return C606_DATA_SIZE / 256; }
+
+uint32_t board_intent_erase(uint32_t offset)
+{
+    if ((offset != 0 && offset != 4096) || !board_flash_writable()) return 0;
+    return esp_flash_erase_region(NULL, C606_INTENT_OFFSET + offset, 4096) == ESP_OK;
+}
+
+uint32_t board_intent_program(uint32_t offset, const uint8_t *bytes, size_t count)
+{
+    bool body = (offset == 0 || offset == 4096) && count == 28;
+    bool commit = (offset == 20 || offset == 4116) && count == 4;
+    if (!bytes || !(body || commit) || !board_flash_writable()) return 0;
+    return esp_flash_write(NULL, bytes, C606_INTENT_OFFSET + offset, count) == ESP_OK;
+}
+
+uint32_t board_data_erase(uint32_t sector)
+{
+    if (sector >= C606_DATA_SIZE / 4096) return 0;
+    return journal_write(C606_DATA_OFFSET + sector * 4096, NULL, 4096);
+}
 
 uint32_t board_data_read(uint32_t index, uint8_t *out, size_t count)
 {

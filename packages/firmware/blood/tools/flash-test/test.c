@@ -9,6 +9,7 @@ typedef int esp_err_t;
 enum {
     ESP_OK = 0, ESP_ERR_NOT_ALLOWED, ESP_ERR_NOT_SUPPORTED, ESP_IMAGE_VERIFY_SILENT,
     ESP_PARTITION_TYPE_APP = 0, ESP_PARTITION_SUBTYPE_APP_OTA_0 = 16, ESP_PARTITION_SUBTYPE_APP_OTA_1,
+    ESP_PARTITION_TYPE_DATA = 1, ESP_PARTITION_SUBTYPE_DATA_COREDUMP = 3,
     ESP_PARTITION_TYPE_ANY = 255, ESP_PARTITION_SUBTYPE_ANY = 255,
     ESP_PARTITION_TABLE_OFFSET = 0x8000, ESP_PARTITION_TABLE_MAX_LEN = 0xc00,
 };
@@ -109,7 +110,8 @@ static int mutation(uint32_t address, size_t count)
     assert(protection(0, 4096) == ESP_ERR_NOT_SUPPORTED);
     assert(protection(0x8000, 4096) == ESP_ERR_NOT_SUPPORTED);
     assert(protection(app->address, 4) == ESP_ERR_NOT_SUPPORTED);
-    if (app == &partitions[1]) {
+    bool tail = app == &partitions[1] && at >= C606_DATA_OFFSET;
+    if (tail) {
         assert(protection(0xd96000, 4096) == ESP_ERR_NOT_SUPPORTED);
         assert(protection(at - 1, length) == ESP_ERR_NOT_SUPPORTED);
         assert(protection(at, length + 1) == ESP_ERR_NOT_SUPPORTED);
@@ -121,7 +123,7 @@ static int mutation(uint32_t address, size_t count)
         assert(!pthread_join(thread, NULL));
     }
     assert(protection(at, length) == ESP_OK);
-    if (app == &partitions[1]) assert(protection(at, length) == ESP_ERR_NOT_SUPPORTED);
+    if (tail) assert(protection(at, length) == ESP_ERR_NOT_SUPPORTED);
     return result;
 }
 
@@ -157,6 +159,9 @@ static void locked(void)
     assert(!board_config_program(20, page, 4));
     assert(!board_config_erase(0));
     assert(!board_data_program(0, 0, page, 252));
+    assert(!board_data_erase(0));
+    assert(!board_intent_erase(0));
+    assert(!board_intent_program(20, page, 4));
     assert(calls == before);
 }
 
@@ -171,6 +176,12 @@ int main(int argc, char **argv)
     app = &partitions[argv[1][0] == 'B'];
     esp_partition_t *b = &partitions[1];
     const esp_partition_t valid = *b;
+    partitions[2].readonly = true;
+    locked();
+    partitions[2].readonly = false;
+    partitions[2].subtype = 2;
+    locked();
+    partitions[2].subtype = ESP_PARTITION_SUBTYPE_DATA_COREDUMP;
     b->subtype = 16;
     locked();
     *b = valid;
@@ -229,6 +240,12 @@ int main(int argc, char **argv)
     assert(board_data_program(0, 0, page, 252) && at == C606_DATA_OFFSET && length == 252);
     assert(board_data_program(last, 252, page, 4));
     assert(at == C606_DATA_OFFSET + C606_DATA_SIZE - 4 && length == 4);
+    assert(board_data_erase(last / 16) && at == C606_CONFIG_OFFSET - 4096);
+    for (uint32_t sector = 0; sector < C606_INTENT_SIZE; sector += 4096) {
+        assert(board_intent_erase(sector) && at == C606_INTENT_OFFSET + sector);
+        assert(board_intent_program(sector, page, 28) && at == C606_INTENT_OFFSET + sector && length == 28);
+        assert(board_intent_program(sector + 20, page, 4) && at == C606_INTENT_OFFSET + sector + 20 && length == 4);
+    }
     for (uint32_t sector = 0; sector < C606_CONFIG_SIZE; sector += 4096) {
         assert(board_config_erase(sector) && at == C606_CONFIG_OFFSET + sector);
         assert(board_config_program(sector, page, 324) && at == C606_CONFIG_OFFSET + sector && length == 324);
@@ -257,6 +274,13 @@ int main(int argc, char **argv)
     assert(!board_config(8192, page, 512));
     assert(!board_intent(1, page, 512));
     assert(!board_intent(8192, page, 512));
+    assert(!board_intent_erase(8192));
+    assert(!board_intent_program(8192, page, 28));
+    assert(!board_intent_program(20, page, 28));
+    assert(!board_intent_program(4096, page, 4));
+    assert(!board_intent_program(0, NULL, 28));
+    assert(!board_data_erase(last / 16 + 1));
+    assert(!board_data_erase(UINT32_MAX));
     assert(calls == before);
     result = -1;
     assert(!board_data_program(last, 252, page, 4));

@@ -112,13 +112,23 @@ bool card_ext_csd(uint8_t *out, size_t count, uint32_t *r1)
     return true;
 }
 
-bool card_write(uint32_t sector, const uint8_t *data, size_t count, uint32_t *r1)
+static bool program(uint32_t sector, const uint8_t *data, size_t count, uint32_t *r1)
 {
-    if (!data || count != sizeof(write_buf) || sector < 2 || sector >= sectors) return false;
+    if (!data || count != sizeof(write_buf) || sector >= sectors) return false;
     uint64_t arg = card_sector_mode() ? sector : (uint64_t)sector * CARD_SECTOR_BYTES;
     if (arg > UINT32_MAX) return false;
     memcpy(write_buf, data, sizeof(write_buf));
     return transfer(MMC_WRITE_BLOCK_SINGLE, (uint32_t)arg, r1);
+}
+
+bool card_write(uint32_t sector, const uint8_t *data, size_t count, uint32_t *r1)
+{
+    return sector >= 2 && program(sector, data, count, r1);
+}
+
+bool card_replace_table(uint32_t copy, const uint8_t *data, size_t count, uint32_t *r1)
+{
+    return copy < 2 && program(copy, data, count, r1);
 }
 
 bool card_status(uint32_t *r1)

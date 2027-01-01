@@ -117,7 +117,10 @@ def configure(out, device, csv, ride, sensors):
     update(out / "manifest.h", manifest_header(device))
     update(out / "partitions.csv", csv.encode())
     role = "ride" if sensors else "phone"
+    # External noinit excludes the retained ring from both the boot test and heap.
+    psram = "ALLOW_NOINIT_SEG_EXTERNAL_MEMORY" if ride else "IGNORE_NOTFOUND"
     defaults = (PROJECT / "sdkconfig.defaults").read_text() + (PROJECT / f"sdkconfig.{role}").read_text() + f"""
+CONFIG_SPIRAM_{psram}=y
 CONFIG_ESPTOOLPY_FLASHSIZE_{flash['size']}=y
 CONFIG_ESPTOOLPY_FLASHMODE_{flash['mode'].upper()}=y
 CONFIG_ESPTOOLPY_FLASHFREQ_{flash['freq'].upper().removesuffix('HZ')}=y

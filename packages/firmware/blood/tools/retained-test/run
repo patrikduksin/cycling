@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")/../.."
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+# Keep the firmware layer and its real FFI, with only the SDK replaced.
+mkdir "$work/c606"
+cp -R workspace.blood package.lock vana sim fixtures "$work/"
+cp c606/{package,retained}.blood tools/retained-test/driver.blood "$work/c606/"
+(
+    cd "$work"
+    blood build c606 --emit staticlib --emit-header driver.h -o libdriver.a
+)
+touch "$work"/{esp_attr,esp_cache,esp_system}.h
+cc -std=c11 -g -Wall -Wextra -Werror -UNDEBUG -fsanitize=address,undefined \
+    -fno-sanitize-recover=all -fno-omit-frame-pointer -I"$work" -Ic606/main \
+    tools/retained-test/test.c "$work/libdriver.a" -lm -pthread -o "$work/test"
+"$work/test"

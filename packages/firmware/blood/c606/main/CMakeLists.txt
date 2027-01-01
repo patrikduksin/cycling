@@ -3,9 +3,9 @@ if(CONFIG_BT_NIMBLE_ROLE_CENTRAL)
 else()
     set(role "phone.c")
 endif()
-idf_component_register(WHOLE_ARCHIVE SRCS "entry.c" "panel.c" "board.c" "ports.c" "flash.c" "card.c" "ble.c" "${role}" "wifi.c" "ntp.c" "tcp.c"
+idf_component_register(WHOLE_ARCHIVE SRCS "entry.c" "retained.c" "panel.c" "board.c" "ports.c" "flash.c" "card.c" "ble.c" "${role}" "wifi.c" "ntp.c" "tcp.c"
     INCLUDE_DIRS "." "${CMAKE_BINARY_DIR}"
-    PRIV_REQUIRES app_update bootloader_support espcoredump esp_psram esp_hw_support esp_timer esp_lcd esp_driver_gpio esp_driver_ledc spi_flash
+    PRIV_REQUIRES app_update bootloader_support espcoredump esp_mm esp_psram esp_hw_support esp_timer esp_lcd esp_driver_gpio esp_driver_ledc spi_flash
         esp_driver_sdmmc sdmmc esp_driver_uart esp_driver_i2c esp_driver_usb_serial_jtag bt esp_wifi esp_netif lwip)
 add_prebuilt_library(vana "${CMAKE_BINARY_DIR}/libvana.a")
 set(rt "$ENV{ESP_CLANG}/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/lib")

@@ -82,9 +82,7 @@ priv fn Block.seal(mut b: Block, final: bool) -> bool needs { Sink } {
     true
 }
 
-pub fn Block.begin(mut b: Block, boot: u32) -> bool needs { Sink } {
-    if b.started || b.stopped { return stop_block(mut b) }
-    b.started = true
+pub fn header(boot: u32) -> Binary {
     let header = Binary.new(0)
     header.byte(10)
     header.bytes([0; 20])
@@ -92,7 +90,14 @@ pub fn Block.begin(mut b: Block, boot: u32) -> bool needs { Sink } {
     header.bytes(b"c606")
     header.varint(boot.to_u64())
     header.byte(0) // Found::Absent
-    b.append(header.body())
+    header
+}
+
+pub fn Block.begin(mut b: Block, boot: u32) -> bool needs { Sink } {
+    if b.started || b.stopped { return stop_block(mut b) }
+    b.started = true
+    let bytes = header(boot)
+    b.append(bytes.body())
     if !b.flush() { return false }
     b.event(0, SESSION, [7, 1]) // Memory::ALL, redacted
 }

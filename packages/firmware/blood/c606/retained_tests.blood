@@ -1,0 +1,34 @@
+namespace c606
+
+test "retained records accept the C606 v10 telemetry and require clock continuity" {
+    provide { vana.trace.Buffer(4096, false) } {
+        let b = vana.trace.Block.new()
+        assert b.begin(606) && b.pass(100) && b.clock(0)
+        assert b.edge(1, 100, .Up) && b.battery(99, .Power(3))
+        assert b.sensor(100, .Loss) && b.gps(100, .Lost)
+        assert b.ant_link(0, 120, .Connected, 1) && b.ant(99, 120, [0; 8], 1)
+        assert b.mark(.Page, "ride/map") && b.mark(.Ride, "recording")
+        assert b.mark(.Display, "time=0:01:02 speed=24.6 power=-- hr=109 cad=72 dist=0.76 grade=-1.2%")
+        assert b.instrument(.Speed(.Measured(.Gps, 8400))) && b.flush()
+        assert b.pass(2300)
+        let assert .Some(bytes) = b.finish()
+        let start = vana.trace.header(606).body().len() + 6
+        let next = start + std.bytes.load_u16_le(bytes, start).to_u64() + 6
+        let last = events(bytes[start + 2..next - 4], .None, true)
+        assert last == .Some(100)
+        let second = bytes[next + 2..bytes.len() - 4]
+        assert events(second, last, false) == .Some(2300)
+        assert events(second, .Some(101), false).is_none()
+    }
+}
+
+test "resumes require canonical clocks, whole records and typed commands" {
+    assert events([0, 0, 1, 42, 0, 36, 2, 1, 9], .Some(40), false) == .Some(42)
+    assert events([0, 0, 1, 42, 128], .Some(40), false).is_none()
+    assert events([0, 0, 2, 170, 0, 128], .None, false).is_none()
+    assert events([0, 0, 1, 1, 0, 1, 2, 200], .None, false).is_none()
+    assert events([0, 0, 1, 1, 0, 1, 10, 255, 255, 255, 255, 255, 255, 255, 255, 255, 2], .None, false).is_none()
+    assert !text_event(18, b"\x09WIFI JOIN")
+    assert !text_event(18, b"\x0cVANA HR 5 10")
+    assert !text_event(68, b"\x09WIFI JOIN")
+}

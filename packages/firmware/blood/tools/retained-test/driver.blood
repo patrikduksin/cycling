@@ -1,0 +1,81 @@
+namespace c606
+
+priv layer Offline: vana.card.Blocks, vana.card.Write {
+    fn sectors() -> u32 { 0 }
+    fn read(_sector: u32, mut _out: [u8]) fails { vana.card.Error } { fail .Io }
+    fn write(_sector: u32, _data: [u8]) fails { vana.card.Error } { fail .Io }
+}
+
+// Each exported call installs a fresh layer, as a reboot does.
+@export("board_trace_record")
+pub fn record(boot: u32, at: u64) -> u64 {
+    provide { TraceRam, Retained, Offline, vana.trace.Buffer(0, false), vana.trace.Spooling } {
+        let b = vana.trace.Block.new()
+        assert vana.trace.Spool.start(boot) && b.begin(boot)
+        assert b.pass(at) && b.instrument(.Activity) && b.flush()
+        assert b.pass(5000) && b.instrument(.Idle { last_ms: 4, seconds: 60, level: 2 })
+        assert b.clock(123456) && b.edge(1, 4999, .Down(80, 90)) && b.flush()
+        vana.trace.Spool.view().pending
+    }
+}
+
+@export("board_trace_restore")
+pub fn restore(boot: u32, first: u64, written: u64, end: u64) -> bool {
+    provide { TraceRam, Retained } {
+        vana.trace.Retained.cursor() == vana.trace.Cursor { boot, first, written, end }
+    }
+}
+
+@export("board_trace_discard")
+pub fn discard() {
+    provide { TraceRam, Retained } { vana.trace.Memory.publish(vana.trace.Cursor {}) }
+}
+
+// Drop one full ring less three bytes, then straddle the wrap and the
+// acknowledged boundary with a real, sealed event block.
+@export("board_trace_wrap")
+pub fn wrap() -> u64 {
+    provide { TraceRam, Retained, vana.trace.Buffer(4096, false) } {
+        let b = vana.trace.Block.new()
+        assert b.begin(606) && b.pass(5) && b.flush() && b.pass(1000)
+        let assert .Some(bytes) = b.finish()
+        let tail = bytes[51..]
+        let first = vana.trace.Memory.capacity() - 3
+        let discarded = Vec.filled<u8>(first, 0)
+        vana.trace.Memory.write(0, discarded)
+        vana.trace.Memory.publish(.{ boot: 606, first, written: first, end: first })
+        vana.trace.Memory.write(first, tail[..3])
+        vana.trace.Memory.write(0, tail[3..])
+        let end = first + tail.len()
+        vana.trace.Memory.publish(.{ boot: 606, first, written: first + 4, end })
+        end
+    }
+}
+
+// Give malformed inputs valid metadata and stream checksums.
+@export("board_trace_invalid")
+pub fn invalid(fault: u8) {
+    provide { TraceRam, Retained, vana.trace.Buffer(4096, false) } {
+        let b = vana.trace.Block.new()
+        assert b.begin(606) && b.pass(5)
+        if fault == 0 { assert b.mark(.Page, "unrelated bytes") }
+        if fault == 1 { assert b.event(99, 1, [1]) }
+        if fault == 2 { assert b.event(0, 44, [7, 0]) }
+        let assert .Some(bytes) = b.finish()
+        let c = vana.trace.Cursor { boot: 606, end: bytes.len() }
+        match fault {
+            3 => c.boot = 607,
+            4 => c.first = 35,
+            5 => c.written = 1,
+            6 => c.end = std.u64.MAX,
+            7 => c.end -= 1,
+            8 => bytes[40] = 45,
+            9 => c.written = c.end + 1,
+            10 => { c.first = 35; c.written = c.end },
+            11 => c.end = vana.trace.Memory.capacity() + 1,
+            _ => {},
+        }
+        vana.trace.Memory.write(0, bytes)
+        vana.trace.Memory.publish(c)
+    }
+}

@@ -451,3 +451,33 @@ test('idle advertisements yield to radio discovery and the bounded GNSS pause', 
   expect(rows.map(row => row.phone_link?.state ?? null)).toEqual(['Proving', null, 'Proving', null])
   expect(rows.map(row => row.ble_sensor)).toEqual(['idle', 'scanning', 'idle', 'idle'])
 })
+
+test('Wi-Fi association suspends idle advertisements until the network has an address', () => {
+  const join = serving + `1500 BOOT
+1580 SHOW
+1600 WIFI JOIN WPA3 6775657374 73796e746865746963
+`
+  const rows = snapshots(join + `1650 SHOW
+1700 AIR JOINED
+1750 SHOW
+1800 AIR ADDRESS
+2100 SHOW
+2150 AIR PHONE RESUME
+2200 SHOW
+`, ...flags)
+  expect(rows.map(row => row.wifi.link)).toEqual(['Idle', 'Associating', 'Dhcp', 'Address', 'Address'])
+  expect(rows.map(row => row.phone_link?.state ?? null)).toEqual(['Proving', null, null, 'Proving', 'Serving'])
+  expect(fromStdin(join + '1650 AIR PHONE RESUME\n', ...flags).exitCode).toBe(2)
+})
+
+test('a resumed phone stays connected while configuring Wi-Fi', () => {
+  const rows = snapshots(serving + `1500 BOOT
+1600 AIR PHONE RESUME
+1700 AIR PHONE RX ${joinRequest}
+1800 SHOW
+1850 AIR JOINED
+1900 SHOW
+`, ...flags)
+  expect(rows.map(row => row.wifi.link)).toEqual(['Associating', 'Dhcp'])
+  for (const row of rows) expect(row.phone_link).toMatchObject({ automatic: true, state: 'Serving' })
+})

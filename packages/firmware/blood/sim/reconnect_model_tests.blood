@@ -1,7 +1,7 @@
 namespace sim
 
 @derive(Copy, Eq, Hash)
-priv enum LinkStep { Resume, Drop, Almost, Retry, Busy, Close }
+priv enum LinkStep { Resume, Drop, Almost, Retry, Busy, Close, Status, Join }
 
 @derive(Copy, Eq, Hash)
 priv struct LinkTrial {
@@ -17,7 +17,7 @@ impl verify.Model<LinkTrial, LinkStep> for ReconnectModel {
 
     fn actions(_m: Self, t: LinkTrial, mut out: Vec<LinkStep>) {
         if t.count < t.steps.len() {
-            for step in [LinkStep.Resume, .Drop, .Almost, .Retry, .Busy, .Close] { out.push(step) }
+            for step in [LinkStep.Resume, .Drop, .Almost, .Retry, .Busy, .Close, .Status, .Join] { out.push(step) }
         }
     }
 
@@ -57,8 +57,7 @@ priv fn respects_close(model: ReconnectModel, t: LinkTrial) -> bool
     if !phone.active() || phone.exclusive() || phone.busy() { return false }
     for i in 0..t.count {
         let step = t.steps[i]
-        let free = step != .Busy
-        now += match step { .Almost => 1999, .Retry => 2000, _ => 1 }
+        now += match step { .Almost => 1999, .Retry => 2000, .Status => 60000, _ => 1 }
         match step {
             .Resume if phone.active() && !serving => {
                 if !PhonePeer.input("AIR PHONE RESUME") { return false }
@@ -74,10 +73,22 @@ priv fn respects_close(model: ReconnectModel, t: LinkTrial) -> bool
                 serving = false
                 if model != .MissedClose { let _ = phone.command(app, now, "PHONE CLOSE", true) }
             },
+            .Status => {
+                if phone.active() && !serving { retry = now + 2000 }
+                let _ = phone.command(app, now, "PHONE STATUS", true)
+            },
+            .Join if !wifi.active() => {
+                let _ = wifi.command("WIFI JOIN WPA3 6775657374 73796e746865746963", now)
+                if !wifi.active() { return false }
+            },
             .Busy => serving = false,
             _ => {},
         }
-        let _ = phone.poll(mut app, now, product, .{ available: free, writable_flash: true }, mut wifi, mut settings)
+        if phone.due(app, now) {
+            let available = step != .Busy && phone.radio_ready(wifi)
+            let _ = phone.poll(mut app, now, product, .{ available, writable_flash: true }, mut wifi, mut settings)
+        }
+        let free = step != .Busy && (!wifi.active() || serving)
         if phone.exclusive() || phone.active() != (!stopped && free && now >= retry) ||
             phone.busy() != serving || app.phone_view().is_some() { return false }
     }
@@ -87,7 +98,7 @@ priv fn respects_close(model: ReconnectModel, t: LinkTrial) -> bool
 test "automatic sync respects a USB close, disconnection delay and competing work" {
     let graph = verify.spec<ReconnectModel, LinkTrial, LinkStep>(.Device).try_explore(.{})
     graph.verdict.assert_proved()
-    assert graph.space.is_exhausted() && graph.space.states_len() == 259
+    assert graph.space.is_exhausted() && graph.space.states_len() == 585
     let broken = verify.spec<ReconnectModel, LinkTrial, LinkStep>(.MissedClose).try_explore(.{})
     verify.breaks("missed explicit close", broken.verdict,
         op: .Some("reconnect"), kind: .Some(.Custom("unexpected access to the ride library"))).assert_caught()

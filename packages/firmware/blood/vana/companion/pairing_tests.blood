@@ -149,3 +149,22 @@ test "ten peers fit, overflow never evicts, pairing a saved peer still promotes 
         assert link.saved().rank(i) == .Some(rank.to_u8())
     }
 }
+
+test "a saved manufacturer's name follows the peer through promotion and clears on slot reuse" {
+    let link = ride_link(two_hearts())
+    let _ = transmit(mut link, 3000)
+    let _ = feed(mut link, 3001, frame(1, OPENED))
+    assert link.sensor_state(HEART, 3001) == .WaitingForData
+    let _ = feed(mut link, 3002, frame(120, [0x82, 123, 0, 0, 0, 0, 0, 90]))
+    assert link.sensor_state(HEART, 3002) == .Live
+    assert link.sensor_state(HEART, 6002) == .DataLost
+    assert link.prefer(OTHER_HEART, 6100)
+    assert link.manufacturer(HEART) == 123 && link.manufacturer(OTHER_HEART) == 0
+    assert link.forget(HEART, 6200)
+    let _ = transmit(mut link, 6201)
+    let _ = feed(mut link, 6202, frame(1, CLOSED))
+    assert link.start_pairing(6203)
+    assert transmit(mut link, 6204) == SCAN
+    found(mut link, 6205, HEART)
+    assert link.pair(0, 6206) && link.manufacturer(HEART) == 0
+}

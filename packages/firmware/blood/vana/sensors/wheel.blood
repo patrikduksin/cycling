@@ -28,6 +28,14 @@ pub fn Sensors.ant_wheel(mut s: Sensors, now: u64, count: u16, ticks: u16, wheel
     else { revolution(mut s.speed, turn, wheel_mm, 65535) }
 }
 
+/// The standalone speed sensor only, even when another wheel wins ride speed.
+pub fn Sensors.ant_speed(s: Sensors, now: u64) -> Option<u16> {
+    let speed = s.speed.reading
+    if now < speed.at || now - speed.at > 3000 { return .None }
+    if speed.motion is .Measured(_, mm_s) { return .Some(mm_s.to_u16()) }
+    .None
+}
+
 pub fn Sensors.forget_wheel(mut s: Sensors, combined: bool) {
     disconnect(mut s.learner, if combined { .Combined } else { .Speed })
     if combined { s.combined = Wheel {} } else { s.speed = Wheel {} }

@@ -36,6 +36,7 @@ pub struct Link {
 
 priv struct Receiver {
     priv saved: Saved,
+    priv makers: [u16; 10] = [0; 10],
     priv saved_change: SavedChange = .Unchanged,
     priv search: Search = Search {},
     priv automatic: bool = false,

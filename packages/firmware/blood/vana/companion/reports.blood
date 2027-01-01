@@ -46,6 +46,10 @@ priv fn report(mut rx: Receiver, group: u8, p: [u8], now: u64) -> Option<Event> 
         let i = index_of(group)?
         if !rx.channels[i].owns(group) { return .None }
         heard(mut rx.channels[i], now)
+        if vana.sensors.manufacturer(group, p) is .Some(id)
+            && rx.channels[i].peer is .Some(peer) && slot_of(rx.saved, peer) is .Some(slot) {
+            rx.makers[slot] = id
+        }
         if vana.sensors.Battery.decode_ant(group, p) is .Some(bat) {
             note_battery(mut rx.channels[i], bat)
         }

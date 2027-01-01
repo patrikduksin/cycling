@@ -127,6 +127,8 @@ pub fn Link.forget(mut link: Link, peer: Peer, now: u64) -> bool {
     let assert .Some(rank) = link.rx.saved.rank(slot)
     let selected_before = link.rx.saved.active(peer.device_type) == .Some(peer)
     link.rx.saved.slots[slot] = Slot {}
+    link.rx.makers[slot] = 0
+    link.rx.scan.heard[slot] = -129
     for i in 0..link.rx.saved.slots.len() {
         if link.rx.saved.slots[i].rank is .Some(r) && r > rank { link.rx.saved.slots[i].rank = .Some(r - 1) }
     }
@@ -190,7 +192,7 @@ priv fn request(mut link: Link, text: str, now: u64) -> vana.console.Reply {
     let data = "saved=${selected.is_some()} channel=${link.rx.channels[i].status()}"
     if link.ride_sensors_enabled() {
         let auto = selected.is_some() && !link.rx.channels[i].paused
-        let state = ride_state(link.rx, i, now)
+        let state = state_label(ride_state(link.rx, i, now))
         return .{ data: "$data auto=$auto state=$state" }
     }
     .{ data: move data }

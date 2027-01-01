@@ -159,29 +159,59 @@ priv fn ride_command(mut rx: Receiver, now: u64) -> Option<[u8; 16]> {
 
 pub fn Link.retry_seconds(link: Link, peer: Peer, now: u64) -> u8 {
     let .Some(i) = index_of(peer.device_type) else { return 0 }
-    if !link.rx.automatic || link.rx.saved.active(peer.device_type) != .Some(peer) || ride_state(link.rx, i, now) != "retry" {
+    if !link.rx.automatic || link.rx.saved.active(peer.device_type) != .Some(peer) || ride_state(link.rx, i, now) != .Retry {
         return 0
     }
     ((link.rx.channels[i].until - now + 999) / 1000).to_u8()
 }
 
-priv fn ride_state(rx: Receiver, i: u64, now: u64) -> str {
-    let .Some(peer) = rx.saved.active(TYPES[i]) else { return "unsaved" }
+@derive(Copy, Eq, std.Json)
+pub enum SensorState {
+    Unsaved, Paused, Switching, Searching, Closing, WaitingForData, DataLost, Live,
+    RadioUnavailable, WaitingForRadio, Retry, Ready, Unsupported, InRange, NotInRange,
+}
+
+priv fn state_label(state: SensorState) -> str {
+    match state {
+        .Unsaved => "unsaved", .Paused => "paused", .Switching => "switching",
+        .Searching => "searching", .Closing => "closing", .WaitingForData => "waiting_for_data",
+        .DataLost => "data_lost", .Live => "live", .RadioUnavailable => "radio_unavailable",
+        .WaitingForRadio => "waiting_for_radio", .Retry => "retry", .Ready => "ready",
+        .Unsupported => "unsupported", .InRange => "in_range", .NotInRange => "not_in_range",
+    }
+}
+
+pub fn Link.sensor_state(link: Link, peer: Peer, now: u64) -> SensorState {
+    let .Some(slot) = slot_of(link.rx.saved, peer) else { return .Unsaved }
+    if link.rx.saved.active(peer.device_type) != .Some(peer) {
+        return if link.rx.scan.heard[slot] >= -128 { .InRange } else { .NotInRange }
+    }
+    let .Some(i) = index_of(peer.device_type) else { return .Unsupported }
+    ride_state(link.rx, i, now)
+}
+
+pub fn Link.manufacturer(link: Link, peer: Peer) -> u16 {
+    let .Some(slot) = slot_of(link.rx.saved, peer) else { return 0 }
+    link.rx.makers[slot]
+}
+
+priv fn ride_state(rx: Receiver, i: u64, now: u64) -> SensorState {
+    let .Some(peer) = rx.saved.active(TYPES[i]) else { return .Unsaved }
     let c = rx.channels[i]
-    if c.paused { return "paused" }
-    if c.peer.is_some() && c.peer != .Some(peer) && !(c.phase is .Disconnected) { return "switching" }
+    if c.paused { return .Paused }
+    if c.peer.is_some() && c.peer != .Some(peer) && !(c.phase is .Disconnected) { return .Switching }
     match c.phase {
-        .Connecting(_) => return "searching",
-        .Disconnecting(_) => return "closing",
+        .Connecting(_) => return .Searching,
+        .Disconnecting(_) => return .Closing,
         .Connected(_) => {
-            if c.attempts != 0 { return "waiting_for_data" }
-            if !live(c, now) { return "data_lost" }
-            return "live"
+            if c.attempts != 0 { return .WaitingForData }
+            if !live(c, now) { return .DataLost }
+            return .Live
         },
         _ => {},
     }
     if rx.scan.phase is .Uncertain || rx.status.gnss is .Uncertain || rx.status.power is .Unavailable
-        || rx.status.power is .TimedOut || rx.status.power is .Uncertain { return "radio_unavailable" }
-    if !radio_ready(rx.status) || blocks_connect(rx.scan) { return "waiting_for_radio" }
-    if now < c.until { "retry" } else { "ready" }
+        || rx.status.power is .TimedOut || rx.status.power is .Uncertain { return .RadioUnavailable }
+    if !radio_ready(rx.status) || blocks_connect(rx.scan) { return .WaitingForRadio }
+    if now < c.until { .Retry } else { .Ready }
 }

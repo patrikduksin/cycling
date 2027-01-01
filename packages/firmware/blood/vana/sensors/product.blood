@@ -1,0 +1,20 @@
+namespace vana.sensors
+
+pub fn manufacturer(kind: u8, data: [u8]) -> Option<u16> {
+    if data.len() != 8 || !ant_has_pages(kind) { return .None }
+    let page = if kind == 120 { data[0] & 0x7f } else { data[0] }
+    if page == 0x50 { return .Some(std.bytes.load_u16_le(data, 4)) }
+    if kind == 120 && page == 2 { return .Some(data[1].to_u16()) }
+    .None
+}
+
+pub fn maker(id: u16) -> str {
+    match id {
+        1 => "Garmin", 6 => "SRM", 7 => "Quarq", 9 => "Saris", 32 => "Wahoo",
+        41 => "Shimano", 48 => "Pioneer", 51 => "4iiii", 60 => "Rotor", 63 => "Specialized",
+        69 => "Stages", 70 => "Sigma", 86 => "Elite", 89 => "Tacx", 99 => "Look",
+        107 => "Magene", 115 => "iGPSPORT", 123 => "Polar", 135 => "Coospo",
+        258 => "Lezyne", 263 => "Favero", 267 => "Bryton", 268 => "SRAM",
+        289 => "Hammerhead", 294 => "Coros", _ => "",
+    }
+}

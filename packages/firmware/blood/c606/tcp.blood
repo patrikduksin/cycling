@@ -1,0 +1,56 @@
+namespace c606
+
+priv extern service Socket {
+    fn listen(address: [u8], port: u16) -> i32 = "board_tcp_listen"
+    fn accept(listener: i32) -> i32 = "board_tcp_accept"
+    fn read(peer: i32, mut bytes: [u8]) -> i32 = "board_tcp_read"
+    fn write(peer: i32, bytes: [u8]) -> i32 = "board_tcp_write"
+    fn close(fd: i32) = "board_tcp_close"
+}
+
+priv service Listener {
+    fn listen(address: [u8; 4]) -> bool
+    fn stop()
+}
+
+priv fn release_socket(fd: std.cell.Cell<i32>) needs { Socket } {
+    if fd.get() >= 0 {
+        Socket.close(fd.get())
+        fd.set(-1)
+    }
+}
+
+priv layer TcpServer: vana.phone.Tcp, Listener needs { Socket } {
+    let listener: std.cell.Cell<i32> = std.cell.Cell.new(-1)
+    let peer: std.cell.Cell<i32> = std.cell.Cell.new(-1)
+
+    fn listen(address: [u8; 4]) -> bool {
+        release_socket(peer)
+        release_socket(listener)
+        listener.set(Socket.listen(address, 80))
+        listener.get() >= 0
+    }
+
+    fn accept() -> bool {
+        if listener.get() < 0 || peer.get() >= 0 { return false }
+        peer.set(Socket.accept(listener.get()))
+        peer.get() >= 0
+    }
+
+    fn read(mut bytes: [u8]) -> i32 {
+        if peer.get() < 0 { return -1 }
+        Socket.read(peer.get(), mut bytes)
+    }
+
+    fn write(bytes: [u8]) -> i32 {
+        if peer.get() < 0 { return -1 }
+        Socket.write(peer.get(), bytes)
+    }
+
+    fn close() { release_socket(peer) }
+
+    fn stop() {
+        release_socket(peer)
+        release_socket(listener)
+    }
+}

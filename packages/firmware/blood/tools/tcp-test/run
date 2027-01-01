@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+cc -std=c11 -g -Wall -Wextra -Werror -UNDEBUG \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+    -I. -I../../c606/main test.c ../../c606/main/tcp.c -o "$work/test"
+"$work/test"

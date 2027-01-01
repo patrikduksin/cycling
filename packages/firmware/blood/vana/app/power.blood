@@ -43,7 +43,7 @@ pub fn App.standby(app: App) -> Standby {
 }
 
 pub fn App.can_sleep(app: App) -> bool {
-    app.summary().phase == .Home && !app.format_locked()
+    app.reveal == .Done && app.summary().phase == .Home && !app.format_locked()
         && !app.controls.touch.held() && app.phone.view.is_none() && !app.losing_rides()
 }
 
@@ -69,7 +69,8 @@ priv fn charging_standby(mut app: App, mut link: vana.companion.Link, now: u64) 
             app.controls.activity(now)
             app.request_redraw()
         }
-    } else if power is .Charging && app.startup().is_some() && at_home(app) && app.can_sleep() {
+    } else if power is .Charging && app.startup().is_some()
+        && (app.reveal == .Waiting || (at_home(app) && app.can_sleep())) {
         app.rest.mode = .Charging(now, .Idle)
         app.request_redraw()
     }

@@ -33,7 +33,7 @@ priv struct Notices {
 priv enum Announcement { Boot, Quiet, AutoResume(u64), Shown(u64, vana.ui.Transition) }
 
 priv fn boot_announcement(app: App, now: u64) -> Announcement {
-    if app.notices.announcement != .Boot { return app.notices.announcement }
+    if app.notices.announcement != .Boot || app.reveal != .Done { return app.notices.announcement }
     let recovered = app.summary().phase == .Paused
         || (app.startup() is .Some(card) && card.recovered.is_some())
         || (app.internal() is .Some(flash) && flash.recovered.is_some())

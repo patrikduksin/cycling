@@ -61,6 +61,7 @@ priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
 priv fn draw(mut device: Device, now: u64)
     needs { Board, vana.panel.Control, vana.app.Display, vana.ui.Text, vana.harness.Frame, vana.app.Capture } {
     let capture = device.harness.wants_frame(now)
+    device.app.prepare_reveal(now, !Board.ride() || device.link.view().power_status().ready)
     let level = device.app.brightness()
     if level != device.backlight && device.panel == 0 {
         device.panel = vana.panel.Control.brightness(level)
@@ -171,6 +172,7 @@ priv fn run_passes(mut device: Device, writable: bool) -> u32
             vana.card.Blocks, vana.card.Write, vana.card.Access, vana.preferences.Reader, vana.preferences.Writer,
             vana.ble.Radio, vana.ble.Central, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
             vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp } {
+    device.app.power_on()
     device.app.connect_saved(uptime_us() / 1000, mut device.wifi, mut device.ble, Board.sensors() || Board.dual())
     let started = false
     while true {

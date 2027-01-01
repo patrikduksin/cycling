@@ -66,16 +66,29 @@ pub fn paint_power_prompt(prompt: PowerPrompt, light: bool, y: u32, mut pixels: 
         .TurningOff(progress) => {
             let done = min_u32(progress.to_u32(), 1000)
             let gone = done * TURN / 1000
-            draw_arc(band, mut pixels, 120, 140, 74, 6, gone, TURN - gone, theme.focus)
             let fade = (15 * (1000 - done) / 1000).to_u8()
             let title = map_ink(mix565(DARK.text, DARK.bg, fade), light)
-            let accent = map_ink(mix565(DARK.focus, DARK.bg, fade), light)
             let quiet = map_ink(mix565(DARK.sub, DARK.bg, fade), light)
-            ring_label(band, mut pixels, .Title, 153, title, "VANA")
-            ring_label(band, mut pixels, .BodyCaption, 176, accent, "LABS")
+            brand_mark(band, mut pixels, light, 140, gone, TURN - gone, title, fade)
             ring_label(band, mut pixels, .Body, 258, quiet, "TURNING OFF")
         },
     }
+}
+
+priv fn brand_mark(band: Band, mut pixels: [u16], light: bool, cy: u32,
+                   start: u32, sweep: u32, title: u16, fade: u8) needs { Text } {
+    let accent = map_ink(mix565(DARK.focus, DARK.bg, fade), light)
+    draw_arc(band, mut pixels, 120, cy, 74, 6, start, sweep, map_theme(light).focus)
+    ring_label(band, mut pixels, .Title, cy + 13, title, "VANA")
+    ring_label(band, mut pixels, .BodyCaption, cy + 36, accent, "LABS")
+}
+
+pub fn paint_reveal(progress: u16, light: bool, y: u32, mut pixels: [u16]) needs { Text } {
+    let band = Band { y, rows: (pixels.len() / WIDTH.to_u64()).to_u32() }
+    let theme = map_theme(light)
+    fill_bg(band, mut pixels, theme.bg)
+    let done = min_u32(progress.to_u32(), 1000)
+    brand_mark(band, mut pixels, light, HEIGHT / 2, 0, done * TURN / 1000, theme.text, (15 * done / 1000).to_u8())
 }
 
 pub fn paint_standby(screen: Screen, y: u32, mut pixels: [u16]) needs { Text } {

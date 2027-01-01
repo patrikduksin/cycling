@@ -1,0 +1,146 @@
+namespace sim
+
+priv fn brand_visible(mut app: vana.app.App) -> bool
+    needs { vana.app.Display, vana.ui.Text, Probe } fails { vana.app.PanelError, image.Error, std.sys.IoError } {
+    app.render(.Volatile)?
+    let frame = Probe.frame()?
+    frame.labels.len() == 2 && frame.labels[0].text == "VANA" && frame.labels[1].text == "LABS"
+}
+
+test "the first ready frame starts ten reveal frames and Home at 400 ms in either display mode" {
+    for mode in [vana.preferences.DisplayMode.Normal, .Saver] {
+        provide { Screen, vana.app.Ram(16), vana.app.Storage.Ram } {
+            let app = vana.app.App.empty()
+            app.configure(.{ status: .Current, display: mode, brightness: 70 })
+            app.power_on()
+            app.prepare_reveal(100, false)
+            assert app.brightness() == 0 && brand_visible(mut app)?
+            app.frame_drawn(125)
+            for i in 0u64..10 {
+                let at = 3000 + 40 * i
+                let _ = app.pass(at, .Tick)?
+                app.prepare_reveal(at, true)
+                assert app.brightness() == 70 && app.frame_due(at)
+                app.render(.Volatile)?
+                let frame = Probe.frame()?
+                assert frame.labels[0].text == "VANA" && frame.labels[1].text == "LABS"
+                // The sweep reaches three o'clock at 100 ms and nine at 300 ms.
+                assert (std.bytes.load_u16_le(frame.pixels, 2 * (160 * 240 + 194)) != 0) == (i >= 3)
+                assert (std.bytes.load_u16_le(frame.pixels, 2 * (160 * 240 + 46)) != 0) == (i >= 8)
+                app.frame_drawn(at + 25)
+                assert !app.frame_due(at + 39)
+            }
+            app.prepare_reveal(3400, true)
+            assert app.frame_due(3400) && !brand_visible(mut app)?
+            assert app.pass(3401, .Button(.Act))? == .Some(.Start)
+        }
+    }
+}
+
+test "a late pass skips the last reveal draw to keep Home on time" {
+    provide { Screen } {
+        let app = vana.app.App.empty()
+        app.power_on()
+        app.prepare_reveal(5000, true)
+        app.frame_drawn(5025)
+        app.prepare_reveal(5325, true)
+        assert app.frame_due(5325)
+        app.frame_drawn(5350)
+        app.prepare_reveal(5365, true)
+        assert !app.frame_due(5365) && !app.frame_due(5399)
+        app.prepare_reveal(5400, true)
+        assert app.frame_due(5400) && !brand_visible(mut app)?
+    }
+}
+
+test "each key skips the reveal without acting on Home or completing a touch begun over the mark" {
+    for key in [vana.ride.Action.Act, .Move, .Back] {
+        provide { Screen, vana.app.Ram(16), vana.app.Storage.Ram } {
+            let app = vana.app.App.empty()
+            app.power_on()
+            app.prepare_reveal(3000, true)
+            app.frame_drawn(3025)
+            let _ = app.pass(3050, .Contact(.Down { x: 90, y: 250 }))?
+            let _ = app.pass(3060, .Contact(.Up))?
+            assert brand_visible(mut app)?
+            let _ = app.pass(3070, .Contact(.Down { x: 90, y: 250 }))?
+            assert app.pass(3080, .Switch(.Press(key)))? == .None
+            assert app.frame_due(3080) && !brand_visible(mut app)?
+            assert app.pass(3090, .Contact(.Up))? == .None
+            assert app.summary().phase == .Home && app.page() == .Main && app.power_prompt().is_none()
+            assert app.pass(3500, .Button(.Act))? == .Some(.Start)
+        }
+    }
+}
+
+test "holding BACK through power on skips once and only a fresh press asks to turn off" {
+    provide { Screen, vana.app.Ram(16), vana.app.Storage.Ram } {
+        let app = vana.app.App.empty()
+        app.power_on()
+        app.prepare_reveal(3000, true)
+        let press = vana.companion.Event.Button { id: vana.companion.C606_SWITCHES.back, code: 1 }
+        for i in 0u64..20 {
+            let at = 3100 + i * 100
+            if app.companion(at, press) is .Drive(event) { let _ = app.pass(at, event)? }
+            assert app.power_prompt().is_none()
+        }
+        assert !brand_visible(mut app)?
+        let assert .Drive(fresh) = app.companion(5500, press)
+        let _ = app.pass(5500, fresh)?
+        assert app.power_prompt() == .Some(.Confirm)
+    }
+}
+
+test "a top edge pull opens controls over the reveal and BACK closes only the controls" {
+    provide { Screen } {
+        let app = vana.app.App.empty()
+        app.power_on()
+        app.prepare_reveal(3000, true)
+        let _ = app.input(3050, .Contact(.Down { x: 120, y: 4 }))
+        let _ = app.input(3060, .Contact(.Down { x: 120, y: 70 }))
+        let _ = app.input(3070, .Contact(.Up))
+        assert app.sheet_open()
+        let _ = app.input(3150, .Button(.Back))
+        assert !app.sheet_open() && brand_visible(mut app)?
+    }
+}
+
+test "the format question takes input only after its own first frame" {
+    provide { CardImage, IntentImage, Screen, vana.app.Ram(16), vana.app.Storage.Ram } {
+        let app = vana.app.App.empty()
+        app.check_storage(.Some(vana.erase.Format.boot()), false, .Foreign)
+        app.power_on()
+        app.prepare_reveal(3000, true)
+        assert brand_visible(mut app)?
+        app.frame_drawn(3025)
+        let _ = app.pass(3300, .Button(.Act))?
+        assert app.format_locked() && !app.formatting()
+        app.render(.Volatile)?
+        let frame = Probe.frame()?
+        assert frame.labels[0].text == "FORMAT STORAGE?"
+        app.frame_drawn(3325)
+        let _ = app.pass(3574, .Button(.Back))?
+        assert app.format_locked()
+        let _ = app.pass(3575, .Button(.Back))?
+        assert !app.format_locked()
+    }
+}
+
+test "USB charging defers the reveal through the dark interval and the wake press" {
+    let trace = provide { std.sys.Host } { std.sys.Fs.read_text("scenarios/standby.trace")? }
+    provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        provide { ConfigFlash, NorImage(false) } { ride_boot(mut app)? }
+        app.power_on()
+        let _ = replay(mut app, trace)?
+        let rows: Vec<Snapshot> = []
+        for line in std.text.lines(std.sys.Stdio.Capture.stdout_text()?) {
+            if !line.is_empty() { rows.push(std.json.decode<Snapshot>(line)?) }
+        }
+        assert rows[0].backlight == 0
+        assert rows[2].labels[1].text == "CHARGING" && rows[2].backlight == 75
+        assert rows[5].backlight == 0 && rows[5].labels.is_empty()
+        assert rows[8].transition.ready && rows[8].backlight == 75 && rows[8].labels[0].text == "VANA"
+        assert rows[9].phase == "home" && rows[9].slots == 0 && rows[9].labels[1].text == "Ride"
+    }
+}

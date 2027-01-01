@@ -78,6 +78,7 @@ priv fn sheet_act(mut app: App, now: u64, control: vana.ui.SheetControl) {
     let next = match control {
         .Close | .Sensors | .Phone => {
             app.controls.sheet = false
+            if control != .Close { app.reveal = .Done }
             if control == .Sensors {
                 if app.phone.view.is_some() { app.phone.action = .Cancel }
                 app.controls.sensor_request = true
@@ -108,6 +109,7 @@ priv fn sheet_act(mut app: App, now: u64, control: vana.ui.SheetControl) {
 
 pub fn App.brightness(app: App) -> u8 {
     match app.standby() {
+        .Awake if app.reveal == .Waiting => 0,
         .Awake if app.power_prompt().is_some() => app.configured_brightness(),
         .Awake => app.controls.effective(app.last_ms),
         .Sheet => app.configured_brightness(),

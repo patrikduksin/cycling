@@ -10,6 +10,25 @@ priv fn gallery_hash(frame: [u16]) -> u64 {
     hash
 }
 
+test "power on starts with VANA alone and matches the Rust gallery as the ring closes" {
+    provide { Text.Silent } {
+        for light in [false, true] {
+            let first = paint_bands(8, { y, mut buf => paint_reveal(0, light, y, mut buf) })
+            let theme = theme_for(light)
+            assert count_non_bg(first.view_of(), theme.bg) > 50
+            for i in 0..first.len() {
+                if first[i] != theme.bg {
+                    assert i / 240 >= 140 && i / 240 < 174 && first[i] != theme.focus
+                }
+            }
+            let half = paint_bands(8, { y, mut buf => paint_reveal(500, light, y, mut buf) })
+            let whole = paint_bands(7, { y, mut buf => paint_reveal(1000, light, y, mut buf) })
+            assert gallery_hash(half.view_of()) == if light { 0x91ac3dc5e2623859 } else { 0xc0a5137786c15698 }
+            assert gallery_hash(whole.view_of()) == if light { 0x2518630535040dd2 } else { 0x47df95167a454353 }
+        }
+    }
+}
+
 test "power sheets match the C606 Rust gallery in both looks" {
     let prompts: [(PowerPrompt, u64, u64); 4] = [
         (.Confirm, 0x9ec4e983e0005812, 0x6a09b1619b3e196e),

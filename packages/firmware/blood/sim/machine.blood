@@ -58,6 +58,7 @@ priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
 }
 
 priv fn draw_frame(mut m: Machine, mut app: vana.app.App, now: u64) {
+    app.prepare_reveal(now, m.link.power_status().ready)
     if app.frame_due(now) {
         app.frame_drawn(now)
         m.frames += 1

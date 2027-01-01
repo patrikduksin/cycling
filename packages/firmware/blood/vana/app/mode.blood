@@ -249,8 +249,14 @@ pub fn App.request_redraw(mut app: App) {
 
 @budget(max_heap_allocs: 0)
 pub fn App.frame_due(app: App, now: u64) -> bool {
-    let trigger = frame_trigger(app)
     let schedule = app.schedule.view()
+    if app.standby() == .Awake && app.reveal is .Showing(first, _) {
+        let elapsed = now.saturating_sub(first)
+        // Leave the last frame slot free for Home even if a pass ran late.
+        if elapsed > BRAND_MS - MOTION_FRAME_MS { return elapsed >= BRAND_MS }
+        return schedule.dirty || now >= schedule.next_ms
+    }
+    let trigger = frame_trigger(app)
     let .Some(last) = schedule.last else { return true }
     if last != trigger { return true }
     if trigger.standby == .Black { return false }
@@ -267,11 +273,13 @@ pub fn App.frame_drawn(mut app: App, now: u64) {
     if app.clear is .Some(request) && request.result == .Asking && !request.drawn {
         app.clear = .Some(ClearRequest { bound: request.bound, result: .Asking, drawn: true })
     }
-    if app.storage.answer == .Offered && app.storage.drawn.is_none() { app.storage.drawn = .Some(now) }
+    if app.reveal == .Done && app.storage.answer == .Offered && app.storage.drawn.is_none() { app.storage.drawn = .Some(now) }
     app.notices.announcement = boot_announcement(app, now)
     latch_numbers(mut app)
     let trigger = frame_trigger(app)
-    let deadline = next_frame_at(trigger, app.last_ms, now)
+    let deadline = if trigger.standby == .Awake && app.reveal is .Showing(_, at) {
+        at.saturating_add(MOTION_FRAME_MS)
+    } else { next_frame_at(trigger, app.last_ms, now) }
     let rows = radar_rows(app, app.last_ms)
     let schedule = app.schedule.view_of_mut()
     schedule[0].rows = rows

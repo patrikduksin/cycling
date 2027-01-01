@@ -81,6 +81,7 @@ pub struct App {
     priv light: bool = false,
     priv display_mode: vana.preferences.DisplayMode = .Normal,
     priv schedule: std.Box<FrameSchedule>,
+    priv reveal: Reveal = .Done,
     priv page: Page = .Main,
     priv pause: PauseView = .First,
     priv choice: Option<vana.ui.Start> = .None,
@@ -205,7 +206,7 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
 }
 
 priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
-    if format_input(mut app, now, event) { return .Button(.Tick) }
+    if app.reveal == .Done && format_input(mut app, now, event) { return .Button(.Tick) }
     if clear_input(mut app, now, event) { return .Button(.Tick) }
     if app.power_prompt().is_some() && event is .Contact(_) | .Switch(.MoveHeld) {
         if app.rest.mode is .Warning(_) && event is .Contact(.Down { .. }) | .Switch(.MoveHeld) {
@@ -215,7 +216,8 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
         app.controls.touch = Touch.new()
         return .Button(.Tick)
     }
-    if app.rest.locked && !(app.rest.mode is .Charging(_, _)) && event is .Button(_) | .Contact(_) | .Switch(_) | .Wake {
+    if (app.rest.locked || app.reveal == .Waiting) && !(app.rest.mode is .Charging(_, _))
+        && event is .Button(_) | .Contact(_) | .Switch(_) | .Wake {
         return .Button(.Tick)
     }
     match event {
@@ -232,6 +234,8 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
             let pressed = press_button(mut app.controls, now, action)
             if app.sheet_open() {
                 sheet_button(mut app, now, pressed)
+            } else if app.reveal is .Showing(_, _) {
+                if pressed != .Tick { app.reveal = .Done }
             } else if app.phone.view.is_some() {
                 phone_button(mut app.phone, now, pressed)
             } else if app.menu.view.is_some() {

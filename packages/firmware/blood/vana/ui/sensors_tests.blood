@@ -1,0 +1,87 @@
+namespace vana.ui
+
+priv fn sensor_labels(v: SensorView) -> Vec<TextHit> {
+    let hits = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    let pixels: [u16; 1920] = [0; 1920]
+    provide { CaptureText(hits) } {
+        for i in 0u32..40 { paint_sensors(v, false, i * 8, mut pixels[..]) }
+    }
+    unwrap_hits(move hits)
+}
+
+test "saved sensor pages put Add after the last sensor until full" {
+    let v = SensorView {}
+    let empty = sensor_labels(v)
+    assert has_text(empty, "No saved sensors") && has_text(empty, "Add sensor")
+    assert sensor_hit(v, 120, 80) == .Some(.Select(0))
+    assert sensor_hit(v, 120, 135) == .None
+    assert sensor_hit(v, 200, 290) == .None
+    v.count = 8
+    v.focus = 8
+    assert sensor_hit(v, 120, 80) == .Some(.Select(8))
+    assert has_text(sensor_labels(v), "Add sensor")
+    v.count = 10
+    let full = sensor_labels(v)
+    assert has_text(full, "FULL") && has_text(full, "3/3")
+    assert !has_text(full, "Add sensor")
+    assert sensor_hit(v, 120, 135) == .Some(.Select(9))
+    assert sensor_hit(v, 120, 190) == .None
+    assert sensor_hit(v, 200, 290) == .Some(.Move)
+    assert sensor_hit(v, 20, 290) == .Some(.Back)
+    assert sensor_hit(v, 240, 80) == .None
+    assert sensor_hit(v, 20, 320) == .None
+}
+
+test "discovery only selects visible candidates" {
+    let v = SensorView { page: .Searching }
+    assert has_text(sensor_labels(v), "Searching")
+    assert sensor_hit(v, 120, 80) == .None
+    v.focus = 5
+    v.count = 6
+    assert sensor_hit(v, 120, 80) == .Some(.Select(4))
+    v.page = .Ready
+    assert sensor_hit(v, 120, 135) == .Some(.Select(5))
+    assert sensor_hit(v, 120, 190) == .None
+    v.page = .Failed
+    assert has_text(sensor_labels(v), "Search failed")
+    assert sensor_hit(v, 120, 80) == .None
+    assert sensor_hit(v, 200, 290) == .None
+    assert sensor_hit(v, 20, 290) == .Some(.Back)
+}
+
+test "sensor numbers distinguish peers and survive forget confirmation" {
+    let v = SensorView { count: 2 }
+    v.rows[0] = SensorRow { kind: .Combined, number: 65535, transmission: .Some(255), connected: true }
+    v.rows[1] = SensorRow { kind: .Combined, number: 65535, transmission: .Some(5), active: true }
+    let list = sensor_labels(v)
+    assert has_text(list, "65535.255") && has_text(list, "65535.5")
+    assert has_text(list, "CONNECTED") && has_text(list, "PREFERRED")
+    assert_no_duplicate_hits(list)
+    v.page = .Detail
+    assert has_text(sensor_labels(v), "Use")
+    v.page = .Forget
+    let confirm = sensor_labels(v)
+    assert has_text(confirm, "65535.255") && !has_text(confirm, "65535.5")
+    assert has_text(confirm, "Cancel") && has_text(confirm, "Forget")
+    assert sensor_hit(v, 120, 80) == .None
+    assert sensor_hit(v, 120, 190) == .Some(.Select(0))
+    assert sensor_hit(v, 120, 245) == .Some(.Select(1))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_sensor_bands(v: SensorView, light: bool, mut pixels: [u16]) {
+    provide { Text.Silent } {
+        for i in 0u32..40 { paint_sensors(v, light, i * 8, mut pixels) }
+    }
+}
+
+test "sensor views fit the panel budget in either theme" {
+    assert std.mem.size_of<SensorView>() <= 64
+    let pixels: [u16; 1920] = [0; 1920]
+    let pages: [SensorPage; 6] = [.Saved, .Searching, .Ready, .Failed, .Detail, .Forget]
+    for page in pages {
+        let v = SensorView { page, count: 5 }
+        paint_sensor_bands(v, false, mut pixels[..])
+        paint_sensor_bands(v, true, mut pixels[..])
+    }
+}

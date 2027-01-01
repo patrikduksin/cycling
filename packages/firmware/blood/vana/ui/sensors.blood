@@ -1,0 +1,148 @@
+namespace vana.ui
+
+@derive(Copy, Eq)
+pub enum SensorPage { Saved, Searching, Ready, Failed, Detail, Forget }
+
+@derive(Copy, Eq)
+pub enum SensorKind { Heart, Power, Speed, Cadence, Combined, Other }
+
+@derive(Copy, Eq)
+pub struct SensorRow {
+    pub kind: SensorKind = .Other,
+    pub number: u16 = 0,
+    pub transmission: Option<u8> = .None,
+    pub active: bool = false,
+    pub connected: bool = false,
+}
+
+/// Count excludes Add. Focus is absolute. Lists start at focus / 4 * 4.
+/// Detail and Forget show rows[0], with the destructive action at index 1.
+@derive(Copy, Eq)
+pub struct SensorView {
+    pub page: SensorPage = .Saved,
+    pub focus: u8 = 0,
+    pub count: u8 = 0,
+    pub rows: [SensorRow; 4] = [SensorRow {}; 4],
+}
+
+@derive(Copy, Eq)
+pub enum SensorHit { Back, Move, Select(u8) }
+
+priv const SENSOR_TOP: u32 = 52
+priv const SENSOR_STEP: u32 = 55
+priv const SENSOR_FOOT: u32 = SENSOR_TOP + 4 * SENSOR_STEP
+
+priv fn choices(v: SensorView) -> u8 {
+    match v.page {
+        .Saved => if v.count < 10 { v.count + 1 } else { 10 }
+        .Searching | .Ready => v.count
+        .Failed => 0
+        .Detail | .Forget => 2
+    }
+}
+
+priv fn sensor_index(v: SensorView, slot: u8) -> Option<u8> {
+    if v.page == .Detail || v.page == .Forget {
+        return if slot >= 2 { .Some(slot - 2) } else { .None }
+    }
+    let index = v.focus / 4 * 4 + slot
+    if index < choices(v) { .Some(index) } else { .None }
+}
+
+pub fn sensor_hit(view: SensorView, x: u32, y: u32) -> Option<SensorHit> {
+    if x >= WIDTH || y >= HEIGHT || y < SENSOR_TOP { return .None }
+    if y >= SENSOR_FOOT {
+        if x < WIDTH / 2 { return .Some(.Back) }
+        return if choices(view) > 1 { .Some(.Move) } else { .None }
+    }
+    let slot = ((y - SENSOR_TOP) / SENSOR_STEP).to_u8()
+    let .Some(index) = sensor_index(view, slot) else { return .None }
+    .Some(.Select(index))
+}
+
+priv fn sensor_number(row: SensorRow) -> FmtBuf {
+    let b = fmt_empty()
+    push_u64(mut b, row.number.to_u64())
+    if row.transmission is .Some(tx) {
+        push_byte(mut b, '.')
+        push_u64(mut b, tx.to_u64())
+    }
+    b
+}
+
+priv fn sensor_identity(row: SensorRow, nearby: bool, top: u32, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    let kind = match row.kind {
+        .Heart => "Heart rate"
+        .Power => "Power"
+        .Speed => "Speed"
+        .Cadence => "Cadence"
+        .Combined => "Speed / cadence"
+        .Other => "Other sensor"
+    }
+    let status = if nearby { "TAP TO ADD" }
+        else if row.connected { "CONNECTED" }
+        else if row.active { "PREFERRED" }
+        else { "SAVED" }
+    let ink = if row.connected { theme.good } else if row.active { theme.info } else { theme.sub }
+    draw_text_raw(band, mut pixels, .Label, 21, top + 5, 198, .Left, theme.text, kind)
+    draw_text_raw(band, mut pixels, .Tag, 21, top + 27, 105, .Left, ink, status)
+    draw_buf(band, mut pixels, .Tag, 129, top + 27, 90, .Right, theme.text, sensor_number(row))
+}
+
+pub fn paint_sensors(view: SensorView, light: bool, y: u32, mut pixels: [u16]) needs { Text } {
+    if y >= HEIGHT || pixels.len() < WIDTH.to_u64() { return }
+    let rows = std.num.min(pixels.len() / WIDTH.to_u64(), (HEIGHT - y).to_u64())
+    let band = Band { y, rows: rows.to_u32() }
+    let theme = theme_for(light)
+    fill_bg(band, mut pixels, theme.bg)
+    let title = match view.page {
+        .Saved => "Sensors"
+        .Searching => "Searching"
+        .Ready => "Nearby"
+        .Failed => "Search failed"
+        .Detail => "Sensor"
+        .Forget => "Forget sensor?"
+    }
+    draw_text_raw(band, mut pixels, .Heading, 12, 14, 175, .Left, theme.text, title)
+    let detail = view.page == .Detail || view.page == .Forget
+    if detail {
+        sensor_identity(view.rows[0], false, 69, theme, band, mut pixels)
+    } else if choices(view) > 4 {
+        let pages = fmt_ratio(view.focus.to_u64() / 4 + 1, (choices(view).to_u64() + 3) / 4)
+        draw_buf(band, mut pixels, .Label, 173, 16, 55, .Right, theme.sub, pages)
+    }
+    if view.page == .Saved && view.count == 10 {
+        draw_text_raw(band, mut pixels, .Tag, 115, 19, 53, .Right, theme.warn, "FULL")
+    }
+    let hint = match view.page {
+        .Saved => if view.count == 0 { "No saved sensors" } else { "" }
+        .Searching => if view.count == 0 { "Wake your sensor" } else { "" }
+        .Ready => if view.count == 0 { "No sensors found" } else { "" }
+        .Failed => "Go back and try again"
+        .Detail | .Forget => ""
+    }
+    draw_text_raw(band, mut pixels, .Label, 10, 146, 220, .Center, theme.sub, hint)
+    for slot in 0u8..4 {
+        let .Some(index) = sensor_index(view, slot) else { continue }
+        let top = SENSOR_TOP + SENSOR_STEP * slot.to_u32() + 4
+        if index == view.focus {
+            fill_focused_card(band, mut pixels, 10, top, 230, top + 47, 10, theme.card, theme)
+        } else {
+            fill_rounded(band, mut pixels, 10, top, 230, top + 47, 10, theme.card)
+        }
+        if detail || index == view.count {
+            let label = if !detail { "Add sensor" } else if index == 1 { "Forget" }
+                else if view.page == .Detail { "Use" } else { "Cancel" }
+            let ink = if detail && index == 1 { theme.bad } else { theme.text }
+            draw_text_raw(band, mut pixels, .Label, 10, top + 14, 220, .Center, ink, label)
+        } else {
+            sensor_identity(view.rows[slot.to_u64()], view.page != .Saved, top, theme, band, mut pixels)
+        }
+    }
+    fill_rect(band, mut pixels, 10, SENSOR_FOOT + 3, 230, SENSOR_FOOT + 4, theme.rule)
+    draw_chevron_left(band, mut pixels, 18, 297, theme.sub)
+    draw_text_raw(band, mut pixels, .Label, 32, 287, 80, .Left, theme.text, "Back")
+    if choices(view) > 1 {
+        draw_text_raw(band, mut pixels, .Label, 120, 287, 108, .Right, theme.text, "Move")
+    }
+}

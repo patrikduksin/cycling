@@ -32,6 +32,14 @@ pub fn Writer.identity(w: Writer) -> (u32, Option<u64>) { (w.batch.ride_id, w.fi
 
 pub fn Writer.pausing(w: Writer) -> bool { w.state == .Pausing }
 
+/// Optimistic recording time at 1 Hz. Keep a terminal slot and count
+/// samples in the current batch even before the batch reaches the journal.
+pub fn Writer.remaining_secs(w: Writer, free_slots: u32) -> u32 {
+    let reserved: u32 = if w.state == .Ready || w.state == .Closed { 2 } else { 1 }
+    free_slots.saturating_sub(reserved).saturating_mul(w.batch.samples.len().to_u32())
+        .saturating_sub(w.batch.count.to_u32())
+}
+
 /// Like Ride.recover, require an explicit resume after a power cut.
 pub fn Writer.from_recovery(recovery: Recovery) -> Writer {
     let writer = Writer.new(recovery.ride_id)

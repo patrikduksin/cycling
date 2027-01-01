@@ -1,7 +1,9 @@
 namespace vana.app
 
-priv const LAP_NOTICE_MS: u64 = 2000
 priv const AUTO_RESUME_MS: u64 = 3000
+priv const TOAST_MS: u64 = 2000
+priv const NO_SPEED_NOTE_MS: u64 = 8000
+priv const LOW_STORAGE_S: u32 = 60 * 60
 
 @derive(Eq)
 priv struct NoticeStep {
@@ -13,25 +15,53 @@ priv struct NoticeStep {
     workout_lap: bool,
 }
 
-@derive(Copy, Eq)
+@derive(Eq)
 priv struct Notices {
+    announcement: Announcement = .Quiet,
     lap_start_ms: u64 = 0,
     lap_energy_mj: u64 = 0,
     lap_power_ms: u64 = 0,
     lap_at_ms: u64 = 0,
-    auto_resume_at_ms: u64 = 0,
     lap_time_secs: u32 = 0,
     lap_number: u16 = 0,
     lap_power_w: u16 = 0,
     lap_has_power: bool = false,
-    auto_resume_shown: bool = false,
+    minutes_left: Option<u8> = .None,
+}
+
+@derive(Copy, Eq)
+priv enum Announcement { Boot, Quiet, AutoResume(u64), Shown(u64, vana.ui.Transition) }
+
+/// A boot can close rides on both media. Announce recovery once, when
+/// the first pass or frame supplies the clock after the media scans.
+priv fn announcement(app: App, now: u64) -> Announcement {
+    if app.notices.announcement != .Boot { return app.notices.announcement }
+    let recovered = app.summary().phase == .Paused
+        || (app.startup() is .Some(card) && card.recovered.is_some())
+        || (app.internal() is .Some(flash) && flash.recovered.is_some())
+    if recovered { .Shown(now, .Recovered) } else { .Quiet }
 }
 
 @budget(max_heap_allocs: 0)
-priv fn update_notices(mut n: Notices, now: u64, step: NoticeStep) {
-    if step.mark == .Some(.Start) || step.after.phase == .Home || step.after.phase == .Done {
-        n = Notices {}
-        return
+priv fn update_notices(mut n: Notices, now: u64, step: NoticeStep, journal: Journal) needs { Storage } {
+    match step.mark {
+        .Some(.Start) => n = Notices { announcement: .Shown(now, .Recording) },
+        .Some(.Resume) => n.announcement = if step.action == .Tick { .AutoResume(now) } else { .Shown(now, .Resumed) },
+        .Some(.Finish) => {
+            n = Notices {}
+            if !journal.truncated {
+                let saved = journal.on_card() || on_nor(journal)
+                n.announcement = .Shown(now, if saved { .RideSaved } else { .SyncToSave })
+            }
+        },
+        _ if step.before.phase != step.after.phase => n.announcement = .Quiet,
+        _ => {},
+    }
+    if step.after.phase == .Home || step.after.phase == .Done { return }
+    if step.after.phase == .Recording && step.mark.is_some() {
+        let free = Storage.capacity(journal).saturating_sub(journal.used())
+        let left = journal.writer.remaining_secs(free)
+        n.minutes_left = if left < LOW_STORAGE_S { .Some((left / 60).to_u8()) } else { .None }
     }
     if step.before.phase == .Recording {
         let delta_ms = step.after.active_ms.saturating_sub(step.before.active_ms)
@@ -61,17 +91,11 @@ priv fn update_notices(mut n: Notices, now: u64, step: NoticeStep) {
     if step.after.phase == .Confirm {
         n.lap_number = 0
     }
-    if step.before.phase == .AutoPaused && step.after.phase == .Recording && step.action == .Tick {
-        n.auto_resume_shown = true
-        n.auto_resume_at_ms = now
-    } else if step.after.phase != .Recording {
-        n.auto_resume_shown = false
-    }
 }
 
 @budget(max_heap_allocs: 0)
 priv fn current_notice(n: Notices, now: u64, phase: vana.ride.Phase) -> Option<vana.ui.Notice> {
-    if n.lap_number != 0 && now.saturating_sub(n.lap_at_ms) < LAP_NOTICE_MS
+    if n.lap_number != 0 && now.saturating_sub(n.lap_at_ms) < TOAST_MS
         && (phase == .Recording || phase == .Paused || phase == .AutoPaused) {
         return .Some(.Lap(vana.ui.LapNotice {
             number: n.lap_number,
@@ -79,8 +103,7 @@ priv fn current_notice(n: Notices, now: u64, phase: vana.ride.Phase) -> Option<v
             avg_power: if n.lap_has_power { .Some(n.lap_power_w) } else { .None },
         }))
     }
-    if n.auto_resume_shown && phase == .Recording
-        && now.saturating_sub(n.auto_resume_at_ms) <= AUTO_RESUME_MS {
+    if n.announcement is .AutoResume(at) && now.saturating_sub(at) <= AUTO_RESUME_MS {
         return .Some(.AutoResume)
     }
     .None
@@ -90,8 +113,17 @@ pub fn App.notice(app: App) -> Option<vana.ui.Notice> {
     if current_notice(app.notices, app.last_ms, app.summary().phase) is .Some(notice) {
         return .Some(notice)
     }
-    if app.controls.feedback is .Some((at, notice)) && app.last_ms.saturating_sub(at) < 2000 {
+    if app.controls.feedback is .Some((at, notice)) && app.last_ms.saturating_sub(at) < TOAST_MS {
         return .Some(notice)
     }
+    if app.alert().is_some() || app.battery_status(app.last_ms).news.is_some() { return .None }
+    if announcement(app, app.last_ms) is .Shown(at, change) && app.last_ms.saturating_sub(at) < TOAST_MS
+        && (app.error().is_none() || change == .StorageNotReady) {
+        return .Some(.Transition(change))
+    }
+    let ride = app.summary()
+    if ride.phase != .Recording || app.error().is_some() { return .None }
+    if app.notices.minutes_left is .Some(minutes) { return .Some(.RecordingLeft(minutes)) }
+    if ride.active_ms < NO_SPEED_NOTE_MS && !(app.motion() is .Measured(_, _)) { return .Some(.NoSpeed) }
     .None
 }

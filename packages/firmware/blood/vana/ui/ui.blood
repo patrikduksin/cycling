@@ -31,7 +31,11 @@ pub struct WorkoutStepNotice {
 }
 
 @derive(Copy, Eq, Hash, Show)
+pub enum Transition { Recording, Resumed, RideSaved, SyncToSave, Recovered, StorageNotReady }
+
+@derive(Copy, Eq, Hash, Show)
 pub enum Notice {
+    Transition(Transition), RecordingLeft(u8), NoSpeed,
     Lap(LapNotice),
     AutoResume, Mark(u16), CourseOff, ExtraMinute, ExtraDistance,
     WorkoutStep(WorkoutStepNotice),

@@ -53,9 +53,24 @@ priv fn fmt_workout_step_notice(step: WorkoutStepNotice) -> FmtBuf {
     text
 }
 
-priv fn draw_notice(notice: Notice, theme: Theme, light: bool, band: Band, mut pixels: [u16]) needs { Text } {
+priv fn draw_notice(notice: Notice, screen: Screen, theme: Theme, top: u32, band: Band, mut pixels: [u16]) needs { Text } {
+    let light = screen.light
     let text = fmt_empty()
     match notice {
+        .Transition(change) => push_literal(mut text, match change {
+            .Recording => "RECORDING",
+            .Resumed => "RESUMED",
+            .RideSaved => "RIDE SAVED",
+            .SyncToSave => "SYNC TO SAVE",
+            .Recovered => "RIDE RECOVERED",
+            .StorageNotReady => "STORAGE NOT READY",
+        }),
+        .NoSpeed => push_literal(mut text, "AUTO PAUSE OFF"),
+        .RecordingLeft(minutes) => {
+            push_literal(mut text, "REC ")
+            push_u64(mut text, minutes.to_u64())
+            push_literal(mut text, "M LEFT")
+        },
         .Lap(lap) => text = fmt_lap_notice(lap),
         .Mark(count) => {
             push_literal(mut text, "MARK ")
@@ -68,11 +83,24 @@ priv fn draw_notice(notice: Notice, theme: Theme, light: bool, band: Band, mut p
         .WorkoutStep(step) => text = fmt_workout_step_notice(step),
         .WorkoutDone => push_literal(mut text, "WORKOUT DONE"),
     }
-    let good = notice == .WorkoutDone
-    let bg = if good { theme.good } else { theme.info }
-    let ink = if good && !light { theme.on_fill } else { theme.on_tone }
-    fill_rect(band, mut pixels, 0, NEWS_TOP, WIDTH, HEIGHT, bg)
-    draw_fit_buf(band, mut pixels, .Label, .Tag, 10, NEWS_TOP + 7, 220, .Center, ink, text)
+    let (bg, ink) = match notice {
+        .Transition(.Recording | .Resumed | .RideSaved) | .WorkoutDone =>
+            (theme.good, if light { theme.on_tone } else { theme.on_fill }),
+        .Transition(.SyncToSave) | .RecordingLeft(_) =>
+            (theme.warn, if light { theme.on_tone } else { theme.on_fill }),
+        .Transition(.StorageNotReady) => (theme.bad, theme.on_tone),
+        _ => (theme.info, theme.on_tone),
+    }
+    let y = top + (HEIGHT - top - face_header(.Label).height) / 2 + 1
+    let left = if screen.ride.phase == .Recording && screen.storage != .Ready
+        && notice is .Transition(_) | .NoSpeed | .RecordingLeft(_) { 96u32 } else { 0u32 }
+    if left > 0 {
+        fill_rect(band, mut pixels, 0, top, left, HEIGHT, theme.bg)
+        draw_storage_chip(band, mut pixels, screen.storage, theme, light, y)
+    }
+    fill_rect(band, mut pixels, left, top, WIDTH, HEIGHT, bg)
+    let padding = if left > 0 { 4u32 } else { 10u32 }
+    draw_fit_buf(band, mut pixels, .Label, .Tag, left + padding, y, WIDTH - left - 2 * padding, .Center, ink, text)
 }
 
 priv fn draw_alert(alert: vana.alerts.Alert, theme: Theme, light: bool, band: Band, mut pixels: [u16]) needs { Text } {

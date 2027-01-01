@@ -73,7 +73,7 @@ pub struct App {
     priv alerts: vana.alerts.State = vana.alerts.State.new(),
     priv radar_paired: bool = false,
     priv notice: Option<(u64, vana.alerts.Alert)> = .None,
-    priv notices: Notices = .{},
+    priv notices: Notices = .{ announcement: .Boot },
     priv edits: vana.preferences.Changes = vana.preferences.Changes {},
     priv deferred: Deferred = .{},
     priv menu: SensorMenu = .{},
@@ -397,12 +397,18 @@ priv const NO_WORKOUT: vana.workout.Workout = vana.workout.Workout.new()
 pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     needs { Storage } fails { MediaError } {
     app.last_ms = std.num.max(now, app.last_ms)
+    app.notices.announcement = announcement(app, app.last_ms)
     match app.summary().phase {
         .Recording | .Paused | .AutoPaused => app.controls.activity(app.last_ms),
         _ => {},
     }
     let gesture = app.dispatch(app.last_ms, event)
-    if app.journal.blocked() { fail .Uncertain }
+    if app.journal.blocked() {
+        if app.summary().phase == .Home && ride_action(gesture) == .Act {
+            app.notices.announcement = .Shown(app.last_ms, .StorageNotReady)
+        }
+        fail .Uncertain
+    }
     let before = app.ride.summary()
     let phase = before.phase
     let steps_before = app.training.stats().steps_done
@@ -417,6 +423,7 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     let result = record(mut app, mut next, mark, elevation, interval) catch {
         error => {
             app.fault = .Some(error)
+            if mark == .Some(.Start) { app.notices.announcement = .Shown(app.last_ms, .StorageNotReady) }
             fail error
         }
     }
@@ -446,6 +453,6 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     update_notices(mut app.notices, app.last_ms, .{
         before, after: app.summary(), mark, action, power_w: app.power(),
         workout_lap: app.training.stats().steps_done > steps_before,
-    })
+    }, app.journal)
     if result == .DroppedSample { .None } else { mark }
 }

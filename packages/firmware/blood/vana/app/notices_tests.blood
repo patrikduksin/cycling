@@ -21,7 +21,7 @@ priv fn nmea_rmc(time_hhmmss: str, lat_ddmm: str, lon_dddmm: str) -> str {
 }
 
 test "manual lap notice computes active time, weighted power, expiry and Confirm clearing" {
-    provide { Ram(128), Storage.Ram } {
+    provide { Ram(1024), Storage.Ram } {
         let app = App.empty()
         let _ = pass_ok(mut app, 0, .AutoLap(.Off))
         let _ = pass_ok(mut app, 1000, .Button(.Act))
@@ -70,7 +70,7 @@ test "manual lap notice computes active time, weighted power, expiry and Confirm
 }
 
 test "automatic distance and position laps emit finalized lap notices" {
-    provide { Ram(256), Storage.Ram } {
+    provide { Ram(1024), Storage.Ram } {
         let dist = App.empty()
         let _ = pass_ok(mut dist, 0, .AutoLap(.Every(1)))
         let _ = pass_ok(mut dist, 0, .Speed(.Measured(.Wheel, 50000)))
@@ -125,7 +125,7 @@ test "active workout laps show workout cues instead of lap notices while post-wo
             intensity: .Work, repetition: 0, repeats: 5, length: .Time(180),
         }))
         let _ = pass_ok(mut app, 7000, .Tick)
-        assert app.notice().is_none()
+        assert app.notice() == .Some(.RecordingLeft(16))
 
         let t: u64 = 9000
         while !app.training.done() {
@@ -174,7 +174,7 @@ test "auto-resume shows for 3 s, clears on manual pause, and preserves pause rem
         let _ = pass_ok(mut app, 8000, .Speed(.Measured(.Wheel, 3000)))
         assert app.notice() == .Some(.AutoResume)
         let _ = pass_ok(mut app, 8001, .Tick)
-        assert app.notice().is_none()
+        assert app.notice() == .Some(.RecordingLeft(16))
 
         let _ = pass_ok(mut app, 9000, .Speed(.Measured(.Wheel, 0)))
         let _ = pass_ok(mut app, 10000, .Speed(.Measured(.Wheel, 0)))
@@ -241,6 +241,7 @@ priv fn check_notice_history(h: NoticeHistory, skip_confirm_clear: bool) -> bool
     let _ = app.pass(100, .Button(.Act))?
 
     let expected_lap_at: Option<(u64, u16)> = .None
+    let transition: Option<(u64, vana.ui.Transition)> = .Some((100, .Recording))
     let now: u64 = 100
     for i in 0..h.count {
         let input = h.steps[i]
@@ -254,6 +255,14 @@ priv fn check_notice_history(h: NoticeHistory, skip_confirm_clear: bool) -> bool
         }
         let mark = app.pass(now, event)?
         let after = app.summary()
+        if before.phase != after.phase {
+            transition = match after.phase {
+                .Recording if before.phase == .Home => .Some((now, .Recording)),
+                .Recording => .Some((now, .Resumed)),
+                .Done => .Some((now, .SyncToSave)),
+                _ => .None,
+            }
+        }
         if mark == .Some(.Start) || after.phase == .Home || after.phase == .Done {
             expected_lap_at = .None
         } else if after.laps > before.laps {
@@ -264,7 +273,7 @@ priv fn check_notice_history(h: NoticeHistory, skip_confirm_clear: bool) -> bool
         }
 
         let want_lap: Option<u16> = match expected_lap_at {
-            .Some((at, n)) if now.saturating_sub(at) < LAP_NOTICE_MS
+            .Some((at, n)) if now.saturating_sub(at) < TOAST_MS
                 && (after.phase == .Recording || after.phase == .Paused || after.phase == .AutoPaused) => .Some(n),
             _ => .None,
         }
@@ -273,17 +282,54 @@ priv fn check_notice_history(h: NoticeHistory, skip_confirm_clear: bool) -> bool
             _ => .None,
         }
         if got_lap != want_lap { return false }
-        if (after.phase == .Confirm || after.phase == .Done || after.phase == .Home)
-            && app.notice().is_some() { return false }
+        if want_lap.is_some() { continue }
+        if transition is .Some((at, change)) && now - at < 2000 {
+            if app.notice() != .Some(.Transition(change)) { return false }
+        } else if after.phase == .Recording {
+            if !(app.notice() is .Some(.RecordingLeft(_))) { return false }
+        } else if app.notice().is_some() { return false }
     }
     true
 }
 
-test "all five-step notice histories enforce lap expiry and Confirm clearing" {
+test "all five-step notice histories enforce transitions, lap priority, expiry and Confirm clearing" {
     let good = verify.spec<NoticeModel, NoticeHistory, NoticeInput>(NoticeModel {}).try_explore(.{})
     good.verdict.assert_proved()
     assert good.space.is_exhausted() && good.space.states_len() == 1365
     let bad = verify.spec<NoticeModel, NoticeHistory, NoticeInput>(NoticeModel { skip_confirm_clear: true }).try_explore(.{})
     verify.breaks("omitted confirm clear", bad.verdict,
         op: .Some("notices"), kind: .Some(.Custom("broken notice policy"))).assert_caught()
+}
+
+test "the hour boundary includes a reserved terminal and the unflushed batch" {
+    provide { Ram(903), Storage.Ram } {
+        let app = App.empty()
+        let _ = app.pass(0, .Button(.Act))?
+        for s in 1u64..=4 { let _ = app.pass(s * 1000, .Tick)? }
+        assert app.used() == 2 && app.notice() == .Some(.NoSpeed)
+        let _ = app.pass(5000, .Tick)?
+        assert app.used() == 2 && app.notice() == .Some(.RecordingLeft(59))
+    }
+}
+
+test "full storage explains a refused start or an incomplete ride without promising a save" {
+    provide { Ram(0), Storage.Ram } {
+        let app = App.empty()
+        let assert .Err(.Full) = try app.pass(100, .Button(.Act))
+        assert app.summary().phase == .Home && app.notice() == .Some(.Transition(.StorageNotReady))
+        let _ = app.pass(2100, .Tick)?
+        assert app.notice().is_none() && app.screen(.Volatile).storage == .Full
+    }
+    provide { Ram(4), Storage.Ram } {
+        let app = App.empty()
+        let _ = app.pass(0, .Button(.Act))?
+        for s in 1u64..=4 { let _ = app.pass(s * 1000, .Tick)? }
+        assert app.notice() == .Some(.RecordingLeft(0))
+        let _ = app.pass(5000, .Tick)?
+        assert app.notice().is_none() && app.screen(.Volatile).storage == .Full
+        let _ = app.pass(5100, .Button(.Act))?
+        let _ = app.pass(5200, .Button(.Back))?
+        assert app.pass(5300, .Button(.Act))? == .Some(.Finish)
+        assert app.notice().is_none() && app.screen(.Volatile).storage == .Full
+    }
 }

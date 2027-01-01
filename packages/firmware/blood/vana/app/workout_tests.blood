@@ -17,16 +17,16 @@ priv fn load_short_workout(mut app: App) {
 }
 
 test "timed, distance, ramp and early-skip transitions show temporary cues and return only from Workout" {
-    provide { Ram(128), Storage.Ram } {
+    provide { Ram(1024), Storage.Ram } {
         let app = App.empty()
         load_short_workout(mut app)
         let _ = pass_ok(mut app, 0, .Button(.Move))
         assert app.page() == .Main
         assert pass_ok(mut app, 1000, .Button(.Act)) == .Some(.Start)
-        assert app.page() == .Workout && app.notice().is_none()
+        assert app.page() == .Workout && app.notice() == .Some(.Transition(.Recording))
 
         for t in [2000u64, 3000u64] { let _ = pass_ok(mut app, t, .Tick) }
-        assert app.notice().is_none()
+        assert app.notice() == .Some(.NoSpeed)
         let _ = pass_ok(mut app, 4000, .Tick)
         let want_work1 = vana.ui.Notice.WorkoutStep(.{
             intensity: .Work, repetition: 0, repeats: 2, length: .Time(3),
@@ -35,10 +35,10 @@ test "timed, distance, ramp and early-skip transitions show temporary cues and r
         let _ = pass_ok(mut app, 5999, .Tick)
         assert app.notice() == .Some(want_work1)
         let _ = pass_ok(mut app, 6000, .Tick)
-        assert app.notice().is_none()
+        assert app.notice() == .Some(.NoSpeed)
 
         let _ = pass_ok(mut app, 6500, .Button(.Back))
-        assert app.training().repetition == 0 && app.notice().is_none()
+        assert app.training().repetition == 0 && app.notice() == .Some(.NoSpeed)
         let _ = pass_ok(mut app, 7000, .Button(.Back))
         let want_work2 = vana.ui.Notice.WorkoutStep(.{
             intensity: .Work, repetition: 1, repeats: 2, length: .Time(3),
@@ -177,7 +177,7 @@ test "pause freezes workout, Confirm clears notices, and pause-drain completion 
         let _ = pass_ok(mut app, 23000, .Button(.Move))
         assert app.summary().phase == .Paused && app.notice().is_none()
         let _ = pass_ok(mut app, 23200, .Button(.Act))
-        assert app.summary().phase == .Recording && app.page() == .Main && app.notice().is_none()
+        assert app.summary().phase == .Recording && app.page() == .Main && app.notice() == .Some(.Transition(.Resumed))
     }
 }
 
@@ -201,7 +201,7 @@ test "SAVER mode redraws immediately on step change, WORKOUT DONE page return an
         let _ = pass_ok(mut app, 5490, .Tick)
         assert app.notice().is_some()
         let _ = pass_ok(mut app, 5500, .Tick)
-        assert app.notice().is_none() && app.frame_due(5500)
+        assert app.notice() == .Some(.RecordingLeft(8)) && app.frame_due(5500)
         app.frame_drawn(5500)
 
         let _ = pass_ok(mut app, 6600, .Button(.Back))
@@ -241,7 +241,7 @@ test "interrupted mid-workout finish clears cues, consumes Today and keeps MOVE 
         let _ = pass_ok(mut app, 4400, .Button(.Move))
         assert app.summary().phase == .Confirm && app.notice().is_none()
         let _ = pass_ok(mut app, 4600, .Button(.Act))
-        assert app.summary().phase == .Done && app.notice().is_none()
+        assert app.summary().phase == .Done && app.notice() == .Some(.Transition(.SyncToSave))
         assert app.training().steps_done == 1 && app.training().status != .Done
         let _ = pass_ok(mut app, 4800, .Button(.Act))
         assert app.summary().phase == .Home && app.page() == .Main

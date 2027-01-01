@@ -161,7 +161,7 @@ priv fn check_workout_ui_history(h: WorkoutUiHistory, mutant: WorkoutUiMutant) -
         }
 
         let want_lap: Option<u16> = match lap_at {
-            .Some((at, n)) if now.saturating_sub(at) < LAP_NOTICE_MS
+            .Some((at, n)) if now.saturating_sub(at) < TOAST_MS
                 && (after_phase == .Recording || after_phase == .Paused || after_phase == .AutoPaused) => .Some(n),
             _ => .None,
         }
@@ -169,7 +169,11 @@ priv fn check_workout_ui_history(h: WorkoutUiHistory, mutant: WorkoutUiMutant) -
             .Some((at, notice)) if now.saturating_sub(at) < 2000 => .Some(notice),
             _ => .None,
         }
-        let got_notice = app.notice()
+        let got_notice: Option<vana.ui.Notice> = match app.notice() {
+            .Some(.Transition(.Recording | .Resumed) | .RecordingLeft(_)) if after_phase == .Recording => .None,
+            .Some(.Transition(.SyncToSave)) if after_phase == .Done => .None,
+            other => other,
+        }
         if want_lap is .Some(n) {
             if !(got_notice is .Some(.Lap(lap)) && lap.number == n) { return false }
         } else if got_notice != want_feedback {

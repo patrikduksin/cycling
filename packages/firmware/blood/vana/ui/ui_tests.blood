@@ -535,3 +535,29 @@ test "finalized lap and auto-resume notices format like Rust, outrank alerts and
     let (_, paused_hits) = capture_frame(paused, 8)
     assert has_text(paused_hits.view_of(), "Still paused")
 }
+
+test "ride notices retain storage and button labels across display bands and themes" {
+    let band: [u16; 1920] = [0; 1920]
+    let cases: [(vana.ride.Phase, Storage, Notice, str); 5] = [
+        (.Home, .Full, .Transition(.StorageNotReady), "STORAGE NOT READY"),
+        (.Recording, .Volatile, .NoSpeed, "AUTO PAUSE OFF"),
+        (.Recording, .Internal, .RecordingLeft(59), "REC 59M LEFT"),
+        (.Done, .Volatile, .Transition(.SyncToSave), "SYNC TO SAVE"),
+        (.Done, .Ready, .Transition(.RideSaved), "RIDE SAVED"),
+    ]
+    for light in [false, true] {
+        for (phase, storage, notice, label) in cases {
+            let screen = Screen { ride: .{ phase }, storage, light, notice: .Some(notice) }
+            paint_all_bands_silent_zero_alloc(screen, mut band)
+            let (whole, hits) = capture_frame(screen, HEIGHT)
+            let (partial, _) = capture_frame(screen, 8)
+            assert whole == partial && has_text(hits.view_of(), label)
+            if phase == .Recording { assert has_text(hits.view_of(), storage_banner_text(storage)) }
+            if phase == .Done {
+                screen.notice = .None
+                let (plain, _) = capture_frame(screen, HEIGHT)
+                assert whole[..298 * 240] == plain[..298 * 240]
+            }
+        }
+    }
+}

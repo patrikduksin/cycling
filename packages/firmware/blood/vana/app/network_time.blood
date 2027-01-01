@@ -49,7 +49,15 @@ pub fn App.network_clock(mut app: App, now: u64, text: str, online: bool, nonce:
         return reply
     }
     let status = app.time_status()
-    .{ data: "phase=${status.phase} result=${status.result} stratum=${status.stratum} rtt_ms=${status.rtt_ms} source=${app.time_source()}" }
+    let source = if app.time_source() is .Some(clock) { "$clock" } else { "none" }
+    let result = match status.result {
+        .Failed(.Invalid(reason)) => "invalid error=$reason",
+        .Failed(failure) => "failed error=$failure",
+        .None => "none",
+        .Cancelled => "cancelled",
+        .Synced => "synced",
+    }
+    .{ data: "phase=${status.phase} result=$result stratum=${status.stratum} rtt_ms=${status.rtt_ms} source=$source" }
 }
 
 /// A reply from the previous Wi-Fi lease must not set the clock.

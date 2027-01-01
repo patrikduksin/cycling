@@ -24,6 +24,8 @@ pub struct Controls {
     priv timeout: u64 = DEFAULT_DIM_MS,
     priv touch: Touch = Touch {},
     priv waking: bool = false,
+    priv sheet: bool = false,
+    priv sensor_request: bool = false,
 }
 
 pub fn App.configure(mut app: App, settings: vana.preferences.Settings) {
@@ -39,8 +41,56 @@ pub fn App.configure(mut app: App, settings: vana.preferences.Settings) {
     app.sounds = settings.sounds
     app.limits = settings.alerts
     app.edits = vana.preferences.Changes {}
+    app.sheet_saved()
     app.wheel_mm = settings.wheel_mm
     let _ = app.training.set_profile(.{ ftp_watts: settings.ftp_watts, lthr_bpm: settings.lthr_bpm })
+}
+
+pub fn App.sheet_open(app: App) -> bool { app.controls.sheet }
+pub fn App.sheet_edited_at(app: App) -> Option<u64> { app.sheet_edit }
+pub fn App.sheet_saved(mut app: App) { app.sheet_edit = .None }
+
+priv fn sheet_edited(mut app: App, now: u64) { app.sheet_edit = .Some(now) }
+
+pub fn App.take_sensor_request(mut app: App) -> bool {
+    let requested = app.controls.sensor_request
+    app.controls.sensor_request = false
+    requested
+}
+
+priv fn sheet_button(mut app: App, now: u64, action: vana.ride.Action) -> Gesture {
+    let control: vana.ui.SheetControl = match action {
+        .Tick => return .Button(.Tick),
+        .Back => .Close,
+        .Act => .Brighter,
+        .Move => .Dimmer,
+    }
+    sheet_act(mut app, now, control)
+    .Button(.Tick)
+}
+
+priv fn sheet_act(mut app: App, now: u64, control: vana.ui.SheetControl) {
+    let level = app.configured_brightness()
+    let next = match control {
+        .Close | .Sensors => {
+            app.controls.sheet = false
+            if control == .Sensors { app.controls.sensor_request = true }
+            return
+        },
+        .DayNight => {
+            app.light = !app.light
+            app.edits.day = .Some(app.light)
+            sheet_edited(mut app, now)
+            return
+        },
+        .Dimmer => std.num.max(level, 20) - 10,
+        .Brighter => std.num.min(level + 10, MAX_BRIGHTNESS),
+        .Level(value) => value,
+    }
+    if next != level && app.controls.set_brightness(now, next) {
+        app.edits.brightness = .Some(next)
+        sheet_edited(mut app, now)
+    }
 }
 
 pub fn App.brightness(app: App) -> u8 {

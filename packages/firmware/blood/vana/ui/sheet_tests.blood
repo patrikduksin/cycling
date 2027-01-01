@@ -1,0 +1,32 @@
+namespace vana.ui
+
+@budget(max_heap_allocs: 0)
+priv fn sheet_frame(screen: Screen, sheet: Sheet, mut frame: [u16]) {
+    provide { Text.Silent } { paint_sheet(screen, sheet, 0, mut frame) }
+}
+
+test "the sheet dims the ride and paints the same pixels in panel bands in both themes" {
+    for light in [true, false] {
+        let screen = sample_recording(.Volatile, false, light)
+        let sheet = Sheet { level: 50, light }
+        let (under, _) = capture_frame(screen, 8)
+        let full = under.clone()
+        sheet_frame(screen, sheet, mut full)
+        let bands = under.clone()
+        let capture = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+        provide { CaptureText(capture) } {
+            for i in 0..40 {
+                paint_sheet(screen, sheet, i.to_u32() * 8, mut bands.items.slice_mut(i * 1920, (i + 1) * 1920))
+            }
+        }
+        let hits = unwrap_hits(move capture)
+        assert has_text(hits, if light { "Day" } else { "Night" })
+        assert has_text(hits, "50%") && has_text(hits, "Sensors")
+        assert has_text(hits, "154") && has_text(hits, "91") && has_text(hits, "248")
+        assert_no_duplicate_hits(hits)
+        assert full == bands
+        let theme = theme_for(light)
+        assert full[42 * 240 + 80] == theme.focus && full[42 * 240 + 155] == theme.off
+        for i in 200 * 240..under.len() { assert full[i] == mix565(under[i], 0, 8) }
+    }
+}

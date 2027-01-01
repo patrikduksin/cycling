@@ -1,0 +1,180 @@
+namespace vana.app
+
+priv fn pull_sheet(mut app: App, now: u64) {
+    assert app.input(now, .Contact(.Down { x: 120, y: 4 })) == .Tick
+    assert app.input(now + 20, .Contact(.Down { x: 120, y: 70 })) == .Tick
+    assert app.sheet_open()
+    assert app.input(now + 40, .Contact(.Up)) == .Tick
+}
+
+test "only a downward pull from the top opens the sheet and the same contact cannot set a level" {
+    let app = App.empty()
+    let _ = app.input(0, .Contact(.Down { x: 100, y: 24 }))
+    let _ = app.input(20, .Contact(.Down { x: 100, y: 90 }))
+    assert app.input(40, .Contact(.Up)) == .Tick && !app.sheet_open()
+    let _ = app.input(60, .Contact(.Down { x: 100, y: 4 }))
+    let _ = app.input(80, .Contact(.Down { x: 160, y: 8 }))
+    assert app.input(100, .Contact(.Up)) == .Move && !app.sheet_open()
+    let _ = app.input(120, .Contact(.Down { x: 100, y: 23 }))
+    let _ = app.input(140, .Contact(.Down { x: 100, y: 62 }))
+    assert !app.sheet_open()
+    let _ = app.input(160, .Contact(.Down { x: 100, y: 63 }))
+    assert app.sheet_open()
+    let _ = app.input(180, .Contact(.Down { x: 120, y: 36 }))
+    assert app.input(200, .Contact(.Up)) == .Tick
+    assert !app.edited() && app.sheet_edited_at().is_none()
+    let _ = app.input(220, .Contact(.Down { x: 120, y: 250 }))
+    assert app.input(240, .Contact(.Up)) == .Tick && !app.sheet_open()
+}
+
+test "the bar tracks beyond both ends and only changed settings postpone saving" {
+    let app = App.empty()
+    pull_sheet(mut app, 0)
+    let _ = app.input(60, .Contact(.Down { x: 120, y: 36 }))
+    assert app.configured_brightness() == 50 && app.sheet_edited_at() == .Some(60)
+    let _ = app.input(80, .Contact(.Down { x: 0, y: 130 }))
+    assert app.brightness() == 10
+    let _ = app.input(100, .Contact(.Down { x: 239, y: 150 }))
+    assert app.brightness() == 100
+    let _ = app.input(120, .Contact(.Down { x: 184, y: 36 }))
+    assert app.input(140, .Contact(.Up)) == .Tick && app.sheet_open()
+    assert app.sheet_edited_at() == .Some(100) && app.edited()
+    app.sheet_saved()
+    let _ = app.input(160, .Contact(.Down { x: 26, y: 36 }))
+    assert app.sheet_view() is .Some(view) && view.pressed == .Some(.Dimmer)
+    assert app.brightness() == 100 && app.sheet_edited_at().is_none()
+    let _ = app.input(180, .Contact(.Up))
+    assert app.brightness() == 90 && app.sheet_edited_at() == .Some(180)
+    let _ = app.input(200, .Contact(.Down { x: 214, y: 36 }))
+    let _ = app.input(220, .Contact(.Up))
+    assert app.brightness() == 100 && app.sheet_edited_at() == .Some(220)
+}
+
+test "theme and sensor taps require a clean lift and an upward swipe takes the contact" {
+    let app = App.empty()
+    pull_sheet(mut app, 0)
+    let theme = Event.Contact(.Down { x: 120, y: 92 })
+    let _ = app.input(50, theme)
+    let _ = app.input(60, .Contact(.Invalid))
+    assert app.sheet_view() is .Some(view) && view.pressed.is_none()
+    let _ = app.input(80, .Contact(.Up))
+    assert !app.edited()
+    let _ = app.input(90, theme)
+    let _ = app.input(100, .Contact(.Up))
+    assert app.light() && app.edited() && app.sheet_edited_at() == .Some(100)
+    let sensors = Event.Contact(.Down { x: 120, y: 148 })
+    let _ = app.input(120, sensors)
+    let _ = app.input(140, theme)
+    assert !app.sheet_open() && !app.take_sensor_request()
+    assert app.input(160, .Contact(.Up)) == .Tick
+    pull_sheet(mut app, 180)
+    let _ = app.input(240, sensors)
+    let _ = app.input(260, .Contact(.Up))
+    assert !app.sheet_open() && app.take_sensor_request() && !app.take_sensor_request()
+}
+
+test "sheet controls leave the ride recording and the page unchanged" {
+    provide { Ram(16), Storage.Ram } {
+        let app = App.empty()
+        assert app.pass(0, .Button(.Act))? == .Some(.Start)
+        assert app.pass(10, .Tick)? == .Some(.Sample)
+        pull_sheet(mut app, 30)
+        let _ = app.pass(100, .Button(.Move))?
+        assert app.brightness() == 90 && app.page() == .Main
+        assert app.pass(1010, .Button(.Act))? == .Some(.Sample)
+        assert app.brightness() == 100 && app.sheet_open()
+        let _ = app.pass(1100, .Button(.Back))?
+        assert !app.sheet_open() && app.summary().phase == .Recording
+        assert app.summary().laps == 0 && app.summary().active_ms == 1100
+    }
+}
+
+test "wake input cannot move the bar or open the sheet" {
+    let app = App.empty()
+    app.configure(.{ dim_secs: 1 })
+    pull_sheet(mut app, 0)
+    let _ = app.input(1040, .Contact(.Down { x: 120, y: 36 }))
+    let _ = app.input(1060, .Contact(.Down { x: 56, y: 36 }))
+    let _ = app.input(1080, .Contact(.Up))
+    assert !app.edited() && app.sheet_open()
+    let _ = app.input(1100, .Standby(.Sleep))
+    assert !app.sheet_open() && app.standby() == .Sheet
+    let _ = app.input(1120, .Contact(.Down { x: 120, y: 4 }))
+    let _ = app.input(1140, .Contact(.Down { x: 120, y: 70 }))
+    assert app.input(1160, .Contact(.Up)) == .Tick
+    assert app.standby() == .Awake && !app.sheet_open()
+}
+
+@derive(Copy, Eq, Hash)
+priv enum SheetStep { Theme, Bar, Outside, Loss, Lift, Back }
+
+@derive(Copy, Eq, Hash)
+priv struct SheetHistory {
+    steps: [SheetStep; 4] = [.Lift; 4],
+    count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct SheetModel { drop_loss: bool = false }
+
+impl verify.Model<SheetHistory, SheetStep> for SheetModel {
+    fn init(_m: Self, mut out: Vec<SheetHistory>) { out.push(.{}) }
+
+    fn actions(_m: Self, h: SheetHistory, mut out: Vec<SheetStep>) {
+        if h.count == h.steps.len() { return }
+        for step in [SheetStep.Theme, .Bar, .Outside, .Loss, .Lift, .Back] { out.push(step) }
+    }
+
+    fn step(_m: Self, h: SheetHistory, step: SheetStep) -> Option<SheetHistory> {
+        let next = h
+        next.steps[h.count] = step
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: SheetHistory, mut broken: Vec<verify.FailureId>) {
+        let app = App.empty()
+        pull_sheet(mut app, 0)
+        let down = false
+        let cancelled = false
+        for i in 0..h.count {
+            let step = h.steps[i]
+            let open = app.sheet_open()
+            if !open && (!down || step == .Back) { return }
+            let event: Event = match step {
+                .Theme => .Contact(.Down { x: 120, y: 92 }),
+                .Bar => .Contact(.Down { x: 120, y: 36 }),
+                .Outside => .Contact(.Down { x: 200, y: 250 }),
+                .Loss => if m.drop_loss { .Tick } else { .Contact(.Invalid) },
+                .Lift => .Contact(.Up),
+                .Back => .Button(.Back),
+            }
+            let before = app.sheet_edited_at()
+            let action = app.input(60 + i * 20, event)
+            if action != .Tick {
+                broken.push(verify.FailureId.invariant("sheet", .Custom("contact reached Home")))
+            }
+            if cancelled && step != .Back && (app.sheet_open() != open || app.sheet_edited_at() != before) {
+                broken.push(verify.FailureId.invariant("sheet", .Custom("cancelled contact acted")))
+            }
+            match step {
+                .Theme | .Bar | .Outside => down = true,
+                .Loss | .Back => cancelled = down,
+                .Lift => {
+                    down = false
+                    cancelled = false
+                },
+            }
+        }
+    }
+}
+
+test "a cancelled contact cannot change the sheet or activate Home before lift" {
+    let graph = verify.spec<SheetModel, SheetHistory, SheetStep>(SheetModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 1555
+    let bad = verify.spec<SheetModel, SheetHistory, SheetStep>(SheetModel { drop_loss: true }).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert id.kind == .Custom("cancelled contact acted")
+    assert steps.len() == 3 && steps[1] == .Loss
+}

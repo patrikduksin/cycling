@@ -1,0 +1,113 @@
+namespace vana.ui
+
+@derive(Copy, Eq)
+pub enum SheetControl { Dimmer, Brighter, Level(u8), DayNight, Sensors, Close }
+
+@derive(Copy, Eq)
+pub struct Sheet {
+    pub level: u8,
+    pub light: bool,
+    pub pressed: Option<SheetControl> = .None,
+}
+
+priv const BAR_LEFT: u32 = 56
+priv const BAR_RIGHT: u32 = WIDTH - BAR_LEFT
+priv const SHEET_BOTTOM: u32 = 200
+priv const SHEET_RADIUS: u32 = 22
+pub const SHEET_SOLID: u32 = SHEET_BOTTOM - SHEET_RADIUS
+
+pub fn sheet_level(x: u16) -> u8 {
+    let width = BAR_RIGHT - BAR_LEFT
+    let along = clamp_u32(x.to_u32(), BAR_LEFT, BAR_RIGHT) - BAR_LEFT
+    (max_u32(1, (along * 10 + width / 2) / width) * 10).to_u8()
+}
+
+pub fn sheet_at(x: u16, y: u16) -> Option<SheetControl> {
+    if y.to_u32() >= SHEET_BOTTOM { return .Some(.Close) }
+    if y < 64 {
+        if x < 50 { return .Some(.Dimmer) }
+        if x >= 190 { return .Some(.Brighter) }
+        return .Some(.Level(sheet_level(x)))
+    }
+    if y < 120 { return .Some(.DayNight) }
+    if y < 176 { return .Some(.Sensors) }
+    .None
+}
+
+priv fn step_button(band: Band, mut pixels: [u16], theme: Theme, sheet: Sheet, x: u32, control: SheetControl) {
+    let pressed = sheet.pressed == .Some(control)
+    let ink = if pressed { theme.on_tone } else { theme.text }
+    let fill = if pressed { theme.focus } else { theme.raised }
+    fill_rounded(band, mut pixels, x - 21, 14, x + 21, 56, 21, fill)
+    fill_rounded(band, mut pixels, x - 9, 33, x + 9, 37, 2, ink)
+    if control == .Brighter { fill_rounded(band, mut pixels, x - 2, 26, x + 2, 44, 2, ink) }
+}
+
+priv fn draw_level(band: Band, mut pixels: [u16], theme: Theme, sheet: Sheet) needs { Text } {
+    step_button(band, mut pixels, theme, sheet, 26, .Dimmer)
+    step_button(band, mut pixels, theme, sheet, 214, .Brighter)
+    let width = BAR_RIGHT - BAR_LEFT
+    draw_text_raw(band, mut pixels, .Tag, BAR_LEFT, 12, width, .Left, theme.sub, "BRIGHTNESS")
+    draw_buf(band, mut pixels, .Tag, BAR_LEFT, 12, width, .Right, theme.text, fmt_pct(sheet.level))
+    let thumb = BAR_LEFT + width * sheet.level.to_u32() / 100
+    fill_rounded(band, mut pixels, BAR_LEFT, 38, BAR_RIGHT, 48, 5, theme.off)
+    fill_rounded(band, mut pixels, BAR_LEFT, 38, thumb, 48, 5, theme.focus)
+    let radius = if sheet.pressed is .Some(.Level(_)) { 44 } else { 34 }
+    fill_disc(band, mut pixels, (4 * thumb).to_i32(), 172, radius, theme.text)
+}
+
+priv fn draw_look(band: Band, mut pixels: [u16], theme: Theme, sheet: Sheet) needs { Text } {
+    let held = sheet.pressed == .Some(.DayNight)
+    let fill = if held { theme.focus } else { theme.raised }
+    let ink = if held { theme.on_tone } else { theme.text }
+    fill_rounded(band, mut pixels, 10, 68, 230, 116, 14, fill)
+    draw_text_raw(band, mut pixels, .Label, 23, 83, 90, .Left, ink, "Theme")
+    draw_text_raw(band, mut pixels, .Label, 119, 83, 68, .Right, ink, if sheet.light { "Day" } else { "Night" })
+    if sheet.light {
+        fill_disc(band, mut pixels, 820, 368, 23, ink)
+        let rays: [(i32, i32); 4] = [(0, 10), (7, 7), (10, 0), (7, -7)]
+        for (x, y) in rays {
+            fill_disc(band, mut pixels, 820 + x * 4, 368 + y * 4, 6, ink)
+            fill_disc(band, mut pixels, 820 - x * 4, 368 - y * 4, 6, ink)
+        }
+    } else {
+        fill_disc(band, mut pixels, 820, 368, 39, ink)
+        fill_disc(band, mut pixels, 836, 352, 32, fill)
+    }
+}
+
+priv fn draw_glance(band: Band, mut pixels: [u16], theme: Theme, sheet: Sheet, screen: Screen) needs { Text } {
+    let held = sheet.pressed == .Some(.Sensors)
+    let fill = if held { theme.focus } else { theme.raised }
+    let ink = if held { theme.on_tone } else { theme.text }
+    fill_rounded(band, mut pixels, 10, 124, 230, 172, 14, fill)
+    draw_text_raw(band, mut pixels, .Label, 23, 139, 84, .Left, ink, "Sensors")
+    let sensors = [(screen.heart_bpm, "HR", theme.heart), (screen.cadence_rpm, "RPM", theme.cadence),
+                   (screen.power_w, "W", theme.power)]
+    let x: u32 = 88
+    for (value, label, tone) in sensors {
+        let color = if held { ink } else if value.is_some() { tone } else { theme.sub }
+        draw_text_raw(band, mut pixels, .Tag, x, 131, 42, .Center, color, label)
+        draw_buf(band, mut pixels, .Tag, x, 150, 42, .Center, color, fmt_opt_u16(value))
+        x += 42
+    }
+    draw_play_icon(band, mut pixels, 219, 148, 6, 12, ink)
+}
+
+pub fn paint_sheet(screen: Screen, sheet: Sheet, y: u32, mut pixels: [u16]) needs { Text } {
+    if y >= HEIGHT { return }
+    let rows = std.num.min(pixels.len() / WIDTH.to_u64(), (HEIGHT - y).to_u64())
+    let band = Band { y, rows: rows.to_u32() }
+    let theme = theme_for(sheet.light)
+    let start = max_u32(y, SHEET_SOLID) - y
+    for i in start.to_u64() * WIDTH.to_u64()..rows * WIDTH.to_u64() {
+        pixels[i] = mix565(pixels[i], 0, 8)
+    }
+    if y >= SHEET_BOTTOM { return }
+    fill_rect(band, mut pixels, 0, 0, WIDTH, SHEET_SOLID, theme.card)
+    fill_rounded(band, mut pixels, 0, SHEET_SOLID - SHEET_RADIUS, WIDTH, SHEET_BOTTOM, SHEET_RADIUS, theme.card)
+    if y < 64 { draw_level(band, mut pixels, theme, sheet) }
+    if y < 120 && band_end(band) > 64 { draw_look(band, mut pixels, theme, sheet) }
+    if y < 176 && band_end(band) > 120 { draw_glance(band, mut pixels, theme, sheet, screen) }
+    fill_rounded(band, mut pixels, 102, 185, 138, 190, 2, theme.sub)
+}

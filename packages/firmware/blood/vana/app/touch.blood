@@ -15,16 +15,20 @@ pub fn contact(bytes: [u8]) -> Contact {
 }
 
 @derive(Copy, Eq)
-priv enum Gesture { Button(vana.ride.Action), Begin(vana.ui.Start), Extend(u16), Map }
+priv enum Gesture {
+    Button(vana.ride.Action), Begin(vana.ui.Start), Extend(u16), Map,
+    OpenSheet, Sheet(vana.ui.SheetControl),
+}
 
 priv fn ride_action(g: Gesture) -> vana.ride.Action {
-    match g { .Button(action) => action, .Begin(_) => .Act, .Extend(_) | .Map => .Tick }
+    match g { .Button(action) => action, .Begin(_) => .Act, _ => .Tick }
 }
 
 @derive(Copy, Eq)
-priv enum Surface { Plain, Choices, Preview, Step(u16), Sign }
+priv enum Surface { Plain, Choices, Preview, Step(u16), Sign, Sheet }
 
 priv fn touch_surface(app: App, now: u64) -> Surface {
+    if app.sheet_open() { return .Sheet }
     match (app.summary().phase, app.page) {
         (.Home, .Workout | .Course) => .Preview,
         (.Home, _) if app.choice.is_some() => .Choices,
@@ -34,9 +38,13 @@ priv fn touch_surface(app: App, now: u64) -> Surface {
     }
 }
 
+@derive(Copy, Eq)
+priv enum Claim { Free, Pull, Sideways, Spent }
+
 @derive(Copy)
 pub struct Touch {
     priv surface: Surface = .Plain,
+    priv claim: Claim = .Free,
     priv held: Option<(u16, u16)> = .None,
     priv phase: vana.ride.Phase = .Home,
     priv last: Option<(u16, u16)> = .None,
@@ -48,6 +56,43 @@ pub struct Touch {
 pub fn Touch.new() -> Touch { Touch {} }
 
 pub fn Touch.held(touch: Touch) -> bool { touch.held.is_some() && !touch.cancelled }
+
+pub fn App.sheet_view(app: App) -> Option<vana.ui.Sheet> {
+    if !app.sheet_open() { return .None }
+    let touch = app.controls.touch
+    let pressed: Option<vana.ui.SheetControl> = .None
+    if !app.controls.waking && touch.held() && touch.surface == .Sheet && touch.claim == .Free
+        && touch.phase == app.summary().phase && touch.held is .Some((x, y)) {
+        pressed = vana.ui.sheet_at(x, y)
+    }
+    .Some(.{ level: app.configured_brightness(), light: app.light, pressed })
+}
+
+priv fn track_pull(mut touch: Touch, x: u16, y: u16) -> Option<Gesture> {
+    let (left, top) = touch.held?
+    let open = touch.surface == .Sheet
+    if !open && (top >= 24 || touch.phase == .Confirm || touch.phase == .Done) { return .None }
+    if open && vana.ui.sheet_at(left, top) is .Some(.Level(_)) {
+        return .Some(.Sheet(.Level(vana.ui.sheet_level(x))))
+    }
+    let dx = std.num.max(left, x) - std.num.min(left, x)
+    let dy = std.num.max(top, y) - std.num.min(top, y)
+    let pulling = if open { y < top } else { y > top }
+    if touch.claim == .Free {
+        if pulling && dy >= 10 && dy > dx {
+            touch.claim = .Pull
+        } else if !open && dx >= 10 && dx > dy {
+            touch.claim = .Sideways
+        } else if dx >= 16 || dy >= 16 {
+            touch.claim = .Spent
+        }
+    }
+    if touch.claim == .Pull && pulling && dy >= 40 {
+        touch.claim = .Spent
+        return .Some(if open { .Sheet(.Close) } else { .OpenSheet })
+    }
+    .None
+}
 
 pub fn Touch.push(mut touch: Touch, now: u64, point: Contact, phase: vana.ride.Phase) -> Option<Event> {
     let .Button(action) = push_contact(mut touch, now, point, phase, .Plain)? else { return .None }
@@ -68,20 +113,30 @@ priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.rid
                 touch.since = now
             }
             touch.last = .Some((x, y))
+            if phase != touch.phase || surface != touch.surface { touch.cancelled = true }
+            if !touch.cancelled { return track_pull(mut touch, x, y) }
         },
         .Up => {
             let .Some((x, y)) = touch.held else { return .None }
             let .Some((end_x, end_y)) = touch.last else { return .None }
             let age = now.saturating_sub(touch.since)
             let changed = phase != touch.phase || touch.cancelled || surface != touch.surface
+            let claim = touch.claim
             touch = Touch.new()
-            if changed || age > 1000 { return .None }
+            if changed || age > 1000 || claim == .Spent || claim == .Pull { return .None }
+            if surface == .Sheet {
+                let control = vana.ui.sheet_at(x, y)?
+                if age > 600 || control is .Level(_) || vana.ui.sheet_at(end_x, end_y) != .Some(control) {
+                    return .None
+                }
+                return .Some(.Sheet(control))
+            }
             let dx = std.num.max(x, end_x) - std.num.min(x, end_x)
             let dy = std.num.max(y, end_y) - std.num.min(y, end_y)
             if dx > 48 && dx > dy && (phase == .Recording || phase == .Home) {
                 return .Some(.Button(.Move))
             }
-            if dx > 16 || dy > 16 || x < 10 || x >= 230 { return .None }
+            if claim == .Sideways || dx > 16 || dy > 16 || x < 10 || x >= 230 { return .None }
             match surface {
                 .Preview => return .None,
                 .Choices => {

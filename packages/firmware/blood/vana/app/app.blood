@@ -63,6 +63,7 @@ pub struct App {
     priv alerts: vana.alerts.State = vana.alerts.State.new(),
     priv notice: Option<(u64, vana.alerts.Alert)> = .None,
     priv edits: vana.preferences.Changes = vana.preferences.Changes {},
+    priv sheet_edit: Option<u64> = .None,
     priv light: bool = false,
     priv page: Page = .Main,
     priv choice: Option<vana.ui.Start> = .None,
@@ -164,7 +165,11 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
 priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
     match event {
         .Button(action) => {
-            if app.sleep_since.is_none() { return .Button(press_button(mut app.controls, now, action)) }
+            if app.sleep_since.is_none() {
+                let pressed = press_button(mut app.controls, now, action)
+                if !app.sheet_open() { return .Button(pressed) }
+                return sheet_button(mut app, now, pressed)
+            }
             wake(mut app, now)
         },
         .Contact(point) => {
@@ -175,11 +180,19 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
             }
             let phase = app.summary().phase
             let surface = touch_surface(app, now)
-            return move_contact(mut app.controls, now, point, phase, surface) ?? .Button(.Tick)
+            let gesture = move_contact(mut app.controls, now, point, phase, surface) ?? .Button(.Tick)
+            match gesture {
+                .OpenSheet => app.controls.sheet = true,
+                .Sheet(control) => sheet_act(mut app, now, control),
+                _ => return gesture,
+            }
         },
         .Wake | .Standby(.Wake) => wake(mut app, now),
         .Standby(.Sleep) => {
-            if app.sleep_since.is_none() && app.can_sleep() { app.sleep_since = .Some(now) }
+            if app.sleep_since.is_none() && app.can_sleep() {
+                app.controls.sheet = false
+                app.sleep_since = .Some(now)
+            }
         },
         .Brightness(level) => if app.controls.set_brightness(now, level) {
             app.edits.brightness = .Some(level)

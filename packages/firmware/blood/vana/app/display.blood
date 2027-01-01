@@ -19,6 +19,7 @@ pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
             minutes: plan.remaining_secs.map { move secs => (secs + 59) / 60 } })
     }
     vana.ui.Screen {
+        sheet: app.sheet_view(),
         local, today, course: app.course.loaded(), countdown: app.training.countdown(),
         ride, motion: app.motion(),
         heart_bpm: app.heart(), cadence_rpm: app.cadence(), power_w: app.power(),
@@ -42,12 +43,12 @@ pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
     }
 }
 
-priv enum Content { Ride, Sheet, Black, Course(vana.course.View), Workout(vana.workout.View) }
+priv enum Content { Ride, Standby, Black, Course(vana.course.View), Workout(vana.workout.View) }
 
 pub fn App.render(app: App, storage: vana.ui.Storage) needs { Display, vana.ui.Text } fails { PanelError } {
     let content: Content = match app.standby() {
         .Black => .Black,
-        .Sheet => .Sheet,
+        .Sheet => .Standby,
         .Awake => match app.page() {
             .Course => .Course(app.route()),
             .Workout => .Workout(app.training()),
@@ -61,13 +62,16 @@ priv fn paint(screen: vana.ui.Screen, content: Content) needs { Display, vana.ui
     let pixels: [u16; 1920] = [0; 1920]
     let y: u32 = 0
     while y < vana.ui.HEIGHT {
-        match content {
-            .Sheet => vana.ui.paint_standby(screen, y, mut pixels),
-            .Black => {},
-            .Course(route) => vana.ui.paint_course(screen, route, y, mut pixels),
-            .Workout(training) => vana.ui.paint_workout(screen, training, y, mut pixels),
-            .Ride => vana.ui.paint(screen, y, mut pixels),
+        if screen.sheet.is_none() || y + 8 > vana.ui.SHEET_SOLID {
+            match content {
+                .Standby => vana.ui.paint_standby(screen, y, mut pixels),
+                .Black => {},
+                .Course(route) => vana.ui.paint_course(screen, route, y, mut pixels),
+                .Workout(training) => vana.ui.paint_workout(screen, training, y, mut pixels),
+                .Ride => vana.ui.paint(screen, y, mut pixels),
+            }
         }
+        if screen.sheet is .Some(sheet) { vana.ui.paint_sheet(screen, sheet, y, mut pixels) }
         Display.submit(y, pixels)?
         y += 8
     }

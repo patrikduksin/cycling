@@ -16,6 +16,7 @@ pub struct Today {
 }
 
 pub struct Screen {
+    pub sheet: Option<Sheet> = .None,
     pub today: Option<Today> = .None,
     pub course: bool = false,
     pub countdown: Option<u8> = .None,

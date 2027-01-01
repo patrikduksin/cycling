@@ -389,3 +389,22 @@ test "ride signs follow confirmed departure, fix loss, rejoin and a minute of ar
     assert course.sign(68000).is_none()
     assert course.view().status == .Arrived
 }
+
+test "map vertices use the ride frame without changing course guidance" {
+    let route = Course.demo()
+    let place = route.place((18000, 27000), M_PER_E7)
+    assert route.vertex(place, 2) == .Some((0.0, 0.0))
+    let assert .Some((x, y)) = route.vertex(place, 0)
+    assert x < -300.0 && x > -301.0 && y < -200.0 && y > -201.0
+    assert route.vertex(place, 4).is_none()
+    follow_demo(mut route)
+}
+
+test "a course crossing the dateline stays near the rider" {
+    let route = start(.{ lat_e7: 0, lon_e7: 1799999000 })
+    append(mut route, .{ lat_e7: 0, lon_e7: -1799999000 })
+    let place = route.place((0, -1800000000), M_PER_E7)
+    let assert .Some((west, _)) = route.vertex(place, 0)
+    let assert .Some((east, _)) = route.vertex(place, 1)
+    assert west < -11.0 && west > -12.0 && east > 11.0 && east < 12.0
+}

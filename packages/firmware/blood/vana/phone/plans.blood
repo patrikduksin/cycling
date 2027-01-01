@@ -54,6 +54,14 @@ pub layer NoPlans: Plans {
     fn remove(_file: PlanFile) -> (u16, str) { (503, r#"{"error":"unavailable"}"#) }
 }
 
+@inline(never)
+priv fn write_plan_file(name: [u8], bytes: [u8])
+    needs { vana.card.Blocks, vana.card.Write } fails { vana.card.FileError } {
+    let writer = vana.card.file_begin(name, bytes.len().to_u32())?
+    writer.write(bytes)?
+    let _ = vana.card.FileWriter.commit(move writer, std.hash.crc32(bytes))?
+}
+
 priv fn plan_file(path: str) -> Option<PlanFile> {
     match path {
         "/api/workouts" => .Some(.Workout),

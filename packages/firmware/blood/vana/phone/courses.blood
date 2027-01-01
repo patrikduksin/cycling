@@ -48,18 +48,10 @@ priv fn write_error_reply(err: vana.card.FileError) -> (u16, str) {
     }
 }
 
-@inline(never)
-priv fn write_course_file(name: [u8], bytes: [u8])
-    needs { vana.card.Blocks, vana.card.Write } fails { vana.card.FileError } {
-    let writer = vana.card.file_begin(name, bytes.len().to_u32())?
-    writer.write(bytes)?
-    let _ = vana.card.FileWriter.commit(move writer, std.hash.crc32(bytes))?
-}
-
 // Only after course.dat commits. A missing or mismatched file falls back to a scan.
 priv fn update_course_turns(move data: Option<Vec<u8>>) -> bool needs { vana.card.Blocks, vana.card.Write } {
     match move data {
-        .Some(bytes) => (try write_course_file(b"course-turns.dat", bytes)).is_ok(),
+        .Some(bytes) => (try write_plan_file(b"course-turns.dat", bytes)).is_ok(),
         .None => (try vana.card.file_delete(b"course-turns.dat")).is_ok(),
     }
 }
@@ -95,16 +87,10 @@ pub fn put_course(bytes: [u8], move turns: Option<vana.course.Turns> = .None) ->
     needs { vana.card.Blocks, vana.card.Write } {
     if bytes.is_empty() { return (400, "{\"error\":\"empty\"}") }
     let meta = vana.course.metadata(bytes) catch {
-        vana.course.DecodeError.Coordinates => return (
-            422,
-            "{\"error\":\"coordinates\",\"detail\":\"a point of the track has no real latitude and longitude\"}",
-        ),
-        vana.course.DecodeError.Format => return (
-            422,
-            "{\"error\":\"no_route\",\"detail\":\"the file has no track or route of two points or more\"}",
-        ),
+        vana.course.DecodeError.Coordinates => return (422, invalid_track(.Coordinates)),
+        vana.course.DecodeError.Format => return (422, invalid_track(.Empty)),
     }
-    write_course_file(b"course.dat", bytes) catch { err => return write_error_reply(err) }
+    write_plan_file(b"course.dat", bytes) catch { err => return write_error_reply(err) }
     let key = std.bytes.load_u32_le(bytes, bytes.len() - 4)
     let _ = update_course_turns(turns.map { move found => found.encode(key) })
     (200, loaded_course(move meta))

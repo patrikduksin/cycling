@@ -43,12 +43,6 @@ pub fn read_workout() -> (u16, str) needs { vana.card.Blocks } {
     }))
 }
 
-priv fn save_workout(bytes: [u8]) needs { vana.card.Blocks, vana.card.Write } fails { vana.card.FileError } {
-    let writer = vana.card.file_begin(WORKOUT_PATH, bytes.len().to_u32())?
-    writer.write(bytes)?
-    let _ = vana.card.FileWriter.commit(move writer, std.hash.crc32(bytes))?
-}
-
 @inline(never)
 pub fn put_workout(bytes: [u8]) -> (u16, str) needs { vana.card.Blocks, vana.card.Write } {
     if bytes.len() == 0 { return (400, r#"{"error":"empty"}"#) }
@@ -62,7 +56,7 @@ pub fn put_workout(bytes: [u8]) -> (u16, str) needs { vana.card.Blocks, vana.car
         vana.workout.DecodeError.Field | vana.workout.DecodeError.Invalid(_) => return (422, invalid),
     }
     if plan.name.len == 0 { return (422, invalid) }
-    save_workout(bytes) catch {
+    write_plan_file(WORKOUT_PATH, bytes) catch {
         vana.card.FileError.Full => return (507, r#"{"error":"nospace"}"#),
         e => {
             if e == .Uninitialized || no_volume(e) {

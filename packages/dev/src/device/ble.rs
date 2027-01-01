@@ -896,20 +896,25 @@ mod tests {
         assert!(requests(&[]).is_err());
     }
 
-    #[test]
-    fn a_request_travels_in_phone_frames_split_into_pieces_and_reads_back() {
-        let request = request_bytes("PUT", "/api/wifi", &[b'x'; 300]);
-        assert!(request.starts_with(b"PUT /api/wifi HTTP/1.1\r\nHost: vana\r\nContent-Length: 300\r\nContent-Type: application/json\r\n\r\n"));
-        let wire = phone_frames(&request);
+    fn check_frames(request: &[u8]) {
+        let wire = phone_frames(request);
         assert_eq!(wire.len(), request.len() + 2 * request.len().div_ceil(254));
         let mut wire = wire.as_slice();
         let mut read = Vec::new();
         while let Some(frame) = take_frame(wire) {
+            assert!((3..=PHONE_FRAME).contains(&frame.len()));
             read.extend_from_slice(&frame[2..]);
             wire = &wire[frame.len()..];
         }
         assert!(wire.is_empty());
         assert_eq!(read, request);
+    }
+
+    #[test]
+    fn a_request_travels_in_phone_frames_split_into_pieces_and_reads_back() {
+        let request = request_bytes("PUT", "/api/wifi", &[b'x'; 300]);
+        assert!(request.starts_with(b"PUT /api/wifi HTTP/1.1\r\nHost: vana\r\nContent-Length: 300\r\nContent-Type: application/json\r\n\r\n"));
+        check_frames(&request);
         assert_eq!(
             take_frame(&[3, 0, 1]),
             None,
@@ -917,23 +922,31 @@ mod tests {
         );
     }
 
-    #[test]
-    fn realistic_gpx_bodies_and_size_limits_are_enforced() {
-        let dir = std::env::temp_dir().join(format!("ble-http-body-{}", crate::nanos()));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn gpx_track(points: usize) -> String {
+        use std::fmt::Write as _;
 
-        // Realistic GPX body (~200 KiB) with XML track points.
         let mut gpx = String::from(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><gpx version=\"1.1\"><trk><trkseg>",
         );
-        for i in 0..4_000 {
-            gpx.push_str(&format!(
+        for i in 0..points {
+            write!(
+                gpx,
                 "<trkpt lat=\"-33.{:06}\" lon=\"-70.{:06}\"><ele>620.5</ele></trkpt>",
                 300_000 + i,
                 600_000 + i
-            ));
+            )
+            .unwrap();
         }
         gpx.push_str("</trkseg></trk></gpx>");
+        gpx
+    }
+
+    #[test]
+    fn course_uploads_preserve_gpx_and_enforce_body_limits() {
+        let dir = std::env::temp_dir().join(format!("ble-http-body-{}", crate::nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let gpx = gpx_track(4_000);
         assert!(gpx.len() > 200_000 && gpx.len() < MAX_BODY);
         let gpx_path = dir.join("course.gpx");
         std::fs::write(&gpx_path, &gpx).unwrap();
@@ -957,51 +970,19 @@ mod tests {
         assert_eq!(parsed[0].2, gpx.as_bytes());
         assert!(parsed[1].2.is_empty());
 
-        let exact = requests(&[
-            "PUT".into(),
-            "/api/course".into(),
-            format!("@{}", exact_path.display()),
-        ])
-        .unwrap();
+        check_frames(&request_bytes("PUT", "/api/course", &parsed[0].2));
+
+        let put = |body: String| requests(&["PUT".into(), "/api/course".into(), body]);
+        let exact = put(format!("@{}", exact_path.display())).unwrap();
         assert_eq!(exact[0].2.len(), MAX_BODY);
-
-        let wire = phone_frames(&request_bytes("PUT", "/api/course", &parsed[0].2));
-        let mut rest = wire.as_slice();
-        let mut reassembled = Vec::new();
-        while let Some(frame) = take_frame(rest) {
-            assert!(frame.len() >= 3 && frame.len() <= PHONE_FRAME);
-            reassembled.extend_from_slice(&frame[2..]);
-            rest = &rest[frame.len()..];
+        for body in [
+            format!("@{}", over_path.display()),
+            "x".repeat(MAX_BODY + 1),
+        ] {
+            assert!(put(body).unwrap_err().contains(&MAX_BODY.to_string()));
         }
-        assert!(rest.is_empty());
-        assert_eq!(
-            reassembled,
-            request_bytes("PUT", "/api/course", gpx.as_bytes())
-        );
-
-        assert!(
-            requests(&[
-                "PUT".into(),
-                "/api/course".into(),
-                format!("@{}", over_path.display()),
-            ])
-            .unwrap_err()
-            .contains(&MAX_BODY.to_string())
-        );
-        assert!(
-            requests(&["PUT".into(), "/api/course".into(), "x".repeat(MAX_BODY + 1)])
-                .unwrap_err()
-                .contains(&MAX_BODY.to_string())
-        );
-        assert!(requests(&["PUT".into(), "/api/course".into(), "@".into()]).is_err());
-        assert!(
-            requests(&[
-                "PUT".into(),
-                "/api/course".into(),
-                format!("@{}", dir.join("missing.gpx").display()),
-            ])
-            .is_err()
-        );
+        assert!(put("@".into()).is_err());
+        assert!(put(format!("@{}", dir.join("missing.gpx").display())).is_err());
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1031,16 +1012,7 @@ mod tests {
         let socket = unsafe { SeqPacket::from_raw_fd(host.into_raw_fd()).unwrap() };
         let mut channel = Channel::new(socket, Duration::from_secs(5));
 
-        let mut gpx = String::from("<gpx><trk><trkseg>");
-        for i in 0..500 {
-            gpx.push_str(&format!(
-                "<trkpt lat=\"-33.{:06}\" lon=\"-70.{:06}\"/>",
-                100_000 + i,
-                500_000 + i
-            ));
-        }
-        gpx.push_str("</trkseg></trk></gpx>");
-        let request = request_bytes("PUT", "/api/course", gpx.as_bytes());
+        let request = request_bytes("PUT", "/api/course", gpx_track(500).as_bytes());
         let expected_wire = phone_frames(&request);
         let piece = 23;
         let expected_sdus = expected_wire.len().div_ceil(piece);

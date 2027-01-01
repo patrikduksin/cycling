@@ -133,36 +133,29 @@ test "inbound streams PUT and POST binary bodies across arbitrary frame and feed
 }
 
 test "inbound enforces frame boundary with no trailing bytes in last frame" {
-    // Zero-length request with trailing byte in same frame.
-    let trailing_zero = raw_http("GET", "/api/status", [])
-    trailing_zero.push_byte('!')
-    let p0 = Inbound.new()
-    let at0: u64 = 0
-    assert p0.step(frame_chunk(trailing_zero), mut at0) == .Closed
-    assert p0.closed() && !p0.idle()
+    for (method, path, body, extra) in [
+        ("GET", "/api/status", "", "!"),
+        ("PUT", "/api/course", "abc", "X"),
+    ] {
+        let trailing = raw_http(method, path, body)
+        trailing.push_str(extra)
+        let p = Inbound.new()
+        let at: u64 = 0
+        assert p.step(frame_chunk(trailing), mut at) == .Closed
+        assert p.closed() && !p.idle()
+    }
 
-    // Head + body in same frame with 1 trailing byte past Content-Length.
-    let trailing_combined = raw_http("PUT", "/api/course", b"abc")
-    trailing_combined.push_byte('X')
-    let p1 = Inbound.new()
-    let at1: u64 = 0
-    assert p1.step(frame_chunk(trailing_combined), mut at1) == .Closed
-    assert p1.closed()
-
-    // Multi-frame body where the final frame carries 1 trailing byte past Content-Length.
-    let p2 = Inbound.new()
-    // Build exact head with Content-Length: 6, then a 4-byte frame, then a 3-byte frame (1 extra).
+    let p = Inbound.new()
     let req_head = "PUT /api/workouts HTTP/1.1\r\nHost: vana\r\nContent-Length: 6\r\n\r\n"
     let bad_stream = frame_chunk(req_head)
     bad_stream.push_bytes(frame_chunk(b"abcd"))
     bad_stream.push_bytes(frame_chunk(b"ef!"))
-    let at2: u64 = 0
-    assert p2.step(bad_stream, mut at2) == .Head(InboundHead { method: .Put, path: "/api/workouts", query: "", content_length: 6 })
-    let s1 = p2.step(bad_stream, mut at2)
-    assert s1 is .Body { complete: false, .. }
-    // The 3-byte frame header exceeds remaining 2 bytes and must fail closed before emitting any slice.
-    assert p2.step(bad_stream, mut at2) == .Closed
-    assert p2.closed() && !p2.idle()
+    let at: u64 = 0
+    assert p.step(bad_stream, mut at) == .Head(InboundHead { method: .Put, path: "/api/workouts", query: "", content_length: 6 })
+    assert p.step(bad_stream, mut at) is .Body { complete: false, .. }
+    // Reject the whole frame before yielding either remaining byte.
+    assert p.step(bad_stream, mut at) == .Closed
+    assert p.closed() && !p.idle()
 }
 
 test "inbound rejects all invalid wire_tests heads, bad lengths, overlong bounds and stays closed" {
@@ -204,27 +197,17 @@ test "inbound rejects all invalid wire_tests heads, bad lengths, overlong bounds
         assert p.step([], mut at2) == .Closed
     }
 
-    // Non-ASCII, DEL (127) and NUL (0) in head are rejected.
-    let non_ascii = std.bytes.Bytes.new()
-    non_ascii.push_str("GET /")
-    non_ascii.push_byte(0x80)
-    non_ascii.push_str(" HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n")
-    let del_head = std.bytes.Bytes.new()
-    del_head.push_str("GET /")
-    del_head.push_byte(127)
-    del_head.push_str(" HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n")
-    let nul_head = std.bytes.Bytes.new()
-    nul_head.push_str("GET /")
-    nul_head.push_byte(0)
-    nul_head.push_str(" HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n")
-    for raw_bad in [non_ascii, del_head, nul_head] {
+    for byte in [0x80u8, 127, 0] {
+        let raw_bad = std.bytes.Bytes.new()
+        raw_bad.push_str("GET /")
+        raw_bad.push_byte(byte)
+        raw_bad.push_str(" HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n")
         let p = Inbound.new()
         let at: u64 = 0
         assert p.step(frame_chunk(raw_bad), mut at) == .Closed
         assert p.closed()
     }
 
-    // Invalid frame lengths: 255, 256, 65535.
     for size in [255u16, 256, 65535] {
         let p = Inbound.new()
         let raw = std.bytes.Bytes.new()
@@ -263,21 +246,12 @@ test "inbound accepts exact max path, query, head and 4 MiB content length and r
     })
     assert p.body_remaining() == INBOUND_BODY_MAX
 
-    // Path 97 rejected.
-    let p97 = p96.clone()
-    p97.push("a")
-    let pr1 = Inbound.new()
-    let at1: u64 = 0
-    assert pr1.step(frame_chunk("GET $p97 HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n"), mut at1) == .Closed
+    for target in ["${p96}a", "/?${q96}b"] {
+        let parser = Inbound.new()
+        let cursor: u64 = 0
+        assert parser.step(frame_chunk(raw_http("GET", target, [])), mut cursor) == .Closed
+    }
 
-    // Query 97 rejected.
-    let q97 = q96.clone()
-    q97.push("b")
-    let pr2 = Inbound.new()
-    let at2: u64 = 0
-    assert pr2.step(frame_chunk("GET /?$q97 HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n"), mut at2) == .Closed
-
-    // Close clears state and poisons.
     p.close()
     assert p.closed() && !p.idle() && p.body_remaining() == 0
 }

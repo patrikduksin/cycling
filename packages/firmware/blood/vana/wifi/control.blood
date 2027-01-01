@@ -113,8 +113,7 @@ priv fn Client.phone_state(c: Client) -> str {
 // Rust's online() reports association, even while waiting for an address.
 pub fn Client.phone_status(c: Client) -> str {
     let configured = if c.saved is .Some(n) {
-        let name = std.text.from_utf8_slice(n.ssid[..n.name_len.to_u64()]) ?? ""
-        std.json.encode(name)
+        std.json.encode(n.ssid())
     } else { "null" }
     let online = c.temporary.is_none() && (c.state.link == .Dhcp || c.state.link == .Address)
     let rssi: Option<i32> = if online { c.rssi } else { .None }

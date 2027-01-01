@@ -113,12 +113,6 @@ priv layer CourseCard(mode: CourseCardMode): vana.card.Blocks, vana.card.Write, 
     }
 }
 
-priv fn raw_put(name: [u8], data: [u8]) needs { vana.card.Blocks, vana.card.Write } fails { vana.card.FileError } {
-    let w = vana.card.file_begin(name, data.len().to_u32())?
-    w.write(data)?
-    let _ = vana.card.FileWriter.commit(move w, std.hash.crc32(data))?
-}
-
 priv fn make_vcrs(name: [u8], points: [(i32, i32)]) -> Vec<u8> {
     let out = std.bytes.Bytes.with_capacity(38 + points.len() * 8)
     out.push_bytes(b"VCRS")
@@ -153,7 +147,7 @@ test "phone course put, read, replace and delete match Rust JSON and clear stale
     provide { CourseCard(.Ready) } {
         check_reply(read_course(), 200, "{\"store\":\"kept\",\"loaded\":false}")
 
-        let assert .Ok(_) = try raw_put(b"course-turns.dat", b"VTRN\x02stale")
+        let assert .Ok(_) = try write_plan_file(b"course-turns.dat", b"VTRN\x02stale")
         let expected_first = "{\"store\":\"kept\",\"loaded\":true,\"name\":\"TEST-1\",\"points\":3,\"distance_m\":311}"
         check_reply(put_course(RUST_VCRS), 200, expected_first)
         check_reply(read_course(), 200, expected_first)
@@ -164,7 +158,7 @@ test "phone course put, read, replace and delete match Rust JSON and clear stale
         assert course.load(stored) && course.view().total_m == 311
 
         // Put a replacement with 24-char punctuation name and a duplicate point: raw point count is preserved.
-        let assert .Ok(_) = try raw_put(b"course-turns.dat", b"VTRN\x02old")
+        let assert .Ok(_) = try write_plan_file(b"course-turns.dat", b"VTRN\x02old")
         let second = make_vcrs(
             b"CERRO'S LOOP - V1.2_3456",
             [(0, 0), (0, 0), (0, 9000)],
@@ -179,7 +173,7 @@ test "phone course put, read, replace and delete match Rust JSON and clear stale
         check_reply(put_course(unnamed), 200, "{\"store\":\"kept\",\"loaded\":true,\"name\":\"\",\"points\":2,\"distance_m\":100}")
 
         // Delete removes course.dat and any turns while preserving unrelated files.
-        let assert .Ok(_) = try raw_put(b"course-turns.dat", b"VTRN\x02again")
+        let assert .Ok(_) = try write_plan_file(b"course-turns.dat", b"VTRN\x02again")
         check_reply(delete_course(), 204, "")
         check_reply(read_course(), 200, "{\"store\":\"kept\",\"loaded\":false}")
         let assert .Err(.NotFound) = try vana.card.file_stat(b"course.dat")
@@ -189,7 +183,7 @@ test "phone course put, read, replace and delete match Rust JSON and clear stale
 
         // Deleting again is idempotent and still cleans up orphan turns.
         check_reply(delete_course(), 204, "")
-        let assert .Ok(_) = try raw_put(b"course-turns.dat", b"VTRN\x02orphan")
+        let assert .Ok(_) = try write_plan_file(b"course-turns.dat", b"VTRN\x02orphan")
         check_reply(delete_course(), 204, "")
         let assert .Err(.NotFound) = try vana.card.file_stat(b"course-turns.dat")
     }
@@ -199,7 +193,7 @@ test "phone course rejects empty, corrupt, bad-coordinate and zero-length upload
     provide { CourseCard(.Ready) } {
         let expected_first = "{\"store\":\"kept\",\"loaded\":true,\"name\":\"TEST-1\",\"points\":3,\"distance_m\":311}"
         check_reply(put_course(RUST_VCRS), 200, expected_first)
-        let assert .Ok(_) = try raw_put(b"course-turns.dat", b"VTRN\x02keep")
+        let assert .Ok(_) = try write_plan_file(b"course-turns.dat", b"VTRN\x02keep")
         let writes_before = CourseProbe.writes()
 
         check_reply(put_course(b""), 400, "{\"error\":\"empty\"}")
@@ -246,15 +240,15 @@ test "phone course rejects empty, corrupt, bad-coordinate and zero-length upload
 
 test "phone course read reports damaged files and heals on replace or delete" {
     provide { CourseCard(.Ready) } {
-        let assert .Ok(_) = try raw_put(b"course.dat", b"")
+        let assert .Ok(_) = try write_plan_file(b"course.dat", b"")
         check_reply(read_course(), 200, "{\"store\":\"damaged\",\"loaded\":false}")
 
-        let assert .Ok(_) = try raw_put(b"course.dat", b"not a course")
+        let assert .Ok(_) = try write_plan_file(b"course.dat", b"not a course")
         check_reply(read_course(), 200, "{\"store\":\"damaged\",\"loaded\":false}")
         check_reply(delete_course(), 204, "")
 
         let oversized = Vec.filled<u8>(vana.course.ENCODED_MAX.to_u64() + 1, 0xab)
-        let assert .Ok(_) = try raw_put(b"course.dat", oversized)
+        let assert .Ok(_) = try write_plan_file(b"course.dat", oversized)
         check_reply(read_course(), 200, "{\"store\":\"damaged\",\"loaded\":false}")
         check_reply(delete_course(), 204, "")
         check_reply(read_course(), 200, "{\"store\":\"kept\",\"loaded\":false}")
@@ -278,10 +272,10 @@ test "phone course storage failures leave previous course and turns intact" {
     // Full card returns 507 and keeps the previous course and turns.
     provide { CourseCard(.Ready) } {
         check_reply(put_course(RUST_VCRS), 200, first_reply)
-        let assert .Ok(_) = try raw_put(b"course-turns.dat", b"VTRN\x02keep")
+        let assert .Ok(_) = try write_plan_file(b"course-turns.dat", b"VTRN\x02keep")
         // Fill remaining FILES data sectors (34 total; 1 workout + 1 course + 1 turns = 3 used, 31 free).
         let filler = Vec.filled<u8>(31 * 512, 7u8)
-        let assert .Ok(_) = try raw_put(b"filler.bin", filler)
+        let assert .Ok(_) = try write_plan_file(b"filler.bin", filler)
         check_reply(put_course(second), 507, "{\"error\":\"full\"}")
         check_reply(read_course(), 200, first_reply)
         let assert .Ok(_) = try vana.card.file_stat(b"course-turns.dat")
@@ -291,7 +285,7 @@ test "phone course storage failures leave previous course and turns intact" {
     for (after, cut) in [(0u32, WriteCut.FailIo), (0u32, WriteCut.BadReadback), (2u32, WriteCut.Torn)] {
         provide { CourseCard(.Ready) } {
             check_reply(put_course(RUST_VCRS), 200, first_reply)
-            let assert .Ok(_) = try raw_put(b"course-turns.dat", b"VTRN\x02keep")
+            let assert .Ok(_) = try write_plan_file(b"course-turns.dat", b"VTRN\x02keep")
             CourseProbe.arm_write(after, cut)
             check_reply(put_course(second), 503, "{\"error\":\"storage\"}")
             check_reply(read_course(), 200, first_reply)
@@ -302,7 +296,7 @@ test "phone course storage failures leave previous course and turns intact" {
     // Best-effort turns delete failure after course.dat commits or deletes does not fail the reply.
     provide { CourseCard(.Ready) } {
         check_reply(put_course(RUST_VCRS), 200, first_reply)
-        let assert .Ok(_) = try raw_put(b"course-turns.dat", b"VTRN\x02stale")
+        let assert .Ok(_) = try write_plan_file(b"course-turns.dat", b"VTRN\x02stale")
         // Data write (1) + 1 dir sector write (1) + header publish (1) = 3 writes for course.dat; 4th is turns delete.
         CourseProbe.arm_write(3, .FailIo)
         let second_reply = "{\"store\":\"kept\",\"loaded\":true,\"name\":\"SECOND\",\"points\":2,\"distance_m\":200}"
@@ -311,7 +305,7 @@ test "phone course storage failures leave previous course and turns intact" {
     }
     provide { CourseCard(.Ready) } {
         check_reply(put_course(RUST_VCRS), 200, first_reply)
-        let assert .Ok(_) = try raw_put(b"course-turns.dat", b"VTRN\x02stale")
+        let assert .Ok(_) = try write_plan_file(b"course-turns.dat", b"VTRN\x02stale")
         // Delete course.dat touches 1 dir sector + 1 header = 2 writes; 3rd is turns delete.
         CourseProbe.arm_write(2, .FailIo)
         check_reply(delete_course(), 204, "")

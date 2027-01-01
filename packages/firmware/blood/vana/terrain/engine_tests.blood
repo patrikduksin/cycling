@@ -1,0 +1,82 @@
+namespace vana.terrain
+
+priv fn junction_pack() -> (Header, Vec<u8>) {
+    let assert .Ok(h) = try Header.parse(sector())
+    h.total = h.data + JUNCTION.len().to_u32()
+    let assert .Some(entry) = h.entry(KEY)
+    let bytes = Vec.filled<u8>(h.total.to_u64(), 0)
+    std.bytes.store_u32_le_slice(mut bytes, entry, h.data)
+    std.bytes.store_u32_le_slice(mut bytes, entry + 4, JUNCTION.len().to_u32())
+    let _ = std.slice.copy_bytes(mut bytes[h.data.to_u64()..], JUNCTION)
+    (h, move bytes)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn one_step(mut e: Engine) -> Status needs { Source, CacheReads } {
+    let before = CacheReads.count()
+    let status = e.step()
+    assert CacheReads.count() <= before + 1
+    status
+}
+
+priv fn settle(mut e: Engine) -> Status needs { Source, CacheReads } {
+    for _ in 0..12 {
+        let status = one_step(mut e)
+        if status != .Working { return status }
+    }
+    .Working
+}
+
+test "a repeated fix cannot move the road, and a crossing publishes immediately" {
+    let (h, bytes) = junction_pack()
+    let e = Engine.new(h, 8192)
+    provide { CacheImage(bytes) } {
+        e.fix(position(h, 3000, 1700), 0)
+        assert settle(mut e) == .Idle && e.generation() == 1
+        e.fix(position(h, 3000, 1950), 1000)
+        assert settle(mut e) == .Idle && e.generation() == 1
+        e.fix(position(h, 3000, 2300), 2000)
+        assert settle(mut e) == .Idle && e.generation() == 2
+        let assert .Some((road, prediction)) = e.published()
+        assert road.edge == 0 && road.forward == .Some(true)
+        assert e.heights().len() == prediction.len && e.heights().len() > 2
+        assert e.behind().len() == prediction.behind && e.behind().len() > 1
+        e.fix(position(h, 3000, 2300), 6000)
+        assert settle(mut e) == .Idle && e.generation() == 2
+        e.fix(position(h, 3000, 2950), 7000)
+        assert settle(mut e) == .Idle && e.generation() == 3
+        e.fix(position(h, 3000, 3100), 7200)
+        assert settle(mut e) == .Idle && e.generation() == 4
+        let assert .Some((next, _)) = e.published()
+        assert next.edge == 1 && e.loads() == 1
+        e.fix(.{ lat: 0, lon: 0 }, 7400)
+        assert settle(mut e) == .OffMap && e.generation() == 5
+        assert e.published().is_none() && e.heights().len() == 0 && e.behind().len() == 0
+    }
+}
+
+test "an unreadable tile fails closed after eight attempts without stalling input" {
+    let (h, bytes) = junction_pack()
+    let e = Engine.new(h, 8192)
+    provide { CacheImage(bytes) } {
+        e.fix(position(h, 3000, 1500), 0)
+        assert one_step(mut e) == .Working && CacheReads.count() == 0
+        for i in 1..9 {
+            CacheReads.stall()
+            assert one_step(mut e) == (if i < 8 { .Working } else { .NoPack })
+        }
+        assert one_step(mut e) == .NoPack && CacheReads.count() == 8
+        assert e.loads() == 0 && e.published().is_none()
+    }
+}
+
+test "heading needs fifteen metres and expires after two minutes without displacement" {
+    let t = Track {}
+    assert track_fix(mut t, .{ lat: 0, lon: 0 }, 0)
+    assert !track_fix(mut t, .{ lat: 0, lon: 0 }, 1)
+    assert track_fix(mut t, .{ lat: 0, lon: 134 }, 2) && t.heading.is_none()
+    assert track_fix(mut t, .{ lat: 0, lon: 135 }, 3) && t.heading.is_some()
+    for i in 0..16 { assert track_fix(mut t, .{ lat: (i % 2).to_i32(), lon: 136 }, i + 4) }
+    assert t.len == 16 && t.heading.is_some()
+    assert track_fix(mut t, .{ lat: 0, lon: 137 }, 120_020) && t.heading.is_none()
+}

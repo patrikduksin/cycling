@@ -46,7 +46,18 @@ pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
     }
 }
 
-priv enum Content { Ride, Climb, Standby, Black, Course(vana.course.View), Workout(vana.workout.View), Sensors(vana.ui.SensorView) }
+priv enum Content {
+    Ride, Climb, Ahead(vana.ui.Ahead), Standby, Black,
+    Course(vana.course.View), Workout(vana.workout.View), Sensors(vana.ui.SensorView),
+}
+
+priv fn climb_page(app: App) -> Content {
+    if app.terrain.road is .Some(road)
+        && vana.ui.Ahead.prepare(road.view().pin, app.summary().distance_mm) is .Some(ahead) {
+        return .Ahead(ahead)
+    }
+    .Climb
+}
 
 pub fn App.render(app: App, storage: vana.ui.Storage) needs { Display, vana.ui.Text } fails { PanelError } {
     let content: Content = match app.standby() {
@@ -55,7 +66,7 @@ pub fn App.render(app: App, storage: vana.ui.Storage) needs { Display, vana.ui.T
         .Awake => match app.sensor_view() {
             .Some(view) => .Sensors(view),
             .None => match app.page() {
-                .Climb => .Climb,
+                .Climb => climb_page(app),
                 .Course => .Course(app.route()),
                 .Workout => .Workout(app.training()),
                 .Main | .Detail => .Ride,
@@ -73,6 +84,7 @@ priv fn paint(app: App, screen: vana.ui.Screen, content: Content) needs { Displa
             match content {
                 .Standby => vana.ui.paint_standby(screen, y, mut pixels),
                 .Black => {},
+                .Ahead(ahead) => vana.ui.paint_ahead(screen, app.metrics(), ahead, y, mut pixels),
                 .Climb => vana.ui.paint_climb(screen, app.metrics(), app.climbs, y, mut pixels),
                 .Course(route) => vana.ui.paint_course(screen, route, y, mut pixels),
                 .Workout(training) => vana.ui.paint_workout(screen, training, y, mut pixels),

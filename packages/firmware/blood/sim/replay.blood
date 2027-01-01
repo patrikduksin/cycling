@@ -79,6 +79,7 @@ priv struct Snapshot {
     slots: u32,
     medium: str,
     startup: Option<vana.app.Startup>,
+    terrain: Option<vana.app.TerrainReport>,
     internal: Option<vana.app.InternalStatus>,
     intent: vana.intent.Status,
     rides: u32,
@@ -121,7 +122,7 @@ priv fn show(app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Capture
         medium: if app.on_card() { "emmc" } else if app.on_internal() { "internal" } else { "ram" },
         altitude_dm: metrics.altitude_dm, ascent_dm: metrics.ascent_dm, gradient_tenths: metrics.gradient_tenths,
         power_3s_w: metrics.power_3s_watts, climb: app.climbing(), last_climb: app.last_climb(), vam_m_h: app.vam_m_h(),
-        startup: app.startup(), internal: app.internal(), intent: app.intent(),
+        startup: app.startup(), terrain: app.terrain_report(), internal: app.internal(), intent: app.intent(),
         rgb565_crc32: std.text.fmt_hex_u64(crc.to_u64(), 8), labels: frame.labels.clone(),
     })
     std.sys.Stdio.write_out("$row\n")?
@@ -155,13 +156,14 @@ priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
 }
 
 priv fn ticks(mut app: vana.app.App, mut m: Machine, mut now: u64, through: u64, injected: bool)
-    needs { vana.app.Storage, vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central, vana.ntp.Udp,
+    needs { vana.app.Storage, vana.card.Blocks, vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central, vana.ntp.Udp,
             vana.preferences.Reader, vana.preferences.Writer } fails { vana.app.MediaError } {
     while through - now >= 10 {
         now += 10
         radios(mut m, mut app, now, injected)?
         let _ = pump(mut m, mut app, now)
         advance(mut app, now, .Tick, injected)?
+        app.look_ahead(now)
         settle(mut m, mut app, now)
     }
 }

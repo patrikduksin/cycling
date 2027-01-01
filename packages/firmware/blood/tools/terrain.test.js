@@ -1,0 +1,53 @@
+import { expect } from 'bun:test'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, replay, fromStdin } from './simulator.js'
+
+const pack = '../terrain/tests/data/farellones.terrain'
+const labels = row => row.labels.map(hit => hit.text)
+
+test('G-21 pins the climb near its foot, follows the odometer through signal loss and lets go on finish', async () => {
+  const [start, far, near, , riding, later, lost, done] = await replay('terrain', '--ride', '--terrain', pack)
+  expect(start.terrain).toMatchObject({ status: 'Idle', samples: 0, end: 'Uncertain' })
+  expect(far.terrain).toMatchObject({ pinned: null, upcoming: { summary: { start_mm: 640000 } } })
+  expect(near.terrain).toMatchObject({ pinned: { open: false }, confidence: 100, progress: 0 })
+  expect(near.terrain.pinned.foot_mm - near.distance_mm).toBe(480000)
+  expect(labels(near)).toContain('START IN')
+  expect(labels(near)).toContain('480 m')
+  expect(labels(riding)).toContain('TO TOP M')
+  expect(riding.terrain.pinned.foot_mm).toBe(later.terrain.pinned.foot_mm)
+  expect(later.terrain.progress).toBeGreaterThan(riding.terrain.progress)
+  expect(lost.terrain).toMatchObject({ samples: 0, current: null, upcoming: null, pinned: later.terrain.pinned })
+  expect(lost.terrain.progress).toBeGreaterThan(later.terrain.progress)
+  expect(done).toMatchObject({ phase: 'done', fault: null, terrain: { pinned: null } })
+})
+
+test('the card fixture survives a read-only replay and a bad map never blocks recording', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vana-terrain-'))
+  try {
+    const card = join(dir, 'card')
+    const after = join(dir, 'after')
+    const damaged = join(dir, 'damaged')
+    const args = ['--ride', '--terrain', pack]
+    expect(fromStdin('0 SHOW\n', '--terrain', pack).exitCode).not.toBe(0)
+    expect(fromStdin('0 SHOW\n', ...args, '--card', '@demo').exitCode).not.toBe(0)
+    expect(fromStdin('100 SHOW\n', ...args, '--save-card', card).exitCode).toBe(0)
+    expect((await stat(card)).mode & 0o777).toBe(0o600)
+    const trace = (await readFile('scenarios/terrain.trace', 'utf8'))
+      .split('\n').filter(line => / (NMEA|SHOW)\b/.test(line)).join('\n')
+    const result = fromStdin(trace, '--ride', '--card', card, '--save-card', after)
+    expect(result.exitCode, result.stderr.toString()).toBe(0)
+    expect(JSON.parse(result.stdout.toString().split('\n')[2]).terrain.upcoming.open).toBe(false)
+    expect((await readFile(card)).equals(await readFile(after))).toBe(true)
+    const invalid = await readFile(pack)
+    invalid[0] ^= 1
+    await writeFile(damaged, invalid)
+    const rows = await replay('terrain', '--ride', '--terrain', damaged)
+    expect(rows.every(r => r.terrain === null && r.fault === null)).toBe(true)
+    expect(labels(rows[3])).toContain('ALTITUDE M')
+    expect(rows.at(-1)).toMatchObject({ phase: 'done', rides: 3, medium: 'emmc' })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

@@ -11,6 +11,7 @@ mod blood {
     mod climb;
     mod laps;
     mod settings;
+    mod terrain;
 }
 
 const TRACE: &str = "../../firmware/blood/scenarios/reference.trace";

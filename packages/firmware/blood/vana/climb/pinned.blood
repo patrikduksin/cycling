@@ -6,7 +6,7 @@ priv const SAME_FOOT_MM: u64 = 200_000
 priv const PAST_TOP_MM: u64 = 100_000
 
 /// Odometer coordinates. When open, top_mm is a lower bound.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct Span {
     pub origin_mm: u64,
     pub end_mm: u64,

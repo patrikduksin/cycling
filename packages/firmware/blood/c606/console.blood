@@ -214,6 +214,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         },
         _ if std.text.starts_with(text, "ANT ") => device.app.ant_command(mut device.link, text, now),
         "GPS" => .{ data: "bytes=${device.gps_bytes} accepted=${device.app.sentences()} loss=${device.gps_loss} flags=${device.gps_flags} source=${vana.app.motion_name(device.app.motion())}" },
+        "TERRAIN STATUS" => .{ data: std.json.encode(device.app.terrain_report()) },
         "TOUCH" => .{ data: touch_status(device.touch) },
         "CARD" | "CARD STATUS" | "CARD FIT" | "CARD RECORD" | "CARD RECOVER" | "CARD CHECK"
         | "RIDE INTERNAL STATUS" | "RIDE BULK STATUS" | "FIT CHECK" | "COURSE LOAD" | "WORKOUT LOAD" => storage_command(mut device, text),
@@ -243,6 +244,13 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         _ if std.text.starts_with(text, "HARNESS ") => device.harness.command(now, text),
         _ if std.text.starts_with(text, "VANA ") => {
             let payload = std.text.strip_prefix(text, "VANA ") ?? ""
+            if (try std.text.strip_prefix(payload, "NMEA ")) is .Ok(sentence) {
+                let before = device.app.sentences()
+                device.app.nmea(now, "$sentence\n")
+                if device.app.sentences() == before { return .{ status: "INVALID", data: "bad NMEA sentence" } }
+                drive(mut device, now, .Tick)
+                return .{ data: ride_info(device.app) }
+            }
             if device.ble.active() && payload.starts_with("BLE ") { return .{ status: "BUSY", data: "live sensor" } }
             if payload == "POWER SLEEP" || payload == "POWER WAKE" { return power_command(mut device, now, payload) }
             let .Some(event) = vana.app.event(payload) else {

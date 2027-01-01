@@ -10,7 +10,7 @@ use vana_domain::ride::{
     totals::Totals,
 };
 
-fn summary(value: Option<Summary>) -> Value {
+pub(super) fn summary(value: Option<Summary>) -> Value {
     let Some(s) = value else { return Value::Null };
     json!({
         "start_mm": s.start_mm, "start_altitude_dm": s.start_altitude_dm,

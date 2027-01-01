@@ -22,6 +22,7 @@ pub fn App.prepare_ride(mut app: App, writable: bool, free_bytes: u32 = std.u32.
         error => report.fallback = .Some(error)
     }
     if free_bytes >= 48 * 1024 && vana.card.Blocks.sectors() > 0 { report.files = .Some(app.preload()) }
+    if report.files.is_some() && free_bytes >= MAP_RESERVE { app.terrain.recheck = .Some(0) }
     app.journal.startup = .Some(report)
     app.journal.nor = .Pending
 }

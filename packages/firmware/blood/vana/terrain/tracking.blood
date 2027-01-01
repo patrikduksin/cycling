@@ -1,0 +1,54 @@
+namespace vana.terrain
+
+priv const MOVE_M: f32 = 15.0
+priv const HISTORY_LEN: u64 = 16
+
+/// The most recent displaced fix gives a direction even on switchbacks.
+/// Repeated readings at one position must not advance the matcher's hysteresis.
+priv struct Track {
+    priv history: [Point; 16] = [Point { lat: 0, lon: 0 }; 16],
+    priv len: u64 = 0,
+    priv at: u64 = 0,
+    priv heading: Option<(f32, u64)> = .None,
+}
+
+priv fn latest_point(t: Track) -> Option<Point> {
+    if t.len == 0 { .None } else { .Some(t.history[t.len - 1]) }
+}
+
+priv fn track_fix(mut t: Track, here: Point, now: u64) -> bool {
+    if latest_point(t) == .Some(here) { return false }
+    let radians: f32 = here.lat.to_f32() * 0.000001 * 0.017453292
+    let scale = (LAT_UM * radians.cos()).max(0.0).to_u32()
+    for i in 0..t.len {
+        let (east, north) = here.metres_from(t.history[t.len - 1 - i], scale)
+        if length(east, north) >= MOVE_M {
+            t.heading = .Some((bearing(east, north), now))
+            break
+        }
+    }
+    if t.heading is .Some((_, at)) && now.saturating_sub(at) > 120_000 { t.heading = .None }
+    if t.len == HISTORY_LEN {
+        for i in 1..t.len { t.history[i - 1] = t.history[i] }
+        t.len -= 1
+    }
+    t.history[t.len] = here
+    t.len += 1
+    t.at = now
+    true
+}
+
+priv fn find_road(mut cache: Cache, mut matcher: Matcher, h: Header, here: Point,
+                  heading: Option<f32>) -> Option<Matched> fails { TileKey } {
+    let search = Search.new()
+    for key in nearby(h, here) {
+        let .Some(k) = key else { continue }
+        match cache.get(k) {
+            .Absent => fail k,
+            .Missing => {},
+            .Ready(tile, pos) =>
+                search.consider(matcher, h, tile, cache.bytes(pos, tile.length()), here, heading),
+        }
+    }
+    matcher.finish(search)
+}

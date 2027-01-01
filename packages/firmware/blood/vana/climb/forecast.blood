@@ -4,7 +4,7 @@ priv const SAMPLES: u64 = 501 // 10 km including the rider
 priv const ON_CLIMB_MM: u64 = 60_000
 priv const FLAT_STEPS: u64 = WINDOW - 1
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct ClimbAhead {
     pub summary: Summary,
     /// The climb still rises at the end of the prediction.

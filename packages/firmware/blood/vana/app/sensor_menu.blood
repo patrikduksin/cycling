@@ -257,11 +257,10 @@ pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64,
         .Some(.Select(index)) if now.saturating_sub(app.menu.opened) < 1000
             && ((view.page == .Detail && index == 0) || (view.page == .Forget && index == 1)) => {},
         .Some(.Select(index)) => {
-            let old = link.saved()
             if view.page == .Detail && index == 0 && view.rows[0].kind == .Power && view.rows[0].active {
                 let phase = app.summary().phase
                 if phase != .Home && phase != .Done { view.zero = .Riding }
-                else if app.menu.selected == old.active(11) {
+                else if app.menu.selected == link.saved().active(11) {
                     let _ = link.zero_power(now)
                     view.zero = zero_note(link)
                 }
@@ -270,15 +269,6 @@ pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64,
                 select_sensor(mut view, mut app.menu.selected, mut link, index, now)
             }
             app.reconcile(mut link, now)
-            let current = link.saved()
-            app.radar_paired = current.active(40).is_some()
-            if old != current {
-                if old.active(121) != current.active(121) || old.active(123) != current.active(123) {
-                    app.sensors.reset_calibration()
-                }
-                app.deferred.peers = true
-                app.deferred.changed = .Some(now)
-            }
         },
         .None => {},
     }

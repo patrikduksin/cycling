@@ -67,13 +67,29 @@ pub fn Saved.active(saved: Saved, kind: u8) -> Option<Peer> {
     saved.get(preferred(saved, kind)?)
 }
 
-priv fn promote(mut saved: Saved, slot: u64, peer: Peer) {
-    if saved.active(peer.device_type) == .Some(peer) { return }
-    let from = saved.rank(slot) ?? 10
-    for i in 0..saved.slots.len() {
-        if saved.slots[i].rank is .Some(r) && r < from { saved.slots[i].rank = .Some(r + 1) }
+@derive(Copy, Eq)
+pub enum SavedChange { Unchanged, Edited, WheelChanged }
+
+pub fn Link.take_saved_change(mut link: Link) -> SavedChange {
+    std.mem.replace(mut link.rx.saved_change, .Unchanged)
+}
+
+priv fn edited(mut rx: Receiver, kind: u8, active_changed: bool) {
+    if active_changed && (kind == 121 || kind == 123) {
+        rx.saved_change = .WheelChanged
+    } else if rx.saved_change == .Unchanged {
+        rx.saved_change = .Edited
     }
-    saved.slots[slot] = Slot { peer, rank: .Some(0) }
+}
+
+priv fn promote(mut rx: Receiver, slot: u64, peer: Peer) {
+    if rx.saved.active(peer.device_type) == .Some(peer) { return }
+    let from = rx.saved.rank(slot) ?? 10
+    for i in 0..rx.saved.slots.len() {
+        if rx.saved.slots[i].rank is .Some(r) && r < from { rx.saved.slots[i].rank = .Some(r + 1) }
+    }
+    rx.saved.slots[slot] = Slot { peer, rank: .Some(0) }
+    edited(mut rx, peer.device_type, true)
 }
 
 pub fn Link.saved(link: Link) -> Saved { link.rx.saved }
@@ -86,24 +102,20 @@ pub fn Link.connected(link: Link, peer: Peer) -> bool {
 /// Worst battery reported on the active connected channel for this saved sensor.
 pub fn Link.sensor_battery(link: Link, peer: Peer) -> Option<vana.sensors.Battery> {
     let .Some(i) = index_of(peer.device_type) else { return .None }
-    if slot_of(link.rx.saved, peer).is_none() || target_peer(link.rx, i) != .Some(peer) {
-        return .None
-    }
+    if link.rx.saved.active(peer.device_type) != .Some(peer) { return .None }
     if !link.connected(peer) { return .None }
     link.rx.channels[i].battery()
 }
 
 /// Worst battery reported for the active connected saved sensor of this ANT+ type.
 pub fn Link.active_sensor_battery(link: Link, kind: u8) -> Option<vana.sensors.Battery> {
-    let .Some(i) = index_of(kind) else { return .None }
-    let .Some(peer) = target_peer(link.rx, i) else { return .None }
-    link.sensor_battery(peer)
+    link.sensor_battery(link.rx.saved.active(kind)?)
 }
 
 pub fn Link.prefer(mut link: Link, peer: Peer, now: u64) -> bool {
     if !link.transition.status.ready { return false }
     let .Some(slot) = slot_of(link.rx.saved, peer) else { return false }
-    promote(mut link.rx.saved, slot, peer)
+    promote(mut link.rx, slot, peer)
     link.cancel_pairing()
     reselect(mut link.rx, peer.device_type, now)
     true
@@ -113,11 +125,12 @@ pub fn Link.forget(mut link: Link, peer: Peer, now: u64) -> bool {
     if !link.transition.status.ready { return false }
     let .Some(slot) = slot_of(link.rx.saved, peer) else { return false }
     let assert .Some(rank) = link.rx.saved.rank(slot)
-    let selected_before = index_of(peer.device_type) is .Some(i) && target_peer(link.rx, i) == .Some(peer)
+    let selected_before = link.rx.saved.active(peer.device_type) == .Some(peer)
     link.rx.saved.slots[slot] = Slot {}
     for i in 0..link.rx.saved.slots.len() {
         if link.rx.saved.slots[i].rank is .Some(r) && r > rank { link.rx.saved.slots[i].rank = .Some(r - 1) }
     }
+    edited(mut link.rx, peer.device_type, selected_before)
     if selected_before { reselect(mut link.rx, peer.device_type, now) }
     true
 }
@@ -154,7 +167,7 @@ priv fn request(mut link: Link, text: str, now: u64) -> vana.console.Reply {
     }
     let .Some(i) = index_of(kind) else { return vana.console.unsupported() }
     link.rx.channels[i].expire(now)
-    let selected = target_peer(link.rx, i)
+    let selected = link.rx.saved.active(kind)
     if verb == "CONNECT" {
         let .Some(peer) = selected else { return .{ status: "UNAVAILABLE", data: "saved=false" } }
         if !radio_ready(link.status()) { return .{ status: "UNAVAILABLE", data: "ready=false" } }

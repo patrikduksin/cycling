@@ -64,6 +64,12 @@ priv fn window_agrees(s: Deliveries, hide_loss: bool) -> bool {
     let assert .Some(bytes) = link.poll(3100)
     if bytes != SCAN { return false }
     link.submitted(3100, true)
+    let saved = Saved.new()
+    saved.remember(0, OTHER_HEART)
+    saved.remember(1, HEART)
+    let background = ride_link(saved)
+    let _ = transmit(mut background, 3000)
+    assert transmit(mut background, 33000) == SCAN
     let offsets: [u64; 4] = [4999, 5000, 7999, 8000]
     let lost = false
     let done = false
@@ -71,12 +77,18 @@ priv fn window_agrees(s: Deliveries, hide_loss: bool) -> bool {
         let now = 3100 + offsets[i]
         let arrival = s.frames[i]
         deliver(mut link, now, arrival, hide_loss)
+        deliver(mut background, 33000 + offsets[i], arrival, hide_loss)
         if link.poll(now) is .Some(_) { return false }
         if i < 3 && arrival is .Loss { lost = true }
         if i == 2 && !lost && arrival is .End { done = true }
         let phase = if lost { "uncertain" } else if done { "done" }
             else if i == 3 { "expired" } else if i == 0 { "listening" } else { "draining" }
         let count: u32 = if s.frames[0] is .Found { 1 } else { 0 }
+        let promoted = done && count == 1
+        let expected = if promoted { HEART } else { OTHER_HEART }
+        if background.saved().active(120) != .Some(expected) { return false }
+        let edit: SavedChange = if promoted && i == 2 { .Edited } else { .Unchanged }
+        if background.take_saved_change() != edit { return false }
         let reply = link.ant_command("ANT STATUS", now)
         if !reply.data.starts_with("passive=$phase reports=$count ") { return false }
     }

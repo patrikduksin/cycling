@@ -107,7 +107,7 @@ pub fn Link.pair(mut link: Link, index: u64, now: u64) -> bool {
     expire(mut link.rx, now)
     let .Some(peer) = link.candidate(index, now) else { return false }
     let slot = slot_of(link.rx.saved, peer) ?? vacant(link.rx.saved) ?? return false
-    promote(mut link.rx.saved, slot, peer)
+    promote(mut link.rx, slot, peer)
     link.cancel_pairing()
     reselect(mut link.rx, peer.device_type, now)
     true

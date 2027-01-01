@@ -65,14 +65,8 @@ priv fn needs_scan(rx: Receiver, now: u64) -> bool {
     needed
 }
 
-priv fn target_peer(rx: Receiver, i: u64) -> Option<Peer> {
-    if rx.fallback[i] is .Some(peer) { return .Some(peer) }
-    rx.saved.active(TYPES[i])
-}
-
 priv fn reselect(mut rx: Receiver, kind: u8, now: u64) {
     let .Some(i) = index_of(kind) else { return }
-    rx.fallback[i] = .None
     rx.channels[i].paused = false
     let c = rx.channels[i]
     let same = c.peer == rx.saved.active(kind)
@@ -97,9 +91,8 @@ priv fn choose(mut rx: Receiver, now: u64) {
                 }
             }
         }
-        let fallback: Option<Peer> = if best == active { .None } else { rx.saved.get(best) }
-        if rx.fallback[i] != fallback {
-            rx.fallback[i] = fallback
+        if best != active && rx.saved.get(best) is .Some(peer) {
+            promote(mut rx, best, peer)
             rx.channels[i].attempts = 0
             rx.channels[i].quiet_since = now
             rx.channels[i].until = now
@@ -141,7 +134,7 @@ priv fn ride_command(mut rx: Receiver, now: u64) -> Option<[u8; 16]> {
     }
     for offset in 0..TYPES.len() {
         let i = (rx.next_channel.to_u64() + offset) % TYPES.len()
-        match need(rx.channels[i], target_peer(rx, i), now) {
+        match need(rx.channels[i], rx.saved.active(TYPES[i]), now) {
             .Wait => continue,
             .Connect(peer) => if !rx.channels[i].connect(peer, now) { continue },
             .Close => {
@@ -159,14 +152,14 @@ priv fn ride_command(mut rx: Receiver, now: u64) -> Option<[u8; 16]> {
 
 pub fn Link.retry_seconds(link: Link, peer: Peer, now: u64) -> u8 {
     let .Some(i) = index_of(peer.device_type) else { return 0 }
-    if !link.rx.automatic || target_peer(link.rx, i) != .Some(peer) || ride_state(link.rx, i, now) != "retry" {
+    if !link.rx.automatic || link.rx.saved.active(peer.device_type) != .Some(peer) || ride_state(link.rx, i, now) != "retry" {
         return 0
     }
     ((link.rx.channels[i].until - now + 999) / 1000).to_u8()
 }
 
 priv fn ride_state(rx: Receiver, i: u64, now: u64) -> str {
-    let .Some(peer) = target_peer(rx, i) else { return "unsaved" }
+    let .Some(peer) = rx.saved.active(TYPES[i]) else { return "unsaved" }
     let c = rx.channels[i]
     if c.paused { return "paused" }
     if c.peer.is_some() && c.peer != .Some(peer) && !(c.phase is .Disconnected) { return "switching" }

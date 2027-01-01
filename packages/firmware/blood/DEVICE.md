@@ -338,8 +338,9 @@ Pull down and open **Sensors** to add, prefer or forget ANT+ peers.
 With no saved sensor the bike opens Nearby directly. Tap a result or
 press ACT to pair. After an empty scan, tap or press ACT to try again.
 **Zero meter** needs fresh readings from the preferred meter outside a ride.
-Bench needs manual connection. Ride builds can switch to another saved peer
-after silence without reordering. Acknowledgements must match the profile,
+Bench needs manual connection. After silence, ride builds can switch to
+another saved peer of the same type. Autosave keeps that preference across
+boots. Acknowledgements must match the profile,
 low byte of the number, transmission type and any high byte the bridge
 supplies. Losing the channel clears its readings.
 

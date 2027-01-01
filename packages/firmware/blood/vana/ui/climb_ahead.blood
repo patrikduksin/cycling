@@ -1,0 +1,136 @@
+namespace vana.ui
+
+/// One frame of the pinned climb. Each interval spans 10 pixels beside radar, 11 otherwise.
+@derive(Copy)
+pub struct Ahead {
+    priv steepest: Option<i32>,
+    priv left_m: u16,
+    priv gain_dm: u16,
+    priv approach_m: u16,
+    priv length_m: u16,
+    priv rider_permille: u16,
+    priv open: bool,
+    priv heights: [u8; 21] = [0; 21],
+    priv zones: [u8; 20] = [0; 20],
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Ahead.prepare(pin: vana.climb.Pinned, odometer_mm: u64) -> Option<Ahead> {
+    let s = pin.span()?
+    let summary = pin.summary()?
+    // An open prediction can extend past the last elevation in the pin.
+    let end = if s.open { std.num.min(s.end_mm, s.top_mm) } else { s.top_mm }
+    let start = std.num.min(odometer_mm, s.foot_mm)
+    let length = end.saturating_sub(s.foot_mm)
+    let rider = if end == s.top_mm { pin.done_permille(odometer_mm) } else {
+        let ridden = std.num.min(length, odometer_mm.saturating_sub(s.foot_mm))
+        (ridden * 1000 / std.num.max(1, length)).to_u32()
+    }
+    let rise = pin.altitude_dm(end) - pin.altitude_dm(std.num.max(s.foot_mm, odometer_mm))
+    let a = Ahead {
+        steepest: summary.steepest_tenths, open: s.open,
+        left_m: ((end.saturating_sub(odometer_mm) + 999) / 1000).to_u16(),
+        gain_dm: if odometer_mm >= end { 0 } else { std.num.max(0, rise).to_u16() },
+        approach_m: ((s.foot_mm.saturating_sub(odometer_mm) + 999) / 1000).to_u16(),
+        length_m: (length / 1000).to_u16(), rider_permille: rider.to_u16(),
+    }
+    let heights: [i32; 21] = [0; 21]
+    let low = std.i32.MAX
+    let high = std.i32.MIN
+    let distance = end.saturating_sub(start)
+    let steps = a.zones.len()
+    for i in 0..=steps {
+        let at = start + i * distance / steps
+        let dm = pin.altitude_dm(at)
+        heights[i] = dm
+        low = std.num.min(low, dm)
+        high = std.num.max(high, dm)
+        if i < steps { a.zones[i] = road_zone(pin.steepness(at + distance / (2 * steps))) }
+    }
+    let range = high - low
+    let span = std.num.max(200, range)
+    let floor = low - (span - range) / 4
+    for i in 0..=steps { a.heights[i] = ((heights[i] - floor) * 255 / span).to_u8() }
+    .Some(a)
+}
+
+priv fn draw_ahead_chart(a: Ahead, g: GridLayout, top: u32, bottom: u32,
+                         theme: Theme, light: bool, band: Band, mut pixels: [u16]) {
+    if band_end(band) <= top || band.y >= bottom { return }
+    let width = g.right - g.x0
+    let rider = a.rider_permille.to_u32() * (width - 1) / 1000
+    let step = width / a.zones.len().to_u32()
+    let height = bottom - top - 16
+    let previous = bottom
+    let marker = bottom
+    for i in 0..a.zones.len() {
+        let color = zone_color(a.zones[i], theme, light)
+        let behind = mix565(color, theme.bg, 8)
+        let left = a.heights[i].to_u32()
+        let right = a.heights[i + 1].to_u32()
+        let run = if i + 1 == a.zones.len() { step - 1 } else { step }
+        for j in 0u32..step {
+            let col = i.to_u32() * step + j
+            let rise = (left * (run - j) + right * j) * height / (255 * run)
+            let y = bottom - 8 - rise
+            if col == 0 { previous = y }
+            if col == rider { marker = y }
+            road_column(g.x0 + col, y, previous, bottom, if col < rider { behind } else { color },
+                        theme.text, band, mut pixels)
+            previous = y
+        }
+    }
+    let x = g.x0 + rider
+    fill_rect(band, mut pixels, x - 1, marker, x + 1, bottom, theme.text)
+    road_rider(x, marker, theme, band, mut pixels)
+}
+
+priv fn draw_ahead_stats(a: Ahead, g: GridLayout, theme: Theme,
+                         band: Band, mut pixels: [u16]) needs { Text } {
+    let width = g.right - g.x0
+    let third = width / 3
+    let (label, value) = if a.approach_m > 0 {
+        let start = fmt_u32(a.approach_m.to_u32())
+        push_literal(mut start, " m")
+        ("START IN", start)
+    } else if a.open {
+        ("RIDDEN", fmt_road_length(a.length_m.to_u64().saturating_sub(a.left_m.to_u64()) * 1000))
+    } else {
+        ("DONE", fmt_pct((a.rider_permille / 10).to_u8()))
+    }
+    draw_text_raw(band, mut pixels, .Tag, g.x0, 146, third, .Left, theme.sub, label)
+    draw_buf(band, mut pixels, .Label, g.x0, 163, third, .Left, theme.text, value)
+    draw_text_raw(band, mut pixels, .Tag, g.x0, 146, width, .Center, theme.sub, if a.open { "MAPPED" } else { "CLIMB" })
+    draw_buf(band, mut pixels, .Label, g.x0, 163, width, .Center, theme.text, fmt_road_length(a.length_m.to_u64() * 1000))
+    draw_text_raw(band, mut pixels, .Tag, g.right - third, 146, third, .Right, theme.sub, "MAX")
+    draw_buf(band, mut pixels, .Label, g.right - third, 163, third, .Right, theme.text, fmt_grade(a.steepest, true))
+    if a.open {
+        draw_text_raw(band, mut pixels, .Tag, g.x0, 188, width, .Center, theme.warn, "TOP UNKNOWN")
+    }
+}
+
+pub fn paint_ahead(screen: Screen, metrics: vana.climb.Metrics, ahead: Ahead,
+                   y: u32, mut pixels: [u16]) needs { Text } {
+    let theme = theme_for(screen.light)
+    let .Some(band) = content_band(screen, theme, y, mut pixels) else { return }
+    let g = grid_layout(screen)
+    climb_header(screen, metrics, g, theme, band, mut pixels)
+    if y < 140 {
+        fill_rect(band, mut pixels, g.mid, 27, g.mid + 1, 139, theme.rule)
+        fill_rect(band, mut pixels, g.left, 139, WIDTH, 140, theme.rule)
+        if band_end(band) > 84 {
+            let km = ahead.left_m >= 1000
+            let distance = if km { fmt_distance(ahead.left_m.to_u64() * 1000) } else { fmt_u32(ahead.left_m.to_u32()) }
+            let title = if ahead.open { if km { "AHEAD KM" } else { "AHEAD M" } }
+                else { if km { "TO TOP KM" } else { "TO TOP M" } }
+            draw_grid_cell(band, mut pixels, g.x0, 82, g.c1_w, title, .Digits40, .Digits26, theme.text, distance, theme)
+            draw_grid_cell(band, mut pixels, g.c2_x, 82, g.c2_w, if ahead.open { "GAIN M" } else { "UP TO GO M" },
+                           .Digits40, .Digits26, theme.text, fmt_gain(ahead.gain_dm.to_u32()), theme)
+        }
+    }
+    if band_end(band) <= 140 { return }
+    let top: u32 = if ahead.open { 206 } else { 186 }
+    if y < top { draw_ahead_stats(ahead, g, theme, band, mut pixels) }
+    draw_ahead_chart(ahead, g, top, road_bottom(screen), theme, screen.light, band, mut pixels)
+    draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 292)
+}

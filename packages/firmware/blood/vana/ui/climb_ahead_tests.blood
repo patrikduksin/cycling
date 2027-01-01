@@ -1,0 +1,110 @@
+namespace vana.ui
+
+@budget(max_heap_allocs: 0)
+priv fn ahead_bands(s: Screen, m: vana.climb.Metrics, pin: vana.climb.Pinned, mut frame: [u16]) {
+    let assert .Some(ahead) = Ahead.prepare(pin, s.ride.distance_mm)
+    provide { Text.Silent } {
+        for i in 0u64..40 {
+            paint_ahead(s, m, ahead, (i * 8).to_u32(), mut frame[i * 1920..(i + 1) * 1920])
+        }
+    }
+}
+
+priv fn ahead_frame(s: Screen, m: vana.climb.Metrics, pin: vana.climb.Pinned) -> (Vec<u16>, Vec<TextHit>) {
+    let assert .Some(ahead) = Ahead.prepare(pin, s.ride.distance_mm)
+    let full = Vec.filled<u16>(76800, 0)
+    let bands = Vec.filled<u16>(76800, 1)
+    let hits = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    provide { CaptureText(hits) } { paint_ahead(s, m, ahead, 0, mut full[..]) }
+    ahead_bands(s, m, pin, mut bands[..])
+    assert full == bands
+    let labels = unwrap_hits(move hits)
+    if s.radar.is_some() { assert_text_clears_radar(labels) }
+    let g = grid_layout(s)
+    for hit in labels {
+        if hit.y < RADAR_TOP || hit.y >= NEWS_TOP { continue }
+        let face: Face = match hit.y {
+            48 | 104 => .Digits40,
+            59 | 115 => .Digits26,
+            163 => .Label,
+            _ => .Tag,
+        }
+        let right = if hit.y < 140 && hit.x < g.mid { g.mid } else { g.right }
+        assert hit.x + measure_str(face, hit.value) <= right
+    }
+    (full, labels)
+}
+
+test "the approach counts down to the foot and only the climb contributes gain" {
+    assert std.mem.size_of<Ahead>() <= 64
+    let pin = vana.climb.Pinned.new()
+    assert Ahead.prepare(pin, 0).is_none()
+    let f = vana.climb.Forecast.new()
+    let road = Vec.filled(81, 0i16)
+    for i in 0..road.len() {
+        road[i] = if i < 10 { (10 - i).to_i16() * 10 } else { std.num.min(i - 10, 50).to_i16() * 16 }
+    }
+    assert f.update(1, road, [], 0.0, 90)
+    pin.follow(f, true, 0)
+    let s = Screen { ride: vana.ride.Summary { phase: .Recording }, battery: .Some(17) }
+    let m = vana.climb.Metrics.new()
+    m.gradient_tenths = .Some(74)
+    m.power_3s_watts = .Some(245)
+    let (_, approach) = ahead_frame(s, m, pin)
+    assert has_text(approach, "START IN") && has_text(approach, "200 m")
+    assert has_text(approach, "TO TOP KM") && has_text(approach, "1.20")
+    assert has_text(approach, "UP TO GO M") && has_text(approach, "80")
+    assert has_text(approach, "MAX") && has_text(approach, "8.0%")
+    assert has_text(approach, "7.4%") && has_text(approach, "245") && has_text(approach, "17%")
+
+    s.ride.distance_mm = 700_000
+    for light in [false, true] {
+        s.light = light
+        s.radar = .Some(radar_threats())
+        s.storage = .Full
+        s.alert = .Some(.HeartHigh(180))
+        let (pixels, halfway) = ahead_frame(s, m, pin)
+        assert has_text(halfway, "DONE") && has_text(halfway, "50%") && !has_text(halfway, "START IN")
+        assert has_text(halfway, "TO TOP M") && has_text(halfway, "500") && has_text(halfway, "40")
+        assert has_text(halfway, "STORAGE FULL") && !has_text(halfway, "HR HIGH 180")
+        let theme = theme_for(light)
+        assert pixels[285 * 240 + 80] == mix565(theme.warn, theme.bg, 8)
+        assert pixels[285 * 240 + 180] == theme.warn
+        assert pixels[237 * 240 + 133] == theme.focus
+        assert pixels[100 * 240 + 12] == theme.info
+    }
+    s.ride.distance_mm = 1_210_000
+    s.storage = .Ready
+    let (_, past) = ahead_frame(s, m, pin)
+    assert has_text(past, "100%") && has_text(past, "0") && has_text(past, "HR HIGH 180")
+}
+
+test "an open climb shows the mapped rise and never claims a summit or percent done" {
+    let pin = vana.climb.Pinned.new()
+    let f = vana.climb.Forecast.new()
+    let road = Vec.filled(501, 0i16)
+    for i in 0..road.len() { road[i] = i.to_i16() * 10 }
+    assert f.update(1, road, [], 0.0, 90)
+    pin.follow(f, true, 0)
+    let s = Screen { ride: vana.ride.Summary { phase: .Recording, active_ms: std.u64.MAX },
+        radar: .Some(radar_clear()), battery_news: .Some(.Low { percent: 15 }) }
+    let m = vana.climb.Metrics.new()
+    m.gradient_tenths = .Some(std.i16.MIN)
+    m.power_3s_watts = .Some(65535)
+    let (_, open) = ahead_frame(s, m, pin)
+    assert has_text(open, "TOP UNKNOWN") && has_text(open, "AHEAD KM") && has_text(open, "10.00")
+    assert has_text(open, "GAIN M") && has_text(open, "500") && !has_text(open, "TO TOP KM")
+    assert has_text(open, "LOW BATTERY 15%") && has_text(open, "-99.9%") && has_text(open, "65535")
+    assert !has_text(open, "DONE")
+
+    // At 3 km the prediction reaches 13 km but only 12 km of profile fit.
+    assert f.update(2, road, [], 0.0, 90)
+    pin.follow(f, true, 3_000_000)
+    s.ride.distance_mm = 3_000_000
+    s.light = true
+    s.notice = .Some(.AutoResume)
+    let (_, capped) = ahead_frame(s, m, pin)
+    assert has_text(capped, "MAPPED") && has_text(capped, "12 km") && has_text(capped, "9.00")
+    assert has_text(capped, "RIDDEN") && has_text(capped, "3 km") && has_text(capped, "450")
+    assert has_text(capped, "AUTO RESUME") && !has_text(capped, "LOW BATTERY 15%")
+}

@@ -84,6 +84,7 @@ pub struct App {
     priv locked: bool = false,
     priv course: vana.course.Course,
     priv training: vana.workout.Workout,
+    priv history: Option<WorkoutSave> = .None,
     priv fault: Option<MediaError> = .None,
     priv intent: vana.intent.Status = .Clear,
     priv last_ms: u64 = 0,
@@ -369,6 +370,8 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     observe_track(mut app, motion, mark)
     settle_choice(mut app, phase, mark, gesture)
     follow(mut app, phase, mark, gesture)
+    if mark == .Some(.Start) { app.history = .None }
+    if mark == .Some(.Finish) { app.history = keep_workout(app) }
     let after = app.summary().phase
     settle_wheel(mut app, after)
     if skips_today(app) {

@@ -6,7 +6,7 @@ priv const FINISHED: u8 = 1
 priv const DATED: u8 = 2
 priv const MEASURED: u8 = 4
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum HistoryError { Files(vana.card.FileError), Foreign, Damaged }
 
 @derive(Eq)
@@ -18,7 +18,9 @@ pub struct Record {
 /// Take before the ride returns Home and resets playback.
 pub fn Workout.snapshot(w: Workout, journal: u8, ride_id: u32, started_utc_ms: Option<u64>) -> Option<Record> {
     if w.status == .Empty || w.status == .Ready || (journal != 'i' && journal != 'b') { return .None }
-    .Some(Record { journal, ride_id, started_utc_ms, name: w.plan.name, test_kind: w.plan.test_kind, stats: w.stats })
+    .Some(Record {
+        journal, ride_id, started_utc_ms, name: w.plan.name, test_kind: w.plan.test_kind, stats: w.stats, ftp: w.ftp(),
+    })
 }
 
 // Rust Name::from_bytes clips to "WARMUP TEMPO WORKOUT" in both Caption faces.

@@ -28,6 +28,7 @@ pub fn Stats.in_target_pct(s: Stats) -> Option<u8> {
 
 @derive(Eq)
 pub struct View {
+    pub index: u8 = 0, pub estimated_ftp: Option<u16> = .None,
     pub status: Status = .Empty, pub name: Name = Name {}, pub position: u8 = 0, pub steps: u8 = 0,
     pub intensity: Intensity = .Work, pub repetition: u8 = 0, pub repeats: u8 = 1, pub note: Name = Name {},
     pub band: Option<Band> = .None, pub ramp_watts: Option<u16> = .None, pub zone: u8 = 0,
@@ -362,7 +363,7 @@ pub fn Workout.view(w: Workout) -> View {
         }
     }
     View {
-        status: w.status, name: w.plan.name,
+        status: w.status, name: w.plan.name, index: w.played.index, estimated_ftp: w.ftp(),
         position: if w.steps > 0 { std.num.min(w.position, w.steps - 1) } else { 0 }, steps: w.steps,
         intensity: w.played.step.intensity, repetition: w.played.repetition, repeats: w.played.of, note: w.played.step.note,
         band, ramp_watts: if w.status == .Done { .None } else { w.played.step.target.ramp_watts(w.profile, secs) },

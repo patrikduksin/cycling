@@ -48,6 +48,12 @@ pub fn App.load_kept(mut app: App, file: Kept) needs { vana.card.Blocks } fails 
 pub fn App.kept_command(mut app: App, file: Kept) -> vana.console.Reply needs { vana.card.Blocks } {
     app.load_kept(file) catch {
         LoadError.Busy => return .{ status: "BUSY", data: "return home" },
+        LoadError.Missing if file == .Workout => {
+            app.training.clear()
+            app.choice = .None
+            if app.page == .Workout { app.page = .Main }
+            return .{ data: "workout=none files=ok" }
+        },
         LoadError.Missing => return .{ status: "UNAVAILABLE", data: "file missing" },
         error => return .{ status: "ERROR", data: "file=$error" },
     }

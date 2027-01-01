@@ -60,6 +60,8 @@ priv struct Snapshot {
     workout_step: u8,
     workout_steps: u8,
     workout_name: str,
+    workout_save: Option<vana.app.WorkoutSave>,
+    estimated_ftp: Option<u16>,
     active_ms: u64,
     paused_ms: u64,
     distance_mm: u64,
@@ -116,7 +118,7 @@ priv fn show(mut app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Captur
         alert: app.alert(), radar: traffic(app), ant_auto: m.link.ride_sensors_enabled(),
         course_m: course.progress_m, course_total_m: course.total_m,
         workout_step: workout.position, workout_steps: workout.steps,
-        workout_name: workout.name.as_str(),
+        workout_name: workout.name.as_str(), workout_save: app.workout_save(), estimated_ftp: app.estimated_ftp(),
         distance_mm: ride.distance_mm, laps: ride.laps, motion: vana.app.motion_name(motion), speed_mm_s: speed,
         heart_bpm: app.heart(), power_w: app.power(), cadence_rpm: app.cadence(),
         battery: app.battery_status(now),
@@ -286,9 +288,8 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
             "CARD RECORD" => app.attach_card()?,
             "CARD RECOVER" => app.recover_card()?,
             "COURSE LOAD" | "WORKOUT LOAD" => {
-                app.load_kept(if command == "COURSE LOAD" { .Course } else { .Workout }) catch {
-                    error => fail Bad { reason: "line $number: $command: $error" }
-                }
+                let reply = app.kept_command(if command == "COURSE LOAD" { .Course } else { .Workout })
+                if reply.status != "OK" { fail Bad { reason: "line $number: $command: ${reply.data}" } }
             },
             "FAIL BODY" | "FAIL COMMIT" | "FAIL ACK"
             | "FAIL INTERNAL BODY" | "FAIL INTERNAL COMMIT" | "FAIL INTERNAL ACK" => {

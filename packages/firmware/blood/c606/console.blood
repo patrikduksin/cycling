@@ -121,9 +121,23 @@ priv fn fit(app: vana.app.App, product: Option<vana.fit.Product>, bulk: bool) ->
 }
 
 @inline(never)
-priv fn storage_command(mut device: Device, text: str) -> vana.console.Reply
+priv fn storage_command(mut device: Device, now: u64, text: str) -> vana.console.Reply
     needs { Board, vana.app.Internal, vana.app.Slots, vana.card.Blocks, vana.card.Write, vana.card.Access } {
     match text {
+        "VOLUME TRANSFER" if device.phone.active() || device.app.phone_view().is_some() =>
+            .{ status: "BUSY", data: "phone active" },
+        "EXPORT BULK INFO" | "VOLUME STATUS" | "VOLUME TRANSFER" => {
+            let phase = device.app.summary().phase
+            if phase != .Home && phase != .Done { return .{ status: "BUSY", data: "ride open" } }
+            let writable = text == "VOLUME TRANSFER" && Board.ride()
+                && device.app.intent() == .Clear && vana.card.Access.writable()
+            let reply = device.transfer.command(now, text, writable)
+            if device.transfer.active() {
+                if writable { device.app.release_terrain() }
+                let _ = device.app.input(now, .Contact(.Invalid))
+            }
+            reply
+        },
         "CARD" | "RIDE BULK STATUS" => card(device.app.on_card()),
         "RIDE INTERNAL STATUS" => internal_status(device.app),
         "CARD STATUS" => {
@@ -138,6 +152,11 @@ priv fn storage_command(mut device: Device, text: str) -> vana.console.Reply
                 "course=$c workout=$w"
             } else { "files=skipped" }
             .{ data: "mode=$mode intent=${device.app.intent()} medium=${medium(device.app)} recovered=$recovered fallback=$fallback $files" }
+        },
+        "WORKOUT" | "WORKOUT STATUS" => .{ data: device.app.workout_status() },
+        _ if text.starts_with("WORKOUT HISTORY ") => {
+            if device.phone.active() { return .{ status: "BUSY", data: "phone active" } }
+            vana.app.workout_history(text[16..])
         },
         "COURSE LOAD" | "WORKOUT LOAD" => {
             if device.phone.active() { return .{ status: "BUSY", data: "phone active" } }
@@ -218,9 +237,11 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         "MAP STATUS" => .{ data: std.json.encode(device.app.map_report()) },
         "TOUCH" => .{ data: touch_status(device.touch) },
         "CARD" | "CARD STATUS" | "CARD FIT" | "CARD RECORD" | "CARD RECOVER" | "CARD CHECK"
-        | "RIDE INTERNAL STATUS" | "RIDE BULK STATUS" | "FIT CHECK" | "COURSE LOAD" | "WORKOUT LOAD" => storage_command(mut device, text),
+        | "EXPORT BULK INFO" | "VOLUME STATUS" | "VOLUME TRANSFER"
+        | "RIDE INTERNAL STATUS" | "RIDE BULK STATUS" | "FIT CHECK" | "COURSE LOAD"
+        | "WORKOUT" | "WORKOUT STATUS" | "WORKOUT LOAD" => storage_command(mut device, now, text),
+        _ if text.starts_with("WORKOUT HISTORY ") => storage_command(mut device, now, text),
         _ if text == "WIFI" || std.text.starts_with(text, "WIFI ") => wifi_command(mut device, now, text),
-        "VOLUME TRANSFER" if device.phone.active() || device.app.phone_view().is_some() => .{ status: "BUSY", data: "phone active" },
         _ if std.text.starts_with(text, "BLE ") => ble_command(mut device, text, now),
         _ if std.text.starts_with(text, "PHONE ") => {
             let active = device.phone.active()
@@ -239,18 +260,6 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
             .{ data: "awake" }
         },
         "RIDE STATUS" => .{ data: ride_info(device.app) },
-        "EXPORT BULK INFO" | "VOLUME STATUS" | "VOLUME TRANSFER" => {
-            let phase = device.app.summary().phase
-            if phase != .Home && phase != .Done { return .{ status: "BUSY", data: "ride open" } }
-            let writable = text == "VOLUME TRANSFER" && Board.ride()
-                && device.app.intent() == .Clear && vana.card.Access.writable()
-            let reply = device.transfer.command(now, text, writable)
-            if device.transfer.active() {
-                if writable { device.app.release_terrain() }
-                let _ = device.app.input(now, .Contact(.Invalid))
-            }
-            reply
-        },
         _ if std.text.starts_with(text, "EXPORT ") => export(device.app, text),
         _ if device.app.phone_view().is_some() && (text.starts_with("HARNESS ") || text.starts_with("VANA ")) =>
             .{ status: "BUSY", data: "local pairing" },

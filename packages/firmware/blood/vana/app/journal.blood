@@ -52,9 +52,11 @@ priv fn use_card(mut j: Journal, move log: vana.card.Log) fails { MediaError } {
 pub service Storage {
     fn capacity(j: Journal) -> u32;
     fn persist(mut j: Journal, entry: vana.record.Entry) fails { MediaError };
+    fn save_workout(record: vana.workout.Record) fails { vana.workout.HistoryError };
 }
 
 pub layer Storage.Ram: Storage needs { Slots } {
+    fn save_workout(_record: vana.workout.Record) fails { vana.workout.HistoryError } { fail .Files(.NoVolume) }
     fn capacity(j: Journal) -> u32 { if j.on_card() || on_nor(j) { 0 } else { Slots.capacity() } }
 
     fn persist(mut j: Journal, entry: vana.record.Entry) fails { MediaError } {
@@ -64,6 +66,7 @@ pub layer Storage.Ram: Storage needs { Slots } {
 }
 
 pub layer Storage.WithCard: Storage needs { Storage, vana.card.Blocks, vana.card.Write } {
+    fn save_workout(record: vana.workout.Record) fails { vana.workout.HistoryError } { record.save()? }
     fn capacity(j: Journal) -> u32 {
         if j.card is .Some(log) { log.capacity() } else { Storage.capacity(j) }
     }

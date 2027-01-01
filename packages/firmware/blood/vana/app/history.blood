@@ -1,0 +1,66 @@
+namespace vana.app
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum WorkoutSave { Saved(u32), Failed(vana.workout.HistoryError) }
+
+pub fn App.workout_save(app: App) -> Option<WorkoutSave> { app.history }
+
+pub fn App.estimated_ftp(app: App) -> Option<u16> {
+    if skips_today(app) { .None } else { app.training.ftp() }
+}
+
+// The journal's terminal record is already durable. A FILES failure must
+// never send the rider back to confirmation or repeat that terminal.
+@inline(never)
+priv fn keep_workout(app: App) -> Option<WorkoutSave> needs { Storage } {
+    if app.startup().is_none() || skips_today(app) { return .None }
+    let area: u8 = if app.on_card() { 'b' } else if app.on_internal() { 'i' } else { return .None }
+    let (id, utc) = app.journal.writer.identity()
+    let record = app.training.snapshot(area, id, utc)?
+    Storage.save_workout(record) catch { error => return .Some(.Failed(error)) }
+    .Some(.Saved(id))
+}
+
+priv fn percent(value: Option<u8>) -> str {
+    if value is .Some(p) { "$p" } else { "-1" }
+}
+
+pub fn App.workout_status(app: App) -> str {
+    let v = app.training()
+    if v.status == .Empty { return "workout=none" }
+    let name = std.text.replace_ascii_byte(v.name.as_str(), ' ', '_')
+    if v.status == .Ready { return "workout=$name running=0" }
+    let done = if v.status == .Done { 1u8 } else { 0u8 }
+    let left = match v.left {
+        .Secs(s) => "left_s=$s", .Metres(m) => "left_m=$m", .Open(s) => "open_s=$s",
+    }
+    let target = if v.band is .Some(b) { " target=${b.low}-${b.high}" } else { "" }
+    let reading = if v.reading is .Some(n) { " reading=$n" } else { "" }
+    let compliance = match v.compliance {
+        .Some(.Under) => " compliance=Under", .Some(.In) => " compliance=In",
+        .Some(.Over) => " compliance=Over", .None => "",
+    }
+    let pct = percent(v.in_target_pct)
+    let step = v.position.to_u16() + 1
+    let ftp = app.training.ftp().unwrap_or(0)
+    "workout=$name running=1 step=$step/${v.steps} index=${v.index} repetition=${v.repetition} done=$done $left$target$reading$compliance laps=${app.summary().laps} skipped=${v.skipped} in_pct=$pct ftp=$ftp"
+}
+
+pub fn workout_history(args: str) -> vana.console.Reply needs { vana.card.Blocks } {
+    let invalid = vana.console.Reply { status: "INVALID", data: "expected INTERNAL|BULK and ride number" }
+    let pair = std.text.split_once(args, " ") ?? return invalid
+    let area: u8 = match pair.before { "INTERNAL" => 'i', "BULK" => 'b', _ => return invalid }
+    let id = std.num.parse_u32(pair.after) ?? return invalid
+    let record = vana.workout.Record.load(area, id) catch {
+        error => return .{ status: "FAILED", data: "error=$error" }
+    }
+    let .Some(row) = record else { return .{ data: "ride=$id workout=none" } }
+    let name = std.text.replace_ascii_byte(row.name.as_str(), ' ', '_')
+    let kind = match row.test_kind { .None => "none", .Some(.Twenty) => "20 MIN TEST", .Some(.Ramp) => "RAMP TEST" }
+    let s = row.stats
+    let finished = if s.finished { 1u8 } else { 0u8 }
+    let pct = percent(s.in_target_pct())
+    let ftp = row.ftp.unwrap_or(0)
+    let start = row.started_utc_ms.unwrap_or(0)
+    .{ data: "ride=$id workout=$name test=$kind steps=${s.steps_done}/${s.steps} skipped=${s.skipped} finished=$finished in_pct=$pct ftp=$ftp start_utc_ms=$start" }
+}

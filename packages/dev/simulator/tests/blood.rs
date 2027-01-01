@@ -12,6 +12,7 @@ mod blood {
     mod laps;
     mod settings;
     mod terrain;
+    mod workouts;
 }
 
 const TRACE: &str = "../../firmware/blood/scenarios/reference.trace";
@@ -203,15 +204,9 @@ fn compare_blood() {
     assert_eq!(fit, ride.fit(&models::C606.product, None).unwrap());
 }
 
-#[test]
-#[ignore = "packages/firmware/blood/check --reference"]
-fn kept_files() {
+fn files_card() -> firmware_services::testing::Media {
     use firmware_services::le::{put_u16, put_u32, put_u64};
     use firmware_services::{files, sealed, testing::Media, volume};
-    use vana_domain::kept;
-    use vana_domain::ride::course::{Builder, Course, Point};
-    use vana_domain::workout::model::{Intensity, Length, Step, Target, Workout};
-    use vana_domain::workout::{codec, today};
 
     let mut media = Media::new(192);
     let mut table = [0; 512];
@@ -230,7 +225,18 @@ fn kept_files() {
     let mut sector = [0; 512];
     let mut store = volume::open(&mut media, &volume::FILES, &mut sector).unwrap();
     files::format(&mut store, 1, &mut sector).unwrap();
+    media
+}
 
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
+fn kept_files() {
+    use vana_domain::kept;
+    use vana_domain::ride::course::{Builder, Course, Point};
+    use vana_domain::workout::model::{Intensity, Length, Step, Target, Workout};
+    use vana_domain::workout::{codec, today};
+
+    let mut media = files_card();
     let mut course = Course::empty();
     let mut builder = Builder::new();
     builder.start(&mut course, &mut ());

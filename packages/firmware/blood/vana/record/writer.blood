@@ -18,6 +18,7 @@ priv enum State { Ready, Running, Interrupted, Paused, Closed }
 pub struct Writer {
     priv state: State = .Ready,
     priv batch: Entry,
+    priv first_utc: Option<u64> = .None,
     priv starts: [Lap; 4] = [.Ride; 4],
     priv pending: u8 = 1,
 }
@@ -25,6 +26,9 @@ pub struct Writer {
 pub fn Writer.new(ride_id: u32) -> Writer {
     Writer { batch: .{ kind: .Samples, ride_id, sequence: 0, active_ms: 0 } }
 }
+
+/// The same key and first dated sample used by the ride summary.
+pub fn Writer.identity(w: Writer) -> (u32, Option<u64>) { (w.batch.ride_id, w.first_utc) }
 
 /// Like Ride.recover, require an explicit resume after a power cut.
 pub fn Writer.from_recovery(recovery: Recovery) -> Writer {
@@ -75,6 +79,7 @@ pub fn Writer.reserve(w: Writer) -> u32 {
 }
 
 priv fn take(mut w: Writer, mut writes: Writes, active_ms: u64, sample: Sample) {
+    if w.first_utc.is_none() { w.first_utc = sample.utc_ms }
     let point = sample
     point.active_ms = active_ms
     point.lap = .None

@@ -125,7 +125,12 @@ priv fn paint_workout_done(screen: Screen, t: vana.workout.View, theme: Theme, b
     fill_rect(band, mut pixels, lx, 148, cr - (lx - cl), 149, theme.rule)
     draw_text_raw(band, mut pixels, .Label, lx, 156, lw, .Left, theme.sub, "Skipped")
     draw_buf(band, mut pixels, .Label, vx, 156, vw, .Right, theme.text, fmt_u32(t.skipped.to_u32()))
-    draw_profile_chart(t, theme, screen.light, band, mut pixels, left, 192, 266)
+    if t.estimated_ftp is .Some(watts) {
+        draw_text_raw(band, mut pixels, .Tag, cl, 189, cr - cl, .Center, theme.sub, "ESTIMATED FTP / W")
+        draw_buf(band, mut pixels, .Digits40, cl, 210, cr - cl, .Center, theme.power, fmt_u32(watts.to_u32()))
+    } else {
+        draw_profile_chart(t, theme, screen.light, band, mut pixels, left, 192, 266)
+    }
     fill_rect(band, mut pixels, left, 276, WIDTH, 277, theme.rule)
     if screen.storage != .Ready { draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 288) }
     else { draw_text_raw(band, mut pixels, .Tag, 10, 294, 220, .Center, theme.sub, "FREE RIDE · ACT PAUSE") }

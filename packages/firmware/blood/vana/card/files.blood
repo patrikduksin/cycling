@@ -5,7 +5,7 @@ pub const MAX_FILE: u32 = 1048576
 priv const FILE_DATA: u32 = 64
 priv const FILE_COPY_B: u32 = 32
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum FileError {
     Io, NoVolume, Uninitialized, Foreign, Corrupt, Name, TooLarge, Full, NotFound, Stale, Range, Mismatch,
 }

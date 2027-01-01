@@ -1,0 +1,132 @@
+namespace vana.ui
+
+test "Ride Done matches the pending distance frame in both Rust C606 galleries" {
+    provide { Text.Silent } {
+        for light in [false, true] {
+            let screen = Screen { ride: .{ phase: .Done }, light }
+            let theme = theme_for(light)
+            let finish = Finish.empty()
+            let frame = paint_bands(8, { y, mut pixels =>
+                let .Some(band) = content_band(screen, theme, y, mut pixels) else { return }
+                draw_done(screen, finish, .None, theme, band, mut pixels)
+            })
+            assert gallery_hash(frame) == if light { 0x6f6a2230afb4ebb3 } else { 0x68a64085f4c788da }
+        }
+    }
+}
+
+test "Done shows distance and active hours for saved and RAM rides" {
+    let done_saved = Screen {
+        ride: vana.ride.Summary { phase: .Done, active_ms: 3_600_000, distance_mm: 32_500_000, laps: 4, paused_ms: 120_000 },
+        storage: .Ready,
+    }
+    let (_, done_hits) = capture_frame(done_saved, 8)
+    assert_no_duplicate_hits(done_hits.view_of())
+    assert has_text(done_hits.view_of(), "Ride saved")
+    assert has_text(done_hits.view_of(), "32.5")
+    assert has_text(done_hits.view_of(), "1:00")
+    assert has_text(done_hits.view_of(), "climbed")
+    assert !has_text(done_hits.view_of(), "Home")
+    assert has_text(done_hits.view_of(), "km")
+    assert !has_text(done_hits.view_of(), "DONE · ACT HOME")
+
+    let done_vol = Screen {
+        ride: vana.ride.Summary { phase: .Done, active_ms: 600_000, distance_mm: 4_200_000 },
+        storage: .Volatile,
+        light: true,
+    }
+    let (_, done_vol_hits) = capture_frame(done_vol, 8)
+    assert_no_duplicate_hits(done_vol_hits.view_of())
+    assert has_text(done_vol_hits.view_of(), "Sync to save")
+    assert has_text(done_vol_hits.view_of(), "RAM only · unsaved")
+    assert !has_text(done_vol_hits.view_of(), "Ride saved")
+    assert has_text(done_vol_hits.view_of(), "4.2")
+    assert has_text(done_vol_hits.view_of(), "0:10")
+}
+
+test "done screen distinguishes durable, volatile RAM, full and fault states cleanly in light and dark" {
+    let band: [u16; 1920] = [0; 1920]
+    let cases: [(Storage, str, str); 5] = [
+        (.Ready, "Ride saved", "Wed 28 Aug"),
+        (.Internal, "Ride saved", "Internal storage"),
+        (.Volatile, "Sync to save", "RAM only · unsaved"),
+        (.Full, "Not all saved", "Storage full"),
+        (.Fault, "Not all saved", "Storage fault"),
+    ]
+    for light in [false, true] {
+        for (storage, title, sub) in cases {
+            let s = Screen {
+                ride: vana.ride.Summary {
+                    phase: .Done,
+                    active_ms: 1_800_000,
+                    distance_mm: 15_000_000,
+                    laps: 2,
+                    paused_ms: 185_000,
+                },
+                battery: .Some(19),
+                local: .Some(.{ weekday: 3, day: 28, month: 8, hour: 10, minute: 30 }),
+                storage,
+                light,
+            }
+            paint_all_bands_silent_zero_alloc(s, mut band)
+            let (banded, hits) = capture_frame(s, 8)
+            let (full, _) = capture_frame(s, HEIGHT)
+            assert banded == full
+            let hv = hits.view_of()
+            assert_no_duplicate_hits(hv)
+            assert has_text(hv, title)
+            assert has_text(hv, sub)
+            assert has_text(hv, "0:30")
+            assert has_text(hv, "15.0")
+            assert has_text(hv, "NP")
+            assert !has_text(hv, "DONE · ACT HOME")
+            if storage != .Ready && storage != .Internal {
+                assert !has_text(hv, "Ride saved")
+            }
+            // Typography bounds: title must clear low-battery "19%" on the right and subtitle below.
+            let title_w = measure_str(.Label, title)
+            assert title_w <= 128
+            assert measure_str(.Tag, sub) <= 182
+            let bat_x: u32 = WIDTH
+            let title_right: u32 = 0
+            for hit in hits {
+                if hit.value == "19%" { bat_x = hit.x }
+                if hit.value == title { title_right = hit.x + title_w }
+            }
+            assert bat_x < WIDTH && title_right > 48 && title_right + 2 < bat_x
+        }
+    }
+}
+
+test "Done rounds kilometres at the Rust distance thresholds" {
+    assert buf_to_str(done_distance(42_749_999)) == "42.7"
+    assert buf_to_str(done_distance(42_750_000)) == "42.8"
+    assert buf_to_str(done_distance(99_999_999)) == "100.0"
+    assert buf_to_str(done_distance(100_000_000)) == "100"
+    assert buf_to_str(done_distance(100_500_000)) == "101"
+}
+
+test "Done pairs a route with ascent and indoor bars with NP, both above zone time" {
+    let screen = Screen { ride: .{ phase: .Done, active_ms: 4_980_000, distance_mm: 42_700_000 } }
+    let power = sample_power_trace()
+    let metrics = vana.ride.Metrics.new().snapshot(42_700_000, 250)
+    metrics.normalized_power = .Some(214)
+    metrics.power_ms = 3000
+    metrics.zones.power_ms = [1000, 0, 2000, 0, 0, 0, 0]
+    for route in [false, true] {
+        let crumbs = if route { sample_route_crumbs() } else { [] }
+        let picture = Picture.new(crumbs, power, .{})
+        let finish = Finish.prepare(move picture, metrics, .Some(412), false)
+        let hits = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+        let frame = provide { CaptureText(hits) } {
+            paint_bands(7, { y, mut pixels => paint_finish(screen, finish, y, mut pixels) })
+        }
+        let labels = unwrap_hits(move hits)
+        assert has_text(labels, "42.7") && has_text(labels, "distance") && has_text(labels, "1:23")
+        assert has_text(labels, "412") == route && has_text(labels, "climbed") == route
+        assert has_text(labels, "Indoor") != route && has_text(labels, "214") != route
+        assert frame[300 * 240 + 80] == DARK.sub
+        assert frame[300 * 240 + 82] == DARK.bg
+        assert frame[300 * 240 + 85] == DARK.good
+    }
+}

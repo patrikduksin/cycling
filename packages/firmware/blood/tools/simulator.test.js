@@ -23,7 +23,7 @@ test('pressure loss and a pause leave the climb intact until descent, a new ride
   expect(descent).toMatchObject({ gradient_tenths: -120, climb: null, last_climb: { gain_dm: 338 } })
   expect(done).toMatchObject({ phase: 'done', rides: 3 })
   expect(done.labels.map(l => l.text)).toEqual(expect.arrayContaining([
-    'Ride saved', 'TIME IN POWER ZONES', 'NP W', '--',
+    'Ride saved', 'Indoor', 'distance', 'NP', 'W', '--',
   ]))
   expect(next).toMatchObject({ phase: 'recording', page: 'main', ascent_dm: 0, climb: null, last_climb: null })
 })

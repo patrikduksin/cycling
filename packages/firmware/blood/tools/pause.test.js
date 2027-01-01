@@ -95,7 +95,7 @@ test('paused timer counts only the current pause across inspection, confirm, res
     expect(labels(takenOver)).not.toContain('for 00:19')
 
     expect(done).toMatchObject({ phase: 'done', active_ms: 5100, paused_ms: 21000, rides: 1, fault: null })
-    expect(labels(done)).toEqual(expect.arrayContaining(['Ride saved', '00:21', 'Home', 'ANY KEY OR TAP']))
+    expect(labels(done)).toEqual(expect.arrayContaining(['Ride saved', '0:00', 'h', 'time']))
     expect(labels(done)).not.toContain('DONE · ACT HOME')
     expect((await Bun.file(fit).bytes()).length).toBeGreaterThan(0)
   } finally {
@@ -131,7 +131,7 @@ test('done screen honestly reflects durable, internal, volatile RAM and full sto
       snapshots(cardTrace, '--ride', '--card', '@empty')
     for (const row of [cardDark, cardLight]) {
       expect(row).toMatchObject({ phase: 'done', medium: 'emmc', fault: null })
-      expect(labels(row)).toEqual(expect.arrayContaining(['Ride saved', '15%', 'Home', 'ANY KEY OR TAP']))
+      expect(labels(row)).toEqual(expect.arrayContaining(['Ride saved', '15%', 'km', 'climbed']))
       expect(labels(row)).not.toContain('DONE · ACT HOME')
       const titleHit = row.labels.find(h => h.text === 'Ride saved')
       const batHit = row.labels.find(h => h.text === '15%')
@@ -145,7 +145,7 @@ test('done screen honestly reflects durable, internal, volatile RAM and full sto
     const [norDark, norLight] = snapshots(baseFinish, '--ride', '--internal', '@blank')
     for (const row of [norDark, norLight]) {
       expect(row).toMatchObject({ phase: 'done', medium: 'internal', fault: null })
-      expect(labels(row)).toEqual(expect.arrayContaining(['Ride saved', 'Internal storage', '15%', 'Home', 'ANY KEY OR TAP']))
+      expect(labels(row)).toEqual(expect.arrayContaining(['Ride saved', 'Internal storage', '15%', 'km', 'climbed']))
       expect(labels(row)).not.toContain('DONE · ACT HOME')
     }
     expect(norLight.rgb565_crc32).not.toBe(norDark.rgb565_crc32)
@@ -153,7 +153,7 @@ test('done screen honestly reflects durable, internal, volatile RAM and full sto
     const [ramDark, ramLight] = snapshots(baseFinish, '--ride')
     for (const row of [ramDark, ramLight]) {
       expect(row).toMatchObject({ phase: 'done', medium: 'ram', fault: null })
-      expect(labels(row)).toEqual(expect.arrayContaining(['Sync to save', 'RAM only · unsaved', '15%', 'Home', 'ANY KEY OR TAP']))
+      expect(labels(row)).toEqual(expect.arrayContaining(['Sync to save', 'RAM only · unsaved', '15%', 'km', 'climbed']))
       expect(labels(row)).not.toContain('Ride saved')
       expect(labels(row)).not.toContain('DONE · ACT HOME')
     }
@@ -170,7 +170,7 @@ test('done screen honestly reflects durable, internal, volatile RAM and full sto
     const [fullDark, fullLight] = fullRun.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
     for (const row of [fullDark, fullLight]) {
       expect(row).toMatchObject({ phase: 'done', fault: 'MediaError.Full' })
-      expect(labels(row)).toEqual(expect.arrayContaining(['Not all saved', 'Storage full', '15%', 'Home', 'ANY KEY OR TAP']))
+      expect(labels(row)).toEqual(expect.arrayContaining(['Not all saved', 'Storage full', '15%', 'km', 'climbed']))
       expect(labels(row)).not.toContain('Ride saved')
       expect(labels(row)).not.toContain('DONE · ACT HOME')
       const titleHit = row.labels.find(h => h.text === 'Not all saved')

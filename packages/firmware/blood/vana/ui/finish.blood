@@ -19,8 +19,8 @@ pub fn Finish.prepare(move picture: Picture, metrics: vana.ride.MetricsSnapshot,
         let total: u64 = 0
         for i in 0..finish.zone_end.len() {
             total = total.saturating_add(metrics.zones.power_ms[i])
-            let (width, _) = std.u64.div_rem_wide(total.mul_wide(208), metrics.power_ms) ?? (208u64, 0)
-            finish.zone_end[i] = std.num.min(width, 208u64).to_u16()
+            let (share, _) = std.u64.div_rem_wide(total.mul_wide(1000), metrics.power_ms) ?? (1000u64, 0)
+            finish.zone_end[i] = std.num.min(share, 1000u64).to_u16()
         }
     }
     finish
@@ -32,80 +32,106 @@ pub fn paint_finish(screen: Screen, finish: Finish, y: u32, mut pixels: [u16]) n
     paint_done(screen, finish, theme, band, mut pixels)
 }
 
-priv fn finish_stat(band: Band, mut pixels: [u16], theme: Theme, x: u32, label: str,
-                    value: FmtBuf, color: u16) needs { Text } {
-    draw_text_raw(band, mut pixels, .Tag, x, 172, 76, .Center, theme.sub, label)
-    draw_fit_buf(band, mut pixels, .Digits26, .Tag, x, 191, 76, .Center, color, value)
+priv fn done_distance(mm: u64) -> FmtBuf {
+    if mm < 100_000_000 { return ride_km(mm) }
+    let b = fmt_empty()
+    push_u64(mut b, (mm / 1000 + 500) / 1000)
+    b
 }
 
-priv const DONE_TITLE_W: u32 = 128
+@derive(Copy, Eq)
+priv enum DoneSlot { Picture, First, Second, Third }
 
-priv fn paint_done(screen: Screen, finish: Finish, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
-    let (disc_col, title, sub, sub_col) = match screen.storage {
-        .Ready => (theme.good, "Ride saved", "Complete", theme.sub)
-        .Internal => (theme.good, "Ride saved", "Internal storage", theme.sub)
-        .Volatile => (theme.warn, "Sync to save", "RAM only · unsaved", theme.warn)
-        .Full => (theme.bad, "Not all saved", "Storage full", theme.bad)
-        .Fault => (theme.bad, "Not all saved", "Storage fault", theme.bad)
+priv fn done_number(band: Band, mut pixels: [u16], theme: Theme, slot: DoneSlot,
+                    value: FmtBuf, unit: str, caption: str, color: u16) needs { Text } {
+    let (x, base, width, face, suffix, gap): (u32, u32, u32, Face, Face, u32) = match slot {
+        .Picture => (14, 145, 222, .Hero, .Heading, 6)
+        .First => (10, 209, 230, .Digits34, .Label, 4)
+        .Second => (10, 258, 110, .Digits26, .Note, 4)
+        .Third => (120, 258, 110, .Digits26, .Note, 4)
     }
-    fill_disc(band, mut pixels, 104, 136, 56, disc_col)
-    if screen.storage == .Ready || screen.storage == .Internal {
-        draw_check_icon(band, mut pixels, 26, 34, theme.on_tone)
-    } else {
-        let icon_ink = if screen.storage == .Volatile && !screen.light { theme.on_fill } else { theme.on_tone }
-        draw_alert_icon(band, mut pixels, 26, 34, icon_ink)
+    // Reserve two columns for glyph spill on each run, as Rust's fit_width does.
+    let room = width - gap - measure_str(suffix, unit) - 4
+    let number = value
+    if face == .Hero && measure_str(face, buf_to_str(number)) > room { face = .Digits40 }
+    while number.len > 0 && measure_str(face, buf_to_str(number)) > room { number.len -= 1 }
+    let font = face_header(face)
+    draw_buf(band, mut pixels, face, x, base - font.top - font.cap, room, .Left, color, number)
+    let after = x + measure_str(face, buf_to_str(number)) + 2 + gap
+    let small = face_header(suffix)
+    let ink = if slot == .Picture { theme.sub } else { color }
+    draw_text_raw(band, mut pixels, suffix, after, base - small.top - small.cap, width, .Left, ink, unit)
+    draw_text_raw(band, mut pixels, .Note, x, base + 6, width, .Left, theme.sub, caption)
+}
+
+priv fn done_header(screen: Screen, indoor: bool, outcome: Option<Storage>, theme: Theme,
+                    band: Band, mut pixels: [u16]) needs { Text } {
+    let (title, sub, ink) = match outcome {
+        .None => ("Saving ride", "", theme.sub)
+        .Some(.Ready) => ("Ride saved", "", theme.sub)
+        .Some(.Internal) => ("Ride saved", "Internal storage", theme.sub)
+        .Some(.Volatile) => ("Sync to save", "RAM only · unsaved", theme.warn)
+        .Some(.Full) => ("Not all saved", "Storage full", theme.bad)
+        .Some(.Fault) => ("Not all saved", "Storage fault", theme.bad)
     }
-    draw_fit_str(band, mut pixels, .Heading, .Label, 48, 16, DONE_TITLE_W, .Left, theme.text, title)
-    if screen.storage == .Ready && screen.local is .Some(day) {
-        draw_buf(band, mut pixels, .Tag, 48, 42, 182, .Left, sub_col, fmt_date(day))
-    } else {
-        draw_text_raw(band, mut pixels, .Tag, 48, 42, 182, .Left, sub_col, sub)
+    if outcome is .Some(.Ready) | .Some(.Internal) {
+        fill_disc(band, mut pixels, 92, 132, 48, theme.good)
+        symbol("T", 16, 33, theme.on_tone, band, mut pixels)
+    }
+    draw_text_raw(band, mut pixels, .Label, 44, 16, 128, .Left, theme.text, title)
+    if !sub.is_empty() {
+        draw_text_raw(band, mut pixels, .Tag, 44, 36, 186, .Left, ink, sub)
+    } else if indoor {
+        draw_text_raw(band, mut pixels, .Note, 44, 36, 186, .Left, ink, "Indoor")
+    } else if screen.local is .Some(day) {
+        draw_buf(band, mut pixels, .Note, 44, 36, 186, .Left, ink, fmt_date(day))
     }
     draw_battery(band, mut pixels, theme, 24, screen)
+}
 
-    fill_rect(band, mut pixels, 0, 62, WIDTH, 63, theme.rule)
+priv fn paint_done(screen: Screen, finish: Finish, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    draw_done(screen, finish, .Some(screen.storage), theme, band, mut pixels)
+}
 
+priv fn draw_done(screen: Screen, finish: Finish, outcome: Option<Storage>, theme: Theme,
+                  band: Band, mut pixels: [u16]) needs { Text } {
+    let kind = finish.picture.kind()
+    if band.y < 55 { done_header(screen, kind == .Power, outcome, theme, band, mut pixels) }
     if finish.picture.is_some() {
-        finish.picture.paint(16, 68, screen.light, band.y, mut pixels)
-    } else {
-        draw_text_raw(band, mut pixels, .Tag, 10, 72, 220, .Center, theme.sub, "DISTANCE KM")
-        draw_fit_buf(band, mut pixels, .Hero, .Digits40, 10, 92, 220, .Center, theme.text, fmt_distance(screen.ride.distance_mm))
+        finish.picture.paint(16, 70, screen.light, band.y, mut pixels)
+    } else if band.y < 150 && band_end(band) > 85 {
+        done_number(band, mut pixels, theme, .Picture, done_distance(screen.ride.distance_mm), "km", "", theme.text)
     }
-    fill_rect(band, mut pixels, 0, 165, WIDTH, 166, theme.rule)
-    let climbed = if finish.climbed_m is .Some(m) { fmt_u32(m) } else { fmt_opt_u16(.None) }
-    if finish.picture.is_some() {
-        finish_stat(band, mut pixels, theme, 4, "KM", fmt_distance(screen.ride.distance_mm), theme.text)
-        finish_stat(band, mut pixels, theme, 82, "TIME", fmt_short_time(screen.ride.active_ms), theme.text)
-    } else {
-        finish_stat(band, mut pixels, theme, 4, "TIME", fmt_short_time(screen.ride.active_ms), theme.text)
-        finish_stat(band, mut pixels, theme, 82, "UP M", climbed, theme.text)
-    }
-    if finish.picture.kind() == .Route {
-        finish_stat(band, mut pixels, theme, 160, "UP M", climbed, theme.text)
-    } else {
-        finish_stat(band, mut pixels, theme, 160, "NP W", fmt_opt_u16(finish.normalized),
-                    if finish.normalized.is_some() { theme.power } else { theme.sub })
-    }
-
-    if finish.history_failed {
-        draw_text_raw(band, mut pixels, .Tag, 4, 232, 232, .Center, theme.warn, "Workout summary not saved")
-    } else if finish.zone_end[6] > 0 {
-        draw_text_raw(band, mut pixels, .Tag, 4, 225, 232, .Center, theme.sub, "TIME IN POWER ZONES")
-        let x: u32 = 16
-        for i in 0..finish.zone_end.len() {
-            let end = 16 + finish.zone_end[i].to_u32()
-            if end > x { fill_rect(band, mut pixels, x, 244, end, 253, zone_color(i.to_u8() + 1, theme, screen.light)) }
-            x = end
+    if band.y < 282 && band_end(band) > 182 {
+        let minutes = screen.ride.active_ms / 60_000
+        let time = fmt_hours_minutes((minutes / 60).to_u32(), (minutes % 60).to_u32())
+        let climbed = fmt_u32(finish.climbed_m ?? (screen.ascent_dm.saturating_add(5) / 10))
+        if kind == .None {
+            done_number(band, mut pixels, theme, .First, time, "h", "time", theme.text)
+            done_number(band, mut pixels, theme, .Second, climbed, "m", "climbed", theme.text)
+        } else {
+            let distance = done_distance(screen.ride.distance_mm)
+            done_number(band, mut pixels, theme, .First, distance, "km", "distance", theme.text)
+            done_number(band, mut pixels, theme, .Second, time, "h", "time", theme.text)
         }
-    } else {
-        draw_text_raw(band, mut pixels, .Tag, 16, 232, 44, .Left, theme.sub, "LAPS")
-        draw_buf(band, mut pixels, .Label, 65, 229, 38, .Left, theme.text, fmt_u32(screen.ride.laps))
-        draw_text_raw(band, mut pixels, .Tag, 102, 232, 61, .Left, theme.sub, "PAUSED")
-        draw_buf(band, mut pixels, .Tag, 164, 232, 60, .Right, theme.text, fmt_short_time(screen.ride.paused_ms))
+        if kind == .Route {
+            done_number(band, mut pixels, theme, .Third, climbed, "m", "climbed", theme.text)
+        } else {
+            done_number(band, mut pixels, theme, .Third, fmt_opt_u16(finish.normalized), "W", "NP", theme.power)
+        }
     }
-    fill_focused_card(band, mut pixels, 14, 262, 226, 296, 12, theme.raised, theme)
-    draw_text_raw(band, mut pixels, .Label, 14, 270, 212, .Center, theme.text, "Home")
-    if screen.sheet.is_none() {
-        draw_text_raw(band, mut pixels, .Tag, 10, 302, 220, .Center, theme.sub, "ANY KEY OR TAP")
+    if finish.history_failed {
+        draw_text_raw(band, mut pixels, .Tag, 4, if has_toast(screen) { 164 } else { 292 }, 232, .Center, theme.warn, "Workout summary not saved")
+    } else if band_end(band) > 298 && band.y < 304 {
+        let start: u32 = 0
+        for i in 0..finish.zone_end.len() {
+            let end = finish.zone_end[i].to_u32()
+            let left = 10 + 220 * start / 1000
+            let width = 220 * (end - start) / 1000
+            if width > 2 {
+                fill_rounded(band, mut pixels, left, 298, left + width - 2, 304, 2, zone_color(i.to_u8() + 1, theme, screen.light))
+            }
+            start = end
+        }
     }
 }

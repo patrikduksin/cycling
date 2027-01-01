@@ -39,7 +39,6 @@ impl verify.Model<CueHistory, CueInput> for CueModel {
     }
 }
 
-// Use the recorder's accepted marks as an independent account of what the rider should hear.
 priv fn plays_marks(h: CueHistory, skip_muted: bool) -> bool needs { Storage } fails { MediaError } {
     let app = App.empty()
     let cues = Cues.new()

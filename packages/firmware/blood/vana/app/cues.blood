@@ -114,7 +114,6 @@ pub fn Cues.observe(mut cues: Cues, app: App, mut sound: vana.sound.Player, now_
         }
     }
     if sound.playing() || (!cues.guide.waiting && !cues.guide.waiting_turn) { return }
-    // Keep an unheard direction revocable throughout the preceding note's guard.
     let status = sound.snapshot()
     if now_ms < status.until_ms || status.state == .Queued || status.state == .StopQueued { return }
     if cues.guide.take() is .Some(cue) {
@@ -123,7 +122,6 @@ pub fn Cues.observe(mut cues: Cues, app: App, mut sound: vana.sound.Player, now_
     }
 }
 
-// A course transition and a turn can both be due, e.g. joining near a corner.
 priv struct Guide {
     place: Option<Cue> = .None,
     turn: Option<Cue> = .None,

@@ -26,7 +26,6 @@ test "manual lap notice computes active time, weighted power, expiry and Confirm
         let _ = pass_ok(mut app, 0, .AutoLap(.Off))
         let _ = pass_ok(mut app, 1000, .Button(.Act))
 
-        // 10 s at 200 W, then 10 s at 300 W -> 250 W over 20 s.
         for s in 0u64..10 {
             let t = 1000 + s * 1000
             let _ = pass_ok(mut app, t, .Power(200))
@@ -47,20 +46,17 @@ test "manual lap notice computes active time, weighted power, expiry and Confirm
         let _ = pass_ok(mut app, 23000, .Tick)
         assert app.notice().is_none()
 
-        // Pause 10 s (excluded from lap time), then take a lap after 5 s active and a power-free lap 3.
         let _ = pass_ok(mut app, 24000, .Button(.Act))
         assert app.summary().phase == .Paused
         let _ = pass_ok(mut app, 34000, .Button(.Act))
         assert app.summary().phase == .Recording
         let _ = pass_ok(mut app, 36000, .Button(.Back))
-        // 21000..22999 still had fresh 300 W power before expiry at 23000.
         assert app.notice() == .Some(.Lap(.{ number: 2, time_secs: 5, avg_power: .Some(300) }))
 
         let _ = pass_ok(mut app, 40000, .Button(.Back))
         let lap3 = vana.ui.Notice.Lap(.{ number: 3, time_secs: 4, avg_power: .None })
         assert app.notice() == .Some(lap3)
 
-        // Pausing within 2 s keeps the lap notice; entering Confirm clears it permanently.
         let _ = pass_ok(mut app, 40400, .Button(.Act))
         assert app.summary().phase == .Paused
         assert app.notice() == .Some(lap3)
@@ -98,7 +94,6 @@ test "automatic distance and position laps emit finalized lap notices" {
         let _ = pass_ok(mut pos, 0, .AutoLap(.AtStart))
         let _ = pass_ok(mut pos, 0, .Speed(.Measured(.Wheel, 10000)))
         let _ = pass_ok(mut pos, 0, .Button(.Act))
-        // Start at 0010.1000N, 00000.000E; ride out for 34 s and pass through start after 60 s.
         for step in 0u64..=40 {
             let s = step * 2
             let t = s * 1000
@@ -124,12 +119,10 @@ test "active workout laps suppress lap notices while post-workout free laps show
         let _ = pass_ok(mut app, 0, .Workout(.Some(.Vo2Max)))
         let _ = pass_ok(mut app, 1000, .Button(.Act))
         let _ = pass_ok(mut app, 5000, .Power(150))
-        // Manual Back during an active workout skips the step and suppresses the lap toast.
         let _ = pass_ok(mut app, 5000, .Button(.Back))
         assert app.summary().laps == 1
         assert app.notice().is_none()
 
-        // Skip remaining steps until the workout finishes.
         let t: u64 = 9000
         while !app.training.done() {
             let _ = pass_ok(mut app, t, .Button(.Back))
@@ -159,13 +152,11 @@ test "auto-resume shows for 3 s, clears on manual pause, and preserves pause rem
         let _ = pass_ok(mut app, 1000, .Button(.Act))
         assert app.summary().phase == .Recording
 
-        // Drop below wheel stop threshold for 1 s -> AutoPaused.
         let _ = pass_ok(mut app, 2000, .Speed(.Measured(.Wheel, 0)))
         let _ = pass_ok(mut app, 3000, .Speed(.Measured(.Wheel, 0)))
         assert app.summary().phase == .AutoPaused
         assert app.notice().is_none()
 
-        // Spin up above wheel resume threshold for 1 s -> auto-resumes with AUTO RESUME.
         let _ = pass_ok(mut app, 4000, .Speed(.Measured(.Wheel, 3000)))
         let _ = pass_ok(mut app, 5000, .Speed(.Measured(.Wheel, 3000)))
         assert app.summary().phase == .Recording
@@ -175,7 +166,6 @@ test "auto-resume shows for 3 s, clears on manual pause, and preserves pause rem
         let _ = pass_ok(mut app, 8001, .Tick)
         assert app.notice().is_none()
 
-        // Manual pause clears any active AUTO RESUME and keeps the Still paused reminder path.
         let _ = pass_ok(mut app, 9000, .Speed(.Measured(.Wheel, 0)))
         let _ = pass_ok(mut app, 10000, .Speed(.Measured(.Wheel, 0)))
         assert app.summary().phase == .AutoPaused
@@ -186,7 +176,6 @@ test "auto-resume shows for 3 s, clears on manual pause, and preserves pause rem
         assert app.summary().phase == .Paused
         assert app.notice().is_none()
 
-        // Riding while manually paused raises Alert.Remind without inventing AUTO RESUME.
         let _ = pass_ok(mut app, 13000, .Speed(.Measured(.Wheel, 4000)))
         let _ = pass_ok(mut app, 15000, .Speed(.Measured(.Wheel, 4000)))
         let _ = pass_ok(mut app, 16000, .Speed(.Measured(.Wheel, 4000)))

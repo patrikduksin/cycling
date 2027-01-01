@@ -36,7 +36,6 @@ static struct {
     ble_addr_t peer;
 } request;
 
-// Only the NimBLE task accesses the handle or enters GAP and GATT.
 static uint16_t handle = BLE_HS_CONN_HANDLE_NONE;
 static bool connecting;
 
@@ -212,7 +211,6 @@ int32_t board_sensor_next(uint32_t *fields, size_t count, uint8_t *address, size
     report_t item;
     if (count != 5 || address_len != sizeof(item.address) || capacity < sizeof(item.data) || !owner || pending) return 0;
     fields[0] = owner;
-    // End and overflow cannot be buried behind a full queue.
     if (closed) {
         owner = 0;
         return CLOSED;

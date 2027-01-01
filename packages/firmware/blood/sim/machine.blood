@@ -11,7 +11,6 @@ priv struct Machine {
     phone: vana.app.PhoneSync,
 }
 
-// Bench traces use five synthetic ANT+ peers unless a settings image is supplied.
 priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
     needs { vana.preferences.Reader, AccessPoint, Peer, PhonePeer } {
     AccessPoint.reset()

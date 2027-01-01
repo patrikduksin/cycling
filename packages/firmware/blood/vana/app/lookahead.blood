@@ -1,7 +1,6 @@
 namespace vana.app
 
 priv const MAP_ARENA: u32 = 512 * 1024
-// Leave room for the kept course, the page table and both climb detectors.
 priv const MAP_RESERVE: u32 = MAP_ARENA + 128 * 1024
 
 priv layer PackSource(pack: vana.card.TerrainPack): vana.terrain.Source needs { vana.card.Blocks } {
@@ -68,8 +67,6 @@ priv fn Lookahead.step(mut map: Lookahead, fix: Option<(u64, vana.sensors.Positi
         map.last_fix = .None
         map.engine.lost()
     }
-    // A NO FIX sentence can withdraw the receiver reading before the ride
-    // loses its pose. Freeze the map only when the displayed pose expires.
     let changed = provide { PackSource(map.pack) } {
         map.status = map.engine.step()
         if map.requested is .Some(key) && !key.live && map.status != .NoPack && map.status != .OffMap {

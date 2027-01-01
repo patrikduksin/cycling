@@ -8,7 +8,6 @@ priv fn plan_bytes(mut out: [u8]) -> u64 {
     len
 }
 
-// A FILES directory with one workout and no route.
 priv layer TodayCard: vana.card.Blocks {
     fn sectors() -> u32 { 198 }
     fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {

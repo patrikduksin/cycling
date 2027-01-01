@@ -76,7 +76,6 @@ priv fn draw_ground(mut nav: Navigation, app: App, pose: vana.ride.Pose, left: u
     })
 }
 
-/// Project once per changed view. The forty display bands then read the same raster.
 @budget(max_heap_allocs: 0)
 priv fn prepare_map(mut app: App) {
     let visible = visible_map(app)

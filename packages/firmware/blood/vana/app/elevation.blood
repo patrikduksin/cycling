@@ -31,8 +31,6 @@ pub fn App.climbing(app: App) -> Option<vana.climb.Summary> { app.climbs.climbin
 pub fn App.last_climb(app: App) -> Option<vana.climb.Summary> { app.climbs.last_climb() }
 pub fn App.vam_m_h(app: App) -> Option<u32> { app.climbs.vam_m_h() }
 
-/// Grade is live outside a ride. Credit only recording time to the profile,
-/// with one smoothed altitude per odometer step and no extrapolation past 3 s.
 @budget(max_heap_allocs: 0)
 priv fn step_elevation(mut e: Elevation, app: App, next: vana.ride.Summary,
                        motion: vana.ride.Motion, mark: Option<vana.ride.Mark>) -> Option<ClimbStep> {

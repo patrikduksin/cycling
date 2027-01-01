@@ -1,6 +1,5 @@
 namespace sim
 
-// Append a blank TERRAIN volume to the RIDES and FILES fixture.
 priv fn transfer_card() -> Vec<u8> {
     let image = training_card()
     let start = image.len() / 512
@@ -19,8 +18,6 @@ priv fn transfer_card() -> Vec<u8> {
     image
 }
 
-// The Rust client sends one request at a time. END closes the session but
-// keeps the synthetic card for the next HELLO.
 priv fn transfer_test() needs { std.sys.Stdio } fails { Bad, std.sys.IoError } {
     provide { CardImage } {
         let card = transfer_card()
@@ -34,8 +31,6 @@ priv fn transfer_test() needs { std.sys.Stdio } fails { Bad, std.sys.IoError } {
             }
             for byte in input.view_of() { session.push(0, byte) }
             input.clear()
-            // A scan progresses by at least one sector per pump. A partial
-            // request still needs more input, so never wait here for a reply.
             for _ in 0..vana.card.PACK_MAX_VERIFY_SECTORS.to_u64() {
                 if !session.pending().is_empty() { break }
                 session.pump(0)

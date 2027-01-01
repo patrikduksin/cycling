@@ -21,7 +21,6 @@ struct Profile {
     samples: &'static [Sample],
 }
 
-// Seconds since subscription, measurement bytes, expected RIDE STATUS value.
 struct Sample(u64, &'static [u8], Option<u8>);
 
 const HR: Profile = Profile {
@@ -191,8 +190,6 @@ async fn check(
     limit: Duration,
     report: &mut Value,
 ) -> Result<()> {
-    // STATUS has no session ID. Hold the device lock across the inactive check,
-    // the single CONNECT and cleanup, including an uncertain CONNECT reply.
     if status(command(STATUS), profile)? != State::Inactive {
         return Err("a sensor session is already active".into());
     }
@@ -266,7 +263,6 @@ async fn wait_reading(command: &mut Command<'_>, profile: &Profile, expected: u8
 async fn disconnect(command: &mut Command<'_>, profile: &Profile) -> Result<()> {
     let mut sent = false;
     loop {
-        // Retry only status reads. A lost DISCONNECT reply can still be followed by idle.
         let Ok(reply) = command(STATUS) else {
             sleep(POLL).await;
             continue;

@@ -123,8 +123,6 @@ fn g21_and_lost_fix_through_the_mounted_pack() {
         for (field, value) in route.as_object().unwrap() {
             assert_eq!(active["map"][field], *value, "map {field} at {at} ms");
         }
-        // Background street requests read extra tiles. They must leave the
-        // foreground matcher and forecast unchanged.
         for (field, value) in terrain.as_object().unwrap() {
             if !matches!(field.as_str(), "loads" | "pinned" | "progress") {
                 assert_eq!(active["terrain"][field], *value, "{field} at {at} ms");

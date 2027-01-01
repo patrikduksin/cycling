@@ -71,7 +71,6 @@ fn rider_settings() -> (Settings, Settings) {
         ..Settings::with_values(63, 45, 12, 330).unwrap()
     };
 
-    // VANA keeps the theme type private. Get Day from its normal save path.
     let mut device = Session::device(models::C606).unwrap();
     device.sdk.set_light(true, 0);
     device.sdk.save_preferences(&mut device.shell, 3000);
@@ -209,8 +208,6 @@ fn settings_journal() {
     check_saved(&mut blood, changed, 4);
     assert!(blood.sectors == rust.sectors, "alert settings differ");
 
-    // Both generations must match. The inactive sector still contains the
-    // selected meter even though the last save has removed it.
     let trace = fs::read_to_string("../../firmware/blood/scenarios/pairing.trace").unwrap();
     let mut blood = blood_save(None, &trace);
     let mut rust = Memory::default();

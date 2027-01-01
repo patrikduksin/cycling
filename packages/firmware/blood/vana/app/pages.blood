@@ -49,7 +49,6 @@ pub fn App.training(app: App) -> vana.workout.View {
     app.training.view()
 }
 
-// The Home focus becomes the rider's choice only once Start has been persisted.
 priv fn settle_choice(mut app: App, before: vana.ride.Phase, mark: Option<vana.ride.Mark>, gesture: Gesture) {
     if gesture == .Map { app.page = .Course }
     if before == .Done && (app.page == .Climb || app.page == .Map) { app.page = .Main }
@@ -82,7 +81,6 @@ priv fn follow(mut app: App, before: vana.ride.Phase, mark: Option<vana.ride.Mar
     if !app.training.loaded() || skips_today(app) { return }
     let summary = app.summary()
     if before != .Recording { let _ = app.training.step(summary, mark) }
-    // The step can end on this very pass, between the last touch report and lift.
     if gesture is .Extend(step) && summary.phase == .Recording && app.training.stats().steps_done == step {
         let _ = app.training.extend()
     }

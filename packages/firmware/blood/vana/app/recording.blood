@@ -9,7 +9,6 @@ priv fn service(mut j: Journal, mark: Option<vana.ride.Mark>, next: vana.ride.Ri
         let result = commit(mut j, mark, next.summary(), point, splits)?
         if result != .NoRoomForSplit { return result }
     }
-    // Never spend the slots reserved for pausing and finishing on a lap.
     if mark is .Some(change) {
         let result = append(mut j, change, next.summary(), sample)?
         if result != .Recorded { return result }
@@ -28,7 +27,6 @@ priv fn train(mut app: App, mut next: vana.ride.Ride, mark: Option<vana.ride.Mar
     let _ = candidate.step(next.summary(), mark)
     let after = candidate.stats().steps_done
     let count = if mark == .Some(.Lap) { 0u64 } else { after.to_u64().saturating_sub(before.to_u64()) }
-    // The recorder keeps the oldest three pending starts and the newest.
     let splits: [vana.record.Lap; 4] = [.Step; 4]
     let saved = std.num.min(count, splits.len())
     for i in 0..saved {

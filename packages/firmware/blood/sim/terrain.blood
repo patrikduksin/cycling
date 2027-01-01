@@ -25,7 +25,6 @@ priv fn terrain_card(move image: Vec<u8>) -> Vec<u8> {
         let seal = std.hash.crc32(table[..508])
         std.bytes.store_u32_le_slice(mut table, 508, seal)
 
-        // Rust publishes Writing at generation 1, then Ready at generation 2.
         let at = (DEMO_SECTORS + i) * 512
         let header = image.slice_mut(at, at + 512)
         let _ = std.slice.copy_bytes(mut header[..12], b"CYCLING-PACK")

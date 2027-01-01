@@ -86,7 +86,6 @@ test "ConfigFlash enforces alignment, shape, range and one-way NOR programming" 
         vana.preferences.Reader.read(0, mut page)?
         assert page[0] == 0x30 && page[19] == 0x30 && page[20] == 255 && page[323] == 0x30
 
-        // Partial erase clears only the first half of the target sector.
         let seeded = Config.dump()
         seeded[4096] = 0x11
         seeded[4096 + 3000] = 0x22
@@ -109,7 +108,6 @@ test "Cut.Erase and Cut.Body preserve the committed sector across reboot" {
         assert j.open().status == .Empty
         assert j.save(.{ day: .Some(true), brightness: .Some(80) }) == .Saved
 
-        // Cut.Erase targets the new sector (4096), keeping sector 0 intact.
         Config.arm(.Erase)
         assert !Config.fired()
         assert j.save(.{ day: .Some(false) }) == .Uncertain
@@ -123,7 +121,6 @@ test "Cut.Erase and Cut.Body preserve the committed sector across reboot" {
         assert recovered.status == .Current && recovered.day && recovered.brightness == 80
         assert Config.fired()
 
-        // Cut.Body tears only the new sector body, keeping sector 0 intact.
         Config.arm(.Body)
         assert !Config.fired()
         assert after_erase.save(.{ brightness: .Some(35) }) == .Uncertain
@@ -189,11 +186,9 @@ test "Cut.Ack retains committed bytes, refuses retries and keeps fired true thro
         assert std.bytes.load_u32_le(raw, 20) == CONFIG_COMMIT_WORD
         assert std.bytes.load_u32_le(raw, 4116) == CONFIG_COMMIT_WORD
 
-        // Do not retry after lost ACK; bytes stay identical.
         assert j.save(.{ day: .Some(false), brightness: .Some(25) }) == .Uncertain
         assert Config.dump() == raw
 
-        // Fresh boot observes the committed new record and fired stays true until re-armed.
         let rebooted = vana.preferences.Journal.new()
         let loaded = rebooted.open()
         assert loaded.status == .Current && !loaded.day && loaded.brightness == 25

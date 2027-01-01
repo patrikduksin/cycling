@@ -530,7 +530,6 @@ pub fn screenshot(
     harness.open_session()?;
     let captured = (|| {
         if !vana.is_empty() || !presses.is_empty() {
-            // A press while dimmed only wakes the screen.
             harness.command("ACTIVITY", &["OK"])?;
             for (index, command) in vana.iter().enumerate() {
                 let reply = harness

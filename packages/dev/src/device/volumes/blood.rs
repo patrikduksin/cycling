@@ -103,7 +103,6 @@ fn exercise(mut link: Blood, dir: &Path) -> Result<()> {
     let (verified, _) = transfer::with(&mut link, |s| terrain_verify(s, &path, &digest))?;
     assert_eq!(verified, ready);
 
-    // Keep the original digest so only the CRC of the partial last sector can catch this.
     *pack.last_mut().unwrap() ^= 1;
     fs::write(&path, &pack).unwrap();
     let error = transfer::with(&mut link, |s| terrain_verify(s, &path, &digest)).unwrap_err();

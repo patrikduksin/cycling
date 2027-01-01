@@ -59,7 +59,6 @@ pub(crate) fn vana_commands(args: &mut Args) -> Result<Vec<String>> {
                 return Err("--vana needs one nonempty, printable event".into());
             }
             let command = format!("VANA {event}");
-            // Reserve the full decimal request ID before opening the console.
             crate::console::check_command(&command, i64::from(u32::MAX))
                 .map_err(|error| format!("--vana: {error}"))?;
             Ok(command)
@@ -431,7 +430,6 @@ mod tests {
                 words: vec!["--vana=ACT".into(), "--vana".into(), event.into()],
             })
         };
-        // CMD <10 digits> VANA <236 bytes>
         assert!(parse(&"A".repeat(236)).is_ok());
         for event in [
             "",

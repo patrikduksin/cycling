@@ -22,7 +22,6 @@ priv fn Air.emit(mut a: Air, event: vana.ble.Event, bytes: [u8] = b"") {
 priv fn Air.request(mut a: Air, generation: u32, op: vana.ble.Request) -> vana.ble.Start {
     if op is .Discover(_) {
         a = Air { generation }
-        // Each service advertisement is followed by its active scan response.
         a.emit(.Advertisement(PULSE, true, 4), [3, 3, 0x0d, 0x18])
         a.emit(.Advertisement(PULSE, true, 7), b"\x06\x09Pulse")
         a.emit(.Advertisement(SPIN, true, 4), [3, 3, 0x16, 0x18])
@@ -103,7 +102,6 @@ priv layer SensorLab: vana.ble.Radio, vana.ble.Central, Peer {
         .Some(callback)
     }
 
-    // Only the active central is simulated.
     fn scan(_duration_ms: u32) -> vana.ble.Start { .Failed }
     fn next(mut _out: [u8]) -> vana.ble.Report { .Empty }
     fn drops() -> u32 { 0 }

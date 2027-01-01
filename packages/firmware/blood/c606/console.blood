@@ -40,7 +40,6 @@ priv fn internal_status(app: vana.app.App) -> vana.console.Reply needs { vana.ap
     .{ data: "slots=${s.used} rides=${s.rides} capacity=${vana.app.Internal.capacity()} open=${s.open} invalid=${s.invalid} recovered=${s.recovered.unwrap_or(0)} issue=$issue active=${app.on_internal()}" }
 }
 
-// Preserve the bench export for a RAM fallback ride until it is lost at reboot.
 priv fn internal_export(app: vana.app.App) -> Option<vana.app.InternalStatus> {
     if app.on_card() || app.on_internal() || app.used() == 0 { app.internal() } else { .None }
 }

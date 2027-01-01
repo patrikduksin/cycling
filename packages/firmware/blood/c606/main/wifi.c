@@ -29,7 +29,6 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         const wifi_event_sta_disconnected_t *lost = data;
         const unsigned cause = 32u | ((unsigned)(lost ? lost->reason : 0) << 8);
         unsigned pending = atomic_load(&events);
-        // Flags accumulate until polled. The disconnect reason is one value.
         while (!atomic_compare_exchange_weak(&events, &pending, (pending & 0xffu) | cause)) {}
     }
     if (id == WIFI_EVENT_SCAN_DONE) {

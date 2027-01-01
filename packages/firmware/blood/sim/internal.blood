@@ -9,8 +9,6 @@ priv service Nor {
     fn fired() -> bool
 }
 
-/// This layer keeps its own NOR backing across BOOT. The resettable PSRAM
-/// layer is provided separately, nearer to the recorder.
 priv layer NorImage(present: bool): vana.app.Internal, Nor needs { vana.app.Slots, Media } {
     fn capacity() -> u32 { if present { vana.app.Slots.capacity() } else { 0 } }
     fn read(index: u32, mut slot: [u8]) fails { vana.app.MediaError } {

@@ -39,7 +39,6 @@ pub struct InternalStatus {
     pub issue: Option<MediaError> = .None,
 }
 
-// START, a sample batch, PAUSE and the terminal record.
 priv const START_SLOTS: u32 = 4
 
 @derive(Copy)
@@ -77,7 +76,6 @@ pub fn App.prepare_internal(mut app: App, writable: bool) needs { Internal } fai
     if !app.on_card() { admit(mut app.journal) }
 }
 
-// A card may fill after boot. Keep the saved ride on that card until START.
 priv fn admit(mut j: Journal) {
     if j.nor is .Pending { j.nor = .Off }
     let .Inspected(status, next) = j.nor else { return }

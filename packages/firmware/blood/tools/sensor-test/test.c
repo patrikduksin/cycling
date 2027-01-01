@@ -144,7 +144,6 @@ static void close_connect(void)
     issue(CLOSE, 0, 0);
     assert(cancelled == 1 && !next());
     emit((struct ble_gap_event){.type = BLE_GAP_EVENT_CONNECT, .connect = {0, LINK}});
-    // The Blood client retries Close until it sees Closed.
     issue(CLOSE, 0, 0);
     assert(terminated == 1);
     emit((struct ble_gap_event){.type = BLE_GAP_EVENT_DISCONNECT});

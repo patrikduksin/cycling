@@ -1,7 +1,5 @@
 namespace vana.app
 
-// Automatic saves cover only edits made on the bike. USB experiments
-// remain in memory until the host requests SETTINGS SAVE.
 priv struct Deferred {
     changed: Option<u64> = .None,
     retry: u64 = 0,

@@ -7,8 +7,6 @@ priv service TimePeer {
 @derive(Copy)
 priv enum Reply { Empty, At(u64), Stale, Rate, Denied }
 
-// Keep the peer on the wire side of the Udp effect. The app must decode
-// even a synthetic time through the same era and originate checks.
 priv layer TimeLab: vana.ntp.Udp, TimePeer {
     let origin: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
     let pending: std.cell.Cell<Reply> = std.cell.Cell.new(Reply.Empty)

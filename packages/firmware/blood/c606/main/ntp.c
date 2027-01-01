@@ -7,8 +7,6 @@
 #include "lwip/sockets.h"
 #include "lwip/tcpip.h"
 
-// Only the main task touches the socket. The TCP/IP task publishes one
-// answer under the same lock that invalidates outstanding callbacks.
 static int fd = -1;
 static struct sockaddr_in peer;
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;

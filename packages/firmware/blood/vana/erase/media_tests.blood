@@ -1,0 +1,139 @@
+namespace vana.erase
+
+priv service FlashControl {
+    fn protect()
+    fn data_mask() -> u8
+    fn erases() -> u32
+    fn refuse()
+}
+
+priv layer Internal: Data, FlashControl {
+    let mask: std.cell.Cell<u8> = std.cell.Cell.new(3u8)
+    let count: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    let locked: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let refused: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    fn slots() -> u32 { 32 }
+    fn protect() { locked.set(true) }
+    fn refuse() { refused.set(true) }
+    fn erases() -> u32 { count.get() }
+    fn data_mask() -> u8 { mask.get() }
+    fn read(index: u32, mut slot: [u8]) fails { Error } {
+        assert index < 32 && slot.len() == 256
+        std.slice.fill(mut slot, 255)
+        if mask.get() & (1u8 << (index / 16).to_u8()) != 0 && index % 16 == 15 { slot[255] = 0 }
+    }
+    fn erase(sector: u32) fails { Error } {
+        assert sector < 2
+        if locked.get() { fail .Io }
+        count.set(count.get() + 1)
+        if !refused.get() { mask.set(mask.get() & (3 ^ (1u8 << sector.to_u8()))) }
+    }
+}
+
+priv service SettingsControl { fn erased() -> u32 }
+
+priv layer Configuration: vana.preferences.Reader, vana.preferences.Writer, SettingsControl {
+    let mask: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    fn erased() -> u32 { mask.get() }
+    fn read(offset: u32, mut out: [u8]) fails { vana.preferences.Error } {
+        assert offset < 8192 && offset % 512 == 0 && out.len() == 512
+        std.slice.fill(mut out, if mask.get() & (1 << (offset / 4096)) == 0 { 0 } else { 255 })
+    }
+    fn erase(offset: u32) fails { vana.preferences.Error } {
+        assert offset == 0 || offset == 4096
+        mask.set(mask.get() | (1 << (offset / 4096)))
+    }
+    fn program(_offset: u32, _bytes: [u8]) fails { vana.preferences.Error } { fail .Write }
+}
+
+priv service IntentControl {
+    fn lock()
+    fn writes() -> u32
+}
+
+priv layer Intent: vana.intent.Reader, vana.intent.Writer, IntentControl {
+    let pages: std.cell.Cell<[[u8; 28]; 2]> = std.cell.Cell.new([[255; 28]; 2])
+    let locked: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let count: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    fn lock() { locked.set(true) }
+    fn writes() -> u32 { count.get() }
+    fn read(offset: u32, mut out: [u8]) fails { vana.intent.Error } {
+        assert offset < 8192 && offset % 512 == 0 && out.len() == 512
+        std.slice.fill(mut out, 255)
+        if offset % 4096 == 0 { let _ = std.slice.copy_bytes(mut out, pages.get()[offset.to_u64() / 4096]) }
+    }
+    fn erase(offset: u32) fails { vana.intent.Error } {
+        assert offset == 0 || offset == 4096
+        if locked.get() { fail .Write }
+        count.set(count.get() + 1)
+        let pair = pages.get()
+        pair[offset.to_u64() / 4096] = [255; 28]
+        pages.set(pair)
+    }
+    fn program(offset: u32, bytes: [u8]) fails { vana.intent.Error } {
+        if locked.get() { fail .Write }
+        count.set(count.get() + 1)
+        let pair = pages.get()
+        for i in 0..bytes.len() { pair[offset.to_u64() / 4096][offset.to_u64() % 4096 + i] &= bytes[i] }
+        pages.set(pair)
+    }
+}
+
+priv const SIZE: u32 = 7733248
+priv const START: u32 = 2048
+priv const DIRECTORY: u32 = 1025 * 2048
+priv const PACK: u32 = 1281 * 2048
+priv const STORE: u32 = 2561 * 2048
+
+priv struct Disk {
+    priv sectors: Map<u32, [u8; 512]> = Map.new<u32, [u8; 512]>(),
+    priv size: u32 = SIZE,
+    priv count: u32 = 0,
+    priv cut: u32 = 0,
+    priv writable: bool = true,
+}
+
+priv service CardControl {
+    fn small()
+    fn interrupt(at: u32)
+    fn protect()
+    fn writes() -> u32
+    fn put(at: u32, b: [u8; 512])
+}
+
+priv fn write_sector(mut disk: Disk, at: u32, bytes: [u8]) -> bool {
+    assert bytes.len() == 512 && at < disk.size && disk.writable
+    disk.count += 1
+    let cut = disk.count == disk.cut
+    let b = disk.sectors.get(at) ?? [0; 512]
+    let n: u64 = if cut { 47 } else { 512 }
+    let _ = std.slice.copy_bytes(mut b[..n], bytes[..n])
+    disk.sectors.insert(at, b)
+    !cut
+}
+
+priv layer Media: vana.card.Blocks, vana.card.Write, vana.card.Access, vana.card.TableWriter, CardControl {
+    let state: std.sync.Mutex<Disk> = std.sync.Mutex.new(Disk {})
+    fn small() { state.with({ mut d => d.size = 100 }) }
+    fn sectors() -> u32 { state.with({ mut d => d.size }) }
+    fn writable() -> bool { state.with({ mut d => d.writable }) }
+    fn protect() { state.with({ mut d => d.writable = false }) }
+    fn writes() -> u32 { state.with({ mut d => d.count }) }
+    fn interrupt(at: u32) { state.with({ mut d => d.cut = d.count + at }) }
+    fn put(at: u32, b: [u8; 512]) { state.with({ mut d => d.sectors.insert(at, b) }) }
+    fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
+        assert sector < SIZE && out.len() == 512
+        let b = state.with({ mut d => d.sectors.get(sector) ?? [0; 512] })
+        let _ = std.slice.copy_bytes(mut out, b)
+    }
+    fn replace(copy: u32, bytes: [u8]) fails { vana.card.Error } {
+        assert copy < 2 && bytes[..15] == b"CYCLING-VOLUMES"
+        if !state.with({ mut d => write_sector(mut d, copy, bytes) }) { fail .Io }
+    }
+    fn write(sector: u32, data: [u8]) fails { vana.card.Error } {
+        assert sector >= 2
+        if !state.with({ mut d => write_sector(mut d, sector, data) }) { fail .Io }
+    }
+}
+
+priv layer Device = { Internal, Configuration, Intent, Media }

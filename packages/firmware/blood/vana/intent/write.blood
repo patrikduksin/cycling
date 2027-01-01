@@ -1,0 +1,102 @@
+namespace vana.intent
+
+priv fn newer(y: u32, x: u32) -> bool { x != y && y.wrapping_sub(x) < 0x80000000 }
+
+priv fn commit(base: u32) -> Sector needs { Reader, Writer } fails { Error } {
+    Writer.program(base + 20, b"TMOC")?
+    let read = sector(base)?
+    if !read.committed { fail .Write }
+    read
+}
+
+// A cut commit can read whole once and torn on the next boot. Never run
+// a stage until the same commit word has been programmed to completion.
+priv fn recommit(base: u32, expected: Sector) -> bool needs { Reader, Writer } fails { Error } {
+    let current = sector(base)?
+    if !current.begun { return false }
+    if current.seq != expected.seq || current.crc != expected.crc || commit(base)? != expected { fail .Write }
+    true
+}
+
+priv fn pending(s: Scan) -> u8 needs { Reader, Writer } fails { Error } {
+    let due: u8 = 0
+    if s.a.status is .Pending(bits) && recommit(0, s.a)? { due |= bits }
+    if s.b.status is .Pending(bits) && recommit(4096, s.b)? { due |= bits }
+    if due == 0 { fail .Write }
+    due
+}
+
+priv fn target(s: Scan) -> Option<(u32, u32)> needs { Reader, Writer } fails { Error } {
+    if s.a.committed || s.b.committed {
+        let second = !s.a.committed || (s.b.committed && newer(s.b.seq, s.a.seq))
+        let (base, latest) = if second { (4096u32, s.b) } else { (0u32, s.a) }
+        if !recommit(base, latest)? { fail .Write }
+        let other = sector(4096 - base)?
+        let seq = if other.whole && newer(other.seq, latest.seq) { other.seq } else { latest.seq }
+        return .Some((4096 - base, seq.wrapping_add(1)))
+    }
+    if s.a.status == .Clear && s.b.status == .Clear { return .Some((0, 1)) }
+    if s.a.torn && s.b.status == .Clear { return .Some((4096, 2)) }
+    if s.b.torn && s.a.status == .Clear { return .Some((0, 2)) }
+    .None
+}
+
+priv fn save(s: Scan, bits: u8) needs { Reader, Writer } fails { Error } {
+    let .Some((base, seq)) = target(s)? else {
+        // Rust retires unrecognized intent metadata only. It never names a data wipe.
+        if bits != 0 { fail .Write }
+        Writer.erase(0)?
+        Writer.erase(4096)?
+        return
+    }
+    let body: [u8; 28] = [255; 28]
+    std.bytes.store_u32_le_slice(mut body, 0, MAGIC)
+    std.bytes.store_u32_le_slice(mut body, 4, FORMAT)
+    std.bytes.store_u32_le_slice(mut body, 8, seq)
+    std.bytes.store_u32_le_slice(mut body, 12, 2)
+    body[24] = 1
+    body[25] = bits
+    let crc = std.hash.crc32_from(std.hash.crc32(body[8..16]), body[24..26])
+    std.bytes.store_u32_le_slice(mut body, 16, crc)
+    Writer.erase(base)?
+    Writer.program(base, body)?
+    let read = commit(base)?
+    let expected: Status = if bits == 0 { .Clear } else { .Pending(bits) }
+    if read.seq != seq || read.status != expected { fail .Write }
+}
+
+/// Record explicit consent. A prior wipe may cover this request but may
+/// never be replaced with a different one while it remains pending.
+pub fn begin(bits: u8) -> u8 needs { Reader, Writer } fails { Error } {
+    if bits == 0 || bits > 0x7f { fail .Write }
+    let s = read_pair()?
+    if observed(s) is .Pending(_) {
+        let due = pending(s)?
+        if due & bits != bits { fail .Write }
+        return due
+    }
+    save(s, bits)?
+    bits
+}
+
+pub fn settle() needs { Reader, Writer } fails { Error } {
+    for _ in 0..3 {
+        let s = read_pair()?
+        if observed(s) == .Clear { return }
+        save(s, 0)?
+    }
+    if scan() != .Clear { fail .Write }
+}
+
+pub fn at_boot() -> Status needs { Reader, Writer } {
+    let .Ok(s) = try read_pair() else { return .ReadError }
+    if observed(s) == .Foreign {
+        if (try settle()).is_ok() { return .Clear }
+        s = read_pair() ?? return .ReadError
+    }
+    if observed(s) is .Pending(_) {
+        let .Ok(bits) = try pending(s) else { return .ReadError }
+        return .Pending(bits)
+    }
+    observed(s)
+}

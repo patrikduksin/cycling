@@ -52,6 +52,21 @@ pub struct FileDirectory {
     pub entries: Vec<FileEntry>,
 }
 
+priv fn decode_directory(files: Extent, base: u32, b: [u8]) -> Option<FileHeader> fails { FileError } {
+    if b[..13] != b"CYCLING-FILES" || !zero(b[13..16]) || !sealed(b) { return .None }
+    let count = std.bytes.load_u16_le(b, 18).to_u64()
+    if std.bytes.load_u16_le(b, 16) != 2 || count > FILE_CAPACITY || !zero(b[20..24])
+        || !zero(b[44..64]) || !zero(b[128..508]) { fail .Foreign }
+
+    let generation = std.bytes.load_u64_le(b, 32)
+    let dir = FileHeader {
+        files, base, generation, count,
+        id: std.bytes.load_u64_le(b, 24), cursor: std.bytes.load_u32_le(b, 40),
+    }
+    for i in 0..16 { dir.crcs[i] = std.bytes.load_u32_le(b, 64 + i * 4) }
+    .Some(dir)
+}
+
 priv fn file_header(mode: MountMode) -> FileHeader needs { Blocks } fails { FileError } {
     let table = volumes(mode) catch {
         Error.Io => fail .Io,
@@ -66,19 +81,9 @@ priv fn file_header(mode: MountMode) -> FileHeader needs { Blocks } fails { File
     for offset in [0u32, FILE_COPY_B] {
         let base = files.start + offset
         Blocks.read(base, mut b) catch { _ => fail .Io }
-        if b[..13] != b"CYCLING-FILES" || !zero(b[13..16]) || !sealed(b) { continue }
-        let count = std.bytes.load_u16_le(b, 18).to_u64()
-        if std.bytes.load_u16_le(b, 16) != 2 || count > FILE_CAPACITY || !zero(b[20..24])
-            || !zero(b[44..64]) || !zero(b[128..508]) { fail .Foreign }
-
+        let .Some(dir) = decode_directory(files, base, b)? else { continue }
         // Rust max_by_key takes B on a tie. Only headers participate in selection.
-        let generation = std.bytes.load_u64_le(b, 32)
-        if best is .Some(previous) && previous.generation > generation { continue }
-        let dir = FileHeader {
-            files, base, generation, count,
-            id: std.bytes.load_u64_le(b, 24), cursor: std.bytes.load_u32_le(b, 40),
-        }
-        for i in 0..16 { dir.crcs[i] = std.bytes.load_u32_le(b, 64 + i * 4) }
+        if best is .Some(previous) && previous.generation > dir.generation { continue }
         best = .Some(dir)
     }
     let .Some(dir) = best else { fail .Uninitialized }

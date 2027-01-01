@@ -14,22 +14,29 @@ priv struct Epoch {
     priv capacity: u32,
 }
 
+priv fn epoch_copy(rides: Extent, b: [u8]) -> Option<Epoch> fails { Error } {
+    if b[0..4] != b"SLOG" || b[4] != 1 || !sealed(b) {
+        return .None
+    }
+    let store = std.bytes.load_u64_le(b, 8)
+    let capacity = std.bytes.load_u64_le(b, 24)
+    if b[5] != 2 || std.bytes.load_u16_le(b, 6) != 28 || store == 0
+        || capacity == 0 || capacity > (rides.sectors - DATA).to_u64()
+        || b[32..42] != b"VANA-RIDES" || !zero(b[42..47]) || b[47] != 2
+        || std.bytes.load_u64_le(b, 48) != DATA.to_u64()
+        || std.bytes.load_u32_le(b, 56).to_u64() != RING { fail .Foreign }
+    let copy = Epoch { store, generation: std.bytes.load_u64_le(b, 16), capacity: capacity.to_u32() }
+    .Some(copy)
+}
+
 priv fn epoch(rides: Extent, mode: MountMode, mut b: [u8]) -> Epoch needs { Blocks } fails { Error } {
     let best: Option<Epoch> = .None
     for i in 0..2 {
         Blocks.read(rides.start + i.to_u32(), mut b)?
-        if b[0..4] != b"SLOG" || b[4] != 1 || !sealed(b) {
+        let .Some(copy) = epoch_copy(rides, b)? else {
             if mode == .Append { fail .Corrupt }
             continue
         }
-        let store = std.bytes.load_u64_le(b, 8)
-        let capacity = std.bytes.load_u64_le(b, 24)
-        if b[5] != 2 || std.bytes.load_u16_le(b, 6) != 28 || store == 0
-            || capacity == 0 || capacity > (rides.sectors - DATA).to_u64()
-            || b[32..42] != b"VANA-RIDES" || !zero(b[42..47]) || b[47] != 2
-            || std.bytes.load_u64_le(b, 48) != DATA.to_u64()
-            || std.bytes.load_u32_le(b, 56).to_u64() != RING { fail .Foreign }
-        let copy = Epoch { store, generation: std.bytes.load_u64_le(b, 16), capacity: capacity.to_u32() }
         if mode == .Append && (copy.generation == 0 || !zero(b[60..508])) { fail .Corrupt }
         if best is .Some(previous) {
             if mode == .Append && previous != copy { fail .Corrupt }

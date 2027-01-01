@@ -1,0 +1,79 @@
+namespace vana.card
+
+priv fn fresh_id(seed: u64, seen: [u64]) -> u64 fails { Error } {
+    let id = std.rand.splitmix_word(seed, 0)
+    for _ in 0..(seen.len() + 2) {
+        if id != 0 && !std.slice.any(seen, { other => other == id }) { return id }
+        id = std.rand.splitmix_word(id, 0)
+    }
+    fail .Range
+}
+
+priv fn log_id(b: [u8], kind: u8) -> u64 {
+    if b[..4] != b"SLOG" || b[4] != kind || b[5] != 2 || std.bytes.load_u16_le(b, 6) > 476
+        || !sealed(b) { return 0 }
+    std.bytes.load_u64_le(b, 8)
+}
+
+priv fn empty_checkpoint(rides: Extent, id: u64, sequence: u64, mut b: [u8])
+    needs { Blocks, Write } fails { Error } {
+    header(mut b, id, sequence, 0, 2, 400)
+    std.bytes.store_u32_le_slice(mut b, 44, 1)
+    publish(rides.start + 2 + (sequence % RING).to_u32(), mut b)?
+}
+
+@inline(never)
+priv fn wipe_rides(rides: Extent, seed: u64) needs { Blocks, Write } fails { Error } {
+    if rides.sectors <= DATA { fail .Range }
+    let b: [u8; 512] = [0; 512]
+    let seen: [u64; 11] = [0; 11]
+    let previous: u64 = 0
+    let generation: u64 = 0
+    for i in 0..2 {
+        Blocks.read(rides.start + i.to_u32(), mut b)?
+        let replica = epoch_copy(rides, b) catch {
+            Error.Foreign => {
+                clear_copy(rides.start)?
+                clear_copy(rides.start + 1)?
+                previous = 0
+                generation = 0
+                seen[0] = 0
+                break
+            },
+            e => fail e,
+        }
+        let .Some(copy) = replica else { continue }
+        seen[i] = copy.store
+        if previous == 0 || copy.generation > generation {
+            previous = copy.store
+            generation = copy.generation
+        }
+    }
+    if generation == std.u64.MAX { fail .Range }
+    generation += 1
+    let sequence: u64 = 0
+    for i in 0..RING {
+        Blocks.read(rides.start + 2 + i.to_u32(), mut b)?
+        seen[2 + i] = log_id(b, 2)
+        let index = std.bytes.load_u64_le(b, 16)
+        if previous != 0 && seen[2 + i] == previous && index % RING == i {
+            sequence = std.num.max(sequence, index)
+        }
+    }
+    Blocks.read(rides.start + DATA, mut b)?
+    seen[10] = log_id(b, 3)
+    let id = fresh_id(seed ^ previous.rotate_left(17) ^ generation, seen)?
+    // Rust publishes the next checkpoint before switching epochs, then
+    // fills the other seven ring slots with older empty checkpoints.
+    if sequence > std.u64.MAX - RING - 1 { fail .Range }
+    sequence += RING + 1
+    empty_checkpoint(rides, id, sequence, mut b)?
+    header(mut b, id, generation, (rides.sectors - DATA).to_u64(), 1, 28)
+    let _ = std.slice.copy_bytes(mut b[32..42], b"VANA-RIDES")
+    b[47] = 2
+    std.bytes.store_u64_le_slice(mut b, 48, DATA.to_u64())
+    std.bytes.store_u32_le_slice(mut b, 56, RING.to_u32())
+    publish(rides.start + 1, mut b)?
+    publish(rides.start, mut b)?
+    for i in 1..RING { empty_checkpoint(rides, id, sequence - RING + i, mut b)? }
+}

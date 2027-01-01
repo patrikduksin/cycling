@@ -164,3 +164,36 @@ pub fn Record.save(r: Record, today: Option<vana.card.FileVersion> = .None)
     writer.write(bytes) catch { e => fail .Files(e) }
     let _ = vana.card.FileWriter.commit(move writer, std.hash.crc32(bytes), today) catch { e => fail .Files(e) }
 }
+
+priv fn foreign_record(name: [u8]) -> bool needs { vana.card.Blocks } fails { vana.card.FileError } {
+    let head: [u8; 5] = [0; 5]
+    let (n, _) = vana.card.file_read(name, 0, mut head)?
+    foreign(head[..n])
+}
+
+pub fn foreign_history() -> bool needs { vana.card.Blocks } fails { vana.card.FileError } {
+    let dir = vana.card.file_directory()?
+    for entry in dir.entries {
+        let name = path_of(entry)
+        if std.bytes.starts_with(name, b"rides/") && std.bytes.ends_with(name, b".workout")
+            && foreign_record(name)? { return true }
+    }
+    false
+}
+
+/// Rust checks a batch for foreign records before deleting any in it.
+pub fn forget_internal() needs { vana.card.Blocks, vana.card.Write } fails { vana.card.FileError } {
+    for _ in 0..(vana.card.FILE_CAPACITY / 16) {
+        let dir = vana.card.file_directory()?
+        let batch: Vec<vana.card.FileEntry> = []
+        for entry in dir.entries {
+            let name = path_of(entry)
+            if !std.bytes.starts_with(name, b"rides/i") || !std.bytes.ends_with(name, b".workout") { continue }
+            if foreign_record(name)? { fail .Foreign }
+            batch.push(entry)
+            if batch.len() == 16 { break }
+        }
+        for entry in batch { vana.card.file_delete(path_of(entry))? }
+        if batch.len() < 16 { return }
+    }
+}

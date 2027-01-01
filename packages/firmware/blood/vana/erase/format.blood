@@ -1,0 +1,161 @@
+namespace vana.erase
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum State { Idle, Resuming, Running, Failed, Done }
+
+@derive(Copy, Eq, Show)
+pub enum Result { Stay, Failed, JournalEmptied, Restart }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Card { Table, Rides, Files, Traces }
+
+/// Only a recorded wipe can supply this to the volume writer.
+@derive(Copy)
+pub struct CardWipe { priv store: Card, priv resumed: bool }
+pub fn CardWipe.store(w: CardWipe) -> Card { w.store }
+pub fn CardWipe.resumed(w: CardWipe) -> bool { w.resumed }
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Stage { Record, Volume(Card), Journal(u32), Forget, Settings, Settle, Abandon }
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Phase { Idle, Resume(u8), Running(Stage, u8, bool), Failed, Done }
+
+pub struct Format {
+    priv phase: Phase,
+    priv intent: vana.intent.Status,
+}
+
+/// Only intent metadata may change at boot. Wait for the card probe before
+/// narrowing a pending wipe to the stores still reachable on this boot.
+pub fn Format.boot() -> Format needs { vana.intent.Reader, vana.intent.Writer } {
+    let intent = vana.intent.at_boot()
+    let phase: Phase = match intent {
+        .Clear => .Idle,
+        .Pending(bits) => .Resume(bits),
+        .Foreign | .ReadError => .Failed,
+    }
+    .{ phase, intent }
+}
+
+pub fn Format.state(f: Format) -> State {
+    match f.phase {
+        .Idle => .Idle,
+        .Resume(_) => .Resuming,
+        .Running(_, _, _) => .Running,
+        .Failed => .Failed,
+        .Done => .Done,
+    }
+}
+
+pub fn Format.status(f: Format) -> vana.intent.Status { f.intent }
+
+pub fn Format.scope(f: Format) -> u8 {
+    match f.phase {
+        .Resume(bits) | .Running(_, bits, _) => bits,
+        _ => 0,
+    }
+}
+
+pub fn every(card: bool) -> u8 { if card { 0x7f } else { 0x60 } }
+
+pub fn Format.resume(mut f: Format, card: bool) {
+    if f.phase is .Resume(bits) {
+        let reachable = bits & every(card)
+        f.phase = if reachable == 0 { .Running(.Settle, bits, true) }
+            else { advance(.Record, reachable, true) }
+    }
+}
+
+/// Call only for a confirmed request. No probe, mismatch or declined offer
+/// enters this path. The caller owns exclusive access through completion.
+pub fn Format.confirm(mut f: Format, bits: u8, ride_open: bool, unsynced: bool) -> bool {
+    if ride_open || unsynced || bits == 0 || bits > 0x7f { return false }
+    if f.phase != .Idle && f.phase != .Failed { return false }
+    f.phase = .Running(.Record, bits, false)
+    true
+}
+
+priv fn advance(previous: Stage, bits: u8, resumed: bool) -> Phase {
+    let stage = previous
+    while true {
+        stage = match stage {
+            .Record => .Volume(.Table),
+            .Volume(.Table) => .Volume(.Rides),
+            .Volume(.Rides) => .Volume(.Files),
+            .Volume(.Files) => .Volume(.Traces),
+            .Volume(.Traces) => .Journal(0),
+            .Journal(_) => .Forget,
+            .Forget => .Settings,
+            .Settings => .Settle,
+            .Settle => return if bits == INTERNAL { .Idle } else { .Done },
+            .Abandon => return .Failed,
+        }
+        let applies = match stage {
+            .Volume(.Table) => bits & TABLE != 0,
+            .Volume(.Rides) => bits & (TABLE | RIDES) != 0,
+            .Volume(.Files) => bits & (TABLE | FILES | RECORDS) != 0,
+            .Volume(.Traces) => bits & (TABLE | TRACES) != 0,
+            .Journal(_) => bits & INTERNAL != 0,
+            .Forget => bits & INTERNAL != 0 && bits & (TABLE | FILES | RECORDS) == 0,
+            .Settings => bits & SETTINGS != 0,
+            .Record | .Settle | .Abandon => true,
+        }
+        if applies { return .Running(stage, bits, resumed) }
+    }
+    .Failed
+}
+
+@derive(Copy)
+priv enum Outcome { Recorded(u8), More, Wrote, Refused }
+
+priv fn transition(stage: Stage, bits: u8, resumed: bool, outcome: Outcome) -> Phase {
+    match (stage, outcome) {
+        (.Record, .Recorded(scope)) => advance(stage, scope, resumed),
+        (.Journal(index), .More) => .Running(.Journal(index + 1), bits, resumed),
+        (.Record, _) | (.Abandon, _) => .Failed,
+        (_, .Wrote) => advance(stage, bits, resumed),
+        _ => .Running(.Abandon, bits, resumed),
+    }
+}
+
+/// Service one Rust FORMAT stage per pass, including at most one Data
+/// sector. Use the same frozen medium and a fresh seed for every card stage.
+pub fn Format.service(mut f: Format, card: bool, seed: u64, random: u64) -> Result
+    needs { vana.intent.Reader, vana.intent.Writer, vana.preferences.Reader, vana.preferences.Writer,
+        Data, vana.card.Access, vana.card.Blocks, vana.card.Write, vana.card.TableWriter } {
+    let .Running(stage, bits, resumed) = f.phase else { return .Stay }
+    let outcome = apply(stage, bits, resumed, card, seed, random)
+    f.phase = transition(stage, bits, resumed, outcome)
+    if outcome is .Recorded(scope) { f.intent = .Pending(scope) }
+    if f.phase == .Failed {
+        f.intent = vana.intent.scan()
+        return .Failed
+    }
+    if f.phase == .Idle || f.phase == .Done {
+        f.intent = .Clear
+        return if f.phase == .Idle { .JournalEmptied } else { .Restart }
+    }
+    .Stay
+}
+
+priv fn apply(stage: Stage, bits: u8, resumed: bool, card: bool, seed: u64, random: u64) -> Outcome
+    needs { vana.intent.Reader, vana.intent.Writer, vana.preferences.Reader, vana.preferences.Writer,
+        Data, vana.card.Access, vana.card.Blocks, vana.card.Write, vana.card.TableWriter } {
+    let wrote = match stage {
+        .Record => {
+            let .Ok(due) = try vana.intent.begin(bits) else { return .Refused }
+            return .Recorded(due)
+        },
+        .Volume(store) => card && vana.card.Access.writable()
+            && (try vana.card.wipe(CardWipe { store, resumed }, seed, random)).is_ok(),
+        .Journal(index) => {
+            let .Ok(more) = try wipe_sector(index, resumed) else { return .Refused }
+            return if more { .More } else { .Wrote }
+        },
+        .Forget => !card || (vana.card.Access.writable() && forget_internal()),
+        .Settings => (try vana.preferences.erase_settings()).is_ok(),
+        .Settle | .Abandon => (try vana.intent.settle()).is_ok(),
+    }
+    if wrote { .Wrote } else { .Refused }
+}

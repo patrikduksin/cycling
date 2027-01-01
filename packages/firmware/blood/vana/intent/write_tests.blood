@@ -1,0 +1,139 @@
+namespace vana.intent
+
+@derive(Copy, Eq)
+priv enum Fault { None, Refused, Prefix(u64), Lost, BadRead }
+
+priv struct Journal {
+    priv bytes: Vec<u8> = Vec.filled<u8>(8192, 255),
+    priv writes: u32 = 0,
+    priv at: u32 = 0,
+    priv fault: Fault = .None,
+    priv off: bool = false,
+}
+
+priv service Control {
+    fn seed(offset: u32, bytes: [u8])
+    fn interrupt(write: u32, fault: Fault)
+    fn writes() -> u32
+    fn power_on()
+}
+
+priv fn modify(mut j: Journal, offset: u32, data: [u8]) -> bool {
+    if j.off { return false }
+    j.writes += 1
+    let fault = if j.writes == j.at { j.fault } else { Fault.None }
+    if fault == .Refused { return false }
+    let size = if data.len() == 0 { 4096u64 } else { data.len() }
+    let n = if fault is .Prefix(limit) { std.num.min(limit, size) } else { size }
+    for i in 0..n {
+        let at = offset.to_u64() + i
+        if data.len() == 0 { j.bytes[at] = 255 } else { j.bytes[at] &= data[i] }
+    }
+    j.off = fault is .Prefix(_) || fault == .Lost
+    !j.off
+}
+
+priv layer Nor: Reader, Writer, Control {
+    let state: std.sync.Mutex<Journal> = std.sync.Mutex.new(Journal {})
+    fn seed(offset: u32, bytes: [u8]) {
+        state.with({ mut j =>
+            for i in 0..bytes.len() { j.bytes[offset.to_u64() + i] = bytes[i] }
+        })
+    }
+    fn interrupt(write: u32, fault: Fault) {
+        state.with({ mut j =>
+            j.at = j.writes + write
+            j.fault = fault
+        })
+    }
+    fn writes() -> u32 { state.with({ mut j => j.writes }) }
+    fn power_on() { state.with({ mut j => { j.off = false; j.fault = .None } }) }
+    fn read(offset: u32, mut out: [u8]) fails { Error } {
+        assert offset < 8192 && offset % 512 == 0 && out.len() == 512
+        let ok = state.with({ mut j =>
+            for i in 0..512 { out[i] = j.bytes[offset.to_u64() + i] }
+            if j.writes == j.at && j.fault == .BadRead { out[16] ^= 1 }
+            !j.off
+        })
+        if !ok { fail .Read }
+    }
+    fn erase(offset: u32) fails { Error } {
+        assert offset == 0 || offset == 4096
+        if !state.with({ mut j => modify(mut j, offset, b"") }) { fail .Write }
+    }
+    fn program(offset: u32, bytes: [u8]) fails { Error } {
+        assert offset < 8192
+        if bytes.len() == 4 { assert offset % 4096 == 20 && bytes == b"TMOC" }
+        else { assert offset % 4096 == 0 && bytes.len() == 28 && bytes[20] == 255 }
+        if !state.with({ mut j => modify(mut j, offset, bytes) }) { fail .Write }
+    }
+}
+
+test "explicit internal wipe and two retirements match Rust journal records" {
+    provide { Nor } {
+        assert at_boot() == .Clear && Control.writes() == 0
+        assert (try begin(0)).is_err() && (try begin(128)).is_err() && Control.writes() == 0
+        assert begin(0x20)? == 0x20 && scan() == .Pending(0x20)
+        let page: [u8; 512] = [0; 512]
+        Reader.read(0, mut page)?
+        assert page[..26] == BUSY[..] && std.slice.all(page[26..], { c => c == 255 })
+        assert (try begin(0x40)).is_err() && scan() == .Pending(0x20)
+        settle()?
+        Reader.read(4096, mut page)?
+        assert page[..26] == IDLE[..]
+        Reader.read(0, mut page)?
+        assert page[..26] == RETIRED[..]
+        let writes = Control.writes()
+        assert at_boot() == .Clear && Control.writes() == writes
+    }
+}
+
+test "a pending union requires both commits to finish before a wipe" {
+    provide { Nor } {
+        Control.seed(0, BUSY)
+        Control.seed(4096, BUSY)
+        Control.seed(4096 + 16, [0x92, 0xd2, 0x47, 0x2e])
+        Control.seed(4096 + 25, [0x40])
+        assert scan() == .Pending(0x60)
+        Control.interrupt(2, .Refused)
+        assert at_boot() == .ReadError && scan() == .Pending(0x60)
+        assert begin(0x20)? == 0x60
+        assert (try begin(0x7f)).is_err() && scan() == .Pending(0x60)
+        settle()?
+        assert at_boot() == .Clear
+    }
+}
+
+test "cuts across every NOR write leave only the requested wipe or an idle boot" {
+    for cut in 1..=11 {
+        for fault in [Fault.Prefix(0), .Prefix(1), .Prefix(3), .Prefix(12), .Prefix(25), .Lost] {
+            provide { Nor } {
+                Control.interrupt(cut.to_u32(), fault)
+                let began = (try begin(0x20)).is_ok()
+                if began { assert (try settle()).is_err() }
+                assert Control.writes() == cut.to_u32()
+                Control.power_on()
+                let found = at_boot()
+                assert found == .Clear || found == .Pending(0x20)
+                if cut > 3 && cut < 9 { assert found == .Pending(0x20) }
+                if found == .Pending(0x20) { settle()? }
+                assert scan() == .Clear && at_boot() == .Clear
+            }
+        }
+    }
+}
+
+test "a failed readback cannot authorize a stage and foreign metadata cannot authorize data loss" {
+    provide { Nor } {
+        Control.interrupt(3, .BadRead)
+        assert (try begin(0x7f)).is_err()
+        Control.power_on()
+        assert at_boot() == .Pending(0x7f)
+    }
+    provide { Nor } {
+        Control.seed(4096, b"unknown")
+        Control.interrupt(1, .Refused)
+        assert at_boot() == .Foreign
+        assert at_boot() == .Clear && scan() == .Clear
+    }
+}

@@ -166,13 +166,18 @@ priv fn commit_slot(dir: FileHeader, entries: [FileEntry], slot: u64, replacemen
         write_entries(target + 1 + i.to_u32(), b)?
     }
 
+    next.generation += 1
+    write_directory(target, next, mut b)?
+}
+
+priv fn write_directory(target: u32, dir: FileHeader, mut b: [u8]) needs { Blocks, Write } fails { FileError } {
     std.slice.fill(mut b, 0)
     let _ = std.slice.copy_bytes(mut b[..13], b"CYCLING-FILES")
     b[16] = 2
-    std.bytes.store_u16_le_slice(mut b, 18, next.count.to_u16())
+    std.bytes.store_u16_le_slice(mut b, 18, dir.count.to_u16())
     std.bytes.store_u64_le_slice(mut b, 24, dir.id)
-    std.bytes.store_u64_le_slice(mut b, 32, dir.generation + 1)
-    std.bytes.store_u32_le_slice(mut b, 40, next.cursor)
-    for i in 0..16 { std.bytes.store_u32_le_slice(mut b, 64 + i * 4, next.crcs[i]) }
+    std.bytes.store_u64_le_slice(mut b, 32, dir.generation)
+    std.bytes.store_u32_le_slice(mut b, 40, dir.cursor)
+    for i in 0..16 { std.bytes.store_u32_le_slice(mut b, 64 + i * 4, dir.crcs[i]) }
     publish(target, mut b) catch { _ => fail .Io }
 }

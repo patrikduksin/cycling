@@ -332,3 +332,18 @@ test "saving unchanged choices still supersedes a newer marginal commit" {
         assert std.bytes.load_u32_le(page, 8) == 9 && load().day
     }
 }
+
+test "FORMAT erases the older configuration first even across sequence rollover" {
+    for latest in [0u32, 4096] {
+        provide { Nor } {
+            let expected = populated()
+            Probe.seed(latest, 0, expected)
+            expected[202 + 16 + 11] = 0
+            Probe.seed(4096 - latest, 0xffffffff, expected)
+            Probe.interrupt(2, .Cancel)
+            assert (try erase_settings()).is_err() && load().day
+            erase_settings()?
+            assert load().status == .Empty
+        }
+    }
+}

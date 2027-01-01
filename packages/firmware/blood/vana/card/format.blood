@@ -1,0 +1,121 @@
+namespace vana.card
+
+/// A separate capability for the two table replicas. Ordinary Write never
+/// acquires permission to write either sector.
+pub service TableWriter {
+    fn replace(copy: u32, bytes: [u8]) fails { Error }
+}
+
+pub fn rides_formatted() -> bool needs { Blocks } fails { Error } {
+    let .Some(rides) = volumes(.Read)?.rides else { return false }
+    if rides.sectors <= DATA { fail .Foreign }
+    let b: [u8; 512] = [0; 512]
+    let best: Option<Epoch> = .None
+    for i in 0..2 {
+        Blocks.read(rides.start + i.to_u32(), mut b)?
+        let .Some(copy) = epoch_copy(rides, b)? else { continue }
+        if best is .Some(other) && other.generation == copy.generation && other != copy { fail .Corrupt }
+        best = .Some(copy)
+    }
+    best.is_some()
+}
+
+pub fn files_formatted() needs { Blocks } fails { FileError } {
+    let _ = file_header(.Read)?
+}
+
+pub fn wipe(w: vana.erase.CardWipe, seed: u64, random: u64)
+    needs { Blocks, Write, TableWriter } fails { Error } {
+    match w.store() {
+        .Table => wipe_table(w.resumed())?,
+        .Rides => {
+            let .Some(rides) = volumes(.Append)?.rides else { fail .Range }
+            wipe_rides(rides, seed)?
+        },
+        .Files => {
+            if volumes(.Append)?.files is .Some(files) { wipe_directory(files, false, seed ^ random)? }
+        },
+        .Traces => {
+            if volumes(.Append)?.store is .Some(store) { wipe_directory(store, true, seed ^ random)? }
+        },
+    }
+}
+
+priv fn replace_replica(copy: u32, bytes: [u8]) needs { TableWriter, Blocks } fails { Error } {
+    TableWriter.replace(copy, bytes)?
+    let actual: [u8; 512] = [0; 512]
+    Blocks.read(copy, mut actual)?
+    if actual[..] != bytes { fail .Io }
+}
+
+priv fn clear_copy(at: u32) needs { Blocks, Write } fails { Error } {
+    let b: [u8; 512] = [0; 512]
+    Write.write(at, b)?
+    Blocks.read(at, mut b)?
+    if !zero(b) { fail .Io }
+}
+
+priv fn add_volume(mut b: [u8], name: [u8], start: u32, size: u32) {
+    let at = 64 + b[18].to_u64() * 32
+    let _ = std.slice.copy_bytes(mut b[at..at + 8], name)
+    std.bytes.store_u64_le_slice(mut b, at + 16, start.to_u64())
+    std.bytes.store_u64_le_slice(mut b, at + 24, size.to_u64())
+    b[18] += 1
+}
+
+priv const LARGE: u32 = 2048 * (1 + 1024 + 256 + 1280)
+
+priv fn plan(size: u32, mut b: [u8]) fails { Error } {
+    if size <= 2 { fail .Range }
+    std.slice.fill(mut b, 0)
+    let _ = std.slice.copy_bytes(mut b[..15], b"CYCLING-VOLUMES")
+    b[16] = 2
+    std.bytes.store_u32_le_slice(mut b, 20, 512)
+    std.bytes.store_u64_le_slice(mut b, 24, 1)
+    std.bytes.store_u64_le_slice(mut b, 32, size.to_u64())
+    if size < LARGE {
+        add_volume(mut b, b"RIDES", 2, size - 2)
+    } else {
+        add_volume(mut b, b"RIDES", 2048, 1024 * 2048)
+        add_volume(mut b, b"FILES", 1025 * 2048, 256 * 2048)
+        add_volume(mut b, b"TERRAIN", 1281 * 2048, 1280 * 2048)
+        if size - LARGE >= 4096 { add_volume(mut b, b"STORE", LARGE, size - LARGE) }
+    }
+    let crc = std.hash.crc32(b[..508])
+    std.bytes.store_u32_le_slice(mut b, 508, crc)
+}
+
+@inline(never)
+priv fn wipe_table(resumed: bool) needs { Blocks, Write, TableWriter } fails { Error } {
+    let size = Blocks.sectors()
+    let b: [u8; 512] = [0; 512]
+    let a: [u8; 512] = [0; 512]
+    if layout()? is .Volumes(t) {
+        if t.planned != size.to_u64() || t.generation == 0 { fail .Corrupt }
+        // A cut after installing B can leave A torn. Only finish the
+        // exact default plan. Never choose between conflicting tables.
+        Blocks.read(0, mut a)?
+        Blocks.read(1, mut b)?
+        if a != b {
+            if !resumed || table(a, size.to_u64())?.is_some() { fail .Corrupt }
+            plan(size, mut a)?
+            if a != b { fail .Corrupt }
+            replace_replica(0, a)?
+        }
+        let .Some(pack) = t.terrain else { return }
+        if pack.sectors < PACK_DATA { return }
+        match try read_pack_located(pack, mut a, mut b) {
+            .Err(.Foreign) => { clear_copy(pack.start)?; clear_copy(pack.start + 1)? },
+            .Err(.Io) => fail .Io,
+            _ => {},
+        }
+        return
+    }
+    plan(size, mut b)?
+    if size >= LARGE {
+        clear_copy(1281 * 2048)?
+        clear_copy(1281 * 2048 + 1)?
+    }
+    replace_replica(1, b)?
+    replace_replica(0, b)?
+}

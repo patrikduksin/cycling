@@ -121,3 +121,14 @@ pub fn Journal.open(mut j: Journal) -> Settings needs { Reader } {
     if a is .Committed(_, _, _) || b == .Blank { return first }
     .{ status: .Foreign }
 }
+
+/// FORMAT erases the newest configuration last so an interrupted erase
+/// cannot restore stale settings.
+pub fn erase_settings() needs { Reader, Writer } fails { Error } {
+    let page: [u8; 512] = [0; 512]
+    let a = sector(0, mut page)?
+    let b = sector(4096, mut page)?
+    let last: u32 = if a is .Committed(_, _, _) && !prefer_second(a, b) { 0 } else { 4096 }
+    Writer.erase(4096 - last)?
+    Writer.erase(last)?
+}

@@ -5,10 +5,12 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
 mkdir -p "$work"/{freertos,host,nimble,services/gap,services/gatt}
-touch "$work"/{esp_timer.h,freertos/FreeRTOS.h,freertos/queue.h,host/ble_hs.h} \
+touch "$work"/{esp_bt.h,esp_timer.h,freertos/FreeRTOS.h,freertos/queue.h,freertos/semphr.h,host/ble_hs.h,nimble/nimble_port_freertos.h} \
       "$work"/{nimble/nimble_port.h,services/gap/ble_svc_gap.h,services/gatt/ble_svc_gatt.h}
 
-cc -std=c11 -g -Wall -Wextra -Werror -Wno-unused-parameter -UNDEBUG \
-    -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
-    -I"$work" -I../../c606/main test.c -o "$work/test"
-"$work/test"
+for source in test.c dual.c; do
+    cc -std=c11 -g -Wall -Wextra -Werror -Wno-unused-parameter -UNDEBUG \
+        -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+        -I"$work" -I../../c606/main "$source" -o "$work/test"
+    "$work/test"
+done

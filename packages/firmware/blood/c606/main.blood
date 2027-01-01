@@ -171,7 +171,7 @@ priv fn run_passes(mut device: Device, writable: bool) -> u32
             vana.card.Blocks, vana.card.Write, vana.card.Access, vana.preferences.Reader, vana.preferences.Writer,
             vana.ble.Radio, vana.ble.Central, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
             vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp } {
-    device.app.connect_saved(uptime_us() / 1000, mut device.wifi, mut device.ble, Board.sensors())
+    device.app.connect_saved(uptime_us() / 1000, mut device.wifi, mut device.ble, Board.sensors() || Board.dual())
     let started = false
     while true {
         let now = uptime_us() / 1000

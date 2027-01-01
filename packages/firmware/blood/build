@@ -102,9 +102,7 @@ extern const char c606_fitted[];
     return header.encode()
 
 
-def configure(out, device, csv, ride, sensors):
-    build = device["build"]
-    flash = build["flash"]
+def write_revision(out, device, ride):
     revision = subprocess.check_output(
         ["git", "describe", "--always", "--dirty", "--abbrev=12", "--match="], cwd=ROOT, text=True,
     ).strip()
@@ -115,6 +113,11 @@ def configure(out, device, csv, ride, sensors):
     constants += f'const char c606_fitted[] = {json.dumps(fitted(device))};\n'
     update(out / "revision.c", constants.encode())
     update(out / "manifest.h", manifest_header(device))
+
+
+def configure(out, device, csv, ride, sensors, options):
+    build = device["build"]
+    flash = build["flash"]
     update(out / "partitions.csv", csv.encode())
     role = "ride" if sensors else "phone"
     # External noinit excludes the retained ring from both the boot test and heap.
@@ -134,7 +137,7 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="{out}/partitions.csv"
         "-DCCACHE_ENABLE=" + ("0" if os.environ.get("CCACHE_DISABLE") == "1" else "1"),
         "-DPYTHON_DEPS_CHECKED=1", f"-DPYTHON={sys.executable}",
         f"-DSDKCONFIG={out}/sdkconfig", f"-DSDKCONFIG_DEFAULTS={out}/defaults",
-        f"-DVANA_PRODUCT={build['package']}", "-DPROJECT_VER=blood",
+        f"-DVANA_PRODUCT={build['package']}", "-DPROJECT_VER=blood", *options,
     ]
     cmake_files = (PROJECT / "CMakeLists.txt", PROJECT / "main/CMakeLists.txt")
     project = tuple(path.read_bytes() for path in cmake_files)
@@ -184,6 +187,23 @@ def build(profile, snapshot, ride, sensors):
         build_locked(out, profile, snapshot, ride, sensors)
 
 
+def ninja(out, target):
+    subprocess.run(["ninja", "-C", out, "-j", "8", target], check=True,
+                   env=dict(os.environ, CCACHE_BASEDIR=str(out)))
+
+
+def check_dual_ble(elf):
+    # A missing role acquisition call lets the linker discard controller setup and phone security.
+    symbols = subprocess.check_output([
+        "xtensa-esp32s3-elf-nm", "-j", "--defined-only", elf,
+    ], text=True).splitlines()
+    required = {"ble_hs_cfg": 2, "esp_bt_controller_init": 1,
+                "__wrap_ble_sm_sc_io_action": 1, "__wrap_ble_sm_alg_gen_dhkey": 1}
+    for name, count in required.items():
+        if symbols.count(name) != count:
+            sys.exit(f"Expected {count} definitions of {name} in {elf}, found {symbols.count(name)}")
+
+
 def build_locked(out, profile, snapshot, ride, sensors):
     started = time.monotonic()
     device = tomllib.loads(MANIFEST.read_text())
@@ -192,7 +212,17 @@ def build_locked(out, profile, snapshot, ride, sensors):
     cap, csv = layout(device)
     compile_blood(out, profile, "xtensa-" + chip)
     compiled = time.monotonic()
-    configure(out, device, csv, ride, sensors)
+    options = []
+    dual = ride and not sensors
+    if dual:
+        # Both profiles use the same IDF flags. Share only the C subbuild under the build lock.
+        host = out.parent / "sensor-host"
+        host.mkdir(exist_ok=True)
+        configure(host, device, csv, ride=True, sensors=True, options=["-DVANA_SENSOR_HOST=1"])
+        ninja(host, "libsensor.a")
+        options.append(f"-DVANA_SENSOR_ARCHIVE={host}/libsensor.a")
+    write_revision(out, device, ride)
+    configure(out, device, csv, ride, sensors, options)
     product = device["build"]["package"]
     binary = out / (product + ".bin")
     # IDF declares the stamp as Ninja's output, so a deleted image alone
@@ -201,8 +231,9 @@ def build_locked(out, profile, snapshot, ride, sensors):
         (out / ".bin_timestamp").unlink(missing_ok=True)
     if snapshot and not binary.with_suffix(".map").exists():
         binary.with_suffix(".elf").unlink(missing_ok=True)
-    subprocess.run(["ninja", "-C", out, "-j", "8", "app"], check=True,
-                   env=dict(os.environ, CCACHE_BASEDIR=str(out)))
+    ninja(out, "app")
+    if dual:
+        check_dual_ble(binary.with_suffix(".elf"))
     image = binary.read_bytes()
     if not 0x120 + 32 <= len(image) <= cap or image[0] != 0xe9:
         sys.exit(f"Invalid application image ({len(image)} bytes, cap {cap})")
@@ -230,7 +261,7 @@ def build_locked(out, profile, snapshot, ride, sensors):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", action="store_true")
-    parser.add_argument("--ride", action="store_true", help="enable boot recovery and persistent recording with phone sync")
+    parser.add_argument("--ride", action="store_true", help="enable boot recovery, recording, phone sync and public BLE sensors")
     parser.add_argument("--sensors", action="store_true", help="use public BLE sensors instead of phone sync (requires --ride)")
     parser.add_argument("--out", type=Path, help="copy the checked image, ELF and map into a new directory")
     args = parser.parse_args()

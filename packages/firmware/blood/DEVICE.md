@@ -12,7 +12,7 @@ data in ignored `.local/`. Run examples from the root in the dev shell.
 | [Build](build) flags | `INFO` | Recording and Bluetooth |
 | --- | --- | --- |
 | Default | `ble=phone mode=bench` | Start in RAM. Select eMMC explicitly. USB approves phone sync. |
-| `--ride` | `ble=phone mode=ride` | Recover and record on persistent media when available. Reconnect a remembered phone at rest, pair on the bike or run a temporary USB test. |
+| `--ride` | `ble=dual mode=ride` | Recover and record on persistent media when available. Connect a public BLE sensor or sync with a phone. |
 | `--ride --sensors` | `ble=sensors mode=ride` | Same recorder. Connect one public BLE heart rate or speed and cadence sensor. No phone sync. |
 
 All builds support passive BLE discovery. Both ride builds preload courses
@@ -304,8 +304,17 @@ and plays three notes. It leaves the lap count alone.
 ## Check radios and time
 
 Start Wi-Fi and BLE operations one at a time while awake. A connected
-strap can coexist with a station that has an address. Stop both for phone
-sync. ANT+ runs through the companion UART.
+strap can coexist with a station that has an address. ANT+ runs through
+the companion UART.
+
+The ride image shares one Bluetooth controller between two NimBLE hosts.
+The phone requires authenticated level 4 pairing. The sensor host accepts
+public measurements. They take turns. Opening Phone from the controls or
+finishing a ride with a saved phone releases the strap. The other host can
+start only after the previous host has stopped and released the controller.
+On return, the strap reconnects unless explicitly disconnected. A failed
+teardown blocks further handoffs until reboot. Use `BLE DISCONNECT` before
+a USB pairing test.
 
 `OPTION SOUNDS OFF` mutes ride chimes and the radar all-clear. During recording,
 approaching vehicles still trigger proximity tones. Once queued, an alarm
@@ -323,11 +332,11 @@ takes priority over ordinary chimes.
 | `ANT CONNECT POWER`, `ANT STATUS POWER`, `ANT DISCONNECT POWER` | Check `channel=connected`. Other profiles are `HR`, `SPEED`, `CADENCE`, `CSC` and `RADAR`. Disconnect suspends automatic reconnection for that channel. |
 | `BLE SCAN`, `BLE STATUS`, `BLE CANCEL` | Passive discovery omits names and addresses. `seen` requires one advertisement matching the saved fields. A name in a scan response can be missed. |
 | `BLE SELECT HRS 50756c7365 -`, `BLE FORGET` | Save a heart-rate strap named Pulse or clear the saved peer at Home or Done. Use HRS or CSC, followed by the name and six-byte address in hex. Either field can be `-`. Keep actual peer details private. |
-| `BLE CONNECT`, `BLE RECONNECT`, `BLE DISCONNECT` | Connect or disconnect the selected peer. The sensors image also connects automatically on boot. |
-| `BLE SENSOR CONNECT HR`, `BLE SENSOR CONNECT CSC` | Sensors image only. Use the saved selection or append the complete advertised name for this session. Active discovery matches the peer and service. |
+| `BLE CONNECT`, `BLE RECONNECT`, `BLE DISCONNECT` | Connect or disconnect the selected peer. Both ride builds connect automatically on boot. |
+| `BLE SENSOR CONNECT HR`, `BLE SENSOR CONNECT CSC` | Ride builds only. Use the saved selection or append the complete advertised name for this session. Active discovery matches the peer and service. |
 | `BLE SENSOR STATUS`, `BLE SENSOR DISCONNECT` | Wait for `sensor=connected`, then check `RIDE STATUS`. The client makes up to three attempts. Active BLE blocks injected `VANA BLE` events. |
 
-On the sensor image, `cargo dev ble-sensor hr --battery 17` serves a temporary
+On either ride image, `cargo dev ble-sensor hr --battery 17` serves a temporary
 heart-rate peripheral with a readable Battery Level. The check confirms the
 level via `BLE SENSOR STATUS`, verifies two heart rates and disconnects.
 Use `csc` for cadence, or omit `--battery` to test a sensor without the
@@ -408,7 +417,7 @@ update and framed L2CAP traffic cross Bluetooth. The tool removes the
 temporary pairing on exit. The USB session uses a fresh identity, leaves
 the rider's saved phone alone and cannot forget it.
 
-On the `--ride` phone image, a paired peer can change plans while the bike
+On the `--ride` image, a paired peer can change plans while the bike
 is at Home with a writable card. To inspect both plans on the bench, run
 
 ```sh

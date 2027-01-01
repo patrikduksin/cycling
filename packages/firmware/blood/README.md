@@ -316,9 +316,11 @@ when CPUs 0 through 3 are available.
 
 In a new shell at the repository root, choose the firmware role.
 The default bench build starts in RAM. Both ride builds enable persistent
-recording and ANT+ reconnect. `--ride` uses BLE for phone sync.
-`--ride --sensors` selects the BLE central for public sensors and disables
-phone sync. Only the firmware builder accepts `--sensors`.
+recording and ANT+ reconnect. `--ride` switches between authenticated
+phone sync and a public BLE sensor. The pinned SDK uses a host-wide
+security level, so the two roles cannot run at once. `--ride --sensors`
+builds the sensor host alone for comparison. Only the firmware builder
+accepts `--sensors`.
 
 ```sh
 nix develop .#blood-s3

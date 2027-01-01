@@ -4,6 +4,9 @@
 #include "sensor.h"
 
 #define CONFIG_BT_NIMBLE_MAX_CONNECTIONS 1
+#define CONFIG_BT_NIMBLE_ROLE_CENTRAL 1
+#define CONFIG_BT_NIMBLE_STATIC_TO_DYNAMIC 1
+#define VANA_SENSOR_HOST 1
 
 enum { pdTRUE = 1 };
 typedef struct {
@@ -43,7 +46,13 @@ static struct ble_npl_event *queued;
 static void *nimble_port_get_dflt_eventq(void) { return NULL; }
 static void ble_npl_event_init(struct ble_npl_event *e, void (*fn)(struct ble_npl_event *), void *arg)
 {
+    assert(!e->fn);
     e->fn = fn;
+}
+static void ble_npl_event_deinit(struct ble_npl_event *e)
+{
+    assert(!queued && e->fn);
+    e->fn = NULL;
 }
 static void ble_npl_eventq_put(void *q, struct ble_npl_event *e)
 {
@@ -80,8 +89,18 @@ typedef int gap_fn(struct ble_gap_event *, void *);
 typedef struct { gap_fn *fn; void *arg; } listener_t;
 static listener_t listener;
 static const ble_addr_t target = {BLE_ADDR_RANDOM, {1, 2, 3, 4, 5, 0xc6}};
-static int ready, scanning, connect_rc, cancelled, terminated;
-int32_t ble_ready(void) { return ready; }
+static int scanning, connect_rc, cancelled, terminated;
+enum { ESP_OK = 0 };
+static bool enabled, acl, initiating, extra_event;
+static struct { void (*sync_cb)(void); void (*reset_cb)(int); } ble_hs_cfg;
+static int esp_nimble_init(void) { assert(!enabled); enabled = true; return ESP_OK; }
+static void nimble_port_run(void) {}
+static int nimble_port_stop(void) { assert(enabled); enabled = false; return 0; }
+static int esp_nimble_deinit(void) { assert(!enabled && !queued); return ESP_OK; }
+static bool ble_hs_is_enabled(void) { return enabled; }
+static bool ble_npl_eventq_is_empty(void *q) { return !queued && !extra_event; }
+static int ble_gap_conn_active(void) { return initiating; }
+uint16_t ble_hs_atomic_first_conn_handle(void) { return acl ? LINK : BLE_HS_CONN_HANDLE_NONE; }
 static int ble_gap_disc_active(void) { return scanning; }
 static int ble_gap_disc_cancel(void)
 {

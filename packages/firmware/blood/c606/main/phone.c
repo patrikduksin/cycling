@@ -421,9 +421,7 @@ static void transmit(struct ble_npl_event *event)
     if (rc && !stalled) phone_reset();
 }
 
-// Private IDF 5.5.6 APIs. CONNECT may still be deferred for a live ACL.
-// The SC keypair is otherwise cached across pairings, even after store clear.
-uint16_t ble_hs_atomic_first_conn_handle(void);
+// IDF 5.5.6 caches the SC keypair across pairings, even after store clear.
 void ble_sm_sc_init(void);
 
 // Runs on the host after adv_stop and all previously queued TX and callbacks.
@@ -452,6 +450,23 @@ static void drain(struct ble_npl_event *event)
 }
 
 void ble_store_config_init(void);
+
+#if VANA_DUAL_BLE
+int phone_idle_status(void)
+{
+    int p = phase;
+    if (p == BLOCKED) return -1;
+    if (p == WAIT_LINK && ble_hs_atomic_first_conn_handle() == BLE_HS_CONN_HANDLE_NONE) resume_drain();
+    return p != OFF || ble_gap_adv_active() || ble_gap_disc_active() ||
+           ble_hs_atomic_first_conn_handle() != BLE_HS_CONN_HANDLE_NONE;
+}
+
+void phone_deconfigure(void)
+{
+    ble_npl_event_deinit(&pump);
+    ble_npl_event_deinit(&barrier);
+}
+#endif
 
 int phone_configure(void)
 {
@@ -535,6 +550,9 @@ int32_t board_phone_start(uint32_t value, uint64_t pair_by, uint64_t close_at, u
 int32_t board_phone_next(uint8_t *out, size_t cap, uint16_t *mtu, uint16_t *mps)
 {
     if ((cap && (!out || cap < FRAME)) || !mtu || !mps) return -1;
+#if VANA_DUAL_BLE
+    if (phase == OFF) return 0;
+#endif
     if (advance(OPENED, STREAM)) {
         *mtu = peer_mtu;
         *mps = peer_mps;

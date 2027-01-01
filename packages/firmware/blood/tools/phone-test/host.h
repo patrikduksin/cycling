@@ -340,6 +340,12 @@ static void ble_npl_event_init(struct ble_npl_event *e, void (*fn)(struct ble_np
     e->fn = fn;
 }
 
+static void ble_npl_event_deinit(struct ble_npl_event *e)
+{
+    assert(!pending_count && e->fn);
+    e->fn = NULL;
+}
+
 static void ble_npl_eventq_put(void *queue, struct ble_npl_event *e)
 {
     for (size_t i = 0; i < pending_count; i++) if (pending[i] == e) return;

@@ -7,6 +7,7 @@ priv extern service Board {
     fn slot() -> u32 = "board_slot"
     fn ride() -> bool = "board_ride"
     fn sensors() -> bool = "board_ble_sensors"
+    fn dual() -> bool = "board_ble_dual"
     fn revision(mut out: [u8]) -> u32 = "board_revision"
     fn fitted(mut out: [u8]) -> u32 = "board_fitted"
     fn product(mut name: [u8], mut fit_id: u16) -> u32 = "board_product"
@@ -110,6 +111,7 @@ priv layer Panel: vana.panel.Bus needs { Board } {
 }
 
 priv extern service Ble {
+    fn acquire(sensor: bool) -> i32 = "board_ble_acquire"
     fn request(generation: u32, op: u32, a: u32, b: u32, address: [u8]) -> i32 = "board_sensor_request"
     fn receive(mut fields: [u32], mut address: [u8], mut bytes: [u8]) -> i32 = "board_sensor_next"
     fn scan(duration_ms: u32) -> i32 = "board_ble_scan"
@@ -120,6 +122,7 @@ priv extern service Ble {
 
 priv layer Observer: vana.ble.Radio needs { Ble } {
     fn scan(duration_ms: u32) -> vana.ble.Start {
+        match Ble.acquire(false) { 0 => {}, 1 => return .Pending, _ => return .Failed }
         match Ble.scan(duration_ms) { 0 => .Started, 1 => .Pending, _ => .Failed }
     }
     fn next(mut out: [u8]) -> vana.ble.Report {

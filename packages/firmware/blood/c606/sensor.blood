@@ -9,7 +9,7 @@ priv fn ble_command(mut device: Device, text: str, now: u64) -> vana.console.Rep
         if device.last_save == .Some(.Saved) { device.settings_from = .Current }
         return reply
     }
-    if (text.starts_with("BLE SENSOR ") || text == "BLE CONNECT" || text == "BLE RECONNECT") && !Board.sensors() {
+    if (text.starts_with("BLE SENSOR ") || text == "BLE CONNECT" || text == "BLE RECONNECT") && !Board.sensors() && !Board.dual() {
         return .{ status: "UNAVAILABLE", data: "use --ride --sensors" }
     }
     if !device.app.radio_ready(text, sharing(device), device.wifi, device.ble) {
@@ -20,6 +20,9 @@ priv fn ble_command(mut device: Device, text: str, now: u64) -> vana.console.Rep
 
 priv layer Central: vana.ble.Central needs { Ble } {
     fn request(generation: u32, op: vana.ble.Request) -> vana.ble.Start {
+        if op is .Discover(_) | .Connect(_, _) {
+            match Ble.acquire(true) { 0 => {}, 1 => return .Pending, _ => return .Failed }
+        }
         let rc = match op {
             .Discover(ms) => Ble.request(generation, 1, ms, 0, b""),
             .Connect(address, random) => Ble.request(generation, 2, if random { 1 } else { 0 }, 0, address),

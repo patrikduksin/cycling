@@ -2,6 +2,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "host.h"
+#define VANA_DUAL_BLE 1
 #include "phone.c"
 
 static uint8_t pattern[256], out[256];
@@ -630,6 +631,7 @@ static void deferred_acl(bool failed)
     assert(start() == 1);
     pump_host();
     assert(terminating && start() == 1 && !advertising);
+    assert(phone_idle_status() == 1);
     if (failed) {
         // NimBLE reports failure before deleting this ACL, without DISCONNECT.
         on_gap(&(struct ble_gap_event){
@@ -658,6 +660,25 @@ static void clear_failed(void)
     assert(start() == -2 && !advertising);
     board_phone_stop();
     assert(start() == -2 && !advertising);
+    assert(phone_idle_status() == -1);
+}
+
+static void release_host(void)
+{
+    pair();
+    board_phone_stop();
+    assert(phone_idle_status() == 1 && stored_keys);
+    pump_host();
+    assert(phone_idle_status() == 1 && terminating);
+    drop();
+    assert(phone_idle_status() == 1);
+    pump_host();
+    assert(!phone_idle_status() && !stored_keys && !cached_keypair);
+    phone_deconfigure();
+    on_coc = NULL; // esp_nimble_deinit releases the CoC server.
+    assert(!poll_app());
+    board_phone_stop();
+    advertise();
 }
 
 static void restart_advertising(void)
@@ -911,6 +932,7 @@ int main(void)
     RUN(deferred_acl(false));
     RUN(deferred_acl(true));
     RUN(clear_failed());
+    RUN(release_host());
     RUN(restart_advertising());
     printf("phone: %d host cases passed (ASan + UBSan)\n", passed);
 }

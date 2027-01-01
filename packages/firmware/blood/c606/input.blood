@@ -51,7 +51,7 @@ priv fn pump_companion(mut device: Device, now: u64)
     let power = link[0].power_status()
     let released = power.ready || power.state == .Initializing || device.trace_quiet
     device.app.service_power(mut link[0], mut device.wifi, mut device.ble, mut device.phone, at, .{
-        central: Board.sensors(), drained: drained && released && !device.transfer.active() && !device.trace.saving(),
+        central: Board.sensors() || Board.dual(), drained: drained && released && !device.transfer.active() && !device.trace.saving(),
         dark: device.backlight == 0, panel_ok: device.panel == 0,
     })
     if !drained && !link[0].gnss_status().active() { return }

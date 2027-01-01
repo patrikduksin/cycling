@@ -231,6 +231,15 @@ int sensor_configure(void)
     return reports && replies ? 0 : -1;
 }
 
+#if VANA_SENSOR_HOST
+void sensor_deconfigure(void)
+{
+    ble_npl_event_deinit(&work);
+    xQueueReset(reports);
+    xQueueReset(replies);
+}
+#endif
+
 int32_t board_sensor_request(uint32_t generation, uint32_t op, uint32_t a, uint32_t b,
                              const uint8_t *peer, size_t length)
 {

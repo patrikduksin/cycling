@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include "host.h"
 #include "sensor.c"
+#include "sensor_host.c"
 
 static uint32_t generation, fields[5];
 static uint8_t address[6], data[60];
@@ -257,12 +258,40 @@ static void reset_during_close(void)
     expect_end();
 }
 
+static void release_host(void)
+{
+    issue(DISCOVER, 5000, 0);
+    assert(vana_sensor_busy());
+    issue(CLOSE, 0, 0);
+    assert(vana_sensor_busy());
+    expect_end();
+    initiating = true;
+    assert(vana_sensor_busy());
+    initiating = false;
+    acl = true;
+    assert(vana_sensor_busy());
+    acl = false;
+    assert(!vana_sensor_busy() && !vana_sensor_stop());
+    assert(board_sensor_request(1, DISCOVER, 5000, 0, NULL, 0) == -1);
+    extra_event = true;
+    assert(vana_sensor_deinit() == -1);
+    extra_event = false;
+    assert(!vana_sensor_deinit() && !next());
+    assert(board_sensor_request(1, DISCOVER, 5000, 0, NULL, 0) == -1);
+    assert(!vana_sensor_init());
+    ble_hs_cfg.sync_cb();
+    assert(!vana_sensor_ready());
+    ble_hs_cfg.reset_cb(1);
+    ble_hs_cfg.sync_cb();
+    assert(vana_sensor_ready() == -1 && vana_sensor_stop() == -1);
+}
+
 int main(void)
 {
-    assert(sensor_configure() == 0);
-    ready = 1;
+    assert(!next() && board_sensor_request(1, DISCOVER, 5000, 0, NULL, 0) == -1);
+    assert(!vana_sensor_init());
     assert(board_sensor_request(1, DISCOVER, 5000, 0, NULL, 0) == 1);
-    ready = 0;
+    ble_hs_cfg.sync_cb();
     scanning = 1;
     assert(board_sensor_request(1, DISCOVER, 5000, 0, NULL, 0) == -1);
     scanning = 0;
@@ -273,5 +302,6 @@ int main(void)
     close_connect();
     failure_paths();
     reset_during_close();
+    release_host();
     puts("C606 sensor callbacks passed");
 }

@@ -24,7 +24,7 @@ priv fn info() -> str needs { Board } {
     let rev = if n > 0 && n <= bytes.len() {
         std.text.from_utf8_slice(bytes[0..n]) ?? "invalid"
     } else { "unknown" }
-    let role = if Board.sensors() { "sensors" } else { "phone" }
+    let role = if Board.dual() { "dual" } else if Board.sensors() { "sensors" } else { "phone" }
     let mode = if Board.ride() { "ride" } else { "bench" }
     "slot=$slot commit=$rev runtime=blood ble=$role mode=$mode"
 }

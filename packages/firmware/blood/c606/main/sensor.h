@@ -10,5 +10,6 @@ int32_t board_sensor_request(uint32_t generation, uint32_t op, uint32_t a, uint3
 int32_t board_sensor_next(uint32_t *fields, size_t count, uint8_t *address, size_t address_len,
                           uint8_t *data, size_t capacity);
 int sensor_configure(void);
+void sensor_deconfigure(void);
 int sensor_active(void);
 void sensor_reset(void);

@@ -1,0 +1,93 @@
+// Use the FILES fault injector to exercise the phone API across remounts.
+namespace vana.card
+
+priv fn upload(name: str, seconds: u16 = 31) -> Vec<u8> {
+    let plan = vana.workout.Plan {
+        name: vana.workout.Name.from_str(name), step_count: 2, block_count: 1,
+    }
+    plan.steps[0].length = .Time(seconds)
+    plan.blocks[0] = .{ len: 2, count: 2 }
+    let bytes = Vec.filled<u8>(vana.workout.ENCODED_MAX, 0)
+    let assert .Some(n) = vana.workout.encode(plan, mut bytes.items.slice_mut(0, vana.workout.ENCODED_MAX))
+    bytes.slice(0, n)
+}
+
+test "phone reports played steps, rounded minutes and escaped names from the single workout slot" {
+    provide { FileMedia(.{ second: 3 }) } {
+        let empty = (200u16, r#"{"store":"ok","workout":null}"#)
+        assert vana.phone.read_workout() == empty
+        let first = upload("A \"B\" \\ C")
+        let reply = (200u16, r#"{"store":"ok","workout":{"name":"A \"B\" \\ C","minutes":2,"steps":4}}"#)
+        assert vana.phone.put_workout(first) == reply
+        assert vana.phone.read_workout() == reply
+        let assert .Ok(.Some(saved)) = try read_kept("workouts/today.vw", vana.workout.ENCODED_MAX.to_u32())
+        assert saved == first
+        assert vana.phone.put_workout(upload("Z", 30)) ==
+            (200, r#"{"store":"ok","workout":{"name":"Z","minutes":1,"steps":4}}"#)
+        assert vana.phone.delete_workout() == (204, "")
+        assert vana.phone.read_workout() == empty
+        assert vana.phone.delete_workout() == (404, r#"{"error":"workout"}"#)
+    }
+}
+
+test "phone rejects damaged, foreign, invalid and unnamed uploads before writing any sector" {
+    provide { FileMedia(.{ second: 3 }) } {
+        let old = vana.phone.put_workout(upload("KEEP"))
+        let before = Probe.writes()
+        assert vana.phone.put_workout(b"") == (400, r#"{"error":"empty"}"#)
+        assert vana.phone.put_workout(Vec.filled<u8>(vana.workout.ENCODED_MAX + 1, 0)) ==
+            (413, r#"{"error":"too_large"}"#)
+        let damaged = (422u16, r#"{"error":"damaged","detail":"the file is cut short or damaged"}"#)
+        let invalid = (422u16, r#"{"error":"invalid","detail":"the workout is not one VANA can ride"}"#)
+        let format = (422u16, r#"{"error":"format","detail":"not a VANA workout file"}"#)
+        assert vana.phone.put_workout(b"VW") == damaged
+        assert vana.phone.put_workout(b"NOT A WORKOUT") == format
+        let bytes = upload("OTHER")
+        bytes[5] ^= 1
+        assert vana.phone.put_workout(bytes) == damaged
+        bytes[2] += 1
+        assert vana.phone.put_workout(bytes) == format
+        assert vana.phone.put_workout(upload("   ")) == invalid
+        assert vana.phone.put_workout(upload("INVALID", 0)) == invalid
+        assert Probe.writes() == before && vana.phone.read_workout() == old
+    }
+}
+
+test "phone distinguishes the FILES checksum, workout decode, oversized file and absent storage" {
+    provide { FileMedia(.{}) } {
+        assert vana.phone.read_workout() == (200, r#"{"store":"decode","workout":null}"#)
+        assert vana.phone.put_workout(upload("FULL")) == (507, r#"{"error":"nospace"}"#)
+        assert Probe.writes() == 0
+        Probe.damage(2)
+        Probe.damage(34)
+        assert vana.phone.read_workout() == (200, r#"{"store":"unformatted","workout":null}"#)
+        let unavailable = (503u16, r#"{"error":"unavailable","detail":"no formatted memory card to keep a workout on"}"#)
+        assert vana.phone.put_workout(upload("A")) == unavailable
+        Probe.damage(0)
+        Probe.damage(1)
+        assert vana.phone.read_workout() == (200, r#"{"store":"no-volume","workout":null}"#)
+        assert vana.phone.put_workout(upload("A")) == unavailable
+        assert vana.phone.delete_workout() == (503, r#"{"error":"storage"}"#)
+        assert Probe.writes() == 0
+    }
+    provide { Files(.{ flip: 99 }) } {
+        assert vana.phone.read_workout() == (200, r#"{"store":"files","workout":null}"#)
+    }
+    provide { FileMedia(.{ second: 3 }) } {
+        let assert .Ok(_) = try put_file(b"workouts/today.vw", Vec.filled<u8>(vana.workout.ENCODED_MAX + 1, 0))
+        assert vana.phone.read_workout() == (200, r#"{"store":"too-large","workout":null}"#)
+    }
+}
+
+test "a torn replacement preserves today's plan and a lost commit reply can leave the new one" {
+    provide { FileMedia(.{ second: 3 }) } {
+        let old = vana.phone.put_workout(upload("OLD"))
+        let storage = (503u16, r#"{"error":"storage"}"#)
+        Probe.interrupt(2, .Torn)
+        assert vana.phone.put_workout(upload("TORN")) == storage
+        assert vana.phone.read_workout() == old
+        Probe.interrupt(2, .LostReply)
+        assert vana.phone.put_workout(upload("NEW")) == storage
+        assert vana.phone.read_workout() == (200, r#"{"store":"ok","workout":{"name":"NEW","minutes":2,"steps":4}}"#)
+    }
+}

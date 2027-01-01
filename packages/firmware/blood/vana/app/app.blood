@@ -234,9 +234,9 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
                 phone_button(mut app.phone, now, pressed)
             } else if app.menu.view.is_some() {
                 sensor_button(mut app.menu, pressed, now)
-            } else if app.summary().phase == .Home && app.page == .Detail && (pressed == .Act || pressed == .Back) {
+            } else if app.summary().phase == .Home && app.page == .Detail && pressed == .Act {
                 app.page = .Main
-                app.controls.sensor_request = pressed == .Act
+                app.controls.sensor_request = true
             } else if pressed == .Back && at_home(app) && app.can_sleep() {
                 app.rest.mode = .Confirm(now)
             } else {

@@ -38,12 +38,15 @@ test "power control refuses held input, recording, pause and confirmation" {
     }
 }
 
-test "a rejected start keeps the storage fault visible at Home" {
+test "a rejected start keeps the storage fault visible and allows power off at Home" {
     provide { Ram(1), Storage.Ram } {
         let app = App.empty()
         let _ = app.pass(0, .Button(.Act)) catch { MediaError.Full => .None, _ => ? }
         assert app.error() == .Some(.Full) && app.summary().phase == .Home
-        assert !app.can_sleep()
+        assert app.can_sleep()
+        let _ = app.pass(300, .Button(.Back))?
+        assert app.power_prompt() == .Some(.Confirm)
+        assert app.error() == .Some(.Full)
         assert app.standby() == .Awake
     }
 }

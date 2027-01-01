@@ -43,7 +43,7 @@ pub fn App.standby(app: App) -> Standby {
 }
 
 pub fn App.can_sleep(app: App) -> bool {
-    app.summary().phase == .Home && app.error().is_none() && !app.journal.blocked() && !app.format_locked()
+    app.summary().phase == .Home && !app.format_locked()
         && !app.controls.touch.held() && app.phone.view.is_none() && !app.losing_rides()
 }
 
@@ -88,7 +88,7 @@ pub fn App.power_prompt(app: App) -> Option<vana.ui.PowerPrompt> {
 }
 
 priv fn at_home(app: App) -> bool {
-    app.summary().phase == .Home && app.page == .Main && !app.sheet_open()
+    app.summary().phase == .Home && app.page is .Main | .Detail && !app.sheet_open()
         && app.menu.view.is_none() && !app.controls.sensor_request && app.phone.view.is_none()
 }
 
@@ -119,7 +119,7 @@ priv fn sensing(mut app: App, link: vana.companion.Link, now: u64) -> bool {
 
 priv fn next_rest(mut app: App, link: vana.companion.Link, now: u64, busy: bool) -> RestMode {
     if app.rest.mode is .Charging(_, _) | .Submitted(_) { return app.rest.mode }
-    if busy || app.rest.locked || !at_home(app) || app.error().is_some() || app.journal.blocked()
+    if busy || app.rest.locked || !at_home(app)
         || app.intent() != .Clear || (app.internal() is .Some(status) && status.open) {
         app.rest.quiet_since = .None
         return .Awake

@@ -268,3 +268,39 @@ test('charging wake consumes the whole gesture and waits for a quiet UART window
     expect(ready).toMatchObject({ standby: 'Awake', phase: 'home', slots: 0 })
   }
 })
+test('a sealed full ride allows manual and idle power off from either Home focus', () => {
+  const [end, prompt, focused, warning, farewell] = snapshots(`0 POWER_STATUS 1
+0 ACT
+330000 SHOW
+330100 ACT
+330200 BACK
+330200 SHOW
+330300 BACK
+330400 MOVE
+330500 BACK
+330500 SHOW
+330600 BACK
+1201000 SHOW
+1230700 SHOW
+`, '--ride', '--card', '@empty')
+  expect(end).toMatchObject({ phase: 'done', fault: 'MediaError.Full', unsaved: 0 })
+  expect(prompt.page).toBe('main')
+  expect(focused.page).toBe('detail')
+  for (const row of [prompt, focused]) expect(labels(row)).toContain('TURN OFF')
+  expect(labels(warning)).toContain('TURNING OFF IN')
+  expect(labels(farewell)).toContain('TURNING OFF')
+})
+
+test('an uncertain start needs recovery, but cannot trap the rider at Home', () => {
+  const [error, ask, off] = snapshots(`0 FAIL INTERNAL ACK
+0 ACT
+50 SHOW
+200 BACK
+250 SHOW
+300 ACT
+450 SHOW
+`, '--ride', '--internal', '@blank')
+  expect(error).toMatchObject({ phase: 'home', fault: 'MediaError.Write' })
+  expect(labels(ask)).toContain('TURN OFF')
+  expect(labels(off)).toContain('TURNING OFF')
+})

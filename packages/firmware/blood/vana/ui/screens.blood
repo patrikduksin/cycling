@@ -252,7 +252,7 @@ priv fn paint_home(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) 
     draw_text_raw(band, mut pixels, .Heading, 76, 244, 100, .Left, theme.text, "Ride")
     if !screen.home_detail { draw_text_raw(band, mut pixels, .Tag, 174, 249, 44, .Right, theme.sub, "ACT") }
     if screen.sheet.is_some() { return }
-    let hint = if screen.home_detail { "ACT SENSORS · BACK RIDE" } else { "ACT START · MOVE SENSORS" }
+    let hint = if screen.home_detail { "ACT SENSORS · MOVE RIDE" } else { "ACT START · MOVE SENSORS" }
     draw_text_raw(band, mut pixels, .Tag, 10, 300, 220, .Center, theme.sub, hint)
 }
 

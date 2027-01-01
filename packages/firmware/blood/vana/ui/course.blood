@@ -147,8 +147,13 @@ pub fn paint_course(screen: Screen, route: vana.course.View, y: u32, mut pixels:
     if y < 27 {
         let dot = if screen.inspecting { theme.warn } else if screen.ride.phase == .Recording { theme.bad } else { theme.off }
         fill_disc(band, mut pixels, 56, 52, 16, dot)
-        draw_text_raw(band, mut pixels, .Tag, 24, 6, 72, .Left, theme.sub, "COURSE")
-        draw_buf(band, mut pixels, .Label, 96, 4, 98, .Left, theme.text, fmt_elapsed(screen.ride.active_ms))
+        if screen.pages.count == 0 {
+            draw_text_raw(band, mut pixels, .Tag, 24, 6, 72, .Left, theme.sub, "COURSE")
+            draw_buf(band, mut pixels, .Label, 96, 4, 98, .Left, theme.text, fmt_elapsed(screen.ride.active_ms))
+        } else {
+            draw_buf(band, mut pixels, .Label, 24, 4, 90, .Left, theme.text, fmt_elapsed(screen.ride.active_ms))
+            draw_pages(screen, theme, band, mut pixels, "COURSE")
+        }
         draw_battery(band, mut pixels, theme, 13, screen)
         fill_rect(band, mut pixels, 0, 26, WIDTH, 27, theme.rule)
     }

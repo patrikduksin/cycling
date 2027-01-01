@@ -24,7 +24,7 @@ pub fn paint_map(screen: Screen, frame: MapFrame, view: Option<MapView>,
         fill_disc(band, mut pixels, 56, 48, 16, dot)
         let elapsed = fmt_elapsed(std.num.min(screen.ride.active_ms, 359_999_999))
         draw_buf(band, mut pixels, .Label, 24, 3, 90, .Left, theme.text, elapsed)
-        draw_text_raw(band, mut pixels, .Tag, 114, 5, 50, .Center, theme.sub, "MAP")
+        draw_pages(screen, theme, band, mut pixels, "MAP")
         draw_battery(band, mut pixels, theme, 12, screen)
     }
     if band_end(band) > MAP_TOP && y < NEWS_TOP {

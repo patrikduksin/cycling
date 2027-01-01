@@ -116,7 +116,7 @@ priv fn sample_recording(storage: Storage, detail: bool, light: bool) -> Screen 
         power_w: .Some(248),
         battery: .Some(76),
         storage,
-        detail,
+        pages: .{ index: if detail { 1 } else { 0 }, count: 3 },
         light,
     }
 }
@@ -263,14 +263,14 @@ test "detail page and light mode paint distinct layouts and palettes" {
     let light_detail = sample_recording(.Ready, true, true)
 
     let (px_dark_main, _) = capture_frame(dark_main, 8)
-    let (px_dark_detail, hits_detail) = capture_frame(dark_detail, 8)
-    let (px_light_detail, hits_light) = capture_frame(light_detail, 8)
+    let (px_dark_detail, hits_detail) = capture_stats(dark_detail, sample_stats(), 8)
+    let (px_light_detail, hits_light) = capture_stats(light_detail, sample_stats(), 8)
 
     assert_no_duplicate_hits(hits_detail.view_of())
     assert_no_duplicate_hits(hits_light.view_of())
-    assert has_text(hits_detail.view_of(), "AVG KM/H")
-    assert has_text(hits_detail.view_of(), "MOVE MAIN")
-    assert has_text(hits_detail.view_of(), "35.2")
+    assert has_text(hits_detail.view_of(), "NP W")
+    assert has_text(hits_detail.view_of(), "PWR 3S W")
+    assert has_text(hits_detail.view_of(), "236")
 
     assert px_dark_detail[0] == DARK.bg
     assert px_light_detail[0] == LIGHT.bg
@@ -357,7 +357,7 @@ test "home, paused, auto-paused, confirm, and done screens emit expected semanti
     assert has_text(done_vol_hits.view_of(), "RAM only")
 }
 
-test "zero heap allocations across every phase, storage mode, detail, and theme" {
+test "zero heap allocations across every phase, storage mode, deck, and theme" {
     let band: [u16; 1920] = [0; 1920]
     let phases: [vana.ride.Phase; 6] = [.Home, .Recording, .Paused, .AutoPaused, .Confirm, .Done]
     let storages: [Storage; 4] = [.Ready, .Volatile, .Full, .Fault]
@@ -378,7 +378,7 @@ test "zero heap allocations across every phase, storage mode, detail, and theme"
                 battery: .Some(15),
                 local: .Some(.{ weekday: 3, day: 28, month: 8, hour: 23, minute: 58 }),
                 storage: storages[si],
-                detail: (pi % 2) == 1,
+                pages: .{ index: 0, count: 6 },
                 light: (si % 2) == 1,
             }
             paint_all_bands_silent_zero_alloc(s, mut band)
@@ -417,7 +417,6 @@ test "extreme metric values fit cleanly with no duplicate labels per band" {
         power_w: .Some(1999),
         battery: .Some(150),
         storage: .Ready,
-        detail: false,
         light: false,
     }
     let (px, hits) = capture_frame(extreme, 8)
@@ -452,7 +451,7 @@ test "Move reveals speed at Home even on volatile media" {
     let (_, main) = capture_frame(home, 8)
     assert has_text(main.view_of(), "RAM only")
     assert !has_text(main.view_of(), "RAM ONLY")
-    home.detail = true
+    home.home_detail = true
     let (_, info) = capture_frame(home, 8)
     assert has_text(info.view_of(), "36.0")
 }

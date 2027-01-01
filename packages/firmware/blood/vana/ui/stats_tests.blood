@@ -175,7 +175,6 @@ test "stats clamps huge values, handles missing metrics, respects bounds and all
     let empty_screen = Screen {
         ride: vana.ride.Summary { phase: .Paused },
         motion: .Lost,
-        detail: true,
     }
     let (_, ehits) = capture_stats(empty_screen, Stats {}, 8)
     assert_stats_hits_in_bounds(ehits.view_of(), false)
@@ -197,8 +196,7 @@ test "stats clamps huge values, handles missing metrics, respects bounds and all
         storage: .Volatile,
         sign: .OffCourse(vana.course.Distance.from_mm(12_340_000)),
         radar: .Some(radar_threats()),
-        detail: true,
-        extra_pages: true,
+        pages: .{ index: 1, count: 6 },
     }
     let extreme_stats = Stats {
         grade_tenths: .Some(std.i16.MIN),

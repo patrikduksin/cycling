@@ -93,11 +93,7 @@ priv fn stats_top_line(screen: Screen, theme: Theme, band: Band, mut pixels: [u1
     let elapsed = fmt_elapsed(std.num.min(screen.ride.active_ms, STATS_MAX_ACTIVE_MS))
     draw_buf(band, mut pixels, .Label, 24, 4, 96, .Left, theme.text, elapsed)
 
-    let d0 = if !screen.detail { theme.text } else { theme.off }
-    let d1 = if screen.detail { theme.text } else { theme.off }
-    fill_disc(band, mut pixels, 520, 52, 12, d0)
-    fill_disc(band, mut pixels, 560, 52, 12, d1)
-    if screen.extra_pages { fill_disc(band, mut pixels, 600, 52, 12, theme.off) }
+    draw_pages(screen, theme, band, mut pixels, "")
 
     let fix_x: u32 = match screen.battery {
         .None => 224,

@@ -111,7 +111,7 @@ priv fn climb_header(screen: Screen, metrics: vana.climb.Metrics, g: GridLayout,
         let dot = if screen.ride.phase == .Recording { theme.bad } else { theme.warn }
         fill_disc(band, mut pixels, 56, 52, 16, dot)
         draw_buf(band, mut pixels, .Label, 24, 4, 90, .Left, theme.text, fmt_elapsed(std.num.min(screen.ride.active_ms, 359_999_999)))
-        draw_text_raw(band, mut pixels, .Tag, 114, 6, 50, .Center, theme.sub, "CLIMB")
+        draw_pages(screen, theme, band, mut pixels, "CLIMB")
         draw_battery(band, mut pixels, theme, 13, screen)
         fill_rect(band, mut pixels, 0, 26, WIDTH, 27, theme.rule)
     }

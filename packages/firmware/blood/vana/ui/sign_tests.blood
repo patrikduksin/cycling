@@ -43,12 +43,10 @@ test "ride directions keep their distances, lap and actions beside radar" {
         assert has_text(hits, "ACT PAUSE · BACK LAP") && !has_text(hits, "MOVE DETAIL")
         if !distance.is_empty() { assert has_text(hits, distance) }
         if sign is .Chip(_, _) { assert pixels[278 * 240 + 239] == DARK.bg }
-        screen.detail = true
         let (_, stats) = capture_stats(screen, sample_stats(), 8)
         check_sign_row(stats)
         assert has_text(stats, label) && has_text(stats, "NP W") && has_text(stats, "ACT PAUSE · BACK LAP")
         if !distance.is_empty() { assert has_text(stats, distance) }
-        screen.detail = false
     }
     screen.sign = .None
     let (_, clear) = capture_frame(screen, 8)

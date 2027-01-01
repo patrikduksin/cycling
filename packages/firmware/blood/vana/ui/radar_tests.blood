@@ -172,6 +172,11 @@ test "non-ride screens ignore radar snapshot and keep pixels identical to unpair
     }
 }
 
+priv fn capture_ride_page(screen: Screen, detail: bool, rows: u32) -> (Vec<u16>, Vec<TextHit>) {
+    if detail { return capture_stats(screen, sample_stats(), rows) }
+    capture_frame(screen, rows)
+}
+
 test "ride main and detail retile beside radar with signs, notices, storage pills and band parity" {
     let band: [u16; 1920] = [0; 1920]
     for light in [false, true] {
@@ -180,11 +185,11 @@ test "ride main and detail retile beside radar with signs, notices, storage pill
             screen.radar = .Some(radar_threats())
             screen.sign = .Turn(.Right, vana.course.Distance.from_mm(120_000))
             screen.notice = .Some(.Lap(.{ number: 3, time_secs: 312, avg_power: .Some(248) }))
-            paint_all_bands_silent_zero_alloc(screen, mut band)
+            if detail { paint_stats_all_bands_zero_alloc(screen, sample_stats(), mut band) } else { paint_all_bands_silent_zero_alloc(screen, mut band) }
 
-            let (px8, hits8) = capture_frame(screen, 8)
-            let (px_full, hits_full) = capture_frame(screen, HEIGHT)
-            let (px17, _) = capture_frame(screen, 17)
+            let (px8, hits8) = capture_ride_page(screen, detail, 8)
+            let (px_full, hits_full) = capture_ride_page(screen, detail, HEIGHT)
+            let (px17, _) = capture_ride_page(screen, detail, 17)
             assert px8 == px_full && px8 == px17
             assert hits8.len() == hits_full.len()
             assert_text_clears_radar(hits8.view_of())
@@ -193,7 +198,7 @@ test "ride main and detail retile beside radar with signs, notices, storage pill
             assert has_text(hv, "248") && has_text(hv, "154") && has_text(hv, "91")
             assert has_text(hv, "TURN RIGHT") && has_text(hv, "120 m")
             assert has_text(hv, "LAP 3 05:12 248W")
-            if detail { assert has_text(hv, "AVG KM/H") } else { assert has_text(hv, "SPEED KM/H") }
+            if detail { assert has_text(hv, "NP W") } else { assert has_text(hv, "SPEED KM/H") }
             assert px8[268 * 240 + 12] == radar_track_color(.Ready, theme_for(light))
             assert px8[268 * 240 + 28] == theme_for(light).focus
         }
@@ -263,8 +268,8 @@ test "extreme metrics, off-course signs and waiting course stay clear of radar s
         grade_tenths: .Some(-400),
     }
     for detail in [false, true] {
-        extreme.detail = detail
-        let (_, hits) = capture_frame(extreme, 8)
+        extreme.pages = .{ index: if detail { 1 } else { 0 }, count: 6 }
+        let (_, hits) = capture_ride_page(extreme, detail, 8)
         let hv = hits.view_of()
         assert_text_clears_radar(hv)
         if !detail { assert has_text(hv, "-40.0%") }
@@ -273,8 +278,8 @@ test "extreme metrics, off-course signs and waiting course stay clear of radar s
         assert has_text(hv, "OFF COURSE") && has_text(hv, "12 km")
     }
     extreme.ride.phase = .Paused
-    extreme.detail = true
-    let (ppx, phits) = capture_frame(extreme, 8)
+    extreme.inspecting = true
+    let (ppx, phits) = capture_ride_page(extreme, true, 8)
     assert_text_clears_radar(phits.view_of())
     assert ppx[radar_target_y(3125).to_u64() * 240 + 12] == DARK.bad
 

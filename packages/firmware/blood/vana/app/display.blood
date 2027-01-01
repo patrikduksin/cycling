@@ -43,12 +43,12 @@ priv fn screen_with(app: App, readout: Readout, storage: vana.ui.Storage) -> van
             .None if app.on_internal() => .Internal,
             .None => storage,
         },
-        detail: app.page() == .Detail,
+        home_detail: ride.phase == .Home && app.page() == .Detail,
         inspecting: inspecting(app),
         sign: if ride.phase == .Recording {
             app.course.announcement(app.last_ms)
         } else { .None },
-        extra_pages: ride.phase == .Recording || inspecting(app) || app.course.loaded() || workout_active(app),
+        pages: ride_position(app, ride.phase),
         light: app.light(),
     }
 }

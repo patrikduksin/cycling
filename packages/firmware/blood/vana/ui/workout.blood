@@ -253,8 +253,12 @@ pub fn paint_workout(screen: Screen, training: vana.workout.View, y: u32, mut pi
     let dot_col = match training.status { .Running => theme.bad, .Paused => theme.warn, .Ready | .Done => theme.good, .Empty => theme.off }
     fill_disc(band, mut pixels, 56, 52, 16, dot_col)
     draw_buf(band, mut pixels, .Label, 24, 4, 88, .Left, theme.text, fmt_elapsed(screen.ride.active_ms))
-    if training.steps > 0 { draw_buf(band, mut pixels, .Tag, 114, 6, 68, .Center, theme.sub, fmt_ratio(training.position.to_u64() + 1, training.steps.to_u64())) }
-    else { draw_text_raw(band, mut pixels, .Tag, 114, 6, 68, .Center, theme.sub, "WORKOUT") }
+    if training.steps > 0 {
+        let step = fmt_ratio(training.position.to_u64() + 1, training.steps.to_u64())
+        draw_pages(screen, theme, band, mut pixels, buf_to_str(step))
+    } else {
+        draw_pages(screen, theme, band, mut pixels, "WORKOUT")
+    }
     draw_battery(band, mut pixels, theme, 13, screen)
     fill_rect(band, mut pixels, 0, 26, WIDTH, 27, theme.rule)
     paint_radar(screen, theme, band, mut pixels)

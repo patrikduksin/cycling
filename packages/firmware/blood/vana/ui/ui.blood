@@ -38,6 +38,12 @@ pub enum Notice {
     WorkoutDone,
 }
 
+@derive(Copy)
+pub struct PagePosition {
+    pub index: u8 = 0,
+    pub count: u8 = 0,
+}
+
 pub struct Screen {
     pub sheet: Option<Sheet> = .None,
     pub today: Option<Today> = .None,
@@ -58,9 +64,9 @@ pub struct Screen {
     pub storage: Storage = .Ready,
     pub sign: vana.course.NavSign = .None,
     pub radar: Option<vana.radar.Snapshot> = .None,
-    pub detail: bool = false,
+    pub home_detail: bool = false,
     pub inspecting: bool = false,
-    pub extra_pages: bool = false,
+    pub pages: PagePosition = .{},
     pub light: bool = false,
 }
 
@@ -84,9 +90,7 @@ pub fn paint(screen: Screen, y: u32, mut pixels: [u16]) needs { Text } {
     match screen.ride.phase {
         .Home => paint_home(screen, theme, band, mut pixels)
         .Recording | .Paused | .AutoPaused => {
-            if screen.detail {
-                paint_ride_detail(screen, theme, band, mut pixels)
-            } else if screen.ride.phase == .Recording || screen.inspecting {
+            if screen.ride.phase == .Recording || screen.inspecting {
                 paint_ride_main(screen, theme, band, mut pixels)
             } else {
                 paint_paused(screen, theme, band, mut pixels)

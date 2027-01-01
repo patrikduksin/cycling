@@ -59,6 +59,23 @@ priv fn draw_storage_chip(band: Band, mut pixels: [u16], storage: Storage, theme
     draw_text_raw(band, mut pixels, .Tag, 10, y + 3, w, .Center, ink, label)
 }
 
+// Titles share the centre column with the dots. Leave room on either side
+// for a two-digit hour and the low-battery percentage with the Stats fix.
+priv fn draw_pages(screen: Screen, theme: Theme, band: Band, mut pixels: [u16], title: str) needs { Text } {
+    let pages = screen.pages
+    if !title.is_empty() {
+        let (left, top) = if pages.count < 2 { (114u32, 6u32) } else { (104u32, 1u32) }
+        draw_text_raw(band, mut pixels, .Tag, left, top, 68, .Center, theme.sub, title)
+    }
+    if pages.count < 2 { return }
+    let y = if title.is_empty() { 52i32 } else { 80i32 }
+    let first = 552 - (pages.count.to_i32() - 1) * 16
+    for i in 0u8..pages.count {
+        let ink = if i == pages.index { theme.text } else { theme.off }
+        fill_disc(band, mut pixels, first + i.to_i32() * 32, y, 12, ink)
+    }
+}
+
 priv fn draw_ride_top_line(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
     let dot_color = match screen.ride.phase {
         .Recording => theme.bad
@@ -68,11 +85,7 @@ priv fn draw_ride_top_line(screen: Screen, theme: Theme, band: Band, mut pixels:
     fill_disc(band, mut pixels, 56, 52, 16, dot_color)
     let elapsed = fmt_elapsed(screen.ride.active_ms)
     draw_buf(band, mut pixels, .Label, 24, 4, 96, .Left, theme.text, elapsed)
-    let d0 = if !screen.detail { theme.text } else { theme.off }
-    let d1 = if screen.detail { theme.text } else { theme.off }
-    fill_disc(band, mut pixels, 520, 52, 12, d0)
-    fill_disc(band, mut pixels, 560, 52, 12, d1)
-    if screen.extra_pages { fill_disc(band, mut pixels, 600, 52, 12, theme.off) }
+    draw_pages(screen, theme, band, mut pixels, "")
     draw_battery(band, mut pixels, theme, 13, screen)
     fill_rect(band, mut pixels, 0, 26, WIDTH, 27, theme.rule)
 }
@@ -246,7 +259,7 @@ priv fn paint_home(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) 
         return
     }
 
-    start_card(theme, band, mut pixels, 114, 176, screen.detail)
+    start_card(theme, band, mut pixels, 114, 176, screen.home_detail)
     let p_dot = if screen.power_w is .Some(_) { if screen.light { theme.good } else { theme.power } } else { theme.off }
     let h_dot = if screen.heart_bpm is .Some(_) { if screen.light { theme.good } else { theme.heart } } else { theme.off }
     let c_dot = if screen.cadence_rpm is .Some(_) { if screen.light { theme.good } else { theme.cadence } } else { theme.off }
@@ -265,18 +278,18 @@ priv fn paint_home(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) 
     draw_text_raw(band, mut pixels, .Tag, 180, 123, 46, .Left, theme.sub, "CAD")
     draw_buf(band, mut pixels, .Digits26, 168, 144, 56, .Left, theme.cadence, fmt_opt_u16(screen.cadence_rpm))
 
-    if screen.detail {
+    if screen.home_detail {
         fill_rounded(band, mut pixels, 10, 184, 230, 208, 10, theme.raised)
         draw_text_raw(band, mut pixels, .Tag, 20, 190, 90, .Left, theme.sub, "SPEED KM/H")
         draw_buf(band, mut pixels, .Tag, 120, 190, 100, .Right, theme.speed, fmt_speed(screen.motion))
     }
 
-    start_card(theme, band, mut pixels, 222, 288, !screen.detail)
+    start_card(theme, band, mut pixels, 222, 288, !screen.home_detail)
     fill_disc(band, mut pixels, 176, 1020, 84, theme.good)
     draw_play_icon(band, mut pixels, 45, 255, 13, 16, theme.on_tone)
     draw_text_raw(band, mut pixels, .Heading, 76, 244, 100, .Left, theme.text, "Ride")
-    if !screen.detail { draw_text_raw(band, mut pixels, .Tag, 174, 249, 44, .Right, theme.sub, "ACT") }
-    let hint = if screen.detail { "ACT SENSORS · BACK RIDE" } else { "ACT START · MOVE SENSORS" }
+    if !screen.home_detail { draw_text_raw(band, mut pixels, .Tag, 174, 249, 44, .Right, theme.sub, "ACT") }
+    let hint = if screen.home_detail { "ACT SENSORS · BACK RIDE" } else { "ACT START · MOVE SENSORS" }
     draw_text_raw(band, mut pixels, .Tag, 10, 300, 220, .Center, theme.sub, hint)
 }
 
@@ -329,55 +342,6 @@ priv fn paint_ride_main(screen: Screen, theme: Theme, band: Band, mut pixels: [u
         draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 290)
     } else {
         draw_text_raw(band, mut pixels, .Tag, 10, 300, 220, .Center, theme.sub, "ACT PAUSE · BACK LAP")
-    }
-}
-
-priv fn paint_ride_detail(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
-    draw_ride_top_line(screen, theme, band, mut pixels)
-    paint_radar(screen, theme, band, mut pixels)
-    let g = grid_layout(screen)
-
-    fill_rect(band, mut pixels, g.mid, 27, g.mid + 1, 267, theme.rule)
-
-    draw_grid_cell(band, mut pixels, g.x0, 28, g.c1_w, "SPEED KM/H", .Digits40, .Digits26, theme.speed, fmt_speed(screen.motion), theme)
-    draw_grid_cell(band, mut pixels, g.c2_x, 28, g.c2_w, "AVG KM/H", .Digits40, .Digits26, theme.text, fmt_avg_speed(screen.ride.distance_mm, screen.ride.active_ms), theme)
-    fill_rect(band, mut pixels, g.left, 87, WIDTH, 88, theme.rule)
-
-    draw_grid_cell(band, mut pixels, g.x0, 88, g.c1_w, "POWER W", .Digits40, .Digits26, theme.power, fmt_opt_u16(screen.power_w), theme)
-    draw_grid_cell(band, mut pixels, g.c2_x, 88, g.c2_w, "HEART BPM", .Digits40, .Digits26, theme.heart, fmt_opt_u16(screen.heart_bpm), theme)
-    fill_rect(band, mut pixels, g.left, 147, WIDTH, 148, theme.rule)
-
-    draw_grid_cell(band, mut pixels, g.x0, 148, g.c1_w, "CADENCE RPM", .Digits40, .Digits26, theme.cadence, fmt_opt_u16(screen.cadence_rpm), theme)
-    draw_grid_cell(band, mut pixels, g.c2_x, 148, g.c2_w, "DIST KM", .Digits40, .Digits26, theme.text, fmt_distance(screen.ride.distance_mm), theme)
-    fill_rect(band, mut pixels, g.left, 207, WIDTH, 208, theme.rule)
-
-    draw_grid_cell(band, mut pixels, g.x0, 208, g.c1_w, "LAP", .Digits26, .Label, theme.text, fmt_u32(screen.ride.laps), theme)
-    let right_title = match screen.ride.phase {
-        .Paused => "PAUSED"
-        .AutoPaused => "AUTO PAUSE"
-        _ => "PAUSED"
-    }
-    draw_grid_cell(band, mut pixels, g.c2_x, 208, g.c2_w, right_title, .Digits26, .Label, theme.sub, fmt_short_time(screen.ride.paused_ms), theme)
-    fill_rect(band, mut pixels, g.left, 267, WIDTH, 268, theme.rule)
-
-    if screen.sign != .None {
-        ride_sign(screen, theme, band, mut pixels, .Data)
-    } else if screen.storage != .Ready {
-        let lw = g.c1_w - 6
-        draw_text_raw(band, mut pixels, .Tag, g.x0, 272, lw, .Left, theme.sub, motion_tag(screen.motion))
-        let next = if screen.extra_pages { "MOVE NEXT" } else { "MOVE MAIN" }
-        draw_text_raw(band, mut pixels, .Tag, g.x0 + lw + 4, 272, g.right - (g.x0 + lw + 4), .Right, theme.sub, next)
-    } else {
-        let m_col = motion_color(screen.motion, theme)
-        fill_disc(band, mut pixels, (4 * (g.x0 + 5)).to_i32(), 1118, 12, m_col)
-        draw_text_raw(band, mut pixels, .Tag, g.x0 + 14, 273, g.c1_w - 20, .Left, theme.text, motion_tag(screen.motion))
-        let next = if screen.extra_pages { "MOVE NEXT" } else { "MOVE MAIN" }
-        draw_text_raw(band, mut pixels, .Tag, g.x0 + g.c1_w, 273, g.right - g.x0 - g.c1_w, .Right, theme.sub, next)
-    }
-    if screen.storage != .Ready {
-        draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 291)
-    } else {
-        draw_text_raw(band, mut pixels, .Tag, 10, 299, 220, .Center, theme.sub, "ACT PAUSE · BACK LAP")
     }
 }
 

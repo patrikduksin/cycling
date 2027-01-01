@@ -48,18 +48,17 @@ priv fn page_input(mut app: App, gesture: Gesture, phase: vana.ride.Phase) -> va
     if phase == .Recording || phase == .Home { ride_action(gesture) } else { .Tick }
 }
 
+@derive(Copy)
+priv struct Deck {
+    pages: [Page; 6] = [.Main; 6],
+    position: vana.ui.PagePosition = .{},
+}
+
 @budget(max_heap_allocs: 0)
-priv fn turn_page(mut app: App, phase: vana.ride.Phase, direction: Direction) {
-    let paused = phase == .Paused || phase == .AutoPaused
-    if paused && app.pause == .First {
-        app.pause = .Inspect
-        return
-    }
+priv fn deck(app: App, phase: vana.ride.Phase) -> Deck {
+    let result = Deck {}
     let order: [Page; 6] = [.Main, .Detail, .Climb, .Course, .Map, .Workout]
-    let first: Option<Page> = .None
-    let take = paused && app.pause == .Wrapped
-    for i in 0..order.len() {
-        let page = order[if direction == .Next { i } else { order.len() - 1 - i }]
+    for page in order {
         let available = match page {
             .Main | .Detail => true,
             .Climb => phase != .Home,
@@ -68,15 +67,40 @@ priv fn turn_page(mut app: App, phase: vana.ride.Phase, direction: Direction) {
             .Workout => workout_active(app),
         }
         if !available { continue }
-        if first.is_none() { first = .Some(page) }
-        if take {
-            app.page = page
-            if paused { app.pause = .Inspect }
-            return
-        }
-        take = page == app.page
+        let index = result.position.count
+        result.pages[index.to_u64()] = page
+        if page == app.page { result.position.index = index }
+        result.position.count += 1
     }
-    if paused { app.pause = .Wrapped } else { app.page = first ?? .Main }
+    result
+}
+
+priv fn ride_position(app: App, phase: vana.ride.Phase) -> vana.ui.PagePosition {
+    if phase == .Recording || inspecting(app) { return deck(app, phase).position }
+    .{}
+}
+
+@budget(max_heap_allocs: 0)
+priv fn turn_page(mut app: App, phase: vana.ride.Phase, direction: Direction) {
+    let paused = phase == .Paused || phase == .AutoPaused
+    if paused && app.pause == .First {
+        app.pause = .Inspect
+        return
+    }
+    let available = deck(app, phase)
+    let count = available.position.count
+    let index = available.position.index
+    let next = direction == .Next
+    let edge = if next { 0u8 } else { count - 1 }
+    if paused && app.pause == .Wrapped {
+        app.page = available.pages[edge.to_u64()]
+        app.pause = .Inspect
+    } else if (next && index + 1 == count) || (!next && index == 0) {
+        if paused { app.pause = .Wrapped } else { app.page = available.pages[edge.to_u64()] }
+    } else {
+        let target = if next { index + 1 } else { index - 1 }
+        app.page = available.pages[target.to_u64()]
+    }
 }
 
 pub fn App.load_course(mut app: App, bytes: [u8]) -> bool {

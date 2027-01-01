@@ -71,19 +71,6 @@ priv fn fmt_speed(motion: vana.ride.Motion) -> FmtBuf {
     b
 }
 
-priv fn fmt_avg_speed(distance_mm: u64, active_ms: u64) -> FmtBuf {
-    let b = fmt_empty()
-    if active_ms == 0 {
-        push_literal(mut b, "--")
-        return b
-    }
-    let tenths: u64 = (distance_mm * 36 + active_ms / 2) / active_ms
-    push_u64(mut b, tenths / 10)
-    push_byte(mut b, '.')
-    push_byte(mut b, digit_byte(tenths % 10))
-    b
-}
-
 priv fn fmt_distance(distance_mm: u64) -> FmtBuf {
     let b = fmt_empty()
     let hundredths: u64 = (distance_mm + 5000) / 10000

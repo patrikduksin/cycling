@@ -52,6 +52,10 @@ priv fn inspect_history(h: PageHistory, forward_only: bool) -> bool needs { Stor
         swipe(mut app, 1100 + i * 60, if forward_only { .Next } else { dir })?
         index = if i == 0 { 2 } else { (index + (if dir == .Next { 1 } else { 3 })) % 4 }
     }
+    let dots = app.screen(.Ready).pages
+    if index == 0 {
+        if dots.count != 0 { return false }
+    } else if dots.count != 3 || dots.index.to_u64() + 1 != index { return false }
     let visible: Option<Page> = if app.screen(.Ready).inspecting { .Some(app.page()) } else { .None }
     let ride = app.summary()
     visible == pages[index] && ride.phase == phase && ride.laps == 0 && ride.active_ms == 1010

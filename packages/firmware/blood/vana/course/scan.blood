@@ -192,6 +192,7 @@ priv fn walk_on(mut c: Cursor, line: ScanLine, cuts: [Skip], metres: f32) -> boo
     true
 }
 
+@derive(Copy)
 priv struct Chord {
     priv behind: Cursor = .{},
     priv ahead: Cursor = .{},

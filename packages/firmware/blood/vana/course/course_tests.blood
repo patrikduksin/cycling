@@ -2,7 +2,7 @@ namespace vana.course
 
 pub fn Course.step(mut course: Course, now: u64, pos: Option<vana.sensors.Position>) {
     let fix: Option<Reading> = pos.map { move p => Reading { taken_ms: now, position: p } }
-    course.observe(now, fix, false, true)
+    course.observe(now, fix, .Preview)
 }
 
 @budget(max_heap_allocs: 0)

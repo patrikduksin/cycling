@@ -1,5 +1,8 @@
 namespace vana.course
 
+@derive(Copy, Eq)
+pub enum FollowMode { Ride, Preview }
+
 @derive(Copy)
 pub struct Reading {
     pub taken_ms: u64,
@@ -120,7 +123,8 @@ priv fn follow_fix(mut d: Directions, line: [Vertex], now: u64,
 /// The bench starts on the nearest segment. On the bike, only successive
 /// moving fixes along the route can join it. Repainting never counts as a fix.
 @budget(max_heap_allocs: 0)
-pub fn Course.observe(mut course: Course, now: u64, fix: Option<Reading>, paused: bool, preview: bool) {
+pub fn Course.observe(mut course: Course, now: u64, fix: Option<Reading>,
+                      mode: FollowMode = .Ride, paused: bool = false) {
     if !course.loaded() { return }
     find_turns(mut course, 1000)
     let sample: Option<Observation> = .None
@@ -128,7 +132,7 @@ pub fn Course.observe(mut course: Course, now: u64, fix: Option<Reading>, paused
         sample = .Some(.{ at: f.taken_ms, point: project(course, f.position), heading: f.heading, speed: f.speed_mm_s })
     }
     let d = course.directions.view_of_mut()
-    let found = follow_fix(mut d[0], course.line, now, sample, paused, preview)
+    let found = follow_fix(mut d[0], course.line, now, sample, paused, mode == .Preview)
     course.last_ms = now
     if d[0].nav.lost { course.here = .None }
     let .Some(m) = found else { return }

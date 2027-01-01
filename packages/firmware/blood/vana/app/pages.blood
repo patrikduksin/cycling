@@ -135,8 +135,8 @@ priv fn follow(mut app: App, mark: Option<vana.ride.Mark>, gesture: Gesture) {
             let speed: Option<u32> = if app.motion() is .Measured(_, s) { .Some(s) } else { .None }
             fix = .Some(.{ taken_ms, position, heading, speed_mm_s: speed })
         }
-        let preview = app.startup().is_none()
-        app.course.observe(app.last_ms, fix, app.summary().phase != .Recording, preview)
+        let mode: vana.course.FollowMode = if app.startup().is_none() { .Preview } else { .Ride }
+        app.course.observe(app.last_ms, fix, mode, app.summary().phase != .Recording)
     }
     if !app.training.loaded() || skips_today(app) { return }
     let summary = app.summary()

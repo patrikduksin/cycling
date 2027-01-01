@@ -65,10 +65,10 @@ pub struct Metadata {
 }
 
 priv fn validate_header(bytes: [u8]) -> Option<u64> {
-    if bytes.len() < 38 || bytes[4] != 2 || bytes[5] != 34 || bytes[6] != 8 || bytes[7] > 24 {
+    if bytes.len() < 38 || !std.bytes.eq(bytes[..4], b"VCRS")
+        || bytes[4] != 2 || bytes[5] != 34 || bytes[6] != 8 || bytes[7] > 24 {
         return .None
     }
-    for i in 0..4 { if bytes[i] != b"VCRS"[i] { return .None } }
     let count = std.bytes.load_u16_le(bytes, 8).to_u64()
     let end = 34 + count * 8
     if count < 2 || count > MAX_POINTS || end + 4 != bytes.len()

@@ -127,7 +127,7 @@ test "without a previous view GPS loss still shows wheel speed and storage fault
 
 test "the map rotates the turn with the road and keeps it clear of the radar" {
     let course = vana.course.Course.demo()
-    course.observe(0, .Some(.{ taken_ms: 0, position: .{ lat_e7: 9000, lon_e7: 0 } }), false, true)
+    course.observe(0, .Some(.{ taken_ms: 0, position: .{ lat_e7: 9000, lon_e7: 0 } }), .Preview)
     let place = course.place((9000, 0), 0.011119508)
     let pose = map_pose(.Some(1024))
     pose.east = 0.0

@@ -75,6 +75,7 @@ priv struct WayOut { priv trail: Cursor, priv trail_m: f32, priv tip: Cursor }
 
 // Outbound segments carry both distances. The course distance includes
 // earlier cuts, the read distance follows the shortened path.
+@derive(Copy)
 priv struct Outbound {
     priv next: u64,
     priv at: Point,
@@ -127,10 +128,7 @@ priv fn WayOut.nearest(out: WayOut, line: ScanLine, cuts: [Skip], p: Point) -> (
     let along = out.trail_m
     let legs = out.legs()
     while legs.leg(line, cuts, out.tip) is .Some(leg) {
-        let d = delta(leg.a, leg.b)
-        let length = dot(d, d)
-        let t = if length > 0.0 { (dot(delta(leg.a, p), d) / length).clamp(0.0, 1.0) } else { 0.0 }
-        let foot = Point { x: leg.a.x + t * d.x, y: leg.a.y + t * d.y }
+        let (foot, _) = match_project(p, leg.a, leg.b)
         let off = distance(foot, p)
         if off <= best {
             best = off

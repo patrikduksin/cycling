@@ -44,7 +44,8 @@ test('the card fixture survives a read-only replay and a bad map never blocks re
     invalid[0] ^= 1
     await writeFile(damaged, invalid)
     const rows = await replay('terrain', '--ride', '--terrain', damaged)
-    expect(rows.every(r => r.terrain === null && r.fault === null)).toBe(true)
+    expect(rows.every(r => r.terrain.status === 'NoPack' && r.fault === null)).toBe(true)
+    expect(rows[3].terrain.issue).toEqual({ Header: { '0': 'Corrupt' } })
     expect(labels(rows[3])).toContain('ALTITUDE M')
     expect(rows.at(-1)).toMatchObject({ phase: 'done', rides: 3, medium: 'emmc' })
   } finally {

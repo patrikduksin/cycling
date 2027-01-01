@@ -27,7 +27,7 @@ fn terrain_report(engine: &mut Lookahead<'_>, forecast: &mut Forecast, mut pack:
         let a = engine.ahead();
         forecast.update(a);
         return json!({
-            "status": "Idle", "loads": engine.loads(), "generation": a.generation,
+            "status": "Idle", "issue": null, "loads": engine.loads(), "generation": a.generation,
             "samples": a.len, "confidence": a.confidence,
             "end": a.matched.map(|_| format!("{:?}", a.end)),
             "altitude_dm": a.matched.map(|m| m.z_dm),

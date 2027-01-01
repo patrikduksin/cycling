@@ -6,7 +6,7 @@ pub const CHUNK: u64 = 2048
 priv const MAX_PAGES: u64 = 96
 priv const MISSING: u64 = 64
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show, std.Json)
 pub enum CacheError { Read, Corrupt }
 
 pub service Source {

@@ -5,7 +5,7 @@ pub const HEADER_BYTES: u64 = 512
 pub const ENTRY_BYTES: u64 = 8
 priv const GRID_LIMIT: i64 = 360_000_000
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show, std.Json)
 pub enum CodecError { Unsupported, Corrupt }
 
 @derive(Copy, Eq, Hash)

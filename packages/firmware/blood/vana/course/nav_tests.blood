@@ -1,0 +1,230 @@
+namespace vana.course
+
+priv const NAV_LINE: [Vertex; 3] = [
+    .{}, .{ at: .{ y: 500.0 }, along: 500.0 }, .{ at: .{ x: 500.0, y: 500.0 }, along: 1000.0 },
+]
+
+priv const NAV_RIGHT: [Turn; 1] = [
+    .{ start_mm: 500_000, end_mm: 510_000, kind: .Some(.Right) },
+]
+
+priv fn nav_fix(along_mm: u32, now: u64 = 0, off: f32 = 0.0) -> MatchedFix {
+    .{
+        taken_loop_ms: now, along_mm, to_end_mm: 1_000_000u32.saturating_sub(along_mm),
+        off_m: off, here: .{ x: off, y: along_mm.to_f32() / 1000.0 }, forward: true,
+        speed_mm_s: .None, paused: false,
+    }
+}
+
+test "the banner and beep start at their exact thresholds and expire after grace" {
+    let n = Navigator {}
+    assert nav_sign(n, NAV_RIGHT, 0) == .None
+    assert nav_step(mut n, .Joined(nav_fix(199_999)), NAV_RIGHT, NAV_LINE) == .Some(.Following)
+    assert nav_sign(n, NAV_RIGHT, 0) == .Chip(.Right, Distance.from_mm(300_000))
+    assert nav_step(mut n, .Fix(nav_fix(200_000)), NAV_RIGHT, NAV_LINE) == .Some(.TurnSoon)
+    assert nav_still_due(n, .TurnSoon, NAV_RIGHT, 0)
+    assert nav_sign(n, NAV_RIGHT, 0) == .Turn(.Right, Distance.from_mm(300_000))
+    assert nav_step(mut n, .Fix(nav_fix(469_999)), NAV_RIGHT, NAV_LINE) == .None
+    assert nav_step(mut n, .Fix(nav_fix(470_000)), NAV_RIGHT, NAV_LINE) == .Some(.TurnNow)
+    assert !nav_still_due(n, .TurnSoon, NAV_RIGHT, 0)
+    assert nav_still_due(n, .TurnNow, NAV_RIGHT, 0)
+    assert nav_step(mut n, .Fix(nav_fix(502_500)), NAV_RIGHT, NAV_LINE) == .None
+    assert !nav_still_due(n, .TurnNow, NAV_RIGHT, 0)
+    assert nav_step(mut n, .Fix(nav_fix(549_999)), NAV_RIGHT, NAV_LINE) == .None
+    assert nav_sign(n, NAV_RIGHT, 0) == .Turn(.Right, Distance.from_mm(0))
+    assert nav_step(mut n, .Fix(nav_fix(550_000)), NAV_RIGHT, NAV_LINE) == .None
+    assert nav_sign(n, NAV_RIGHT, 0) == .Chip(.Finish, Distance.from_mm(450_000))
+}
+
+test "a backward fix closes the banner and only a rewind over 30 m rearms the sounds" {
+    let n = Navigator {}
+    assert nav_step(mut n, .Fix(nav_fix(450_000)), NAV_RIGHT, NAV_LINE) == .Some(.TurnSoon)
+    assert nav_step(mut n, .Fix(nav_fix(480_000)), NAV_RIGHT, NAV_LINE) == .Some(.TurnNow)
+    let reverse = nav_fix(400_000)
+    reverse.forward = false
+    assert nav_step(mut n, .Fix(reverse), NAV_RIGHT, NAV_LINE) == .None
+    assert nav_sign(n, NAV_RIGHT, 0) == .Chip(.Right, Distance.from_mm(20_000))
+    assert nav_step(mut n, .Fix(nav_fix(450_000)), NAV_RIGHT, NAV_LINE) == .None
+    assert nav_sign(n, NAV_RIGHT, 0) == .Turn(.Right, Distance.from_mm(20_000))
+    assert nav_step(mut n, .Fix(nav_fix(449_999)), NAV_RIGHT, NAV_LINE) == .Some(.TurnSoon)
+    assert nav_step(mut n, .Fix(nav_fix(480_000)), NAV_RIGHT, NAV_LINE) == .Some(.TurnNow)
+}
+
+test "an unnamed corner blocks the next banner until passed but a bend does not" {
+    let turns: [Turn; 2] = [.{ start_mm: 300_000, end_mm: 310_000, cornered: true }, NAV_RIGHT[0]]
+    let n = Navigator {}
+    assert nav_step(mut n, .Fix(nav_fix(302_499)), turns, NAV_LINE) == .None
+    assert nav_sign(n, turns, 0) == .Chip(.Right, Distance.from_mm(200_000))
+    assert nav_step(mut n, .Fix(nav_fix(302_500)), turns, NAV_LINE) == .Some(.TurnSoon)
+    turns[0].cornered = false
+    n = Navigator {}
+    assert nav_step(mut n, .Fix(nav_fix(200_000)), turns, NAV_LINE) == .Some(.TurnSoon)
+}
+
+test "grace shows the next turn immediately and gaps below 25 seconds keep its banner open" {
+    let turns: [Turn; 2] = [NAV_RIGHT[0], .{ start_mm: 910_000, end_mm: 920_000, kind: .Some(.SharpLeft) }]
+    for speed in [16000u32, 16001u32, std.u32.MAX] {
+        let n = Navigator {}
+        assert nav_step(mut n, .Fix(nav_fix(400_000)), turns, NAV_LINE) == .Some(.TurnSoon)
+        assert nav_step(mut n, .Fix(nav_fix(510_000)), turns, NAV_LINE) == .None
+        assert nav_sign(n, turns, 0) == .Turn(.SharpLeft, Distance.from_mm(400_000))
+        let fix = nav_fix(550_000)
+        fix.speed_mm_s = .Some(speed)
+        assert nav_step(mut n, .Fix(fix), turns, NAV_LINE) == .None
+        let ahead = Distance.from_mm(360_000)
+        if speed == 16000 {
+            assert nav_sign(n, turns, 0) == .Chip(.SharpLeft, ahead)
+            assert nav_step(mut n, .Fix(nav_fix(610_000)), turns, NAV_LINE) == .Some(.TurnSoon)
+        } else {
+            assert nav_sign(n, turns, 0) == .Turn(.SharpLeft, ahead)
+            assert nav_step(mut n, .Fix(nav_fix(610_000)), turns, NAV_LINE) == .None
+        }
+        assert nav_step(mut n, .Fix(nav_fix(880_000)), turns, NAV_LINE) == .Some(.TurnNow)
+    }
+}
+
+test "the queued beep survives trimming but expires if the next fix has passed its turn" {
+    let turns: [Turn; 3] = [
+        .{ start_mm: 10_000, end_mm: 20_000 }, .{ start_mm: 50_000, end_mm: 60_000 }, NAV_RIGHT[0],
+    ]
+    for passed in [false, true] {
+        let n = Navigator {}
+        assert nav_step(mut n, .Joined(nav_fix(475_000)), turns, NAV_LINE) == .Some(.Following)
+        let before = nav_sign(n, turns, 0)
+        assert nav_passed(n) == 1
+        nav_forget(mut n, std.u64.MAX)
+        assert nav_passed(n) == 0
+        assert nav_sign(n, turns[1..], 0) == before
+        let fix = nav_fix(if passed { 503_000 } else { 476_000 })
+        let beep = nav_step(mut n, .Fix(fix), turns[1..], NAV_LINE)
+        if passed { assert beep == .None } else { assert beep == .Some(.TurnNow) }
+        assert nav_step(mut n, .Fix(fix), turns[1..], NAV_LINE) == .None
+    }
+}
+
+test "the chime expires before the arrival sign and neither restarts on a repeated arrival" {
+    let n = Navigator {}
+    assert nav_step(mut n, .Joined(nav_fix(480_000)), NAV_RIGHT, NAV_LINE) == .Some(.Following)
+    assert nav_step(mut n, .Arrived(1000), NAV_RIGHT, NAV_LINE) == .Some(.Arrived)
+    assert nav_step(mut n, .Arrived(5000), NAV_RIGHT, NAV_LINE) == .None
+    assert nav_still_due(n, .Arrived, NAV_RIGHT, 10_999)
+    assert !nav_still_due(n, .Arrived, NAV_RIGHT, 11_000)
+    assert nav_sign(n, NAV_RIGHT, 60_999) == .Arrived
+    assert nav_sign(n, NAV_RIGHT, 61_000) == .None
+    assert nav_step(mut n, .Joined(nav_fix(0)), NAV_RIGHT, NAV_LINE) == .Some(.Following)
+    assert nav_sign(n, NAV_RIGHT, 62_000) == .Chip(.Right, Distance.from_mm(500_000))
+    assert nav_step(mut n, .Arrived(std.u64.MAX - 1), NAV_RIGHT, NAV_LINE) == .Some(.Arrived)
+    assert nav_sign(n, NAV_RIGHT, std.u64.MAX) == .None
+    assert !nav_still_due(n, .Arrived, NAV_RIGHT, std.u64.MAX)
+}
+
+test "sign distances round ties down and change precision at the rounded kilometre" {
+    let cases: [(u32, str, Unit); 12] = [
+        (0, "0", .Metres), (5000, "0", .Metres), (5001, "10", .Metres),
+        (125_000, "120", .Metres), (125_001, "130", .Metres), (995_000, "990", .Metres),
+        (995_001, "1.0", .Kilometres), (6_450_000, "6.4", .Kilometres),
+        (6_450_001, "6.5", .Kilometres), (9_950_000, "9.9", .Kilometres),
+        (9_950_001, "10", .Kilometres), (std.u32.MAX, "4294", .Kilometres),
+    ]
+    for (mm, digits, unit) in cases {
+        let d = Distance.from_mm(mm)
+        assert d.text() == digits && d.unit() == unit
+    }
+    assert Distance.from_mm(121_000) == Distance.from_mm(124_999)
+}
+
+test "a pause, lost fix, near fix or long gap interrupts departure confirmation" {
+    let n = Navigator {}
+    let paused = nav_fix(0, 5000, 50.0)
+    paused.paused = true
+    assert nav_step(mut n, .Joined(nav_fix(0)), NAV_RIGHT, NAV_LINE) == .Some(.Following)
+    assert nav_step(mut n, .Fix(nav_fix(0, 0, 41.0)), NAV_RIGHT, NAV_LINE) == .None
+    assert nav_step(mut n, .Fix(paused), NAV_RIGHT, NAV_LINE) == .None
+    assert nav_step(mut n, .Fix(nav_fix(0, 6000, 41.0)), NAV_RIGHT, NAV_LINE) == .None
+    assert nav_step(mut n, .Fix(nav_fix(0, 11_000, 40.0)), NAV_RIGHT, NAV_LINE) == .None
+    assert nav_step(mut n, .Fix(nav_fix(0, 12_000, 41.0)), NAV_RIGHT, NAV_LINE) == .None
+    assert nav_step(mut n, .Lost, NAV_RIGHT, NAV_LINE) == .None
+    assert nav_step(mut n, .Fix(nav_fix(0, 17_000, 41.0)), NAV_RIGHT, NAV_LINE) == .None
+    assert nav_step(mut n, .Fix(nav_fix(0, 22_001, 41.0)), NAV_RIGHT, NAV_LINE) == .None
+    assert nav_step(mut n, .Fix(nav_fix(0, 27_000, 41.0)), NAV_RIGHT, NAV_LINE) == .None
+    assert nav_step(mut n, .Fix(nav_fix(0, 27_001, 41.0)), NAV_RIGHT, NAV_LINE) == .Some(.OffCourse)
+    assert nav_still_due(n, .OffCourse, NAV_RIGHT, 27_001)
+}
+
+test "confirmed departure survives loss, reminds once after a pause and requires a forward return" {
+    let n = Navigator {}
+    assert nav_step(mut n, .Fix(nav_fix(0, 0, 50.0)), NAV_RIGHT, NAV_LINE) == .None
+    assert nav_step(mut n, .Fix(nav_fix(0, 5000, 50.0)), NAV_RIGHT, NAV_LINE) == .Some(.OffCourse)
+    assert nav_step(mut n, .Lost, NAV_RIGHT, NAV_LINE) == .None
+    assert nav_sign(n, NAV_RIGHT, 6000) == .None
+    assert nav_guidance(n, NAV_RIGHT, 6000, NAV_LINE).is_none()
+    assert nav_step(mut n, .Fix(nav_fix(0, 19_999, 26.0)), NAV_RIGHT, NAV_LINE) == .None
+    assert nav_sign(n, NAV_RIGHT, 19_999) == .OffCourse(Distance.from_mm(26_000))
+    let fix = nav_fix(0, 20_000, 26.0)
+    fix.paused = true
+    assert nav_step(mut n, .Fix(fix), NAV_RIGHT, NAV_LINE) == .None
+    assert !nav_still_due(n, .OffCourse, NAV_RIGHT, 20_000)
+    assert nav_step(mut n, .Fix(nav_fix(0, 20_001, 26.0)), NAV_RIGHT, NAV_LINE) == .Some(.StillOff)
+    assert nav_still_due(n, .OffCourse, NAV_RIGHT, 20_001)
+    let reverse = nav_fix(0, 40_000, 0.0)
+    reverse.forward = false
+    assert nav_step(mut n, .Fix(reverse), NAV_RIGHT, NAV_LINE) == .None
+    assert nav_sign(n, NAV_RIGHT, 40_000) == .OffCourse(Distance.from_mm(0))
+    let back = nav_fix(480_000, 41_000, 25.0)
+    assert nav_step(mut n, .Fix(back), NAV_RIGHT, NAV_LINE) == .Some(.OnCourse)
+    assert !nav_still_due(n, .OffCourse, NAV_RIGHT, 41_000)
+    assert nav_still_due(n, .OnCourse, NAV_RIGHT, 41_000)
+    assert nav_step(mut n, .Fix(back), NAV_RIGHT, NAV_LINE) == .Some(.TurnNow)
+    assert nav_step(mut n, .Fix(back), NAV_RIGHT, NAV_LINE) == .None
+}
+
+test "the return point stays at the missed corner only within 60 m of leaving" {
+    for left in [439_999u32, 440_000u32, 560_000u32, 560_001u32] {
+        let n = Navigator {}
+        assert nav_step(mut n, .Joined(nav_fix(left)), NAV_RIGHT, NAV_LINE) == .Some(.Following)
+        let assert .Some(before) = nav_guidance(n, NAV_RIGHT, 0, NAV_LINE)
+        assert before.junction.is_none()
+        if left <= 440_000 {
+            let assert .Some((spot, glyph)) = before.turn
+            assert spot.along_mm == 505_000 && spot.at.x == 5.0 && spot.at.y == 500.0 && glyph == .Right
+        } else {
+            assert before.turn.is_none()
+        }
+        let _ = nav_step(mut n, .Fix(nav_fix(700_000, 1000, 80.0)), NAV_RIGHT, NAV_LINE)
+        assert nav_step(mut n, .Fix(nav_fix(800_000, 6000, 80.0)), NAV_RIGHT, NAV_LINE) == .Some(.OffCourse)
+        for along in [850_000u32, 900_000u32] {
+            assert nav_step(mut n, .Fix(nav_fix(along, 7000, 300.0)), NAV_RIGHT, NAV_LINE) == .None
+            let assert .Some(g) = nav_guidance(n, NAV_RIGHT, 7000, NAV_LINE)
+            let assert .Some(spot) = g.junction
+            if left == 440_000 || left == 560_000 {
+                assert spot.along_mm == 505_000 && spot.at.x == 5.0 && spot.at.y == 500.0
+                let expected = if along == 850_000 { 460_000u32 } else { 500_000u32 }
+                assert g.sign == .OffCourse(Distance.from_mm(expected))
+            } else {
+                assert spot.along_mm == left
+            }
+        }
+    }
+}
+
+test "a queued beep cannot be replayed as the next turn's beep during grace" {
+    let turns: [Turn; 2] = [NAV_RIGHT[0], .{ start_mm: 520_000, end_mm: 530_000, kind: .Some(.Left) }]
+    let n = Navigator {}
+    assert nav_step(mut n, .Joined(nav_fix(497_000)), turns, NAV_LINE) == .Some(.Following)
+    assert nav_step(mut n, .Fix(nav_fix(504_000)), turns, NAV_LINE) == .Some(.TurnNow)
+    assert nav_sign(n, turns, 0) == .Turn(.Left, Distance.from_mm(16_000))
+    assert nav_step(mut n, .Fix(nav_fix(511_000)), turns, NAV_LINE) == .None
+}
+
+test "a queued opening sound expires on loss or when overtaken by the beep" {
+    for lost in [false, true] {
+        let n = Navigator {}
+        assert nav_step(mut n, .Joined(nav_fix(400_000)), NAV_RIGHT, NAV_LINE) == .Some(.Following)
+        if lost {
+            assert nav_step(mut n, .Lost, NAV_RIGHT, NAV_LINE) == .None
+            assert nav_step(mut n, .Fix(nav_fix(405_000)), NAV_RIGHT, NAV_LINE) == .None
+        }
+        assert nav_step(mut n, .Fix(nav_fix(470_000)), NAV_RIGHT, NAV_LINE) == .Some(.TurnNow)
+        assert nav_step(mut n, .Fix(nav_fix(471_000)), NAV_RIGHT, NAV_LINE) == .None
+    }
+}

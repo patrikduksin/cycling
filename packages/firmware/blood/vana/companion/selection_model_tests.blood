@@ -38,8 +38,6 @@ impl verify.Model<HandoffTrace, Handoff> for HandoffModel {
     }
 }
 
-// Both peers share the bridge's low byte. Discarding a present high byte
-// lets the other sensor's close release the old slot.
 priv fn handoff_agrees(trace: HandoffTrace, truncate: bool) -> bool {
     let link = ride_link(two_hearts())
     let _ = transmit(mut link, 3000)

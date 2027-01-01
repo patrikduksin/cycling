@@ -3,8 +3,6 @@ namespace vana.terrain
 priv const MOVE_M: f32 = 15.0
 priv const HISTORY_LEN: u64 = 16
 
-/// The most recent displaced fix gives a direction even on switchbacks.
-/// Repeated readings at one position must not advance the matcher's hysteresis.
 priv struct Track {
     priv history: [Point; 16] = [Point { lat: 0, lon: 0 }; 16],
     priv len: u64 = 0,

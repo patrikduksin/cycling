@@ -49,7 +49,6 @@ pub fn Metrics.update(mut m: Metrics, now_ms: u64, pressure: Option<vana.sensors
             m.base = .Some((base, run_mm.to_u32()))
             return
         }
-        // Local barometric derivative in tenths of a percent.
         let drop = base.to_i64() - p.centi_pa.to_i64()
         let grade = drop * 8_434_000_000 / base.to_i64() / run_mm.to_i64()
         m.gradient_tenths = if grade >= -400 && grade <= 400 { .Some(grade.to_i16()) } else { .None }

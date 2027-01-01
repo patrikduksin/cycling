@@ -27,8 +27,6 @@ priv fn contents(name: str, expected: [u8]) -> bool needs { Blocks } {
     bytes.view_of() == expected
 }
 
-// Replay each prefix on the real writer. The optional prior commit switches
-// A and B. Updating keep last leaves a different entry sector in both copies.
 priv fn cut_file(m: FileCuts, op: ChangeFile, flip: bool, after: u32, cut: Cut) -> FileStage
     needs { Blocks, Write, Probe } fails { FileError } {
     if flip { let _ = put_file(b"keep", b"prior")? }

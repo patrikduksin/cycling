@@ -142,7 +142,7 @@ test "header and data read errors propagate" {
 
 test "newest intact physical volume table decides whether TERRAIN exists" {
     let card = terrain_card()
-    card.table0[135] = 88 // TERRAINX
+    card.table0[135] = 88
     reseal(mut card.table0)
     let assert .Err(.Corrupt) = provide { TerrainDisk(card.clone()) } { try TerrainPack.open() }
     card.table0[24] = 2
@@ -219,8 +219,6 @@ test "sealed foreign headers veto a ready peer, torn headers do not" {
     let assert .Ok(.None) = provide { TerrainDisk(card) } { try TerrainPack.open() }
 }
 
-// Rust publishes Writing(3) over Writing(1), then Ready(4) over Ready(2).
-// A torn publication destroys only its target. Reboot can retry either write.
 @derive(Copy, Eq, Hash)
 priv struct Replacement {
     priv writing: u8 = 1,

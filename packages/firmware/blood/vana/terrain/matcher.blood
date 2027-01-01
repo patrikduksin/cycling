@@ -72,7 +72,6 @@ pub fn nearby(h: Header, fix: Point) -> [Option<TileKey>; 4] {
     let .Some(origin) = h.origin(key) else { return keys }
     let reach = (RADIUS_M / (LAT_UM * 0.000001)).to_i32()
     let row = neighbour(fix.lat - origin.0, h.tile.to_i32(), reach)
-    // Longitude degrees are half as wide at 60 degrees south.
     let col = neighbour(fix.lon - origin.1, h.tile.to_i32(), reach * 2)
     let n: u64 = 0
     for delta in [(0i64, 0i64), (row, 0i64), (0i64, col), (row, col)] {
@@ -96,7 +95,6 @@ priv fn nearest(h: Header, tile: Tile, bytes: [u8], edge: Edge, fix: Point) -> O
     for i in 1..edge.points() {
         let point = edge_point(h, tile, bytes, edge, i) ?? return .None
         let b = point.0.metres_from(fix, tile.lon_um)
-        // Reject segments wholly outside one side of the search square.
         if !(a.0 > RADIUS_M && b.0 > RADIUS_M || a.0 < -RADIUS_M && b.0 < -RADIUS_M
             || a.1 > RADIUS_M && b.1 > RADIUS_M || a.1 < -RADIUS_M && b.1 < -RADIUS_M) {
             let (t, d) = project((0.0, 0.0), a, b)
@@ -113,7 +111,6 @@ priv fn nearest(h: Header, tile: Tile, bytes: [u8], edge: Edge, fix: Point) -> O
     best
 }
 
-/// A heading measured across a hairpin can cut the bend by 90 degrees.
 priv fn direction(heading: f32, near: Nearest, held: Option<bool>, oneway: bool) -> (bool, f32) {
     let ahead = turn(heading, bearing(near.east, near.north)).abs()
     let back = 180.0 - ahead
@@ -177,7 +174,6 @@ pub fn Search.consider(mut search: Search, matcher: Matcher, h: Header, tile: Ti
     }
 }
 
-/// Keep the first minimum on ties, replacing the last maximum when full.
 priv fn Search.insert(mut search: Search, candidate: Candidate) {
     let worst: u64 = 0
     let cost = std.f32.NEG_INFINITY
@@ -217,13 +213,11 @@ priv fn Matcher.choose(mut m: Matcher, search: Search) -> Option<Candidate> {
             if chosen.cost + SWITCH >= old.cost {
                 chosen = old
             } else if challenger != .Some(key) {
-                // A parallel road must win twice in succession.
                 m.challenger = .Some(key)
                 chosen = old
             }
         }
     }
-    // Past a junction, prefer a bend beside the rider over the end node.
     if chosen.at_node && onward is .Some(on) && on.cost <= chosen.cost + PAST_NODE {
         m.challenger = .None
         chosen = on
@@ -240,8 +234,6 @@ pub fn Matcher.finish(mut m: Matcher, search: Search) -> Option<Matched> {
     }
     m.misses = 0
     let found = chosen.found
-    // Other arms ending at the junction and the edge just left do not
-    // compete with the road beside the rider.
     let runner_up = std.f32.INFINITY
     for slot in search.best {
         let .Some(c) = slot else { break }

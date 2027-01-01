@@ -29,7 +29,6 @@ pub struct Channel {
     priv attempts: u8 = 0,
     priv closes: u8 = 0,
     priv quiet_since: u64 = 0,
-    // Command deadline while in flight, earliest retry after a failure.
     priv until: u64 = 0,
 }
 

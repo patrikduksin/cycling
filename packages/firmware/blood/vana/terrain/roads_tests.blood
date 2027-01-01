@@ -13,7 +13,6 @@ priv fn map_pass(mut e: Engine, mut roads: Roads) -> bool needs { Source, CacheR
     changed
 }
 
-/// The junction in KEY and a separate road in the tile immediately west.
 priv const SIDE: (i32, i32) = (-333906250, -704687500)
 
 priv fn streets_pack(class: u8, vertices: u16 = 1) -> (Header, Vec<u8>) {

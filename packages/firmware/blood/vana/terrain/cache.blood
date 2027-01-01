@@ -152,7 +152,6 @@ priv fn Cache.head(cache: Cache, page: u64) -> u64 {
     page
 }
 
-/// First run whose most recently used tile is oldest.
 priv fn Cache.victim(cache: Cache, pages: u64) -> u64 {
     let best: u64 = 0
     let oldest: u32 = 0

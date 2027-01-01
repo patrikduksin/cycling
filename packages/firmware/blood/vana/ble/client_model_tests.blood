@@ -39,9 +39,6 @@ impl verify.Model<Trace, Signal> for Subscription {
     }
 }
 
-// Begin with an outstanding CCCD write. Before any retry can become due,
-// only a current confirmation authorizes data. Stop and close are separate
-// obligations and either can arrive first.
 priv fn safe_subscription(t: Trace, accept_old_close: bool) -> bool needs { Central, Radio, Fixture } {
     let c = strap()
     let linked = false

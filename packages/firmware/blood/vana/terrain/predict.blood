@@ -1,4 +1,3 @@
-/// Follow the matched road until its continuation is ambiguous.
 namespace vana.terrain
 
 pub const SAMPLE_M: f32 = 20.0
@@ -47,7 +46,6 @@ priv fn Sampler.push(mut s: Sampler, mut out: [i16], distance: f32, z: i32) {
     s.z = z
 }
 
-/// Stop at the first junction behind the rider. Only this edge has a known history.
 priv fn ridden(h: Header, tile: Tile, bytes: [u8], edge: Edge, start: Matched,
                forward: bool, origin: Point, mut out: [i16]) -> (u64, f32) fails { Need } {
     let here = origin
@@ -91,7 +89,6 @@ priv fn interpolate(a: Point, b: Point, t: f32) -> Point {
     }
 }
 
-/// Look back along the most recent segments, interpolating across a long last segment.
 priv fn incoming(history: [(Point, f32)], count: u64, lon_um: u32, fallback: f32) -> f32 {
     let (here, distance) = history[(count - 1) % history.len()]
     let back = here
@@ -142,7 +139,6 @@ pub fn predict(mut cache: Cache, h: Header, matched: Matched, horizon_m: f32,
     let visited: [(TileKey, u16); 128] = [(key, matched.edge); 128]
     let tiles: [TileKey; 96] = [key; 96]
     let used: u64 = 0
-    // Keep room for the matcher's neighbours and the next load.
     let budget = std.num.max(1, cache.capacity().saturating_sub(2 * MAX_SPAN))
     let pages: u64 = 0
     let way = Way { tile: key, edge: matched.edge, forward }
@@ -190,7 +186,6 @@ pub fn predict(mut cache: Cache, h: Header, matched: Matched, horizon_m: f32,
         }
         if end == .Horizon { break }
 
-        // On the ring, remember both the road and the bearing on entry.
         if !edge.has(ROUNDABOUT) {
             road = edge
             approach = incoming(history, count, t.lon_um, approach)

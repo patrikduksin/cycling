@@ -39,8 +39,6 @@ impl verify.Model<ZeroTrace, ZeroStep> for ZeroModel {
     }
 }
 
-// One request through its first terminal observation. Count actual UART
-// writes and require a subsequent meter answer for every success.
 priv fn zero_agrees(trace: ZeroTrace, ack_as_answer: bool) -> bool {
     let link = meter_link()
     assert link.zero_power(3010)

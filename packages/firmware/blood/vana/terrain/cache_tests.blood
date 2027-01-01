@@ -7,7 +7,6 @@ priv const GRID: Header = Header {
 
 priv fn column(col: u16) -> TileKey { TileKey { row: 0, col } }
 
-/// Node-only tiles let the tests place the final byte exactly on a page boundary.
 priv fn cache_image(lengths: [u64]) -> Vec<u8> {
     let at = GRID.data.to_u64()
     let bytes = Vec.filled<u8>(at, 0)

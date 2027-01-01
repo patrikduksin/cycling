@@ -2,7 +2,7 @@ namespace vana.climb
 
 priv const STEP_MM: u64 = 20_000
 priv const PROFILE_LEN: u64 = 200
-priv const WINDOW: u64 = 11 // 200 m between the first and last points
+priv const WINDOW: u64 = 11
 priv const VAM_LEN: u64 = 61
 priv const END_TENTHS: i32 = 10
 priv const DROP_DM: i32 = 100
@@ -94,7 +94,6 @@ pub fn Climbs.add(mut climbs: Climbs, elapsed_ms: u64, distance_mm: u64, altitud
     history[0].advance(elapsed_ms, distance_mm, altitude_dm)
 }
 
-// Forecast samples cover distance without consuming ride time. Take each finish once.
 priv fn predicted(mut climbs: Climbs, step_mm: u64, altitude_dm: i16) -> Option<Summary> {
     let history = climbs.history.view_of_mut()
     history[0].advance(0, step_mm, .Some(altitude_dm.to_i32()))
@@ -121,7 +120,6 @@ priv fn History.advance(mut h: History, elapsed_ms: u64, distance_mm: u64, altit
     h.vam[h.ride.readings % VAM_LEN] = (relative(dm - h.ride.base_dm), ((now.time_ms / 100) & 0xffff).to_u16())
     h.ride.readings += 1
 
-    // A gap bridges the chart only. Keep the candidate and restart its grade window.
     if h.ride.gap { h.ride.window_len = 0 }
     while h.ride.next_mm <= now.distance_mm {
         let point = previous.toward(now, h.ride.next_mm)
@@ -147,7 +145,6 @@ priv fn Point.toward(p: Point, to: Point, distance_mm: u64) -> Point {
 
 priv fn relative(dm: i32) -> i16 { std.num.clamp(dm, -32768, 32767).to_i16() }
 
-// Shift both rings together before a long climb reaches the i16 limit.
 priv fn History.rebase(mut h: History, dm: i32) {
     let offset = dm - h.ride.base_dm
     if offset >= -16383 && offset <= 16383 { return }
@@ -164,11 +161,9 @@ priv fn History.detect(mut h: History, point: Point) {
     h.ride.window_len = std.num.min(WINDOW, h.ride.window_len + 1)
     let first = (h.ride.samples + 1) % WINDOW
     let full = h.ride.window_len == WINDOW
-    // A decimetre over 200 m is half a tenth of a percent.
     let grade = (point.altitude_dm - h.window[first].altitude_dm) / 2
     let climb = if h.ride.current is .Some(c) { c } else {
         if !full || grade < 30 { return }
-        // Ties go to the last low point and the last peak from there.
         let start = h.window[first]
         let peak = start
         for i in 1..WINDOW {

@@ -12,7 +12,6 @@ pub service Reader {
 @derive(Copy, Eq, Show, std.Json)
 pub enum Status { Clear, Pending(u8), Foreign, ReadError }
 
-// Journal::held accepts any sequence. The CRC covers sequence, length and payload.
 priv fn record(page: [u8]) -> Status {
     if std.bytes.load_u32_le(page, 0) != 0x36303643
         || std.bytes.load_u32_le(page, 4) != 0x00180002

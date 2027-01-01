@@ -39,7 +39,6 @@ priv fn road_zone(slope: vana.climb.Steepness) -> u8 {
 priv fn road_column(x: u32, y: u32, previous: u32, bottom: u32, color: u16, ink: u16,
                     band: Band, mut pixels: [u16]) {
     fill_rect(band, mut pixels, x, y, x + 1, bottom, color)
-    // Join steep steps on the higher column so the outline stays continuous.
     if y > previous { fill_rect(band, mut pixels, x - 1, previous, x, y, ink) }
     fill_rect(band, mut pixels, x, y, x + 1, max_u32(previous, y + 2), ink)
 }
@@ -59,7 +58,6 @@ priv fn draw_road(climbs: vana.climb.Climbs, p: vana.climb.Profile, g: GridLayou
         draw_text_raw(band, mut pixels, .Tag, g.x0, (top + bottom) / 2 - 7, g.right - g.x0, .Center, theme.sub, "NO PROFILE YET")
         return
     }
-    // A flat road sits a quarter of the way up a minimum 20 m span.
     let range = p.high_dm - p.low_dm
     let span = std.num.max(200, range)
     let floor = p.low_dm - (span - range) / 4

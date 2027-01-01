@@ -220,7 +220,6 @@ test "a cut first save stays in place and the blank sector starts at two" {
                 Reader.read(base, mut page)?
                 assert page[0] == 'C' && page[20] != 0x54
                 assert load().day
-                // A lone 'C' cannot establish a version for erasure.
                 let expected = if partial { Save.Refused } else { Save.Saved }
                 assert j.save(.{ sounds: .Some(false) }) == expected
             }
@@ -266,7 +265,6 @@ test "a whole foreign body with an erased suffix is not an interrupted save" {
             let p = populated()
             std.slice.fill(mut p[138..], 255)
             Probe.seed(0, seq, p)
-            // Erase the commit but keep the checksum over the entire foreign payload.
             let word: [u8; 4] = [0x54, 0x4d, 0x4f, 0x43]
             for i in 0..4 { Probe.damage(20 + i.to_u32(), ~word[i]) }
             Probe.seed(4096, 3 - seq, populated())

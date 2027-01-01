@@ -184,8 +184,6 @@ priv fn read_pack_located(extent: Extent, mut a: [u8], mut b: [u8]) -> Option<Lo
     arbitrate_pack_located(first, second)?
 }
 
-// Only the first Writing header can tear before there is a good replica.
-// Begin also checks the pack identity. The host timestamps each attempt.
 priv fn interrupted_begin(a: [u8], capacity: u64) -> bool {
     a[..12] == b"CYCLING-PACK" && zero(a[12..16]) && a[16] == 2 && a[17] == 0
         && a[18] == 1 && zero(a[19..24]) && std.bytes.load_u64_le(a, 24) == 1

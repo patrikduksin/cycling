@@ -39,8 +39,6 @@ impl verify.Model<CacheTrace, CacheRequest> for CacheModel {
     }
 }
 
-/// With one page, a tile is visible exactly after three consecutive requests
-/// for it (directory, full chunk, tail). A reset breaks the run.
 @budget(max_heap_allocs: 0)
 priv fn cache_agrees(mut cache: Cache, s: CacheTrace, skip_reset: bool) -> bool needs { Source, CacheReads } {
     let last: CacheRequest = .Reset

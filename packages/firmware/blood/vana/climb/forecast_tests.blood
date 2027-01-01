@@ -1,7 +1,5 @@
 namespace vana.climb
 
-// Piecewise linear fixtures from vana-domain/src/ride/climb_ahead.rs.
-// A percentage point gains two decimetres in one 20 m step.
 priv fn hill(foot_m: u64, length_m: u64, percent: i32, count: u64 = 251) -> Vec<i16> {
     let road = Vec.filled(count, 0i16)
     for i in 0..count {
@@ -129,7 +127,6 @@ test "only the ridden side of a turn contributes to a shallow open climb" {
     let f = Forecast.new()
     assert f.update(1, drag, [0, -2, -4], 32.0, 90)
     assert f.current().is_none()
-    // The last 12 m of the 5% ramp form a partial interval.
     assert f.update(2, drag, [0, -10, -20, -30, -40, -50, -60, -66], 132.0, 90)
     let assert .Some(rest) = f.current()
     assert rest.open && rest.summary.length_mm == 5_000_000 && rest.summary.gain_dm == 600

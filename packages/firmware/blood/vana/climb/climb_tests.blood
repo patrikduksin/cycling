@@ -1,7 +1,5 @@
 namespace vana.climb
 
-// simulator/tests/ride_scenarios/climb.rs and world.rs at one second per step.
-// Exact checkpoints from Rust Totals, Gradient and Climbs at these rounded speeds.
 test "the barometer and wheel alone find the six percent hill and keep its peak" {
     let c = Climbs.new()
     let metrics = Metrics.new()

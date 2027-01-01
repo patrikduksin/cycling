@@ -68,7 +68,6 @@ test "negative altitude rounds down in the filter and to the nearest fifth in th
 test "ascent counts a whole rise only past the three metre turning band" {
     let m = Metrics.new()
     assert m.record(pressure(10_200_000)) == .Some(-560)
-    // The filter settles 30 dm above the start, then one decimetre further.
     for _ in 0..40 { let _ = m.record(pressure(10_196_400)) }
     assert m.altitude_dm == .Some(-530) && m.ascent_dm == 0
     for _ in 0..40 { let _ = m.record(pressure(10_196_280)) }

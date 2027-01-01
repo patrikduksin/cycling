@@ -1,6 +1,5 @@
 namespace vana.companion
 
-/// A missing rank marks a free slot. Keep all ten slots in 60 bytes.
 @derive(Copy, Eq)
 priv struct Slot {
     priv peer: Peer = Peer { device_type: 0, number: 0, transmission: 0 },
@@ -68,7 +67,6 @@ pub fn Saved.active(saved: Saved, kind: u8) -> Option<Peer> {
     saved.get(preferred(saved, kind)?)
 }
 
-// A repeat choice must leave the order across unrelated profiles intact.
 priv fn promote(mut saved: Saved, slot: u64, peer: Peer) {
     if saved.active(peer.device_type) == .Some(peer) { return }
     let from = saved.rank(slot) ?? 10

@@ -40,8 +40,6 @@ impl verify.Model<Fixes, Signal> for TrackingModel {
     }
 }
 
-/// Interrupt a match or walk with another fix, a map exit or a receiver loss.
-/// Returning to the cached road must work without reading another sector.
 priv fn tracks_latest(h: Header, fixes: Fixes, ignore_loss: bool) -> bool needs { Source, CacheReads } {
     let e = Engine.new(h, 8192)
     e.fix(position(h, 3000, 1300), 0)

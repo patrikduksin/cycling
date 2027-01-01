@@ -1,6 +1,6 @@
 namespace vana.climb
 
-priv const SAMPLES: u64 = 501 // 10 km including the rider
+priv const SAMPLES: u64 = 501
 priv const ON_CLIMB_MM: u64 = 60_000
 priv const FLAT_STEPS: u64 = WINDOW - 1
 
@@ -78,7 +78,6 @@ pub fn Forecast.update(mut f: Forecast, generation: u32, samples: [i16], behind:
         f.climbs[found] = .Some(.{ summary, open: true })
     }
 
-    // Too little gain left to confirm from here. The ridden road can confirm it.
     let road = samples[..f.len]
     if f.current().is_none() && (f.riding || climbed_onto(mut f.detector, behind, behind_m, road)) {
         if remainder(road) is .Some(rest) {
@@ -97,7 +96,6 @@ priv fn climbed_onto(mut detector: Climbs, behind: [i16], behind_m: f32, road: [
     let rider = (behind_m * 1000.0).to_u64()
     let farthest = rider.saturating_sub((back - 1) * STEP_MM)
     detector.reset()
-    // Only the farthest interval may be shorter than a full step.
     let finished: Option<Summary> = .None
     for i in 0..back + road.len() {
         let dm = if i < back { behind[back - i] } else { road[i - back] }
@@ -127,7 +125,6 @@ priv fn remainder(road: [i16]) -> Option<ClimbAhead> {
     .Some(.{ summary, open: top + 1 == road.len() })
 }
 
-// Tenths of a percent over 20 m steps.
 priv fn road_grade(road: [i16], from: u64, to: u64) -> Option<i32> {
     let end = std.num.min(to, road.len().saturating_sub(1))
     if end <= from { return .None }

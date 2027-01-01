@@ -99,7 +99,6 @@ priv fn off_segment(p: Point, a: Point, b: Point) -> f32 {
     distance(p, Point { x: a.x + t * dx, y: a.y + t * dy })
 }
 
-/// Keep the last fix before a chord would cut a corner.
 priv fn add(mut trail: Trail, p: Point) {
     if trail.len == 0 {
         keep(mut trail, p)
@@ -139,8 +138,6 @@ priv fn reach(points: [Crumb], anchor: u64, tolerance: f32) -> u64 {
     end - 1
 }
 
-/// Compact in place, keeping both ends. If 16 doublings still leave too
-/// little room, discard every other interior point on the next pass.
 priv fn thin(mut trail: Trail) {
     let target = trail.points.len() * 3 / 4
     let rounds = 0u32

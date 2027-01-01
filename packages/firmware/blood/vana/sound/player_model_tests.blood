@@ -39,8 +39,6 @@ impl verify.Model<History, Input> for Model {
     }
 }
 
-// Compare accepted requests and emitted frames with the outstanding obligation.
-// A failed write or expired play leaves only an explicit stop available.
 priv fn agrees(h: History, hide_short: bool) -> bool {
     let link = vana.companion.Link.new(0)
     let _ = link.poll(0)

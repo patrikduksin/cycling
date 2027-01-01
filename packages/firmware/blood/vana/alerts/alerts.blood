@@ -19,7 +19,6 @@ priv const HOLD_MS: u32 = 10000
 priv const REPEAT_MS: u32 = 120000
 priv const SPACING_MS: u64 = 3000
 
-// Low clock words wrap as in Rust. Only recovery needs both timestamps.
 @derive(Copy)
 priv enum Limit { Armed, Holding(u32), Fired(u32), Recovering(u32, u32) }
 
@@ -105,7 +104,6 @@ pub fn State.update(mut s: State, now: u64, settings: Settings, phase: vana.ride
     let cadence: Option<u16> = .None
     if recording && sample.cadence_tenths is .Some(t) && t != 0 { cadence = .Some(t / 10) }
 
-    // Advance every hold even when another alert takes this tick.
     let clear = s.road.clear(now, settings.radar, sample.radar)
     let ready = !clear && !(s.last_ms is .Some(last) && now.saturating_sub(last) < SPACING_MS)
     let tick = (now & 0xffffffff).to_u32()
@@ -141,7 +139,6 @@ pub fn State.update(mut s: State, now: u64, settings: Settings, phase: vana.ride
     due
 }
 
-// A manual pause has its own cooldown. Changing speed source restarts the hold.
 priv fn State.remind(mut s: State, now: u64, motion: vana.ride.Motion) -> Option<Alert> {
     if motion is .Measured(source, speed) {
         let wheel = source == .Wheel

@@ -12,7 +12,6 @@ priv fn file_image(mode: Medium) -> std.sync.Mutex<Vec<u8>> {
         image[base + 24] = 9
         image[base + 32] = 1
         if mode == .Sparse {
-            // 76 files beyond the first slot, with a hole before the last.
             for slot in 1..=76 {
                 let at = base + 512 + (if slot == 76 { 127 } else { slot + 1 }) * 64
                 image[at] = 65 + (slot / 10).to_u8()

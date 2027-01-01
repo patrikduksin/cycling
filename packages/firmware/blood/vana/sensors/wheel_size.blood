@@ -32,8 +32,6 @@ priv struct Window {
     priv dropped: u8 = 0,
 }
 
-/// Integrate successive speeds over the same interval as the wheel count.
-/// A missing speed makes this entire segment depend on its chord.
 priv fn advance_track(mut t: Track, sample: Observation) -> Option<u32> {
     if sample.at < t.last_ms || sample.at - t.last_ms > 2500 { t = Track {} }
     let since = sample.at - t.last_ms
@@ -81,7 +79,6 @@ priv fn direction(a: Position, b: Position, elapsed: u64, integrated: Option<u64
     let (lat, lon) = offset_e7(a, b)
     let north = lat * 11131949 / 1000000
     let east = lon * 11131949 / 1000000
-    // At most 12.5 seconds at 40 m/s. Bound each axis before squaring.
     let reach = elapsed.to_i64() * 40
     if north.abs() > reach || east.abs() > reach { return .None }
     let chord = (north * north + east * east).to_u64().isqrt().to_i64()
@@ -97,7 +94,6 @@ priv fn Heading.straight(h: Heading, previous: Option<Heading>) -> bool {
     dot * 1000 >= 985 * p.chord * h.chord
 }
 
-/// Return tenths of a millimetre after a kilometre of accepted segments.
 priv fn Window.add(mut w: Window, length: u64, turns: u64) -> Option<u32> {
     if w.segments >= 3 {
         let mean = (w.distance_mm / w.turns).to_i64()

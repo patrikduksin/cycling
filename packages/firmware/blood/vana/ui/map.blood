@@ -98,8 +98,6 @@ priv fn map_markers(map: MapView, left: u32, theme: Theme, band: Band, mut pixel
     }
 }
 
-// Rotate pixel centres into the arrow's local coordinates. The two sloping
-// sides and the notch at the tail each have a one-pixel antialiased edge.
 priv fn map_arrow(cx: i32, cy: i32, angle: i32, north: bool, ink: u16, band: Band, mut pixels: [u16]) {
     let size: i32 = if north { 20 } else { 12 }
     if cy - size >= band_end(band).to_i32() || cy + size <= band.y.to_i32() { return }

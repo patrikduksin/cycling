@@ -1,6 +1,5 @@
 namespace vana.radar
 
-// Same cross-byte fields and units as vana-domain/src/sensors/radar.rs.
 test "the eight wire slots preserve side, threat, millimetres and centimetres per second" {
     let r = Radar.new()
     r.receive([0x30, 0x99, 0xe4, 0x81, 0xf0, 0xfd, 0x21, 0xfe], 100)

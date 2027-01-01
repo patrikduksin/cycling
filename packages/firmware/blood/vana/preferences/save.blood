@@ -80,7 +80,6 @@ priv fn initialize(mut p: [u8]) {
     p[9] = 30
     p[11] = 10
     p[201] = 27
-    // Rust Record::default with no sensors, five km laps and radar alerts.
     p[202] = 16
     p[203] = 215
     p[205] = 185
@@ -186,8 +185,6 @@ priv fn matches(base: u32, want: Sector, mut page: [u8]) -> bool needs { Reader 
     erased(page[322..]) && erased_tail(base)?
 }
 
-// Only the display fields can change before the app. The remaining shell
-// bytes must be an exact prefix of the source followed by erased flash.
 priv fn shell_prefix(partial: [u8], source: [u8]) -> bool {
     let n = std.bytes.common_prefix_len(partial[12..201], source[12..201])
     erased(partial[12 + n..201])

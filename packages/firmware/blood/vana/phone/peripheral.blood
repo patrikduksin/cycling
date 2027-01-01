@@ -225,7 +225,6 @@ pub fn Sync.poll(mut s: Sync, now: u64, info: Snapshot, product: vana.fit.Produc
     clock
 }
 
-// Only a phone session needs the frame buffers and resumable FIT encoder.
 @inline(never)
 priv fn open_exchange() -> std.Box<Exchange> { std.Box.new(Exchange {}) }
 

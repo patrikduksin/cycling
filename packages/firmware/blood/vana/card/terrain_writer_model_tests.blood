@@ -55,7 +55,6 @@ priv fn stream_step(phase: StreamPhase, action: StreamAction) -> StreamPhase
     let spec = spec_for(data, b"MOD-B", 2)
     if phase == .Old {
         if action == .WriteNext {
-            // Mutant overwrites the first sector while the old Ready header is current.
             PackDiskCtl.raw_write(WRITER_START + PACK_DATA, padded_run(data, 0, 1))
             return .Old
         }

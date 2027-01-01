@@ -3,7 +3,6 @@ namespace vana.terrain
 priv const CROSSING: Header = Header { rows: 2, cols: 2, tiles: 4, data: 544, ..GRID }
 priv const START: TileKey = TileKey { row: 0, col: 0 }
 
-/// Test roads have no interior vertices. Nodes are in (y, x) order.
 priv fn add_roads(mut pack: Vec<u8>, key: TileKey, nodes: [(u16, u16, u16)],
                   roads: [(u16, u16, u8, u8, u16)]) {
     let at = pack.len()
@@ -153,7 +152,6 @@ test "prediction requests corner neighbours in order and charges only tiles foll
 test "prediction stops on a tie, follows a named turn and rejects a wrong-way shortcut" {
     for class in [SECONDARY, UNCLASSIFIED] {
         let pack = Vec.filled<u8>(CROSSING.data.to_u64(), 0)
-        // The named right-angle turn and straight road tie at equal class.
         add_roads(mut pack, START,
             [(1000, 1000, 2500), (3000, 1000, 2500), (5000, 1000, 2500), (3000, 3000, 2700)],
             [(0, 1, SECONDARY, 0, 21), (1, 2, class, 0, 0), (1, 3, SECONDARY, 0, 21)])
@@ -210,7 +208,6 @@ test "prediction considers only the first twelve legal continuations" {
     let pack = Vec.filled<u8>(CROSSING.data.to_u64(), 0)
     let roads: [(u16, u16, u8, u8, u16); 14] = [(1, 3, SECONDARY, 0, 0); 14]
     roads[0] = (0, 1, SECONDARY, 0, 0)
-    // The only straight exit comes after twelve equally good turns.
     roads[13] = (1, 2, SECONDARY, 0, 0)
     add_roads(mut pack, START,
         [(1000, 1000, 2500), (3000, 1000, 2500), (5000, 1000, 2500), (3000, 3000, 2700)], roads)

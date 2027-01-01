@@ -5,8 +5,6 @@ priv fn point(second: u64, step: u64, turns: u64, speed: Option<u32>) -> Observa
         position: .{ lat_e7: (second * step * 1000000 / 11131949).to_i32(), lon_e7: 0 } }
 }
 
-// Results from vana-domain ride/wheel_size.rs with the same integer fixes,
-// whole turns and optional Doppler. The last row has slightly short chords.
 @budget(max_heap_allocs: 0)
 priv fn reference(mm: u64, step: u64, speed: Option<u32>, third: u16, fourth: u16) {
     let l = Learner {}

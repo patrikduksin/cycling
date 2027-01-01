@@ -21,8 +21,6 @@ pub fn Target.close(t: Target) -> bool {
 @derive(Copy, Eq, std.Json)
 pub enum Status { Unavailable, Ready, Error, ReservedThreat }
 
-// Keep the ANT pages packed through rendering. A zero page number marks
-// an absent half, so a report at boot time zero is still valid.
 @derive(Copy, Eq)
 pub struct Snapshot {
     pub status: Status = .Unavailable,

@@ -26,7 +26,6 @@ priv fn file_error(error: vana.card.FileError) -> Answer {
     } }
 }
 
-// Only LIST carries a slot. STAT and COMMIT use zero.
 priv fn entry(e: vana.card.FileEntry, slot: u64, mut out: [u8]) {
     std.bytes.store_u16_le_slice(mut out, 0, slot.to_u16())
     let _ = std.slice.copy_bytes(mut out[2..42], e.name)
@@ -75,7 +74,6 @@ priv fn files(mut active: Operation, writable: bool, op: u16, index: u64, count:
             .{ length: ENTRY }
         },
         FILES_READ => {
-            // The reply reuses the request buffer. Preserve the name across the read.
             let name: [u8; 40] = [0; 40]
             if length > name.len() { return .{ status: 1 } }
             let _ = std.slice.copy_bytes(mut name, data[..length])

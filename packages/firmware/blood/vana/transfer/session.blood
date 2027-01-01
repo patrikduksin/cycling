@@ -81,8 +81,6 @@ pub fn Session.expire(mut s: Session, now_ms: u64) {
     if !s.active() { return }
     let limit: u64 = if s.busy() { 5000 } else { 30000 }
     if now_ms.saturating_sub(s.last_ms) >= limit { s.reset() }
-    // After losing frame boundaries a late payload can contain another request.
-    // Allow resync for reads, but require a new session to authorize writes.
     if s.frame.used > 0 && now_ms.saturating_sub(s.frame.since) >= 5000 {
         s.frame.used = 0
         s.revoke()

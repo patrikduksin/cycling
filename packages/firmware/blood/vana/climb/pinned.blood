@@ -1,6 +1,6 @@
 namespace vana.climb
 
-priv const PINNED: u64 = SAMPLES + 100 // Keep another 2 km of ridden road.
+priv const PINNED: u64 = SAMPLES + 100
 priv const ANNOUNCE_MM: u64 = 500_000
 priv const SAME_FOOT_MM: u64 = 200_000
 priv const PAST_TOP_MM: u64 = 100_000
@@ -36,14 +36,12 @@ pub fn Pinned.follow(mut p: Pinned, forecast: Forecast, fresh: bool, odometer_mm
     if !fresh || !forecast.usable() { return }
 
     let current = forecast.current()
-    // Allow a foot already announced to drift beyond 500 m.
     let reach = ANNOUNCE_MM + if p.span.is_some() { SAME_FOOT_MM } else { 0 }
     let near = current
     if near.is_none() && forecast.upcoming() is .Some(next) && next.summary.start_mm <= reach {
         near = .Some(next)
     }
     let .Some(c) = near else {
-        // The last window may no longer contain enough rise for detection.
         if p.span is .Some(s) {
             if odometer_mm < s.foot_mm || s.top_mm.saturating_sub(odometer_mm) > FLAT_STEPS * STEP_MM {
                 p.reset()
@@ -83,7 +81,6 @@ priv fn Pinned.refresh(mut p: Pinned, prior: Span, road: [i16], mm: u64) {
     let at = span.index(mm)
     let last = span.index(span.end_mm)
     let anchor = if at == 0 { 0i16 } else { p.samples[std.num.min(at, last)] }
-    // After a lost fix, bridge the unobserved road at the last known altitude.
     for i in last + 1..at { p.samples[i] = anchor }
     let len = std.num.min(road.len(), PINNED - at)
     for i in 0..len {

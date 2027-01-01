@@ -119,7 +119,6 @@ pub fn Writer.push(mut w: Writer, mark: vana.ride.Mark, summary: vana.ride.Summa
         .Finish if w.state == .Running || stopped => (.Finish, .Closed),
         _ => return .None,
     }
-    // A lap queued while paused can only be recorded after a resume.
     if !stopped && (kind == .Pause || kind == .Finish) && w.stop_sample() == .Take {
         if !valid(sample) { return .None }
         while w.pending > 0 { take(mut w, mut writes, active_ms, sample) }

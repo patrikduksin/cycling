@@ -169,7 +169,6 @@ test "invalid compare numbers are rejected in paint and touch targets" {
         assert px == failed_px
         assert hv.len() == failed_hits.len()
 
-        // No coordinate anywhere confirms an invalid number.
         let y: u16 = 0
         while y < 320 {
             let x: u16 = 0
@@ -256,7 +255,6 @@ test "day and night themes render distinct palettes with zero heap allocations" 
 }
 
 test "phone_at exposes confirm only on valid compare and cancel targets on all states" {
-    // Valid Compare has separate Cancel (false) and Match (true) targets with dead gutter.
     let cmp = PhoneView.Compare(42)
     assert phone_at(cmp, 10, 250) == .Some(false)
     assert phone_at(cmp, 62, 272) == .Some(false)
@@ -267,7 +265,6 @@ test "phone_at exposes confirm only on valid compare and cancel targets on all s
     assert phone_at(cmp, 126, 250) == .Some(true)
     assert phone_at(cmp, 178, 272) == .Some(true)
     assert phone_at(cmp, 229, 293) == .Some(true)
-    // Tapping outside button band or on the code card is ignored.
     assert phone_at(cmp, 9, 272) == .None
     assert phone_at(cmp, 230, 272) == .None
     assert phone_at(cmp, 178, 249) == .None
@@ -276,7 +273,6 @@ test "phone_at exposes confirm only on valid compare and cancel targets on all s
     assert phone_at(cmp, 240, 272) == .None
     assert phone_at(cmp, 178, 320) == .None
 
-    // Every non-Compare state never confirms and exposes only cancel/dismiss.
     let others: [PhoneView; 9] = [
         .Waiting, .Approved, .Serving, .Closed, .Expired, .Failed, .Unavailable, .Empty, .Busy,
     ]

@@ -2,7 +2,6 @@ namespace vana.terrain
 
 priv const MAP_TILES: u64 = 16
 
-/// Latitude and longitude in E7. Keep the arithmetic wide across the date line.
 @derive(Copy)
 priv struct Bounds { priv south: i64, priv west: i64, priv north: i64, priv east: i64 }
 
@@ -15,8 +14,6 @@ priv fn cross(a: (i32, i32), b: (i32, i32), lat: i64, lon: i64) -> i64 {
         - (b.1.to_i64() - a.1.to_i64()) * (lat - a.0.to_i64())
 }
 
-/// The bounding rows and columns already test the tile axes. On each view
-/// axis it suffices to test the tile corner furthest inside that edge.
 priv fn touches(corners: [(i32, i32); 4], south: i64, west: i64, side: i64, positive: bool) -> bool {
     for i in 0..4 {
         let a = corners[i]
@@ -40,8 +37,6 @@ priv fn tiles_under(h: Header, corners: [(i32, i32); 4], mut keys: [TileKey; 16]
     let south = h.south.to_i64() * 10
     let west = h.west.to_i64() * 10
     let side = h.tile.to_i64() * 10
-    // Clip the tile scan, not the rotated view. A pack edge can cross the
-    // screen while the rider and some visible roads are still inside.
     let span = side * MAP_TILES.to_i64()
     if side == 0 || b.north - b.south >= span || b.east - b.west >= span
         || b.north < south || b.east < west { return .None }
@@ -59,7 +54,6 @@ priv fn tiles_under(h: Header, corners: [(i32, i32); 4], mut keys: [TileKey; 16]
             let lat = south + row * side
             let lon = west + col * side
             if !touches(corners, lat, lon, side, turn > 0) { continue }
-            // Nearest tiles first, so an overscan tile cannot crowd out the centre.
             let dy = 2 * lat + side - b.south - b.north
             let dx = 2 * lon + side - b.west - b.east
             let distance = dx * dx + dy * dy

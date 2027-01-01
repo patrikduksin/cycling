@@ -31,8 +31,6 @@ impl verify.Model<History, Input> for Model {
         .Some(next)
     }
 
-    // Five-second ticks require three consecutive highs. The remaining two
-    // ticks cannot fit a recovery and a new hold, or a two-minute repeat.
     fn check(m: Self, h: History, mut broken: Vec<verify.FailureId>) {
         let s = State.new()
         let limits = Settings { heart_high_bpm: 170 }

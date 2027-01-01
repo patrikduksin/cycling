@@ -180,7 +180,6 @@ test "first pass enforces 500 m and 60 s active time while later short loops lap
     let (slow_laps, _) = run_points(mut slow, short, 0, 6000, 0.0)
     assert slow_laps == [131, 191, 251, 311] && slow.summary().laps == 4
 
-    // 59 s active time (even with 10 min paused) is still too short for lap 1; 60 s closes it.
     let timed = Ride.new()
     let ten_ms = Motion.Measured(.Wheel, 10_000)
     assert timed.step(0, .Act, ten_ms, false) == .Some(.Start)
@@ -204,7 +203,6 @@ test "first pass enforces 500 m and 60 s active time while later short loops lap
     assert !timed.position_lap(.Some(santiago(20.0, 0.0)))
     assert !timed.position_lap(.Some(santiago(90.0, 0.0)))
     assert timed.summary().laps == 0
-    // Re-arm and cross at 60 s active time.
     t += 1000
     assert timed.step(t, .Tick, ten_ms, false) == .Some(.Sample)
     assert timed.summary().active_ms == 60_000
@@ -221,7 +219,6 @@ test "antimeridian crossing measures the short arc and invalid fixes are ignored
     for s in 1..61 {
         assert ride.step(s * 1000, .Tick, speed, false) == .Some(.Sample)
     }
-    // Invalid coordinates before and during tracking cannot seed or advance state.
     assert !ride.position_lap(.None)
     assert !ride.position_lap(.Some((900_000_001, 0)))
     assert !ride.position_lap(.Some((-900_000_001, 0)))
@@ -229,8 +226,6 @@ test "antimeridian crossing measures the short arc and invalid fixes are ignored
     assert !ride.position_lap(.Some((0, -1_800_000_001)))
     assert !ride.position_lap(.Some((std.i32.MIN, std.i32.MAX)))
 
-    // Start just west of +180 deg, step across the antimeridian to -180 deg (~44.5 m),
-    // arm at ~133 m east across the antimeridian, return inside, then exit > 50 m.
     assert !ride.position_lap(.Some((0, 1_799_998_000)))
     assert !ride.position_lap(.Some((0, -1_799_998_000)))
     assert !ride.position_lap(.Some((900_000_001, -1_800_000_001)))
@@ -239,7 +234,6 @@ test "antimeridian crossing measures the short arc and invalid fixes are ignored
     assert ride.position_lap(.Some((0, -1_799_992_000)))
     assert ride.summary().laps == 1
 
-    // Exact pole and antimeridian boundaries are valid fixes.
     let pole = Ride.new()
     assert pole.step(0, .Act, speed, false) == .Some(.Start)
     assert !pole.position_lap(.Some((900_000_000, -1_800_000_000)))
@@ -249,40 +243,33 @@ test "antimeridian crossing measures the short arc and invalid fixes are ignored
 test "manual debounce, distance reset, workouts, pauses and new rides match rust vana" {
     let ride = Ride.new()
     let speed = Motion.Measured(.Wheel, 10_000)
-    // Pre-ride fixes at Home are ignored.
     assert !ride.position_lap(.Some(santiago(0.0, 0.0)))
     assert !ride.position_lap(.Some(santiago(200.0, 0.0)))
     assert ride.step(0, .Act, speed, false) == .Some(.Start)
     for s in 1..61 {
         assert ride.step(s * 1000, .Tick, speed, false) == .Some(.Sample)
     }
-    // Establish start at (20, 0), arm at (150, 0), enter at (20, 0).
     assert !ride.position_lap(.Some(santiago(0.0, 0.0)))
     assert !ride.position_lap(.Some(santiago(20.0, 0.0)))
     assert !ride.position_lap(.Some(santiago(150.0, 0.0)))
     assert !ride.position_lap(.Some(santiago(20.0, 0.0)))
-    // Manual lap 300 ms before the start crossing keeps both laps.
     assert ride.step(60_700, .Back, speed, false) == .Some(.Lap)
     assert ride.summary().laps == 1
     assert ride.step(61_000, .Tick, speed, false) == .Some(.Sample)
     assert ride.position_lap(.Some(santiago(80.0, 0.0)))
     assert ride.summary().laps == 2
-    // Position lap debounces a manual press for 3000 ms and resets open lap distance.
     assert !ride.distance_lap(1)
     assert ride.step(63_999, .Back, speed, false) == .Some(.Sample)
     assert ride.summary().laps == 2
     assert ride.step(64_000, .Back, speed, false) == .Some(.Lap)
     assert ride.summary().laps == 3
 
-    // Workout / disabled consumes crossings without closing a lap and keeps tracking.
     assert !ride.position_lap(.Some(santiago(150.0, 0.0)), false)
     assert !ride.position_lap(.Some(santiago(20.0, 0.0)), false)
     assert !ride.position_lap(.Some(santiago(80.0, 0.0)), false)
     assert ride.summary().laps == 3
-    // Re-enabling without re-arming does not fire retroactively.
     assert !ride.position_lap(.Some(santiago(85.0, 0.0)), true)
     assert ride.summary().laps == 3
-    // Pause while inside preserves the pass until resuming and riding on.
     assert !ride.position_lap(.Some(santiago(150.0, 0.0)))
     assert !ride.position_lap(.Some(santiago(20.0, 0.0)))
     assert ride.step(65_000, .Act, speed, false) == .Some(.Pause)
@@ -294,7 +281,6 @@ test "manual debounce, distance reset, workouts, pauses and new rides match rust
     assert ride.position_lap(.Some(santiago(80.0, 0.0)))
     assert ride.summary().laps == 4
 
-    // Crossing while paused is consumed and cannot fire on resume.
     assert !ride.position_lap(.Some(santiago(150.0, 0.0)))
     assert !ride.position_lap(.Some(santiago(20.0, 0.0)))
     assert ride.step(98_000, .Act, speed, false) == .Some(.Pause)
@@ -303,7 +289,6 @@ test "manual debounce, distance reset, workouts, pauses and new rides match rust
     assert !ride.position_lap(.Some(santiago(85.0, 0.0)))
     assert ride.summary().laps == 4
 
-    // Finishing and resetting starts fresh for the next ride.
     assert ride.step(100_000, .Act, speed, false) == .Some(.Pause)
     assert ride.step(101_000, .Back, speed, false).is_none()
     assert ride.step(102_000, .Act, speed, false) == .Some(.Finish)
@@ -325,28 +310,21 @@ test "identical fixes are throttled to 1 Hz and stale heading blocks motionless 
     assert !ride.position_lap(.Some((0, 0)))
     assert !ride.position_lap(.Some((0, 1800)))
     assert !ride.position_lap(.Some((0, 13_500)))
-    // Enter Inside at start (20 m), then move 45 m to 65 m (45 m from start, still Inside,
-    // with heading_from anchored at 65 m and heading_ms = 61_000).
     assert !ride.position_lap(.Some((0, 1800)))
     assert ride.step(61_000, .Tick, speed, false) == .Some(.Sample)
     assert !ride.position_lap(.Some((0, 5850)))
-    // At +15_000 ms heading is still fresh, so a 7 m exit to 52 m closes a lap.
     assert ride.step(76_000, .Tick, .Lost, false) == .Some(.Sample)
     assert !ride.position_lap(.Some((0, 5850)))
     let fresh = ride.clone()
     assert fresh.position_lap(.Some((0, 6480))) && fresh.summary().laps == 1
-    // At +500 ms the identical fix is throttled by STILL_MS (updated_ms and heading_ms stay unchanged).
     assert ride.step(76_500, .Tick, .Lost, false).is_none()
     assert !ride.position_lap(.Some((0, 5850)))
     assert ride.start_pass is .Some(t) && t.updated_ms == 76_000 && t.heading_ms == .Some(61_000)
-    // At +1000 ms (16 s after heading_ms), the identical fix expires heading.
     assert ride.step(77_000, .Tick, .Lost, false) == .Some(.Sample)
     assert !ride.position_lap(.Some((0, 5850)))
     assert ride.start_pass is .Some(t) && t.updated_ms == 77_000 && t.heading_ms.is_none()
-    // Moving >= 15 m past 50 m refreshes heading and completes the lap.
     let resumed = ride.clone()
     assert resumed.position_lap(.Some((0, 7650))) && resumed.summary().laps == 1
-    // A 7 m jitter step to 52 m (< 15 m from 65 m) while heading is stale exits without lapping.
     assert !ride.position_lap(.Some((0, 6480)))
     assert ride.summary().laps == 0
 }

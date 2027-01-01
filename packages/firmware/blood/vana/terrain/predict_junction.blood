@@ -1,6 +1,5 @@
 namespace vana.terrain
 
-/// The first twelve legal continuations compete in adjacency order.
 @derive(Copy)
 priv struct Choices {
     priv road: Edge,
@@ -60,8 +59,6 @@ priv fn consider_ways(mut c: Choices, h: Header, tile: Tile, bytes: [u8],
     }
 }
 
-/// At a corner, check the adjacent column, then row, then the diagonal.
-/// A known gap only ends the walk if no other continuation wins.
 priv fn consider_twins(mut c: Choices, mut cache: Cache, h: Header, key: TileKey,
                        at: Node, recent: [(TileKey, u16)]) -> bool fails { Need } {
     let size = h.tile.to_u16()

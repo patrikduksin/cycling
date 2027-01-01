@@ -38,7 +38,6 @@ impl verify.Model<History, Event> for ScanModel {
     }
 }
 
-// Nine sectors need two passes. The host can drain the reply in two writes.
 priv fn check_history(h: History, model: ScanModel) -> bool needs { vana.card.Blocks, vana.card.Write, Reads } {
     let s = if model.resume { resumed() } else { selected() }
     let size: u64 = if model.resume { 41 } else { 40 }

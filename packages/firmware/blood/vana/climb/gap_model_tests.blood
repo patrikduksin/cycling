@@ -31,8 +31,6 @@ impl verify.Model<Trace, bool> for Barometer {
     }
 
     fn check(m: Self, trace: Trace, mut broken: Vec<verify.FailureId>) {
-        // At 10%, the first full 200 m window already gains the required 20 m.
-        // After loss one fresh point bridges the gap, then eleven make a window.
         let c = Climbs.new()
         c.add(1000, 0, .Some(0))
         let run = 1i32

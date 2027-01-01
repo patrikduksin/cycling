@@ -1,7 +1,5 @@
 namespace vana.terrain
 
-/// Northbound edges 0 and 1 meet at (3000, 3000), where 3 goes east.
-/// Edge 2 runs parallel 30 m east without joining any of them.
 priv const JUNCTION: [u8; 160] = [
     86, 84, 1, 0, 1, 0, 2, 0, 6, 0, 4, 0, 0, 0, 0, 0,
     160, 134, 1, 0, 0, 0, 0, 0, 18, 89, 13, 219, 0, 0, 0, 0,

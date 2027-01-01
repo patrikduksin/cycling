@@ -8,7 +8,6 @@ pub fn Link.enable_ride_sensors(mut link: Link) { link.rx.automatic = true }
 
 pub fn Link.ride_sensors_enabled(link: Link) -> bool { link.rx.automatic }
 
-// Arm once on loss. More faults and status reads must not postpone a retry.
 priv fn finish(mut c: Channel, phase: ChannelPhase, now: u64) {
     if c.phase is .Connecting(_) || c.phase is .Connected || c.phase is .Disconnecting(_) {
         let failures = if c.closes > 0 && !(phase is .Disconnected) { c.closes } else { c.attempts }
@@ -62,8 +61,6 @@ priv fn target_peer(rx: Receiver, i: u64) -> Option<Peer> {
     rx.saved.active(TYPES[i])
 }
 
-// Revoke ownership before the next byte. Only a fresh, unsent open
-// can be discarded without a matching close from the old peer.
 priv fn reselect(mut rx: Receiver, kind: u8, now: u64) {
     let .Some(i) = index_of(kind) else { return }
     rx.fallback[i] = .None
@@ -79,8 +76,6 @@ priv fn reselect(mut rx: Receiver, kind: u8, now: u64) {
     }
 }
 
-// Use only this completed window. A heard active sensor always wins.
-// The choice stays in RAM and cannot relabel a still-open channel.
 priv fn choose(mut rx: Receiver, now: u64) {
     for i in 0..TYPES.len() {
         if !can_choose(rx.channels[i], now) { continue }
@@ -108,7 +103,6 @@ priv enum Need { Wait, Connect(Peer), Close }
 
 priv fn need(c: Channel, target: Option<Peer>, now: u64) -> Need {
     let .Some(peer) = target else {
-        // Match Rust's bounded cleanup after the last peer is forgotten.
         if (c.phase is .TimedOut || c.phase is .TransportLost) && c.closes < 3 && now >= c.until {
             return .Close
         }
@@ -129,8 +123,6 @@ priv fn need(c: Channel, target: Option<Peer>, now: u64) -> Need {
     }
 }
 
-// Automatic requests go straight to the free UART. A busy pass consumes
-// neither the channel's timeout nor another channel's place in the rotation.
 priv fn ride_command(mut rx: Receiver, now: u64) -> Option<[u8; 16]> {
     if blocks_connect(rx.scan) { return .None }
     let busy = settling(mut rx, now)

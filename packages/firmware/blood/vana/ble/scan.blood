@@ -98,7 +98,6 @@ pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
         return
     }
     if !s.active() { return }
-    // A failed stop has not released the radio to the central or peripheral.
     if s.phase == .Stopping {
         if elapsed < 1000 { return }
         s.since = now_ms

@@ -18,7 +18,6 @@ pub struct Ahead {
 pub fn Ahead.prepare(pin: vana.climb.Pinned, odometer_mm: u64) -> Option<Ahead> {
     let s = pin.span()?
     let summary = pin.summary()?
-    // An open prediction can extend past the last elevation in the pin.
     let end = if s.open { std.num.min(s.end_mm, s.top_mm) } else { s.top_mm }
     let start = std.num.min(odometer_mm, s.foot_mm)
     let length = end.saturating_sub(s.foot_mm)

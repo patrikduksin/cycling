@@ -30,8 +30,6 @@ priv fn radar_reserved() -> vana.radar.Snapshot {
     r.snapshot(0)
 }
 
-// Slot 0: close threat at 3125 mm (range=1, speed=1 -> 304 cm/s, close).
-// Slot 1: far threat at 196875 mm (range=63, speed=1 -> 304 cm/s, not close).
 priv fn radar_threats() -> vana.radar.Snapshot {
     let r = vana.radar.Radar.new()
     let ranges: u32 = 1u32 | (63u32 << 6)
@@ -48,8 +46,6 @@ priv fn radar_threats() -> vana.radar.Snapshot {
     r.snapshot(0)
 }
 
-// Slot 0: close threat at 31250 mm (range=10, speed=1 -> 304 cm/s, close).
-// Slot 1: far threat at 31250 mm (range=10, speed=0 -> not close).
 priv fn radar_overlap() -> vana.radar.Snapshot {
     let r = vana.radar.Radar.new()
     let ranges: u32 = 10u32 | (10u32 << 6)
@@ -110,7 +106,6 @@ test "radar strip matches Rust arrow, track status colors, target priority and t
             let (px, hits) = capture_frame(screen, 8)
             assert_text_clears_radar(hits.view_of())
 
-            // Rider arrow: 11 rows starting at RADAR_ARROW_TOP, half = (row - top) / 2.
             for dy in 0u32..11 {
                 let row = RADAR_ARROW_TOP + dy
                 let half = dy / 2
@@ -120,7 +115,6 @@ test "radar strip matches Rust arrow, track status colors, target priority and t
                     assert px[row.to_u64() * WIDTH.to_u64() + x.to_u64()] == expected
                 }
             }
-            // Track: 3 pixels wide centred at RADAR_CENTRE, from RADAR_TRACK_TOP..=RADAR_TRACK_BOTTOM.
             for row in [RADAR_TRACK_TOP, 160u32, RADAR_TRACK_BOTTOM] {
                 for x in 0u32..RADAR_WIDTH {
                     let on_track = x >= RADAR_CENTRE - 1 && x <= RADAR_CENTRE + 1
@@ -128,14 +122,12 @@ test "radar strip matches Rust arrow, track status colors, target priority and t
                     assert px[row.to_u64() * WIDTH.to_u64() + x.to_u64()] == expected
                 }
             }
-            // 2px background gap between strip and body.
             for row in RADAR_TOP..NEWS_TOP {
                 assert px[row.to_u64() * WIDTH.to_u64() + 26] == theme.bg
                 assert px[row.to_u64() * WIDTH.to_u64() + 27] == theme.bg
             }
         }
 
-        // Close and far threats, plus farthest target stays clear of NEWS_TOP.
         let threat_screen = sample_recording(.Ready, false, light)
         threat_screen.radar = .Some(radar_threats())
         let (tpx, thits) = capture_frame(threat_screen, 8)
@@ -145,17 +137,14 @@ test "radar strip matches Rust arrow, track status colors, target priority and t
         assert far_y + RADAR_RADIUS < NEWS_TOP
         assert tpx[close_y.to_u64() * WIDTH.to_u64() + RADAR_CENTRE.to_u64()] == theme.bad
         assert tpx[far_y.to_u64() * WIDTH.to_u64() + RADAR_CENTRE.to_u64()] == radar_far_color(theme, light)
-        // Exact integer disc radius 5 at (RADAR_CENTRE, far_y).
         assert tpx[far_y.to_u64() * WIDTH.to_u64() + (RADAR_CENTRE + 5).to_u64()] == radar_far_color(theme, light)
         assert tpx[far_y.to_u64() * WIDTH.to_u64() + (RADAR_CENTRE + 6).to_u64()] == theme.bg
         assert tpx[(far_y + 1).to_u64() * WIDTH.to_u64() + (RADAR_CENTRE + 5).to_u64()] == theme.bg
         assert tpx[(far_y + 1).to_u64() * WIDTH.to_u64() + (RADAR_CENTRE + 4).to_u64()] == radar_far_color(theme, light)
-        // Nothing spills into NEWS_TOP row.
         for x in 0u32..RADAR_WIDTH {
             assert tpx[NEWS_TOP.to_u64() * WIDTH.to_u64() + x.to_u64()] == theme.bg
         }
 
-        // Slot 0 paints on top of slot 1 when both share the same range.
         let ov_screen = sample_recording(.Ready, false, light)
         ov_screen.radar = .Some(radar_overlap())
         let (opx, _) = capture_frame(ov_screen, 8)
@@ -205,7 +194,6 @@ test "ride main and detail retile beside radar with signs, notices, storage pill
             assert has_text(hv, "TURN RIGHT") && has_text(hv, "120 m")
             assert has_text(hv, "LAP 3 05:12 248W")
             if detail { assert has_text(hv, "AVG KM/H") } else { assert has_text(hv, "SPEED KM/H") }
-            // Course sign at y=268..288 must not overwrite the radar strip.
             assert px8[268 * 240 + 12] == radar_track_color(.Ready, theme_for(light))
             assert px8[268 * 240 + 28] == theme_for(light).focus
         }
@@ -282,14 +270,12 @@ test "extreme metrics, off-course signs and waiting course stay clear of radar s
         assert has_text(hv, "180") && has_text(hv, "999.9")
         assert has_text(hv, "OFF COURSE") && has_text(hv, "12.34 km")
     }
-    // Paused detail still renders radar rail.
     extreme.ride.phase = .Paused
     extreme.detail = true
     let (ppx, phits) = capture_frame(extreme, 8)
     assert_text_clears_radar(phits.view_of())
     assert ppx[radar_target_y(3125).to_u64() * 240 + 12] == DARK.bad
 
-    // Waiting and empty course views stay clear of radar strip.
     let (_, whits) = capture_course_frame(extreme, vana.course.Course.demo().view(), 8)
     assert_text_clears_radar(whits.view_of())
     assert has_text(whits.view_of(), "WAITING FOR GPS")

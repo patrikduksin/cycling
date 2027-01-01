@@ -36,7 +36,6 @@ impl verify.Model<Pair, Place> for Guard {
 
     fn check(m: Self, pair: Pair, mut broken: Vec<verify.FailureId>) {
         let status = inspect(pair.a, pair.b)
-        // Model the mistake of using the settings journal's newest record.
         if m.newest_only && pair.b == .Idle { status = inspect(.Blank, pair.b) }
         if (status == .Clear) != (clear(pair.a) && clear(pair.b)) {
             broken.push(verify.FailureId.invariant("intent", .Custom("unsafe admission")))

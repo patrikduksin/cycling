@@ -17,8 +17,6 @@ priv fn writable_directory() -> FileHeader needs { Blocks } fails { FileError } 
     dir
 }
 
-// Next fit, wrapping once. Each collision rules out all starts through
-// the last sector of that file, independent of the volume size.
 priv fn allocate_file(entries: [FileEntry], dir: FileHeader, length: u32) -> u32 fails { FileError } {
     if length == 0 { return 0 }
     let need = file_sectors(length)

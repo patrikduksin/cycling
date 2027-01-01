@@ -65,7 +65,6 @@ impl verify.Model<ExchangeState, Action> for ExchangeModel {
                         if next_seq <= 2 {
                             attempt = next_seq
                         } else {
-                            // Project monotonic seq >= 3 onto (attempt=2, stale<=1) while preserving distinctness.
                             attempt = 2
                             if stale == 2 { stale = 1 }
                         }

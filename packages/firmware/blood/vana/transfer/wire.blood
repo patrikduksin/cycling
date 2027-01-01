@@ -15,8 +15,6 @@ priv struct Frame {
     priv since: u64 = 0,
 }
 
-// A ride store ID is eight bytes. Allow console wake at every cut of that
-// frame, but never interpret upload bytes as a console line.
 priv fn binary_payload(r: Frame) -> bool {
     r.used >= HEADER && !(std.bytes.load_u16_le(r.bytes, 4) == RIDES_READ && std.bytes.load_u32_le(r.bytes, 24) == 8)
 }

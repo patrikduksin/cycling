@@ -81,7 +81,6 @@ priv fn Projection.corner(c: Projection, centre_lon: i64, x: i32, y: i32) -> (i3
     let east = right * c.cos + ahead * c.sin
     let north = c.pose.north - right * c.sin + ahead * c.cos
     let lat = c.pose.origin.0.to_i64() + (north / 0.011119508).round().to_i64()
-    // Longitude collapses at the poles. Bound the delta before integer conversion.
     let unit = c.pose.east_per_e7.max(0.000000001)
     let delta = (east / unit).clamp(-3600000000.0, 3600000000.0).round().to_i64()
     let lon = centre_lon + delta
@@ -91,7 +90,6 @@ priv fn Projection.corner(c: Projection, centre_lon: i64, x: i32, y: i32) -> (i3
 
 /// Clockwise (latitude, longitude) E7 from top left, with 32 pixels of overscan.
 pub fn Projection.corners(c: Projection) -> [(i32, i32); 4] {
-    // Wrap the rider first so a ride crossing the date line stays local.
     let unit = c.pose.east_per_e7.max(0.000000001)
     let lon = c.pose.origin.1.to_i64() + (c.pose.east / unit).round().to_i64()
     if lon > 1_800_000_000 { lon -= 3_600_000_000 }
@@ -100,8 +98,6 @@ pub fn Projection.corners(c: Projection) -> [(i32, i32); 4] {
      c.corner(lon, 272, 320), c.corner(lon, c.left - 32, 320)]
 }
 
-// Clip one axis, transposing for the next pass. Crossing pins the clipped
-// coordinate exactly to the boundary even for endpoints many kilometres away.
 priv fn across(a: (f32, f32), b: (f32, f32), lo: f32, hi: f32) -> (f32, f32) {
     let edge = a.0.clamp(lo, hi)
     if edge == a.0 { return (a.1, a.0) }

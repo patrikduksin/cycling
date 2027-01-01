@@ -90,7 +90,6 @@ impl verify.Model<Fixes, u32> for ZoomModel {
         .Some(next)
     }
     fn check(_m: Self, s: Fixes, mut broken: Vec<verify.FailureId>) {
-        // Exact fifths, retaining enough precision for all five steps.
         let z = Zoom.new()
         let ahead = 300u32 * 3125
         let town = false

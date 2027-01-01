@@ -49,8 +49,6 @@ priv fn radar_target_y(range_mm: u32) -> u32 {
     RADAR_TRACK_TOP + min_u32(range_mm, RADAR_RANGE_MM) * span / RADAR_RANGE_MM
 }
 
-/// Paint the 28px radar strip beside ride pages: rider arrow, status track,
-/// and up to 8 targets in reverse slot order so slot 0 paints on top.
 priv fn paint_radar(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) {
     let .Some(snapshot) = screen.radar else { return }
     let y0 = max_u32(RADAR_ARROW_TOP, band.y)

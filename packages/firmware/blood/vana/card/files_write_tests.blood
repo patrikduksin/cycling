@@ -85,7 +85,6 @@ test "FILES streams a replacement, preserves sparse slots and reads across secto
         let assert .Ok(.Some(after)) = try read_kept("workouts/today.vw", 515)
         assert after.view_of() == data[..]
 
-        // Rust files::restore, delete, write and write on the same fixture.
         let b: [u8; 512] = [0; 512]
         for (at, seal) in [(2u32, 0x8a57c539u32), (34, 0x4c15d789)] {
             let assert .Ok(_) = try Blocks.read(at, mut b)

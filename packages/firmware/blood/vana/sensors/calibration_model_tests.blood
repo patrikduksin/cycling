@@ -17,8 +17,6 @@ impl verify.Named<Change> for LearningModel {
     fn action_name(_m: Self, action: Change) -> str { "$action" }
 }
 
-// At ride boundaries every window in this model measured the same 2000 mm
-// wheel. Its count and pending bit suffice to reconstruct the next transition.
 impl verify.Model<Learning, Change> for LearningModel {
     fn init(_m: Self, mut out: Vec<Learning>) { out.push(.{}) }
 

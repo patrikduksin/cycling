@@ -16,8 +16,6 @@ impl verify.Named<Report> for Ingress {
     fn action_name(_m: Self, event: Report) -> str { "$event" }
 }
 
-// After moving north, only a new stationary fix can extend freshness.
-// A failed write must never expose the candidate's eastward turn.
 priv fn follows_commits(m: Ingress, history: Reports) -> bool {
     let ride = Ride.new()
     let trail = Trail.new(8)

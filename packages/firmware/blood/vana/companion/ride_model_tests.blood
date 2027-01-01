@@ -38,8 +38,6 @@ impl verify.Model<RideTrace, RideStep> for RideModel {
     }
 }
 
-// Short writes force a retry. The oracle counts only actual opens and
-// expects a due request to survive both standby and a competing sound.
 priv fn ride_agrees(s: RideTrace, forget_pause: bool) -> bool {
     let link = ride_link(saved_heart())
     let times: [u64; 4] = [3000, 3900, 4000, 6000]

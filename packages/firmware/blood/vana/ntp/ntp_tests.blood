@@ -125,12 +125,10 @@ test "request encoding produces a 48-byte SNTP v4 client packet with originate b
 test "known server responses decode version, stratum, leap, fraction, and NTP era rollover" {
     let origin: u64 = 0x0102030405060708
 
-    // Start of plausible UTC window in NTP Era 0 (2026-01-01T00:00:00.000Z).
     let start_2026 = make_response(origin, T_2026_NTP, 0)
     let assert .Ok(s0) = try decode_response(start_2026, origin, true)
     assert s0 == Sample { utc_ms: T_2026_UTC_MS, stratum: 2, rtt_ms: 0 }
 
-    // SNTP v3, leap warning = 1, stratum = 15, trailing 20-byte MAC (68 bytes total).
     let ext: [u8; 68] = [0; 68]
     let _ = std.slice.copy_bytes(mut ext, make_response(origin, T_SAMPLE_NTP, 0x80000000))
     ext[0] = (1 << 6) | (3 << 3) | 4
@@ -138,22 +136,18 @@ test "known server responses decode version, stratum, leap, fraction, and NTP er
     let assert .Ok(s1) = try decode_response(ext, origin, true)
     assert s1 == Sample { utc_ms: T_SAMPLE_UTC_MS, stratum: 15, rtt_ms: 0 }
 
-    // Last second of NTP Era 0: 2036-02-07T06:28:15.500Z.
     let era0_end = make_response(origin, 0xffffffff, 0x80000000)
     let assert .Ok(s_end) = try decode_response(era0_end, origin, true)
     assert s_end.utc_ms == 2085978495500
 
-    // First second of NTP Era 1 after 32-bit wrap: 2036-02-07T06:28:16.500Z (seconds = 0, frac != 0).
     let era1_start = make_response(origin, 0, 0x80000000)
     let assert .Ok(s_wrap) = try decode_response(era1_start, origin, true)
     assert s_wrap.utc_ms == 2085978496500
 
-    // Second 1 of NTP Era 1: 2036-02-07T06:28:17.000Z.
     let era1_next = make_response(origin, 1, 0)
     let assert .Ok(s_next) = try decode_response(era1_next, origin, true)
     assert s_next.utc_ms == 2085978497000
 
-    // Final millisecond of plausible UTC window in Era 1: 2099-12-31T23:59:59.999Z.
     let max_2099 = make_response(origin, 2016466303, 0xffffffff)
     let assert .Ok(s_max) = try decode_response(max_2099, origin, true)
     assert s_max.utc_ms == 4102444799999
@@ -187,7 +181,6 @@ test "malformed packets, KoD refusals, and out-of-range timestamps return exact 
     bad_origin[24] = bad_origin[24] ^ 1
     assert (try decode_response(bad_origin, origin, true)) == .Err(.Origin)
 
-    // KoD with leap=3 must still report RateLimited / Denied before Leap.
     let kod = base
     kod[0] = kod[0] | 0xc0
     kod[1] = 0
@@ -216,7 +209,6 @@ test "malformed packets, KoD refusals, and out-of-range timestamps return exact 
     std.bytes.store_u64_be_slice(mut zero_tx, 40, 0)
     assert (try decode_response(zero_tx, origin, true)) == .Err(.Timestamp)
 
-    // Pre-2026 (Era 0), pre-Unix (Era 0 MSB=1 < 1970), and 2100+ (Era 1).
     assert (try decode_response(make_response(origin, T_2026_NTP - 1, 0xffffffff), origin, true)) == .Err(.Timestamp)
     assert (try decode_response(make_response(origin, 0x80000000, 1), origin, true)) == .Err(.Timestamp)
     assert (try decode_response(make_response(origin, 2016466304, 0), origin, true)) == .Err(.Timestamp)
@@ -279,13 +271,11 @@ test "cancel closes once, advances originate, and ignores stale or forged replie
         c.cancel()
         assert Mock.stats().closes == 1
 
-        // Starting again at the same timestamp and nonce gets a distinct originate.
         assert c.start(100, 7, 5000)
         assert c.poll(100) == .Pending
         let second_origin = Mock.stats().last_origin
         assert second_origin != first_origin
 
-        // Wrong source, stale originate, and forged KoD with stale originate are all ignored.
         Mock.push(Packet { bytes: make_response(second_origin, T_SAMPLE_NTP, 0), from_server: false })
         Mock.push(Packet { bytes: make_response(first_origin, T_SAMPLE_NTP, 0), from_server: true })
         let forged_deny = make_response(first_origin, T_SAMPLE_NTP, 0)

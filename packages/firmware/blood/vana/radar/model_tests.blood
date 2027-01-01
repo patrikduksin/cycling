@@ -37,8 +37,6 @@ impl verify.Model<History, Input> for Model {
         let fault = false
         let first = false
         let second = false
-        // At one-second intervals only this tick and the previous tick
-        // can contribute. A reset on either tick invalidates older reports.
         let previous: Input = .Quiet
         for i in 0..h.count {
             let input = h.steps[i]

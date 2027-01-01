@@ -128,7 +128,6 @@ priv fn serve(mut work: Option<Work>, out: Output, mut session: Session, product
                 true
             },
             .Some(.Body(json, at)) => {
-                // Leave room for the final partial frame and terminator.
                 let end = std.num.min(json.len(), at + 8 * (FRAME_BYTES - 2))
                 let bytes: [u8] = json
                 if !out.append(bytes[at..end]) { return false }

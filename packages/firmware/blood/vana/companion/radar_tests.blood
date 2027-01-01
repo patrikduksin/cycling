@@ -3,8 +3,6 @@ namespace vana.companion
 @budget(max_heap_allocs: 0)
 priv fn radar_channel() {
     let link = searching()
-    // Fixtures from c606/src/drivers/ant_protocol.rs. The discovery
-    // includes the high byte that the installed bridge loses on open.
     let peer = Peer { device_type: 40, number: 0x1234, transmission: 5 }
     let _ = feed(mut link, 3002, frame(16, [0xf3, 3, 40, 0x34, 0x12, 5, 200, 1]))
     assert link.candidate(0, 3002) == .Some(peer) && link.pair(0, 3002)

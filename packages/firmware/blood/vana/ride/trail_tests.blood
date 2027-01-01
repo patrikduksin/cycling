@@ -86,8 +86,6 @@ test "cached and stationary fixes expire by receiver time even on throttled step
 }
 
 test "rust zigzag vectors match after repeated thinning in small and full buffers" {
-    // vana_domain::ride::breadcrumb::Breadcrumb, 8 m east per fix,
-    // alternating ten steps of 7 m north and ten south from Santiago.
     let cases: [(u32, u64, u64, u32, u32); 2] = [
         (16, 1000, 6, 7999, 8012),
         (4096, 150_000, 2289, 1_200_000, 1_204_629),

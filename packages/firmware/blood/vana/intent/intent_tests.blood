@@ -1,7 +1,5 @@
 namespace vana.intent
 
-// Journal::save on Rust's JournalFlash with [1, 1 << Store::Internal], [1, 0],
-// [1, 0]. The first idle save leaves the wipe pending. The second retires it.
 priv const BUSY: [u8; 26] = [
     'C', '6', '0', '6', 2, 0, 24, 0, 1, 0, 0, 0, 2, 0, 0, 0,
     0xca, 0xb3, 0xf5, 0x63, 'T', 'M', 'O', 'C', 1, 0x20,
@@ -37,7 +35,6 @@ priv layer Flash(a: Image, b: Image): Reader {
         }
         let _ = std.slice.copy_bytes(mut out, bytes)
         match image {
-            // JournalFlash cuts at mutation 1, seed 882 and mutation 2, seed 0.
             .BodyCut => {
                 out[15] = 0x6a
                 std.slice.fill(mut out[16..], 255)

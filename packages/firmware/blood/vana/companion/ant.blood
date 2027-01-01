@@ -21,7 +21,6 @@ priv struct Scan {
     priv cadence: bool = false,
     priv speed: bool = false,
     priv radar: bool = false,
-    // Passive scans retain only signed RSSI by saved slot.
     priv heard: [i16; 10] = [-129; 10],
 }
 
@@ -43,7 +42,6 @@ priv fn scan_loss(mut scan: Scan) {
     }
 }
 
-// Class 4, group 16, F3 03.
 priv fn discovery(mut rx: Receiver, p: [u8], now: u64) {
     if p[7] == 0 {
         if rx.scan.phase is .Draining && now.saturating_sub(rx.scan.since) >= TIMER_MS {

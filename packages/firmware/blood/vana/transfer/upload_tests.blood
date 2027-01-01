@@ -40,8 +40,6 @@ impl verify.Model<Attempts, Action> for UploadModel {
 @derive(Copy, Eq)
 priv enum Stage { Empty, Written, Closed }
 
-// Replace the fixture's existing VW file. Reopen after every disconnect so
-// the next action can detect a surviving writer even after a session reset.
 priv fn check_upload(h: Attempts, retain_failed: bool) -> bool needs { vana.card.Blocks, vana.card.Write } {
     let name = b"workouts/today.vw"
     let s = open(true)

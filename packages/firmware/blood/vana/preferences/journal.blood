@@ -36,7 +36,6 @@ priv fn checksum(b: [u8], end: u64) -> u32 {
     std.hash.crc32_from(std.hash.crc32(b[8..16]), b[24..end])
 }
 
-// A longer record can still win the sequence comparison and block saves.
 priv fn whole(base: u32, mut b: [u8], length: u64, seal: u32) -> bool needs { Reader } fails { Error } {
     if length > 4072 { return false }
     let end = 24 + length
@@ -70,14 +69,11 @@ priv fn sector(base: u32, mut b: [u8]) -> Sector needs { Reader } fails { Error 
                 if decode(b[24..322]).status != .Current { return .Other }
                 return .Pending(seq, seal)
             }
-            // A body cut before the app leaves its length and all later bytes erased.
-            // Bind the scan to the actual prefix, since the stored CRC cannot verify it.
             if commit == 0xffffffff && shell_header(b[24..322]) && erased(b[24 + 201..]) {
                 return .Prefix(seq, std.hash.crc32(b[..322]))
             }
             return .Other
         }
-        // A partial first header may stay beside a blank sector, but cannot be erased.
         if (magic & MAGIC) != MAGIC || (format & FORMAT) != FORMAT || (seq & 1) == 0
             || !erased(b[12..]) || !erased_tail(base)? { return .Other }
         return .Torn

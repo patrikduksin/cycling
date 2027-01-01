@@ -40,8 +40,6 @@ priv enum Delivery { Unsaved, Sent(u32, u16), Saved }
 @derive(Copy, Eq, Hash)
 priv enum Offer { Empty, Busy, Ride(vana.fit.Activity), Recent(Recent) }
 
-/// Like the Rust ride index, keep the newest 32. Both listing and direct
-/// downloads follow this same chain backwards on the frozen card.
 @derive(Copy, Eq, Hash)
 priv struct Recent {
     activity: vana.fit.Activity,

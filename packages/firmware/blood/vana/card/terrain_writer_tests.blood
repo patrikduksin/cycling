@@ -440,7 +440,6 @@ test "resume stepped and single-shot verify advance to the first gap and reject 
         PackDiskCtl.raw_write(WRITER_START + PACK_DATA + 29, tail)
         let bad_tail_crc = std.hash.crc32(tail)
 
-        // Matching the whole-sector CRC cannot legitimize nonzero padding.
         let assert .Ok(r2) = try TerrainWriter.resume()
         let assert .Ok(va) = try r2.verify(0, 29, run_crc(data, 0, 29))
         assert va.advanced && r2.cursor() == 29

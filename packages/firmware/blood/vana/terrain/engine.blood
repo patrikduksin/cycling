@@ -71,7 +71,6 @@ pub fn Engine.lost(mut e: Engine) {
 }
 
 priv fn Engine.request(mut e: Engine, key: TileKey) -> bool {
-    // Limit a walk even when it needs tiles that repeatedly evict one another.
     e.reloads += 1
     if e.reloads > 2 * e.cache.capacity() + 16 { e.reloads = 0; return false }
     e.need = .Some(key)
@@ -146,8 +145,6 @@ pub fn Engine.step(mut e: Engine) -> Status needs { Source } {
     }
     if e.match_due { return e.search(here) }
     if e.predict_due && e.matcher.current() is .Some(road) { return e.walk(road) }
-    // The map renews a request for each chunk. A failed background read
-    // skips that tile in this view without spending the forecast's retries.
     if e.map is .Load(key) {
         let done = e.cache.load(e.header, key) catch {
             CacheError.Read | CacheError.Corrupt => { e.map = .Failed(key); return .Working }

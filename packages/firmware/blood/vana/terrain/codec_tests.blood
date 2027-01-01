@@ -2,7 +2,6 @@ namespace vana.terrain
 
 priv const KEY: TileKey = TileKey { row: 1, col: 2 }
 
-/// One edge with a single interior point, encoded with Python struct and zlib.
 priv const ROAD: [u8; 74] = [
     86, 84, 1, 0, 1, 0, 2, 0, 2, 0, 1, 0, 1, 0, 0, 0,
     154, 106, 1, 0, 0, 0, 0, 0, 192, 74, 229, 149, 0, 0, 0, 0,

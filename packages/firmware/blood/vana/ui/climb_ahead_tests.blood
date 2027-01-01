@@ -97,7 +97,6 @@ test "an open climb shows the mapped rise and never claims a summit or percent d
     assert has_text(open, "LOW BATTERY 15%") && has_text(open, "-99.9%") && has_text(open, "65535")
     assert !has_text(open, "DONE")
 
-    // At 3 km the prediction reaches 13 km but only 12 km of profile fit.
     assert f.update(2, road, [], 0.0, 90)
     pin.follow(f, true, 3_000_000)
     s.ride.distance_mm = 3_000_000

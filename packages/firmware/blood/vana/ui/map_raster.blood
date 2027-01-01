@@ -20,7 +20,6 @@ pub fn MapFrame.clear(mut frame: MapFrame) {
     std.slice.fill(mut frame.raster.view_of_mut(), 0)
 }
 
-// Each stroke owns two adjacent palette entries, its soft edge then its core.
 priv const MINOR: u8 = 2
 priv const MAJOR: u8 = 4
 priv const TRAIL: u8 = 6
@@ -46,8 +45,6 @@ pub fn MapFrame.line(mut frame: MapFrame, a: (i16, i16), b: (i16, i16), ink: Map
     let top = std.num.max(MAP_TOP.to_i32(), y0 - radius)
     let bottom = std.num.min(NEWS_TOP.to_i32(), ey.to_i32() + pad)
     for row in top..bottom {
-        // Only the part of the centreline within one radius of this row
-        // contributes. Clip the expanded span, including both round caps.
         let ry = row - y0
         let first = if dy == 0 { x0 } else { x0 + dx * std.num.max(0, ry - pad) / dy }
         let last = if dy == 0 { ex.to_i32() } else { x0 + dx * std.num.min(dy, ry + pad) / dy }
@@ -57,7 +54,6 @@ pub fn MapFrame.line(mut frame: MapFrame, a: (i16, i16), b: (i16, i16), ink: Map
         for col in left..right {
             let rx = col - x0
             let along = rx * dx + ry * dy
-            // Squared distance as a ratio, avoiding per-pixel division.
             let (d2, scale): (i32, i32) = if along <= 0 {
                 (rx * rx + ry * ry, 1)
             } else if along >= length2 {

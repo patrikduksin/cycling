@@ -108,7 +108,6 @@ priv fn survives(source: Option<u32>, cut: Cut, mutation: Mutation) -> bool
         if reboot != (Settings { status: .Current, day: true, saved: peers }) { return false }
     } else if reboot.status != .Empty && reboot.status != .Interrupted { return false }
 
-    // The second save must be able to reuse a torn first sector.
     if next.save(.{ brightness: .Some(60) }) != .Saved || load().brightness != 60 { return false }
     if mutation == .BlockRotation && source.is_none() && cut.fault == .Torn && cut.at == last - 1 {
         Probe.damage(target + 4095, 1)

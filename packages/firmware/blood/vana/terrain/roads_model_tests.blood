@@ -37,8 +37,6 @@ impl verify.Model<MapTrace, MapEvent> for MapModel {
     }
 }
 
-/// Interrupt a side tile while the matched junction stays resident. Run the
-/// same fixes through a second engine with no map and compare every pass.
 priv fn map_agrees(h: Header, s: MapTrace, skip_loss: bool) -> bool needs { Source, CacheReads } {
     let e = Engine.new(h, 16384)
     let reference = Engine.new(h, 16384)

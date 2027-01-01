@@ -56,8 +56,6 @@ priv fn writing(writer: vana.card.TerrainWriter) -> vana.card.PackStatus {
     .{ header: .Some(writer.header()), capacity: writer.capacity() }
 }
 
-// The Rust client decides whether to resume or replace from STATUS. Bind its
-// decision to that exact pack, even if the request itself carries no identity.
 priv fn terrain(mut active: Operation, writable: bool, op: u16, index: u64, count: u32,
                 length: u64, mut data: [u8]) -> Option<Answer>
     needs { vana.card.Blocks, vana.card.Write } fails { vana.card.TerrainError } {

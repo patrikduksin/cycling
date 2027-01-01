@@ -32,7 +32,6 @@ pub struct Profile {
 
 priv fn height(h: History, i: u64) -> i32 { h.profile[i % PROFILE_LEN].to_i32() }
 
-// The grade spans up to 100 m on each side, even past the left edge of the chart.
 priv fn grade(h: History, i: u64, end: u64) -> i32 {
     let from = std.num.max(i.saturating_sub(5), h.ride.samples.saturating_sub(PROFILE_LEN))
     let to = std.num.min(i + 5, end - 1)

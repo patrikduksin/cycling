@@ -1,6 +1,5 @@
 namespace vana.terrain
 
-/// Micrometres per microdegree of latitude, as used by the pack builder.
 priv const LAT_UM: f32 = 111195.0
 
 /// Global coordinates in microdegrees.
@@ -24,7 +23,6 @@ priv fn edge_point(h: Header, tile: Tile, bytes: [u8], edge: Edge, index: u64) -
     .Some((p, node.z_dm()))
 }
 
-/// Compass degrees clockwise from north.
 priv fn bearing(east: f32, north: f32) -> f32 {
     let degrees = east.atan2(north) * 57.29578
     if degrees < 0.0 { degrees + 360.0 } else { degrees }
@@ -41,7 +39,6 @@ priv fn length(east: f32, north: f32) -> f32 {
     (east * east + north * north).sqrt()
 }
 
-/// Fraction along segment a-b and distance to it in metres.
 priv fn project(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
     let dx = b.0 - a.0
     let dy = b.1 - a.1

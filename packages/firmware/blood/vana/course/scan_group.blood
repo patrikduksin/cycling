@@ -1,0 +1,164 @@
+namespace vana.course
+
+priv const FLICK_DEG: f32 = 75.0
+priv const TURN_DEG: f32 = 60.0
+priv const U_TURN_DEG: f32 = 150.0
+
+@derive(Copy)
+priv struct Bend {
+    priv start: f32,
+    priv last: f32,
+    priv before: f32,
+    priv sparse: bool,
+    priv peak: f32,
+    priv right: bool,
+    priv tail: Cursor,
+    priv tail_m: f32,
+}
+
+@derive(Copy, Eq)
+priv enum Ring { None, Entered, Exited }
+
+@derive(Copy)
+priv struct Group {
+    priv start: f32,
+    priv last: f32,
+    priv before: f32,
+    priv swung: f32,
+    priv most_right: f32,
+    priv most_left: f32,
+    priv all_right: f32,
+    priv all_left: f32,
+    priv first_right: bool,
+    priv bent: f32,
+    priv bent_m: f32,
+    priv ring: Ring = .None,
+    priv joined: bool = false,
+    priv sparse: bool,
+    priv tail: Cursor,
+    priv tail_m: f32,
+}
+
+priv fn first_group(b: Bend, swung: f32) -> Group {
+    let right = swung.max(0.0)
+    let left = (-swung).max(0.0)
+    .{
+        start: b.start, last: b.last, before: b.before, swung,
+        most_right: right, most_left: left, all_right: right, all_left: left,
+        first_right: swung > 0.0, bent: swung, bent_m: b.last - b.start,
+        sparse: b.sparse, tail: b.tail, tail_m: b.tail_m,
+    }
+}
+
+// A curve thinned at 4 m tolerance can leave this much straight between
+// bends of the same hand after subtracting the chord and allowing one step.
+priv fn same_way_gap(degrees: f32) -> f32 {
+    let side = 8.0 / (degrees / 4.0 * (std.f32.PI / 180.0)).tan()
+    (side - CHORD_M + STEP_M).min(SAME_GAP_M)
+}
+
+priv fn takes_bend(mut g: Group, b: Bend, swung: f32) -> bool {
+    let gap = b.start - g.last
+    let corners = swung.abs() >= FLICK_DEG && g.bent.abs() >= FLICK_DEG
+    let near = if (b.sparse || g.sparse) && !corners {
+        gap <= SPARSE_GAP_M
+    } else if (swung > 0.0) == (g.bent > 0.0) {
+        gap <= same_way_gap(swung.abs().max(g.bent.abs()))
+    } else {
+        // Full corners of opposite hands join only at a roundabout.
+        let small = swung.abs() < FLICK_DEG || g.swung.abs() < FLICK_DEG
+        let arc = (b.last - b.start).max(g.bent_m) >= 29.0
+        let joins = if corners { arc && gap <= 12.0 }
+            else { gap <= 12.0 || (gap <= SAME_GAP_M && small) }
+        if joins {
+            if g.ring != .None { g.ring = .Exited }
+            else if arc { g.ring = .Entered }
+        }
+        joins
+    }
+    near && b.last - g.start <= SPAN_M
+}
+
+priv fn join_bend(mut g: Group, b: Bend, swung: f32, total: f32) {
+    g.last = b.last
+    g.swung = total - g.before
+    g.bent = swung
+    g.bent_m = b.last - b.start
+    g.joined = true
+    g.most_right = g.most_right.max(swung)
+    g.most_left = g.most_left.max(-swung)
+    g.all_right += swung.max(0.0)
+    g.all_left += (-swung).max(0.0)
+    g.sparse = g.sparse || b.sparse
+}
+
+priv fn classify(degrees: f32, rough: bool) -> Option<TurnKind> {
+    let a = degrees.abs()
+    let right = degrees > 0.0
+    if rough {
+        if a >= 160.0 { return .Some(.UTurn) }
+        if a < 80.0 || a > U_TURN_DEG { return .None }
+    } else {
+        if a >= U_TURN_DEG { return .Some(.UTurn) }
+        if a >= 120.0 { return .Some(if right { .SharpRight } else { .SharpLeft }) }
+        if a < TURN_DEG { return .None }
+    }
+    .Some(if right { .Right } else { .Left })
+}
+
+priv fn Group.ambiguous(g: Group, kind: Option<TurnKind>) -> bool {
+    if g.ring == .Entered { return true }
+    if g.ring == .Exited || kind.is_none() || kind == .Some(.UTurn) { return false }
+    let right = g.swung > 0.0
+    let total = if right { g.all_right } else { g.all_left }
+    if right != g.first_right && total < 200.0 { return true }
+    let own = if right { g.most_right } else { g.most_left }
+    let other = if right { g.most_left } else { g.most_right }
+    g.sparse && own >= FLICK_DEG && other >= 45.0
+}
+
+priv fn close_turn(g: Group, line: [Vertex], cuts: [Skip]) -> Turn {
+    let twice = g.swung.abs() >= U_TURN_DEG && g.two_corners(line, cuts)
+    let kind = if twice { classify(g.swung / 2.0, false) }
+        else { classify(g.swung, g.joined && g.sparse) }
+    Turn {
+        start_mm: (g.start * 1000.0).to_u32_sat(),
+        end_mm: (g.last * 1000.0).to_u32_sat(),
+        kind: if g.ambiguous(kind) { .None } else { kind },
+        twice, cornered: g.most_right.max(g.most_left) >= TURN_DEG, sparse: g.sparse,
+    }
+}
+
+// A city block needs both more than 21 m between its legs and a straight
+// of at least 5 m between the corners. A wide, continuous hairpin stays one.
+priv fn Group.two_corners(g: Group, line: [Vertex], cuts: [Skip]) -> bool {
+    let walk = g.tail
+    let before = (g.start - CHORD_M).max(g.tail_m)
+    if !walk_on(mut walk, line, cuts, before - g.tail_m) { return false }
+    let from = walk.here
+    if !walk_on(mut walk, line, cuts, g.start - before) { return false }
+    let corner = walk.here
+    let into = delta(from, corner)
+    let length = dot(into, into).sqrt()
+    if length < HALF_CHORD_M { return false }
+    let tail = walk
+    let head = walk
+    if !walk_on(mut walk, line, cuts, g.last - g.start) { return false }
+    let out = delta(corner, walk.here)
+    if (into.x * out.y - into.y * out.x).abs() / length <= 21.0 { return false }
+    if !walk_on(mut head, line, cuts, 5.0) { return false }
+    let run = 0u32
+    let heading: Option<f32> = .None
+    for _ in 0..(g.last - g.start).to_u32() {
+        if !walk_on(mut tail, line, cuts, 1.0) || !walk_on(mut head, line, cuts, 1.0) { return false }
+        let now = way(tail.here, head.here)
+        if heading is .Some(first) && swing(first, now.unwrap_or(first)).abs() < 3.0 {
+            run += 1
+            if run >= 5 { return true }
+        } else {
+            run = 0
+            heading = now
+        }
+    }
+    false
+}

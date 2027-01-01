@@ -1,0 +1,186 @@
+namespace vana.course
+
+@derive(Copy)
+priv struct Stretch { priv base_m: f32, priv rejoin: Cursor, priv rejoin_m: f32 }
+
+priv fn span_of(s: Stretch) -> Span { .{ from_m: s.base_m, to_m: s.rejoin_m } }
+
+@derive(Copy)
+priv enum WalkResult { More, Spur(Stretch), Unsure(Span) }
+
+priv struct ReturnWalk {
+    priv tip: Tip,
+    priv back: Cursor,
+    priv back_m: f32 = 0.0,
+    priv step_end_m: f32 = 1.0,
+    priv furthest: Stretch,
+    priv left_m: Option<f32> = .None,
+    priv loose: Option<Span> = .None,
+}
+
+priv fn return_walk(tip: Tip) -> ReturnWalk {
+    .{ tip, back: tip.at, furthest: .{ base_m: tip.m, rejoin: tip.at, rejoin_m: tip.m } }
+}
+
+// Check every metre and every vertex. A sure return follows the outward
+// leg, then parts from it for 10 m. Track a looser return only to decide
+// whether a nearby spur has to stay uncut.
+priv fn return_stride(mut w: ReturnWalk, line: [Vertex], cuts: [Skip], out: WayOut) -> WalkResult {
+    let left = w.step_end_m - w.back_m
+    let step = left
+    if w.back.next < line.len() {
+        let d = distance(w.back.here, line[w.back.next].at)
+        if d > 0.0 && d < left { step = d }
+    }
+    if !walk_on(mut w.back, line, [], step) {
+        let from_m = if w.loose is .Some(loose) { loose.from_m } else { w.furthest.base_m }
+        return .Unsure(.{ from_m, to_m: w.tip.m + w.back_m })
+    }
+    w.back_m += step
+    if step >= left {
+        w.back_m = w.step_end_m
+        w.step_end_m += 1.0
+    }
+    let far = Span { from_m: w.tip.m, to_m: w.tip.m }
+    if w.back_m > SPUR_M { return .Unsure(far) }
+    if w.loose.is_none() && w.left_m is .Some(at) && w.back_m - at < 10.0 { return .More }
+    let (off, along) = out.nearest(line, cuts, w.back.here)
+    let m = w.tip.m + w.back_m
+    if w.loose is .Some(loose) {
+        if off > LOOSE_M { return .Unsure(loose) }
+        if along >= loose.from_m - (m - loose.to_m) - LOOSE_M && along < loose.from_m {
+            w.loose = .Some(.{ from_m: along, to_m: m })
+        }
+    } else if w.left_m.is_some() {
+        if off >= 2.0 && out.sure(line, cuts, w.furthest) { return .Spur(w.furthest) }
+        w.loose = .Some(span_of(w.furthest))
+    } else {
+        let walked = m - w.furthest.rejoin_m
+        let back = w.furthest.base_m - along
+        let alongside = along >= w.furthest.base_m - walked - CHORD_M && along < w.furthest.base_m
+            && back >= 0.866 * walked
+        let drifting = alongside && back <= walked + 1.0 && off <= (0.15 * (w.tip.m - along)).min(LOOSE_M)
+        if off > 1.0 && !drifting {
+            if out.trail_m > 0.0 && along - out.trail_m < 1.0 { return .Unsure(far) }
+            w.left_m = .Some(w.back_m)
+        } else if alongside && back > 0.05 {
+            w.furthest = .{ base_m: along, rejoin: w.back, rejoin_m: m }
+        }
+    }
+    .More
+}
+
+@derive(Copy)
+priv struct WayOut { priv trail: Cursor, priv trail_m: f32, priv tip: Cursor }
+
+// Outbound segments carry both distances. The course distance includes
+// earlier cuts, the read distance follows the shortened path.
+priv struct Outbound {
+    priv next: u64,
+    priv at: Point,
+    priv m: f32,
+    priv read_m: f32 = 0.0,
+}
+
+@derive(Copy)
+priv struct Leg {
+    priv a: Point,
+    priv b: Point,
+    priv m: f32,
+    priv along: f32,
+    priv read_m: f32,
+    priv length: f32,
+}
+
+priv fn WayOut.legs(out: WayOut) -> Outbound {
+    .{ next: out.trail.next, at: out.trail.here, m: out.trail_m }
+}
+
+priv fn Outbound.leg(mut it: Outbound, line: [Vertex], cuts: [Skip], tip: Cursor) -> Option<Leg> {
+    if it.next > tip.next { return .None }
+    let b = tip.here
+    let cut: f32 = 0.0
+    if it.next < tip.next {
+        b = scan_point(line, cuts, it.next)
+        for skip in cuts {
+            if it.next == back_from(skip) {
+                cut = skip.cut_m
+                break
+            }
+        }
+    }
+    let length = distance(it.at, b)
+    let leg = Leg {
+        a: it.at, b, m: it.m, along: if cut > 0.0 { 0.0 } else { length },
+        read_m: it.read_m, length,
+    }
+    it.next += 1
+    it.at = b
+    it.m += length
+    it.m += cut
+    it.read_m += length
+    .Some(leg)
+}
+
+priv fn WayOut.nearest(out: WayOut, line: [Vertex], cuts: [Skip], p: Point) -> (f32, f32) {
+    let best = std.f32.INFINITY
+    let along = out.trail_m
+    let legs = out.legs()
+    while legs.leg(line, cuts, out.tip) is .Some(leg) {
+        let d = delta(leg.a, leg.b)
+        let length = dot(d, d)
+        let t = if length > 0.0 { (dot(delta(leg.a, p), d) / length).clamp(0.0, 1.0) } else { 0.0 }
+        let foot = Point { x: leg.a.x + t * d.x, y: leg.a.y + t * d.y }
+        let off = distance(foot, p)
+        if off <= best {
+            best = off
+            let dist = distance(leg.a, p)
+            along = leg.m + (dist * dist - off * off).max(0.0).sqrt().min(leg.along)
+        }
+    }
+    (best, along)
+}
+
+priv fn WayOut.point(out: WayOut, line: [Vertex], cuts: [Skip], m: f32, by: f32) -> Point {
+    let to = std.f32.INFINITY
+    let legs = out.legs()
+    while legs.leg(line, cuts, out.tip) is .Some(leg) {
+        if leg.m + leg.along >= m {
+            to = leg.read_m + (m - leg.m).clamp(0.0, leg.along) + by
+            break
+        }
+    }
+    let p = out.trail.here
+    legs = out.legs()
+    while legs.leg(line, cuts, out.tip) is .Some(leg) {
+        if to < leg.read_m { break }
+        let t = if leg.length > 0.0 { ((to - leg.read_m) / leg.length).min(1.0) } else { 0.0 }
+        let d = delta(leg.a, leg.b)
+        p = .{ x: leg.a.x + t * d.x, y: leg.a.y + t * d.y }
+    }
+    p
+}
+
+// At several scales the spur must leave a distinct way in and way on.
+priv fn WayOut.sure(out: WayOut, line: [Vertex], cuts: [Skip], spur: Stretch) -> bool {
+    let base = out.point(line, cuts, spur.base_m, 0.0)
+    let deepest: f32 = 0.0
+    let legs = out.legs()
+    while legs.leg(line, cuts, out.tip) is .Some(leg) {
+        if leg.m + leg.along >= spur.base_m { deepest = deepest.max(distance(base, leg.b)) }
+    }
+    if deepest < 13.0 || deepest > SPUR_M { return false }
+    let rays: [f32; 4] = [1.5, 3.0, 6.0, 10.0]
+    for ray in rays {
+        let cursor = spur.rejoin
+        if !walk_on(mut cursor, line, [], ray) { return false }
+        let .Some(on) = way(spur.rejoin.here, cursor.here, 1.0) else { return false }
+        let .Some(away) = way(base, out.point(line, cuts, spur.base_m, ray), 1.0) else { return false }
+        if swing(away, on).abs() < 30.0 { return false }
+        if way(base, out.point(line, cuts, spur.base_m, -ray), 1.0) is .Some(approach)
+            && (swing(away, approach).abs() < 30.0 || swing(on, approach).abs() < 30.0) {
+            return false
+        }
+    }
+    true
+}

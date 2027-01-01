@@ -1,0 +1,237 @@
+namespace vana.course
+
+// A short visit to a dead end can be a misplaced waypoint. Wait for the
+// return leg and any nearby reversals before letting the turn scan through.
+priv const SPUR_M: f32 = 150.0
+priv const WAY_OUT_M: f32 = SPUR_M + 2.0 * CHORD_M
+priv const LOOSE_M: f32 = 4.0
+priv const ALONE_M: f32 = 250.0
+priv const HELD_M: f32 = WAY_OUT_M + LOOSE_M + ALONE_M + 2.0 * SPUR_M
+
+@derive(Copy)
+priv struct Skip {
+    priv first: u64 = 0,
+    priv last: u64 = 0,
+    priv out: Point = .{},
+    priv back: Point = .{},
+    priv from_m: f32 = 0.0,
+    priv rejoin_m: f32 = 0.0,
+    priv cut_from_m: f32 = 0.0,
+    priv cut_m: f32 = 0.0,
+}
+
+priv fn back_from(skip: Skip) -> u64 { std.num.min(skip.first + 1, skip.last - 1) }
+
+priv fn scan_point(line: [Vertex], cuts: [Skip], i: u64) -> Point {
+    for skip in cuts {
+        if i >= skip.first && i < skip.last {
+            return if i < back_from(skip) { skip.out } else { skip.back }
+        }
+    }
+    line[i].at
+}
+
+@derive(Copy)
+priv struct Span { priv from_m: f32, priv to_m: f32 }
+
+priv fn Span.near(a: Span, b: Span) -> bool {
+    let near = ALONE_M - LOOSE_M
+    a.from_m <= b.to_m + near && b.from_m - near <= a.to_m
+}
+
+@derive(Copy)
+priv struct Cluster { priv span: Span, priv sure: bool }
+
+@derive(Copy)
+priv struct Tip { priv at: Cursor = .{}, priv m: f32 = 0.0 }
+
+@derive(Copy, Eq)
+priv enum SpurPhase { Advance, Walking, Finishing, Done }
+
+priv struct Spurs {
+    priv chord: Chord = .{},
+    priv swings: [f32; 8] = [0.0; 8],
+    priv trail: Cursor = .{},
+    priv trail_m: f32 = 0.0,
+    priv held: Cursor = .{},
+    priv held_m: f32 = 0.0,
+    priv walk: Option<ReturnWalk> = .None,
+    priv tips: [Tip; 4] = [Tip {}; 4],
+    priv queued: u64 = 0,
+    priv skips: [Skip; 4] = [Skip {}; 4],
+    priv count: u64 = 0,
+    priv cluster: Option<Cluster> = .None,
+    priv passed_m: f32 = 0.0,
+    priv phase: SpurPhase = .Advance,
+}
+
+priv fn cuts_of(s: Spurs) -> [Skip] { s.skips[..s.count] }
+
+priv fn real_distance(s: Spurs, m: f32) -> f32 {
+    let cut: f32 = 0.0
+    for skip in cuts_of(s) {
+        if m > skip.cut_from_m { cut += skip.cut_m }
+    }
+    m + s.passed_m + cut
+}
+
+priv fn Spurs.real_mm(s: Spurs, mm: u32) -> u32 {
+    (real_distance(s, mm.to_f32() / 1000.0) * 1000.0).to_u32_sat()
+}
+
+priv fn onto_course(s: Spurs, turn: Turn) -> Turn {
+    let listed = turn
+    // A turn that straddles the cut starts on its near side.
+    let step = (STEP_M * 1000.0).to_u32_sat()
+    let near = s.real_mm(turn.start_mm.saturating_sub(step)).saturating_add(step)
+    listed.start_mm = std.num.min(s.real_mm(turn.start_mm), near)
+    listed.end_mm = s.real_mm(turn.end_mm)
+    listed
+}
+
+priv fn pass_spurs(mut s: Spurs, oldest: u64) {
+    let n = 0u64
+    let cut: f32 = 0.0
+    while n < s.count && s.skips[n].last <= oldest {
+        cut += s.skips[n].cut_m
+        n += 1
+    }
+    if n == 0 { return }
+    s.passed_m += cut
+    s.count -= n
+    for i in 0..s.count { s.skips[i] = s.skips[i + n] }
+}
+
+// A reversal can require many projections onto a dense outbound leg. Resume
+// the same chord after four strides so that even the final flush is bounded.
+priv fn scan_spurs(mut s: Spurs, line: [Vertex]) {
+    if s.phase == .Done { return }
+    if s.chord.s == 0.0 {
+        if !start_chord(mut s.chord, line, []) { s.phase = .Done }
+        s.trail = s.chord.behind
+        s.held = s.chord.behind
+        return
+    }
+    if s.phase == .Advance {
+        s.phase = if advance_chord(mut s.chord, line, []) { .Walking } else { .Finishing }
+    }
+    let read = if s.phase == .Finishing { std.f32.INFINITY } else { s.chord.s + HALF_CHORD_M }
+    if !s.walk_on(line, read) { return }
+    if s.phase == .Finishing {
+        s.phase = .Done
+        return
+    }
+    s.phase = .Advance
+    let .Some(turned) = chord_turn(mut s.chord) else { return }
+    let wide: f32 = 0.0
+    let tight: f32 = 0.0
+    for i in 0..8 {
+        s.swings[i] = if i < 7 { s.swings[i + 1] } else { turned }
+        wide += s.swings[i]
+        if i >= 5 { tight += s.swings[i] }
+    }
+    if tight.abs() < 120.0 && wide.abs() < 160.0 { return }
+    s.swings = [0.0; 8]
+    let tip = Tip { at: s.chord.behind, m: s.chord.s }
+    let _ = walk_on(mut tip.at, line, [], HALF_CHORD_M)
+    if s.walk.is_none() { s.walk = .Some(return_walk(tip)) }
+    else if s.queued < s.tips.len() {
+        s.tips[s.queued] = tip
+        s.queued += 1
+    }
+}
+
+priv fn Spurs.pop_tip(mut s: Spurs) -> Tip {
+    let tip = s.tips[0]
+    s.queued -= 1
+    for i in 0..s.queued { s.tips[i] = s.tips[i + 1] }
+    tip
+}
+
+priv fn Spurs.walk_on(mut s: Spurs, line: [Vertex], read: f32) -> bool {
+    for _ in 0..4 {
+        if s.walk.is_none() {
+            if s.queued == 0 {
+                s.follow(line, s.chord.s)
+                return true
+            }
+            let tip = s.pop_tip()
+            s.follow(line, tip.m)
+            s.walk = .Some(return_walk(tip))
+        }
+        let assert .Some(w) = std.mem.replace(mut s.walk, .None)
+        if w.tip.m + w.back_m + 1.0 > read {
+            s.walk = .Some(move w)
+            return true
+        }
+        let outbound = WayOut { trail: s.trail, trail_m: s.trail_m, tip: w.tip.at }
+        let ended = return_stride(mut w, line, cuts_of(s), outbound)
+        match ended {
+            .More => { s.walk = .Some(move w) }
+            .Unsure(span) => { let _ = s.join(span, false) }
+            .Spur(spur) => {
+                if !s.join(span_of(spur), true) {
+                    s.skip(line, spur)
+                    while s.queued > 0 && s.tips[0].m <= spur.rejoin_m { let _ = s.pop_tip() }
+                }
+            }
+        }
+    }
+    false
+}
+
+// One sure spur can contain earlier uncertain reversals. Otherwise keep
+// nearby visits as drawn, including a cut which has not yet been read.
+priv fn Spurs.join(mut s: Spurs, span: Span, sure: bool) -> bool {
+    let next = Cluster { span, sure }
+    if s.cluster is .Some(c) && c.span.near(span)
+        && !(sure && !c.sure && span.from_m <= c.span.from_m && c.span.to_m <= span.to_m) {
+        next.span.from_m = span.from_m.min(c.span.from_m)
+        next.span.to_m = span.to_m.max(c.span.to_m)
+        next.sure = sure || c.sure
+        s.cluster = .Some(next)
+        while s.count > 0 {
+            let skip = s.skips[s.count - 1]
+            let cut = Span { from_m: skip.from_m, to_m: skip.rejoin_m }
+            if skip.from_m < s.held_m || !cut.near(next.span) { break }
+            s.count -= 1
+        }
+        return true
+    }
+    s.cluster = .Some(next)
+    false
+}
+
+priv fn Spurs.lag(s: Spurs, front: f32, back: f32) -> f32 {
+    let lag = front - back
+    for i in 0..s.count {
+        let skip = s.skips[s.count - 1 - i]
+        if skip.rejoin_m > lag { lag -= skip.rejoin_m - skip.from_m }
+    }
+    lag
+}
+
+priv fn Spurs.follow(mut s: Spurs, line: [Vertex], front: f32) {
+    let trail = s.lag(front, WAY_OUT_M)
+    let held = s.lag(front, HELD_M)
+    if trail > s.trail_m && walk_on(mut s.trail, line, [], trail - s.trail_m) { s.trail_m = trail }
+    if held > s.held_m && walk_on(mut s.held, line, [], held - s.held_m) { s.held_m = held }
+}
+
+priv fn Spurs.skip(mut s: Spurs, line: [Vertex], spur: Stretch) {
+    let out = s.trail
+    let _ = walk_on(mut out, line, [], spur.base_m - s.trail_m)
+    let first = out.next
+    let last = spur.rejoin.next
+    if s.count == s.skips.len() || last <= first { return }
+    let from = if last > first + 1 { out.here } else { line[first - 1].at }
+    let from_m = spur.base_m - distance(from, out.here)
+    let cut: f32 = 0.0
+    for skip in cuts_of(s) { cut += skip.cut_m }
+    s.skips[s.count] = .{
+        first, last, out: from, back: spur.rejoin.here, from_m, rejoin_m: spur.rejoin_m,
+        cut_from_m: from_m - s.passed_m - cut,
+        cut_m: spur.rejoin_m - from_m - distance(from, spur.rejoin.here),
+    }
+    s.count += 1
+}

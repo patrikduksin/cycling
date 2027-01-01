@@ -1,0 +1,222 @@
+namespace vana.course
+
+// Sample a 15 m chord every 2 m, independent of the spacing of the vertices.
+// The spur finder runs ahead on the original line. The bend detector follows
+// on the shortened line and lists each turn at its original distance.
+priv const STEP_M: f32 = 2.0
+priv const HALF_CHORD_M: f32 = 7.5
+priv const CHORD_M: f32 = 2.0 * HALF_CHORD_M
+priv const SPARSE_M: f32 = 20.0
+priv const SPAN_M: f32 = 300.0
+priv const SAME_GAP_M: f32 = 22.0
+priv const SPARSE_GAP_M: f32 = 50.0
+
+priv struct TurnScan {
+    priv spurs: Spurs = .{},
+    priv chord: Chord = .{},
+    priv tail: Cursor = .{},
+    priv tail_m: f32 = 0.0,
+    priv total: f32 = 0.0,
+    priv bend: Option<Bend> = .None,
+    priv group: Option<Group> = .None,
+    priv last: Option<Turn> = .None,
+    priv from_mm: u32 = 0,
+    priv waiting: bool = false,
+    priv done: bool = false,
+}
+
+/// Resume with the same line and list. A full list waits for the caller to
+/// retire old turns. The final step may close both a group and a last bend.
+priv fn scan_turns(mut scan: TurnScan, line: [Vertex], mut turns: Turns, budget: u32) -> bool {
+    if scan.done || line.len() < 2 {
+        scan.done = true
+        return true
+    }
+    scan.waiting = false
+    let left = budget
+    while left > 0 {
+        if turns.list.len() >= TURNS_MAX {
+            scan.waiting = true
+            break
+        }
+        let oldest = scan.oldest()
+        pass_spurs(mut scan.spurs, oldest)
+        // Each return stride projects onto the outbound segments. Charge
+        // dense traces for blocks of 64 so a pass cannot repeat a full
+        // polyline search for every one of its ordinary chord steps.
+        left -= 1
+        if scan.spurs.walk.is_some() || scan.spurs.queued > 0 {
+            let span = scan.spurs.chord.ahead.next.saturating_sub(scan.spurs.trail.next)
+            left = left.saturating_sub((span / 64).to_u32())
+        }
+        scan_spurs(mut scan.spurs, line)
+        let front = scan.chord.s.max(HALF_CHORD_M) + HALF_CHORD_M + STEP_M
+        if scan.spurs.phase != .Done && real_distance(scan.spurs, front) > scan.spurs.held_m { continue }
+        if !scan.read(line, mut turns) { break }
+    }
+    scan.done
+}
+
+priv fn TurnScan.oldest(scan: TurnScan) -> u64 {
+    let next = std.num.min(scan.tail.next, scan.chord.behind.next)
+    if scan.bend is .Some(b) { next = std.num.min(next, b.tail.next) }
+    if scan.group is .Some(g) { next = std.num.min(next, g.tail.next) }
+    next.saturating_sub(1)
+}
+
+priv fn TurnScan.read(mut scan: TurnScan, line: [Vertex], mut turns: Turns) -> bool {
+    if scan.chord.s == 0.0 {
+        if !start_chord(mut scan.chord, line, cuts_of(scan.spurs)) {
+            scan.done = true
+            return false
+        }
+        scan.tail = scan.chord.behind
+    }
+    if !advance_chord(mut scan.chord, line, cuts_of(scan.spurs)) {
+        scan.waiting = turns.list.len() + 2 > TURNS_MAX
+        if !scan.waiting {
+            scan.take_bend(scan.total, line, mut turns)
+            scan.close_group(line, mut turns)
+            scan.done = true
+        }
+        return false
+    }
+    let s = scan.chord.s
+    let lag = s - STEP_M - CHORD_M
+    if lag > scan.tail_m && walk_on(mut scan.tail, line, cuts_of(scan.spurs), lag - scan.tail_m) {
+        scan.tail_m = lag
+    }
+    let .Some(turned) = chord_turn(mut scan.chord) else { return true }
+    scan.total += turned
+    let sparse = scan.chord.behind.segment(line, cuts_of(scan.spurs)) >= SPARSE_M
+        || scan.chord.ahead.segment(line, cuts_of(scan.spurs)) >= SPARSE_M
+    // A bend swings at least 1.2 degrees per metre, with gaps of up to 4 m.
+    let turning = turned.abs() >= 1.2 * STEP_M
+    let right = turned > 0.0
+    if scan.bend is .Some(b) {
+        let bend = b
+        bend.sparse = bend.sparse || sparse
+        bend.peak = bend.peak.max((scan.total - bend.before).abs())
+        let continues = turning && s - bend.start <= SPAN_M && bend.right == right
+        if continues { bend.last = s }
+        scan.bend = .Some(bend)
+        if !turning {
+            if s - bend.last > 4.0 { scan.take_bend(scan.total, line, mut turns) }
+            return true
+        }
+        if continues { return true }
+        scan.take_bend(scan.total - turned, line, mut turns)
+    }
+    if turning {
+        scan.bend = .Some(.{
+            start: s - STEP_M, last: s, before: scan.total - turned,
+            peak: turned.abs(), right, sparse, tail: scan.tail, tail_m: scan.tail_m,
+        })
+    } else if scan.group is .Some(g) {
+        let reach = if g.sparse { SPARSE_GAP_M } else { SAME_GAP_M }
+        if s - g.last > reach { scan.close_group(line, mut turns) }
+    }
+    true
+}
+
+priv fn TurnScan.take_bend(mut scan: TurnScan, total: f32, line: [Vertex], mut turns: Turns) {
+    let .Some(b) = scan.bend else { return }
+    scan.bend = .None
+    if b.peak < 20.0 { return }
+    let swung = total - b.before
+    if scan.group is .Some(g) {
+        let group = g
+        let near = takes_bend(mut group, b, swung)
+        if near { join_bend(mut group, b, swung, total) }
+        scan.group = .Some(group)
+        if near { return }
+        scan.close_group(line, mut turns)
+    }
+    scan.group = .Some(first_group(b, swung))
+}
+
+priv fn TurnScan.close_group(mut scan: TurnScan, line: [Vertex], mut turns: Turns) {
+    let .Some(g) = scan.group else { return }
+    scan.group = .None
+    let turn = close_turn(g, line, cuts_of(scan.spurs))
+    let listed = onto_course(scan.spurs, turn)
+    if scan.from_mm > 0 && listed.start_mm <= scan.from_mm { return }
+    // Crowding is measured before putting any omitted spur lengths back.
+    if scan.last is .Some(prev) && prev.sparse && turn.sparse && prev.cornered && turn.cornered
+        && turn.start_mm.saturating_sub(prev.end_mm) < 10000 && !turns.list.is_empty() {
+        let i = turns.list.len() - 1
+        turns.list[i].kind = .None
+        listed.kind = .None
+    }
+    scan.last = .Some(turn)
+    turns.list.push(listed)
+}
+
+@derive(Copy)
+priv struct Cursor {
+    priv next: u64 = 0,
+    priv here: Point = .{},
+}
+
+priv fn Cursor.segment(c: Cursor, line: [Vertex], cuts: [Skip]) -> f32 {
+    if c.next >= line.len() { return 0.0 }
+    distance(scan_point(line, cuts, c.next - 1), scan_point(line, cuts, c.next))
+}
+
+// Each iteration either finishes the step or passes a vertex, even when
+// consecutive points coincide or an entire stretch was cut.
+priv fn walk_on(mut c: Cursor, line: [Vertex], cuts: [Skip], metres: f32) -> bool {
+    let left = metres
+    while left > 0.0 {
+        if c.next >= line.len() { return false }
+        let to = scan_point(line, cuts, c.next)
+        let step = distance(c.here, to)
+        if step > left {
+            let t = left / step
+            let d = delta(c.here, to)
+            c.here = .{ x: c.here.x + t * d.x, y: c.here.y + t * d.y }
+            return true
+        }
+        left -= step
+        c.here = to
+        c.next += 1
+    }
+    true
+}
+
+priv struct Chord {
+    priv behind: Cursor = .{},
+    priv ahead: Cursor = .{},
+    priv s: f32 = 0.0,
+    priv heading: Option<f32> = .None,
+}
+
+priv fn start_chord(mut c: Chord, line: [Vertex], cuts: [Skip]) -> bool {
+    c.behind = .{ next: 1, here: scan_point(line, cuts, 0) }
+    c.ahead = c.behind
+    c.s = HALF_CHORD_M
+    if !walk_on(mut c.ahead, line, cuts, CHORD_M) { return false }
+    c.heading = way(c.behind.here, c.ahead.here)
+    true
+}
+
+priv fn advance_chord(mut c: Chord, line: [Vertex], cuts: [Skip]) -> bool {
+    // At Earth-scale coordinates a 2 m f32 step can round back to the
+    // same point forever. Bound the walk by the placed line's length.
+    if c.s > line[line.len() - 1].along + CHORD_M || c.s + STEP_M == c.s { return false }
+    if !walk_on(mut c.behind, line, cuts, STEP_M) || !walk_on(mut c.ahead, line, cuts, STEP_M) { return false }
+    c.s += STEP_M
+    true
+}
+
+priv fn chord_turn(mut c: Chord) -> Option<f32> {
+    let .Some(now) = way(c.behind.here, c.ahead.here) else { return .None }
+    let turned = if c.heading is .Some(prev) { swing(prev, now) } else { 0.0 }
+    c.heading = .Some(now)
+    .Some(turned)
+}
+
+priv fn swing(from: f32, to: f32) -> f32 {
+    let d = to - from
+    if d > 180.0 { d - 360.0 } else if d < -180.0 { d + 360.0 } else { d }
+}

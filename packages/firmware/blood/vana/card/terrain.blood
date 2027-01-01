@@ -193,7 +193,18 @@ priv fn read_pack_located(extent: Extent, mut a: [u8], mut b: [u8]) -> Option<Lo
     if first is .Foreign || second is .Foreign { fail .Foreign }
     if first is .Valid(h) && h.generation == 0 { fail .Corrupt }
     if second is .Valid(h) && h.generation == 0 { fail .Corrupt }
+    if first is .Invalid && second is .Invalid {
+        if !zero(b) || (!zero(a) && !interrupted_begin(a, capacity)) { fail .Corrupt }
+    }
     arbitrate_pack_located(first, second)?
+}
+
+// Only the first Writing header can tear before there is a good replica.
+// Begin will also require an exact match against the proposed header body.
+priv fn interrupted_begin(a: [u8], capacity: u64) -> bool {
+    a[..12] == b"CYCLING-PACK" && zero(a[12..16]) && a[16] == 2 && a[17] == 0
+        && a[18] == 1 && zero(a[19..24]) && std.bytes.load_u64_le(a, 24) == 1
+        && std.bytes.load_u64_le(a, 32) <= capacity && zero(a[44..48]) && zero(a[104..])
 }
 
 pub fn PackHeader.sectors(header: PackHeader) -> u64 { pack_sector_count(header.length) }

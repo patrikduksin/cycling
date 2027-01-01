@@ -98,13 +98,21 @@ priv fn revalidate_writer(mut w: TerrainWriter, mut a: [u8], mut b: [u8])
 
 /// Publish a Writing header on the non-current copy before any data changes.
 /// Refuses foreign, damaged, or uninitialized containers without writing.
-pub fn TerrainWriter.begin(spec: PackSpec) -> TerrainWriter
+pub fn TerrainWriter.begin(spec: PackSpec, expected: Option<PackStatus> = .None) -> TerrainWriter
     needs { Blocks, Write } fails { TerrainError } {
     let a: [u8; 512] = [0; 512]
     let b: [u8; 512] = [0; 512]
     let extent = terrain_extent(.Append, mut a, mut b)?
     if spec.length > pack_capacity(extent) { fail .Range }
     let current = read_pack_located(extent, mut a, mut b)?
+    if expected is .Some(previous) {
+        if previous.capacity != pack_capacity(extent) { fail .Stale }
+        match (previous.header, current) {
+            (.None, .None) => {},
+            (.Some(header), .Some(found)) if found.header == header => {},
+            _ => fail .Stale,
+        }
+    }
     let (generation, copy): (u64, u32) = match current {
         .Some(found) => {
             if found.header.generation == std.u64.MAX { fail .Range }
@@ -121,8 +129,9 @@ pub fn TerrainWriter.begin(spec: PackSpec) -> TerrainWriter
         digest: spec.digest,
         stamp: spec.stamp,
     }
-    encode_pack_header(header, mut a)
-    write_verified(extent.start + copy, a, mut b)?
+    encode_pack_header(header, mut b)
+    if current.is_none() && !zero(a) && a[..508] != b[..508] { fail .Corrupt }
+    write_verified(extent.start + copy, b, mut a)?
     TerrainWriter { extent, header, header_copy: copy }
 }
 

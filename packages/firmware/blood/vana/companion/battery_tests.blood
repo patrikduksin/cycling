@@ -1,0 +1,256 @@
+namespace vana.companion
+
+priv const BAT_POWER: Peer = Peer { device_type: 11, number: 0x2234, transmission: 5 }
+priv const BAT_RADAR: Peer = Peer { device_type: 40, number: 0x3234, transmission: 5 }
+priv const BAT_CSC: Peer = Peer { device_type: 121, number: 0x4234, transmission: 5 }
+priv const BAT_CADENCE: Peer = Peer { device_type: 122, number: 0x5234, transmission: 5 }
+priv const BAT_SPEED: Peer = Peer { device_type: 123, number: 0x6234, transmission: 5 }
+
+priv fn bat_control(peer: Peer, code: u8) -> [u8; 16] {
+    frame(1, [0x17, peer.device_type, (peer.number & 0xff).to_u8(), 0, peer.transmission, code, 0, 0])
+}
+
+priv fn common_battery_frame(kind: u8, identifier: u8, fraction: u8, coarse: u8) -> [u8; 16] {
+    frame(kind, [0x52, 0xff, (identifier << 4) | 2, 0, 0, 0, fraction, coarse])
+}
+
+priv fn hr_page7_frame(toggled: bool, fraction: u8, coarse: u8, bpm: u8) -> [u8; 16] {
+    let page: u8 = if toggled { 0x87 } else { 0x07 }
+    frame(120, [page, 0xff, fraction, coarse, 0, 0, 1, bpm])
+}
+
+priv fn open_saved_channel(mut link: Link, peer: Peer, now: u64) {
+    let _ = transmit(mut link, now)
+    let _ = feed(mut link, now + 1, bat_control(peer, 3))
+    assert link.connected(peer)
+}
+
+test "ANT+ page 0x52 and HR page 7 dispatch updates active saved sensor battery without leaking identifiers" {
+    let saved = Saved.new()
+    saved.remember(0, BAT_POWER)
+    saved.remember(1, HEART)
+    saved.remember(2, BAT_RADAR)
+    saved.remember(3, BAT_CSC)
+    saved.remember(4, BAT_CADENCE)
+    saved.remember(5, BAT_SPEED)
+    let link = ride_link(saved)
+
+    // Before channels open, battery pages are ignored.
+    assert feed(mut link, 3000, common_battery_frame(11, 0, 0x80, 0x42)).is_none()
+    assert feed(mut link, 3000, hr_page7_frame(false, 0x80, 0x22, 71)).is_none()
+    assert link.sensor_battery(BAT_POWER).is_none()
+    assert link.active_sensor_battery(11).is_none()
+    assert link.sensor_battery(HEART).is_none()
+
+    // Open all 6 channels in round-robin ride order.
+    let peers: [Peer; 6] = [BAT_POWER, HEART, BAT_CSC, BAT_CADENCE, BAT_SPEED, BAT_RADAR]
+    let now: u64 = 3001
+    for peer in peers {
+        open_saved_channel(mut link, peer, now)
+        now += 10
+    }
+
+    // Dual-sided power meter: page 0x52 emits no Power event, tracks worst across identifiers.
+    for _ in 0..3 {
+        assert feed(mut link, now, common_battery_frame(11, 0, 0x80, 0x42)).is_none()
+        assert feed(mut link, now + 1, common_battery_frame(11, 1, 0x00, 0x23)).is_none()
+        now += 2
+    }
+    let want_power = vana.sensors.Battery { status: .Low, millivolts: .Some(2500), identifier: 0 }
+    assert link.sensor_battery(BAT_POWER) == .Some(want_power)
+    assert link.active_sensor_battery(11) == .Some(want_power)
+
+    // Reserved status and ordinary power page 0x10 preserve the reported battery.
+    assert feed(mut link, now, common_battery_frame(11, 0, 0, 0x62)).is_none()
+    let assert .Some(.Power { watts, cadence_rpm }) = feed(mut link, now + 1, frame(11, [0x10, 1, 0, 90, 0, 0, 200, 0]))
+    assert watts == 200 && cadence_rpm == .Some(90)
+    assert link.sensor_battery(BAT_POWER) == .Some(want_power)
+
+    // Identifier 0 recovers to Good -> worst becomes Good.
+    assert feed(mut link, now + 2, common_battery_frame(11, 0, 0x00, 0x23)).is_none()
+    assert link.sensor_battery(BAT_POWER).map { move b => b.status } == .Some(.Good)
+
+    // HR page 7 (with toggle bit) updates battery AND still emits Heart bpm.
+    let assert .Some(.Heart { bpm }) = feed(mut link, now + 3, hr_page7_frame(true, 0x80, 0x32, 74))
+    assert bpm == 74
+    let want_hr = vana.sensors.Battery { status: .Ok, millivolts: .Some(2500), identifier: 0 }
+    assert link.sensor_battery(HEART) == .Some(want_hr)
+    assert link.active_sensor_battery(120) == .Some(want_hr)
+
+    // HR page 0x52 updates battery without emitting Heart; 0xd2 emits neither.
+    assert feed(mut link, now + 4, common_battery_frame(120, 0, 0x00, 0x4f)).is_none()
+    let want_hr_low = vana.sensors.Battery { status: .Low, millivolts: .None, identifier: 0 }
+    assert link.sensor_battery(HEART) == .Some(want_hr_low)
+    assert feed(mut link, now + 5, frame(120, [0xd2, 0xff, 0, 0, 0, 0, 0, 0x52])).is_none()
+    assert link.sensor_battery(HEART) == .Some(want_hr_low)
+
+    // Radar page 0x52 updates battery and still forwards Radar frame.
+    assert feed(mut link, now + 6, common_battery_frame(40, 0, 0x00, 0x52)) is .Some(.Radar(_))
+    assert link.sensor_battery(BAT_RADAR).map { move b => b.status } == .Some(.Critical)
+    assert link.active_sensor_battery(40).map { move b => b.status } == .Some(.Critical)
+
+    // Legacy CSC / Cadence / Speed bytes starting with 0x52 never report a battery.
+    let legacy: [u8; 8] = [0x52, 0x10, 0x20, 0, 0, 0x30, 0x23, 0x41]
+    assert feed(mut link, now + 7, frame(121, legacy)) is .Some(.Wheel { .. })
+    assert feed(mut link, now + 8, frame(122, legacy)) is .Some(.Cadence(_))
+    assert feed(mut link, now + 9, frame(123, legacy)) is .Some(.Wheel { .. })
+    assert link.sensor_battery(BAT_CSC).is_none() && link.active_sensor_battery(121).is_none()
+    assert link.sensor_battery(BAT_CADENCE).is_none() && link.active_sensor_battery(122).is_none()
+    assert link.sensor_battery(BAT_SPEED).is_none() && link.active_sensor_battery(123).is_none()
+
+    // Local bike computer battery (group 0) never affects ANT+ sensor batteries.
+    assert feed(mut link, now + 10, frame(0, [0x52, 0, 0, 0, 0xa0, 0x0f, 85, 0])) is .Some(.Battery { .. })
+    assert link.sensor_battery(BAT_POWER).map { move b => b.status } == .Some(.Good)
+
+    // Unsaved peer query always returns None.
+    assert link.sensor_battery(OTHER_HEART).is_none()
+    assert link.active_sensor_battery(99).is_none()
+
+    // Public console status reports never include sensor identifiers.
+    for cmd in ["ANT STATUS", "ANT STATUS POWER", "ANT STATUS HR", "ANT STATUS RADAR"] {
+        let reply = link.ant_command(cmd, now + 11)
+        assert !reply.data.contains("${BAT_POWER.number}")
+        assert !reply.data.contains("${HEART.number}")
+        assert !reply.data.contains("${BAT_RADAR.number}")
+    }
+}
+
+test "disconnect, timeout, UART loss, silence close and reconnect reset sensor battery" {
+    let saved = Saved.new()
+    saved.remember(0, HEART)
+    saved.remember(1, BAT_POWER)
+    let link = ride_link(saved)
+
+    open_saved_channel(mut link, BAT_POWER, 3000)
+    open_saved_channel(mut link, HEART, 3010)
+    assert feed(mut link, 3020, common_battery_frame(11, 0, 0x80, 0x42)).is_none()
+    assert feed(mut link, 3021, hr_page7_frame(false, 0x80, 0x42, 70)) is .Some(.Heart { .. })
+    assert link.sensor_battery(BAT_POWER).map { move b => b.status } == .Some(.Low)
+    assert link.sensor_battery(HEART).map { move b => b.status } == .Some(.Low)
+
+    // Manual disconnect on HR clears HR battery immediately while keeping Power intact.
+    assert link.ant_command("ANT DISCONNECT HR", 3025).status == "OK"
+    assert link.sensor_battery(HEART).is_none()
+    assert link.active_sensor_battery(120).is_none()
+    assert link.sensor_battery(BAT_POWER).map { move b => b.status } == .Some(.Low)
+    // Late HR page before CLOSED is ignored.
+    assert feed(mut link, 3026, hr_page7_frame(false, 0x80, 0x52, 70)).is_none()
+    assert link.sensor_battery(HEART).is_none()
+    assert transmit(mut link, 3027)[11] == 1
+    let _ = feed(mut link, 3028, frame(1, CLOSED))
+
+    // Reconnecting HR starts with empty battery (no stale Low after cell replacement).
+    assert link.ant_command("ANT CONNECT HR", 3030).status == "OK"
+    open_saved_channel(mut link, HEART, 3031)
+    assert link.sensor_battery(HEART).is_none()
+    assert feed(mut link, 3035, hr_page7_frame(false, 0x00, 0x13, 68)) is .Some(.Heart { .. })
+    assert link.sensor_battery(HEART).map { move b => b.status } == .Some(.New)
+
+    // Channel TIMEOUT clears only that channel.
+    let _ = feed(mut link, 3040, bat_control(HEART, 5))
+    assert link.sensor_battery(HEART).is_none()
+    assert link.sensor_battery(BAT_POWER).map { move b => b.status } == .Some(.Low)
+
+    // Reopen HR, then verify silence reconnect at SILENCE_MS (30 s) closes and resets battery.
+    let _ = transmit(mut link, 3041)
+    let _ = feed(mut link, 3042, bat_control(HEART, 3))
+    assert feed(mut link, 3043, common_battery_frame(120, 0, 0x00, 0x43)).is_none()
+    assert link.sensor_battery(HEART).map { move b => b.status } == .Some(.Low)
+    // Keep Power alive while HR goes silent for 30 s.
+    assert feed(mut link, 20000, frame(11, [0x10, 2, 0, 85, 0, 0, 180, 0])) is .Some(.Power { .. })
+    assert link.sensor_battery(HEART).map { move b => b.status } == .Some(.Low)
+    assert link.poll(33042).is_none()
+    assert transmit(mut link, 33043)[7..12] == [120, 0, 0, 0, 1]
+    assert link.sensor_battery(HEART).is_none()
+    assert link.sensor_battery(BAT_POWER).map { move b => b.status } == .Some(.Low)
+
+    // UART loss resets remaining connected channels too.
+    link.loss(33050)
+    assert link.sensor_battery(BAT_POWER).is_none()
+    assert link.active_sensor_battery(11).is_none()
+}
+
+test "prefer, forget and fallback isolate batteries across multiple saved sensors of one type" {
+    let link = ride_link(two_hearts())
+    open_saved_channel(mut link, HEART, 3000)
+    assert feed(mut link, 3005, common_battery_frame(120, 0, 0x80, 0x52)).is_none()
+    assert link.sensor_battery(HEART).map { move b => b.status } == .Some(.Critical)
+    assert link.sensor_battery(OTHER_HEART).is_none()
+    assert link.active_sensor_battery(120).map { move b => b.status } == .Some(.Critical)
+
+    // Switching preference immediately drops HEART battery and rejects split late frames.
+    let late = common_battery_frame(120, 0, 0x80, 0x42)
+    assert feed(mut link, 3006, late[..10]).is_none()
+    assert link.prefer(OTHER_HEART, 3006)
+    assert link.sensor_battery(HEART).is_none()
+    assert link.sensor_battery(OTHER_HEART).is_none()
+    assert link.active_sensor_battery(120).is_none()
+    assert feed(mut link, 3007, late[10..]).is_none()
+    assert transmit(mut link, 3007)[11] == 1
+    let _ = feed(mut link, 3008, frame(1, CLOSED))
+
+    // OTHER_HEART connects clean, then reports Good.
+    open_saved_channel(mut link, OTHER_HEART, 3009)
+    assert link.sensor_battery(OTHER_HEART).is_none()
+    assert feed(mut link, 3015, hr_page7_frame(false, 0x00, 0x23, 72)) is .Some(.Heart { .. })
+    assert link.sensor_battery(OTHER_HEART).map { move b => b.status } == .Some(.Good)
+    assert link.sensor_battery(HEART).is_none()
+    assert link.active_sensor_battery(120).map { move b => b.status } == .Some(.Good)
+
+    // Forgetting inactive HEART leaves active OTHER_HEART battery untouched.
+    assert link.forget(HEART, 3020)
+    assert link.sensor_battery(OTHER_HEART).map { move b => b.status } == .Some(.Good)
+
+    // Forgetting active OTHER_HEART clears its battery immediately.
+    assert link.forget(OTHER_HEART, 3025)
+    assert link.sensor_battery(OTHER_HEART).is_none()
+    assert link.active_sensor_battery(120).is_none()
+}
+
+test "fallback saved sensor reports its own battery and resets when preferred is reselected" {
+    let link = ride_link(two_hearts())
+    let _ = transmit(mut link, 3000)
+    assert transmit(mut link, 33000) == SCAN
+    found(mut link, 33001, OTHER_HEART)
+    deliver(mut link, 39000, .End, false)
+    assert transmit(mut link, 39000)[11] == 1
+    let _ = feed(mut link, 39001, frame(1, CLOSED))
+    open_saved_channel(mut link, OTHER_HEART, 39002)
+    assert feed(mut link, 39005, common_battery_frame(120, 0, 0x80, 0x42)).is_none()
+    assert link.sensor_battery(OTHER_HEART).map { move b => b.status } == .Some(.Low)
+    assert link.active_sensor_battery(120).map { move b => b.status } == .Some(.Low)
+    assert link.sensor_battery(HEART).is_none()
+    // Reselecting preferred HEART clears fallback battery immediately.
+    assert link.prefer(HEART, 39010)
+    assert link.sensor_battery(OTHER_HEART).is_none()
+    assert link.active_sensor_battery(120).is_none()
+}
+
+test "foreign open on a connected channel triggers loss and clears battery" {
+    let link = ride_link(two_hearts())
+    open_saved_channel(mut link, HEART, 3000)
+    assert feed(mut link, 3005, common_battery_frame(120, 0, 0x80, 0x42)).is_none()
+    assert link.sensor_battery(HEART).map { move b => b.status } == .Some(.Low)
+    let _ = feed(mut link, 3006, frame(1, [0x17, 120, 0x34, 0x13, 5, 3, 0, 0]))
+    assert !link.connected(HEART)
+    assert link.sensor_battery(HEART).is_none()
+    assert link.active_sensor_battery(120).is_none()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn exercise_companion_battery() -> bool {
+    let saved = Saved.new()
+    saved.remember(0, BAT_POWER)
+    let link = ride_link(saved)
+    let _ = transmit(mut link, 3000)
+    let _ = feed(mut link, 3001, bat_control(BAT_POWER, 3))
+    let _ = feed(mut link, 3002, common_battery_frame(11, 0, 0x80, 0x42))
+    let _ = feed(mut link, 3003, common_battery_frame(11, 1, 0x00, 0x23))
+    let low = link.active_sensor_battery(11).map { move b => b.status } == .Some(.Low)
+    link.loss(3004)
+    low && link.active_sensor_battery(11).is_none()
+}
+
+test "companion ANT+ battery dispatch and queries allocate no heap" {
+    assert exercise_companion_battery()
+}

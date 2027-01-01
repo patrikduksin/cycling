@@ -47,6 +47,9 @@ priv fn report(mut rx: Receiver, group: u8, p: [u8], now: u64) -> Option<Event> 
         let i = index_of(group)?
         if !rx.channels[i].owns(group) { return .None }
         heard(mut rx.channels[i], now)
+        if vana.sensors.Battery.decode_ant(group, p) is .Some(bat) {
+            note_battery(mut rx.channels[i], bat)
+        }
     }
     if page == 4 {
         return .Some(.Sensor(.Ambient(.Some(std.bytes.load_u16_le(p, 6)))))

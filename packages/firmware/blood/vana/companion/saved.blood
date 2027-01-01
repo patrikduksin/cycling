@@ -83,6 +83,23 @@ pub fn Link.connected(link: Link, peer: Peer) -> bool {
     link.rx.channels[i].peer == .Some(peer) && link.rx.channels[i].owns(peer.device_type)
 }
 
+/// Worst battery reported on the active connected channel for this saved sensor.
+pub fn Link.sensor_battery(link: Link, peer: Peer) -> Option<vana.sensors.Battery> {
+    let .Some(i) = index_of(peer.device_type) else { return .None }
+    if slot_of(link.rx.saved, peer).is_none() || target_peer(link.rx, i) != .Some(peer) {
+        return .None
+    }
+    if !link.connected(peer) { return .None }
+    link.rx.channels[i].battery()
+}
+
+/// Worst battery reported for the active connected saved sensor of this ANT+ type.
+pub fn Link.active_sensor_battery(link: Link, kind: u8) -> Option<vana.sensors.Battery> {
+    let .Some(i) = index_of(kind) else { return .None }
+    let .Some(peer) = target_peer(link.rx, i) else { return .None }
+    link.sensor_battery(peer)
+}
+
 pub fn Link.prefer(mut link: Link, peer: Peer, now: u64) -> bool {
     let .Some(slot) = slot_of(link.rx.saved, peer) else { return false }
     promote(mut link.rx.saved, slot, peer)

@@ -18,7 +18,8 @@ priv enum Dispatch { Fresh, Queued, Pending, Sent }
 
 @derive(Copy)
 priv enum ChannelPhase {
-    Idle, Connecting(Dispatch), Connected, Disconnecting(Dispatch), Disconnected, TimedOut, TransportLost,
+    Idle, Connecting(Dispatch), Connected(vana.sensors.BatteryReports),
+    Disconnecting(Dispatch), Disconnected, TimedOut, TransportLost,
 }
 
 @derive(Copy)
@@ -111,16 +112,16 @@ pub fn Channel.control(mut c: Channel, now: u64, data: [u8]) {
     let number = std.bytes.load_u16_le(data, 2)
     if data[4] != peer.transmission || (number != peer.number && number != (peer.number & 255)) {
         // Data pages identify only the profile. A new owner makes them ambiguous.
-        if data[5] == 3 && c.phase is .Connected { c.loss(now) }
+        if data[5] == 3 && c.phase is .Connected(_) { c.loss(now) }
         return
     }
     match data[5] {
         3 if c.phase is .Connecting(.Sent) => {
-            c.phase = .Connected
+            c.phase = .Connected(vana.sensors.BatteryReports.new())
             c.quiet_since = now
         },
         4 => finish(mut c, .Disconnected, now),
-        5 if c.phase is .Connecting(_) || c.phase is .Connected || c.phase is .Disconnecting(_) => {
+        5 if c.phase is .Connecting(_) || c.phase is .Connected(_) || c.phase is .Disconnecting(_) => {
             finish(mut c, .TimedOut, now)
         },
         _ => {},
@@ -139,14 +140,26 @@ pub fn Channel.loss(mut c: Channel, now: u64 = 0) {
 
 pub fn Channel.owns(c: Channel, device_type: u8) -> bool {
     let .Some(peer) = c.peer else { return false }
-    c.phase is .Connected && peer.device_type == device_type
+    c.phase is .Connected(_) && peer.device_type == device_type
+}
+
+priv fn note_battery(mut c: Channel, battery: vana.sensors.Battery) {
+    if c.phase is .Connected(reports) {
+        let next = reports
+        next.note(battery)
+        c.phase = .Connected(next)
+    }
+}
+
+pub fn Channel.battery(c: Channel) -> Option<vana.sensors.Battery> {
+    if c.phase is .Connected(reports) { reports.worst() } else { .None }
 }
 
 pub fn Channel.status(c: Channel) -> str {
     match c.phase {
         .Idle => "idle",
         .Connecting(_) => "connecting",
-        .Connected => "connected",
+        .Connected(_) => "connected",
         .Disconnecting(_) => "disconnecting",
         .Disconnected => "disconnected",
         .TimedOut => "timed_out",

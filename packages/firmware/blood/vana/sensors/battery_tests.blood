@@ -1,0 +1,212 @@
+namespace vana.sensors
+
+test "every ANT+ status field decodes or is rejected across common page 0x52 and HR page 7" {
+    let expected: [Option<BatteryStatus>; 8] = [
+        .None,
+        .Some(.New),
+        .Some(.Good),
+        .Some(.Ok),
+        .Some(.Low),
+        .Some(.Critical),
+        .None,
+        .None,
+    ]
+    let extras: [u8; 4] = [0x00, 0x80, 0x03, 0x8f]
+    for field in 0..8 {
+        let want = expected[field]
+        assert BatteryStatus.from_field(field.to_u8()) == want
+        for extra in extras {
+            let coarse = (field.to_u8() << 4) | extra
+            let common = Battery.decode_ant(11, [0x52, 255, 1, 0, 0, 0, 0, coarse])
+            assert common.map { move b => b.status } == want
+            let strap = Battery.decode_ant(120, [7, 100, 0, coarse, 0, 0, 0, 0])
+            assert strap.map { move b => b.status } == want
+            let toggled = Battery.decode_ant(120, [0x87, 100, 0, coarse, 0, 0, 0, 0])
+            assert toggled.map { move b => b.status } == want
+        }
+    }
+    assert BatteryStatus.Low.is_low() && BatteryStatus.Critical.is_low()
+    assert !BatteryStatus.New.is_low() && !BatteryStatus.Good.is_low() && !BatteryStatus.Ok.is_low()
+    assert BatteryStatus.New.text() == "NEW"
+    assert BatteryStatus.Good.text() == "GOOD"
+    assert BatteryStatus.Ok.text() == "OK"
+    assert BatteryStatus.Low.text() == "LOW"
+    assert BatteryStatus.Critical.text() == "CRITICAL"
+}
+
+test "ANT+ battery voltage combines coarse volts and 1/256 fraction or omits invalid zero/0xf" {
+    let cases: [(u8, u8, Option<u16>); 7] = [
+        (0x80, 2, .Some(2500)),
+        (0xff, 14, .Some(14_996)),
+        (0x00, 0, .None),
+        (0x80, 0x0f, .None),
+        (0xff, 0x0f, .None),
+        (0x01, 0, .Some(3)),
+        (0x00, 3, .Some(3000)),
+    ]
+    for (fraction, coarse_volts, want) in cases {
+        let assert .Some(common) = Battery.decode_ant(11, [0x52, 255, 0x32, 0, 0, 0, fraction, 0x20 | coarse_volts])
+        assert common.millivolts == want && common.identifier == 3 && !common.is_low()
+        let assert .Some(strap) = Battery.decode_ant(120, [0x87, 100, fraction, 0x40 | coarse_volts, 0, 0, 0, 72])
+        assert strap.millivolts == want && strap.identifier == 0 && strap.is_low()
+    }
+    assert Battery.decode_ant(11, [0x52, 255, 1, 0, 0, 0, 0x80]).is_none()
+    assert Battery.decode_ant(11, [0x52, 255, 1, 0, 0, 0, 0x80, 0x22, 0]).is_none()
+}
+
+test "only paged ANT+ device types on 0x52 and HR on page 7 decode a battery" {
+    let paged: [u8; 7] = [11, 17, 34, 35, 40, 120, 128]
+    let unpaged: [u8; 5] = [121, 122, 123, 0, 255]
+    for page in 0..256 {
+        let p = page.to_u8()
+        let data: [u8; 8] = [p, 0xff, 0x40, 0x40, 0xff, 0xff, 0x40, 0x40]
+        for kind in paged {
+            let wanted = p == COMMON_BATTERY_PAGE || (kind == 120 && (p & 0x7f) == HEART_RATE_BATTERY_PAGE)
+            let decoded = Battery.decode_ant(kind, data)
+            assert decoded.is_some() == wanted
+            if decoded is .Some(b) {
+                assert (b.millivolts ?? 0) < 15_000
+            }
+        }
+        for kind in unpaged {
+            assert Battery.decode_ant(kind, data).is_none()
+        }
+    }
+    // Combined speed/cadence byte 0 is a crank event time, which may equal 0x52.
+    let csc_bytes: [u8; 8] = [0x52, 0x10, 0x20, 0, 0, 0x30, 0x23, 0x41]
+    assert Battery.decode_ant(121, csc_bytes).is_none()
+    assert Battery.decode_ant(11, csc_bytes).is_some()
+}
+
+priv fn ant_bat(identifier: u8, status_field: u8) -> Battery {
+    let data: [u8; 8] = [0x52, 0xff, (identifier << 4) | 2, 0, 0, 0, 0, (status_field << 4) | 3]
+    let assert .Some(b) = Battery.decode_ant(11, data)
+    b
+}
+
+test "multi-battery reports keep the worst status across identifiers and evict the healthiest" {
+    let reports = BatteryReports.new()
+    assert reports.worst().is_none()
+    for _ in 0..3 {
+        reports.note(ant_bat(0, 4))
+        reports.note(ant_bat(1, 2))
+    }
+    assert reports.worst().map { move b => b.status } == .Some(.Low)
+    reports.note(ant_bat(0, 5))
+    assert reports.worst().map { move b => b.status } == .Some(.Critical)
+    reports.note(ant_bat(0, 2))
+    assert reports.worst().map { move b => b.status } == .Some(.Good)
+    reports.note(ant_bat(0, 4))
+    for id in 2..10 {
+        reports.note(ant_bat(id.to_u8(), 2))
+    }
+    assert reports.worst().map { move b => b.status } == .Some(.Low)
+    reports.clear()
+    assert reports.worst().is_none()
+}
+
+test "BLE BAS levels map to statuses and values over 100 or wrong lengths are ignored" {
+    let cases: [(u8, BatteryStatus); 8] = [
+        (0, .Critical),
+        (4, .Critical),
+        (5, .Low),
+        (19, .Low),
+        (20, .Ok),
+        (49, .Ok),
+        (50, .Good),
+        (100, .Good),
+    ]
+    for (raw, want) in cases {
+        let assert .Some(b) = Battery.decode_ble(raw, .None)
+        assert b.status == want && b.millivolts.is_none() && b.identifier == 0
+        assert Battery.decode_ble_bytes([raw], .None) == .Some(b)
+    }
+    for raw in 101..256 {
+        assert Battery.decode_ble(raw.to_u8(), .None).is_none()
+        assert Battery.decode_ble(raw.to_u8(), .Some(.Low)).is_none()
+        assert Battery.decode_ble_bytes([raw.to_u8()], .None).is_none()
+    }
+    assert Battery.decode_ble_bytes([], .None).is_none()
+    assert Battery.decode_ble_bytes([60, 0], .None).is_none()
+    assert Battery.decode_ble_bytes([60, 0, 0, 0], .None).is_none()
+}
+
+test "BLE BAS warning hysteresis requires two percent above threshold to clear" {
+    let cases: [(u8, Option<BatteryStatus>, BatteryStatus); 10] = [
+        (20, .Some(.Low), .Low),
+        (21, .Some(.Low), .Low),
+        (22, .Some(.Low), .Ok),
+        (20, .Some(.Ok), .Ok),
+        (5, .Some(.Critical), .Critical),
+        (6, .Some(.Critical), .Critical),
+        (7, .Some(.Critical), .Low),
+        (5, .None, .Low),
+        (21, .Some(.Critical), .Low),
+        (22, .Some(.Critical), .Ok),
+    ]
+    for (raw, previous, want) in cases {
+        let assert .Some(b) = Battery.decode_ble(raw, previous)
+        assert b.status == want && b.millivolts.is_none() && b.identifier == 0
+    }
+}
+
+test "BLE BAS state is connection-scoped, applies hysteresis and rejects stale or hostile reads" {
+    let tracker = BleBattery.new()
+    assert tracker.note(1, 10).is_none() && tracker.battery().is_none()
+    tracker.update_link(true, 1)
+    assert tracker.note(0, 10).is_none() && tracker.battery().is_none()
+    let assert .Some(low) = tracker.note(1, 10)
+    assert low.status == .Low && tracker.battery() == .Some(low)
+    for raw in [101u8, 200, 255] {
+        assert tracker.note(1, raw).is_none()
+        assert tracker.battery().map { move b => b.status } == .Some(.Low)
+    }
+    assert tracker.note_bytes(1, []).is_none()
+    assert tracker.note_bytes(1, [80, 0]).is_none()
+    assert tracker.battery().map { move b => b.status } == .Some(.Low)
+    // Hysteresis keeps Low at 21 and clears at 22.
+    assert tracker.note_bytes(1, [21]).map { move b => b.status } == .Some(.Low)
+    assert tracker.note_bytes(1, [22]).map { move b => b.status } == .Some(.Ok)
+    assert tracker.note(1, 80).map { move b => b.status } == .Some(.Good)
+    // Staying connected on the same generation preserves battery.
+    tracker.update_link(true, 1)
+    assert tracker.battery().map { move b => b.status } == .Some(.Good)
+    // New connection generation clears battery and rejects reads from old connection.
+    tracker.update_link(true, 2)
+    assert tracker.battery().is_none()
+    assert tracker.note(1, 3).is_none() && tracker.battery().is_none()
+    assert tracker.note(2, 3).map { move b => b.status } == .Some(.Critical)
+    // Disconnect resets state and clears hysteresis for next session.
+    tracker.update_link(false, 2)
+    assert tracker.battery().is_none()
+    tracker.update_link(true, 3)
+    assert tracker.note(3, 5).map { move b => b.status } == .Some(.Low)
+    // Reselection ignores stale snapshots and reads until a newer connection opens.
+    tracker.select_after(3)
+    tracker.update_link(true, 3)
+    assert tracker.note(3, 10).is_none() && tracker.battery().is_none()
+    tracker.update_link(true, 4)
+    assert tracker.note(3, 10).is_none()
+    assert tracker.note(4, 70).map { move b => b.status } == .Some(.Good)
+    tracker.disconnect()
+    assert tracker.battery().is_none()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn exercise_sensor_battery() -> bool {
+    let reports = BatteryReports.new()
+    let assert .Some(a) = Battery.decode_ant(11, [0x52, 0xff, 0x02, 0, 0, 0, 0x80, 0x42])
+    let assert .Some(b) = Battery.decode_ant(11, [0x52, 0xff, 0x12, 0, 0, 0, 0x00, 0x23])
+    reports.note(a)
+    reports.note(b)
+    let ble = BleBattery.new()
+    ble.update_link(true, 1)
+    let _ = ble.note_bytes(1, [4])
+    let _ = ble.note_bytes(1, [6])
+    reports.worst().map { move w => w.status } == .Some(.Low)
+        && ble.battery().map { move w => w.status } == .Some(.Critical)
+}
+
+test "sensor battery decoding and state operate without heap allocation" {
+    assert exercise_sensor_battery()
+}

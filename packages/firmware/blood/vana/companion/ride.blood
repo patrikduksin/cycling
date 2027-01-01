@@ -10,7 +10,7 @@ pub fn Link.ride_sensors_enabled(link: Link) -> bool { link.rx.automatic }
 
 pub fn Link.receiving_ant(link: Link, now: u64) -> bool {
     for channel in link.rx.channels {
-        if channel.phase is .Connected && channel.attempts == 0 && now.saturating_sub(channel.quiet_since) < 3000 {
+        if channel.phase is .Connected(_) && channel.attempts == 0 && now.saturating_sub(channel.quiet_since) < 3000 {
             return true
         }
     }
@@ -18,7 +18,7 @@ pub fn Link.receiving_ant(link: Link, now: u64) -> bool {
 }
 
 priv fn finish(mut c: Channel, phase: ChannelPhase, now: u64) {
-    if c.phase is .Connecting(_) || c.phase is .Connected || c.phase is .Disconnecting(_) {
+    if c.phase is .Connecting(_) || c.phase is .Connected(_) || c.phase is .Disconnecting(_) {
         let failures = if c.closes > 0 && !(phase is .Disconnected) { c.closes } else { c.attempts }
         c.until = now.saturating_add(RETRY_MS[failures.to_u64()])
     }
@@ -76,7 +76,7 @@ priv fn reselect(mut rx: Receiver, kind: u8, now: u64) {
     rx.channels[i].paused = false
     let c = rx.channels[i]
     let same = c.peer == rx.saved.active(kind)
-    if !same || !(c.phase is .Connected) { rx.channels[i].quiet_since = now }
+    if !same || !(c.phase is .Connected(_)) { rx.channels[i].quiet_since = now }
     if same || c.phase is .Disconnected || c.phase is .Idle { return }
     if c.phase is .Connecting(.Fresh) {
         rx.channels[i] = Channel.new()
@@ -120,7 +120,7 @@ priv fn need(c: Channel, target: Option<Peer>, now: u64) -> Need {
     if c.paused { return .Wait }
     match c.phase {
         .Connecting(_) | .Disconnecting(_) => .Wait,
-        .Connected => if c.peer != .Some(peer) || now.saturating_sub(c.quiet_since) >= SILENCE_MS {
+        .Connected(_) => if c.peer != .Some(peer) || now.saturating_sub(c.quiet_since) >= SILENCE_MS {
             .Close
         } else { .Wait },
         .Idle | .Disconnected | .TimedOut | .TransportLost => {
@@ -173,7 +173,7 @@ priv fn ride_state(rx: Receiver, i: u64, now: u64) -> str {
     match c.phase {
         .Connecting(_) => return "searching",
         .Disconnecting(_) => return "closing",
-        .Connected => {
+        .Connected(_) => {
             if c.attempts != 0 { return "waiting_for_data" }
             if now.saturating_sub(c.quiet_since) >= 3000 { return "data_lost" }
             return "live"

@@ -1,0 +1,247 @@
+namespace vana.sensors
+
+/// ANT+ common Battery Status page (page 82).
+pub const COMMON_BATTERY_PAGE: u8 = 0x52
+/// ANT+ heart-rate profile Battery Status page, without its toggle bit.
+pub const HEART_RATE_BATTERY_PAGE: u8 = 0x07
+
+/// Standard BLE Battery Service and Battery Level characteristic UUIDs.
+pub const BLE_BATTERY_SERVICE_UUID: u16 = 0x180f
+pub const BLE_BATTERY_LEVEL_UUID: u16 = 0x2a19
+/// BLE Battery Level re-read cadence and per-step GATT timeout.
+pub const BLE_BATTERY_REREAD_MS: u64 = 60_000
+pub const BLE_BATTERY_STEP_MS: u64 = 2_000
+
+priv const BLE_LOW_PERCENT: u8 = 20
+priv const BLE_CRITICAL_PERCENT: u8 = 5
+priv const BLE_HYSTERESIS: u8 = 2
+
+/// Descriptive battery status reported by an ANT+ or BLE sensor.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum BatteryStatus { New, Good, Ok, Low, Critical }
+
+/// Decode the 3-bit ANT+ battery status field (1..=5). 0, 6 and 7 are reserved or invalid.
+pub fn BatteryStatus.from_field(field: u8) -> Option<BatteryStatus> {
+    match field {
+        1 => .Some(.New),
+        2 => .Some(.Good),
+        3 => .Some(.Ok),
+        4 => .Some(.Low),
+        5 => .Some(.Critical),
+        _ => .None,
+    }
+}
+
+/// Low or worse: the rider should replace or charge the sensor battery.
+pub fn BatteryStatus.is_low(s: BatteryStatus) -> bool {
+    s is .Low | .Critical
+}
+
+pub fn BatteryStatus.text(s: BatteryStatus) -> str {
+    match s {
+        .New => "NEW",
+        .Good => "GOOD",
+        .Ok => "OK",
+        .Low => "LOW",
+        .Critical => "CRITICAL",
+    }
+}
+
+priv fn battery_severity(s: BatteryStatus) -> u8 {
+    match s {
+        .New => 0,
+        .Good => 1,
+        .Ok => 2,
+        .Low => 3,
+        .Critical => 4,
+    }
+}
+
+/// A sensor's battery as it last reported.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub struct Battery {
+    pub status: BatteryStatus,
+    /// Terminal voltage in millivolts when measured by the sensor.
+    pub millivolts: Option<u16> = .None,
+    /// Multi-battery index from ANT+ common page 0x52 (0 for single-battery or BLE).
+    pub identifier: u8 = 0,
+}
+
+pub fn Battery.is_low(b: Battery) -> bool { b.status.is_low() }
+
+/// ANT+ device types whose byte 0 is a page number. Legacy speed, cadence and
+/// combined sensors send event data in byte 0, so 0x52 there is never a battery page.
+priv fn ant_has_pages(kind: u8) -> bool {
+    match kind {
+        11 | 17 | 34 | 35 | 40 | 120 | 128 => true,
+        _ => false,
+    }
+}
+
+/// Decode ANT+ common page 0x52 (paged sensors) or heart-rate page 7 (ignoring toggle bit).
+pub fn Battery.decode_ant(kind: u8, data: [u8]) -> Option<Battery> {
+    if data.len() != 8 { return .None }
+    let identifier: u8 = 0
+    let fraction: u8 = 0
+    let coarse: u8 = 0
+    if ant_has_pages(kind) && data[0] == COMMON_BATTERY_PAGE {
+        identifier = data[2] >> 4
+        fraction = data[6]
+        coarse = data[7]
+    } else if kind == 120 && (data[0] & 0x7f) == HEART_RATE_BATTERY_PAGE {
+        fraction = data[2]
+        coarse = data[3]
+    } else {
+        return .None
+    }
+    let status = BatteryStatus.from_field((coarse >> 4) & 7)?
+    // 0xf is invalid; zero indicates a sensor that does not measure voltage.
+    let volts = (coarse & 0x0f).to_u32()
+    let millivolts: Option<u16> = if volts == 0x0f {
+        .None
+    } else {
+        let mv = volts * 1000 + fraction.to_u32() * 1000 / 256
+        if mv == 0 { .None } else { .Some(mv.to_u16()) }
+    }
+    .Some(Battery { status, millivolts, identifier })
+}
+
+/// Decode a BLE Battery Level percentage (0..=100) with warning hysteresis.
+pub fn Battery.decode_ble(raw: u8, previous: Option<BatteryStatus>) -> Option<Battery> {
+    if raw > 100 { return .None }
+    let status: BatteryStatus = if raw < BLE_CRITICAL_PERCENT {
+        .Critical
+    } else if previous == .Some(.Critical) && raw < BLE_CRITICAL_PERCENT + BLE_HYSTERESIS {
+        .Critical
+    } else if raw < BLE_LOW_PERCENT {
+        .Low
+    } else if previous is .Some(prev) && prev.is_low() && raw < BLE_LOW_PERCENT + BLE_HYSTERESIS {
+        .Low
+    } else if raw < 50 {
+        .Ok
+    } else {
+        .Good
+    }
+    .Some(Battery { status, millivolts: .None, identifier: 0 })
+}
+
+/// Decode a raw BLE BAS Battery Level characteristic payload (must be 1 byte, 0..=100).
+pub fn Battery.decode_ble_bytes(data: [u8], previous: Option<BatteryStatus>) -> Option<Battery> {
+    if data.len() != 1 { return .None }
+    Battery.decode_ble(data[0], previous)
+}
+
+/// Bounded per-sensor multi-battery state (such as dual-sided power meters).
+/// Alternating battery identifiers cannot mask a weak cell; worst status wins.
+@derive(Copy, Eq, Hash)
+pub struct BatteryReports {
+    priv slots: [Option<Battery>; 4] = [.None; 4],
+}
+
+pub fn BatteryReports.new() -> BatteryReports { BatteryReports {} }
+
+pub fn BatteryReports.clear(mut r: BatteryReports) { r.slots = [.None; 4] }
+
+pub fn BatteryReports.note(mut r: BatteryReports, battery: Battery) {
+    let target: Option<u64> = .None
+    for i in 0..r.slots.len() {
+        if r.slots[i] is .Some(held) && held.identifier == battery.identifier {
+            target = .Some(i)
+            break
+        }
+    }
+    if target.is_none() {
+        for i in 0..r.slots.len() {
+            if r.slots[i].is_none() {
+                target = .Some(i)
+                break
+            }
+        }
+    }
+    let slot = match target {
+        .Some(i) => i,
+        .None => {
+            // Out of room: evict the healthiest report (first minimum on ties).
+            let best: u64 = 0
+            let best_sev: u8 = 255
+            for i in 0..r.slots.len() {
+                if r.slots[i] is .Some(held) {
+                    let sev = battery_severity(held.status)
+                    if sev < best_sev {
+                        best = i
+                        best_sev = sev
+                    }
+                }
+            }
+            best
+        },
+    }
+    r.slots[slot] = .Some(battery)
+}
+
+pub fn BatteryReports.worst(r: BatteryReports) -> Option<Battery> {
+    let worst: Option<Battery> = .None
+    for entry in r.slots {
+        let .Some(next) = entry else { continue }
+        worst = match worst {
+            .None => .Some(next),
+            .Some(cur) if battery_severity(next.status) > battery_severity(cur.status) => .Some(next),
+            .Some(cur) => .Some(cur),
+        }
+    }
+    worst
+}
+
+/// Connection-scoped BLE Battery Service state with hysteresis and generation fencing.
+@derive(Copy, Eq, Hash)
+pub struct BleBattery {
+    priv generation: Option<u32> = .None,
+    priv after: Option<u32> = .None,
+    priv latest: Option<Battery> = .None,
+}
+
+pub fn BleBattery.new() -> BleBattery { BleBattery {} }
+
+/// Drop prior battery state and ignore stale updates until a newer connection opens.
+pub fn BleBattery.select_after(mut b: BleBattery, previous_connection: u32) {
+    b = BleBattery { after: .Some(previous_connection) }
+}
+
+/// Sync with the BLE sensor link state. Disconnecting or switching connections resets state;
+/// staying on the same connection keeps the last valid reading and hysteresis baseline.
+pub fn BleBattery.update_link(mut b: BleBattery, connected: bool, connection: u32) {
+    let live = connected
+    if b.after is .Some(prev) {
+        if connection > prev { b.after = .None }
+        else { live = false }
+    }
+    if !live {
+        b.generation = .None
+        b.latest = .None
+    } else if b.generation != .Some(connection) {
+        b.generation = .Some(connection)
+        b.latest = .None
+    }
+}
+
+pub fn BleBattery.disconnect(mut b: BleBattery) {
+    b.generation = .None
+    b.latest = .None
+}
+
+/// Apply a BLE Battery Level read for `connection`. Stale or hostile values are ignored.
+pub fn BleBattery.note(mut b: BleBattery, connection: u32, raw: u8) -> Option<Battery> {
+    if b.generation != .Some(connection) { return .None }
+    let previous = b.latest.map { move held => held.status }
+    let bat = Battery.decode_ble(raw, previous)?
+    b.latest = .Some(bat)
+    .Some(bat)
+}
+
+/// Apply a raw BLE Battery Level characteristic value (1 byte, 0..=100) for `connection`.
+pub fn BleBattery.note_bytes(mut b: BleBattery, connection: u32, data: [u8]) -> Option<Battery> {
+    if data.len() != 1 { return .None }
+    b.note(connection, data[0])
+}
+
+pub fn BleBattery.battery(b: BleBattery) -> Option<Battery> { b.latest }

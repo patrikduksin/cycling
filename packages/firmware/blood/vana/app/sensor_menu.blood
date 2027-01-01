@@ -29,7 +29,7 @@ priv fn sensor_tap(mut menu: SensorMenu, x: u16, y: u16, end_x: u16, end_y: u16)
 
 priv fn sensor_kind(device_type: u8) -> vana.ui.SensorKind {
     match device_type {
-        11 => .Power, 120 => .Heart, 121 => .Combined, 122 => .Cadence, 123 => .Speed, _ => .Other,
+        11 => .Power, 40 => .Radar, 120 => .Heart, 121 => .Combined, 122 => .Cadence, 123 => .Speed, _ => .Other,
     }
 }
 

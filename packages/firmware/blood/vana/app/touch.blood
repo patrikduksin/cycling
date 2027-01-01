@@ -26,7 +26,7 @@ priv fn ride_action(g: Gesture) -> vana.ride.Action {
 }
 
 @derive(Copy, Eq)
-priv enum Surface { Plain, Choices, Preview, Step(u16), Sign, Sheet, Sensors }
+priv enum Surface { Plain, Choices, Preview, Step(u16, bool), Sign(bool), Sheet, Sensors }
 
 priv fn touch_surface(app: App, now: u64) -> Surface {
     if app.menu.view.is_some() { return .Sensors }
@@ -34,8 +34,8 @@ priv fn touch_surface(app: App, now: u64) -> Surface {
     match (app.summary().phase, app.page) {
         (.Home, .Workout | .Course) => .Preview,
         (.Home, _) if app.choice.is_some() => .Choices,
-        (.Recording, .Workout) if !app.training.done() => .Step(app.training.stats().steps_done),
-        (.Recording, .Main | .Detail) if app.course.sign(now).is_some() => .Sign,
+        (.Recording, .Workout) if !app.training.done() => .Step(app.training.stats().steps_done, app.radar_paired),
+        (.Recording, .Main | .Detail) if app.course.sign(now).is_some() => .Sign(app.radar_paired),
         _ => .Plain,
     }
 }
@@ -151,11 +151,11 @@ priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.rid
                     if vana.ui.start_at(end_x, end_y) != .Some(choice) { return .None }
                     return .Some(.Begin(choice))
                 },
-                .Step(step) if vana.ui.on_remaining(x, y) => {
-                    if !vana.ui.on_remaining(end_x, end_y) { return .None }
+                .Step(step, radar) if vana.ui.on_remaining(x, y, radar) => {
+                    if !vana.ui.on_remaining(end_x, end_y, radar) { return .None }
                     return .Some(.Extend(step))
                 },
-                .Sign if vana.ui.on_sign(y) && vana.ui.on_sign(end_y) => return .Some(.Map),
+                .Sign(radar) if vana.ui.on_sign(x, y, radar) && vana.ui.on_sign(end_x, end_y, radar) => return .Some(.Map),
                 _ => {},
             }
             match phase {

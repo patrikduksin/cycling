@@ -131,13 +131,20 @@ priv fn paint_workout_done(screen: Screen, t: vana.workout.View, theme: Theme, b
     else { draw_text_raw(band, mut pixels, .Tag, 10, 294, 220, .Center, theme.sub, "FREE RIDE · ACT PAUSE") }
 }
 
-pub fn on_remaining(x: u16, y: u16) -> bool { x >= 10 && x < 144 && y >= 143 && y < 199 }
+priv fn remaining_box(radar: bool) -> (u32, u32) {
+    if radar { (34, 118) } else { (10, 134) }
+}
+
+pub fn on_remaining(x: u16, y: u16, radar: bool) -> bool {
+    let (left, width) = remaining_box(radar)
+    x.to_u32() >= left && x.to_u32() < left + width && y >= 143 && y < 199
+}
 
 priv fn paint_workout_active(screen: Screen, t: vana.workout.View, theme: Theme, band: Band, mut pixels: [u16], left: u32) needs { Text } {
     let (live, comp) = resolve_reading(screen, t)
     let zcol = zone_color(t.zone, theme, screen.light)
     let hdr_col = if t.status == .Paused { theme.warn } else if screen.light || t.zone == 0 { theme.text } else { zcol }
-    let x0: u32 = if left > 0 { 34 } else { 10 }
+    let (x0, rem_w) = remaining_box(left > 0)
     let right: u32 = if left > 0 { 234 } else { 230 }
     let hdr_w: u32 = if left > 0 { 128 } else { 148 }
     let unit_x: u32 = if left > 0 { 164 } else { 160 }
@@ -180,7 +187,6 @@ priv fn paint_workout_active(screen: Screen, t: vana.workout.View, theme: Theme,
     let running = t.status == .Running && screen.ride.phase == .Recording
     let urgent = running && screen.countdown.is_some()
     let ink = if urgent { theme.warn } else { theme.text }
-    let rem_w: u32 = if left > 0 { 118 } else { 134 }
     let pill_x: u32 = if left > 0 { 156 } else { 148 }
     let pill_w = right - pill_x
     draw_fit_buf(band, mut pixels, .Digits40, .Digits26, x0, 146, rem_w, .Left, ink, left_buf)

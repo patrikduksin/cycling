@@ -1,5 +1,13 @@
 namespace vana.ui
 
+test "a radar shifts the workout tap box and excludes the rail from turn signs" {
+    assert on_remaining(10, 143, false) && !on_remaining(10, 143, true)
+    assert !on_remaining(33, 143, true) && on_remaining(34, 143, true)
+    assert on_remaining(151, 198, true) && !on_remaining(152, 198, true)
+    assert !on_remaining(144, 143, false) && !on_remaining(151, 199, true)
+    assert on_sign(10, 270, false) && !on_sign(27, 270, true) && on_sign(28, 270, true)
+}
+
 priv fn radar_unavailable() -> vana.radar.Snapshot {
     vana.radar.Radar.new().snapshot(0)
 }

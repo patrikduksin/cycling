@@ -25,6 +25,7 @@ pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
         heart_bpm: app.heart(), cadence_rpm: app.cadence(), power_w: app.power(),
         battery: battery.percent, battery_news: battery.news,
         alert: app.alert(),
+        radar: if ride.phase == .Recording { app.traffic() } else { .None },
         notice: app.notice(),
         charge_step: if battery.power_fresh && battery.charging == .Some(true) {
             .Some((app.last_ms / 500 % 4).to_u8())

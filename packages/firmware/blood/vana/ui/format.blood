@@ -147,7 +147,7 @@ priv fn fmt_short_time(ms: u64) -> FmtBuf {
 priv fn fmt_paused_for(paused_ms: u64) -> FmtBuf {
     let b = fmt_empty()
     push_literal(mut b, "for ")
-    push_short_secs(mut b, paused_ms / 1000)
+    push_short_secs(mut b, std.num.min(paused_ms / 1000, 359_999u64))
     b
 }
 

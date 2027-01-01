@@ -24,7 +24,7 @@ priv fn screen_with(app: App, readout: Readout, storage: vana.ui.Storage) -> van
     vana.ui.Screen {
         sheet: app.sheet_view(),
         local, today, course: app.course.loaded(), countdown: app.training.countdown(),
-        ride, motion: readout.motion,
+        ride, current_pause_ms: readout.current_pause_ms, motion: readout.motion,
         heart_bpm: readout.heart_bpm, cadence_rpm: readout.cadence_rpm,
         power_w: if ride.phase == .Home || app.page() == .Workout { readout.power_w }
                  else { readout.power_3s_w },

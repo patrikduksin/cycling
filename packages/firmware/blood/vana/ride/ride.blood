@@ -30,6 +30,7 @@ pub struct Ride {
     priv last_ms: u64 = 0,
     priv sample_ms: u64 = 0,
     priv interval_ms: u64 = 0,
+    priv current_pause_ms: u64 = 0,
     priv first: bool = false,
     priv speed_mm_s: Option<u32> = .None,
     priv recovery_clock: Option<(u64, u64)> = .None,
@@ -42,6 +43,8 @@ pub struct Ride {
 pub fn Ride.new() -> Ride { Ride {} }
 
 pub fn Ride.summary(ride: Ride) -> Summary { ride.totals }
+
+pub fn Ride.current_pause_ms(ride: Ride) -> u64 { ride.current_pause_ms }
 
 /// Speed credited by the pause if a newly closed lap needs a drain sample.
 pub fn Ride.stop_speed(ride: Ride) -> Option<u32> { ride.speed_mm_s }
@@ -137,6 +140,7 @@ pub fn Ride.step(mut ride: Ride, now_ms: u64, action: Action, motion: Motion, au
 
     match before {
         .Recording => {
+            ride.current_pause_ms = 0
             ride.totals.active_ms = ride.totals.active_ms.saturating_add(elapsed)
             let interval = now - ride.interval_ms
             if mark.is_none() && (interval >= 1000 || (ride.first && elapsed > 0)) {
@@ -156,8 +160,14 @@ pub fn Ride.step(mut ride: Ride, now_ms: u64, action: Action, motion: Motion, au
         },
         .Paused | .AutoPaused | .Confirm => {
             ride.totals.paused_ms = ride.totals.paused_ms.saturating_add(elapsed)
+            ride.current_pause_ms = match ride.totals.phase {
+                .Paused | .AutoPaused | .Confirm => ride.current_pause_ms.saturating_add(elapsed),
+                _ => 0,
+            }
         },
-        .Home | .Done => {},
+        .Home | .Done => {
+            ride.current_pause_ms = 0
+        },
     }
     if before != .Recording && ride.totals.phase == .Recording {
         ride.first = true

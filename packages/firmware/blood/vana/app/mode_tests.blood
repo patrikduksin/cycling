@@ -185,3 +185,31 @@ test "SAVER accounts for the sampled second when a panel transfer spans a clock 
         assert app.frame_due(2015)
     }
 }
+
+test "SAVER latches current_pause_ms to wall-clock seconds and resets on resume" {
+    provide { Ram(64), Storage.Ram, NullDisplay, vana.ui.Text.Silent } {
+        let app = App.empty()
+        let _ = app.pass(0, .DisplayMode(.Saver))?
+        let _ = app.pass(0, .Button(.Act))?
+        let _ = app.pass(2000, .Button(.Act))?
+        app.render(.Volatile)?
+        app.frame_drawn(2000)
+        assert app.screen(.Volatile).current_pause_ms == 0
+
+        let _ = app.pass(2600, .Tick)?
+        assert !app.frame_due(2600)
+        assert app.screen(.Volatile).current_pause_ms == 0
+
+        let _ = app.pass(3000, .Tick)?
+        assert app.frame_due(3000)
+        app.render(.Volatile)?
+        app.frame_drawn(3000)
+        assert app.screen(.Volatile).current_pause_ms == 1000
+
+        let _ = app.pass(4000, .Button(.Act))?
+        assert app.frame_due(4000)
+        app.render(.Volatile)?
+        app.frame_drawn(4000)
+        assert app.screen(.Volatile).current_pause_ms == 0
+    }
+}

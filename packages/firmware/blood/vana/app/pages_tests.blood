@@ -123,3 +123,59 @@ test "all six ride headers light the current dot beside low battery in day and n
         }
     }
 }
+
+test "screen exposes current pause across inspection and confirm, and Done shows full storage and accepts any key or tap" {
+    provide { Ram(32), Storage.Ram } {
+        let app = App.empty()
+        let _ = app.pass(0, .Button(.Act))?
+        let _ = app.pass(2000, .Button(.Act))?
+        assert app.screen(.Volatile).current_pause_ms == 0
+        // Swipe to inspect and back, then Confirm and Back: current pause accumulates continuously.
+        swipe(mut app, 4000, .Next)?
+        assert app.screen(.Volatile).inspecting && app.screen(.Volatile).current_pause_ms == 2040
+        swipe(mut app, 6000, .Previous)?
+        assert !app.screen(.Volatile).inspecting && app.screen(.Volatile).current_pause_ms == 4040
+        let _ = app.pass(7000, .Button(.Move))?
+        assert app.summary().phase == .Confirm && app.screen(.Volatile).current_pause_ms == 5000
+        let _ = app.pass(8000, .Button(.Back))?
+        assert app.summary().phase == .Paused && app.screen(.Volatile).current_pause_ms == 6000
+        // Resume and pause a second time: current_pause_ms resets while summary.paused_ms stays cumulative.
+        let _ = app.pass(9000, .Button(.Act))?
+        assert app.screen(.Volatile).current_pause_ms == 0 && app.summary().paused_ms == 7000
+        let _ = app.pass(11000, .Button(.Act))?
+        let _ = app.pass(14000, .Tick)?
+        assert app.screen(.Volatile).current_pause_ms == 3000 && app.summary().paused_ms == 10000
+        // Finish on volatile RAM and verify BACK, MOVE, ACT and touch tap all return Home.
+        for dismiss in [Event.Button(.Back), .Button(.Move), .Button(.Act)] {
+            if app.summary().phase == .Home {
+                let _ = app.pass(app.last_ms + 1000, .Button(.Act))?
+                let _ = app.pass(app.last_ms + 1000, .Button(.Act))?
+            }
+            let _ = app.pass(app.last_ms + 100, .Button(.Move))?
+            let _ = app.pass(app.last_ms + 100, .Button(.Act))?
+            assert app.summary().phase == .Done && app.screen(.Volatile).storage == .Volatile
+            let _ = app.pass(app.last_ms + 100, dismiss)?
+            assert app.summary().phase == .Home
+        }
+        let _ = app.pass(app.last_ms + 1000, .Button(.Act))?
+        let _ = app.pass(app.last_ms + 1000, .Button(.Act))?
+        let _ = app.pass(app.last_ms + 100, .Button(.Move))?
+        let _ = app.pass(app.last_ms + 100, .Button(.Act))?
+        assert app.summary().phase == .Done
+        let _ = app.pass(app.last_ms + 100, .Contact(.Down { x: 120, y: 120 }))?
+        let _ = app.pass(app.last_ms + 50, .Contact(.Up))?
+        assert app.summary().phase == .Home
+    }
+    // Truncated storage fills up mid-ride and closes Done with storage == .Full (partial write).
+    provide { Ram(3), Storage.Ram } {
+        let app = App.empty()
+        let _ = app.pass(0, .Button(.Act))?
+        let _ = app.pass(1000, .Tick)?
+        let _ = app.pass(2000, .Tick)?
+        let _ = app.pass(3000, .Button(.Act))?
+        let _ = app.pass(3100, .Button(.Move))?
+        let _ = app.pass(3200, .Button(.Act))?
+        assert app.summary().phase == .Done
+        assert app.screen(.Volatile).storage == .Full
+    }
+}

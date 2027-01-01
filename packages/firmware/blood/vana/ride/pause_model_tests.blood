@@ -1,0 +1,125 @@
+namespace vana.ride
+
+@derive(Copy, Eq, Hash, Show)
+priv enum PauseStep {
+    Act,
+    Back,
+    Move,
+    TickMove,
+    TickStop,
+    DisableAuto,
+}
+
+@derive(Copy, Eq, Hash)
+priv struct PauseHistory {
+    priv steps: [PauseStep; 6] = [.TickMove; 6],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv enum PauseMutant { None, Cumulative, ResetOnConfirm }
+
+@derive(Copy)
+priv struct PauseIntervalModel {
+    priv mutant: PauseMutant = .None,
+}
+
+impl verify.Named<PauseStep> for PauseIntervalModel {
+    fn action_name(_m: Self, step: PauseStep) -> str { "$step" }
+}
+
+impl verify.Model<PauseHistory, PauseStep> for PauseIntervalModel {
+    fn init(_m: Self, mut out: Vec<PauseHistory>) {
+        out.push(.{})
+    }
+
+    fn actions(_m: Self, h: PauseHistory, mut out: Vec<PauseStep>) {
+        if h.count == h.steps.len() { return }
+        for step in [PauseStep.Act, .Back, .Move, .TickMove, .TickStop, .DisableAuto] {
+            out.push(step)
+        }
+    }
+
+    fn step(_m: Self, h: PauseHistory, step: PauseStep) -> Option<PauseHistory> {
+        let next = h
+        next.steps[h.count] = step
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: PauseHistory, mut broken: Vec<verify.FailureId>) {
+        // Start from a ride with an earlier 5s pause already completed so cumulative > current.
+        let ride = Ride.new()
+        let moving = Motion.Measured(.Wheel, 5000)
+        let stopped = Motion.Measured(.Wheel, 0)
+        let _ = ride.step(0, .Act, moving, true)
+        let _ = ride.step(1000, .Act, moving, true)
+        let _ = ride.step(6000, .Act, moving, true)
+        let now: u64 = 6000
+        let expected_current: u64 = 0
+        let expected_total: u64 = 5000
+
+        for i in 0..h.count {
+            let before = ride.summary().phase
+            now += 1000
+            let (action, motion, automatic): (Action, Motion, bool) = match h.steps[i] {
+                .Act => (.Act, moving, true),
+                .Back => (.Back, moving, true),
+                .Move => (.Move, moving, true),
+                .TickMove => (.Tick, moving, true),
+                .TickStop => (.Tick, stopped, true),
+                .DisableAuto => (.Tick, stopped, false),
+            }
+            let _ = ride.step(now, action, motion, automatic)
+            let after = ride.summary().phase
+            let was_paused = before == .Paused || before == .AutoPaused || before == .Confirm
+            let is_paused = after == .Paused || after == .AutoPaused || after == .Confirm
+
+            if before == .Done && after == .Home {
+                expected_total = 0
+                expected_current = 0
+            } else {
+                if was_paused { expected_total += 1000 }
+                expected_current = if was_paused && is_paused { expected_current + 1000 } else { 0 }
+            }
+
+            let observed = match m.mutant {
+                .None => ride.current_pause_ms(),
+                .Cumulative => if is_paused { ride.summary().paused_ms } else { 0 },
+                .ResetOnConfirm => if before == .Confirm && after == .Paused { 0 } else { ride.current_pause_ms() },
+            }
+            if observed != expected_current || ride.summary().paused_ms != expected_total {
+                broken.push(verify.FailureId.invariant("pause", .Custom("current pause diverged")))
+                return
+            }
+            if !is_paused && observed != 0 {
+                broken.push(verify.FailureId.invariant("pause", .Custom("nonzero pause outside paused phases")))
+                return
+            }
+            if observed > ride.summary().paused_ms {
+                broken.push(verify.FailureId.invariant("pause", .Custom("current pause exceeded cumulative")))
+                return
+            }
+        }
+    }
+}
+
+test "current pause interval holds across all six-step pause, confirm, auto-pause and resume histories" {
+    let graph = verify.spec<PauseIntervalModel, PauseHistory, PauseStep>(PauseIntervalModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() > 1000
+}
+
+test "displaying cumulative paused_ms or resetting on confirm-back yields concrete counterexamples" {
+    let cumulative = verify.spec<PauseIntervalModel, PauseHistory, PauseStep>(
+        PauseIntervalModel { mutant: .Cumulative }
+    ).try_explore(.{})
+    let assert .Violated { id: cid, witness: .Trace { steps: csteps, .. }, .. } = cumulative.verdict
+    assert cid.op == "pause" && csteps.len() == 1 && csteps[0] == .Act
+
+    let reset = verify.spec<PauseIntervalModel, PauseHistory, PauseStep>(
+        PauseIntervalModel { mutant: .ResetOnConfirm }
+    ).try_explore(.{})
+    let assert .Violated { id: rid, witness: .Trace { steps: rsteps, .. }, .. } = reset.verdict
+    assert rid.op == "pause" && rsteps.len() >= 3
+}

@@ -54,6 +54,7 @@ pub struct Screen {
     pub course: bool = false,
     pub countdown: Option<u8> = .None,
     pub ride: vana.ride.Summary,
+    pub current_pause_ms: u64 = 0,
     pub local: Option<vana.clock.Local> = .None,
     pub motion: vana.ride.Motion = .Lost,
     pub heart_bpm: Option<u16> = .None,

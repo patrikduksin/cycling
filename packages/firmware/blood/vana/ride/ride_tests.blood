@@ -175,3 +175,63 @@ test "candidate steps allocate nothing" {
     assert candidate_step(ride, 1000, .Tick, .Measured(.Gps, 2000)).distance_mm == 2000
     assert ride.summary() == Summary { phase: .Recording }
 }
+
+test "current pause resets on resume, preserves across confirm and takeover, and keeps cumulative totals" {
+    let ride = Ride.new()
+    let moving = Motion.Measured(.Wheel, 5000)
+    let stopped = Motion.Measured(.Wheel, 0)
+    assert ride.current_pause_ms() == 0
+    assert ride.step(1000, .Act, moving, true) == .Some(.Start)
+    assert ride.current_pause_ms() == 0
+
+    // First manual pause: 5000 ms including Confirm -> Back round trip.
+    assert ride.step(3000, .Act, moving, true) == .Some(.Pause)
+    assert ride.current_pause_ms() == 0 && ride.summary().paused_ms == 0
+    assert ride.step(5000, .Move, moving, true).is_none()
+    assert ride.summary().phase == .Confirm && ride.current_pause_ms() == 2000
+    assert ride.step(7000, .Back, moving, true).is_none()
+    assert ride.summary().phase == .Paused && ride.current_pause_ms() == 4000
+    assert ride.step(8000, .Tick, moving, true).is_none()
+    assert ride.current_pause_ms() == 5000 && ride.summary().paused_ms == 5000
+
+    // Resume clears current_pause_ms while preserving cumulative paused_ms.
+    assert ride.step(9000, .Act, moving, true) == .Some(.Resume)
+    assert ride.current_pause_ms() == 0 && ride.summary().paused_ms == 6000
+
+    // Second manual pause counts only the second interval.
+    assert ride.step(12000, .Act, moving, true) == .Some(.Pause)
+    assert ride.current_pause_ms() == 0 && ride.summary().paused_ms == 6000
+    assert ride.step(15000, .Tick, moving, true).is_none()
+    assert ride.current_pause_ms() == 3000 && ride.summary().paused_ms == 9000
+    assert ride.step(14000, .Tick, moving, true).is_none()
+    assert ride.current_pause_ms() == 3000 && ride.summary().paused_ms == 9000
+
+    // Auto-pause starts fresh after resume; taking it over via Confirm/Back preserves current pause.
+    assert ride.step(16000, .Act, moving, true) == .Some(.Resume)
+    assert ride.current_pause_ms() == 0 && ride.summary().paused_ms == 10000
+    assert ride.step(17000, .Tick, stopped, true) == .Some(.Sample)
+    assert ride.step(18000, .Tick, stopped, true) == .Some(.Pause)
+    assert ride.summary().phase == .AutoPaused && ride.current_pause_ms() == 0
+    assert ride.step(20000, .Move, stopped, true).is_none()
+    assert ride.summary().phase == .Confirm && ride.current_pause_ms() == 2000
+    assert ride.step(21000, .Back, stopped, true).is_none()
+    assert ride.summary().phase == .Paused && ride.current_pause_ms() == 3000
+    assert ride.summary().paused_ms == 13000
+
+    // Finish clears current_pause_ms while preserving cumulative paused_ms for Done and FIT.
+    assert ride.step(22000, .Move, stopped, true).is_none()
+    assert ride.step(23000, .Act, stopped, true) == .Some(.Finish)
+    assert ride.summary().phase == .Done
+    assert ride.current_pause_ms() == 0 && ride.summary().paused_ms == 15000
+}
+
+test "recovery and clock sync keep cumulative downtime out of current pause" {
+    let saved = Summary { phase: .Recording, active_ms: 7000, distance_mm: 12345, laps: 3, paused_ms: 45_000 }
+    let ride = Ride.recover(saved, 500, .Some(1_700_000_000_000))
+    assert ride.summary().phase == .Paused
+    assert ride.current_pause_ms() == 0 && ride.summary().paused_ms == 45_000
+    ride.sync_clock(1500, 1_700_003_601_000)
+    assert ride.current_pause_ms() == 0 && ride.summary().paused_ms == 3_645_000
+    assert ride.step(3500, .Tick, .Lost, true).is_none()
+    assert ride.current_pause_ms() == 3000 && ride.summary().paused_ms == 3_648_000
+}

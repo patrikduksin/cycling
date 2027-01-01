@@ -38,13 +38,29 @@ priv fn finish_stat(band: Band, mut pixels: [u16], theme: Theme, x: u32, label: 
     draw_fit_buf(band, mut pixels, .Digits26, .Tag, x, 191, 76, .Center, color, value)
 }
 
+priv const DONE_TITLE_W: u32 = 128
+
+priv fn draw_fit_str(band: Band, mut pixels: [u16], primary: Face, fallback: Face,
+                     box_x: u32, box_y: u32, box_w: u32, align: Align, color: u16, s: str) needs { Text } {
+    if measure_str(primary, s) <= box_w {
+        draw_text_raw(band, mut pixels, primary, box_x, box_y, box_w, align, color, s)
+    } else {
+        let p_hdr = face_header(primary)
+        let f_hdr = face_header(fallback)
+        let shift = if p_hdr.top + p_hdr.cap > f_hdr.top + f_hdr.cap {
+            (p_hdr.top + p_hdr.cap) - (f_hdr.top + f_hdr.cap)
+        } else { 0 }
+        draw_text_raw(band, mut pixels, fallback, box_x, box_y + shift, box_w, align, color, s)
+    }
+}
+
 priv fn paint_done(screen: Screen, finish: Finish, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
     let (disc_col, title, sub, sub_col) = match screen.storage {
         .Ready => (theme.good, "Ride saved", "Complete", theme.sub)
         .Internal => (theme.good, "Ride saved", "Internal storage", theme.sub)
-        .Volatile => (theme.warn, "RAM only", "Not saved to storage", theme.warn)
-        .Full => (theme.bad, "Incomplete", "Storage full", theme.bad)
-        .Fault => (theme.bad, "Not saved", "Storage fault", theme.bad)
+        .Volatile => (theme.warn, "Sync to save", "RAM only · unsaved", theme.warn)
+        .Full => (theme.bad, "Not all saved", "Storage full", theme.bad)
+        .Fault => (theme.bad, "Not all saved", "Storage fault", theme.bad)
     }
     fill_disc(band, mut pixels, 104, 136, 56, disc_col)
     if screen.storage == .Ready || screen.storage == .Internal {
@@ -53,7 +69,7 @@ priv fn paint_done(screen: Screen, finish: Finish, theme: Theme, band: Band, mut
         let icon_ink = if screen.storage == .Volatile && !screen.light { theme.on_fill } else { theme.on_tone }
         draw_alert_icon(band, mut pixels, 26, 34, icon_ink)
     }
-    draw_text_raw(band, mut pixels, .Heading, 48, 16, 136, .Left, theme.text, title)
+    draw_fit_str(band, mut pixels, .Heading, .Label, 48, 16, DONE_TITLE_W, .Left, theme.text, title)
     if screen.storage == .Ready && screen.local is .Some(day) {
         draw_buf(band, mut pixels, .Tag, 48, 42, 182, .Left, sub_col, fmt_date(day))
     } else {
@@ -101,6 +117,7 @@ priv fn paint_done(screen: Screen, finish: Finish, theme: Theme, band: Band, mut
         draw_text_raw(band, mut pixels, .Tag, 102, 232, 61, .Left, theme.sub, "PAUSED")
         draw_buf(band, mut pixels, .Tag, 164, 232, 60, .Right, theme.text, fmt_short_time(screen.ride.paused_ms))
     }
-    fill_focused_card(band, mut pixels, 14, 268, 226, 308, 14, theme.raised, theme)
-    draw_text_raw(band, mut pixels, .Label, 14, 279, 212, .Center, theme.text, "DONE · ACT HOME")
+    fill_focused_card(band, mut pixels, 14, 262, 226, 296, 12, theme.raised, theme)
+    draw_text_raw(band, mut pixels, .Label, 14, 270, 212, .Center, theme.text, "Home")
+    draw_text_raw(band, mut pixels, .Tag, 10, 302, 220, .Center, theme.sub, "ANY KEY OR TAP")
 }

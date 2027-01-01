@@ -359,7 +359,7 @@ priv fn paint_paused(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]
     if auto {
         draw_text_raw(band, mut pixels, .Label, 10, 102, 220, .Center, theme.sub, "Ride to resume")
     } else {
-        draw_buf(band, mut pixels, .Label, 10, 102, 220, .Center, theme.sub, fmt_paused_for(screen.ride.paused_ms))
+        draw_buf(band, mut pixels, .Label, 10, 102, 220, .Center, theme.sub, fmt_paused_for(screen.current_pause_ms))
     }
 
     draw_facts_card(screen, theme, band, mut pixels, 126)

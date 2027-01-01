@@ -62,11 +62,11 @@ priv fn power_ant(mut work: PowerAnt, mut rx: Receiver, now: u64, restore: bool)
 
 priv fn poll_power(mut link: Link, now: u64) -> Option<[u8; 16]> {
     let state = link.transition.status.state
-    if link.transition.shutdown is .Queued {
+    if link.transition.action is .Shutdown {
         if state == .Quiescing && (link.rx.power_fault || link.gnss_status().state != .SilenceObserved) {
             return .None
         }
-        link.transition.shutdown = .Pending
+        link.transition.action = .ShutdownPending
         return .Some(SHUTDOWN)
     }
     if !(state is .Quiescing | .Recovering) { return .None }

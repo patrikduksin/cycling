@@ -3,6 +3,7 @@ namespace c606
 priv extern service Board {
     fn timer_us() -> i64 = "esp_timer_get_time"
     fn wait(ms: u32) = "board_wait"
+    fn sleep() -> u32 = "board_sleep"
     fn slot() -> u32 = "board_slot"
     fn ride() -> bool = "board_ride"
     fn sensors() -> bool = "board_ble_sensors"

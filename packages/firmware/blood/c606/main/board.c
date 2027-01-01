@@ -3,6 +3,9 @@
 
 #include <string.h>
 
+#include "driver/uart.h"
+#include "esp_sleep.h"
+#include "esp_timer.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_heap_caps.h"
 #include "esp_ota_ops.h"
@@ -26,6 +29,32 @@ uint32_t board_open(uint32_t frame_bytes)
 void board_wait(uint32_t ms)
 {
     vTaskDelay(pdMS_TO_TICKS(ms));
+}
+
+// 0 rejected or early, 1 confirmed timer wake, 2 uncertain.
+static uint32_t timer_sleep(void)
+{
+    if (esp_sleep_enable_timer_wakeup(10000000) != ESP_OK) return 0;
+    int64_t start = esp_timer_get_time();
+    esp_err_t result = esp_light_sleep_start();
+    int64_t elapsed = esp_timer_get_time() - start;
+    uint32_t causes = esp_sleep_get_wakeup_causes();
+    if (esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER) != ESP_OK) return 2;
+    if (result != ESP_OK) return 0;
+    if (causes != (1U << ESP_SLEEP_WAKEUP_TIMER)) return 2;
+    return elapsed >= 9000000;
+}
+
+uint32_t board_sleep(void)
+{
+    uint32_t outcome = timer_sleep();
+    // The port readers drain queued events. uart_flush_input only drops bytes.
+    uint8_t discard;
+    board_companion(&discard, 1);
+    board_gps(&discard, 1);
+    if (uart_is_driver_installed(UART_NUM_2) && uart_flush_input(UART_NUM_2) != ESP_OK) outcome = 2;
+    if (uart_is_driver_installed(UART_NUM_0) && uart_flush_input(UART_NUM_0) != ESP_OK) outcome = 2;
+    return outcome;
 }
 
 uint32_t board_slot(void)

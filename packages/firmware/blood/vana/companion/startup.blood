@@ -107,9 +107,9 @@ priv fn advancing(mut s: Startup, now: u64) -> bool {
 }
 
 priv fn sample(mut rx: Receiver, index: u64, now: u64) {
+    rx.startup.latest[index] = now
     let acquiring = rx.status.power is .Waiting && rx.status.reason is .Some(r) && r != 4
     if !(rx.status.power is .Probing || acquiring) { return }
-    rx.startup.latest[index] = now
     // Finish the passive probe only after the rest of this tick's UART input.
     if advancing(mut rx.startup, now) && acquiring { rx.status.power = .Ready }
 }

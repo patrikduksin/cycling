@@ -10,7 +10,7 @@ priv struct PowerTrace {
 }
 
 @derive(Copy)
-priv struct PowerModel { priv skip_drain: bool = false }
+priv enum PowerModel { Shutdown, SkipShutdownDrain, Sleep, SkipSleepDrain, RepeatSleep }
 
 impl verify.Model<PowerTrace, PowerStep> for PowerModel {
     fn init(_m: Self, mut out: Vec<PowerTrace>) { out.push(PowerTrace {}) }
@@ -32,7 +32,10 @@ impl verify.Model<PowerTrace, PowerStep> for PowerModel {
     }
 
     fn check(m: Self, s: PowerTrace, mut broken: Vec<verify.FailureId>) {
-        if !power_agrees(s, m.skip_drain) {
+        if power_agrees(s, m) { return }
+        if m is .Sleep | .SkipSleepDrain | .RepeatSleep {
+            broken.push(verify.FailureId.invariant("sleep", .Custom("unsafe timer entry")))
+        } else {
             broken.push(verify.FailureId.invariant("shutdown", .Custom("unsafe shutdown submission")))
         }
     }
@@ -40,9 +43,12 @@ impl verify.Model<PowerTrace, PowerStep> for PowerModel {
 
 // Vary the external gate, renewed GNSS activity and UART failure at each
 // decision. No amount of subsequent progress can authorize a second write.
-priv fn power_agrees(s: PowerTrace, skip_drain: bool) -> bool {
+priv fn power_agrees(s: PowerTrace, model: PowerModel) -> bool {
     let link = running()
-    if link.request_shutdown(3000) != .Accepted { return false }
+    let sleep = model is .Sleep | .SkipSleepDrain | .RepeatSleep
+    let skip_drain = model is .SkipShutdownDrain | .SkipSleepDrain
+    let request = if sleep { link.request_sleep(3000) } else { link.request_shutdown(3000) }
+    if request != .Accepted { return false }
     prepare_power(mut link, 3000)
     let sent = false
     let aborted = false
@@ -61,10 +67,21 @@ priv fn power_agrees(s: PowerTrace, skip_drain: bool) -> bool {
         let drained = a != .Busy
         let expected = !sent && !aborted && silent && drained
         link.power_tick(now, drained || skip_drain, true)
-        let packet = link.poll(now)
-        if expected != (packet == .Some(SHUTDOWN)) || expected != link.shutdown_boundary() { return false }
-        if link.poll(now).is_some() { return false }
-        if packet.is_some() { link.submitted(now, !expected || a != .Short) }
+        if sleep {
+            if link.sleep_boundary() != expected { return false }
+            let repeated = if model is .RepeatSleep { link.power_status().state == .Sleeping } else { link.sleep_boundary() }
+            if repeated || link.shutdown_boundary() { return false }
+            if link.poll(now) is .Some(packet) {
+                if packet == SHUTDOWN { return false }
+                link.submitted(now, true)
+            }
+            if expected { link.sleep_returned(now, a != .Short) }
+        } else {
+            let packet = link.poll(now)
+            if expected != (packet == .Some(SHUTDOWN)) || expected != link.shutdown_boundary() { return false }
+            if link.poll(now).is_some() { return false }
+            if packet.is_some() { link.submitted(now, !expected || a != .Short) }
+        }
         if expected { sent = true }
         if sent && (link.power_status().ready || link.request_shutdown(now) != .Unavailable) { return false }
         if a != .Traffic { silent = true }
@@ -73,10 +90,21 @@ priv fn power_agrees(s: PowerTrace, skip_drain: bool) -> bool {
 }
 
 test "shutdown requires drained IO and silence and consumes exactly one attempt" {
-    let sound = verify.spec<PowerModel, PowerTrace, PowerStep>(PowerModel {}).try_explore(.{})
+    let sound = verify.spec<PowerModel, PowerTrace, PowerStep>(.Shutdown).try_explore(.{})
     sound.verdict.assert_proved()
     assert sound.space.states_len() == 781
-    let broken = verify.spec<PowerModel, PowerTrace, PowerStep>(PowerModel { skip_drain: true }).try_explore(.{})
+    let broken = verify.spec<PowerModel, PowerTrace, PowerStep>(.SkipShutdownDrain).try_explore(.{})
     verify.breaks("skip IO drain", broken.verdict,
         op: .Some("shutdown"), kind: .Some(.Custom("unsafe shutdown submission"))).assert_caught()
+}
+
+test "timer entry consumes one drained and silent boundary without a shutdown packet" {
+    let sound = verify.spec<PowerModel, PowerTrace, PowerStep>(.Sleep).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.states_len() == 781
+    for model in [PowerModel.SkipSleepDrain, PowerModel.RepeatSleep] {
+        let broken = verify.spec<PowerModel, PowerTrace, PowerStep>(model).try_explore(.{})
+        verify.breaks("unsafe timer entry", broken.verdict,
+            op: .Some("sleep"), kind: .Some(.Custom("unsafe timer entry"))).assert_caught()
+    }
 }

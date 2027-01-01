@@ -63,6 +63,14 @@ a session. Close the session before running another device operation.
 | `POWER SLEEP`, `POWER STATUS`, `POWER WAKE` | At Home, show standby for 20 seconds, then turn off the backlight. Status includes the pending prompt, either `none`, `confirm` or `warning`. USB stays available. A button or touch wakes the bike. |
 | `RESTART` | Reboot after the reply. Export RAM rides first. Reboot loses uncommitted samples. |
 
+On a cold USB start the companion can report charging. The ride image
+shows the charge and goes dark in 20 seconds. A touch, button press or
+`POWER WAKE` requests one wake. The bridge waits for fresh power and
+battery reports and a clean UART before sending. `ACTIVITY` alone leaves
+charging standby untouched. A physical startup from the companion needs
+no additional wake command. `COMPANION` reports `RunningDegraded` on a
+warm boot with partial sensor traffic and allows ANT+ connections.
+
 At Home, press BACK and choose **Sleep** or press ACT within eight seconds.
 On ride builds, 15 quiet minutes at Home on observed battery power also
 start standby. A tap or button cancels the 30-second warning. Standby

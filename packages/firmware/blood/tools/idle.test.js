@@ -217,3 +217,41 @@ test('finishing from the stats page returns to Ride with the Home standby contro
   expect(labels(prompt)).toContain('Standby?')
   expect(sheet).toMatchObject({ phase: 'home', standby: 'Sheet', rides: 1 })
 })
+
+test('only an explicit wake or an operating reason leaves charging standby', async () => {
+  const [lit, dark, quiet, pending, restored, running, firstPress] =
+    await replay('charging', '--ride')
+  expect(lit).toMatchObject({ standby: 'Sheet', companion_power: 'Charging', phase: 'home' })
+  expect(labels(lit)).toContain('CHARGING')
+  for (const row of [dark, quiet, pending]) {
+    expect(row).toMatchObject({ standby: 'Black', backlight: 0, companion_power: 'Charging' })
+  }
+  for (const row of [restored, running]) {
+    expect(row).toMatchObject({ standby: 'Awake', phase: 'home', companion_power: 'Waiting' })
+  }
+  expect(firstPress.phase).toBe('recording')
+  const [home] = snapshots(`3000 TICK
+3110 RX a50c6ff10410e2020000ff0400ffd4e0
+3250 RX a50c6ff10410e2020000ff0500ffe4d7
+3300 SHOW`, '--ride')
+  expect(home).toMatchObject({ standby: 'Awake', phase: 'home', companion_power: 'Waiting' })
+})
+
+test('charging wake consumes the whole gesture and waits for a quiet UART window', () => {
+  for (const press of ['ACT', 'DOWN 120 250']) {
+    const [standby, noisy, awake, ready] = snapshots(`3000 TICK
+3110 RX a50c6ff10410e2020000ff0400ffd4e0
+3120 RX a50c6ff1040052000000740e1500048ea50c6ff10410f00200000000000055db
+3140 SHOW
+3150 ${press}
+3150 RX LOSS
+3150 SHOW
+3170 SHOW
+3200 UP
+3220 SHOW`, '--ride')
+    expect(standby.standby).toBe('Sheet')
+    expect(noisy.companion_power).toBe('Charging')
+    expect(awake.companion_power).toBe('Waiting')
+    expect(ready).toMatchObject({ standby: 'Awake', phase: 'home', slots: 0 })
+  }
+})

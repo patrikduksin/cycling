@@ -259,6 +259,7 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
                 _ => return gesture,
             }
         },
+        .Wake if app.rest.mode is .Charging(_, _) => {},
         .Wake | .Standby(.Wake) => {
             app.request_redraw()
             wake(mut app, now)

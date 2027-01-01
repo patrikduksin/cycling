@@ -31,6 +31,7 @@ pub fn App.traffic(app: App) -> Option<vana.radar.Snapshot> {
 priv const ANT_KINDS: [u8; 6] = [11, 40, 120, 121, 122, 123]
 
 pub fn App.reconcile(mut app: App, mut link: vana.companion.Link, now: u64) needs { vana.trace.Sink } {
+    charging_standby(mut app, mut link, now)
     if !link.channels_changed() { return }
     for kind in ANT_KINDS {
         if link.owns(kind) { trace_received(mut app, now, .Link(kind, .Connected)) }

@@ -12,7 +12,10 @@ priv const WARNING_MS: u64 = 30_000
 priv const CONFIRM_MS: u64 = 8000
 
 @derive(Copy, Eq)
-priv enum RestMode { Awake, Confirm(u64), Warning(u8), Requested, Asleep(u64) }
+priv enum ChargingWake { Idle, Requested, Authorized }
+
+@derive(Copy, Eq)
+priv enum RestMode { Awake, Confirm(u64), Warning(u8), Requested, Asleep(u64), Charging(u64, ChargingWake) }
 
 @derive(Copy)
 priv struct Rest {
@@ -22,7 +25,10 @@ priv struct Rest {
 }
 
 pub fn App.standby(app: App) -> Standby {
-    let .Asleep(since) = app.rest.mode else { return .Awake }
+    let since = match app.rest.mode {
+        .Asleep(start) | .Charging(start, _) => start,
+        _ => return .Awake,
+    }
     if app.last_ms.saturating_sub(since) < STANDBY_LIT_MS { .Sheet } else { .Black }
 }
 
@@ -32,8 +38,30 @@ pub fn App.can_sleep(app: App) -> bool {
 }
 
 priv fn wake(mut app: App, now: u64) {
+    if app.rest.mode is .Charging(since, state) {
+        if state == .Idle { app.rest.mode = .Charging(since, .Requested) }
+        return
+    }
     app.rest.mode = .Awake
     app.controls.activity(now)
+}
+
+priv fn charging_standby(mut app: App, mut link: vana.companion.Link, now: u64) {
+    let power = link.status().power
+    if app.rest.mode is .Charging(since, state) {
+        if power is .Charging {
+            if state == .Requested && link.request_wake() == .Accepted {
+                app.rest.mode = .Charging(since, .Authorized)
+            }
+        } else if !(power is .WakePending) {
+            app.rest.mode = .Awake
+            app.controls.activity(now)
+            app.request_redraw()
+        }
+    } else if power is .Charging && app.startup().is_some() && at_home(app) && app.can_sleep() {
+        app.rest.mode = .Charging(now, .Idle)
+        app.request_redraw()
+    }
 }
 
 pub fn App.power_prompt(app: App) -> Option<vana.ui.PowerPrompt> {
@@ -75,7 +103,7 @@ priv fn sensing(mut app: App, link: vana.companion.Link, now: u64) -> bool {
 }
 
 priv fn next_rest(mut app: App, link: vana.companion.Link, now: u64, busy: bool) -> RestMode {
-    if app.rest.mode is .Asleep(_) { return app.rest.mode }
+    if app.rest.mode is .Asleep(_) | .Charging(_, _) { return app.rest.mode }
     if busy || !at_home(app) || app.error().is_some() || app.journal.blocked()
         || app.intent() != .Clear || (app.internal() is .Some(status) && status.open) {
         app.rest.quiet_since = .None

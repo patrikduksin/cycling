@@ -5,7 +5,7 @@ priv const GNSS: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 2, 7, 0, 0, 1, 0
 @derive(Copy, Show)
 pub enum Tx { Idle, Pending, Sent, Uncertain }
 
-@derive(Copy, Show)
+@derive(Copy, Show, std.Json)
 pub enum Phase {
     Probing, AlreadyRunning, RunningDegraded, Unavailable,
     Pending, Uncertain, Waiting, Charging, WakePending, Ready, TimedOut,

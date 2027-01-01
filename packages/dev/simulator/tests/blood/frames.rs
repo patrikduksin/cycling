@@ -18,7 +18,7 @@ fn flags(name: &str) -> &'static [&'static str] {
             "--terrain",
             "../terrain/tests/data/farellones.terrain",
         ],
-        "radar" | "pairing" | "map-course" | "auto-standby" => &["--ride"],
+        "radar" | "pairing" | "map-course" | "auto-standby" | "charging" => &["--ride"],
         "card" | "recent" => &["--card", "@demo"],
         "controls" | "phone" | "reconnect" | "ride-boot" | "climb" => {
             &["--ride", "--card", "@demo"]

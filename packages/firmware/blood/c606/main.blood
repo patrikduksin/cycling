@@ -5,7 +5,7 @@ priv struct Device {
     lines: vana.console.Lines,
     transfer: vana.transfer.Session,
     trace: vana.app.TraceRecorder,
-    link: vana.companion.Link,
+    link: std.Box<vana.companion.Link>,
     cues: vana.app.Cues,
     settings: vana.preferences.Journal,
     ble: vana.ble.Client,
@@ -49,7 +49,8 @@ priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
         }
     }
     device.app.observe_trace(now, event)
-    if device.app.manage_sensors(mut device.link, now) {
+    let link = device.link.view_of_mut()
+    if device.app.manage_sensors(mut link[0], now) {
         device.app.request_redraw()
     }
 }
@@ -95,6 +96,11 @@ pub fn run(back: u8, next: u8, act: u8) -> u32 {
     }
 }
 
+@inline(never)
+priv fn open_link(saved: vana.companion.Saved) -> std.Box<vana.companion.Link> needs { Board } {
+    std.Box.new(vana.companion.Link.new(uptime_us() / 1000, saved))
+}
+
 priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap) -> u32 needs { Board, Ble, Phone, Wifi, Datagram, Sdmmc } {
     let packets: u32 = if slots == 0 { 0 } else { 16 }
     let intent = provide { IntentLog } { vana.intent.scan() }
@@ -120,7 +126,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             lines: vana.console.Lines.new(),
             transfer: vana.transfer.Session.new(),
             trace: vana.app.TraceRecorder.new(),
-            link: vana.companion.Link.new(uptime_us() / 1000, settings.saved),
+            link: open_link(settings.saved),
             settings_from: settings.status,
             harness: vana.harness.Harness.new(Board.random(), capture),
             ports, buttons, touch, panel,
@@ -141,7 +147,8 @@ priv fn prepare(mut device: Device, settings: vana.preferences.Settings, can_pai
     if Board.largest() >= 256 * 1024 { device.app.enable_map() }
     if Board.ride() {
         if can_pair { device.app.enable_phone() }
-        device.link.enable_ride_sensors()
+        let link = device.link.view_of_mut()
+        link[0].enable_ride_sensors()
         if (try device.app.prepare_ride(vana.card.Access.writable(), Board.largest())).is_err() { return false }
         if (try device.app.prepare_internal(writable)).is_err() { return false }
     }

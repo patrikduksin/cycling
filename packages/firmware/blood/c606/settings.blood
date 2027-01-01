@@ -2,13 +2,13 @@ namespace c606
 
 priv fn occupied(device: Device) -> bool {
     device.trace.saving() || device.transfer.active() || device.phone.busy() || device.ble.active() || device.wifi.active()
-        || device.link.gnss_status().active()
+        || device.link.view().gnss_status().active()
 }
 
 @inline(never)
 priv fn settle_power(mut device: Device, now: u64, writable: bool) needs { vana.preferences.Reader, vana.preferences.Writer } {
     let access: vana.app.PowerAccess = if occupied(device) { .Busy } else if writable { .Writable } else { .ReadOnly }
-    if device.app.settle_power(mut device.settings, device.link, now, access) is .Some(result) {
+    if device.app.settle_power(mut device.settings, device.link.view(), now, access) is .Some(result) {
         if result == .Saved { device.settings_from = .Current }
         device.last_save = .Some(result)
     }
@@ -19,7 +19,7 @@ priv fn save_settings(mut device: Device) -> vana.console.Reply
     if device.app.intent() != .Clear { return .{ status: "READONLY", data: "unsettled erase intent" } }
     if Board.flash_writable() != 1 { return .{ status: "READONLY", data: "settings require slot A" } }
     if occupied(device) || !device.app.can_save() { return .{ status: "BUSY", data: "settings locked" } }
-    let result = device.app.save(mut device.settings, device.link)
+    let result = device.app.save(mut device.settings, device.link.view())
     device.last_save = .Some(result)
     if result == .Saved { device.settings_from = .Current }
     let status = match result {

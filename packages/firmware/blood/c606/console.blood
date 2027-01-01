@@ -143,7 +143,7 @@ priv fn fit(app: vana.app.App, product: Option<vana.fit.Product>, bulk: bool) ->
 priv fn storage_command(mut device: Device, now: u64, text: str) -> vana.console.Reply
     needs { Board, vana.app.Internal, vana.app.Slots, vana.card.Blocks, vana.card.Write, vana.card.Access } {
     match text {
-        "VOLUME TRANSFER" if device.link.gnss_status().active() => .{ status: "BUSY", data: "GNSS transition" },
+        "VOLUME TRANSFER" if device.link.view().gnss_status().active() => .{ status: "BUSY", data: "GNSS transition" },
         "VOLUME TRANSFER" if device.phone.busy() || device.app.phone_view().is_some() =>
             .{ status: "BUSY", data: "phone active" },
         "EXPORT BULK INFO" | "VOLUME STATUS" | "VOLUME TRANSFER" => {
@@ -235,7 +235,8 @@ priv fn setting(mut device: Device, now: u64, text: str) -> vana.console.Reply
         },
         _ if std.text.starts_with(text, "SOUND ") => {
             if (device.ports & 1) == 0 { return .{ status: "UNAVAILABLE", data: "companion" } }
-            device.link.sound.command(text, now)
+            let link = device.link.view_of_mut()
+            link[0].sound.command(text, now)
         },
         _ => vana.console.unsupported(),
     }
@@ -275,7 +276,7 @@ priv fn report(device: Device, now: u64, text: str) -> vana.console.Reply needs 
             data: "${status()} panel=${device.panel} frames=${device.frames} frame_us=${device.frame_us} max_us=${device.worst_us} touch=${touch_ready(device.touch)} touch_errors=${device.touch.invalid} usb_errors=${device.usb_errors} storage_errors=${device.storage_errors} last_fault=${device.storage_fault}",
         },
         "COMPANION" => {
-            let state = device.link.status()
+            let state = device.link.view().status()
             .{ data: "ports=${device.ports} power=${state.power} gnss=${state.gnss} retries=${state.retries} loss=${device.rx_loss} bytes=${device.rx_bytes} battery=${device.app.battery()}" }
         },
         "GPS" => .{ data: "bytes=${device.gps.bytes} accepted=${device.app.sentences()} loss=${device.gps.loss} flags=${device.gps.flags} replay=${device.app.replaying(now)} source=${vana.app.motion_name(device.app.motion())}" },
@@ -299,13 +300,17 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
             .{ status: "BUSY", data: "publishing trace" },
         _ if text == "GNSS" || text.starts_with("GNSS ") => {
             let busy = (device.ports & 3) != 3 || device.phone.busy() || device.transfer.active()
-            device.app.gnss_command(mut device.link, text, uptime_us() / 1000, busy)
+            let link = device.link.view_of_mut()
+            device.app.gnss_command(mut link[0], text, uptime_us() / 1000, busy)
         },
         _ if text == "TIME" || std.text.starts_with(text, "TIME ") => {
             let nonce = if text == "TIME SYNC" { Board.random() } else { 0 }
             device.app.network_clock(now, text, device.wifi.status().link == .Address, nonce)
         },
-        _ if std.text.starts_with(text, "ANT ") => device.app.ant_command(mut device.link, text, now),
+        _ if std.text.starts_with(text, "ANT ") => {
+            let link = device.link.view_of_mut()
+            device.app.ant_command(mut link[0], text, now)
+        },
         "CARD" | "CARD STATUS" | "CARD FIT" | "CARD RECORD" | "CARD RECOVER" | "CARD CHECK"
         | "EXPORT BULK INFO" | "VOLUME STATUS" | "VOLUME TRANSFER"
         | "RIDE INTERNAL STATUS" | "RIDE BULK STATUS" | "FIT CHECK" | "COURSE LOAD"

@@ -11,20 +11,6 @@ priv fn test_payload_byte(index: u64) -> u8 {
     ((index * 131 + 17) & 255).to_u8()
 }
 
-priv fn encode_pack_sector(header: PackHeader, mut out: [u8]) {
-    std.slice.fill(mut out, 0)
-    let _ = std.slice.copy_bytes(mut out[0..12], b"CYCLING-PACK")
-    out[16] = 2
-    out[18] = match header.state { .Writing => 1, .Ready => 2 }
-    std.bytes.store_u64_le_slice(mut out, 24, header.generation)
-    std.bytes.store_u64_le_slice(mut out, 32, header.length)
-    std.bytes.store_u32_le_slice(mut out, 40, header.crc)
-    let _ = std.slice.copy_bytes(mut out[48..64], header.tag)
-    let _ = std.slice.copy_bytes(mut out[64..96], header.digest)
-    std.bytes.store_u64_le_slice(mut out, 96, header.stamp)
-    reseal(mut out)
-}
-
 priv fn sample_header(state: PackState, generation: u64) -> PackHeader {
     let h = PackHeader {
         state,
@@ -75,8 +61,8 @@ priv fn terrain_card() -> TerrainCard {
     let card = TerrainCard {}
     write_c606_table(mut card.table0)
     card.table1 = card.table0
-    encode_pack_sector(sample_header(.Writing, 1), mut card.header0)
-    encode_pack_sector(sample_header(.Ready, 2), mut card.header1)
+    encode_pack_header(sample_header(.Writing, 1), mut card.header0)
+    encode_pack_header(sample_header(.Ready, 2), mut card.header1)
     card
 }
 
@@ -281,8 +267,8 @@ impl verify.Model<Replacement, Publish> for PackProtocol {
 
     fn check(m: Self, s: Replacement, mut broken: Vec<verify.FailureId>) {
         let card = terrain_card()
-        if s.writing == 3 { encode_pack_sector(sample_header(.Writing, 3), mut card.header0) }
-        if s.ready == 4 { encode_pack_sector(sample_header(.Ready, 4), mut card.header1) }
+        if s.writing == 3 { encode_pack_header(sample_header(.Writing, 3), mut card.header0) }
+        if s.ready == 4 { encode_pack_header(sample_header(.Ready, 4), mut card.header1) }
         if s.writing == 0 || m.ignore_writing { card.header0[508] ^= 1 }
         if s.ready == 0 { card.header1[508] ^= 1 }
         if s.reversed {

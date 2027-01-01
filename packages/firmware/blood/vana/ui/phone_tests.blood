@@ -1,26 +1,11 @@
 namespace vana.ui
 
 priv fn capture_phone(view: PhoneView, light: bool, band_rows: u32) -> (Vec<u16>, Vec<TextHit>) {
-    let frame = Vec.filled<u16>(WIDTH.to_u64() * HEIGHT.to_u64(), 0)
-    let hits_shared = std.sync.Shared.new_mutex<Vec<TextHit>>([])
-    let band_len = WIDTH.to_u64() * band_rows.to_u64()
-    let band_buf = Vec.filled<u16>(band_len, 0)
-    provide { CaptureText(hits_shared) } {
-        let y: u32 = 0
-        while y < HEIGHT {
-            let remain = HEIGHT - y
-            let rows = if band_rows < remain { band_rows } else { remain }
-            let slice_len = WIDTH.to_u64() * rows.to_u64()
-            paint_phone(view, light, y, mut band_buf.items.slice_mut(0, slice_len))
-            let dst = y.to_u64() * WIDTH.to_u64()
-            for i in 0..slice_len {
-                frame[dst + i] = band_buf[i]
-            }
-            y += rows
-        }
+    let hits = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    let frame = provide { CaptureText(hits) } {
+        paint_bands(band_rows, { y, mut buf => paint_phone(view, light, y, mut buf) })
     }
-    let hits = unwrap_hits(move hits_shared)
-    (frame, hits)
+    (frame, unwrap_hits(move hits))
 }
 
 priv fn has_six_digits(hits: [TextHit]) -> bool {

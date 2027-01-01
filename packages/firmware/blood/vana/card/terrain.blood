@@ -130,21 +130,6 @@ priv fn arbitrate_pack_located(first: PackReplica, second: PackReplica) -> Optio
     }
 }
 
-priv fn arbitrate_pack(first: PackReplica, second: PackReplica) -> Option<PackHeader> fails { Error } {
-    if first is .Foreign || second is .Foreign { fail .Foreign }
-    if first is .Corrupt || second is .Corrupt { fail .Corrupt }
-    match (first, second) {
-        (.Valid(a), .Valid(b)) => {
-            if a.generation == b.generation && a != b { fail .Corrupt }
-            .Some(if b.generation > a.generation { b } else { a })
-        },
-        (.Valid(a), .Invalid) => .Some(a),
-        (.Invalid, .Valid(b)) => .Some(b),
-        (.Invalid, .Invalid) => .None,
-        _ => fail .Corrupt,
-    }
-}
-
 priv fn pack_capacity(extent: Extent) -> u64 { (extent.sectors - PACK_DATA).to_u64() * 512 }
 
 priv fn terrain_extent(mode: MountMode, mut a: [u8], mut b: [u8]) -> Extent
@@ -243,9 +228,13 @@ pub fn TerrainPack.open() -> Option<TerrainPack> needs { Blocks } fails { Error 
     let first = decode_pack_header(sector, capacity)
     Blocks.read(extent.start + 1, mut sector)?
     let second = decode_pack_header(sector, capacity)
-    let .Some(header) = arbitrate_pack(first, second)? else { return .None }
-    if header.state == .Writing { return .None }
-    .Some(TerrainPack { extent, header })
+    let located = arbitrate_pack_located(first, second) catch {
+        TerrainError.Foreign => fail .Foreign,
+        _ => fail .Corrupt,
+    }
+    let .Some(found) = located else { return .None }
+    if found.header.state == .Writing { return .None }
+    .Some(TerrainPack { extent, header: found.header })
 }
 
 pub fn TerrainPack.header(pack: TerrainPack) -> PackHeader { pack.header.clone() }

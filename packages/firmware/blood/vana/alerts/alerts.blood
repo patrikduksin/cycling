@@ -55,6 +55,7 @@ priv fn Limit.update(mut limit: Limit, now: u32, reading: Option<u16>, threshold
     available
 }
 
+@derive(Copy)
 priv enum Road { Unknown, Occupied, Clearing(u64) }
 
 priv fn Road.clear(mut road: Road, now: u64, enabled: bool, radar: vana.radar.Snapshot) -> bool {

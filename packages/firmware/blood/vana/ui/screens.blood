@@ -179,11 +179,12 @@ priv fn paint_today(today: Today, light: bool, theme: Theme, band: Band, mut pix
         draw_play_icon(band, mut pixels, 37, 159, 9, 11, theme.on_tone)
         let name = if today.name.len > 0 { today.name.as_str() } else { "Workout" }
         let face: Face = if measure_str(.Label, name) <= 160 { .Label } else { .Tag }
+        let overflows = measure_str(face, name) > 160
         let title = fmt_empty()
         let width: u32 = 0
         for i in 0..name.len() {
             width += lookup_glyph(face, name.byte(i)).advance
-            if width > 150 && measure_str(face, name) > 160 {
+            if overflows && width > 150 {
                 push_literal(mut title, "...")
                 break
             }

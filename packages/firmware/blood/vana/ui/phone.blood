@@ -29,13 +29,6 @@ priv const PHONE_KEY_Y: u32 = 302
 priv const PHONE_BADGE_CX: u32 = 120
 priv const PHONE_BADGE_CY: u32 = 56
 
-priv fn valid_code(view: PhoneView) -> Option<u32> {
-    match view {
-        .Compare(code) if code <= MAX_PAIR_CODE => .Some(code)
-        _ => .None
-    }
-}
-
 priv fn effective_phone_view(view: PhoneView) -> PhoneView {
     match view {
         .Compare(code) if code > MAX_PAIR_CODE => .Failed
@@ -52,7 +45,7 @@ pub fn phone_at(view: PhoneView, x: u16, y: u16) -> Option<bool> {
     if px >= WIDTH || py >= HEIGHT || py < PHONE_BTN_TOP || py >= PHONE_BTN_BOT {
         return .None
     }
-    if valid_code(view).is_some() {
+    if effective_phone_view(view) is .Compare(_) {
         if px >= PHONE_CANCEL_LEFT && px < PHONE_CANCEL_RIGHT { return .Some(false) }
         if px >= PHONE_MATCH_LEFT && px < PHONE_MATCH_RIGHT { return .Some(true) }
         return .None

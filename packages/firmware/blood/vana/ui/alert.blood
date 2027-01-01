@@ -7,18 +7,7 @@ priv fn fmt_lap_notice(lap: LapNotice) -> FmtBuf {
     push_literal(mut base, "LAP ")
     push_u64(mut base, lap.number.to_u64())
     push_byte(mut base, ' ')
-    let secs = lap.time_secs.to_u64()
-    if secs < 3600 {
-        push_u64_2d(mut base, secs / 60)
-        push_byte(mut base, ':')
-        push_u64_2d(mut base, secs % 60)
-    } else {
-        push_u64(mut base, secs / 3600)
-        push_byte(mut base, ':')
-        push_u64_2d(mut base, (secs / 60) % 60)
-        push_byte(mut base, ':')
-        push_u64_2d(mut base, secs % 60)
-    }
+    push_short_secs(mut base, lap.time_secs.to_u64())
     let power = fmt_empty()
     match lap.avg_power {
         .Some(watts) => {

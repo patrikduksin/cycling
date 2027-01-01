@@ -137,9 +137,7 @@ priv fn fmt_elapsed(active_ms: u64) -> FmtBuf {
     b
 }
 
-priv fn fmt_short_time(ms: u64) -> FmtBuf {
-    let b = fmt_empty()
-    let secs: u64 = ms / 1000
+priv fn push_short_secs(mut b: FmtBuf, secs: u64) {
     if secs < 3600 {
         push_u64_2d(mut b, secs / 60)
         push_byte(mut b, ':')
@@ -151,24 +149,18 @@ priv fn fmt_short_time(ms: u64) -> FmtBuf {
         push_byte(mut b, ':')
         push_u64_2d(mut b, secs % 60)
     }
+}
+
+priv fn fmt_short_time(ms: u64) -> FmtBuf {
+    let b = fmt_empty()
+    push_short_secs(mut b, ms / 1000)
     b
 }
 
 priv fn fmt_paused_for(paused_ms: u64) -> FmtBuf {
     let b = fmt_empty()
     push_literal(mut b, "for ")
-    let secs: u64 = paused_ms / 1000
-    if secs < 3600 {
-        push_u64_2d(mut b, secs / 60)
-        push_byte(mut b, ':')
-        push_u64_2d(mut b, secs % 60)
-    } else {
-        push_u64(mut b, secs / 3600)
-        push_byte(mut b, ':')
-        push_u64_2d(mut b, (secs / 60) % 60)
-        push_byte(mut b, ':')
-        push_u64_2d(mut b, secs % 60)
-    }
+    push_short_secs(mut b, paused_ms / 1000)
     b
 }
 

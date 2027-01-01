@@ -69,7 +69,8 @@ pub fn card(workout: [u8] = [], empty: bool = false) -> Vec<u8> {
     for i in 0..count {
         if workout.len() == 0 { sector(i.to_u32(), mut b) }
         else { training_sector(i.to_u32(), workout, mut b) }
-        if empty && i >= 5 && i < 12 {
+        // The demo only replaced the initial ring's sequences 2 and 3.
+        if empty && (i == 6 || i == 7) {
             sector(4, mut b)
             std.bytes.store_u64_le_slice(mut b, 16, i - 4)
             let crc = std.hash.crc32(b[..508])

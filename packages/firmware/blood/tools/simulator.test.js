@@ -233,6 +233,15 @@ test('SHOW leaves distance, recorded samples and FIT unchanged', async () => {
   }
 })
 
+test('a freshly formatted card recovers the first ride exactly once', () => {
+  const cut = fromStdin('0 ACT\n4000 TICK\n4010 BOOT\n4020 SHOW\n4050 BOOT\n4060 SHOW\n',
+    '--ride', '--card', '@empty')
+  expect(cut.exitCode).toBe(0)
+  const [first, again] = cut.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
+  expect(first).toMatchObject({ medium: 'emmc', rides: 1, startup: { recovered: 1, fallback: null } })
+  expect(again).toMatchObject({ medium: 'emmc', rides: 1, startup: { recovered: null, fallback: null } })
+})
+
 test('SHOW respects downtime, unused faults, trace order and the final grid tick', () => {
   const cut = fromStdin('0 ACT\n4000 SHOW\n4200 BOOT\n4205 SHOW\n4215 SHOW\n')
   expect(cut.exitCode).toBe(0)

@@ -1,5 +1,5 @@
 import { expect } from 'bun:test'
-import { snapshots, test } from './simulator.js'
+import { replay, snapshots, test } from './simulator.js'
 
 const streams = 'a50c6ff10410f10100000000960049f6a50c6ff10410f102000000009600cb2ea50c6ff10410f1032efb159c9a007f1f'
 const meter = 'a50c6ff10410f3030b070001c30fef8a'
@@ -238,4 +238,10 @@ test('ANT+ battery reports show in sensor list, detail and sheet glance, and cle
   expect(labels(sheetLost)).not.toContain('CRIT')
   expect(labels(sheetLost)).not.toContain('GOOD')
   expect(labels(sheetLost)).toEqual(expect.arrayContaining(['PWR', 'HR', 'CSC', 'OFF']))
+})
+
+test('a BLE battery level belongs to the active peer and refreshes independently', async () => {
+  const rows = await replay('sensor-battery')
+  expect(rows.map(row => row.ble_battery_percent)).toEqual([17, 17, 90, null, null])
+  expect(rows.at(-1).cadence_rpm).toBe(60)
 })

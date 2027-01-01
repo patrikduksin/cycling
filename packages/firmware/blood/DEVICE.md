@@ -272,6 +272,13 @@ takes priority over ordinary chimes.
 | `BLE SENSOR CONNECT HR`, `BLE SENSOR CONNECT CSC` | Sensors image only. Use the saved selection or append the complete advertised name for this session. Active discovery matches the peer and service. |
 | `BLE SENSOR STATUS`, `BLE SENSOR DISCONNECT` | Wait for `sensor=connected`, then check `RIDE STATUS`. The client makes up to three attempts. Active BLE blocks injected `VANA BLE` events. |
 
+On the sensor image, `cargo dev ble-sensor hr --battery 17` serves a temporary
+heart-rate peripheral with a readable Battery Level. The check confirms the
+level via `BLE SENSOR STATUS`, verifies two heart rates and disconnects.
+Use `csc` for cadence, or omit `--battery` to test a sensor without the
+service. One valid byte from 0 to 100 enables `battery_percent` until
+disconnect. A missing or invalid level leaves measurements available.
+
 Pull down and open **Sensors** to add, prefer or forget ANT+ peers.
 With no saved sensor the bike opens Nearby directly. Tap a result or
 press ACT to pair. After an empty scan, tap or press ACT to try again.

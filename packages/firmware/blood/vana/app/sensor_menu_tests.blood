@@ -65,7 +65,7 @@ impl verify.Model<SensorHistory, SensorStep> for SensorModel {
                 .Back => .Button(.Back),
                 .TapCancel => {
                     if before.page != .Forget { return }
-                    let _ = app.input(now - 40, .Contact(.Down { x: 120, y: 190 }))
+                    let _ = app.input(now - 40, .Contact(.Down { x: 60, y: 284 }))
                     .Contact(.Up)
                 },
             }

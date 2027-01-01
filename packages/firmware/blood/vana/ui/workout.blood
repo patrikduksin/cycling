@@ -8,14 +8,6 @@ priv fn zone_color(zone: u8, theme: Theme, light: bool) -> u16 {
     }
 }
 
-priv fn fmt_ratio(a: u64, b: u64) -> FmtBuf {
-    let out = fmt_empty()
-    push_u64(mut out, a)
-    push_byte(mut out, '/')
-    push_u64(mut out, b)
-    out
-}
-
 priv fn fmt_step_header(intensity: vana.workout.Intensity, rep: u8, repeats: u8) -> FmtBuf {
     let b = fmt_empty()
     push_literal(mut b, intensity.label())

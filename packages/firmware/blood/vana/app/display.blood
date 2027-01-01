@@ -132,7 +132,7 @@ priv fn paint(app: App, readout: Readout, screen: vana.ui.Screen, content: Conte
                 },
                 .Workout(training, chart) => vana.ui.paint_workout(screen, training, chart, y, mut pixels),
                 .Phone(view) => vana.ui.paint_phone(view, screen.light, y, mut pixels),
-                .Sensors(view) => vana.ui.paint_sensors(view, screen.light, y, mut pixels),
+                .Sensors(view) => vana.ui.paint_sensors(view, screen.light, y, mut pixels, screen.local),
                 .Ride if screen.ride.phase == .Done => vana.ui.paint_finish(screen, app.stats.view().finish, y, mut pixels),
                 .Ride => vana.ui.paint(screen, y, mut pixels),
             }

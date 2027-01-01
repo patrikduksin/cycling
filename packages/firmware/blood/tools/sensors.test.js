@@ -69,6 +69,21 @@ test('the rider sees a low BLE strap battery until the peer disconnects', () => 
   expect(gone.rgb565_crc32).toBe(disconnected.rgb565_crc32)
 })
 
+test('a live BLE strap cannot supply a saved ANT+ strap with a reading or battery', () => {
+  const [live, gone] = snapshots(`0 BLE SENSOR CONNECT HR Pulse
+50 PEER BATTERY 17
+100 PEER NOTIFY 0089
+200 DOWN 50 125
+250 UP
+300 SHOW
+400 BLE SENSOR DISCONNECT
+500 SHOW`)
+  expect(live).toMatchObject({ heart_bpm: 137, ble_battery_percent: 17 })
+  expect(live.sensors.rows[1]).toMatchObject({ kind: 'Heart', connected: false, reading: null, battery: null })
+  expect(gone.heart_bpm).toBeNull()
+  expect(live.rgb565_crc32).toBe(gone.rgb565_crc32)
+})
+
 for (const input of ['ACT', 'tap']) {
   test(`nearby retries a failed or empty search by ${input} and Back cancels`, () => {
     const retry = at => input === 'ACT' ? `${at} ACT` : `${at} DOWN 180 295\n${at + 40} UP`
@@ -89,10 +104,10 @@ ${retry(9400)}
 10000 RX ${meter}
 15500 RX ${end}
 15500 SHOW`, '--ride')
-    expect(labels(failed)).toEqual(expect.arrayContaining(['Search failed', 'ACT Retry']))
+    expect(labels(failed)).toContain('SCAN FAILED - RETRY')
     expect(scanning.sensors.page).toBe('Searching')
-    expect(labels(scanning)).not.toContain('ACT Retry')
-    expect(labels(empty)).toEqual(expect.arrayContaining(['NO SENSORS FOUND', 'ACT Retry']))
+    expect(labels(scanning)).toEqual(expect.arrayContaining(['SEARCHING', 'WAKE A SENSOR']))
+    expect(labels(empty)).toContain('NO SENSORS FOUND')
     expect(found.sensors.rows).toMatchObject([{ kind: 'Power', number: 7 }])
     expect(closed).toMatchObject({ sensors: null, options: { edited: false }, phase: 'home' })
   })
@@ -109,16 +124,14 @@ test('UART loss cancels a held candidate and blocks reuse of an uncertain scan',
 4200 MOVE
 4600 ACT
 4600 SHOW`, '--ride')
-  expect(labels(lost)).toContain('INPUT LOST - MOVE OR TAP')
-  expect(labels(confirmed)).not.toContain('INPUT LOST - MOVE OR TAP')
+  expect(labels(lost)).toContain('MOVE FOCUS FIRST')
+  expect(labels(confirmed)).toContain('RADIO LOST - REBOOT')
   for (const row of [lost, confirmed]) {
     expect(row).toMatchObject({ sensors: { page: 'Failed', count: 0 }, options: { edited: false } })
-    expect(labels(row)).toContain('Restart to search')
-    expect(labels(row)).not.toContain('ACT Retry')
   }
 })
 
-test('a saved meter shows its retry countdown and reconnects without another selection', async () => {
+test('a missing meter retries and reconnects without another selection', async () => {
   const setup = (await Bun.file('scenarios/pairing.trace').text()).split('14700 RX')[0]
   const [two, one, live] = snapshots(`${setup}14700 DOWN 50 125
 14750 UP
@@ -127,10 +140,38 @@ test('a saved meter shows its retry countdown and reconnects without another sel
 37700 RX a50c6ff10401170b0700020300001c83
 37720 RX a50c6ff1040b1000005a0000c7009540
 37750 SHOW`, '--ride').slice(-3)
-  expect(labels(two)).toContain('RETRY IN 2s')
-  expect(labels(one)).toContain('RETRY IN 1s')
+  expect([two, one].map(r => r.sensors.rows[0].retry_seconds)).toEqual([2, 1])
+  for (const row of [two, one]) expect(labels(row)).toContain('Not found yet')
   expect(labels(live)).toContain('Live')
   expect(live.power_w).toBe(199)
+})
+
+test('quick taps cannot zero or forget and a drag across actions confirms neither', () => {
+  const [earlyZero, earlyForget, crossed, confirmed] = snapshots(`0 MOVE
+500 ACT
+1000 ACT
+1100 DOWN 180 284
+1150 UP
+1150 SHOW
+1200 DOWN 60 284
+1250 UP
+1300 DOWN 180 284
+1350 UP
+1350 SHOW
+2300 DOWN 115 284
+2350 DOWN 124 284
+2400 UP
+2400 SHOW
+2500 DOWN 180 284
+2550 UP
+2550 SHOW`)
+  expect(earlyZero.sensors).toMatchObject({ page: 'Detail', zero: 'Idle' })
+  for (const row of [earlyForget, crossed]) {
+    expect(row.sensors.page).toBe('Forget')
+    expect(row.options.edited).toBe(false)
+  }
+  expect(confirmed.sensors.page).toBe('Saved')
+  expect(confirmed.options.edited).toBe(true)
 })
 
 test('lost input blocks a settled Forget, and a fresh tap cancels it', () => {
@@ -141,14 +182,14 @@ test('lost input blocks a settled Forget, and a fresh tap cancels it', () => {
 1600 RX LOSS
 2500 ACT
 2500 SHOW
-2600 DOWN 120 190
+2600 DOWN 60 284
 2650 UP
 2650 SHOW
 3000 ACT
 3000 SHOW`)
   expect(blocked.sensors.page).toBe('Forget')
-  expect(labels(blocked)).toContain('INPUT LOST - MOVE OR TAP')
-  expect(labels(cancelled)).not.toContain('INPUT LOST - MOVE OR TAP')
+  expect(labels(blocked)).toEqual(expect.arrayContaining(['Forget power meter?', 'BACK', 'FORGET']))
+  expect(blocked.options.edited).toBe(false)
   expect([cancelled.sensors.page, detail.sensors.page]).toEqual(['Detail', 'Detail'])
   expect(detail.options.edited).toBe(false)
 })
@@ -202,8 +243,9 @@ test('Back dismisses a refused retry before leaving Sensors, keeping ACT availab
 1600 SHOW
 2000 ACT
 2000 SHOW`, '--ride')
-  expect(labels(refused)).toContain('Retry failed')
-  expect(labels(dismissed)).toContain('ACT Retry')
+  expect(refused.sensors.page).toBe('RetryFailed')
+  expect(dismissed.sensors.page).toBe('Failed')
+  expect(labels(dismissed)).toContain('SCAN FAILED - RETRY')
   expect(closed).toMatchObject({ sensors: null, phase: 'home' })
   expect(ride.phase).toBe('recording')
 })
@@ -262,6 +304,27 @@ test('a changing signal reorders discoveries while ACT keeps its peer and additi
   expect(rebooted.sensors.rows.map(r => r.number)).toEqual([1, 2])
 })
 
+test('the Nearby move cue scrolls five rows and a tap pairs the displayed peer', () => {
+  const candidates = Array.from({ length: 6 }, (_, i) =>
+    `${3250 + i * 10} RX ${antFrame(16, [0xf3, 3, 11, i + 1, 0, 1, -60, 15])}`).join('\n')
+  const [last, added] = snapshots(`${open}
+${candidates}
+3400 MOVE
+3800 MOVE
+4200 MOVE
+4600 MOVE
+5000 DOWN 52 280
+5050 UP
+5100 SHOW
+5200 DOWN 120 52
+5250 UP
+5300 SHOW`, '--ride')
+  expect(last.sensors.focus).toBe(5)
+  expect(last.sensors.rows.map(r => r.number)).toEqual([2, 3, 4, 5, 6])
+  expect(added.sensors.rows[0]).toMatchObject({ number: 2, new: true })
+  expect(labels(added)).toContain('1 ADDED')
+})
+
 test('the search line retries with a result still listed and retains additions', () => {
   const heart = antFrame(16, [0xf3, 3, 120, 8, 0, 1, -60, 15])
   const [done, retry, found] = snapshots(`${open}
@@ -306,7 +369,7 @@ test('a meter displays its own reading and maker, then loses the value on silenc
   expect(waiting.sensors.rows[1].state).toBe('WaitingForData')
   expect(labels(live)).toEqual(expect.arrayContaining(['Favero', 'Power 7', '199', 'W', 'New · Live']))
   expect(live.sensors.rows.map(row => row.reading)).toEqual([null, 199])
-  expect(labels(detail)).toEqual(expect.arrayContaining(['Favero', '199', 'W', 'Live']))
+  expect(labels(detail)).toEqual(expect.arrayContaining(['Power meter', '199', 'W', 'Live', 'ID 8 · ANT+', 'ZERO', 'FORGET']))
   expect(labels(lost)).toEqual(expect.arrayContaining(['Data lost', '--']))
   expect(labels(lost)).not.toContain('199')
 })
@@ -378,16 +441,17 @@ test('ANT+ battery reports show in sensor list, detail and sheet glance, and cle
   expect(listDark.sensors.rows[0].battery).toEqual({ status: 'Low', volts_tenths: 25 })
   expect(listDark.sensors.rows[1].battery).toEqual({ status: 'Critical', volts_tenths: 22 })
   expect(listDark.sensors.rows[2].battery).toBeNull()
-  expect(labels(listDark)).toEqual(expect.arrayContaining(['BATTERY LOW', '2.5V', 'BATTERY CRITICAL', '2.2V']))
+  expect(labels(listDark)).toEqual(expect.arrayContaining(['Battery Low', 'Batt. Critical']))
 
   expect(detailDark.sensors.page).toBe('Detail')
-  expect(labels(detailDark)).toContain('BATTERY LOW · 2.5V')
+  expect(detailDark.sensors.rows[0].battery).toEqual({ status: 'Low', volts_tenths: 25 })
+  expect(labels(detailDark)).not.toContain('BATTERY LOW · 2.5V')
   expect(forgetDark.sensors.page).toBe('Forget')
   expect(labels(forgetDark)).not.toContain('BATTERY LOW · 2.5V')
   expect(labels(forgetDark)).not.toContain('2.5V')
 
   expect(listLight.sensors.rows[0].battery).toEqual({ status: 'Good', volts_tenths: 30 })
-  expect(labels(listLight)).toEqual(expect.arrayContaining(['Live', '3.0V', 'BATTERY CRITICAL', '2.2V']))
+  expect(labels(listLight)).toEqual(expect.arrayContaining(['Live · 3.0 V', 'Batt. Critical']))
 
   expect(sheetLost.sheet).toBe(true)
   expect(labels(sheetLost)).toContain('Sensors')

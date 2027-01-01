@@ -86,6 +86,7 @@ priv fn refresh_phone(mut app: App, link: PhoneSync, now: u64, writable: bool) n
 pub service Nonce { fn random() -> u32 }
 
 pub struct PhoneSync {
+    priv closing_since: Option<u64> = .None,
     priv sync: vana.phone.Sync,
     priv listener: Listener = .Ready,
     priv revision: Revision = .{},

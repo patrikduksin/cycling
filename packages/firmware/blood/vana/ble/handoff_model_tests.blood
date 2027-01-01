@@ -1,0 +1,80 @@
+namespace vana.ble
+
+@derive(Copy, Eq, Hash)
+priv enum HandoffEvent { Cancel, Stop, Closed, OldClose, Wait }
+
+@derive(Copy, Eq, Hash)
+priv struct HandoffTrial {
+    steps: [HandoffEvent; 4] = [.Wait; 4],
+    count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Handoff { ignore_stop: bool = false }
+
+impl verify.Model<HandoffTrial, HandoffEvent> for Handoff {
+    fn init(_model: Self, mut out: Vec<HandoffTrial>) { out.push(.{}) }
+
+    fn actions(_model: Self, t: HandoffTrial, mut out: Vec<HandoffEvent>) {
+        if t.count == t.steps.len() { return }
+        for step in [HandoffEvent.Cancel, .Stop, .Closed, .OldClose, .Wait] { out.push(step) }
+    }
+
+    fn step(_model: Self, t: HandoffTrial, event: HandoffEvent) -> Option<HandoffTrial> {
+        let next = t
+        next.steps[t.count] = event
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(model: Self, t: HandoffTrial, mut broken: Vec<verify.FailureId>) {
+        provide { Bench, Sensor } {
+            if !respects_handoff(t, model.ignore_stop) {
+                broken.push(verify.FailureId.invariant("handoff", .Custom("premature release or unwanted reconnection")))
+            }
+        }
+    }
+}
+
+priv fn respects_handoff(t: HandoffTrial, ignore_stop: bool) -> bool needs { Central, Radio, Fixture } {
+    let c = strap()
+    assert deliver(mut c, .Subscribed) == .Some(.Link(true))
+    let _ = Fixture.take()
+    c.for_phone(true, 20)
+    assert c.active() && !c.streaming() && c.poll(21) == .Some(.Link(false))
+    assert Fixture.take() == .Some((1, .Close))
+    let wanted = true
+    let stopped = false
+    let closed = false
+    for i in 0..t.count {
+        let now = 22 + i
+        let event = t.steps[i]
+        match event {
+            .Cancel => wanted = false,
+            .Stop => {
+                stopped = true
+                if !ignore_stop { let _ = c.command("BLE DISCONNECT", now) }
+            },
+            .Closed | .OldClose if !closed => {
+                closed = event == .Closed
+                Fixture.push(.{ generation: if closed { 1 } else { 0 }, event: .Closed }, b"")
+            },
+            _ => {},
+        }
+        let _ = c.poll(now)
+        let _ = Fixture.take()
+        c.for_phone(wanted, now)
+        if c.active() != (!closed || (!wanted && !stopped)) { return false }
+        if closed && (!wanted || stopped) { break }
+    }
+    true
+}
+
+test "only current close releases the controller and an explicit disconnect cancels sensor return" {
+    let result = verify.spec<Handoff, HandoffTrial, HandoffEvent>(Handoff {}).try_explore(.{})
+    result.verdict.assert_proved()
+    assert result.space.is_exhausted() && result.space.states_len() == 781
+    let bad = verify.spec<Handoff, HandoffTrial, HandoffEvent>(Handoff { ignore_stop: true }).try_explore(.{})
+    verify.breaks("forgot explicit disconnect", bad.verdict,
+        op: .Some("handoff"), kind: .Some(.Custom("premature release or unwanted reconnection"))).assert_caught()
+}

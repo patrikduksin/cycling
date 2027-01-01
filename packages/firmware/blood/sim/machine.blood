@@ -154,7 +154,7 @@ priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, l
             reply
         },
         _ if (m.ble.configured() && command == "BLE CONNECT") || command == "BLE RECONNECT" ||
-            (command == "BLE DISCONNECT" && (m.ble.active() || m.ble.configured())) ||
+            (command == "BLE DISCONNECT" && m.ble.can_disconnect()) ||
             command.starts_with("BLE SENSOR ") || command == "BLE SCAN" ||
             command == "BLE STATUS" || (command == "BLE CANCEL" && m.ble.scanning()) => {
             if !app.radio_ready(command, sharing(m), m.wifi, m.ble) { fail Bad { reason: "line $line: radio busy" } }

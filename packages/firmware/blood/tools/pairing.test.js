@@ -639,3 +639,42 @@ test('the saved page follows the link and BACK leaves a resumed connection runni
   expect(linkStates(rows)).toEqual(['Proving', 'Proving', 'Serving', null, 'Serving', 'Serving'])
   expect(rows[1].rgb565_crc32).toBe(rows[3].rgb565_crc32)
 })
+const withStrap = `0 BLE SENSOR CONNECT HR Pulse
+120 PEER NOTIFY 0089
+150 SHOW
+300 DOWN 120 4
+330 DOWN 120 70
+345 UP
+400 DOWN 85 166
+425 UP
+520 SHOW
+`
+
+test('the phone page waits for a strap to close, then releases it after pairing', () => {
+  const [before, waiting, digits, ready, back, reading] = snapshots(withStrap + `600 AIR PHONE 000042
+610 SHOW
+1750 ACT
+1800 AIR PHONE OPEN
+1850 SHOW
+1910 AIR PHONE DROP
+5100 SHOW
+5200 PEER NOTIFY 0089
+5210 SHOW
+`, ...flags)
+  expect(before).toMatchObject({ ble_sensor: 'connected', heart_bpm: 137 })
+  expect(waiting).toMatchObject({ phone: 'Waiting', ble_sensor: 'idle', heart_bpm: null })
+  expect(digits).toMatchObject({ phone: compare(42), ble_sensor: 'idle' })
+  expect(ready).toMatchObject({ phone: 'Paired', phone_link: { state: 'Serving' }, ble_sensor: 'idle' })
+  expect(linkStates([back, reading])).toEqual([null, null])
+  expect(back).toMatchObject({ ble_sensor: 'connected', heart_bpm: null })
+  expect(reading).toMatchObject({ ble_sensor: 'connected', heart_bpm: 137 })
+})
+
+test('Back returns to the strap unless the rider explicitly disconnected it', () => {
+  for (const disconnect of ['', '570 BLE DISCONNECT\n', '570 BLE SENSOR DISCONNECT\n']) {
+    const [, prompt, after] = snapshots(withStrap + disconnect + '650 BACK\n950 SHOW\n', ...flags)
+    expect(prompt.phone).toBe('Waiting')
+    expect(linkStates([after])).toEqual([null])
+    expect(after).toMatchObject({ phone: null, ble_sensor: disconnect ? 'idle' : 'connected' })
+  }
+})

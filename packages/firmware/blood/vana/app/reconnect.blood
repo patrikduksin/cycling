@@ -43,6 +43,21 @@ pub fn PhoneSync.suspend(mut link: PhoneSync) needs { vana.phone.Peripheral } {
     if link.listener == .Running { link.listener = .Ready }
 }
 
+/// An explicit phone page or a saved phone at the end of a ride may use
+/// the controller. Never interrupt a sensor scan requested by the rider.
+pub fn PhoneSync.yielding(mut link: PhoneSync, app: App, mut ble: vana.ble.Client, now: u64) -> bool {
+    let after_ride = app.summary().phase == .Done && link.paired() && link.listener != .Stopped
+    let wanted = offerable(app, true) && (app.phone.view.is_some() || after_ride || link.busy())
+    ble.for_phone(wanted, now)
+    if wanted && app.phone.action is .Open && ble.active() && !ble.scanning() {
+        let since = link.closing_since ?? now
+        link.closing_since = .Some(since)
+        return now.saturating_sub(since) < 2000
+    }
+    link.closing_since = .None
+    false
+}
+
 pub fn PhoneSync.report(link: PhoneSync) -> Option<vana.phone.LinkStatus> {
     link.sync.report(link.listener == .Running)
 }

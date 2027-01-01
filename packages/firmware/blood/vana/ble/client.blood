@@ -5,6 +5,7 @@ pub struct Client {
     priv profile: Option<Profile> = .None,
     priv session: Option<Session> = .None,
     priv generation: u32 = 0,
+    priv resume: bool = false,
 }
 
 @derive(Copy, Eq)
@@ -31,15 +32,19 @@ pub fn Client.new(saved: Option<Selection> = .None, profile: Option<Profile> = .
 
 pub fn Client.configured(c: Client) -> bool { c.profile.is_some() && c.scan.saved.is_some() }
 
+pub fn Client.can_disconnect(c: Client) -> bool { c.active() || c.resume || c.configured() }
+
 pub fn Client.connect(mut c: Client, now: u64) -> bool {
     if c.active() { return false }
     let .Some(profile) = c.profile else { return false }
     let .Some(target) = c.scan.saved else { return false }
+    c.resume = false
     c.session = .Some(.{ profile, target, since: now })
     true
 }
 
 priv fn disconnect(mut c: Client) {
+    c.resume = false
     let .Some(s) = std.mem.replace(mut c.session, .None) else { return }
     match s.state {
         .Idle | .Failed | .Starting(_) | .Retry => s.state = .Idle,
@@ -89,6 +94,21 @@ pub fn Client.battery_percent(c: Client) -> Option<u8> {
 }
 
 pub fn Client.scanning(c: Client) -> bool { c.scan.active() }
+
+/// Keep the selected peer, but wait for the central's close callback before
+/// lending the controller. An explicit disconnect cancels the return trip.
+pub fn Client.for_phone(mut c: Client, wanted: bool, now: u64) {
+    if c.scanning() { return }
+    if wanted && !c.resume && c.active() {
+        if c.session is .Some(s) && s.state is .Closing { retry: false, .. } { return }
+        disconnect(mut c)
+        c.resume = true
+    } else if !wanted && c.resume && !c.active() {
+        c.resume = false
+        let .Some(s) = std.mem.replace(mut c.session, .None) else { return }
+        c.session = .Some(.{ profile: s.profile, target: s.target, pinned: s.pinned, since: now })
+    }
+}
 
 pub fn Client.suspend(mut c: Client, now: u64) -> bool needs { Radio } {
     disconnect(mut c)
@@ -148,6 +168,7 @@ pub fn Client.command(mut c: Client, text: str, now_ms: u64) -> vana.console.Rep
         return .{ status: "ERROR", data: "invalid sensor selection" }
     }
     if c.active() { return c.status("BUSY") }
+    c.resume = false
     c.session = .Some(.{ profile, target, since: now_ms })
     c.status("OK")
 }

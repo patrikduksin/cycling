@@ -75,6 +75,6 @@ if $companion || [[ -n $radio ]]; then
     fi
     if [[ -n $radio ]]; then
         BLOOD_C606_FIT="$radio" BLOOD_C606_CARD="$card" BLOOD_C606_ACTIVITY="$activity" \
-            "${sync_test[@]}" sync_tests::blood::sync_c606 -- --exact --ignored
+            "${sync_test[@]}" sync_tests::blood::sync_c606 -- --exact --ignored --show-output
     fi
 fi

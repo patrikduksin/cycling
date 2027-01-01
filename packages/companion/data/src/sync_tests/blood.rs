@@ -94,7 +94,17 @@ impl Drop for Peer {
 
 fn sync(mut peer: Peer, expected: Option<&[u8]>, card: bool) {
     let revision = if peer.radio {
-        serde_json::from_value(peer.reply()["revision"].clone()).unwrap()
+        let link = peer.reply();
+        let att = link["att_mtu"].as_u64().expect("negotiated ATT MTU");
+        let rx = link["rx_mtu"].as_u64().expect("L2CAP receive MTU");
+        println!("ATT MTU {att} bytes, L2CAP receive MTU {rx} bytes");
+        assert!(att >= 23 && rx >= 23);
+        for (name, observed) in [("BLOOD_C606_EXPECT_ATT", att), ("BLOOD_C606_MTU", rx)] {
+            if let Ok(expected) = std::env::var(name) {
+                assert_eq!(observed, expected.parse::<u64>().unwrap(), "{name}");
+            }
+        }
+        serde_json::from_value(link["revision"].clone()).unwrap()
     } else {
         1
     };

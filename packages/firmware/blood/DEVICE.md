@@ -139,8 +139,16 @@ packages/firmware/blood/check --c606-card=.local/bulk/ride-3.fit --activity=b7-3
 Replace the example ride number and starting slot with `ride_id` and
 `start_slot` from the exported ride JSON. Omit `--activity` for the latest
 closed ride. For a finished RAM ride use `internal/rides/` in both export
-commands and `--c606=FILE.fit` in the check. Set `BLOOD_C606_MTU=23` to
-exercise small L2CAP receive packets. This does not set the ATT MTU.
+commands and `--c606=FILE.fit` in the check.
+
+The check prints the ATT MTU from the BlueZ notification subscription
+and the L2CAP receive MTU from the socket. Set `BLOOD_C606_MTU=23` to
+request and check a 23-byte receive MTU. To exercise the minimum ATT MTU
+too, add `CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=23` to
+[`c606/sdkconfig.defaults`](c606/sdkconfig.defaults) in a disposable
+checkout. Build and flash that image using the same procedure. Set
+`BLOOD_C606_EXPECT_ATT=23` on the live check to fail if the negotiated
+ATT MTU differs. This assertion leaves the connection settings alone.
 
 The check invokes `cargo dev ble-http --usb-pair --companion`. It uses USB
 to select one ride and approve numeric comparison for the temporary peer.

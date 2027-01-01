@@ -109,6 +109,7 @@ pub(super) async fn run(device: &bluer::Device, peer: Peer, http: Http) -> Resul
     }
     let ack = get("ack")?;
     let opened = usb_pair::channel(peer, http.mtu).await?;
+    let rx_mtu = opened.recv_mtu().map_err(|_| "missing L2CAP receive MTU")?;
     let piece = http.piece.min(PHONE_FRAME).min(usize::from(http.mtu));
     let mut channel = Channel::new(opened, http.reply);
     let revision = u32::from_le_bytes(bytes);
@@ -130,7 +131,7 @@ pub(super) async fn run(device: &bluer::Device, peer: Peer, http: Http) -> Resul
             }
         })
         .map_err(|_| "could not start companion pipe")?;
-    let mut reply = json!({"revision": revision});
+    let mut reply = json!({"revision": revision, "att_mtu": subscription.mtu(), "rx_mtu": rx_mtu});
     loop {
         to_pipe
             .send(reply)

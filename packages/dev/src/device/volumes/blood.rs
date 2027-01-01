@@ -75,6 +75,20 @@ fn volume_transfer() -> Result<()> {
 }
 
 fn exercise(mut link: Blood, dir: &Path) -> Result<()> {
+    let (root, _) = transfer::with(&mut link, inspect)?;
+    assert_eq!(root["layout"], "volumes");
+    assert_eq!(
+        root["volumes"],
+        json!([
+            {"name": "RIDES", "start": 2, "sectors": 98},
+            {"name": "FILES", "start": 100, "sectors": 98},
+            {"name": "TERRAIN", "start": 198, "sectors": 520}
+        ])
+    );
+    assert_eq!(root["files"]["files"], 1);
+    assert_eq!(root["terrain"]["state"], "empty");
+    assert_eq!(root["store"]["state"], "uninitialized");
+
     let path = dir.join("pack");
     let mut pack: Vec<_> = (0..(VERIFY_SECTORS + 1) * SECTOR + 1)
         .map(|i| (i % 251) as u8)
@@ -102,6 +116,7 @@ fn exercise(mut link: Blood, dir: &Path) -> Result<()> {
     assert_eq!(ready["generation"], 2);
     let (verified, _) = transfer::with(&mut link, |s| terrain_verify(s, &path, &digest))?;
     assert_eq!(verified, ready);
+    assert_eq!(transfer::with(&mut link, inspect)?.0["terrain"], ready);
 
     *pack.last_mut().unwrap() ^= 1;
     fs::write(&path, &pack).unwrap();

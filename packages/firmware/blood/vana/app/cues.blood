@@ -8,26 +8,85 @@ priv const HIGH: u8 = 10
 priv enum Cue {
     Start, Lap, Pause, Resume, Saved, Countdown, Step, LowBattery,
     Fuel, Band, StillPaused, Radar(vana.radar.Beep), RadarClear,
-    OffCourse, OnCourse, TurnSoon(u64), TurnNow(u64), Arrived,
+    Nav(NavCue),
+}
+
+@derive(Copy, Eq, Hash)
+priv enum NavCue { OffCourse, OnCourse, TurnNow, TurnSoon, Arrived }
+
+priv const NAV_URGENCY: [NavCue; 5] = [.OffCourse, .OnCourse, .TurnNow, .TurnSoon, .Arrived]
+
+priv fn nav_slot(nav: NavCue) -> u64 {
+    match nav {
+        .OffCourse => 0, .OnCourse => 1, .TurnNow => 2, .TurnSoon => 3, .Arrived => 4,
+    }
+}
+
+priv fn nav_from_event(event: vana.course.NavEvent) -> NavCue {
+    match event {
+        .OffCourse | .StillOff => .OffCourse,
+        .Following | .OnCourse => .OnCourse,
+        .TurnNow => .TurnNow,
+        .TurnSoon => .TurnSoon,
+        .Arrived => .Arrived,
+    }
+}
+
+priv fn nav_to_event(nav: NavCue) -> vana.course.NavEvent {
+    match nav {
+        .OffCourse => .OffCourse,
+        .OnCourse => .OnCourse,
+        .TurnNow => .TurnNow,
+        .TurnSoon => .TurnSoon,
+        .Arrived => .Arrived,
+    }
 }
 
 priv fn Cue.play(cue: Cue, mut sound: vana.sound.Player, now: u64) {
     let _ = match cue {
-        .Start | .Arrived => sound.start([MIDDLE, HIGH], now, true),
+        .Start | .Nav(.Arrived) => sound.start([MIDDLE, HIGH], now, true),
         .Radar(.Appeared) => sound.start([22], now, true),
         .Lap | .Radar(.Close) => sound.start([MIDDLE], now, true),
         .Pause => sound.start([HIGH, MIDDLE], now, true),
-        .Resume | .TurnNow(_) | .Radar(.Passing) => sound.start([HIGH], now, true),
+        .Resume | .Nav(.TurnNow) | .Radar(.Passing) => sound.start([HIGH], now, true),
         .Saved => sound.start([LOW, MIDDLE, HIGH], now, true),
         .Countdown | .Radar(.Near) => sound.start([LOW], now, true),
         .Step | .Band => sound.start([HIGH, HIGH], now, true),
         .Fuel => sound.start([MIDDLE, MIDDLE], now, true),
         .StillPaused => sound.start([MIDDLE, MIDDLE, HIGH], now, true),
         .LowBattery => sound.start([LOW, LOW], now, true),
-        .OffCourse => sound.start([HIGH, LOW], now, true),
-        .OnCourse | .RadarClear => sound.start([LOW, HIGH], now, true),
-        .TurnSoon(_) => sound.start([LOW, MIDDLE], now, true),
+        .Nav(.OffCourse) => sound.start([HIGH, LOW], now, true),
+        .Nav(.OnCourse) | .RadarClear => sound.start([LOW, HIGH], now, true),
+        .Nav(.TurnSoon) => sound.start([LOW, MIDDLE], now, true),
     }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct NavQueue {
+    priv waiting: [bool; 5] = [false; 5],
+}
+
+priv fn NavQueue.add(mut q: NavQueue, nav: NavCue) {
+    q.waiting[nav_slot(nav)] = true
+}
+
+priv fn NavQueue.clear(mut q: NavQueue) {
+    q.waiting = [false; 5]
+}
+
+priv fn NavQueue.any(q: NavQueue) -> bool {
+    for w in q.waiting { if w { return true } }
+    false
+}
+
+priv fn NavQueue.take(mut q: NavQueue, still_due: (vana.course.NavEvent) -> bool) -> Option<NavCue> {
+    for nav in NAV_URGENCY {
+        let slot = nav_slot(nav)
+        if !q.waiting[slot] { continue }
+        q.waiting[slot] = false
+        if still_due(nav_to_event(nav)) { return .Some(nav) }
+    }
+    .None
 }
 
 @derive(Copy)
@@ -67,7 +126,7 @@ priv fn Moment.change(after: Moment, before: Moment) -> Option<Cue> {
 
 pub struct Cues {
     priv before: Moment = Moment {},
-    priv guide: Guide = Guide {},
+    priv nav: NavQueue = NavQueue {},
     priv traffic: vana.radar.Warning = vana.radar.Warning.new(),
     priv playing: Option<(Cue, u64)> = .None,
 }
@@ -89,14 +148,22 @@ pub fn Cues.observe(mut cues: Cues, app: App, mut sound: vana.sound.Player, now_
         change = .Some(.Radar(beep))
     }
     cues.before = after
-    cues.guide.update(app.course, ride.phase, now_ms)
-    schedule(mut cues, change, mut sound, now_ms, app.standby() == .Awake, app.sounds())
+    let riding = ride.phase != .Home && ride.phase != .Done && app.course.loaded()
+    if !riding { cues.nav.clear() }
+    let nav_event: Option<vana.course.NavEvent> = if riding { app.course.event() } else { .None }
+    schedule(mut cues, change, nav_event, { e => riding && app.course.still_due(e, now_ms) },
+             mut sound, now_ms, app.standby() == .Awake, app.sounds())
 }
 
-priv fn schedule(mut cues: Cues, change: Option<Cue>, mut sound: vana.sound.Player, now_ms: u64,
-                 awake: bool, sounds: bool) {
+priv fn schedule(mut cues: Cues, change: Option<Cue>, nav_event: Option<vana.course.NavEvent>,
+                 still_due: (vana.course.NavEvent) -> bool, mut sound: vana.sound.Player,
+                 now_ms: u64, awake: bool, sounds: bool) {
     if !sound.playing() { cues.playing = .None }
-    if !awake || !sounds { cues.guide.dismiss() }
+    if !awake || !sounds {
+        cues.nav.clear()
+    } else if nav_event is .Some(event) {
+        cues.nav.add(nav_from_event(event))
+    }
     // Only a new proximity alarm can replace an alarm waiting for the UART.
     let alarm = change is .Some(.Radar(_))
     if awake && !alarm && cues.playing is .Some((.Radar(_), _)) { return }
@@ -106,135 +173,25 @@ priv fn schedule(mut cues: Cues, change: Option<Cue>, mut sound: vana.sound.Play
         return
     }
     if change is .Some(cue) {
-        if sounds && cues.playing is .Some((cut, _)) { cues.guide.retry(cut) }
+        if sounds && cues.playing is .Some((.Nav(nav), _)) { cues.nav.add(nav) }
         cue.play(mut sound, now_ms)
         cues.playing = .Some((cue, now_ms))
         return
     }
-    if cues.playing is .Some((cue, since)) && !cues.guide.due(cue) {
+    if cues.playing is .Some((.Nav(nav), since)) && !still_due(nav_to_event(nav)) {
         let status = sound.snapshot()
         if status.pattern.is_none() || status.requested_ms < since {
             sound.clear()
             cues.playing = .None
         }
     }
-    if sound.playing() || (!cues.guide.waiting && !cues.guide.waiting_turn) { return }
+    if sound.playing() || !cues.nav.any() { return }
     let status = sound.snapshot()
-    if now_ms < status.until_ms || status.state == .Queued || status.state == .StopQueued { return }
-    if cues.guide.take() is .Some(cue) {
+    if now_ms < status.until_ms || status.state == .Queued || status.state == .StopQueued
+        || status.state == .Failed { return }
+    if cues.nav.take(still_due) is .Some(nav) {
+        let cue = Cue.Nav(nav)
         cue.play(mut sound, now_ms)
         cues.playing = .Some((cue, now_ms))
     }
-}
-
-priv struct Guide {
-    place: Option<Cue> = .None,
-    turn: Option<Cue> = .None,
-    tracking: vana.course.Tracking = .Waiting,
-    sounded_mm: u64 = 0,
-    beeped_mm: u64 = 0,
-    reminder_ms: Option<u64> = .None,
-    waiting: bool = false,
-    waiting_turn: bool = false,
-}
-
-priv fn Guide.dismiss(mut g: Guide) {
-    g.waiting = false
-    g.waiting_turn = false
-}
-
-priv fn Guide.update(mut g: Guide, course: vana.course.Course, phase: vana.ride.Phase, now: u64) {
-    if !course.loaded() || phase == .Home || phase == .Done {
-        g = Guide {}
-        return
-    }
-    let track = course.tracking()
-    if track == .Waiting || (track == .OffCourse && phase != .Recording) {
-        g.dismiss()
-        g.tracking = .Waiting
-        g.turn = .None
-        return
-    }
-    match track {
-        .Following(mm) => {
-            if g.place != .Some(.OnCourse) {
-                g.waiting = true
-                g.place = .Some(.OnCourse)
-                g.reminder_ms = .None
-            }
-            if g.tracking == track { return }
-            g.tracking = track
-            g.approach(course.next_turn_mm(), mm)
-            return
-        },
-        .OffCourse => {
-            if g.place != .Some(.OffCourse) {
-                g.waiting = true
-                g.place = .Some(.OffCourse)
-                g.reminder_ms = .Some(now.saturating_add(15000))
-            } else if g.reminder_ms is .Some(at) && now >= at {
-                g.waiting = true
-                g.reminder_ms = .None
-            }
-        },
-        .Arrived(at) => {
-            if g.tracking != track {
-                g.place = .Some(.Arrived)
-                g.waiting = true
-            }
-            if now.saturating_sub(at) >= 10000 {
-                g.place = .None
-                g.waiting = false
-            }
-        },
-        .Waiting => {},
-    }
-    g.tracking = track
-    g.turn = .None
-    g.waiting_turn = false
-}
-
-priv fn Guide.approach(mut g: Guide, next: Option<u64>, mm: u64) {
-    let was = g.turn
-    g.turn = .None
-    if next is .Some(at) && at.saturating_sub(mm) <= 300000 {
-        let near = at.saturating_sub(mm) <= 30000
-        g.turn = if near { .Some(.TurnNow(at)) } else { .Some(.TurnSoon(at)) }
-        if g.turn == was { return }
-        g.waiting_turn = false
-        if near && at > g.beeped_mm {
-            g.waiting_turn = true
-            g.beeped_mm = at
-        } else if was.is_none() && at > g.sounded_mm {
-            g.waiting_turn = true
-        }
-        g.sounded_mm = std.num.max(g.sounded_mm, at)
-    } else { g.waiting_turn = false }
-}
-
-priv fn Guide.due(g: Guide, cue: Cue) -> bool {
-    match cue {
-        .TurnSoon(_) | .TurnNow(_) => g.turn == .Some(cue),
-        .OffCourse | .OnCourse | .Arrived => g.tracking != .Waiting && g.place == .Some(cue),
-        _ => true,
-    }
-}
-
-priv fn Guide.retry(mut g: Guide, cue: Cue) {
-    if !g.due(cue) { return }
-    match cue {
-        .TurnSoon(_) | .TurnNow(_) => g.waiting_turn = true,
-        .OffCourse | .OnCourse | .Arrived => g.waiting = true,
-        _ => {},
-    }
-}
-
-priv fn Guide.take(mut g: Guide) -> Option<Cue> {
-    if g.waiting {
-        g.waiting = false
-        return g.place
-    }
-    if !g.waiting_turn { return .None }
-    g.waiting_turn = false
-    g.turn
 }

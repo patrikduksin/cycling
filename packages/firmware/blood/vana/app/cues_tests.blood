@@ -1,0 +1,142 @@
+namespace vana.app
+
+priv fn drain(mut cues: Cues, mut player: vana.sound.Player, from_ms: u64, to_ms: u64,
+              still_due: (vana.course.NavEvent) -> bool, awake: bool = true, sounds: bool = true) -> Vec<(u64, u8)> {
+    let heard: Vec<(u64, u8)> = []
+    let now = from_ms
+    while now < to_ms {
+        schedule(mut cues, .None, .None, still_due, mut player, now, awake, sounds)
+        if player.poll(now) is .Some(cmd) {
+            let assert .Play(note) = cmd
+            player.submitted(cmd, now, true)
+            heard.push((now, note.id))
+        }
+        now += 50
+    }
+    heard
+}
+
+priv fn step_sound(mut player: vana.sound.Player, now: u64) -> Option<u8> {
+    let cmd = player.poll(now)?
+    let assert .Play(note) = cmd
+    player.submitted(cmd, now, true)
+    .Some(note.id)
+}
+
+test "navigation cues waiting together play in Rust urgency order and collapse aliases" {
+    let cues = Cues.new()
+    let player = vana.sound.Player.new()
+    schedule(mut cues, .Some(.Radar(.Appeared)), .Some(.Arrived), { _ => true }, mut player, 0, true, true)
+    schedule(mut cues, .None, .Some(.TurnSoon), { _ => true }, mut player, 0, true, true)
+    schedule(mut cues, .None, .Some(.TurnNow), { _ => true }, mut player, 0, true, true)
+    schedule(mut cues, .None, .Some(.Following), { _ => true }, mut player, 0, true, true)
+    schedule(mut cues, .None, .Some(.OnCourse), { _ => true }, mut player, 0, true, true)
+    schedule(mut cues, .None, .Some(.StillOff), { _ => true }, mut player, 0, true, true)
+    schedule(mut cues, .None, .Some(.OffCourse), { _ => true }, mut player, 0, true, true)
+    let heard = drain(mut cues, mut player, 0, 7000, { _ => true })
+    let expected: [(u64, u8); 10] = [
+        (0, 22),
+        (700, 10), (1200, 21),
+        (1700, 21), (2200, 10),
+        (2700, 10),
+        (3200, 21), (3700, 0),
+        (4200, 0), (4700, 10),
+    ]
+    assert heard.len() == expected.len()
+    for i in 0..expected.len() { assert heard[i] == expected[i] }
+}
+
+test "a navigation cue under a radar alarm plays once the alarm ends, and non-alarm cues cannot replace the alarm" {
+    let cues = Cues.new()
+    let player = vana.sound.Player.new()
+    schedule(mut cues, .Some(.Radar(.Appeared)), .Some(.TurnNow), { _ => true }, mut player, 0, true, true)
+    schedule(mut cues, .Some(.Lap), .None, { _ => true }, mut player, 0, true, true)
+    schedule(mut cues, .Some(.Radar(.Passing)), .None, { _ => true }, mut player, 0, true, true)
+    let heard = drain(mut cues, mut player, 0, 2000, { _ => true })
+    assert heard.len() == 2 && heard[0] == (0, 10) && heard[1] == (500, 10)
+}
+
+test "a radar clear or lap raised with a navigation cue plays first, then the navigation cue" {
+    let cues = Cues.new()
+    let player = vana.sound.Player.new()
+    schedule(mut cues, .Some(.RadarClear), .Some(.OffCourse), { _ => true }, mut player, 0, true, true)
+    let heard = drain(mut cues, mut player, 0, 3000, { _ => true })
+    assert heard.len() == 4
+        && heard[0] == (0, 21) && heard[1] == (500, 10)
+        && heard[2] == (1000, 10) && heard[3] == (1500, 21)
+
+    let arrival = Cues.new()
+    let buzzer = vana.sound.Player.new()
+    schedule(mut arrival, .Some(.Lap), .Some(.Arrived), { _ => true }, mut buzzer, 0, true, true)
+    let notes = drain(mut arrival, mut buzzer, 0, 2500, { _ => true })
+    assert notes.len() == 3 && notes[0] == (0, 0) && notes[1] == (500, 0) && notes[2] == (1000, 10)
+}
+
+test "a navigation cue cut off mid-run by radar or lap resumes in full if still due, or drops if stale" {
+    let cues = Cues.new()
+    let player = vana.sound.Player.new()
+    schedule(mut cues, .None, .Some(.OffCourse), { _ => true }, mut player, 0, true, true)
+    assert step_sound(mut player, 0) == .Some(10)
+    schedule(mut cues, .Some(.Radar(.Passing)), .None, { _ => true }, mut player, 250, true, true)
+    assert step_sound(mut player, 250).is_none()
+    let heard = drain(mut cues, mut player, 500, 3000, { _ => true })
+    assert heard.len() == 3 && heard[0] == (500, 10) && heard[1] == (1000, 10) && heard[2] == (1500, 21)
+
+    let stale = Cues.new()
+    let buzzer = vana.sound.Player.new()
+    schedule(mut stale, .None, .Some(.OffCourse), { _ => true }, mut buzzer, 0, true, true)
+    assert step_sound(mut buzzer, 0) == .Some(10)
+    schedule(mut stale, .Some(.Lap), .None, { _ => true }, mut buzzer, 250, true, true)
+    let after = drain(mut stale, mut buzzer, 500, 2500, { _ => false })
+    assert after.len() == 1 && after[0] == (500, 0)
+}
+
+test "stale queued navigation cues are skipped in favor of lower-urgency still-due cues" {
+    let cues = Cues.new()
+    let player = vana.sound.Player.new()
+    schedule(mut cues, .Some(.Lap), .Some(.OffCourse), { _ => true }, mut player, 0, true, true)
+    schedule(mut cues, .None, .Some(.TurnNow), { _ => true }, mut player, 0, true, true)
+    schedule(mut cues, .None, .Some(.TurnSoon), { _ => true }, mut player, 0, true, true)
+    assert step_sound(mut player, 0) == .Some(0)
+    let heard = drain(mut cues, mut player, 500, 2000, { e => e == .TurnSoon })
+    assert heard.len() == 2 && heard[0] == (500, 21) && heard[1] == (1000, 0)
+}
+
+test "an unheard started navigation cue cancels when no longer due, while a heard cue finishes" {
+    let unheard = Cues.new()
+    let p1 = vana.sound.Player.new()
+    schedule(mut unheard, .None, .Some(.TurnNow), { _ => true }, mut p1, 0, true, true)
+    schedule(mut unheard, .None, .None, { _ => false }, mut p1, 100, true, true)
+    assert step_sound(mut p1, 100).is_none()
+
+    let yield_q = Cues.new()
+    let p2 = vana.sound.Player.new()
+    schedule(mut yield_q, .None, .Some(.TurnSoon), { _ => true }, mut p2, 0, true, true)
+    schedule(mut yield_q, .None, .Some(.TurnNow), { e => e == .TurnNow }, mut p2, 100, true, true)
+    assert step_sound(mut p2, 100) == .Some(10)
+    assert step_sound(mut p2, 600).is_none()
+
+    let heard_q = Cues.new()
+    let p3 = vana.sound.Player.new()
+    schedule(mut heard_q, .None, .Some(.TurnSoon), { _ => true }, mut p3, 0, true, true)
+    assert step_sound(mut p3, 0) == .Some(21)
+    schedule(mut heard_q, .None, .None, { _ => false }, mut p3, 500, true, true)
+    assert step_sound(mut p3, 500) == .Some(0)
+}
+
+test "muting or sleeping clears waiting navigation cues without replaying after unmuting, while alarms survive muting" {
+    let cues = Cues.new()
+    let player = vana.sound.Player.new()
+    schedule(mut cues, .Some(.Radar(.Appeared)), .Some(.OffCourse), { _ => true }, mut player, 0, true, true)
+    schedule(mut cues, .None, .Some(.TurnNow), { _ => true }, mut player, 100, true, false)
+    assert step_sound(mut player, 100) == .Some(22)
+    let after = drain(mut cues, mut player, 800, 2000, { _ => true })
+    assert after.is_empty()
+
+    let asleep = Cues.new()
+    let p2 = vana.sound.Player.new()
+    schedule(mut asleep, .Some(.Radar(.Appeared)), .Some(.Arrived), { _ => true }, mut p2, 0, true, true)
+    schedule(mut asleep, .None, .None, { _ => true }, mut p2, 100, false, true)
+    let woken = drain(mut asleep, mut p2, 200, 2000, { _ => true })
+    assert woken.is_empty()
+}

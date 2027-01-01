@@ -125,6 +125,7 @@ priv fn Rider.fix(mut r: Rider, now: u64, point: str) {
 }
 
 priv const DOGLEG: str = "0000.054,N,00000.000,E"
+priv const REJOIN: str = "0000.060,N,00000.000,E"
 priv const CORNER: str = "0000.100,N,00000.000,E"
 priv const PAST: str = "0000.108,N,00000.020,E"
 priv const FINISH: str = "0000.216,N,00000.162,E"
@@ -136,7 +137,9 @@ priv fn muted_course_start() -> Rider needs { vana.app.Storage } fails { vana.ap
     let _ = r.pass(0, .Course(true))?
     r.fix(0, DOGLEG)
     assert r.pass(0, .Button(.Act))?.is_none()
-    let _ = r.app.input(0, .Sounds(true))
+    r.fix(100, REJOIN)
+    assert r.pass(100)?.is_none()
+    let _ = r.app.input(100, .Sounds(true))
     r
 }
 
@@ -149,7 +152,7 @@ test "start wins over joining, a lap interrupts the join and the approaching tur
         assert r.pass(500)? == .Some(10)
         assert r.pass(1000)? == .Some(21)
         assert r.pass(1500, .Button(.Back))? == .Some(0)
-        r.fix(2000, DOGLEG)
+        r.fix(2000, REJOIN)
         assert r.pass(2000)? == .Some(21)
         assert r.pass(2500)? == .Some(10)
         assert r.pass(3000)? == .Some(21)
@@ -193,7 +196,7 @@ test "off course sounds once, reminds once after 15 seconds and chimes on rejoin
             assert r.pass(at)? == (if warn { .Some(10) } else { .None })
             assert r.pass(at + 500)? == (if warn { .Some(21) } else { .None })
         }
-        r.fix(38000, DOGLEG)
+        r.fix(38000, REJOIN)
         assert r.pass(38000)? == .Some(21)
         assert r.pass(38500)? == .Some(10)
         assert r.pass(39000)?.is_none()
@@ -254,5 +257,28 @@ test "pausing at the finish plays the pause then the complete arrival chime" {
         assert r.pass(2000)? == .Some(0)
         assert r.pass(2500)? == .Some(10)
         assert r.pass(3000)?.is_none()
+    }
+}
+
+test "a queued off-course warning drops when the ride pauses and reminds after resume" {
+    provide { vana.app.Ram(64), vana.app.Storage.Ram } {
+        let r = muted_course_start()?
+        for t in 1u64..=5 {
+            r.fix(t * 1000, OFF_ROUTE)
+            assert r.pass(t * 1000)?.is_none()
+        }
+        r.fix(6000, OFF_ROUTE)
+        assert r.pass(6000, .Button(.Back))? == .Some(0)
+        assert r.pass(6200, .Button(.Act))?.is_none()
+        assert r.pass(6500)? == .Some(10)
+        r.fix(7000, OFF_ROUTE)
+        assert r.pass(7000)? == .Some(0)
+        assert r.pass(7500)?.is_none()
+        assert r.pass(10000, .Button(.Act))? == .Some(10)
+        assert r.pass(10500)?.is_none()
+        r.fix(21000, OFF_ROUTE)
+        assert r.pass(21000)? == .Some(10)
+        assert r.pass(21500)? == .Some(21)
+        assert r.pass(22000)?.is_none()
     }
 }

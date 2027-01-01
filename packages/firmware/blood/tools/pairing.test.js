@@ -2,6 +2,7 @@ import { expect } from 'bun:test'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { crc32 } from 'node:zlib'
 import { fromStdin, replay, snapshots, test } from './simulator.js'
 
 const flags = ['--ride', '--card', '@demo']
@@ -295,6 +296,78 @@ test('forgetting a phone needs a fresh second choice and keeps the ride library'
   expect(states(rows)).toEqual(['Known', 'Forget', 'Forget', 'Known', 'Forget', 'Forgotten', null])
   expect(rows.every(row => row.rides === 2 && row.phase === 'home')).toBe(true)
   expect(rows[5].save).toBe('Saved')
+})
+
+test('a saved phone can be forgotten locally without a usable bond or ride library', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vana-forget-'))
+  try {
+    const saved = join(dir, 'paired.bin')
+    const legacy = join(dir, 'legacy.bin')
+    const cleared = join(dir, 'cleared.bin')
+    const intent = join(dir, 'intent.bin')
+    const broken = join(dir, 'broken.img')
+    snapshots(serving, ...flags, '--save-settings', saved)
+    const page = await readFile(saved)
+    // Keep the settings envelope valid with an older bond security level.
+    page[24 + 200] = 1
+    page.writeUInt32LE(crc32(page.subarray(24, 322), crc32(page.subarray(8, 16))), 16)
+    await Bun.write(legacy, page)
+    await Bun.write(intent, Buffer.alloc(8192))
+    await Bun.write(broken, Buffer.alloc(1024))
+
+    for (const args of [
+      [...flags, '--settings', legacy],
+      ['--ride', '--card', '@empty', '--settings', saved],
+      ['--ride', '--card', broken, '--settings', saved],
+    ]) {
+      const rows = snapshots(open + `180 SHOW
+200 DOWN 170 270
+225 UP
+240 SHOW
+250 ACT
+275 SHOW
+300 BACK
+350 SHOW
+400 ACT
+1500 ACT
+1550 SHOW
+`, ...args, '--save-settings', cleared)
+      expect(states(rows)).toEqual(['Offline', 'Forget', 'Forget', 'Offline', 'Forgotten'])
+      expect(text(rows[0])).toContain('Forget')
+      expect(text(rows[0])).not.toContain('REBOOT NEEDED')
+      expect(rows.slice(0, 4).every(row => row.save === null)).toBe(true)
+      expect(rows[4].save).toBe('Saved')
+      expect(snapshots(open, ...flags, '--settings', cleared)[0].phone).toBe('Waiting')
+      const radio = fromStdin(open + '200 AIR PHONE DROP\n', ...args)
+      expect(radio.exitCode).not.toBe(0)
+      expect(radio.stderr.toString()).toContain('invalid phone event')
+      const [locked] = snapshots(open + '200 ACT\n250 SHOW\n', ...args, '--intent', intent)
+      expect(locked).toMatchObject({ phone: 'ReadOnly', save: null })
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a last-moment match still needs proof and a durable write after the pairing deadline', () => {
+  const matched = open + '59000 AIR PHONE 000042\n60124 ACT\n60125 TICK\n60125 SHOW\n'
+  const [pending, connected, rebooted] = snapshots(matched + `60150 AIR PHONE OPEN
+60175 SHOW
+60200 BOOT
+60300 DOWN 120 4
+60330 DOWN 120 70
+60345 UP
+60400 DOWN 85 206
+60425 UP
+60500 SHOW
+`, ...flags)
+  expect(pending).toMatchObject({ phone: 'Approved', save: null })
+  expect(connected).toMatchObject({ phone: 'Serving', save: 'Saved' })
+  expect(rebooted.phone).toBe('Known')
+  const [, lost] = snapshots(matched + '60150 AIR PHONE DROP\n60175 SHOW\n', ...flags)
+  expect(lost).toMatchObject({ phone: 'Failed', save: null, settings_source: 'Empty' })
+  const [, cut] = snapshots(matched + '60140 FAIL SETTINGS COMMIT\n60150 AIR PHONE OPEN\n60175 SHOW\n', ...flags)
+  expect(cut).toMatchObject({ phone: 'Failed', save: 'Uncertain' })
 })
 
 test('an uncertain first bond never grants application access in that session', () => {

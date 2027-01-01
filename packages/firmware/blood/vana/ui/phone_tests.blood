@@ -76,7 +76,7 @@ priv fn assert_hits_in_bounds(view: PhoneView, hits: [TextHit]) {
                 let in_left = hit.x >= PHONE_CANCEL_LEFT + 4 && hit.x + w <= PHONE_CANCEL_RIGHT - 4
                 let in_right = hit.x >= PHONE_MATCH_LEFT + 4 && hit.x + w <= PHONE_MATCH_RIGHT - 4
                 assert in_left || in_right
-                if (shown is .Known | .Forget) && hit.x >= PHONE_MATCH_LEFT {
+                if (shown is .Known | .Offline | .Forget) && hit.x >= PHONE_MATCH_LEFT {
                     assert_centered(hit.x, w, PHONE_MATCH_LEFT, PHONE_MATCH_RIGHT - PHONE_MATCH_LEFT)
                 }
             } else {
@@ -107,11 +107,12 @@ priv fn assert_hits_in_bounds(view: PhoneView, hits: [TextHit]) {
     }
 }
 
-priv fn all_phone_views() -> [PhoneView; 15] {
+priv fn all_phone_views() -> [PhoneView; 16] {
     [
         .Waiting,
         .Temporary,
         .Known,
+        .Offline,
         .Forget,
         .Forgotten,
         .ReadOnly,
@@ -166,10 +167,11 @@ priv fn paint_phone_bands_zero_alloc(view: PhoneView, light: bool, mut band: [u1
 }
 
 test "phone tiling matches full-frame paint bit-for-bit across band heights and bounds" {
-    let views: [PhoneView; 8] = [
+    let views: [PhoneView; 9] = [
         .Waiting,
         .Temporary,
         .Known,
+        .Offline,
         .Forget,
         .Forgotten,
         .ReadOnly,
@@ -252,7 +254,7 @@ test "compare zero-pads six digits and no other state shows pairing digits" {
         assert !has_text(hv, "Match")
     }
 
-    for view in [PhoneView.Known, .Forget] {
+    for view in [PhoneView.Known, .Offline, .Forget] {
         let (_, hits) = capture_phone(view, false, 8)
         let hv = hits.view_of()
         assert_hits_in_bounds(view, hv)
@@ -440,8 +442,8 @@ test "day and night themes render distinct palettes with zero heap allocations" 
     paint_phone_bands_zero_alloc(.Compare(1000000), true, mut band[..])
 }
 
-test "phone_at exposes right actions only on compare, known and forget" {
-    let two_action: [PhoneView; 3] = [.Compare(42), .Known, .Forget]
+test "phone_at exposes right actions only for comparison and phone removal" {
+    let two_action: [PhoneView; 4] = [.Compare(42), .Known, .Offline, .Forget]
     for view in two_action {
         assert phone_at(view, 10, 250) == .Some(false)
         assert phone_at(view, 62, 272) == .Some(false)

@@ -116,7 +116,11 @@ pub fn Sync.start(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32,
 }
 
 priv fn Sync.expired(s: Sync, now: u64) -> bool {
-    let deadline = if s.stage == .Approved || s.stage == .Serving { s.close_at } else { s.pair_by }
+    let deadline = match s.stage {
+        .Approved | .Serving => s.close_at,
+        .Proving if s.association is .Enroll => s.close_at,
+        _ => s.pair_by,
+    }
     s.active() && now >= deadline
 }
 

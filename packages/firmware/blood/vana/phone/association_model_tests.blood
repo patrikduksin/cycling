@@ -3,6 +3,45 @@ namespace vana.phone
 @derive(Copy, Eq, Hash)
 priv enum OfferMode { Temporary, Enroll, Saved }
 
+priv fn test_bond() -> vana.preferences.Bond {
+    let bytes: [u8; 41] = [0; 41]
+    bytes[1] = 42
+    bytes[24] = 1
+    bytes[40] = 2
+    let assert .Some(bond) = vana.preferences.Bond.decode(bytes)
+    bond
+}
+
+test "only a timely enrollment match may finish proof beyond the pairing deadline" {
+    let bond = test_bond()
+    for (mode, choice, proof, accepted) in [
+        (OfferMode.Saved, 0u64, 60000u64, true),
+        (.Saved, 0, 60001, false),
+        (.Enroll, 60001, 60001, false),
+        (.Enroll, 60000, 60001, true),
+        (.Enroll, 60000, 240000, true),
+        (.Enroll, 60000, 240001, false),
+    ] {
+        provide { Journal, Link(100), Adapter(.Idle, ""), NoPlans } {
+            let s = Sync.new()
+            let association: Association = if mode == .Saved { .Saved(bond.clone()) } else { .Enroll }
+            assert s.start(1, 15, 123, 7, .Latest(.Internal), true, move association) == .Started
+            let _ = s.poll(2, .{ used: 15 }, .{ name: "VANA", fit_id: 606 })
+            if mode == .Enroll { s.choose(choice, .Match(.Compare(1234)), true) }
+            assert !s.remembered()
+            Listener.report(if mode == .Saved { .Resumed } else { .New(bond.clone()) })
+            let writes = 0u32
+            s.establish(proof) { record =>
+                writes += 1
+                record == bond
+            }
+            assert s.remembered() == accepted
+            assert writes == (if accepted && mode == .Enroll { 1 } else { 0 })
+            assert s.screen(proof) == (if accepted { .Approved } else { .Expired })
+        }
+    }
+}
+
 @derive(Copy, Eq, Hash, Show)
 priv enum Report { Waiting, Failed, New, SaveFailed, Resumed }
 
@@ -60,11 +99,7 @@ impl verify.Model<Trial, AssociationAction> for AssociationModel {
 
     fn check(m: Self, t: Trial, mut broken: Vec<verify.FailureId>) {
         provide { Journal, Link(100), Adapter(.Idle, ""), NoPlans } {
-            let bytes: [u8; 41] = [0; 41]
-            bytes[1] = 42
-            bytes[24] = 1
-            bytes[40] = 2
-            let assert .Some(bond) = vana.preferences.Bond.decode(bytes)
+            let bond = test_bond()
             let association: Association = match t.mode {
                 .Temporary => .Temporary,
                 .Enroll => .Enroll,

@@ -5,6 +5,7 @@ pub enum PhoneView {
     Waiting,
     Temporary,
     Known,
+    Offline,
     Forget,
     Forgotten,
     ReadOnly,
@@ -43,14 +44,14 @@ priv fn effective_phone_view(view: PhoneView) -> PhoneView {
 
 priv fn has_two_actions(view: PhoneView) -> bool {
     match view {
-        .Compare(_) | .Known | .Forget => true
+        .Compare(_) | .Known | .Offline | .Forget => true
         _ => false
     }
 }
 
 /// Touch hit-testing for the phone pairing and sync status page.
 /// `.Some(true)` confirms a valid pairing code match, opens forget confirmation
-/// from `.Known`, or confirms forgetting on `.Forget`; `.Some(false)` cancels
+/// from `.Known` or `.Offline`, or confirms forgetting on `.Forget`. `.Some(false)` cancels
 /// or dismisses the page; `.None` ignores taps outside action targets.
 pub fn phone_at(view: PhoneView, x: u16, y: u16) -> Option<bool> {
     let px = x.to_u32()
@@ -133,7 +134,7 @@ priv fn draw_phone_badge(view: PhoneView, theme: Theme, light: bool, band: Band,
         .Waiting | .Known | .Compare(_) | .Serving => theme.info
         .Approved | .Forgotten => theme.good
         .Closed | .Empty => theme.raised
-        .Temporary | .ReadOnly | .Expired | .Unavailable | .Busy => theme.warn
+        .Temporary | .Offline | .ReadOnly | .Expired | .Unavailable | .Busy => theme.warn
         .Forget | .Failed => theme.bad
     }
     fill_disc(band, mut pixels, (4 * PHONE_BADGE_CX).to_i32(), (4 * PHONE_BADGE_CY).to_i32(), 92, disc)
@@ -146,7 +147,7 @@ priv fn draw_phone_badge(view: PhoneView, theme: Theme, light: bool, band: Band,
         .Closed => draw_stop_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, 6, theme.text)
         .Expired => draw_clock_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, tone_ink)
         .Failed => draw_alert_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, theme.on_tone)
-        .Forget | .ReadOnly | .Unavailable => draw_alert_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, tone_ink)
+        .Offline | .Forget | .ReadOnly | .Unavailable => draw_alert_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, tone_ink)
         .Empty => fill_rounded(band, mut pixels, PHONE_BADGE_CX - 8, PHONE_BADGE_CY - 2, PHONE_BADGE_CX + 8, PHONE_BADGE_CY + 2, 2, theme.text)
         .Busy => draw_busy_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, tone_ink)
     }
@@ -188,6 +189,7 @@ priv fn draw_phone_body(view: PhoneView, theme: Theme, band: Band, mut pixels: [
         .Waiting => draw_waiting_card(band, mut pixels, theme, "Phone remembered", "after matching")
         .Temporary => draw_waiting_card(band, mut pixels, theme, "One session only", "Not remembered")
         .Known => draw_status_card(band, mut pixels, theme, "REMEMBERED", theme.info, "Waiting for companion", "to reconnect")
+        .Offline => draw_status_card(band, mut pixels, theme, "SYNC UNAVAILABLE", theme.warn, "Back keeps pairing", "Forget removes it")
         .Forget => draw_status_card(band, mut pixels, theme, "REMOVE PAIRING", theme.bad, "Needs new pairing", "Saved rides stay")
         .Forgotten => draw_status_card(band, mut pixels, theme, "FORGOTTEN", theme.good, "Pairing removed", "Saved rides kept")
         .ReadOnly => draw_status_card(band, mut pixels, theme, "READ ONLY", theme.warn, "Phone settings", "cannot be saved")
@@ -221,7 +223,7 @@ priv fn draw_phone_footer(view: PhoneView, theme: Theme, light: bool, band: Band
         draw_text_raw(band, mut pixels, .Tag, PHONE_MATCH_LEFT, PHONE_KEY_Y, PHONE_MATCH_RIGHT - PHONE_MATCH_LEFT, .Center, theme.sub, "ACT")
         return
     }
-    if view is .Known {
+    if view is .Known | .Offline {
         let left_w = PHONE_CANCEL_RIGHT - PHONE_CANCEL_LEFT
         let back_w = measure_str(.Label, "Back")
         let left_cx = PHONE_CANCEL_LEFT + (left_w - back_w - 14) / 2 + 3
@@ -280,6 +282,7 @@ pub fn paint_phone(view: PhoneView, light: bool, y: u32, mut pixels: [u16]) need
         .Waiting => "Pair phone"
         .Temporary => "One-time pair"
         .Known => "Paired phone"
+        .Offline => "Saved pairing"
         .Forget => "Forget phone?"
         .Forgotten => "Phone forgotten"
         .ReadOnly => "Read-only"

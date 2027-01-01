@@ -5,26 +5,66 @@ const sentence = '$GNRMC,120000.00,V,,,,,,,010127,,,N*65'
 const uart = text => 'GPS UART ' + Buffer.from(text).toString('hex')
 const live = uart(sentence + '\r\n')
 
-test('only a dark ride image suspends live GNSS, and wake reopens even after an uncertain close', () => {
-  for (const fail of [false, true]) {
-    const trace = `0 POWER SLEEP
-19500 ${live}
-19990 SHOW
-${fail ? '19990 FAIL GNSS' : ''}
-20020 SHOW
-60000 SHOW
-60010 POWER WAKE
-60020 SHOW
-60030 ${live}
-60040 SHOW`
-    const [lit, dark, quiet, awake, ready] = snapshots(trace, '--ride')
-    expect(lit).toMatchObject({ standby: 'Sheet', gnss: { state: 'Receiving' } })
-    expect(dark).toMatchObject({ standby: 'Black', gnss: { state: fail ? 'CloseUncertain' : 'PauseSubmitted' } })
-    expect(quiet.gnss).toEqual({ state: fail ? 'CloseUncertain' : 'SilenceObserved', at_ms: 20010, resume_at_ms: null })
-    expect(awake).toMatchObject({ standby: 'Awake', gnss: { state: 'ResumeSubmitted' } })
-    expect(ready.gnss).toMatchObject({ state: 'Receiving', at_ms: 60030 })
-    if (!fail) expect(snapshots(trace).every(row => row.gnss.state === 'Receiving')).toBe(true)
+const streams = 'RX a50c6ff10410f10100000000960049f6a50c6ff10410f102000000009600cb2ea50c6ff10410f1032efb159c9a007f1f'
+
+test('timer sleep stops GNSS for ten seconds and waits for every fresh sensor stream', () => {
+  const [closing, asleep, dark, opening, waiting, ready, recording] = snapshots(`100 ${streams}
+3040 BATTERY 80
+3060 ${live}
+3150 POWER SLEEP
+3200 SHOW
+4710 SHOW
+14570 SHOW
+15000 SHOW
+15010 ${live}
+15080 SHOW
+15090 ACT
+15100 ${streams}
+15140 SHOW
+15400 ACT
+15410 SHOW`, '--ride')
+  expect(closing).toMatchObject({ power_reply: 'ACCEPTED', transition: { operation: 'Sleep', state: 'Quiescing' } })
+  expect(closing.gnss.state).toBe('PauseSubmitted')
+  for (const row of [asleep, dark]) {
+    expect(row).toMatchObject({ backlight: 0, standby: 'Black', transition: { state: 'Sleeping', ready: false },
+      gnss: { state: 'SilenceObserved' } })
   }
+  expect(opening).toMatchObject({ standby: 'Awake', transition: { state: 'Recovering' },
+    gnss: { state: 'ResumeSubmitted' }, battery: { percent: null } })
+  expect(waiting).toMatchObject({ transition: { ready: false }, gnss: { state: 'Receiving' } })
+  expect(ready).toMatchObject({ phase: 'home', slots: 0, transition: { ready: true, state: 'Completed' } })
+  expect(recording.phase).toBe('recording')
+})
+
+test('timer sleep with an uncertain GNSS close reopens the stream without sleeping or shutting down', () => {
+  const [opening, recovered] = snapshots(`100 ${streams}
+3080 ${live}
+3090 FAIL GNSS
+3100 POWER SLEEP
+3150 SHOW
+3180 ${live}
+3220 SHOW`, '--ride')
+  expect(opening).toMatchObject({ transition: { operation: 'Sleep', state: 'Recovering', ready: false, failure: 'Gnss' },
+    gnss: { state: 'ResumeSubmitted' } })
+  expect(recovered).toMatchObject({ transition: { sequence: 1, state: 'Failed', ready: true, failure: 'Gnss' },
+    gnss: { state: 'Receiving' } })
+})
+
+test('a delayed shutdown closes admission immediately but prepares only at the deadline', () => {
+  const [invalid, pending, started, sent, later] = snapshots(`100 ${streams}
+3040 POWER SHUTDOWN AFTER 30001
+3040 SHOW
+3100 POWER SHUTDOWN AFTER 1200
+3210 ACT
+4290 SHOW
+4300 SHOW
+5970 SHOW
+11000 SHOW`, '--ride')
+  expect(invalid).toMatchObject({ power_reply: 'INVALID', transition: { ready: true } })
+  expect(pending).toMatchObject({ phase: 'home', slots: 0, transition: { state: 'Requested', prepare_at_ms: 4300 } })
+  expect(started.transition.state).toBe('Quiescing')
+  expect(sent.transition).toMatchObject({ state: 'Submitted', sequence: 1 })
+  expect(later.transition).toMatchObject({ state: 'Uncertain', sequence: 1, ready: false })
 })
 
 test('the pause deadline survives silence and Wi-Fi work, and the open breaks UART framing', async () => {
@@ -91,7 +131,7 @@ test('an uncertain close still restores on time and an uncertain open needs a ne
 })
 
 test('pause requires Home, a recent live sentence, an idle stream and a bounded duration', () => {
-  for (const prefix of ['', `0 NMEA ${sentence}`, `0 ${live}\n10 ACT`, `0 ${live}\n10 POWER SLEEP`,
+  for (const prefix of ['', `0 NMEA ${sentence}`, `0 ${live}\n10 ACT`, `0 ${live}\n10 ACT\n20 ACT`,
     `0 ${live}\n10 GNSS PAUSE 2000`, `0 ${live}\n10 NMEA ${sentence}`]) {
     const result = fromStdin(`${prefix}\n100 GNSS PAUSE 2000`)
     expect(result.exitCode).not.toBe(0)

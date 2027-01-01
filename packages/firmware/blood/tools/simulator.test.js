@@ -171,12 +171,12 @@ test('a live ANT+ meter keeps recording through independent Wi-Fi and Bluetooth 
 })
 
 test('standby consumes wake input and sound uses the companion clock', async () => {
-  const standby = await replay('standby')
+  const standby = await replay('standby', '--ride')
   expect(standby.filter(r => r.standby === 'Black').map(r => [r.at_ms, r.backlight])).toEqual([
-    [21100, 0], [21120, 0],
+    [23110, 0], [23130, 0],
   ])
-  expect(standby.slice(-5).map(r => [r.standby, r.phase])).toEqual([
-    ['Awake', 'home'], ['Awake', 'home'], ['Awake', 'home'], ['Awake', 'home'], ['Awake', 'recording'],
+  expect(standby.slice(-3).map(r => [r.standby, r.phase])).toEqual([
+    ['Awake', 'home'], ['Awake', 'home'], ['Awake', 'recording'],
   ])
   const sounds = await replay('sounds')
   expect(sounds.map(r => r.sound.pattern)).toEqual([0, 10, 0, 10, 0, 0, 10, 0, 21, 0, 10])

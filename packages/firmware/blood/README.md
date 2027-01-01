@@ -141,13 +141,14 @@ last column after the trace path.
 | Turn arrows, missed junctions, return and GPS expiry | [map-course](scenarios/map-course.trace) | `--ride` |
 | Approaching traffic and link faults | [radar](scenarios/radar.trace) | `--ride` |
 | Phone approval and disconnect | [phone](scenarios/phone.trace) | `--ride --card @demo` |
-| Resume a saved phone across boot, ride, save and standby | [reconnect](scenarios/reconnect.trace) | `--ride --card @demo` |
+| Resume a saved phone across boot, ride, save and shutdown | [reconnect](scenarios/reconnect.trace) | `--ride --card @demo` |
 | Power meter zero and companion packets | [zero](scenarios/zero.trace), [companion](scenarios/companion.trace) | Bench |
 | BLE heart rate and speed/cadence reconnect | [sensor](scenarios/sensor.trace) | Bench |
 | Wi-Fi association and network clock replies | [wifi](scenarios/wifi.trace), [time](scenarios/time.trace) | Bench |
 | ANT+ power through Wi-Fi and BLE outages | [coexistence](scenarios/coexistence.trace) | Bench |
-| Wake input and sound | [standby](scenarios/standby.trace), [sounds](scenarios/sounds.trace) | Bench |
-| Home confirmation, idle warning and wake | [auto-standby](scenarios/auto-standby.trace) | `--ride` |
+| Button wake during USB charging | [standby](scenarios/standby.trace) | `--ride` |
+| Sound | [sounds](scenarios/sounds.trace) | Bench |
+| Idle warning and shutdown on battery power | [auto-standby](scenarios/auto-standby.trace) | `--ride` |
 | Lap distance and return to the start | [laps](scenarios/laps.trace), [loop](scenarios/loop.trace) | Bench |
 | Climb detection, alerts and route cues | [climb](scenarios/climb.trace), [alerts](scenarios/alerts.trace), [guidance](scenarios/guidance.trace) | Bench |
 

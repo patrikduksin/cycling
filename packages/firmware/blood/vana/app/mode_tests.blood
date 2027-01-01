@@ -154,13 +154,15 @@ test "SAVER redraws immediately on alerts, radar, transitions, interactions and 
         let _ = app.pass(12300, .Button(.Act))?
         let _ = app.pass(12400, .Button(.Act))?
         assert app.summary().phase == .Home
-        let _ = app.pass(13000, .Standby(.Sleep))?
+        app.rest.mode = .Charging(13000, .Idle)
+        let _ = app.pass(13000, .Tick)?
         app.frame_drawn(13000)
         let _ = app.pass(33000, .Tick)?
         assert app.standby() == .Black && app.frame_due(33000)
         app.frame_drawn(33000)
         let _ = app.pass(39000, .Tick)?
         assert !app.frame_due(39000)
+        app.rest.mode = .Awake
         let _ = app.pass(40000, .Wake)?
         assert app.standby() == .Awake && app.frame_due(40000)
     }

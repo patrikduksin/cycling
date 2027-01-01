@@ -17,6 +17,7 @@ pub struct Journal {
     priv next_id: u32 = 1,
     priv cursor: u32 = 0,
     priv closed: u32 = 0,
+    priv saved: u16 = 0,
     priv invalid: u32 = 0,
     priv uncertain: bool = false,
     priv truncated: bool = false,
@@ -144,6 +145,7 @@ priv fn commit(mut j: Journal, mark: Option<vana.ride.Mark>, summary: vana.ride.
     needs { Storage } fails { MediaError } {
     if j.uncertain { fail .Uncertain }
     if mark == .Some(.Start) { admit(mut j) }
+    if mark == .Some(.Start) && j.startup.is_some() && !j.on_card() && !on_nor(j) && j.closed >= 16 { fail .Full }
     if j.truncated && splits.len() != 0 { return .NoRoomForSplit }
     if j.truncated && mark == .Some(.Sample) { return .DroppedSample }
     if j.truncated && mark != .Some(.Pause) && mark != .Some(.Finish) { fail .Full }

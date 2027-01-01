@@ -45,6 +45,7 @@ priv fn screen_with(app: App, readout: Readout, storage: vana.ui.Storage) -> van
             .Some(_) => .Fault,
             .None if app.on_card() => .Ready,
             .None if app.on_internal() => .Internal,
+            .None if ride.phase == .Done && last_saved(app) => .Ready,
             .None => storage,
         },
         home_detail: ride.phase == .Home && app.page() == .Detail,
@@ -133,6 +134,9 @@ priv fn paint(app: App, readout: Readout, screen: vana.ui.Screen, content: Conte
                 .Ride if screen.ride.phase == .Done => vana.ui.paint_finish(screen, app.stats.view().finish, y, mut pixels),
                 .Ride => vana.ui.paint(screen, y, mut pixels),
             }
+        }
+        if app.power_message() is .Some(text) && app.power_prompt().is_none() {
+            vana.ui.paint_power_notice(text, screen.light, y, mut pixels)
         }
         if screen.sheet is .Some(sheet) { vana.ui.paint_sheet(screen, sheet, y, mut pixels) }
         Display.submit(y, pixels)?

@@ -400,7 +400,7 @@ test('only a remembered phone returns automatically and it yields to the rider',
   expect(rows[4]).toMatchObject({ phase: 'done', rides: 3 })
   expect(links[4].revision).not.toBe(links[1].revision)
   expect(links[7].revision).toBe(links[4].revision)
-  expect(rows[10].standby).toBe('Sheet')
+  expect(text(rows[10])).toContain('TURNING OFF')
 })
 
 test('an automatic connection commits complete requests and forgets only its own pairing', () => {

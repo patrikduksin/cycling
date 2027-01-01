@@ -81,6 +81,7 @@ if $stress; then
     blood test --ubsan
     tools/phone-test/run
     tools/tcp-test/run
+    tools/retained-test/run
     tools/sensor-test/run
     tools/flash-test/run
 fi

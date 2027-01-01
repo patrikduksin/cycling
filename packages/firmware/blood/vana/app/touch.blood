@@ -29,7 +29,7 @@ priv fn ride_action(g: Gesture) -> vana.ride.Action {
 @derive(Copy, Eq)
 priv enum Surface {
     Plain, HomeDetail, Choices, Preview, Ride(Page), Step(u16, bool), Sign(Page, bool),
-    Sheet(bool), Sensors, Phone(vana.ui.PhoneView), Standby,
+    Sheet(bool), Sensors, Phone(vana.ui.PhoneView), Answer,
 }
 
 priv fn touch_surface(app: App, now: u64) -> Surface {
@@ -80,7 +80,7 @@ pub fn App.sheet_view(app: App) -> Option<vana.ui.Sheet> {
 }
 
 priv fn track_motion(mut touch: Touch, x: u16, y: u16) -> Option<Gesture> {
-    let modal = touch.surface == .Standby || touch.surface == .Sensors || touch.surface is .Phone(_)
+    let modal = touch.surface == .Answer || touch.surface == .Sensors || touch.surface is .Phone(_)
     let (left, top) = touch.held?
     let open = touch.surface is .Sheet(_)
     let pull_down = !modal && top < 24 && touch.phase != .Confirm
@@ -146,17 +146,17 @@ priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.rid
             }
             if surface == .Ride(.Map) && age >= 1000 { return .Some(.CourseOff) }
             if age > 600 { return .None }
+            if surface == .Answer {
+                let role = vana.ui.answer_at(x, y)?
+                if vana.ui.answer_at(end_x, end_y) != .Some(role) { return .None }
+                return .Some(.Button(role))
+            }
             if surface is .Sheet(phone) {
                 let control = vana.ui.sheet_at(x, y, phone)?
                 if control is .Level(_) || vana.ui.sheet_at(end_x, end_y, phone) != .Some(control) {
                     return .None
                 }
                 return .Some(.Sheet(control))
-            }
-            if surface == .Standby {
-                let action = vana.ui.standby_at(x, y)?
-                if vana.ui.standby_at(end_x, end_y) != .Some(action) { return .None }
-                return .Some(.Button(action))
             }
             if surface is .Phone(view) {
                 let accept = vana.ui.phone_at(view, x, y)?

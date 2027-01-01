@@ -32,7 +32,7 @@ FACES = [
     ("CAPTION",   " %0123456789ABCDEFGHIKLMNOPRSTUVWY"),
     ("BODY",      " 0123456789:?ABCDEFGHIKLMNOPRSTUVWY"),
     ("FOOT_20",   " .0123456789"),
-    ("TITLE",     " AFNORTUV"),
+    ("TITLE",     " ?ADEFINORSTUV"),
 ]
 
 text = SRC.read_text()

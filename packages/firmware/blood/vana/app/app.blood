@@ -6,7 +6,6 @@ pub enum Event {
     Switch(vana.companion.Switch),
     Contact(Contact),
     Wake,
-    Standby(PowerRequest),
     Brightness(u8),
     Idle { seconds: u16, level: u8 },
     Dim(u16),
@@ -204,6 +203,17 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
 
 priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
     if format_input(mut app, now, event) { return .Button(.Tick) }
+    if app.power_prompt().is_some() && event is .Contact(_) | .Switch(.MoveHeld) {
+        if app.rest.mode is .Warning(_) && event is .Contact(.Down { .. }) | .Switch(.MoveHeld) {
+            app.controls.activity(now)
+            app.controls.waking = true
+        }
+        app.controls.touch = Touch.new()
+        return .Button(.Tick)
+    }
+    if app.rest.locked && !(app.rest.mode is .Charging(_, _)) && event is .Button(_) | .Contact(_) | .Switch(_) | .Wake {
+        return .Button(.Tick)
+    }
     match event {
         .Switch(.MoveHeld) => {
             app.request_redraw()
@@ -232,11 +242,6 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
             }
         },
         .Contact(point) => {
-            if app.rest.mode is .Confirm(_) {
-                let tap = move_contact(mut app.controls, now, point, .Home, .Standby)
-                if tap is .Some(.Button(action)) { power_button(mut app, now, action) }
-                return .Button(.Tick)
-            }
             if app.rest.mode != .Awake && point is .Down { .. } {
                 app.controls.touch = Touch.new()
                 wake(mut app, now)
@@ -262,15 +267,9 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
             }
         },
         .Wake if app.rest.mode is .Charging(_, _) => {},
-        .Wake | .Standby(.Wake) => {
+        .Wake => {
             app.request_redraw()
             wake(mut app, now)
-        },
-        .Standby(.Sleep) => {
-            if app.standby() == .Awake && app.can_sleep() {
-                app.controls.sheet = false
-                app.rest.mode = .Asleep(now)
-            }
         },
         .Brightness(level) => if app.controls.set_brightness(now, level) {
             app.edits.brightness = .Some(level)

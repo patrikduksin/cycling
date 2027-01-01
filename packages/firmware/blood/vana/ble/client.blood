@@ -90,6 +90,11 @@ pub fn Client.battery_percent(c: Client) -> Option<u8> {
 
 pub fn Client.scanning(c: Client) -> bool { c.scan.active() }
 
+pub fn Client.suspend(mut c: Client, now: u64) -> bool needs { Radio } {
+    disconnect(mut c)
+    !c.scanning() || c.scan.command("BLE CANCEL", now).status == "OK"
+}
+
 pub fn Client.sensor_state(c: Client) -> str {
     if c.scanning() { return "scanning" }
     let .Some(s) = c.session else { return "idle" }

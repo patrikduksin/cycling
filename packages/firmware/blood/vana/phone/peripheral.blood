@@ -66,6 +66,14 @@ pub struct Sync {
 
 pub fn Sync.new() -> Sync { Sync {} }
 pub fn Sync.active(s: Sync) -> bool { s.stage.active() }
+
+pub fn Sync.mark_saved(mut s: Sync) {
+    let .Some(session) = s.session else { return }
+    if session.medium != .Internal { return }
+    let current = session
+    current.mark_saved()
+    s.session = .Some(current)
+}
 pub fn Sync.reconnected(s: Sync) -> bool { s.association is .Saved(_) && s.remembered() }
 
 @derive(std.Json)

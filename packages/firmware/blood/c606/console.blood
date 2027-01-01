@@ -218,7 +218,6 @@ priv fn setting(mut device: Device, now: u64, text: str) -> vana.console.Reply
         "SETTINGS SAVE" => save_settings(mut device),
         "PROFILE" => .{ data: device.app.profile_report(device.settings_from, device.last_save) },
         "OPTION" => .{ data: device.app.option_report() },
-        "POWER STATUS" | "POWER SLEEP" | "POWER WAKE" => power_command(mut device, now, text),
         _ if std.text.starts_with(text, "BRIGHTNESS ") || std.text.starts_with(text, "IDLE ")
             || text.starts_with("PROFILE ") || text.starts_with("OPTION ") => {
             let .Some(event) = device.app.parse_event(text) else { return .{ status: "INVALID", data: "setting" } }
@@ -253,7 +252,9 @@ priv fn vana_command(mut device: Device, now: u64, payload: str) -> vana.console
         return .{ data: ride_info(device.app) }
     }
     if device.ble.active() && payload.starts_with("BLE ") { return .{ status: "BUSY", data: "live sensor" } }
-    if payload == "POWER SLEEP" || payload == "POWER WAKE" { return power_command(mut device, now, payload) }
+    if payload == "POWER SLEEP" || payload == "POWER WAKE" || payload.starts_with("POWER SHUTDOWN") {
+        return power_command(mut device, now, payload)
+    }
     let input = if payload.starts_with("PROFILE ") { device.app.parse_event(payload) } else { vana.app.event(payload) }
     let .Some(event) = input else {
         return .{ status: "INVALID", data: "unknown event" }
@@ -294,6 +295,14 @@ priv fn report(device: Device, now: u64, text: str) -> vana.console.Reply needs 
 priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
     needs { Board, Phone, vana.phone.Peripheral, vana.phone.Stream, vana.app.Nonce, vana.app.Internal, vana.app.Slots, vana.trace.Sink, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
     match text {
+        _ if text == "POWER" || text.starts_with("POWER ") => power_command(mut device, now, text),
+        _ if device.app.power_locked() && text != "GNSS" && text != "GNSS STATUS" && text != "WIFI STATUS"
+            && text != "BLE STATUS" && text != "ANT STATUS" && text != "PHONE STATUS" && text != "ACTIVITY"
+            && !text.starts_with("HARNESS ") => {
+            let reply = report(device, now, text)
+            if reply.status == "OK" { return reply }
+            .{ status: "BUSY", data: "power transition" }
+        },
         _ if text == "FORMAT" || text.starts_with("FORMAT ") => {
             let busy = device.trace.busy() || device.transfer.active() || device.phone.busy()
             device.app.format_command(text, busy)
@@ -335,7 +344,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
             }
             reply
         },
-        "SETTINGS" | "SETTINGS SAVE" | "OPTION" | "PROFILE" | "POWER STATUS" | "POWER SLEEP" | "POWER WAKE" => setting(mut device, now, text),
+        "SETTINGS" | "SETTINGS SAVE" | "OPTION" | "PROFILE" => setting(mut device, now, text),
         _ if text.starts_with("BRIGHTNESS ") || text.starts_with("IDLE ")
             || text.starts_with("SOUND ") || text.starts_with("OPTION ") || text.starts_with("PROFILE ") => setting(mut device, now, text),
         "ACTIVITY" => {
@@ -384,13 +393,15 @@ priv fn receive(mut device: Device, now: u64) -> bool
                 let .Some(parsed) = device.lines.push(bytes[i]) else { continue }
                 parsed
             }
-            let restart = !device.trace.busy() && !device.app.formatting()
+            let restart = !device.trace.busy() && !device.app.formatting() && !device.app.holds_unsynced() && !device.app.power_locked()
                 && line is .Command { text, .. } && text == "RESTART"
             let message = match line {
                 .Overlong => vana.console.Reply { status: "OVERLONG", data: "line exceeds 256 bytes" }.line(0),
                 .Invalid => vana.console.Reply { status: "INVALID", data: "expected CMD id command" }.line(0),
                 .Command { id, .. } if restart => vana.console.Reply { data: "restarting" }.line(id),
-                .Command { id, text } if text == "RESTART" => vana.console.Reply { status: "BUSY", data: "finish or cancel trace" }.line(id),
+                .Command { id, text } if text == "RESTART" && device.app.holds_unsynced() =>
+                    vana.console.Reply { status: "UNSYNCED", data: "sync RAM rides first" }.line(id),
+                .Command { id, text } if text == "RESTART" => vana.console.Reply { status: "BUSY", data: "storage active" }.line(id),
                 .Command { id, text } => command(mut device, now, text).line(id)
             }
             let sent = Board.send(message)

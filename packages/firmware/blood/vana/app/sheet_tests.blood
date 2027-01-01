@@ -97,12 +97,13 @@ test "wake input cannot move the bar or open the sheet" {
     let _ = app.input(1060, .Contact(.Down { x: 56, y: 36 }))
     let _ = app.input(1080, .Contact(.Up))
     assert !app.edited() && app.sheet_open()
-    let _ = app.input(1100, .Standby(.Sleep))
+    app.controls.sheet = false
+    app.rest.mode = .Charging(1100, .Idle)
     assert !app.sheet_open() && app.standby() == .Sheet
     let _ = app.input(1120, .Contact(.Down { x: 120, y: 4 }))
     let _ = app.input(1140, .Contact(.Down { x: 120, y: 70 }))
     assert app.input(1160, .Contact(.Up)) == .Tick
-    assert app.standby() == .Awake && !app.sheet_open()
+    assert app.rest.mode is .Charging(_, .Requested) && !app.sheet_open()
 }
 
 @derive(Copy, Eq, Hash)

@@ -53,14 +53,14 @@ test('a stale Rust wipe intent blocks ordinary writers and closes an interrupted
   expect(await readFile(file('intent'))).toEqual(held)
 }))
 
-test('only a new ACT can accept the foreign-settings question, and the card survives unchanged', () => withFlash(async file => {
+test('only a fresh ACT or a tap on its cue accepts the foreign-settings question, leaving the card unchanged', () => withFlash(async file => {
   await Bun.write(file('foreign'), Buffer.alloc(8192))
   snapshots('0 SHOW\n', '--ride', '--card', '@demo', '--save-card', file('original'))
   const flags = ['--ride', '--card', file('original'), '--settings', file('foreign'), '--save-card', file('card'), '--save-settings', file('next')]
   const [early, touch, declined] = snapshots(`0 ACT
 249 ACT
 249 SHOW
-260 DOWN 215 281
+260 DOWN 217 281
 290 UP
 310 MOVE
 320 SHOW
@@ -73,8 +73,8 @@ test('only a new ACT can accept the foreign-settings question, and the card surv
   }
   expect(declined).toMatchObject({ settings_source: 'Foreign', phase: 'home', format: { state: 'declined' } })
   expect(await readFile(file('next'))).toEqual(await readFile(file('foreign')))
-  for (const choice of ['ACT', 'FORMAT FOREIGN']) {
-    const [accepted, clean] = snapshots(`250 ${choice}\n250 SHOW\n400 SHOW\n`, ...flags)
+  for (const choice of ['280 ACT', '280 FORMAT FOREIGN', '250 DOWN 215 281\n280 UP']) {
+    const [accepted, clean] = snapshots(`${choice}\n280 SHOW\n440 SHOW\n`, ...flags)
     expect(accepted.format).toMatchObject({ state: 'running', scope: 64 })
     expect(clean).toMatchObject({ settings_source: 'Empty', rides: 2, intent: 'Clear', format: { state: 'idle' } })
     expect(await readFile(file('card'))).toEqual(await readFile(file('original')))

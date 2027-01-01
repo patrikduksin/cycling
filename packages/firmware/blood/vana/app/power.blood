@@ -1,8 +1,5 @@
 namespace vana.app
 
-@derive(Copy, Eq, Show)
-pub enum PowerRequest { Sleep, Wake }
-
 @derive(Copy, Eq, Show, Hash, std.Json)
 pub enum Standby { Awake, Sheet, Black }
 
@@ -15,18 +12,31 @@ priv const CONFIRM_MS: u64 = 8000
 priv enum ChargingWake { Idle, Requested, Authorized }
 
 @derive(Copy, Eq)
-priv enum RestMode { Awake, Confirm(u64), Warning(u8), Requested, Asleep(u64), Charging(u64, ChargingWake) }
+priv enum RestMode {
+    Awake, Confirm(u64), Warning(u8), Requested, TurningOff(u64), Submitted(u32), Charging(u64, ChargingWake),
+}
 
-@derive(Copy)
+@derive(Copy, Eq)
+priv enum PowerNotice { Refused, Failed, Unsaved }
+
+priv const FAREWELL_MS: u64 = 480
+
 priv struct Rest {
     mode: RestMode = .Awake,
+    drawn: bool = false,
+    failures: u8 = 0,
+    locked: bool = false,
+    suspended: bool = false,
+    warned: Option<u64> = .None,
+    notice: Option<(u64, PowerNotice)> = .None,
     quiet_since: Option<u64> = .None,
     anchor: Option<vana.sensors.Position> = .None,
 }
 
 pub fn App.standby(app: App) -> Standby {
     let since = match app.rest.mode {
-        .Asleep(start) | .Charging(start, _) => start,
+        .Charging(start, _) => start,
+        _ if app.rest.suspended => return .Black,
         _ => return .Awake,
     }
     if app.last_ms.saturating_sub(since) < STANDBY_LIT_MS { .Sheet } else { .Black }
@@ -38,6 +48,7 @@ pub fn App.can_sleep(app: App) -> bool {
 }
 
 priv fn wake(mut app: App, now: u64) {
+    if app.rest.mode is .TurningOff(_) | .Requested | .Submitted(_) { return }
     if app.rest.mode is .Charging(since, state) {
         if state == .Idle { app.rest.mode = .Charging(since, .Requested) }
         return
@@ -66,7 +77,11 @@ priv fn charging_standby(mut app: App, mut link: vana.companion.Link, now: u64) 
 
 pub fn App.power_prompt(app: App) -> Option<vana.ui.PowerPrompt> {
     match app.rest.mode {
+        .Confirm(_) if app.holds_unsynced() => .Some(.SyncFirst(app.unsaved())),
         .Confirm(_) => .Some(.Confirm),
+        .Requested => .Some(.TurningOff(0)),
+        .TurningOff(at) => .Some(.TurningOff((std.num.min(app.last_ms.saturating_sub(at), FAREWELL_MS) * 1000 / FAREWELL_MS).to_u16())),
+        .Submitted(_) => .Some(.TurningOff(1000)),
         .Warning(seconds) => .Some(.Warning(seconds)),
         _ => .None,
     }
@@ -80,7 +95,7 @@ priv fn at_home(app: App) -> bool {
 priv fn power_button(mut app: App, now: u64, action: vana.ride.Action) {
     let confirm = app.rest.mode is .Confirm(at) && now.saturating_sub(at) < CONFIRM_MS
     wake(mut app, now)
-    if confirm && action == .Act && app.can_sleep() { app.rest.mode = .Requested }
+    if confirm && action == .Act && app.can_sleep() && !app.holds_unsynced() { app.rest.mode = .Requested }
 }
 
 priv fn moved(here: vana.sensors.Position, anchor: vana.sensors.Position) -> bool {
@@ -103,19 +118,19 @@ priv fn sensing(mut app: App, link: vana.companion.Link, now: u64) -> bool {
 }
 
 priv fn next_rest(mut app: App, link: vana.companion.Link, now: u64, busy: bool) -> RestMode {
-    if app.rest.mode is .Asleep(_) | .Charging(_, _) { return app.rest.mode }
-    if busy || !at_home(app) || app.error().is_some() || app.journal.blocked()
+    if app.rest.mode is .Charging(_, _) | .Submitted(_) { return app.rest.mode }
+    if busy || app.rest.locked || !at_home(app) || app.error().is_some() || app.journal.blocked()
         || app.intent() != .Clear || (app.internal() is .Some(status) && status.open) {
         app.rest.quiet_since = .None
         return .Awake
     }
     match app.rest.mode {
         .Confirm(at) => return if now.saturating_sub(at) < CONFIRM_MS { .Confirm(at) } else { .Awake },
-        .Requested => return if app.can_sleep() { .Requested } else { .Awake },
+        .Requested | .TurningOff(_) => return if app.can_sleep() && !app.holds_unsynced() { app.rest.mode } else { .Awake },
         _ => {},
     }
     if app.startup().is_none() || app.controls.touch.held() || app.battery_status(now).charging != .Some(false)
-        || (!app.on_card() && !app.on_internal() && app.used() > 0) {
+        || app.holds_unsynced() {
         app.rest.quiet_since = .None
         return .Awake
     }
@@ -130,14 +145,69 @@ priv fn next_rest(mut app: App, link: vana.companion.Link, now: u64, busy: bool)
 @derive(Copy, Eq)
 pub enum PowerAccess { Busy, ReadOnly, Writable }
 
-/// Decide after input and radio work. Flush only on-bike edits, while the
-/// ordinary save guards still see an awake device.
-pub fn App.settle_power(mut app: App, mut journal: vana.preferences.Journal, link: vana.companion.Link,
+priv fn power_notice(app: App) -> Option<PowerNotice> {
+    let (at, notice) = app.rest.notice?
+    if app.last_ms.saturating_sub(at) < 4000 { .Some(notice) } else { .None }
+}
+
+pub fn App.power_message(app: App) -> Option<str> {
+    .Some(match power_notice(app)? {
+        .Unsaved => "CHANGES NOT SAVED",
+        .Refused => "CANNOT TURN OFF",
+        .Failed => "TURN OFF FAILED",
+    })
+}
+
+priv fn refused(mut app: App, now: u64, notice: PowerNotice) {
+    app.rest.mode = .Awake
+    app.rest.quiet_since = .None
+    app.rest.notice = .Some((now, notice))
+    app.controls.activity(now)
+    app.request_redraw()
+}
+
+priv fn power_drawn(mut app: App, ok: bool) {
+    let .TurningOff(start) = app.rest.mode else { return }
+    if ok {
+        if app.last_ms.saturating_sub(start) >= FAREWELL_MS { app.rest.drawn = true }
+    } else {
+        app.rest.failures = app.rest.failures.saturating_add(1)
+        if app.rest.failures >= 3 { app.rest.drawn = true }
+        app.request_redraw()
+    }
+}
+
+pub fn App.frame_failed(mut app: App) { power_drawn(mut app, false) }
+
+/// Keep the last farewell frame until the board has taken the request.
+/// A failed edit inhibits shutdown once per edit, independently of retries.
+pub fn App.settle_power(mut app: App, mut journal: vana.preferences.Journal, mut link: vana.companion.Link,
                         now: u64, access: PowerAccess) -> Option<vana.preferences.Save>
     needs { vana.preferences.Reader, vana.preferences.Writer } {
+    if app.deferred.changed.is_none() { app.rest.warned = .None }
+    if app.rest.mode is .Submitted(seq) {
+        let s = link.power_status()
+        if s.ready && s.sequence == seq && s.state is .Failed | .Completed {
+            refused(mut app, now, .Failed)
+        }
+        return .None
+    }
     app.rest.mode = next_rest(mut app, link, now, access == .Busy)
-    let sleep = app.rest.mode == .Requested
-    let result = if access == .Writable { autosave(mut app, mut journal, link, now, sleep) } else { .None }
-    if sleep { app.rest.mode = .Asleep(now) }
+    if app.rest.mode == .Requested {
+        app.rest.mode = .TurningOff(now)
+        app.rest.drawn = false
+        app.rest.failures = 0
+    }
+    let off = app.rest.mode is .TurningOff(_) && app.rest.drawn
+    let result = if access == .Writable && !app.rest.locked { autosave(mut app, mut journal, link, now, off) } else { .None }
+    if off {
+        if app.deferred.changed.is_some() && app.rest.warned != app.deferred.changed {
+            app.rest.warned = app.deferred.changed
+            refused(mut app, now, .Unsaved)
+        } else if link.request_shutdown(now) == .Accepted {
+            app.rest.mode = .Submitted(link.power_status().sequence)
+            app.rest.locked = true
+        } else { refused(mut app, now, .Refused) }
+    }
     result
 }

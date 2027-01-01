@@ -36,6 +36,7 @@ priv struct Shown {
 priv struct FrameTrigger {
     standby: Standby = .Awake,
     prompt: Option<vana.ui.PowerPrompt> = .None,
+    power_notice: Option<PowerNotice> = .None,
     phone: Option<vana.ui.PhoneView> = .None,
     sheet: Option<vana.ui.Sheet> = .None,
     phase: vana.ride.Phase = .Home,
@@ -172,6 +173,7 @@ priv fn frame_trigger(app: App) -> FrameTrigger {
     FrameTrigger {
         standby,
         prompt: app.power_prompt(),
+        power_notice: power_notice(app),
         phone: app.phone_view(),
         sheet: app.sheet_view(),
         phase: ride.phase,
@@ -225,6 +227,7 @@ pub fn App.frame_due(app: App, now: u64) -> bool {
 
 @budget(max_heap_allocs: 0)
 pub fn App.frame_drawn(mut app: App, now: u64) {
+    power_drawn(mut app, true)
     if app.storage.answer == .Offered && app.storage.drawn.is_none() { app.storage.drawn = .Some(now) }
     app.notices.announcement = boot_announcement(app, now)
     latch_numbers(mut app)

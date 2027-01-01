@@ -96,10 +96,7 @@ priv fn format_input(mut app: App, now: u64, event: Event) -> bool {
     if app.storage.answer != .Offered { return true }
     let .Some(drawn) = app.storage.drawn else { return true }
     if now.saturating_sub(drawn) < 250 { return true }
-    let pressed = match event {
-        .Button(action) | .Switch(.Press(action)) => press_button(mut app.controls, now, action),
-        _ => return true,
-    }
+    let pressed = answer_input(mut app.controls, now, event)
     if pressed == .Act {
         let scope = app.storage.health.foreign()
         let _ = confirm_format(mut app, scope)
@@ -110,8 +107,12 @@ priv fn format_input(mut app: App, now: u64, event: Event) -> bool {
     true
 }
 
-pub fn App.holds_unsynced(app: App) -> bool {
-    !app.on_card() && !app.on_internal() && app.used() > 0
+priv fn answer_input(mut controls: Controls, now: u64, event: Event) -> vana.ride.Action {
+    match event {
+        .Button(action) | .Switch(.Press(action)) => press_button(mut controls, now, action),
+        .Contact(point) => ride_action(move_contact(mut controls, now, point, .Home, .Answer) ?? .Button(.Tick)),
+        _ => .Tick,
+    }
 }
 
 @inline(never)

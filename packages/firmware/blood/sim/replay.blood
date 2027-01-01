@@ -58,6 +58,10 @@ priv struct Snapshot {
     ble_battery_percent: Option<u8>,
     ant_auto: bool,
     companion_power: vana.companion.Phase,
+    transition: vana.companion.PowerStatus,
+    power_reply: Option<str>,
+    power_message: Option<str>,
+    unsaved: u8,
     sound: vana.sound.Snapshot,
     gnss: vana.companion.GnssStatus,
     alert: Option<vana.alerts.Alert>,
@@ -147,6 +151,8 @@ priv fn show(mut app: vana.app.App, m: Machine, now: u64, quiet: bool, profile: 
         network_time: app.time_status(), time_source: app.time_source(), utc_ms: app.utc(now),
         alert: app.alert(), radar: traffic(app), ant_auto: m.link.ride_sensors_enabled(),
         companion_power: m.link.status().power,
+        transition: m.link.power_status(), unsaved: app.unsaved(),
+        power_reply: m.last_power.clone(), power_message: app.power_message(),
         course_m: course.progress_m, course_total_m: course.total_m,
         course_target_m: course.target_m, course_cue: course.cue,
         turns: app.turns(), navigation: app.guidance(),
@@ -189,16 +195,24 @@ priv fn advance(mut app: vana.app.App, now: u64, event: vana.app.Event, injectio
 priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
     needs { vana.trace.Sink, vana.preferences.Reader, vana.preferences.Writer, vana.app.Nonce, vana.app.Storage, vana.app.Slots, vana.app.Internal,
             vana.card.Blocks, vana.card.Write, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
-            vana.wifi.Radio, vana.wifi.Access } {
+            vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ntp.Udp } {
     if app.format_locked() {
         m.phone.suspend()
         draw_frame(mut m, mut app, now)
         return
     }
     if app.manage_sensors(mut m.link, now, m.ble.observation()) { app.request_redraw() }
-    pairing(mut m, mut app, now)
+    if !app.power_locked() { pairing(mut m, mut app, now) }
+    let dark = app.brightness() == 0
+    app.service_power(mut m.link, mut m.wifi, mut m.ble, mut m.phone, now,
+        .{ central: true, drained: true, dark, panel_ok: true })
+    if m.link.sleep_boundary() { m.wake_at = .Some(now.saturating_add(10000)) }
+    if m.wake_at is .Some(at) && now >= at {
+        m.wake_at = .None
+        app.sleep_returned(mut m.link, now, 1)
+    }
     let access: vana.app.PowerAccess = if occupied(m) { .Busy } else { .Writable }
-    if app.settle_power(mut m.settings, m.link, now, access) is .Some(result) {
+    if app.settle_power(mut m.settings, mut m.link, now, access) is .Some(result) {
         if result == .Saved { m.source = .Current }
         m.saved = .Some(result)
     }

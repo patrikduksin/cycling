@@ -3,6 +3,8 @@ namespace sim
 priv struct Machine {
     link: vana.companion.Link,
     fail_gnss: bool = false,
+    wake_at: Option<u64> = .None,
+    last_power: Option<str> = .None,
     cues: vana.app.Cues,
     settings: vana.preferences.Journal,
     source: vana.preferences.Status,
@@ -74,7 +76,7 @@ priv fn radios(mut m: Machine, mut app: vana.app.App, now: u64, injected: bool)
     needs { vana.trace.Sink, vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central, vana.ntp.Udp, vana.app.Storage }
     fails { vana.app.MediaError } {
     m.wifi.poll(now)
-    app.poll_time(now, m.wifi.status().link == .Address)
+    app.poll_time(now, !app.power_locked() && m.wifi.status().link == .Address)
     if m.ble.poll(now) is .Some(update) {
         let input: vana.app.Event = match update {
             .Link(up) => .BleLink(up),
@@ -143,7 +145,13 @@ priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, l
         },
         _ if command.starts_with("BLE ") && m.ble.active() => fail Bad { reason: "line $line: live sensor" },
         _ if command.starts_with("SOUND ") => m.link.sound.command(command, now),
-        "POWER SLEEP" if occupied(m) => return true,
+        _ if command == "POWER" || command == "POWER STATUS" || command == "POWER SLEEP" || command == "POWER WAKE"
+            || command.starts_with("POWER SHUTDOWN") => {
+            let busy = occupied(m)
+            let result = app.power_command(mut m.link, command, now, busy)
+            m.last_power = .Some(result.status)
+            return true
+        },
         _ => return false,
     }
     if reply.status != "OK" { fail Bad { reason: "line $line: device command returned ${reply.status}" } }

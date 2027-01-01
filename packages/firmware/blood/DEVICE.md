@@ -60,8 +60,10 @@ a session. Close the session before running another device operation.
 | `ACTIVITY`, `VANA ACT`, `VANA MOVE`, `VANA BACK` | Wake or send a button press. The first press or contact after dimming only wakes the screen. |
 | `VANA DOWN x y`, `VANA UP` | Send a tap or drag in display pixels. During a gesture, USB owns the contact for at most one second after each DOWN. A physical touch or bus fault cancels it. |
 | `SOUND LIST`, `SOUND PLAY 10`, `SOUND STATUS`, `SOUND STOP` | Check the pattern, submission and elapsed time. Listen on the bike to verify sound. |
-| `POWER SLEEP`, `POWER STATUS`, `POWER WAKE` | At Home, show standby for 20 seconds, then turn off the backlight. Status includes the pending prompt, either `none`, `confirm` or `warning`. USB stays available. A button or touch wakes the bike. |
-| `RESTART` | Reboot after the reply. Export RAM rides first. Reboot loses uncommitted samples. |
+| `POWER`, `POWER STATUS` | Read the request sequence, operation, progress, failure, readiness and count of unsaved RAM rides. |
+| `POWER SLEEP`, `POWER WAKE` | Request ten seconds of timer sleep at Home, or wake a bike in USB charging standby. The timer wakes on its own. |
+| `POWER SHUTDOWN [AFTER 0..30000]` | Request power off immediately or after a delay in milliseconds. Use only if you can turn the bike on again. |
+| `RESTART` | Reboot after the reply. Unsynced RAM rides block a normal restart. |
 
 On a cold USB start the companion can report charging. The ride image
 shows the charge and goes dark in 20 seconds. A touch, button press or
@@ -71,13 +73,20 @@ charging standby untouched. A physical startup from the companion needs
 no additional wake command. `COMPANION` reports `RunningDegraded` on a
 warm boot with partial sensor traffic and allows ANT+ connections.
 
-At Home, press BACK and choose **Sleep** or press ACT within eight seconds.
-On ride builds, 15 quiet minutes at Home on observed battery power also
-start standby. A tap or button cancels the 30-second warning. Standby
-keeps RAM intact. The first tap or button only wakes the screen.
+At Home, BACK opens **Turn off** for eight seconds. Only the ACT button
+can confirm. During the last 30 seconds of 15 quiet minutes at Home on
+battery power, the ride image shows a countdown. Press a button to stay
+on. An unconfirmed RAM ride blocks both paths. A failed preference save
+keeps the device on and shows **Changes not saved**. A second confirmation
+discards that same edit.
 
-Standby requires a healthy recorder, no held contact or phone screen, and
-idle USB volume, phone, BLE, GNSS control and Wi-Fi services. Holding physical Back for
+Only a healthy idle recorder can start a power transition. Return to Home
+and finish active transfers, pairing, scans and GNSS control first. The
+device drains accepted work, closes the radios and GNSS stream and stops
+sound before sleeping or requesting power off. Check `ready=true` after
+a timer wake. Fresh motion, pressure and GPS traffic must return.
+A shutdown request that cannot be confirmed stays uncertain without
+a second attempt. Holding physical Back for
 ten seconds restarts even during a transfer. Release, a one-second gap
 between held reports or UART loss breaks the hold.
 
@@ -231,10 +240,10 @@ from the UART must arrive within 5 s to confirm the reopen. Retry
 `GNSS RESUME` after `OpenUncertain` or `TimedOut`. Neither silence nor a
 successful write measures electrical power.
 
-On a ride image, a dark standby screen pauses a live GNSS stream until
-wake. `GNSS STATUS` shows `resume_at_ms=None` during that pause. Check for
-`SilenceObserved`, send `POWER WAKE` and wait for `Receiving`. Wake also
-requests a reopen after an uncertain close. A timed pause keeps its deadline.
+USB charging standby closes the GNSS stream during preparation. Check
+`SilenceObserved` with `resume_at_ms=None`. After `POWER WAKE`, a fresh
+valid sentence confirms `Receiving`. A failed close during timer sleep
+preparation cancels sleep and reopens the stream.
 
 `GPS` reports UART bytes, loss, flags, accepted sentences, replay and motion
 source. UART0 ignores break events at startup and when the receiver reopens.

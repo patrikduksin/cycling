@@ -1,0 +1,326 @@
+namespace vana.ui
+
+/// Live secondary metrics and training zones painted by the 8-field ride Stats page.
+/// Three-second power is read from `Screen.power_w`.
+@derive(Copy, Eq)
+pub struct Stats {
+    pub grade_tenths: Option<i16> = .None,
+    pub ascent_dm: u32 = 0,
+    pub normalized_power: Option<u16> = .None,
+    pub power_zone: Option<u8> = .None,
+    pub heart_zone: Option<u8> = .None,
+}
+
+priv const STATS_TOP: u32 = RADAR_TOP
+priv const STATS_SIGN_TOP: u32 = 268
+priv const STATS_MAX_ACTIVE_MS: u64 = 359_999_999
+priv const STATS_MAX_SPEED_MM_S: u32 = 40_000
+priv const STATS_MAX_DISTANCE_MM: u64 = 999_900_000
+priv const STATS_MAX_POWER_W: u16 = 9_999
+priv const STATS_MAX_SMALL: u16 = 999
+priv const STATS_POWER_ZONES: u8 = 7
+priv const STATS_HEART_ZONES: u8 = 5
+priv const STATS_WIDE_LEFT: u32 = 8
+priv const STATS_WIDE_RIGHT: u32 = 5
+priv const STATS_TIGHT_LEFT: u32 = 5
+priv const STATS_TIGHT_RIGHT: u32 = 3
+priv const STATS_GAP: u32 = 4
+
+priv const STATS_ZONE_FILL: [u16; 7] = [
+    rgb565(0x8e, 0x8e, 0x93),
+    rgb565(0x0a, 0x84, 0xff),
+    rgb565(0x30, 0xd1, 0x58),
+    rgb565(0xff, 0xd6, 0x0a),
+    rgb565(0xff, 0x9f, 0x0a),
+    rgb565(0xff, 0x45, 0x3a),
+    rgb565(0xbf, 0x5a, 0xf2),
+]
+
+priv const STATS_ZONE_TAG: [str; 7] = ["Z1", "Z2", "Z3", "Z4", "Z5", "Z6", "Z7"]
+
+@derive(Copy, Eq)
+priv struct CellRect {
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+}
+
+@derive(Copy, Eq)
+priv struct CellStyle {
+    fill: Option<u16>,
+    zone: u8,
+    title_ink: u16,
+    value_ink: u16,
+}
+
+priv fn stats_zone_fill(zone: Option<u8>, max_zones: u8) -> Option<(u16, u8)> {
+    let .Some(z) = zone else { return .None }
+    if z == 0 || z > max_zones { return .None }
+    .Some((STATS_ZONE_FILL[(z - 1).to_u64()], z))
+}
+
+priv fn clamp_opt_u16(opt: Option<u16>, max_val: u16) -> Option<u16> {
+    opt.map({ move v => std.num.min(v, max_val) })
+}
+
+priv fn clamp_motion(motion: vana.ride.Motion) -> vana.ride.Motion {
+    match motion {
+        .Measured(src, mm_s) => .Measured(src, std.num.min(mm_s, STATS_MAX_SPEED_MM_S)),
+        other => other,
+    }
+}
+
+priv fn stats_has_toast(screen: Screen) -> bool {
+    let alert_toast = screen.alert.is_some() && screen.alert != .Some(.Remind)
+        && screen.storage != .Full && screen.storage != .Fault
+    screen.notice.is_some() || screen.battery_news.is_some() || alert_toast
+}
+
+priv fn stats_grid_bottom(screen: Screen) -> u32 {
+    if screen.sign.is_some() {
+        STATS_SIGN_TOP
+    } else if stats_has_toast(screen) {
+        NEWS_TOP
+    } else if screen.storage != .Ready {
+        NEWS_TOP - 1
+    } else {
+        HEIGHT
+    }
+}
+
+priv fn stats_top_line(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    if band.y >= STATS_TOP { return }
+    let dot_color = match screen.ride.phase {
+        .Recording => theme.bad,
+        .Paused | .AutoPaused => theme.warn,
+        _ => theme.good,
+    }
+    fill_disc(band, mut pixels, 56, 52, 16, dot_color)
+    let elapsed = fmt_elapsed(std.num.min(screen.ride.active_ms, STATS_MAX_ACTIVE_MS))
+    draw_buf(band, mut pixels, .Label, 24, 4, 96, .Left, theme.text, elapsed)
+
+    let d0 = if !screen.detail { theme.text } else { theme.off }
+    let d1 = if screen.detail { theme.text } else { theme.off }
+    fill_disc(band, mut pixels, 520, 52, 12, d0)
+    fill_disc(band, mut pixels, 560, 52, 12, d1)
+    if screen.extra_pages { fill_disc(band, mut pixels, 600, 52, 12, theme.off) }
+
+    let fix_x: u32 = match screen.battery {
+        .None => 224,
+        .Some(pct) => {
+            let clamped: u8 = if pct > 100 { 100 } else { pct }
+            if clamped < 20 && screen.charge_step.is_none() {
+                let pw = measure_str(.Tag, buf_to_str(fmt_pct(clamped)))
+                let left: u32 = 211
+                let tx = if left > pw + 4 { left - pw - 4 } else { 0 }
+                if tx > 168 { tx - 9 } else { 164 }
+            } else {
+                201
+            }
+        }
+    }
+    fill_disc(band, mut pixels, (4 * fix_x).to_i32(), 52, 14, motion_color(screen.motion, theme))
+
+    draw_battery(band, mut pixels, theme, 13, screen)
+    fill_rect(band, mut pixels, 0, 26, WIDTH, STATS_TOP, theme.rule)
+}
+
+priv fn value_width(face: Face, s: str, has_pct: bool) -> u32 {
+    if has_pct {
+        let num = s[0u64..s.len() - 1]
+        measure_str(face, num) + measure_str(.Digits26, "%")
+    } else {
+        measure_str(face, s)
+    }
+}
+
+priv fn draw_cell_value(
+    band: Band,
+    mut pixels: [u16],
+    face: Face,
+    x: u32,
+    base_y: u32,
+    ink: u16,
+    s: str,
+    has_pct: bool,
+) needs { Text } {
+    let hdr = face_header(face)
+    let box_y = base_y - (hdr.top + hdr.cap)
+    if s.is_empty() || box_y >= band_end(band) || box_y + hdr.height <= band.y {
+        return
+    }
+    if box_y >= band.y { Text.run(x, box_y, s) }
+    if has_pct && face == .Digits40 {
+        let num = s[0u64..s.len() - 1]
+        paint_glyphs(band, mut pixels, .Digits40, x, box_y, ink, num)
+        let pct_x = x + measure_str(.Digits40, num)
+        let pct_hdr = face_header(.Digits26)
+        let pct_y = base_y - (pct_hdr.top + pct_hdr.cap)
+        paint_glyphs(band, mut pixels, .Digits26, pct_x, pct_y, ink, "%")
+    } else {
+        paint_glyphs(band, mut pixels, face, x, box_y, ink, s)
+    }
+}
+
+priv fn draw_stats_cell(
+    band: Band,
+    mut pixels: [u16],
+    rect: CellRect,
+    title: str,
+    val: FmtBuf,
+    style: CellStyle,
+    compact_margins: bool,
+) needs { Text } {
+    if rect.bottom <= band.y || rect.top >= band_end(band) { return }
+    if style.fill is .Some(bg) {
+        fill_rect(band, mut pixels, rect.left, rect.top, rect.right, rect.bottom, bg)
+    }
+
+    let s = buf_to_str(val)
+    let has_pct = !s.is_empty() && s.byte(s.len() - 1) == '%'
+    let has_zone = style.zone >= 1 && style.zone <= 7
+    let zone_tag = if has_zone { STATS_ZONE_TAG[(style.zone - 1).to_u64()] } else { "" }
+    let title_w = measure_str(.Tag, title)
+    let zone_w: u32 = if has_zone { measure_str(.Tag, zone_tag) } else { 0 }
+    let header_need = if has_zone { title_w + STATS_GAP + zone_w } else { title_w }
+    let big_w = value_width(.Digits40, s, has_pct)
+
+    let cell_w = rect.right - rect.left
+    let wide_inner = cell_w.saturating_sub(STATS_WIDE_LEFT + STATS_WIDE_RIGHT)
+    let tight_inner = cell_w.saturating_sub(STATS_TIGHT_LEFT + STATS_TIGHT_RIGHT)
+
+    let (ml, mr, face): (u32, u32, Face) = if !compact_margins && big_w <= wide_inner && header_need <= wide_inner {
+        (STATS_WIDE_LEFT, STATS_WIDE_RIGHT, .Digits40)
+    } else if big_w <= tight_inner {
+        (STATS_TIGHT_LEFT, STATS_TIGHT_RIGHT, .Digits40)
+    } else if !compact_margins && header_need <= wide_inner && value_width(.Digits26, s, has_pct) <= wide_inner {
+        (STATS_WIDE_LEFT, STATS_WIDE_RIGHT, .Digits26)
+    } else {
+        (STATS_TIGHT_LEFT, STATS_TIGHT_RIGHT, .Digits26)
+    }
+
+    let x_left = rect.left + ml
+    let x_right = rect.right - mr
+    let inner_w = x_right - x_left
+
+    let cell_h = rect.bottom - rect.top
+    let pad: u32 = if cell_h >= 70 { 8 } else if cell_h >= 63 { 6 } else { 5 }
+    let tag_hdr = face_header(.Tag)
+    let title_y = rect.top + pad - tag_hdr.top
+    let base_y = rect.bottom - pad
+
+    let zone_on_title = has_zone && title_w + STATS_GAP + zone_w <= inner_w
+    let title_box_w = if zone_on_title { inner_w.saturating_sub(zone_w + STATS_GAP) } else { inner_w }
+    draw_text_raw(band, mut pixels, .Tag, x_left, title_y, title_box_w, .Left, style.title_ink, title)
+
+    if zone_on_title {
+        draw_text_raw(band, mut pixels, .Tag, x_right - zone_w, title_y, zone_w, .Right, style.title_ink, zone_tag)
+    }
+
+    let num_avail = if has_zone && !zone_on_title {
+        inner_w.saturating_sub(zone_w + STATS_GAP)
+    } else {
+        inner_w
+    }
+    let chosen: Face = if value_width(face, s, has_pct) <= num_avail { face } else { .Digits26 }
+    draw_cell_value(band, mut pixels, chosen, x_left, base_y, style.value_ink, s, has_pct)
+
+    if has_zone && !zone_on_title {
+        let z_y = base_y - (tag_hdr.top + tag_hdr.cap)
+        draw_text_raw(band, mut pixels, .Tag, x_right - zone_w, z_y, zone_w, .Right, style.title_ink, zone_tag)
+    }
+}
+
+priv fn plain_style(ink: u16, theme: Theme, light: bool) -> CellStyle {
+    let title_ink = if light { theme.sub } else { ink }
+    CellStyle { fill: .None, zone: 0, title_ink, value_ink: ink }
+}
+
+priv fn zone_style(zone: Option<u8>, max_zones: u8, fallback_ink: u16, theme: Theme, light: bool) -> CellStyle {
+    match stats_zone_fill(zone, max_zones) {
+        .Some((fill, z)) => CellStyle {
+            fill: .Some(fill),
+            zone: z,
+            title_ink: theme.on_fill,
+            value_ink: theme.on_fill,
+        },
+        .None => plain_style(fallback_ink, theme, light),
+    }
+}
+
+/// Paint the 8-field ride Stats tile grid over a full-width RGB565 band starting at `y`.
+/// Preserves the top line, radar rail, course navigation banner, toast/alert/notice band,
+/// storage warning pill, and composes cleanly under the swipe-down control sheet.
+pub fn paint_stats(screen: Screen, stats: Stats, y: u32, mut pixels: [u16]) needs { Text } {
+    let theme = theme_for(screen.light)
+    let .Some(band) = content_band(screen, theme, y, mut pixels) else { return }
+
+    stats_top_line(screen, theme, band, mut pixels)
+    paint_radar(screen, theme, band, mut pixels)
+
+    let left = radar_left(screen)
+    let grid_bottom = stats_grid_bottom(screen)
+    let usable = grid_bottom - STATS_TOP - 3
+    let h0 = usable / 4
+    let h1 = (usable + 1) / 4
+    let h2 = (usable + 2) / 4
+
+    let r0_t = STATS_TOP
+    let r0_b = r0_t + h0
+    let r1_t = r0_b + 1
+    let r1_b = r1_t + h1
+    let r2_t = r1_b + 1
+    let r2_b = r2_t + h2
+    let r3_t = r2_b + 1
+    let r3_b = grid_bottom
+
+    let grid_w = WIDTH - left
+    let mid = left + (grid_w - 1) / 2
+    let c1_l = mid + 1
+    let compact = left > 0
+
+    let pwr_style = zone_style(stats.power_zone, STATS_POWER_ZONES, theme.power, theme, screen.light)
+    let hr_style = zone_style(stats.heart_zone, STATS_HEART_ZONES, theme.heart, theme, screen.light)
+    draw_stats_cell(band, mut pixels, CellRect { left, top: r0_t, right: mid, bottom: r0_b },
+        "PWR 3S W", fmt_opt_u16(clamp_opt_u16(screen.power_w, STATS_MAX_POWER_W)), pwr_style, compact)
+    draw_stats_cell(band, mut pixels, CellRect { left: c1_l, top: r0_t, right: WIDTH, bottom: r0_b },
+        "HEART BPM", fmt_opt_u16(clamp_opt_u16(screen.heart_bpm, STATS_MAX_SMALL)), hr_style, compact)
+
+    draw_stats_cell(band, mut pixels, CellRect { left, top: r1_t, right: mid, bottom: r1_b },
+        "SPD KM/H", fmt_speed(clamp_motion(screen.motion)), plain_style(theme.speed, theme, screen.light), compact)
+    draw_stats_cell(band, mut pixels, CellRect { left: c1_l, top: r1_t, right: WIDTH, bottom: r1_b },
+        "CAD RPM", fmt_opt_u16(clamp_opt_u16(screen.cadence_rpm, STATS_MAX_SMALL)), plain_style(theme.cadence, theme, screen.light), compact)
+
+    let grade_ink = if screen.light { theme.text } else { theme.warn }
+    let grade = stats.grade_tenths.map({ move v => v.to_i32() })
+    draw_stats_cell(band, mut pixels, CellRect { left, top: r2_t, right: mid, bottom: r2_b },
+        "GRADE", fmt_grade(grade, true), plain_style(grade_ink, theme, screen.light), compact)
+    draw_stats_cell(band, mut pixels, CellRect { left: c1_l, top: r2_t, right: WIDTH, bottom: r2_b },
+        "CLIMB M", fmt_gain(stats.ascent_dm), plain_style(theme.text, theme, screen.light), compact)
+
+    let dist_mm = std.num.min(screen.ride.distance_mm, STATS_MAX_DISTANCE_MM)
+    draw_stats_cell(band, mut pixels, CellRect { left, top: r3_t, right: mid, bottom: r3_b },
+        "DIST KM", fmt_distance(dist_mm), plain_style(theme.text, theme, screen.light), compact)
+    draw_stats_cell(band, mut pixels, CellRect { left: c1_l, top: r3_t, right: WIDTH, bottom: r3_b },
+        "NP W", fmt_opt_u16(clamp_opt_u16(stats.normalized_power, STATS_MAX_POWER_W)), plain_style(theme.power, theme, screen.light), compact)
+
+    fill_rect(band, mut pixels, mid, STATS_TOP, c1_l, grid_bottom, theme.rule)
+    fill_rect(band, mut pixels, left, r0_b, WIDTH, r1_t, theme.rule)
+    fill_rect(band, mut pixels, left, r1_b, WIDTH, r2_t, theme.rule)
+    fill_rect(band, mut pixels, left, r2_b, WIDTH, r3_t, theme.rule)
+
+    if screen.sign is .Some(sign) {
+        ride_sign(screen, theme, band, mut pixels, sign)
+    }
+
+    if screen.storage != .Ready {
+        if screen.sign.is_none() && !stats_has_toast(screen) {
+            fill_rect(band, mut pixels, left, grid_bottom, WIDTH, NEWS_TOP, theme.rule)
+        }
+        draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 292)
+    } else if screen.sign.is_some() {
+        let cue = if screen.ride.phase == .Recording { "ACT PAUSE · BACK LAP" } else { "ACT RESUME · MOVE VIEW" }
+        draw_text_raw(band, mut pixels, .Tag, 10, 299, 220, .Center, theme.sub, cue)
+    }
+}

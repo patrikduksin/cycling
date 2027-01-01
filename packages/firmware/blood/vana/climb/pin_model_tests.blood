@@ -1,0 +1,75 @@
+namespace vana.climb
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Update { Repeat, Unsure, Unmatched, Forget }
+
+@derive(Copy, Eq, Hash)
+priv struct Passes {
+    inputs: [Update; 4] = [.Repeat; 4],
+    len: u64 = 0,
+}
+
+@derive(Copy)
+priv struct PinModel { reuse: bool = false }
+
+impl verify.Named<Update> for PinModel {
+    fn action_name(_m: Self, input: Update) -> str { "${input}" }
+}
+
+impl verify.Model<Passes, Update> for PinModel {
+    fn init(_m: Self, mut out: Vec<Passes>) { out.push(.{}) }
+
+    fn actions(_m: Self, passes: Passes, mut out: Vec<Update>) {
+        if passes.len < passes.inputs.len() {
+            out.push(.Repeat)
+            out.push(.Unsure)
+            out.push(.Unmatched)
+            out.push(.Forget)
+        }
+    }
+
+    fn step(_m: Self, passes: Passes, input: Update) -> Option<Passes> {
+        let next = passes
+        next.inputs[next.len] = input
+        next.len += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, passes: Passes, mut broken: Vec<verify.FailureId>) {
+        let f = Forecast.new()
+        let pin = Pinned.new()
+        let road = hill(0, 1000, 8, 71)
+        let generation = 1u32
+        let first = f.update(generation, road, [], 0.0, 90)
+        pin.follow(f, first, 0)
+        let original = pin.span()
+        let positions = [0u64, 500_000, 1_100_000, 1_100_001]
+        for i in 0..passes.len {
+            let input = passes.inputs[i]
+            if input == .Unsure || input == .Unmatched { generation += 1 }
+            let fresh = match input {
+                .Repeat => f.update(generation, road, [], 0.0, 90) || m.reuse,
+                .Unsure => f.update(generation, road, [], 0.0, 49),
+                .Unmatched => f.update(generation, [], [], 0.0, 90),
+                .Forget => {
+                    f.forget()
+                    false
+                },
+            }
+            pin.follow(f, fresh, positions[i])
+        }
+        let expected: Option<Span> = if passes.len == 4 { .None } else { original }
+        if original.is_none() || pin.span() != expected {
+            broken.push(verify.FailureId.invariant("pin", .Custom("stale forecast moved the climb")))
+        }
+    }
+}
+
+test "only new usable forecasts can move a pin and distance alone releases it" {
+    let graph = verify.spec<PinModel, Passes, Update>(PinModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 341
+    let broken = verify.spec<PinModel, Passes, Update>(PinModel { reuse: true }).try_explore(.{})
+    verify.breaks("repeat the old road at a new odometer", broken.verdict,
+        op: .Some("pin"), kind: .Some(.Custom("stale forecast moved the climb"))).assert_caught()
+}

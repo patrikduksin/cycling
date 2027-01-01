@@ -4,6 +4,8 @@ priv const STEP_MM: u64 = 20_000
 priv const PROFILE_LEN: u64 = 200
 priv const WINDOW: u64 = 11 // 200 m between the first and last points
 priv const VAM_LEN: u64 = 61
+priv const END_TENTHS: i32 = 10
+priv const DROP_DM: i32 = 100
 
 @derive(Copy, Eq, Show, std.Json)
 pub struct Summary {
@@ -92,6 +94,15 @@ pub fn Climbs.add(mut climbs: Climbs, elapsed_ms: u64, distance_mm: u64, altitud
     history[0].advance(elapsed_ms, distance_mm, altitude_dm)
 }
 
+// Forecast samples cover distance without consuming ride time. Take each finish once.
+priv fn predicted(mut climbs: Climbs, step_mm: u64, altitude_dm: i16) -> Option<Summary> {
+    let history = climbs.history.view_of_mut()
+    history[0].advance(0, step_mm, .Some(altitude_dm.to_i32()))
+    let finished = history[0].ride.last
+    history[0].ride.last = .None
+    finished
+}
+
 priv fn History.advance(mut h: History, elapsed_ms: u64, distance_mm: u64, altitude_dm: Option<i32>) {
     h.ride.distance_mm = h.ride.distance_mm.saturating_add(distance_mm)
     h.ride.time_ms = h.ride.time_ms.saturating_add(elapsed_ms)
@@ -172,7 +183,7 @@ priv fn History.detect(mut h: History, point: Point) {
     }
     if full { climb.steepest = std.num.max(climb.steepest, grade) }
     if point.altitude_dm > climb.peak.altitude_dm { climb.peak = point }
-    if (full && grade < 10) || point.altitude_dm <= climb.peak.altitude_dm - 100 {
+    if (full && grade < END_TENTHS) || point.altitude_dm <= climb.peak.altitude_dm - DROP_DM {
         if climb.summary(climb.peak.distance_mm, climb.peak.time_ms) is .Some(finished) {
             h.ride.last = .Some(finished)
         }

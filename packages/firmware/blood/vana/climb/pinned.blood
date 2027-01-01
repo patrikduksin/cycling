@@ -1,0 +1,139 @@
+namespace vana.climb
+
+priv const PINNED: u64 = SAMPLES + 100 // Keep another 2 km of ridden road.
+priv const ANNOUNCE_MM: u64 = 500_000
+priv const SAME_FOOT_MM: u64 = 200_000
+priv const PAST_TOP_MM: u64 = 100_000
+
+/// Odometer coordinates. When open, top_mm is a lower bound.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub origin_mm: u64,
+    pub end_mm: u64,
+    pub foot_mm: u64,
+    pub top_mm: u64,
+    pub open: bool,
+}
+
+priv fn Span.index(s: Span, mm: u64) -> u64 { mm.saturating_sub(s.origin_mm) / STEP_MM }
+
+pub struct Pinned {
+    priv span: Option<Span> = .None,
+    priv samples: Vec<i16> = Vec.filled(PINNED, 0i16),
+}
+
+pub fn Pinned.new() -> Pinned { .{} }
+
+pub fn Pinned.span(p: Pinned) -> Option<Span> { p.span }
+
+@budget(max_heap_allocs: 0)
+pub fn Pinned.reset(mut p: Pinned) { p.span = .None }
+
+/// Call on every pass. Only a fresh forecast is relative to this odometer.
+@budget(max_heap_allocs: 0)
+pub fn Pinned.follow(mut p: Pinned, forecast: Forecast, fresh: bool, odometer_mm: u64) {
+    if p.span is .Some(s) && odometer_mm.saturating_sub(s.top_mm) > PAST_TOP_MM { p.reset() }
+    if !fresh || !forecast.usable() { return }
+
+    let current = forecast.current()
+    // Allow a foot already announced to drift beyond 500 m.
+    let reach = ANNOUNCE_MM + if p.span.is_some() { SAME_FOOT_MM } else { 0 }
+    let near = current
+    if near.is_none() && forecast.upcoming() is .Some(next) && next.summary.start_mm <= reach {
+        near = .Some(next)
+    }
+    let .Some(c) = near else {
+        // The last window may no longer contain enough rise for detection.
+        if p.span is .Some(s) {
+            if odometer_mm < s.foot_mm || s.top_mm.saturating_sub(odometer_mm) > FLAT_STEPS * STEP_MM {
+                p.reset()
+            }
+        }
+        return
+    }
+
+    let span = Span {
+        origin_mm: odometer_mm, end_mm: odometer_mm,
+        foot_mm: odometer_mm + c.summary.start_mm, top_mm: odometer_mm + c.end_mm(), open: c.open,
+    }
+    if p.span is .Some(s) {
+        let foot = span.foot_mm
+        let same = if current.is_some() { s.foot_mm.saturating_sub(odometer_mm) <= SAME_FOOT_MM }
+            else { std.num.max(foot, s.foot_mm) - std.num.min(foot, s.foot_mm) <= SAME_FOOT_MM }
+        if same {
+            if s.index(odometer_mm) >= PINNED {
+                let full = s
+                full.open = true
+                p.span = .Some(full)
+                return
+            }
+            span.origin_mm = s.origin_mm
+            span.end_mm = s.end_mm
+            if current.is_some() { span.foot_mm = s.foot_mm }
+            span.top_mm = std.num.max(span.foot_mm, span.top_mm)
+        } else if odometer_mm >= s.foot_mm && odometer_mm <= s.top_mm {
+            return
+        }
+    }
+    p.refresh(span, forecast.samples(), odometer_mm)
+}
+
+priv fn Pinned.refresh(mut p: Pinned, prior: Span, road: [i16], mm: u64) {
+    let span = prior
+    let at = span.index(mm)
+    let last = span.index(span.end_mm)
+    let anchor = if at == 0 { 0i16 } else { p.samples[std.num.min(at, last)] }
+    // After a lost fix, bridge the unobserved road at the last known altitude.
+    for i in last + 1..at { p.samples[i] = anchor }
+    let len = std.num.min(road.len(), PINNED - at)
+    for i in 0..len {
+        p.samples[at + i] = relative(anchor.to_i32() + road[i].to_i32() - road[0].to_i32())
+    }
+    span.end_mm = span.origin_mm + (at + len - 1) * STEP_MM
+    span.open = span.open || span.index(span.top_mm) >= PINNED
+    p.span = .Some(span)
+}
+
+/// Linear interpolation relative to the first sample, clamped to the sampled road.
+@budget(max_heap_allocs: 0)
+pub fn Pinned.altitude_dm(p: Pinned, odometer_mm: u64) -> i32 {
+    let .Some(s) = p.span else { return 0 }
+    let i = s.index(odometer_mm)
+    let last = s.index(s.end_mm)
+    if i >= last { return p.samples[last].to_i32() }
+    let a = p.samples[i].to_i32()
+    let into = (odometer_mm.saturating_sub(s.origin_mm) % STEP_MM).to_i32()
+    a + (p.samples[i + 1].to_i32() - a) * into / STEP_MM.to_i32()
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Pinned.steepness(p: Pinned, odometer_mm: u64) -> Steepness {
+    let .Some(s) = p.span else { return .Easy }
+    let last = s.index(s.end_mm)
+    Steepness.of(local_grade(p.samples[..last + 1], std.num.min(s.index(odometer_mm), last)) ?? 0)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Pinned.summary(p: Pinned) -> Option<Summary> {
+    let s = p.span?
+    let last = s.index(s.end_mm)
+    let steepest: Option<i32> = .None
+    for i in std.num.min(s.index(s.foot_mm), last)..=std.num.min(s.index(s.top_mm), last) {
+        if local_grade(p.samples[..last + 1], i) is .Some(grade) {
+            steepest = .Some(std.num.max(steepest ?? grade, grade))
+        }
+    }
+    let start = p.altitude_dm(s.foot_mm)
+    .Some(.{
+        start_mm: s.foot_mm, start_altitude_dm: start,
+        gain_dm: std.num.max(0, p.altitude_dm(s.top_mm) - start).to_u32(),
+        length_mm: s.top_mm - s.foot_mm, time_ms: 0, steepest_tenths: steepest,
+    })
+}
+
+pub fn Pinned.done_permille(p: Pinned, odometer_mm: u64) -> u32 {
+    let .Some(s) = p.span else { return 0 }
+    let length = std.num.max(1, s.top_mm - s.foot_mm)
+    let done = std.num.min(length, odometer_mm.saturating_sub(s.foot_mm))
+    (done * 1000 / length).to_u32()
+}

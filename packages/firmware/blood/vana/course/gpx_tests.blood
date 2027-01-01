@@ -1,6 +1,5 @@
 namespace vana.course
 
-// Rust gpx::Gpx and course::encode for the four points in Course.demo.
 priv const DEMO_FILE: [u8; 70] = [
     86, 67, 82, 83, 2, 34, 8, 9, 4, 0, 84, 69, 83, 84, 32, 82,
     73, 68, 69, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,

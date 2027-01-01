@@ -1,8 +1,5 @@
 namespace vana.course
 
-// Sample a 15 m chord every 2 m, independent of the spacing of the vertices.
-// The spur finder runs ahead on the original line. The bend detector follows
-// on the shortened line and lists each turn at its original distance.
 priv const STEP_M: f32 = 2.0
 priv const HALF_CHORD_M: f32 = 7.5
 priv const CHORD_M: f32 = 2.0 * HALF_CHORD_M
@@ -11,8 +8,6 @@ priv const SPAN_M: f32 = 300.0
 priv const SAME_GAP_M: f32 = 22.0
 priv const SPARSE_GAP_M: f32 = 50.0
 
-// Placed courses have all vertices. During upload the cursors keep absolute
-// indices and the two power-of-two rings retain only the points still in use.
 @derive(Copy)
 priv struct ScanLine {
     priv vertices: [Vertex],
@@ -39,8 +34,6 @@ priv struct TurnScan {
     priv done: bool = false,
 }
 
-/// Resume with the same line and list. A full list waits for the caller to
-/// retire old turns. The final step may close both a group and a last bend.
 priv fn scan_turns(mut scan: TurnScan, vertices: [Vertex], mut turns: Turns, budget: u32) -> bool {
     let line = ScanLine { vertices, count: vertices.len(), placed: true }
     if scan.done || line.count < 2 {
@@ -98,7 +91,6 @@ priv fn read_chord(mut scan: TurnScan, line: ScanLine, mut turns: Turns) -> bool
     scan.total += turned
     let sparse = scan.chord.behind.segment(line, cuts_of(scan.spurs)) >= SPARSE_M
         || scan.chord.ahead.segment(line, cuts_of(scan.spurs)) >= SPARSE_M
-    // A bend swings at least 1.2 degrees per metre, with gaps of up to 4 m.
     let turning = turned.abs() >= 1.2 * STEP_M
     let right = turned > 0.0
     if scan.bend is .Some(b) {
@@ -149,7 +141,6 @@ priv fn TurnScan.close_group(mut scan: TurnScan, line: ScanLine, mut turns: Turn
     let turn = close_turn(g, line, cuts_of(scan.spurs))
     let listed = if line.placed { onto_course(scan.spurs, turn) } else { turn }
     if scan.from_mm > 0 && listed.start_mm <= scan.from_mm { return }
-    // Crowding is measured before putting any omitted spur lengths back.
     if scan.last is .Some(prev) && prev.sparse && turn.sparse && prev.cornered && turn.cornered
         && turn.start_mm.saturating_sub(prev.end_mm) < 10000 && !turns.list.is_empty() {
         let i = turns.list.len() - 1
@@ -171,8 +162,6 @@ priv fn Cursor.segment(c: Cursor, line: ScanLine, cuts: [Skip]) -> f32 {
     distance(scan_point(line, cuts, c.next - 1), scan_point(line, cuts, c.next))
 }
 
-// Each iteration either finishes the step or passes a vertex, even when
-// consecutive points coincide or an entire stretch was cut.
 priv fn walk_on(mut c: Cursor, line: ScanLine, cuts: [Skip], metres: f32) -> bool {
     let left = metres
     while left > 0.0 {

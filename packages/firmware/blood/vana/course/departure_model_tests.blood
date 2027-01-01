@@ -13,8 +13,6 @@ impl verify.Named<Offset> for Departure {
     fn action_name(_m: Self, input: Offset) -> str { "$input" }
 }
 
-// Elapsed whole seconds suffice for this model. Explore both sides of the
-// confirmation timeout and the distinct 25 m return and 40 m exit thresholds.
 impl verify.Model<Confirmation, Offset> for Departure {
     fn init(_m: Self, mut out: Vec<Confirmation>) { out.push(.Home) }
 

@@ -46,7 +46,6 @@ priv struct Navigator {
     priv cursor: u64 = 0,
     priv furthest_mm: u32 = 0,
     priv banner: Option<u64> = .None,
-    // Exclusive upper bounds on the indices already announced.
     priv sounded: u64 = 0,
     priv beeped: u64 = 0,
     priv place: NavPlace = .On,
@@ -59,7 +58,6 @@ priv struct Navigator {
 @derive(Copy)
 priv struct NavRaised {
     priv event: NavEvent,
-    // A queued turn keeps its start when earlier turns leave the list.
     priv start_mm: u32,
 }
 
@@ -170,7 +168,6 @@ priv fn Navigator.junction(n: Navigator, turns: [Turn], line: [Vertex], along_mm
             best = gap
         }
     }
-    // A tie goes to the turn just passed.
     if n.cursor > 0 && n.cursor <= turns.len() {
         let turn = turns[n.cursor - 1]
         if (turn.start_mm.to_i64() - left.to_i64()).abs().to_u32() <= best { at = nav_corner(turn) }
@@ -261,7 +258,6 @@ priv fn nav_still_due(n: Navigator, cue: NavEvent, turns: [Turn], now_ms: u64) -
     n.due(.{ event: cue, start_mm: turns[count - 1].start_mm }, turns)
 }
 
-// Keep the last passed turn for the way back and any older banner still in grace.
 priv fn nav_passed(n: Navigator) -> u64 {
     let keep = n.cursor.saturating_sub(1)
     if n.banner is .Some(k) { return std.num.min(k, keep) }

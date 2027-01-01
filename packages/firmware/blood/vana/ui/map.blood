@@ -135,7 +135,6 @@ priv fn map_north(guide: vana.ride.Guide, theme: Theme, band: Band, mut pixels: 
 }
 
 priv fn map_return(map: MapView, left: u32, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
-    // Keep the way back to the start clear of a missed junction behind the rider.
     let top: u32 = if map.marker is .Junction { towards, .. } && towards.1 >= 232 { 110 } else { 244 }
     if band_end(band) <= top || band.y >= top + 40 { return }
     let (direct, trail) = map.way_back

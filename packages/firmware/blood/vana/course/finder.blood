@@ -1,13 +1,8 @@
 namespace vana.course
 
-// The spur detector needs the original line. The bend scan follows a
-// second line with spurs removed and jitter smoothed. Both advance only
-// with enough track beyond the next chord to avoid a premature end.
 priv const GIVEN: u64 = 2048
 priv const RING: u64 = 512
 priv const LEAD_M: f32 = 20.0
-// Limit each advance or final flush to about 16 km of 2 m chord steps.
-// One hostile coordinate pair could otherwise demand millions of steps.
 priv const SCAN_BUDGET: u32 = 8192
 priv const RAW: u64 = 48
 priv const SMOOTH_M: f32 = 6.0
@@ -65,7 +60,6 @@ priv fn new_finder() -> Box<Finder> {
     })
 }
 
-// A two-point track replaces an earlier route. Retain every allocation.
 priv fn restart_finder(mut f: Finder) {
     f.count = 0
     f.passed = 0
@@ -180,8 +174,6 @@ priv fn Finder.pass_point(mut f: Finder) {
     f.kept_mm[index] = (along * 1000.0).to_u32_sat()
 }
 
-// Measure jitter before cutting spurs. Consecutive changes in the signed
-// distance from a point to the chord between its neighbours count as swings.
 priv struct Jitter {
     priv a: Point = .{},
     priv b: Point = .{},
@@ -261,8 +253,6 @@ priv fn Finder.take_point(mut f: Finder, at: Point, spurs_m: f32) {
     f.step(false)
 }
 
-// Restore the lengths removed before smoothing. Starts within one step
-// of a cut belong on the approach to the spur.
 priv fn Finder.onto_track(f: Finder, mm: u32) -> u32 {
     let along = mm.saturating_add(f.passed_mm)
     for i in 0..f.cut_count {
@@ -329,8 +319,6 @@ priv fn finish_finder(mut f: Finder, bytes: [u8], scale: f32) -> Option<Turns> {
     .Some(std.mem.replace(mut f.turns, Turns {}))
 }
 
-// Interpolate the full track distance between retained neighbours. Starts
-// and ends are each ordered, so each cursor walks the kept course once.
 @derive(Copy)
 priv struct Onto { priv index: u64 = 0, priv along: f32 = 0.0 }
 

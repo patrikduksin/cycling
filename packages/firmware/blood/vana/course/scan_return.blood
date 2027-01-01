@@ -22,9 +22,6 @@ priv fn return_walk(tip: Tip) -> ReturnWalk {
     .{ tip, back: tip.at, furthest: .{ base_m: tip.m, rejoin: tip.at, rejoin_m: tip.m } }
 }
 
-// Check every metre and every vertex. A sure return follows the outward
-// leg, then parts from it for 10 m. Track a looser return only to decide
-// whether a nearby spur has to stay uncut.
 priv fn return_stride(mut w: ReturnWalk, line: ScanLine, cuts: [Skip], out: WayOut) -> WalkResult {
     let left = w.step_end_m - w.back_m
     let step = left
@@ -73,8 +70,6 @@ priv fn return_stride(mut w: ReturnWalk, line: ScanLine, cuts: [Skip], out: WayO
 @derive(Copy)
 priv struct WayOut { priv trail: Cursor, priv trail_m: f32, priv tip: Cursor }
 
-// Outbound segments carry both distances. The course distance includes
-// earlier cuts, the read distance follows the shortened path.
 @derive(Copy)
 priv struct Outbound {
     priv next: u64,
@@ -159,7 +154,6 @@ priv fn WayOut.point(out: WayOut, line: ScanLine, cuts: [Skip], m: f32, by: f32)
     p
 }
 
-// At several scales the spur must leave a distinct way in and way on.
 priv fn WayOut.sure(out: WayOut, line: ScanLine, cuts: [Skip], spur: Stretch) -> bool {
     let base = out.point(line, cuts, spur.base_m, 0.0)
     let deepest: f32 = 0.0

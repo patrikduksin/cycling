@@ -21,8 +21,6 @@ priv fn train(mut app: App, mut next: vana.ride.Ride, mark: Option<vana.ride.Mar
               sample: vana.record.Sample, interval: Option<OdometerStep>) -> Append
     needs { Storage } fails { MediaError } {
     let candidate = app.training.clone()
-    // Input precedes the odometer tick. The manual lap already closed the
-    // skipped step, but the same tick can still end several more steps.
     if mark == .Some(.Lap) { let _ = candidate.skip() }
     let before = candidate.stats().steps_done
     if interval is .Some(step) {

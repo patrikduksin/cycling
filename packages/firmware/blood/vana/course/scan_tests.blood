@@ -41,7 +41,6 @@ priv fn scanned(line: [Vertex], budget: u32 = 1000) -> Vec<Turn> {
     turns.list
 }
 
-// Distances and flags from Rust's turns::tests::turns_of (PlacedScan).
 test "placed demo and its stored prefix give the same turns under any scan budget" {
     let course = Course.demo()
     let expected: Vec<Turn> = [

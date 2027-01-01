@@ -146,7 +146,6 @@ priv fn commit(mut j: Journal, mark: Option<vana.ride.Mark>, summary: vana.ride.
     if j.truncated && mark == .Some(.Sample) { return .DroppedSample }
     if j.truncated && mark != .Some(.Pause) && mark != .Some(.Finish) { fail .Full }
     let writer = if mark == .Some(.Start) { vana.record.Writer.new(j.next_id) } else { j.writer.clone() }
-    // A manual lap closes before any workout splits from this pass.
     if mark == .Some(.Lap) { let _ = writer.push(.Lap, summary, sample) ?? fail .Invalid }
     for split in splits {
         if !writer.mark_lap(split) { fail .Invalid }

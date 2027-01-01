@@ -1,6 +1,5 @@
 namespace vana.course
 
-/// Sample in the VCRS buffer itself. A replacement track reuses the same allocation.
 priv struct Builder {
     priv bytes: Vec<u8>,
     priv finder: Option<Box<Finder>> = .None,
@@ -56,7 +55,6 @@ priv fn Builder.keep(mut b: Builder, p: vana.sensors.Position) {
     b.count += 1
 }
 
-/// Try progressively longer chords until one misses an intervening point.
 priv fn Builder.reach(b: Builder, anchor: u64) -> u64 {
     let origin = position(b.bytes, 0)
     let a = metres(origin, position(b.bytes, anchor), b.scale)
@@ -102,7 +100,6 @@ priv fn Builder.thin(mut b: Builder) {
 priv fn encode(move b: Builder, name: [u8]) -> (Vec<u8>, Option<Turns>) fails { Refusal } {
     if b.last is .Some(last) && last != position(b.bytes, b.count - 1) { b.keep(last) }
     if b.count < 2 { fail .Empty }
-    // Opposite spellings of the dateline can yield two points with no distance.
     let origin = position(b.bytes, 0)
     for i in 1..b.count {
         let d = metres(origin, position(b.bytes, i), b.scale)

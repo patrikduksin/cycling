@@ -1,7 +1,5 @@
 namespace vana.course
 
-// A short visit to a dead end can be a misplaced waypoint. Wait for the
-// return leg and any nearby reversals before letting the turn scan through.
 priv const SPUR_M: f32 = 150.0
 priv const WAY_OUT_M: f32 = SPUR_M + 2.0 * CHORD_M
 priv const LOOSE_M: f32 = 4.0
@@ -81,7 +79,6 @@ priv fn Spurs.real_mm(s: Spurs, mm: u32) -> u32 {
 
 priv fn onto_course(s: Spurs, turn: Turn) -> Turn {
     let listed = turn
-    // A turn that straddles the cut starts on its near side.
     let step = (STEP_M * 1000.0).to_u32_sat()
     let near = s.real_mm(turn.start_mm.saturating_sub(step)).saturating_add(step)
     listed.start_mm = std.num.min(s.real_mm(turn.start_mm), near)
@@ -102,16 +99,12 @@ priv fn pass_spurs(mut s: Spurs, oldest: u64) {
     for i in 0..s.count { s.skips[i] = s.skips[i + n] }
 }
 
-// A return stride projects onto each outbound segment. Charge a step
-// per block of 64 so a dense trace cannot repeat a full search every step.
 priv fn spur_work(s: Spurs) -> u32 {
     if s.walk.is_none() && s.queued == 0 { return 1 }
     let span = s.chord.ahead.next.saturating_sub(s.trail.next)
     1 + (span / 64).to_u32()
 }
 
-// A reversal can require many projections onto a dense outbound leg. Resume
-// the same chord after four strides so that even the final flush is bounded.
 priv fn scan_spurs(mut s: Spurs, line: ScanLine) {
     if s.phase == .Done { return }
     if s.chord.s == 0.0 {
@@ -188,8 +181,6 @@ priv fn Spurs.walk_on(mut s: Spurs, line: ScanLine, read: f32) -> bool {
     false
 }
 
-// One sure spur can contain earlier uncertain reversals. Otherwise keep
-// nearby visits as drawn, including a cut which has not yet been read.
 priv fn Spurs.join(mut s: Spurs, span: Span, sure: bool) -> bool {
     let next = Cluster { span, sure }
     if s.cluster is .Some(c) && c.span.near(span)

@@ -1,6 +1,5 @@
 namespace vana.course
 
-// Distances and flags from Rust's course::stored::Finding on the same GPX.
 test "a corner at a spur starts before the detour and ends after the return" {
     let xml = b"<trk><trkpt lat='0' lon='0'/><trkpt lat='.0027' lon='0'/><trkpt lat='.00324' lon='0'/><trkpt lat='.0027' lon='0'/><trkpt lat='.0027' lon='-.0027'/></trk>"
     let g = Gpx.with_turns()

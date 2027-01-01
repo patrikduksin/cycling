@@ -1,6 +1,5 @@
 namespace vana.course
 
-// Rust VTRN v2 fixtures keyed to DEMO_FILE (0x69ae9a1c) and VCRS (0x6671c405).
 priv const RUST_ALL_KINDS: [u8; 92] = [
     86, 84, 82, 78, 2, 16, 12, 0, 28, 154, 174, 105, 6, 0, 0, 0,
     192, 212, 1, 0, 224, 34, 2, 0, 0, 2, 0, 0,
@@ -64,7 +63,6 @@ test "known Rust VTRN v2 fixtures decode and re-encode byte for byte" {
     assert decoded == expected
     assert std.bytes.eq(Turns.encode(decoded, demo_key), RUST_ALL_KINDS)
 
-    // sparse is not persisted in VTRN v2 and decodes back as false.
     let sparse_turns = Turns {
         list: [Turn { start_mm: 55_000, end_mm: 70_000, kind: .Some(.Left), cornered: true, sparse: true }],
         full: true,
@@ -131,7 +129,6 @@ test "invalid kind and non-monotonic records leave no valid prefix and do not al
     let demo_key = vcrs_key(DEMO_FILE)
     let last_rec: u64 = 16 + 5 * 12
 
-    // Invalid kind in first or last record.
     for (at, code) in [(16u64 + 8, 6u8), (last_rec + 8, 6u8), (last_rec + 8, 255u8)] {
         let bad = RUST_ALL_KINDS.to_vec()
         bad[at] = code
@@ -139,20 +136,17 @@ test "invalid kind and non-monotonic records leave no valid prefix and do not al
         reject_stored(demo_key, bad)
     }
 
-    // start_mm > end_mm in the last record after five valid records.
     let inverted = RUST_ALL_KINDS.to_vec()
     std.bytes.store_u32_le_slice(mut inverted, last_rec, 600_001)
     reseal(mut inverted)
     reject_stored(demo_key, inverted)
 
-    // Decreasing start_mm with increasing end_mm.
     let back_start = RUST_ALL_KINDS.to_vec()
     std.bytes.store_u32_le_slice(mut back_start, last_rec, 399_999)
     std.bytes.store_u32_le_slice(mut back_start, last_rec + 4, 700_000)
     reseal(mut back_start)
     reject_stored(demo_key, back_start)
 
-    // Decreasing end_mm with increasing start_mm.
     let back_end = RUST_ALL_KINDS.to_vec()
     std.bytes.store_u32_le_slice(mut back_end, last_rec, 410_000)
     std.bytes.store_u32_le_slice(mut back_end, last_rec + 4, 449_999)
@@ -170,7 +164,6 @@ test "forward-tolerant record bits and u32 distance limits match Rust" {
         full: false,
     }
     let bytes = Turns.encode(turns, key)
-    // Unknown flag bits in record byte 9, reserved record bytes 10..12, and header 14..16.
     bytes[14] = 0x12
     bytes[15] = 0x34
     bytes[16 + 9] = 0xfc
@@ -197,7 +190,6 @@ test "TURNS_MAX capacity, over-capacity encode truncation and over-max decode re
     assert decoded.list[0] == exact.list[0]
     assert decoded.list[TURNS_MAX - 1] == exact.list[TURNS_MAX - 1]
 
-    // Encoding past TURNS_MAX truncates to TURNS_MAX and marks full.
     let overflow = Turns { list: exact.list.clone(), full: false }
     for extra in 0u32..5 {
         let base = (TURNS_MAX.to_u32() + extra) * 1000
@@ -209,7 +201,6 @@ test "TURNS_MAX capacity, over-capacity encode truncation and over-max decode re
     assert clamped_back.list.len() == TURNS_MAX && clamped_back.full
     assert clamped_back.list[TURNS_MAX - 1] == exact.list[TURNS_MAX - 1]
 
-    // A 1025-turn file with valid CRC exceeds TURNS_MAX / TURNS_FILE_MAX and is rejected.
     let too_many = std.bytes.Bytes.with_capacity(16 + (TURNS_MAX + 1) * 12 + 4)
     too_many.push_bytes(b"VTRN")
     too_many.push_byte(2)

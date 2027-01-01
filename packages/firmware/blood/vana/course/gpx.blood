@@ -100,7 +100,6 @@ priv fn Gpx.point(mut g: Gpx, kind: Path) -> Scan {
     let .Some(lon) = g.lon else { return .Refused }
     let p = vana.sensors.Position { lat_e7: lat, lon_e7: lon }
     if !valid_position(p) { return .Refused }
-    // A single track point cannot displace an earlier route.
     if g.selection is .Candidate(_, first) {
         let .Some(start) = first else {
             g.selection = .Candidate(kind, .Some(p))

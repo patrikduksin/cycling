@@ -83,7 +83,6 @@ priv fn prepare_map(mut app: App) {
             draw_ground(mut track[0], app, pose, camera, place)
             track[0].drawn = .Some(stamp)
         }
-        // A departure can be confirmed by successive fixes at the same point.
         let guide = track[0].trail.guide()
         track[0].view = .Some(.{
             rider: camera.rider(), start: camera.point((0.0, 0.0)), bar: camera.scale_bar(),

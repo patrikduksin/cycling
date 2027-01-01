@@ -18,7 +18,6 @@ priv fn nav_glyph(kind: TurnKind) -> Glyph {
 @derive(Copy, Eq, Show, std.Json)
 pub enum Unit { Metres, Kilometres }
 
-// Equal distances draw the same digits. Each range rounds ties down.
 @derive(Copy, Eq, Show)
 pub struct Distance { priv code: u16 }
 

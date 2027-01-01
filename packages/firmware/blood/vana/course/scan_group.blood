@@ -50,8 +50,6 @@ priv fn first_group(b: Bend, swung: f32) -> Group {
     }
 }
 
-// A curve thinned at 4 m tolerance can leave this much straight between
-// bends of the same hand after subtracting the chord and allowing one step.
 priv fn same_way_gap(degrees: f32) -> f32 {
     let side = 8.0 / (degrees / 4.0 * (std.f32.PI / 180.0)).tan()
     (side - CHORD_M + STEP_M).min(SAME_GAP_M)
@@ -65,7 +63,6 @@ priv fn takes_bend(mut g: Group, b: Bend, swung: f32) -> bool {
     } else if (swung > 0.0) == (g.bent > 0.0) {
         gap <= same_way_gap(swung.abs().max(g.bent.abs()))
     } else {
-        // Full corners of opposite hands join only at a roundabout.
         let small = swung.abs() < FLICK_DEG || g.swung.abs() < FLICK_DEG
         let arc = (b.last - b.start).max(g.bent_m) >= 29.0
         let joins = if corners { arc && gap <= 12.0 }
@@ -129,8 +126,6 @@ priv fn close_turn(g: Group, line: ScanLine, cuts: [Skip]) -> Turn {
     }
 }
 
-// A city block needs both more than 21 m between its legs and a straight
-// of at least 5 m between the corners. A wide, continuous hairpin stays one.
 priv fn Group.two_corners(g: Group, line: ScanLine, cuts: [Skip]) -> bool {
     let walk = g.tail
     let before = (g.start - CHORD_M).max(g.tail_m)

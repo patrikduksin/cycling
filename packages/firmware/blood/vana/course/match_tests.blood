@@ -128,7 +128,6 @@ test "joining requires 5 moving aligned fixes within 25 m and tracks turn around
     let m = Matcher {}
     assert matcher_last_fix_ms(m).is_none()
 
-    // 25.0 m off does not join (< 25 m required), nor does > 45 deg off (512 ticks).
     for i in 0..6 {
         assert match_fix(mut m, v, (i + 1) * 1000, Point { x: i.to_f32() * 10.0, y: 25.0 }, .Some(1024), true, .None).is_none()
     }
@@ -138,7 +137,6 @@ test "joining requires 5 moving aligned fixes within 25 m and tracks turn around
     }
     assert matcher_joining(m)
 
-    // 4 aligned fixes, then heading None resets count; standing still (moved=false) preserves it.
     let now: u64 = 20000
     for i in 0..4 {
         assert match_fix(mut m, v, now, Point { x: 100.0 + i.to_f32() * 10.0, y: 24.9 }, .Some(1024 + 511), true, .None).is_none()
@@ -165,16 +163,13 @@ test "riding against while moving raises turn around and clears on away, stale o
     let v = line.view_of()
     let m = Matcher {}
 
-    // First fix establishes last_fix (travelled_m is None -> not moving).
     assert match_fix(mut m, v, 1000, Point { x: 600.0, y: 2.0 }, .Some(3072), true, .None).is_none()
     assert matcher_against_fixes(m) == 0 && !matcher_turn_around(m, 1000)
 
-    // Slow speed (< 1388 mm/s) or tiny jitter (< 2 m) never increments against_fixes.
     assert match_fix(mut m, v, 2000, Point { x: 590.0, y: 2.0 }, .Some(3072), true, .Some(1000)).is_none()
     assert match_fix(mut m, v, 3000, Point { x: 589.0, y: 2.0 }, .Some(3072), true, .None).is_none()
     assert matcher_against_fixes(m) == 0
 
-    // 3 moving fixes against (west = 3072 on east-bound course = 1024) raise turn_around.
     assert match_fix(mut m, v, 4000, Point { x: 580.0, y: 2.0 }, .Some(3072), true, .Some(2000)).is_none()
     assert matcher_against_fixes(m) == 1 && !matcher_turn_around(m, 4000)
     assert match_fix(mut m, v, 5000, Point { x: 570.0, y: 2.0 }, .Some(3072), true, .None).is_none()
@@ -182,7 +177,6 @@ test "riding against while moving raises turn around and clears on away, stale o
     assert match_fix(mut m, v, 6000, Point { x: 560.0, y: 2.0 }, .Some(3072), true, .None).is_none()
     assert matcher_against_fixes(m) == 3 && matcher_turn_around(m, 6000)
 
-    // Standing still (moved=false), losing heading, or riding across keep turn_around up.
     assert match_fix(mut m, v, 7000, Point { x: 560.0, y: 2.0 }, .Some(3072), false, .None).is_none()
     assert matcher_turn_around(m, 7000)
     assert match_fix(mut m, v, 8000, Point { x: 560.0, y: 2.0 }, .None, true, .None).is_none()
@@ -190,11 +184,9 @@ test "riding against while moving raises turn around and clears on away, stale o
     assert match_fix(mut m, v, 9000, Point { x: 560.0, y: 10.0 }, .Some(0), true, .None).is_none()
     assert matcher_turn_around(m, 9000)
 
-    // Freshness expires after 5000 ms without a fix.
     assert matcher_turn_around(m, 14000)
     assert !matcher_turn_around(m, 14001)
 
-    // Riding away (>= 25 m) clears against_fixes.
     assert match_fix(mut m, v, 15000, Point { x: 560.0, y: 40.0 }, .Some(3072), true, .None).is_none()
     assert matcher_against_fixes(m) == 0 && !matcher_turn_around(m, 15000)
 }
@@ -287,7 +279,6 @@ test "figure of eight stays on the current pass and gaps respect 500 m reach" {
     }
     assert arrived
 
-    // Time gap (> 5000 ms) beside an out-and-back return leg stays within [-25, +500] m.
     let ob = match_polyline([(0.0, 0.0), (0.0, 600.0), (400.0, 600.0), (400.0, 608.0), (8.0, 608.0), (8.0, 0.0)], 10.0)
     let obv = ob.view_of()
     let mg = Matcher {}
@@ -304,21 +295,16 @@ test "off course hysteresis searches whole course and forward reflects heading" 
     let m = Matcher {}
     start_matching(mut m)
 
-    // Start near segment 1 (along 5 m).
     let assert .Some(s0) = match_fix(mut m, v, 1000, Point { x: 0.0, y: 5.0 }, .Some(0), true, .None)
     assert s0.forward && s0.end == 1
 
-    // Jump 45 m off and 400 m ahead (> 64 segments of 5 m = 320 m): off > 40 m triggers whole-course search.
     let assert .Some(s1) = match_fix(mut m, v, 2000, Point { x: 45.0, y: 400.0 }, .Some(1024), true, .None)
     assert (s1.point.along - 400.0).abs() < 1.0 && (s1.off_m - 45.0).abs() < 0.5
-    // Heading 90 deg off (1024 vs 0) counts as against -> forward is false.
     assert !s1.forward
 
-    // Still 30 m off (> 25 m): search_whole_course stays latched and finds 400 m further on.
     let assert .Some(s2) = match_fix(mut m, v, 3000, Point { x: 30.0, y: 800.0 }, .Some(1023), true, .None)
     assert (s2.point.along - 800.0).abs() < 1.0 && s2.forward
 
-    // Arrival requires off_m <= 25.0 and remaining < 30.0.
     let assert .Some(too_far_off) = match_fix(mut m, v, 4000, Point { x: 26.0, y: 985.0 }, .Some(0), true, .None)
     assert !too_far_off.arrived
     let assert .Some(too_early) = match_fix(mut m, v, 5000, Point { x: 0.0, y: 970.0 }, .Some(0), true, .None)
@@ -376,8 +362,6 @@ test "slipping against current leg switches to forward pass within jump reach" {
     let assert .Some(on_out) = match_fix(mut m, v, 1000, Point { x: 0.0, y: 200.0 }, .Some(0), true, .Some(5000))
     assert (on_out.point.along - 200.0).abs() < 0.5 && on_out.forward
 
-    // Riding south at (2, 180) is 20 m behind furthest (200 m) and against outbound leg,
-    // while the return leg at (10, 180) is 430 m along (within 500 m jump, 8 m off, forward).
     let assert .Some(switched) = match_fix(mut m, v, 2000, Point { x: 2.0, y: 180.0 }, .Some(2048), true, .Some(5000))
     assert (switched.point.along - 430.0).abs() < 1.0
     assert (switched.off_m - 8.0).abs() < 0.5
@@ -404,8 +388,6 @@ test "2048-vertex course matches cleanly without allocating" {
     assert line.len() == 2048
     match_max_points_step(line.view_of())
 }
-
-// Bounded Blood verify model for Matcher phase transitions and invariants.
 
 @derive(Copy, Eq, Hash)
 priv enum MatchModelTag { Joining, Starting, Following, Arrived }

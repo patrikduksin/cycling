@@ -2,7 +2,6 @@ namespace vana.course
 
 priv fn blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
 
-/// Count one byte beyond the limit so a long name cannot match its prefix.
 @derive(Copy)
 priv struct Word {
     priv bytes: [u8; 16] = [0; 16],
@@ -24,7 +23,6 @@ priv fn local(w: Word) -> [u8] from { w } {
 @derive(Copy, Eq)
 priv enum Number { Leading, Started, Trailing, Invalid }
 
-/// The scale reaches zero after seven fractional digits. Keep checking later digits.
 @derive(Copy)
 priv struct Decimal {
     priv state: Number = .Leading,

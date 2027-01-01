@@ -8,7 +8,6 @@ pub enum MapMarker {
 }
 
 pub fn Projection.marker(c: Projection, course: vana.course.Course, place: vana.course.Placement) -> MapMarker {
-    // Trace 12 pixels of the approach and 24 pixels past the corner.
     let arm_mm = (12_000.0 / c.scale).to_u32()
     let .Some(marker) = course.map_marker(place, arm_mm) else { return .None }
     match marker {

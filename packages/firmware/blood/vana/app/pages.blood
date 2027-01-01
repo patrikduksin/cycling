@@ -43,8 +43,6 @@ priv fn page_input(mut app: App, gesture: Gesture, phase: vana.ride.Phase) -> va
     if phase == .Recording || phase == .Home { ride_action(gesture) } else { .Tick }
 }
 
-// The first swipe uncovers the page under Pause. After wrapping, Pause
-// sits between the first and last available pages in either direction.
 @budget(max_heap_allocs: 0)
 priv fn turn_page(mut app: App, phase: vana.ride.Phase, direction: Direction) {
     let paused = phase == .Paused || phase == .AutoPaused

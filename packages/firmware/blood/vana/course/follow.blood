@@ -91,7 +91,6 @@ priv fn follow_fix(mut d: Directions, line: [Vertex], now: u64,
     let moved = d.matcher.last_fix.is_none() || (d.matcher.last_fix is .Some(p) && !same(p, sample.point))
     if preview && last.is_none() {
         start_matching(mut d.matcher)
-        // A preview beside both ends of a loop starts on the outbound road.
         if distance(sample.point, line[0].at) <= MATCH_ON_M
             && distance(sample.point, line[line.len() - 1].at) <= MATCH_ON_M {
             let start = match_following_from(line, 1)

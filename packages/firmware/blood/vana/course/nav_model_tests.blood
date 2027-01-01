@@ -36,7 +36,6 @@ impl verify.Model<NavHistory, Approach> for OncePerTurn {
         let n = Navigator {}
         let announced = false
         let beeped = false
-        // Every forward fix lies in the same 30 m interval. No rewind can rearm this turn.
         for i in 0..h.count {
             let input = h.fixes[i]
             let observed: Observed = match input {

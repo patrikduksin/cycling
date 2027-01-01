@@ -7,6 +7,11 @@
 // app_main is the only caller. All pointers are borrowed for one call.
 uint32_t board_open(uint32_t frame_bytes);
 void board_wait(uint32_t ms);
+enum board_sleep_result {
+    BOARD_SLEEP_INTERRUPTED = 0,
+    BOARD_SLEEP_TIMER = 1,
+    BOARD_SLEEP_UNCERTAIN = 2,
+};
 uint32_t board_sleep(void);
 uint32_t board_slot(void);
 bool board_ride(void);

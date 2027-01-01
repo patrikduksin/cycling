@@ -256,9 +256,9 @@ test "timer sleep resumes only after fresh pressure, both motion reports, GNSS a
         assert link.power_status().state == .Sleeping && link.power_status().suspend()
         assert link.poll(4501).is_none()
         let now: u64 = if ok { 14501 } else { 4502 }
-        link.sleep_returned(now, ok)
-        link.sleep_returned(now + 1, !ok)
-        link.sleep_uncertain(now + 1)
+        link.sleep_returned(now, if ok { .Timer } else { .Interrupted })
+        link.sleep_returned(now + 1, if ok { .Interrupted } else { .Timer })
+        link.sleep_returned(now + 1, .Uncertain)
         assert link.power_status().state == .Recovering && !link.power_status().ready
         assert link.power_status().at_ms == now
         let _ = feed(mut link, now, bytes[9..])
@@ -296,8 +296,8 @@ test "unexpected wake and failed sleep recovery stay gated without shutdown fall
         prepare_power(mut link, 3000)
         link.power_tick(4500, true, true)
         assert link.sleep_boundary()
-        if uncertain { link.sleep_uncertain(14500) }
-        link.sleep_returned(14500, true)
+        if uncertain { link.sleep_returned(14500, .Uncertain) }
+        link.sleep_returned(14500, .Timer)
         link.power_tick(44500, true, true)
         link.power_tick(44501, true, true)
         let s = link.power_status()

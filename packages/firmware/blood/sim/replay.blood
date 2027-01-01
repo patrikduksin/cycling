@@ -220,7 +220,7 @@ priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
     if m.link.sleep_boundary() { m.wake_at = .Some(now.saturating_add(10000)) }
     if m.wake_at is .Some(at) && now >= at {
         m.wake_at = .None
-        app.sleep_returned(mut m.link, now, 1)
+        app.sleep_returned(mut m.link, now, .Timer)
     }
     let access: vana.app.PowerAccess = if occupied(m) { .Busy } else { .Writable }
     if app.settle_power(mut m.settings, mut m.link, now, access) is .Some(result) {

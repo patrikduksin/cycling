@@ -97,8 +97,8 @@ pub fn App.service_power(mut app: App, mut link: vana.companion.Link, mut wifi: 
 }
 
 /// Reads on either side of the light sleep gap must never form a single sample.
-pub fn App.sleep_returned(mut app: App, mut link: vana.companion.Link, now: u64, result: u32) needs { vana.trace.Sink } {
-    if result == 2 { link.sleep_uncertain(now) } else { link.sleep_returned(now, result == 1) }
+pub fn App.sleep_returned(mut app: App, mut link: vana.companion.Link, now: u64, result: vana.companion.SleepOutcome) needs { vana.trace.Sink } {
+    link.sleep_returned(now, result)
     app.gps_loss()
     app.battery = vana.battery.Monitor.new()
     app.heart = Gauge {}

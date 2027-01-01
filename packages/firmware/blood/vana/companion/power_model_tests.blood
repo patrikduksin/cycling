@@ -75,7 +75,7 @@ priv fn power_agrees(s: PowerTrace, model: PowerModel) -> bool {
                 if packet == SHUTDOWN { return false }
                 link.submitted(now, true)
             }
-            if expected { link.sleep_returned(now, a != .Short) }
+            if expected { link.sleep_returned(now, if a == .Short { .Interrupted } else { .Timer }) }
         } else {
             let packet = link.poll(now)
             if expected != (packet == .Some(SHUTDOWN)) || expected != link.shutdown_boundary() { return false }

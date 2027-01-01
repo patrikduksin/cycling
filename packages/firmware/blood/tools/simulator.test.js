@@ -261,11 +261,10 @@ test('independent processes replay the same frames, labels and ride state', asyn
 
 test('Home shows local time across midnight and zone changes without resetting the clock', async () => {
   const rows = await replay('clock')
-  const readings = rows.map(({ labels }) => labels.map(label => label.text)
-    .filter(text => /^\d\d:\d\d$|^[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}$/.test(text)))
+  const readings = rows.map(({ labels }) => labels.map(label => label.text).filter(text => text !== 'Ride'))
   expect(readings).toEqual([
-    [], ['23:59', 'Thu 31 Dec'], ['00:00', 'Fri 1 Jan'],
-    ['17:00', 'Fri 1 Jan'], ['15:00', 'Thu 31 Dec'], ['00:00', 'Fri 1 Jan'],
+    ['--:--'], ['Thursday 31 Dec', '11:59'], ['Friday 1 Jan', '12:00'],
+    ['Friday 1 Jan', '5:00'], ['Thursday 31 Dec', '3:00'], ['Friday 1 Jan', '12:00'],
   ])
 })
 
@@ -374,8 +373,9 @@ test('sheet saves settle only between rides and exclude USB edits', async () => 
   ])
   expect(rows[0].labels.map(label => label.text)).toContain('Night')
   expect(rows[3].labels.map(label => label.text)).toContain('Day')
-  expect(rows[3].labels.map(label => label.text)).not.toContain('ACT START · MOVE SENSORS')
-  expect(rows[4].labels.map(label => label.text)).toContain('ACT START · MOVE SENSORS')
+  expect(rows[4].sheet).toBe(false)
+  expect(rows[4].labels.map(label => label.text)).not.toContain('Day')
+  expect(rows[4].labels.map(label => label.text)).toContain('Ride')
   expect(rows[4].save).toBeNull()
   expect(rows[5]).toMatchObject({ save: 'Saved', options: { sounds: false, edited: true } })
   expect(rows[6].options).toMatchObject({ sounds: true, edited: false, light: true, brightness: 60 })

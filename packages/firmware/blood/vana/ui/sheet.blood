@@ -18,9 +18,6 @@ pub struct SheetGlance {
 
 pub fn SheetGlance.push(mut g: SheetGlance, sensor: SheetSensor) {
     if g.count >= 3 { return }
-    for i in 0..g.count.to_u64() {
-        if g.items[i].kind == sensor.kind { return }
-    }
     g.items[g.count.to_u64()] = sensor
     g.count += 1
 }
@@ -129,19 +126,27 @@ priv fn glance_dot_tone(item: SheetSensor, theme: Theme) -> u16 {
     }
 }
 
-priv fn draw_glance(band: Band, mut pixels: [u16], theme: Theme, glance: SheetGlance) needs { Text } {
-    fill_rounded(band, mut pixels, 10, 86, 170, 138, 18, theme.raised)
-    let x: u32 = 20
+priv fn marked_symbol(code: str, x: u32, middle: u32, ink: u16, dot: u16, band: Band, mut pixels: [u16]) -> u32 {
+    let g = lookup_glyph(.Symbol, code.byte(0))
+    paint_glyphs(band, mut pixels, .Symbol, x, middle - g.h / 2, ink, code)
+    fill_disc(band, mut pixels, 4 * (x + g.w).to_i32(), 4 * (middle - g.h / 2).to_i32(), 12, dot)
+    g.w
+}
+
+priv fn glance_marks(glance: SheetGlance, left: u32, middle: u32, theme: Theme, band: Band, mut pixels: [u16]) -> u32 {
+    let x = left
     for i in 0..std.num.min(glance.count.to_u64(), 3) {
         let item = glance.items[i]
-        let code = glance_icon(item.kind)
-        let g = lookup_glyph(.Symbol, code.byte(0))
         let ink = if item.live { glance_kind_tone(item.kind, theme) } else { theme.sub }
-        symbol(code, x, 112, ink, band, mut pixels)
-        x += g.w
-        fill_disc(band, mut pixels, 4 * x.to_i32(), 4 * (112 - g.h / 2).to_i32(), 12, glance_dot_tone(item, theme))
-        x += 8
+        let dot = glance_dot_tone(item, theme)
+        x += marked_symbol(glance_icon(item.kind), x, middle, ink, dot, band, mut pixels) + 8
     }
+    x
+}
+
+priv fn draw_glance(band: Band, mut pixels: [u16], theme: Theme, glance: SheetGlance) needs { Text } {
+    fill_rounded(band, mut pixels, 10, 86, 170, 138, 18, theme.raised)
+    let x = glance_marks(glance, 20, 112, theme, band, mut pixels)
     if glance.count > 0 { x += 2 }
     symbol("C", 151, 112, theme.sub, band, mut pixels)
     let room = 151 - x - 2

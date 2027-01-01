@@ -34,14 +34,6 @@ priv const STATS_ZONE_FILL: [u16; 7] = [
 priv const STATS_ZONE_TAG: [str; 7] = ["Z1", "Z2", "Z3", "Z4", "Z5", "Z6", "Z7"]
 
 @derive(Copy, Eq)
-priv struct CellRect {
-    left: u32,
-    top: u32,
-    right: u32,
-    bottom: u32,
-}
-
-@derive(Copy, Eq)
 priv struct CellStyle {
     fill: Option<u16>,
     zone: u8,

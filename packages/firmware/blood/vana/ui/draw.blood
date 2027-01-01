@@ -7,6 +7,14 @@ priv struct Band {
 }
 
 @derive(Copy, Eq)
+priv struct CellRect {
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+}
+
+@derive(Copy, Eq)
 priv enum Align {
     Left,
     Center,
@@ -210,12 +218,13 @@ priv fn fill_focused_card(
     radius: u32,
     fill: u16,
     theme: Theme,
+    reach: u32 = 4,
 ) {
-    let l0 = if left >= 4 { left - 4 } else { 0 }
-    let t0 = if top >= 4 { top - 4 } else { 0 }
-    let r0 = min_u32(right + 4, WIDTH)
-    let b0 = min_u32(bottom + 4, HEIGHT)
-    fill_rounded(band, mut pixels, l0, t0, r0, b0, radius + 4, theme.focus)
+    let l0 = left.saturating_sub(reach)
+    let t0 = top.saturating_sub(reach)
+    let r0 = min_u32(right + reach, WIDTH)
+    let b0 = min_u32(bottom + reach, HEIGHT)
+    fill_rounded(band, mut pixels, l0, t0, r0, b0, radius + reach, theme.focus)
     let l1 = if left >= 2 { left - 2 } else { 0 }
     let t1 = if top >= 2 { top - 2 } else { 0 }
     let r1 = min_u32(right + 2, WIDTH)
@@ -450,9 +459,10 @@ priv fn draw_battery(
     theme: Theme,
     mid_y: u32,
     screen: Screen,
+    right: u32 = 230,
+    label_above: u32 = 6,
 ) needs { Text } {
     let .Some(pct) = screen.battery else { return }
-    let right: u32 = 230
     let clamped: u8 = if pct > 100 { 100 } else { pct }
     let color = if screen.charge_step.is_some() {
         theme.good
@@ -484,7 +494,7 @@ priv fn draw_battery(
         let s = buf_to_str(pbuf)
         let pw = measure_str(.Tag, s)
         let tx = if left > pw + 4 { left - pw - 4 } else { 0 }
-        draw_text_raw(band, mut pixels, .Tag, tx, mid_y - 6, pw, .Left, theme.bad, s)
+        draw_text_raw(band, mut pixels, .Tag, tx, mid_y - label_above, pw, .Left, theme.bad, s)
     }
 }
 

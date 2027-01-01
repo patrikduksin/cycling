@@ -1,9 +1,9 @@
 namespace vana.ui
 
 test "each packed glyph is reachable by its character code" {
-    let faces: [Face; 25] = [.Tag, .Label, .Heading, .Digits26, .Digits40, .Hero,
+    let faces: [Face; 26] = [.Tag, .Label, .Heading, .Digits26, .Digits40, .Hero,
         .Digits17, .Digits19, .Digits22, .Digits34, .Note, .Large, .Sign50, .Sign32,
-        .Sign27, .Sign20, .Sign18, .Sign14, .BodyCaption, .Body, .Foot20, .Title, .Symbol, .Banner, .Badge]
+        .Sign27, .Sign20, .Sign18, .Sign14, .BodyCaption, .Body, .Foot20, .Title, .Clock, .Symbol, .Banner, .Badge]
     for face in faces {
         let header = face_header(face)
         for i in header.start..header.start + header.count {
@@ -297,10 +297,9 @@ test "home, paused, auto-paused, confirm, and done screens emit expected semanti
     let (home_px, home_hits) = capture_frame(home, 8)
     assert_no_duplicate_hits(home_hits.view_of())
     assert count_non_bg(home_px.view_of(), DARK.bg) > 2000
-    assert has_text(home_hits.view_of(), "VANA")
+    assert has_text(home_hits.view_of(), "--:--")
     assert has_text(home_hits.view_of(), "Ride")
     assert has_text(home_hits.view_of(), "14%")
-    assert has_text_containing(home_hits.view_of(), "RAM")
 
     let paused = Screen {
         ride: vana.ride.Summary {
@@ -468,20 +467,6 @@ test "zero heap allocations across every phase, storage mode, deck, and theme" {
     }
 }
 
-test "the widest Home date and storage state fit in separate columns" {
-    for label in ["Ready to ride", "Storage full", "RAM only", "Storage fault"] {
-        assert measure_str(.Label, label) <= HOME_STATUS_WIDTH
-    }
-    for weekday in 0..7 {
-        for month in 1..13 {
-            for day in 1..32 {
-                let date = fmt_date(.{ weekday: weekday.to_u8(), day: day.to_u8(), month: month.to_u8(), hour: 0, minute: 0 })
-                assert measure_str(.Tag, buf_to_str(date)) <= HOME_CLOCK_WIDTH
-            }
-        }
-    }
-}
-
 test "extreme metric values fit cleanly with no duplicate labels per band" {
     let extreme = Screen {
         ride: vana.ride.Summary {
@@ -526,16 +511,6 @@ test "Main has no extra control footer and keeps the RAM warning" {
     assert has_text(ram, "RAM ONLY") && has_text(ram, "DIST KM")
 }
 
-test "Move reveals speed at Home even on volatile media" {
-    let home = Screen { ride: .{}, storage: .Volatile, motion: .Measured(.Gps, 10000) }
-    let (_, main) = capture_frame(home, 8)
-    assert has_text(main.view_of(), "RAM only")
-    assert !has_text(main.view_of(), "RAM ONLY")
-    home.home_detail = true
-    let (_, info) = capture_frame(home, 8)
-    assert has_text(info.view_of(), "36.0")
-}
-
 test "battery toasts paint in the fixed display band without heap allocation" {
     let screen = sample_recording(.Ready, false, false)
     let band: [u16; 1920] = [0; 1920]
@@ -554,32 +529,6 @@ test "battery toasts paint in the fixed display band without heap allocation" {
         let (whole, _) = capture_frame(screen, HEIGHT)
         let (partial, _) = capture_frame(screen, 17)
         assert whole == partial
-    }
-}
-
-test "Today and Just ride show their touch targets and button focus on both themes" {
-    let band: [u16; 1920] = [0; 1920]
-    for light in [false, true] {
-        let focus: Start = if light { .JustRide } else { .Today }
-        let screen = Screen {
-            ride: .{}, light, course: true, storage: .Volatile,
-            today: .Some(.{ focus, name: vana.workout.Name.from_str("VO2 MAX"),
-                minutes: .Some(32), steps: 12, bars: [16; 24] }),
-        }
-        paint_all_bands_silent_zero_alloc(screen, mut band)
-        let (frame, hits) = capture_frame(screen, 8)
-        let theme = theme_for(light)
-        assert (frame[111 * 240 + 120] == theme.focus) == (focus == .Today)
-        assert (frame[229 * 240 + 120] == theme.focus) == (focus == .JustRide)
-        assert has_text(hits.view_of(), "COURSE") && has_text(hits.view_of(), "RAM only")
-        assert has_text(hits.view_of(), "TODAY") && has_text(hits.view_of(), "32 MIN / 12 STEPS")
-        assert has_text(hits.view_of(), "VO2 MAX") && has_text(hits.view_of(), "Just ride")
-        for hit in hits {
-            if hit.value == "TODAY" || hit.value == "VO2 MAX" || hit.value == "Just ride" {
-                let target: Start = if hit.value == "Just ride" { .JustRide } else { .Today }
-                assert start_at(hit.x.to_u16(), hit.y.to_u16()) == .Some(target)
-            }
-        }
     }
 }
 
@@ -632,24 +581,5 @@ test "ride notices retain storage labels across display bands and themes" {
             assert whole == partial && has_text(hits.view_of(), label)
             if phase == .Recording { assert has_text(hits.view_of(), storage_banner_text(storage)) }
         }
-    }
-}
-
-test "Home dots use the live sensor battery in both themes and ignore stale warnings" {
-    for light in [false, true] {
-        let theme = theme_for(light)
-        let home = Screen { ride: .{}, light }
-        home.home_sensors.push(.{ kind: .Heart, live: true, battery: .Some(.Critical) })
-        home.home_sensors.push(.{ kind: .Power, live: true, battery: .Some(.Low) })
-        home.home_sensors.push(.{ kind: .Cadence, live: true })
-        let (live, _) = capture_frame(home, 8)
-        assert live[129 * 240 + 24] == theme.warn
-        assert live[129 * 240 + 98] == theme.bad
-        assert live[129 * 240 + 172] == theme.good
-        home.home_sensors.items[0].live = false
-        home.home_sensors.items[1].battery = .Some(.Good)
-        let (stale, _) = capture_frame(home, 8)
-        assert stale[129 * 240 + 24] == theme.good
-        assert stale[129 * 240 + 98] == theme.warn
     }
 }

@@ -35,10 +35,9 @@ test "the sheet dims the ride beneath the controls and paints the same pixels in
     }
 }
 
-test "the sheet shows up to three distinct sensors with live, low and critical dots" {
+test "the sheet shows up to three sensors with live, low and critical dots" {
     let glance = SheetGlance {}
     glance.push(.{ kind: .Power, live: true, battery: .Some(.Low) })
-    glance.push(.{ kind: .Power, live: true, battery: .Some(.Good) })
     glance.push(.{ kind: .Heart, live: true, battery: .Some(.Critical) })
     glance.push(.{ kind: .Radar, live: false })
     glance.push(.{ kind: .Speed, live: true })

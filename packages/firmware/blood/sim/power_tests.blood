@@ -34,6 +34,6 @@ test "standby cannot cover an uncertain journal after a lost write reply" {
         let _ = replay(mut app, "0 FAIL ACK\n10 ACT\n20 POWER SLEEP\n21000 SHOW\n")?
         assert app.summary().phase == .Home && app.error().is_some()
         assert app.standby() == .Awake && app.brightness() > 0
-        assert std.sys.Stdio.Capture.stdout_text()?.contains("Storage fault")
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("MediaError.Write")
     }
 }

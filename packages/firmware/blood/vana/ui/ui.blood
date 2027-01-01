@@ -6,15 +6,6 @@ pub enum Storage { Ready, Internal, Volatile, Full, Fault }
 @derive(Copy, Eq)
 pub enum Start { Today, JustRide }
 
-@derive(Copy)
-pub struct Today {
-    pub focus: Start,
-    pub name: vana.workout.Name,
-    pub minutes: Option<u32>,
-    pub steps: u8,
-    pub bars: [u8; 24],
-}
-
 @derive(Copy, Eq, Hash, Show)
 pub struct LapNotice {
     pub number: u16,
@@ -53,7 +44,6 @@ pub struct PagePosition {
 pub struct Screen {
     pub sheet: Option<Sheet> = .None,
     pub today: Option<Today> = .None,
-    pub course: bool = false,
     pub countdown: Option<u8> = .None,
     pub ride: vana.ride.Summary,
     pub current_pause_ms: u64 = 0,
@@ -62,6 +52,7 @@ pub struct Screen {
     pub normalized_power: Option<u16> = .None,
     pub power_zone: Option<u8> = .None,
     pub heart_zone: Option<u8> = .None,
+    pub gps_off: bool = false,
     pub gps_fix: bool = false,
     pub motion: vana.ride.Motion = .Lost,
     pub heart_bpm: Option<u16> = .None,

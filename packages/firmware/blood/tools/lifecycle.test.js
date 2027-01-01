@@ -56,7 +56,7 @@ test('a refused start explains the fault at Home and a failed terminal write nev
 `)
   expect(refused.every(r => r.phase === 'home' && r.fault === 'MediaError.Write')).toBe(true)
   expect(refused.map(notices)).toEqual([['STORAGE NOT READY'], [], ['STORAGE NOT READY']])
-  expect(labels(refused[0])).toContain('Storage fault')
+  expect(labels(refused[0])).toContain('Ride')
 
   for (const fault of ['COMMIT', 'ACK']) {
     const [failed] = snapshots(`0 ACT

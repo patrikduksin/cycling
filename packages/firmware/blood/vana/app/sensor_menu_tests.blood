@@ -139,6 +139,39 @@ priv fn connect_peer(mut link: vana.companion.Link, peer: vana.companion.Peer, n
     assert link.connected(peer)
 }
 
+test "Home and the sheet keep active ANT slots in order and append the selected BLE sensor" {
+    let wheel = vana.companion.Peer { device_type: 123, number: 44, transmission: 1 }
+    let heart = vana.companion.Peer { device_type: 120, number: 13, transmission: 1 }
+    let spare = vana.companion.Peer { device_type: 120, number: 14, transmission: 1 }
+    let saved = vana.companion.Saved.new()
+    saved.remember(0, wheel)
+    saved.remember(1, heart)
+    saved.remember(2, spare)
+    let link = ready_ride_link(saved)
+    let app = App.empty()
+    let ble = vana.ble.Observation { profile: .Hr, connected: true, battery: .Some(.Low) }
+    provide { vana.trace.Buffer(0, false) } {
+        assert app.manage_sensors(mut link, 3030, .Some(ble))
+        let home = app.screen(.Ready).home_sensors
+        assert home.count == 3 && home.items[0].kind == .Speed
+        assert home.items[1] == .{ kind: .Heart, live: false }
+        assert home.items[2] == .{ kind: .Heart, live: true, battery: .Some(.Low) }
+        app.controls.sheet = true
+        let _ = app.manage_sensors(mut link, 3031, .Some(ble))
+        let assert .Some(sheet) = app.sheet_view()
+        assert sheet.glance == home
+        connect_peer(mut link, heart, 3040)
+        connect_peer(mut link, wheel, 3050)
+        feed_link(mut link, 3060, ant_frame(120, [0x87, 0xff, 0x33, 0x52, 0, 0, 1, 140]))
+        assert app.manage_sensors(mut link, 3060, .Some(ble))
+        let assert .Some(live) = app.sheet_view()
+        assert live.glance.count == 2 && live.glance.items[1].live
+        assert app.manage_sensors(mut link, 6060, .Some(ble))
+        let assert .Some(stale) = app.sheet_view()
+        assert stale.glance == home
+    }
+}
+
 test "sensor menu and sheet glance reflect ANT+ battery reports, channel loss and peer switches" {
     let power_a = vana.companion.Peer { device_type: 11, number: 0x1101, transmission: 5 }
     let power_b = vana.companion.Peer { device_type: 11, number: 0x1102, transmission: 5 }
@@ -199,8 +232,8 @@ test "sensor menu and sheet glance reflect ANT+ battery reports, channel loss an
     let _ = app.input(3130, .Contact(.Up))
     manage_menu(mut app, mut link, 3130)
     let assert .Some(reopened) = app.sheet_view()
-    assert reopened.glance.items[0] == .{ kind: .Power, live: false, battery: .None }
-    assert reopened.glance.items[1] == .{ kind: .Heart, live: false, battery: .None }
+    assert reopened.glance.items[0] == .{ kind: .Heart, live: false, battery: .None }
+    assert reopened.glance.items[1] == .{ kind: .Power, live: false, battery: .None }
 }
 
 test "locked settings keep the save notice through search progress and Back" {

@@ -18,13 +18,13 @@ pub fn App.preload(mut app: App) -> Preload needs { vana.card.Blocks } {
     if app.summary().phase != .Home || app.page != .Main || app.training.loaded() || app.course.loaded() {
         return .{ course: .Some(.Busy), workout: .Some(.Busy) }
     }
-    let course = offer(mut app, .Course)
-    let workout = offer(mut app, .Workout)
+    let course = offer(mut app, .Course, app.last_ms)
+    let workout = offer(mut app, .Workout, app.last_ms)
     .{ course, workout }
 }
 
-priv fn offer(mut app: App, file: Kept) -> Option<LoadError> needs { vana.card.Blocks } {
-    app.load_kept(file) catch { error => return .Some(error) }
+priv fn offer(mut app: App, file: Kept, now: u64) -> Option<LoadError> needs { vana.card.Blocks } {
+    read_plan(mut app, file, now) catch { error => return .Some(error) }
     .None
 }
 
@@ -35,8 +35,7 @@ priv fn retry_plan(mut app: App, now: u64) -> bool needs { vana.card.Blocks } {
     let file: Kept = if app.retry_course is .Some(at) && now >= at { .Course }
         else if app.retry_workout is .Some(at) && now >= at { .Workout }
         else { return false }
-    read_plan(mut app, file, now) catch { _ => return true }
-    app.request_redraw()
+    if offer(mut app, file, now).is_none() { app.request_redraw() }
     true
 }
 
@@ -46,16 +45,16 @@ priv fn refresh_plan(mut app: App, file: vana.phone.PlanFile) needs { vana.card.
         .Workout => { clear_workout(mut app); .Workout },
     }
     app.page = .Main
-    let _ = offer(mut app, kept)
+    let _ = offer(mut app, kept, app.last_ms)
 }
 
 /// Both decoders validate a replacement before changing the current preview.
 pub fn App.load_kept(mut app: App, file: Kept) needs { vana.card.Blocks } fails { LoadError } {
-    if app.summary().phase != .Home { fail .Busy }
     read_plan(mut app, file, app.last_ms)?
 }
 
 priv fn read_plan(mut app: App, file: Kept, now: u64) needs { vana.card.Blocks } fails { LoadError } {
+    if app.summary().phase != .Home { fail .Busy }
     let (name, limit) = match file {
         .Course => ("course.dat", vana.course.ENCODED_MAX),
         .Workout => ("workouts/today.vw", vana.workout.ENCODED_MAX.to_u32()),

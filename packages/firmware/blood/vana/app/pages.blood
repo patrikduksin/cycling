@@ -43,10 +43,14 @@ priv fn page_input(mut app: App, gesture: Gesture, phase: vana.ride.Phase) -> va
     }
     if phase == .Home {
         if app.choice is .Some(choice) {
-            if app.page == .Main {
-                app.choice = .Some(if choice == .Today { .JustRide } else { .Today })
+            if app.page == .Detail {
+                app.page = .Main
+                app.choice = .Some(.Today)
+            } else if choice == .Today {
+                app.choice = .Some(.JustRide)
+            } else {
+                app.page = .Detail
             }
-            app.page = .Main
         } else if app.page == .Main {
             app.page = .Detail
         } else if app.page == .Detail && app.training.loaded() {

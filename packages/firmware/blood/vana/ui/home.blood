@@ -1,0 +1,106 @@
+namespace vana.ui
+
+// The C606 boxes from compose/builtin/home.rs. The widget reserves room
+// for three sensors even when its painted pill is shorter.
+priv const HOME_WIDGET: CellRect = .{ left: 12, top: 120, right: 144, bottom: 146 }
+priv const HOME_RIDE: CellRect = .{ left: 8, top: 236, right: 232, bottom: 310 }
+priv const HOME_TODAY: CellRect = .{ left: 8, top: 167, right: 232, bottom: 255 }
+priv const HOME_JUST_RIDE: CellRect = .{ left: 8, top: 262, right: 232, bottom: 310 }
+
+priv fn home_hit(rect: CellRect, x: u16, y: u16) -> bool {
+    x.to_u32() >= rect.left && x.to_u32() < rect.right && y.to_u32() >= rect.top && y.to_u32() < rect.bottom
+}
+
+pub fn home_sensor_hit(x: u16, y: u16) -> bool { home_hit(HOME_WIDGET, x, y) }
+
+pub fn ride_hit(x: u16, y: u16) -> bool { home_hit(HOME_RIDE, x, y) }
+
+pub fn start_at(x: u16, y: u16) -> Option<Start> {
+    if home_hit(HOME_TODAY, x, y) { return .Some(.Today) }
+    if home_hit(HOME_JUST_RIDE, x, y) { return .Some(.JustRide) }
+    .None
+}
+
+priv fn home_face(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    draw_battery(band, mut pixels, theme, 12, screen, 228, 7)
+    if screen.local is .Some(local) {
+        draw_buf(band, mut pixels, .Heading, 14, 25, 226, .Left, theme.sub, fmt_date(local, true))
+        let hour = (local.hour.to_u32() + 11) % 12 + 1
+        draw_buf(band, mut pixels, .Clock, 14, 53, 226, .Left, theme.text, fmt_hours_minutes(hour, local.minute.to_u32()))
+    } else {
+        draw_text_raw(band, mut pixels, .Clock, 14, 53, 226, .Left, theme.text, "--:--")
+    }
+}
+
+priv fn home_panel(rect: CellRect, radius: u32, focused: bool, fill: u16, theme: Theme, band: Band, mut pixels: [u16]) {
+    if focused {
+        fill_focused_card(band, mut pixels, rect.left, rect.top, rect.right, rect.bottom, radius, fill, theme, 5)
+    } else {
+        fill_rounded(band, mut pixels, rect.left, rect.top, rect.right, rect.bottom, radius, fill)
+    }
+}
+
+priv fn home_widget(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) {
+    let glance = screen.home_sensors
+    let pill = HOME_WIDGET
+    let middle = (pill.top + pill.bottom) / 2
+    let satellite = pill.left + 10
+    let after = satellite + measure_str(.Symbol, "W")
+    let divider = after + 8 + 3
+    let first = divider + 1 + 3 + 8
+    let end = after
+    for i in 0..std.num.min(glance.count.to_u64(), 3) {
+        let left = if i == 0 { first } else { end + 8 }
+        end = left + measure_str(.Symbol, glance_icon(glance.items[i].kind))
+    }
+    pill.right = end + 10
+    home_panel(pill, 13, screen.home_detail, theme.card, theme, band, mut pixels)
+    let ink = if screen.gps_fix { theme.text } else { theme.sub }
+    let dot = if screen.gps_fix { theme.good } else if screen.gps_off { theme.off } else { theme.warn }
+    let _ = marked_symbol("W", satellite, middle, ink, dot, band, mut pixels)
+    if glance.count == 0 { return }
+    fill_rect(band, mut pixels, divider, middle - 7, divider + 1, middle + 7, theme.rule)
+    let _ = glance_marks(glance, first, middle, theme, band, mut pixels)
+}
+
+priv fn home_play(cx: u32, cy: u32, diameter: u32, fill: u16, ink: u16, band: Band, mut pixels: [u16]) {
+    fill_disc(band, mut pixels, 4 * cx.to_i32(), 4 * cy.to_i32(), 2 * diameter.to_i32(), fill)
+    let width = diameter * 3 / 10
+    let height = diameter * 7 / 20
+    let left = cx + diameter / 20 - width / 2
+    let top = cy - height / 2
+    for y in max_u32(top, band.y)..min_u32(top + height, band_end(band)) {
+        let dy = ((2 * (y - top) + 1).to_i32() - height.to_i32()).abs().to_u32()
+        let span = max_u32(1, width * (height - dy) / height)
+        fill_rect(band, mut pixels, left, y, left + span, y + 1, ink)
+    }
+}
+
+priv fn home_start(just_ride: bool, focused: bool, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    let rect = if just_ride { HOME_JUST_RIDE } else { HOME_RIDE }
+    if band_end(band) <= rect.top - 5 || band.y >= rect.bottom + 5 { return }
+    home_panel(rect, 18, focused, theme.card, theme, band, mut pixels)
+    let middle = (rect.top + rect.bottom) / 2
+    let diameter: u32 = if just_ride { 30 } else { 46 }
+    let cx = rect.left + 12 + diameter / 2
+    home_play(cx, middle, diameter, theme.good, theme.on_tone, band, mut pixels)
+    let left = cx + diameter / 2 + 10
+    let face: Face = if just_ride { .Label } else { .Heading }
+    let hdr = face_header(face)
+    let top = middle + hdr.cap / 2 - hdr.top - hdr.cap
+    draw_text_raw(band, mut pixels, face, left, top, rect.right - left, .Left, theme.text, if just_ride { "Just ride" } else { "Ride" })
+}
+
+priv fn paint_home(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    if band.y < 108 { home_face(screen, theme, band, mut pixels) }
+    if band.y < HOME_WIDGET.bottom + 5 && band_end(band) > HOME_WIDGET.top - 5 {
+        home_widget(screen, theme, band, mut pixels)
+    }
+    let focused = !screen.home_detail
+    if screen.today is .Some(today) {
+        paint_today(today, focused && today.focus == .Today, theme, band, mut pixels)
+        home_start(true, focused && today.focus == .JustRide, theme, band, mut pixels)
+    } else {
+        home_start(false, focused, theme, band, mut pixels)
+    }
+}

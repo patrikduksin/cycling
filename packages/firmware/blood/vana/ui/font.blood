@@ -8,7 +8,7 @@ priv enum Face {
     Digits26,
     Digits40,
     Hero, Digits17, Digits19, Digits22, Digits34, Note, Large,
-    Sign50, Sign32, Sign27, Sign20, Sign18, Sign14, BodyCaption, Body, Foot20, Title, Symbol, Banner, Badge,
+    Sign50, Sign32, Sign27, Sign20, Sign18, Sign14, BodyCaption, Body, Foot20, Title, Clock, Symbol, Banner, Badge,
 }
 
 @derive(Copy, Eq)
@@ -63,9 +63,10 @@ priv fn face_index(face: Face) -> u64 {
         .Body => 19
         .Foot20 => 20
         .Title => 21
-        .Symbol => 22
-        .Banner => 23
-        .Badge => 24
+        .Clock => 22
+        .Symbol => 23
+        .Banner => 24
+        .Badge => 25
     }
 }
 

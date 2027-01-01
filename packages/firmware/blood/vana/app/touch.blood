@@ -174,14 +174,21 @@ priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.rid
                 if !vana.ui.on_sign(x, y, radar) || !vana.ui.on_sign(end_x, end_y, radar) { return .None }
                 return .Some(.Map)
             }
-            if (x < 10 || x >= 230) && phase != .Recording { return .None }
-            match surface {
-                .Preview => return .None,
-                .Choices => {
+            if phase == .Home {
+                if surface == .Preview { return .None }
+                if vana.ui.home_sensor_hit(x, y) && vana.ui.home_sensor_hit(end_x, end_y) {
+                    return .Some(.OpenSensors)
+                }
+                if surface == .Choices {
                     let choice = vana.ui.start_at(x, y)?
                     if vana.ui.start_at(end_x, end_y) != .Some(choice) { return .None }
                     return .Some(.Begin(choice))
-                },
+                }
+                if vana.ui.ride_hit(x, y) && vana.ui.ride_hit(end_x, end_y) { return .Some(.Button(.Act)) }
+                return .None
+            }
+            if (x < 10 || x >= 230) && phase != .Recording { return .None }
+            match surface {
                 .Step(step, radar) if vana.ui.on_remaining(x, y, radar) => {
                     if !vana.ui.on_remaining(end_x, end_y, radar) { return .None }
                     return .Some(.Extend(step))
@@ -190,10 +197,6 @@ priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.rid
                 _ => {},
             }
             match phase {
-                .Home if vana.ui.home_sensor_hit(x, y) && vana.ui.home_sensor_hit(end_x, end_y) => {
-                    return .Some(.OpenSensors)
-                },
-                .Home if y >= 222 && y < 288 => return .Some(.Button(.Act)),
                 .Paused | .AutoPaused | .Confirm => {
                     if y >= 250 && y < 300 {
                         if end_y < 250 || end_y >= 300 || end_x < 10 || end_x >= 230 { return .None }

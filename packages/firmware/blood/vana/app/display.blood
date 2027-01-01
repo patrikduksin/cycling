@@ -16,15 +16,13 @@ priv fn screen_with(app: App, readout: Readout, storage: vana.ui.Storage) -> van
     let battery = app.battery_status(app.last_ms)
     let local = displayed_local(app, ride.phase)
     let today: Option<vana.ui.Today> = .None
-    if ride.phase == .Home && app.page == .Main && app.choice is .Some(focus) {
-        let plan = app.training()
-        today = .Some(.{ focus, name: plan.name, steps: plan.steps, bars: plan.bars,
-            minutes: plan.remaining_secs.map { move secs => (secs + 59) / 60 } })
+    if ride.phase == .Home && app.page != .Workout && app.choice is .Some(focus) {
+        today = .Some(vana.ui.Today.prepare(app.training, focus))
     }
     let profile = app.training.profile()
     vana.ui.Screen {
         sheet: app.sheet_view(),
-        local, today, course: app.course.loaded(), countdown: app.training.countdown(),
+        local, today, countdown: app.training.countdown(),
         ride, current_pause_ms: readout.current_pause_ms, motion: readout.motion,
         heart_bpm: readout.heart_bpm, cadence_rpm: readout.cadence_rpm,
         power_w: if ride.phase == .Home { readout.power_w }
@@ -78,24 +76,18 @@ priv fn climb_page(app: App, readout: Readout) -> Content {
 pub fn App.render(mut app: App, storage: vana.ui.Storage) needs { Display, vana.ui.Text } fails { PanelError } {
     latch_numbers(mut app)
     let readout = displayed_readout(app)
-    if format_view(app) is .Some(view) {
-        paint(app, readout, screen_with(app, readout, storage), .Format(view))?
-        return
-    }
-    if app.losing_rides() {
-        paint(app, readout, screen_with(app, readout, storage), .LoseRides(app.unsaved()))?
-        return
-    }
-    if app.phone.view is .Some(view) {
-        paint(app, readout, screen_with(app, readout, storage), .Phone(view))?
-        if app.phone.shown.is_none() { app.phone.shown = .Some(app.last_ms) }
-        return
-    }
-    if app.power_prompt() is .Some(prompt) {
-        paint(app, readout, screen_with(app, readout, storage), .Power(prompt))?
-        return
-    }
-    let content: Content = match app.standby() {
+    let content = prepare_content(mut app, readout)
+    paint(app, readout, screen_with(app, readout, storage), content)?
+    if content is .Phone(_) && app.phone.shown.is_none() { app.phone.shown = .Some(app.last_ms) }
+}
+
+@inline(never)
+priv fn prepare_content(mut app: App, readout: Readout) -> Content {
+    if format_view(app) is .Some(view) { return .Format(view) }
+    if app.losing_rides() { return .LoseRides(app.unsaved()) }
+    if app.phone.view is .Some(view) { return .Phone(view) }
+    if app.power_prompt() is .Some(prompt) { return .Power(prompt) }
+    match app.standby() {
         .Black => .Black,
         .Sheet => .Standby,
         .Awake => match app.sensor_view() {
@@ -112,7 +104,6 @@ pub fn App.render(mut app: App, storage: vana.ui.Storage) needs { Display, vana.
             },
         },
     }
-    paint(app, readout, screen_with(app, readout, storage), content)?
 }
 
 priv fn paint(app: App, readout: Readout, screen: vana.ui.Screen, content: Content) needs { Display, vana.ui.Text } fails { PanelError } {

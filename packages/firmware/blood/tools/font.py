@@ -12,7 +12,7 @@ OUT = ROOT / "packages/firmware/blood/vana/ui/font_data.blood"
 
 FACES = [
     ("TAG",       " !%-./0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ^"),
-    ("LABEL",     " !%-./0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ^abcdefghijklmnopqrstuvwxyz"),
+    ("LABEL",     "".join(map(chr, range(32, 127)))),
     ("HEADING",   " !%'-./0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ^abcdefghijklmnopqrstuvwxyz"),
     ("DIGITS_26", " -./0123456789:%"),
     ("DIGITS_40", " -./0123456789:%"),
@@ -21,7 +21,7 @@ FACES = [
     ("DIGITS_19", " -.%0123456789km"),
     ("DIGITS_22", " %"),
     ("DIGITS_34", " -.0123456789"),
-    ("NOTE",      " 3?ADEFGHIMNOPRSTVXacdefghilnoprstuy"),
+    ("NOTE",      " '0123456789:?ADEFGHIMNOPRSTVXacdefghiklnoprstuwy"),
     ("LARGE",     " -%0123456789"),
     ("SIGN_50",   " .0123456789"),
     ("SIGN_32",   " .0123456789"),
@@ -33,6 +33,7 @@ FACES = [
     ("BODY",      " 0123456789:?ABCDEFGHIKLMNOPRSTUVWY"),
     ("FOOT_20",   " .0123456789"),
     ("TITLE",     " ?ADEFINORSTUV"),
+    ("CLOCK",     " -0123456789:"),
 ]
 
 text = SRC.read_text()
@@ -118,7 +119,7 @@ start = len(all_glyphs)
 marks = {
     "B": "chevron", "C": "chevron-right", "D": "span", "F": "flag",
     "H": "phone", "L": "sun-large", "M": "peak", "N": "moon", "P": "power",
-    "R": "ramp", "S": "satellite", "T": "tick", "U": "up", "X": "trash",
+    "R": "ramp", "S": "satellite", "T": "tick", "U": "up", "W": "satellite-wide", "X": "trash",
     "Y": "sun", "Z": "sun-small",
 }
 sensors = art.split("pub static SENSORS_22:", 1)[1].split("pub static SENSORS_26:", 1)[0]

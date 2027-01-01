@@ -166,6 +166,9 @@ pack=../terrain/tests/data/farellones.terrain
 Supply a VCRS v2 route with 2 to 2,048 points via `--course FILE` or a VW v2
 plan via `--workout FILE`. At Home, `COURSE LOAD` and `WORKOUT LOAD` read
 `course.dat` and `workouts/today.vw` from the card's FILES volume.
+With a saved workout, MOVE cycles through Today, Just Ride and Sensors.
+ACT opens the focused item. Taps select the card or sensor widget directly.
+Replay `scenarios/today.trace --ride --card @training` to exercise the plan.
 
 ## Control time, inputs and failures
 

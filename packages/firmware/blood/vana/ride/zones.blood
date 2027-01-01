@@ -1,6 +1,6 @@
 namespace vana.ride
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct ZoneTime {
     pub power_ms: [u64; 7] = [0; 7],
     pub heart_ms: [u64; 5] = [0; 5],

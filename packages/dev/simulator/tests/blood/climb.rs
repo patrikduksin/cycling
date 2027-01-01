@@ -54,6 +54,7 @@ fn pressure_and_wheel_on_a_six_percent_hill() {
             expected.push(json!({
                 "at_ms": now, "page": "climb", "phase": "recording",
                 "altitude_dm": totals.altitude_dm(), "ascent_dm": totals.ascent_dm(),
+                "descent_dm": totals.descent_dm(),
                 "gradient_tenths": grade.tenths(), "power_3s_w": power_3s,
                 "climb": summary(climbs.climbing()), "last_climb": summary(climbs.last_climb()),
                 "vam_m_h": climbs.vam_m_h(),

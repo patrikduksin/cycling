@@ -1,0 +1,106 @@
+namespace vana.ui
+
+/// Precompute the line and bar geometry once when the ride closes.
+pub struct Finish {
+    priv picture: Picture = Picture.none(),
+    priv climbed_m: Option<u32> = .None,
+    priv normalized: Option<u16> = .None,
+    priv zone_end: [u16; 7] = [0; 7],
+    priv history_failed: bool = false,
+}
+
+pub fn Finish.empty() -> Finish { .{} }
+
+@budget(max_heap_allocs: 0)
+pub fn Finish.prepare(move picture: Picture, metrics: vana.ride.MetricsSnapshot,
+                      climbed_m: Option<u32>, history_failed: bool) -> Finish {
+    let finish = Finish { picture: move picture, climbed_m, normalized: metrics.normalized_power, history_failed }
+    if metrics.power_ms > 0 {
+        let total: u64 = 0
+        for i in 0..finish.zone_end.len() {
+            total = total.saturating_add(metrics.zones.power_ms[i])
+            let (width, _) = std.u64.div_rem_wide(total.mul_wide(208), metrics.power_ms) ?? (208u64, 0)
+            finish.zone_end[i] = std.num.min(width, 208u64).to_u16()
+        }
+    }
+    finish
+}
+
+pub fn paint_finish(screen: Screen, finish: Finish, y: u32, mut pixels: [u16]) needs { Text } {
+    let theme = theme_for(screen.light)
+    let .Some(band) = content_band(screen, theme, y, mut pixels) else { return }
+    paint_done(screen, finish, theme, band, mut pixels)
+}
+
+priv fn finish_stat(band: Band, mut pixels: [u16], theme: Theme, x: u32, label: str,
+                    value: FmtBuf, color: u16) needs { Text } {
+    draw_text_raw(band, mut pixels, .Tag, x, 172, 76, .Center, theme.sub, label)
+    draw_fit_buf(band, mut pixels, .Digits26, .Tag, x, 191, 76, .Center, color, value)
+}
+
+priv fn paint_done(screen: Screen, finish: Finish, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    let (disc_col, title, sub, sub_col) = match screen.storage {
+        .Ready => (theme.good, "Ride saved", "Complete", theme.sub)
+        .Internal => (theme.good, "Ride saved", "Internal storage", theme.sub)
+        .Volatile => (theme.warn, "RAM only", "Not saved to storage", theme.warn)
+        .Full => (theme.bad, "Incomplete", "Storage full", theme.bad)
+        .Fault => (theme.bad, "Not saved", "Storage fault", theme.bad)
+    }
+    fill_disc(band, mut pixels, 104, 136, 56, disc_col)
+    if screen.storage == .Ready || screen.storage == .Internal {
+        draw_check_icon(band, mut pixels, 26, 34, theme.on_tone)
+    } else {
+        let icon_ink = if screen.storage == .Volatile && !screen.light { theme.on_fill } else { theme.on_tone }
+        draw_alert_icon(band, mut pixels, 26, 34, icon_ink)
+    }
+    draw_text_raw(band, mut pixels, .Heading, 48, 16, 136, .Left, theme.text, title)
+    if screen.storage == .Ready && screen.local is .Some(day) {
+        draw_buf(band, mut pixels, .Tag, 48, 42, 182, .Left, sub_col, fmt_date(day))
+    } else {
+        draw_text_raw(band, mut pixels, .Tag, 48, 42, 182, .Left, sub_col, sub)
+    }
+    draw_battery(band, mut pixels, theme, 24, screen)
+
+    fill_rect(band, mut pixels, 0, 62, WIDTH, 63, theme.rule)
+
+    if finish.picture.is_some() {
+        finish.picture.paint(16, 68, screen.light, band.y, mut pixels)
+    } else {
+        draw_text_raw(band, mut pixels, .Tag, 10, 72, 220, .Center, theme.sub, "DISTANCE KM")
+        draw_fit_buf(band, mut pixels, .Hero, .Digits40, 10, 92, 220, .Center, theme.text, fmt_distance(screen.ride.distance_mm))
+    }
+    fill_rect(band, mut pixels, 0, 165, WIDTH, 166, theme.rule)
+    let climbed = if finish.climbed_m is .Some(m) { fmt_u32(m) } else { fmt_opt_u16(.None) }
+    if finish.picture.is_some() {
+        finish_stat(band, mut pixels, theme, 4, "KM", fmt_distance(screen.ride.distance_mm), theme.text)
+        finish_stat(band, mut pixels, theme, 82, "TIME", fmt_short_time(screen.ride.active_ms), theme.text)
+    } else {
+        finish_stat(band, mut pixels, theme, 4, "TIME", fmt_short_time(screen.ride.active_ms), theme.text)
+        finish_stat(band, mut pixels, theme, 82, "UP M", climbed, theme.text)
+    }
+    if finish.picture.kind() == .Route {
+        finish_stat(band, mut pixels, theme, 160, "UP M", climbed, theme.text)
+    } else {
+        finish_stat(band, mut pixels, theme, 160, "NP W", fmt_opt_u16(finish.normalized),
+                    if finish.normalized.is_some() { theme.power } else { theme.sub })
+    }
+
+    if finish.history_failed {
+        draw_text_raw(band, mut pixels, .Tag, 4, 232, 232, .Center, theme.warn, "Workout summary not saved")
+    } else if finish.zone_end[6] > 0 {
+        draw_text_raw(band, mut pixels, .Tag, 4, 225, 232, .Center, theme.sub, "TIME IN POWER ZONES")
+        let x: u32 = 16
+        for i in 0..finish.zone_end.len() {
+            let end = 16 + finish.zone_end[i].to_u32()
+            if end > x { fill_rect(band, mut pixels, x, 244, end, 253, zone_color(i.to_u8() + 1, theme, screen.light)) }
+            x = end
+        }
+    } else {
+        draw_text_raw(band, mut pixels, .Tag, 16, 232, 44, .Left, theme.sub, "LAPS")
+        draw_buf(band, mut pixels, .Label, 65, 229, 38, .Left, theme.text, fmt_u32(screen.ride.laps))
+        draw_text_raw(band, mut pixels, .Tag, 102, 232, 61, .Left, theme.sub, "PAUSED")
+        draw_buf(band, mut pixels, .Tag, 164, 232, 60, .Right, theme.text, fmt_short_time(screen.ride.paused_ms))
+    }
+    fill_focused_card(band, mut pixels, 14, 268, 226, 308, 14, theme.raised, theme)
+    draw_text_raw(band, mut pixels, .Label, 14, 279, 212, .Center, theme.text, "DONE · ACT HOME")
+}

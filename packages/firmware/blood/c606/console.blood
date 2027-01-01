@@ -260,6 +260,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
             .{ data: "awake" }
         },
         "RIDE STATUS" => .{ data: ride_info(device.app) },
+        "RIDE METRICS" => .{ data: std.json.encode(device.app.ride_metrics()) },
         _ if std.text.starts_with(text, "EXPORT ") => export(device.app, text),
         _ if device.app.phone_view().is_some() && (text.starts_with("HARNESS ") || text.starts_with("VANA ")) =>
             .{ status: "BUSY", data: "local pairing" },

@@ -22,6 +22,9 @@ test('pressure loss and a pause leave the climb intact until descent, a new ride
   expect(resume).toMatchObject({ page: 'climb', climb: gap.climb })
   expect(descent).toMatchObject({ gradient_tenths: -120, climb: null, last_climb: { gain_dm: 338 } })
   expect(done).toMatchObject({ phase: 'done', rides: 3 })
+  expect(done.labels.map(l => l.text)).toEqual(expect.arrayContaining([
+    'Ride saved', 'TIME IN POWER ZONES', 'NP W', '--',
+  ]))
   expect(next).toMatchObject({ phase: 'recording', page: 'main', ascent_dm: 0, climb: null, last_climb: null })
 })
 
@@ -230,6 +233,7 @@ test('SHOW leaves distance, recorded samples and FIT unchanged', async () => {
       const rows = result.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
       const final = rows.pop()
       expect(final.distance_mm).toBe(distanceAt(8540, 10, 990, 1000, 500))
+      expect(final.odometer_mm).toBe(distanceAt(8540, 1000, 1000))
       expect(rows.map(row => [row.at_ms, row.heart_bpm])).toEqual(samples)
       return { final, raw: await Bun.file(raw).bytes(), fit: await Bun.file(fit).bytes() }
     }
@@ -488,6 +492,7 @@ test('a missing workout directory cannot undo a saved ride or trigger a second f
   expect(done).toMatchObject({
     phase: 'done', fault: null, rides: 3, workout_save: { Failed: { 0: { Files: { 0: 'NoVolume' } } } },
   })
+  expect(done.labels.map(l => l.text)).toContain('Workout summary not saved')
   expect(home).toMatchObject({
     phase: 'home', rides: 3, slots: done.slots, startup: { recovered: null }, workout_save: null,
   })

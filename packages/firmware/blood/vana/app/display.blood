@@ -9,9 +9,14 @@ pub service Display {
 
 pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
     let ride = app.summary()
+    ride.distance_mm = app.odometer_mm()
     let battery = app.battery_status(app.last_ms)
     let local: Option<vana.clock.Local> = .None
     if ride.phase == .Home && app.utc(app.last_ms) is .Some(utc) { local = app.zone.local(utc) }
+    if ride.phase == .Done {
+        let (_, start) = app.journal.writer.identity()
+        if start is .Some(utc) { local = app.zone.local(utc) }
+    }
     let today: Option<vana.ui.Today> = .None
     if ride.phase == .Home && app.page == .Main && app.choice is .Some(focus) {
         let plan = app.training()
@@ -101,6 +106,7 @@ priv fn paint(app: App, screen: vana.ui.Screen, content: Content) needs { Displa
                 .Workout(training) => vana.ui.paint_workout(screen, training, y, mut pixels),
                 .Phone(view) => vana.ui.paint_phone(view, screen.light, y, mut pixels),
                 .Sensors(view) => vana.ui.paint_sensors(view, screen.light, y, mut pixels),
+                .Ride if screen.ride.phase == .Done => vana.ui.paint_finish(screen, app.stats.view().finish, y, mut pixels),
                 .Ride => vana.ui.paint(screen, y, mut pixels),
             }
         }

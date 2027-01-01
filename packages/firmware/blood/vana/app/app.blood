@@ -84,6 +84,7 @@ pub struct App {
     priv locked: bool = false,
     priv course: vana.course.Course,
     priv training: vana.workout.Workout,
+    priv stats: std.Box<RideMetrics>,
     priv history: Option<WorkoutSave> = .None,
     priv fault: Option<MediaError> = .None,
     priv intent: vana.intent.Status = .Clear,
@@ -96,6 +97,7 @@ pub fn App.empty(buttons: vana.companion.SwitchMap = vana.companion.C606_SWITCHE
         ride: vana.ride.Ride.new(), journal: Journal.empty(), sensors: vana.sensors.Sensors.new(), intent,
         switches: vana.companion.Switches.new(buttons), hold: vana.companion.HoldReboot.new(buttons.back),
         climbs: vana.climb.Climbs.new(), course: vana.course.Course.new(), training: vana.workout.Workout.new(),
+        stats: new_metrics(),
     }
 }
 
@@ -106,6 +108,8 @@ pub fn App.mount(now: u64, intent: vana.intent.Status = .Clear) -> App needs { S
     app.last_ms = now
     app.controls.activity(now)
     app.ride = ride
+    let stats = app.stats.view_of_mut()
+    stats[0].distance_mm = app.ride.summary().distance_mm
     if app.ride.summary().laps > 0 { app.notices.lap_start_ms = app.ride.summary().active_ms }
     app
 }
@@ -363,15 +367,21 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
         }
     }
     if mark.is_some() { app.fault = if app.journal.truncated { .Some(.Full) } else { .None } }
-    if mark == .Some(.Start) { app.climbs.reset() }
-    if climb is .Some(step) { app.climbs.add(step.ms, step.mm, step.altitude_dm) }
+    if mark == .Some(.Start) { reset_metrics(mut app) }
+    if climb is .Some(step) {
+        let reading = sample_now(app, elevation)
+        count_step(mut app, step, reading)
+    }
     app.elevation = elevation
     app.ride = next
     observe_track(mut app, motion, mark)
     settle_choice(mut app, phase, mark, gesture)
     follow(mut app, phase, mark, gesture)
     if mark == .Some(.Start) { app.history = .None }
-    if mark == .Some(.Finish) { app.history = keep_workout(app) }
+    if mark == .Some(.Finish) {
+        app.history = keep_workout(app)
+        finish_picture(mut app)
+    }
     let after = app.summary().phase
     settle_wheel(mut app, after)
     if skips_today(app) {

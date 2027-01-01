@@ -1,6 +1,6 @@
 namespace vana.ride
 
-@derive(Copy, Eq, std.Json)
+@derive(Eq, std.Json)
 pub struct MetricsSnapshot {
     pub moving_ms: u64,
     pub avg_speed_mm_s: Option<u32>,
@@ -100,6 +100,6 @@ pub fn Metrics.snapshot(m: Metrics, distance_mm: u64, ftp_watts: u16) -> Metrics
         avg_heart_bpm: m.heart.value().map { move bpm => bpm.to_u16() },
         max_heart_bpm: m.max_heart_bpm,
         avg_cadence_rpm: m.cadence.value().map { move tenths => ((tenths + 5) / 10).to_u16() },
-        zones: m.zones,
+        zones: m.zones.clone(),
     }
 }

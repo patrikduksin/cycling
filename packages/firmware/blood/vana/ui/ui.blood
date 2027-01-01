@@ -86,6 +86,6 @@ pub fn paint(screen: Screen, y: u32, mut pixels: [u16]) needs { Text } {
             }
         }
         .Confirm => paint_confirm(screen, theme, band, mut pixels)
-        .Done => paint_done(screen, theme, band, mut pixels)
+        .Done => paint_done(screen, Finish {}, theme, band, mut pixels)
     }
 }

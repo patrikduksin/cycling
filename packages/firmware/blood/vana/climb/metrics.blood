@@ -10,6 +10,7 @@ pub struct Metrics {
     pub power_3s_watts: Option<u16> = .None,
     pub altitude_dm: Option<i32> = .None,
     pub ascent_dm: u32 = 0,
+    pub descent_dm: u32 = 0,
     priv base: Option<(u32, u32)> = .None,
     priv watts: [Option<u16>; 3] = [.None; 3],
     priv second: u32 = 0,
@@ -26,6 +27,7 @@ pub fn Metrics.new() -> Metrics { .{} }
 pub fn Metrics.reset(mut m: Metrics) {
     m.altitude_dm = .None
     m.ascent_dm = 0
+    m.descent_dm = 0
     m.trend = .Level
     m.fresh = false
 }
@@ -100,6 +102,7 @@ pub fn Metrics.record(mut m: Metrics, pressure: Option<vana.sensors.Pressure>) -
         m.trend = .Climbing
         m.anchor_dm = altitude
     } else if rise < -30 || (rise < 0 && m.trend == .Descending) {
+        m.descent_dm = m.descent_dm.saturating_add((-rise).to_u32())
         m.trend = .Descending
         m.anchor_dm = altitude
     }

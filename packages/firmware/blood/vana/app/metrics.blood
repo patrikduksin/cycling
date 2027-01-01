@@ -1,0 +1,72 @@
+namespace vana.app
+
+priv struct RideMetrics {
+    priv totals: vana.ride.Metrics,
+    priv distance_mm: u64 = 0,
+    priv power: vana.ride.PowerTrace,
+    priv finish: vana.ui.Finish = vana.ui.Finish.empty(),
+}
+
+@inline(never)
+priv fn new_metrics() -> std.Box<RideMetrics> {
+    std.Box.new(RideMetrics {
+        totals: vana.ride.Metrics.new(), power: vana.ride.PowerTrace.new(),
+    })
+}
+
+pub fn App.ride_metrics(app: App) -> vana.ride.MetricsSnapshot {
+    let ride = app.stats.view()
+    ride.totals.snapshot(ride.distance_mm, app.training.profile().ftp_watts)
+}
+
+/// The live odometer runs on whole intervals. The journal separately
+/// credits the final fraction at a pause so recovery keeps its precision.
+pub fn App.odometer_mm(app: App) -> u64 {
+    if app.summary().phase == .Home { return 0 }
+    app.stats.view().distance_mm
+}
+
+pub fn App.power_bars(app: App) -> vana.ride.PowerBars {
+    let ride = app.stats.view()
+    if ride.power.powered() { ride.power.bars() } else { .{} }
+}
+
+// Count once per odometer interval, independently of journal batching.
+// A rejected write leaves the metrics, climbs and power trace untouched.
+@budget(max_heap_allocs: 0)
+priv fn count_step(mut app: App, step: ClimbStep, sample: vana.record.Sample) {
+    let profile = app.training.profile()
+    let ride = app.stats.view_of_mut()
+    ride[0].distance_mm = ride[0].distance_mm.saturating_add(step.mm)
+    ride[0].totals.advance(step.ms, sample, profile)
+    ride[0].power.add(step.ms, sample.power_watts)
+    app.climbs.add(step.ms, step.mm, step.altitude_dm)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn reset_metrics(mut app: App) {
+    let ride = app.stats.view_of_mut()
+    ride[0].distance_mm = 0
+    ride[0].totals.reset()
+    ride[0].power.reset()
+    ride[0].finish = vana.ui.Finish.empty()
+    app.climbs.reset()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn finish_picture(mut app: App) {
+    let totals = app.ride_metrics()
+    let climbed: Option<u32> = if app.elevation.metrics.altitude_dm.is_some() {
+        .Some(app.elevation.metrics.ascent_dm / 10)
+    } else { .None }
+    let profile = app.training.profile()
+    let ride = app.stats.view_of_mut()
+    let picture = if app.navigation is .Some(boxed) {
+        let path = boxed.view()
+        vana.ui.Picture.new(path.trail.crumbs(), ride[0].power, profile)
+    } else {
+        vana.ui.Picture.new([], ride[0].power, profile)
+    }
+    let failed = app.history is .Some(.Failed(_))
+    ride[0].finish = vana.ui.Finish.prepare(move picture, totals, climbed, failed)
+}

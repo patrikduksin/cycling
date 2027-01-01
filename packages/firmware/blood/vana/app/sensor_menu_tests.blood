@@ -82,3 +82,109 @@ test "forget needs settled focus and navigation after lost input" {
     assert id.kind == .Custom("unsafe forget")
     assert steps.len() == 2 && steps[0] == .Loss && steps[1] == .Act
 }
+
+priv fn ant_crc16(bytes: [u8]) -> u16 {
+    let crc: u16 = 0
+    for byte in bytes {
+        crc ^= byte.to_u16() << 8
+        for _ in 0..8 {
+            crc = if (crc & 0x8000) == 0 { crc << 1 } else { (crc << 1) ^ 0x1021 }
+        }
+    }
+    crc
+}
+
+priv fn ant_frame(kind: u8, payload: [u8; 8]) -> [u8; 16] {
+    let raw: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 4, kind,
+        payload[0], payload[1], payload[2], payload[3], payload[4], payload[5], payload[6], payload[7], 0, 0]
+    let crc = ant_crc16(raw[0..14])
+    std.bytes.store_u16_le_slice(mut raw, 14, crc)
+    raw
+}
+
+priv fn feed_link(mut link: vana.companion.Link, now: u64, bytes: [u8]) {
+    for b in bytes { link.push(now, b) }
+    while link.next().is_some() {}
+}
+
+priv fn ready_ride_link(saved: vana.companion.Saved) -> vana.companion.Link {
+    let link = vana.companion.Link.new(0, saved)
+    link.enable_ride_sensors()
+    let assert .Some(_) = link.poll(0)
+    link.submitted(0, true)
+    for now in [100u64, 3000u64] {
+        feed_link(mut link, now, ant_frame(16, [0xf1, 1, 0, 0, 0, 0, 0x96, 0]))
+        feed_link(mut link, now, ant_frame(16, [0xf1, 2, 0, 0, 0, 0, 0x96, 0]))
+        feed_link(mut link, now, ant_frame(16, [0xf1, 3, 0x2e, 0xfb, 0x15, 0x9c, 0x9a, 0]))
+    }
+    link
+}
+
+priv fn connect_peer(mut link: vana.companion.Link, peer: vana.companion.Peer, now: u64) {
+    let _ = link.poll(now)
+    link.submitted(now, true)
+    feed_link(mut link, now + 1, ant_frame(1, [0x17, peer.device_type, (peer.number & 0xff).to_u8(), 0, peer.transmission, 3, 0, 0]))
+    assert link.connected(peer)
+}
+
+test "sensor menu and sheet glance reflect ANT+ battery reports, channel loss and peer switches" {
+    let power_a = vana.companion.Peer { device_type: 11, number: 0x1101, transmission: 5 }
+    let power_b = vana.companion.Peer { device_type: 11, number: 0x1102, transmission: 5 }
+    let heart = vana.companion.Peer { device_type: 120, number: 0x2201, transmission: 1 }
+    let saved = vana.companion.Saved.new()
+    saved.remember(0, power_a)
+    saved.remember(1, heart)
+    saved.remember(2, power_b)
+    let link = ready_ride_link(saved)
+    let app = App.empty()
+
+    // Open sheet while sensors are saved but offline.
+    let _ = app.input(3010, .Contact(.Down { x: 120, y: 4 }))
+    let _ = app.input(3020, .Contact(.Down { x: 120, y: 70 }))
+    let _ = app.input(3030, .Contact(.Up))
+    assert app.sheet_open()
+    provide { vana.trace.Buffer(0, false) } {
+        assert app.manage_sensors(mut link, 3030)
+    }
+    let assert .Some(sheet0) = app.sheet_view()
+    assert sheet0.glance.count == 2
+    assert sheet0.glance.items[0] == .{ kind: .Power, live: false, battery: .None }
+    assert sheet0.glance.items[1] == .{ kind: .Heart, live: false, battery: .None }
+
+    // Connect power_a and heart, then feed real ANT+ page 0x52 (Low, 2.5V) and HR page 0x87 (Critical, 2.2V).
+    connect_peer(mut link, power_a, 3040)
+    connect_peer(mut link, heart, 3050)
+    feed_link(mut link, 3060, ant_frame(11, [0x52, 0xff, 0x02, 0, 0, 0, 0x80, 0x42]))
+    feed_link(mut link, 3060, ant_frame(120, [0x87, 0xff, 0x33, 0x52, 0, 0, 1, 140]))
+    provide { vana.trace.Buffer(0, false) } {
+        assert app.manage_sensors(mut link, 3060)
+    }
+    let assert .Some(sheet1) = app.sheet_view()
+    assert sheet1.glance.items[0] == .{ kind: .Power, live: true, battery: .Some(.Low) }
+    assert sheet1.glance.items[1] == .{ kind: .Heart, live: true, battery: .Some(.Critical) }
+
+    // Open sensor menu: power_a has Low 2.5V, heart has Critical 2.2V, power_b (inactive) has None.
+    app.controls.sheet = false
+    app.controls.sensor_request = true
+    manage_menu(mut app, mut link, 3070)
+    let assert .Some(view) = app.sensor_view()
+    assert view.rows[0].connected && view.rows[0].battery == .Some(.{ status: .Low, volts_tenths: .Some(25) })
+    assert view.rows[1].connected && view.rows[1].battery == .Some(.{ status: .Critical, volts_tenths: .Some(22) })
+    assert !view.rows[2].connected && view.rows[2].battery.is_none()
+
+    // Switching preferred power meter to power_b clears power_a's battery immediately.
+    assert link.prefer(power_b, 3080)
+    manage_menu(mut app, mut link, 3080)
+    let assert .Some(switched) = app.sensor_view()
+    assert switched.rows[0].number == power_b.number && switched.rows[0].battery.is_none()
+    assert switched.rows[1].number == power_a.number && switched.rows[1].battery.is_none()
+    assert switched.rows[2].number == heart.number && switched.rows[2].battery == .Some(.{ status: .Critical, volts_tenths: .Some(22) })
+
+    // UART loss clears all sensor batteries in both menu and sheet glance.
+    link.loss(3090)
+    manage_menu(mut app, mut link, 3090)
+    let assert .Some(lost) = app.sensor_view()
+    assert lost.rows[0].battery.is_none() && lost.rows[1].battery.is_none() && lost.rows[2].battery.is_none()
+    assert app.menu.glance.items[0] == .{ kind: .Power, live: false, battery: .None }
+    assert app.menu.glance.items[1] == .{ kind: .Heart, live: false, battery: .None }
+}

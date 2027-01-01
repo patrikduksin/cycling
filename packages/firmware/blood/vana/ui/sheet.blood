@@ -4,11 +4,34 @@ namespace vana.ui
 pub enum SheetControl { Dimmer, Brighter, Level(u8), DayNight, Sensors, Phone, Close }
 
 @derive(Copy, Eq)
+pub struct SheetSensor {
+    pub kind: SensorKind = .Other,
+    pub live: bool = false,
+    pub battery: Option<vana.sensors.BatteryStatus> = .None,
+}
+
+@derive(Copy, Eq)
+pub struct SheetGlance {
+    pub items: [SheetSensor; 3] = [SheetSensor {}; 3],
+    pub count: u8 = 0,
+}
+
+pub fn SheetGlance.push(mut g: SheetGlance, sensor: SheetSensor) {
+    if g.count >= 3 { return }
+    for i in 0..g.count.to_u64() {
+        if g.items[i].kind == sensor.kind { return }
+    }
+    g.items[g.count.to_u64()] = sensor
+    g.count += 1
+}
+
+@derive(Copy, Eq)
 pub struct Sheet {
     pub level: u8,
     pub light: bool,
     pub phone: bool = false,
     pub pressed: Option<SheetControl> = .None,
+    pub glance: SheetGlance = .{},
 }
 
 priv const BAR_LEFT: u32 = 56
@@ -82,20 +105,78 @@ priv fn draw_look(band: Band, mut pixels: [u16], theme: Theme, sheet: Sheet) nee
     }
 }
 
+priv fn glance_tag(kind: SensorKind) -> str {
+    match kind {
+        .Heart => "HR",
+        .Power => "PWR",
+        .Speed => "SPD",
+        .Cadence => "CAD",
+        .Combined => "CSC",
+        .Radar => "RDR",
+        .Other => "ANT",
+    }
+}
+
+priv fn glance_kind_tone(kind: SensorKind, theme: Theme) -> u16 {
+    match kind {
+        .Heart => theme.heart,
+        .Power => theme.power,
+        .Speed | .Combined => theme.speed,
+        .Cadence => theme.cadence,
+        .Radar | .Other => theme.text,
+    }
+}
+
+priv fn glance_dot_tone(item: SheetSensor, theme: Theme) -> u16 {
+    if !item.live { return theme.warn }
+    match item.battery {
+        .Some(.Critical) => theme.bad,
+        .Some(.Low) => theme.warn,
+        _ => theme.good,
+    }
+}
+
+priv fn glance_status(item: SheetSensor, theme: Theme) -> (str, u16) {
+    if !item.live { return ("OFF", theme.sub) }
+    match item.battery {
+        .Some(.New) => ("NEW", theme.good),
+        .Some(.Good) => ("GOOD", theme.good),
+        .Some(.Ok) => ("OK", theme.good),
+        .Some(.Low) => ("LOW", theme.warn),
+        .Some(.Critical) => ("CRIT", theme.bad),
+        .None => ("LIVE", theme.good),
+    }
+}
+
 priv fn draw_glance(band: Band, mut pixels: [u16], theme: Theme, sheet: Sheet, screen: Screen) needs { Text } {
     let held = sheet.pressed == .Some(.Sensors)
     let fill = if held { theme.focus } else { theme.raised }
     let ink = if held { theme.on_tone } else { theme.text }
     fill_rounded(band, mut pixels, 10, 124, 230, 172, 14, fill)
-    draw_text_raw(band, mut pixels, .Label, 23, 139, 84, .Left, ink, "Sensors")
-    let sensors = [(screen.heart_bpm, "HR", theme.heart), (screen.cadence_rpm, "RPM", theme.cadence),
-                   (screen.power_w, "W", theme.power)]
-    let x: u32 = 88
-    for (value, label, tone) in sensors {
-        let color = if held { ink } else if value.is_some() { tone } else { theme.sub }
-        draw_text_raw(band, mut pixels, .Tag, x, 131, 42, .Center, color, label)
-        draw_buf(band, mut pixels, .Tag, x, 150, 42, .Center, color, fmt_opt_u16(value))
-        x += 42
+    if sheet.glance.count > 0 {
+        let count = std.num.min(sheet.glance.count, 3u8)
+        for i in 0u8..count {
+            let item = sheet.glance.items[i.to_u64()]
+            let sx: u32 = 18 + i.to_u32() * 63
+            let dot = if held { ink } else { glance_dot_tone(item, theme) }
+            let kind_color = if held { ink } else if item.live { glance_kind_tone(item.kind, theme) } else { theme.sub }
+            let (word, word_tone) = glance_status(item, theme)
+            let status_color = if held { ink } else { word_tone }
+            fill_disc(band, mut pixels, (4 * (sx + 10)).to_i32(), 4 * 136, 12, dot)
+            draw_text_raw(band, mut pixels, .Tag, sx + 16, 131, 45, .Left, kind_color, glance_tag(item.kind))
+            draw_text_raw(band, mut pixels, .Tag, sx + 16, 150, 45, .Left, status_color, word)
+        }
+    } else {
+        draw_text_raw(band, mut pixels, .Label, 23, 139, 84, .Left, ink, "Sensors")
+        let sensors = [(screen.heart_bpm, "HR", theme.heart), (screen.cadence_rpm, "RPM", theme.cadence),
+                       (screen.power_w, "W", theme.power)]
+        let x: u32 = 88
+        for (value, label, tone) in sensors {
+            let color = if held { ink } else if value.is_some() { tone } else { theme.sub }
+            draw_text_raw(band, mut pixels, .Tag, x, 131, 42, .Center, color, label)
+            draw_buf(band, mut pixels, .Tag, x, 150, 42, .Center, color, fmt_opt_u16(value))
+            x += 42
+        }
     }
     draw_play_icon(band, mut pixels, 219, 148, 6, 12, ink)
 }

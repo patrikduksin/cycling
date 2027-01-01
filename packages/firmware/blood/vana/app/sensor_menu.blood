@@ -7,6 +7,7 @@ priv struct SensorMenu {
     last_press: Option<u64> = .None,
     needs_move: bool = false,
     opened: u64 = 0,
+    glance: vana.ui.SheetGlance = .{},
 }
 
 pub fn App.sensor_view(app: App) -> Option<vana.ui.SensorView> { app.menu.view }
@@ -73,10 +74,16 @@ priv fn saved_by_rank(saved: vana.companion.Saved, index: u8) -> Option<vana.com
 
 priv fn sensor_row(link: vana.companion.Link, peer: vana.companion.Peer, nearby: bool, now: u64) -> vana.ui.SensorRow {
     let saved = link.saved()
+    let battery: Option<vana.ui.SensorBattery> = if nearby {
+        .None
+    } else {
+        link.sensor_battery(peer).map { move b => vana.ui.SensorBattery.from_battery(b) }
+    }
     let row = vana.ui.SensorRow {
         retry_seconds: link.retry_seconds(peer, now),
         kind: sensor_kind(peer.device_type), number: peer.number,
         active: saved.active(peer.device_type) == .Some(peer), connected: link.connected(peer),
+        battery,
     }
     for i in 0..10 {
         let other = if nearby { link.candidate(i, now) } else { saved.get(i) }
@@ -86,6 +93,24 @@ priv fn sensor_row(link: vana.companion.Link, peer: vana.companion.Peer, nearby:
         }
     }
     row
+}
+
+priv fn sheet_glances(link: vana.companion.Link) -> vana.ui.SheetGlance {
+    let saved = link.saved()
+    let glance = vana.ui.SheetGlance {}
+    for rank in 0u8..10 {
+        if glance.count >= 3 { break }
+        let .Some(peer) = saved_by_rank(saved, rank) else { continue }
+        let kind = peer.device_type
+        let live = link.owns(kind)
+        let battery: Option<vana.sensors.BatteryStatus> = if live {
+            link.active_sensor_battery(kind).map { move b => b.status }
+        } else {
+            .None
+        }
+        glance.push(.{ kind: sensor_kind(kind), live, battery })
+    }
+    glance
 }
 
 priv fn refresh_menu(mut view: vana.ui.SensorView, selected: Option<vana.companion.Peer>, link: vana.companion.Link, now: u64) {
@@ -163,16 +188,22 @@ pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64)
     if app.summary().phase != .Home && link.gnss_status().resume_at_ms.is_some() {
         let _ = link.gnss_resume(now)
     }
+    let glance_before = app.menu.glance
+    let glance = sheet_glances(link)
+    let glance_changed = glance != glance_before
+    app.menu.glance = glance
     let before = app.menu.view
     if app.take_sensor_request() {
         let initial: vana.ui.SensorView = if link.saved().count() == 0 { nearby(mut link, now) } else { .{} }
-        app.menu = .{ view: .Some(initial) }
+        app.menu = .{ view: .Some(initial), glance }
     }
-    let .Some(view) = app.menu.view else { return false }
+    let .Some(view) = app.menu.view else {
+        return app.sheet_open() && glance_changed
+    }
     if app.standby() != .Awake {
         link.cancel_pairing()
         link.cancel_zero()
-        app.menu = .{}
+        app.menu = .{ glance }
         return true
     }
     match std.mem.replace(mut app.menu.pending, .None) {
@@ -182,7 +213,7 @@ pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64)
             let saved = link.saved()
             if view.page == .Saved || saved.count() == 0 {
                 link.cancel_pairing()
-                app.menu = .{}
+                app.menu = .{ glance }
                 return true
             }
             if view.page == .Forget { view = .{ page: .Detail } }
@@ -233,6 +264,7 @@ pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64)
         .None => {},
     }
     refresh_menu(mut view, app.menu.selected, link, now)
+    app.menu.glance = sheet_glances(link)
     if view.zero != .Idle && view.zero != .Riding { view.zero = zero_note(link) }
     if before.map({ move v => v.page }) != .Some(view.page) { app.menu.opened = now }
     view.needs_move = app.menu.needs_move

@@ -147,3 +147,95 @@ test('Back dismisses a refused retry before leaving Sensors, keeping ACT availab
   expect(closed).toMatchObject({ sensors: null, phase: 'home' })
   expect(ride.phase).toBe('recording')
 })
+
+function antFrame(group, payload) {
+  const bytes = Uint8Array.from([0xa5, 12, 0x6f, 0xf1, 4, group, ...payload, 0, 0])
+  let crc = 0
+  for (let i = 0; i < 14; i++) {
+    crc ^= bytes[i] << 8
+    for (let bit = 0; bit < 8; bit++) {
+      crc = (crc & 0x8000) === 0 ? (crc << 1) & 0xffff : ((crc << 1) ^ 0x1021) & 0xffff
+    }
+  }
+  bytes[14] = crc & 0xff
+  bytes[15] = crc >> 8
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+}
+
+test('ANT+ battery reports show in sensor list, detail and sheet glance, and clear on loss or channel switch', () => {
+  const powerLow = antFrame(11, [0x52, 0xff, 0x02, 0, 0, 0, 0x80, 0x42])
+  const powerGood = antFrame(11, [0x52, 0xff, 0x02, 0, 0, 0, 0x00, 0x23])
+  const hrCrit = antFrame(120, [0x87, 0xff, 0x33, 0x52, 0, 0, 1, 140])
+  const powerConnect = antFrame(1, [0x17, 11, 0x34, 0x12, 5, 3, 0, 0])
+  const hrConnect = antFrame(1, [0x17, 120, 0x34, 0x12, 5, 3, 0, 0])
+  const [sheetOffline, sheetLive, listDark, detailDark, forgetDark, listLight, sheetLost] = snapshots(`100 RX ${streams}
+3000 RX ${streams}
+3050 DOWN 120 4
+3100 DOWN 120 70
+3120 UP
+3130 SHOW
+3150 ANT CONNECT POWER
+3160 RX ${powerConnect}
+3170 ANT CONNECT HR
+3180 RX ${hrConnect}
+3190 RX ${powerLow}
+3200 RX ${hrCrit}
+3210 SHOW
+3220 DOWN 120 148
+3240 UP
+3260 SHOW
+3620 ACT
+3640 SHOW
+4000 MOVE
+4020 SHOW
+4400 BACK
+4800 BACK
+5200 BACK
+5250 LIGHT ON
+5300 DOWN 120 4
+5340 DOWN 120 70
+5360 UP
+5380 DOWN 120 148
+5400 UP
+5420 RX ${powerGood}
+5440 SHOW
+5800 BACK
+5850 DOWN 120 4
+5890 DOWN 120 70
+5910 UP
+5920 RX LOSS
+5940 SHOW`)
+
+  // Offline sheet replaces fixed Sensors label with real glance showing OFF.
+  expect(sheetOffline.sheet).toBe(true)
+  expect(labels(sheetOffline)).not.toContain('Sensors')
+  expect(labels(sheetOffline)).toEqual(expect.arrayContaining(['PWR', 'HR', 'CSC', 'OFF']))
+
+  // Live sheet shows battery status for connected ANT+ sensors and OFF for unconnected CSC.
+  expect(labels(sheetLive)).toEqual(expect.arrayContaining(['PWR', 'LOW', 'HR', 'CRIT', 'CSC', 'OFF']))
+
+  // Saved sensor list shows battery warning + voltage on connected rows.
+  expect(listDark.sensors.page).toBe('Saved')
+  expect(listDark.sensors.rows[0].battery).toEqual({ status: 'Low', volts_tenths: 25 })
+  expect(listDark.sensors.rows[1].battery).toEqual({ status: 'Critical', volts_tenths: 22 })
+  expect(listDark.sensors.rows[2].battery).toBeNull()
+  expect(labels(listDark)).toEqual(expect.arrayContaining(['BATTERY LOW', '2.5V', 'BATTERY CRITICAL', '2.2V']))
+
+  // Detail shows battery chip; Forget hides battery detail.
+  expect(detailDark.sensors.page).toBe('Detail')
+  expect(labels(detailDark)).toContain('BATTERY LOW · 2.5V')
+  expect(forgetDark.sensors.page).toBe('Forget')
+  expect(labels(forgetDark)).not.toContain('BATTERY LOW · 2.5V')
+  expect(labels(forgetDark)).not.toContain('2.5V')
+
+  // Light theme updates live when battery improves to Good 3.0V.
+  expect(listLight.sensors.rows[0].battery).toEqual({ status: 'Good', volts_tenths: 30 })
+  expect(labels(listLight)).toEqual(expect.arrayContaining(['CONNECTED', '3.0V', 'BATTERY CRITICAL', '2.2V']))
+
+  // UART loss clears battery and connectivity on the sheet glance.
+  expect(sheetLost.sheet).toBe(true)
+  expect(labels(sheetLost)).not.toContain('LOW')
+  expect(labels(sheetLost)).not.toContain('CRIT')
+  expect(labels(sheetLost)).not.toContain('GOOD')
+  expect(labels(sheetLost)).toEqual(expect.arrayContaining(['PWR', 'HR', 'CSC', 'OFF']))
+})

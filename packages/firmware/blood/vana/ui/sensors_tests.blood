@@ -112,7 +112,92 @@ test "sensor views fit the panel budget in either theme" {
     let pages: [SensorPage; 7] = [.Saved, .Searching, .Ready, .Failed, .RetryFailed, .Detail, .Forget]
     for page in pages {
         let v = SensorView { page, count: 5 }
+        v.rows[0] = SensorRow {
+            kind: .Combined, number: 65535, transmission: .Some(255),
+            active: true, connected: true,
+            battery: .Some(.{ status: .Critical, volts_tenths: .Some(21) }),
+        }
         paint_sensor_bands(v, false, mut pixels[..])
         paint_sensor_bands(v, true, mut pixels[..])
+    }
+}
+
+test "sensor battery labels never clip and distinguish healthy, low, critical, offline and forget states" {
+    // Check widest text fits every allocated box without clipping.
+    let kinds: [str; 7] = ["Heart rate", "Power", "Speed", "Cadence", "Speed / cadence", "Radar", "Other sensor"]
+    for kind in kinds { assert measure_str(.Label, kind) <= 132 }
+    let statuses: [str; 7] = ["TAP TO ADD", "CONNECTED", "PREFERRED", "SAVED", "RETRY IN 30s", "BATTERY LOW", "BATTERY CRITICAL"]
+    for status in statuses { assert measure_str(.Tag, status) <= 126 }
+    assert measure_str(.Tag, "65535.255") <= 69
+    for top_right in ["14.9V", "NEW", "GOOD", "OK"] { assert measure_str(.Tag, top_right) <= 42 }
+    let all_bats: [SensorBattery; 6] = [
+        .{ status: .New, volts_tenths: .Some(31) },
+        .{ status: .Good, volts_tenths: .Some(29) },
+        .{ status: .Ok, volts_tenths: .None },
+        .{ status: .Low, volts_tenths: .Some(24) },
+        .{ status: .Critical, volts_tenths: .Some(21) },
+        .{ status: .Critical, volts_tenths: .None },
+    ]
+    for bat in all_bats {
+        let detail = fmt_battery_detail(bat)
+        assert 19 + 6 + measure_str(.Tag, buf_to_str(detail)) <= 196
+    }
+
+    // List view: connected healthy with voltage, connected low with voltage, connected critical without voltage, offline preferred.
+    let v = SensorView { count: 4 }
+    v.rows[0] = SensorRow {
+        kind: .Power, number: 1001, active: true, connected: true,
+        battery: .Some(SensorBattery.from_battery(.{ status: .Good, millivolts: .Some(2949) })),
+    }
+    v.rows[1] = SensorRow {
+        kind: .Heart, number: 1002, active: true, connected: true,
+        battery: .Some(SensorBattery.from_battery(.{ status: .Low, millivolts: .Some(2449) })),
+    }
+    v.rows[2] = SensorRow {
+        kind: .Radar, number: 1003, active: true, connected: true,
+        battery: .Some(SensorBattery.from_battery(.{ status: .Critical, millivolts: .None })),
+    }
+    v.rows[3] = SensorRow {
+        kind: .Speed, number: 1004, active: true, connected: false,
+        battery: .Some(.{ status: .Good, volts_tenths: .Some(30) }),
+    }
+    let list = sensor_labels(v)
+    assert has_text(list, "CONNECTED") && has_text(list, "2.9V")
+    assert has_text(list, "BATTERY LOW") && has_text(list, "2.4V")
+    assert has_text(list, "BATTERY CRITICAL")
+    assert has_text(list, "PREFERRED") && !has_text(list, "3.0V")
+    assert_no_duplicate_hits(list)
+
+    // Detail view shows battery chip alongside zero note; Forget hides both.
+    let d = SensorView { page: .Detail, zero: .Done(-12) }
+    d.rows[0] = v.rows[1]
+    let detail = sensor_labels(d)
+    assert has_text(detail, "BATTERY LOW · 2.4V") && has_text(detail, "Zeroed, offset -12")
+    assert_no_duplicate_hits(detail)
+    d.rows[0] = v.rows[2]
+    assert has_text(sensor_labels(d), "BATTERY CRITICAL")
+    d.rows[0].battery = .Some(.{ status: .Critical, volts_tenths: .Some(21) })
+    assert has_text(sensor_labels(d), "BATT CRITICAL · 2.1V")
+    d.page = .Forget
+    let forget = sensor_labels(d)
+    assert !has_text(forget, "BATT CRITICAL · 2.1V") && !has_text(forget, "2.1V") && !has_text(forget, "Zeroed, offset -12")
+}
+
+test "sensor battery glyph renders identically in bands in light and dark themes" {
+    for light in [true, false] {
+        let v = SensorView { page: .Detail }
+        v.rows[0] = SensorRow {
+            kind: .Power, number: 7, active: true, connected: true,
+            battery: .Some(.{ status: .Low, volts_tenths: .Some(25) }),
+        }
+        let full = Vec.filled<u16>(WIDTH.to_u64() * HEIGHT.to_u64(), 0)
+        provide { Text.Silent } { paint_sensors(v, light, 0, mut full) }
+        let bands = Vec.filled<u16>(WIDTH.to_u64() * HEIGHT.to_u64(), 0)
+        provide { Text.Silent } {
+            for i in 0..40 {
+                paint_sensors(v, light, i.to_u32() * 8, mut bands.items.slice_mut(i * 1920, (i + 1) * 1920))
+            }
+        }
+        assert full == bands
     }
 }

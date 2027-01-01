@@ -9,6 +9,20 @@ pub enum SensorKind { Heart, Power, Speed, Cadence, Combined, Radar, Other }
 @derive(Copy, Eq, std.Json)
 pub enum ZeroNote { Idle, Riding, NoSignal, Requested, Waiting, Done(i16), Failed, Restart }
 
+@derive(Copy, Eq, Hash, std.Json)
+pub struct SensorBattery {
+    pub status: vana.sensors.BatteryStatus,
+    pub volts_tenths: Option<u8> = .None,
+}
+
+pub fn SensorBattery.from_battery(b: vana.sensors.Battery) -> SensorBattery {
+    let volts_tenths: Option<u8> = b.millivolts.map { move mv =>
+        let tenths = (mv.to_u32() + 50) / 100
+        if tenths > 255 { 255u8 } else { tenths.to_u8() }
+    }
+    SensorBattery { status: b.status, volts_tenths }
+}
+
 @derive(Copy, Eq, std.Json)
 pub struct SensorRow {
     pub kind: SensorKind = .Other,
@@ -17,6 +31,7 @@ pub struct SensorRow {
     pub retry_seconds: u8 = 0,
     pub active: bool = false,
     pub connected: bool = false,
+    pub battery: Option<SensorBattery> = .None,
 }
 
 /// Count excludes Add. Focus is absolute. Lists start at focus / 4 * 4.
@@ -101,7 +116,78 @@ priv fn zero_label(note: ZeroNote) -> FmtBuf {
     b
 }
 
-priv fn sensor_identity(row: SensorRow, nearby: bool, top: u32, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+priv fn battery_fill(status: vana.sensors.BatteryStatus) -> u32 {
+    match status {
+        .New => 100,
+        .Good => 75,
+        .Ok => 50,
+        .Low => 25,
+        .Critical => 10,
+    }
+}
+
+priv fn battery_tone(status: vana.sensors.BatteryStatus, theme: Theme) -> u16 {
+    match status {
+        .New | .Good | .Ok => theme.text,
+        .Low => theme.warn,
+        .Critical => theme.bad,
+    }
+}
+
+priv fn draw_sensor_battery(
+    band: Band,
+    mut pixels: [u16],
+    theme: Theme,
+    bg: u16,
+    right: u32,
+    mid_y: u32,
+    status: vana.sensors.BatteryStatus,
+) {
+    let body_w: u32 = 17
+    let body_h: u32 = 10
+    let nub_w: u32 = 2
+    let nub_h: u32 = 4
+    let left = right - body_w - nub_w
+    let top = mid_y - body_h / 2
+    let color = battery_tone(status, theme)
+    fill_rounded(band, mut pixels, left, top, left + body_w, top + body_h, 3, theme.sub)
+    fill_rounded(band, mut pixels, left + 1, top + 1, left + body_w - 1, top + body_h - 1, 2, bg)
+    fill_rect(band, mut pixels, left + body_w, mid_y - nub_h / 2, right, mid_y + nub_h / 2, theme.sub)
+    let inner_w: u32 = body_w - 4
+    let fill_cols: u32 = (battery_fill(status) * inner_w + 99) / 100
+    if fill_cols > 0 {
+        fill_rounded(band, mut pixels, left + 2, top + 2, left + 2 + fill_cols, top + body_h - 2, 1, color)
+    }
+}
+
+priv fn fmt_volts(tenths: u8) -> FmtBuf {
+    let b = fmt_empty()
+    push_u64(mut b, (tenths / 10).to_u64())
+    push_byte(mut b, '.')
+    push_u64(mut b, (tenths % 10).to_u64())
+    push_byte(mut b, 'V')
+    b
+}
+
+priv fn fmt_battery_detail(bat: SensorBattery) -> FmtBuf {
+    let b = fmt_empty()
+    if bat.status == .Critical && bat.volts_tenths.is_some() {
+        push_literal(mut b, "BATT ")
+    } else {
+        push_literal(mut b, "BATTERY ")
+    }
+    push_literal(mut b, bat.status.text())
+    if bat.volts_tenths is .Some(tenths) {
+        push_literal(mut b, " · ")
+        push_u64(mut b, (tenths / 10).to_u64())
+        push_byte(mut b, '.')
+        push_u64(mut b, (tenths % 10).to_u64())
+        push_byte(mut b, 'V')
+    }
+    b
+}
+
+priv fn sensor_identity(row: SensorRow, nearby: bool, show_battery: bool, top: u32, theme: Theme, bg: u16, band: Band, mut pixels: [u16]) needs { Text } {
     let kind = match row.kind {
         .Heart => "Heart rate"
         .Power => "Power"
@@ -111,22 +197,52 @@ priv fn sensor_identity(row: SensorRow, nearby: bool, top: u32, theme: Theme, ba
         .Radar => "Radar"
         .Other => "Other sensor"
     }
-    let status = if nearby { "TAP TO ADD" }
-        else if row.connected { "CONNECTED" }
-        else if row.active { "PREFERRED" }
-        else { "SAVED" }
-    let ink = if row.connected { theme.good } else if row.active { theme.info } else { theme.sub }
-    draw_text_raw(band, mut pixels, .Label, 21, top + 5, 198, .Left, theme.text, kind)
+    let has_bat = show_battery && !nearby && row.connected && row.battery.is_some()
+    let title_w: u32 = if has_bat { 132 } else { 198 }
+    draw_text_raw(band, mut pixels, .Label, 21, top + 5, title_w, .Left, theme.text, kind)
+    if has_bat && row.battery is .Some(bat) {
+        let tone = battery_tone(bat.status, theme)
+        draw_sensor_battery(band, mut pixels, theme, bg, 219, top + 12, bat.status)
+        if bat.volts_tenths is .Some(tenths) {
+            draw_buf(band, mut pixels, .Tag, 154, top + 7, 42, .Right, tone, fmt_volts(tenths))
+        } else if !bat.status.is_low() {
+            draw_text_raw(band, mut pixels, .Tag, 154, top + 7, 42, .Right, tone, bat.status.text())
+        }
+    }
+    let num = sensor_number(row)
+    let status_w: u32 = if has_bat { 126 } else { 105 }
     if row.retry_seconds > 0 {
         let retry = fmt_empty()
         push_literal(mut retry, "RETRY IN ")
         push_u64(mut retry, row.retry_seconds.to_u64())
         push_literal(mut retry, "s")
-        draw_buf(band, mut pixels, .Tag, 21, top + 27, 105, .Left, theme.warn, retry)
+        draw_buf(band, mut pixels, .Tag, 21, top + 27, status_w, .Left, theme.warn, retry)
+    } else if has_bat && row.battery is .Some(bat) && bat.status == .Critical {
+        draw_text_raw(band, mut pixels, .Tag, 21, top + 27, status_w, .Left, theme.bad, "BATTERY CRITICAL")
+    } else if has_bat && row.battery is .Some(bat) && bat.status == .Low {
+        draw_text_raw(band, mut pixels, .Tag, 21, top + 27, status_w, .Left, theme.warn, "BATTERY LOW")
     } else {
-        draw_text_raw(band, mut pixels, .Tag, 21, top + 27, 105, .Left, ink, status)
+        let status = if nearby { "TAP TO ADD" }
+            else if row.connected { "CONNECTED" }
+            else if row.active { "PREFERRED" }
+            else { "SAVED" }
+        let ink = if row.connected { theme.good } else if row.active { theme.info } else { theme.sub }
+        draw_text_raw(band, mut pixels, .Tag, 21, top + 27, status_w, .Left, ink, status)
     }
-    draw_buf(band, mut pixels, .Tag, 129, top + 27, 90, .Right, theme.text, sensor_number(row))
+    draw_buf(band, mut pixels, .Tag, 150, top + 27, 69, .Right, theme.text, num)
+}
+
+priv fn draw_battery_detail(bat: SensorBattery, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    fill_rounded(band, mut pixels, 18, 111, 222, 133, 11, theme.card)
+    let buf = fmt_battery_detail(bat)
+    let text = buf_to_str(buf)
+    let text_w = measure_str(.Tag, text)
+    let glyph_w: u32 = 19
+    let gap: u32 = 6
+    let total = glyph_w + gap + text_w
+    let start: u32 = if total < 196 { 22 + (196 - total) / 2 } else { 22 }
+    draw_sensor_battery(band, mut pixels, theme, theme.card, start + glyph_w, 122, bat.status)
+    draw_text_raw(band, mut pixels, .Tag, start + glyph_w + gap, 117, 218 - (start + glyph_w + gap), .Left, battery_tone(bat.status, theme), text)
 }
 
 pub fn paint_sensors(view: SensorView, light: bool, y: u32, mut pixels: [u16]) needs { Text } {
@@ -147,14 +263,18 @@ pub fn paint_sensors(view: SensorView, light: bool, y: u32, mut pixels: [u16]) n
     draw_text_raw(band, mut pixels, .Heading, 12, 14, 175, .Left, theme.text, title)
     let detail = view.page == .Detail || view.page == .Forget
     if detail {
-        sensor_identity(view.rows[0], false, 69, theme, band, mut pixels)
+        let top: u32 = if view.page == .Detail { 60 } else { 69 }
+        sensor_identity(view.rows[0], false, false, top, theme, theme.bg, band, mut pixels)
+        if view.page == .Detail && view.rows[0].connected && view.rows[0].battery is .Some(bat) {
+            draw_battery_detail(bat, theme, band, mut pixels)
+        }
         if view.page == .Detail && view.zero != .Idle {
             let ink = match view.zero {
                 .Done(_) => theme.good,
                 .Requested | .Waiting => theme.info,
                 _ => theme.warn,
             }
-            draw_buf(band, mut pixels, .Label, 10, 124, 220, .Center, ink, zero_label(view.zero))
+            draw_buf(band, mut pixels, .Label, 10, 138, 220, .Center, ink, zero_label(view.zero))
         }
     } else if sensor_choices(view) > 4 {
         let pages = fmt_ratio(view.focus.to_u64() / 4 + 1, (sensor_choices(view).to_u64() + 3) / 4)
@@ -188,7 +308,7 @@ pub fn paint_sensors(view: SensorView, light: bool, y: u32, mut pixels: [u16]) n
             let ink = if detail && index == 1 { theme.bad } else { theme.text }
             draw_text_raw(band, mut pixels, .Label, 10, top + 14, 220, .Center, ink, label)
         } else {
-            sensor_identity(view.rows[slot.to_u64()], view.page != .Saved, top, theme, band, mut pixels)
+            sensor_identity(view.rows[slot.to_u64()], view.page != .Saved, view.page == .Saved, top, theme, theme.card, band, mut pixels)
         }
     }
     fill_rect(band, mut pixels, 10, SENSOR_FOOT + 3, 230, SENSOR_FOOT + 4, theme.rule)

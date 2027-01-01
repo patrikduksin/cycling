@@ -77,7 +77,7 @@ pub fn App.sheet_view(app: App) -> Option<vana.ui.Sheet> {
         && touch.phase == app.summary().phase && touch.held is .Some((x, y)) {
         pressed = vana.ui.sheet_at(x, y, phone)
     }
-    .Some(.{ level: app.configured_brightness(), light: app.light, pressed, phone })
+    .Some(.{ level: app.configured_brightness(), light: app.light, pressed, phone, glance: app.menu.glance })
 }
 
 priv fn track_motion(mut touch: Touch, x: u16, y: u16) -> Option<Gesture> {

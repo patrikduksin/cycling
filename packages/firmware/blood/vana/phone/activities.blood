@@ -55,6 +55,7 @@ priv struct Index {
     scanner: vana.record.Scanner,
     next: u32 = 0,
     info: RideInfo = .{},
+    activities: Vec<ListedActivity> = [],
 }
 
 priv fn indexer(s: Session) -> Index {
@@ -109,10 +110,19 @@ priv fn scan(mut index: Index, activity: vana.fit.Activity, budget: u32) -> bool
 
 priv fn step_index(mut index: Index, budget: u32) -> Option<str>
     needs { vana.fit.Source } fails { vana.fit.Error } {
+    let left = budget
+    if index.session.offer is .Recent(r) && index.next == r.activity.slots() {
+        if left < 2 { return .None }
+        index.session.offer = .Recent(previous_ride(r)?)
+        left -= 2
+        index.scanner = vana.record.Scanner.new()
+        index.next = 0
+        index.info = RideInfo {}
+    }
     let s = index.session
     if s.offer == .Empty { return .Some(std.json.encode(ActivitiesResponse { activities: [] })) }
-    let .Ride(activity) = s.offer else { fail .BadEntry }
-    if !scan(mut index, activity, budget)? { return .None }
+    let .Some(activity) = s.activity() else { fail .BadEntry }
+    if !scan(mut index, activity, left)? { return .None }
     let .Some(id) = s.id() else { fail .BadEntry }
     let info = index.info
     let start: Option<u64> = if info.start_utc_ms is .Some(ms) { .Some(ms / 1000) } else { .None }
@@ -131,12 +141,15 @@ priv fn step_index(mut index: Index, budget: u32) -> Option<str>
         end: end_name(info.end),
         unsaved: s.unsaved(),
     }
-    .Some(std.json.encode(ActivitiesResponse { activities: [item] }))
+    index.activities.push(move item)
+    if s.offer is .Recent(r) && has_previous(r) { return .None }
+    .Some(std.json.encode(ActivitiesResponse { activities: std.mem.take(mut index.activities) }))
 }
 
 /// Return the GET /api/activities payload. Callers check authorization first.
 pub fn Session.activities(s: Session) -> str needs { vana.fit.Source } fails { vana.fit.Error } {
     let index = indexer(s)
-    let .Some(json) = step_index(mut index, std.u32.MAX)? else { fail .BadEntry }
-    json
+    loop {
+        if step_index(mut index, std.u32.MAX)? is .Some(json) { return json }
+    }
 }

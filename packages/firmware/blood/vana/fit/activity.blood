@@ -54,6 +54,21 @@ pub fn Activity.for_card(slots: u32, first: u32, ride: u32) -> Activity needs { 
     fail .BadEntry
 }
 
+/// The dense card journal has no torn slots. Check both endpoints in two
+/// reads, even if a damaged sequence points into a different ride.
+pub fn Activity.card_ending_at(slots: u32) -> Activity needs { Source } fails { Error } {
+    if slots < 2 { fail .BadEntry }
+    let end = Source.read(slots - 1)?
+    if !terminal(end.kind) || end.sequence == 0 || end.sequence >= slots
+        || end.ride_id == 0 || end.count != 0 { fail .BadEntry }
+    let first = slots - 1 - end.sequence
+    let start = Source.read(first)?
+    if start.kind != .Start || start.ride_id != end.ride_id || start.sequence != 0 || start.count != 0 {
+        fail .BadEntry
+    }
+    .{ first, ride: end.ride_id, count: slots - first }
+}
+
 /// A terminal points back to the start in one step unless a torn write
 /// consumed a physical slot without advancing the logical sequence.
 pub fn Activity.latest(slots: u32) -> Activity needs { Source } fails { Error } {

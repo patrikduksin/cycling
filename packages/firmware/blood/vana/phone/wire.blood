@@ -41,7 +41,7 @@ pub fn Wire.feed(mut wire: Wire, mut session: Session, access: Access, product: 
     wire.frame != .Closed
 }
 
-priv enum Work { Text(u16, str), List(Index), Fit(Download) }
+priv enum Work { Text(u16, str), List(Index), Body(str, u64), Find(Lookup), Fit(std.Box<Download>) }
 
 priv fn decode(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
                bytes: [u8], mut at: u64, info: Snapshot) -> Option<Work> {
@@ -98,9 +98,14 @@ priv fn route(mut session: Session, access: Access, product: vana.fit.Product, b
     if method == .Get && path == "/api/activities" && query.len() <= 96 {
         return .Some(.List(indexer(session)))
     }
-    match plan(mut session, access, method, path, query) {
-        .Status(code) => .Some(.Text(code, "")),
-        .File(file) => .Some(.Fit(file)),
+    .Some(routed(plan(mut session, access, method, path, query)))
+}
+
+priv fn routed(move job: Plan) -> Work {
+    match move job {
+        .Status(code) => .Text(code, ""),
+        .Find(q) => .Find(q),
+        .File(file) => .Fit(std.Box.new(move file)),
     }
 }
 
@@ -114,12 +119,30 @@ priv fn serve(mut work: Option<Work>, out: Output, mut session: Session, product
             .Some(.Text(code, body)) => Reply.plain(code, body),
             .Some(.List(cursor)) => {
                 let listing = step_index(mut cursor, budget) ?? return Reply.plain(503, "")
-                if listing is .Some(json) { return Reply.plain(200, json) }
-                work = .Some(.List(move cursor))
+                if listing is .Some(json) {
+                    if !out.begin(200, json.len(), false) { return false }
+                    work = .Some(.Body(move json, 0))
+                } else {
+                    work = .Some(.List(move cursor))
+                }
+                true
+            },
+            .Some(.Body(json, at)) => {
+                // Leave room for the final partial frame and terminator.
+                let end = std.num.min(json.len(), at + 8 * (FRAME_BYTES - 2))
+                let bytes: [u8] = json
+                if !out.append(bytes[at..end]) { return false }
+                if end == json.len() { return out.end() }
+                work = .Some(.Body(move json, end))
+                true
+            },
+            .Some(.Find(q)) => {
+                work = .Some(routed(find_ride(q)))
                 true
             },
             .Some(.Fit(cursor)) => {
-                if step_download(mut cursor, mut session, product, budget) is .Some(code) {
+                let file = cursor.view_of_mut()
+                if step_download(mut file[0], mut session, product, budget) is .Some(code) {
                     return code == 200 || Reply.plain(code, "")
                 }
                 work = .Some(.Fit(move cursor))

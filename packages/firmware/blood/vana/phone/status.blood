@@ -32,7 +32,7 @@ priv struct Status {
 priv fn status_json(s: Session, product: vana.fit.Product, info: Snapshot) -> str {
     let media = Media {
         medium: medium_name(s.medium),
-        state: match s.offer { .Empty => "ready", .Busy => "recording", .Ride(_) => "saved" },
+        state: match s.offer { .Empty => "ready", .Busy => "recording", .Ride(_) | .Recent(_) => "saved" },
         used_slots: info.used, capacity_slots: info.capacity,
     }
     std.json.encode(Status {

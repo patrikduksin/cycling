@@ -3,14 +3,20 @@ namespace vana.phone
 @derive(Copy, Eq, Hash)
 pub enum Medium { Internal, Bulk }
 
-pub enum Selection { Latest(Medium), Card(str) }
+pub enum Selection { Latest(Medium), Card(str), Recent }
 
 pub fn Selection.open(choice: Selection, slots: u32, seed: u32, recording: bool = false) -> Session
     needs { vana.fit.Source } fails { vana.fit.Error } {
     match choice {
         .Latest(medium) => Session.latest(medium, slots, seed, recording)?,
-        .Card(_) if recording => Session.latest(.Bulk, slots, seed, true)?,
+        .Card(_) | .Recent if recording => Session.latest(.Bulk, slots, seed, true)?,
         .Card(id) => Session.for_card(slots, seed, id)?,
+        .Recent => {
+            let offer: Offer = if slots == 0 { .Empty } else {
+                .Recent(.{ activity: vana.fit.Activity.card_ending_at(slots)? })
+            }
+            Session { medium: .Bulk, offer, seed, delivery: .Saved }
+        },
     }
 }
 
@@ -32,7 +38,26 @@ pub service Transfer {
 priv enum Delivery { Unsaved, Sent(u32, u16), Saved }
 
 @derive(Copy, Eq, Hash)
-priv enum Offer { Empty, Busy, Ride(vana.fit.Activity) }
+priv enum Offer { Empty, Busy, Ride(vana.fit.Activity), Recent(Recent) }
+
+/// Like the Rust ride index, keep the newest 32. Both listing and direct
+/// downloads follow this same chain backwards on the frozen card.
+@derive(Copy, Eq, Hash)
+priv struct Recent {
+    activity: vana.fit.Activity,
+    remaining: u32 = 31,
+}
+
+priv fn has_previous(r: Recent) -> bool { r.remaining > 0 && r.activity.first_slot() > 0 }
+
+priv fn previous_ride(r: Recent) -> Recent needs { vana.fit.Source } fails { vana.fit.Error } {
+    if !has_previous(r) { fail .BadEntry }
+    let activity = vana.fit.Activity.card_ending_at(r.activity.first_slot())?
+    let id = r.activity.ride_id()
+    let expected = if id == 1 { std.u32.MAX } else { id - 1 }
+    if activity.ride_id() != expected { fail .Changed }
+    .{ activity, remaining: r.remaining - 1 }
+}
 
 @derive(Copy, Eq, Hash)
 pub struct Session {
@@ -71,8 +96,11 @@ pub fn Session.for_card(slots: u32, seed: u32, id: str) -> Session
 }
 
 pub fn Session.activity(s: Session) -> Option<vana.fit.Activity> {
-    let .Ride(activity) = s.offer else { return .None }
-    .Some(activity)
+    match s.offer {
+        .Empty | .Busy => .None,
+        .Ride(activity) => .Some(activity),
+        .Recent(r) => .Some(r.activity),
+    }
 }
 
 pub fn Session.id(s: Session) -> Option<str> {
@@ -91,10 +119,28 @@ priv struct Download {
     started: bool = false,
 }
 
-priv enum Plan { Status(u16), File(Download) }
+@derive(Copy, Eq, Hash)
+priv struct Lookup {
+    recent: Recent,
+    first: u32,
+    ride: u32,
+    start: Option<u64>,
+}
+
+priv enum Plan { Status(u16), Find(Lookup), File(Download) }
+
+priv fn find_ride(q: Lookup) -> Plan needs { vana.fit.Source } {
+    let r = previous_ride(q.recent) ?? return .Status(503)
+    let activity = r.activity
+    if activity.first_slot() == q.first && activity.ride_id() == q.ride {
+        return .File(.{ encoder: activity.encoder(q.start), receipt: .None })
+    }
+    if activity.first_slot() <= q.first || !has_previous(r) { return .Status(404) }
+    .Find(.{ recent: r, first: q.first, ride: q.ride, start: q.start })
+}
 
 priv fn download(mut s: Session, start: Option<u64>) -> Plan {
-    let .Ride(activity) = s.offer else { return .Status(404) }
+    let .Some(activity) = s.activity() else { return .Status(404) }
     let receipt: Option<u32> = .None
     if s.unsaved() {
         if s.attempts > std.u32.MAX.to_u64() { return .Status(503) }
@@ -170,26 +216,32 @@ priv fn plan(mut s: Session, access: Access, method: Method, path: str, query: s
     if path == "/api/activities" { return .Status(405) }
     let name = std.text.strip_prefix(path, "/api/activities/") ?? return .Status(404)
     let id = std.text.strip_suffix(name, ".fit") ?? return .Status(if parse_id(name).is_some() { 405 } else { 404 })
-    if parse_id(id).is_none() { return .Status(404) }
+    let .Some((first, ride)) = parse_id(id) else { return .Status(404) }
     if method != .Get { return .Status(405) }
-    if s.id() != .Some(id) { return .Status(404) }
     let seconds: Option<u64> = try std.num.parse_u64(field(query, "start="))
     let start: Option<u64> = .None
     if seconds is .Some(value) && value <= std.u64.MAX / 1000 { start = .Some(value * 1000) }
-    download(mut s, start)
+    if s.offer is .Recent(r) && id.starts_with("b") && first < r.activity.first_slot() && has_previous(r) {
+        return .Find(.{ recent: r, first, ride, start })
+    }
+    if s.id() == .Some(id) { return download(mut s, start) }
+    .Status(404)
 }
 
 /// Pass the path and raw query separately. On failure after a write, discard
 /// the partial response and close the stream instead of sending another head.
 pub fn Session.request(mut s: Session, access: Access, method: Method, path: str, query: str,
                        product: vana.fit.Product) -> u16 needs { vana.fit.Source, vana.fit.Sink, Transfer } {
-    match plan(mut s, access, method, path, query) {
-        .Status(code) => code,
-        .File(file) => {
-            let cursor = file
-            loop {
-                if step_download(mut cursor, mut s, product, std.u32.MAX) is .Some(status) { return status }
-            }
-        },
+    loop (job: Plan = plan(mut s, access, method, path, query)) {
+        match move job {
+            .Find(q) => continue(find_ride(q)),
+            .Status(code) => return code,
+            .File(file) => {
+                let cursor = file
+                loop {
+                    if step_download(mut cursor, mut s, product, std.u32.MAX) is .Some(status) { return status }
+                }
+            },
+        }
     }
 }

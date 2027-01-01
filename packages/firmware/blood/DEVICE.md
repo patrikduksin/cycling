@@ -32,8 +32,8 @@ restore the normal Rust release.
 At startup, [app_main](c606/main/entry.c) checks the calling convention
 on the target, then calls [vana_run](c606/main.blood) once. Only the main
 FreeRTOS task enters Blood. It runs on CPU0 with the Bluetooth controller.
-The NimBLE host runs on CPU1 so pairing can proceed while VANA handles
-input and draws. [Board](c606/board.blood) binds fixed-width SDK calls
+The NimBLE host runs on CPU1 so VANA can keep handling input and
+drawing during pairing. [Board](c606/board.blood) binds fixed-width SDK calls
 directly. The remaining C adapters translate SDK structs, own
 DMA and radio buffers, synchronize callbacks, and check authentication
 while NimBLE holds the connection. Blood owns the panel sequence,

@@ -68,6 +68,15 @@ test "phone status keeps the longest interval between active polls through disco
     }
 }
 
+test "a poll that crosses the pairing deadline still reports the stall" {
+    provide { Journal, Link(100), Adapter(.Idle, "") } {
+        let s = begin_sync()
+        let _ = radio_step(mut s, .Idle, "", 60002, 15)
+        assert s.stage == .Expired
+        assert s.command(60003, "PHONE STATUS", true).data.contains("poll_gap_ms=60000")
+    }
+}
+
 test "a subscription change between polling and sending leaves channel events to the stream" {
     provide { Journal, Link(100), Adapter(.Idle, "") } {
         let s = begin_sync()

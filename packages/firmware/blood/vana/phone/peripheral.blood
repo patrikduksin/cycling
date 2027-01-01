@@ -61,6 +61,7 @@ pub fn Sync.active(s: Sync) -> bool { s.stage.active() }
 priv fn Sync.end(mut s: Sync, stage: Stage) needs { Peripheral } {
     if !s.active() { return }
     s.stage = stage
+    s.last_poll = .None
     s.session = .None
     s.exchange = Exchange {}
     s.peer = [0; 6]
@@ -129,11 +130,11 @@ pub fn Sync.command(mut s: Sync, now: u64, text: str, offered: bool) -> vana.con
 
 pub fn Sync.poll(mut s: Sync, now: u64, info: Snapshot, product: vana.fit.Product) -> Option<u64>
     needs { Peripheral, Stream, Channel, vana.fit.Source } {
-    s.expire(now)
-    if !s.active() { return .None }
     if s.last_poll is .Some(previous) {
         s.poll_gap_ms = std.num.max(s.poll_gap_ms, now.saturating_sub(previous))
     }
+    s.expire(now)
+    if !s.active() { return .None }
     s.last_poll = .Some(now)
     if info.used != s.slots {
         s.end(.Closed)

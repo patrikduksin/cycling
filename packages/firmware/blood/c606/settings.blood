@@ -1,7 +1,7 @@
 namespace c606
 
 priv fn occupied(device: Device) -> bool {
-    device.transfer.active() || device.phone.active() || device.scan.active() || device.wifi.active()
+    device.transfer.active() || device.phone.active() || device.ble.active() || device.wifi.active()
 }
 
 priv fn save_settings(mut device: Device) -> vana.console.Reply
@@ -32,7 +32,7 @@ priv fn power_command(mut device: Device, now: u64, text: str) -> vana.console.R
 priv fn wifi_command(mut device: Device, now: u64, text: str) -> vana.console.Reply
     needs { vana.wifi.Radio, vana.wifi.Access } {
     if (text == "WIFI CONNECT" || text == "WIFI SCAN" || text.starts_with("WIFI JOIN "))
-        && (device.phone.active() || device.scan.active() || device.app.standby() != .Awake) {
+        && (device.phone.active() || device.ble.active() || device.app.standby() != .Awake) {
         return .{ status: "BUSY", data: "radio unavailable" }
     }
     device.wifi.command(text, now)

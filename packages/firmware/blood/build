@@ -54,7 +54,7 @@ def fitted(device):
     return " ".join(fields)
 
 
-def configure(out, device, csv):
+def configure(out, device, csv, role):
     build = device["build"]
     flash = build["flash"]
     panel = device["panel"]
@@ -80,7 +80,7 @@ extern const char c606_fitted[];
         header += f'#define C606_{button["role"].upper()} {button["id"]}\n'
     update(out / "manifest.h", header.encode())
     update(out / "partitions.csv", csv.encode())
-    defaults = (PROJECT / "sdkconfig.defaults").read_text() + f"""
+    defaults = (PROJECT / "sdkconfig.defaults").read_text() + (PROJECT / f"sdkconfig.{role}").read_text() + f"""
 CONFIG_ESPTOOLPY_FLASHSIZE_{flash['size']}=y
 CONFIG_ESPTOOLPY_FLASHMODE_{flash['mode'].upper()}=y
 CONFIG_ESPTOOLPY_FLASHFREQ_{flash['freq'].upper().removesuffix('HZ')}=y
@@ -135,15 +135,15 @@ def compile_blood(out, profile, target):
         update(out / name, (stage / name).read_bytes())
 
 
-def build(profile, snapshot):
-    out = ROOT.parents[2] / ".local/blood" / profile
+def build(profile, snapshot, role):
+    out = ROOT.parents[2] / ".local/blood" / (profile if role == "phone" else f"{role}-{profile}")
     out.mkdir(parents=True, exist_ok=True)
     with (out.parent / "lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        build_locked(out, profile, snapshot)
+        build_locked(out, profile, snapshot, role)
 
 
-def build_locked(out, profile, snapshot):
+def build_locked(out, profile, snapshot, role):
     started = time.monotonic()
     device = tomllib.loads(MANIFEST.read_text())
     chip = device["build"]["chip"]
@@ -151,7 +151,7 @@ def build_locked(out, profile, snapshot):
     cap, csv = layout(device)
     compile_blood(out, profile, "xtensa-" + chip)
     compiled = time.monotonic()
-    configure(out, device, csv)
+    configure(out, device, csv, role)
     product = device["build"]["package"]
     binary = out / (product + ".bin")
     # IDF declares the stamp as Ninja's output, so a deleted image alone
@@ -189,12 +189,13 @@ def build_locked(out, profile, snapshot):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", action="store_true")
+    parser.add_argument("--sensors", action="store_true", help="build the public sports sensor receiver without the phone server")
     parser.add_argument("--out", type=Path, help="copy the checked image, ELF and map into a new directory")
     args = parser.parse_args()
     profile = "release" if args.release else "dev"
     if "ESP_CLANG" not in os.environ:
         sys.exit("Run in nix develop .#blood-s3")
     try:
-        build(profile, args.out)
+        build(profile, args.out, "sensors" if args.sensors else "phone")
     except subprocess.CalledProcessError as error:
         sys.exit(error.returncode)

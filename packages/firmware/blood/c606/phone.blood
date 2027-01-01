@@ -51,7 +51,7 @@ priv fn product() -> Option<vana.fit.Product> needs { Board } {
 }
 
 priv fn can_offer(device: Device, card: bool) -> bool {
-    if device.transfer.active() || device.scan.active() || device.wifi.active()
+    if device.transfer.active() || device.ble.active() || device.wifi.active()
         || device.app.standby() != .Awake || device.product.is_none() { return false }
     let phase = device.app.summary().phase
     if card { phase == .Home || phase == .Done } else { phase == .Done && !device.app.on_card() }
@@ -62,6 +62,7 @@ priv fn phone_command(mut device: Device, now: u64, text: str) -> vana.console.R
     let selected: Option<str> = try std.text.strip_prefix(text, "PHONE OPEN CARD ")
     let card = text == "PHONE OPEN CARD" || selected.is_some()
     if text == "PHONE OPEN" || card {
+        if Board.sensors() { return .{ status: "UNAVAILABLE", data: "use the phone image" } }
         if vana.app.Slots.capacity() == 0 { return .{ status: "UNAVAILABLE", data: "no transfer buffers" } }
         if device.phone.active() || !can_offer(device, card) {
             return .{ status: "BUSY", data: "finish recording and stop discovery or transfers" }

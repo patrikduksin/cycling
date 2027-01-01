@@ -7,7 +7,7 @@ priv struct Device {
     link: vana.companion.Link,
     cues: vana.app.Cues,
     settings: vana.preferences.Journal,
-    scan: vana.ble.Scan,
+    ble: vana.ble.Client,
     phone: vana.phone.Sync,
     phone_card: Option<vana.card.Catalog> = .None,
     product: Option<vana.fit.Product>,
@@ -99,7 +99,7 @@ pub fn run(back: u8, next: u8, act: u8) -> u32 {
 priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap) -> u32 needs { Board, Ble, Phone, Wifi, Sdmmc } {
     let packets: u32 = if slots == 0 { 0 } else { 16 }
     provide { vana.app.Ram(slots), vana.app.Drives, Panel, vana.panel.Driver, vana.app.Snapshot(capture),
-              Configuration, TouchPort, Card, vana.card.Emmc, Observer, NimBLE, vana.phone.Buffered(packets),
+              Configuration, TouchPort, Card, vana.card.Emmc, Observer, Central, NimBLE, vana.phone.Buffered(packets),
               WifiStation, vana.ui.Text.Silent } {
         let panel = vana.panel.Control.start()
         let touch = open_touch()
@@ -110,7 +110,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             app: vana.app.App.empty(buttons),
             cues: vana.app.Cues.new(settings.sounds),
             settings: move journal,
-            scan: vana.ble.Scan.new(settings.ble),
+            ble: vana.ble.Client.new(settings.ble),
             phone: vana.phone.Sync.new(),
             product: product(),
             wifi: vana.wifi.Client.new(std.mem.replace(mut settings.wifi, .None)),
@@ -125,7 +125,12 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
         while true {
             let now = uptime_us() / 1000
             pump_sensors(mut device, now)
-            device.scan.poll(now)
+            if device.ble.poll(now) is .Some(update) {
+                match update {
+                    .Link(up) => drive(mut device, now, .BleLink(up)),
+                    .Reading(value) => drive(mut device, now, .Notification(value)),
+                }
+            }
             device.wifi.poll(now)
             if !receive(mut device, now) {
                 device.lines = vana.console.Lines.new()

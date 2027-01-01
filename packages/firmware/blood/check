@@ -59,10 +59,12 @@ if $firmware; then
         cd packages/firmware/blood
         ./build --out "$1/dev"
         ./build --release --out "$1/release"
+        ./build --sensors --out "$1/sensors-dev"
+        ./build --sensors --release --out "$1/sensors-release"
     ' bash "$work"
     nix develop -c bash -ec '
         unset CYCLING_DEVICE_HOST
-        for profile in dev release; do
+        for profile in dev release sensors-dev sensors-release; do
             cargo dev stack-frames --blood "$1/$profile/c606-firmware.elf"
         done
     ' bash "$work"

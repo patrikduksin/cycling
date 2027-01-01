@@ -7,7 +7,8 @@ priv fn info() -> str needs { Board } {
     let rev = if n > 0 && n <= bytes.len() {
         std.text.from_utf8_slice(bytes[0..n]) ?? "invalid"
     } else { "unknown" }
-    "slot=$slot commit=$rev runtime=blood"
+    let role = if Board.sensors() { "sensors" } else { "phone" }
+    "slot=$slot commit=$rev runtime=blood ble=$role"
 }
 
 priv fn status() -> str needs { Board } {
@@ -173,9 +174,8 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         "CARD" | "CARD FIT" | "CARD RECORD" | "CARD RECOVER" | "CARD CHECK"
         | "FIT CHECK" | "COURSE LOAD" | "WORKOUT LOAD" => storage_command(mut device, text),
         _ if text == "WIFI" || std.text.starts_with(text, "WIFI ") => wifi_command(mut device, now, text),
-        "BLE SCAN" if device.wifi.active() || device.app.standby() != .Awake => .{ status: "BUSY", data: "radio unavailable" },
-        "BLE SCAN" | "VOLUME TRANSFER" if device.phone.active() => .{ status: "BUSY", data: "phone active" },
-        _ if std.text.starts_with(text, "BLE ") => device.scan.command(text, now),
+        "VOLUME TRANSFER" if device.phone.active() => .{ status: "BUSY", data: "phone active" },
+        _ if std.text.starts_with(text, "BLE ") => ble_command(mut device, text, now),
         _ if std.text.starts_with(text, "PHONE ") => phone_command(mut device, uptime_us() / 1000, text),
         "SETTINGS" | "SETTINGS SAVE" | "POWER STATUS" | "POWER SLEEP" | "POWER WAKE" => setting(mut device, now, text),
         _ if text.starts_with("BRIGHTNESS ") || text.starts_with("IDLE ") || text.starts_with("OPTION SOUNDS ")
@@ -199,6 +199,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         _ if std.text.starts_with(text, "HARNESS ") => device.harness.command(now, text),
         _ if std.text.starts_with(text, "VANA ") => {
             let payload = std.text.strip_prefix(text, "VANA ") ?? ""
+            if device.ble.active() && payload.starts_with("BLE ") { return .{ status: "BUSY", data: "live sensor" } }
             if payload == "POWER SLEEP" || payload == "POWER WAKE" { return power_command(mut device, now, payload) }
             let .Some(event) = vana.app.event(payload) else {
                 return .{ status: "INVALID", data: "unknown event" }

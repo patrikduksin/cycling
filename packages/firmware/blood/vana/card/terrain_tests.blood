@@ -1,0 +1,932 @@
+namespace vana.card
+
+priv const C606_SECTORS: u32 = 7733248
+priv const C606_TERRAIN_START: u32 = 2623488
+priv const C606_TERRAIN_SECTORS: u32 = 2621440
+priv const TEST_PACK_LEN: u64 = 5003
+priv const TEST_PACK_CRC: u32 = 0x3d07d201
+priv const TEST_PACK_STAMP: u64 = 1760000000
+
+priv fn test_payload_byte(index: u64) -> u8 {
+    ((index * 131 + 17) & 255).to_u8()
+}
+
+priv fn encode_pack_sector(header: PackHeader, mut out: [u8]) {
+    std.slice.fill(mut out, 0)
+    let _ = std.slice.copy_bytes(mut out[0..12], b"CYCLING-PACK")
+    out[16] = 2
+    out[18] = match header.state { .Writing => 1, .Ready => 2 }
+    std.bytes.store_u64_le_slice(mut out, 24, header.generation)
+    std.bytes.store_u64_le_slice(mut out, 32, header.length)
+    std.bytes.store_u32_le_slice(mut out, 40, header.crc)
+    let _ = std.slice.copy_bytes(mut out[48..64], header.tag)
+    let _ = std.slice.copy_bytes(mut out[64..96], header.digest)
+    std.bytes.store_u64_le_slice(mut out, 96, header.stamp)
+    reseal(mut out)
+}
+
+priv fn sample_header(state: PackState, generation: u64) -> PackHeader {
+    let h = PackHeader {
+        state,
+        generation,
+        length: TEST_PACK_LEN,
+        crc: TEST_PACK_CRC,
+        stamp: TEST_PACK_STAMP,
+    }
+    let _ = std.slice.copy_bytes(mut h.tag, b"CHILE-TERRAIN-V1")
+    for i in 0..32 { h.digest[i] = (0x10 + i).to_u8() }
+    h
+}
+
+priv fn write_c606_table(mut out: [u8]) {
+    std.slice.fill(mut out, 0)
+    let _ = std.slice.copy_bytes(mut out[0..15], b"CYCLING-VOLUMES")
+    out[16] = 2
+    std.bytes.store_u16_le_slice(mut out, 18, 4)
+    std.bytes.store_u32_le_slice(mut out, 20, 512)
+    std.bytes.store_u64_le_slice(mut out, 24, 1)
+    std.bytes.store_u64_le_slice(mut out, 32, C606_SECTORS.to_u64())
+    let _ = std.slice.copy_bytes(mut out[64..69], b"RIDES")
+    std.bytes.store_u64_le_slice(mut out, 80, 2048)
+    std.bytes.store_u64_le_slice(mut out, 88, 2097152)
+    let _ = std.slice.copy_bytes(mut out[96..101], b"FILES")
+    std.bytes.store_u64_le_slice(mut out, 112, 2099200)
+    std.bytes.store_u64_le_slice(mut out, 120, 524288)
+    let _ = std.slice.copy_bytes(mut out[128..135], b"TERRAIN")
+    std.bytes.store_u64_le_slice(mut out, 144, C606_TERRAIN_START.to_u64())
+    std.bytes.store_u64_le_slice(mut out, 152, C606_TERRAIN_SECTORS.to_u64())
+    let _ = std.slice.copy_bytes(mut out[160..165], b"STORE")
+    std.bytes.store_u64_le_slice(mut out, 176, 5244928)
+    std.bytes.store_u64_le_slice(mut out, 184, 2488320)
+    reseal(mut out)
+}
+
+priv service TerrainReads { fn count() -> u32 }
+
+@derive(Copy)
+priv struct C606Config {
+    priv total_sectors: u32 = C606_SECTORS,
+    priv io_at: Option<u32> = .None,
+}
+
+priv layer C606Pack(cfg: C606Config): Blocks, TerrainReads {
+    let reads: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    fn count() -> u32 { reads.get() }
+    fn sectors() -> u32 { cfg.total_sectors }
+    fn read(sector: u32, mut out: [u8]) fails { Error } {
+        assert out.len() == 512 && sector < cfg.total_sectors
+        reads.set(reads.get() + 1)
+        if cfg.io_at == .Some(sector) { fail .Io }
+        std.slice.fill(mut out, 0)
+        if sector < 2 {
+            write_c606_table(mut out)
+            assert std.bytes.load_u32_le(out, 508) == 0xf61658ff
+        } else if sector == C606_TERRAIN_START {
+            encode_pack_sector(sample_header(.Writing, 1), mut out)
+            assert std.bytes.load_u32_le(out, 508) == 0x29d2ba82
+        } else if sector == C606_TERRAIN_START + 1 {
+            encode_pack_sector(sample_header(.Ready, 2), mut out)
+            assert std.bytes.load_u32_le(out, 508) == 0x2f1334fc
+        } else if sector >= C606_TERRAIN_START + PACK_DATA && sector < C606_TERRAIN_START + PACK_DATA + 10 {
+            let base = (sector - (C606_TERRAIN_START + PACK_DATA)).to_u64() * 512
+            for i in 0..512 {
+                if base + i < TEST_PACK_LEN {
+                    out[i] = test_payload_byte(base + i)
+                }
+            }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn open_no_alloc() -> Option<TerrainPack> needs { Blocks } fails { Error } {
+    TerrainPack.open()?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn inspect_no_alloc() -> TerrainStatus needs { Blocks } fails { Error } {
+    inspect_terrain()?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_no_alloc(pack: TerrainPack, offset: u64, mut out: [u8]) -> u64 needs { Blocks } fails { Error } {
+    pack.read(offset, mut out)?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_exact_no_alloc(pack: TerrainPack, offset: u64, mut out: [u8]) needs { Blocks } fails { Error } {
+    pack.read_exact(offset, mut out)?
+}
+
+test "Rust C606 4-volume plan opens CYCLING-PACK v2 in 4 reads and streams bounded chunks with zero heap allocs" {
+    provide { C606Pack(.{}) } {
+        let assert .Ok(.Some(pack)) = try open_no_alloc()
+        assert TerrainReads.count() == 4
+        let h = pack.header()
+        assert h.state == .Ready && h.generation == 2 && h.length == TEST_PACK_LEN
+        assert h.crc == TEST_PACK_CRC && h.stamp == TEST_PACK_STAMP
+        assert h.tag == b"CHILE-TERRAIN-V1"
+        assert pack.len() == TEST_PACK_LEN && !pack.is_empty() && pack.sectors() == 10
+        assert pack.volume_start() == C606_TERRAIN_START && pack.volume_sectors() == C606_TERRAIN_SECTORS
+        assert pack.capacity() == (C606_TERRAIN_SECTORS - 8).to_u64() * 512
+
+        // Aligned 512-byte read costs 1 sector read.
+        let before = TerrainReads.count()
+        let first: [u8; 512] = [0; 512]
+        let assert .Ok(_) = try read_exact_no_alloc(pack, 0, mut first)
+        assert TerrainReads.count() - before == 1
+        for i in 0..512 { assert first[i] == test_payload_byte(i) }
+
+        // Aligned 2 KiB page read costs 4 sector reads.
+        before = TerrainReads.count()
+        let page: [u8; 2048] = [0; 2048]
+        let assert .Ok(_) = try read_exact_no_alloc(pack, 512, mut page)
+        assert TerrainReads.count() - before == 4
+        for i in 0..2048 { assert page[i] == test_payload_byte(512 + i) }
+
+        // Unaligned 2 KiB read straddling 5 sectors costs 5 sector reads.
+        before = TerrainReads.count()
+        let assert .Ok(_) = try read_exact_no_alloc(pack, 500, mut page)
+        assert TerrainReads.count() - before == 5
+        for i in 0..2048 { assert page[i] == test_payload_byte(500 + i) }
+
+        // Small 8-byte unaligned read straddling a sector boundary costs 2 sector reads.
+        before = TerrainReads.count()
+        let entry: [u8; 8] = [0; 8]
+        let assert .Ok(_) = try read_exact_no_alloc(pack, 508, mut entry)
+        assert TerrainReads.count() - before == 2
+        for i in 0..8 { assert entry[i] == test_payload_byte(508 + i) }
+
+        // Stream entire pack in 2 KiB chunks and verify full Rust payload CRC32.
+        let crc: u32 = 0
+        let pos: u64 = 0
+        while pos < pack.len() {
+            let assert .Ok(n) = try read_no_alloc(pack, pos, mut page)
+            assert n > 0
+            crc = std.hash.crc32_from(crc, page[0..n])
+            pos += n
+        }
+        assert pos == TEST_PACK_LEN && crc == TEST_PACK_CRC
+
+        // EOF read returns 0 with 0 sector reads.
+        before = TerrainReads.count()
+        let assert .Ok(0) = try read_no_alloc(pack, TEST_PACK_LEN, mut page)
+        assert TerrainReads.count() == before
+
+        // Zero-length read returns 0 with 0 sector reads.
+        let empty: [u8; 0] = []
+        let assert .Ok(0) = try read_no_alloc(pack, 123, mut empty)
+        let assert .Ok(_) = try read_exact_no_alloc(pack, TEST_PACK_LEN, mut empty)
+        assert TerrainReads.count() == before
+
+        // Out-of-range and over-limit reads fail closed with 0 reads and untouched buffer.
+        let big: [u8; 2049] = [0x5a; 2049]
+        let assert .Err(.Range) = try read_no_alloc(pack, 0, mut big)
+        let assert .Err(.Range) = try read_exact_no_alloc(pack, 0, mut big)
+        assert std.slice.all(big, { c => c == 0x5a })
+        let sentinel: [u8; 16] = [0x3c; 16]
+        let assert .Err(.Range) = try read_no_alloc(pack, TEST_PACK_LEN + 1, mut sentinel)
+        let assert .Err(.Range) = try read_no_alloc(pack, std.u64.MAX, mut sentinel)
+        let assert .Err(.Range) = try read_exact_no_alloc(pack, TEST_PACK_LEN - 15, mut sentinel)
+        assert std.slice.all(sentinel, { c => c == 0x3c })
+        assert TerrainReads.count() == before
+    }
+
+    // Shrinking the medium after open refuses further reads before touching Blocks.read.
+    let assert .Ok(.Some(pack)) = provide { C606Pack(.{}) } { try open_no_alloc() }
+    provide { C606Pack(.{ total_sectors: C606_TERRAIN_START + C606_TERRAIN_SECTORS - 1 }) } {
+        let out: [u8; 16] = [0x77; 16]
+        let assert .Err(.Range) = try read_no_alloc(pack, 0, mut out)
+        let assert .Err(.Range) = try read_exact_no_alloc(pack, 0, mut out)
+        assert TerrainReads.count() == 0 && std.slice.all(out, { c => c == 0x77 })
+    }
+
+    // Transport errors at table, header, or data sectors fail with Io.
+    for bad in [0u32, 1, C606_TERRAIN_START, C606_TERRAIN_START + 1] {
+        provide { C606Pack(.{ io_at: .Some(bad) }) } {
+            let assert .Err(.Io) = try open_no_alloc()
+        }
+    }
+    provide { C606Pack(.{ io_at: .Some(C606_TERRAIN_START + PACK_DATA + 1) }) } {
+        let buf: [u8; 1024] = [0; 1024]
+        let assert .Err(.Io) = try read_exact_no_alloc(pack, 0, mut buf)
+    }
+}
+
+priv layer CompactCard(has_files: bool, has_terrain: bool): Blocks, TerrainReads {
+    let reads: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    fn count() -> u32 { reads.get() }
+    fn sectors() -> u32 {
+        if has_terrain { 240 } else if has_files { 198 } else { 100 }
+    }
+    fn read(sector: u32, mut out: [u8]) fails { Error } {
+        let limit: u32 = if has_terrain { 240 } else if has_files { 198 } else { 100 }
+        assert out.len() == 512 && sector < limit
+        reads.set(reads.get() + 1)
+        if !has_files && !has_terrain {
+            fixtures.sector(sector, mut out)
+            return
+        }
+        if sector < 198 {
+            fixtures.training_sector(sector, b"VW", mut out)
+            if has_terrain && sector < 2 {
+                out[18] = 3
+                std.bytes.store_u64_le_slice(mut out, 32, 240)
+                let _ = std.slice.copy_bytes(mut out[128..135], b"TERRAIN")
+                std.bytes.store_u64_le_slice(mut out, 144, 198)
+                std.bytes.store_u64_le_slice(mut out, 152, 42)
+                reseal(mut out)
+                assert std.bytes.load_u32_le(out, 508) == 0x27b28e7b
+            }
+            return
+        }
+        std.slice.fill(mut out, 0)
+        if sector == 198 {
+            encode_pack_sector(sample_header(.Writing, 1), mut out)
+        } else if sector == 199 {
+            encode_pack_sector(sample_header(.Ready, 2), mut out)
+        } else if sector >= 206 && sector < 216 {
+            let base = (sector - 206).to_u64() * 512
+            for i in 0..512 {
+                if base + i < TEST_PACK_LEN { out[i] = test_payload_byte(base + i) }
+            }
+        }
+    }
+}
+
+test "backwards compatibility with RIDES-only, RIDES+FILES, and 3-volume RIDES+FILES+TERRAIN cards" {
+    // Prior RIDES-only card: NoVolume in 2 reads, RIDES reader unaffected.
+    provide { CompactCard(false, false) } {
+        let assert .Ok(.NoVolume) = try inspect_no_alloc()
+        assert TerrainReads.count() == 2
+        let assert .Ok(.None) = try open_no_alloc()
+        let assert .Ok(c) = try inspect()
+        assert c.rides == 2 && c.slots == 7
+    }
+
+    // Prior RIDES+FILES card: NoVolume in 2 reads, RIDES and FILES unaffected.
+    provide { CompactCard(true, false) } {
+        let assert .Ok(.NoVolume) = try inspect_no_alloc()
+        assert TerrainReads.count() == 2
+        let assert .Ok(.None) = try open_no_alloc()
+        let assert .Ok(c) = try inspect()
+        assert c.rides == 2 && c.slots == 7
+        let assert .Ok(.Some(vw)) = try read_kept("workouts/today.vw", 16)
+        assert vw.view_of() == b"VW"
+    }
+
+    // 3-volume card: RIDES, FILES, and TERRAIN all coexist cleanly.
+    provide { CompactCard(true, true) } {
+        let assert .Ok(c) = try inspect()
+        assert c.rides == 2 && c.slots == 7
+        let assert .Ok(.Some(vw)) = try read_kept("workouts/today.vw", 16)
+        assert vw.view_of() == b"VW"
+        let assert .Ok(.Some(pack)) = try open_no_alloc()
+        assert pack.volume_start() == 198 && pack.volume_sectors() == 42 && pack.len() == TEST_PACK_LEN
+        let tail: [u8; 32] = [0; 32]
+        let assert .Ok(13) = try read_no_alloc(pack, TEST_PACK_LEN - 13, mut tail)
+        for i in 0..13 { assert tail[i] == test_payload_byte(TEST_PACK_LEN - 13 + i) }
+    }
+}
+
+priv struct CustomCard {
+    priv total_sectors: u32 = 32,
+    priv table0: [u8; 512] = [0; 512],
+    priv table1: [u8; 512] = [0; 512],
+    priv header0: [u8; 512] = [0; 512],
+    priv header1: [u8; 512] = [0; 512],
+    priv terrain_start: u32 = 2,
+}
+
+priv fn simple_table(start: u64, size: u64, gen: u64, name: [u8], mut out: [u8]) {
+    std.slice.fill(mut out, 0)
+    let _ = std.slice.copy_bytes(mut out[0..15], b"CYCLING-VOLUMES")
+    out[16] = 2
+    std.bytes.store_u16_le_slice(mut out, 18, 1)
+    std.bytes.store_u32_le_slice(mut out, 20, 512)
+    std.bytes.store_u64_le_slice(mut out, 24, gen)
+    std.bytes.store_u64_le_slice(mut out, 32, 32)
+    let _ = std.slice.copy_bytes(mut out[64..64 + name.len()], name)
+    std.bytes.store_u64_le_slice(mut out, 80, start)
+    std.bytes.store_u64_le_slice(mut out, 88, size)
+    reseal(mut out)
+}
+
+priv layer RawCard(card: CustomCard): Blocks {
+    fn sectors() -> u32 { card.total_sectors }
+    fn read(sector: u32, mut out: [u8]) fails { Error } {
+        assert out.len() == 512 && sector < card.total_sectors
+        std.slice.fill(mut out, 0)
+        if sector == 0 {
+            let _ = std.slice.copy_bytes(mut out, card.table0)
+        } else if sector == 1 {
+            let _ = std.slice.copy_bytes(mut out, card.table1)
+        } else if sector == card.terrain_start {
+            let _ = std.slice.copy_bytes(mut out, card.header0)
+        } else if sector == card.terrain_start + 1 {
+            let _ = std.slice.copy_bytes(mut out, card.header1)
+        }
+    }
+}
+
+priv fn ready_custom_card() -> CustomCard {
+    let card = CustomCard {}
+    simple_table(2, 30, 1, b"TERRAIN", mut card.table0)
+    simple_table(2, 30, 1, b"TERRAIN", mut card.table1)
+    encode_pack_sector(sample_header(.Ready, 2), mut card.header0)
+    encode_pack_sector(sample_header(.Writing, 1), mut card.header1)
+    card
+}
+
+test "pack header arbitration handles foreign bytes, capacity bounds, ties, identity, and empty packs" {
+    // Valid baseline: copy 0 Ready gen 2 beats copy 1 Writing gen 1.
+    let base = ready_custom_card()
+    let assert .Ok(.Ready(pack0)) = provide { RawCard(base) } { try inspect_no_alloc() }
+
+    // Newer Writing in copy 1 hides older Ready in copy 0.
+    let writing = base.clone()
+    encode_pack_sector(sample_header(.Writing, 3), mut writing.header1)
+    provide { RawCard(writing) } {
+        let assert .Ok(.Writing(h)) = try inspect_no_alloc()
+        assert h.generation == 3 && h.state == .Writing
+        let assert .Ok(.None) = try open_no_alloc()
+    }
+
+    // Identical same-generation replicas succeed; contradictory same-generation replicas fail Corrupt.
+    let mirrored = base.clone()
+    mirrored.header1 = mirrored.header0
+    let assert .Ok(.Ready(pack_mirror)) = provide { RawCard(mirrored.clone()) } { try inspect_no_alloc() }
+    assert pack_mirror == pack0
+
+    let conflict = mirrored
+    let diff = sample_header(.Ready, 2)
+    diff.stamp += 1
+    encode_pack_sector(diff, mut conflict.header1)
+    let assert .Err(.Corrupt) = provide { RawCard(conflict) } { try inspect_no_alloc() }
+
+    // Foreign copy in either slot 0 or slot 1 beats a valid Ready copy in the other slot.
+    for offset in [16u64, 17, 18, 19, 23, 44, 47, 104, 507] {
+        let bad0 = base.clone()
+        bad0.header0[offset] ^= 1
+        reseal(mut bad0.header0)
+        let assert .Err(.Foreign) = provide { RawCard(bad0) } { try inspect_no_alloc() }
+
+        let bad1 = base.clone()
+        bad1.header1[offset] ^= 1
+        reseal(mut bad1.header1)
+        let assert .Err(.Foreign) = provide { RawCard(bad1) } { try inspect_no_alloc() }
+    }
+    // State byte 0 or 3 is also Foreign.
+    for bad_state in [0u8, 3] {
+        let bad = base.clone()
+        bad.header1[18] = bad_state
+        reseal(mut bad.header1)
+        let assert .Err(.Foreign) = provide { RawCard(bad) } { try inspect_no_alloc() }
+    }
+
+    // Declared length past volume capacity (22 * 512 = 11264) fails Corrupt in either copy.
+    let over_cap: u64 = 22 * 512 + 1
+    for slot in [0u8, 1] {
+        let over = base.clone()
+        let bad_h = sample_header(.Ready, 5)
+        bad_h.length = over_cap
+        if slot == 0 {
+            encode_pack_sector(bad_h, mut over.header0)
+        } else {
+            encode_pack_sector(bad_h, mut over.header1)
+        }
+        let assert .Err(.Corrupt) = provide { RawCard(over) } { try inspect_no_alloc() }
+    }
+    // Foreign + Oversized is symmetric regardless of slot order.
+    let sym_a = base.clone()
+    let over_h = sample_header(.Ready, 5)
+    over_h.length = over_cap
+    encode_pack_sector(over_h, mut sym_a.header0)
+    sym_a.header1[16] = 3
+    reseal(mut sym_a.header1)
+    let assert .Err(.Foreign) = provide { RawCard(sym_a) } { try inspect_no_alloc() }
+
+    let sym_b = base.clone()
+    sym_b.header0[16] = 3
+    reseal(mut sym_b.header0)
+    encode_pack_sector(over_h, mut sym_b.header1)
+    let assert .Err(.Foreign) = provide { RawCard(sym_b) } { try inspect_no_alloc() }
+
+    // Both copies blank/unsealed -> Empty.
+    let empty_vol = base.clone()
+    std.slice.fill(mut empty_vol.header0, 0)
+    std.slice.fill(mut empty_vol.header1, 0)
+    provide { RawCard(empty_vol) } {
+        let assert .Ok(.Empty) = try inspect_no_alloc()
+        let assert .Ok(.None) = try open_no_alloc()
+    }
+
+    // Zero-length ready pack is valid and performs 0 data reads.
+    let zero_pack = base.clone()
+    let zh = PackHeader { state: .Ready, generation: 4, length: 0, crc: 0, stamp: 1 }
+    encode_pack_sector(zh, mut zero_pack.header0)
+    provide { RawCard(zero_pack) } {
+        let assert .Ok(.Some(zp)) = try open_no_alloc()
+        assert zp.is_empty() && zp.len() == 0 && zp.sectors() == 0
+        let buf: [u8; 8] = [0x99; 8]
+        let assert .Ok(0) = try read_no_alloc(zp, 0, mut buf)
+        let assert .Err(.Range) = try read_exact_no_alloc(zp, 0, mut buf)
+        let assert .Err(.Range) = try read_no_alloc(zp, 1, mut buf)
+        assert std.slice.all(buf, { c => c == 0x99 })
+    }
+
+    // TERRAIN volume with fewer than 8 sectors fails Range.
+    let tiny = base.clone()
+    simple_table(2, 7, 1, b"TERRAIN", mut tiny.table0)
+    simple_table(2, 7, 1, b"TERRAIN", mut tiny.table1)
+    let assert .Err(.Range) = provide { RawCard(tiny) } { try inspect_no_alloc() }
+
+    // Volume named "TERRAINX" (non-NUL 8th byte) is not TERRAIN -> NoVolume.
+    let other_name = base.clone()
+    simple_table(2, 30, 1, b"TERRAINX", mut other_name.table0)
+    simple_table(2, 30, 1, b"TERRAINX", mut other_name.table1)
+    let assert .Ok(.NoVolume) = provide { RawCard(other_name) } { try inspect_no_alloc() }
+
+    // Prior-generation table arbitration: newer table generation removes or adds TERRAIN.
+    let upgraded = base.clone()
+    simple_table(2, 30, 1, b"RIDES", mut upgraded.table0)
+    simple_table(2, 30, 2, b"TERRAIN", mut upgraded.table1)
+    let assert .Ok(.Ready(_)) = provide { RawCard(upgraded) } { try inspect_no_alloc() }
+
+    let removed = base.clone()
+    simple_table(2, 30, 1, b"TERRAIN", mut removed.table0)
+    simple_table(2, 30, 2, b"RIDES", mut removed.table1)
+    let assert .Ok(.NoVolume) = provide { RawCard(removed) } { try inspect_no_alloc() }
+
+    // Identity changes whenever volume extent or any pack header field changes.
+    let moved = base.clone()
+    moved.terrain_start = 4
+    simple_table(4, 28, 2, b"TERRAIN", mut moved.table0)
+    simple_table(4, 28, 2, b"TERRAIN", mut moved.table1)
+    let assert .Ok(.Ready(pack_moved)) = provide { RawCard(moved) } { try inspect_no_alloc() }
+    assert pack_moved != pack0
+
+    let newer = base.clone()
+    encode_pack_sector(sample_header(.Ready, 3), mut newer.header1)
+    let assert .Ok(.Ready(pack_newer)) = provide { RawCard(newer) } { try inspect_no_alloc() }
+    assert pack_newer != pack0
+
+    let retagged = base.clone()
+    let tagged_h = sample_header(.Ready, 2)
+    let _ = std.slice.copy_bytes(mut tagged_h.tag, b"OTHER-TERRAIN-V1")
+    encode_pack_sector(tagged_h, mut retagged.header0)
+    let assert .Ok(.Ready(pack_retagged)) = provide { RawCard(retagged) } { try inspect_no_alloc() }
+    assert pack_retagged != pack0
+
+    let redigest = base.clone()
+    let digest_h = sample_header(.Ready, 2)
+    digest_h.digest[31] ^= 1
+    encode_pack_sector(digest_h, mut redigest.header0)
+    let assert .Ok(.Ready(pack_redigest)) = provide { RawCard(redigest) } { try inspect_no_alloc() }
+    assert pack_redigest != pack0
+
+    // Volume table overlap, duplicate TERRAIN, table-area overlap, out-of-bounds, and same-gen conflict.
+    let overlap_table = base.clone()
+    simple_table(1, 30, 1, b"TERRAIN", mut overlap_table.table0)
+    simple_table(1, 30, 1, b"TERRAIN", mut overlap_table.table1)
+    let assert .Err(.Foreign) = provide { RawCard(overlap_table) } { try inspect_no_alloc() }
+
+    let past_end = base.clone()
+    simple_table(2, 31, 1, b"TERRAIN", mut past_end.table0)
+    simple_table(2, 31, 1, b"TERRAIN", mut past_end.table1)
+    let assert .Err(.Foreign) = provide { RawCard(past_end) } { try inspect_no_alloc() }
+
+    let table_conflict = base.clone()
+    simple_table(4, 28, 1, b"TERRAIN", mut table_conflict.table1)
+    let assert .Err(.Corrupt) = provide { RawCard(table_conflict) } { try inspect_no_alloc() }
+
+    let two_vols = base.clone()
+    std.bytes.store_u16_le_slice(mut two_vols.table0, 18, 2)
+    std.bytes.store_u64_le_slice(mut two_vols.table0, 88, 12)
+    let _ = std.slice.copy_bytes(mut two_vols.table0[96..103], b"TERRAIN")
+    std.bytes.store_u64_le_slice(mut two_vols.table0, 112, 14)
+    std.bytes.store_u64_le_slice(mut two_vols.table0, 120, 12)
+    reseal(mut two_vols.table0)
+    two_vols.table1 = two_vols.table0
+    let assert .Err(.Foreign) = provide { RawCard(two_vols) } { try inspect_no_alloc() }
+
+    let overlapping_store = two_vols.clone()
+    let _ = std.slice.copy_bytes(mut overlapping_store.table0[96..104], b"STORE\0\0\0")
+    std.bytes.store_u64_le_slice(mut overlapping_store.table0, 112, 13)
+    reseal(mut overlapping_store.table0)
+    overlapping_store.table1 = overlapping_store.table0
+    let assert .Err(.Foreign) = provide { RawCard(overlapping_store) } { try inspect_no_alloc() }
+
+    let tiny_disk = base.clone()
+    tiny_disk.total_sectors = 1
+    let assert .Err(.Range) = provide { RawCard(tiny_disk) } { try inspect_no_alloc() }
+}
+
+// --- Blood verify model check: replicated-header power-cut & fault protocol ---
+
+@derive(Copy, Eq, Hash)
+priv enum SlotContent {
+    Blank,
+    Torn,
+    WritingA(u8),
+    ReadyA(u8),
+    WritingB(u8),
+    ReadyB(u8),
+    Foreign,
+    Oversized,
+}
+
+@derive(Copy, Eq, Hash)
+priv enum DataContent {
+    Blank,
+    CleanA,
+    Mixed,
+    CleanB,
+}
+
+@derive(Copy, Eq, Hash)
+priv enum WriterPhase {
+    Empty,
+    WritingA,
+    ReadyA,
+    WritingB,
+    ReadyB,
+    Faulted,
+}
+
+@derive(Copy, Eq, Hash)
+priv struct PackStateModel {
+    priv phase: WriterPhase = .Empty,
+    priv copy0: SlotContent = .Blank,
+    priv copy1: SlotContent = .Blank,
+    priv next_slot: u8 = 0,
+    priv next_gen: u8 = 1,
+    priv data: DataContent = .Blank,
+    priv table_torn: u8 = 0,
+}
+
+@derive(Copy, Eq, Show)
+priv enum PackAction {
+    BeginA,
+    BeginATorn,
+    WriteDataA,
+    CommitA,
+    CommitATorn,
+    BeginB,
+    BeginBTorn,
+    WriteDataB,
+    CommitB,
+    CommitBTorn,
+    TearTable0,
+    TearTable1,
+    InjectForeign,
+    InjectOversized,
+    InjectSameGenConflict,
+}
+
+@derive(Copy, Eq)
+priv enum PackMutant {
+    None,
+    PreferReadyOverNewerWriting,
+    IgnoreForeignReplica,
+}
+
+@derive(Copy)
+priv struct PackProtocol { priv mutant: PackMutant = .None }
+
+priv const MODEL_LEN_A: u64 = 600
+priv const MODEL_LEN_B: u64 = 750
+
+priv fn model_byte(is_b: bool, index: u64) -> u8 {
+    if is_b { ((index * 53 + 9) & 255).to_u8() } else { ((index * 29 + 3) & 255).to_u8() }
+}
+
+priv fn model_header(is_b: bool, state: PackState, gen: u8) -> PackHeader {
+    let len = if is_b { MODEL_LEN_B } else { MODEL_LEN_A }
+    let buf: [u8; 750] = [0; 750]
+    for i in 0..len { buf[i] = model_byte(is_b, i) }
+    let h = PackHeader {
+        state,
+        generation: gen.to_u64(),
+        length: len,
+        crc: std.hash.crc32(buf[0..len]),
+        stamp: if is_b { 200 } else { 100 },
+    }
+    let _ = std.slice.copy_bytes(mut h.tag, if is_b { b"PACK-B" } else { b"PACK-A" })
+    h
+}
+
+priv fn render_slot(slot: SlotContent, mut out: [u8]) {
+    std.slice.fill(mut out, 0)
+    match slot {
+        .Blank => {},
+        .Torn => {
+            encode_pack_sector(model_header(false, .Ready, 1), mut out)
+            out[508] ^= 1
+        },
+        .WritingA(g) => encode_pack_sector(model_header(false, .Writing, g), mut out),
+        .ReadyA(g) => encode_pack_sector(model_header(false, .Ready, g), mut out),
+        .WritingB(g) => encode_pack_sector(model_header(true, .Writing, g), mut out),
+        .ReadyB(g) => encode_pack_sector(model_header(true, .Ready, g), mut out),
+        .Foreign => {
+            encode_pack_sector(model_header(false, .Ready, 9), mut out)
+            out[16] = 3
+            reseal(mut out)
+        },
+        .Oversized => {
+            let h = model_header(false, .Ready, 9)
+            h.length = 4 * 512 + 1
+            encode_pack_sector(h, mut out)
+        },
+    }
+}
+
+priv layer ModelDisk(s: PackStateModel): Blocks {
+    // 2 table sectors + 12 TERRAIN sectors (8 header/reserved + 4 data = 2048 B capacity).
+    fn sectors() -> u32 { 14 }
+    fn read(sector: u32, mut out: [u8]) fails { Error } {
+        assert out.len() == 512 && sector < 14
+        std.slice.fill(mut out, 0)
+        if sector == 0 || sector == 1 {
+            std.slice.fill(mut out, 0)
+            let _ = std.slice.copy_bytes(mut out[0..15], b"CYCLING-VOLUMES")
+            out[16] = 2
+            std.bytes.store_u16_le_slice(mut out, 18, 1)
+            std.bytes.store_u32_le_slice(mut out, 20, 512)
+            std.bytes.store_u64_le_slice(mut out, 24, 1)
+            std.bytes.store_u64_le_slice(mut out, 32, 14)
+            let _ = std.slice.copy_bytes(mut out[64..71], b"TERRAIN")
+            std.bytes.store_u64_le_slice(mut out, 80, 2)
+            std.bytes.store_u64_le_slice(mut out, 88, 12)
+            reseal(mut out)
+            if (s.table_torn & (1 << sector).to_u8()) != 0 { out[508] ^= 1 }
+        } else if sector == 2 {
+            render_slot(s.copy0, mut out)
+        } else if sector == 3 {
+            render_slot(s.copy1, mut out)
+        } else if sector >= 10 {
+            let base = (sector - 10).to_u64() * 512
+            match s.data {
+                .Blank => {},
+                .CleanA => for i in 0..512 {
+                    if base + i < MODEL_LEN_A { out[i] = model_byte(false, base + i) }
+                },
+                .CleanB => for i in 0..512 {
+                    if base + i < MODEL_LEN_B { out[i] = model_byte(true, base + i) }
+                },
+                .Mixed => for i in 0..512 {
+                    let b = if sector == 10 { model_byte(true, base + i) } else { model_byte(false, base + i) }
+                    out[i] = b
+                },
+            }
+        }
+    }
+}
+
+priv fn mutant_inspect(mutant: PackMutant) -> TerrainStatus needs { Blocks } fails { Error } {
+    if mutant == .None { return inspect_terrain()? }
+    let .Some(extent) = volumes(.Read)?.terrain else { return .NoVolume }
+    if extent.sectors < PACK_DATA { fail .Range }
+    let capacity = pack_capacity(extent)
+    let sector: [u8; 512] = [0; 512]
+    Blocks.read(extent.start, mut sector)?
+    let first = decode_pack_header(sector, capacity)
+    Blocks.read(extent.start + 1, mut sector)?
+    let second = decode_pack_header(sector, capacity)
+    if mutant == .IgnoreForeignReplica {
+        let f = match first { .Foreign => PackReplica.Invalid, _ => first }
+        let s = match second { .Foreign => PackReplica.Invalid, _ => second }
+        let .Some(header) = arbitrate_pack(f, s)? else { return .Empty }
+        return match header.state {
+            .Writing => .Writing(header),
+            .Ready => .Ready(TerrainPack { extent, header }),
+        }
+    }
+    // PreferReadyOverNewerWriting: buggy reader ignores a newer Writing header when a Ready copy exists.
+    if first is .Foreign || second is .Foreign { fail .Foreign }
+    if first is .Corrupt || second is .Corrupt { fail .Corrupt }
+    let picked: Option<PackHeader> = match (first, second) {
+        (.Valid(a), .Valid(b)) => {
+            if a.generation == b.generation && a != b { fail .Corrupt }
+            if a.state == .Ready && b.state == .Writing { .Some(a) }
+            else if b.state == .Ready && a.state == .Writing { .Some(b) }
+            else if b.generation > a.generation { .Some(b) }
+            else { .Some(a) }
+        },
+        (.Valid(a), .Invalid) => .Some(a),
+        (.Invalid, .Valid(b)) => .Some(b),
+        _ => .None,
+    }
+    let .Some(header) = picked else { return .Empty }
+    match header.state {
+        .Writing => .Writing(header),
+        .Ready => .Ready(TerrainPack { extent, header }),
+    }
+}
+
+priv fn put_slot(s: PackStateModel, content: SlotContent) -> PackStateModel {
+    let out = s
+    if out.next_slot == 0 { out.copy0 = content } else { out.copy1 = content }
+    out
+}
+
+impl verify.Named<PackAction> for PackProtocol {
+    fn action_name(_m: Self, a: PackAction) -> str { "$a" }
+}
+
+impl verify.Model<PackStateModel, PackAction> for PackProtocol {
+    fn init(_m: Self, mut out: Vec<PackStateModel>) { out.push(.{}) }
+
+    fn actions(_m: Self, s: PackStateModel, mut out: Vec<PackAction>) {
+        if s.table_torn == 0 {
+            out.push(.TearTable0)
+            out.push(.TearTable1)
+        } else if s.table_torn == 1 {
+            out.push(.TearTable1)
+        } else if s.table_torn == 2 {
+            out.push(.TearTable0)
+        }
+        if s.table_torn != 0 { return }
+        match s.phase {
+            .Empty => {
+                out.push(.BeginA)
+                out.push(.BeginATorn)
+                out.push(.InjectForeign)
+                out.push(.InjectOversized)
+            },
+            .WritingA => {
+                if s.data != .CleanA { out.push(.WriteDataA) }
+                if s.data == .CleanA {
+                    out.push(.CommitA)
+                    out.push(.CommitATorn)
+                }
+            },
+            .ReadyA => {
+                out.push(.BeginB)
+                out.push(.BeginBTorn)
+                out.push(.InjectForeign)
+                out.push(.InjectOversized)
+                out.push(.InjectSameGenConflict)
+            },
+            .WritingB => {
+                if s.data != .CleanB { out.push(.WriteDataB) }
+                if s.data == .CleanB {
+                    out.push(.CommitB)
+                    out.push(.CommitBTorn)
+                }
+            },
+            .ReadyB => {
+                out.push(.InjectForeign)
+                out.push(.InjectOversized)
+                out.push(.InjectSameGenConflict)
+            },
+            .Faulted => {},
+        }
+    }
+
+    fn step(_m: Self, s: PackStateModel, a: PackAction) -> Option<PackStateModel> {
+        let next = s
+        match a {
+            .BeginA => {
+                next = put_slot(next, .WritingA(next.next_gen))
+                next.next_slot = 1 - next.next_slot
+                next.next_gen += 1
+                next.phase = .WritingA
+            },
+            .BeginATorn => {
+                next = put_slot(next, .Torn)
+            },
+            .WriteDataA => {
+                next.data = if next.data == .Blank { .Mixed } else { .CleanA }
+            },
+            .CommitA => {
+                next = put_slot(next, .ReadyA(next.next_gen))
+                next.next_slot = 1 - next.next_slot
+                next.next_gen += 1
+                next.phase = .ReadyA
+            },
+            .CommitATorn => {
+                next = put_slot(next, .Torn)
+            },
+            .BeginB => {
+                next = put_slot(next, .WritingB(next.next_gen))
+                next.next_slot = 1 - next.next_slot
+                next.next_gen += 1
+                next.phase = .WritingB
+            },
+            .BeginBTorn => {
+                next = put_slot(next, .Torn)
+            },
+            .WriteDataB => {
+                next.data = if next.data == .CleanA { .Mixed } else { .CleanB }
+            },
+            .CommitB => {
+                next = put_slot(next, .ReadyB(next.next_gen))
+                next.next_slot = 1 - next.next_slot
+                next.next_gen += 1
+                next.phase = .ReadyB
+            },
+            .CommitBTorn => {
+                next = put_slot(next, .Torn)
+            },
+            .TearTable0 => { next.table_torn = next.table_torn | 1 },
+            .TearTable1 => { next.table_torn = next.table_torn | 2 },
+            .InjectForeign => {
+                next = put_slot(next, .Foreign)
+                next.phase = .Faulted
+            },
+            .InjectOversized => {
+                next = put_slot(next, .Oversized)
+                next.phase = .Faulted
+            },
+            .InjectSameGenConflict => {
+                next.copy0 = .ReadyA(next.next_gen)
+                next.copy1 = .ReadyB(next.next_gen)
+                next.phase = .Faulted
+            },
+        }
+        .Some(next)
+    }
+
+    fn check(m: Self, s: PackStateModel, mut broken: Vec<verify.FailureId>) {
+        provide { ModelDisk(s) } {
+            let result = try mutant_inspect(m.mutant)
+            if s.table_torn == 3 {
+                if result != .Err(.Corrupt) {
+                    broken.push(verify.FailureId.invariant("pack", .Custom("both table copies torn must fail Corrupt")))
+                }
+                return
+            }
+            let has_foreign = s.copy0 == .Foreign || s.copy1 == .Foreign
+            if has_foreign {
+                if result != .Err(.Foreign) {
+                    broken.push(verify.FailureId.invariant("pack", .Custom("foreign header copy must fail Foreign")))
+                }
+                return
+            }
+            let has_oversized = s.copy0 == .Oversized || s.copy1 == .Oversized
+            if has_oversized {
+                if result != .Err(.Corrupt) {
+                    broken.push(verify.FailureId.invariant("pack", .Custom("oversized header copy must fail Corrupt")))
+                }
+                return
+            }
+            if s.phase == .Faulted {
+                if result != .Err(.Corrupt) {
+                    broken.push(verify.FailureId.invariant("pack", .Custom("same-generation conflict must fail Corrupt")))
+                }
+                return
+            }
+            match result {
+                .Err(_) => broken.push(verify.FailureId.invariant("pack", .Custom("unexpected error on valid state"))),
+                .Ok(.NoVolume) => broken.push(verify.FailureId.invariant("pack", .Custom("TERRAIN must be found"))),
+                .Ok(.Empty) => {
+                    if s.phase != .Empty {
+                        broken.push(verify.FailureId.invariant("pack", .Custom("unexpected Empty after begin")))
+                    }
+                },
+                .Ok(.Writing(_)) => {
+                    if s.phase != .WritingA && s.phase != .WritingB {
+                        broken.push(verify.FailureId.invariant("pack", .Custom("Writing visible in non-writing phase")))
+                    }
+                },
+                .Ok(.Ready(pack)) => {
+                    let buf: [u8; 750] = [0; 750]
+                    let len = pack.len()
+                    if (try pack.read_exact(0, mut buf[0..len])).is_err() {
+                        broken.push(verify.FailureId.invariant("pack", .Custom("ready pack read failed")))
+                        return
+                    }
+                    let actual_crc = std.hash.crc32(buf[0..len])
+                    if actual_crc != pack.header().crc {
+                        broken.push(verify.FailureId.invariant("pack", .Custom("ready pack exposed torn or mixed payload")))
+                    }
+                },
+            }
+        }
+    }
+}
+
+test "replicated-header writer cuts and fault matrix never expose a torn, mixed, or foreign pack" {
+    let graph = verify.spec<PackProtocol, PackStateModel, PackAction>(PackProtocol {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() > 20
+}
+
+test "negative control: preferring older Ready over newer Writing exposes mixed payload on replacement" {
+    let mutant = PackProtocol { mutant: .PreferReadyOverNewerWriting }
+    let graph = verify.spec<PackProtocol, PackStateModel, PackAction>(mutant).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert id.op == "pack" && id.kind == .Custom("ready pack exposed torn or mixed payload")
+    assert steps.len() == 6
+    assert steps[0] == .BeginA && steps[1] == .WriteDataA && steps[2] == .WriteDataA
+        && steps[3] == .CommitA && steps[4] == .BeginB && steps[5] == .WriteDataB
+}
+
+test "negative control: ignoring a Foreign replica silently rolls back to the other copy" {
+    let mutant = PackProtocol { mutant: .IgnoreForeignReplica }
+    let graph = verify.spec<PackProtocol, PackStateModel, PackAction>(mutant).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert id.op == "pack" && id.kind == .Custom("foreign header copy must fail Foreign")
+    assert steps.len() == 1 && steps[0] == .InjectForeign
+}

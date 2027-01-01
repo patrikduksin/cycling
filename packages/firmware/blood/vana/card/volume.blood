@@ -9,7 +9,7 @@ pub service Blocks {
     fn read(sector: u32, mut out: [u8]) fails { Error };
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct Extent {
     priv start: u32,
     priv sectors: u32,
@@ -26,6 +26,7 @@ priv struct Table {
     priv generation: u64,
     priv rides: Option<Extent> = .None,
     priv files: Option<Extent> = .None,
+    priv terrain: Option<Extent> = .None,
 }
 
 priv fn table(b: [u8], size_in_sectors: u64) -> Option<Table> fails { Error } {
@@ -51,6 +52,8 @@ priv fn table(b: [u8], size_in_sectors: u64) -> Option<Table> fails { Error } {
             result.rides = .Some(.{ start: start.to_u32(), sectors: size.to_u32() })
         } else if name[0..5] == b"FILES" && zero(name[5..8]) {
             result.files = .Some(.{ start: start.to_u32(), sectors: size.to_u32() })
+        } else if name[0..7] == b"TERRAIN" && name[7] == 0 {
+            result.terrain = .Some(.{ start: start.to_u32(), sectors: size.to_u32() })
         }
     }
     .Some(result)

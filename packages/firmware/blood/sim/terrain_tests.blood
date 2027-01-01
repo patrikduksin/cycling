@@ -1,5 +1,27 @@
 namespace sim
 
+test "a transfer can install the first pack or leave an incomplete replacement" {
+    provide { CardImage } {
+        let app = vana.app.App.empty()
+        let card = fixtures.card()
+        Image.swap(mut card)
+        app.prepare_ride(true)?
+        app.look_ahead(0)
+        assert app.terrain_report().is_none()
+        app.release_terrain()
+        let broken = terrain_card(Vec.filled(512, 0u8))
+        Image.swap(mut broken)
+        app.look_ahead(1)
+        let assert .Some(report) = app.terrain_report()
+        assert report.issue is .Some(.Header(_))
+        app.release_terrain()
+        assert app.terrain_report().is_none()
+        let _ = vana.card.TerrainWriter.begin(.{ length: 10, crc: 7, stamp: 1 })?
+        app.look_ahead(2)
+        assert app.terrain_report().is_none()
+    }
+}
+
 test "a regional terrain card keeps the demo journal writable and the exact pack readable" {
     provide { CardImage } {
         let bytes = Vec.from_fn<u8>(603) { i => (i % 251).to_u8() }

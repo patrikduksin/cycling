@@ -247,6 +247,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
                 && device.app.intent() == .Clear && vana.card.Access.writable()
             let reply = device.transfer.command(now, text, writable)
             if device.transfer.active() {
+                if writable { device.app.release_terrain() }
                 let _ = device.app.input(now, .Contact(.Invalid))
             }
             reply

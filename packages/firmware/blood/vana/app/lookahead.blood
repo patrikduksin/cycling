@@ -91,6 +91,14 @@ priv fn Lookahead.step(mut map: Lookahead, fix: Option<(u64, vana.sensors.Positi
     changed
 }
 
+/// Drop all readers before the host may overwrite pack sectors. The next
+/// lookahead poll reopens the committed generation, even after a timeout.
+pub fn App.release_terrain(mut app: App) {
+    let .Some(boot) = app.startup() else { return }
+    if boot.files.is_none() || app.terrain.issue is .Some(.Memory(_)) { return }
+    app.terrain = Terrain { changes: app.terrain.changes + 1, recheck: .Some(0) }
+}
+
 /// The recorder and USB transfers take priority. The outer loop calls this
 /// at most once between input polls and never from the display renderer.
 pub fn App.look_ahead(mut app: App, now: u64) needs { vana.card.Blocks } {

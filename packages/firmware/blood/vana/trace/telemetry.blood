@@ -33,7 +33,8 @@ pub fn Block.instrument(mut b: Block, event: Instrument) -> bool needs { Sink } 
     let body = Binary.new(b.now)
     body.varint(scalar.len())
     body.bytes(std.bytes.of_str(scalar))
-    !body.failed() && write_record(mut b, 0, 18, body.body())
+    if body.failed() { return stop_block(mut b) }
+    write_record(mut b, 0, 18, body.body())
 }
 
 pub enum Marker { Page, Ride, Display }

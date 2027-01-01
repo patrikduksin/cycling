@@ -88,6 +88,7 @@ priv fn open_store_job(boot: u32, rotate: bool, length: u64) -> Box<StoreJob> ne
     let headers = Vec.filled<[u8; 512]>(2, [0; 512])
     let current: u64 = 0
     let generation: u64 = 0
+    let best: Option<StoreScan> = .None
     for i in 0..2 {
         let at = extent.start + i.to_u32() * 64
         Blocks.read(at, mut headers[i])?
@@ -103,14 +104,17 @@ priv fn open_store_job(boot: u32, rotate: bool, length: u64) -> Box<StoreJob> ne
                 fail .Corrupt
             }
         }
-        if s.generation > generation { generation = s.generation; current = i }
+        if s.generation > generation {
+            generation = s.generation
+            current = i
+            best = .Some(move s)
+        }
     }
-    if generation == 0 { fail .Corrupt }
+    let .Some(scan) = best else { fail .Corrupt }
     let b = headers[current][..]
     let file = std.bytes.load_u32_le(b, 40)
     let cursor = std.bytes.load_u32_le(b, 44)
     if generation > std.u64.MAX - 2 || file == std.u32.MAX { fail .Range }
-    let scan = decode_store(b, extent, extent.start + current.to_u32() * 64)?
     // Rust formats A first, then alternates copies. With next_id 1 the
     // directory and chain checks require an all-zero body before any write.
     let fresh = file == 1 && cursor == 0 && current == (generation - 1) % 2
@@ -134,7 +138,7 @@ priv fn open_store_job(boot: u32, rotate: bool, length: u64) -> Box<StoreJob> ne
     Box.new(StoreJob {
         boot, rotate, extent, layout: t.generation, sectors: t.planned.to_u32(),
         scan: move scan, headers: move headers, current, body: move body, file, cursor, records,
-        chunks: Vec.with_capacity<u16>(count.to_u64()), offsets: Vec.filled<u16>(120, 0), seen: move seen,
+        chunks: Vec.with_capacity<u16>(count.to_u64()), offsets: Vec.filled<u16>(STORE_CAPACITY.to_u64(), 0), seen: move seen,
     })
 }
 

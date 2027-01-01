@@ -189,22 +189,22 @@ pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64)
         let _ = link.gnss_resume(now)
     }
     if app.startup().is_some() { link.gnss_standby(now, app.standby() == .Black) }
-    let glance_before = app.menu.glance
-    let glance = sheet_glances(link)
-    let glance_changed = glance != glance_before
-    app.menu.glance = glance
     let before = app.menu.view
     if app.take_sensor_request() {
         let initial: vana.ui.SensorView = if link.saved().count() == 0 { nearby(mut link, now) } else { .{} }
-        app.menu = .{ view: .Some(initial), glance }
+        app.menu = .{ view: .Some(initial) }
     }
     let .Some(view) = app.menu.view else {
-        return app.sheet_open() && glance_changed
+        if !app.sheet_open() { return false }
+        let glance = sheet_glances(link)
+        let changed = app.menu.glance != glance
+        app.menu.glance = glance
+        return changed
     }
     if app.standby() != .Awake {
         link.cancel_pairing()
         link.cancel_zero()
-        app.menu = .{ glance }
+        app.menu = .{}
         return true
     }
     match std.mem.replace(mut app.menu.pending, .None) {
@@ -214,7 +214,7 @@ pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64)
             let saved = link.saved()
             if view.page == .Saved || saved.count() == 0 {
                 link.cancel_pairing()
-                app.menu = .{ glance }
+                app.menu = .{}
                 return true
             }
             if view.page == .Forget { view = .{ page: .Detail } }
@@ -265,7 +265,6 @@ pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64)
         .None => {},
     }
     refresh_menu(mut view, app.menu.selected, link, now)
-    app.menu.glance = sheet_glances(link)
     if view.zero != .Idle && view.zero != .Riding { view.zero = zero_note(link) }
     if before.map({ move v => v.page }) != .Some(view.page) { app.menu.opened = now }
     view.needs_move = app.menu.needs_move

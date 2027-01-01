@@ -224,7 +224,7 @@ pub fn App.frame_due(app: App, now: u64) -> bool {
 
 @budget(max_heap_allocs: 0)
 pub fn App.frame_drawn(mut app: App, now: u64) {
-    app.notices.announcement = announcement(app, now)
+    app.notices.announcement = boot_announcement(app, now)
     latch_numbers(mut app)
     let trigger = frame_trigger(app)
     let deadline = next_frame_at(app, now)

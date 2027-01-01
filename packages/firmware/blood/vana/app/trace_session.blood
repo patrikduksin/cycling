@@ -32,7 +32,7 @@ priv fn current_page(app: App, phase: vana.ride.Phase) -> str {
         .Home => return "home",
         .Confirm => return "end_ride",
         .Done => return "ride_done",
-        .Paused | .AutoPaused if !app.screen(.Volatile).inspecting => return "ride/paused",
+        .Paused | .AutoPaused if !inspecting(app) => return "ride/paused",
         _ => {},
     }
     match app.page() {
@@ -56,7 +56,7 @@ priv fn observe_pass(mut s: Flight, now: u64, event: Event, app: App) -> bool ne
         if last_ms != 0 || seconds != DEFAULT_DIM_SECS || !s.phase.is_empty() {
             if !s.log.instrument(.Idle { last_ms, seconds, level: app.dim_brightness() }) { return false }
         }
-        if s.phase.is_empty() && app.automatic && !s.log.instrument(.Automatic(true)) { return false }
+        if s.phase.is_empty() && !s.log.instrument(.Automatic(app.automatic)) { return false }
     }
     if !record_input(mut s, now, event) { return false }
     s.pending = .None

@@ -35,14 +35,12 @@ test "ANT+ page 0x52 and HR page 7 dispatch updates active saved sensor battery 
     saved.remember(5, BAT_SPEED)
     let link = ride_link(saved)
 
-    // Before channels open, battery pages are ignored.
     assert feed(mut link, 3000, common_battery_frame(11, 0, 0x80, 0x42)).is_none()
     assert feed(mut link, 3000, hr_page7_frame(false, 0x80, 0x22, 71)).is_none()
     assert link.sensor_battery(BAT_POWER).is_none()
     assert link.active_sensor_battery(11).is_none()
     assert link.sensor_battery(HEART).is_none()
 
-    // Open all 6 channels in round-robin ride order.
     let peers: [Peer; 6] = [BAT_POWER, HEART, BAT_CSC, BAT_CADENCE, BAT_SPEED, BAT_RADAR]
     let now: u64 = 3001
     for peer in peers {
@@ -50,7 +48,6 @@ test "ANT+ page 0x52 and HR page 7 dispatch updates active saved sensor battery 
         now += 10
     }
 
-    // Dual-sided power meter: page 0x52 emits no Power event, tracks worst across identifiers.
     for _ in 0..3 {
         assert feed(mut link, now, common_battery_frame(11, 0, 0x80, 0x42)).is_none()
         assert feed(mut link, now + 1, common_battery_frame(11, 1, 0x00, 0x23)).is_none()
@@ -60,36 +57,30 @@ test "ANT+ page 0x52 and HR page 7 dispatch updates active saved sensor battery 
     assert link.sensor_battery(BAT_POWER) == .Some(want_power)
     assert link.active_sensor_battery(11) == .Some(want_power)
 
-    // Reserved status and ordinary power page 0x10 preserve the reported battery.
     assert feed(mut link, now, common_battery_frame(11, 0, 0, 0x62)).is_none()
     let assert .Some(.Power { watts, cadence_rpm }) = feed(mut link, now + 1, frame(11, [0x10, 1, 0, 90, 0, 0, 200, 0]))
     assert watts == 200 && cadence_rpm == .Some(90)
     assert link.sensor_battery(BAT_POWER) == .Some(want_power)
 
-    // Identifier 0 recovers to Good -> worst becomes Good.
     assert feed(mut link, now + 2, common_battery_frame(11, 0, 0x00, 0x23)).is_none()
     assert link.sensor_battery(BAT_POWER).map { move b => b.status } == .Some(.Good)
 
-    // HR page 7 (with toggle bit) updates battery AND still emits Heart bpm.
     let assert .Some(.Heart { bpm }) = feed(mut link, now + 3, hr_page7_frame(true, 0x80, 0x32, 74))
     assert bpm == 74
     let want_hr = vana.sensors.Battery { status: .Ok, millivolts: .Some(2500), identifier: 0 }
     assert link.sensor_battery(HEART) == .Some(want_hr)
     assert link.active_sensor_battery(120) == .Some(want_hr)
 
-    // HR page 0x52 updates battery without emitting Heart; 0xd2 emits neither.
     assert feed(mut link, now + 4, common_battery_frame(120, 0, 0x00, 0x4f)).is_none()
     let want_hr_low = vana.sensors.Battery { status: .Low, millivolts: .None, identifier: 0 }
     assert link.sensor_battery(HEART) == .Some(want_hr_low)
     assert feed(mut link, now + 5, frame(120, [0xd2, 0xff, 0, 0, 0, 0, 0, 0x52])).is_none()
     assert link.sensor_battery(HEART) == .Some(want_hr_low)
 
-    // Radar page 0x52 updates battery and still forwards Radar frame.
     assert feed(mut link, now + 6, common_battery_frame(40, 0, 0x00, 0x52)) is .Some(.Radar(_))
     assert link.sensor_battery(BAT_RADAR).map { move b => b.status } == .Some(.Critical)
     assert link.active_sensor_battery(40).map { move b => b.status } == .Some(.Critical)
 
-    // Legacy CSC / Cadence / Speed bytes starting with 0x52 never report a battery.
     let legacy: [u8; 8] = [0x52, 0x10, 0x20, 0, 0, 0x30, 0x23, 0x41]
     assert feed(mut link, now + 7, frame(121, legacy)) is .Some(.Wheel { .. })
     assert feed(mut link, now + 8, frame(122, legacy)) is .Some(.Cadence(_))
@@ -98,15 +89,12 @@ test "ANT+ page 0x52 and HR page 7 dispatch updates active saved sensor battery 
     assert link.sensor_battery(BAT_CADENCE).is_none() && link.active_sensor_battery(122).is_none()
     assert link.sensor_battery(BAT_SPEED).is_none() && link.active_sensor_battery(123).is_none()
 
-    // Local bike computer battery (group 0) never affects ANT+ sensor batteries.
     assert feed(mut link, now + 10, frame(0, [0x52, 0, 0, 0, 0xa0, 0x0f, 85, 0])) is .Some(.Battery { .. })
     assert link.sensor_battery(BAT_POWER).map { move b => b.status } == .Some(.Good)
 
-    // Unsaved peer query always returns None.
     assert link.sensor_battery(OTHER_HEART).is_none()
     assert link.active_sensor_battery(99).is_none()
 
-    // Public console status reports never include sensor identifiers.
     for cmd in ["ANT STATUS", "ANT STATUS POWER", "ANT STATUS HR", "ANT STATUS RADAR"] {
         let reply = link.ant_command(cmd, now + 11)
         assert !reply.data.contains("${BAT_POWER.number}")
@@ -128,35 +116,29 @@ test "disconnect, timeout, UART loss, silence close and reconnect reset sensor b
     assert link.sensor_battery(BAT_POWER).map { move b => b.status } == .Some(.Low)
     assert link.sensor_battery(HEART).map { move b => b.status } == .Some(.Low)
 
-    // Manual disconnect on HR clears HR battery immediately while keeping Power intact.
     assert link.ant_command("ANT DISCONNECT HR", 3025).status == "OK"
     assert link.sensor_battery(HEART).is_none()
     assert link.active_sensor_battery(120).is_none()
     assert link.sensor_battery(BAT_POWER).map { move b => b.status } == .Some(.Low)
-    // Late HR page before CLOSED is ignored.
     assert feed(mut link, 3026, hr_page7_frame(false, 0x80, 0x52, 70)).is_none()
     assert link.sensor_battery(HEART).is_none()
     assert transmit(mut link, 3027)[11] == 1
     let _ = feed(mut link, 3028, frame(1, CLOSED))
 
-    // Reconnecting HR starts with empty battery (no stale Low after cell replacement).
     assert link.ant_command("ANT CONNECT HR", 3030).status == "OK"
     open_saved_channel(mut link, HEART, 3031)
     assert link.sensor_battery(HEART).is_none()
     assert feed(mut link, 3035, hr_page7_frame(false, 0x00, 0x13, 68)) is .Some(.Heart { .. })
     assert link.sensor_battery(HEART).map { move b => b.status } == .Some(.New)
 
-    // Channel TIMEOUT clears only that channel.
     let _ = feed(mut link, 3040, bat_control(HEART, 5))
     assert link.sensor_battery(HEART).is_none()
     assert link.sensor_battery(BAT_POWER).map { move b => b.status } == .Some(.Low)
 
-    // Reopen HR, then verify silence reconnect at SILENCE_MS (30 s) closes and resets battery.
     let _ = transmit(mut link, 3041)
     let _ = feed(mut link, 3042, bat_control(HEART, 3))
     assert feed(mut link, 3043, common_battery_frame(120, 0, 0x00, 0x43)).is_none()
     assert link.sensor_battery(HEART).map { move b => b.status } == .Some(.Low)
-    // Keep Power alive while HR goes silent for 30 s.
     assert feed(mut link, 20000, frame(11, [0x10, 2, 0, 85, 0, 0, 180, 0])) is .Some(.Power { .. })
     assert link.sensor_battery(HEART).map { move b => b.status } == .Some(.Low)
     assert link.poll(33042).is_none()
@@ -164,7 +146,6 @@ test "disconnect, timeout, UART loss, silence close and reconnect reset sensor b
     assert link.sensor_battery(HEART).is_none()
     assert link.sensor_battery(BAT_POWER).map { move b => b.status } == .Some(.Low)
 
-    // UART loss resets remaining connected channels too.
     link.loss(33050)
     assert link.sensor_battery(BAT_POWER).is_none()
     assert link.active_sensor_battery(11).is_none()
@@ -178,7 +159,6 @@ test "prefer, forget and fallback isolate batteries across multiple saved sensor
     assert link.sensor_battery(OTHER_HEART).is_none()
     assert link.active_sensor_battery(120).map { move b => b.status } == .Some(.Critical)
 
-    // Switching preference immediately drops HEART battery and rejects split late frames.
     let late = common_battery_frame(120, 0, 0x80, 0x42)
     assert feed(mut link, 3006, late[..10]).is_none()
     assert link.prefer(OTHER_HEART, 3006)
@@ -189,7 +169,6 @@ test "prefer, forget and fallback isolate batteries across multiple saved sensor
     assert transmit(mut link, 3007)[11] == 1
     let _ = feed(mut link, 3008, frame(1, CLOSED))
 
-    // OTHER_HEART connects clean, then reports Good.
     open_saved_channel(mut link, OTHER_HEART, 3009)
     assert link.sensor_battery(OTHER_HEART).is_none()
     assert feed(mut link, 3015, hr_page7_frame(false, 0x00, 0x23, 72)) is .Some(.Heart { .. })
@@ -197,11 +176,9 @@ test "prefer, forget and fallback isolate batteries across multiple saved sensor
     assert link.sensor_battery(HEART).is_none()
     assert link.active_sensor_battery(120).map { move b => b.status } == .Some(.Good)
 
-    // Forgetting inactive HEART leaves active OTHER_HEART battery untouched.
     assert link.forget(HEART, 3020)
     assert link.sensor_battery(OTHER_HEART).map { move b => b.status } == .Some(.Good)
 
-    // Forgetting active OTHER_HEART clears its battery immediately.
     assert link.forget(OTHER_HEART, 3025)
     assert link.sensor_battery(OTHER_HEART).is_none()
     assert link.active_sensor_battery(120).is_none()
@@ -220,7 +197,6 @@ test "fallback saved sensor reports its own battery and resets when preferred is
     assert link.sensor_battery(OTHER_HEART).map { move b => b.status } == .Some(.Low)
     assert link.active_sensor_battery(120).map { move b => b.status } == .Some(.Low)
     assert link.sensor_battery(HEART).is_none()
-    // Reselecting preferred HEART clears fallback battery immediately.
     assert link.prefer(HEART, 39010)
     assert link.sensor_battery(OTHER_HEART).is_none()
     assert link.active_sensor_battery(120).is_none()

@@ -30,7 +30,7 @@ pub fn Block.finish(mut b: Block) -> Option<Vec<u8>> needs { Sink } {
 
 pub fn Block.failed(b: Block) -> bool { b.stopped }
 
-priv fn Block.stop(mut b: Block) -> bool {
+priv fn stop_block(mut b: Block) -> bool {
     b.stopped = true
     false
 }
@@ -46,13 +46,13 @@ pub fn Block.flush(mut b: Block) -> bool needs { Sink } {
     let crc = std.hash.crc32(b.data[2..b.end])
     std.bytes.store_u16_le_slice(mut b.data, 0, (b.end - 2).to_u16())
     std.bytes.store_u32_le_slice(mut b.data, b.end, crc)
-    if !Sink.block(mut b.tape, b.data[..b.end + 4]) { return b.stop() }
+    if !Sink.block(mut b.tape, b.data[..b.end + 4]) { return stop_block(mut b) }
     b.end = 2
     true
 }
 
 pub fn Block.begin(mut b: Block, boot: u32) -> bool needs { Sink } {
-    if b.started || b.stopped { return b.stop() }
+    if b.started || b.stopped { return stop_block(mut b) }
     b.started = true
     let header = Binary.new(0)
     header.byte(10)
@@ -69,12 +69,12 @@ pub fn Block.begin(mut b: Block, boot: u32) -> bool needs { Sink } {
 // Reserve the whole record before copying any part. Open lazily so repeated
 // flushes cannot publish a block containing only RESUME.
 priv fn Block.reserve(mut b: Block, size: u64) -> bool needs { Sink } {
-    if !b.started || b.stopped { return b.stop() }
+    if !b.started || b.stopped { return stop_block(mut b) }
     if size > END - b.end && !b.flush() { return false }
     if b.end == 2 {
         let clock = Binary.new(0)
         clock.varint(b.now)
-        if size > END - 5 - clock.body().len() { return b.stop() }
+        if size > END - 5 - clock.body().len() { return stop_block(mut b) }
         b.append([0, 0, clock.body().len().to_u8()])
         b.append(clock.body())
     }
@@ -94,12 +94,12 @@ priv fn write_record(mut b: Block, cap: u8, op: u8, body: [u8]) -> bool needs { 
 
 /// Only sanitized records. RESUME, PASS and command text are not caller events.
 pub fn Block.event(mut b: Block, cap: u8, op: u8, body: [u8]) -> bool needs { Sink } {
-    if cap >= 128 || (cap == 0 && (op <= PASS || op == 18)) { return b.stop() }
+    if cap >= 128 || (cap == 0 && (op <= PASS || op == 18)) { return stop_block(mut b) }
     write_record(mut b, cap, op, body)
 }
 
 pub fn Block.record(mut b: Block, cap: u8, op: u8, body: Binary) -> bool needs { Sink } {
-    if body.failed() { return b.stop() }
+    if body.failed() { return stop_block(mut b) }
     b.event(cap, op, body.body())
 }
 

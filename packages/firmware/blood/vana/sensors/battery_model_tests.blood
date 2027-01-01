@@ -67,7 +67,7 @@ impl verify.Model<ReportsState, ReportsStep> for ReportsModel {
         let next = s
         match a {
             .Clear => {
-                next.reports.clear()
+                next.reports = BatteryReports.new()
                 next.truth = [255; 6]
             },
             .Note(id, status) => {
@@ -102,94 +102,6 @@ impl verify.Model<ReportsState, ReportsStep> for ReportsModel {
     }
 }
 
-@derive(Copy, Eq, Hash)
-priv enum BleStep {
-    Connect(u32),
-    Disconnect,
-    SelectAfter(u32),
-    Read(u32, u8),
-}
-
-@derive(Copy, Eq, Hash)
-priv struct BleState {
-    priv tracker: BleBattery = BleBattery.new(),
-    priv active: Option<u32> = .None,
-    priv after: Option<u32> = .None,
-    priv expected: Option<BatteryStatus> = .None,
-}
-
-@derive(Copy)
-priv struct BleModel { priv keep_on_disconnect: bool }
-
-impl verify.Model<BleState, BleStep> for BleModel {
-    fn init(_m: Self, mut out: Vec<BleState>) { out.push(BleState {}) }
-
-    fn actions(_m: Self, s: BleState, mut out: Vec<BleStep>) {
-        for gen in 1u32..=3 {
-            out.push(.Connect(gen))
-            out.push(.SelectAfter(gen))
-            for raw in [4u8, 6, 7, 19, 21, 22, 60, 101] {
-                out.push(.Read(gen, raw))
-            }
-        }
-        if s.active.is_some() { out.push(.Disconnect) }
-    }
-
-    fn step(m: Self, s: BleState, a: BleStep) -> Option<BleState> {
-        let next = s
-        match a {
-            .Connect(gen) => {
-                next.tracker.update_link(true, gen)
-                let live = true
-                if next.after is .Some(prev) {
-                    if gen > prev { next.after = .None } else { live = false }
-                }
-                if !live {
-                    next.active = .None
-                    next.expected = .None
-                } else if next.active != .Some(gen) {
-                    next.active = .Some(gen)
-                    next.expected = .None
-                }
-            },
-            .Disconnect => {
-                if m.keep_on_disconnect {
-                    // Deliberate defect: clear generation but keep stale latest.
-                    next.tracker.generation = .None
-                } else {
-                    next.tracker.disconnect()
-                }
-                next.active = .None
-                next.expected = .None
-            },
-            .SelectAfter(prev) => {
-                next.tracker.select_after(prev)
-                next.active = .None
-                next.after = .Some(prev)
-                next.expected = .None
-            },
-            .Read(gen, raw) => {
-                let _ = next.tracker.note(gen, raw)
-                if next.active == .Some(gen) {
-                    if Battery.decode_ble(raw, next.expected) is .Some(b) {
-                        next.expected = .Some(b.status)
-                    }
-                }
-            },
-        }
-        .Some(next)
-    }
-
-    fn check(_m: Self, s: BleState, mut broken: Vec<verify.FailureId>) {
-        let got = s.tracker.battery().map { move b => b.status }
-        if s.active.is_none() && got.is_some() {
-            broken.push(verify.FailureId.invariant("ble_battery", .Custom("battery while disconnected")))
-        } else if got != s.expected {
-            broken.push(verify.FailureId.invariant("ble_battery", .Custom("battery mismatch")))
-        }
-    }
-}
-
 test "multi-battery worst eviction never masks a worse battery beyond slot capacity" {
     let sound = verify.spec<ReportsModel, ReportsState, ReportsStep>(ReportsModel { evict_first: false }).try_explore(.{})
     sound.verdict.assert_proved()
@@ -197,13 +109,4 @@ test "multi-battery worst eviction never masks a worse battery beyond slot capac
     let broken = verify.spec<ReportsModel, ReportsState, ReportsStep>(ReportsModel { evict_first: true }).try_explore(.{})
     verify.breaks("evicting slot 0 hides weak battery", broken.verdict,
         op: .Some("battery_reports"), kind: .Some(.Custom("masked worse battery"))).assert_caught()
-}
-
-test "BLE BAS tracker enforces disconnect reset, generation fencing and hysteresis" {
-    let sound = verify.spec<BleModel, BleState, BleStep>(BleModel { keep_on_disconnect: false }).try_explore(.{})
-    sound.verdict.assert_proved()
-    assert sound.space.is_exhausted() && sound.space.states_len() > 10
-    let broken = verify.spec<BleModel, BleState, BleStep>(BleModel { keep_on_disconnect: true }).try_explore(.{})
-    verify.breaks("stale battery survives disconnect", broken.verdict,
-        op: .Some("ble_battery"), kind: .Some(.Custom("battery while disconnected"))).assert_caught()
 }

@@ -32,9 +32,7 @@ priv struct Notices {
 @derive(Copy, Eq)
 priv enum Announcement { Boot, Quiet, AutoResume(u64), Shown(u64, vana.ui.Transition) }
 
-/// A boot can close rides on both media. Announce recovery once, when
-/// the first pass or frame supplies the clock after the media scans.
-priv fn announcement(app: App, now: u64) -> Announcement {
+priv fn boot_announcement(app: App, now: u64) -> Announcement {
     if app.notices.announcement != .Boot { return app.notices.announcement }
     let recovered = app.summary().phase == .Paused
         || (app.startup() is .Some(card) && card.recovered.is_some())
@@ -111,7 +109,7 @@ pub fn App.notice(app: App) -> Option<vana.ui.Notice> {
         return .Some(notice)
     }
     if app.alert().is_some() || app.battery_status(app.last_ms).news.is_some() { return .None }
-    if announcement(app, app.last_ms) is .Shown(at, change) && app.last_ms.saturating_sub(at) < TOAST_MS
+    if boot_announcement(app, app.last_ms) is .Shown(at, change) && app.last_ms.saturating_sub(at) < TOAST_MS
         && (app.error().is_none() || change == .StorageNotReady) {
         return .Some(.Transition(change))
     }

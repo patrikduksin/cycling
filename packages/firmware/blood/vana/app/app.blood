@@ -397,7 +397,7 @@ priv const NO_WORKOUT: vana.workout.Workout = vana.workout.Workout.new()
 pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     needs { Storage } fails { MediaError } {
     app.last_ms = std.num.max(now, app.last_ms)
-    app.notices.announcement = announcement(app, app.last_ms)
+    app.notices.announcement = boot_announcement(app, app.last_ms)
     match app.summary().phase {
         .Recording | .Paused | .AutoPaused => app.controls.activity(app.last_ms),
         _ => {},

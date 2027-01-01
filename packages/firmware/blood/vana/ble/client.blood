@@ -38,7 +38,7 @@ pub fn Client.streaming(c: Client) -> bool {
 
 pub fn Client.battery(c: Client) -> Option<vana.sensors.Battery> {
     let .Some(s) = c.session else { return .None }
-    s.battery.tracker.battery()
+    s.battery.latest
 }
 
 pub fn Client.battery_percent(c: Client) -> Option<u8> {

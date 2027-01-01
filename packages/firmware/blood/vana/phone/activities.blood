@@ -175,8 +175,6 @@ priv fn merge(internal: Front, bulk: Front) -> Merge {
     }
 }
 
-// Only Emit appends rows. A partial reply excludes both unmerged heads
-// and the ride whose samples the scanner is still validating.
 priv fn listing_json(index: Index, indexing: bool) -> str {
     "{\"indexing\":$indexing,\"activities\":[${index.rows}]}"
 }

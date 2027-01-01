@@ -9,7 +9,7 @@ priv enum BatteryStep {
 priv struct BatteryPoll {
     priv step: BatteryStep = .Start,
     priv since: u64 = 0,
-    priv tracker: vana.sensors.BleBattery = vana.sensors.BleBattery.new(),
+    priv latest: Option<vana.sensors.Battery> = .None,
     priv percent: Option<u8> = .None,
 }
 
@@ -24,7 +24,6 @@ priv fn battery_step(mut b: BatteryPoll, generation: u32, now: u64, event: Optio
     }
     let op: Request = match (b.step, event) {
         (.Start, .None) => {
-            b.tracker.update_link(true, generation)
             b.step = .Service
             .FirstService(vana.sensors.BLE_BATTERY_SERVICE_UUID)
         },
@@ -46,8 +45,12 @@ priv fn battery_step(mut b: BatteryPoll, generation: u32, now: u64, event: Optio
             .Read(value)
         },
         (.Reading(value), .Some(.Read(handle, length))) => {
-            if handle == value && length <= bytes.len() && b.tracker.note_bytes(generation, bytes[..length]).is_some() {
-                b.percent = .Some(bytes[0])
+            if handle == value && length <= bytes.len() {
+                let previous = b.latest.map { move held => held.status }
+                if vana.sensors.Battery.decode_ble_bytes(bytes[..length], previous) is .Some(level) {
+                    b.latest = .Some(level)
+                    b.percent = .Some(bytes[0])
+                }
             }
             b.step = .Due(value)
             return

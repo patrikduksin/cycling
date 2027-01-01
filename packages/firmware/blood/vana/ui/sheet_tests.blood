@@ -5,26 +5,31 @@ priv fn sheet_frame(screen: Screen, sheet: Sheet, mut frame: [u16]) {
     provide { Text.Silent } { paint_sheet(screen, sheet, 0, mut frame) }
 }
 
+priv fn capture_sheet(screen: Screen, sheet: Sheet) -> (Vec<u16>, Vec<u16>, Vec<TextHit>) {
+    let (under, _) = capture_frame(screen, 8)
+    let full = under.clone()
+    sheet_frame(screen, sheet, mut full)
+    let bands = under.clone()
+    let capture = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    provide { CaptureText(capture) } {
+        for i in 0..40 {
+            paint_sheet(screen, sheet, i.to_u32() * 8, mut bands.items.slice_mut(i * 1920, (i + 1) * 1920))
+        }
+    }
+    let hits = unwrap_hits(move capture)
+    assert full == bands
+    (move under, move full, move hits)
+}
+
 test "the sheet dims the ride and paints the same pixels in panel bands in both themes" {
     for light in [true, false] {
         let screen = sample_recording(.Volatile, false, light)
         let sheet = Sheet { level: 50, light }
-        let (under, _) = capture_frame(screen, 8)
-        let full = under.clone()
-        sheet_frame(screen, sheet, mut full)
-        let bands = under.clone()
-        let capture = std.sync.Shared.new_mutex<Vec<TextHit>>([])
-        provide { CaptureText(capture) } {
-            for i in 0..40 {
-                paint_sheet(screen, sheet, i.to_u32() * 8, mut bands.items.slice_mut(i * 1920, (i + 1) * 1920))
-            }
-        }
-        let hits = unwrap_hits(move capture)
+        let (under, full, hits) = capture_sheet(screen, sheet)
         assert has_text(hits, if light { "Day" } else { "Night" })
         assert has_text(hits, "50%") && has_text(hits, "Sensors")
         assert has_text(hits, "154") && has_text(hits, "91") && has_text(hits, "248")
         assert_no_duplicate_hits(hits)
-        assert full == bands
         let theme = theme_for(light)
         assert full[42 * 240 + 80] == theme.focus && full[42 * 240 + 155] == theme.off
         for i in 200 * 240..under.len() { assert full[i] == mix565(under[i], 0, 8) }
@@ -48,23 +53,12 @@ test "the sheet replaces Sensors with a live sensor glance, battery tones and ze
     for light in [true, false] {
         let screen = sample_recording(.Volatile, false, light)
         let sheet = Sheet { level: 60, light, glance }
-        let (under, _) = capture_frame(screen, 8)
-        let full = under.clone()
-        sheet_frame(screen, sheet, mut full)
-        let bands = under.clone()
-        let capture = std.sync.Shared.new_mutex<Vec<TextHit>>([])
-        provide { CaptureText(capture) } {
-            for i in 0..40 {
-                paint_sheet(screen, sheet, i.to_u32() * 8, mut bands.items.slice_mut(i * 1920, (i + 1) * 1920))
-            }
-        }
-        let hits = unwrap_hits(move capture)
+        let (_, full, hits) = capture_sheet(screen, sheet)
         assert !has_text(hits, "Sensors")
         assert has_text(hits, "PWR") && has_text(hits, "LOW")
         assert has_text(hits, "HR") && has_text(hits, "CRIT")
         assert has_text(hits, "RDR") && has_text(hits, "OFF")
         assert_no_duplicate_hits(hits)
-        assert full == bands
         let theme = theme_for(light)
         // Status dots at (28, 136), (91, 136), (154, 136): warn (Low), bad (Critical), warn (Offline).
         assert full[136 * 240 + 28] == theme.warn

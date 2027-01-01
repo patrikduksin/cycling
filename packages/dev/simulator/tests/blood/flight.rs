@@ -72,6 +72,18 @@ fn first_press_after_a_late_trace_start_has_the_same_wake_policy() {
 
 #[test]
 #[ignore = "packages/firmware/blood/check --reference"]
+fn a_late_capture_records_both_automatic_pause_policies() {
+    for mode in ["OFF", "ON"] {
+        let bytes = record(&format!(
+            "0 AUTO {mode}\n100 TRACE START\n200 ACT\n300 WHEEL 0\n2400 SHOW\n"
+        ));
+        let cmp = blood::compare(&bytes, blood_sim()).unwrap();
+        assert!(cmp.matched(), "AUTO {mode}: {cmp}");
+    }
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
 fn recording_between_odometer_ticks_keeps_the_existing_interval() {
     let bytes = record(
         "1010 AMBIENT 120\n1560 TRACE START\n1620 PRESSURE 10130000 2000\n\
@@ -168,7 +180,7 @@ fn companion_disconnect_and_uart_loss_are_replayed_at_the_fault_time() {
                         (120, 1, 1)
                     );
                 }
-                Event::Command(text) => assert_eq!(text, "VANA ACT"),
+                Event::Command(text) => assert!(matches!(text, "VANA AUTO OFF" | "VANA ACT")),
                 _ => {}
             }
         }

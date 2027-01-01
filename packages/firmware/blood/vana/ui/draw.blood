@@ -395,9 +395,12 @@ priv fn draw_fit_buf(
     color: u16,
     buf: FmtBuf,
 ) needs { Text } {
-    let s = buf_to_str(buf)
-    let w = measure_str(primary, s)
-    if w <= box_w {
+    draw_fit_str(band, mut pixels, primary, fallback, box_x, box_y, box_w, align, color, buf_to_str(buf))
+}
+
+priv fn draw_fit_str(band: Band, mut pixels: [u16], primary: Face, fallback: Face,
+                     box_x: u32, box_y: u32, box_w: u32, align: Align, color: u16, s: str) needs { Text } {
+    if measure_str(primary, s) <= box_w {
         draw_text_raw(band, mut pixels, primary, box_x, box_y, box_w, align, color, s)
     } else {
         let p_hdr = face_header(primary)

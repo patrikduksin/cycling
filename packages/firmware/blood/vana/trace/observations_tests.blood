@@ -122,17 +122,8 @@ test "edge cases for future timestamps, extreme clocks and absent readings match
     }
 }
 
-priv layer DenyAll: Sink, Count {
-    let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
-    fn blocks() -> u64 { count.with({ mut n => n }) }
-    fn block(mut _tape: std.bytes.Bytes, _bytes: [u8]) -> bool {
-        count.with({ mut n => n += 1 })
-        false
-    }
-}
-
 test "every observation fails cleanly before begin without touching the sink" {
-    provide { DenyAll } {
+    provide { RefuseAfter(0) } {
         let a = Block.new()
         assert !a.edge(1, 0, .Up) && a.failed()
         let b = Block.new()

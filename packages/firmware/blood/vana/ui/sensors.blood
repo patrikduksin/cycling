@@ -160,12 +160,16 @@ priv fn draw_sensor_battery(
     }
 }
 
-priv fn fmt_volts(tenths: u8) -> FmtBuf {
-    let b = fmt_empty()
+priv fn push_volts(mut b: FmtBuf, tenths: u8) {
     push_u64(mut b, (tenths / 10).to_u64())
     push_byte(mut b, '.')
     push_u64(mut b, (tenths % 10).to_u64())
     push_byte(mut b, 'V')
+}
+
+priv fn fmt_volts(tenths: u8) -> FmtBuf {
+    let b = fmt_empty()
+    push_volts(mut b, tenths)
     b
 }
 
@@ -179,10 +183,7 @@ priv fn fmt_battery_detail(bat: SensorBattery) -> FmtBuf {
     push_literal(mut b, bat.status.text())
     if bat.volts_tenths is .Some(tenths) {
         push_literal(mut b, " · ")
-        push_u64(mut b, (tenths / 10).to_u64())
-        push_byte(mut b, '.')
-        push_u64(mut b, (tenths % 10).to_u64())
-        push_byte(mut b, 'V')
+        push_volts(mut b, tenths)
     }
     b
 }
@@ -197,10 +198,10 @@ priv fn sensor_identity(row: SensorRow, nearby: bool, show_battery: bool, top: u
         .Radar => "Radar"
         .Other => "Other sensor"
     }
-    let has_bat = show_battery && !nearby && row.connected && row.battery.is_some()
-    let title_w: u32 = if has_bat { 132 } else { 198 }
+    let battery: Option<SensorBattery> = if show_battery && !nearby && row.connected { row.battery } else { .None }
+    let title_w: u32 = if battery.is_some() { 132 } else { 198 }
     draw_text_raw(band, mut pixels, .Label, 21, top + 5, title_w, .Left, theme.text, kind)
-    if has_bat && row.battery is .Some(bat) {
+    if battery is .Some(bat) {
         let tone = battery_tone(bat.status, theme)
         draw_sensor_battery(band, mut pixels, theme, bg, 219, top + 12, bat.status)
         if bat.volts_tenths is .Some(tenths) {
@@ -210,16 +211,16 @@ priv fn sensor_identity(row: SensorRow, nearby: bool, show_battery: bool, top: u
         }
     }
     let num = sensor_number(row)
-    let status_w: u32 = if has_bat { 126 } else { 105 }
+    let status_w: u32 = if battery.is_some() { 126 } else { 105 }
     if row.retry_seconds > 0 {
         let retry = fmt_empty()
         push_literal(mut retry, "RETRY IN ")
         push_u64(mut retry, row.retry_seconds.to_u64())
         push_literal(mut retry, "s")
         draw_buf(band, mut pixels, .Tag, 21, top + 27, status_w, .Left, theme.warn, retry)
-    } else if has_bat && row.battery is .Some(bat) && bat.status == .Critical {
+    } else if battery is .Some(bat) && bat.status == .Critical {
         draw_text_raw(band, mut pixels, .Tag, 21, top + 27, status_w, .Left, theme.bad, "BATTERY CRITICAL")
-    } else if has_bat && row.battery is .Some(bat) && bat.status == .Low {
+    } else if battery is .Some(bat) && bat.status == .Low {
         draw_text_raw(band, mut pixels, .Tag, 21, top + 27, status_w, .Left, theme.warn, "BATTERY LOW")
     } else {
         let status = if nearby { "TAP TO ADD" }

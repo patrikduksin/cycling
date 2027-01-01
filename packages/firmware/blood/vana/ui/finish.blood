@@ -40,20 +40,6 @@ priv fn finish_stat(band: Band, mut pixels: [u16], theme: Theme, x: u32, label: 
 
 priv const DONE_TITLE_W: u32 = 128
 
-priv fn draw_fit_str(band: Band, mut pixels: [u16], primary: Face, fallback: Face,
-                     box_x: u32, box_y: u32, box_w: u32, align: Align, color: u16, s: str) needs { Text } {
-    if measure_str(primary, s) <= box_w {
-        draw_text_raw(band, mut pixels, primary, box_x, box_y, box_w, align, color, s)
-    } else {
-        let p_hdr = face_header(primary)
-        let f_hdr = face_header(fallback)
-        let shift = if p_hdr.top + p_hdr.cap > f_hdr.top + f_hdr.cap {
-            (p_hdr.top + p_hdr.cap) - (f_hdr.top + f_hdr.cap)
-        } else { 0 }
-        draw_text_raw(band, mut pixels, fallback, box_x, box_y + shift, box_w, align, color, s)
-    }
-}
-
 priv fn paint_done(screen: Screen, finish: Finish, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
     let (disc_col, title, sub, sub_col) = match screen.storage {
         .Ready => (theme.good, "Ride saved", "Complete", theme.sub)

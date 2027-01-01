@@ -77,7 +77,6 @@ priv fn allocate_trace(mut j: StoreJob, start: u32) fails { Error } {
             j.slot = slot
         } else {
             let .Some(old) = j.oldest else { fail .Range }
-            if !j.rotate { fail .Range }
             j.slot = old.slot
         }
         let name = "traces/"

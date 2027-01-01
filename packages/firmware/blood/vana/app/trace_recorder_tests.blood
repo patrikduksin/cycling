@@ -44,6 +44,30 @@ test "stopping freezes bytes, rejects reentrancy, and never reports a failed car
     }
 }
 
+test "a full directory keeps the exact capture for consent or cancellation" {
+    provide { vana.trace.Buffer(8192, false), Offline } {
+        let app = App.empty()
+        for cancel in [true, false] {
+            let r = TraceRecorder { state: .AwaitingRotation(71, [5, 6, 7]) }
+            assert r.busy() && !r.saving() && !app.tracing()
+            assert r.command("TRACE START", 1, 0, mut app, .Ready).status == "BUSY"
+            assert r.command("TRACE STOP ROLL", 2, 0, mut app, .Busy).status == "BUSY"
+            assert r.command("TRACE STOP", 3, 0, mut app, .Ready).data == "state=full bytes=3"
+            if cancel {
+                assert r.command("TRACE CANCEL", 4, 0, mut app, .Busy).data == "state=idle"
+                assert !r.busy()
+            } else {
+                assert r.command("TRACE STOP ROLL", 4, 0, mut app, .Ready).data == "state=saving bytes=3"
+                let assert .Publishing(_, data) = r.state
+                assert data.view_of() == b"\x05\x06\x07"
+                r.poll(mut app)
+                assert !r.busy()
+                assert r.command("TRACE STOP ROLL", 5, 0, mut app, .Ready).status == "INVALID"
+            }
+        }
+    }
+}
+
 test "an overfull recorder releases the buffer and never sends its prefix to STORE" {
     provide { vana.trace.Buffer(4200, true), Offline } {
         let r = TraceRecorder.new()

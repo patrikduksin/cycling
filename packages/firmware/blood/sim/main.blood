@@ -272,7 +272,13 @@ priv fn write_new_trace(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std
 
 priv fn publish_trace(capture: [u8], rotate: bool) needs { vana.card.Blocks, vana.card.Write } fails { vana.card.Error } {
     let save = vana.card.StoreWriter.start(1, capture.len(), rotate)?
-    while !save.step(capture)? {}
+    loop {
+        match save.step(capture)? {
+            .More => {},
+            .NeedsRotation(_) => fail .Range,
+            .Saved => return,
+        }
+    }
 }
 
 priv fn save_images(opts: Options) needs { std.sys.Fs, Image, Config } fails { std.sys.IoError } {

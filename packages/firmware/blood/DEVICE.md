@@ -176,7 +176,7 @@ Read the saved summary with `WORKOUT HISTORY BULK <id>` or
 
 On a ride image, use `cargo dev terminal`. At Home send `ACTIVITY`, then
 `TRACE START`. Exercise the ride, finish it and send `TRACE STOP` at Done.
-Check `TRACE STATUS` until `state=saved` gives the STORE path or an error.
+Check `TRACE STATUS` for `state=saved` with the STORE path, `state=full` or an error.
 Exit the terminal and copy the file with `cargo dev files get`. Compare it
 with the [host simulator](README.md#compare-a-c606-recording).
 
@@ -187,7 +187,8 @@ volume transfers are blocked through publication. A power cut loses the
 unpublished capture. Ride recording uses its own journal.
 
 The default stop needs a free directory slot and free chunks. When the
-directory is full, `TRACE STOP ROLL` explicitly allows the oldest canonical
+directory is full, `state=full` holds the frozen trace in RAM without writing.
+Use `TRACE CANCEL` to discard it or `TRACE STOP ROLL` to allow the oldest canonical
 trace to be replaced after the new data is written. Other files stay in
 place. A failed stop discards the buffer. After an uncertain write, check the
 directory before trying again.

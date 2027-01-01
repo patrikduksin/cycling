@@ -1,7 +1,7 @@
 namespace vana.card
 
-/// Keep STORE exclusively and pass the same frozen capture until step returns
-/// true. Discard on media change or error, including a lost final reply.
+/// Keep STORE exclusively and pass the same frozen capture while step returns
+/// More. Discard on media change or error, including a lost final reply.
 pub struct StoreWriter {
     priv length: u64,
     priv state: StoreSave,
@@ -20,8 +20,13 @@ pub fn StoreWriter.start(boot: u32, length: u64, rotate: bool = false) -> StoreW
 /// Zero padded, available after successful publication.
 pub fn StoreWriter.name(w: StoreWriter) -> [u8; 40] { w.name }
 
+/// Rotation requires a new writer with the same boot ID and explicit consent.
+/// This outcome is available only before the first write.
+@derive(Copy, Eq)
+pub enum StoreProgress { More, Saved, NeedsRotation(u32) }
+
 /// At most one durable sector write, including during metadata replacement.
-pub fn StoreWriter.step(mut w: StoreWriter, bytes: [u8]) -> bool needs { Blocks, Write } fails { Error } {
+pub fn StoreWriter.step(mut w: StoreWriter, bytes: [u8]) -> StoreProgress needs { Blocks, Write } fails { Error } {
     let state = move w.state
     w.state = .Closed
     if bytes.len() != w.length { fail .Range }
@@ -30,14 +35,14 @@ pub fn StoreWriter.step(mut w: StoreWriter, bytes: [u8]) -> bool needs { Blocks,
         .Start(boot, rotate) => w.state = .Saving(open_store_job(boot, rotate, w.length)?),
         .Saving(job) => {
             let j = job.view_of_mut()
-            if advance_store(mut j[0], bytes)? {
-                w.name = j[0].name
-                return true
+            match advance_store(mut j[0], bytes)? {
+                .Saved => { w.name = j[0].name; return .Saved },
+                .NeedsRotation(id) => return .NeedsRotation(id),
+                .More => w.state = .Saving(move job),
             }
-            w.state = .Saving(move job)
         },
     }
-    false
+    .More
 }
 
 // A cut before publication must not leave free sectors tagged with the ID
@@ -143,7 +148,7 @@ priv fn record_sector(j: StoreJob, record: u32) -> u32 {
     j.scan.data + j.chunks[(record / width).to_u64()].to_u32() * width + record % width
 }
 
-priv fn advance_store(mut j: StoreJob, bytes: [u8]) -> bool needs { Blocks, Write } fails { Error } {
+priv fn advance_store(mut j: StoreJob, bytes: [u8]) -> StoreProgress needs { Blocks, Write } fails { Error } {
     let target = 1 - j.current
     let base = j.extent.start + target.to_u32() * 64
     let b: [u8; 512] = [0; 512]
@@ -174,6 +179,7 @@ priv fn advance_store(mut j: StoreJob, bytes: [u8]) -> bool needs { Blocks, Writ
                 if b[..4] == b"CSRD" && std.bytes.load_u64_le(b, 4) == j.scan.id
                     && std.bytes.load_u32_le(b, 12) == j.file { fail .Corrupt }
             }
+            if stop == end && j.free.is_none() && !j.rotate { return .NeedsRotation(j.boot) }
             j.phase = if stop == end { .Invalidate(.Reserve) } else { .Tail(stop) }
         },
         .Invalidate(commit) => {
@@ -201,7 +207,7 @@ priv fn advance_store(mut j: StoreJob, bytes: [u8]) -> bool needs { Blocks, Writ
             }
             check_store(j)?
             publish(base, mut b)?
-            if commit == .Publish { return true }
+            if commit == .Publish { return .Saved }
             j.headers[target] = b
             j.current = target
             j.phase = .Data(0)
@@ -220,5 +226,5 @@ priv fn advance_store(mut j: StoreJob, bytes: [u8]) -> bool needs { Blocks, Writ
             j.phase = if record + 1 == j.records { .Invalidate(.Publish) } else { .Data(record + 1) }
         },
     }
-    false
+    .More
 }

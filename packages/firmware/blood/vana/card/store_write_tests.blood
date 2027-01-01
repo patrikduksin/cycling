@@ -101,7 +101,12 @@ priv fn save_trace(bytes: [u8], rotate: bool = false) -> [u8; 40]
             fail e
         } }
         assert PackDiskCtl.writes() <= before + 1
-        if done {
+        if done is .NeedsRotation(id) {
+            assert id == 0x1af && !rotate && PackDiskCtl.writes() == 0
+            assert (try w.step(bytes)).is_err()
+            fail .Range
+        }
+        if done == .Saved {
             assert (try w.step(bytes)).is_err()
             return w.name()
         }
@@ -209,7 +214,7 @@ test "STORE refuses a same-sized replacement before any more writes" {
         provide { PackMem(trace_disk(false)) } {
             let assert .Ok(w) = try StoreWriter.start(1, 1)
             for _ in 0..80 {
-                let assert .Ok(false) = try w.step(b"x")
+                let assert .Ok(.More) = try w.step(b"x")
                 if PackDiskCtl.writes() == 3 { break }
             }
             assert PackDiskCtl.writes() == 3

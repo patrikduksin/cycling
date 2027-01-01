@@ -10,6 +10,7 @@ priv enum TraceState {
     Idle,
     Running(u32),
     Publishing(vana.card.StoreWriter, Vec<u8>),
+    AwaitingRotation(u32, Vec<u8>),
     Saved(str, u64),
     Full,
     Failed(vana.card.Error),
@@ -19,13 +20,16 @@ pub fn TraceRecorder.new() -> TraceRecorder { .{} }
 
 pub fn TraceRecorder.saving(r: TraceRecorder) -> bool { r.state is .Publishing(_, _) }
 
-pub fn TraceRecorder.busy(r: TraceRecorder) -> bool { r.saving() || r.state is .Running(_) }
+pub fn TraceRecorder.busy(r: TraceRecorder) -> bool {
+    r.saving() || r.state is .Running(_) || r.state is .AwaitingRotation(_, _)
+}
 
 priv fn describe(r: TraceRecorder, app: App) -> vana.console.Reply {
     match r.state {
         .Idle => .{ data: "state=idle" },
         .Running(_) => .{ data: "state=recording sealed=${sealed_bytes(app)}" },
         .Publishing(_, data) => .{ data: "state=saving bytes=${data.len()}" },
+        .AwaitingRotation(_, data) => .{ data: "state=full bytes=${data.len()}" },
         .Saved(path, bytes) => .{ data: "state=saved bytes=$bytes path=$path" },
         .Full => .{ status: "ERROR", data: "state=failed reason=capacity" },
         .Failed(reason) => .{ status: "ERROR", data: "state=failed reason=$reason" },
@@ -63,13 +67,23 @@ pub fn TraceRecorder.command(mut r: TraceRecorder, text: str, now: u64, boot: u3
         r.state = .Running(boot)
         return describe(r, app)
     }
+    let rotate = text == "TRACE STOP ROLL"
+    if r.state is .AwaitingRotation(_, _) {
+        if !rotate { return describe(r, app) }
+        let assert .AwaitingRotation(id, bytes) = std.mem.replace(mut r.state, .Idle)
+        return r.publish(id, move bytes, true, app)
+    }
     let .Running(id) = r.state else { return .{ status: "INVALID", data: "no active trace" } }
     app.observe_trace(now, .Tick)
     let .Some(bytes) = app.stop_trace() else {
         r.state = .Full
         return describe(r, app)
     }
-    let job = vana.card.StoreWriter.start(id, bytes.len(), text == "TRACE STOP ROLL") catch {
+    r.publish(id, move bytes, rotate, app)
+}
+
+priv fn TraceRecorder.publish(mut r: TraceRecorder, id: u32, move bytes: Vec<u8>, rotate: bool, app: App) -> vana.console.Reply {
+    let job = vana.card.StoreWriter.start(id, bytes.len(), rotate) catch {
         error => { r.state = .Failed(error); return describe(r, app) }
     }
     r.state = .Publishing(move job, move bytes)
@@ -86,11 +100,13 @@ pub fn TraceRecorder.poll(mut r: TraceRecorder, mut app: App) needs { vana.card.
     let previous = std.mem.replace(mut r.state, .Idle)
     let assert .Publishing(writer, bytes) = move previous
     let done = writer.step(bytes) catch { error => { r.state = .Failed(error); return } }
-    if done {
-        let name = writer.name()
-        let path = std.text.from_utf8_slice(name[..28]) ?? ""
-        r.state = .Saved(path, bytes.len())
-    } else {
-        r.state = .Publishing(move writer, move bytes)
+    r.state = match done {
+        .Saved => {
+            let name = writer.name()
+            let path = std.text.from_utf8_slice(name[..28]) ?? ""
+            .Saved(path, bytes.len())
+        },
+        .More => .Publishing(move writer, move bytes),
+        .NeedsRotation(id) => .AwaitingRotation(id, move bytes),
     }
 }

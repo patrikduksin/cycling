@@ -45,14 +45,14 @@ priv fn save_cut(m: SaveCuts, flip: bool, after: u32, action: SaveAction) -> Sav
         if action == .Replaced && PackDiskCtl.writes() == after { PackDiskCtl.set_total_sectors(419) }
         let result = try w.step(bytes)
         let writes = PackDiskCtl.writes()
-        if result is .Ok(false) && writes <= after { continue }
+        if result is .Ok(.More) && writes <= after { continue }
         if action == .Replaced {
             PackDiskCtl.set_total_sectors(420)
             if result.is_ok() || writes != after { return .Unsafe }
         } else {
             if writes != after + 1 || result.is_ok() != (action == .Write(.Clean)) { return .Unsafe }
         }
-        let published = result is .Ok(true) || ((action == .Write(.LostReply)
+        let published = result is .Ok(.Saved) || ((action == .Write(.LostReply)
             || action == .Write(.BadReadback)) && writes == 11)
         if !reboot_trace(m, bytes, published)? { return .Unsafe }
         if published { return .New }

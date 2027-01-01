@@ -179,6 +179,20 @@ test('wireless replay exercises the production clients and never prints credenti
   ])
 })
 
+test('a live ANT+ meter keeps recording through independent Wi-Fi and Bluetooth drops', async () => {
+  const rows = await replay('coexistence')
+  expect(rows.map(r => [r.wifi.link, r.ble_sensor, r.heart_bpm])).toEqual([
+    ['Address', 'connected', 137], ['Retrying', 'connected', 137], ['Address', 'retry', null],
+    ['Address', 'connected', 141], ['Idle', 'connected', 141], ['Address', 'connected', 141],
+    ['Address', 'connected', 141],
+  ])
+  expect(rows.every(r => r.power_w === 240)).toBe(true)
+  expect(rows.at(-1)).toMatchObject({ phase: 'done', active_ms: 4400, slots: 5 })
+  expect(fromStdin('0 WIFI JOIN WPA3 6775657374 73796e746865746963\n20 BLE SENSOR CONNECT HR Pulse\n')
+    .stderr.toString()).toContain('radio busy')
+  expect(fromStdin('0 BLE SENSOR CONNECT HR Pulse\n100 WIFI SCAN\n').stderr.toString()).toContain('radio busy')
+})
+
 test('standby consumes wake input and sound uses the companion clock', async () => {
   const standby = await replay('standby')
   expect(standby.filter(r => r.standby === 'Black').map(r => [r.at_ms, r.backlight])).toEqual([

@@ -1,0 +1,16 @@
+namespace vana.app
+
+/// A connected strap may share the radio with a station. Keep discovery,
+/// phone pairing and first association from starting over one another.
+pub fn App.radio_ready(app: App, command: str, phone: bool, wifi: vana.wifi.Client, ble: vana.ble.Client) -> bool {
+    let available = !phone && app.phone.view.is_none() && app.standby() == .Awake
+    match command {
+        "WIFI SCAN" => available && !ble.active(),
+        "BLE SCAN" => available && !wifi.active(),
+        _ if command == "WIFI CONNECT" || command.starts_with("WIFI JOIN ") =>
+            available && (!ble.active() || ble.streaming()),
+        _ if command.starts_with("BLE SENSOR CONNECT ") =>
+            available && (!wifi.active() || wifi.status().link == .Address),
+        _ => true,
+    }
+}

@@ -98,11 +98,11 @@ priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, l
             return true
         },
         _ if command.starts_with("WIFI ") => {
-            if m.ble.active() || m.phone.active() || app.standby() != .Awake { fail Bad { reason: "line $line: radio busy" } }
+            if !app.radio_ready(command, m.phone.active(), m.wifi, m.ble) { fail Bad { reason: "line $line: radio busy" } }
             m.wifi.command(command, now)
         },
         _ if command.starts_with("BLE SENSOR ") => {
-            if m.wifi.active() || m.phone.active() || app.standby() != .Awake { fail Bad { reason: "line $line: radio busy" } }
+            if !app.radio_ready(command, m.phone.active(), m.wifi, m.ble) { fail Bad { reason: "line $line: radio busy" } }
             m.ble.command(command, now)
         },
         _ if command.starts_with("BLE ") && m.ble.active() => fail Bad { reason: "line $line: live sensor" },

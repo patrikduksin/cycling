@@ -41,8 +41,7 @@ priv fn power_command(mut device: Device, now: u64, text: str) -> vana.console.R
 
 priv fn wifi_command(mut device: Device, now: u64, text: str) -> vana.console.Reply
     needs { vana.wifi.Radio, vana.wifi.Access } {
-    if (text == "WIFI CONNECT" || text == "WIFI SCAN" || text.starts_with("WIFI JOIN "))
-        && (device.phone.active() || device.ble.active() || device.app.standby() != .Awake) {
+    if !device.app.radio_ready(text, device.phone.active(), device.wifi, device.ble) {
         return .{ status: "BUSY", data: "radio unavailable" }
     }
     device.wifi.command(text, now)

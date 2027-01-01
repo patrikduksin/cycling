@@ -24,6 +24,7 @@ priv extern service Board {
     fn panel_command(op: u32, data: [u8]) -> u32 = "board_panel_command"
     fn brightness(duty: u32) -> u32 = "panel_brightness"
     fn config(offset: u32, mut bytes: [u8]) -> u32 = "board_config"
+    fn intent(offset: u32, mut bytes: [u8]) -> u32 = "board_intent"
     fn config_writable() -> u32 = "board_config_writable"
     fn config_erase(offset: u32) -> u32 = "board_config_erase"
     fn config_program(offset: u32, bytes: [u8]) -> u32 = "board_config_program"
@@ -38,6 +39,12 @@ priv extern service Board {
 }
 
 priv fn uptime_us() -> u64 needs { Board } { Board.timer_us().to_u64() }
+
+priv layer IntentLog: vana.intent.Reader needs { Board } {
+    fn read(offset: u32, mut out: [u8]) fails { vana.intent.Error } {
+        if Board.intent(offset, mut out) != 1 { fail .Read }
+    }
+}
 
 priv layer Configuration: vana.preferences.Reader, vana.preferences.Writer needs { Board } {
     fn read(offset: u32, mut out: [u8]) fails { vana.preferences.Error } {

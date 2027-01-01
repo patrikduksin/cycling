@@ -71,6 +71,8 @@ def configure(out, device, csv, role):
 #define C606_APP_STACK {build['app_stack']}
 #define C606_PRODUCT {json.dumps(device['device']['product'])}
 #define C606_FIT_PRODUCT {device['device']['fit_product']}
+#define C606_INTENT_OFFSET {device['owned']['intent']['offset']:#x}
+#define C606_INTENT_SIZE {device['owned']['intent']['size']:#x}
 #define C606_CONFIG_OFFSET {device['owned']['configuration']['offset']:#x}
 #define C606_CONFIG_SIZE {device['owned']['configuration']['size']:#x}
 extern const char c606_revision[];

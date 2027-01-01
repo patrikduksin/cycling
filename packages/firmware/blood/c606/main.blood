@@ -102,16 +102,17 @@ pub fn run(back: u8, next: u8, act: u8) -> u32 {
 
 priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap) -> u32 needs { Board, Ble, Phone, Wifi, Datagram, Sdmmc } {
     let packets: u32 = if slots == 0 { 0 } else { 16 }
+    let intent = provide { IntentLog } { vana.intent.scan() }
     provide { vana.app.Ram(slots), vana.app.Drives, Panel, vana.panel.Driver, vana.app.Snapshot(capture),
               Configuration, TouchPort, Card, vana.card.Emmc, Observer, Central, NimBLE, vana.phone.Buffered(packets),
-              WifiStation, TimeServer, vana.ui.Text.Silent } {
+              vana.app.Protected(intent), WifiStation, TimeServer, vana.ui.Text.Silent } {
         let panel = vana.panel.Control.start()
         let touch = open_touch()
         let ports = Board.open_ports()
         let journal = vana.preferences.Journal.new()
         let settings = journal.open()
         let device = Device {
-            app: vana.app.App.empty(buttons),
+            app: vana.app.App.empty(buttons, intent),
             cues: vana.app.Cues.new(settings.sounds),
             settings: move journal,
             ble: vana.ble.Client.new(settings.ble),
@@ -126,7 +127,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             ports, buttons, touch, panel,
         }
         device.app.configure(settings)
-        let autosave = Board.sensors() && Board.config_writable() == 1
+        let autosave = Board.sensors() && intent == .Clear && Board.config_writable() == 1
         if Board.sensors() {
             device.link.enable_ride_sensors()
             if (try device.app.prepare_ride(vana.card.Access.writable(), Board.largest())).is_err() { return 1 }

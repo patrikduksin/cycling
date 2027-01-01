@@ -1,7 +1,7 @@
 namespace sim
 
 priv struct Rider {
-    app: vana.app.App = vana.app.App.empty(vana.companion.C606_SWITCHES),
+    app: vana.app.App = vana.app.App.empty(vana.companion.C606_SWITCHES, .Clear),
     cues: vana.app.Cues = vana.app.Cues.new(true),
     sound: vana.sound.Player = vana.sound.Player.new(),
 }

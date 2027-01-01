@@ -9,6 +9,7 @@ priv struct Options {
     card: Option<str> = .None,
     save_card: Option<str> = .None,
     settings: Option<str> = .None,
+    intent: Option<str> = .None,
     save_settings: Option<str> = .None,
     course: Option<str> = .None,
     workout: Option<str> = .None,
@@ -47,6 +48,7 @@ priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
             "--card" => opts.card = .Some(path),
             "--save-card" => opts.save_card = .Some(path),
             "--settings" => opts.settings = .Some(path),
+            "--intent" => opts.intent = .Some(path),
             "--save-settings" => opts.save_settings = .Some(path),
             "--course" => opts.course = .Some(path),
             "--workout" => opts.workout = .Some(path),
@@ -80,7 +82,12 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
         fail Bad { reason: "--activity recent is for --phone only. Select one ride for --fit" }
     }
     let capacity: u32 = if opts.card.is_some() || opts.load.is_some() { 32768 } else { 4096 }
-    provide { ConfigFlash, CardImage, vana.app.Ram(capacity), Interruptions, vana.app.Drives, Screen } {
+    let intent = if opts.intent is .Some(path) {
+        let bytes = std.sys.Fs.read(path)?
+        if bytes.len() != 8192 { fail Bad { reason: "$path: expected 8192 wipe intent bytes" } }
+        provide { IntentImage(bytes) } { vana.intent.scan() }
+    } else { vana.intent.Status.Clear }
+    provide { ConfigFlash, CardImage, vana.app.Protected(intent), vana.app.Ram(capacity), Interruptions, vana.app.Drives, Screen } {
         if opts.settings is .Some(path) {
             if !Config.load(std.sys.Fs.read(path)?) { fail Bad { reason: "$path: expected 8192 settings bytes" } }
         }
@@ -98,7 +105,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             let bytes = std.sys.Fs.read(path)?
             if !Media.load(bytes) { fail Bad { reason: "expected up to 32768 complete RIDE slots" } }
         }
-        let app = if opts.load.is_some() { vana.app.App.mount(0)? } else { vana.app.App.empty() }
+        let app = if opts.load.is_some() { vana.app.App.mount(0, intent)? } else { vana.app.App.empty(vana.companion.C606_SWITCHES, intent) }
         let loaded = app.used()
         if opts.ride { ride_boot(mut app)? }
         if opts.course is .Some(path) {
@@ -157,6 +164,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("Use --card @demo or --card input.img [--save-card output.img]. CARD RECORD arms eMMC. CARD RECOVER closes an interrupted ride.")
         std.sys.Stdio.eprintln("--ride mounts the card and closes an interrupted ride at each boot. RAM fallback is lost on BOOT.")
         std.sys.Stdio.eprintln("Use --settings input.bin and --save-settings output.bin for the simulated 8 KiB flash. SETTINGS SAVE commits pending edits.")
+        std.sys.Stdio.eprintln("--intent image.bin checks an 8 KiB Rust wipe journal before enabling persistent writes.")
         std.sys.Stdio.eprintln("With a trace file, --phone reserves stdin and stdout for the companion's framed HTTP byte stream.")
         std.sys.Stdio.eprintln("--activity b<first_slot>-<ride> selects one closed card ride from --card or a raw --load export for --fit and --phone.")
         std.sys.Stdio.eprintln("--phone --activity recent offers the newest 32 rides from --card or unchanged --load slots, newest first.")

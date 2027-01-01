@@ -110,7 +110,7 @@ priv fn storage_command(mut device: Device, text: str) -> vana.console.Reply
                 let w = if f.workout is .Some(error) { "$error" } else { "ready" }
                 "course=$c workout=$w"
             } else { "files=skipped" }
-            .{ data: "mode=$mode medium=${medium(device.app)} recovered=$recovered fallback=$fallback $files" }
+            .{ data: "mode=$mode intent=${device.app.intent()} medium=${medium(device.app)} recovered=$recovered fallback=$fallback $files" }
         },
         "COURSE LOAD" | "WORKOUT LOAD" => {
             if device.phone.active() { return .{ status: "BUSY", data: "phone active" } }
@@ -137,7 +137,7 @@ priv fn storage_command(mut device: Device, text: str) -> vana.console.Reply
             let log = vana.card.Log.open() catch {
                 error => return .{ status: "ERROR", data: "card=$error" }
             }
-            let writable: u32 = if vana.card.Access.writable() { 1 } else { 0 }
+            let writable: u32 = if device.app.intent() == .Clear && vana.card.Access.writable() { 1 } else { 0 }
             .{ data: "slots=${log.slots()} rides=${log.rides()} open=${log.recovery().is_some()} next=${log.next_ride_id()} writable=$writable readonly=${!device.app.on_card()}" }
         },
         _ => vana.console.unsupported(),
@@ -148,7 +148,7 @@ priv fn storage_command(mut device: Device, text: str) -> vana.console.Reply
 priv fn setting(mut device: Device, now: u64, text: str) -> vana.console.Reply
     needs { Board, vana.app.Storage, vana.preferences.Reader, vana.preferences.Writer } {
     match text {
-        "SETTINGS" => .{ data: "storage=${medium(device.app)} capacity=${device.app.capacity()} source=${device.settings_from} ${device.app.live_settings()} dim_level=${device.app.dim_brightness()} effective=${device.backlight} sounds=${device.app.sounds()} edited=${device.app.edited()} writable=${Board.config_writable() == 1} last=${device.last_save}" },
+        "SETTINGS" => .{ data: "storage=${medium(device.app)} capacity=${device.app.capacity()} source=${device.settings_from} ${device.app.live_settings()} dim_level=${device.app.dim_brightness()} effective=${device.backlight} sounds=${device.app.sounds()} edited=${device.app.edited()} writable=${device.app.intent() == .Clear && Board.config_writable() == 1} last=${device.last_save}" },
         "SETTINGS SAVE" => save_settings(mut device),
         "OPTION" => .{ data: device.app.option_report() },
         "POWER STATUS" | "POWER SLEEP" | "POWER WAKE" => power_command(mut device, now, text),

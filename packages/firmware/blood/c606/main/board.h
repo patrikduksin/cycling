@@ -21,6 +21,7 @@ void board_restart(void);
 
 uint32_t board_touch_open(void);
 uint32_t board_config(uint32_t offset, uint8_t *out, size_t count);
+uint32_t board_intent(uint32_t offset, uint8_t *out, size_t count);
 uint32_t board_config_writable(void);
 uint32_t board_config_erase(uint32_t offset);
 uint32_t board_config_program(uint32_t offset, const uint8_t *bytes, size_t count);

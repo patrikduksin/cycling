@@ -18,7 +18,7 @@ pub fn App.prepare_ride(mut app: App, writable: bool, free_bytes: u32 = std.u32.
     if app.summary().phase != .Home || app.used() != 0 || app.on_card() || app.journal.blocked()
         || app.startup().is_some() || app.error().is_some() { fail .Busy }
     let report = Startup {}
-    mount_rides(mut app.journal, mut report, writable) catch {
+    mount_rides(mut app.journal, mut report, writable && app.intent == .Clear) catch {
         error => report.fallback = .Some(error)
     }
     if free_bytes >= 48 * 1024 && vana.card.Blocks.sectors() > 0 { report.files = .Some(app.preload()) }

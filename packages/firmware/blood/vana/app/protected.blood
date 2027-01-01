@@ -1,0 +1,19 @@
+namespace vana.app
+
+/// A pending Rust wipe can be resumed on rollback. Withhold persistence
+/// for the full boot, including an otherwise valid journal's recovery.
+pub layer Protected(intent: vana.intent.Status): vana.card.Write, vana.preferences.Writer
+    needs { vana.card.Write, vana.preferences.Writer } {
+    fn write(sector: u32, data: [u8]) fails { vana.card.Error } {
+        if intent != .Clear { fail .Io }
+        vana.card.Write.write(sector, data)?
+    }
+    fn erase(offset: u32) fails { vana.preferences.Error } {
+        if intent != .Clear { fail .Write }
+        vana.preferences.Writer.erase(offset)?
+    }
+    fn program(offset: u32, bytes: [u8]) fails { vana.preferences.Error } {
+        if intent != .Clear { fail .Write }
+        vana.preferences.Writer.program(offset, bytes)?
+    }
+}

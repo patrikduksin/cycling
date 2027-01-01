@@ -14,6 +14,7 @@ static QueueHandle_t gps_events;
 
 _Static_assert(C606_CONFIG_SIZE == 8192, "settings layout");
 _Static_assert(C606_CONFIG_OFFSET % 4096 == 0, "settings alignment");
+_Static_assert(C606_INTENT_SIZE == 8192 && C606_INTENT_OFFSET % 4096 == 0, "intent layout");
 
 // The stock table places both sectors inside ota_1. IDF protects the
 // entire running partition, even the reserved tail beyond the image.
@@ -42,6 +43,12 @@ uint32_t board_config(uint32_t offset, uint8_t *out, size_t count)
 {
     if (!out || count != 512 || offset > C606_CONFIG_SIZE - count) return 0;
     return esp_flash_read(NULL, out, C606_CONFIG_OFFSET + offset, count) == ESP_OK;
+}
+
+uint32_t board_intent(uint32_t offset, uint8_t *out, size_t count)
+{
+    if (!out || count != 512 || offset % 512 || offset > C606_INTENT_SIZE - count) return 0;
+    return esp_flash_read(NULL, out, C606_INTENT_OFFSET + offset, count) == ESP_OK;
 }
 
 uint32_t board_touch_open(void)

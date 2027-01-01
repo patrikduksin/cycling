@@ -1,5 +1,13 @@
 namespace sim
 
+priv layer IntentImage(bytes: Vec<u8>): vana.intent.Reader {
+    fn read(offset: u32, mut out: [u8]) fails { vana.intent.Error } {
+        let start = offset.to_u64()
+        if start + out.len() > bytes.len() { fail .Read }
+        for i in 0..out.len() { out[i] = bytes[start + i] }
+    }
+}
+
 priv const CONFIG_SIZE: u64 = 8192
 priv const CONFIG_SECTOR: u32 = 4096
 priv const CONFIG_PAGE: u64 = 512

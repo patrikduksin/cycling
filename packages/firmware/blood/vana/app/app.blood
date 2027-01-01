@@ -81,20 +81,22 @@ pub struct App {
     priv course: vana.course.Course,
     priv training: vana.workout.Workout,
     priv fault: Option<MediaError> = .None,
+    priv intent: vana.intent.Status = .Clear,
     priv last_ms: u64 = 0,
 }
 
-pub fn App.empty(buttons: vana.companion.SwitchMap = vana.companion.C606_SWITCHES) -> App {
+pub fn App.empty(buttons: vana.companion.SwitchMap = vana.companion.C606_SWITCHES,
+                 intent: vana.intent.Status = .Clear) -> App {
     App {
-        ride: vana.ride.Ride.new(), journal: Journal.empty(), sensors: vana.sensors.Sensors.new(),
+        ride: vana.ride.Ride.new(), journal: Journal.empty(), sensors: vana.sensors.Sensors.new(), intent,
         switches: vana.companion.Switches.new(buttons), hold: vana.companion.HoldReboot.new(buttons.back),
         course: vana.course.Course.new(), training: vana.workout.Workout.new(),
     }
 }
 
-pub fn App.mount(now: u64) -> App needs { Slots } fails { MediaError } {
+pub fn App.mount(now: u64, intent: vana.intent.Status = .Clear) -> App needs { Slots } fails { MediaError } {
     let (journal, ride) = Journal.scan(now)?
-    let app = App.empty()
+    let app = App.empty(vana.companion.C606_SWITCHES, intent)
     app.journal = journal
     app.last_ms = now
     app.controls.activity(now)
@@ -108,13 +110,16 @@ pub fn App.motion(app: App) -> vana.ride.Motion { app.sensors.motion(app.last_ms
 pub fn App.used(app: App) -> u32 { app.journal.used() }
 pub fn App.capacity(app: App) -> u32 needs { Storage } { Storage.capacity(app.journal) }
 pub fn App.on_card(app: App) -> bool { app.journal.on_card() }
+pub fn App.intent(app: App) -> vana.intent.Status { app.intent }
 pub fn App.attach_card(mut app: App) needs { vana.card.Blocks } fails { MediaError } {
+    if app.intent != .Clear { fail .ReadOnly }
     if app.summary().phase != .Home { fail .Busy }
     app.journal.attach()?
     app.fault = .None
 }
 
 pub fn App.recover_card(app: App) needs { vana.card.Blocks, vana.card.Write } fails { MediaError } {
+    if app.intent != .Clear { fail .ReadOnly }
     if app.summary().phase != .Home || app.used() != 0 || app.on_card() || app.startup().is_some() { fail .Busy }
     let log = vana.card.Log.open() catch { e => fail .Card(e) }
     let .Some(open) = log.recovery() else { fail .Invalid }

@@ -3,7 +3,10 @@ namespace vana.phone
 @derive(Copy, Eq, Hash)
 pub enum Medium { Internal, Bulk }
 
-pub enum Selection { Latest(Medium), Card(str), Recent }
+/// Library(internal_slots, internal_capacity) binds two stable, closed
+/// journals. Source must serve exactly the `slots` used card slots first,
+/// then the used internal slots. Snapshot.used and capacity describe the card.
+pub enum Selection { Latest(Medium), Card(str), Recent, Library(u32, u32) }
 
 pub fn Selection.open(choice: Selection, slots: u32, seed: u32, recording: bool = false) -> Session
     needs { vana.fit.Source } fails { vana.fit.Error } {
@@ -13,8 +16,13 @@ pub fn Selection.open(choice: Selection, slots: u32, seed: u32, recording: bool 
         .Card(id) => Session.for_card(slots, seed, id)?,
         .Recent => {
             let offer: Offer = if slots == 0 { .Empty } else {
-                .Recent(.{ activity: vana.fit.Activity.card_ending_at(slots)? })
+                .Recent(vana.fit.Activity.card_ending_at(slots)?)
             }
+            Session { medium: .Bulk, offer, seed, delivery: .Saved }
+        },
+        .Library(internal, capacity) => {
+            if internal > capacity || internal > std.u32.MAX - slots { fail .BadEntry }
+            let offer = Offer.Library(.{ bulk: slots, internal, capacity, recording })
             Session { medium: .Bulk, offer, seed, delivery: .Saved }
         },
     }
@@ -38,23 +46,11 @@ pub service Transfer {
 priv enum Delivery { Unsaved, Sent(u32, u16), Saved }
 
 @derive(Copy, Eq, Hash)
-priv enum Offer { Empty, Busy, Ride(vana.fit.Activity), Recent(Recent) }
+priv enum Offer { Empty, Busy, Ride(vana.fit.Activity), Recent(vana.fit.Activity), Library(Library) }
 
-@derive(Copy, Eq, Hash)
-priv struct Recent {
-    activity: vana.fit.Activity,
-    remaining: u32 = 31,
-}
-
-priv fn has_previous(r: Recent) -> bool { r.remaining > 0 && r.activity.first_slot() > 0 }
-
-priv fn previous_ride(r: Recent) -> Recent needs { vana.fit.Source } fails { vana.fit.Error } {
-    if !has_previous(r) { fail .BadEntry }
-    let activity = vana.fit.Activity.card_ending_at(r.activity.first_slot())?
-    let id = r.activity.ride_id()
-    let expected = if id == 1 { std.u32.MAX } else { id - 1 }
-    if activity.ride_id() != expected { fail .Changed }
-    .{ activity, remaining: r.remaining - 1 }
+priv fn busy(s: Session) -> bool {
+    if s.offer is .Library(lib) { return lib.recording }
+    s.offer == .Busy
 }
 
 @derive(Copy, Eq, Hash)
@@ -95,16 +91,18 @@ pub fn Session.for_card(slots: u32, seed: u32, id: str) -> Session
 
 pub fn Session.activity(s: Session) -> Option<vana.fit.Activity> {
     match s.offer {
-        .Empty | .Busy => .None,
-        .Ride(activity) => .Some(activity),
-        .Recent(r) => .Some(r.activity),
+        .Empty | .Busy | .Library(_) => .None,
+        .Ride(activity) | .Recent(activity) => .Some(activity),
     }
 }
 
 pub fn Session.id(s: Session) -> Option<str> {
-    let activity = s.activity()?
-    let prefix = if s.medium == .Internal { "i" } else { "b" }
-    .Some("$prefix${activity.first_slot()}-${activity.ride_id()}")
+    .Some(activity_id(s.medium, s.activity()?))
+}
+
+priv fn activity_id(medium: Medium, activity: vana.fit.Activity) -> str {
+    let prefix = if medium == .Internal { "i" } else { "b" }
+    "$prefix${activity.first_slot()}-${activity.ride_id()}"
 }
 
 pub fn Session.unsaved(s: Session) -> bool { s.delivery != .Saved }
@@ -112,14 +110,15 @@ pub fn Session.unsaved(s: Session) -> bool { s.delivery != .Saved }
 pub fn Session.take_clock(mut s: Session) -> Option<u64> { std.mem.replace(mut s.clock, .None) }
 
 priv struct Download {
+    origin: Origin,
     encoder: vana.fit.Encoder,
     receipt: Option<u32>,
     started: bool = false,
 }
 
-@derive(Copy, Eq, Hash)
+@derive(Eq, Hash)
 priv struct Lookup {
-    recent: Recent,
+    recent: Rides,
     first: u32,
     ride: u32,
     start: Option<u64>,
@@ -127,26 +126,25 @@ priv struct Lookup {
 
 @derive(Copy)
 priv struct FitRequest {
+    origin: Origin = .Direct,
     activity: vana.fit.Activity,
     start: Option<u64>,
     receipt: Option<u32>,
 }
 
 priv fn begin_download(file: FitRequest, rider: vana.ride.Rider) -> Download {
-    .{ encoder: file.activity.encoder(file.start, rider), receipt: file.receipt }
+    .{ origin: file.origin, encoder: file.activity.encoder(file.start, rider), receipt: file.receipt }
 }
 
-@derive(Copy)
 priv enum Plan { Status(u16), Find(Lookup), File(FitRequest) }
 
-priv fn find_ride(q: Lookup) -> Plan needs { vana.fit.Source } {
-    let r = previous_ride(q.recent) ?? return .Status(503)
-    let activity = r.activity
-    if activity.first_slot() == q.first && activity.ride_id() == q.ride {
-        return .File(.{ activity, start: q.start, receipt: .None })
+priv fn find_ride(move q: Lookup, budget: u32) -> Plan needs { vana.fit.Source } {
+    let found = previous_ride(mut q.recent, budget) ?? return .Status(503)
+    if found is .Some(activity) && activity.first_slot() == q.first && activity.ride_id() == q.ride {
+        return .File(.{ origin: q.recent.origin, activity, start: q.start, receipt: .None })
     }
-    if activity.first_slot() <= q.first || !has_previous(r) { return .Status(404) }
-    .Find(.{ recent: r, first: q.first, ride: q.ride, start: q.start })
+    if q.recent.end <= q.first || exhausted(q.recent) { return .Status(404) }
+    .Find(move q)
 }
 
 priv fn download(mut s: Session, start: Option<u64>) -> Plan {
@@ -160,13 +158,19 @@ priv fn download(mut s: Session, start: Option<u64>) -> Plan {
     .File(.{ activity, start, receipt })
 }
 
+priv fn Download.advance(mut file: Download, product: vana.fit.Product, budget: u32) -> Option<vana.fit.Summary>
+    needs { vana.fit.Source, vana.fit.Sink } fails { vana.fit.Error } {
+    let origin = file.origin
+    provide { Relative(origin) } { file.encoder.step(product, budget)? }
+}
+
 priv fn step_download(mut file: Download, mut s: Session, product: vana.fit.Product, budget: u32) -> Option<(u16, str)>
     needs { vana.fit.Source, vana.fit.Sink, Transfer } {
     if !file.started {
         if !Transfer.prepare(file.receipt) { return .Some((503, "")) }
         file.started = true
     }
-    let result = file.encoder.step(product, budget) catch {
+    let result = file.advance(product, budget) catch {
         vana.fit.Error.NoClock => return .Some((422, r#"{"error":"no_clock","detail":"this ride has no time; add ?start=<unix seconds>"}"#)),
         vana.fit.Error.BadClock => return .Some((422, r#"{"error":"bad_clock"}"#)),
         vana.fit.Error.Empty => return .Some((422, r#"{"error":"empty"}"#)),
@@ -216,7 +220,7 @@ priv fn Session.confirm(mut s: Session, query: str) -> u16 {
 
 priv fn plan(mut s: Session, access: Access, method: Method, path: str, query: str) -> Plan {
     if access == .Denied { return .Status(401) }
-    if s.offer == .Busy { return .Status(503) }
+    if busy(s) { return .Status(503) }
     if path.len() > 96 || query.len() > 96 { return .Status(400) }
     if path == "/api/time" && (method == .Put || method == .Post) {
         let ms = std.num.parse_u64(field(query, "unix_ms=")) ?? return .Status(400)
@@ -233,8 +237,13 @@ priv fn plan(mut s: Session, access: Access, method: Method, path: str, query: s
     let seconds: Option<u64> = try std.num.parse_u64(field(query, "start="))
     let start: Option<u64> = .None
     if seconds is .Some(value) && value <= std.u64.MAX / 1000 { start = .Some(value * 1000) }
-    if s.offer is .Recent(r) && id.starts_with("b") && first < r.activity.first_slot() && has_previous(r) {
-        return .Find(.{ recent: r, first, ride, start })
+    if s.offer is .Library(lib) {
+        let recent = library_rides(lib, if id.starts_with("b") { .Bulk } else { .Internal })
+        if first >= recent.end || ride == 0 { return .Status(404) }
+        return .Find(.{ recent, first, ride, start })
+    }
+    if s.offer is .Recent(activity) && id.starts_with("b") && first < activity.first_slot() {
+        return .Find(.{ recent: earlier_card_rides(activity), first, ride, start })
     }
     if s.id() == .Some(id) { return download(mut s, start) }
     .Status(404)
@@ -246,8 +255,8 @@ pub fn Session.request(mut s: Session, access: Access, method: Method, path: str
                        product: vana.fit.Product, rider: vana.ride.Rider = vana.ride.Rider.new()) -> u16
     needs { vana.fit.Source, vana.fit.Sink, Transfer } {
     loop (job: Plan = plan(mut s, access, method, path, query)) {
-        match job {
-            .Find(q) => continue(find_ride(q)),
+        match move job {
+            .Find(q) => continue(find_ride(move q, std.u32.MAX)),
             .Status(code) => return code,
             .File(file) => {
                 let cursor = begin_download(file, rider)

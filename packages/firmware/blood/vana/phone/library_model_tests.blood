@@ -1,0 +1,60 @@
+namespace vana.phone
+
+@derive(Copy, Eq, Hash)
+priv struct MergeState {
+    internal: Front = .Need,
+    bulk: Front = .Need,
+    wrong: bool = false,
+}
+
+@derive(Copy)
+priv struct MergeModel { round_early: bool = false }
+
+priv fn round_head(head: Front) -> Front {
+    if head is .Ready(ms) { return .Ready(ms / 1000) }
+    head
+}
+
+impl verify.Model<MergeState, Front> for MergeModel {
+    fn init(_m: Self, mut out: Vec<MergeState>) { out.push(.{}) }
+
+    fn actions(_m: Self, s: MergeState, mut out: Vec<Front>) {
+        if s.internal == .Need || s.bulk == .Need {
+            for head in [Front.End, .Ready(0), .Ready(1000), .Ready(1001)] { out.push(head) }
+        } else { out.push(.Need) }
+    }
+
+    fn step(m: Self, s: MergeState, head: Front) -> Option<MergeState> {
+        let next = s
+        let decision = if m.round_early { merge(round_head(s.internal), round_head(s.bulk)) }
+            else { merge(s.internal, s.bulk) }
+        match (decision, s.internal, s.bulk) {
+            (.Read(.Internal), .Need, _) => next.internal = head,
+            (.Read(.Bulk), _, .Need) => next.bulk = head,
+            (.Emit(.Internal), .Ready(i), _) => {
+                if s.bulk == .Need || (s.bulk is .Ready(b) && b >= i) { next.wrong = true }
+                next.internal = .Need
+            },
+            (.Emit(.Bulk), _, .Ready(b)) => {
+                if s.internal == .Need || (s.internal is .Ready(i) && i > b) { next.wrong = true }
+                next.bulk = .Need
+            },
+            (.Done, .End, .End) => return .None,
+            _ => next.wrong = true,
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: MergeState, mut broken: Vec<verify.FailureId>) {
+        if s.wrong { broken.push(verify.FailureId.invariant("merge", .Custom("omitted or reordered saved ride"))) }
+    }
+}
+
+test "library waits for both heads, preserves ties and rejects premature timestamp rounding" {
+    let graph = verify.spec<MergeModel, MergeState, Front>(MergeModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 25
+    let broken = verify.spec<MergeModel, MergeState, Front>(MergeModel { round_early: true }).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = broken.verdict
+    assert steps.len() == 3
+}

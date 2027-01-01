@@ -170,7 +170,7 @@ test "recent cancels pending work and restarts through 16 frames at MTU 23" {
     }
 }
 
-@derive(Copy, Eq, Hash)
+@derive(Eq, Hash)
 priv enum Search { Looking(Lookup), Done, Wrong }
 
 @derive(Copy)
@@ -198,9 +198,9 @@ impl verify.Model<Search, bool> for SearchModel {
     fn step(_m: Self, state: Search, damage: bool) -> Option<Search> {
         let .Looking(q) = state else { return .None }
         let job = if damage {
-            provide { BrokenCard(q.recent.activity.first_slot() - 3) } { find_ride(q) }
+            provide { BrokenCard(q.recent.end - 3) } { find_ride(q.clone(), 4) }
         } else {
-            provide { CardRides } { find_ride(q) }
+            provide { CardRides } { find_ride(q.clone(), 4) }
         }
         let listed = q.first == 9 && q.ride == 4
         match job {

@@ -30,15 +30,25 @@ priv struct Status {
     media: Vec<Media>,
 }
 
+priv fn medium_status(medium: Medium, used: u32, capacity: u32, recording: bool, empty: bool) -> Media {
+    .{
+        medium: medium_name(medium),
+        state: if recording { "recording" } else if empty { "ready" } else { "saved" },
+        used_slots: used, capacity_slots: capacity,
+    }
+}
+
 priv fn status_json(s: Session, product: vana.fit.Product, info: Snapshot) -> str {
-    let media = Media {
-        medium: medium_name(s.medium),
-        state: match s.offer { .Empty => "ready", .Busy => "recording", .Ride(_) | .Recent(_) => "saved" },
-        used_slots: info.used, capacity_slots: info.capacity,
+    let media: Vec<Media> = []
+    if s.offer is .Library(lib) {
+        media.push(medium_status(.Internal, lib.internal, lib.capacity, lib.recording, lib.internal == 0))
+        media.push(medium_status(.Bulk, lib.bulk, info.capacity, lib.recording, lib.bulk == 0))
+    } else {
+        media.push(medium_status(s.medium, info.used, info.capacity, busy(s), s.offer == .Empty))
     }
     std.json.encode(Status {
         device: product.name.clone(), volatile: s.medium == .Internal,
         battery: info.battery, ftp: info.profile.ftp_watts, lthr: info.profile.lthr_bpm,
-        media: [media],
+        media,
     })
 }

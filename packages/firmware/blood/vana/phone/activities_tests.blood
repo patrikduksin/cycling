@@ -1,5 +1,11 @@
 namespace vana.phone
 
+@derive(std.Json)
+priv struct ActivitiesResponse {
+    indexing: bool = false,
+    activities: Vec<ListedActivity>,
+}
+
 priv const LIST_T0: u64 = 1789000000000
 
 priv fn list_event(kind: vana.record.Kind, ride_id: u32, sequence: u32, active_ms: u64) -> vana.record.Entry {

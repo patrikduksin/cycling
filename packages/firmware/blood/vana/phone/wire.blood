@@ -43,7 +43,7 @@ pub fn Wire.receive(mut wire: Wire, mut session: Session, access: Access, produc
     !wire.inbound.closed()
 }
 
-priv enum Work { Wifi(Wifi), Text(u16, str), List(Index), Body(str, u64), Find(Lookup, vana.ride.Rider), Fit(std.Box<Download>) }
+priv enum Work { Wifi(Wifi), Text(u16, str), List(std.Box<Index>), Body(str, u64), Find(Lookup, vana.ride.Rider), Fit(std.Box<Download>) }
 
 priv fn decode(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
                bytes: [u8], mut at: u64, info: Snapshot) -> Option<Work> needs { Plans } {
@@ -56,7 +56,7 @@ priv fn decode(mut wire: Wire, mut session: Session, access: Access, product: va
             .Some(route(mut session, current, product, request, info))
         },
         .Head(request) if request.method == .Put || request.method == .Post => {
-            wire.upload = .Some(begin_upload(request.method, request.path, request.content_length, wire.denied, session.offer == .Busy))
+            wire.upload = .Some(begin_upload(request.method, request.path, request.content_length, wire.denied, busy(session)))
             .None
         },
         .Head(_) => { wire.inbound.close(); .None },
@@ -65,7 +65,7 @@ priv fn decode(mut wire: Wire, mut session: Session, access: Access, product: va
             wire.upload = .None
             let .Some(item) = move pending else { wire.inbound.close(); return .None }
             let next: Upload = if wire.denied { .Refused(401, "") }
-                else if session.offer == .Busy { .Refused(503, r#"{"error":"ride"}"#) }
+                else if busy(session) { .Refused(503, r#"{"error":"ride"}"#) }
                 else { append_upload(move item, bytes[start..end]) }
             if complete {
                 wire.denied = false
@@ -82,15 +82,15 @@ priv fn route(mut session: Session, access: Access, product: vana.fit.Product, r
     let method = request.method
     let path = request.path
     if wifi_path(path) {
-        if session.offer == .Busy { return .Text(503, r#"{"error":"ride"}"#) }
+        if busy(session) { return .Text(503, r#"{"error":"ride"}"#) }
         return wifi_request(method, path)
     }
     if method == .Options { return .Text(204, "") }
     if method == .Get && path == "/api/status" { return .Text(200, status_json(session, product, info)) }
-    if session.offer == .Busy { return .Text(503, "{\"error\":\"ride\"}") }
+    if busy(session) { return .Text(503, "{\"error\":\"ride\"}") }
     if method == .Head { return .Text(405, "") }
     if plan_file(path) is .Some(file) { return plan_request(method, file) }
-    if method == .Get && path == "/api/activities" { return .List(indexer(session)) }
+    if method == .Get && path == "/api/activities" { return .List(std.Box.new(indexer(session))) }
     if method == .Delete {
         if path == "/api/activities" {
             return .Text(409, if session.medium == .Bulk { "{\"error\":\"durable\"}" } else { "{\"error\":\"state\"}" })
@@ -105,8 +105,8 @@ priv fn route(mut session: Session, access: Access, product: vana.fit.Product, r
     routed(plan(mut session, access, method, path, request.query), info.rider)
 }
 
-priv fn routed(job: Plan, rider: vana.ride.Rider) -> Work {
-    match job {
+priv fn routed(move job: Plan, rider: vana.ride.Rider) -> Work {
+    match move job {
         .Status(code) => .Text(code, ""),
         .Find(q) => .Find(q, rider),
         .File(file) => .Fit(std.Box.new(begin_download(file, rider))),
@@ -126,7 +126,8 @@ priv fn serve(mut work: Option<Work>, out: Output, mut session: Session, product
             },
             .Some(.Text(code, body)) => Reply.plain(code, body),
             .Some(.List(cursor)) => {
-                let listing = step_index(mut cursor, budget) ?? return Reply.plain(503, "")
+                let index = cursor.view_of_mut()
+                let listing = step_index(mut index[0], budget) ?? return Reply.plain(503, "")
                 if listing is .Some(json) {
                     if !out.begin(200, json.len(), false) { return false }
                     work = .Some(.Body(move json, 0))
@@ -144,7 +145,7 @@ priv fn serve(mut work: Option<Work>, out: Output, mut session: Session, product
                 true
             },
             .Some(.Find(q, rider)) => {
-                work = .Some(routed(find_ride(q), rider))
+                work = .Some(routed(find_ride(move q, budget), rider))
                 true
             },
             .Some(.Fit(cursor)) => {

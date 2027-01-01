@@ -1,0 +1,193 @@
+namespace vana.phone
+
+// The two journals reuse ride numbers. NOR has a torn write inside
+// each ride, a torn tail and different sample bytes at the same time.
+priv layer SavedRides(bulk: u32, internal: u32): vana.fit.Source, SlotReads {
+    let reads: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    fn take() -> u32 { reads.replace(0) }
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        reads.set(reads.get() + 1)
+        let nor = index >= bulk
+        let slot = if nor { index - bulk } else { index }
+        if nor && slot >= internal { fail .Read }
+        let width: u32 = if nor { 4 } else { 3 }
+        let ride = slot / width + 1
+        let offset = slot % width
+        if nor && (offset == 1 || ride > 35) { fail .Torn }
+        if offset == 0 { return list_event(.Start, ride, 0, 0) }
+        if offset == width - 1 { return list_event(if nor { .Recovered } else { .Finish }, ride, 2, 1000) }
+        let batch = list_event(.Samples, ride, 1, 1000)
+        batch.count = 1
+        let sample = list_sample(1)
+        sample.power_watts = .Some(if nor { 175 } else { 260 })
+        sample.utc_ms = .Some(LIST_T0 + ride.to_u64() * 1000 + sample.active_ms)
+        batch.samples[0] = sample
+        batch
+    }
+}
+
+test "library lists 32 rides per medium, bulk first on ties, and downloads exactly those FIT files" {
+    provide { SavedRides(105, 149), Phone(.None) } {
+        let session = Selection.Library(149, 4096).open(105, 7)?
+        assert session.id().is_none() && !session.unsaved() && SlotReads.take() == 0
+        let list = std.json.decode<ActivitiesResponse>(session.activities()?)?
+        assert !list.indexing && list.activities.len() == 64
+        for i in 0..64 {
+            let nor = i % 2 == 1
+            let ride = 35 - i / 2
+            let width: u64 = if nor { 4 } else { 3 }
+            let first = (ride - 1) * width
+            let id = if nor { "i$first-$ride" } else { "b$first-$ride" }
+            let item = list.activities[i]
+            assert item.id == id && item.ride.to_u64() == ride && !item.unsaved
+            assert item.medium == if nor { "internal" } else { "bulk" }
+            assert item.end == if nor { "recovered" } else { "saved" }
+            assert item.start == .Some(1789000000 + ride) && item.samples == 1
+            let path = "/api/activities/$id.fit"
+            let end = (first + width).to_u32()
+            let expected = provide { SavedRides(if nor { 0 } else { end }, if nor { end } else { 0 }) } {
+                let latest = Session.latest(if nor { .Internal } else { .Bulk }, end, 99)?
+                assert request(mut latest, .Paired, .Get, path, "") == 200
+                Capture.body()
+            }
+            assert request(mut session, .Paired, .Get, path, "") == 200
+            assert Capture.header().is_none() && Capture.body() == expected
+        }
+        for id in ["i8-3", "b6-3", "i12-3", "b9-5", "i9-4", "b12-4", "i13-4", "b10-4", "i012-4",
+                   "i0-0", "b0-1", "i149-36", "b105-36", "i4294967295-4"] {
+            assert request(mut session, .Paired, .Get, "/api/activities/$id.fit", START) == 404
+        }
+        assert request(mut session, .Denied, .Get, "/api/activities/i12-4.fit", "") == 401
+        assert request(mut session, .Paired, .Post, "/api/synced", "activity=i12-4&receipt=7&crc=0") == 404
+    }
+}
+
+priv layer MixedDates: vana.fit.Source needs { vana.fit.Source } {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        let entry = vana.fit.Source.read(index)?
+        if entry.kind == .Samples {
+            let offset: u64 = match index {
+                1 => 800,
+                7 => 200,
+                10 => 300,
+                18 => 900,
+                22 => 201,
+                26 => 300,
+                _ => 0,
+            }
+            entry.samples[0].utc_ms = if offset == 0 { .None } else { .Some(LIST_T0 + offset + 1000) }
+        }
+        entry
+    }
+}
+
+test "library merges journal heads in milliseconds through undated rides and clock changes" {
+    provide { SavedRides(12, 16), MixedDates, Phone(.None) } {
+        let session = Selection.Library(16, 16).open(12, 1)?
+        let list = std.json.decode<ActivitiesResponse>(session.activities()?)?
+        let ids = ["b9-4", "i12-4", "i8-3", "i4-2", "b6-3", "b3-2", "b0-1", "i0-1"]
+        assert list.activities.len() == ids.len()
+        for i in 0..ids.len() { assert list.activities[i].id == ids[i] }
+        for id in ["b3-2", "i0-1"] {
+            let path = "/api/activities/$id.fit"
+            assert request(mut session, .Paired, .Get, path, "") == 422
+            assert request(mut session, .Paired, .Get, path, START) == 200
+            assert Capture.header().is_none()
+        }
+    }
+}
+
+test "library reports both durable capacities, handles empty journals and refuses impossible spans" {
+    provide { SavedRides(3, 4), Phone(.None) } {
+        let product: vana.fit.Product = .{ name: "VANA C606", fit_id: 606 }
+        let session = Selection.Library(4, 4096).open(3, 7)?
+        let status = std.json.decode<Status>(status_json(session, product, .{ used: 3, capacity: 777 }))?
+        assert !status.volatile && !status.indexing && status.media.len() == 2
+        let i = status.media[0]
+        let b = status.media[1]
+        assert i.medium == "internal" && i.state == "saved" && i.used_slots == 4 && i.capacity_slots == 4096
+        assert b.medium == "bulk" && b.state == "saved" && b.used_slots == 3 && b.capacity_slots == 777
+        let busy = Selection.Library(4, 4096).open(3, 7, true)?
+        assert request(mut busy, .Paired, .Get, "/api/activities/i0-1.fit", "") == 503
+        assert (try busy.activities()) == .Err(.BadEntry)
+        assert (try Selection.Library(5, 4).open(3, 7)) == .Err(.BadEntry)
+        assert (try Selection.Library(1, 1).open(std.u32.MAX, 7)) == .Err(.BadEntry)
+        assert SlotReads.take() == 0
+    }
+    for (bulk, internal) in [(0u32, 0u32), (0, 4), (3, 0)] {
+        provide { SavedRides(bulk, internal) } {
+            let session = Selection.Library(internal, 4096).open(bulk, 7)?
+            let list = std.json.decode<ActivitiesResponse>(session.activities()?)?
+            if bulk + internal == 0 { assert list.activities.is_empty() }
+            else {
+                assert list.activities.len() == 1
+                assert list.activities[0].id == if bulk == 0 { "i0-1" } else { "b0-1" }
+            }
+        }
+    }
+}
+
+priv layer DropSlot(at: u32, error: vana.fit.Error): vana.fit.Source needs { vana.fit.Source } {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        if index == at { fail error }
+        vana.fit.Source.read(index)?
+    }
+}
+
+test "library never publishes half a list after media loss or a damaged slot" {
+    provide { SavedRides(105, 149), Phone(.None) } {
+        let session = Selection.Library(149, 4096).open(105, 7)?
+        for (slot, fault) in [(10u32, vana.fit.Error.Torn), (11, .Read), (117, .Read), (119, .BadEntry), (120, .Empty)] {
+            provide { DropSlot(slot, fault), Link(100) } {
+                let wire = Wire.new()
+                assert feed(mut wire, mut session, framed("$LIST$HEADERS"))
+                let replies = Received.replies()
+                assert replies.len() == 2 && replies[0].to_str()? == "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"
+                let id = if slot < 105 { "b9-4" } else { "i12-4" }
+                assert request(mut session, .Paired, .Get, "/api/activities/$id.fit", "") == 503
+                assert Capture.body().is_empty()
+            }
+        }
+    }
+}
+
+// A sparse test fixture for a card whose old prefix must never be scanned.
+priv layer LargeCard: vana.fit.Source needs { vana.fit.Source } {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        if index < 1000000000 { fail .Read }
+        vana.fit.Source.read(index - 1000000000)?
+    }
+}
+
+test "library bounds every Bluetooth poll through a torn NOR tail and a billion-slot card prefix" {
+    let slots: u32 = 1000000105
+    let requests = framed("$LIST$HEADERS")
+    requests.push_bytes(framed("GET /api/activities/i12-4.fit$HEADERS"))
+    requests.push_bytes(framed("GET /api/activities/b1000000009-4.fit$HEADERS"))
+    provide { SavedRides(105, 4096), LargeCard, Adapter(.Idle, ""), Link(100), NoPlans } {
+        let session = Selection.Library(4096, 4096).open(slots, 7)?
+        let expected = session.activities()?
+        let _ = SlotReads.take()
+        let sync = Sync.new()
+        assert sync.begin(1, slots, 123, 7, .Library(4096, 4096)).status == "ACCEPTED"
+        let _ = radio_step(mut sync, .Idle, "", 2, slots)
+        assert sync.command(3, "PHONE CONFIRM 001234", true).status == "OK"
+        let _ = radio_step(mut sync, .ChannelOpen, "", 4, slots)
+        assert SlotReads.take() == 0
+        let packet = requests.to_str()?
+        let _ = radio_step(mut sync, .Data(packet.len().to_u32()), packet, 5, slots)
+        assert SlotReads.take() <= 4
+        for now in 6..3000 {
+            let _ = radio_step(mut sync, .Idle, "", now, slots)
+            assert SlotReads.take() <= 4 && sync.active()
+        }
+        let replies = Received.replies()
+        assert replies.len() == 4
+        let head = "HTTP/1.1 200 OK\r\nContent-Length: ${expected.len()}\r\nContent-Type: application/json\r\n\r\n"
+        assert replies[0].to_str()? == "$head$expected"
+        for i in 1..3 {
+            assert std.bytes.starts_with(replies[i], b"HTTP/1.1 200 OK")
+            assert std.bytes.rfind(replies[i], b"X-Receipt").is_none()
+        }
+    }
+}

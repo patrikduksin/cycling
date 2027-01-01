@@ -32,11 +32,7 @@ priv struct ListedActivity {
     unsaved: bool,
 }
 
-@derive(std.Json)
-priv struct ActivitiesResponse {
-    indexing: bool = false,
-    activities: Vec<ListedActivity>,
-}
+priv const LIST_START: str = r#"{"indexing":false,"activities":["#
 
 priv fn medium_name(medium: Medium) -> str {
     if medium == .Internal { "internal" } else { "bulk" }
@@ -50,16 +46,43 @@ priv fn end_name(end: End) -> str {
     }
 }
 
+priv struct Row {
+    activity: vana.fit.Activity,
+    info: RideInfo,
+}
+
 priv struct Index {
-    session: Session,
+    bulk: Rides,
+    internal: Rides,
+    card_head: Option<Row> = .None,
+    internal_head: Option<Row> = .None,
+    current: Option<(Medium, vana.fit.Activity)> = .None,
+    unsaved: bool,
+    busy: bool,
     scanner: vana.record.Scanner,
     next: u32 = 0,
     info: RideInfo = .{},
-    activities: Vec<ListedActivity> = [],
+    body: str = LIST_START,
 }
 
 priv fn indexer(s: Session) -> Index {
-    .{ session: s, scanner: vana.record.Scanner.new() }
+    let index = Index {
+        bulk: rides(.Direct, 0), internal: rides(.Direct, 0),
+        unsaved: s.unsaved(), busy: busy(s), scanner: vana.record.Scanner.new(),
+    }
+    match s.offer {
+        .Library(lib) => {
+            index.bulk = library_rides(lib, .Bulk)
+            index.internal = library_rides(lib, .Internal)
+        },
+        .Recent(activity) => {
+            index.bulk = earlier_card_rides(activity)
+            index.current = .Some((.Bulk, activity))
+        },
+        .Ride(activity) => index.current = .Some((s.medium, activity)),
+        .Empty | .Busy => {},
+    }
+    index
 }
 
 priv fn RideInfo.add(mut info: RideInfo, sample: vana.record.Sample) {
@@ -108,29 +131,15 @@ priv fn scan(mut index: Index, activity: vana.fit.Activity, budget: u32) -> bool
     true
 }
 
-priv fn step_index(mut index: Index, budget: u32) -> Option<str>
-    needs { vana.fit.Source } fails { vana.fit.Error } {
-    let left = budget
-    if index.session.offer is .Recent(r) && index.next == r.activity.slots() {
-        if left < 2 { return .None }
-        index.session.offer = .Recent(previous_ride(r)?)
-        left -= 2
-        index.scanner = vana.record.Scanner.new()
-        index.next = 0
-        index.info = RideInfo {}
-    }
-    let s = index.session
-    if s.offer == .Empty { return .Some(std.json.encode(ActivitiesResponse { activities: [] })) }
-    let .Some(activity) = s.activity() else { fail .BadEntry }
-    if !scan(mut index, activity, left)? { return .None }
-    let .Some(id) = s.id() else { fail .BadEntry }
-    let info = index.info
+priv fn listed(row: Row, medium: Medium, unsaved: bool) -> ListedActivity {
+    let info = row.info
+    let activity = row.activity
     let start: Option<u64> = if info.start_utc_ms is .Some(ms) { .Some(ms / 1000) } else { .None }
     let distance_m: Option<u64> = if info.distance_mm is .Some(mm) { .Some(mm / 1000) } else { .None }
-    let item = ListedActivity {
-        id,
+    ListedActivity {
+        id: activity_id(medium, activity),
         ride: activity.ride_id(),
-        medium: medium_name(s.medium),
+        medium: medium_name(medium),
         start,
         duration_s: info.active_ms / 1000,
         distance_m,
@@ -139,11 +148,76 @@ priv fn step_index(mut index: Index, budget: u32) -> Option<str>
         power: info.power,
         heart: info.heart,
         end: end_name(info.end),
-        unsaved: s.unsaved(),
+        unsaved,
     }
-    index.activities.push(move item)
-    if s.offer is .Recent(r) && has_previous(r) { return .None }
-    .Some(std.json.encode(ActivitiesResponse { activities: std.mem.take(mut index.activities) }))
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Front { Need, Ready(u64), End }
+
+priv fn front(rides: Rides, row: Option<Row>) -> Front {
+    if row is .Some(item) { return .Ready(item.info.start_utc_ms ?? 0) }
+    if exhausted(rides) { .End } else { .Need }
+}
+
+@derive(Copy)
+priv enum Merge { Read(Medium), Emit(Medium), Done }
+
+// Compare the next two rides before rounding to wire seconds. Keep each
+// journal in reverse recording order even if its clock went backwards.
+priv fn merge(internal: Front, bulk: Front) -> Merge {
+    match (internal, bulk) {
+        (_, .Need) => .Read(.Bulk),
+        (.Need, _) => .Read(.Internal),
+        (.End, .End) => .Done,
+        (.Ready(i), .Ready(b)) if i > b => .Emit(.Internal),
+        (_, .Ready(_)) => .Emit(.Bulk),
+        (.Ready(_), .End) => .Emit(.Internal),
+    }
+}
+
+priv fn step_index(mut index: Index, budget: u32) -> Option<str>
+    needs { vana.fit.Source } fails { vana.fit.Error } {
+    if index.busy { fail .BadEntry }
+    let scanned = index.current.is_some()
+    if index.current is .Some((medium, activity)) {
+        let origin = if medium == .Internal { index.internal.origin } else { index.bulk.origin }
+        let done = provide { Relative(origin) } { scan(mut index, activity, budget)? }
+        if !done { return .None }
+        let row = Row { activity, info: index.info }
+        if medium == .Internal { index.internal_head = .Some(row) } else { index.card_head = .Some(row) }
+        index.current = .None
+        index.scanner = vana.record.Scanner.new()
+        index.next = 0
+        index.info = RideInfo {}
+    }
+    loop {
+        let internal = front(index.internal, index.internal_head)
+        let bulk = front(index.bulk, index.card_head)
+        match merge(internal, bulk) {
+            .Read(medium) => {
+                if scanned { return .None }
+                let next = match medium {
+                    .Internal => previous_ride(mut index.internal, budget)?,
+                    .Bulk => previous_ride(mut index.bulk, budget)?,
+                }
+                if next is .Some(activity) { index.current = .Some((medium, activity)) }
+                return .None
+            },
+            .Emit(medium) => {
+                let row = if medium == .Internal { index.internal_head.take() } else { index.card_head.take() }
+                let .Some(item) = row else { fail .BadEntry }
+                // Encode each row as it wins the merge. Publish only after
+                // both scans complete, since the phone drops unlisted IDs.
+                if index.body.len() > LIST_START.len() { index.body.push(",") }
+                index.body.push(std.json.encode(listed(item, medium, index.unsaved)))
+            },
+            .Done => {
+                index.body.push("]}")
+                return .Some(std.mem.take(mut index.body))
+            },
+        }
+    }
 }
 
 /// Return the GET /api/activities payload. Callers check authorization first.

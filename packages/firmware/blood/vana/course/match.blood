@@ -1,0 +1,491 @@
+namespace vana.course
+
+priv const MATCH_ON_M: f32 = 25.0
+priv const MATCH_OFF_M: f32 = 40.0
+priv const MATCH_END_M: f32 = 30.0
+priv const MATCH_SEARCH_BACK: u64 = 4
+priv const MATCH_SEARCH_AHEAD: u64 = 64
+priv const MATCH_JUMP_M: f32 = 500.0
+priv const MATCH_BACK_M: f32 = MATCH_ON_M
+priv const MATCH_NEAR_M: f32 = 100.0
+priv const MATCH_SLIP_M: f32 = 10.0
+priv const MATCH_AGAINST_M: f32 = 5.0
+priv const MATCH_HOP_M: f32 = 40.0
+priv const MATCH_GAP_MS: u64 = 5000
+priv const MATCH_LOST_MS: u64 = 5000
+priv const MATCH_JOIN_FIXES: u8 = 5
+priv const MATCH_TURN_AROUND_FIXES: u8 = 3
+priv const MATCH_MOVING_M: f32 = 2.0
+priv const MATCH_MOVING_FROM_MM_S: u32 = 5 * 1000000 / 3600
+priv const MATCH_TURN: u32 = 4096
+priv const MATCH_DEG45_LO: u32 = MATCH_TURN / 8
+priv const MATCH_DEG45_HI: u32 = MATCH_TURN * 7 / 8
+priv const MATCH_DEG135_LO: u32 = MATCH_TURN * 3 / 8 + 1
+priv const MATCH_DEG135_HI: u32 = MATCH_TURN * 5 / 8
+priv const MATCH_DEG90_LO: u32 = MATCH_TURN / 4
+priv const MATCH_DEG90_HI: u32 = MATCH_TURN * 3 / 4
+priv const MATCH_ROUNDING_M: f32 = 1.0
+priv const MATCH_ROUNDING_ULPS: f32 = 64.0 * std.f32.EPSILON
+
+@derive(Copy)
+priv struct Match {
+    priv point: Vertex = .{},
+    priv off_m: f32 = 0.0,
+    priv forward: bool = false,
+    priv joined: bool = false,
+    priv arrived: bool = false,
+    priv end: u64 = 1,
+}
+
+@derive(Copy, Eq)
+priv enum MatchRiding {
+    Along(u64),
+    Against,
+    Across,
+    Away,
+}
+
+@derive(Copy, Eq)
+priv enum MatchCost {
+    Plain,
+    On,
+    Ahead,
+}
+
+@derive(Copy)
+priv struct MatchNear {
+    priv end: u64 = 1,
+    priv off: f32 = 0.0,
+    priv point: Vertex = .{},
+}
+
+@derive(Copy)
+priv struct MatchJoining {
+    priv fixes: u8 = 0,
+    priv against_fixes: u8 = 0,
+}
+
+@derive(Copy)
+priv struct MatchFollowing {
+    priv segment: u64 = 1,
+    priv matched_fix: Option<Point> = .None,
+    priv along_m: f32 = 0.0,
+    priv furthest_along_m: f32 = 0.0,
+    priv search_whole_course: bool = false,
+}
+
+@derive(Copy)
+priv enum MatchPhase {
+    Joining(MatchJoining),
+    Starting,
+    Following(MatchFollowing),
+    Arrived,
+}
+
+@derive(Copy)
+priv struct Matcher {
+    priv phase: MatchPhase = .Joining(MatchJoining {}),
+    priv last_fix: Option<Point> = .None,
+    priv last_fix_ms: u64 = 0,
+}
+
+priv fn start_matching(mut m: Matcher) {
+    m = Matcher { phase: .Starting }
+}
+
+priv fn reset_matcher(mut m: Matcher) {
+    m = Matcher {}
+}
+
+priv fn matcher_joining(m: Matcher) -> bool {
+    m.phase is .Joining(_)
+}
+
+priv fn matcher_following(m: Matcher) -> bool {
+    match m.phase {
+        .Starting | .Following(_) => true,
+        .Joining(_) | .Arrived => false,
+    }
+}
+
+priv fn matcher_arrived(m: Matcher) -> bool {
+    m.phase is .Arrived
+}
+
+priv fn matcher_against_fixes(m: Matcher) -> u8 {
+    match m.phase {
+        .Joining(j) => j.against_fixes,
+        .Starting | .Following(_) | .Arrived => 0,
+    }
+}
+
+priv fn matcher_last_fix_ms(m: Matcher) -> Option<u64> {
+    if m.last_fix.is_some() { .Some(m.last_fix_ms) } else { .None }
+}
+
+priv fn matcher_turn_around(m: Matcher, now: u64) -> bool {
+    let .Joining(j) = m.phase else { return false }
+    m.last_fix.is_some()
+        && j.against_fixes >= MATCH_TURN_AROUND_FIXES
+        && now.saturating_sub(m.last_fix_ms) <= MATCH_LOST_MS
+}
+
+priv fn match_moving(speed_mm_s: u32) -> bool {
+    speed_mm_s >= MATCH_MOVING_FROM_MM_S
+}
+
+priv fn match_fix_moving(travelled_m: Option<f32>, speed_mm_s: Option<u32>) -> bool {
+    let far_enough = match travelled_m {
+        .Some(d) => d >= MATCH_MOVING_M,
+        .None => false,
+    }
+    if !far_enough { return false }
+    match speed_mm_s {
+        .Some(speed) => match_moving(speed),
+        .None => true,
+    }
+}
+
+priv fn match_larger(x: f32, y: f32) -> f32 {
+    if x > y { x } else { y }
+}
+
+priv fn match_box_gap(p: Point, a: Point, b: Point) -> (f32, f32) {
+    let (west, east) = if a.x < b.x { (a.x, b.x) } else { (b.x, a.x) }
+    let (south, north) = if a.y < b.y { (a.y, b.y) } else { (b.y, a.y) }
+    let off = match_larger(
+        match_larger(west - p.x, p.x - east),
+        match_larger(south - p.y, p.y - north),
+    )
+    let scale = match_larger(
+        match_larger(match_larger(a.x.abs(), a.y.abs()), match_larger(b.x.abs(), b.y.abs())),
+        match_larger(p.x.abs(), p.y.abs()),
+    )
+    (off, MATCH_ROUNDING_M + MATCH_ROUNDING_ULPS * scale)
+}
+
+priv fn match_project(p: Point, a: Point, b: Point) -> (Point, f32) {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let length = dx * dx + dy * dy
+    let t = if length > 0.0 {
+        (((p.x - a.x) * dx + (p.y - a.y) * dy) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+    (Point { x: a.x + t * dx, y: a.y + t * dy }, t)
+}
+
+priv fn match_off_segment(p: Point, a: Point, b: Point) -> f32 {
+    let (at, _) = match_project(p, a, b)
+    distance(p, at)
+}
+
+priv fn match_bearing(from: Point, to: Point) -> u16 {
+    let radians = std.f32.atan2(to.x - from.x, to.y - from.y)
+    let turns = radians / std.f32.TAU
+    let norm = if turns < 0.0 { turns + 1.0 } else { turns }
+    ((norm * 4096.0).to_u32_sat() % MATCH_TURN).to_u16()
+}
+
+priv fn match_heading_diff(heading: u16, way: u16) -> u32 {
+    (heading.to_u32() % MATCH_TURN + MATCH_TURN - way.to_u32()) % MATCH_TURN
+}
+
+priv fn match_is_against(heading: Option<u16>, a: Point, b: Point) -> bool {
+    let .Some(h) = heading else { return false }
+    let diff = match_heading_diff(h, match_bearing(a, b))
+    diff >= MATCH_DEG90_LO && diff <= MATCH_DEG90_HI
+}
+
+priv fn match_sat_inc_u8(v: u8) -> u8 {
+    if v < 255 { v + 1 } else { 255 }
+}
+
+priv fn match_riding(line: [Vertex], p: Point, heading: u16) -> MatchRiding {
+    let riding = MatchRiding.Away
+    for end in 1..line.len() {
+        let a = line[end - 1].at
+        let b = line[end].at
+        let (off, slack) = match_box_gap(p, a, b)
+        if off > MATCH_ON_M + slack || match_off_segment(p, a, b) >= MATCH_ON_M {
+            continue
+        }
+        let diff = match_heading_diff(heading, match_bearing(a, b))
+        if diff < MATCH_DEG45_LO || diff > MATCH_DEG45_HI {
+            return .Along(end)
+        }
+        if diff >= MATCH_DEG135_LO && diff < MATCH_DEG135_HI {
+            riding = .Against
+        } else if riding == .Away {
+            riding = .Across
+        }
+    }
+    riding
+}
+
+priv fn match_joining_observe(
+    mut j: MatchJoining,
+    line: [Vertex],
+    heading: Option<u16>,
+    p: Point,
+    moving: bool,
+) -> Option<u64> {
+    let .Some(h) = heading else {
+        j.fixes = 0
+        return .None
+    }
+    let riding = match_riding(line, p, h)
+    match riding {
+        .Against => {
+            if moving { j.against_fixes = match_sat_inc_u8(j.against_fixes) }
+            j.fixes = 0
+            .None
+        }
+        .Across => {
+            j.fixes = 0
+            .None
+        }
+        .Away => {
+            j.against_fixes = 0
+            j.fixes = 0
+            .None
+        }
+        .Along(end) => {
+            j.against_fixes = 0
+            j.fixes = match_sat_inc_u8(j.fixes)
+            if j.fixes >= MATCH_JOIN_FIXES { .Some(end) } else { .None }
+        }
+    }
+}
+
+priv fn match_nearest_on(line: [Vertex], p: Point, end: u64) -> MatchNear {
+    let a = line[end - 1]
+    let b = line[end]
+    let (at, t) = match_project(p, a.at, b.at)
+    let along = a.along + t * (b.along - a.along)
+    MatchNear {
+        end,
+        off: distance(p, at),
+        point: Vertex { at, along },
+    }
+}
+
+priv fn match_nearest_within(
+    line: [Vertex],
+    here: Point,
+    heading: Option<u16>,
+    lo_end: u64,
+    hi_end: u64,
+    lo_along: f32,
+    hi_along: f32,
+    furthest_along_m: f32,
+    mode: MatchCost,
+) -> Option<MatchNear> {
+    let best = MatchNear {}
+    let best_cost: f32 = 0.0
+    let found = false
+    for end in lo_end..=hi_end {
+        let a = line[end - 1]
+        let b = line[end]
+        if b.along < lo_along || a.along > hi_along { continue }
+        let near = match_nearest_on(line, here, end)
+        let cost: Option<f32> = match mode {
+            .Plain => .Some(near.off),
+            .On => {
+                if near.off <= MATCH_ON_M {
+                    let back = (furthest_along_m - near.point.along - MATCH_SLIP_M).max(0.0)
+                    let pen = if match_is_against(heading, a.at, b.at) { MATCH_AGAINST_M } else { 0.0 }
+                    .Some(near.off + back + pen)
+                } else {
+                    .None
+                }
+            }
+            .Ahead => {
+                if near.off <= MATCH_ON_M && !match_is_against(heading, a.at, b.at) {
+                    .Some(near.off)
+                } else {
+                    .None
+                }
+            }
+        }
+        if cost is .Some(c) && (!found || c < best_cost) {
+            best = near
+            best_cost = c
+            found = true
+        }
+    }
+    if found { .Some(best) } else { .None }
+}
+
+priv fn match_after_gap(f: MatchFollowing, p: Point) -> bool {
+    match f.matched_fix {
+        .Some(fix) => distance(fix, p) > MATCH_HOP_M,
+        .None => true,
+    }
+}
+
+priv fn match_following_nearest(
+    f: MatchFollowing,
+    line: [Vertex],
+    heading: Option<u16>,
+    p: Point,
+    lo_end: u64,
+    hi_end: u64,
+) -> Option<MatchNear> {
+    let lo_along = f.along_m - MATCH_BACK_M
+    let hi_jump = f.along_m + MATCH_JUMP_M
+    if match_after_gap(f, p) {
+        return match_nearest_within(
+            line, p, heading, lo_end, hi_end, lo_along, hi_jump, f.furthest_along_m, .Plain,
+        )
+    }
+    let .Some(near) = match_nearest_within(
+        line, p, heading, lo_end, hi_end, lo_along, f.along_m + MATCH_NEAR_M, f.furthest_along_m, .On,
+    ) else {
+        return match_nearest_within(
+            line, p, heading, lo_end, hi_end, lo_along, hi_jump, f.furthest_along_m, .Plain,
+        )
+    }
+    let a = line[near.end - 1].at
+    let b = line[near.end].at
+    if f.furthest_along_m - near.point.along > MATCH_SLIP_M && match_is_against(heading, a, b) {
+        if match_nearest_within(
+            line, p, heading, lo_end, hi_end, lo_along, hi_jump, f.furthest_along_m, .Ahead,
+        ) is .Some(ahead) {
+            return .Some(ahead)
+        }
+    }
+    .Some(near)
+}
+
+priv fn match_following_from(line: [Vertex], end: u64) -> MatchFollowing {
+    let along_m = line[end - 1].along
+    MatchFollowing {
+        segment: end,
+        matched_fix: .None,
+        along_m,
+        furthest_along_m: along_m,
+        search_whole_course: false,
+    }
+}
+
+priv fn match_finish_result(
+    mut m: Matcher,
+    line: [Vertex],
+    heading: Option<u16>,
+    here: Point,
+    near: MatchNear,
+    joined: bool,
+    prev_search_whole: bool,
+    prev_furthest: f32,
+) -> Match {
+    let total = line[line.len() - 1].along
+    let to_end_m = total - near.point.along
+    let forward = heading.is_some()
+        && !match_is_against(heading, line[near.end - 1].at, line[near.end].at)
+    if near.off <= MATCH_ON_M && to_end_m < MATCH_END_M {
+        m.phase = .Arrived
+        return Match {
+            point: near.point,
+            off_m: near.off,
+            forward,
+            joined,
+            arrived: true,
+            end: near.end,
+        }
+    }
+    let next_search_whole = if prev_search_whole {
+        near.off > MATCH_ON_M
+    } else {
+        near.off > MATCH_OFF_M
+    }
+    m.phase = .Following(MatchFollowing {
+        segment: near.end,
+        matched_fix: .Some(here),
+        along_m: near.point.along,
+        furthest_along_m: prev_furthest.max(near.point.along),
+        search_whole_course: next_search_whole,
+    })
+    Match {
+        point: near.point,
+        off_m: near.off,
+        forward,
+        joined,
+        arrived: false,
+        end: near.end,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn match_fix(
+    mut m: Matcher,
+    line: [Vertex],
+    now: u64,
+    here: Point,
+    heading: Option<u16>,
+    moved: bool,
+    speed: Option<u32>,
+) -> Option<Match> {
+    let len = line.len()
+    if len < 2 { return .None }
+    if now.saturating_sub(m.last_fix_ms) > MATCH_GAP_MS {
+        if m.phase is .Following(f) {
+            let next = f
+            next.matched_fix = .None
+            m.phase = .Following(next)
+        }
+    }
+    m.last_fix_ms = now
+    let travelled_m: Option<f32> = match m.last_fix {
+        .Some(last) => .Some(distance(last, here)),
+        .None => .None,
+    }
+    m.last_fix = .Some(here)
+    let moving = match_fix_moving(travelled_m, speed)
+
+    let joined = false
+    if m.phase is .Joining(j) {
+        if moved {
+            let next = j
+            let joined_end = match_joining_observe(mut next, line, heading, here, moving)
+            if joined_end is .Some(end) {
+                m.phase = .Following(match_following_from(line, end))
+                joined = true
+            } else {
+                m.phase = .Joining(next)
+            }
+        }
+    }
+
+    match m.phase {
+        .Joining(_) | .Arrived => .None,
+        .Starting => {
+            let .Some(near) = match_nearest_within(
+                line, here, heading, 1, len - 1, std.f32.NEG_INFINITY, std.f32.INFINITY, 0.0, .Plain,
+            ) else { return .None }
+            .Some(match_finish_result(
+                mut m, line, heading, here, near, false, false, near.point.along,
+            ))
+        }
+        .Following(f) => {
+            let seg = std.num.min(std.num.max(f.segment, 1), len - 1)
+            let lo = std.num.max(seg.saturating_sub(MATCH_SEARCH_BACK), 1)
+            let hi = std.num.min(seg + MATCH_SEARCH_AHEAD, len - 1)
+            let .Some(near) = match_following_nearest(f, line, heading, here, lo, hi) else {
+                return .None
+            }
+            let search_whole = f.search_whole_course || near.off > MATCH_OFF_M
+            if search_whole {
+                if match_following_nearest(f, line, heading, here, 1, len - 1) is .Some(anywhere) {
+                    if anywhere.off < near.off {
+                        near = anywhere
+                    }
+                }
+            }
+            .Some(match_finish_result(
+                mut m, line, heading, here, near, joined, f.search_whole_course, f.furthest_along_m,
+            ))
+        }
+    }
+}

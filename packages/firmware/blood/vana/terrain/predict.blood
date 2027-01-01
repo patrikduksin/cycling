@@ -1,0 +1,223 @@
+/// Follow the matched road until its continuation is ambiguous.
+namespace vana.terrain
+
+pub const SAMPLE_M: f32 = 20.0
+pub const MAX_SAMPLES: u64 = 501
+pub const BEHIND_SAMPLES: u64 = 11
+priv const MAX_EDGES: u64 = 2000
+priv const HEADING_SPAN_M: f32 = 25.0
+priv const FORK_MARGIN: f32 = 1.0
+priv const MIN_CONFIDENCE: f32 = 0.3
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum End { Horizon, Fork, DeadEnd, MapEdge, Uncertain, Memory }
+
+@derive(Copy, Eq)
+pub enum Need { Tile(TileKey), Match }
+
+@derive(Copy)
+pub struct Prediction {
+    pub len: u64 = 0,
+    pub behind: u64 = 0,
+    pub behind_m: f32 = 0.0,
+    pub end: End = .Uncertain,
+    pub end_m: f32 = 0.0,
+    pub confidence: u8 = 0,
+}
+
+@derive(Copy)
+priv struct Sampler {
+    priv len: u64 = 0,
+    priv distance: f32 = 0.0,
+    priv z: i32 = 0,
+}
+
+priv fn Sampler.push(mut s: Sampler, mut out: [i16], distance: f32, z: i32) {
+    let span = distance - s.distance
+    while s.len < out.len() {
+        let at = s.len.to_f32() * SAMPLE_M
+        if at > distance { break }
+        let value = if span > 0.0 {
+            s.z.to_f32() + (z - s.z).to_f32() * (at - s.distance) / span
+        } else { z.to_f32() }
+        out[s.len] = value.clamp(-32768.0, 32767.0).to_i16()
+        s.len += 1
+    }
+    s.distance = distance
+    s.z = z
+}
+
+/// Stop at the first junction behind the rider. Only this edge has a known history.
+priv fn ridden(h: Header, tile: Tile, bytes: [u8], edge: Edge, start: Matched,
+               forward: bool, origin: Point, mut out: [i16]) -> (u64, f32) fails { Need } {
+    let here = origin
+    let reach = start.ridden_m.min((BEHIND_SAMPLES - 1).to_f32() * SAMPLE_M)
+    let s = Sampler {}
+    s.push(mut out, 0.0, 0)
+    let index = start.segment.to_u64()
+    if !forward { index += 1 }
+    while s.distance < reach {
+        let (point, z) = edge_point(h, tile, bytes, edge, index) ?? fail .Match
+        let (east, north) = point.metres_from(here, tile.lon_um)
+        let step = length(east, north)
+        if s.distance + step >= reach {
+            let last = s.z.to_f32() + (z - start.z_dm - s.z).to_f32() * (reach - s.distance) / step
+            s.push(mut out, reach, last.to_i32())
+            break
+        }
+        let distance = s.distance + step
+        s.push(mut out, distance, z - start.z_dm)
+        here = point
+        if forward {
+            if index == 0 { break }
+            index -= 1
+        } else {
+            index += 1
+            if index == edge.points() { break }
+        }
+    }
+    let sampled = (s.len - 1).to_f32() * SAMPLE_M
+    if s.distance - sampled >= 1.0 && s.len < out.len() {
+        out[s.len] = s.z.to_i16()
+        return (s.len + 1, s.distance)
+    }
+    (s.len, sampled)
+}
+
+priv fn interpolate(a: Point, b: Point, t: f32) -> Point {
+    Point {
+        lat: a.lat + ((b.lat - a.lat).to_f32() * t).to_i32(),
+        lon: a.lon + ((b.lon - a.lon).to_f32() * t).to_i32(),
+    }
+}
+
+/// Look back along the most recent segments, interpolating across a long last segment.
+priv fn incoming(history: [(Point, f32)], count: u64, lon_um: u32, fallback: f32) -> f32 {
+    let (here, distance) = history[(count - 1) % history.len()]
+    let back = here
+    for i in 1..std.num.min(count, history.len()) {
+        let n = count - 1 - i
+        let (a, d0) = history[n % history.len()]
+        back = a
+        if distance - d0 >= HEADING_SPAN_M {
+            let (b, d1) = history[(n + 1) % history.len()]
+            if d1 > d0 {
+                back = interpolate(a, b, ((distance - HEADING_SPAN_M - d0) / (d1 - d0)).clamp(0.0, 1.0))
+            }
+            break
+        }
+    }
+    let (east, north) = here.metres_from(back, lon_um)
+    if length(east, north) > 0.0 { bearing(east, north) } else { fallback }
+}
+
+@derive(Copy)
+priv struct Way { priv tile: TileKey, priv edge: u16, priv forward: bool }
+
+/// Both buffers receive decimetres relative to the rider at index zero.
+/// On Need, discard partial samples and restart after loading the tile or matching again.
+pub fn predict(mut cache: Cache, h: Header, matched: Matched, horizon_m: f32,
+               mut samples: [i16], mut behind: [i16]) -> Prediction fails { Need } {
+    let .Some(forward) = matched.forward else { return .{} }
+    let key = matched.tile.key
+    let (tile, position) = match cache.get(key) {
+        .Absent => fail .Tile(key),
+        .Missing => fail .Match,
+        .Ready(t, pos) => (t, pos),
+    }
+    if tile.id != matched.tile || !(matched.fraction >= 0.0 && matched.fraction <= 1.0) { fail .Match }
+    if samples.len() < MAX_SAMPLES || behind.len() < BEHIND_SAMPLES { return .{ end: .Memory } }
+    let bytes = cache.bytes(position, tile.length())
+    let road = tile.edge(bytes, matched.edge) ?? fail .Match
+    let segment = matched.segment.to_u64()
+    let a = edge_point(h, tile, bytes, road, segment) ?? fail .Match
+    let b = edge_point(h, tile, bytes, road, segment + 1) ?? fail .Match
+    if matched.z_dm < std.num.min(a.1, b.1) || matched.z_dm > std.num.max(a.1, b.1) { fail .Match }
+    let here = interpolate(a.0, b.0, matched.fraction)
+    let (back_len, back_m) = ridden(h, tile, bytes, road, matched, forward, here, mut behind[..BEHIND_SAMPLES])?
+    let s = Sampler {}
+    s.push(mut samples, 0.0, 0)
+    let history: [(Point, f32); 16] = [(here, 0.0); 16]
+    let count: u64 = 1
+    let visited: [(TileKey, u16); 128] = [(key, matched.edge); 128]
+    let tiles: [TileKey; 96] = [key; 96]
+    let used: u64 = 0
+    // Keep room for the matcher's neighbours and the next load.
+    let budget = std.num.max(1, cache.capacity().saturating_sub(2 * MAX_SPAN))
+    let pages: u64 = 0
+    let way = Way { tile: key, edge: matched.edge, forward }
+    let approach: f32 = 0.0
+    let confidence = matched.confidence.to_f32() / 100.0
+    let end: End = .Uncertain
+
+    for n in 0..MAX_EDGES {
+        let .Ready(t, pos) = cache.get(way.tile) else { fail .Tile(way.tile) }
+        if std.slice.find_index(tiles[..used], { k => k == way.tile }) is .None {
+            pages += cache.pages(way.tile)
+            if pages > budget || used == tiles.len() {
+                end = .Memory
+                break
+            }
+            tiles[used] = way.tile
+            used += 1
+        }
+        visited[n % visited.len()] = (way.tile, way.edge)
+        let data = cache.bytes(pos, t.length())
+        let edge = t.edge(data, way.edge) ?? fail .Match
+        let last = edge.points() - 1
+        let first = if n > 0 { 1u64 } else if forward { segment + 1 } else { last - segment }
+        for i in first..last + 1 {
+            let index = if way.forward { i } else { last - i }
+            let (point, z) = edge_point(h, t, data, edge, index) ?? fail .Match
+            let (east, north) = point.metres_from(here, t.lon_um)
+            let step = length(east, north)
+            let distance = s.distance + step
+            if distance >= horizon_m {
+                let fraction = if step > 0.0 { ((horizon_m - s.distance) / step).clamp(0.0, 1.0) } else { 1.0 }
+                let there = s.z.to_f32() + (z - matched.z_dm - s.z).to_f32() * fraction
+                s.push(mut samples[..MAX_SAMPLES], horizon_m, there.to_i32())
+                end = .Horizon
+                break
+            }
+            s.push(mut samples[..MAX_SAMPLES], distance, z - matched.z_dm)
+            if s.len == MAX_SAMPLES {
+                end = .Horizon
+                break
+            }
+            here = point
+            history[count % history.len()] = (point, distance)
+            count += 1
+        }
+        if end == .Horizon { break }
+
+        // On the ring, remember both the road and the bearing on entry.
+        if !edge.has(ROUNDABOUT) {
+            road = edge
+            approach = incoming(history, count, t.lon_um, approach)
+        }
+        let node = if way.forward { edge.to } else { edge.from }
+        let at = t.node(data, node) ?? fail .Match
+        let choices = Choices { road, approach, on_ring: edge.has(ROUNDABOUT) }
+        let recent = visited[..std.num.min(n + 1, visited.len())]
+        consider_ways(mut choices, h, t, data, node, recent)?
+        let blocked = consider_twins(mut choices, mut cache, h, way.tile, at, recent)?
+        let .Some(best) = choices.best else {
+            end = if blocked { .MapEdge } else { .DeadEnd }
+            break
+        }
+        if choices.second.is_finite() {
+            let margin = choices.second - choices.cost
+            if margin < FORK_MARGIN {
+                end = .Fork
+                break
+            }
+            confidence *= 0.85 + 0.15 * (margin / 4.0).min(1.0)
+            if confidence < MIN_CONFIDENCE { break }
+        }
+        way = best
+    }
+    .{
+        len: s.len, behind: back_len, behind_m: back_m, end, end_m: s.distance,
+        confidence: (confidence * 100.0).clamp(0.0, 100.0).to_u8(),
+    }
+}

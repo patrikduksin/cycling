@@ -1,0 +1,204 @@
+namespace vana.companion
+
+priv const SHUTDOWN: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 2, 0, 0, 0, 0, 0, 0, 0xf8, 0x1a]
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum PowerRequest { Accepted, Invalid, Unavailable }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum PowerState {
+    Initializing, Idle, Requested, Quiescing, Charging, Recovering, Submitted, Uncertain, Failed, Completed,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum PowerOperation { Shutdown, Wake }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum PowerFailure {
+    Busy, Storage, Display, Wifi, Ble, Ant, Gnss, Sound, Companion,
+    PreparationTimeout, Submission, CompletionUnobservable, Recovery,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct PowerStatus {
+    pub sequence: u32 = 0,
+    pub operation: Option<PowerOperation> = .None,
+    pub state: PowerState = .Idle,
+    pub at_ms: u64 = 0,
+    pub prepare_at_ms: Option<u64> = .None,
+    pub failure: Option<PowerFailure> = .None,
+    pub ready: bool = true,
+}
+
+/// Target for the platform owners. Admission closes before suspension starts.
+pub fn PowerStatus.suspend(s: PowerStatus) -> bool {
+    !s.ready && s.state is .Quiescing | .Charging | .Submitted | .Uncertain | .Failed
+}
+
+@derive(Copy)
+priv enum ShutdownTx { Idle, Queued, Pending }
+
+priv struct Transition {
+    priv status: PowerStatus = PowerStatus {},
+    priv shutdown: ShutdownTx = .Idle,
+    priv started: bool = false,
+    priv restoring: bool = false,
+    priv ant: PowerAnt = PowerAnt {},
+}
+
+priv fn service_ready(phase: Phase) -> bool {
+    phase is .AlreadyRunning | .Ready | .RunningDegraded
+}
+
+pub fn Link.power_status(link: Link) -> PowerStatus {
+    let s = link.transition.status
+    if s.state == .Idle && !service_ready(link.status().power) {
+        return .{ state: .Initializing, ready: false }
+    }
+    s
+}
+
+/// Keep unknown F0/02 values observable. They are not evidence of battery use.
+pub fn Link.power_report(link: Link, now: u64) -> Option<u8> {
+    let at = link.rx.startup.power_at?
+    if now < at || now - at > 5000 { return .None }
+    .Some(link.rx.startup.power_value)
+}
+
+pub fn Link.request_shutdown(mut link: Link, now: u64, delay_ms: u64 = 0) -> PowerRequest {
+    if delay_ms > 30000 { return .Invalid }
+    let s = link.power_status()
+    if !s.ready { return .Unavailable }
+    link.transition = Transition { status: PowerStatus {
+        state: .Requested, sequence: s.sequence.wrapping_add(1), operation: .Some(.Shutdown),
+        at_ms: now, prepare_at_ms: .Some(now.saturating_add(delay_ms)), ready: false,
+    } }
+    .Accepted
+}
+
+pub fn Link.shutdown_boundary(link: Link) -> bool { link.transition.shutdown is .Pending }
+
+/// Both write outcomes consume the attempt. Only the board can cut power.
+priv fn shutdown_submitted(mut t: Transition, now: u64, ok: bool) {
+    t.shutdown = .Idle
+    t.status.state = if ok { .Submitted } else { .Uncertain }
+    t.status.failure = if ok { .None } else { .Some(.Submission) }
+    t.status.at_ms = now
+}
+
+pub fn Link.power_abort(mut link: Link, now: u64, failure: PowerFailure) {
+    if link.shutdown_boundary() { return }
+    let s = link.transition.status
+    if s.state == .Recovering {
+        link.transition.status.state = .Failed
+        link.transition.status.failure = .Some(.Recovery)
+    } else if s.state is .Requested | .Quiescing {
+        link.transition.shutdown = .Idle
+        // Failed charging preparation must never turn peripherals back on.
+        link.transition.status.state = if s.operation.is_none() { .Failed } else { .Recovering }
+        link.transition.status.failure = .Some(failure)
+        link.transition.status.at_ms = now
+    }
+}
+
+priv fn Link.prepare(mut link: Link, now: u64) {
+    link.transition.status.state = .Quiescing
+    link.transition.status.at_ms = now
+    link.transition.started = true
+    link.rx.power_fault = false
+    link.cancel_zero()
+    link.cancel_pairing()
+    if link.rx.scan.phase is .Queued { link.rx.scan = Scan {} }
+    // A power close owns the stream even on a cold start without a fix.
+    link.stream.status = .{ state: .PauseQueued, at_ms: now }
+    let _ = link.sound.stop(now)
+    suspend_ant(mut link.transition.ant, mut link.rx, now)
+}
+
+priv fn Link.quiesce(mut link: Link, now: u64, settled: bool) {
+    link.transition.shutdown = .Idle
+    if link.rx.power_fault { link.power_abort(now, .Companion) }
+    else if link.gnss_status().state == .CloseUncertain { link.power_abort(now, .Gnss) }
+    else if link.sound.snapshot().state is .Failed { link.power_abort(now, .Sound) }
+    else {
+        let ant = power_ant(mut link.transition.ant, mut link.rx, now, false)
+        if ant == .Failed { link.power_abort(now, .Ant) }
+        else if settled && ant == .Settled && link.gnss_status().state == .SilenceObserved
+            && link.sound.snapshot().state is .Elapsed {
+            if link.transition.status.operation.is_none() {
+                link.transition.status.state = .Charging
+                link.transition.status.at_ms = now
+            } else { link.transition.shutdown = .Queued }
+        }
+    }
+}
+
+priv fn Link.recover(mut link: Link, now: u64, restored: bool) {
+    if link.transition.started {
+        if !link.transition.restoring {
+            link.transition.restoring = true
+            link.stream.status = .{ state: .ResumeQueued, at_ms: now }
+            link.transition.ant.since = now
+        }
+        let ant = power_ant(mut link.transition.ant, mut link.rx, now, true)
+        let gnss = link.gnss_status().state
+        let sound = link.sound.snapshot().state
+        if ant == .Failed || gnss is .OpenUncertain | .TimedOut || sound is .Failed {
+            link.power_abort(now, .Recovery)
+            return
+        }
+        if ant != .Settled || gnss != .Receiving || !(sound is .Elapsed) { return }
+    }
+    if !restored || !service_ready(link.status().power) { return }
+    link.transition.status.state = if link.transition.status.failure.is_none() { .Completed } else { .Failed }
+    link.transition.status.ready = true
+}
+
+/// After draining RX and before poll. 'drained' accounts for accepted IO.
+/// 'quiescent' confirms the current platform target (suspend or restore).
+pub fn Link.power_tick(mut link: Link, now: u64, drained: bool, quiescent: bool) {
+    if link.shutdown_boundary() { return }
+    // During preparation a truncated input must not hold the stop command forever.
+    if link.transition.status.state == .Quiescing && now.saturating_sub(link.last_byte) > 250 { link.used = 0 }
+    expire(mut link.rx, now)
+    link.sound.tick(now)
+    let s = link.transition.status
+    let elapsed = now.saturating_sub(s.at_ms)
+    if s.operation.is_none() && s.state is .Quiescing | .Charging
+        && (link.rx.startup.wake_authorized || link.status().reason is .Some(5) | .Some(6)) {
+        link.transition.status = .{
+            state: .Recovering, operation: .Some(.Wake), at_ms: now,
+            sequence: s.sequence.wrapping_add(1), ready: false,
+        }
+        link.recover(now, false)
+        return
+    }
+    match s.state {
+        .Idle if link.status().power is .Charging => {
+            link.transition.status.ready = false
+            link.prepare(now)
+        },
+        .Requested => {
+            let at = s.prepare_at_ms ?? s.at_ms
+            if now >= at.saturating_add(30000) { link.power_abort(now, .PreparationTimeout) }
+            else if now >= at && drained { link.prepare(now) }
+        },
+        .Quiescing => {
+            if elapsed >= 30000 { link.power_abort(now, .PreparationTimeout) }
+            else { link.quiesce(now, drained && quiescent) }
+        },
+        .Recovering => {
+            if elapsed >= 30000 { link.power_abort(now, .Recovery) }
+            else { link.recover(now, quiescent) }
+        },
+        .Failed if !s.ready && s.operation == .Some(.Shutdown) => {
+            // Recovery failed with admission still closed. Finish turning off.
+            link.transition.shutdown = if drained { .Queued } else { .Idle }
+        },
+        .Submitted if elapsed >= 5000 => {
+            link.transition.status.state = .Uncertain
+            link.transition.status.failure = .Some(.CompletionUnobservable)
+        },
+        _ => {},
+    }
+}

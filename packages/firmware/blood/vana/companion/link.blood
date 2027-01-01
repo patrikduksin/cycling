@@ -25,6 +25,7 @@ pub struct Status {
 
 pub struct Link {
     pub sound: vana.sound.Player = vana.sound.Player.new(),
+    priv transition: Transition = Transition {},
     priv stream: Gnss = Gnss {},
     priv sounding: Option<vana.sound.Command> = .None,
     priv bytes: [u8; 256] = [0; 256],
@@ -45,6 +46,7 @@ priv struct Receiver {
     priv channels: [Channel; 6] = [Channel.new(); 6],
     priv zero: Zero = Zero {},
     priv status: Status = Status {},
+    priv power_fault: bool = false,
     priv startup: Startup,
     priv scan: Scan = Scan {},
 }
@@ -67,6 +69,7 @@ priv fn expire(mut rx: Receiver, now: u64) {
 priv fn fault(mut rx: Receiver, fault: Fault, now: u64) {
     rx.status.fault = .Some(fault)
     if !(fault is .InvalidReport) {
+        rx.power_fault = true
         rx.startup.dirty = true
         rx.startup.latest = [0; 3]
     }
@@ -90,10 +93,15 @@ priv fn Phase.pending(phase: Phase) -> bool { phase is .Pending || phase is .Wak
 pub fn Link.poll(mut link: Link, now_ms: u64, awake: bool = true) -> Option<[u8; 16]> {
     link.sound.tick(now_ms)
     expire(mut link.rx, now_ms)
+    if link.shutdown_boundary() || link.transition.ant.stop is .Pending { return .None }
     if link.gnss_boundary() || link.sounding.is_some() || link.rx.pending.is_some() || link.rx.zero.wire is .Pending
         || link.rx.scan.phase is .Pending
         || link.rx.status.gnss is .Pending || link.rx.status.power.pending() { return .None }
-    if link.control(now_ms) is .Some(bytes) { return .Some(bytes) }
+    if !link.transition.status.ready {
+        if poll_power(mut link, now_ms) is .Some(bytes) { return .Some(bytes) }
+        if !(link.transition.status.state is .Quiescing | .Recovering)
+            || !(link.sound.snapshot().state is .StopQueued) { return .None }
+    } else if link.control(now_ms) is .Some(bytes) { return .Some(bytes) }
     if link.used != 0 { return .None }
     let .Some(command) = link.sound.poll(now_ms) else {
         if awake && link.rx.automatic && radio_ready(link.status()) {
@@ -141,7 +149,12 @@ priv fn Link.control(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
 /// Call once immediately after each poll that produced a command. Only a
 /// complete write is successful. Either outcome consumes this attempt.
 pub fn Link.submitted(mut link: Link, now_ms: u64, ok: bool) {
-    if link.gnss_boundary() {
+    if link.shutdown_boundary() {
+        shutdown_submitted(mut link.transition, now_ms, ok)
+    } else if link.transition.ant.stop is .Pending {
+        link.transition.ant.stop = if ok { .Sent } else { .Uncertain }
+        if ok { link.rx.scan.stop_replies = 2 } else { link.rx.scan.phase = .Uncertain }
+    } else if link.gnss_boundary() {
         gnss_submitted(mut link.stream, now_ms, ok)
     } else if link.sounding is .Some(command) {
         link.sound.submitted(command, now_ms, ok)

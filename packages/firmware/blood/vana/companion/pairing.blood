@@ -38,6 +38,7 @@ pub fn Link.scan_blocked(link: Link, now: u64) -> bool {
 }
 
 pub fn Link.start_pairing(mut link: Link, now: u64) -> bool {
+    if !link.transition.status.ready { return false }
     expire(mut link.rx, now)
     if !radio_ready(link.status()) || link.rx.search.phase == .Waiting || link.rx.search.phase == .Searching {
         return false
@@ -102,6 +103,7 @@ pub fn Link.nearby_slots(link: Link, now: u64) -> [Option<u8>; 10] {
 }
 
 pub fn Link.pair(mut link: Link, index: u64, now: u64) -> bool {
+    if !link.transition.status.ready { return false }
     expire(mut link.rx, now)
     let .Some(peer) = link.candidate(index, now) else { return false }
     let slot = slot_of(link.rx.saved, peer) ?? vacant(link.rx.saved) ?? return false

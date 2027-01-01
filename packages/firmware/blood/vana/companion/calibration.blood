@@ -22,6 +22,7 @@ pub fn Link.zero_blocked(link: Link) -> bool { link.rx.zero.wire is .Uncertain }
 
 /// Admission requires fresh data from the preferred saved meter.
 pub fn Link.zero_power(mut link: Link, now: u64) -> bool {
+    if !link.transition.status.ready { return false }
     expire(mut link.rx, now)
     if link.rx.zero.busy() { return false }
     let assert .Some(i) = index_of(11)

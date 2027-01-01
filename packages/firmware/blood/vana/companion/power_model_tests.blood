@@ -1,0 +1,82 @@
+namespace vana.companion
+
+@derive(Copy, Eq, Hash)
+priv enum PowerStep { Busy, Ready, Short, Traffic, Fault }
+
+@derive(Copy, Eq, Hash)
+priv struct PowerTrace {
+    priv steps: [PowerStep; 4] = [.Busy; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct PowerModel { priv skip_drain: bool = false }
+
+impl verify.Model<PowerTrace, PowerStep> for PowerModel {
+    fn init(_m: Self, mut out: Vec<PowerTrace>) { out.push(PowerTrace {}) }
+
+    fn actions(_m: Self, s: PowerTrace, mut out: Vec<PowerStep>) {
+        if s.count == s.steps.len() { return }
+        out.push(.Busy)
+        out.push(.Ready)
+        out.push(.Short)
+        out.push(.Traffic)
+        out.push(.Fault)
+    }
+
+    fn step(_m: Self, s: PowerTrace, a: PowerStep) -> Option<PowerTrace> {
+        let next = s
+        next.steps[s.count] = a
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: PowerTrace, mut broken: Vec<verify.FailureId>) {
+        if !power_agrees(s, m.skip_drain) {
+            broken.push(verify.FailureId.invariant("shutdown", .Custom("unsafe shutdown submission")))
+        }
+    }
+}
+
+// Vary the external gate, renewed GNSS activity and UART failure at each
+// decision. No amount of subsequent progress can authorize a second write.
+priv fn power_agrees(s: PowerTrace, skip_drain: bool) -> bool {
+    let link = running()
+    if link.request_shutdown(3000) != .Accepted { return false }
+    prepare_power(mut link, 3000)
+    let sent = false
+    let aborted = false
+    let silent = true
+    for i in 0..s.count {
+        let now = 4500 + i * 1500
+        let a = s.steps[i]
+        if a == .Fault {
+            link.loss(now)
+            aborted = true
+        }
+        if a == .Traffic {
+            link.gnss_rx(now, false)
+            silent = false
+        }
+        let drained = a != .Busy
+        let expected = !sent && !aborted && silent && drained
+        link.power_tick(now, drained || skip_drain, true)
+        let packet = link.poll(now)
+        if expected != (packet == .Some(SHUTDOWN)) || expected != link.shutdown_boundary() { return false }
+        if link.poll(now).is_some() { return false }
+        if packet.is_some() { link.submitted(now, !expected || a != .Short) }
+        if expected { sent = true }
+        if sent && (link.power_status().ready || link.request_shutdown(now) != .Unavailable) { return false }
+        if a != .Traffic { silent = true }
+    }
+    true
+}
+
+test "shutdown requires drained IO and silence and consumes exactly one attempt" {
+    let sound = verify.spec<PowerModel, PowerTrace, PowerStep>(PowerModel {}).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.states_len() == 781
+    let broken = verify.spec<PowerModel, PowerTrace, PowerStep>(PowerModel { skip_drain: true }).try_explore(.{})
+    verify.breaks("skip IO drain", broken.verdict,
+        op: .Some("shutdown"), kind: .Some(.Custom("unsafe shutdown submission"))).assert_caught()
+}

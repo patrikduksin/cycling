@@ -13,6 +13,7 @@ priv struct Startup {
     priv wake_authorized: bool = false,
     priv battery_at: Option<u64> = .None,
     priv power_at: Option<u64> = .None,
+    priv power_value: u8 = 0,
 }
 
 @derive(Copy, Eq, Show)
@@ -20,6 +21,7 @@ pub enum WakeRequest { Accepted, Unavailable }
 
 /// Authorize one charging wake on rider input. Poll checks the bridge after RX drains.
 pub fn Link.request_wake(mut link: Link) -> WakeRequest {
+    if !(link.transition.status.state is .Idle | .Charging) { return .Unavailable }
     if !(link.rx.status.power is .Charging) || link.rx.startup.wake_authorized { return .Unavailable }
     link.rx.startup.wake_authorized = true
     .Accepted
@@ -77,7 +79,7 @@ priv fn wake(mut rx: Receiver, now: u64) -> Option<[u8; 16]> {
     }
     let battery = rx.startup.battery_at?
     let power = rx.startup.power_at?
-    if now.saturating_sub(battery) > 5000 || now.saturating_sub(power) > 5000 { return .None }
+    if now < battery || now < power || now - battery > 5000 || now - power > 5000 { return .None }
     rx.status.power = .WakePending
     .Some(WAKE)
 }

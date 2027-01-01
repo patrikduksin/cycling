@@ -14,6 +14,7 @@ priv struct Scan {
     priv phase: ScanPhase = .Idle,
     priv since: u64 = 0,
     priv reports: u32 = 0,
+    priv stop_replies: u8 = 0,
     priv pairing: bool = false,
     priv peak: i32 = -128,
     priv heart: bool = false,
@@ -44,10 +45,15 @@ priv fn scan_loss(mut scan: Scan) {
 
 priv fn discovery(mut rx: Receiver, p: [u8], now: u64) {
     if p[7] == 0 {
+        // Explicit stop leaves the original scan timer armed.
+        if rx.scan.stop_replies == 2 {
+            rx.scan.stop_replies = 1
+            return
+        }
         if rx.scan.phase is .Draining && now.saturating_sub(rx.scan.since) >= TIMER_MS {
             rx.scan.phase = .Done
             if rx.search.phase == .Searching { rx.search.phase = .Ready }
-            else if !rx.scan.pairing && rx.automatic { choose(mut rx, now) }
+            else if rx.scan.stop_replies == 0 && !rx.scan.pairing && rx.automatic { choose(mut rx, now) }
         }
         return
     }
@@ -57,7 +63,7 @@ priv fn discovery(mut rx: Receiver, p: [u8], now: u64) {
     let peer = Peer { device_type: p[2], number: std.bytes.load_u16_le(p, 3), transmission: p[5] }
     if rx.search.phase == .Searching {
         offer(mut rx.search, peer)
-    } else if !rx.scan.pairing && rx.automatic && slot_of(rx.saved, peer) is .Some(i) {
+    } else if rx.scan.stop_replies == 0 && !rx.scan.pairing && rx.automatic && slot_of(rx.saved, peer) is .Some(i) {
         rx.scan.heard[i] = rssi.to_i16()
     }
     note(mut rx.scan, p[2], rssi)
@@ -89,6 +95,7 @@ priv fn scan_name(phase: ScanPhase) -> str {
 }
 
 pub fn Link.ant_command(mut link: Link, text: str, now_ms: u64) -> vana.console.Reply {
+    if !link.transition.status.ready { return .{ status: "UNAVAILABLE", data: "ready=false" } }
     expire(mut link.rx, now_ms)
     if text == "ANT SCAN" {
         let state = link.status()

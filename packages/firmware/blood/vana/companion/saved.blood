@@ -101,6 +101,7 @@ pub fn Link.active_sensor_battery(link: Link, kind: u8) -> Option<vana.sensors.B
 }
 
 pub fn Link.prefer(mut link: Link, peer: Peer, now: u64) -> bool {
+    if !link.transition.status.ready { return false }
     let .Some(slot) = slot_of(link.rx.saved, peer) else { return false }
     promote(mut link.rx.saved, slot, peer)
     link.cancel_pairing()
@@ -109,6 +110,7 @@ pub fn Link.prefer(mut link: Link, peer: Peer, now: u64) -> bool {
 }
 
 pub fn Link.forget(mut link: Link, peer: Peer, now: u64) -> bool {
+    if !link.transition.status.ready { return false }
     let .Some(slot) = slot_of(link.rx.saved, peer) else { return false }
     let assert .Some(rank) = link.rx.saved.rank(slot)
     let selected_before = index_of(peer.device_type) is .Some(i) && target_peer(link.rx, i) == .Some(peer)
@@ -127,7 +129,7 @@ priv fn index_of(kind: u8) -> Option<u64> {
 }
 
 priv fn radio_ready(state: Status) -> bool {
-    state.gnss is .Sent && (state.power is .Ready || state.power is .AlreadyRunning || state.power is .RunningDegraded)
+    state.gnss is .Sent && service_ready(state.power)
 }
 
 pub fn Link.owns(link: Link, kind: u8) -> bool {

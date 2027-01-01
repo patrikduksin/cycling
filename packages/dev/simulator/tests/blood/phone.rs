@@ -27,7 +27,7 @@ fn request(wire: &mut Vec<u8>, method: Method, path: &str, body: &[u8], chunk: u
     }
 }
 
-fn reply(wire: &mut &[u8]) -> (u16, Value) {
+fn read_http(wire: &mut &[u8]) -> Vec<u8> {
     let mut http = Vec::new();
     loop {
         let mut prefix = [0; 2];
@@ -39,10 +39,102 @@ fn reply(wire: &mut &[u8]) -> (u16, Value) {
         assert!(size <= 254);
         http.extend_from_slice(wire.split_off(..size).unwrap());
     }
+    http
+}
+
+fn reply(wire: &mut &[u8]) -> (u16, Value) {
+    let http = read_http(wire);
     let text = std::str::from_utf8(&http).unwrap();
     let (head, body) = text.split_once("\r\n\r\n").unwrap();
     let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
     (status, json(body))
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
+fn rider_calories_in_laps_and_session() {
+    use crate::{Kind, LapStart, SLOT_SIZE, models, rides};
+    use vana_domain::ride::{fit, log::Slot, rider::Rider};
+
+    struct File(Vec<u8>);
+    impl firmware_services::fit::Sink for File {
+        fn put(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
+        }
+    }
+
+    let mut get = Vec::new();
+    request(&mut get, Method::Get, "/api/activities/i0-1.fit", b"", 17);
+    for (sex, code, power) in [("F", 2, ""), ("M", 1, "10000 POWER 0\n12000 POWER 400\n")] {
+        let dir = env::temp_dir().join(format!("blood-fit-{sex}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let trace = dir.join("ride.trace");
+        let slots = dir.join("slots");
+        let file = dir.join("ride.fit");
+        let events = format!(
+            "0 AUTO OFF\n0 UTC 1700000000000\n0 ACT\n0 HR 145\n2000 HR 150\n4000 HR 152\n\
+             6000 HR 154\n8000 HR 151\n9000 BACK\n10000 HR 145\n{power}12000 HR 160\n\
+             13500 ACT\n17000 ACT\n17000 HR 165\n19000 HR 150\n21000 HR 147\n23000 HR 145\n\
+             24500 ACT\n24700 MOVE\n24900 ACT\n25000 PROFILE WEIGHT 72\n25000 PROFILE AGE 41\n\
+             25000 PROFILE SEX {sex}\n"
+        );
+        fs::write(&trace, events).unwrap();
+        let mut sim = Command::new(blood_sim())
+            .arg(trace)
+            .arg("--save")
+            .arg(&slots)
+            .arg("--fit")
+            .arg(&file)
+            .arg("--phone")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        sim.stdin.take().unwrap().write_all(&get).unwrap();
+        let output = sim.wait_with_output().unwrap();
+        let journal = fs::read(slots);
+        let bytes = fs::read(file);
+        fs::remove_dir_all(dir).unwrap();
+        assert!(output.status.success());
+        let journal = journal.unwrap();
+        let ride = rides::read(&journal).pop().unwrap();
+        assert!(ride.kinds().contains(&Kind::Resume));
+        assert!(ride.samples().any(|s| s.lap == Some(LapStart::Manual)));
+        assert!(
+            ride.samples()
+                .any(|s| s.heart_bpm.is_some() && s.power_watts.is_none())
+        );
+        if power.is_empty() {
+            assert!(ride.samples().all(|s| s.power_watts.is_none()));
+        } else {
+            assert!(ride.samples().any(|s| s.power_watts == Some(0)));
+            assert!(ride.samples().any(|s| s.power_watts == Some(400)));
+        }
+        let mut expected = File(Vec::new());
+        let product = &models::C606.product;
+        fit::write_all(
+            journal.as_chunks::<SLOT_SIZE>().0.iter().map(|b| Slot(*b)),
+            ride.id,
+            Rider::decode([72, 41, code]).unwrap(),
+            product,
+            None,
+            &mut expected,
+        )
+        .unwrap();
+        assert!(expected.0 != ride.fit(product, None).unwrap());
+        let http = read_http(&mut output.stdout.as_slice());
+        assert!(http.starts_with(b"HTTP/1.1 200 "));
+        let start = http.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        for (path, actual) in [
+            ("--fit", bytes.unwrap().as_slice()),
+            ("phone", &http[start..]),
+        ] {
+            assert_eq!(actual.len(), expected.0.len());
+            for (i, (&a, &b)) in actual.iter().zip(&expected.0).enumerate() {
+                assert_eq!(a, b, "{path} byte {i}, rider {sex}");
+            }
+        }
+    }
 }
 
 #[test]

@@ -1,7 +1,7 @@
 namespace vana.app
 
 pub fn App.phone_snapshot(app: App, used: u32, capacity: u32) -> vana.phone.Snapshot {
-    .{ battery: app.battery(), profile: app.training.profile(), used, capacity }
+    .{ battery: app.battery(), profile: app.training.profile(), rider: app.rider, used, capacity }
 }
 
 pub fn App.sync_phone_time(mut app: App, mut session: vana.phone.Session) {

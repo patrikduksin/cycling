@@ -90,7 +90,7 @@ test "phone time accepts POST and a card journal refuses both ways to delete rid
     }
 }
 
-test "denied requests and FIT failures before the first write send only their status" {
+test "FIT refusals explain the reason without exposing a receipt" {
     provide { Journal, Link(100) } {
         let session = Session.latest(.Internal, 15, 7)?
         let wire = Wire.new()
@@ -98,13 +98,26 @@ test "denied requests and FIT failures before the first write send only their st
             assert feed(mut wire, mut session, framed("$line$HEADERS"), .Denied)
         }
         assert feed(mut wire, mut session, framed("GET $PATH$HEADERS"))
+        assert feed(mut wire, mut session, framed("GET $PATH?start=1$HEADERS"))
         let replies = Received.replies()
-        assert replies.len() == 5 && session.unsaved()
+        assert replies.len() == 6 && session.unsaved()
         for i in 0..3 {
             assert replies[i].to_str()? == "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"
         }
-        assert replies[3].to_str()?.starts_with("HTTP/1.1 422 ")
-        assert !replies[3].to_str()?.contains("X-Receipt")
+        for i in 3..5 {
+            assert replies[i].to_str()?.starts_with("HTTP/1.1 422 ")
+            assert !replies[i].to_str()?.contains("X-Receipt")
+        }
+        assert replies[3].to_str()?.ends_with(r#"{"error":"no_clock","detail":"this ride has no time; add ?start=<unix seconds>"}"#)
+        assert replies[4].to_str()?.ends_with(r#"{"error":"bad_clock"}"#)
+    }
+    provide { EmptySavedJournal, Link(100) } {
+        let session = Session.latest(.Internal, 2, 7)?
+        let wire = Wire.new()
+        assert feed(mut wire, mut session, framed("GET /api/activities/i0-4.fit$HEADERS"))
+        let reply = Received.replies()[0].to_str()?
+        assert reply.starts_with("HTTP/1.1 422 ") && reply.ends_with(r#"{"error":"empty"}"#)
+        assert session.unsaved() && !reply.contains("X-Receipt")
     }
 }
 

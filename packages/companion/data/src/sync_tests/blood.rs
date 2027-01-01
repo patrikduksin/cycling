@@ -185,7 +185,7 @@ fn sync_recent(peer: Peer) {
     for name in ["ride2-b3-2", "ride1-b0-1"] {
         assert_eq!(
             manifest.rides[name],
-            RideEntry::Refused { why: "422".into() }
+            RideEntry::Refused { why: "no_clock".into() }
         );
         assert!(!phone
             .files
@@ -223,7 +223,8 @@ fn sync_export(peer: Peer, export: &Path) {
         assert_eq!(item.id, format!("b{slot}-{id}"));
         assert_eq!(u64::from(item.ride), id);
         let name = ride_name(item);
-        if expected["dated"].as_bool().unwrap() {
+        let dated = expected["dated"].as_bool();
+        if dated == Some(true) {
             assert!(item.start.is_some());
             assert_eq!(kept(&manifest, &name), (None, false));
             let fit = std::fs::read(export.join(format!("ride-{id}.fit"))).unwrap();
@@ -234,10 +235,19 @@ fn sync_export(peer: Peer, export: &Path) {
             statuses.push(200);
             bytes += fit.len();
         } else {
-            assert!(item.start.is_none());
+            let why = match expected["fit_error"].as_str() {
+                Some("no samples") => "empty",
+                Some(error) if error.starts_with("start time outside FIT dates") => "bad_clock",
+                Some(error) if error.starts_with("no UTC in ride") => "no_clock",
+                None if dated == Some(false) => "no_clock",
+                other => panic!("unexpected FIT result for ride {id}: {other:?}"),
+            };
+            if why != "bad_clock" {
+                assert!(item.start.is_none());
+            }
             assert_eq!(
                 manifest.rides[&name],
-                RideEntry::Refused { why: "422".into() }
+                RideEntry::Refused { why: why.into() }
             );
             assert!(!phone.files.contains_key(&ride_file(&name)));
             statuses.push(422);

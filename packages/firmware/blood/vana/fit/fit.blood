@@ -32,6 +32,7 @@ priv enum Phase { Sizing(Option<u64>), Writing(Summary), Closed }
 
 priv struct Writer {
     priv phase: Phase,
+    priv rider: vana.ride.Rider,
     priv bytes: [u8; 84] = [0; 84],
     priv used: u64 = 0,
     priv size: u64 = 0,
@@ -182,16 +183,16 @@ priv fn Writer.position(mut w: Writer, point: Option<(i32, i32)>) {
     }
 }
 
-priv fn Writer.metrics(mut w: Writer, t: Totals, cm: u32, climb: Climb, before: Climb) {
+priv fn Writer.metrics(mut w: Writer, m: vana.ride.MetricsSnapshot, kcal: Option<u32>, cm: u32, climb: Climb, before: Climb) {
     w.word(cm)
-    w.short(if t.power_ms > 0 { short_value((t.energy_mj + 500000) / 1000000) } else { 0xffff })
-    w.short(if t.moving_ms > 0 { short_value(t.distance_mm.saturating_mul(1000) / t.moving_ms) } else { 0xffff })
-    w.short(if t.max_speed is .Some(v) { short_value(v.to_u64()) } else { 0xffff })
-    w.byte(if t.heart.count > 0 { byte_value(average(t.heart)) } else { 255 })
-    w.byte(if t.heart.count > 0 { byte_value(t.max_heart.to_u64()) } else { 255 })
-    w.byte(if t.cadence.count > 0 { byte_value((average(t.cadence) + 5) / 10) } else { 255 })
-    w.short(if t.power_ms > 0 { ((t.energy_mj + t.power_ms / 2) / t.power_ms).to_u16() } else { 0xffff })
-    w.short(t.max_power ?? 0xffff)
+    w.short(if kcal is .Some(v) { short_value(v.to_u64()) } else { 0xffff })
+    w.short(if m.avg_speed_mm_s is .Some(v) { short_value(v.to_u64()) } else { 0xffff })
+    w.short(if m.max_speed_mm_s is .Some(v) { short_value(v.to_u64()) } else { 0xffff })
+    w.byte(if m.avg_heart_bpm is .Some(v) { byte_value(v.to_u64()) } else { 255 })
+    w.byte(if m.max_heart_bpm is .Some(v) { byte_value(v.to_u64()) } else { 255 })
+    w.byte(if m.avg_cadence_rpm is .Some(v) { byte_value(v.to_u64()) } else { 255 })
+    w.short(m.avg_power ?? 0xffff)
+    w.short(m.max_power ?? 0xffff)
     w.short(if climb.anchor.is_some() { metres(climb.up) - metres(before.up) } else { 0xffff })
     w.short(if climb.anchor.is_some() { metres(climb.down) - metres(before.down) } else { 0xffff })
 }
@@ -201,7 +202,6 @@ priv struct Ride {
     priv total: Totals = .{},
     priv lap: Totals = .{},
     priv elevation: Climb = .{},
-    priv load: Load = .{},
     priv previous_climb: Climb = .{},
     priv previous_cm: u32 = 0,
     priv lap_start: Option<u32> = .None,
@@ -215,8 +215,8 @@ priv struct Ride {
 }
 
 priv fn Ride.distance(r: Ride, from: u32) -> u32 {
-    if r.total.max_speed.is_none() { return 0xffffffff }
-    word_value(r.total.distance_mm / 10) - from
+    let .Some(mm) = r.total.distance_mm else { return 0xffffffff }
+    word_value(mm / 10) - from
 }
 
 priv fn Ride.account(mut r: Ride, ms: u64, s: vana.record.Sample) {
@@ -224,7 +224,6 @@ priv fn Ride.account(mut r: Ride, ms: u64, s: vana.record.Sample) {
     r.previous = ms
     add_reading(mut r.total, elapsed, s)
     add_reading(mut r.lap, elapsed, s)
-    if s.power_watts is .Some(watts) { add_power(mut r.load, watts) }
     if s.altitude is .Some(alt) { climb(mut r.elevation, alt) }
 }
 
@@ -279,16 +278,18 @@ priv fn Writer.summary(mut w: Writer, r: Ride, t: Totals, start: u32, ms: u64, r
     }
     w.word(word_value(std.num.max(ms, (r.clock.last - start).to_u64() * 1000)))
     w.word(word_value(ms))
+    let metrics = t.metrics.snapshot(t.distance_mm ?? 0, 0)
+    let kcal = t.metrics.kcal_for(w.rider)
     if reason is .Some(kind) {
-        w.metrics(t, r.distance(r.previous_cm), r.elevation, r.previous_climb)
+        w.metrics(metrics, kcal, r.distance(r.previous_cm), r.elevation, r.previous_climb)
         w.byte(kind)
         w.byte(2)
     } else {
-        w.metrics(t, r.distance(0), r.elevation, Climb {})
+        w.metrics(metrics, kcal, r.distance(0), r.elevation, Climb {})
         w.short(0)
         w.short(r.laps)
         w.byte(0)
-        w.short(normalized(r.load))
+        w.short(metrics.normalized_power ?? 0xffff)
     }
     w.flush()?
 }
@@ -302,7 +303,7 @@ priv fn Ride.close_lap(mut r: Ride, mut w: Writer, kind: u8, ms: u64) needs { Si
     r.lap_start = .Some(r.clock.last)
     r.lap_ms += ms
     r.previous_climb = r.elevation
-    r.previous_cm = word_value(r.total.distance_mm / 10)
+    r.previous_cm = word_value((r.total.distance_mm ?? 0) / 10)
 }
 
 priv fn Ride.sample(mut r: Ride, mut w: Writer, s: vana.record.Sample) needs { Sink } fails { Error } {
@@ -412,7 +413,7 @@ priv fn advance_cursor(mut c: Cursor, ride_id: u32, count: u32, product: Product
             c.index = 0
             c.scanner = vana.record.Scanner.new()
             c.ride = Ride { clock: .{ offset } }
-            c.writer = Writer { phase: .Writing(result) }
+            c.writer = Writer { phase: .Writing(result), rider: c.writer.rider }
             c.writer.begin(result.size - 16, timestamp(offset).to_u32(), ride_id, product)?
             .None
         },
@@ -429,9 +430,10 @@ priv fn advance_cursor(mut c: Cursor, ride_id: u32, count: u32, product: Product
 /// Export the requested ride from a stable, replayable sequence of decoded
 /// entries. Size and date it before writing. Discard partial output on error.
 /// The sink consumes each borrowed message (at most 84 bytes) before returning.
-pub fn write(ride_id: u32, count: u32, product: Product, start_utc_ms: Option<u64>) -> Summary
+pub fn write(ride_id: u32, count: u32, product: Product, start_utc_ms: Option<u64>,
+             rider: vana.ride.Rider = vana.ride.Rider.new()) -> Summary
     needs { Source, Sink } fails { Error } {
-    let cursor = Cursor { writer: .{ phase: .Sizing(start_utc_ms) } }
+    let cursor = Cursor { writer: .{ phase: .Sizing(start_utc_ms), rider } }
     loop {
         if advance_cursor(mut cursor, ride_id, count, product, std.u32.MAX)? is .Some(result) { return result }
     }

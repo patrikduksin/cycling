@@ -108,9 +108,10 @@ priv layer Window(activity: Activity): Source needs { Source } {
     fn read(index: u32) -> vana.record.Entry fails { Error } { activity.read(index)? }
 }
 
-pub fn Activity.encode(a: Activity, product: Product, start: Option<u64>) -> Summary
+pub fn Activity.encode(a: Activity, product: Product, start: Option<u64>,
+                       rider: vana.ride.Rider = vana.ride.Rider.new()) -> Summary
     needs { Source, Sink } fails { Error } {
-    provide { Window(a) } { write(a.ride, a.count, product, start)? }
+    provide { Window(a) } { write(a.ride, a.count, product, start, rider)? }
 }
 
 pub struct Encoder {
@@ -120,8 +121,8 @@ pub struct Encoder {
 
 /// Keep the same source, product and sink across steps. Drop the encoder and
 /// discard partial output to cancel.
-pub fn Activity.encoder(a: Activity, start: Option<u64>) -> Encoder {
-    .{ activity: a, cursor: .{ writer: .{ phase: .Sizing(start) } } }
+pub fn Activity.encoder(a: Activity, start: Option<u64>, rider: vana.ride.Rider = vana.ride.Rider.new()) -> Encoder {
+    .{ activity: a, cursor: .{ writer: .{ phase: .Sizing(start), rider } } }
 }
 
 /// Read at most budget slots, including torn slots, in either pass. Zero does

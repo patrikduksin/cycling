@@ -125,13 +125,25 @@ priv struct Lookup {
     start: Option<u64>,
 }
 
-priv enum Plan { Status(u16), Find(Lookup), File(Download) }
+@derive(Copy)
+priv struct FitRequest {
+    activity: vana.fit.Activity,
+    start: Option<u64>,
+    receipt: Option<u32>,
+}
+
+priv fn begin_download(file: FitRequest, rider: vana.ride.Rider) -> Download {
+    .{ encoder: file.activity.encoder(file.start, rider), receipt: file.receipt }
+}
+
+@derive(Copy)
+priv enum Plan { Status(u16), Find(Lookup), File(FitRequest) }
 
 priv fn find_ride(q: Lookup) -> Plan needs { vana.fit.Source } {
     let r = previous_ride(q.recent) ?? return .Status(503)
     let activity = r.activity
     if activity.first_slot() == q.first && activity.ride_id() == q.ride {
-        return .File(.{ encoder: activity.encoder(q.start), receipt: .None })
+        return .File(.{ activity, start: q.start, receipt: .None })
     }
     if activity.first_slot() <= q.first || !has_previous(r) { return .Status(404) }
     .Find(.{ recent: r, first: q.first, ride: q.ride, start: q.start })
@@ -145,24 +157,26 @@ priv fn download(mut s: Session, start: Option<u64>) -> Plan {
         receipt = .Some(((s.seed.to_u64() + s.attempts) & 0xffffffff).to_u32())
         s.attempts += 1
     }
-    .File(.{ encoder: activity.encoder(start), receipt })
+    .File(.{ activity, start, receipt })
 }
 
-priv fn step_download(mut file: Download, mut s: Session, product: vana.fit.Product, budget: u32) -> Option<u16>
+priv fn step_download(mut file: Download, mut s: Session, product: vana.fit.Product, budget: u32) -> Option<(u16, str)>
     needs { vana.fit.Source, vana.fit.Sink, Transfer } {
     if !file.started {
-        if !Transfer.prepare(file.receipt) { return .Some(503) }
+        if !Transfer.prepare(file.receipt) { return .Some((503, "")) }
         file.started = true
     }
     let result = file.encoder.step(product, budget) catch {
-        vana.fit.Error.NoClock | vana.fit.Error.BadClock | vana.fit.Error.Empty => return .Some(422),
+        vana.fit.Error.NoClock => return .Some((422, r#"{"error":"no_clock","detail":"this ride has no time; add ?start=<unix seconds>"}"#)),
+        vana.fit.Error.BadClock => return .Some((422, r#"{"error":"bad_clock"}"#)),
+        vana.fit.Error.Empty => return .Some((422, r#"{"error":"empty"}"#)),
         vana.fit.Error.Read | vana.fit.Error.Write | vana.fit.Error.BadEntry | vana.fit.Error.Torn
-            | vana.fit.Error.Changed | vana.fit.Error.TooLarge => return .Some(503),
+            | vana.fit.Error.Changed | vana.fit.Error.TooLarge => return .Some((503, "")),
     }
     let .Some(written) = result else { return .None }
-    if !Transfer.finish() { return .Some(503) }
+    if !Transfer.finish() { return .Some((503, "")) }
     if file.receipt is .Some(number) { s.delivery = .Sent(number, written.crc) }
-    .Some(200)
+    .Some((200, ""))
 }
 
 priv fn field(query: str, key: str) -> str {
@@ -229,15 +243,16 @@ priv fn plan(mut s: Session, access: Access, method: Method, path: str, query: s
 /// Pass the path and raw query separately. On failure after a write, discard
 /// the partial response and close the stream instead of sending another head.
 pub fn Session.request(mut s: Session, access: Access, method: Method, path: str, query: str,
-                       product: vana.fit.Product) -> u16 needs { vana.fit.Source, vana.fit.Sink, Transfer } {
+                       product: vana.fit.Product, rider: vana.ride.Rider = vana.ride.Rider.new()) -> u16
+    needs { vana.fit.Source, vana.fit.Sink, Transfer } {
     loop (job: Plan = plan(mut s, access, method, path, query)) {
-        match move job {
+        match job {
             .Find(q) => continue(find_ride(q)),
             .Status(code) => return code,
             .File(file) => {
-                let cursor = file
+                let cursor = begin_download(file, rider)
                 loop {
-                    if step_download(mut cursor, mut s, product, std.u32.MAX) is .Some(status) { return status }
+                    if step_download(mut cursor, mut s, product, std.u32.MAX) is .Some((status, _)) { return status }
                 }
             },
         }

@@ -31,7 +31,7 @@ priv fn deliver(opts: Options, mut app: vana.app.App, mut m: Machine, now: u64,
     let session = choice.open(count, 1, recording(app))?
     if opts.fit is .Some(path) {
         let .Some(activity) = session.activity() else { fail vana.fit.Error.Empty }
-        std.sys.Fs.write(path, export(activity)?)?
+        std.sys.Fs.write(path, export(activity, app.rider())?)?
     }
     if opts.phone {
         phone(mut app, session, count, capacity, mut m, now) catch {
@@ -44,10 +44,10 @@ priv fn deliver(opts: Options, mut app: vana.app.App, mut m: Machine, now: u64,
     }
 }
 
-priv fn export(activity: vana.fit.Activity) -> Vec<u8> needs { vana.fit.Source } fails { vana.fit.Error } {
+priv fn export(activity: vana.fit.Activity, rider: vana.ride.Rider) -> Vec<u8> needs { vana.fit.Source } fails { vana.fit.Error } {
     provide { File } {
         let product = vana.fit.Product { name: "VANA C606", fit_id: 606 }
-        let _ = activity.encode(product, .None)?
+        let _ = activity.encode(product, .None, rider)?
         Output.bytes()
     }
 }

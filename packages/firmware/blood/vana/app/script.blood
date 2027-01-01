@@ -49,16 +49,11 @@ pub fn event(text: str) -> Option<Event> {
         return .Some(.Sensor(.Pressure(.Some(pressure))))
     }
     if parts.before == "IDLE" {
-        let pair = std.text.split_once(parts.after, " ") catch { std.NotFound { .. } => return .None }
-        let seconds = std.num.parse_u64(pair.before) catch {
-            std.Malformed { .. } | std.Overflow { .. } => return .None
-        }
-        let level = std.num.parse_u64(pair.after) catch {
-            std.Malformed { .. } | std.Overflow { .. } => return .None
-        }
-        if seconds > MAX_DIM_SECS.to_u64() || level > MAX_BRIGHTNESS.to_u64() { return .None }
-        if !valid_idle(seconds.to_u16(), level.to_u8()) { return .None }
-        return .Some(.Idle { seconds: seconds.to_u16(), level: level.to_u8() })
+        let pair = std.text.split_once(parts.after, " ") ?? return .None
+        let seconds = std.num.parse_u16(pair.before) ?? return .None
+        let level = std.num.parse_u8(pair.after) ?? return .None
+        if !valid_idle(seconds, level) { return .None }
+        return .Some(.Idle { seconds, level })
     }
     if parts.before == "DOWN" {
         let pair = std.text.split_once(parts.after, " ") catch { std.NotFound { .. } => return .None }

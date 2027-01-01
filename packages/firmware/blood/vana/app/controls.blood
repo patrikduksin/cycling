@@ -6,7 +6,7 @@ pub const DEFAULT_DIM_BRIGHTNESS: u8 = 10
 pub const MIN_BRIGHTNESS: u8 = 5
 pub const MAX_BRIGHTNESS: u8 = 100
 pub const MAX_DIM_SECS: u16 = 3600
-priv const DEFAULT_DIM_MS: u64 = 30_000
+priv const DEFAULT_DIM_MS: u64 = DEFAULT_DIM_SECS.to_u64() * 1000
 
 pub fn valid_brightness(level: u8) -> bool {
     level >= MIN_BRIGHTNESS && level <= MAX_BRIGHTNESS
@@ -51,20 +51,17 @@ pub fn App.configure(mut app: App, settings: vana.preferences.Settings) {
 pub fn App.sheet_open(app: App) -> bool { app.controls.sheet }
 
 pub fn App.take_sensor_request(mut app: App) -> bool {
-    let requested = app.controls.sensor_request
-    app.controls.sensor_request = false
-    requested
+    std.mem.replace(mut app.controls.sensor_request, false)
 }
 
-priv fn sheet_button(mut app: App, now: u64, action: vana.ride.Action) -> Gesture {
+priv fn sheet_button(mut app: App, now: u64, action: vana.ride.Action) {
     let control: vana.ui.SheetControl = match action {
-        .Tick => return .Button(.Tick),
+        .Tick => return,
         .Back => .Close,
         .Act => .Brighter,
         .Move => .Dimmer,
     }
     sheet_act(mut app, now, control)
-    .Button(.Tick)
 }
 
 priv fn sheet_act(mut app: App, now: u64, control: vana.ui.SheetControl) {

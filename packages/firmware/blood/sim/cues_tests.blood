@@ -128,6 +128,15 @@ priv const PAST: str = "0000.108,N,00000.020,E"
 priv const FINISH: str = "0000.216,N,00000.162,E"
 priv const OFF_ROUTE: str = "0000.054,N,00000.036,W"
 
+priv fn muted_course_start() -> Rider needs { vana.app.Storage } fails { vana.app.MediaError } {
+    let r = Rider { cues: vana.app.Cues.new(false) }
+    let _ = r.pass(0, .Course(true))?
+    r.fix(0, DOGLEG)
+    assert r.pass(0, .Button(.Act))?.is_none()
+    r.cues.set_enabled(true)
+    r
+}
+
 test "start wins over joining, a lap interrupts the join and the approaching turn still sounds" {
     provide { vana.app.Ram(32), vana.app.Storage.Ram } {
         let r = Rider {}
@@ -173,11 +182,7 @@ test "a turn passed before its first note clears even if the player guard still 
 
 test "off course sounds once, reminds once after 15 seconds and chimes on rejoin" {
     provide { vana.app.Ram(64), vana.app.Storage.Ram } {
-        let r = Rider { cues: vana.app.Cues.new(false) }
-        let _ = r.pass(0, .Course(true))?
-        r.fix(0, DOGLEG)
-        assert r.pass(0, .Button(.Act))?.is_none()
-        r.cues.set_enabled(true)
+        let r = muted_course_start()?
         for t in 1..=37 {
             let at = t * 1000
             r.fix(at, OFF_ROUTE)
@@ -224,11 +229,7 @@ test "the ride time-left alert sounds once even when the percentage stays above 
 
 test "directions expire while the companion is busy and do not replay after unmuting" {
     provide { vana.app.Ram(32), vana.app.Storage.Ram } {
-        let r = Rider { cues: vana.app.Cues.new(false) }
-        let _ = r.pass(0, .Course(true))?
-        r.fix(0, DOGLEG)
-        let _ = r.pass(0, .Button(.Act))?
-        r.cues.set_enabled(true)
+        let r = muted_course_start()?
         assert r.pass(500)?.is_none()
         r.fix(1000, CORNER)
         let _ = r.app.pass(1000, .Tick)?
@@ -243,11 +244,7 @@ test "directions expire while the companion is busy and do not replay after unmu
 
 test "pausing at the finish plays the pause then the complete arrival chime" {
     provide { vana.app.Ram(32), vana.app.Storage.Ram } {
-        let r = Rider { cues: vana.app.Cues.new(false) }
-        let _ = r.pass(0, .Course(true))?
-        r.fix(0, DOGLEG)
-        let _ = r.pass(0, .Button(.Act))?
-        r.cues.set_enabled(true)
+        let r = muted_course_start()?
         r.fix(1000, FINISH)
         assert r.pass(1000, .Button(.Act))? == .Some(10)
         assert r.pass(1500)? == .Some(0)

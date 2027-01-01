@@ -186,21 +186,18 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
 
 priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
     match event {
+        .Button(_) if app.sleep_since.is_some() => wake(mut app, now),
         .Button(action) => {
-            if app.sleep_since.is_none() {
-                let pressed = press_button(mut app.controls, now, action)
-                if app.phone.view.is_some() {
-                    if pressed == .Act || pressed == .Back { phone_choice(mut app.phone, now, pressed == .Act) }
-                    return .Button(.Tick)
-                }
-                if app.menu.view.is_some() {
-                    sensor_button(mut app.menu, pressed)
-                    return .Button(.Tick)
-                }
-                if !app.sheet_open() { return .Button(pressed) }
-                return sheet_button(mut app, now, pressed)
+            let pressed = press_button(mut app.controls, now, action)
+            if app.phone.view.is_some() {
+                if pressed == .Act || pressed == .Back { phone_choice(mut app.phone, now, pressed == .Act) }
+            } else if app.menu.view.is_some() {
+                sensor_button(mut app.menu, pressed)
+            } else if app.sheet_open() {
+                sheet_button(mut app, now, pressed)
+            } else {
+                return .Button(pressed)
             }
-            wake(mut app, now)
         },
         .Contact(point) => {
             if app.sleep_since.is_some() && point is .Down { .. } {

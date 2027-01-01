@@ -3,6 +3,7 @@ namespace sim
 @derive(std.Json)
 priv struct SensorPanel {
     page: vana.ui.SensorPage,
+    zero: vana.ui.ZeroNote,
     focus: u8,
     count: u8,
     rows: Vec<vana.ui.SensorRow>,
@@ -14,7 +15,7 @@ priv fn sensor_panel(app: vana.app.App) -> Option<SensorPanel> {
     for row in view.rows {
         if row.number != 0 { rows.push(row) }
     }
-    .Some(.{ page: view.page, focus: view.focus, count: view.count, rows })
+    .Some(.{ page: view.page, zero: view.zero, focus: view.focus, count: view.count, rows })
 }
 
 @derive(std.Json)

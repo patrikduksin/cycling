@@ -4,6 +4,7 @@ priv struct SensorMenu {
     view: Option<vana.ui.SensorView> = .None,
     selected: Option<vana.companion.Peer> = .None,
     pending: Option<vana.ui.SensorHit> = .None,
+    opened: u64 = 0,
 }
 
 pub fn App.sensor_view(app: App) -> Option<vana.ui.SensorView> { app.menu.view }
@@ -12,6 +13,8 @@ priv fn sensor_button(mut menu: SensorMenu, action: vana.ride.Action) {
     let .Some(view) = menu.view else { return }
     menu.pending = match action {
         .Back => .Some(.Back),
+        .Move if view.page == .Detail => .Some(.Select(1)),
+        .Move if view.page == .Forget => .Some(.Select(0)),
         .Move => .Some(.Move),
         .Act if view.focus < vana.ui.sensor_choices(view) => .Some(.Select(view.focus)),
         _ => .None,
@@ -27,6 +30,18 @@ priv fn sensor_tap(mut menu: SensorMenu, x: u16, y: u16, end_x: u16, end_y: u16)
 priv fn sensor_kind(device_type: u8) -> vana.ui.SensorKind {
     match device_type {
         11 => .Power, 120 => .Heart, 121 => .Combined, 122 => .Cadence, 123 => .Speed, _ => .Other,
+    }
+}
+
+priv fn zero_note(link: vana.companion.Link) -> vana.ui.ZeroNote {
+    match link.calibration() {
+        .Idle => .Idle,
+        .Requested => .Requested,
+        .Waiting => .Waiting,
+        .Done(offset) => .Done(offset),
+        .Failed(.NotConnected) => .NoSignal,
+        .Failed(_) if link.zero_blocked() => .Restart,
+        .Failed(_) => .Failed,
     }
 }
 
@@ -99,7 +114,7 @@ priv fn select_sensor(mut view: vana.ui.SensorView, mut selected: Option<vana.co
         .Searching | .Ready => {
             if link.pair(index.to_u64(), now) { view = .{} }
         },
-        .Detail if index == 1 => view = .{ page: .Forget },
+        .Detail if index == 1 => view = .{ page: .Forget, focus: 1 },
         .Forget if index == 0 => view = .{ page: .Detail },
         .Detail | .Forget => {
             if selected is .Some(peer) {
@@ -121,11 +136,13 @@ pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64)
     let .Some(view) = app.menu.view else { return false }
     if app.standby() != .Awake {
         link.cancel_pairing()
+        link.cancel_zero()
         app.menu = .{}
         return true
     }
     match std.mem.replace(mut app.menu.pending, .None) {
         .Some(.Back) => {
+            link.cancel_zero()
             if view.page == .Saved {
                 app.menu = .{}
                 return true
@@ -143,7 +160,20 @@ pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64)
         },
         .Some(.Select(index)) => {
             let old = link.saved()
-            select_sensor(mut view, mut app.menu.selected, mut link, index, now)
+            let settling = now.saturating_sub(app.menu.opened) < 1000
+            let guard = (view.page == .Detail && index == 0) || (view.page == .Forget && index == 1)
+            if guard && settling { return false }
+            if view.page == .Detail && index == 0 && view.rows[0].kind == .Power && view.rows[0].active {
+                let phase = app.summary().phase
+                if phase != .Home && phase != .Done { view.zero = .Riding }
+                else if app.menu.selected == old.active(11) {
+                    let _ = link.zero_power(now)
+                    view.zero = zero_note(link)
+                }
+            } else {
+                link.cancel_zero()
+                select_sensor(mut view, mut app.menu.selected, mut link, index, now)
+            }
             app.reconcile(mut link)
             let current = link.saved()
             if old != current {
@@ -157,6 +187,8 @@ pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64)
         .None => {},
     }
     refresh_menu(mut view, app.menu.selected, link, now)
+    if view.zero != .Idle && view.zero != .Riding { view.zero = zero_note(link) }
+    if before.map({ move v => v.page }) != .Some(view.page) { app.menu.opened = now }
     app.menu.view = .Some(view)
     let changed = app.menu.view != before
     if changed && app.controls.touch.held() { app.controls.touch.cancelled = true }

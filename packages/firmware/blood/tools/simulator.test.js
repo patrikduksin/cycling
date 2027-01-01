@@ -361,6 +361,16 @@ test('pairing uses the tapped transmission, reconnects at boot and forgets only 
   expect(rows.every(r => r.phase === 'home')).toBe(true)
 })
 
+test('only the meter can confirm a zero and the rider cannot zero during recording', async () => {
+  const rows = await replay('zero')
+  expect(rows.map(r => r.sensors?.zero ?? null)).toEqual([
+    'Idle', 'Requested', 'Waiting', 'Waiting', { Done: { 0: -2 } }, 'Riding', null,
+  ])
+  expect(rows[4].labels.some(hit => hit.text === 'Zeroed, offset -2')).toBe(true)
+  expect(rows[5].labels.some(hit => hit.text === 'Not during a ride')).toBe(true)
+  expect(rows.at(-1)).toMatchObject({ phase: 'recording', power_w: 240 })
+})
+
 test('a saved lap interval closes once, then applies the manual debounce', async () => {
   const rows = await replay('laps')
   expect(rows.map(r => [r.distance_mm, r.laps])).toEqual([

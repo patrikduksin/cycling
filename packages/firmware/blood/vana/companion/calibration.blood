@@ -18,6 +18,8 @@ priv struct Zero {
 
 pub fn Link.calibration(link: Link) -> Calibration { link.rx.zero.phase }
 
+pub fn Link.zero_blocked(link: Link) -> bool { link.rx.zero.wire is .Uncertain }
+
 /// Admission requires fresh data from the preferred saved meter.
 pub fn Link.zero_power(mut link: Link, now: u64) -> bool {
     expire(mut link.rx, now)

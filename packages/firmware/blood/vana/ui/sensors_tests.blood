@@ -68,6 +68,16 @@ test "sensor numbers distinguish peers and survive forget confirmation" {
     assert sensor_hit(v, 120, 245) == .Some(.Select(1))
 }
 
+test "the selected meter shows the whole signed offset and no stale value on confirmation" {
+    let view = SensorView { page: .Detail, zero: .Done(std.i16.MIN) }
+    view.rows[0] = .{ kind: .Power, active: true, connected: true, number: 1234 }
+    let detail = sensor_labels(view)
+    assert has_text(detail, "Zero meter") && has_text(detail, "Zeroed, offset -32768")
+    assert_no_duplicate_hits(detail)
+    view.page = .Forget
+    assert !has_text(sensor_labels(view), "Zeroed, offset -32768")
+}
+
 @budget(max_heap_allocs: 0)
 priv fn paint_sensor_bands(v: SensorView, light: bool, mut pixels: [u16]) {
     provide { Text.Silent } {

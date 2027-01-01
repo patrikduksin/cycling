@@ -7,6 +7,9 @@ pub enum SensorPage { Saved, Searching, Ready, Failed, Detail, Forget }
 pub enum SensorKind { Heart, Power, Speed, Cadence, Combined, Other }
 
 @derive(Copy, Eq, std.Json)
+pub enum ZeroNote { Idle, Riding, NoSignal, Requested, Waiting, Done(i16), Failed, Restart }
+
+@derive(Copy, Eq, std.Json)
 pub struct SensorRow {
     pub kind: SensorKind = .Other,
     pub number: u16 = 0,
@@ -22,6 +25,7 @@ pub struct SensorView {
     pub page: SensorPage = .Saved,
     pub focus: u8 = 0,
     pub count: u8 = 0,
+    pub zero: ZeroNote = .Idle,
     pub rows: [SensorRow; 4] = [SensorRow {}; 4],
 }
 
@@ -70,6 +74,25 @@ priv fn sensor_number(row: SensorRow) -> FmtBuf {
     b
 }
 
+priv fn zero_label(note: ZeroNote) -> FmtBuf {
+    let b = fmt_empty()
+    match note {
+        .Idle => {},
+        .Riding => push_literal(mut b, "Not during a ride"),
+        .NoSignal => push_literal(mut b, "Not connected"),
+        .Requested => push_literal(mut b, "Waiting for radio"),
+        .Waiting => push_literal(mut b, "Zeroing"),
+        .Done(offset) => {
+            push_literal(mut b, "Zeroed, offset ")
+            if offset < 0 { push_byte(mut b, 45) }
+            push_u64(mut b, offset.to_i32().abs().to_u64())
+        },
+        .Failed => push_literal(mut b, "Keep cranks still"),
+        .Restart => push_literal(mut b, "Restart to zero"),
+    }
+    b
+}
+
 priv fn sensor_identity(row: SensorRow, nearby: bool, top: u32, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
     let kind = match row.kind {
         .Heart => "Heart rate"
@@ -107,6 +130,14 @@ pub fn paint_sensors(view: SensorView, light: bool, y: u32, mut pixels: [u16]) n
     let detail = view.page == .Detail || view.page == .Forget
     if detail {
         sensor_identity(view.rows[0], false, 69, theme, band, mut pixels)
+        if view.page == .Detail && view.zero != .Idle {
+            let ink = match view.zero {
+                .Done(_) => theme.good,
+                .Requested | .Waiting => theme.info,
+                _ => theme.warn,
+            }
+            draw_buf(band, mut pixels, .Label, 10, 124, 220, .Center, ink, zero_label(view.zero))
+        }
     } else if sensor_choices(view) > 4 {
         let pages = fmt_ratio(view.focus.to_u64() / 4 + 1, (sensor_choices(view).to_u64() + 3) / 4)
         draw_buf(band, mut pixels, .Label, 173, 16, 55, .Right, theme.sub, pages)
@@ -132,7 +163,9 @@ pub fn paint_sensors(view: SensorView, light: bool, y: u32, mut pixels: [u16]) n
         }
         if detail || index == view.count {
             let label = if !detail { "Add sensor" } else if index == 1 { "Forget" }
-                else if view.page == .Detail { "Use" } else { "Cancel" }
+                else if view.page == .Forget { "Cancel" }
+                else if view.rows[0].kind == .Power && view.rows[0].active { "Zero meter" }
+                else { "Use" }
             let ink = if detail && index == 1 { theme.bad } else { theme.text }
             draw_text_raw(band, mut pixels, .Label, 10, top + 14, 220, .Center, ink, label)
         } else {

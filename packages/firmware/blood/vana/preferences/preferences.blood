@@ -22,6 +22,7 @@ pub struct Settings {
     pub wheel_mm: u16 = 2136,
     pub wheel_set: bool = false,
     pub manual: bool = false,
+    pub rider: vana.ride.Rider = vana.ride.Rider.new(),
     pub saved: vana.companion.Saved = vana.companion.Saved.new(),
     pub ble: Option<vana.ble.Selection> = .None,
     pub wifi: Option<vana.wifi.Network> = .None,
@@ -82,9 +83,7 @@ priv fn current(app: [u8]) -> bool {
     let o = app[sensor_at(count)..app.len()]
     let mm = std.bytes.load_u16_le(o, 14)
     o[0] <= 3 && (o[1] <= 100 || o[1] == 255) && o[11] <= 1
-        && (mm == 0 || wheel_size(mm.to_u64())) && o[16] <= 1
-        && (o[17] == 0 || (o[17] >= 30 && o[17] <= 200))
-        && (o[18] == 0 || (o[18] >= 10 && o[18] <= 99)) && o[19] <= 2 && o[20] <= 1
+        && (mm == 0 || wheel_size(mm.to_u64())) && o[16] <= 1 && o[20] <= 1
 }
 
 priv fn decode(p: [u8]) -> Settings {
@@ -108,6 +107,7 @@ priv fn decode(p: [u8]) -> Settings {
     if !current(app) { return result }
     let o = app[app.len() - OPTIONS_LENGTH..app.len()]
     let .Some(zone) = vana.clock.Zone.decode(o[12], o[13]) else { return result }
+    let .Some(rider) = vana.ride.Rider.decode(o[17..20]) else { return result }
     result.status = .Current
     result.ftp_watts = std.bytes.load_u16_le(app, 1)
     result.lthr_bpm = std.bytes.load_u16_le(app, 3)
@@ -127,5 +127,6 @@ priv fn decode(p: [u8]) -> Settings {
     result.wheel_set = mm != 0
     if result.wheel_set { result.wheel_mm = mm }
     result.manual = o[16] == 1
+    result.rider = rider
     result
 }

@@ -42,6 +42,7 @@ pub struct Metrics {
     priv max_power: Option<u16> = .None,
     priv load: PowerLoad = .{},
     priv heart: Mean = .{},
+    priv heart_unpowered: Mean = .{},
     priv max_heart_bpm: Option<u16> = .None,
     priv cadence: Mean = .{},
     priv zones: ZoneTime = .{},
@@ -69,11 +70,27 @@ pub fn Metrics.advance(mut m: Metrics, elapsed_ms: u64, sample: vana.record.Samp
     }
     if sample.heart_bpm is .Some(bpm) {
         m.heart.add(bpm)
+        if sample.power_watts.is_none() { m.heart_unpowered.add(bpm) }
         m.max_heart_bpm = .Some(std.num.max(m.max_heart_bpm ?? 0, bpm))
         let i = profile.heart_zone(bpm).to_u64() - 1
         m.zones.heart_ms[i] = m.zones.heart_ms[i].saturating_add(elapsed_ms)
     }
     if sample.cadence_tenths is .Some(c) && c > 0 { m.cadence.add(c) }
+}
+
+priv fn Metrics.work_kj(m: Metrics) -> Option<u32> {
+    if m.load.power_ms == 0 { return .None }
+    .Some(std.num.min(m.energy_mj.saturating_add(500_000) / 1_000_000, std.u32.MAX.to_u64()).to_u32())
+}
+
+/// Count work as kcal and add one second per heart reading without power.
+@budget(max_heap_allocs: 0)
+pub fn Metrics.kcal_for(m: Metrics, rider: Rider) -> Option<u32> {
+    let power = m.work_kj()
+    let heart = m.heart_unpowered
+    if heart.count == 0 { return power }
+    let .Some(kcal) = heart_rate_kcal(rider, heart.sum, heart.count) else { return power }
+    .Some((power ?? 0).saturating_add(kcal))
 }
 
 /// Distance belongs to Ride. A profile edit changes intensity and stress
@@ -94,9 +111,7 @@ pub fn Metrics.snapshot(m: Metrics, distance_mm: u64, ftp_watts: u16) -> Metrics
         normalized_power: np,
         intensity_hundredths: if np is .Some(watts) { intensity(watts, ftp_watts) } else { .None },
         stress_score: if np is .Some(watts) { stress(watts, power_ms, ftp_watts) } else { .None },
-        work_kj: if power_ms > 0 {
-            .Some(std.num.min(m.energy_mj.saturating_add(500_000) / 1_000_000, std.u32.MAX.to_u64()).to_u32())
-        } else { .None },
+        work_kj: m.work_kj(),
         avg_heart_bpm: m.heart.value().map { move bpm => bpm.to_u16() },
         max_heart_bpm: m.max_heart_bpm,
         avg_cadence_rpm: m.cadence.value().map { move tenths => ((tenths + 5) / 10).to_u16() },

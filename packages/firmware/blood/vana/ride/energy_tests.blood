@@ -1,0 +1,87 @@
+namespace vana.ride
+
+@derive(Copy, Eq, Hash, Show)
+priv enum EnergyEvent { Gap, Heart, Coast, Effort, Instant, Reset }
+
+@derive(Copy, Eq, Hash)
+priv struct EnergyHistory {
+    priv events: [EnergyEvent; 3] = [.Gap; 3],
+    priv len: u64 = 0,
+}
+
+@derive(Copy)
+priv struct EnergyModel { priv drop_zeros: bool = false }
+
+impl verify.Named<EnergyEvent> for EnergyModel {
+    fn action_name(_model: Self, event: EnergyEvent) -> str { "$event" }
+}
+
+impl verify.Model<EnergyHistory, EnergyEvent> for EnergyModel {
+    fn init(_model: Self, mut out: Vec<EnergyHistory>) { out.push(.{}) }
+
+    fn actions(_model: Self, h: EnergyHistory, mut out: Vec<EnergyEvent>) {
+        if h.len == h.events.len() { return }
+        for event in [EnergyEvent.Gap, .Heart, .Coast, .Effort, .Instant, .Reset] { out.push(event) }
+    }
+
+    fn step(_model: Self, h: EnergyHistory, event: EnergyEvent) -> Option<EnergyHistory> {
+        let next = h
+        next.events[h.len] = event
+        next.len += 1
+        .Some(next)
+    }
+
+    fn check(model: Self, h: EnergyHistory, mut broken: Vec<verify.FailureId>) {
+        let assert .Some(rider) = Rider.decode([70u8, 30, 1])
+        let m = Metrics.new()
+        let work: Option<u32> = .None
+        let heart = 0u32
+        for i in 0..h.len {
+            let event = h.events[i]
+            if event == .Reset {
+                m.reset()
+                work = .None
+                heart = 0
+                continue
+            }
+            // Five readings at 140 bpm give 1.06 kcal, still one per group
+            // after rounding up to three groups. Five 2 s efforts give 2 kJ.
+            let power_watts: Option<u16> = match event {
+                .Effort | .Instant => .Some(200),
+                .Coast if !model.drop_zeros => .Some(0),
+                _ => .None,
+            }
+            let heart_bpm: Option<u16> = if event == .Gap { .None } else { .Some(140) }
+            for _ in 0..5 {
+                m.advance(if event == .Instant { 0 } else { 2000 }, .{ power_watts, heart_bpm }, .{})
+            }
+            if event == .Effort { work = .Some((work ?? 0) + 2) }
+            if event == .Coast { work = .Some(work ?? 0) }
+            if event == .Heart { heart += 1 }
+        }
+        let total: Option<u32> = if heart == 0 { work } else { .Some((work ?? 0) + heart) }
+        if m.kcal_for(rider) != total || m.kcal_for(Rider.new()) != work || m.snapshot(0, 215).work_kj != work {
+            broken.push(verify.FailureId.invariant("energy", .Custom("power coverage or heart count")))
+        }
+    }
+}
+
+test "power including coasting excludes heart readings only in the same interval" {
+    let graph = verify.spec<EnergyModel, EnergyHistory, EnergyEvent>(EnergyModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 259
+
+    let mutant = EnergyModel { drop_zeros: true }
+    let failure = verify.spec<EnergyModel, EnergyHistory, EnergyEvent>(mutant).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = failure.verdict
+    assert steps.len() == 1 && steps[0] == .Coast
+}
+
+test "zero heart rate counts as a reading and contributes to the same fit" {
+    let assert .Some(rider) = Rider.decode([70u8, 30, 1])
+    let m = Metrics.new()
+    for _ in 0..10 { m.advance(1000, .{ heart_bpm: .Some(0) }, .{}) }
+    assert m.kcal_for(rider) == .Some(0)
+    for _ in 0..10 { m.advance(1000, .{ heart_bpm: .Some(140) }, .{}) }
+    assert m.kcal_for(rider) == .Some(1)
+}

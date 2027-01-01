@@ -16,3 +16,40 @@ pub fn paint_standby(screen: Screen, y: u32, mut pixels: [u16]) needs { Text } {
     if fill > 0 { fill_rounded(band, mut pixels, 45, 196, 45 + (150 * fill + 99) / 100, 204, 4, ink) }
     draw_text_raw(band, mut pixels, .Label, 0, 264, WIDTH, .Center, theme.sub, "TAP TO WAKE")
 }
+
+@derive(Copy, Eq)
+pub enum PowerPrompt { Confirm, Warning(u8) }
+
+pub fn standby_at(x: u16, y: u16) -> Option<vana.ride.Action> {
+    if y < 250 || y >= 294 { return .None }
+    if x >= 10 && x < 114 { return .Some(.Back) }
+    if x >= 126 && x < 230 { return .Some(.Act) }
+    .None
+}
+
+pub fn paint_power_prompt(prompt: PowerPrompt, light: bool, y: u32, mut pixels: [u16]) needs { Text } {
+    let band = Band { y, rows: (pixels.len() / WIDTH.to_u64()).to_u32() }
+    let theme = theme_for(light)
+    fill_bg(band, mut pixels, theme.bg)
+    fill_disc(band, mut pixels, 480, 252, 92, theme.good)
+    fill_disc(band, mut pixels, 520, 220, 80, theme.bg)
+    match prompt {
+        .Confirm => {
+            draw_text_raw(band, mut pixels, .Heading, 0, 112, WIDTH, .Center, theme.text, "Standby?")
+            draw_text_raw(band, mut pixels, .Label, 0, 158, WIDTH, .Center, theme.sub, "Tap to wake")
+            fill_rounded(band, mut pixels, 10, 250, 114, 294, 14, theme.raised)
+            draw_text_raw(band, mut pixels, .Label, 10, 263, 104, .Center, theme.text, "Cancel")
+            draw_text_raw(band, mut pixels, .Tag, 10, 302, 104, .Center, theme.sub, "BACK")
+            fill_focused_card(band, mut pixels, 126, 250, 230, 294, 14, theme.good, theme)
+            draw_text_raw(band, mut pixels, .Label, 126, 263, 104, .Center, theme.on_tone, "Sleep")
+            draw_text_raw(band, mut pixels, .Tag, 126, 302, 104, .Center, theme.sub, "ACT")
+        },
+        .Warning(seconds) => {
+            draw_text_raw(band, mut pixels, .Heading, 0, 106, WIDTH, .Center, theme.text, "Standby in")
+            draw_text_raw(band, mut pixels, .Digits40, 0, 150, WIDTH, .Center, theme.text, "$seconds")
+            let unit = if seconds == 1 { "SECOND" } else { "SECONDS" }
+            draw_text_raw(band, mut pixels, .Tag, 0, 201, WIDTH, .Center, theme.sub, unit)
+            draw_text_raw(band, mut pixels, .Label, 0, 264, WIDTH, .Center, theme.good, "Tap to stay awake")
+        },
+    }
+}

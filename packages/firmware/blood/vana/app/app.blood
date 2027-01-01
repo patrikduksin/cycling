@@ -80,7 +80,7 @@ pub struct App {
     priv pause: PauseView = .First,
     priv choice: Option<vana.ui.Start> = .None,
     priv controls: Controls = Controls {},
-    priv sleep_since: Option<u64> = .None,
+    priv rest: Rest = .{},
     priv switches: vana.companion.Switches,
     priv hold: vana.companion.HoldReboot,
     priv wheel: vana.sensors.WheelSize = .{},
@@ -196,7 +196,7 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
 
 priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
     match event {
-        .Button(_) if app.sleep_since.is_some() => wake(mut app, now),
+        .Button(action) if app.rest.mode != .Awake => power_button(mut app, now, action),
         .Button(action) => {
             let pressed = press_button(mut app.controls, now, action)
             if app.phone.view.is_some() {
@@ -208,12 +208,19 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
             } else if app.summary().phase == .Home && app.page == .Detail && (pressed == .Act || pressed == .Back) {
                 app.page = .Main
                 app.controls.sensor_request = pressed == .Act
+            } else if pressed == .Back && at_home(app) && app.can_sleep() {
+                app.rest.mode = .Confirm(now)
             } else {
                 return .Button(pressed)
             }
         },
         .Contact(point) => {
-            if app.sleep_since.is_some() && point is .Down { .. } {
+            if app.rest.mode is .Confirm(_) {
+                let tap = move_contact(mut app.controls, now, point, .Home, .Standby)
+                if tap is .Some(.Button(action)) { power_button(mut app, now, action) }
+                return .Button(.Tick)
+            }
+            if app.rest.mode != .Awake && point is .Down { .. } {
                 app.controls.touch = Touch.new()
                 wake(mut app, now)
                 app.controls.waking = true
@@ -239,9 +246,9 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
         },
         .Wake | .Standby(.Wake) => wake(mut app, now),
         .Standby(.Sleep) => {
-            if app.sleep_since.is_none() && app.can_sleep() {
+            if app.standby() == .Awake && app.can_sleep() {
                 app.controls.sheet = false
-                app.sleep_since = .Some(now)
+                app.rest.mode = .Asleep(now)
             }
         },
         .Brightness(level) => if app.controls.set_brightness(now, level) {

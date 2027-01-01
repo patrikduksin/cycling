@@ -57,6 +57,7 @@ pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
 }
 
 priv enum Content {
+    Power(vana.ui.PowerPrompt),
     Ride, Stats(vana.ui.Stats), Climb, Ahead(vana.ui.Ahead), Map, Standby, Black, Phone(vana.ui.PhoneView),
     Course(vana.course.View), Workout(vana.workout.View), Sensors(vana.ui.SensorView),
 }
@@ -86,6 +87,10 @@ pub fn App.render(mut app: App, storage: vana.ui.Storage) needs { Display, vana.
         if app.phone.shown.is_none() { app.phone.shown = .Some(app.last_ms) }
         return
     }
+    if app.power_prompt() is .Some(prompt) {
+        paint(app, app.screen(storage), .Power(prompt))?
+        return
+    }
     let content: Content = match app.standby() {
         .Black => .Black,
         .Sheet => .Standby,
@@ -110,6 +115,7 @@ priv fn paint(app: App, screen: vana.ui.Screen, content: Content) needs { Displa
     while y < vana.ui.HEIGHT {
         if screen.sheet.is_none() || y + 8 > vana.ui.SHEET_SOLID {
             match content {
+                .Power(prompt) => vana.ui.paint_power_prompt(prompt, screen.light, y, mut pixels),
                 .Standby => vana.ui.paint_standby(screen, y, mut pixels),
                 .Black => {},
                 .Ahead(ahead) => vana.ui.paint_ahead(screen, app.metrics(), ahead, y, mut pixels),

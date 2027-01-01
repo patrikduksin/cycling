@@ -7,9 +7,22 @@ pub enum PowerRequest { Sleep, Wake }
 pub enum Standby { Awake, Sheet, Black }
 
 priv const STANDBY_LIT_MS: u64 = 20_000
+priv const IDLE_MS: u64 = 900_000
+priv const WARNING_MS: u64 = 30_000
+priv const CONFIRM_MS: u64 = 8000
+
+@derive(Copy, Eq)
+priv enum RestMode { Awake, Confirm(u64), Warning(u8), Requested, Asleep(u64) }
+
+@derive(Copy)
+priv struct Rest {
+    mode: RestMode = .Awake,
+    quiet_since: Option<u64> = .None,
+    anchor: Option<vana.sensors.Position> = .None,
+}
 
 pub fn App.standby(app: App) -> Standby {
-    let .Some(since) = app.sleep_since else { return .Awake }
+    let .Asleep(since) = app.rest.mode else { return .Awake }
     if app.last_ms.saturating_sub(since) < STANDBY_LIT_MS { .Sheet } else { .Black }
 }
 
@@ -19,6 +32,84 @@ pub fn App.can_sleep(app: App) -> bool {
 }
 
 priv fn wake(mut app: App, now: u64) {
-    app.sleep_since = .None
+    app.rest.mode = .Awake
     app.controls.activity(now)
+}
+
+pub fn App.power_prompt(app: App) -> Option<vana.ui.PowerPrompt> {
+    match app.rest.mode {
+        .Confirm(_) => .Some(.Confirm),
+        .Warning(seconds) => .Some(.Warning(seconds)),
+        _ => .None,
+    }
+}
+
+priv fn at_home(app: App) -> bool {
+    app.summary().phase == .Home && app.page == .Main && !app.sheet_open()
+        && app.menu.view.is_none() && !app.controls.sensor_request && app.phone.view.is_none()
+}
+
+priv fn power_button(mut app: App, now: u64, action: vana.ride.Action) {
+    let confirm = app.rest.mode is .Confirm(at) && now.saturating_sub(at) < CONFIRM_MS
+    wake(mut app, now)
+    if confirm && action == .Act && app.can_sleep() { app.rest.mode = .Requested }
+}
+
+priv fn moved(here: vana.sensors.Position, anchor: vana.sensors.Position) -> bool {
+    let lat = (here.lat_e7.to_i64() - anchor.lat_e7.to_i64()).abs()
+    let lon = (here.lon_e7.to_i64() - anchor.lon_e7.to_i64()).abs() % 3_600_000_000
+    lat + std.num.min(lon, 3_600_000_000 - lon) > 2700
+}
+
+priv fn sensing(mut app: App, link: vana.companion.Link, now: u64) -> bool {
+    if app.sensors.position(now) is .Some(here) {
+        if app.rest.anchor.is_none() || (app.rest.anchor is .Some(anchor) && moved(here, anchor)) {
+            app.rest.anchor = .Some(here)
+            return true
+        }
+    }
+    let radar = app.radar().status
+    (app.motion() is .Measured(_, speed) && speed > 0) || app.heart().is_some()
+        || app.cadence().is_some() || app.power().is_some() || link.receiving_ant(now)
+        || radar == .Ready || radar == .ReservedThreat
+}
+
+priv fn next_rest(mut app: App, link: vana.companion.Link, now: u64, busy: bool) -> RestMode {
+    if app.rest.mode is .Asleep(_) { return app.rest.mode }
+    if busy || !at_home(app) || app.error().is_some() || app.journal.blocked()
+        || app.intent() != .Clear || (app.internal() is .Some(status) && status.open) {
+        app.rest.quiet_since = .None
+        return .Awake
+    }
+    match app.rest.mode {
+        .Confirm(at) => return if now.saturating_sub(at) < CONFIRM_MS { .Confirm(at) } else { .Awake },
+        .Requested => return if app.can_sleep() { .Requested } else { .Awake },
+        _ => {},
+    }
+    if app.startup().is_none() || app.controls.touch.held() || app.battery_status(now).charging != .Some(false)
+        || (!app.on_card() && !app.on_internal() && app.used() > 0) {
+        app.rest.quiet_since = .None
+        return .Awake
+    }
+    let since = if sensing(mut app, link, now) { now } else { app.rest.quiet_since ?? now }
+    app.rest.quiet_since = .Some(since)
+    let idle = std.num.min(app.inactive_ms(now), now.saturating_sub(since))
+    if idle >= IDLE_MS { return .Requested }
+    if idle >= IDLE_MS - WARNING_MS { return .Warning(((IDLE_MS - idle + 999) / 1000).to_u8()) }
+    .Awake
+}
+
+@derive(Copy, Eq)
+pub enum PowerAccess { Busy, ReadOnly, Writable }
+
+/// Decide after input and radio work. Flush only on-bike edits, while the
+/// ordinary save guards still see an awake device.
+pub fn App.settle_power(mut app: App, mut journal: vana.preferences.Journal, link: vana.companion.Link,
+                        now: u64, access: PowerAccess) -> Option<vana.preferences.Save>
+    needs { vana.preferences.Reader, vana.preferences.Writer } {
+    app.rest.mode = next_rest(mut app, link, now, access == .Busy)
+    let sleep = app.rest.mode == .Requested
+    let result = if access == .Writable { autosave(mut app, mut journal, link, now, sleep) } else { .None }
+    if sleep { app.rest.mode = .Asleep(now) }
+    result
 }

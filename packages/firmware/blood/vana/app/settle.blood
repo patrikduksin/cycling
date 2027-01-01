@@ -20,11 +20,11 @@ priv fn settle_wheel(mut app: App, phase: vana.ride.Phase) {
     app.deferred.changed = .Some(app.last_ms)
 }
 
-pub fn App.autosave(mut app: App, mut journal: vana.preferences.Journal, link: vana.companion.Link,
-                    now: u64) -> Option<vana.preferences.Save>
+priv fn autosave(mut app: App, mut journal: vana.preferences.Journal, link: vana.companion.Link,
+                 now: u64, flush: bool) -> Option<vana.preferences.Save>
     needs { vana.preferences.Reader, vana.preferences.Writer } {
     let at = app.deferred.changed?
-    if app.startup().is_none() || now.saturating_sub(at) < 2000 || now < app.deferred.retry
+    if app.startup().is_none() || (!flush && now.saturating_sub(at) < 2000) || now < app.deferred.retry
         || app.controls.touch.held() || !app.can_save() { return .None }
     let changes = vana.preferences.Changes {}
     if app.deferred.brightness { changes.brightness = app.edits.brightness }

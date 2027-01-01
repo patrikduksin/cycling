@@ -8,6 +8,15 @@ pub fn Link.enable_ride_sensors(mut link: Link) { link.rx.automatic = true }
 
 pub fn Link.ride_sensors_enabled(link: Link) -> bool { link.rx.automatic }
 
+pub fn Link.receiving_ant(link: Link, now: u64) -> bool {
+    for channel in link.rx.channels {
+        if channel.phase is .Connected && channel.attempts == 0 && now.saturating_sub(channel.quiet_since) < 3000 {
+            return true
+        }
+    }
+    false
+}
+
 priv fn finish(mut c: Channel, phase: ChannelPhase, now: u64) {
     if c.phase is .Connecting(_) || c.phase is .Connected || c.phase is .Disconnecting(_) {
         let failures = if c.closes > 0 && !(phase is .Disconnected) { c.closes } else { c.attempts }

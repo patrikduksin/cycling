@@ -40,6 +40,7 @@ priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
     let before = device.app.summary().phase
     let sheet = device.app.sheet_view()
     let power = device.app.standby()
+    let prompt = device.app.power_prompt()
     let _ = device.app.pass(now, event) catch {
         error => {
             if existing.is_none() {
@@ -51,7 +52,7 @@ priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
         }
     }
     if device.app.manage_sensors(mut device.link, now)
-        || before != device.app.summary().phase || power != device.app.standby()
+        || before != device.app.summary().phase || power != device.app.standby() || prompt != device.app.power_prompt()
         || event is .Button(_) || event is .Light(_) || sheet != device.app.sheet_view() {
         device.next_frame = 0
     }
@@ -156,7 +157,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             drive(mut device, now, .Tick)
             if !device.transfer.active() && !device.phone.active() { device.app.look_ahead(now) }
             let after_input = uptime_us() / 1000
-            if writable && !occupied(device) { flush_settings(mut device, after_input) }
+            settle_power(mut device, after_input, writable)
             pump_phone(mut device, after_input, writable)
             draw(mut device, after_input)
             Board.wait(if device.transfer.active() { 1 } else { 5 })

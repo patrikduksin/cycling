@@ -62,6 +62,11 @@ a session. Close the session before running another device operation.
 | `POWER SLEEP`, `POWER STATUS`, `POWER WAKE` | At Home, show standby for 20 seconds, then turn off the backlight. USB stays available. A button or touch wakes the bike. Dimming works even when touch is offline. |
 | `RESTART` | Reboot after the reply. Export RAM rides first. Reboot loses uncommitted samples. |
 
+At Home, press BACK and choose **Sleep** or press ACT within eight seconds.
+On ride builds, 15 quiet minutes at Home on observed battery power also
+start standby. A tap or button cancels the 30-second warning. Standby
+keeps RAM intact. The first tap or button only wakes the screen.
+
 Standby requires a healthy recorder, no held contact or phone screen, and
 idle USB volume, phone, BLE, GNSS control and Wi-Fi services. Holding physical Back for
 ten seconds restarts even during a transfer. Release, a one-second gap

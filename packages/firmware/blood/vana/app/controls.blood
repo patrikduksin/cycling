@@ -97,6 +97,7 @@ priv fn sheet_act(mut app: App, now: u64, control: vana.ui.SheetControl) {
 
 pub fn App.brightness(app: App) -> u8 {
     match app.standby() {
+        .Awake if app.power_prompt().is_some() => app.configured_brightness(),
         .Awake => app.controls.effective(app.last_ms),
         .Sheet => app.configured_brightness(),
         .Black => 0,
@@ -106,7 +107,7 @@ pub fn App.configured_brightness(app: App) -> u8 { app.controls.brightness }
 pub fn App.sounds(app: App) -> bool { app.sounds }
 pub fn App.dim_secs(app: App) -> u16 { (app.controls.timeout / 1000).to_u16() }
 pub fn App.dim_brightness(app: App) -> u8 { app.controls.dim }
-pub fn App.dimmed(app: App) -> bool { app.standby() == .Awake && app.controls.dimmed(app.last_ms) }
+pub fn App.dimmed(app: App) -> bool { app.rest.mode == .Awake && app.controls.dimmed(app.last_ms) }
 pub fn App.inactive_ms(app: App, now: u64) -> u64 { app.controls.inactive_ms(now) }
 
 pub fn App.live_settings(app: App) -> str {
@@ -154,7 +155,7 @@ priv fn press_button(mut c: Controls, now: u64, action: vana.ride.Action) -> van
 priv fn move_contact(mut c: Controls, now: u64, point: Contact, phase: vana.ride.Phase,
                      surface: Surface = .Plain) -> Option<Gesture> {
     let held = c.touch.held()
-    let wake = c.dimmed(now)
+    let wake = surface != .Standby && c.dimmed(now)
     let event = push_contact(mut c.touch, now, point, phase, surface)
     if point is .Down { .. } && c.touch.held() {
         if wake { c.waking = true }

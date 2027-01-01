@@ -127,3 +127,79 @@ test "automatic pause keeps standby inhibited" {
         assert app.summary().phase == .AutoPaused && app.standby() == .Awake
     }
 }
+
+@derive(Copy, Eq, Hash)
+priv enum IdleEvent { Quiet, Usb, Busy, Touch, Speed, Power, Heart, Cadence, Radar }
+
+@derive(Copy, Eq, Hash)
+priv struct IdleHistory {
+    events: [IdleEvent; 3] = [.Quiet; 3],
+    count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct IdleModel { ignore_busy: bool = false }
+
+impl verify.Model<IdleHistory, IdleEvent> for IdleModel {
+    fn init(_m: Self, mut out: Vec<IdleHistory>) { out.push(.{}) }
+
+    fn actions(_m: Self, h: IdleHistory, mut out: Vec<IdleEvent>) {
+        if h.count == h.events.len() { return }
+        for event in [IdleEvent.Quiet, .Usb, .Busy, .Touch, .Speed, .Power, .Heart, .Cadence, .Radar] {
+            out.push(event)
+        }
+    }
+
+    fn step(_m: Self, h: IdleHistory, event: IdleEvent) -> Option<IdleHistory> {
+        let next = h
+        next.events[h.count] = event
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(model: Self, h: IdleHistory, mut broken: Vec<verify.FailureId>) {
+        let app = App.empty()
+        app.journal.startup = .Some(.{})
+        let link = vana.companion.Link.new(0)
+        let _ = app.input(0, .Battery(.Power(1)))
+        app.rest.mode = next_rest(mut app, link, 0, false)
+        let quiet = true
+        let times: [u64; 3] = [870_000, 899_999, 900_000]
+        for i in 0..h.count {
+            let event = h.events[i]
+            quiet = quiet && event == .Quiet
+            let now = times[i]
+            app.last_ms = now
+            let input: Event = match event {
+                .Quiet | .Busy => .Tick,
+                .Touch => .Contact(.Down { x: 90, y: 250 }),
+                .Speed => .Speed(.Measured(.Wheel, 1)),
+                .Usb => .Battery(.Power(0)),
+                .Power => .Power(0),
+                .Heart => .Heart(110),
+                .Cadence => .Cadence(0),
+                .Radar => {
+                    let _ = app.companion(now, .Radar([0x30, 0, 0, 0, 0, 0, 0, 0]))
+                    .Tick
+                },
+            }
+            let _ = app.input(now, input)
+            app.rest.mode = next_rest(mut app, link, now, event == .Busy && !model.ignore_busy)
+            let expected: RestMode = if !quiet { .Awake } else if i == 0 { .Warning(30) }
+                else if i == 1 { .Warning(1) } else { .Requested }
+            if app.rest.mode != expected {
+                broken.push(verify.FailureId.invariant("idle", .Custom("unsafe countdown")))
+                return
+            }
+        }
+    }
+}
+
+test "only uninterrupted quiet reaches standby, including activity on the deadline" {
+    let graph = verify.spec<IdleModel, IdleHistory, IdleEvent>(IdleModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 820
+    let bad = verify.spec<IdleModel, IdleHistory, IdleEvent>(IdleModel { ignore_busy: true }).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert id.kind == .Custom("unsafe countdown") && steps.len() == 1 && steps[0] == .Busy
+}

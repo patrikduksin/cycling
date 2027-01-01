@@ -29,7 +29,7 @@ priv fn ride_action(g: Gesture) -> vana.ride.Action {
 @derive(Copy, Eq)
 priv enum Surface {
     Plain, Choices, Preview, Ride(Page), Step(u16, bool), Sign(Page, bool),
-    Sheet(bool), Sensors, Phone(vana.ui.PhoneView),
+    Sheet(bool), Sensors, Phone(vana.ui.PhoneView), Standby,
 }
 
 priv fn touch_surface(app: App, now: u64) -> Surface {
@@ -79,7 +79,7 @@ pub fn App.sheet_view(app: App) -> Option<vana.ui.Sheet> {
 }
 
 priv fn track_pull(mut touch: Touch, x: u16, y: u16) -> Option<Gesture> {
-    if touch.surface == .Sensors || touch.surface is .Phone(_) { return .None }
+    if touch.surface == .Standby || touch.surface == .Sensors || touch.surface is .Phone(_) { return .None }
     let (left, top) = touch.held?
     let open = touch.surface is .Sheet(_)
     if !open && (top >= 24 || touch.phase == .Confirm || touch.phase == .Done) { return .None }
@@ -145,6 +145,12 @@ priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.rid
             }
             let dx = std.num.max(x, end_x) - std.num.min(x, end_x)
             let dy = std.num.max(y, end_y) - std.num.min(y, end_y)
+            if surface == .Standby {
+                if dx > 16 || dy > 16 || age > 600 { return .None }
+                let action = vana.ui.standby_at(x, y)?
+                if vana.ui.standby_at(end_x, end_y) != .Some(action) { return .None }
+                return .Some(.Button(action))
+            }
             if surface is .Phone(view) {
                 if dx > 16 || dy > 16 || age > 600 { return .None }
                 let accept = vana.ui.phone_at(view, x, y)?

@@ -72,6 +72,7 @@ pub fn App.companion(mut app: App, now: u64, event: vana.companion.Event) -> Del
     match event {
         .Button { id, code } => {
             if app.hold.report(now, id, code) { return .Restart }
+            if code == vana.companion.HELD_CODE { app.rest.quiet_since = .None }
             let .Some(action) = app.switches.report(now, id, code) else { return .Idle }
             .Drive(.Button(action))
         },

@@ -124,6 +124,7 @@ last column after the trace path.
 | Wi-Fi association and network clock replies | [wifi](scenarios/wifi.trace), [time](scenarios/time.trace) | Bench |
 | ANT+ power through Wi-Fi and BLE outages | [coexistence](scenarios/coexistence.trace) | Bench |
 | Wake input and sound | [standby](scenarios/standby.trace), [sounds](scenarios/sounds.trace) | Bench |
+| Home confirmation, idle warning and wake | [auto-standby](scenarios/auto-standby.trace) | `--ride` |
 | Lap distance and return to the start | [laps](scenarios/laps.trace), [loop](scenarios/loop.trace) | Bench |
 | Climb detection, alerts and route cues | [climb](scenarios/climb.trace), [alerts](scenarios/alerts.trace), [guidance](scenarios/guidance.trace) | Bench |
 

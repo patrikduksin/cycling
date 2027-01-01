@@ -90,7 +90,7 @@ priv layer Preview: vana.app.Display {
 }
 
 priv fn pairing(mut m: Machine, mut app: vana.app.App, now: u64)
-    needs { vana.app.Nonce, vana.app.Storage, vana.app.Slots, vana.card.Blocks, vana.card.Write,
+    needs { vana.app.Nonce, vana.app.Storage, vana.app.Slots, vana.app.Internal, vana.card.Blocks, vana.card.Write,
             vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
             vana.wifi.Radio, vana.wifi.Access, vana.preferences.Reader, vana.preferences.Writer } {
     let before = app.phone_view()

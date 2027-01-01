@@ -39,14 +39,15 @@ pub const USAGE: &str = "  ble-security STEP          refused | pair [--forget-f
   ble-http METHOD PATH [BODY|@FILE]...
                              HTTP over the bonded, encrypted L2CAP channel as the phone sends it
                              (--piece N, --mtu N, --timeout S, --body, --keep, --adapters)
-  ble-http --usb-pair [--card] METHOD PATH [BODY|@FILE]...
+  ble-http --usb-pair [--card|--library] METHOD PATH [BODY|@FILE]...
                              Verify a fresh test peer over USB, send HTTP requests (bodies up to
                              4 MiB), and remove the temporary pairing afterwards. Defaults to RAM
                              (PHONE OPEN); --card opens eMMC (PHONE OPEN CARD) for card rides,
-                             /api/course and /api/workouts
-  ble-http --usb-pair --companion [--card [recent|id]]
+                             /api/course and /api/workouts. --library includes internal flash rides
+  ble-http --usb-pair --companion [--library|--card [recent|id]]
                              One native sync pass over JSON lines on stdin and stdout.
                              --card offers the latest eMMC ride, recent offers up to 32, id selects one
+                             --library offers up to 32 rides per durable journal, newest first
   ble-sensor hr|csc          Advertise one temporary public HR (180D/2A37) or CSC (1816/2A5B)
                              test peripheral, connect the C606 over USB, send deterministic
                              notifications, verify BLE SENSOR STATUS and RIDE STATUS, and disconnect
@@ -736,9 +737,9 @@ fn check_usb_pair_flags(args: &Args, usb_pair: bool, companion: bool) -> Result<
         && args
             .words
             .iter()
-            .any(|word| word == "--card" || word.starts_with("--card="))
+            .any(|word| matches!(word.split('=').next(), Some("--card" | "--library")))
     {
-        return Err("--card requires --usb-pair".into());
+        return Err("--card and --library require --usb-pair".into());
     }
     Ok(())
 }
@@ -996,6 +997,9 @@ mod tests {
             check_usb_pair_flags(&args, usb_pair, companion)
         };
         assert!(check(&["GET", "/api/course"], false, false).is_ok());
+        assert!(check(&["--library"], true, true).is_ok());
+        assert!(check(&["--library"], false, false).is_err());
+        assert!(check(&["--library=recent"], false, false).is_err());
         assert!(check(&["--card", "GET", "/api/course"], true, false).is_ok());
         assert!(check(&["--card", "GET", "/api/course"], false, false).is_err());
         assert!(check(&["--card=recent", "GET", "/api/course"], false, false).is_err());

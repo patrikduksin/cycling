@@ -14,9 +14,20 @@ pub layer Recorded: vana.fit.Source needs { Slots } {
     fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } { recorded(index)? }
 }
 
-pub layer Bulk(catalog: vana.card.Catalog): vana.fit.Source needs { vana.card.Blocks } {
+pub layer Bulk(card: Option<vana.card.Catalog>): vana.fit.Source needs { vana.card.Blocks } {
     fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        let .Some(catalog) = card else { fail .Read }
         catalog.entry(index) catch { _ => fail .Read }
+    }
+}
+
+/// Keep device and host reads disjoint. Phone sessions address card slots
+/// first and the inspected range of internal flash immediately after them.
+pub layer WithInternalRides(start: u32, internal: u32): vana.fit.Source needs { vana.fit.Source, Internal } {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        if index < start { return vana.fit.Source.read(index)? }
+        if index - start >= internal { fail .Read }
+        provide { InternalSlots } { recorded(index - start)? }
     }
 }
 

@@ -3,6 +3,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, replay, fromStdin } from './simulator.js'
+import { withPhone } from './phone.js'
 
 function run(trace, input, ...args) {
   const result = fromStdin(trace, '--ride', '--internal', input, ...args)
@@ -82,4 +83,34 @@ test('a returning card still closes the interrupted NOR ride, then takes new sta
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('a phone merges durable journals by start time and never recovers an open ride', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vana-phone-library-'))
+  try {
+    const sim = process.env.BLOOD_SIM
+    const raw = join(dir, 'card')
+    const disk = join(dir, 'internal')
+    const fit = join(dir, 'latest.fit')
+    await replay('ride-boot', '--ride', '--internal', '@blank', '--save-internal', disk, '--fit', fit)
+    const card = ['scenarios/recent.trace', '--card', '@demo', '--save', raw]
+    for (const args of [card, ['--load', raw]]) {
+      await withPhone([sim, ...args, '--internal', disk, '--activity', 'recent'], async request => {
+        const { activities } = await (await request('/api/activities')).json()
+        expect(activities.map(r => r.id)).toEqual(['b11-4', 'i3-2', 'b7-3', 'i0-1', 'b3-2', 'b0-1'])
+        const saved = await request('/api/activities/i3-2.fit')
+        expect(saved.status).toBe(200)
+        expect(saved.headers.has('X-Receipt')).toBe(false)
+        expect(Buffer.compare(Buffer.from(await saved.arrayBuffer()), await Bun.file(fit).bytes())).toBe(0)
+        expect((await request('/api/activities/i3-1.fit')).status).toBe(404)
+      })
+    }
+    run('0 ACT\n3000 SHOW\n', '@blank', '--save-internal', disk)
+    const bytes = await Bun.file(disk).bytes()
+    const open = [sim, '--phone', '--internal', disk, '--card', '@demo']
+    const refused = Bun.spawnSync(open, { stdin: 'ignore' })
+    expect(refused.exitCode).toBe(2)
+    expect(refused.stderr.toString()).toContain('internal journal needs recovery')
+    expect(Buffer.compare(bytes, await Bun.file(disk).bytes())).toBe(0)
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })

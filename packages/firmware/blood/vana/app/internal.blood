@@ -91,6 +91,20 @@ priv fn admit(mut j: Journal) {
     j.truncated = false
 }
 
+pub fn InternalStatus.shareable(status: InternalStatus) -> bool {
+    !status.open && (status.issue is .None | .Some(.ReadOnly | .Full))
+}
+
+pub fn inspect_read_only() -> InternalStatus needs { Internal } {
+    let status = InternalStatus {}
+    provide { InternalSlots } {
+        let _ = inspect_internal(mut status, false) catch {
+            e => { status.issue = .Some(e); 0u32 }
+        }
+    }
+    status
+}
+
 @inline(never)
 priv fn inspect_internal(mut status: InternalStatus, writable: bool) -> u32 needs { Slots } fails { MediaError } {
     let capacity = Slots.capacity()

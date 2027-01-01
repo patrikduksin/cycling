@@ -17,6 +17,7 @@ pub(super) enum Offer {
     Ram,
     Card,
     Recent,
+    Library,
     Saved(u32, u32),
 }
 
@@ -44,15 +45,17 @@ pub(super) fn mode(args: &Args, http: &Http, companion: bool) -> Result<Mode> {
         }
         return match args.words.as_slice() {
             [] => Ok(Mode::Companion(Offer::Ram)),
+            [flag] if flag == "--library" => Ok(Mode::Companion(Offer::Library)),
             [flag] if flag == "--card" => Ok(Mode::Companion(Offer::Card)),
             [flag, id] if flag == "--card" && id == "recent" => Ok(Mode::Companion(Offer::Recent)),
             [flag, id] if flag == "--card" => saved(id)
                 .map(Mode::Companion)
                 .ok_or_else(|| "expected recent or a card activity id b<slot>-<ride>".into()),
-            _ => Err("--companion accepts only --card [recent|id]".into()),
+            _ => Err("--companion accepts only --library or --card [recent|id]".into()),
         };
     }
     let (offer, words) = match args.words.split_first() {
+        Some((flag, rest)) if flag == "--library" => (Offer::Library, rest),
         Some((flag, rest)) if flag == "--card" => (Offer::Card, rest),
         _ => (Offer::Ram, args.words.as_slice()),
     };
@@ -198,6 +201,7 @@ async fn open_phone(command: &mut Command<'_>, close: &mut bool, offer: Offer) -
         Offer::Ram => "PHONE OPEN",
         Offer::Card => "PHONE OPEN CARD",
         Offer::Recent => "PHONE OPEN CARD RECENT",
+        Offer::Library => "PHONE OPEN LIBRARY",
         Offer::Saved(slot, ride) => &format!("PHONE OPEN CARD b{slot}-{ride}"),
     };
     let reply = command(begin, READY).map_err(|_| "USB PHONE OPEN failed")?;
@@ -349,6 +353,15 @@ mod tests {
             parse(&["GET", "/"], 23, false),
             Ok(Mode::Http(Offer::Ram, _))
         ));
+        assert!(matches!(
+            parse(&["--library", "GET", "/api/activities"], 23, false),
+            Ok(Mode::Http(Offer::Library, _))
+        ));
+        assert!(matches!(
+            parse(&["--library"], 23, true),
+            Ok(Mode::Companion(Offer::Library))
+        ));
+        assert!(parse(&["--library", "--card"], 23, true).is_err());
         let dir = std::env::temp_dir().join(format!("usb-pair-card-{}", crate::nanos()));
         std::fs::create_dir_all(&dir).unwrap();
         let workout = dir.join("today.vw");
@@ -413,6 +426,8 @@ mod tests {
         }
         for bad in [
             &["--card"][..],
+            &["--library"],
+            &["--library", "--card", "GET", "/"],
             &["--card", "--card", "GET", "/"],
             &["--card=recent", "GET", "/"],
             &["--card=b7-3", "GET", "/"],
@@ -453,6 +468,7 @@ mod tests {
         for (offer, expected) in [
             (Offer::Card, "PHONE OPEN CARD"),
             (Offer::Recent, "PHONE OPEN CARD RECENT"),
+            (Offer::Library, "PHONE OPEN LIBRARY"),
             (Offer::Saved(7, 3), "PHONE OPEN CARD b7-3"),
         ] {
             let peer = open_phone(

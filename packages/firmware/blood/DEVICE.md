@@ -258,7 +258,11 @@ checking refusals for undated rides. For one ride use
 `--c606-card=.local/bulk/ride-3.fit --activity=b7-3`.
 Substitute `start_slot` and `ride_id` from the export. Omit `--activity` for
 the latest ride. For RAM, stay at Done, export `internal/rides/` in both
-commands and use `--c606=FILE.fit`. Internal flash rides require USB export.
+commands and use `--c606=FILE.fit`. For the same mixed list the on-bike menu serves, run
+`cargo dev ble-http --usb-pair --library GET /api/activities` on the ride image.
+This selects `PHONE OPEN LIBRARY`. The two journals contribute up to 32 rides
+each. A ride stored in internal flash keeps its own `i<slot>-<ride>` ID and
+does not require the RAM receipt.
 
 The check runs `cargo dev ble-http --usb-pair --companion`. It sends
 `PHONE OPEN` for RAM or `PHONE OPEN CARD` with an optional ID or `RECENT`.
@@ -294,8 +298,8 @@ Use `WIFI STATUS` for anonymous counts. Keep phone replies with names private.
 
 For local approval on `--ride`, pull down at Home and tap **Sync with phone**.
 Compare all six digits. Wait one second after display, then tap **Match** or
-press ACT if they agree. BACK cancels. The bike offers up to 32 recent card
-rides. The screen blocks `VANA` and `HARNESS` input. USB cannot confirm a
+press ACT if they agree. BACK cancels. The bike offers up to 32 recent rides
+from each readable journal. The screen blocks `VANA` and `HARNESS` input. USB cannot confirm a
 local comparison or read the peer.
 
 Each new attempt needs a fresh comparison. The board stops advertising,

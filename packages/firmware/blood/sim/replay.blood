@@ -176,7 +176,7 @@ priv fn advance(mut app: vana.app.App, now: u64, event: vana.app.Event, injectio
 }
 
 priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
-    needs { vana.preferences.Reader, vana.preferences.Writer, vana.app.Nonce, vana.app.Storage, vana.app.Slots,
+    needs { vana.preferences.Reader, vana.preferences.Writer, vana.app.Nonce, vana.app.Storage, vana.app.Slots, vana.app.Internal,
             vana.card.Blocks, vana.card.Write, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
             vana.wifi.Radio, vana.wifi.Access } {
     let _ = app.manage_sensors(mut m.link, now)
@@ -190,7 +190,7 @@ priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
 
 priv fn ticks(mut app: vana.app.App, mut m: Machine, mut now: u64, through: u64, injected: bool)
     needs { vana.app.Storage, vana.card.Blocks, vana.card.Write, vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central, vana.ntp.Udp,
-            vana.preferences.Reader, vana.preferences.Writer, vana.app.Nonce, vana.app.Slots,
+            vana.preferences.Reader, vana.preferences.Writer, vana.app.Nonce, vana.app.Slots, vana.app.Internal,
             vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel } fails { vana.app.MediaError } {
     while through - now >= 10 {
         now += 10

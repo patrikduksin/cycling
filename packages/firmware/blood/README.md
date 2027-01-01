@@ -99,7 +99,7 @@ settings, ride exports or card images. Keep traces and frames private too.
 | Input | What to keep |
 | --- | --- |
 | `--card FILE` up to 128 MiB | `--save-card FILE` writes the whole simulated card. |
-| `--internal FILE` or `@blank` with `--ride` | `--save-internal FILE` writes the full NOR image. |
+| `--internal FILE` or `@blank` | `--ride` records to internal flash when needed. `--save-internal FILE` writes a 1 MiB image. `--phone` reads a closed image. |
 | `--load FILE` with up to 32,768 raw slots, exclusive with `--card` | `--save FILE` writes used RIDE slots. `--fit FILE` exports a finished ride with intact samples and UTC. |
 | `--settings FILE` for 8 KiB of configuration flash | `SETTINGS SAVE` commits edits. `--save-settings FILE` exports the flash image. |
 | `--intent FILE` for the 8 KiB Rust wipe journal | Check `intent` for a pending or damaged journal that blocks persistent writes. |
@@ -188,6 +188,7 @@ for split uploads and link loss.
 bun tools/phone.js "$out/sim" scenarios/ride.trace
 bun tools/phone.js "$out/sim" scenarios/recent.trace --card @demo \
   --save "$out/slots.bin" --activity recent
+bun tools/phone.js "$out/sim" --load "$out/slots.bin" --internal "$out/nor.bin" --activity recent
 "$out/sim" /dev/null --load "$out/slots.bin" --activity b7-3 --fit "$out/third.fit"
 BLOOD_SIM="$out/sim" bun test tools/simulator.test.js -t phone
 BLOOD_SIM="$out/sim" bun test tools/plans.test.js
@@ -218,6 +219,12 @@ slots. The example lists `b11-4`, `b7-3`, `b3-2` and `b0-1`. Only the first
 two have UTC. For one download or FIT export, use the exact
 `b<start_slot>-<ride_id>`. Stale IDs fail. The phone tests also check
 corrupt downloads, retries and acknowledgement of volatile rides.
+
+With `--internal`, the phone sees up to 32 completed rides per medium, merged
+by start time. A card ride wins a tie. Rides with no time come last.
+IDs start with `i` for internal flash and `b` for the card. Both are durable.
+Only a RAM ride needs a receipt. The host refuses an open internal journal.
+Use `--ride` on a copy to test recovery first.
 
 ## Check an edit
 
@@ -251,7 +258,7 @@ when CPUs 0 through 3 are available.
 | Add to `check` | Coverage |
 | --- | --- |
 | `--reference` | Compare samples, FIT, laps, climbs, terrain, settings, ANT+ cadence and kept files. The [Rust volume client](../../dev/src/device/volumes/blood.rs) drives FILES and resumes an interrupted map upload over binary stdio. |
-| `--companion` | Run the Rust phone client against simulated RAM and card journals, including recent rides. Fetches the pinned Exact SDK. |
+| `--companion` | Run the Rust phone client against simulated RAM, NOR and card journals, including recent rides. Fetches the pinned Exact SDK. |
 | `--export=DIR` | Compare simulated recent rides against a private export with `ride-slots.bin`, `fit.json` and the reference FIT files. |
 | `--stress` | Run `blood test --release --guard`, ASan, UBSan, C adapter tests and [1,000 generated rides](tools/verify-rides.py) against Rust. |
 | `--firmware` | Build all three variants in dev and release and check Xtensa stack frames for each. |

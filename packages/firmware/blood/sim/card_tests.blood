@@ -18,7 +18,7 @@ test "a card ride appends to Rust's closed journal and survives a clean mount" {
         let bytes = provide { vana.app.Recorded } { export(vana.fit.Activity.latest(app.used())?, app.rider())? }
         assert bytes[8..12] == b".FIT"
         let catalog = vana.card.inspect()?
-        provide { vana.app.Bulk(catalog) } {
+        provide { vana.app.Bulk(.Some(catalog)) } {
             let product = vana.fit.Product { name: "VANA C606", fit_id: 606 }
             let (summary, crc) = vana.app.check_fit(app.used(), product, app.rider())?
             assert summary.size.to_u64() == bytes.len() && crc == std.hash.crc32(bytes)

@@ -98,14 +98,19 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
         let bytes = std.sys.Stdio.read_all_bytes(4194304)?
         bytes.into_str()?
     } else { std.sys.Fs.read_text(opts.trace)? }
-    if opts.internal.is_some() && !opts.ride { fail Bad { reason: "--internal needs --ride" } }
+    if opts.internal.is_some() && !opts.ride {
+        if !opts.phone { fail Bad { reason: "--internal needs --ride or --phone" } }
+        if opts.fit.is_some() || (opts.activity.is_some() && opts.activity != .Some("recent")) {
+            fail Bad { reason: "--phone --internal shares recent durable rides only" }
+        }
+    }
     if opts.save_internal.is_some() && opts.internal.is_none() { fail Bad { reason: "--save-internal needs --internal" } }
     if opts.save_card.is_some() && opts.card.is_none() { fail Bad { reason: "--save-card needs --card or --terrain" } }
     if opts.load.is_some() && opts.card.is_some() { fail Bad { reason: "choose --load or --card" } }
     if opts.ride && opts.load.is_some() { fail Bad { reason: "--ride boots with empty RAM. Use --card for a persistent image" } }
     if opts.ride && opts.phone { fail Bad { reason: "use the phone profile for --phone" } }
-    if opts.activity.is_some() && ((opts.card.is_none() && opts.load.is_none()) || (opts.fit.is_none() && !opts.phone)) {
-        fail Bad { reason: "--activity needs --card or --load and a --fit or --phone output" }
+    if opts.activity.is_some() && ((opts.card.is_none() && opts.load.is_none() && opts.internal.is_none()) || (opts.fit.is_none() && !opts.phone)) {
+        fail Bad { reason: "--activity needs --card, --internal or --load and a --fit or --phone output" }
     }
     if opts.activity == .Some("recent") && opts.fit.is_some() {
         fail Bad { reason: "--activity recent is for --phone only. Select one ride for --fit" }
@@ -187,11 +192,27 @@ priv fn run_images(opts: Options, text: str, capacity: u32, intent: vana.intent.
             else { std.sys.Fs.write(path, Media.dump())? }
         }
         if opts.fit.is_some() || opts.phone {
+            let internal: Option<u32> = if opts.phone && nor != 0 {
+                if intent != .Clear || (!app.on_card() && app.used() != loaded) || recording(app) || app.gaps() != 0 {
+                    fail Bad { reason: "cannot share internal rides during recovery or recording" }
+                }
+                let log = vana.app.inspect_read_only()
+                if !log.shareable() { fail Bad { reason: "internal journal needs recovery" } }
+                .Some(log.used)
+            } else { .None }
             if export_card {
                 let catalog = vana.card.inspect() catch { e => fail Bad { reason: "card mount: $e" } }
+                if internal.is_some() && catalog.open.is_some() { fail Bad { reason: "card journal needs recovery" } }
                 let writable = catalog.open.is_none() && app.summary().phase == .Home && intent == .Clear
-                provide { vana.app.Bulk(catalog), vana.phone.FromCard(writable) } {
-                    deliver(opts, mut app, mut machine, now, .Bulk, catalog.slots, catalog.capacity)?
+                let used = catalog.slots
+                let capacity = catalog.capacity
+                provide { vana.app.Bulk(.Some(catalog)), vana.app.WithInternalRides(used, internal.unwrap_or(0)), vana.phone.FromCard(writable) } {
+                    deliver(opts, mut app, mut machine, now, .Bulk, used, capacity, internal)?
+                }
+            } else if internal is .Some(used) {
+                let limit = if opts.load.is_some() { capacity } else { 0u32 }
+                provide { vana.app.Recorded, vana.app.WithInternalRides(loaded, used), vana.phone.NoPlans } {
+                    deliver(opts, mut app, mut machine, now, .Bulk, loaded, limit, internal)?
                 }
             } else if app.on_internal() {
                 let count = app.used()
@@ -240,7 +261,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("With a trace file, --phone reserves stdin and stdout for the companion's framed HTTP byte stream.")
         std.sys.Stdio.eprintln("For binary C606 traces, set BLOOD_SIM to this binary and run cargo dev trace blood <trace> [--json].")
         std.sys.Stdio.eprintln("--activity b<first_slot>-<ride> selects one closed card ride from --card or a raw --load export for --fit and --phone.")
-        std.sys.Stdio.eprintln("--phone --activity recent offers the newest 32 rides from --card or unchanged --load slots, newest first.")
+        std.sys.Stdio.eprintln("--phone --activity recent offers up to 32 rides per medium, newest first. Add --internal to include internal flash alongside --card or --load.")
         return 0
     }
     run() catch {

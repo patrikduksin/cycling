@@ -1,22 +1,5 @@
 namespace vana.phone
 
-priv service Commits { fn count() -> u32 }
-
-priv layer Observe: Plans, Commits {
-    let calls: std.cell.Cell<u32> = std.cell.Cell.new(0)
-    fn get(_file: PlanFile) -> (u16, str) { (200, "") }
-    fn put(file: PlanFile, body: [u8]) -> (u16, str) {
-        assert file == .Workout && body == b"plan"
-        calls.set(calls.get() + 1)
-        (200, "")
-    }
-    fn remove(_file: PlanFile) -> (u16, str) {
-        calls.set(calls.get() + 1)
-        (204, "")
-    }
-    fn count() -> u32 { calls.get() }
-}
-
 @derive(Copy, Eq, Hash)
 priv struct Authorizations {
     denied: u32 = 0,
@@ -24,6 +7,7 @@ priv struct Authorizations {
 }
 
 priv struct PlanModel {
+    file: PlanFile,
     request: Vec<u8>,
     forget_denial: bool = false,
 }
@@ -40,7 +24,9 @@ impl verify.Model<Authorizations, bool> for PlanModel {
         .Some(.{ denied: s.denied | mask, parts: s.parts + 1 })
     }
     fn check(m: Self, s: Authorizations, mut broken: Vec<verify.FailureId>) {
-        provide { Journal, Link(12), Observe } {
+        provide { Journal, Link(12), CourseCard(.Ready), FromCard(true) } {
+            assert put_course(RUST_VCRS, .Some(.{})).0 == 200
+            let before = CourseProbe.writes()
             let assert .Ok(session) = try Session.latest(.Bulk, 0, 0)
             let wire = Wire.new()
             let n = m.request.len()
@@ -53,21 +39,43 @@ impl verify.Model<Authorizations, bool> for PlanModel {
                 assert wire.feed(mut session, access, .{ name: "VANA", fit_id: 606 }, part)
             }
             let complete = s.parts == 5
-            let expected: u32 = if complete && s.denied == 0 { 1 } else { 0 }
-            if Commits.count() != expected || (Received.sends() != 0) != complete {
+            let committed = complete && s.denied == 0
+            let expected: Option<PlanFile> = if committed { .Some(m.file) } else { .None }
+            if Changed.file() != expected || (CourseProbe.writes() != before) != committed {
                 broken.push(verify.FailureId.invariant("upload", .Custom("premature or unauthorized commit")))
+            }
+            let replies = Received.replies()
+            let status: [u8] = if committed { b"HTTP/1.1 200" } else { b"HTTP/1.1 401" }
+            if (complete && (replies.len() != 2 || !std.bytes.starts_with(replies[0], status)))
+                || (!complete && Received.sends() != 0) {
+                broken.push(verify.FailureId.invariant("reply", .Custom("wrong or premature upload reply")))
+            }
+            let assert .Ok(.Some(bytes)) = try vana.card.read_kept("course.dat", vana.course.ENCODED_MAX)
+            let assert .Ok(.Some(data)) = try vana.card.read_kept("course-turns.dat", vana.course.TURNS_FILE_MAX)
+            let course = vana.course.Course.new()
+            let replaced = expected == .Some(.Course)
+            if !course.load(bytes) || !course.use_turns(data) || (!replaced && bytes.view_of() != RUST_VCRS[..])
+                || course.turns() != .Some(.{ source: .Stored, count: if replaced { 1 } else { 0 }, complete: true }) {
+                broken.push(verify.FailureId.invariant("course", .Custom("course and turns disagree")))
             }
         }
     }
 }
 
-test "a denied fragment anywhere in a plan cannot become an authorized write" {
-    let body = raw_http("PUT", "/api/workouts", b"plan")
-    let m = PlanModel { request: frame_chunk(body).into_vec() }
+priv fn check_upload(file: PlanFile, body: [u8]) needs { std.r#test.Asserts } {
+    let m = PlanModel { file, request: frame_chunks(body, 254).into_vec() }
     let proof = verify.spec<PlanModel, Authorizations, bool>(m.clone()).try_explore(.{})
     proof.verdict.assert_proved()
     assert proof.space.is_exhausted() && proof.space.states_len() == 63
     m.forget_denial = true
     let broken = verify.spec<PlanModel, Authorizations, bool>(m).try_explore(.{})
     assert broken.verdict is .Violated { .. }
+}
+
+test "a denied fragment anywhere in a plan cannot become an authorized write" {
+    let workout = Vec.filled<u8>(vana.workout.ENCODED_MAX, 0)
+    let plan = vana.workout.Plan.preset(.FtpRamp)
+    let assert .Some(n) = vana.workout.encode(plan, mut workout.items.slice_mut(0, vana.workout.ENCODED_MAX))
+    check_upload(.Workout, raw_http("PUT", "/api/workouts", workout[..n]))
+    check_upload(.Course, raw_http("POST", "/api/course", CORNER_GPX))
 }

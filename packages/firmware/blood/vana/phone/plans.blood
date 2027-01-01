@@ -3,11 +3,16 @@ namespace vana.phone
 @derive(Copy, Eq)
 pub enum PlanFile { Course, Workout }
 
+pub enum Replacement {
+    Course(Vec<u8>, Option<vana.course.Turns>),
+    Workout(std.bytes.Bytes),
+}
+
 /// Only complete requests reach these operations. The transport determines
 /// who is connected. The application determines which files it can change.
 pub service Plans {
     fn get(file: PlanFile) -> (u16, str)
-    fn put(file: PlanFile, bytes: [u8]) -> (u16, str)
+    fn put(move plan: Replacement) -> (u16, str)
     fn remove(file: PlanFile) -> (u16, str)
 }
 
@@ -21,9 +26,12 @@ pub layer FromCard(writable: bool): Plans, Changed needs { vana.card.Blocks, van
     fn get(file: PlanFile) -> (u16, str) {
         match file { .Course => read_course(), .Workout => read_workout() }
     }
-    fn put(file: PlanFile, bytes: [u8]) -> (u16, str) {
+    fn put(move plan: Replacement) -> (u16, str) {
         if !writable { return (503, r#"{"error":"unavailable"}"#) }
-        let (status, body) = match file { .Course => put_course(bytes), .Workout => put_workout(bytes) }
+        let (file, (status, body)) = match move plan {
+            .Course(bytes, turns) => (PlanFile.Course, put_course(bytes, move turns)),
+            .Workout(data) => (PlanFile.Workout, put_workout(data.view_of())),
+        }
         if status == 200 { last.set(.Some(file)) }
         (status, move body)
     }
@@ -42,7 +50,7 @@ pub layer NoPlans: Plans {
             .Workout => workouts_reply("no-volume"),
         }
     }
-    fn put(_file: PlanFile, _bytes: [u8]) -> (u16, str) { (503, r#"{"error":"unavailable"}"#) }
+    fn put(move _plan: Replacement) -> (u16, str) { (503, r#"{"error":"unavailable"}"#) }
     fn remove(_file: PlanFile) -> (u16, str) { (503, r#"{"error":"unavailable"}"#) }
 }
 
@@ -80,7 +88,7 @@ priv fn begin_upload(path: str, length: u32, denied: bool, busy: bool) -> Upload
         .Some(.Workout) if length.to_u64() > vana.workout.ENCODED_MAX =>
             .Refused(413, r#"{"error":"too_large"}"#),
         .Some(.Workout) => .Workout(std.bytes.Bytes.with_capacity(length.to_u64())),
-        .Some(.Course) => .Course(vana.course.Gpx.new()),
+        .Some(.Course) => .Course(vana.course.Gpx.with_turns()),
         .None => .Refused(404, ""),
     }
 }
@@ -107,12 +115,12 @@ priv fn append_upload(move pending: Upload, bytes: [u8]) -> Upload {
 @inline(never)
 priv fn finish_upload(move pending: Upload) -> Work needs { Plans } {
     let (status, body) = match move pending {
-        .Workout(data) => Plans.put(.Workout, data.view_of()),
+        .Workout(data) => Plans.put(.Workout(move data)),
         .Course(track) => {
-            let bytes = vana.course.Gpx.finish(move track) catch { error =>
+            let (bytes, turns) = vana.course.Gpx.finish_with_turns(move track) catch { error =>
                 return .Text(422, invalid_track(error))
             }
-            Plans.put(.Course, bytes)
+            Plans.put(.Course(move bytes, move turns))
         },
         .Refused(code, text) => (code, move text),
     }

@@ -49,15 +49,19 @@ priv fn write_error_reply(err: vana.card.FileError) -> (u16, str) {
 }
 
 @inline(never)
-priv fn write_course_file(bytes: [u8]) needs { vana.card.Blocks, vana.card.Write } fails { vana.card.FileError } {
-    let writer = vana.card.file_begin(b"course.dat", bytes.len().to_u32())?
+priv fn write_course_file(name: [u8], bytes: [u8])
+    needs { vana.card.Blocks, vana.card.Write } fails { vana.card.FileError } {
+    let writer = vana.card.file_begin(name, bytes.len().to_u32())?
     writer.write(bytes)?
     let _ = vana.card.FileWriter.commit(move writer, std.hash.crc32(bytes))?
 }
 
-/// Best-effort cleanup of stale course-turns.dat after course.dat changes.
-priv fn clear_course_turns() -> bool needs { vana.card.Blocks, vana.card.Write } {
-    (try vana.card.file_delete(b"course-turns.dat")).is_ok()
+// Only after course.dat commits. A missing or mismatched file falls back to a scan.
+priv fn update_course_turns(move data: Option<Vec<u8>>) -> bool needs { vana.card.Blocks, vana.card.Write } {
+    match move data {
+        .Some(bytes) => (try write_course_file(b"course-turns.dat", bytes)).is_ok(),
+        .None => (try vana.card.file_delete(b"course-turns.dat")).is_ok(),
+    }
 }
 
 /// Inspect the stored course.dat on FILES for GET /api/course.
@@ -85,10 +89,10 @@ pub fn read_course() -> (u16, str) needs { vana.card.Blocks } {
     (200, loaded_course(move meta))
 }
 
-/// Validate and atomically store a VCRS v2 course.dat for PUT /api/course,
-/// removing any stale course-turns.dat only after commit.
+/// Validate and atomically store a VCRS v2 course.dat for PUT /api/course.
 @inline(never)
-pub fn put_course(bytes: [u8]) -> (u16, str) needs { vana.card.Blocks, vana.card.Write } {
+pub fn put_course(bytes: [u8], move turns: Option<vana.course.Turns> = .None) -> (u16, str)
+    needs { vana.card.Blocks, vana.card.Write } {
     if bytes.is_empty() { return (400, "{\"error\":\"empty\"}") }
     let meta = vana.course.metadata(bytes) catch {
         vana.course.DecodeError.Coordinates => return (
@@ -100,8 +104,9 @@ pub fn put_course(bytes: [u8]) -> (u16, str) needs { vana.card.Blocks, vana.card
             "{\"error\":\"no_route\",\"detail\":\"the file has no track or route of two points or more\"}",
         ),
     }
-    write_course_file(bytes) catch { err => return write_error_reply(err) }
-    let _ = clear_course_turns()
+    write_course_file(b"course.dat", bytes) catch { err => return write_error_reply(err) }
+    let key = std.bytes.load_u32_le(bytes, bytes.len() - 4)
+    let _ = update_course_turns(turns.map { move found => found.encode(key) })
     (200, loaded_course(move meta))
 }
 
@@ -112,6 +117,6 @@ pub fn delete_course() -> (u16, str) needs { vana.card.Blocks, vana.card.Write }
     if deleted is .Err(err) && err != .NotFound {
         return (503, "{\"error\":\"storage\"}")
     }
-    let _ = clear_course_turns()
+    let _ = update_course_turns(.None)
     (204, "")
 }

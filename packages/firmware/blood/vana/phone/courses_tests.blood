@@ -319,6 +319,36 @@ test "phone course storage failures leave previous course and turns intact" {
     }
 }
 
+priv const CORNER_GPX: [u8] = b"<trk><trkpt lat='0' lon='0'/><trkpt lat='.0027' lon='0'/><trkpt lat='.0027' lon='.0027'/></trk>"
+
+test "a cut during either file commit keeps the first pair or a scannable new course" {
+    let request = frame_chunks(raw_http("PUT", "/api/course", CORNER_GPX), 17)
+    // Each file publishes a data sector, directory and header, in order.
+    for after in 0u32..6 {
+        provide { Journal, Link(12), CourseCard(.Ready), FromCard(true) } {
+            assert put_course(RUST_VCRS, .Some(.{})).0 == 200
+            CourseProbe.arm_write(after, .FailIo)
+            let session = Session.latest(.Bulk, 0, 0)?
+            let wire = Wire.new()
+            assert wire.feed(mut session, .Paired, .{ name: "VANA", fit_id: 606 }, request)
+            let assert .Some(bytes) = vana.card.read_kept("course.dat", vana.course.ENCODED_MAX)?
+            let assert .Some(turns) = vana.card.read_kept("course-turns.dat", vana.course.TURNS_FILE_MAX)?
+            let course = vana.course.Course.new()
+            assert course.load(bytes)
+            let replies = Received.replies()
+            if after < 3 {
+                assert std.bytes.starts_with(replies[0], b"HTTP/1.1 503")
+                assert Changed.file().is_none() && bytes.view_of() == RUST_VCRS[..]
+                assert course.use_turns(turns)
+            } else {
+                assert std.bytes.starts_with(replies[0], b"HTTP/1.1 200")
+                assert Changed.file() == .Some(.Course) && !course.use_turns(turns)
+                assert course.turns() == .Some(.{ source: .Scan, count: 0, complete: false })
+            }
+        }
+    }
+}
+
 test "phone course handles missing, unformatted, split and unreadable cards" {
     let unavailable = "{\"error\":\"unavailable\",\"detail\":\"no formatted memory card to keep a course on\"}"
     for mode in [CourseCardMode.Absent, .BlankFiles, .NoFiles] {

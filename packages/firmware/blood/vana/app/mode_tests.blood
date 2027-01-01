@@ -165,3 +165,23 @@ test "SAVER redraws immediately on alerts, radar, transitions, interactions and 
         assert app.standby() == .Awake && app.frame_due(40000)
     }
 }
+
+test "SAVER accounts for the sampled second when a panel transfer spans a clock tick" {
+    provide { Ram(64), Storage.Ram, NullDisplay, vana.ui.Text.Silent } {
+        let app = App.empty()
+        let _ = app.pass(980, .DisplayMode(.Saver))?
+        let _ = app.pass(990, .Heart(125))?
+        assert app.frame_due(990)
+        app.render(.Volatile)?
+        app.frame_drawn(1015)
+        let _ = app.pass(1020, .Heart(130))?
+        assert app.frame_due(1020)
+        app.render(.Volatile)?
+        assert app.screen(.Volatile).heart_bpm == .Some(130)
+        app.frame_drawn(1040)
+        let _ = app.pass(1995, .Tick)?
+        assert !app.frame_due(2010)
+        let _ = app.pass(2015, .Tick)?
+        assert app.frame_due(2015)
+    }
+}

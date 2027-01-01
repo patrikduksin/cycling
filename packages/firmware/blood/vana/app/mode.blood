@@ -72,9 +72,9 @@ priv struct FrameSchedule {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn readout_moment(app: App, now: u64) -> DisplayMoment {
+priv fn readout_moment(app: App) -> DisplayMoment {
     let ride = app.summary()
-    let second = if ride.phase == .Recording { ride.active_ms / 1000 } else { std.num.max(app.last_ms, now) / 1000 }
+    let second = if ride.phase == .Recording { ride.active_ms / 1000 } else { app.last_ms / 1000 }
     DisplayMoment {
         phase: ride.phase,
         second,
@@ -110,7 +110,7 @@ priv fn live_readout(app: App) -> Readout {
 @budget(max_heap_allocs: 0)
 priv fn latch_numbers(mut app: App) {
     if app.display_mode.policy().numbers == .OnArrival { return }
-    let moment = readout_moment(app, app.last_ms)
+    let moment = readout_moment(app)
     if app.schedule.view().shown.taken == .Some(moment) { return }
     let current = live_readout(app)
     let schedule = app.schedule.view_of_mut()
@@ -120,7 +120,7 @@ priv fn latch_numbers(mut app: App) {
 @budget(max_heap_allocs: 0)
 priv fn displayed_readout(app: App) -> Readout {
     if app.display_mode.policy().numbers == .OnArrival { return live_readout(app) }
-    let moment = readout_moment(app, app.last_ms)
+    let moment = readout_moment(app)
     let schedule = app.schedule.view()
     if schedule.shown.taken == .Some(moment) { schedule.shown.readout.clone() } else { live_readout(app) }
 }
@@ -155,14 +155,14 @@ priv fn local_minute(app: App, phase: vana.ride.Phase) -> Option<u16> {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn frame_trigger(app: App, now: u64) -> FrameTrigger {
+priv fn frame_trigger(app: App) -> FrameTrigger {
     let standby = app.standby()
     if standby == .Black {
         return FrameTrigger { standby: .Black, mode: app.display_mode }
     }
     let ride = app.summary()
     let moment: Option<DisplayMoment> = if app.display_mode.policy().numbers == .EverySecond {
-        .Some(readout_moment(app, now))
+        .Some(readout_moment(app))
     } else {
         .None
     }
@@ -211,7 +211,7 @@ pub fn App.request_redraw(mut app: App) {
 
 @budget(max_heap_allocs: 0)
 pub fn App.frame_due(app: App, now: u64) -> bool {
-    let trigger = frame_trigger(app, now)
+    let trigger = frame_trigger(app)
     let schedule = app.schedule.view()
     let .Some(last) = schedule.last else { return true }
     if last != trigger { return true }
@@ -223,7 +223,7 @@ pub fn App.frame_due(app: App, now: u64) -> bool {
 @budget(max_heap_allocs: 0)
 pub fn App.frame_drawn(mut app: App, now: u64) {
     latch_numbers(mut app)
-    let trigger = frame_trigger(app, now)
+    let trigger = frame_trigger(app)
     let deadline = next_frame_at(app, now)
     let schedule = app.schedule.view_of_mut()
     schedule[0].last = .Some(move trigger)

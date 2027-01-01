@@ -1,0 +1,44 @@
+namespace sim
+
+test "Pulse delivers raw values only after subscription and boot clears pending callbacks" {
+    provide { SensorLab } {
+        let c = vana.ble.Client.new()
+        assert c.command("BLE SENSOR CONNECT HR Pulse", 0).status == "OK"
+        for tick in 1..7 { assert c.poll(tick * 10).is_none() }
+        assert !Peer.input("PEER NOTIFY 0089")
+        assert c.poll(70) == .Some(.Link(true))
+        for bad in ["PEER NOTIFY ", "PEER NOTIFY xyz", "PEER NOTIFY 0", "PEER NOTIFY 000000000000000000000000000000000000000000"] {
+            assert !Peer.input(bad)
+        }
+        assert Peer.input("PEER NOTIFY 01")
+        assert c.poll(80).is_none()
+        assert Peer.input("PEER NOTIFY 0089")
+        assert c.poll(90) == .Some(.Reading(.Heart(.{ bpm: 137 })))
+        assert Peer.input("PEER NOTIFY 0090")
+        Peer.reset()
+        assert !Peer.input("PEER DROP")
+        assert c.poll(100).is_none()
+    }
+}
+
+test "Spin recovers from queue loss and ignores a late close from the old generation" {
+    provide { SensorLab } {
+        let c = vana.ble.Client.new()
+        assert c.command("BLE SENSOR CONNECT CSC Spin", 0).status == "OK"
+        for tick in 1..7 { assert c.poll(tick * 10).is_none() }
+        assert c.poll(70) == .Some(.Link(true))
+        assert Peer.input("PEER LOST")
+        assert Peer.input("PEER NOTIFY 0201000004")
+        assert c.poll(80) == .Some(.Link(false))
+        assert c.poll(90).is_none()
+        assert c.command("BLE SENSOR STATUS", 90).data == "sensor=retry profile=CSC attempts=1 dropped=1"
+        for tick in 209..215 { assert c.poll(tick * 10).is_none() }
+        assert c.poll(2150) == .Some(.Link(true))
+        assert vana.ble.Central.request(1, .Close) is .Failed
+        assert Peer.input("PEER NOTIFY 0201000004")
+        assert c.poll(2160) == .Some(.Reading(.Csc { wheel: .None, crank: .Some((1, 1024)) }))
+        assert Peer.input("PEER DROP")
+        assert !Peer.input("PEER NOTIFY 0202000008")
+        assert c.poll(2170) == .Some(.Link(false))
+    }
+}

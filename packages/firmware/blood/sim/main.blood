@@ -125,7 +125,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
 priv fn run_images(opts: Options, text: str, capacity: u32, intent: vana.intent.Status, nor: u32)
     needs { std.sys.Fs, std.sys.Stdio, vana.app.Internal, Nor }
     fails { Bad, std.sys.IoError, image.Error, vana.fit.Error, vana.app.PanelError, vana.app.MediaError } {
-    provide { ConfigFlash, CardImage, vana.app.Protected(intent), vana.app.Ram(capacity), Interruptions, vana.app.Backed, Screen } {
+    provide { ConfigFlash, CardImage, vana.app.Protected(intent), vana.app.Ram(capacity), Interruptions, vana.app.Backed, Screen, WifiLab } {
         if opts.internal is .Some(path) && path != "@blank" {
             if !Nor.load(std.sys.Fs.read(path)?) { fail Bad { reason: "$path: expected 1048576 internal journal bytes" } }
         }
@@ -165,7 +165,7 @@ priv fn run_images(opts: Options, text: str, capacity: u32, intent: vana.intent.
             }
         }
         let configured = opts.settings.is_some()
-        let final = if opts.frames is .Some(dir) {
+        let (final, machine, now) = if opts.frames is .Some(dir) {
             std.sys.Fs.create_dir_mode(dir, 0o700)?
             provide { FrameFiles(dir) } { replay_image(mut app, text, opts.phone, configured)? }
         } else { replay_image(mut app, text, opts.phone, configured)? }
@@ -178,7 +178,6 @@ priv fn run_images(opts: Options, text: str, capacity: u32, intent: vana.intent.
             if opts.save.is_some() { read_card()? }
         }
         if opts.save_internal is .Some(path) { save_private(path, Nor.dump(nor))? }
-        if opts.save_settings is .Some(path) { save_private(path, Config.dump())? }
         if opts.png is .Some(path) {
             let png = image.png_encode(rgb565(final.pixels))?
             std.sys.Fs.write(path, png)?
@@ -192,26 +191,25 @@ priv fn run_images(opts: Options, text: str, capacity: u32, intent: vana.intent.
                 let catalog = vana.card.inspect() catch { e => fail Bad { reason: "card mount: $e" } }
                 let writable = catalog.open.is_none() && app.summary().phase == .Home && intent == .Clear
                 provide { vana.app.Bulk(catalog), vana.phone.FromCard(writable) } {
-                    deliver(opts, mut app, .Bulk, catalog.slots, catalog.capacity) catch {
-                        error => {
-                            // A truncated request doesn't undo earlier durable changes.
-                            if opts.phone && opts.save_card is .Some(path) { save_card(path)? }
-                            fail error
-                        },
-                    }
+                    deliver(opts, mut app, mut machine, now, .Bulk, catalog.slots, catalog.capacity)?
                 }
             } else if app.on_internal() {
                 let count = app.used()
                 provide { vana.app.InternalSlots, vana.app.Recorded, vana.phone.NoPlans } {
-                    deliver(opts, mut app, .Internal, count, nor)?
+                    deliver(opts, mut app, mut machine, now, .Internal, count, nor)?
                 }
             } else {
                 let count = app.used()
-                provide { vana.app.Recorded, vana.phone.NoPlans } { deliver(opts, mut app, .Internal, count, capacity)? }
+                provide { vana.app.Recorded, vana.phone.NoPlans } { deliver(opts, mut app, mut machine, now, .Internal, count, capacity)? }
             }
         }
-        if opts.save_card is .Some(path) { save_card(path)? }
+        save_images(opts)?
     }
+}
+
+priv fn save_images(opts: Options) needs { std.sys.Fs, Image, Config } fails { std.sys.IoError } {
+    if opts.save_card is .Some(path) { save_card(path)? }
+    if opts.save_settings is .Some(path) { save_private(path, Config.dump())? }
 }
 
 priv fn save_card(path: str) needs { std.sys.Fs, Image } fails { std.sys.IoError } {

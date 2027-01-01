@@ -120,5 +120,8 @@ pub fn Client.phone_status(c: Client) -> str {
     let rssi: Option<i32> = if online { c.rssi } else { .None }
     let error = if c.op is .Failed(f) { std.json.encode(f.word()) } else { "null" }
     let op = "{\"seq\":${c.seq},\"pending\":${pending(c.op)},\"error\":$error}"
-    "{\"configured\":$configured,\"state\":\"${c.phone_state()}\",\"online\":$online,\"rssi\":${std.json.encode(rssi)},\"op\":$op,\"networks\":${c.scan.networks()}}"
+    let start = "{\"configured\":$configured,\"state\":\"${c.phone_state()}\",\"online\":$online,\"rssi\":${std.json.encode(rssi)},\"op\":$op,\"networks\":"
+    // Rust reserves 160 of the 1280 bytes for framing. Keep the strongest complete entries.
+    let networks = c.scan.networks(1120 - start.len() - 1)
+    "$start$networks}"
 }

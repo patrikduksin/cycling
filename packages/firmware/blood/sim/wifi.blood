@@ -2,6 +2,7 @@ namespace sim
 
 priv service AccessPoint {
     fn reset()
+    fn automatic()
     fn input(text: str) -> bool
 }
 
@@ -11,7 +12,13 @@ priv layer WifiLab: vana.wifi.Radio, vana.wifi.Access, AccessPoint {
     let ready: std.cell.Cell<bool> = std.cell.Cell.new(false)
     let remaining: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
 
+    let simulate: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let answer: std.cell.Cell<vana.wifi.Event> = std.cell.Cell.new(vana.wifi.Event.None)
+
+    fn automatic() { simulate.set(true) }
     fn reset() {
+        simulate.set(false)
+        answer.set(.None)
         next.set(.None)
         up.set(false)
         ready.set(false)
@@ -65,10 +72,22 @@ priv layer WifiLab: vana.wifi.Radio, vana.wifi.Access, AccessPoint {
 
     fn install(ssid: [u8], password: [u8], _wpa3: bool) -> bool {
         if ssid.is_empty() || password.is_empty() || ready.get() { return false }
+        if simulate.get() {
+            if ssid != b"Workshop" { answer.set(.Left(201)) }
+            else if password != b"correct horse" { answer.set(.Left(202)) }
+            else { answer.set(.Joined) }
+        }
         ready.set(true)
         true
     }
-    fn connect() -> bool { ready.get() }
+    fn connect() -> bool {
+        if !ready.get() { return false }
+        if simulate.get() {
+            next.set(answer.get())
+            up.set(answer.get() == .Joined)
+        }
+        true
+    }
     fn address() -> bool { up.get() }
     fn rssi() -> Option<i32> { if ready.get() { .Some(-50) } else { .None } }
     fn forget() -> bool { ready.set(false); true }

@@ -1,0 +1,29 @@
+namespace vana.phone
+
+/// A complete request passed the session and ride checks. Its body is
+/// borrowed only until the controller returns the HTTP response.
+pub enum Wifi { Read, Scan, Join(std.bytes.Bytes), Forget }
+
+priv fn unavailable(_op: Wifi) -> (u16, str) { (503, r#"{"error":"radio"}"#) }
+
+priv fn wifi_path(path: str) -> bool { path == "/api/wifi" || path.starts_with("/api/wifi/") }
+
+priv fn wifi_request(method: Method, path: str) -> Work {
+    if path == "/api/wifi/scan" {
+        return if method == .Post { .Wifi(.Scan) } else { .Text(405, "") }
+    }
+    if path != "/api/wifi" { return .Text(404, r#"{"error":"not_found"}"#) }
+    match method {
+        .Get => .Wifi(.Read),
+        .Delete => .Wifi(.Forget),
+        .Put => .Text(400, r#"{"error":"json"}"#),
+        _ => .Text(405, ""),
+    }
+}
+
+priv fn wifi_upload(method: Method, path: str, length: u32) -> Upload {
+    if path != "/api/wifi" && path != "/api/wifi/scan" { return .Refused(404, r#"{"error":"not_found"}"#) }
+    if path != "/api/wifi" || method != .Put { return .Refused(405, "") }
+    if length.to_u64() > vana.wifi.JOIN_BODY_MAX { return .Refused(413, r#"{"error":"too_large"}"#) }
+    .Join(std.bytes.Bytes.with_capacity(length.to_u64()))
+}

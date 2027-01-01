@@ -151,6 +151,9 @@ At Home, `COURSE LOAD` opens `course.dat` (VCRS v2, up to 2,048 points).
 A matching VTRN v2 `course-turns.dat` supplies all turns (`Stored`) or the
 first part (`Prefix`). Without it the bike inspects the route in bounded
 steps (`Scan`). The simulator reports the same fields under `turns`.
+Use `NAVIGATION` for current guidance (`navigation` in the simulator).
+The map shows the upcoming turn or the way back to a missed junction.
+GPS expiry hides directional cues until a fresh fix arrives.
 `WORKOUT LOAD` opens `workouts/today.vw` (VW v2). The host requests this
 reload after changing today's file. Check `today` separately. Failed loads
 keep the preview. For RAM previews use `VANA COURSE DEMO` or `VANA WORKOUT VO2`.
@@ -271,6 +274,17 @@ with `cargo dev files get course.dat .local/course.dat` or
 `cargo dev files get workouts/today.vw .local/today.vw`. The app refreshes
 the changed plan immediately. A disconnect after commit can lose the reply,
 so read the plan before retrying.
+
+A GPX upload computes the turn list before thinning the route. Losing its
+optional `course-turns.dat` file leaves the course usable. A matching route
+checksum is required before the bike uses a saved turn list.
+
+The authenticated phone reads saved network names and signal strength
+with GET on `/api/wifi`. POST to `/api/wifi/scan` returns the sequence
+number to poll. PUT and DELETE on `/api/wifi` change settings on the ride
+image in slot A. The phone waits for the journal commit before changing
+the radio. Slot B refuses writes. A scan can run while connected.
+Use `WIFI STATUS` for anonymous counts. Keep phone replies with names private.
 
 For local approval on `--ride`, pull down at Home and tap **Sync with phone**.
 Compare all six digits. Wait one second after display, then tap **Match** or

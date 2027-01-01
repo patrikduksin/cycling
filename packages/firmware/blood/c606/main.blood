@@ -157,7 +157,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             if !device.transfer.active() && !device.phone.active() { device.app.look_ahead(now) }
             let after_input = uptime_us() / 1000
             if writable && !occupied(device) { flush_settings(mut device, after_input) }
-            pump_phone(mut device, after_input)
+            pump_phone(mut device, after_input, writable)
             draw(mut device, after_input)
             Board.wait(if device.transfer.active() { 1 } else { 5 })
         }

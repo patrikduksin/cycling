@@ -137,34 +137,56 @@ priv fn pair(mut link: PhoneSync, mut app: App, now: u64, available: bool)
     }
 }
 
+/// First association must settle before advertising. An authenticated peer
+/// can then scan, change or remove the network without closing its own link.
+pub fn PhoneSync.radio_ready(link: PhoneSync, wifi: vana.wifi.Client) -> bool {
+    link.active() || !wifi.active() || wifi.status().link == .Address || wifi.status().link == .Retrying
+}
+
+@derive(Copy)
+pub struct PhoneAccess { pub available: bool, pub writable_flash: bool }
+
 @inline(never)
-pub fn PhoneSync.poll(mut link: PhoneSync, mut app: App, now: u64, product: vana.fit.Product, available: bool)
-    needs { Nonce, Storage, Slots, vana.card.Blocks, vana.card.Write, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel } {
+pub fn PhoneSync.poll(mut link: PhoneSync, mut app: App, now: u64, product: vana.fit.Product,
+                      access: PhoneAccess, mut wifi: vana.wifi.Client, mut settings: vana.preferences.Journal)
+    -> Option<vana.preferences.Save>
+    needs { Nonce, Storage, Slots, vana.card.Blocks, vana.card.Write, vana.phone.Peripheral, vana.phone.Stream,
+            vana.phone.Channel, vana.wifi.Radio, vana.wifi.Access, vana.preferences.Reader, vana.preferences.Writer } {
+    let saved: Option<vana.preferences.Save> = .None
+    let available = access.available
     let visible = app.phone.view.is_some()
     if visible { pair(mut link, mut app, now, available) }
     if !link.active() {
         if app.phone.view is .Some(.Waiting | .Compare(_) | .Approved | .Serving) {
             present(mut app, .Some(status(link.sync.screen(now))), now)
         }
-        return
+        return .None
     }
     if !available || !offerable(app, link.card.is_some()) {
         link.sync.close()
     } else {
+        let can_save = access.writable_flash && app.can_save()
         let utc = if link.card is .Some(catalog) {
             let info = app.phone_snapshot(catalog.slots, catalog.capacity)
             let writable = app.summary().phase == .Home && app.startup().is_some() && app.on_card()
                 && app.intent() == .Clear && app.error().is_none()
             provide { Bulk(catalog), vana.phone.FromCard(writable) } {
-                let result = link.sync.poll(now, info, product)
+                let result = link.sync.poll_network(now, info, product) { op =>
+                    phone_wifi(mut wifi, mut settings, now, can_save, mut saved, op)
+                }
                 if vana.phone.Changed.file() is .Some(file) { refresh_plan(mut app, file) }
                 result
             }
         } else {
             let info = app.phone_snapshot(app.used(), app.capacity())
-            provide { Recorded, vana.phone.NoPlans } { link.sync.poll(now, info, product) }
+            provide { Recorded, vana.phone.NoPlans } {
+                link.sync.poll_network(now, info, product) { op =>
+                    phone_wifi(mut wifi, mut settings, now, can_save, mut saved, op)
+                }
+            }
         }
         if utc is .Some(ms) { set_clock(mut app, now, ms) }
     }
     if app.phone.view.is_some() { present(mut app, .Some(status(link.sync.screen(now))), now) }
+    saved
 }

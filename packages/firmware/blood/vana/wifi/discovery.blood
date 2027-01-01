@@ -30,13 +30,14 @@ priv fn keep(mut found: [Discovery; 8], ssid: [u8; 32], ap: Observation) {
 }
 
 // Only the authenticated phone response may include network names.
-pub fn Scan.networks(s: Scan) -> str {
+pub fn Scan.networks(s: Scan, limit: u64 = 1120) -> str {
     if s.phase != .Done { return "[]" }
     let out = std.bytes.Bytes.new()
     out.push_str("[")
     for entry in s.found {
         if entry.len == 0 { break }
-        if out.len() > 1 { out.push_str(",") }
+        let mark = out.len()
+        if mark > 1 { out.push_str(",") }
         out.push_str("{\"ssid\":")
         std.json.push_str_bytes(mut out, entry.ssid[..entry.len.to_u64()])
         out.push_str(",\"rssi\":")
@@ -44,6 +45,7 @@ pub fn Scan.networks(s: Scan) -> str {
         out.push_str(",\"secure\":")
         out.push_str(if entry.secure { "true" } else { "false" })
         out.push_str("}")
+        if out.len() + 1 > limit { out.truncate(mark); break }
     }
     out.push_str("]")
     out.to_str() ?? "[]"

@@ -57,7 +57,7 @@ priv layer Random: vana.app.Nonce needs { Board } {
 }
 
 priv fn radio_free(device: Device) -> bool {
-    device.product.is_some() && !device.transfer.active() && !device.ble.active() && !device.wifi.active()
+    device.product.is_some() && !device.transfer.active() && !device.ble.active() && device.phone.radio_ready(device.wifi)
         && !device.link.gnss_status().active()
 }
 
@@ -72,13 +72,18 @@ priv fn phone_command(mut device: Device, now: u64, text: str) -> vana.console.R
     reply
 }
 
-priv fn pump_phone(mut device: Device, now: u64)
+priv fn pump_phone(mut device: Device, now: u64, writable: bool)
     needs { vana.app.Nonce, vana.app.Storage, vana.app.Slots, vana.card.Blocks, vana.card.Write,
-            vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel } {
+            vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
+            vana.wifi.Radio, vana.wifi.Access, vana.preferences.Reader, vana.preferences.Writer } {
     let before = device.app.phone_view()
     if before.is_none() && !device.phone.active() { return }
     let .Some(profile) = device.product else { return }
     let available = radio_free(device)
-    device.phone.poll(mut device.app, now, profile, available)
+    let access = vana.app.PhoneAccess { available, writable_flash: writable }
+    if device.phone.poll(mut device.app, now, profile, access, mut device.wifi, mut device.settings) is .Some(saved) {
+        if saved == .Saved { device.settings_from = .Current }
+        device.last_save = .Some(saved)
+    }
     if before != device.app.phone_view() { device.next_frame = 0 }
 }

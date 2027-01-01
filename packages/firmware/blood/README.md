@@ -116,6 +116,7 @@ last column after the trace path.
 | GNSS pause and automatic reopen during Wi-Fi work | [gnss](scenarios/gnss.trace) | none |
 | Saved workout with time and distance steps | [today](scenarios/today.trace) | `--ride --card @training` |
 | ANT+ selection, reconnect and forget | [pairing](scenarios/pairing.trace) | `--ride` |
+| Turn arrows, missed junctions, return and GPS expiry | [map-course](scenarios/map-course.trace) | `--ride` |
 | Approaching traffic and link faults | [radar](scenarios/radar.trace) | `--ride` |
 | Phone approval and disconnect | [phone](scenarios/phone.trace) | `--ride --card @demo` |
 | Power meter zero and companion packets | [zero](scenarios/zero.trace), [companion](scenarios/companion.trace) | Bench |
@@ -199,6 +200,16 @@ VW v2 (up to 475 bytes) for a workout. The simulator reads the GPX as fragments 
 Only a complete request can replace a file. Replay `--ride --card "$out/after.img"`
 to check the next boot. `--save-card` writes a private copy even when the last
 request ends early. The source image stays unchanged.
+
+The paired phone can also read `GET /api/wifi`, start a scan with
+`POST /api/wifi/scan`, join with `PUT /api/wifi` or forget with DELETE.
+Each accepted change returns a sequence number. Poll GET until that
+operation settles. In `--phone`, the simulated network **Workshop** accepts
+the test password `correct horse`. Use `--save-settings` and `--settings` to
+test a reboot. Trace tests control association, DHCP and loss separately
+with `AIR` events. [pairing.test.js](tools/pairing.test.js) covers live
+provisioning and interrupted flash writes. This flow never contacts a real
+network. Keep the settings image private.
 
 The default offer is the latest ride. `--activity recent` offers up to
 32 closed card rides, newest first, from `--card` or unchanged `--load`

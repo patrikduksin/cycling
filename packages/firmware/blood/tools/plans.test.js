@@ -62,3 +62,25 @@ test('a disconnect keeps the previous commit and drops a complete GPX missing it
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('a later partial request cannot roll back a network edit on a bike without a card', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vana-phone-settings-'))
+  try {
+    const saved = join(dir, 'saved.bin')
+    const body = JSON.stringify({ ssid: 'Workshop', password: 'correct horse' })
+    const edit = Buffer.from(`PUT /api/wifi HTTP/1.1\r\nHost: vana\r\nContent-Length: ${body.length}\r\n\r\n${body}`)
+    const result = Bun.spawnSync([sim, '--phone', '--save-settings', saved], {
+      stdin: Buffer.concat([Buffer.from([edit.length, 0]), edit, Buffer.from([8, 0, 68])]),
+    })
+    expect(result.exitCode).not.toBe(0)
+    expect(result.stderr.toString()).toContain('incomplete phone request')
+    expect(result.stdout.toString()).toContain('202 Accepted')
+    expect(result.stdout.toString()).not.toContain('correct horse')
+    expect((await stat(saved)).mode & 0o077).toBe(0)
+    await withPhone([sim, '--settings', saved], async request => {
+      expect(await (await request('/api/wifi')).json()).toMatchObject({ configured: 'Workshop' })
+    })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

@@ -242,3 +242,28 @@ test "refused station stop or key removal cannot start a replacement" {
         }
     }
 }
+
+@derive(std.Json)
+priv struct ScanReply { pub networks: Vec<NetworkReply> }
+
+@derive(std.Json)
+priv struct NetworkReply { pub ssid: str, pub rssi: i32, pub secure: bool }
+
+test "escaped scan entries stop on a complete network within the companion reply budget" {
+    let c = Client.new(Network.new([1u8; 32], b"test-only", false))
+    c.scan.phase = .Done
+    for i in 0..8 {
+        let name: [u8; 32] = [1; 32]
+        name[0] = 65u8 + i.to_u8()
+        keep(mut c.scan.found, name, .{ channel: 6, rssi: -30 - i.to_i32(), auth: .Wpa2 })
+    }
+    let body = c.phone_status()
+    assert body.len() <= 1120
+    let list = std.json.decode<ScanReply>(body)?
+    assert !list.networks.is_empty() && list.networks.len() < 8
+    for i in 0..list.networks.len() {
+        let row = list.networks[i]
+        assert row.ssid.len() == 32 && row.ssid.byte(0) == 65u8 + i.to_u8()
+        assert row.rssi == -30 - i.to_i32() && row.secure
+    }
+}

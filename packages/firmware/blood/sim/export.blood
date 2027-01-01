@@ -19,8 +19,10 @@ priv fn recording(app: vana.app.App) -> bool {
     phase != .Home && phase != .Done
 }
 
-priv fn deliver(opts: Options, mut app: vana.app.App, medium: vana.phone.Medium, count: u32, capacity: u32)
-    needs { vana.fit.Source, vana.phone.Plans, std.sys.Fs, std.sys.Stdio } fails { vana.fit.Error, std.sys.IoError, Bad } {
+priv fn deliver(opts: Options, mut app: vana.app.App, mut m: Machine, now: u64,
+                medium: vana.phone.Medium, count: u32, capacity: u32)
+    needs { vana.fit.Source, vana.phone.Plans, std.sys.Fs, std.sys.Stdio, AccessPoint, vana.wifi.Radio, vana.wifi.Access,
+            vana.preferences.Reader, vana.preferences.Writer, Config, Image } fails { vana.fit.Error, std.sys.IoError, Bad } {
     let choice: vana.phone.Selection = match opts.activity {
         .Some("recent") => .Recent,
         .Some(id) => .Card(id.clone()),
@@ -31,7 +33,15 @@ priv fn deliver(opts: Options, mut app: vana.app.App, medium: vana.phone.Medium,
         let .Some(activity) = session.activity() else { fail vana.fit.Error.Empty }
         std.sys.Fs.write(path, export(activity)?)?
     }
-    if opts.phone { phone(mut app, session, count, capacity)? }
+    if opts.phone {
+        phone(mut app, session, count, capacity, mut m, now) catch {
+            error => {
+                // A later disconnect cannot undo previously committed requests.
+                save_images(opts)?
+                fail error
+            },
+        }
+    }
 }
 
 priv fn export(activity: vana.fit.Activity) -> Vec<u8> needs { vana.fit.Source } fails { vana.fit.Error } {

@@ -205,3 +205,44 @@ test('paired RX rejects early unauthenticated states, malformed hex and USB bypa
   expect(pipeBypass.exitCode).not.toBe(0)
   expect(pipeBypass.stderr.toString()).toContain('use the phone profile for --phone')
 })
+
+const joinNetwork = JSON.stringify({ ssid: 'Workshop', password: 'correct horse' })
+const joinRequest = frameHex(
+  `PUT /api/wifi HTTP/1.1\r\nHost: vana\r\nContent-Length: ${joinNetwork.length}\r\n\r\n${joinNetwork}`,
+)
+
+test('network setup keeps the phone connected and credentials out of simulator output', () => {
+  const remove = frameHex('DELETE /api/wifi HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n')
+  const rows = snapshots(serving + `1350 SHOW
+1400 AIR PHONE RX ${joinRequest}
+1470 SHOW
+1500 AIR JOINED
+1570 SHOW
+1600 AIR ADDRESS
+1950 SHOW
+2050 AIR PHONE RX ${remove}
+2500 SHOW
+2600 AIR PHONE DROP
+2700 SHOW
+`, ...training)
+  expect(states(rows)).toEqual(['Serving', 'Serving', 'Serving', 'Serving', 'Serving', 'Closed'])
+  expect(rows.map(row => row.wifi.link)).toEqual(['Idle', 'Associating', 'Dhcp', 'Address', 'Idle', 'Idle'])
+  expect(rows[1]).toMatchObject({ save: 'Saved', settings_source: 'Current' })
+  expect(JSON.stringify(rows)).not.toMatch(/Workshop|correct horse/)
+})
+
+test('interrupted network edits leave the radio alone until the journal is reopened', () => {
+  for (const [cut, source] of [
+    ['ERASE', 'Empty'], ['BODY', 'Interrupted'], ['COMMIT', 'Interrupted'], ['ACK', 'Current'],
+  ]) {
+    const [before, after] = snapshots(serving + `1370 FAIL SETTINGS ${cut}
+1400 AIR PHONE RX ${joinRequest}
+1470 SHOW
+1900 AIR PHONE DROP
+2000 BOOT
+2100 SHOW
+`, ...training)
+    expect(before).toMatchObject({ save: 'Uncertain', phone: 'Serving', wifi: { link: 'Idle' } })
+    expect(after).toMatchObject({ settings_source: source, wifi: { link: 'Idle' } })
+  }
+})

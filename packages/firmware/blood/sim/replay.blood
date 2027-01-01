@@ -177,7 +177,8 @@ priv fn advance(mut app: vana.app.App, now: u64, event: vana.app.Event, injectio
 
 priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
     needs { vana.preferences.Reader, vana.preferences.Writer, vana.app.Nonce, vana.app.Storage, vana.app.Slots,
-            vana.card.Blocks, vana.card.Write, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel } {
+            vana.card.Blocks, vana.card.Write, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
+            vana.wifi.Radio, vana.wifi.Access } {
     let _ = app.manage_sensors(mut m.link, now)
     pairing(mut m, mut app, now)
     if occupied(m) { return }
@@ -221,17 +222,20 @@ priv fn receive(mut app: vana.app.App, mut m: Machine, now: u64, bytes: [u8], in
 priv fn replay(mut app: vana.app.App, text: str, quiet: bool = false) -> Capture
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write }
     fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
-    provide { ConfigFlash, NorImage(false) } { replay_image(mut app, text, quiet, false)? }
+    provide { ConfigFlash, NorImage(false), WifiLab } {
+        let (frame, _, _) = replay_image(mut app, text, quiet, false)?
+        frame
+    }
 }
 
-priv fn replay_image(mut app: vana.app.App, text: str, quiet: bool, configured: bool) -> Capture
+priv fn replay_image(mut app: vana.app.App, text: str, quiet: bool, configured: bool) -> (Capture, Machine, u64)
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write,
-            Nor, vana.app.Internal, Config, vana.preferences.Reader, vana.preferences.Writer }
+            Nor, vana.app.Internal, Config, vana.preferences.Reader, vana.preferences.Writer, AccessPoint, vana.wifi.Radio, vana.wifi.Access }
     fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
-    provide { WifiLab, SensorLab, TimeLab, PhoneLab, vana.phone.Buffered(16) } { run_trace(mut app, text, quiet, configured)? }
+    provide { SensorLab, TimeLab, PhoneLab, vana.phone.Buffered(16) } { run_trace(mut app, text, quiet, configured)? }
 }
 
-priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: bool) -> Capture
+priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: bool) -> (Capture, Machine, u64)
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write,
             Nor, vana.app.Internal, Config, vana.preferences.Reader, vana.preferences.Writer, Peer, AccessPoint, vana.ble.Radio, vana.ble.Central,
             vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, TimePeer, PhonePeer, vana.app.Nonce,
@@ -378,6 +382,6 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
     if injected && (!Media.fired() || !Nor.fired()) { fail Bad { reason: "unused write fault at end of trace" } }
     if m.fail_gnss { fail Bad { reason: "unused GNSS fault at end of trace" } }
     if cut && !Config.fired() { fail Bad { reason: "unused settings fault at end of trace" } }
-    if last is .Some(frame) { return frame }
-    show(mut app, m, now, quiet)?
+    let frame = if last is .Some(capture) { capture } else { show(mut app, m, now, quiet)? }
+    (frame, m, now)
 }

@@ -77,13 +77,15 @@ priv fn plan_request(method: Method, file: PlanFile) -> Work needs { Plans } {
 priv enum Upload {
     Workout(std.bytes.Bytes),
     Course(vana.course.Gpx),
+    Join(std.bytes.Bytes),
     Refused(u16, str),
 }
 
 @inline(never)
-priv fn begin_upload(path: str, length: u32, denied: bool, busy: bool) -> Upload {
+priv fn begin_upload(method: Method, path: str, length: u32, denied: bool, busy: bool) -> Upload {
     if denied { return .Refused(401, "") }
     if busy { return .Refused(503, r#"{"error":"ride"}"#) }
+    if wifi_path(path) { return wifi_upload(method, path, length) }
     match plan_file(path) {
         .Some(.Workout) if length.to_u64() > vana.workout.ENCODED_MAX =>
             .Refused(413, r#"{"error":"too_large"}"#),
@@ -103,6 +105,7 @@ priv fn invalid_track(error: vana.course.Refusal) -> str {
 @inline(never)
 priv fn append_upload(move pending: Upload, bytes: [u8]) -> Upload {
     match move pending {
+        .Join(data) => { data.push_bytes(bytes); .Join(move data) },
         .Workout(data) => { data.push_bytes(bytes); .Workout(move data) },
         .Course(track) => {
             track.feed(bytes) catch { error => return .Refused(422, invalid_track(error)) }
@@ -115,6 +118,7 @@ priv fn append_upload(move pending: Upload, bytes: [u8]) -> Upload {
 @inline(never)
 priv fn finish_upload(move pending: Upload) -> Work needs { Plans } {
     let (status, body) = match move pending {
+        .Join(data) => return .Wifi(.Join(move data)),
         .Workout(data) => Plans.put(.Workout(move data)),
         .Course(track) => {
             let (bytes, turns) = vana.course.Gpx.finish_with_turns(move track) catch { error =>

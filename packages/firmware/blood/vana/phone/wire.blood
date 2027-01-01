@@ -22,12 +22,18 @@ pub fn Wire.idle(wire: Wire) -> bool { wire.inbound.idle() }
 pub fn Wire.feed(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
                  bytes: [u8], info: Snapshot = .{}) -> bool
     needs { Channel, vana.fit.Source, Plans } {
+    wire.receive(mut session, access, product, bytes, info, unavailable)
+}
+
+pub fn Wire.receive(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
+                    bytes: [u8], info: Snapshot, control: Wifi -> (u16, str)) -> bool
+    needs { Channel, vana.fit.Source, Plans } {
     let at: u64 = 0
     while at < bytes.len() {
         let work = decode(mut wire, mut session, access, product, bytes, mut at, info)
         let out = Output {}
         while work.is_some() {
-            if !serve(mut work, out, mut session, product, std.u32.MAX) {
+            if !serve(mut work, out, mut session, product, std.u32.MAX, control) {
                 wire.inbound.close()
                 return false
             }
@@ -37,7 +43,7 @@ pub fn Wire.feed(mut wire: Wire, mut session: Session, access: Access, product: 
     !wire.inbound.closed()
 }
 
-priv enum Work { Text(u16, str), List(Index), Body(str, u64), Find(Lookup), Fit(std.Box<Download>) }
+priv enum Work { Wifi(Wifi), Text(u16, str), List(Index), Body(str, u64), Find(Lookup), Fit(std.Box<Download>) }
 
 priv fn decode(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
                bytes: [u8], mut at: u64, info: Snapshot) -> Option<Work> needs { Plans } {
@@ -50,7 +56,7 @@ priv fn decode(mut wire: Wire, mut session: Session, access: Access, product: va
             .Some(route(mut session, current, product, request, info))
         },
         .Head(request) if request.method == .Put || request.method == .Post => {
-            wire.upload = .Some(begin_upload(request.path, request.content_length, wire.denied, session.offer == .Busy))
+            wire.upload = .Some(begin_upload(request.method, request.path, request.content_length, wire.denied, session.offer == .Busy))
             .None
         },
         .Head(_) => { wire.inbound.close(); .None },
@@ -75,6 +81,10 @@ priv fn route(mut session: Session, access: Access, product: vana.fit.Product, r
     if access == .Denied { return .Text(401, "") }
     let method = request.method
     let path = request.path
+    if wifi_path(path) {
+        if session.offer == .Busy { return .Text(503, r#"{"error":"ride"}"#) }
+        return wifi_request(method, path)
+    }
     if method == .Options { return .Text(204, "") }
     if method == .Get && path == "/api/status" { return .Text(200, status_json(session, product, info)) }
     if session.offer == .Busy { return .Text(503, "{\"error\":\"ride\"}") }
@@ -104,12 +114,16 @@ priv fn routed(move job: Plan) -> Work {
 }
 
 priv fn serve(mut work: Option<Work>, out: Output, mut session: Session, product: vana.fit.Product,
-              budget: u32) -> bool needs { Channel, vana.fit.Source } {
+              budget: u32, control: Wifi -> (u16, str)) -> bool needs { Channel, vana.fit.Source } {
     provide { Response(out) } {
         let current = move work
         work = .None
         match move current {
             .None => true,
+            .Some(.Wifi(op)) => {
+                let (code, body) = control(op)
+                Reply.plain(code, body)
+            },
             .Some(.Text(code, body)) => Reply.plain(code, body),
             .Some(.List(cursor)) => {
                 let listing = step_index(mut cursor, budget) ?? return Reply.plain(503, "")
@@ -165,7 +179,7 @@ priv fn Output.begin(out: Output, status: u16, size: u64, fit: bool) -> bool nee
     if out.remaining.get().is_some() { return false }
     out.remaining.set(.Some(size))
     let reason = match status {
-        200 => "OK", 204 => "No Content", 400 => "Bad Request", 401 => "Unauthorized",
+        200 => "OK", 202 => "Accepted", 204 => "No Content", 400 => "Bad Request", 401 => "Unauthorized",
         404 => "Not Found", 405 => "Method Not Allowed", 409 => "Conflict",
         413 => "Content Too Large", 422 => "Unprocessable Content",
         507 => "Insufficient Storage", _ => "Service Unavailable",

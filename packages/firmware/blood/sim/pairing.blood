@@ -91,10 +91,16 @@ priv layer Preview: vana.app.Display {
 
 priv fn pairing(mut m: Machine, mut app: vana.app.App, now: u64)
     needs { vana.app.Nonce, vana.app.Storage, vana.app.Slots, vana.card.Blocks, vana.card.Write,
-            vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel } {
+            vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
+            vana.wifi.Radio, vana.wifi.Access, vana.preferences.Reader, vana.preferences.Writer } {
     let before = app.phone_view()
     if before.is_none() && !m.phone.active() { return }
-    m.phone.poll(mut app, now, .{ name: "VANA C606", fit_id: 606 }, !m.wifi.active() && !m.ble.active() && !m.link.gnss_status().active())
+    let available = m.phone.radio_ready(m.wifi) && !m.ble.active() && !m.link.gnss_status().active()
+    if m.phone.poll(mut app, now, .{ name: "VANA C606", fit_id: 606 },
+                    .{ available, writable_flash: true }, mut m.wifi, mut m.settings) is .Some(saved) {
+        if saved == .Saved { m.source = .Current }
+        m.saved = .Some(saved)
+    }
     if app.phone_view() != before && app.phone_view() is .Some(.Compare(_)) {
         provide { Preview, vana.ui.Text.Silent } {
             let assert .Ok(_) = try app.render(.Volatile)

@@ -1,0 +1,335 @@
+namespace vana.phone
+
+@derive(Eq)
+priv struct CapturedRequest {
+    head: InboundHead,
+    body: Vec<u8>,
+}
+
+priv fn frame_chunk(chunk: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u16_le(chunk.len().to_u16())
+    out.push_bytes(chunk)
+    out
+}
+
+priv fn frame_chunks(data: [u8], max_frame: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(data.len(), at + max_frame)
+        out.push_u16_le((end - at).to_u16())
+        out.push_bytes(data[at..end])
+        at = end
+    }
+    out
+}
+
+priv fn raw_http(method: str, target: str, body: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("$method $target HTTP/1.1\r\nHost: vana\r\nContent-Length: ${body.len()}\r\n\r\n")
+    out.push_bytes(body)
+    out
+}
+
+priv fn collect_all(mut p: Inbound, stream: [u8], step_size: u64) -> Option<Vec<CapturedRequest>> {
+    let requests = Vec.new<CapturedRequest>()
+    let current_head: Option<InboundHead> = .None
+    let current_body = Vec.new<u8>()
+    let pos: u64 = 0
+    while pos < stream.len() {
+        let end = std.num.min(stream.len(), pos + step_size)
+        let slice = stream[pos..end]
+        let at: u64 = 0
+        loop {
+            match p.step(slice, mut at) {
+                .NeedMore => break,
+                .Closed => return .None,
+                .Head(h) => {
+                    assert current_head.is_none()
+                    if h.content_length == 0 {
+                        assert p.idle()
+                        requests.push(.{ head: move h, body: [] })
+                    } else {
+                        assert !p.idle() && p.body_remaining() == h.content_length
+                        current_head = .Some(move h)
+                    }
+                },
+                .Body { start, end: bend, complete } => {
+                    assert start < bend && bend <= slice.len()
+                    for b in slice[start..bend] { current_body.push(b) }
+                    if complete {
+                        let .Some(h) = std.mem.replace(mut current_head, .None) else { return .None }
+                        assert p.idle() && current_body.len() == h.content_length.to_u64()
+                        let body = std.mem.replace(mut current_body, Vec.new<u8>())
+                        requests.push(.{ head: move h, body: move body })
+                    } else {
+                        assert !p.idle() && p.body_remaining() > 0
+                    }
+                },
+            }
+        }
+        assert at == slice.len()
+        pos = end
+    }
+    if current_head.is_some() { return .None }
+    .Some(move requests)
+}
+
+test "inbound parses legacy zero-length requests and DELETE" {
+    let cases = [
+        ("GET", "/api/status", InboundMethod.Get, "/api/status", ""),
+        ("GET", "/api/activities/i12-3.fit?start=1789000000", InboundMethod.Get, "/api/activities/i12-3.fit", "start=1789000000"),
+        ("POST", "/api/synced?activity=i12-3&receipt=7&crc=47828", InboundMethod.Post, "/api/synced", "activity=i12-3&receipt=7&crc=47828"),
+        ("PUT", "/api/time?unix_ms=1795500720000", InboundMethod.Put, "/api/time", "unix_ms=1795500720000"),
+        ("DELETE", "/api/phone", InboundMethod.Delete, "/api/phone", ""),
+        ("OPTIONS", "/api/status", InboundMethod.Options, "/api/status", ""),
+        ("HEAD", "/api/status", InboundMethod.Head, "/api/status", ""),
+    ]
+    let stream = std.bytes.Bytes.new()
+    for (m, target, _, _, _) in cases {
+        stream.push_bytes(frame_chunks(raw_http(m, target, []), 254))
+    }
+    for read_step in [1u64, 5, 19, 254, stream.len()] {
+        let p = Inbound.new()
+        let assert .Some(got) = collect_all(mut p, stream, read_step)
+        assert p.idle() && p == Inbound.new()
+        assert got.len() == cases.len()
+        for i in 0..cases.len() {
+            let (_, _, method, path, query) = cases[i]
+            assert got[i].head == InboundHead { method, path: path.clone(), query: query.clone(), content_length: 0 }
+            assert got[i].body.is_empty()
+        }
+    }
+}
+
+test "inbound streams PUT and POST binary bodies across arbitrary frame and feed splits" {
+    let payload = std.bytes.Bytes.new()
+    for i in 0..600 {
+        payload.push_byte((i % 256).to_u8())
+    }
+    // Embed HTTP header terminator bytes inside the binary body to verify raw streaming.
+    payload.push_str("\r\n\r\nGET /evil HTTP/1.1\r\n\r\n")
+    let body_bytes = payload.into_vec()
+
+    for frame_size in [1u64, 7, 63, 254] {
+        let stream = std.bytes.Bytes.new()
+        stream.push_bytes(frame_chunks(raw_http("PUT", "/api/workouts", body_bytes), frame_size))
+        stream.push_bytes(frame_chunks(raw_http("POST", "/api/course?v=2", body_bytes[..17]), frame_size))
+        stream.push_bytes(frame_chunks(raw_http("DELETE", "/api/course", []), frame_size))
+        for read_step in [1u64, 3, 17, 128, stream.len()] {
+            let p = Inbound.new()
+            let assert .Some(got) = collect_all(mut p, stream, read_step)
+            assert p.idle() && p == Inbound.new()
+            assert got.len() == 3
+            assert got[0].head == InboundHead { method: .Put, path: "/api/workouts", query: "", content_length: body_bytes.len().to_u32() }
+            assert got[0].body == body_bytes
+            assert got[1].head == InboundHead { method: .Post, path: "/api/course", query: "v=2", content_length: 17 }
+            assert got[1].body == body_bytes[..17].to_vec()
+            assert got[2].head == InboundHead { method: .Delete, path: "/api/course", query: "", content_length: 0 }
+            assert got[2].body.is_empty()
+        }
+    }
+}
+
+test "inbound enforces frame boundary with no trailing bytes in last frame" {
+    // Zero-length request with trailing byte in same frame.
+    let trailing_zero = raw_http("GET", "/api/status", [])
+    trailing_zero.push_byte('!')
+    let p0 = Inbound.new()
+    let at0: u64 = 0
+    assert p0.step(frame_chunk(trailing_zero), mut at0) == .Closed
+    assert p0.closed() && !p0.idle()
+
+    // Head + body in same frame with 1 trailing byte past Content-Length.
+    let trailing_combined = raw_http("PUT", "/api/course", b"abc")
+    trailing_combined.push_byte('X')
+    let p1 = Inbound.new()
+    let at1: u64 = 0
+    assert p1.step(frame_chunk(trailing_combined), mut at1) == .Closed
+    assert p1.closed()
+
+    // Multi-frame body where the final frame carries 1 trailing byte past Content-Length.
+    let p2 = Inbound.new()
+    // Build exact head with Content-Length: 6, then a 4-byte frame, then a 3-byte frame (1 extra).
+    let req_head = "PUT /api/workouts HTTP/1.1\r\nHost: vana\r\nContent-Length: 6\r\n\r\n"
+    let bad_stream = frame_chunk(req_head)
+    bad_stream.push_bytes(frame_chunk(b"abcd"))
+    bad_stream.push_bytes(frame_chunk(b"ef!"))
+    let at2: u64 = 0
+    assert p2.step(bad_stream, mut at2) == .Head(InboundHead { method: .Put, path: "/api/workouts", query: "", content_length: 6 })
+    let s1 = p2.step(bad_stream, mut at2)
+    assert s1 is .Body { complete: false, .. }
+    // The 3-byte frame header exceeds remaining 2 bytes and must fail closed before emitting any slice.
+    assert p2.step(bad_stream, mut at2) == .Closed
+    assert p2.closed() && !p2.idle()
+}
+
+test "inbound rejects all invalid wire_tests heads, bad lengths, overlong bounds and stays closed" {
+    let valid = frame_chunk(raw_http("GET", "/api/status", []))
+    let bad_frames = [
+        frame_chunk([]),
+        frame_chunk("GET /api/status HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n!"),
+        frame_chunk("UNKNOWN / HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n"),
+        frame_chunk("GET / a HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n"),
+        frame_chunk("GET /\n HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n"),
+        frame_chunk("GET /#frag HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n"),
+        frame_chunk("GET x HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n"),
+        frame_chunk("GET /api/status HTTP/1.0\r\n\r\n"),
+        frame_chunk("GET /api/status HTTP/1.1\r\nHost: vana\r\nContent-Length: 1\r\n\r\n"),
+        frame_chunk("DELETE /api/phone HTTP/1.1\r\nHost: vana\r\nContent-Length: 1\r\n\r\n"),
+        frame_chunk("OPTIONS /api/status HTTP/1.1\r\nHost: vana\r\nContent-Length: 1\r\n\r\n"),
+        frame_chunk("HEAD /api/status HTTP/1.1\r\nHost: vana\r\nContent-Length: 1\r\n\r\n"),
+        frame_chunk("GET /api/status HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"),
+        frame_chunk("POST /api/course HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n"),
+        frame_chunk("GET /api/status HTTP/1.1\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n"),
+        frame_chunk("PUT /api/course HTTP/1.1\r\nHost: evil\r\nContent-Length: 0\r\n\r\n"),
+        frame_chunk("PUT /api/course HTTP/1.1\r\nHost: vana\r\nContent-Length: \r\n\r\n"),
+        frame_chunk("PUT /api/course HTTP/1.1\r\nHost: vana\r\nContent-Length: +5\r\n\r\n"),
+        frame_chunk("PUT /api/course HTTP/1.1\r\nHost: vana\r\nContent-Length: -0\r\n\r\n"),
+        frame_chunk("PUT /api/course HTTP/1.1\r\nHost: vana\r\nContent-Length: 00\r\n\r\n"),
+        frame_chunk("PUT /api/course HTTP/1.1\r\nHost: vana\r\nContent-Length: 05\r\n\r\n"),
+        frame_chunk("PUT /api/course HTTP/1.1\r\nHost: vana\r\nContent-Length: 4194305\r\n\r\n"),
+        frame_chunk("PUT /api/course HTTP/1.1\r\nHost: vana\r\nContent-Length: 99999999999999999999\r\n\r\n"),
+    ]
+    for bad in bad_frames {
+        let p = Inbound.new()
+        let input = bad.clone()
+        input.push_bytes(valid)
+        let at: u64 = 0
+        assert p.step(input, mut at) == .Closed
+        assert p.closed() && !p.idle()
+        let at2: u64 = 0
+        assert p.step(valid, mut at2) == .Closed
+        assert p.step([], mut at2) == .Closed
+    }
+
+    // Non-ASCII, DEL (127) and NUL (0) in head are rejected.
+    let non_ascii = std.bytes.Bytes.new()
+    non_ascii.push_str("GET /")
+    non_ascii.push_byte(0x80)
+    non_ascii.push_str(" HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n")
+    let del_head = std.bytes.Bytes.new()
+    del_head.push_str("GET /")
+    del_head.push_byte(127)
+    del_head.push_str(" HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n")
+    let nul_head = std.bytes.Bytes.new()
+    nul_head.push_str("GET /")
+    nul_head.push_byte(0)
+    nul_head.push_str(" HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n")
+    for raw_bad in [non_ascii, del_head, nul_head] {
+        let p = Inbound.new()
+        let at: u64 = 0
+        assert p.step(frame_chunk(raw_bad), mut at) == .Closed
+        assert p.closed()
+    }
+
+    // Invalid frame lengths: 255, 256, 65535.
+    for size in [255u16, 256, 65535] {
+        let p = Inbound.new()
+        let raw = std.bytes.Bytes.new()
+        raw.push_u16_le(size)
+        let at: u64 = 0
+        assert p.step(raw, mut at) == .Closed
+        assert p.closed()
+    }
+
+    // Bounded head: 254 zero bytes fit, 256 without CRLFCRLF closes.
+    let p_full = Inbound.new()
+    let full = std.bytes.Bytes.zeroed(256)
+    full.put_u16_le(0, 254)
+    let at_full: u64 = 0
+    assert p_full.step(full, mut at_full) == .NeedMore
+    assert !p_full.idle() && !p_full.closed()
+    let at_ab: u64 = 0
+    assert p_full.step(frame_chunk("ab"), mut at_ab) == .Closed
+    assert p_full.closed()
+}
+
+test "inbound accepts exact max path, query, head and 4 MiB content length and rejects +1" {
+    let p96 = "/"
+    for _ in 0..95 { p96.push("a") }
+    let q96 = ""
+    for _ in 0..96 { q96.push("b") }
+    assert p96.len() == 96 && q96.len() == 96
+
+    // Max path + max query + 4 MiB body fits in 256B head.
+    let max_head = "PUT $p96?$q96 HTTP/1.1\r\nHost: vana\r\nContent-Length: 4194304\r\n\r\n"
+    assert max_head.len() <= INBOUND_HEAD_MAX
+    let p = Inbound.new()
+    let at: u64 = 0
+    assert p.step(frame_chunk(max_head), mut at) == .Head(InboundHead {
+        method: .Put, path: p96.clone(), query: q96.clone(), content_length: INBOUND_BODY_MAX,
+    })
+    assert p.body_remaining() == INBOUND_BODY_MAX
+
+    // Path 97 rejected.
+    let p97 = p96.clone()
+    p97.push("a")
+    let pr1 = Inbound.new()
+    let at1: u64 = 0
+    assert pr1.step(frame_chunk("GET $p97 HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n"), mut at1) == .Closed
+
+    // Query 97 rejected.
+    let q97 = q96.clone()
+    q97.push("b")
+    let pr2 = Inbound.new()
+    let at2: u64 = 0
+    assert pr2.step(frame_chunk("GET /?$q97 HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n"), mut at2) == .Closed
+
+    // Close clears state and poisons.
+    p.close()
+    assert p.closed() && !p.idle() && p.body_remaining() == 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn step_body_zero_alloc(mut p: Inbound, frame: [u8]) -> u64 {
+    let at: u64 = 0
+    let total: u64 = 0
+    loop {
+        match p.step(frame, mut at) {
+            .Body { start, end, .. } => total += end - start,
+            .NeedMore => break,
+            _ => assert false,
+        }
+    }
+    total
+}
+
+test "inbound body slice stepping performs zero heap allocations per chunk and streams 4 MiB" {
+    let p = Inbound.new()
+    let head = frame_chunk("PUT /api/course HTTP/1.1\r\nHost: vana\r\nContent-Length: 4194304\r\n\r\n")
+    let at: u64 = 0
+    assert p.step(head, mut at) is .Head(_)
+    let full_chunk = frame_chunk(Vec.filled(254, 0x5Au8))
+    let full_frames: u64 = INBOUND_BODY_MAX.to_u64() / 254
+    let tail_len: u64 = INBOUND_BODY_MAX.to_u64() % 254
+    let total: u64 = 0
+    for _ in 0..full_frames {
+        total += step_body_zero_alloc(mut p, full_chunk)
+    }
+    assert !p.idle() && p.body_remaining() == tail_len.to_u32()
+    if tail_len > 0 {
+        let tail_chunk = frame_chunk(Vec.filled(tail_len, 0xA5u8))
+        total += step_body_zero_alloc(mut p, tail_chunk)
+    }
+    assert total == INBOUND_BODY_MAX.to_u64()
+    assert p.idle() && p.body_remaining() == 0 && p == Inbound.new()
+}
+
+test "inbound stops at exact request boundary before coalesced next request" {
+    let req1 = frame_chunk(raw_http("PUT", "/api/workouts", b"xy"))
+    let req2 = frame_chunk(raw_http("DELETE", "/api/phone", []))
+    let boundary = req1.len()
+    let both = req1.clone()
+    both.push_bytes(req2)
+
+    let p = Inbound.new()
+    let at: u64 = 0
+    assert p.step(both, mut at) == .Head(InboundHead { method: .Put, path: "/api/workouts", query: "", content_length: 2 })
+    assert p.step(both, mut at) == .Body { start: boundary - 2, end: boundary, complete: true }
+    assert at == boundary && p.idle()
+    assert p.step(both, mut at) == .Head(InboundHead { method: .Delete, path: "/api/phone", query: "", content_length: 0 })
+    assert at == both.len() && p.idle()
+    assert p.step(both, mut at) == .NeedMore
+}

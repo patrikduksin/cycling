@@ -25,7 +25,12 @@ priv enum Received { More, BadHeader, Complete }
 priv fn receive(mut r: Frame, now_ms: u64, byte: u8) -> Received {
     if r.used < 4 && byte != b"C6VQ"[r.used] {
         r.used = 0
-        if byte != b"C6VQ"[0] { return .More }
+        if byte == b"C6VQ"[0] {
+            r.since = now_ms
+            r.bytes[0] = byte
+            r.used = 1
+        }
+        return .BadHeader
     }
     if r.used == 0 { r.since = now_ms }
     r.bytes[r.used] = byte
@@ -57,8 +62,9 @@ priv fn serve(mut s: Session) needs { vana.card.Blocks, vana.card.Write } {
     let used = std.mem.replace(mut s.frame.used, 0)
     let op = std.bytes.load_u16_le(s.frame.bytes, 4)
     let id = std.bytes.load_u32_le(s.frame.bytes, 8)
-    if id <= s.last_id
-        || std.hash.crc32(s.frame.bytes[HEADER..used]) != std.bytes.load_u32_le(s.frame.bytes, 28) {
+    let intact = std.hash.crc32(s.frame.bytes[HEADER..used]) == std.bytes.load_u32_le(s.frame.bytes, 28)
+    if !intact { revoke(mut s) }
+    if id <= s.last_id || !intact {
         respond(mut s, op, id, .{ status: 1 })
         return
     }

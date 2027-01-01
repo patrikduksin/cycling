@@ -1,7 +1,7 @@
 namespace vana.transfer
 
 @derive(Copy, Eq, Hash, Show)
-priv enum Action { Begin, Write, BadCrc, Replay, WrongOffset, Commit, Expire, Wake }
+priv enum Action { Begin, Write, BadCrc, LostPrefix, Replay, WrongOffset, Commit, Expire, Wake }
 
 @derive(Copy, Eq, Hash)
 priv struct Attempts {
@@ -20,7 +20,7 @@ impl verify.Model<Attempts, Action> for UploadModel {
     fn init(_m: Self, mut out: Vec<Attempts>) { out.push(.{}) }
     fn actions(_m: Self, h: Attempts, mut out: Vec<Action>) {
         if h.count == h.actions.len() { return }
-        for a in [Action.Begin, .Write, .BadCrc, .Replay, .WrongOffset, .Commit, .Expire, .Wake] { out.push(a) }
+        for a in [Action.Begin, .Write, .BadCrc, .LostPrefix, .Replay, .WrongOffset, .Commit, .Expire, .Wake] { out.push(a) }
     }
     fn step(_m: Self, h: Attempts, a: Action) -> Option<Attempts> {
         let next = h
@@ -45,6 +45,7 @@ priv fn check_upload(h: Attempts, retain_failed: bool) -> bool needs { vana.card
     let s = open(true)
     let _ = call(mut s, 23, 1, 0, 1, name, .{ count: 1 })
     let stage = Stage.Empty
+    let writable = true
     let published = false
     for i in 0..h.count {
         let id = i.to_u32() + 2
@@ -56,10 +57,18 @@ priv fn check_upload(h: Attempts, retain_failed: bool) -> bool needs { vana.card
                 s.push(2, 10)
             }
             if s.active() || s.command(1, "VOLUME TRANSFER", true).status != "ACCEPTED" { return false }
+            writable = true
             stage = .Closed
             continue
         }
+        if a == .LostPrefix {
+            feed(mut s, b"6VQ")
+            stage = .Closed
+            writable = false
+            continue
+        }
         let expected: u16 = match a {
+            _ if !writable => 1,
             .Begin => 0,
             .Commit => match stage { .Empty => 4, .Written => 0, .Closed => 3 },
             .Write if stage == .Empty => 0,
@@ -76,11 +85,14 @@ priv fn check_upload(h: Attempts, retain_failed: bool) -> bool needs { vana.card
         if a == .BadCrc { frame[36] ^= 1 }
         let saved = s.operation.clone()
         let reply = exchange(mut s, frame)
-        if retain_failed && a == .BadCrc { s.operation = move saved }
+        if a == .BadCrc {
+            if retain_failed { s.writable = writable; s.operation = move saved }
+            writable = false
+        }
         if std.bytes.load_u16_le(reply, 4) != expected { return false }
         if a == .Commit && stage == .Written { published = true }
         stage = match a {
-            .Begin => .Empty,
+            .Begin if writable => .Empty,
             .Write if stage == .Empty => .Written,
             _ => .Closed,
         }
@@ -92,9 +104,9 @@ priv fn check_upload(h: Attempts, retain_failed: bool) -> bool needs { vana.card
 test "a rejected write or disconnect requires a new begin before publication" {
     let graph = verify.spec<UploadModel, Attempts, Action>(UploadModel {}).try_explore(.{})
     graph.verdict.assert_proved()
-    assert graph.space.is_exhausted() && graph.space.states_len() == 585
+    assert graph.space.is_exhausted() && graph.space.states_len() == 820
     let mutant = UploadModel { retain_failed: true }
     let bad = verify.spec<UploadModel, Attempts, Action>(mutant).try_explore(.{})
     let assert .Violated { witness: .Trace { steps, .. }, .. } = bad.verdict
-    assert steps == [Action.BadCrc, .Write]
+    assert steps == [Action.BadCrc, .Begin]
 }

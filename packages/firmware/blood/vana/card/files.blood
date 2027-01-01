@@ -38,8 +38,8 @@ pub struct FileDirectory {
     pub entries: Vec<FileEntry>,
 }
 
-priv fn file_header() -> FileHeader needs { Blocks } fails { FileError } {
-    let table = volumes(.Read) catch {
+priv fn file_header(mode: MountMode) -> FileHeader needs { Blocks } fails { FileError } {
+    let table = volumes(mode) catch {
         Error.Io => fail .Io,
         Error.Foreign => fail .Foreign,
         Error.Corrupt => fail .Corrupt,
@@ -120,7 +120,7 @@ priv fn load_entries(dir: FileHeader) -> Vec<FileEntry> needs { Blocks } fails {
 
 /// Occupied slots in ascending order, preserving holes in the slot numbers.
 pub fn file_directory() -> FileDirectory needs { Blocks } fails { FileError } {
-    let dir = file_header()?
+    let dir = file_header(.Read)?
     FileDirectory {
         id: dir.id, generation: dir.generation, data: dir.files.sectors - FILE_DATA, entries: load_entries(dir)?,
     }
@@ -132,7 +132,7 @@ priv fn named(file: FileEntry, name: [u8]) -> bool {
 
 priv fn lookup(name: [u8]) -> (u32, FileEntry) needs { Blocks } fails { FileError } {
     if !valid_name(name) { fail .Name }
-    let dir = file_header()?
+    let dir = file_header(.Read)?
     let entries = load_entries(dir)?
     for file in entries {
         if named(file, name) { return (dir.files.start + FILE_DATA + file.start, file) }

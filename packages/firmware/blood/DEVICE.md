@@ -135,8 +135,9 @@ cargo dev files put workouts/test.vw .local/test.vw &&
 
 FILES holds 128 entries up to 1 MiB each. Replacements need separate free
 space. The writer checks length, CRC and readback before publishing. After
-a lost reply, list and read again. A bad header or five-second partial frame
-timeout revokes writes for the session. Idle sessions expire after 30 seconds.
+a lost reply, list and read again. Both volume table copies must agree before every
+write. Lost framing, a bad CRC, overlapping requests or a five-second partial
+frame timeout revoke writes for the session. Idle sessions expire after 30 seconds.
 
 At Home, `COURSE LOAD` opens `course.dat` (VCRS v2, up to 2,048 points).
 `WORKOUT LOAD` opens `workouts/today.vw` (VW v2). The host requests this

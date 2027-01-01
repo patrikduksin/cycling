@@ -186,13 +186,14 @@ test "deleting another file makes staged extents stale" {
 
 test "lost framing revokes write permission but accepts the next sealed request" {
     provide { FileDisk(.Ready) } {
-        for kind in 0..4 {
+        for kind in 0..8 {
             let s = open(true)
             let _ = call(mut s, 23, 1, 0, 1, b"x", .{ count: 1 })
             let frame = request(24, 0, 0, b"x", 2)
             if kind == 0 { frame[32] ^= 1 }
             if kind == 1 { frame[6] = 1 }
             if kind == 2 { std.bytes.store_u32_le_slice(mut frame, 24, 4097) }
+            if kind >= 4 { frame[kind - 4] ^= 1 }
             if kind == 1 || kind == 2 {
                 let seal = std.hash.crc32(frame[..32])
                 std.bytes.store_u32_le_slice(mut frame, 32, seal)
@@ -208,6 +209,19 @@ test "lost framing revokes write permission but accepts the next sealed request"
             let _ = call(mut s, 23, 1, 0, 0, b"x")
             assert call(mut s, 25, 2).len() == 54
         }
+    }
+}
+
+test "a dropped byte during a pending reply leaves the reply intact and revokes writes" {
+    provide { FileDisk(.Ready) } {
+        let s = open(true)
+        feed(mut s, request(1, 0, 0, b"", 1))
+        let first = s.pending().to_vec()
+        s.push(2, 'C')
+        assert s.pending() == first.view_of()
+        s.sent(first.len())
+        let _ = call(mut s, 27, 2, 0, 0, b"workouts/today.vw", .{ status: 1 })
+        assert call(mut s, 28, 3, 0, 0, b"workouts/today.vw").len() == 54
     }
 }
 

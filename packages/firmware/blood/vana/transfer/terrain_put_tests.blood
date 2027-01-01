@@ -49,7 +49,6 @@ test "put terrain resumes at the first differing chunk and commits only the unpa
         verify_chunk(mut s, 3, 0, 256, 0x73edb138)
         for i in 0..32 {
             assert s.pending().is_empty()
-            feed(mut s, request(15, 0, 0, b"", 4))
             pump(mut s, i + 2)
         }
         assert std.bytes.load_u64_le(s.pending(), 12) == 256 && std.bytes.load_u32_le(s.pending(), 20) == 1
@@ -117,8 +116,23 @@ test "a changed header during resume, a broken frame or a timeout drops the writ
         }
         provide { PackDisk(.Changed), NoWrites } {
             if fault == 0 { pump(mut s, 3); refused(mut s, 6) }
-            let _ = call(mut s, 15, 4, 0, 0, b"", .{ status: if fault < 2 { 3 } else { 1 } })
+            let _ = call(mut s, 15, 4, 0, 0, b"", .{ status: if fault == 0 { 3 } else { 1 } })
         }
+    }
+}
+
+test "a pipelined commit cannot interrupt verification or retain write permission" {
+    provide { PackDisk(.Writing), NoWrites } {
+        let s = resumed()
+        verify_chunk(mut s, 3, 0, 9, 0xbf0efce6)
+        assert s.processing()
+        feed(mut s, request(15, 0, 0, b"", 4))
+        pump(mut s, 2)
+        assert s.processing()
+        pump(mut s, 3)
+        assert s.pending().len() == 41 && s.pending()[40] == 1
+        s.sent(41)
+        let _ = call(mut s, 15, 4, 0, 0, b"", .{ status: 1 })
     }
 }
 

@@ -131,6 +131,22 @@ test "FILES requires a fresh writer after a lost data acknowledgement" {
     }
 }
 
+test "a missing table replica permits inspection only, including after staging" {
+    for replica in [0u32, 1] {
+        provide { FileMedia(.{ second: 3 }) } {
+            let assert .Ok(pending) = try file_begin(b"new", 1)
+            let assert .Ok(ready) = try file_begin(b"new", 0)
+            Probe.damage(replica)
+            let assert .Err(.Corrupt) = try file_begin(b"new", 1)
+            let assert .Err(.Corrupt) = try pending.write(b"x")
+            let assert .Err(.Corrupt) = try FileWriter.commit(move ready, 0)
+            let assert .Err(.Corrupt) = try file_delete(b"empty")
+            let assert .Ok(_) = try file_directory()
+            assert Probe.writes() == 0
+        }
+    }
+}
+
 test "FILES never writes on foreign or corrupt metadata and rejects invalid requests" {
     for fault in [FileFault { header: 16 }, .{ flip: 3 }, .{ flip: 18 }, .{ duplicate: true },
         .{ count: 2 }, .{ flip: 2, header: 508 }, .{ entry: 108 }] {

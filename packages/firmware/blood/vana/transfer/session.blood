@@ -56,7 +56,7 @@ pub fn Session.command(mut s: Session, now_ms: u64, text: str, writable: bool = 
 
 pub fn Session.reset(mut s: Session) {
     s.catalog = .None
-    s.revoke()
+    revoke(mut s)
     s.frame.used = 0
     s.last_id = 0
     s.wake_hashes = 0
@@ -65,7 +65,7 @@ pub fn Session.reset(mut s: Session) {
     s.ending = false
 }
 
-priv fn Session.revoke(mut s: Session) {
+priv fn revoke(mut s: Session) {
     s.operation = .Idle
     s.writable = false
 }
@@ -83,7 +83,7 @@ pub fn Session.expire(mut s: Session, now_ms: u64) {
     if now_ms.saturating_sub(s.last_ms) >= limit { s.reset() }
     if s.frame.used > 0 && now_ms.saturating_sub(s.frame.since) >= 5000 {
         s.frame.used = 0
-        s.revoke()
+        revoke(mut s)
     }
 }
 
@@ -114,10 +114,15 @@ pub fn Session.push(mut s: Session, now_ms: u64, byte: u8) needs { vana.card.Blo
         s.reset()
         return
     }
-    if s.busy() { return }
+    if s.busy() {
+        // The host must wait for one reply per request. Any discarded bytes
+        // could be the prefix of another frame.
+        s.writable = false
+        return
+    }
     match receive(mut s.frame, now_ms, byte) {
         .More => return,
-        .BadHeader => { s.revoke(); return },
+        .BadHeader => { revoke(mut s); return },
         .Complete => {},
     }
     s.last_ms = now_ms

@@ -12,7 +12,7 @@ pub struct FileWriter {
 pub fn FileWriter.written(w: FileWriter) -> u32 { w.written }
 
 priv fn writable_directory() -> FileHeader needs { Blocks } fails { FileError } {
-    let dir = file_header()?
+    let dir = file_header(.Append)?
     if dir.generation == std.u64.MAX { fail .Range }
     dir
 }
@@ -68,7 +68,7 @@ pub fn FileWriter.write(mut w: FileWriter, bytes: [u8]) needs { Blocks, Write } 
     let left = (w.entry.length - w.written).to_u64()
     if bytes.len() > left || (bytes.len() < left && bytes.len() % 512 != 0) { fail .Range }
     errdefer w.stopped = true
-    if file_header()? != w.dir { fail .Stale }
+    if writable_directory()? != w.dir { fail .Stale }
     let first = w.dir.files.start + FILE_DATA + w.entry.start + w.written / 512
     let done: u64 = 0
     while done < bytes.len() {
@@ -102,7 +102,7 @@ pub fn FileWriter.commit(move w: FileWriter, crc: u32) -> FileEntry needs { Bloc
     if w.stopped { fail .Stale }
     if w.written != w.entry.length { fail .Range }
     if w.entry.crc != crc { fail .Mismatch }
-    if file_header()? != w.dir { fail .Stale }
+    if writable_directory()? != w.dir { fail .Stale }
     verify_file(w.dir, w.entry)?
     let entries = load_entries(w.dir)?
     commit_slot(w.dir, entries, w.entry.slot, .Some(w.entry))?
@@ -139,7 +139,7 @@ priv fn write_entries(at: u32, sector: [u8]) needs { Blocks, Write } fails { Fil
 
 priv fn commit_slot(dir: FileHeader, entries: [FileEntry], slot: u64, replacement: Option<FileEntry>)
     needs { Blocks, Write } fails { FileError } {
-    if file_header()? != dir { fail .Stale }
+    if writable_directory()? != dir { fail .Stale }
     let target = if dir.base == dir.files.start { dir.files.start + FILE_COPY_B } else { dir.files.start }
     let next = dir.clone()
     next.count = 0

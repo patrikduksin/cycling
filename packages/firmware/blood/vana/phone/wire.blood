@@ -7,20 +7,15 @@ pub service Channel {
 
 priv const FRAME_BYTES: u64 = 256
 
-@derive(Copy, Eq, Hash)
-priv enum Frame { Length, High(u8), Body(u8), Closed }
-
 @derive(Eq, Hash)
 pub struct Wire {
-    priv frame: Frame = .Length,
-    priv head: [u8; 256] = [0; 256],
-    priv used: u64 = 0,
+    priv inbound: Inbound = Inbound.new(),
 }
 
 pub fn Wire.new() -> Wire { Wire {} }
 
 /// A non-idle EOF is truncated. A new channel gets a fresh Wire.
-pub fn Wire.idle(wire: Wire) -> bool { wire.frame == .Length && wire.used == 0 }
+pub fn Wire.idle(wire: Wire) -> bool { wire.inbound.idle() }
 
 /// A failed stream cannot be resumed. Keep the Session and start a fresh Wire.
 pub fn Wire.feed(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
@@ -32,73 +27,47 @@ pub fn Wire.feed(mut wire: Wire, mut session: Session, access: Access, product: 
         let out = Output {}
         while work.is_some() {
             if !serve(mut work, out, mut session, product, std.u32.MAX) {
-                wire.frame = .Closed
+                wire.inbound.close()
                 return false
             }
         }
-        if wire.frame == .Closed { return false }
+        if wire.inbound.closed() { return false }
     }
-    wire.frame != .Closed
+    !wire.inbound.closed()
 }
 
 priv enum Work { Text(u16, str), List(Index), Body(str, u64), Find(Lookup), Fit(std.Box<Download>) }
 
 priv fn decode(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
                bytes: [u8], mut at: u64, info: Snapshot) -> Option<Work> {
-    for byte in bytes[at..] {
-        at += 1
-        match wire.frame {
-            .Length => wire.frame = .High(byte),
-            .High(length) => {
-                if byte != 0 || length == 0 || length > FRAME_BYTES - 2 { break }
-                wire.frame = .Body(length)
-            },
-            .Body(left) => {
-                wire.head[wire.used] = byte
-                wire.used += 1
-                wire.frame = if left == 1 { .Length } else { .Body(left - 1) }
-                let head = wire.head[..wire.used]
-                if std.bytes.ends_with(head, b"\r\n\r\n") {
-                    if left != 1 { break }
-                    let work = route(mut session, access, product, head, info) ?? break
-                    wire.used = 0
-                    return .Some(move work)
-                } else if wire.used == wire.head.len() { break }
-            },
-            .Closed => break,
-        }
-    } else { return .None }
-    wire.frame = .Closed
-    .None
+    match wire.inbound.step(bytes, mut at) {
+        .NeedMore | .Closed => .None,
+        .Head(request) if request.content_length == 0 => .Some(route(mut session, access, product, request, info)),
+        .Head(_) | .Body { .. } => { wire.inbound.close(); .None },
+    }
 }
 
-priv fn route(mut session: Session, access: Access, product: vana.fit.Product, bytes: [u8], info: Snapshot) -> Option<Work> {
-    let head = std.bytes.to_str_ascii(bytes) ?? return .None
-    let line = std.text.strip_suffix(head, " HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n") ?? return .None
-    let parts = std.text.split_once(line, " ") ?? return .None
-    let method: Method = match parts.before {
-        "GET" => .Get, "PUT" => .Put, "POST" => .Post,
-        "DELETE" | "OPTIONS" | "HEAD" => .Other,
-        _ => return .None,
+priv fn route(mut session: Session, access: Access, product: vana.fit.Product, request: InboundHead, info: Snapshot) -> Work {
+    if access == .Denied { return .Text(401, "") }
+    let method = request.method
+    let path = request.path
+    if method == .Options { return .Text(204, "") }
+    if method == .Get && path == "/api/status" { return .Text(200, status_json(session, product, info)) }
+    if session.offer == .Busy { return .Text(503, "{\"error\":\"ride\"}") }
+    if method == .Head { return .Text(405, "") }
+    if method == .Get && path == "/api/activities" { return .List(indexer(session)) }
+    if method == .Delete {
+        if path == "/api/activities" {
+            return .Text(409, if session.medium == .Bulk { "{\"error\":\"durable\"}" } else { "{\"error\":\"state\"}" })
+        }
+        if (try std.text.strip_prefix(path, "/api/activities/")) is .Ok(name) {
+            let id = std.text.strip_suffix(name, ".fit") ?? name
+            if parse_id(id).is_none() { return .Text(404, "{\"error\":\"activity\"}") }
+            return .Text(405, "{\"error\":\"append_only\",\"detail\":\"rides are kept until an export is verified and the whole journal is cleared\"}")
+        }
+        return .Text(405, "")
     }
-    let url = parts.after
-    if !url.starts_with("/") { return .None }
-    for i in 0..url.len() {
-        let c = url.byte(i)
-        if c <= 32 || c == 127 || c == 35 { return .None }
-    }
-    let at = url.find("?") ?? url.len()
-    let query = if at < url.len() { url[at + 1..] } else { "" }
-    let path = url[..at]
-    if access == .Denied { return .Some(.Text(401, "")) }
-    if parts.before == "OPTIONS" { return .Some(.Text(204, "")) }
-    if method == .Get && path == "/api/status" { return .Some(.Text(200, status_json(session, product, info))) }
-    if session.offer == .Busy { return .Some(.Text(503, "{\"error\":\"ride\"}")) }
-    if method == .Other { return .Some(.Text(405, "")) }
-    if method == .Get && path == "/api/activities" && query.len() <= 96 {
-        return .Some(.List(indexer(session)))
-    }
-    .Some(routed(plan(mut session, access, method, path, query)))
+    routed(plan(mut session, access, method, path, request.query))
 }
 
 priv fn routed(move job: Plan) -> Work {

@@ -78,13 +78,13 @@ priv fn collect_all(mut p: Inbound, stream: [u8], step_size: u64) -> Option<Vec<
 
 test "inbound parses legacy zero-length requests and DELETE" {
     let cases = [
-        ("GET", "/api/status", InboundMethod.Get, "/api/status", ""),
-        ("GET", "/api/activities/i12-3.fit?start=1789000000", InboundMethod.Get, "/api/activities/i12-3.fit", "start=1789000000"),
-        ("POST", "/api/synced?activity=i12-3&receipt=7&crc=47828", InboundMethod.Post, "/api/synced", "activity=i12-3&receipt=7&crc=47828"),
-        ("PUT", "/api/time?unix_ms=1795500720000", InboundMethod.Put, "/api/time", "unix_ms=1795500720000"),
-        ("DELETE", "/api/phone", InboundMethod.Delete, "/api/phone", ""),
-        ("OPTIONS", "/api/status", InboundMethod.Options, "/api/status", ""),
-        ("HEAD", "/api/status", InboundMethod.Head, "/api/status", ""),
+        ("GET", "/api/status", Method.Get, "/api/status", ""),
+        ("GET", "/api/activities/i12-3.fit?start=1789000000", Method.Get, "/api/activities/i12-3.fit", "start=1789000000"),
+        ("POST", "/api/synced?activity=i12-3&receipt=7&crc=47828", Method.Post, "/api/synced", "activity=i12-3&receipt=7&crc=47828"),
+        ("PUT", "/api/time?unix_ms=1795500720000", Method.Put, "/api/time", "unix_ms=1795500720000"),
+        ("DELETE", "/api/phone", Method.Delete, "/api/phone", ""),
+        ("OPTIONS", "/api/status", Method.Options, "/api/status", ""),
+        ("HEAD", "/api/status", Method.Head, "/api/status", ""),
     ]
     let stream = std.bytes.Bytes.new()
     for (m, target, _, _, _) in cases {

@@ -64,6 +64,30 @@ test "coalesced list, FIT and acknowledgement carry the real lengths, receipt an
     }
 }
 
+test "phone time accepts POST and a card journal refuses both ways to delete rides" {
+    provide { Journal, Link(100) } {
+        let session = Session.latest(.Bulk, 15, 7)?
+        let wire = Wire.new()
+        for line in [
+            "POST /api/time?unix_ms=1767225600123",
+            "DELETE /api/activities", "DELETE /api/activities/b12-3",
+            "DELETE /api/activities/i12-3.fit", "DELETE /api/activities/not-an-id", LIST,
+        ] {
+            assert feed(mut wire, mut session, framed("$line$HEADERS"))
+        }
+        assert wire.idle() && session.take_clock() == .Some(1767225600123)
+        let replies = Received.replies()
+        assert replies.len() == 7
+        assert replies[0].to_str()?.starts_with("HTTP/1.1 204 ")
+        assert replies[1].to_str()?.ends_with("{\"error\":\"durable\"}")
+        assert replies[2].to_str()?.starts_with("HTTP/1.1 405 ")
+        assert replies[2].to_str()?.contains("append_only")
+        assert replies[3] == replies[2]
+        assert replies[4].to_str()?.starts_with("HTTP/1.1 404 ")
+        assert replies[5].to_str()?.ends_with(session.activities()?)
+    }
+}
+
 test "denied requests and FIT failures before the first write send only their status" {
     provide { Journal, Link(100) } {
         let session = Session.latest(.Internal, 15, 7)?

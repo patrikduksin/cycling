@@ -153,7 +153,7 @@ test "bad methods, open rides, missing dates and malformed acknowledgments" {
         assert request(mut empty, .Paired, .Get, PATH, START) == 404
         assert (try Session.latest(.Internal, 14, 7)) == .Err(.BadEntry)
         let session = Session.latest(.Internal, 15, 7)?
-        assert request(mut session, .Authorized, .Other, PATH, "") == 405
+        assert request(mut session, .Authorized, .Head, PATH, "") == 405
         assert request(mut session, .Authorized, .Get, "/api/activities/i12-3", "") == 405
         assert request(mut session, .Authorized, .Get, "/api/activities/é.fit", "") == 404
         for query in ["", "start=1", "start=18446744073709551615"] {

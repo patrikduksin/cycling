@@ -277,7 +277,7 @@ priv fn Exchange.step(mut e: Exchange, mut session: Session, product: vana.fit.P
     needs { Channel, vana.fit.Source } {
     if e.work.is_none() {
         e.work = decode(mut e.wire, mut session, .Paired, product, e.input[..e.used], mut e.at, info)
-        if e.wire.frame == .Closed { return false }
+        if e.wire.inbound.closed() { return false }
         e.out = Output {}
     }
     serve(mut e.work, e.out, mut session, product, 4)

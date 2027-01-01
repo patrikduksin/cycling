@@ -1,25 +1,22 @@
 namespace vana.phone
 
-pub const INBOUND_HEAD_MAX: u64 = 256
-pub const INBOUND_PATH_MAX: u64 = 96
-pub const INBOUND_QUERY_MAX: u64 = 96
-pub const INBOUND_BODY_MAX: u32 = 4194304
+priv const INBOUND_HEAD_MAX: u64 = 256
+priv const INBOUND_PATH_MAX: u64 = 96
+priv const INBOUND_QUERY_MAX: u64 = 96
+priv const INBOUND_BODY_MAX: u32 = 4194304
 
 priv const INBOUND_FRAME_MAX: u8 = 254
 
-@derive(Copy, Eq, Hash)
-pub enum InboundMethod { Get, Put, Post, Delete, Options, Head }
-
 @derive(Eq, Hash)
-pub struct InboundHead {
-    pub method: InboundMethod,
-    pub path: str,
-    pub query: str,
-    pub content_length: u32,
+priv struct InboundHead {
+    priv method: Method,
+    priv path: str,
+    priv query: str,
+    priv content_length: u32,
 }
 
 @derive(Eq, Hash)
-pub enum InboundStep {
+priv enum InboundStep {
     NeedMore,
     Head(InboundHead),
     Body { start: u64, end: u64, complete: bool },
@@ -103,7 +100,7 @@ pub fn Inbound.step(mut p: Inbound, bytes: [u8], mut at: u64) -> InboundStep {
                     p.used += 1
                     let frame_left: u8 = left - 1
                     p.frame = if frame_left == 0 { .LengthLo } else { .Payload(frame_left) }
-                    if p.used >= 4 && ends_crlfcrlf(p.head, p.used) {
+                    if std.bytes.ends_with(p.head[..p.used], b"\r\n\r\n") {
                         let parsed = parse_inbound_head(p.head[..p.used]) ?? return fail_inbound(mut p)
                         if frame_left.to_u32() > parsed.content_length {
                             return fail_inbound(mut p)
@@ -137,10 +134,6 @@ pub fn Inbound.step(mut p: Inbound, bytes: [u8], mut at: u64) -> InboundStep {
     .NeedMore
 }
 
-priv fn ends_crlfcrlf(head: [u8; 256], used: u64) -> bool {
-    head[used - 4] == 13 && head[used - 3] == 10 && head[used - 2] == 13 && head[used - 1] == 10
-}
-
 priv fn parse_inbound_head(bytes: [u8]) -> Option<InboundHead> {
     let head = std.bytes.to_str_ascii(bytes) ?? return .None
     let trimmed = std.text.strip_suffix(head, "\r\n\r\n") ?? return .None
@@ -149,7 +142,7 @@ priv fn parse_inbound_head(bytes: [u8]) -> Option<InboundHead> {
     let content_length = parse_content_length(len_str) ?? return .None
     let before_version = std.text.strip_suffix(lines.before, " HTTP/1.1") ?? return .None
     let parts = std.text.split_once(before_version, " ") ?? return .None
-    let method: InboundMethod = match parts.before {
+    let method: Method = match parts.before {
         "GET" => .Get,
         "PUT" => .Put,
         "POST" => .Post,
@@ -176,12 +169,9 @@ priv fn parse_inbound_head(bytes: [u8]) -> Option<InboundHead> {
 priv fn parse_content_length(text: str) -> Option<u32> {
     if text.is_empty() { return .None }
     if text.len() > 1 && text.byte(0) == 48 { return .None }
-    let total: u64 = 0
     for i in 0..text.len() {
-        let b = text.byte(i)
-        if !std.text.is_ascii_digit(b) { return .None }
-        total = total * 10 + (b - 48).to_u64()
-        if total > INBOUND_BODY_MAX.to_u64() { return .None }
+        if !std.text.is_ascii_digit(text.byte(i)) { return .None }
     }
-    .Some(total.to_u32())
+    let n = std.num.parse_u32(text) ?? return .None
+    if n <= INBOUND_BODY_MAX { .Some(n) } else { .None }
 }

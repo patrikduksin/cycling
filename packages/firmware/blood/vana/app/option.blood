@@ -16,6 +16,7 @@ pub fn App.parse_event(app: App, command: str) -> Option<Event> {
         },
         "SOUNDS" => return .Some(.Sounds(flag(value)?)),
         "THEME" => return match value { "DAY" => .Some(.Light(true)), "NIGHT" => .Some(.Light(false)), _ => .None },
+        "DISPLAY" => return .Some(.DisplayMode(vana.preferences.DisplayMode.parse(value)?)),
         "BRIGHTNESS" => {
             let percent = std.num.parse_u8(value) ?? return .None
             if !valid_brightness(percent) || percent % 10 != 0 { return .None }
@@ -56,9 +57,10 @@ priv fn flag(text: str) -> Option<bool> {
 pub fn App.option_report(app: App) -> str {
     let a = app.limits
     let theme = if app.light { "day" } else { "night" }
+    let display = app.display_mode.label()
     let sounds = if app.sounds { "on" } else { "off" }
     let auto = if app.automatic { "on" } else { "off" }
     let lap = match app.auto_lap { .Off => "off", .AtStart => "start", .Every(km) => "$km" }
     let mode = if app.wheel.manual { "manual" } else { "auto" }
-    "auto_pause=$auto auto_lap=$lap sounds=$sounds wheel=${app.wheel.mm} wheel_mode=$mode hr_low=${a.heart_low_bpm} hr_high=${a.heart_high_bpm} power_low=${a.power_low_w} power_high=${a.power_high_w} cadence_low=${a.cadence_low_rpm} fuel=${a.fuel_every_min} radar=${a.radar} theme=$theme brightness=${app.configured_brightness()} zone=${app.zone.label()} edited=${app.edited()}"
+    "auto_pause=$auto auto_lap=$lap sounds=$sounds wheel=${app.wheel.mm} wheel_mode=$mode hr_low=${a.heart_low_bpm} hr_high=${a.heart_high_bpm} power_low=${a.power_low_w} power_high=${a.power_high_w} cadence_low=${a.cadence_low_rpm} fuel=${a.fuel_every_min} radar=${a.radar} theme=$theme display=$display brightness=${app.configured_brightness()} zone=${app.zone.label()} edited=${app.edited()}"
 }

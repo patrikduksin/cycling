@@ -21,6 +21,7 @@ test "ConfigFlash starts erased, validates load size and round trips Journal sav
         let first = vana.preferences.Changes {
             brightness: .Some(65),
             day: .Some(true),
+            display: .Some(.Saver),
             zone: .Some(.Fixed(-12)),
             wheel_mm: .Some(2105),
             sounds: .Some(false),
@@ -43,7 +44,7 @@ test "ConfigFlash starts erased, validates load size and round trips Journal sav
         let j = vana.preferences.Journal.new()
         let loaded = j.open()
         assert loaded.status == .Current
-        assert !loaded.day && loaded.brightness == 40
+        assert !loaded.day && loaded.display == .Saver && loaded.brightness == 40
         assert loaded.zone == .Fixed(-12) && loaded.wheel_set && loaded.manual && loaded.wheel_mm == 2105
         assert !loaded.sounds && !loaded.auto_pause && loaded.ftp_watts == 260 && loaded.lthr_bpm == 172
     }

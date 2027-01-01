@@ -103,6 +103,7 @@ priv struct Snapshot {
     rides: u32,
     gaps: u32,
     fault: Option<str>,
+    frames: u64,
     rgb565_crc32: str,
     labels: Vec<Label>,
 }
@@ -153,6 +154,7 @@ priv fn show(mut app: vana.app.App, m: Machine, now: u64, quiet: bool, profile: 
         power_3s_w: metrics.power_3s_watts, climb: app.climbing(), last_climb: app.last_climb(), vam_m_h: app.vam_m_h(),
         startup: app.startup(), terrain: app.terrain_report(), map: app.map_report(),
         internal: app.internal(), intent: app.intent(),
+        frames: m.frames,
         rgb565_crc32: std.text.fmt_hex_u64(crc.to_u64(), 8), labels: frame.labels.clone(),
     })
     std.sys.Stdio.write_out("$row\n")?
@@ -179,12 +181,16 @@ priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
     needs { vana.preferences.Reader, vana.preferences.Writer, vana.app.Nonce, vana.app.Storage, vana.app.Slots, vana.app.Internal,
             vana.card.Blocks, vana.card.Write, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
             vana.wifi.Radio, vana.wifi.Access } {
-    let _ = app.manage_sensors(mut m.link, now)
+    if app.manage_sensors(mut m.link, now) { app.request_redraw() }
     pairing(mut m, mut app, now)
     let access: vana.app.PowerAccess = if occupied(m) { .Busy } else { .Writable }
     if app.settle_power(mut m.settings, m.link, now, access) is .Some(result) {
         if result == .Saved { m.source = .Current }
         m.saved = .Some(result)
+    }
+    if app.frame_due(now) {
+        app.frame_drawn(now)
+        m.frames += 1
     }
 }
 

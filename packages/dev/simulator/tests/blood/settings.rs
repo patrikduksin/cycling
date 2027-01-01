@@ -299,3 +299,50 @@ fn settings_journal() {
         "paired or forgotten meter differs"
     );
 }
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
+fn display_mode_round_trips_with_rust_settings() {
+    let mut sim = shell_simulator::sim::Sim::new().boot();
+    sim.option("DISPLAY", "SAVER");
+    assert!(sim.command("OPTION").1.contains("display=saver"));
+    sim.advance(3_000);
+    let (saver_record, stored) = decode_preferences(sim.device.shell.settings.app.bytes());
+    assert_eq!(stored, StoredPreferences::Current);
+    assert_ne!(
+        saver_record.options.mode,
+        PreferencesRecord::default().options.mode
+    );
+
+    let (before, _) = rider_settings();
+    let (mut record, _) = decode_preferences(before.app.bytes());
+    let mut rust = Memory::default();
+    Store::new(&mut rust).save(before).unwrap();
+    let mut blood = rust.clone();
+
+    record.options.mode = saver_record.options.mode;
+    let with_saver = Settings {
+        app: app(&record),
+        ..before
+    };
+    blood = blood_save(
+        Some(&blood),
+        "0 OPTION DISPLAY SAVER\n1 SETTINGS SAVE\n2 BOOT\n3 SHOW\n",
+    );
+    Store::new(&mut rust).save(with_saver).unwrap();
+    check_saved(&mut blood, with_saver, 2);
+    assert!(blood.sectors == rust.sectors, "SAVER settings differ");
+
+    record.options.mode = PreferencesRecord::default().options.mode;
+    let with_normal = Settings {
+        app: app(&record),
+        ..before
+    };
+    blood = blood_save(
+        Some(&blood),
+        "0 OPTION DISPLAY NORMAL\n1 SETTINGS SAVE\n2 BOOT\n3 SHOW\n",
+    );
+    Store::new(&mut rust).save(with_normal).unwrap();
+    check_saved(&mut blood, with_normal, 3);
+    assert!(blood.sectors == rust.sectors, "NORMAL settings differ");
+}

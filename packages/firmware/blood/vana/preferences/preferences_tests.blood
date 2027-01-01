@@ -35,11 +35,26 @@ test "saved Wi-Fi respects the Rust auth kind, byte lengths and zero padding" {
 test "Rust settings retain the display and distinguish a chosen wheel from the default" {
     let s = decode(payload(CHOSEN))
     assert s.status == .Current && s.brightness == 77 && s.dim_secs == 258 && s.dim_brightness == 12
-    assert s.day && !s.auto_pause && s.sounds && s.wheel_mm == 2105 && s.wheel_set && s.manual
+    assert s.day && s.display == .Saver && !s.auto_pause && s.sounds && s.wheel_mm == 2105 && s.wheel_set && s.manual
     assert s.zone == .Fixed(-12)
     let d = decode(payload(DEFAULTS))
-    assert d.status == .Current && !d.day && d.auto_pause && d.sounds && !d.wheel_set && d.wheel_mm == 2136
+    assert d.status == .Current && !d.day && d.display == .Normal && d.auto_pause && d.sounds && !d.wheel_set && d.wheel_mm == 2136
     assert d.zone == .Chile
+}
+
+test "DisplayMode maps only the Rust NORMAL and SAVER policy rows" {
+    assert DisplayMode.from_byte(0) == .Some(.Normal)
+    assert DisplayMode.from_byte(1) == .Some(.Saver)
+    assert DisplayMode.from_byte(2) == .None
+    assert DisplayMode.from_byte(255) == .None
+    assert DisplayMode.Normal.byte() == 0 && DisplayMode.Saver.byte() == 1
+    assert DisplayMode.parse("NORMAL") == .Some(.Normal)
+    assert DisplayMode.parse("SAVER") == .Some(.Saver)
+    for bad in ["", "normal", "saver", "AUTO", "NORMAL "] { assert DisplayMode.parse(bad).is_none() }
+    assert DisplayMode.Normal.name() == "NORMAL" && DisplayMode.Normal.label() == "normal"
+    assert DisplayMode.Saver.name() == "SAVER" && DisplayMode.Saver.label() == "saver"
+    assert DisplayMode.Normal.policy().numbers == .OnArrival && DisplayMode.Normal.policy().ride_frame_ms == 250
+    assert DisplayMode.Saver.policy().numbers == .EverySecond && DisplayMode.Saver.policy().ride_frame_ms == 1000
 }
 
 test "the shell keeps the BLE identity for heart rate and cadence only" {
@@ -106,7 +121,7 @@ test "foreign shell, padding and bounds reject the envelope, invalid app keeps o
         let damaged = payload(CHOSEN)
         damaged[202 + at] = 255
         let s = decode(damaged)
-        assert s.status == .ForeignApp && s.brightness == 77 && !s.day && !s.wheel_set && s.auto_pause
+        assert s.status == .ForeignApp && s.brightness == 77 && !s.day && s.display == .Normal && !s.wheel_set && s.auto_pause
     }
 }
 

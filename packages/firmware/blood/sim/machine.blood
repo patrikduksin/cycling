@@ -10,6 +10,7 @@ priv struct Machine {
     wifi: vana.wifi.Client,
     ble: vana.ble.Client,
     phone: vana.app.PhoneSync,
+    frames: u64 = 0,
 }
 
 priv fn occupied(m: Machine) -> bool {
@@ -45,6 +46,10 @@ priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
         m.link.enable_ride_sensors()
     }
     let _ = pump(mut m, mut app, now)
+    if app.frame_due(now) {
+        app.frame_drawn(now)
+        m.frames += 1
+    }
     m
 }
 

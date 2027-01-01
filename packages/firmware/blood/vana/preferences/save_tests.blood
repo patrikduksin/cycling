@@ -142,7 +142,7 @@ test "the first explicit save provisions Rust defaults and later saves alternate
         assert page[226..253] == expected[..]
         let changes = Changes {
             brightness: .Some(5), dim_secs: .Some(3600), dim_brightness: .Some(100),
-            day: .Some(true), zone: .Some(.Fixed(-47)), wheel_mm: .Some(2400),
+            day: .Some(true), display: .Some(.Saver), zone: .Some(.Fixed(-47)), wheel_mm: .Some(2400),
             sounds: .Some(false), auto_pause: .Some(false), ftp_watts: .Some(600), lthr_bpm: .Some(80),
         }
         assert j.save(changes) == .Saved
@@ -150,16 +150,16 @@ test "the first explicit save provisions Rust defaults and later saves alternate
         assert std.bytes.load_u32_le(page, 8) == 2
         let s = load()
         assert s.status == .Current && s.manual && s.wheel_set && s.wheel_mm == 2400
-        assert s.day && s.zone == .Fixed(-47) && !s.sounds && !s.auto_pause
+        assert s.day && s.display == .Saver && s.zone == .Fixed(-47) && !s.sounds && !s.auto_pause
         assert s.brightness == 5 && s.dim_brightness == 100 && s.dim_secs == 3600
         assert s.ftp_watts == 600 && s.lthr_bpm == 80
         let writes = Probe.writes()
         assert j.save(changes) == .Unchanged && Probe.writes() == writes
-        assert j.save(.{ wheel_mm: .Some(0), zone: .Some(.Chile), auto_pause: .Some(true) }) == .Saved
+        assert j.save(.{ display: .Some(.Normal), wheel_mm: .Some(0), zone: .Some(.Chile), auto_pause: .Some(true) }) == .Saved
         Reader.read(0, mut page)?
         assert std.bytes.load_u32_le(page, 8) == 3
         let cleared = load()
-        assert cleared.zone == .Chile && !cleared.manual && !cleared.wheel_set && cleared.wheel_mm == 2136
+        assert cleared.display == .Normal && cleared.zone == .Chile && !cleared.manual && !cleared.wheel_set && cleared.wheel_mm == 2136
         assert cleared.auto_pause && !cleared.sounds && cleared.day && cleared.dim_brightness == 100
     }
 }

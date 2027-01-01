@@ -16,6 +16,7 @@ pub struct Changes {
     pub dim_secs: Option<u16> = .None,
     pub dim_brightness: Option<u8> = .None,
     pub day: Option<bool> = .None,
+    pub display: Option<DisplayMode> = .None,
     pub zone: Option<vana.clock.Zone> = .None,
     pub auto_pause: Option<bool> = .None,
     pub auto_lap: Option<vana.ride.AutoLap> = .None,
@@ -160,6 +161,7 @@ priv fn patch(mut p: [u8], changes: Changes) -> bool {
     if changes.rider is .Some(rider) {
         let _ = std.slice.copy_bytes(mut p[o + 17..o + 20], rider.encode())
     }
+    if changes.display is .Some(mode) { p[o + 20] = mode.byte() }
     decode(p).status == .Current
 }
 

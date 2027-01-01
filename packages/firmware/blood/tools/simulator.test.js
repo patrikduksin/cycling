@@ -761,3 +761,88 @@ test('phone EOF inside a frame or HTTP request is an error', () => {
     expect(child.stderr.toString()).toContain('incomplete phone request')
   }
 })
+
+test('OPTION DISPLAY SAVER persists across reboot, latches numbers once a second and redraws on alerts', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vana-display-mode-'))
+  try {
+    const saved = join(dir, 'display.bin')
+    const persisted = fromStdin(
+      '0 OPTION DISPLAY SAVER\n1 SETTINGS SAVE\n2 BOOT\n3 SHOW\n',
+      '--save-settings', saved,
+    )
+    expect(persisted.exitCode).toBe(0)
+    const booted = JSON.parse(persisted.stdout.toString())
+    expect(booted.options.display).toBe('Saver')
+    expect(booted.options.edited).toBe(false)
+
+    const rideLines = [
+      '0 OPTION HR_HIGH 160',
+      '370 ACT',
+      '370 WHEEL 7778',
+      '370 POWER 220',
+      '620 HR 165',
+      '2620 HR 165',
+      '4620 HR 165',
+      '6620 HR 165',
+      '8620 HR 165',
+      '10370 SHOW',
+      '10500 HR 162',
+      '10500 POWER 255',
+      '10500 SHOW',
+      '10620 HR 168',
+      '10620 SHOW',
+      '11370 SHOW',
+      '11620 HR 145',
+      '11620 MOVE',
+      '11620 SHOW',
+      '18370 SHOW',
+    ].join('\n') + '\n'
+
+    const normalRows = snapshots(rideLines)
+    const saverRows = snapshots(rideLines, '--settings', saved)
+
+    expect(normalRows[0].options.display).toBe('Normal')
+    expect(saverRows[0].options.display).toBe('Saver')
+
+    // Mid-second sensor change at 10500 ms: NORMAL updates displayed HR immediately, SAVER keeps 165 latched.
+    expect(normalRows[1].labels.some(l => l.text === '162')).toBe(true)
+    expect(saverRows[1].heart_bpm).toBe(162)
+    expect(saverRows[1].labels.some(l => l.text === '165')).toBe(true)
+    expect(saverRows[1].labels.some(l => l.text === '162')).toBe(false)
+    expect(saverRows[1].frames).toBe(saverRows[0].frames)
+
+    // Mid-second alert at 10620 ms (after 10s hold) triggers an immediate redraw under SAVER while HR stays latched at 165.
+    expect(saverRows[2].alert).toEqual({ HeartHigh: { 0: 168 } })
+    expect(saverRows[2].labels.some(l => l.text === 'HR HIGH 168')).toBe(true)
+    expect(saverRows[2].labels.some(l => l.text === '165')).toBe(true)
+    expect(saverRows[2].frames).toBeGreaterThan(saverRows[1].frames)
+
+    // Next ride-clock second at 11370 ms updates the displayed HR to 168.
+    expect(saverRows[3].labels.some(l => l.text === '168')).toBe(true)
+    expect(saverRows[3].frames).toBeGreaterThan(saverRows[2].frames)
+
+    // Mid-second page transition at 11620 ms redraws immediately and refreshes HR on Detail.
+    expect(saverRows[4].page).toBe('detail')
+    expect(saverRows[4].labels.some(l => l.text === '145')).toBe(true)
+    expect(saverRows[4].frames).toBeGreaterThan(saverRows[3].frames)
+
+    // Over 8 seconds of riding, SAVER schedules far fewer frames than NORMAL.
+    const normalDelta = normalRows.at(-1).frames - normalRows[0].frames
+    const saverDelta = saverRows.at(-1).frames - saverRows[0].frames
+    expect(saverDelta * 2).toBeLessThan(normalDelta)
+
+    // Switching back to NORMAL persists cleanly.
+    const back = fromStdin(
+      '0 OPTION DISPLAY NORMAL\n1 SETTINGS SAVE\n2 BOOT\n3 SHOW\n',
+      '--settings', saved, '--save-settings', saved,
+    )
+    expect(back.exitCode).toBe(0)
+    expect(JSON.parse(back.stdout.toString()).options.display).toBe('Normal')
+
+    for (const bad of ['normal', 'saver', 'ECO', '']) {
+      expect(fromStdin(`0 OPTION DISPLAY ${bad}\n`).exitCode).toBe(2)
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

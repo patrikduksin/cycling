@@ -196,7 +196,7 @@ priv fn storage_command(mut device: Device, now: u64, text: str) -> vana.console
 priv fn setting(mut device: Device, now: u64, text: str) -> vana.console.Reply
     needs { Board, vana.app.Storage, vana.preferences.Reader, vana.preferences.Writer } {
     match text {
-        "SETTINGS" => .{ data: "storage=${medium(device.app)} capacity=${device.app.capacity()} source=${device.settings_from} ${device.app.live_settings()} dim_level=${device.app.dim_brightness()} effective=${device.backlight} sounds=${device.app.sounds()} edited=${device.app.edited()} writable=${device.app.intent() == .Clear && Board.flash_writable() == 1} last=${device.last_save}" },
+        "SETTINGS" => .{ data: "storage=${medium(device.app)} capacity=${device.app.capacity()} source=${device.settings_from} ${device.app.live_settings()} dim_level=${device.app.dim_brightness()} effective=${device.backlight} sounds=${device.app.sounds()} display=${device.app.display_mode().label()} edited=${device.app.edited()} writable=${device.app.intent() == .Clear && Board.flash_writable() == 1} last=${device.last_save}" },
         "SETTINGS SAVE" => save_settings(mut device),
         "PROFILE" => .{ data: device.app.profile_report(device.settings_from, device.last_save) },
         "OPTION" => .{ data: device.app.option_report() },
@@ -209,7 +209,10 @@ priv fn setting(mut device: Device, now: u64, text: str) -> vana.console.Reply
                 device.next_frame = 0
                 return .{ data: device.app.profile_report(device.settings_from, device.last_save) }
             }
-            if text.starts_with("OPTION ") { return .{ data: device.app.option_report() } }
+            if text.starts_with("OPTION ") {
+                device.next_frame = 0
+                return .{ data: device.app.option_report() }
+            }
             .{ data: "${device.app.live_settings()} dim_level=${device.app.dim_brightness()} sounds=${device.app.sounds()}" }
         },
         _ if std.text.starts_with(text, "SOUND ") => {

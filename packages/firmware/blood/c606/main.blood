@@ -37,10 +37,6 @@ priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
     if (device.transfer.active() || (device.phone.active() && device.app.phone_view().is_none()))
         && (event is .Button(_) || event is .Switch(_) || event is .Contact(_)) { return }
     let existing = device.app.error()
-    let before = device.app.summary().phase
-    let sheet = device.app.sheet_view()
-    let power = device.app.standby()
-    let prompt = device.app.power_prompt()
     let _ = device.app.pass(now, event) catch {
         error => {
             if existing.is_none() {
@@ -51,9 +47,8 @@ priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
             return
         }
     }
-    if device.app.manage_sensors(mut device.link, now)
-        || before != device.app.summary().phase || power != device.app.standby() || prompt != device.app.power_prompt()
-        || event is .Button(_) || event is .Switch(_) || event is .Light(_) || sheet != device.app.sheet_view() {
+    if device.app.manage_sensors(mut device.link, now) {
+        device.app.request_redraw()
         device.next_frame = 0
     }
 }
@@ -66,7 +61,7 @@ priv fn draw(mut device: Device, now: u64)
         device.panel = vana.panel.Control.brightness(level)
         device.backlight = level
     }
-    if !capture && now < device.next_frame { return }
+    if !capture && device.next_frame != 0 && !device.app.frame_due(now) { return }
     let start = uptime_us()
     if capture { vana.app.Capture.begin() }
     if device.panel == 0 {
@@ -84,8 +79,8 @@ priv fn draw(mut device: Device, now: u64)
         device.frame_us = end.saturating_sub(start)
         device.worst_us = std.num.max(device.worst_us, device.frame_us)
     }
-    let period: u64 = if device.app.summary().phase == .Recording { 250 } else { 1000 }
-    device.next_frame = if device.app.standby() == .Black { std.u64.MAX } else { end / 1000 + period }
+    device.app.frame_drawn(end / 1000)
+    device.next_frame = device.app.next_frame_ms()
 }
 
 @export("vana_run")

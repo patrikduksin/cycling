@@ -1,0 +1,176 @@
+namespace vana.app
+
+priv layer NullDisplay: Display {
+    fn submit(_y: u32, _pixels: [u16]) fails { PanelError } {}
+}
+
+@budget(max_heap_allocs: 0)
+priv fn steady_step(mut app: App, now: u64, speed: u32, power: u16, heart: u16, cadence: u16) -> bool
+    needs { Storage, Display, vana.ui.Text } fails { MediaError, PanelError } {
+    let _ = app.pass(now, .Speed(.Measured(.Wheel, speed)))?
+    let _ = app.pass(now, .Power(power))?
+    let _ = app.pass(now, .Heart(heart))?
+    let _ = app.pass(now, .Cadence(cadence))?
+    if app.frame_due(now) {
+        app.render(.Volatile)?
+        app.frame_drawn(now)
+        return true
+    }
+    false
+}
+
+test "OPTION DISPLAY parses NORMAL and SAVER, reports display= and tracks edits" {
+    let app = App.empty()
+    assert app.display_mode() == .Normal
+    assert app.options().display == .Normal
+    assert app.option_report().contains("theme=night display=normal brightness=100")
+
+    assert app.parse_event("OPTION DISPLAY NORMAL") == .Some(.DisplayMode(.Normal))
+    assert app.parse_event("OPTION DISPLAY SAVER") == .Some(.DisplayMode(.Saver))
+    for bad in [
+        "OPTION DISPLAY", "OPTION DISPLAY ", "OPTION DISPLAY normal",
+        "OPTION DISPLAY saver", "OPTION DISPLAY ECO", "OPTION DISPLAY SAVER EXTRA",
+    ] {
+        assert app.parse_event(bad).is_none()
+    }
+
+    let _ = app.input(0, .DisplayMode(.Normal))
+    assert !app.edited() && app.display_mode() == .Normal
+
+    let _ = app.input(0, .DisplayMode(.Saver))
+    assert app.edited() && app.display_mode() == .Saver
+    assert app.options().display == .Saver
+    assert app.option_report().contains("theme=night display=saver brightness=100")
+
+    app.configure(.{ status: .Current, display: .Saver })
+    assert !app.edited() && app.display_mode() == .Saver
+}
+
+test "SAVER latches ride numbers to ride-clock seconds while NORMAL updates on arrival" {
+    let normal_frames: u32 = provide { Ram(64), Storage.Ram, NullDisplay, vana.ui.Text.Silent } {
+        let normal = App.empty()
+        let _ = normal.pass(370, .Button(.Act))?
+        normal.frame_drawn(370)
+        let frames: u32 = 0
+        for i in 1u64..=40 {
+            let t = 370 + i * 250
+            let speed = (7500 + (i % 4) * 200).to_u32()
+            let watts = (220 + (i % 5) * 15).to_u16()
+            let bpm = (140 + i).to_u16()
+            let rpm = (70 + i).to_u16()
+            if steady_step(mut normal, t, speed, watts, bpm, rpm)? { frames += 1 }
+            assert normal.screen(.Volatile).heart_bpm == .Some(bpm)
+            assert normal.screen(.Volatile).cadence_rpm == .Some(rpm)
+        }
+        frames
+    }
+
+    let saver_frames: u32 = provide { Ram(64), Storage.Ram, NullDisplay, vana.ui.Text.Silent } {
+        let saver = App.empty()
+        let _ = saver.pass(0, .DisplayMode(.Saver))?
+        // Start 370 ms into a wall second so ride-clock seconds differ from wall seconds.
+        let _ = saver.pass(370, .Button(.Act))?
+        saver.frame_drawn(370)
+        let frames: u32 = 0
+        for i in 1u64..=40 {
+            let t = 370 + i * 250
+            let speed = (7500 + (i % 4) * 200).to_u32()
+            let watts = (220 + (i % 5) * 15).to_u16()
+            let bpm = (140 + i).to_u16()
+            let rpm = (70 + i).to_u16()
+            let drew = steady_step(mut saver, t, speed, watts, bpm, rpm)?
+            if drew { frames += 1 }
+            let ride_ms = t - 370
+            if ride_ms % 1000 == 0 {
+                assert drew
+                assert saver.screen(.Volatile).heart_bpm == .Some(bpm)
+                assert saver.screen(.Volatile).cadence_rpm == .Some(rpm)
+            } else {
+                assert !drew
+                // Live telemetry updates immediately even while displayed numbers stay latched.
+                assert saver.heart() == .Some(bpm) && saver.cadence() == .Some(rpm)
+                assert saver.screen(.Volatile).heart_bpm != .Some(bpm)
+            }
+        }
+        frames
+    }
+    assert saver_frames == 10
+    assert normal_frames == 40
+}
+
+test "SAVER redraws immediately on alerts, radar, transitions, interactions and sleeps quietly" {
+    provide { Ram(64), Storage.Ram } {
+        let app = App.empty()
+        let saved = vana.companion.Saved.new()
+        saved.remember(0, .{ device_type: 40, number: 7, transmission: 5 })
+        app.configure(.{
+            status: .Current,
+            display: .Saver,
+            saved,
+            alerts: .{ heart_high_bpm: 160, radar: true },
+        })
+        let _ = app.pass(370, .Button(.Act))?
+        // Hold HR above 160 starting mid-second at 620 ms so HeartHigh fires mid-second at 10620 ms.
+        for s in 0u64..=9 {
+            let _ = app.pass(620 + s * 1000, .Heart(165))?
+        }
+        let _ = app.pass(10370, .Heart(165))?
+        app.frame_drawn(10370)
+        assert app.alert().is_none() && !app.frame_due(10500)
+
+        // Mid-second alert triggers an immediate redraw while keeping displayed HR latched at 165.
+        let _ = app.pass(10620, .Heart(168))?
+        assert app.alert() == .Some(.HeartHigh(168))
+        assert app.frame_due(10620)
+        assert app.screen(.Volatile).heart_bpm == .Some(165)
+        app.frame_drawn(10620)
+        assert !app.frame_due(10800)
+
+        // Ride-clock second rollover at 11370 ms is not delayed by the 10620 ms alert redraw.
+        let _ = app.pass(11370, .Tick)?
+        assert app.frame_due(11370)
+        assert app.screen(.Volatile).heart_bpm == .Some(168)
+        app.frame_drawn(11370)
+
+        // Radar vehicle mid-second triggers an immediate redraw; identical repeat does not.
+        let car: [u8; 8] = [0x30, 0x01, 0x00, 0x20, 0x00, 0x00, 0x04, 0x00]
+        let _ = app.companion(11500, .Radar(car))
+        let _ = app.pass(11500, .Tick)?
+        assert app.frame_due(11500)
+        app.frame_drawn(11500)
+        let _ = app.companion(11650, .Radar(car))
+        let _ = app.pass(11650, .Tick)?
+        assert !app.frame_due(11650)
+
+        // Mid-second page transition redraws and refreshes numbers for the newly shown page.
+        let _ = app.pass(11700, .Heart(152))?
+        assert !app.frame_due(11700)
+        let _ = app.pass(11750, .Button(.Move))?
+        assert app.page() == .Detail && app.frame_due(11750)
+        assert app.screen(.Volatile).heart_bpm == .Some(152)
+        app.frame_drawn(11750)
+
+        // Mid-second display mode switch back to NORMAL redraws immediately.
+        let _ = app.pass(11800, .DisplayMode(.Normal))?
+        assert app.frame_due(11800)
+        app.frame_drawn(11800)
+        assert !app.frame_due(12040) && app.frame_due(12050)
+
+        // Standby Black paints once and stays silent until wake.
+        let _ = app.pass(12100, .DisplayMode(.Saver))?
+        let _ = app.pass(12100, .Button(.Act))?
+        let _ = app.pass(12200, .Button(.Move))?
+        let _ = app.pass(12300, .Button(.Act))?
+        let _ = app.pass(12400, .Button(.Act))?
+        assert app.summary().phase == .Home
+        let _ = app.pass(13000, .Standby(.Sleep))?
+        app.frame_drawn(13000)
+        let _ = app.pass(33000, .Tick)?
+        assert app.standby() == .Black && app.frame_due(33000)
+        app.frame_drawn(33000)
+        let _ = app.pass(39000, .Tick)?
+        assert !app.frame_due(39000)
+        let _ = app.pass(40000, .Wake)?
+        assert app.standby() == .Awake && app.frame_due(40000)
+    }
+}
